@@ -1,0 +1,243 @@
+# ADR-0008: Sandbox mechanism on Linux, macOS and Windows
+
+- **Status:** proposed
+- **Date:** 2026-11-26
+- **Requirements:** SANDBOX-001, SANDBOX-002, SANDBOX-003; affects DSL-014,
+  ENGINE-005, CXX-001, IDENT-INV-001, CACHE-INV-002, CACHE-INV-004
+
+## Context
+
+SANDBOX-001 to SANDBOX-003 need every job that executes commands to:
+
+- see only its declared inputs, dependency artifacts, toolchain, host
+  programs and a fixed set of system files, with **everything else looking as
+  if it doesn't exist**;
+- **fail when it touches a path that exists** outside that set, even if its
+  command exits with 0, while probes of paths that don't exist are fine;
+- write only to its output, temp and home directories;
+- have a **private loopback** and nothing else, with failed connections and
+  DNS lookups named in the error;
+- run as a synthetic user `jolt` (uid 1000), with a private `/proc` and `/tmp`,
+  and see as many CPUs as it was given;
+- have all its processes killed when its command ends, and be stopped at its
+  time limit.
+
+Forces:
+
+- **Unprivileged.** Developers run the client as themselves. Nothing in the
+  requirements allows an installer that needs administrator rights on
+  developer machines. Workers are operator-managed and may be set up with
+  privileges.
+- **No new dependencies** without an ADR ("go++ first"). OS-specific code that
+  is Jolt's own, such as the sandbox, lives in Jolt (ADR-0003).
+- **go++ is multithreaded.** `unshare(CLONE_NEWUSER)` fails in a
+  multithreaded process, so namespaces must be created while starting a new
+  process. go++'s `os/exec` already supports this: `SysProcAttr` has
+  `Cloneflags`, `UidMappings` and `GidMappings`, as in Go.
+- **Who can poison the shared cache.** Developer tokens are read-only.
+  Workers and CI clients publish to the shared cache (principles.md), so the
+  sandbox matters most on machines that publish.
+- **Jobs see real paths** (CXX-001), so on Linux the sandbox's mount tree
+  reproduces allowed host paths at their real locations.
+- **What each OS can do without privileges:**
+  - **Linux:** user, mount, PID, network, UTS and IPC namespaces;
+    seccomp, including user notification (Linux 5.0) and
+    `SECCOMP_USER_NOTIF_FLAG_CONTINUE` (Linux 5.5); CPU affinity.
+  - **macOS:** only Seatbelt (`sandbox_init` with an SBPL profile).
+    Seatbelt denies an access with `EPERM`; it can't make a path look missing,
+    redirect `/tmp`, give a private loopback or change the CPU count. No
+    unprivileged API reports its violations reliably.
+  - **Windows:** AppContainer tokens and job objects. An AppContainer can read
+    anything whose ACL grants `ALL APPLICATION PACKAGES`, which includes most
+    of `C:\Windows` and `C:\Program Files`. It is denied loopback by default,
+    and gets `ACCESS_DENIED` instead of "not found". No unprivileged way exists
+    to observe its denials (ETW kernel file events need administrator rights).
+
+The result: **Linux can meet SANDBOX-001 to SANDBOX-003 in full,
+unprivileged. macOS and Windows cannot**, without privileged installation on
+every machine and even then not completely.
+
+## Decision
+
+Jolt implements its own sandbox on each OS, using only OS facilities through
+go++, with no third-party sandbox library or external helper program such as
+bubblewrap. Linux is the reference implementation and conforms in full.
+macOS and Windows get a partial sandbox, with the platform exceptions listed
+below, which SANDBOX-001 and SANDBOX-002 state as platform exceptions.
+
+Artifacts built under the partial sandbox on macOS and Windows are published
+to the shared cache like any other (subject to the token's permission),
+accepting weaker hermeticity on those OSes (IDENT-INV-001 names the
+exception).
+
+A job never runs without a sandbox. If the sandbox can't be set up, the job
+fails with an error naming the missing facility and how to enable it.
+
+### Linux (full)
+
+- **Process.** The client or worker starts the Jolt binary itself in a
+  sandbox-init mode through go++ `os/exec`, with `CLONE_NEWUSER`,
+  `CLONE_NEWNS`, `CLONE_NEWPID`, `CLONE_NEWNET`, `CLONE_NEWUTS`,
+  `CLONE_NEWIPC` and `CLONE_NEWCGROUP`. The user and group mappings map
+  uid/gid 1000 inside to the invoking user. Sandbox-init sets everything up,
+  then starts the job's command as its child and stays PID 1. When the
+  command ends, sandbox-init exits, and the kernel kills every process left
+  in the PID namespace (SANDBOX-001).
+- **File system.**
+  - The root is an empty tmpfs.
+  - Read-only bind mounts at their real paths: each declared input,
+    dependency artifact, toolchain directory, host program and its `dirs`,
+    and, for each binary, its dynamic loader, `/etc/ld.so.cache` and the
+    shared libraries in its `DT_NEEDED` closure. The closure is computed once
+    per binary hash and cached.
+  - Read-write bind mounts: the output, temp and home directories, with temp
+    also mounted at `/tmp` and `/var/tmp`.
+  - Generated files: `/etc/passwd`, `/etc/group` and `/etc/hosts`; the device
+    nodes SANDBOX-002 lists, bind-mounted from the host; a private
+    `/dev/shm`; a fresh `/proc` for the PID namespace; and a synthetic
+    `/sys/devices/system/cpu` whose `online`, `possible` and `present` files
+    match the CPUs given.
+  - Nothing else exists in the namespace, so every other path really is
+    missing (SANDBOX-001, SANDBOX-002).
+- **Detecting violations.**
+  - Enforcement is the mount namespace, done by the kernel. Detection is
+    separate.
+  - A seccomp filter sends every path-taking system call (the open, stat,
+    access, exec, readlink, xattr, link, rename, unlink and mkdir families) to
+    a supervisor in the client or worker. The supervisor reads the path from
+    the job's memory, resolves it against the job's cwd, and checks it against
+    the allowed set. If the path isn't allowed but exists on the host, it
+    records a violation. Either way it lets the call continue, so the job sees
+    "not found".
+  - Because the kernel enforces and the supervisor only reports, a
+    time-of-check race in the supervisor can at worst hide a report. It can
+    never let a job read a file.
+  - `io_uring_setup` and `open_by_handle_at` are refused with `ENOSYS`, so
+    nothing bypasses the filter.
+- **Network.**
+  - The network namespace has only `lo`, which gives the private loopback.
+  - The seccomp supervisor also inspects `connect`, `sendto` and `sendmsg`,
+    and records any address that isn't loopback.
+  - The sandbox has no `/etc/resolv.conf`, so the C library sends DNS queries
+    to 127.0.0.1:53. Sandbox-init binds a socket there that records each
+    queried name as a violation and answers REFUSED (SANDBOX-001 S08).
+- **CPUs and time.**
+  - The machine-wide CPU allocator (ENGINE-005) hands out specific CPU
+    numbers, and the job is pinned to them with `sched_setaffinity`, so
+    `nproc` and `sysconf` report the CPUs given (SANDBOX-002).
+  - The time limit is a timer in the supervisor. It sends SIGTERM to every
+    process in the namespace, then kills sandbox-init 10 s later
+    (SANDBOX-003).
+- **Requirements on the host.**
+  - Linux 5.10 or newer.
+  - Unprivileged user namespaces enabled. On Ubuntu 23.10 and newer, Jolt's
+    package installs an AppArmor profile that allows them for the `jolt`
+    binary.
+
+### macOS (partial)
+
+- Each job's command is started in a new process group and session under a
+  generated Seatbelt profile:
+  - `(deny default)`;
+  - file reads allowed for the same set as on Linux, plus the dyld shared
+    cache and the system frameworks every program loads;
+  - file writes allowed to the output, temp and home directories;
+  - network allowed only to `localhost`;
+  - `mach-lookup` allowed for the system services that toolchains need,
+    such as directory lookups.
+- Other accesses fail with `EPERM`. Denials are reported (`with report`) and
+  read from the unified log for the job's process IDs; only paths that exist
+  on the host count as violations.
+- When the command ends, its process group is killed and the remaining
+  descendants found through the process table are killed too. A process that
+  has left the group with `setsid` can escape this.
+- The time limit sends SIGTERM to the process group, then SIGKILL 10 s later.
+
+### Windows (partial)
+
+- Each job runs with an AppContainer token in a job object that has
+  `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`, CPU affinity set to the CPUs given,
+  and `NUMBER_OF_PROCESSORS` set to their count.
+- The output, temp and home directories, and a staging directory that holds
+  copies of the inputs and dependency artifacts, are given an ACL entry for
+  the job's AppContainer SID. Workspace files are copied, never re-ACLed,
+  using block cloning where the volume supports it.
+- The time limit sends CTRL_BREAK_EVENT, then terminates the job object
+  10 s later.
+
+### Platform exceptions (stated in SANDBOX-001 and SANDBOX-002)
+
+| Rule | Linux | macOS | Windows |
+| --- | --- | --- | --- |
+| Undeclared paths look as if they don't exist | yes | no: `EPERM` | no: `ACCESS_DENIED` |
+| Touching an existing undeclared path fails the job | yes | yes, if the unified log can be read without administrator rights (spike) | **no**: blocked, not detected |
+| Readable set limited to the declared one | yes | yes, plus system frameworks and the dyld cache | **no**: also everything readable by `ALL APPLICATION PACKAGES` |
+| Private loopback | yes | no: the host's loopback is shared | **no**: loopback is blocked |
+| Outside connections and DNS fail the job, naming the target | yes | yes, if the unified log can be read (spike) | blocked, not detected |
+| Synthetic user `jolt`, uid 1000 | yes | no: the real user | no: the real user |
+| `/tmp` is the private temp directory | yes | no: writing `/tmp` is a violation | n/a |
+| `/etc/hosts` holds only localhost | yes | no: the machine's file | n/a |
+| CPU count seen equals the CPUs given | yes | no | partly: affinity and `NUMBER_OF_PROCESSORS` |
+| Private `/proc` | yes | n/a | n/a |
+| Registry writes go to a discarded private copy | n/a | n/a | no: denied |
+| Every process killed at the end | yes | mostly: `setsid` escapes | yes |
+| Time limit | yes | yes | yes |
+
+## Alternatives considered
+
+- **Privileged installation on every machine** (a root launchd helper with a
+  dedicated user on macOS, Windows process-isolated containers or a
+  file-system filter driver on Windows): not chosen for clients. It needs
+  administrator rights on developer machines, which nothing requires today.
+  Even with root, macOS has no mount namespace, so missing-looking paths and
+  a private `/tmp` would still need a copied chroot of the toolchain and
+  system frameworks. It remains possible for **workers**; see Consequences.
+- **An existing sandbox tool or library** (bubblewrap, nsjail, Bazel's
+  linux-sandbox, Chromium's sandbox): not chosen. Each is a new dependency
+  that needs its own ADR. None of them does detect-but-continue violation
+  reporting, and none covers all three OSes. The Linux part is a few hundred
+  lines over go++'s existing `os/exec` support.
+- **Landlock instead of a mount namespace on Linux:** not chosen. Denied paths
+  return `EACCES`, which leaks that they exist, and its audit records need
+  privileges to read.
+- **ptrace instead of seccomp user notification:** not chosen. It stops the
+  job on every system call, not only path calls, and is several times
+  slower.
+- **Linux VMs on macOS and Windows:** not chosen. Jobs need the host's own
+  toolchains (Apple clang, msvc).
+- **Linux-only sandbox, refusing to run jobs on macOS and Windows:** not
+  chosen. The client and workers must run on all three OSes (principles.md).
+
+## Consequences
+
+- **Requirement changes.** SANDBOX-001 and SANDBOX-002 state the platform
+  exceptions above, and IDENT-INV-001 names what they make readable.
+- **Weaker hermeticity on macOS and Windows is accepted.** Their artifacts are
+  published to the shared cache. On Windows, a job can read files under
+  `C:\Windows` and `C:\Program Files` without them being fingerprinted, and
+  blocked accesses aren't reported. If that causes wrong cache hits in
+  practice, harden the workers that publish (a dedicated user, or Windows
+  process-isolated containers) in a new ADR.
+- **Measuring cost on Linux.** Every path system call goes through the
+  supervisor. For a typical compile that is a few thousand round trips of a
+  few microseconds each. If compiles become more than 10% slower than
+  unsandboxed in the reference workspace, this decision is wrong for O1. The
+  fallback then is to drop detection and keep enforcement, which needs a
+  requirement change.
+- **Spike first on macOS.** SANDBOX-001 requires macOS to detect violations
+  (S13). Before implementing it, verify that Seatbelt denials for the user's
+  own processes can be read from the unified log without administrator
+  rights, and how quickly. If they can't, SANDBOX-001 must change so that
+  macOS, like Windows, blocks without detecting.
+- **The dynamic loader's files.** On Linux, `/etc/ld.so.cache` has to be
+  readable, or multiarch libraries won't load. This ADR counts it as part of
+  "the dynamic loader" in SANDBOX-001. If you read that rule more narrowly,
+  SANDBOX-001 needs an explicit entry for it.
+- **msvc.** `cl.exe` normally finds the Windows SDK through the `INCLUDE` and
+  `LIB` environment variables, which SANDBOX-001's fixed environment doesn't
+  have. The CXX primitives must pass those directories on the command line
+  instead.
+- **Workers check their sandbox at startup** and refuse to register if it
+  can't be set up. That is new behavior for DIST.
+- **principles.md** records the lasting rule: jobs never run unsandboxed,
+  and there is no option to turn the sandbox off.

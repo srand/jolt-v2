@@ -7,6 +7,7 @@ Feature: Give every job the system files and devices ordinary programs need
   Background:
     Given a workspace "ws" whose default configuration is "linux-amd64-gcc"
     And a task "t" with one job that runs a command and declares the output "out.txt"
+    And unless a scenario says otherwise, the job runs on a Linux machine
 
   @SANDBOX-002-S01
   Scenario: The standard devices work
@@ -57,11 +58,12 @@ Feature: Give every job the system files and devices ordinary programs need
     Then the job succeeds
 
   @SANDBOX-002-S08
-  Scenario: Windows registry reads work and writes are discarded
+  Scenario: Windows registry reads work and writes are denied
     Given a configuration "windows-amd64-msvc" and a Windows machine with msvc
-    And the job's command reads "HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion" and writes "HKCU\Software\Test"
+    And the job's command reads "HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion", then tries to write "HKCU\Software\Test" and ignores the error
     When the user runs "jolt build t@windows-amd64-msvc" in "ws"
-    Then the job succeeds
+    Then the read succeeds and the write is denied
+    And the job succeeds
     And "HKCU\Software\Test" doesn't exist on the machine after the job ends
 
   @SANDBOX-002-S09
@@ -70,3 +72,11 @@ Feature: Give every job the system files and devices ordinary programs need
     And the machine's /etc/hosts is changed
     When the user runs "jolt build t" in "ws" again
     Then the job's fingerprint is unchanged and it isn't executed
+
+  @SANDBOX-002-S10
+  Scenario: On macOS, writing /tmp is a violation
+    Given a configuration "macos-arm64-clang" and a macOS machine with clang
+    And the job's command writes "/tmp/scratch"
+    When the user runs "jolt build t@macos-arm64-clang" in "ws"
+    Then the job fails
+    And the error names the path "/tmp/scratch" and the access "write"

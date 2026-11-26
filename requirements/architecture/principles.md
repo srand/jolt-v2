@@ -132,6 +132,12 @@ redeploy of the scheduler.
 - **Source and artifacts are confidential to the cluster.** Only
   authenticated tokens can read them. Any token with read access can read
   everything; there is no per-project access control in the first release.
+- **Jobs never run unsandboxed** (ADR-0008). There is no option to turn the
+  sandbox off; if it can't be set up, the job fails, and a worker that can't
+  set it up refuses to register. Linux enforces SANDBOX-001 to SANDBOX-003 in
+  full. macOS and Windows have a partial sandbox with documented platform
+  exceptions, and their artifacts are published to the shared cache like any
+  other, accepting the weaker hermeticity there.
 - **No secrets in jobs.** Jobs receive no secrets (signing keys, registry
   passwords) in the first release. The client doesn't forward its environment
   variables into jobs, except those a recipe declares, and declared variables

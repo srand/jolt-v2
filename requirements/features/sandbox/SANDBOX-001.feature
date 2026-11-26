@@ -7,6 +7,7 @@ Feature: Confine each job to its declared inputs, its output directory and no ne
   Background:
     Given a workspace "ws" whose default configuration is "linux-amd64-gcc"
     And a task "gen" whose job declares the input "gen/in.txt" and the output "out.txt"
+    And unless a scenario says otherwise, the job runs on a Linux machine
     And the file "ws/gen/secret.txt" exists and is not declared as an input
 
   @SANDBOX-001-S01
@@ -97,3 +98,20 @@ Feature: Confine each job to its declared inputs, its output directory and no ne
     When the user runs "jolt build gen" in "ws"
     Then the job succeeds
     And its artifact holds "out.txt" and not "scratch.tmp"
+
+  @SANDBOX-001-S13
+  Scenario: On macOS, an undeclared path is denied but still fails the job
+    Given a configuration "macos-arm64-clang" and a macOS machine with clang
+    And the job's command reads "ws/gen/secret.txt", ignores the error and exits with 0
+    When the user runs "jolt build gen@macos-arm64-clang" in "ws"
+    Then the command gets a permission error for "ws/gen/secret.txt"
+    And the job fails
+    And the error names the job, the path "ws/gen/secret.txt" and the access "read"
+
+  @SANDBOX-001-S14
+  Scenario: On Windows, an undeclared path is blocked without failing the job
+    Given a configuration "windows-amd64-msvc" and a Windows machine with msvc
+    And the job's command reads "ws\gen\secret.txt", ignores the error and exits with 0
+    When the user runs "jolt build gen@windows-amd64-msvc" in "ws"
+    Then the command gets an access-denied error for "ws\gen\secret.txt"
+    And the job succeeds
