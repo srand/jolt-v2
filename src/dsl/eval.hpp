@@ -3,12 +3,14 @@
 #pragma once
 
 #include "dsl/ast.hpp"
+#include "dsl/config.hpp"
 #include "dsl/source.hpp"
 #include "dsl/value.hpp"
 
 #include <filesystem>
 #include <map>
 #include <optional>
+#include <set>
 #include <string>
 #include <variant>
 #include <vector>
@@ -40,6 +42,10 @@ struct EvalContext {
     std::string file;                   // for example lib/jolt.build
     std::filesystem::path workspace;    // the workspace root on disk
     std::vector<GlobRecord>* globs = nullptr;  // where glob calls are recorded, if anywhere
+    // The configuration that config.<attribute> reads, if any, and where the
+    // attributes read are recorded (DSL-006).
+    const Config* config = nullptr;
+    std::set<std::string>* config_reads = nullptr;
 };
 
 // The type a param declares (DSL-002), or an error naming an unknown type.

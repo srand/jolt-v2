@@ -99,3 +99,34 @@ requirements:
     evidence:
       - kind: unit
         ref: tests/engine/build_test.cpp#ENGINE003
+  - id: DSL-004
+    implementation:
+      - src/dsl/task.hpp
+      - src/dsl/task.cpp
+      - src/engine/session.cpp
+    evidence:
+      - kind: acceptance
+        ref: tests/acceptance/session_test.cpp#DSL004Test
+  - id: DSL-005
+    implementation:
+      - src/dsl/config.hpp
+      - src/dsl/config.cpp
+      - src/dsl/eval.cpp
+      - src/engine/session.cpp
+    evidence:
+      - kind: acceptance
+        ref: tests/acceptance/session_test.cpp#SessionTest.DSL005
+  - id: DSL-007
+    implementation:
+      - src/dsl/task.cpp
+      - src/engine/session.cpp
+    evidence:
+      - kind: acceptance
+        ref: tests/acceptance/session_test.cpp#SessionTest.DSL007
+  - id: ENGINE-002
+    implementation:
+      - src/engine/session.hpp
+      - src/engine/session.cpp
+    evidence:
+      - kind: acceptance
+        ref: tests/acceptance/session_test.cpp#SessionTest.ENGINE002

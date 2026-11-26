@@ -1,0 +1,368 @@
+// End-to-end tests of instantiating task instances on real workspaces
+// (DSL-004, DSL-005, DSL-007, ENGINE-002), through the build session.
+#include "engine/session.hpp"
+
+#include <gopp/time.hpp>
+
+#include <gtest/gtest.h>
+
+#include <algorithm>
+#include <atomic>
+#include <filesystem>
+#include <fstream>
+
+using namespace jolt::engine;
+namespace fs = std::filesystem;
+
+namespace {
+
+const char* workspace = R"(workspace { default_config = linux-amd64-gcc }
+config linux-amd64-gcc {
+  os                = "linux"
+  arch              = "amd64"
+  toolchain         = "gcc"
+  toolchain.version = "14"
+}
+config windows-arm64-msvc {
+  os        = "windows"
+  arch      = "arm64"
+  toolchain = "msvc"
+}
+config cortex-m4-gcc {
+  os        = "none"
+  arch      = "armv7em"
+  toolchain = "gcc"
+  board     = "stm32f4"
+  exec {
+    os   = "linux"
+    arch = "amd64"
+  }
+}
+)";
+
+class SessionTest : public ::testing::Test {
+protected:
+    fs::path ws;
+
+    void SetUp() override {
+        ws = fs::temp_directory_path() / ("jolt-session-" + std::to_string(::getpid()) + "-" +
+                                          ::testing::UnitTest::GetInstance()->current_test_info()->name()) / "ws";
+        fs::remove_all(ws.parent_path());
+        fs::create_directories(ws);
+        write("jolt.workspace", workspace);
+    }
+    void TearDown() override { fs::remove_all(ws.parent_path()); }
+
+    void write(const std::string& rel, const std::string& text) {
+        fs::create_directories((ws / rel).parent_path());
+        std::ofstream(ws / rel, std::ios::binary) << text;
+    }
+
+    SessionResult run(std::vector<std::string> requests, std::function<void(const std::string&)> before_parse = {}) {
+        SessionOptions o;
+        o.cwd = ws;
+        o.requests = std::move(requests);
+        o.before_parse = std::move(before_parse);
+        return RunSession(o);
+    }
+
+    static std::vector<std::string> names(const SessionResult& r) {
+        std::vector<std::string> out;
+        for (const auto& i : r.instances) out.push_back(i.name);
+        return out;
+    }
+    static std::string errors(const SessionResult& r) {
+        std::string s;
+        for (const auto& e : r.errors) s += e + "\n";
+        return s;
+    }
+    static std::size_t jobsOf(const SessionResult& r, const std::string& kind, const std::string& name) {
+        return std::count_if(r.jobs.begin(), r.jobs.end(), [&](const JobInfo& j) { return j.kind == kind && j.name == name; });
+    }
+
+    void appAndLib() {
+        write("lib/jolt.build", "task lib {\n  param debug: bool = false\n}\n");
+        write("app/jolt.build", "task app {\n  requires = [lib]\n}\n");
+    }
+};
+
+using V = std::vector<std::string>;
+
+}  // namespace
+
+// ---- ENGINE-002
+
+TEST_F(SessionTest, ENGINE002_S01_RequestedTaskAndDependenciesBecomeInstances) {
+    appAndLib();
+    auto r = run({"app"});
+    EXPECT_EQ(r.exit_code, 0) << errors(r);
+    EXPECT_EQ(names(r), (V{"app@linux-amd64-gcc", "lib:debug=false@linux-amd64-gcc"}));
+}
+
+TEST_F(SessionTest, ENGINE002_S02_BareBuildBuildsTheTaskNamedDefault) {
+    appAndLib();
+    write("jolt.build", "task default {\n  requires = [app]\n}\n");
+    auto r = run({});
+    EXPECT_EQ(r.exit_code, 0) << errors(r);
+    EXPECT_EQ(names(r), (V{"app@linux-amd64-gcc", "default@linux-amd64-gcc", "lib:debug=false@linux-amd64-gcc"}));
+}
+
+TEST_F(SessionTest, ENGINE002_S03_BareBuildWithoutDefaultTaskFailsAfterParsing) {
+    appAndLib();
+    auto r = run({});
+    EXPECT_EQ(jobsOf(r, "parse", "app/jolt.build"), 1u);
+    EXPECT_EQ(jobsOf(r, "parse", "lib/jolt.build"), 1u);
+    EXPECT_EQ(r.exit_code, 1);
+    EXPECT_EQ(errors(r), "no task given, and the workspace has no task named default\n");
+}
+
+TEST_F(SessionTest, ENGINE002_S04_InstantiationStartsBeforeEveryRecipeIsParsed) {
+    appAndLib();
+    write("huge/jolt.build", "task huge {\n}\n");
+    std::atomic<bool> huge_parsed{false};
+    auto r = run({"lib"}, [&](const std::string& rel) {
+        if (rel == "huge/jolt.build") {
+            gopp::time::Sleep(gopp::time::Millisecond * 300);
+            huge_parsed = true;
+        }
+    });
+    EXPECT_EQ(r.exit_code, 0) << errors(r);
+    EXPECT_TRUE(huge_parsed);
+    const JobInfo* inst = nullptr;
+    const JobInfo* huge = nullptr;
+    for (const auto& j : r.jobs) {
+        if (j.kind == "instantiate" && j.name == "lib:debug=false@linux-amd64-gcc") inst = &j;
+        if (j.kind == "parse" && j.name == "huge/jolt.build") huge = &j;
+    }
+    ASSERT_TRUE(inst && huge);
+    EXPECT_LT(inst->started, huge->finished);
+}
+
+TEST_F(SessionTest, ENGINE002_S05_DuplicateFoundAfterInstantiationStartedStillFails) {
+    appAndLib();
+    write("huge/jolt.build", "task huge {\n}\n\ntask lib {\n}\n");
+    auto r = run({"lib"}, [&](const std::string& rel) {
+        if (rel == "huge/jolt.build") gopp::time::Sleep(gopp::time::Millisecond * 200);
+    });
+    EXPECT_EQ(r.exit_code, 1);
+    EXPECT_NE(errors(r).find("huge/jolt.build line 4"), std::string::npos) << errors(r);
+    EXPECT_NE(errors(r).find("lib/jolt.build line 1"), std::string::npos) << errors(r);
+}
+
+TEST_F(SessionTest, ENGINE002_S06_UnknownTaskIsAnError) {
+    appAndLib();
+    auto r = run({"ap"});
+    EXPECT_EQ(r.exit_code, 1);
+    EXPECT_NE(errors(r).find("no task named \"ap\""), std::string::npos) << errors(r);
+}
+
+TEST_F(SessionTest, ENGINE002_S07_UnknownParameterListsTheDeclaredOnes) {
+    appAndLib();
+    auto r = run({"lib:debgu=true"});
+    EXPECT_EQ(r.exit_code, 1);
+    EXPECT_NE(errors(r).find("\"lib\" has no parameter \"debgu\""), std::string::npos) << errors(r);
+    EXPECT_NE(errors(r).find("its parameters are: debug"), std::string::npos) << errors(r);
+}
+
+TEST_F(SessionTest, ENGINE002_S08_EvaluationErrorInUnreachedTaskDoesNotFail) {
+    appAndLib();
+    write("tool/jolt.build", "task tool {\n  param x: bool = 1\n}\n");
+    auto r = run({"app"});
+    EXPECT_EQ(r.exit_code, 0) << errors(r);
+    EXPECT_EQ(errors(r).find("tool/jolt.build"), std::string::npos);
+}
+
+TEST_F(SessionTest, ENGINE002_S09_ParseErrorInAnyRecipeFailsTheBuild) {
+    appAndLib();
+    write("tool/jolt.build", "task tool {\n  x = (\n}\n");
+    auto r = run({"app"});
+    EXPECT_EQ(r.exit_code, 1);
+    EXPECT_NE(errors(r).find("tool/jolt.build:2:"), std::string::npos) << errors(r);
+}
+
+TEST_F(SessionTest, ENGINE002_S10_TaskInstanceReachedTwiceIsInstantiatedOnce) {
+    appAndLib();
+    write("test/jolt.build", "task test {\n  requires = [app, lib]\n}\n");
+    auto r = run({"test", "app"});
+    EXPECT_EQ(r.exit_code, 0) << errors(r);
+    EXPECT_EQ(jobsOf(r, "instantiate", "lib:debug=false@linux-amd64-gcc"), 1u);
+    EXPECT_EQ(jobsOf(r, "instantiate", "app@linux-amd64-gcc"), 1u);
+}
+
+TEST_F(SessionTest, ENGINE002_S11_DependencyCycleIsAnErrorNamingTheCycle) {
+    write("lib/jolt.build", "task lib {\n  param debug: bool = false\n  requires = [app]\n}\n");
+    write("app/jolt.build", "task app {\n  requires = [lib]\n}\n");
+    auto r = run({"app"});
+    EXPECT_EQ(r.exit_code, 1);
+    EXPECT_NE(errors(r).find("\"app@linux-amd64-gcc\" -> \"lib:debug=false@linux-amd64-gcc\" -> \"app@linux-amd64-gcc\""),
+              std::string::npos)
+        << errors(r);
+}
+
+TEST_F(SessionTest, ENGINE002_S13_ChainLongerThan1000InstancesIsAnError) {
+    write("gen/jolt.build", "task gen {\n  param n: string = \"\"\n  requires = [gen { n = \"${n}x\" }]\n}\n");
+    auto r = run({"gen"});
+    EXPECT_EQ(r.exit_code, 1);
+    EXPECT_NE(errors(r).find("from \"gen\" is longer than 1000 task instances"), std::string::npos) << errors(r);
+}
+
+TEST_F(SessionTest, ENGINE002_SameRequestTwiceIsOneInstance) {
+    appAndLib();
+    auto r = run({"lib", "lib"});
+    EXPECT_EQ(r.exit_code, 0) << errors(r);
+    EXPECT_EQ(jobsOf(r, "instantiate", "lib:debug=false@linux-amd64-gcc"), 1u);
+}
+
+// ---- DSL-004
+
+class DSL004Test : public SessionTest {
+protected:
+    void SetUp() override {
+        SessionTest::SetUp();
+        write("lib/jolt.build", "task lib {\n  param debug: bool = false\n  param backend: string in [\"epoll\", \"iocp\"]\n}\n");
+    }
+};
+
+TEST_F(DSL004Test, S01_ParametersAreBoundFromTheCommandLine) {
+    auto r = run({"lib:backend=epoll:debug=true"});
+    EXPECT_EQ(r.exit_code, 0) << errors(r);
+    EXPECT_EQ(names(r), (V{"lib:debug=true:backend=epoll@linux-amd64-gcc"}));
+}
+
+TEST_F(DSL004Test, S02_UnboundParameterWithoutDefaultIsAnError) {
+    auto r = run({"lib"});
+    EXPECT_EQ(r.exit_code, 1);
+    EXPECT_NE(errors(r).find("parameter \"backend\" of the task \"lib\""), std::string::npos) << errors(r);
+}
+
+TEST_F(DSL004Test, S03_ValueOutsideTheAllowedValuesIsAnError) {
+    auto r = run({"lib:backend=kqueue"});
+    EXPECT_EQ(r.exit_code, 1);
+    EXPECT_NE(errors(r).find("\"backend\" can't be \"kqueue\"; its allowed values are \"epoll\", \"iocp\""), std::string::npos) << errors(r);
+}
+
+TEST_F(DSL004Test, S04_DuplicateTaskNamesAreAnError) {
+    write("other/jolt.build", "# the same name\ntask lib {\n}\n");
+    auto r = run({});
+    EXPECT_EQ(r.exit_code, 1);
+    EXPECT_NE(errors(r).find("lib/jolt.build line 1"), std::string::npos) << errors(r);
+    EXPECT_NE(errors(r).find("other/jolt.build line 2"), std::string::npos) << errors(r);
+}
+
+TEST_F(DSL004Test, S05_SameTaskInstanceReachedTwiceIsBuiltOnce) {
+    write("app/jolt.build", "task app {\n  requires = [lib { backend = \"epoll\" }]\n}\n");
+    write("tool/jolt.build", "task tool {\n  requires = [lib { backend = \"epoll\" }]\n}\n");
+    auto r = run({"app", "tool"});
+    EXPECT_EQ(r.exit_code, 0) << errors(r);
+    auto n = names(r);
+    EXPECT_EQ(std::count_if(n.begin(), n.end(), [](const std::string& s) { return s.starts_with("lib:"); }), 1);
+}
+
+TEST_F(DSL004Test, WrongTypeFromTheCommandLineIsAnError) {
+    auto r = run({"lib:debug=yes:backend=epoll"});
+    EXPECT_EQ(r.exit_code, 1);
+    EXPECT_NE(errors(r).find("is a bool, and \"yes\" isn't one"), std::string::npos) << errors(r);
+}
+
+TEST_F(DSL004Test, MalformedRequestExitsWith2) {
+    auto r = run({"lib:debug"});
+    EXPECT_EQ(r.exit_code, 2);
+}
+
+// ---- DSL-005
+
+TEST_F(SessionTest, DSL005_S01_SeveralConfigurationsInOneBuild) {
+    write("app/jolt.build", "task app {\n}\n");
+    auto r = run({"app@linux-amd64-gcc", "app@windows-arm64-msvc"});
+    EXPECT_EQ(r.exit_code, 0) << errors(r);
+    EXPECT_EQ(names(r), (V{"app@linux-amd64-gcc", "app@windows-arm64-msvc"}));
+}
+
+TEST_F(SessionTest, DSL005_S02_DefaultConfigurationIsUsedWithoutAt) {
+    write("app/jolt.build", "task app {\n}\n");
+    auto r = run({"app"});
+    EXPECT_EQ(names(r), (V{"app@linux-amd64-gcc"}));
+}
+
+TEST_F(SessionTest, DSL005_S04_ReadingAnUndefinedAttributeIsAnError) {
+    write("app/jolt.build", "task app {\n  # 2\n  # 3\n  # 4\n  # 5\n  param b: string = config.board\n}\n");
+    auto r = run({"app@linux-amd64-gcc"});
+    EXPECT_EQ(r.exit_code, 1);
+    EXPECT_NE(errors(r).find("app/jolt.build:6:"), std::string::npos) << errors(r);
+    EXPECT_NE(errors(r).find("\"linux-amd64-gcc\" has no attribute \"board\""), std::string::npos) << errors(r);
+}
+
+TEST_F(SessionTest, DSL005_ArbitraryAttributesCanBeRead) {
+    write("fw/jolt.build", "task fw {\n  param b: string = \"BOARD_${config.board}\"\n}\n");
+    auto r = run({"fw@cortex-m4-gcc"});
+    EXPECT_EQ(r.exit_code, 0) << errors(r);
+    EXPECT_EQ(names(r), (V{"fw:b=BOARD_stm32f4@cortex-m4-gcc"}));
+}
+
+TEST_F(SessionTest, DSL005_S05_BareMetalConfigurationNeedsAnExecutionPlatform) {
+    write("jolt.workspace", "workspace {\n}\nconfig bare {\n  os        = \"none\"\n  arch      = \"armv7em\"\n  toolchain = \"gcc\"\n}\n");
+    auto r = run({});
+    EXPECT_EQ(r.exit_code, 1);
+    EXPECT_NE(errors(r).find("\"bare\" has os = \"none\", so an exec block is required"), std::string::npos) << errors(r);
+}
+
+TEST_F(SessionTest, DSL005_S06_UnknownConfigurationIsAnError) {
+    write("app/jolt.build", "task app {\n}\n");
+    auto r = run({"app@solaris-sparc"});
+    EXPECT_EQ(r.exit_code, 1);
+    EXPECT_NE(errors(r).find("\"solaris-sparc\""), std::string::npos) << errors(r);
+}
+
+TEST_F(SessionTest, DSL005_UnknownValuesOfFixedAttributesAreErrors) {
+    write("jolt.workspace", "workspace {\n}\nconfig c {\n  os        = \"linux\"\n  arch      = \"amd64\"\n  toolchain = \"tcc\"\n}\n");
+    auto r = run({});
+    EXPECT_EQ(r.exit_code, 1);
+    EXPECT_NE(errors(r).find("toolchain = \"tcc\""), std::string::npos) << errors(r);
+}
+
+TEST_F(SessionTest, DSL005_MissingRequiredAttributeIsAnError) {
+    write("jolt.workspace", "workspace {\n}\nconfig c {\n  os   = \"linux\"\n  arch = \"amd64\"\n}\n");
+    auto r = run({});
+    EXPECT_EQ(r.exit_code, 1);
+    EXPECT_NE(errors(r).find("\"c\" has no toolchain"), std::string::npos) << errors(r);
+}
+
+// ---- DSL-007
+
+TEST_F(SessionTest, DSL007_S01_DependencyInheritsTheConfiguration) {
+    appAndLib();
+    auto r = run({"app@windows-arm64-msvc"});
+    EXPECT_EQ(names(r), (V{"app@windows-arm64-msvc", "lib:debug=false@windows-arm64-msvc"}));
+}
+
+TEST_F(SessionTest, DSL007_S02_DependencyCanSwitchConfiguration) {
+    write("image/jolt.build", "task image {\n  requires = [firmware [config = cortex-m4-gcc], companion]\n}\n");
+    write("firmware/jolt.build", "task firmware {\n}\n");
+    write("companion/jolt.build", "task companion {\n}\n");
+    auto r = run({"image@linux-amd64-gcc"});
+    EXPECT_EQ(r.exit_code, 0) << errors(r);
+    EXPECT_EQ(names(r), (V{"companion@linux-amd64-gcc", "firmware@cortex-m4-gcc", "image@linux-amd64-gcc"}));
+}
+
+TEST_F(SessionTest, DSL007_S03_DependencyCanBindParameters) {
+    write("lib/jolt.build", "task lib {\n  param debug: bool = false\n}\n");
+    write("app/jolt.build", "task app {\n  requires = [lib { debug = true }]\n}\n");
+    auto r = run({"app"});
+    EXPECT_EQ(names(r), (V{"app@linux-amd64-gcc", "lib:debug=true@linux-amd64-gcc"}));
+}
+
+TEST_F(SessionTest, DSL007_ExecDependencyIsBuiltForTheExecutionPlatform) {
+    write("fw/jolt.build", "task fw {\n  requires = [codegen [config = exec]]\n}\n");
+    write("codegen/jolt.build", "task codegen {\n  param os: string = config.os\n}\n");
+    auto r = run({"fw@cortex-m4-gcc"});
+    EXPECT_EQ(r.exit_code, 0) << errors(r);
+    EXPECT_EQ(names(r), (V{"codegen:os=linux@cortex-m4-gcc.exec", "fw@cortex-m4-gcc"}));
+}
+
+TEST_F(SessionTest, DSL007_S05_RequiringAnUnknownTaskIsAnError) {
+    write("app/jolt.build", "task app {\n  # 2\n  requires = [nosuchlib]\n}\n");
+    auto r = run({"app"});
+    EXPECT_EQ(r.exit_code, 1);
+    EXPECT_NE(errors(r).find("app/jolt.build:3:"), std::string::npos) << errors(r);
+    EXPECT_NE(errors(r).find("\"nosuchlib\""), std::string::npos) << errors(r);
+}

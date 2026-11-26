@@ -51,6 +51,7 @@ void Build::startReadyLocked() {
         if (job->info.state != State::ready) continue;
         if (stopped_ && !job->spec.runs_after_stop) continue;
         job->info.state = State::running;
+        job->info.started = ++seq_;
         ++active_;
         JobId id = job->info.id;
         auto run = job->spec.run;
@@ -87,6 +88,7 @@ void Build::finish(JobId id, JobError err) {
     std::lock_guard lock(mu_);
     Job& job = *jobs_[id];
     --active_;
+    job.info.finished = ++seq_;
     if (err) {
         job.info.state = State::failed;
         job.info.error = *err;

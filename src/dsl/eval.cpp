@@ -217,10 +217,24 @@ private:
     Value lookup(const Expr& e, const Scope& scope) const {
         if (!e.parts.empty()) fail(e.pos, "a name pattern can only name a task");
         if (const Value* v = scope.Find(e.text)) return *v;
+        if (e.text == "config") fail(e.pos, "read a configuration attribute as config.<name>, as config.os");
         fail(e.pos, std::format("unknown name \"{}\"", e.text));
     }
 
+    // config.<attribute>, with dotted attributes such as toolchain.version
+    // read as one name (DSL-005), and the read recorded (DSL-006).
+    Value configRead(const std::string& attr, Pos pos) const {
+        if (!ctx_.config) fail(pos, "no configuration applies here");
+        auto it = ctx_.config->attrs.find(attr);
+        if (it == ctx_.config->attrs.end()) {
+            fail(pos, std::format("the configuration \"{}\" has no attribute \"{}\"", ctx_.config->name, attr));
+        }
+        if (ctx_.config_reads) ctx_.config_reads->insert(attr);
+        return it->second;
+    }
+
     Value member(const Expr& e, const Scope& scope) {
+        if (std::string d = dotted(e); d.starts_with("config.") && !scope.Find("config")) return configRead(d.substr(7), e.pos);
         Value base = Eval(*e.args[0], scope);
         const std::string& m = e.text;
         if (base.kind == Value::Kind::path) {

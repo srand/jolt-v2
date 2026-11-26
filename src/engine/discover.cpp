@@ -25,11 +25,18 @@ std::variant<fs::path, std::string> FindWorkspace(const fs::path& start, const s
 namespace {
 
 void addDirectory(Build& b, std::shared_ptr<const DiscoverOptions> opts, const std::string& rel) {
+    if (opts->job_added) opts->job_added();
     b.Add(JobSpec{
         "discover",
         rel.empty() ? std::string(".") : rel,
         {},
         [opts, rel](JobContext& ctx) -> JobError {
+            struct Done {
+                const DiscoverOptions& o;
+                ~Done() {
+                    if (o.job_done) o.job_done();
+                }
+            } done{*opts};
             fs::path dir = rel.empty() ? opts->root : opts->root / rel;
             if (opts->before_listing) opts->before_listing(rel);
             std::error_code ec;

@@ -25,6 +25,9 @@ struct DiscoverOptions {
     std::function<void(JobContext&, const std::string&)> on_recipe;
     // Called before a directory is listed; for tests.
     std::function<void(const std::string&)> before_listing;
+    // Called when a directory's job is added, and when it has finished.
+    std::function<void()> job_added;
+    std::function<void()> job_done;
 };
 
 // Adds the jobs that walk the workspace: one per directory, each adding the

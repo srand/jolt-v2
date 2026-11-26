@@ -54,6 +54,10 @@ struct JobInfo {
     std::string name;
     State state = State::pending;
     std::string error;  // for a failed job
+    // When it started running and when it finished, as positions in one
+    // sequence of events of the build (0 if it hasn't).
+    std::size_t started = 0;
+    std::size_t finished = 0;
 };
 
 struct Options {
@@ -100,6 +104,7 @@ private:
     gopp::sync::Cond changed_{&mu_};
     std::vector<std::unique_ptr<Job>> jobs_;
     std::size_t active_ = 0;  // staging or running
+    std::size_t seq_ = 0;     // the build's event sequence
     bool stopped_ = false;    // a job failed, without keep_going
 
     void startReadyLocked();
