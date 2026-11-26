@@ -15,6 +15,8 @@
 | fingerprint | BLAKE3 hash of everything that influences a job's result, including the fingerprint format version (IDENT-001) | not: hash, digest, identity, key |
 | include record | The headers one compile read and their content hashes, stored in the cache under the compile's base fingerprint (IDENT-002) | not: manifest, depfile |
 | base fingerprint | A compile's fingerprint without header contents, with only the paths of its candidate headers (IDENT-002) | not: fingerprint |
+| workspace tree | Merkle tree of the BLAKE3 hashes of the workspace's files, indexed by the client and pushed to the shared cache's workspace object store for remote builds (DIST-001) | not: snapshot, checkout |
+| build priority | A build's rank for the scheduler, -10 to 10, capped by the token's role (DIST-001) | |
 | artifact | Cached output of a job, keyed by its fingerprint | not: output, package, result |
 | build | One `jolt build` invocation: its root jobs and every job they created | |
 | staging | Job state: assigned to a worker that is preparing its sandbox and fetching its inputs | not: running |
