@@ -3,7 +3,7 @@
   "title": "Find the workspace and discover its recipes",
   "type": "functional",
   "priority": "high",
-  "status": "draft",
+  "status": "approved",
   "intent": "A developer or CI pipeline can run jolt from anywhere inside a workspace and have every recipe in it found and parsed in parallel, without maintaining a list of recipe files by hand.",
   "preconditions": [
     "The client is run from a directory on the local file system."
