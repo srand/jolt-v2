@@ -5,6 +5,7 @@
 | Jolt | This product (working name "jopp") | |
 | legacy Jolt | The current Python implementation of Jolt, which this product replaces | not: Jolt |
 | workspace | Directory tree, marked by a `jolt.workspace` file at its root, that holds the recipes of one build | |
+| output directory | `.jolt` at the workspace root, where Jolt writes its output; never part of recipe discovery | |
 | recipe | A file named exactly `jolt.build`, at most one per directory | not: `*.jolt` (legacy Jolt's Python recipes) |
 | task | Named, parameterizable unit of work defined in a recipe | not: target, rule |
 | task instance | A task with all of its parameters bound | not: variant, configuration |

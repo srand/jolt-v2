@@ -1,0 +1,51 @@
+{
+  "id": "ENGINE-001",
+  "title": "Find the workspace and discover its recipes",
+  "type": "functional",
+  "priority": "high",
+  "status": "draft",
+  "intent": "A developer or CI pipeline can run jolt from anywhere inside a workspace and have every recipe in it found and parsed in parallel, without maintaining a list of recipe files by hand.",
+  "preconditions": [
+    "The client is run from a directory on the local file system."
+  ],
+  "rules": [
+    "The workspace root is the nearest directory, starting at the current directory and walking up through its parents, that contains a file named jolt.workspace.",
+    "If neither the current directory nor any parent contains jolt.workspace, the command fails with a non-zero exit code and the message \"no jolt.workspace found in <current directory> or any parent directory\".",
+    "Recipe discovery walks the directory tree under the workspace root and finds every file named exactly jolt.build. Each directory holds at most one recipe.",
+    "Directories listed as excluded in jolt.workspace are not walked, and recipes inside them are not part of the build.",
+    "The output directory, .jolt at the workspace root, is never walked, whether or not jolt.workspace excludes it.",
+    "A subdirectory that contains its own jolt.workspace is a separate workspace: the walk does not descend into it, and its recipes are not part of the build.",
+    "Symbolic links to directories are not followed, and a jolt.build that is a symbolic link is ignored.",
+    "Directories whose name starts with '.' are not walked.",
+    "If a directory under the workspace root can't be read, the build fails with an error naming that directory; it is never silently skipped.",
+    "Discovery runs on every build. No list of recipes from an earlier build is reused.",
+    "Each recipe that is found starts its own job that parses it, as soon as it is found, without waiting for the walk to finish (ADR-0004)."
+  ],
+  "invariants": [],
+  "scenarios": [
+    "ENGINE-001-S01",
+    "ENGINE-001-S02",
+    "ENGINE-001-S03",
+    "ENGINE-001-S04",
+    "ENGINE-001-S05",
+    "ENGINE-001-S06",
+    "ENGINE-001-S07",
+    "ENGINE-001-S08",
+    "ENGINE-001-S09",
+    "ENGINE-001-S10"
+  ],
+  "contracts": [],
+  "decisions": [
+    "ADR-0004"
+  ],
+  "verification": {
+    "required": [
+      "acceptance",
+      "unit",
+      "integration"
+    ]
+  },
+  "open_questions": [
+    "Syntax for listing excluded directories in jolt.workspace. Depends on the DSL capability."
+  ]
+}
