@@ -1,0 +1,49 @@
+{
+  "id": "DSL-013",
+  "title": "Choose values with a switch",
+  "type": "functional",
+  "priority": "high",
+  "status": "draft",
+  "intent": "Recipe authors choose values, dependencies, rules and generated tasks by a parameter or a configuration attribute with an explicit switch, replacing legacy Jolt's attribute decorators that built attribute names from parameter values.",
+  "preconditions": [
+    "The workspace contains a jolt.workspace file at its root."
+  ],
+  "rules": [
+    "switch <expression> { case <value>[, <value>...] { ... } ... [default { ... }] } may appear wherever the surrounding block's statements may appear: in tasks, components, file blocks, rules and classes, and nested in other switches.",
+    "Case values are literals. The first case whose values include the subject's value applies; there is no fall-through.",
+    "A case or default may contain anything the surrounding block allows, including assignments, use, requires, file blocks, export, nested switch, and, inside a class, task blocks.",
+    "If no case matches and there is no default, the switch adds nothing; this is not an error.",
+    "If the subject is a param with allowed values, a bool, or config.os, config.arch or config.toolchain, a case value outside the subject's possible values is an error naming the value, the subject and the location. The possible values of config.os, config.arch and config.toolchain are fixed lists built into Jolt, the same in every workspace: os is linux, macos, windows or none; toolchain is gcc, clang or msvc; arch is amd64 or arm64, plus the bare-metal architectures still to be listed.",
+    "The same value appearing in two cases of one switch is an error naming the value and both cases.",
+    "Cases don't have to cover all possible values.",
+    "Evaluating a switch on config.<attr> counts as reading that attribute (DSL-006); attributes read only inside cases that didn't apply are not recorded."
+  ],
+  "invariants": [
+    "IDENT-INV-001"
+  ],
+  "scenarios": [
+    "DSL-013-S01",
+    "DSL-013-S02",
+    "DSL-013-S03",
+    "DSL-013-S04",
+    "DSL-013-S05",
+    "DSL-013-S06",
+    "DSL-013-S07",
+    "DSL-013-S08",
+    "DSL-013-S09",
+    "DSL-013-S10"
+  ],
+  "contracts": [],
+  "decisions": [
+    "ADR-0007"
+  ],
+  "verification": {
+    "required": [
+      "acceptance",
+      "unit"
+    ]
+  },
+  "open_questions": [
+    "Which bare-metal architectures the built-in arch list contains besides amd64 and arm64 (DSL-005's example uses armv7em)."
+  ]
+}

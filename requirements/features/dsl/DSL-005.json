@@ -11,6 +11,7 @@
   "rules": [
     "A configuration is defined in jolt.workspace with config <name> { ... }.",
     "os, arch and toolchain are required attributes; a configuration that lacks one is an error naming the configuration and the attribute.",
+    "The values of os, arch and toolchain must come from the fixed lists built into Jolt (DSL-013); any other value is an error naming the configuration, the attribute and the value.",
     "toolchain.version and sysroot are standard optional attributes, and any other attribute name is allowed.",
     "A configuration has an execution platform, written exec { os = ...  arch = ... }. It defaults to the configuration's own os and arch, and is required when os = \"none\"; a configuration with os = \"none\" and no exec block is an error.",
     "Recipes and rules read attributes as config.<name>. Reading an attribute that the configuration doesn't define is an evaluation error naming the attribute and the configuration.",
