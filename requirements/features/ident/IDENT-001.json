@@ -1,0 +1,53 @@
+{
+  "id": "IDENT-001",
+  "title": "Compute a job's fingerprint identically on every machine",
+  "type": "functional",
+  "priority": "critical",
+  "status": "approved",
+  "intent": "Everyone who shares the cache gets a hit whenever a job's influences are the same, whichever machine, OS or Jolt release computed the fingerprint, and workers can recompute and check the client's fingerprint exactly (ADR-0006).",
+  "preconditions": [],
+  "rules": [
+    "A job's fingerprint is the 256-bit BLAKE3 hash (ADR-0009) of a canonical encoding of its fingerprint format version and of exactly the influences IDENT-INV-001 lists. It is written as 64 lower-case hexadecimal characters.",
+    "The same influences give the same fingerprint on every machine and OS, and in every Jolt release with the same fingerprint format version.",
+    "The encoding is unambiguous: every value is encoded with its type and length, so two different sets of influences never have the same encoding.",
+    "A file is identified by its path, its content and whether it is executable. The path is relative to the workspace root for declared inputs and to the artifact's root for files of dependency artifacts, with / as separator and its case preserved. The content is identified by the BLAKE3 hash of its bytes, with no line-ending or other normalization.",
+    "On Linux and macOS a file is executable if its owner execute bit is set. On Windows no file is executable. A worker uses the executable flag of each file as staged, not the flag on its own file system (ADR-0006).",
+    "A file's timestamps, owner, group and permissions other than the executable flag never change a fingerprint.",
+    "A symbolic link among the inputs is identified by its path and its target string, and is never followed.",
+    "Collections without an inherent order are sorted before encoding: declared inputs and files of dependency artifacts by path in UTF-8 byte order, and declared environment variables and recorded configuration attributes by name. Command arguments and dependency order (DSL-009) keep their declared order.",
+    "A toolchain's identity is its kind (gcc, clang or msvc); its version as the driver reports it; the content hash of the driver and of every program and toolchain library the driver runs for compiling, assembling, archiving and linking (for example cc1plus, as, ld, cl.exe, c1xx.dll and link.exe); the files of its default include directories and of the configuration's sysroot, identified as above with paths relative to each directory; and the C and C++ runtime files the driver reports for linking (for example libc.so, libstdc++.so and crt1.o).",
+    "Default library directories are not part of a toolchain's identity, except for the runtime files the previous rule names.",
+    "Each machine computes a toolchain's identity once and reuses it until the size or modification time of one of the files it covers changes.",
+    "The fingerprint format version is an integer, 1 in the first release. It is part of every fingerprint, and changes only when a Jolt release changes how fingerprints are computed or what a primitive does with the same influences. Upgrading Jolt without a format change keeps every fingerprint."
+  ],
+  "invariants": [
+    "IDENT-INV-001",
+    "CACHE-INV-001",
+    "CACHE-INV-004"
+  ],
+  "scenarios": [
+    "IDENT-001-S01",
+    "IDENT-001-S02",
+    "IDENT-001-S03",
+    "IDENT-001-S04",
+    "IDENT-001-S05",
+    "IDENT-001-S06",
+    "IDENT-001-S07",
+    "IDENT-001-S08",
+    "IDENT-001-S09",
+    "IDENT-001-S10"
+  ],
+  "contracts": [],
+  "decisions": [
+    "ADR-0006",
+    "ADR-0009"
+  ],
+  "verification": {
+    "required": [
+      "acceptance",
+      "unit",
+      "integration"
+    ]
+  },
+  "open_questions": []
+}

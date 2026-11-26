@@ -1,0 +1,84 @@
+@IDENT-001
+Feature: Compute a job's fingerprint identically on every machine
+  As anyone who shares the cache
+  I want equal influences to give equal fingerprints everywhere
+  So that cache hits are shared and workers can check fingerprints exactly
+
+  Background:
+    Given a workspace whose default configuration is "linux-amd64-gcc"
+    And a task "gen" whose job declares the inputs "gen/a.txt" and "gen/b.txt" and runs ["${python3}", "gen.py"]
+
+  @IDENT-001-S01
+  Scenario: The fingerprint is a 64-character BLAKE3 hash
+    When the fingerprint of the job is computed
+    Then it is 64 lower-case hexadecimal characters
+
+  @IDENT-001-S02
+  Scenario: Different machines and checkout paths give the same fingerprint
+    Given the same commit is checked out at "/home/alice/ws" on one Linux machine and at "/srv/ci/ws" on another
+    And both machines have identical toolchains and python3
+    When each machine computes the fingerprint of the job
+    Then the fingerprints are equal
+
+  @IDENT-001-S03
+  Scenario: A Windows client and a Linux worker agree on a Linux job's fingerprint
+    Given a Windows client computes the fingerprint of the job using the toolchain identity the worker reported
+    When a Linux worker recomputes the fingerprint from what it staged
+    Then the fingerprints are equal
+
+  @IDENT-001-S04
+  Scenario Outline: What changes a fingerprint
+    Given the fingerprint of the job is known
+    When <change>
+    Then the fingerprint <result>
+
+    Examples:
+      | change                                                   | result         |
+      | one byte of "gen/a.txt" changes                          | changes        |
+      | "gen/a.txt" is renamed to "gen/c.txt"                    | changes        |
+      | "gen/a.txt" gets its owner execute bit set               | changes        |
+      | "gen/a.txt" is touched without changing its content      | doesn't change |
+      | "gen/a.txt" gets group write permission                  | doesn't change |
+      | "gen/a.txt" is converted from LF to CRLF line endings     | changes        |
+      | the inputs are declared as ["gen/b.txt", "gen/a.txt"]    | doesn't change |
+      | the command's arguments are swapped                      | changes        |
+
+  @IDENT-001-S05
+  Scenario: A symbolic link input is identified by its target string
+    Given "gen/a.txt" is a symbolic link to "real.txt"
+    And the fingerprint of the job is known
+    When the content of "gen/real.txt" changes
+    Then the fingerprint doesn't change
+    But when the link is changed to point to "other.txt", the fingerprint changes
+
+  @IDENT-001-S06
+  Scenario: A changed system header changes the toolchain identity
+    Given a compile job of a task that uses rule.cxx.library
+    And its fingerprint is known
+    When a header in one of gcc's default include directories changes
+    Then the toolchain identity changes
+    And the compile job's fingerprint changes
+
+  @IDENT-001-S07
+  Scenario: An unrelated library install doesn't change the toolchain identity
+    Given the toolchain identity of gcc is known
+    When an unrelated shared library is added to "/usr/lib/x86_64-linux-gnu"
+    Then the toolchain identity doesn't change
+
+  @IDENT-001-S08
+  Scenario: A changed C++ runtime library changes the toolchain identity
+    Given the toolchain identity of gcc is known
+    When the libstdc++.so that gcc reports for linking changes
+    Then the toolchain identity changes
+
+  @IDENT-001-S09
+  Scenario: A Jolt upgrade without a format change keeps fingerprints
+    Given a fingerprint computed by one Jolt release with fingerprint format version 1
+    When a later Jolt release with fingerprint format version 1 computes the fingerprint of the same job
+    Then the fingerprints are equal
+
+  @IDENT-001-S10
+  Scenario: A new fingerprint format version changes every fingerprint
+    Given a fingerprint computed with fingerprint format version 1
+    When a Jolt release with fingerprint format version 2 computes the fingerprint of the same job
+    Then the fingerprints differ

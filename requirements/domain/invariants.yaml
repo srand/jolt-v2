@@ -15,13 +15,13 @@ invariants:
       SANDBOX-002 allows; and, on macOS and Windows, what the platform
       exceptions of SANDBOX-001 make readable (ADR-0008). No other exception is allowed without changing this
       invariant.
-    requirements: [DSL-003, DSL-006, DSL-008, DSL-012, DSL-013, DSL-014, DSL-015, ENGINE-004, SANDBOX-001, SANDBOX-002, CXX-001, SANDBOX-003]
+    requirements: [DSL-003, DSL-006, DSL-008, DSL-012, DSL-013, DSL-014, DSL-015, ENGINE-004, SANDBOX-001, SANDBOX-002, CXX-001, SANDBOX-003, IDENT-001]
     verification: [unit, integration]
   - id: CACHE-INV-001
     description: >-
       An artifact is reused only for a job whose fingerprint equals the
       artifact's key.
-    requirements: [ENGINE-004, ENGINE-005]
+    requirements: [ENGINE-004, ENGINE-005, IDENT-001]
     verification: [unit, integration]
   - id: CACHE-INV-002
     description: >-
@@ -55,5 +55,5 @@ invariants:
       program identities, target). If
       that fingerprint differs from the one the client sent, the job fails with
       an error naming the influences that differ, and nothing is published.
-    requirements: []
+    requirements: [IDENT-001]
     verification: [unit, integration, security]

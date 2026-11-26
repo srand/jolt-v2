@@ -13,7 +13,7 @@
 | Artifact | The cached output of a job, keyed by its fingerprint. |
 | Build | One `jolt build` invocation: the root jobs it asked for and every job they created. |
 | Worker | A machine or process that runs jobs. It has an OS, an architecture and toolchains. |
-| Toolchain | An installed compiler suite (gcc, clang or msvc) with an identity: its version and the hash of its binary. |
+| Toolchain | An installed compiler suite (gcc, clang or msvc) with an identity: its kind, its version, the hashes of its programs and runtime files, and the contents of its default include directories and sysroot (IDENT-001). |
 
 <!-- OPEN: owners and key attributes of each entity. -->
 

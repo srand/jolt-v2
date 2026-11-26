@@ -12,7 +12,7 @@
 | task instance | A task with all of its parameters bound | not: variant, configuration |
 | job | Unit of scheduling and execution; may produce an artifact, create jobs, or both | not: action, step, executor |
 | rule | Reusable recipe logic (for example the builtin C/C++ rules) that tasks use; never runs by itself | not: task |
-| fingerprint | Hash of everything that influences a job's result | not: hash, digest, identity, key |
+| fingerprint | BLAKE3 hash of everything that influences a job's result, including the fingerprint format version (IDENT-001) | not: hash, digest, identity, key |
 | artifact | Cached output of a job, keyed by its fingerprint | not: output, package, result |
 | build | One `jolt build` invocation: its root jobs and every job they created | |
 | staging | Job state: assigned to a worker that is preparing its sandbox and fetching its inputs | not: running |
@@ -22,7 +22,7 @@
 | worker | Process that runs jobs, with an OS, an architecture and toolchains | not: executor, agent, node |
 | scheduler | Assigns ready jobs to workers | not: coordinator, master |
 | client | The `jolt` process that a developer or CI runs | not: CLI (as a component name) |
-| toolchain | Installed compiler suite (gcc, clang or msvc) identified by version and binary hash | |
+| toolchain | Installed compiler suite (gcc, clang or msvc), identified by its kind, version, the hashes of its programs and runtime files, and the contents of its default include directories and sysroot (IDENT-001) | |
 | configuration | Named set of attributes in `jolt.workspace`: target OS, architecture, toolchain, optional toolchain version and sysroot, any other attributes, and an execution platform | not: platform, profile, variant |
 | execution platform | The OS and architecture a configuration's jobs must run on (`exec`); defaults to the target's own | not: target, host |
 | resources | The CPUs, memory and time limit a job declares; used for scheduling and stopping hung jobs, never part of its fingerprint | not: requirements, limits, quota |
