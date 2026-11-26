@@ -47,7 +47,7 @@ invariants:
     description: >-
       No two Jolt components exchange data in clear text, and every request
       to the scheduler or cache is authenticated.
-    requirements: [DSL-011, CACHE-002, DIST-001]
+    requirements: [DSL-011, CACHE-002, DIST-001, SEC-001]
     verification: [unit, integration, security]
   - id: CACHE-INV-004
     description: >-

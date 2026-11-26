@@ -115,7 +115,8 @@ redeploy of the scheduler.
 - **Operator-issued tokens.** The cluster operator creates tokens with a
   server-side command (for example `jolt token create --role
   developer|ci|worker`). A token is a random secret shown once; the scheduler
-  and cache store only its hash. Tokens can be listed and revoked, and a
+  and cache each keep their own store of token hashes, and a token is
+  imported on the other server to be valid on both (SEC-001). Tokens can be listed and revoked, and a
   revoked token is refused on its next request. Tokens don't expire in the
   first release. The role sets the token's cache permission (developer: read;
   ci and worker: read+write), and only worker tokens may register a worker.

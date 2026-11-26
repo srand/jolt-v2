@@ -1,0 +1,52 @@
+{
+  "id": "SEC-001",
+  "title": "Authenticate every client and worker with a token over verified TLS",
+  "type": "functional",
+  "priority": "critical",
+  "status": "approved",
+  "intent": "Operators decide exactly who can read, publish, build or run jobs, with nothing ever sent in clear text or to an unverified server, and a leaked token can be found by secret scanners and revoked.",
+  "preconditions": [],
+  "rules": [
+    "Every connection between the client, scheduler, workers and shared cache uses TLS 1.3 (ADR-0010, SEC-INV-001). No configuration allows clear text, an older TLS version, or skipping certificate verification.",
+    "The scheduler and the shared cache each use a certificate chain and private key in PEM files that the operator configures. A server without them refuses to start, with an error naming what is missing. A server reloads them when the files change, without a restart.",
+    "Clients and workers verify a server's certificate against the OS's trusted root certificates, plus the certificates in the PEM file that jolt.workspace may name with ca = \"<path>\" in its workspace block, relative to the workspace root (DSL-011). A worker uses the CA file its configuration names. A certificate that doesn't verify ends the connection with an error naming the server and the reason; for the shared cache this makes it unreachable (CACHE-002).",
+    "A token is jolt_ followed by 43 base64url characters that encode 256 bits from the OS's secure random source.",
+    "The scheduler and the shared cache each keep their own token store, which holds only a hash of each token, with its id, role (developer, ci or worker) and creation time.",
+    "On a server's host, the operator manages that server's store with jolt token create --role <role>, which prints the new token once; jolt token import --role <role>, which reads an existing token from standard input, so that one token can be valid on both servers; jolt token list, which shows each token's id, role, creation time and last use, but never the token; and jolt token revoke <id>. Revoking on one server doesn't affect the other.",
+    "A server refuses a request whose token is missing, unknown or revoked, as unauthenticated. A revoked token is refused on its first request after the revocation.",
+    "Roles allow: on the shared cache, developer tokens to read, and ci and worker tokens to read and write (CACHE-002); on the scheduler, developer and ci tokens to submit builds, with the priority limits of DIST-001, and only worker tokens to register workers. A request the role doesn't allow is refused as permission denied, and the client's error names the role and what it doesn't allow.",
+    "A client or worker uses the token in the environment variable JOLT_TOKEN if it is set, and otherwise the token file: ~/.config/jolt/token on Linux and macOS (or $XDG_CONFIG_HOME/jolt/token if set), and %APPDATA%\\jolt\\token on Windows.",
+    "A token file that anyone but its owner can read or write (any group or other permission bit on Linux and macOS, or an ACL entry for another user on Windows) is refused, with an error naming the file and saying how to restrict it.",
+    "jolt login reads a token from standard input, without echoing it, and writes it to the token file with owner-only permissions. A token is never accepted as a command-line argument.",
+    "Without a token, the client treats the shared cache as unreachable (CACHE-002), with a warning saying no token is configured, and jolt build --remote exits with code 2 before the build starts, saying no token is configured.",
+    "A token never appears in output, logs, errors, fingerprints, artifacts or a job's environment (principles.md)."
+  ],
+  "invariants": [
+    "SEC-INV-001"
+  ],
+  "scenarios": [
+    "SEC-001-S01",
+    "SEC-001-S02",
+    "SEC-001-S03",
+    "SEC-001-S04",
+    "SEC-001-S05",
+    "SEC-001-S06",
+    "SEC-001-S07",
+    "SEC-001-S08",
+    "SEC-001-S09",
+    "SEC-001-S10",
+    "SEC-001-S11"
+  ],
+  "contracts": [],
+  "decisions": [
+    "ADR-0010"
+  ],
+  "verification": {
+    "required": [
+      "acceptance",
+      "integration",
+      "security"
+    ]
+  },
+  "open_questions": []
+}
