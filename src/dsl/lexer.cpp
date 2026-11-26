@@ -47,17 +47,34 @@ public:
     LexResult Run() {
         LexResult r;
         bool newline = false;
+        int newlines = 0;  // since the previous token or comment
+        std::vector<Comment> comments;
+        auto anythingBefore = [&] { return !r.tokens.empty() || !comments.empty(); };
         for (;;) {
             // White space, newlines and comments.
             while (i_ < s_.size()) {
                 char c = s_[i_];
                 if (c == '\n') {
                     newline = true;
+                    ++newlines;
                     advance();
                 } else if (c == ' ' || c == '\t' || c == '\r') {
                     advance();
                 } else if (c == '#') {
+                    Comment cm;
+                    cm.pos = pos_;
+                    advance();
+                    std::size_t start = i_;
                     while (i_ < s_.size() && s_[i_] != '\n') advance();
+                    cm.text = std::string(s_.substr(start, i_ - start));
+                    while (!cm.text.empty() && (cm.text.back() == ' ' || cm.text.back() == '\t' || cm.text.back() == '\r')) cm.text.pop_back();
+                    if (!newline && !r.tokens.empty() && comments.empty()) {
+                        r.tokens.back().trailing = std::move(cm);
+                    } else {
+                        cm.blank_before = newlines >= 2 && anythingBefore();
+                        comments.push_back(std::move(cm));
+                    }
+                    newlines = 0;
                 } else {
                     break;
                 }
@@ -65,7 +82,11 @@ public:
             Token t;
             t.pos = pos_;
             t.newline_before = newline;
+            t.blank_before = newlines >= 2 && anythingBefore();
+            t.comments_before = std::move(comments);
+            comments.clear();
             newline = false;
+            newlines = 0;
             if (i_ >= s_.size()) {
                 t.kind = Tok::eof;
                 t.end = pos_;

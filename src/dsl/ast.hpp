@@ -1,0 +1,143 @@
+// The syntax tree of recipe files (DSL-001). It keeps comments, blank lines
+// and the author's line breaks in lists and maps, which the formatter needs
+// (DSL-017).
+#pragma once
+
+#include "dsl/lexer.hpp"
+#include "dsl/source.hpp"
+
+#include <memory>
+#include <optional>
+#include <string>
+#include <vector>
+
+namespace jolt::dsl {
+
+struct Expr;
+using ExprPtr = std::unique_ptr<Expr>;
+
+// A piece of a string or a name pattern: literal text, or a ${...} expression.
+struct TemplatePart {
+    std::string text;  // literal text, escapes resolved (empty for an expression)
+    ExprPtr expr;      // the expression of a ${...}, or null
+};
+
+// What surrounds an element of a multi-line list or map, or a statement.
+struct Trivia {
+    std::vector<Comment> comments;  // on lines of their own, before it
+    bool blank_before = false;      // a blank line before it (or its first comment)
+    std::optional<Comment> trailing;
+};
+
+// key = value in a map, a binding or attributes.
+struct Entry {
+    std::string key;
+    bool key_is_string = false;
+    ExprPtr value;
+    Pos pos;
+    Trivia trivia;
+};
+
+struct Expr {
+    enum class Kind {
+        integer,        // text: digits
+        quantity,       // text: digits, unit: B, KiB, ..., s, min, h, as written
+        string,         // raw: as written between the quotes; parts
+        boolean,        // text: "true" or "false"
+        name,           // text: as written; parts if it is a pattern such as ${name}
+        member,         // args[0].text
+        call,           // args[0](args[1...])
+        binding,        // args[0] { entries }: a task with bound parameters
+        attributes,     // args[0] [entries]: [config = exec]
+        private_,       // private args[0]
+        not_,           // !args[0]
+        binary,         // args[0] op args[1]
+        conditional,    // args[0] ? args[1] : args[2]
+        list,           // [args...]
+        comprehension,  // [for text in args[0] if args[1]: args[2]]; args[1] may be null
+        map,            // { entries }
+        paren,          // (args[0])
+    };
+    Kind kind;
+    Pos pos;
+    std::string text;
+    std::string unit;
+    std::string raw;
+    std::string op;
+    std::vector<TemplatePart> parts;
+    std::vector<ExprPtr> args;
+    std::vector<Entry> entries;
+    std::vector<Trivia> item_trivia;  // for a multi-line list: one per element in args
+    bool multiline = false;           // a list or map with a line break after its "[" or "{"
+    Trivia closing;                   // comments before the closing "]" or "}" of a multi-line one
+};
+
+// A type in a param declaration: bool, list<path>, map<string, int>.
+struct Type {
+    std::string name;
+    std::vector<Type> args;
+    Pos pos;
+};
+
+struct Stmt;
+
+struct Body {
+    std::vector<Stmt> stmts;
+    Pos open;
+    Pos close;
+    bool one_line = false;  // written as { statement } on one line
+    std::optional<Comment> open_trailing;  // a comment after the "{" on its line
+    Trivia closing;         // comments before the closing "}"
+};
+
+struct SwitchCase {
+    std::vector<ExprPtr> values;  // empty for default
+    bool is_default = false;
+    Pos pos;
+    Body body;
+    Trivia trivia;
+};
+
+struct Stmt {
+    enum class Kind {
+        assign,    // target op value
+        block,     // keyword label { body }: task, rule, config, job, export, file, ...
+        param,     // param name: type [in allowed] [= value] [per_file]
+        use,       // use target [{ body }]
+        tool,      // tool name = task value
+        provides,  // provides name op value
+        for_each,  // for each name in value { body }
+        switch_,   // switch value { cases }
+        host,      // host name [{ body }]
+    };
+    Kind kind;
+    Pos pos;
+    Trivia trivia;
+    std::vector<std::string> target;  // assign: the dotted name; use: rule.cxx.library as parts
+    std::string op;                   // "=" or "+=", for assign and provides
+    std::string keyword;              // block
+    ExprPtr label;                    // block: a name, a dotted name pattern or a string; may be null
+    std::string name;                 // param, tool, provides, for_each, host
+    Type type;                        // param
+    ExprPtr allowed;                  // param
+    ExprPtr value;                    // assign, param default, tool, provides, for_each, switch subject
+    bool per_file = false;            // param
+    std::optional<Body> body;         // block, use, for_each, host
+    std::vector<SwitchCase> cases;    // switch
+};
+
+struct File {
+    std::string path;
+    FileKind kind = FileKind::build;
+    std::vector<Stmt> stmts;
+    Trivia closing;  // comments at the end of the file
+    // Comments in places the tree has no room for, such as between the parts
+    // of a statement that spans lines.
+    std::vector<Comment> stray;
+};
+
+// A compact rendering of a tree, for tests: (task app (= sources (list "main.cpp"))).
+std::string Dump(const File& f);
+std::string Dump(const Expr& e);
+
+}  // namespace jolt::dsl

@@ -1,0 +1,770 @@
+#include "dsl/parser.hpp"
+
+#include <array>
+#include <format>
+#include <string_view>
+#include <utility>
+
+namespace jolt::dsl {
+
+namespace {
+
+// Units of quantities (DSL-014). Decimal sizes and m are accepted here and
+// refused during evaluation, which can then suggest the right unit.
+constexpr std::array units = {
+    std::string_view("B"),  std::string_view("KiB"), std::string_view("MiB"), std::string_view("GiB"),
+    std::string_view("TiB"), std::string_view("KB"),  std::string_view("MB"),  std::string_view("GB"),
+    std::string_view("TB"), std::string_view("s"),   std::string_view("min"), std::string_view("h"),
+    std::string_view("m"),
+};
+
+bool isUnit(std::string_view s) {
+    for (auto u : units) {
+        if (u == s) return true;
+    }
+    return false;
+}
+
+struct ParseError {
+    Pos pos;
+    std::string message;
+};
+
+std::string found(const Token& t) {
+    switch (t.kind) {
+    case Tok::ident: return std::format("\"{}\"", t.text);
+    case Tok::integer: return std::format("\"{}\"", t.text);
+    case Tok::string: return "a string";
+    default: return Describe(t.kind);
+    }
+}
+
+ExprPtr makeExpr(Expr::Kind kind, Pos pos) {
+    auto e = std::make_unique<Expr>();
+    e->kind = kind;
+    e->pos = pos;
+    return e;
+}
+
+class Parser {
+public:
+    explicit Parser(std::vector<Token> tokens) : t_(std::move(tokens)), used_(t_.size()) {}
+
+    File ParseFile(const SourceFile& src) {
+        File f;
+        f.path = src.path;
+        f.kind = src.kind;
+        f.stmts = parseStmts(Tok::eof, /*first_on_open_line=*/false);
+        f.closing = leading(i_);
+        for (std::size_t k = 0; k < t_.size(); ++k) {
+            if (!used_[k].before) {
+                for (auto& c : t_[k].comments_before) f.stray.push_back(c);
+            }
+            if (!used_[k].trailing && t_[k].trailing) f.stray.push_back(*t_[k].trailing);
+        }
+        return f;
+    }
+
+    // Parses a whole token list as one expression: the inside of a ${...}.
+    ExprPtr ParseWholeExpr() {
+        if (at(Tok::eof)) fail(peek().pos, "expected an expression inside \"${...}\"");
+        auto e = parseExpr(true);
+        if (!at(Tok::eof)) fail(peek().pos, std::format("expected \"}}\" to end \"${{...}}\", found {}", found(peek())));
+        return e;
+    }
+
+private:
+    struct Used {
+        bool before = false;
+        bool trailing = false;
+    };
+    std::vector<Token> t_;
+    std::vector<Used> used_;
+    std::size_t i_ = 0;
+
+    [[noreturn]] void fail(Pos pos, std::string msg) { throw ParseError{pos, std::move(msg)}; }
+
+    const Token& peek(std::size_t ahead = 0) const {
+        std::size_t k = i_ + ahead;
+        return k < t_.size() ? t_[k] : t_.back();
+    }
+    const Token& next() {
+        const Token& t = t_[i_];
+        if (i_ + 1 < t_.size()) ++i_;
+        return t;
+    }
+    bool at(Tok k) const { return peek().kind == k; }
+    bool atWord(std::string_view w) const { return peek().kind == Tok::ident && peek().text == w; }
+
+    // Where an error about the next token is reported: just after the
+    // previous token if the next one is on a later line, so that a missing
+    // "]" is reported on the line it is missing from.
+    Pos errorPos() const {
+        if (peek().newline_before && i_ > 0) return t_[i_ - 1].end;
+        return peek().pos;
+    }
+
+    [[noreturn]] void expected(std::string what) {
+        fail(errorPos(), std::format("expected {}, found {}", what, found(peek())));
+    }
+
+    const Token& expect(Tok k, std::string what = {}) {
+        if (!at(k)) expected(what.empty() ? Describe(k) : what);
+        return next();
+    }
+
+    const Token& expectWord(std::string_view w) {
+        if (!atWord(w)) expected(std::format("\"{}\"", w));
+        return next();
+    }
+
+    const Token& expectName(std::string_view what) {
+        if (!at(Tok::ident)) expected(std::string(what));
+        return next();
+    }
+
+    Trivia leading(std::size_t k) {
+        Trivia tr;
+        if (k >= t_.size()) return tr;
+        tr.comments = t_[k].comments_before;
+        tr.blank_before = t_[k].comments_before.empty() ? t_[k].blank_before : t_[k].comments_before.front().blank_before;
+        used_[k].before = true;
+        return tr;
+    }
+
+    std::optional<Comment> trailingOf(std::size_t k) {
+        if (k >= t_.size() || !t_[k].trailing) return std::nullopt;
+        used_[k].trailing = true;
+        return t_[k].trailing;
+    }
+
+    // ---- statements
+
+    // Parses statements up to a token of kind end, which is not consumed.
+    // Each statement starts on its own line; with first_on_open_line, the
+    // first one may follow the "{" on its line, if it is the only one.
+    std::vector<Stmt> parseStmts(Tok end, bool first_on_open_line) {
+        std::vector<Stmt> out;
+        while (!at(end)) {
+            if (at(Tok::eof)) expected(Describe(end));
+            if (!peek().newline_before && !(out.empty() && (first_on_open_line || i_ == 0))) {
+                fail(peek().pos, "each statement needs its own line");
+            }
+            std::size_t start = i_;
+            Stmt s = parseStmt();
+            s.trivia = leading(start);
+            s.trivia.trailing = trailingOf(i_ - 1);
+            out.push_back(std::move(s));
+        }
+        return out;
+    }
+
+    bool atAssignment() const {
+        std::size_t k = 0;
+        if (peek(k).kind != Tok::ident) return false;
+        ++k;
+        while (peek(k).kind == Tok::dot && peek(k + 1).kind == Tok::ident) k += 2;
+        return peek(k).kind == Tok::assign || peek(k).kind == Tok::plus_assign;
+    }
+
+    Stmt parseStmt() {
+        Stmt s;
+        s.pos = peek().pos;
+        if (!at(Tok::ident)) expected("a statement");
+        if (atAssignment()) {
+            s.kind = Stmt::Kind::assign;
+            s.target.push_back(next().text);
+            while (at(Tok::dot)) {
+                next();
+                s.target.push_back(next().text);
+            }
+            s.op = next().kind == Tok::assign ? "=" : "+=";
+            s.value = parseExpr(true);
+            return s;
+        }
+        const std::string word = peek().text;
+        if (word == "param") return parseParam();
+        if (word == "use") return parseUse();
+        if (word == "tool") return parseTool();
+        if (word == "provides") return parseProvides();
+        if (word == "for") return parseForEach();
+        if (word == "switch") return parseSwitch();
+        if (word == "host") return parseHost();
+
+        // A block: keyword [label] { body }.
+        s.kind = Stmt::Kind::block;
+        s.keyword = next().text;
+        if (at(Tok::ident) && !peek().newline_before) {
+            s.label = parseDottedName();
+        } else if (at(Tok::string) && !peek().newline_before) {
+            const Token& t = next();
+            s.label = parseString(t);
+        }
+        if (!at(Tok::lbrace)) {
+            expected(s.label ? Describe(Tok::lbrace) : std::format("\"=\", \"+=\" or \"{{\" after \"{}\"", s.keyword));
+        }
+        s.body = parseBody();
+        return s;
+    }
+
+    // name or a.b.c, where each part may be a pattern such as ${name}.
+    ExprPtr parseDottedName() {
+        const Token& t = expectName("a name");
+        ExprPtr e = makeName(t);
+        while (at(Tok::dot) && !peek().newline_before) {
+            Pos p = next().pos;
+            const Token& m = expectName("a name after \".\"");
+            auto mem = makeExpr(Expr::Kind::member, p);
+            mem->text = m.text;
+            mem->args.push_back(std::move(e));
+            e = std::move(mem);
+        }
+        return e;
+    }
+
+    Body parseBody() {
+        Body b;
+        std::size_t open = i_;
+        b.open = expect(Tok::lbrace).pos;
+        b.open_trailing = trailingOf(open);
+        bool shares = !at(Tok::rbrace) && !peek().newline_before;
+        b.stmts = parseStmts(Tok::rbrace, shares);
+        if (shares && (b.stmts.size() > 1 || peek().newline_before)) {
+            fail(b.stmts.front().pos, "each statement needs its own line");
+        }
+        b.closing = leading(i_);
+        b.close = expect(Tok::rbrace).pos;
+        b.one_line = shares;
+        return b;
+    }
+
+    Stmt parseParam() {
+        Stmt s;
+        s.kind = Stmt::Kind::param;
+        s.pos = next().pos;  // param
+        s.name = expectName("the name of the parameter").text;
+        expect(Tok::colon, "\":\" and the parameter's type");
+        s.type = parseType();
+        if (atWord("in") && !peek().newline_before) {
+            next();
+            s.allowed = parseExpr(true);
+        }
+        if (at(Tok::assign) && !peek().newline_before) {
+            next();
+            s.value = parseExpr(true);
+        }
+        if (atWord("per_file") && !peek().newline_before) {
+            next();
+            s.per_file = true;
+        }
+        return s;
+    }
+
+    Type parseType() {
+        Type ty;
+        ty.pos = peek().pos;
+        ty.name = expectName("a type").text;
+        if (at(Tok::lt)) {
+            next();
+            ty.args.push_back(parseType());
+            while (at(Tok::comma)) {
+                next();
+                ty.args.push_back(parseType());
+            }
+            expect(Tok::gt);
+        }
+        return ty;
+    }
+
+    Stmt parseUse() {
+        Stmt s;
+        s.kind = Stmt::Kind::use;
+        s.pos = next().pos;  // use
+        s.target.push_back(expectName("what to use, such as rule.cxx.library").text);
+        while (at(Tok::dot) && !peek().newline_before) {
+            next();
+            s.target.push_back(expectName("a name after \".\"").text);
+        }
+        if (at(Tok::lbrace)) s.body = parseBody();
+        return s;
+    }
+
+    Stmt parseTool() {
+        Stmt s;
+        s.kind = Stmt::Kind::tool;
+        s.pos = next().pos;  // tool
+        s.name = expectName("the name of the tool").text;
+        expect(Tok::assign);
+        expectWord("task");
+        s.value = parseExpr(true);
+        return s;
+    }
+
+    Stmt parseProvides() {
+        Stmt s;
+        s.kind = Stmt::Kind::provides;
+        s.pos = next().pos;  // provides
+        s.name = expectName("the name of the list it adds to").text;
+        if (!at(Tok::assign) && !at(Tok::plus_assign)) expected("\"=\" or \"+=\"");
+        s.op = next().kind == Tok::assign ? "=" : "+=";
+        s.value = parseExpr(true);
+        return s;
+    }
+
+    Stmt parseForEach() {
+        Stmt s;
+        s.kind = Stmt::Kind::for_each;
+        s.pos = next().pos;  // for
+        expectWord("each");
+        s.name = expectName("the name of the loop variable").text;
+        expectWord("in");
+        s.value = parseExpr(false);
+        s.body = parseBody();
+        return s;
+    }
+
+    Stmt parseSwitch() {
+        Stmt s;
+        s.kind = Stmt::Kind::switch_;
+        s.pos = next().pos;  // switch
+        s.value = parseExpr(false);
+        std::size_t open = i_;
+        expect(Tok::lbrace);
+        Body holder;
+        holder.open_trailing = trailingOf(open);
+        while (!at(Tok::rbrace)) {
+            if (at(Tok::eof)) expected(Describe(Tok::rbrace));
+            if (!peek().newline_before) fail(peek().pos, "each case needs its own line");
+            std::size_t start = i_;
+            SwitchCase c;
+            c.pos = peek().pos;
+            if (atWord("default")) {
+                next();
+                c.is_default = true;
+            } else if (atWord("case")) {
+                next();
+                c.values.push_back(parseCaseValue());
+                while (at(Tok::comma)) {
+                    next();
+                    c.values.push_back(parseCaseValue());
+                }
+            } else {
+                expected("\"case\" or \"default\"");
+            }
+            c.body = parseBody();
+            c.trivia = leading(start);
+            c.trivia.trailing = trailingOf(i_ - 1);
+            s.cases.push_back(std::move(c));
+        }
+        expect(Tok::rbrace);
+        return s;
+    }
+
+    ExprPtr parseCaseValue() {
+        const Token& t = peek();
+        if (t.kind == Tok::string) {
+            next();
+            return parseString(t);
+        }
+        if (t.kind == Tok::integer) {
+            next();
+            auto e = makeExpr(Expr::Kind::integer, t.pos);
+            e->text = t.text;
+            return e;
+        }
+        if (t.kind == Tok::ident && (t.text == "true" || t.text == "false")) {
+            next();
+            auto e = makeExpr(Expr::Kind::boolean, t.pos);
+            e->text = t.text;
+            return e;
+        }
+        expected("a literal value: a string, a number, true or false");
+    }
+
+    Stmt parseHost() {
+        Stmt s;
+        s.kind = Stmt::Kind::host;
+        s.pos = next().pos;  // host
+        s.name = expectName("the name of the host program").text;
+        if (at(Tok::lbrace)) s.body = parseBody();
+        return s;
+    }
+
+    // ---- expressions
+
+    // allow_braces: whether a "{" after a name binds parameters, as in
+    // lib { debug = true }. It doesn't where a block's body follows, as in
+    // switch x { ... } and for each p in ps { ... }.
+    ExprPtr parseExpr(bool allow_braces) {
+        auto c = parseOr(allow_braces);
+        if (at(Tok::question)) {
+            Pos p = next().pos;
+            auto e = makeExpr(Expr::Kind::conditional, p);
+            e->args.push_back(std::move(c));
+            e->args.push_back(parseExpr(allow_braces));
+            expect(Tok::colon, "\":\" and the value when the condition is false");
+            e->args.push_back(parseExpr(allow_braces));
+            e->pos = e->args[0]->pos;
+            return e;
+        }
+        return c;
+    }
+
+    ExprPtr binary(std::string op, ExprPtr l, ExprPtr r) {
+        auto e = makeExpr(Expr::Kind::binary, l->pos);
+        e->op = std::move(op);
+        e->args.push_back(std::move(l));
+        e->args.push_back(std::move(r));
+        return e;
+    }
+
+    ExprPtr parseOr(bool b) {
+        auto l = parseAnd(b);
+        while (at(Tok::or_)) {
+            next();
+            l = binary("||", std::move(l), parseAnd(b));
+        }
+        return l;
+    }
+
+    ExprPtr parseAnd(bool b) {
+        auto l = parseEq(b);
+        while (at(Tok::and_)) {
+            next();
+            l = binary("&&", std::move(l), parseEq(b));
+        }
+        return l;
+    }
+
+    ExprPtr parseEq(bool b) {
+        auto l = parseIn(b);
+        while (at(Tok::eq) || at(Tok::ne)) {
+            std::string op = next().kind == Tok::eq ? "==" : "!=";
+            l = binary(op, std::move(l), parseIn(b));
+        }
+        return l;
+    }
+
+    ExprPtr parseIn(bool b) {
+        auto l = parseAdd(b);
+        if (atWord("in") && !peek().newline_before) {
+            next();
+            l = binary("in", std::move(l), parseAdd(b));
+        }
+        return l;
+    }
+
+    ExprPtr parseAdd(bool b) {
+        auto l = parseUnary(b);
+        while (at(Tok::plus)) {
+            next();
+            l = binary("+", std::move(l), parseUnary(b));
+        }
+        return l;
+    }
+
+    ExprPtr parseUnary(bool b) {
+        if (at(Tok::not_)) {
+            Pos p = next().pos;
+            auto e = makeExpr(Expr::Kind::not_, p);
+            e->args.push_back(parseUnary(b));
+            return e;
+        }
+        return parsePostfix(b);
+    }
+
+    static bool isNameLike(const Expr& e) {
+        return e.kind == Expr::Kind::name || e.kind == Expr::Kind::member || e.kind == Expr::Kind::binding;
+    }
+
+    ExprPtr parsePostfix(bool allow_braces) {
+        auto e = parsePrimary(allow_braces);
+        for (;;) {
+            if (at(Tok::dot) && !peek().newline_before) {
+                Pos p = next().pos;
+                const Token& m = expectName("a name after \".\"");
+                auto mem = makeExpr(Expr::Kind::member, p);
+                mem->text = m.text;
+                mem->args.push_back(std::move(e));
+                e = std::move(mem);
+            } else if (at(Tok::lparen) && !peek().newline_before) {
+                Pos p = next().pos;
+                auto call = makeExpr(Expr::Kind::call, p);
+                call->args.push_back(std::move(e));
+                if (!at(Tok::rparen)) {
+                    call->args.push_back(parseExpr(true));
+                    while (at(Tok::comma)) {
+                        next();
+                        if (at(Tok::rparen)) break;
+                        call->args.push_back(parseExpr(true));
+                    }
+                }
+                expect(Tok::rparen, "\",\" or \")\"");
+                e = std::move(call);
+            } else if (allow_braces && at(Tok::lbrace) && !peek().newline_before &&
+                       (e->kind == Expr::Kind::name || e->kind == Expr::Kind::member)) {
+                Pos p = peek().pos;
+                auto bind = makeExpr(Expr::Kind::binding, p);
+                bind->args.push_back(std::move(e));
+                parseEntries(*bind, Tok::lbrace, Tok::rbrace);
+                e = std::move(bind);
+            } else if (at(Tok::lbracket) && !peek().newline_before && isNameLike(*e)) {
+                Pos p = peek().pos;
+                auto attrs = makeExpr(Expr::Kind::attributes, p);
+                attrs->args.push_back(std::move(e));
+                parseEntries(*attrs, Tok::lbracket, Tok::rbracket);
+                e = std::move(attrs);
+            } else {
+                return e;
+            }
+        }
+    }
+
+    ExprPtr parsePrimary(bool allow_braces) {
+        const Token& t = peek();
+        switch (t.kind) {
+        case Tok::integer: {
+            next();
+            if (at(Tok::ident) && !peek().newline_before && isUnit(peek().text)) {
+                auto e = makeExpr(Expr::Kind::quantity, t.pos);
+                e->text = t.text;
+                e->unit = next().text;
+                return e;
+            }
+            auto e = makeExpr(Expr::Kind::integer, t.pos);
+            e->text = t.text;
+            return e;
+        }
+        case Tok::string:
+            next();
+            return parseString(t);
+        case Tok::ident: {
+            if (t.text == "true" || t.text == "false") {
+                next();
+                auto e = makeExpr(Expr::Kind::boolean, t.pos);
+                e->text = t.text;
+                return e;
+            }
+            if (t.text == "private" && peek(1).kind == Tok::ident && !peek(1).newline_before) {
+                next();
+                auto e = makeExpr(Expr::Kind::private_, t.pos);
+                e->args.push_back(parsePostfix(allow_braces));
+                return e;
+            }
+            next();
+            return makeName(t);
+        }
+        case Tok::lbracket:
+            return parseList();
+        case Tok::lbrace: {
+            auto e = makeExpr(Expr::Kind::map, t.pos);
+            parseEntries(*e, Tok::lbrace, Tok::rbrace);
+            return e;
+        }
+        case Tok::lparen: {
+            next();
+            auto e = makeExpr(Expr::Kind::paren, t.pos);
+            e->args.push_back(parseExpr(true));
+            expect(Tok::rparen);
+            return e;
+        }
+        default:
+            expected("an expression");
+        }
+    }
+
+    ExprPtr parseList() {
+        const Token& open = next();  // [
+        auto e = makeExpr(Expr::Kind::list, open.pos);
+        e->multiline = peek().newline_before;
+        if (atWord("for")) {
+            e->kind = Expr::Kind::comprehension;
+            next();
+            e->text = expectName("the name of the loop variable").text;
+            expectWord("in");
+            e->args.push_back(parseOr(true));
+            if (atWord("if")) {
+                next();
+                e->args.push_back(parseOr(true));
+            } else {
+                e->args.push_back(nullptr);
+            }
+            expect(Tok::colon, "\":\" and the value of each element");
+            e->args.push_back(parseExpr(true));
+            expect(Tok::rbracket);
+            return e;
+        }
+        while (!at(Tok::rbracket)) {
+            std::size_t start = i_;
+            e->args.push_back(parseExpr(true));
+            Trivia tr = leading(start);
+            if (at(Tok::comma)) {
+                next();
+                tr.trailing = trailingOf(i_ - 1);
+            } else {
+                tr.trailing = trailingOf(i_ - 1);
+                e->item_trivia.push_back(std::move(tr));
+                break;
+            }
+            e->item_trivia.push_back(std::move(tr));
+        }
+        e->closing = leading(i_);
+        expect(Tok::rbracket, "\",\" or \"]\"");
+        return e;
+    }
+
+    // { key = value, ... } or [key = value, ...]
+    void parseEntries(Expr& e, Tok open, Tok close) {
+        expect(open);
+        e.multiline = peek().newline_before;
+        while (!at(close)) {
+            std::size_t start = i_;
+            Entry en;
+            en.pos = peek().pos;
+            if (at(Tok::ident)) {
+                en.key = next().text;
+            } else if (at(Tok::string)) {
+                en.key = next().text;
+                en.key_is_string = true;
+            } else {
+                expected(std::format("a key or {}", Describe(close)));
+            }
+            expect(Tok::assign, std::format("\"=\" after \"{}\"", en.key));
+            en.value = parseExpr(true);
+            en.trivia = leading(start);
+            bool more = at(Tok::comma);
+            if (more) next();
+            en.trivia.trailing = trailingOf(i_ - 1);
+            e.entries.push_back(std::move(en));
+            if (!more) break;
+        }
+        e.closing = leading(i_);
+        expect(close, std::format("\",\" or {}", Describe(close)));
+    }
+
+    // ---- strings and name patterns
+
+    ExprPtr makeName(const Token& t) {
+        auto e = makeExpr(Expr::Kind::name, t.pos);
+        e->text = t.text;
+        if (t.text.find("${") != std::string::npos) e->parts = parseTemplate(t.text, t.pos, false);
+        return e;
+    }
+
+    ExprPtr parseString(const Token& t) {
+        auto e = makeExpr(Expr::Kind::string, t.pos);
+        e->raw = t.text;
+        Pos content = t.pos;
+        ++content.col;  // the opening quote
+        e->parts = parseTemplate(t.text, content, true);
+        return e;
+    }
+
+    // Splits text (on one line, starting at pos) into literal text and
+    // ${...} expressions. In strings, \", \\, \n, \t and \$ are escapes.
+    std::vector<TemplatePart> parseTemplate(std::string_view s, Pos pos, bool escapes) {
+        std::vector<TemplatePart> parts;
+        std::string lit;
+        auto flush = [&] {
+            if (!lit.empty()) {
+                parts.push_back(TemplatePart{std::move(lit), nullptr});
+                lit.clear();
+            }
+        };
+        auto at = [&](std::size_t k) { return Pos{pos.line, pos.col + static_cast<int>(k)}; };
+        for (std::size_t k = 0; k < s.size();) {
+            char c = s[k];
+            if (escapes && c == '\\') {
+                char d = k + 1 < s.size() ? s[k + 1] : '\0';
+                switch (d) {
+                case '"': lit += '"'; break;
+                case '\\': lit += '\\'; break;
+                case 'n': lit += '\n'; break;
+                case 't': lit += '\t'; break;
+                case '$': lit += '$'; break;
+                default: fail(at(k), std::format("unknown escape \"\\{}\": expected \\\", \\\\, \\n, \\t or \\$", d));
+                }
+                k += 2;
+                continue;
+            }
+            if (c == '$' && k + 1 < s.size() && s[k + 1] == '{') {
+                std::size_t end = matchingBrace(s, k + 2);
+                flush();
+                std::string_view inner = s.substr(k + 2, end - (k + 2));
+                LexResult lr = Lex(inner, at(k + 2));
+                if (lr.error) fail(lr.error->first, lr.error->second);
+                Parser sub(std::move(lr.tokens));
+                parts.push_back(TemplatePart{{}, sub.ParseWholeExpr()});
+                k = end + 1;
+                continue;
+            }
+            lit += c;
+            ++k;
+        }
+        flush();
+        return parts;
+    }
+
+    // The index of the "}" that ends the ${...} whose content starts at k.
+    // The lexer has already checked that it exists.
+    static std::size_t matchingBrace(std::string_view s, std::size_t k) {
+        int depth = 1;
+        bool in_string = false;
+        for (; k < s.size(); ++k) {
+            char c = s[k];
+            if (in_string) {
+                if (c == '\\') ++k;
+                else if (c == '"') in_string = false;
+                continue;
+            }
+            if (c == '"') in_string = true;
+            else if (c == '{') ++depth;
+            else if (c == '}' && --depth == 0) return k;
+        }
+        return s.size();
+    }
+};
+
+// A jolt.build file may contain task and component blocks only (DSL-001).
+std::optional<SyntaxError> checkBuildFile(const File& f) {
+    for (const auto& s : f.stmts) {
+        if (s.kind == Stmt::Kind::block && (s.keyword == "task" || s.keyword == "component")) continue;
+        std::string msg;
+        if (s.kind == Stmt::Kind::block && s.keyword == "rule") {
+            msg = "rules belong in a .rules file, not in a jolt.build file";
+        } else if (s.kind == Stmt::Kind::block && s.keyword == "class") {
+            msg = "classes belong in a .classes file, not in a jolt.build file";
+        } else {
+            msg = "a jolt.build file may contain only task and component blocks";
+        }
+        return SyntaxError{f.path, s.pos, msg};
+    }
+    return std::nullopt;
+}
+
+}  // namespace
+
+ParseResult Parse(const SourceFile& src) {
+    ParseResult r;
+    LexResult lr = Lex(src.text);
+    if (lr.error) {
+        r.error = SyntaxError{src.path, lr.error->first, lr.error->second};
+        return r;
+    }
+    try {
+        Parser p(std::move(lr.tokens));
+        File f = p.ParseFile(src);
+        if (f.kind == FileKind::build) {
+            if (auto err = checkBuildFile(f)) {
+                r.error = std::move(err);
+                return r;
+            }
+        }
+        r.file = std::move(f);
+    } catch (const ParseError& e) {
+        r.error = SyntaxError{src.path, e.pos, e.message};
+    }
+    return r;
+}
+
+}  // namespace jolt::dsl
