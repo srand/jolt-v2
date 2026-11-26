@@ -1,0 +1,301 @@
+#include "cache/local.hpp"
+
+#include <algorithm>
+#include <cstdlib>
+#include <format>
+#include <fstream>
+#include <random>
+#include <sstream>
+
+#include <signal.h>
+#include <sys/statvfs.h>
+#include <unistd.h>
+
+namespace jolt::cache {
+
+namespace fs = std::filesystem;
+
+fs::path DefaultDirectory() {
+#if defined(__APPLE__)
+    const char* home = std::getenv("HOME");
+    return fs::path(home ? home : ".") / "Library/Caches/jolt";
+#elif defined(_WIN32)
+    const char* local = std::getenv("LOCALAPPDATA");
+    return fs::path(local ? local : ".") / "jolt";
+#else
+    if (const char* x = std::getenv("XDG_CACHE_HOME"); x && *x) return fs::path(x) / "jolt";
+    const char* home = std::getenv("HOME");
+    return fs::path(home ? home : ".") / ".cache/jolt";
+#endif
+}
+
+std::uint64_t LimitFor(std::uint64_t total) { return std::min(total / 10, std::uint64_t(100) << 30); }
+
+namespace {
+
+// Free bytes on the file system that holds p.
+std::optional<std::uint64_t> freeBytes(const fs::path& p) {
+    struct statvfs st;
+    if (::statvfs(p.c_str(), &st) != 0) return std::nullopt;
+    return static_cast<std::uint64_t>(st.f_bavail) * st.f_frsize;
+}
+
+}  // namespace
+
+std::uint64_t DefaultLimit(const fs::path& dir) {
+    struct statvfs st;
+    fs::path p = dir;
+    std::error_code ec;
+    while (!fs::exists(p, ec) && p.has_parent_path() && p != p.parent_path()) p = p.parent_path();
+    if (::statvfs(p.c_str(), &st) != 0) return std::uint64_t(100) << 30;
+    return LimitFor(static_cast<std::uint64_t>(st.f_blocks) * st.f_frsize);
+}
+
+namespace {
+
+constexpr const char* manifestName = "manifest";
+constexpr const char* outputName = "output";
+constexpr const char* usedName = "used";
+
+std::string randomSuffix() {
+    static thread_local std::mt19937_64 rng(std::random_device{}());
+    return std::format("{:016x}", rng());
+}
+
+bool processAlive(long pid) { return pid > 0 && (::kill(static_cast<pid_t>(pid), 0) == 0 || errno == EPERM); }
+
+std::optional<std::string> readAll(const fs::path& p) {
+    std::ifstream f(p, std::ios::binary);
+    if (!f) return std::nullopt;
+    std::stringstream ss;
+    ss << f.rdbuf();
+    return ss.str();
+}
+
+bool validFingerprint(const std::string& fp) {
+    return fp.size() == 64 && fp.find_first_not_of("0123456789abcdef") == std::string::npos;
+}
+
+}  // namespace
+
+std::variant<std::unique_ptr<LocalCache>, std::string> LocalCache::Open(const fs::path& dir, std::optional<std::uint64_t> limit) {
+    std::error_code ec;
+    fs::create_directories(dir / "artifacts", ec);
+    if (ec) return std::format("{}: can't create the local cache: {}", dir.string(), ec.message());
+    fs::create_directories(dir / "tmp", ec);
+    fs::create_directories(dir / "holds", ec);
+    // Readable and writable only by its owner (CACHE-001).
+    fs::permissions(dir, fs::perms::owner_all, fs::perm_options::replace, ec);
+    if (ec) return std::format("{}: can't restrict the local cache to its owner: {}", dir.string(), ec.message());
+
+    // Partial data of processes that died while storing (tmp/<pid>-<random>).
+    for (fs::directory_iterator it(dir / "tmp", ec), end; !ec && it != end; it.increment(ec)) {
+        std::string name = it->path().filename().string();
+        long pid = std::strtol(name.c_str(), nullptr, 10);
+        if (!processAlive(pid)) {
+            std::error_code rec;
+            fs::remove_all(it->path(), rec);
+        }
+    }
+    return std::unique_ptr<LocalCache>(new LocalCache(dir, limit ? *limit : DefaultLimit(dir)));
+}
+
+fs::path LocalCache::artifactDir(const std::string& fp) const { return dir_ / "artifacts" / fp.substr(0, 2) / fp; }
+
+void LocalCache::touch(const std::string& fp) {
+    std::ofstream(artifactDir(fp) / usedName, std::ios::trunc) << "";
+    std::error_code ec;
+    fs::last_write_time(artifactDir(fp) / usedName, fs::file_time_type::clock::now(), ec);
+}
+
+bool LocalCache::Has(const std::string& fp) {
+    if (!validFingerprint(fp)) return false;
+    std::error_code ec;
+    if (!fs::is_regular_file(artifactDir(fp) / manifestName, ec)) return false;
+    touch(fp);
+    return true;
+}
+
+std::optional<std::string> LocalCache::Store(const std::string& fp, const fs::path& src, const std::vector<std::string>& files,
+                                             const std::string& output) {
+    if (!validFingerprint(fp)) return std::format("not a fingerprint: {}", fp);
+    std::error_code ec;
+    if (fs::is_regular_file(artifactDir(fp) / manifestName, ec)) {
+        touch(fp);
+        return std::nullopt;  // already there; never replaced (CACHE-INV-003)
+    }
+
+    std::uint64_t bytes = output.size();
+    for (const auto& f : files) {
+        if (f.find('\n') != std::string::npos) return std::format("{}: an output's name can't contain a line break", f);
+        bytes += fs::file_size(src / f, ec);
+        if (ec) return std::format("{}: the output is missing: {}", f, ec.message());
+    }
+    // Room first, by evicting unheld artifacts (CACHE-001): within the limit,
+    // and on the disk.
+    if (Size() + bytes > limit_) evict(Size() + bytes - limit_);
+    if (auto free = freeBytes(dir_); free && *free < bytes) {
+        evict(bytes - *free);
+        if (auto again = freeBytes(dir_); again && *again < bytes) {
+            return std::format("{}: the local cache is out of space: {} bytes needed, {} free", dir_.string(), bytes, *again);
+        }
+    }
+
+    fs::path tmp = dir_ / "tmp" / std::format("{}-{}", ::getpid(), randomSuffix());
+    auto cleanup = [&] {
+        std::error_code rec;
+        fs::remove_all(tmp, rec);
+    };
+    fs::create_directories(tmp / "files", ec);
+    if (ec) return std::format("{}: can't store in the local cache: {}", dir_.string(), ec.message());
+    std::string manifest;
+    for (const auto& f : files) {
+        fs::path to = tmp / "files" / f;
+        fs::create_directories(to.parent_path(), ec);
+        fs::copy_file(src / f, to, fs::copy_options::overwrite_existing, ec);
+        if (ec) {
+            cleanup();
+            return std::format("{}: the local cache is out of space or can't be written ({} bytes needed): {}", dir_.string(), bytes,
+                               ec.message());
+        }
+        auto h = ident::HashFile(to);
+        if (!h) {
+            cleanup();
+            return std::format("{}: can't read the stored file", to.string());
+        }
+        bool exec = (fs::status(to, ec).permissions() & fs::perms::owner_exec) != fs::perms::none;
+        manifest += std::format("{} {} {} {}\n", exec ? 1 : 0, fs::file_size(to, ec), ident::Hex(*h), f);
+    }
+    {
+        std::ofstream(tmp / outputName, std::ios::binary) << output;
+        std::ofstream m(tmp / manifestName, std::ios::binary);
+        m << manifest;
+        if (!m) {
+            cleanup();
+            return std::format("{}: the local cache is out of space ({} bytes needed)", dir_.string(), bytes);
+        }
+    }
+    // Visible only once complete: one rename. If another build stored the
+    // same fingerprint meanwhile, its copy is kept.
+    fs::create_directories(artifactDir(fp).parent_path(), ec);
+    fs::rename(tmp, artifactDir(fp), ec);
+    if (ec) cleanup();
+    touch(fp);
+    return std::nullopt;
+}
+
+std::variant<Artifact, std::string> LocalCache::Read(const std::string& fp) {
+    auto m = readAll(artifactDir(fp) / manifestName);
+    if (!m) return std::format("{}: not in the local cache", fp);
+    Artifact a;
+    std::istringstream in(*m);
+    std::string line;
+    while (std::getline(in, line)) {
+        std::istringstream ls(line);
+        int exec = 0;
+        std::string hex;
+        FileEntry e;
+        ls >> exec >> e.size >> hex;
+        std::getline(ls, e.path);
+        if (!e.path.empty() && e.path[0] == ' ') e.path.erase(0, 1);
+        if (hex.size() != 64) return std::format("{}: the artifact's manifest is damaged", fp);
+        for (std::size_t k = 0; k < 32; ++k) e.hash[k] = static_cast<std::uint8_t>(std::stoi(hex.substr(2 * k, 2), nullptr, 16));
+        e.executable = exec != 0;
+        a.files.push_back(std::move(e));
+    }
+    a.output = readAll(artifactDir(fp) / outputName).value_or("");
+    touch(fp);
+    return a;
+}
+
+std::optional<std::string> LocalCache::Extract(const std::string& fp, const fs::path& dest) {
+    auto r = Read(fp);
+    if (auto* e = std::get_if<std::string>(&r)) return *e;
+    const Artifact& a = std::get<Artifact>(r);
+    std::error_code ec;
+    for (const auto& f : a.files) {
+        fs::path from = artifactDir(fp) / "files" / f.path;
+        auto h = ident::HashFile(from);
+        if (!h || *h != f.hash) {
+            // Corrupt: removed, so that a later build rebuilds it (CACHE-001).
+            fs::remove_all(artifactDir(fp), ec);
+            return std::format("the artifact {} in the local cache is corrupt ({} doesn't match its hash); it was removed", fp, f.path);
+        }
+        fs::path to = dest / f.path;
+        fs::create_directories(to.parent_path(), ec);
+        fs::copy_file(from, to, fs::copy_options::overwrite_existing, ec);
+        if (ec) return std::format("{}: {}", to.string(), ec.message());
+    }
+    return std::nullopt;
+}
+
+void LocalCache::Hold(const std::string& fp, const std::string& build) {
+    std::error_code ec;
+    fs::create_directories(dir_ / "holds" / fp, ec);
+    std::ofstream(dir_ / "holds" / fp / build, std::ios::trunc) << "";
+}
+
+void LocalCache::Release(const std::string& fp, const std::string& build) {
+    std::error_code ec;
+    fs::remove(dir_ / "holds" / fp / build, ec);
+    fs::remove(dir_ / "holds" / fp, ec);  // only if empty
+}
+
+bool LocalCache::held(const std::string& fp) const {
+    std::error_code ec;
+    auto now = fs::file_time_type::clock::now();
+    for (fs::directory_iterator it(dir_ / "holds" / fp, ec), end; !ec && it != end; it.increment(ec)) {
+        auto t = fs::last_write_time(it->path(), ec);
+        if (!ec && now - t < HoldExpiry) return true;
+    }
+    return false;
+}
+
+std::uint64_t LocalCache::Size() {
+    std::uint64_t total = 0;
+    std::error_code ec;
+    for (fs::recursive_directory_iterator it(dir_ / "artifacts", ec), end; !ec && it != end; it.increment(ec)) {
+        if (it->is_regular_file(ec)) total += it->file_size(ec);
+    }
+    return total;
+}
+
+void LocalCache::evict(std::uint64_t need) {
+    struct Entry {
+        std::string fp;
+        fs::file_time_type used;
+        std::uint64_t size;
+    };
+    std::vector<Entry> all;
+    std::error_code ec;
+    for (fs::directory_iterator pre(dir_ / "artifacts", ec), end; !ec && pre != end; pre.increment(ec)) {
+        for (fs::directory_iterator it(pre->path(), ec); !ec && it != end; it.increment(ec)) {
+            std::string fp = it->path().filename().string();
+            std::uint64_t size = 0;
+            for (fs::recursive_directory_iterator f(it->path(), ec), fe; !ec && f != fe; f.increment(ec)) {
+                if (f->is_regular_file(ec)) size += f->file_size(ec);
+            }
+            auto used = fs::last_write_time(it->path() / usedName, ec);
+            if (ec) {
+                used = fs::file_time_type::min();
+                ec.clear();
+            }
+            all.push_back(Entry{fp, used, size});
+        }
+    }
+    std::sort(all.begin(), all.end(), [](const Entry& a, const Entry& b) { return a.used < b.used; });
+    std::uint64_t freed = 0;
+    for (const auto& e : all) {
+        if (freed >= need) break;
+        if (held(e.fp)) continue;  // never evicted while held; the cache stays over its limit instead
+        fs::remove_all(artifactDir(e.fp), ec);
+        freed += e.size;
+    }
+}
+
+void LocalCache::EvictToLimit() {
+    std::uint64_t size = Size();
+    if (size > limit_) evict(size - limit_);
+}
+
+}  // namespace jolt::cache

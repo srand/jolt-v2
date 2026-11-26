@@ -157,3 +157,10 @@ requirements:
         ref: tests/ident/ident_test.cpp#FingerprintTest
       - kind: unit
         ref: tests/ident/ident_test.cpp#BLAKE3
+  - id: CACHE-001
+    implementation:
+      - src/cache/local.hpp
+      - src/cache/local.cpp
+    evidence:
+      - kind: integration
+        ref: tests/cache/local_test.cpp#LocalCacheTest

@@ -1,0 +1,90 @@
+// The local cache (CACHE-001): one per user and machine, shared by every
+// build, checkout and local worker of that user.
+#pragma once
+
+#include "ident/hash.hpp"
+
+#include <chrono>
+#include <cstdint>
+#include <filesystem>
+#include <memory>
+#include <optional>
+#include <string>
+#include <variant>
+#include <vector>
+
+namespace jolt::cache {
+
+// The default location: $XDG_CACHE_HOME/jolt or ~/.cache/jolt on Linux,
+// ~/Library/Caches/jolt on macOS, %LOCALAPPDATA%\jolt on Windows.
+std::filesystem::path DefaultDirectory();
+
+// 10% of the file system that holds dir, at most 100 GiB.
+std::uint64_t DefaultLimit(const std::filesystem::path& dir);
+// The same rule for a file system of total bytes.
+std::uint64_t LimitFor(std::uint64_t total);
+
+struct FileEntry {
+    std::string path;  // relative to the artifact's root, with "/"
+    std::uint64_t size = 0;
+    ident::Digest hash{};
+    bool executable = false;
+};
+
+struct Artifact {
+    std::vector<FileEntry> files;
+    std::string output;  // the job's stdout and stderr (ENGINE-006)
+};
+
+// How long a hold lasts without being renewed (domain/README.md).
+inline constexpr std::chrono::seconds HoldExpiry{300};
+
+class LocalCache {
+public:
+    // Opens (creating it if needed, owner-only) the cache in dir, with a size
+    // limit in bytes (DefaultLimit if none), and removes partial data left by
+    // processes that no longer run.
+    static std::variant<std::unique_ptr<LocalCache>, std::string> Open(const std::filesystem::path& dir,
+                                                                        std::optional<std::uint64_t> limit = std::nullopt);
+
+    const std::filesystem::path& Dir() const { return dir_; }
+    std::uint64_t Limit() const { return limit_; }
+
+    // Whether the cache holds the complete artifact of fingerprint fp. A hit
+    // counts as a use.
+    bool Has(const std::string& fp);
+
+    // Stores the files of a job's output directory (paths relative to it)
+    // and its output under fp, atomically. An artifact that is already there
+    // is left unchanged (CACHE-INV-003). Evicts unheld artifacts first if the
+    // cache would go over its limit, and fails if the disk can't take it.
+    std::optional<std::string> Store(const std::string& fp, const std::filesystem::path& src, const std::vector<std::string>& files,
+                                     const std::string& output);
+
+    // The artifact's manifest and output; a use.
+    std::variant<Artifact, std::string> Read(const std::string& fp);
+
+    // Copies the artifact's files into dest, checking every file's hash. A
+    // corrupt artifact is removed, and the error says so (CACHE-001).
+    std::optional<std::string> Extract(const std::string& fp, const std::filesystem::path& dest);
+
+    // Holds protect artifacts from eviction while a build counts on them.
+    void Hold(const std::string& fp, const std::string& build);
+    void Release(const std::string& fp, const std::string& build);
+
+    // The bytes the cache's artifacts take, and eviction down to the limit.
+    std::uint64_t Size();
+    void EvictToLimit();
+
+private:
+    LocalCache(std::filesystem::path dir, std::uint64_t limit) : dir_(std::move(dir)), limit_(limit) {}
+    std::filesystem::path dir_;
+    std::uint64_t limit_;
+
+    std::filesystem::path artifactDir(const std::string& fp) const;
+    void touch(const std::string& fp);
+    bool held(const std::string& fp) const;
+    void evict(std::uint64_t need);
+};
+
+}  // namespace jolt::cache
