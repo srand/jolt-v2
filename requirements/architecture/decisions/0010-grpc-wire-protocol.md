@@ -1,6 +1,6 @@
 # ADR-0010: gRPC on go++ as the wire protocol between Jolt components
 
-- **Status:** proposed
+- **Status:** accepted
 - **Date:** 2026-11-26
 - **Requirements:** DIST-001, CACHE-002, ENGINE-004, ENGINE-006,
   IDENT-002; SEC-INV-001, CACHE-INV-004

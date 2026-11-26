@@ -6,10 +6,12 @@ on:
 - HTTP APIs: OpenAPI 3.1 (`openapi.yaml`)
 - Events and messages: AsyncAPI
 - Shared data shapes and files: JSON Schema
+- gRPC services between Jolt components: protobuf (`*.proto`, ADR-0010)
 
 Reference the requirement that motivates each operation or schema, using the
-`x-requirements` extension in OpenAPI and AsyncAPI, or `$comment` in JSON
-Schema:
+`x-requirements` extension in OpenAPI and AsyncAPI, `$comment` in JSON
+Schema, or a `// requirements: [...]` comment on each service and rpc in a
+`.proto` file:
 
 ```yaml
 paths:

@@ -39,9 +39,10 @@
   encoding/json and binary, crypto, archive, compress, ...) before anything
   else. Adding any other third-party library requires an accepted ADR.
 
-<!-- OPEN: wire protocol between client, scheduler, workers and cache. go++ has
-no gRPC or protobuf; decide by ADR (HTTP/2 with JSON or binary encoding on
-go++, or a gRPC library). -->
+- **Wire protocol: gRPC on go++** (ADR-0010). All traffic between the
+  client, scheduler, workers and shared cache is gRPC over TLS, implemented
+  as go++ `x/` ports of grpc-go and protobuf-go. Services are defined by
+  `.proto` files in `contracts/`.
 
 ## Quality attributes
 
