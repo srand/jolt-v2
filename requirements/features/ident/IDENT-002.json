@@ -1,0 +1,55 @@
+{
+  "id": "IDENT-002",
+  "title": "Fingerprint a compile by the headers it actually read",
+  "type": "functional",
+  "priority": "high",
+  "status": "approved",
+  "intent": "C++ developers editing a header rebuild only the compiles that include it, not every compile that could see it, while a cache hit is still never wrong, on Linux, macOS and Windows.",
+  "preconditions": [
+    "The job is a cxx.compile job (DSL-008)."
+  ],
+  "rules": [
+    "This requirement applies only to cxx.compile jobs. Every other job's fingerprint covers the contents of all its declared inputs (IDENT-001).",
+    "A compile job's candidate headers are every file in its task's headers list and in the headers artifacts of the dependencies it sees (DSL-009). Headers in the toolchain's default include directories and sysroot are covered by the toolchain identity instead (IDENT-001).",
+    "A compile job's base fingerprint is computed as in IDENT-001 from all its influences, except that each candidate header counts only by its path, not by its content.",
+    "A compile job's fingerprint, the key its artifact is published and looked up under, is the BLAKE3 hash of its base fingerprint and of the path and content hash of each candidate header it read, sorted by path.",
+    "The candidate headers a compile read are the ones its compiler reports as dependencies: the dependency file of gcc and clang (-MD), or the /showIncludes output of msvc.",
+    "When a compile job succeeds, the machine that ran it adds an include record (the path and content hash of each candidate header it read) under the base fingerprint. The record goes to the local cache, and to the shared cache if that machine may publish there (principles.md).",
+    "At most 16 include records are kept per base fingerprint. Adding one more drops the record that was least recently added or matched.",
+    "A compile job's lookup (ENGINE-004) reads the include records for its base fingerprint from the local cache, then from the shared cache. It takes the most recently added or matched first, and uses the first record in which every listed header has the same content hash as the job's candidate header now. That record gives the job's fingerprint, which is then looked up as in ENGINE-004. If no record matches, or the artifact isn't found, the lookup misses and the compile executes.",
+    "Adding, removing or renaming a candidate header changes the base fingerprint, so no earlier include record applies. This also covers a new header that shadows another one earlier in the include path.",
+    "Changing the content of a candidate header that a compile didn't read leaves that compile's fingerprint unchanged. Changing one it did read changes it.",
+    "A worker recomputes the base fingerprint from what it staged and fails the job if it differs from the client's (CACHE-INV-004). It computes the job's fingerprint itself from its compiler's report and the staged headers, and publishes the artifact and the include record only under those.",
+    "The fingerprint of a job that depends on a compile job is computed once the compile job's fingerprint is known: after one of its include records matches, or after it has executed."
+  ],
+  "invariants": [
+    "IDENT-INV-001",
+    "CACHE-INV-001",
+    "CACHE-INV-004"
+  ],
+  "scenarios": [
+    "IDENT-002-S01",
+    "IDENT-002-S02",
+    "IDENT-002-S03",
+    "IDENT-002-S04",
+    "IDENT-002-S05",
+    "IDENT-002-S06",
+    "IDENT-002-S07",
+    "IDENT-002-S08",
+    "IDENT-002-S09"
+  ],
+  "contracts": [],
+  "decisions": [
+    "ADR-0006",
+    "ADR-0007",
+    "ADR-0009"
+  ],
+  "verification": {
+    "required": [
+      "acceptance",
+      "unit",
+      "integration"
+    ]
+  },
+  "open_questions": []
+}

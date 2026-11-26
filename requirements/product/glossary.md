@@ -13,6 +13,8 @@
 | job | Unit of scheduling and execution; may produce an artifact, create jobs, or both | not: action, step, executor |
 | rule | Reusable recipe logic (for example the builtin C/C++ rules) that tasks use; never runs by itself | not: task |
 | fingerprint | BLAKE3 hash of everything that influences a job's result, including the fingerprint format version (IDENT-001) | not: hash, digest, identity, key |
+| include record | The headers one compile read and their content hashes, stored in the cache under the compile's base fingerprint (IDENT-002) | not: manifest, depfile |
+| base fingerprint | A compile's fingerprint without header contents, with only the paths of its candidate headers (IDENT-002) | not: fingerprint |
 | artifact | Cached output of a job, keyed by its fingerprint | not: output, package, result |
 | build | One `jolt build` invocation: its root jobs and every job they created | |
 | staging | Job state: assigned to a worker that is preparing its sandbox and fetching its inputs | not: running |
