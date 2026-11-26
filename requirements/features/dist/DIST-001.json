@@ -55,7 +55,8 @@
     "required": [
       "acceptance",
       "integration",
-      "security"
+      "security",
+      "performance"
     ]
   },
   "open_questions": []

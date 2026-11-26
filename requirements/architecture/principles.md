@@ -48,12 +48,12 @@
 
 ### Scale
 
-<!-- OPEN: all four scale targets. Candidates proposed during bootstrap, not
-yet confirmed:
-  - workspace: 10,000 recipes and 100,000 jobs in one build
-  - cluster: 200 workers and 50 concurrent builds
-  - scheduler: dispatches 5,000 jobs per second
-  - shared cache: 10 TB, single artifacts up to 10 GB -->
+Jolt must handle, with the performance of O1 and O2 in vision.md:
+
+- **Workspace:** 10,000 recipes and 100,000 jobs in one build.
+- **Cluster:** 200 workers and 50 concurrent builds.
+- **Scheduler:** dispatching 5,000 jobs per second.
+- **Shared cache:** 10 TB of storage, and single artifacts up to 10 GB.
 
 ### Local resource use
 

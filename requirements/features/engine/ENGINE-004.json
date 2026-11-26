@@ -50,7 +50,8 @@
     "required": [
       "acceptance",
       "unit",
-      "integration"
+      "integration",
+      "performance"
     ]
   },
   "open_questions": []
