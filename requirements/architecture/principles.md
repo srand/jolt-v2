@@ -1,0 +1,135 @@
+# Architecture principles and constraints
+
+## Hard constraints
+
+- **C++ on go++** (ADR-0001). Jolt is written in C++26 on top of the go++ framework
+  (`~/git/go++`), and uses its runtime, concurrency and standard library.
+- **Built with GCC 16** (ADR-0001). Jolt itself is compiled with GCC 16 for every target,
+  because go++ depends on its static reflection (P2996). Clang and MSVC are not
+  required to compile Jolt.
+- **Platforms per component.**
+
+  | Component | OS | Architecture |
+  | --- | --- | --- |
+  | Client | Linux, macOS, Windows | amd64, arm64 |
+  | Worker | Linux, macOS, Windows | amd64, arm64 |
+  | Scheduler | Linux, run as a container | amd64, arm64 |
+  | Shared cache | Linux, run as a container | amd64, arm64 |
+
+  A worker must run on the OS of the toolchain a job needs (for example msvc
+  jobs on Windows).
+- **Toolchains driven.** Builtin rules drive gcc, clang and msvc, using the
+  toolchains installed on the machine that runs the job.
+- **go++ backends are an external dependency** (ADR-0003). go++ is currently Linux x86-64
+  only. The macOS and Windows backends (and arm64 support) that the client and
+  workers need are built in the go++ project. Do not add platform shims in
+  Jolt to work around a missing go++ backend.
+- **Built by legacy Jolt** (ADR-0002). Jolt is built from source with legacy Jolt, through
+  `build.jolt` at the repository root, which fetches GCC 16 and go++'s
+  dependencies. Do not add CMake, Meson or another build system.
+
+- **License: GPLv2**, the same as legacy Jolt. Keep the BSD notices of any Go
+  sources that are ported.
+  <!-- OPEN: go++ has no license file; confirm its license is compatible with
+  GPLv2. -->
+
+## Preferences
+
+- **go++ first.** Use go++ packages (net/http with HTTP/2 and TLS,
+  encoding/json and binary, crypto, archive, compress, ...) before anything
+  else. Adding any other third-party library requires an accepted ADR.
+
+<!-- OPEN: wire protocol between client, scheduler, workers and cache. go++ has
+no gRPC or protobuf; decide by ADR (HTTP/2 with JSON or binary encoding on
+go++, or a gRPC library). -->
+
+## Quality attributes
+
+### Scale
+
+<!-- OPEN: all four scale targets. Candidates proposed during bootstrap, not
+yet confirmed:
+  - workspace: 10,000 recipes and 100,000 jobs in one build
+  - cluster: 200 workers and 50 concurrent builds
+  - scheduler: dispatches 5,000 jobs per second
+  - shared cache: 10 TB, single artifacts up to 10 GB -->
+
+### Local resource use
+
+On Linux, macOS and Windows, for developer machines and workers alike:
+
+- **CPU.** By default, at most one running job per logical CPU on a machine,
+  counted across all Jolt builds and workers on that machine, not per build.
+  The limit is configurable.
+- **Memory.** When available memory falls below a configured threshold, no
+  new jobs start on that machine until it recovers. Running jobs are never
+  killed for this.
+
+<!-- OPEN: default memory threshold. -->
+
+### Resilience
+
+Defaults below are configurable. Builds must survive flaky networks and a
+redeploy of the scheduler.
+
+- **Client resubmits.** If the scheduler is unreachable, or no longer knows
+  the build because it restarted, the client submits the build again: up to 8
+  attempts, waiting 1, 4, 10, 15, 20, 25, 35 and 40 s (about 150 s in total,
+  as in legacy Jolt). A successful attempt resets the count. After the last
+  attempt fails, the client exits non-zero with an error saying the scheduler
+  is unreachable. A resubmitted build doesn't redo finished work, because those
+  artifacts are already in the shared cache.
+- **Client reattaches.** If the scheduler is still running and only the
+  connection dropped, the client reattaches to the same build instead of
+  resubmitting it. The scheduler keeps a disconnected client's build for 180 s
+  before cancelling it.
+- **Workers reconnect.** Workers reconnect with the same backoff. A
+  disconnected worker keeps running its jobs and reports their results when it
+  reconnects. The scheduler treats a worker as lost after 60 s without
+  contact, and returns the jobs it was running to `ready`. A late result for a
+  job that was reassigned is ignored; CACHE-INV-003 makes a duplicate upload
+  harmless.
+- **Shared cache outage doesn't fail builds.** If the shared cache is
+  unreachable, lookups count as misses, nothing is uploaded, the client prints
+  one warning, and the build continues.
+- **Single instances.** The scheduler and shared cache run as single
+  instances, with no uptime target in the first release.
+
+## Trust boundaries and sensitive data
+
+- **Encrypted and authenticated everywhere** (SEC-INV-001). Every connection
+  between the client, scheduler, workers and cache uses TLS, and no
+  configuration allows clear text. Clients and workers authenticate with
+  tokens.
+- **Cache write permission is per token.** Each token carries either read or
+  read+write access to the shared cache. By default, developer clients get
+  read-only tokens, and workers and CI clients get read+write. A client
+  without write access publishes the artifacts it builds only to its local
+  cache. Reason: the machine that builds an artifact also computes its
+  fingerprint, so the shared cache can't detect a false one, and one bad
+  machine with write access could poison everyone's builds.
+- **Operator-issued tokens.** The cluster operator creates tokens with a
+  server-side command (for example `jolt token create --role
+  developer|ci|worker`). A token is a random secret shown once; the scheduler
+  and cache store only its hash. Tokens can be listed and revoked, and a
+  revoked token is refused on its next request. Tokens don't expire in the
+  first release. The role sets the token's cache permission (developer: read;
+  ci and worker: read+write), and only worker tokens may register a worker.
+- **Workers vouch for fingerprints** (CACHE-INV-004, ADR-0006). Jobs from any client,
+  including developers with read-only tokens, run on workers that can write to
+  the shared cache. So a worker never trusts the fingerprint the client sent:
+  it recomputes it from what it staged and publishes only under that. A
+  mismatch fails the job, with an error naming the influences that differ.
+  Inside the sandbox, a job may run arbitrary commands; the sandbox's
+  no-network rule limits the damage.
+- **Tokens are credentials.** They never appear in logs, error messages,
+  fingerprints or artifacts. Clients and workers keep them in a config file
+  readable only by the owning user (mode 0600 on Linux and macOS, an
+  owner-only ACL on Windows), or in an environment variable for CI.
+- **Source and artifacts are confidential to the cluster.** Only
+  authenticated tokens can read them. Any token with read access can read
+  everything; there is no per-project access control in the first release.
+- **No secrets in jobs.** Jobs receive no secrets (signing keys, registry
+  passwords) in the first release. The client doesn't forward its environment
+  variables into jobs, except those a recipe declares, and declared variables
+  are influences that become part of the fingerprint.

@@ -1,0 +1,22 @@
+# Checks that must pass before work is considered done. Schema: ../schemas/quality-gates.schema.json
+#
+# Only list commands that actually exist and work in this repository. Agents
+# will run every gate with required: true.
+#
+# Shape of the entries (this comment is an illustration, not configured gates):
+#
+#   - id: SPEC-CHECK
+#     description: Requirements workspace is consistent.
+#     command: [aint, check]
+#     required: true
+#   - id: UNIT-TESTS
+#     description: All unit tests pass.
+#     command: [go, test, ./...]
+#     required: true
+quality_gates:
+  - id: SPEC-CHECK
+    description: Requirements workspace is consistent.
+    command: [aint, check]
+    required: true
+# OPEN: add BUILD and UNIT-TESTS (googletest through legacy Jolt) as required
+# gates once build.jolt exists.

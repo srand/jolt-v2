@@ -1,0 +1,50 @@
+# Rules that must always hold, across features. Schema: ../schemas/invariants.schema.json
+invariants:
+  - id: IDENT-INV-001
+    description: >-
+      A job's fingerprint covers everything that can influence its result: its
+      commands, the contents of its declared inputs, the fingerprints of the
+      jobs it depends on, its bound parameters, the toolchain's identity, and
+      the target OS and architecture. Two jobs whose influences differ never
+      get the same fingerprint.
+    requirements: []
+    verification: [unit, integration]
+  - id: CACHE-INV-001
+    description: >-
+      An artifact is reused only for a job whose fingerprint equals the
+      artifact's key.
+    requirements: []
+    verification: [unit, integration]
+  - id: CACHE-INV-002
+    description: >-
+      Only a job that succeeded publishes an artifact. Partial output from a
+      failed or cancelled job is never published.
+    requirements: []
+    verification: [unit, integration]
+  - id: CACHE-INV-003
+    description: >-
+      A published artifact is immutable. A second upload with the same key
+      never replaces it.
+    requirements: []
+    verification: [unit, integration]
+  - id: ENGINE-INV-001
+    description: >-
+      The job graph is acyclic. A job that would create a cycle fails the
+      build, with an error naming the jobs in the cycle.
+    requirements: []
+    verification: [unit, integration]
+  - id: SEC-INV-001
+    description: >-
+      No two Jolt components exchange data in clear text, and every request
+      to the scheduler or cache is authenticated.
+    requirements: []
+    verification: [unit, integration, security]
+  - id: CACHE-INV-004
+    description: >-
+      A worker publishes an artifact to the shared cache only under a
+      fingerprint it computed itself from what it staged for the job (commands,
+      input contents, dependency fingerprints, toolchain identity, target). If
+      that fingerprint differs from the one the client sent, the job fails with
+      an error naming the influences that differ, and nothing is published.
+    requirements: []
+    verification: [unit, integration, security]
