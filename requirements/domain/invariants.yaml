@@ -31,7 +31,7 @@ invariants:
     description: >-
       The job graph is acyclic. A job that would create a cycle fails the
       build, with an error naming the jobs in the cycle.
-    requirements: []
+    requirements: [ENGINE-002]
     verification: [unit, integration]
   - id: SEC-INV-001
     description: >-

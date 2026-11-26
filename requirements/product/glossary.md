@@ -8,6 +8,7 @@
 | output directory | `.jolt` at the workspace root, where Jolt writes its output; never part of recipe discovery | |
 | recipe | A file named exactly `jolt.build`, at most one per directory | not: `*.jolt` (legacy Jolt's Python recipes) |
 | task | Named, parameterizable unit of work defined in a recipe | not: target, rule |
+| build request | A task to build, with parameter bindings and an optional configuration, as given to `jolt build` (for example `lib:debug=true@linux-amd64-gcc`); a bare `jolt build` requests the task named `default` | not: target |
 | task instance | A task with all of its parameters bound | not: variant, configuration |
 | job | Unit of scheduling and execution; may produce an artifact, create jobs, or both | not: action, step, executor |
 | rule | Reusable recipe logic (for example the builtin C/C++ rules) that tasks use; never runs by itself | not: task |
