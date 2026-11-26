@@ -1,0 +1,50 @@
+{
+  "id": "ENGINE-005",
+  "title": "Run jobs on the client's machine unless the build is sent to the cluster",
+  "type": "functional",
+  "priority": "high",
+  "status": "approved",
+  "intent": "A developer can build with no cluster at all, using the machine's CPUs and memory without overloading it, even when several builds run at once.",
+  "preconditions": [
+    "The build has jobs that execute (ENGINE-004)."
+  ],
+  "rules": [
+    "By default every job of a build runs on the client's machine, whether or not jolt.workspace configures a scheduler. With --remote, jobs are sent to the scheduler instead (DIST, not covered here).",
+    "jolt build --remote in a workspace whose jolt.workspace has no scheduler block (DSL-011) exits with code 2 before the build starts, with the error \"--remote needs a scheduler in jolt.workspace\".",
+    "A job that executes commands runs on the client's machine only if the machine's OS and architecture equal the job's execution platform and the machine has the job's toolchain, with the configured toolchain.version if the configuration sets one (DSL-005).",
+    "A job that the client's machine can't run fails, with an error naming the job, the execution platform and toolchain it needs, and the OS, architecture and toolchains the machine has. The build failure policy applies (ENGINE-003).",
+    "By default, at most one job that executes commands runs per logical CPU of the machine, counted across every Jolt build and worker on that machine, not per build. The limit is configurable (principles.md).",
+    "Jobs that only parse, instantiate, look up or fetch don't count toward the CPU limit, and run while it is reached.",
+    "When the machine's available memory is below the threshold, no new job that executes commands starts until available memory is at or above it again. Running jobs are never stopped for this. The default threshold is 10% of the machine's total RAM, and it is configurable (principles.md).",
+    "Staging a job locally puts its declared inputs and the dependency artifacts it reads into its sandbox (vision item 10). A dependency artifact that is in the shared cache but not the local cache is first fetched into the local cache. A fetch that fails returns the job to ready (ENGINE-003).",
+    "When a job that executes commands succeeds, its artifact is stored in the local cache under its fingerprint, so a later build's lookup hits locally (ENGINE-004)."
+  ],
+  "invariants": [
+    "CACHE-INV-001",
+    "CACHE-INV-002"
+  ],
+  "scenarios": [
+    "ENGINE-005-S01",
+    "ENGINE-005-S02",
+    "ENGINE-005-S03",
+    "ENGINE-005-S04",
+    "ENGINE-005-S05",
+    "ENGINE-005-S06",
+    "ENGINE-005-S07",
+    "ENGINE-005-S08",
+    "ENGINE-005-S09"
+  ],
+  "contracts": [],
+  "decisions": [
+    "ADR-0004",
+    "ADR-0005"
+  ],
+  "verification": {
+    "required": [
+      "acceptance",
+      "unit",
+      "integration"
+    ]
+  },
+  "open_questions": []
+}
