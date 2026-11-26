@@ -1,0 +1,50 @@
+// The lexer of the recipe syntax (DSL-001).
+#pragma once
+
+#include "dsl/source.hpp"
+
+#include <optional>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace jolt::dsl {
+
+enum class Tok {
+    eof,
+    ident,     // a name; may contain '-' and ${...} segments, as in linux-amd64-gcc or ${name}
+    integer,
+    string,    // text is the raw content between the quotes, escapes and ${...} unresolved
+    lbrace, rbrace, lbracket, rbracket, lparen, rparen,
+    comma, dot, colon, question,
+    assign,       // =
+    plus_assign,  // +=
+    plus,         // +
+    eq, ne,       // == !=
+    and_, or_,    // && ||
+    not_,         // !
+    lt, gt,       // < > (only in types: list<path>)
+};
+
+// A short description of a token kind for error messages, as "\"]\"".
+std::string Describe(Tok kind);
+
+struct Token {
+    Tok kind = Tok::eof;
+    std::string text;
+    Pos pos;               // where the token starts
+    Pos end;               // just after the token's last byte
+    bool newline_before = false;  // a newline separates it from the previous token
+};
+
+// Splits text into tokens. Comments (# to the end of the line) and white
+// space are skipped. base is the position of the text's first byte, so that
+// text taken from inside a string or a name reports positions in the file.
+// On an error, it returns the tokens before it and sets error.
+struct LexResult {
+    std::vector<Token> tokens;  // ends with an eof token
+    std::optional<std::pair<Pos, std::string>> error;
+};
+LexResult Lex(std::string_view text, Pos base = {});
+
+}  // namespace jolt::dsl
