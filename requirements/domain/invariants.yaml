@@ -9,12 +9,12 @@ invariants:
       architecture. Two jobs whose influences differ never
       get the same fingerprint. Known exceptions, accepted because they rarely
       change a result and fingerprinting them would rebuild needlessly: a
-      job's declared cpus and memory and the CPU count it sees (DSL-014,
-      SANDBOX-002); the contents of a host program's dirs (DSL-015); and the
+      job's declared cpus, memory and timeout and the CPU count it sees
+      (DSL-014, SANDBOX-002, SANDBOX-003); the contents of a host program's dirs (DSL-015); and the
       system files, devices, locale data and Windows registry keys that
       SANDBOX-002 allows. No other exception is allowed without changing this
       invariant.
-    requirements: [DSL-003, DSL-006, DSL-008, DSL-012, DSL-013, DSL-014, DSL-015, ENGINE-004, SANDBOX-001, SANDBOX-002, CXX-001]
+    requirements: [DSL-003, DSL-006, DSL-008, DSL-012, DSL-013, DSL-014, DSL-015, ENGINE-004, SANDBOX-001, SANDBOX-002, CXX-001, SANDBOX-003]
     verification: [unit, integration]
   - id: CACHE-INV-001
     description: >-
@@ -26,7 +26,7 @@ invariants:
     description: >-
       Only a job that succeeded publishes an artifact. Partial output from a
       failed or cancelled job is never published.
-    requirements: [ENGINE-003, ENGINE-005, SANDBOX-001]
+    requirements: [ENGINE-003, ENGINE-005, SANDBOX-001, SANDBOX-003]
     verification: [unit, integration]
   - id: CACHE-INV-003
     description: >-

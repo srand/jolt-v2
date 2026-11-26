@@ -1,0 +1,41 @@
+{
+  "id": "SANDBOX-003",
+  "title": "Stop a job that runs longer than its time limit",
+  "type": "functional",
+  "priority": "high",
+  "status": "approved",
+  "intent": "A developer or CI pipeline never waits forever on a hung job, and a hung job never ties up a worker's CPUs indefinitely.",
+  "preconditions": [
+    "A job that executes commands is running in a sandbox (SANDBOX-001)."
+  ],
+  "rules": [
+    "Every job that executes commands has a time limit: its timeout (DSL-014), 1 h by default.",
+    "The time is measured on the machine that runs the job, as wall-clock time from when the job becomes running until its command ends. Time spent pending, ready or staging doesn't count.",
+    "When a job passes its time limit, every process it started gets a request to terminate (SIGTERM on Linux and macOS, CTRL_BREAK_EVENT on Windows). Processes still running 10 s later are killed.",
+    "A job stopped for its time limit fails, with the error \"timed out after <timeout>\", for example \"timed out after 1 h\", naming the job. It is a job failure, not an infrastructure failure: it is never returned to ready or retried (ENGINE-003), and the build failure policy applies.",
+    "The output the job printed before it was stopped is shown and logged like that of any failed job (ENGINE-006).",
+    "A job stopped for its time limit never publishes an artifact (CACHE-INV-002).",
+    "The time limit applies the same way on the client's machine and on workers, on Linux, macOS and Windows."
+  ],
+  "invariants": [
+    "CACHE-INV-002",
+    "IDENT-INV-001"
+  ],
+  "scenarios": [
+    "SANDBOX-003-S01",
+    "SANDBOX-003-S02",
+    "SANDBOX-003-S03",
+    "SANDBOX-003-S04",
+    "SANDBOX-003-S05",
+    "SANDBOX-003-S06"
+  ],
+  "contracts": [],
+  "decisions": [],
+  "verification": {
+    "required": [
+      "acceptance",
+      "integration"
+    ]
+  },
+  "open_questions": []
+}

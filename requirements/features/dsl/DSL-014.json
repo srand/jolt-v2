@@ -1,22 +1,23 @@
 {
   "id": "DSL-014",
-  "title": "Declare the CPUs and memory a job needs",
+  "title": "Declare the CPUs, memory and time a job needs",
   "type": "functional",
   "priority": "medium",
   "status": "approved",
   "intent": "Rule and recipe authors can say that a job, such as an LTO link or a parallel test, needs several CPUs or a lot of memory, so that machines aren't overloaded and the job gets what it needs, without that capacity ever changing a fingerprint.",
   "preconditions": [],
   "rules": [
-    "A job block may contain resources { cpus = <int>  memory = <size> }. Both fields are optional. cpus defaults to 1, and a job without memory reserves none.",
-    "cpus must be an int of at least 1, and memory a size greater than 0 B. Any other value is an evaluation error naming the field, the value and its location.",
-    "A field other than cpus or memory in a resources block is an evaluation error naming the field and its location.",
+    "A job block may contain resources { cpus = <int>  memory = <size>  timeout = <duration> }. Every field is optional. cpus defaults to 1, a job without memory reserves none, and timeout defaults to 1 h (SANDBOX-003).",
+    "cpus must be an int of at least 1, memory a size greater than 0 B, and timeout a duration greater than 0 s. Any other value is an evaluation error naming the field, the value and its location.",
+    "A field other than cpus, memory or timeout in a resources block is an evaluation error naming the field and its location.",
     "size is a value type (DSL-002). A size literal is a non-negative integer followed by one of the units B, KiB, MiB, GiB or TiB, each 1024 times the previous one, for example 512 MiB or 12 GiB.",
     "A size literal with a decimal unit (KB, MB, GB or TB) is an evaluation error naming its location and suggesting the binary unit, for example \"12 GB: use 12 GiB\".",
+    "duration is a value type (DSL-002). A duration literal is a non-negative integer followed by s, min or h, for example 90 s, 30 min or 2 h. A duration written with m is an evaluation error naming its location and suggesting min.",
     "A resources block may read params and literals. Reading a configuration attribute (config.<name>) inside a resources block is an evaluation error naming the attribute and its location.",
     "A task may contain resources <kind> { ... }, which sets resources for every job of that kind that the rules it uses declare, and resources { ... } without a kind, which sets them for every job of the task. The kind is a primitive job kind (for example cxx.compile or cxx.link), or job for a plain job block.",
     "A resources block in a task naming a kind that isn't a primitive job kind or job is an evaluation error naming the kind and its location. Naming a kind that no job of the task has is allowed and has no effect.",
     "For each field, a job gets the value from the first of these that sets it: the task's resources block for the job's kind, the task's resources block without a kind, the job's own resources block, and the default.",
-    "A job's cpus and memory are never part of its fingerprint. Changing them leaves the fingerprints of every job unchanged (IDENT-INV-001).",
+    "A job's cpus, memory and timeout are never part of its fingerprint. Changing them leaves the fingerprints of every job unchanged (IDENT-INV-001).",
     "${cpus} is a placeholder that commands may use. It stays symbolic in the job and its fingerprint, and the machine that runs the job substitutes the number of CPUs the job was given (ENGINE-005)."
   ],
   "invariants": [
@@ -31,7 +32,8 @@
     "DSL-014-S06",
     "DSL-014-S07",
     "DSL-014-S08",
-    "DSL-014-S09"
+    "DSL-014-S09",
+    "DSL-014-S10"
   ],
   "contracts": [],
   "decisions": [

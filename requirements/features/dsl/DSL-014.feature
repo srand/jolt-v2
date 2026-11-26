@@ -1,5 +1,5 @@
 @DSL-014
-Feature: Declare the CPUs and memory a job needs
+Feature: Declare the CPUs, memory and time a job needs
   As a rule or recipe author
   I want to state how many CPUs and how much memory a job needs
   So that heavy jobs get what they need without overloading the machine or changing fingerprints
@@ -90,3 +90,16 @@ Feature: Declare the CPUs and memory a job needs
     When the task "app" is evaluated
     Then evaluation fails
     And the error names the kind "cxx.lnk" and "app/jolt.build" line 3
+
+  @DSL-014-S10
+  Scenario Outline: Duration literals
+    Given a resources block on line 5 of "build/rules/big.rules" with timeout = <value>
+    When a task using that rule is evaluated
+    Then <outcome>
+
+    Examples:
+      | value  | outcome                                                                  |
+      | 90 s   | the job's timeout is 90 seconds                                          |
+      | 2 h    | the job's timeout is 7200 seconds                                        |
+      | 30 m   | evaluation fails with an error naming line 5 and saying "30 m: use 30 min" |
+      | 0 s    | evaluation fails with an error naming "timeout" and the value 0 s        |
