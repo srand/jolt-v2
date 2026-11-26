@@ -1,0 +1,105 @@
+@ENGINE-003
+Feature: Move jobs through their states and end the build with one result
+  As a developer or CI pipeline
+  I want the build to react to failures and interrupts predictably and end with one result
+  So that I know what failed and can trust the exit code
+
+  Background:
+    Given a workspace "ws" whose default configuration is "linux-amd64-gcc"
+    And a task "lib" with a job "lib/compile-a"
+    And a task "app" that requires "lib", with a job "app/link" that depends on "lib/compile-a"
+    And an independent task "tool" with a job "tool/compile"
+
+  @ENGINE-003-S01
+  Scenario: A build in which every job succeeds
+    When the user runs "jolt build app tool" in "ws"
+    Then every job in the build is succeeded
+    And the build ends as succeeded
+    And the command exits with exit code 0
+
+  @ENGINE-003-S02
+  Scenario: A job waits until its dependencies have succeeded
+    Given "lib/compile-a" takes 10 seconds
+    When the user runs "jolt build app" in "ws"
+    Then "app/link" is pending until "lib/compile-a" is succeeded
+    And "app/link" becomes ready after "lib/compile-a" is succeeded
+
+  @ENGINE-003-S03
+  Scenario: An infrastructure failure during staging returns the job to ready
+    Given fetching the inputs of "tool/compile" fails once because the shared cache drops the connection
+    When the user runs "jolt build tool" in "ws"
+    Then "tool/compile" goes from staging back to ready
+    And "tool/compile" is assigned again and succeeds
+    And the build ends as succeeded
+
+  @ENGINE-003-S04
+  Scenario: A job that returns to ready a 4th time fails
+    Given staging "tool/compile" fails 4 times because its worker is lost
+    When the user runs "jolt build tool" in "ws"
+    Then "tool/compile" is failed
+    And its error names "tool/compile" and says its worker was lost
+    And the command exits with exit code 1
+
+  @ENGINE-003-S05
+  Scenario: A late result from a lost worker is ignored
+    Given "tool/compile" is running on worker "w1"
+    And the scheduler declares "w1" lost, and "tool/compile" is assigned to worker "w2"
+    When "w1" reports that "tool/compile" failed
+    Then "tool/compile" is still running on "w2"
+
+  @ENGINE-003-S06
+  Scenario: By default a failure stops scheduling and lets running jobs finish
+    Given "lib/compile-a" fails
+    And "tool/compile" is running when "lib/compile-a" fails
+    When the user runs "jolt build app tool" in "ws"
+    Then "tool/compile" finishes as succeeded and its artifact is published
+    And "app/link" is cancelled
+    And the build ends as failed
+    And the command exits with exit code 1
+
+  @ENGINE-003-S07
+  Scenario: Jobs created after a failure are added as cancelled
+    Given "lib/compile-a" fails
+    And a job that is running when "lib/compile-a" fails then creates a job "tool/extra"
+    When the user runs "jolt build app tool" in "ws"
+    Then "tool/extra" is added as cancelled and never assigned to a worker
+
+  @ENGINE-003-S08
+  Scenario: With --keep-going, jobs that don't depend on a failure still run
+    Given "lib/compile-a" fails
+    And "tool/compile" has not started when "lib/compile-a" fails
+    When the user runs "jolt build --keep-going app tool" in "ws"
+    Then "tool/compile" is succeeded
+    And "app/link" is cancelled
+    And the build ends as failed
+
+  @ENGINE-003-S09
+  Scenario: A failed build reports the failed jobs and the counts
+    Given "lib/compile-a" fails with the error "a.cpp:3: expected ';'"
+    When the user runs "jolt build --keep-going app tool" in "ws"
+    Then the report names the failed job "lib/compile-a" of "lib@linux-amd64-gcc" with the error "a.cpp:3: expected ';'"
+    And the report counts 1 failed and 1 cancelled job
+    And the report doesn't name "app/link"
+
+  @ENGINE-003-S10
+  Scenario: An interrupt lets running jobs finish and cancels the rest
+    Given "lib/compile-a" is running and "app/link" is pending
+    When the user presses Ctrl-C once
+    Then "lib/compile-a" finishes as succeeded and its artifact is published
+    And "app/link" is cancelled
+    And the command exits with exit code 130
+
+  @ENGINE-003-S11
+  Scenario: A second interrupt cancels the running jobs without publishing
+    Given "lib/compile-a" is running
+    And the user has pressed Ctrl-C once
+    When the user presses Ctrl-C again
+    Then "lib/compile-a" is cancelled
+    And no artifact is published for "lib/compile-a"
+    And the command exits with exit code 130
+
+  @ENGINE-003-S12
+  Scenario: An error before the build starts exits with code 2
+    Given a directory "elsewhere" with no jolt.workspace in it or any parent
+    When the user runs "jolt build" in "elsewhere"
+    Then the command exits with exit code 2

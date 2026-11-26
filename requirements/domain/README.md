@@ -45,8 +45,8 @@ Transitions:
 
 Time spent in `ready`, `staging` and `running` is measured separately.
 
-<!-- OPEN: a limit on how many times one job may be returned to `ready`
-before the build fails. -->
+A job may return to `ready` at most 3 times (configurable); the next
+infrastructure failure fails it (ENGINE-003).
 
 ### Build
 

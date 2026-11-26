@@ -1,0 +1,56 @@
+{
+  "id": "ENGINE-003",
+  "title": "Move jobs through their states and end the build with one result",
+  "type": "functional",
+  "priority": "high",
+  "status": "approved",
+  "intent": "A developer or CI pipeline gets a build that stops promptly on the first failure (or keeps going when asked), survives infrastructure hiccups without failing, and ends with one clear result, exit code and list of what failed.",
+  "preconditions": [
+    "Jobs have been added to the build (ENGINE-001, ENGINE-002)."
+  ],
+  "rules": [
+    "Every job is in exactly one of the states pending, ready, staging, running, succeeded, failed or cancelled, as defined in domain/README.md. succeeded, failed and cancelled are final; a job in a final state never changes state again.",
+    "A job is added as pending and becomes ready when every job it depends on has succeeded. A job with no dependencies becomes ready when it is added.",
+    "Only a ready job is assigned to a worker or the local executor, and it is then staging. It becomes running when its first command starts.",
+    "If staging fails because of infrastructure (an input or dependency artifact can't be fetched, or the worker is lost), the job returns to ready and can be assigned again. This is not a job failure.",
+    "If the scheduler declares a running job's worker lost, the job returns to ready. A result that the lost worker reports later for that job is ignored.",
+    "A job may return to ready at most 3 times (configurable). The next infrastructure failure fails the job, with an error naming the job and the last infrastructure cause.",
+    "A job fails when its command fails or it breaks a sandbox rule. A failed job never publishes an artifact (CACHE-INV-002).",
+    "By default, when a job fails the build stops scheduling: running jobs are allowed to finish and publish their artifacts if they succeed; staging, ready and pending jobs are cancelled; and jobs created afterwards are added as cancelled and never scheduled.",
+    "With --keep-going, the build keeps scheduling every job that doesn't depend, directly or transitively, on a failed job. Jobs that do are cancelled.",
+    "When the user interrupts the build (SIGINT, for example Ctrl-C, or SIGTERM), the build stops scheduling as on a failure: running jobs are allowed to finish and publish, and every other job that isn't final is cancelled. A second interrupt cancels the running jobs too; their partial output is never published (CACHE-INV-002).",
+    "The build ends when no job is staging or running and no job can become ready. It ends as succeeded if every job succeeded, and as failed otherwise.",
+    "When a build ends as failed, the client reports each failed job, named by its task instance in the form of ENGINE-002 (or by its recipe, for a job that parses a recipe), with its error, followed by the number of succeeded, failed and cancelled jobs. Cancelled jobs are counted but not listed.",
+    "jolt build exits with 0 when the build succeeded; 1 when it failed; 2 for an error found before the build starts, such as no jolt.workspace (ENGINE-001) or an invalid command line; and 130 when it was interrupted, whatever the state of its jobs."
+  ],
+  "invariants": [
+    "CACHE-INV-002"
+  ],
+  "scenarios": [
+    "ENGINE-003-S01",
+    "ENGINE-003-S02",
+    "ENGINE-003-S03",
+    "ENGINE-003-S04",
+    "ENGINE-003-S05",
+    "ENGINE-003-S06",
+    "ENGINE-003-S07",
+    "ENGINE-003-S08",
+    "ENGINE-003-S09",
+    "ENGINE-003-S10",
+    "ENGINE-003-S11",
+    "ENGINE-003-S12"
+  ],
+  "contracts": [],
+  "decisions": [
+    "ADR-0004",
+    "ADR-0005"
+  ],
+  "verification": {
+    "required": [
+      "acceptance",
+      "unit",
+      "integration"
+    ]
+  },
+  "open_questions": []
+}

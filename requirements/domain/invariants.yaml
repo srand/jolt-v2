@@ -19,7 +19,7 @@ invariants:
     description: >-
       Only a job that succeeded publishes an artifact. Partial output from a
       failed or cancelled job is never published.
-    requirements: []
+    requirements: [ENGINE-003]
     verification: [unit, integration]
   - id: CACHE-INV-003
     description: >-
