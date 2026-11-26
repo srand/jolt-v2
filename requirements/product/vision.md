@@ -121,3 +121,12 @@ own requirements before it is built; do not build them on speculation.
   into jobs without putting them into fingerprints or artifacts.
 - **Per-project access control.** Restricting which tokens can read which
   artifacts.
+- **Network access for jobs, including influences.** A job declares
+  `sandbox { network = true }` and may reach any host: for fetching files from
+  a server, or probing something outside the build (a server's ETag, a git
+  remote's revision, the current week), as legacy Jolt's influences do. Such
+  a job is never looked up or published for reuse, and its dependents use the
+  content hash of its output in place of its fingerprint, so they rebuild
+  exactly when what it fetched or printed changes. On cloud workers it can
+  reach metadata endpoints, so operators must firewall them or refuse network
+  jobs. Needs changes to SANDBOX-001, ENGINE-004, IDENT and the DSL.
