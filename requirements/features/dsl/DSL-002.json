@@ -3,7 +3,7 @@
   "title": "Check types during evaluation",
   "type": "functional",
   "priority": "high",
-  "status": "draft",
+  "status": "approved",
   "intent": "Recipe authors find type mistakes and paths that escape the workspace when the recipe is evaluated, with the location of the mistake, instead of through a wrong build.",
   "preconditions": [
     "The workspace contains a jolt.workspace file at its root."

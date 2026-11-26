@@ -3,7 +3,7 @@
   "title": "Evaluate recipes without hidden inputs",
   "type": "functional",
   "priority": "high",
-  "status": "draft",
+  "status": "approved",
   "intent": "Every build can trust that a recipe's evaluation depends only on what is recorded in fingerprints, so the cache never returns a result for different inputs and recipes evaluate the same on every machine.",
   "preconditions": [
     "The workspace contains a jolt.workspace file at its root."

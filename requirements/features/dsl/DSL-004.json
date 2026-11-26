@@ -3,7 +3,7 @@
   "title": "Define tasks with typed parameters and unique names",
   "type": "functional",
   "priority": "high",
-  "status": "draft",
+  "status": "approved",
   "intent": "Recipe authors define buildable tasks with parameters that the command line and other tasks can bind, and get an error instead of a silent override when two tasks share a name.",
   "preconditions": [
     "The workspace contains a jolt.workspace file at its root."

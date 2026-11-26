@@ -3,7 +3,7 @@
   "title": "Define named configurations in the workspace",
   "type": "functional",
   "priority": "high",
-  "status": "draft",
+  "status": "approved",
   "intent": "Developers and CI can build for several targets and toolchains by name, with one shared vocabulary per workspace, and rules can carry target-specific attributes beyond C++.",
   "preconditions": [
     "The workspace contains a jolt.workspace file at its root."

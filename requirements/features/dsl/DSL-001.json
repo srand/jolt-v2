@@ -3,7 +3,7 @@
   "title": "Parse recipe files and report syntax errors with their location",
   "type": "functional",
   "priority": "high",
-  "status": "draft",
+  "status": "approved",
   "intent": "Recipe authors get recipes that read the same everywhere and syntax errors that point at the exact place to fix, so a broken recipe costs seconds, not a debugging session.",
   "preconditions": [
     "The workspace contains a jolt.workspace file at its root."

@@ -3,7 +3,7 @@
   "title": "Declare dependencies that pass configuration down",
   "type": "functional",
   "priority": "high",
-  "status": "draft",
+  "status": "approved",
   "intent": "Recipe authors state what a task needs once, and dependencies are built for the right target automatically, while tools and cross-built parts can be built for a different configuration in the same build.",
   "preconditions": [
     "The workspace contains a jolt.workspace file at its root."

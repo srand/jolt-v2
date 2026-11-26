@@ -3,7 +3,7 @@
   "title": "Write rules that declare jobs and compose within a task",
   "type": "functional",
   "priority": "high",
-  "status": "draft",
+  "status": "approved",
   "intent": "Builtin maintainers and recipe authors write reusable build logic in the DSL, with every job's inputs, outputs and command declared explicitly, so builds are debuggable and the sandbox and fingerprints have what they need.",
   "preconditions": [
     "The workspace contains a jolt.workspace file at its root."

@@ -3,7 +3,7 @@
   "title": "Fingerprint only the configuration attributes a task reads",
   "type": "functional",
   "priority": "high",
-  "status": "draft",
+  "status": "approved",
   "intent": "Adding an attribute to a configuration for one kind of task doesn't rebuild everything else, while every attribute that does influence a task still changes its fingerprint.",
   "preconditions": [
     "The workspace contains a jolt.workspace file at its root."

@@ -3,7 +3,7 @@
   "title": "Configure the workspace in jolt.workspace",
   "type": "functional",
   "priority": "high",
-  "status": "draft",
+  "status": "approved",
   "intent": "Developers and operators keep a workspace's shared settings (exclusions, rule location, cache and scheduler addresses, default configuration) in one file, checked like any recipe.",
   "preconditions": [
     "The workspace contains a jolt.workspace file at its root."

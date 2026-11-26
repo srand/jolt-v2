@@ -3,7 +3,7 @@
   "title": "Choose values with a switch",
   "type": "functional",
   "priority": "high",
-  "status": "draft",
+  "status": "approved",
   "intent": "Recipe authors choose values, dependencies, rules and generated tasks by a parameter or a configuration attribute with an explicit switch, replacing legacy Jolt's attribute decorators that built attribute names from parameter values.",
   "preconditions": [
     "The workspace contains a jolt.workspace file at its root."

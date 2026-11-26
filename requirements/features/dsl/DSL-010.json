@@ -3,7 +3,7 @@
   "title": "Reuse sets of tasks with classes and components",
   "type": "functional",
   "priority": "high",
-  "status": "draft",
+  "status": "approved",
   "intent": "Recipe authors stamp out the same set of tasks (library, tests, static analysis) for many components by writing the shared values once, instead of copying task definitions.",
   "preconditions": [
     "The workspace contains a jolt.workspace file at its root."

@@ -3,7 +3,7 @@
   "title": "Export named artifacts and read dependencies' artifacts",
   "type": "functional",
   "priority": "high",
-  "status": "draft",
+  "status": "approved",
   "intent": "Consumers of a library wait only for the parts they use, so an application's compiles can start as soon as a library's headers are ready, before its archive is built (outcome O3).",
   "preconditions": [
     "The workspace contains a jolt.workspace file at its root."

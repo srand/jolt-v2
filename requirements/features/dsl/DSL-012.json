@@ -3,7 +3,7 @@
   "title": "Set values for specific source files",
   "type": "functional",
   "priority": "high",
-  "status": "draft",
+  "status": "approved",
   "intent": "Recipe authors can give one source file, or a pattern of files, its own macros and compiler flags (for example an optimized hot path or a legacy API define) without splitting the task or affecting the other files' builds and cache entries.",
   "preconditions": [
     "The workspace contains a jolt.workspace file at its root."
