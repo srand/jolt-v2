@@ -17,6 +17,7 @@
     "When the client's stdout is a terminal, the bottom line of the terminal is a status line, updated in place at least once per second, with the number of jobs that succeeded, that were cache hits, that are running, that are waiting (pending, ready or staging) and that failed, and the name and running time of the job that has been running longest. It is cut to the terminal's width. Finished-job lines and warnings are printed above it.",
     "When the client's stdout isn't a terminal, there is no status line, and the client writes no terminal escape codes.",
     "Output is shown the same way whether a job ran on the client's machine or on a worker.",
+    "In printed job output and in .jolt/log, the client replaces the real workspace directory of the machine that ran the job, and the fixed workspace path /jolt/ws (J:\\ws on Windows, CXX-001), with the real workspace root on the client's machine. The job's stored output keeps what the job printed.",
     "A cache hit prints nothing. The output of a job that executed is stored with its artifact, but it is not shown again when a later build hits that artifact.",
     "Every build that starts writes its logs to .jolt/log/<id>/, where <id> is the build's start time in UTC as YYYYMMDDTHHMMSSZ, followed by -2, -3 and so on if that directory already exists.",
     "That directory holds jolt.log, with everything the client printed, without the status line, and one file per job that executed in the build, at <config>/<task>/<kind>-<output>.log, with the path parts percent-encoded as in ENGINE-004, holding the job's complete stdout and stderr.",
@@ -34,7 +35,8 @@
     "ENGINE-006-S07",
     "ENGINE-006-S08",
     "ENGINE-006-S09",
-    "ENGINE-006-S10"
+    "ENGINE-006-S10",
+    "ENGINE-006-S11"
   ],
   "contracts": [],
   "decisions": [

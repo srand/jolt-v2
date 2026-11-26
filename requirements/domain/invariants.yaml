@@ -14,7 +14,7 @@ invariants:
       system files, devices, locale data and Windows registry keys that
       SANDBOX-002 allows. No other exception is allowed without changing this
       invariant.
-    requirements: [DSL-003, DSL-006, DSL-008, DSL-012, DSL-013, DSL-014, DSL-015, ENGINE-004, SANDBOX-001, SANDBOX-002]
+    requirements: [DSL-003, DSL-006, DSL-008, DSL-012, DSL-013, DSL-014, DSL-015, ENGINE-004, SANDBOX-001, SANDBOX-002, CXX-001]
     verification: [unit, integration]
   - id: CACHE-INV-001
     description: >-

@@ -76,3 +76,11 @@ Feature: Show build progress and the output of jobs, and keep their logs
     When the user runs "jolt build lib" in "ws"
     Then ".jolt/log" holds exactly 10 log directories
     And the oldest earlier build's log directory is removed
+
+  @ENGINE-006-S11
+  Scenario: Workspace paths in job output point at the client's checkout
+    Given the client's workspace is at "/home/alice/ws"
+    And compiling "a.o" ran on a worker whose copy of the workspace is at "/var/jolt/work/17/ws"
+    And it printed "/var/jolt/work/17/ws/lib/a.cpp:7: warning: unused variable 'x'" and "assert failed in /jolt/ws/lib/a.cpp"
+    When the client prints the job's output
+    Then it prints "/home/alice/ws/lib/a.cpp:7: warning: unused variable 'x'" and "assert failed in /home/alice/ws/lib/a.cpp"

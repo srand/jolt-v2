@@ -1,0 +1,41 @@
+{
+  "id": "CXX-001",
+  "title": "Embed the same paths in compiled artifacts whichever machine built them",
+  "type": "functional",
+  "priority": "medium",
+  "status": "approved",
+  "intent": "Developers can debug any cached C/C++ artifact with one source-path mapping, and the same fingerprint gives the same bytes whichever client or worker built it, because compiled artifacts never embed a machine's own directories.",
+  "preconditions": [
+    "A cxx.compile or cxx.link job runs in a sandbox on the client's machine or a worker (SANDBOX-001)."
+  ],
+  "rules": [
+    "Jobs see the real paths of the machine that runs them; this requirement doesn't remap any path a job sees.",
+    "Each machine-specific directory of a job has a fixed path: the workspace root is /jolt/ws, the job's output directory /jolt/out, each staged dependency artifact /jolt/deps/<config>/<task>/<artifact> (named and percent-encoded as in ENGINE-004), the temp directory /jolt/tmp and the home directory /jolt/home. On Windows, the same layout is under J:\\, for example J:\\ws.",
+    "The cxx.compile and cxx.link primitives pass the toolchain's prefix-map options so that each of those directories appears in the artifact under its fixed path: -ffile-prefix-map for gcc and clang, and /pathmap for msvc, with the PDB path recorded relative to the output directory.",
+    "The toolchain's own directories, the sysroot and host programs are not mapped; they appear under their real paths.",
+    "A compile or link of the same job on two machines whose workspace, output, dependency, temp and home directories differ produces byte-identical artifacts, given a deterministic compiler.",
+    "Prefix maps don't change any job's fingerprint, because the directories they map are placeholders that stay symbolic (DSL-008).",
+    "A job's working directory when its command starts is the directory, in the real workspace on the machine that runs it, of the recipe that defines its task."
+  ],
+  "invariants": [
+    "IDENT-INV-001"
+  ],
+  "scenarios": [
+    "CXX-001-S01",
+    "CXX-001-S02",
+    "CXX-001-S03",
+    "CXX-001-S04"
+  ],
+  "contracts": [],
+  "decisions": [
+    "ADR-0006",
+    "ADR-0007"
+  ],
+  "verification": {
+    "required": [
+      "acceptance",
+      "integration"
+    ]
+  },
+  "open_questions": []
+}
