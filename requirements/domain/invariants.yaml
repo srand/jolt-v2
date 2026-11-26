@@ -17,7 +17,7 @@ invariants:
       SANDBOX-002 allows; and, on macOS and Windows, what the platform
       exceptions of SANDBOX-001 make readable (ADR-0008). No other exception is allowed without changing this
       invariant.
-    requirements: [DSL-003, DSL-006, DSL-008, DSL-012, DSL-013, DSL-014, DSL-015, ENGINE-004, SANDBOX-001, SANDBOX-002, CXX-001, SANDBOX-003, IDENT-001, IDENT-002, DIST-001]
+    requirements: [DSL-003, DSL-006, DSL-008, DSL-012, DSL-013, DSL-014, DSL-015, ENGINE-004, SANDBOX-001, SANDBOX-002, CXX-001, SANDBOX-003, IDENT-001, IDENT-002, DIST-001, CXX-004]
     verification: [unit, integration]
   - id: CACHE-INV-001
     description: >-

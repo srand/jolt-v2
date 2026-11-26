@@ -1,0 +1,75 @@
+@CXX-002
+Feature: Build a static or shared C/C++ library with rule.cxx.library
+  As a recipe author
+  I want to describe a library once with toolchain-neutral settings
+  So that gcc, clang and msvc build the same library and dependents can start early
+
+  Background:
+    Given "lib/jolt.build" contains:
+      """
+      task lib {
+        use rule.cxx.library
+        sources = glob("src/*.cpp")
+        headers = glob("include/**/*.h")
+        export headers { incpaths = ["include"]  defines = ["LIB_API=1"] }
+      }
+      """
+    And "lib/src" contains "a.cpp" and "b.cpp"
+
+  @CXX-002-S01
+  Scenario Outline: A static library is built with each toolchain
+    When the user runs "jolt build lib@<config>"
+    Then there is one cxx.compile job for each of "a.cpp" and "b.cpp"
+    And the archive artifact of "lib" holds "<file>"
+
+    Examples:
+      | config              | file    |
+      | linux-amd64-gcc     | liblib.a |
+      | macos-arm64-clang   | liblib.a |
+      | windows-amd64-msvc  | lib.lib  |
+
+  @CXX-002-S02
+  Scenario: A shared library is built when shared = true
+    Given the task "lib" also sets shared = true
+    When the user runs "jolt build lib@linux-amd64-gcc"
+    Then the shared artifact of "lib" holds "liblib.so" with soname "liblib.so"
+    And every compile of "lib" is position-independent
+
+  @CXX-002-S03
+  Scenario: A shared library on Windows exports every symbol by default
+    Given the task "lib" also sets shared = true and its code has no export markers
+    When the user runs "jolt build lib@windows-amd64-msvc"
+    Then the shared artifact of "lib" holds "lib.dll" and its import library "lib.lib"
+    And "lib.dll" exports every global function of "a.cpp" and "b.cpp"
+
+  @CXX-002-S04
+  Scenario: Dependents get the exported include paths and defines
+    Given a task "app" that requires "lib"
+    When the task "app" is evaluated
+    Then each compile of "app" gets the include path "lib/include" and the define "LIB_API=1"
+
+  @CXX-002-S05
+  Scenario: The library's own compiles see its exported include paths
+    When the task "lib" is evaluated
+    Then the compile of "a.cpp" gets the include path "lib/include"
+
+  @CXX-002-S06
+  Scenario: The language follows the extension unless a file block sets it
+    Given "lib/src" also contains "c.c" and "gen.inc"
+    And the task "lib" has file "src/gen.inc" { language = "c++" }
+    When the task "lib" is evaluated
+    Then "c.c" is compiled as C with -std=c17 and "gen.inc" as C++ with -std=c++20
+
+  @CXX-002-S07
+  Scenario: A source with an unknown extension is an error
+    Given "lib/src" also contains "notes.txt" and the task's sources include it
+    When the task "lib" is evaluated
+    Then evaluation fails with an error naming "lib/src/notes.txt"
+
+  @CXX-002-S08
+  Scenario: A shared library hides its static dependencies
+    Given the task "lib" sets shared = true and requires a static library "base"
+    And a task "app" that requires "lib"
+    When the task "app" is evaluated
+    Then "app" sees the shared artifact of "lib"
+    And "app" doesn't see the archive artifact of "base"

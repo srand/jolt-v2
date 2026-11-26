@@ -1,0 +1,38 @@
+{
+  "id": "CXX-003",
+  "title": "Build a runnable C/C++ executable with rule.cxx.executable",
+  "type": "functional",
+  "priority": "high",
+  "status": "approved",
+  "intent": "Recipe authors get an executable that runs straight from .jolt/out or in a test job's sandbox, with every library it needs linked in the right order or placed beside it.",
+  "preconditions": [
+    "A task has use rule.cxx.executable (DSL-008)."
+  ],
+  "rules": [
+    "rule.cxx.executable declares the same params as rule.cxx.library (CXX-002), except shared and visibility, and compiles its sources the same way.",
+    "It links the objects with one cxx.link job (CXX-004) into <task>, or <task>.exe on Windows.",
+    "The link uses, in this order: the task's objects; the archive files of deps.archive in dependency order, which is the order that resolves static libraries (DSL-009); the shared libraries of deps.shared; the libs of the task and of deps.archive and deps.shared, each named once in first-seen order; and the task's ldflags.",
+    "The executable is published as the bin artifact, together with every shared library it needs, directly or through other shared libraries, placed beside it. On Linux it is linked with rpath $ORIGIN, and on macOS with @loader_path, so that it finds them. On Windows the DLLs beside the .exe are found without further settings.",
+    "The executable in .jolt/out/<config>/<task>/bin/ (ENGINE-004), and a copy staged in a job's sandbox, runs without any environment variable or other setting pointing to its libraries.",
+    "The link job waits only for the archive and shared artifacts of its dependencies, and the compiles only for their headers artifacts (DSL-009)."
+  ],
+  "invariants": [],
+  "scenarios": [
+    "CXX-003-S01",
+    "CXX-003-S02",
+    "CXX-003-S03",
+    "CXX-003-S04",
+    "CXX-003-S05"
+  ],
+  "contracts": [],
+  "decisions": [
+    "ADR-0007"
+  ],
+  "verification": {
+    "required": [
+      "acceptance",
+      "integration"
+    ]
+  },
+  "open_questions": []
+}
