@@ -30,7 +30,9 @@
     "SANDBOX-003-S06"
   ],
   "contracts": [],
-  "decisions": [],
+  "decisions": [
+    "ADR-0008"
+  ],
   "verification": {
     "required": [
       "acceptance",

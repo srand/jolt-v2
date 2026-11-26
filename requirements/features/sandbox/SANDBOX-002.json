@@ -3,7 +3,7 @@
   "title": "Give every job the system files and devices ordinary programs need",
   "type": "functional",
   "priority": "high",
-  "status": "draft",
+  "status": "approved",
   "intent": "Recipe authors can run ordinary compilers, scripts and tests in the sandbox without them tripping over missing devices, process information, user lookups or temp paths, while the job still can't see the real machine, user or other processes.",
   "preconditions": [
     "A job runs in a sandbox (SANDBOX-001)."

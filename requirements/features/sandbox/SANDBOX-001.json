@@ -3,7 +3,7 @@
   "title": "Confine each job to its declared inputs, its output directory and no network",
   "type": "functional",
   "priority": "high",
-  "status": "draft",
+  "status": "approved",
   "intent": "Everyone who shares the cache can trust that an artifact depends only on what its fingerprint covers, because a job can't read undeclared files, write outside its output directory or reach the network, on Linux, macOS and Windows alike.",
   "preconditions": [
     "A job that executes commands is staging on the client's machine or a worker (ENGINE-003, ENGINE-005)."

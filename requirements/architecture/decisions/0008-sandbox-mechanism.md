@@ -1,6 +1,6 @@
 # ADR-0008: Sandbox mechanism on Linux, macOS and Windows
 
-- **Status:** proposed
+- **Status:** accepted
 - **Date:** 2026-11-26
 - **Requirements:** SANDBOX-001, SANDBOX-002, SANDBOX-003; affects DSL-014,
   ENGINE-005, CXX-001, IDENT-INV-001, CACHE-INV-002, CACHE-INV-004
