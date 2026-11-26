@@ -1,0 +1,47 @@
+{
+  "id": "DSL-012",
+  "title": "Set values for specific source files",
+  "type": "functional",
+  "priority": "high",
+  "status": "draft",
+  "intent": "Recipe authors can give one source file, or a pattern of files, its own macros and compiler flags (for example an optimized hot path or a legacy API define) without splitting the task or affecting the other files' builds and cache entries.",
+  "preconditions": [
+    "The workspace contains a jolt.workspace file at its root."
+  ],
+  "rules": [
+    "A task may contain file \"<path or glob>\" { ... } blocks. The pattern is relative to the task's recipe directory and is matched against the task's sources.",
+    "Inside a file block, += extends the task-wide value of a param for the matching files only, and = replaces it for those files only.",
+    "A rule declares which params can vary per file by marking them per_file, for example param defines: list<string> per_file. The per-file value is what that rule's job for the file receives.",
+    "Setting a param in a file block that isn't per_file in any rule used by the task is an error naming the param and the location.",
+    "The builtin C/C++ rules declare defines, incpaths, cxxflags and cflags as per_file.",
+    "Glob patterns are allowed. When several file blocks match one file, they apply in the order they are written.",
+    "A file block whose pattern matches none of the task's sources is an error naming the pattern and its location.",
+    "Patterns also match files that an earlier rule in the task provided as sources, matched by the generated file's path relative to the producing job's output directory.",
+    "A file block in a component applies to every task generated from the component whose sources contain a matching file.",
+    "A per-file value influences only the jobs for the matching files; other files' jobs keep their fingerprints."
+  ],
+  "invariants": [
+    "IDENT-INV-001"
+  ],
+  "scenarios": [
+    "DSL-012-S01",
+    "DSL-012-S02",
+    "DSL-012-S03",
+    "DSL-012-S04",
+    "DSL-012-S05",
+    "DSL-012-S06",
+    "DSL-012-S07",
+    "DSL-012-S08"
+  ],
+  "contracts": [],
+  "decisions": [
+    "ADR-0007"
+  ],
+  "verification": {
+    "required": [
+      "acceptance",
+      "unit"
+    ]
+  },
+  "open_questions": []
+}

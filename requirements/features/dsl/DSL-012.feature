@@ -1,0 +1,72 @@
+@DSL-012
+Feature: Set values for specific source files
+  As a recipe author
+  I want to add macros or flags to one source file
+  So that a special file builds differently without affecting the rest of the task
+
+  Background:
+    Given "net/src" contains "a.cpp", "fast_path.cpp", "legacy/old.cpp" and "legacy/older.cpp"
+    And "net/jolt.build" contains:
+      """
+      task net {
+        use rule.cxx.library
+        sources = glob("src/**/*.cpp")
+        defines = ["NET_STATIC"]
+
+        file "src/fast_path.cpp" { defines += ["NET_FAST"]  cxxflags += ["-O3"] }
+        file "src/legacy/*.cpp"  { defines += ["LEGACY_API"] }
+      }
+      """
+
+  @DSL-012-S01
+  Scenario: Only the named file gets the extra values
+    When the task "net" is evaluated
+    Then the compile job for "net/src/fast_path.cpp" has defines ["NET_STATIC", "NET_FAST"] and cxxflags containing "-O3"
+    And the compile job for "net/src/a.cpp" has defines ["NET_STATIC"]
+
+  @DSL-012-S02
+  Scenario: A glob pattern applies to every matching file
+    When the task "net" is evaluated
+    Then the compile jobs for "net/src/legacy/old.cpp" and "net/src/legacy/older.cpp" have defines ["NET_STATIC", "LEGACY_API"]
+
+  @DSL-012-S03
+  Scenario: A per-file change only changes that file's fingerprint
+    Given the build of "net" has succeeded
+    When "NET_FAST" is changed to "NET_FASTER" in the file block for "src/fast_path.cpp"
+    Then the fingerprint of the compile job for "net/src/fast_path.cpp" changes
+    And the fingerprint of the compile job for "net/src/a.cpp" is unchanged
+
+  @DSL-012-S04
+  Scenario: Several matching blocks apply in written order
+    Given "net/jolt.build" also contains file "src/legacy/old.cpp" { defines = ["ONLY_OLD"] } after the legacy block
+    When the task "net" is evaluated
+    Then the compile job for "net/src/legacy/old.cpp" has defines ["ONLY_OLD"]
+
+  @DSL-012-S05
+  Scenario: A pattern that matches no source is an error
+    Given line 8 of "net/jolt.build" is "  file \"src/fastpath.cpp\" { defines += [\"X\"] }"
+    When the user runs "jolt build net"
+    Then the build fails
+    And the error names the pattern "src/fastpath.cpp" and "net/jolt.build" line 8
+
+  @DSL-012-S06
+  Scenario: Only per_file params can be set per file
+    Given rule.cxx.library declares "linkflags" without per_file
+    And "net/jolt.build" contains file "src/a.cpp" { linkflags += ["-s"] } on line 9
+    When the user runs "jolt build net"
+    Then the build fails
+    And the error names "linkflags", says it can't vary per file, and names "net/jolt.build" line 9
+
+  @DSL-012-S07
+  Scenario: Generated files can be matched
+    Given the task "api" uses rule.protobuf and rule.cxx.library with protos ["proto/a.proto"]
+    And "api/jolt.build" contains file "*.pb.cc" { cxxflags += ["-Wno-unused"] }
+    When the task "api" is evaluated
+    Then the compile job for the generated "a.pb.cc" has cxxflags containing "-Wno-unused"
+
+  @DSL-012-S08
+  Scenario: A component's file block reaches its generated tasks
+    Given a component "net" using class.cxx_component and class.clang_tidy, with sources glob("src/*.cpp")
+    And the component contains file "src/fast_path.cpp" { defines += ["NET_FAST"] }
+    When the workspace is evaluated
+    Then the jobs for "net/src/fast_path.cpp" in both "net" and "net.tidy" have "NET_FAST" in their defines
