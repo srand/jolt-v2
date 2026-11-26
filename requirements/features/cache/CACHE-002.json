@@ -1,0 +1,59 @@
+{
+  "id": "CACHE-002",
+  "title": "Share artifacts between builds through the shared cache",
+  "type": "functional",
+  "priority": "high",
+  "status": "approved",
+  "intent": "Developers and CI get each other's artifacts as cache hits, while only machines trusted to publish can add artifacts, the server never fills its disk or keeps a damaged upload, and an unavailable cache only costs speed, never a failed build.",
+  "preconditions": [
+    "jolt.workspace configures a shared cache (DSL-011)."
+  ],
+  "rules": [
+    "The shared cache runs as a single Linux container (principles.md). Every request to it uses TLS and an authenticated token; a request without a valid token, or with a revoked one, is refused (SEC-INV-001).",
+    "A token with read access can look up, download and hold artifacts and include records. A token with read+write access can also upload them. An upload with a read-only token is refused, with an error saying the token can't write; clients and workers never attempt one (principles.md).",
+    "A lookup (ENGINE-004) checks whether the shared cache holds the artifact, without downloading it. A hit takes a hold on the artifact for the build, which the client renews and releases as in domain/README.md.",
+    "A client or worker with write access uploads the artifact of every job it ran that succeeded, and the include records of its compiles (IDENT-002). Uploads start as soon as the job succeeds and never delay the jobs that depend on it on the same machine.",
+    "Before the client exits, it waits for its own uploads that haven't finished. A failed upload prints a warning naming the job and the reason, and changes neither the build's result nor its exit code. An interrupt (ENGINE-003) stops the waiting, and unfinished uploads are dropped.",
+    "An upload lists the path, size, executable flag and BLAKE3 content hash (IDENT-001) of every file in the artifact. The server checks every file it receives against that list and refuses the whole upload if any file differs, is missing or is extra. It can't check the fingerprint itself; workers vouch for it (CACHE-INV-004).",
+    "An uploaded artifact becomes visible to lookups only once the server has received and checked all of it. An upload that is interrupted leaves no visible partial artifact.",
+    "An upload under a fingerprint the server already holds leaves the stored artifact unchanged, and the upload counts as succeeded (CACHE-INV-003). When several uploads of one fingerprint arrive at once, exactly one copy is kept.",
+    "The server keeps at most 16 include records per base fingerprint, dropping the least recently added or matched one first (IDENT-002).",
+    "The shared cache's size limit is 80% of the size of the file system that holds its storage, and it is configurable. An artifact or include record is used when it is uploaded, looked up with a hit or downloaded. When the cache is over its size limit, it evicts the least recently used unheld artifacts and include records until it is under the limit again. If held artifacts alone keep it over the limit, it stays over the limit until they are released.",
+    "The shared cache is unreachable for a client or worker when a connection or TLS handshake fails, a request gets no answer within 10 s, or the server answers with a server error. While it is unreachable, lookups count as misses and nothing is uploaded or held; artifacts that would have been uploaded stay in the local cache only.",
+    "After the shared cache becomes unreachable, the client treats it as unreachable for 30 s and then tries it again. It prints one warning per build naming the cache url when the cache first becomes unreachable, and one line when it is reachable again. An unreachable shared cache never fails a job or the build."
+  ],
+  "invariants": [
+    "CACHE-INV-001",
+    "CACHE-INV-002",
+    "CACHE-INV-003",
+    "CACHE-INV-004",
+    "SEC-INV-001"
+  ],
+  "scenarios": [
+    "CACHE-002-S01",
+    "CACHE-002-S02",
+    "CACHE-002-S03",
+    "CACHE-002-S04",
+    "CACHE-002-S05",
+    "CACHE-002-S06",
+    "CACHE-002-S07",
+    "CACHE-002-S08",
+    "CACHE-002-S09",
+    "CACHE-002-S10",
+    "CACHE-002-S11"
+  ],
+  "contracts": [],
+  "decisions": [
+    "ADR-0005",
+    "ADR-0006",
+    "ADR-0009"
+  ],
+  "verification": {
+    "required": [
+      "acceptance",
+      "integration",
+      "security"
+    ]
+  },
+  "open_questions": []
+}
