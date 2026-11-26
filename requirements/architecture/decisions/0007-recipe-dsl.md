@@ -2,7 +2,7 @@
 
 - **Status:** accepted
 - **Date:** 2026-11-26
-- **Requirements:** DSL-001 to DSL-014
+- **Requirements:** DSL-001 to DSL-015
 
 ## Context
 

@@ -1,0 +1,39 @@
+{
+  "id": "DSL-015",
+  "title": "Declare the host programs a rule's jobs run",
+  "type": "functional",
+  "priority": "high",
+  "status": "approved",
+  "intent": "Rule authors can run programs installed on the machine, such as python3 or tar, inside the sandbox, with each program's identity in the fingerprint, so that an updated host program rebuilds what it produced.",
+  "preconditions": [],
+  "rules": [
+    "A rule declares a host program with host <name>, or host <name> { dirs = [...] }, next to its tool declarations (DSL-008). Every job of the rule may run it.",
+    "${<name>} in a command is a placeholder for the program's executable. It stays symbolic in the job and its fingerprint, and the machine that runs the job substitutes it (DSL-008).",
+    "<name> is resolved through the PATH of the client or worker process on the machine that runs the job, when the job is staging. If it isn't found, the job fails with an error naming the program and the machine.",
+    "dirs is a list<string> of absolute directories that the job may also read (SANDBOX-001), for example the program's standard library. A relative entry is an evaluation error naming the entry and its location. A listed directory that doesn't exist on the machine fails the job with an error naming the directory and the machine.",
+    "The fingerprint of every job of the rule includes, for each declared host program, its name and the hash of its resolved executable. The contents of its dirs are not hashed (IDENT-INV-001).",
+    "A host program and a tool with the same name in one rule are an evaluation error naming both declarations."
+  ],
+  "invariants": [
+    "IDENT-INV-001"
+  ],
+  "scenarios": [
+    "DSL-015-S01",
+    "DSL-015-S02",
+    "DSL-015-S03",
+    "DSL-015-S04",
+    "DSL-015-S05",
+    "DSL-015-S06"
+  ],
+  "contracts": [],
+  "decisions": [
+    "ADR-0007"
+  ],
+  "verification": {
+    "required": [
+      "acceptance",
+      "unit"
+    ]
+  },
+  "open_questions": []
+}

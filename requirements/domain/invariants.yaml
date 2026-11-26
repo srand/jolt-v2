@@ -4,10 +4,11 @@ invariants:
     description: >-
       A job's fingerprint covers everything that can influence its result: its
       commands, the contents of its declared inputs, the fingerprints of the
-      jobs it depends on, its bound parameters, the toolchain's identity, and
-      the target OS and architecture. Two jobs whose influences differ never
+      jobs it depends on, its bound parameters, the toolchain's identity, the
+      identities of its declared host programs, and the target OS and
+      architecture. Two jobs whose influences differ never
       get the same fingerprint.
-    requirements: [DSL-003, DSL-006, DSL-008, DSL-012, DSL-013, DSL-014, ENGINE-004]
+    requirements: [DSL-003, DSL-006, DSL-008, DSL-012, DSL-013, DSL-014, DSL-015, ENGINE-004, SANDBOX-001]
     verification: [unit, integration]
   - id: CACHE-INV-001
     description: >-
@@ -19,7 +20,7 @@ invariants:
     description: >-
       Only a job that succeeded publishes an artifact. Partial output from a
       failed or cancelled job is never published.
-    requirements: [ENGINE-003, ENGINE-005]
+    requirements: [ENGINE-003, ENGINE-005, SANDBOX-001]
     verification: [unit, integration]
   - id: CACHE-INV-003
     description: >-
@@ -43,7 +44,8 @@ invariants:
     description: >-
       A worker publishes an artifact to the shared cache only under a
       fingerprint it computed itself from what it staged for the job (commands,
-      input contents, dependency fingerprints, toolchain identity, target). If
+      input contents, dependency fingerprints, toolchain identity, host
+      program identities, target). If
       that fingerprint differs from the one the client sent, the job fails with
       an error naming the influences that differ, and nothing is published.
     requirements: []

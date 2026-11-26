@@ -1,0 +1,99 @@
+@SANDBOX-001
+Feature: Confine each job to its declared inputs, its output directory and no network
+  As anyone who shares the cache
+  I want every job confined to what its fingerprint covers
+  So that a cached artifact never depends on something hidden
+
+  Background:
+    Given a workspace "ws" whose default configuration is "linux-amd64-gcc"
+    And a task "gen" whose job declares the input "gen/in.txt" and the output "out.txt"
+    And the file "ws/gen/secret.txt" exists and is not declared as an input
+
+  @SANDBOX-001-S01
+  Scenario: A job that stays inside its sandbox succeeds
+    Given the job copies its input to "${out}/out.txt" with the host program "cp", which its rule declares
+    When the user runs "jolt build gen" in "ws"
+    Then the job succeeds
+    And its artifact holds "out.txt"
+
+  @SANDBOX-001-S02
+  Scenario: Reading an existing undeclared file fails the job even if its command succeeds
+    Given the job's command reads "ws/gen/secret.txt", ignores the error and exits with 0
+    When the user runs "jolt build gen" in "ws"
+    Then the job fails
+    And the error names the job, the path "ws/gen/secret.txt" and the access "read"
+    And no artifact is published for the job
+
+  @SANDBOX-001-S03
+  Scenario: Undeclared paths look as if they don't exist
+    Given the job's command checks whether "ws/gen/secret.txt" exists
+    When the user runs "jolt build gen" in "ws"
+    Then the command sees that "ws/gen/secret.txt" doesn't exist
+
+  @SANDBOX-001-S04
+  Scenario: Probing a path that doesn't exist isn't a violation
+    Given the job's command tries to open "/opt/nothing-here/config" and continues when it isn't found
+    And "/opt/nothing-here" doesn't exist on the machine
+    When the user runs "jolt build gen" in "ws"
+    Then the job succeeds
+
+  @SANDBOX-001-S05
+  Scenario: Writing outside the output directory fails the job
+    Given the job's command writes "ws/gen/generated.h"
+    When the user runs "jolt build gen" in "ws"
+    Then the job fails
+    And the error names the job, the path "ws/gen/generated.h" and the access "write"
+
+  @SANDBOX-001-S06
+  Scenario: Running an undeclared host program fails the job
+    Given the job runs ["sh", "-c", "echo hi"] and its rule declares no host program "sh"
+    When the user runs "jolt build gen" in "ws"
+    Then the job fails
+    And the error names the access "execute" and the path of "sh"
+
+  @SANDBOX-001-S07
+  Scenario: The private loopback interface works
+    Given the job's command starts a server on 127.0.0.1 port 8080 and connects to it
+    When the user runs "jolt build gen" in "ws"
+    Then the job succeeds
+
+  @SANDBOX-001-S08
+  Scenario Outline: Reaching beyond loopback fails the job
+    Given the job's command <attempt>
+    When the user runs "jolt build gen" in "ws"
+    Then the job fails
+    And the error names the job and "<target>"
+
+    Examples:
+      | attempt                                 | target          |
+      | connects to 93.184.216.34 port 443      | 93.184.216.34   |
+      | looks up the host name "example.com"    | example.com     |
+
+  @SANDBOX-001-S09
+  Scenario: The environment is minimal and fixed
+    Given the client was started with the environment variable "SECRET_TOKEN" set
+    And the job's command prints its environment
+    When the user runs "jolt build gen" in "ws"
+    Then the job's environment has LANG=C.UTF-8 and TZ=UTC
+    And HOME and TMPDIR point to empty private directories
+    And the job's environment has no variable "SECRET_TOKEN"
+
+  @SANDBOX-001-S10
+  Scenario: Processes left behind are killed when the command ends
+    Given the job's command starts a background process that runs for 1 hour, then exits with 0
+    When the user runs "jolt build gen" in "ws"
+    Then the background process is no longer running when the job finishes
+
+  @SANDBOX-001-S11
+  Scenario: A missing declared output fails the job
+    Given the job's command exits with 0 without writing "out.txt"
+    When the user runs "jolt build gen" in "ws"
+    Then the job fails
+    And the error names the job and the missing output "out.txt"
+
+  @SANDBOX-001-S12
+  Scenario: Undeclared files in the output directory are left out of the artifact
+    Given the job's command writes "out.txt" and "scratch.tmp" in "${out}"
+    When the user runs "jolt build gen" in "ws"
+    Then the job succeeds
+    And its artifact holds "out.txt" and not "scratch.tmp"

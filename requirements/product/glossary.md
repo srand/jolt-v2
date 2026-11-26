@@ -27,6 +27,8 @@
 | execution platform | The OS and architecture a configuration's jobs must run on (`exec`); defaults to the target's own | not: target, host |
 | resources | The CPUs and memory a job declares it needs; used for scheduling, never part of its fingerprint | not: requirements, limits, quota |
 | job kind | The primitive a job uses (for example `cxx.compile`), or `job` for a plain job block | not: job type |
+| sandbox | The confinement every executing job runs in: it reads only declared inputs, dependency artifacts, its toolchain and declared host programs, writes only its own directories, and has only a private loopback network | not: container, jail |
+| host program | A program installed on the machine that runs a job (for example `python3`), declared with `host` in a rule and fingerprinted by its executable's hash | not: tool (built by a task), toolchain |
 | primitive | A job kind implemented in C++ inside Jolt (sandboxed command, C/C++ compile, link, archive) that rules use | not: rule |
 | named artifact | One of several artifacts a task publishes, such as `headers` or `archive` | |
 | class | Reusable set of task definitions in a `*.classes` file | not: rule, template |
