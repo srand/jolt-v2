@@ -3,7 +3,7 @@
   "title": "Keep every recipe in one canonical format, enforced by the build",
   "type": "functional",
   "priority": "high",
-  "status": "draft",
+  "status": "approved",
   "intent": "Recipe authors and reviewers read every recipe in the same layout and never argue about style or review whitespace diffs, because jolt fmt produces the one canonical format and the build refuses anything else, as gofmt does for Go.",
   "preconditions": [],
   "rules": [
