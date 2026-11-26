@@ -42,3 +42,19 @@ requirements:
         ref: tests/dsl/format_test.cpp#DSL017
       - kind: integration
         ref: tests/cli/fmt_test.cpp#FmtTest
+  - id: DSL-002
+    implementation:
+      - src/dsl/value.hpp
+      - src/dsl/value.cpp
+      - src/dsl/eval.hpp
+      - src/dsl/eval.cpp
+    evidence:
+      - kind: unit
+        ref: tests/dsl/eval_test.cpp#DSL002
+  - id: DSL-003
+    implementation:
+      - src/dsl/eval.hpp
+      - src/dsl/eval.cpp
+    evidence:
+      - kind: unit
+        ref: tests/dsl/eval_test.cpp#DSL003

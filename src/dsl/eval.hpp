@@ -1,0 +1,62 @@
+// Evaluation of recipe expressions (DSL-002, DSL-003): types, paths, the
+// built-in operations and functions, and glob.
+#pragma once
+
+#include "dsl/ast.hpp"
+#include "dsl/source.hpp"
+#include "dsl/value.hpp"
+
+#include <filesystem>
+#include <map>
+#include <optional>
+#include <string>
+#include <variant>
+#include <vector>
+
+namespace jolt::dsl {
+
+// Names visible to an expression, innermost first.
+class Scope {
+public:
+    explicit Scope(const Scope* parent = nullptr) : parent_(parent) {}
+    void Set(std::string name, Value v) { vars_[std::move(name)] = std::move(v); }
+    const Value* Find(const std::string& name) const;
+
+private:
+    const Scope* parent_;
+    std::map<std::string, Value> vars_;
+};
+
+// One call of glob and what it matched: an influence of every job of the
+// task that called it (DSL-003).
+struct GlobRecord {
+    std::string pattern;               // workspace-relative, normalized
+    std::vector<std::string> matches;  // workspace paths, sorted
+};
+
+// Where an expression is evaluated: the file it is written in, relative to
+// the workspace root, and the workspace root on disk, which glob reads.
+struct EvalContext {
+    std::string file;                   // for example lib/jolt.build
+    std::filesystem::path workspace;    // the workspace root on disk
+    std::vector<GlobRecord>* globs = nullptr;  // where glob calls are recorded, if anywhere
+};
+
+// The type a param declares (DSL-002), or an error naming an unknown type.
+std::variant<ValueType, EvalError> TypeFromAst(const Type& t, const std::string& file);
+
+// Evaluates e. With expected, the value is checked against that type, and a
+// string where a path is expected becomes a path relative to the file's
+// directory. Errors name the file, line and column.
+std::variant<Value, EvalError> Evaluate(const Expr& e, const Scope& scope, const EvalContext& ctx,
+                                        const std::optional<ValueType>& expected = std::nullopt);
+
+// Converts v to type t, as Evaluate does with expected; pos is reported in errors.
+std::variant<Value, EvalError> Coerce(Value v, const ValueType& t, Pos pos, const EvalContext& ctx);
+
+// The workspace path of rel, written in a file in directory dir (both
+// workspace-relative, with "/"), normalized; nullopt if it leaves the
+// workspace.
+std::optional<std::string> ResolvePath(const std::string& dir, const std::string& rel);
+
+}  // namespace jolt::dsl

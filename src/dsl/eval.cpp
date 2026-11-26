@@ -1,0 +1,571 @@
+#include "dsl/eval.hpp"
+
+#include <algorithm>
+#include <format>
+#include <set>
+
+namespace jolt::dsl {
+
+const Value* Scope::Find(const std::string& name) const {
+    for (const Scope* s = this; s; s = s->parent_) {
+        auto it = s->vars_.find(name);
+        if (it != s->vars_.end()) return &it->second;
+    }
+    return nullptr;
+}
+
+std::optional<std::string> ResolvePath(const std::string& dir, const std::string& rel) {
+    if (rel.starts_with("/") || rel.starts_with("\\") || (rel.size() >= 2 && rel[1] == ':')) return std::nullopt;
+    std::vector<std::string> parts;
+    auto add = [&](std::string_view s) -> bool {
+        std::size_t k = 0;
+        while (k <= s.size()) {
+            std::size_t slash = s.find('/', k);
+            if (slash == std::string_view::npos) slash = s.size();
+            std::string_view part = s.substr(k, slash - k);
+            if (part == "..") {
+                if (parts.empty()) return false;
+                parts.pop_back();
+            } else if (!part.empty() && part != ".") {
+                parts.emplace_back(part);
+            }
+            k = slash + 1;
+        }
+        return true;
+    };
+    if (!add(dir) || !add(rel)) return std::nullopt;
+    std::string out;
+    for (std::size_t k = 0; k < parts.size(); ++k) {
+        if (k) out += "/";
+        out += parts[k];
+    }
+    return out;
+}
+
+namespace {
+
+std::string dirOf(const std::string& file) {
+    auto slash = file.rfind('/');
+    return slash == std::string::npos ? std::string() : file.substr(0, slash);
+}
+
+std::string baseName(const std::string& p) {
+    auto slash = p.rfind('/');
+    return slash == std::string::npos ? p : p.substr(slash + 1);
+}
+
+// Matches one path segment against a pattern segment with * and ?.
+bool matchSegment(std::string_view pat, std::string_view s) {
+    std::size_t p = 0, k = 0, star = std::string_view::npos, mark = 0;
+    while (k < s.size()) {
+        if (p < pat.size() && (pat[p] == '?' || pat[p] == s[k])) {
+            ++p;
+            ++k;
+        } else if (p < pat.size() && pat[p] == '*') {
+            star = p++;
+            mark = k;
+        } else if (star != std::string_view::npos) {
+            p = star + 1;
+            k = ++mark;
+        } else {
+            return false;
+        }
+    }
+    while (p < pat.size() && pat[p] == '*') ++p;
+    return p == pat.size();
+}
+
+bool hasWildcard(std::string_view s) { return s.find_first_of("*?") != std::string_view::npos; }
+
+std::vector<std::string> splitPath(const std::string& p) {
+    std::vector<std::string> out;
+    std::size_t k = 0;
+    while (k <= p.size()) {
+        std::size_t slash = p.find('/', k);
+        if (slash == std::string::npos) slash = p.size();
+        if (slash > k) out.push_back(p.substr(k, slash - k));
+        k = slash + 1;
+    }
+    return out;
+}
+
+class Evaluator {
+public:
+    explicit Evaluator(const EvalContext& ctx) : ctx_(ctx), dir_(dirOf(ctx.file)) {}
+
+    [[noreturn]] void fail(Pos pos, std::string msg) const { throw EvalError{ctx_.file, pos, std::move(msg)}; }
+
+    Value Eval(const Expr& e, const Scope& scope) {
+        switch (e.kind) {
+        case Expr::Kind::integer: return Value::Int(parseInt(e.text, e.pos));
+        case Expr::Kind::boolean: return Value::Bool(e.text == "true");
+        case Expr::Kind::quantity: return quantity(e);
+        case Expr::Kind::string: return interpolate(e.parts, scope);
+        case Expr::Kind::name: return lookup(e, scope);
+        case Expr::Kind::member: return member(e, scope);
+        case Expr::Kind::call: return call(e, scope);
+        case Expr::Kind::not_: return Value::Bool(!boolOf(*e.args[0], scope, "\"!\""));
+        case Expr::Kind::binary: return binary(e, scope);
+        case Expr::Kind::conditional:
+            return boolOf(*e.args[0], scope, "a condition") ? Eval(*e.args[1], scope) : Eval(*e.args[2], scope);
+        case Expr::Kind::paren: return Eval(*e.args[0], scope);
+        case Expr::Kind::list: {
+            std::vector<Value> items;
+            for (const auto& a : e.args) items.push_back(Eval(*a, scope));
+            return Value::List(std::move(items));
+        }
+        case Expr::Kind::comprehension: return comprehension(e, scope);
+        case Expr::Kind::map: {
+            std::vector<std::pair<std::string, Value>> entries;
+            std::set<std::string> seen;
+            for (const auto& en : e.entries) {
+                if (!seen.insert(en.key).second) fail(en.pos, std::format("the key \"{}\" appears twice", en.key));
+                entries.emplace_back(en.key, Eval(*en.value, scope));
+            }
+            return Value::Map(std::move(entries));
+        }
+        case Expr::Kind::binding:
+        case Expr::Kind::attributes:
+        case Expr::Kind::private_:
+            fail(e.pos, "a dependency can only be written in requires");
+        }
+        fail(e.pos, "unexpected expression");
+    }
+
+    Value Coerce(Value v, const ValueType& t, Pos pos) {
+        using K = ValueType::Kind;
+        auto mismatch = [&]() -> Value {
+            fail(pos, std::format("expected {}, found {}", t.String(), v.TypeName()));
+        };
+        switch (t.kind) {
+        case K::path:
+            if (v.kind == Value::Kind::path) return v;
+            if (v.kind == Value::Kind::string) {
+                if (!v.IsPlainString()) fail(pos, "a path can't contain placeholders");
+                std::string rel = v.Plain();
+                auto p = ResolvePath(dir_, rel);
+                if (!p) fail(pos, std::format("the path \"{}\" points outside the workspace", rel));
+                return Value::Path(*p);
+            }
+            return mismatch();
+        case K::list: {
+            if (v.kind != Value::Kind::list) return mismatch();
+            for (auto& item : v.items) {
+                std::string found = item.TypeName();
+                try {
+                    item = Coerce(std::move(item), *t.elem, pos);
+                } catch (const EvalError& err) {
+                    // Name the list's types: "expected list<path>, found list<bool>".
+                    if (err.message.starts_with("expected ")) fail(pos, std::format("expected {}, found list<{}>", t.String(), found));
+                    throw;
+                }
+            }
+            return v;
+        }
+        case K::map: {
+            if (v.kind != Value::Kind::map) return mismatch();
+            for (auto& en : v.entries) en.second = Coerce(std::move(en.second), *t.elem, pos);
+            return v;
+        }
+        case K::string:
+            if (v.kind == Value::Kind::string) return v;
+            if (v.kind == Value::Kind::placeholder) return asString(v);
+            return mismatch();
+        case K::boolean: if (v.kind == Value::Kind::boolean) return v; return mismatch();
+        case K::integer: if (v.kind == Value::Kind::integer) return v; return mismatch();
+        case K::size: if (v.kind == Value::Kind::size) return v; return mismatch();
+        case K::duration: if (v.kind == Value::Kind::duration) return v; return mismatch();
+        }
+        return mismatch();
+    }
+
+private:
+    const EvalContext& ctx_;
+    std::string dir_;
+
+    std::int64_t parseInt(const std::string& digits, Pos pos) const {
+        std::int64_t v = 0;
+        for (char c : digits) {
+            if (v > (INT64_MAX - (c - '0')) / 10) fail(pos, std::format("the number {} is too large", digits));
+            v = v * 10 + (c - '0');
+        }
+        return v;
+    }
+
+    Value quantity(const Expr& e) const {
+        std::int64_t n = parseInt(e.text, e.pos);
+        auto scaled = [&](std::int64_t factor) {
+            if (n > INT64_MAX / factor) fail(e.pos, std::format("{} {} is too large", e.text, e.unit));
+            return n * factor;
+        };
+        const std::string& u = e.unit;
+        if (u == "B") return Value::Size(n);
+        if (u == "KiB") return Value::Size(scaled(1LL << 10));
+        if (u == "MiB") return Value::Size(scaled(1LL << 20));
+        if (u == "GiB") return Value::Size(scaled(1LL << 30));
+        if (u == "TiB") return Value::Size(scaled(1LL << 40));
+        if (u == "KB" || u == "MB" || u == "GB" || u == "TB") {
+            fail(e.pos, std::format("{} {}: use {} {}iB", e.text, u, e.text, u.substr(0, 1)));
+        }
+        if (u == "s") return Value::Duration(n);
+        if (u == "min") return Value::Duration(scaled(60));
+        if (u == "h") return Value::Duration(scaled(3600));
+        if (u == "m") fail(e.pos, std::format("{} m: use {} min", e.text, e.text));
+        fail(e.pos, std::format("unknown unit {}", u));
+    }
+
+    Value lookup(const Expr& e, const Scope& scope) const {
+        if (!e.parts.empty()) fail(e.pos, "a name pattern can only name a task");
+        if (const Value* v = scope.Find(e.text)) return *v;
+        fail(e.pos, std::format("unknown name \"{}\"", e.text));
+    }
+
+    Value member(const Expr& e, const Scope& scope) {
+        Value base = Eval(*e.args[0], scope);
+        const std::string& m = e.text;
+        if (base.kind == Value::Kind::path) {
+            std::string name = baseName(base.text);
+            auto dot = name.rfind('.');
+            bool has_ext = dot != std::string::npos && dot > 0;
+            if (m == "name") return Value::String(name);
+            if (m == "stem") return Value::String(has_ext ? name.substr(0, dot) : name);
+            if (m == "ext") return Value::String(has_ext ? name.substr(dot) : std::string());
+            if (m == "dir") return Value::Path(dirOf(base.text));
+            fail(e.pos, std::format("a path has no member \"{}\"; its members are stem, ext, dir and name", m));
+        }
+        if (base.kind == Value::Kind::map) {
+            for (const auto& en : base.entries) {
+                if (en.first == m) return en.second;
+            }
+            std::string name = dotted(*e.args[0]);
+            fail(e.pos, name.empty() ? std::format("no \"{}\" in the map", m) : std::format("no \"{}\" in \"{}\"", m, name));
+        }
+        fail(e.pos, std::format("a {} has no members", base.TypeName()));
+    }
+
+    // The dotted name of e, as config.os, or "" if it isn't one.
+    static std::string dotted(const Expr& e) {
+        if (e.kind == Expr::Kind::name) return e.text;
+        if (e.kind == Expr::Kind::member) {
+            std::string base = dotted(*e.args[0]);
+            return base.empty() ? base : base + "." + e.text;
+        }
+        return {};
+    }
+
+    bool boolOf(const Expr& e, const Scope& scope, const char* what) {
+        Value v = Eval(e, scope);
+        if (v.kind != Value::Kind::boolean) fail(e.pos, std::format("{} needs a bool, found {}", what, v.TypeName()));
+        return v.b;
+    }
+
+    // A value as part of a string: strings, ints and bools as text; paths
+    // and placeholders stay symbolic.
+    void appendTo(std::vector<Segment>& segs, const Value& v, Pos pos) const {
+        auto text = [&](std::string s) {
+            if (!segs.empty() && segs.back().kind == Segment::Kind::text) {
+                segs.back().text += s;
+            } else if (!s.empty()) {
+                segs.push_back(Segment{Segment::Kind::text, std::move(s)});
+            }
+        };
+        switch (v.kind) {
+        case Value::Kind::string:
+            for (const auto& s : v.segments) {
+                if (s.kind == Segment::Kind::text) text(s.text);
+                else segs.push_back(s);
+            }
+            return;
+        case Value::Kind::integer: text(std::to_string(v.i)); return;
+        case Value::Kind::boolean: text(v.b ? "true" : "false"); return;
+        case Value::Kind::path: segs.push_back(Segment{Segment::Kind::path, v.text}); return;
+        case Value::Kind::placeholder: segs.push_back(Segment{Segment::Kind::placeholder, v.text}); return;
+        default: fail(pos, std::format("a {} can't be part of a string", v.TypeName()));
+        }
+    }
+
+    Value asString(const Value& v) const {
+        Value s = Value::String("");
+        appendTo(s.segments, v, Pos{});
+        return s;
+    }
+
+    Value interpolate(const std::vector<TemplatePart>& parts, const Scope& scope) {
+        Value s = Value::String("");
+        for (const auto& p : parts) {
+            if (p.expr) {
+                appendTo(s.segments, Eval(*p.expr, scope), p.expr->pos);
+            } else if (!p.text.empty()) {
+                appendTo(s.segments, Value::String(p.text), Pos{});
+            }
+        }
+        return s;
+    }
+
+    Value binary(const Expr& e, const Scope& scope) {
+        const std::string& op = e.op;
+        if (op == "&&") return Value::Bool(boolOf(*e.args[0], scope, "\"&&\"") && boolOf(*e.args[1], scope, "\"&&\""));
+        if (op == "||") return Value::Bool(boolOf(*e.args[0], scope, "\"||\"") || boolOf(*e.args[1], scope, "\"||\""));
+        Value l = Eval(*e.args[0], scope);
+        Value r = Eval(*e.args[1], scope);
+        if (op == "+") {
+            if (l.kind != Value::Kind::list || r.kind != Value::Kind::list) {
+                fail(e.pos, std::format("\"+\" joins two lists, found {} and {}; strings are joined by interpolation",
+                                        l.TypeName(), r.TypeName()));
+            }
+            for (auto& item : r.items) l.items.push_back(std::move(item));
+            return l;
+        }
+        if (op == "==" || op == "!=") {
+            if (l.kind != r.kind) {
+                fail(e.pos, std::format("\"{}\" compares values of one type, found {} and {}", op, l.TypeName(), r.TypeName()));
+            }
+            return Value::Bool((l == r) == (op == "=="));
+        }
+        if (op == "in") {
+            if (r.kind != Value::Kind::list) fail(e.args[1]->pos, std::format("\"in\" needs a list, found {}", r.TypeName()));
+            return Value::Bool(std::find(r.items.begin(), r.items.end(), l) != r.items.end());
+        }
+        fail(e.pos, std::format("unknown operator \"{}\"", op));
+    }
+
+    Value comprehension(const Expr& e, const Scope& scope) {
+        Value list = Eval(*e.args[0], scope);
+        if (list.kind != Value::Kind::list) fail(e.args[0]->pos, std::format("\"for\" needs a list, found {}", list.TypeName()));
+        std::vector<Value> out;
+        for (const auto& item : list.items) {
+            Scope inner(&scope);
+            inner.Set(e.text, item);
+            if (e.args[1] && !boolOf(*e.args[1], inner, "\"if\"")) continue;
+            out.push_back(Eval(*e.args[2], inner));
+        }
+        return Value::List(std::move(out));
+    }
+
+    // ---- functions
+
+    std::string stringArg(const Value& v, Pos pos, const char* fn) const {
+        if (!v.IsPlainString()) fail(pos, std::format("{} needs a string, found {}", fn, v.kind == Value::Kind::string ? "a string with placeholders" : v.TypeName()));
+        return v.Plain();
+    }
+
+    Value call(const Expr& e, const Scope& scope) {
+        const Expr& callee = *e.args[0];
+        if (callee.kind != Expr::Kind::name) fail(callee.pos, "only built-in functions can be called");
+        const std::string& fn = callee.text;
+        std::vector<Value> args;
+        std::vector<Pos> pos;
+        for (std::size_t k = 1; k < e.args.size(); ++k) {
+            args.push_back(Eval(*e.args[k], scope));
+            pos.push_back(e.args[k]->pos);
+        }
+        auto arity = [&](std::size_t n) {
+            if (args.size() != n) fail(e.pos, std::format("{} takes {} argument{}, found {}", fn, n, n == 1 ? "" : "s", args.size()));
+        };
+        auto listArg = [&](std::size_t k) -> const Value& {
+            if (args[k].kind != Value::Kind::list) fail(pos[k], std::format("{} needs a list, found {}", fn, args[k].TypeName()));
+            return args[k];
+        };
+        if (fn == "glob") return glob(args, pos, e.pos);
+        if (fn == "join") {
+            arity(2);
+            std::string sep = stringArg(args[1], pos[1], "join");
+            std::string out;
+            const Value& l = listArg(0);
+            for (std::size_t k = 0; k < l.items.size(); ++k) {
+                if (k) out += sep;
+                out += stringArg(l.items[k], pos[0], "join");
+            }
+            return Value::String(out);
+        }
+        if (fn == "replace") {
+            arity(3);
+            std::string s = stringArg(args[0], pos[0], "replace"), from = stringArg(args[1], pos[1], "replace"),
+                        to = stringArg(args[2], pos[2], "replace");
+            if (from.empty()) fail(pos[1], "replace can't replace an empty string");
+            std::string out;
+            std::size_t k = 0;
+            for (std::size_t hit; (hit = s.find(from, k)) != std::string::npos; k = hit + from.size()) {
+                out += s.substr(k, hit - k) + to;
+            }
+            return Value::String(out + s.substr(k));
+        }
+        if (fn == "starts_with" || fn == "ends_with") {
+            arity(2);
+            std::string s = stringArg(args[0], pos[0], fn.c_str()), p = stringArg(args[1], pos[1], fn.c_str());
+            return Value::Bool(fn == "starts_with" ? s.starts_with(p) : s.ends_with(p));
+        }
+        if (fn == "split") {
+            arity(2);
+            std::string s = stringArg(args[0], pos[0], "split"), sep = stringArg(args[1], pos[1], "split");
+            if (sep.empty()) fail(pos[1], "split needs a non-empty separator");
+            std::vector<Value> out;
+            std::size_t k = 0;
+            for (std::size_t hit; (hit = s.find(sep, k)) != std::string::npos; k = hit + sep.size()) {
+                out.push_back(Value::String(s.substr(k, hit - k)));
+            }
+            out.push_back(Value::String(s.substr(k)));
+            return Value::List(std::move(out));
+        }
+        if (fn == "filter_ext") {
+            arity(2);
+            std::string ext = stringArg(args[1], pos[1], "filter_ext");
+            std::vector<Value> out;
+            for (const auto& item : listArg(0).items) {
+                std::string name = item.kind == Value::Kind::path ? item.text : stringArg(item, pos[0], "filter_ext");
+                if (name.ends_with(ext)) out.push_back(item);
+            }
+            return Value::List(std::move(out));
+        }
+        if (fn == "unique") {
+            arity(1);
+            std::vector<Value> out;
+            for (const auto& item : listArg(0).items) {
+                if (std::find(out.begin(), out.end(), item) == out.end()) out.push_back(item);
+            }
+            return Value::List(std::move(out));
+        }
+        if (fn == "sorted") {
+            arity(1);
+            std::vector<Value> out = listArg(0).items;
+            for (const auto& item : out) {
+                bool ok = item.kind == Value::Kind::path || item.kind == Value::Kind::integer || item.IsPlainString();
+                if (!ok || item.kind != out.front().kind) fail(pos[0], "sorted needs a list of strings, paths or ints of one type");
+            }
+            std::stable_sort(out.begin(), out.end(), [](const Value& a, const Value& b) {
+                if (a.kind == Value::Kind::integer) return a.i < b.i;
+                return (a.kind == Value::Kind::path ? a.text : a.Plain()) < (b.kind == Value::Kind::path ? b.text : b.Plain());
+            });
+            return Value::List(std::move(out));
+        }
+        fail(callee.pos, std::format("unknown function \"{}\"; the built-in functions are glob, join, replace, "
+                                     "starts_with, ends_with, split, filter_ext, unique and sorted",
+                                     fn));
+    }
+
+    // glob(patterns...): the files under the workspace that match, sorted,
+    // without following symbolic links (DSL-003).
+    Value glob(const std::vector<Value>& args, const std::vector<Pos>& pos, Pos callPos) {
+        if (args.empty()) fail(callPos, "glob takes at least one pattern");
+        std::set<std::string> found;
+        for (std::size_t k = 0; k < args.size(); ++k) {
+            std::string pat = stringArg(args[k], pos[k], "glob");
+            auto norm = ResolvePath(dir_, pat);
+            if (!norm) fail(pos[k], std::format("the pattern \"{}\" points outside the workspace", pat));
+            std::vector<std::string> segs = splitPath(*norm);
+            std::vector<std::string> matches;
+            // The fixed directories before the first wildcard.
+            std::size_t first = 0;
+            std::string base;
+            while (first + 1 < segs.size() && !hasWildcard(segs[first])) {
+                base += (base.empty() ? "" : "/") + segs[first];
+                ++first;
+            }
+            walk(base, segs, first, matches);
+            std::sort(matches.begin(), matches.end());
+            matches.erase(std::unique(matches.begin(), matches.end()), matches.end());
+            if (ctx_.globs) ctx_.globs->push_back(GlobRecord{*norm, matches});
+            found.insert(matches.begin(), matches.end());
+        }
+        std::vector<Value> out;
+        for (const auto& m : found) out.push_back(Value::Path(m));
+        return Value::List(std::move(out));
+    }
+
+    // Matches segs[k...] below the workspace directory rel.
+    void walk(const std::string& rel, const std::vector<std::string>& segs, std::size_t k, std::vector<std::string>& out) {
+        namespace fs = std::filesystem;
+        if (k == segs.size()) return;
+        fs::path dir = rel.empty() ? ctx_.workspace : ctx_.workspace / rel;
+        std::error_code ec;
+        fs::directory_iterator it(dir, ec), end;
+        if (ec) return;
+        std::vector<std::pair<std::string, fs::file_type>> entries;
+        for (; it != end; it.increment(ec)) {
+            if (ec) break;
+            fs::file_status st = it->symlink_status(ec);
+            if (ec) continue;
+            entries.emplace_back(it->path().filename().string(), st.type());
+        }
+        const std::string& seg = segs[k];
+        bool last = k + 1 == segs.size();
+        auto join = [&](const std::string& name) { return rel.empty() ? name : rel + "/" + name; };
+        if (seg == "**") {
+            // Zero directories, or one more.
+            walk(rel, segs, k + 1, out);
+            for (const auto& [name, type] : entries) {
+                if (type == fs::file_type::directory) walk(join(name), segs, k, out);
+            }
+            if (last) {
+                for (const auto& [name, type] : entries) {
+                    if (type == fs::file_type::regular) out.push_back(join(name));
+                }
+            }
+            return;
+        }
+        for (const auto& [name, type] : entries) {
+            if (!matchSegment(seg, name)) continue;
+            if (last) {
+                if (type == fs::file_type::regular) out.push_back(join(name));
+            } else if (type == fs::file_type::directory) {
+                walk(join(name), segs, k + 1, out);
+            }
+        }
+    }
+};
+
+}  // namespace
+
+std::variant<ValueType, EvalError> TypeFromAst(const Type& t, const std::string& file) {
+    using K = ValueType::Kind;
+    auto none = [&](K k) -> std::variant<ValueType, EvalError> {
+        if (!t.args.empty()) return EvalError{file, t.pos, std::format("{} takes no type arguments", t.name)};
+        return ValueType::Of(k);
+    };
+    if (t.name == "string") return none(K::string);
+    if (t.name == "bool") return none(K::boolean);
+    if (t.name == "int") return none(K::integer);
+    if (t.name == "size") return none(K::size);
+    if (t.name == "duration") return none(K::duration);
+    if (t.name == "path") return none(K::path);
+    if (t.name == "list") {
+        if (t.args.size() != 1) return EvalError{file, t.pos, "list takes one type argument, as list<path>"};
+        auto e = TypeFromAst(t.args[0], file);
+        if (auto* err = std::get_if<EvalError>(&e)) return *err;
+        return ValueType::ListOf(std::get<ValueType>(e));
+    }
+    if (t.name == "map") {
+        if (t.args.size() != 2 || t.args[0].name != "string" || !t.args[0].args.empty()) {
+            return EvalError{file, t.pos, "map takes a string key and a value type, as map<string, int>"};
+        }
+        auto e = TypeFromAst(t.args[1], file);
+        if (auto* err = std::get_if<EvalError>(&e)) return *err;
+        return ValueType::MapOf(std::get<ValueType>(e));
+    }
+    return EvalError{file, t.pos,
+                     std::format("unknown type \"{}\"; the types are string, bool, int, size, duration, path, list<T> "
+                                 "and map<string, T>",
+                                 t.name)};
+}
+
+std::variant<Value, EvalError> Evaluate(const Expr& e, const Scope& scope, const EvalContext& ctx,
+                                        const std::optional<ValueType>& expected) {
+    try {
+        Evaluator ev(ctx);
+        Value v = ev.Eval(e, scope);
+        if (expected) v = ev.Coerce(std::move(v), *expected, e.pos);
+        return v;
+    } catch (const EvalError& err) {
+        return err;
+    }
+}
+
+std::variant<Value, EvalError> Coerce(Value v, const ValueType& t, Pos pos, const EvalContext& ctx) {
+    try {
+        return Evaluator(ctx).Coerce(std::move(v), t, pos);
+    } catch (const EvalError& err) {
+        return err;
+    }
+}
+
+}  // namespace jolt::dsl

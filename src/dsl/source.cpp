@@ -13,6 +13,6 @@ FileKind KindOf(std::string_view path) {
     return FileKind::build;
 }
 
-std::string SyntaxError::String() const { return std::format("{}:{}:{}: {}", path, pos.line, pos.col, message); }
+std::string Error::String() const { return std::format("{}:{}:{}: {}", path, pos.line, pos.col, message); }
 
 }  // namespace jolt::dsl

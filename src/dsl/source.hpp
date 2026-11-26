@@ -31,9 +31,10 @@ struct SourceFile {
     FileKind kind = FileKind::build;
 };
 
-// A syntax error: the file, line and column where parsing failed, and what
-// was expected there (DSL-001).
-struct SyntaxError {
+// An error in a recipe file: a syntax error (DSL-001), with what was
+// expected there, or an evaluation error (DSL-002), with the file, line and
+// column of the expression.
+struct Error {
     std::string path;
     Pos pos;
     std::string message;
@@ -41,5 +42,8 @@ struct SyntaxError {
     // "<path>:<line>:<column>: <message>"
     std::string String() const;
 };
+
+using SyntaxError = Error;
+using EvalError = Error;
 
 }  // namespace jolt::dsl
