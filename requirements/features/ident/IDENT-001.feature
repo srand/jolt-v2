@@ -6,7 +6,7 @@ Feature: Compute a job's fingerprint identically on every machine
 
   Background:
     Given a workspace whose default configuration is "linux-amd64-gcc"
-    And a task "gen" whose job declares the inputs "gen/a.txt" and "gen/b.txt" and runs ["${python3}", "gen.py"]
+    And a task "gen" whose job declares the inputs "gen/a.txt" and "gen/b.txt" and runs ["${host.python3}", "gen.py"]
 
   @IDENT-001-S01
   Scenario: The fingerprint is a 64-character BLAKE3 hash

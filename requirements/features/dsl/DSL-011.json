@@ -12,7 +12,7 @@
     "jolt.workspace contains exactly one workspace { ... } block, and any number of config blocks (DSL-005).",
     "exclude lists directories, relative to the workspace root, that recipe discovery doesn't walk (ENGINE-001).",
     "rules names the directory, relative to the workspace root, that holds the workspace's *.rules and *.classes files.",
-    "A rule or class in <rules>/<file>.rules or <file>.classes is referenced by its name, prefixed with rule. or class.; builtin rules and classes shipped with Jolt are referenced the same way, and a workspace rule or class with the same name as a builtin one is an error naming both.",
+    "A rule, class or host program (DSL-015) in <rules>/<file>.rules or <file>.classes is referenced by its name, prefixed with rule., class. or host.; builtin rules, classes and host programs shipped with Jolt are referenced the same way, and a workspace one with the same name as a builtin one is an error naming both.",
     "cache { url = ... } and scheduler { url = ... } give the addresses of the shared cache and the scheduler; a url that isn't https is an error (SEC-INV-001).",
     "A jolt.workspace with no workspace block, or more than one, is an error naming the file."
   ],

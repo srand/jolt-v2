@@ -12,7 +12,7 @@ Feature: Confine each job to its declared inputs, its output directory and no ne
 
   @SANDBOX-001-S01
   Scenario: A job that stays inside its sandbox succeeds
-    Given the job copies its input to "${out}/out.txt" with the host program "cp", which its rule declares
+    Given the job copies its input to "${out}/out.txt" with the host program "cp", which its rule uses (use host.cp)
     When the user runs "jolt build gen" in "ws"
     Then the job succeeds
     And its artifact holds "out.txt"
@@ -47,7 +47,7 @@ Feature: Confine each job to its declared inputs, its output directory and no ne
 
   @SANDBOX-001-S06
   Scenario: Running an undeclared host program fails the job
-    Given the job runs ["sh", "-c", "echo hi"] and its rule declares no host program "sh"
+    Given the job runs ["sh", "-c", "echo hi"] and its rule doesn't use host.sh
     When the user runs "jolt build gen" in "ws"
     Then the job fails
     And the error names the access "execute" and the path of "sh"

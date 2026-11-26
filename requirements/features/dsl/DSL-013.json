@@ -9,7 +9,7 @@
     "The workspace contains a jolt.workspace file at its root."
   ],
   "rules": [
-    "switch <expression> { case <value>[, <value>...] { ... } ... [default { ... }] } may appear wherever the surrounding block's statements may appear: in tasks, components, file blocks, rules and classes, and nested in other switches.",
+    "switch <expression> { case <value>[, <value>...] { ... } ... [default { ... }] } may appear wherever the surrounding block's statements may appear: in tasks, components, file blocks, rules, classes and host program definitions (DSL-015), and nested in other switches.",
     "Case values are literals. The first case whose values include the subject's value applies; there is no fall-through.",
     "A case or default may contain anything the surrounding block allows, including assignments, use, requires, file blocks, export, nested switch, and, inside a class, task blocks.",
     "If no case matches and there is no default, the switch adds nothing; this is not an error.",
