@@ -7,8 +7,14 @@ invariants:
       jobs it depends on, its bound parameters, the toolchain's identity, the
       identities of its declared host programs, and the target OS and
       architecture. Two jobs whose influences differ never
-      get the same fingerprint.
-    requirements: [DSL-003, DSL-006, DSL-008, DSL-012, DSL-013, DSL-014, DSL-015, ENGINE-004, SANDBOX-001]
+      get the same fingerprint. Known exceptions, accepted because they rarely
+      change a result and fingerprinting them would rebuild needlessly: a
+      job's declared cpus and memory and the CPU count it sees (DSL-014,
+      SANDBOX-002); the contents of a host program's dirs (DSL-015); and the
+      system files, devices, locale data and Windows registry keys that
+      SANDBOX-002 allows. No other exception is allowed without changing this
+      invariant.
+    requirements: [DSL-003, DSL-006, DSL-008, DSL-012, DSL-013, DSL-014, DSL-015, ENGINE-004, SANDBOX-001, SANDBOX-002]
     verification: [unit, integration]
   - id: CACHE-INV-001
     description: >-

@@ -1,0 +1,49 @@
+{
+  "id": "SANDBOX-002",
+  "title": "Give every job the system files and devices ordinary programs need",
+  "type": "functional",
+  "priority": "high",
+  "status": "approved",
+  "intent": "Recipe authors can run ordinary compilers, scripts and tests in the sandbox without them tripping over missing devices, process information, user lookups or temp paths, while the job still can't see the real machine, user or other processes.",
+  "preconditions": [
+    "A job runs in a sandbox (SANDBOX-001)."
+  ],
+  "rules": [
+    "On Linux and macOS, a job can read and write /dev/null, /dev/zero, /dev/random, /dev/urandom, /dev/fd/*, /dev/stdin, /dev/stdout and /dev/stderr, and on Linux also a private /dev/shm that is empty when the command starts and removed when the job ends. On Windows, a job can use the NUL device.",
+    "A job has no terminal: /dev/tty and every other device not listed above look as if they don't exist.",
+    "On Linux, /proc shows only the job's own processes, and /sys shows only /sys/devices/system/cpu. Other parts of /sys look as if they don't exist.",
+    "On every OS, the number of CPUs a job sees through the OS's standard interfaces (for example nproc, sysconf(_SC_NPROCESSORS_ONLN), sysctl hw.ncpu or GetSystemInfo) is the number of CPUs it was given (DSL-014, ENGINE-005).",
+    "On Linux and macOS, a job runs as a user and group named jolt, with uid and gid 1000 and its private home directory as home. /etc/passwd and /etc/group list only that user and group, and user lookups through the C library return it. USER and LOGNAME are jolt.",
+    "On Windows, a job runs with a restricted token and no user profile other than its private home directory.",
+    "The name and ids of the user who started the client or worker never appear in a job's environment, its view of the file system, or its fingerprint.",
+    "On Linux and macOS, /tmp and /var/tmp are the job's private temp directory (SANDBOX-001).",
+    "On Linux and macOS, /etc/hosts holds only entries for localhost (127.0.0.1 and ::1), so the private loopback interface (SANDBOX-001) can be reached by name.",
+    "If the machine's C library has no built-in C.UTF-8 locale, the job can read the C.UTF-8 locale data installed on the machine.",
+    "On Windows, a job can read the registry keys HKLM\\SYSTEM and HKLM\\SOFTWARE. Its writes to the registry go to a private copy that is discarded when the job ends, and its HKEY_CURRENT_USER is empty.",
+    "Using what this requirement allows is never a sandbox violation. The system files, devices and registry keys it allows are not part of a job's fingerprint."
+  ],
+  "invariants": [
+    "IDENT-INV-001"
+  ],
+  "scenarios": [
+    "SANDBOX-002-S01",
+    "SANDBOX-002-S02",
+    "SANDBOX-002-S03",
+    "SANDBOX-002-S04",
+    "SANDBOX-002-S05",
+    "SANDBOX-002-S06",
+    "SANDBOX-002-S07",
+    "SANDBOX-002-S08",
+    "SANDBOX-002-S09"
+  ],
+  "contracts": [],
+  "decisions": [],
+  "verification": {
+    "required": [
+      "acceptance",
+      "integration",
+      "security"
+    ]
+  },
+  "open_questions": []
+}
