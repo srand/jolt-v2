@@ -58,14 +58,17 @@ yet confirmed:
 
 On Linux, macOS and Windows, for developer machines and workers alike:
 
-- **CPU.** By default, at most one running job that executes commands per
-  logical CPU on a machine, counted across all Jolt builds and workers on that
-  machine, not per build. Jobs that only parse, instantiate, look up or fetch
+- **CPU.** By default, the CPU limit of a machine is its number of logical
+  CPUs, counted across all Jolt builds and workers on that machine, not per
+  build. A job that executes commands takes as many CPUs as it declares
+  (1 by default, DSL-014). Jobs that only parse, instantiate, look up or fetch
   don't count toward it (ENGINE-005). The limit is configurable.
 - **Memory.** When available memory falls below a configured threshold, no
   new job that executes commands starts on that machine until it recovers.
   Running jobs are never killed for this. The default threshold is 10% of
-  the machine's total RAM (ENGINE-005).
+  the machine's total RAM. Jobs that declare memory (DSL-014) also reserve
+  it: they start only when the declared memory of running jobs fits within
+  total RAM minus the threshold (ENGINE-005).
 
 ### Resilience
 

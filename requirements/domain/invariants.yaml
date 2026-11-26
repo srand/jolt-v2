@@ -7,7 +7,7 @@ invariants:
       jobs it depends on, its bound parameters, the toolchain's identity, and
       the target OS and architecture. Two jobs whose influences differ never
       get the same fingerprint.
-    requirements: [DSL-003, DSL-006, DSL-008, DSL-012, DSL-013, ENGINE-004]
+    requirements: [DSL-003, DSL-006, DSL-008, DSL-012, DSL-013, DSL-014, ENGINE-004]
     verification: [unit, integration]
   - id: CACHE-INV-001
     description: >-

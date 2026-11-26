@@ -75,3 +75,42 @@ Feature: Run jobs on the client's machine unless the build is sent to the cluste
     And the shared cache is unreachable
     When the user runs "jolt build lib" in "ws" again
     Then no compile job of "lib" is executed
+
+  @ENGINE-005-S10
+  Scenario: A job takes as many CPUs of the limit as it declares
+    Given an independent task "app" whose link job declares cpus = 4
+    When the user runs "jolt build app lib" in "ws"
+    Then no compile job of "lib" runs while the link job of "app" runs
+    And at no time do running jobs take more than 4 CPUs in total
+
+  @ENGINE-005-S11
+  Scenario: A job that asks for more CPUs than the limit gets the whole limit
+    Given a task "app" whose link job declares cpus = 16 and runs ["g++", "-flto=${cpus}", ...]
+    When the user runs "jolt build app" in "ws"
+    Then the link job of "app" runs with "-flto=4"
+    And no other job that executes commands runs while it does
+
+  @ENGINE-005-S12
+  Scenario: Declared memory is reserved across running jobs
+    Given the machine has 16 GiB of RAM and the threshold is 1.6 GiB
+    And a running job on the machine declares memory = 10 GiB
+    And a ready job of "lib" declares memory = 6 GiB
+    When available memory is 5 GiB
+    Then the job of "lib" doesn't start until the 10 GiB job has finished
+
+  @ENGINE-005-S13
+  Scenario: A job that declares more memory than the machine can give fails
+    Given the machine has 16 GiB of RAM and the threshold is 1.6 GiB
+    And a task "app" whose link job declares memory = 15 GiB
+    When the user runs "jolt build app" in "ws"
+    Then the link job of "app" fails
+    And the error names the link job of "app", 15 GiB and 14.4 GiB
+    And the command exits with exit code 1
+
+  @ENGINE-005-S14
+  Scenario: A job that has waited more than 60 seconds for capacity starts before newer jobs
+    Given an independent task "app" whose link job declares cpus = 4
+    And the link job of "app" has been ready for 61 seconds while compile jobs of "lib" kept the CPUs busy
+    When a running compile job of "lib" finishes
+    Then no other compile job of "lib" starts
+    And the link job of "app" starts once the running compile jobs of "lib" have finished

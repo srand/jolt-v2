@@ -13,9 +13,13 @@
     "jolt build --remote in a workspace whose jolt.workspace has no scheduler block (DSL-011) exits with code 2 before the build starts, with the error \"--remote needs a scheduler in jolt.workspace\".",
     "A job that executes commands runs on the client's machine only if the machine's OS and architecture equal the job's execution platform and the machine has the job's toolchain, with the configured toolchain.version if the configuration sets one (DSL-005).",
     "A job that the client's machine can't run fails, with an error naming the job, the execution platform and toolchain it needs, and the OS, architecture and toolchains the machine has. The build failure policy applies (ENGINE-003).",
-    "By default, at most one job that executes commands runs per logical CPU of the machine, counted across every Jolt build and worker on that machine, not per build. The limit is configurable (principles.md).",
+    "The machine has a CPU limit: by default its number of logical CPUs, configurable (principles.md), counted across every Jolt build and worker on that machine, not per build. A job that executes commands takes as many CPUs of the limit as its cpus (DSL-014, 1 by default), and starts only when that many are free.",
+    "A job whose cpus is greater than the CPU limit is given the whole limit instead, and ${cpus} (DSL-014) gives that number.",
     "Jobs that only parse, instantiate, look up or fetch don't count toward the CPU limit, and run while it is reached.",
     "When the machine's available memory is below the threshold, no new job that executes commands starts until available memory is at or above it again. Running jobs are never stopped for this. The default threshold is 10% of the machine's total RAM, and it is configurable (principles.md).",
+    "A job that declares memory (DSL-014) starts only when its memory plus the memory declared by every running job on the machine, across all Jolt builds and workers, is at most the machine's total RAM minus the threshold.",
+    "A job that declares more memory than the machine's total RAM minus the threshold fails, with an error naming the job, the memory it declares and the most the machine can give.",
+    "A job that executes commands and has been ready for more than 60 s without starting, because too few CPUs or too little memory were free, holds back the others: no other job that executes commands starts on the machine, in any Jolt build or worker, until it has started. If several jobs are held back for this, they start in the order they became ready.",
     "Staging a job locally puts its declared inputs and the dependency artifacts it reads into its sandbox (vision item 10). A dependency artifact that is in the shared cache but not the local cache is first fetched into the local cache. A fetch that fails returns the job to ready (ENGINE-003).",
     "When a job that executes commands succeeds, its artifact is stored in the local cache under its fingerprint, so a later build's lookup hits locally (ENGINE-004)."
   ],
@@ -32,7 +36,12 @@
     "ENGINE-005-S06",
     "ENGINE-005-S07",
     "ENGINE-005-S08",
-    "ENGINE-005-S09"
+    "ENGINE-005-S09",
+    "ENGINE-005-S10",
+    "ENGINE-005-S11",
+    "ENGINE-005-S12",
+    "ENGINE-005-S13",
+    "ENGINE-005-S14"
   ],
   "contracts": [],
   "decisions": [

@@ -9,7 +9,7 @@
     "The workspace contains a jolt.workspace file at its root."
   ],
   "rules": [
-    "The value types are string, bool, int, path, list<T> and map<string, T>. There is no null value.",
+    "The value types are string, bool, int, size (DSL-014), path, list<T> and map<string, T>. There is no null value.",
     "A value whose type differs from the type expected by a param or operation is an evaluation error naming the file, line and column, the expected type and the actual type.",
     "A path is relative to the directory of the file it is written in, and is normalized.",
     "A path that, once normalized, points outside the workspace is an evaluation error naming the path and its location.",
