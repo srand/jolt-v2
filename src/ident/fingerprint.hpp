@@ -1,0 +1,88 @@
+// Job fingerprints (IDENT-001): the BLAKE3 hash of an unambiguous encoding
+// of the fingerprint format version and exactly the influences
+// IDENT-INV-001 lists.
+#pragma once
+
+#include "dsl/value.hpp"
+#include "ident/hash.hpp"
+
+#include <filesystem>
+#include <optional>
+#include <string>
+#include <variant>
+#include <vector>
+
+namespace jolt::ident {
+
+// 1 in the first release; changes only when a release changes how
+// fingerprints are computed (IDENT-001).
+inline constexpr int FormatVersion = 1;
+
+// A file as fingerprints see it: its path relative to the workspace (or an
+// artifact's root), its content and whether it is executable; a symbolic
+// link by its target string, never followed (IDENT-001).
+struct FileId {
+    std::string path;
+    Digest content{};
+    bool executable = false;
+    std::optional<std::string> link_target;
+};
+
+// Identifies root/rel; an error if it doesn't exist or can't be read.
+std::variant<FileId, std::string> IdentifyFile(const std::filesystem::path& root, const std::string& rel);
+
+// What a toolchain's identity covers (IDENT-001).
+struct ToolchainSpec {
+    std::string kind;     // gcc, clang or msvc
+    std::string version;  // as the driver reports it
+    std::vector<std::filesystem::path> programs;      // the driver and every program it runs
+    std::vector<std::filesystem::path> include_dirs;  // its default include directories
+    std::optional<std::filesystem::path> sysroot;
+    std::vector<std::filesystem::path> runtime_files; // C and C++ runtime files it links with
+};
+
+std::variant<Digest, std::string> ToolchainIdentity(const ToolchainSpec& spec);
+
+// Asks a gcc or clang driver for what its identity covers.
+std::variant<ToolchainSpec, std::string> DiscoverGnuToolchain(const std::string& kind, const std::filesystem::path& cxx_driver);
+
+// One argument of a command: text, a placeholder (stays symbolic), a
+// workspace path, or a file another job generates.
+struct ArgPart {
+    enum class Kind { text, placeholder, path, generated };
+    Kind kind = Kind::text;
+    std::string text;      // the text, placeholder name, workspace path, or path relative to the producer's ${out}
+    Digest producer{};     // for generated: the producing job's fingerprint
+};
+using Arg = std::vector<ArgPart>;
+
+// A generated file among a job's inputs: the producing job's fingerprint
+// and the file's path relative to its ${out}.
+struct GeneratedInput {
+    Digest producer{};
+    std::string path;
+};
+
+struct JobInfluences {
+    int format_version = FormatVersion;
+    std::string kind;                          // job, cxx.compile, ...
+    std::string task;
+    std::vector<std::pair<std::string, dsl::Value>> params;       // in declaration order
+    std::vector<std::pair<std::string, dsl::Value>> config_reads; // attributes read, any order
+    std::string target_os;
+    std::string target_arch;
+    Digest toolchain{};
+    std::vector<FileId> inputs;                // any order
+    std::vector<GeneratedInput> generated;     // any order
+    std::vector<Arg> run;                      // in order
+    std::vector<std::string> outputs;          // in order
+    std::vector<std::pair<std::string, std::string>> env;    // declared variables and their values, any order
+    std::vector<std::pair<std::string, Digest>> hosts;       // host programs: name and executable hash, any order
+};
+
+Digest Fingerprint(const JobInfluences& j);
+
+// The encoding of a value, as fingerprints use it.
+void EncodeValue(Encoder& e, const dsl::Value& v);
+
+}  // namespace jolt::ident

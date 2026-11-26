@@ -145,3 +145,15 @@ requirements:
     evidence:
       - kind: acceptance
         ref: tests/acceptance/rules_test.cpp#RulesTest.DSL015
+  - id: IDENT-001
+    implementation:
+      - third_party/blake3
+      - src/ident/hash.hpp
+      - src/ident/hash.cpp
+      - src/ident/fingerprint.hpp
+      - src/ident/fingerprint.cpp
+    evidence:
+      - kind: unit
+        ref: tests/ident/ident_test.cpp#FingerprintTest
+      - kind: unit
+        ref: tests/ident/ident_test.cpp#BLAKE3

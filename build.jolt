@@ -5,6 +5,7 @@ Built with legacy Jolt (ADR-0002), with go++ from the sibling checkout
 ../go++.
 
 Tasks:
+  blake3        the vendored BLAKE3 C library (third_party/blake3, ADR-0009)
   jolt          the jolt client
   jolt/lib      everything but main(), shared by the client and the tests
   jolt/tests    the unit test program
@@ -37,10 +38,40 @@ class JoltProject(cxx.Compilation):
     requires_toolchain = ["gcc"]
 
 
+@attributes.requires("requires_toolchain")
+class Blake3(cxx.Library):
+    """
+    The official BLAKE3 C implementation, vendored unmodified (ADR-0009),
+    with its x86-64 assembly. Built without Jolt's -Werror, since it isn't
+    Jolt's code.
+    """
+    name = "blake3"
+    requires_toolchain = ["gcc"]
+    incpaths = ["third_party/blake3"]
+    cflags = ["-O3"]
+    sources = [
+        "third_party/blake3/blake3.h",
+        "third_party/blake3/blake3_impl.h",
+        "third_party/blake3/blake3.c",
+        "third_party/blake3/blake3_dispatch.c",
+        "third_party/blake3/blake3_portable.c",
+        "third_party/blake3/blake3_sse2_x86-64_unix.S",
+        "third_party/blake3/blake3_sse41_x86-64_unix.S",
+        "third_party/blake3/blake3_avx2_x86-64_unix.S",
+        "third_party/blake3/blake3_avx512_x86-64_unix.S",
+    ]
+
+    def publish(self, artifact, tools):
+        super().publish(artifact, tools)
+        with tools.cwd("third_party/blake3"):
+            artifact.collect("blake3.h", "include/")
+        artifact.cxxinfo.incpaths.append("include")
+
+
 class Lib(JoltProject, cxx.Library):
     """ Everything of Jolt but main(). """
     name = "jolt/lib"
-    requires = ["gopp"]
+    requires = ["gopp", "blake3"]
     incpaths = ["src"]
     sources = ["src/*/*.hpp", "src/*/*.cpp"]
 
