@@ -13,7 +13,7 @@
     "Case values are literals. The first case whose values include the subject's value applies; there is no fall-through.",
     "A case or default may contain anything the surrounding block allows, including assignments, use, requires, file blocks, export, nested switch, and, inside a class, task blocks.",
     "If no case matches and there is no default, the switch adds nothing; this is not an error.",
-    "If the subject is a param with allowed values, a bool, or config.os, config.arch or config.toolchain, a case value outside the subject's possible values is an error naming the value, the subject and the location. The possible values of config.os, config.arch and config.toolchain are fixed lists built into Jolt, the same in every workspace: os is linux, macos, windows or none; toolchain is gcc, clang or msvc; arch is amd64 or arm64, plus the bare-metal architectures still to be listed.",
+    "If the subject is a param with allowed values, a bool, or config.os, config.arch or config.toolchain, a case value outside the subject's possible values is an error naming the value, the subject and the location. The possible values of config.os, config.arch and config.toolchain are fixed lists built into Jolt, the same in every workspace: os is linux, macos, windows or none; toolchain is gcc, clang or msvc; arch is amd64, arm64, armv6m, armv7m, armv7em, armv8m.main, riscv32, riscv64 or xtensa, with any os.",
     "The same value appearing in two cases of one switch is an error naming the value and both cases.",
     "Cases don't have to cover all possible values.",
     "Evaluating a switch on config.<attr> counts as reading that attribute (DSL-006); attributes read only inside cases that didn't apply are not recorded."
@@ -43,7 +43,5 @@
       "unit"
     ]
   },
-  "open_questions": [
-    "Which bare-metal architectures the built-in arch list contains besides amd64 and arm64 (DSL-005's example uses armv7em)."
-  ]
+  "open_questions": []
 }
