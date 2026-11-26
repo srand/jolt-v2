@@ -109,10 +109,12 @@ Feature: Instantiate the requested tasks and their dependencies
 
   @ENGINE-002-S12
   Scenario: A dependent task's jobs don't wait for its dependency's jobs to run
-    Given the tasks "lib" and "app" each declare jobs that compile C++ files
+    Given the cache is empty
+    And the tasks "lib" and "app" each declare jobs that compile C++ files
     And each of the compile jobs of "lib" takes 10 seconds
     When the user runs "jolt build app" in "ws"
-    Then the compile jobs of "app" are added to the build before any compile job of "lib" finishes
+    Then the lookup jobs for the compile jobs of "app" are added to the build before any compile job of "lib" finishes
+    And the compile jobs of "app" are added to the build before any compile job of "lib" finishes
 
   @ENGINE-002-S13
   Scenario: A dependency chain longer than 1000 task instances is an error

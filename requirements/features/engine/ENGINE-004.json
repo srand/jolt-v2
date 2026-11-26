@@ -1,0 +1,57 @@
+{
+  "id": "ENGINE-004",
+  "title": "Look up each needed job's artifact and run only what is missing",
+  "type": "functional",
+  "priority": "high",
+  "status": "approved",
+  "intent": "A developer or CI pipeline whose results are already cached gets them without running a single command, and gets the artifacts they asked for in one predictable place, so fully cached builds are fast (O1).",
+  "preconditions": [
+    "Task instances have been evaluated and their declared jobs are known (ENGINE-002)."
+  ],
+  "rules": [
+    "The requested artifacts of a build are the named artifacts (DSL-009) of each task instance given as a build request. For a bare jolt build, they are those of default and of each task instance that default requires directly.",
+    "A declared job is needed if it produces part of a requested artifact, or if a job that executes reads an artifact it produces. Jobs that aren't needed are never looked up and never run.",
+    "Each needed job that produces an artifact gets a lookup job of its own, under the job's fingerprint (IDENT-INV-001). Jobs that only create other jobs (parsing, instantiating, looking up) are never looked up.",
+    "A lookup checks the local cache first, and the shared cache configured in jolt.workspace (DSL-011) only if the local cache misses. It hits only on an artifact whose key equals the job's fingerprint (CACHE-INV-001).",
+    "If the shared cache is unreachable, lookups that reach it count as misses, the client prints one warning for the build naming the cache url, and the build continues.",
+    "A lookup that hits on a requested artifact creates a job that fetches it to the client: into the local cache if it came from the shared cache, and into the output directory. A lookup that hits on any other artifact creates no job.",
+    "A lookup that misses creates the job that executes the declared job, added as pending (ENGINE-003). The jobs whose artifacts it reads then become needed.",
+    "A job that reads an artifact depends on the job that makes that artifact available: the lookup job if it hit, otherwise the executing job that the lookup created.",
+    "When an executing job that produces a requested artifact succeeds, its output is placed in the output directory, fetched from the worker if it ran on one.",
+    "A build in which every needed job hits executes no command; it runs only parse, instantiate, lookup and fetch jobs.",
+    "A requested artifact is placed at .jolt/out/<config>/<task>/<artifact>/, where <task> is the task name followed by _<param>_<value> for each parameter bound to a value other than its default, in the order the task declares them. For example, lib:debug=true@linux-amd64-gcc places its archive at .jolt/out/linux-amd64-gcc/lib_debug_true/archive/.",
+    "In the task name, parameter names and values of that path, the characters '%', '_', '/', '\\', ':', '*', '?', '\"', '<', '>', '|' and control characters (U+0000 to U+001F) are percent-encoded as % followed by two upper-case hex digits per UTF-8 byte. For example, lib:name=a_b/c places its archive at .jolt/out/linux-amd64-gcc/lib_name_a%5Fb%2Fc/archive/.",
+    "When a build starts, .jolt/out is emptied. A build that fails or is interrupted leaves in .jolt/out the requested artifacts fetched or built before it ended, and nothing from earlier builds.",
+    "There is no option to ignore cache hits in the first release."
+  ],
+  "invariants": [
+    "IDENT-INV-001",
+    "CACHE-INV-001"
+  ],
+  "scenarios": [
+    "ENGINE-004-S01",
+    "ENGINE-004-S02",
+    "ENGINE-004-S03",
+    "ENGINE-004-S04",
+    "ENGINE-004-S05",
+    "ENGINE-004-S06",
+    "ENGINE-004-S07",
+    "ENGINE-004-S08",
+    "ENGINE-004-S09",
+    "ENGINE-004-S10",
+    "ENGINE-004-S11"
+  ],
+  "contracts": [],
+  "decisions": [
+    "ADR-0004",
+    "ADR-0005"
+  ],
+  "verification": {
+    "required": [
+      "acceptance",
+      "unit",
+      "integration"
+    ]
+  },
+  "open_questions": []
+}

@@ -1,0 +1,98 @@
+@ENGINE-004
+Feature: Look up each needed job's artifact and run only what is missing
+  As a developer or CI pipeline
+  I want cached results reused without running anything
+  So that a fully cached build is fast and its output is easy to find
+
+  Background:
+    Given a workspace "ws" whose default configuration is "linux-amd64-gcc" and that has a shared cache
+    And a task "lib" with a parameter "debug" defaulting to false, whose job "lib/compile" produces its artifact "archive"
+    And a task "app" that requires "lib", whose job "app/link" reads the archive of "lib" and produces its artifact "bin"
+
+  @ENGINE-004-S01
+  Scenario: With an empty cache every needed job runs and the requested artifact is placed in .jolt/out
+    Given the local cache and the shared cache are empty
+    When the user runs "jolt build app" in "ws"
+    Then "lib/compile" and "app/link" are executed
+    And the bin artifact of "app" is at ".jolt/out/linux-amd64-gcc/app/bin/"
+    And ".jolt/out" holds no artifact of "lib"
+
+  @ENGINE-004-S02
+  Scenario: A fully cached build executes no command
+    Given the artifacts of "lib/compile" and "app/link" are in the shared cache
+    When the user runs "jolt build app" in "ws"
+    Then no command is executed
+    And the build has only parse, instantiate, lookup and fetch jobs
+    And the bin artifact of "app" is at ".jolt/out/linux-amd64-gcc/app/bin/"
+    And the command exits with exit code 0
+
+  @ENGINE-004-S03
+  Scenario: A hit prunes the jobs that only feed it
+    Given the artifact of "app/link" is in the shared cache
+    And the artifact of "lib/compile" is in no cache
+    When the user runs "jolt build app" in "ws"
+    Then the build has no lookup job for "lib/compile"
+    And "lib/compile" is not executed
+
+  @ENGINE-004-S04
+  Scenario: A dependency that hits isn't run and isn't fetched to the client
+    Given the artifact of "lib/compile" is in the shared cache
+    And the artifact of "app/link" is in no cache
+    When the user runs "jolt build app" in "ws"
+    Then "lib/compile" is not executed
+    And the build has no fetch job for the archive of "lib"
+    And "app/link" is executed after the lookup for "lib/compile" hits
+
+  @ENGINE-004-S05
+  Scenario: The local cache is checked before the shared cache
+    Given the artifacts of "lib/compile" and "app/link" are in the local cache
+    When the user runs "jolt build app" in "ws"
+    Then the shared cache receives no lookup for "app/link"
+    And no command is executed
+
+  @ENGINE-004-S06
+  Scenario: A requested artifact found in the shared cache is also stored in the local cache
+    Given the artifact of "app/link" is in the shared cache and not in the local cache
+    When the user runs "jolt build app" in "ws"
+    Then the artifact of "app/link" is in the local cache
+    And the bin artifact of "app" is at ".jolt/out/linux-amd64-gcc/app/bin/"
+
+  @ENGINE-004-S07
+  Scenario: An unreachable shared cache counts as a miss with one warning
+    Given the shared cache is unreachable
+    And the local cache is empty
+    When the user runs "jolt build app" in "ws"
+    Then the client prints exactly one warning naming the shared cache url
+    And "lib/compile" and "app/link" are executed
+    And the build ends as succeeded
+
+  @ENGINE-004-S08
+  Scenario Outline: The output path includes parameters bound to non-default values
+    When the user runs "jolt build <request>" in "ws"
+    Then the archive artifact of "lib" is at "<path>"
+
+    Examples:
+      | request                         | path                                            |
+      | lib                             | .jolt/out/linux-amd64-gcc/lib/archive/          |
+      | lib:debug=false                 | .jolt/out/linux-amd64-gcc/lib/archive/          |
+      | lib:debug=true@linux-amd64-gcc  | .jolt/out/linux-amd64-gcc/lib_debug_true/archive/ |
+
+  @ENGINE-004-S09
+  Scenario: .jolt/out holds only the requested artifacts of the latest build
+    Given "jolt build app" has succeeded in "ws"
+    When the user runs "jolt build lib" in "ws"
+    Then ".jolt/out" holds exactly ".jolt/out/linux-amd64-gcc/lib/archive/"
+
+  @ENGINE-004-S10
+  Scenario: A bare jolt build fetches the artifacts of the tasks default requires
+    Given "ws/jolt.build" defines a task "default" with requires = [app]
+    And the artifacts of "lib/compile" and "app/link" are in the shared cache
+    When the user runs "jolt build" in "ws"
+    Then the bin artifact of "app" is at ".jolt/out/linux-amd64-gcc/app/bin/"
+    And ".jolt/out" holds no artifact of "lib"
+
+  @ENGINE-004-S11
+  Scenario: Characters that are ambiguous or invalid in file names are percent-encoded
+    Given the task "lib" also has a parameter "name" of type string defaulting to ""
+    When the user runs "jolt build lib:name=a_b/c" in "ws"
+    Then the archive artifact of "lib" is at ".jolt/out/linux-amd64-gcc/lib_name_a%5Fb%2Fc/archive/"
