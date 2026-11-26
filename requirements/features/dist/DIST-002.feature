@@ -1,0 +1,61 @@
+@DIST-002
+Feature: Start, register and stop a worker
+  As a cluster operator
+  I want to run workers from one configuration file and take them down cleanly
+  So that the cluster grows and shrinks without failing anyone's build
+
+  Background:
+    Given a Linux machine with "/etc/jolt/worker.conf" naming the scheduler, the shared cache and a worker token file
+    And gcc 13 and gcc 14 (as "gcc" and "gcc-14") and clang 18 on PATH
+
+  @DIST-002-S01
+  Scenario: A worker detects and reports its toolchains
+    When the operator runs "jolt worker"
+    Then it prints gcc 13, gcc 14 and clang 18 with their paths
+    And it registers with the scheduler, reporting their three identities, its OS, architecture, CPUs and memory
+
+  @DIST-002-S02
+  Scenario: A configured toolchain list replaces detection
+    Given "/etc/jolt/worker.conf" lists only the gcc toolchain "/opt/gcc-14/bin/gcc"
+    When the operator runs "jolt worker"
+    Then it reports only that toolchain
+
+  @DIST-002-S03
+  Scenario: Command-line options override the file
+    When the operator runs "jolt worker --cache-dir /scratch/jolt"
+    Then the worker's local cache is "/scratch/jolt"
+
+  @DIST-002-S04
+  Scenario: An invalid configuration stops the worker
+    Given "/etc/jolt/worker.conf" names the scheduler url "http://sched.example:9091"
+    When the operator runs "jolt worker"
+    Then it exits with a non-zero code and an error naming the file, the scheduler url and that https is required
+
+  @DIST-002-S05
+  Scenario: A worker without a working sandbox doesn't register
+    Given unprivileged user namespaces are disabled on the machine
+    When the operator runs "jolt worker"
+    Then it exits with a non-zero code and an error naming user namespaces and how to enable them
+    And the scheduler has no registration from it
+
+  @DIST-002-S06
+  Scenario: A toolchain upgrade is noticed before the next job
+    Given the worker is registered with the identity of gcc 13
+    And gcc 13 is upgraded on the machine
+    When the worker is assigned a job that needs the old gcc 13 identity
+    Then it registers again with the new identity
+    And the job returns to ready and is assigned to another worker
+
+  @DIST-002-S07
+  Scenario: Stopping drains running jobs
+    Given the worker is running 2 jobs
+    When it receives SIGTERM
+    Then it takes no new jobs
+    And it exits with code 0 after both jobs have finished and uploaded their artifacts
+
+  @DIST-002-S08
+  Scenario: A second stop request stops at once
+    Given the worker is draining after SIGTERM with 2 jobs running
+    When it receives SIGTERM again
+    Then both jobs are stopped, publish nothing and return to ready on the scheduler
+    And the worker exits with code 1

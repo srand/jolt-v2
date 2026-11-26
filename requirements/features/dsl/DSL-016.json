@@ -1,0 +1,47 @@
+{
+  "id": "DSL-016",
+  "title": "Provide a toolchain and environment variables from a task",
+  "type": "functional",
+  "priority": "high",
+  "status": "approved",
+  "intent": "Teams that build with an SDK, such as a Yocto SDK, keep it in the workspace or build it with a task, and every job that needs it gets its compilers and environment, cached and shared like any artifact, on any worker with the right OS and architecture.",
+  "preconditions": [],
+  "rules": [
+    "A task provides a toolchain with export toolchain { kind = ...  ... }, a named artifact (DSL-009). kind is gcc, clang or msvc. For gcc and clang it names cc, cxx and ar, and optionally sysroot; for msvc it names cl, link and lib, and the include and library directories incpaths and libpaths. A missing field is an evaluation error naming the field and the task.",
+    "Paths in export toolchain and export env are relative to the outputs of the task's jobs (DSL-008), for example an SDK that a job unpacked from a tarball in the workspace.",
+    "A configuration uses a toolchain from a task with toolchain.task = \"<task>\" (DSL-005). Its toolchain attribute must equal the export's kind; a different kind, or a task without export toolchain, is an evaluation error naming the configuration and the task.",
+    "The toolchain task is built for the execution platform of the jobs that use it, as with [config = exec] (DSL-007). Every cxx.compile, cxx.archive and cxx.link job in the configuration depends on its toolchain artifact, and waits only for that artifact, not for the rest of the toolchain task (DSL-009).",
+    "Those jobs run the drivers the export names (CXX-004), and can read the toolchain artifact in their sandbox (SANDBOX-001).",
+    "The identity of a toolchain from a task is its kind and the fingerprints of the jobs that produce its toolchain artifact (IDENT-001). It is known without downloading the artifact, and a job that uses it can run on any machine whose OS and architecture equal its execution platform (ENGINE-005, DIST-001).",
+    "A task exports environment variables with export env { NAME = \"value\"  LIST += [\"entry\", ...] }. ${root} in a value is a placeholder for where the task's outputs are staged; it stays symbolic in fingerprints and is substituted on the machine that runs the job (DSL-008).",
+    "Exported environment variables apply to every job of every task that requires the exporting task, directly or through others, except through a private dependency (DSL-009).",
+    "For a variable exported with +=, the entries are joined with the OS's path list separator and placed before the variable's other value. Entries of earlier dependencies, in dependency order, come first, and all exported PATH entries come before the PATH that the sandbox sets (SANDBOX-001).",
+    "Two dependencies that set the same variable with = to different values are an evaluation error naming the variable and both tasks. Exporting a variable that the sandbox sets itself (HOME, USERPROFILE, TMPDIR, TEMP, TMP, LANG, TZ, USER, LOGNAME, SystemRoot or NUMBER_OF_PROCESSORS), or setting PATH with =, is an evaluation error naming the variable and the location.",
+    "Exported environment variables are part of the exporting task's artifact, so changing them changes the fingerprints of the jobs that get them, through their dependency fingerprints (IDENT-INV-001)."
+  ],
+  "invariants": [
+    "IDENT-INV-001"
+  ],
+  "scenarios": [
+    "DSL-016-S01",
+    "DSL-016-S02",
+    "DSL-016-S03",
+    "DSL-016-S04",
+    "DSL-016-S05",
+    "DSL-016-S06",
+    "DSL-016-S07",
+    "DSL-016-S08"
+  ],
+  "contracts": [],
+  "decisions": [
+    "ADR-0007"
+  ],
+  "verification": {
+    "required": [
+      "acceptance",
+      "unit",
+      "integration"
+    ]
+  },
+  "open_questions": []
+}

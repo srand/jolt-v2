@@ -70,6 +70,9 @@ First release:
     write only inside its own output directory; and it has no network access.
     A job that breaks one of these rules fails with an error naming the path
     or access it attempted, and never produces an artifact.
+11. Toolchains and environment variables provided by tasks, such as an SDK
+    kept in the workspace or built by a task (DSL-016), next to the
+    toolchains installed on the machine.
 
 ## Out of scope
 
@@ -99,9 +102,10 @@ own requirements before it is built; do not build them on speculation.
   Go, Node.js, Python and containers.
 - **A package library.** Prebuilt or buildable packages such as zlib, OpenSSL
   and LLVM.
-- **Toolchain provisioning.** Fetching, building and pinning gcc and clang.
-  The first release uses the toolchains installed on the machine that runs a
-  job.
+- **Toolchain provisioning.** Fetching and pinning gcc and clang from
+  upstream, and builtin recipes that build them. The first release uses
+  toolchains installed on the machine, or provided by a task from files in
+  the workspace (DSL-016).
 - **Migration from legacy Jolt.** A converter from its Python recipes to the DSL,
   and a migration guide.
 - **Single sign-on and per-build permissions.** OpenID Connect sign-on, and

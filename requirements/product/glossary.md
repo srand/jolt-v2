@@ -26,7 +26,7 @@
 | worker | Process that runs jobs, with an OS, an architecture and toolchains | not: executor, agent, node |
 | scheduler | Assigns ready jobs to workers | not: coordinator, master |
 | client | The `jolt` process that a developer or CI runs | not: CLI (as a component name) |
-| toolchain | Installed compiler suite (gcc, clang or msvc), identified by its kind, version, the hashes of its programs and runtime files, and the contents of its default include directories and sysroot (IDENT-001) | |
+| toolchain | Compiler suite (gcc, clang or msvc), installed on the machine or provided by a task (DSL-016), identified by its kind, version, the hashes of its programs and runtime files, and the contents of its default include directories and sysroot (IDENT-001) | |
 | configuration | Named set of attributes in `jolt.workspace`: target OS, architecture, toolchain, optional toolchain version and sysroot, any other attributes, and an execution platform | not: platform, profile, variant |
 | execution platform | The OS and architecture a configuration's jobs must run on (`exec`); defaults to the target's own | not: target, host |
 | resources | The CPUs, memory and time limit a job declares; used for scheduling and stopping hung jobs, never part of its fingerprint | not: requirements, limits, quota |

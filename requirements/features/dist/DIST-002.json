@@ -1,0 +1,48 @@
+{
+  "id": "DIST-002",
+  "title": "Start, register and stop a worker",
+  "type": "functional",
+  "priority": "high",
+  "status": "approved",
+  "intent": "Cluster operators can run workers from one configuration file, see which toolchains each offers, and take a worker down for maintenance without failing anyone's build.",
+  "preconditions": [],
+  "rules": [
+    "jolt worker starts a worker. It reads its configuration file, /etc/jolt/worker.conf on Linux and macOS and %ProgramData%\\jolt\\worker.conf on Windows, or the file named with --config. Command-line options override the file's values of the same name.",
+    "The file uses the block syntax of jolt.workspace (DSL-001) and holds: the scheduler url and the shared cache url (https only, SEC-INV-001); an optional CA file (SEC-001); the token file, unless JOLT_TOKEN is set (SEC-001); the local cache directory and size limit (CACHE-001); the CPU limit and memory threshold (ENGINE-005); and an optional list of toolchains.",
+    "A missing or invalid configuration file, an unknown setting, a url that isn't https, or no token makes the worker exit with a non-zero code and an error naming the file and the setting.",
+    "At startup the worker checks that its sandbox can be set up (ADR-0008). If it can't, it exits with a non-zero code and an error naming the missing facility and how to enable it, without registering.",
+    "Without a toolchains list, the worker detects its toolchains: on Linux and macOS each gcc and g++ pair and each clang and clang++ pair on PATH, under those names or with a version suffix such as gcc-13; on Windows each msvc installation that vswhere lists. A toolchains list in the configuration names each toolchain's kind and driver path, and replaces detection.",
+    "The worker computes each toolchain's identity (IDENT-001) and prints the kind, version and path of each one it will offer.",
+    "The worker registers with the scheduler with its worker token (SEC-001), reporting its OS, architecture, logical CPUs, total memory, CPU limit and toolchain identities (DIST-001).",
+    "Before staging a job, the worker checks that the job's toolchain identity is still the one it reported. If it changed, for example after a package upgrade, the worker registers again with the new identities, and the job returns to ready to be assigned elsewhere (ENGINE-003).",
+    "When the connection to the scheduler is lost, the worker reconnects with the backoff of principles.md, keeps running its jobs, and reports their results once it has reconnected.",
+    "When asked to stop (SIGTERM or SIGINT on Linux and macOS, a service stop or Ctrl-C on Windows), the worker stops taking jobs and lets its running jobs finish and upload their artifacts, within their time limits (SANDBOX-003). It then deregisters and exits with code 0.",
+    "A second request to stop makes the worker stop its running jobs at once. Their partial output is never published (CACHE-INV-002), they return to ready on the scheduler, and the worker exits with code 1."
+  ],
+  "invariants": [
+    "SEC-INV-001",
+    "CACHE-INV-002"
+  ],
+  "scenarios": [
+    "DIST-002-S01",
+    "DIST-002-S02",
+    "DIST-002-S03",
+    "DIST-002-S04",
+    "DIST-002-S05",
+    "DIST-002-S06",
+    "DIST-002-S07",
+    "DIST-002-S08"
+  ],
+  "contracts": [],
+  "decisions": [
+    "ADR-0008",
+    "ADR-0010"
+  ],
+  "verification": {
+    "required": [
+      "acceptance",
+      "integration"
+    ]
+  },
+  "open_questions": []
+}
