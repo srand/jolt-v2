@@ -164,3 +164,10 @@ requirements:
     evidence:
       - kind: integration
         ref: tests/cache/local_test.cpp#LocalCacheTest
+  - id: SANDBOX-001
+    implementation:
+      - src/sandbox/sandbox.hpp
+      - src/sandbox/linux.cpp
+    evidence:
+      - kind: integration
+        ref: tests/sandbox/sandbox_test.cpp#SandboxTest

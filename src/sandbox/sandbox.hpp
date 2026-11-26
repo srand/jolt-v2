@@ -1,0 +1,44 @@
+// Running a job's command in a sandbox (SANDBOX-001, ADR-0008). On Linux,
+// the job gets new user, mount, PID, network, UTS and IPC namespaces; its
+// file system is an empty tmpfs with only the allowed paths mounted, at
+// their real paths (CXX-001), so every other path really doesn't exist.
+#pragma once
+
+#include <filesystem>
+#include <optional>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace jolt::sandbox {
+
+struct Mount {
+    std::filesystem::path path;  // on the host and in the sandbox: jobs see real paths
+    bool writable = false;
+};
+
+struct Spec {
+    std::vector<std::string> argv;  // argv[0] is found on the sandbox's PATH if it has no directory
+    std::vector<std::pair<std::string, std::string>> env;  // the whole environment (SANDBOX-001)
+    std::filesystem::path cwd;
+    std::vector<Mount> mounts;      // files and directories the job may read (or write)
+    std::filesystem::path tmp;      // the private temp directory (also /tmp and /var/tmp)
+    std::filesystem::path home;     // the private home directory
+    // Where the sandbox keeps its own files while it runs (an empty
+    // directory the caller removes afterwards).
+    std::filesystem::path scratch;
+};
+
+struct Result {
+    int exit_code = 0;       // the command's, or 128 + signal
+    std::string output;      // stdout and stderr, interleaved as written
+    std::optional<std::string> error;  // the sandbox couldn't be set up; the command didn't run
+};
+
+// Whether this machine can set up the sandbox; the reason if not (ADR-0008:
+// jobs never run without one).
+std::optional<std::string> Unavailable();
+
+Result Run(const Spec& spec);
+
+}  // namespace jolt::sandbox
