@@ -1,0 +1,37 @@
+{
+  "id": "DSL-009",
+  "title": "Export named artifacts and read dependencies' artifacts",
+  "type": "functional",
+  "priority": "high",
+  "status": "draft",
+  "intent": "Consumers of a library wait only for the parts they use, so an application's compiles can start as soon as a library's headers are ready, before its archive is built (outcome O3).",
+  "preconditions": [
+    "The workspace contains a jolt.workspace file at its root."
+  ],
+  "rules": [
+    "A task can have several named artifacts. export <name> { ... } defines a named artifact or adds to one that a rule defines.",
+    "Each named artifact is published by the jobs that produce it, under their fingerprints, and is cached separately from the task's other artifacts.",
+    "Rules read the artifacts of a task's dependencies as deps.<artifact>.<field>, collected over all of the task's requires entries in dependency order.",
+    "headers and archive artifacts are transitive: a task sees those of its dependencies' dependencies too, except through a private dependency.",
+    "A requires edge makes a task's jobs wait only for the dependency artifacts that the rules creating those jobs read."
+  ],
+  "invariants": [],
+  "scenarios": [
+    "DSL-009-S01",
+    "DSL-009-S02",
+    "DSL-009-S03",
+    "DSL-009-S04"
+  ],
+  "contracts": [],
+  "decisions": [
+    "ADR-0007"
+  ],
+  "verification": {
+    "required": [
+      "acceptance",
+      "unit",
+      "integration"
+    ]
+  },
+  "open_questions": []
+}

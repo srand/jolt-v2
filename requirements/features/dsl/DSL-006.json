@@ -1,0 +1,36 @@
+{
+  "id": "DSL-006",
+  "title": "Fingerprint only the configuration attributes a task reads",
+  "type": "functional",
+  "priority": "high",
+  "status": "draft",
+  "intent": "Adding an attribute to a configuration for one kind of task doesn't rebuild everything else, while every attribute that does influence a task still changes its fingerprint.",
+  "preconditions": [
+    "The workspace contains a jolt.workspace file at its root."
+  ],
+  "rules": [
+    "While evaluating a task instance, the evaluator records every configuration attribute the task instance reads, including reads made by the rules and classes it uses.",
+    "Every job of a task instance includes in its fingerprint the values of exactly the recorded attributes, plus the OS, the architecture and the toolchain identity, always.",
+    "Changing the value of a configuration attribute that a task instance didn't read leaves the fingerprints of its jobs unchanged.",
+    "Changing the value of an attribute that a task instance read changes the fingerprints of its jobs."
+  ],
+  "invariants": [
+    "IDENT-INV-001"
+  ],
+  "scenarios": [
+    "DSL-006-S01",
+    "DSL-006-S02",
+    "DSL-006-S03"
+  ],
+  "contracts": [],
+  "decisions": [
+    "ADR-0007"
+  ],
+  "verification": {
+    "required": [
+      "acceptance",
+      "unit"
+    ]
+  },
+  "open_questions": []
+}

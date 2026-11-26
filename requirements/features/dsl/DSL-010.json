@@ -1,0 +1,43 @@
+{
+  "id": "DSL-010",
+  "title": "Reuse sets of tasks with classes and components",
+  "type": "functional",
+  "priority": "high",
+  "status": "draft",
+  "intent": "Recipe authors stamp out the same set of tasks (library, tests, static analysis) for many components by writing the shared values once, instead of copying task definitions.",
+  "preconditions": [
+    "The workspace contains a jolt.workspace file at its root."
+  ],
+  "rules": [
+    "A class is defined with class <name> { ... } in a *.classes file, declares param entries, and contains task blocks whose names may use ${name}.",
+    "A component is defined in a jolt.build with component <name> { ... }, applies classes with use class.<name>, and binds ${name} to the component's name.",
+    "A component's values form one shared set; each class receives the component's value for each param it declares.",
+    "use class.<name> { ... } adds (+=) or sets (=) values for that class only.",
+    "Each class adds its tasks, named from the component; a generated task name that clashes with another task is an error naming both places.",
+    "A component can add to the lists and set the parameters of a generated task with task <generated name> { ... }, but can't remove a generated task.",
+    "A class reads only the component's values and its own use block, never another class's generated tasks; the order of use class lines doesn't change the result.",
+    "Assigning a component value that no class declares is an error, and two classes declaring the same param with different types is an error naming both classes.",
+    "A class may use other classes; a cycle between classes is an evaluation error naming the classes in the cycle."
+  ],
+  "invariants": [],
+  "scenarios": [
+    "DSL-010-S01",
+    "DSL-010-S02",
+    "DSL-010-S03",
+    "DSL-010-S04",
+    "DSL-010-S05",
+    "DSL-010-S06",
+    "DSL-010-S07"
+  ],
+  "contracts": [],
+  "decisions": [
+    "ADR-0007"
+  ],
+  "verification": {
+    "required": [
+      "acceptance",
+      "unit"
+    ]
+  },
+  "open_questions": []
+}

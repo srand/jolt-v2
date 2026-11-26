@@ -22,3 +22,9 @@
 | scheduler | Assigns ready jobs to workers | not: coordinator, master |
 | client | The `jolt` process that a developer or CI runs | not: CLI (as a component name) |
 | toolchain | Installed compiler suite (gcc, clang or msvc) identified by version and binary hash | |
+| configuration | Named set of attributes in `jolt.workspace`: target OS, architecture, toolchain, optional toolchain version and sysroot, any other attributes, and an execution platform | not: platform, profile, variant |
+| execution platform | The OS and architecture a configuration's jobs must run on (`exec`); defaults to the target's own | not: target, host |
+| primitive | A job kind implemented in C++ inside Jolt (sandboxed command, C/C++ compile, link, archive) that rules use | not: rule |
+| named artifact | One of several artifacts a task publishes, such as `headers` or `archive` | |
+| class | Reusable set of task definitions in a `*.classes` file | not: rule, template |
+| component | Named instance in a `jolt.build` that applies one or more classes and holds their shared values | not: project, module |

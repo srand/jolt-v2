@@ -1,0 +1,40 @@
+{
+  "id": "DSL-003",
+  "title": "Evaluate recipes without hidden inputs",
+  "type": "functional",
+  "priority": "high",
+  "status": "draft",
+  "intent": "Every build can trust that a recipe's evaluation depends only on what is recorded in fingerprints, so the cache never returns a result for different inputs and recipes evaluate the same on every machine.",
+  "preconditions": [
+    "The workspace contains a jolt.workspace file at its root."
+  ],
+  "rules": [
+    "The language has no user-defined functions, no recursion and no while loop; the only loops are for each over a list and list comprehensions over a list, so evaluation always finishes.",
+    "Evaluation can't read files except through glob, can't use the network, and can't read the clock or random numbers.",
+    "glob returns matching paths sorted, never follows symbolic links, and its result is an influence of every job of the task that called it.",
+    "Evaluation can't read environment variables. A task's env list names the variables passed into its jobs; only those are passed, and their values are influences.",
+    "The built-in operations are: list concatenation +, x in list, cond ? a : b, ==, !=, &&, ||, !, string interpolation, the string functions join, replace, starts_with, ends_with and split, the list comprehension [for x in xs if cond: expr], filter_ext, unique and sorted.",
+    "Evaluating the same recipe with the same parameters, configuration and glob results gives the same result on Linux, macOS and Windows."
+  ],
+  "invariants": [
+    "IDENT-INV-001"
+  ],
+  "scenarios": [
+    "DSL-003-S01",
+    "DSL-003-S02",
+    "DSL-003-S03",
+    "DSL-003-S04"
+  ],
+  "contracts": [],
+  "decisions": [
+    "ADR-0007"
+  ],
+  "verification": {
+    "required": [
+      "acceptance",
+      "unit",
+      "integration"
+    ]
+  },
+  "open_questions": []
+}

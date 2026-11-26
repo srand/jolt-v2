@@ -1,0 +1,37 @@
+{
+  "id": "DSL-007",
+  "title": "Declare dependencies that pass configuration down",
+  "type": "functional",
+  "priority": "high",
+  "status": "draft",
+  "intent": "Recipe authors state what a task needs once, and dependencies are built for the right target automatically, while tools and cross-built parts can be built for a different configuration in the same build.",
+  "preconditions": [
+    "The workspace contains a jolt.workspace file at its root."
+  ],
+  "rules": [
+    "A task declares dependencies with requires = [...], naming tasks; a dependency can bind parameters with name { param = value }.",
+    "A dependency is built in the configuration of the task that requires it, unless the requires entry switches it with [config = <name>].",
+    "[config = exec] builds the dependency for the execution platform of the jobs that use it.",
+    "A dependency marked private (requires = [private zlib]) is visible to the requiring task but not passed further up.",
+    "Requiring a task that doesn't exist is an error naming the task and the location of the requires entry."
+  ],
+  "invariants": [],
+  "scenarios": [
+    "DSL-007-S01",
+    "DSL-007-S02",
+    "DSL-007-S03",
+    "DSL-007-S04",
+    "DSL-007-S05"
+  ],
+  "contracts": [],
+  "decisions": [
+    "ADR-0007"
+  ],
+  "verification": {
+    "required": [
+      "acceptance",
+      "unit"
+    ]
+  },
+  "open_questions": []
+}

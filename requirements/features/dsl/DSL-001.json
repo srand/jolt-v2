@@ -1,0 +1,38 @@
+{
+  "id": "DSL-001",
+  "title": "Parse recipe files and report syntax errors with their location",
+  "type": "functional",
+  "priority": "high",
+  "status": "draft",
+  "intent": "Recipe authors get recipes that read the same everywhere and syntax errors that point at the exact place to fix, so a broken recipe costs seconds, not a debugging session.",
+  "preconditions": [
+    "The workspace contains a jolt.workspace file at its root."
+  ],
+  "rules": [
+    "jolt.build, jolt.workspace, *.rules and *.classes files use one syntax: blocks written as keyword name { ... }, assignments written as name = expression, and statements separated by newlines without semicolons.",
+    "A comment starts with # and runs to the end of the line.",
+    "Strings are double-quoted and support interpolation with ${expression}.",
+    "Lists are written [a, b] and maps { key = value }.",
+    "A syntax error names the file, the line and the column where parsing failed, and what was expected there.",
+    "A syntax error in one recipe fails the build under the normal failure policy, and the syntax errors of every recipe parsed so far are reported together.",
+    "A jolt.build file may contain task and component blocks only; a rule or class block in a jolt.build file is an error naming the file and line."
+  ],
+  "invariants": [],
+  "scenarios": [
+    "DSL-001-S01",
+    "DSL-001-S02",
+    "DSL-001-S03",
+    "DSL-001-S04"
+  ],
+  "contracts": [],
+  "decisions": [
+    "ADR-0007"
+  ],
+  "verification": {
+    "required": [
+      "acceptance",
+      "unit"
+    ]
+  },
+  "open_questions": []
+}

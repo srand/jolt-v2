@@ -1,0 +1,39 @@
+{
+  "id": "DSL-004",
+  "title": "Define tasks with typed parameters and unique names",
+  "type": "functional",
+  "priority": "high",
+  "status": "draft",
+  "intent": "Recipe authors define buildable tasks with parameters that the command line and other tasks can bind, and get an error instead of a silent override when two tasks share a name.",
+  "preconditions": [
+    "The workspace contains a jolt.workspace file at its root."
+  ],
+  "rules": [
+    "A task is defined with task <name> { ... } in a jolt.build file.",
+    "Task names are unique across the workspace. Two definitions of the same task name are an error naming both files and lines.",
+    "A parameter is declared as param <name>: <type> with an optional list of allowed values (in [...]) and an optional default (= expression).",
+    "A parameter without a default must be bound; building a task with an unbound parameter is an error naming the task and the parameter.",
+    "Binding a parameter to a value outside its allowed values is an error naming the parameter, the value and the allowed values.",
+    "The command line binds parameters as jolt build <task>:<param>=<value>, and selects a configuration with @<config>, for example jolt build lib:debug=true@linux-amd64-gcc.",
+    "A task instance is a task with all parameters bound, in a configuration. Two requests for the same task with the same parameter values, in configurations that agree on every attribute the task reads, are one task instance, built once."
+  ],
+  "invariants": [],
+  "scenarios": [
+    "DSL-004-S01",
+    "DSL-004-S02",
+    "DSL-004-S03",
+    "DSL-004-S04",
+    "DSL-004-S05"
+  ],
+  "contracts": [],
+  "decisions": [
+    "ADR-0007"
+  ],
+  "verification": {
+    "required": [
+      "acceptance",
+      "unit"
+    ]
+  },
+  "open_questions": []
+}

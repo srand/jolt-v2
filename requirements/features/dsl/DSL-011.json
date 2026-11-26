@@ -1,0 +1,40 @@
+{
+  "id": "DSL-011",
+  "title": "Configure the workspace in jolt.workspace",
+  "type": "functional",
+  "priority": "high",
+  "status": "draft",
+  "intent": "Developers and operators keep a workspace's shared settings (exclusions, rule location, cache and scheduler addresses, default configuration) in one file, checked like any recipe.",
+  "preconditions": [
+    "The workspace contains a jolt.workspace file at its root."
+  ],
+  "rules": [
+    "jolt.workspace contains exactly one workspace { ... } block, and any number of config blocks (DSL-005).",
+    "exclude lists directories, relative to the workspace root, that recipe discovery doesn't walk (ENGINE-001).",
+    "rules names the directory, relative to the workspace root, that holds the workspace's *.rules and *.classes files.",
+    "A rule or class in <rules>/<file>.rules or <file>.classes is referenced by its name, prefixed with rule. or class.; builtin rules and classes shipped with Jolt are referenced the same way, and a workspace rule or class with the same name as a builtin one is an error naming both.",
+    "cache { url = ... } and scheduler { url = ... } give the addresses of the shared cache and the scheduler; a url that isn't https is an error (SEC-INV-001).",
+    "A jolt.workspace with no workspace block, or more than one, is an error naming the file."
+  ],
+  "invariants": [
+    "SEC-INV-001"
+  ],
+  "scenarios": [
+    "DSL-011-S01",
+    "DSL-011-S02",
+    "DSL-011-S03",
+    "DSL-011-S04"
+  ],
+  "contracts": [],
+  "decisions": [
+    "ADR-0007"
+  ],
+  "verification": {
+    "required": [
+      "acceptance",
+      "unit",
+      "security"
+    ]
+  },
+  "open_questions": []
+}

@@ -1,0 +1,49 @@
+{
+  "id": "DSL-008",
+  "title": "Write rules that declare jobs and compose within a task",
+  "type": "functional",
+  "priority": "high",
+  "status": "draft",
+  "intent": "Builtin maintainers and recipe authors write reusable build logic in the DSL, with every job's inputs, outputs and command declared explicitly, so builds are debuggable and the sandbox and fingerprints have what they need.",
+  "preconditions": [
+    "The workspace contains a jolt.workspace file at its root."
+  ],
+  "rules": [
+    "A rule is defined with rule <name> { ... } in a *.rules file, declares its inputs with param, and is applied to a task with use rule.<name>.",
+    "A task body is declarative: all assignments are collected into one set of names per task before any rule runs, and where an assignment appears relative to use lines doesn't matter.",
+    "The rules a task uses run in the order of its use lines, and a rule's param is filled from the task's value of the same name.",
+    "use rule.<name> { ... } adds (+=) or sets (=) values for that rule only; other rules in the task don't see them.",
+    "Assigning a name in a task that no rule used by the task declares is an error naming the name and its location.",
+    "Two rules used by one task declaring the same param name with different types is an error naming both rules.",
+    "for each <x> in <list> { ... } repeats its body for each element of a finite list; each job block inside it declares one job.",
+    "A job block declares inputs, outputs (relative to the job's output directory ${out}) and run. run is a list of arguments, one argument per element, run without a shell.",
+    "Placeholders for machine-specific locations (${out}, tool executables, staged inputs) stay symbolic in a job and in its fingerprint, and are substituted on the machine that runs the job.",
+    "provides <name> += <list> appends to the task's value of <name> for the rules listed after this rule, and outputs(<ext>) returns the outputs of this rule's jobs with that extension.",
+    "tool <name> = task <task> [config = ...] makes the executable of another task available to the rule's commands, and makes the rule's jobs depend on it.",
+    "Primitives provided by Jolt appear in rules as typed job kinds (for example job cxx.compile { ... }), and their fields are type-checked like params."
+  ],
+  "invariants": [
+    "IDENT-INV-001"
+  ],
+  "scenarios": [
+    "DSL-008-S01",
+    "DSL-008-S02",
+    "DSL-008-S03",
+    "DSL-008-S04",
+    "DSL-008-S05",
+    "DSL-008-S06",
+    "DSL-008-S07"
+  ],
+  "contracts": [],
+  "decisions": [
+    "ADR-0007"
+  ],
+  "verification": {
+    "required": [
+      "acceptance",
+      "unit",
+      "integration"
+    ]
+  },
+  "open_questions": []
+}

@@ -1,0 +1,36 @@
+{
+  "id": "DSL-002",
+  "title": "Check types during evaluation",
+  "type": "functional",
+  "priority": "high",
+  "status": "draft",
+  "intent": "Recipe authors find type mistakes and paths that escape the workspace when the recipe is evaluated, with the location of the mistake, instead of through a wrong build.",
+  "preconditions": [
+    "The workspace contains a jolt.workspace file at its root."
+  ],
+  "rules": [
+    "The value types are string, bool, int, path, list<T> and map<string, T>. There is no null value.",
+    "A value whose type differs from the type expected by a param or operation is an evaluation error naming the file, line and column, the expected type and the actual type.",
+    "A path is relative to the directory of the file it is written in, and is normalized.",
+    "A path that, once normalized, points outside the workspace is an evaluation error naming the path and its location.",
+    "Path values provide stem, ext, dir and name members."
+  ],
+  "invariants": [],
+  "scenarios": [
+    "DSL-002-S01",
+    "DSL-002-S02",
+    "DSL-002-S03",
+    "DSL-002-S04"
+  ],
+  "contracts": [],
+  "decisions": [
+    "ADR-0007"
+  ],
+  "verification": {
+    "required": [
+      "acceptance",
+      "unit"
+    ]
+  },
+  "open_questions": []
+}

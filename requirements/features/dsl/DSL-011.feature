@@ -1,0 +1,44 @@
+@DSL-011
+Feature: Configure the workspace in jolt.workspace
+  As a developer or cluster operator
+  I want the workspace's shared settings in one checked file
+  So that every build uses the same settings
+
+  Background:
+    Given "jolt.workspace" contains:
+      """
+      workspace {
+        default_config = linux-amd64-gcc
+        exclude = ["third_party"]
+        rules   = "build/rules"
+        cache     { url = "https://cache.example:9090" }
+        scheduler { url = "https://sched.example:9091" }
+      }
+      """
+
+  @DSL-011-S01
+  Scenario: Excluded directories are not discovered
+    Given a recipe "third_party/zlib/jolt.build"
+    When the user runs "jolt build"
+    Then the build has no parse job for "third_party/zlib/jolt.build"
+
+  @DSL-011-S02
+  Scenario: Workspace rules are found in the rules directory
+    Given "build/rules/protobuf.rules" defines rule "protobuf"
+    And the task "api" has use rule.protobuf
+    When the task "api" is evaluated
+    Then it uses the rule defined in "build/rules/protobuf.rules"
+
+  @DSL-011-S03
+  Scenario: A clear-text address is rejected
+    Given the cache url is "http://cache.example:9090"
+    When the user runs "jolt build"
+    Then the build fails
+    And the error names the cache url and says https is required
+
+  @DSL-011-S04
+  Scenario: A workspace rule can't shadow a builtin rule
+    Given "build/rules/cxx.rules" defines a rule named like the builtin rule "cxx.library"
+    When the user runs "jolt build"
+    Then the build fails
+    And the error names the workspace rule and the builtin rule

@@ -12,7 +12,7 @@
     "The workspace root is the nearest directory, starting at the current directory and walking up through its parents, that contains a file named jolt.workspace.",
     "If neither the current directory nor any parent contains jolt.workspace, the command fails with a non-zero exit code and the message \"no jolt.workspace found in <current directory> or any parent directory\".",
     "Recipe discovery walks the directory tree under the workspace root and finds every file named exactly jolt.build. Each directory holds at most one recipe.",
-    "Directories listed as excluded in jolt.workspace are not walked, and recipes inside them are not part of the build.",
+    "Directories listed in the exclude list of the workspace block in jolt.workspace (DSL-011) are not walked, and recipes inside them are not part of the build.",
     "The output directory, .jolt at the workspace root, is never walked, whether or not jolt.workspace excludes it.",
     "A subdirectory that contains its own jolt.workspace is a separate workspace: the walk does not descend into it, and its recipes are not part of the build.",
     "Symbolic links to directories are not followed, and a jolt.build that is a symbolic link is ignored.",
@@ -45,7 +45,5 @@
       "integration"
     ]
   },
-  "open_questions": [
-    "Syntax for listing excluded directories in jolt.workspace. Depends on the DSL capability."
-  ]
+  "open_questions": []
 }
