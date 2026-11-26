@@ -8,7 +8,7 @@ Feature: Define tasks with typed parameters and unique names
     Given "lib/jolt.build" contains:
       """
       task lib {
-        param debug:   bool   = false
+        param debug: bool = false
         param backend: string in ["epoll", "iocp"]
       }
       """

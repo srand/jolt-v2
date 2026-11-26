@@ -26,6 +26,7 @@ struct TemplatePart {
 struct Trivia {
     std::vector<Comment> comments;  // on lines of their own, before it
     bool blank_before = false;      // a blank line before it (or its first comment)
+    bool blank_after_comments = false;  // a blank line between its comments and it
     std::optional<Comment> trailing;
 };
 

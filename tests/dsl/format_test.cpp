@@ -1,0 +1,242 @@
+// Tests of the canonical format (DSL-017). Scenario tests are named after
+// the scenario IDs.
+#include "dsl/format.hpp"
+
+#include "dsl/corpus.hpp"
+#include "dsl/parser.hpp"
+
+#include <gtest/gtest.h>
+
+#include <string>
+
+using namespace jolt::dsl;
+
+namespace {
+
+std::string format(std::string path, std::string text) {
+    auto r = Format(SourceFile{path, std::move(text), KindOf(path)});
+    if (auto* err = std::get_if<SyntaxError>(&r)) {
+        ADD_FAILURE() << err->String();
+        return {};
+    }
+    return std::get<std::string>(r);
+}
+
+std::string dump(std::string path, std::string text) {
+    auto r = Parse(SourceFile{path, std::move(text), KindOf(path)});
+    if (r.error) return "error: " + r.error->String();
+    return Dump(*r.file);
+}
+
+}  // namespace
+
+// ---- scenarios
+
+TEST(DSL017, S01_FmtRewritesIntoCanonicalFormat) {
+    EXPECT_EQ(format("app/jolt.build", R"(task   app{
+    use    rule.cxx.executable
+  requires=[lib]
+     sources = [ "main.cpp" ]
+}
+)"),
+              R"(task app {
+  use rule.cxx.executable
+  requires = [lib]
+  sources  = ["main.cpp"]
+}
+)");
+}
+
+TEST(DSL017, S02_UnformattedRecipeNamesFirstDifferingLine) {
+    std::string text = "task app {\n  use rule.cxx.executable\n  requires=[lib]\n}\n";
+    auto err = CheckFormat(SourceFile{"app/jolt.build", text, FileKind::build});
+    ASSERT_TRUE(err);
+    EXPECT_EQ(err->path, "app/jolt.build");
+    EXPECT_EQ(err->pos.line, 3);
+    EXPECT_NE(err->message.find("jolt fmt"), std::string::npos) << err->message;
+}
+
+TEST(DSL017, S03_BlankLineEndsAlignmentRun) {
+    EXPECT_EQ(format("lib/jolt.build", R"(task lib {
+  sources = glob("src/*.cpp")
+  incpaths = ["include"]
+
+  defines += ["X"]
+}
+)"),
+              R"(task lib {
+  sources  = glob("src/*.cpp")
+  incpaths = ["include"]
+
+  defines += ["X"]
+}
+)");
+}
+
+TEST(DSL017, S04_AuthorsLineBreaksInListsAreKept) {
+    EXPECT_EQ(format("lib/jolt.build", R"(task lib {
+  sources = ["a.cpp", "b.cpp"]
+  headers = [
+    "a.h",
+    "b.h"
+  ]
+}
+)"),
+              R"(task lib {
+  sources = ["a.cpp", "b.cpp"]
+  headers = [
+    "a.h",
+    "b.h",
+  ]
+}
+)");
+}
+
+TEST(DSL017, S05_CommentsAndSingleBlankLinesAreKept) {
+    EXPECT_EQ(format("lib/jolt.build", R"(# The core library.
+task lib {
+  # Sources.
+  sources = ["a.cpp"]  # just one for now
+
+
+
+  defines = ["X"]
+}
+)"),
+              R"(# The core library.
+task lib {
+  # Sources.
+  sources = ["a.cpp"] # just one for now
+
+  defines = ["X"]
+}
+)");
+}
+
+TEST(DSL017, S06_FormattingTwiceChangesNothing) {
+    for (const auto& s : corpus::snippets) {
+        std::string once = format(s.path, s.text);
+        EXPECT_EQ(format(s.path, once), once) << "in:\n" << s.text;
+    }
+}
+
+// ---- rules the scenarios don't pin down
+
+TEST(DSL017, FormattingNeverChangesMeaning) {
+    for (const auto& s : corpus::snippets) {
+        EXPECT_EQ(dump(s.path, format(s.path, s.text)), dump(s.path, s.text)) << "in:\n" << s.text;
+    }
+}
+
+TEST(DSL017, CanonicalFileHasNoDifference) {
+    std::string text = "task app {\n  requires = [lib]\n}\n";
+    EXPECT_FALSE(CheckFormat(SourceFile{"app/jolt.build", text, FileKind::build}));
+}
+
+TEST(DSL017, SyntaxErrorsAreReportedNotFormatted) {
+    auto err = CheckFormat(SourceFile{"app/jolt.build", "task app {\n  x = [\n}\n", FileKind::build});
+    ASSERT_TRUE(err);
+    EXPECT_EQ(err->path, "app/jolt.build");
+}
+
+TEST(DSL017, OneLineSingleStatementBlocksStayOnOneLine) {
+    EXPECT_EQ(format("jolt.workspace", "workspace {\n  cache   {url=\"https://c\"}\n}\n"),
+              "workspace {\n  cache { url = \"https://c\" }\n}\n");
+}
+
+TEST(DSL017, EmptyBlocksCloseOnTheirOwnLine) {
+    EXPECT_EQ(format("x.rules", "rule a { }\nrule b {}\n"), "rule a {\n}\nrule b {\n}\n");
+}
+
+TEST(DSL017, NoBlankLinesAfterOpenOrBeforeCloseOrAtStart) {
+    EXPECT_EQ(format("a/jolt.build", "\n\ntask a {\n\n  x = 1\n\n}\n\n\n"), "task a {\n  x = 1\n}\n");
+}
+
+TEST(DSL017, OperatorsAlignOnTheirEqualsSign) {
+    EXPECT_EQ(format("sdk/jolt.build", R"(task sdk {
+  export env {
+    PATH += ["bin"]
+    PKG_CONFIG_SYSROOT_DIR = "x"
+  }
+}
+)"),
+              R"(task sdk {
+  export env {
+    PATH                  += ["bin"]
+    PKG_CONFIG_SYSROOT_DIR = "x"
+  }
+}
+)");
+}
+
+TEST(DSL017, StatementsAndExpressionsGetSingleSpaces) {
+    EXPECT_EQ(format("x.rules", R"(rule  r {
+  param   debug:bool=false
+  param m :  map<string,int> = {a=1,b=2}
+  tool   protoc =  task protoc[config=exec]
+  provides sources+=outputs( ".pb.cc" )
+  x = !a&&b||c in [1,2]  ?  12   GiB : 30 min
+  y = [ for s in xs if s.ext==".c" : s.stem ]
+  for  each p  in  ps {
+    job {
+    }
+  }
+  switch   config.os{
+    case "linux","macos" { z = lib{debug=true} }
+    default { z = private  zlib }
+  }
+}
+)"),
+              R"(rule r {
+  param debug: bool = false
+  param m: map<string, int> = { a = 1, b = 2 }
+  tool protoc = task protoc [config = exec]
+  provides sources += outputs(".pb.cc")
+  x = !a && b || c in [1, 2] ? 12 GiB : 30 min
+  y = [for s in xs if s.ext == ".c": s.stem]
+  for each p in ps {
+    job {
+    }
+  }
+  switch config.os {
+    case "linux", "macos" { z = lib { debug = true } }
+    default { z = private zlib }
+  }
+}
+)");
+}
+
+TEST(DSL017, CommentsBeforeClosingBracesAndInListsAreKept) {
+    std::string canonical = R"(task a {
+  x = [
+    # first
+    1, # one
+
+    2,
+    # last
+  ]
+  # at the end
+}
+# after
+)";
+    EXPECT_EQ(format("a/jolt.build", canonical), canonical);
+}
+
+TEST(DSL017, CommentInsideAStatementIsAnError) {
+    auto r = Format(SourceFile{"a/jolt.build", "task a {\n  x = f(1,\n    # here\n    2)\n}\n", FileKind::build});
+    ASSERT_TRUE(std::holds_alternative<SyntaxError>(r));
+    EXPECT_EQ(std::get<SyntaxError>(r).pos.line, 3);
+}
+
+TEST(DSL017, StringsAreKeptExactlyAsWritten) {
+    EXPECT_EQ(format("a/jolt.build", "task a {\n  x = \"a\\tb ${ c }\"\n}\n"), "task a {\n  x = \"a\\tb ${ c }\"\n}\n");
+}
+
+// The scenarios' recipes must themselves be in canonical format, since the
+// build refuses anything else.
+TEST(DSL017, RequirementSnippetsAreCanonical) {
+    for (const auto& s : corpus::snippets) {
+        auto err = CheckFormat(SourceFile{s.path, s.text, KindOf(s.path)});
+        EXPECT_FALSE(err) << (err ? err->String() : "") << "\nin:\n" << s.text;
+    }
+}

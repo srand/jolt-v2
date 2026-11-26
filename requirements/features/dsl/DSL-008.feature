@@ -9,7 +9,7 @@ Feature: Write rules that declare jobs and compose within a task
       """
       rule protobuf {
         param protos: list<path>
-        tool  protoc = task protoc [config = exec]
+        tool protoc = task protoc [config = exec]
         for each p in protos {
           job {
             inputs  = [p]

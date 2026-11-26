@@ -128,6 +128,7 @@ private:
         if (k >= t_.size()) return tr;
         tr.comments = t_[k].comments_before;
         tr.blank_before = t_[k].comments_before.empty() ? t_[k].blank_before : t_[k].comments_before.front().blank_before;
+        tr.blank_after_comments = !t_[k].comments_before.empty() && t_[k].blank_before;
         used_[k].before = true;
         return tr;
     }

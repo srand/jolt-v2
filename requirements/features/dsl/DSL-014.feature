@@ -10,13 +10,13 @@ Feature: Declare the CPUs, memory and time a job needs
       rule lto_link {
         param objects: list<path>
         job {
-          inputs    = objects
-          outputs   = ["app"]
+          inputs  = objects
+          outputs = ["app"]
           resources {
             cpus   = 8
             memory = 12 GiB
           }
-          run       = ["g++", "-flto=${cpus}", "-o", "${out}/app"] + objects
+          run = ["g++", "-flto=${cpus}", "-o", "${out}/app"] + objects
         }
       }
       """
@@ -39,7 +39,7 @@ Feature: Declare the CPUs, memory and time a job needs
       """
       task app {
         use rule.cxx.executable
-        resources             { memory = 1 GiB }
+        resources { memory = 1 GiB }
         resources cxx.link {
           memory = 16 GiB
           cpus   = 4

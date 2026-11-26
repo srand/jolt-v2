@@ -16,8 +16,8 @@ Feature: Provide a toolchain and environment variables from a task
         sysroot = "sdk/sysroots/cortexa53-poky-linux"
       }
       export env {
-        PATH                   += ["${root}/sdk/bin"]
-        PKG_CONFIG_SYSROOT_DIR  = "${root}/sdk/sysroots/cortexa53-poky-linux"
+        PATH                  += ["${root}/sdk/bin"]
+        PKG_CONFIG_SYSROOT_DIR = "${root}/sdk/sysroots/cortexa53-poky-linux"
       }
       """
     And jolt.workspace contains:

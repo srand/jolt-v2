@@ -9,9 +9,9 @@ Feature: Configure the workspace in jolt.workspace
       """
       workspace {
         default_config = linux-amd64-gcc
-        exclude = ["third_party"]
-        rules   = "build/rules"
-        cache     { url = "https://cache.example:9090" }
+        exclude        = ["third_party"]
+        rules          = "build/rules"
+        cache { url = "https://cache.example:9090" }
         scheduler { url = "https://sched.example:9091" }
       }
       """

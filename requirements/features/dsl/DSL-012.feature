@@ -17,7 +17,7 @@ Feature: Set values for specific source files
           defines  += ["NET_FAST"]
           cxxflags += ["-O3"]
         }
-        file "src/legacy/*.cpp"  { defines += ["LEGACY_API"] }
+        file "src/legacy/*.cpp" { defines += ["LEGACY_API"] }
       }
       """
 

@@ -19,7 +19,7 @@ Feature: Choose values with a switch
           case false { options += ["NNG_ENABLE_TLS=OFF"] }
         }
         switch config.os {
-          case "windows"        { libs += ["ws2_32"] }
+          case "windows" { libs += ["ws2_32"] }
           case "linux", "macos" { libs += ["pthread"] }
         }
       }

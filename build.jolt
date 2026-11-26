@@ -5,6 +5,7 @@ Built with legacy Jolt (ADR-0002), with go++ from the sibling checkout
 ../go++.
 
 Tasks:
+  jolt          the jolt client
   jolt/lib      everything but main(), shared by the client and the tests
   jolt/tests    the unit test program
   test          runs the unit tests; test:filter='DSL001*' runs a subset
@@ -48,6 +49,13 @@ class Lib(JoltProject, cxx.Library):
         with tools.cwd("src"):
             artifact.collect("*/*.hpp", "include/")
         artifact.cxxinfo.incpaths.append("include")
+
+
+class Jolt(JoltProject, cxx.Executable):
+    """ The jolt client. """
+    name = "jolt"
+    requires = ["jolt/lib"]
+    sources = ["cmd/jolt/*.cpp"]
 
 
 class Tests(JoltProject, cxx.Executable):

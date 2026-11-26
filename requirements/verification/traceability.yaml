@@ -30,3 +30,15 @@ requirements:
         ref: tests/dsl/parser_test.cpp#DSL001
       - kind: unit
         ref: tests/dsl/lexer_test.cpp#DSL001Lexer
+  - id: DSL-017
+    implementation:
+      - src/dsl/format.hpp
+      - src/dsl/format.cpp
+      - src/cli/fmt.hpp
+      - src/cli/fmt.cpp
+      - cmd/jolt/main.cpp
+    evidence:
+      - kind: unit
+        ref: tests/dsl/format_test.cpp#DSL017
+      - kind: integration
+        ref: tests/cli/fmt_test.cpp#FmtTest

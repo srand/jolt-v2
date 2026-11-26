@@ -2,6 +2,8 @@
 // scenario IDs.
 #include "dsl/parser.hpp"
 
+#include "dsl/corpus.hpp"
+
 #include <gtest/gtest.h>
 
 #include <string>
@@ -207,154 +209,7 @@ TEST(DSL001, CommentsAndBlankLinesAreKept) {
 // ---- every recipe snippet of the approved requirements parses
 
 TEST(DSL001, RequirementSnippetsParse) {
-    struct Snippet {
-        const char* path;
-        const char* text;
-    };
-    const Snippet snippets[] = {
-        {"jolt.workspace", R"(workspace { default_config = linux-amd64-gcc }
-config linux-amd64-gcc {
-  os                = "linux"
-  arch              = "amd64"
-  toolchain         = "gcc"
-  toolchain.version = "14"
-}
-config cortex-m4-gcc {
-  os        = "none"
-  arch      = "armv7em"
-  toolchain = "gcc"
-  board     = "stm32f4"
-  exec {
-    os   = "linux"
-    arch = "amd64"
-  }
-}
-)"},
-        {"jolt.workspace", R"(workspace {
-  default_config = linux-amd64-gcc
-  exclude        = ["third_party"]
-  rules          = "build/rules"
-  cache { url = "https://cache.example:9090" }
-  scheduler { url = "https://sched.example:9091" }
-}
-)"},
-        {"build/rules/protobuf.rules", R"(rule protobuf {
-  param protos: list<path>
-  tool protoc = task protoc [config = exec]
-  for each p in protos {
-    job {
-      inputs  = [p]
-      outputs = ["${p.stem}.pb.cc", "${p.stem}.pb.h"]
-      run     = ["${protoc}", "--cpp_out=${out}", p]
-    }
-  }
-  provides sources += outputs(".pb.cc")
-  provides headers += outputs(".pb.h")
-}
-)"},
-        {"net/jolt.build", R"(component net {
-  use class.cxx_component
-  use class.clang_tidy { defines += ["TIDY"] }
-  sources = glob("src/*.cpp")
-  defines = ["NET_STATIC"]
-}
-)"},
-        {"net/jolt.build", R"(task net {
-  use rule.cxx.library
-  sources = glob("src/**/*.cpp")
-  defines = ["NET_STATIC"]
-
-  file "src/fast_path.cpp" {
-    defines  += ["NET_FAST"]
-    cxxflags += ["-O3"]
-  }
-  file "src/legacy/*.cpp" { defines += ["LEGACY_API"] }
-}
-)"},
-        {"nng/jolt.build", R"(task nng {
-  param tls: bool = false
-  use rule.cmake
-  switch tls {
-    case true {
-      requires += [mbedtls]
-      options  += ["NNG_ENABLE_TLS=ON"]
-    }
-    case false { options += ["NNG_ENABLE_TLS=OFF"] }
-  }
-  switch config.os {
-    case "windows" { libs += ["ws2_32"] }
-    case "linux", "macos" { libs += ["pthread"] }
-  }
-}
-)"},
-        {"build/rules/lto.rules", R"(rule lto_link {
-  param objects: list<path>
-  job {
-    inputs  = objects
-    outputs = ["app"]
-    resources {
-      cpus   = 8
-      memory = 12 GiB
-    }
-    run = ["g++", "-flto=${cpus}", "-o", "${out}/app"] + objects
-  }
-}
-)"},
-        {"app/jolt.build", R"(task app {
-  use rule.cxx.executable
-  resources { memory = 1 GiB }
-  resources cxx.link {
-    memory = 16 GiB
-    cpus   = 4
-  }
-}
-)"},
-        {"build/rules/hosts.rules", R"(host python3 {
-  switch config.os {
-    case "linux" { dirs = ["/usr/lib/python3.12"] }
-    case "macos" { dirs = ["/opt/homebrew/lib/python3.12"] }
-  }
-}
-rule codegen {
-  param script: path
-  use host.python3
-  job {
-    inputs  = [script]
-    outputs = ["gen.h"]
-    run     = ["${host.python3}", script, "${out}/gen.h"]
-  }
-}
-)"},
-        {"sdk/jolt.build", R"(task poky-sdk {
-  export toolchain {
-    kind    = "gcc"
-    cc      = "sdk/bin/aarch64-poky-linux-gcc"
-    sysroot = "sdk/sysroots/cortexa53-poky-linux"
-  }
-  export env {
-    PATH                   += ["${root}/sdk/bin"]
-    PKG_CONFIG_SYSROOT_DIR  = "${root}/sdk/sysroots/cortexa53-poky-linux"
-  }
-}
-)"},
-        {"gen/jolt.build", R"(task gen {
-  param n: string = ""
-  requires = [gen { n = "${n}x" }]
-}
-task default { requires = [app] }
-)"},
-        {"lib/jolt.build", R"(task lib {
-  use rule.cxx.library
-  sources = glob("src/*.cpp")
-  headers = glob("include/**/*.h")
-  export headers {
-    incpaths = ["include"]
-    defines  = ["LIB_API=1"]
-  }
-}
-)"},
-    };
-    for (const auto& s : snippets) {
+    for (const auto& s : corpus::snippets) {
         auto r = parse(s.path, s.text);
         EXPECT_FALSE(r.error) << (r.error ? r.error->String() : "") << "\nin:\n" << s.text;
     }
