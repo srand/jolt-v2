@@ -11,7 +11,10 @@ Feature: Build a static or shared C/C++ library with rule.cxx.library
         use rule.cxx.library
         sources = glob("src/*.cpp")
         headers = glob("include/**/*.h")
-        export headers { incpaths = ["include"]  defines = ["LIB_API=1"] }
+        export headers {
+          incpaths = ["include"]
+          defines  = ["LIB_API=1"]
+        }
       }
       """
     And "lib/src" contains "a.cpp" and "b.cpp"

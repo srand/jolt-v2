@@ -37,3 +37,10 @@ Feature: Parse recipe files and report syntax errors with their location
     When the user runs "jolt build app"
     Then the build fails
     And the error names "app/jolt.build", line 7 and says rules belong in a .rules file
+
+  @DSL-001-S05
+  Scenario: Two statements on one line are an error
+    Given line 2 of "app/jolt.build" is "  sources = [\"main.cpp\"]  defines = [\"X\"]"
+    When the user runs "jolt build app"
+    Then the build fails
+    And the error names "app/jolt.build", line 2 and the column of "defines", and says each statement needs its own line

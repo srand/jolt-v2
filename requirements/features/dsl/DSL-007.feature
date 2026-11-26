@@ -25,7 +25,7 @@ Feature: Declare dependencies that pass configuration down
 
   @DSL-007-S04
   Scenario: A tool is built for the execution platform
-    Given the configuration "cortex-m4-gcc" has exec { os = "linux" arch = "amd64" }
+    Given the configuration "cortex-m4-gcc" has an exec block with os = "linux" and arch = "amd64"
     And a rule used by "firmware" declares tool gen = task codegen [config = exec]
     When the user runs "jolt build firmware@cortex-m4-gcc"
     Then the task instance of "codegen" is built for os "linux" and arch "amd64"

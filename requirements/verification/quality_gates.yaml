@@ -18,5 +18,11 @@ quality_gates:
     description: Requirements workspace is consistent.
     command: [aint, check]
     required: true
-# OPEN: add BUILD and UNIT-TESTS (googletest through legacy Jolt) as required
-# gates once build.jolt exists.
+  - id: BUILD
+    description: The library and the test program build with GCC 16 through legacy Jolt; warnings are errors.
+    command: [jolt, build, jolt/tests]
+    required: true
+  - id: UNIT-TESTS
+    description: All googletest tests pass.
+    command: [jolt, build, test]
+    required: true

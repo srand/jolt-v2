@@ -8,10 +8,27 @@ Feature: Define named configurations in the workspace
     Given "jolt.workspace" contains:
       """
       workspace { default_config = linux-amd64-gcc }
-      config linux-amd64-gcc   { os = "linux"   arch = "amd64" toolchain = "gcc" toolchain.version = "14" }
-      config windows-arm64-msvc { os = "windows" arch = "arm64" toolchain = "msvc" }
-      config cortex-m4-gcc { os = "none" arch = "armv7em" toolchain = "gcc" board = "stm32f4"
-                             exec { os = "linux" arch = "amd64" } }
+      config linux-amd64-gcc {
+        os                = "linux"
+        arch              = "amd64"
+        toolchain         = "gcc"
+        toolchain.version = "14"
+      }
+      config windows-arm64-msvc {
+        os        = "windows"
+        arch      = "arm64"
+        toolchain = "msvc"
+      }
+      config cortex-m4-gcc {
+        os        = "none"
+        arch      = "armv7em"
+        toolchain = "gcc"
+        board     = "stm32f4"
+        exec {
+          os   = "linux"
+          arch = "amd64"
+        }
+      }
       """
 
   @DSL-005-S01

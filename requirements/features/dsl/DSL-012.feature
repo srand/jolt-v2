@@ -13,7 +13,10 @@ Feature: Set values for specific source files
         sources = glob("src/**/*.cpp")
         defines = ["NET_STATIC"]
 
-        file "src/fast_path.cpp" { defines += ["NET_FAST"]  cxxflags += ["-O3"] }
+        file "src/fast_path.cpp" {
+          defines  += ["NET_FAST"]
+          cxxflags += ["-O3"]
+        }
         file "src/legacy/*.cpp"  { defines += ["LEGACY_API"] }
       }
       """

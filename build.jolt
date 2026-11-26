@@ -1,0 +1,65 @@
+"""
+Jolt (working name jopp): the build tool that replaces legacy Jolt, on go++.
+
+Built with legacy Jolt (ADR-0002), with go++ from the sibling checkout
+../go++.
+
+Tasks:
+  jolt/lib      everything but main(), shared by the client and the tests
+  jolt/tests    the unit test program
+  test          runs the unit tests; test:filter='DSL001*' runs a subset
+"""
+
+from jolt import include
+from jolt.pkgs import googletest  # noqa: F401
+from jolt.plugins import cxx, googletest
+from jolt.plugins.googletest import GTestRunner
+from jolt import attributes
+
+# go++ and its toolchain (gopp, gcc), as in ../go++.
+include("../go++/build.jolt", joltdir="../go++")
+
+
+@attributes.requires("requires_toolchain")
+class JoltProject(cxx.Compilation):
+    """
+    Settings of go++'s GoppProject: C++26 with static reflection needs
+    GCC 16 (ADR-0001), warnings are errors, and programs link libstdc++
+    statically.
+    """
+    abstract = True
+    cxxstd = 26
+    cxxflags = ["-freflection", "-g", "-Wall", "-Wextra", "-pedantic", "-Werror", "-Wno-unused-parameter", "-fno-omit-frame-pointer"]
+    ldflags = ["-static-libstdc++", "-static-libgcc"]
+    strip = False
+    optimize = "release"
+    requires_toolchain = ["gcc"]
+
+
+class Lib(JoltProject, cxx.Library):
+    """ Everything of Jolt but main(). """
+    name = "jolt/lib"
+    requires = ["gopp"]
+    incpaths = ["src"]
+    sources = ["src/*/*.hpp", "src/*/*.cpp"]
+
+    def publish(self, artifact, tools):
+        super().publish(artifact, tools)
+        with tools.cwd("src"):
+            artifact.collect("*/*.hpp", "include/")
+        artifact.cxxinfo.incpaths.append("include")
+
+
+class Tests(JoltProject, cxx.Executable):
+    """ Unit tests. """
+    name = "jolt/tests"
+    requires = ["jolt/lib", "google/test/main"]
+    sources = ["tests/*/*.cpp", "tests/*/*.hpp"]
+    incpaths = ["tests"]
+
+
+@googletest.filter()
+class Test(GTestRunner):
+    """ Runs the unit tests. """
+    name = "test"
+    requires = ["jolt/tests"]

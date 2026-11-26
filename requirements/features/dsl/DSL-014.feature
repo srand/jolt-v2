@@ -12,7 +12,10 @@ Feature: Declare the CPUs, memory and time a job needs
         job {
           inputs    = objects
           outputs   = ["app"]
-          resources { cpus = 8  memory = 12 GiB }
+          resources {
+            cpus   = 8
+            memory = 12 GiB
+          }
           run       = ["g++", "-flto=${cpus}", "-o", "${out}/app"] + objects
         }
       }
@@ -37,7 +40,10 @@ Feature: Declare the CPUs, memory and time a job needs
       task app {
         use rule.cxx.executable
         resources             { memory = 1 GiB }
-        resources cxx.link    { memory = 16 GiB  cpus = 4 }
+        resources cxx.link {
+          memory = 16 GiB
+          cpus   = 4
+        }
       }
       """
     When the task "app" is evaluated
@@ -54,7 +60,7 @@ Feature: Declare the CPUs, memory and time a job needs
   Scenario: Changing resources doesn't change fingerprints
     Given the task "app" has use rule.lto_link
     And the fingerprint of its link job is known
-    When the rule's resources block is changed to { cpus = 16  memory = 24 GiB }
+    When the rule's resources block is changed to cpus = 16 and memory = 24 GiB
     Then the fingerprint of its link job is unchanged
 
   @DSL-014-S06

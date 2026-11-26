@@ -15,9 +15,24 @@ Feature: Provide a toolchain and environment variables from a task
         ar      = "sdk/bin/aarch64-poky-linux-ar"
         sysroot = "sdk/sysroots/cortexa53-poky-linux"
       }
-      export env { PATH += ["${root}/sdk/bin"]  PKG_CONFIG_SYSROOT_DIR = "${root}/sdk/sysroots/cortexa53-poky-linux" }
+      export env {
+        PATH                   += ["${root}/sdk/bin"]
+        PKG_CONFIG_SYSROOT_DIR  = "${root}/sdk/sysroots/cortexa53-poky-linux"
+      }
       """
-    And jolt.workspace defines config yocto-arm64 { os = "linux"  arch = "arm64"  toolchain = "gcc"  toolchain.task = "poky-sdk"  exec { os = "linux"  arch = "amd64" } }
+    And jolt.workspace contains:
+      """
+      config yocto-arm64 {
+        os             = "linux"
+        arch           = "arm64"
+        toolchain      = "gcc"
+        toolchain.task = "poky-sdk"
+        exec {
+          os   = "linux"
+          arch = "amd64"
+        }
+      }
+      """
     And a task "app" that uses rule.cxx.executable and requires "poky-sdk"
 
   @DSL-016-S01

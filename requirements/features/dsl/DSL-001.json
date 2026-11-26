@@ -3,13 +3,14 @@
   "title": "Parse recipe files and report syntax errors with their location",
   "type": "functional",
   "priority": "high",
-  "status": "approved",
+  "status": "draft",
   "intent": "Recipe authors get recipes that read the same everywhere and syntax errors that point at the exact place to fix, so a broken recipe costs seconds, not a debugging session.",
   "preconditions": [
     "The workspace contains a jolt.workspace file at its root."
   ],
   "rules": [
     "jolt.build, jolt.workspace, *.rules and *.classes files use one syntax: blocks written as keyword name { ... }, assignments written as name = expression, and statements separated by newlines without semicolons.",
+    "Each statement starts on its own line. A block with a single statement may be written on one line, as cache { url = \"https://cache.example:9090\" }. A second statement on the same line as another is a syntax error naming its line and column and saying that each statement needs its own line.",
     "A comment starts with # and runs to the end of the line.",
     "Strings are double-quoted and support interpolation with ${expression}.",
     "Lists are written [a, b] and maps { key = value }.",
@@ -22,7 +23,8 @@
     "DSL-001-S01",
     "DSL-001-S02",
     "DSL-001-S03",
-    "DSL-001-S04"
+    "DSL-001-S04",
+    "DSL-001-S05"
   ],
   "contracts": [],
   "decisions": [

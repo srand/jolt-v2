@@ -7,7 +7,7 @@
   "intent": "Rule and recipe authors can say that a job, such as an LTO link or a parallel test, needs several CPUs or a lot of memory, so that machines aren't overloaded and the job gets what it needs, without that capacity ever changing a fingerprint.",
   "preconditions": [],
   "rules": [
-    "A job block may contain resources { cpus = <int>  memory = <size>  timeout = <duration> }. Every field is optional. cpus defaults to 1, a job without memory reserves none, and timeout defaults to 1 h (SANDBOX-003).",
+    "A job block may contain a resources block that sets cpus (an int), memory (a size) and timeout (a duration), each on its own line. Every field is optional. cpus defaults to 1, a job without memory reserves none, and timeout defaults to 1 h (SANDBOX-003).",
     "cpus must be an int of at least 1, memory a size greater than 0 B, and timeout a duration greater than 0 s. Any other value is an evaluation error naming the field, the value and its location.",
     "A field other than cpus, memory or timeout in a resources block is an evaluation error naming the field and its location.",
     "size is a value type (DSL-002). A size literal is a non-negative integer followed by one of the units B, KiB, MiB, GiB or TiB, each 1024 times the previous one, for example 512 MiB or 12 GiB.",

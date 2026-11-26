@@ -12,7 +12,10 @@ Feature: Choose values with a switch
         param tls: bool = false
         use rule.cmake
         switch tls {
-          case true  { requires += [mbedtls]  options += ["NNG_ENABLE_TLS=ON"] }
+          case true {
+            requires += [mbedtls]
+            options  += ["NNG_ENABLE_TLS=ON"]
+          }
           case false { options += ["NNG_ENABLE_TLS=OFF"] }
         }
         switch config.os {

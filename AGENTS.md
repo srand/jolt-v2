@@ -23,14 +23,20 @@ scope and `requirements/architecture/` for constraints and decisions.
 
 <!-- Keep these in sync with requirements/verification/quality_gates.yaml. -->
 
-There is no code yet. Jolt is built with legacy Jolt (ADR-0002).
+Jolt is built with legacy Jolt (ADR-0002) through `build.jolt`, which
+includes go++'s `build.jolt` from the sibling checkout `../go++` (go++ must be
+checked out next to this repository).
 
 ```sh
-aint check   # requirements workspace consistency (gate SPEC-CHECK)
-# build: jolt build <task>   with legacy Jolt  <!-- OPEN: task names, once build.jolt exists -->
-# test:  googletest, run through legacy Jolt   <!-- OPEN: exact command -->
-# lint:  compiler warnings are errors: -Wall -Wextra -pedantic -Werror
+aint check                      # requirements workspace consistency (gate SPEC-CHECK)
+jolt build jolt/tests           # build the library and the test program (gate BUILD)
+jolt build test                 # build and run the unit tests (gate UNIT-TESTS)
+jolt build test:filter='DSL001*'  # run a subset (googletest filter)
+# lint: compiler warnings are errors: -Wall -Wextra -pedantic -Werror (part of BUILD)
 ```
+
+Sources are in `src/<area>/`, tests in `tests/<area>/`. Tests for a scenario
+are named after its ID, for example `TEST(DSL001, S02_SyntaxErrorNamesFileLineColumn)`.
 
 ## Requirements are the source of truth
 
