@@ -23,19 +23,19 @@ invariants:
     description: >-
       An artifact is reused only for a job whose fingerprint equals the
       artifact's key.
-    requirements: [ENGINE-004, ENGINE-005, IDENT-001, IDENT-002]
+    requirements: [ENGINE-004, ENGINE-005, IDENT-001, IDENT-002, CACHE-001]
     verification: [unit, integration]
   - id: CACHE-INV-002
     description: >-
       Only a job that succeeded publishes an artifact. Partial output from a
       failed or cancelled job is never published.
-    requirements: [ENGINE-003, ENGINE-005, SANDBOX-001, SANDBOX-003]
+    requirements: [ENGINE-003, ENGINE-005, SANDBOX-001, SANDBOX-003, CACHE-001]
     verification: [unit, integration]
   - id: CACHE-INV-003
     description: >-
       A published artifact is immutable. A second upload with the same key
       never replaces it.
-    requirements: []
+    requirements: [CACHE-001]
     verification: [unit, integration]
   - id: ENGINE-INV-001
     description: >-

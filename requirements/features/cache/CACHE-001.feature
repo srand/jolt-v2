@@ -1,0 +1,85 @@
+@CACHE-001
+Feature: Store artifacts in a local cache shared by every build of the user
+  As a developer
+  I want one local cache for all my builds and checkouts
+  So that I get hits everywhere without filling my disk or trusting a corrupt artifact
+
+  Background:
+    Given a Linux machine whose user "alice" has no XDG_CACHE_HOME set
+    And a task "lib" with a compile job "lib/compile"
+
+  @CACHE-001-S01
+  Scenario: The local cache is per user and private
+    When alice runs "jolt build lib"
+    Then the artifact of "lib/compile" is stored under "~/.cache/jolt"
+    And "~/.cache/jolt" has mode 0700
+
+  @CACHE-001-S02
+  Scenario: Two checkouts share hits
+    Given alice has built "lib" in the checkout "/home/alice/ws1"
+    When alice runs "jolt build lib" in a second checkout "/home/alice/ws2" of the same commit
+    Then "lib/compile" isn't executed
+
+  @CACHE-001-S03
+  Scenario: A crash while storing leaves no partial artifact
+    Given the client is killed while storing the artifact of "lib/compile"
+    When alice runs "jolt build lib" again
+    Then the lookup for "lib/compile" misses
+    And "lib/compile" is executed and its artifact is stored completely
+
+  @CACHE-001-S04
+  Scenario: Two builds storing the same artifact keep one copy
+    When two builds store the artifact of "lib/compile" at the same time
+    Then the local cache holds exactly one copy of it
+    And both builds succeed
+
+  @CACHE-001-S05
+  Scenario Outline: The default size limit is 10% of the disk, at most 100 GiB
+    Given the file system holding "~/.cache/jolt" is <size>
+    When the local cache is opened with no configured size limit
+    Then the local cache's size limit is <limit>
+
+    Examples:
+      | size    | limit   |
+      | 500 GiB | 50 GiB  |
+      | 2 TiB   | 100 GiB |
+
+  @CACHE-001-S06
+  Scenario: The least recently used artifacts are evicted first
+    Given the local cache's size limit is 10 GiB and it holds 10 GiB
+    And the artifact "old" was last used a week ago and "recent" an hour ago
+    When a new 1 GiB artifact is stored
+    Then "old" is evicted before "recent"
+    And the local cache holds at most 10 GiB
+
+  @CACHE-001-S07
+  Scenario: A held artifact is never evicted
+    Given a running build holds the artifact "needed"
+    And "needed" is the least recently used artifact in a full local cache
+    When a new artifact is stored
+    Then "needed" is still in the local cache
+
+  @CACHE-001-S08
+  Scenario: A corrupt artifact is removed and rebuilt
+    Given the artifact of "lib/compile" is in the local cache and not in the shared cache
+    And one of its files has been changed on disk
+    When a job that reads it is staged
+    Then the client prints a warning naming the fingerprint of "lib/compile"
+    And the artifact is no longer in the local cache
+    And after its requeue limit the job fails with an error naming the corrupt artifact
+    And the next "jolt build lib" executes "lib/compile"
+
+  @CACHE-001-S09
+  Scenario: A corrupt artifact is replaced from the shared cache
+    Given the artifact of "lib/compile" is corrupt in the local cache and intact in the shared cache
+    When a job that reads it is staged
+    Then the job returns to ready and is staged with the copy from the shared cache
+    And the job succeeds
+
+  @CACHE-001-S10
+  Scenario: Running out of disk space fails the job
+    Given the disk holding the local cache has 100 MiB free and no artifact can be evicted
+    When "lib/compile" succeeds with a 1 GiB artifact
+    Then "lib/compile" fails with an error naming "~/.cache/jolt" and the space needed
+    And no partial file of the artifact remains
+    And the command exits with exit code 1

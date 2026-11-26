@@ -1,0 +1,55 @@
+{
+  "id": "CACHE-001",
+  "title": "Store artifacts in a local cache shared by every build of the user",
+  "type": "functional",
+  "priority": "high",
+  "status": "approved",
+  "intent": "A developer gets cache hits across all their builds and checkouts on one machine, without the cache filling the disk, and never builds on a corrupt or half-written artifact.",
+  "preconditions": [],
+  "rules": [
+    "Each user has one local cache per machine, at $XDG_CACHE_HOME/jolt (or ~/.cache/jolt if XDG_CACHE_HOME isn't set) on Linux, ~/Library/Caches/jolt on macOS and %LOCALAPPDATA%\\jolt on Windows. The location is configurable. A worker uses the directory its configuration names.",
+    "Every build, workspace and local worker of that user on that machine uses the same local cache, so an artifact built in one checkout is a hit in another.",
+    "The local cache directory is readable and writable only by its owner (mode 0700 on Linux and macOS, an owner-only ACL on Windows).",
+    "An artifact is stored under its job's fingerprint and holds the job's output files, with their relative paths and executable flags (IDENT-001), and the job's stdout and stderr (ENGINE-006). Include records (IDENT-002) are stored in the same cache.",
+    "An artifact becomes visible to lookups only once it is completely stored. A crash or power loss while storing leaves no visible partial artifact, and leftover partial data is removed the next time the cache is opened.",
+    "Storing an artifact under a fingerprint that the cache already holds leaves the stored artifact unchanged (CACHE-INV-003).",
+    "Several builds and workers can use the local cache at the same time. When two store the same fingerprint at once, exactly one copy is kept.",
+    "The local cache's size limit is 10% of the size of the file system that holds it, but at most 100 GiB. It is configurable.",
+    "An artifact or include record is used when it is stored, looked up with a hit, fetched, staged or copied to .jolt/out. When the cache is over its size limit, it evicts the least recently used artifacts and include records until it is under the limit again.",
+    "An artifact held by a running build is never evicted. Holds are taken, renewed, released and expire as in domain/README.md. If held artifacts alone keep the cache over its limit, it stays over the limit until they are released.",
+    "Whenever an artifact's file is read (fetched, staged into a sandbox or copied to .jolt/out), its content hash is checked. A file whose hash doesn't match makes the whole artifact corrupt: it is removed from the local cache, and the client prints a warning naming the fingerprint.",
+    "A corrupt artifact found during a lookup counts as a miss. A corrupt artifact found while staging a job is an infrastructure failure: the job returns to ready (ENGINE-003) and is staged again from the shared cache if it holds an intact copy. If no cache holds one, the job fails after the requeue limit, with an error naming the corrupt artifact, and the next build rebuilds it.",
+    "If storing a succeeded job's artifact needs more space than is free, the cache first evicts unheld artifacts as above. If there still isn't enough free space, partial files are removed and the job fails with an error naming the cache directory and the space needed; the build failure policy applies (ENGINE-003)."
+  ],
+  "invariants": [
+    "CACHE-INV-001",
+    "CACHE-INV-002",
+    "CACHE-INV-003"
+  ],
+  "scenarios": [
+    "CACHE-001-S01",
+    "CACHE-001-S02",
+    "CACHE-001-S03",
+    "CACHE-001-S04",
+    "CACHE-001-S05",
+    "CACHE-001-S06",
+    "CACHE-001-S07",
+    "CACHE-001-S08",
+    "CACHE-001-S09",
+    "CACHE-001-S10"
+  ],
+  "contracts": [],
+  "decisions": [
+    "ADR-0005",
+    "ADR-0009"
+  ],
+  "verification": {
+    "required": [
+      "acceptance",
+      "unit",
+      "integration",
+      "security"
+    ]
+  },
+  "open_questions": []
+}
