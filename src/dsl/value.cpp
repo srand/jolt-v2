@@ -54,6 +54,11 @@ Value Value::Path(std::string p) {
     v.text = std::move(p);
     return v;
 }
+Value Value::Generated(std::string producer, std::string relative) {
+    Value v = Path(std::move(relative));
+    v.producer = std::move(producer);
+    return v;
+}
 Value Value::List(std::vector<Value> items) {
     Value v;
     v.kind = Kind::list;
@@ -119,7 +124,7 @@ std::string Value::String() const {
     case Kind::integer: return std::to_string(i);
     case Kind::size: return std::format("{} B", i);
     case Kind::duration: return std::format("{} s", i);
-    case Kind::path: return "path:" + text;
+    case Kind::path: return producer.empty() ? "path:" + text : "out:" + producer + "/" + text;
     case Kind::placeholder: return "${" + text + "}";
     case Kind::list: {
         std::string s = "[";
@@ -149,7 +154,7 @@ bool Value::operator==(const Value& o) const {
     case Kind::integer:
     case Kind::size:
     case Kind::duration: return i == o.i;
-    case Kind::path:
+    case Kind::path: return text == o.text && producer == o.producer;
     case Kind::placeholder: return text == o.text;
     case Kind::list: return items == o.items;
     case Kind::map: return entries == o.entries;

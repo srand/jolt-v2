@@ -30,8 +30,11 @@ struct ValueType {
 // are staged inputs.
 struct Segment {
     enum class Kind { text, placeholder, path };
+    Segment() = default;
+    Segment(Kind k, std::string t, std::string p = {}) : kind(k), text(std::move(t)), producer(std::move(p)) {}
     Kind kind = Kind::text;
     std::string text;  // the text, the placeholder's name, or the workspace path
+    std::string producer;  // for the path of a generated file: the job that generates it
 
     bool operator==(const Segment&) const = default;
 };
@@ -41,6 +44,9 @@ struct Value {
     Kind kind = Kind::string;
     std::vector<Segment> segments;  // string: plain text is one text segment (or none, for "")
     std::string text;               // path: the workspace path; placeholder: its name
+    // For a path to a file that a job generates: the job (as named by the
+    // evaluation that declared it), and text is relative to its ${out}.
+    std::string producer;
     bool b = false;
     std::int64_t i = 0;             // integer; size in bytes; duration in seconds
     std::vector<Value> items;       // list
@@ -52,6 +58,7 @@ struct Value {
     static Value Size(std::int64_t bytes);
     static Value Duration(std::int64_t seconds);
     static Value Path(std::string workspace_path);
+    static Value Generated(std::string producer, std::string relative);
     static Value List(std::vector<Value> items);
     static Value Map(std::vector<std::pair<std::string, Value>> entries);
     static Value Placeholder(std::string name);

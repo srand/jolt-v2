@@ -1,6 +1,7 @@
 // End-to-end tests of jolt build, run in-process on real workspaces: the
 // scenarios that jolt build can already carry out.
 #include "cli/build.hpp"
+#include "engine/session.hpp"
 
 #include <gopp/bytes.hpp>
 
@@ -43,8 +44,16 @@ protected:
 
 TEST_F(BuildTest, DSL001_S01_WellFormedRecipeParses) {
     write("app/jolt.build", "# The application\ntask app {\n  sources = [\"main.cpp\"]\n  defines = { LEVEL = \"2\" }\n}\n");
-    build({"app"});
-    EXPECT_EQ(errors().find("app/jolt.build:"), std::string::npos) << errors();
+    jolt::engine::SessionOptions o;
+    o.cwd = ws;
+    o.requests = {"app"};
+    auto r = jolt::engine::RunSession(o);
+    bool parsed = false;
+    for (const auto& j : r.jobs) {
+        if (j.kind == "parse" && j.name == "app/jolt.build") parsed = j.state == jolt::engine::State::succeeded;
+    }
+    // No syntax error. (Evaluating it is another matter: no rule declares sources, DSL-008.)
+    EXPECT_TRUE(parsed);
 }
 
 TEST_F(BuildTest, DSL001_S02_SyntaxErrorNamesFileLineColumn) {

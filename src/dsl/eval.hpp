@@ -8,6 +8,7 @@
 #include "dsl/value.hpp"
 
 #include <filesystem>
+#include <functional>
 #include <map>
 #include <optional>
 #include <set>
@@ -39,6 +40,10 @@ struct GlobRecord {
 // Where an expression is evaluated: the file it is written in, relative to
 // the workspace root, and the workspace root on disk, which glob reads.
 struct EvalContext {
+    EvalContext() = default;
+    EvalContext(std::string f, std::filesystem::path ws = {}, std::vector<GlobRecord>* g = nullptr)
+        : file(std::move(f)), workspace(std::move(ws)), globs(g) {}
+
     std::string file;                   // for example lib/jolt.build
     std::filesystem::path workspace;    // the workspace root on disk
     std::vector<GlobRecord>* globs = nullptr;  // where glob calls are recorded, if anywhere
@@ -46,6 +51,10 @@ struct EvalContext {
     // attributes read are recorded (DSL-006).
     const Config* config = nullptr;
     std::set<std::string>* config_reads = nullptr;
+    // Functions that only exist where this expression is evaluated, such as
+    // outputs() in a rule (DSL-008). Returns nothing for a name it doesn't
+    // know; may throw an EvalError.
+    std::function<std::optional<Value>(const std::string&, const std::vector<Value>&, Pos)> functions;
 };
 
 // The type a param declares (DSL-002), or an error naming an unknown type.

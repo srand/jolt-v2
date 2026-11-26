@@ -149,6 +149,8 @@ private:
     gopp::sync::Cond changed_{&mu_};
     std::size_t parsing_ = 0;  // discover and parse jobs not yet finished
     std::map<std::string, dsl::TaskDef> tasks_;
+    std::map<std::string, dsl::RuleDef> rules_;
+    std::map<std::string, dsl::HostDef> hosts_;
     std::map<std::string, Instance> instances_;
     std::map<std::string, std::set<std::string>> edges_;  // instance -> instances it requires
     std::map<std::string, dsl::Config> derived_;          // configurations made for [config = exec]
@@ -184,7 +186,8 @@ private:
             auto r = parseRecipe(root_, rel);
             if (auto* e = std::get_if<std::string>(&r)) return *e;
             auto file = std::make_shared<const dsl::File>(std::move(std::get<dsl::File>(r)));
-            if (file->kind != dsl::FileKind::build) return std::nullopt;  // rules and classes come with DSL-008
+            if (file->kind == dsl::FileKind::rules) return registerRules(file);
+            if (file->kind != dsl::FileKind::build) return std::nullopt;  // classes come with DSL-010
             auto tasks = dsl::CollectTasks(file);
             if (auto* e = std::get_if<dsl::Error>(&tasks)) return e->String();
             std::lock_guard lock(mu_);
@@ -230,6 +233,39 @@ private:
                 }
                 return std::nullopt;
             }, /*runs_after_stop=*/true});
+        }
+    }
+
+    // Registers the rules and host programs of a *.rules file (DSL-008, DSL-015).
+    JobError registerRules(std::shared_ptr<const dsl::File> file) {
+        auto rf = dsl::CollectRules(file);
+        if (auto* e = std::get_if<dsl::Error>(&rf)) return e->String();
+        std::lock_guard lock(mu_);
+        for (auto& r : std::get<dsl::RuleFile>(rf).rules) {
+            if (auto it = rules_.find(r.name); it != rules_.end()) {
+                return std::format("{}:{}:{}: the rule \"{}\" is defined twice: at {} line {} and {} line {}", r.file, r.pos.line, r.pos.col,
+                                   r.name, it->second.file, it->second.pos.line, r.file, r.pos.line);
+            }
+            rules_.emplace(r.name, std::move(r));
+        }
+        for (auto& h : std::get<dsl::RuleFile>(rf).hosts) {
+            if (auto it = hosts_.find(h.name); it != hosts_.end()) {
+                return std::format("{}:{}:{}: the host program \"{}\" is defined twice: at {} line {} and {} line {}", h.file, h.pos.line,
+                                   h.pos.col, h.name, it->second.file, it->second.pos.line, h.file, h.pos.line);
+            }
+            hosts_.emplace(h.name, std::move(h));
+        }
+        changed_.Broadcast();
+        return std::nullopt;
+    }
+
+    template <typename Map>
+    std::optional<typename Map::mapped_type> waitFor(Map& m, const std::string& name) {
+        std::lock_guard lock(mu_);
+        for (;;) {
+            if (auto it = m.find(name); it != m.end()) return it->second;
+            if (parsing_ == 0) return std::nullopt;
+            changed_.Wait();
         }
     }
 
@@ -330,7 +366,9 @@ private:
                                             root, maxChain, name)};
         }
         Instance inst;
-        inst.info = InstanceInfo{name, def.name, cfg.name, {}};
+        inst.info.name = name;
+        inst.info.task = def.name;
+        inst.info.config = cfg.name;
         inst.depth = depth;
         inst.root = root;
         const dsl::Config* cp = &cfg;
@@ -374,7 +412,21 @@ private:
             std::lock_guard lock(mu_);
             self = &instances_.at(name);
         }
-        for (const auto& d : std::get<std::vector<dsl::DepRef>>(deps)) {
+        // The task's body through its rules (DSL-008).
+        auto eval = dsl::EvaluateTask(
+            def, params, cfg, [this](const std::string& n) { return waitFor(rules_, n); },
+            [this](const std::string& n) { return waitFor(hosts_, n); }, ectx);
+        if (auto* e = std::get_if<dsl::Error>(&eval)) return e->String();
+        auto& te = std::get<dsl::TaskEvaluation>(eval);
+        std::vector<dsl::DepRef> all = std::get<std::vector<dsl::DepRef>>(deps);
+        for (const auto& t : te.tools) all.push_back(t.dep);  // a tool is a dependency (DSL-008)
+        {
+            std::lock_guard lock(mu_);
+            auto& info = instances_.at(name).info;
+            info.jobs = te.jobs;
+            info.env = te.env;
+        }
+        for (const auto& d : all) {
             auto depDef = waitForTask(d.task);
             if (!depDef) {
                 return std::format("{}:{}:{}: there is no task named \"{}\" in the workspace", d.file, d.pos.line, d.pos.col, d.task);

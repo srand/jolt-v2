@@ -292,7 +292,7 @@ private:
             return;
         case Value::Kind::integer: text(std::to_string(v.i)); return;
         case Value::Kind::boolean: text(v.b ? "true" : "false"); return;
-        case Value::Kind::path: segs.push_back(Segment{Segment::Kind::path, v.text}); return;
+        case Value::Kind::path: segs.push_back(Segment{Segment::Kind::path, v.text, v.producer}); return;
         case Value::Kind::placeholder: segs.push_back(Segment{Segment::Kind::placeholder, v.text}); return;
         default: fail(pos, std::format("a {} can't be part of a string", v.TypeName()));
         }
@@ -380,6 +380,9 @@ private:
             if (args[k].kind != Value::Kind::list) fail(pos[k], std::format("{} needs a list, found {}", fn, args[k].TypeName()));
             return args[k];
         };
+        if (ctx_.functions) {
+            if (auto v = ctx_.functions(fn, args, e.pos)) return *v;
+        }
         if (fn == "glob") return glob(args, pos, e.pos);
         if (fn == "join") {
             arity(2);

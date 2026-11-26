@@ -130,3 +130,18 @@ requirements:
     evidence:
       - kind: acceptance
         ref: tests/acceptance/session_test.cpp#SessionTest.ENGINE002
+  - id: DSL-008
+    implementation:
+      - src/dsl/rules.hpp
+      - src/dsl/rules.cpp
+      - src/engine/session.cpp
+    evidence:
+      - kind: acceptance
+        ref: tests/acceptance/rules_test.cpp#RulesTest.DSL008
+  - id: DSL-015
+    implementation:
+      - src/dsl/rules.cpp
+      - src/engine/session.cpp
+    evidence:
+      - kind: acceptance
+        ref: tests/acceptance/rules_test.cpp#RulesTest.DSL015

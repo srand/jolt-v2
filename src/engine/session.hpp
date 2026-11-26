@@ -3,6 +3,7 @@
 // ENGINE-002, ENGINE-003).
 #pragma once
 
+#include "dsl/rules.hpp"
 #include "engine/build.hpp"
 
 #include <filesystem>
@@ -25,6 +26,8 @@ struct InstanceInfo {
     std::string task;
     std::string config;
     std::vector<std::string> deps;   // names of the task instances it requires, in order
+    std::vector<dsl::DeclaredJob> jobs;  // the jobs its rules declare (DSL-008)
+    std::vector<std::string> env;        // environment variables passed into its jobs (DSL-003)
 };
 
 struct SessionResult {

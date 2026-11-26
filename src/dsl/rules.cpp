@@ -1,0 +1,418 @@
+#include "dsl/rules.hpp"
+
+#include <algorithm>
+#include <format>
+#include <set>
+
+namespace jolt::dsl {
+
+namespace {
+
+struct Fail {
+    Error err;
+};
+
+std::string dottedName(const Expr& e) {
+    if (e.kind == Expr::Kind::name && e.parts.empty()) return e.text;
+    if (e.kind == Expr::Kind::member) {
+        std::string base = dottedName(*e.args[0]);
+        return base.empty() ? base : base + "." + e.text;
+    }
+    return {};
+}
+
+std::string joined(const std::vector<std::string>& parts, std::size_t from = 0) {
+    std::string s;
+    for (std::size_t k = from; k < parts.size(); ++k) s += (k > from ? "." : "") + parts[k];
+    return s;
+}
+
+}  // namespace
+
+std::variant<RuleFile, Error> CollectRules(std::shared_ptr<const File> f) {
+    RuleFile out;
+    for (const auto& s : f->stmts) {
+        if (s.kind == Stmt::Kind::block && s.keyword == "rule") {
+            std::string name = s.label ? dottedName(*s.label) : std::string();
+            if (name.empty()) return Error{f->path, s.pos, "a rule needs a name: rule <name> { ... }"};
+            out.rules.push_back(RuleDef{name, f->path, s.pos, &s, f});
+        } else if (s.kind == Stmt::Kind::host) {
+            out.hosts.push_back(HostDef{s.name, f->path, s.pos, &s, f});
+        } else if (f->kind == FileKind::rules) {
+            return Error{f->path, s.pos, "a .rules file may contain only rule and host blocks"};
+        }
+    }
+    return out;
+}
+
+namespace {
+
+// One assignment to a task value: name = value or name += value, written in
+// file at pos. Values keep their file, so that a string becomes a path
+// relative to the file it was written in.
+struct Piece {
+    std::string op;
+    Value value;
+    std::string file;
+    Pos pos;
+    bool typed = false;  // already of the parameter's type, as values that provides adds
+};
+
+struct TaskValue {
+    std::vector<Piece> pieces;
+    Pos first;  // of the first assignment in the task
+    bool from_task = false;
+};
+
+struct Use {
+    std::string rule;
+    const Stmt* stmt;
+};
+
+class TaskEvaluator {
+public:
+    TaskEvaluator(const TaskDef& t, const BoundParams& params, const Config& config, const RuleLookup& rules, const HostLookup& hosts,
+                  EvalContext ctx)
+        : t_(t), params_(params), rules_(rules), hosts_(hosts), ctx_(std::move(ctx)) {
+        ctx_.file = t.file;
+        ctx_.config = &config;
+        config_ = &config;
+    }
+
+    TaskEvaluation Run() {
+        Scope scope = ParamScope(params_);
+        collect(t_.stmt->body->stmts, scope);
+        std::map<std::string, std::pair<ValueType, std::string>> declared;  // param -> type, rule
+        for (const auto& u : uses_) runRule(u, declared);
+        for (const auto& [name, v] : values_) {
+            if (v.from_task && !declared.contains(name)) {
+                fail(t_.file, v.first, std::format("no rule used by the task \"{}\" declares \"{}\"", t_.name, name));
+            }
+        }
+        for (auto& [name, v] : values_) {
+            if (v.pieces.empty()) continue;
+            if (auto it = declared.find(name); it != declared.end()) out_.values[name] = combine(name, v, it->second.first);
+        }
+        return std::move(out_);
+    }
+
+private:
+    const TaskDef& t_;
+    const BoundParams& params_;
+    const RuleLookup& rules_;
+    const HostLookup& hosts_;
+    EvalContext ctx_;
+    const Config* config_;
+    std::map<std::string, TaskValue> values_;
+    std::vector<Use> uses_;
+    TaskEvaluation out_;
+
+    [[noreturn]] void fail(const std::string& file, Pos pos, std::string msg) const { throw Fail{Error{file, pos, std::move(msg)}}; }
+
+    Value eval(const Expr& e, const Scope& scope, const std::string& file, std::optional<ValueType> t = std::nullopt) {
+        EvalContext c = ctx_;
+        c.file = file;
+        auto r = Evaluate(e, scope, c, t);
+        if (auto* err = std::get_if<EvalError>(&r)) throw Fail{*err};
+        return std::get<Value>(r);
+    }
+
+    // The cases of a switch that apply (DSL-013).
+    const Body* matchingCase(const Stmt& s, const Scope& scope, const std::string& file) {
+        Value subject = eval(*s.value, scope, file);
+        for (const auto& c : s.cases) {
+            if (c.is_default) return &c.body;
+            for (const auto& v : c.values) {
+                if (eval(*v, Scope(), file) == subject) return &c.body;
+            }
+        }
+        return nullptr;
+    }
+
+    // ---- the task body
+
+    void collect(const std::vector<Stmt>& stmts, const Scope& scope) {
+        for (const auto& s : stmts) {
+            switch (s.kind) {
+            case Stmt::Kind::assign: {
+                std::string name = joined(s.target);
+                if (name == "requires") break;  // instantiation reads it (DSL-007)
+                if (name == "env") {
+                    Value v = eval(*s.value, scope, t_.file, ValueType::ListOf(ValueType::Of(ValueType::Kind::string)));
+                    if (s.op == "=") out_.env.clear();
+                    for (const auto& item : v.items) out_.env.push_back(item.Plain());
+                    break;
+                }
+                auto& tv = values_[name];
+                if (!tv.from_task) tv.first = s.pos;
+                tv.from_task = true;
+                tv.pieces.push_back(Piece{s.op, eval(*s.value, scope, t_.file), t_.file, s.value->pos});
+                break;
+            }
+            case Stmt::Kind::use:
+                if (s.target.size() < 2 || s.target[0] != "rule") {
+                    fail(t_.file, s.pos, std::format("a task uses rules, as use rule.cxx.library, not \"{}\"", joined(s.target)));
+                }
+                uses_.push_back(Use{joined(s.target, 1), &s});
+                break;
+            case Stmt::Kind::param:
+                break;  // bound already (DSL-004)
+            case Stmt::Kind::switch_:
+                if (const Body* b = matchingCase(s, scope, t_.file)) collect(b->stmts, scope);
+                break;
+            case Stmt::Kind::block:
+                fail(t_.file, s.pos, std::format("\"{}\" blocks in tasks aren't implemented yet", s.keyword));
+            default:
+                fail(t_.file, s.pos, "this statement isn't allowed in a task");
+            }
+        }
+    }
+
+    // The final value of a task value for a parameter of type t: each piece
+    // converted in its own file, then = replaces and += appends.
+    Value combine(const std::string& name, const TaskValue& tv, const ValueType& t) {
+        std::optional<Value> v;
+        for (const auto& p : tv.pieces) {
+            Value piece = p.value;
+            if (!p.typed) {
+                EvalContext c = ctx_;
+                c.file = p.file;
+                auto r = Coerce(std::move(piece), t, p.pos, c);
+                if (auto* err = std::get_if<EvalError>(&r)) throw Fail{*err};
+                piece = std::get<Value>(r);
+            }
+            if (p.op == "=" || !v) {
+                if (p.op == "+=" && t.kind != ValueType::Kind::list) fail(p.file, p.pos, std::format("\"+=\" adds to a list, and \"{}\" is a {}", name, t.String()));
+                v = std::move(piece);
+            } else {
+                if (t.kind != ValueType::Kind::list) fail(p.file, p.pos, std::format("\"+=\" adds to a list, and \"{}\" is a {}", name, t.String()));
+                for (auto& item : piece.items) v->items.push_back(std::move(item));
+            }
+        }
+        return *v;
+    }
+
+    // ---- rules
+
+    void runRule(const Use& u, std::map<std::string, std::pair<ValueType, std::string>>& declared) {
+        auto def = rules_(u.rule);
+        if (!def) fail(t_.file, u.stmt->pos, std::format("there is no rule named \"rule.{}\"", u.rule));
+
+        // The values for this rule only: the task's, plus its use block (DSL-008).
+        std::map<std::string, TaskValue> local = values_;
+        if (u.stmt->body) {
+            for (const auto& s : u.stmt->body->stmts) {
+                if (s.kind != Stmt::Kind::assign) fail(t_.file, s.pos, "a use block holds only assignments, as defines += [\"X\"]");
+                std::string name = joined(s.target);
+                local[name].pieces.push_back(Piece{s.op, eval(*s.value, ParamScope(params_), t_.file), t_.file, s.value->pos});
+                values_[name];  // known to the task, so a typo is still reported if no rule declares it
+                if (!values_[name].from_task) {
+                    values_[name].first = s.pos;
+                    values_[name].from_task = true;
+                    values_[name].pieces.clear();
+                }
+            }
+        }
+
+        // The rule's params, filled by name.
+        Scope scope;
+        std::vector<std::string> declaredHere;
+        for (const auto& s : def->stmt->body->stmts) {
+            if (s.kind != Stmt::Kind::param) continue;
+            auto ty = TypeFromAst(s.type, def->file);
+            if (auto* e = std::get_if<EvalError>(&ty)) throw Fail{*e};
+            ValueType type = std::get<ValueType>(ty);
+            if (auto it = declared.find(s.name); it != declared.end() && it->second.first.String() != type.String()) {
+                fail(def->file, s.pos,
+                     std::format("the rules \"{}\" and \"{}\" both declare \"{}\", as {} and {}", it->second.second, def->name, s.name,
+                                 it->second.first.String(), type.String()));
+            }
+            declared.emplace(s.name, std::pair{type, def->name});
+            Value v;
+            auto it = local.find(s.name);
+            if (it != local.end() && !it->second.pieces.empty()) {
+                v = combine(s.name, it->second, type);
+            } else if (s.value) {
+                v = eval(*s.value, scope, def->file, type);
+            } else {
+                fail(t_.file, u.stmt->pos, std::format("the rule \"{}\" needs a value for \"{}\", which the task doesn't set", def->name, s.name));
+            }
+            scope.Set(s.name, std::move(v));
+            declaredHere.push_back(s.name);
+        }
+        scope.Set("out", Value::Placeholder("out"));
+        scope.Set("cpus", Value::Placeholder("cpus"));
+        RuleRun run{*def, {}, {}, {}};
+        ruleBody(def->stmt->body->stmts, scope, run);
+    }
+
+    struct RuleRun {
+        const RuleDef& def;
+        std::vector<std::size_t> jobs;  // indexes into out_.jobs
+        std::vector<std::string> tools;
+        std::vector<std::string> hosts;
+    };
+
+    void ruleBody(const std::vector<Stmt>& stmts, Scope& scope, RuleRun& run) {
+        const std::string& file = run.def.file;
+        for (const auto& s : stmts) {
+            switch (s.kind) {
+            case Stmt::Kind::param:
+                break;
+            case Stmt::Kind::tool: {
+                ToolRef tr{s.name, depRef(*s.value, scope, file)};
+                out_.tools.push_back(tr);
+                run.tools.push_back(s.name);
+                scope.Set(s.name, Value::Placeholder("tool:" + s.name));
+                break;
+            }
+            case Stmt::Kind::use: {
+                if (s.target.size() != 2 || s.target[0] != "host") fail(file, s.pos, "a rule uses host programs, as use host.python3");
+                if (!hosts_(s.target[1])) fail(file, s.pos, std::format("there is no host program named \"host.{}\"", s.target[1]));
+                run.hosts.push_back(s.target[1]);
+                Value host = scope.Find("host") ? *scope.Find("host") : Value::Map({});
+                host.entries.emplace_back(s.target[1], Value::Placeholder("host." + s.target[1]));
+                scope.Set("host", host);
+                break;
+            }
+            case Stmt::Kind::for_each: {
+                Value list = eval(*s.value, scope, file);
+                if (list.kind != Value::Kind::list) fail(file, s.value->pos, std::format("for each needs a list, found {}", list.TypeName()));
+                for (const auto& item : list.items) {
+                    Scope inner(&scope);
+                    inner.Set(s.name, item);
+                    ruleBody(s.body->stmts, inner, run);
+                }
+                break;
+            }
+            case Stmt::Kind::switch_:
+                if (const Body* b = matchingCase(s, scope, file)) ruleBody(b->stmts, scope, run);
+                break;
+            case Stmt::Kind::block:
+                if (s.keyword == "job") {
+                    job(s, scope, run);
+                    break;
+                }
+                fail(file, s.pos, std::format("\"{}\" blocks in rules aren't implemented yet", s.keyword));
+            case Stmt::Kind::provides:
+                provides(s, scope, run);
+                break;
+            default:
+                fail(file, s.pos, "this statement isn't allowed in a rule");
+            }
+        }
+    }
+
+    DepRef depRef(const Expr& e, const Scope& scope, const std::string& file) {
+        DepRef d;
+        d.file = file;
+        d.pos = e.pos;
+        const Expr* cur = &e;
+        if (cur->kind == Expr::Kind::attributes) {
+            for (const auto& en : cur->entries) {
+                std::string name = en.key == "config" ? dottedName(*en.value) : std::string();
+                if (name.empty()) fail(file, en.pos, "a tool takes [config = <name>] or [config = exec]");
+                if (name == "exec") d.exec = true;
+                else d.config = name;
+            }
+            cur = cur->args[0].get();
+        }
+        if (cur->kind == Expr::Kind::binding) {
+            for (const auto& en : cur->entries) d.bindings.push_back(Binding{en.key, eval(*en.value, scope, file), file, en.pos});
+            cur = cur->args[0].get();
+        }
+        d.task = dottedName(*cur);
+        if (d.task.empty()) fail(file, cur->pos, "tool names a task, as tool protoc = task protoc [config = exec]");
+        return d;
+    }
+
+    // A job block (DSL-008).
+    void job(const Stmt& s, const Scope& scope, RuleRun& run) {
+        const std::string& file = run.def.file;
+        std::string kind = s.label ? dottedName(*s.label) : std::string("job");
+        if (kind != "job") fail(file, s.pos, std::format("the primitive \"{}\" isn't implemented yet", kind));
+        DeclaredJob j;
+        j.kind = kind;
+        j.rule = run.def.name;
+        j.file = file;
+        j.pos = s.pos;
+        j.id = std::format("{}#{}", run.def.name, out_.jobs.size());
+        j.tools = run.tools;
+        j.hosts = run.hosts;
+        bool hasRun = false;
+        for (const auto& f : s.body->stmts) {
+            if (f.kind != Stmt::Kind::assign || f.op != "=" || f.target.size() != 1) {
+                fail(file, f.pos, "a job block sets inputs, outputs and run, as inputs = [p]");
+            }
+            const std::string& field = f.target[0];
+            if (field == "inputs") {
+                j.inputs = eval(*f.value, scope, file, ValueType::ListOf(ValueType::Of(ValueType::Kind::path))).items;
+            } else if (field == "outputs") {
+                for (const auto& o : eval(*f.value, scope, file, ValueType::ListOf(ValueType::Of(ValueType::Kind::string))).items) {
+                    if (!o.IsPlainString()) fail(file, f.value->pos, "outputs are plain paths relative to ${out}, without placeholders");
+                    auto norm = ResolvePath("", o.Plain());
+                    if (!norm || norm->empty()) fail(file, f.value->pos, std::format("the output \"{}\" must stay inside the job's ${{out}}", o.Plain()));
+                    j.outputs.push_back(*norm);
+                }
+            } else if (field == "run") {
+                Value v = eval(*f.value, scope, file);
+                if (v.kind != Value::Kind::list || v.items.empty()) fail(file, f.value->pos, "run is a non-empty list of arguments, as run = [\"${protoc}\", p]");
+                for (auto& a : v.items) {
+                    if (a.kind == Value::Kind::string) {
+                        j.run.push_back(std::move(a));
+                    } else if (a.kind == Value::Kind::path || a.kind == Value::Kind::placeholder) {
+                        Value str = Value::String("");
+                        str.segments.push_back(a.kind == Value::Kind::path ? Segment{Segment::Kind::path, a.text, a.producer}
+                                                                           : Segment{Segment::Kind::placeholder, a.text});
+                        j.run.push_back(std::move(str));
+                    } else {
+                        fail(file, f.value->pos, std::format("an argument is a string or a path, found {}", a.TypeName()));
+                    }
+                }
+                hasRun = true;
+            } else {
+                fail(file, f.pos, std::format("a job has no field \"{}\"; its fields are inputs, outputs and run", field));
+            }
+        }
+        if (!hasRun) fail(file, s.pos, "a job needs run, the command it executes");
+        run.jobs.push_back(out_.jobs.size());
+        out_.jobs.push_back(std::move(j));
+    }
+
+    // provides <name> += <list> (DSL-008), with outputs(<ext>).
+    void provides(const Stmt& s, const Scope& scope, RuleRun& run) {
+        EvalContext c = ctx_;
+        c.file = run.def.file;
+        c.functions = [this, &run](const std::string& fn, const std::vector<Value>& args, Pos pos) -> std::optional<Value> {
+            if (fn != "outputs") return std::nullopt;
+            if (args.size() != 1 || !args[0].IsPlainString()) throw EvalError{run.def.file, pos, "outputs takes one extension, as outputs(\".pb.cc\")"};
+            std::string ext = args[0].Plain();
+            std::vector<Value> out;
+            for (std::size_t k : run.jobs) {
+                for (const auto& o : out_.jobs[k].outputs) {
+                    if (o.ends_with(ext)) out.push_back(Value::Generated(out_.jobs[k].id, o));
+                }
+            }
+            return Value::List(std::move(out));
+        };
+        auto r = Evaluate(*s.value, scope, c);
+        if (auto* err = std::get_if<EvalError>(&r)) throw Fail{*err};
+        auto& tv = values_[s.name];
+        tv.pieces.push_back(Piece{s.op, std::get<Value>(r), run.def.file, s.value->pos, /*typed=*/true});
+    }
+};
+
+}  // namespace
+
+std::variant<TaskEvaluation, Error> EvaluateTask(const TaskDef& t, const BoundParams& params, const Config& config,
+                                                 const RuleLookup& rules, const HostLookup& hosts, EvalContext ctx) {
+    try {
+        return TaskEvaluator(t, params, config, rules, hosts, std::move(ctx)).Run();
+    } catch (const Fail& f) {
+        return f.err;
+    } catch (const EvalError& e) {
+        return e;
+    }
+}
+
+}  // namespace jolt::dsl

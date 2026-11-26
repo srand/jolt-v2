@@ -1,0 +1,83 @@
+// Rules, host programs, and evaluating a task instance through the rules it
+// uses into the jobs they declare (DSL-008, DSL-015).
+#pragma once
+
+#include "dsl/ast.hpp"
+#include "dsl/config.hpp"
+#include "dsl/eval.hpp"
+#include "dsl/task.hpp"
+#include "dsl/value.hpp"
+
+#include <functional>
+#include <map>
+#include <memory>
+#include <optional>
+#include <string>
+#include <variant>
+#include <vector>
+
+namespace jolt::dsl {
+
+struct RuleDef {
+    std::string name;
+    std::string file;
+    Pos pos;
+    const Stmt* stmt = nullptr;
+    std::shared_ptr<const File> ast;
+};
+
+// A host program definition (DSL-015): host <name> [{ dirs = [...] }].
+struct HostDef {
+    std::string name;
+    std::string file;
+    Pos pos;
+    const Stmt* stmt = nullptr;
+    std::shared_ptr<const File> ast;
+};
+
+struct RuleFile {
+    std::vector<RuleDef> rules;
+    std::vector<HostDef> hosts;
+};
+
+// The rule and host blocks of a parsed *.rules file.
+std::variant<RuleFile, Error> CollectRules(std::shared_ptr<const File> f);
+
+// A job that a rule declares (DSL-008).
+struct DeclaredJob {
+    std::string id;     // unique in the task instance: <rule>#<n>
+    std::string kind;   // "job", or a primitive such as cxx.compile
+    std::string rule;
+    std::string file;   // where the job block is
+    Pos pos;
+    std::vector<Value> inputs;    // paths: workspace files or outputs of other jobs
+    std::vector<std::string> outputs;  // relative to the job's ${out}
+    std::vector<Value> run;       // arguments, each a string with placeholders and paths
+    std::vector<std::string> tools;    // tool names its commands may use
+    std::vector<std::string> hosts;    // host programs its commands may use
+};
+
+// A tool declaration (DSL-008): tool <name> = task <dependency>.
+struct ToolRef {
+    std::string name;
+    DepRef dep;
+};
+
+struct TaskEvaluation {
+    std::vector<DeclaredJob> jobs;
+    std::vector<ToolRef> tools;
+    std::map<std::string, Value> values;  // the task's values after every rule ran, by name
+    std::vector<std::string> env;         // environment variables passed into its jobs (DSL-003)
+};
+
+// Finds a rule or host program by name, waiting if it may still be parsed;
+// nothing if there is none.
+using RuleLookup = std::function<std::optional<RuleDef>(const std::string&)>;
+using HostLookup = std::function<std::optional<HostDef>(const std::string&)>;
+
+// Evaluates a task instance's body and the rules it uses, in the order of
+// its use lines (DSL-008).
+std::variant<TaskEvaluation, Error> EvaluateTask(const TaskDef& t, const BoundParams& params, const Config& config,
+                                                 const RuleLookup& rules, const HostLookup& hosts, EvalContext ctx);
+
+}  // namespace jolt::dsl
