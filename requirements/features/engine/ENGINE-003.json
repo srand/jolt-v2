@@ -10,7 +10,7 @@
   ],
   "rules": [
     "Every job is in exactly one of the states pending, ready, staging, running, succeeded, failed or cancelled, as defined in domain/README.md. succeeded, failed and cancelled are final; a job in a final state never changes state again.",
-    "A job is added as pending and becomes ready when every job it depends on has succeeded. A job with no dependencies becomes ready when it is added.",
+    "A job is added as pending and becomes ready when every job it depends on has succeeded. A job with no dependencies becomes ready when it is added. On a worker, a job also becomes ready there when each job it depends on has either succeeded or finished its command successfully on that same worker while its upload continues (DIST-003). If that worker is lost, both return to ready.",
     "Only a ready job is assigned to a worker or the local executor, and it is then staging. It becomes running when its first command starts.",
     "If staging fails because of infrastructure (an input or dependency artifact can't be fetched, or the worker is lost), the job returns to ready and can be assigned again. This is not a job failure.",
     "If the scheduler declares a running job's worker lost, the job returns to ready. A result that the lost worker reports later for that job is ignored.",
