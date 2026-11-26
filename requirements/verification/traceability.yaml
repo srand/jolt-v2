@@ -25,23 +25,22 @@ requirements:
       - src/dsl/ast.cpp
       - src/dsl/parser.hpp
       - src/dsl/parser.cpp
+      - src/cli/build.cpp
     evidence:
       - kind: unit
         ref: tests/dsl/parser_test.cpp#DSL001
       - kind: unit
         ref: tests/dsl/lexer_test.cpp#DSL001Lexer
-  - id: DSL-017
-    implementation:
-      - src/dsl/format.hpp
-      - src/dsl/format.cpp
-      - src/cli/fmt.hpp
-      - src/cli/fmt.cpp
-      - cmd/jolt/main.cpp
-    evidence:
-      - kind: unit
-        ref: tests/dsl/format_test.cpp#DSL017
-      - kind: integration
-        ref: tests/cli/fmt_test.cpp#FmtTest
+      - kind: acceptance
+        ref: tests/acceptance/build_test.cpp#BuildTest.DSL001_S01_WellFormedRecipeParses
+      - kind: acceptance
+        ref: tests/acceptance/build_test.cpp#BuildTest.DSL001_S02_SyntaxErrorNamesFileLineColumn
+      - kind: acceptance
+        ref: tests/acceptance/build_test.cpp#BuildTest.DSL001_S03_SyntaxErrorsFromSeveralRecipesAreReportedTogether
+      - kind: acceptance
+        ref: tests/acceptance/build_test.cpp#BuildTest.DSL001_S04_RuleMayNotBeDefinedInRecipe
+      - kind: acceptance
+        ref: tests/acceptance/build_test.cpp#BuildTest.DSL001_S05_TwoStatementsOnOneLineAreAnError
   - id: DSL-002
     implementation:
       - src/dsl/value.hpp
@@ -58,3 +57,45 @@ requirements:
     evidence:
       - kind: unit
         ref: tests/dsl/eval_test.cpp#DSL003
+  - id: DSL-011
+    implementation:
+      - src/dsl/workspace.hpp
+      - src/dsl/workspace.cpp
+      - src/cli/build.cpp
+    evidence:
+      - kind: unit
+        ref: tests/dsl/workspace_test.cpp#DSL011
+  - id: DSL-017
+    implementation:
+      - src/dsl/format.hpp
+      - src/dsl/format.cpp
+      - src/cli/fmt.hpp
+      - src/cli/fmt.cpp
+      - src/cli/build.cpp
+      - cmd/jolt/main.cpp
+    evidence:
+      - kind: unit
+        ref: tests/dsl/format_test.cpp#DSL017
+      - kind: acceptance
+        ref: tests/cli/fmt_test.cpp#FmtTest
+      - kind: acceptance
+        ref: tests/acceptance/build_test.cpp#BuildTest.DSL017_S02_UnformattedRecipeFailsTheBuild
+  - id: ENGINE-001
+    implementation:
+      - src/engine/discover.hpp
+      - src/engine/discover.cpp
+      - src/cli/build.cpp
+    evidence:
+      - kind: acceptance
+        ref: tests/engine/discover_test.cpp#DiscoverTest
+      - kind: integration
+        ref: tests/engine/discover_test.cpp#DiscoverTest
+      - kind: acceptance
+        ref: tests/acceptance/build_test.cpp#BuildTest.ENGINE001_S03_RunningOutsideAnyWorkspaceFails
+  - id: ENGINE-003
+    implementation:
+      - src/engine/build.hpp
+      - src/engine/build.cpp
+    evidence:
+      - kind: unit
+        ref: tests/engine/build_test.cpp#ENGINE003

@@ -1,0 +1,109 @@
+#include "dsl/workspace.hpp"
+
+#include "dsl/eval.hpp"
+
+#include <format>
+
+namespace jolt::dsl {
+
+namespace {
+
+struct Fail {
+    Error err;
+};
+
+class Loader {
+public:
+    explicit Loader(const File& f) : f_(f), ctx_{f.path, {}, nullptr} {}
+
+    WorkspaceSettings Load() {
+        const Stmt* ws = nullptr;
+        for (const auto& s : f_.stmts) {
+            if (s.kind == Stmt::Kind::block && s.keyword == "workspace") {
+                if (ws) fail(s.pos, std::format("{} has more than one workspace block; the first is on line {}", f_.path, ws->pos.line));
+                ws = &s;
+            } else if (s.kind == Stmt::Kind::block && s.keyword == "config") {
+                continue;  // DSL-005
+            } else {
+                fail(s.pos, "jolt.workspace may contain only one workspace block and config blocks");
+            }
+        }
+        if (!ws) fail(Pos{1, 1}, std::format("{} has no workspace block", f_.path));
+        if (ws->label) fail(ws->label->pos, "the workspace block has no name: write workspace { ... }");
+
+        WorkspaceSettings out;
+        for (const auto& s : ws->body->stmts) {
+            if (s.kind == Stmt::Kind::assign && s.target.size() == 1 && s.op == "=") {
+                assign(out, s);
+            } else if (s.kind == Stmt::Kind::block && !s.label && (s.keyword == "cache" || s.keyword == "scheduler")) {
+                std::string url = urlOf(s);
+                (s.keyword == "cache" ? out.cache_url : out.scheduler_url) = url;
+            } else {
+                fail(s.pos, "the workspace block holds default_config, exclude, rules, ca, cache { url = ... } and "
+                            "scheduler { url = ... }");
+            }
+        }
+        return out;
+    }
+
+private:
+    const File& f_;
+    EvalContext ctx_;
+
+    [[noreturn]] void fail(Pos pos, std::string msg) const { throw Fail{Error{f_.path, pos, std::move(msg)}}; }
+
+    Value eval(const Expr& e, const ValueType& t) const {
+        auto r = Evaluate(e, Scope(), ctx_, t);
+        if (auto* err = std::get_if<EvalError>(&r)) throw Fail{*err};
+        return std::get<Value>(r);
+    }
+
+    void assign(WorkspaceSettings& out, const Stmt& s) const {
+        const std::string& key = s.target[0];
+        const ValueType path = ValueType::Of(ValueType::Kind::path);
+        if (key == "default_config") {
+            // A configuration is named by a bare name, as linux-amd64-gcc.
+            if (s.value->kind != Expr::Kind::name || !s.value->parts.empty()) {
+                fail(s.value->pos, "default_config is the name of a configuration, as default_config = linux-amd64-gcc");
+            }
+            out.default_config = s.value->text;
+        } else if (key == "exclude") {
+            for (const auto& v : eval(*s.value, ValueType::ListOf(path)).items) out.exclude.push_back(v.text);
+        } else if (key == "rules") {
+            out.rules = eval(*s.value, path).text;
+        } else if (key == "ca") {
+            out.ca = eval(*s.value, path).text;
+        } else {
+            fail(s.pos, std::format("unknown setting \"{}\"; the workspace block holds default_config, exclude, rules, "
+                                    "ca, cache and scheduler",
+                                    key));
+        }
+    }
+
+    std::string urlOf(const Stmt& block) const {
+        const auto& stmts = block.body->stmts;
+        if (stmts.size() != 1 || stmts[0].kind != Stmt::Kind::assign || stmts[0].target.size() != 1 ||
+            stmts[0].target[0] != "url") {
+            fail(block.pos, std::format("{} holds only url = \"https://...\"", block.keyword));
+        }
+        Value v = eval(*stmts[0].value, ValueType::Of(ValueType::Kind::string));
+        if (!v.IsPlainString()) fail(stmts[0].value->pos, "the url can't contain placeholders");
+        std::string url = v.Plain();
+        if (!url.starts_with("https://")) {
+            fail(stmts[0].value->pos, std::format("the {} url \"{}\" must use https", block.keyword, url));
+        }
+        return url;
+    }
+};
+
+}  // namespace
+
+std::variant<WorkspaceSettings, Error> LoadWorkspaceSettings(const File& f) {
+    try {
+        return Loader(f).Load();
+    } catch (const Fail& e) {
+        return e.err;
+    }
+}
+
+}  // namespace jolt::dsl

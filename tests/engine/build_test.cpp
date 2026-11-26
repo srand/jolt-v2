@@ -1,0 +1,162 @@
+// Tests of the job lifecycle and the build's end (ENGINE-003).
+#include "engine/build.hpp"
+
+#include <gopp/time.hpp>
+
+#include <gtest/gtest.h>
+
+#include <atomic>
+#include <string>
+
+using namespace jolt::engine;
+
+namespace {
+
+JobSpec job(std::string name, std::function<JobError(JobContext&)> run = {}, std::vector<JobId> deps = {}) {
+    return JobSpec{"test", std::move(name), std::move(deps), std::move(run)};
+}
+
+State stateOf(const Build& b, const std::string& name) {
+    for (const auto& j : b.Jobs()) {
+        if (j.name == name) return j.state;
+    }
+    ADD_FAILURE() << "no job " << name;
+    return State::pending;
+}
+
+void sleepMs(int ms) { gopp::time::Sleep(gopp::time::Millisecond * ms); }
+
+}  // namespace
+
+TEST(ENGINE003, S01_EveryJobSucceeds) {
+    Build b;
+    b.Add(job("lib/compile-a"));
+    b.Add(job("tool/compile"));
+    Report r = b.Run();
+    EXPECT_TRUE(r.succeeded);
+    EXPECT_EQ(r.succeeded_jobs, 2u);
+    EXPECT_EQ(stateOf(b, "lib/compile-a"), State::succeeded);
+}
+
+TEST(ENGINE003, S02_JobWaitsForItsDependencies) {
+    Build b;
+    std::atomic<bool> lib_done{false}, link_saw_lib{false};
+    JobId lib = b.Add(job("lib/compile-a", [&](JobContext&) {
+        sleepMs(50);
+        lib_done = true;
+        return JobError{};
+    }));
+    b.Add(job("app/link", [&](JobContext&) {
+        link_saw_lib = lib_done.load();
+        return JobError{};
+    }, {lib}));
+    EXPECT_EQ(stateOf(b, "app/link"), State::pending);
+    EXPECT_TRUE(b.Run().succeeded);
+    EXPECT_TRUE(link_saw_lib);
+}
+
+TEST(ENGINE003, S06_FailureStopsSchedulingAndLetsRunningJobsFinish) {
+    Build b;
+    std::atomic<bool> tool_finished{false};
+    b.Add(job("tool/compile", [&](JobContext&) {
+        sleepMs(100);
+        tool_finished = true;
+        return JobError{};
+    }));
+    JobId lib = b.Add(job("lib/compile-a", [](JobContext&) {
+        sleepMs(20);
+        return JobError{"a.cpp:3: expected ';'"};
+    }));
+    b.Add(job("app/link", {}, {lib}));
+    Report r = b.Run();
+    EXPECT_FALSE(r.succeeded);
+    EXPECT_TRUE(tool_finished);
+    EXPECT_EQ(stateOf(b, "tool/compile"), State::succeeded);
+    EXPECT_EQ(stateOf(b, "lib/compile-a"), State::failed);
+    EXPECT_EQ(stateOf(b, "app/link"), State::cancelled);
+}
+
+TEST(ENGINE003, S07_JobsCreatedAfterAFailureAreCancelled) {
+    Build b;
+    b.Add(job("lib/compile-a", [](JobContext&) { return JobError{"boom"}; }));
+    b.Add(job("tool/compile", [](JobContext& ctx) {
+        sleepMs(50);  // the failure happens meanwhile
+        ctx.build().Add(job("tool/extra", [](JobContext&) {
+            ADD_FAILURE() << "tool/extra must never run";
+            return JobError{};
+        }));
+        return JobError{};
+    }));
+    b.Run();
+    EXPECT_EQ(stateOf(b, "tool/extra"), State::cancelled);
+}
+
+TEST(ENGINE003, S08_KeepGoingRunsJobsThatDontDependOnAFailure) {
+    Build b(Options{.keep_going = true});
+    JobId lib = b.Add(job("lib/compile-a", [](JobContext&) { return JobError{"boom"}; }));
+    b.Add(job("app/link", {}, {lib}));
+    b.Add(job("tool/compile", [](JobContext&) {
+        sleepMs(30);
+        return JobError{};
+    }));
+    Report r = b.Run();
+    EXPECT_FALSE(r.succeeded);
+    EXPECT_EQ(stateOf(b, "tool/compile"), State::succeeded);
+    EXPECT_EQ(stateOf(b, "app/link"), State::cancelled);
+}
+
+TEST(ENGINE003, S09_FailedBuildReportsFailedJobsAndCounts) {
+    Build b(Options{.keep_going = true});
+    JobId lib = b.Add(job("lib/compile-a", [](JobContext&) { return JobError{"a.cpp:3: expected ';'"}; }));
+    b.Add(job("app/link", {}, {lib}));
+    b.Add(job("tool/compile"));
+    Report r = b.Run();
+    ASSERT_EQ(r.failed.size(), 1u);
+    EXPECT_EQ(r.failed[0].name, "lib/compile-a");
+    EXPECT_EQ(r.failed[0].error, "a.cpp:3: expected ';'");
+    EXPECT_EQ(r.succeeded_jobs, 1u);
+    EXPECT_EQ(r.failed_jobs, 1u);
+    EXPECT_EQ(r.cancelled_jobs, 1u);
+}
+
+TEST(ENGINE003, JobsCanCreateJobsWhileTheBuildRuns) {
+    Build b;
+    std::atomic<int> ran{0};
+    b.Add(job("root", [&](JobContext& ctx) {
+        for (int k = 0; k < 100; ++k) {
+            ctx.build().Add(job("child" + std::to_string(k), [&](JobContext&) {
+                ++ran;
+                return JobError{};
+            }));
+        }
+        return JobError{};
+    }));
+    Report r = b.Run();
+    EXPECT_TRUE(r.succeeded);
+    EXPECT_EQ(ran.load(), 100);
+    EXPECT_EQ(r.succeeded_jobs, 101u);
+}
+
+TEST(ENGINE003, FinalStatesNeverChange) {
+    Build b;
+    JobId a = b.Add(job("a", [](JobContext&) { return JobError{"x"}; }));
+    b.Run();
+    // A job that depends on a failed job is added as cancelled and never runs.
+    b.Add(job("late", [](JobContext&) {
+        ADD_FAILURE() << "late must never run";
+        return JobError{};
+    }, {a}));
+    EXPECT_EQ(stateOf(b, "a"), State::failed);
+    EXPECT_EQ(stateOf(b, "late"), State::cancelled);
+}
+
+TEST(ENGINE003, AnExceptionFailsOnlyItsJob) {
+    Build b(Options{.keep_going = true});
+    b.Add(job("throws", [](JobContext&) -> JobError { throw std::runtime_error("bad"); }));
+    b.Add(job("fine"));
+    Report r = b.Run();
+    EXPECT_EQ(stateOf(b, "throws"), State::failed);
+    EXPECT_EQ(stateOf(b, "fine"), State::succeeded);
+    ASSERT_EQ(r.failed.size(), 1u);
+    EXPECT_NE(r.failed[0].error.find("bad"), std::string::npos);
+}

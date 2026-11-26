@@ -1,0 +1,35 @@
+// Finding the workspace and discovering its recipes (ENGINE-001).
+#pragma once
+
+#include "engine/build.hpp"
+
+#include <filesystem>
+#include <functional>
+#include <set>
+#include <string>
+#include <variant>
+
+namespace jolt::engine {
+
+// The nearest directory, starting at start and walking up through its
+// parents, that contains a file named jolt.workspace; or the error
+// "no jolt.workspace found in <start> or any parent directory".
+std::variant<std::filesystem::path, std::string> FindWorkspace(const std::filesystem::path& start,
+                                                               const std::string& shown_start);
+
+struct DiscoverOptions {
+    std::filesystem::path root;       // the workspace root on disk
+    std::set<std::string> exclude;    // workspace-relative directories not walked (DSL-011)
+    // Called for each recipe found, with its workspace-relative path, from
+    // the job that found it, so that it can add the recipe's parse job.
+    std::function<void(JobContext&, const std::string&)> on_recipe;
+    // Called before a directory is listed; for tests.
+    std::function<void(const std::string&)> before_listing;
+};
+
+// Adds the jobs that walk the workspace: one per directory, each adding the
+// jobs of its subdirectories and calling on_recipe for a jolt.build as soon
+// as it is listed, without waiting for the rest of the walk.
+void AddDiscovery(Build& b, DiscoverOptions opts);
+
+}  // namespace jolt::engine

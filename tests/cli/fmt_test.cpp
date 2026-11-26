@@ -42,7 +42,7 @@ protected:
     int run(std::vector<std::string> args) {
         out = gopp::bytes::Buffer();
         err = gopp::bytes::Buffer();
-        return jolt::cli::Fmt(args, out, err);
+        return jolt::cli::Fmt(args, dir, out, err);
     }
     gopp::bytes::Buffer out, err;
 };
@@ -91,6 +91,33 @@ TEST_F(FmtTest, CheckPassesForCanonicalFiles) {
     auto a = write("a/jolt.build", canonical);
     EXPECT_EQ(run({"--check", a}), 0);
     EXPECT_EQ(out.String().str(), "");
+}
+
+TEST_F(FmtTest, WithoutPathsFormatsTheWholeWorkspace) {
+    write("jolt.workspace", "workspace {\n  rules   = \"build/rules\"\n  exclude = [\"vendor\"]\n}\n");
+    auto app = write("app/jolt.build", messy);
+    auto rule = write("build/rules/x.rules", "rule  x {\n}\n");
+    auto vendored = write("vendor/v/jolt.build", messy);
+    auto hidden = write(".hidden/jolt.build", messy);
+    EXPECT_EQ(run({}), 0) << err.String().str();
+    EXPECT_EQ(read(app), canonical);
+    EXPECT_EQ(read(rule), "rule x {\n}\n");
+    EXPECT_EQ(read((dir / "jolt.workspace").string()), "workspace {\n  rules   = \"build/rules\"\n  exclude = [\"vendor\"]\n}\n");
+    EXPECT_EQ(read(vendored), messy);
+    EXPECT_EQ(read(hidden), messy);
+}
+
+TEST_F(FmtTest, CheckWithoutPathsListsUnformattedFilesRelativeToCwd) {
+    write("jolt.workspace", "workspace {\n}\n");
+    write("a/jolt.build", canonical);
+    write("b/jolt.build", messy);
+    EXPECT_EQ(run({"--check"}), 1);
+    EXPECT_EQ(out.String().str(), "b/jolt.build\n");
+}
+
+TEST_F(FmtTest, WithoutPathsOutsideAWorkspaceIsAnError) {
+    EXPECT_EQ(run({}), 2);
+    EXPECT_NE(err.String().str().find("no jolt.workspace"), std::string::npos);
 }
 
 TEST_F(FmtTest, UnknownOptionIsAUsageError) {

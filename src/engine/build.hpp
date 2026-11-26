@@ -1,0 +1,111 @@
+// A build: a stream of jobs that grows as jobs run (ADR-0004), with the job
+// lifecycle and the build's end of ENGINE-003.
+#pragma once
+
+#include <gopp/sync.hpp>
+
+#include <cstddef>
+#include <functional>
+#include <memory>
+#include <optional>
+#include <string>
+#include <vector>
+
+namespace jolt::engine {
+
+enum class State { pending, ready, staging, running, succeeded, failed, cancelled };
+
+std::string_view Name(State s);
+inline bool IsFinal(State s) { return s == State::succeeded || s == State::failed || s == State::cancelled; }
+
+using JobId = std::size_t;
+
+class Build;
+
+// What a running job can do: add jobs to its build (ADR-0004).
+class JobContext {
+public:
+    JobContext(Build& b, JobId self) : build_(b), self_(self) {}
+    Build& build() { return build_; }
+    JobId self() const { return self_; }
+
+private:
+    Build& build_;
+    JobId self_;
+};
+
+// A job's result: nothing when it succeeded, or the error that failed it.
+using JobError = std::optional<std::string>;
+
+struct JobSpec {
+    std::string kind;              // parse, discover, cxx.compile, ...
+    std::string name;              // as shown in output and errors: a recipe, a directory, a task instance
+    std::vector<JobId> deps;       // jobs that must succeed first
+    std::function<JobError(JobContext&)> run;
+    // Keeps being scheduled after another job has failed, so that, for
+    // example, every recipe is parsed and all syntax errors are reported
+    // together (DSL-001). Jobs that depend on a failed job are still cancelled.
+    bool runs_after_stop = false;
+};
+
+struct JobInfo {
+    JobId id = 0;
+    std::string kind;
+    std::string name;
+    State state = State::pending;
+    std::string error;  // for a failed job
+};
+
+struct Options {
+    bool keep_going = false;  // --keep-going (ENGINE-003)
+};
+
+// The result of a build (ENGINE-003).
+struct Report {
+    bool succeeded = false;
+    std::vector<JobInfo> failed;  // every failed job, in the order they were added
+    std::size_t succeeded_jobs = 0;
+    std::size_t failed_jobs = 0;
+    std::size_t cancelled_jobs = 0;
+};
+
+class Build {
+public:
+    explicit Build(Options opts = {}) : opts_(opts) {}
+    Build(const Build&) = delete;
+    Build& operator=(const Build&) = delete;
+
+    // Adds a job; from outside the build before Run, or from a running job.
+    // A job added after the build has stopped scheduling is added as
+    // cancelled and never runs (ENGINE-003).
+    JobId Add(JobSpec spec);
+
+    // Runs jobs until no job is running and none can become ready, and
+    // returns the result. Each job runs on a fiber of its own.
+    Report Run();
+
+    // Every job and its state, in the order they were added.
+    std::vector<JobInfo> Jobs() const;
+
+private:
+    struct Job {
+        JobInfo info;
+        JobSpec spec;
+        std::vector<JobId> dependents;
+        std::size_t waiting = 0;  // dependencies not yet succeeded
+    };
+
+    Options opts_;
+    mutable gopp::sync::Mutex mu_;
+    gopp::sync::Cond changed_{&mu_};
+    std::vector<std::unique_ptr<Job>> jobs_;
+    std::size_t active_ = 0;  // staging or running
+    bool stopped_ = false;    // a job failed, without keep_going
+
+    void startReadyLocked();
+    void finish(JobId id, JobError err);
+    void cancelLocked(JobId id);
+    void stopLocked();
+};
+
+}  // namespace jolt::engine
