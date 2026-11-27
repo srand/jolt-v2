@@ -44,4 +44,9 @@ std::optional<std::string> Unavailable();
 
 Result Run(const Spec& spec);
 
+// The sandbox's PID 1: Run starts the running executable again with the
+// arguments "__jolt-sandbox-init <spec>". Every main() that may run
+// sandboxed jobs calls this first, and returns its exit code if it gives one.
+std::optional<int> InitMain(int argc, char** argv);
+
 }  // namespace jolt::sandbox

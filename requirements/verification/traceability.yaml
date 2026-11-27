@@ -138,6 +138,14 @@ requirements:
     evidence:
       - kind: acceptance
         ref: tests/acceptance/rules_test.cpp#RulesTest.DSL008
+  - id: DSL-009
+    implementation:
+      - src/dsl/rules.hpp
+      - src/dsl/rules.cpp
+      - src/engine/session.cpp
+    evidence:
+      - kind: acceptance
+        ref: tests/acceptance/artifacts_test.cpp#ArtifactsTest.DSL009
   - id: DSL-015
     implementation:
       - src/dsl/rules.cpp

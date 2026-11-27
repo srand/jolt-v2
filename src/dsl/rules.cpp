@@ -72,8 +72,8 @@ struct Use {
 class TaskEvaluator {
 public:
     TaskEvaluator(const TaskDef& t, const BoundParams& params, const Config& config, const RuleLookup& rules, const HostLookup& hosts,
-                  EvalContext ctx)
-        : t_(t), params_(params), rules_(rules), hosts_(hosts), ctx_(std::move(ctx)) {
+                  EvalContext ctx, const Value& deps, std::string prefix)
+        : t_(t), params_(params), rules_(rules), hosts_(hosts), ctx_(std::move(ctx)), deps_(deps), prefix_(std::move(prefix)) {
         ctx_.file = t.file;
         ctx_.config = &config;
         config_ = &config;
@@ -93,6 +93,7 @@ public:
             if (v.pieces.empty()) continue;
             if (auto it = declared.find(name); it != declared.end()) out_.values[name] = combine(name, v, it->second.first);
         }
+        for (const Stmt* e : exports_) exportBlock(*e, scope, t_.file, /*from_task=*/true);
         return std::move(out_);
     }
 
@@ -105,6 +106,11 @@ private:
     const Config* config_;
     std::map<std::string, TaskValue> values_;
     std::vector<Use> uses_;
+    std::vector<const Stmt*> exports_;  // the task's export blocks, applied after its rules
+    std::map<std::string, std::map<std::string, ValueType>> fieldTypes_;  // of export fields set from typed params
+    std::map<std::string, ValueType> paramTypes_;  // of the rule running now
+    const Value& deps_;
+    std::string prefix_;
     TaskEvaluation out_;
 
     [[noreturn]] void fail(const std::string& file, Pos pos, std::string msg) const { throw Fail{Error{file, pos, std::move(msg)}}; }
@@ -161,6 +167,10 @@ private:
                 if (const Body* b = matchingCase(s, scope, t_.file)) collect(b->stmts, scope);
                 break;
             case Stmt::Kind::block:
+                if (s.keyword == "export") {
+                    exports_.push_back(&s);
+                    break;
+                }
                 fail(t_.file, s.pos, std::format("\"{}\" blocks in tasks aren't implemented yet", s.keyword));
             default:
                 fail(t_.file, s.pos, "this statement isn't allowed in a task");
@@ -198,6 +208,7 @@ private:
         auto def = rules_(u.rule);
         if (!def) fail(t_.file, u.stmt->pos, std::format("there is no rule named \"rule.{}\"", u.rule));
 
+        paramTypes_.clear();
         // The values for this rule only: the task's, plus its use block (DSL-008).
         std::map<std::string, TaskValue> local = values_;
         if (u.stmt->body) {
@@ -228,6 +239,7 @@ private:
                                  it->second.first.String(), type.String()));
             }
             declared.emplace(s.name, std::pair{type, def->name});
+            paramTypes_[s.name] = type;
             Value v;
             auto it = local.find(s.name);
             if (it != local.end() && !it->second.pieces.empty()) {
@@ -242,6 +254,7 @@ private:
         }
         scope.Set("out", Value::Placeholder("out"));
         scope.Set("cpus", Value::Placeholder("cpus"));
+        scope.Set("deps", deps_);
         RuleRun run{*def, {}, {}, {}};
         ruleBody(def->stmt->body->stmts, scope, run);
     }
@@ -293,12 +306,66 @@ private:
                     job(s, scope, run);
                     break;
                 }
+                if (s.keyword == "export") {
+                    exportBlock(s, scope, file, /*from_task=*/false, &run);
+                    break;
+                }
                 fail(file, s.pos, std::format("\"{}\" blocks in rules aren't implemented yet", s.keyword));
             case Stmt::Kind::provides:
                 provides(s, scope, run);
                 break;
             default:
                 fail(file, s.pos, "this statement isn't allowed in a rule");
+            }
+        }
+    }
+
+    // export <name> { field = value ... } (DSL-009): in a rule, it defines or
+    // adds to a named artifact; in a task, it adds to one, with each field
+    // taking the type the rule gave it (so strings become paths where the
+    // rule's field holds paths).
+    void exportBlock(const Stmt& s, const Scope& scope, const std::string& file, bool from_task, RuleRun* run = nullptr) {
+        std::string name = s.label ? dottedName(*s.label) : std::string();
+        if (name.empty()) fail(file, s.pos, "an export needs the artifact's name: export headers { ... }");
+        ArtifactFields& fields = out_.exports[name];
+        for (const auto& f : s.body->stmts) {
+            if (f.kind != Stmt::Kind::assign || f.target.size() != 1) fail(file, f.pos, "an export block holds fields, as incpaths = [\"include\"]");
+            const std::string& field = f.target[0];
+            Value v;
+            if (run) {
+                auto r = Evaluate(*f.value, scope, ruleContext(*run));
+                if (auto* err = std::get_if<EvalError>(&r)) throw Fail{*err};
+                v = std::get<Value>(r);
+            } else {
+                v = eval(*f.value, scope, file);
+            }
+            if (!from_task && f.value->kind == Expr::Kind::name) {
+                // A field set from a rule's param has the param's type.
+                if (auto pt = paramTypes_.find(f.value->text); pt != paramTypes_.end()) fieldTypes_[name].insert_or_assign(field, pt->second);
+            }
+            auto it = fields.find(field);
+            std::optional<ValueType> type;
+            if (auto ft = fieldTypes_.find(name); ft != fieldTypes_.end()) {
+                if (auto t = ft->second.find(field); t != ft->second.end()) type = t->second;
+            }
+            if (!type && it != fields.end() && it->second.kind == Value::Kind::list && !it->second.items.empty() &&
+                it->second.items.front().kind == Value::Kind::path) {
+                type = ValueType::ListOf(ValueType::Of(ValueType::Kind::path));
+            }
+            if (from_task && type) {
+                EvalContext c = ctx_;
+                c.file = file;
+                auto r = Coerce(std::move(v), *type, f.value->pos, c);
+                if (auto* err = std::get_if<EvalError>(&r)) throw Fail{*err};
+                v = std::get<Value>(r);
+            }
+            if (f.op == "=" || it == fields.end()) {
+                fields[field] = std::move(v);
+            } else {
+                if (it->second.kind != Value::Kind::list || v.kind != Value::Kind::list) {
+                    fail(file, f.pos, std::format("\"+=\" adds to a list, and the field \"{}\" isn't one", field));
+                }
+                for (auto& item : v.items) it->second.items.push_back(std::move(item));
             }
         }
     }
@@ -336,7 +403,7 @@ private:
         j.rule = run.def.name;
         j.file = file;
         j.pos = s.pos;
-        j.id = std::format("{}#{}", run.def.name, out_.jobs.size());
+        j.id = std::format("{}{}#{}", prefix_, run.def.name, out_.jobs.size());
         j.tools = run.tools;
         j.hosts = run.hosts;
         bool hasRun = false;
@@ -379,8 +446,9 @@ private:
         out_.jobs.push_back(std::move(j));
     }
 
-    // provides <name> += <list> (DSL-008), with outputs(<ext>).
-    void provides(const Stmt& s, const Scope& scope, RuleRun& run) {
+    // The context of expressions in a rule's body, with outputs(<ext>): the
+    // outputs of this rule's jobs so far with that extension (DSL-008).
+    EvalContext ruleContext(RuleRun& run) {
         EvalContext c = ctx_;
         c.file = run.def.file;
         c.functions = [this, &run](const std::string& fn, const std::vector<Value>& args, Pos pos) -> std::optional<Value> {
@@ -395,7 +463,12 @@ private:
             }
             return Value::List(std::move(out));
         };
-        auto r = Evaluate(*s.value, scope, c);
+        return c;
+    }
+
+    // provides <name> += <list> (DSL-008).
+    void provides(const Stmt& s, const Scope& scope, RuleRun& run) {
+        auto r = Evaluate(*s.value, scope, ruleContext(run));
         if (auto* err = std::get_if<EvalError>(&r)) throw Fail{*err};
         auto& tv = values_[s.name];
         tv.pieces.push_back(Piece{s.op, std::get<Value>(r), run.def.file, s.value->pos, /*typed=*/true});
@@ -405,9 +478,10 @@ private:
 }  // namespace
 
 std::variant<TaskEvaluation, Error> EvaluateTask(const TaskDef& t, const BoundParams& params, const Config& config,
-                                                 const RuleLookup& rules, const HostLookup& hosts, EvalContext ctx) {
+                                                 const RuleLookup& rules, const HostLookup& hosts, EvalContext ctx,
+                                                 const Value& deps, const std::string& id_prefix) {
     try {
-        return TaskEvaluator(t, params, config, rules, hosts, std::move(ctx)).Run();
+        return TaskEvaluator(t, params, config, rules, hosts, std::move(ctx), deps, id_prefix).Run();
     } catch (const Fail& f) {
         return f.err;
     } catch (const EvalError& e) {

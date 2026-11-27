@@ -92,8 +92,8 @@ class Jolt(JoltProject, cxx.Executable):
 class Tests(JoltProject, cxx.Executable):
     """ Unit tests. """
     name = "jolt/tests"
-    requires = ["jolt/lib", "google/test/main"]
-    sources = ["tests/*/*.cpp", "tests/*/*.hpp"]
+    requires = ["jolt/lib", "google/test"]
+    sources = ["tests/main.cpp", "tests/*/*.cpp", "tests/*/*.hpp"]
     incpaths = ["tests"]
 
 

@@ -63,8 +63,12 @@ struct ToolRef {
     DepRef dep;
 };
 
+// A named artifact's fields (DSL-009), such as headers { files, incpaths, defines }.
+using ArtifactFields = std::map<std::string, Value>;
+
 struct TaskEvaluation {
     std::vector<DeclaredJob> jobs;
+    std::map<std::string, ArtifactFields> exports;  // its own named artifacts, by name
     std::vector<ToolRef> tools;
     std::map<std::string, Value> values;  // the task's values after every rule ran, by name
     std::vector<std::string> env;         // environment variables passed into its jobs (DSL-003)
@@ -77,7 +81,12 @@ using HostLookup = std::function<std::optional<HostDef>(const std::string&)>;
 
 // Evaluates a task instance's body and the rules it uses, in the order of
 // its use lines (DSL-008).
+// deps is what its rules read as deps: a map from artifact name to fields
+// (DSL-009). id_prefix makes the ids of its jobs unique in the build, so
+// that generated paths in its exports still name their producers when
+// other task instances read them.
 std::variant<TaskEvaluation, Error> EvaluateTask(const TaskDef& t, const BoundParams& params, const Config& config,
-                                                 const RuleLookup& rules, const HostLookup& hosts, EvalContext ctx);
+                                                 const RuleLookup& rules, const HostLookup& hosts, EvalContext ctx,
+                                                 const Value& deps = Value::Map({}), const std::string& id_prefix = {});
 
 }  // namespace jolt::dsl

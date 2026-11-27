@@ -156,6 +156,9 @@ private:
         std::size_t depth = 0;
         std::string root;  // the request it was first reached from
         bool requested = false;  // its artifacts are requested (ENGINE-004)
+        enum class State { pending, evaluated, failed } state = State::pending;
+        std::map<std::string, dsl::ArtifactFields> exports;  // its own named artifacts
+        std::map<std::string, dsl::ArtifactFields> visible;  // what tasks that require it see (DSL-009)
     };
 
     const SessionOptions& opts_;
@@ -177,6 +180,9 @@ private:
     std::map<std::string, std::set<std::string>> edges_;  // instance -> instances it requires
     std::map<std::string, dsl::Config> derived_;          // configurations made for [config = exec]
     std::optional<dsl::Config> host_;
+    std::map<std::string, JobId> producers_;  // engine jobs of declared jobs, by their build-wide id
+    std::shared_ptr<std::map<std::string, ident::Digest>> fps_ = std::make_shared<std::map<std::string, ident::Digest>>();
+    std::shared_ptr<gopp::sync::Mutex> fpsMu_ = std::make_shared<gopp::sync::Mutex>();
     std::vector<std::string> notes_;
 
     SessionResult early(int code, std::string err) {
@@ -419,9 +425,8 @@ private:
         }
         std::optional<fs::path> outDir;
         if (requested) outDir = root_ / ".jolt" / "out" / encode(cfg.name) / outName(def, params, cfg);
-        auto fps = std::make_shared<std::map<std::string, ident::Digest>>();
-        auto fpsMu = std::make_shared<gopp::sync::Mutex>();
-        std::map<std::string, JobId> ids;
+        auto fps = fps_;
+        auto fpsMu = fpsMu_;
         for (std::size_t k = 0; k < te.jobs.size(); ++k) {
             const auto& job = te.jobs[k];
             std::vector<JobId> deps;
@@ -434,7 +439,10 @@ private:
                     if (!seg.producer.empty()) producers.insert(seg.producer);
                 }
             }
-            for (const auto& p : producers) deps.push_back(ids.at(p));
+            {
+                std::lock_guard lock(mu_);
+                for (const auto& p : producers) deps.push_back(producers_.at(p));
+            }
             std::string display = std::format("{} {} {}", name, job.kind, job.outputs.empty() ? std::string() : job.outputs.front());
             auto job_copy = std::make_shared<dsl::DeclaredJob>(job);
             RunRequest req;
@@ -445,7 +453,7 @@ private:
             req.config = &cfg;
             req.env = te.env;
             req.out_dir = outDir;
-            ids[job.id] = ctx.build().Add(JobSpec{"job", display, deps, [this, req, job_copy, producers, fps, fpsMu, name, k](JobContext&) mutable -> JobError {
+            JobId added = ctx.build().Add(JobSpec{"job", display, deps, [this, req, job_copy, producers, fps, fpsMu, name, k](JobContext&) mutable -> JobError {
                 req.job = job_copy.get();
                 {
                     std::lock_guard lock(*fpsMu);
@@ -461,6 +469,8 @@ private:
                 info.fingerprints[k] = ident::Hex(r.fingerprint);
                 return std::nullopt;
             }});
+            std::lock_guard lock(mu_);
+            producers_[job.id] = added;
         }
     }
 
@@ -531,6 +541,60 @@ private:
 
     JobError instantiate(JobContext& ctx, const dsl::TaskDef& def, const dsl::BoundParams& params, const dsl::Config& cfg,
                          const std::string& name) {
+        JobError err = instantiateOrFail(ctx, def, params, cfg, name);
+        std::lock_guard lock(mu_);
+        auto& inst = instances_.at(name);
+        if (err) inst.state = Instance::State::failed;
+        changed_.Broadcast();
+        return err;
+    }
+
+    // Artifacts that pass through a dependency to the tasks above it (DSL-009).
+    static bool transitive(const std::string& artifact) { return artifact == "headers" || artifact == "archive"; }
+
+    // Adds b's fields to a, list fields appended; duplicates are removed
+    // later, keeping the last, which is the order static libraries link in.
+    static void merge(std::map<std::string, dsl::ArtifactFields>& a, const std::map<std::string, dsl::ArtifactFields>& b,
+                      bool only_transitive) {
+        for (const auto& [art, fields] : b) {
+            if (only_transitive && !transitive(art)) continue;
+            auto& to = a[art];
+            for (const auto& [f, v] : fields) {
+                auto it = to.find(f);
+                if (it == to.end() || v.kind != dsl::Value::Kind::list || it->second.kind != dsl::Value::Kind::list) {
+                    to[f] = v;
+                } else {
+                    for (const auto& item : v.items) it->second.items.push_back(item);
+                }
+            }
+        }
+    }
+
+    static void dedupe(std::map<std::string, dsl::ArtifactFields>& a) {
+        for (auto& [art, fields] : a) {
+            for (auto& [f, v] : fields) {
+                if (v.kind != dsl::Value::Kind::list) continue;
+                std::vector<dsl::Value> out;
+                for (auto it = v.items.rbegin(); it != v.items.rend(); ++it) {
+                    if (std::find(out.begin(), out.end(), *it) == out.end()) out.push_back(*it);
+                }
+                v.items.assign(out.rbegin(), out.rend());
+            }
+        }
+    }
+
+    static dsl::Value toValue(const std::map<std::string, dsl::ArtifactFields>& arts) {
+        std::vector<std::pair<std::string, dsl::Value>> entries;
+        for (const auto& [art, fields] : arts) {
+            std::vector<std::pair<std::string, dsl::Value>> fs;
+            for (const auto& [f, v] : fields) fs.emplace_back(f, v);
+            entries.emplace_back(art, dsl::Value::Map(std::move(fs)));
+        }
+        return dsl::Value::Map(std::move(entries));
+    }
+
+    JobError instantiateOrFail(JobContext& ctx, const dsl::TaskDef& def, const dsl::BoundParams& params, const dsl::Config& cfg,
+                               const std::string& name) {
         std::set<std::string> reads;
         dsl::EvalContext ectx{def.file, root_, nullptr};
         ectx.config_reads = &reads;
@@ -541,26 +605,16 @@ private:
             std::lock_guard lock(mu_);
             self = &instances_.at(name);
         }
-        // The task's body through its rules (DSL-008).
-        auto eval = dsl::EvaluateTask(
-            def, params, cfg, [this](const std::string& n) { return waitFor(rules_, n); },
-            [this](const std::string& n) { return waitFor(hosts_, n); }, ectx);
-        if (auto* e = std::get_if<dsl::Error>(&eval)) return e->String();
-        auto& te = std::get<dsl::TaskEvaluation>(eval);
-        std::vector<dsl::DepRef> all = std::get<std::vector<dsl::DepRef>>(deps);
-        for (const auto& t : te.tools) all.push_back(t.dep);  // a tool is a dependency (DSL-008)
-        {
-            std::lock_guard lock(mu_);
-            auto& info = instances_.at(name).info;
-            info.jobs = te.jobs;
-            info.env = te.env;
-        }
-        if (opts_.run_jobs) addJobs(ctx, name, def, params, cfg, te, reads);
-        for (const auto& d : all) {
+        // Its dependencies first, so that its rules can read their artifacts
+        // (DSL-009); only their evaluation is waited for, never their jobs.
+        struct Dep {
+            std::string name;
+            bool private_;
+        };
+        std::vector<Dep> resolved;
+        auto resolveDep = [&](const dsl::DepRef& d) -> std::optional<std::string> {
             auto depDef = waitForTask(d.task);
-            if (!depDef) {
-                return std::format("{}:{}:{}: there is no task named \"{}\" in the workspace", d.file, d.pos.line, d.pos.col, d.task);
-            }
+            if (!depDef) return std::format("{}:{}:{}: there is no task named \"{}\" in the workspace", d.file, d.pos.line, d.pos.col, d.task);
             const dsl::Config* dc = &cfg;
             if (d.exec) {
                 dc = execConfig(cfg);
@@ -570,22 +624,70 @@ private:
                 dc = std::get<const dsl::Config*>(c);
             }
             std::string root;
-            {
-                std::lock_guard lock(mu_);
-                root = self->root;
-            }
             bool depRequested;
             {
                 std::lock_guard lock(mu_);
+                root = self->root;
                 depRequested = self->requested && self->info.task == "default" && self->depth == 1;
             }
             auto r = resolve(ctx, *depDef, d.bindings, *dc, self, root, depRequested);
             if (!r.error.empty()) return r.error;
             std::lock_guard lock(mu_);
             instances_.at(name).info.deps.push_back(r.name);
+            resolved.push_back(Dep{r.name, d.private_});
+            return std::nullopt;
+        };
+        for (const auto& d : std::get<std::vector<dsl::DepRef>>(deps)) {
+            if (auto e = resolveDep(d)) return e;
+        }
+        std::map<std::string, dsl::ArtifactFields> depArtifacts, passedUp;
+        for (const auto& d : resolved) {
+            std::lock_guard lock(mu_);
+            for (;;) {
+                auto st = instances_.at(d.name).state;
+                if (st == Instance::State::failed) return std::format("the dependency \"{}\" of \"{}\" failed", d.name, name);
+                if (st == Instance::State::evaluated) break;
+                changed_.Wait();
+            }
+            const Instance& dep = instances_.at(d.name);
+            merge(depArtifacts, dep.visible, /*only_transitive=*/true);
+            merge(depArtifacts, dep.exports, /*only_transitive=*/false);
+            if (!d.private_) merge(passedUp, dep.visible, /*only_transitive=*/true);
+        }
+        dedupe(depArtifacts);
+
+        // The task's body through its rules (DSL-008).
+        auto eval = dsl::EvaluateTask(
+            def, params, cfg, [this](const std::string& n) { return waitFor(rules_, n); },
+            [this](const std::string& n) { return waitFor(hosts_, n); }, ectx, toValue(depArtifacts), name + "/");
+        if (auto* e = std::get_if<dsl::Error>(&eval)) return e->String();
+        auto& te = std::get<dsl::TaskEvaluation>(eval);
+        {
+            std::lock_guard lock(mu_);
+            auto& inst = instances_.at(name);
+            inst.info.jobs = te.jobs;
+            inst.info.env = te.env;
+            inst.exports = te.exports;
+            std::map<std::string, dsl::ArtifactFields> visible;
+            merge(visible, te.exports, /*only_transitive=*/false);
+            merge(visible, passedUp, /*only_transitive=*/true);
+            dedupe(visible);
+            inst.visible = std::move(visible);
+        }
+        if (opts_.run_jobs) addJobs(ctx, name, def, params, cfg, te, reads);
+        {
+            // Evaluated, and its jobs exist, so tasks that read its
+            // artifacts can depend on them.
+            std::lock_guard lock(mu_);
+            instances_.at(name).state = Instance::State::evaluated;
+            changed_.Broadcast();
+        }
+        for (const auto& t : te.tools) {  // a tool is a dependency (DSL-008)
+            if (auto e = resolveDep(t.dep)) return e;
         }
         return std::nullopt;
     }
+
 };
 
 }  // namespace

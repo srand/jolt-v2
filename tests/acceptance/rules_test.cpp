@@ -137,8 +137,8 @@ TEST_F(RulesTest, DSL008_S02_ProvidedOutputsFeedTheNextRule) {
     ASSERT_EQ(api->jobs.size(), 3u);
     const auto& lib = api->jobs[2];
     ASSERT_EQ(lib.inputs.size(), 2u);
-    EXPECT_EQ(lib.inputs[0].String(), "out:protobuf#0/a.pb.cc");
-    EXPECT_EQ(lib.inputs[1].String(), "out:protobuf#1/b.pb.cc");
+    EXPECT_EQ(lib.inputs[0].String(), "out:api@linux-amd64-gcc/protobuf#0/a.pb.cc");
+    EXPECT_EQ(lib.inputs[1].String(), "out:api@linux-amd64-gcc/protobuf#1/b.pb.cc");
 }
 
 TEST_F(RulesTest, DSL008_S03_ValuesInAUseBlockAreSeenOnlyByThatRule) {
