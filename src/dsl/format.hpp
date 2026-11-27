@@ -23,4 +23,8 @@ std::variant<std::string, SyntaxError> Format(const File& f);
 // saying to run jolt fmt, or nothing if the file is canonical.
 std::optional<SyntaxError> CheckFormat(const SourceFile& src);
 
+// An expression or a type as jolt fmt writes it, on one line if it fits.
+std::string FormatExpr(const Expr& e);
+std::string FormatType(const Type& t);
+
 }  // namespace jolt::dsl

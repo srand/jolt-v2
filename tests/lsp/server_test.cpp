@@ -167,3 +167,125 @@ TEST(IDE001, S08_DiagnosticsNeverBuild) {
     EXPECT_FALSE(fs::exists(ws.root / ".jolt"));
     EXPECT_FALSE(fs::exists(cache));
 }
+
+namespace {
+
+Value at(const char* method, int id, const std::string& uri, int line, int character) {
+    return Value(Value::object{
+        {"jsonrpc", "2.0"},
+        {"id", id},
+        {"method", method},
+        {"params", Value(Value::object{{"textDocument", Value(Value::object{{"uri", gopp::string(uri)}})},
+                                       {"position", Value(Value::object{{"line", line}, {"character", character}})}})},
+    });
+}
+
+Value change(const std::string& uri, const std::string& text) {
+    return Value(Value::object{
+        {"jsonrpc", "2.0"},
+        {"method", "textDocument/didChange"},
+        {"params", Value(Value::object{{"textDocument", Value(Value::object{{"uri", gopp::string(uri)}, {"version", 2}})},
+                                       {"contentChanges", Value(Value::array{Value(Value::object{{"text", gopp::string(text)}})})}})},
+    });
+}
+
+std::vector<std::string> labels(const Value& result) {
+    std::vector<std::string> out;
+    for (const auto& i : result["items"].AsArray()) out.emplace_back(i["label"].AsString());
+    return out;
+}
+
+const char* libText = "# The network library.\ntask lib {\n  use rule.cxx.library\n  sources = [\"a.cpp\"]\n}\n";
+const char* appText = "task app {\n  use rule.cxx.executable\n  requires = [lib]\n  sources  = [\"main.cpp\"]\n}\n";
+
+}  // namespace
+
+TEST(IDE001, S05_RuleNamesAreCompleted) {
+    Workspace ws;
+    std::ofstream(ws.root / "lib" / "jolt.build") << libText;
+    jolt::lsp::Server s;
+    std::string uri = ws.uri("lib/jolt.build");
+    s.Handle(open(uri, libText));
+    std::string typing = "# The network library.\ntask lib {\n  use rule.\n  sources = [\"a.cpp\"]\n}\n";
+    s.Handle(change(uri, typing));
+    auto out = s.Handle(at("textDocument/completion", 4, uri, 2, 11));
+    ASSERT_EQ(out.size(), 1u);
+    auto ls = labels(out[0]["result"]);
+    EXPECT_NE(std::find(ls.begin(), ls.end(), "cxx.library"), ls.end());
+    EXPECT_NE(std::find(ls.begin(), ls.end(), "cxx.executable"), ls.end());
+}
+
+TEST(IDE001, TaskNamesAreCompletedInRequires) {
+    Workspace ws;
+    fs::create_directories(ws.root / "app");
+    std::ofstream(ws.root / "lib" / "jolt.build") << libText;
+    jolt::lsp::Server s;
+    std::string uri = ws.uri("app/jolt.build");
+    s.Handle(open(uri, appText));
+    auto out = s.Handle(at("textDocument/completion", 5, uri, 2, 14));
+    auto ls = labels(out[0]["result"]);
+    EXPECT_NE(std::find(ls.begin(), ls.end(), "lib"), ls.end());
+    EXPECT_NE(std::find(ls.begin(), ls.end(), "app"), ls.end());
+}
+
+TEST(IDE001, RuleParamsAreCompletedInATask) {
+    Workspace ws;
+    jolt::lsp::Server s;
+    std::string uri = ws.uri("lib/jolt.build");
+    s.Handle(open(uri, libText));
+    auto out = s.Handle(at("textDocument/completion", 6, uri, 3, 2));
+    auto ls = labels(out[0]["result"]);
+    EXPECT_NE(std::find(ls.begin(), ls.end(), "defines"), ls.end());
+    EXPECT_NE(std::find(ls.begin(), ls.end(), "shared"), ls.end());
+}
+
+TEST(IDE001, S06_HoverShowsTheTasksDocumentation) {
+    Workspace ws;
+    fs::create_directories(ws.root / "app");
+    std::ofstream(ws.root / "lib" / "jolt.build") << libText;
+    jolt::lsp::Server s;
+    std::string uri = ws.uri("app/jolt.build");
+    s.Handle(open(uri, appText));
+    auto out = s.Handle(at("textDocument/hover", 7, uri, 2, 15));
+    ASSERT_EQ(out.size(), 1u);
+    std::string md(out[0]["result"]["contents"]["value"].AsString());
+    EXPECT_NE(md.find("The network library."), std::string::npos) << md;
+    EXPECT_NE(md.find("lib/jolt.build line 2"), std::string::npos) << md;
+}
+
+TEST(IDE001, HoverShowsAParam) {
+    Workspace ws;
+    jolt::lsp::Server s;
+    std::string uri = ws.uri("lib/jolt.build");
+    s.Handle(open(uri, libText));
+    auto out = s.Handle(at("textDocument/hover", 8, uri, 3, 4));
+    std::string md(out[0]["result"]["contents"]["value"].AsString());
+    EXPECT_NE(md.find("param sources: list<path>"), std::string::npos) << md;
+}
+
+TEST(IDE001, S07_GoToTheDefinitionOfATask) {
+    Workspace ws;
+    fs::create_directories(ws.root / "app");
+    std::ofstream(ws.root / "lib" / "jolt.build") << libText;
+    jolt::lsp::Server s;
+    std::string uri = ws.uri("app/jolt.build");
+    s.Handle(open(uri, appText));
+    auto out = s.Handle(at("textDocument/definition", 9, uri, 2, 15));
+    ASSERT_EQ(out.size(), 1u);
+    const auto& loc = out[0]["result"];
+    ASSERT_TRUE(loc.IsObject());
+    EXPECT_EQ(std::string(loc["uri"].AsString()), ws.uri("lib/jolt.build"));
+    EXPECT_EQ(loc["range"]["start"]["line"].AsNumber(), 1);
+}
+
+TEST(IDE001, GoToTheDefinitionOfAPath) {
+    Workspace ws;
+    std::ofstream(ws.root / "lib" / "a.cpp") << "int a;\n";
+    jolt::lsp::Server s;
+    std::string uri = ws.uri("lib/jolt.build");
+    s.Handle(open(uri, libText));
+    auto out = s.Handle(at("textDocument/definition", 10, uri, 3, 15));
+    const auto& loc = out[0]["result"];
+    ASSERT_TRUE(loc.IsObject());
+    EXPECT_EQ(std::string(loc["uri"].AsString()), ws.uri("lib/a.cpp"));
+}

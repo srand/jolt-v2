@@ -5,7 +5,10 @@
 #include "engine/discover.hpp"
 #include "engine/session.hpp"
 
+#include <algorithm>
 #include <array>
+#include <cctype>
+#include <set>
 #include <format>
 
 namespace jolt::lsp {
@@ -89,6 +92,110 @@ Value sessionDiagnostic(const std::string& error, const std::string& file) {
     return diagnostic(e, 1);
 }
 
+// The lines of a text, without their newlines.
+std::vector<std::string> linesOf(const std::string& text) {
+    std::vector<std::string> out;
+    std::size_t at = 0;
+    for (;;) {
+        std::size_t nl = text.find('\n', at);
+        out.push_back(text.substr(at, nl == std::string::npos ? std::string::npos : nl - at));
+        if (nl == std::string::npos) return out;
+        at = nl + 1;
+    }
+}
+
+bool nameChar(char c) { return std::isalnum(static_cast<unsigned char>(c)) || c == '_' || c == '.' || c == '-'; }
+
+// The name around a column of a line: [start, end).
+std::pair<std::size_t, std::size_t> nameAt(const std::string& line, std::size_t col) {
+    std::size_t a = std::min(col, line.size()), b = a;
+    while (a > 0 && nameChar(line[a - 1])) --a;
+    while (b < line.size() && nameChar(line[b])) ++b;
+    return {a, b};
+}
+
+const engine::Symbol* find(const std::vector<engine::Symbol>& list, const std::string& name) {
+    auto it = std::lower_bound(list.begin(), list.end(), name, [](const engine::Symbol& y, const std::string& n) { return y.name < n; });
+    return it != list.end() && it->name == name ? &*it : nullptr;
+}
+
+// The task of this file whose definition is the last one at or above line
+// (1-based): the task block the line is in, if it is in one.
+const engine::Symbol* enclosingTask(const engine::Symbols& ys, const std::string& file, int line) {
+    const engine::Symbol* best = nullptr;
+    for (const auto& t : ys.tasks) {
+        if (t.file == file && t.line <= line && (!best || t.line > best->line)) best = &t;
+    }
+    return best;
+}
+
+// The params of the rules (and classes) a task uses.
+std::vector<const engine::SymbolParam*> usedParams(const engine::Symbols& ys, const engine::Symbol& task) {
+    std::vector<const engine::SymbolParam*> out;
+    for (const auto& u : task.uses) {
+        const engine::Symbol* r = nullptr;
+        if (u.starts_with("rule.")) r = find(ys.rules, u.substr(5));
+        if (u.starts_with("class.")) r = find(ys.classes, u.substr(6));
+        if (!r) continue;
+        for (const auto& p : r->params) out.push_back(&p);
+    }
+    for (const auto& p : task.params) out.push_back(&p);
+    return out;
+}
+
+std::string paramText(const engine::SymbolParam& p) {
+    std::string s = "param " + p.name + ": " + p.type;
+    if (!p.allowed.empty()) s += " in " + p.allowed;
+    if (!p.default_value.empty()) s += " = " + p.default_value;
+    if (p.per_file) s += " per_file";
+    return s;
+}
+
+std::string paramsText(const engine::Symbol& y) {
+    std::string s;
+    for (const auto& p : y.params) s += paramText(p) + "\n";
+    return s;
+}
+
+Value markdown(const std::string& text) { return Value(Value::object{{"kind", "markdown"}, {"value", gopp::string(text)}}); }
+
+std::string fileUri(const fs::path& p) { return "file://" + p.generic_string(); }
+
+Value location(const fs::path& root, const engine::Symbol& y) {
+    return Value(Value::object{{"uri", gopp::string(fileUri(root / y.file))}, {"range", range(y.line, y.col, y.line, y.col)}});
+}
+
+// Whether the text before a position is inside an open [ of requires.
+bool inRequires(const std::vector<std::string>& lines, int line, std::size_t col) {
+    int depth = 0;
+    for (int l = line; l >= 0; --l) {
+        const std::string& text = lines[static_cast<std::size_t>(l)];
+        std::size_t end = l == line ? std::min(col, text.size()) : text.size();
+        bool quoted = false;
+        for (std::size_t k = 0; k < end; ++k) {
+            if (text[k] == '"') quoted = !quoted;
+            if (text[k] == '#' && !quoted) end = k;
+        }
+        for (std::size_t k = end; k-- > 0;) {
+            char c = text[k];
+            if (c == ']' || c == ')' || c == '}') ++depth;
+            if (c == '[' || c == '(' || c == '{') {
+                if (depth == 0) {
+                    if (c != '[') return false;
+                    std::string before = text.substr(0, k);
+                    while (!before.empty() && before.back() == ' ') before.pop_back();
+                    if (before.ends_with("+=")) before.resize(before.size() - 2);
+                    else if (before.ends_with("=")) before.pop_back();
+                    while (!before.empty() && before.back() == ' ') before.pop_back();
+                    return before.ends_with("requires");
+                }
+                --depth;
+            }
+        }
+    }
+    return false;
+}
+
 }  // namespace
 
 std::optional<std::filesystem::path> WorkspaceRoot(const std::string& uri) {
@@ -105,7 +212,7 @@ std::string WorkspacePath(const std::string& uri) {
     return p.string();
 }
 
-Value Server::diagnostics(const std::string& uri) const {
+Value Server::diagnostics(const std::string& uri) {
     Value::array list;
     const std::string& text = documents_.at(uri);
     std::string path = WorkspacePath(uri);
@@ -122,7 +229,9 @@ Value Server::diagnostics(const std::string& uri) const {
         for (const auto& [u, t] : documents_) {
             if (auto r = WorkspaceRoot(u); r && *r == *root) opts.sources[WorkspacePath(u)] = t;
         }
-        for (const auto& err : engine::CheckRecipe(opts, path).errors) list.push_back(sessionDiagnostic(err, path));
+        auto checked = engine::CheckRecipe(opts, path);
+        for (const auto& err : checked.errors) list.push_back(sessionDiagnostic(err, path));
+        symbols_[*root] = std::move(checked.symbols);
     } else if (auto e = dsl::CheckFormat(src)) {
         list.push_back(diagnostic(*e, 2));
     }
@@ -145,6 +254,135 @@ Value Server::formatting(const std::string& uri, bool& failed, std::string& erro
     return Value(Value::array{edit});
 }
 
+Value Server::completion(const std::string& uri, int line, int character) const {
+    Value::array items;
+    auto root = WorkspaceRoot(uri);
+    auto ys = root ? symbols_.find(*root) : symbols_.end();
+    if (ys == symbols_.end() || !documents_.contains(uri)) return Value(std::move(items));
+    auto lines = linesOf(documents_.at(uri));
+    if (line < 0 || static_cast<std::size_t>(line) >= lines.size()) return Value(std::move(items));
+    const std::string& text = lines[static_cast<std::size_t>(line)];
+    std::size_t col = std::min(static_cast<std::size_t>(character), text.size());
+    std::string before = text.substr(0, col);
+    auto [start, end] = nameAt(text, col);
+    std::string typed = text.substr(start, col - start);
+
+    // Items replace what is typed of the name, from after a prefix.
+    auto add = [&](const std::string& label, int kind, std::size_t from, const std::string& detail) {
+        Value item(Value::object{
+            {"label", gopp::string(label)},
+            {"kind", kind},
+            {"textEdit", Value(Value::object{{"range", range(line + 1, static_cast<int>(from) + 1, line + 1, static_cast<int>(col) + 1)},
+                                             {"newText", gopp::string(label)}})},
+            {"filterText", gopp::string(label)},
+        });
+        if (!detail.empty()) item.AsObject()["detail"] = Value(gopp::string(detail));
+        items.push_back(std::move(item));
+    };
+    constexpr int kindModule = 9, kindClass = 7, kindField = 5, kindConstant = 21, kindFunction = 3;
+    std::string trimmed = before.substr(0, start);
+    while (!trimmed.empty() && trimmed.back() == ' ') trimmed.pop_back();
+    bool afterUse = trimmed.ends_with("use");
+    if (afterUse && typed.starts_with("rule.")) {
+        for (const auto& r : ys->second.rules) add(r.name, kindFunction, start + 5, "rule");
+    } else if (afterUse && typed.starts_with("class.")) {
+        for (const auto& c : ys->second.classes) add(c.name, kindClass, start + 6, "class");
+    } else if (afterUse) {
+        add("rule.", kindModule, start, "");
+        add("class.", kindModule, start, "");
+    } else if (trimmed.ends_with("@") || trimmed.ends_with("config =") || trimmed.ends_with("config")) {
+        for (const auto& c : ys->second.configs) add(c.name, kindConstant, start, "configuration");
+    } else if (inRequires(lines, line, start)) {
+        for (const auto& t : ys->second.tasks) add(t.name, kindModule, start, "task");
+    } else if (trimmed.empty()) {
+        // A statement in a task block: the params of the rules it uses.
+        if (auto* task = enclosingTask(ys->second, WorkspacePath(uri), line + 1)) {
+            std::set<std::string> seen;
+            for (const auto* p : usedParams(ys->second, *task)) {
+                if (seen.insert(p->name).second) add(p->name, kindField, start, paramText(*p));
+            }
+        }
+    }
+    return Value(Value::object{{"isIncomplete", false}, {"items", Value(std::move(items))}});
+}
+
+Value Server::hover(const std::string& uri, int line, int character) const {
+    auto root = WorkspaceRoot(uri);
+    auto ys = root ? symbols_.find(*root) : symbols_.end();
+    if (ys == symbols_.end() || !documents_.contains(uri)) return Value();
+    auto lines = linesOf(documents_.at(uri));
+    if (line < 0 || static_cast<std::size_t>(line) >= lines.size()) return Value();
+    const std::string& text = lines[static_cast<std::size_t>(line)];
+    auto [start, end] = nameAt(text, static_cast<std::size_t>(character));
+    if (start == end) return Value();
+    std::string name = text.substr(start, end - start);
+    auto at = [&](const engine::Symbol& y) { return y.builtin ? std::string("builtin ") + y.file : std::format("{} line {}", y.file, y.line); };
+    std::string md;
+    if (name.starts_with("rule.")) {
+        if (auto* r = find(ys->second.rules, name.substr(5))) md = std::format("**rule {}**\n\n{}{}```jolt\n{}```\n\n{}", r->name, r->doc, r->doc.empty() ? "" : "\n\n", paramsText(*r), at(*r));
+    } else if (name.starts_with("class.")) {
+        if (auto* c = find(ys->second.classes, name.substr(6))) md = std::format("**class {}**\n\n{}{}```jolt\n{}```\n\n{}", c->name, c->doc, c->doc.empty() ? "" : "\n\n", paramsText(*c), at(*c));
+    } else if (auto* t = find(ys->second.tasks, name)) {
+        md = std::format("**task {}**\n\n{}{}{}", t->name, t->doc, t->doc.empty() ? "" : "\n\n", at(*t));
+    } else if (auto* task = enclosingTask(ys->second, WorkspacePath(uri), line + 1)) {
+        for (const auto* p : usedParams(ys->second, *task)) {
+            if (p->name != name) continue;
+            md = std::format("```jolt\n{}\n```{}{}", paramText(*p), p->doc.empty() ? "" : "\n\n", p->doc);
+            break;
+        }
+    }
+    if (md.empty()) {
+        if (auto* h = find(ys->second.hosts, name)) md = std::format("**host {}**\n\n{}", h->name, at(*h));
+        else if (auto* l = find(ys->second.syslibs, name)) md = std::format("**syslib {}**\n\n{}", l->name, at(*l));
+    }
+    if (md.empty()) return Value();
+    return Value(Value::object{{"contents", markdown(md)}, {"range", range(line + 1, static_cast<int>(start) + 1, line + 1, static_cast<int>(end) + 1)}});
+}
+
+Value Server::definition(const std::string& uri, int line, int character) const {
+    auto root = WorkspaceRoot(uri);
+    auto ys = root ? symbols_.find(*root) : symbols_.end();
+    if (ys == symbols_.end() || !documents_.contains(uri)) return Value();
+    auto lines = linesOf(documents_.at(uri));
+    if (line < 0 || static_cast<std::size_t>(line) >= lines.size()) return Value();
+    const std::string& text = lines[static_cast<std::size_t>(line)];
+    std::size_t col = static_cast<std::size_t>(character);
+    // A path in a string: the file, relative to the recipe's directory.
+    {
+        std::size_t open = std::string::npos;
+        bool quoted = false;
+        for (std::size_t k = 0; k < text.size() && k <= col; ++k) {
+            if (text[k] == '"') {
+                quoted = !quoted;
+                open = quoted ? k : std::string::npos;
+            }
+        }
+        std::size_t close = open == std::string::npos ? std::string::npos : text.find('"', open + 1);
+        if (close != std::string::npos && col < close) {
+            std::string s = text.substr(open + 1, close - open - 1);
+            if (!s.empty() && s.find("${") == std::string::npos) {
+                fs::path p = (*root / WorkspacePath(uri)).parent_path() / s;
+                std::error_code ec;
+                if (fs::is_regular_file(p, ec)) {
+                    return Value(Value::object{{"uri", gopp::string(fileUri(p.lexically_normal()))}, {"range", range(1, 1, 1, 1)}});
+                }
+            }
+            return Value();
+        }
+    }
+    auto [start, end] = nameAt(text, col);
+    if (start == end) return Value();
+    std::string name = text.substr(start, end - start);
+    const engine::Symbol* y = nullptr;
+    if (name.starts_with("rule.")) y = find(ys->second.rules, name.substr(5));
+    else if (name.starts_with("class.")) y = find(ys->second.classes, name.substr(6));
+    if (!y) y = find(ys->second.tasks, name);
+    if (!y) y = find(ys->second.hosts, name);
+    if (!y) y = find(ys->second.syslibs, name);
+    if (!y || y->builtin) return Value();
+    return location(*root, *y);
+}
+
 std::vector<Value> Server::Handle(const Value& m) {
     std::vector<Value> out;
     std::string method = m["method"].IsString() ? std::string(m["method"].AsString()) : std::string();
@@ -156,6 +394,9 @@ std::vector<Value> Server::Handle(const Value& m) {
         Value caps(Value::object{
             {"textDocumentSync", 1},  // full documents
             {"documentFormattingProvider", true},
+            {"completionProvider", Value(Value::object{{"triggerCharacters", Value(Value::array{".", "@", "[", " "})}})},
+            {"hoverProvider", true},
+            {"definitionProvider", true},
         });
         out.push_back(response(id, Value(Value::object{{"capabilities", caps}, {"serverInfo", Value(Value::object{{"name", "jolt"}})}})));
     } else if (method == "shutdown") {
@@ -188,6 +429,13 @@ std::vector<Value> Server::Handle(const Value& m) {
             if (failed) out.push_back(errorResponse(id, -32803, error));
             else out.push_back(response(id, std::move(edits)));
         }
+    } else if (method == "textDocument/completion" || method == "textDocument/hover" || method == "textDocument/definition") {
+        std::string uri(params["textDocument"]["uri"].AsString());
+        int line = static_cast<int>(params["position"]["line"].AsNumber());
+        int character = static_cast<int>(params["position"]["character"].AsNumber());
+        if (method == "textDocument/completion") out.push_back(response(id, completion(uri, line, character)));
+        else if (method == "textDocument/hover") out.push_back(response(id, hover(uri, line, character)));
+        else out.push_back(response(id, definition(uri, line, character)));
     } else if (request) {
         out.push_back(errorResponse(id, -32601, "method not found: " + method));
     }

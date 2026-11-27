@@ -161,10 +161,36 @@ struct InspectResult {
 // or changing .jolt/out or the local cache. opts.requests is ignored.
 InspectResult InspectTask(const SessionOptions& opts, const std::string& request, bool influences);
 
+// What jolt lsp completes, shows on hover and goes to (IDE-001).
+struct SymbolParam {
+    std::string name;
+    std::string type;           // as written: list<path>
+    std::string allowed;        // as written, or empty
+    std::string default_value;  // as written, or empty if it has none
+    std::string doc;            // the # comment lines above it
+    bool per_file = false;
+};
+
+struct Symbol {
+    std::string name;
+    std::string file;  // workspace path; a builtin rule's is its name, such as cxx.rules
+    int line = 1;
+    int col = 1;
+    std::string doc;   // the # comment lines above it
+    std::vector<SymbolParam> params;  // a task's, rule's or class's own
+    std::vector<std::string> uses;    // a task's use lines: rule.cxx.library, class.x
+    bool builtin = false;             // a builtin rule, in no workspace file
+};
+
+struct Symbols {
+    std::vector<Symbol> tasks, rules, classes, configs, hosts, syslibs;  // each sorted by name
+};
+
 struct CheckResult {
     // Errors as file:line:col: message, or without a position; those of
     // every recipe the file's tasks depend on, not only its own.
     std::vector<std::string> errors;
+    Symbols symbols;
 };
 
 // The diagnostics of jolt lsp (IDE-001): parses every recipe, with

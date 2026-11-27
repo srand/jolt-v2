@@ -3,6 +3,8 @@
 // headers on stdin and stdout (ADR-0012).
 #pragma once
 
+#include "engine/session.hpp"
+
 #include <gopp/encoding/json.hpp>
 #include <gopp/io.hpp>
 
@@ -28,10 +30,16 @@ public:
 
 private:
     std::map<std::string, std::string> documents_;  // uri -> text
+    // The symbols of each workspace, by its root, from the latest
+    // diagnostics of one of its files.
+    std::map<std::filesystem::path, engine::Symbols> symbols_;
     bool shutdown_ = false;
     bool exited_ = false;
 
-    gopp::json::Value diagnostics(const std::string& uri) const;
+    gopp::json::Value diagnostics(const std::string& uri);
+    gopp::json::Value completion(const std::string& uri, int line, int character) const;
+    gopp::json::Value hover(const std::string& uri, int line, int character) const;
+    gopp::json::Value definition(const std::string& uri, int line, int character) const;
     gopp::json::Value formatting(const std::string& uri, bool& failed, std::string& error) const;
 };
 

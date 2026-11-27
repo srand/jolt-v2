@@ -124,6 +124,65 @@ public:
     }
     void SetList() { list_ = true; }
     void SetCheck(std::string file) { check_ = std::move(file); }
+
+    // Every task, rule, class, configuration, host program and system
+    // library, once Run returned (IDE-001).
+    Symbols TakeSymbols() {
+        auto paramsOf = [](const dsl::Stmt* s) {
+            std::vector<SymbolParam> out;
+            if (!s || !s->body) return out;
+            for (const auto& st : s->body->stmts) {
+                if (st.kind != dsl::Stmt::Kind::param) continue;
+                SymbolParam p;
+                p.name = st.name;
+                p.type = dsl::FormatType(st.type);
+                if (st.allowed) p.allowed = dsl::FormatExpr(*st.allowed);
+                if (st.value) p.default_value = dsl::FormatExpr(*st.value);
+                p.doc = docOf(&st);
+                p.per_file = st.per_file;
+                out.push_back(std::move(p));
+            }
+            return out;
+        };
+        auto symbol = [&](const std::string& name, const std::string& file, dsl::Pos pos, const dsl::Stmt* s) {
+            Symbol y;
+            y.name = name;
+            y.file = file;
+            y.line = pos.line;
+            y.col = pos.col;
+            y.doc = docOf(s);
+            y.params = paramsOf(s);
+            return y;
+        };
+        Symbols out;
+        std::lock_guard lock(mu_);
+        for (const auto& [name, t] : tasks_) {
+            Symbol y = symbol(name, t.file, t.pos, t.stmt);
+            if (t.stmt && t.stmt->body) {
+                for (const auto& st : t.stmt->body->stmts) {
+                    if (st.kind != dsl::Stmt::Kind::use) continue;
+                    std::string u;
+                    for (const auto& part : st.target) u += (u.empty() ? "" : ".") + part;
+                    y.uses.push_back(u);
+                }
+            }
+            out.tasks.push_back(std::move(y));
+        }
+        std::set<std::string> builtins;
+        for (const auto& [name, text] : builtin::RuleFiles()) builtins.insert(name);
+        for (const auto& [name, r] : rules_) {
+            Symbol y = symbol(name, r.file, r.pos, r.stmt);
+            y.builtin = builtins.contains(r.file);
+            out.rules.push_back(std::move(y));
+        }
+        for (const auto& [name, c] : classes_) out.classes.push_back(symbol(name, c.file, c.pos, c.stmt));
+        for (const auto& [name, h] : hosts_) out.hosts.push_back(symbol(name, h.file, h.pos, h.stmt));
+        for (const auto& [name, l] : syslibs_) out.syslibs.push_back(symbol(name, l.file, l.pos, nullptr));
+        for (const auto& [name, c] : configs_) {
+            if (!c.host) out.configs.push_back(symbol(name, "jolt.workspace", c.pos, nullptr));
+        }
+        return out;
+    }
     std::vector<std::string> TaskNames() {
         std::lock_guard lock(mu_);
         std::vector<std::string> out;
@@ -1817,7 +1876,7 @@ CheckResult CheckRecipe(const SessionOptions& opts, const std::string& file) {
     Session s(o);
     s.SetCheck(file);
     SessionResult r = s.Run();
-    return CheckResult{r.errors};
+    return CheckResult{r.errors, s.TakeSymbols()};
 }
 
 SessionResult RunSession(const SessionOptions& opts) {

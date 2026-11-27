@@ -33,6 +33,7 @@ std::string typeText(const Type& t) {
 
 class Formatter {
 public:
+    std::string Expression(const Expr& e) { return expr(e, 0); }
     std::string FormatFile(const File& f) {
         stmts(f.stmts, 0, /*top=*/true);
         closingComments(f.closing, 0, !f.stmts.empty());
@@ -292,6 +293,10 @@ std::variant<std::string, SyntaxError> Format(const File& f) {
     }
     return Formatter().FormatFile(f);
 }
+
+std::string FormatExpr(const Expr& e) { return Formatter().Expression(e); }
+
+std::string FormatType(const Type& t) { return typeText(t); }
 
 std::variant<std::string, SyntaxError> Format(const SourceFile& src) {
     ParseResult r = Parse(src);
