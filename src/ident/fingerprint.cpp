@@ -271,20 +271,27 @@ struct TrialLink {
     std::vector<fs::path> files;
 };
 
-TrialLink trialLink(const fs::path& cxx) {
+// The C++ and the C driver each link with their own runtime files.
+TrialLink trialLink(const fs::path& cxx, const fs::path& cc) {
     std::error_code ec;
     static std::atomic<unsigned> counter{0};  // several discoveries may run at once
     fs::path dir = fs::temp_directory_path(ec) / std::format("jolt-toolchain-{}-{}", ::getpid(), counter++);
     fs::remove_all(dir, ec);
     fs::create_directories(dir, ec);
     std::ofstream(dir / "t.cpp") << "int main() { return 0; }\n";
+    std::ofstream(dir / "t.c") << "int main(void) { return 0; }\n";
     TrialLink out;
     auto add = [](std::vector<fs::path>& to, const fs::path& p) {
         if (std::find(to.begin(), to.end(), p) == to.end()) to.push_back(p);
     };
     std::string cd = "cd " + quote(dir) + " && TMPDIR=" + quote(dir) + " ";
-    for (const char* args : {" -v -Wl,-v -Wl,--trace t.cpp -o t", " -v -Wl,-v -Wl,--trace -shared -fPIC t.cpp -o t.so"}) {
-        auto text = capture(cd + quote(cxx) + args);
+    std::vector<std::string> links;
+    for (const auto& [driver, src] : {std::pair{cxx, "t.cpp"}, std::pair{cc, "t.c"}}) {
+        links.push_back(quote(driver) + " -v -Wl,-v -Wl,--trace " + src + " -o t");
+        links.push_back(quote(driver) + " -v -Wl,-v -Wl,--trace -shared -fPIC " + src + " -o t.so");
+    }
+    for (const auto& link : links) {
+        auto text = capture(cd + link);
         if (!text) continue;
         bool lineStart = true;
         std::size_t k = 0;
@@ -389,7 +396,7 @@ std::variant<ToolchainSpec, std::string> DiscoverGnuToolchain(const std::string&
         std::error_code ec;
         if (path.is_absolute() && fs::is_regular_file(path, ec)) runtime.push_back(path);
     }
-    TrialLink trial = trialLink(cxx);
+    TrialLink trial = trialLink(cxx, spec.cc);
     for (const auto& p : trial.programs) addProgram(p);
     for (const auto& p : trial.files) runtime.push_back(p);
     std::sort(runtime.begin(), runtime.end());
