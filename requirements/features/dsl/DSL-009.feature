@@ -31,3 +31,16 @@ Feature: Export named artifacts and read dependencies' artifacts
     Given the task "lib" has requires = [private zlib]
     When the task "app" is evaluated
     Then deps.headers.incpaths for "app" doesn't contain any path of "zlib"
+
+  @DSL-009-S05
+  Scenario: A task's export values take the type the rule declares
+    Given a rule with export headers { incpaths: list<path> = [] }
+    And the task "lib" uses it and has export headers { incpaths = ["include"] }
+    When the task "lib" is evaluated
+    Then the incpaths of its headers artifact are the path "lib/include"
+
+  @DSL-009-S06
+  Scenario: A rule reads its own task's artifact
+    Given the task "lib" has export headers { incpaths = ["include"] }
+    When rule.cxx.library compiles "lib/src/a.cpp"
+    Then the compile gets the include path "lib/include"
