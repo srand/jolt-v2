@@ -213,11 +213,13 @@ TEST_F(ToolchainTest, DSL016_S05_ExportedEnvironmentVariablesReachDependentJobsT
     ASSERT_NE(path, std::string::npos) << bin;
     std::string line = bin.substr(path + 6, bin.find('\n', path + 1) - path - 6);
     auto colon = line.find(':');
-    EXPECT_TRUE(line.substr(0, colon).ends_with("/deps/yocto-arm64/poky-sdk/env/sdk/bin")) << line;
+    // The configuration's toolchain task, built for the execution platform,
+    // comes first (DSL-016).
+    EXPECT_TRUE(line.substr(0, colon).ends_with("/poky-sdk/env/sdk/bin")) << line;
     auto pkg = bin.find("\nPKG_CONFIG_SYSROOT_DIR=");
     ASSERT_NE(pkg, std::string::npos);
     std::string value = bin.substr(pkg + 24, bin.find('\n', pkg + 1) - pkg - 24);
-    EXPECT_TRUE(value.ends_with("/deps/yocto-arm64/poky-sdk/env/sdk/sysroots/cortexa53-poky-linux")) << value;
+    EXPECT_TRUE(value.ends_with("/poky-sdk/env/sdk/sysroots/cortexa53-poky-linux")) << value;
 }
 
 TEST_F(ToolchainTest, DSL016_S06_ConflictingExportedValuesAreAnError) {
@@ -227,7 +229,7 @@ TEST_F(ToolchainTest, DSL016_S06_ConflictingExportedValuesAreAnError) {
     EXPECT_EQ(r.exit_code, 1);
     std::string e = errors(r);
     EXPECT_NE(e.find("PKG_CONFIG_SYSROOT_DIR"), std::string::npos) << e;
-    EXPECT_NE(e.find("\"poky-sdk@yocto-arm64\""), std::string::npos) << e;
+    EXPECT_NE(e.find("\"poky-sdk@yocto-arm64"), std::string::npos) << e;
     EXPECT_NE(e.find("\"other@yocto-arm64\""), std::string::npos) << e;
 }
 
@@ -281,4 +283,54 @@ TEST_F(ToolchainTest, DSL016_AMissingFieldIsAnErrorNamingItAndTheTask) {
     auto r = run({"app@yocto-arm64"}, false);
     EXPECT_EQ(r.exit_code, 1);
     EXPECT_NE(errors(r).find("the export toolchain of the task \"poky-sdk\" has no ar"), std::string::npos) << errors(r);
+}
+
+TEST_F(ToolchainTest, DSL016_S09_TheConfigurationsToolchainTaskExportsItsEnvironmentToEveryJob) {
+    write("app/jolt.build", "task app {\n  use rule.cxx.executable\n  sources = [\"main.cpp\"]\n}\n");
+    auto r = run({"app@yocto-arm64"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    std::string bin = app();
+    auto path = bin.find("\nPATH=");
+    ASSERT_NE(path, std::string::npos) << bin;
+    std::string line = bin.substr(path + 6, bin.find('\n', path + 1) - path - 6);
+    EXPECT_TRUE(line.substr(0, line.find(':')).ends_with("/poky-sdk/env/sdk/bin")) << line;
+    // Built once, for the execution platform.
+    std::vector<std::string> sdks;
+    for (const auto& i : r.instances) {
+        if (i.task == "poky-sdk") sdks.push_back(i.name);
+    }
+    EXPECT_EQ(sdks, std::vector<std::string>{"poky-sdk@yocto-arm64.exec"});
+}
+
+TEST_F(ToolchainTest, CXX004_TheSysrootIsInTheDeclaredCommand) {
+    auto r = run({"app@yocto-arm64"}, false);
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    for (const auto& i : r.instances) {
+        if (i.task != "app") continue;
+        for (const auto& j : i.jobs) {
+            ASSERT_GE(j.run.size(), 2u);
+            EXPECT_EQ(j.run[1].String(), "\"--sysroot=${toolchain.sysroot}\"") << j.kind;
+        }
+    }
+}
+
+TEST_F(ToolchainTest, DSL016_TwoJobsWithTheSameOutputUnderRootAreAnError) {
+    write("rules/twice.rules", R"(rule twice {
+  job {
+    outputs = ["bin/tool"]
+    run     = ["a"]
+  }
+  job {
+    outputs = ["bin/tool"]
+    run     = ["b"]
+  }
+}
+)");
+    write("tools/jolt.build", "task tools {\n  use rule.twice\n  export env { PATH += [\"${root}/bin\"] }\n}\n");
+    auto r = run({"tools"}, false);
+    EXPECT_EQ(r.exit_code, 1);
+    std::string e = errors(r);
+    EXPECT_NE(e.find("both output \"bin/tool\""), std::string::npos) << e;
+    EXPECT_NE(e.find("twice#0"), std::string::npos) << e;
+    EXPECT_NE(e.find("twice#1"), std::string::npos) << e;
 }

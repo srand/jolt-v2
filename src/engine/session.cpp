@@ -564,6 +564,7 @@ private:
             if (auto* e = std::get_if<std::string>(&v)) return *e;
             tt.sysroot = std::get<dsl::Value>(v);
         }
+        tt.env = inst.env;  // DSL-016
         return tt;
     }
 
@@ -1190,6 +1191,24 @@ private:
             }
         }
         dedupe(depArtifacts);
+        // Its toolchain, from a task (DSL-016), whose exported environment
+        // reaches every job of the configuration, before its dependencies'.
+        std::optional<TaskToolchain> taskToolchain;
+        if (auto it = cfg.attrs.find("toolchain.task"); it != cfg.attrs.end()) {
+            auto tt = toolchainFromTask(ctx, cfg, it->second.Plain(), self);
+            if (auto* e = std::get_if<std::string>(&tt)) {
+                if (e->empty()) return std::nullopt;  // the build stopped, for another job's error
+                return *e;
+            }
+            taskToolchain = std::get<TaskToolchain>(tt);
+            std::vector<ExportedEnv> first = taskToolchain->env;
+            for (const auto& x : seenEnv) {
+                auto same = [&](const ExportedEnv& y) { return y.instance == x.instance && y.name == x.name && y.op == x.op; };
+                if (std::none_of(first.begin(), first.end(), same)) first.push_back(x);
+            }
+            seenEnv = std::move(first);
+        }
+        ectx.toolchain_sysroot = (taskToolchain && taskToolchain->sysroot) || cfg.attrs.contains("sysroot");
         // Two dependencies that set a variable to different values (DSL-016).
         for (std::size_t a = 0; a < seenEnv.size(); ++a) {
             for (std::size_t b = a + 1; b < seenEnv.size(); ++b) {
@@ -1199,16 +1218,6 @@ private:
                 if (x.values.at(0).String() == y.values.at(0).String()) continue;
                 return std::format("{}: the variable {} is set to different values by \"{}\" and \"{}\"", name, x.name, x.instance, y.instance);
             }
-        }
-        // Its toolchain, from a task (DSL-016).
-        std::optional<TaskToolchain> taskToolchain;
-        if (auto it = cfg.attrs.find("toolchain.task"); it != cfg.attrs.end()) {
-            auto tt = toolchainFromTask(ctx, cfg, it->second.Plain(), self);
-            if (auto* e = std::get_if<std::string>(&tt)) {
-                if (e->empty()) return std::nullopt;  // the build stopped, for another job's error
-                return *e;
-            }
-            taskToolchain = std::get<TaskToolchain>(tt);
         }
 
         // The task's body through its rules (DSL-008).
@@ -1251,8 +1260,18 @@ private:
             // Its export env, with the outputs of its jobs as ${root}, then
             // those it passes up (DSL-016).
             std::vector<dsl::Value> outputs;
+            std::map<std::string, std::string> outputJob;  // output path -> job, for ${root} (DSL-016)
             for (const auto& j : te.jobs) {
-                for (const auto& o : j.outputs) outputs.push_back(dsl::Value::Generated(j.id, o));
+                for (const auto& o : j.outputs) {
+                    if (!te.env_exports.empty()) {
+                        auto [it, added] = outputJob.emplace(o, j.id);
+                        if (!added) {
+                            return std::format("{}: the jobs \"{}\" and \"{}\" both output \"{}\", which ${{root}} can hold only once", name,
+                                               it->second, j.id, o);
+                        }
+                    }
+                    outputs.push_back(dsl::Value::Generated(j.id, o));
+                }
             }
             for (const auto& x : te.env_exports) {
                 inst.env.push_back(ExportedEnv{x.name, x.op, x.values, name, base + "/env", outputs});

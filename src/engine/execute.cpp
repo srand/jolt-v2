@@ -538,6 +538,12 @@ RunResult Executor::Run(const RunRequest& req) {
         t.spec.cxx = staged(tt.cxx);
         t.spec.ar = staged(tt.ar);
         if (tt.sysroot) sysroot = staged(*tt.sysroot);
+    } else if (auto it = req.config->attrs.find("sysroot"); it != req.config->attrs.end() && it->second.IsPlainString()) {
+        // The configuration's sysroot, part of the job's toolchain (DSL-005, SANDBOX-001).
+        sysroot = fs::path(it->second.Plain());
+        if (fs::is_directory(*sysroot, ec)) mounts.insert(*sysroot);
+    }
+    if (req.task_toolchain) {
         std::set<fs::path> dirs;
         for (const auto& p : {t.spec.cc, t.spec.cxx, t.spec.ar}) {
             exes.push_back(p);
@@ -644,6 +650,9 @@ RunResult Executor::Run(const RunRequest& req) {
                     arg += t.spec.cxx.string();
                 } else if (s.text == "toolchain.ar") {
                     arg += t.spec.ar.string();
+                } else if (s.text == "toolchain.sysroot" && sysroot) {
+                    // From the toolchain task, or the configuration's sysroot (DSL-016, CXX-004).
+                    arg += sysroot->string();
                 } else if (s.text == "cpus") {
                     arg += cpusMarker;  // substituted below, once the CPUs are granted
                 } else if (s.text.starts_with("tool:") && toolExes.contains(s.text.substr(5))) {
@@ -698,11 +707,6 @@ RunResult Executor::Run(const RunRequest& req) {
         auto it = std::find_if(spec.env.begin(), spec.env.end(), [&](const auto& kv) { return kv.first == name; });
         if (it == spec.env.end()) spec.env.emplace_back(name, joined);
         else it->second = it->second.empty() ? joined : joined + ":" + it->second;
-    }
-    // A task's toolchain compiles and links with its sysroot (DSL-016,
-    // CXX-004); its identity covers it.
-    if (sysroot && (job.kind == "cxx.compile" || job.kind == "cxx.link") && !spec.argv.empty()) {
-        spec.argv.insert(spec.argv.begin() + 1, "--sysroot=" + sysroot->string());
     }
     // Commands don't create the directories of their outputs.
     for (const auto& o : job.outputs) fs::create_directories((stage / "out" / o).parent_path(), ec);

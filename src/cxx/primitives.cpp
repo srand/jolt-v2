@@ -144,6 +144,7 @@ std::variant<Command, std::string> compile(const FieldValues& f, const Context& 
 
     // The driver, and the arguments for language and std (CXX-004).
     c.run.push_back(withPlaceholder("", lang == "c" || lang == "asm" ? "toolchain.cc" : "toolchain.cxx"));
+    if (ctx.sysroot) c.run.push_back(withPlaceholder("--sysroot=", "toolchain.sysroot"));  // CXX-004
     c.run.push_back(text("-x"));
     c.run.push_back(text(lang == "c" ? "c" : lang == "c++" ? "c++" : "assembler-with-cpp"));
     std::string std = getString(f, "std");
@@ -232,6 +233,7 @@ std::variant<Command, std::string> link(const FieldValues& f, const Context& ctx
         if (ctx.object_language && ctx.object_language(o) == std::optional<std::string>("c++")) cxx = true;
     }
     c.run.push_back(withPlaceholder("", cxx ? "toolchain.cxx" : "toolchain.cc"));
+    if (ctx.sysroot) c.run.push_back(withPlaceholder("--sysroot=", "toolchain.sysroot"));  // CXX-004
     if (shared) {
         c.run.push_back(text("-shared"));
         c.run.push_back(text("-Wl,-soname," + out));
