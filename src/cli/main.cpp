@@ -35,7 +35,7 @@ std::vector<std::string> strings(std::span<const string> args) {
 
 }  // namespace
 
-int Main(std::vector<std::string> args, const std::filesystem::path& cwd, io::Writer& out, io::Writer& err) {
+int Main(std::vector<std::string> args, const std::filesystem::path& cwd, io::Writer& out, io::Writer& err, std::size_t terminal_columns) {
     // A command records its exit code and returns no error, so that cobra
     // reports only mistakes on the command line (ADR-0011).
     int code = 0;
@@ -60,6 +60,8 @@ int Main(std::vector<std::string> args, const std::filesystem::path& cwd, io::Wr
             bo.requests = strings(a);
             bo.salt = std::string(salt);
             bo.verbosity = static_cast<int>(verbosity);
+            bo.terminal = terminal_columns > 0;
+            bo.columns = terminal_columns;
             if (c.Flags()->Changed("salt") && bo.salt.empty()) {
                 // An error before the build starts (ENGINE-008, ENGINE-003).
                 gopp::fmt::Println(err, "--salt needs a salt that isn't empty");

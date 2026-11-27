@@ -215,10 +215,17 @@ requirements:
   - id: ENGINE-006
     implementation:
       - src/engine/execute.cpp
+      - src/engine/session.cpp
+      - src/engine/build.cpp
       - src/cli/build.cpp
+      - src/cli/main.cpp
     evidence:
       - kind: acceptance
         ref: tests/acceptance/execute_test.cpp#ExecuteTest
+      - kind: acceptance
+        ref: tests/acceptance/needed_test.cpp#NeededTest.ENGINE006
+      - kind: unit
+        ref: tests/cli/main_test.cpp#CLI.ENGINE006
   - id: SANDBOX-002
     implementation:
       - src/sandbox/linux.cpp

@@ -8,9 +8,16 @@
 #include <string>
 #include <vector>
 
+#include <sys/ioctl.h>
+#include <unistd.h>
+
 int main(int argc, char** argv) {
     // The same executable is the sandbox's PID 1 (ADR-0008).
     if (auto code = jolt::sandbox::InitMain(argc, argv)) return *code;
     std::vector<std::string> args(argv + 1, argv + argc);
-    return jolt::cli::Main(std::move(args), std::filesystem::current_path(), gopp::os::Stdout, gopp::os::Stderr);
+    // The status line needs stdout to be a terminal, and its width (ENGINE-006).
+    std::size_t columns = 0;
+    struct winsize ws{};
+    if (::isatty(1) && ::ioctl(1, TIOCGWINSZ, &ws) == 0) columns = ws.ws_col > 0 ? ws.ws_col : 80;
+    return jolt::cli::Main(std::move(args), std::filesystem::current_path(), gopp::os::Stdout, gopp::os::Stderr, columns);
 }

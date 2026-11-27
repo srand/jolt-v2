@@ -16,6 +16,20 @@
 
 namespace jolt::engine {
 
+// What a terminal's status line shows (ENGINE-006).
+struct BuildStatus {
+    std::size_t succeeded = 0;  // executed jobs that succeeded
+    std::size_t cached = 0;     // lookups that hit
+    std::size_t running = 0;
+    std::size_t waiting = 0;    // pending, ready or staging
+    std::size_t failed = 0;
+    std::string longest;        // the job that has been running longest, if any
+    double longest_seconds = 0;
+};
+
+// The status line's text, cut to width columns.
+std::string StatusText(const BuildStatus& s, std::size_t width);
+
 struct SessionOptions {
     std::filesystem::path cwd;
     std::vector<std::string> requests;  // as on the command line: lib:debug=true@linux-amd64-gcc
@@ -27,6 +41,9 @@ struct SessionOptions {
     int verbosity = 0;
     // Whether builds write .jolt/log (ENGINE-006); jolt inspect and list don't.
     bool logs = true;
+    // Called at least once per second while the build runs, and once at its
+    // end, for a terminal's status line (ENGINE-006); not called if empty.
+    std::function<void(const BuildStatus&)> status;
     // Called before a recipe is parsed, with its workspace path; for tests.
     std::function<void(const std::string&)> before_parse;
     // Where ENGINE-006's lines and job output go; nowhere if empty.

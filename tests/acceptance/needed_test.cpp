@@ -2,6 +2,7 @@
 // places requested artifacts (ENGINE-004), with the local cache.
 #include "cache/local.hpp"
 #include "cli/clean.hpp"
+#include "cli/main.hpp"
 #include "engine/session.hpp"
 #include "sandbox/sandbox.hpp"
 
@@ -577,4 +578,32 @@ TEST_F(NeededTest, ENGINE006_S10_OnlyThe10MostRecentBuildsLogsAreKept) {
     EXPECT_EQ(dirs.size(), 10u);
     EXPECT_EQ(std::find(dirs.begin(), dirs.end(), "20200101T000000Z"), dirs.end());
     EXPECT_NE(std::find(dirs.begin(), dirs.end(), "20200101T000001Z"), dirs.end());
+}
+
+namespace {
+
+std::string cliBuild(const fs::path& ws, std::size_t columns) {
+    gopp::bytes::Buffer out, err;
+    // The command line uses the default local cache: a salt of its own makes
+    // the jobs run.
+    std::string salt = std::format("status-{}-{}-{}", ::getpid(), ::testing::UnitTest::GetInstance()->current_test_info()->name(), std::time(nullptr));
+    jolt::cli::Main({"build", "--salt", salt, "app"}, ws, out, err, columns);
+    return out.String().str();
+}
+
+}  // namespace
+
+TEST_F(NeededTest, ENGINE006_S05_ATerminalGetsAStatusLine) {
+    std::string out = cliBuild(ws, 80);
+    EXPECT_NE(out.find("\x1b[K"), std::string::npos) << out;
+    EXPECT_NE(out.find(" succeeded, "), std::string::npos) << out;
+    EXPECT_NE(out.find(" cached, "), std::string::npos) << out;
+    EXPECT_NE(out.find("succeeded " + appLink), std::string::npos) << out;
+}
+
+TEST_F(NeededTest, ENGINE006_S06_OutputThatIsntATerminalHasNoStatusLineAndNoEscapeCodes) {
+    std::string out = cliBuild(ws, 0);
+    EXPECT_EQ(out.find('\x1b'), std::string::npos) << out;
+    EXPECT_EQ(out.find(" waiting, "), std::string::npos) << out;
+    EXPECT_NE(out.find("succeeded " + appLink), std::string::npos) << out;
 }

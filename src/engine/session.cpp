@@ -13,8 +13,11 @@
 #include "engine/execute.hpp"
 
 #include <gopp/sync.hpp>
+#include <gopp/runtime.hpp>
+#include <gopp/time.hpp>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <ctime>
 #include <format>
@@ -185,7 +188,25 @@ public:
             for (const auto& r : requests) addRequest(r, false);
         }
 
+        // The status line's ticker (ENGINE-006).
+        auto done = std::make_shared<std::atomic<bool>>(false);
+        auto ticker = std::make_shared<gopp::sync::WaitGroup>();
+        if (opts_.status) {
+            ticker->Add(1);
+            gopp::go([this, done, ticker] {
+                while (!done->load()) {
+                    opts_.status(status());
+                    gopp::time::Sleep(gopp::time::Millisecond * 250);
+                }
+                ticker->Done();
+            });
+        }
         res.report = build_.Run();
+        if (opts_.status) {
+            done->store(true);
+            ticker->Wait();
+            opts_.status(status());
+        }
         for (const auto& e : res.report.failed) logOnly(e.error + "\n");
         if (inspect_ && !inspectInstance_.empty() && res.report.succeeded) gatherInspection();
         // A component's file block that matched no source of any task it
@@ -305,6 +326,32 @@ private:
     void logOnly(const std::string& text) {
         std::lock_guard lock(logMu_);
         if (log_.is_open()) log_ << text;
+    }
+
+    BuildStatus status() {
+        BuildStatus s;
+        auto now = std::chrono::steady_clock::now();
+        std::map<JobId, std::string> results;
+        {
+            std::lock_guard lock(logMu_);
+            results = lookupResults_;
+        }
+        for (const auto& j : build_.Jobs()) {
+            if (j.state == State::failed) ++s.failed;
+            if (j.kind == "lookup" && j.state == State::succeeded && results[j.id] == "hit") ++s.cached;
+            if (j.kind != "job") continue;
+            if (j.state == State::succeeded) ++s.succeeded;
+            if (j.state == State::running) {
+                ++s.running;
+                double secs = std::chrono::duration<double>(now - j.start_time).count();
+                if (secs >= s.longest_seconds) {
+                    s.longest_seconds = secs;
+                    s.longest = j.name;
+                }
+            }
+            if (j.state == State::pending || j.state == State::ready || j.state == State::staging) ++s.waiting;
+        }
+        return s;
     }
 
     // The verbose level's line for a job that doesn't execute a command.
@@ -1666,6 +1713,13 @@ private:
 };
 
 }  // namespace
+
+std::string StatusText(const BuildStatus& s, std::size_t width) {
+    std::string t = std::format("{} succeeded, {} cached, {} running, {} waiting, {} failed", s.succeeded, s.cached, s.running, s.waiting, s.failed);
+    if (!s.longest.empty()) t += std::format(" | {} {:.0f} s", s.longest, s.longest_seconds);
+    if (t.size() > width) t.resize(width);
+    return t;
+}
 
 ListResult ListTasks(const SessionOptions& opts) {
     SessionOptions o = opts;

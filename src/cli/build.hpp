@@ -15,6 +15,8 @@ struct BuildOptions {
     bool force = false;                 // --force (ENGINE-007)
     std::string salt;                   // --salt (ENGINE-008)
     int verbosity = 0;                  // -v (ENGINE-006)
+    bool terminal = false;              // stdout is a terminal: draw a status line (ENGINE-006)
+    std::size_t columns = 80;           // the terminal's width
 };
 
 // Runs jolt build from directory cwd. Returns the exit code (ENGINE-003):
