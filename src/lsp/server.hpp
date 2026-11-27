@@ -1,0 +1,46 @@
+// jolt lsp (IDE-001): a language server for recipes over the Language
+// Server Protocol 3.17, with JSON-RPC 2.0 messages framed by Content-Length
+// headers on stdin and stdout (ADR-0012).
+#pragma once
+
+#include <gopp/encoding/json.hpp>
+#include <gopp/io.hpp>
+
+#include <filesystem>
+#include <map>
+#include <string>
+#include <vector>
+
+namespace jolt::lsp {
+
+// The server's state: the open documents and what it reported for them.
+// Handle is a pure step from one message to the messages it answers with,
+// so that it can be tested without a client.
+class Server {
+public:
+    // The messages to send for one received message: a response, and
+    // notifications such as textDocument/publishDiagnostics.
+    std::vector<gopp::json::Value> Handle(const gopp::json::Value& message);
+
+    bool ShuttingDown() const { return shutdown_; }
+    bool Exited() const { return exited_; }
+
+private:
+    std::map<std::string, std::string> documents_;  // uri -> text
+    bool shutdown_ = false;
+    bool exited_ = false;
+
+    gopp::json::Value diagnostics(const std::string& uri) const;
+    gopp::json::Value formatting(const std::string& uri, bool& failed, std::string& error) const;
+};
+
+// The workspace path of a file: uri file:///.../ws/lib/jolt.build -> lib/jolt.build,
+// relative to the nearest directory with a jolt.workspace; the file's own
+// path if there is none.
+std::string WorkspacePath(const std::string& uri);
+
+// Serves the protocol on in and out until the client sends exit. Returns the
+// process's exit code: 0 after shutdown, 1 otherwise (LSP 3.17).
+int Serve(gopp::io::Reader& in, gopp::io::Writer& out);
+
+}  // namespace jolt::lsp

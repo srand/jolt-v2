@@ -388,3 +388,10 @@ requirements:
     evidence:
       - kind: acceptance
         ref: tests/acceptance/classes_test.cpp#InheritTest.DSL019
+  - id: IDE-001
+    implementation:
+      - src/lsp/server.cpp
+      - src/cli/main.cpp
+    evidence:
+      - kind: unit
+        ref: tests/lsp/server_test.cpp#IDE001

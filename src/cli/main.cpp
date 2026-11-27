@@ -5,9 +5,11 @@
 #include "cli/fmt.hpp"
 #include "cli/inspect.hpp"
 #include "engine/session.hpp"
+#include "lsp/server.hpp"
 
 #include <gopp/cmd.hpp>
 #include <gopp/fmt.hpp>
+#include <gopp/os.hpp>
 
 #include <iostream>
 #include <string>
@@ -100,6 +102,19 @@ int Main(std::vector<std::string> args, const std::filesystem::path& cwd, io::Wr
     });
     clean->Flags()->BoolVarP(&co.yes, "yes", "y", false, "remove everything without asking");
     root->AddCommand(clean);
+
+    auto lsp = cmd::New({
+        .Use = "lsp",
+        .Short = "Serve the Language Server Protocol for recipes on stdin and stdout",
+        .Long = "A language server for jolt.workspace, jolt.build, *.rules and *.classes files, for editors such as VS Code "
+                "(IDE-001). Started by the editor, not by hand.",
+        .Args = cmd::NoArgs,
+        .RunE = [&](cmd::Command&, std::span<const string>) -> error {
+            code = jolt::lsp::Serve(gopp::os::Stdin, out);
+            return nullptr;
+        },
+    });
+    root->AddCommand(lsp);
 
     auto list = cmd::New({
         .Use = "list",
