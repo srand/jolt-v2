@@ -568,3 +568,10 @@ TEST_F(CxxRulesTest, DSL018_S05_TwoDefinitionsOfOneSystemLibraryAreAnError) {
     EXPECT_NE(errors(r).find("system.rules line 1"), std::string::npos) << errors(r);
     EXPECT_NE(errors(r).find("more.rules line 1"), std::string::npos) << errors(r);
 }
+
+TEST_F(CxxRulesTest, CXX003_AnExecutableOfADottedTaskNameIsItsProgram) {
+    write("app/jolt.build", "task my.app {\n  use rule.cxx.executable\n  requires = [util]\n  sources  = [\"main.cpp\"]\n}\n");
+    auto r = run({"my.app"}, true);
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_EQ(runProgram(ws / ".jolt/out/linux-amd64-gcc/my.app/bin/my.app"), "42\n");
+}

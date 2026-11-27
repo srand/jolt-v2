@@ -109,7 +109,7 @@ rule cxx.executable {
     debug_info  = debug_info
   }
   export bin {
-    program = [for o in outputs("") if o.ext == "" || o.ext == ".exe": o]
+    program = [for o in outputs("") if o.ext != ".o" && o.ext != ".obj": o]
     files   = unique(deps.shared.files + deps.shared.runtime)
   }
 }
