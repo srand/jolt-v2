@@ -176,6 +176,21 @@ void setUp(const Spec& s) {
     std::vector<Mount> all = s.mounts;
     all.push_back(Mount{s.tmp, true});
     all.push_back(Mount{s.home, true});
+    // A symbolic link is a symbolic link in the sandbox too, to the file it
+    // resolves to, which is mounted instead: programs such as a relocatable
+    // compiler find their files through the path they really are at.
+    for (auto& m : all) {
+        std::error_code ec;
+        if (!fs::is_symlink(m.path, ec)) continue;
+        fs::path target = fs::canonical(m.path, ec);
+        if (ec) continue;
+        fs::path link = root / m.path.relative_path();
+        makeDirs(link.parent_path());
+        if (!fs::exists(fs::symlink_status(link, ec))) {
+            check(::symlink(target.c_str(), link.c_str()), "can't create the link " + m.path.string() + " in the sandbox");
+        }
+        m.path = target;
+    }
     std::stable_sort(all.begin(), all.end(), [](const Mount& a, const Mount& b) {
         return std::distance(a.path.begin(), a.path.end()) < std::distance(b.path.begin(), b.path.end());
     });

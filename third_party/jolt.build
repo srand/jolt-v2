@@ -1,0 +1,24 @@
+# The official BLAKE3 C implementation, vendored unmodified (ADR-0009), with
+# its x86-64 assembly. Built without Jolt's -Werror, since it isn't Jolt's
+# code.
+task blake3 {
+  use rule.cxx.library
+  sources  = ["blake3/blake3.c", "blake3/blake3_dispatch.c", "blake3/blake3_portable.c"] + glob("blake3/*_x86-64_unix.S")
+  headers  = ["blake3/blake3.h", "blake3/blake3_impl.h"]
+  optimize = "speed"
+  export headers { incpaths = ["blake3"] }
+}
+
+# go++, from the submodule go++: C++26 with static reflection.
+task gopp {
+  use rule.cxx.library
+  requires = [syslib.liburing, syslib.openssl, syslib.zlib, syslib.stdcxxexp]
+  sources  = glob("go++/src/**/*.cpp")
+  headers  = glob("go++/include/**/*.hpp", "go++/src/**/*.hpp")
+  incpaths = ["go++/src"]
+  cxx_std  = "c++26"
+  optimize = "speed"
+  warnings = "error"
+  cxxflags = ["-freflection", "-pedantic", "-Wno-unused-parameter", "-fno-omit-frame-pointer"]
+  export headers { incpaths = ["go++/include"] }
+}

@@ -1,0 +1,14 @@
+# Jolt built with the new Jolt, alongside the legacy build (build.jolt).
+workspace {
+  default_config = linux-amd64-gcc
+  rules          = "rules"
+  exclude        = ["examples", "build", "artifacts"]
+}
+
+# C++26 with static reflection needs GCC 16 (ADR-0001).
+config linux-amd64-gcc {
+  os                = "linux"
+  arch              = "amd64"
+  toolchain         = "gcc"
+  toolchain.version = "16"
+}

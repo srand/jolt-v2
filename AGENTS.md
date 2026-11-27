@@ -35,6 +35,20 @@ jolt build test:filter='DSL001*'  # run a subset (googletest filter)
 # lint: compiler warnings are errors: -Wall -Wextra -pedantic -Werror (part of BUILD)
 ```
 
+Jolt is also built with the new Jolt, in parallel with the legacy build:
+`jolt.workspace`, `jolt.build` and `third_party/jolt.build` describe the same
+build, with OpenSSL, zlib, liburing, googletest and libstdc++exp as system
+libraries (`rules/system.rules`, DSL-018). It needs on PATH, as `g++-16` and
+`gcc-16`, a GCC 16 that builds go++ (GCC 16.2.0; the legacy build's GCC
+works, Ubuntu's 16.0.1 snapshot doesn't). The legacy build stays the
+reference for the gates.
+
+```sh
+jolt build jolt                         # legacy Jolt builds the new jolt: artifacts/jolt/bin/jolt
+artifacts/jolt/bin/jolt build           # the new jolt builds jolt and jolttests into .jolt/out
+.jolt/out/linux-amd64-gcc/jolttests/bin/jolttests
+```
+
 Sources are in `src/<area>/`, tests in `tests/<area>/`. Tests for a scenario
 are named after its ID, for example `TEST(DSL001, S02_SyntaxErrorNamesFileLineColumn)`.
 

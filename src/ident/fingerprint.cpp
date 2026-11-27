@@ -380,7 +380,9 @@ std::variant<ToolchainSpec, std::string> DiscoverGnuToolchain(const std::string&
     // part of libc) are C runtime files too.
     for (const char* rt : {"libstdc++.so", "libc++.so", "libc.so", "libm.so", "crt1.o", "crti.o", "crtn.o", "libgcc.a", "libgcc_s.so",
                            "libpthread.so", "libpthread.a", "libdl.so", "libdl.a", "librt.so", "librt.a", "libm.a", "libutil.so",
-                           "libutil.a", "libresolv.so", "libresolv.a", "libatomic.so", "libatomic.a"}) {
+                           "libutil.a", "libresolv.so", "libresolv.a", "libatomic.so", "libatomic.a",
+                           // The static C++ and gcc runtimes, for -static-libstdc++ and -static-libgcc.
+                           "libstdc++.a", "libsupc++.a", "libgcc_eh.a"}) {
         auto p = capture(quote(cxx) + " -print-file-name=" + rt);
         if (!p) continue;
         fs::path path = fs::path(trim(*p)).lexically_normal();

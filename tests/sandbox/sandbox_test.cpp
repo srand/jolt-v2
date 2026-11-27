@@ -147,3 +147,15 @@ TEST_F(SandboxTest, MissingProgramIsAnError) {
     ASSERT_TRUE(r.error);
     EXPECT_NE(r.error->find("no-such-program"), std::string::npos);
 }
+
+TEST_F(SandboxTest, SANDBOX001_AnAllowedSymbolicLinkIsALinkToTheFileItResolvesTo) {
+    fs::create_directories(dir / "ws/real");
+    std::ofstream(dir / "ws/real/file.txt") << "real\n";
+    fs::create_symlink("../real/file.txt", dir / "ws/gen/link.txt");
+    Spec s = spec({"sh", "-c", "[ -L \"$0\" ] && echo link; readlink -f \"$0\"; cat \"$0\"", (dir / "ws/gen/link.txt").string()});
+    s.mounts.push_back(Mount{dir / "ws/gen/link.txt", false});
+    Result r = jolt::sandbox::Run(s);
+    ASSERT_FALSE(r.error) << *r.error;
+    EXPECT_EQ(r.exit_code, 0) << r.output;
+    EXPECT_EQ(r.output, "link\n" + (dir / "ws/real/file.txt").string() + "\nreal\n");
+}

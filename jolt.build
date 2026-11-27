@@ -1,0 +1,46 @@
+# Jolt (working name jopp), built with the new Jolt. The legacy build in
+# build.jolt stays the reference (ADR-0002).
+
+# Everything of Jolt but main(), shared by the client and the tests.
+task joltlib {
+  use rule.cxx.library
+  requires = [gopp, blake3]
+  sources  = glob("src/*/*.cpp")
+  # src/builtin/builtin.cpp embeds the builtin rules with #embed.
+  headers  = glob("src/*/*.hpp", "src/builtin/*.rules")
+  cxx_std  = "c++26"
+  optimize = "speed"
+  warnings = "error"
+  cxxflags = ["-freflection", "-pedantic", "-Wno-unused-parameter", "-fno-omit-frame-pointer"]
+  export headers { incpaths = ["src"] }
+}
+
+# The jolt client.
+task jolt {
+  use rule.cxx.executable
+  requires = [joltlib]
+  sources  = glob("cmd/jolt/*.cpp")
+  cxx_std  = "c++26"
+  optimize = "speed"
+  warnings = "error"
+  cxxflags = ["-freflection", "-pedantic", "-Wno-unused-parameter", "-fno-omit-frame-pointer"]
+  ldflags  = ["-static-libstdc++", "-static-libgcc"]
+}
+
+# The unit test program.
+task jolttests {
+  use rule.cxx.executable
+  requires = [joltlib, syslib.googletest]
+  sources  = ["tests/main.cpp"] + glob("tests/*/*.cpp")
+  headers  = glob("tests/*/*.hpp")
+  incpaths = ["tests"]
+  cxx_std  = "c++26"
+  optimize = "speed"
+  warnings = "error"
+  cxxflags = ["-freflection", "-pedantic", "-Wno-unused-parameter", "-fno-omit-frame-pointer"]
+  ldflags  = ["-static-libstdc++", "-static-libgcc"]
+}
+
+task default {
+  requires = [jolt, jolttests]
+}
