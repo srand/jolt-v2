@@ -301,3 +301,101 @@ TEST_F(CxxRulesTest, DSL009_AFieldTypeInATasksExportIsAnError) {
     EXPECT_EQ(r.exit_code, 1);
     EXPECT_NE(errors(r).find("lib/jolt.build:4:"), std::string::npos) << errors(r);
 }
+
+namespace {
+
+// util is a shared library that requires the shared library net, which
+// requires the shared library zip.
+void sharedChain(const std::function<void(const std::string&, const std::string&)>& write) {
+    write("util/jolt.build", R"(task util {
+  use rule.cxx.library
+  requires = [net]
+  sources  = ["util.cpp"]
+  headers  = ["util.h"]
+  shared   = true
+  export headers { incpaths = ["."] }
+}
+)");
+    write("util/util.cpp", "#include \"util.h\"\n#include \"net.h\"\nint util() { return net() + 2; }\n");
+    write("net/jolt.build", R"(task net {
+  use rule.cxx.library
+  requires = [zip]
+  sources  = ["net.cpp"]
+  headers  = ["net.h"]
+  shared   = true
+  export headers { incpaths = ["."] }
+}
+)");
+    write("net/net.h", "#pragma once\nint net();\n");
+    write("net/net.cpp", "#include \"net.h\"\n#include \"zip.h\"\nint net() { return zip() + 30; }\n");
+    write("zip/jolt.build", R"(task zip {
+  use rule.cxx.library
+  sources = ["zip.cpp"]
+  headers = ["zip.h"]
+  shared  = true
+  export headers { incpaths = ["."] }
+}
+)");
+    write("zip/zip.h", "#pragma once\nint zip();\n");
+    write("zip/zip.cpp", "#include \"zip.h\"\nint zip() { return 10; }\n");
+}
+
+std::vector<std::string> filesIn(const fs::path& dir) {
+    std::vector<std::string> out;
+    std::error_code ec;
+    for (fs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) out.push_back(it->path().filename().string());
+    std::sort(out.begin(), out.end());
+    return out;
+}
+
+}  // namespace
+
+TEST_F(CxxRulesTest, CXX003_S02_SharedLibrariesArePlacedBesideTheExecutable) {
+    sharedChain([this](const std::string& r, const std::string& t) { write(r, t); });
+    auto r = run({"app"}, true);
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    fs::path bin = ws / ".jolt/out/linux-amd64-gcc/app/bin";
+    EXPECT_EQ(filesIn(bin), (std::vector<std::string>{"app", "libnet.so", "libutil.so", "libzip.so"}));
+    std::string runpath = shell("readelf -d '" + (bin / "app").string() + "' | grep -E 'RUNPATH|RPATH'");
+    EXPECT_NE(runpath.find("[$ORIGIN]"), std::string::npos) << runpath;
+}
+
+TEST_F(CxxRulesTest, CXX003_S03_TheExecutableRunsFromJoltOutWithoutSettings) {
+    sharedChain([this](const std::string& r, const std::string& t) { write(r, t); });
+    auto r = run({"app"}, true);
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_EQ(runProgram(ws / ".jolt/out/linux-amd64-gcc/app/bin/app"), "42\n");
+}
+
+TEST_F(CxxRulesTest, CXX002_S09_ASharedLibraryNamesWhatItNeedsAtRunTime) {
+    sharedChain([this](const std::string& r, const std::string& t) { write(r, t); });
+    // app links only libutil.so, and gets libnet.so and libzip.so through
+    // util's runtime.
+    auto r = run({"app"}, false);
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    auto links = jobs(instance(r, "app@linux-amd64-gcc"), "cxx.link");
+    ASSERT_EQ(links.size(), 1u);
+    std::string a = args(*links[0]);
+    EXPECT_NE(a.find(" <libutil.so>"), std::string::npos) << a;
+    EXPECT_EQ(a.find(" <libnet.so>"), std::string::npos) << a;
+    EXPECT_EQ(a.find(" <libzip.so>"), std::string::npos) << a;
+}
+
+TEST_F(CxxRulesTest, CXX002_S08_ASharedLibraryHidesItsStaticDependencies) {
+    write("util/jolt.build", R"(task util {
+  use rule.cxx.library
+  requires = [base]
+  sources  = ["util.cpp"]
+  headers  = ["util.h"]
+  shared   = true
+  export headers { incpaths = ["."] }
+}
+)");
+    auto r = run({"app"}, true);
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    auto links = jobs(instance(r, "app@linux-amd64-gcc"), "cxx.link");
+    ASSERT_EQ(links.size(), 1u);
+    EXPECT_NE(args(*links[0]).find("libutil.so"), std::string::npos) << args(*links[0]);
+    EXPECT_EQ(args(*links[0]).find("libbase.a"), std::string::npos) << args(*links[0]);
+    EXPECT_EQ(runProgram(ws / ".jolt/out/linux-amd64-gcc/app/bin/app"), "42\n");
+}

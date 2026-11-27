@@ -52,6 +52,7 @@ const std::vector<FieldDecl> linkFields = {
     field("objects", paths(), {}, true),
     field("archives", paths()),
     field("shared_libs", paths()),
+    field("runtime", paths()),  // what the shared libraries need at run time, for the linker to find
     field("libs", strings()),
     field("ldflags", strings()),
     field("debug_info", boolean()),
@@ -227,6 +228,18 @@ std::variant<Command, std::string> link(const FieldValues& f, const Context& ctx
             c.inputs.push_back(p);
             c.run.push_back(withPath("", p));
         }
+    }
+    // The linker checks the libraries the shared libraries need, where they
+    // are staged.
+    std::vector<std::string> dirs;
+    for (const auto& p : getList(f, "runtime")) {
+        c.inputs.push_back(p);
+        std::string dir = fs::path(p.text).parent_path().generic_string();
+        Value d = p.producer.empty() ? Value::Path(dir.empty() ? "." : dir) : Value::Generated(p.producer, dir.empty() ? "." : dir);
+        std::string key = d.producer + "|" + d.text;
+        if (std::find(dirs.begin(), dirs.end(), key) != dirs.end()) continue;
+        dirs.push_back(key);
+        c.run.push_back(withPath("-Wl,-rpath-link,", d));
     }
     for (const auto& l : getList(f, "libs")) c.run.push_back(text("-l" + l.Plain()));
     for (const auto& l : getList(f, "ldflags")) c.run.push_back(l);

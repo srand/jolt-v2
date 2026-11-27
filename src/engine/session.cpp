@@ -912,6 +912,9 @@ private:
             inst.exports = te.exports;
             std::map<std::string, dsl::ArtifactFields> visible;
             merge(visible, te.exports, Which::all);
+            // A shared library's archives are linked into it, not passed
+            // further up through it (CXX-002).
+            if (te.exports.contains("shared")) passedUp.erase("archive");
             merge(visible, passedUp, Which::transitive);
             dedupe(visible);
             inst.visible = std::move(visible);
