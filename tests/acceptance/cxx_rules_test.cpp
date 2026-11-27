@@ -471,3 +471,16 @@ rule where {
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
     EXPECT_EQ(readFile(ws / ".jolt/out/linux-amd64-gcc/where/out/pwd.txt"), (ws / "deep/down").string() + "\n");
 }
+
+TEST_F(CxxRulesTest, CXX001_S03_DependencyPathsAreMappedToo) {
+    write("lib/include/lib/lib.h", "#pragma once\ninline int twice(int x) { return 2 * x; }\nint a();\nint b();\n");
+    write("app/jolt.build", "task app {\n  use rule.cxx.executable\n  requires = [lib]\n  sources  = [\"main.cpp\"]\n}\n");
+    write("app/main.cpp", "#include \"lib/lib.h\"\nint main() { return twice(a()) - 2; }\n");
+    auto r = run({"app"}, true);
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    std::string info = shell("readelf --debug-dump=line '" + (ws / ".jolt/out/linux-amd64-gcc/app/bin/app").string() + "' 2>/dev/null");
+    EXPECT_NE(info.find("/jolt/deps/linux-amd64-gcc/lib/headers/include"), std::string::npos) << info.substr(0, 3000);
+    std::string bytes = readFile(ws / ".jolt/out/linux-amd64-gcc/app/bin/app");
+    EXPECT_EQ(bytes.find(ws.string()), std::string::npos) << "the real workspace path is embedded";
+    EXPECT_EQ(bytes.find(cache.string()), std::string::npos) << "the real job directories are embedded";
+}

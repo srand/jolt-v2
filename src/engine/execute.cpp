@@ -294,8 +294,41 @@ RunResult Executor::Run(const RunRequest& req) {
             res.error = *e;
             return res;
         }
-        mounts.insert(stage / "deps" / hex);
     }
+    // Its dependencies' artifacts, by name: deps/<config>/<task>/<artifact>/
+    // (CXX-001).
+    auto stageDep = [&](const std::string& producer, const std::string& text) -> std::optional<std::string> {
+        auto it = req.staged.find(StagedKey(producer, text));
+        if (it == req.staged.end()) return std::nullopt;
+        fs::path to = stage / "deps" / it->second;
+        std::error_code sec;
+        if (fs::exists(to, sec)) return std::nullopt;
+        if (!producer.empty()) return cache_.ExtractFile(ident::Hex(req.producers.at(producer)), text, to);
+        if (fs::is_directory(root_ / text, sec)) {
+            fs::create_directories(to, sec);
+            return std::nullopt;
+        }
+        fs::create_directories(to.parent_path(), sec);
+        fs::copy_file(root_ / text, to, sec);
+        if (sec) return std::format("{}: {}", to.string(), sec.message());
+        return std::nullopt;
+    };
+    for (const auto& in : job.inputs) {
+        if (auto e = stageDep(in.producer, in.text)) {
+            res.error = *e;
+            return res;
+        }
+    }
+    for (const auto& a : job.run) {
+        for (const auto& seg : a.segments) {
+            if (seg.kind != dsl::Segment::Kind::path) continue;
+            if (auto e = stageDep(seg.producer, seg.text)) {
+                res.error = *e;
+                return res;
+            }
+        }
+    }
+    mounts.insert(stage / "deps");
     std::vector<fs::path> exes;
     // Each tool's bin artifact, together in one directory, so that the
     // files beside its executable, such as shared libraries, are found
@@ -354,7 +387,11 @@ RunResult Executor::Run(const RunRequest& req) {
             switch (s.kind) {
             case dsl::Segment::Kind::text: arg += s.text; break;
             case dsl::Segment::Kind::path:
-                arg += s.producer.empty() ? (root_ / s.text).string() : (stage / "deps" / ident::Hex(req.producers.at(s.producer)) / s.text).string();
+                if (auto it = req.staged.find(StagedKey(s.producer, s.text)); it != req.staged.end()) {
+                    arg += (stage / "deps" / it->second).string();
+                } else {
+                    arg += s.producer.empty() ? (root_ / s.text).string() : (stage / "deps" / ident::Hex(req.producers.at(s.producer)) / s.text).string();
+                }
                 break;
             case dsl::Segment::Kind::placeholder:
                 if (s.text == "out") {

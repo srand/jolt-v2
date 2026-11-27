@@ -170,6 +170,9 @@ private:
         fs::path out_dir;      // .jolt/out/<config>/<task> (ENGINE-004)
         std::string task_dir;  // its recipe's directory in the workspace
         bool placed = false;   // its artifacts' placement jobs exist
+        // Where each path of the artifacts tasks that require it see is
+        // staged in their jobs, by StagedKey (CXX-001).
+        std::map<std::string, std::string> origins;
     };
 
     // A job a rule declared, added to the build only once it is needed
@@ -449,7 +452,8 @@ private:
     // Records the jobs a task instance's rules declare (ENGINE-004,
     // ENGINE-005).
     void declareJobs(const std::string& name, const dsl::TaskDef& def, const dsl::BoundParams& params, const dsl::Config& cfg,
-                     const dsl::TaskEvaluation& te, const std::set<std::string>& reads, const std::map<std::string, ToolFiles>& tools) {
+                     const dsl::TaskEvaluation& te, const std::set<std::string>& reads, const std::map<std::string, ToolFiles>& tools,
+                     const std::map<std::string, std::string>& staged) {
         std::vector<std::pair<std::string, dsl::Value>> configReads;
         for (const auto& r : reads) configReads.emplace_back(r, cfg.attrs.at(r));
         for (std::size_t k = 0; k < te.jobs.size(); ++k) {
@@ -479,6 +483,7 @@ private:
             d.req.config_reads = configReads;
             d.req.config = &cfg;
             d.req.env = te.env;
+            d.req.staged = staged;
             d.job = std::make_shared<dsl::DeclaredJob>(job);
             d.instance = name;
             d.index = k;
@@ -570,6 +575,16 @@ private:
         return r.fingerprint;
     }
 
+    // Where a path of an artifact goes in its directory: a generated file at
+    // its path in its producer's output directory, a workspace path at its
+    // path in the task (ENGINE-004, CXX-001).
+    static std::string placement(const dsl::Value& p, const std::string& taskDir) {
+        if (!p.producer.empty()) return p.text;
+        fs::path rel = fs::path(p.text).lexically_relative(taskDir);
+        if (rel.empty() || *rel.begin() == "..") return p.text;
+        return rel.generic_string();
+    }
+
     // The files of an artifact's fields: every path in them.
     static void artifactFiles(const dsl::Value& v, std::vector<dsl::Value>& out) {
         if (v.kind == dsl::Value::Kind::path) {
@@ -617,8 +632,7 @@ private:
                     // Directories, such as incpaths, describe the artifact; only files are placed.
                     std::error_code dec;
                     if (fs::is_directory(root_ / f.text, dec)) continue;
-                    fs::path rel = fs::path(f.text).lexically_relative(taskDir);
-                    if (rel.empty() || *rel.begin() == "..") rel = f.text;
+                    fs::path rel = placement(f, taskDir);
                     std::error_code ec;
                     fs::create_directories((dir / rel).parent_path(), ec);
                     fs::copy_file(root_ / f.text, dir / rel, fs::copy_options::overwrite_existing, ec);
@@ -879,6 +893,7 @@ private:
             if (auto e = resolveDep(d)) return e;
         }
         std::map<std::string, dsl::ArtifactFields> depArtifacts, passedUp;
+        std::map<std::string, std::string> staged, passedOrigins;  // by StagedKey (CXX-001)
         for (const auto& d : resolved) {
             std::lock_guard lock(mu_);
             for (;;) {
@@ -896,6 +911,10 @@ private:
             merge(depArtifacts, dep.visible, Which::transitive);
             merge(depArtifacts, dep.exports, Which::other);
             if (!d.private_) merge(passedUp, dep.visible, Which::transitive);
+            for (const auto& [k, v] : dep.origins) {
+                staged.emplace(k, v);
+                if (!d.private_) passedOrigins.emplace(k, v);
+            }
         }
         dedupe(depArtifacts);
 
@@ -919,6 +938,16 @@ private:
             merge(visible, passedUp, Which::transitive);
             dedupe(visible);
             inst.visible = std::move(visible);
+            // Its own artifacts at <config>/<task>/<artifact>/<path>, as in
+            // .jolt/out; those it passes up keep theirs.
+            std::string base = encode(cfg.name) + "/" + outName(def, params, cfg);
+            std::string taskDir = fs::path(def.file).parent_path().generic_string();
+            for (const auto& [art, fields] : te.exports) {
+                std::vector<dsl::Value> paths;
+                for (const auto& [f, v] : fields) artifactFiles(v, paths);
+                for (const auto& p : paths) inst.origins.emplace(StagedKey(p.producer, p.text), base + "/" + encode(art) + "/" + placement(p, taskDir));
+            }
+            for (const auto& [k, v] : passedOrigins) inst.origins.emplace(k, v);
         }
         // Its tools: the executables in their tasks' bin artifacts (DSL-008).
         std::map<std::string, ToolFiles> tools;
@@ -940,7 +969,7 @@ private:
             toolRefs.insert_or_assign(t.name, std::pair{t, inst});
         }
         if (auto e = checkToolUses(te, tools, toolRefs)) return e;
-        if (opts_.run_jobs) declareJobs(name, def, params, cfg, te, reads, tools);
+        if (opts_.run_jobs) declareJobs(name, def, params, cfg, te, reads, tools, staged);
         {
             // Evaluated, and its jobs are declared, so tasks that read its
             // artifacts can need them.

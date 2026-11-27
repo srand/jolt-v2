@@ -28,6 +28,9 @@ struct ToolFiles {
     std::vector<dsl::Value> files;              // the programs and every other file of the artifact
 };
 
+// The key of a path in RunRequest::staged: its producer and its text.
+inline std::string StagedKey(const std::string& producer, const std::string& text) { return producer + "\n" + text; }
+
 struct RunRequest {
     const dsl::DeclaredJob* job = nullptr;
     std::string name;     // as ENGINE-006 shows it: <task instance> <kind> <first output>
@@ -40,6 +43,10 @@ struct RunRequest {
     std::map<std::string, ident::Digest> producers;  // fingerprints of the jobs it reads outputs of, by job id
     std::map<std::string, ToolFiles> tools;          // the tools its commands run, by name
     bool lookup_only = false;  // fingerprint and look up, but don't execute (ENGINE-004)
+    // Where the files and directories of its dependencies' artifacts are
+    // staged, under deps: <config>/<task>/<artifact>/<path> (CXX-001), by
+    // StagedKey of the path.
+    std::map<std::string, std::string> staged;
 };
 
 struct RunResult {
