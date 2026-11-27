@@ -47,6 +47,10 @@ nix-shell --run 'artifacts/jolt/bin/jolt build jolt.cli jolt.tests'
 nix-shell --run .jolt/out/linux-amd64-gcc/jolt.tests/bin/jolt.tests
 ```
 
+The VS Code extension is in `editors/vscode` (IDE-001, ADR-0012); it runs the
+installed `jolt lsp`. Package it with `npm install && npx @vscode/vsce package`
+in that directory.
+
 Sources are in `src/<area>/`, tests in `tests/<area>/`. Tests for a scenario
 are named after its ID, for example `TEST(DSL001, S02_SyntaxErrorNamesFileLineColumn)`.
 

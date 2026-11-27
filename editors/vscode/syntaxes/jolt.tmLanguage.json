@@ -1,0 +1,88 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "Jolt",
+  "scopeName": "source.jolt",
+  "patterns": [
+    { "include": "#comment" },
+    { "include": "#block" },
+    { "include": "#string" },
+    { "include": "#keyword" },
+    { "include": "#constant" },
+    { "include": "#number" },
+    { "include": "#type" },
+    { "include": "#call" },
+    { "include": "#field" },
+    { "include": "#operator" }
+  ],
+  "repository": {
+    "comment": {
+      "match": "#.*$",
+      "name": "comment.line.number-sign.jolt"
+    },
+    "block": {
+      "match": "^\\s*(task|rule|class|component|job|export|file|env|toolchain|config|primitive|syslib|tool)\\s+([A-Za-z_][A-Za-z0-9_.\\-]*)?",
+      "captures": {
+        "1": { "name": "keyword.other.declaration.jolt" },
+        "2": { "name": "entity.name.type.jolt" }
+      }
+    },
+    "string": {
+      "begin": "\"",
+      "end": "\"",
+      "name": "string.quoted.double.jolt",
+      "patterns": [
+        { "match": "\\\\.", "name": "constant.character.escape.jolt" },
+        { "include": "#placeholder" }
+      ]
+    },
+    "placeholder": {
+      "begin": "\\$\\{",
+      "end": "\\}",
+      "name": "meta.embedded.placeholder.jolt",
+      "beginCaptures": { "0": { "name": "punctuation.section.embedded.begin.jolt" } },
+      "endCaptures": { "0": { "name": "punctuation.section.embedded.end.jolt" } },
+      "patterns": [
+        { "include": "#placeholder-braces" },
+        { "include": "#string" },
+        { "match": "[^{}\"]+", "name": "variable.other.placeholder.jolt" }
+      ]
+    },
+    "placeholder-braces": {
+      "begin": "\\{",
+      "end": "\\}",
+      "patterns": [
+        { "include": "#placeholder-braces" },
+        { "include": "#string" }
+      ]
+    },
+    "keyword": {
+      "patterns": [
+        { "match": "\\b(use|param|requires|for|each|in|if|else|default|per_file)\\b", "name": "keyword.control.jolt" }
+      ]
+    },
+    "constant": {
+      "match": "\\b(true|false)\\b",
+      "name": "constant.language.boolean.jolt"
+    },
+    "number": {
+      "match": "\\b[0-9]+\\b",
+      "name": "constant.numeric.integer.jolt"
+    },
+    "type": {
+      "match": "(?<=:)\\s*(list|map|string|path|bool|int)\\b",
+      "captures": { "1": { "name": "storage.type.jolt" } }
+    },
+    "call": {
+      "match": "\\b([A-Za-z_][A-Za-z0-9_]*)\\s*(?=\\()",
+      "captures": { "1": { "name": "support.function.jolt" } }
+    },
+    "field": {
+      "match": "^\\s*([A-Za-z_][A-Za-z0-9_.]*)\\s*(?=(\\+?=|:))",
+      "captures": { "1": { "name": "variable.other.property.jolt" } }
+    },
+    "operator": {
+      "match": "\\+=|==|!=|&&|\\|\\||[=+!<>?:]",
+      "name": "keyword.operator.jolt"
+    }
+  }
+}

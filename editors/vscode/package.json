@@ -1,0 +1,56 @@
+{
+  "name": "jolt",
+  "displayName": "Jolt",
+  "description": "Jolt recipes: highlighting, diagnostics, completion, hover, go to definition and formatting with jolt lsp (IDE-001).",
+  "version": "0.1.0",
+  "publisher": "jolt",
+  "license": "UNLICENSED",
+  "engines": {
+    "vscode": "^1.82.0"
+  },
+  "categories": [
+    "Programming Languages",
+    "Formatters"
+  ],
+  "main": "./extension.js",
+  "activationEvents": [],
+  "contributes": {
+    "languages": [
+      {
+        "id": "jolt",
+        "aliases": [
+          "Jolt"
+        ],
+        "filenames": [
+          "jolt.workspace",
+          "jolt.build"
+        ],
+        "extensions": [
+          ".rules",
+          ".classes"
+        ],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "jolt",
+        "scopeName": "source.jolt",
+        "path": "./syntaxes/jolt.tmLanguage.json"
+      }
+    ],
+    "configuration": {
+      "title": "Jolt",
+      "properties": {
+        "jolt.path": {
+          "type": "string",
+          "default": "",
+          "description": "The jolt program to run. When empty, the jolt on PATH."
+        }
+      }
+    }
+  },
+  "dependencies": {
+    "vscode-languageclient": "^9.0.1"
+  }
+}
