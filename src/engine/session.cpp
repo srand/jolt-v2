@@ -509,19 +509,32 @@ private:
     // Called with mu_ held.
     JobId need(const std::string& id) {
         Declared& d = declared_.at(id);
-        if (d.engine) return *d.engine;
-        // Its lookup: a hit needs nothing else; a miss adds the job that
-        // executes it, after the lookups of the jobs it reads, and hands its
-        // dependents to it.
-        d.engine = build_.Add(JobSpec{"lookup", d.req.name, {}, [this, id](JobContext& ctx) -> JobError {
+        if (!d.engine) d.engine = addLookup(id, {});
+        return *d.engine;
+    }
+
+    // A declared job's lookup (ENGINE-004): a hit needs nothing else; a miss
+    // adds the job that executes it, after the lookups of the jobs it reads,
+    // and hands its dependents to it. A job whose fingerprint waits for
+    // compiles that must run first (IDENT-002) hands them to a new lookup
+    // after those. Called with mu_ held.
+    JobId addLookup(const std::string& id, std::vector<JobId> deps) {
+        const std::string name = declared_.at(id).req.name;
+        return build_.Add(JobSpec{"lookup", name, std::move(deps), [this, id](JobContext& ctx) -> JobError {
             auto fp = fingerprintOf(id);
-            if (auto* e = std::get_if<std::string>(&fp)) return *e;
-            if (cache_->Has(ident::Hex(std::get<ident::Digest>(fp)))) return std::nullopt;
+            if (fp.error) return fp.error;
+            if (!fp.unknown.empty() && !fp.unknown.contains(id)) {
+                std::lock_guard lock(mu_);
+                std::vector<JobId> first;
+                for (const auto& x : fp.unknown) first.push_back(need(x));
+                ctx.HandOver(addLookup(id, std::move(first)));
+                return std::nullopt;
+            }
+            if (fp.fingerprint && cache_->Has(ident::Hex(*fp.fingerprint))) return std::nullopt;
             std::lock_guard lock(mu_);
-            const Declared& dd = declared_.at(id);
-            std::vector<JobId> deps;
-            for (const auto& p : dd.producers) deps.push_back(need(p));
-            JobId exec = build_.Add(JobSpec{"job", dd.req.name, deps, [this, id](JobContext&) -> JobError {
+            std::vector<JobId> producers;
+            for (const auto& p : declared_.at(id).producers) producers.push_back(need(p));
+            ctx.HandOver(build_.Add(JobSpec{"job", declared_.at(id).req.name, producers, [this, id](JobContext&) -> JobError {
                 RunRequest req;
                 std::shared_ptr<dsl::DeclaredJob> job;
                 std::set<std::string> producers;
@@ -538,53 +551,77 @@ private:
                     for (const auto& p : producers) req.producers[p] = fps_->at(p);
                 }
                 RunResult r = executor_->Run(req);
-                return r.error;
-            }});
-            ctx.HandOver(exec);
+                if (r.error) return r.error;
+                recordFingerprint(id, r.fingerprint);  // a compile's is known only now
+                return std::nullopt;
+            }}));
             return std::nullopt;
         }});
-        return *d.engine;
     }
 
-    // A declared job's fingerprint, from the fingerprints of the jobs it
-    // reads, which need neither looking up nor executing (IDENT-001).
-    std::variant<ident::Digest, std::string> fingerprintOf(const std::string& id) {
+    void recordFingerprint(const std::string& id, const ident::Digest& fp) {
         {
             std::lock_guard lock(*fpsMu_);
-            if (auto it = fps_->find(id); it != fps_->end()) return it->second;
+            (*fps_)[id] = fp;
+        }
+        std::lock_guard lock(mu_);
+        const Declared& d = declared_.at(id);
+        auto& info = instances_.at(d.instance).info;
+        if (info.fingerprints.size() <= d.index) info.fingerprints.resize(d.index + 1);
+        info.fingerprints[d.index] = ident::Hex(fp);
+    }
+
+    // A fingerprint, or why there is none: an error, or the compiles that
+    // must run before it is known (IDENT-002).
+    struct Fingerprinted {
+        std::optional<ident::Digest> fingerprint;
+        std::optional<std::string> error;
+        std::set<std::string> unknown;
+    };
+
+    // A declared job's fingerprint, from the fingerprints of the jobs it
+    // reads, which need neither looking up nor executing (IDENT-001), except
+    // compiles that no include record matches (IDENT-002).
+    Fingerprinted fingerprintOf(const std::string& id) {
+        {
+            std::lock_guard lock(*fpsMu_);
+            if (auto it = fps_->find(id); it != fps_->end()) return Fingerprinted{it->second, std::nullopt, {}};
         }
         RunRequest req;
         std::shared_ptr<dsl::DeclaredJob> job;
         std::set<std::string> producers;
-        std::string instance;
-        std::size_t index = 0;
         {
             std::lock_guard lock(mu_);
             const Declared& d = declared_.at(id);
             req = d.req;
             job = d.job;
             producers = d.producers;
-            instance = d.instance;
-            index = d.index;
         }
+        Fingerprinted out;
         for (const auto& p : producers) {
             auto fp = fingerprintOf(p);
-            if (auto* e = std::get_if<std::string>(&fp)) return *e;
-            req.producers[p] = std::get<ident::Digest>(fp);
+            if (fp.error) return fp;
+            if (!fp.unknown.empty()) {
+                out.unknown.insert(fp.unknown.begin(), fp.unknown.end());
+                continue;
+            }
+            req.producers[p] = *fp.fingerprint;
         }
+        if (!out.unknown.empty()) return out;
         req.job = job.get();
         req.lookup_only = true;
         RunResult r = executor_->Run(req);
-        if (r.error) return *r.error;
-        {
-            std::lock_guard lock(*fpsMu_);
-            (*fps_)[id] = r.fingerprint;
+        if (r.error) {
+            out.error = r.error;
+            return out;
         }
-        std::lock_guard lock(mu_);
-        auto& info = instances_.at(instance).info;
-        if (info.fingerprints.size() <= index) info.fingerprints.resize(index + 1);
-        info.fingerprints[index] = ident::Hex(r.fingerprint);
-        return r.fingerprint;
+        if (r.unknown) {
+            out.unknown.insert(id);
+            return out;
+        }
+        recordFingerprint(id, r.fingerprint);
+        out.fingerprint = r.fingerprint;
+        return out;
     }
 
     // Where a path of an artifact goes in its directory: a generated file at

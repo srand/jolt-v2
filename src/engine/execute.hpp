@@ -55,8 +55,15 @@ struct RunRequest {
 struct RunResult {
     ident::Digest fingerprint{};
     bool hit = false;
+    // A lookup of a compile that no include record matches: its fingerprint
+    // is known only once it has run (IDENT-002).
+    bool unknown = false;
     std::optional<std::string> error;
 };
+
+// The prerequisites a make-style dependency file lists, such as gcc's -MD
+// output (IDENT-002).
+std::vector<std::string> DependencyFile(const std::filesystem::path& file);
 
 class Executor {
 public:

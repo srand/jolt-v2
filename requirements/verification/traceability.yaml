@@ -268,3 +268,14 @@ requirements:
     evidence:
       - kind: acceptance
         ref: tests/acceptance/cxx_rules_test.cpp#CxxRulesTest.DSL018
+  - id: IDENT-002
+    implementation:
+      - src/ident/fingerprint.cpp
+      - src/cache/local.cpp
+      - src/engine/execute.cpp
+      - src/engine/session.cpp
+    evidence:
+      - kind: unit
+        ref: tests/acceptance/headers_test.cpp#IDENT002
+      - kind: acceptance
+        ref: tests/acceptance/headers_test.cpp#HeadersTest.IDENT002

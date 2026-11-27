@@ -4,10 +4,13 @@
 #include <cstdlib>
 #include <format>
 #include <fstream>
+#include <functional>
 #include <random>
 #include <sstream>
 
+#include <fcntl.h>
 #include <signal.h>
+#include <sys/file.h>
 #include <sys/statvfs.h>
 #include <unistd.h>
 
@@ -247,6 +250,85 @@ std::optional<std::string> LocalCache::ExtractFile(const std::string& fp, const 
         return std::nullopt;
     }
     return std::format("the artifact {} has no file {}", fp, path);
+}
+
+namespace {
+
+// One record per block: a line "<hash> <path>" per header, then "--".
+std::vector<LocalCache::IncludeRecord> parseRecords(std::istream& in) {
+    std::vector<LocalCache::IncludeRecord> out;
+    LocalCache::IncludeRecord cur;
+    std::string line;
+    while (std::getline(in, line)) {
+        if (line == "--") {
+            out.push_back(std::move(cur));
+            cur.clear();
+            continue;
+        }
+        if (line.size() < 66 || line[64] != ' ') continue;
+        ident::ReadHeader h;
+        bool ok = true;
+        for (std::size_t k = 0; k < 32 && ok; ++k) {
+            auto hex = [&](char c) -> int { return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : -1; };
+            int hi = hex(line[2 * k]), lo = hex(line[2 * k + 1]);
+            if (hi < 0 || lo < 0) ok = false;
+            else h.hash[k] = static_cast<std::uint8_t>(hi * 16 + lo);
+        }
+        if (!ok) continue;
+        h.path = line.substr(65);
+        cur.push_back(std::move(h));
+    }
+    return out;
+}
+
+}  // namespace
+
+std::vector<LocalCache::IncludeRecord> LocalCache::IncludeRecords(const std::string& base) {
+    std::ifstream in(dir_ / "includes" / base.substr(0, 2) / base);
+    return parseRecords(in);
+}
+
+// Rewrites the records of base with f, atomically, holding a lock on the
+// records file so that concurrent builds don't lose each other's records.
+static void updateRecords(const fs::path& file, const std::function<void(std::vector<LocalCache::IncludeRecord>&)>& f) {
+    std::error_code ec;
+    fs::create_directories(file.parent_path(), ec);
+    int lock = ::open((file.string() + ".lock").c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+    if (lock >= 0) ::flock(lock, LOCK_EX);
+    std::vector<LocalCache::IncludeRecord> records;
+    {
+        std::ifstream in(file);
+        records = parseRecords(in);
+    }
+    f(records);
+    fs::path tmp = file.string() + ".tmp";
+    {
+        std::ofstream out(tmp, std::ios::trunc);
+        for (const auto& r : records) {
+            for (const auto& h : r) out << ident::Hex(h.hash) << ' ' << h.path << '\n';
+            out << "--\n";
+        }
+    }
+    fs::rename(tmp, file, ec);
+    if (lock >= 0) ::close(lock);
+}
+
+void LocalCache::AddIncludeRecord(const std::string& base, IncludeRecord record) {
+    updateRecords(dir_ / "includes" / base.substr(0, 2) / base, [&](std::vector<IncludeRecord>& rs) {
+        std::erase(rs, record);
+        rs.insert(rs.begin(), std::move(record));
+        if (rs.size() > MaxIncludeRecords) rs.resize(MaxIncludeRecords);
+    });
+}
+
+void LocalCache::MatchedIncludeRecord(const std::string& base, const IncludeRecord& record) {
+    updateRecords(dir_ / "includes" / base.substr(0, 2) / base, [&](std::vector<IncludeRecord>& rs) {
+        auto it = std::find(rs.begin(), rs.end(), record);
+        if (it == rs.end() || it == rs.begin()) return;
+        IncludeRecord r = std::move(*it);
+        rs.erase(it);
+        rs.insert(rs.begin(), std::move(r));
+    });
 }
 
 void LocalCache::Hold(const std::string& fp, const std::string& build) {

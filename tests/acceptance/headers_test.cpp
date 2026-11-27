@@ -1,0 +1,225 @@
+// End-to-end tests of fingerprinting compiles by the headers they read
+// (IDENT-002), with the local cache.
+#include "engine/execute.hpp"
+#include "engine/session.hpp"
+#include "sandbox/sandbox.hpp"
+
+#include <gtest/gtest.h>
+
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <sstream>
+
+using namespace jolt::engine;
+namespace fs = std::filesystem;
+
+namespace {
+
+class HeadersTest : public ::testing::Test {
+protected:
+    fs::path ws, cache;
+    std::string printed;
+
+    void SetUp() override {
+        if (auto why = jolt::sandbox::Unavailable()) GTEST_SKIP() << *why;
+        const char* home = std::getenv("HOME");
+        fs::path base = fs::path(home ? home : ".") / ".cache" / "jolt-tests" /
+                        ("headers-" + std::to_string(::getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
+        fs::remove_all(base);
+        ws = base / "ws";
+        cache = base / "cache";
+        fs::create_directories(ws);
+        write("jolt.workspace", R"(workspace {
+  default_config = linux-amd64-gcc
+  rules          = "rules"
+}
+config linux-amd64-gcc {
+  os        = "linux"
+  arch      = "amd64"
+  toolchain = "gcc"
+}
+)");
+        write("rules/plain.rules", R"(host sh
+
+rule plain {
+  param files: list<path>
+  use host.sh
+  job {
+    inputs  = files
+    outputs = ["x.txt"]
+    run     = ["${host.sh}", "-c", "read l < x.h; echo \"$l\" > ${out}/x.txt"]
+  }
+  export out { files = outputs(".txt") }
+}
+)");
+        write("lib/jolt.build", R"(task lib {
+  use rule.cxx.library
+  sources = ["a.cpp", "b.cpp"]
+  headers = ["x.h", "y.h"]
+  export headers { incpaths = ["."] }
+}
+)");
+        write("lib/x.h", "#pragma once\nconstexpr int x = 1;\n");
+        write("lib/y.h", "#pragma once\nconstexpr int y = 2;\n");
+        write("lib/a.cpp", "#include \"x.h\"\nint a() { return x; }\n");
+        write("lib/b.cpp", "#include \"y.h\"\nint b() { return y; }\n");
+    }
+    void TearDown() override {
+        std::error_code ec;
+        fs::remove_all(ws.parent_path(), ec);
+    }
+
+    void write(const std::string& rel, const std::string& text) {
+        fs::create_directories((ws / rel).parent_path());
+        std::ofstream(ws / rel, std::ios::binary) << text;
+    }
+    static std::string read(const fs::path& p) {
+        std::ifstream f(p, std::ios::binary);
+        std::stringstream ss;
+        ss << f.rdbuf();
+        return ss.str();
+    }
+    SessionResult run(std::vector<std::string> requests) {
+        printed.clear();
+        SessionOptions o;
+        o.cwd = ws;
+        o.requests = std::move(requests);
+        o.cache_dir = cache;
+        o.run_jobs = true;
+        o.print = [this](const std::string& s) { printed += s; };
+        return RunSession(o);
+    }
+    static std::string errors(const SessionResult& r) {
+        std::string s;
+        for (const auto& e : r.errors) s += e + "\n";
+        return s;
+    }
+    bool compiled(const std::string& instance, const std::string& object) const {
+        return printed.find("succeeded " + instance + "@linux-amd64-gcc cxx.compile " + object + " ") != std::string::npos;
+    }
+    static std::string fingerprintOf(const SessionResult& r, const std::string& instance, const std::string& output) {
+        for (const auto& i : r.instances) {
+            if (i.name != instance) continue;
+            for (std::size_t k = 0; k < i.jobs.size(); ++k) {
+                if (!i.jobs[k].outputs.empty() && i.jobs[k].outputs[0] == output && k < i.fingerprints.size()) return i.fingerprints[k];
+            }
+        }
+        return "";
+    }
+    // The number of include records in each records file of the cache.
+    std::vector<std::size_t> recordCounts() {
+        std::vector<std::size_t> out;
+        std::error_code ec;
+        for (auto it = fs::recursive_directory_iterator(cache / "includes", ec); !ec && it != fs::recursive_directory_iterator(); ++it) {
+            std::string name = it->path().filename().string();
+            if (!it->is_regular_file() || name.ends_with(".lock") || name.ends_with(".tmp")) continue;
+            std::string text = read(it->path());
+            std::size_t n = 0;
+            for (std::size_t at = 0; (at = text.find("--\n", at)) != std::string::npos; at += 3) ++n;
+            out.push_back(n);
+        }
+        std::sort(out.begin(), out.end());
+        return out;
+    }
+};
+
+}  // namespace
+
+TEST(IDENT002, ADependencyFileListsItsPrerequisites) {
+    fs::path f = fs::temp_directory_path() / ("jolt-deps-" + std::to_string(::getpid()) + ".d");
+    std::ofstream(f) << "/out/a.o: /ws/a.cpp /ws/x.h \\\n /ws/dir\\ with\\ space/y.h\n/ws/x.h:\n";
+    EXPECT_EQ(DependencyFile(f), (std::vector<std::string>{"/ws/a.cpp", "/ws/x.h", "/ws/dir with space/y.h"}));
+    fs::remove(f);
+}
+
+TEST_F(HeadersTest, IDENT002_S01_EditingAHeaderRebuildsOnlyTheCompilesThatReadIt) {
+    ASSERT_EQ(run({"lib"}).exit_code, 0) << printed;
+    write("lib/y.h", "#pragma once\nconstexpr int y = 3;\n");
+    auto r = run({"lib"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_TRUE(compiled("lib", "b.cpp.o")) << printed;
+    EXPECT_FALSE(compiled("lib", "a.cpp.o")) << printed;
+}
+
+TEST_F(HeadersTest, IDENT002_S02_EditingADependencysHeaderRebuildsOnlyItsIncluders) {
+    write("app/jolt.build", "task app {\n  use rule.cxx.library\n  requires = [lib]\n  sources  = [\"main.cpp\", \"util.cpp\"]\n}\n");
+    write("app/main.cpp", "#include \"x.h\"\nint m() { return x; }\n");
+    write("app/util.cpp", "int u() { return 0; }\n");
+    ASSERT_EQ(run({"app"}).exit_code, 0) << printed;
+    write("lib/x.h", "#pragma once\nconstexpr int x = 5;\n");
+    auto r = run({"app"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_TRUE(compiled("app", "main.cpp.o")) << printed;
+    EXPECT_FALSE(compiled("app", "util.cpp.o")) << printed;
+}
+
+TEST_F(HeadersTest, IDENT002_S03_AddingACandidateHeaderRebuildsEveryCompileThatCanSeeIt) {
+    ASSERT_EQ(run({"lib"}).exit_code, 0) << printed;
+    write("lib/z.h", "#pragma once\n");
+    write("lib/jolt.build", "task lib {\n  use rule.cxx.library\n  sources = [\"a.cpp\", \"b.cpp\"]\n  headers = [\"x.h\", \"y.h\", \"z.h\"]\n  export headers { incpaths = [\".\"] }\n}\n");
+    auto r = run({"lib"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_TRUE(compiled("lib", "a.cpp.o")) << printed;
+    EXPECT_TRUE(compiled("lib", "b.cpp.o")) << printed;
+}
+
+TEST_F(HeadersTest, IDENT002_S04_ANewHeaderThatShadowsAnotherIsNeverMissed) {
+    write("base/jolt.build", "task base {\n  use rule.cxx.library\n  sources = []\n  headers = [\"cfg.h\"]\n  export headers { incpaths = [\".\"] }\n}\n");
+    write("base/cfg.h", "#pragma once\nconstexpr const char* cfg = \"OLDCFG\";\n");
+    write("lib/jolt.build", "task lib {\n  use rule.cxx.library\n  requires = [base]\n  sources  = [\"a.cpp\"]\n  headers  = [\"x.h\"]\n}\n");
+    write("lib/a.cpp", "#include \"cfg.h\"\nconst char* a() { return cfg; }\n");
+    ASSERT_EQ(run({"lib"}).exit_code, 0) << printed;
+    // lib's own cfg.h, first in the include path.
+    write("lib/inc/cfg.h", "#pragma once\nconstexpr const char* cfg = \"NEWCFG\";\n");
+    write("lib/jolt.build", "task lib {\n  use rule.cxx.library\n  requires = [base]\n  sources  = [\"a.cpp\"]\n  headers  = [\"x.h\", \"inc/cfg.h\"]\n  incpaths = [\"inc\"]\n}\n");
+    auto r = run({"lib"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_TRUE(compiled("lib", "a.cpp.o")) << printed;
+    std::string archive = read(ws / ".jolt/out/linux-amd64-gcc/lib/archive/liblib.a");
+    EXPECT_NE(archive.find("NEWCFG"), std::string::npos);
+    EXPECT_EQ(archive.find("OLDCFG"), std::string::npos);
+}
+
+TEST_F(HeadersTest, IDENT002_S05_SwitchingBackToAnEarlierHeaderVersionIsACacheHit) {
+    auto first = run({"lib"});
+    ASSERT_EQ(first.exit_code, 0) << printed;
+    std::string original = read(ws / "lib/x.h");
+    write("lib/x.h", "#pragma once\nconstexpr int x = 9;\n");
+    ASSERT_EQ(run({"lib"}).exit_code, 0) << printed;
+    write("lib/x.h", original);
+    auto r = run({"lib"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_FALSE(compiled("lib", "a.cpp.o")) << printed;
+    EXPECT_EQ(fingerprintOf(r, "lib@linux-amd64-gcc", "a.cpp.o"), fingerprintOf(first, "lib@linux-amd64-gcc", "a.cpp.o"));
+}
+
+TEST_F(HeadersTest, IDENT002_S06_AtMost16IncludeRecordsAreKeptPerBaseFingerprint) {
+    for (int v = 0; v < 17; ++v) {
+        write("lib/x.h", "#pragma once\nconstexpr int x = " + std::to_string(100 + v) + ";\n");
+        ASSERT_EQ(run({"lib"}).exit_code, 0) << printed;
+    }
+    // b.cpp's compile has one record, a.cpp's the 16 latest of 17.
+    EXPECT_EQ(recordCounts(), (std::vector<std::size_t>{1, 16}));
+    // The first content's record is gone: back to it, a.cpp compiles again.
+    write("lib/x.h", "#pragma once\nconstexpr int x = 100;\n");
+    ASSERT_EQ(run({"lib"}).exit_code, 0) << printed;
+    EXPECT_TRUE(compiled("lib", "a.cpp.o")) << printed;
+    // That added its record and dropped the then oldest, the second
+    // content's; the third content's is still there.
+    write("lib/x.h", "#pragma once\nconstexpr int x = 102;\n");
+    ASSERT_EQ(run({"lib"}).exit_code, 0) << printed;
+    EXPECT_FALSE(compiled("lib", "a.cpp.o")) << printed;
+}
+
+TEST_F(HeadersTest, IDENT002_S09_JobsThatArentCompilesCountEveryDeclaredInput) {
+    write("p/jolt.build", "task p {\n  use rule.plain\n  files = [\"x.h\", \"y.h\"]\n}\n");
+    write("p/x.h", "x\n");
+    write("p/y.h", "y\n");
+    auto first = run({"p"});
+    ASSERT_EQ(first.exit_code, 0) << errors(first) << printed;
+    write("p/y.h", "changed\n");
+    auto second = run({"p"});
+    ASSERT_EQ(second.exit_code, 0) << errors(second) << printed;
+    EXPECT_NE(fingerprintOf(first, "p@linux-amd64-gcc", "x.txt"), fingerprintOf(second, "p@linux-amd64-gcc", "x.txt"));
+}

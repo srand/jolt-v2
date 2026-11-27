@@ -95,7 +95,20 @@ struct JobInfluences {
     std::vector<std::pair<std::string, std::string>> env;    // declared variables and their values, any order
     std::vector<std::pair<std::string, Digest>> hosts;       // host programs: name and executable hash, any order
     std::vector<ToolInfluence> tools;                         // any order
+    // For a compile: its candidate headers, by path only (IDENT-002), any order.
+    std::vector<std::string> candidate_headers;
 };
+
+// A header a compile read, as an include record lists it (IDENT-002).
+struct ReadHeader {
+    std::string path;
+    Digest hash{};
+    bool operator==(const ReadHeader&) const = default;
+};
+
+// A compile's fingerprint: its base fingerprint and the candidate headers
+// it read, by path and content (IDENT-002).
+Digest CompileFingerprint(const Digest& base, std::vector<ReadHeader> read);
 
 Digest Fingerprint(const JobInfluences& j);
 

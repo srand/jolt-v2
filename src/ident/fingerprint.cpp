@@ -501,6 +501,28 @@ Digest Fingerprint(const JobInfluences& j) {
             for (const auto& f : t.files) encodeFile(e, f);
         }
     }
+    // Only compiles have this field (IDENT-002).
+    if (!j.candidate_headers.empty()) {
+        e.Field("candidate_headers");
+        auto hs = j.candidate_headers;
+        std::sort(hs.begin(), hs.end());
+        e.List(hs.size());
+        for (const auto& p : hs) e.String(p);
+    }
+    return h.Final();
+}
+
+Digest CompileFingerprint(const Digest& base, std::vector<ReadHeader> read) {
+    std::sort(read.begin(), read.end(), [](const ReadHeader& a, const ReadHeader& b) { return a.path < b.path; });
+    Hasher h;
+    Encoder e(h);
+    e.Field("jolt-compile");
+    e.Bytes(base);
+    e.List(read.size());
+    for (const auto& r : read) {
+        e.String(r.path);
+        e.Bytes(r.hash);
+    }
     return h.Final();
 }
 

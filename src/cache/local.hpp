@@ -2,6 +2,7 @@
 // build, checkout and local worker of that user.
 #pragma once
 
+#include "ident/fingerprint.hpp"
 #include "ident/hash.hpp"
 
 #include <chrono>
@@ -70,6 +71,16 @@ public:
     // Copies one file of the artifact (path relative to its root) to dest,
     // checking its hash as Extract does.
     std::optional<std::string> ExtractFile(const std::string& fp, const std::string& path, const std::filesystem::path& dest);
+
+    // The include records of a compile's base fingerprint (IDENT-002), the
+    // most recently added or matched first; at most MaxIncludeRecords.
+    using IncludeRecord = std::vector<ident::ReadHeader>;
+    static constexpr std::size_t MaxIncludeRecords = 16;
+    std::vector<IncludeRecord> IncludeRecords(const std::string& base);
+    // Adds a record first, dropping an equal one and the oldest beyond the limit.
+    void AddIncludeRecord(const std::string& base, IncludeRecord record);
+    // Moves a matched record first.
+    void MatchedIncludeRecord(const std::string& base, const IncludeRecord& record);
 
     // Holds protect artifacts from eviction while a build counts on them.
     void Hold(const std::string& fp, const std::string& build);

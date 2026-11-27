@@ -10,6 +10,9 @@
 #include <cstdlib>
 #include <cstring>
 #include <format>
+#include <algorithm>
+#include <sstream>
+#include <fstream>
 #include <random>
 #include <set>
 
@@ -211,6 +214,45 @@ std::optional<fs::path> Executor::syslibFile(const Toolchain& t, const std::stri
     return found;
 }
 
+std::vector<std::string> DependencyFile(const fs::path& file) {
+    std::ifstream in(file, std::ios::binary);
+    std::stringstream ss;
+    ss << in.rdbuf();
+    std::string text = ss.str();
+    // "target: prereq prereq", continued over lines with a backslash at the
+    // end, with a backslash before a space in a path; several rules possible.
+    std::vector<std::string> out;
+    std::string cur;
+    bool afterColon = false;
+    for (std::size_t k = 0; k < text.size(); ++k) {
+        char c = text[k];
+        if (c == '\\' && k + 1 < text.size() && (text[k + 1] == '\n' || text[k + 1] == '\r')) {
+            ++k;
+            if (text[k] == '\r' && k + 1 < text.size() && text[k + 1] == '\n') ++k;
+            c = ' ';
+        } else if (c == '\\' && k + 1 < text.size() && text[k + 1] == ' ') {
+            cur += ' ';
+            ++k;
+            continue;
+        }
+        if (c == ' ' || c == '\t' || c == '\n' || c == '\r') {
+            if (!cur.empty()) {
+                if (!afterColon && cur.back() == ':') {
+                    afterColon = true;
+                } else if (afterColon) {
+                    out.push_back(cur);
+                }
+                cur.clear();
+            }
+            if (c == '\n') afterColon = false;
+            continue;
+        }
+        cur += c;
+    }
+    if (afterColon && !cur.empty()) out.push_back(cur);
+    return out;
+}
+
 RunResult Executor::Run(const RunRequest& req) {
     RunResult res;
     const dsl::DeclaredJob& job = *req.job;
@@ -230,7 +272,52 @@ RunResult Executor::Run(const RunRequest& req) {
     inf.target_os = req.config->attrs.at("os").Plain();
     inf.target_arch = req.config->attrs.at("arch").Plain();
     inf.toolchain = t.identity;
-    for (const auto& in : job.inputs) {
+    // A compile's inputs after its source are its candidate headers, which
+    // count only by path (IDENT-002); their contents count through the
+    // include record that matches.
+    const bool compile = job.kind == "cxx.compile";
+    struct Candidate {
+        std::string key;       // its path in include records
+        ident::Digest hash{};  // its content now
+        dsl::Value value;
+    };
+    std::vector<Candidate> candidates;
+    std::vector<fs::path> candidateFiles;  // workspace candidates, to mount
+    for (std::size_t k = 0; k < job.inputs.size(); ++k) {
+        const auto& in = job.inputs[k];
+        if (compile && k > 0) {
+            Candidate c;
+            c.value = in;
+            if (in.producer.empty()) {
+                c.key = in.text;
+                auto h = ident::HashFile(root_ / in.text);
+                if (!h) {
+                    res.error = std::format("{}:{}:{}: the header {} can't be read", job.file, job.pos.line, job.pos.col, in.text);
+                    return res;
+                }
+                c.hash = *h;
+                candidateFiles.push_back(root_ / in.text);
+            } else {
+                c.key = in.producer + ":" + in.text;
+                auto a = cache_.Read(ident::Hex(req.producers.at(in.producer)));
+                bool found = false;
+                if (auto* art = std::get_if<cache::Artifact>(&a)) {
+                    for (const auto& f : art->files) {
+                        if (f.path == in.text) {
+                            c.hash = f.hash;
+                            found = true;
+                        }
+                    }
+                }
+                if (!found) {
+                    res.error = std::format("{}: the generated header {} isn't in the local cache", req.name, in.text);
+                    return res;
+                }
+            }
+            inf.candidate_headers.push_back(c.key);
+            candidates.push_back(std::move(c));
+            continue;
+        }
         if (in.producer.empty()) {
             auto id = ident::IdentifyFile(root_, in.text);
             if (auto* e = std::get_if<std::string>(&id)) {
@@ -311,9 +398,36 @@ RunResult Executor::Run(const RunRequest& req) {
     }
     inf.outputs = job.outputs;
     res.fingerprint = ident::Fingerprint(inf);
-    const std::string fp = ident::Hex(res.fingerprint);
+    std::string fp = ident::Hex(res.fingerprint);
+    const ident::Digest base = res.fingerprint;
 
-    // ---- the lookup (ENGINE-004)
+    // ---- the lookup (ENGINE-004). A compile's fingerprint comes from the
+    // first include record whose headers all have their content now; with
+    // none, it is known only once the compile has run (IDENT-002).
+    if (compile) {
+        std::map<std::string, ident::Digest> now;
+        for (const auto& c : candidates) now[c.key] = c.hash;
+        std::optional<cache::LocalCache::IncludeRecord> matched;
+        for (const auto& rec : cache_.IncludeRecords(fp)) {
+            bool all = true;
+            for (const auto& h : rec) {
+                auto it = now.find(h.path);
+                if (it == now.end() || it->second != h.hash) all = false;
+            }
+            if (all) {
+                matched = rec;
+                break;
+            }
+        }
+        if (matched) {
+            cache_.MatchedIncludeRecord(fp, *matched);
+            res.fingerprint = ident::CompileFingerprint(base, *matched);
+            fp = ident::Hex(res.fingerprint);
+        } else if (req.lookup_only) {
+            res.unknown = true;
+            return res;
+        }
+    }
     if (cache_.Has(fp)) {
         res.hit = true;
         return res;
@@ -339,6 +453,7 @@ RunResult Executor::Run(const RunRequest& req) {
     sandbox::Spec spec;
     std::set<fs::path> mounts;
     for (const auto& in : inf.inputs) mounts.insert(root_ / in.path);
+    for (const auto& f : candidateFiles) mounts.insert(f);
     std::set<std::string> staged;
     for (const auto& [id, pfp] : req.producers) {
         std::string hex = ident::Hex(pfp);
@@ -531,6 +646,35 @@ RunResult Executor::Run(const RunRequest& req) {
             print_(report("failed", req.name, took, r.output));
             return res;
         }
+    }
+    if (compile) {
+        // The candidate headers it read, as its compiler reports them, give
+        // its fingerprint and a new include record (IDENT-002).
+        std::map<std::string, const Candidate*> byPath;
+        for (const auto& c : candidates) {
+            fs::path real;
+            if (auto it = req.staged.find(StagedKey(c.value.producer, c.value.text)); it != req.staged.end()) {
+                real = stage / "deps" / it->second;
+            } else if (c.value.producer.empty()) {
+                real = root_ / c.value.text;
+            } else {
+                real = stage / "deps" / ident::Hex(req.producers.at(c.value.producer)) / c.value.text;
+            }
+            byPath[real.lexically_normal().string()] = &c;
+        }
+        cache::LocalCache::IncludeRecord record;
+        for (const auto& dep : DependencyFile(stage / "tmp" / "deps.d")) {
+            fs::path p = fs::path(dep);
+            if (p.is_relative()) p = spec.cwd / p;
+            auto it = byPath.find(p.lexically_normal().string());
+            if (it == byPath.end()) continue;
+            ident::ReadHeader h{it->second->key, it->second->hash};
+            if (std::find(record.begin(), record.end(), h) == record.end()) record.push_back(h);
+        }
+        std::sort(record.begin(), record.end(), [](const ident::ReadHeader& a, const ident::ReadHeader& b) { return a.path < b.path; });
+        cache_.AddIncludeRecord(ident::Hex(base), record);
+        res.fingerprint = ident::CompileFingerprint(base, record);
+        fp = ident::Hex(res.fingerprint);
     }
     if (auto e = cache_.Store(fp, stage / "out", job.outputs, r.output)) {
         res.error = std::format("{}: {}", req.name, *e);
