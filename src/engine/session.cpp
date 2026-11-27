@@ -173,6 +173,9 @@ private:
         // Where each path of the artifacts tasks that require it see is
         // staged in their jobs, by StagedKey (CXX-001).
         std::map<std::string, std::string> origins;
+        // The system libraries tasks that require it link through its
+        // archive artifact, by name, with their libs (DSL-018).
+        std::map<std::string, std::vector<std::string>> syslibs;
     };
 
     // A job a rule declared, added to the build only once it is needed
@@ -201,6 +204,7 @@ private:
     std::map<std::string, dsl::TaskDef> tasks_;
     std::map<std::string, dsl::RuleDef> rules_;
     std::map<std::string, dsl::HostDef> hosts_;
+    std::map<std::string, dsl::SysLibDef> syslibs_;  // system libraries (DSL-018)
     std::map<std::string, Instance> instances_;
     std::map<std::string, std::set<std::string>> edges_;  // instance -> instances it requires
     std::map<std::string, dsl::Config> derived_;          // configurations made for [config = exec]
@@ -309,6 +313,13 @@ private:
                                    r.name, it->second.file, it->second.pos.line, r.file, r.pos.line);
             }
             rules_.emplace(r.name, std::move(r));
+        }
+        for (auto& l : std::get<dsl::RuleFile>(rf).syslibs) {
+            if (auto it = syslibs_.find(l.name); it != syslibs_.end()) {
+                return std::format("{}:{}:{}: the system library \"{}\" is defined twice: at {} line {} and {} line {}", l.file, l.pos.line,
+                                   l.pos.col, l.name, it->second.file, it->second.pos.line, l.file, l.pos.line);
+            }
+            syslibs_.emplace(l.name, std::move(l));
         }
         for (auto& h : std::get<dsl::RuleFile>(rf).hosts) {
             if (auto it = hosts_.find(h.name); it != hosts_.end()) {
@@ -453,7 +464,7 @@ private:
     // ENGINE-005).
     void declareJobs(const std::string& name, const dsl::TaskDef& def, const dsl::BoundParams& params, const dsl::Config& cfg,
                      const dsl::TaskEvaluation& te, const std::set<std::string>& reads, const std::map<std::string, ToolFiles>& tools,
-                     const std::map<std::string, std::string>& staged) {
+                     const std::map<std::string, std::string>& staged, const std::map<std::string, std::vector<std::string>>& syslibs) {
         std::vector<std::pair<std::string, dsl::Value>> configReads;
         for (const auto& r : reads) configReads.emplace_back(r, cfg.attrs.at(r));
         for (std::size_t k = 0; k < te.jobs.size(); ++k) {
@@ -484,6 +495,7 @@ private:
             d.req.config = &cfg;
             d.req.env = te.env;
             d.req.staged = staged;
+            if (job.kind == "cxx.link") d.req.syslibs = syslibs;  // DSL-018
             d.job = std::make_shared<dsl::DeclaredJob>(job);
             d.instance = name;
             d.index = k;
@@ -865,6 +877,30 @@ private:
         };
         std::vector<Dep> resolved;
         auto resolveDep = [&](const dsl::DepRef& d) -> std::optional<std::string> {
+            if (d.task.starts_with("syslib.")) {
+                // A system library (DSL-018): an instance that is evaluated
+                // as soon as it exists, whose archive artifact holds its libs.
+                std::string lib = d.task.substr(7);
+                auto def = waitFor(syslibs_, lib);
+                if (!def) return std::format("{}:{}:{}: there is no system library named \"{}\"", d.file, d.pos.line, d.pos.col, d.task);
+                std::lock_guard lock(mu_);
+                auto it = instances_.find(d.task);
+                if (it == instances_.end()) {
+                    Instance inst;
+                    inst.info.name = d.task;
+                    inst.info.task = d.task;
+                    inst.state = Instance::State::evaluated;
+                    std::vector<dsl::Value> libs;
+                    for (const auto& l : def->libs) libs.push_back(dsl::Value::String(l));
+                    inst.exports["archive"]["libs"] = dsl::Value::List(std::move(libs));
+                    inst.visible = inst.exports;
+                    inst.syslibs[lib] = def->libs;
+                    instances_.emplace(d.task, std::move(inst));
+                }
+                instances_.at(name).info.deps.push_back(d.task);
+                resolved.push_back(Dep{d.task, d.private_});
+                return std::nullopt;
+            }
             auto depDef = waitForTask(d.task);
             if (!depDef) return std::format("{}:{}:{}: there is no task named \"{}\" in the workspace", d.file, d.pos.line, d.pos.col, d.task);
             const dsl::Config* dc = &cfg;
@@ -894,6 +930,7 @@ private:
         }
         std::map<std::string, dsl::ArtifactFields> depArtifacts, passedUp;
         std::map<std::string, std::string> staged, passedOrigins;  // by StagedKey (CXX-001)
+        std::map<std::string, std::vector<std::string>> seenSyslibs, passedSyslibs;  // DSL-018
         for (const auto& d : resolved) {
             std::lock_guard lock(mu_);
             for (;;) {
@@ -914,6 +951,10 @@ private:
             for (const auto& [k, v] : dep.origins) {
                 staged.emplace(k, v);
                 if (!d.private_) passedOrigins.emplace(k, v);
+            }
+            for (const auto& [k, v] : dep.syslibs) {
+                seenSyslibs.emplace(k, v);
+                if (!d.private_) passedSyslibs.emplace(k, v);
             }
         }
         dedupe(depArtifacts);
@@ -948,6 +989,9 @@ private:
                 for (const auto& p : paths) inst.origins.emplace(StagedKey(p.producer, p.text), base + "/" + encode(art) + "/" + placement(p, taskDir));
             }
             for (const auto& [k, v] : passedOrigins) inst.origins.emplace(k, v);
+            // Like its archives, a shared library's system libraries are
+            // linked into it, not passed up (CXX-002).
+            if (!te.exports.contains("shared")) inst.syslibs = passedSyslibs;
         }
         // Its tools: the executables in their tasks' bin artifacts (DSL-008).
         std::map<std::string, ToolFiles> tools;
@@ -969,7 +1013,7 @@ private:
             toolRefs.insert_or_assign(t.name, std::pair{t, inst});
         }
         if (auto e = checkToolUses(te, tools, toolRefs)) return e;
-        if (opts_.run_jobs) declareJobs(name, def, params, cfg, te, reads, tools, staged);
+        if (opts_.run_jobs) declareJobs(name, def, params, cfg, te, reads, tools, staged, seenSyslibs);
         {
             // Evaluated, and its jobs are declared, so tasks that read its
             // artifacts can need them.

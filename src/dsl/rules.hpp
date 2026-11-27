@@ -35,9 +35,18 @@ struct HostDef {
     std::shared_ptr<const File> ast;
 };
 
+// A system library definition (DSL-018): syslib <name> { libs = [...] }.
+struct SysLibDef {
+    std::string name;
+    std::string file;
+    Pos pos;
+    std::vector<std::string> libs;  // names, as -l takes them
+};
+
 struct RuleFile {
     std::vector<RuleDef> rules;
     std::vector<HostDef> hosts;
+    std::vector<SysLibDef> syslibs;
 };
 
 // The rule and host blocks of a parsed *.rules file.

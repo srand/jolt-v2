@@ -47,6 +47,9 @@ struct RunRequest {
     // staged, under deps: <config>/<task>/<artifact>/<path> (CXX-001), by
     // StagedKey of the path.
     std::map<std::string, std::string> staged;
+    // For a link job: the system libraries it links, by name, with their
+    // libs (DSL-018).
+    std::map<std::string, std::vector<std::string>> syslibs;
 };
 
 struct RunResult {
@@ -91,6 +94,8 @@ private:
     std::variant<Toolchain, std::string> toolchain(const dsl::Config& c);
     std::variant<Host, std::string> host(const std::string& name, const dsl::Config& c);
     std::vector<std::filesystem::path> sharedLibraries(const std::filesystem::path& exe);
+    std::map<std::string, std::optional<std::filesystem::path>> syslibFiles_;  // by driver and name
+    std::optional<std::filesystem::path> syslibFile(const Toolchain& t, const std::string& name);
 };
 
 }  // namespace jolt::engine

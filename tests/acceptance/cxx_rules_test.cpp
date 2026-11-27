@@ -484,3 +484,87 @@ TEST_F(CxxRulesTest, CXX001_S03_DependencyPathsAreMappedToo) {
     EXPECT_EQ(bytes.find(ws.string()), std::string::npos) << "the real workspace path is embedded";
     EXPECT_EQ(bytes.find(cache.string()), std::string::npos) << "the real job directories are embedded";
 }
+
+namespace {
+
+const char* rulesWorkspace = "workspace {\n  default_config = linux-amd64-gcc\n  rules          = \"build/rules\"\n}\nconfig linux-amd64-gcc {\n  os        = \"linux\"\n  arch      = \"amd64\"\n  toolchain = \"gcc\"\n}\n";
+
+// net uses zlib, a system library; app requires net.
+void zlibNet(const std::function<void(const std::string&, const std::string&)>& write, const std::string& libs = "[\"z\"]") {
+    write("jolt.workspace", rulesWorkspace);
+    write("build/rules/system.rules", "syslib zlib { libs = " + libs + " }\n");
+    write("net/jolt.build", R"(task net {
+  use rule.cxx.library
+  requires = [syslib.zlib]
+  sources  = ["net.cpp"]
+  headers  = ["net.h"]
+  export headers { incpaths = ["."] }
+}
+)");
+    write("net/net.h", "#pragma once\nconst char* net();\n");
+    write("net/net.cpp", "#include \"net.h\"\n#include <zlib.h>\nconst char* net() { return zlibVersion(); }\n");
+    write("app/jolt.build", "task app {\n  use rule.cxx.executable\n  requires = [net]\n  sources  = [\"main.cpp\"]\n}\n");
+    write("app/main.cpp", "#include <cstdio>\n#include \"net.h\"\nint main() { std::printf(\"%s\\n\", net()[0] ? \"zlib\" : \"none\"); }\n");
+}
+
+}  // namespace
+
+TEST_F(CxxRulesTest, DSL018_S01_AnExecutableLinksASystemLibraryThroughAStaticLibrary) {
+    zlibNet([this](const std::string& r, const std::string& t) { write(r, t); });
+    auto r = run({"app"}, true);
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    auto links = jobs(instance(r, "app@linux-amd64-gcc"), "cxx.link");
+    ASSERT_EQ(links.size(), 1u);
+    std::string a = args(*links[0]);
+    EXPECT_LT(a.find("libnet.a"), a.find("-lz")) << a;
+    EXPECT_NE(a.find("-lz"), std::string::npos) << a;
+    EXPECT_EQ(runProgram(ws / ".jolt/out/linux-amd64-gcc/app/bin/app"), "zlib\n");
+}
+
+TEST_F(CxxRulesTest, DSL018_S02_OnlyTheLinkIsFingerprintedByTheSystemLibrary) {
+    zlibNet([this](const std::string& r, const std::string& t) { write(r, t); });
+    auto with = run({"app"}, true);
+    ASSERT_EQ(with.exit_code, 0) << errors(with) << printed;
+    // The same task with another system library that resolves to another file.
+    write("build/rules/system.rules", "syslib zlib { libs = [\"z\", \"m\"] }\n");
+    auto other = run({"app"}, true);
+    ASSERT_EQ(other.exit_code, 0) << errors(other) << printed;
+    // The compiles keep their fingerprints and aren't executed; the link relinks.
+    EXPECT_EQ(instance(with, "net@linux-amd64-gcc")->fingerprints, instance(other, "net@linux-amd64-gcc")->fingerprints);
+    auto fpsWith = instance(with, "app@linux-amd64-gcc")->fingerprints;
+    auto fpsOther = instance(other, "app@linux-amd64-gcc")->fingerprints;
+    ASSERT_EQ(fpsWith.size(), 2u);
+    ASSERT_EQ(fpsOther.size(), 2u);
+    EXPECT_EQ(fpsWith[0], fpsOther[0]) << "the compile of main.cpp";
+    EXPECT_NE(fpsWith[1], fpsOther[1]) << "the link";
+    EXPECT_EQ(printed.find("cxx.compile"), std::string::npos) << printed;
+    EXPECT_NE(printed.find("succeeded app@linux-amd64-gcc cxx.link"), std::string::npos) << printed;
+}
+
+TEST_F(CxxRulesTest, DSL018_S03_RequiringAnUndefinedSystemLibraryIsAnError) {
+    zlibNet([this](const std::string& r, const std::string& t) { write(r, t); });
+    write("net/jolt.build", "task net {\n  use rule.cxx.library\n  requires = [syslib.libfoo]\n  sources  = [\"net.cpp\"]\n}\n");
+    auto r = run({"net"}, false);
+    EXPECT_EQ(r.exit_code, 1);
+    EXPECT_NE(errors(r).find("net/jolt.build:3:"), std::string::npos) << errors(r);
+    EXPECT_NE(errors(r).find("syslib.libfoo"), std::string::npos) << errors(r);
+}
+
+TEST_F(CxxRulesTest, DSL018_S04_ALibraryThatIsntInstalledFailsTheLink) {
+    zlibNet([this](const std::string& r, const std::string& t) { write(r, t); }, "[\"z\", \"nosuchlib\"]");
+    auto r = run({"app"}, true);
+    EXPECT_EQ(r.exit_code, 1);
+    EXPECT_NE(errors(r).find("app@linux-amd64-gcc cxx.link app: the system library \"zlib\" needs libnosuchlib, which isn't installed on "),
+              std::string::npos)
+        << errors(r);
+}
+
+TEST_F(CxxRulesTest, DSL018_S05_TwoDefinitionsOfOneSystemLibraryAreAnError) {
+    zlibNet([this](const std::string& r, const std::string& t) { write(r, t); });
+    write("build/rules/more.rules", "syslib zlib { libs = [\"z\"] }\n");
+    auto r = run({"net"}, false);
+    EXPECT_EQ(r.exit_code, 1);
+    EXPECT_NE(errors(r).find("defined twice: at build/rules/"), std::string::npos) << errors(r);
+    EXPECT_NE(errors(r).find("system.rules line 1"), std::string::npos) << errors(r);
+    EXPECT_NE(errors(r).find("more.rules line 1"), std::string::npos) << errors(r);
+}

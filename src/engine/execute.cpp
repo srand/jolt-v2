@@ -13,6 +13,8 @@
 #include <random>
 #include <set>
 
+#include <unistd.h>
+
 namespace jolt::engine {
 
 namespace fs = std::filesystem;
@@ -179,6 +181,36 @@ std::vector<fs::path> Executor::sharedLibraries(const fs::path& exe) {
     return out;
 }
 
+// The file the toolchain's linker uses for -l<name>: lib<name>.so, or
+// lib<name>.a if there is no shared library (DSL-018).
+std::optional<fs::path> Executor::syslibFile(const Toolchain& t, const std::string& name) {
+    std::string key = t.spec.cxx.string() + "\n" + name;
+    {
+        std::lock_guard lock(mu_);
+        if (auto it = syslibFiles_.find(key); it != syslibFiles_.end()) return it->second;
+    }
+    std::optional<fs::path> found;
+    for (const char* ext : {".so", ".a"}) {
+        std::string cmd = "'" + t.spec.cxx.string() + "' -print-file-name=lib" + name + ext + " 2>/dev/null";
+        std::string out;
+        if (FILE* f = ::popen(cmd.c_str(), "r")) {
+            std::array<char, 4096> buf;
+            while (std::size_t n = std::fread(buf.data(), 1, buf.size(), f)) out.append(buf.data(), n);
+            ::pclose(f);
+        }
+        while (!out.empty() && (out.back() == '\n' || out.back() == '\r')) out.pop_back();
+        fs::path p = fs::path(out).lexically_normal();
+        std::error_code ec;
+        if (p.is_absolute() && fs::is_regular_file(p, ec)) {
+            found = p;
+            break;
+        }
+    }
+    std::lock_guard lock(mu_);
+    syslibFiles_[key] = found;
+    return found;
+}
+
 RunResult Executor::Run(const RunRequest& req) {
     RunResult res;
     const dsl::DeclaredJob& job = *req.job;
@@ -222,6 +254,27 @@ RunResult Executor::Run(const RunRequest& req) {
     }
     for (const auto& name : req.env) {
         if (const char* v = std::getenv(name.c_str())) inf.env.emplace_back(name, v);
+    }
+    // The system libraries it links, by the hash of the files they resolve
+    // to (DSL-018).
+    std::vector<fs::path> syslibPaths;
+    for (const auto& [name, libs] : req.syslibs) {
+        for (const auto& lib : libs) {
+            auto file = syslibFile(t, lib);
+            if (!file) {
+                char host[256] = "this machine";
+                ::gethostname(host, sizeof(host) - 1);
+                res.error = std::format("{}: the system library \"{}\" needs lib{}, which isn't installed on {}", req.name, name, lib, host);
+                return res;
+            }
+            auto hash = ident::HashFile(*file);
+            if (!hash) {
+                res.error = std::format("{}: can't read {}", req.name, file->string());
+                return res;
+            }
+            inf.hosts.emplace_back("syslib." + name + "/" + lib, *hash);
+            syslibPaths.push_back(*file);
+        }
     }
     for (const auto& [name, tf] : req.tools) {
         ident::ToolInfluence ti;
@@ -365,6 +418,12 @@ RunResult Executor::Run(const RunRequest& req) {
     for (const auto& p : t.spec.programs) {
         mounts.insert(p);
         exes.push_back(p);
+    }
+    // Each system library under the name it resolves to and the file that
+    // name links to (DSL-018, SANDBOX-001).
+    for (const auto& p : syslibPaths) {
+        mounts.insert(p);
+        mounts.insert(fs::canonical(p, ec));
     }
     for (const auto& d : t.spec.include_dirs) {
         if (fs::exists(d, ec)) mounts.insert(d);

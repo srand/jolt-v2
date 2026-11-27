@@ -258,3 +258,11 @@ requirements:
     evidence:
       - kind: acceptance
         ref: tests/acceptance/cxx_rules_test.cpp#CxxRulesTest.CXX001
+  - id: DSL-018
+    implementation:
+      - src/dsl/rules.cpp
+      - src/engine/session.cpp
+      - src/engine/execute.cpp
+    evidence:
+      - kind: acceptance
+        ref: tests/acceptance/cxx_rules_test.cpp#CxxRulesTest.DSL018

@@ -41,8 +41,24 @@ std::variant<RuleFile, Error> CollectRules(std::shared_ptr<const File> f) {
             out.rules.push_back(RuleDef{name, f->path, s.pos, &s, f});
         } else if (s.kind == Stmt::Kind::host) {
             out.hosts.push_back(HostDef{s.name, f->path, s.pos, &s, f});
+        } else if (s.kind == Stmt::Kind::block && s.keyword == "syslib") {
+            SysLibDef d;
+            d.name = s.label ? dottedName(*s.label) : std::string();
+            d.file = f->path;
+            d.pos = s.pos;
+            if (d.name.empty()) return Error{f->path, s.pos, "a system library needs a name: syslib <name> { libs = [...] }"};
+            for (const auto& st : s.body->stmts) {
+                if (st.kind != Stmt::Kind::assign || st.op != "=" || st.target.size() != 1 || st.target[0] != "libs") {
+                    return Error{f->path, st.pos, "a system library sets libs, the names its libraries are linked by, as libs = [\"ssl\"]"};
+                }
+                auto v = Evaluate(*st.value, Scope(), EvalContext(f->path), ValueType::ListOf(ValueType::Of(ValueType::Kind::string)));
+                if (auto* e = std::get_if<EvalError>(&v)) return *e;
+                for (const auto& l : std::get<Value>(v).items) d.libs.push_back(l.Plain());
+            }
+            if (d.libs.empty()) return Error{f->path, s.pos, std::format("the system library \"{}\" needs libs, the names its libraries are linked by", d.name)};
+            out.syslibs.push_back(std::move(d));
         } else if (f->kind == FileKind::rules) {
-            return Error{f->path, s.pos, "a .rules file may contain only rule and host blocks"};
+            return Error{f->path, s.pos, "a .rules file may contain only rule, host and syslib blocks"};
         }
     }
     return out;
