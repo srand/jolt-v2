@@ -83,14 +83,14 @@ Feature: Write rules that declare jobs and compose within a task
     Given the task "protoc" uses rule.cxx.library
     And line 3 of "build/rules/protobuf.rules" is "  tool protoc = task protoc [config = exec]"
     When the user runs "jolt build api"
-    Then the build fails before any job runs
+    Then the build fails before any job of "api" runs
     And the error names the tool "protoc", the task "protoc" and "build/rules/protobuf.rules" line 3
 
   @DSL-008-S10
   Scenario: A bin artifact without a program is an error
     Given the task "protoc" has export bin { files = ["protoc.sh"] } and no program
     When the user runs "jolt build api"
-    Then the build fails before any job runs
+    Then the build fails before any job of "api" runs
     And the error names the tool "protoc", the task "protoc" and "build/rules/protobuf.rules" line 3
 
   @DSL-008-S11
@@ -108,5 +108,5 @@ Feature: Write rules that declare jobs and compose within a task
     And line 2 of "build/rules/firmware.rules" is "  tool binutils = task binutils [config = exec]"
     And a job of rule.firmware with run = ["${binutils.strip}", elf]
     When the user runs "jolt build fw"
-    Then the build fails before any job runs
+    Then the build fails before any job of "fw" runs
     And the error names the tool "binutils", the task "binutils", "build/rules/firmware.rules" line 2, and the programs "as" and "objcopy"
