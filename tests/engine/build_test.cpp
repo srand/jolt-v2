@@ -92,7 +92,7 @@ TEST(ENGINE003, S07_JobsCreatedAfterAFailureAreCancelled) {
 }
 
 TEST(ENGINE003, S08_KeepGoingRunsJobsThatDontDependOnAFailure) {
-    Build b(Options{.keep_going = true, .on_stop = {}});
+    Build b(Options{.keep_going = true, .on_stop = {}, .on_finish = {}});
     JobId lib = b.Add(job("lib/compile-a", [](JobContext&) { return JobError{"boom"}; }));
     b.Add(job("app/link", {}, {lib}));
     b.Add(job("tool/compile", [](JobContext&) {
@@ -106,7 +106,7 @@ TEST(ENGINE003, S08_KeepGoingRunsJobsThatDontDependOnAFailure) {
 }
 
 TEST(ENGINE003, S09_FailedBuildReportsFailedJobsAndCounts) {
-    Build b(Options{.keep_going = true, .on_stop = {}});
+    Build b(Options{.keep_going = true, .on_stop = {}, .on_finish = {}});
     JobId lib = b.Add(job("lib/compile-a", [](JobContext&) { return JobError{"a.cpp:3: expected ';'"}; }));
     b.Add(job("app/link", {}, {lib}));
     b.Add(job("tool/compile"));
@@ -151,7 +151,7 @@ TEST(ENGINE003, FinalStatesNeverChange) {
 }
 
 TEST(ENGINE003, AnExceptionFailsOnlyItsJob) {
-    Build b(Options{.keep_going = true, .on_stop = {}});
+    Build b(Options{.keep_going = true, .on_stop = {}, .on_finish = {}});
     b.Add(job("throws", [](JobContext&) -> JobError { throw std::runtime_error("bad"); }));
     b.Add(job("fine"));
     Report r = b.Run();
@@ -167,7 +167,8 @@ TEST(ENGINE003, StoppingTellsTheOwnerOnceOutsideTheLock) {
     Build b(Options{.keep_going = false, .on_stop = [&] {
                         ++calls;
                         self->Jobs();  // the build's lock isn't held
-                    }});
+                    },
+                    .on_finish = {}});
     self = &b;
     b.Add(job("a", [](JobContext&) { return JobError{"boom"}; }));
     b.Add(job("b", [](JobContext&) { return JobError{"boom too"}; }));
@@ -177,14 +178,14 @@ TEST(ENGINE003, StoppingTellsTheOwnerOnceOutsideTheLock) {
 
 TEST(ENGINE003, KeepGoingNeverStops) {
     int calls = 0;
-    Build b(Options{.keep_going = true, .on_stop = [&] { ++calls; }});
+    Build b(Options{.keep_going = true, .on_stop = [&] { ++calls; }, .on_finish = {}});
     b.Add(job("a", [](JobContext&) { return JobError{"boom"}; }));
     b.Run();
     EXPECT_EQ(calls, 0);
 }
 
 TEST(ENGINE004, AJobCanHandItsDependentsToAnotherJob) {
-    Build b(Options{.keep_going = false, .on_stop = {}});
+    Build b(Options{.keep_going = false, .on_stop = {}, .on_finish = {}});
     std::vector<std::string> order;
     gopp::sync::Mutex mu;
     auto log = [&](const std::string& s) {
@@ -214,7 +215,7 @@ TEST(ENGINE004, AJobCanHandItsDependentsToAnotherJob) {
 }
 
 TEST(ENGINE004, AFailedHandOverTargetCancelsTheDependents) {
-    Build b(Options{.keep_going = true, .on_stop = {}});
+    Build b(Options{.keep_going = true, .on_stop = {}, .on_finish = {}});
     JobId lookup = b.Add(job("lookup", [](JobContext& ctx) {
         ctx.HandOver(ctx.build().Add(job("exec", [](JobContext&) { return JobError{"boom"}; })));
         return JobError{};

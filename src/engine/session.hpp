@@ -22,6 +22,11 @@ struct SessionOptions {
     bool keep_going = false;
     bool force = false;  // jolt build --force: the requested task instances' jobs miss the cache (ENGINE-007)
     std::string salt;    // jolt build --salt: in every job's fingerprint (ENGINE-008)
+    // -v: 0 the default level, 1 verbose, 2 debug (ENGINE-006). The build's
+    // jolt.log always has the debug level.
+    int verbosity = 0;
+    // Whether builds write .jolt/log (ENGINE-006); jolt inspect and list don't.
+    bool logs = true;
     // Called before a recipe is parsed, with its workspace path; for tests.
     std::function<void(const std::string&)> before_parse;
     // Where ENGINE-006's lines and job output go; nowhere if empty.

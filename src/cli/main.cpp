@@ -48,6 +48,8 @@ int Main(std::vector<std::string> args, const std::filesystem::path& cwd, io::Wr
 
     BuildOptions bo;
     string salt;
+    isize verbosity = 0;
+    root->PersistentFlags()->CountVarP(&verbosity, "verbose", "v", "more output: -v verbose, -vv debug (repeatable)");
     auto build = cmd::New({
         .Use = "build [<request>...]",
         .Short = "Build tasks: jolt build lib:debug=true@linux-amd64-gcc",
@@ -57,6 +59,7 @@ int Main(std::vector<std::string> args, const std::filesystem::path& cwd, io::Wr
         .RunE = [&](cmd::Command& c, std::span<const string> a) -> error {
             bo.requests = strings(a);
             bo.salt = std::string(salt);
+            bo.verbosity = static_cast<int>(verbosity);
             if (c.Flags()->Changed("salt") && bo.salt.empty()) {
                 // An error before the build starts (ENGINE-008, ENGINE-003).
                 gopp::fmt::Println(err, "--salt needs a salt that isn't empty");

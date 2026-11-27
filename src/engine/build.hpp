@@ -4,6 +4,7 @@
 
 #include <gopp/sync.hpp>
 
+#include <chrono>
 #include <cstddef>
 #include <functional>
 #include <memory>
@@ -62,6 +63,7 @@ struct JobInfo {
     // sequence of events of the build (0 if it hasn't).
     std::size_t started = 0;
     std::size_t finished = 0;
+    std::chrono::steady_clock::time_point start_time{};  // when it started running
 };
 
 struct Options {
@@ -70,6 +72,9 @@ struct Options {
     // lock, so that jobs waiting for work that will now never run can stop
     // waiting.
     std::function<void()> on_stop;
+    // Called when a job finishes, outside the build's lock, with how long it
+    // ran (ENGINE-006).
+    std::function<void(const JobInfo&, std::chrono::steady_clock::duration)> on_finish;
 };
 
 // The result of a build (ENGINE-003).

@@ -15,6 +15,8 @@
 #include <gopp/sync.hpp>
 
 #include <algorithm>
+#include <chrono>
+#include <ctime>
 #include <format>
 #include <fstream>
 #include <map>
@@ -98,7 +100,10 @@ std::variant<Request, std::string> parseRequest(const std::string& s) {
 
 class Session {
 public:
-    explicit Session(const SessionOptions& opts) : opts_(opts), build_(Options{opts.keep_going, [this] { buildStopped(); }}) {}
+    explicit Session(const SessionOptions& opts)
+        : opts_(opts),
+          build_(Options{opts.keep_going, [this] { buildStopped(); },
+                         [this](const JobInfo& j, std::chrono::steady_clock::duration d) { jobFinished(j, d); }}) {}
 
     // jolt inspect (ENGINE-009): evaluates the request without looking up or
     // running any job, and without changing .jolt/out.
@@ -146,9 +151,8 @@ public:
         cpus_ = std::make_unique<CpuSlots>(opts_.cpu_slots_dir.empty() ? CpuSlots::DefaultDir() : opts_.cpu_slots_dir, opts_.cpus);
         executor_ = std::make_unique<Executor>(
             root_, *cache_, *cpus_, [this](const std::string& n) { return waitFor(hosts_, n); },
-            [this](const std::string& text) {
-                if (opts_.print) opts_.print(text);
-            });
+            [this](const std::string& text) { emit(0, text); }, [this](const std::string& line) { emit(2, line + "\n"); });
+        if (opts_.logs && !inspect_ && !list_) openLog();
         // .jolt/out holds only the requested artifacts of this build (ENGINE-004).
         if (!inspect_ && !list_) {
             std::error_code ec;
@@ -182,6 +186,7 @@ public:
         }
 
         res.report = build_.Run();
+        for (const auto& e : res.report.failed) logOnly(e.error + "\n");
         if (inspect_ && !inspectInstance_.empty() && res.report.succeeded) gatherInspection();
         // A component's file block that matched no source of any task it
         // generates, in this build (DSL-012).
@@ -278,6 +283,80 @@ private:
     std::map<std::string, dsl::TaskEvaluation::ComponentFile> componentFiles_;  // by location (DSL-012)
     bool inspect_ = false;
     bool list_ = false;  // jolt list (ENGINE-011)
+
+    // ---- output and logs (ENGINE-006)
+    gopp::sync::Mutex logMu_;
+    std::ofstream log_;                         // .jolt/log/<id>/jolt.log
+    fs::path logDir_;
+    std::map<JobId, std::string> lookupResults_;  // hit or miss
+
+    // A line at a level: printed if the build's level includes it, and always
+    // written to jolt.log.
+    void emit(int level, const std::string& text) {
+        {
+            std::lock_guard lock(logMu_);
+            if (log_.is_open()) {
+                log_ << text;
+                log_.flush();
+            }
+        }
+        if (level <= opts_.verbosity && opts_.print) opts_.print(text);
+    }
+    void logOnly(const std::string& text) {
+        std::lock_guard lock(logMu_);
+        if (log_.is_open()) log_ << text;
+    }
+
+    // The verbose level's line for a job that doesn't execute a command.
+    void jobFinished(const JobInfo& j, std::chrono::steady_clock::duration d) {
+        if (j.kind == "job") return;
+        std::string result;
+        if (j.kind == "lookup") {
+            std::lock_guard lock(logMu_);
+            if (auto it = lookupResults_.find(j.id); it != lookupResults_.end()) result = ": " + it->second;
+        }
+        double s = std::chrono::duration<double>(d).count();
+        emit(1, std::format("{} {} {}{} ({})\n", Name(j.state), j.kind, j.name, result,
+                            s < 10 ? std::format("{:.1f} s", s) : std::format("{:.0f} s", s)));
+    }
+
+    // .jolt/log/<id>/, with <id> the start time in UTC, and latest; only the
+    // 10 most recent are kept (ENGINE-006).
+    void openLog() {
+        std::error_code ec;
+        fs::path base = root_ / ".jolt" / "log";
+        fs::create_directories(base, ec);
+        std::time_t now = std::time(nullptr);
+        std::tm utc{};
+        ::gmtime_r(&now, &utc);
+        char stamp[32];
+        std::strftime(stamp, sizeof(stamp), "%Y%m%dT%H%M%SZ", &utc);
+        std::string id = stamp;
+        for (int n = 2; !fs::create_directory(base / id, ec); ++n) {
+            if (n > 1000) return;
+            id = std::format("{}-{}", stamp, n);
+        }
+        logDir_ = base / id;
+        log_.open(logDir_ / "jolt.log", std::ios::binary);
+        std::ofstream(base / "latest", std::ios::trunc) << id << "\n";
+        std::vector<std::string> dirs;
+        for (fs::directory_iterator it(base, ec), end; !ec && it != end; it.increment(ec)) {
+            if (it->is_directory(ec)) dirs.push_back(it->path().filename().string());
+        }
+        // Names are start times, so their order is the order builds started;
+        // -2, -3 come after the plain name of the same second.
+        std::sort(dirs.begin(), dirs.end(), [](const std::string& a, const std::string& b) {
+            auto key = [](const std::string& s) {
+                auto dash = s.find('-');
+                return std::pair(s.substr(0, dash), dash == std::string::npos ? 1 : std::stoi(s.substr(dash + 1)));
+            };
+            return key(a) < key(b);
+        });
+        while (dirs.size() > 10) {
+            fs::remove_all(base / dirs.front(), ec);
+            dirs.erase(dirs.begin());
+        }
+    }
     std::set<std::string> announced_;  // jobs a request names, whose cache hits are shown (ENGINE-010)
     bool inspectInfluences_ = false;
     bool inspectFound_ = false;
@@ -889,6 +968,11 @@ private:
             d.req.name = std::format("{} {} {}", name, job.kind, job.outputs.empty() ? std::string() : job.outputs.front());
             d.req.task = def.name;
             d.req.task_dir = fs::path(def.file).parent_path().generic_string();
+            if (!logDir_.empty()) {
+                // <config>/<task>/<kind>-<output>.log (ENGINE-006).
+                d.req.log_file = logDir_ / encode(cfg.name) / outName(def, params, cfg) /
+                                 (encode(job.kind + "-" + (job.outputs.empty() ? std::string() : job.outputs.front())) + ".log");
+            }
             d.req.params = params;
             d.req.config_reads = configReads;
             d.req.config = &cfg;
@@ -933,6 +1017,12 @@ private:
         return build_.Add(JobSpec{"lookup", name, std::move(deps), [this, id](JobContext& ctx) -> JobError {
             auto fp = fingerprintOf(id);
             if (fp.error) return fp.error;
+            auto result = [&](const char* r) {
+                std::lock_guard lock(logMu_);
+                lookupResults_[ctx.self()] = r;
+            };
+            if (fp.fingerprint && cache_->Contains(ident::Hex(*fp.fingerprint))) result("hit");
+            else result("miss");
             if (!fp.unknown.empty() && !fp.unknown.contains(id)) {
                 std::lock_guard lock(mu_);
                 std::vector<JobId> first;

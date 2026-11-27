@@ -69,6 +69,8 @@ struct RunRequest {
     // jolt inspect (ENGINE-009): look up without counting a use or
     // reordering include records, and return the influences.
     bool inspect = false;
+    // Where its complete stdout and stderr are logged, if anywhere (ENGINE-006).
+    std::optional<std::filesystem::path> log_file;
     std::string taint;  // jolt build --force, for a requested task instance's job (ENGINE-007)
     // For a C/C++ primitive in a configuration with toolchain.task (DSL-016).
     std::optional<TaskToolchain> task_toolchain;
@@ -107,8 +109,8 @@ public:
     using HostLookup = std::function<std::optional<dsl::HostDef>(const std::string&)>;
 
     Executor(std::filesystem::path root, cache::LocalCache& cache, CpuSlots& cpus, HostLookup hosts,
-             std::function<void(const std::string&)> print)
-        : root_(std::move(root)), cache_(cache), cpus_(cpus), hosts_(std::move(hosts)), print_(std::move(print)) {}
+             std::function<void(const std::string&)> print, std::function<void(const std::string&)> debug = {})
+        : root_(std::move(root)), cache_(cache), cpus_(cpus), hosts_(std::move(hosts)), print_(std::move(print)), debug_(std::move(debug)) {}
 
     RunResult Run(const RunRequest& req);
 
@@ -130,6 +132,10 @@ private:
     CpuSlots& cpus_;
     HostLookup hosts_;
     std::function<void(const std::string&)> print_;
+    std::function<void(const std::string&)> debug_;  // the debug level's lines (ENGINE-006)
+    void debug(const std::string& line) const {
+        if (debug_) debug_(line);
+    }
 
     gopp::sync::Mutex mu_;
     gopp::sync::Mutex discoverMu_;  // held while a toolchain is discovered

@@ -14,6 +14,7 @@ struct BuildOptions {
     bool keep_going = false;            // --keep-going (ENGINE-003)
     bool force = false;                 // --force (ENGINE-007)
     std::string salt;                   // --salt (ENGINE-008)
+    int verbosity = 0;                  // -v (ENGINE-006)
 };
 
 // Runs jolt build from directory cwd. Returns the exit code (ENGINE-003):

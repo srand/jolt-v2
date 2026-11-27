@@ -483,17 +483,25 @@ RunResult Executor::Run(const RunRequest& req) {
         if (matched) {
             if (req.inspect) res.include_record = *matched;
             else cache_.MatchedIncludeRecord(fp, *matched);
+            if (!req.inspect) {
+                std::string rec;
+                for (const auto& h : *matched) rec += std::format(" {} {}", h.path, ident::Hex(h.hash));
+                debug(std::format("lookup {}: include record matched:{}", req.name, rec));
+            }
             res.fingerprint = ident::CompileFingerprint(base, *matched);
             fp = ident::Hex(res.fingerprint);
         } else if (req.lookup_only) {
+            if (!req.inspect) debug(std::format("lookup {}: base fingerprint {}: no include record matches; known once it has run", req.name, fp));
             res.unknown = true;
             return res;
         }
     }
     if (req.inspect ? cache_.Contains(fp) : cache_.Has(fp)) {
         res.hit = true;
+        if (!req.inspect) debug(std::format("lookup {}: fingerprint {}: hit", req.name, fp));
         return res;
     }
+    if (!req.inspect && req.lookup_only) debug(std::format("lookup {}: fingerprint {}: miss", req.name, fp));
     if (req.lookup_only) return res;
 
     // ---- staging and execution (ENGINE-005, SANDBOX-001)
@@ -770,8 +778,25 @@ RunResult Executor::Run(const RunRequest& req) {
         }
     }
 
+    if (debug_) {
+        std::string cmd, env, ro, rw;
+        for (const auto& a : spec.argv) cmd += (cmd.empty() ? "" : " ") + a;
+        for (const auto& [k, v] : spec.env) env += std::format("\n  {}={}", k, v);
+        for (const auto& m : spec.mounts) (m.writable ? rw : ro) += "\n  " + m.path.string();
+        debug(std::format("run {}\ncommand: {}\nworking directory: {}\nenvironment:{}\nreads:{}\nwrites:{}\n  {}\n  {}", req.name, cmd,
+                          spec.cwd.string(), env, ro, rw, spec.tmp.string(), spec.home.string()));
+    }
     auto start = std::chrono::steady_clock::now();
     sandbox::Result r = sandbox::Run(spec);
+    // Paths of the fixed workspace path point at the client's checkout
+    // (ENGINE-006, CXX-001); the stored output keeps what the job printed.
+    std::string stored = r.output;
+    for (std::size_t at; (at = r.output.find("/jolt/ws/")) != std::string::npos;) r.output.replace(at, 8, root_.string());
+    if (req.log_file) {
+        std::error_code lec;
+        fs::create_directories(req.log_file->parent_path(), lec);
+        std::ofstream(*req.log_file, std::ios::binary) << r.output;
+    }
     std::string took = seconds(std::chrono::steady_clock::now() - start);
     if (r.error) {
         res.error = std::format("{}: {}", req.name, *r.error);
@@ -834,7 +859,7 @@ RunResult Executor::Run(const RunRequest& req) {
         res.fingerprint = ident::CompileFingerprint(base, record);
         fp = ident::Hex(res.fingerprint);
     }
-    if (auto e = cache_.Store(fp, stage / "out", files, r.output)) {
+    if (auto e = cache_.Store(fp, stage / "out", files, stored)) {
         res.error = std::format("{}: {}", req.name, *e);
         return res;
     }

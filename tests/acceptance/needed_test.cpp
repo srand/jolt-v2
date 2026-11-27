@@ -10,6 +10,8 @@
 #include <gtest/gtest.h>
 
 #include <cstdlib>
+#include <ctime>
+#include <format>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
@@ -86,9 +88,11 @@ config linux-amd64-gcc {
         ss << f.rdbuf();
         return ss.str();
     }
+    int verbosity = 0;
     SessionResult run(std::vector<std::string> requests, bool force = false, std::string salt = {}) {
         printed.clear();
         SessionOptions o;
+        o.verbosity = verbosity;
         o.force = force;
         o.salt = std::move(salt);
         o.cwd = ws;
@@ -463,4 +467,114 @@ TEST_F(NeededTest, ENGINE012_S05_AnArtifactARunningBuildHoldsIsKept) {
     EXPECT_TRUE(cached(cache, libFp));
     EXPECT_FALSE(cached(cache, fingerprint(b, "app@linux-amd64-gcc")));
     EXPECT_NE(c.out.find("kept " + libFp), std::string::npos) << c.out;
+}
+
+namespace {
+
+std::vector<std::string> logDirs(const fs::path& ws) {
+    std::vector<std::string> out;
+    std::error_code ec;
+    for (fs::directory_iterator it(ws / ".jolt/log", ec), end; !ec && it != end; it.increment(ec)) {
+        if (it->is_directory()) out.push_back(it->path().filename().string());
+    }
+    std::sort(out.begin(), out.end());
+    return out;
+}
+
+std::string slurp(const fs::path& p) {
+    std::ifstream f(p, std::ios::binary);
+    std::stringstream ss;
+    ss << f.rdbuf();
+    return ss.str();
+}
+
+}  // namespace
+
+TEST_F(NeededTest, ENGINE006_S12_TheVerboseLevelShowsTheJobsThatDontExecuteCommands) {
+    verbosity = 1;
+    auto r = run({"app"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    EXPECT_NE(printed.find("succeeded parse lib/jolt.build ("), std::string::npos) << printed;
+    EXPECT_NE(printed.find("succeeded instantiate lib:debug=false:name=@linux-amd64-gcc ("), std::string::npos) << printed;
+    EXPECT_NE(printed.find("succeeded lookup " + appLink + ": miss ("), std::string::npos) << printed;
+}
+
+TEST_F(NeededTest, ENGINE006_S13_TheDefaultLevelDoesntShowThem) {
+    auto r = run({"app"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    EXPECT_EQ(printed.find(" parse "), std::string::npos) << printed;
+    EXPECT_EQ(printed.find(" lookup "), std::string::npos) << printed;
+    EXPECT_EQ(printed.find("instantiate"), std::string::npos) << printed;
+}
+
+TEST_F(NeededTest, ENGINE006_S14_TheDebugLevelShowsFingerprintsAndLookupResults) {
+    ASSERT_EQ(run({"app"}).exit_code, 0);
+    verbosity = 2;
+    auto r = run({"app"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    EXPECT_NE(printed.find("lookup " + appLink + ": fingerprint " + fingerprint(r, "app@linux-amd64-gcc") + ": hit"), std::string::npos) << printed;
+}
+
+TEST_F(NeededTest, ENGINE006_S15_TheDebugLevelShowsCommandsAndTheirSandbox) {
+    verbosity = 2;
+    auto r = run({"app"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    auto at = printed.find("run " + appLink + "\ncommand: ");
+    ASSERT_NE(at, std::string::npos) << printed;
+    EXPECT_LT(at, printed.find("succeeded " + appLink)) << printed;
+    std::string block = printed.substr(at, printed.find("succeeded " + appLink) - at);
+    EXPECT_NE(block.find("working directory: " + (ws / "app").string()), std::string::npos) << block;
+    EXPECT_NE(block.find("\nenvironment:\n  PATH="), std::string::npos) << block;
+    EXPECT_NE(block.find("\nreads:"), std::string::npos) << block;
+    EXPECT_NE(block.find("\nwrites:"), std::string::npos) << block;
+}
+
+TEST_F(NeededTest, ENGINE006_S16_JoltLogAlwaysHasTheDebugLevel) {
+    auto r = run({"app"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    EXPECT_EQ(printed.find("fingerprint "), std::string::npos) << printed;
+    std::string id = slurp(ws / ".jolt/log/latest");
+    id.erase(id.find_last_not_of('\n') + 1);
+    std::string log = slurp(ws / ".jolt/log" / id / "jolt.log");
+    EXPECT_NE(log.find("lookup " + appLink + ": fingerprint "), std::string::npos) << log;
+    EXPECT_NE(log.find("run " + appLink + "\ncommand: "), std::string::npos) << log;
+    EXPECT_NE(log.find("succeeded " + appLink), std::string::npos) << log;
+}
+
+TEST_F(NeededTest, ENGINE006_S08_ABuildsLogsAreKeptUnderJoltLog) {
+    auto r = run({"app"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    auto dirs = logDirs(ws);
+    ASSERT_EQ(dirs.size(), 1u);
+    EXPECT_EQ(dirs[0].size(), 16u) << dirs[0];  // YYYYMMDDTHHMMSSZ
+    EXPECT_EQ(slurp(ws / ".jolt/log/latest"), dirs[0] + "\n");
+    EXPECT_TRUE(fs::is_regular_file(ws / ".jolt/log" / dirs[0] / "linux-amd64-gcc/app/job-app.log"));
+}
+
+TEST_F(NeededTest, ENGINE006_S09_TwoBuildsInTheSameSecondGetSeparateLogDirectories) {
+    // Builds a second apart can't be forced; pre-create every name of the
+    // next few seconds, so the build has to take the next free -N.
+    std::time_t now = std::time(nullptr);
+    for (int k = 0; k < 5; ++k) {
+        std::time_t t = now + k;
+        std::tm utc{};
+        ::gmtime_r(&t, &utc);
+        char stamp[32];
+        std::strftime(stamp, sizeof(stamp), "%Y%m%dT%H%M%SZ", &utc);
+        fs::create_directories(ws / ".jolt/log" / stamp);
+    }
+    auto r = run({"app"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    std::string id = slurp(ws / ".jolt/log/latest");
+    EXPECT_NE(id.find("-2"), std::string::npos) << id;
+}
+
+TEST_F(NeededTest, ENGINE006_S10_OnlyThe10MostRecentBuildsLogsAreKept) {
+    for (int k = 0; k < 10; ++k) fs::create_directories(ws / ".jolt/log" / std::format("20200101T0000{:02}Z", k));
+    auto r = run({"app"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    auto dirs = logDirs(ws);
+    EXPECT_EQ(dirs.size(), 10u);
+    EXPECT_EQ(std::find(dirs.begin(), dirs.end(), "20200101T000000Z"), dirs.end());
+    EXPECT_NE(std::find(dirs.begin(), dirs.end(), "20200101T000001Z"), dirs.end());
 }

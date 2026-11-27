@@ -64,6 +64,7 @@ void Build::startReadyLocked() {
         if (stopped_ && !job->spec.runs_after_stop) continue;
         job->info.state = State::running;
         job->info.started = ++seq_;
+        job->info.start_time = std::chrono::steady_clock::now();
         ++active_;
         JobId id = job->info.id;
         auto run = job->spec.run;
@@ -97,7 +98,16 @@ void Build::stopLocked() {
 }
 
 void Build::finish(JobId id, JobError err) {
-    if (finishLocked(id, std::move(err)) && opts_.on_stop) opts_.on_stop();
+    bool stopping = finishLocked(id, std::move(err));
+    if (opts_.on_finish) {
+        JobInfo info;
+        {
+            std::lock_guard lock(mu_);
+            info = jobs_[id]->info;
+        }
+        opts_.on_finish(info, std::chrono::steady_clock::now() - info.start_time);
+    }
+    if (stopping && opts_.on_stop) opts_.on_stop();
 }
 
 // Whether this made the build stop.
