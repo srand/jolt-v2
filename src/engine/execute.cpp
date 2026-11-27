@@ -709,7 +709,12 @@ RunResult Executor::Run(const RunRequest& req) {
         else it->second = it->second.empty() ? joined : joined + ":" + it->second;
     }
     // Commands don't create the directories of their outputs.
-    for (const auto& o : job.outputs) fs::create_directories((stage / "out" / o).parent_path(), ec);
+    // (Only the parent of an output directory: the command creates the
+    // directory itself, DSL-008.)
+    for (const auto& o : job.outputs) {
+        fs::path p = stage / "out" / (o.ends_with("/") ? o.substr(0, o.size() - 1) : o);
+        fs::create_directories(p.parent_path(), ec);
+    }
     // The directory of the recipe that defines its task (CXX-001).
     spec.cwd = (root_ / req.task_dir).lexically_normal();
     spec.tmp = stage / "tmp";
@@ -739,7 +744,22 @@ RunResult Executor::Run(const RunRequest& req) {
         print_(report("failed", req.name, took, r.output));
         return res;
     }
+    // The files it stores: its output files, and every file below its
+    // output directories (DSL-008).
+    std::vector<std::string> files;
     for (const auto& o : job.outputs) {
+        if (o.ends_with("/")) {
+            if (!fs::is_directory(stage / "out" / o, ec)) {
+                res.error = std::format("{}: the declared output directory \"{}\" is missing", req.name, o);
+                print_(report("failed", req.name, took, r.output));
+                return res;
+            }
+            for (auto it = fs::recursive_directory_iterator(stage / "out" / o, ec); !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
+                if (it->is_regular_file(ec)) files.push_back(fs::relative(it->path(), stage / "out").generic_string());
+            }
+            continue;
+        }
+        files.push_back(o);
         if (!fs::is_regular_file(stage / "out" / o, ec)) {
             res.error = std::format("{}: the declared output \"{}\" is missing", req.name, o);
             print_(report("failed", req.name, took, r.output));
@@ -775,7 +795,7 @@ RunResult Executor::Run(const RunRequest& req) {
         res.fingerprint = ident::CompileFingerprint(base, record);
         fp = ident::Hex(res.fingerprint);
     }
-    if (auto e = cache_.Store(fp, stage / "out", job.outputs, r.output)) {
+    if (auto e = cache_.Store(fp, stage / "out", files, r.output)) {
         res.error = std::format("{}: {}", req.name, *e);
         return res;
     }

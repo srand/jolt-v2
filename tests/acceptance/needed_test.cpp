@@ -292,3 +292,61 @@ TEST_F(NeededTest, ENGINE008_S05_SaltAndForceTogether) {
     ASSERT_EQ(r.exit_code, 0) << errors(r);
     EXPECT_EQ(jobsOf(r, "job"), std::vector<std::string>{appLink});
 }
+
+TEST_F(NeededTest, DSL008_S13_AJobOutputsAWholeDirectory) {
+    // A tarball whose entries are below sdk/.
+    fs::create_directories(ws.parent_path() / "tree/sdk/sub");
+    std::ofstream(ws.parent_path() / "tree/sdk/a.txt") << "alpha\n";
+    std::ofstream(ws.parent_path() / "tree/sdk/sub/b.txt") << "beta\n";
+    fs::create_directories(ws / "sdk");
+    std::string tar = "tar -cf '" + (ws / "sdk/sdk.tar").string() + "' -C '" + (ws.parent_path() / "tree").string() + "' sdk";
+    ASSERT_EQ(std::system(tar.c_str()), 0);
+    write("build/rules/unpack.rules", R"(host sh
+host tar
+
+rule unpack {
+  param tarball: path
+  use host.tar
+  use host.sh
+  job {
+    inputs  = [tarball]
+    outputs = ["sdk/"]
+    run     = ["${host.tar}", "-xf", tarball, "-C", "${out}"]
+  }
+  job {
+    inputs  = outputs("/")
+    outputs = ["both.txt"]
+    run     = ["${host.sh}", "-c", "read a < \"$0/a.txt\"; read b < \"$0/sub/b.txt\"; echo \"$a $b\" > ${out}/both.txt"] + outputs("/")
+  }
+  export out { files = outputs(".txt") }
+  export sdk { files = outputs("/") }
+}
+)");
+    write("build/rules/test.rules", std::string(rules).substr(std::string("host sh\n\n").size()));
+    write("sdk/jolt.build", "task sdk {\n  use rule.unpack\n  tarball = \"sdk.tar\"\n}\n");
+    auto r = run({"sdk"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_EQ(read(ws / ".jolt/out/linux-amd64-gcc/sdk/out/both.txt"), "alpha beta\n");
+    EXPECT_EQ(read(ws / ".jolt/out/linux-amd64-gcc/sdk/sdk/sdk/sub/b.txt"), "beta\n");
+    // From the cache, the same.
+    auto again = run({"sdk"});
+    ASSERT_EQ(again.exit_code, 0) << errors(again);
+    EXPECT_TRUE(jobsOf(again, "job").empty());
+    EXPECT_EQ(read(ws / ".jolt/out/linux-amd64-gcc/sdk/sdk/sdk/a.txt"), "alpha\n");
+}
+
+TEST_F(NeededTest, DSL008_AMissingOutputDirectoryFailsTheJob) {
+    write("build/rules/nodir.rules", R"(rule nodir {
+  use host.sh
+  job {
+    outputs = ["d/"]
+    run     = ["${host.sh}", "-c", "true"]
+  }
+  export out { files = outputs("/") }
+}
+)");
+    write("nodir/jolt.build", "task nodir {\n  use rule.nodir\n}\n");
+    auto r = run({"nodir"});
+    EXPECT_EQ(r.exit_code, 1);
+    EXPECT_NE(errors(r).find("the declared output directory \"d/\" is missing"), std::string::npos) << errors(r);
+}

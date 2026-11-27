@@ -662,7 +662,8 @@ private:
                     if (!o.IsPlainString()) fail(file, f.value->pos, "outputs are plain paths relative to ${out}, without placeholders");
                     auto norm = ResolvePath("", o.Plain());
                     if (!norm || norm->empty()) fail(file, f.value->pos, std::format("the output \"{}\" must stay inside the job's ${{out}}", o.Plain()));
-                    j.outputs.push_back(*norm);
+                    // A trailing "/" makes it a directory output (DSL-008).
+                    j.outputs.push_back(o.Plain().ends_with("/") ? *norm + "/" : *norm);
                 }
             } else if (field == "run") {
                 Value v = evalField(std::nullopt);

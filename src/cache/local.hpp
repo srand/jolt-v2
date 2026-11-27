@@ -69,7 +69,8 @@ public:
     // corrupt artifact is removed, and the error says so (CACHE-001).
     std::optional<std::string> Extract(const std::string& fp, const std::filesystem::path& dest);
     // Copies one file of the artifact (path relative to its root) to dest,
-    // checking its hash as Extract does.
+    // checking its hash as Extract does. A path that ends with "/" is a
+    // directory output (DSL-008): every file below it is copied below dest.
     std::optional<std::string> ExtractFile(const std::string& fp, const std::string& path, const std::filesystem::path& dest);
 
     // The include records of a compile's base fingerprint (IDENT-002), the

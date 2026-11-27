@@ -235,6 +235,15 @@ std::optional<std::string> LocalCache::Extract(const std::string& fp, const fs::
 std::optional<std::string> LocalCache::ExtractFile(const std::string& fp, const std::string& path, const fs::path& dest) {
     auto r = Read(fp);
     if (auto* e = std::get_if<std::string>(&r)) return *e;
+    if (path.ends_with("/")) {
+        std::error_code ec;
+        fs::create_directories(dest, ec);
+        for (const auto& f : std::get<Artifact>(r).files) {
+            if (!f.path.starts_with(path)) continue;
+            if (auto e = ExtractFile(fp, f.path, dest / f.path.substr(path.size()))) return e;
+        }
+        return std::nullopt;
+    }
     for (const auto& f : std::get<Artifact>(r).files) {
         if (f.path != path) continue;
         fs::path from = artifactDir(fp) / "files" / f.path;
