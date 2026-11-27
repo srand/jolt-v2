@@ -16,7 +16,7 @@
     "A compile of a C source gets c_std as its std and cflags as its flags, a compile of a C++ source gets cxx_std and cxxflags, and an assembly source gets neither. Every compile gets the task's optimize, debug_info and warnings (CXX-004).",
     "The rule defines the headers artifact with the fields files (list<path>, the task's headers), incpaths (list<path>) and defines (list<string>); an export headers block that sets incpaths and defines adds to it. It is transitive except through a private dependency (DSL-009). Compiles of dependent tasks wait for it, but not for the library's objects.",
     "A static library is built by one cxx.archive job into the archive artifact, with the fields files (the archive: lib<task>.a, or <task>.lib with msvc) and libs (the task's libs). The archive artifact is transitive except through a private dependency.",
-    "A shared library is built by one cxx.link job into the shared artifact, with the fields files (lib<task>.so on Linux, lib<task>.dylib on macOS, <task>.dll and its import library <task>.lib on Windows) and libs. It is linked with the archives and shared libraries of its dependencies (deps.archive and deps.shared), its libs and its ldflags. Every compile of a shared library is position-independent.",
+    "A shared library is built by one cxx.link job into the shared artifact, with the fields files (lib<task>.so on Linux, lib<task>.dylib on macOS, <task>.dll and its import library <task>.lib on Windows), libs, and runtime: the shared libraries it needs at run time, which are the files and runtime of its deps.shared. It is linked with the archives and shared libraries of its dependencies (deps.archive and deps.shared), its libs and its ldflags. Every compile of a shared library is position-independent.",
     "The archives that a shared library is linked with are not passed further up through it: a task that depends on the shared library sees its shared artifact, not those archives.",
     "On Linux a shared library's soname is lib<task>.so, and on macOS its install name is @rpath/lib<task>.dylib. With visibility = default it exports every global symbol, on Windows too (as CMake's WINDOWS_EXPORT_ALL_SYMBOLS). With visibility = hidden it exports only symbols the code marks for export.",
     "In file names, characters of the task name that a file name can't hold are percent-encoded as in ENGINE-004."
@@ -30,7 +30,8 @@
     "CXX-002-S05",
     "CXX-002-S06",
     "CXX-002-S07",
-    "CXX-002-S08"
+    "CXX-002-S08",
+    "CXX-002-S09"
   ],
   "contracts": [],
   "decisions": [

@@ -76,3 +76,9 @@ Feature: Build a static or shared C/C++ library with rule.cxx.library
     When the task "app" is evaluated
     Then "app" sees the shared artifact of "lib"
     And "app" doesn't see the archive artifact of "base"
+
+  @CXX-002-S09
+  Scenario: A shared library names the shared libraries it needs at run time
+    Given the task "lib" sets shared = true and requires a shared library "net", which requires a shared library "zip"
+    When the task "lib" is evaluated
+    Then the runtime of the shared artifact of "lib" is "libnet.so" and "libzip.so"
