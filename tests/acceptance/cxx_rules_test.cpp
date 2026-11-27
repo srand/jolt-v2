@@ -575,3 +575,27 @@ TEST_F(CxxRulesTest, CXX003_AnExecutableOfADottedTaskNameIsItsProgram) {
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
     EXPECT_EQ(runProgram(ws / ".jolt/out/linux-amd64-gcc/my.app/bin/my.app"), "42\n");
 }
+
+TEST_F(CxxRulesTest, DSL004_S06_ADottedTaskNameIsRequiredAndBuiltByItsFullName) {
+    write("lib/jolt.build", "task jolt.lib {\n  use rule.cxx.library\n  sources = glob(\"src/*.cpp\")\n  headers = glob(\"include/**/*.h\")\n  export headers { incpaths = [\"include\"] }\n}\n");
+    write("app/jolt.build", "task jolt.cli {\n  use rule.cxx.executable\n  requires = [jolt.lib]\n  sources  = [\"main.cpp\"]\n}\n");
+    write("app/main.cpp", "#include \"lib/lib.h\"\nint main() { return a() - 1; }\n");
+    auto r = run({"jolt.cli"}, true);
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_NE(instance(r, "jolt.cli@linux-amd64-gcc"), nullptr);
+    EXPECT_NE(instance(r, "jolt.lib@linux-amd64-gcc"), nullptr);
+}
+
+TEST_F(CxxRulesTest, CXX003_S06_AnExecutableCanBeNamedApartFromItsTask) {
+    write("app/jolt.build", "task jolt.cli {\n  use rule.cxx.executable\n  requires = [util]\n  sources  = [\"main.cpp\"]\n  name     = \"jolt\"\n}\n");
+    auto r = run({"jolt.cli"}, true);
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_EQ(runProgram(ws / ".jolt/out/linux-amd64-gcc/jolt.cli/bin/jolt"), "42\n");
+}
+
+TEST_F(CxxRulesTest, CXX002_S10_ALibraryCanBeNamedApartFromItsTask) {
+    write("lib/jolt.build", "task jolt.lib {\n  use rule.cxx.library\n  sources  = glob(\"src/*.cpp\")\n  headers  = glob(\"include/**/*.h\")\n  incpaths = [\"include\"]\n  name     = \"jolt\"\n}\n");
+    auto r = run({"jolt.lib"}, true);
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_TRUE(fs::is_regular_file(ws / ".jolt/out/linux-amd64-gcc/jolt.lib/archive/libjolt.a"));
+}

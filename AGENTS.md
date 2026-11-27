@@ -45,8 +45,8 @@ reference for the gates.
 
 ```sh
 jolt build jolt                         # legacy Jolt builds the new jolt: artifacts/jolt/bin/jolt
-artifacts/jolt/bin/jolt build           # the new jolt builds jolt and jolttests into .jolt/out
-.jolt/out/linux-amd64-gcc/jolttests/bin/jolttests
+artifacts/jolt/bin/jolt build           # the new jolt builds jolt.cli and jolt.tests into .jolt/out
+.jolt/out/linux-amd64-gcc/jolt.tests/bin/jolt.tests
 ```
 
 Sources are in `src/<area>/`, tests in `tests/<area>/`. Tests for a scenario

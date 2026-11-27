@@ -44,7 +44,8 @@ const std::vector<FieldDecl> compileFields = {
 
 const std::vector<FieldDecl> archiveFields = {
     field("objects", paths(), {}, true),
-    field("output", str()),  // lib<task>.a by default
+    field("name", str()),    // names the file; the task's name if empty (CXX-002)
+    field("output", str()),  // lib<name>.a by default
 };
 
 const std::vector<FieldDecl> linkFields = {
@@ -56,7 +57,8 @@ const std::vector<FieldDecl> linkFields = {
     field("libs", strings()),
     field("ldflags", strings()),
     field("debug_info", boolean()),
-    field("output", str()),  // <task>, or lib<task>.so for a shared library, by default
+    field("name", str()),    // names the file; the task's name if empty (CXX-002, CXX-003)
+    field("output", str()),  // <name>, or lib<name>.so for a shared library, by default
 };
 
 const std::vector<FieldDecl> noFields;
@@ -196,9 +198,15 @@ std::string encoded(const std::string& s) {
     return out;
 }
 
+// The name a library's or executable's files are named after.
+std::string nameOf(const FieldValues& f, const Context& ctx) {
+    std::string n = getString(f, "name");
+    return n.empty() ? ctx.task_name : n;
+}
+
 std::variant<Command, std::string> archive(const FieldValues& f, const Context& ctx) {
     Command c;
-    std::string out = getString(f, "output", "lib" + encoded(ctx.task_name) + ".a");
+    std::string out = getString(f, "output", "lib" + encoded(nameOf(f, ctx)) + ".a");
     c.outputs.push_back(out);
     // ar in deterministic mode: no timestamps, owners or modes (CXX-004).
     c.run.push_back(withPlaceholder("", "toolchain.ar"));
@@ -215,7 +223,8 @@ std::variant<Command, std::string> link(const FieldValues& f, const Context& ctx
     Command c;
     bool shared = getString(f, "type", "executable") == "shared";
     std::string ext = ctx.target_os == "macos" ? ".dylib" : ".so";
-    std::string out = getString(f, "output", shared ? "lib" + encoded(ctx.task_name) + ext : encoded(ctx.task_name));
+    std::string base = encoded(nameOf(f, ctx));
+    std::string out = getString(f, "output", shared ? "lib" + base + ext : base);
     c.outputs.push_back(out);
     // The C++ driver if any of its objects was compiled as C++ (CXX-004).
     bool cxx = false;

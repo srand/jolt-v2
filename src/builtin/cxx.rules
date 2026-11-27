@@ -18,6 +18,7 @@ rule cxx.library {
   param visibility: string in ["default", "hidden"] = "default"
   param ldflags: list<string> = []
   param libs: list<string> = []
+  param name: string = ""
 
   export headers {
     files: list<path>     = headers
@@ -43,7 +44,10 @@ rule cxx.library {
 
   switch shared {
     case false {
-      job cxx.archive { objects = outputs(".o") }
+      job cxx.archive {
+        objects = outputs(".o")
+        name    = name
+      }
       export archive {
         files = outputs(".a")
         libs  = libs
@@ -52,6 +56,7 @@ rule cxx.library {
     case true {
       job cxx.link {
         type        = "shared"
+        name        = name
         objects     = outputs(".o")
         archives    = deps.archive.files
         shared_libs = deps.shared.files
@@ -84,6 +89,7 @@ rule cxx.executable {
   param warnings: string in ["default", "all", "error"] = "default"
   param ldflags: list<string> = []
   param libs: list<string> = []
+  param name: string = ""
 
   for each s in sources {
     job cxx.compile {
@@ -100,6 +106,7 @@ rule cxx.executable {
   }
 
   job cxx.link {
+    name        = name
     objects     = outputs(".o")
     archives    = deps.archive.files
     shared_libs = deps.shared.files

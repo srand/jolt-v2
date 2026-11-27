@@ -2,9 +2,10 @@
 # build.jolt stays the reference (ADR-0002).
 
 # Everything of Jolt but main(), shared by the client and the tests.
-task joltlib {
+task jolt.lib {
   use rule.cxx.library
   requires = [gopp, blake3]
+  name     = "jolt"
   sources  = glob("src/*/*.cpp")
   # src/builtin/builtin.cpp embeds the builtin rules with #embed.
   headers  = glob("src/*/*.hpp", "src/builtin/*.rules")
@@ -16,9 +17,10 @@ task joltlib {
 }
 
 # The jolt client.
-task jolt {
+task jolt.cli {
   use rule.cxx.executable
-  requires = [joltlib]
+  requires = [jolt.lib]
+  name     = "jolt"
   sources  = glob("cmd/jolt/*.cpp")
   cxx_std  = "c++26"
   optimize = "speed"
@@ -28,9 +30,9 @@ task jolt {
 }
 
 # The unit test program.
-task jolttests {
+task jolt.tests {
   use rule.cxx.executable
-  requires = [joltlib, syslib.googletest]
+  requires = [jolt.lib, syslib.googletest]
   sources  = ["tests/main.cpp"] + glob("tests/*/*.cpp")
   headers  = glob("tests/*/*.hpp")
   incpaths = ["tests"]
@@ -42,5 +44,5 @@ task jolttests {
 }
 
 task default {
-  requires = [jolt, jolttests]
+  requires = [jolt.cli, jolt.tests]
 }
