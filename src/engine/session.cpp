@@ -47,12 +47,20 @@ std::optional<std::string> readFile(const fs::path& p) {
 }
 
 // Parses one recipe file and checks its format (DSL-001, DSL-017).
-std::variant<dsl::File, std::string> parseRecipe(const fs::path& root, const std::string& rel) {
-    auto text = readFile(root / rel);
+std::variant<dsl::File, std::string> parseRecipe(const fs::path& root, const std::string& rel, const std::map<std::string, std::string>& sources) {
+    std::optional<std::string> text;
+    auto editor = sources.find(rel);
+    if (editor != sources.end()) {
+        text = editor->second;
+    } else {
+        text = readFile(root / rel);
+    }
     if (!text) return rel + ": can't read the file";
     dsl::SourceFile src{rel, *text, dsl::KindOf(rel)};
     dsl::ParseResult r = dsl::Parse(src);
     if (r.error) return r.error->String();
+    // An editor reports its own text's format apart (IDE-001).
+    if (editor != sources.end()) return std::move(*r.file);
     auto formatted = dsl::Format(*r.file);
     if (auto* e = std::get_if<dsl::Error>(&formatted)) return e->String();
     if (std::get<std::string>(formatted) != src.text) {
@@ -115,6 +123,7 @@ public:
         inspectInfluences_ = influences;
     }
     void SetList() { list_ = true; }
+    void SetCheck(std::string file) { check_ = std::move(file); }
     std::vector<std::string> TaskNames() {
         std::lock_guard lock(mu_);
         std::vector<std::string> out;
@@ -137,7 +146,7 @@ public:
         }
 
         // jolt.workspace (DSL-011, DSL-005).
-        auto ws = parseRecipe(root_, "jolt.workspace");
+        auto ws = parseRecipe(root_, "jolt.workspace", opts_.sources);
         if (auto* e = std::get_if<std::string>(&ws)) return early(1, *e);
         const dsl::File& wsFile = std::get<dsl::File>(ws);
         auto settings = dsl::LoadWorkspaceSettings(wsFile);
@@ -147,7 +156,9 @@ public:
         if (auto* e = std::get_if<dsl::Error>(&configs)) return early(1, e->String());
         configs_ = std::get<std::map<std::string, dsl::Config>>(configs);
 
-        // The local cache (CACHE-001) and the executor of jobs.
+        // The local cache (CACHE-001) and the executor of jobs; diagnostics
+        // need neither and must not touch the cache (IDE-001).
+        if (!check_) {
         auto lc = cache::LocalCache::Open(opts_.cache_dir.empty() ? cache::DefaultDirectory() : opts_.cache_dir);
         if (auto* e = std::get_if<std::string>(&lc)) return early(1, *e);
         cache_ = std::move(std::get<std::unique_ptr<cache::LocalCache>>(lc));
@@ -160,6 +171,7 @@ public:
         if (!inspect_ && !list_) {
             std::error_code ec;
             fs::remove_all(root_ / ".jolt" / "out", ec);
+        }
         }
 
         // The builtin rules (CXX-002, CXX-003).
@@ -176,7 +188,9 @@ public:
         }
 
         startDiscovery();
-        if (list_) {
+        if (check_) {
+            addCheck();
+        } else if (list_) {
             // jolt list: every recipe parsed, nothing instantiated (ENGINE-011).
         } else if (requests.empty()) {
             Request def;
@@ -184,7 +198,7 @@ public:
             def.task = "default";
             addRequest(def, /*is_default=*/true);
         }
-        if (!list_) {
+        if (!list_ && !check_) {
             for (const auto& r : requests) addRequest(r, false);
         }
 
@@ -304,6 +318,7 @@ private:
     std::map<std::string, dsl::TaskEvaluation::ComponentFile> componentFiles_;  // by location (DSL-012)
     bool inspect_ = false;
     bool list_ = false;  // jolt list (ENGINE-011)
+    std::optional<std::string> check_;  // jolt lsp's diagnostics of this recipe (IDE-001)
 
     // ---- output and logs (ENGINE-006)
     gopp::sync::Mutex logMu_;
@@ -585,7 +600,7 @@ private:
                 ~Done() { s->parsingDone(); }
             } done{this};
             if (opts_.before_parse) opts_.before_parse(rel);
-            auto r = parseRecipe(root_, rel);
+            auto r = parseRecipe(root_, rel, opts_.sources);
             if (auto* e = std::get_if<std::string>(&r)) return *e;
             auto file = std::make_shared<const dsl::File>(std::move(std::get<dsl::File>(r)));
             if (file->kind == dsl::FileKind::rules) return registerRules(file);
@@ -670,6 +685,17 @@ private:
         o.job_added = [this] { parsingStarted(); };
         o.job_done = [this] { parsingDone(); };
         AddDiscovery(build_, std::move(o));
+        // Recipes only an editor has, not yet saved (IDE-001).
+        for (const auto& [rel, text] : opts_.sources) {
+            std::error_code ec;
+            if (rel == "jolt.workspace" || fs::exists(root_ / rel, ec)) continue;
+            parsingStarted();
+            build_.Add(JobSpec{"discover", rel, {}, [this, rel](JobContext& ctx) -> JobError {
+                addParse(ctx, rel);
+                parsingDone();
+                return std::nullopt;
+            }, /*runs_after_stop=*/true});
+        }
         if (settings_.rules) {
             std::string rules = *settings_.rules;
             parsingStarted();
@@ -927,6 +953,35 @@ private:
             if (inspect_) {
                 std::lock_guard lock(mu_);
                 inspectInstance_ = res.name;
+            }
+            return std::nullopt;
+        }});
+    }
+
+    // Evaluates the tasks the checked recipe defines, once every recipe is
+    // parsed and every component expanded (IDE-001).
+    void addCheck() {
+        build_.Add(JobSpec{"check", *check_, {}, [this](JobContext& ctx) -> JobError {
+            std::vector<std::string> names;
+            {
+                std::lock_guard lock(mu_);
+                while (parsing_ > 0 || expanding_ > 0) changed_.Wait();
+                for (const auto& [name, def] : tasks_) {
+                    if (def.file == *check_ && def.origin.empty()) names.push_back(name);
+                }
+            }
+            auto cfg = config(std::nullopt);
+            if (auto* e = std::get_if<std::string>(&cfg)) return *e;
+            for (const auto& n : names) {
+                auto def = waitForTask(n);
+                if (!def) continue;
+                if (auto e = compose(*def)) return e;
+                auto declared = dsl::DeclaredParams(*def);
+                if (auto* e = std::get_if<dsl::Error>(&declared)) return e->String();
+                const auto& ps = std::get<std::vector<dsl::ParamDecl>>(declared);
+                if (std::any_of(ps.begin(), ps.end(), [](const dsl::ParamDecl& p) { return !p.default_value; })) continue;
+                auto res = resolve(ctx, *def, {}, *std::get<const dsl::Config*>(cfg), nullptr, n);
+                if (!res.error.empty()) return res.error;
             }
             return std::nullopt;
         }});
@@ -1748,6 +1803,21 @@ InspectResult InspectTask(const SessionOptions& opts, const std::string& request
     out.errors = r.errors;
     out.inspection = s.TakeInspection();
     return out;
+}
+
+CheckResult CheckRecipe(const SessionOptions& opts, const std::string& file) {
+    SessionOptions o = opts;
+    o.requests.clear();
+    o.run_jobs = false;
+    o.force = false;
+    o.logs = false;
+    o.keep_going = true;
+    o.status = nullptr;
+    o.print = nullptr;
+    Session s(o);
+    s.SetCheck(file);
+    SessionResult r = s.Run();
+    return CheckResult{r.errors};
 }
 
 SessionResult RunSession(const SessionOptions& opts) {

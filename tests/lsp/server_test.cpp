@@ -1,5 +1,6 @@
 // Tests of jolt lsp (IDE-001, ADR-0012): Server::Handle and the
 // Content-Length framing of Serve.
+#include "engine/session.hpp"
 #include "lsp/server.hpp"
 
 #include <gopp/bytes.hpp>
@@ -7,6 +8,7 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <filesystem>
 #include <fstream>
 
@@ -28,7 +30,9 @@ struct Workspace {
         root = fs::temp_directory_path() / ("jolt-lsp-" + std::to_string(::getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
         fs::remove_all(root);
         fs::create_directories(root / "lib");
-        std::ofstream(root / "jolt.workspace") << "rules = \"rules\"\n";
+        fs::create_directories(root / "rules");
+        std::ofstream(root / "jolt.workspace") << "workspace {\n  rules          = \"rules\"\n  default_config = linux-amd64-gcc\n}\n\n"
+                                                 "config linux-amd64-gcc {\n  os        = \"linux\"\n  arch      = \"amd64\"\n  toolchain = \"gcc\"\n}\n";
     }
     ~Workspace() { fs::remove_all(root); }
     std::string uri(const std::string& rel) const { return "file://" + (root / rel).string(); }
@@ -72,7 +76,7 @@ TEST(IDE001, S04_FormattingIsJoltFmt) {
     Workspace ws;
     jolt::lsp::Server s;
     std::string uri = ws.uri("lib/jolt.build");
-    std::string text = "# The network library.\ntask lib {\n  sources=[\"a.cpp\"]\n}\n";
+    std::string text = "# The network library.\ntask lib {\n  sources=[\"a.cpp\"]\n  use rule.cxx.library\n}\n";
     auto opened = s.Handle(open(uri, text));
     ASSERT_EQ(opened.size(), 1u);
     // Not canonical: a warning.
@@ -111,4 +115,55 @@ TEST(IDE001, ServeFramesMessagesWithContentLength) {
     EXPECT_TRUE(out.starts_with("Content-Length: ")) << out;
     EXPECT_NE(out.find("\"documentFormattingProvider\":true"), std::string::npos) << out;
     EXPECT_NE(out.find("\"id\":2"), std::string::npos) << out;
+}
+
+TEST(IDE001, S03_EvaluationErrorIsShownAtItsLine) {
+    Workspace ws;
+    jolt::lsp::Server s;
+    std::string uri = ws.uri("lib/jolt.build");
+    // Only in the editor: the file on disk doesn't exist yet.
+    auto out = s.Handle(open(uri, "# The network library.\ntask lib {\n  use rule.cxx.library\n  sorces = [\"a.cpp\"]\n  sources = [\"a.cpp\"]\n}\n"));
+    ASSERT_EQ(out.size(), 1u);
+    // Not canonical either ("sorces  ="): a warning, and the error.
+    const auto& diags = out[0]["params"]["diagnostics"].AsArray();
+    auto error = std::find_if(diags.begin(), diags.end(), [](const Value& d) { return d["severity"].AsNumber() == 1; });
+    ASSERT_NE(error, diags.end());
+    std::string message((*error)["message"].AsString());
+    EXPECT_NE(message.find("sorces"), std::string::npos) << message;
+    EXPECT_EQ((*error)["range"]["start"]["line"].AsNumber(), 3) << message;
+}
+
+TEST(IDE001, S03_ACorrectRecipeHasNoDiagnostics) {
+    Workspace ws;
+    jolt::lsp::Server s;
+    auto out = s.Handle(open(ws.uri("lib/jolt.build"), "# The network library.\ntask lib {\n  use rule.cxx.library\n  sources = [\"a.cpp\"]\n}\n"));
+    ASSERT_EQ(out.size(), 1u);
+    const auto& diags = out[0]["params"]["diagnostics"].AsArray();
+    EXPECT_TRUE(diags.empty()) << (diags.empty() ? "" : std::string(diags[0]["message"].AsString()));
+}
+
+TEST(IDE001, ErrorInAnotherFileIsShownAtTheFirstLine) {
+    Workspace ws;
+    std::ofstream(ws.root / "rules" / "broken.rules") << "rule broken {\n  param x: strng\n}\n";
+    jolt::lsp::Server s;
+    auto out = s.Handle(open(ws.uri("lib/jolt.build"), "task lib {\n  use rule.broken\n}\n"));
+    ASSERT_EQ(out.size(), 1u);
+    const auto& diags = out[0]["params"]["diagnostics"].AsArray();
+    ASSERT_GE(diags.size(), 1u);
+    std::string message(diags[0]["message"].AsString());
+    EXPECT_EQ(diags[0]["range"]["start"]["line"].AsNumber(), 0) << message;
+    EXPECT_NE(message.find("rules/broken.rules:2:"), std::string::npos) << message;
+}
+
+TEST(IDE001, S08_DiagnosticsNeverBuild) {
+    Workspace ws;
+    fs::path cache = ws.root / "cache";
+    jolt::engine::SessionOptions opts;
+    opts.cwd = ws.root / "lib";
+    opts.cache_dir = cache;
+    opts.sources["lib/jolt.build"] = "task lib {\n  use rule.cxx.library\n  sources = [\"a.cpp\"]\n}\n";
+    auto r = jolt::engine::CheckRecipe(opts, "lib/jolt.build");
+    EXPECT_TRUE(r.errors.empty()) << r.errors.front();
+    EXPECT_FALSE(fs::exists(ws.root / ".jolt"));
+    EXPECT_FALSE(fs::exists(cache));
 }

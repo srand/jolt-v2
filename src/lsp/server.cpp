@@ -3,6 +3,7 @@
 #include "dsl/format.hpp"
 #include "dsl/parser.hpp"
 #include "engine/discover.hpp"
+#include "engine/session.hpp"
 
 #include <array>
 #include <format>
@@ -60,7 +61,42 @@ int lineCount(const std::string& s) {
     return n;
 }
 
+// An error of the session, file:line:col: message, at its position if it is
+// in file; otherwise at the first line, naming where it is (IDE-001).
+Value sessionDiagnostic(const std::string& error, const std::string& file) {
+    auto num = [&](std::size_t& at, int& n) {
+        std::size_t start = at;
+        while (at < error.size() && error[at] >= '0' && error[at] <= '9') ++at;
+        if (at == start) return false;
+        n = std::stoi(error.substr(start, at - start));
+        return true;
+    };
+    std::string where;
+    int line = 0, col = 0;
+    std::string message = error;
+    if (auto c1 = error.find(':'); c1 != std::string::npos && c1 > 0 && error.find(' ') > c1) {
+        std::size_t at = c1 + 1;
+        if (num(at, line) && at < error.size() && error[at] == ':' && (++at, num(at, col)) && error.compare(at, 2, ": ") == 0) {
+            where = error.substr(0, c1);
+            message = error.substr(at + 2);
+        }
+    }
+    if (where == file && line > 0) {
+        dsl::Error e{file, {line, col > 0 ? col : 1}, message};
+        return diagnostic(e, 1);
+    }
+    dsl::Error e{file, {1, 1}, error};
+    return diagnostic(e, 1);
+}
+
 }  // namespace
+
+std::optional<std::filesystem::path> WorkspaceRoot(const std::string& uri) {
+    fs::path p = pathOf(uri);
+    auto ws = engine::FindWorkspace(p.parent_path(), p.parent_path().string());
+    if (auto* root = std::get_if<fs::path>(&ws)) return *root;
+    return std::nullopt;
+}
 
 std::string WorkspacePath(const std::string& uri) {
     fs::path p = pathOf(uri);
@@ -78,6 +114,15 @@ Value Server::diagnostics(const std::string& uri) const {
     dsl::ParseResult r = dsl::Parse(src);
     if (r.error) {
         list.push_back(diagnostic(*r.error, 1));
+    } else if (auto root = WorkspaceRoot(uri)) {
+        if (auto e = dsl::CheckFormat(src)) list.push_back(diagnostic(*e, 2));
+        // Evaluation errors (IDE-001), from the open documents' contents.
+        engine::SessionOptions opts;
+        opts.cwd = fs::path(pathOf(uri)).parent_path();
+        for (const auto& [u, t] : documents_) {
+            if (auto r = WorkspaceRoot(u); r && *r == *root) opts.sources[WorkspacePath(u)] = t;
+        }
+        for (const auto& err : engine::CheckRecipe(opts, path).errors) list.push_back(sessionDiagnostic(err, path));
     } else if (auto e = dsl::CheckFormat(src)) {
         list.push_back(diagnostic(*e, 2));
     }

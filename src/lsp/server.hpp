@@ -8,6 +8,7 @@
 
 #include <filesystem>
 #include <map>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -33,6 +34,9 @@ private:
     gopp::json::Value diagnostics(const std::string& uri) const;
     gopp::json::Value formatting(const std::string& uri, bool& failed, std::string& error) const;
 };
+
+// The root of the workspace that contains the file of a file:// URI.
+std::optional<std::filesystem::path> WorkspaceRoot(const std::string& uri);
 
 // The workspace path of a file: uri file:///.../ws/lib/jolt.build -> lib/jolt.build,
 // relative to the nearest directory with a jolt.workspace; the file's own

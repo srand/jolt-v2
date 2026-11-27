@@ -57,6 +57,9 @@ struct SessionOptions {
     // place if unset (ENGINE-005).
     std::optional<int> cpus;
     std::filesystem::path cpu_slots_dir;
+    // Recipe texts that replace the files on disk, by workspace path: an
+    // editor's unsaved contents (IDE-001).
+    std::map<std::string, std::string> sources;
 };
 
 struct InstanceInfo {
@@ -157,5 +160,19 @@ struct InspectResult {
 // it requires, and computes its jobs' fingerprints, without running any job
 // or changing .jolt/out or the local cache. opts.requests is ignored.
 InspectResult InspectTask(const SessionOptions& opts, const std::string& request, bool influences);
+
+struct CheckResult {
+    // Errors as file:line:col: message, or without a position; those of
+    // every recipe the file's tasks depend on, not only its own.
+    std::vector<std::string> errors;
+};
+
+// The diagnostics of jolt lsp (IDE-001): parses every recipe, with
+// opts.sources in place of the files on disk, and evaluates the tasks that
+// the recipe at the workspace path file defines, with their defaults and the
+// workspace's default configuration, as jolt build does. No job runs, no host
+// program runs, and neither .jolt nor the local cache changes. A task with a
+// param that has no default isn't evaluated. opts.requests is ignored.
+CheckResult CheckRecipe(const SessionOptions& opts, const std::string& file);
 
 }  // namespace jolt::engine

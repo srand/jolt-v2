@@ -392,6 +392,9 @@ requirements:
     implementation:
       - src/lsp/server.cpp
       - src/cli/main.cpp
+      - src/engine/session.cpp
+      - editors/vscode/extension.js
+      - editors/vscode/syntaxes/jolt.tmLanguage.json
     evidence:
       - kind: unit
         ref: tests/lsp/server_test.cpp#IDE001
