@@ -62,6 +62,10 @@ struct JobInfo {
 
 struct Options {
     bool keep_going = false;  // --keep-going (ENGINE-003)
+    // Called once when the build stops scheduling jobs, outside the build's
+    // lock, so that jobs waiting for work that will now never run can stop
+    // waiting.
+    std::function<void()> on_stop;
 };
 
 // The result of a build (ENGINE-003).
@@ -109,6 +113,7 @@ private:
 
     void startReadyLocked();
     void finish(JobId id, JobError err);
+    bool finishLocked(JobId id, JobError err);
     void cancelLocked(JobId id);
     void stopLocked();
 };

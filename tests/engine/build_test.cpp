@@ -92,7 +92,7 @@ TEST(ENGINE003, S07_JobsCreatedAfterAFailureAreCancelled) {
 }
 
 TEST(ENGINE003, S08_KeepGoingRunsJobsThatDontDependOnAFailure) {
-    Build b(Options{.keep_going = true});
+    Build b(Options{.keep_going = true, .on_stop = {}});
     JobId lib = b.Add(job("lib/compile-a", [](JobContext&) { return JobError{"boom"}; }));
     b.Add(job("app/link", {}, {lib}));
     b.Add(job("tool/compile", [](JobContext&) {
@@ -106,7 +106,7 @@ TEST(ENGINE003, S08_KeepGoingRunsJobsThatDontDependOnAFailure) {
 }
 
 TEST(ENGINE003, S09_FailedBuildReportsFailedJobsAndCounts) {
-    Build b(Options{.keep_going = true});
+    Build b(Options{.keep_going = true, .on_stop = {}});
     JobId lib = b.Add(job("lib/compile-a", [](JobContext&) { return JobError{"a.cpp:3: expected ';'"}; }));
     b.Add(job("app/link", {}, {lib}));
     b.Add(job("tool/compile"));
@@ -151,7 +151,7 @@ TEST(ENGINE003, FinalStatesNeverChange) {
 }
 
 TEST(ENGINE003, AnExceptionFailsOnlyItsJob) {
-    Build b(Options{.keep_going = true});
+    Build b(Options{.keep_going = true, .on_stop = {}});
     b.Add(job("throws", [](JobContext&) -> JobError { throw std::runtime_error("bad"); }));
     b.Add(job("fine"));
     Report r = b.Run();
@@ -159,4 +159,26 @@ TEST(ENGINE003, AnExceptionFailsOnlyItsJob) {
     EXPECT_EQ(stateOf(b, "fine"), State::succeeded);
     ASSERT_EQ(r.failed.size(), 1u);
     EXPECT_NE(r.failed[0].error.find("bad"), std::string::npos);
+}
+
+TEST(ENGINE003, StoppingTellsTheOwnerOnceOutsideTheLock) {
+    int calls = 0;
+    Build* self = nullptr;
+    Build b(Options{.keep_going = false, .on_stop = [&] {
+                        ++calls;
+                        self->Jobs();  // the build's lock isn't held
+                    }});
+    self = &b;
+    b.Add(job("a", [](JobContext&) { return JobError{"boom"}; }));
+    b.Add(job("b", [](JobContext&) { return JobError{"boom too"}; }));
+    b.Run();
+    EXPECT_EQ(calls, 1);
+}
+
+TEST(ENGINE003, KeepGoingNeverStops) {
+    int calls = 0;
+    Build b(Options{.keep_going = true, .on_stop = [&] { ++calls; }});
+    b.Add(job("a", [](JobContext&) { return JobError{"boom"}; }));
+    b.Run();
+    EXPECT_EQ(calls, 0);
 }

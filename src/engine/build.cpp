@@ -85,7 +85,13 @@ void Build::stopLocked() {
 }
 
 void Build::finish(JobId id, JobError err) {
+    if (finishLocked(id, std::move(err)) && opts_.on_stop) opts_.on_stop();
+}
+
+// Whether this made the build stop.
+bool Build::finishLocked(JobId id, JobError err) {
     std::lock_guard lock(mu_);
+    bool wasStopped = stopped_;
     Job& job = *jobs_[id];
     --active_;
     job.info.finished = ++seq_;
@@ -104,6 +110,7 @@ void Build::finish(JobId id, JobError err) {
         startReadyLocked();
     }
     changed_.Broadcast();
+    return !wasStopped && stopped_;
 }
 
 Report Build::Run() {
