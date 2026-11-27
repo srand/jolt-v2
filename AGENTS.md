@@ -24,8 +24,8 @@ scope and `requirements/architecture/` for constraints and decisions.
 <!-- Keep these in sync with requirements/verification/quality_gates.yaml. -->
 
 Jolt is built with legacy Jolt (ADR-0002) through `build.jolt`, which
-includes go++'s `build.jolt` from the sibling checkout `../go++` (go++ must be
-checked out next to this repository).
+includes go++'s `build.jolt` from the submodule `third_party/go++` (run
+`git submodule update --init` after cloning).
 
 ```sh
 aint check                      # requirements workspace consistency (gate SPEC-CHECK)

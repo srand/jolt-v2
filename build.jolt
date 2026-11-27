@@ -1,8 +1,8 @@
 """
 Jolt (working name jopp): the build tool that replaces legacy Jolt, on go++.
 
-Built with legacy Jolt (ADR-0002), with go++ from the sibling checkout
-../go++.
+Built with legacy Jolt (ADR-0002), with go++ from the submodule
+third_party/go++.
 
 Tasks:
   blake3        the vendored BLAKE3 C library (third_party/blake3, ADR-0009)
@@ -19,8 +19,8 @@ from jolt.plugins.googletest import GTestRunner
 from jolt import attributes
 from jolt import influence
 
-# go++ and its toolchain (gopp, gcc), as in ../go++.
-include("../go++/build.jolt", joltdir="../go++")
+# go++ and its toolchain (gopp, gcc), from the submodule third_party/go++.
+include("third_party/go++/build.jolt", joltdir="third_party/go++")
 
 
 @attributes.requires("requires_toolchain")
