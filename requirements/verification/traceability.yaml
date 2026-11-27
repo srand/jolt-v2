@@ -182,9 +182,13 @@ requirements:
   - id: ENGINE-005
     implementation:
       - src/engine/execute.cpp
+      - src/engine/cpus.hpp
+      - src/engine/cpus.cpp
     evidence:
       - kind: acceptance
         ref: tests/acceptance/execute_test.cpp#ExecuteTest.ENGINE005
+      - kind: integration
+        ref: tests/engine/cpus_test.cpp#CpusTest
   - id: ENGINE-006
     implementation:
       - src/engine/execute.cpp
@@ -192,3 +196,11 @@ requirements:
     evidence:
       - kind: acceptance
         ref: tests/acceptance/execute_test.cpp#ExecuteTest
+  - id: SANDBOX-002
+    implementation:
+      - src/sandbox/linux.cpp
+    evidence:
+      - kind: integration
+        ref: tests/engine/cpus_test.cpp#SANDBOX002
+      - kind: integration
+        ref: tests/sandbox/sandbox_test.cpp#SandboxTest

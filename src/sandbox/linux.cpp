@@ -51,6 +51,8 @@ struct Plan {
     std::vector<char*> envp;
     std::string uid_map, gid_map;
     const char* exec_what = "can't run the command";
+    bool pin = false;
+    cpu_set_t cpus;
     int out_fd = -1;  // the write end of the output pipe
     int err_fd = -1;  // the write end of the error pipe
 
@@ -166,6 +168,11 @@ int sandboxInit(void* arg) {
         sigset_t none;
         ::sigemptyset(&none);
         ::sigprocmask(SIG_SETMASK, &none, nullptr);
+        // Only the CPUs the job was given (ENGINE-005, SANDBOX-002).
+        if (p->pin && ::sched_setaffinity(0, sizeof(p->cpus), &p->cpus) != 0) {
+            report(p->err_fd, "can't pin the command to its CPUs", errno);
+            ::_exit(127);
+        }
         int devnull = ::open("/dev/null", O_RDONLY | O_CLOEXEC);
         if (devnull >= 0) ::dup2(devnull, 0);
         ::dup2(p->out_fd, 1);
@@ -369,6 +376,12 @@ Result Run(const Spec& spec) {
     p.argv.push_back(nullptr);
     for (const auto& [k, v] : spec.env) p.envp.push_back(const_cast<char*>(p.str(k + "=" + v)));
     p.envp.push_back(nullptr);
+
+    if (!spec.cpus.empty()) {
+        p.pin = true;
+        CPU_ZERO(&p.cpus);
+        for (int c : spec.cpus) CPU_SET(c, &p.cpus);
+    }
 
     int out[2], err[2];
     if (::pipe2(out, O_CLOEXEC) != 0 || ::pipe2(err, O_CLOEXEC) != 0) {

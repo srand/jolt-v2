@@ -8,6 +8,7 @@
 
 #include <filesystem>
 #include <functional>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -26,6 +27,10 @@ struct SessionOptions {
     // Whether declared jobs are looked up and run; tests of evaluation turn
     // it off.
     bool run_jobs = true;
+    // The CPU limit and where it is shared; the machine's and its default
+    // place if unset (ENGINE-005).
+    std::optional<int> cpus;
+    std::filesystem::path cpu_slots_dir;
 };
 
 struct InstanceInfo {

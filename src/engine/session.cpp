@@ -116,8 +116,9 @@ public:
         auto lc = cache::LocalCache::Open(opts_.cache_dir.empty() ? cache::DefaultDirectory() : opts_.cache_dir);
         if (auto* e = std::get_if<std::string>(&lc)) return early(1, *e);
         cache_ = std::move(std::get<std::unique_ptr<cache::LocalCache>>(lc));
+        cpus_ = std::make_unique<CpuSlots>(opts_.cpu_slots_dir.empty() ? CpuSlots::DefaultDir() : opts_.cpu_slots_dir, opts_.cpus);
         executor_ = std::make_unique<Executor>(
-            root_, *cache_, [this](const std::string& n) { return waitFor(hosts_, n); },
+            root_, *cache_, *cpus_, [this](const std::string& n) { return waitFor(hosts_, n); },
             [this](const std::string& text) {
                 if (opts_.print) opts_.print(text);
             });
@@ -160,6 +161,7 @@ private:
     const SessionOptions& opts_;
     Build build_;
     std::unique_ptr<cache::LocalCache> cache_;
+    std::unique_ptr<CpuSlots> cpus_;
     std::unique_ptr<Executor> executor_;
     fs::path root_;
     dsl::WorkspaceSettings settings_;

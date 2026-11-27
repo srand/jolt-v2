@@ -3,6 +3,7 @@
 #pragma once
 
 #include "cache/local.hpp"
+#include "engine/cpus.hpp"
 #include "dsl/config.hpp"
 #include "dsl/rules.hpp"
 #include "dsl/task.hpp"
@@ -42,8 +43,9 @@ class Executor {
 public:
     using HostLookup = std::function<std::optional<dsl::HostDef>(const std::string&)>;
 
-    Executor(std::filesystem::path root, cache::LocalCache& cache, HostLookup hosts, std::function<void(const std::string&)> print)
-        : root_(std::move(root)), cache_(cache), hosts_(std::move(hosts)), print_(std::move(print)) {}
+    Executor(std::filesystem::path root, cache::LocalCache& cache, CpuSlots& cpus, HostLookup hosts,
+             std::function<void(const std::string&)> print)
+        : root_(std::move(root)), cache_(cache), cpus_(cpus), hosts_(std::move(hosts)), print_(std::move(print)) {}
 
     RunResult Run(const RunRequest& req);
 
@@ -61,6 +63,7 @@ private:
 
     std::filesystem::path root_;
     cache::LocalCache& cache_;
+    CpuSlots& cpus_;
     HostLookup hosts_;
     std::function<void(const std::string&)> print_;
 

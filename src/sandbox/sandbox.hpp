@@ -27,6 +27,9 @@ struct Spec {
     // Where the sandbox keeps its own files while it runs (an empty
     // directory the caller removes afterwards).
     std::filesystem::path scratch;
+    // The CPUs the command may run on (ENGINE-005); it sees only these
+    // (SANDBOX-002). All of the machine's if empty.
+    std::vector<int> cpus;
 };
 
 struct Result {

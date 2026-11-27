@@ -8,6 +8,7 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <format>
 #include <random>
 #include <set>
@@ -32,6 +33,10 @@ std::optional<fs::path> onPath(const std::string& name) {
     }
     return std::nullopt;
 }
+
+// Stands for ${cpus} in a command until the job's CPUs are granted; text in
+// recipes can't contain these control characters.
+constexpr const char* cpusMarker = "\x01cpus\x01";
 
 std::string randomSuffix() {
     static thread_local std::mt19937_64 rng(std::random_device{}());
@@ -305,7 +310,7 @@ RunResult Executor::Run(const RunRequest& req) {
                 if (s.text == "out") {
                     arg += (stage / "out").string();
                 } else if (s.text == "cpus") {
-                    arg += "1";
+                    arg += cpusMarker;  // substituted below, once the CPUs are granted
                 } else if (s.text.starts_with("host.") && hosts.contains(s.text.substr(5))) {
                     arg += hosts.at(s.text.substr(5)).exe.string();
                 } else {
@@ -331,6 +336,16 @@ RunResult Executor::Run(const RunRequest& req) {
     spec.tmp = stage / "tmp";
     spec.home = stage / "home";
     spec.scratch = stage / "scratch";
+
+    // The CPUs it runs on, machine-wide (ENGINE-005). Jobs declare one until
+    // DSL-014's resources block.
+    CpuGrant grant = cpus_.Acquire(1);
+    spec.cpus = grant.Cpus();
+    for (auto& a : spec.argv) {
+        for (std::size_t at; (at = a.find(cpusMarker)) != std::string::npos;) {
+            a.replace(at, std::strlen(cpusMarker), std::to_string(grant.Cpus().size()));
+        }
+    }
 
     auto start = std::chrono::steady_clock::now();
     sandbox::Result r = sandbox::Run(spec);
