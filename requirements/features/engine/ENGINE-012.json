@@ -1,0 +1,38 @@
+{
+  "id": "ENGINE-012",
+  "title": "Remove build results with jolt clean",
+  "type": "functional",
+  "priority": "low",
+  "status": "approved",
+  "intent": "Developers can throw away build results, for one task or all of them, to free disk space or to start over.",
+  "preconditions": [
+    "The workspace contains a jolt.workspace file at its root."
+  ],
+  "rules": [
+    "jolt clean, without a request, removes the workspace's .jolt/out and .jolt/log, and every artifact and include record in the local cache (CACHE-001, IDENT-002). It then prints how much disk space it freed.",
+    "Because the local cache is shared by every workspace and checkout of the user, jolt clean without a request first prints the size of the local cache and its directory, and asks for confirmation when its stdin is a terminal; --yes skips the question. When stdin isn't a terminal and --yes isn't given, it removes nothing and exits with exit code 2.",
+    "jolt clean <request>... removes, for each requested task instance (DSL-004), the artifacts of its jobs from the local cache, the include records of its compile jobs, and its directory in .jolt/out (ENGINE-004). Other task instances' artifacts, including those of its dependencies, stay.",
+    "Its fingerprints are computed as jolt build computes them (IDENT-001, IDENT-002), without running any job; a compile whose fingerprint is known only once it has run has nothing cached under it to remove, except its include records.",
+    "jolt clean never removes an artifact that a build running at the same time holds (CACHE-001); it skips it and says so.",
+    "A request naming a task that doesn't exist is reported as jolt build reports it, and nothing is removed."
+  ],
+  "invariants": [],
+  "scenarios": [
+    "ENGINE-012-S01",
+    "ENGINE-012-S02",
+    "ENGINE-012-S03",
+    "ENGINE-012-S04",
+    "ENGINE-012-S05",
+    "ENGINE-012-S06"
+  ],
+  "contracts": [],
+  "decisions": [
+    "ADR-0011"
+  ],
+  "verification": {
+    "required": [
+      "acceptance"
+    ]
+  },
+  "open_questions": []
+}

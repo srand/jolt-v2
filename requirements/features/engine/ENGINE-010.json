@@ -1,0 +1,36 @@
+{
+  "id": "ENGINE-010",
+  "title": "Build a single job of a task, such as one compile, with jolt build",
+  "type": "functional",
+  "priority": "medium",
+  "status": "approved",
+  "intent": "Developers iterating on one source file can run just its compile, and whatever that compile needs, instead of building the whole task, so that each iteration is fast.",
+  "preconditions": [
+    "The workspace contains a jolt.workspace file at its root."
+  ],
+  "rules": [
+    "A request may name one job of its task instance by appending :<output>, after its parameters and its configuration: <task>[:<param>=<value>...][@<config>][:<output>], for example jolt build jolt.lib@linux-armv7:src/cli/main.cpp.o. A part after : that holds no = is the output.",
+    "<output> is a declared output of a job of that task instance (DSL-008), and names that job. An output that no job of the task instance declares is an error before any job runs, naming the output and the task instance (exit code 1).",
+    "Such a request makes that job needed (ENGINE-004) instead of the task instance's artifacts. The job and the jobs whose outputs it reads are looked up and, if they miss, run, as any needed job.",
+    "The job's line and output are shown as for any executed job (ENGINE-006). A cache hit of the job itself prints a line saying so, naming the job, so that the user knows nothing ran.",
+    "Nothing is placed in .jolt/out for such a request, and .jolt/out is emptied as for any build (ENGINE-004)."
+  ],
+  "invariants": [],
+  "scenarios": [
+    "ENGINE-010-S01",
+    "ENGINE-010-S02",
+    "ENGINE-010-S03",
+    "ENGINE-010-S04"
+  ],
+  "contracts": [],
+  "decisions": [
+    "ADR-0011"
+  ],
+  "verification": {
+    "required": [
+      "acceptance",
+      "unit"
+    ]
+  },
+  "open_questions": []
+}

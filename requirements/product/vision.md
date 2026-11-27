@@ -117,8 +117,9 @@ own requirements before it is built; do not build them on speculation.
   rules such as "only the owner can cancel a build".
 - **Web UI or dashboard.** A view of builds, workers and the cache, as a
   separate client of the scheduler.
-- **IDE integration.** For example generating `compile_commands.json`, or a
-  language server for `jolt.build` files.
+- **IDE integration beyond the language server.** For example generating
+  `compile_commands.json`. The language server and VS Code extension for
+  recipes are in the first release (IDE-001).
 - **Test-specific features.** For example JUnit-style result reports and
   retries of flaky tests.
 - **Deploy tasks.** Tasks with side effects outside the build (deploying,

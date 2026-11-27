@@ -1,0 +1,32 @@
+{
+  "id": "ENGINE-011",
+  "title": "List the tasks of the workspace with jolt list",
+  "type": "functional",
+  "priority": "low",
+  "status": "approved",
+  "intent": "Developers can see which tasks a workspace has, including those components generate, without reading every recipe.",
+  "preconditions": [
+    "The workspace contains a jolt.workspace file at its root."
+  ],
+  "rules": [
+    "jolt list prints the name of every task in the workspace, one per line, sorted by name in byte order: those defined with task blocks, those components generate (DSL-010), and those that inherit from another task (DSL-019).",
+    "It reads and parses every recipe as jolt build does (ENGINE-001), but never instantiates a task, runs a job, or changes .jolt or the local cache.",
+    "A syntax error, or two definitions of one task name, are reported as jolt build reports them, with exit code 1, and no names are printed."
+  ],
+  "invariants": [],
+  "scenarios": [
+    "ENGINE-011-S01",
+    "ENGINE-011-S02",
+    "ENGINE-011-S03"
+  ],
+  "contracts": [],
+  "decisions": [
+    "ADR-0011"
+  ],
+  "verification": {
+    "required": [
+      "acceptance"
+    ]
+  },
+  "open_questions": []
+}

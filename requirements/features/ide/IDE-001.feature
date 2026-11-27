@@ -1,0 +1,59 @@
+@IDE-001
+Feature: Help developers write recipes in VS Code with a language server
+  As a recipe author
+  I want mistakes shown as I type, names completed and definitions one click away
+  So that I write recipes quickly and need fewer build round trips
+
+  Background:
+    Given VS Code with the Jolt extension and a workspace whose jolt.workspace sets rules = "rules"
+    And "lib/jolt.build" contains a task "lib" that uses rule.cxx.library with "# The network library." on the line above it
+
+  @IDE-001-S01
+  Scenario: Recipes are highlighted
+    When the user opens "lib/jolt.build" with the language server not running
+    Then keywords, strings, comments and placeholders such as ${out} are highlighted
+
+  @IDE-001-S02
+  Scenario: A syntax error is shown as you type
+    When the user types "  sources = [\"a.cpp\"" on line 3 of "lib/jolt.build" without closing the list
+    Then within 1 second the editor shows an error at line 3 of "lib/jolt.build"
+
+  @IDE-001-S03
+  Scenario: An evaluation error is shown as you type
+    When the user types "  sorces = [\"a.cpp\"]" on line 4 of "lib/jolt.build"
+    Then within 1 second the editor shows an error naming "sorces" at line 4
+
+  @IDE-001-S04
+  Scenario: Non-canonical formatting is shown and fixed
+    Given line 3 of "lib/jolt.build" is "  sources=[\"a.cpp\"]"
+    When the user formats the document
+    Then line 3 reads "  sources = [\"a.cpp\"]", as jolt fmt writes it
+
+  @IDE-001-S05
+  Scenario: Names are completed
+    When the user types "  use rule." in a task block
+    Then the completions include "cxx.library" and "cxx.executable"
+
+  @IDE-001-S06
+  Scenario: Hover shows documentation
+    Given "app/jolt.build" has requires = [lib]
+    When the user hovers over "lib" in that requires list
+    Then the hover shows "The network library." and "lib/jolt.build" line 2
+
+  @IDE-001-S07
+  Scenario: Go to definition
+    When the user goes to the definition of "lib" in requires = [lib] of "app/jolt.build"
+    Then the editor opens "lib/jolt.build" at the line of task lib
+
+  @IDE-001-S08
+  Scenario: Diagnostics never build
+    Given a task with a job whose command would write a file
+    When the server computes the diagnostics of its recipe
+    Then no job runs, and .jolt and the local cache are unchanged
+
+  @IDE-001-S09
+  Scenario: Without Jolt installed, the extension says so
+    Given no jolt is on PATH and jolt.path isn't set
+    When the user opens "lib/jolt.build"
+    Then the editor shows one error saying that Jolt must be installed, naming the jolt.path setting
+    And the file is still highlighted

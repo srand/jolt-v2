@@ -1,0 +1,40 @@
+{
+  "id": "DSL-019",
+  "title": "Define a task from another task with task <name> : <base>",
+  "type": "functional",
+  "priority": "medium",
+  "status": "approved",
+  "intent": "Recipe authors can add a task that works on another task's sources and settings, for example a static analysis of a library, without repeating them.",
+  "preconditions": [
+    "The workspace contains a jolt.workspace file at its root."
+  ],
+  "rules": [
+    "task <name> : <base> { ... } defines a task that inherits from the task <base>, which can be defined in any jolt.build file of the workspace. A base that doesn't exist is an evaluation error naming it and the location.",
+    "The new task gets the base task's params, assignments, requires entries, file blocks (DSL-012) and env lines (DSL-003), as if they were written first in its own body. It doesn't get the base task's use lines or export blocks: it uses only the rules it names, and exports only what its rules and its own export blocks define.",
+    "In the new task's body, name = value replaces an inherited value, and name += [...] appends to it. requires += [...] adds dependencies; requires = [...] replaces them.",
+    "The base task can itself inherit from a task; the chain is applied from the first base. A cycle of inheriting tasks is an evaluation error naming the tasks in the cycle.",
+    "An inherited value that no rule used by the new task declares is not an error (DSL-008); only names assigned in the new task's own body must be declared by one of its rules.",
+    "Values keep the file they were written in, so an inherited relative path stays relative to the base task's recipe directory (DSL-002).",
+    "The new task's instances are separate from the base task's: requests and requires name them by the new task's name, and their params are bound like any task's (DSL-004)."
+  ],
+  "invariants": [],
+  "scenarios": [
+    "DSL-019-S01",
+    "DSL-019-S02",
+    "DSL-019-S03",
+    "DSL-019-S04",
+    "DSL-019-S05",
+    "DSL-019-S06"
+  ],
+  "contracts": [],
+  "decisions": [
+    "ADR-0007"
+  ],
+  "verification": {
+    "required": [
+      "acceptance",
+      "unit"
+    ]
+  },
+  "open_questions": []
+}
