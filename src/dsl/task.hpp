@@ -15,14 +15,64 @@
 
 namespace jolt::dsl {
 
-// A task block in a jolt.build file.
+// An assignment to a component value, kept unevaluated until a task
+// instance's configuration is known (DSL-010).
+struct ValuePiece {
+    std::string op;  // = or +=
+    const Expr* expr = nullptr;
+    std::string file;
+    Pos pos;
+};
+
+// A param a class declares, with the component's values for it (DSL-010).
+struct ClassParam {
+    std::string name;
+    const Type* type = nullptr;
+    const Expr* default_value = nullptr;
+    std::string class_name;
+    std::string class_file;
+    Pos pos;
+    std::vector<ValuePiece> pieces;  // the component's, then its use blocks'
+};
+
+// Statements of a task's body, written in one file. A task block has one
+// part; a task a component generates has the class's task block, with
+// ${name} and the class's params bound, and then the component's task and
+// file blocks for it (DSL-010, DSL-012).
+struct TaskPart {
+    std::vector<const Stmt*> stmts;
+    std::string file;
+    std::string component;           // the component's name, which ${name} is; empty for a task block
+    std::string component_file;
+    Pos component_pos;
+    std::vector<ClassParam> params;  // bound in this part's statements
+    bool component_files = false;    // the component's file blocks: they apply where they match
+};
+
+// A task block in a jolt.build file, or a task a component generates.
 struct TaskDef {
     std::string name;
-    std::string file;  // workspace-relative
+    std::string file;  // workspace-relative; its directory is the task's
     Pos pos;
     const Stmt* stmt = nullptr;
     std::shared_ptr<const File> ast;  // keeps stmt alive
+    std::vector<TaskPart> parts;      // for a generated task; empty for a task block
+    std::vector<std::shared_ptr<const File>> keep;  // keeps the parts' statements alive
+    std::string origin;               // for a generated task: the component "net" in net/jolt.build line 1
 };
+
+// The parts of a task's body: its own block's statements, or a generated
+// task's parts.
+std::vector<TaskPart> PartsOf(const TaskDef& t);
+
+// The names a part's statements see besides the task's params: name, the
+// component's name, and the class's params with the component's values,
+// converted to their types (DSL-010). config may be null.
+std::variant<std::vector<std::pair<std::string, Value>>, Error> PartValues(const TaskPart& part, const Config* config, EvalContext ctx);
+
+// A task name written as a name or a dotted name, with ${...} patterns
+// evaluated in scope: lib, net.tidy, ${name}.test (DSL-004, DSL-010).
+std::variant<std::string, Error> TaskName(const Expr& e, const Scope& scope, const EvalContext& ctx);
 
 // The task blocks of a parsed recipe, or an error for a task without a
 // proper name.

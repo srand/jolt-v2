@@ -1,6 +1,7 @@
 #include "engine/session.hpp"
 
 #include "builtin/builtin.hpp"
+#include "dsl/classes.hpp"
 #include "dsl/config.hpp"
 #include "dsl/format.hpp"
 #include "dsl/parser.hpp"
@@ -200,7 +201,9 @@ private:
 
     gopp::sync::Mutex mu_;
     gopp::sync::Cond changed_{&mu_};
-    std::size_t parsing_ = 0;  // discover and parse jobs not yet finished
+    std::size_t parsing_ = 0;    // discover and parse jobs not yet finished
+    std::size_t expanding_ = 0;  // component jobs not yet finished (DSL-010)
+    std::map<std::string, dsl::ClassDef> classes_;  // DSL-010
     std::map<std::string, dsl::TaskDef> tasks_;
     std::map<std::string, dsl::RuleDef> rules_;
     std::map<std::string, dsl::HostDef> hosts_;
@@ -243,7 +246,7 @@ private:
 
     void addParse(JobContext& ctx, const std::string& rel) {
         parsingStarted();
-        ctx.build().Add(JobSpec{"parse", rel, {}, [this, rel](JobContext&) -> JobError {
+        ctx.build().Add(JobSpec{"parse", rel, {}, [this, rel](JobContext& ctx) -> JobError {
             struct Done {
                 Session* s;
                 ~Done() { s->parsingDone(); }
@@ -253,23 +256,77 @@ private:
             if (auto* e = std::get_if<std::string>(&r)) return *e;
             auto file = std::make_shared<const dsl::File>(std::move(std::get<dsl::File>(r)));
             if (file->kind == dsl::FileKind::rules) return registerRules(file);
-            if (file->kind != dsl::FileKind::build) return std::nullopt;  // classes come with DSL-010
+            if (file->kind == dsl::FileKind::classes) return registerClasses(file);
+            if (file->kind != dsl::FileKind::build) return std::nullopt;
             auto tasks = dsl::CollectTasks(file);
             if (auto* e = std::get_if<dsl::Error>(&tasks)) return e->String();
-            std::lock_guard lock(mu_);
-            for (auto& t : std::get<std::vector<dsl::TaskDef>>(tasks)) {
-                if (auto it = tasks_.find(t.name); it != tasks_.end()) {
-                    // Task names are unique across the workspace (DSL-004).
-                    const auto& a = it->second.file < t.file || (it->second.file == t.file && it->second.pos.line < t.pos.line) ? it->second : t;
-                    const auto& b = &a == &it->second ? t : it->second;
-                    return std::format("{}:{}:{}: the task \"{}\" is defined twice: at {} line {} and {} line {}", b.file, b.pos.line,
-                                       b.pos.col, t.name, a.file, a.pos.line, b.file, b.pos.line);
-                }
-                tasks_.emplace(t.name, std::move(t));
-            }
-            changed_.Broadcast();
+            if (auto e = registerTasks(std::move(std::get<std::vector<dsl::TaskDef>>(tasks)))) return e;
+            // Its components' tasks, once the classes they use are parsed (DSL-010).
+            auto components = dsl::CollectComponents(file);
+            if (auto* e = std::get_if<dsl::Error>(&components)) return e->String();
+            for (auto& c : std::get<std::vector<dsl::ComponentDef>>(components)) addExpansion(ctx, std::move(c));
             return std::nullopt;
         }, /*runs_after_stop=*/true});
+    }
+
+    // Stamps out a component's tasks (DSL-010). Tasks may still be generated
+    // while expansions are pending, so waitForTask waits for them too.
+    void addExpansion(JobContext& ctx, dsl::ComponentDef c) {
+        {
+            std::lock_guard lock(mu_);
+            ++expanding_;
+        }
+        std::string name = c.name;
+        ctx.build().Add(JobSpec{"component", name, {}, [this, c = std::move(c)](JobContext&) -> JobError {
+            struct Done {
+                Session* s;
+                ~Done() {
+                    std::lock_guard lock(s->mu_);
+                    if (--s->expanding_ == 0) s->changed_.Broadcast();
+                }
+            } done{this};
+            auto tasks = dsl::ExpandComponent(c, [this](const std::string& n) { return waitFor(classes_, n); });
+            if (auto* e = std::get_if<dsl::Error>(&tasks)) return e->String();
+            return registerTasks(std::move(std::get<std::vector<dsl::TaskDef>>(tasks)));
+        }, /*runs_after_stop=*/true});
+    }
+
+    // Where a task is defined, for errors: a file and line, or the component
+    // that generates it.
+    static std::string definedAt(const dsl::TaskDef& t) {
+        return t.origin.empty() ? std::format("{} line {}", t.file, t.pos.line) : t.origin;
+    }
+
+    JobError registerTasks(std::vector<dsl::TaskDef> tasks) {
+        std::lock_guard lock(mu_);
+        for (auto& t : tasks) {
+            if (auto it = tasks_.find(t.name); it != tasks_.end()) {
+                // Task names are unique across the workspace (DSL-004, DSL-010).
+                const auto& a = it->second.file < t.file || (it->second.file == t.file && it->second.pos.line < t.pos.line) ? it->second : t;
+                const auto& b = &a == &it->second ? t : it->second;
+                return std::format("{}:{}:{}: the task \"{}\" is defined twice: at {} and {}", b.file, b.pos.line, b.pos.col, t.name, definedAt(a),
+                                   definedAt(b));
+            }
+            tasks_.emplace(t.name, std::move(t));
+        }
+        changed_.Broadcast();
+        return std::nullopt;
+    }
+
+    // Registers the classes of a *.classes file (DSL-010).
+    JobError registerClasses(std::shared_ptr<const dsl::File> file) {
+        auto cs = dsl::CollectClasses(file);
+        if (auto* e = std::get_if<dsl::Error>(&cs)) return e->String();
+        std::lock_guard lock(mu_);
+        for (auto& c : std::get<std::vector<dsl::ClassDef>>(cs)) {
+            if (auto it = classes_.find(c.name); it != classes_.end()) {
+                return std::format("{}:{}:{}: the class \"{}\" is defined twice: at {} line {} and {} line {}", c.file, c.pos.line, c.pos.col,
+                                   c.name, it->second.file, it->second.pos.line, c.file, c.pos.line);
+            }
+            classes_.emplace(c.name, std::move(c));
+        }
+        changed_.Broadcast();
+        return std::nullopt;
     }
 
     void startDiscovery() {
@@ -342,12 +399,13 @@ private:
         }
     }
 
-    // Waits until the task is defined, or every recipe has been parsed.
+    // Waits until the task is defined, or every recipe has been parsed and
+    // every component expanded.
     std::optional<dsl::TaskDef> waitForTask(const std::string& name) {
         std::lock_guard lock(mu_);
         for (;;) {
             if (auto it = tasks_.find(name); it != tasks_.end()) return it->second;
-            if (parsing_ == 0) return std::nullopt;
+            if (parsing_ == 0 && expanding_ == 0) return std::nullopt;
             changed_.Wait();
         }
     }

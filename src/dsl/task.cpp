@@ -33,7 +33,103 @@ std::string valueText(const Value& v) {
     return v.String();
 }
 
+std::string taskNameOrThrow(const Expr& e, const Scope& scope, const EvalContext& ctx) {
+    if (e.kind == Expr::Kind::name) {
+        if (e.parts.empty()) return e.text;
+        std::string s;
+        for (const auto& p : e.parts) {
+            if (!p.expr) {
+                s += p.text;
+                continue;
+            }
+            Value v = evalOrThrow(*p.expr, scope, ctx);
+            if (v.kind == Value::Kind::integer) {
+                s += std::to_string(v.i);
+            } else if (v.IsPlainString()) {
+                s += v.Plain();
+            } else {
+                throw Fail{Error{ctx.file, p.expr->pos, std::format("a task name can't contain a {}", v.TypeName())}};
+            }
+        }
+        return s;
+    }
+    if (e.kind == Expr::Kind::member) {
+        std::string base = taskNameOrThrow(*e.args[0], scope, ctx);
+        if (base.empty()) return base;
+        return base + "." + e.text;
+    }
+    return {};
+}
+
 }  // namespace
+
+std::variant<std::string, Error> TaskName(const Expr& e, const Scope& scope, const EvalContext& ctx) {
+    try {
+        return taskNameOrThrow(e, scope, ctx);
+    } catch (const Fail& f) {
+        return f.err;
+    }
+}
+
+std::vector<TaskPart> PartsOf(const TaskDef& t) {
+    if (!t.parts.empty()) return t.parts;
+    TaskPart p;
+    p.file = t.file;
+    if (t.stmt && t.stmt->body) {
+        for (const auto& s : t.stmt->body->stmts) p.stmts.push_back(&s);
+    }
+    return {p};
+}
+
+std::variant<std::vector<std::pair<std::string, Value>>, Error> PartValues(const TaskPart& part, const Config* config, EvalContext ctx) {
+    std::vector<std::pair<std::string, Value>> out;
+    if (part.component.empty()) return out;
+    out.emplace_back("name", Value::String(part.component));
+    ctx.config = config;
+    try {
+        Scope earlier;  // a default may read the params before it
+        for (const auto& p : part.params) {
+            auto ty = TypeFromAst(*p.type, p.class_file);
+            if (auto* e = std::get_if<EvalError>(&ty)) return *e;
+            const ValueType& type = std::get<ValueType>(ty);
+            std::optional<Value> v;
+            for (const auto& piece : p.pieces) {
+                EvalContext c = ctx;
+                c.file = piece.file;
+                Value pv = evalOrThrow(*piece.expr, Scope(), c);
+                auto r = Coerce(std::move(pv), type, piece.pos, c);
+                if (auto* e = std::get_if<EvalError>(&r)) return *e;
+                pv = std::get<Value>(r);
+                if (piece.op == "=" || !v) {
+                    if (piece.op == "+=" && type.kind != ValueType::Kind::list) {
+                        return Error{piece.file, piece.pos, std::format("\"+=\" adds to a list, and \"{}\" is a {}", p.name, type.String())};
+                    }
+                    v = std::move(pv);
+                } else {
+                    if (type.kind != ValueType::Kind::list) {
+                        return Error{piece.file, piece.pos, std::format("\"+=\" adds to a list, and \"{}\" is a {}", p.name, type.String())};
+                    }
+                    for (auto& item : pv.items) v->items.push_back(std::move(item));
+                }
+            }
+            if (!v && p.default_value) {
+                EvalContext c = ctx;
+                c.file = p.class_file;
+                v = evalOrThrow(*p.default_value, earlier, c, type);
+            }
+            if (!v) {
+                return Error{part.component_file, part.component_pos,
+                             std::format("the class \"{}\" needs a value for \"{}\", which the component \"{}\" doesn't set", p.class_name, p.name,
+                                         part.component)};
+            }
+            earlier.Set(p.name, *v);
+            out.emplace_back(p.name, std::move(*v));
+        }
+    } catch (const Fail& f) {
+        return f.err;
+    }
+    return out;
+}
 
 std::variant<std::vector<TaskDef>, Error> CollectTasks(std::shared_ptr<const File> f) {
     std::vector<TaskDef> out;
@@ -41,20 +137,28 @@ std::variant<std::vector<TaskDef>, Error> CollectTasks(std::shared_ptr<const Fil
         if (s.kind != Stmt::Kind::block || s.keyword != "task") continue;
         std::string name = s.label ? dottedName(*s.label) : std::string();
         if (name.empty()) return Error{f->path, s.pos, "a task needs a name: task <name> { ... }"};
-        out.push_back(TaskDef{name, f->path, s.pos, &s, f});
+        TaskDef t;
+        t.name = name;
+        t.file = f->path;
+        t.pos = s.pos;
+        t.stmt = &s;
+        t.ast = f;
+        out.push_back(std::move(t));
     }
     return out;
 }
 
 std::variant<std::vector<ParamDecl>, Error> DeclaredParams(const TaskDef& t) {
     std::vector<ParamDecl> out;
-    EvalContext ctx{t.file, {}, nullptr};
-    for (const auto& s : t.stmt->body->stmts) {
+    for (const auto& part : PartsOf(t)) {
+    EvalContext ctx{part.file, {}, nullptr};
+    for (const Stmt* sp : part.stmts) {
+        const Stmt& s = *sp;
         if (s.kind != Stmt::Kind::param) continue;
         for (const auto& p : out) {
-            if (p.name == s.name) return Error{t.file, s.pos, std::format("the parameter \"{}\" is declared twice", s.name)};
+            if (p.name == s.name) return Error{part.file, s.pos, std::format("the parameter \"{}\" is declared twice", s.name)};
         }
-        auto ty = TypeFromAst(s.type, t.file);
+        auto ty = TypeFromAst(s.type, part.file);
         if (auto* e = std::get_if<EvalError>(&ty)) return *e;
         ParamDecl d{s.name, std::get<ValueType>(ty), std::nullopt, s.value.get(), s.pos};
         if (s.allowed) {
@@ -63,6 +167,7 @@ std::variant<std::vector<ParamDecl>, Error> DeclaredParams(const TaskDef& t) {
             d.allowed = std::get<Value>(r);
         }
         out.push_back(std::move(d));
+    }
     }
     return out;
 }
@@ -164,31 +269,40 @@ namespace {
 class RequiresEvaluator {
 public:
     RequiresEvaluator(const TaskDef& t, const BoundParams& params, const Config& config, EvalContext ctx)
-        : t_(t), scope_(ParamScope(params)), ctx_(std::move(ctx)) {
-        ctx_.file = t.file;
+        : t_(t), params_(params), config_(config), ctx_(std::move(ctx)) {
         ctx_.config = &config;
     }
 
     std::vector<DepRef> Run() {
-        stmts(t_.stmt->body->stmts);
+        for (const auto& part : PartsOf(t_)) {
+            if (part.component_files) continue;
+            ctx_.file = part.file;
+            scope_ = ParamScope(params_);
+            auto values = PartValues(part, &config_, ctx_);
+            if (auto* e = std::get_if<Error>(&values)) throw Fail{*e};
+            for (auto& [k, v] : std::get<std::vector<std::pair<std::string, Value>>>(values)) scope_.Set(k, std::move(v));
+            for (const Stmt* s : part.stmts) stmt(*s);
+        }
         return std::move(out_);
     }
 
 private:
     const TaskDef& t_;
+    const BoundParams& params_;
+    const Config& config_;
     Scope scope_;
     EvalContext ctx_;
     std::vector<DepRef> out_;
 
-    [[noreturn]] void fail(Pos pos, std::string msg) const { throw Fail{Error{t_.file, pos, std::move(msg)}}; }
+    [[noreturn]] void fail(Pos pos, std::string msg) const { throw Fail{Error{ctx_.file, pos, std::move(msg)}}; }
 
-    void stmts(const std::vector<Stmt>& list) {
-        for (const auto& s : list) {
-            if (s.kind == Stmt::Kind::assign && s.target.size() == 1 && s.target[0] == "requires") {
-                if (s.op == "=") out_.clear();
-                entries(*s.value);
-            } else if (s.kind == Stmt::Kind::switch_) {
-                if (const Body* b = matchingCase(s)) stmts(b->stmts);
+    void stmt(const Stmt& s) {
+        if (s.kind == Stmt::Kind::assign && s.target.size() == 1 && s.target[0] == "requires") {
+            if (s.op == "=") out_.clear();
+            entries(*s.value);
+        } else if (s.kind == Stmt::Kind::switch_) {
+            if (const Body* b = matchingCase(s)) {
+                for (const auto& inner : b->stmts) stmt(inner);
             }
         }
     }
@@ -211,7 +325,7 @@ private:
 
     DepRef entry(const Expr& e) {
         DepRef d;
-        d.file = t_.file;
+        d.file = ctx_.file;
         d.pos = e.pos;
         const Expr* cur = &e;
         if (cur->kind == Expr::Kind::private_) {
@@ -230,11 +344,11 @@ private:
         }
         if (cur->kind == Expr::Kind::binding) {
             for (const auto& en : cur->entries) {
-                d.bindings.push_back(Binding{en.key, evalOrThrow(*en.value, scope_, ctx_), t_.file, en.pos});
+                d.bindings.push_back(Binding{en.key, evalOrThrow(*en.value, scope_, ctx_), ctx_.file, en.pos});
             }
             cur = cur->args[0].get();
         }
-        d.task = dottedName(*cur);
+        d.task = taskNameOrThrow(*cur, scope_, ctx_);
         if (d.task.empty()) fail(cur->pos, "a dependency names a task, as lib, lib { debug = true } or tool [config = exec]");
         return d;
     }

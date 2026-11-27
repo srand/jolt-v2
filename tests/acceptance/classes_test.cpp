@@ -1,0 +1,257 @@
+// Classes and components (DSL-010), and a component's file blocks (DSL-012).
+#include "engine/session.hpp"
+
+#include <gtest/gtest.h>
+
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <set>
+
+using namespace jolt::engine;
+namespace fs = std::filesystem;
+
+namespace {
+
+const char* classes = R"(class cxx_component {
+  param sources: list<path>
+  param defines: list<string> = []
+
+  task ${name} {
+    use rule.cxx.library
+    sources = sources
+    defines = defines
+  }
+
+  task ${name}.test {
+    use rule.cxx.executable
+    requires = [${name}]
+    sources  = sources
+  }
+}
+
+class clang_tidy {
+  param sources: list<path>
+  param defines: list<string> = []
+
+  task ${name}.tidy {
+    use rule.tidy
+    sources = sources
+    defines = defines
+  }
+}
+)";
+
+const char* tidyRule = R"(rule tidy {
+  param sources: list<path>
+  param defines: list<string> = [] per_file
+  for each s in sources {
+    job {
+      inputs  = [s]
+      outputs = ["${s.stem}.tidy"]
+      run     = ["tidy", s] + defines
+    }
+  }
+}
+)";
+
+const char* netBuild = R"(component net {
+  use class.cxx_component
+  use class.clang_tidy { defines += ["TIDY"] }
+  sources = glob("src/*.cpp")
+  defines = ["NET_STATIC"]
+}
+)";
+
+class ClassesTest : public ::testing::Test {
+protected:
+    fs::path ws;
+
+    void SetUp() override {
+        const char* home = std::getenv("HOME");
+        fs::path base = fs::path(home ? home : ".") / ".cache" / "jolt-tests" /
+                        ("classes-" + std::to_string(::getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
+        fs::remove_all(base);
+        ws = base / "ws";
+        fs::create_directories(ws);
+        write("jolt.workspace", R"(workspace {
+  default_config = linux-amd64-gcc
+  rules          = "rules"
+}
+config linux-amd64-gcc {
+  os        = "linux"
+  arch      = "amd64"
+  toolchain = "gcc"
+}
+)");
+        write("rules/cxx.classes", classes);
+        write("rules/tidy.rules", tidyRule);
+        write("net/jolt.build", netBuild);
+        write("net/src/a.cpp", "int a() { return 0; }\n");
+        write("net/src/fast_path.cpp", "int f() { return 0; }\n");
+    }
+    void TearDown() override {
+        std::error_code ec;
+        fs::remove_all(ws.parent_path(), ec);
+    }
+
+    void write(const std::string& rel, const std::string& text) {
+        fs::create_directories((ws / rel).parent_path());
+        std::ofstream(ws / rel, std::ios::binary) << text;
+    }
+    SessionResult run(std::vector<std::string> requests) {
+        SessionOptions o;
+        o.cwd = ws;
+        o.requests = std::move(requests);
+        o.cache_dir = ws.parent_path() / "cache";
+        o.run_jobs = false;  // evaluation only
+        return RunSession(o);
+    }
+    static std::string errors(const SessionResult& r) {
+        std::string s;
+        for (const auto& e : r.errors) s += e + "\n";
+        return s;
+    }
+    static const InstanceInfo* instance(const SessionResult& r, const std::string& name) {
+        for (const auto& i : r.instances) {
+            if (i.name == name) return &i;
+        }
+        return nullptr;
+    }
+    // Each job of the instance: its kind and arguments.
+    static std::vector<std::string> jobs(const SessionResult& r, const std::string& name) {
+        std::vector<std::string> out;
+        const InstanceInfo* i = instance(r, name);
+        if (!i) return {"(no instance " + name + ")"};
+        for (const auto& j : i->jobs) {
+            std::string s = j.kind;
+            for (const auto& a : j.run) s += " " + a.String();
+            out.push_back(s);
+        }
+        return out;
+    }
+    // The source of each job of the instance.
+    static std::set<std::string> sources(const SessionResult& r, const std::string& name) {
+        std::set<std::string> out;
+        const InstanceInfo* i = instance(r, name);
+        if (!i) return out;
+        for (const auto& j : i->jobs) {
+            if (!j.inputs.empty() && j.inputs[0].text.ends_with(".cpp")) out.insert(j.inputs[0].text);
+        }
+        return out;
+    }
+    static std::string jobFor(const SessionResult& r, const std::string& name, const std::string& source) {
+        for (const auto& j : jobs(r, name)) {
+            if (j.find(source) != std::string::npos) return j;
+        }
+        return "(no job for " + source + ")";
+    }
+};
+
+const std::vector<std::string> generated = {"net", "net.test", "net.tidy"};
+
+}  // namespace
+
+TEST_F(ClassesTest, DSL010_S01_AComponentStampsOutTheTasksOfItsClasses) {
+    auto r = run(generated);
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    for (const auto& t : generated) EXPECT_NE(instance(r, t + "@linux-amd64-gcc"), nullptr) << t;
+    // ${name} in requires names the generated task.
+    EXPECT_EQ(instance(r, "net.test@linux-amd64-gcc")->deps, std::vector<std::string>{"net@linux-amd64-gcc"});
+}
+
+TEST_F(ClassesTest, DSL010_S02_SharedValuesReachEveryClass) {
+    auto r = run(generated);
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    EXPECT_EQ(sources(r, "net@linux-amd64-gcc"), (std::set<std::string>{"net/src/a.cpp", "net/src/fast_path.cpp"}));
+    EXPECT_EQ(sources(r, "net@linux-amd64-gcc"), sources(r, "net.tidy@linux-amd64-gcc"));
+}
+
+TEST_F(ClassesTest, DSL010_S03_AUseBlockAppliesToItsClassOnly) {
+    auto r = run(generated);
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    std::string tidy = jobFor(r, "net.tidy@linux-amd64-gcc", "a.cpp");
+    EXPECT_NE(tidy.find("\"NET_STATIC\" \"TIDY\""), std::string::npos) << tidy;
+    std::string compile = jobFor(r, "net@linux-amd64-gcc", "a.cpp");
+    EXPECT_NE(compile.find("\"-DNET_STATIC\""), std::string::npos) << compile;
+    EXPECT_EQ(compile.find("TIDY"), std::string::npos) << compile;
+}
+
+TEST_F(ClassesTest, DSL010_S04_AGeneratedTaskCanBeExtended) {
+    std::string text = netBuild;
+    text.insert(text.rfind("}"), "\n  task net.test { env += [\"NET_TEST_PORT\"] }\n");
+    write("net/jolt.build", text);
+    auto r = run(generated);
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    EXPECT_EQ(instance(r, "net.test@linux-amd64-gcc")->env, std::vector<std::string>{"NET_TEST_PORT"});
+    EXPECT_TRUE(instance(r, "net@linux-amd64-gcc")->env.empty());
+}
+
+TEST_F(ClassesTest, DSL010_S05_OrderOfClassesDoesntMatter) {
+    auto before = run(generated);
+    ASSERT_EQ(before.exit_code, 0) << errors(before);
+    write("net/jolt.build", R"(component net {
+  use class.clang_tidy { defines += ["TIDY"] }
+  use class.cxx_component
+  sources = glob("src/*.cpp")
+  defines = ["NET_STATIC"]
+}
+)");
+    auto after = run(generated);
+    ASSERT_EQ(after.exit_code, 0) << errors(after);
+    for (const auto& t : generated) EXPECT_EQ(jobs(before, t + "@linux-amd64-gcc"), jobs(after, t + "@linux-amd64-gcc")) << t;
+}
+
+TEST_F(ClassesTest, DSL010_S06_AGeneratedNameClashIsAnError) {
+    write("misc/jolt.build", "task net.tidy {\n}\n");
+    auto r = run({"net"});
+    EXPECT_EQ(r.exit_code, 1);
+    EXPECT_NE(errors(r).find("the task \"net.tidy\" is defined twice"), std::string::npos) << errors(r);
+    EXPECT_NE(errors(r).find("the component \"net\" in net/jolt.build line 1"), std::string::npos) << errors(r);
+    EXPECT_NE(errors(r).find("misc/jolt.build line 1"), std::string::npos) << errors(r);
+}
+
+TEST_F(ClassesTest, DSL010_S07_ACycleBetweenClassesIsAnError) {
+    write("rules/cycle.classes", "class a {\n  use class.b\n}\n\nclass b {\n  use class.a\n}\n");
+    write("cyc/jolt.build", "component cyc {\n  use class.a\n}\n");
+    auto r = run({"net"});
+    EXPECT_EQ(r.exit_code, 1);
+    EXPECT_NE(errors(r).find("a cycle between classes: \"a\" -> \"b\" -> \"a\""), std::string::npos) << errors(r);
+}
+
+TEST_F(ClassesTest, DSL010_AComponentValueNoClassDeclaresIsAnError) {
+    write("net/jolt.build", "component net {\n  use class.clang_tidy\n  sources = glob(\"src/*.cpp\")\n  headers = []\n}\n");
+    auto r = run({"net.tidy"});
+    EXPECT_EQ(r.exit_code, 1);
+    EXPECT_NE(errors(r).find("net/jolt.build:4:"), std::string::npos) << errors(r);
+    EXPECT_NE(errors(r).find("no class used by the component \"net\" declares \"headers\""), std::string::npos) << errors(r);
+}
+
+TEST_F(ClassesTest, DSL010_TwoClassesDeclaringOneParamWithDifferentTypesAreAnError) {
+    write("rules/other.classes", "class other {\n  param defines: list<path> = []\n\n  task ${name}.other {\n  }\n}\n");
+    write("net/jolt.build", "component net {\n  use class.clang_tidy\n  use class.other\n  sources = glob(\"src/*.cpp\")\n}\n");
+    auto r = run({"net.tidy"});
+    EXPECT_EQ(r.exit_code, 1);
+    EXPECT_NE(errors(r).find("the classes \"clang_tidy\" and \"other\" both declare \"defines\""), std::string::npos) << errors(r);
+}
+
+TEST_F(ClassesTest, DSL010_AnUnknownClassIsAnError) {
+    write("net/jolt.build", "component net {\n  use class.nosuch\n}\n");
+    auto r = run({"net"});
+    EXPECT_EQ(r.exit_code, 1);
+    EXPECT_NE(errors(r).find("net/jolt.build:2:"), std::string::npos) << errors(r);
+    EXPECT_NE(errors(r).find("there is no class named \"class.nosuch\""), std::string::npos) << errors(r);
+}
+
+TEST_F(ClassesTest, DSL012_S08_AComponentsFileBlockReachesItsGeneratedTasks) {
+    std::string text = netBuild;
+    text.insert(text.rfind("}"), "\n  file \"src/fast_path.cpp\" { defines += [\"NET_FAST\"] }\n");
+    write("net/jolt.build", text);
+    auto r = run(generated);
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    std::string compile = jobFor(r, "net@linux-amd64-gcc", "fast_path.cpp");
+    EXPECT_NE(compile.find("\"-DNET_FAST\""), std::string::npos) << compile;
+    std::string tidy = jobFor(r, "net.tidy@linux-amd64-gcc", "fast_path.cpp");
+    EXPECT_NE(tidy.find("\"NET_FAST\""), std::string::npos) << tidy;
+    EXPECT_EQ(jobFor(r, "net.tidy@linux-amd64-gcc", "a.cpp").find("NET_FAST"), std::string::npos);
+}

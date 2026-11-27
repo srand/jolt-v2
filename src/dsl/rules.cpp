@@ -104,12 +104,23 @@ struct Piece {
 struct TaskValue {
     std::vector<Piece> pieces;
     Pos first;  // of the first assignment in the task
+    std::string first_file;
     bool from_task = false;
 };
 
+// A use rule line, an export block or a file block of the task, with the
+// file it is written in and the names it sees (DSL-010).
 struct Use {
     std::string rule;
     const Stmt* stmt;
+    std::string file;
+    Scope scope;
+};
+
+struct ExportRef {
+    const Stmt* stmt;
+    std::string file;
+    Scope scope;
 };
 
 class TaskEvaluator {
@@ -123,13 +134,24 @@ public:
     }
 
     TaskEvaluation Run() {
-        Scope scope = ParamScope(params_);
-        collect(t_.stmt->body->stmts, scope);
+        // Each part of its body, in the file it is written in, with the names
+        // it sees: ${name} and its class's params for a generated task (DSL-010).
+        for (const auto& part : PartsOf(t_)) {
+            Scope scope = ParamScope(params_);
+            auto values = PartValues(part, config_, ctx_);
+            if (auto* e = std::get_if<Error>(&values)) throw Fail{*e};
+            for (auto& [k, v] : std::get<std::vector<std::pair<std::string, Value>>>(values)) scope.Set(k, std::move(v));
+            file_ = part.file;
+            componentFiles_ = part.component_files;
+            for (const Stmt* s : part.stmts) collectOne(*s, scope);
+        }
+        file_ = t_.file;
+        componentFiles_ = false;
         std::map<std::string, std::pair<ValueType, std::string>> declared;  // param -> type, rule
         for (const auto& u : uses_) runRule(u, declared);
         for (const auto& [name, v] : values_) {
             if (v.from_task && !declared.contains(name)) {
-                fail(t_.file, v.first, std::format("no rule used by the task \"{}\" declares \"{}\"", t_.name, name));
+                fail(v.first_file, v.first, std::format("no rule used by the task \"{}\" declares \"{}\"", t_.name, name));
             }
         }
         for (auto& [name, v] : values_) {
@@ -138,23 +160,26 @@ public:
         }
         // File blocks set only per_file params, and match a source (DSL-012).
         for (const auto& b : fileBlocks_) {
-            for (const auto& [name, piece] : b.assignments) {
-                if (!perFile_.contains(name)) {
-                    fail(piece.file, piece.pos,
-                         std::format("\"{}\" can't vary per file: no rule used by the task declares it per_file", name));
-                }
-            }
             bool any = false;
             if (auto it = out_.values.find("sources"); it != out_.values.end() && it->second.kind == Value::Kind::list) {
                 for (const auto& src : it->second.items) {
                     if (src.kind == Value::Kind::path && matches(b.pattern, src)) any = true;
                 }
             }
-            if (!any) fail(t_.file, b.pos, std::format("the file pattern \"{}\" matches none of the task's sources", b.pattern));
+            // A component's file block applies to the generated tasks whose
+            // sources it matches (DSL-012).
+            if (!any && b.component) continue;
+            for (const auto& [name, piece] : b.assignments) {
+                if (!perFile_.contains(name)) {
+                    fail(piece.file, piece.pos,
+                         std::format("\"{}\" can't vary per file: no rule used by the task declares it per_file", name));
+                }
+            }
+            if (!any) fail(b.file, b.pos, std::format("the file pattern \"{}\" matches none of the task's sources", b.pattern));
         }
         // Export blocks for artifacts no rule defines.
-        for (const Stmt* e : exports_) {
-            if (!applied_.contains(e)) exportBlock(*e, scope, t_.file, /*from_task=*/true);
+        for (const auto& e : exports_) {
+            if (!applied_.contains(e.stmt)) exportBlock(*e.stmt, e.scope, e.file, /*from_task=*/true);
         }
         return std::move(out_);
     }
@@ -168,14 +193,18 @@ private:
     const Config* config_;
     std::map<std::string, TaskValue> values_;
     std::vector<Use> uses_;
-    std::vector<const Stmt*> exports_;  // the task's export blocks
+    std::vector<ExportRef> exports_;    // the task's export blocks
     std::set<const Stmt*> applied_;     // those applied after the rule export that defines their artifact
+    std::string file_;                  // of the part of the task's body being collected
+    bool componentFiles_ = false;       // that part is a component's file blocks
     std::map<std::string, std::map<std::string, ValueType>> fieldTypes_;  // of export fields set from typed params
     std::map<std::string, ValueType> paramTypes_;  // of the rule running now
     // file "<pattern>" { ... } blocks of the task, in written order (DSL-012).
     struct FileBlock {
         std::string pattern;  // relative to the task's directory
+        std::string file;
         Pos pos;
+        bool component = false;  // a component's, which applies only where it matches
         std::vector<std::pair<std::string, Piece>> assignments;  // param, value
     };
     std::vector<FileBlock> fileBlocks_;
@@ -209,48 +238,52 @@ private:
 
     // ---- the task body
 
-    void collect(const std::vector<Stmt>& stmts, const Scope& scope) {
-        for (const auto& s : stmts) {
-            switch (s.kind) {
-            case Stmt::Kind::assign: {
-                std::string name = joined(s.target);
-                if (name == "requires") break;  // instantiation reads it (DSL-007)
-                if (name == "env") {
-                    Value v = eval(*s.value, scope, t_.file, ValueType::ListOf(ValueType::Of(ValueType::Kind::string)));
-                    if (s.op == "=") out_.env.clear();
-                    for (const auto& item : v.items) out_.env.push_back(item.Plain());
-                    break;
-                }
-                auto& tv = values_[name];
-                if (!tv.from_task) tv.first = s.pos;
-                tv.from_task = true;
-                tv.pieces.push_back(Piece{s.op, eval(*s.value, scope, t_.file), t_.file, s.value->pos});
+    // One statement of the task's body, written in file_.
+    void collectOne(const Stmt& s, const Scope& scope) {
+        switch (s.kind) {
+        case Stmt::Kind::assign: {
+            std::string name = joined(s.target);
+            if (name == "requires") break;  // instantiation reads it (DSL-007)
+            if (name == "env") {
+                Value v = eval(*s.value, scope, file_, ValueType::ListOf(ValueType::Of(ValueType::Kind::string)));
+                if (s.op == "=") out_.env.clear();
+                for (const auto& item : v.items) out_.env.push_back(item.Plain());
                 break;
             }
-            case Stmt::Kind::use:
-                if (s.target.size() < 2 || s.target[0] != "rule") {
-                    fail(t_.file, s.pos, std::format("a task uses rules, as use rule.cxx.library, not \"{}\"", joined(s.target)));
-                }
-                uses_.push_back(Use{joined(s.target, 1), &s});
-                break;
-            case Stmt::Kind::param:
-                break;  // bound already (DSL-004)
-            case Stmt::Kind::switch_:
-                if (const Body* b = matchingCase(s, scope, t_.file)) collect(b->stmts, scope);
-                break;
-            case Stmt::Kind::block:
-                if (s.keyword == "export") {
-                    exports_.push_back(&s);
-                    break;
-                }
-                if (s.keyword == "file") {
-                    fileBlock(s, scope);
-                    break;
-                }
-                fail(t_.file, s.pos, std::format("\"{}\" blocks in tasks aren't implemented yet", s.keyword));
-            default:
-                fail(t_.file, s.pos, "this statement isn't allowed in a task");
+            auto& tv = values_[name];
+            if (!tv.from_task) {
+                tv.first = s.pos;
+                tv.first_file = file_;
             }
+            tv.from_task = true;
+            tv.pieces.push_back(Piece{s.op, eval(*s.value, scope, file_), file_, s.value->pos});
+            break;
+        }
+        case Stmt::Kind::use:
+            if (s.target.size() < 2 || s.target[0] != "rule") {
+                fail(file_, s.pos, std::format("a task uses rules, as use rule.cxx.library, not \"{}\"", joined(s.target)));
+            }
+            uses_.push_back(Use{joined(s.target, 1), &s, file_, scope});
+            break;
+        case Stmt::Kind::param:
+            break;  // bound already (DSL-004)
+        case Stmt::Kind::switch_:
+            if (const Body* b = matchingCase(s, scope, file_)) {
+                for (const auto& inner : b->stmts) collectOne(inner, scope);
+            }
+            break;
+        case Stmt::Kind::block:
+            if (s.keyword == "export") {
+                exports_.push_back(ExportRef{&s, file_, scope});
+                break;
+            }
+            if (s.keyword == "file") {
+                fileBlock(s, scope);
+                break;
+            }
+            fail(file_, s.pos, std::format("\"{}\" blocks in tasks aren't implemented yet", s.keyword));
+        default:
+            fail(file_, s.pos, "this statement isn't allowed in a task");
         }
     }
 
@@ -258,11 +291,13 @@ private:
     void fileBlock(const Stmt& s, const Scope& scope) {
         FileBlock b;
         b.pos = s.pos;
-        if (!s.label || s.label->kind != Expr::Kind::string) fail(t_.file, s.pos, "a file block names a pattern: file \"src/a.cpp\" { ... }");
-        b.pattern = eval(*s.label, scope, t_.file, ValueType::Of(ValueType::Kind::string)).Plain();
+        b.file = file_;
+        b.component = componentFiles_;
+        if (!s.label || s.label->kind != Expr::Kind::string) fail(file_, s.pos, "a file block names a pattern: file \"src/a.cpp\" { ... }");
+        b.pattern = eval(*s.label, scope, file_, ValueType::Of(ValueType::Kind::string)).Plain();
         for (const auto& st : s.body->stmts) {
-            if (st.kind != Stmt::Kind::assign || st.target.size() != 1) fail(t_.file, st.pos, "a file block holds assignments, as defines += [\"X\"]");
-            b.assignments.emplace_back(st.target[0], Piece{st.op, eval(*st.value, scope, t_.file), t_.file, st.value->pos});
+            if (st.kind != Stmt::Kind::assign || st.target.size() != 1) fail(file_, st.pos, "a file block holds assignments, as defines += [\"X\"]");
+            b.assignments.emplace_back(st.target[0], Piece{st.op, eval(*st.value, scope, file_), file_, st.value->pos});
         }
         fileBlocks_.push_back(std::move(b));
     }
@@ -330,7 +365,7 @@ private:
 
     void runRule(const Use& u, std::map<std::string, std::pair<ValueType, std::string>>& declared) {
         auto def = rules_(u.rule);
-        if (!def) fail(t_.file, u.stmt->pos, std::format("there is no rule named \"rule.{}\"", u.rule));
+        if (!def) fail(u.file, u.stmt->pos, std::format("there is no rule named \"rule.{}\"", u.rule));
 
         paramTypes_.clear();
         perFileHere_.clear();
@@ -338,12 +373,13 @@ private:
         std::map<std::string, TaskValue> local = values_;
         if (u.stmt->body) {
             for (const auto& s : u.stmt->body->stmts) {
-                if (s.kind != Stmt::Kind::assign) fail(t_.file, s.pos, "a use block holds only assignments, as defines += [\"X\"]");
+                if (s.kind != Stmt::Kind::assign) fail(u.file, s.pos, "a use block holds only assignments, as defines += [\"X\"]");
                 std::string name = joined(s.target);
-                local[name].pieces.push_back(Piece{s.op, eval(*s.value, ParamScope(params_), t_.file), t_.file, s.value->pos});
+                local[name].pieces.push_back(Piece{s.op, eval(*s.value, u.scope, u.file), u.file, s.value->pos});
                 values_[name];  // known to the task, so a typo is still reported if no rule declares it
                 if (!values_[name].from_task) {
                     values_[name].first = s.pos;
+                    values_[name].first_file = u.file;
                     values_[name].from_task = true;
                     values_[name].pieces.clear();
                 }
@@ -372,7 +408,7 @@ private:
             } else if (s.value) {
                 v = eval(*s.value, scope, def->file, type);
             } else {
-                fail(t_.file, u.stmt->pos, std::format("the rule \"{}\" needs a value for \"{}\", which the task doesn't set", def->name, s.name));
+                fail(u.file, u.stmt->pos, std::format("the rule \"{}\" needs a value for \"{}\", which the task doesn't set", def->name, s.name));
             }
             scope.Set(s.name, std::move(v));
             declaredHere.push_back(s.name);
@@ -448,10 +484,10 @@ private:
                     // The task's export blocks for this artifact, so that the
                     // rule's later statements see them (DSL-009).
                     std::string name = dottedName(*s.label);
-                    for (const Stmt* e : exports_) {
-                        if (applied_.contains(e) || !e->label || dottedName(*e->label) != name) continue;
-                        applied_.insert(e);
-                        exportBlock(*e, scope, t_.file, /*from_task=*/true);
+                    for (const auto& e : exports_) {
+                        if (applied_.contains(e.stmt) || !e.stmt->label || dottedName(*e.stmt->label) != name) continue;
+                        applied_.insert(e.stmt);
+                        exportBlock(*e.stmt, e.scope, e.file, /*from_task=*/true);
                     }
                     scope.Set("exports", exportsValue());
                     break;
