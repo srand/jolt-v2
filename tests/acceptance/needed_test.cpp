@@ -400,6 +400,15 @@ TEST_F(NeededTest, ENGINE010_S03_ACachedJobSaysSo) {
     EXPECT_NE(printed.find("found in the cache: " + appLink), std::string::npos) << printed;
 }
 
+TEST_F(NeededTest, ENGINE007_ASingleJobRequestIsForced) {
+    // app:app names the task instance app on the command line (ENGINE-007,
+    // ENGINE-010): its job runs again, the jobs it reads don't.
+    ASSERT_EQ(run({"app:app"}).exit_code, 0);
+    auto r = run({"app:app"}, /*force=*/true);
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_EQ(jobsOf(r, "job"), std::vector<std::string>{appLink});
+}
+
 namespace {
 
 struct Cleaned {

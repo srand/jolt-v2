@@ -311,6 +311,7 @@ private:
         std::size_t depth = 0;
         std::string root;  // the request it was first reached from
         bool requested = false;  // its artifacts are requested (ENGINE-004)
+        bool on_command_line = false;  // a build request names it, also as <request>:<output> (ENGINE-007)
         enum class State { pending, evaluated, failed } state = State::pending;
         std::map<std::string, dsl::ArtifactFields> exports;  // its own named artifacts
         std::map<std::string, dsl::ArtifactFields> visible;  // what tasks that require it see (DSL-009)
@@ -629,7 +630,8 @@ private:
     void markLocked(RunRequest& req, const std::string& instance) const {
         req.salt = opts_.salt;
         req.inspect = inspect_;
-        if (opts_.force && instances_.at(instance).requested) req.taint = taint_;
+        const Instance& inst = instances_.at(instance);
+        if (opts_.force && (inst.requested || inst.on_command_line)) req.taint = taint_;
     }
 
     // Instances whose instantiation was cancelled will never be evaluated:
@@ -1101,6 +1103,7 @@ private:
             }
         }
         if (auto it = instances_.find(name); it != instances_.end()) {
+            if (!parent) it->second.on_command_line = true;
             if (requested && !it->second.requested) {
                 it->second.requested = true;
                 placeArtifacts(name);
@@ -1119,6 +1122,7 @@ private:
         inst.depth = depth;
         inst.root = root;
         inst.requested = requested;
+        inst.on_command_line = !parent;
         inst.params = params;
         const dsl::Config* cp = &cfg;
         inst.job = ctx.build().Add(JobSpec{"instantiate", name, {}, [this, def, params, cp, name](JobContext& c) -> JobError {
