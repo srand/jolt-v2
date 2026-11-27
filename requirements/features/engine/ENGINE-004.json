@@ -9,7 +9,7 @@
     "Task instances have been evaluated and their declared jobs are known (ENGINE-002)."
   ],
   "rules": [
-    "The requested artifacts of a build are the named artifacts (DSL-009) of each task instance given as a build request. For a bare jolt build, they are those of default and of each task instance that default requires directly.",
+    "The requested artifacts of a build are the named artifacts (DSL-009) of each task instance given as a build request; for a bare jolt build, those of default and of each task instance that default requires directly. A requested task instance that uses no rule (DSL-008), such as an alias task whose body only has requires, passes the request on to each task instance it requires directly, and so on through such task instances.",
     "A declared job is needed if it produces part of a requested artifact, or if a job that executes reads an artifact it produces. Jobs that aren't needed are never looked up and never run.",
     "Each needed job that produces an artifact gets a lookup job of its own, under the job's fingerprint (IDENT-INV-001). Jobs that only create other jobs (parsing, instantiating, looking up) are never looked up.",
     "A lookup checks the local cache first, and the shared cache configured in jolt.workspace (DSL-011) only if the local cache misses. It hits only on an artifact whose key equals the job's fingerprint (CACHE-INV-001).",
@@ -39,7 +39,8 @@
     "ENGINE-004-S08",
     "ENGINE-004-S09",
     "ENGINE-004-S10",
-    "ENGINE-004-S11"
+    "ENGINE-004-S11",
+    "ENGINE-004-S12"
   ],
   "contracts": [],
   "decisions": [

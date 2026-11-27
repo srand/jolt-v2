@@ -96,3 +96,11 @@ Feature: Look up each needed job's artifact and run only what is missing
     Given the task "lib" also has a parameter "name" of type string defaulting to ""
     When the user runs "jolt build lib:name=a_b/c" in "ws"
     Then the archive artifact of "lib" is at ".jolt/out/linux-amd64-gcc/lib_name_a%5Fb%2Fc/archive/"
+
+  @ENGINE-004-S12
+  Scenario: A task without rules passes the request on to the tasks it requires
+    Given a task "all" whose body is requires = [app, tools], and a task "tools" that uses rule.cxx.executable
+    And "jolt.build" defines task default { requires = [all] }
+    When the user runs "jolt build" in "ws"
+    Then the bin artifacts of "app" and "tools" are placed in .jolt/out
+    And ".jolt/out" holds no artifact of "lib"
