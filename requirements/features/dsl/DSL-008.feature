@@ -92,3 +92,21 @@ Feature: Write rules that declare jobs and compose within a task
     When the user runs "jolt build api"
     Then the build fails before any job runs
     And the error names the tool "protoc", the task "protoc" and "build/rules/protobuf.rules" line 3
+
+  @DSL-008-S11
+  Scenario: A rule runs one of a tool's named programs
+    Given the task "binutils" exports bin { programs = { as = ..., objcopy = ... } } with "libbfd.so" beside them
+    And "build/rules/firmware.rules" has tool binutils = task binutils [config = exec]
+    And a job of rule.firmware with run = ["${binutils.objcopy}", "-O", "binary", elf, "${out}/fw.bin"]
+    When the user runs "jolt build fw"
+    Then the job runs the staged "objcopy", which loads the staged "libbfd.so"
+    And "fw.bin" is produced
+
+  @DSL-008-S12
+  Scenario: A program the tool doesn't have is an error
+    Given the task "binutils" exports bin { programs = { as = ..., objcopy = ... } }
+    And line 2 of "build/rules/firmware.rules" is "  tool binutils = task binutils [config = exec]"
+    And a job of rule.firmware with run = ["${binutils.strip}", elf]
+    When the user runs "jolt build fw"
+    Then the build fails before any job runs
+    And the error names the tool "binutils", the task "binutils", "build/rules/firmware.rules" line 2, and the programs "as" and "objcopy"

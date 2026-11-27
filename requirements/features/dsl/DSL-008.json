@@ -19,11 +19,11 @@
     "A job block declares inputs, outputs (relative to the job's output directory ${out}) and run. run is a list of arguments, one argument per element, run without a shell.",
     "Placeholders for machine-specific locations (${out}, tool executables, staged inputs) stay symbolic in a job and in its fingerprint, and are substituted on the machine that runs the job.",
     "provides <name> += <list> appends to the task's value of <name> for the rules listed after this rule, and outputs(<ext>) returns the outputs of this rule's jobs with that extension.",
-    "tool <name> = task <task> [config = ...] makes the executable of another task available to the rule's commands as ${<name>}.",
-    "The executable is the file that the tool task's bin artifact names in its program field (DSL-009). rule.cxx.executable sets it (CXX-003); other rules set it with export bin { program = ... }.",
-    "The whole bin artifact of the tool task is staged, read-only, in the sandbox of every job of the rule, so that shared libraries beside the executable are found. ${<name>} is the staged executable's path on the machine that runs the job.",
+    "tool <name> = task <task> [config = ...] makes the programs of another task available to the rule's commands: ${<name>} is the task's program, and ${<name>.<program>} one of its named programs.",
+    "The tool task's bin artifact (DSL-009) names its program in its program field, and its named programs in its programs field, a map from program name to file. rule.cxx.executable sets program (CXX-003); other rules set them with export bin { program = ... } or export bin { programs = { as = ..., ld = ... } }. Each value names exactly one file: a path, or a list of one path.",
+    "The whole bin artifact of the tool task is staged once, read-only, in the sandbox of every job of the rule, so that its programs find the shared libraries beside them. ${<name>} and ${<name>.<program>} are the staged programs' paths on the machine that runs the job.",
     "A job of the rule waits only for the jobs that produce the tool task's bin artifact, and their fingerprints are part of its fingerprint (IDENT-001).",
-    "A tool task that has no bin artifact, or whose bin artifact has no program, is an error when the task using the rule is evaluated, naming the tool, the tool task and the location of the tool line.",
+    "When the task using the rule is evaluated, each of these is an error naming the tool, the tool task and the location of the tool line: the tool task has no bin artifact; a job uses ${<name>} and the bin artifact has no program; a job uses ${<name>.<program>} and the bin artifact has no such named program, in which case the error also lists the named programs it has; a program or named program names no file or more than one.",
     "Primitives provided by Jolt appear in rules as typed job kinds (for example job cxx.compile { ... }), and their fields are type-checked like params."
   ],
   "invariants": [
@@ -39,7 +39,9 @@
     "DSL-008-S07",
     "DSL-008-S08",
     "DSL-008-S09",
-    "DSL-008-S10"
+    "DSL-008-S10",
+    "DSL-008-S11",
+    "DSL-008-S12"
   ],
   "contracts": [],
   "decisions": [
