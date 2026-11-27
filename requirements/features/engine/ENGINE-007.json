@@ -1,0 +1,41 @@
+{
+  "id": "ENGINE-007",
+  "title": "Force a rebuild of the requested tasks with jolt build --force",
+  "type": "functional",
+  "priority": "medium",
+  "status": "approved",
+  "intent": "Developers can make Jolt run the jobs of the tasks they asked for again, without editing anything, for example to check that a build still works from scratch or to work around a suspect cached artifact, as legacy Jolt's --force does.",
+  "preconditions": [
+    "The workspace contains a jolt.workspace file at its root."
+  ],
+  "rules": [
+    "jolt build accepts --force, or -f, which takes no value.",
+    "With --force, each requested task instance is forced: the task instances given on the command line, or for a bare jolt build the task instances whose artifacts are requested (ENGINE-004). Their dependencies aren't forced.",
+    "Each build with --force draws one new random taint, a 128-bit value. The fingerprint of every job of a forced task instance includes the taint (IDENT-INV-001), so none of them hits an artifact cached by any other build.",
+    "Jobs that read the output of a forced job get a different fingerprint through it, as for any changed dependency (IDENT-001); other jobs keep their fingerprints and are looked up as usual.",
+    "For a forced compile job, the taint is part of its base fingerprint (IDENT-002), so no earlier include record applies.",
+    "The artifacts of forced jobs are stored in the local cache and placed in .jolt/out as usual, but are never published to the shared cache (CACHE-002), whatever the client's permissions.",
+    "A build without --force computes every fingerprint without a taint, so it never hits an artifact of a forced job."
+  ],
+  "invariants": [
+    "IDENT-INV-001"
+  ],
+  "scenarios": [
+    "ENGINE-007-S01",
+    "ENGINE-007-S02",
+    "ENGINE-007-S03",
+    "ENGINE-007-S04",
+    "ENGINE-007-S05"
+  ],
+  "contracts": [],
+  "decisions": [
+    "ADR-0011"
+  ],
+  "verification": {
+    "required": [
+      "acceptance",
+      "unit"
+    ]
+  },
+  "open_questions": []
+}

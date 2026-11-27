@@ -8,8 +8,9 @@ invariants:
       IDENT-002), the fingerprints of the
       jobs it depends on, its bound parameters, the toolchain's identity, the
       identities of its declared host programs, for a link job the
-      identities of the system libraries it links (DSL-018), and the target OS
-      and architecture. Two jobs whose influences differ never
+      identities of the system libraries it links (DSL-018), for a job of a
+      forced task instance the build's taint (ENGINE-007), the build's salt if
+      it has one (ENGINE-008), and the target OS and architecture. Two jobs whose influences differ never
       get the same fingerprint. Known exceptions, accepted because they rarely
       change a result and fingerprinting them would rebuild needlessly: a
       job's declared cpus, memory and timeout and the CPU count it sees
@@ -18,7 +19,7 @@ invariants:
       SANDBOX-002 allows; and, on macOS and Windows, what the platform
       exceptions of SANDBOX-001 make readable (ADR-0008). No other exception is allowed without changing this
       invariant.
-    requirements: [DSL-003, DSL-006, DSL-008, DSL-012, DSL-013, DSL-014, DSL-015, ENGINE-004, SANDBOX-001, SANDBOX-002, CXX-001, SANDBOX-003, IDENT-001, IDENT-002, DIST-001, CXX-004, DSL-016]
+    requirements: [DSL-003, DSL-006, DSL-008, DSL-012, DSL-013, DSL-014, DSL-015, ENGINE-004, ENGINE-007, ENGINE-008, SANDBOX-001, SANDBOX-002, CXX-001, SANDBOX-003, IDENT-001, IDENT-002, DIST-001, CXX-004, DSL-016]
     verification: [unit, integration]
   - id: CACHE-INV-001
     description: >-

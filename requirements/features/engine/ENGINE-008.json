@@ -1,0 +1,41 @@
+{
+  "id": "ENGINE-008",
+  "title": "Taint every job of a build with jolt build --salt",
+  "type": "functional",
+  "priority": "medium",
+  "status": "approved",
+  "intent": "Developers and CI pipelines can start over with fresh artifacts for a whole build, without editing anything, and still share the results among the builds that use the same salt, as legacy Jolt's --salt does.",
+  "preconditions": [
+    "The workspace contains a jolt.workspace file at its root."
+  ],
+  "rules": [
+    "jolt build accepts --salt <text>, or -s <text>.",
+    "An empty salt is an error before the build starts (exit code 2, ENGINE-003) naming --salt; no job runs.",
+    "With --salt, the fingerprint of every job of every task instance in the build, including those of dependencies and tools, includes the salt's text (IDENT-INV-001). For a compile job, the salt is part of its base fingerprint (IDENT-002).",
+    "Builds with the same salt compute the same fingerprints, on any machine, so they hit each other's artifacts. Builds with different salts, or without one, never hit each other's artifacts.",
+    "Salted artifacts are stored in the local cache, placed in .jolt/out and published to the shared cache as usual (CACHE-002).",
+    "--salt and --force (ENGINE-007) can be used together: every job gets the salt, and the jobs of the requested task instances also get the build's random taint, with ENGINE-007's rules for them."
+  ],
+  "invariants": [
+    "IDENT-INV-001"
+  ],
+  "scenarios": [
+    "ENGINE-008-S01",
+    "ENGINE-008-S02",
+    "ENGINE-008-S03",
+    "ENGINE-008-S04",
+    "ENGINE-008-S05",
+    "ENGINE-008-S06"
+  ],
+  "contracts": [],
+  "decisions": [
+    "ADR-0011"
+  ],
+  "verification": {
+    "required": [
+      "acceptance",
+      "unit"
+    ]
+  },
+  "open_questions": []
+}

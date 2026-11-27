@@ -22,7 +22,7 @@
     "A requested artifact is placed at .jolt/out/<config>/<task>/<artifact>/, where <task> is the task name followed by _<param>_<value> for each parameter bound to a value other than its default, in the order the task declares them. For example, lib:debug=true@linux-amd64-gcc places its archive at .jolt/out/linux-amd64-gcc/lib_debug_true/archive/.",
     "In the task name, parameter names and values of that path, the characters '%', '_', '/', '\\', ':', '*', '?', '\"', '<', '>', '|' and control characters (U+0000 to U+001F) are percent-encoded as % followed by two upper-case hex digits per UTF-8 byte. For example, lib:name=a_b/c places its archive at .jolt/out/linux-amd64-gcc/lib_name_a%5Fb%2Fc/archive/.",
     "When a build starts, .jolt/out is emptied. A build that fails or is interrupted leaves in .jolt/out the requested artifacts fetched or built before it ended, and nothing from earlier builds.",
-    "There is no option to ignore cache hits in the first release."
+    "jolt build --force (ENGINE-007) and jolt build --salt (ENGINE-008) make jobs miss the cache; there is no other option to ignore cache hits in the first release."
   ],
   "invariants": [
     "IDENT-INV-001",
