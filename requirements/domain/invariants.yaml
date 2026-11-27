@@ -7,8 +7,9 @@ invariants:
       paths of all its candidate headers and the contents of those it read,
       IDENT-002), the fingerprints of the
       jobs it depends on, its bound parameters, the toolchain's identity, the
-      identities of its declared host programs, and the target OS and
-      architecture. Two jobs whose influences differ never
+      identities of its declared host programs, for a link job the
+      identities of the system libraries it links (DSL-018), and the target OS
+      and architecture. Two jobs whose influences differ never
       get the same fingerprint. Known exceptions, accepted because they rarely
       change a result and fingerprinting them would rebuild needlessly: a
       job's declared cpus, memory and timeout and the CPU count it sees

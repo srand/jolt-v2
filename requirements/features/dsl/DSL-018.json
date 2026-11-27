@@ -1,0 +1,43 @@
+{
+  "id": "DSL-018",
+  "title": "Declare libraries installed on the machine and link them",
+  "type": "functional",
+  "priority": "high",
+  "status": "approved",
+  "intent": "Recipe authors can link libraries installed on the machine, such as OpenSSL or zlib, by declaring them once and requiring them like tasks, with each library's identity in the fingerprints of the jobs that link it, so that an updated library relinks what uses it.",
+  "preconditions": [
+    "jolt.workspace sets a rules directory (DSL-011)."
+  ],
+  "rules": [
+    "A system library is defined with syslib <name> { libs = [...] } in a *.rules file in the workspace's rules directory. libs is a non-empty list<string> of library names, as the linker's -l takes them.",
+    "Two definitions of the same system library are an evaluation error naming both.",
+    "A task requires a system library with syslib.<name> in its requires, like a task (DSL-007). Requiring a system library that isn't defined is an evaluation error naming it and the location.",
+    "A system library has one artifact, archive, with the field libs holding its libs and no files. Like every archive artifact it is transitive except through a private dependency (DSL-009), so rule.cxx.executable and shared libraries link it with -l<name> (CXX-002, CXX-003).",
+    "Its headers are those in the toolchain's default include directories, which the toolchain's identity already covers (IDENT-001).",
+    "On the machine that runs a link job, each name in libs resolves to the file the toolchain's linker would use: lib<name>.so, or lib<name>.a if there is no shared library, in the toolchain's default library directories (gcc and clang: -print-file-name). A name that resolves to no file fails the job with an error naming the library, the name and the machine.",
+    "A cxx.link job can read the files its system libraries resolve to, under the name they resolve to and the file that name links to (SANDBOX-001).",
+    "The fingerprint of each cxx.link job whose task instance sees a system library through deps.archive includes, for each of its libs, the name and the content hash of the file it resolves to. Other jobs' fingerprints don't include them (IDENT-INV-001)."
+  ],
+  "invariants": [
+    "IDENT-INV-001"
+  ],
+  "scenarios": [
+    "DSL-018-S01",
+    "DSL-018-S02",
+    "DSL-018-S03",
+    "DSL-018-S04",
+    "DSL-018-S05"
+  ],
+  "contracts": [],
+  "decisions": [
+    "ADR-0007",
+    "ADR-0008"
+  ],
+  "verification": {
+    "required": [
+      "acceptance",
+      "unit"
+    ]
+  },
+  "open_questions": []
+}
