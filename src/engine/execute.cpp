@@ -127,7 +127,7 @@ std::variant<Executor::Host, std::string> Executor::host(const std::string& name
     // program, such as coreutils, acts by its name (DSL-015). Its hash is
     // that of the file it resolves to.
     h.exe = fs::absolute(*exe, ec).lexically_normal();
-    auto hash = ident::HashFile(h.exe);
+    auto hash = index_.Hash(h.exe);
     if (!hash) return std::format("{}: can't read the host program", h.exe.string());
     h.hash = *hash;
     // Its dirs, which may depend on the configuration (DSL-015).
@@ -327,7 +327,7 @@ RunResult Executor::Run(const RunRequest& req) {
             c.value = in;
             if (in.producer.empty()) {
                 c.key = in.text;
-                auto h = ident::HashFile(root_ / in.text);
+                auto h = index_.Hash(root_ / in.text);
                 if (!h) {
                     res.error = std::format("{}:{}:{}: the header {} can't be read", job.file, job.pos.line, job.pos.col, in.text);
                     return res;
@@ -356,7 +356,7 @@ RunResult Executor::Run(const RunRequest& req) {
             continue;
         }
         if (in.producer.empty()) {
-            auto id = ident::IdentifyFile(root_, in.text);
+            auto id = ident::IdentifyFile(root_, in.text, &index_);
             if (auto* e = std::get_if<std::string>(&id)) {
                 res.error = std::format("{}:{}:{}: the input {}", job.file, job.pos.line, job.pos.col, *e);
                 return res;
@@ -399,7 +399,7 @@ RunResult Executor::Run(const RunRequest& req) {
                 res.error = std::format("{}: the system library \"{}\" needs lib{}, which isn't installed on {}", req.name, name, lib, host);
                 return res;
             }
-            auto hash = ident::HashFile(*file);
+            auto hash = index_.Hash(*file);
             if (!hash) {
                 res.error = std::format("{}: can't read {}", req.name, file->string());
                 return res;
@@ -418,7 +418,7 @@ RunResult Executor::Run(const RunRequest& req) {
                 ti.generated.push_back(ident::GeneratedInput{req.producers.at(f.producer), f.text});
                 continue;
             }
-            auto id = ident::IdentifyFile(root_, f.text);
+            auto id = ident::IdentifyFile(root_, f.text, &index_);
             if (auto* e = std::get_if<std::string>(&id)) {
                 res.error = std::format("{}: the tool {}: {}", req.name, name, *e);
                 return res;

@@ -398,3 +398,10 @@ requirements:
     evidence:
       - kind: unit
         ref: tests/lsp/server_test.cpp#IDE001
+  - id: DIST-001
+    implementation:
+      - src/ident/hash.cpp
+      - src/engine/execute.cpp
+    evidence:
+      - kind: unit
+        ref: tests/ident/index_test.cpp#DigestIndexTest.DIST001

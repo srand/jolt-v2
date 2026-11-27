@@ -17,7 +17,7 @@ namespace jolt::ident {
 
 namespace fs = std::filesystem;
 
-std::variant<FileId, std::string> IdentifyFile(const fs::path& root, const std::string& rel) {
+std::variant<FileId, std::string> IdentifyFile(const fs::path& root, const std::string& rel, DigestIndex* index) {
     std::error_code ec;
     fs::path p = root / rel;
     fs::file_status st = fs::symlink_status(p, ec);
@@ -30,7 +30,7 @@ std::variant<FileId, std::string> IdentifyFile(const fs::path& root, const std::
         return id;
     }
     if (!fs::is_regular_file(st)) return std::format("{}: not a file", rel);
-    auto h = HashFile(p);
+    auto h = index ? index->Hash(p) : HashFile(p);
     if (!h) return std::format("{}: can't read the file", rel);
     id.content = *h;
 #if defined(_WIN32)

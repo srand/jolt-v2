@@ -113,9 +113,15 @@ public:
 
     Executor(std::filesystem::path root, cache::LocalCache& cache, CpuSlots& cpus, HostLookup hosts,
              std::function<void(const std::string&)> print, std::function<void(const std::string&)> debug = {})
-        : root_(std::move(root)), cache_(cache), cpus_(cpus), hosts_(std::move(hosts)), print_(std::move(print)), debug_(std::move(debug)) {}
+        : root_(std::move(root)), cache_(cache), cpus_(cpus), hosts_(std::move(hosts)), print_(std::move(print)), debug_(std::move(debug)),
+          index_(cache.Dir() / "index") {}
+    // Keeps the hashes of the files it read for the next build (DIST-001).
+    ~Executor() { index_.Save(); }
 
     RunResult Run(const RunRequest& req);
+
+    // Files hashed in this build, not found in the digest index.
+    std::size_t FilesHashed() const { return index_.Hashed(); }
 
 private:
     struct Toolchain {
@@ -136,6 +142,7 @@ private:
     HostLookup hosts_;
     std::function<void(const std::string&)> print_;
     std::function<void(const std::string&)> debug_;  // the debug level's lines (ENGINE-006)
+    ident::DigestIndex index_;  // the hashes of input, header, host program and library files
     void debug(const std::string& line) const {
         if (debug_) debug_(line);
     }

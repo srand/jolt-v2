@@ -29,7 +29,7 @@ struct FileId {
 };
 
 // Identifies root/rel; an error if it doesn't exist or can't be read.
-std::variant<FileId, std::string> IdentifyFile(const std::filesystem::path& root, const std::string& rel);
+std::variant<FileId, std::string> IdentifyFile(const std::filesystem::path& root, const std::string& rel, DigestIndex* index = nullptr);
 
 // What a toolchain's identity covers (IDENT-001).
 struct ToolchainSpec {
