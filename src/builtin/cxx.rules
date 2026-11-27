@@ -4,11 +4,11 @@
 rule cxx.library {
   param sources: list<path>
   param headers: list<path> = []
-  param incpaths: list<path> = []
-  param defines: list<string> = []
-  param cflags: list<string> = []
-  param cxxflags: list<string> = []
-  param language: string in ["", "c", "c++", "asm"] = ""
+  param incpaths: list<path> = [] per_file
+  param defines: list<string> = [] per_file
+  param cflags: list<string> = [] per_file
+  param cxxflags: list<string> = [] per_file
+  param language: string in ["", "c", "c++", "asm"] = "" per_file
   param c_std: string in ["c11", "c17", "c23"] = "c17"
   param cxx_std: string in ["c++17", "c++20", "c++23", "c++26"] = "c++20"
   param optimize: string in ["none", "debug", "speed", "size"] = "debug"
@@ -77,11 +77,11 @@ rule cxx.library {
 rule cxx.executable {
   param sources: list<path>
   param headers: list<path> = []
-  param incpaths: list<path> = []
-  param defines: list<string> = []
-  param cflags: list<string> = []
-  param cxxflags: list<string> = []
-  param language: string in ["", "c", "c++", "asm"] = ""
+  param incpaths: list<path> = [] per_file
+  param defines: list<string> = [] per_file
+  param cflags: list<string> = [] per_file
+  param cxxflags: list<string> = [] per_file
+  param language: string in ["", "c", "c++", "asm"] = "" per_file
   param c_std: string in ["c11", "c17", "c23"] = "c17"
   param cxx_std: string in ["c++17", "c++20", "c++23", "c++26"] = "c++20"
   param optimize: string in ["none", "debug", "speed", "size"] = "debug"

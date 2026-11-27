@@ -13,10 +13,15 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <variant>
 #include <vector>
 
 namespace jolt::dsl {
+
+// Whether a "/"-separated path matches a glob pattern (* and ? within a
+// part, ** across parts), as file blocks match sources (DSL-012).
+bool GlobMatch(std::string_view pattern, std::string_view path);
 
 struct RuleDef {
     std::string name;

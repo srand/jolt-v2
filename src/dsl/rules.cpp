@@ -64,6 +64,30 @@ std::variant<RuleFile, Error> CollectRules(std::shared_ptr<const File> f) {
     return out;
 }
 
+// A glob pattern against a "/"-separated path: * and ? within a part, **
+// across parts.
+bool GlobMatch(std::string_view pat, std::string_view path) {
+    if (pat.empty()) return path.empty();
+    if (pat.starts_with("**")) {
+        std::string_view rest = pat.substr(2);
+        if (rest.starts_with("/")) rest = rest.substr(1);
+        for (std::size_t k = 0; k <= path.size(); ++k) {
+            if ((k == 0 || path[k - 1] == '/') && GlobMatch(rest, path.substr(k))) return true;
+        }
+        return false;
+    }
+    if (pat[0] == '*') {
+        for (std::size_t k = 0; k <= path.size(); ++k) {
+            if (GlobMatch(pat.substr(1), path.substr(k))) return true;
+            if (k < path.size() && path[k] == '/') break;
+        }
+        return false;
+    }
+    if (path.empty()) return false;
+    if (pat[0] == '?' ? path[0] != '/' : pat[0] == path[0]) return GlobMatch(pat.substr(1), path.substr(1));
+    return false;
+}
+
 namespace {
 
 // One assignment to a task value: name = value or name += value, written in
@@ -112,6 +136,22 @@ public:
             if (v.pieces.empty()) continue;
             if (auto it = declared.find(name); it != declared.end()) out_.values[name] = combine(name, v, it->second.first);
         }
+        // File blocks set only per_file params, and match a source (DSL-012).
+        for (const auto& b : fileBlocks_) {
+            for (const auto& [name, piece] : b.assignments) {
+                if (!perFile_.contains(name)) {
+                    fail(piece.file, piece.pos,
+                         std::format("\"{}\" can't vary per file: no rule used by the task declares it per_file", name));
+                }
+            }
+            bool any = false;
+            if (auto it = out_.values.find("sources"); it != out_.values.end() && it->second.kind == Value::Kind::list) {
+                for (const auto& src : it->second.items) {
+                    if (src.kind == Value::Kind::path && matches(b.pattern, src)) any = true;
+                }
+            }
+            if (!any) fail(t_.file, b.pos, std::format("the file pattern \"{}\" matches none of the task's sources", b.pattern));
+        }
         // Export blocks for artifacts no rule defines.
         for (const Stmt* e : exports_) {
             if (!applied_.contains(e)) exportBlock(*e, scope, t_.file, /*from_task=*/true);
@@ -132,6 +172,15 @@ private:
     std::set<const Stmt*> applied_;     // those applied after the rule export that defines their artifact
     std::map<std::string, std::map<std::string, ValueType>> fieldTypes_;  // of export fields set from typed params
     std::map<std::string, ValueType> paramTypes_;  // of the rule running now
+    // file "<pattern>" { ... } blocks of the task, in written order (DSL-012).
+    struct FileBlock {
+        std::string pattern;  // relative to the task's directory
+        Pos pos;
+        std::vector<std::pair<std::string, Piece>> assignments;  // param, value
+    };
+    std::vector<FileBlock> fileBlocks_;
+    std::set<std::string> perFile_;          // params some rule used by the task declares per_file
+    std::set<std::string> perFileHere_;      // those of the rule running now
     const Value& deps_;
     std::string prefix_;
     TaskEvaluation out_;
@@ -194,11 +243,63 @@ private:
                     exports_.push_back(&s);
                     break;
                 }
+                if (s.keyword == "file") {
+                    fileBlock(s, scope);
+                    break;
+                }
                 fail(t_.file, s.pos, std::format("\"{}\" blocks in tasks aren't implemented yet", s.keyword));
             default:
                 fail(t_.file, s.pos, "this statement isn't allowed in a task");
             }
         }
+    }
+
+    // file "<pattern>" { name = value  name += value ... } (DSL-012).
+    void fileBlock(const Stmt& s, const Scope& scope) {
+        FileBlock b;
+        b.pos = s.pos;
+        if (!s.label || s.label->kind != Expr::Kind::string) fail(t_.file, s.pos, "a file block names a pattern: file \"src/a.cpp\" { ... }");
+        b.pattern = eval(*s.label, scope, t_.file, ValueType::Of(ValueType::Kind::string)).Plain();
+        for (const auto& st : s.body->stmts) {
+            if (st.kind != Stmt::Kind::assign || st.target.size() != 1) fail(t_.file, st.pos, "a file block holds assignments, as defines += [\"X\"]");
+            b.assignments.emplace_back(st.target[0], Piece{st.op, eval(*st.value, scope, t_.file), t_.file, st.value->pos});
+        }
+        fileBlocks_.push_back(std::move(b));
+    }
+
+    // Whether a source matches a file block's pattern: a workspace file by
+    // its path relative to the task's directory, a generated one by its path
+    // in its producer's output directory.
+    bool matches(const std::string& pattern, const Value& src) const {
+        std::string rel = src.text;
+        if (src.producer.empty()) {
+            std::string dir = std::filesystem::path(t_.file).parent_path().generic_string();
+            if (!dir.empty()) {
+                if (!rel.starts_with(dir + "/")) return false;
+                rel = rel.substr(dir.size() + 1);
+            }
+        }
+        return GlobMatch(pattern, rel);
+    }
+
+    // A per_file param's value for one source: the task's value with the
+    // matching file blocks applied in written order; nothing if none match.
+    std::optional<Value> perFileValue(const std::string& name, const Value& src, const Scope& scope) {
+        const Value* base = scope.Find(name);
+        if (!base) return std::nullopt;
+        TaskValue tv;
+        tv.pieces.push_back(Piece{"=", *base, t_.file, {}, /*typed=*/true});
+        bool any = false;
+        for (const auto& b : fileBlocks_) {
+            if (!matches(b.pattern, src)) continue;
+            for (const auto& [n, piece] : b.assignments) {
+                if (n != name) continue;
+                tv.pieces.push_back(piece);
+                any = true;
+            }
+        }
+        if (!any) return std::nullopt;
+        return combine(name, tv, paramTypes_.at(name));
     }
 
     // The final value of a task value for a parameter of type t: each piece
@@ -232,6 +333,7 @@ private:
         if (!def) fail(t_.file, u.stmt->pos, std::format("there is no rule named \"rule.{}\"", u.rule));
 
         paramTypes_.clear();
+        perFileHere_.clear();
         // The values for this rule only: the task's, plus its use block (DSL-008).
         std::map<std::string, TaskValue> local = values_;
         if (u.stmt->body) {
@@ -274,6 +376,10 @@ private:
             }
             scope.Set(s.name, std::move(v));
             declaredHere.push_back(s.name);
+            if (s.per_file) {
+                perFile_.insert(s.name);
+                perFileHere_.insert(s.name);
+            }
         }
         scope.Set("out", Value::Placeholder("out"));
         scope.Set("cpus", Value::Placeholder("cpus"));
@@ -318,6 +424,13 @@ private:
                 for (const auto& item : list.items) {
                     Scope inner(&scope);
                     inner.Set(s.name, item);
+                    // A job for a source gets the per-file values of the
+                    // file blocks that match it (DSL-012).
+                    if (item.kind == Value::Kind::path) {
+                        for (const auto& p : perFileHere_) {
+                            if (auto v = perFileValue(p, item, scope)) inner.Set(p, std::move(*v));
+                        }
+                    }
                     ruleBody(s.body->stmts, inner, run);
                 }
                 break;

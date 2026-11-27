@@ -279,3 +279,12 @@ requirements:
         ref: tests/acceptance/headers_test.cpp#IDENT002
       - kind: acceptance
         ref: tests/acceptance/headers_test.cpp#HeadersTest.IDENT002
+  - id: DSL-012
+    implementation:
+      - src/dsl/rules.cpp
+      - src/builtin/cxx.rules
+    evidence:
+      - kind: unit
+        ref: tests/acceptance/perfile_test.cpp#DSL012
+      - kind: acceptance
+        ref: tests/acceptance/perfile_test.cpp#PerFileTest.DSL012

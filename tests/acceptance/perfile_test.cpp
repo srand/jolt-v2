@@ -1,0 +1,211 @@
+// Values for specific source files (DSL-012).
+#include "dsl/rules.hpp"
+#include "engine/session.hpp"
+
+#include <gtest/gtest.h>
+
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+
+using namespace jolt::engine;
+namespace fs = std::filesystem;
+
+namespace {
+
+const char* netBuild = R"(task net {
+  use rule.cxx.library
+  sources = glob("src/**/*.cpp")
+  defines = ["NET_STATIC"]
+
+  file "src/fast_path.cpp" {
+    defines  += ["NET_FAST"]
+    cxxflags += ["-O3"]
+  }
+  file "src/legacy/*.cpp" { defines += ["LEGACY_API"] }
+}
+)";
+
+class PerFileTest : public ::testing::Test {
+protected:
+    fs::path ws, cache;
+    std::string printed;
+
+    void SetUp() override {
+        const char* home = std::getenv("HOME");
+        fs::path base = fs::path(home ? home : ".") / ".cache" / "jolt-tests" /
+                        ("perfile-" + std::to_string(::getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
+        fs::remove_all(base);
+        ws = base / "ws";
+        cache = base / "cache";
+        fs::create_directories(ws);
+        write("jolt.workspace", R"(workspace {
+  default_config = linux-amd64-gcc
+  rules          = "rules"
+}
+config linux-amd64-gcc {
+  os        = "linux"
+  arch      = "amd64"
+  toolchain = "gcc"
+}
+)");
+        fs::create_directories(ws / "rules");
+        write("net/jolt.build", netBuild);
+        for (const char* f : {"net/src/a.cpp", "net/src/fast_path.cpp", "net/src/legacy/old.cpp", "net/src/legacy/older.cpp"}) {
+            write(f, std::string("int f_") + std::to_string(std::hash<std::string>{}(f) % 100000) + "() { return 0; }\n");
+        }
+    }
+    void TearDown() override {
+        std::error_code ec;
+        fs::remove_all(ws.parent_path(), ec);
+    }
+
+    void write(const std::string& rel, const std::string& text) {
+        fs::create_directories((ws / rel).parent_path());
+        std::ofstream(ws / rel, std::ios::binary) << text;
+    }
+    SessionResult run(std::vector<std::string> requests, bool jobs = false) {
+        printed.clear();
+        SessionOptions o;
+        o.cwd = ws;
+        o.requests = std::move(requests);
+        o.cache_dir = cache;
+        o.run_jobs = jobs;
+        o.print = [this](const std::string& s) { printed += s; };
+        return RunSession(o);
+    }
+    static std::string errors(const SessionResult& r) {
+        std::string s;
+        for (const auto& e : r.errors) s += e + "\n";
+        return s;
+    }
+    // The arguments of the compile of source, in the instance.
+    static std::string compileArgs(const SessionResult& r, const std::string& instance, const std::string& source) {
+        for (const auto& i : r.instances) {
+            if (i.name != instance) continue;
+            for (const auto& j : i.jobs) {
+                if (j.kind != "cxx.compile" || j.inputs.empty() || !j.inputs[0].text.ends_with(source)) continue;
+                std::string s;
+                for (const auto& a : j.run) s += a.String() + " ";
+                return s;
+            }
+        }
+        return "(no compile of " + source + ")";
+    }
+    static std::string fingerprint(const SessionResult& r, const std::string& instance, const std::string& source) {
+        for (const auto& i : r.instances) {
+            if (i.name != instance) continue;
+            for (std::size_t k = 0; k < i.jobs.size(); ++k) {
+                const auto& j = i.jobs[k];
+                if (j.kind == "cxx.compile" && j.inputs[0].text.ends_with(source) && k < i.fingerprints.size()) return i.fingerprints[k];
+            }
+        }
+        return "";
+    }
+};
+
+}  // namespace
+
+TEST(DSL012, GlobPatternsMatchPathsPartByPart) {
+    using jolt::dsl::GlobMatch;
+    EXPECT_TRUE(GlobMatch("src/a.cpp", "src/a.cpp"));
+    EXPECT_TRUE(GlobMatch("src/*.cpp", "src/a.cpp"));
+    EXPECT_FALSE(GlobMatch("src/*.cpp", "src/x/a.cpp"));
+    EXPECT_TRUE(GlobMatch("src/**/*.cpp", "src/x/y/a.cpp"));
+    EXPECT_TRUE(GlobMatch("src/**/*.cpp", "src/a.cpp"));
+    EXPECT_TRUE(GlobMatch("*.pb.cc", "a.pb.cc"));
+    EXPECT_TRUE(GlobMatch("src/?.cpp", "src/a.cpp"));
+    EXPECT_FALSE(GlobMatch("src/a.cpp", "src/b.cpp"));
+}
+
+TEST_F(PerFileTest, DSL012_S01_OnlyTheNamedFileGetsTheExtraValues) {
+    auto r = run({"net"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    std::string fast = compileArgs(r, "net@linux-amd64-gcc", "src/fast_path.cpp");
+    EXPECT_NE(fast.find("\"-DNET_STATIC\" \"-DNET_FAST\""), std::string::npos) << fast;
+    EXPECT_NE(fast.find("\"-O3\""), std::string::npos) << fast;
+    std::string a = compileArgs(r, "net@linux-amd64-gcc", "src/a.cpp");
+    EXPECT_NE(a.find("\"-DNET_STATIC\""), std::string::npos) << a;
+    EXPECT_EQ(a.find("NET_FAST"), std::string::npos) << a;
+    EXPECT_EQ(a.find("-O3"), std::string::npos) << a;
+}
+
+TEST_F(PerFileTest, DSL012_S02_AGlobPatternAppliesToEveryMatchingFile) {
+    auto r = run({"net"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    for (const char* f : {"src/legacy/old.cpp", "src/legacy/older.cpp"}) {
+        std::string a = compileArgs(r, "net@linux-amd64-gcc", f);
+        EXPECT_NE(a.find("\"-DNET_STATIC\" \"-DLEGACY_API\""), std::string::npos) << a;
+    }
+    EXPECT_EQ(compileArgs(r, "net@linux-amd64-gcc", "src/a.cpp").find("LEGACY_API"), std::string::npos);
+}
+
+TEST_F(PerFileTest, DSL012_S03_APerFileChangeOnlyChangesThatFilesFingerprint) {
+    auto first = run({"net"}, true);
+    ASSERT_EQ(first.exit_code, 0) << errors(first) << printed;
+    std::string text = netBuild;
+    text.replace(text.find("[\"NET_FAST\"]"), 12, "[\"NET_FASTER\"]");
+    write("net/jolt.build", text);
+    auto second = run({"net"}, true);
+    ASSERT_EQ(second.exit_code, 0) << errors(second) << printed;
+    EXPECT_NE(fingerprint(first, "net@linux-amd64-gcc", "src/fast_path.cpp"), fingerprint(second, "net@linux-amd64-gcc", "src/fast_path.cpp"));
+    EXPECT_FALSE(fingerprint(first, "net@linux-amd64-gcc", "src/a.cpp").empty());
+    EXPECT_EQ(fingerprint(first, "net@linux-amd64-gcc", "src/a.cpp"), fingerprint(second, "net@linux-amd64-gcc", "src/a.cpp"));
+}
+
+TEST_F(PerFileTest, DSL012_S04_SeveralMatchingBlocksApplyInWrittenOrder) {
+    std::string text = netBuild;
+    text.insert(text.rfind("}"), "  file \"src/legacy/old.cpp\" { defines = [\"ONLY_OLD\"] }\n");
+    write("net/jolt.build", text);
+    auto r = run({"net"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    std::string a = compileArgs(r, "net@linux-amd64-gcc", "src/legacy/old.cpp");
+    EXPECT_NE(a.find("\"-DONLY_OLD\""), std::string::npos) << a;
+    EXPECT_EQ(a.find("NET_STATIC"), std::string::npos) << a;
+    EXPECT_EQ(a.find("LEGACY_API"), std::string::npos) << a;
+}
+
+TEST_F(PerFileTest, DSL012_S05_APatternThatMatchesNoSourceIsAnError) {
+    std::string text = netBuild;
+    text.insert(text.rfind("}"), "  file \"src/fastpath.cpp\" { defines += [\"X\"] }\n");
+    write("net/jolt.build", text);
+    auto r = run({"net"});
+    EXPECT_EQ(r.exit_code, 1);
+    EXPECT_NE(errors(r).find("net/jolt.build:11:"), std::string::npos) << errors(r);
+    EXPECT_NE(errors(r).find("\"src/fastpath.cpp\""), std::string::npos) << errors(r);
+}
+
+TEST_F(PerFileTest, DSL012_S06_OnlyPerFileParamsCanBeSetPerFile) {
+    write("rules/extra.rules", "rule extra {\n  param linkflags: list<string> = []\n}\n");
+    std::string text = netBuild;
+    text.replace(text.find("  use rule.cxx.library\n"), 23, "  use rule.cxx.library\n  use rule.extra\n");
+    text.insert(text.rfind("}"), "  file \"src/a.cpp\" { linkflags += [\"-s\"] }\n");
+    write("net/jolt.build", text);
+    auto r = run({"net"});
+    EXPECT_EQ(r.exit_code, 1);
+    EXPECT_NE(errors(r).find("net/jolt.build:12:"), std::string::npos) << errors(r);
+    EXPECT_NE(errors(r).find("\"linkflags\" can't vary per file"), std::string::npos) << errors(r);
+}
+
+TEST_F(PerFileTest, DSL012_S07_GeneratedFilesCanBeMatched) {
+    write("rules/gen.rules", R"(rule gen {
+  job {
+    outputs = ["a.pb.cc"]
+    run     = ["gen"]
+  }
+  provides sources += outputs(".pb.cc")
+}
+)");
+    write("api/jolt.build", R"(task api {
+  use rule.gen
+  use rule.cxx.library
+  sources = []
+
+  file "*.pb.cc" { cxxflags += ["-Wno-unused"] }
+}
+)");
+    auto r = run({"api"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    EXPECT_NE(compileArgs(r, "api@linux-amd64-gcc", "a.pb.cc").find("\"-Wno-unused\""), std::string::npos)
+        << compileArgs(r, "api@linux-amd64-gcc", "a.pb.cc");
+}
