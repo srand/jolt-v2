@@ -12,6 +12,8 @@ int Build(const BuildOptions& bo, const std::filesystem::path& cwd, io::Writer& 
     engine::SessionOptions opts;
     opts.cwd = cwd;
     opts.keep_going = bo.keep_going;
+    opts.force = bo.force;
+    opts.salt = bo.salt;
     opts.requests = bo.requests;
     opts.print = [&out](const std::string& text) { fmt::Print(out, "{}", text); };
     engine::SessionResult r = engine::RunSession(opts);

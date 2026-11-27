@@ -4,6 +4,7 @@
 #include "cli/fmt.hpp"
 
 #include <gopp/cmd.hpp>
+#include <gopp/fmt.hpp>
 
 namespace jolt::cli {
 
@@ -38,19 +39,29 @@ int Main(std::vector<std::string> args, const std::filesystem::path& cwd, io::Wr
     });
 
     BuildOptions bo;
+    string salt;
     auto build = cmd::New({
         .Use = "build [<request>...]",
         .Short = "Build tasks: jolt build lib:debug=true@linux-amd64-gcc",
         .Long = "Builds the requested tasks, or the task named default, and the tasks they require. A request is "
                 "<task>[:<param>=<value>...][@<config>].",
         .Args = cmd::ArbitraryArgs,
-        .RunE = [&](cmd::Command&, std::span<const string> a) -> error {
+        .RunE = [&](cmd::Command& c, std::span<const string> a) -> error {
             bo.requests = strings(a);
+            bo.salt = std::string(salt);
+            if (c.Flags()->Changed("salt") && bo.salt.empty()) {
+                // An error before the build starts (ENGINE-008, ENGINE-003).
+                gopp::fmt::Println(err, "--salt needs a salt that isn't empty");
+                code = 2;
+                return nullptr;
+            }
             code = Build(bo, cwd, out, err);
             return nullptr;
         },
     });
     build->Flags()->BoolVarP(&bo.keep_going, "keep-going", "k", false, "keep building what doesn't depend on a failed job");
+    build->Flags()->BoolVarP(&bo.force, "force", "f", false, "run the jobs of the requested tasks again, whatever the cache holds");
+    build->Flags()->StringVarP(&salt, "salt", "s", "", "include this text in every job's fingerprint");
     root->AddCommand(build);
 
     FmtOptions fo;

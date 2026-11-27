@@ -18,6 +18,8 @@ struct SessionOptions {
     std::filesystem::path cwd;
     std::vector<std::string> requests;  // as on the command line: lib:debug=true@linux-amd64-gcc
     bool keep_going = false;
+    bool force = false;  // jolt build --force: the requested task instances' jobs miss the cache (ENGINE-007)
+    std::string salt;    // jolt build --salt: in every job's fingerprint (ENGINE-008)
     // Called before a recipe is parsed, with its workspace path; for tests.
     std::function<void(const std::string&)> before_parse;
     // Where ENGINE-006's lines and job output go; nowhere if empty.

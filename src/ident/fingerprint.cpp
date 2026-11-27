@@ -516,6 +516,15 @@ Digest Fingerprint(const JobInfluences& j) {
         e.List(hs.size());
         for (const auto& p : hs) e.String(p);
     }
+    // Only salted builds and forced jobs have these (ENGINE-008, ENGINE-007).
+    if (!j.salt.empty()) {
+        e.Field("salt");
+        e.String(j.salt);
+    }
+    if (!j.taint.empty()) {
+        e.Field("taint");
+        e.String(j.taint);
+    }
     return h.Final();
 }
 

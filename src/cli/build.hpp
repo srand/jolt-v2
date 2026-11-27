@@ -12,6 +12,8 @@ namespace jolt::cli {
 struct BuildOptions {
     std::vector<std::string> requests;  // build requests, as lib:debug=true@linux-amd64-gcc
     bool keep_going = false;            // --keep-going (ENGINE-003)
+    bool force = false;                 // --force (ENGINE-007)
+    std::string salt;                   // --salt (ENGINE-008)
 };
 
 // Runs jolt build from directory cwd. Returns the exit code (ENGINE-003):

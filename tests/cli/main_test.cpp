@@ -59,3 +59,15 @@ TEST(CLI, CompletionScriptsAreAvailable) {
     EXPECT_EQ(r.code, 0);
     EXPECT_NE(r.out.find("bash completion"), std::string::npos);
 }
+
+TEST(CLI, ENGINE008_S04_AnEmptySaltIsAnErrorBeforeTheBuildStarts) {
+    auto r = run({"build", "--salt=", "lib"});
+    EXPECT_EQ(r.code, 2);
+    EXPECT_NE(r.err.find("--salt"), std::string::npos) << r.err;
+}
+
+TEST(CLI, BuildHelpShowsForceAndSalt) {
+    auto r = run({"build", "--help"});
+    EXPECT_NE(r.out.find("-f, --force"), std::string::npos) << r.out;
+    EXPECT_NE(r.out.find("-s, --salt"), std::string::npos) << r.out;
+}

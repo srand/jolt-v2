@@ -63,6 +63,8 @@ struct RunRequest {
     std::map<std::string, ident::Digest> producers;  // fingerprints of the jobs it reads outputs of, by job id
     std::map<std::string, ToolFiles> tools;          // the tools its commands run, by name
     bool lookup_only = false;  // fingerprint and look up, but don't execute (ENGINE-004)
+    std::string salt;   // jolt build --salt (ENGINE-008)
+    std::string taint;  // jolt build --force, for a requested task instance's job (ENGINE-007)
     // For a C/C++ primitive in a configuration with toolchain.task (DSL-016).
     std::optional<TaskToolchain> task_toolchain;
     // The environment variables its task's dependencies export, in

@@ -97,6 +97,8 @@ struct JobInfluences {
     std::vector<ToolInfluence> tools;                         // any order
     // For a compile: its candidate headers, by path only (IDENT-002), any order.
     std::vector<std::string> candidate_headers;
+    std::string salt;   // the build's --salt (ENGINE-008), if any
+    std::string taint;  // the build's --force taint (ENGINE-007), for a job of a requested task instance
 };
 
 // A header a compile read, as an include record lists it (IDENT-002).

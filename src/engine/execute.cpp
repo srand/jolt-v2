@@ -426,6 +426,8 @@ RunResult Executor::Run(const RunRequest& req) {
         inf.run.push_back(std::move(arg));
     }
     inf.outputs = job.outputs;
+    inf.salt = req.salt;
+    inf.taint = req.taint;
     res.fingerprint = ident::Fingerprint(inf);
     std::string fp = ident::Hex(res.fingerprint);
     const ident::Digest base = res.fingerprint;

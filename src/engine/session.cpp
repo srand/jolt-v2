@@ -20,6 +20,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <random>
 #include <set>
 #include <sstream>
 
@@ -138,6 +139,12 @@ public:
             if (auto e = registerRules(std::make_shared<const dsl::File>(std::move(*pr.file)))) return early(1, *e);
         }
 
+        if (opts_.force) {
+            std::random_device rd;
+            std::uniform_int_distribution<std::uint64_t> bits;
+            taint_ = std::format("{:016x}{:016x}", bits(rd), bits(rd));  // 128 bits (ENGINE-007)
+        }
+
         startDiscovery();
         if (requests.empty()) {
             Request def;
@@ -221,6 +228,14 @@ private:
     std::shared_ptr<gopp::sync::Mutex> fpsMu_ = std::make_shared<gopp::sync::Mutex>();
     std::vector<std::string> notes_;
     bool stopped_ = false;  // the build stopped scheduling jobs (ENGINE-003)
+    std::string taint_;     // with --force, one random taint for the build (ENGINE-007)
+
+    // The salt and, for a requested task instance with --force, the taint
+    // that its jobs' fingerprints include. Called with mu_ held.
+    void markLocked(RunRequest& req, const std::string& instance) const {
+        req.salt = opts_.salt;
+        if (opts_.force && instances_.at(instance).requested) req.taint = taint_;
+    }
 
     // Instances whose instantiation was cancelled will never be evaluated:
     // jobs waiting for them stop waiting.
@@ -704,6 +719,7 @@ private:
                     req = x.req;
                     job = x.job;
                     producers = x.producers;
+                    markLocked(req, x.instance);
                 }
                 req.job = job.get();
                 {
@@ -756,6 +772,7 @@ private:
             req = d.req;
             job = d.job;
             producers = d.producers;
+            markLocked(req, d.instance);
         }
         Fingerprinted out;
         for (const auto& p : producers) {

@@ -310,3 +310,21 @@ requirements:
     evidence:
       - kind: acceptance
         ref: tests/acceptance/toolchain_test.cpp#ToolchainTest.DSL016
+  - id: ENGINE-007
+    implementation:
+      - src/cli/main.cpp
+      - src/engine/session.cpp
+      - src/ident/fingerprint.cpp
+    evidence:
+      - kind: acceptance
+        ref: tests/acceptance/needed_test.cpp#NeededTest.ENGINE007
+  - id: ENGINE-008
+    implementation:
+      - src/cli/main.cpp
+      - src/engine/session.cpp
+      - src/ident/fingerprint.cpp
+    evidence:
+      - kind: acceptance
+        ref: tests/acceptance/needed_test.cpp#NeededTest.ENGINE008
+      - kind: unit
+        ref: tests/cli/main_test.cpp#CLI.ENGINE008

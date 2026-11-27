@@ -82,9 +82,11 @@ config linux-amd64-gcc {
         ss << f.rdbuf();
         return ss.str();
     }
-    SessionResult run(std::vector<std::string> requests) {
+    SessionResult run(std::vector<std::string> requests, bool force = false, std::string salt = {}) {
         printed.clear();
         SessionOptions o;
+        o.force = force;
+        o.salt = std::move(salt);
         o.cwd = ws;
         o.requests = std::move(requests);
         o.cache_dir = cache;
@@ -215,4 +217,78 @@ rule extra {
     auto r = run({"lib"});
     ASSERT_EQ(r.exit_code, 0) << errors(r);
     EXPECT_EQ(jobsOf(r, "job"), std::vector<std::string>{libCompile});
+}
+
+TEST_F(NeededTest, ENGINE007_S01_TheRequestedTasksJobsRunAgainItsDependenciesDont) {
+    ASSERT_EQ(run({"app"}).exit_code, 0);
+    auto r = run({"app"}, /*force=*/true);
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_EQ(jobsOf(r, "job"), std::vector<std::string>{appLink});
+    EXPECT_EQ(read(ws / ".jolt/out/linux-amd64-gcc/app/bin/app"), "lib\napp\n");
+}
+
+TEST_F(NeededTest, ENGINE007_S02_EachForcedBuildRunsTheJobsAgain) {
+    auto plain = run({"app"});
+    ASSERT_EQ(plain.exit_code, 0);
+    auto first = run({"app"}, true);
+    auto second = run({"app"}, true);
+    ASSERT_EQ(second.exit_code, 0) << errors(second);
+    EXPECT_EQ(jobsOf(second, "job"), std::vector<std::string>{appLink});
+    std::string a = fingerprint(plain, "app@linux-amd64-gcc"), b = fingerprint(first, "app@linux-amd64-gcc"),
+                c = fingerprint(second, "app@linux-amd64-gcc");
+    EXPECT_NE(a, b);
+    EXPECT_NE(b, c);
+    EXPECT_NE(a, c);
+}
+
+TEST_F(NeededTest, ENGINE007_S03_ABuildWithoutForceDoesntUseAForcedArtifact) {
+    auto before = run({"app"});
+    ASSERT_EQ(run({"app"}, true).exit_code, 0);
+    auto r = run({"app"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    EXPECT_TRUE(jobsOf(r, "job").empty());
+    EXPECT_EQ(fingerprint(r, "app@linux-amd64-gcc"), fingerprint(before, "app@linux-amd64-gcc"));
+}
+
+TEST_F(NeededTest, ENGINE007_S04_ForcingADependencyRebuildsWhatReadsIt) {
+    ASSERT_EQ(run({"app"}).exit_code, 0);
+    auto r = run({"lib", "app"}, true);
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    auto ran = jobsOf(r, "job");
+    std::sort(ran.begin(), ran.end());
+    EXPECT_EQ(ran, (std::vector<std::string>{appLink, libCompile}));
+}
+
+TEST_F(NeededTest, ENGINE008_S01_ANewSaltRunsEveryJobOfTheBuildAgain) {
+    ASSERT_EQ(run({"app"}).exit_code, 0);
+    auto r = run({"app"}, false, "2026-11");
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    EXPECT_EQ(jobsOf(r, "job"), (std::vector<std::string>{appLink, libCompile}));
+}
+
+TEST_F(NeededTest, ENGINE008_S02_TheSameSaltHitsTheArtifactsOfTheEarlierSaltedBuild) {
+    auto salted = run({"app"}, false, "2026-11");
+    ASSERT_EQ(salted.exit_code, 0);
+    auto r = run({"app"}, false, "2026-11");
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    EXPECT_TRUE(jobsOf(r, "job").empty());
+    EXPECT_EQ(fingerprint(r, "app@linux-amd64-gcc"), fingerprint(salted, "app@linux-amd64-gcc"));
+    EXPECT_EQ(read(ws / ".jolt/out/linux-amd64-gcc/app/bin/app"), "lib\napp\n");
+}
+
+TEST_F(NeededTest, ENGINE008_S03_ABuildWithoutTheSaltDoesntUseSaltedArtifacts) {
+    auto before = run({"app"});
+    ASSERT_EQ(run({"app"}, false, "2026-11").exit_code, 0);
+    auto r = run({"app"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    EXPECT_TRUE(jobsOf(r, "job").empty());
+    EXPECT_EQ(fingerprint(r, "app@linux-amd64-gcc"), fingerprint(before, "app@linux-amd64-gcc"));
+    EXPECT_EQ(fingerprint(r, "lib:debug=false:name=@linux-amd64-gcc"), fingerprint(before, "lib:debug=false:name=@linux-amd64-gcc"));
+}
+
+TEST_F(NeededTest, ENGINE008_S05_SaltAndForceTogether) {
+    ASSERT_EQ(run({"app"}, false, "2026-11").exit_code, 0);
+    auto r = run({"app"}, true, "2026-11");
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    EXPECT_EQ(jobsOf(r, "job"), std::vector<std::string>{appLink});
 }
