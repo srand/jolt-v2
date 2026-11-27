@@ -9,7 +9,9 @@ task blake3 {
   export headers { incpaths = ["blake3"] }
 }
 
-# go++, from the submodule go++: C++26 with static reflection.
+# go++, from the submodule go++: C++26 with static reflection. Its fiber
+# switch doesn't keep a CET shadow stack, which some distributions' GCC
+# enables by default (-fcf-protection).
 task gopp {
   use rule.cxx.library
   requires = [syslib.liburing, syslib.openssl, syslib.zlib, syslib.stdcxxexp]
@@ -19,6 +21,6 @@ task gopp {
   cxx_std  = "c++26"
   optimize = "speed"
   warnings = "error"
-  cxxflags = ["-freflection", "-pedantic", "-Wno-unused-parameter", "-fno-omit-frame-pointer"]
+  cxxflags = ["-freflection", "-pedantic", "-Wno-unused-parameter", "-fno-omit-frame-pointer", "-fcf-protection=none"]
   export headers { incpaths = ["go++/include"] }
 }
