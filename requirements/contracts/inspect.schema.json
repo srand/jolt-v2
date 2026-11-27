@@ -1,0 +1,144 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://jolt.build/contracts/inspect.schema.json",
+  "$comment": "requirements: [ENGINE-009]. The output of jolt inspect --json.",
+  "title": "jolt inspect output",
+  "type": "object",
+  "required": ["task", "file", "line", "doc", "parameters"],
+  "additionalProperties": false,
+  "properties": {
+    "task": { "type": "string", "description": "The task's name." },
+    "file": { "type": "string", "description": "The workspace path of the recipe that defines it." },
+    "line": { "type": "integer", "minimum": 1 },
+    "doc": { "type": "string", "description": "The comment lines above its task line; empty if none." },
+    "parameters": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["name", "type", "doc"],
+        "additionalProperties": false,
+        "properties": {
+          "name": { "type": "string" },
+          "type": { "type": "string", "description": "As written in recipes, such as list<path>." },
+          "allowed": { "type": "array", "items": { "$ref": "#/$defs/value" } },
+          "default": { "$ref": "#/$defs/value" },
+          "value": { "$ref": "#/$defs/value", "description": "The value the request binds; absent if unbound." },
+          "is_default": { "type": "boolean" },
+          "doc": { "type": "string" }
+        }
+      }
+    },
+    "unbound": {
+      "type": "array",
+      "items": { "type": "string" },
+      "description": "Parameters without a default that the request doesn't bind; when present, instance is absent."
+    },
+    "instance": {
+      "type": "object",
+      "required": ["name", "config", "config_reads", "dependencies", "tools", "syslibs", "rules", "artifacts", "jobs"],
+      "additionalProperties": false,
+      "properties": {
+        "name": { "type": "string", "description": "The task instance, such as lib:backend=epoll@linux-amd64-gcc." },
+        "config": { "type": "string" },
+        "salt": { "type": "string" },
+        "config_reads": { "type": "object", "additionalProperties": { "$ref": "#/$defs/value" } },
+        "dependencies": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["instance", "private"],
+            "additionalProperties": false,
+            "properties": {
+              "instance": { "type": "string" },
+              "private": { "type": "boolean" },
+              "config": { "type": "string", "description": "Present when it differs from the requiring instance's." }
+            }
+          }
+        },
+        "tools": { "type": "object", "additionalProperties": { "type": "string" }, "description": "Tool name to task instance." },
+        "syslibs": { "type": "object", "additionalProperties": { "type": "array", "items": { "type": "string" } } },
+        "rules": { "type": "array", "items": { "type": "string" } },
+        "artifacts": {
+          "type": "object",
+          "additionalProperties": { "type": "object", "additionalProperties": { "$ref": "#/$defs/value" } },
+          "description": "Named artifact to its fields."
+        },
+        "jobs": { "type": "array", "items": { "$ref": "#/$defs/job" } }
+      }
+    }
+  },
+  "$defs": {
+    "value": {
+      "description": "A recipe value: strings, bools and ints as JSON; a path as {\"path\": ...} with \"producer\" for a generated file; lists and maps as JSON arrays and objects.",
+      "anyOf": [
+        { "type": "string" },
+        { "type": "boolean" },
+        { "type": "integer" },
+        {
+          "type": "object",
+          "required": ["path"],
+          "additionalProperties": false,
+          "properties": { "path": { "type": "string" }, "producer": { "type": "string" } }
+        },
+        { "type": "array", "items": { "$ref": "#/$defs/value" } },
+        { "type": "object", "additionalProperties": { "$ref": "#/$defs/value" } }
+      ]
+    },
+    "job": {
+      "type": "object",
+      "required": ["kind", "name", "inputs", "outputs", "command", "cached"],
+      "additionalProperties": false,
+      "properties": {
+        "kind": { "type": "string" },
+        "name": { "type": "string" },
+        "inputs": { "type": "array", "items": { "$ref": "#/$defs/value" } },
+        "outputs": { "type": "array", "items": { "type": "string" } },
+        "command": { "type": "array", "items": { "type": "string" }, "description": "Arguments with placeholders as ${name} and paths as written." },
+        "fingerprint": { "type": "string", "pattern": "^[0-9a-f]{64}$", "description": "Absent when it is known only once a compile has run." },
+        "waits_for": { "type": "array", "items": { "type": "string" }, "description": "The compiles that must run before its fingerprint is known (IDENT-002)." },
+        "cached": { "type": "boolean", "description": "Whether the local cache holds its artifact." },
+        "influences": { "$ref": "#/$defs/influences", "description": "With --influence only." }
+      }
+    },
+    "influences": {
+      "type": "object",
+      "required": ["format_version", "kind", "task", "params", "config_reads", "target_os", "target_arch", "toolchain", "inputs", "generated", "command", "outputs", "env", "hosts", "tools"],
+      "additionalProperties": false,
+      "properties": {
+        "format_version": { "type": "integer" },
+        "kind": { "type": "string" },
+        "task": { "type": "string" },
+        "params": { "type": "object", "additionalProperties": { "$ref": "#/$defs/value" } },
+        "config_reads": { "type": "object", "additionalProperties": { "$ref": "#/$defs/value" } },
+        "target_os": { "type": "string" },
+        "target_arch": { "type": "string" },
+        "toolchain": { "type": "string", "description": "The toolchain identity, as hex." },
+        "inputs": { "type": "array", "items": { "$ref": "#/$defs/hashed" } },
+        "generated": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["path", "producer", "producer_fingerprint"],
+            "additionalProperties": false,
+            "properties": { "path": { "type": "string" }, "producer": { "type": "string" }, "producer_fingerprint": { "type": "string" } }
+          }
+        },
+        "command": { "type": "array", "items": { "type": "string" } },
+        "outputs": { "type": "array", "items": { "type": "string" } },
+        "env": { "type": "object", "additionalProperties": { "type": "string" } },
+        "hosts": { "type": "array", "items": { "$ref": "#/$defs/hashed" }, "description": "Host programs and system libraries by name." },
+        "tools": { "type": "object", "additionalProperties": { "type": "array", "items": { "type": "string" } } },
+        "salt": { "type": "string" },
+        "candidate_headers": { "type": "array", "items": { "type": "string" } },
+        "include_record": { "type": "array", "items": { "$ref": "#/$defs/hashed" } },
+        "base_fingerprint": { "type": "string" }
+      }
+    },
+    "hashed": {
+      "type": "object",
+      "required": ["path", "hash"],
+      "additionalProperties": false,
+      "properties": { "path": { "type": "string" }, "hash": { "type": "string" } }
+    }
+  }
+}
