@@ -11,10 +11,10 @@
     "Paths in export toolchain and export env are relative to the outputs of the task's jobs (DSL-008), for example an SDK that a job unpacked from a tarball in the workspace.",
     "A configuration uses a toolchain from a task with toolchain.task = \"<task>\" (DSL-005). Its toolchain attribute must equal the export's kind; a different kind, or a task without export toolchain, is an evaluation error naming the configuration and the task.",
     "The toolchain task is built for the execution platform of the jobs that use it, as with [config = exec] (DSL-007). Every cxx.compile, cxx.archive and cxx.link job in the configuration depends on its toolchain artifact, and waits only for that artifact, not for the rest of the toolchain task (DSL-009).",
-    "Those jobs run the drivers the export names (CXX-004), and can read the toolchain artifact in their sandbox (SANDBOX-001).",
+    "Those jobs run the drivers the export names (CXX-004), with --sysroot of the export's sysroot, if it names one, as a placeholder in their command, and can read the toolchain artifact in their sandbox (SANDBOX-001).",
     "The identity of a toolchain from a task is its kind and the fingerprints of the jobs that produce its toolchain artifact (IDENT-001). It is known without downloading the artifact, and a job that uses it can run on any machine whose OS and architecture equal its execution platform (ENGINE-005, DIST-001).",
-    "A task exports environment variables with an export env block, with NAME = \"value\" and LIST += [\"entry\", ...] statements. ${root} in a value is a placeholder for where the task's outputs are staged; it stays symbolic in fingerprints and is substituted on the machine that runs the job (DSL-008).",
-    "Exported environment variables apply to every job of every task that requires the exporting task, directly or through others, except through a private dependency (DSL-009).",
+    "A task exports environment variables with an export env block, with NAME = \"value\" and LIST += [\"entry\", ...] statements. ${root} in a value is a placeholder for a directory where the outputs of all the exporting task's jobs are staged together; it stays symbolic in fingerprints and is substituted on the machine that runs the job (DSL-008). Jobs that get the variables wait for all of those jobs. Two jobs of the exporting task with the same output path are an evaluation error naming both jobs and the path.",
+    "Exported environment variables apply to every job of every task that requires the exporting task, directly or through others, except through a private dependency (DSL-009). The variables that a configuration's toolchain task exports also apply to every job of every task instance in that configuration, without a requires entry, so the toolchain task is built only for the execution platform.",
     "For a variable exported with +=, the entries are joined with the OS's path list separator and placed before the variable's other value. Entries of earlier dependencies, in dependency order, come first, and all exported PATH entries come before the PATH that the sandbox sets (SANDBOX-001).",
     "Two dependencies that set the same variable with = to different values are an evaluation error naming the variable and both tasks. Exporting a variable that the sandbox sets itself (HOME, USERPROFILE, TMPDIR, TEMP, TMP, LANG, TZ, USER, LOGNAME, SystemRoot or NUMBER_OF_PROCESSORS), or setting PATH with =, is an evaluation error naming the variable and the location.",
     "Exported environment variables are part of the exporting task's artifact, so changing them changes the fingerprints of the jobs that get them, through their dependency fingerprints (IDENT-INV-001)."
@@ -30,7 +30,8 @@
     "DSL-016-S05",
     "DSL-016-S06",
     "DSL-016-S07",
-    "DSL-016-S08"
+    "DSL-016-S08",
+    "DSL-016-S09"
   ],
   "contracts": [],
   "decisions": [

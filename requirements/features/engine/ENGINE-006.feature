@@ -84,3 +84,33 @@ Feature: Show build progress and the output of jobs, and keep their logs
     And it printed "/var/jolt/work/17/ws/lib/a.cpp:7: warning: unused variable 'x'" and "assert failed in /jolt/ws/lib/a.cpp"
     When the client prints the job's output
     Then it prints "/home/alice/ws/lib/a.cpp:7: warning: unused variable 'x'" and "assert failed in /home/alice/ws/lib/a.cpp"
+
+  @ENGINE-006-S12
+  Scenario: The verbose level shows the jobs that don't execute commands
+    When the user runs "jolt build -v lib"
+    Then the output has a line like "succeeded parse lib/jolt.build (0.0 s)" for each recipe
+    And a line for the instantiation of "lib:debug=false@linux-amd64-gcc"
+    And a line for the lookup of each job of "lib", ending its name with ": hit" or ": miss"
+
+  @ENGINE-006-S13
+  Scenario: The default level doesn't show them
+    When the user runs "jolt build lib"
+    Then the output has no line for a parse, instantiate or lookup job
+
+  @ENGINE-006-S14
+  Scenario: The debug level shows fingerprints and lookup results
+    When the user runs "jolt -vv build lib"
+    Then the output shows, for the lookup of the compile job of "a.o", its fingerprint and whether it hit
+    And for a compile that hit, the include record that matched
+
+  @ENGINE-006-S15
+  Scenario: The debug level shows commands and their sandbox
+    Given the compile job of "a.o" isn't in the cache
+    When the user runs "jolt build -vv lib"
+    Then before the compile's line, the output shows its complete command with the real paths of its source and of "a.o", its environment, its working directory, and the paths its sandbox lets it read and write
+
+  @ENGINE-006-S16
+  Scenario: jolt.log always has the debug level
+    When the user runs "jolt build lib" without -v
+    Then the terminal shows no fingerprint
+    And the jolt.log of the build's directory in .jolt/log has the fingerprints, lookup results and commands of the debug level

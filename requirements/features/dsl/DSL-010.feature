@@ -58,3 +58,17 @@ Feature: Reuse sets of tasks with classes and components
     When a component uses class "a"
     Then the build fails
     And the error names the classes "a" and "b"
+
+  @DSL-010-S08
+  Scenario: A use block's values reach the classes its class uses
+    Given class.cxx_component uses class.cxx_flags, which declares param defines: list<string>
+    And the component "net" has use class.cxx_component { defines += ["NET_API"] }
+    When the workspace is evaluated
+    Then the tasks that class.cxx_flags generates for "net" get defines containing "NET_API"
+
+  @DSL-010-S09
+  Scenario: A generated task's own params can't be assigned
+    Given class.cxx_component generates task ${name} with param debug: bool = false
+    And line 6 of "net/jolt.build" is "    debug = true" in the component's task net { ... } block
+    When the workspace is evaluated
+    Then evaluation fails with an error naming "debug" and "net/jolt.build" line 6

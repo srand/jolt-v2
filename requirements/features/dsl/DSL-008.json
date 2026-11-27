@@ -17,6 +17,7 @@
     "Two rules used by one task declaring the same param name with different types is an error naming both rules.",
     "for each <x> in <list> { ... } repeats its body for each element of a finite list; each job block inside it declares one job.",
     "A job block declares inputs, outputs (relative to the job's output directory ${out}) and run. run is a list of arguments, one argument per element, run without a shell.",
+    "An output that ends with \"/\" is a directory: every file the command writes below it is part of the job's artifact, each identified by its path and content like any output, and other jobs read it as one path. A declared output directory that doesn't exist after the command succeeds fails the job like a missing output file (SANDBOX-001); an empty one is allowed.",
     "Placeholders for machine-specific locations (${out}, tool executables, staged inputs) stay symbolic in a job and in its fingerprint, and are substituted on the machine that runs the job.",
     "provides <name> += <list> appends to the task's value of <name> for the rules listed after this rule, and outputs(<ext>) returns the outputs of this rule's jobs with that extension.",
     "tool <name> = task <task> [config = ...] makes the programs of another task available to the rule's commands: ${<name>} is the task's program, and ${<name>.<program>} one of its named programs.",
@@ -41,7 +42,8 @@
     "DSL-008-S09",
     "DSL-008-S10",
     "DSL-008-S11",
-    "DSL-008-S12"
+    "DSL-008-S12",
+    "DSL-008-S13"
   ],
   "contracts": [],
   "decisions": [

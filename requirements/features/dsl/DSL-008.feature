@@ -110,3 +110,10 @@ Feature: Write rules that declare jobs and compose within a task
     When the user runs "jolt build fw"
     Then the build fails before any job of "fw" runs
     And the error names the tool "binutils", the task "binutils", "build/rules/firmware.rules" line 2, and the programs "as" and "objcopy"
+
+  @DSL-008-S13
+  Scenario: A job outputs a whole directory
+    Given a rule whose job has inputs = ["sdk.tar.xz"], outputs = ["sdk/"] and unpacks the tarball into ${out}/sdk
+    When the task using the rule is built
+    Then every file the tarball holds is in the job's artifact, below "sdk/"
+    And a job that has the input "sdk/" of that job reads all of them

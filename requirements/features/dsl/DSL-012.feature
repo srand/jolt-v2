@@ -73,3 +73,10 @@ Feature: Set values for specific source files
     And the component contains file "src/fast_path.cpp" { defines += ["NET_FAST"] }
     When the workspace is evaluated
     Then the jobs for "net/src/fast_path.cpp" in both "net" and "net.tidy" have "NET_FAST" in their defines
+
+  @DSL-012-S09
+  Scenario: A component's file block that matches nothing is an error
+    Given the component "net" contains file "src/fastpath.cpp" { defines += ["X"] } on line 4 of "net/jolt.build"
+    And no task the component generates has a source matching "src/fastpath.cpp"
+    When the workspace is evaluated
+    Then evaluation fails with an error naming the pattern "src/fastpath.cpp" and "net/jolt.build" line 4

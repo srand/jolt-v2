@@ -10,7 +10,11 @@
   ],
   "rules": [
     "A job that executes commands is named in output by its task instance (ENGINE-002), its job kind (DSL-014) and its first declared output, for example lib:debug=false@linux-amd64-gcc cxx.compile a.o.",
-    "When a job that executes commands finishes, the client prints one line with its final state, its name and how long it ran, for example \"succeeded lib@linux-amd64-gcc cxx.compile a.o (1.2 s)\". Jobs that only parse, instantiate, look up or fetch get no line, unless they fail.",
+    "When a job that executes commands finishes, the client prints one line with its final state, its name and how long it ran, for example \"succeeded lib@linux-amd64-gcc cxx.compile a.o (1.2 s)\". At the default level, jobs that only discover, parse, instantiate, look up or fetch get no line, unless they fail.",
+    "Every jolt command accepts -v or --verbose, before or after the command's name, any number of times: once selects the verbose level, twice or more the debug level. Without it, the level is the default level. What a command other than jolt build adds at each level is up to that command.",
+    "At the verbose level and above, jolt build also prints a line for each job that only discovers, parses, instantiates, looks up or fetches, when it finishes: its final state, its kind, its name and how long it ran, for example \"succeeded parse lib/jolt.build (0.0 s)\". A lookup's line ends its name with \": hit\" or \": miss\".",
+    "At the debug level, jolt build also prints, for each lookup, the job's fingerprint and the result: hit, miss, or known only once a compile has run (IDENT-002); and for a compile, the include record that matched, if one did.",
+    "At the debug level, jolt build also prints, for each job just before its command runs: its complete command with the real paths of the machine that runs it, its environment, its working directory, and the paths its sandbox lets it read and write (SANDBOX-001).",
     "A failed job's line is followed by its complete stdout and stderr. A succeeded job's line is followed by its output only if that output isn't empty.",
     "The output of one job is printed as one block directly after its line, and is never interleaved with the output of another job.",
     "Warnings from the client itself, such as an unreachable shared cache (ENGINE-004), are printed as their own lines.",
@@ -20,7 +24,7 @@
     "In printed job output and in .jolt/log, the client replaces the real workspace directory of the machine that ran the job, and the fixed workspace path /jolt/ws (J:\\ws on Windows, CXX-001), with the real workspace root on the client's machine. The job's stored output keeps what the job printed.",
     "A cache hit prints nothing. The output of a job that executed is stored with its artifact, but it is not shown again when a later build hits that artifact.",
     "Every build that starts writes its logs to .jolt/log/<id>/, where <id> is the build's start time in UTC as YYYYMMDDTHHMMSSZ, followed by -2, -3 and so on if that directory already exists.",
-    "That directory holds jolt.log, with everything the client printed, without the status line, and one file per job that executed in the build, at <config>/<task>/<kind>-<output>.log, with the path parts percent-encoded as in ENGINE-004, holding the job's complete stdout and stderr.",
+    "That directory holds jolt.log, with everything the client prints at the debug level, whatever the build's level, without the status line, and one file per job that executed in the build, at <config>/<task>/<kind>-<output>.log, with the path parts percent-encoded as in ENGINE-004, holding the job's complete stdout and stderr.",
     "The file .jolt/log/latest holds the <id> of the most recently started build.",
     "When a build starts, log directories other than the 10 most recent, counting the new one, are removed."
   ],
@@ -36,7 +40,12 @@
     "ENGINE-006-S08",
     "ENGINE-006-S09",
     "ENGINE-006-S10",
-    "ENGINE-006-S11"
+    "ENGINE-006-S11",
+    "ENGINE-006-S12",
+    "ENGINE-006-S13",
+    "ENGINE-006-S14",
+    "ENGINE-006-S15",
+    "ENGINE-006-S16"
   ],
   "contracts": [],
   "decisions": [

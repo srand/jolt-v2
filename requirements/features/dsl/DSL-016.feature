@@ -83,3 +83,11 @@ Feature: Provide a toolchain and environment variables from a task
     Given config yocto-arm64 sets toolchain = "clang"
     When the user runs "jolt build app@yocto-arm64"
     Then evaluation fails with an error naming "yocto-arm64", "poky-sdk" and the kinds clang and gcc
+
+  @DSL-016-S09
+  Scenario: The configuration's toolchain task exports its environment to every job of the configuration
+    Given "poky-sdk" exports env { PATH += ["${root}/sdk/bin"] }
+    And the task "app" doesn't require "poky-sdk"
+    When the user runs "jolt build app@yocto-arm64"
+    Then the jobs of "app" have the staged "sdk/bin" of "poky-sdk" first in their PATH
+    And "poky-sdk" is built once, for the execution platform

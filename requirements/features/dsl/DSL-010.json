@@ -12,9 +12,9 @@
     "A class is defined with class <name> { ... } in a *.classes file, declares param entries, and contains task blocks whose names may use ${name}.",
     "A component is defined in a jolt.build with component <name> { ... }, applies classes with use class.<name>, and binds ${name} to the component's name.",
     "A component's values form one shared set; each class receives the component's value for each param it declares.",
-    "use class.<name> { ... } adds (+=) or sets (=) values for that class only.",
+    "use class.<name> { ... } adds (+=) or sets (=) values for that class and for the classes it uses, directly or indirectly, only. Each value set there must be declared by that class or by a class it uses, directly or indirectly; otherwise it is an evaluation error naming the value and the location.",
     "Each class adds its tasks, named from the component; a generated task name that clashes with another task is an error naming both places.",
-    "A component can add to the lists and set the parameters of a generated task with task <generated name> { ... }, but can't remove a generated task.",
+    "A component can add to (+=) or set (=) the values that the rules of a generated task read with task <generated name> { ... }, but can't remove a generated task. A task's own params are bound only by requests and requires entries (DSL-004, DSL-007): assigning one of them in such a block is an evaluation error naming it and the location.",
     "A class reads only the component's values and its own use block, never another class's generated tasks; the order of use class lines doesn't change the result.",
     "Assigning a component value that no class declares is an error, and two classes declaring the same param with different types is an error naming both classes.",
     "A class may use other classes; a cycle between classes is an evaluation error naming the classes in the cycle."
@@ -27,7 +27,9 @@
     "DSL-010-S04",
     "DSL-010-S05",
     "DSL-010-S06",
-    "DSL-010-S07"
+    "DSL-010-S07",
+    "DSL-010-S08",
+    "DSL-010-S09"
   ],
   "contracts": [],
   "decisions": [
