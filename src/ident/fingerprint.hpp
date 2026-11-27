@@ -40,7 +40,16 @@ struct ToolchainSpec {
     std::optional<std::filesystem::path> sysroot;
     std::vector<std::filesystem::path> runtime_files; // C and C++ runtime files it links with
     std::filesystem::path cc, cxx, ar;                // the C and C++ drivers and the archiver, among programs
+    // Where the driver looks for the programs it runs and the files it
+    // links, in order, as -print-search-dirs reports them, and its target.
+    std::vector<std::filesystem::path> program_dirs = {};
+    std::vector<std::filesystem::path> library_dirs = {};
+    std::string target = {};
 };
+
+// The file the driver's -print-file-name gives for name: the first regular
+// file of that name in its library directories, if any.
+std::optional<std::filesystem::path> FindLibraryFile(const ToolchainSpec& spec, const std::string& name);
 
 std::variant<Digest, std::string> ToolchainIdentity(const ToolchainSpec& spec);
 

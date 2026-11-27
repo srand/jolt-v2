@@ -209,18 +209,8 @@ std::optional<fs::path> Executor::syslibFile(const Toolchain& t, const std::stri
     }
     std::optional<fs::path> found;
     for (const char* ext : {".so", ".a"}) {
-        std::string cmd = "'" + t.spec.cxx.string() + "' -print-file-name=lib" + name + ext + " 2>/dev/null";
-        std::string out;
-        if (FILE* f = ::popen(cmd.c_str(), "r")) {
-            std::array<char, 4096> buf;
-            while (std::size_t n = std::fread(buf.data(), 1, buf.size(), f)) out.append(buf.data(), n);
-            ::pclose(f);
-        }
-        while (!out.empty() && (out.back() == '\n' || out.back() == '\r')) out.pop_back();
-        fs::path p = fs::path(out).lexically_normal();
-        std::error_code ec;
-        if (p.is_absolute() && fs::is_regular_file(p, ec)) {
-            found = p;
+        if (auto p = ident::FindLibraryFile(t.spec, "lib" + name + ext)) {
+            found = *p;
             break;
         }
     }

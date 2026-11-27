@@ -9,6 +9,7 @@
 #include <format>
 #include <fstream>
 #include <map>
+#include <thread>
 
 #include <unistd.h>
 
@@ -287,11 +288,20 @@ TrialLink trialLink(const fs::path& cxx, const fs::path& cc) {
     std::string cd = "cd " + quote(dir) + " && TMPDIR=" + quote(dir) + " ";
     std::vector<std::string> links;
     for (const auto& [driver, src] : {std::pair{cxx, "t.cpp"}, std::pair{cc, "t.c"}}) {
-        links.push_back(quote(driver) + " -v -Wl,-v -Wl,--trace " + src + " -o t");
-        links.push_back(quote(driver) + " -v -Wl,-v -Wl,--trace -shared -fPIC " + src + " -o t.so");
+        // Each its own output, as they run at once.
+        std::string out = std::string(src) == "t.c" ? "c" : "cpp";
+        links.push_back(quote(driver) + " -v -Wl,-v -Wl,--trace " + src + " -o t-" + out);
+        links.push_back(quote(driver) + " -v -Wl,-v -Wl,--trace -shared -fPIC " + src + " -o t-" + out + ".so");
     }
-    for (const auto& link : links) {
-        auto text = capture(cd + link);
+    // The links run at once; their output is read in this order, so the
+    // result doesn't depend on which finishes first.
+    std::vector<std::optional<std::string>> texts(links.size());
+    {
+        std::vector<std::thread> threads;
+        for (std::size_t k = 0; k < links.size(); ++k) threads.emplace_back([&, k] { texts[k] = capture(cd + links[k]); });
+        for (auto& t : threads) t.join();
+    }
+    for (const auto& text : texts) {
         if (!text) continue;
         bool lineStart = true;
         std::size_t k = 0;
@@ -318,6 +328,15 @@ TrialLink trialLink(const fs::path& cxx, const fs::path& cc) {
 }
 
 }  // namespace
+
+std::optional<fs::path> FindLibraryFile(const ToolchainSpec& spec, const std::string& name) {
+    for (const auto& d : spec.library_dirs) {
+        std::error_code ec;
+        fs::path p = d / name;
+        if (fs::is_regular_file(p, ec)) return p.lexically_normal();
+    }
+    return std::nullopt;
+}
 
 std::variant<ToolchainSpec, std::string> DiscoverGnuToolchain(const std::string& kind, const fs::path& driver) {
     auto resolved = resolveProgram(driver);
@@ -349,21 +368,58 @@ std::variant<ToolchainSpec, std::string> DiscoverGnuToolchain(const std::string&
     if (!ar) return std::string("the archiver ar isn't found on PATH");
     spec.ar = *ar;
     addProgram(spec.ar);
+    // Its search directories, in one call rather than one -print-prog-name
+    // or -print-file-name per file: Jolt searches them as the driver does.
+    auto dirs = capture(quote(cxx) + " -print-search-dirs");
+    if (!dirs) return std::format("{}: can't ask the compiler for its search directories", cxx.string());
+    for (std::size_t k = 0; k < dirs->size();) {
+        std::size_t nl = dirs->find('\n', k);
+        std::string line = dirs->substr(k, nl == std::string::npos ? std::string::npos : nl - k);
+        k = nl == std::string::npos ? dirs->size() : nl + 1;
+        std::vector<fs::path>* to = nullptr;
+        std::string rest;
+        if (line.starts_with("programs: ")) to = &spec.program_dirs, rest = line.substr(10);
+        if (line.starts_with("libraries: ")) to = &spec.library_dirs, rest = line.substr(11);
+        if (!to) continue;
+        if (rest.starts_with("=")) rest.erase(0, 1);
+        for (std::size_t a = 0; a <= rest.size();) {
+            std::size_t c = rest.find(':', a);
+            if (c == std::string::npos) c = rest.size();
+            if (c > a) to->push_back(fs::path(rest.substr(a, c - a)));
+            a = c + 1;
+        }
+    }
+    auto v = capture(quote(cxx) + " -E -v -x c++ /dev/null -o /dev/null");
+    if (!v) return std::format("{}: can't ask the compiler for its include directories", cxx.string());
+    for (std::size_t k = 0; k < v->size();) {
+        std::size_t nl = v->find('\n', k);
+        std::string line = v->substr(k, nl == std::string::npos ? std::string::npos : nl - k);
+        k = nl == std::string::npos ? v->size() : nl + 1;
+        if (line.starts_with("Target: ")) spec.target = trim(line.substr(8));
+    }
+    // -print-prog-name: its program directories, then <target>-<prog> and
+    // <prog> on PATH, which it runs a program it doesn't find from.
     std::vector<const char*> progs = {"as", "ld"};
     if (kind == "gcc") progs = {"cc1", "cc1plus", "collect2", "as", "ld", "lto-wrapper", "liblto_plugin.so"};
     for (const char* prog : progs) {
-        auto p = capture(quote(cxx) + " -print-prog-name=" + prog);
-        if (!p) continue;
-        // A program it doesn't find in its own directories, it runs from PATH.
-        if (auto path = resolveProgram(trim(*p))) addProgram(*path);
+        std::optional<fs::path> found;
+        for (const auto& d : spec.program_dirs) {
+            std::error_code ec;
+            fs::path p = d / prog;
+            if (fs::is_regular_file(p, ec) && ::access(p.c_str(), X_OK) == 0) {
+                found = p.lexically_normal();
+                break;
+            }
+        }
+        if (!found && !spec.target.empty()) found = resolveProgram(spec.target + "-" + prog);
+        if (!found) found = resolveProgram(prog);
+        if (found) addProgram(*found);
     }
     // The driver may run the assembler, and collect2 the linker, by their
     // plain names from PATH, whatever -print-prog-name reports.
     for (const char* prog : {"as", "ld"}) {
         if (auto path = resolveProgram(prog)) addProgram(*path);
     }
-    auto v = capture(quote(cxx) + " -E -v -x c++ /dev/null -o /dev/null");
-    if (!v) return std::format("{}: can't ask the compiler for its include directories", cxx.string());
     bool in = false;
     std::size_t k = 0;
     while (k < v->size()) {
@@ -390,11 +446,7 @@ std::variant<ToolchainSpec, std::string> DiscoverGnuToolchain(const std::string&
                            "libutil.a", "libresolv.so", "libresolv.a", "libatomic.so", "libatomic.a",
                            // The static C++ and gcc runtimes, for -static-libstdc++ and -static-libgcc.
                            "libstdc++.a", "libsupc++.a", "libgcc_eh.a"}) {
-        auto p = capture(quote(cxx) + " -print-file-name=" + rt);
-        if (!p) continue;
-        fs::path path = fs::path(trim(*p)).lexically_normal();
-        std::error_code ec;
-        if (path.is_absolute() && fs::is_regular_file(path, ec)) runtime.push_back(path);
+        if (auto path = FindLibraryFile(spec, rt)) runtime.push_back(*path);
     }
     TrialLink trial = trialLink(cxx, spec.cc);
     for (const auto& p : trial.programs) addProgram(p);
