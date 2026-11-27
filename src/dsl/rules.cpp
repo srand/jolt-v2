@@ -399,6 +399,7 @@ private:
     void runRule(const Use& u, std::map<std::string, std::pair<ValueType, std::string>>& declared) {
         auto def = rules_(u.rule);
         if (!def) fail(u.file, u.stmt->pos, std::format("there is no rule named \"rule.{}\"", u.rule));
+        out_.rules.push_back(def->name);
 
         paramTypes_.clear();
         perFileHere_.clear();

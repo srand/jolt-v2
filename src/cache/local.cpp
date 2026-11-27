@@ -119,6 +119,11 @@ bool LocalCache::Has(const std::string& fp) {
     return true;
 }
 
+bool LocalCache::Contains(const std::string& fp) const {
+    std::error_code ec;
+    return validFingerprint(fp) && fs::is_regular_file(artifactDir(fp) / manifestName, ec);
+}
+
 std::optional<std::string> LocalCache::Store(const std::string& fp, const fs::path& src, const std::vector<std::string>& files,
                                              const std::string& output) {
     if (!validFingerprint(fp)) return std::format("not a fingerprint: {}", fp);

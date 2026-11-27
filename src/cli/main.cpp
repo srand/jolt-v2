@@ -2,6 +2,7 @@
 
 #include "cli/build.hpp"
 #include "cli/fmt.hpp"
+#include "cli/inspect.hpp"
 
 #include <gopp/cmd.hpp>
 #include <gopp/fmt.hpp>
@@ -63,6 +64,32 @@ int Main(std::vector<std::string> args, const std::filesystem::path& cwd, io::Wr
     build->Flags()->BoolVarP(&bo.force, "force", "f", false, "run the jobs of the requested tasks again, whatever the cache holds");
     build->Flags()->StringVarP(&salt, "salt", "s", "", "include this text in every job's fingerprint");
     root->AddCommand(build);
+
+    InspectOptions io;
+    string inspectSalt;
+    auto inspect = cmd::New({
+        .Use = "inspect <request>",
+        .Short = "Show a task's parameters, dependencies, jobs and fingerprints",
+        .Long = "Shows how to build a task (its parameters, allowed values and dependencies) and its jobs with their "
+                "fingerprints; --influence shows what each fingerprint is computed from. A request is "
+                "<task>[:<param>=<value>...][@<config>]. Nothing is built.",
+        .Args = cmd::ExactArgs(1),
+        .RunE = [&](cmd::Command& c, std::span<const string> a) -> error {
+            io.request = std::string(a[0]);
+            io.salt = std::string(inspectSalt);
+            if (c.Flags()->Changed("salt") && io.salt.empty()) {
+                gopp::fmt::Println(err, "--salt needs a salt that isn't empty");
+                code = 2;
+                return nullptr;
+            }
+            code = Inspect(io, cwd, out, err);
+            return nullptr;
+        },
+    });
+    inspect->Flags()->BoolVarP(&io.influences, "influence", "i", false, "show what each job's fingerprint is computed from");
+    inspect->Flags()->StringVarP(&inspectSalt, "salt", "s", "", "show fingerprints as jolt build --salt computes them");
+    inspect->Flags()->BoolVar(&io.json, "json", false, "print one JSON document (contracts/inspect.schema.json)");
+    root->AddCommand(inspect);
 
     FmtOptions fo;
     auto fmt = cmd::New({

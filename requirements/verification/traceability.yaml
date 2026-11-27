@@ -330,3 +330,12 @@ requirements:
         ref: tests/acceptance/needed_test.cpp#NeededTest.ENGINE008
       - kind: unit
         ref: tests/cli/main_test.cpp#CLI.ENGINE008
+  - id: ENGINE-009
+    implementation:
+      - src/cli/inspect.cpp
+      - src/engine/session.cpp
+      - src/engine/execute.cpp
+      - src/cache/local.cpp
+    evidence:
+      - kind: acceptance
+        ref: tests/acceptance/inspect_test.cpp#InspectTest.ENGINE009

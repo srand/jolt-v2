@@ -4,10 +4,12 @@
 #pragma once
 
 #include "dsl/rules.hpp"
+#include "ident/fingerprint.hpp"
 #include "engine/build.hpp"
 
 #include <filesystem>
 #include <functional>
+#include <map>
 #include <optional>
 #include <string>
 #include <vector>
@@ -58,5 +60,69 @@ struct SessionResult {
 };
 
 SessionResult RunSession(const SessionOptions& opts);
+
+// What jolt inspect shows of one task (ENGINE-009).
+struct Inspection {
+    std::string task;
+    std::string file;
+    int line = 0;
+    std::string doc;  // the comment lines directly above its task line
+
+    struct Param {
+        std::string name;
+        std::string type;
+        std::string doc;
+        std::optional<dsl::Value> allowed;  // a list
+        std::optional<dsl::Value> default_value;
+        std::optional<dsl::Value> value;    // as the request binds it
+        bool is_default = false;
+    };
+    std::vector<Param> params;
+    std::vector<std::string> unbound;  // params without a default the request doesn't bind
+
+    // The task instance, unless a param is unbound.
+    bool has_instance = false;
+    std::string instance;
+    std::string config;
+    std::string salt;
+    std::vector<std::pair<std::string, dsl::Value>> config_reads;
+    struct Dep {
+        std::string instance;
+        bool private_ = false;
+        std::string config;  // when it differs from the instance's
+    };
+    std::vector<Dep> deps;
+    std::map<std::string, std::string> tools;  // name -> task instance
+    std::map<std::string, std::vector<std::string>> syslibs;
+    std::vector<std::string> rules;
+    std::map<std::string, dsl::ArtifactFields> artifacts;
+
+    struct Job {
+        std::string kind;
+        std::string name;
+        std::vector<dsl::Value> inputs;
+        std::vector<std::string> outputs;
+        std::vector<dsl::Value> command;
+        std::optional<std::string> fingerprint;
+        std::vector<std::string> waits_for;  // compiles that must run first (IDENT-002)
+        bool cached = false;
+        std::optional<ident::JobInfluences> influences;
+        std::optional<std::string> base;  // a compile's base fingerprint
+        std::vector<ident::ReadHeader> include_record;
+        std::map<std::string, std::string> producer_jobs;  // producer fingerprint (hex) -> job name
+    };
+    std::vector<Job> jobs;
+};
+
+struct InspectResult {
+    int exit_code = 0;
+    std::vector<std::string> errors;
+    std::optional<Inspection> inspection;
+};
+
+// jolt inspect <request> (ENGINE-009): evaluates the request's task and what
+// it requires, and computes its jobs' fingerprints, without running any job
+// or changing .jolt/out or the local cache. opts.requests is ignored.
+InspectResult InspectTask(const SessionOptions& opts, const std::string& request, bool influences);
 
 }  // namespace jolt::engine

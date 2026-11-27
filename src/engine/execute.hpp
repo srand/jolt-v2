@@ -65,6 +65,9 @@ struct RunRequest {
     std::map<std::string, ToolFiles> tools;          // the tools its commands run, by name
     bool lookup_only = false;  // fingerprint and look up, but don't execute (ENGINE-004)
     std::string salt;   // jolt build --salt (ENGINE-008)
+    // jolt inspect (ENGINE-009): look up without counting a use or
+    // reordering include records, and return the influences.
+    bool inspect = false;
     std::string taint;  // jolt build --force, for a requested task instance's job (ENGINE-007)
     // For a C/C++ primitive in a configuration with toolchain.task (DSL-016).
     std::optional<TaskToolchain> task_toolchain;
@@ -87,6 +90,11 @@ struct RunResult {
     // is known only once it has run (IDENT-002).
     bool unknown = false;
     std::optional<std::string> error;
+    // With inspect: what the fingerprint was computed from, and for a
+    // compile its base fingerprint and the include record that matched.
+    std::optional<ident::JobInfluences> influences;
+    std::optional<ident::Digest> base;
+    std::vector<ident::ReadHeader> include_record;
 };
 
 // The prerequisites a make-style dependency file lists, such as gcc's -MD

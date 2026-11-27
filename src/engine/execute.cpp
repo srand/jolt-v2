@@ -431,6 +431,10 @@ RunResult Executor::Run(const RunRequest& req) {
     res.fingerprint = ident::Fingerprint(inf);
     std::string fp = ident::Hex(res.fingerprint);
     const ident::Digest base = res.fingerprint;
+    if (req.inspect) {
+        res.influences = inf;
+        if (compile) res.base = base;
+    }
 
     // ---- the lookup (ENGINE-004). A compile's fingerprint comes from the
     // first include record whose headers all have their content now; with
@@ -451,7 +455,8 @@ RunResult Executor::Run(const RunRequest& req) {
             }
         }
         if (matched) {
-            cache_.MatchedIncludeRecord(fp, *matched);
+            if (req.inspect) res.include_record = *matched;
+            else cache_.MatchedIncludeRecord(fp, *matched);
             res.fingerprint = ident::CompileFingerprint(base, *matched);
             fp = ident::Hex(res.fingerprint);
         } else if (req.lookup_only) {
@@ -459,7 +464,7 @@ RunResult Executor::Run(const RunRequest& req) {
             return res;
         }
     }
-    if (cache_.Has(fp)) {
+    if (req.inspect ? cache_.Contains(fp) : cache_.Has(fp)) {
         res.hit = true;
         return res;
     }

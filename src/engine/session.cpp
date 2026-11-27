@@ -92,6 +92,14 @@ class Session {
 public:
     explicit Session(const SessionOptions& opts) : opts_(opts), build_(Options{opts.keep_going, [this] { buildStopped(); }}) {}
 
+    // jolt inspect (ENGINE-009): evaluates the request without looking up or
+    // running any job, and without changing .jolt/out.
+    void SetInspect(bool influences) {
+        inspect_ = true;
+        inspectInfluences_ = influences;
+    }
+    std::optional<Inspection> TakeInspection() { return inspectFound_ ? std::optional<Inspection>(std::move(inspection_)) : std::nullopt; }
+
     SessionResult Run() {
         SessionResult res;
         auto found = FindWorkspace(opts_.cwd, opts_.cwd.string());
@@ -127,7 +135,7 @@ public:
                 if (opts_.print) opts_.print(text);
             });
         // .jolt/out holds only the requested artifacts of this build (ENGINE-004).
-        {
+        if (!inspect_) {
             std::error_code ec;
             fs::remove_all(root_ / ".jolt" / "out", ec);
         }
@@ -155,6 +163,7 @@ public:
         for (const auto& r : requests) addRequest(r, false);
 
         res.report = build_.Run();
+        if (inspect_ && !inspectInstance_.empty() && res.report.succeeded) gatherInspection();
         // A component's file block that matched no source of any task it
         // generates, in this build (DSL-012).
         {
@@ -199,6 +208,13 @@ private:
         // The environment variables that tasks that require it get: its own
         // export env and those it passes up (DSL-016).
         std::vector<ExportedEnv> env;
+        // For jolt inspect (ENGINE-009).
+        dsl::BoundParams params;
+        std::vector<std::pair<std::string, dsl::Value>> reads;
+        std::vector<std::pair<std::string, bool>> dep_entries;  // requires entries: instance, private
+        std::map<std::string, std::string> tools_used;          // tool name -> instance
+        std::map<std::string, std::vector<std::string>> seen_syslibs;
+        std::vector<std::string> rules;
     };
 
     // A job a rule declared, added to the build only once it is needed
@@ -240,12 +256,149 @@ private:
     std::vector<std::string> notes_;
     bool stopped_ = false;  // the build stopped scheduling jobs (ENGINE-003)
     std::map<std::string, dsl::TaskEvaluation::ComponentFile> componentFiles_;  // by location (DSL-012)
+    bool inspect_ = false;
+    bool inspectInfluences_ = false;
+    bool inspectFound_ = false;
+    std::string inspectInstance_;
+    Inspection inspection_;
+
+    // The # comment lines directly above a statement (ENGINE-009).
+    static std::string docOf(const dsl::Stmt* s) {
+        if (!s || s->trivia.blank_after_comments) return {};
+        std::string doc;
+        for (const auto& c : s->trivia.comments) {
+            std::string line = c.text.starts_with(" ") ? c.text.substr(1) : c.text;
+            doc += (doc.empty() ? "" : "\n") + line;
+        }
+        return doc;
+    }
+
+    // The task's definition and parameters (ENGINE-009).
+    std::optional<std::string> inspectDefinition(const dsl::TaskDef& def, const Request& r) {
+        Inspection& in = inspection_;
+        inspectFound_ = true;
+        in.task = def.name;
+        in.file = def.file;
+        in.line = def.pos.line;
+        in.doc = docOf(def.stmt);
+        in.salt = opts_.salt;
+        auto declared = dsl::DeclaredParams(def);
+        if (auto* e = std::get_if<dsl::Error>(&declared)) return e->String();
+        for (const auto& p : std::get<std::vector<dsl::ParamDecl>>(declared)) {
+            Inspection::Param ip;
+            ip.name = p.name;
+            ip.type = p.type.String();
+            ip.allowed = p.allowed;
+            if (p.default_value) {
+                dsl::EvalContext c(def.file, root_);
+                auto dv = dsl::Evaluate(*p.default_value, dsl::Scope(), c, p.type);
+                if (auto* v = std::get_if<dsl::Value>(&dv)) ip.default_value = *v;
+            }
+            if (def.stmt && def.stmt->body) {
+                for (const auto& st : def.stmt->body->stmts) {
+                    if (st.kind == dsl::Stmt::Kind::param && st.name == p.name) ip.doc = docOf(&st);
+                }
+            }
+            bool bound = std::any_of(r.bindings.begin(), r.bindings.end(), [&](const dsl::Binding& b) { return b.name == p.name; });
+            if (!bound && !p.default_value) in.unbound.push_back(p.name);
+            in.params.push_back(std::move(ip));
+        }
+        return std::nullopt;
+    }
+
+    // Everything else jolt inspect shows, once the request's task instance
+    // and what it requires are evaluated (ENGINE-009).
+    void gatherInspection() {
+        Inspection& in = inspection_;
+        const Instance* inst = nullptr;
+        {
+            std::lock_guard lock(mu_);
+            inst = &instances_.at(inspectInstance_);
+            in.has_instance = true;
+            in.instance = inst->info.name;
+            in.config = inst->info.config;
+            for (auto& p : in.params) {
+                for (const auto& [k, v] : inst->params) {
+                    if (k != p.name) continue;
+                    p.value = v;
+                    p.is_default = p.default_value && *p.default_value == v;
+                }
+            }
+            in.config_reads = inst->reads;
+            for (const auto& [n, priv] : inst->dep_entries) {
+                Inspection::Dep d;
+                d.instance = n;
+                d.private_ = priv;
+                auto it = instances_.find(n);
+                if (it != instances_.end() && !it->second.info.config.empty() && it->second.info.config != inst->info.config) {
+                    d.config = it->second.info.config;
+                }
+                in.deps.push_back(std::move(d));
+            }
+            in.tools = inst->tools_used;
+            in.syslibs = inst->seen_syslibs;
+            in.rules = inst->rules;
+            in.artifacts = inst->exports;
+        }
+        for (const auto& job : inst->info.jobs) {
+            Inspection::Job ij;
+            ij.kind = job.kind;
+            ij.inputs = job.inputs;
+            ij.outputs = job.outputs;
+            ij.command = job.run;
+            RunRequest req;
+            std::set<std::string> producers;
+            {
+                std::lock_guard lock(mu_);
+                auto it = declared_.find(job.id);
+                if (it == declared_.end()) continue;
+                req = it->second.req;
+                producers = it->second.producers;
+                markLocked(req, it->second.instance);
+            }
+            ij.name = req.name;
+            auto fp = fingerprintOf(job.id);
+            if (fp.error) {
+                ij.waits_for.push_back("(" + *fp.error + ")");
+            } else if (!fp.unknown.empty()) {
+                std::lock_guard lock(mu_);
+                for (const auto& w : fp.unknown) ij.waits_for.push_back(declared_.at(w).req.name);
+            } else {
+                ij.fingerprint = ident::Hex(*fp.fingerprint);
+                ij.cached = cache_->Contains(*ij.fingerprint);
+            }
+            // Its influences, once the fingerprints of what it reads are known.
+            if (inspectInfluences_) {
+                bool known = true;
+                for (const auto& p : producers) {
+                    auto pf = fingerprintOf(p);
+                    if (!pf.fingerprint) {
+                        known = false;
+                        continue;
+                    }
+                    req.producers[p] = *pf.fingerprint;
+                    std::lock_guard lock(mu_);
+                    ij.producer_jobs[ident::Hex(*pf.fingerprint)] = declared_.at(p).req.name;
+                }
+                if (known) {
+                    req.job = &job;
+                    req.lookup_only = true;
+                    RunResult r = executor_->Run(req);
+                    ij.influences = r.influences;
+                    if (r.base) ij.base = ident::Hex(*r.base);
+                    ij.include_record = r.include_record;
+                }
+            }
+            in.jobs.push_back(std::move(ij));
+        }
+    }
     std::string taint_;     // with --force, one random taint for the build (ENGINE-007)
 
     // The salt and, for a requested task instance with --force, the taint
     // that its jobs' fingerprints include. Called with mu_ held.
     void markLocked(RunRequest& req, const std::string& instance) const {
         req.salt = opts_.salt;
+        req.inspect = inspect_;
         if (opts_.force && instances_.at(instance).requested) req.taint = taint_;
     }
 
@@ -579,8 +732,16 @@ private:
                 if (is_default) return std::string("no task given, and the workspace has no task named default");
                 return std::format("there is no task named \"{}\" in the workspace (requested as \"{}\")", r.task, r.text);
             }
+            if (inspect_) {
+                if (auto e = inspectDefinition(*def, r)) return e;
+                if (!inspection_.unbound.empty()) return std::nullopt;  // nothing more to show (ENGINE-009)
+            }
             auto res = resolve(ctx, *def, r.bindings, *std::get<const dsl::Config*>(cfg), nullptr, r.text, /*requested=*/true);
             if (!res.error.empty()) return res.error;
+            if (inspect_) {
+                std::lock_guard lock(mu_);
+                inspectInstance_ = res.name;
+            }
             return std::nullopt;
         }});
     }
@@ -628,6 +789,7 @@ private:
         inst.depth = depth;
         inst.root = root;
         inst.requested = requested;
+        inst.params = params;
         const dsl::Config* cp = &cfg;
         inst.job = ctx.build().Add(JobSpec{"instantiate", name, {}, [this, def, params, cp, name](JobContext& c) -> JobError {
             return instantiate(c, def, params, *cp, name);
@@ -841,7 +1003,7 @@ private:
     // Called with mu_ held.
     void placeArtifacts(const std::string& name) {
         Instance& inst = instances_.at(name);
-        if (!opts_.run_jobs || !inst.requested || inst.state != Instance::State::evaluated || inst.placed) return;
+        if (inspect_ || !opts_.run_jobs || !inst.requested || inst.state != Instance::State::evaluated || inst.placed) return;
         inst.placed = true;
         for (const auto& [art, fields] : inst.exports) {
             std::vector<dsl::Value> files;
@@ -1155,6 +1317,12 @@ private:
         for (const auto& d : std::get<std::vector<dsl::DepRef>>(deps)) {
             if (auto e = resolveDep(d)) return e;
         }
+        {
+            std::lock_guard lock(mu_);
+            auto& inst = instances_.at(name);
+            for (const auto& d : resolved) inst.dep_entries.emplace_back(d.name, d.private_);
+            for (const auto& r : reads) inst.reads.emplace_back(r, cfg.attrs.at(r));
+        }
         std::map<std::string, dsl::ArtifactFields> depArtifacts, passedUp;
         std::map<std::string, std::string> staged, passedOrigins;  // by StagedKey (CXX-001)
         std::map<std::string, std::vector<std::string>> seenSyslibs, passedSyslibs;  // DSL-018
@@ -1232,6 +1400,8 @@ private:
             inst.info.jobs = te.jobs;
             inst.info.env = te.env;
             inst.exports = te.exports;
+            inst.rules = te.rules;
+            inst.seen_syslibs = seenSyslibs;
             for (const auto& cf : te.component_files) {
                 auto [it, added] = componentFiles_.emplace(std::format("{}:{}:{}", cf.file, cf.pos.line, cf.pos.col), cf);
                 if (!added) it->second.matched = it->second.matched || cf.matched;
@@ -1295,6 +1465,7 @@ private:
             auto tf = toolFiles(t, inst, instances_.at(inst).exports);
             if (auto* e = std::get_if<std::string>(&tf)) return *e;
             tools[t.name] = std::get<ToolFiles>(tf);
+            instances_.at(name).tools_used[t.name] = inst;
             toolRefs.insert_or_assign(t.name, std::pair{t, inst});
         }
         if (auto e = checkToolUses(te, tools, toolRefs)) return e;
@@ -1316,6 +1487,21 @@ private:
 };
 
 }  // namespace
+
+InspectResult InspectTask(const SessionOptions& opts, const std::string& request, bool influences) {
+    SessionOptions o = opts;
+    o.requests = {request};
+    o.run_jobs = true;
+    o.force = false;
+    Session s(o);
+    s.SetInspect(influences);
+    SessionResult r = s.Run();
+    InspectResult out;
+    out.exit_code = r.exit_code;
+    out.errors = r.errors;
+    out.inspection = s.TakeInspection();
+    return out;
+}
 
 SessionResult RunSession(const SessionOptions& opts) {
     Session s(opts);

@@ -1,0 +1,354 @@
+#include "cli/inspect.hpp"
+
+#include "engine/session.hpp"
+
+#include <gopp/fmt.hpp>
+
+#include <format>
+#include <string>
+
+namespace jolt::cli {
+
+using namespace gopp;
+using engine::Inspection;
+
+namespace {
+
+// ---- text
+
+// A value as recipes write it, with placeholders as ${name}.
+std::string text(const dsl::Value& v) {
+    switch (v.kind) {
+    case dsl::Value::Kind::string: {
+        std::string s;
+        for (const auto& seg : v.segments) {
+            if (seg.kind == dsl::Segment::Kind::text) s += seg.text;
+            else if (seg.kind == dsl::Segment::Kind::placeholder) s += "${" + seg.text + "}";
+            else s += seg.text;
+        }
+        return s;
+    }
+    case dsl::Value::Kind::path: return v.producer.empty() ? v.text : v.text + " (from " + v.producer + ")";
+    case dsl::Value::Kind::placeholder: return "${" + v.text + "}";
+    case dsl::Value::Kind::list: {
+        std::string s = "[";
+        for (std::size_t k = 0; k < v.items.size(); ++k) s += (k ? ", " : "") + text(v.items[k]);
+        return s + "]";
+    }
+    case dsl::Value::Kind::map: {
+        std::string s = "{";
+        for (std::size_t k = 0; k < v.entries.size(); ++k) s += (k ? ", " : "") + v.entries[k].first + " = " + text(v.entries[k].second);
+        return s + "}";
+    }
+    default: return v.String();
+    }
+}
+
+std::string command(const std::vector<dsl::Value>& args) {
+    std::string s;
+    for (const auto& a : args) {
+        std::string t = text(a);
+        if (t.find(' ') != std::string::npos || t.empty()) t = "\"" + t + "\"";
+        s += (s.empty() ? "" : " ") + t;
+    }
+    return s;
+}
+
+std::string argText(const ident::Arg& arg, const std::map<std::string, std::string>& producers) {
+    std::string s;
+    for (const auto& p : arg) {
+        switch (p.kind) {
+        case ident::ArgPart::Kind::text: s += p.text; break;
+        case ident::ArgPart::Kind::placeholder: s += "${" + p.text + "}"; break;
+        case ident::ArgPart::Kind::path: s += p.text; break;
+        case ident::ArgPart::Kind::generated: {
+            auto it = producers.find(ident::Hex(p.producer));
+            s += p.text + " (from " + (it == producers.end() ? ident::Hex(p.producer) : it->second) + ")";
+            break;
+        }
+        }
+    }
+    return s;
+}
+
+void influencesText(std::string& o, const Inspection::Job& j) {
+    const auto& f = *j.influences;
+    o += "      influences\n";
+    o += std::format("        format version  {}\n", f.format_version);
+    o += std::format("        kind            {}\n        task            {}\n", f.kind, f.task);
+    for (const auto& [k, v] : f.params) o += std::format("        param           {} = {}\n", k, text(v));
+    for (const auto& [k, v] : f.config_reads) o += std::format("        config          {} = {}\n", k, text(v));
+    o += std::format("        target          {}/{}\n        toolchain       {}\n", f.target_os, f.target_arch, ident::Hex(f.toolchain));
+    for (const auto& in : f.inputs) o += std::format("        input           {} {}\n", in.path, ident::Hex(in.content));
+    for (const auto& g : f.generated) {
+        auto it = j.producer_jobs.find(ident::Hex(g.producer));
+        o += std::format("        generated       {} from {} {}\n", g.path, it == j.producer_jobs.end() ? "" : it->second, ident::Hex(g.producer));
+    }
+    for (const auto& h : f.candidate_headers) o += std::format("        candidate       {}\n", h);
+    for (const auto& a : f.run) o += std::format("        argument        {}\n", argText(a, j.producer_jobs));
+    for (const auto& out : f.outputs) o += std::format("        output          {}\n", out);
+    for (const auto& [k, v] : f.env) o += std::format("        env             {}={}\n", k, v);
+    for (const auto& [k, d] : f.hosts) o += std::format("        host            {} {}\n", k, ident::Hex(d));
+    for (const auto& t : f.tools) o += std::format("        tool            {} {}\n", t.name, t.program);
+    if (!f.salt.empty()) o += std::format("        salt            {}\n", f.salt);
+    if (j.base) o += std::format("        base            {}\n", *j.base);
+    for (const auto& h : j.include_record) o += std::format("        read            {} {}\n", h.path, ident::Hex(h.hash));
+}
+
+std::string render(const Inspection& in, bool influences) {
+    std::string o;
+    o += std::format("{}  ({} line {})\n", in.task, in.file, in.line);
+    if (!in.doc.empty()) o += "  " + in.doc + "\n";
+    o += "\nParameters\n";
+    if (in.params.empty()) o += "  none\n";
+    for (const auto& p : in.params) {
+        std::string decl = p.name + ": " + p.type;
+        if (p.allowed) decl += " in " + text(*p.allowed);
+        if (p.default_value) decl += " = " + text(*p.default_value);
+        o += "  " + decl;
+        if (p.value) o += std::format("    {}{}", text(*p.value), p.is_default ? " (default)" : "");
+        o += "\n";
+        if (!p.doc.empty()) o += "      " + p.doc + "\n";
+    }
+    if (!in.unbound.empty()) {
+        std::string names;
+        for (const auto& u : in.unbound) names += (names.empty() ? "" : ", ") + u;
+        o += std::format("\nSet {} to show the task instance, its dependencies and its jobs.\n", names);
+        return o;
+    }
+    if (!in.has_instance) return o;
+    o += std::format("\nInstance  {}\nConfiguration  {}\n", in.instance, in.config);
+    if (!in.salt.empty()) o += std::format("Salt  {}\n", in.salt);
+    for (const auto& [k, v] : in.config_reads) o += std::format("  reads {} = {}\n", k, text(v));
+    o += "\nDependencies\n";
+    if (in.deps.empty()) o += "  none\n";
+    for (const auto& d : in.deps) {
+        o += "  " + d.instance;
+        if (d.private_) o += " (private)";
+        if (!d.config.empty()) o += " [config = " + d.config + "]";
+        o += "\n";
+    }
+    if (!in.tools.empty()) {
+        o += "\nTools\n";
+        for (const auto& [n, i] : in.tools) o += std::format("  {} = {}\n", n, i);
+    }
+    if (!in.syslibs.empty()) {
+        o += "\nSystem libraries\n";
+        for (const auto& [n, libs] : in.syslibs) {
+            std::string ls;
+            for (const auto& l : libs) ls += (ls.empty() ? "" : ", ") + l;
+            o += std::format("  {} ({})\n", n, ls);
+        }
+    }
+    o += "\nRules\n";
+    for (const auto& r : in.rules) o += "  " + r + "\n";
+    o += "\nArtifacts\n";
+    if (in.artifacts.empty()) o += "  none\n";
+    for (const auto& [a, fields] : in.artifacts) {
+        o += "  " + a + "\n";
+        for (const auto& [f, v] : fields) o += std::format("    {} = {}\n", f, text(v));
+    }
+    o += "\nJobs\n";
+    if (in.jobs.empty()) o += "  none\n";
+    for (const auto& j : in.jobs) {
+        o += "  " + j.name + "\n";
+        if (j.fingerprint) {
+            o += std::format("      fingerprint  {} ({})\n", *j.fingerprint, j.cached ? "in the local cache" : "not in the local cache");
+        } else {
+            std::string w;
+            for (const auto& x : j.waits_for) w += (w.empty() ? "" : ", ") + x;
+            o += std::format("      fingerprint  known only once {} has run\n", w);
+        }
+        std::vector<std::string> ins;
+        for (const auto& i : j.inputs) ins.push_back(text(i));
+        std::string is;
+        for (const auto& i : ins) is += (is.empty() ? "" : ", ") + i;
+        o += "      inputs       " + is + "\n";
+        std::string os;
+        for (const auto& x : j.outputs) os += (os.empty() ? "" : ", ") + x;
+        o += "      outputs      " + os + "\n";
+        o += "      command      " + command(j.command) + "\n";
+        if (influences && j.influences) influencesText(o, j);
+    }
+    return o;
+}
+
+// ---- JSON (contracts/inspect.schema.json)
+
+std::string quote(std::string_view s) {
+    std::string o = "\"";
+    for (unsigned char c : s) {
+        switch (c) {
+        case '"': o += "\\\""; break;
+        case '\\': o += "\\\\"; break;
+        case '\n': o += "\\n"; break;
+        case '\r': o += "\\r"; break;
+        case '\t': o += "\\t"; break;
+        default:
+            if (c < 0x20) o += std::format("\\u{:04x}", c);
+            else o += static_cast<char>(c);
+        }
+    }
+    return o + "\"";
+}
+
+std::string json(const dsl::Value& v) {
+    switch (v.kind) {
+    case dsl::Value::Kind::boolean: return v.b ? "true" : "false";
+    case dsl::Value::Kind::integer:
+    case dsl::Value::Kind::size:
+    case dsl::Value::Kind::duration: return std::to_string(v.i);
+    case dsl::Value::Kind::path:
+        return v.producer.empty() ? "{\"path\":" + quote(v.text) + "}" : "{\"path\":" + quote(v.text) + ",\"producer\":" + quote(v.producer) + "}";
+    case dsl::Value::Kind::list: {
+        std::string s = "[";
+        for (std::size_t k = 0; k < v.items.size(); ++k) s += (k ? "," : "") + json(v.items[k]);
+        return s + "]";
+    }
+    case dsl::Value::Kind::map: {
+        std::string s = "{";
+        for (std::size_t k = 0; k < v.entries.size(); ++k) s += (k ? "," : "") + quote(v.entries[k].first) + ":" + json(v.entries[k].second);
+        return s + "}";
+    }
+    default: return quote(text(v));
+    }
+}
+
+template <typename Range, typename F>
+std::string array(const Range& r, F f) {
+    std::string s = "[";
+    bool first = true;
+    for (const auto& x : r) {
+        s += (first ? "" : ",") + f(x);
+        first = false;
+    }
+    return s + "]";
+}
+
+std::string influencesJson(const Inspection::Job& j) {
+    const auto& f = *j.influences;
+    std::string o = "{";
+    o += std::format("\"format_version\":{},\"kind\":{},\"task\":{}", f.format_version, quote(f.kind), quote(f.task));
+    o += ",\"params\":{" + [&] {
+        std::string s;
+        for (const auto& [k, v] : f.params) s += (s.empty() ? "" : ",") + quote(k) + ":" + json(v);
+        return s;
+    }() + "}";
+    o += ",\"config_reads\":{" + [&] {
+        std::string s;
+        for (const auto& [k, v] : f.config_reads) s += (s.empty() ? "" : ",") + quote(k) + ":" + json(v);
+        return s;
+    }() + "}";
+    o += std::format(",\"target_os\":{},\"target_arch\":{},\"toolchain\":{}", quote(f.target_os), quote(f.target_arch), quote(ident::Hex(f.toolchain)));
+    o += ",\"inputs\":" + array(f.inputs, [](const ident::FileId& i) { return "{\"path\":" + quote(i.path) + ",\"hash\":" + quote(ident::Hex(i.content)) + "}"; });
+    o += ",\"generated\":" + array(f.generated, [&](const ident::GeneratedInput& g) {
+        auto it = j.producer_jobs.find(ident::Hex(g.producer));
+        return "{\"path\":" + quote(g.path) + ",\"producer\":" + quote(it == j.producer_jobs.end() ? "" : it->second) +
+               ",\"producer_fingerprint\":" + quote(ident::Hex(g.producer)) + "}";
+    });
+    o += ",\"command\":" + array(f.run, [&](const ident::Arg& a) { return quote(argText(a, j.producer_jobs)); });
+    o += ",\"outputs\":" + array(f.outputs, [](const std::string& s) { return quote(s); });
+    o += ",\"env\":{" + [&] {
+        std::string s;
+        for (const auto& [k, v] : f.env) s += (s.empty() ? "" : ",") + quote(k) + ":" + quote(v);
+        return s;
+    }() + "}";
+    o += ",\"hosts\":" + array(f.hosts, [](const auto& h) { return "{\"path\":" + quote(h.first) + ",\"hash\":" + quote(ident::Hex(h.second)) + "}"; });
+    o += ",\"tools\":{" + [&] {
+        std::string s;
+        for (const auto& t : f.tools) {
+            std::vector<std::string> files;
+            for (const auto& g : t.generated) files.push_back(g.path);
+            for (const auto& w : t.files) files.push_back(w.path);
+            s += (s.empty() ? "" : ",") + quote(t.name) + ":" + array(files, [](const std::string& x) { return quote(x); });
+        }
+        return s;
+    }() + "}";
+    if (!f.salt.empty()) o += ",\"salt\":" + quote(f.salt);
+    if (!f.candidate_headers.empty()) o += ",\"candidate_headers\":" + array(f.candidate_headers, [](const std::string& s) { return quote(s); });
+    if (!j.include_record.empty()) {
+        o += ",\"include_record\":" + array(j.include_record, [](const ident::ReadHeader& h) {
+            return "{\"path\":" + quote(h.path) + ",\"hash\":" + quote(ident::Hex(h.hash)) + "}";
+        });
+    }
+    if (j.base) o += ",\"base_fingerprint\":" + quote(*j.base);
+    return o + "}";
+}
+
+std::string renderJson(const Inspection& in, bool influences) {
+    std::string o = "{";
+    o += std::format("\"task\":{},\"file\":{},\"line\":{},\"doc\":{}", quote(in.task), quote(in.file), in.line, quote(in.doc));
+    o += ",\"parameters\":" + array(in.params, [](const Inspection::Param& p) {
+        std::string s = "{\"name\":" + quote(p.name) + ",\"type\":" + quote(p.type) + ",\"doc\":" + quote(p.doc);
+        if (p.allowed) s += ",\"allowed\":" + json(*p.allowed);
+        if (p.default_value) s += ",\"default\":" + json(*p.default_value);
+        if (p.value) s += ",\"value\":" + json(*p.value) + ",\"is_default\":" + (p.is_default ? "true" : "false");
+        return s + "}";
+    });
+    if (!in.unbound.empty()) o += ",\"unbound\":" + array(in.unbound, [](const std::string& s) { return quote(s); });
+    if (in.has_instance) {
+        o += ",\"instance\":{";
+        o += std::format("\"name\":{},\"config\":{}", quote(in.instance), quote(in.config));
+        if (!in.salt.empty()) o += ",\"salt\":" + quote(in.salt);
+        o += ",\"config_reads\":{" + [&] {
+            std::string s;
+            for (const auto& [k, v] : in.config_reads) s += (s.empty() ? "" : ",") + quote(k) + ":" + json(v);
+            return s;
+        }() + "}";
+        o += ",\"dependencies\":" + array(in.deps, [](const Inspection::Dep& d) {
+            std::string s = "{\"instance\":" + quote(d.instance) + ",\"private\":" + (d.private_ ? "true" : "false");
+            if (!d.config.empty()) s += ",\"config\":" + quote(d.config);
+            return s + "}";
+        });
+        o += ",\"tools\":{" + [&] {
+            std::string s;
+            for (const auto& [k, v] : in.tools) s += (s.empty() ? "" : ",") + quote(k) + ":" + quote(v);
+            return s;
+        }() + "}";
+        o += ",\"syslibs\":{" + [&] {
+            std::string s;
+            for (const auto& [k, v] : in.syslibs) s += (s.empty() ? "" : ",") + quote(k) + ":" + array(v, [](const std::string& x) { return quote(x); });
+            return s;
+        }() + "}";
+        o += ",\"rules\":" + array(in.rules, [](const std::string& s) { return quote(s); });
+        o += ",\"artifacts\":{" + [&] {
+            std::string s;
+            for (const auto& [a, fields] : in.artifacts) {
+                std::string fs;
+                for (const auto& [f, v] : fields) fs += (fs.empty() ? "" : ",") + quote(f) + ":" + json(v);
+                s += (s.empty() ? "" : ",") + quote(a) + ":{" + fs + "}";
+            }
+            return s;
+        }() + "}";
+        o += ",\"jobs\":" + array(in.jobs, [&](const Inspection::Job& j) {
+            std::string s = "{\"kind\":" + quote(j.kind) + ",\"name\":" + quote(j.name);
+            s += ",\"inputs\":" + array(j.inputs, [](const dsl::Value& v) { return json(v); });
+            s += ",\"outputs\":" + array(j.outputs, [](const std::string& x) { return quote(x); });
+            s += ",\"command\":" + array(j.command, [](const dsl::Value& v) { return quote(text(v)); });
+            if (j.fingerprint) s += ",\"fingerprint\":" + quote(*j.fingerprint);
+            else s += ",\"waits_for\":" + array(j.waits_for, [](const std::string& x) { return quote(x); });
+            s += std::string(",\"cached\":") + (j.cached ? "true" : "false");
+            if (influences && j.influences) s += ",\"influences\":" + influencesJson(j);
+            return s + "}";
+        });
+        o += "}";
+    }
+    return o + "}";
+}
+
+}  // namespace
+
+int Inspect(const InspectOptions& io, const std::filesystem::path& cwd, gopp::io::Writer& out, gopp::io::Writer& err) {
+    engine::SessionOptions opts;
+    opts.cwd = cwd;
+    opts.salt = io.salt;
+    engine::InspectResult r = engine::InspectTask(opts, io.request, io.influences);
+    for (const auto& e : r.errors) fmt::Println(err, "{}", e);
+    if (r.exit_code != 0) return r.exit_code;
+    if (!r.inspection) return 1;
+    if (io.json) fmt::Println(out, "{}", renderJson(*r.inspection, io.influences));
+    else fmt::Print(out, "{}", render(*r.inspection, io.influences));
+    return 0;
+}
+
+}  // namespace jolt::cli

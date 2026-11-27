@@ -54,6 +54,8 @@ public:
     // Whether the cache holds the complete artifact of fingerprint fp. A hit
     // counts as a use.
     bool Has(const std::string& fp);
+    // Whether it holds it, without counting a use (ENGINE-009).
+    bool Contains(const std::string& fp) const;
 
     // Stores the files of a job's output directory (paths relative to it)
     // and its output under fp, atomically. An artifact that is already there
