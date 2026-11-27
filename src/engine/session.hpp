@@ -114,6 +114,16 @@ struct Inspection {
     std::vector<Job> jobs;
 };
 
+struct ListResult {
+    int exit_code = 0;
+    std::vector<std::string> errors;
+    std::vector<std::string> tasks;  // sorted by name
+};
+
+// jolt list (ENGINE-011): the name of every task in the workspace, from
+// every recipe, without instantiating any task.
+ListResult ListTasks(const SessionOptions& opts);
+
 struct InspectResult {
     int exit_code = 0;
     std::vector<std::string> errors;

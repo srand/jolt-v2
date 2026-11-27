@@ -98,6 +98,13 @@ public:
         inspect_ = true;
         inspectInfluences_ = influences;
     }
+    void SetList() { list_ = true; }
+    std::vector<std::string> TaskNames() {
+        std::lock_guard lock(mu_);
+        std::vector<std::string> out;
+        for (const auto& [name, def] : tasks_) out.push_back(name);
+        return out;  // a std::map's keys: sorted in byte order
+    }
     std::optional<Inspection> TakeInspection() { return inspectFound_ ? std::optional<Inspection>(std::move(inspection_)) : std::nullopt; }
 
     SessionResult Run() {
@@ -135,7 +142,7 @@ public:
                 if (opts_.print) opts_.print(text);
             });
         // .jolt/out holds only the requested artifacts of this build (ENGINE-004).
-        if (!inspect_) {
+        if (!inspect_ && !list_) {
             std::error_code ec;
             fs::remove_all(root_ / ".jolt" / "out", ec);
         }
@@ -154,13 +161,17 @@ public:
         }
 
         startDiscovery();
-        if (requests.empty()) {
+        if (list_) {
+            // jolt list: every recipe parsed, nothing instantiated (ENGINE-011).
+        } else if (requests.empty()) {
             Request def;
             def.text = "default";
             def.task = "default";
             addRequest(def, /*is_default=*/true);
         }
-        for (const auto& r : requests) addRequest(r, false);
+        if (!list_) {
+            for (const auto& r : requests) addRequest(r, false);
+        }
 
         res.report = build_.Run();
         if (inspect_ && !inspectInstance_.empty() && res.report.succeeded) gatherInspection();
@@ -257,6 +268,7 @@ private:
     bool stopped_ = false;  // the build stopped scheduling jobs (ENGINE-003)
     std::map<std::string, dsl::TaskEvaluation::ComponentFile> componentFiles_;  // by location (DSL-012)
     bool inspect_ = false;
+    bool list_ = false;  // jolt list (ENGINE-011)
     bool inspectInfluences_ = false;
     bool inspectFound_ = false;
     std::string inspectInstance_;
@@ -1487,6 +1499,20 @@ private:
 };
 
 }  // namespace
+
+ListResult ListTasks(const SessionOptions& opts) {
+    SessionOptions o = opts;
+    o.requests.clear();
+    o.run_jobs = false;
+    Session s(o);
+    s.SetList();
+    SessionResult r = s.Run();
+    ListResult out;
+    out.exit_code = r.exit_code;
+    out.errors = r.errors;
+    if (r.exit_code == 0) out.tasks = s.TaskNames();
+    return out;
+}
 
 InspectResult InspectTask(const SessionOptions& opts, const std::string& request, bool influences) {
     SessionOptions o = opts;

@@ -320,3 +320,32 @@ TEST_F(ClassesTest, DSL012_S09_AComponentsFileBlockThatMatchesNothingIsAnError) 
     EXPECT_NE(errors(r).find("net/jolt.build:7:"), std::string::npos) << errors(r);
     EXPECT_NE(errors(r).find("\"src/fastpath.cpp\""), std::string::npos) << errors(r);
 }
+
+TEST_F(ClassesTest, ENGINE011_S01_S02_EveryTaskSortedIncludingGeneratedOnes) {
+    write("lib/jolt.build", "task lib {\n  use rule.cxx.library\n  sources = []\n}\n\ntask app {\n  use rule.cxx.executable\n  sources = []\n}\n");
+    write("jolt.build", "task default {\n  requires = [app]\n}\n");
+    fs::create_directories(ws / ".jolt/out/keep");
+    SessionOptions o;
+    o.cwd = ws;
+    o.cache_dir = ws.parent_path() / "cache";
+    auto r = ListTasks(o);
+    ASSERT_EQ(r.exit_code, 0) << [&] {
+        std::string s;
+        for (const auto& e : r.errors) s += e + "\n";
+        return s;
+    }();
+    EXPECT_EQ(r.tasks, (std::vector<std::string>{"app", "default", "lib", "net", "net.test", "net.tidy"}));
+    EXPECT_TRUE(fs::exists(ws / ".jolt/out/keep")) << "jolt list changed .jolt";
+}
+
+TEST_F(ClassesTest, ENGINE011_S03_ASyntaxErrorIsReported) {
+    write("lib/jolt.build", "task lib {\n  use rule.cxx.library\n  sources = [\n}\n");
+    SessionOptions o;
+    o.cwd = ws;
+    o.cache_dir = ws.parent_path() / "cache";
+    auto r = ListTasks(o);
+    EXPECT_EQ(r.exit_code, 1);
+    EXPECT_TRUE(r.tasks.empty());
+    ASSERT_FALSE(r.errors.empty());
+    EXPECT_NE(r.errors[0].find("lib/jolt.build:"), std::string::npos) << r.errors[0];
+}

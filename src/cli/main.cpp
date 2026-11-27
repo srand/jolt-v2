@@ -3,6 +3,7 @@
 #include "cli/build.hpp"
 #include "cli/fmt.hpp"
 #include "cli/inspect.hpp"
+#include "engine/session.hpp"
 
 #include <gopp/cmd.hpp>
 #include <gopp/fmt.hpp>
@@ -64,6 +65,25 @@ int Main(std::vector<std::string> args, const std::filesystem::path& cwd, io::Wr
     build->Flags()->BoolVarP(&bo.force, "force", "f", false, "run the jobs of the requested tasks again, whatever the cache holds");
     build->Flags()->StringVarP(&salt, "salt", "s", "", "include this text in every job's fingerprint");
     root->AddCommand(build);
+
+    auto list = cmd::New({
+        .Use = "list",
+        .Short = "List the tasks of the workspace",
+        .Long = "Prints the name of every task in the workspace, one per line, sorted, including the tasks components generate.",
+        .Args = cmd::NoArgs,
+        .RunE = [&](cmd::Command&, std::span<const string>) -> error {
+            engine::SessionOptions opts;
+            opts.cwd = cwd;
+            engine::ListResult r = engine::ListTasks(opts);
+            for (const auto& e : r.errors) gopp::fmt::Println(err, "{}", e);
+            code = r.exit_code;
+            if (code == 0) {
+                for (const auto& t : r.tasks) gopp::fmt::Println(out, "{}", t);
+            }
+            return nullptr;
+        },
+    });
+    root->AddCommand(list);
 
     InspectOptions io;
     string inspectSalt;
