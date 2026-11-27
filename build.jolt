@@ -17,6 +17,7 @@ from jolt.pkgs import googletest  # noqa: F401
 from jolt.plugins import cxx, googletest
 from jolt.plugins.googletest import GTestRunner
 from jolt import attributes
+from jolt import influence
 
 # go++ and its toolchain (gopp, gcc), as in ../go++.
 include("../go++/build.jolt", joltdir="../go++")
@@ -68,6 +69,8 @@ class Blake3(cxx.Library):
         artifact.cxxinfo.incpaths.append("include")
 
 
+# The builtin rules are embedded with #embed (src/builtin/builtin.cpp).
+@influence.files("src/builtin/*.rules")
 class Lib(JoltProject, cxx.Library):
     """ Everything of Jolt but main(). """
     name = "jolt/lib"

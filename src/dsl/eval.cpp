@@ -251,6 +251,12 @@ private:
             for (const auto& en : base.entries) {
                 if (en.first == m) return en.second;
             }
+            // Dependencies' artifacts are collected over the task's requires
+            // entries (DSL-009): with none that has it, an artifact is empty,
+            // and so is each of its fields.
+            std::string d = dotted(*e.args[0]);
+            if (d == "deps") return Value::Map({});
+            if (d.starts_with("deps.") && d.find('.', 5) == std::string::npos) return Value::List({});
             std::string name = dotted(*e.args[0]);
             fail(e.pos, name.empty() ? std::format("no \"{}\" in the map", m) : std::format("no \"{}\" in \"{}\"", m, name));
         }

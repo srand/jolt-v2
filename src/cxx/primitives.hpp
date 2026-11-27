@@ -35,6 +35,7 @@ using FieldValues = std::map<std::string, dsl::Value>;
 struct Context {
     std::string toolchain;  // gcc, clang or msvc
     std::string target_os;
+    std::string task_name;  // for the names of archives, libraries and executables
     std::string task_dir;   // the workspace path of the task's recipe directory
     // The headers a compile may read: the task's headers and those of the
     // headers artifacts of its dependencies (IDENT-002).

@@ -119,7 +119,7 @@ struct Stmt {
     std::string keyword;              // block
     ExprPtr label;                    // block: a name, a dotted name pattern or a string; may be null
     std::string name;                 // param, tool, provides, for_each, host
-    Type type;                        // param
+    Type type;                        // param; a typed field in a rule's export block (name empty if none)
     ExprPtr allowed;                  // param
     ExprPtr value;                    // assign, param default, tool, provides, for_each, switch subject
     bool per_file = false;            // param

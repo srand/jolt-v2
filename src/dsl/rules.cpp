@@ -96,7 +96,10 @@ public:
             if (v.pieces.empty()) continue;
             if (auto it = declared.find(name); it != declared.end()) out_.values[name] = combine(name, v, it->second.first);
         }
-        for (const Stmt* e : exports_) exportBlock(*e, scope, t_.file, /*from_task=*/true);
+        // Export blocks for artifacts no rule defines.
+        for (const Stmt* e : exports_) {
+            if (!applied_.contains(e)) exportBlock(*e, scope, t_.file, /*from_task=*/true);
+        }
         return std::move(out_);
     }
 
@@ -109,7 +112,8 @@ private:
     const Config* config_;
     std::map<std::string, TaskValue> values_;
     std::vector<Use> uses_;
-    std::vector<const Stmt*> exports_;  // the task's export blocks, applied after its rules
+    std::vector<const Stmt*> exports_;  // the task's export blocks
+    std::set<const Stmt*> applied_;     // those applied after the rule export that defines their artifact
     std::map<std::string, std::map<std::string, ValueType>> fieldTypes_;  // of export fields set from typed params
     std::map<std::string, ValueType> paramTypes_;  // of the rule running now
     const Value& deps_;
@@ -258,6 +262,7 @@ private:
         scope.Set("out", Value::Placeholder("out"));
         scope.Set("cpus", Value::Placeholder("cpus"));
         scope.Set("deps", deps_);
+        scope.Set("exports", exportsValue());
         RuleRun run{*def, {}, {}, {}};
         ruleBody(def->stmt->body->stmts, scope, run);
     }
@@ -311,6 +316,15 @@ private:
                 }
                 if (s.keyword == "export") {
                     exportBlock(s, scope, file, /*from_task=*/false, &run);
+                    // The task's export blocks for this artifact, so that the
+                    // rule's later statements see them (DSL-009).
+                    std::string name = dottedName(*s.label);
+                    for (const Stmt* e : exports_) {
+                        if (applied_.contains(e) || !e->label || dottedName(*e->label) != name) continue;
+                        applied_.insert(e);
+                        exportBlock(*e, scope, t_.file, /*from_task=*/true);
+                    }
+                    scope.Set("exports", exportsValue());
                     break;
                 }
                 fail(file, s.pos, std::format("\"{}\" blocks in rules aren't implemented yet", s.keyword));
@@ -334,6 +348,13 @@ private:
         for (const auto& f : s.body->stmts) {
             if (f.kind != Stmt::Kind::assign || f.target.size() != 1) fail(file, f.pos, "an export block holds fields, as incpaths = [\"include\"]");
             const std::string& field = f.target[0];
+            if (!f.type.name.empty()) {
+                // A typed field (DSL-009): values tasks give it take this type.
+                if (from_task) fail(file, f.pos, "a field's type is declared in the rule's export block, not in the task's");
+                auto t = TypeFromAst(f.type, file);
+                if (auto* err = std::get_if<EvalError>(&t)) throw Fail{*err};
+                fieldTypes_[name].insert_or_assign(field, std::get<ValueType>(t));
+            }
             Value v;
             if (run) {
                 auto r = Evaluate(*f.value, scope, ruleContext(*run));
@@ -355,7 +376,7 @@ private:
                 it->second.items.front().kind == Value::Kind::path) {
                 type = ValueType::ListOf(ValueType::Of(ValueType::Kind::path));
             }
-            if (from_task && type) {
+            if ((from_task || !f.type.name.empty()) && type) {
                 EvalContext c = ctx_;
                 c.file = file;
                 auto r = Coerce(std::move(v), *type, f.value->pos, c);
@@ -371,6 +392,17 @@ private:
                 for (auto& item : v.items) it->second.items.push_back(std::move(item));
             }
         }
+    }
+
+    // The task's own artifacts so far, as rules read them: exports.<artifact>.<field>.
+    Value exportsValue() const {
+        std::vector<std::pair<std::string, Value>> arts;
+        for (const auto& [art, fields] : out_.exports) {
+            std::vector<std::pair<std::string, Value>> fs;
+            for (const auto& [f, v] : fields) fs.emplace_back(f, v);
+            arts.emplace_back(art, Value::Map(std::move(fs)));
+        }
+        return Value::Map(std::move(arts));
     }
 
     DepRef depRef(const Expr& e, const Scope& scope, const std::string& file) {
@@ -491,6 +523,7 @@ private:
         cxx::Context ctx;
         ctx.toolchain = config_->attrs.at("toolchain").Plain();
         ctx.target_os = config_->attrs.at("os").Plain();
+        ctx.task_name = t_.name;
         ctx.task_dir = std::filesystem::path(t_.file).parent_path().generic_string();
         auto addHeaders = [&](const Value* v) {
             if (!v || v->kind != Value::Kind::list) return;

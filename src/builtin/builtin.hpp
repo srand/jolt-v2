@@ -1,0 +1,14 @@
+// The rules that ship with Jolt, written in the recipe language (ADR-0007):
+// rule.cxx.library and rule.cxx.executable (CXX-002, CXX-003).
+#pragma once
+
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace jolt::builtin {
+
+// Each builtin *.rules file: the name it is reported under, and its text.
+const std::vector<std::pair<std::string, std::string>>& RuleFiles();
+
+}  // namespace jolt::builtin

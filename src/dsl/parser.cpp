@@ -168,6 +168,9 @@ private:
         return peek(k).kind == Tok::assign || peek(k).kind == Tok::plus_assign;
     }
 
+    // name: type = value, a typed field in a rule's export block (DSL-009).
+    bool atTypedAssignment() const { return peek(0).kind == Tok::ident && peek(1).kind == Tok::colon && !peek(1).newline_before; }
+
     Stmt parseStmt() {
         Stmt s;
         s.pos = peek().pos;
@@ -180,6 +183,16 @@ private:
                 s.target.push_back(next().text);
             }
             s.op = next().kind == Tok::assign ? "=" : "+=";
+            s.value = parseExpr(true);
+            return s;
+        }
+        if (atTypedAssignment() && peek().text != "param") {
+            s.kind = Stmt::Kind::assign;
+            s.target.push_back(next().text);
+            next();  // :
+            s.type = parseType();
+            expect(Tok::assign, "\"=\" and the field's value");
+            s.op = "=";
             s.value = parseExpr(true);
             return s;
         }

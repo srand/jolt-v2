@@ -1,5 +1,6 @@
 #include "engine/session.hpp"
 
+#include "builtin/builtin.hpp"
 #include "dsl/config.hpp"
 #include "dsl/format.hpp"
 #include "dsl/parser.hpp"
@@ -126,6 +127,13 @@ public:
         {
             std::error_code ec;
             fs::remove_all(root_ / ".jolt" / "out", ec);
+        }
+
+        // The builtin rules (CXX-002, CXX-003).
+        for (const auto& [name, text] : builtin::RuleFiles()) {
+            dsl::ParseResult pr = dsl::Parse(dsl::SourceFile{name, text, dsl::FileKind::rules});
+            if (pr.error) return early(1, pr.error->String());
+            if (auto e = registerRules(std::make_shared<const dsl::File>(std::move(*pr.file)))) return early(1, *e);
         }
 
         startDiscovery();
@@ -575,10 +583,11 @@ private:
 
     // Adds b's fields to a, list fields appended; duplicates are removed
     // later, keeping the last, which is the order static libraries link in.
-    static void merge(std::map<std::string, dsl::ArtifactFields>& a, const std::map<std::string, dsl::ArtifactFields>& b,
-                      bool only_transitive) {
+    enum class Which { all, transitive, other };
+    static void merge(std::map<std::string, dsl::ArtifactFields>& a, const std::map<std::string, dsl::ArtifactFields>& b, Which which) {
         for (const auto& [art, fields] : b) {
-            if (only_transitive && !transitive(art)) continue;
+            if (which == Which::transitive && !transitive(art)) continue;
+            if (which == Which::other && transitive(art)) continue;
             auto& to = a[art];
             for (const auto& [f, v] : fields) {
                 auto it = to.find(f);
@@ -756,9 +765,11 @@ private:
                 changed_.Wait();
             }
             const Instance& dep = instances_.at(d.name);
-            merge(depArtifacts, dep.visible, /*only_transitive=*/true);
-            merge(depArtifacts, dep.exports, /*only_transitive=*/false);
-            if (!d.private_) merge(passedUp, dep.visible, /*only_transitive=*/true);
+            // Its transitive artifacts with those it passes up, its own first
+            // (visible holds both); then its others.
+            merge(depArtifacts, dep.visible, Which::transitive);
+            merge(depArtifacts, dep.exports, Which::other);
+            if (!d.private_) merge(passedUp, dep.visible, Which::transitive);
         }
         dedupe(depArtifacts);
 
@@ -775,8 +786,8 @@ private:
             inst.info.env = te.env;
             inst.exports = te.exports;
             std::map<std::string, dsl::ArtifactFields> visible;
-            merge(visible, te.exports, /*only_transitive=*/false);
-            merge(visible, passedUp, /*only_transitive=*/true);
+            merge(visible, te.exports, Which::all);
+            merge(visible, passedUp, Which::transitive);
             dedupe(visible);
             inst.visible = std::move(visible);
         }

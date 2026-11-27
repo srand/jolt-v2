@@ -72,6 +72,14 @@ private:
 
     static bool isAssign(const Stmt& s) { return s.kind == Stmt::Kind::assign; }
 
+    // What an assignment assigns to, with its type if it declares one, as
+    // incpaths: list<path> in a rule's export block (DSL-009).
+    static std::string lhs(const Stmt& s) {
+        std::string t = joined(s.target);
+        if (!s.type.name.empty()) t += ": " + typeText(s.type);
+        return t;
+    }
+
     // Statements of one block, with runs of assignments aligned on "=".
     void stmts(const std::vector<Stmt>& list, int level, bool top) {
         (void)top;
@@ -88,7 +96,7 @@ private:
             std::size_t width = 0;
             if (isAssign(list[k])) {
                 for (std::size_t j = k; j < end; ++j) {
-                    width = std::max(width, joined(list[j].target).size() + 1 + list[j].op.size());
+                    width = std::max(width, lhs(list[j]).size() + 1 + list[j].op.size());
                 }
             }
             for (std::size_t j = k; j < end; ++j) stmt(list[j], level, j == 0, width);
@@ -109,7 +117,7 @@ private:
     std::string stmtText(const Stmt& s, int level, std::size_t width) {
         switch (s.kind) {
         case Stmt::Kind::assign: {
-            std::string target = joined(s.target);
+            std::string target = lhs(s);
             std::size_t pad = width > target.size() + s.op.size() ? width - target.size() - s.op.size() : 1;
             return target + std::string(pad, ' ') + s.op + " " + expr(*s.value, level);
         }

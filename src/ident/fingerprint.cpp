@@ -376,7 +376,11 @@ std::variant<ToolchainSpec, std::string> DiscoverGnuToolchain(const std::string&
     }
     // The runtime files, under the names the driver and the linker use.
     std::vector<fs::path> runtime;
-    for (const char* rt : {"libstdc++.so", "libc++.so", "libc.so", "libm.so", "crt1.o", "crti.o", "crtn.o", "libgcc.a", "libgcc_s.so"}) {
+    // The C library's own libraries (glibc's libpthread, libdl and librt are
+    // part of libc) are C runtime files too.
+    for (const char* rt : {"libstdc++.so", "libc++.so", "libc.so", "libm.so", "crt1.o", "crti.o", "crtn.o", "libgcc.a", "libgcc_s.so",
+                           "libpthread.so", "libpthread.a", "libdl.so", "libdl.a", "librt.so", "librt.a", "libm.a", "libutil.so",
+                           "libutil.a", "libresolv.so", "libresolv.a", "libatomic.so", "libatomic.a"}) {
         auto p = capture(quote(cxx) + " -print-file-name=" + rt);
         if (!p) continue;
         fs::path path = fs::path(trim(*p)).lexically_normal();

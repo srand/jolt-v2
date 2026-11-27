@@ -30,7 +30,7 @@ FieldDecl field(std::string name, ValueType type, std::vector<std::string> allow
 
 const std::vector<FieldDecl> compileFields = {
     field("source", path(), {}, true),
-    field("language", str(), {"c", "c++", "asm"}),
+    field("language", str(), {"", "c", "c++", "asm"}),  // "": by the source's extension
     field("std", str(), {"c11", "c17", "c23", "c++17", "c++20", "c++23", "c++26"}),
     field("optimize", str(), {"none", "debug", "speed", "size"}),
     field("debug_info", boolean()),
@@ -44,7 +44,7 @@ const std::vector<FieldDecl> compileFields = {
 
 const std::vector<FieldDecl> archiveFields = {
     field("objects", paths(), {}, true),
-    field("output", str(), {}, true),
+    field("output", str()),  // lib<task>.a by default
 };
 
 const std::vector<FieldDecl> linkFields = {
@@ -55,7 +55,7 @@ const std::vector<FieldDecl> linkFields = {
     field("libs", strings()),
     field("ldflags", strings()),
     field("debug_info", boolean()),
-    field("output", str(), {}, true),
+    field("output", str()),  // <task>, or lib<task>.so for a shared library, by default
 };
 
 const std::vector<FieldDecl> noFields;
@@ -170,9 +170,23 @@ std::variant<Command, std::string> compile(const FieldValues& f, const Context& 
     return c;
 }
 
-std::variant<Command, std::string> archive(const FieldValues& f, const Context&) {
+// A task name in a file name, percent-encoded as in ENGINE-004 (CXX-002).
+std::string encoded(const std::string& s) {
+    std::string out;
+    for (unsigned char ch : s) {
+        if (ch == '%' || ch == '_' || ch == '/' || ch == '\\' || ch == ':' || ch == '*' || ch == '?' || ch == '"' || ch == '<' || ch == '>' ||
+            ch == '|' || ch < 0x20) {
+            out += std::format("%{:02X}", ch);
+        } else {
+            out += static_cast<char>(ch);
+        }
+    }
+    return out;
+}
+
+std::variant<Command, std::string> archive(const FieldValues& f, const Context& ctx) {
     Command c;
-    std::string out = getString(f, "output");
+    std::string out = getString(f, "output", "lib" + encoded(ctx.task_name) + ".a");
     c.outputs.push_back(out);
     // ar in deterministic mode: no timestamps, owners or modes (CXX-004).
     c.run.push_back(withPlaceholder("", "toolchain.ar"));
@@ -187,8 +201,9 @@ std::variant<Command, std::string> archive(const FieldValues& f, const Context&)
 
 std::variant<Command, std::string> link(const FieldValues& f, const Context& ctx) {
     Command c;
-    std::string out = getString(f, "output");
     bool shared = getString(f, "type", "executable") == "shared";
+    std::string ext = ctx.target_os == "macos" ? ".dylib" : ".so";
+    std::string out = getString(f, "output", shared ? "lib" + encoded(ctx.task_name) + ext : encoded(ctx.task_name));
     c.outputs.push_back(out);
     // The C++ driver if any of its objects was compiled as C++ (CXX-004).
     bool cxx = false;

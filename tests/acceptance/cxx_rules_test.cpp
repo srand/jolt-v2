@@ -1,0 +1,303 @@
+// End-to-end tests of the builtin rules rule.cxx.library and
+// rule.cxx.executable (CXX-002, CXX-003), and of typed export fields
+// (DSL-009).
+#include "builtin/builtin.hpp"
+#include "dsl/format.hpp"
+#include "dsl/parser.hpp"
+#include "engine/session.hpp"
+
+#include <gtest/gtest.h>
+
+#include <array>
+#include <cstdio>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <sstream>
+
+using namespace jolt::engine;
+namespace fs = std::filesystem;
+
+namespace {
+
+class CxxRulesTest : public ::testing::Test {
+protected:
+    fs::path ws, cache;
+    std::string printed;
+
+    void SetUp() override {
+        const char* home = std::getenv("HOME");
+        fs::path base = fs::path(home ? home : ".") / ".cache" / "jolt-tests" /
+                        ("cxxrules-" + std::to_string(::getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
+        fs::remove_all(base);
+        ws = base / "ws";
+        cache = base / "cache";
+        fs::create_directories(ws);
+        write("jolt.workspace", R"(workspace {
+  default_config = linux-amd64-gcc
+}
+config linux-amd64-gcc {
+  os        = "linux"
+  arch      = "amd64"
+  toolchain = "gcc"
+}
+)");
+        write("lib/jolt.build", R"(task lib {
+  use rule.cxx.library
+  sources = glob("src/*.cpp")
+  headers = glob("include/**/*.h")
+  export headers {
+    incpaths = ["include"]
+    defines  = ["LIB_API=1"]
+  }
+}
+)");
+        write("lib/include/lib/lib.h", "#pragma once\nint a();\nint b();\n");
+        write("lib/src/a.cpp", "#include \"lib/lib.h\"\nint a() { return 1; }\n");
+        write("lib/src/b.cpp", "#include \"lib/lib.h\"\nint b() { return 2; }\n");
+
+        // base <- util (libs pthread) <- app
+        write("base/jolt.build", R"(task base {
+  use rule.cxx.library
+  sources = ["base.cpp"]
+  headers = ["base.h"]
+  export headers { incpaths = ["."] }
+}
+)");
+        write("base/base.h", "#pragma once\nint base();\n");
+        write("base/base.cpp", "#include \"base.h\"\nint base() { return 40; }\n");
+        write("util/jolt.build", R"(task util {
+  use rule.cxx.library
+  requires = [base]
+  sources  = ["util.cpp"]
+  headers  = ["util.h"]
+  libs     = ["pthread"]
+  export headers { incpaths = ["."] }
+}
+)");
+        write("util/util.h", "#pragma once\nint util();\n");
+        write("util/util.cpp", "#include \"util.h\"\n#include \"base.h\"\nint util() { return base() + 2; }\n");
+        write("app/jolt.build", R"(task app {
+  use rule.cxx.executable
+  requires = [util]
+  sources  = ["main.cpp"]
+}
+)");
+        write("app/main.cpp", "#include <cstdio>\n#include \"util.h\"\nint main() { std::printf(\"%d\\n\", util()); }\n");
+    }
+    void TearDown() override {
+        std::error_code ec;
+        fs::remove_all(ws.parent_path(), ec);
+    }
+
+    void write(const std::string& rel, const std::string& text) {
+        fs::create_directories((ws / rel).parent_path());
+        std::ofstream(ws / rel, std::ios::binary) << text;
+    }
+    static std::string runProgram(const fs::path& p) { return shell("env -u LD_LIBRARY_PATH '" + p.string() + "'"); }
+    static std::string shell(const std::string& cmd) {
+        std::string out;
+        if (FILE* f = ::popen(cmd.c_str(), "r")) {
+            std::array<char, 256> buf;
+            while (std::size_t n = std::fread(buf.data(), 1, buf.size(), f)) out.append(buf.data(), n);
+            ::pclose(f);
+        }
+        return out;
+    }
+    SessionResult run(std::vector<std::string> requests, bool jobs) {
+        printed.clear();
+        SessionOptions o;
+        o.cwd = ws;
+        o.requests = std::move(requests);
+        o.cache_dir = cache;
+        o.run_jobs = jobs;
+        o.print = [this](const std::string& s) { printed += s; };
+        return RunSession(o);
+    }
+    static std::string errors(const SessionResult& r) {
+        std::string s;
+        for (const auto& e : r.errors) s += e + "\n";
+        return s;
+    }
+    static const InstanceInfo* instance(const SessionResult& r, const std::string& name) {
+        for (const auto& i : r.instances) {
+            if (i.name == name) return &i;
+        }
+        return nullptr;
+    }
+    static std::vector<const jolt::dsl::DeclaredJob*> jobs(const InstanceInfo* i, const std::string& kind) {
+        std::vector<const jolt::dsl::DeclaredJob*> out;
+        if (!i) return out;
+        for (const auto& j : i->jobs) {
+            if (j.kind == kind) out.push_back(&j);
+        }
+        return out;
+    }
+    static std::string args(const jolt::dsl::DeclaredJob& j) {
+        std::string s;
+        for (const auto& a : j.run) {
+            if (!s.empty()) s += " ";
+            for (const auto& seg : a.segments) s += seg.kind == jolt::dsl::Segment::Kind::text ? seg.text : "<" + seg.text + ">";
+        }
+        return s;
+    }
+};
+
+}  // namespace
+
+TEST(CxxRules, TheBuiltinRulesAreInCanonicalFormat) {
+    for (const auto& [name, text] : jolt::builtin::RuleFiles()) {
+        auto r = jolt::dsl::Parse(jolt::dsl::SourceFile{name, text, jolt::dsl::FileKind::rules});
+        ASSERT_FALSE(r.error) << r.error->String();
+        auto f = jolt::dsl::Format(*r.file);
+        ASSERT_TRUE(std::holds_alternative<std::string>(f));
+        EXPECT_EQ(std::get<std::string>(f), text) << name;
+    }
+}
+
+TEST_F(CxxRulesTest, CXX002_S01_AStaticLibraryIsBuiltWithGcc) {
+    auto r = run({"lib"}, true);
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_EQ(jobs(instance(r, "lib@linux-amd64-gcc"), "cxx.compile").size(), 2u);
+    EXPECT_TRUE(fs::is_regular_file(ws / ".jolt/out/linux-amd64-gcc/lib/liblib.a"));
+}
+
+TEST_F(CxxRulesTest, CXX002_S02_ASharedLibraryIsBuiltWhenSharedIsTrue) {
+    write("lib/jolt.build", R"(task lib {
+  use rule.cxx.library
+  sources = glob("src/*.cpp")
+  headers = glob("include/**/*.h")
+  shared  = true
+  export headers {
+    incpaths = ["include"]
+    defines  = ["LIB_API=1"]
+  }
+}
+)");
+    auto r = run({"lib"}, true);
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    auto* lib = instance(r, "lib@linux-amd64-gcc");
+    for (const auto* c : jobs(lib, "cxx.compile")) EXPECT_NE(args(*c).find(" -fPIC "), std::string::npos) << args(*c);
+    fs::path so = ws / ".jolt/out/linux-amd64-gcc/lib/liblib.so";
+    ASSERT_TRUE(fs::is_regular_file(so));
+    std::string soname = shell("readelf -d '" + so.string() + "' | grep SONAME");
+    EXPECT_NE(soname.find("[liblib.so]"), std::string::npos) << soname;
+}
+
+TEST_F(CxxRulesTest, CXX002_S04_DependentsGetTheExportedIncludePathsAndDefines) {
+    write("app/jolt.build", "task app {\n  use rule.cxx.executable\n  requires = [lib]\n  sources  = [\"main.cpp\"]\n}\n");
+    auto r = run({"app"}, false);
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    auto compiles = jobs(instance(r, "app@linux-amd64-gcc"), "cxx.compile");
+    ASSERT_EQ(compiles.size(), 1u);
+    EXPECT_NE(args(*compiles[0]).find("-I<lib/include>"), std::string::npos) << args(*compiles[0]);
+    EXPECT_NE(args(*compiles[0]).find("-DLIB_API=1"), std::string::npos) << args(*compiles[0]);
+}
+
+TEST_F(CxxRulesTest, CXX002_S05_TheLibrarysOwnCompilesSeeItsExportedIncludePaths) {
+    auto r = run({"lib"}, false);
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    for (const auto* c : jobs(instance(r, "lib@linux-amd64-gcc"), "cxx.compile")) {
+        EXPECT_NE(args(*c).find("-I<lib/include>"), std::string::npos) << args(*c);
+    }
+}
+
+TEST_F(CxxRulesTest, CXX002_S07_ASourceWithAnUnknownExtensionIsAnError) {
+    write("lib/src/notes.txt", "");
+    write("lib/jolt.build", "task lib {\n  use rule.cxx.library\n  sources = [\"src/a.cpp\", \"src/notes.txt\"]\n}\n");
+    auto r = run({"lib"}, false);
+    EXPECT_EQ(r.exit_code, 1);
+    EXPECT_NE(errors(r).find("lib/src/notes.txt"), std::string::npos) << errors(r);
+}
+
+TEST_F(CxxRulesTest, CXX002_CSourcesGetCStdAndCflags) {
+    write("lib/src/c.c", "int c(void) { return 3; }\n");
+    write("lib/jolt.build", R"(task lib {
+  use rule.cxx.library
+  sources  = glob("src/*.c*")
+  cflags   = ["-DIS_C"]
+  cxxflags = ["-DIS_CXX"]
+}
+)");
+    auto r = run({"lib"}, false);
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    for (const auto* c : jobs(instance(r, "lib@linux-amd64-gcc"), "cxx.compile")) {
+        bool isC = args(*c).find("c.c") != std::string::npos;
+        EXPECT_NE(args(*c).find(isC ? "-x c -std=c17" : "-x c++ -std=c++20"), std::string::npos) << args(*c);
+        EXPECT_NE(args(*c).find(isC ? "-DIS_C" : "-DIS_CXX"), std::string::npos) << args(*c);
+    }
+}
+
+TEST_F(CxxRulesTest, CXX003_S01_StaticLibrariesAreLinkedInDependencyOrder) {
+    auto r = run({"app"}, true);
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    auto links = jobs(instance(r, "app@linux-amd64-gcc"), "cxx.link");
+    ASSERT_EQ(links.size(), 1u);
+    std::string a = args(*links[0]);
+    auto main = a.find("main.cpp.o"), util = a.find("libutil.a"), base = a.find("libbase.a"), pthread = a.find("-lpthread");
+    EXPECT_LT(main, util) << a;
+    EXPECT_LT(util, base) << a;
+    EXPECT_LT(base, pthread) << a;
+    EXPECT_NE(pthread, std::string::npos) << a;
+    // The bin artifact's program is the executable, which runs.
+    EXPECT_EQ(runProgram(ws / ".jolt/out/linux-amd64-gcc/app/app"), "42\n");
+}
+
+TEST_F(CxxRulesTest, CXX003_TheExecutableIsTheProgramOfItsBinArtifact) {
+    write("build/rules/run.rules", R"(rule run {
+  tool app = task app
+  job {
+    outputs = ["out.txt"]
+    run     = ["${app}"]
+  }
+}
+)");
+    write("jolt.workspace", R"(workspace {
+  default_config = linux-amd64-gcc
+  rules          = "build/rules"
+}
+config linux-amd64-gcc {
+  os        = "linux"
+  arch      = "amd64"
+  toolchain = "gcc"
+}
+)");
+    write("check/jolt.build", "task check {\n  use rule.run\n}\n");
+    auto r = run({"check"}, false);
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+}
+
+TEST_F(CxxRulesTest, DSL009_S05_ATasksExportValuesTakeTheTypeTheRuleDeclares) {
+    auto r = run({"lib"}, false);
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    // Its own compiles got the path, not the string "include".
+    auto compiles = jobs(instance(r, "lib@linux-amd64-gcc"), "cxx.compile");
+    ASSERT_FALSE(compiles.empty());
+    EXPECT_NE(args(*compiles[0]).find("-I<lib/include>"), std::string::npos) << args(*compiles[0]);
+    EXPECT_EQ(args(*compiles[0]).find("-Iinclude"), std::string::npos) << args(*compiles[0]);
+}
+
+TEST_F(CxxRulesTest, DSL009_S06_ARuleReadsItsOwnTasksArtifact) {
+    write("build/rules/own.rules", R"(rule own {
+  export headers { incpaths: list<path> = [] }
+  job {
+    outputs = ["x"]
+    run     = ["echo"] + exports.headers.incpaths
+  }
+}
+)");
+    write("jolt.workspace", "workspace {\n  default_config = linux-amd64-gcc\n  rules          = \"build/rules\"\n}\nconfig linux-amd64-gcc {\n  os        = \"linux\"\n  arch      = \"amd64\"\n  toolchain = \"gcc\"\n}\n");
+    write("own/jolt.build", "task own {\n  use rule.own\n  export headers { incpaths = [\"inc\"] }\n}\n");
+    auto r = run({"own"}, false);
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    auto* i = instance(r, "own@linux-amd64-gcc");
+    ASSERT_TRUE(i && !i->jobs.empty());
+    EXPECT_EQ(args(i->jobs[0]), "echo <own/inc>");
+}
+
+TEST_F(CxxRulesTest, DSL009_AFieldTypeInATasksExportIsAnError) {
+    write("lib/jolt.build", "task lib {\n  use rule.cxx.library\n  sources = []\n  export headers { incpaths: list<path> = [\"include\"] }\n}\n");
+    auto r = run({"lib"}, false);
+    EXPECT_EQ(r.exit_code, 1);
+    EXPECT_NE(errors(r).find("lib/jolt.build:4:"), std::string::npos) << errors(r);
+}
