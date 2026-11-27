@@ -10,6 +10,7 @@
   ],
   "rules": [
     "A task is defined with task <name> { ... } in a jolt.build file.",
+    "A task name is one or more identifiers joined by \".\", for example jolt.lib. A dotted name is one name: tasks are always referred to by their full name, and the parts don't group tasks or change how names are looked up.",
     "Task names are unique across the workspace. Two definitions of the same task name are an error naming both files and lines.",
     "A parameter is declared as param <name>: <type> with an optional list of allowed values (in [...]) and an optional default (= expression).",
     "A parameter without a default must be bound; building a task with an unbound parameter is an error naming the task and the parameter.",
@@ -23,7 +24,8 @@
     "DSL-004-S02",
     "DSL-004-S03",
     "DSL-004-S04",
-    "DSL-004-S05"
+    "DSL-004-S05",
+    "DSL-004-S06"
   ],
   "contracts": [],
   "decisions": [

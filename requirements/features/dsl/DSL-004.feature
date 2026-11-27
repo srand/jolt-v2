@@ -42,3 +42,10 @@ Feature: Define tasks with typed parameters and unique names
     Given tasks "app" and "tool" both require "lib" with backend = "epoll"
     When the user runs "jolt build app tool"
     Then the build has exactly one task instance of "lib"
+
+  @DSL-004-S06
+  Scenario: A dotted task name is required and built by its full name
+    Given "cli/jolt.build" defines task jolt.cli with requires = [jolt.lib]
+    And "lib/jolt.build" defines task jolt.lib
+    When the user runs "jolt build jolt.cli"
+    Then the task instances "jolt.cli@linux-amd64-gcc" and "jolt.lib@linux-amd64-gcc" are built

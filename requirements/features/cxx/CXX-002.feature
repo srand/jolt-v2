@@ -82,3 +82,9 @@ Feature: Build a static or shared C/C++ library with rule.cxx.library
     Given the task "lib" sets shared = true and requires a shared library "net", which requires a shared library "zip"
     When the task "lib" is evaluated
     Then the runtime of the shared artifact of "lib" is "libnet.so" and "libzip.so"
+
+  @CXX-002-S10
+  Scenario: A library can be named apart from its task
+    Given the task "jolt.lib" uses rule.cxx.library and sets name = "jolt"
+    When the user runs "jolt build jolt.lib@linux-amd64-gcc"
+    Then the archive artifact of "jolt.lib" holds "libjolt.a"

@@ -50,3 +50,9 @@ Feature: Build a runnable C/C++ executable with rule.cxx.executable
     When the user runs "jolt build app@linux-amd64-gcc"
     Then the compile of "main.cpp" starts before any compile of "util" finishes
     And the link of "app" starts only after the archive of "util" is available
+
+  @CXX-003-S06
+  Scenario: An executable can be named apart from its task
+    Given the task "jolt.cli" uses rule.cxx.executable and sets name = "jolt"
+    When the user runs "jolt build jolt.cli@linux-amd64-gcc"
+    Then the bin artifact of "jolt.cli" holds the executable "jolt", which is its program

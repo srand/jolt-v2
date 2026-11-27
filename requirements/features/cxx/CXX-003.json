@@ -9,8 +9,8 @@
     "A task has use rule.cxx.executable (DSL-008)."
   ],
   "rules": [
-    "rule.cxx.executable declares the same params as rule.cxx.library (CXX-002), except shared and visibility, and compiles its sources the same way.",
-    "It links the objects with one cxx.link job (CXX-004) into <task>, or <task>.exe on Windows.",
+    "rule.cxx.executable declares the same params as rule.cxx.library (CXX-002), except shared and visibility, plus name (see below), and compiles its sources the same way.",
+    "It links the objects with one cxx.link job (CXX-004) into <name>, or <name>.exe on Windows, where <name> is its name param, a string that defaults to the task's name.",
     "The link uses, in this order: the task's objects; the archive files of deps.archive in dependency order, which is the order that resolves static libraries (DSL-009); the shared libraries of deps.shared; the libs of the task and of deps.archive and deps.shared, each named once in first-seen order; and the task's ldflags.",
     "The executable is published as the bin artifact, together with every shared library it needs, directly or through other shared libraries, placed beside it: the files and the runtime of deps.shared (CXX-002). It is linked only with the files of deps.shared. On Linux it is linked with rpath $ORIGIN, and on macOS with @loader_path, so that it finds them. On Windows the DLLs beside the .exe are found without further settings.",
     "The bin artifact's program field names the executable, so that the task can be used as a tool (DSL-008).",
@@ -23,7 +23,8 @@
     "CXX-003-S02",
     "CXX-003-S03",
     "CXX-003-S04",
-    "CXX-003-S05"
+    "CXX-003-S05",
+    "CXX-003-S06"
   ],
   "contracts": [],
   "decisions": [
