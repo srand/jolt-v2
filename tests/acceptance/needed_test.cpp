@@ -204,6 +204,23 @@ TEST_F(NeededTest, ENGINE004_S10_ABareBuildPlacesTheArtifactsOfTheTasksDefaultRe
     EXPECT_EQ(outDirs(), std::vector<std::string>{"linux-amd64-gcc/app/bin"});
 }
 
+TEST_F(NeededTest, ENGINE004_S12_ATaskWithoutRulesPassesTheRequestOn) {
+    write("tools/jolt.build", "task tools {\n  requires = [lib]\n  use rule.link\n}\n");
+    write("all/jolt.build", "task all {\n  requires = [app, tools]\n}\n");
+    write("jolt.build", "task default {\n  requires = [all]\n}\n");
+    auto r = run({});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_EQ(outDirs(), (std::vector<std::string>{"linux-amd64-gcc/app/bin", "linux-amd64-gcc/tools/bin"}));
+}
+
+TEST_F(NeededTest, ENGINE004_ARequestPassesThroughTasksWithoutRules) {
+    write("tools/jolt.build", "task tools {\n  requires = [lib]\n  use rule.link\n}\n");
+    write("all/jolt.build", "task all {\n  requires = [app, tools]\n}\n\ntask everything {\n  requires = [all]\n}\n");
+    auto r = run({"everything"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_EQ(outDirs(), (std::vector<std::string>{"linux-amd64-gcc/app/bin", "linux-amd64-gcc/tools/bin"}));
+}
+
 TEST_F(NeededTest, ENGINE004_S11_AmbiguousCharactersArePercentEncoded) {
     auto r = run({"lib:name=a_b/c"});
     ASSERT_EQ(r.exit_code, 0) << errors(r);

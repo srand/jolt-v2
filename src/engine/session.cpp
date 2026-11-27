@@ -693,7 +693,13 @@ private:
                 }
             } done{this};
             auto tasks = dsl::ExpandComponent(c, [this](const std::string& n) { return waitFor(classes_, n); });
-            if (auto* e = std::get_if<dsl::Error>(&tasks)) return e->String();
+            if (auto* e = std::get_if<dsl::Error>(&tasks)) {
+                // After the build stopped for another job's error, a class
+                // may be missing only because its recipe was never found.
+                std::lock_guard lock(mu_);
+                if (stopped_) return std::nullopt;
+                return e->String();
+            }
             return registerTasks(std::move(std::get<std::vector<dsl::TaskDef>>(tasks)));
         }, /*runs_after_stop=*/true});
     }
@@ -1015,6 +1021,23 @@ private:
             }
             return std::nullopt;
         }});
+    }
+
+    // Whether a task's body has a use rule. line, also in switch cases
+    // (DSL-008).
+    static bool usesRule(const dsl::TaskDef& def) {
+        auto inBody = [](auto& self, const dsl::Body& b) -> bool {
+            for (const auto& st : b.stmts) {
+                if (st.kind == dsl::Stmt::Kind::use && !st.target.empty() && st.target[0] == "rule") return true;
+                if (st.kind == dsl::Stmt::Kind::switch_) {
+                    for (const auto& c : st.cases) {
+                        if (self(self, c.body)) return true;
+                    }
+                }
+            }
+            return false;
+        };
+        return def.stmt && def.stmt->body && inBody(inBody, *def.stmt->body);
     }
 
     // Evaluates the tasks the checked recipe defines, once every recipe is
@@ -1628,7 +1651,9 @@ private:
             {
                 std::lock_guard lock(mu_);
                 root = self->root;
-                depRequested = self->requested && self->info.task == "default" && self->depth == 1;
+                // default's direct requires, and those of a task that uses
+                // no rule, such as an alias task (ENGINE-004).
+                depRequested = self->requested && ((self->info.task == "default" && self->depth == 1) || !usesRule(def));
             }
             auto r = resolve(ctx, *depDef, d.bindings, *dc, self, root, depRequested);
             if (!r.error.empty()) return r.error;
