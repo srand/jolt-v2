@@ -50,6 +50,7 @@ struct Plan {
     std::vector<char*> argv;
     std::vector<char*> envp;
     std::string uid_map, gid_map;
+    const char* exec_what = "can't run the command";
     int out_fd = -1;  // the write end of the output pipe
     int err_fd = -1;  // the write end of the error pipe
 
@@ -93,7 +94,9 @@ int runOps(Plan* p) {
         switch (op.kind) {
         case Op::mkdir_: r = ::mkdir(op.a, 0755); if (r != 0 && errno == EEXIST) r = 0; break;
         case Op::touch: {
-            int fd = ::open(op.a, O_WRONLY | O_CREAT | O_CLOEXEC, 0644);
+            // Read-only, so that a mount point that already exists in a
+            // read-only mount above it can be used as it is.
+            int fd = ::open(op.a, O_RDONLY | O_CREAT | O_CLOEXEC, 0644);
             r = fd < 0 ? -1 : ::close(fd);
             break;
         }
@@ -168,7 +171,7 @@ int sandboxInit(void* arg) {
         ::dup2(p->out_fd, 1);
         ::dup2(p->out_fd, 2);
         ::execve(p->argv[0], p->argv.data(), p->envp.data());
-        report(p->err_fd, "can't run the command", errno);
+        report(p->err_fd, p->exec_what, errno);
         ::_exit(127);
     }
     ::close(p->out_fd);
@@ -231,7 +234,10 @@ public:
         fs::path cur;
         for (const auto& part : inside.relative_path()) {
             cur /= part;
-            if (made_.insert(cur.string()).second) add(Op{Op::mkdir_, p_.str((root_ / cur).string()), nullptr, nullptr, 0, "can't create a directory in the sandbox"});
+            if (made_.insert(cur.string()).second) {
+                add(Op{Op::mkdir_, p_.str((root_ / cur).string()), nullptr, nullptr, 0,
+                       p_.str(std::format("can't create the directory /{} in the sandbox", cur.string()))});
+            }
         }
     }
 
@@ -244,10 +250,11 @@ public:
             dirs(path);
         } else {
             dirs(path.parent_path());
-            add(Op{Op::touch, p_.str(target.string()), nullptr, nullptr, 0, "can't create a mount point in the sandbox"});
+            add(Op{Op::touch, p_.str(target.string()), nullptr, nullptr, 0,
+                   p_.str(std::format("can't create the mount point {} in the sandbox", path.string()))});
         }
         const char* t = p_.str(target.string());
-        add(Op{Op::mount_, p_.str(path.string()), t, nullptr, MS_BIND, "can't mount a path into the sandbox"});
+        add(Op{Op::mount_, p_.str(path.string()), t, nullptr, MS_BIND, p_.str(std::format("can't mount {} into the sandbox", path.string()))});
         unsigned long locked = lockedFlags(path);
         add(Op{Op::mount_, nullptr, t, nullptr, MS_REMOUNT | MS_BIND | locked | (writable ? 0UL : static_cast<unsigned long>(MS_RDONLY)) | MS_NOSUID,
                "can't make a sandbox mount read-only"});
@@ -357,6 +364,7 @@ Result Run(const Spec& spec) {
         return res;
     }
     p.argv.push_back(const_cast<char*>(p.str(*prog)));
+    p.exec_what = p.str(std::format("can't run {}, which isn't in the sandbox or isn't a program", *prog));
     for (std::size_t k = 1; k < spec.argv.size(); ++k) p.argv.push_back(const_cast<char*>(p.str(spec.argv[k])));
     p.argv.push_back(nullptr);
     for (const auto& [k, v] : spec.env) p.envp.push_back(const_cast<char*>(p.str(k + "=" + v)));
@@ -402,7 +410,14 @@ Result Run(const Spec& spec) {
         while (::waitpid(pid, &status, 0) < 0 && errno == EINTR) {
         }
         res.exit_code = WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
-        if (!setup.empty()) res.error = "the sandbox couldn't be set up: " + setup;
+        if (!setup.empty()) {
+            // "<what>: <errno>" from the child, with the number as text.
+            if (auto colon = setup.rfind(": "); colon != std::string::npos) {
+                int err = std::atoi(setup.c_str() + colon + 2);
+                if (err > 0) setup = setup.substr(0, colon + 2) + std::strerror(err);
+            }
+            res.error = setup.starts_with("can't run ") ? setup : "the sandbox couldn't be set up: " + setup;
+        }
         return 0;
     });
     ::close(out[0]);

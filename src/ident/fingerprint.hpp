@@ -43,6 +43,11 @@ struct ToolchainSpec {
 
 std::variant<Digest, std::string> ToolchainIdentity(const ToolchainSpec& spec);
 
+// ToolchainIdentity, computed once per machine and kept in dir: reused
+// until the size or modification time of a file it covers changes
+// (IDENT-001).
+std::variant<Digest, std::string> CachedToolchainIdentity(const ToolchainSpec& spec, const std::filesystem::path& dir);
+
 // Asks a gcc or clang driver for what its identity covers.
 std::variant<ToolchainSpec, std::string> DiscoverGnuToolchain(const std::string& kind, const std::filesystem::path& cxx_driver);
 

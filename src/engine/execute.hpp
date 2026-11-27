@@ -1,0 +1,76 @@
+// Fingerprinting, looking up and executing the jobs rules declare
+// (IDENT-001, ENGINE-004, ENGINE-005, ENGINE-006), on the client's machine.
+#pragma once
+
+#include "cache/local.hpp"
+#include "dsl/config.hpp"
+#include "dsl/rules.hpp"
+#include "dsl/task.hpp"
+#include "ident/fingerprint.hpp"
+
+#include <gopp/sync.hpp>
+
+#include <filesystem>
+#include <functional>
+#include <map>
+#include <optional>
+#include <string>
+#include <vector>
+
+namespace jolt::engine {
+
+struct RunRequest {
+    const dsl::DeclaredJob* job = nullptr;
+    std::string name;     // as ENGINE-006 shows it: <task instance> <kind> <first output>
+    std::string task;
+    dsl::BoundParams params;
+    std::vector<std::pair<std::string, dsl::Value>> config_reads;
+    const dsl::Config* config = nullptr;
+    std::vector<std::string> env;                 // declared variables (DSL-003)
+    std::map<std::string, ident::Digest> producers;  // fingerprints of the jobs it reads outputs of, by job id
+    // Where its outputs go if it produces a requested artifact (ENGINE-004).
+    std::optional<std::filesystem::path> out_dir;
+};
+
+struct RunResult {
+    ident::Digest fingerprint{};
+    bool hit = false;
+    std::optional<std::string> error;
+};
+
+class Executor {
+public:
+    using HostLookup = std::function<std::optional<dsl::HostDef>(const std::string&)>;
+
+    Executor(std::filesystem::path root, cache::LocalCache& cache, HostLookup hosts, std::function<void(const std::string&)> print)
+        : root_(std::move(root)), cache_(cache), hosts_(std::move(hosts)), print_(std::move(print)) {}
+
+    RunResult Run(const RunRequest& req);
+
+private:
+    struct Toolchain {
+        ident::ToolchainSpec spec;
+        ident::Digest identity{};
+        std::vector<std::filesystem::path> bin_dirs;
+    };
+    struct Host {
+        std::filesystem::path exe;
+        ident::Digest hash{};
+        std::vector<std::filesystem::path> dirs;
+    };
+
+    std::filesystem::path root_;
+    cache::LocalCache& cache_;
+    HostLookup hosts_;
+    std::function<void(const std::string&)> print_;
+
+    gopp::sync::Mutex mu_;
+    std::map<std::string, std::variant<Toolchain, std::string>> toolchains_;  // by configuration name
+    std::map<std::string, std::vector<std::filesystem::path>> libs_;          // shared libraries of an executable
+
+    std::variant<Toolchain, std::string> toolchain(const dsl::Config& c);
+    std::variant<Host, std::string> host(const std::string& name, const dsl::Config& c);
+    std::vector<std::filesystem::path> sharedLibraries(const std::filesystem::path& exe);
+};
+
+}  // namespace jolt::engine

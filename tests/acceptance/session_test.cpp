@@ -62,6 +62,8 @@ protected:
         SessionOptions o;
         o.cwd = ws;
         o.requests = std::move(requests);
+        o.run_jobs = false;
+        o.cache_dir = ws.parent_path() / "cache";
         o.before_parse = std::move(before_parse);
         return RunSession(o);
     }

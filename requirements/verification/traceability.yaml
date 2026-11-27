@@ -171,3 +171,24 @@ requirements:
     evidence:
       - kind: integration
         ref: tests/sandbox/sandbox_test.cpp#SandboxTest
+  - id: ENGINE-004
+    implementation:
+      - src/engine/execute.hpp
+      - src/engine/execute.cpp
+      - src/engine/session.cpp
+    evidence:
+      - kind: acceptance
+        ref: tests/acceptance/execute_test.cpp#ExecuteTest.ENGINE004
+  - id: ENGINE-005
+    implementation:
+      - src/engine/execute.cpp
+    evidence:
+      - kind: acceptance
+        ref: tests/acceptance/execute_test.cpp#ExecuteTest.ENGINE005
+  - id: ENGINE-006
+    implementation:
+      - src/engine/execute.cpp
+      - src/cli/build.cpp
+    evidence:
+      - kind: acceptance
+        ref: tests/acceptance/execute_test.cpp#ExecuteTest

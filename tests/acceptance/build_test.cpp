@@ -47,6 +47,7 @@ TEST_F(BuildTest, DSL001_S01_WellFormedRecipeParses) {
     jolt::engine::SessionOptions o;
     o.cwd = ws;
     o.requests = {"app"};
+    o.cache_dir = ws.parent_path() / "cache";
     auto r = jolt::engine::RunSession(o);
     bool parsed = false;
     for (const auto& j : r.jobs) {

@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <format>
+#include <fstream>
 #include <map>
 
 namespace jolt::ident {
@@ -152,6 +153,62 @@ std::variant<Digest, std::string> ToolchainIdentity(const ToolchainSpec& spec) {
         e.Bytes(*d);
     }
     return h.Final();
+}
+
+namespace {
+
+// Every file a toolchain's identity covers, with its size and modification time.
+std::string statSignature(const ToolchainSpec& spec) {
+    std::string sig = spec.kind + "\n" + spec.version + "\n";
+    auto add = [&](const fs::path& p) {
+        std::error_code ec;
+        auto st = fs::symlink_status(p, ec);
+        auto size = fs::is_regular_file(st) ? fs::file_size(p, ec) : 0;
+        auto mtime = fs::last_write_time(p, ec).time_since_epoch().count();
+        sig += std::format("{} {} {}\n", p.string(), size, mtime);
+    };
+    for (const auto& p : spec.programs) add(p);
+    for (const auto& p : spec.runtime_files) add(p);
+    std::vector<fs::path> dirs = spec.include_dirs;
+    if (spec.sysroot) dirs.push_back(*spec.sysroot);
+    for (const auto& d : dirs) {
+        std::error_code ec;
+        std::vector<fs::path> todo{d};
+        while (!todo.empty()) {
+            fs::path cur = todo.back();
+            todo.pop_back();
+            for (fs::directory_iterator it(cur, ec), end; !ec && it != end; it.increment(ec)) {
+                std::error_code sec;
+                auto st = fs::symlink_status(it->path(), sec);
+                if (st.type() == fs::file_type::directory) todo.push_back(it->path());
+                else add(it->path());
+            }
+        }
+    }
+    return sig;
+}
+
+}  // namespace
+
+std::variant<Digest, std::string> CachedToolchainIdentity(const ToolchainSpec& spec, const fs::path& dir) {
+    std::string sig = statSignature(spec);
+    fs::path file = dir / "toolchains" / Hex(HashBytes(sig));
+    std::error_code ec;
+    if (std::ifstream f(file); f) {
+        std::string hex;
+        f >> hex;
+        if (hex.size() == 64) {
+            Digest d;
+            for (std::size_t k = 0; k < 32; ++k) d[k] = static_cast<std::uint8_t>(std::stoi(hex.substr(2 * k, 2), nullptr, 16));
+            return d;
+        }
+    }
+    auto id = ToolchainIdentity(spec);
+    if (auto* d = std::get_if<Digest>(&id)) {
+        fs::create_directories(file.parent_path(), ec);
+        std::ofstream(file) << Hex(*d) << "\n";
+    }
+    return id;
 }
 
 namespace {

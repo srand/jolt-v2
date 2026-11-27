@@ -21,6 +21,7 @@ int Build(std::span<const std::string> args, const std::filesystem::path& cwd, i
             opts.requests.push_back(a);
         }
     }
+    opts.print = [&out](const std::string& text) { fmt::Print(out, "{}", text); };
     engine::SessionResult r = engine::RunSession(opts);
     for (const auto& n : r.notes) fmt::Println(err, "{}", n);
     for (const auto& e : r.errors) fmt::Println(err, "{}", e);
@@ -30,9 +31,7 @@ int Build(std::span<const std::string> args, const std::filesystem::path& cwd, i
                      r.report.cancelled_jobs);
         return r.exit_code;
     }
-    (void)out;
-    fmt::Println(err, "{} task instances; nothing is built yet: rules and their jobs (DSL-008) aren't implemented", r.instances.size());
-    return 1;
+    return 0;
 }
 
 }  // namespace jolt::cli

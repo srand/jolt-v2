@@ -19,6 +19,13 @@ struct SessionOptions {
     bool keep_going = false;
     // Called before a recipe is parsed, with its workspace path; for tests.
     std::function<void(const std::string&)> before_parse;
+    // Where ENGINE-006's lines and job output go; nowhere if empty.
+    std::function<void(const std::string&)> print;
+    // The local cache; its default location if empty (CACHE-001).
+    std::filesystem::path cache_dir;
+    // Whether declared jobs are looked up and run; tests of evaluation turn
+    // it off.
+    bool run_jobs = true;
 };
 
 struct InstanceInfo {
@@ -28,6 +35,7 @@ struct InstanceInfo {
     std::vector<std::string> deps;   // names of the task instances it requires, in order
     std::vector<dsl::DeclaredJob> jobs;  // the jobs its rules declare (DSL-008)
     std::vector<std::string> env;        // environment variables passed into its jobs (DSL-003)
+    std::vector<std::string> fingerprints;  // of its jobs, in the order of jobs, once they ran or hit
 };
 
 struct SessionResult {

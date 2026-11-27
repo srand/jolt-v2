@@ -81,6 +81,8 @@ config linux-amd64-gcc {
         SessionOptions o;
         o.cwd = ws;
         o.requests = std::move(requests);
+        o.run_jobs = false;
+        o.cache_dir = ws.parent_path() / "cache";
         return RunSession(o);
     }
     static std::string errors(const SessionResult& r) {

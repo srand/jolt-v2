@@ -5,7 +5,9 @@
 #include "dsl/parser.hpp"
 #include "dsl/task.hpp"
 #include "dsl/workspace.hpp"
+#include "cache/local.hpp"
 #include "engine/discover.hpp"
+#include "engine/execute.hpp"
 
 #include <gopp/sync.hpp>
 
@@ -110,6 +112,21 @@ public:
         if (auto* e = std::get_if<dsl::Error>(&configs)) return early(1, e->String());
         configs_ = std::get<std::map<std::string, dsl::Config>>(configs);
 
+        // The local cache (CACHE-001) and the executor of jobs.
+        auto lc = cache::LocalCache::Open(opts_.cache_dir.empty() ? cache::DefaultDirectory() : opts_.cache_dir);
+        if (auto* e = std::get_if<std::string>(&lc)) return early(1, *e);
+        cache_ = std::move(std::get<std::unique_ptr<cache::LocalCache>>(lc));
+        executor_ = std::make_unique<Executor>(
+            root_, *cache_, [this](const std::string& n) { return waitFor(hosts_, n); },
+            [this](const std::string& text) {
+                if (opts_.print) opts_.print(text);
+            });
+        // .jolt/out holds only the requested artifacts of this build (ENGINE-004).
+        {
+            std::error_code ec;
+            fs::remove_all(root_ / ".jolt" / "out", ec);
+        }
+
         startDiscovery();
         if (requests.empty()) {
             Request def;
@@ -137,10 +154,13 @@ private:
         JobId job = 0;
         std::size_t depth = 0;
         std::string root;  // the request it was first reached from
+        bool requested = false;  // its artifacts are requested (ENGINE-004)
     };
 
     const SessionOptions& opts_;
     Build build_;
+    std::unique_ptr<cache::LocalCache> cache_;
+    std::unique_ptr<Executor> executor_;
     fs::path root_;
     dsl::WorkspaceSettings settings_;
     std::map<std::string, dsl::Config> configs_;
@@ -330,7 +350,7 @@ private:
                 if (is_default) return std::string("no task given, and the workspace has no task named default");
                 return std::format("there is no task named \"{}\" in the workspace (requested as \"{}\")", r.task, r.text);
             }
-            auto res = resolve(ctx, *def, r.bindings, *std::get<const dsl::Config*>(cfg), nullptr, r.text);
+            auto res = resolve(ctx, *def, r.bindings, *std::get<const dsl::Config*>(cfg), nullptr, r.text, /*requested=*/true);
             if (!res.error.empty()) return res.error;
             return std::nullopt;
         }});
@@ -345,7 +365,8 @@ private:
     // that instantiates it unless it exists. parent is the requiring
     // instance, if any.
     Resolved resolve(JobContext& ctx, const dsl::TaskDef& def, const std::vector<dsl::Binding>& bindings,
-                                                   const dsl::Config& cfg, const Instance* parent, const std::string& root) {
+                                                   const dsl::Config& cfg, const Instance* parent, const std::string& root,
+                                                   bool requested = false) {
         dsl::EvalContext ectx{def.file, root_, nullptr};
         auto bound = dsl::BindParams(def, bindings, cfg, ectx);
         if (auto* e = std::get_if<dsl::Error>(&bound)) return Resolved{{}, e->String()};
@@ -359,7 +380,10 @@ private:
                 return Resolved{{}, *cycle};
             }
         }
-        if (instances_.contains(name)) return Resolved{name, {}};
+        if (auto it = instances_.find(name); it != instances_.end()) {
+            if (requested) it->second.requested = true;
+            return Resolved{name, {}};
+        }
         std::size_t depth = parent ? parent->depth + 1 : 1;
         if (depth > maxChain) {
             return Resolved{{}, std::format("the chain of dependencies from \"{}\" is longer than {} task instances; it reached \"{}\"",
@@ -371,12 +395,113 @@ private:
         inst.info.config = cfg.name;
         inst.depth = depth;
         inst.root = root;
+        inst.requested = requested;
         const dsl::Config* cp = &cfg;
         inst.job = ctx.build().Add(JobSpec{"instantiate", name, {}, [this, def, params, cp, name](JobContext& c) -> JobError {
             return instantiate(c, def, params, *cp, name);
         }});
         instances_.emplace(name, std::move(inst));
         return Resolved{name, {}};
+    }
+
+    // The jobs a task instance's rules declare, each an engine job that
+    // depends on the jobs whose outputs it reads (ENGINE-004, ENGINE-005).
+    void addJobs(JobContext& ctx, const std::string& name, const dsl::TaskDef& def, const dsl::BoundParams& params,
+                 const dsl::Config& cfg, const dsl::TaskEvaluation& te, const std::set<std::string>& reads) {
+        std::vector<std::pair<std::string, dsl::Value>> configReads;
+        for (const auto& r : reads) configReads.emplace_back(r, cfg.attrs.at(r));
+        bool requested;
+        {
+            std::lock_guard lock(mu_);
+            requested = instances_.at(name).requested;
+        }
+        std::optional<fs::path> outDir;
+        if (requested) outDir = root_ / ".jolt" / "out" / encode(cfg.name) / outName(def, params, cfg);
+        auto fps = std::make_shared<std::map<std::string, ident::Digest>>();
+        auto fpsMu = std::make_shared<gopp::sync::Mutex>();
+        std::map<std::string, JobId> ids;
+        for (std::size_t k = 0; k < te.jobs.size(); ++k) {
+            const auto& job = te.jobs[k];
+            std::vector<JobId> deps;
+            std::set<std::string> producers;
+            for (const auto& in : job.inputs) {
+                if (!in.producer.empty()) producers.insert(in.producer);
+            }
+            for (const auto& a : job.run) {
+                for (const auto& seg : a.segments) {
+                    if (!seg.producer.empty()) producers.insert(seg.producer);
+                }
+            }
+            for (const auto& p : producers) deps.push_back(ids.at(p));
+            std::string display = std::format("{} {} {}", name, job.kind, job.outputs.empty() ? std::string() : job.outputs.front());
+            auto job_copy = std::make_shared<dsl::DeclaredJob>(job);
+            RunRequest req;
+            req.name = display;
+            req.task = def.name;
+            req.params = params;
+            req.config_reads = configReads;
+            req.config = &cfg;
+            req.env = te.env;
+            req.out_dir = outDir;
+            ids[job.id] = ctx.build().Add(JobSpec{"job", display, deps, [this, req, job_copy, producers, fps, fpsMu, name, k](JobContext&) mutable -> JobError {
+                req.job = job_copy.get();
+                {
+                    std::lock_guard lock(*fpsMu);
+                    for (const auto& p : producers) req.producers[p] = fps->at(p);
+                }
+                RunResult r = executor_->Run(req);
+                if (r.error) return r.error;
+                std::lock_guard lock(*fpsMu);
+                (*fps)[job_copy->id] = r.fingerprint;
+                std::lock_guard l2(mu_);
+                auto& info = instances_.at(name).info;
+                if (info.fingerprints.size() <= k) info.fingerprints.resize(k + 1);
+                info.fingerprints[k] = ident::Hex(r.fingerprint);
+                return std::nullopt;
+            }});
+        }
+    }
+
+    // Percent-encoding of a .jolt/out path part (ENGINE-004).
+    static std::string encode(const std::string& s) {
+        std::string out;
+        for (unsigned char c : s) {
+            if (c == '%' || c == '_' || c == '/' || c == '\\' || c == ':' || c == '*' || c == '?' || c == '"' || c == '<' || c == '>' || c == '|' || c < 0x20) {
+                out += std::format("%{:02X}", c);
+            } else {
+                out += static_cast<char>(c);
+            }
+        }
+        return out;
+    }
+
+    // <task>, followed by _<param>_<value> for each parameter bound to a
+    // value other than its default (ENGINE-004).
+    std::string outName(const dsl::TaskDef& def, const dsl::BoundParams& params, const dsl::Config& cfg) {
+        std::string s = encode(def.name);
+        auto declared = dsl::DeclaredParams(def);
+        if (!std::holds_alternative<std::vector<dsl::ParamDecl>>(declared)) return s;
+        dsl::BoundParams sofar;
+        for (const auto& [k, v] : params) {
+            const dsl::ParamDecl* d = nullptr;
+            for (const auto& p : std::get<std::vector<dsl::ParamDecl>>(declared)) {
+                if (p.name == k) d = &p;
+            }
+            bool isDefault = false;
+            if (d && d->default_value) {
+                dsl::EvalContext c(def.file, root_);
+                c.config = &cfg;
+                auto dv = dsl::Evaluate(*d->default_value, dsl::ParamScope(sofar), c, d->type);
+                isDefault = std::holds_alternative<dsl::Value>(dv) && std::get<dsl::Value>(dv) == v;
+            }
+            if (!isDefault) {
+                std::string text = v.IsPlainString() ? v.Plain() : v.kind == dsl::Value::Kind::boolean ? (v.b ? "true" : "false")
+                                   : v.kind == dsl::Value::Kind::integer ? std::to_string(v.i) : v.String();
+                s += "_" + encode(k) + "_" + encode(text);
+            }
+            sofar.emplace_back(k, v);
+        }
+        return s;
     }
 
     // A cycle through the new edge from -> to: a path from to back to from.
@@ -404,7 +529,9 @@ private:
 
     JobError instantiate(JobContext& ctx, const dsl::TaskDef& def, const dsl::BoundParams& params, const dsl::Config& cfg,
                          const std::string& name) {
+        std::set<std::string> reads;
         dsl::EvalContext ectx{def.file, root_, nullptr};
+        ectx.config_reads = &reads;
         auto deps = dsl::EvaluateRequires(def, params, cfg, ectx);
         if (auto* e = std::get_if<dsl::Error>(&deps)) return e->String();
         const Instance* self;
@@ -426,6 +553,7 @@ private:
             info.jobs = te.jobs;
             info.env = te.env;
         }
+        if (opts_.run_jobs) addJobs(ctx, name, def, params, cfg, te, reads);
         for (const auto& d : all) {
             auto depDef = waitForTask(d.task);
             if (!depDef) {
@@ -444,7 +572,12 @@ private:
                 std::lock_guard lock(mu_);
                 root = self->root;
             }
-            auto r = resolve(ctx, *depDef, d.bindings, *dc, self, root);
+            bool depRequested;
+            {
+                std::lock_guard lock(mu_);
+                depRequested = self->requested && self->info.task == "default" && self->depth == 1;
+            }
+            auto r = resolve(ctx, *depDef, d.bindings, *dc, self, root, depRequested);
             if (!r.error.empty()) return r.error;
             std::lock_guard lock(mu_);
             instances_.at(name).info.deps.push_back(r.name);
