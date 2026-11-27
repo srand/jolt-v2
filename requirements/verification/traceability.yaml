@@ -250,3 +250,11 @@ requirements:
     evidence:
       - kind: acceptance
         ref: tests/acceptance/cxx_rules_test.cpp#CxxRulesTest.CXX003
+  - id: CXX-001
+    implementation:
+      - src/cxx/primitives.cpp
+      - src/engine/execute.cpp
+      - src/sandbox/linux.cpp
+    evidence:
+      - kind: acceptance
+        ref: tests/acceptance/cxx_rules_test.cpp#CxxRulesTest.CXX001

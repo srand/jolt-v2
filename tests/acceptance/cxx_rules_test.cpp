@@ -399,3 +399,75 @@ TEST_F(CxxRulesTest, CXX002_S08_ASharedLibraryHidesItsStaticDependencies) {
     EXPECT_EQ(args(*links[0]).find("libbase.a"), std::string::npos) << args(*links[0]);
     EXPECT_EQ(runProgram(ws / ".jolt/out/linux-amd64-gcc/app/bin/app"), "42\n");
 }
+
+namespace {
+
+// A library whose source embeds __FILE__ and is compiled with debug info.
+void fileLib(const std::function<void(const std::string&, const std::string&)>& write) {
+    write("lib/jolt.build", "task lib {\n  use rule.cxx.library\n  sources = [\"a.cpp\"]\n}\n");
+    write("lib/a.cpp", "const char* where() { return __FILE__; }\n");
+}
+
+std::string readFile(const fs::path& p) {
+    std::ifstream f(p, std::ios::binary);
+    std::stringstream ss;
+    ss << f.rdbuf();
+    return ss.str();
+}
+
+}  // namespace
+
+TEST_F(CxxRulesTest, CXX001_S01_DebugInfoAndFileUseTheFixedWorkspacePath) {
+    fileLib([this](const std::string& r, const std::string& t) { write(r, t); });
+    auto r = run({"lib"}, true);
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    std::string archive = readFile(ws / ".jolt/out/linux-amd64-gcc/lib/archive/liblib.a");
+    EXPECT_NE(archive.find("/jolt/ws/lib/a.cpp"), std::string::npos);
+    EXPECT_EQ(archive.find(ws.string()), std::string::npos) << "the real workspace path is embedded";
+    EXPECT_EQ(archive.find(cache.string()), std::string::npos) << "the real job directories are embedded";
+    std::string info = shell("readelf --debug-dump=info '" + (ws / ".jolt/out/linux-amd64-gcc/lib/archive/liblib.a").string() + "' 2>/dev/null");
+    EXPECT_NE(info.find("/jolt/ws/lib"), std::string::npos) << "DW_AT_comp_dir or DW_AT_name";
+}
+
+TEST_F(CxxRulesTest, CXX001_S02_TwoCheckoutsAtDifferentPathsBuildByteIdenticalArtifacts) {
+    fileLib([this](const std::string& r, const std::string& t) { write(r, t); });
+    auto first = run({"lib"}, true);
+    ASSERT_EQ(first.exit_code, 0) << errors(first) << printed;
+    std::string a = readFile(ws / ".jolt/out/linux-amd64-gcc/lib/archive/liblib.a");
+    // The same files at another path, with another, empty cache.
+    fs::path other = ws.parent_path() / "elsewhere" / "checkout";
+    fs::create_directories(other);
+    for (const char* f : {"jolt.workspace", "lib/jolt.build", "lib/a.cpp"}) {
+        fs::create_directories((other / f).parent_path());
+        fs::copy_file(ws / f, other / f);
+    }
+    SessionOptions o;
+    o.cwd = other;
+    o.requests = {"lib"};
+    o.cache_dir = ws.parent_path() / "cache2";
+    o.run_jobs = true;
+    auto second = RunSession(o);
+    ASSERT_EQ(second.exit_code, 0) << errors(second);
+    EXPECT_EQ(a, readFile(other / ".jolt/out/linux-amd64-gcc/lib/archive/liblib.a"));
+    ASSERT_FALSE(instance(first, "lib@linux-amd64-gcc")->fingerprints.empty());
+    EXPECT_EQ(instance(first, "lib@linux-amd64-gcc")->fingerprints, instance(second, "lib@linux-amd64-gcc")->fingerprints);
+}
+
+TEST_F(CxxRulesTest, CXX001_AJobStartsInItsRecipesDirectory) {
+    write("build/rules/where.rules", R"(host sh
+
+rule where {
+  use host.sh
+  job {
+    outputs = ["pwd.txt"]
+    run     = ["${host.sh}", "-c", "pwd > ${out}/pwd.txt"]
+  }
+  export out { files = outputs(".txt") }
+}
+)");
+    write("jolt.workspace", "workspace {\n  default_config = linux-amd64-gcc\n  rules          = \"build/rules\"\n}\nconfig linux-amd64-gcc {\n  os        = \"linux\"\n  arch      = \"amd64\"\n  toolchain = \"gcc\"\n}\n");
+    write("deep/down/jolt.build", "task where {\n  use rule.where\n}\n");
+    auto r = run({"where"}, true);
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_EQ(readFile(ws / ".jolt/out/linux-amd64-gcc/where/out/pwd.txt"), (ws / "deep/down").string() + "\n");
+}

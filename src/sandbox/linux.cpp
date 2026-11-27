@@ -205,6 +205,10 @@ void setUp(const Spec& s) {
     std::ofstream(root / "etc/hosts").close();
     check(::mount((s.scratch / "etc/hosts").c_str(), (root / "etc/hosts").c_str(), nullptr, MS_BIND, nullptr), "can't mount /etc/hosts");
 
+    // The working directory exists even if nothing in it is allowed: an
+    // empty directory then (CXX-001).
+    makeDirs(root / s.cwd.relative_path());
+
     // Into the new root, read-only.
     check(::chdir(root.c_str()), "can't enter the sandbox's root");
     check(static_cast<int>(::syscall(SYS_pivot_root, ".", ".")), "can't switch to the sandbox's root");

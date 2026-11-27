@@ -359,6 +359,12 @@ RunResult Executor::Run(const RunRequest& req) {
             case dsl::Segment::Kind::placeholder:
                 if (s.text == "out") {
                     arg += (stage / "out").string();
+                } else if (s.text == "ws") {
+                    arg += root_.string();
+                } else if (s.text == "deps") {
+                    arg += (stage / "deps").string();
+                } else if (s.text == "home") {
+                    arg += (stage / "home").string();
                 } else if (s.text == "tmp") {
                     arg += (stage / "tmp").string();
                 } else if (s.text == "toolchain.cc") {
@@ -394,7 +400,8 @@ RunResult Executor::Run(const RunRequest& req) {
     for (const auto& [k, v] : inf.env) spec.env.emplace_back(k, v);
     // Commands don't create the directories of their outputs.
     for (const auto& o : job.outputs) fs::create_directories((stage / "out" / o).parent_path(), ec);
-    spec.cwd = stage / "out";
+    // The directory of the recipe that defines its task (CXX-001).
+    spec.cwd = (root_ / req.task_dir).lexically_normal();
     spec.tmp = stage / "tmp";
     spec.home = stage / "home";
     spec.scratch = stage / "scratch";

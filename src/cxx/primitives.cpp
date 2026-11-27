@@ -113,6 +113,16 @@ std::string objectName(const Value& source, const Context& ctx) {
     return rel + (ctx.toolchain == "msvc" ? ".obj" : ".o");
 }
 
+// The job's machine-specific directories appear in what it builds under
+// fixed paths (CXX-001). The real directories stay placeholders, so the
+// fingerprint doesn't change.
+void prefixMaps(Command& c) {
+    for (auto [name, fixed] : {std::pair{"ws", "/jolt/ws"}, std::pair{"out", "/jolt/out"}, std::pair{"deps", "/jolt/deps"},
+                               std::pair{"tmp", "/jolt/tmp"}, std::pair{"home", "/jolt/home"}}) {
+        c.run.push_back(withPlaceholder("-ffile-prefix-map=", name, std::string("=") + fixed));
+    }
+}
+
 std::variant<Command, std::string> compile(const FieldValues& f, const Context& ctx) {
     Command c;
     const Value& source = f.at("source");
@@ -159,11 +169,12 @@ std::variant<Command, std::string> compile(const FieldValues& f, const Context& 
     // override the rest.
     for (const auto& d : getList(f, "defines")) c.run.push_back(text("-D" + d.Plain()));
     for (const auto& i : getList(f, "incpaths")) c.run.push_back(withPath("-I", i));
-    for (const auto& fl : getList(f, "flags")) c.run.push_back(fl);
-    // The headers it read, for IDENT-002.
+    // The headers it read, for IDENT-002, and the fixed paths (CXX-001).
     c.run.push_back(text("-MD"));
     c.run.push_back(text("-MF"));
     c.run.push_back(withPlaceholder("", "tmp", "/deps.d"));
+    prefixMaps(c);
+    for (const auto& fl : getList(f, "flags")) c.run.push_back(fl);
     c.run.push_back(text("-c"));
     c.run.push_back(withPath("", source));
     c.run.push_back(text("-o"));
@@ -219,6 +230,7 @@ std::variant<Command, std::string> link(const FieldValues& f, const Context& ctx
     // Shared libraries beside it are found without any setting (CXX-003).
     c.run.push_back(text("-Wl,-rpath,$ORIGIN"));
     if (getBool(f, "debug_info")) c.run.push_back(text("-g"));
+    prefixMaps(c);
     c.run.push_back(text("-o"));
     c.run.push_back(withPlaceholder("", "out", "/" + out));
     // Objects, archives in dependency order, shared libraries, libs, and

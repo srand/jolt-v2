@@ -474,6 +474,7 @@ private:
             }
             d.req.name = std::format("{} {} {}", name, job.kind, job.outputs.empty() ? std::string() : job.outputs.front());
             d.req.task = def.name;
+            d.req.task_dir = fs::path(def.file).parent_path().generic_string();
             d.req.params = params;
             d.req.config_reads = configReads;
             d.req.config = &cfg;

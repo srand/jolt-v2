@@ -25,7 +25,7 @@ rule greeter {
   job {
     inputs  = [lib, main]
     outputs = ["greet", "libgreet.so"]
-    run     = ["${host.sh}", "-c", "g++ -shared -fPIC -o libgreet.so \"$1\" && g++ -o greet \"$2\" -L. -lgreet -Wl,-rpath,'$ORIGIN'", "sh", lib, main]
+    run     = ["${host.sh}", "-c", "g++ -shared -fPIC -o ${out}/libgreet.so \"$1\" && g++ -o ${out}/greet \"$2\" -L${out} -lgreet -Wl,-rpath,'$ORIGIN'", "sh", lib, main]
   }
   export bin {
     program = outputs("greet")
@@ -41,7 +41,7 @@ rule kit {
   job {
     inputs  = [lib, hello, bye]
     outputs = ["hello", "bye", "libgreet.so"]
-    run     = ["${host.sh}", "-c", "g++ -shared -fPIC -o libgreet.so \"$1\" && g++ -o hello \"$2\" -L. -lgreet -Wl,-rpath,'$ORIGIN' && g++ -o bye \"$3\" -L. -lgreet -Wl,-rpath,'$ORIGIN'", "sh", lib, hello, bye]
+    run     = ["${host.sh}", "-c", "g++ -shared -fPIC -o ${out}/libgreet.so \"$1\" && g++ -o ${out}/hello \"$2\" -L${out} -lgreet -Wl,-rpath,'$ORIGIN' && g++ -o ${out}/bye \"$3\" -L${out} -lgreet -Wl,-rpath,'$ORIGIN'", "sh", lib, hello, bye]
   }
   export bin {
     programs = { hello = outputs("hello"), bye = outputs("bye") }

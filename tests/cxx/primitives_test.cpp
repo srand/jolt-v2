@@ -60,8 +60,8 @@ cxx::FieldValues compileFields() {
 TEST(CXX004, S01_TheSameSettingsBecomeGccsArgumentsInOrder) {
     auto c = translate("cxx.compile", compileFields());
     EXPECT_EQ(args(c),
-              "${toolchain.cxx} -x c++ -std=c++20 -O2 -g -Wall -Wextra -Werror -DX=1 -I<lib/include> -O3 "
-              "-MD -MF ${tmp}/deps.d -c <lib/src/a.cpp> -o ${out}/src/a.cpp.o");
+              "${toolchain.cxx} -x c++ -std=c++20 -O2 -g -Wall -Wextra -Werror -DX=1 -I<lib/include> -MD -MF ${tmp}/deps.d "
+              "-ffile-prefix-map=${ws}=/jolt/ws -ffile-prefix-map=${out}=/jolt/out -ffile-prefix-map=${deps}=/jolt/deps -ffile-prefix-map=${tmp}=/jolt/tmp -ffile-prefix-map=${home}=/jolt/home -O3 -c <lib/src/a.cpp> -o ${out}/src/a.cpp.o");
 }
 
 TEST(CXX004, S01_ClangGetsTheSameArguments) {
@@ -149,10 +149,23 @@ TEST(CXX004, LinkOrderIsObjectsArchivesSharedLibsLibsLdflags) {
         {"output", Value::String("app")},
     };
     EXPECT_EQ(args(translate("cxx.link", f)),
-              "${toolchain.cc} -Wl,-rpath,$ORIGIN -o ${out}/app <main.o> <libutil.a> <libbase.a> <libnet.so> -lpthread -static-libgcc");
+              "${toolchain.cc} -Wl,-rpath,$ORIGIN -ffile-prefix-map=${ws}=/jolt/ws -ffile-prefix-map=${out}=/jolt/out -ffile-prefix-map=${deps}=/jolt/deps -ffile-prefix-map=${tmp}=/jolt/tmp -ffile-prefix-map=${home}=/jolt/home -o ${out}/app <main.o> <libutil.a> <libbase.a> <libnet.so> -lpthread "
+              "-static-libgcc");
 }
 
 TEST(CXX004, ASharedLibraryHasItsSoname) {
     cxx::FieldValues f{{"type", Value::String("shared")}, {"objects", Value::List({})}, {"output", Value::String("libutil.so")}};
     EXPECT_NE(args(translate("cxx.link", f)).find("-shared -Wl,-soname,libutil.so"), std::string::npos);
+}
+
+TEST(CXX001, CompilesAndLinksMapTheJobsDirectoriesToFixedPaths) {
+    for (const char* kind : {"cxx.compile", "cxx.link"}) {
+        cxx::FieldValues f = std::string(kind) == "cxx.compile" ? cxx::FieldValues{{"source", Value::Path("lib/a.cpp")}}
+                                                                 : cxx::FieldValues{{"objects", Value::List({})}, {"output", Value::String("a")}};
+        std::string a = args(translate(kind, f));
+        for (const char* m : {"-ffile-prefix-map=${ws}=/jolt/ws", "-ffile-prefix-map=${out}=/jolt/out", "-ffile-prefix-map=${deps}=/jolt/deps",
+                              "-ffile-prefix-map=${tmp}=/jolt/tmp", "-ffile-prefix-map=${home}=/jolt/home"}) {
+            EXPECT_NE(a.find(m), std::string::npos) << kind << ": " << a;
+        }
+    }
 }

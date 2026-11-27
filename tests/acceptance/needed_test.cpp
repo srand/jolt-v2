@@ -23,7 +23,7 @@ rule compile {
   use host.sh
   job {
     outputs = ["lib.a"]
-    run     = ["${host.sh}", "-c", "echo lib > lib.a"]
+    run     = ["${host.sh}", "-c", "echo lib > ${out}/lib.a"]
   }
   export archive { files = outputs(".a") }
 }
@@ -33,7 +33,7 @@ rule link {
   job {
     inputs  = deps.archive.files
     outputs = ["app"]
-    run     = ["${host.sh}", "-c", "read l < \"$0\"; echo \"$l\" > app; echo app >> app"] + deps.archive.files
+    run     = ["${host.sh}", "-c", "read l < \"$0\"; echo \"$l\" > ${out}/app; echo app >> ${out}/app"] + deps.archive.files
   }
   export bin { files = outputs("app") }
 }
@@ -206,7 +206,7 @@ rule extra {
   use host.sh
   job {
     outputs = ["unused.txt"]
-    run     = ["${host.sh}", "-c", "echo > unused.txt"]
+    run     = ["${host.sh}", "-c", "echo > ${out}/unused.txt"]
   }
 }
 )");

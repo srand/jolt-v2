@@ -26,11 +26,11 @@ rule library {
   job {
     inputs  = headers
     outputs = ["include.stamp"]
-    run     = ["${host.sh}", "-c", "echo headers > include.stamp"]
+    run     = ["${host.sh}", "-c", "echo headers > ${out}/include.stamp"]
   }
   job {
     outputs = ["lib.a"]
-    run     = ["${host.sh}", "-c", "${host.sleep} 1; echo archive > lib.a"]
+    run     = ["${host.sh}", "-c", "${host.sleep} 1; echo archive > ${out}/lib.a"]
   }
   export headers {
     incpaths = incpaths
@@ -44,12 +44,12 @@ rule executable {
   job {
     inputs  = deps.headers.files
     outputs = ["main.o"]
-    run     = ["${host.sh}", "-c", "echo compiled > main.o"] + deps.headers.incpaths
+    run     = ["${host.sh}", "-c", "echo compiled > ${out}/main.o"] + deps.headers.incpaths
   }
   job {
     inputs  = outputs(".o") + deps.archive.files
     outputs = ["app"]
-    run     = ["${host.sh}", "-c", "echo linked > app"]
+    run     = ["${host.sh}", "-c", "echo linked > ${out}/app"]
   }
   export bin { files = outputs("app") }
 }

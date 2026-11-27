@@ -24,7 +24,7 @@ rule shout {
   job {
     inputs  = [src]
     outputs = ["out.txt"]
-    run     = ["${host.sh}", "-c", "while read l; do echo \"$l!\"; done < \"$0\" > out.txt", src]
+    run     = ["${host.sh}", "-c", "while read l; do echo \"$l!\"; done < \"$0\" > ${out}/out.txt", src]
   }
   provides texts += outputs(".txt")
   export out { files = outputs(".txt") }
@@ -36,7 +36,7 @@ rule count {
   job {
     inputs  = texts
     outputs = ["count.txt"]
-    run     = ["${host.sh}", "-c", "n=0; while read l; do n=$((n+1)); done < \"$0\"; echo $n > count.txt"] + texts
+    run     = ["${host.sh}", "-c", "n=0; while read l; do n=$((n+1)); done < \"$0\"; echo $n > ${out}/count.txt"] + texts
   }
   export out { files = outputs(".txt") }
 }

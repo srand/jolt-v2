@@ -32,6 +32,7 @@ struct RunRequest {
     const dsl::DeclaredJob* job = nullptr;
     std::string name;     // as ENGINE-006 shows it: <task instance> <kind> <first output>
     std::string task;
+    std::string task_dir;  // its recipe's directory in the workspace, where its commands start (CXX-001)
     dsl::BoundParams params;
     std::vector<std::pair<std::string, dsl::Value>> config_reads;
     const dsl::Config* config = nullptr;
