@@ -339,6 +339,7 @@ private:
             in.has_instance = true;
             in.instance = inst->info.name;
             in.config = inst->info.config;
+            in.out_dir = inst->out_dir;
             for (auto& p : in.params) {
                 for (const auto& [k, v] : inst->params) {
                     if (k != p.name) continue;

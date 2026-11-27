@@ -85,6 +85,7 @@ struct Inspection {
     std::string instance;
     std::string config;
     std::string salt;
+    std::filesystem::path out_dir;  // its directory in .jolt/out (ENGINE-004)
     std::vector<std::pair<std::string, dsl::Value>> config_reads;
     struct Dep {
         std::string instance;

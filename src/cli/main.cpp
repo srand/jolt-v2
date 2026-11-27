@@ -1,12 +1,18 @@
 #include "cli/main.hpp"
 
 #include "cli/build.hpp"
+#include "cli/clean.hpp"
 #include "cli/fmt.hpp"
 #include "cli/inspect.hpp"
 #include "engine/session.hpp"
 
 #include <gopp/cmd.hpp>
 #include <gopp/fmt.hpp>
+
+#include <iostream>
+#include <string>
+
+#include <unistd.h>
 
 namespace jolt::cli {
 
@@ -65,6 +71,30 @@ int Main(std::vector<std::string> args, const std::filesystem::path& cwd, io::Wr
     build->Flags()->BoolVarP(&bo.force, "force", "f", false, "run the jobs of the requested tasks again, whatever the cache holds");
     build->Flags()->StringVarP(&salt, "salt", "s", "", "include this text in every job's fingerprint");
     root->AddCommand(build);
+
+    CleanOptions co;
+    auto clean = cmd::New({
+        .Use = "clean [<request>...]",
+        .Short = "Remove build results, of the requested tasks or all of them",
+        .Long = "Removes the local cache's artifacts of the requested task instances' jobs and their directories in "
+                ".jolt/out; without a request, .jolt/out, .jolt/log and the whole local cache, which every workspace "
+                "shares, after asking.",
+        .Args = cmd::ArbitraryArgs,
+        .RunE = [&](cmd::Command&, std::span<const string> a) -> error {
+            co.requests = strings(a);
+            co.terminal = ::isatty(0) != 0;
+            co.confirm = [&] {
+                gopp::fmt::Print(out, "Remove it all? [y/N] ");
+                std::string line;
+                std::getline(std::cin, line);
+                return line == "y" || line == "Y" || line == "yes";
+            };
+            code = Clean(co, cwd, out, err);
+            return nullptr;
+        },
+    });
+    clean->Flags()->BoolVarP(&co.yes, "yes", "y", false, "remove everything without asking");
+    root->AddCommand(clean);
 
     auto list = cmd::New({
         .Use = "list",

@@ -1,7 +1,11 @@
 // End-to-end tests of which jobs a build looks up and runs, and where it
 // places requested artifacts (ENGINE-004), with the local cache.
+#include "cache/local.hpp"
+#include "cli/clean.hpp"
 #include "engine/session.hpp"
 #include "sandbox/sandbox.hpp"
+
+#include <gopp/bytes.hpp>
 
 #include <gtest/gtest.h>
 
@@ -371,4 +375,92 @@ TEST_F(NeededTest, ENGINE010_S03_ACachedJobSaysSo) {
     ASSERT_EQ(r.exit_code, 0) << errors(r);
     EXPECT_TRUE(jobsOf(r, "job").empty());
     EXPECT_NE(printed.find("found in the cache: " + appLink), std::string::npos) << printed;
+}
+
+namespace {
+
+struct Cleaned {
+    int code;
+    std::string out;
+};
+
+Cleaned clean(const fs::path& ws, const fs::path& cache, std::vector<std::string> requests, bool yes, bool terminal = false,
+              bool confirm = false) {
+    jolt::cli::CleanOptions o;
+    o.requests = std::move(requests);
+    o.yes = yes;
+    o.cache_dir = cache;
+    o.terminal = terminal;
+    o.confirm = [confirm] { return confirm; };
+    gopp::bytes::Buffer out, err;
+    int code = jolt::cli::Clean(o, ws, out, err);
+    return {code, out.String().str() + err.String().str()};
+}
+
+bool cached(const fs::path& cache, const std::string& fp) { return fs::exists(cache / "artifacts" / fp.substr(0, 2) / fp); }
+
+}  // namespace
+
+TEST_F(NeededTest, ENGINE012_S01_OneTasksResultsAreRemoved) {
+    auto b = run({"app"});
+    ASSERT_EQ(b.exit_code, 0);
+    std::string appFp = fingerprint(b, "app@linux-amd64-gcc"), libFp = fingerprint(b, "lib:debug=false:name=@linux-amd64-gcc");
+    auto c = clean(ws, cache, {"app"}, false);
+    ASSERT_EQ(c.code, 0) << c.out;
+    EXPECT_FALSE(cached(cache, appFp));
+    EXPECT_TRUE(cached(cache, libFp));
+    EXPECT_FALSE(fs::exists(ws / ".jolt/out/linux-amd64-gcc/app"));
+    EXPECT_NE(c.out.find("freed "), std::string::npos) << c.out;
+}
+
+TEST_F(NeededTest, ENGINE012_S02_TheNextBuildRebuildsOnlyWhatWasRemoved) {
+    ASSERT_EQ(run({"app"}).exit_code, 0);
+    ASSERT_EQ(clean(ws, cache, {"app"}, false).code, 0);
+    auto r = run({"app"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    EXPECT_EQ(jobsOf(r, "job"), std::vector<std::string>{appLink});
+}
+
+TEST_F(NeededTest, ENGINE012_S03_EverythingIsRemovedAfterConfirmation) {
+    auto b = run({"app"});
+    ASSERT_EQ(b.exit_code, 0);
+    auto c = clean(ws, cache, {}, false, /*terminal=*/true, /*confirm=*/true);
+    ASSERT_EQ(c.code, 0) << c.out;
+    EXPECT_FALSE(cached(cache, fingerprint(b, "app@linux-amd64-gcc")));
+    EXPECT_FALSE(cached(cache, fingerprint(b, "lib:debug=false:name=@linux-amd64-gcc")));
+    EXPECT_FALSE(fs::exists(ws / ".jolt/out"));
+    EXPECT_NE(c.out.find("freed "), std::string::npos) << c.out;
+}
+
+TEST_F(NeededTest, ENGINE012_S04_WithoutATerminalRemovingEverythingNeedsYes) {
+    auto b = run({"app"});
+    ASSERT_EQ(b.exit_code, 0);
+    auto c = clean(ws, cache, {}, false, /*terminal=*/false);
+    EXPECT_EQ(c.code, 2);
+    EXPECT_TRUE(cached(cache, fingerprint(b, "app@linux-amd64-gcc")));
+    EXPECT_TRUE(fs::exists(ws / ".jolt/out"));
+}
+
+TEST_F(NeededTest, ENGINE012_S06_YesRemovesEverythingWithoutAsking) {
+    auto b = run({"app"});
+    ASSERT_EQ(b.exit_code, 0);
+    auto c = clean(ws, cache, {}, /*yes=*/true);
+    ASSERT_EQ(c.code, 0) << c.out;
+    EXPECT_FALSE(cached(cache, fingerprint(b, "app@linux-amd64-gcc")));
+    EXPECT_FALSE(fs::exists(ws / ".jolt/log"));
+}
+
+TEST_F(NeededTest, ENGINE012_S05_AnArtifactARunningBuildHoldsIsKept) {
+    auto b = run({"app"});
+    ASSERT_EQ(b.exit_code, 0);
+    std::string libFp = fingerprint(b, "lib:debug=false:name=@linux-amd64-gcc");
+    {
+        auto lc = jolt::cache::LocalCache::Open(cache);
+        std::get<std::unique_ptr<jolt::cache::LocalCache>>(lc)->Hold(libFp, "other-build");
+    }
+    auto c = clean(ws, cache, {}, true);
+    ASSERT_EQ(c.code, 0) << c.out;
+    EXPECT_TRUE(cached(cache, libFp));
+    EXPECT_FALSE(cached(cache, fingerprint(b, "app@linux-amd64-gcc")));
+    EXPECT_NE(c.out.find("kept " + libFp), std::string::npos) << c.out;
 }

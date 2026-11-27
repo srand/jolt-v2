@@ -89,6 +89,15 @@ public:
     void Hold(const std::string& fp, const std::string& build);
     void Release(const std::string& fp, const std::string& build);
 
+    // jolt clean (ENGINE-012). Removes an artifact unless a build holds it;
+    // the bytes freed, or nothing if it is held. A missing artifact frees 0.
+    std::optional<std::uint64_t> Remove(const std::string& fp);
+    // Removes the include records of a compile's base fingerprint.
+    void RemoveIncludeRecords(const std::string& base);
+    // Removes every artifact that no build holds and every include record;
+    // the bytes freed and the held artifacts it kept.
+    std::pair<std::uint64_t, std::vector<std::string>> RemoveAll();
+
     // The bytes the cache's artifacts take, and eviction down to the limit.
     std::uint64_t Size();
     void EvictToLimit();

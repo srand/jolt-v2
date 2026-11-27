@@ -364,3 +364,10 @@ requirements:
         ref: tests/acceptance/cxx_rules_test.cpp#CxxRulesTest.ENGINE010
       - kind: acceptance
         ref: tests/acceptance/needed_test.cpp#NeededTest.ENGINE010
+  - id: ENGINE-012
+    implementation:
+      - src/cli/clean.cpp
+      - src/cache/local.cpp
+    evidence:
+      - kind: acceptance
+        ref: tests/acceptance/needed_test.cpp#NeededTest.ENGINE012

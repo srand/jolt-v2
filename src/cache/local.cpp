@@ -367,6 +367,40 @@ bool LocalCache::held(const std::string& fp) const {
     return false;
 }
 
+std::optional<std::uint64_t> LocalCache::Remove(const std::string& fp) {
+    if (!validFingerprint(fp)) return 0;
+    if (held(fp)) return std::nullopt;
+    std::uint64_t size = 0;
+    std::error_code ec;
+    for (fs::recursive_directory_iterator it(artifactDir(fp), ec), end; !ec && it != end; it.increment(ec)) {
+        if (it->is_regular_file(ec)) size += it->file_size(ec);
+    }
+    fs::remove_all(artifactDir(fp), ec);
+    return size;
+}
+
+void LocalCache::RemoveIncludeRecords(const std::string& base) {
+    std::error_code ec;
+    fs::remove(dir_ / "includes" / base.substr(0, 2) / base, ec);
+}
+
+std::pair<std::uint64_t, std::vector<std::string>> LocalCache::RemoveAll() {
+    std::uint64_t freed = 0;
+    std::vector<std::string> kept;
+    std::error_code ec;
+    std::vector<std::string> fps;
+    for (fs::directory_iterator a(dir_ / "artifacts", ec), end; !ec && a != end; a.increment(ec)) {
+        std::error_code ec2;
+        for (fs::directory_iterator b(a->path(), ec2), e2; !ec2 && b != e2; b.increment(ec2)) fps.push_back(b->path().filename().string());
+    }
+    for (const auto& fp : fps) {
+        if (auto n = Remove(fp)) freed += *n;
+        else kept.push_back(fp);
+    }
+    fs::remove_all(dir_ / "includes", ec);
+    return {freed, kept};
+}
+
 std::uint64_t LocalCache::Size() {
     std::uint64_t total = 0;
     std::error_code ec;
