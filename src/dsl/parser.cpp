@@ -210,6 +210,11 @@ private:
         s.keyword = next().text;
         if (at(Tok::ident) && !peek().newline_before) {
             s.label = parseDottedName();
+            // task <name> : <base> { ... } (DSL-019).
+            if (s.keyword == "task" && at(Tok::colon) && !peek().newline_before) {
+                next();
+                s.base = parseDottedName();
+            }
         } else if (at(Tok::string) && !peek().newline_before) {
             const Token& t = next();
             s.label = parseString(t);

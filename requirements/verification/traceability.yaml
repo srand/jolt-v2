@@ -371,3 +371,13 @@ requirements:
     evidence:
       - kind: acceptance
         ref: tests/acceptance/needed_test.cpp#NeededTest.ENGINE012
+  - id: DSL-019
+    implementation:
+      - src/dsl/parser.cpp
+      - src/dsl/format.cpp
+      - src/dsl/task.cpp
+      - src/dsl/rules.cpp
+      - src/engine/session.cpp
+    evidence:
+      - kind: acceptance
+        ref: tests/acceptance/classes_test.cpp#InheritTest.DSL019

@@ -606,6 +606,35 @@ private:
         }
     }
 
+    // An inheriting task with its base's statements first, through the
+    // whole chain of bases (DSL-019); an error for a missing base or a cycle.
+    std::optional<std::string> compose(dsl::TaskDef& def) {
+        std::vector<std::string> chain{def.name};
+        std::string file = def.file;  // where the base being looked for is named
+        while (!def.base.empty()) {
+            if (std::find(chain.begin(), chain.end(), def.base) != chain.end()) {
+                std::string cycle;
+                for (const auto& n : chain) cycle += std::format("\"{}\" -> ", n);
+                return std::format("{}:{}:{}: a cycle of tasks inheriting from each other: {}\"{}\"", file, def.base_pos.line, def.base_pos.col, cycle,
+                                   def.base);
+            }
+            auto base = waitForTask(def.base);
+            if (!base) return std::format("{}:{}:{}: there is no task named \"{}\" to inherit from", file, def.base_pos.line, def.base_pos.col, def.base);
+            chain.push_back(def.base);
+            // The base's statements go first, then its own base's ahead of those.
+            dsl::TaskDef b = *base;
+            std::string next = b.base;
+            dsl::Pos nextPos = b.base_pos;
+            b.base.clear();
+            dsl::TaskDef composed = dsl::Inherit(def, b);
+            composed.base = next;
+            composed.base_pos = nextPos;
+            file = b.file;
+            def = std::move(composed);
+        }
+        return std::nullopt;
+    }
+
     // Waits until the task is defined, or every recipe has been parsed and
     // every component expanded.
     std::optional<dsl::TaskDef> waitForTask(const std::string& name) {
@@ -755,6 +784,7 @@ private:
                 if (is_default) return std::string("no task given, and the workspace has no task named default");
                 return std::format("there is no task named \"{}\" in the workspace (requested as \"{}\")", r.task, r.text);
             }
+            if (auto e = compose(*def)) return e;
             if (inspect_) {
                 if (auto e = inspectDefinition(*def, r)) return e;
                 if (!inspection_.unbound.empty()) return std::nullopt;  // nothing more to show (ENGINE-009)
@@ -1333,6 +1363,7 @@ private:
             }
             auto depDef = waitForTask(d.task);
             if (!depDef) return std::format("{}:{}:{}: there is no task named \"{}\" in the workspace", d.file, d.pos.line, d.pos.col, d.task);
+            if (auto e = compose(*depDef)) return e;
             const dsl::Config* dc = &cfg;
             if (d.exec) {
                 dc = execConfig(cfg);

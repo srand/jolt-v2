@@ -81,6 +81,28 @@ std::vector<TaskPart> PartsOf(const TaskDef& t) {
     return {p};
 }
 
+TaskDef Inherit(const TaskDef& task, const TaskDef& base) {
+    TaskDef out = task;
+    out.parts.clear();
+    for (auto part : PartsOf(base)) {
+        std::vector<const Stmt*> kept;
+        for (const Stmt* s : part.stmts) {
+            if (s->kind == Stmt::Kind::use) continue;
+            if (s->kind == Stmt::Kind::block && s->keyword == "export") continue;
+            kept.push_back(s);
+        }
+        part.stmts = std::move(kept);
+        part.inherited = true;
+        part.component_files = false;
+        out.parts.push_back(std::move(part));
+    }
+    for (auto& p : PartsOf(task)) out.parts.push_back(std::move(p));
+    out.keep.push_back(base.ast);
+    for (const auto& k : base.keep) out.keep.push_back(k);
+    out.base.clear();  // composed
+    return out;
+}
+
 std::variant<std::vector<std::pair<std::string, Value>>, Error> PartValues(const TaskPart& part, const Config* config, EvalContext ctx) {
     std::vector<std::pair<std::string, Value>> out;
     if (part.component.empty()) return out;
@@ -143,6 +165,11 @@ std::variant<std::vector<TaskDef>, Error> CollectTasks(std::shared_ptr<const Fil
         t.pos = s.pos;
         t.stmt = &s;
         t.ast = f;
+        if (s.base) {
+            t.base = dottedName(*s.base);
+            t.base_pos = s.base->pos;
+            if (t.base.empty()) return Error{f->path, s.base->pos, "a task inherits from a task named by its name: task <name> : <base> { ... }"};
+        }
         out.push_back(std::move(t));
     }
     return out;

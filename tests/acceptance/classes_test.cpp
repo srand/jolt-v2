@@ -349,3 +349,110 @@ TEST_F(ClassesTest, ENGINE011_S03_ASyntaxErrorIsReported) {
     ASSERT_FALSE(r.errors.empty());
     EXPECT_NE(r.errors[0].find("lib/jolt.build:"), std::string::npos) << r.errors[0];
 }
+
+namespace {
+
+const char* checkRule = R"(rule check {
+  param sources: list<path>
+  param defines: list<string> = []
+  for each s in sources {
+    job {
+      inputs  = [s]
+      outputs = ["${s.stem}.check"]
+      run     = ["check", s] + defines
+    }
+  }
+}
+)";
+
+const char* cliBuild = R"(task jolt.cli {
+  use rule.cxx.executable
+  requires = [jolt.lib]
+  sources  = glob("src/*.cpp")
+  defines  = ["JOLT_CLI"]
+}
+
+task jolt.cli.cppcheck : jolt.cli {
+  use rule.check
+}
+)";
+
+}  // namespace
+
+class InheritTest : public ClassesTest {
+protected:
+    void SetUp() override {
+        ClassesTest::SetUp();
+        write("rules/check.rules", checkRule);
+        write("cli/jolt.build", cliBuild);
+        write("cli/src/main.cpp", "int main() { return 0; }\n");
+        write("lib/jolt.build", "task jolt.lib {\n  use rule.cxx.library\n  sources = []\n}\n");
+    }
+    static std::vector<std::string> checks(const SessionResult& r, const std::string& name) {
+        std::vector<std::string> out;
+        const InstanceInfo* i = instance(r, name);
+        if (!i) return {"(no instance " + name + ")"};
+        for (const auto& j : i->jobs) {
+            std::string s;
+            for (const auto& a : j.run) s += (s.empty() ? "" : " ") + a.String();
+            out.push_back(s);
+        }
+        return out;
+    }
+};
+
+TEST_F(InheritTest, DSL019_S01_TheNewTaskGetsTheBaseTasksValuesAndDependencies) {
+    auto r = run({"jolt.cli.cppcheck"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    EXPECT_EQ(checks(r, "jolt.cli.cppcheck@linux-amd64-gcc"), std::vector<std::string>{"\"check\" \"${path:cli/src/main.cpp}\" \"JOLT_CLI\""});
+    EXPECT_EQ(instance(r, "jolt.cli.cppcheck@linux-amd64-gcc")->deps, std::vector<std::string>{"jolt.lib@linux-amd64-gcc"});
+}
+
+TEST_F(InheritTest, DSL019_S02_ItDoesntGetTheBaseTasksRules) {
+    auto r = run({"jolt.cli.cppcheck"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    for (const auto& j : instance(r, "jolt.cli.cppcheck@linux-amd64-gcc")->jobs) {
+        EXPECT_NE(j.kind, "cxx.link");
+        EXPECT_NE(j.kind, "cxx.compile");
+    }
+}
+
+TEST_F(InheritTest, DSL019_S03_ValuesCanBeReplacedOrExtended) {
+    std::string text = cliBuild;
+    text.replace(text.find("  use rule.check\n"), 17, "  use rule.check\n  defines += [\"CPPCHECK\"]\n  sources  = [\"src/main.cpp\"]\n");
+    write("cli/jolt.build", text);
+    write("cli/src/other.cpp", "int other() { return 0; }\n");
+    auto r = run({"jolt.cli.cppcheck"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    EXPECT_EQ(checks(r, "jolt.cli.cppcheck@linux-amd64-gcc"),
+              std::vector<std::string>{"\"check\" \"${path:cli/src/main.cpp}\" \"JOLT_CLI\" \"CPPCHECK\""});
+}
+
+TEST_F(InheritTest, DSL019_S04_AMissingBaseIsAnError) {
+    std::string text = cliBuild;
+    text.replace(text.find(": jolt.cli {"), 12, ": jolt.cly {");
+    write("cli/jolt.build", text);
+    auto r = run({"jolt.cli.cppcheck"});
+    EXPECT_EQ(r.exit_code, 1);
+    EXPECT_NE(errors(r).find("cli/jolt.build:8:"), std::string::npos) << errors(r);
+    EXPECT_NE(errors(r).find("\"jolt.cly\""), std::string::npos) << errors(r);
+}
+
+TEST_F(InheritTest, DSL019_S05_ACycleOfInheritingTasksIsAnError) {
+    write("cyc/jolt.build", "task a : b {\n  use rule.check\n}\n\ntask b : a {\n  use rule.check\n}\n");
+    auto r = run({"a"});
+    EXPECT_EQ(r.exit_code, 1);
+    EXPECT_NE(errors(r).find("a cycle of tasks inheriting from each other: \"a\" -> \"b\" -> \"a\""), std::string::npos) << errors(r);
+}
+
+TEST_F(InheritTest, DSL019_S06_AnInheritedPathStaysRelativeToTheBaseTasksRecipe) {
+    write("analysis/jolt.build", "task cli.lint : jolt.cli {\n  use rule.check\n}\n");
+    auto r = run({"cli.lint"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    EXPECT_EQ(checks(r, "cli.lint@linux-amd64-gcc"), std::vector<std::string>{"\"check\" \"${path:cli/src/main.cpp}\" \"JOLT_CLI\""});
+}
+
+TEST_F(InheritTest, DSL019_TheNewTaskIsFormattedCanonically) {
+    auto r = run({"jolt.cli.cppcheck"});
+    EXPECT_EQ(r.exit_code, 0) << errors(r);  // the recipe passes the format check of DSL-017
+}

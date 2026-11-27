@@ -118,6 +118,7 @@ struct Stmt {
     std::string op;                   // "=" or "+=", for assign and provides
     std::string keyword;              // block
     ExprPtr label;                    // block: a name, a dotted name pattern or a string; may be null
+    ExprPtr base;                     // task <name> : <base> { ... } (DSL-019); may be null
     std::string name;                 // param, tool, provides, for_each, host
     Type type;                        // param; a typed field in a rule's export block (name empty if none)
     ExprPtr allowed;                  // param

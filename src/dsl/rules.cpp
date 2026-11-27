@@ -143,6 +143,7 @@ public:
             for (auto& [k, v] : std::get<std::vector<std::pair<std::string, Value>>>(values)) scope.Set(k, std::move(v));
             file_ = part.file;
             componentFiles_ = part.component_files;
+            inheritedPart_ = part.inherited;
             for (const Stmt* s : part.stmts) collectOne(*s, scope);
         }
         file_ = t_.file;
@@ -197,6 +198,7 @@ private:
     std::vector<ExportRef> exports_;    // the task's export blocks
     std::set<const Stmt*> applied_;     // those applied after the rule export that defines their artifact
     std::string file_;                  // of the part of the task's body being collected
+    bool inheritedPart_ = false;        // that part is a base task's (DSL-019)
     bool componentFiles_ = false;       // that part is a component's file blocks
     std::map<std::string, std::map<std::string, ValueType>> fieldTypes_;  // of export fields set from typed params
     std::map<std::string, ValueType> paramTypes_;  // of the rule running now
@@ -256,7 +258,8 @@ private:
                 tv.first = s.pos;
                 tv.first_file = file_;
             }
-            tv.from_task = true;
+            // Only the task's own assignments must be declared by its rules (DSL-019).
+            if (!inheritedPart_) tv.from_task = true;
             tv.pieces.push_back(Piece{s.op, eval(*s.value, scope, file_), file_, s.value->pos});
             break;
         }

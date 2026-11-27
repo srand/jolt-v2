@@ -47,6 +47,7 @@ struct TaskPart {
     Pos component_pos;
     std::vector<ClassParam> params;  // bound in this part's statements
     bool component_files = false;    // the component's file blocks: they apply where they match
+    bool inherited = false;          // a base task's statements (DSL-019)
 };
 
 // A task block in a jolt.build file, or a task a component generates.
@@ -59,7 +60,14 @@ struct TaskDef {
     std::vector<TaskPart> parts;      // for a generated task; empty for a task block
     std::vector<std::shared_ptr<const File>> keep;  // keeps the parts' statements alive
     std::string origin;               // for a generated task: the component "net" in net/jolt.build line 1
+    std::string base;                 // task <name> : <base> (DSL-019); empty if none
+    Pos base_pos;
 };
+
+// An inheriting task with its base's parts first: the base's params,
+// assignments, requires, file blocks and env lines, but not its use lines or
+// export blocks, each still in the file it was written in (DSL-019).
+TaskDef Inherit(const TaskDef& task, const TaskDef& base);
 
 // The parts of a task's body: its own block's statements, or a generated
 // task's parts.
