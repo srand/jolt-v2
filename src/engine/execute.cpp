@@ -217,6 +217,24 @@ RunResult Executor::Run(const RunRequest& req) {
     for (const auto& name : req.env) {
         if (const char* v = std::getenv(name.c_str())) inf.env.emplace_back(name, v);
     }
+    for (const auto& [name, tf] : req.tools) {
+        ident::ToolInfluence ti;
+        ti.name = name;
+        ti.program = tf.program.text;
+        for (const auto& f : tf.files) {
+            if (!f.producer.empty()) {
+                ti.generated.push_back(ident::GeneratedInput{req.producers.at(f.producer), f.text});
+                continue;
+            }
+            auto id = ident::IdentifyFile(root_, f.text);
+            if (auto* e = std::get_if<std::string>(&id)) {
+                res.error = std::format("{}: the tool {}: {}", req.name, name, *e);
+                return res;
+            }
+            ti.files.push_back(std::get<ident::FileId>(id));
+        }
+        inf.tools.push_back(std::move(ti));
+    }
     for (const auto& a : job.run) {
         ident::Arg arg;
         for (const auto& s : a.segments) {
@@ -247,7 +265,7 @@ RunResult Executor::Run(const RunRequest& req) {
     // ---- staging and execution (ENGINE-005, SANDBOX-001)
     fs::path stage = cache_.Dir() / "jobs" / std::format("{}-{}", fp.substr(0, 16), randomSuffix());
     std::error_code ec;
-    for (const char* d : {"out", "tmp", "home", "deps", "scratch"}) fs::create_directories(stage / d, ec);
+    for (const char* d : {"out", "tmp", "home", "deps", "tools", "scratch"}) fs::create_directories(stage / d, ec);
     if (ec) {
         res.error = std::format("{}: can't stage the job: {}", stage.string(), ec.message());
         return res;
@@ -274,6 +292,32 @@ RunResult Executor::Run(const RunRequest& req) {
         mounts.insert(stage / "deps" / hex);
     }
     std::vector<fs::path> exes;
+    // Each tool's bin artifact, together in one directory, so that the
+    // files beside its executable, such as shared libraries, are found
+    // (DSL-008).
+    std::map<std::string, fs::path> toolExes;
+    for (const auto& [name, tf] : req.tools) {
+        fs::path dir = stage / "tools" / name;
+        std::map<std::string, std::string> from;  // path in dir -> where it comes from
+        for (const auto& f : tf.files) {
+            fs::path src = f.producer.empty() ? root_ / f.text : stage / "deps" / ident::Hex(req.producers.at(f.producer)) / f.text;
+            auto [it, added] = from.emplace(f.text, src.string());
+            if (!added) {
+                if (it->second == src.string()) continue;
+                res.error = std::format("{}: the bin artifact of the tool {} has two files at \"{}\"", req.name, name, f.text);
+                return res;
+            }
+            fs::create_directories((dir / f.text).parent_path(), ec);
+            fs::copy_file(src, dir / f.text, fs::copy_options::overwrite_existing, ec);
+            if (ec) {
+                res.error = std::format("{}: can't stage the tool {}: {}: {}", req.name, name, src.string(), ec.message());
+                return res;
+            }
+        }
+        mounts.insert(dir);
+        toolExes[name] = dir / tf.program.text;
+        exes.push_back(dir / tf.program.text);
+    }
     for (const auto& [name, h] : hosts) {
         mounts.insert(h.exe);
         exes.push_back(h.exe);
@@ -311,6 +355,8 @@ RunResult Executor::Run(const RunRequest& req) {
                     arg += (stage / "out").string();
                 } else if (s.text == "cpus") {
                     arg += cpusMarker;  // substituted below, once the CPUs are granted
+                } else if (s.text.starts_with("tool:") && toolExes.contains(s.text.substr(5))) {
+                    arg += toolExes.at(s.text.substr(5)).string();
                 } else if (s.text.starts_with("host.") && hosts.contains(s.text.substr(5))) {
                     arg += hosts.at(s.text.substr(5)).exe.string();
                 } else {

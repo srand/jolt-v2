@@ -8,6 +8,8 @@
 #include <fstream>
 #include <map>
 
+#include <unistd.h>
+
 namespace jolt::ident {
 
 namespace fs = std::filesystem;
@@ -234,13 +236,14 @@ std::string quote(const fs::path& p) { return "'" + p.string() + "'"; }
 
 }  // namespace
 
-// A program's real path: as given if it contains a directory, otherwise
-// found on PATH; symbolic links resolved.
+// Where a program is: as given if it contains a directory, otherwise found
+// on PATH. Symbolic links are kept, so that the sandbox can have the
+// program under the name its callers use (SANDBOX-001).
 std::optional<fs::path> resolveProgram(const fs::path& prog) {
     std::error_code ec;
     if (prog.has_parent_path()) {
         if (!fs::is_regular_file(prog, ec)) return std::nullopt;
-        return fs::canonical(prog, ec);
+        return fs::absolute(prog, ec).lexically_normal();
     }
     const char* path = std::getenv("PATH");
     if (!path) return std::nullopt;
@@ -249,11 +252,62 @@ std::optional<fs::path> resolveProgram(const fs::path& prog) {
         std::size_t colon = p.find(':', k);
         if (colon == std::string::npos) colon = p.size();
         fs::path cand = fs::path(p.substr(k, colon - k)) / prog;
-        if (colon > k && fs::is_regular_file(cand, ec)) return fs::canonical(cand, ec);
+        if (colon > k && fs::is_regular_file(cand, ec)) return fs::absolute(cand, ec).lexically_normal();
         k = colon + 1;
     }
     return std::nullopt;
 }
+
+namespace {
+
+// The files a compile and link of a small program use, as the driver's and
+// collect2's -v output and the linker's --trace name them: the programs it
+// runs (the first word of each command line they print), and the runtime
+// files, linker scripts and libraries it reads.
+struct TrialLink {
+    std::vector<fs::path> programs;
+    std::vector<fs::path> files;
+};
+
+TrialLink trialLink(const fs::path& cxx) {
+    std::error_code ec;
+    fs::path dir = fs::temp_directory_path(ec) / std::format("jolt-toolchain-{}", ::getpid());
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir, ec);
+    std::ofstream(dir / "t.cpp") << "int main() { return 0; }\n";
+    TrialLink out;
+    auto add = [](std::vector<fs::path>& to, const fs::path& p) {
+        if (std::find(to.begin(), to.end(), p) == to.end()) to.push_back(p);
+    };
+    std::string cd = "cd " + quote(dir) + " && TMPDIR=" + quote(dir) + " ";
+    for (const char* args : {" -v -Wl,-v -Wl,--trace t.cpp -o t", " -v -Wl,-v -Wl,--trace -shared -fPIC t.cpp -o t.so"}) {
+        auto text = capture(cd + quote(cxx) + args);
+        if (!text) continue;
+        bool lineStart = true;
+        std::size_t k = 0;
+        while (k < text->size()) {
+            std::size_t end = text->find_first_of(" \t\n\r", k);
+            if (end == std::string::npos) end = text->size();
+            std::string tok = text->substr(k, end - k);
+            bool first = lineStart && !tok.empty();
+            if (!tok.empty()) lineStart = false;
+            if (end < text->size() && (*text)[end] == '\n') lineStart = true;
+            k = end + 1;
+            while (!tok.empty() && (tok.front() == '(' || tok.front() == '"' || tok.front() == '\'')) tok.erase(0, 1);
+            while (!tok.empty() && (tok.back() == ')' || tok.back() == '"' || tok.back() == '\'' || tok.back() == ':')) tok.pop_back();
+            if (!tok.starts_with('/')) continue;
+            fs::path p = fs::path(tok).lexically_normal();
+            auto [a, b] = std::mismatch(dir.begin(), dir.end(), p.begin(), p.end());
+            if (a == dir.end()) continue;  // its own temporary files
+            if (!fs::is_regular_file(p, ec)) continue;
+            add(first ? out.programs : out.files, p);
+        }
+    }
+    fs::remove_all(dir, ec);
+    return out;
+}
+
+}  // namespace
 
 std::variant<ToolchainSpec, std::string> DiscoverGnuToolchain(const std::string& kind, const fs::path& driver) {
     auto resolved = resolveProgram(driver);
@@ -264,15 +318,22 @@ std::variant<ToolchainSpec, std::string> DiscoverGnuToolchain(const std::string&
     auto version = capture(quote(cxx) + (kind == "gcc" ? " -dumpfullversion" : " -dumpversion"));
     if (!version) return std::format("{}: can't ask the compiler for its version", cxx.string());
     spec.version = trim(*version);
-    spec.programs.push_back(cxx);
-    if (kind == "gcc") {
-        for (const char* prog : {"cc1", "cc1plus", "collect2", "as", "ld"}) {
-            auto p = capture(quote(cxx) + " -print-prog-name=" + prog);
-            if (!p) continue;
-            fs::path path = trim(*p);
-            std::error_code ec;
-            if (path.is_absolute() && fs::is_regular_file(path, ec)) spec.programs.push_back(fs::canonical(path, ec));
-        }
+    auto addProgram = [&](const fs::path& p) {
+        if (std::find(spec.programs.begin(), spec.programs.end(), p) == spec.programs.end()) spec.programs.push_back(p);
+    };
+    addProgram(cxx);
+    std::vector<const char*> progs = {"as", "ld"};
+    if (kind == "gcc") progs = {"cc1", "cc1plus", "collect2", "as", "ld", "lto-wrapper", "liblto_plugin.so"};
+    for (const char* prog : progs) {
+        auto p = capture(quote(cxx) + " -print-prog-name=" + prog);
+        if (!p) continue;
+        // A program it doesn't find in its own directories, it runs from PATH.
+        if (auto path = resolveProgram(trim(*p))) addProgram(*path);
+    }
+    // The driver may run the assembler, and collect2 the linker, by their
+    // plain names from PATH, whatever -print-prog-name reports.
+    for (const char* prog : {"as", "ld"}) {
+        if (auto path = resolveProgram(prog)) addProgram(*path);
     }
     auto v = capture(quote(cxx) + " -E -v -x c++ /dev/null -o /dev/null");
     if (!v) return std::format("{}: can't ask the compiler for its include directories", cxx.string());
@@ -293,12 +354,22 @@ std::variant<ToolchainSpec, std::string> DiscoverGnuToolchain(const std::string&
             spec.include_dirs.push_back(fs::weakly_canonical(dir, ec));
         }
     }
+    // The runtime files, under the names the driver and the linker use.
+    std::vector<fs::path> runtime;
     for (const char* rt : {"libstdc++.so", "libc++.so", "libc.so", "libm.so", "crt1.o", "crti.o", "crtn.o", "libgcc.a", "libgcc_s.so"}) {
         auto p = capture(quote(cxx) + " -print-file-name=" + rt);
         if (!p) continue;
-        fs::path path = trim(*p);
+        fs::path path = fs::path(trim(*p)).lexically_normal();
         std::error_code ec;
-        if (path.is_absolute() && fs::is_regular_file(path, ec)) spec.runtime_files.push_back(fs::canonical(path, ec));
+        if (path.is_absolute() && fs::is_regular_file(path, ec)) runtime.push_back(path);
+    }
+    TrialLink trial = trialLink(cxx);
+    for (const auto& p : trial.programs) addProgram(p);
+    for (const auto& p : trial.files) runtime.push_back(p);
+    std::sort(runtime.begin(), runtime.end());
+    runtime.erase(std::unique(runtime.begin(), runtime.end()), runtime.end());
+    for (const auto& p : runtime) {
+        if (std::find(spec.programs.begin(), spec.programs.end(), p) == spec.programs.end()) spec.runtime_files.push_back(p);
     }
     return spec;
 }
@@ -374,6 +445,29 @@ Digest Fingerprint(const JobInfluences& j) {
     for (const auto& [k, d] : hosts) {
         e.String(k);
         e.Bytes(d);
+    }
+    // Only jobs that run tools have this field, so that the fingerprints of
+    // the others stay as they were.
+    if (!j.tools.empty()) {
+        e.Field("tools");
+        auto tools = j.tools;
+        std::sort(tools.begin(), tools.end(), [](const auto& a, const auto& b) { return a.name < b.name; });
+        e.List(tools.size());
+        for (auto& t : tools) {
+            e.String(t.name);
+            e.String(t.program);
+            std::sort(t.generated.begin(), t.generated.end(), [](const GeneratedInput& a, const GeneratedInput& b) {
+                return std::pair(Hex(a.producer), a.path) < std::pair(Hex(b.producer), b.path);
+            });
+            e.List(t.generated.size());
+            for (const auto& g : t.generated) {
+                e.Bytes(g.producer);
+                e.String(g.path);
+            }
+            std::sort(t.files.begin(), t.files.end(), [](const FileId& a, const FileId& b) { return a.path < b.path; });
+            e.List(t.files.size());
+            for (const auto& f : t.files) encodeFile(e, f);
+        }
     }
     return h.Final();
 }

@@ -415,7 +415,8 @@ private:
     // The jobs a task instance's rules declare, each an engine job that
     // depends on the jobs whose outputs it reads (ENGINE-004, ENGINE-005).
     void addJobs(JobContext& ctx, const std::string& name, const dsl::TaskDef& def, const dsl::BoundParams& params,
-                 const dsl::Config& cfg, const dsl::TaskEvaluation& te, const std::set<std::string>& reads) {
+                 const dsl::Config& cfg, const dsl::TaskEvaluation& te, const std::set<std::string>& reads,
+                 const std::map<std::string, ToolFiles>& tools) {
         std::vector<std::pair<std::string, dsl::Value>> configReads;
         for (const auto& r : reads) configReads.emplace_back(r, cfg.attrs.at(r));
         bool requested;
@@ -439,6 +440,16 @@ private:
                     if (!seg.producer.empty()) producers.insert(seg.producer);
                 }
             }
+            // Its tools' files, and the jobs that produce them (DSL-008).
+            std::map<std::string, ToolFiles> jobTools;
+            for (const auto& t : job.tools) {
+                auto it = tools.find(t);
+                if (it == tools.end()) continue;
+                jobTools[t] = it->second;
+                for (const auto& f : it->second.files) {
+                    if (!f.producer.empty()) producers.insert(f.producer);
+                }
+            }
             {
                 std::lock_guard lock(mu_);
                 for (const auto& p : producers) deps.push_back(producers_.at(p));
@@ -453,6 +464,7 @@ private:
             req.config = &cfg;
             req.env = te.env;
             req.out_dir = outDir;
+            req.tools = std::move(jobTools);
             JobId added = ctx.build().Add(JobSpec{"job", display, deps, [this, req, job_copy, producers, fps, fpsMu, name, k](JobContext&) mutable -> JobError {
                 req.job = job_copy.get();
                 {
@@ -593,6 +605,38 @@ private:
         return dsl::Value::Map(std::move(entries));
     }
 
+    // The files of a tool task's bin artifact, and which one its program
+    // field names (DSL-008).
+    static std::variant<ToolFiles, std::string> toolFiles(const dsl::ToolRef& t, const std::string& inst,
+                                                          const std::map<std::string, dsl::ArtifactFields>& exports) {
+        std::string where = std::format("{}:{}:{}: the tool \"{}\" runs the task \"{}\"", t.dep.file, t.dep.pos.line, t.dep.pos.col, t.name, t.dep.task);
+        auto bin = exports.find("bin");
+        if (bin == exports.end()) return std::format("{}, which has no bin artifact (in {})", where, inst);
+        auto prog = bin->second.find("program");
+        if (prog == bin->second.end()) return std::format("{}, whose bin artifact has no program (in {})", where, inst);
+        ToolFiles tf;
+        const dsl::Value& p = prog->second;
+        if (p.kind == dsl::Value::Kind::path) {
+            tf.program = p;
+        } else if (p.kind == dsl::Value::Kind::list && p.items.size() == 1 && p.items[0].kind == dsl::Value::Kind::path) {
+            tf.program = p.items[0];
+        } else if (p.kind == dsl::Value::Kind::list) {
+            return std::format("{}, whose bin artifact's program names {} files instead of one (in {})", where, p.items.size(), inst);
+        } else {
+            return std::format("{}, whose bin artifact's program is {}, not a path (in {})", where, p.TypeName(), inst);
+        }
+        std::function<void(const dsl::Value&)> collect = [&](const dsl::Value& v) {
+            if (v.kind == dsl::Value::Kind::path) {
+                if (std::find(tf.files.begin(), tf.files.end(), v) == tf.files.end()) tf.files.push_back(v);
+            } else if (v.kind == dsl::Value::Kind::list) {
+                for (const auto& item : v.items) collect(item);
+            }
+        };
+        collect(tf.program);
+        for (const auto& [field, v] : bin->second) collect(v);
+        return tf;
+    }
+
     JobError instantiateOrFail(JobContext& ctx, const dsl::TaskDef& def, const dsl::BoundParams& params, const dsl::Config& cfg,
                                const std::string& name) {
         std::set<std::string> reads;
@@ -674,16 +718,29 @@ private:
             dedupe(visible);
             inst.visible = std::move(visible);
         }
-        if (opts_.run_jobs) addJobs(ctx, name, def, params, cfg, te, reads);
+        // Its tools: the executables in their tasks' bin artifacts (DSL-008).
+        std::map<std::string, ToolFiles> tools;
+        for (const auto& t : te.tools) {
+            if (auto e = resolveDep(t.dep)) return e;
+            std::string inst = resolved.back().name;
+            std::lock_guard lock(mu_);
+            for (;;) {
+                auto st = instances_.at(inst).state;
+                if (st == Instance::State::failed) return std::format("the tool \"{}\" of \"{}\" failed", inst, name);
+                if (st == Instance::State::evaluated) break;
+                changed_.Wait();
+            }
+            auto tf = toolFiles(t, inst, instances_.at(inst).exports);
+            if (auto* e = std::get_if<std::string>(&tf)) return *e;
+            tools[t.name] = std::get<ToolFiles>(tf);
+        }
+        if (opts_.run_jobs) addJobs(ctx, name, def, params, cfg, te, reads, tools);
         {
             // Evaluated, and its jobs exist, so tasks that read its
             // artifacts can depend on them.
             std::lock_guard lock(mu_);
             instances_.at(name).state = Instance::State::evaluated;
             changed_.Broadcast();
-        }
-        for (const auto& t : te.tools) {  // a tool is a dependency (DSL-008)
-            if (auto e = resolveDep(t.dep)) return e;
         }
         return std::nullopt;
     }

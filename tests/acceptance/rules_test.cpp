@@ -37,6 +37,13 @@ const char* standIns = R"(rule library {
     run     = ["ar"] + defines + sources
   }
 }
+rule executable {
+  job {
+    outputs = ["protoc"]
+    run     = ["cc"]
+  }
+  export bin { program = outputs("protoc") }
+}
 rule tidy {
   param defines: list<string> = []
   job {
@@ -67,7 +74,7 @@ config linux-amd64-gcc {
 )");
         write("build/rules/protobuf.rules", protobufRule);
         write("build/rules/standins.rules", standIns);
-        write("protoc/jolt.build", "task protoc {\n}\n");
+        write("protoc/jolt.build", "task protoc {\n  use rule.executable\n}\n");
         write("api/proto/a.proto", "");
         write("api/proto/b.proto", "");
     }
@@ -172,6 +179,26 @@ TEST_F(RulesTest, DSL008_S05_UndeclaredNameIsAnError) {
     EXPECT_EQ(r.exit_code, 1);
     EXPECT_NE(errors(r).find("api/jolt.build:4:"), std::string::npos) << errors(r);
     EXPECT_NE(errors(r).find("\"sorces\""), std::string::npos) << errors(r);
+}
+
+TEST_F(RulesTest, DSL008_S09_ToolTaskWithoutBinArtifactIsAnError) {
+    write("protoc/jolt.build", "task protoc {\n  use rule.tidy\n}\n");
+    write("api/jolt.build", "task api {\n  use rule.protobuf { protos = glob(\"proto/*.proto\") }\n}\n");
+    auto r = run({"api"});
+    EXPECT_EQ(r.exit_code, 1);
+    EXPECT_NE(errors(r).find("build/rules/protobuf.rules:3:"), std::string::npos) << errors(r);
+    EXPECT_NE(errors(r).find("the tool \"protoc\" runs the task \"protoc\", which has no bin artifact"), std::string::npos) << errors(r);
+    for (const auto& i : r.instances) EXPECT_TRUE(i.fingerprints.empty()) << i.name;  // no job ran
+}
+
+TEST_F(RulesTest, DSL008_S10_BinArtifactWithoutProgramIsAnError) {
+    write("protoc/jolt.build", "task protoc {\n  export bin { files = [\"protoc.sh\"] }\n}\n");
+    write("api/jolt.build", "task api {\n  use rule.protobuf { protos = glob(\"proto/*.proto\") }\n}\n");
+    auto r = run({"api"});
+    EXPECT_EQ(r.exit_code, 1);
+    EXPECT_NE(errors(r).find("build/rules/protobuf.rules:3:"), std::string::npos) << errors(r);
+    EXPECT_NE(errors(r).find("the tool \"protoc\" runs the task \"protoc\", whose bin artifact has no program"), std::string::npos)
+        << errors(r);
 }
 
 TEST_F(RulesTest, DSL008_RulesDeclaringOneParamWithDifferentTypesAreAnError) {

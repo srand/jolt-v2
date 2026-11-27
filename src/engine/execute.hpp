@@ -20,6 +20,13 @@
 
 namespace jolt::engine {
 
+// The bin artifact of a tool's task (DSL-008): every file in it, the
+// executable among them.
+struct ToolFiles {
+    dsl::Value program;              // a path: a workspace file or another job's output
+    std::vector<dsl::Value> files;   // the program and every other file of the artifact
+};
+
 struct RunRequest {
     const dsl::DeclaredJob* job = nullptr;
     std::string name;     // as ENGINE-006 shows it: <task instance> <kind> <first output>
@@ -29,6 +36,7 @@ struct RunRequest {
     const dsl::Config* config = nullptr;
     std::vector<std::string> env;                 // declared variables (DSL-003)
     std::map<std::string, ident::Digest> producers;  // fingerprints of the jobs it reads outputs of, by job id
+    std::map<std::string, ToolFiles> tools;          // the tools its commands run, by name
     // Where its outputs go if it produces a requested artifact (ENGINE-004).
     std::optional<std::filesystem::path> out_dir;
 };

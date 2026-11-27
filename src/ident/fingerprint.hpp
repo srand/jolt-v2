@@ -68,6 +68,15 @@ struct GeneratedInput {
     std::string path;
 };
 
+// A tool a job's commands run (DSL-008): the files of its task's bin
+// artifact, and which of them is the executable.
+struct ToolInfluence {
+    std::string name;
+    std::string program;                  // its path among the files
+    std::vector<GeneratedInput> generated;  // files other jobs produce, any order
+    std::vector<FileId> files;            // workspace files, any order
+};
+
 struct JobInfluences {
     int format_version = FormatVersion;
     std::string kind;                          // job, cxx.compile, ...
@@ -83,6 +92,7 @@ struct JobInfluences {
     std::vector<std::string> outputs;          // in order
     std::vector<std::pair<std::string, std::string>> env;    // declared variables and their values, any order
     std::vector<std::pair<std::string, Digest>> hosts;       // host programs: name and executable hash, any order
+    std::vector<ToolInfluence> tools;                         // any order
 };
 
 Digest Fingerprint(const JobInfluences& j);

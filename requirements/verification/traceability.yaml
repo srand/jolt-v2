@@ -135,9 +135,12 @@ requirements:
       - src/dsl/rules.hpp
       - src/dsl/rules.cpp
       - src/engine/session.cpp
+      - src/engine/execute.cpp
     evidence:
       - kind: acceptance
         ref: tests/acceptance/rules_test.cpp#RulesTest.DSL008
+      - kind: acceptance
+        ref: tests/acceptance/tools_test.cpp#ToolsTest.DSL008
   - id: DSL-009
     implementation:
       - src/dsl/rules.hpp
