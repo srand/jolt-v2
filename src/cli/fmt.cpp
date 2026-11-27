@@ -74,19 +74,9 @@ std::variant<std::vector<std::string>, std::string> workspaceFiles(const stdfs::
 
 }  // namespace
 
-int Fmt(std::span<const std::string> args, const stdfs::path& cwd, io::Writer& out, io::Writer& err) {
-    bool check = false;
-    std::vector<std::string> paths;
-    for (const auto& a : args) {
-        if (a == "--check") {
-            check = true;
-        } else if (a.starts_with("-")) {
-            fmt::Println(err, "jolt fmt: unknown option {}", a);
-            return 2;
-        } else {
-            paths.push_back(a);
-        }
-    }
+int Fmt(const FmtOptions& fo, const stdfs::path& cwd, io::Writer& out, io::Writer& err) {
+    bool check = fo.check;
+    std::vector<std::string> paths = fo.paths;
     if (paths.empty()) {
         auto files = workspaceFiles(cwd);
         if (auto* e = std::get_if<std::string>(&files)) {

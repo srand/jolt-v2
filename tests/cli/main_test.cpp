@@ -1,0 +1,61 @@
+// Tests of the jolt command line (ADR-0011).
+#include "cli/main.hpp"
+
+#include <gopp/bytes.hpp>
+
+#include <gtest/gtest.h>
+
+#include <filesystem>
+
+namespace {
+
+struct Run {
+    int code;
+    std::string out, err;
+};
+
+Run run(std::vector<std::string> args) {
+    gopp::bytes::Buffer out, err;
+    int code = jolt::cli::Main(std::move(args), std::filesystem::temp_directory_path(), out, err);
+    return {code, out.String().str(), err.String().str()};
+}
+
+}  // namespace
+
+TEST(CLI, HelpListsTheCommands) {
+    auto r = run({"--help"});
+    EXPECT_EQ(r.code, 0);
+    EXPECT_NE(r.out.find("build"), std::string::npos) << r.out;
+    EXPECT_NE(r.out.find("fmt"), std::string::npos) << r.out;
+}
+
+TEST(CLI, BuildHelpShowsItsFlags) {
+    auto r = run({"build", "--help"});
+    EXPECT_EQ(r.code, 0);
+    EXPECT_NE(r.out.find("--keep-going"), std::string::npos) << r.out;
+}
+
+TEST(CLI, ENGINE003_UnknownCommandExitsWith2) {
+    auto r = run({"bild"});
+    EXPECT_EQ(r.code, 2);
+    EXPECT_NE(r.err.find("unknown command"), std::string::npos) << r.err;
+}
+
+TEST(CLI, ENGINE003_UnknownFlagExitsWith2) {
+    auto r = run({"build", "--frobnicate"});
+    EXPECT_EQ(r.code, 2);
+    EXPECT_NE(r.err.find("unknown flag"), std::string::npos) << r.err;
+}
+
+TEST(CLI, ShortFlagForKeepGoingIsAccepted) {
+    // No workspace in the temp directory: the build itself fails before it starts.
+    auto r = run({"build", "-k", "app"});
+    EXPECT_EQ(r.code, 2);
+    EXPECT_NE(r.err.find("no jolt.workspace"), std::string::npos) << r.err;
+}
+
+TEST(CLI, CompletionScriptsAreAvailable) {
+    auto r = run({"completion", "bash"});
+    EXPECT_EQ(r.code, 0);
+    EXPECT_NE(r.out.find("bash completion"), std::string::npos);
+}

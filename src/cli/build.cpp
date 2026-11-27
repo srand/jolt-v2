@@ -8,19 +8,11 @@ namespace jolt::cli {
 
 using namespace gopp;
 
-int Build(std::span<const std::string> args, const std::filesystem::path& cwd, io::Writer& out, io::Writer& err) {
+int Build(const BuildOptions& bo, const std::filesystem::path& cwd, io::Writer& out, io::Writer& err) {
     engine::SessionOptions opts;
     opts.cwd = cwd;
-    for (const auto& a : args) {
-        if (a == "--keep-going") {
-            opts.keep_going = true;
-        } else if (a.starts_with("-")) {
-            fmt::Println(err, "jolt build: unknown option {}", a);
-            return 2;
-        } else {
-            opts.requests.push_back(a);
-        }
-    }
+    opts.keep_going = bo.keep_going;
+    opts.requests = bo.requests;
     opts.print = [&out](const std::string& text) { fmt::Print(out, "{}", text); };
     engine::SessionResult r = engine::RunSession(opts);
     for (const auto& n : r.notes) fmt::Println(err, "{}", n);

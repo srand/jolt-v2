@@ -4,15 +4,18 @@
 #include <gopp/io.hpp>
 
 #include <filesystem>
-#include <span>
+#include <vector>
 #include <string>
 
 namespace jolt::cli {
 
-// Runs jolt build with its arguments (after "build"), from directory cwd.
-// Returns the exit code (ENGINE-003): 0 succeeded, 1 failed, 2 for an error
-// before the build starts.
-int Build(std::span<const std::string> args, const std::filesystem::path& cwd, gopp::io::Writer& out,
-          gopp::io::Writer& err);
+struct BuildOptions {
+    std::vector<std::string> requests;  // build requests, as lib:debug=true@linux-amd64-gcc
+    bool keep_going = false;            // --keep-going (ENGINE-003)
+};
+
+// Runs jolt build from directory cwd. Returns the exit code (ENGINE-003):
+// 0 succeeded, 1 failed, 2 for an error before the build starts.
+int Build(const BuildOptions& opts, const std::filesystem::path& cwd, gopp::io::Writer& out, gopp::io::Writer& err);
 
 }  // namespace jolt::cli

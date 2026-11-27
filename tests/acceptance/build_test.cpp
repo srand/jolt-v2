@@ -1,6 +1,6 @@
 // End-to-end tests of jolt build, run in-process on real workspaces: the
 // scenarios that jolt build can already carry out.
-#include "cli/build.hpp"
+#include "cli/main.hpp"
 #include "engine/session.hpp"
 
 #include <gopp/bytes.hpp>
@@ -35,7 +35,8 @@ protected:
     int build(std::vector<std::string> args = {}, fs::path cwd = {}) {
         out = gopp::bytes::Buffer();
         err = gopp::bytes::Buffer();
-        return jolt::cli::Build(args, cwd.empty() ? ws : cwd, out, err);
+        args.insert(args.begin(), "build");
+        return jolt::cli::Main(args, cwd.empty() ? ws : cwd, out, err);
     }
     std::string errors() { return err.String().str(); }
 };

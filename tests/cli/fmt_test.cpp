@@ -1,5 +1,5 @@
 // Tests of jolt fmt (DSL-017) on real files.
-#include "cli/fmt.hpp"
+#include "cli/main.hpp"
 
 #include <gopp/bytes.hpp>
 
@@ -42,7 +42,8 @@ protected:
     int run(std::vector<std::string> args) {
         out = gopp::bytes::Buffer();
         err = gopp::bytes::Buffer();
-        return jolt::cli::Fmt(args, dir, out, err);
+        args.insert(args.begin(), "fmt");
+        return jolt::cli::Main(args, dir, out, err);
     }
     gopp::bytes::Buffer out, err;
 };
