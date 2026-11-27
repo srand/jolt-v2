@@ -55,6 +55,10 @@ struct DeclaredJob {
     std::vector<Value> run;       // arguments, each a string with placeholders and paths
     std::vector<std::string> tools;    // tool names its commands may use
     std::vector<std::string> hosts;    // host programs its commands may use
+    // For a primitive such as cxx.compile (CXX-004): its fields as
+    // evaluated, and for a compile, the language it compiles.
+    std::map<std::string, Value> fields;
+    std::string language;
 };
 
 // A tool declaration (DSL-008): tool <name> = task <dependency>.

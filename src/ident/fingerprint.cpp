@@ -2,8 +2,10 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <format>
 #include <fstream>
 #include <map>
@@ -271,7 +273,8 @@ struct TrialLink {
 
 TrialLink trialLink(const fs::path& cxx) {
     std::error_code ec;
-    fs::path dir = fs::temp_directory_path(ec) / std::format("jolt-toolchain-{}", ::getpid());
+    static std::atomic<unsigned> counter{0};  // several discoveries may run at once
+    fs::path dir = fs::temp_directory_path(ec) / std::format("jolt-toolchain-{}-{}", ::getpid(), counter++);
     fs::remove_all(dir, ec);
     fs::create_directories(dir, ec);
     std::ofstream(dir / "t.cpp") << "int main() { return 0; }\n";
@@ -322,6 +325,23 @@ std::variant<ToolchainSpec, std::string> DiscoverGnuToolchain(const std::string&
         if (std::find(spec.programs.begin(), spec.programs.end(), p) == spec.programs.end()) spec.programs.push_back(p);
     };
     addProgram(cxx);
+    spec.cxx = cxx;
+    // The C driver beside it: gcc for g++, clang for clang++ (CXX-004).
+    std::string name = cxx.filename().string();
+    for (auto [from, to] : {std::pair{"clang++", "clang"}, std::pair{"g++", "gcc"}}) {
+        if (auto at = name.find(from); at != std::string::npos) {
+            name.replace(at, std::strlen(from), to);
+            break;
+        }
+    }
+    auto cc = resolveProgram(cxx.parent_path() / name);
+    if (!cc) return std::format("{}: the C compiler {} isn't beside it", cxx.string(), name);
+    spec.cc = *cc;
+    addProgram(spec.cc);
+    auto ar = resolveProgram("ar");
+    if (!ar) return std::string("the archiver ar isn't found on PATH");
+    spec.ar = *ar;
+    addProgram(spec.ar);
     std::vector<const char*> progs = {"as", "ld"};
     if (kind == "gcc") progs = {"cc1", "cc1plus", "collect2", "as", "ld", "lto-wrapper", "liblto_plugin.so"};
     for (const char* prog : progs) {

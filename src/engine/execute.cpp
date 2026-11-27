@@ -62,6 +62,12 @@ std::variant<Executor::Toolchain, std::string> Executor::toolchain(const dsl::Co
         std::lock_guard lock(mu_);
         if (auto it = toolchains_.find(c.name); it != toolchains_.end()) return it->second;
     }
+    // One discovery at a time: the jobs that start together wait for it.
+    std::lock_guard discovering(discoverMu_);
+    {
+        std::lock_guard lock(mu_);
+        if (auto it = toolchains_.find(c.name); it != toolchains_.end()) return it->second;
+    }
     std::variant<Toolchain, std::string> result;
     std::string kind = c.attrs.at("toolchain").Plain();
     if (kind == "msvc") {
@@ -355,6 +361,14 @@ RunResult Executor::Run(const RunRequest& req) {
             case dsl::Segment::Kind::placeholder:
                 if (s.text == "out") {
                     arg += (stage / "out").string();
+                } else if (s.text == "tmp") {
+                    arg += (stage / "tmp").string();
+                } else if (s.text == "toolchain.cc") {
+                    arg += t.spec.cc.string();
+                } else if (s.text == "toolchain.cxx") {
+                    arg += t.spec.cxx.string();
+                } else if (s.text == "toolchain.ar") {
+                    arg += t.spec.ar.string();
                 } else if (s.text == "cpus") {
                     arg += cpusMarker;  // substituted below, once the CPUs are granted
                 } else if (s.text.starts_with("tool:") && toolExes.contains(s.text.substr(5))) {
@@ -380,6 +394,8 @@ RunResult Executor::Run(const RunRequest& req) {
                 {"USER", "jolt"},
                 {"LOGNAME", "jolt"}};
     for (const auto& [k, v] : inf.env) spec.env.emplace_back(k, v);
+    // Commands don't create the directories of their outputs.
+    for (const auto& o : job.outputs) fs::create_directories((stage / "out" / o).parent_path(), ec);
     spec.cwd = stage / "out";
     spec.tmp = stage / "tmp";
     spec.home = stage / "home";

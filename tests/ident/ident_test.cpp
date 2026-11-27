@@ -163,7 +163,7 @@ TEST_F(FingerprintTest, S05_SymbolicLinkInputIsIdentifiedByItsTargetString) {
 TEST_F(FingerprintTest, S06_ChangedSystemHeaderChangesTheToolchainIdentity) {
     write(dir, "bin/g++", "driver");
     write(dir, "include/stdio.h", "1");
-    ToolchainSpec spec{"gcc", "14.2.0", {dir / "bin/g++"}, {dir / "include"}, std::nullopt, {}};
+    ToolchainSpec spec{"gcc", "14.2.0", {dir / "bin/g++"}, {dir / "include"}, std::nullopt, {}, {}, {}, {}};
     auto a = std::get<Digest>(ToolchainIdentity(spec));
     write(dir, "include/stdio.h", "2");
     EXPECT_NE(Hex(std::get<Digest>(ToolchainIdentity(spec))), Hex(a));
@@ -173,7 +173,7 @@ TEST_F(FingerprintTest, S07_UnrelatedLibraryDoesntChangeTheToolchainIdentity) {
     write(dir, "bin/g++", "driver");
     write(dir, "include/stdio.h", "1");
     write(dir, "lib/libstdc++.so", "rt");
-    ToolchainSpec spec{"gcc", "14.2.0", {dir / "bin/g++"}, {dir / "include"}, std::nullopt, {dir / "lib/libstdc++.so"}};
+    ToolchainSpec spec{"gcc", "14.2.0", {dir / "bin/g++"}, {dir / "include"}, std::nullopt, {dir / "lib/libstdc++.so"}, {}, {}, {}};
     auto a = std::get<Digest>(ToolchainIdentity(spec));
     write(dir, "lib/libfoo.so", "unrelated");
     EXPECT_EQ(Hex(std::get<Digest>(ToolchainIdentity(spec))), Hex(a));
@@ -182,7 +182,7 @@ TEST_F(FingerprintTest, S07_UnrelatedLibraryDoesntChangeTheToolchainIdentity) {
 TEST_F(FingerprintTest, S08_ChangedCxxRuntimeChangesTheToolchainIdentity) {
     write(dir, "bin/g++", "driver");
     write(dir, "lib/libstdc++.so", "rt1");
-    ToolchainSpec spec{"gcc", "14.2.0", {dir / "bin/g++"}, {}, std::nullopt, {dir / "lib/libstdc++.so"}};
+    ToolchainSpec spec{"gcc", "14.2.0", {dir / "bin/g++"}, {}, std::nullopt, {dir / "lib/libstdc++.so"}, {}, {}, {}};
     auto a = std::get<Digest>(ToolchainIdentity(spec));
     write(dir, "lib/libstdc++.so", "rt2");
     EXPECT_NE(Hex(std::get<Digest>(ToolchainIdentity(spec))), Hex(a));

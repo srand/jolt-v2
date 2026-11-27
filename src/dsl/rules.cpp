@@ -1,6 +1,9 @@
 #include "dsl/rules.hpp"
 
+#include "cxx/primitives.hpp"
+
 #include <algorithm>
+#include <filesystem>
 #include <format>
 #include <set>
 
@@ -397,7 +400,11 @@ private:
     void job(const Stmt& s, const Scope& scope, RuleRun& run) {
         const std::string& file = run.def.file;
         std::string kind = s.label ? dottedName(*s.label) : std::string("job");
-        if (kind != "job") fail(file, s.pos, std::format("the primitive \"{}\" isn't implemented yet", kind));
+        if (cxx::IsPrimitive(kind)) {
+            primitiveJob(s, scope, run, kind);
+            return;
+        }
+        if (kind != "job") fail(file, s.pos, std::format("there is no primitive named \"{}\"", kind));
         DeclaredJob j;
         j.kind = kind;
         j.rule = run.def.name;
@@ -442,6 +449,89 @@ private:
             }
         }
         if (!hasRun) fail(file, s.pos, "a job needs run, the command it executes");
+        run.jobs.push_back(out_.jobs.size());
+        out_.jobs.push_back(std::move(j));
+    }
+
+    // A primitive job block, as job cxx.compile { source = p }: its fields
+    // are type-checked like params, and it becomes a job whose command the
+    // primitive makes (CXX-004).
+    void primitiveJob(const Stmt& s, const Scope& scope, RuleRun& run, const std::string& kind) {
+        const std::string& file = run.def.file;
+        const auto& decls = cxx::Fields(kind);
+        cxx::FieldValues fields;
+        for (const auto& f : s.body->stmts) {
+            if (f.kind != Stmt::Kind::assign || f.op != "=" || f.target.size() != 1) {
+                fail(file, f.pos, std::format("a {} job sets its fields, as {} = ...", kind, decls.front().name));
+            }
+            const std::string& name = f.target[0];
+            auto d = std::find_if(decls.begin(), decls.end(), [&](const cxx::FieldDecl& x) { return x.name == name; });
+            if (d == decls.end()) {
+                std::string names;
+                for (const auto& x : decls) names += (names.empty() ? "" : ", ") + x.name;
+                fail(file, f.pos, std::format("{} has no field \"{}\"; its fields are {}", kind, name, names));
+            }
+            if (fields.contains(name)) fail(file, f.pos, std::format("the field \"{}\" is set twice", name));
+            auto r = Evaluate(*f.value, scope, ruleContext(run), d->type);  // with outputs(), for archives and links
+            if (auto* err = std::get_if<EvalError>(&r)) throw Fail{*err};
+            Value v = std::get<Value>(r);
+            if (!d->allowed.empty()) {
+                if (!v.IsPlainString() || std::find(d->allowed.begin(), d->allowed.end(), v.Plain()) == d->allowed.end()) {
+                    std::string allowed;
+                    for (const auto& a : d->allowed) allowed += (allowed.empty() ? "" : ", ") + std::format("\"{}\"", a);
+                    fail(file, f.value->pos, std::format("{} can't be {}; it is one of {}", name, v.String(), allowed));
+                }
+            }
+            fields.emplace(name, std::move(v));
+        }
+        for (const auto& d : decls) {
+            if (d.required && !fields.contains(d.name)) fail(file, s.pos, std::format("a {} job needs the field \"{}\"", kind, d.name));
+        }
+
+        cxx::Context ctx;
+        ctx.toolchain = config_->attrs.at("toolchain").Plain();
+        ctx.target_os = config_->attrs.at("os").Plain();
+        ctx.task_dir = std::filesystem::path(t_.file).parent_path().generic_string();
+        auto addHeaders = [&](const Value* v) {
+            if (!v || v->kind != Value::Kind::list) return;
+            for (const auto& h : v->items) {
+                if (h.kind == Value::Kind::path) ctx.candidate_headers.push_back(h);
+            }
+        };
+        addHeaders(scope.Find("headers"));
+        for (const auto& [art, fieldsOf] : deps_.entries) {
+            if (art != "headers") continue;
+            for (const auto& [name, v] : fieldsOf.entries) {
+                if (name == "files") addHeaders(&v);
+            }
+        }
+        ctx.object_language = [this](const Value& o) -> std::optional<std::string> {
+            for (const auto& j : out_.jobs) {
+                if (j.id == o.producer && !j.language.empty()) return j.language;
+            }
+            return std::nullopt;
+        };
+        auto cmd = cxx::Translate(kind, fields, ctx);
+        if (auto* e = std::get_if<std::string>(&cmd)) fail(file, s.pos, *e);
+        auto& c = std::get<cxx::Command>(cmd);
+        for (const auto& o : c.outputs) {
+            auto norm = ResolvePath("", o);
+            if (!norm || norm->empty()) fail(file, s.pos, std::format("the output \"{}\" must stay inside the job's ${{out}}", o));
+        }
+
+        DeclaredJob j;
+        j.kind = kind;
+        j.rule = run.def.name;
+        j.file = file;
+        j.pos = s.pos;
+        j.id = std::format("{}{}#{}", prefix_, run.def.name, out_.jobs.size());
+        j.tools = run.tools;
+        j.hosts = run.hosts;
+        j.inputs = std::move(c.inputs);
+        j.outputs = std::move(c.outputs);
+        j.run = std::move(c.run);
+        j.fields = std::move(fields);
+        j.language = c.language;
         run.jobs.push_back(out_.jobs.size());
         out_.jobs.push_back(std::move(j));
     }

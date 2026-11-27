@@ -77,6 +77,7 @@ private:
     std::function<void(const std::string&)> print_;
 
     gopp::sync::Mutex mu_;
+    gopp::sync::Mutex discoverMu_;  // held while a toolchain is discovered
     std::map<std::string, std::variant<Toolchain, std::string>> toolchains_;  // by configuration name
     std::map<std::string, std::vector<std::filesystem::path>> libs_;          // shared libraries of an executable
 

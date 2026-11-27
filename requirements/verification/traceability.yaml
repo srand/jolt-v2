@@ -215,3 +215,15 @@ requirements:
         ref: tests/engine/cpus_test.cpp#SANDBOX002
       - kind: integration
         ref: tests/sandbox/sandbox_test.cpp#SandboxTest
+  - id: CXX-004
+    implementation:
+      - src/cxx/primitives.hpp
+      - src/cxx/primitives.cpp
+      - src/dsl/rules.cpp
+      - src/engine/execute.cpp
+      - src/ident/fingerprint.cpp
+    evidence:
+      - kind: unit
+        ref: tests/cxx/primitives_test.cpp#CXX004
+      - kind: acceptance
+        ref: tests/acceptance/cxx_test.cpp#CxxTest.CXX004

@@ -35,10 +35,11 @@ std::variant<FileId, std::string> IdentifyFile(const std::filesystem::path& root
 struct ToolchainSpec {
     std::string kind;     // gcc, clang or msvc
     std::string version;  // as the driver reports it
-    std::vector<std::filesystem::path> programs;      // the driver and every program it runs
+    std::vector<std::filesystem::path> programs;      // the drivers, the archiver and every program they run
     std::vector<std::filesystem::path> include_dirs;  // its default include directories
     std::optional<std::filesystem::path> sysroot;
     std::vector<std::filesystem::path> runtime_files; // C and C++ runtime files it links with
+    std::filesystem::path cc, cxx, ar;                // the C and C++ drivers and the archiver, among programs
 };
 
 std::variant<Digest, std::string> ToolchainIdentity(const ToolchainSpec& spec);
