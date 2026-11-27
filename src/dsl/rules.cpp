@@ -451,17 +451,23 @@ private:
                 fail(file, f.pos, "a job block sets inputs, outputs and run, as inputs = [p]");
             }
             const std::string& field = f.target[0];
+            // With outputs(): a job can read the outputs of the rule's earlier jobs.
+            auto evalField = [&](std::optional<ValueType> t) {
+                auto r = Evaluate(*f.value, scope, ruleContext(run), t);
+                if (auto* err = std::get_if<EvalError>(&r)) throw Fail{*err};
+                return std::get<Value>(r);
+            };
             if (field == "inputs") {
-                j.inputs = eval(*f.value, scope, file, ValueType::ListOf(ValueType::Of(ValueType::Kind::path))).items;
+                j.inputs = evalField(ValueType::ListOf(ValueType::Of(ValueType::Kind::path))).items;
             } else if (field == "outputs") {
-                for (const auto& o : eval(*f.value, scope, file, ValueType::ListOf(ValueType::Of(ValueType::Kind::string))).items) {
+                for (const auto& o : evalField(ValueType::ListOf(ValueType::Of(ValueType::Kind::string))).items) {
                     if (!o.IsPlainString()) fail(file, f.value->pos, "outputs are plain paths relative to ${out}, without placeholders");
                     auto norm = ResolvePath("", o.Plain());
                     if (!norm || norm->empty()) fail(file, f.value->pos, std::format("the output \"{}\" must stay inside the job's ${{out}}", o.Plain()));
                     j.outputs.push_back(*norm);
                 }
             } else if (field == "run") {
-                Value v = eval(*f.value, scope, file);
+                Value v = evalField(std::nullopt);
                 if (v.kind != Value::Kind::list || v.items.empty()) fail(file, f.value->pos, "run is a non-empty list of arguments, as run = [\"${protoc}\", p]");
                 for (auto& a : v.items) {
                     if (a.kind == Value::Kind::string) {

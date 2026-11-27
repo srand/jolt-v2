@@ -182,3 +182,45 @@ TEST(ENGINE003, KeepGoingNeverStops) {
     b.Run();
     EXPECT_EQ(calls, 0);
 }
+
+TEST(ENGINE004, AJobCanHandItsDependentsToAnotherJob) {
+    Build b(Options{.keep_going = false, .on_stop = {}});
+    std::vector<std::string> order;
+    gopp::sync::Mutex mu;
+    auto log = [&](const std::string& s) {
+        std::lock_guard lock(mu);
+        order.push_back(s);
+    };
+    JobId lookup = b.Add(job("lookup", [&](JobContext& ctx) {
+        JobId exec = ctx.build().Add(job("exec", [&](JobContext&) {
+            sleepMs(30);
+            log("exec");
+            return JobError{};
+        }));
+        ctx.HandOver(exec);
+        return JobError{};
+    }));
+    b.Add(job("consumer", [&](JobContext& ctx) {
+        log("consumer");
+        // Added after the hand-over: it waits for exec too.
+        ctx.build().Add(job("late", [&](JobContext&) {
+            log("late");
+            return JobError{};
+        }, {lookup}));
+        return JobError{};
+    }, {lookup}));
+    EXPECT_TRUE(b.Run().succeeded);
+    EXPECT_EQ(order, (std::vector<std::string>{"exec", "consumer", "late"}));
+}
+
+TEST(ENGINE004, AFailedHandOverTargetCancelsTheDependents) {
+    Build b(Options{.keep_going = true, .on_stop = {}});
+    JobId lookup = b.Add(job("lookup", [](JobContext& ctx) {
+        ctx.HandOver(ctx.build().Add(job("exec", [](JobContext&) { return JobError{"boom"}; })));
+        return JobError{};
+    }));
+    b.Add(job("consumer", {}, {lookup}));
+    Report r = b.Run();
+    EXPECT_EQ(r.failed_jobs, 1u);
+    EXPECT_EQ(stateOf(b, "consumer"), State::cancelled);
+}

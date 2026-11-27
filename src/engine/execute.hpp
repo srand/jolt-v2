@@ -38,8 +38,7 @@ struct RunRequest {
     std::vector<std::string> env;                 // declared variables (DSL-003)
     std::map<std::string, ident::Digest> producers;  // fingerprints of the jobs it reads outputs of, by job id
     std::map<std::string, ToolFiles> tools;          // the tools its commands run, by name
-    // Where its outputs go if it produces a requested artifact (ENGINE-004).
-    std::optional<std::filesystem::path> out_dir;
+    bool lookup_only = false;  // fingerprint and look up, but don't execute (ENGINE-004)
 };
 
 struct RunResult {

@@ -28,6 +28,10 @@ public:
     JobContext(Build& b, JobId self) : build_(b), self_(self) {}
     Build& build() { return build_; }
     JobId self() const { return self_; }
+    // When this job succeeds, the jobs that depend on it, now or later,
+    // wait for job instead: as a lookup that misses hands its dependents to
+    // the job that executes (ENGINE-004).
+    void HandOver(JobId job);
 
 private:
     Build& build_;
@@ -101,7 +105,9 @@ private:
         JobSpec spec;
         std::vector<JobId> dependents;
         std::size_t waiting = 0;  // dependencies not yet succeeded
+        std::optional<JobId> handover;  // set by JobContext::HandOver
     };
+    friend class JobContext;
 
     Options opts_;
     mutable gopp::sync::Mutex mu_;
@@ -112,6 +118,8 @@ private:
     bool stopped_ = false;    // a job failed, without keep_going
 
     void startReadyLocked();
+    void handOver(JobId from, JobId to);
+    JobId targetLocked(JobId id) const;  // a succeeded job's hand-over target, followed to the end
     void finish(JobId id, JobError err);
     bool finishLocked(JobId id, JobError err);
     void cancelLocked(JobId id);

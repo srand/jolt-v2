@@ -167,6 +167,20 @@ private:
         enum class State { pending, evaluated, failed } state = State::pending;
         std::map<std::string, dsl::ArtifactFields> exports;  // its own named artifacts
         std::map<std::string, dsl::ArtifactFields> visible;  // what tasks that require it see (DSL-009)
+        fs::path out_dir;      // .jolt/out/<config>/<task> (ENGINE-004)
+        std::string task_dir;  // its recipe's directory in the workspace
+        bool placed = false;   // its artifacts' placement jobs exist
+    };
+
+    // A job a rule declared, added to the build only once it is needed
+    // (ENGINE-004).
+    struct Declared {
+        RunRequest req;
+        std::shared_ptr<dsl::DeclaredJob> job;
+        std::set<std::string> producers;  // the jobs whose outputs it reads, by id
+        std::string instance;
+        std::size_t index = 0;            // among its instance's jobs
+        std::optional<JobId> engine;      // once added
     };
 
     const SessionOptions& opts_;
@@ -188,7 +202,7 @@ private:
     std::map<std::string, std::set<std::string>> edges_;  // instance -> instances it requires
     std::map<std::string, dsl::Config> derived_;          // configurations made for [config = exec]
     std::optional<dsl::Config> host_;
-    std::map<std::string, JobId> producers_;  // engine jobs of declared jobs, by their build-wide id
+    std::map<std::string, Declared> declared_;  // declared jobs, by their build-wide id
     std::shared_ptr<std::map<std::string, ident::Digest>> fps_ = std::make_shared<std::map<std::string, ident::Digest>>();
     std::shared_ptr<gopp::sync::Mutex> fpsMu_ = std::make_shared<gopp::sync::Mutex>();
     std::vector<std::string> notes_;
@@ -406,7 +420,10 @@ private:
             }
         }
         if (auto it = instances_.find(name); it != instances_.end()) {
-            if (requested) it->second.requested = true;
+            if (requested && !it->second.requested) {
+                it->second.requested = true;
+                placeArtifacts(name);
+            }
             return Resolved{name, {}};
         }
         std::size_t depth = parent ? parent->depth + 1 : 1;
@@ -429,77 +446,185 @@ private:
         return Resolved{name, {}};
     }
 
-    // The jobs a task instance's rules declare, each an engine job that
-    // depends on the jobs whose outputs it reads (ENGINE-004, ENGINE-005).
-    void addJobs(JobContext& ctx, const std::string& name, const dsl::TaskDef& def, const dsl::BoundParams& params,
-                 const dsl::Config& cfg, const dsl::TaskEvaluation& te, const std::set<std::string>& reads,
-                 const std::map<std::string, ToolFiles>& tools) {
+    // Records the jobs a task instance's rules declare (ENGINE-004,
+    // ENGINE-005).
+    void declareJobs(const std::string& name, const dsl::TaskDef& def, const dsl::BoundParams& params, const dsl::Config& cfg,
+                     const dsl::TaskEvaluation& te, const std::set<std::string>& reads, const std::map<std::string, ToolFiles>& tools) {
         std::vector<std::pair<std::string, dsl::Value>> configReads;
         for (const auto& r : reads) configReads.emplace_back(r, cfg.attrs.at(r));
-        bool requested;
-        {
-            std::lock_guard lock(mu_);
-            requested = instances_.at(name).requested;
-        }
-        std::optional<fs::path> outDir;
-        if (requested) outDir = root_ / ".jolt" / "out" / encode(cfg.name) / outName(def, params, cfg);
-        auto fps = fps_;
-        auto fpsMu = fpsMu_;
         for (std::size_t k = 0; k < te.jobs.size(); ++k) {
             const auto& job = te.jobs[k];
-            std::vector<JobId> deps;
-            std::set<std::string> producers;
+            Declared d;
             for (const auto& in : job.inputs) {
-                if (!in.producer.empty()) producers.insert(in.producer);
+                if (!in.producer.empty()) d.producers.insert(in.producer);
             }
             for (const auto& a : job.run) {
                 for (const auto& seg : a.segments) {
-                    if (!seg.producer.empty()) producers.insert(seg.producer);
+                    if (!seg.producer.empty()) d.producers.insert(seg.producer);
                 }
             }
             // Its tools' files, and the jobs that produce them (DSL-008).
-            std::map<std::string, ToolFiles> jobTools;
             for (const auto& t : job.tools) {
                 auto it = tools.find(t);
                 if (it == tools.end()) continue;
-                jobTools[t] = it->second;
+                d.req.tools[t] = it->second;
                 for (const auto& f : it->second.files) {
-                    if (!f.producer.empty()) producers.insert(f.producer);
+                    if (!f.producer.empty()) d.producers.insert(f.producer);
                 }
             }
-            {
-                std::lock_guard lock(mu_);
-                for (const auto& p : producers) deps.push_back(producers_.at(p));
-            }
-            std::string display = std::format("{} {} {}", name, job.kind, job.outputs.empty() ? std::string() : job.outputs.front());
-            auto job_copy = std::make_shared<dsl::DeclaredJob>(job);
-            RunRequest req;
-            req.name = display;
-            req.task = def.name;
-            req.params = params;
-            req.config_reads = configReads;
-            req.config = &cfg;
-            req.env = te.env;
-            req.out_dir = outDir;
-            req.tools = std::move(jobTools);
-            JobId added = ctx.build().Add(JobSpec{"job", display, deps, [this, req, job_copy, producers, fps, fpsMu, name, k](JobContext&) mutable -> JobError {
-                req.job = job_copy.get();
+            d.req.name = std::format("{} {} {}", name, job.kind, job.outputs.empty() ? std::string() : job.outputs.front());
+            d.req.task = def.name;
+            d.req.params = params;
+            d.req.config_reads = configReads;
+            d.req.config = &cfg;
+            d.req.env = te.env;
+            d.job = std::make_shared<dsl::DeclaredJob>(job);
+            d.instance = name;
+            d.index = k;
+            std::lock_guard lock(mu_);
+            declared_.insert_or_assign(job.id, std::move(d));
+        }
+    }
+
+    // Adds the declared job to the build if it isn't there yet, after the
+    // jobs whose outputs it reads, which become needed too (ENGINE-004).
+    // Called with mu_ held.
+    JobId need(const std::string& id) {
+        Declared& d = declared_.at(id);
+        if (d.engine) return *d.engine;
+        // Its lookup: a hit needs nothing else; a miss adds the job that
+        // executes it, after the lookups of the jobs it reads, and hands its
+        // dependents to it.
+        d.engine = build_.Add(JobSpec{"lookup", d.req.name, {}, [this, id](JobContext& ctx) -> JobError {
+            auto fp = fingerprintOf(id);
+            if (auto* e = std::get_if<std::string>(&fp)) return *e;
+            if (cache_->Has(ident::Hex(std::get<ident::Digest>(fp)))) return std::nullopt;
+            std::lock_guard lock(mu_);
+            const Declared& dd = declared_.at(id);
+            std::vector<JobId> deps;
+            for (const auto& p : dd.producers) deps.push_back(need(p));
+            JobId exec = build_.Add(JobSpec{"job", dd.req.name, deps, [this, id](JobContext&) -> JobError {
+                RunRequest req;
+                std::shared_ptr<dsl::DeclaredJob> job;
+                std::set<std::string> producers;
                 {
-                    std::lock_guard lock(*fpsMu);
-                    for (const auto& p : producers) req.producers[p] = fps->at(p);
+                    std::lock_guard lock(mu_);
+                    const Declared& x = declared_.at(id);
+                    req = x.req;
+                    job = x.job;
+                    producers = x.producers;
+                }
+                req.job = job.get();
+                {
+                    std::lock_guard lock(*fpsMu_);
+                    for (const auto& p : producers) req.producers[p] = fps_->at(p);
                 }
                 RunResult r = executor_->Run(req);
-                if (r.error) return r.error;
-                std::lock_guard lock(*fpsMu);
-                (*fps)[job_copy->id] = r.fingerprint;
-                std::lock_guard l2(mu_);
-                auto& info = instances_.at(name).info;
-                if (info.fingerprints.size() <= k) info.fingerprints.resize(k + 1);
-                info.fingerprints[k] = ident::Hex(r.fingerprint);
+                return r.error;
+            }});
+            ctx.HandOver(exec);
+            return std::nullopt;
+        }});
+        return *d.engine;
+    }
+
+    // A declared job's fingerprint, from the fingerprints of the jobs it
+    // reads, which need neither looking up nor executing (IDENT-001).
+    std::variant<ident::Digest, std::string> fingerprintOf(const std::string& id) {
+        {
+            std::lock_guard lock(*fpsMu_);
+            if (auto it = fps_->find(id); it != fps_->end()) return it->second;
+        }
+        RunRequest req;
+        std::shared_ptr<dsl::DeclaredJob> job;
+        std::set<std::string> producers;
+        std::string instance;
+        std::size_t index = 0;
+        {
+            std::lock_guard lock(mu_);
+            const Declared& d = declared_.at(id);
+            req = d.req;
+            job = d.job;
+            producers = d.producers;
+            instance = d.instance;
+            index = d.index;
+        }
+        for (const auto& p : producers) {
+            auto fp = fingerprintOf(p);
+            if (auto* e = std::get_if<std::string>(&fp)) return *e;
+            req.producers[p] = std::get<ident::Digest>(fp);
+        }
+        req.job = job.get();
+        req.lookup_only = true;
+        RunResult r = executor_->Run(req);
+        if (r.error) return *r.error;
+        {
+            std::lock_guard lock(*fpsMu_);
+            (*fps_)[id] = r.fingerprint;
+        }
+        std::lock_guard lock(mu_);
+        auto& info = instances_.at(instance).info;
+        if (info.fingerprints.size() <= index) info.fingerprints.resize(index + 1);
+        info.fingerprints[index] = ident::Hex(r.fingerprint);
+        return r.fingerprint;
+    }
+
+    // The files of an artifact's fields: every path in them.
+    static void artifactFiles(const dsl::Value& v, std::vector<dsl::Value>& out) {
+        if (v.kind == dsl::Value::Kind::path) {
+            if (std::find(out.begin(), out.end(), v) == out.end()) out.push_back(v);
+        } else if (v.kind == dsl::Value::Kind::list) {
+            for (const auto& item : v.items) artifactFiles(item, out);
+        } else if (v.kind == dsl::Value::Kind::map) {
+            for (const auto& [k, item] : v.entries) artifactFiles(item, out);
+        }
+    }
+
+    // Once a requested instance is evaluated, the jobs that produce its
+    // named artifacts are needed, and each artifact is placed at
+    // .jolt/out/<config>/<task>/<artifact>/ when they are done (ENGINE-004).
+    // Called with mu_ held.
+    void placeArtifacts(const std::string& name) {
+        Instance& inst = instances_.at(name);
+        if (!opts_.run_jobs || !inst.requested || inst.state != Instance::State::evaluated || inst.placed) return;
+        inst.placed = true;
+        for (const auto& [art, fields] : inst.exports) {
+            std::vector<dsl::Value> files;
+            for (const auto& [f, v] : fields) artifactFiles(v, files);
+            if (files.empty()) continue;
+            std::vector<JobId> deps;
+            for (const auto& f : files) {
+                if (!f.producer.empty()) deps.push_back(need(f.producer));
+            }
+            fs::path dir = inst.out_dir / encode(art);
+            std::string taskDir = inst.task_dir;
+            auto fps = fps_;
+            auto fpsMu = fpsMu_;
+            build_.Add(JobSpec{"fetch", name + " " + art, deps, [this, files, dir, taskDir, fps, fpsMu](JobContext&) -> JobError {
+                for (const auto& f : files) {
+                    // A generated file at its path in its producer's output
+                    // directory; a workspace file at its path in the task.
+                    if (!f.producer.empty()) {
+                        ident::Digest fp;
+                        {
+                            std::lock_guard lock(*fpsMu);
+                            fp = fps->at(f.producer);
+                        }
+                        if (auto e = cache_->ExtractFile(ident::Hex(fp), f.text, dir / f.text)) return e;
+                        continue;
+                    }
+                    // Directories, such as incpaths, describe the artifact; only files are placed.
+                    std::error_code dec;
+                    if (fs::is_directory(root_ / f.text, dec)) continue;
+                    fs::path rel = fs::path(f.text).lexically_relative(taskDir);
+                    if (rel.empty() || *rel.begin() == "..") rel = f.text;
+                    std::error_code ec;
+                    fs::create_directories((dir / rel).parent_path(), ec);
+                    fs::copy_file(root_ / f.text, dir / rel, fs::copy_options::overwrite_existing, ec);
+                    if (ec) return std::format("{}: {}", (dir / rel).string(), ec.message());
+                }
                 return std::nullopt;
             }});
-            std::lock_guard lock(mu_);
-            producers_[job.id] = added;
         }
     }
 
@@ -811,12 +936,16 @@ private:
             toolRefs.insert_or_assign(t.name, std::pair{t, inst});
         }
         if (auto e = checkToolUses(te, tools, toolRefs)) return e;
-        if (opts_.run_jobs) addJobs(ctx, name, def, params, cfg, te, reads, tools);
+        if (opts_.run_jobs) declareJobs(name, def, params, cfg, te, reads, tools);
         {
-            // Evaluated, and its jobs exist, so tasks that read its
-            // artifacts can depend on them.
+            // Evaluated, and its jobs are declared, so tasks that read its
+            // artifacts can need them.
             std::lock_guard lock(mu_);
-            instances_.at(name).state = Instance::State::evaluated;
+            auto& inst = instances_.at(name);
+            inst.out_dir = root_ / ".jolt" / "out" / encode(cfg.name) / outName(def, params, cfg);
+            inst.task_dir = fs::path(def.file).parent_path().generic_string();
+            inst.state = Instance::State::evaluated;
+            placeArtifacts(name);
             changed_.Broadcast();
         }
         return std::nullopt;

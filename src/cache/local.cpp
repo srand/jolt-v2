@@ -229,6 +229,26 @@ std::optional<std::string> LocalCache::Extract(const std::string& fp, const fs::
     return std::nullopt;
 }
 
+std::optional<std::string> LocalCache::ExtractFile(const std::string& fp, const std::string& path, const fs::path& dest) {
+    auto r = Read(fp);
+    if (auto* e = std::get_if<std::string>(&r)) return *e;
+    for (const auto& f : std::get<Artifact>(r).files) {
+        if (f.path != path) continue;
+        fs::path from = artifactDir(fp) / "files" / f.path;
+        auto h = ident::HashFile(from);
+        std::error_code ec;
+        if (!h || *h != f.hash) {
+            fs::remove_all(artifactDir(fp), ec);
+            return std::format("the artifact {} in the local cache is corrupt ({} doesn't match its hash); it was removed", fp, f.path);
+        }
+        fs::create_directories(dest.parent_path(), ec);
+        fs::copy_file(from, dest, fs::copy_options::overwrite_existing, ec);
+        if (ec) return std::format("{}: {}", dest.string(), ec.message());
+        return std::nullopt;
+    }
+    return std::format("the artifact {} has no file {}", fp, path);
+}
+
 void LocalCache::Hold(const std::string& fp, const std::string& build) {
     std::error_code ec;
     fs::create_directories(dir_ / "holds" / fp, ec);

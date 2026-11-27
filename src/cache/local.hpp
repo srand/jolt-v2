@@ -67,6 +67,9 @@ public:
     // Copies the artifact's files into dest, checking every file's hash. A
     // corrupt artifact is removed, and the error says so (CACHE-001).
     std::optional<std::string> Extract(const std::string& fp, const std::filesystem::path& dest);
+    // Copies one file of the artifact (path relative to its root) to dest,
+    // checking its hash as Extract does.
+    std::optional<std::string> ExtractFile(const std::string& fp, const std::string& path, const std::filesystem::path& dest);
 
     // Holds protect artifacts from eviction while a build counts on them.
     void Hold(const std::string& fp, const std::string& build);

@@ -57,6 +57,7 @@ rule cexe {
     archives = deps.archive.files
     output   = "app"
   }
+  export bin { program = outputs("app") }
 }
 )";
 
@@ -144,23 +145,28 @@ config linux-amd64-gcc {
 TEST_F(CxxTest, CXX004_AStaticLibraryAndAnExecutableBuildAndRun) {
     auto r = run({"app"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
-    EXPECT_EQ(runProgram(ws / ".jolt" / "out" / "linux-amd64-gcc" / "app" / "app"), "hello, world\n");
+    EXPECT_EQ(runProgram(ws / ".jolt" / "out" / "linux-amd64-gcc" / "app" / "bin" / "app"), "hello, world\n");
 }
 
 TEST_F(CxxTest, CXX004_S03_ObjectsOfSameNamedSourcesDontCollide) {
     auto r = run({"lib"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
-    fs::path out = ws / ".jolt" / "out" / "linux-amd64-gcc" / "lib";
-    EXPECT_TRUE(fs::is_regular_file(out / "src/net/util.cpp.o"));
-    EXPECT_TRUE(fs::is_regular_file(out / "src/io/util.cpp.o"));
+    std::vector<std::string> objects;
+    for (const auto& i : r.instances) {
+        for (const auto& j : i.jobs) {
+            if (j.kind == "cxx.compile") objects.insert(objects.end(), j.outputs.begin(), j.outputs.end());
+        }
+    }
+    EXPECT_EQ(objects, (std::vector<std::string>{"src/net/util.cpp.o", "src/io/util.cpp.o"}));
+    EXPECT_TRUE(fs::is_regular_file(ws / ".jolt/out/linux-amd64-gcc/lib/archive/liblib.a"));
 }
 
 TEST_F(CxxTest, CXX004_S06_ArchivesAreDeterministic) {
     ASSERT_EQ(run({"lib"}).exit_code, 0);
-    std::string first = read(ws / ".jolt" / "out" / "linux-amd64-gcc" / "lib" / "liblib.a");
+    std::string first = read(ws / ".jolt" / "out" / "linux-amd64-gcc" / "lib" / "archive" / "liblib.a");
     // Built again from scratch, with another cache, a second later.
     ASSERT_EQ(run({"lib"}, ws.parent_path() / "cache2").exit_code, 0) << printed;
-    std::string second = read(ws / ".jolt" / "out" / "linux-amd64-gcc" / "lib" / "liblib.a");
+    std::string second = read(ws / ".jolt" / "out" / "linux-amd64-gcc" / "lib" / "archive" / "liblib.a");
     EXPECT_FALSE(first.empty());
     EXPECT_EQ(first, second);
 }

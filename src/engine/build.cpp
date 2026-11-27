@@ -19,14 +19,26 @@ std::string_view Name(State s) {
     return "?";
 }
 
+void JobContext::HandOver(JobId job) { build_.handOver(self_, job); }
+
+void Build::handOver(JobId from, JobId to) {
+    std::lock_guard lock(mu_);
+    jobs_.at(from)->handover = to;
+}
+
+JobId Build::targetLocked(JobId id) const {
+    while (jobs_[id]->info.state == State::succeeded && jobs_[id]->handover) id = *jobs_[id]->handover;
+    return id;
+}
+
 JobId Build::Add(JobSpec spec) {
     std::lock_guard lock(mu_);
     auto job = std::make_unique<Job>();
     JobId id = jobs_.size();
     job->info = JobInfo{id, spec.kind, spec.name, State::pending, {}};
     bool doomed = stopped_ && !spec.runs_after_stop;
-    for (JobId d : spec.deps) {
-        Job& dep = *jobs_.at(d);
+    for (JobId d0 : spec.deps) {
+        Job& dep = *jobs_.at(targetLocked(d0));
         if (dep.info.state == State::failed || dep.info.state == State::cancelled) {
             doomed = true;
         } else if (dep.info.state != State::succeeded) {
@@ -103,9 +115,20 @@ bool Build::finishLocked(JobId id, JobError err) {
         startReadyLocked();
     } else {
         job.info.state = State::succeeded;
+        // Its dependents wait for the job it handed over to, if any.
+        JobId to = targetLocked(id);
+        Job& target = *jobs_[to];
         for (JobId d : job.dependents) {
             Job& dep = *jobs_[d];
-            if (dep.info.state == State::pending && --dep.waiting == 0) dep.info.state = State::ready;
+            if (to != id && target.info.state == State::failed) {
+                cancelLocked(d);
+            } else if (to != id && target.info.state != State::succeeded && !IsFinal(target.info.state)) {
+                target.dependents.push_back(d);
+            } else if (to != id && target.info.state == State::cancelled) {
+                cancelLocked(d);
+            } else if (dep.info.state == State::pending && --dep.waiting == 0) {
+                dep.info.state = State::ready;
+            }
         }
         startReadyLocked();
     }

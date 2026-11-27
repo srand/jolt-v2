@@ -27,6 +27,7 @@ rule shout {
     run     = ["${host.sh}", "-c", "while read l; do echo \"$l!\"; done < \"$0\" > out.txt", src]
   }
   provides texts += outputs(".txt")
+  export out { files = outputs(".txt") }
 }
 
 rule count {
@@ -37,6 +38,7 @@ rule count {
     outputs = ["count.txt"]
     run     = ["${host.sh}", "-c", "n=0; while read l; do n=$((n+1)); done < \"$0\"; echo $n > count.txt"] + texts
   }
+  export out { files = outputs(".txt") }
 }
 
 rule fail {
@@ -45,6 +47,7 @@ rule fail {
     outputs = ["x"]
     run     = ["${host.sh}", "-c", "echo broken >&2; exit 3"]
   }
+  export out { files = outputs("") }
 }
 
 rule forgetful {
@@ -53,6 +56,7 @@ rule forgetful {
     outputs = ["promised.txt"]
     run     = ["${host.sh}", "-c", "true"]
   }
+  export out { files = outputs("") }
 }
 
 rule undeclared {
@@ -61,6 +65,7 @@ rule undeclared {
     outputs = ["x"]
     run     = ["cat", "/etc/hostname"]
   }
+  export out { files = outputs("") }
 }
 )";
 
@@ -131,7 +136,7 @@ TEST_F(ExecuteTest, ENGINE005_JobRunsInTheSandboxAndItsResultLandsInJoltOut) {
     auto r = run({"gen"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
     EXPECT_NE(printed.find("succeeded gen@linux-amd64-gcc job out.txt ("), std::string::npos) << printed;
-    EXPECT_EQ(read(ws / ".jolt/out/linux-amd64-gcc/gen/out.txt"), "a!\nb!\n");
+    EXPECT_EQ(read(ws / ".jolt/out/linux-amd64-gcc/gen/out/out.txt"), "a!\nb!\n");
 }
 
 TEST_F(ExecuteTest, ENGINE004_S02_FullyCachedBuildExecutesNoCommand) {
@@ -139,7 +144,7 @@ TEST_F(ExecuteTest, ENGINE004_S02_FullyCachedBuildExecutesNoCommand) {
     auto r = run({"gen"});
     ASSERT_EQ(r.exit_code, 0) << errors(r);
     EXPECT_EQ(printed, "") << "a cache hit prints nothing (ENGINE-006)";
-    EXPECT_EQ(read(ws / ".jolt/out/linux-amd64-gcc/gen/out.txt"), "a!\nb!\n");
+    EXPECT_EQ(read(ws / ".jolt/out/linux-amd64-gcc/gen/out/out.txt"), "a!\nb!\n");
 }
 
 TEST_F(ExecuteTest, ChangedInputRunsTheJobAgain) {
@@ -148,14 +153,14 @@ TEST_F(ExecuteTest, ChangedInputRunsTheJobAgain) {
     auto r = run({"gen"});
     ASSERT_EQ(r.exit_code, 0) << errors(r);
     EXPECT_NE(printed.find("succeeded"), std::string::npos);
-    EXPECT_EQ(read(ws / ".jolt/out/linux-amd64-gcc/gen/out.txt"), "c!\n");
+    EXPECT_EQ(read(ws / ".jolt/out/linux-amd64-gcc/gen/out/out.txt"), "c!\n");
 }
 
 TEST_F(ExecuteTest, GeneratedFilesFeedTheNextRulesJob) {
     write("gen/jolt.build", "task gen {\n  use rule.shout { src = \"in.txt\" }\n  use rule.count\n}\n");
     auto r = run({"gen"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
-    EXPECT_EQ(read(ws / ".jolt/out/linux-amd64-gcc/gen/count.txt"), "2\n");
+    EXPECT_EQ(read(ws / ".jolt/out/linux-amd64-gcc/gen/out/count.txt"), "2\n");
 }
 
 TEST_F(ExecuteTest, ENGINE003_FailingCommandFailsTheBuildAndShowsItsOutput) {
@@ -186,5 +191,5 @@ TEST_F(ExecuteTest, ENGINE004_JoltOutHoldsOnlyTheLatestBuildsRequests) {
     ASSERT_EQ(run({"gen"}).exit_code, 0) << printed;
     ASSERT_EQ(run({"other"}).exit_code, 0) << printed;
     EXPECT_FALSE(fs::exists(ws / ".jolt/out/linux-amd64-gcc/gen"));
-    EXPECT_TRUE(fs::exists(ws / ".jolt/out/linux-amd64-gcc/other/out.txt"));
+    EXPECT_TRUE(fs::exists(ws / ".jolt/out/linux-amd64-gcc/other/out/out.txt"));
 }

@@ -159,7 +159,7 @@ TEST_F(CxxRulesTest, CXX002_S01_AStaticLibraryIsBuiltWithGcc) {
     auto r = run({"lib"}, true);
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
     EXPECT_EQ(jobs(instance(r, "lib@linux-amd64-gcc"), "cxx.compile").size(), 2u);
-    EXPECT_TRUE(fs::is_regular_file(ws / ".jolt/out/linux-amd64-gcc/lib/liblib.a"));
+    EXPECT_TRUE(fs::is_regular_file(ws / ".jolt/out/linux-amd64-gcc/lib/archive/liblib.a"));
 }
 
 TEST_F(CxxRulesTest, CXX002_S02_ASharedLibraryIsBuiltWhenSharedIsTrue) {
@@ -178,7 +178,7 @@ TEST_F(CxxRulesTest, CXX002_S02_ASharedLibraryIsBuiltWhenSharedIsTrue) {
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
     auto* lib = instance(r, "lib@linux-amd64-gcc");
     for (const auto* c : jobs(lib, "cxx.compile")) EXPECT_NE(args(*c).find(" -fPIC "), std::string::npos) << args(*c);
-    fs::path so = ws / ".jolt/out/linux-amd64-gcc/lib/liblib.so";
+    fs::path so = ws / ".jolt/out/linux-amd64-gcc/lib/shared/liblib.so";
     ASSERT_TRUE(fs::is_regular_file(so));
     std::string soname = shell("readelf -d '" + so.string() + "' | grep SONAME");
     EXPECT_NE(soname.find("[liblib.so]"), std::string::npos) << soname;
@@ -240,7 +240,7 @@ TEST_F(CxxRulesTest, CXX003_S01_StaticLibrariesAreLinkedInDependencyOrder) {
     EXPECT_LT(base, pthread) << a;
     EXPECT_NE(pthread, std::string::npos) << a;
     // The bin artifact's program is the executable, which runs.
-    EXPECT_EQ(runProgram(ws / ".jolt/out/linux-amd64-gcc/app/app"), "42\n");
+    EXPECT_EQ(runProgram(ws / ".jolt/out/linux-amd64-gcc/app/bin/app"), "42\n");
 }
 
 TEST_F(CxxRulesTest, CXX003_TheExecutableIsTheProgramOfItsBinArtifact) {

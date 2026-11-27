@@ -189,9 +189,15 @@ requirements:
       - src/engine/execute.hpp
       - src/engine/execute.cpp
       - src/engine/session.cpp
+      - src/engine/build.cpp
+      - src/cache/local.cpp
     evidence:
       - kind: acceptance
         ref: tests/acceptance/execute_test.cpp#ExecuteTest.ENGINE004
+      - kind: acceptance
+        ref: tests/acceptance/needed_test.cpp#NeededTest.ENGINE004
+      - kind: unit
+        ref: tests/engine/build_test.cpp#ENGINE004
   - id: ENGINE-005
     implementation:
       - src/engine/execute.cpp

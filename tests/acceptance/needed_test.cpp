@@ -1,0 +1,218 @@
+// End-to-end tests of which jobs a build looks up and runs, and where it
+// places requested artifacts (ENGINE-004), with the local cache.
+#include "engine/session.hpp"
+#include "sandbox/sandbox.hpp"
+
+#include <gtest/gtest.h>
+
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <sstream>
+
+using namespace jolt::engine;
+namespace fs = std::filesystem;
+
+namespace {
+
+// lib/compile produces the archive of lib; app/link reads it and produces
+// the bin artifact of app.
+const char* rules = R"(host sh
+
+rule compile {
+  use host.sh
+  job {
+    outputs = ["lib.a"]
+    run     = ["${host.sh}", "-c", "echo lib > lib.a"]
+  }
+  export archive { files = outputs(".a") }
+}
+
+rule link {
+  use host.sh
+  job {
+    inputs  = deps.archive.files
+    outputs = ["app"]
+    run     = ["${host.sh}", "-c", "read l < \"$0\"; echo \"$l\" > app; echo app >> app"] + deps.archive.files
+  }
+  export bin { files = outputs("app") }
+}
+)";
+
+class NeededTest : public ::testing::Test {
+protected:
+    fs::path ws, cache;
+    std::string printed;
+
+    void SetUp() override {
+        if (auto why = jolt::sandbox::Unavailable()) GTEST_SKIP() << *why;
+        const char* home = std::getenv("HOME");
+        fs::path base = fs::path(home ? home : ".") / ".cache" / "jolt-tests" /
+                        ("needed-" + std::to_string(::getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
+        fs::remove_all(base);
+        ws = base / "ws";
+        cache = base / "cache";
+        fs::create_directories(ws);
+        write("jolt.workspace", R"(workspace {
+  default_config = linux-amd64-gcc
+  rules          = "build/rules"
+}
+config linux-amd64-gcc {
+  os        = "linux"
+  arch      = "amd64"
+  toolchain = "gcc"
+}
+)");
+        write("build/rules/test.rules", rules);
+        write("lib/jolt.build", "task lib {\n  param debug: bool = false\n  param name: string = \"\"\n  use rule.compile\n}\n");
+        write("app/jolt.build", "task app {\n  requires = [lib]\n  use rule.link\n}\n");
+    }
+    void TearDown() override {
+        std::error_code ec;
+        fs::remove_all(ws.parent_path(), ec);
+    }
+
+    void write(const std::string& rel, const std::string& text) {
+        fs::create_directories((ws / rel).parent_path());
+        std::ofstream(ws / rel, std::ios::binary) << text;
+    }
+    static std::string read(const fs::path& p) {
+        std::ifstream f(p, std::ios::binary);
+        std::stringstream ss;
+        ss << f.rdbuf();
+        return ss.str();
+    }
+    SessionResult run(std::vector<std::string> requests) {
+        printed.clear();
+        SessionOptions o;
+        o.cwd = ws;
+        o.requests = std::move(requests);
+        o.cache_dir = cache;
+        o.run_jobs = true;
+        o.print = [this](const std::string& s) { printed += s; };
+        return RunSession(o);
+    }
+    static std::string errors(const SessionResult& r) {
+        std::string s;
+        for (const auto& e : r.errors) s += e + "\n";
+        return s;
+    }
+    static std::vector<std::string> jobsOf(const SessionResult& r, const std::string& kind) {
+        std::vector<std::string> out;
+        for (const auto& j : r.jobs) {
+            if (j.kind == kind) out.push_back(j.name);
+        }
+        return out;
+    }
+    static std::string fingerprint(const SessionResult& r, const std::string& instance) {
+        for (const auto& i : r.instances) {
+            if (i.name == instance && !i.fingerprints.empty()) return i.fingerprints[0];
+        }
+        return "";
+    }
+    // Removes the artifact with this fingerprint from the local cache.
+    void evict(const std::string& fp) { fs::remove_all(cache / "artifacts" / fp.substr(0, 2) / fp); }
+    // The entries of .jolt/out, as paths relative to it, directories only.
+    std::vector<std::string> outDirs() {
+        std::vector<std::string> out;
+        fs::path base = ws / ".jolt" / "out";
+        for (auto it = fs::recursive_directory_iterator(base); it != fs::recursive_directory_iterator(); ++it) {
+            if (it->is_directory() && it.depth() == 2) out.push_back(fs::relative(it->path(), base).generic_string());
+        }
+        std::sort(out.begin(), out.end());
+        return out;
+    }
+};
+
+const std::string libCompile = "lib:debug=false:name=@linux-amd64-gcc job lib.a";
+const std::string appLink = "app@linux-amd64-gcc job app";
+
+}  // namespace
+
+TEST_F(NeededTest, ENGINE004_S01_EveryNeededJobRunsAndTheRequestedArtifactIsPlaced) {
+    auto r = run({"app"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_EQ(jobsOf(r, "job"), (std::vector<std::string>{appLink, libCompile}));
+    EXPECT_EQ(read(ws / ".jolt/out/linux-amd64-gcc/app/bin/app"), "lib\napp\n");
+    EXPECT_EQ(outDirs(), std::vector<std::string>{"linux-amd64-gcc/app/bin"});  // no artifact of lib
+}
+
+TEST_F(NeededTest, ENGINE004_S02_AFullyCachedBuildExecutesNoCommand) {
+    ASSERT_EQ(run({"app"}).exit_code, 0);
+    auto r = run({"app"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    EXPECT_TRUE(jobsOf(r, "job").empty());
+    for (const auto& j : r.jobs) {
+        EXPECT_TRUE(j.kind == "parse" || j.kind == "discover" || j.kind == "request" || j.kind == "instantiate" || j.kind == "lookup" ||
+                    j.kind == "fetch")
+            << j.kind << " " << j.name;
+    }
+    EXPECT_EQ(read(ws / ".jolt/out/linux-amd64-gcc/app/bin/app"), "lib\napp\n");
+}
+
+TEST_F(NeededTest, ENGINE004_S03_AHitPrunesTheJobsThatOnlyFeedIt) {
+    auto first = run({"app"});
+    ASSERT_EQ(first.exit_code, 0);
+    evict(fingerprint(first, "lib:debug=false:name=@linux-amd64-gcc"));
+    auto r = run({"app"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    EXPECT_EQ(jobsOf(r, "lookup"), std::vector<std::string>{appLink});  // none for lib/compile
+    EXPECT_TRUE(jobsOf(r, "job").empty());
+}
+
+TEST_F(NeededTest, ENGINE004_S04_ADependencyThatHitsIsntRunOrFetched) {
+    auto first = run({"app"});
+    ASSERT_EQ(first.exit_code, 0);
+    evict(fingerprint(first, "app@linux-amd64-gcc"));
+    auto r = run({"app"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_EQ(jobsOf(r, "job"), std::vector<std::string>{appLink});
+    EXPECT_EQ(jobsOf(r, "fetch"), std::vector<std::string>{"app@linux-amd64-gcc bin"});
+    EXPECT_EQ(read(ws / ".jolt/out/linux-amd64-gcc/app/bin/app"), "lib\napp\n");
+}
+
+TEST_F(NeededTest, ENGINE004_S08_TheOutputPathIncludesParametersBoundToNonDefaultValues) {
+    ASSERT_EQ(run({"lib"}).exit_code, 0);
+    EXPECT_TRUE(fs::is_regular_file(ws / ".jolt/out/linux-amd64-gcc/lib/archive/lib.a"));
+    ASSERT_EQ(run({"lib:debug=false"}).exit_code, 0);
+    EXPECT_TRUE(fs::is_regular_file(ws / ".jolt/out/linux-amd64-gcc/lib/archive/lib.a"));
+    ASSERT_EQ(run({"lib:debug=true@linux-amd64-gcc"}).exit_code, 0);
+    EXPECT_TRUE(fs::is_regular_file(ws / ".jolt/out/linux-amd64-gcc/lib_debug_true/archive/lib.a"));
+}
+
+TEST_F(NeededTest, ENGINE004_S09_JoltOutHoldsOnlyTheRequestedArtifactsOfTheLatestBuild) {
+    ASSERT_EQ(run({"app"}).exit_code, 0);
+    ASSERT_EQ(run({"lib"}).exit_code, 0);
+    EXPECT_EQ(outDirs(), std::vector<std::string>{"linux-amd64-gcc/lib/archive"});
+}
+
+TEST_F(NeededTest, ENGINE004_S10_ABareBuildPlacesTheArtifactsOfTheTasksDefaultRequires) {
+    write("jolt.build", "task default {\n  requires = [app]\n}\n");
+    auto r = run({});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_EQ(outDirs(), std::vector<std::string>{"linux-amd64-gcc/app/bin"});
+}
+
+TEST_F(NeededTest, ENGINE004_S11_AmbiguousCharactersArePercentEncoded) {
+    auto r = run({"lib:name=a_b/c"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    EXPECT_TRUE(fs::is_regular_file(ws / ".jolt/out/linux-amd64-gcc/lib_name_a%5Fb%2Fc/archive/lib.a"));
+}
+
+TEST_F(NeededTest, ENGINE004_AJobInNoRequestedArtifactNeverRuns) {
+    write("build/rules/extra.rules", R"(host sh
+
+rule extra {
+  use host.sh
+  job {
+    outputs = ["unused.txt"]
+    run     = ["${host.sh}", "-c", "echo > unused.txt"]
+  }
+}
+)");
+    write("build/rules/test.rules", std::string(rules).substr(std::string("host sh\n\n").size()));
+    write("lib/jolt.build", "task lib {\n  param debug: bool = false\n  param name: string = \"\"\n  use rule.compile\n  use rule.extra\n}\n");
+    auto r = run({"lib"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    EXPECT_EQ(jobsOf(r, "job"), std::vector<std::string>{libCompile});
+}

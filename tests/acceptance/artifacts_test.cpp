@@ -46,6 +46,12 @@ rule executable {
     outputs = ["main.o"]
     run     = ["${host.sh}", "-c", "echo compiled > main.o"] + deps.headers.incpaths
   }
+  job {
+    inputs  = outputs(".o") + deps.archive.files
+    outputs = ["app"]
+    run     = ["${host.sh}", "-c", "echo linked > app"]
+  }
+  export bin { files = outputs("app") }
 }
 )";
 

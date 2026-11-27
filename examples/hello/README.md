@@ -7,7 +7,7 @@ executable (`rule.cxx.executable`) that requires `greet`.
 ```sh
 cd examples/hello
 jolt build                                   # builds default, which requires hello
-.jolt/out/linux-amd64-gcc/hello/hello Jolt   # Hello, Jolt!
+.jolt/out/linux-amd64-gcc/hello/bin/hello Jolt   # Hello, Jolt!
 ```
 
 A second `jolt build` finds every job in the cache and runs nothing.

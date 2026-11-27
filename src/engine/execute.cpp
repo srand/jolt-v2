@@ -263,11 +263,9 @@ RunResult Executor::Run(const RunRequest& req) {
     // ---- the lookup (ENGINE-004)
     if (cache_.Has(fp)) {
         res.hit = true;
-        if (req.out_dir) {
-            if (auto e = cache_.Extract(fp, *req.out_dir)) res.error = *e;
-        }
         return res;
     }
+    if (req.lookup_only) return res;
 
     // ---- staging and execution (ENGINE-005, SANDBOX-001)
     fs::path stage = cache_.Dir() / "jobs" / std::format("{}-{}", fp.substr(0, 16), randomSuffix());
@@ -436,9 +434,6 @@ RunResult Executor::Run(const RunRequest& req) {
         return res;
     }
     print_(report("succeeded", req.name, took, r.output));
-    if (req.out_dir) {
-        if (auto e = cache_.Extract(fp, *req.out_dir)) res.error = *e;
-    }
     return res;
 }
 

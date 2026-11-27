@@ -59,6 +59,7 @@ rule farewell {
       run     = ["${kit.bye}", n, "${out}/${n.stem}.txt"]
     }
   }
+  export out { files = outputs(".txt") }
 }
 
 rule stripping {
@@ -83,6 +84,7 @@ rule greeting {
       run     = ["${greet}", n, "${out}/${n.stem}.txt"]
     }
   }
+  export out { files = outputs(".txt") }
 }
 )";
 
@@ -188,7 +190,7 @@ TEST_F(ToolsTest, DSL008_S08_AToolRunsWithTheSharedLibrariesBesideIt) {
     for (const auto* u : uses) EXPECT_GT(u->started, build->finished) << u->name;
 
     // They ran the staged greet, which loaded the staged libgreet.so.
-    fs::path out = ws / ".jolt" / "out" / "linux-amd64-gcc" / "api";
+    fs::path out = ws / ".jolt" / "out" / "linux-amd64-gcc" / "api" / "out";
     EXPECT_EQ(read(out / "a.txt"), "hello, alice\n");
     EXPECT_EQ(read(out / "b.txt"), "hello, bob\n");
 }
@@ -198,7 +200,7 @@ TEST_F(ToolsTest, DSL008_AChangedToolRebuildsTheJobsThatRunIt) {
     write("greeter/src/lib.cpp", "const char* greeting() { return \"hi\"; }\n");
     auto r = run({"api"});
     ASSERT_EQ(r.exit_code, 0) << errors(r);
-    EXPECT_EQ(read(ws / ".jolt" / "out" / "linux-amd64-gcc" / "api" / "a.txt"), "hi, alice\n");
+    EXPECT_EQ(read(ws / ".jolt" / "out" / "linux-amd64-gcc" / "api" / "out" / "a.txt"), "hi, alice\n");
 }
 
 TEST_F(ToolsTest, DSL008_S11_ARuleRunsOneOfAToolsNamedPrograms) {
@@ -206,7 +208,7 @@ TEST_F(ToolsTest, DSL008_S11_ARuleRunsOneOfAToolsNamedPrograms) {
     auto r = run({"fw"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
     // The staged bye ran, and loaded the staged libgreet.so beside it.
-    EXPECT_EQ(read(ws / ".jolt" / "out" / "linux-amd64-gcc" / "fw" / "a.txt"), "bye, alice (hello)\n");
+    EXPECT_EQ(read(ws / ".jolt" / "out" / "linux-amd64-gcc" / "fw" / "out" / "a.txt"), "bye, alice (hello)\n");
 }
 
 TEST_F(ToolsTest, DSL008_S12_AProgramTheToolDoesntHaveIsAnError) {
