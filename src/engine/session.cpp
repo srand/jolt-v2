@@ -8,6 +8,7 @@
 #include "dsl/task.hpp"
 #include "dsl/workspace.hpp"
 #include "cache/local.hpp"
+#include "cxx/primitives.hpp"
 #include "engine/discover.hpp"
 #include "engine/execute.hpp"
 
@@ -177,6 +178,9 @@ private:
         // The system libraries tasks that require it link through its
         // archive artifact, by name, with their libs (DSL-018).
         std::map<std::string, std::vector<std::string>> syslibs;
+        // The environment variables that tasks that require it get: its own
+        // export env and those it passes up (DSL-016).
+        std::vector<ExportedEnv> env;
     };
 
     // A job a rule declared, added to the build only once it is needed
@@ -450,6 +454,92 @@ private:
         return &it->second;
     }
 
+    // The configuration a configuration's toolchain task is built in: its
+    // execution platform (DSL-016), without toolchain.task, so that the
+    // toolchain task gets the machine's toolchain.
+    const dsl::Config* toolchainConfig(const dsl::Config& c) {
+        const dsl::Config* e = execConfig(c);
+        if (!e->attrs.contains("toolchain.task")) return e;
+        std::lock_guard lock(mu_);
+        std::string name = c.name + ".exec";
+        auto it = derived_.find(name);
+        if (it == derived_.end()) {
+            dsl::Config d = *e;
+            d.name = name;
+            d.attrs.erase("toolchain.task");
+            it = derived_.emplace(name, std::move(d)).first;
+        }
+        return &it->second;
+    }
+
+    // The toolchain that a configuration's toolchain.task provides, from its
+    // export toolchain (DSL-016).
+    std::variant<TaskToolchain, std::string> toolchainFromTask(JobContext& ctx, const dsl::Config& cfg, const std::string& task,
+                                                               const Instance* self) {
+        auto def = waitForTask(task);
+        if (!def) return std::format("the configuration \"{}\" has toolchain.task = \"{}\", but there is no task named \"{}\"", cfg.name, task, task);
+        std::string root;
+        {
+            std::lock_guard lock(mu_);
+            root = self->root;
+        }
+        auto r = resolve(ctx, *def, {}, *toolchainConfig(cfg), self, root);
+        if (!r.error.empty()) return r.error;
+        std::lock_guard lock(mu_);
+        for (;;) {
+            auto st = instances_.at(r.name).state;
+            if (st == Instance::State::failed) return std::format("the toolchain task \"{}\" of the configuration \"{}\" failed", r.name, cfg.name);
+            if (st == Instance::State::evaluated) break;
+            if (stopped_) return std::string();
+            changed_.Wait();
+        }
+        const Instance& inst = instances_.at(r.name);
+        auto exp = inst.exports.find("toolchain");
+        if (exp == inst.exports.end()) {
+            return std::format("the configuration \"{}\" takes its toolchain from the task \"{}\", which has no export toolchain", cfg.name, task);
+        }
+        const auto& f = exp->second;
+        auto field = [&](const std::string& n) -> const dsl::Value* {
+            auto it = f.find(n);
+            return it == f.end() ? nullptr : &it->second;
+        };
+        const dsl::Value* kind = field("kind");
+        if (!kind) return std::format("the export toolchain of the task \"{}\" has no kind", task);
+        TaskToolchain tt;
+        tt.kind = kind->Plain();
+        tt.task = r.name;
+        std::string want = cfg.attrs.at("toolchain").Plain();
+        if (tt.kind != want) {
+            return std::format("the configuration \"{}\" has toolchain = \"{}\", but the task \"{}\" provides a {} toolchain", cfg.name, want, task,
+                               tt.kind);
+        }
+        if (tt.kind != "gcc" && tt.kind != "clang") return std::format("{} toolchains from a task aren't implemented yet (the task \"{}\")", tt.kind, task);
+        // Its paths are relative to the outputs of the task's jobs.
+        auto output = [&](const std::string& n, bool dir) -> std::variant<dsl::Value, std::string> {
+            const dsl::Value* v = field(n);
+            if (!v) return std::format("the export toolchain of the task \"{}\" has no {}", task, n);
+            if (v->kind == dsl::Value::Kind::path && !v->producer.empty()) return *v;
+            std::string p = v->kind == dsl::Value::Kind::path ? v->text : v->Plain();
+            for (const auto& j : inst.info.jobs) {
+                for (const auto& o : j.outputs) {
+                    if (o == p || (dir && o.starts_with(p + "/"))) return dsl::Value::Generated(j.id, p);
+                }
+            }
+            return std::format("the export toolchain of the task \"{}\" names {} = \"{}\", which none of its jobs outputs", task, n, p);
+        };
+        for (auto [n, to] : {std::pair{"cc", &tt.cc}, std::pair{"cxx", &tt.cxx}, std::pair{"ar", &tt.ar}}) {
+            auto v = output(n, false);
+            if (auto* e = std::get_if<std::string>(&v)) return *e;
+            *to = std::get<dsl::Value>(v);
+        }
+        if (field("sysroot")) {
+            auto v = output("sysroot", true);
+            if (auto* e = std::get_if<std::string>(&v)) return *e;
+            tt.sysroot = std::get<dsl::Value>(v);
+        }
+        return tt;
+    }
+
     // ---- instantiation (ENGINE-002)
 
     void addRequest(const Request& r, bool is_default) {
@@ -522,7 +612,8 @@ private:
     // ENGINE-005).
     void declareJobs(const std::string& name, const dsl::TaskDef& def, const dsl::BoundParams& params, const dsl::Config& cfg,
                      const dsl::TaskEvaluation& te, const std::set<std::string>& reads, const std::map<std::string, ToolFiles>& tools,
-                     const std::map<std::string, std::string>& staged, const std::map<std::string, std::vector<std::string>>& syslibs) {
+                     const std::map<std::string, std::string>& staged, const std::map<std::string, std::vector<std::string>>& syslibs,
+                     const std::optional<TaskToolchain>& taskToolchain, const std::vector<ExportedEnv>& env) {
         std::vector<std::pair<std::string, dsl::Value>> configReads;
         for (const auto& r : reads) configReads.emplace_back(r, cfg.attrs.at(r));
         for (std::size_t k = 0; k < te.jobs.size(); ++k) {
@@ -554,6 +645,17 @@ private:
             d.req.env = te.env;
             d.req.staged = staged;
             if (job.kind == "cxx.link") d.req.syslibs = syslibs;  // DSL-018
+            // The toolchain's files and the exported environment's outputs,
+            // and the jobs that produce them (DSL-016).
+            if (taskToolchain && cxx::IsPrimitive(job.kind)) {
+                d.req.task_toolchain = taskToolchain;
+                for (const auto* v : {&taskToolchain->cc, &taskToolchain->cxx, &taskToolchain->ar}) d.producers.insert(v->producer);
+                if (taskToolchain->sysroot) d.producers.insert(taskToolchain->sysroot->producer);
+            }
+            d.req.exported_env = env;
+            for (const auto& x : env) {
+                for (const auto& f : x.root_files) d.producers.insert(f.producer);
+            }
             d.job = std::make_shared<dsl::DeclaredJob>(job);
             d.instance = name;
             d.index = k;
@@ -1026,6 +1128,7 @@ private:
         std::map<std::string, dsl::ArtifactFields> depArtifacts, passedUp;
         std::map<std::string, std::string> staged, passedOrigins;  // by StagedKey (CXX-001)
         std::map<std::string, std::vector<std::string>> seenSyslibs, passedSyslibs;  // DSL-018
+        std::vector<ExportedEnv> seenEnv, passedEnv;  // DSL-016, in dependency order
         for (const auto& d : resolved) {
             std::lock_guard lock(mu_);
             for (;;) {
@@ -1051,8 +1154,33 @@ private:
                 seenSyslibs.emplace(k, v);
                 if (!d.private_) passedSyslibs.emplace(k, v);
             }
+            for (const auto& x : dep.env) {
+                auto same = [&](const ExportedEnv& y) { return y.instance == x.instance && y.name == x.name && y.op == x.op; };
+                if (std::none_of(seenEnv.begin(), seenEnv.end(), same)) seenEnv.push_back(x);
+                if (!d.private_ && std::none_of(passedEnv.begin(), passedEnv.end(), same)) passedEnv.push_back(x);
+            }
         }
         dedupe(depArtifacts);
+        // Two dependencies that set a variable to different values (DSL-016).
+        for (std::size_t a = 0; a < seenEnv.size(); ++a) {
+            for (std::size_t b = a + 1; b < seenEnv.size(); ++b) {
+                const auto& x = seenEnv[a];
+                const auto& y = seenEnv[b];
+                if (x.op != "=" || y.op != "=" || x.name != y.name || x.instance == y.instance) continue;
+                if (x.values.at(0).String() == y.values.at(0).String()) continue;
+                return std::format("{}: the variable {} is set to different values by \"{}\" and \"{}\"", name, x.name, x.instance, y.instance);
+            }
+        }
+        // Its toolchain, from a task (DSL-016).
+        std::optional<TaskToolchain> taskToolchain;
+        if (auto it = cfg.attrs.find("toolchain.task"); it != cfg.attrs.end()) {
+            auto tt = toolchainFromTask(ctx, cfg, it->second.Plain(), self);
+            if (auto* e = std::get_if<std::string>(&tt)) {
+                if (e->empty()) return std::nullopt;  // the build stopped, for another job's error
+                return *e;
+            }
+            taskToolchain = std::get<TaskToolchain>(tt);
+        }
 
         // The task's body through its rules (DSL-008).
         auto eval = dsl::EvaluateTask(
@@ -1087,6 +1215,16 @@ private:
             // Like its archives, a shared library's system libraries are
             // linked into it, not passed up (CXX-002).
             if (!te.exports.contains("shared")) inst.syslibs = passedSyslibs;
+            // Its export env, with the outputs of its jobs as ${root}, then
+            // those it passes up (DSL-016).
+            std::vector<dsl::Value> outputs;
+            for (const auto& j : te.jobs) {
+                for (const auto& o : j.outputs) outputs.push_back(dsl::Value::Generated(j.id, o));
+            }
+            for (const auto& x : te.env_exports) {
+                inst.env.push_back(ExportedEnv{x.name, x.op, x.values, name, base + "/env", outputs});
+            }
+            for (const auto& x : passedEnv) inst.env.push_back(x);
         }
         // Its tools: the executables in their tasks' bin artifacts (DSL-008).
         std::map<std::string, ToolFiles> tools;
@@ -1108,7 +1246,7 @@ private:
             toolRefs.insert_or_assign(t.name, std::pair{t, inst});
         }
         if (auto e = checkToolUses(te, tools, toolRefs)) return e;
-        if (opts_.run_jobs) declareJobs(name, def, params, cfg, te, reads, tools, staged, seenSyslibs);
+        if (opts_.run_jobs) declareJobs(name, def, params, cfg, te, reads, tools, staged, seenSyslibs, taskToolchain, seenEnv);
         {
             // Evaluated, and its jobs are declared, so tasks that read its
             // artifacts can need them.

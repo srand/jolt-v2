@@ -256,12 +256,33 @@ std::vector<std::string> DependencyFile(const fs::path& file) {
 RunResult Executor::Run(const RunRequest& req) {
     RunResult res;
     const dsl::DeclaredJob& job = *req.job;
-    auto tc = toolchain(*req.config);
-    if (auto* e = std::get_if<std::string>(&tc)) {
-        res.error = *e;
-        return res;
+    // The toolchain: a task's (DSL-016), whose identity is its kind and the
+    // fingerprints of the jobs that produce it, or the machine's.
+    Toolchain t;
+    if (req.task_toolchain) {
+        const TaskToolchain& tt = *req.task_toolchain;
+        t.spec.kind = tt.kind;
+        ident::Hasher h;
+        ident::Encoder e(h);
+        e.Field("toolchain-task");
+        e.String(tt.kind);
+        std::vector<std::pair<std::string, const dsl::Value*>> fields = {{"cc", &tt.cc}, {"cxx", &tt.cxx}, {"ar", &tt.ar}};
+        if (tt.sysroot) fields.emplace_back("sysroot", &*tt.sysroot);
+        e.List(fields.size());
+        for (const auto& [name, v] : fields) {
+            e.String(name);
+            e.Bytes(req.producers.at(v->producer));
+            e.String(v->text);
+        }
+        t.identity = h.Final();
+    } else {
+        auto tc = toolchain(*req.config);
+        if (auto* e = std::get_if<std::string>(&tc)) {
+            res.error = *e;
+            return res;
+        }
+        t = std::get<Toolchain>(tc);
     }
-    const Toolchain& t = std::get<Toolchain>(tc);
 
     // ---- the fingerprint (IDENT-001)
     ident::JobInfluences inf;
@@ -341,6 +362,14 @@ RunResult Executor::Run(const RunRequest& req) {
     }
     for (const auto& name : req.env) {
         if (const char* v = std::getenv(name.c_str())) inf.env.emplace_back(name, v);
+    }
+    // The environment its dependencies export, with ${root} symbolic, and
+    // the outputs ${root} stands for (DSL-016).
+    for (const auto& x : req.exported_env) {
+        std::string value;
+        for (const auto& v : x.values) value += v.String() + "\n";
+        inf.env.emplace_back("export " + x.instance + " " + x.name + " " + x.op, value);
+        for (const auto& f : x.root_files) inf.generated.push_back(ident::GeneratedInput{req.producers.at(f.producer), f.text});
     }
     // The system libraries it links, by the hash of the files they resolve
     // to (DSL-018).
@@ -498,6 +527,35 @@ RunResult Executor::Run(const RunRequest& req) {
     }
     mounts.insert(stage / "deps");
     std::vector<fs::path> exes;
+    // A task's toolchain runs from its staged outputs (DSL-016).
+    std::optional<fs::path> sysroot;
+    if (req.task_toolchain) {
+        const TaskToolchain& tt = *req.task_toolchain;
+        auto staged = [&](const dsl::Value& v) { return stage / "deps" / ident::Hex(req.producers.at(v.producer)) / v.text; };
+        t.spec.cc = staged(tt.cc);
+        t.spec.cxx = staged(tt.cxx);
+        t.spec.ar = staged(tt.ar);
+        if (tt.sysroot) sysroot = staged(*tt.sysroot);
+        std::set<fs::path> dirs;
+        for (const auto& p : {t.spec.cc, t.spec.cxx, t.spec.ar}) {
+            exes.push_back(p);
+            dirs.insert(p.parent_path());
+        }
+        t.bin_dirs.assign(dirs.begin(), dirs.end());
+    }
+    // The outputs of the tasks that export environment variables, where
+    // their ${root} is (DSL-016).
+    for (const auto& x : req.exported_env) {
+        for (const auto& f : x.root_files) {
+            fs::path to = stage / "deps" / x.root / f.text;
+            if (fs::exists(to, ec)) continue;
+            if (auto e = cache_.ExtractFile(ident::Hex(req.producers.at(f.producer)), f.text, to)) {
+                res.error = *e;
+                return res;
+            }
+        }
+        fs::create_directories(stage / "deps" / x.root, ec);
+    }
     // Each tool's bin artifact, together in one directory, so that the
     // files beside its executable, such as shared libraries, are found
     // (DSL-008).
@@ -608,7 +666,42 @@ RunResult Executor::Run(const RunRequest& req) {
                 {"TZ", "UTC"},
                 {"USER", "jolt"},
                 {"LOGNAME", "jolt"}};
-    for (const auto& [k, v] : inf.env) spec.env.emplace_back(k, v);
+    for (const auto& name : req.env) {
+        if (const char* v = std::getenv(name.c_str())) spec.env.emplace_back(name, v);
+    }
+    // Exported variables: = sets; += entries, earlier dependencies first,
+    // go before the variable's other value, PATH's included (DSL-016).
+    auto substitute = [&](const dsl::Value& v, const std::string& root) {
+        std::string out;
+        for (const auto& seg : v.segments) {
+            if (seg.kind == dsl::Segment::Kind::placeholder && seg.text == "root") out += (stage / "deps" / root).string();
+            else out += seg.text;
+        }
+        return out;
+    };
+    std::map<std::string, std::vector<std::string>> prepend;
+    std::vector<std::string> order;
+    for (const auto& x : req.exported_env) {
+        if (x.op == "=") {
+            std::erase_if(spec.env, [&](const auto& kv) { return kv.first == x.name; });
+            spec.env.emplace_back(x.name, substitute(x.values.at(0), x.root));
+            continue;
+        }
+        if (!prepend.contains(x.name)) order.push_back(x.name);
+        for (const auto& v : x.values) prepend[x.name].push_back(substitute(v, x.root));
+    }
+    for (const auto& name : order) {
+        std::string joined;
+        for (const auto& e : prepend[name]) joined += (joined.empty() ? "" : ":") + e;
+        auto it = std::find_if(spec.env.begin(), spec.env.end(), [&](const auto& kv) { return kv.first == name; });
+        if (it == spec.env.end()) spec.env.emplace_back(name, joined);
+        else it->second = it->second.empty() ? joined : joined + ":" + it->second;
+    }
+    // A task's toolchain compiles and links with its sysroot (DSL-016,
+    // CXX-004); its identity covers it.
+    if (sysroot && (job.kind == "cxx.compile" || job.kind == "cxx.link") && !spec.argv.empty()) {
+        spec.argv.insert(spec.argv.begin() + 1, "--sysroot=" + sysroot->string());
+    }
     // Commands don't create the directories of their outputs.
     for (const auto& o : job.outputs) fs::create_directories((stage / "out" / o).parent_path(), ec);
     // The directory of the recipe that defines its task (CXX-001).

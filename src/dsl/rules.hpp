@@ -84,12 +84,24 @@ struct ToolRef {
 // A named artifact's fields (DSL-009), such as headers { files, incpaths, defines }.
 using ArtifactFields = std::map<std::string, Value>;
 
+// An environment variable a task exports (DSL-016): NAME = "value", or
+// NAME += ["entry", ...]. Values may hold the placeholder ${root}, for where
+// the task's outputs are staged.
+struct EnvExport {
+    std::string name;
+    std::string op;             // "=" or "+="
+    std::vector<Value> values;  // one for =, the entries for +=
+    std::string file;
+    Pos pos;
+};
+
 struct TaskEvaluation {
     std::vector<DeclaredJob> jobs;
     std::map<std::string, ArtifactFields> exports;  // its own named artifacts, by name
     std::vector<ToolRef> tools;
     std::map<std::string, Value> values;  // the task's values after every rule ran, by name
     std::vector<std::string> env;         // environment variables passed into its jobs (DSL-003)
+    std::vector<EnvExport> env_exports;   // its export env block (DSL-016)
 };
 
 // Finds a rule or host program by name, waiting if it may still be parsed;

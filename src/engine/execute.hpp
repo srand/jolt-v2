@@ -28,6 +28,26 @@ struct ToolFiles {
     std::vector<dsl::Value> files;              // the programs and every other file of the artifact
 };
 
+// A toolchain that a task provides (DSL-016): its drivers and archiver, and
+// optionally its sysroot, as outputs of the task's jobs.
+struct TaskToolchain {
+    std::string kind;  // gcc or clang
+    std::string task;  // the task instance that provides it
+    dsl::Value cc, cxx, ar;
+    std::optional<dsl::Value> sysroot;
+};
+
+// An environment variable a dependency exports (DSL-016), with the outputs of
+// the exporting task's jobs, which ${root} stands for once staged.
+struct ExportedEnv {
+    std::string name;
+    std::string op;  // "=" or "+="
+    std::vector<dsl::Value> values;
+    std::string instance;                // the exporting task instance
+    std::string root;                    // where its outputs are staged, under deps
+    std::vector<dsl::Value> root_files;  // its jobs' outputs
+};
+
 // The key of a path in RunRequest::staged: its producer and its text.
 inline std::string StagedKey(const std::string& producer, const std::string& text) { return producer + "\n" + text; }
 
@@ -43,6 +63,11 @@ struct RunRequest {
     std::map<std::string, ident::Digest> producers;  // fingerprints of the jobs it reads outputs of, by job id
     std::map<std::string, ToolFiles> tools;          // the tools its commands run, by name
     bool lookup_only = false;  // fingerprint and look up, but don't execute (ENGINE-004)
+    // For a C/C++ primitive in a configuration with toolchain.task (DSL-016).
+    std::optional<TaskToolchain> task_toolchain;
+    // The environment variables its task's dependencies export, in
+    // dependency order (DSL-016).
+    std::vector<ExportedEnv> exported_env;
     // Where the files and directories of its dependencies' artifacts are
     // staged, under deps: <config>/<task>/<artifact>/<path> (CXX-001), by
     // StagedKey of the path.

@@ -273,6 +273,10 @@ private:
             }
             break;
         case Stmt::Kind::block:
+            if (s.keyword == "export" && s.label && dottedName(*s.label) == "env") {
+                envBlock(s, scope);  // DSL-016
+                break;
+            }
             if (s.keyword == "export") {
                 exports_.push_back(ExportRef{&s, file_, scope});
                 break;
@@ -284,6 +288,34 @@ private:
             fail(file_, s.pos, std::format("\"{}\" blocks in tasks aren't implemented yet", s.keyword));
         default:
             fail(file_, s.pos, "this statement isn't allowed in a task");
+        }
+    }
+
+    // export env { NAME = "value"  LIST += ["entry"] } (DSL-016). ${root} is
+    // where the task's outputs are staged, a placeholder until a job runs.
+    void envBlock(const Stmt& s, const Scope& scope) {
+        static const std::set<std::string> sandboxSets = {"HOME", "USERPROFILE", "TMPDIR", "TEMP", "TMP", "LANG", "TZ",
+                                                          "USER", "LOGNAME", "SystemRoot", "NUMBER_OF_PROCESSORS"};
+        Scope inner(&scope);
+        inner.Set("root", Value::Placeholder("root"));
+        for (const auto& st : s.body->stmts) {
+            if (st.kind != Stmt::Kind::assign || st.target.size() != 1) {
+                fail(file_, st.pos, "an export env block holds NAME = \"value\" and NAME += [\"entry\"] statements");
+            }
+            const std::string& name = st.target[0];
+            if (sandboxSets.contains(name)) fail(file_, st.pos, std::format("{} is set by the sandbox and can't be exported", name));
+            if (name == "PATH" && st.op == "=") fail(file_, st.pos, "PATH can only be added to, as PATH += [\"${root}/bin\"]");
+            EnvExport e;
+            e.name = name;
+            e.op = st.op;
+            e.file = file_;
+            e.pos = st.pos;
+            if (st.op == "=") {
+                e.values.push_back(eval(*st.value, inner, file_, ValueType::Of(ValueType::Kind::string)));
+            } else {
+                e.values = eval(*st.value, inner, file_, ValueType::ListOf(ValueType::Of(ValueType::Kind::string))).items;
+            }
+            out_.env_exports.push_back(std::move(e));
         }
     }
 
