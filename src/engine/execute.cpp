@@ -786,6 +786,7 @@ RunResult Executor::Run(const RunRequest& req) {
         debug(std::format("run {}\ncommand: {}\nworking directory: {}\nenvironment:{}\nreads:{}\nwrites:{}\n  {}\n  {}", req.name, cmd,
                           spec.cwd.string(), env, ro, rw, spec.tmp.string(), spec.home.string()));
     }
+    if (req.started) req.started();
     auto start = std::chrono::steady_clock::now();
     sandbox::Result r = sandbox::Run(spec);
     // Paths of the fixed workspace path point at the client's checkout

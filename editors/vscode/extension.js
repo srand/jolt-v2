@@ -15,10 +15,10 @@ function joltPath() {
     return configured && configured.trim() !== '' ? configured.trim() : 'jolt';
 }
 
-// Whether that jolt runs at all.
+// Whether that jolt runs and has jolt lsp: legacy Jolt is also called jolt.
 function runs(program) {
     return new Promise((resolve) => {
-        execFile(program, ['--help'], { timeout: 10000 }, (err) => resolve(!err));
+        execFile(program, ['lsp', '--help'], { timeout: 10000 }, (err) => resolve(!err));
     });
 }
 
@@ -28,7 +28,7 @@ async function start() {
         // One error; highlighting still works without jolt.
         vscode.window.showErrorMessage(
             `Jolt must be installed for diagnostics, completion and formatting: ` +
-            `couldn't run "${program}". Put jolt on PATH or set the jolt.path setting.`);
+            `couldn't run "${program} lsp". Put jolt on PATH or set the jolt.path setting.`);
         return;
     }
     const serverOptions = { command: program, args: ['lsp'] };

@@ -15,6 +15,7 @@
 #include <format>
 #include <filesystem>
 #include <fstream>
+#include <mutex>
 #include <sstream>
 
 using namespace jolt::engine;
@@ -623,4 +624,35 @@ TEST_F(NeededTest, ENGINE006_S06_OutputThatIsntATerminalHasNoStatusLineAndNoEsca
     EXPECT_EQ(out.find('\x1b'), std::string::npos) << out;
     EXPECT_EQ(out.find(" waiting, "), std::string::npos) << out;
     EXPECT_NE(out.find("succeeded " + appLink), std::string::npos) << out;
+}
+
+TEST_F(NeededTest, ENGINE006_AJobWaitingForCpusIsWaitingNotRunning) {
+    // Three independent jobs that keep a CPU busy, on one CPU: one runs at a time
+    // (ENGINE-005), and the others are ready, so waiting (ENGINE-003).
+    write("build/rules/test.rules", std::string(rules) +
+                                        "\nrule slow {\n  use host.sh\n  job {\n    outputs = [\"x\"]\n    run     = [\"${host.sh}\", \"-c\", \"i=0; while [ $i -lt 300000 ]; do i=$((i+1)); done; echo > ${out}/x\"]\n  }\n  export out { files = outputs(\"\") }\n}\n");
+    write("s/jolt.build", "task s1 {\n  use rule.slow\n}\n\ntask s2 {\n  use rule.slow\n}\n\ntask s3 {\n  use rule.slow\n}\n");
+    std::vector<BuildStatus> seen;
+    std::mutex mu;
+    SessionOptions o;
+    o.cwd = ws;
+    o.requests = {"s1", "s2", "s3"};
+    o.cache_dir = cache;
+    o.salt = std::format("cpus-{}-{}", ::getpid(), std::time(nullptr));
+    o.cpus = 1;
+    o.cpu_slots_dir = ws.parent_path() / "slots";
+    o.status = [&](const BuildStatus& s) {
+        std::lock_guard lock(mu);
+        seen.push_back(s);
+    };
+    auto r = RunSession(o);
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    bool waited = false;
+    for (const auto& s : seen) {
+        EXPECT_LE(s.running, 1u);
+        if (s.running == 1 && s.waiting >= 1) waited = true;
+    }
+    std::string all;
+    for (const auto& s : seen) all += std::format("[{} run {} wait {} ok] ", s.running, s.waiting, s.succeeded);
+    EXPECT_TRUE(waited) << all;
 }

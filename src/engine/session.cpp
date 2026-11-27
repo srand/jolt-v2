@@ -384,6 +384,7 @@ private:
     std::ofstream log_;                         // .jolt/log/<id>/jolt.log
     fs::path logDir_;
     std::map<JobId, std::string> lookupResults_;  // hit or miss
+    std::map<std::string, std::chrono::steady_clock::time_point> started_;  // jobs whose command started, by name
 
     // A line at a level: printed if the build's level includes it, and always
     // written to jolt.log.
@@ -406,18 +407,24 @@ private:
         BuildStatus s;
         auto now = std::chrono::steady_clock::now();
         std::map<JobId, std::string> results;
+        std::map<std::string, std::chrono::steady_clock::time_point> started;
         {
             std::lock_guard lock(logMu_);
             results = lookupResults_;
+            started = started_;
         }
         for (const auto& j : build_.Jobs()) {
             if (j.state == State::failed) ++s.failed;
             if (j.kind == "lookup" && j.state == State::succeeded && results[j.id] == "hit") ++s.cached;
             if (j.kind != "job") continue;
             if (j.state == State::succeeded) ++s.succeeded;
-            if (j.state == State::running) {
+            // A job is running once its command started; until it has its
+            // CPUs it is ready, so waiting (ENGINE-003).
+            auto st = started.find(j.name);
+            if (j.state == State::running && st == started.end()) ++s.waiting;
+            if (j.state == State::running && st != started.end()) {
                 ++s.running;
-                double secs = std::chrono::duration<double>(now - j.start_time).count();
+                double secs = std::chrono::duration<double>(now - st->second).count();
                 if (secs >= s.longest_seconds) {
                     s.longest_seconds = secs;
                     s.longest = j.name;
@@ -1246,6 +1253,10 @@ private:
                     std::lock_guard lock(*fpsMu_);
                     for (const auto& p : producers) req.producers[p] = fps_->at(p);
                 }
+                req.started = [this, name = req.name] {
+                    std::lock_guard lock(logMu_);
+                    started_[name] = std::chrono::steady_clock::now();
+                };
                 RunResult r = executor_->Run(req);
                 if (r.error) return r.error;
                 recordFingerprint(id, r.fingerprint);  // a compile's is known only now

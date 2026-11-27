@@ -55,6 +55,9 @@ inline std::string StagedKey(const std::string& producer, const std::string& tex
 
 struct RunRequest {
     const dsl::DeclaredJob* job = nullptr;
+    // Called when its command starts, once it has its CPUs: from then on it
+    // is running (ENGINE-003, ENGINE-006). Not called for a lookup or a hit.
+    std::function<void()> started;
     std::string name;     // as ENGINE-006 shows it: <task instance> <kind> <first output>
     std::string task;
     std::string task_dir;  // its recipe's directory in the workspace, where its commands start (CXX-001)
