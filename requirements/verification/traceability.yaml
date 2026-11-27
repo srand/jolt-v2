@@ -356,3 +356,11 @@ requirements:
     evidence:
       - kind: acceptance
         ref: tests/acceptance/classes_test.cpp#ClassesTest.ENGINE011
+  - id: ENGINE-010
+    implementation:
+      - src/engine/session.cpp
+    evidence:
+      - kind: acceptance
+        ref: tests/acceptance/cxx_rules_test.cpp#CxxRulesTest.ENGINE010
+      - kind: acceptance
+        ref: tests/acceptance/needed_test.cpp#NeededTest.ENGINE010

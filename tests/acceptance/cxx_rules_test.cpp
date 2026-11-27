@@ -648,3 +648,20 @@ rule peek {
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
     EXPECT_EQ(readFile(ws / ".jolt/out/linux-amd64-gcc/peek/out/seen.txt"), "");
 }
+
+TEST_F(CxxRulesTest, ENGINE010_S01_OnlyTheNamedCompileRuns) {
+    auto r = run({"lib@linux-amd64-gcc:src/a.cpp.o"}, true);
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_NE(printed.find("succeeded lib@linux-amd64-gcc cxx.compile src/a.cpp.o"), std::string::npos) << printed;
+    EXPECT_EQ(printed.find("b.cpp.o"), std::string::npos) << printed;
+    EXPECT_EQ(printed.find("cxx.archive"), std::string::npos) << printed;
+    EXPECT_FALSE(fs::exists(ws / ".jolt/out/linux-amd64-gcc/lib"));
+}
+
+TEST_F(CxxRulesTest, ENGINE010_S04_AnOutputNoJobDeclaresIsAnError) {
+    auto r = run({"lib:src/nosuch.cpp.o"}, true);
+    EXPECT_EQ(r.exit_code, 1);
+    EXPECT_NE(errors(r).find("\"lib@linux-amd64-gcc\""), std::string::npos) << errors(r);
+    EXPECT_NE(errors(r).find("\"src/nosuch.cpp.o\""), std::string::npos) << errors(r);
+    EXPECT_EQ(printed.find("succeeded"), std::string::npos) << printed;
+}

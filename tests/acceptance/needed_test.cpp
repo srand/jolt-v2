@@ -350,3 +350,25 @@ TEST_F(NeededTest, DSL008_AMissingOutputDirectoryFailsTheJob) {
     EXPECT_EQ(r.exit_code, 1);
     EXPECT_NE(errors(r).find("the declared output directory \"d/\" is missing"), std::string::npos) << errors(r);
 }
+
+TEST_F(NeededTest, ENGINE010_S02_TheJobsItReadsRunFirst) {
+    auto r = run({"app@linux-amd64-gcc:app"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    const JobInfo* lib = nullptr;
+    const JobInfo* app = nullptr;
+    for (const auto& j : r.jobs) {
+        if (j.kind == "job" && j.name == libCompile) lib = &j;
+        if (j.kind == "job" && j.name == appLink) app = &j;
+    }
+    ASSERT_TRUE(lib && app) << printed;
+    EXPECT_LT(lib->finished, app->started);
+    EXPECT_FALSE(fs::exists(ws / ".jolt/out/linux-amd64-gcc/app"));
+}
+
+TEST_F(NeededTest, ENGINE010_S03_ACachedJobSaysSo) {
+    ASSERT_EQ(run({"app:app"}).exit_code, 0);
+    auto r = run({"app:app"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    EXPECT_TRUE(jobsOf(r, "job").empty());
+    EXPECT_NE(printed.find("found in the cache: " + appLink), std::string::npos) << printed;
+}

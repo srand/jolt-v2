@@ -63,12 +63,20 @@ struct Request {
     std::string task;
     std::vector<dsl::Binding> bindings;
     std::optional<std::string> config;
+    std::optional<std::string> output;  // one job of the task instance, by its output (ENGINE-010)
 };
 
 std::variant<Request, std::string> parseRequest(const std::string& s) {
     Request r;
     r.text = s;
     std::string rest = s;
+    // A last part after ":" that holds no "=" names one job by its output
+    // (ENGINE-010): <task>[:<param>=<value>...][@<config>][:<output>].
+    if (auto last = rest.rfind(':'); last != std::string::npos && rest.find('=', last) == std::string::npos) {
+        r.output = rest.substr(last + 1);
+        rest = rest.substr(0, last);
+        if (r.output->empty()) return std::format("\"{}\": a job's output is missing after \":\"", s);
+    }
     if (auto at = rest.rfind('@'); at != std::string::npos) {
         r.config = rest.substr(at + 1);
         rest = rest.substr(0, at);
@@ -226,6 +234,7 @@ private:
         std::map<std::string, std::string> tools_used;          // tool name -> instance
         std::map<std::string, std::vector<std::string>> seen_syslibs;
         std::vector<std::string> rules;
+        std::vector<std::string> wanted;  // outputs of the jobs a request names (ENGINE-010)
     };
 
     // A job a rule declared, added to the build only once it is needed
@@ -269,6 +278,7 @@ private:
     std::map<std::string, dsl::TaskEvaluation::ComponentFile> componentFiles_;  // by location (DSL-012)
     bool inspect_ = false;
     bool list_ = false;  // jolt list (ENGINE-011)
+    std::set<std::string> announced_;  // jobs a request names, whose cache hits are shown (ENGINE-010)
     bool inspectInfluences_ = false;
     bool inspectFound_ = false;
     std::string inspectInstance_;
@@ -748,8 +758,15 @@ private:
                 if (auto e = inspectDefinition(*def, r)) return e;
                 if (!inspection_.unbound.empty()) return std::nullopt;  // nothing more to show (ENGINE-009)
             }
-            auto res = resolve(ctx, *def, r.bindings, *std::get<const dsl::Config*>(cfg), nullptr, r.text, /*requested=*/true);
+            auto res = resolve(ctx, *def, r.bindings, *std::get<const dsl::Config*>(cfg), nullptr, r.text, /*requested=*/!r.output);
             if (!res.error.empty()) return res.error;
+            if (r.output) {
+                // One job, once its task instance is evaluated (ENGINE-010).
+                std::lock_guard lock(mu_);
+                auto& inst = instances_.at(res.name);
+                if (inst.state == Instance::State::evaluated) return wantJob(res.name, *r.output);
+                inst.wanted.push_back(*r.output);
+            }
             if (inspect_) {
                 std::lock_guard lock(mu_);
                 inspectInstance_ = res.name;
@@ -892,7 +909,18 @@ private:
                 ctx.HandOver(addLookup(id, std::move(first)));
                 return std::nullopt;
             }
-            if (fp.fingerprint && cache_->Has(ident::Hex(*fp.fingerprint))) return std::nullopt;
+            if (fp.fingerprint && cache_->Has(ident::Hex(*fp.fingerprint))) {
+                // A single job that hits says so (ENGINE-010).
+                bool announce;
+                std::string name;
+                {
+                    std::lock_guard lock(mu_);
+                    announce = announced_.contains(id);
+                    name = declared_.at(id).req.name;
+                }
+                if (announce && opts_.print) opts_.print(std::format("found in the cache: {}\n", name));
+                return std::nullopt;
+            }
             std::lock_guard lock(mu_);
             std::vector<JobId> producers;
             for (const auto& p : declared_.at(id).producers) producers.push_back(need(p));
@@ -1492,8 +1520,25 @@ private:
             inst.state = Instance::State::evaluated;
             placeArtifacts(name);
             changed_.Broadcast();
+            for (const auto& o : inst.wanted) {
+                if (auto e = wantJob(name, o)) return e;
+            }
         }
         return std::nullopt;
+    }
+
+    // Needs the job of an evaluated task instance that declares output
+    // (ENGINE-010). Called with mu_ held.
+    JobError wantJob(const std::string& instance, const std::string& output) {
+        const auto& inst = instances_.at(instance);
+        for (const auto& j : inst.info.jobs) {
+            if (std::find(j.outputs.begin(), j.outputs.end(), output) == j.outputs.end()) continue;
+            if (!declared_.contains(j.id)) return std::nullopt;  // jobs aren't run (tests of evaluation)
+            announced_.insert(j.id);
+            need(j.id);
+            return std::nullopt;
+        }
+        return std::format("no job of the task instance \"{}\" declares the output \"{}\"", instance, output);
     }
 
 };

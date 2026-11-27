@@ -267,7 +267,8 @@ TEST_F(DSL004Test, WrongTypeFromTheCommandLineIsAnError) {
 }
 
 TEST_F(DSL004Test, MalformedRequestExitsWith2) {
-    auto r = run({"lib:debug"});
+    // (lib:debug names the job with the output "debug", ENGINE-010.)
+    auto r = run({"lib:=true"});
     EXPECT_EQ(r.exit_code, 2);
 }
 
