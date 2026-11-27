@@ -255,3 +255,68 @@ TEST_F(ClassesTest, DSL012_S08_AComponentsFileBlockReachesItsGeneratedTasks) {
     EXPECT_NE(tidy.find("\"NET_FAST\""), std::string::npos) << tidy;
     EXPECT_EQ(jobFor(r, "net.tidy@linux-amd64-gcc", "a.cpp").find("NET_FAST"), std::string::npos);
 }
+
+TEST_F(ClassesTest, DSL010_S08_AUseBlocksValuesReachTheClassesItsClassUses) {
+    write("rules/wrap.classes", R"(class wrapper {
+  param sources: list<path>
+
+  use class.clang_tidy
+}
+)");
+    write("net/jolt.build", R"(component net {
+  use class.wrapper { defines += ["NET_API"] }
+  sources = glob("src/*.cpp")
+}
+)");
+    auto r = run({"net.tidy"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    // defines is declared by clang_tidy, which wrapper uses, not by wrapper.
+    EXPECT_NE(jobFor(r, "net.tidy@linux-amd64-gcc", "a.cpp").find("\"NET_API\""), std::string::npos)
+        << jobFor(r, "net.tidy@linux-amd64-gcc", "a.cpp");
+}
+
+TEST_F(ClassesTest, DSL010_AUseBlockValueNoClassOnTheWayDeclaresIsAnError) {
+    write("rules/wrap.classes", R"(class wrapper {
+  param sources: list<path>
+
+  use class.clang_tidy
+}
+)");
+    write("net/jolt.build", R"(component net {
+  use class.wrapper { flavor = "x" }
+  sources = glob("src/*.cpp")
+}
+)");
+    auto r = run({"net.tidy"});
+    EXPECT_EQ(r.exit_code, 1);
+    EXPECT_NE(errors(r).find("net/jolt.build:2:"), std::string::npos) << errors(r);
+    EXPECT_NE(errors(r).find("\"flavor\""), std::string::npos) << errors(r);
+}
+
+TEST_F(ClassesTest, DSL010_S09_AGeneratedTasksOwnParamsCantBeAssigned) {
+    write("rules/cxx.classes", std::string(classes).replace(std::string(classes).find("  task ${name} {\n"), 17,
+                                                             "  task ${name} {\n    param debug: bool = false\n"));
+    write("net/jolt.build", R"(component net {
+  use class.cxx_component
+  sources = glob("src/*.cpp")
+
+  task net {
+    debug = true
+  }
+}
+)");
+    auto r = run({"net"});
+    EXPECT_EQ(r.exit_code, 1);
+    EXPECT_NE(errors(r).find("net/jolt.build:6:"), std::string::npos) << errors(r);
+    EXPECT_NE(errors(r).find("\"debug\""), std::string::npos) << errors(r);
+}
+
+TEST_F(ClassesTest, DSL012_S09_AComponentsFileBlockThatMatchesNothingIsAnError) {
+    std::string text = netBuild;
+    text.insert(text.rfind("}"), "\n  file \"src/fastpath.cpp\" { defines += [\"X\"] }\n");
+    write("net/jolt.build", text);
+    auto r = run(generated);
+    EXPECT_EQ(r.exit_code, 1);
+    EXPECT_NE(errors(r).find("net/jolt.build:7:"), std::string::npos) << errors(r);
+    EXPECT_NE(errors(r).find("\"src/fastpath.cpp\""), std::string::npos) << errors(r);
+}

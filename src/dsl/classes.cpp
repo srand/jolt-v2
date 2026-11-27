@@ -91,6 +91,21 @@ public:
             const std::string& name = std::get<std::string>(n);
             auto it = std::find_if(tasks_.begin(), tasks_.end(), [&](const TaskDef& t) { return t.name == name; });
             if (it == tasks_.end()) fail(c_.file, e->pos, std::format("the component \"{}\" generates no task named \"{}\"", c_.name, name));
+            // A task's own params are bound by requests and requires
+            // entries only, never by assignment (DSL-010).
+            std::set<std::string> own;
+            for (const auto& tp : it->parts) {
+                for (const Stmt* st : tp.stmts) {
+                    if (st->kind == Stmt::Kind::param) own.insert(st->name);
+                }
+            }
+            for (const auto& s : e->body->stmts) {
+                if (s.kind == Stmt::Kind::assign && s.target.size() == 1 && own.contains(s.target[0])) {
+                    fail(c_.file, s.pos,
+                         std::format("\"{}\" is a parameter of the task \"{}\": it is bound by a request or a requires entry, not assigned",
+                                     s.target[0], name));
+                }
+            }
             TaskPart p = part(c_.file);
             for (const auto& s : e->body->stmts) p.stmts.push_back(&s);
             it->parts.push_back(std::move(p));
@@ -138,8 +153,9 @@ private:
 
     // Adds the tasks of a class, and of the classes it uses, with the
     // values of the use blocks on the way to it.
-    void expandClass(const std::string& name, const std::vector<UsePiece>& uses, std::vector<std::string> stack, const std::string& file,
-                     Pos pos) {
+    // Returns the params that the class and the classes it uses declare.
+    std::set<std::string> expandClass(const std::string& name, const std::vector<UsePiece>& uses, std::vector<std::string> stack,
+                                      const std::string& file, Pos pos) {
         if (auto at = std::find(stack.begin(), stack.end(), name); at != stack.end()) {
             std::string cycle;
             for (auto it = at; it != stack.end(); ++it) cycle += std::format("\"{}\" -> ", *it);
@@ -176,6 +192,7 @@ private:
             }
             params.push_back(std::move(p));
         }
+        std::set<std::string> subtree = names;
         Scope named;
         named.Set("name", Value::String(c_.name));
         for (const auto& s : def->stmt->body->stmts) {
@@ -188,7 +205,8 @@ private:
                 }
                 std::vector<UsePiece> inner = uses;
                 for (auto& p : usePieces(s, def->file)) inner.push_back(std::move(p));
-                expandClass(joined(s.target, 1), inner, stack, def->file, s.pos);
+                auto below = expandClass(joined(s.target, 1), inner, stack, def->file, s.pos);
+                subtree.insert(below.begin(), below.end());
                 break;
             }
             case Stmt::Kind::block:
@@ -222,12 +240,15 @@ private:
                 fail(def->file, s.pos, "a class holds params, task blocks and use class lines");
             }
         }
-        // The component's use block sets only what its class declares.
+        // The component's use block sets only what its class, or a class it
+        // uses, declares (DSL-010).
         for (const auto& u : uses) {
-            if (stack.size() == 1 && !names.contains(u.name)) {
-                fail(u.piece.file, u.piece.pos, std::format("the class \"{}\" doesn't declare \"{}\"", name, u.name));
+            if (stack.size() == 1 && !subtree.contains(u.name)) {
+                fail(u.piece.file, u.piece.pos,
+                     std::format("neither the class \"{}\" nor a class it uses declares \"{}\"", name, u.name));
             }
         }
+        return subtree;
     }
 };
 

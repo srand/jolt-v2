@@ -102,6 +102,16 @@ struct TaskEvaluation {
     std::map<std::string, Value> values;  // the task's values after every rule ran, by name
     std::vector<std::string> env;         // environment variables passed into its jobs (DSL-003)
     std::vector<EnvExport> env_exports;   // its export env block (DSL-016)
+    // The component file blocks it has, and whether each matched one of its
+    // sources: one that matches no source of any task the component
+    // generates is an error (DSL-012).
+    struct ComponentFile {
+        std::string file;
+        Pos pos;
+        std::string pattern;
+        bool matched = false;
+    };
+    std::vector<ComponentFile> component_files;
 };
 
 // Finds a rule or host program by name, waiting if it may still be parsed;

@@ -155,6 +155,17 @@ public:
         for (const auto& r : requests) addRequest(r, false);
 
         res.report = build_.Run();
+        // A component's file block that matched no source of any task it
+        // generates, in this build (DSL-012).
+        {
+            std::lock_guard lock(mu_);
+            for (const auto& [key, cf] : componentFiles_) {
+                if (cf.matched) continue;
+                res.errors.push_back(std::format("{}:{}:{}: the file pattern \"{}\" matches none of the sources of the tasks the component generates",
+                                                 cf.file, cf.pos.line, cf.pos.col, cf.pattern));
+                res.report.succeeded = false;
+            }
+        }
         res.jobs = build_.Jobs();
         for (const auto& j : res.report.failed) res.errors.push_back(j.error);
         {
@@ -228,6 +239,7 @@ private:
     std::shared_ptr<gopp::sync::Mutex> fpsMu_ = std::make_shared<gopp::sync::Mutex>();
     std::vector<std::string> notes_;
     bool stopped_ = false;  // the build stopped scheduling jobs (ENGINE-003)
+    std::map<std::string, dsl::TaskEvaluation::ComponentFile> componentFiles_;  // by location (DSL-012)
     std::string taint_;     // with --force, one random taint for the build (ENGINE-007)
 
     // The salt and, for a requested task instance with --force, the taint
@@ -1211,6 +1223,10 @@ private:
             inst.info.jobs = te.jobs;
             inst.info.env = te.env;
             inst.exports = te.exports;
+            for (const auto& cf : te.component_files) {
+                auto [it, added] = componentFiles_.emplace(std::format("{}:{}:{}", cf.file, cf.pos.line, cf.pos.col), cf);
+                if (!added) it->second.matched = it->second.matched || cf.matched;
+            }
             std::map<std::string, dsl::ArtifactFields> visible;
             merge(visible, te.exports, Which::all);
             // A shared library's archives are linked into it, not passed

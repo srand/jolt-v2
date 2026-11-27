@@ -126,6 +126,6 @@ TEST(DSL010, AUseBlockValueItsClassDoesntDeclareIsAnError) {
     Expansion x(twoClasses);
     auto r = x.Expand("component net {\n  use class.lib { defines += [\"X\"] }\n  sources = []\n}\n");
     ASSERT_TRUE(std::holds_alternative<Error>(r));
-    EXPECT_NE(std::get<Error>(r).String().find("the class \"lib\" doesn't declare \"defines\""), std::string::npos)
+    EXPECT_NE(std::get<Error>(r).String().find("neither the class \"lib\" nor a class it uses declares \"defines\""), std::string::npos)
         << std::get<Error>(r).String();
 }

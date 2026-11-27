@@ -168,6 +168,7 @@ public:
             }
             // A component's file block applies to the generated tasks whose
             // sources it matches (DSL-012).
+            if (b.component) out_.component_files.push_back(TaskEvaluation::ComponentFile{b.file, b.pos, b.pattern, any});
             if (!any && b.component) continue;
             for (const auto& [name, piece] : b.assignments) {
                 if (!perFile_.contains(name)) {
