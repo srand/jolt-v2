@@ -19,7 +19,11 @@
     "A job block declares inputs, outputs (relative to the job's output directory ${out}) and run. run is a list of arguments, one argument per element, run without a shell.",
     "Placeholders for machine-specific locations (${out}, tool executables, staged inputs) stay symbolic in a job and in its fingerprint, and are substituted on the machine that runs the job.",
     "provides <name> += <list> appends to the task's value of <name> for the rules listed after this rule, and outputs(<ext>) returns the outputs of this rule's jobs with that extension.",
-    "tool <name> = task <task> [config = ...] makes the executable of another task available to the rule's commands, and makes the rule's jobs depend on it.",
+    "tool <name> = task <task> [config = ...] makes the executable of another task available to the rule's commands as ${<name>}.",
+    "The executable is the file that the tool task's bin artifact names in its program field (DSL-009). rule.cxx.executable sets it (CXX-003); other rules set it with export bin { program = ... }.",
+    "The whole bin artifact of the tool task is staged, read-only, in the sandbox of every job of the rule, so that shared libraries beside the executable are found. ${<name>} is the staged executable's path on the machine that runs the job.",
+    "A job of the rule waits only for the jobs that produce the tool task's bin artifact, and their fingerprints are part of its fingerprint (IDENT-001).",
+    "A tool task that has no bin artifact, or whose bin artifact has no program, is an error when the task using the rule is evaluated, naming the tool, the tool task and the location of the tool line.",
     "Primitives provided by Jolt appear in rules as typed job kinds (for example job cxx.compile { ... }), and their fields are type-checked like params."
   ],
   "invariants": [
@@ -32,7 +36,10 @@
     "DSL-008-S04",
     "DSL-008-S05",
     "DSL-008-S06",
-    "DSL-008-S07"
+    "DSL-008-S07",
+    "DSL-008-S08",
+    "DSL-008-S09",
+    "DSL-008-S10"
   ],
   "contracts": [],
   "decisions": [

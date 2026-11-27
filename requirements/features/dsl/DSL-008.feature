@@ -68,3 +68,27 @@ Feature: Write rules that declare jobs and compose within a task
     Given a job with run = ["echo", "a b", "$HOME"]
     When the job runs
     Then the command receives exactly the two arguments "a b" and "$HOME"
+
+  @DSL-008-S08
+  Scenario: A tool runs with the shared libraries beside it
+    Given the task "protoc" uses rule.cxx.executable and requires a shared library task "protobuf"
+    And the task "api" has use rule.protobuf { protos = glob("proto/*.proto") }
+    When the user runs "jolt build api"
+    Then the protobuf jobs of "api" start after the jobs that produce the bin artifact of "protoc"
+    And they run the staged "protoc", which loads the staged "libprotobuf.so"
+    And "api/proto/a.pb.cc" and "api/proto/a.pb.h" are produced
+
+  @DSL-008-S09
+  Scenario: A tool task without a bin artifact is an error
+    Given the task "protoc" uses rule.cxx.library
+    And line 3 of "build/rules/protobuf.rules" is "  tool protoc = task protoc [config = exec]"
+    When the user runs "jolt build api"
+    Then the build fails before any job runs
+    And the error names the tool "protoc", the task "protoc" and "build/rules/protobuf.rules" line 3
+
+  @DSL-008-S10
+  Scenario: A bin artifact without a program is an error
+    Given the task "protoc" has export bin { files = ["protoc.sh"] } and no program
+    When the user runs "jolt build api"
+    Then the build fails before any job runs
+    And the error names the tool "protoc", the task "protoc" and "build/rules/protobuf.rules" line 3

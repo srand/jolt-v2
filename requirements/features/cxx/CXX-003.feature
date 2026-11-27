@@ -21,6 +21,7 @@ Feature: Build a runnable C/C++ executable with rule.cxx.executable
     When the user runs "jolt build app@linux-amd64-gcc"
     Then the link of "app" uses "main.o", then "libutil.a", then "libbase.a", then "-lpthread"
     And the bin artifact of "app" holds the executable "app"
+    And the program of the bin artifact of "app" is "app"
 
   @CXX-003-S02
   Scenario: Shared libraries are placed beside the executable
