@@ -107,6 +107,8 @@ requirements:
     evidence:
       - kind: acceptance
         ref: tests/acceptance/session_test.cpp#DSL004Test
+      - kind: acceptance
+        ref: tests/acceptance/cxx_rules_test.cpp#CxxRulesTest.DSL004
   - id: DSL-005
     implementation:
       - src/dsl/config.hpp
