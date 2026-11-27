@@ -357,7 +357,8 @@ TEST_F(CxxRulesTest, CXX003_S02_SharedLibrariesArePlacedBesideTheExecutable) {
     fs::path bin = ws / ".jolt/out/linux-amd64-gcc/app/bin";
     EXPECT_EQ(filesIn(bin), (std::vector<std::string>{"app", "libnet.so", "libutil.so", "libzip.so"}));
     std::string runpath = shell("readelf -d '" + (bin / "app").string() + "' | grep -E 'RUNPATH|RPATH'");
-    EXPECT_NE(runpath.find("[$ORIGIN]"), std::string::npos) << runpath;
+    // $ORIGIN first; a toolchain's linker may add its own directories after it.
+    EXPECT_TRUE(runpath.find("[$ORIGIN]") != std::string::npos || runpath.find("[$ORIGIN:") != std::string::npos) << runpath;
 }
 
 TEST_F(CxxRulesTest, CXX003_S03_TheExecutableRunsFromJoltOutWithoutSettings) {
@@ -598,4 +599,52 @@ TEST_F(CxxRulesTest, CXX002_S10_ALibraryCanBeNamedApartFromItsTask) {
     auto r = run({"jolt.lib"}, true);
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
     EXPECT_TRUE(fs::is_regular_file(ws / ".jolt/out/linux-amd64-gcc/jolt.lib/archive/libjolt.a"));
+}
+
+namespace {
+
+// Whether g++ on PATH is a Nix toolchain, as in nix-shell (CXX-005).
+bool nixToolchain() {
+    const char* path = std::getenv("PATH");
+    std::string p = path ? path : "";
+    for (std::size_t k = 0; k <= p.size();) {
+        std::size_t colon = p.find(':', k);
+        if (colon == std::string::npos) colon = p.size();
+        fs::path cand = fs::path(p.substr(k, colon - k)) / "g++";
+        std::error_code ec;
+        if (colon > k && fs::exists(cand, ec)) return cand.string().starts_with("/nix/store/");
+        k = colon + 1;
+    }
+    return false;
+}
+
+}  // namespace
+
+TEST_F(CxxRulesTest, CXX005_S01_CompilesAndLinksUseTheNixToolchainAndLibraries) {
+    if (!nixToolchain()) GTEST_SKIP() << "g++ on PATH isn't a Nix toolchain (run in nix-shell)";
+    zlibNet([this](const std::string& r, const std::string& t) { write(r, t); });
+    auto r = run({"app"}, true);
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_EQ(runProgram(ws / ".jolt/out/linux-amd64-gcc/app/bin/app"), "zlib\n");
+}
+
+TEST_F(CxxRulesTest, CXX005_S02_JobsCantReadOtherStorePaths) {
+    if (!nixToolchain()) GTEST_SKIP() << "g++ on PATH isn't a Nix toolchain (run in nix-shell)";
+    // nix-store itself is in the store, but not in the toolchain's closures.
+    write("build/rules/peek.rules", R"(host sh
+
+rule peek {
+  use host.sh
+  job {
+    outputs = ["seen.txt"]
+    run     = ["${host.sh}", "-c", "for d in /nix/store/*-nix-2*; do [ -e \"$d\" ] && echo \"$d\"; done > ${out}/seen.txt; true"]
+  }
+  export out { files = outputs(".txt") }
+}
+)");
+    write("jolt.workspace", "workspace {\n  default_config = linux-amd64-gcc\n  rules          = \"build/rules\"\n}\nconfig linux-amd64-gcc {\n  os        = \"linux\"\n  arch      = \"amd64\"\n  toolchain = \"gcc\"\n}\n");
+    write("peek/jolt.build", "task peek {\n  use rule.peek\n}\n");
+    auto r = run({"peek"}, true);
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_EQ(readFile(ws / ".jolt/out/linux-amd64-gcc/peek/out/seen.txt"), "");
 }

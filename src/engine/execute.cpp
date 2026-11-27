@@ -88,7 +88,19 @@ std::variant<Executor::Toolchain, std::string> Executor::toolchain(const dsl::Co
         } else {
             Toolchain t;
             t.spec = std::get<ident::ToolchainSpec>(spec);
-            auto id = ident::CachedToolchainIdentity(t.spec, cache_.Dir());
+            std::variant<ident::Digest, std::string> id;
+            if (ident::InNixStore(t.spec.cxx)) {
+                // A Nix toolchain: its store paths and variables (CXX-005).
+                auto nix = ident::DiscoverNixToolchain(t.spec);
+                if (auto* e = std::get_if<std::string>(&nix)) {
+                    id = *e;
+                } else {
+                    t.nix = std::get<ident::NixToolchain>(nix);
+                    id = ident::NixToolchainIdentity(t.spec, *t.nix);
+                }
+            } else {
+                id = ident::CachedToolchainIdentity(t.spec, cache_.Dir());
+            }
             if (auto* e = std::get_if<std::string>(&id)) {
                 result = *e;
             } else {
@@ -111,7 +123,10 @@ std::variant<Executor::Host, std::string> Executor::host(const std::string& name
     auto exe = onPath(name);
     if (!exe) return std::format("the host program \"{}\" isn't on the PATH of this machine", name);
     std::error_code ec;
-    h.exe = fs::canonical(*exe, ec);
+    // Under the name it was found by, not the file it links to: a multi-call
+    // program, such as coreutils, acts by its name (DSL-015). Its hash is
+    // that of the file it resolves to.
+    h.exe = fs::absolute(*exe, ec).lexically_normal();
     auto hash = ident::HashFile(h.exe);
     if (!hash) return std::format("{}: can't read the host program", h.exe.string());
     h.hash = *hash;
@@ -207,6 +222,17 @@ std::optional<fs::path> Executor::syslibFile(const Toolchain& t, const std::stri
         if (p.is_absolute() && fs::is_regular_file(p, ec)) {
             found = p;
             break;
+        }
+    }
+    // With a Nix toolchain, also the -L directories of NIX_LDFLAGS (DSL-018, CXX-005).
+    if (!found && t.nix) {
+        for (const auto& dir : ident::NixLibraryDirs(*t.nix)) {
+            for (const char* ext : {".so", ".a"}) {
+                std::error_code ec;
+                fs::path p = dir / ("lib" + name + ext);
+                if (!found && fs::is_regular_file(p, ec)) found = p.lexically_normal();
+            }
+            if (found) break;
         }
     }
     std::lock_guard lock(mu_);
@@ -605,6 +631,10 @@ RunResult Executor::Run(const RunRequest& req) {
         mounts.insert(p);
         exes.push_back(p);
     }
+    // A Nix toolchain's store paths, for every job like any toolchain (CXX-005).
+    if (t.nix) {
+        for (const auto& p : t.nix->store_paths) mounts.insert(p);
+    }
     // Each system library under the name it resolves to and the file that
     // name links to (DSL-018, SANDBOX-001).
     for (const auto& p : syslibPaths) {
@@ -684,6 +714,10 @@ RunResult Executor::Run(const RunRequest& req) {
                 {"LOGNAME", "jolt"}};
     for (const auto& name : req.env) {
         if (const char* v = std::getenv(name.c_str())) spec.env.emplace_back(name, v);
+    }
+    // A Nix toolchain's variables (CXX-005).
+    if (t.nix) {
+        for (const auto& kv : t.nix->vars) spec.env.push_back(kv);
     }
     // Exported variables: = sets; += entries, earlier dependencies first,
     // go before the variable's other value, PATH's included (DSL-016).

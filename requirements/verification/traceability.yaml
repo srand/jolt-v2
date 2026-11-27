@@ -339,3 +339,13 @@ requirements:
     evidence:
       - kind: acceptance
         ref: tests/acceptance/inspect_test.cpp#InspectTest.ENGINE009
+  - id: CXX-005
+    implementation:
+      - src/ident/nix.hpp
+      - src/ident/nix.cpp
+      - src/engine/execute.cpp
+    evidence:
+      - kind: acceptance
+        ref: tests/acceptance/cxx_rules_test.cpp#CxxRulesTest.CXX005
+      - kind: unit
+        ref: tests/ident/nix_test.cpp#CXX005

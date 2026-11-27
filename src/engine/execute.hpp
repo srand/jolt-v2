@@ -8,6 +8,7 @@
 #include "dsl/rules.hpp"
 #include "dsl/task.hpp"
 #include "ident/fingerprint.hpp"
+#include "ident/nix.hpp"
 
 #include <gopp/sync.hpp>
 
@@ -116,6 +117,7 @@ private:
         ident::ToolchainSpec spec;
         ident::Digest identity{};
         std::vector<std::filesystem::path> bin_dirs;
+        std::optional<ident::NixToolchain> nix;  // a toolchain from a Nix shell (CXX-005)
     };
     struct Host {
         std::filesystem::path exe;
