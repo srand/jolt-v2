@@ -72,7 +72,8 @@ struct GeneratedInput {
 // artifact, and which of them is the executable.
 struct ToolInfluence {
     std::string name;
-    std::string program;                  // its path among the files
+    std::string program;                  // its program's path among the files, if it has one
+    std::vector<std::pair<std::string, std::string>> programs;  // named programs and their paths, any order
     std::vector<GeneratedInput> generated;  // files other jobs produce, any order
     std::vector<FileId> files;            // workspace files, any order
 };

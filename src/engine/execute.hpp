@@ -23,8 +23,9 @@ namespace jolt::engine {
 // The bin artifact of a tool's task (DSL-008): every file in it, the
 // executable among them.
 struct ToolFiles {
-    dsl::Value program;              // a path: a workspace file or another job's output
-    std::vector<dsl::Value> files;   // the program and every other file of the artifact
+    std::optional<dsl::Value> program;          // a path: a workspace file or another job's output
+    std::map<std::string, dsl::Value> programs; // named programs, by name
+    std::vector<dsl::Value> files;              // the programs and every other file of the artifact
 };
 
 struct RunRequest {

@@ -456,6 +456,12 @@ Digest Fingerprint(const JobInfluences& j) {
         for (auto& t : tools) {
             e.String(t.name);
             e.String(t.program);
+            std::sort(t.programs.begin(), t.programs.end());
+            e.List(t.programs.size());
+            for (const auto& [k, v] : t.programs) {
+                e.String(k);
+                e.String(v);
+            }
             std::sort(t.generated.begin(), t.generated.end(), [](const GeneratedInput& a, const GeneratedInput& b) {
                 return std::pair(Hex(a.producer), a.path) < std::pair(Hex(b.producer), b.path);
             });

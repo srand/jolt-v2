@@ -220,7 +220,8 @@ RunResult Executor::Run(const RunRequest& req) {
     for (const auto& [name, tf] : req.tools) {
         ident::ToolInfluence ti;
         ti.name = name;
-        ti.program = tf.program.text;
+        if (tf.program) ti.program = tf.program->text;
+        for (const auto& [prog, v] : tf.programs) ti.programs.emplace_back(prog, v.text);
         for (const auto& f : tf.files) {
             if (!f.producer.empty()) {
                 ti.generated.push_back(ident::GeneratedInput{req.producers.at(f.producer), f.text});
@@ -315,9 +316,10 @@ RunResult Executor::Run(const RunRequest& req) {
             }
         }
         mounts.insert(dir);
-        toolExes[name] = dir / tf.program.text;
-        exes.push_back(dir / tf.program.text);
+        if (tf.program) toolExes[name] = dir / tf.program->text;
+        for (const auto& [prog, v] : tf.programs) toolExes[name + "." + prog] = dir / v.text;
     }
+    for (const auto& [name, exe] : toolExes) exes.push_back(exe);
     for (const auto& [name, h] : hosts) {
         mounts.insert(h.exe);
         exes.push_back(h.exe);

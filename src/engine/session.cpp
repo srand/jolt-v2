@@ -86,7 +86,7 @@ std::variant<Request, std::string> parseRequest(const std::string& s) {
 
 class Session {
 public:
-    explicit Session(const SessionOptions& opts) : opts_(opts), build_(Options{opts.keep_going}) {}
+    explicit Session(const SessionOptions& opts) : opts_(opts), build_(Options{opts.keep_going, [this] { buildStopped(); }}) {}
 
     SessionResult Run() {
         SessionResult res;
@@ -184,6 +184,15 @@ private:
     std::shared_ptr<std::map<std::string, ident::Digest>> fps_ = std::make_shared<std::map<std::string, ident::Digest>>();
     std::shared_ptr<gopp::sync::Mutex> fpsMu_ = std::make_shared<gopp::sync::Mutex>();
     std::vector<std::string> notes_;
+    bool stopped_ = false;  // the build stopped scheduling jobs (ENGINE-003)
+
+    // Instances whose instantiation was cancelled will never be evaluated:
+    // jobs waiting for them stop waiting.
+    void buildStopped() {
+        std::lock_guard lock(mu_);
+        stopped_ = true;
+        changed_.Broadcast();
+    }
 
     SessionResult early(int code, std::string err) {
         SessionResult r;
@@ -605,36 +614,86 @@ private:
         return dsl::Value::Map(std::move(entries));
     }
 
-    // The files of a tool task's bin artifact, and which one its program
-    // field names (DSL-008).
+    // The files of a tool task's bin artifact, and which of them its
+    // program and named programs are (DSL-008).
     static std::variant<ToolFiles, std::string> toolFiles(const dsl::ToolRef& t, const std::string& inst,
                                                           const std::map<std::string, dsl::ArtifactFields>& exports) {
-        std::string where = std::format("{}:{}:{}: the tool \"{}\" runs the task \"{}\"", t.dep.file, t.dep.pos.line, t.dep.pos.col, t.name, t.dep.task);
+        std::string where = toolWhere(t);
         auto bin = exports.find("bin");
         if (bin == exports.end()) return std::format("{}, which has no bin artifact (in {})", where, inst);
-        auto prog = bin->second.find("program");
-        if (prog == bin->second.end()) return std::format("{}, whose bin artifact has no program (in {})", where, inst);
+        // Each names exactly one file: a path, or a list of one path.
+        auto one = [&](const dsl::Value& v, const std::string& field) -> std::variant<dsl::Value, std::string> {
+            if (v.kind == dsl::Value::Kind::path) return v;
+            if (v.kind == dsl::Value::Kind::list && v.items.size() == 1 && v.items[0].kind == dsl::Value::Kind::path) return v.items[0];
+            if (v.kind == dsl::Value::Kind::list) {
+                return std::format("{}, whose bin artifact's {} names {} files instead of one (in {})", where, field, v.items.size(), inst);
+            }
+            return std::format("{}, whose bin artifact's {} is {}, not a path (in {})", where, field, v.TypeName(), inst);
+        };
         ToolFiles tf;
-        const dsl::Value& p = prog->second;
-        if (p.kind == dsl::Value::Kind::path) {
-            tf.program = p;
-        } else if (p.kind == dsl::Value::Kind::list && p.items.size() == 1 && p.items[0].kind == dsl::Value::Kind::path) {
-            tf.program = p.items[0];
-        } else if (p.kind == dsl::Value::Kind::list) {
-            return std::format("{}, whose bin artifact's program names {} files instead of one (in {})", where, p.items.size(), inst);
-        } else {
-            return std::format("{}, whose bin artifact's program is {}, not a path (in {})", where, p.TypeName(), inst);
+        if (auto prog = bin->second.find("program"); prog != bin->second.end()) {
+            auto p = one(prog->second, "program");
+            if (auto* e = std::get_if<std::string>(&p)) return *e;
+            tf.program = std::get<dsl::Value>(p);
+        }
+        if (auto progs = bin->second.find("programs"); progs != bin->second.end()) {
+            if (progs->second.kind != dsl::Value::Kind::map) {
+                return std::format("{}, whose bin artifact's programs is {}, not a map of programs (in {})", where, progs->second.TypeName(), inst);
+            }
+            for (const auto& [k, v] : progs->second.entries) {
+                auto p = one(v, "program \"" + k + "\"");
+                if (auto* e = std::get_if<std::string>(&p)) return *e;
+                tf.programs[k] = std::get<dsl::Value>(p);
+            }
         }
         std::function<void(const dsl::Value&)> collect = [&](const dsl::Value& v) {
             if (v.kind == dsl::Value::Kind::path) {
                 if (std::find(tf.files.begin(), tf.files.end(), v) == tf.files.end()) tf.files.push_back(v);
             } else if (v.kind == dsl::Value::Kind::list) {
                 for (const auto& item : v.items) collect(item);
+            } else if (v.kind == dsl::Value::Kind::map) {
+                for (const auto& [k, item] : v.entries) collect(item);
             }
         };
-        collect(tf.program);
+        if (tf.program) collect(*tf.program);
+        for (const auto& [k, v] : tf.programs) collect(v);
         for (const auto& [field, v] : bin->second) collect(v);
         return tf;
+    }
+
+    static std::string toolWhere(const dsl::ToolRef& t) {
+        return std::format("{}:{}:{}: the tool \"{}\" runs the task \"{}\"", t.dep.file, t.dep.pos.line, t.dep.pos.col, t.name, t.dep.task);
+    }
+
+    // Every ${<tool>} and ${<tool>.<program>} the jobs use names a program
+    // the tool's bin artifact has (DSL-008).
+    static std::optional<std::string> checkToolUses(const dsl::TaskEvaluation& te, const std::map<std::string, ToolFiles>& tools,
+                                                    const std::map<std::string, std::pair<dsl::ToolRef, std::string>>& refs) {
+        for (const auto& job : te.jobs) {
+            for (const auto& a : job.run) {
+                for (const auto& seg : a.segments) {
+                    if (seg.kind != dsl::Segment::Kind::placeholder || !seg.text.starts_with("tool:")) continue;
+                    std::string use = seg.text.substr(5);
+                    auto dot = use.find('.');
+                    std::string tool = use.substr(0, dot);
+                    auto it = tools.find(tool);
+                    if (it == tools.end()) continue;
+                    const auto& [ref, inst] = refs.at(tool);
+                    const ToolFiles& tf = it->second;
+                    if (dot == std::string::npos) {
+                        if (!tf.program) return std::format("{}, whose bin artifact has no program (in {})", toolWhere(ref), inst);
+                        continue;
+                    }
+                    std::string prog = use.substr(dot + 1);
+                    if (tf.programs.contains(prog)) continue;
+                    std::string have;
+                    for (const auto& [k, v] : tf.programs) have += (have.empty() ? "" : ", ") + std::format("\"{}\"", k);
+                    return std::format("{}, whose bin artifact has no program \"{}\"; its programs are {} (in {})", toolWhere(ref), prog,
+                                       have.empty() ? std::string("none") : have, inst);
+                }
+            }
+        }
+        return std::nullopt;
     }
 
     JobError instantiateOrFail(JobContext& ctx, const dsl::TaskDef& def, const dsl::BoundParams& params, const dsl::Config& cfg,
@@ -691,6 +750,9 @@ private:
                 auto st = instances_.at(d.name).state;
                 if (st == Instance::State::failed) return std::format("the dependency \"{}\" of \"{}\" failed", d.name, name);
                 if (st == Instance::State::evaluated) break;
+                // The build stopped because of another job's error, which
+                // is the one to report.
+                if (stopped_) return std::nullopt;
                 changed_.Wait();
             }
             const Instance& dep = instances_.at(d.name);
@@ -720,6 +782,7 @@ private:
         }
         // Its tools: the executables in their tasks' bin artifacts (DSL-008).
         std::map<std::string, ToolFiles> tools;
+        std::map<std::string, std::pair<dsl::ToolRef, std::string>> toolRefs;  // the tool line and the tool's instance
         for (const auto& t : te.tools) {
             if (auto e = resolveDep(t.dep)) return e;
             std::string inst = resolved.back().name;
@@ -728,12 +791,15 @@ private:
                 auto st = instances_.at(inst).state;
                 if (st == Instance::State::failed) return std::format("the tool \"{}\" of \"{}\" failed", inst, name);
                 if (st == Instance::State::evaluated) break;
+                if (stopped_) return std::nullopt;  // as for dependencies above
                 changed_.Wait();
             }
             auto tf = toolFiles(t, inst, instances_.at(inst).exports);
             if (auto* e = std::get_if<std::string>(&tf)) return *e;
             tools[t.name] = std::get<ToolFiles>(tf);
+            toolRefs.insert_or_assign(t.name, std::pair{t, inst});
         }
+        if (auto e = checkToolUses(te, tools, toolRefs)) return e;
         if (opts_.run_jobs) addJobs(ctx, name, def, params, cfg, te, reads, tools);
         {
             // Evaluated, and its jobs exist, so tasks that read its

@@ -254,6 +254,11 @@ private:
             std::string name = dotted(*e.args[0]);
             fail(e.pos, name.empty() ? std::format("no \"{}\" in the map", m) : std::format("no \"{}\" in \"{}\"", m, name));
         }
+        // ${<tool>.<program>}: one of a tool's named programs (DSL-008),
+        // symbolic like the tool itself.
+        if (base.kind == Value::Kind::placeholder && base.text.starts_with("tool:") && base.text.find('.') == std::string::npos) {
+            return Value::Placeholder(base.text + "." + m);
+        }
         fail(e.pos, std::format("a {} has no members", base.TypeName()));
     }
 

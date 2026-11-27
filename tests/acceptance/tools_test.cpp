@@ -33,6 +33,46 @@ rule greeter {
   }
 }
 
+rule kit {
+  param lib: path
+  param hello: path
+  param bye: path
+  use host.sh
+  job {
+    inputs  = [lib, hello, bye]
+    outputs = ["hello", "bye", "libgreet.so"]
+    run     = ["${host.sh}", "-c", "g++ -shared -fPIC -o libgreet.so \"$1\" && g++ -o hello \"$2\" -L. -lgreet -Wl,-rpath,'$ORIGIN' && g++ -o bye \"$3\" -L. -lgreet -Wl,-rpath,'$ORIGIN'", "sh", lib, hello, bye]
+  }
+  export bin {
+    programs = { hello = outputs("hello"), bye = outputs("bye") }
+    files    = outputs(".so")
+  }
+}
+
+rule farewell {
+  param names: list<path>
+  tool kit = task kit [config = exec]
+  for each n in names {
+    job {
+      inputs  = [n]
+      outputs = ["${n.stem}.txt"]
+      run     = ["${kit.bye}", n, "${out}/${n.stem}.txt"]
+    }
+  }
+}
+
+rule stripping {
+  param names: list<path>
+  tool kit = task kit [config = exec]
+  for each n in names {
+    job {
+      inputs  = [n]
+      outputs = ["${n.stem}.txt"]
+      run     = ["${kit.strip}", n]
+    }
+  }
+}
+
 rule greeting {
   param names: list<path>
   tool greet = task greeter [config = exec]
@@ -80,6 +120,17 @@ int main(int, char** argv) {
     std::string name;
     in >> name;
     std::ofstream(argv[2]) << greeting() << ", " << name << "\n";
+}
+)");
+        write("kit/jolt.build", "task kit {\n  use rule.kit\n  lib   = \"../greeter/src/lib.cpp\"\n  hello = \"../greeter/src/main.cpp\"\n  bye   = \"src/bye.cpp\"\n}\n");
+        write("kit/src/bye.cpp", R"(#include <fstream>
+#include <string>
+const char* greeting();
+int main(int, char** argv) {
+    std::ifstream in(argv[1]);
+    std::string name;
+    in >> name;
+    std::ofstream(argv[2]) << "bye, " << name << " (" << greeting() << ")\n";
 }
 )");
         write("api/jolt.build", "task api {\n  use rule.greeting { names = glob(\"names/*.txt\") }\n}\n");
@@ -148,4 +199,25 @@ TEST_F(ToolsTest, DSL008_AChangedToolRebuildsTheJobsThatRunIt) {
     auto r = run({"api"});
     ASSERT_EQ(r.exit_code, 0) << errors(r);
     EXPECT_EQ(read(ws / ".jolt" / "out" / "linux-amd64-gcc" / "api" / "a.txt"), "hi, alice\n");
+}
+
+TEST_F(ToolsTest, DSL008_S11_ARuleRunsOneOfAToolsNamedPrograms) {
+    write("fw/jolt.build", "task fw {\n  use rule.farewell { names = glob(\"../api/names/*.txt\") }\n}\n");
+    auto r = run({"fw"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    // The staged bye ran, and loaded the staged libgreet.so beside it.
+    EXPECT_EQ(read(ws / ".jolt" / "out" / "linux-amd64-gcc" / "fw" / "a.txt"), "bye, alice (hello)\n");
+}
+
+TEST_F(ToolsTest, DSL008_S12_AProgramTheToolDoesntHaveIsAnError) {
+    write("fw/jolt.build", "task fw {\n  use rule.stripping { names = glob(\"../api/names/*.txt\") }\n}\n");
+    auto r = run({"fw"});
+    EXPECT_EQ(r.exit_code, 1);
+    std::string e = errors(r);
+    EXPECT_NE(e.find("build/rules/test.rules:"), std::string::npos) << e;
+    EXPECT_NE(e.find("the tool \"kit\" runs the task \"kit\", whose bin artifact has no program \"strip\"; its programs are \"bye\", \"hello\""),
+              std::string::npos) << e;
+    for (const auto& j : r.jobs) {
+        if (j.kind == "job" && j.name.starts_with("fw@")) ADD_FAILURE() << "a job of fw exists: " << j.name;
+    }
 }
