@@ -34,7 +34,7 @@ task jolt.lib {
   use rule.cxx.library
   use preset.jolt.cxx
 
-  requires    = [gopp, blake3, jolt.proto]
+  requires    = [gopp, gopp.cmd, blake3, jolt.proto]
   cxx.name    = "jolt"
   cxx.sources = glob("src/*/*.cpp")
   # src/builtin/builtin.cpp embeds the builtin rules with #embed.

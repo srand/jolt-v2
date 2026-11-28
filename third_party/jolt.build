@@ -47,6 +47,28 @@ task gopp.grpc {
   export headers { incpaths = ["go++/x/grpc/include"] }
 }
 
+# go++'s command-line flags (x/pflag), after spf13/pflag.
+task gopp.pflag {
+  use rule.cxx.library
+  use preset.jolt.cxx
+  requires    = [gopp]
+  cxx.sources = glob("go++/x/pflag/src/*.cpp")
+  cxx.headers = glob("go++/x/pflag/include/gopp/*.hpp")
+  export headers { incpaths = ["go++/x/pflag/include"] }
+}
+
+# go++'s command-line programs with subcommands (x/cmd), after spf13/cobra:
+# the jolt command line.
+task gopp.cmd {
+  use rule.cxx.library
+  use preset.jolt.cxx
+  requires     = [gopp, gopp.pflag]
+  cxx.sources  = glob("go++/x/cmd/src/*.cpp")
+  cxx.headers  = glob("go++/x/cmd/include/gopp/*.hpp", "go++/x/cmd/src/*.hpp")
+  cxx.incpaths = ["go++/x/cmd/src"]
+  export headers { incpaths = ["go++/x/cmd/include"] }
+}
+
 # protoc-gen-gopp, the protoc plugin that generates go++ messages and gRPC
 # services from .proto files (ADR-0010).
 task gopp.protoc_gen_gopp {
