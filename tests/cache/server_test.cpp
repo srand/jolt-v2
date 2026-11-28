@@ -250,7 +250,7 @@ protected:
 
     void stop() {
         if (!server) return;
-        server->Shutdown(5 * time::Second);
+        EXPECT_TRUE(server->Shutdown(5 * time::Second));
         EXPECT_FALSE(served.recv());
         server.reset();
     }
@@ -433,6 +433,7 @@ TEST_F(ServerTest, CACHE003_S06_StoppingLetsCallsInProgressFinish) {
     EXPECT_TRUE(got == big);
     EXPECT_EQ(done.recv(), 0);
     EXPECT_TRUE(err.has({"stopping"})) << err.all();
+    EXPECT_FALSE(err.has({"after the time limit"})) << err.all();
 }
 
 TEST_F(ServerTest, CACHE003_S06_SecondRequestToStopExitsAtOnce) {

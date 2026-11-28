@@ -96,13 +96,16 @@ bool CacheServer::Shutdown(time::Duration timeout) {
     closed_ = true;
     listener_->Close();
     auto [ctx, cancel] = context::WithTimeout(context::Background(), timeout);
-    gopp::error err = http_->Shutdown(ctx);
+    http_->Shutdown(ctx);
+    // Shutdown also reports the listener that was closed above; only the
+    // time limit counts.
+    bool late = ctx->Err() != nullptr;
     cancel();
-    if (err) {
+    if (late) {
         log_("calls still in progress after the time limit are stopped");
         http_->Close();
     }
-    return !err;
+    return !late;
 }
 
 void CacheServer::Close() {
