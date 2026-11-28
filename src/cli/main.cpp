@@ -52,6 +52,32 @@ int Main(std::vector<std::string> args, const std::filesystem::path& cwd, io::Wr
     string salt;
     isize verbosity = 0;
     root->PersistentFlags()->CountVarP(&verbosity, "verbose", "v", "more output: -v verbose, -vv debug (repeatable)");
+    auto runBuild = [&](std::span<const string> a, bool salt_given) {
+        bo.requests = strings(a);
+        bo.salt = std::string(salt);
+        bo.verbosity = static_cast<int>(verbosity);
+        bo.terminal = terminal_columns > 0;
+        bo.columns = terminal_columns;
+        if (salt_given && bo.salt.empty()) {
+            // An error before the build starts (ENGINE-008, ENGINE-003).
+            gopp::fmt::Println(err, "--salt needs a salt that isn't empty");
+            code = 2;
+            return;
+        }
+        code = Build(bo, cwd, out, err);
+    };
+    // A bare jolt, with only global flags: jolt build, if the workspace has a
+    // task named default, or else the help (ENGINE-013). Any other argument
+    // is an unknown command, as before (ADR-0011).
+    root->RunE = [&](cmd::Command& c, std::span<const string>) -> error {
+        engine::SessionOptions opts;
+        opts.cwd = cwd;
+        if (engine::BareJoltBuilds(opts)) {
+            runBuild({}, false);
+            return nullptr;
+        }
+        return c.Help();
+    };
     auto build = cmd::New({
         .Use = "build [<request>...]",
         .Short = "Build tasks: jolt build lib:debug=true@linux-amd64-gcc",
@@ -59,18 +85,7 @@ int Main(std::vector<std::string> args, const std::filesystem::path& cwd, io::Wr
                 "<task>[:<param>=<value>...][@<config>].",
         .Args = cmd::ArbitraryArgs,
         .RunE = [&](cmd::Command& c, std::span<const string> a) -> error {
-            bo.requests = strings(a);
-            bo.salt = std::string(salt);
-            bo.verbosity = static_cast<int>(verbosity);
-            bo.terminal = terminal_columns > 0;
-            bo.columns = terminal_columns;
-            if (c.Flags()->Changed("salt") && bo.salt.empty()) {
-                // An error before the build starts (ENGINE-008, ENGINE-003).
-                gopp::fmt::Println(err, "--salt needs a salt that isn't empty");
-                code = 2;
-                return nullptr;
-            }
-            code = Build(bo, cwd, out, err);
+            runBuild(a, c.Flags()->Changed("salt"));
             return nullptr;
         },
     });

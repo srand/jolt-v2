@@ -437,6 +437,13 @@ requirements:
         ref: tests/acceptance/cxx_rules_test.cpp#CxxRulesTest.CXX005
       - kind: unit
         ref: tests/ident/nix_test.cpp#CXX005
+  - id: ENGINE-013
+    implementation:
+      - src/engine/session.cpp
+      - src/cli/main.cpp
+    evidence:
+      - kind: acceptance
+        ref: tests/acceptance/build_test.cpp#BareJoltTest.ENGINE013
   - id: ENGINE-011
     implementation:
       - src/engine/session.cpp

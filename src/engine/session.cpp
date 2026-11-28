@@ -1951,6 +1951,14 @@ ListResult ListTasks(const SessionOptions& opts) {
     return out;
 }
 
+bool BareJoltBuilds(const SessionOptions& opts) {
+    if (std::holds_alternative<std::string>(FindWorkspace(opts.cwd, opts.cwd.string()))) return false;
+    ListResult r = ListTasks(opts);
+    // With errors, the build reports them as jolt build does.
+    if (r.exit_code != 0) return true;
+    return std::binary_search(r.tasks.begin(), r.tasks.end(), std::string("default"));
+}
+
 InspectResult InspectTask(const SessionOptions& opts, const std::string& request, bool influences) {
     SessionOptions o = opts;
     o.requests = {request};

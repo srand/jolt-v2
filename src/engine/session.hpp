@@ -162,6 +162,12 @@ struct ListResult {
 // every recipe, without instantiating any task.
 ListResult ListTasks(const SessionOptions& opts);
 
+// Whether a bare jolt builds the task named default (ENGINE-013): not outside
+// a workspace, nor in one whose recipes parse and define no task named
+// default, where it prints the help instead; otherwise it does, so that the
+// build reports any errors. Like ListTasks, it changes nothing.
+bool BareJoltBuilds(const SessionOptions& opts);
+
 struct InspectResult {
     int exit_code = 0;
     std::vector<std::string> errors;

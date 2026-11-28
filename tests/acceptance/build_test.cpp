@@ -7,8 +7,10 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <filesystem>
 #include <fstream>
+#include <sstream>
 
 namespace fs = std::filesystem;
 
@@ -133,3 +135,136 @@ TEST_F(BuildTest, ENGINE003_S12_ErrorBeforeTheBuildStartsExitsWith2) {
     EXPECT_EQ(build({}, elsewhere), 2);
 }
 
+
+// ENGINE-013: a bare jolt.
+namespace {
+
+class BareJoltTest : public ::testing::Test {
+protected:
+    fs::path ws;
+    gopp::bytes::Buffer out, err;
+
+    void SetUp() override {
+        ws = fs::temp_directory_path() / ("jolt-bare-" + std::to_string(::getpid()) + "-" +
+                                          ::testing::UnitTest::GetInstance()->current_test_info()->name()) / "ws";
+        fs::remove_all(ws.parent_path());
+        fs::create_directories(ws);
+        write("jolt.workspace", "workspace {\n}\n");
+        write("app/jolt.build", "task app {\n}\n");
+    }
+    void TearDown() override { fs::remove_all(ws.parent_path()); }
+
+    void write(const std::string& rel, const std::string& text) {
+        fs::create_directories((ws / rel).parent_path());
+        std::ofstream(ws / rel, std::ios::binary) << text;
+    }
+    int run(std::vector<std::string> args, fs::path cwd = {}) {
+        out = gopp::bytes::Buffer();
+        err = gopp::bytes::Buffer();
+        return jolt::cli::Main(std::move(args), cwd.empty() ? ws : cwd, out, err);
+    }
+    std::string help() {
+        gopp::bytes::Buffer o, e;
+        EXPECT_EQ(jolt::cli::Main({"--help"}, ws.parent_path(), o, e), 0);
+        return o.String().str();
+    }
+};
+
+}  // namespace
+
+TEST_F(BareJoltTest, ENGINE013_S01_ABareJoltBuildsTheTaskNamedDefault) {
+    write("jolt.build", "task default {\n  requires = [app]\n}\n");
+    EXPECT_EQ(run({}), 0) << err.String().str();
+    EXPECT_TRUE(fs::exists(ws / ".jolt/log/latest")) << "no build ran";
+    EXPECT_EQ(out.String().str().find("Usage:"), std::string::npos) << out.String().str();
+}
+
+TEST_F(BareJoltTest, ENGINE013_S01_TheTaskNamedDefaultIsInstantiated) {
+    // What default requires is instantiated, so a missing dependency fails it,
+    // as with jolt build (ENGINE-002).
+    write("jolt.build", "task default {\n  requires = [missing]\n}\n");
+    EXPECT_EQ(run({}), 1);
+    std::string bare = err.String().str();
+    EXPECT_NE(bare.find("\"missing\""), std::string::npos) << bare;
+    EXPECT_EQ(run({"build"}), 1);
+    EXPECT_EQ(bare, err.String().str());
+}
+
+TEST_F(BareJoltTest, ENGINE013_S02_GlobalFlagsAloneStillBuildTheTaskNamedDefault) {
+    write("jolt.build", "task default {\n  requires = [missing]\n}\n");
+    // Jobs run in parallel: -v's lines may come in another order.
+    auto lines = [](std::string s) {
+        std::vector<std::string> v;
+        std::istringstream in(s);
+        for (std::string l; std::getline(in, l);) v.push_back(l);
+        std::sort(v.begin(), v.end());
+        return v;
+    };
+    EXPECT_EQ(run({"-v"}), 1);
+    auto bareOut = lines(out.String().str());
+    std::string bareErr = err.String().str();
+    EXPECT_EQ(run({"build", "-v"}), 1);
+    EXPECT_EQ(bareOut, lines(out.String().str()));
+    EXPECT_EQ(bareErr, err.String().str());
+    EXPECT_NE(bareErr.find("\"missing\""), std::string::npos) << bareErr;
+    EXPECT_FALSE(bareOut.empty()) << "-v made no difference";
+}
+
+TEST_F(BareJoltTest, ENGINE013_S03_WithoutADefaultTaskABareJoltPrintsTheHelp) {
+    fs::create_directories(ws / ".jolt/out/keep");
+    EXPECT_EQ(run({}), 0);
+    EXPECT_EQ(out.String().str(), help());
+    EXPECT_EQ(err.String().str(), "");
+    EXPECT_TRUE(fs::exists(ws / ".jolt/out/keep")) << "a bare jolt changed .jolt/out";
+    EXPECT_FALSE(fs::exists(ws / ".jolt/log")) << "a bare jolt wrote a log";
+}
+
+TEST_F(BareJoltTest, ENGINE013_S03_GlobalFlagsAloneWithoutADefaultTaskPrintTheHelp) {
+    EXPECT_EQ(run({"-v"}), 0);
+    EXPECT_EQ(out.String().str(), help());
+    EXPECT_EQ(err.String().str(), "");
+}
+
+TEST_F(BareJoltTest, ENGINE013_ATaskNamedDefaultThatAComponentGeneratesIsBuilt) {
+    // Not only task blocks define tasks: a component named default generates
+    // one (DSL-010).
+    write("jolt.workspace", "workspace {\n  rules = \"rules\"\n}\n");
+    write("rules/gen.classes", "class gen {\n  task ${name} {\n    requires = [missing]\n  }\n}\n");
+    write("jolt.build", "component default {\n  use class.gen\n}\n");
+    EXPECT_EQ(run({}), 1);
+    EXPECT_NE(err.String().str().find("\"missing\""), std::string::npos) << err.String().str();
+    EXPECT_EQ(out.String().str().find("Usage:"), std::string::npos) << out.String().str();
+}
+
+TEST_F(BareJoltTest, ENGINE013_S04_OutsideAWorkspaceABareJoltPrintsTheHelp) {
+    fs::path elsewhere = ws.parent_path() / "elsewhere";
+    fs::create_directories(elsewhere);
+    EXPECT_EQ(run({}, elsewhere), 0);
+    EXPECT_EQ(out.String().str(), help());
+    EXPECT_EQ(err.String().str(), "");
+}
+
+TEST_F(BareJoltTest, ENGINE013_S05_ASyntaxErrorIsReportedNotTheHelp) {
+    write("app/jolt.build", "task app {\n  x = 1\n  y = [\n}\n");
+    EXPECT_EQ(run({}), 1);
+    EXPECT_NE(err.String().str().find("app/jolt.build:"), std::string::npos) << err.String().str();
+    EXPECT_EQ(out.String().str().find("Usage:"), std::string::npos) << out.String().str();
+}
+
+TEST_F(BareJoltTest, ENGINE013_S05_ADuplicateTaskIsReportedNotTheHelp) {
+    write("other/jolt.build", "task app {\n}\n");
+    EXPECT_EQ(run({}), 1);
+    EXPECT_NE(err.String().str().find("app"), std::string::npos) << err.String().str();
+    EXPECT_EQ(out.String().str().find("Usage:"), std::string::npos) << out.String().str();
+}
+
+TEST_F(BareJoltTest, ENGINE013_AnyOtherCommandLineIsUnchanged) {
+    // An argument that isn't a command is still an unknown command (ADR-0011).
+    write("jolt.build", "task default {\n  requires = [app]\n}\n");
+    EXPECT_EQ(run({"app"}), 2);
+    EXPECT_NE(err.String().str().find("unknown command \"app\""), std::string::npos) << err.String().str();
+    EXPECT_FALSE(fs::exists(ws / ".jolt/log")) << "it built";
+    // A flag only jolt build accepts is still unknown to jolt.
+    EXPECT_EQ(run({"--force"}), 2);
+    EXPECT_NE(err.String().str().find("unknown flag"), std::string::npos) << err.String().str();
+}
