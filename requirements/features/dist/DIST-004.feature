@@ -107,3 +107,16 @@ Feature: Run, configure, restart and observe the scheduler server
     Given the operator started the scheduler with "jolt scheduler -v"
     When job "lib/compile-a" of a remote build is assigned to worker "w1", runs and succeeds
     Then the log has a line each for "lib/compile-a" becoming staging, running and succeeded, naming the build and "w1"
+
+  @DIST-004-S15
+  Scenario: jolt scheduler check succeeds against a ready scheduler without a token
+    Given the scheduler is ready
+    When the container runtime runs "jolt scheduler check"
+    Then it exits with code 0
+    And the scheduler's log shows no request from it
+
+  @DIST-004-S16
+  Scenario: jolt scheduler check fails when no scheduler answers
+    Given no process listens on port 9091
+    When the operator runs "jolt scheduler check"
+    Then it exits with code 1 and an error naming ":9091" and the reason

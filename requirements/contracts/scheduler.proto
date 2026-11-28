@@ -69,6 +69,12 @@ service Builds {
   //   PERMISSION_DENIED, the message naming the priority and the most the
   //   role allows. The client exits with code 2 before the build starts
   //   (DIST-001, ENGINE-003).
+  // - A fingerprint_format_version that differs from the scheduler's own
+  //   ends the call with FAILED_PRECONDITION, the message naming the
+  //   scheduler, both fingerprint format versions and both Jolt versions.
+  //   The client exits with code 2 before the build starts (DIST-001). A
+  //   client of a Jolt version that speaks another version of this package
+  //   can't call it at all (UNIMPLEMENTED), and exits the same way.
   // - A build id the scheduler already keeps ends the call with
   //   ALREADY_EXISTS; the client attaches to it instead.
   // - Otherwise the scheduler answers with BuildEvent.opened.
@@ -130,9 +136,9 @@ message OpenBuild {
   // environment (DIST-005). Without nix_environment, a Nix toolchain is
   // listed like any installed toolchain.
   repeated ToolchainRequest toolchains = 3;
-  // The client's fingerprint format version (IDENT-001). The scheduler
-  // assigns the build's jobs only to workers with the same version, and
-  // registers only workers with its own (RegisterWorker).
+  // The client's fingerprint format version (IDENT-001). Must equal the
+  // scheduler's own, or the open is refused (see Builds.Build); the
+  // scheduler registers only workers with its own too (RegisterWorker).
   uint32 fingerprint_format_version = 4;
   // The build id (see Conventions): 16 random bytes, kept across
   // resubmits.
@@ -142,6 +148,9 @@ message OpenBuild {
   // client's use it: the client fails, without submitting them, the jobs of
   // other platforms that would need it (DIST-005).
   optional NixEnvironment nix_environment = 6;
+  // The client's Jolt version, for the scheduler's log and errors
+  // (DIST-001, DIST-004).
+  string jolt_version = 7;
 }
 
 // The build's exported Nix environment (DIST-005).

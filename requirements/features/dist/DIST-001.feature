@@ -131,3 +131,12 @@ Feature: Run a build's executing jobs on the cluster with --remote
     And the cmake on the worker is another build than the cmake on the client
     When the user runs "jolt build --remote proj"
     Then the cmake job of "proj" fails with a fingerprint mismatch naming "host cmake"
+
+  @DIST-001-S18
+  Scenario: A client with another fingerprint format version is refused when it opens the build
+    Given the scheduler's fingerprint format version is 2
+    And the client's Jolt has fingerprint format version 1
+    When the user runs "jolt build --remote app"
+    Then the scheduler refuses the build when it is opened
+    And the command exits with exit code 2 and an error naming the scheduler and the versions 1 and 2
+    And no job of the build is sent to the scheduler
