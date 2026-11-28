@@ -77,7 +77,10 @@ On Linux, macOS and Windows, for developer machines and workers alike:
 
 ### Resilience
 
-Defaults below are configurable. Builds must survive flaky networks and a
+Defaults below are configurable. Those the scheduler applies (how long it
+keeps a disconnected client's build, when a worker is lost, and how often a
+job may return to `ready`) are set for the whole cluster in the scheduler's
+configuration file (DIST-004). Builds must survive flaky networks and a
 redeploy of the scheduler.
 
 - **Client resubmits.** If the scheduler is unreachable, or no longer knows
@@ -90,7 +93,8 @@ redeploy of the scheduler.
 - **Client reattaches.** If the scheduler is still running and only the
   connection dropped, the client reattaches to the same build instead of
   resubmitting it. The scheduler keeps a disconnected client's build for 180 s
-  before cancelling it.
+  and then stops it as a first interrupt would: its running jobs finish and
+  publish, and the rest are cancelled (DIST-004).
 - **Workers reconnect.** Workers reconnect with the same backoff. A
   disconnected worker keeps running its jobs and reports their results when it
   reconnects. The scheduler treats a worker as lost after 60 s without

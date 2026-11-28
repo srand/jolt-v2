@@ -104,3 +104,11 @@ Feature: Look up each needed job's artifact and run only what is missing
     When the user runs "jolt build" in "ws"
     Then the bin artifacts of "app" and "tools" are placed in .jolt/out
     And ".jolt/out" holds no artifact of "lib"
+
+  @ENGINE-004-S13
+  Scenario: A requested artifact built on a worker is fetched from the shared cache
+    Given the local cache and the shared cache are empty, and "ws" configures a scheduler
+    When the user runs "jolt build --remote app" in "ws"
+    Then "app/link" runs on a worker, which uploads its artifact to the shared cache
+    And the client fetches the bin artifact of "app" from the shared cache into the local cache
+    And the bin artifact of "app" is at ".jolt/out/linux-amd64-gcc/app/bin/"

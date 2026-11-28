@@ -85,3 +85,48 @@ Feature: Run a build's executing jobs on the cluster with --remote
     Given a compile job of "lib" prints a warning on its worker
     When the user runs "jolt build --remote lib"
     Then the client prints the warning after the job's line, as in ENGINE-006
+
+  @DIST-001-S12
+  Scenario: An artifact only in the local cache is built again on the cluster
+    Given "jolt build lib" has succeeded without --remote, so the artifacts of "lib" are only in the local cache
+    When the user runs "jolt build --remote app"
+    Then the compile jobs of "lib" run on workers and their artifacts are uploaded to the shared cache
+    And the link job of "app" is staged with them from the shared cache
+
+  @DIST-001-S13
+  Scenario: A toolchain that no worker reports yet is chosen once a worker registers
+    Given no registered worker reports a clang identity
+    And a configuration "linux-amd64-clang"
+    And the user has run "jolt build --remote lib@linux-amd64-clang"
+    When 20 seconds later a Linux amd64 worker that reports clang identity "C" registers
+    Then the compile jobs of "lib" are fingerprinted with identity "C" and run on that worker
+
+  @DIST-001-S14
+  Scenario: A job that declares more memory than any worker has fails after 60 seconds
+    Given every registered worker has 32 GiB of memory
+    And the compile jobs of "lib" declare 64 GiB of memory (DSL-014)
+    And no worker with more memory registers
+    When the user runs "jolt build --remote lib"
+    Then after 60 seconds the compile jobs of "lib" fail with an error naming linux/amd64 and the gcc identity
+    And the command exits with exit code 1
+
+  @DIST-001-S15
+  Scenario: A worker that can't upload returns the job to ready
+    Given worker "w1" ran a compile job of "lib" successfully
+    When "w1" can't reach the shared cache to upload its artifact
+    Then the job returns to ready with a cause naming the failed upload
+    And it is assigned again, without failing the build
+
+  @DIST-001-S16
+  Scenario: The artifacts a build produced stay in the shared cache while it runs
+    Given the shared cache is over its size limit
+    And the compile jobs of "lib" have run on worker "w1" and uploaded their artifacts
+    When the link job of "app" is staged on worker "w2"
+    Then "w2" fetches the artifacts of "lib" from the shared cache
+
+  @DIST-001-S17
+  Scenario: A host program that differs on the worker fails the job until DIST-005 is decided
+    Given a task "proj" that uses rule.cmake
+    And the cmake on the worker is another build than the cmake on the client
+    When the user runs "jolt build --remote proj"
+    Then the cmake job of "proj" fails with a fingerprint mismatch naming "host cmake"

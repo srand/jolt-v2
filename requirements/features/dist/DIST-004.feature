@@ -38,7 +38,7 @@ Feature: Run, configure, restart and observe the scheduler server
     Given "jolt build --remote app" has sent 100 jobs to the scheduler, of which 40 have succeeded
     When the scheduler is restarted
     Then the client's attach to its build is refused as not found
-    And the client opens a new build with the 60 jobs that aren't final
+    And the client opens the build again, with the same build id and the 60 jobs that aren't final
     And the build succeeds without running any of the 40 jobs again
 
   @DIST-004-S06
@@ -88,3 +88,22 @@ Feature: Run, configure, restart and observe the scheduler server
     When the container starts
     Then the scheduler logs that it is ready
     And after the container is replaced by a new one with the same mounts, the same tokens are accepted
+
+  @DIST-004-S12
+  Scenario: Only the token that opened a build may attach to it
+    Given a client with the ci token has opened a build and lost its connection
+    When a client with a developer token attaches to that build
+    Then the attach is refused as permission denied, with an error saying the build was opened by another token
+    And the build is still kept for its own client
+
+  @DIST-004-S13
+  Scenario: The scheduler doesn't start on macOS
+    Given a macOS host
+    When the user runs "jolt scheduler"
+    Then it exits with code 2 and an error saying the scheduler runs only on Linux
+
+  @DIST-004-S14
+  Scenario: With -v the log has a line per job state change
+    Given the operator started the scheduler with "jolt scheduler -v"
+    When job "lib/compile-a" of a remote build is assigned to worker "w1", runs and succeeds
+    Then the log has a line each for "lib/compile-a" becoming staging, running and succeeded, naming the build and "w1"

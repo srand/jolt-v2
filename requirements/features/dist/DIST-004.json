@@ -3,7 +3,7 @@
   "title": "Run, configure, restart and observe the scheduler server",
   "type": "functional",
   "priority": "high",
-  "status": "draft",
+  "status": "approved",
   "intent": "Cluster operators run the scheduler as one Linux container from one configuration file, redeploy it without failing anyone's build, and see from its log what it is doing, so that remote builds (DIST-001) have a scheduler to talk to.",
   "preconditions": [
     "The operator has a certificate chain and private key for the scheduler's host name (SEC-001)."
@@ -11,19 +11,22 @@
   "rules": [
     "jolt scheduler starts the scheduler, as a command of the jolt command tree (ADR-0011). The scheduler runs only on Linux (principles.md); on macOS and Windows jolt scheduler exits with code 2 and an error saying the scheduler runs only on Linux.",
     "jolt scheduler reads its configuration file, /etc/jolt/scheduler.conf, or the file named with --config. The file uses the block syntax of jolt.workspace (DSL-001), as worker.conf does (DIST-002). Command-line options override the file's values of the same name.",
-    "The file holds: the listen address (default :9091); the PEM files of the certificate chain and private key (SEC-001); the directory of the scheduler's token store (default /var/lib/jolt/scheduler); how long a build whose client disconnected is kept (default 180 s, principles.md); how long a worker may go without a message before it is lost (default 60 s, principles.md); how long a job that no registered worker can run stays ready (default 60 s, DIST-001); how many times a job may return to ready (default 3, ENGINE-003); and the heartbeat interval it asks workers for (default 10 s).",
+    "The file holds: the listen address (default :9091, on all interfaces); the PEM files of the certificate chain and private key (SEC-001); the directory of the scheduler's token store (default /var/lib/jolt/scheduler); how long a build whose client disconnected is kept (default 180 s, principles.md); how long a worker may go without a message before it is lost (default 60 s, principles.md); how long a job that no registered worker can run stays ready (default 60 s, DIST-001); how many times a job may return to ready (default 3, ENGINE-003); and the heartbeat interval it sends workers when they register (default 10 s). These are the cluster's values of those defaults; a client's own settings don't change them.",
     "The 30 s cap on holding a job for a busy worker and the 10 s bound on how out of date a worker's report may be are fixed by DIST-003 and are not settings.",
     "A missing or invalid configuration file, an unknown setting, or a value of the wrong type makes jolt scheduler exit with a non-zero code and an error naming the file and the setting. A missing certificate or key makes it exit with an error saying which is missing (SEC-001). A listen address it can't bind makes it exit with a non-zero code and an error naming the address and the reason.",
-    "Once it listens, the scheduler logs one line naming its Jolt version, its listen address and that it is ready. It accepts only TLS 1.3 connections (SEC-001) and serves the services of contracts/scheduler.proto.",
+    "Once it listens, the scheduler logs one line naming its Jolt version, its listen address and that it is ready. It accepts only TLS 1.3 connections (SEC-001) and serves only the services of contracts/scheduler.proto. It has no health RPC and no clear-text listener (SEC-INV-001): a container's liveness probe checks that a TLS handshake with the listen address completes, and readiness is the ready line.",
     "The scheduler keeps its builds, their jobs, worker registrations, what workers hold, measured throughputs and run-time history in memory only. A restart loses all of them. Only its token store is kept on disk, so tokens stay valid across restarts.",
-    "After a restart, a client that attaches to a build the scheduler no longer knows is told the build is not found, and resubmits it: it opens a new build with every job that isn't final (principles.md, Resilience). The resubmitted build doesn't run again a job that had succeeded, because its artifact is in the shared cache.",
+    "After a restart, a client that attaches to a build the scheduler no longer knows is told the build is not found, and resubmits it: it opens the build again, with the same build id and every job that isn't final, each with the job id it had (principles.md, Resilience). The resubmitted build doesn't run again a job that had succeeded, because its artifact is in the shared cache; the scheduler chooses its toolchain identities again (DIST-001).",
     "After a restart, workers reconnect with the backoff of principles.md and register again. A result a worker reports for an attempt of a build the scheduler doesn't know is ignored; an upload the worker already made stays in the shared cache (CACHE-INV-003).",
-    "A client whose connection drops may attach again to its build while the scheduler keeps it, and then receives every event it hadn't received. A build whose client has been disconnected for longer than the retention is stopped as on a first interrupt (ENGINE-003): its running jobs finish and publish, and every other job that isn't final is cancelled; the scheduler then forgets the build.",
-    "On SIGTERM or SIGINT the scheduler stops accepting connections, ends every open stream as unavailable, logs one line, and exits with code 0. Clients and workers then behave as after a lost connection (principles.md, Resilience).",
-    "The scheduler is shipped as a Linux container image for amd64 and arm64 whose entrypoint is jolt scheduler. The configuration file, the certificate and key, and the token store directory are mounted into it; nothing else on the host is needed. The token store directory is the only state that must survive a redeploy.",
-    "jolt token (SEC-001), run in the scheduler's container or on its host with --config naming the scheduler's configuration file, manages the token store that file names.",
-    "The scheduler logs to standard error, one line per event, each starting with the UTC time: started and ready; stopping; a certificate reload (SEC-001); a build opened, attached, resubmitted, finished or dropped after its retention, with its id, its token's id and role, its priority, and its job counts when it ends; a worker registered (with its id, OS, architecture, CPUs and toolchains), re-registered, lost, draining or deregistered; and each request refused as unauthenticated or permission denied, with the token's id if it is known. A token never appears in the log (SEC-001).",
-    "With 200 registered workers and 50 concurrent builds, the scheduler dispatches 5,000 jobs per second (principles.md, Scale)."
+    "Job ids are chosen by the client, unique within a build and kept across a resubmit. A job id submitted twice in one build is refused as an invalid argument.",
+    "A client whose connection drops may attach again to its build while the scheduler keeps it, and then receives every event it hadn't received. Only the token that opened a build may attach to it; an attach with any other token is refused as permission denied, with an error saying the build was opened by another token. A build whose client has been disconnected for longer than the retention is stopped as on a first interrupt (ENGINE-003): its running jobs finish and publish their artifacts, and every other job that isn't final is cancelled; the scheduler then forgets the build.",
+    "On SIGTERM or SIGINT the scheduler stops accepting connections, ends every open stream as unavailable, logs one line, and exits at once with code 0, without waiting for running jobs. Clients and workers then behave as after a lost connection (principles.md, Resilience): clients resubmit their builds once a scheduler is running again, and workers register again.",
+    "The scheduler is shipped as a Linux container image for amd64 and arm64 whose entrypoint is jolt scheduler, assembled by a legacy Jolt task in build.jolt from the statically linked jolt binary (ADR-0002). The configuration file, the certificate and key, and the token store directory are mounted into it; nothing else on the host is needed. The token store directory is the only state that must survive a redeploy.",
+    "jolt token --config <file> (SEC-001), run in the scheduler's container or on its host with the scheduler's configuration file, manages the token store that file names.",
+    "The scheduler logs to standard error in plain text, one line per event, each starting with the UTC time: started and ready; stopping; a certificate reload (SEC-001); a build opened, attached, resubmitted, finished or dropped after its retention, with its id, its token's id and role, its priority, and its job counts when it ends; a build that exceeds 100,000 jobs (principles.md, Scale); a worker registered (with its id, Jolt version, OS, architecture, CPUs and toolchains), refused, re-registered, lost, draining or deregistered; and each request refused as unauthenticated or permission denied, with the token's id if it is known. With -v it also logs a line for each change of a job's state, naming the build, the job and the worker. A token never appears in the log (SEC-001).",
+    "The scheduler sets no limit on the number of builds, workers or jobs. No message it sends or accepts is larger than 16 MiB; clients and workers batch below that, and a larger message is refused as resource exhausted.",
+    "With 200 registered workers and 50 concurrent builds, the scheduler dispatches 5,000 jobs per second (principles.md, Scale).",
+    "GAP(DIST-005): Which host programs, system programs, system libraries and Nix environments workers report, and how the scheduler places jobs that need them, is DIST-005's. Until DIST-005 is approved, the scheduler matches jobs to workers only by execution platform, toolchain identity, fingerprint format version and free CPUs and memory (DIST-001), and the client computes those other identities on its own machine (DIST-001)."
   ],
   "invariants": [
     "SEC-INV-001"
@@ -39,7 +42,10 @@
     "DIST-004-S08",
     "DIST-004-S09",
     "DIST-004-S10",
-    "DIST-004-S11"
+    "DIST-004-S11",
+    "DIST-004-S12",
+    "DIST-004-S13",
+    "DIST-004-S14"
   ],
   "contracts": [
     "contracts/scheduler.proto#Builds.Build",
@@ -47,6 +53,7 @@
   ],
   "decisions": [
     "ADR-0001",
+    "ADR-0002",
     "ADR-0010",
     "ADR-0011"
   ],
@@ -60,20 +67,5 @@
     ],
     "notes": "performance: 5,000 jobs dispatched per second with 200 simulated workers and 50 concurrent builds; and O2's 500 ms from jolt build --remote to the first runnable job reaching the scheduler, measured on the reference workspace with an up-to-date index."
   },
-  "open_questions": [
-    "Command name: this draft uses jolt scheduler, in the same tree as jolt worker (ADR-0011). Recommendation: keep jolt scheduler.",
-    "Default listen address: this draft uses :9091, the port SEC-001's examples give the scheduler (the shared cache uses 9090). Recommendation: :9091 on all interfaces.",
-    "Default token store location: SEC-001 says each server keeps its own store but not where. Recommendation: /var/lib/jolt/scheduler, a mounted volume in the container.",
-    "How jolt token finds the scheduler's store when the scheduler and the shared cache share a host: SEC-001 doesn't say. Recommendation: jolt token --config <server's configuration file>, defaulting to /etc/jolt/scheduler.conf if it exists, else the cache's; ask the CACHE-003 author to use the same flag.",
-    "Heartbeat interval: no requirement sets it; it must be well under the 60 s lost-worker rule and is also the cadence of the cache reports DIST-003 bounds at 10 s. Recommendation: 10 s, set by the scheduler and sent to workers at registration (contracts/scheduler.proto WorkerRegistered).",
-    "Which settings are configurable: principles.md makes its resilience defaults configurable and ENGINE-003 makes the 3 returns to ready configurable, but neither says where. Recommendation: the scheduler's file for the retention, the lost-worker time, the no-worker wait and the returns to ready on the cluster; the client's own setting only for local builds.",
-    "What 'cancelling' a build after the retention means for its running jobs: principles.md says the scheduler 'keeps a disconnected client's build for 180 s before cancelling it'. Recommendation: stop it as a first interrupt (running jobs finish and publish, since a resubmit will hit their artifacts); the alternative is to cancel the running jobs too.",
-    "Shutdown: the scheduler could drain (wait for running jobs) or exit at once. Since a restart loses every build anyway, the recommendation is to exit at once with code 0 after ending the streams as unavailable, so that clients resubmit as soon as the new instance is up.",
-    "Health check: x/grpc doesn't port gRPC's health service, and SEC-INV-001 requires every request to be authenticated. Recommendation: no health RPC in the first release; the container's liveness probe checks that the listen address completes a TLS handshake, and readiness is the 'ready' log line. Alternative: a Health RPC that requires any valid token.",
-    "Log format: recommendation: plain text lines with a UTC timestamp, at the default level as listed, with -v adding a line per job state change (ENGINE-006's levels apply to every command). Alternative: JSON lines for log collectors.",
-    "Limits: principles.md gives scale targets (200 workers, 50 builds, 100,000 jobs per build, 5,000 jobs/s) but no hard limits. Recommendation: no limit on builds, workers or jobs in the first release, only a maximum gRPC message size of 16 MiB, with clients batching jobs below it; tell the operator in the log when a build exceeds 100,000 jobs.",
-    "Container image: ADR-0002 forbids other build systems, and nothing says how the image is produced. Recommendation: an OCI image assembled by a legacy Jolt task (build.jolt) from the statically linked jolt binary and a minimal base, published per architecture; this probably needs an ADR.",
-    "jolt scheduler on macOS and Windows: recommendation: the command exists on every platform and exits with code 2 there, so that the command tree is the same everywhere; alternative: leave it out of those builds.",
-    "Who may attach to a build: per-build permissions are a later release (vision.md), but a build id alone would let any developer token attach to another's build and stop it. Recommendation: only the token that opened the build may attach to it."
-  ]
+  "open_questions": []
 }

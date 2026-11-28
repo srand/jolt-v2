@@ -35,7 +35,14 @@ Feature: Force a rebuild of the requested tasks with jolt build --force
     Then "lib/compile" and "app/link" are executed
 
   @ENGINE-007-S05
-  Scenario: Forced artifacts aren't published to the shared cache
+  Scenario: Forced artifacts of a local build aren't published to the shared cache
     Given the workspace has a shared cache and the client may publish to it
     When the user runs "jolt build --force app"
     Then the shared cache receives no artifact of "app/link"
+
+  @ENGINE-007-S06
+  Scenario: With --remote, forced artifacts are published but match no other build
+    Given the workspace has a scheduler and a shared cache
+    When the user runs "jolt build --remote --force app"
+    Then the worker that runs "app/link" publishes its artifact to the shared cache, under a fingerprint that includes the build's taint
+    And a later "jolt build --remote app" doesn't hit that artifact

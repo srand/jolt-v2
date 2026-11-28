@@ -12,7 +12,7 @@
     "Each job sent to the cluster has an input tree: a Merkle tree of its declared inputs at their workspace paths, built from the file hashes of the workspace index (DIST-001, IDENT-001). Each artifact in the shared cache is stored as a tree of its files in the same format. A directory object's digest covers everything below it, so jobs that declare the same directory of files share that subtree.",
     "The client pushes to the workspace object store only the objects of the input trees of jobs it sends to the cluster that the store doesn't hold. It asks about a tree's root first and descends only into subtrees the store lacks, and it batches these queries and uploads across jobs. Files that no remote job declares are never pushed.",
     "A worker stages a job by checking the job's input tree and the trees of the dependency artifacts it reads against its local cache (CACHE-001), fetching every missing subtree and file in batched transfers, keeping them in its local cache, and placing them read-only into the job's sandbox (SANDBOX-001).",
-    "Each worker keeps the scheduler informed of the trees and artifacts in its local cache, at most 10 s out of date.",
+    "Each worker keeps the scheduler informed of the trees and artifacts in its local cache, at most 10 s out of date, in its registration and heartbeats (contracts/scheduler.proto Workers.Work).",
     "For each ready job, the scheduler considers the workers that can run it (DIST-001) and estimates for each a start time: its wait plus its fetch.",
     "A worker's fetch estimate is the number of bytes of the job's input tree and dependency artifacts that the worker doesn't hold, divided by its measured throughput from the shared cache, plus a measured cost per missing object. Until a worker's throughput is measured, the median of the other workers' is used, or 100 MiB/s if there are none.",
     "A worker's wait estimate is 0 if it has the CPUs and memory the job declares free (DSL-014). Otherwise it is the time until enough of them are free, from the expected remaining run time of its running jobs; a job's expected run time is the moving average of past run times of jobs of the same task and job kind, and a job without history is expected to take as long as it has already run.",
@@ -37,7 +37,8 @@
     "DIST-003-S09"
   ],
   "contracts": [
-    "contracts/cache.proto"
+    "contracts/cache.proto",
+    "contracts/scheduler.proto#Workers.Work"
   ],
   "decisions": [
     "ADR-0009",

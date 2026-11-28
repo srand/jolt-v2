@@ -1,0 +1,60 @@
+{
+  "id": "DIST-005",
+  "title": "Run remote jobs with the build's host programs, system libraries and Nix environment",
+  "type": "functional",
+  "priority": "high",
+  "status": "draft",
+  "intent": "Developers and CI pipelines whose recipes use host programs (DSL-015), system programs (CMAKE-001), system libraries (DSL-018) or a Nix toolchain (CXX-005) can run those jobs on the cluster and get the same fingerprints, and so the same cache hits, as everyone else, without a worker failing a job only because its copy of cmake, sh, a library or a Nix store path differs from the client's, and without paying the cost of preparing that environment on a worker for every job.",
+  "preconditions": [
+    "A build runs with --remote (DIST-001), and some of its jobs use host programs, system programs, system libraries or a Nix toolchain."
+  ],
+  "rules": [
+    "The problem: today (DIST-001) the client computes the identities of host programs, system programs and system libraries by hashing the files they resolve to on its own machine, and the identity of a Nix toolchain from its own store paths and Nix variables (CXX-005). A worker recomputes the fingerprint from what it staged (CACHE-INV-004, ADR-0006); if its files or store paths differ, the job fails with a fingerprint mismatch, so remote builds that use them work only on workers identical to the client.",
+    "Whatever option is chosen, workers keep vouching for fingerprints: a worker publishes only under the fingerprint it computes from what it staged (CACHE-INV-004). The fix is to give the job identities that the worker running it reproduces, never to let a worker trust the client's.",
+    "Whatever option is chosen, a job is assigned only to a worker that can provide every identity it is fingerprinted with, and a job that no registered worker can provide them for stays ready for up to the no-worker wait (60 s by default, DIST-004) and then fails with an error naming the job, its execution platform and the program, library or environment it needs, as in DIST-001.",
+    "Whatever option is chosen, preparing an environment on a worker (realising Nix store paths, starting a shell, or staging and unpacking a toolchain artifact of DSL-016) happens once per worker and environment while the worker keeps it, not once per job, and the scheduler counts its cost when it estimates a worker's start time for a job (DIST-003), so that jobs that need the same environment tend to go to workers that already have it.",
+    "Local builds are unchanged: DSL-015, DSL-018, CMAKE-001 and CXX-005 apply as they are."
+  ],
+  "invariants": [
+    "CACHE-INV-004",
+    "IDENT-INV-001"
+  ],
+  "scenarios": [
+    "DIST-005-S01",
+    "DIST-005-S02",
+    "DIST-005-S03",
+    "DIST-005-S04"
+  ],
+  "contracts": [
+    "contracts/scheduler.proto#Builds.Build",
+    "contracts/scheduler.proto#Workers.Work"
+  ],
+  "decisions": [
+    "ADR-0006",
+    "ADR-0010"
+  ],
+  "verification": {
+    "required": [
+      "acceptance",
+      "integration",
+      "contract",
+      "performance"
+    ],
+    "notes": "performance: the preparation of an environment is measured per worker, and a build of many jobs with one environment prepares it at most once on each worker that runs them. The options and their costs are in DIST-005.feature's description."
+  },
+  "open_questions": [
+    "The mechanism. Options (costs in DIST-005.feature): (1) the scheduler chooses each identity per build from what workers report, as DIST-001 does for toolchains, and only workers that report it take the build's jobs; (2) workers keep long-lived nix-shell environments keyed by the shell's identity (for example the hash of shell.nix and its pinned inputs, or the store path closure), with job affinity to workers that have that shell running; (3) the client exports its Nix environment (its store path closure and variables, as nix print-dev-env would print them), the environment's identity is that closure and those variables, and workers realise the store paths and run jobs with the exported variables without starting nix-shell; (4) later, for deployments without Nix, identities relaxed to version requirements (for example cmake >= 3.28). Recommendation: (3) for Nix deployments, which the user expects to be the common case; it extends CXX-005's identity (store path names and Nix variables, contents not hashed) from the toolchain to the whole shell, and needs no shell start on workers. Keep today's behaviour (DIST-001: the client's identities, homogeneous workers only) for deployments without Nix, and decide (1) or (4) when such a deployment needs it.",
+    "Under (3), what the client captures: recommendation: the variables that the Nix shell sets or changes relative to the environment it was started from, except those the sandbox sets itself (DSL-016's list: HOME, TMPDIR and so on), and the closure (nix-store --query --requisites) of every store path those variables name. Alternative: only the variables CXX-005 lists plus PATH.",
+    "Under (3), when it applies: recommendation: automatically when the client runs inside nix-shell or nix develop (IN_NIX_SHELL is set), as CXX-005 detects a Nix toolchain by its driver's path; alternative: only when jolt.workspace opts in with a setting.",
+    "Under (3), the identity of a host program, system program or system library that resolves into a store path of the exported closure: recommendation: its store path's name instead of its content hash (store path names already identify their contents, CXX-005), so that workers don't hash it. This changes the identity rule of DSL-015 and DSL-018 for store paths, and IDENT-INV-001's wording, which would need the user's approval.",
+    "Under (3), how workers get the store paths: recommendation: from a Nix binary cache (substituter) that the worker's Nix is configured with, with nix-store --realise; a store path it can't realise makes the worker refuse the job, which goes to another worker or fails after the no-worker wait naming the store path. Alternative or later: the client copies store paths into the shared cache (as nix-store --export or NAR objects), which needs no binary cache but moves large closures through the client's uplink.",
+    "Under (3), which workers can take such jobs: recommendation: workers with Nix and a store at /nix/store, which they report at registration (contracts/scheduler.proto RegisterWorker); others never get jobs that need a Nix environment.",
+    "Under (3), how long a worker keeps realised store paths: recommendation: as garbage-collector roots that the worker manages, evicted least recently used under a size limit in worker.conf, like its local cache (CACHE-001).",
+    "Under (3), platforms: a closure is built for the client's platform, so it fits only jobs whose execution platform equals the client's (a macOS client's closure can't run Linux jobs). Recommendation: export only for jobs of the client's own platform in the first release; jobs of other platforms fail with an error saying the Nix environment can't be exported to that platform. Alternative: the client evaluates the shell for each execution platform (nix print-dev-env --system), which needs a Nix evaluator and the shell's sources on the client for every platform.",
+    "Placement and affinity: recommendation: treat each missing store path like a missing dependency artifact in DIST-003's fetch estimate (its NAR size, from nix path-info, over the worker's measured throughput from the binary cache), and workers report the store paths they hold as they report trees and artifacts (DIST-003). Toolchain artifacts of DSL-016 are already dependency artifacts whose bytes DIST-003 counts; add to their estimate only a measured unpack cost per worker if measurements show it matters.",
+    "Under (2), if it were chosen instead: how a worker gets and evaluates the shell (shell.nix pushed as a workspace object; the nixpkgs pin it evaluates must be fixed, or two workers evaluate different environments), how long a shell is kept running, how many shells a worker keeps at once, and how jobs enter a running shell. These are the reasons (3) is recommended over (2): nix-shell startup is slow and its evaluation may differ between machines unless every input is pinned.",
+    "Under (1), if it were chosen for non-Nix deployments: workers don't know a workspace's host program and system library definitions, so the client would send their names when the build is opened and workers would resolve and hash them on request, which adds a round trip to every build's start (O2's 500 ms) and splits the cluster when workers disagree.",
+    "Nix toolchains (CXX-005) on the cluster: recommendation: under (3) their identity comes from the exported environment, so the scheduler no longer chooses an identity for them (DIST-001) and workers don't report them; DIST-001's toolchain choice stays for toolchains that aren't Nix toolchains.",
+    "Windows workers have no Nix; recommendation: jobs of Windows configurations keep today's behaviour until (1) or (4) is decided."
+  ]
+}

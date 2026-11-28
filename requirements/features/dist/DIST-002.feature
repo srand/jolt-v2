@@ -59,3 +59,25 @@ Feature: Start, register and stop a worker
     When it receives SIGTERM again
     Then both jobs are stopped, publish nothing and return to ready on the scheduler
     And the worker exits with code 1
+
+  @DIST-002-S09
+  Scenario: A worker is named by its host name across restarts
+    Given the machine's host name is "build-07"
+    And "/etc/jolt/worker.conf" sets no worker id
+    When the operator runs "jolt worker", stops it and runs it again
+    Then it registers as "build-07" both times
+
+  @DIST-002-S10
+  Scenario: A configured worker id replaces the host name
+    Given the machine's host name is "build-07"
+    And "/etc/jolt/worker.conf" sets the worker id "gpu-a"
+    When the operator runs "jolt worker"
+    Then it registers as "gpu-a"
+
+  @DIST-002-S11
+  Scenario: A worker with another fingerprint format version is refused
+    Given the scheduler's fingerprint format version is 2
+    And the worker's Jolt has fingerprint format version 1
+    When the operator runs "jolt worker"
+    Then the scheduler refuses its registration
+    And the worker exits with a non-zero code and an error naming the scheduler and the versions 1 and 2

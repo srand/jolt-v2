@@ -1,13 +1,14 @@
 // The scheduler's gRPC services (ADR-0010): between the client and the
 // scheduler (Builds), and between a worker and the scheduler (Workers).
 //
-// requirements: [DIST-001, DIST-002, DIST-003, DIST-004, ENGINE-003, ENGINE-006, IDENT-002, SEC-001]
+// requirements: [DIST-001, DIST-002, DIST-003, DIST-004, ENGINE-003, ENGINE-004, ENGINE-006, ENGINE-007, IDENT-002, SEC-001]
 // invariants:   [CACHE-INV-002, CACHE-INV-004, IDENT-INV-001, SEC-INV-001]
 //
-// STATUS: DRAFT. DIST-004 is a draft, and DIST-001, DIST-002 and DIST-003
-// don't list this file in their contracts yet. Every place that depends on
-// an open gap is marked "GAP:" with the gap's subject; see DIST-004's
-// open_questions and the gap list that came with this draft.
+// The places marked "GAP(DIST-005)" depend on DIST-005 (draft): how remote
+// jobs get the identities of the build's host programs, system programs,
+// system libraries and Nix environment. Until it is decided, the client
+// computes those identities on its own machine (DIST-001), which a worker
+// with other builds of them doesn't reproduce.
 //
 // Transport and authentication (SEC-001, SEC-INV-001):
 // - Every call is HTTP/2 over TLS 1.3. There is no clear-text listener.
@@ -17,9 +18,16 @@
 //   make the call ends it with PERMISSION_DENIED, with a message naming the
 //   role and what it doesn't allow (SEC-001).
 // - Builds.Build is allowed to developer and ci tokens; Workers.Work only to
-//   worker tokens (SEC-001).
+//   worker tokens (SEC-001). A worker token may not submit builds.
 //
 // Conventions:
+// - A build is named by its build id: the 16 random bytes the client
+//   chooses when the build starts, the same id under which it takes and
+//   renews its holds in the shared cache (contracts/cache.proto). The client
+//   keeps it across reattaches and resubmits. Workers use it in their calls
+//   to the shared cache for the jobs of that build.
+// - No message is larger than 16 MiB; senders batch below it (DIST-004).
+//   There is no other limit on builds, workers or jobs.
 // - A digest is the 32 bytes of a BLAKE3 hash (ADR-0009, IDENT-001); it is
 //   shown as 64 lower-case hex characters only in text meant for people.
 // - Durations are whole milliseconds, sizes whole bytes.
@@ -57,19 +65,32 @@ service Builds {
   //   PERMISSION_DENIED, the message naming the priority and the most the
   //   role allows. The client exits with code 2 before the build starts
   //   (DIST-001, ENGINE-003).
+  // - A build id the scheduler already keeps ends the call with
+  //   ALREADY_EXISTS; the client attaches to it instead.
   // - Otherwise the scheduler answers with BuildEvent.opened.
   //
   // attach (principles.md, Resilience; DIST-004):
+  // - Only the token that opened a build may attach to it; any other token
+  //   ends the call with PERMISSION_DENIED, the message saying the build was
+  //   opened by another token (DIST-004).
   // - For a build the scheduler still keeps (at most 180 s after its
-  //   client disconnected, configurable), it answers BuildEvent.attached and
-  //   then replays every BuildEvent after last_event_seq.
+  //   client disconnected, configurable in the scheduler's file), it answers
+  //   BuildEvent.attached and then replays every BuildEvent after
+  //   last_event_seq.
   // - For a build it doesn't know, because it restarted or because the
   //   build was dropped, the call ends with NOT_FOUND. The client then
-  //   resubmits: a new call with open and every job that isn't final.
+  //   resubmits: a new call with open, the same build id, and every job that
+  //   isn't final, with the job ids it had (DIST-004).
   //
   // The build ends for the scheduler when the client sends finish, or when
-  // its client has been disconnected for longer than the retention, which
-  // cancels every job of the build that isn't final (DIST-004).
+  // its client has been disconnected for longer than the retention. That
+  // stops the build as a first interrupt does (ENGINE-003): its running
+  // jobs finish and publish, and every other job that isn't final is
+  // cancelled (DIST-004).
+  //
+  // When the scheduler stops, it ends every stream with UNAVAILABLE; the
+  // client then resubmits as after a lost connection (principles.md,
+  // DIST-004).
   //
   // requirements: [DIST-001, DIST-003, DIST-004, ENGINE-003, ENGINE-006, SEC-001]
   rpc Build(stream ClientEvent) returns (stream BuildEvent);
@@ -94,17 +115,23 @@ message OpenBuild {
   // -10 to 10, 0 by default (jolt build --priority, DIST-001).
   sint32 priority = 1;
   // jolt build --keep-going: the scheduler applies ENGINE-003's failure
-  // policy to the jobs it holds; see BuildEvent.job_finished.
+  // policy (stop, or keep going) to the jobs it holds; see
+  // BuildEvent.job_finished.
   bool keep_going = 2;
   // Every installed toolchain the build's configurations name, for which
   // the scheduler chooses one identity (DIST-001). Toolchains that a task
   // provides (DSL-016) aren't listed: the client computes their identity.
+  // GAP(DIST-005): Nix toolchains (CXX-005), whose identity is their store
+  // paths and Nix variables, are listed like any installed toolchain until
+  // DIST-005 says how remote jobs get the build's Nix environment.
   repeated ToolchainRequest toolchains = 3;
   // The client's fingerprint format version (IDENT-001). The scheduler
-  // assigns the build's jobs only to workers with the same version.
-  // GAP: no requirement says what a version mismatch between client and
-  // workers does; see the gap list.
+  // assigns the build's jobs only to workers with the same version, and
+  // registers only workers with its own (RegisterWorker).
   uint32 fingerprint_format_version = 4;
+  // The build id (see Conventions): 16 random bytes, kept across
+  // resubmits.
+  bytes build_id = 5;
 }
 
 message ToolchainRequest {
@@ -115,7 +142,7 @@ message ToolchainRequest {
 }
 
 message AttachBuild {
-  string build_id = 1;
+  bytes build_id = 1;
   // The last BuildEvent.seq the client received; the scheduler replays
   // every event after it.
   uint64 last_event_seq = 2;
@@ -129,7 +156,9 @@ message SubmitJobs {
 
 message ClusterJob {
   // Chosen by the client, unique within the build and kept across a
-  // resubmit, so that both sides name the job the same way.
+  // resubmit, so that both sides name the job the same way (DIST-004). A
+  // job id already submitted in the build ends the call with
+  // INVALID_ARGUMENT.
   uint64 job_id = 1;
   // Cluster jobs of this build that must succeed first (ENGINE-003). A job
   // whose dependencies all succeeded, or finished their commands on the
@@ -139,7 +168,8 @@ message ClusterJob {
   repeated uint64 deps = 2;
   // Whether every workspace object of the job's input tree is already in
   // the workspace object store. If not, the job isn't assigned until an
-  // InputsReady names it (DIST-001).
+  // InputsReady names it: the client tells the scheduler when it has pushed
+  // them (DIST-001).
   bool inputs_ready = 3;
   JobDescription description = 4;
 }
@@ -184,21 +214,22 @@ message BuildEvent {
 }
 
 message BuildOpened {
-  // Opaque and unguessable; what attach names.
-  string build_id = 1;
   // One per ToolchainRequest, in the same order.
-  repeated ToolchainChoice toolchains = 2;
+  repeated ToolchainChoice toolchains = 1;
 }
 
 // The identity the scheduler chose for a requested toolchain: the one that
 // the most registered workers of the platform report (DIST-001). The client
-// fingerprints the build's jobs with it.
+// fingerprints the build's jobs with it. The choice is fixed for the
+// build's lifetime on this scheduler; a resubmitted build is a new open and
+// gets a new choice (DIST-001).
 //
-// GAP (toolchain no worker reports): when no registered worker reports the
-// toolchain at open, identity is empty. This draft assumes the scheduler
-// sends another ToolchainChoice once one registers, and unavailable = true
-// after 60 s without one, so that the client fails those jobs as DIST-001-S07
-// requires. DIST-001 doesn't say this.
+// When no registered worker reports the toolchain at open, identity is
+// empty and unavailable is false. The scheduler sends another
+// ToolchainChoice with the identity once a worker that reports it
+// registers, or with unavailable = true after the no-worker wait (60 s by
+// default, DIST-004) without one; the client then fails the jobs that need
+// it, naming the execution platform and the toolchain (DIST-001).
 message ToolchainChoice {
   uint32 request_index = 1;  // into OpenBuild.toolchains
   bytes identity = 2;        // a digest; empty if none is known yet
@@ -206,10 +237,9 @@ message ToolchainChoice {
 }
 
 message BuildAttached {
-  string build_id = 1;
   // The last ClientEvent.seq the scheduler received; the client sends again
   // everything after it.
-  uint64 last_client_seq = 2;
+  uint64 last_client_seq = 1;
 }
 
 // A cluster job's state, as ENGINE-003 and ENGINE-006 need it on the
@@ -220,10 +250,10 @@ message JobStateChanged {
   string worker_id = 3;      // for STAGING and RUNNING
   uint32 attempt = 4;        // how many times it has been assigned, from 1
   // For READY: the infrastructure cause of the return, such as a fetch
-  // that failed or a lost worker (ENGINE-003).
+  // that failed, an upload that failed or a lost worker (ENGINE-003).
   string cause = 5;
   // For RUNNING: what the debug level prints before a job's command runs
-  // (ENGINE-006).
+  // (ENGINE-006), as the worker that runs it reports it.
   CommandDetail command = 6;
 }
 
@@ -242,7 +272,16 @@ message JobFinished {
   uint64 job_id = 1;
   // SUCCEEDED once the worker has uploaded the artifact to the shared cache
   // (DIST-001); FAILED; or CANCELLED by StopBuild, by the failure policy
-  // applied to the jobs the scheduler holds (ENGINE-003).
+  // applied to the jobs the scheduler holds (ENGINE-003), or by the end of
+  // the build's retention (DIST-004).
+  //
+  // On SUCCEEDED the client takes a hold on the artifact for the build, by
+  // looking up its fingerprint under the build id (contracts/cache.proto
+  // Cache.Lookup), and keeps renewing it until the build ends
+  // (domain/README.md). It fetches a requested artifact from the shared
+  // cache (ENGINE-004), and reads from there the artifacts of cluster jobs
+  // that jobs it runs itself read, such as CMAKE-002's import job
+  // (DIST-001).
   JobState state = 2;
   string worker_id = 3;
   // For SUCCEEDED: the fingerprint the worker computed and published under
@@ -251,9 +290,10 @@ message JobFinished {
   bytes fingerprint = 4;
   // For FAILED: the error, naming the job (ENGINE-003), such as a failed
   // command, a sandbox rule broken (SANDBOX-001), no worker that can run it
-  // within 60 s naming the platform and toolchain identity (DIST-001), more
-  // returns to ready than allowed naming the last cause (ENGINE-003), or a
-  // fingerprint mismatch.
+  // within 60 s naming the platform and toolchain identity (DIST-001; this
+  // includes a job that declares more memory than any registered worker
+  // has), more returns to ready than allowed naming the last cause
+  // (ENGINE-003), or a fingerprint mismatch.
   string error = 5;
   // For a fingerprint mismatch: the influences that differ
   // (CACHE-INV-004, ADR-0006).
@@ -276,13 +316,25 @@ service Workers {
   // states and results. The first WorkerEvent is register; anything else
   // ends the call with INVALID_ARGUMENT.
   //
+  // The scheduler refuses a worker whose fingerprint format version
+  // differs from its own: the call ends with FAILED_PRECONDITION, the
+  // message naming both versions, and the worker exits with a non-zero code
+  // and that error (DIST-002). A worker of a Jolt version that speaks
+  // another version of this package can't call it at all (UNIMPLEMENTED),
+  // and exits the same way.
+  //
   // A worker that loses the stream reconnects with the backoff of
   // principles.md and registers again with the same worker_id, listing the
   // attempts it still has; it keeps running them meanwhile (DIST-002).
   // The scheduler treats a worker as lost after 60 s without a message on
-  // its stream, and returns its staging and running jobs to ready
-  // (ENGINE-003). A result for an attempt that is no longer current is
-  // ignored (principles.md; CACHE-INV-003 makes its upload harmless).
+  // its stream (configurable in the scheduler's file, DIST-004), and
+  // returns its staging and running jobs to ready (ENGINE-003). A result
+  // for an attempt that is no longer current, including one of a build the
+  // scheduler doesn't know after a restart, is ignored (principles.md;
+  // CACHE-INV-003 makes its upload harmless).
+  //
+  // When the scheduler stops, it ends every stream with UNAVAILABLE; workers
+  // reconnect as after a lost connection (DIST-004).
   //
   // requirements: [DIST-001, DIST-002, DIST-003, DIST-004, ENGINE-003, IDENT-002, SEC-001]
   rpc Work(stream WorkerEvent) returns (stream WorkerCommand);
@@ -305,17 +357,21 @@ message WorkerEvent {
 // DIST-001, DIST-002. Sent first on every connection, and again when a
 // toolchain's identity changed (DIST-002).
 message RegisterWorker {
-  // Stable across reconnects and restarts of the worker process.
-  // GAP: no requirement says where it comes from; DIST-004 recommends the
-  // host name, overridable in worker.conf.
+  // Stable across reconnects and restarts of the worker process: the
+  // host name, unless worker.conf sets another id (DIST-002).
   string worker_id = 1;
   Platform platform = 2;
   uint32 logical_cpus = 3;
   uint64 total_memory = 4;
   uint32 cpu_limit = 5;           // ENGINE-005
   uint64 memory_threshold = 6;    // ENGINE-005, in bytes
+  // GAP(DIST-005): a worker reports only its toolchains; what it reports of
+  // host programs, system programs, system libraries and Nix environments,
+  // if anything, is DIST-005's.
   repeated OfferedToolchain toolchains = 7;
-  uint32 fingerprint_format_version = 8;  // IDENT-001
+  // IDENT-001. Must equal the scheduler's own, or registration is refused
+  // (see Workers.Work).
+  uint32 fingerprint_format_version = 8;
   // On a reconnect: the attempts it is still staging or running, or has
   // finished without having reported the result. The scheduler answers
   // which of them are still current (WorkerRegistered.current).
@@ -323,6 +379,9 @@ message RegisterWorker {
   // Everything its local cache holds, as digests of trees and artifacts
   // (DIST-003); later changes come in heartbeats.
   repeated bytes held = 10;
+  // The worker's Jolt version, for the scheduler's log and errors
+  // (DIST-004).
+  string jolt_version = 11;
 }
 
 message OfferedToolchain {
@@ -355,8 +414,11 @@ message AttemptRunning {
 
 // The attempt goes back to ready, without failing the job (ENGINE-003):
 // staging failed because of infrastructure, the job's toolchain identity
-// changed (DIST-002, after a new register), or the worker was stopped a
-// second time (DIST-002).
+// changed (DIST-002, after a new register), the worker was stopped a
+// second time (DIST-002), or the command succeeded but the worker couldn't
+// upload its artifact to the shared cache, for example while the cache is
+// unreachable (DIST-001). Each counts toward ENGINE-003's limit on returns
+// to ready; cause names the infrastructure failure.
 message AttemptReturned {
   AttemptId attempt = 1;
   string cause = 2;
@@ -380,8 +442,7 @@ message AttemptResult {
   // SUCCEEDED: the artifact, and for a compile its include record, are
   // uploaded to the shared cache under fingerprint (DIST-001, IDENT-002).
   // FAILED: nothing was published (CACHE-INV-002).
-  // GAP (upload failure): what a worker reports when the upload fails, for
-  // example while the shared cache is unreachable, is not specified.
+  // A worker that can't upload reports AttemptReturned instead (DIST-001).
   JobState state = 2;
   bytes fingerprint = 3;
   string error = 4;
@@ -409,7 +470,8 @@ message WorkerRegistered {
   // worker keeps running these and reports them; for the others it may stop
   // and drop the attempt, but uploads that already started may finish.
   repeated AttemptId current = 1;
-  // How often a heartbeat is expected (DIST-004).
+  // How often a heartbeat is expected: the scheduler's heartbeat interval,
+  // 10 s by default (DIST-004).
   uint32 heartbeat_interval_ms = 2;
 }
 
@@ -431,7 +493,7 @@ message CancelAttempt {
 }
 
 message AttemptId {
-  string build_id = 1;
+  bytes build_id = 1;  // the build id (see Conventions)
   uint64 job_id = 2;
   uint32 attempt = 3;  // from 1; a job returns to ready at most 3 times by default (ENGINE-003)
 }
@@ -536,16 +598,16 @@ message JobInfluences {
   repeated string outputs = 11;            // in order, relative to ${out}
   repeated EnvVar env = 12;                // declared variables and their values (DSL-003)
   // Host programs and their identities (DSL-015).
-  // GAP (host program identities): the client fills these with its own
-  // machine's hashes, which a worker with another build of the program
-  // won't reproduce; no requirement says how they are chosen for remote
-  // jobs, as DIST-001 does for toolchains. Same for system_programs and
-  // syslibs below (CMAKE-001, DSL-018).
+  // GAP(DIST-005): the client fills these with its own machine's hashes
+  // (DIST-001), which a worker with another build of the program won't
+  // reproduce, so such a job fails with a fingerprint mismatch there. Same
+  // for system_programs and syslibs below (CMAKE-001, DSL-018), and for the
+  // identity of a Nix toolchain (CXX-005).
   repeated NamedDigest hosts = 13;
   repeated ToolInfluence tools = 14;       // DSL-008
   repeated string candidate_headers = 15;  // a compile's, by path only (IDENT-002)
   string salt = 16;                        // ENGINE-008
-  bytes taint = 17;                        // ENGINE-007
+  bytes taint = 17;                        // ENGINE-007; published under it with --remote
   repeated NamedDigest system_programs = 18;  // CMAKE-001
   repeated NamedDigest syslibs = 19;          // DSL-018, for a link job
 }
@@ -556,7 +618,11 @@ message JobExecution {
   // (DIST-003), in the workspace object store.
   bytes input_tree = 1;
   // The dependency artifacts it reads, as trees in the shared cache
-  // (DIST-003), and where each is staged.
+  // (DIST-003), and where each is staged. The shared cache is the only way
+  // a dependency artifact reaches a worker, apart from the worker's own
+  // copy of one it produced (Assign.local_deps): an artifact only in the
+  // client's local cache counts as a miss, and its job runs on the cluster
+  // (DIST-001).
   repeated DependencyArtifact dependencies = 2;
   string task_dir = 3;  // its recipe's directory, where its commands start (CXX-001)
   // A command of several steps (CMAKE-001): each step's name and how many

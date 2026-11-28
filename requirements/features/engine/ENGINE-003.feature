@@ -103,3 +103,11 @@ Feature: Move jobs through their states and end the build with one result
     Given a directory "elsewhere" with no jolt.workspace in it or any parent
     When the user runs "jolt build" in "elsewhere"
     Then the command exits with exit code 2
+
+  @ENGINE-003-S13
+  Scenario: The scheduler's configuration sets the limit for jobs on the cluster
+    Given the scheduler's configuration file allows a job to return to ready 1 time
+    And staging "tool/compile" fails 2 times because its worker is lost
+    When the user runs "jolt build --remote tool" in "ws"
+    Then "tool/compile" is failed
+    And its error names "tool/compile" and says its worker was lost

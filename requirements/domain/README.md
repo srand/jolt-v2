@@ -40,13 +40,16 @@ Transitions:
 - `running` → `ready` when the scheduler declares the job's worker lost (see
   Resilience in `../architecture/principles.md`). A late result from the lost
   worker is ignored.
+- `running` → `ready` when the job's command succeeded on a worker that then
+  can't upload its artifact to the shared cache (DIST-001).
 - `pending` | `ready` | `staging` | `running` → `cancelled`
 - `succeeded`, `failed` and `cancelled` are final.
 
 Time spent in `ready`, `staging` and `running` is measured separately.
 
-A job may return to `ready` at most 3 times (configurable); the next
-infrastructure failure fails it (ENGINE-003).
+A job may return to `ready` at most 3 times (configurable, for the cluster in
+the scheduler's configuration file); the next infrastructure failure fails it
+(ENGINE-003).
 
 ### Build
 
@@ -90,6 +93,13 @@ the only way it leaves a cache:
 
 - When a lookup job hits, the build takes a hold on that artifact in that
   cache.
+- In a remote build, when a job that ran on a worker succeeds, the build
+  takes a hold on the artifact the worker uploaded to the shared cache
+  (DIST-001), so that jobs on other workers and the client can still fetch
+  it later in the build.
+- The workspace objects a remote build pushed, found or fetched in the
+  shared cache's object store are protected the same way while the build
+  renews its holds (DIST-001).
 - A held artifact is never evicted.
 - The hold is released once every job in the build that needs the artifact
   has downloaded or used it, or when the build ends, whichever comes first.
@@ -99,9 +109,13 @@ the only way it leaves a cache:
   limit temporarily instead of evicting a held artifact.
 
 A build renews its holds every 30 s, and a hold that hasn't been renewed for
-5 minutes expires (configurable defaults). The expiry is longer than the
-client's resubmit window (about 150 s), so a build that is resubmitted after a
-scheduler redeploy keeps its holds.
+5 minutes expires (configurable defaults). The client renews them, under its
+build id (contracts/cache.proto), for the whole build, including in a remote
+build; workers use the build's id in their calls to the shared cache and
+renew nothing. The expiry is longer than the
+client's resubmit window (about 150 s), and a resubmitted build keeps its
+build id, so a build that is resubmitted after a scheduler redeploy keeps its
+holds.
 
 ## Invariants
 

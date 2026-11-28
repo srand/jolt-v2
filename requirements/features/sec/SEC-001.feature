@@ -55,6 +55,7 @@ Feature: Authenticate every client and worker with a token over verified TLS
       | ci        | upload an artifact to the shared cache  | accepted                                           |
       | ci        | register as a worker                    | refused as permission denied, naming role ci        |
       | worker    | register as a worker                    | accepted                                           |
+      | worker    | submit a build to the scheduler         | refused as permission denied, naming role worker    |
 
   @SEC-001-S07
   Scenario: JOLT_TOKEN wins over the token file
@@ -88,3 +89,10 @@ Feature: Authenticate every client and worker with a token over verified TLS
     Given a client with token "jolt_EXAMPLEexampleEXAMPLEexampleEXAMPLEexampleE"
     When the user runs a build that fails, with --remote and job output
     Then the token appears in no output, log file, error, fingerprint, artifact or job environment
+
+  @SEC-001-S12
+  Scenario: jolt token --config chooses which server's token store it manages
+    Given a host that runs both the scheduler and the shared cache, with "/etc/jolt/scheduler.conf" and "/etc/jolt/cache.conf"
+    When the operator runs "jolt token create --role ci --config /etc/jolt/cache.conf"
+    Then the shared cache accepts the new token
+    And the scheduler refuses it as unauthenticated
