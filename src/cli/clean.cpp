@@ -67,7 +67,7 @@ int Clean(const CleanOptions& co, const fs::path& cwd, io::Writer& out, io::Writ
             engine::SessionOptions opts;
             opts.cwd = cwd;
             opts.cache_dir = dir;
-            engine::InspectResult r = engine::InspectTask(opts, request, /*influences=*/true);
+            engine::InspectResult r = engine::InspectTask(opts, request, engine::InspectLevel::debug);
             for (const auto& e : r.errors) fmt::Println(err, "{}", e);
             if (r.exit_code != 0) return r.exit_code;
             if (!r.inspection || !r.inspection->has_instance) {

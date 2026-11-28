@@ -169,7 +169,7 @@ TEST_F(ResourcesTest, DSL014_S05_ChangingResourcesDoesntChangeFingerprints) {
         SessionOptions o;
         o.cwd = ws;
         o.cache_dir = cache;
-        auto r = InspectTask(o, "app", false);
+        auto r = InspectTask(o, "app", InspectLevel::debug);
         EXPECT_TRUE(r.inspection) << (r.errors.empty() ? "" : r.errors[0]);
         return r.inspection && !r.inspection->jobs.empty() ? r.inspection->jobs[0].fingerprint.value_or("") : std::string();
     };

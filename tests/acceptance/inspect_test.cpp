@@ -65,12 +65,12 @@ config linux-amd64-gcc {
         fs::create_directories((ws / rel).parent_path());
         std::ofstream(ws / rel, std::ios::binary) << text;
     }
-    InspectResult inspect(const std::string& request, bool influences = false, std::string salt = {}) {
+    InspectResult inspect(const std::string& request, InspectLevel level = InspectLevel::debug, std::string salt = {}) {
         SessionOptions o;
         o.cwd = ws;
         o.cache_dir = cache;
         o.salt = std::move(salt);
-        return InspectTask(o, request, influences);
+        return InspectTask(o, request, level);
     }
     SessionResult build(const std::string& request, std::string salt = {}) {
         SessionOptions o;
@@ -116,7 +116,7 @@ config linux-amd64-gcc {
 }  // namespace
 
 TEST_F(InspectTest, ENGINE009_S01_ParametersAllowedValuesAndDocumentation) {
-    auto r = inspect("lib:backend=epoll");
+    auto r = inspect("lib:backend=epoll", InspectLevel::instance);
     ASSERT_EQ(r.exit_code, 0) << errors(r);
     ASSERT_TRUE(r.inspection);
     const Inspection& in = *r.inspection;
@@ -139,7 +139,7 @@ TEST_F(InspectTest, ENGINE009_S01_ParametersAllowedValuesAndDocumentation) {
 }
 
 TEST_F(InspectTest, ENGINE009_S02_AnUnboundParameterWithoutADefault) {
-    auto r = inspect("lib");
+    auto r = inspect("lib", InspectLevel::instance);
     ASSERT_EQ(r.exit_code, 0) << errors(r);
     ASSERT_TRUE(r.inspection);
     EXPECT_EQ(r.inspection->params.size(), 2u);
@@ -151,7 +151,7 @@ TEST_F(InspectTest, ENGINE009_S02_AnUnboundParameterWithoutADefault) {
 }
 
 TEST_F(InspectTest, ENGINE009_S03_DependenciesConfigurationAndRules) {
-    auto r = inspect("lib:backend=epoll");
+    auto r = inspect("lib:backend=epoll", InspectLevel::instance);
     ASSERT_EQ(r.exit_code, 0) << errors(r);
     const Inspection& in = *r.inspection;
     EXPECT_EQ(in.config, "linux-amd64-gcc");
@@ -163,7 +163,7 @@ TEST_F(InspectTest, ENGINE009_S03_DependenciesConfigurationAndRules) {
     EXPECT_EQ(in.artifacts.at("headers").at("files").items, std::vector<jolt::dsl::Value>{jolt::dsl::Value::Path("lib/x.h")});
 }
 
-TEST_F(InspectTest, ENGINE009_S04_JobsFingerprintsAndCacheStatus) {
+TEST_F(InspectTest, ENGINE009_S04_TheDebugLevelShowsJobsFingerprintsAndCacheStatus) {
     if (auto why = jolt::sandbox::Unavailable()) GTEST_SKIP() << *why;
     auto b = build("lib:backend=epoll");
     ASSERT_EQ(b.exit_code, 0);
@@ -178,10 +178,10 @@ TEST_F(InspectTest, ENGINE009_S04_JobsFingerprintsAndCacheStatus) {
     }
 }
 
-TEST_F(InspectTest, ENGINE009_S05_InfluencesExplainAFingerprint) {
+TEST_F(InspectTest, ENGINE009_S05_TheDebugLevelsInfluencesExplainAFingerprint) {
     if (auto why = jolt::sandbox::Unavailable()) GTEST_SKIP() << *why;
     ASSERT_EQ(build("lib:backend=epoll").exit_code, 0);
-    auto r = inspect("lib:backend=epoll", /*influences=*/true);
+    auto r = inspect("lib:backend=epoll");
     ASSERT_EQ(r.exit_code, 0) << errors(r);
     const Inspection::Job* compile = nullptr;
     const Inspection::Job* archive = nullptr;
@@ -199,7 +199,7 @@ TEST_F(InspectTest, ENGINE009_S05_InfluencesExplainAFingerprint) {
     // The archive's input a.cpp.o comes from the compile's fingerprint.
     ASSERT_EQ(archive->influences->generated.size(), 1u);
     EXPECT_EQ(jolt::ident::Hex(archive->influences->generated[0].producer), *compile->fingerprint);
-    auto [code, text] = cli({"-i", "lib:backend=epoll"});
+    auto [code, text] = cli({"-vv", "lib:backend=epoll"});
     EXPECT_EQ(code, 0);
     // (The command line uses the default local cache, so only what doesn't
     // depend on this test's cache is checked here.)
@@ -222,10 +222,15 @@ TEST_F(InspectTest, ENGINE009_S07_SaltedFingerprints) {
     if (auto why = jolt::sandbox::Unavailable()) GTEST_SKIP() << *why;
     auto b = build("lib:backend=epoll", "2026-11");
     ASSERT_EQ(b.exit_code, 0);
-    auto r = inspect("lib:backend=epoll", false, "2026-11");
+    auto r = inspect("lib:backend=epoll", InspectLevel::debug, "2026-11");
     ASSERT_EQ(r.exit_code, 0) << errors(r);
     EXPECT_EQ(fingerprints(*r.inspection), fingerprints(b, "lib:debug=false:backend=epoll@linux-amd64-gcc"));
     for (const auto& j : r.inspection->jobs) EXPECT_TRUE(j.cached) << j.name;
+    // -s selects the debug level without -vv.
+    auto [code, text] = cli({"-s", "2026-11", "lib:backend=epoll"});
+    EXPECT_EQ(code, 0) << text;
+    EXPECT_NE(text.find("      fingerprint  "), std::string::npos) << text;
+    EXPECT_NE(text.find("      influences"), std::string::npos) << text;
 }
 
 TEST_F(InspectTest, ENGINE009_S08_JsonOutputForTools) {
@@ -234,6 +239,8 @@ TEST_F(InspectTest, ENGINE009_S08_JsonOutputForTools) {
     EXPECT_TRUE(text.starts_with("{\"task\":\"lib\"")) << text;
     EXPECT_NE(text.find("\"name\":\"backend\",\"type\":\"string\",\"doc\":\"\",\"allowed\":[\"epoll\",\"uring\"]"), std::string::npos) << text;
     EXPECT_NE(text.find("\"instance\":{\"name\":\"lib:debug=false:backend=epoll@linux-amd64-gcc\""), std::string::npos) << text;
+    // Everything the debug level shows, without -vv.
+    for (const char* s : {"\"inputs\":[", "\"command\":[", "\"influences\":{"}) EXPECT_NE(text.find(s), std::string::npos) << s << "\n" << text;
 }
 
 TEST_F(InspectTest, ENGINE009_S09_InspectingChangesNothing) {
@@ -257,7 +264,7 @@ TEST_F(InspectTest, ENGINE009_S09_InspectingChangesNothing) {
     // the digest index (DIST-001); now older, inspecting hashes them again
     // and would keep them, which mustn't change the cache's directory.
     for (const char* f : {"lib/a.cpp", "lib/x.h", "zlib/z.cpp"}) fs::last_write_time(ws / f, fs::last_write_time(ws / f) - std::chrono::hours(1));
-    auto r = inspect("lib:backend=epoll", true);
+    auto r = inspect("lib:backend=epoll");
     ASSERT_EQ(r.exit_code, 0) << errors(r);
     auto after = snapshot();
     // The toolchain identity cache may be written; nothing else changes.
@@ -270,4 +277,55 @@ TEST_F(InspectTest, ENGINE009_AnUnknownTaskIsReportedAsJoltBuildReportsIt) {
     auto r = inspect("nosuch");
     EXPECT_EQ(r.exit_code, 1);
     EXPECT_NE(errors(r).find("there is no task named \"nosuch\""), std::string::npos) << errors(r);
+}
+
+TEST_F(InspectTest, ENGINE009_S10_TheDefaultLevelShowsNoJobsAndFingerprintsNothing) {
+    // A toolchain that isn't installed: discovering it would fail.
+    write("jolt.workspace", R"(workspace {
+  default_config = linux-amd64-gcc
+}
+config linux-amd64-gcc {
+  os                = "linux"
+  arch              = "amd64"
+  toolchain         = "gcc"
+  toolchain.version = "99"
+}
+)");
+    auto r = inspect("lib:backend=epoll", InspectLevel::instance);
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    EXPECT_TRUE(r.inspection->has_instance);
+    EXPECT_TRUE(r.inspection->jobs.empty());
+    auto [code, text] = cli({"lib:backend=epoll"});
+    EXPECT_EQ(code, 0) << text;
+    for (const char* s : {"Parameters", "Dependencies", "Rules", "Artifacts"}) EXPECT_NE(text.find(s), std::string::npos) << s << "\n" << text;
+    for (const char* s : {"Jobs", "fingerprint", "command", "g++-99"}) EXPECT_EQ(text.find(s), std::string::npos) << s << "\n" << text;
+    // The debug level does discover it, and says why it can't.
+    auto d = inspect("lib:backend=epoll", InspectLevel::debug);
+    ASSERT_FALSE(d.inspection->jobs.empty());
+    EXPECT_NE(d.inspection->jobs[0].waits_for.at(0).find("g++-99"), std::string::npos);
+}
+
+TEST_F(InspectTest, ENGINE009_S11_TheVerboseLevelShowsEachJobsKindAndNameOnly) {
+    auto r = inspect("lib:backend=epoll", InspectLevel::jobs);
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    ASSERT_EQ(r.inspection->jobs.size(), 2u);
+    EXPECT_EQ(r.inspection->jobs[0].kind, "cxx.compile");
+    EXPECT_EQ(r.inspection->jobs[0].name, "lib:debug=false:backend=epoll@linux-amd64-gcc cxx.compile a.cpp.o");
+    for (const auto& j : r.inspection->jobs) {
+        EXPECT_FALSE(j.fingerprint) << j.name;
+        EXPECT_TRUE(j.inputs.empty() && j.outputs.empty() && j.command.empty()) << j.name;
+    }
+    auto [code, text] = cli({"-v", "lib:backend=epoll"});
+    EXPECT_EQ(code, 0) << text;
+    EXPECT_NE(text.find("lib:debug=false:backend=epoll@linux-amd64-gcc cxx.compile a.cpp.o"), std::string::npos) << text;
+    EXPECT_NE(text.find("cxx.archive"), std::string::npos) << text;
+    for (const char* s : {"fingerprint", "inputs", "outputs", "command"}) EXPECT_EQ(text.find(s), std::string::npos) << s << "\n" << text;
+}
+
+TEST_F(InspectTest, ENGINE009_InfluenceIsNoLongerAnOption) {
+    for (const char* flag : {"-i", "--influence"}) {
+        auto [code, text] = cli({flag, "lib:backend=epoll"});
+        EXPECT_NE(code, 0) << flag << "\n" << text;
+        EXPECT_NE(text.find(flag[1] == '-' ? "influence" : "i"), std::string::npos) << text;
+    }
 }

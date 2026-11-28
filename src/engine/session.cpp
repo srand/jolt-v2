@@ -119,9 +119,9 @@ public:
 
     // jolt inspect (ENGINE-009): evaluates the request without looking up or
     // running any job, and without changing .jolt/out.
-    void SetInspect(bool influences) {
+    void SetInspect(InspectLevel level) {
         inspect_ = true;
-        inspectInfluences_ = influences;
+        inspectLevel_ = level;
     }
     void SetList() { list_ = true; }
     void SetCheck(std::string file) { check_ = std::move(file); }
@@ -512,7 +512,7 @@ private:
         }
     }
     std::set<std::string> announced_;  // jobs a request names, whose cache hits are shown (ENGINE-010)
-    bool inspectInfluences_ = false;
+    InspectLevel inspectLevel_ = InspectLevel::instance;
     bool inspectFound_ = false;
     std::string inspectInstance_;
     Inspection inspection_;
@@ -596,6 +596,9 @@ private:
             in.rules = inst->rules;
             in.artifacts = inst->exports;
         }
+        // The default level shows no jobs and computes no fingerprint
+        // (ENGINE-009).
+        if (inspectLevel_ == InspectLevel::instance) return;
         for (const auto& job : inst->info.jobs) {
             Inspection::Job ij;
             ij.kind = job.kind;
@@ -613,6 +616,14 @@ private:
                 markLocked(req, it->second.instance);
             }
             ij.name = req.name;
+            // The verbose level: its kind and name, and nothing else.
+            if (inspectLevel_ == InspectLevel::jobs) {
+                ij.inputs.clear();
+                ij.outputs.clear();
+                ij.command.clear();
+                in.jobs.push_back(std::move(ij));
+                continue;
+            }
             auto fp = fingerprintOf(job.id);
             if (fp.error) {
                 ij.waits_for.push_back("(" + *fp.error + ")");
@@ -624,7 +635,7 @@ private:
                 ij.cached = cache_->Contains(*ij.fingerprint);
             }
             // Its influences, once the fingerprints of what it reads are known.
-            if (inspectInfluences_) {
+            {
                 bool known = true;
                 for (const auto& p : producers) {
                     auto pf = fingerprintOf(p);
@@ -1990,13 +2001,13 @@ bool BareJoltBuilds(const SessionOptions& opts) {
     return std::binary_search(r.tasks.begin(), r.tasks.end(), std::string("default"));
 }
 
-InspectResult InspectTask(const SessionOptions& opts, const std::string& request, bool influences) {
+InspectResult InspectTask(const SessionOptions& opts, const std::string& request, InspectLevel level) {
     SessionOptions o = opts;
     o.requests = {request};
     o.run_jobs = true;
     o.force = false;
     Session s(o);
-    s.SetInspect(influences);
+    s.SetInspect(level);
     SessionResult r = s.Run();
     InspectResult out;
     out.exit_code = r.exit_code;

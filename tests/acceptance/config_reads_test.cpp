@@ -79,7 +79,7 @@ config c {
         SessionOptions o;
         o.cwd = ws;
         o.cache_dir = cache;
-        auto r = InspectTask(o, request, false);
+        auto r = InspectTask(o, request, InspectLevel::debug);
         std::vector<std::string> out;
         if (r.exit_code != 0 || !r.inspection) {
             std::string e;

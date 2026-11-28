@@ -323,7 +323,7 @@ rule codegen {
     SessionOptions o;
     o.cwd = ws;
     o.cache_dir = ws.parent_path() / "cache";
-    auto r = InspectTask(o, "api", false);
+    auto r = InspectTask(o, "api", InspectLevel::instance);
     ASSERT_TRUE(r.inspection) << (r.errors.empty() ? "" : r.errors[0]);
     std::set<std::string> reads;
     for (const auto& [k, v] : r.inspection->config_reads) reads.insert(k);

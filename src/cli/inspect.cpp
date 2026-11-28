@@ -95,7 +95,7 @@ void influencesText(std::string& o, const Inspection::Job& j) {
     for (const auto& h : j.include_record) o += std::format("        read            {} {}\n", h.path, ident::Hex(h.hash));
 }
 
-std::string render(const Inspection& in, bool influences) {
+std::string render(const Inspection& in, engine::InspectLevel level) {
     std::string o;
     o += std::format("{}  ({} line {})\n", in.task, in.file, in.line);
     if (!in.doc.empty()) o += "  " + in.doc + "\n";
@@ -148,10 +148,13 @@ std::string render(const Inspection& in, bool influences) {
         o += "  " + a + "\n";
         for (const auto& [f, v] : fields) o += std::format("    {} = {}\n", f, text(v));
     }
+    // Jobs from the verbose level on, everything about them at the debug level.
+    if (level == engine::InspectLevel::instance) return o;
     o += "\nJobs\n";
     if (in.jobs.empty()) o += "  none\n";
     for (const auto& j : in.jobs) {
         o += "  " + j.name + "\n";
+        if (level == engine::InspectLevel::jobs) continue;
         if (j.fingerprint) {
             o += std::format("      fingerprint  {} ({})\n", *j.fingerprint, j.cached ? "in the local cache" : "not in the local cache");
         } else {
@@ -168,7 +171,7 @@ std::string render(const Inspection& in, bool influences) {
         for (const auto& x : j.outputs) os += (os.empty() ? "" : ", ") + x;
         o += "      outputs      " + os + "\n";
         o += "      command      " + command(j.command) + "\n";
-        if (influences && j.influences) influencesText(o, j);
+        if (j.influences) influencesText(o, j);
     }
     return o;
 }
@@ -275,7 +278,7 @@ std::string influencesJson(const Inspection::Job& j) {
     return o + "}";
 }
 
-std::string renderJson(const Inspection& in, bool influences) {
+std::string renderJson(const Inspection& in) {
     std::string o = "{";
     o += std::format("\"task\":{},\"file\":{},\"line\":{},\"doc\":{}", quote(in.task), quote(in.file), in.line, quote(in.doc));
     o += ",\"parameters\":" + array(in.params, [](const Inspection::Param& p) {
@@ -328,7 +331,7 @@ std::string renderJson(const Inspection& in, bool influences) {
             if (j.fingerprint) s += ",\"fingerprint\":" + quote(*j.fingerprint);
             else s += ",\"waits_for\":" + array(j.waits_for, [](const std::string& x) { return quote(x); });
             s += std::string(",\"cached\":") + (j.cached ? "true" : "false");
-            if (influences && j.influences) s += ",\"influences\":" + influencesJson(j);
+            if (j.influences) s += ",\"influences\":" + influencesJson(j);
             return s + "}";
         });
         o += "}";
@@ -342,12 +345,17 @@ int Inspect(const InspectOptions& io, const std::filesystem::path& cwd, gopp::io
     engine::SessionOptions opts;
     opts.cwd = cwd;
     opts.salt = io.salt;
-    engine::InspectResult r = engine::InspectTask(opts, io.request, io.influences);
+    // --salt changes only fingerprints, and --json holds everything: both
+    // select the debug level (ENGINE-009).
+    auto level = io.verbosity >= 2 || !io.salt.empty() || io.json ? engine::InspectLevel::debug
+                 : io.verbosity == 1                              ? engine::InspectLevel::jobs
+                                                                  : engine::InspectLevel::instance;
+    engine::InspectResult r = engine::InspectTask(opts, io.request, level);
     for (const auto& e : r.errors) fmt::Println(err, "{}", e);
     if (r.exit_code != 0) return r.exit_code;
     if (!r.inspection) return 1;
-    if (io.json) fmt::Println(out, "{}", renderJson(*r.inspection, io.influences));
-    else fmt::Print(out, "{}", render(*r.inspection, io.influences));
+    if (io.json) fmt::Println(out, "{}", renderJson(*r.inspection));
+    else fmt::Print(out, "{}", render(*r.inspection, level));
     return 0;
 }
 

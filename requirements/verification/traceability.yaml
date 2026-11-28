@@ -421,7 +421,10 @@ requirements:
         ref: tests/cli/main_test.cpp#CLI.ENGINE008
   - id: ENGINE-009
     implementation:
+      - src/cli/inspect.hpp
       - src/cli/inspect.cpp
+      - src/cli/main.cpp
+      - src/engine/session.hpp
       - src/engine/session.cpp
       - src/engine/execute.hpp
       - src/engine/execute.cpp

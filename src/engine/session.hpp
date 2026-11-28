@@ -178,10 +178,18 @@ struct InspectResult {
     std::optional<Inspection> inspection;
 };
 
+// How much of the task instance's jobs jolt inspect shows (ENGINE-009).
+enum class InspectLevel {
+    instance,  // no jobs, and no fingerprint computed
+    jobs,      // each job's kind and name
+    debug,     // also inputs, outputs, command, fingerprint, cache status and influences
+};
+
 // jolt inspect <request> (ENGINE-009): evaluates the request's task and what
-// it requires, and computes its jobs' fingerprints, without running any job
-// or changing .jolt/out or the local cache. opts.requests is ignored.
-InspectResult InspectTask(const SessionOptions& opts, const std::string& request, bool influences);
+// it requires, and, at the debug level, computes its jobs' fingerprints,
+// without running any job or changing .jolt/out or the local cache.
+// opts.requests is ignored.
+InspectResult InspectTask(const SessionOptions& opts, const std::string& request, InspectLevel level);
 
 // What jolt lsp completes, shows on hover and goes to (IDE-001).
 struct SymbolParam {

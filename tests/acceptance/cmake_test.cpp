@@ -280,7 +280,7 @@ TEST_F(CMakeTest, CMAKE001_S05_TheBuildUsesTheJobsCpusWhichDontChangeTheFingerpr
         SessionOptions o;
         o.cwd = ws;
         o.cache_dir = cache;
-        auto r = InspectTask(o, "mini", false);
+        auto r = InspectTask(o, "mini", InspectLevel::debug);
         EXPECT_TRUE(r.inspection) << (r.errors.empty() ? "" : r.errors[0]);
         return r.inspection && !r.inspection->jobs.empty() ? r.inspection->jobs[0].fingerprint.value_or("") : std::string();
     };

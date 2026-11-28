@@ -155,13 +155,14 @@ int Main(std::vector<std::string> args, const std::filesystem::path& cwd, io::Wr
     auto inspect = cmd::New({
         .Use = "inspect <request>",
         .Short = "Show a task's parameters, dependencies, jobs and fingerprints",
-        .Long = "Shows how to build a task (its parameters, allowed values and dependencies) and its jobs with their "
-                "fingerprints; --influence shows what each fingerprint is computed from. A request is "
-                "<task>[:<param>=<value>...][@<config>]. Nothing is built.",
+        .Long = "Shows how to build a task: its parameters, allowed values, dependencies, rules and artifacts. -v also "
+                "shows its jobs by kind and name; -vv also their inputs, outputs, commands, fingerprints and what each "
+                "fingerprint is computed from. A request is <task>[:<param>=<value>...][@<config>]. Nothing is built.",
         .Args = cmd::ExactArgs(1),
         .RunE = [&](cmd::Command& c, std::span<const string> a) -> error {
             io.request = std::string(a[0]);
             io.salt = std::string(inspectSalt);
+            io.verbosity = static_cast<int>(verbosity);
             if (c.Flags()->Changed("salt") && io.salt.empty()) {
                 gopp::fmt::Println(err, "--salt needs a salt that isn't empty");
                 code = 2;
@@ -171,9 +172,8 @@ int Main(std::vector<std::string> args, const std::filesystem::path& cwd, io::Wr
             return nullptr;
         },
     });
-    inspect->Flags()->BoolVarP(&io.influences, "influence", "i", false, "show what each job's fingerprint is computed from");
-    inspect->Flags()->StringVarP(&inspectSalt, "salt", "s", "", "show fingerprints as jolt build --salt computes them");
-    inspect->Flags()->BoolVar(&io.json, "json", false, "print one JSON document (contracts/inspect.schema.json)");
+    inspect->Flags()->StringVarP(&inspectSalt, "salt", "s", "", "show fingerprints as jolt build --salt computes them (implies -vv)");
+    inspect->Flags()->BoolVar(&io.json, "json", false, "print one JSON document with everything -vv shows (contracts/inspect.schema.json)");
     root->AddCommand(inspect);
 
     FmtOptions fo;

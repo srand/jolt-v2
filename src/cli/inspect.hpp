@@ -11,7 +11,7 @@ namespace jolt::cli {
 
 struct InspectOptions {
     std::string request;     // <task>[:<param>=<value>...][@<config>]
-    bool influences = false; // --influence
+    int verbosity = 0;       // -v: jobs by kind and name; -vv: everything (ENGINE-006)
     std::string salt;        // --salt (ENGINE-008)
     bool json = false;       // --json
 };
