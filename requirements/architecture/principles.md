@@ -27,7 +27,8 @@
 - **Built by legacy Jolt** (ADR-0002). Jolt is built from source with legacy Jolt, through
   `build.jolt` at the repository root, which fetches go++'s dependencies;
   it runs in the Nix shell of `shell.nix` and compiles with its GCC 16
-  (ADR-0015). Do not add CMake, Meson or another build system.
+  (ADR-0015), targeting musl, and links the jolt binary fully statically
+  (ADR-0016). Do not add CMake, Meson or another build system.
 
 - **License: GPLv3** (ADR-0013), with the text in LICENSE. Every dependency
   must be GPLv3-compatible. Keep the notices of third-party code: the BSD
