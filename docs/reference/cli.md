@@ -192,9 +192,80 @@ before it listens. Once it listens it logs `ready on <listen> with storage
 <dir>`; its log, on standard error, also has each refused call (method,
 status, token id and peer address), each published artifact, each eviction
 and each reload of the certificate or token store, and never a token or key.
-It rereads the certificate, key and token store when they change. SIGTERM
-or SIGINT stops it: calls in progress may finish for up to 30 s and it exits
-with 0; a second signal stops it at once with 1.
+It rereads the certificate, key and token store when they change: new
+connections get the new certificate, and a certificate and key that don't
+load together (a certificate replaced before its key) are logged and the
+last good ones stay in use. SIGTERM or SIGINT stops it: calls in progress
+may finish for up to 30 s and it exits with 0; a second signal stops it at
+once with 1.
+
+## jolt cache check
+
+```text
+jolt cache check [--config <file>]
+```
+
+The shared cache's health check. It connects to the `listen` address of
+`/etc/jolt/cache.conf`, or of the file named with `--config`, and completes
+a TLS 1.3 handshake that succeeds only if the server presents the leaf
+certificate of the configuration's `certificate` file, and so holds its
+key. No CA and no host name are checked: the check runs beside the server,
+with its configuration. It sends no token and no request, and exits with 0
+if the handshake completes and 1 otherwise, with an error naming the address
+and the reason.
+
+## jolt scheduler
+
+```text
+jolt scheduler [--config <file>] [--listen <addr>] [--certificate <pem>]
+               [--key <pem>] [--token-store <file>] [--retention <duration>]
+               [--worker-timeout <duration>] [--no-worker-wait <duration>]
+               [--max-returns <n>] [--heartbeat <duration>] [-v]
+```
+
+Runs the scheduler (Linux only; elsewhere it exits with 2): the services of
+`contracts/scheduler.proto` over gRPC, on one TLS 1.3 listener with HTTP/2.
+There is no clear-text listener. It reads `/etc/jolt/scheduler.conf`, or the
+file named with `--config`, and the command-line options override the
+file's settings of the same name:
+
+```text
+scheduler {
+  listen         = ":9091"                    # default
+  certificate    = "/etc/jolt/tls/sched.pem"  # required: the certificate chain
+  key            = "/etc/jolt/tls/sched.key"  # required: the private key
+  token_store    = "/var/lib/jolt/scheduler/token-store"  # default
+  retention      = 180 s  # default: how long a build whose client disconnected is kept
+  worker_timeout = 60 s   # default: how long a worker may send nothing before it is lost
+  no_worker_wait = 60 s   # default: how long a job no registered worker can run stays ready
+  max_returns    = 3      # default: how many times a job may return to ready
+  heartbeat      = 10 s   # default: the heartbeat interval sent to workers
+}
+```
+
+Durations are written as in recipes (`180 s`, `3 min`, `1 h`), on the
+command line too. Relative paths are relative to the file's directory. An
+unknown setting, a value of the wrong type, a missing certificate or key,
+or an address it can't bind stops it with an error naming the file and the
+setting, or the address. Once it listens it logs `Jolt <version> scheduler
+listening on <listen>: ready`. Its log, on standard error, one line per
+event starting with the UTC time, has builds, workers, refused calls (with
+the token's id, never the token) and certificate reloads, and with `-v` each
+change of a job's state. It reloads the certificate as `jolt cache serve`
+does. SIGTERM or SIGINT ends every open call as unavailable and exits at
+once with 0.
+
+## jolt scheduler check
+
+```text
+jolt scheduler check [--config <file>]
+```
+
+The scheduler's liveness probe, as `jolt cache check`: a TLS 1.3 handshake
+with the `listen` address of `/etc/jolt/scheduler.conf` (or `--config`) that
+succeeds only if the scheduler presents the leaf certificate of the
+configuration's `certificate` file. No token and no request; exits with 0 if
+it completes and 1 otherwise.
 
 ## jolt token
 
@@ -212,7 +283,8 @@ stdout; `import` reads an existing token from stdin, so that one token can
 be valid on both servers; `list` shows each token's id, role, creation time
 and last use, never the token; `revoke` takes effect on the server's next
 request, without a restart. Developer tokens may read the shared cache; ci
-and worker tokens may also write to it.
+and worker tokens may also write to it. On the scheduler, developer and ci
+tokens may submit builds and only worker tokens may register workers.
 
 ## Files Jolt writes
 
