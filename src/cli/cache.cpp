@@ -2,6 +2,7 @@
 
 #include "cache/server.hpp"
 #include "cache/server_config.hpp"
+#include "sec/grpc.hpp"
 
 #include <gopp/fmt.hpp>
 #include <gopp/os/signal.hpp>
@@ -120,6 +121,21 @@ int CacheServe(const CacheServeOptions& o, io::Writer& err) {
     server.reset();
     log(std::format("stopped with exit code {}", code));
     return code;
+}
+
+int CacheCheck(const std::optional<fs::path>& config, io::Writer& err) {
+    fs::path file = config ? *config : fs::path(cache::DefaultCacheConfig);
+    auto loaded = cache::LoadServerConfig(file);
+    if (auto* e = std::get_if<std::string>(&loaded)) {
+        fmt::Println(err, "{}", *e);
+        return 1;
+    }
+    const auto& c = std::get<cache::ServerConfig>(loaded);
+    if (!c.certificate) {
+        fmt::Println(err, "{}: the certificate is missing: set certificate to the PEM file of the server's certificate chain", file.string());
+        return 1;
+    }
+    return sec::CheckServer("jolt cache check", c.listen, *c.certificate, err);
 }
 
 }  // namespace jolt::cli

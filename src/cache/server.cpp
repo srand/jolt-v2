@@ -84,7 +84,7 @@ std::string CacheServer::Addr() const { return std::string(listener_->Addr()->St
 gopp::error CacheServer::Serve() {
     if (closed_) return nullptr;
     log_(std::format("ready on {} with storage {}", config_.listen, config_.storage.string()));
-    gopp::error err = http_->Serve(sec::NewTLSListener(listener_, certs_));
+    gopp::error err = http_->Serve(tls::NewListener(listener_, sec::ServerTLS(certs_)));
     // Stopping closes the listener first, so that a Serve that starts late
     // returns at once too.
     if (closed_ || err == http::ErrServerClosed) return nullptr;

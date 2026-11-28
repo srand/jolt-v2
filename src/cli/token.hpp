@@ -26,8 +26,8 @@ struct TokenOptions {
 };
 
 // The token store that a server configuration file names, or an error
-// naming the file: the shared cache's (CACHE-003). The scheduler's
-// configuration (DIST-004) isn't read yet.
+// naming the file: the scheduler's (DIST-004) or the shared cache's
+// (CACHE-003).
 struct TokenStoreLocation {
     std::filesystem::path config;
     std::filesystem::path store;

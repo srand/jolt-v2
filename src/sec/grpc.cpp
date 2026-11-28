@@ -1,6 +1,12 @@
 #include "sec/grpc.hpp"
 
+#include <gopp/encoding/base64.hpp>
+#include <gopp/errors.hpp>
+#include <gopp/fmt.hpp>
+
 #include <format>
+#include <fstream>
+#include <sstream>
 
 #include <sys/stat.h>
 
@@ -30,17 +36,11 @@ std::optional<std::string> CertificateFiles::load() {
     if (!ks) return std::format("can't read the key {}", key_.string());
     auto [pair, err] = tls::LoadX509KeyPair(cert_.string(), key_.string());
     if (err) return std::format("can't load the certificate {} and key {}: {}", cert_.string(), key_.string(), err.Error().view());
-    auto cfg = std::make_shared<tls::Config>();
-    cfg->Certificates = {pair};
-    cfg->NextProtos = {string("h2")};
-    cfg->MinVersion = tls::VersionTLS13;
-    cfg->MaxVersion = tls::VersionTLS13;
-    if (config_) retired_.push_back(config_);
-    config_ = std::move(cfg);
+    current_ = pair;
     return std::nullopt;
 }
 
-std::shared_ptr<const tls::Config> CertificateFiles::Current() {
+tls::Certificate CertificateFiles::Current() {
     std::lock_guard g(mu_);
     if (stampOf(cert_) != certStamp_ || stampOf(key_) != keyStamp_) {
         if (auto err = load()) {
@@ -49,27 +49,87 @@ std::shared_ptr<const tls::Config> CertificateFiles::Current() {
             log_(std::format("reloaded the certificate {} and key {}", cert_.string(), key_.string()));
         }
     }
-    return config_;
+    return current_;
+}
+
+tls::Config ServerTLS(std::shared_ptr<CertificateFiles> certs) {
+    tls::Config cfg;
+    cfg.GetCertificate = [certs = std::move(certs)](const tls::ClientHelloInfo&) -> std::pair<std::optional<tls::Certificate>, gopp::error> {
+        return {certs->Current(), nullptr};
+    };
+    cfg.NextProtos = {string("h2")};
+    cfg.MinVersion = tls::VersionTLS13;
+    cfg.MaxVersion = tls::VersionTLS13;
+    return cfg;
 }
 
 namespace {
 
-class tlsListener final : public net::Listener {
-public:
-    tlsListener(ptr<net::Listener> inner, std::shared_ptr<CertificateFiles> certs) : inner_(std::move(inner)), certs_(std::move(certs)) {}
-    std::pair<ptr<net::Conn>, gopp::error> Accept() override {
-        auto [c, err] = inner_->Accept();
-        if (err) return {nullptr, err};
-        auto cfg = certs_->Current();
-        return {tls::Server(c, *cfg), nullptr};
-    }
-    gopp::error Close() override { return inner_->Close(); }
-    ptr<net::Addr> Addr() const override { return inner_->Addr(); }
-
-private:
-    ptr<net::Listener> inner_;
-    std::shared_ptr<CertificateFiles> certs_;
+// The DER of the first certificate of a PEM file, or an error.
+struct Leaf {
+    std::string der;
+    std::string err;
 };
+
+Leaf leafOf(const fs::path& file) {
+    std::ifstream in(file, std::ios::binary);
+    if (!in) return {{}, std::format("can't read the certificate {}", file.string())};
+    std::stringstream ss;
+    ss << in.rdbuf();
+    std::string pem = ss.str();
+    constexpr std::string_view begin = "-----BEGIN CERTIFICATE-----", end = "-----END CERTIFICATE-----";
+    auto b = pem.find(begin);
+    auto e = b == std::string::npos ? std::string::npos : pem.find(end, b);
+    if (e == std::string::npos) return {{}, std::format("{} holds no PEM certificate", file.string())};
+    std::string body;
+    for (char c : std::string_view(pem).substr(b + begin.size(), e - b - begin.size())) {
+        if (c != '\n' && c != '\r' && c != ' ' && c != '\t') body += c;
+    }
+    auto [der, err] = base64::StdEncoding.DecodeString(body);
+    if (err || der.size() == 0) return {{}, std::format("{} holds no PEM certificate", file.string())};
+    return {std::string(reinterpret_cast<const char*>(der.data()), der.size()), {}};
+}
+
+}  // namespace
+
+int CheckServer(std::string_view command, std::string_view address, const fs::path& certificate, io::Writer& err) {
+    Leaf leaf = leafOf(certificate);
+    if (!leaf.err.empty()) {
+        fmt::Println(err, "{}: {}: {}", command, address, leaf.err);
+        return 1;
+    }
+    tls::Config cfg;
+    cfg.MinVersion = tls::VersionTLS13;
+    cfg.MaxVersion = tls::VersionTLS13;
+    cfg.NextProtos = {string("h2")};
+    // Pinned: the server's leaf must be the file's, whoever issued it and
+    // whatever names it holds. The handshake itself proves the server
+    // holds its key.
+    cfg.InsecureSkipVerify = true;
+    cfg.VerifyPeerCertificate = [want = leaf.der, certificate](const std::vector<slice<byte>>& raw,
+                                                                const std::vector<std::vector<slice<byte>>>&) -> gopp::error {
+        if (raw.empty()) return errors::New("the server presented no certificate");
+        if (std::string_view(reinterpret_cast<const char*>(raw[0].data()), raw[0].size()) != want) {
+            return errors::New(string(std::format("the server's certificate isn't the one in {}", certificate.string())));
+        }
+        return nullptr;
+    };
+    auto [conn, derr] = net::Dial("tcp", address);
+    if (derr) {
+        fmt::Println(err, "{}: {}: {}", command, address, derr.Error().view());
+        return 1;
+    }
+    auto t = tls::Client(conn, cfg);
+    if (auto herr = t->Handshake()) {
+        t->Close();
+        fmt::Println(err, "{}: {}: {}", command, address, herr.Error().view());
+        return 1;
+    }
+    t->Close();
+    return 0;
+}
+
+namespace {
 
 const char peerKey = 0;
 
@@ -92,10 +152,6 @@ private:
 };
 
 }  // namespace
-
-ptr<net::Listener> NewTLSListener(ptr<net::Listener> inner, std::shared_ptr<CertificateFiles> certs) {
-    return make_ptr<tlsListener>(std::move(inner), std::move(certs));
-}
 
 http::Protocols HTTP2Only() {
     http::Protocols p;

@@ -5,6 +5,7 @@
 #include "cli/clean.hpp"
 #include "cli/fmt.hpp"
 #include "cli/inspect.hpp"
+#include "cli/scheduler.hpp"
 #include "cli/token.hpp"
 #include "engine/session.hpp"
 #include "lsp/server.hpp"
@@ -193,10 +194,10 @@ int Main(std::vector<std::string> args, const std::filesystem::path& cwd, io::Wr
     fmt->Flags()->BoolVar(&fo.check, "check", false, "list files that aren't canonical, changing nothing");
     root->AddCommand(fmt);
 
-    // jolt cache serve (CACHE-003)
+    // jolt cache serve and jolt cache check (CACHE-003)
     auto cacheCmd = cmd::New({
         .Use = "cache",
-        .Short = "Run the shared cache server",
+        .Short = "Run and check the shared cache server",
         .Long = "Commands of the shared cache server (CACHE-002, CACHE-003).",
         .Args = cmd::NoArgs,
     });
@@ -233,7 +234,85 @@ int Main(std::vector<std::string> args, const std::filesystem::path& cwd, io::Wr
     serve->Flags()->StringVar(&csTokens, "token-store", "", "the token store file (default token-store in the storage directory)");
     serve->Flags()->StringVar(&csLimit, "size-limit", "", "the size limit, as 500 GiB (default 80% of the storage's file system)");
     cacheCmd->AddCommand(serve);
+    string ccConfig;
+    auto cacheCheck = cmd::New({
+        .Use = "check",
+        .Short = "Check that the shared cache server is ready, for a health check",
+        .Long = "Connects to the address that the configuration file (/etc/jolt/cache.conf or --config) names and "
+                "completes a TLS 1.3 handshake that succeeds only if the server presents the leaf certificate of the "
+                "configuration's certificate file. Sends no token and no request. Exits with code 0 if the server is "
+                "ready and 1 otherwise.",
+        .Args = cmd::NoArgs,
+        .RunE = [&](cmd::Command& c, std::span<const string>) -> error {
+            std::optional<std::filesystem::path> config;
+            if (c.Flags()->Changed("config")) config = std::filesystem::path(std::string(ccConfig));
+            code = CacheCheck(config, err);
+            return nullptr;
+        },
+    });
+    cacheCheck->Flags()->StringVar(&ccConfig, "config", "", "the configuration file (default /etc/jolt/cache.conf)");
+    cacheCmd->AddCommand(cacheCheck);
     root->AddCommand(cacheCmd);
+
+    // jolt scheduler and jolt scheduler check (DIST-004)
+    SchedulerOptions so;
+    string scConfig, scListen, scCert, scKey, scTokens, scRetention, scWorkerTimeout, scNoWorkerWait, scMaxReturns, scHeartbeat;
+    auto schedulerCmd = cmd::New({
+        .Use = "scheduler",
+        .Short = "Run the scheduler server",
+        .Long = "Starts the scheduler from its configuration file, /etc/jolt/scheduler.conf or the file named with "
+                "--config. Command-line options override the file's settings of the same name. It logs to standard "
+                "error, -v also logs each change of a job's state, and it stops at once on SIGTERM or SIGINT. Linux only.",
+        .Args = cmd::NoArgs,
+        .RunE = [&](cmd::Command& c, std::span<const string>) -> error {
+            auto opt = [&](const char* name, const string& v) -> std::optional<std::string> {
+                if (!c.Flags()->Changed(name)) return std::nullopt;
+                return std::string(v);
+            };
+            if (auto v = opt("config", scConfig)) so.config = *v;
+            so.listen = opt("listen", scListen);
+            so.certificate = opt("certificate", scCert);
+            so.key = opt("key", scKey);
+            so.token_store = opt("token-store", scTokens);
+            so.retention = opt("retention", scRetention);
+            so.worker_timeout = opt("worker-timeout", scWorkerTimeout);
+            so.no_worker_wait = opt("no-worker-wait", scNoWorkerWait);
+            so.max_returns = opt("max-returns", scMaxReturns);
+            so.heartbeat = opt("heartbeat", scHeartbeat);
+            so.verbose = verbosity > 0;
+            code = Scheduler(so, err);
+            return nullptr;
+        },
+    });
+    schedulerCmd->Flags()->StringVar(&scConfig, "config", "", "the configuration file (default /etc/jolt/scheduler.conf)");
+    schedulerCmd->Flags()->StringVar(&scListen, "listen", "", "the address to listen on (default :9091)");
+    schedulerCmd->Flags()->StringVar(&scCert, "certificate", "", "the PEM file of the certificate chain");
+    schedulerCmd->Flags()->StringVar(&scKey, "key", "", "the PEM file of the private key");
+    schedulerCmd->Flags()->StringVar(&scTokens, "token-store", "", "the token store file (default /var/lib/jolt/scheduler/token-store)");
+    schedulerCmd->Flags()->StringVar(&scRetention, "retention", "", "how long a build whose client disconnected is kept (default 180 s)");
+    schedulerCmd->Flags()->StringVar(&scWorkerTimeout, "worker-timeout", "", "how long a worker may send nothing before it is lost (default 60 s)");
+    schedulerCmd->Flags()->StringVar(&scNoWorkerWait, "no-worker-wait", "", "how long a job no registered worker can run stays ready (default 60 s)");
+    schedulerCmd->Flags()->StringVar(&scMaxReturns, "max-returns", "", "how many times a job may return to ready (default 3)");
+    schedulerCmd->Flags()->StringVar(&scHeartbeat, "heartbeat", "", "the heartbeat interval sent to workers (default 10 s)");
+    string schConfig;
+    auto schedulerCheck = cmd::New({
+        .Use = "check",
+        .Short = "Check that the scheduler answers, for a liveness probe",
+        .Long = "Connects to the listen address that the configuration file (/etc/jolt/scheduler.conf or --config) "
+                "names and completes a TLS 1.3 handshake that succeeds only if the scheduler presents the leaf "
+                "certificate of the configuration's certificate file. Sends no token and no request. Exits with code 0 "
+                "if it completes and 1 otherwise.",
+        .Args = cmd::NoArgs,
+        .RunE = [&](cmd::Command& c, std::span<const string>) -> error {
+            std::optional<std::filesystem::path> config;
+            if (c.Flags()->Changed("config")) config = std::filesystem::path(std::string(schConfig));
+            code = SchedulerCheck(config, err);
+            return nullptr;
+        },
+    });
+    schedulerCheck->Flags()->StringVar(&schConfig, "config", "", "the configuration file (default /etc/jolt/scheduler.conf)");
+    schedulerCmd->AddCommand(schedulerCheck);
+    root->AddCommand(schedulerCmd);
 
     // jolt token (SEC-001)
     TokenOptions to;

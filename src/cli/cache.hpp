@@ -1,4 +1,5 @@
-// jolt cache serve: run the shared cache server (CACHE-003).
+// jolt cache serve and jolt cache check: run the shared cache server, and
+// check that it is ready (CACHE-003).
 #pragma once
 
 #include <gopp/chan.hpp>
@@ -30,5 +31,13 @@ struct CacheServeOptions {
 // request to stop, 0 once calls in progress finished (for up to 30 s); 1 at
 // once on a second request.
 int CacheServe(const CacheServeOptions& o, gopp::io::Writer& err);
+
+// jolt cache check: connects to the server that the configuration file
+// (config, or /etc/jolt/cache.conf) names and completes a TLS 1.3
+// handshake that succeeds only if it presents the leaf certificate of the
+// configuration's certificate file, sending no token and no request.
+// Returns 0 if it does, and otherwise 1 with an error on err naming the
+// address and the reason.
+int CacheCheck(const std::optional<std::filesystem::path>& config, gopp::io::Writer& err);
 
 }  // namespace jolt::cli

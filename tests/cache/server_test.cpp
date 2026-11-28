@@ -569,6 +569,65 @@ TEST_F(ServerTest, SEC001_CertificateIsReloadedWhenItsFilesChange) {
     EXPECT_TRUE(log.has({"reloaded the certificate"})) << log.all();
 }
 
+TEST_F(ServerTest, SEC001_AFailedCertificateReloadKeepsTheLastGoodCertificateAndIsLogged) {
+    std::string t = token(jolt::sec::Role::developer);
+    start();
+    // A certificate replaced before its key: the pair doesn't load.
+    writeFile(dir / "tls" / "cache.pem", certs::Leaf2);
+    {
+        auto c = dial(server->Addr(), t, certs::Ca1);
+        EXPECT_EQ(lookup(*c, fp(1)), codes::OK);  // still the last good certificate
+    }
+    EXPECT_TRUE(log.has({"certificate reload failed, keeping the current certificate", "private key does not match"})) << log.all();
+    // Once the key follows, new connections get the new certificate.
+    writeFile(dir / "tls" / "cache.key", certs::LeafKey2);
+    {
+        auto c = dial(server->Addr(), t, certs::Ca2);
+        EXPECT_EQ(lookup(*c, fp(1)), codes::OK);
+    }
+    EXPECT_TRUE(log.has({"reloaded the certificate"})) << log.all();
+}
+
+TEST_F(ServerTest, CACHE003_S08_HealthCheckNeedsNoToken) {
+    start();
+    std::string conf = writeConfig(std::format("cache {{\n  listen = \"{}\"\n  storage = \"{}\"\n  certificate = \"tls/cache.pem\"\n"
+                                               "  key = \"tls/cache.key\"\n}}\n",
+                                               server->Addr(), (dir / "storage").string()));
+    std::string before = log.all();
+    Lines err;
+    LinesWriter w(err);
+    EXPECT_EQ(jolt::cli::Main({"cache", "check", "--config", conf}, dir, w, w), 0) << err.all();
+    time::Sleep(50 * time::Millisecond);
+    EXPECT_EQ(log.all(), before);  // no request from it
+    // The leaf of the configuration's certificate file only: another leaf
+    // fails it, though it is a valid certificate of the same names.
+    writeFile(dir / "tls" / "other.pem", certs::Leaf2);
+    std::string other = writeConfig(std::format("cache {{\n  listen = \"{}\"\n  certificate = \"tls/other.pem\"\n  key = \"tls/cache.key\"\n}}\n",
+                                                server->Addr()));
+    Lines err2;
+    LinesWriter w2(err2);
+    EXPECT_EQ(jolt::cli::CacheCheck(sfs::path(other), w2), 1);
+    EXPECT_TRUE(err2.has({"jolt cache check", server->Addr(), "isn't the one in"})) << err2.all();
+}
+
+TEST_F(ServerTest, CACHE003_S08_HealthCheckFailsWhenNoServerAnswers) {
+    auto [ln, lerr] = net::Listen("tcp", "127.0.0.1:0");
+    ASSERT_FALSE(lerr);
+    std::string addr(ln->Addr()->String().view());
+    ln->Close();
+    std::string conf = writeConfig(std::format("cache {{\n  listen = \"{}\"\n  certificate = \"tls/cache.pem\"\n  key = \"tls/cache.key\"\n}}\n", addr));
+    Lines err;
+    LinesWriter w(err);
+    EXPECT_EQ(jolt::cli::CacheCheck(sfs::path(conf), w), 1);
+    EXPECT_TRUE(err.has({addr, "refused"})) << err.all();
+    // A configuration without a certificate names the file.
+    std::string none = writeConfig(std::format("cache {{\n  listen = \"{}\"\n}}\n", addr));
+    Lines err2;
+    LinesWriter w2(err2);
+    EXPECT_EQ(jolt::cli::CacheCheck(sfs::path(none), w2), 1);
+    EXPECT_TRUE(err2.has({none, "certificate is missing"})) << err2.all();
+}
+
 TEST_F(ServerTest, SEC001_S05_ServerWithoutCertificateRefusesToStart) {
     Lines err;
     LinesWriter w(err);

@@ -1,6 +1,7 @@
 #include "cli/token.hpp"
 
 #include "cache/server_config.hpp"
+#include "dist/server_config.hpp"
 #include "dsl/parser.hpp"
 #include "sec/token.hpp"
 
@@ -90,7 +91,9 @@ std::variant<TokenStoreLocation, std::string> FindTokenStore(const std::optional
             return TokenStoreLocation{file, std::get<cache::ServerConfig>(c).TokenStore()};
         }
         if (s.keyword == "scheduler") {
-            return std::format("{}: jolt token can't read the scheduler's configuration yet", file.string());
+            auto c = dist::LoadSchedulerConfig(file);
+            if (auto* e = std::get_if<std::string>(&c)) return *e;
+            return TokenStoreLocation{file, std::get<dist::SchedulerFileConfig>(c).token_store};
         }
     }
     return std::format("{} names no token store: it isn't a configuration of the shared cache or the scheduler", file.string());

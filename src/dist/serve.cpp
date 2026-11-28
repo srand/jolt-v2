@@ -1,5 +1,7 @@
 #include "dist/serve.hpp"
 
+#include "sec/grpc.hpp"
+
 #include <gopp/fmt.hpp>
 #include <gopp/net.hpp>
 #include <gopp/sync.hpp>
@@ -52,13 +54,19 @@ int RunScheduler(const ServeSettings& s, gopp::io::Writer& logw, gopp::chan<bool
         (*log)("jolt scheduler: no private key file is configured; the scheduler needs one (SEC-001)");
         return 1;
     }
-    auto [cert, cerr] = gopp::tls::LoadX509KeyPair(s.cert, s.key);
-    if (cerr) {
-        (*log)(std::format("jolt scheduler: the certificate {} and key {} can't be used: {}", s.cert, s.key, cerr.Error().view()));
+    auto loaded = sec::CertificateFiles::Load(s.cert, s.key, [log](const std::string& line) { (*log)(line); });
+    if (auto* e = std::get_if<std::string>(&loaded)) {
+        (*log)(std::format("jolt scheduler: {}", *e));
         return 1;
     }
-    gopp::tls::Config tls;
-    tls.Certificates = {cert};
+    gopp::tls::Config tls = sec::ServerTLS(std::get<std::shared_ptr<sec::CertificateFiles>>(loaded));
+
+    Authenticate authenticate = s.authenticate;
+    if (!authenticate) {
+        auto verifier = std::make_shared<sec::Verifier>(
+            s.token_store, sec::Verifier::Options{.log = [log](const std::string& line) { (*log)(line); }, .now = {}});
+        authenticate = TokenStoreAuthentication(verifier);
+    }
 
     auto [lis, lerr] = gopp::net::Listen("tcp", s.listen);
     if (lerr) {
@@ -69,7 +77,7 @@ int RunScheduler(const ServeSettings& s, gopp::io::Writer& logw, gopp::chan<bool
     ServerOptions opts;
     opts.config = s.cluster;
     opts.config.jolt_version = s.version;
-    opts.authenticate = s.authenticate;
+    opts.authenticate = authenticate;
     opts.log = [log](const std::string& line) { (*log)(line); };
     opts.verbose = s.verbose;
     opts.now = s.now;
@@ -95,27 +103,8 @@ int RunScheduler(const ServeSettings& s, gopp::io::Writer& logw, gopp::chan<bool
     return code;
 }
 
-int CheckScheduler(std::string_view address, gopp::tls::Config verify, gopp::io::Writer& err) {
-    verify.MinVersion = gopp::tls::VersionTLS13;
-    verify.MaxVersion = 0;
-    verify.InsecureSkipVerify = false;
-    if (verify.ServerName.empty()) {
-        auto [host, port, serr] = gopp::net::SplitHostPort(address);
-        if (!serr) verify.ServerName = host;
-    }
-    auto [conn, derr] = gopp::net::Dial("tcp", address);
-    if (derr) {
-        gopp::fmt::Println(err, "jolt scheduler check: {}: {}", address, derr.Error().view());
-        return 1;
-    }
-    auto t = gopp::tls::Client(conn, verify);
-    if (auto herr = t->Handshake()) {
-        t->Close();
-        gopp::fmt::Println(err, "jolt scheduler check: {}: {}", address, herr.Error().view());
-        return 1;
-    }
-    t->Close();
-    return 0;
+int CheckScheduler(std::string_view address, const std::filesystem::path& certificate, gopp::io::Writer& err) {
+    return sec::CheckServer("jolt scheduler check", address, certificate, err);
 }
 
 }  // namespace jolt::dist
