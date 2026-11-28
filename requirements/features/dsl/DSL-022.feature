@@ -51,12 +51,12 @@ Feature: Include another workspace's recipes, such as a third-party project's, i
     Then the build fails with an error saying there is no task named "lib.tests"
 
   @DSL-022-S05
-  Scenario: Included recipes see their own workspace's rules, not the including workspace's
-    Given both "rules/cxx.rules" and "third_party/lib/rules/cxx.rules" define a preset named "strict", with different cxx.flags
+  Scenario: Included recipes see their own workspace's presets, not the including workspace's
+    Given both "app/jolt.build" and "third_party/lib/jolt.build" define a preset named "strict", with different cxx.flags
     And "lib" and "app" each use preset.strict
     When the user runs "jolt build app" in "app-ws"
-    Then the compiles of "lib" get the cxx.flags of "third_party/lib/rules/cxx.rules"
-    And the compiles of "app" get the cxx.flags of "rules/cxx.rules"
+    Then the compiles of "lib" get the cxx.flags of the preset in "third_party/lib/jolt.build"
+    And the compiles of "app" get the cxx.flags of the preset in "app/jolt.build"
     And the build succeeds
 
   @DSL-022-S06

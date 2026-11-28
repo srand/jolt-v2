@@ -213,7 +213,7 @@ TEST_F(IncludeTest, DSL022_TheSameRuleNameInTwoRulesDirectoriesEachWorkspacesRec
 
 // Rule 7 for presets, as DSL-020 defines them, in jolt.build files: each
 // workspace's recipes see their own.
-TEST_F(IncludeTest, DSL022_EachWorkspacesRecipesSeeTheirOwnPresets) {
+TEST_F(IncludeTest, DSL022_S05_IncludedRecipesSeeTheirOwnWorkspacesPresets) {
     write("app/jolt.build", R"(preset strict {
   cxx.flags = ["-Wall"]
 }
@@ -442,4 +442,27 @@ TEST_F(IncludeTest, DSL022_TheLanguageServerKnowsIncludedTasksAndOnlyTheRulesThe
     EXPECT_TRUE(has(c.symbols.tasks, "lib"));
     EXPECT_TRUE(has(c.symbols.rules, "cxx.library"));
     EXPECT_FALSE(has(c.symbols.rules, "gen"));
+}
+
+TEST_F(IncludeTest, DSL022_ASystemLibraryOfAnIncludedWorkspaceIsNamedWithItsDirectory) {
+    // Each workspace's system libraries are its own, so one defined in an
+    // included workspace is named with that workspace's directory.
+    write("third_party/lib/rules/system.rules", "syslib zlib { libs = [\"z\"] }\n");
+    write("third_party/lib/jolt.build", R"(task lib {
+  use rule.cxx.library
+  requires    = [syslib.zlib]
+  cxx.sources = ["src/lib.cpp"]
+  cxx.headers = ["include/lib.h"]
+  export headers { incpaths = ["include"] }
+}
+)");
+    auto r = evaluate({"app"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    bool named = false, bare = false;
+    for (const auto& i : r.instances) {
+        if (i.name.starts_with("syslib.zlib in third_party/lib")) named = true;
+        if (i.name.starts_with("syslib.zlib@") || i.name == "syslib.zlib") bare = true;
+    }
+    EXPECT_TRUE(named);
+    EXPECT_FALSE(bare);
 }
