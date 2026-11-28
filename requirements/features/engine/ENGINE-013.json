@@ -1,0 +1,34 @@
+{
+  "id": "ENGINE-013",
+  "title": "A bare jolt builds the default task, or prints the help when there is none",
+  "type": "functional",
+  "priority": "low",
+  "status": "approved",
+  "intent": "A developer in a workspace with a default task builds it by typing only jolt, while someone who runs jolt where there is nothing to build gets the help instead of an error.",
+  "preconditions": [],
+  "rules": [
+    "jolt run with no arguments, or with only global flags such as -v, is a bare jolt. Any other command line, including one that names a command or a flag that only a command accepts, behaves as it does without this requirement.",
+    "In a workspace (ENGINE-001) whose recipes define a task named default, a bare jolt does exactly what jolt build with the same global flags does (ENGINE-002): same output, same build, same exit code (ENGINE-003).",
+    "In a workspace whose recipes parse without errors and define no task named default, a bare jolt discovers and parses every recipe, then prints the same help text as jolt --help to standard output, prints no error, and exits with exit code 0. It instantiates no task, runs no job, and doesn't change .jolt or the local cache.",
+    "Outside a workspace, where neither the current directory nor any parent contains jolt.workspace, a bare jolt prints the same help text as jolt --help to standard output, prints no error, and exits with exit code 0.",
+    "If a recipe has a syntax error, or a task name is defined twice (DSL-004), a bare jolt reports the errors as jolt build reports them, exits with exit code 1, and prints no help."
+  ],
+  "invariants": [],
+  "scenarios": [
+    "ENGINE-013-S01",
+    "ENGINE-013-S02",
+    "ENGINE-013-S03",
+    "ENGINE-013-S04",
+    "ENGINE-013-S05"
+  ],
+  "contracts": [],
+  "decisions": [
+    "ADR-0011"
+  ],
+  "verification": {
+    "required": [
+      "acceptance"
+    ]
+  },
+  "open_questions": []
+}
