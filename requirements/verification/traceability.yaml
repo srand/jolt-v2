@@ -764,3 +764,21 @@ requirements:
         ref: tests/acceptance/preset_test.cpp#PresetTest.DSL020
       - kind: unit
         ref: tests/dsl/preset_test.cpp#DSL020
+  - id: DSL-022
+    implementation:
+      - src/dsl/workspace.hpp
+      - src/dsl/workspace.cpp
+      - src/engine/discover.hpp
+      - src/engine/discover.cpp
+      - src/engine/execute.hpp
+      - src/engine/execute.cpp
+      - src/engine/session.cpp
+    evidence:
+      - kind: acceptance
+        ref: tests/acceptance/include_test.cpp#IncludeTest.DSL022
+      - kind: unit
+        ref: tests/dsl/workspace_test.cpp#DSL022
+      - kind: unit
+        ref: tests/engine/relocate_test.cpp#DSL022
+      - kind: unit
+        ref: tests/engine/discover_test.cpp#DiscoverTest.DSL022
