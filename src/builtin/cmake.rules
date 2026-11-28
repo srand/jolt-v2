@@ -41,10 +41,11 @@ rule cmake {
         prefix_path = deps.cmake.prefix
       }
       job cmake.import {
-        configured = outputs("build/")
-        srcdir     = cmake.srcdir
-        targets    = cmake.targets
-        hosts      = cmake.hosts
+        configured  = outputs("build/")
+        srcdir      = cmake.srcdir
+        targets     = cmake.targets
+        hosts       = cmake.hosts
+        prefix_path = deps.cmake.prefix
       }
       job cmake.install {
         configured = outputs("build/")

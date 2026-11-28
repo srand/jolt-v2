@@ -45,6 +45,9 @@ const std::vector<FieldDecl> importFields = {
     field("srcdir", path(), {}, true),
     field("targets", ValueType::ListOf(str())),
     field("hosts", ValueType::ListOf(str())),
+    // The dependencies' install trees that configure saw: paths below them
+    // in the graph are files of their artifacts.
+    field("prefix_path", ValueType::ListOf(path())),
 };
 
 const std::vector<FieldDecl> installFields = {
@@ -109,9 +112,20 @@ struct Reader {
     }
 };
 
-constexpr const char* header = "jolt cmake.edges 1";
+// The tool a primitive of a native mode belongs to: cmake or meson.
+std::string toolOf(const std::string& kind) { return kind.substr(0, kind.find('.')); }
+
+std::string header(const std::string& tool) { return "jolt " + tool + ".edges 1"; }
 
 }  // namespace
+
+bool IsImport(const std::string& kind) { return kind == "cmake.import" || kind == "meson.import"; }
+bool IsEdge(const std::string& kind) { return kind == "cmake.edge" || kind == "meson.edge"; }
+bool IsNative(const std::string& kind) {
+    return IsEdge(kind) || kind == "cmake.configure" || kind == "cmake.install" || kind == "meson.configure" || kind == "meson.install";
+}
+std::string EdgesFileOf(const std::string& kind) { return toolOf(kind) + ".edges"; }
+std::string ProjectFileOf(const std::string& kind) { return toolOf(kind) == "meson" ? "meson.build" : "CMakeLists.txt"; }
 
 bool IsPrimitive(const std::string& kind) { return kind == "cmake.configure" || kind == "cmake.import" || kind == "cmake.install"; }
 
@@ -184,9 +198,9 @@ std::variant<Command, std::string> Translate(const std::string& kind, const Fiel
     return std::format("there is no primitive named \"{}\"", kind);
 }
 
-std::string EncodeEdges(const std::vector<ninja::Imported>& edges) {
+std::string EncodeEdges(const std::string& kind, const std::vector<ninja::Imported>& edges) {
     std::ostringstream o;
-    put(o, header);
+    put(o, header(toolOf(kind)));
     put(o, std::to_string(edges.size()));
     for (const auto& e : edges) {
         put(o, e.label);
@@ -196,8 +210,9 @@ std::string EncodeEdges(const std::vector<ninja::Imported>& edges) {
         for (const auto& p : e.outputs) put(o, p);
         put(o, std::to_string(e.inputs.size()));
         for (const auto& in : e.inputs) {
-            put(o, in.kind == ninja::FileRef::Kind::source ? "s" : in.kind == ninja::FileRef::Kind::configured ? "c" : "e");
-            if (in.kind == ninja::FileRef::Kind::edge) put(o, std::to_string(in.edge));
+            using K = ninja::FileRef::Kind;
+            put(o, in.kind == K::source ? "s" : in.kind == K::configured ? "c" : in.kind == K::edge ? "e" : "d");
+            if (in.kind == K::edge || in.kind == K::dependency) put(o, std::to_string(in.edge));
             put(o, in.path);
         }
         put(o, std::to_string(e.command.size()));
@@ -217,16 +232,20 @@ std::variant<std::vector<CreatedJob>, std::string> CreatedJobs(const dsl::Declar
     }
     const Value srcdir = srcIt->second;
     const Value configured = cfgIt->second.items.front();
+    // The dependencies' install trees, whose files edges read (CMAKE-002).
+    std::vector<Value> deps;
+    if (auto it = import.fields.find("prefix_path"); it != import.fields.end()) deps = it->second.items;
+    const std::string tool = toolOf(import.kind);
     auto id = [&](std::size_t k) { return std::format("{}.{}", import.id, k); };
     Reader r{encoded};
-    if (r.get() != header) return std::format("{}: its result isn't a list of cmake.edge jobs", import.id);
+    if (r.get() != header(tool)) return std::format("{}: its result isn't a list of {}.edge jobs", import.id, tool);
     std::size_t n = r.count();
     std::vector<CreatedJob> out;
     for (std::size_t k = 0; k < n && !r.bad; ++k) {
         CreatedJob cj;
         dsl::DeclaredJob& j = cj.job;
         j.id = id(k);
-        j.kind = "cmake.edge";
+        j.kind = tool + ".edge";
         j.rule = import.rule;
         j.file = import.file;
         j.pos = import.pos;
@@ -254,6 +273,16 @@ std::variant<std::vector<CreatedJob>, std::string> CreatedJobs(const dsl::Declar
                     break;
                 }
                 j.inputs.push_back(Value::Generated(id(std::stoul(at)), "build/" + r.get()));
+            } else if (kind == "d") {
+                std::string at = r.get();
+                if (at.empty() || at.find_first_not_of("0123456789") != std::string::npos || std::stoul(at) >= deps.size()) {
+                    r.bad = true;
+                    break;
+                }
+                const Value& dep = deps[std::stoul(at)];
+                std::string rel = r.get();
+                std::string base = dep.text.empty() || dep.text.ends_with("/") ? dep.text : dep.text + "/";
+                j.inputs.push_back(Value::Generated(dep.producer, rel.empty() ? dep.text : base + rel));
             } else {
                 r.bad = true;
             }
@@ -269,6 +298,7 @@ std::variant<std::vector<CreatedJob>, std::string> CreatedJobs(const dsl::Declar
         j.fields["configured"] = configured;
         j.fields["description"] = Value::String(description);
         j.fields["depfile"] = Value::String(depfile);
+        if (!deps.empty()) j.fields["dependencies"] = Value::List(deps);
         out.push_back(std::move(cj));
     }
     if (r.bad) return std::format("{}: its result is damaged", import.id);

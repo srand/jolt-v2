@@ -21,10 +21,27 @@ namespace jolt::cmake::native {
 // jobs, the same on every machine.
 inline constexpr const char* SourceDir = "/jolt/src";
 inline constexpr const char* BuildDir = "/jolt/build";
+// Where the configure job sees its dependencies' staged artifacts, and the
+// jobs it creates read them: deps/<config>/<task>/<artifact>/<path> below
+// it (CXX-001), the same on every machine (CMAKE-002, MESON-002).
+inline constexpr const char* DepsDir = "/jolt/deps";
 // The import job's artifact: the jobs it creates.
 inline constexpr const char* EdgesFile = "cmake.edges";
 
 bool IsPrimitive(const std::string& kind);  // cmake.configure, cmake.import or cmake.install
+
+// What rule.cmake's native mode shares with rule.meson's (MESON-002), whose
+// primitives are meson.configure, meson.import and meson.install, and whose
+// import job creates meson.edge jobs:
+bool IsImport(const std::string& kind);  // cmake.import or meson.import
+bool IsEdge(const std::string& kind);    // cmake.edge or meson.edge
+// A job whose source and build directories are at their fixed paths: the
+// configure, install and edge jobs.
+bool IsNative(const std::string& kind);
+// The import job's artifact, by its kind: cmake.edges or meson.edges.
+std::string EdgesFileOf(const std::string& kind);
+// The file a project's srcdir holds: CMakeLists.txt or meson.build.
+std::string ProjectFileOf(const std::string& kind);
 const std::vector<cxx::FieldDecl>& Fields(const std::string& kind);
 
 // A field's value that can't be used, and why.
@@ -42,8 +59,8 @@ std::optional<FieldError> Check(const std::string& kind, const cxx::FieldValues&
 
 std::variant<cxx::Command, std::string> Translate(const std::string& kind, const cxx::FieldValues& fields, const cxx::Context& ctx);
 
-// The import job's result, as its artifact keeps it.
-std::string EncodeEdges(const std::vector<ninja::Imported>& edges);
+// The result of an import job of this kind, as its artifact keeps it.
+std::string EncodeEdges(const std::string& kind, const std::vector<ninja::Imported>& edges);
 
 // A job the import job created, and the label it is named by: its edge's
 // first output (ENGINE-006).
@@ -52,8 +69,9 @@ struct CreatedJob {
     std::string label;
 };
 
-// The cmake.edge jobs of an import job, from its encoded result: their
-// files are srcdir's, outputs of the configure job or of each other, and
+// The cmake.edge or meson.edge jobs of an import job, from its encoded
+// result: their files are srcdir's, outputs of the configure job or of each
+// other, or files of the dependencies' artifacts in its prefix_path, and
 // their ids follow the import job's.
 std::variant<std::vector<CreatedJob>, std::string> CreatedJobs(const dsl::DeclaredJob& import, const std::string& encoded);
 

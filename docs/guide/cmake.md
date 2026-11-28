@@ -103,7 +103,8 @@ it is set, and asks for `cmake.opaque = true`.
 
 The import job fails, naming the edge and the problem, for an edge that
 names an absolute path outside the source and build directories, the
-toolchain and its host programs (such as `/opt/tools/data.txt`); an edge
+dependencies' installed trees, the toolchain and its host programs (such
+as `/opt/tools/data.txt`); an edge
 with an output outside the build directory; an edge with `dyndep`, which
 isn't supported yet (C++20 modules use it); and a `build.ninja` it can't
 parse. Phony edges aren't jobs, and CMake's rerun edge isn't imported.
@@ -158,6 +159,14 @@ If the project calls `find_package(ZLIB CONFIG REQUIRED)`, it finds the
 package `zlib` installed. Configure waits for its dependencies' `cmake`
 artifacts, and nothing else of theirs.
 
+With one job per edge, the configure job sees its dependencies' installed
+trees at fixed paths, the same on every machine
+(`/jolt/deps/<config>/<task>/cmake/install/`). An `-I` or `-L` into one of
+them in an edge, as `find_package` gives, makes that edge read the
+dependency's artifact: the edge job waits for the job that installs it,
+and its fingerprint covers that job's fingerprint rather than where a
+machine staged it, so the edge hits the cache on every machine.
+
 ## Custom commands
 
 Commands run in the sandbox with the toolchain, `cmake`, the generator's
@@ -205,4 +214,4 @@ Every job runs in the sandbox like any job:
 | Resources | One command per edge job | `resources cmake { cpus = ... }`, 4 CPUs by default |
 | Good for | Most projects, and large projects you work on | Projects whose Ninja graph doesn't import |
 
-Next: [Downloads](downloads.md).
+Next: [Meson projects](meson.md).

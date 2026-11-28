@@ -44,10 +44,15 @@ std::variant<Graph, std::string> Parse(const std::string& file, const ReadFile& 
 
 // A file an imported edge reads or writes.
 struct FileRef {
-    enum class Kind { source, configured, edge };
+    enum class Kind { source, configured, edge, dependency };
     Kind kind = Kind::source;
-    std::string path;      // relative to the source or build directory
-    std::size_t edge = 0;  // for an output of an imported edge: its index
+    // Relative to the source or build directory, or to the dependency's
+    // staged artifact; empty for that artifact's directory itself.
+    std::string path;
+    // For an output of an imported edge: its index; for a file of a
+    // dependency's artifact: the index of that artifact in
+    // ImportOptions::dependencies.
+    std::size_t edge = 0;
     bool operator==(const FileRef&) const = default;
 };
 
@@ -72,13 +77,22 @@ struct Imported {
 struct ImportOptions {
     std::string source_dir;  // where the source and build directories are, fixed
     std::string build_dir;
-    std::vector<std::string> targets;  // the default target all if empty
+    std::vector<std::string> targets;  // default_targets if empty
     // Programs commands may name by their absolute paths, with the
     // placeholders that stand for them: the toolchain's, cmake's, ninja's and
     // the task's host programs.
     std::vector<std::pair<std::string, std::string>> programs;
     // Other absolute paths commands may name, as they are: /bin/sh.
     std::vector<std::string> allowed;
+    // Where the configure job saw its dependencies' staged artifacts, at
+    // paths that are the same on every machine: a path below one is a file
+    // of that artifact (CMAKE-002, MESON-002).
+    std::vector<std::string> dependencies;
+    // The targets built if targets is empty: CMake's all.
+    std::vector<std::string> default_targets = {"all"};
+    // Whether an edge also reads the outputs of the edges before it that its
+    // command names, which Meson's link commands need (MESON-002).
+    bool command_outputs = false;
     // Whether a file below the build directory is in the configure job's
     // artifact.
     std::function<bool(const std::string& path)> configured;

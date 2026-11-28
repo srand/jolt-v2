@@ -255,8 +255,8 @@ TEST(CMAKE002, S08_AnEdgeWithDyndepFailsTheImport) {
 TEST(CMAKE002, S09_AnEdgeNamingAnOutsidePathFailsTheImport) {
     const char* rules = "rule c\n  command = $COMMAND\n";
     EXPECT_EQ(importError(std::string(rules) + "build data.h: c\n  COMMAND = cd /jolt/build && cp /opt/tools/data.txt data.h\nbuild all: phony data.h\n"),
-              "the edge \"data.h\" names \"/opt/tools/data.txt\", which is neither below the source or build directory, nor the toolchain, a host "
-              "program the task may use or /bin/sh");
+              "the edge \"data.h\" names \"/opt/tools/data.txt\", which is neither below the source or build directory or a dependency's staged "
+              "artifact, nor the toolchain, a host program the task may use or /bin/sh");
     // After a flag, and as an input.
     EXPECT_NE(importError(std::string(rules) + "build x.o: c\n  COMMAND = /usr/bin/gcc -I/usr/local/include -c a.c\nbuild all: phony x.o\n")
                   .find("\"/usr/local/include\""),
@@ -306,7 +306,7 @@ TEST(CMAKE002, TheImportedEdgesBecomeCmakeEdgeJobs) {
     imp.hosts = {"cmake", "ninja", "python3"};
     imp.fields["srcdir"] = Value::Path("third_party/mini/src");
     imp.fields["configured"] = Value::List({Value::Generated("mini@linux-amd64-gcc/cmake#0", "build/")});
-    auto created = native::CreatedJobs(imp, native::EncodeEdges(importMini()));
+    auto created = native::CreatedJobs(imp, native::EncodeEdges("cmake.import", importMini()));
     ASSERT_TRUE(std::holds_alternative<std::vector<native::CreatedJob>>(created)) << std::get<std::string>(created);
     const auto& jobs = std::get<std::vector<native::CreatedJob>>(created);
     ASSERT_EQ(jobs.size(), 4u);
@@ -326,10 +326,49 @@ TEST(CMAKE002, TheImportedEdgesBecomeCmakeEdgeJobs) {
     EXPECT_EQ(a.job.fields.at("description").Plain(), "Building C object CMakeFiles/mini.dir/a.c.o");
     // A srcdir in a dependency's artifact: its files are that job's outputs.
     imp.fields["srcdir"] = Value::Generated("mini_src@linux-amd64-gcc/http.get#0", "tree/");
-    auto fromDep = native::CreatedJobs(imp, native::EncodeEdges(importMini()));
+    auto fromDep = native::CreatedJobs(imp, native::EncodeEdges("cmake.import", importMini()));
     ASSERT_TRUE(std::holds_alternative<std::vector<native::CreatedJob>>(fromDep));
     EXPECT_EQ(std::get<std::vector<native::CreatedJob>>(fromDep)[1].job.inputs.front(), Value::Generated("mini_src@linux-amd64-gcc/http.get#0", "tree/a.c"));
     EXPECT_TRUE(std::holds_alternative<std::string>(native::CreatedJobs(imp, "damaged")));
+}
+
+TEST(CMAKE002, S15_APathIntoADependencysStagedArtifactIsAFileOfThatArtifact) {
+    const char* graph = "rule cc\n  command = /usr/bin/gcc $FLAGS -c $in -o $out\n"
+                        "rule link\n  command = /usr/bin/gcc $in -o $out $LIBS\n"
+                        "build a.o: cc /jolt/src/a.c\n  FLAGS = -isystem /jolt/deps/linux-amd64-gcc/zlib/cmake/install/include\n"
+                        "build app: link a.o /jolt/deps/linux-amd64-gcc/zlib/cmake/install/lib/libz.a\n"
+                        "  LIBS = -Wl,-rpath,/jolt/deps/linux-amd64-gcc/zlib/cmake/install/lib /jolt/deps/linux-amd64-gcc/zlib/cmake/install/lib/libz.a\n"
+                        "build all: phony app\n";
+    auto o = options();
+    o.dependencies = {"/jolt/deps/linux-amd64-gcc/zlib/cmake/install"};
+    auto v = imported(graph, o);
+    ASSERT_EQ(v.size(), 2u);
+    using K = ninja::FileRef::Kind;
+    EXPECT_EQ(v[0].inputs, (std::vector<ninja::FileRef>{{K::source, "a.c", 0}, {K::dependency, "include", 0}}));
+    EXPECT_EQ(v[1].inputs, (std::vector<ninja::FileRef>{{K::edge, "a.o", 0}, {K::dependency, "lib/libz.a", 0}, {K::dependency, "lib", 0}}));
+    // The command keeps the fixed paths, the same on every machine.
+    EXPECT_NE(command(v[0]).find("-isystem /jolt/deps/linux-amd64-gcc/zlib/cmake/install/include"), std::string::npos) << command(v[0]);
+    // Without that dependency, the path is outside.
+    EXPECT_NE(importError(graph).find("\"/jolt/deps/linux-amd64-gcc/zlib/cmake/install/include\""), std::string::npos);
+
+    // The jobs read them from the dependency's artifact.
+    dsl::DeclaredJob imp;
+    imp.id = "mini@linux-amd64-gcc/cmake#1";
+    imp.kind = "cmake.import";
+    imp.fields["srcdir"] = Value::Path("mini/src");
+    imp.fields["configured"] = Value::List({Value::Generated("mini@linux-amd64-gcc/cmake#0", "build/")});
+    const Value prefix = Value::Generated("zlib@linux-amd64-gcc/cmake#2", "install/");
+    imp.fields["prefix_path"] = Value::List({prefix});
+    auto created = native::CreatedJobs(imp, native::EncodeEdges("cmake.import", v));
+    ASSERT_TRUE(std::holds_alternative<std::vector<native::CreatedJob>>(created)) << std::get<std::string>(created);
+    const auto& jobs = std::get<std::vector<native::CreatedJob>>(created);
+    ASSERT_EQ(jobs.size(), 2u);
+    EXPECT_EQ(jobs[0].job.inputs, (std::vector<Value>{Value::Path("mini/src/a.c"), Value::Generated(prefix.producer, "install/include")}));
+    EXPECT_EQ(jobs[1].job.inputs[1], Value::Generated(prefix.producer, "install/lib/libz.a"));
+    EXPECT_EQ(jobs[0].job.fields.at("dependencies"), Value::List({prefix}));
+    // An index past the import job's prefix_path is a damaged result.
+    imp.fields.erase("prefix_path");
+    EXPECT_TRUE(std::holds_alternative<std::string>(native::CreatedJobs(imp, native::EncodeEdges("cmake.import", v))));
 }
 
 // ---- the primitives

@@ -6,6 +6,7 @@
 #include <filesystem>
 #include <format>
 #include <set>
+#include <sstream>
 
 namespace jolt::cmake::ninja {
 
@@ -441,7 +442,7 @@ std::variant<std::vector<Imported>, std::string> Import(const Graph& g, const Im
     // The roots: the targets, or all, and what the install step needs: the
     // inputs of the edge that the install target runs, which the install
     // job replaces.
-    std::vector<std::string> roots = o.targets.empty() ? std::vector<std::string>{"all"} : o.targets;
+    std::vector<std::string> roots = o.targets.empty() ? o.default_targets : o.targets;
     for (const auto& t : roots) {
         std::string abs = absolute(t);
         if (!producer.contains(abs) && !(o.configured && o.configured(inBuild(abs)))) return std::format("build.ninja has no target \"{}\"", t);
@@ -498,14 +499,22 @@ std::variant<std::vector<Imported>, std::string> Import(const Graph& g, const Im
 
     std::map<std::size_t, std::size_t> position;  // edge -> index among the imported
     for (std::size_t k = 0; k < order.size(); ++k) position[order[k]] = k;
+    // The dependency whose staged artifact holds a path, and the path in it.
+    auto dependency = [&](const std::string& p) -> std::optional<std::pair<std::size_t, std::string>> {
+        for (std::size_t k = 0; k < o.dependencies.size(); ++k) {
+            const std::string& d = o.dependencies[k];
+            if (below(p, d)) return std::pair{k, p == d ? std::string() : p.substr(d.size() + 1)};
+        }
+        return std::nullopt;
+    };
     auto allowedPath = [&](const std::string& p) {
         if (below(p, o.source_dir) || below(p, o.build_dir)) return true;
         if (std::find(o.allowed.begin(), o.allowed.end(), p) != o.allowed.end()) return true;
         return std::any_of(o.programs.begin(), o.programs.end(), [&](const auto& x) { return x.first == p; });
     };
     auto outside = [&](const Edge& e, const std::string& p) {
-        return std::format("the edge \"{}\" names \"{}\", which is neither below the source or build directory, nor the toolchain, a host program the "
-                           "task may use or /bin/sh",
+        return std::format("the edge \"{}\" names \"{}\", which is neither below the source or build directory or a dependency's staged artifact, "
+                           "nor the toolchain, a host program the task may use or /bin/sh",
                            label(e), p);
     };
     // Programs by the length of their paths, longest first, so that a path
@@ -527,6 +536,15 @@ std::variant<std::vector<Imported>, std::string> Import(const Graph& g, const Im
         if (e.deps == "gcc" && !e.depfile.empty()) im.depfile = inBuild(absolute(e.depfile));
         // Its inputs; a phony input stands for its inputs.
         std::set<std::string> seen;
+        // A file or directory of a dependency's staged artifact, read from
+        // that artifact (CMAKE-002, MESON-002).
+        auto fromDependency = [&](const std::string& abs) {
+            auto d = dependency(abs);
+            if (!d) return false;
+            FileRef ref{FileRef::Kind::dependency, d->second, d->first};
+            if (std::find(im.inputs.begin(), im.inputs.end(), ref) == im.inputs.end()) im.inputs.push_back(ref);
+            return true;
+        };
         std::function<std::optional<std::string>(const std::string&)> input = [&](const std::string& p) -> std::optional<std::string> {
             std::string abs = absolute(p);
             if (!seen.insert(abs).second) return std::nullopt;
@@ -556,11 +574,28 @@ std::variant<std::vector<Imported>, std::string> Import(const Graph& g, const Im
                 im.inputs.push_back(FileRef{FileRef::Kind::source, abs.substr(o.source_dir.size() + 1), 0});
                 return std::nullopt;
             }
+            if (fromDependency(abs)) return std::nullopt;
             if (allowedPath(abs)) return std::nullopt;  // a program, which is covered as the toolchain or a host program
             return outside(e, p);
         };
         for (const auto& in : e.inputs) {
             if (auto err = input(in)) return *err;
+        }
+        // The outputs of the edges before it that its command names, as
+        // Meson's link commands name a shared library whose symbols file is
+        // the edge's input (MESON-002).
+        if (o.command_outputs) {
+            std::istringstream words(e.command);
+            for (std::string w; words >> w;) {
+                while (!w.empty() && (w.front() == '\'' || w.front() == '"')) w.erase(0, 1);
+                while (!w.empty() && (w.back() == '\'' || w.back() == '"')) w.pop_back();
+                if (w.empty() || w.starts_with("-")) continue;
+                std::string abs = absolute(w);
+                auto it = producer.find(abs);
+                if (it == producer.end() || !position.contains(it->second) || position.at(it->second) >= position.at(k)) continue;
+                if (!seen.insert(abs).second) continue;
+                im.inputs.push_back(FileRef{FileRef::Kind::edge, inBuild(abs), position.at(it->second)});
+            }
         }
         // Its command, with the programs it names by their paths as their
         // placeholders, and no other absolute path outside the source and
@@ -603,7 +638,7 @@ std::variant<std::vector<Imported>, std::string> Import(const Graph& g, const Im
                 std::size_t end = i;
                 while (end < t.size() && pathChar(t[end])) ++end;
                 std::string p = t.substr(i, end - i);
-                if (!allowedPath(canonical(p))) return outside(e, p);
+                if (!fromDependency(canonical(p)) && !allowedPath(canonical(p))) return outside(e, p);
                 i = end;
             }
         }

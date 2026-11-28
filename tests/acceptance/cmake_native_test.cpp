@@ -433,3 +433,83 @@ TEST_F(CMakeNativeIntegrationTest, CMAKE002_AnExecutableLinksTheInstalledLibrary
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
     EXPECT_EQ(jolt::ident::Output({out("app/bin/app").string()}).value_or(""), "3\n");
 }
+
+namespace {
+
+// A CMake project zlib that installs zlib.h, libz.a and its CMake package
+// ZLIB, and mini, which finds it with find_package and includes zlib.h.
+void zlibAndMini(const fs::path& root) {
+    auto write = [&](const std::string& rel, const std::string& text) {
+        fs::create_directories((root / rel).parent_path());
+        std::ofstream(root / rel, std::ios::binary) << text;
+    };
+    write("third_party/zlib/jolt.build", "task zlib {\n  use rule.cmake\n  cmake.srcdir = \"src\"\n  cmake.libs   = [\"z\"]\n}\n");
+    write("third_party/zlib/src/CMakeLists.txt", R"(cmake_minimum_required(VERSION 3.20)
+project(zlib C)
+add_library(z zlib.c)
+target_include_directories(z PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}> $<INSTALL_INTERFACE:include>)
+install(TARGETS z EXPORT ZLIBTargets ARCHIVE DESTINATION lib)
+install(FILES zlib.h DESTINATION include)
+install(EXPORT ZLIBTargets NAMESPACE ZLIB:: FILE ZLIBConfig.cmake DESTINATION lib/cmake/ZLIB)
+)");
+    write("third_party/zlib/src/zlib.h", "#define ZLIB_VERSION \"1.3.1\"\nint zlib_answer(void);\n");
+    write("third_party/zlib/src/zlib.c", "#include \"zlib.h\"\nint zlib_answer(void) { return 42; }\n");
+    write("third_party/mini/jolt.build", "task mini {\n  use rule.cmake\n  requires     = [zlib]\n  cmake.srcdir = \"src\"\n  cmake.libs   = [\"mini\"]\n}\n");
+    write("third_party/mini/src/CMakeLists.txt", R"(cmake_minimum_required(VERSION 3.20)
+project(mini C)
+find_package(ZLIB REQUIRED)
+add_library(mini a.c b.c)
+target_link_libraries(mini ZLIB::ZLIB)
+install(TARGETS mini ARCHIVE DESTINATION lib)
+install(FILES mini.h DESTINATION include)
+)");
+    write("third_party/mini/src/a.c", "#include <zlib.h>\n#include \"mini.h\"\nconst char* mini_zlib(void) { return ZLIB_VERSION; }\nint mini_a(void) { return 1; }\n");
+}
+
+}  // namespace
+
+TEST_F(CMakeNativeTest, CMAKE002_S15_AnEdgeThatReadsADependencysInstalledHeadersReadsThemFromItsArtifact) {
+    zlibAndMini(ws);
+    auto first = run({"mini@linux-amd64-gcc"});
+    ASSERT_EQ(first.exit_code, 0) << errors(first) << printed;
+    EXPECT_TRUE(ran(first, inst + " cmake.import cmake.edges")) << printed;
+    // The compile of a.c reads zlib's installed tree, and so waits for the
+    // job of zlib that installs it.
+    const InstanceInfo* i = instance(first, inst);
+    ASSERT_TRUE(i);
+    const jolt::dsl::DeclaredJob* a = nullptr;
+    for (const auto& j : i->jobs) {
+        if (j.kind == "cmake.edge" && j.outputs.front() == "build/CMakeFiles/mini.dir/a.c.o") a = &j;
+    }
+    ASSERT_TRUE(a);
+    const InstanceInfo* z = instance(first, "zlib@linux-amd64-gcc");
+    ASSERT_TRUE(z);
+    std::string installJob;
+    for (const auto& j : z->jobs) {
+        if (j.kind == "cmake.install") installJob = j.id;
+    }
+    ASSERT_FALSE(installJob.empty());
+    bool readsZlib = false;
+    for (const auto& in : a->inputs) {
+        if (in.producer == installJob && in.text.starts_with("install/")) readsZlib = true;
+    }
+    EXPECT_TRUE(readsZlib) << printed;
+    // Configure found it where every machine stages it.
+    std::string command;
+    for (const auto& seg : a->run.at(2).segments) command += seg.text;
+    EXPECT_NE(command.find("/jolt/deps/linux-amd64-gcc/zlib/cmake/install/include"), std::string::npos) << command;
+    auto firstFps = edgeFingerprints(first);
+
+    // The same files in another workspace, with another cache and home.
+    useWorkspace(base / "srv/b/ws", base / "other-cache");
+    miniProject(ws);
+    zlibAndMini(ws);
+    const char* home = std::getenv("HOME");
+    std::string savedHome = home ? home : "";
+    ::setenv("HOME", (base / "other-home").c_str(), 1);
+    auto second = run({"mini@linux-amd64-gcc"});
+    ::setenv("HOME", savedHome.c_str(), 1);
+    ASSERT_EQ(second.exit_code, 0) << errors(second) << printed;
+    ASSERT_TRUE(firstFps.contains("build/CMakeFiles/mini.dir/a.c.o"));
+    EXPECT_EQ(edgeFingerprints(second), firstFps);
+}
