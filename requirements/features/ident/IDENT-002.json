@@ -9,7 +9,7 @@
     "The job is a cxx.compile job (DSL-008)."
   ],
   "rules": [
-    "This requirement applies only to cxx.compile jobs and to the jobs of rule.cmake.native whose edges have a depfile (CMAKE-002), which count as compiles in the rules below, with the candidate headers CMAKE-002 names. Every other job's fingerprint covers the contents of all its declared inputs (IDENT-001).",
+    "This requirement applies only to cxx.compile jobs and to the cmake.edge jobs of rule.cmake whose edges have a depfile (CMAKE-002), which count as compiles in the rules below, with the candidate headers CMAKE-002 names. Every other job's fingerprint covers the contents of all its declared inputs (IDENT-001).",
     "A compile job's candidate headers are every file in its task's headers list and in the headers artifacts of the dependencies it sees (DSL-009). Headers in the toolchain's default include directories and sysroot are covered by the toolchain identity instead (IDENT-001).",
     "A compile job's base fingerprint is computed as in IDENT-001 from all its influences, except that each candidate header counts only by its path, not by its content.",
     "A compile job's fingerprint, the key its artifact is published and looked up under, is the BLAKE3 hash of its base fingerprint and of the path and content hash of each candidate header it read, sorted by path.",

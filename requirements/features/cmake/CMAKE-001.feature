@@ -4,12 +4,16 @@ Feature: Build and install a CMake project with rule.cmake and use it from C/C++
   I want to build a project that has a CMakeLists.txt with one rule
   So that I can link its libraries and run its programs from other tasks, cached like any artifact
 
+  The scenarios below build in one job, with cmake.native = false; CMAKE-002
+  describes the default, one job per edge of the project's Ninja graph.
+
   Background:
     Given "third_party/zlib/src" holds a CMake project that installs "include/zlib.h" and "lib/libz.a"
     And "third_party/zlib/jolt.build" contains:
       """
       task zlib {
         use rule.cmake
+        cmake.native  = false
         cmake.srcdir  = "src"
         cmake.options = ["ZLIB_BUILD_EXAMPLES=OFF"]
         cmake.libs    = ["z"]
@@ -59,7 +63,7 @@ Feature: Build and install a CMake project with rule.cmake and use it from C/C++
   @CMAKE-001-S06
   Scenario: A CMake dependency is found with find_package
     Given "third_party/png/src" holds a CMake project that calls find_package(ZLIB CONFIG REQUIRED)
-    And a task "png" with use rule.cmake, cmake.srcdir = "src", cmake.libs = ["png"] and requires = [zlib]
+    And a task "png" with use rule.cmake, cmake.native = false, cmake.srcdir = "src", cmake.libs = ["png"] and requires = [zlib]
     When the user runs "jolt build png@linux-amd64-gcc"
     Then cmake configures "png" with CMAKE_PREFIX_PATH set to the staged "install" directory of "zlib"
     And find_package finds the CMake package that "zlib" installed
@@ -103,7 +107,7 @@ Feature: Build and install a CMake project with rule.cmake and use it from C/C++
 
   @CMAKE-001-S12
   Scenario: An installed program is used as a tool
-    Given a task "protoc" with use rule.cmake and cmake.programs = ["protoc"]
+    Given a task "protoc" with use rule.cmake, cmake.native = false and cmake.programs = ["protoc"]
     And a rule with tool protoc = task protoc [config = exec] whose job runs "${protoc}"
     When a task using that rule is built
     Then the job runs the staged "install/bin/protoc" from the bin artifact of "protoc"
@@ -132,7 +136,7 @@ Feature: Build and install a CMake project with rule.cmake and use it from C/C++
   @CMAKE-001-S16
   Scenario: A downloaded source tree is built
     Given "third_party/protobuf/jolt.build" has a task "protobuf_src" with use rule.http.get whose download artifact has dir "tree/" holding protobuf's CMakeLists.txt
-    And a task "protobuf" with use rule.cmake, requires = [protobuf_src], cmake.srcdir = protobuf_src.download.dir and cmake.libs = ["protobuf"]
+    And a task "protobuf" with use rule.cmake, cmake.native = false, requires = [protobuf_src], cmake.srcdir = protobuf_src.download.dir and cmake.libs = ["protobuf"]
     When the user runs "jolt build protobuf@linux-amd64-gcc"
     Then cmake configures with the source directory set to the staged "tree" of "protobuf_src"
     And the cmake job of "protobuf" starts after the http job of "protobuf_src" has succeeded
@@ -141,7 +145,35 @@ Feature: Build and install a CMake project with rule.cmake and use it from C/C++
   @CMAKE-001-S17
   Scenario: A downloaded tree without a CMakeLists.txt fails the job
     Given the download artifact of "protobuf_src" holds no "tree/CMakeLists.txt"
-    And a task "protobuf" with use rule.cmake, requires = [protobuf_src] and cmake.srcdir = protobuf_src.download.dir
+    And a task "protobuf" with use rule.cmake, cmake.native = false, requires = [protobuf_src] and cmake.srcdir = protobuf_src.download.dir
     When the user runs "jolt build protobuf@linux-amd64-gcc"
     Then the build fails
     And the error names the cmake job of "protobuf", the staged "tree" directory and the dependency "protobuf_src"
+
+  @CMAKE-001-S18
+  Scenario: Without cmake.native, rule.cmake builds one job per edge
+    Given "third_party/zlib/jolt.build" doesn't set cmake.native
+    When the user runs "jolt build zlib@linux-amd64-gcc"
+    Then the build of "zlib" has a cmake.configure job, a cmake.import job, cmake.edge jobs and a cmake.install job (CMAKE-002)
+    And no cmake job
+
+  @CMAKE-001-S19
+  Scenario: cmake.native = false selects the single cmake job
+    When the user runs "jolt build zlib@linux-amd64-gcc"
+    Then the build of "zlib" has one cmake job
+    And no cmake.configure, cmake.import, cmake.edge or cmake.install job
+
+  @CMAKE-001-S20
+  Scenario: Another generator than Ninja needs cmake.native = false
+    Given "zlib" sets cmake.native = true instead of false
+    And "zlib" sets cmake.generator = "Unix Makefiles" on line 7 of "third_party/zlib/jolt.build"
+    When the user runs "jolt build zlib@linux-amd64-gcc"
+    Then evaluation fails before any job runs
+    And the error names the task "zlib", the param "cmake.generator", "third_party/zlib/jolt.build:7" and cmake.native = false
+
+  @CMAKE-001-S21
+  Scenario: A custom command runs a declared host program in the cmake job
+    Given the CMakeLists.txt of "zlib" has a custom command that runs python3 to generate "gen.h"
+    And "zlib" sets cmake.hosts = ["python3"]
+    When the user runs "jolt build zlib@linux-amd64-gcc"
+    Then the cmake job of "zlib" runs python3 and succeeds

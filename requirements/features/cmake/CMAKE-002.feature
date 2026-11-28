@@ -1,5 +1,5 @@
 @CMAKE-002
-Feature: Build a CMake project as one job per edge of its Ninja graph with rule.cmake.native
+Feature: Build a CMake project as one job per edge of its Ninja graph, rule.cmake's default mode
   As a recipe author
   I want each compile, archive and link of a CMake project to be its own job
   So that changes rebuild only what they affect and remote builds spread over the cluster
@@ -9,7 +9,7 @@ Feature: Build a CMake project as one job per edge of its Ninja graph with rule.
     And "third_party/mini/jolt.build" contains:
       """
       task mini {
-        use rule.cmake.native
+        use rule.cmake
         cmake.srcdir = "src"
         cmake.libs   = ["mini"]
       }
@@ -17,9 +17,10 @@ Feature: Build a CMake project as one job per edge of its Ninja graph with rule.
     And the configuration "linux-amd64-gcc" uses the gcc installed on the machine
 
   @CMAKE-002-S01
-  Scenario: The project is built as one job per edge
+  Scenario: By default, the project is built as one job per edge
     When the user runs "jolt build mini@linux-amd64-gcc"
     Then the build has a configure job, an import job, a cmake.edge job for each of "a.c.o", "b.c.o" and "libmini.a", and an install job
+    And no job of the primitive job kind cmake
     And the headers artifact of "mini" holds "install/include/mini.h"
     And the archive artifact of "mini" has files ["install/lib/libmini.a"]
 
@@ -112,3 +113,10 @@ Feature: Build a CMake project as one job per edge of its Ninja graph with rule.
     When the user runs "jolt build mini@windows-amd64-msvc"
     Then the build fails before any job runs
     And the error names the task "mini", the configuration "windows-amd64-msvc" and the toolchain "msvc"
+
+  @CMAKE-002-S14
+  Scenario: There is no rule.cmake.native
+    Given line 2 of "third_party/mini/jolt.build" is use rule.cmake.native
+    When the user runs "jolt build mini@linux-amd64-gcc"
+    Then evaluation fails before any job runs
+    And the error names the rule "rule.cmake.native" and "third_party/mini/jolt.build:2"
