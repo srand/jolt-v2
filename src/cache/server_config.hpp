@@ -1,0 +1,52 @@
+// The shared cache server's configuration file (CACHE-003), by default
+// /etc/jolt/cache.conf, in the block syntax of jolt.workspace (DSL-001):
+//
+//   cache {
+//     listen      = ":9090"
+//     storage     = "/var/lib/jolt/cache"
+//     certificate = "/etc/jolt/tls/cache.pem"
+//     key         = "/etc/jolt/tls/cache.key"
+//     token_store = "/var/lib/jolt/cache/token-store"
+//     size_limit  = 2 TiB
+//   }
+//
+// Only certificate and key are required (SEC-001). Relative paths are
+// relative to the file's directory.
+#pragma once
+
+#include <cstdint>
+#include <filesystem>
+#include <optional>
+#include <string>
+#include <variant>
+
+namespace jolt::cache {
+
+inline constexpr std::string_view DefaultCacheConfig = "/etc/jolt/cache.conf";
+inline constexpr std::string_view DefaultListen = ":9090";
+inline constexpr std::string_view DefaultStorage = "/var/lib/jolt/cache";
+
+struct ServerConfig {
+    std::string listen{DefaultListen};
+    std::filesystem::path storage{DefaultStorage};
+    std::optional<std::filesystem::path> certificate;
+    std::optional<std::filesystem::path> key;
+    std::optional<std::filesystem::path> token_store;  // token-store in storage if unset
+    std::optional<std::uint64_t> size_limit;           // 80% of storage's file system if unset
+
+    std::filesystem::path TokenStore() const { return token_store ? *token_store : storage / "token-store"; }
+};
+
+// The settings of the file; an error names the file, and the setting if
+// one is at fault.
+std::variant<ServerConfig, std::string> LoadServerConfig(const std::filesystem::path& file);
+
+// The configuration's errors that stop the server before it listens, after
+// command-line options were applied: a missing certificate or key.
+std::optional<std::string> CheckServerConfig(const ServerConfig& c, const std::filesystem::path& file);
+
+// A size as a command-line option gives it: bytes, or a number with B, KiB,
+// MiB, GiB or TiB, as in recipes (DSL-001).
+std::optional<std::uint64_t> ParseSize(std::string_view s);
+
+}  // namespace jolt::cache
