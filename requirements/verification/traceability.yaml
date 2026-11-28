@@ -746,11 +746,6 @@ requirements:
         ref: tests/cmake/native_test.cpp#CMAKE001
       - kind: integration
         ref: tests/acceptance/cmake_test.cpp#CMakeIntegrationTest.CMAKE001
-  # CMAKE-002: not yet implemented is the rule that a path into a dependency's
-  # staged artifact in an imported edge is a file of that artifact (S15): the
-  # Ninja import still refuses such paths as outside the allowed directories
-  # (src/cmake/ninja.cpp), and the configure job doesn't stage dependencies
-  # at fixed paths.
   - id: CMAKE-002
     implementation:
       - src/cmake/native.hpp
@@ -777,6 +772,48 @@ requirements:
         ref: tests/acceptance/cmake_native_test.cpp#CMakeNativeIntegrationTest.CMAKE002
       - kind: integration
         ref: tests/sandbox/sandbox_test.cpp#SandboxTest.CMAKE002_AMountAppearsAtItsFixedPath
+  - id: MESON-001
+    implementation:
+      - src/meson/meson.hpp
+      - src/meson/meson.cpp
+      - src/builtin/meson.rules
+      - src/builtin/builtin.hpp
+      - src/builtin/builtin.cpp
+      - src/cmake/cmake.hpp
+      - src/cmake/cmake.cpp
+      - src/cxx/primitives.hpp
+      - src/cxx/primitives.cpp
+      - src/dsl/rules.cpp
+      - src/engine/execute.hpp
+      - src/engine/execute.cpp
+      - src/engine/session.cpp
+    evidence:
+      - kind: acceptance
+        ref: tests/acceptance/meson_test.cpp#MesonTest.MESON001
+      - kind: unit
+        ref: tests/meson/meson_test.cpp#MESON001
+      - kind: integration
+        ref: tests/acceptance/meson_test.cpp#MesonIntegrationTest.MESON001
+  - id: MESON-002
+    implementation:
+      - src/meson/meson.hpp
+      - src/meson/meson.cpp
+      - src/builtin/meson.rules
+      - src/cmake/native.hpp
+      - src/cmake/native.cpp
+      - src/cmake/ninja.hpp
+      - src/cmake/ninja.cpp
+      - src/cxx/primitives.cpp
+      - src/engine/execute.hpp
+      - src/engine/execute.cpp
+      - src/engine/session.cpp
+    evidence:
+      - kind: acceptance
+        ref: tests/acceptance/meson_native_test.cpp#MesonNativeTest.MESON002
+      - kind: unit
+        ref: tests/meson/meson_test.cpp#MESON002
+      - kind: integration
+        ref: tests/acceptance/meson_native_test.cpp#MesonNativeTest.MESON002_ASecondBuildRunsNoJob
   - id: DOWNLOAD-001
     implementation:
       - src/download/download.hpp

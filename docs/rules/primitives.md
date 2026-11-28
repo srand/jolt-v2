@@ -43,6 +43,8 @@ built from them.
 | `cxx.link` | Links an executable or a shared library. |
 | `cmake` | Configures, builds and installs a CMake project in one job (`rule.cmake` with `cmake.opaque = true`). |
 | `cmake.configure`, `cmake.import`, `cmake.edge`, `cmake.install` | The jobs of `rule.cmake` with `cmake.opaque = false`, its default: configure, read the Ninja graph, one job per edge, install. |
+| `meson` | Configures, builds and installs a Meson project in one job (`rule.meson` with `meson.opaque = true`). |
+| `meson.configure`, `meson.import`, `meson.edge`, `meson.install` | The jobs of `rule.meson` with `meson.opaque = false`, its default, as for `rule.cmake`. |
 | `http` | Downloads one file pinned by its SHA-256, without a command or sandbox. |
 | `googletest.run` | Runs a googletest program and writes its JUnit XML report (`rule.googletest.run`). |
 | `googletest.list`, `googletest.test`, `googletest.report` | The jobs of `rule.googletest.run` with `googletest.parallel = true`: list the program's test cases and create one `googletest.test` job per test case, which runs it, and merge their reports, without a command. |

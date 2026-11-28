@@ -1,8 +1,8 @@
 // The rules that ship with Jolt, written in the recipe language (ADR-0007):
 // rule.cxx.library and rule.cxx.executable (CXX-002, CXX-003), and
 // rule.cmake with the host programs cmake, ninja and make (CMAKE-001,
-// CMAKE-002), and
-// rule.http.get and rule.http.post (DOWNLOAD-001), and
+// CMAKE-002), rule.meson with the host program meson (MESON-001,
+// MESON-002), rule.http.get and rule.http.post (DOWNLOAD-001), and
 // rule.googletest.run (CXX-007, CXX-008).
 #pragma once
 
@@ -14,5 +14,11 @@ namespace jolt::builtin {
 
 // Each builtin *.rules file: the name it is reported under, and its text.
 const std::vector<std::pair<std::string, std::string>>& RuleFiles();
+
+// Whether the host program defined in file is run through the interpreter
+// its executable's #! line names, which its jobs may then read and run with
+// that interpreter's library directories: the builtin meson, which may be a
+// Python script (MESON-001).
+bool RunsThroughInterpreter(const std::string& name, const std::string& file);
 
 }  // namespace jolt::builtin

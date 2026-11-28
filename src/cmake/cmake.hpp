@@ -27,8 +27,10 @@ std::variant<cxx::Command, std::string> Translate(const cxx::FieldValues& fields
 std::optional<std::string> CheckToolchain(const cxx::Context& ctx, const std::string& rule);
 
 // The inputs of the job that reads srcdir: every file below a workspace
-// srcdir, which must hold a CMakeLists.txt, or a dependency's directory.
-std::variant<std::vector<dsl::Value>, std::string> SourceInputs(const cxx::FieldValues& fields, const cxx::Context& ctx);
+// srcdir, which must hold the project file (a CMakeLists.txt, or rule.meson's
+// meson.build, MESON-001), or a dependency's directory.
+std::variant<std::vector<dsl::Value>, std::string> SourceInputs(const cxx::FieldValues& fields, const cxx::Context& ctx,
+                                                                const std::string& project = "CMakeLists.txt");
 
 // The cache entries configure passes, in order, then -D and each of options;
 // with prefix_maps, CMAKE_C_FLAGS and CMAKE_CXX_FLAGS hold the prefix maps
@@ -36,7 +38,7 @@ std::variant<std::vector<dsl::Value>, std::string> SourceInputs(const cxx::Field
 std::vector<dsl::Value> CacheEntries(const cxx::FieldValues& fields, const cxx::Context& ctx, const std::string& make, bool prefix_maps);
 
 // The outputs of the install step: install/, install/include/ and the files
-// of libs and programs.
+// of libs and programs; rule.meson's are the same (MESON-001).
 std::variant<std::vector<std::string>, std::string> InstallOutputs(const cxx::FieldValues& fields, const cxx::Context& ctx);
 
 // The commands of the install step, each with its step name, installing the

@@ -175,6 +175,12 @@ private:
         std::filesystem::path exe;
         ident::Digest hash{};
         std::vector<std::filesystem::path> dirs;
+        // For a program run through the interpreter its #! line names, as
+        // the builtin meson (MESON-001): what its jobs may read and run, with
+        // their hashes (env, if the line runs the interpreter through it,
+        // then the interpreter), and the interpreter commands name.
+        std::vector<std::pair<std::filesystem::path, ident::Digest>> interpreters;
+        std::optional<std::filesystem::path> interpreter;
     };
 
     std::filesystem::path root_;
@@ -190,7 +196,8 @@ private:
     RunResult run(const RunRequest& req, const std::filesystem::path& root);
     // An http job, which runs no command (DOWNLOAD-001).
     RunResult runHttp(const RunRequest& req);
-    // A cmake.import job, which runs no command (CMAKE-002).
+    // A cmake.import or meson.import job, which runs no command (CMAKE-002,
+    // MESON-002).
     RunResult runImport(const RunRequest& req);
     // A googletest.report job, which merges the reports of a program's
     // googletest.test jobs without a command (CXX-008).

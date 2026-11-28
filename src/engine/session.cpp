@@ -2154,8 +2154,10 @@ private:
     }
 
     // Artifacts that pass through a dependency to the tasks above it (DSL-009).
-    // modules too, like headers (CXX-006).
-    static bool transitive(const std::string& artifact) { return artifact == "headers" || artifact == "archive" || artifact == "modules"; }
+    // modules too, like headers (CXX-006), and rule.meson's meson (MESON-001).
+    static bool transitive(const std::string& artifact) {
+        return artifact == "headers" || artifact == "archive" || artifact == "modules" || artifact == "meson";
+    }
 
     // Adds b's fields to a, list fields appended; duplicates are removed
     // later, keeping the last, which is the order static libraries link in.

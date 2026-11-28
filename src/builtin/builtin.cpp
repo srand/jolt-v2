@@ -12,6 +12,10 @@ constexpr char cmakeRules[] = {
 #embed "cmake.rules"
     , '\0'};
 
+constexpr char mesonRules[] = {
+#embed "meson.rules"
+    , '\0'};
+
 constexpr char httpRules[] = {
 #embed "http.rules"
     , '\0'};
@@ -26,10 +30,13 @@ const std::vector<std::pair<std::string, std::string>>& RuleFiles() {
     static const std::vector<std::pair<std::string, std::string>> files = {
         {"<builtin>/cxx.rules", std::string(cxxRules)},
         {"<builtin>/cmake.rules", std::string(cmakeRules)},
+        {"<builtin>/meson.rules", std::string(mesonRules)},
         {"<builtin>/http.rules", std::string(httpRules)},
         {"<builtin>/googletest.rules", std::string(googletestRules)},
     };
     return files;
 }
+
+bool RunsThroughInterpreter(const std::string& name, const std::string& file) { return name == "meson" && file == "<builtin>/meson.rules"; }
 
 }  // namespace jolt::builtin

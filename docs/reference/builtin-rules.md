@@ -1,7 +1,7 @@
 # Builtin rules
 
 Every param of a builtin rule is prefixed with its family: `cxx.`,
-`cmake.`, `http.` or `googletest.`. A task sets params by their full names; inside a
+`cmake.`, `meson.`, `http.` or `googletest.`. A task sets params by their full names; inside a
 `use rule.<name> { ... }` block the prefix may be left out
 (`sources` for `cxx.sources`). See
 [How values reach rules](../language/data-flow.md).
@@ -95,6 +95,39 @@ the `cmake.install` job:
 | `shared` | `files`: `lib<name>.so` for each of `cmake.libs`, copied to the top of the artifact; `runtime`: those of its shared dependencies | `cmake.shared = true` |
 | `bin` | `program`: `install/bin/<first of cmake.programs>`; `programs`: a map from each name to `install/bin/<name>`; `files`: each `install/bin/<name>` | `cmake.programs` isn't empty |
 
+## rule.meson
+
+Builds and installs a Meson project. Guide:
+[Meson projects](../guide/meson.md). `meson.opaque` chooses the jobs:
+
+- `false` (the default): a `meson.configure` job, a `meson.import` job,
+  one `meson.edge` job per edge of the project's Ninja graph that the
+  build needs, and a `meson.install` job.
+- `true`: one opaque `meson` job that configures, builds and installs.
+
+| Param | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `meson.opaque` | `bool` | `false` | One job per Ninja edge (`false`), or one opaque `meson` job (`true`). |
+| `meson.srcdir` | `path` | `"."` (the recipe's directory) | The directory with the top-level `meson.build`: in the workspace, or in a direct dependency's artifact. |
+| `meson.options` | `list<string>` | `[]` | Meson options, `NAME=VALUE`, passed as `-D<entry>`; one that names a setting of the rule replaces it. |
+| `meson.buildtype` | `string` in `plain`, `debug`, `debugoptimized`, `release`, `minsize` | `release` | Meson's `buildtype`. |
+| `meson.targets` | `list<string>` | `[]` (the default targets) | The targets to build. |
+| `meson.shared` | `bool` | `false` | `default_library=shared` or `static`, and whether `meson.libs` are shared libraries. |
+| `meson.libs` | `list<string>` | `[]` | The libraries the project installs, by `-l` name. |
+| `meson.programs` | `list<string>` | `[]` | The programs the project installs in `bin`. |
+| `meson.hosts` | `list<string>` | `[]` | Host programs, by name, that the project's custom targets and generators may run. |
+
+With `meson.opaque = true`, the `meson` job asks for 4 CPUs
+(`resources meson { cpus = ... }` in the task changes that).
+
+| Artifact | Fields | When |
+| --- | --- | --- |
+| `meson` | `prefix`: `install/` | always; transitive |
+| `headers` | `incpaths`: `install/include/`; `defines = []` | always; transitive |
+| `archive` | `files`: `install/lib/lib<name>.a` for each of `meson.libs`, in order; `libs = []` | `meson.shared = false`; transitive |
+| `shared` | `files`: `lib<name>.so` for each of `meson.libs`, copied to the top of the artifact; `runtime`: those of its shared dependencies | `meson.shared = true` |
+| `bin` | `program`: `install/bin/<first of meson.programs>`; `programs`: a map from each name to `install/bin/<name>`; `files`: each `install/bin/<name>` | `meson.programs` isn't empty |
+
 ## rule.http.get and rule.http.post
 
 Download one file with one `http` job, check its SHA-256 and optionally
@@ -160,6 +193,7 @@ filter }`.
 | `cmake` | `host cmake { dirs = ["../share/cmake-*"] }` |
 | `ninja` | `host ninja` |
 | `make` | `host make` |
+| `meson` | `host meson { dirs = ["../lib/python*"] }`; its jobs may also read and run the interpreter its `#!` line names, with that interpreter's `lib/<name>*` directories |
 
 ## Artifacts any task can export
 

@@ -1,7 +1,9 @@
 // The primitives cxx.compile, cxx.archive and cxx.link (CXX-004), cxx.scan
 // (CXX-006), cmake
 // (CMAKE-001, src/cmake/cmake.hpp), cmake.configure, cmake.import and
-// cmake.install (CMAKE-002, src/cmake/native.hpp), http (DOWNLOAD-001,
+// cmake.install (CMAKE-002, src/cmake/native.hpp), meson, meson.configure,
+// meson.import and meson.install (MESON-001, MESON-002, src/meson/meson.hpp),
+// http (DOWNLOAD-001,
 // src/download/download.hpp, which runs no command) and googletest.run,
 // googletest.list, googletest.test and googletest.report (CXX-007, CXX-008,
 // src/cxx/googletest.hpp): their fields, and the
@@ -27,12 +29,14 @@ bool IsPrimitive(const std::string& kind);
 
 // Whether Jolt runs a job of this primitive kind itself, without a command,
 // a sandbox or the configuration's toolchain: http (DOWNLOAD-001),
-// cmake.import (CMAKE-002) and googletest.report (CXX-008).
+// cmake.import (CMAKE-002), meson.import (MESON-002) and googletest.report
+// (CXX-008).
 bool RunsNoCommand(const std::string& kind);
 
 // Whether a job of this primitive kind creates jobs when it runs, which the
 // jobs that read its outputs read instead (ADR-0004): cmake.import, whose
-// jobs are the edges of a CMake project's Ninja graph (CMAKE-002), and
+// jobs are the edges of a CMake project's Ninja graph (CMAKE-002),
+// meson.import, likewise for a Meson project (MESON-002), and
 // cxx.scan, whose source's compile is created once the scans of its task
 // and the modules artifacts it sees are known (CXX-006), and
 // googletest.list, whose jobs are a googletest program's test cases
@@ -55,6 +59,11 @@ using FieldValues = std::map<std::string, dsl::Value>;
 struct Context {
     std::string toolchain;  // gcc, clang or msvc
     std::string target_os;
+    std::string target_arch;
+    // The configuration's execution platform (DSL-005), for the rules that
+    // can't cross-compile, as rule.meson (MESON-001).
+    std::string exec_os;
+    std::string exec_arch;
     std::string task_name;  // for the names of archives, libraries and executables
     bool sysroot = false;   // the toolchain has a sysroot (DSL-016, DSL-005)
     std::string task_dir;   // the workspace path of the task's recipe directory

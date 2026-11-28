@@ -1077,6 +1077,9 @@ private:
         cxx::Context ctx;
         ctx.toolchain = config_->attrs.at("toolchain").Plain();
         ctx.target_os = config_->attrs.at("os").Plain();
+        ctx.target_arch = config_->attrs.at("arch").Plain();
+        ctx.exec_os = config_->exec_os;
+        ctx.exec_arch = config_->exec_arch;
         ctx.task_name = t_.name;
         ctx.sysroot = ctx_.toolchain_sysroot;
         ctx.task_dir = std::filesystem::path(t_.file).parent_path().generic_string();

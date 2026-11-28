@@ -1,13 +1,16 @@
 #include "engine/execute.hpp"
 
+#include "builtin/builtin.hpp"
 #include "cxx/googletest.hpp"
 #include "cxx/modules.hpp"
 #include "ident/run.hpp"
+#include "meson/meson.hpp"
 #include "sandbox/sandbox.hpp"
 
 #include <gopp/time.hpp>
 
 #include <array>
+#include <cctype>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -191,6 +194,49 @@ std::variant<Executor::Host, std::string> Executor::host(const std::string& work
             return std::nullopt;
         };
         if (auto e = walk(def->stmt->body->stmts)) return *e;
+    }
+    // The interpreter its #! line names, which its jobs may read and run,
+    // with that interpreter's library directories (MESON-001).
+    if (builtin::RunsThroughInterpreter(name, def->file)) {
+        std::ifstream f(fs::canonical(h.exe, ec), std::ios::binary);
+        std::string line;
+        std::getline(f, line);
+        std::vector<std::string> words;
+        if (line.starts_with("#!")) {
+            std::istringstream in(line.substr(2));
+            for (std::string w; in >> w;) words.push_back(w);
+        }
+        if (!words.empty()) {
+            std::vector<fs::path> exes = {fs::path(words[0])};
+            fs::path interpreter = words[0];
+            // #!/usr/bin/env python3: env, and the program it finds on PATH.
+            if (interpreter.filename() == "env") {
+                auto prog = std::find_if(words.begin() + 1, words.end(), [](const std::string& w) { return !w.starts_with("-"); });
+                if (prog != words.end()) {
+                    auto found = onPath(*prog);
+                    if (!found) return std::format("the interpreter \"{}\" of host.{} isn't on the PATH of {}", *prog, name, machineName());
+                    interpreter = fs::absolute(*found, ec).lexically_normal();
+                    exes.push_back(interpreter);
+                }
+            }
+            for (const auto& x : exes) {
+                auto xh = index_.Hash(x);
+                if (!xh) return std::format("the interpreter {} of host.{} isn't on {}", x.string(), name, machineName());
+                h.interpreters.emplace_back(x, *xh);
+            }
+            h.interpreter = interpreter;
+            // Its library directories: lib/<name>* beside the directory of
+            // the file it resolves to, as lib/python3.13 for python3.13.
+            fs::path real = fs::canonical(interpreter, ec);
+            std::string stem = real.filename().string();
+            while (!stem.empty() && (std::isdigit(static_cast<unsigned char>(stem.back())) || stem.back() == '.')) stem.pop_back();
+            std::vector<fs::path> found;
+            for (auto it = fs::directory_iterator(real.parent_path().parent_path() / "lib", ec); !ec && it != fs::directory_iterator(); it.increment(ec)) {
+                if (it->is_directory(ec) && !stem.empty() && it->path().filename().string().starts_with(stem)) found.push_back(it->path());
+            }
+            std::sort(found.begin(), found.end());
+            for (auto& d : found) h.dirs.push_back(d);
+        }
     }
     return h;
 }
@@ -401,18 +447,32 @@ RunResult Executor::runImport(const RunRequest& req) {
     const dsl::Value& configured = cfg->second.items.front();
     const ident::Digest configureFp = req.producers.at(configured.producer);
 
+    const bool meson = job.kind == "meson.import";  // MESON-002
     // The host programs its jobs may run, by their paths on this machine,
-    // which commands may name (DSL-015); cmake's and ninja's are those the
-    // configure job ran.
+    // which commands may name (DSL-015); cmake's (or meson's) and ninja's
+    // are those the configure job ran.
     std::vector<std::pair<std::string, std::string>> hostPaths;
     for (const auto& name : job.hosts) {
-        if (name == "cmake" || name == "ninja") continue;
+        if (name == (meson ? "meson" : "cmake") || name == "ninja") continue;
         auto h = host(req.workspace, name, *req.config);
         if (auto* e = std::get_if<std::string>(&h)) {
             res.error = std::format("{}: {}", req.name, *e);
             return res;
         }
         hostPaths.emplace_back(std::get<Host>(h).exe.string(), "host." + name);
+    }
+    // Where the configure job saw its dependencies' install trees, at
+    // fixed paths: paths below them are files of their artifacts
+    // (CMAKE-002, MESON-002).
+    std::vector<std::string> depRoots;
+    if (auto pp = job.fields.find("prefix_path"); pp != job.fields.end()) {
+        for (const auto& v : pp->second.items) {
+            auto st = req.staged.find(StagedKey(v.producer, v.text));
+            if (st == req.staged.end()) continue;
+            std::string root = (fs::path(native::DepsDir) / st->second).lexically_normal().generic_string();
+            while (root.size() > 1 && root.ends_with("/")) root.pop_back();
+            depRoots.push_back(root);
+        }
     }
 
     // ---- the fingerprint: the configure job's, the targets and the host
@@ -429,6 +489,7 @@ RunResult Executor::runImport(const RunRequest& req) {
     for (const auto& [path, placeholder] : hostPaths) {
         inf.run.push_back(ident::Arg{{ident::ArgPart::Kind::text, placeholder, {}}, {ident::ArgPart::Kind::text, path, {}}});
     }
+    for (const auto& root : depRoots) inf.run.push_back(ident::Arg{{ident::ArgPart::Kind::text, "dependency", {}}, {ident::ArgPart::Kind::text, root, {}}});
     inf.outputs = job.outputs;
     inf.salt = req.salt;
     inf.taint = req.taint;
@@ -484,7 +545,7 @@ RunResult Executor::runImport(const RunRequest& req) {
         return readWhole(p);
     });
     if (auto* e = std::get_if<std::string>(&graph)) return failed(*e);
-    auto entries = cmakeCache(readWhole(build / "CMakeCache.txt").value_or(""));
+    const auto& g = std::get<cmake::ninja::Graph>(graph);
 
     cmake::ninja::ImportOptions o;
     o.source_dir = native::SourceDir;
@@ -492,33 +553,47 @@ RunResult Executor::runImport(const RunRequest& req) {
     if (auto t = job.fields.find("targets"); t != job.fields.end()) {
         for (const auto& v : t->second.items) o.targets.push_back(v.Plain());
     }
-    // The toolchain, cmake and ninja, as the configure job ran them, become
-    // their placeholders, and so do the host programs.
-    for (auto [entry, placeholder] : {std::pair{"CMAKE_C_COMPILER", "toolchain.cc"}, std::pair{"CMAKE_CXX_COMPILER", "toolchain.cxx"},
-                                      std::pair{"CMAKE_AR", "toolchain.ar"}, std::pair{"CMAKE_SYSROOT", "toolchain.sysroot"},
-                                      std::pair{"CMAKE_COMMAND", "host.cmake"}, std::pair{"CMAKE_MAKE_PROGRAM", "host.ninja"}}) {
-        auto it = entries.find(entry);
-        if (it != entries.end() && it->second.starts_with("/")) o.programs.emplace_back(it->second, placeholder);
+    if (meson) {
+        // The toolchain, as the configure job's native file names it, and
+        // meson and its interpreter, as its regenerate edge runs them,
+        // become their placeholders (MESON-002).
+        o.programs = meson::ConfiguredPrograms(readWhole(build / meson::NativeFile).value_or(""), g);
+        // Meson's default targets.
+        if (!g.defaults.empty()) o.default_targets = g.defaults;
+        o.command_outputs = true;
+    } else {
+        // The toolchain, cmake and ninja, as the configure job ran them,
+        // become their placeholders.
+        auto entries = cmakeCache(readWhole(build / "CMakeCache.txt").value_or(""));
+        for (auto [entry, placeholder] : {std::pair{"CMAKE_C_COMPILER", "toolchain.cc"}, std::pair{"CMAKE_CXX_COMPILER", "toolchain.cxx"},
+                                          std::pair{"CMAKE_AR", "toolchain.ar"}, std::pair{"CMAKE_SYSROOT", "toolchain.sysroot"},
+                                          std::pair{"CMAKE_COMMAND", "host.cmake"}, std::pair{"CMAKE_MAKE_PROGRAM", "host.ninja"}}) {
+            auto it = entries.find(entry);
+            if (it != entries.end() && it->second.starts_with("/")) o.programs.emplace_back(it->second, placeholder);
+        }
     }
+    // And so do the host programs.
     for (const auto& hp : hostPaths) o.programs.push_back(hp);
     o.allowed = {"/bin/sh"};
+    o.dependencies = depRoots;
     o.configured = [&](const std::string& rel) { return !rel.empty() && files.contains(configured.text + rel); };
-    auto edges = cmake::ninja::Import(std::get<cmake::ninja::Graph>(graph), o);
+    auto edges = cmake::ninja::Import(g, o);
     if (auto* e = std::get_if<std::string>(&edges)) return failed(*e);
-    std::ofstream(stage / "out" / native::EdgesFile, std::ios::binary) << native::EncodeEdges(std::get<std::vector<cmake::ninja::Imported>>(edges));
-    if (auto e = cache_.Store(fp, stage / "out", {native::EdgesFile}, "")) return failed(*e);
+    const std::string edgesFile = native::EdgesFileOf(job.kind);
+    std::ofstream(stage / "out" / edgesFile, std::ios::binary) << native::EncodeEdges(job.kind, std::get<std::vector<cmake::ninja::Imported>>(edges));
+    if (auto e = cache_.Store(fp, stage / "out", {edgesFile}, "")) return failed(*e);
     print_(report("succeeded", req.name, seconds(std::chrono::steady_clock::now() - start), ""));
     return res;
 }
 
 std::variant<std::vector<cmake::native::CreatedJob>, std::string> Executor::Created(const RunRequest& req, const ident::Digest& fp) {
     const bool list = req.job && req.job->kind == "googletest.list";  // CXX-008
-    if (!req.job || (req.job->kind != "cmake.import" && !list)) return std::format("{}: creates no jobs", req.name);
+    if (!req.job || (!cmake::native::IsImport(req.job->kind) && !list)) return std::format("{}: creates no jobs", req.name);
     if (list && req.job->outputs.empty()) return std::format("{}: the list job has no listing", req.name);
     fs::path file = cache_.Dir() / "jobs" / std::format("{}-{}.edges", ident::Hex(fp).substr(0, 16), randomSuffix());
     std::error_code ec;
     fs::create_directories(file.parent_path(), ec);
-    if (auto e = cache_.ExtractFile(ident::Hex(fp), list ? req.job->outputs.front() : std::string(cmake::native::EdgesFile), file)) {
+    if (auto e = cache_.ExtractFile(ident::Hex(fp), list ? req.job->outputs.front() : cmake::native::EdgesFileOf(req.job->kind), file)) {
         return std::format("{}: {}", req.name, *e);
     }
     auto text = readWhole(file);
@@ -729,16 +804,16 @@ RunResult Executor::Run(const RunRequest& req) {
 
 RunResult Executor::run(const RunRequest& req, const fs::path& root) {
     if (req.job && req.job->kind == "http") return runHttp(req);
-    if (req.job && req.job->kind == "cmake.import") return runImport(req);
+    if (req.job && cmake::native::IsImport(req.job->kind)) return runImport(req);
     if (req.job && req.job->kind == "googletest.report") return runReport(req);
     RunResult res;
     const dsl::DeclaredJob& job = *req.job;
-    // The jobs of rule.cmake's native mode (CMAKE-002): their source and build
-    // directories are at fixed paths, and a cmake.edge job is fingerprinted
-    // by its command and the contents of what it reads, or as a compile if
-    // its edge has a depfile.
-    const bool edge = job.kind == "cmake.edge";
-    const bool native = edge || job.kind == "cmake.configure" || job.kind == "cmake.install";
+    // The jobs of rule.cmake's and rule.meson's native modes (CMAKE-002,
+    // MESON-002): their source and build directories are at fixed paths, and
+    // an edge job is fingerprinted by its command and the contents of what
+    // it reads, or as a compile if its edge has a depfile.
+    const bool edge = cmake::native::IsEdge(job.kind);
+    const bool native = cmake::native::IsNative(job.kind);
     auto field = [&](const char* name) -> const dsl::Value* {
         auto it = job.fields.find(name);
         if (it == job.fields.end()) return nullptr;
@@ -917,6 +992,12 @@ RunResult Executor::run(const RunRequest& req, const fs::path& root) {
         }
         hosts.emplace(name, std::get<Host>(h));
         inf.hosts.emplace_back(name, hosts.at(name).hash);
+        // The interpreter it runs through, like a host program (MESON-001).
+        const auto& interpreters = hosts.at(name).interpreters;
+        for (std::size_t k = 0; k < interpreters.size(); ++k) {
+            inf.hosts.emplace_back(std::format("{}.interpreter{}", name, k + 1 < interpreters.size() ? std::format(".{}", k) : std::string()),
+                                   interpreters[k].second);
+        }
     }
     // Programs at fixed paths, as /bin/sh, by the hash of the file they
     // resolve to, like host programs (CMAKE-001, DSL-015).
@@ -1132,12 +1213,13 @@ RunResult Executor::run(const RunRequest& req, const fs::path& root) {
                     }
                 }
             }
-            // A CMake project in a dependency's artifact has its
-            // CMakeLists.txt checked once it is staged (CMAKE-001).
-            if (job.kind == "cmake.configure" && !fs::is_regular_file(dir / "CMakeLists.txt", ec)) {
+            // A project in a dependency's artifact has its CMakeLists.txt or
+            // meson.build checked once it is staged (CMAKE-001, MESON-001).
+            const std::string project = native::ProjectFileOf(job.kind);
+            if (job.kind.ends_with(".configure") && !fs::is_regular_file(dir / project, ec)) {
                 std::string dep = srcdir->producer.substr(0, srcdir->producer.rfind('/'));
-                res.error = std::format("{}: the directory \"{}\" of the dependency \"{}\", staged at {}, has no CMakeLists.txt", req.name, srcdir->text,
-                                        dep, dir.string());
+                res.error = std::format("{}: the directory \"{}\" of the dependency \"{}\", staged at {}, has no {}", req.name, srcdir->text, dep,
+                                        dir.string(), project);
                 return res;
             }
             fixed.push_back(sandbox::Mount{dir, false, native::SourceDir});
@@ -1147,22 +1229,52 @@ RunResult Executor::run(const RunRequest& req, const fs::path& root) {
         // with a depfile, and the outputs of the cmake.edge jobs it reads.
         fs::path build = stage / "out" / "build";
         fs::create_directories(build, ec);
-        const bool wholeBuild = job.kind == "cmake.install" || depfileEdge;
+        const bool wholeBuild = job.kind.ends_with(".install") || depfileEdge;
         if (configured && wholeBuild) {
             if (auto e = cache_.Extract(ident::Hex(req.producers.at(configured->producer)), stage / "out")) {
                 res.error = *e;
                 return res;
             }
         }
+        // The files of the dependencies' artifacts that an edge reads, where
+        // configure saw them: below deps, shown at its fixed path (CMAKE-002,
+        // MESON-002).
+        std::vector<dsl::Value> deps;
+        if (auto it = job.fields.find("dependencies"); edge && it != job.fields.end()) deps = it->second.items;
+        auto stageDependency = [&](const dsl::Value& in) -> std::optional<std::optional<std::string>> {
+            for (const auto& d : deps) {
+                if (in.producer != d.producer || !in.text.starts_with(d.text)) continue;
+                const std::string hex = ident::Hex(req.producers.at(d.producer));
+                auto st = req.staged.find(StagedKey(d.producer, d.text));
+                fs::path root = st != req.staged.end() ? stage / "deps" / st->second : stage / "deps" / hex / d.text;
+                fs::path to = root / in.text.substr(d.text.size());
+                bool file = false;
+                if (auto a = cache_.Read(hex); auto* art = std::get_if<cache::Artifact>(&a)) {
+                    file = std::any_of(art->files.begin(), art->files.end(), [&](const cache::FileEntry& f) { return f.path == in.text; });
+                }
+                if (file) return cache_.ExtractFile(hex, in.text, to);
+                return cache_.ExtractFile(hex, in.text.ends_with("/") ? in.text : in.text + "/", to);
+            }
+            return std::nullopt;
+        };
         for (const auto& in : job.inputs) {
             if (in.producer.empty() || (srcdir && in.producer == srcdir->producer)) continue;
             if (configured && in.producer == configured->producer && (wholeBuild || in.text == configured->text)) continue;
+            if (auto staged = stageDependency(in)) {
+                if (*staged) {
+                    res.error = **staged;
+                    return res;
+                }
+                continue;
+            }
             if (auto e = cache_.ExtractFile(ident::Hex(req.producers.at(in.producer)), in.text, stage / "out" / in.text)) {
                 res.error = *e;
                 return res;
             }
         }
         fixed.push_back(sandbox::Mount{build, true, native::BuildDir});
+        // The dependencies' artifacts it reads, at their fixed path.
+        fixed.push_back(sandbox::Mount{stage / "deps", false, native::DepsDir});
     }
     std::set<std::string> staged;
     for (const auto& [id, pfp] : req.producers) {
@@ -1220,17 +1332,19 @@ RunResult Executor::run(const RunRequest& req, const fs::path& root) {
         }
     }
     mounts.insert(stage / "deps");
-    // A CMake project in a dependency's artifact has its CMakeLists.txt
-    // checked once it is staged (CMAKE-001).
-    if (auto it = job.fields.find("srcdir"); job.kind == "cmake" && it != job.fields.end() && !it->second.producer.empty()) {
+    // A project in a dependency's artifact has its CMakeLists.txt or
+    // meson.build checked once it is staged (CMAKE-001, MESON-001).
+    const bool opaque = job.kind == "cmake" || job.kind == "meson";
+    if (auto it = job.fields.find("srcdir"); opaque && it != job.fields.end() && !it->second.producer.empty()) {
         const dsl::Value& src = it->second;
+        const std::string project = cmake::native::ProjectFileOf(job.kind);
         auto st = req.staged.find(StagedKey(src.producer, src.text));
         fs::path dir = st != req.staged.end() ? stage / "deps" / st->second : stage / "deps" / ident::Hex(req.producers.at(src.producer)) / src.text;
-        if (!fs::is_regular_file(dir / "CMakeLists.txt", ec)) {
+        if (!fs::is_regular_file(dir / project, ec)) {
             // The producer's task instance: its job ids are <instance>/<rule>#<n>.
             std::string dep = src.producer.substr(0, src.producer.rfind('/'));
-            res.error = std::format("{}: the directory \"{}\" of the dependency \"{}\", staged at {}, has no CMakeLists.txt", req.name, src.text, dep,
-                                    dir.string());
+            res.error = std::format("{}: the directory \"{}\" of the dependency \"{}\", staged at {}, has no {}", req.name, src.text, dep,
+                                    dir.string(), project);
             return res;
         }
     }
@@ -1301,6 +1415,10 @@ RunResult Executor::run(const RunRequest& req, const fs::path& root) {
         mounts.insert(h.exe);
         exes.push_back(h.exe);
         for (const auto& d : h.dirs) mounts.insert(d);
+        for (const auto& [p, hash] : h.interpreters) {
+            mounts.insert(p);
+            exes.push_back(p);
+        }
     }
     for (const auto& p : t.spec.programs) {
         mounts.insert(p);
@@ -1310,9 +1428,9 @@ RunResult Executor::run(const RunRequest& req, const fs::path& root) {
         mounts.insert(p);
         exes.push_back(p);
     }
-    // A CMake project's source directory as one mount: its files are the
-    // job's inputs (CMAKE-001).
-    if (auto it = job.fields.find("srcdir"); job.kind == "cmake" && it != job.fields.end() && it->second.producer.empty()) {
+    // A CMake or Meson project's source directory as one mount: its files
+    // are the job's inputs (CMAKE-001, MESON-001).
+    if (auto it = job.fields.find("srcdir"); opaque && it != job.fields.end() && it->second.producer.empty()) {
         mounts.insert((root / it->second.text).lexically_normal());
     }
     // A Nix toolchain's store paths, for every job like any toolchain (CXX-005).
@@ -1340,7 +1458,11 @@ RunResult Executor::run(const RunRequest& req, const fs::path& root) {
     // The command, with its placeholders substituted on this machine (DSL-008).
     std::string path;
     for (const auto& b : t.bin_dirs) path += (path.empty() ? "" : ":") + b.string();
-    for (const auto& [name, h] : hosts) path += (path.empty() ? "" : ":") + h.exe.parent_path().string();
+    for (const auto& [name, h] : hosts) {
+        path += (path.empty() ? "" : ":") + h.exe.parent_path().string();
+        // The interpreter that env finds on PATH (MESON-001).
+        if (h.interpreters.size() > 1 && h.interpreter) path += ":" + h.interpreter->parent_path().string();
+    }
     // Programs such as /bin/sh are also found by name: Nix's ninja runs sh
     // through PATH (CMAKE-001).
     for (const auto& p : job.system_programs) path += (path.empty() ? "" : ":") + fs::path(p).parent_path().string();
@@ -1348,13 +1470,17 @@ RunResult Executor::run(const RunRequest& req, const fs::path& root) {
         for (const auto& s : a.segments) {
             switch (s.kind) {
             case dsl::Segment::Kind::text: arg += s.text; break;
-            case dsl::Segment::Kind::path:
+            case dsl::Segment::Kind::path: {
+                // The jobs of the native modes see their dependencies at a
+                // fixed path (CMAKE-002, MESON-002).
+                const fs::path depsAt = native ? fs::path(cmake::native::DepsDir) : stage / "deps";
                 if (auto it = req.staged.find(StagedKey(s.producer, s.text)); it != req.staged.end()) {
-                    arg += (stage / "deps" / it->second).string();
+                    arg += (depsAt / it->second).string();
                 } else {
-                    arg += s.producer.empty() ? (root / s.text).string() : (stage / "deps" / ident::Hex(req.producers.at(s.producer)) / s.text).string();
+                    arg += s.producer.empty() ? (root / s.text).string() : (depsAt / ident::Hex(req.producers.at(s.producer)) / s.text).string();
                 }
                 break;
+            }
             case dsl::Segment::Kind::placeholder:
                 if (s.text == "out") {
                     arg += (stage / "out").string();
@@ -1381,6 +1507,8 @@ RunResult Executor::run(const RunRequest& req, const fs::path& root) {
                     arg += cpusMarker;  // substituted below, once the CPUs are granted
                 } else if (s.text.starts_with("tool:") && toolExes.contains(s.text.substr(5))) {
                     arg += toolExes.at(s.text.substr(5)).string();
+                } else if (s.text == meson::InterpreterPlaceholder && hosts.contains("meson") && hosts.at("meson").interpreter) {
+                    arg += hosts.at("meson").interpreter->string();  // MESON-002
                 } else if (s.text.starts_with("host.") && hosts.contains(s.text.substr(5))) {
                     arg += hosts.at(s.text.substr(5)).exe.string();
                 } else if (s.text == "toolchain.scan_deps") {
@@ -1401,7 +1529,10 @@ RunResult Executor::run(const RunRequest& req, const fs::path& root) {
         if (!expand(a, arg)) return res;
         spec.argv.push_back(std::move(arg));
     }
-    // The files it reads that Jolt writes, in its temp directory (CXX-006).
+    // The files it reads that Jolt writes, in its temp directory (CXX-006);
+    // a meson.configure job's native file in its build directory, so that
+    // its import job reads it (MESON-002).
+    const fs::path filesDir = job.kind == "meson.configure" ? stage / "out" / "build" : stage / "tmp";
     for (const auto& [name, lines] : job.files) {
         std::string text;
         for (const auto& l : lines) {
@@ -1409,7 +1540,7 @@ RunResult Executor::run(const RunRequest& req, const fs::path& root) {
             if (!expand(l, line)) return res;
             text += line + "\n";
         }
-        std::ofstream(stage / "tmp" / name, std::ios::binary) << text;
+        std::ofstream(filesDir / name, std::ios::binary) << text;
     }
     spec.env = {{"PATH", path},
                 {"HOME", (stage / "home").string()},
@@ -1585,6 +1716,24 @@ RunResult Executor::run(const RunRequest& req, const fs::path& root) {
             res.error = unsupported(*import);
             print_(report("failed", req.name, took, r.output));
             return res;
+        }
+    }
+    // rule.meson's install: install/include exists even if the project
+    // installs no headers, and with shared, each library of libs is also at
+    // the top of ${out}, beside the executables that link it (MESON-001).
+    if (job.kind == "meson" || job.kind == "meson.install") {
+        fs::create_directories(stage / "out" / "install" / "include", ec);
+        auto shared = job.fields.find("shared");
+        auto libs = job.fields.find("libs");
+        if (shared != job.fields.end() && shared->second.b && libs != job.fields.end()) {
+            std::string ext = req.config->attrs.at("os").Plain() == "macos" ? ".dylib" : ".so";
+            for (const auto& l : libs->second.items) {
+                std::string file = "lib" + l.Plain() + ext;
+                std::error_code cec;
+                if (fs::exists(stage / "out" / "install" / "lib" / file, cec)) {
+                    fs::copy_file(stage / "out" / "install" / "lib" / file, stage / "out" / file, fs::copy_options::overwrite_existing, cec);
+                }
+            }
         }
     }
     // The files it stores: its output files, and every file below its

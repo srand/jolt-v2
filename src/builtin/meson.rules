@@ -1,0 +1,113 @@
+# The builtin rule for Meson projects, rule.meson, and the host program meson
+# (DSL-015); ninja is defined with rule.cmake (cmake.rules). Its params are
+# prefixed with meson. (DSL-008). meson.opaque chooses how it builds: by
+# default, as one job per edge of the project's Ninja graph (MESON-002), over
+# the primitives meson.configure, meson.import and meson.install; with
+# meson.opaque = true, in one opaque job of the primitive meson, whose parts
+# Jolt can't see or cache (MESON-001). Its artifacts are the same in both
+# modes.
+
+# meson's Python packages, below a prefix beside its executable. Its jobs
+# may also read and run the interpreter its #! line names, with that
+# interpreter's library directories (MESON-001).
+host meson {
+  dirs = ["../lib/python*"]
+}
+
+rule meson {
+  param meson.opaque: bool = false
+  param meson.srcdir: path = "."
+  param meson.options: list<string> = []
+  param meson.buildtype: string in ["plain", "debug", "debugoptimized", "release", "minsize"] = "release"
+  param meson.targets: list<string> = []
+  param meson.shared: bool = false
+  param meson.libs: list<string> = []
+  param meson.programs: list<string> = []
+  # Host programs that the project's custom targets and generators may run (DSL-015).
+  param meson.hosts: list<string> = []
+
+  switch meson.opaque {
+    # The configure job writes the graph, the import job creates a
+    # meson.edge job for each edge the build needs, and the install job
+    # installs what they built (MESON-002).
+    case false {
+      job meson.configure {
+        srcdir      = meson.srcdir
+        options     = meson.options
+        buildtype   = meson.buildtype
+        shared      = meson.shared
+        hosts       = meson.hosts
+        prefix_path = deps.cmake.prefix + deps.meson.prefix
+      }
+      job meson.import {
+        configured  = outputs("build/")
+        srcdir      = meson.srcdir
+        targets     = meson.targets
+        hosts       = meson.hosts
+        prefix_path = deps.cmake.prefix + deps.meson.prefix
+      }
+      job meson.install {
+        configured = outputs("build/")
+        imported   = outputs("meson.edges")
+        srcdir     = meson.srcdir
+        shared     = meson.shared
+        libs       = meson.libs
+        programs   = meson.programs
+      }
+    }
+    # One job that configures, builds and installs (MESON-001).
+    case true {
+      job meson {
+        resources {
+          cpus = 4
+        }
+        srcdir      = meson.srcdir
+        options     = meson.options
+        buildtype   = meson.buildtype
+        targets     = meson.targets
+        shared      = meson.shared
+        libs        = meson.libs
+        programs    = meson.programs
+        hosts       = meson.hosts
+        prefix_path = deps.cmake.prefix + deps.meson.prefix
+      }
+    }
+  }
+
+  export meson {
+    prefix: list<path> = outputs("install/")
+  }
+  export headers {
+    files: list<path>     = []
+    incpaths: list<path>  = outputs("install/include/")
+    defines: list<string> = []
+  }
+
+  switch meson.shared {
+    case false {
+      export archive {
+        files = outputs(".a")
+        libs  = []
+      }
+    }
+    case true {
+      export shared {
+        files   = [for o in outputs(".so") + outputs(".dylib") if o.dir.name != "lib": o]
+        libs    = []
+        runtime = unique(deps.shared.files + deps.shared.runtime)
+      }
+    }
+  }
+
+  switch meson.programs == [] {
+    case false {
+      export bin {
+        program  = outputs("install/bin/${meson.programs[0]}")
+        programs = {for p in meson.programs: p = outputs("install/bin/${p}")}
+        files    = [for o in outputs("") if o.dir.name == "bin": o]
+      }
+    }
+    case true {
+    }
+  }
+}

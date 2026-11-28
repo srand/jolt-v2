@@ -96,19 +96,19 @@ std::optional<std::string> CheckToolchain(const Context& ctx, const std::string&
                        rule, ctx.config_name, ctx.toolchain, rule);
 }
 
-std::variant<std::vector<Value>, std::string> SourceInputs(const FieldValues& f, const Context& ctx) {
+std::variant<std::vector<Value>, std::string> SourceInputs(const FieldValues& f, const Context& ctx, const std::string& project) {
     const Value& srcdir = f.at("srcdir");
     if (!srcdir.producer.empty()) {
         // A directory of a dependency's artifact: the job reads it, staged,
-        // and its CMakeLists.txt is checked once it is (CMAKE-001).
+        // and its project file is checked once it is (CMAKE-001).
         if (!srcdir.text.ends_with("/")) return std::format("srcdir \"{}\" of the task \"{}\" names a file, not a directory", srcdir.text, ctx.task_name);
         return std::vector<Value>{srcdir};
     }
     // Every file below srcdir is an input (CMAKE-001).
     std::vector<std::string> files = ctx.files_below ? ctx.files_below(srcdir.text) : std::vector<std::string>{};
-    std::string lists = srcdir.text == "." || srcdir.text.empty() ? "CMakeLists.txt" : srcdir.text + "/CMakeLists.txt";
+    std::string lists = srcdir.text == "." || srcdir.text.empty() ? project : srcdir.text + "/" + project;
     if (std::find(files.begin(), files.end(), lists) == files.end()) {
-        return std::format("the directory \"{}\" of the task \"{}\" has no CMakeLists.txt", srcdir.text, ctx.task_name);
+        return std::format("the directory \"{}\" of the task \"{}\" has no {}", srcdir.text, ctx.task_name, project);
     }
     std::vector<Value> inputs;
     for (const auto& file : files) inputs.push_back(Value::Path(file));
