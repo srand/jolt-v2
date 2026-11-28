@@ -1,0 +1,804 @@
+// The shared cache server over the network (CACHE-002, CACHE-003, SEC-001,
+// contracts/cache.proto): a real server in process, on a loopback port with
+// TLS 1.3, called through a real gRPC client.
+#include "cache/server.hpp"
+#include "cli/cache.hpp"
+#include "cli/main.hpp"
+#include "cli/token.hpp"
+#include "ident/hash.hpp"
+#include "sec/grpc.hpp"
+#include "sec/testcert.hpp"
+#include "sec/token.hpp"
+
+#include "cache_grpc.pb.hpp"
+
+#include <gopp/crypto/tls.hpp>
+#include <gopp/grpc.hpp>
+#include <gopp/runtime.hpp>
+#include <gopp/sync.hpp>
+#include <gopp/time.hpp>
+
+#include <gtest/gtest.h>
+
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <sstream>
+
+#include <sys/stat.h>
+#include <unistd.h>
+
+using namespace gopp;
+namespace sfs = std::filesystem;
+namespace pb = jolt::cache::v1;
+namespace certs = jolt::testing::certs;
+using jolt::cache::CacheServer;
+using jolt::cache::ServerConfig;
+using jolt::ident::Digest;
+using jolt::ident::HashBytes;
+namespace codes = gopp::grpc::codes;
+
+namespace {
+
+slice<byte> bytes(std::string_view s) {
+    auto out = slice<byte>::make(s.size());
+    if (!s.empty()) std::memcpy(out.data(), s.data(), s.size());
+    return out;
+}
+slice<byte> bytes(const Digest& d) { return bytes(std::string_view(reinterpret_cast<const char*>(d.data()), d.size())); }
+std::string str(const slice<byte>& b) { return std::string(reinterpret_cast<const char*>(b.data()), b.size()); }
+
+void writeFile(const sfs::path& p, std::string_view content) {
+    sfs::create_directories(p.parent_path());
+    sfs::path tmp = p;
+    tmp += ".tmp";
+    {
+        std::ofstream f(tmp, std::ios::binary);
+        f << content;
+    }
+    sfs::rename(tmp, p);
+}
+
+std::string readFile(const sfs::path& p) {
+    std::ifstream f(p, std::ios::binary);
+    std::stringstream ss;
+    ss << f.rdbuf();
+    return ss.str();
+}
+
+// Lines written by fibers, collected safely.
+struct Lines {
+    sync::Mutex mu;
+    std::vector<std::string> lines;
+    void add(const std::string& l) {
+        std::lock_guard g(mu);
+        lines.push_back(l);
+    }
+    std::string all() {
+        std::lock_guard g(mu);
+        std::string out;
+        for (const auto& l : lines) out += l + "\n";
+        return out;
+    }
+    bool has(std::initializer_list<std::string_view> parts) {
+        std::lock_guard g(mu);
+        for (const auto& l : lines) {
+            bool ok = true;
+            for (auto p : parts) ok = ok && l.find(p) != std::string::npos;
+            if (ok) return true;
+        }
+        return false;
+    }
+};
+
+struct LinesWriter final : io::Writer {
+    explicit LinesWriter(Lines& l) : lines(l) {}
+    std::pair<isize, error> Write(std::span<const byte> p) override {
+        std::lock_guard g(mu);
+        buf.append(reinterpret_cast<const char*>(p.data()), p.size());
+        for (auto nl = buf.find('\n'); nl != std::string::npos; nl = buf.find('\n')) {
+            lines.add(buf.substr(0, nl));
+            buf.erase(0, nl + 1);
+        }
+        return {static_cast<isize>(p.size()), nullptr};
+    }
+    Lines& lines;
+    sync::Mutex mu;
+    std::string buf;
+};
+
+class Bearer final : public grpc::credentials::PerRPCCredentials {
+public:
+    explicit Bearer(std::string t) : token_(std::move(t)) {}
+    std::pair<std::map<string, string>, gopp::error> GetRequestMetadata(ptr<context::Context>, std::span<const string>) override {
+        return {{{string("authorization"), string("Bearer " + token_)}}, nullptr};
+    }
+    bool RequireTransportSecurity() const override { return true; }
+
+private:
+    std::string token_;
+};
+
+tls::Config clientTLS(std::string_view ca, uint16 maxVersion = 0) {
+    tls::Config cfg;
+    cfg.RootCAs = x509::NewCertPool();
+    cfg.RootCAs->AppendCertsFromPEM(ca);
+    cfg.MaxVersion = maxVersion;
+    return cfg;
+}
+
+struct Client {
+    ptr<grpc::ClientConn> cc;
+    ptr<pb::CacheClient> cache;
+    ptr<pb::ObjectStoreClient> objects;
+    ~Client() {
+        if (cc) cc->Close();
+    }
+};
+
+std::unique_ptr<Client> dial(const std::string& addr, const std::string& token, std::string_view ca = certs::Ca1) {
+    auto c = std::make_unique<Client>();
+    grpc::dialOptions d;
+    grpc::WithTransportCredentials(grpc::credentials::NewTLS(clientTLS(ca))).apply(d);
+    if (!token.empty()) grpc::WithPerRPCCredentials(make_ptr<Bearer>(token)).apply(d);
+    c->cc = make_ptr<grpc::ClientConn>(string(addr), std::move(d));
+    c->cache = pb::NewCacheClient(c->cc);
+    c->objects = pb::NewObjectStoreClient(c->cc);
+    return c;
+}
+
+ptr<context::Context> bg() { return context::Background(); }
+
+// The address jolt cache serve listens on, or "" if it exited first.
+std::string waitListening(const chan<std::string>& listening, const chan<int>& done, Lines& err) {
+    std::string addr;
+    select(recv(listening, [&](std::string a) { addr = std::move(a); }),
+           recv(done, [&](int code) { ADD_FAILURE() << "jolt cache serve exited with " << code << ":\n" << err.all(); }));
+    return addr;
+}
+
+slice<byte> buildId(std::uint8_t n) { return bytes(std::string(16, static_cast<char>(n))); }
+
+codes::Code lookup(Client& c, const Digest& fp, bool* hit = nullptr) {
+    pb::LookupRequest req;
+    req.BuildId = buildId(1);
+    auto e = make_ptr<pb::LookupEntry>();
+    e->Fingerprint = bytes(fp);
+    req.Entries = append(std::move(req.Entries), e);
+    auto [res, err] = c.cache->Lookup(bg(), req);
+    if (!err && hit) *hit = res->Hit.size() == 1 && res->Hit[0];
+    return grpc::status::Code(err);
+}
+
+Digest fp(std::uint8_t n) {
+    Digest d{};
+    d.fill(n);
+    return d;
+}
+
+// Puts files and publishes them as the artifact of fingerprint f.
+codes::Code publish(Client& c, const Digest& f, const std::map<std::string, std::string>& files, std::string* message = nullptr) {
+    pb::PutObjectsRequest put;
+    put.BuildId = buildId(2);
+    pb::PutArtifactRequest art;
+    art.Fingerprint = bytes(f);
+    for (const auto& [path, content] : files) {
+        auto o = make_ptr<pb::Object>();
+        o->Digest = bytes(HashBytes(content));
+        o->Kind = pb::ObjectKind::OBJECT_KIND_FILE;
+        o->Content = bytes(content);
+        put.Objects = append(std::move(put.Objects), o);
+        auto e = make_ptr<pb::FileEntry>();
+        e->Path = string(path);
+        e->Size_ = content.size();
+        e->Hash = bytes(HashBytes(content));
+        art.Files = append(std::move(art.Files), e);
+    }
+    if (auto [r, err] = c.objects->PutObjects(bg(), put); err) {
+        if (message) *message = std::string(grpc::status::Convert(err)->Message().view());
+        return grpc::status::Code(err);
+    }
+    auto [r, err] = c.cache->PutArtifact(bg(), art);
+    if (message && err) *message = std::string(grpc::status::Convert(err)->Message().view());
+    return grpc::status::Code(err);
+}
+
+class ServerTest : public ::testing::Test {
+protected:
+    sfs::path dir;
+    Lines log;
+    std::unique_ptr<CacheServer> server;
+    chan<gopp::error> served;
+
+    void SetUp() override {
+        dir = sfs::temp_directory_path() /
+              ("jolt-server-" + std::to_string(::getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
+        sfs::remove_all(dir);
+        sfs::create_directories(dir);
+        writeFile(dir / "tls" / "cache.pem", certs::Leaf1);
+        writeFile(dir / "tls" / "cache.key", certs::LeafKey1);
+    }
+    void TearDown() override {
+        stop();
+        std::error_code ec;
+        for (const auto& e : sfs::recursive_directory_iterator(dir, ec)) sfs::permissions(e.path(), sfs::perms::owner_all, sfs::perm_options::add, ec);
+        sfs::permissions(dir, sfs::perms::owner_all, ec);
+        sfs::remove_all(dir, ec);
+    }
+
+    ServerConfig config() {
+        ServerConfig c;
+        c.listen = "127.0.0.1:0";
+        c.storage = dir / "storage";
+        c.certificate = dir / "tls" / "cache.pem";
+        c.key = dir / "tls" / "cache.key";
+        return c;
+    }
+
+    void start(ServerConfig c) {
+        auto r = CacheServer::Start(c, [this](const std::string& l) { log.add(l); });
+        ASSERT_TRUE(std::holds_alternative<std::unique_ptr<CacheServer>>(r)) << std::get<std::string>(r);
+        server = std::move(std::get<std::unique_ptr<CacheServer>>(r));
+        served = make_chan<gopp::error>(1);
+        CacheServer* s = server.get();
+        auto ch = served;
+        go([s, ch] { ch.send(s->Serve()); });
+        // Serve logs the ready line before it accepts a connection.
+        for (int i = 0; i < 500 && !log.has({"ready on"}); ++i) time::Sleep(10 * time::Millisecond);
+    }
+    void start() { start(config()); }
+
+    void stop() {
+        if (!server) return;
+        server->Shutdown(5 * time::Second);
+        EXPECT_FALSE(served.recv());
+        server.reset();
+    }
+
+    std::string token(jolt::sec::Role role, const ServerConfig& c) {
+        auto r = jolt::sec::TokenStore(c.TokenStore()).Create(role);
+        return std::get<jolt::sec::TokenStore::Created>(r).token;
+    }
+    std::string token(jolt::sec::Role role) { return token(role, config()); }
+
+    std::string writeConfig(std::string_view body) {
+        sfs::path p = dir / "cache.conf";
+        writeFile(p, body);
+        return p.string();
+    }
+};
+
+}  // namespace
+
+// ------------------------------------------------------------- CACHE-003
+
+TEST_F(ServerTest, CACHE003_S01_ServerStartsAndSaysWhenReady) {
+    std::string t = token(jolt::sec::Role::developer);
+    start();
+    EXPECT_TRUE(log.has({"ready on 127.0.0.1:0", "with storage " + (dir / "storage").string()})) << log.all();
+    auto c = dial(server->Addr(), t);
+    bool hit = true;
+    EXPECT_EQ(lookup(*c, fp(1), &hit), codes::OK);
+    EXPECT_FALSE(hit);
+
+    // Over TLS 1.3, with HTTP/2.
+    auto [conn, err] = tls::Dial("tcp", server->Addr(), clientTLS(certs::Ca1));
+    ASSERT_FALSE(err) << err;
+    EXPECT_EQ(conn->ConnectionState().Version, tls::VersionTLS13);
+    conn->Close();
+    tls::Config h2 = clientTLS(certs::Ca1);
+    h2.NextProtos = {string("h2")};
+    auto [conn2, err2] = tls::Dial("tcp", server->Addr(), h2);
+    ASSERT_FALSE(err2) << err2;
+    EXPECT_EQ(conn2->ConnectionState().NegotiatedProtocol, "h2");
+    conn2->Close();
+}
+
+TEST_F(ServerTest, CACHE003_S02_CommandLineOptionsOverrideTheFile) {
+    std::string conf = writeConfig(std::format("cache {{\n  listen = \":9090\"\n  storage = \"{}\"\n  certificate = \"tls/cache.pem\"\n"
+                                               "  key = \"tls/cache.key\"\n}}\n",
+                                               (dir / "storage").string()));
+    Lines err;
+    LinesWriter w(err);
+    jolt::cli::CacheServeOptions o;
+    o.config = conf;
+    o.listen = "127.0.0.1:0";
+    o.signals = make_chan<os::Signal>(2);
+    auto listening = make_chan<std::string>(1);
+    o.on_listening = [listening](const std::string& a) { listening.send(a); };
+    auto done = make_chan<int>(1);
+    go([&o, &w, done] { done.send(jolt::cli::CacheServe(o, w)); });
+    std::string addr = waitListening(listening, done, err);
+    ASSERT_FALSE(addr.empty());
+    EXPECT_TRUE(addr.starts_with("127.0.0.1:")) << addr;
+    EXPECT_NE(addr, "127.0.0.1:9090");
+    o.signals->send(os::Interrupt);
+    EXPECT_EQ(done.recv(), 0);
+    EXPECT_TRUE(err.has({"ready on 127.0.0.1:0"})) << err.all();
+    EXPECT_FALSE(err.has({":9090"})) << err.all();
+}
+
+TEST_F(ServerTest, CACHE003_S03_UnknownSettingStopsTheServerBeforeItListens) {
+    std::string conf = writeConfig("cache {\n  storage_dir = \"/tmp/x\"\n  certificate = \"tls/cache.pem\"\n  key = \"tls/cache.key\"\n}\n");
+    Lines err;
+    LinesWriter w(err);
+    jolt::cli::CacheServeOptions o;
+    o.config = conf;
+    o.on_listening = [](const std::string&) { ADD_FAILURE() << "it listened"; };
+    EXPECT_NE(jolt::cli::CacheServe(o, w), 0);
+    EXPECT_TRUE(err.has({conf, "storage_dir"})) << err.all();
+    EXPECT_FALSE(err.has({"ready"}));
+
+    // A missing file, an invalid value and a syntax error, too.
+    Lines err2;
+    LinesWriter w2(err2);
+    o.config = dir / "missing.conf";
+    EXPECT_NE(jolt::cli::CacheServe(o, w2), 0);
+    EXPECT_TRUE(err2.has({(dir / "missing.conf").string()})) << err2.all();
+    Lines err3;
+    LinesWriter w3(err3);
+    o.config = writeConfig("cache {\n  size_limit = \"big\"\n  certificate = \"a\"\n  key = \"b\"\n}\n");
+    EXPECT_NE(jolt::cli::CacheServe(o, w3), 0);
+    EXPECT_TRUE(err3.has({conf, ":2:"})) << err3.all();
+}
+
+TEST_F(ServerTest, CACHE003_S04_StorageDirectoryTheServerCantWriteStopsIt) {
+    if (::geteuid() == 0) GTEST_SKIP() << "root can write anywhere";
+    sfs::create_directories(dir / "locked");
+    sfs::permissions(dir / "locked", sfs::perms::owner_read | sfs::perms::owner_exec);
+    ServerConfig c = config();
+    c.storage = dir / "locked" / "cache";
+    auto r = CacheServer::Start(c, [this](const std::string& l) { log.add(l); });
+    ASSERT_TRUE(std::holds_alternative<std::string>(r));
+    EXPECT_NE(std::get<std::string>(r).find(c.storage.string()), std::string::npos) << std::get<std::string>(r);
+}
+
+TEST_F(ServerTest, CACHE003_S05_PartialUploadLeftByACrashIsRemovedAtStartup) {
+    std::string t = token(jolt::sec::Role::worker);
+    start();
+    stop();
+    // What a killed server leaves of an upload: a file in tmp/.
+    writeFile(dir / "storage" / "tmp" / "upload-123", std::string(1000, 'x'));
+    start();
+    auto c = dial(server->Addr(), t);
+    bool hit = true;
+    EXPECT_EQ(lookup(*c, fp(7), &hit), codes::OK);
+    EXPECT_FALSE(hit);
+    EXPECT_FALSE(sfs::exists(dir / "storage" / "tmp" / "upload-123"));
+}
+
+TEST_F(ServerTest, CACHE003_S06_StoppingLetsCallsInProgressFinish) {
+    std::string conf = writeConfig("cache {\n  certificate = \"tls/cache.pem\"\n  key = \"tls/cache.key\"\n  storage = \"storage\"\n}\n");
+    std::string t = token(jolt::sec::Role::ci);
+    Lines err;
+    LinesWriter w(err);
+    jolt::cli::CacheServeOptions o;
+    o.config = conf;
+    o.listen = "127.0.0.1:0";
+    o.signals = make_chan<os::Signal>(2);
+    auto listening = make_chan<std::string>(1);
+    o.on_listening = [listening](const std::string& a) { listening.send(a); };
+    auto done = make_chan<int>(1);
+    go([&o, &w, done] { done.send(jolt::cli::CacheServe(o, w)); });
+    std::string addr = waitListening(listening, done, err);
+    ASSERT_FALSE(addr.empty());
+
+    // An object of 8 MiB, streamed in chunks of 1 MiB.
+    std::string big;
+    for (int i = 0; i < 8 << 20; ++i) big.push_back(static_cast<char>(i * 7 + i / 4096));
+    Digest d = HashBytes(big);
+    auto c = dial(addr, t);
+    {
+        auto [ws, err1] = c->objects->WriteObject(bg());
+        ASSERT_FALSE(err1) << err1;
+        pb::WriteObjectRequest first;
+        first.BuildId = buildId(3);
+        first.Digest = bytes(d);
+        first.Size_ = big.size();
+        ASSERT_FALSE(ws->Send(first));
+        for (std::size_t off = 0; off < big.size(); off += 1 << 20) {
+            pb::WriteObjectRequest m;
+            m.Data = bytes(std::string_view(big).substr(off, 1 << 20));
+            ASSERT_FALSE(ws->Send(m));
+        }
+        auto [res, err2] = ws->CloseAndRecv();
+        ASSERT_FALSE(err2) << err2;
+    }
+
+    // A download in progress when the server is asked to stop.
+    pb::ReadObjectRequest rr;
+    rr.Digest = bytes(d);
+    auto [rs, err3] = c->objects->ReadObject(bg(), rr);
+    ASSERT_FALSE(err3) << err3;
+    auto [chunk, err4] = rs->Recv();
+    ASSERT_FALSE(err4) << err4;
+    std::string got = str(chunk->Data);
+    o.signals->send(syscall::SIGTERM_);
+    // It accepts no new connection.
+    for (int i = 0; i < 100; ++i) {
+        auto [conn, derr] = tls::Dial("tcp", addr, clientTLS(certs::Ca1));
+        if (derr) break;
+        conn->Close();
+        time::Sleep(20 * time::Millisecond);
+        if (i == 99) ADD_FAILURE() << "the server still accepts connections";
+    }
+    // The download completes.
+    for (;;) {
+        auto [m, e] = rs->Recv();
+        if (e == io::EOF_) break;
+        ASSERT_FALSE(e) << e;
+        got += str(m->Data);
+    }
+    EXPECT_EQ(got.size(), big.size());
+    EXPECT_TRUE(got == big);
+    EXPECT_EQ(done.recv(), 0);
+    EXPECT_TRUE(err.has({"stopping"})) << err.all();
+}
+
+TEST_F(ServerTest, CACHE003_S06_SecondRequestToStopExitsAtOnce) {
+    std::string conf = writeConfig("cache {\n  certificate = \"tls/cache.pem\"\n  key = \"tls/cache.key\"\n  storage = \"storage\"\n}\n");
+    std::string t = token(jolt::sec::Role::ci);
+    Lines err;
+    LinesWriter w(err);
+    jolt::cli::CacheServeOptions o;
+    o.config = conf;
+    o.listen = "127.0.0.1:0";
+    o.signals = make_chan<os::Signal>(2);
+    auto listening = make_chan<std::string>(1);
+    o.on_listening = [listening](const std::string& a) { listening.send(a); };
+    auto done = make_chan<int>(1);
+    go([&o, &w, done] { done.send(jolt::cli::CacheServe(o, w)); });
+    std::string addr = waitListening(listening, done, err);
+    ASSERT_FALSE(addr.empty());
+
+    // An upload that never finishes.
+    std::string content(3 << 20, 'u');
+    Digest d = HashBytes(content);
+    auto c = dial(addr, t);
+    auto [ws, err1] = c->objects->WriteObject(bg());
+    ASSERT_FALSE(err1) << err1;
+    pb::WriteObjectRequest first;
+    first.BuildId = buildId(3);
+    first.Digest = bytes(d);
+    first.Size_ = content.size();
+    ASSERT_FALSE(ws->Send(first));
+    pb::WriteObjectRequest m;
+    m.Data = bytes(std::string_view(content).substr(0, 1 << 20));
+    ASSERT_FALSE(ws->Send(m));
+    time::Sleep(100 * time::Millisecond);
+
+    o.signals->send(os::Interrupt);
+    time::Sleep(100 * time::Millisecond);
+    o.signals->send(os::Interrupt);
+    EXPECT_EQ(done.recv(), 1);
+    c.reset();
+    // The upload was discarded and never becomes visible.
+    ServerConfig sc = config();
+    start(sc);
+    auto c2 = dial(server->Addr(), t);
+    pb::FindMissingRequest fm;
+    fm.BuildId = buildId(4);
+    fm.Digests = append(std::move(fm.Digests), bytes(d));
+    auto [res, err2] = c2->objects->FindMissing(bg(), fm);
+    ASSERT_FALSE(err2) << err2;
+    EXPECT_EQ(res->Missing.size(), 1u);
+    EXPECT_TRUE(sfs::is_empty(dir / "storage" / "tmp"));
+}
+
+TEST_F(ServerTest, CACHE003_S07_RestartKeepsPublishedArtifacts) {
+    std::string t = token(jolt::sec::Role::ci);
+    start();
+    {
+        auto c = dial(server->Addr(), t);
+        ASSERT_EQ(publish(*c, fp(9), {{"lib/libx.a", "archive"}}), codes::OK);
+    }
+    EXPECT_TRUE(log.has({"published artifact " + jolt::ident::Hex(fp(9)), "7 bytes"})) << log.all();
+    stop();
+    start();
+    auto c = dial(server->Addr(), t);
+    bool hit = false;
+    EXPECT_EQ(lookup(*c, fp(9), &hit), codes::OK);
+    EXPECT_TRUE(hit);
+}
+
+TEST_F(ServerTest, CACHE003_S09_RevokedTokenIsRefusedWithoutRestartAndTheLogNamesOnlyItsId) {
+    ServerConfig sc = config();
+    jolt::sec::TokenStore store(sc.TokenStore());
+    auto created = std::get<jolt::sec::TokenStore::Created>(store.Create(jolt::sec::Role::developer));
+    start(sc);
+    auto c = dial(server->Addr(), created.token);
+    ASSERT_EQ(lookup(*c, fp(1)), codes::OK);
+
+    ASSERT_TRUE(std::holds_alternative<jolt::sec::TokenInfo>(store.Revoke(created.info.id)));
+    EXPECT_EQ(lookup(*c, fp(1)), codes::Unauthenticated);
+    EXPECT_TRUE(log.has({"/jolt.cache.v1.Cache/Lookup", "UNAUTHENTICATED", created.info.id, "127.0.0.1:"})) << log.all();
+    EXPECT_TRUE(log.has({"reloaded token store"})) << log.all();
+    EXPECT_EQ(log.all().find(created.token), std::string::npos);
+    EXPECT_EQ(log.all().find(created.token.substr(5)), std::string::npos);
+}
+
+// The security checks of CACHE-003: no clear-text listener, TLS 1.3 only,
+// storage directory mode 0700, no token or key in the log.
+TEST_F(ServerTest, CACHE003_Security_NoClearTextListenerAndNothingSecretInTheLog) {
+    std::string t = token(jolt::sec::Role::ci);
+    start();
+    struct stat st{};
+    ASSERT_EQ(::stat((dir / "storage").c_str(), &st), 0);
+    EXPECT_EQ(st.st_mode & 0777, 0700u);
+
+    // Clear-text HTTP/2 (h2c) isn't served.
+    {
+        grpc::dialOptions d;
+        grpc::WithTransportCredentials(grpc::insecure::NewCredentials()).apply(d);
+        auto cc = make_ptr<grpc::ClientConn>(string(server->Addr()), std::move(d));
+        auto client = pb::NewCacheClient(cc);
+        pb::RenewHoldsRequest req;
+        req.BuildId = buildId(1);
+        auto [res, err] = client->RenewHolds(bg(), req);
+        EXPECT_TRUE(err);
+        cc->Close();
+    }
+    // TLS 1.2 isn't accepted.
+    auto [conn, err] = tls::Dial("tcp", server->Addr(), clientTLS(certs::Ca1, tls::VersionTLS12));
+    EXPECT_TRUE(err);
+    if (conn) conn->Close();
+
+    auto c = dial(server->Addr(), t);
+    EXPECT_EQ(publish(*c, fp(3), {{"a", "1"}}), codes::OK);
+    std::string all = log.all();
+    EXPECT_EQ(all.find(t), std::string::npos);
+    EXPECT_EQ(readFile(config().TokenStore()).find(t), std::string::npos);
+    EXPECT_EQ(all.find("PRIVATE KEY"), std::string::npos);
+    EXPECT_EQ(all.find(std::string(certs::LeafKey1).substr(40, 30)), std::string::npos);
+}
+
+TEST_F(ServerTest, SEC001_CertificateIsReloadedWhenItsFilesChange) {
+    std::string t = token(jolt::sec::Role::developer);
+    start();
+    {
+        auto c = dial(server->Addr(), t, certs::Ca2);
+        EXPECT_NE(lookup(*c, fp(1)), codes::OK);  // the certificate does not verify
+    }
+    writeFile(dir / "tls" / "cache.key", certs::LeafKey2);
+    writeFile(dir / "tls" / "cache.pem", certs::Leaf2);
+    {
+        auto c = dial(server->Addr(), t, certs::Ca2);
+        EXPECT_EQ(lookup(*c, fp(1)), codes::OK);
+    }
+    EXPECT_TRUE(log.has({"reloaded the certificate"})) << log.all();
+}
+
+TEST_F(ServerTest, SEC001_S05_ServerWithoutCertificateRefusesToStart) {
+    Lines err;
+    LinesWriter w(err);
+    jolt::cli::CacheServeOptions o;
+    o.config = writeConfig("cache {\n  listen = \"127.0.0.1:0\"\n}\n");
+    o.on_listening = [](const std::string&) { ADD_FAILURE() << "it listened"; };
+    EXPECT_NE(jolt::cli::CacheServe(o, w), 0);
+    EXPECT_TRUE(err.has({"certificate and key are missing"})) << err.all();
+
+    Lines err2;
+    LinesWriter w2(err2);
+    o.config = writeConfig("cache {\n  listen = \"127.0.0.1:0\"\n  certificate = \"tls/cache.pem\"\n}\n");
+    EXPECT_NE(jolt::cli::CacheServe(o, w2), 0);
+    EXPECT_TRUE(err2.has({"key is missing"})) << err2.all();
+}
+
+TEST_F(ServerTest, SEC001_S06_RolesLimitWhatATokenMayDoOnTheSharedCache) {
+    std::string dev = token(jolt::sec::Role::developer);
+    std::string ci = token(jolt::sec::Role::ci);
+    std::string worker = token(jolt::sec::Role::worker);
+    start();
+    std::string message;
+    auto d = dial(server->Addr(), dev);
+    EXPECT_EQ(publish(*d, fp(4), {{"out", "x"}}, &message), codes::PermissionDenied);
+    EXPECT_NE(message.find("developer"), std::string::npos) << message;
+    EXPECT_NE(message.find("can't write"), std::string::npos) << message;
+    pb::AddIncludeRecordsRequest add;
+    auto [r1, e1] = d->cache->AddIncludeRecords(bg(), add);
+    EXPECT_EQ(grpc::status::Code(e1), codes::PermissionDenied);
+    EXPECT_TRUE(log.has({"/jolt.cache.v1.Cache/PutArtifact", "PERMISSION_DENIED", "t-1"})) << log.all();
+
+    auto c = dial(server->Addr(), ci);
+    EXPECT_EQ(publish(*c, fp(4), {{"out", "x"}}), codes::OK);
+    auto w = dial(server->Addr(), worker);
+    EXPECT_EQ(publish(*w, fp(5), {{"out", "y"}}), codes::OK);
+    // Developers read.
+    bool hit = false;
+    EXPECT_EQ(lookup(*d, fp(4), &hit), codes::OK);
+    EXPECT_TRUE(hit);
+}
+
+// ------------------------------------------------------------- CACHE-002
+
+TEST_F(ServerTest, CACHE002_S01_ArtifactUploadedByCIIsAHitForADeveloper) {
+    std::string ci = token(jolt::sec::Role::ci);
+    std::string dev = token(jolt::sec::Role::developer);
+    start();
+    auto c = dial(server->Addr(), ci);
+    ASSERT_EQ(publish(*c, fp(6), {{"bin/app", "program"}, {"lib/liba.a", "library"}}), codes::OK);
+
+    auto d = dial(server->Addr(), dev);
+    bool hit = false;
+    ASSERT_EQ(lookup(*d, fp(6), &hit), codes::OK);
+    EXPECT_TRUE(hit);
+    pb::GetArtifactRequest ga;
+    ga.Fingerprint = bytes(fp(6));
+    auto [a, err] = d->cache->GetArtifact(bg(), ga);
+    ASSERT_FALSE(err) << err;
+    ASSERT_EQ(a->Files.size(), 2u);
+    EXPECT_EQ(a->Files[0]->Path, "bin/app");
+    pb::GetObjectsRequest go_;
+    for (const auto& f : a->Files) go_.Digests = append(std::move(go_.Digests), f->Hash);
+    auto [objs, err2] = d->objects->GetObjects(bg(), go_);
+    ASSERT_FALSE(err2) << err2;
+    ASSERT_EQ(objs->Objects.size(), 2u);
+    EXPECT_EQ(str(objs->Objects[0]->Content), "program");
+    pb::ReadObjectRequest rr;
+    rr.Digest = a->Files[1]->Hash;
+    auto [rs, err3] = d->objects->ReadObject(bg(), rr);
+    ASSERT_FALSE(err3) << err3;
+    auto [chunk, err4] = rs->Recv();
+    ASSERT_FALSE(err4) << err4;
+    EXPECT_EQ(str(chunk->Data), "library");
+}
+
+TEST_F(ServerTest, CACHE002_S03_RequestWithoutAValidTokenIsRefused) {
+    std::string t = token(jolt::sec::Role::ci);
+    start();
+    // No token, a malformed one, an unknown one and a revoked one.
+    auto none = dial(server->Addr(), "");
+    EXPECT_EQ(lookup(*none, fp(1)), codes::Unauthenticated);
+    auto bad = dial(server->Addr(), "jolt_short");
+    EXPECT_EQ(lookup(*bad, fp(1)), codes::Unauthenticated);
+    auto unknown = dial(server->Addr(), jolt::sec::NewToken());
+    EXPECT_EQ(lookup(*unknown, fp(1)), codes::Unauthenticated);
+    // No handler runs for a refused call: nothing is stored.
+    EXPECT_EQ(publish(*none, fp(2), {{"f", "never stored"}}), codes::Unauthenticated);
+    auto c = dial(server->Addr(), t);
+    pb::FindMissingRequest fm;
+    fm.BuildId = buildId(1);
+    fm.Digests = append(std::move(fm.Digests), bytes(HashBytes("never stored")));
+    auto [res, err] = c->objects->FindMissing(bg(), fm);
+    ASSERT_FALSE(err) << err;
+    EXPECT_EQ(res->Missing.size(), 1u);
+    // A streamed call too.
+    auto [ws, err1] = none->objects->WriteObject(bg());
+    ASSERT_FALSE(err1) << err1;
+    pb::WriteObjectRequest first;
+    first.BuildId = buildId(3);
+    first.Digest = bytes(HashBytes("x"));
+    first.Size_ = 1;
+    ws->Send(first);
+    auto [wr, err2] = ws->CloseAndRecv();
+    EXPECT_EQ(grpc::status::Code(err2), codes::Unauthenticated);
+}
+
+TEST_F(ServerTest, CACHE002_S06_ServerRefusesAnUploadWhoseFilesDontMatchTheirHashes) {
+    std::string t = token(jolt::sec::Role::worker);
+    start();
+    auto c = dial(server->Addr(), t);
+    pb::PutObjectsRequest put;
+    put.BuildId = buildId(2);
+    auto o = make_ptr<pb::Object>();
+    o->Digest = bytes(HashBytes("original"));
+    o->Kind = pb::ObjectKind::OBJECT_KIND_FILE;
+    o->Content = bytes("damaged!");
+    put.Objects = append(std::move(put.Objects), o);
+    auto [r, err] = c->objects->PutObjects(bg(), put);
+    EXPECT_EQ(grpc::status::Code(err), codes::InvalidArgument);
+    pb::PutArtifactRequest art;
+    art.Fingerprint = bytes(fp(8));
+    auto e = make_ptr<pb::FileEntry>();
+    e->Path = "f";
+    e->Size_ = 8;
+    e->Hash = bytes(HashBytes("original"));
+    art.Files = append(std::move(art.Files), e);
+    auto [r2, err2] = c->cache->PutArtifact(bg(), art);
+    EXPECT_EQ(grpc::status::Code(err2), codes::FailedPrecondition);
+    bool hit = true;
+    EXPECT_EQ(lookup(*c, fp(8), &hit), codes::OK);
+    EXPECT_FALSE(hit);
+    // Malformed requests are INVALID_ARGUMENT.
+    pb::GetArtifactRequest ga;
+    ga.Fingerprint = bytes("short");
+    auto [r3, err3] = c->cache->GetArtifact(bg(), ga);
+    EXPECT_EQ(grpc::status::Code(err3), codes::InvalidArgument);
+    pb::LookupRequest lr;
+    auto [r4, err4] = c->cache->Lookup(bg(), lr);
+    EXPECT_EQ(grpc::status::Code(err4), codes::InvalidArgument);  // no build_id
+}
+
+TEST_F(ServerTest, CACHE002_S07_SecondUploadOfTheSameFingerprintChangesNothing) {
+    std::string t = token(jolt::sec::Role::ci);
+    start();
+    auto c = dial(server->Addr(), t);
+    ASSERT_EQ(publish(*c, fp(10), {{"f", "first"}}), codes::OK);
+    ASSERT_EQ(publish(*c, fp(10), {{"f", "second"}}), codes::OK);
+    pb::GetArtifactRequest ga;
+    ga.Fingerprint = bytes(fp(10));
+    auto [a, err] = c->cache->GetArtifact(bg(), ga);
+    ASSERT_FALSE(err) << err;
+    ASSERT_EQ(a->Files.size(), 1u);
+    EXPECT_EQ(str(a->Files[0]->Hash), str(bytes(HashBytes("first"))));
+}
+
+TEST_F(ServerTest, CACHE002_S13_FileCorruptedInTheStorageIsNeverServed) {
+    std::string t = token(jolt::sec::Role::ci);
+    start();
+    auto c = dial(server->Addr(), t);
+    ASSERT_EQ(publish(*c, fp(11), {{"f", "precious"}}), codes::OK);
+    std::string hex = jolt::ident::Hex(HashBytes("precious"));
+    sfs::path obj = dir / "storage" / "objects" / hex.substr(0, 2) / hex;
+    ASSERT_TRUE(sfs::exists(obj));
+    sfs::permissions(obj, sfs::perms::owner_read | sfs::perms::owner_write);
+    writeFile(obj, "tampered");
+    pb::ReadObjectRequest rr;
+    rr.Digest = bytes(HashBytes("precious"));
+    auto [rs, err] = c->objects->ReadObject(bg(), rr);
+    ASSERT_FALSE(err) << err;
+    auto [m, err2] = rs->Recv();
+    EXPECT_EQ(grpc::status::Code(err2), codes::NotFound);
+    pb::GetArtifactRequest ga;
+    ga.Fingerprint = bytes(fp(11));
+    auto [a, err3] = c->cache->GetArtifact(bg(), ga);
+    EXPECT_EQ(grpc::status::Code(err3), codes::NotFound);
+}
+
+// ----------------------------------------------------- SEC-001: jolt token
+
+TEST_F(ServerTest, SEC001_S12_JoltTokenConfigChoosesWhichServersTokenStoreItManages) {
+    std::string conf = writeConfig(std::format("cache {{\n  listen = \"127.0.0.1:0\"\n  storage = \"{}\"\n  certificate = \"tls/cache.pem\"\n"
+                                               "  key = \"tls/cache.key\"\n  token_store = \"cache-tokens\"\n}}\n",
+                                               (dir / "storage").string()));
+    Lines out, err;
+    LinesWriter wo(out), we(err);
+    EXPECT_EQ(jolt::cli::Main({"token", "create", "--role", "ci", "--config", conf}, dir, wo, we), 0) << err.all();
+    ASSERT_EQ(out.lines.size(), 1u);
+    std::string t = out.lines[0];
+    EXPECT_TRUE(jolt::sec::IsToken(t));
+    EXPECT_TRUE(sfs::exists(dir / "cache-tokens"));
+    EXPECT_TRUE(err.has({"t-1", "ci"})) << err.all();
+
+    ServerConfig sc = config();
+    sc.token_store = dir / "cache-tokens";
+    start(sc);
+    auto c = dial(server->Addr(), t);
+    EXPECT_EQ(lookup(*c, fp(1)), codes::OK);
+    // Another server's store doesn't hold it.
+    jolt::sec::Verifier other(dir / "scheduler-tokens");
+    EXPECT_TRUE(std::holds_alternative<jolt::sec::Refused>(other.Verify(t)));
+
+    // jolt token list shows the id and role, never the token.
+    Lines out2, err2;
+    LinesWriter wo2(out2), we2(err2);
+    EXPECT_EQ(jolt::cli::Main({"token", "list", "--config", conf}, dir, wo2, we2), 0) << err2.all();
+    EXPECT_TRUE(out2.has({"t-1", "ci"})) << out2.all();
+    EXPECT_EQ(out2.all().find(t), std::string::npos);
+
+    // jolt token import reads the token from standard input.
+    std::string other_token = jolt::sec::NewToken();
+    std::istringstream in(other_token + "\n");
+    jolt::cli::TokenOptions to;
+    to.config = conf;
+    to.role = "worker";
+    to.in = &in;
+    Lines out3, err3;
+    LinesWriter wo3(out3), we3(err3);
+    EXPECT_EQ(jolt::cli::TokenImport(to, wo3, we3), 0) << err3.all();
+    EXPECT_EQ(out3.all().find(other_token), std::string::npos);
+    auto c2 = dial(server->Addr(), other_token);
+    EXPECT_EQ(lookup(*c2, fp(1)), codes::OK);
+
+    // jolt token revoke <id>
+    Lines out4, err4;
+    LinesWriter wo4(out4), we4(err4);
+    EXPECT_EQ(jolt::cli::Main({"token", "revoke", "t-1", "--config", conf}, dir, wo4, we4), 0) << err4.all();
+    EXPECT_EQ(lookup(*c, fp(1)), codes::Unauthenticated);
+
+    // A configuration file that is missing makes jolt token fail, naming it.
+    Lines out5, err5;
+    LinesWriter wo5(out5), we5(err5);
+    EXPECT_NE(jolt::cli::Main({"token", "list", "--config", (dir / "nope.conf").string()}, dir, wo5, we5), 0);
+    EXPECT_TRUE(err5.has({(dir / "nope.conf").string()})) << err5.all();
+}
