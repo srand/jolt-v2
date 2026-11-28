@@ -60,7 +60,8 @@ void addDirectory(Build& b, std::shared_ptr<const DiscoverOptions> opts, const s
                 }
             }
             for (const auto& child : subdirs) {
-                // A directory with its own jolt.workspace is another workspace.
+                // A directory with its own jolt.workspace is another
+                // workspace; an included one has a walk of its own (DSL-022).
                 if (fs::exists(opts->root / child / "jolt.workspace", ec)) continue;
                 addDirectory(ctx.build(), opts, child);
             }
@@ -73,7 +74,8 @@ void addDirectory(Build& b, std::shared_ptr<const DiscoverOptions> opts, const s
 }  // namespace
 
 void AddDiscovery(Build& b, DiscoverOptions opts) {
-    addDirectory(b, std::make_shared<const DiscoverOptions>(std::move(opts)), "");
+    std::string start = opts.start;
+    addDirectory(b, std::make_shared<const DiscoverOptions>(std::move(opts)), start);
 }
 
 }  // namespace jolt::engine

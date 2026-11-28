@@ -156,3 +156,30 @@ TEST_F(DiscoverTest, ENGINE001_S10_ParsingStartsBeforeTheWalkFinishes) {
     b.Run();
     EXPECT_TRUE(app_before_huge);
 }
+
+// An included workspace's walk starts at its root, reports workspace paths
+// and applies its own exclude list; the root's walk doesn't descend into
+// it, since it has its own jolt.workspace (DSL-022).
+TEST_F(DiscoverTest, DSL022_AnIncludedWorkspacesWalkStartsAtItsRoot) {
+    file("third_party/lib/jolt.workspace");
+    file("third_party/lib/jolt.build");
+    file("third_party/lib/src/jolt.build");
+    file("third_party/lib/tests/jolt.build");
+    file("third_party/lib/.jolt/x/jolt.build");
+    EXPECT_EQ(discover().recipes, both);
+    Build b;
+    std::vector<std::string> found;
+    std::mutex mu;
+    DiscoverOptions o;
+    o.root = ws;
+    o.start = "third_party/lib";
+    o.exclude = {"third_party/lib/tests"};
+    o.on_recipe = [&](JobContext&, const std::string& rel) {
+        std::lock_guard lock(mu);
+        found.push_back(rel);
+    };
+    AddDiscovery(b, o);
+    ASSERT_TRUE(b.Run().succeeded);
+    std::sort(found.begin(), found.end());
+    EXPECT_EQ(found, (std::vector<std::string>{"third_party/lib/jolt.build", "third_party/lib/src/jolt.build"}));
+}

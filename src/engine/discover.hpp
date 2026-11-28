@@ -19,6 +19,9 @@ std::variant<std::filesystem::path, std::string> FindWorkspace(const std::filesy
 
 struct DiscoverOptions {
     std::filesystem::path root;       // the workspace root on disk
+    // The workspace-relative directory the walk starts at: the workspace
+    // root, or an included workspace's root (DSL-022).
+    std::string start;
     std::set<std::string> exclude;    // workspace-relative directories not walked (DSL-011)
     // Called for each recipe found, with its workspace-relative path, from
     // the job that found it, so that it can add the recipe's parse job.
