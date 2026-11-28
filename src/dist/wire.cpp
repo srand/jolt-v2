@@ -264,7 +264,8 @@ pb::JobInfluences ToWire(const ident::JobInfluences& j) {
         push(p.Env, std::move(e));
     }
     for (const auto& [name, d] : j.hosts) {
-        pb::NamedDigest n;
+        // A content digest; store path identities (DIST-005) aren't produced yet.
+        pb::ResolvedIdentity n;
         n.Digest = bytes(d);
         if (name.starts_with(systemPrefix)) {
             n.Name = str(std::string_view(name).substr(systemPrefix.size()));
@@ -332,10 +333,12 @@ std::variant<ident::JobInfluences, std::string> FromWire(const pb::JobInfluences
         });
         j.outputs = strings(p.Outputs);
         j.env = each(p.Env, [](const pb::EnvVar& e) { return std::pair(str(e.Name), str(e.Value)); });
-        auto hosts = [&](const slice<ptr<pb::NamedDigest>>& s, std::string_view prefix) {
-            for (auto& [name, d] : each(s, [&](const pb::NamedDigest& n) {
+        auto hosts = [&](const slice<ptr<pb::ResolvedIdentity>>& s, std::string_view prefix) {
+            for (auto& [name, d] : each(s, [&](const pb::ResolvedIdentity& n) {
                      std::string name = std::string(prefix) + str(n.Name);
-                     return std::pair(name, digest(n.Digest, "host " + name));
+                     // Store path identities (DIST-005) aren't supported by this engine yet.
+                     if (!n.Digest) throw std::string(std::format("host {}: a store path identity isn't supported yet (DIST-005)", name));
+                     return std::pair(name, digest(*n.Digest, "host " + name));
                  })) {
                 j.hosts.emplace_back(std::move(name), d);
             }
