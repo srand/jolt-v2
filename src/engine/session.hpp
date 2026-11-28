@@ -48,7 +48,8 @@ struct SessionOptions {
     std::function<void(const BuildStatus&)> status;
     // Called before a recipe is parsed, with its workspace path; for tests.
     std::function<void(const std::string&)> before_parse;
-    // Where ENGINE-006's lines and job output go; nowhere if empty.
+    // Where ENGINE-006's lines and job output go; nowhere if empty. Called
+    // from the build's fibers, one call at a time.
     std::function<void(const std::string&)> print;
     // When jolt build started, which the build's total time counts from
     // (ENGINE-006); when RunSession is called if unset.

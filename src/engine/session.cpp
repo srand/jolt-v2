@@ -441,6 +441,7 @@ private:
 
     // ---- output and logs (ENGINE-006)
     gopp::sync::Mutex logMu_;
+    gopp::sync::Mutex printMu_;  // opts_.print is called one line at a time
     std::ofstream log_;                         // .jolt/log/<id>/jolt.log
     fs::path logDir_;
     std::map<JobId, std::string> lookupResults_;  // hit or miss
@@ -456,7 +457,12 @@ private:
                 log_.flush();
             }
         }
-        if (level <= opts_.verbosity && opts_.print) opts_.print(text);
+        if (level <= opts_.verbosity) print(text);
+    }
+    void print(const std::string& text) {
+        if (!opts_.print) return;
+        std::lock_guard lock(printMu_);
+        opts_.print(text);
     }
     void logOnly(const std::string& text) {
         std::lock_guard lock(logMu_);
@@ -1696,7 +1702,7 @@ private:
                     announce = announced_.contains(id);
                     name = declared_.at(id).req.name;
                 }
-                if (announce && opts_.print) opts_.print(std::format("found in the cache: {}\n", name));
+                if (announce) print(std::format("found in the cache: {}\n", name));
                 return createJobs(id);  // ADR-0004
             }
             std::lock_guard lock(mu_);
