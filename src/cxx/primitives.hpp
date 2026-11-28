@@ -1,8 +1,10 @@
 // The primitives cxx.compile, cxx.archive and cxx.link (CXX-004), cxx.scan
 // (CXX-006), cmake
 // (CMAKE-001, src/cmake/cmake.hpp), cmake.configure, cmake.import and
-// cmake.install (CMAKE-002, src/cmake/native.hpp) and http (DOWNLOAD-001,
-// src/download/download.hpp, which runs no command): their fields, and the
+// cmake.install (CMAKE-002, src/cmake/native.hpp), http (DOWNLOAD-001,
+// src/download/download.hpp, which runs no command) and googletest.run,
+// googletest.list, googletest.test and googletest.report (CXX-007, CXX-008,
+// src/cxx/googletest.hpp): their fields, and the
 // commands they run,
 // which own the differences between toolchains. A primitive job becomes an
 // ordinary job whose command is symbolic: the toolchain's programs and the
@@ -24,15 +26,17 @@ namespace jolt::cxx {
 bool IsPrimitive(const std::string& kind);
 
 // Whether Jolt runs a job of this primitive kind itself, without a command,
-// a sandbox or the configuration's toolchain: http (DOWNLOAD-001) and
-// cmake.import (CMAKE-002).
+// a sandbox or the configuration's toolchain: http (DOWNLOAD-001),
+// cmake.import (CMAKE-002) and googletest.report (CXX-008).
 bool RunsNoCommand(const std::string& kind);
 
 // Whether a job of this primitive kind creates jobs when it runs, which the
 // jobs that read its outputs read instead (ADR-0004): cmake.import, whose
 // jobs are the edges of a CMake project's Ninja graph (CMAKE-002), and
 // cxx.scan, whose source's compile is created once the scans of its task
-// and the modules artifacts it sees are known (CXX-006).
+// and the modules artifacts it sees are known (CXX-006), and
+// googletest.list, whose jobs are a googletest program's test cases
+// (CXX-008).
 bool CreatesJobs(const std::string& kind);
 
 // A field of a primitive, typed like a param.
@@ -64,6 +68,9 @@ struct Context {
     // The files below a directory of the workspace, sorted, as glob("<dir>/**")
     // finds them without the output directory .jolt (CMAKE-001).
     std::function<std::vector<std::string>(const std::string& dir)> files_below;
+    // The task whose bin artifact's program a path is, among the tasks the
+    // task requires; nothing if it is none's (CXX-007).
+    std::function<std::optional<std::string>(const dsl::Value& program)> program_task;
 };
 
 // The command of a primitive job: its run arguments, inputs and outputs.

@@ -2,7 +2,8 @@
 // rule.cxx.library and rule.cxx.executable (CXX-002, CXX-003), and
 // rule.cmake with the host programs cmake, ninja and make (CMAKE-001,
 // CMAKE-002), and
-// rule.http.get and rule.http.post (DOWNLOAD-001).
+// rule.http.get and rule.http.post (DOWNLOAD-001), and
+// rule.googletest.run (CXX-007, CXX-008).
 #pragma once
 
 #include <string>

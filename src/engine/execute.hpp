@@ -157,7 +157,8 @@ public:
 
     // The jobs that a job which creates jobs created, from its artifact
     // under fingerprint fp, once it has run or hit (ADR-0004): the
-    // cmake.edge jobs of a cmake.import job (CMAKE-002).
+    // cmake.edge jobs of a cmake.import job (CMAKE-002), and the
+    // googletest.test jobs of a googletest.list job (CXX-008).
     std::variant<std::vector<cmake::native::CreatedJob>, std::string> Created(const RunRequest& req, const ident::Digest& fp);
 
     // Files hashed in this build, not found in the digest index.
@@ -191,6 +192,9 @@ private:
     RunResult runHttp(const RunRequest& req);
     // A cmake.import job, which runs no command (CMAKE-002).
     RunResult runImport(const RunRequest& req);
+    // A googletest.report job, which merges the reports of a program's
+    // googletest.test jobs without a command (CXX-008).
+    RunResult runReport(const RunRequest& req);
     // The candidate headers of a cmake.edge job with a depfile (CMAKE-002,
     // IDENT-002): the files of srcdir and of the configure job's artifact,
     // by their keys in include records, once per srcdir and configure job.

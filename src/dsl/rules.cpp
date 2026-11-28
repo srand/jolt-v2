@@ -1,6 +1,7 @@
 #include "dsl/rules.hpp"
 
 #include "cmake/native.hpp"
+#include "cxx/googletest.hpp"
 #include "cxx/primitives.hpp"
 #include "download/download.hpp"
 #include "dsl/format.hpp"
@@ -187,6 +188,18 @@ public:
                 if ((*it)->memory) job.resources.memory = *(*it)->memory;
                 if ((*it)->timeout) job.resources.timeout = *(*it)->timeout;
             }
+        }
+        for (const auto& [kind, fields] : taskResources_) {
+            Resources r;
+            std::vector<const ResourceFields*> order;
+            if (!kind.empty()) order.push_back(&fields);
+            if (auto it = taskResources_.find(""); it != taskResources_.end()) order.push_back(&it->second);
+            for (auto it = order.rbegin(); it != order.rend(); ++it) {
+                if ((*it)->cpus) r.cpus = *(*it)->cpus;
+                if ((*it)->memory) r.memory = *(*it)->memory;
+                if ((*it)->timeout) r.timeout = *(*it)->timeout;
+            }
+            out_.created_resources[kind] = r;
         }
         for (const auto& [name, v] : values_) {
             if (v.from_task && !ruleParams.contains(name)) {
@@ -658,6 +671,14 @@ private:
         scope.Set("exports", exportsValue());
         RuleRun run{*def, {}, {}, {}};
         ruleBody(def->stmt->body->stmts, scope, run);
+        // rule.googletest.run runs the programs of the tasks the task
+        // requires, and needs one (CXX-007).
+        if (def->name == "googletest.run" && def->file.starts_with("<builtin>/") && run.jobs.empty()) {
+            fail(u.file, u.stmt->pos,
+                 std::format("the task \"{}\" uses rule.googletest.run but requires no task with a program to run: none of its requires has a "
+                             "bin artifact with a program",
+                             t_.name));
+        }
     }
 
     struct RuleRun {
@@ -1051,6 +1072,7 @@ private:
             }
         }
         if (auto e = cmake::native::Check(kind, fields, t_.name, paramOf)) failAt(e->field, e->message);
+        if (auto e = cxx::googletest::Check(kind, fields, paramOf)) failAt(e->field, e->message);  // CXX-007, CXX-008
 
         cxx::Context ctx;
         ctx.toolchain = config_->attrs.at("toolchain").Plain();
@@ -1079,6 +1101,28 @@ private:
             return std::nullopt;
         };
         ctx.config_name = config_->name;
+        // The direct dependency whose bin artifact's program a path is
+        // (CXX-007): found among the artifacts of the task's direct
+        // dependencies, or by the task instance that produces it.
+        ctx.program_task = [this](const Value& p) -> std::optional<std::string> {
+            if (ctx_.direct) {
+                for (const auto& [task, arts] : ctx_.direct->artifacts) {
+                    for (const auto& [art, fieldsOf] : arts.entries) {
+                        if (art != "bin") continue;
+                        for (const auto& [name, v] : fieldsOf.entries) {
+                            if (name != "program") continue;
+                            if (v == p || std::find(v.items.begin(), v.items.end(), p) != v.items.end()) return task;
+                        }
+                    }
+                }
+                return std::nullopt;
+            }
+            // Its job ids are <instance>/<rule>#<n>, and an instance is
+            // <task>[:<param>=<value>...]@<config>.
+            if (p.producer.empty()) return std::nullopt;
+            std::string inst = p.producer.substr(0, p.producer.rfind('/'));
+            return inst.substr(0, inst.find_first_of(":@"));
+        };
         // The files below a workspace directory, as glob("<dir>/**") finds
         // them, without the output directory .jolt (CMAKE-001).
         ctx.files_below = [this](const std::string& dir) {

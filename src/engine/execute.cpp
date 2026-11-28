@@ -1,5 +1,6 @@
 #include "engine/execute.hpp"
 
+#include "cxx/googletest.hpp"
 #include "cxx/modules.hpp"
 #include "ident/run.hpp"
 #include "sandbox/sandbox.hpp"
@@ -511,15 +512,94 @@ RunResult Executor::runImport(const RunRequest& req) {
 }
 
 std::variant<std::vector<cmake::native::CreatedJob>, std::string> Executor::Created(const RunRequest& req, const ident::Digest& fp) {
-    if (!req.job || req.job->kind != "cmake.import") return std::format("{}: creates no jobs", req.name);
+    const bool list = req.job && req.job->kind == "googletest.list";  // CXX-008
+    if (!req.job || (req.job->kind != "cmake.import" && !list)) return std::format("{}: creates no jobs", req.name);
+    if (list && req.job->outputs.empty()) return std::format("{}: the list job has no listing", req.name);
     fs::path file = cache_.Dir() / "jobs" / std::format("{}-{}.edges", ident::Hex(fp).substr(0, 16), randomSuffix());
     std::error_code ec;
     fs::create_directories(file.parent_path(), ec);
-    if (auto e = cache_.ExtractFile(ident::Hex(fp), cmake::native::EdgesFile, file)) return std::format("{}: {}", req.name, *e);
+    if (auto e = cache_.ExtractFile(ident::Hex(fp), list ? req.job->outputs.front() : std::string(cmake::native::EdgesFile), file)) {
+        return std::format("{}: {}", req.name, *e);
+    }
     auto text = readWhole(file);
     fs::remove(file, ec);
     if (!text) return std::format("{}: can't read the jobs it created", req.name);
+    if (list) return cxx::googletest::CreatedJobs(*req.job, *text);
     return cmake::native::CreatedJobs(*req.job, *text);
+}
+
+RunResult Executor::runReport(const RunRequest& req) {
+    RunResult res;
+    const dsl::DeclaredJob& job = *req.job;
+    // ---- the fingerprint: the reports it merges, by the fingerprints of
+    // the test jobs that wrote them, and the report it writes (CXX-008).
+    ident::JobInfluences inf;
+    inf.kind = job.kind;
+    inf.task = req.task;
+    for (const auto& in : job.inputs) {
+        if (in.producer.empty()) {
+            res.error = std::format("{}: {} isn't the report of a test job", req.name, in.text);
+            return res;
+        }
+        inf.generated.push_back(ident::GeneratedInput{req.producers.at(in.producer), in.text});
+    }
+    inf.outputs = job.outputs;
+    inf.salt = req.salt;
+    inf.taint = req.taint;
+    res.fingerprint = ident::Fingerprint(inf);
+    const std::string fp = ident::Hex(res.fingerprint);
+    if (req.inspect) res.influences = inf;
+    if (req.inspect ? cache_.Contains(fp) : cache_.Has(fp)) {
+        res.hit = true;
+        if (!req.inspect) debug(std::format("lookup {}: fingerprint {}: hit", req.name, fp));
+        return res;
+    }
+    if (!req.inspect && req.lookup_only) debug(std::format("lookup {}: fingerprint {}: miss", req.name, fp));
+    if (req.lookup_only) return res;
+    if (job.outputs.size() != 1) {
+        res.error = std::format("{}: the job writes one report", req.name);
+        return res;
+    }
+
+    // ---- the merge, outside any sandbox, on the CPUs it declares (DSL-014).
+    fs::path stage = cache_.Dir() / "jobs" / std::format("{}-{}", fp.substr(0, 16), randomSuffix());
+    std::error_code ec;
+    for (const char* d : {"out", "tmp"}) fs::create_directories(stage / d, ec);
+    if (ec) {
+        res.error = std::format("{}: can't stage the job: {}", stage.string(), ec.message());
+        return res;
+    }
+    struct Cleanup {
+        fs::path p;
+        ~Cleanup() {
+            std::error_code e;
+            fs::remove_all(p, e);
+        }
+    } cleanup{stage};
+    CpuGrant grant = cpus_.Acquire(static_cast<int>(std::min<std::int64_t>(job.resources.cpus, 4096)));
+    if (req.started) req.started();
+    auto start = std::chrono::steady_clock::now();
+    auto failed = [&](const std::string& why) {
+        res.error = std::format("{}: {}", req.name, why);
+        print_(report("failed", req.name, seconds(std::chrono::steady_clock::now() - start), ""));
+        return res;
+    };
+    debug(std::format("run {}", req.name));
+    std::vector<std::string> reports;
+    for (std::size_t k = 0; k < job.inputs.size(); ++k) {
+        const auto& in = job.inputs[k];
+        fs::path file = stage / "tmp" / std::to_string(k);
+        if (auto e = cache_.ExtractFile(ident::Hex(req.producers.at(in.producer)), in.text, file)) return failed(*e);
+        auto text = readWhole(file);
+        if (!text) return failed(std::format("can't read {}", file.string()));
+        reports.push_back(std::move(*text));
+    }
+    std::string merged;
+    if (auto e = cxx::googletest::MergeReports(reports, merged)) return failed(*e);
+    std::ofstream(stage / "out" / job.outputs.front(), std::ios::binary) << merged;
+    if (auto e = cache_.Store(fp, stage / "out", {job.outputs.front()}, "")) return failed(*e);
+    print_(report("succeeded", req.name, seconds(std::chrono::steady_clock::now() - start), ""));
+    return res;
 }
 
 std::variant<std::shared_ptr<const Executor::CandidateSet>, std::monostate, std::string> Executor::candidateSet(const RunRequest& req, const fs::path& root,
@@ -650,6 +730,7 @@ RunResult Executor::Run(const RunRequest& req) {
 RunResult Executor::run(const RunRequest& req, const fs::path& root) {
     if (req.job && req.job->kind == "http") return runHttp(req);
     if (req.job && req.job->kind == "cmake.import") return runImport(req);
+    if (req.job && req.job->kind == "googletest.report") return runReport(req);
     RunResult res;
     const dsl::DeclaredJob& job = *req.job;
     // The jobs of rule.cmake's native mode (CMAKE-002): their source and build
@@ -702,8 +783,11 @@ RunResult Executor::run(const RunRequest& req, const fs::path& root) {
     inf.kind = job.kind;
     inf.task = req.task;
     // A cmake.edge job's command holds what its params change, so that an
-    // edge configure doesn't change keeps its fingerprint (CMAKE-002).
-    if (!edge) {
+    // edge configure doesn't change keeps its fingerprint (CMAKE-002). So
+    // does a googletest job's: its fingerprint covers its program and the
+    // googletest options its command holds (CXX-007, CXX-008), so that a
+    // listing stays cached when only the options of its test jobs change.
+    if (!edge && !cxx::googletest::IsPrimitive(job.kind)) {
         inf.params = req.params;
         inf.config_reads = req.config_reads;
     }
@@ -1472,6 +1556,13 @@ RunResult Executor::run(const RunRequest& req, const fs::path& root) {
     if (r.exit_code != 0) {
         res.error = failedStep.empty() ? std::format("{}: the command exited with code {}", who, r.exit_code)
                                        : std::format("{}: the {} step exited with code {}", who, failedStep, r.exit_code);
+        // A googletest program names the tests that failed in its report,
+        // or ended without one (CXX-007, CXX-008).
+        if (cxx::googletest::IsPrimitive(job.kind)) {
+            std::optional<std::string> written;
+            if (!job.outputs.empty() && fs::is_regular_file(stage / "out" / job.outputs.front(), ec)) written = readWhole(stage / "out" / job.outputs.front());
+            res.error = std::format("{}: {}", who, cxx::googletest::Failure(job, r.exit_code, written));
+        }
         if (scan && job.fields.contains("source")) {
             const dsl::Value& src = job.fields.at("source");
             fs::path file = src.producer.empty() ? root / src.text : stage / "deps" / ident::Hex(req.producers.at(src.producer)) / src.text;

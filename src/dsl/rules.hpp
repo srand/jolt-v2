@@ -126,6 +126,11 @@ struct TaskEvaluation {
     std::vector<std::string> env;         // environment variables passed into its jobs (DSL-003)
     std::vector<EnvExport> env_exports;   // its export env block (DSL-016)
     std::vector<std::string> rules;       // the rules it uses, in order (ENGINE-009)
+    // The resources of a job of a kind that its jobs create (ADR-0004), as
+    // the task's resources blocks set them (DSL-014): by kind, from its block
+    // for the kind, then its block for every job; "" for a kind it has no
+    // block for. A kind not here gets the defaults.
+    std::map<std::string, Resources> created_resources;
     // The component file blocks it has, and whether each matched one of its
     // sources: one that matches no source of any task the component
     // generates is an error (DSL-012).

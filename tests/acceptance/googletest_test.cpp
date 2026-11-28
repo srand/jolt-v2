@@ -1,0 +1,595 @@
+// End-to-end tests of rule.googletest.run (CXX-007) and of its parallel
+// mode (CXX-008): a real googletest program, lib.tests, built with
+// rule.cxx.executable against googletest as a system library (DSL-018) and
+// the shared library lib, run by the task unittests.
+#include "engine/session.hpp"
+#include "sandbox/sandbox.hpp"
+
+#include <gtest/gtest.h>
+
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <sstream>
+
+using namespace jolt::engine;
+namespace fs = std::filesystem;
+
+namespace {
+
+const char* workspaceText = R"(workspace {
+  default_config = linux-amd64-gcc
+  rules          = "build/rules"
+}
+config linux-amd64-gcc {
+  os        = "linux"
+  arch      = "amd64"
+  toolchain = "gcc"
+}
+)";
+
+// The Background of CXX-007.
+const char* unittests7 = R"(task unittests {
+  param filter: string = "*"
+  requires = [lib, lib.tests]
+  use rule.googletest.run { filter = filter }
+}
+)";
+
+// The Background of CXX-008.
+const char* unittests8 = R"(task unittests {
+  param filter: string = "*"
+  param parallel: bool = false
+  requires = [lib.tests]
+  use rule.googletest.run {
+    filter   = filter
+    parallel = parallel
+  }
+}
+)";
+
+// The tests of lib.tests; extra goes into each test, and main gets
+// mainExtra before googletest starts.
+std::string testsSource(const std::string& nested = "true", const std::string& extra = "", const std::string& mainExtra = "") {
+    return R"(#include <gtest/gtest.h>
+#include <chrono>
+#include <csignal>
+#include <cstring>
+#include <thread>
+#include "lib.h"
+TEST(Parser, Empty) {
+  )" + extra + R"(
+  EXPECT_EQ(lib(), 1);
+}
+TEST(Parser, Nested) {
+  )" + extra + R"(
+  EXPECT_TRUE()" + nested + R"();
+}
+TEST(Lexer, Numbers) {
+  )" + extra + R"(
+}
+TEST(Lexer, DISABLED_Unicode) {
+}
+int main(int argc, char** argv) {
+  )" + mainExtra + R"(
+  ::testing::InitGoogleTest(&argc, argv);
+  return RUN_ALL_TESTS();
+}
+)";
+}
+
+std::string readFile(const fs::path& p) {
+    std::ifstream f(p, std::ios::binary);
+    std::stringstream ss;
+    ss << f.rdbuf();
+    return ss.str();
+}
+
+std::size_t count(const std::string& s, const std::string& what) {
+    std::size_t n = 0;
+    for (std::size_t at = s.find(what); at != std::string::npos; at = s.find(what, at + 1)) ++n;
+    return n;
+}
+
+class GoogletestTest : public ::testing::Test {
+protected:
+    fs::path base, ws, cache;
+    std::string printed;
+
+    void SetUp() override {
+        if (auto why = jolt::sandbox::Unavailable()) GTEST_SKIP() << *why;
+        const char* home = std::getenv("HOME");
+        base = fs::path(home ? home : ".") / ".cache" / "jolt-tests" /
+               ("googletest-" + std::to_string(::getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
+        fs::remove_all(base);
+        ws = base / "ws";
+        cache = base / "cache";
+        fs::create_directories(ws);
+        write("jolt.workspace", workspaceText);
+        write("build/rules/system.rules", "syslib googletest { libs = [\"gtest\"] }\n");
+        write("lib/jolt.build", R"(task lib {
+  use rule.cxx.library
+  cxx.shared  = true
+  cxx.sources = ["lib.cpp"]
+  cxx.headers = ["lib.h"]
+  export headers { incpaths = ["."] }
+}
+
+task lib.tests {
+  use rule.cxx.executable
+  requires    = [lib, syslib.googletest]
+  cxx.sources = ["tests.cpp"]
+}
+)");
+        write("lib/lib.h", "#pragma once\nint lib();\n");
+        write("lib/lib.cpp", "#include \"lib.h\"\nint lib() { return 1; }\n");
+        write("lib/tests.cpp", testsSource());
+        write("tests/jolt.build", unittests7);
+    }
+    void TearDown() override {
+        std::error_code ec;
+        if (!base.empty()) fs::remove_all(base, ec);
+    }
+
+    void write(const std::string& rel, const std::string& text) {
+        fs::create_directories((ws / rel).parent_path());
+        std::ofstream(ws / rel, std::ios::binary) << text;
+    }
+
+    SessionResult run(std::vector<std::string> requests, bool keepGoing = false, bool force = false, std::optional<int> cpus = std::nullopt) {
+        printed.clear();
+        SessionOptions o;
+        o.cwd = ws;
+        o.requests = std::move(requests);
+        o.cache_dir = cache;
+        o.keep_going = keepGoing;
+        o.force = force;
+        if (cpus) {
+            o.cpus = cpus;
+            o.cpu_slots_dir = base / "cpus";
+        }
+        o.print = [this](const std::string& s) { printed += s; };
+        return RunSession(o);
+    }
+    static std::string errors(const SessionResult& r) {
+        std::string s;
+        for (const auto& e : r.errors) s += e + "\n";
+        return s;
+    }
+    static const InstanceInfo* unittests(const SessionResult& r) {
+        for (const auto& i : r.instances) {
+            if (i.task == "unittests") return &i;
+        }
+        return nullptr;
+    }
+    static std::vector<const jolt::dsl::DeclaredJob*> jobs(const SessionResult& r, const std::string& kind) {
+        std::vector<const jolt::dsl::DeclaredJob*> out;
+        const InstanceInfo* i = unittests(r);
+        if (!i) return out;
+        for (const auto& j : i->jobs) {
+            if (j.kind == kind) out.push_back(&j);
+        }
+        return out;
+    }
+    static std::string args(const jolt::dsl::DeclaredJob& j) {
+        std::string s;
+        for (const auto& a : j.run) {
+            if (!s.empty()) s += " ";
+            for (const auto& seg : a.segments) s += seg.kind == jolt::dsl::Segment::Kind::text ? seg.text : "<" + seg.text + ">";
+        }
+        return s;
+    }
+    // The executed jobs whose names end with suffix: those that ran a
+    // command, or merged reports.
+    static std::vector<const JobInfo*> ran(const SessionResult& r, const std::string& suffix) {
+        std::vector<const JobInfo*> out;
+        for (const auto& j : r.jobs) {
+            if (j.kind == "job" && j.name.ends_with(suffix)) out.push_back(&j);
+        }
+        return out;
+    }
+    static std::size_t ranOfKind(const SessionResult& r, const std::string& kind) {
+        std::size_t n = 0;
+        for (const auto& j : r.jobs) {
+            if (j.kind == "job" && j.name.find(" " + kind + " ") != std::string::npos) ++n;
+        }
+        return n;
+    }
+    // The report artifact's directory of the unittests instance.
+    fs::path reportDir(const SessionResult& r) const {
+        const InstanceInfo* i = unittests(r);
+        std::error_code ec;
+        for (const auto& e : fs::directory_iterator(ws / ".jolt/out/linux-amd64-gcc", ec)) {
+            if (e.path().filename().string().starts_with("unittests")) return e.path() / "report";
+        }
+        return i ? ws / ".jolt/out/linux-amd64-gcc/unittests/report" : fs::path();
+    }
+    static std::vector<std::string> files(const fs::path& dir) {
+        std::vector<std::string> out;
+        std::error_code ec;
+        for (const auto& e : fs::directory_iterator(dir, ec)) out.push_back(e.path().filename().string());
+        std::sort(out.begin(), out.end());
+        return out;
+    }
+    // The test cases a JUnit report holds, as Suite.Name.
+    static std::vector<std::string> testCases(const std::string& xml) {
+        std::vector<std::string> out;
+        std::string suite;
+        for (std::size_t at = 0; (at = xml.find('<', at)) != std::string::npos; ++at) {
+            auto attr = [&](const std::string& name) {
+                std::size_t end = xml.find('>', at);
+                std::size_t a = xml.find(" " + name + "=\"", at);
+                if (a == std::string::npos || a > end) return std::string();
+                a += name.size() + 3;
+                return xml.substr(a, xml.find('"', a) - a);
+            };
+            if (xml.compare(at, 11, "<testsuite ") == 0) suite = attr("name");
+            if (xml.compare(at, 10, "<testcase ") == 0) out.push_back(suite + "." + attr("name"));
+        }
+        return out;
+    }
+};
+
+}  // namespace
+
+// ---- CXX-007
+
+TEST_F(GoogletestTest, CXX007_S01_TheTaskRunsTheProgramsItRequiresAndPublishesTheirReports) {
+    auto r = run({"unittests"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    auto runs = jobs(r, "googletest.run");
+    ASSERT_EQ(runs.size(), 1u) << "one job for lib.tests, none for lib";
+    EXPECT_TRUE(runs[0]->fields.at("program").producer.starts_with("lib.tests@")) << runs[0]->fields.at("program").String();
+    EXPECT_EQ(ranOfKind(r, "googletest.run"), 1u);
+    EXPECT_EQ(files(reportDir(r)), std::vector<std::string>{"lib.tests.xml"});
+    // lib is a shared library: the program found it beside itself.
+    EXPECT_EQ(testCases(readFile(reportDir(r) / "lib.tests.xml")),
+              (std::vector<std::string>{"Parser.Empty", "Parser.Nested", "Lexer.Numbers", "Lexer.DISABLED_Unicode"}));
+    EXPECT_NE(readFile(reportDir(r) / "lib.tests.xml").find("tests=\"4\" failures=\"0\" disabled=\"1\""), std::string::npos)
+        << "all 3 tests ran, and the disabled one didn't";
+}
+
+TEST_F(GoogletestTest, CXX007_S02_AParamForwardedFromTheCommandLineSelectsTheTests) {
+    auto r = run({"unittests:filter=Parser*"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    auto runs = jobs(r, "googletest.run");
+    ASSERT_EQ(runs.size(), 1u);
+    EXPECT_NE(args(*runs[0]).find("--gtest_filter=Parser*"), std::string::npos) << args(*runs[0]);
+    EXPECT_EQ(testCases(readFile(reportDir(r) / "lib.tests.xml")), (std::vector<std::string>{"Parser.Empty", "Parser.Nested"}));
+}
+
+TEST_F(GoogletestTest, CXX007_S03_AFailedTestFailsTheBuildAndIsNamedInTheError) {
+    write("lib/tests.cpp", testsSource("false"));
+    auto r = run({"unittests"});
+    ASSERT_EQ(r.exit_code, 1) << errors(r) << printed;
+    std::string e = errors(r);
+    EXPECT_NE(e.find("unittests"), std::string::npos) << e;
+    EXPECT_NE(e.find("lib.tests"), std::string::npos) << e;
+    EXPECT_NE(e.find("failed: Parser.Nested"), std::string::npos) << e;
+    // Its line, followed by the program's output.
+    std::size_t line = printed.find("failed unittests");
+    ASSERT_NE(line, std::string::npos) << printed;
+    EXPECT_NE(printed.find(" googletest.run lib.tests.xml", line), std::string::npos) << printed;
+    EXPECT_NE(printed.find("[  FAILED  ] Parser.Nested", line), std::string::npos) << printed;
+    EXPECT_FALSE(fs::exists(reportDir(r) / "lib.tests.xml"));
+}
+
+TEST_F(GoogletestTest, CXX007_S04_AProgramThatCrashesWithoutAReportIsReportedWithItsSignal) {
+    write("lib/tests.cpp", testsSource("true", "", "if (argc > 1) std::raise(SIGSEGV);"));
+    auto r = run({"unittests"});
+    ASSERT_EQ(r.exit_code, 1) << errors(r) << printed;
+    std::string e = errors(r);
+    EXPECT_NE(e.find("\"lib.tests\" wrote no report: it was killed by SIGSEGV"), std::string::npos) << e;
+}
+
+TEST_F(GoogletestTest, CXX007_S05_APassingRunWithTheSameProgramAndOptionsIsFoundInTheCache) {
+    auto first = run({"unittests"});
+    ASSERT_EQ(first.exit_code, 0) << errors(first) << printed;
+    ASSERT_EQ(ranOfKind(first, "googletest.run"), 1u);
+    auto again = run({"unittests"});
+    ASSERT_EQ(again.exit_code, 0) << errors(again) << printed;
+    EXPECT_EQ(ranOfKind(again, "googletest.run"), 0u) << "the program doesn't run";
+    EXPECT_EQ(printed.find("googletest.run"), std::string::npos) << printed;
+    EXPECT_EQ(files(reportDir(again)), std::vector<std::string>{"lib.tests.xml"});
+}
+
+TEST_F(GoogletestTest, CXX007_S06_ChangingAnOptionRunsTheProgramAgain) {
+    auto first = run({"unittests"});
+    ASSERT_EQ(first.exit_code, 0) << errors(first) << printed;
+    auto again = run({"unittests:filter=Lexer*"});
+    ASSERT_EQ(again.exit_code, 0) << errors(again) << printed;
+    EXPECT_EQ(ranOfKind(again, "googletest.run"), 1u);
+    EXPECT_EQ(testCases(readFile(reportDir(again) / "lib.tests.xml")), (std::vector<std::string>{"Lexer.Numbers", "Lexer.DISABLED_Unicode"}));
+    EXPECT_NE(readFile(reportDir(again) / "lib.tests.xml").find("tests=\"2\" failures=\"0\" disabled=\"1\""), std::string::npos)
+        << "only Lexer.Numbers ran";
+}
+
+TEST_F(GoogletestTest, CXX007_S07_TheRecipeSetsGoogletestsOptions) {
+    write("tests/jolt.build", R"(task unittests {
+  param filter: string = "*"
+  requires = [lib, lib.tests]
+  use rule.googletest.run {
+    filter  = filter
+    shuffle = true
+    seed    = 42
+    repeat  = 3
+  }
+}
+)");
+    auto r = run({"unittests"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    auto runs = jobs(r, "googletest.run");
+    ASSERT_EQ(runs.size(), 1u);
+    std::string a = args(*runs[0]);
+    for (const char* opt : {" --gtest_shuffle", " --gtest_random_seed=42", " --gtest_repeat=3"}) EXPECT_NE(a.find(opt), std::string::npos) << a;
+    EXPECT_EQ(ranOfKind(r, "googletest.run"), 1u);
+}
+
+TEST_F(GoogletestTest, CXX007_S08_AnOptionOutsideGoogletestsRangeIsAnEvaluationError) {
+    write("tests/jolt.build", R"(task unittests {
+  param filter: string = "*"
+  requires = [lib, lib.tests]
+  use rule.googletest.run {
+    filter = filter
+    repeat = 0
+  }
+}
+)");
+    auto r = run({"unittests"});
+    ASSERT_NE(r.exit_code, 0) << printed;
+    std::string e = errors(r);
+    EXPECT_NE(e.find("tests/jolt.build:6:"), std::string::npos) << e;
+    EXPECT_NE(e.find("googletest.repeat is 0, outside googletest's range: at least 1"), std::string::npos) << e;
+    EXPECT_EQ(ranOfKind(r, "googletest.run"), 0u);
+}
+
+TEST_F(GoogletestTest, CXX007_S09_ARunnerThatRequiresNoProgramIsAnEvaluationError) {
+    write("tests/jolt.build", R"(task unittests {
+  param filter: string = "*"
+  requires = [lib]
+  use rule.googletest.run { filter = filter }
+}
+)");
+    auto r = run({"unittests"});
+    ASSERT_NE(r.exit_code, 0) << printed;
+    std::string e = errors(r);
+    EXPECT_NE(e.find("tests/jolt.build:4:"), std::string::npos) << e;
+    EXPECT_NE(e.find("the task \"unittests\" uses rule.googletest.run but requires no task with a program to run"), std::string::npos) << e;
+}
+
+TEST_F(GoogletestTest, CXX007_AFailedRunIsntStoredInTheCache) {
+    write("lib/tests.cpp", testsSource("false"));
+    auto first = run({"unittests"});
+    ASSERT_EQ(first.exit_code, 1) << errors(first) << printed;
+    auto again = run({"unittests"});
+    ASSERT_EQ(again.exit_code, 1) << errors(again) << printed;
+    EXPECT_EQ(ranOfKind(again, "googletest.run"), 1u) << "the failed run is run again";
+}
+
+TEST_F(GoogletestTest, CXX007_ForceRunsTheProgramsAgain) {
+    auto first = run({"unittests"});
+    ASSERT_EQ(first.exit_code, 0) << errors(first) << printed;
+    auto again = run({"unittests"}, false, /*force=*/true);
+    ASSERT_EQ(again.exit_code, 0) << errors(again) << printed;
+    EXPECT_EQ(ranOfKind(again, "googletest.run"), 1u);
+}
+
+TEST_F(GoogletestTest, CXX007_EachRequiredProgramRunsInAJobOfItsOwn) {
+    write("app/jolt.build", R"(task app.tests {
+  use rule.cxx.executable
+  requires    = [syslib.googletest]
+  cxx.sources = ["tests.cpp"]
+}
+)");
+    write("app/tests.cpp", "#include <gtest/gtest.h>\nTEST(App, Works) {}\nint main(int argc, char** argv) {\n  ::testing::InitGoogleTest(&argc, "
+                           "argv);\n  return RUN_ALL_TESTS();\n}\n");
+    write("tests/jolt.build", R"(task unittests {
+  requires = [lib, lib.tests, app.tests]
+  use rule.googletest.run
+}
+)");
+    auto r = run({"unittests"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_EQ(jobs(r, "googletest.run").size(), 2u);
+    EXPECT_EQ(files(reportDir(r)), (std::vector<std::string>{"app.tests.xml", "lib.tests.xml"}));
+    EXPECT_EQ(testCases(readFile(reportDir(r) / "app.tests.xml")), std::vector<std::string>{"App.Works"});
+}
+
+// ---- CXX-008
+
+TEST_F(GoogletestTest, CXX008_S01_AListingJobCreatesOneJobPerTestCase) {
+    write("tests/jolt.build", unittests8);
+    auto r = run({"unittests:parallel=true"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    auto lists = jobs(r, "googletest.list");
+    ASSERT_EQ(lists.size(), 1u);
+    EXPECT_NE(args(*lists[0]).find("--gtest_list_tests"), std::string::npos) << args(*lists[0]);
+    EXPECT_TRUE(jobs(r, "googletest.run").empty());
+    std::vector<std::string> tests;
+    for (const auto* j : jobs(r, "googletest.test")) {
+        tests.push_back(j->fields.at("test").Plain());
+        EXPECT_NE(args(*j).find(" --gtest_filter=" + j->fields.at("test").Plain() + " "), std::string::npos) << args(*j);
+    }
+    EXPECT_EQ(tests, (std::vector<std::string>{"Parser.Empty", "Parser.Nested", "Lexer.Numbers"}));
+    EXPECT_EQ(ran(r, " googletest.test lib.tests Parser.Nested").size(), 1u) << "named by the program's task and the test case";
+    std::size_t line = printed.find("@linux-amd64-gcc googletest.test lib.tests Parser.Nested (");
+    ASSERT_NE(line, std::string::npos) << printed;
+    EXPECT_NE(printed.rfind("succeeded unittests:", line), std::string::npos) << printed;
+}
+
+TEST_F(GoogletestTest, CXX008_S02_TheMergedReportLooksAsItDoesForOneJobPerProgram) {
+    write("tests/jolt.build", unittests8);
+    auto r = run({"unittests:parallel=true"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_EQ(files(reportDir(r)), std::vector<std::string>{"lib.tests.xml"});
+    std::string xml = readFile(reportDir(r) / "lib.tests.xml");
+    EXPECT_EQ(testCases(xml), (std::vector<std::string>{"Parser.Empty", "Parser.Nested", "Lexer.Numbers"}));
+    EXPECT_NE(xml.find("<testsuites tests=\"3\""), std::string::npos) << xml;
+}
+
+TEST_F(GoogletestTest, CXX008_S03_TheFilterSelectsWhichTestCasesGetJobs) {
+    write("tests/jolt.build", unittests8);
+    auto r = run({"unittests:parallel=true:filter=Parser*"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    std::vector<std::string> tests;
+    for (const auto* j : jobs(r, "googletest.test")) tests.push_back(j->fields.at("test").Plain());
+    EXPECT_EQ(tests, (std::vector<std::string>{"Parser.Empty", "Parser.Nested"}));
+}
+
+TEST_F(GoogletestTest, CXX008_S04_AFailedTestCaseIsNamedByItsJob) {
+    write("tests/jolt.build", unittests8);
+    write("lib/tests.cpp", testsSource("false"));
+    auto r = run({"unittests:parallel=true"});
+    ASSERT_EQ(r.exit_code, 1) << errors(r) << printed;
+    std::string e = errors(r);
+    EXPECT_NE(e.find("unittests"), std::string::npos) << e;
+    EXPECT_NE(e.find("googletest.test lib.tests Parser.Nested"), std::string::npos) << e;
+    EXPECT_NE(e.find("failed: Parser.Nested"), std::string::npos) << e;
+    std::size_t line = printed.find("failed unittests");
+    ASSERT_NE(line, std::string::npos) << printed;
+    EXPECT_NE(printed.find(" googletest.test lib.tests Parser.Nested (", line), std::string::npos) << printed;
+    EXPECT_NE(printed.find("[  FAILED  ] Parser.Nested", line), std::string::npos) << printed;
+    EXPECT_FALSE(fs::exists(reportDir(r) / "lib.tests.xml")) << "the report artifact isn't published";
+}
+
+TEST_F(GoogletestTest, CXX008_S05_RepeatingTheBuildRunsOnlyTheTestCaseThatFailed) {
+    write("tests/jolt.build", unittests8);
+    write("lib/tests.cpp", testsSource("false"));
+    auto first = run({"unittests:parallel=true"}, /*keepGoing=*/true);
+    ASSERT_EQ(first.exit_code, 1) << errors(first) << printed;
+    ASSERT_EQ(ran(first, " googletest.test lib.tests Parser.Empty").size(), 1u) << printed;
+    ASSERT_EQ(ran(first, " googletest.test lib.tests Lexer.Numbers").size(), 1u) << printed;
+    auto again = run({"unittests:parallel=true"});
+    ASSERT_EQ(again.exit_code, 1) << errors(again) << printed;
+    EXPECT_EQ(ranOfKind(again, "googletest.list"), 0u) << "the listing is found in the cache";
+    EXPECT_EQ(ran(again, " googletest.test lib.tests Parser.Empty").size(), 0u);
+    EXPECT_EQ(ran(again, " googletest.test lib.tests Lexer.Numbers").size(), 0u);
+    EXPECT_EQ(ran(again, " googletest.test lib.tests Parser.Nested").size(), 1u);
+    EXPECT_EQ(ranOfKind(again, "googletest.test"), 1u);
+}
+
+TEST_F(GoogletestTest, CXX008_S06_AFilterThatMatchesNoTestCaseCreatesNoTestJob) {
+    write("tests/jolt.build", unittests8);
+    auto r = run({"unittests:parallel=true:filter=Nothing*"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_TRUE(jobs(r, "googletest.test").empty());
+    std::string xml = readFile(reportDir(r) / "lib.tests.xml");
+    EXPECT_TRUE(testCases(xml).empty()) << xml;
+    EXPECT_NE(xml.find("<testsuites tests=\"0\""), std::string::npos) << xml;
+}
+
+TEST_F(GoogletestTest, CXX008_S07_ShufflingWithParallelOnIsAnEvaluationError) {
+    write("tests/jolt.build", R"(task unittests {
+  param filter: string = "*"
+  param parallel: bool = false
+  requires = [lib.tests]
+  use rule.googletest.run {
+    filter   = filter
+    parallel = parallel
+    shuffle  = true
+  }
+}
+)");
+    auto r = run({"unittests:parallel=true"});
+    ASSERT_NE(r.exit_code, 0) << printed;
+    std::string e = errors(r);
+    EXPECT_NE(e.find("tests/jolt.build:8:"), std::string::npos) << e;
+    EXPECT_NE(e.find("googletest.shuffle"), std::string::npos) << e;
+    EXPECT_NE(e.find("googletest.parallel"), std::string::npos) << e;
+    // Without parallel, it shuffles.
+    auto serial = run({"unittests"});
+    EXPECT_EQ(serial.exit_code, 0) << errors(serial) << printed;
+}
+
+TEST_F(GoogletestTest, CXX008_S08_AListingThatFailsIsReportedWithTheProgramsExitStatus) {
+    write("tests/jolt.build", unittests8);
+    write("lib/tests.cpp", testsSource("true", "", "for (int k = 1; k < argc; ++k) if (std::strcmp(argv[k], \"--gtest_list_tests\") == 0) return 1;"));
+    auto r = run({"unittests:parallel=true"});
+    ASSERT_EQ(r.exit_code, 1) << errors(r) << printed;
+    std::string e = errors(r);
+    EXPECT_NE(e.find("googletest.list"), std::string::npos) << e;
+    EXPECT_NE(e.find("the program of \"lib.tests\" exited with status 1 when listing its tests"), std::string::npos) << e;
+    EXPECT_TRUE(jobs(r, "googletest.test").empty());
+}
+
+TEST_F(GoogletestTest, CXX008_S09_TestJobsRunSideBySide) {
+    write("tests/jolt.build", unittests8);
+    write("lib/tests.cpp", testsSource("true", "std::this_thread::sleep_for(std::chrono::milliseconds(1500));"));
+    auto r = run({"unittests:parallel=true"}, false, false, /*cpus=*/4);
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    std::vector<const JobInfo*> tests;
+    for (const char* t : {"Parser.Empty", "Parser.Nested", "Lexer.Numbers"}) {
+        auto j = ran(r, std::string(" googletest.test lib.tests ") + t);
+        ASSERT_EQ(j.size(), 1u) << t;
+        tests.push_back(j[0]);
+    }
+    std::size_t lastStart = 0, firstFinish = SIZE_MAX;
+    for (const auto* j : tests) {
+        lastStart = std::max(lastStart, j->started);
+        firstFinish = std::min(firstFinish, j->finished);
+    }
+    EXPECT_LT(lastStart, firstFinish) << "all 3 were running at the same time";
+}
+
+TEST_F(GoogletestTest, CXX008_ParallelFalseRunsOneJobPerProgram) {
+    write("tests/jolt.build", unittests8);
+    auto r = run({"unittests"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_EQ(jobs(r, "googletest.run").size(), 1u);
+    EXPECT_TRUE(jobs(r, "googletest.list").empty());
+    EXPECT_TRUE(jobs(r, "googletest.report").empty());
+}
+
+TEST_F(GoogletestTest, CXX008_DisabledTestCasesGetJobsWithDisabledTrue) {
+    write("tests/jolt.build", R"(task unittests {
+  requires = [lib.tests]
+  use rule.googletest.run {
+    parallel = true
+    disabled = true
+  }
+}
+)");
+    auto r = run({"unittests"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    std::vector<std::string> tests;
+    for (const auto* j : jobs(r, "googletest.test")) tests.push_back(j->fields.at("test").Plain());
+    EXPECT_EQ(tests, (std::vector<std::string>{"Parser.Empty", "Parser.Nested", "Lexer.Numbers", "Lexer.DISABLED_Unicode"}));
+    EXPECT_EQ(count(readFile(reportDir(r) / "lib.tests.xml"), "<testcase "), 4u);
+}
+
+TEST_F(GoogletestTest, CXX008_ChangingRepeatRunsTheTestJobsButFindsTheListingInTheCache) {
+    write("tests/jolt.build", R"(task unittests {
+  param repeat: int = 1
+  requires = [lib.tests]
+  use rule.googletest.run {
+    parallel = true
+    repeat   = repeat
+  }
+}
+)");
+    auto first = run({"unittests"});
+    ASSERT_EQ(first.exit_code, 0) << errors(first) << printed;
+    EXPECT_EQ(ranOfKind(first, "googletest.test"), 3u);
+    auto again = run({"unittests:repeat=2"});
+    ASSERT_EQ(again.exit_code, 0) << errors(again) << printed;
+    EXPECT_EQ(ranOfKind(again, "googletest.list"), 0u) << printed;
+    EXPECT_EQ(ranOfKind(again, "googletest.test"), 3u) << printed;
+    for (const auto* j : jobs(again, "googletest.test")) EXPECT_NE(args(*j).find(" --gtest_repeat=2 "), std::string::npos) << args(*j);
+}
+
+TEST_F(GoogletestTest, CXX008_ATaskChangesTheResourcesOfTheTestJobs) {
+    write("tests/jolt.build", R"(task unittests {
+  requires = [lib.tests]
+  use rule.googletest.run { parallel = true }
+  resources googletest.test {
+    cpus = 2
+  }
+}
+)");
+    auto r = run({"unittests"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    auto tests = jobs(r, "googletest.test");
+    ASSERT_EQ(tests.size(), 3u);
+    for (const auto* j : tests) EXPECT_EQ(j->resources.cpus, 2);
+    for (const auto* j : jobs(r, "googletest.list")) EXPECT_EQ(j->resources.cpus, 1);
+}

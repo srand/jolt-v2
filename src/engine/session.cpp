@@ -8,6 +8,7 @@
 #include "dsl/task.hpp"
 #include "dsl/workspace.hpp"
 #include "cache/local.hpp"
+#include "cxx/googletest.hpp"
 #include "cxx/modules.hpp"
 #include "cxx/primitives.hpp"
 #include "engine/discover.hpp"
@@ -400,6 +401,8 @@ private:
         // Its toolchain from a task and the environment its dependencies
         // export (DSL-016), for the jobs its jobs create (ADR-0004).
         std::optional<TaskToolchain> task_toolchain;
+        // The resources of the jobs its jobs create, by kind (DSL-014).
+        std::map<std::string, dsl::Resources> created_resources;
         std::vector<ExportedEnv> seen_env;
         // C++20 modules (CXX-006): the scan results in the modules artifacts
         // of the dependencies it sees; the job that creates its compiles
@@ -1403,6 +1406,7 @@ private:
     // ENGINE-005).
     void declareJobs(const std::string& name, const dsl::TaskDef& def, const dsl::BoundParams& params, const dsl::Config& cfg,
                      const dsl::TaskEvaluation& te, const std::set<std::string>& reads, const std::map<std::string, ToolFiles>& tools,
+                     const std::map<std::string, ToolFiles>& programs,
                      const std::map<std::string, std::string>& staged, const std::map<std::string, std::vector<std::string>>& syslibs,
                      const std::optional<TaskToolchain>& taskToolchain, const std::vector<ExportedEnv>& env) {
         std::vector<std::pair<std::string, dsl::Value>> configReads;
@@ -1430,6 +1434,14 @@ private:
                 auto it = tools.find(t);
                 if (it == tools.end()) continue;
                 d.req.tools[t] = it->second;
+                for (const auto& f : it->second.files) {
+                    if (!f.producer.empty()) d.producers.insert(f.producer);
+                }
+            }
+            // The program a googletest job runs, staged with its bin
+            // artifact as a tool (CXX-007).
+            if (auto it = programs.find(job.id); it != programs.end()) {
+                d.req.tools[cxx::googletest::ProgramTool] = it->second;
                 for (const auto& f : it->second.files) {
                     if (!f.producer.empty()) d.producers.insert(f.producer);
                 }
@@ -1549,6 +1561,16 @@ private:
             if (d.req.log_file) x.req.log_file = d.req.log_file->parent_path() / (encode(cj.job.kind + "-" + cj.label) + ".log");
             withToolchainAndEnv(x, inst.task_toolchain, inst.seen_env);
             readsOutputsOf(x, cj.job);
+            // The files of the tools it runs, as the creating job's, such as
+            // a googletest program's bin artifact (CXX-008).
+            for (const auto& [tool, tf] : x.req.tools) {
+                for (const auto& f : tf.files) {
+                    if (!f.producer.empty()) x.producers.insert(f.producer);
+                }
+            }
+            // The resources the task gives jobs of its kind (DSL-014).
+            if (auto r = inst.created_resources.find(cj.job.kind); r != inst.created_resources.end()) cj.job.resources = r->second;
+            else if (auto all = inst.created_resources.find(""); all != inst.created_resources.end()) cj.job.resources = all->second;
             x.instance = d.instance;
             x.index = inst.info.jobs.size();
             x.creates = cxx::CreatesJobs(cj.job.kind);
@@ -2224,6 +2246,32 @@ private:
         return tf;
     }
 
+    // The bin artifact of a task as the tool that runs its program, if
+    // program is its program (CXX-007): every file of it, the program among
+    // them, as toolFiles collects them.
+    static std::optional<ToolFiles> programFiles(const std::map<std::string, dsl::ArtifactFields>& exports, const dsl::Value& program) {
+        auto bin = exports.find("bin");
+        if (bin == exports.end()) return std::nullopt;
+        auto prog = bin->second.find("program");
+        if (prog == bin->second.end()) return std::nullopt;
+        const dsl::Value& v = prog->second;
+        if (!(v == program) && std::find(v.items.begin(), v.items.end(), program) == v.items.end()) return std::nullopt;
+        ToolFiles tf;
+        tf.program = program;
+        std::function<void(const dsl::Value&)> collect = [&](const dsl::Value& x) {
+            if (x.kind == dsl::Value::Kind::path) {
+                if (std::find(tf.files.begin(), tf.files.end(), x) == tf.files.end()) tf.files.push_back(x);
+            } else if (x.kind == dsl::Value::Kind::list) {
+                for (const auto& item : x.items) collect(item);
+            } else if (x.kind == dsl::Value::Kind::map) {
+                for (const auto& [k, item] : x.entries) collect(item);
+            }
+        };
+        collect(program);
+        for (const auto& [field, x] : bin->second) collect(x);
+        return tf;
+    }
+
     static std::string toolWhere(const dsl::ToolRef& t) {
         return std::format("{}:{}:{}: the tool \"{}\" runs the task \"{}\"", t.dep.file, t.dep.pos.line, t.dep.pos.col, t.name, t.dep.task);
     }
@@ -2448,6 +2496,7 @@ private:
             inst.rules = te.rules;
             inst.seen_syslibs = seenSyslibs;
             inst.task_toolchain = taskToolchain;
+            inst.created_resources = te.created_resources;
             inst.seen_env = seenEnv;
             // The scan results in the modules artifacts it sees (CXX-006).
             if (auto m = depArtifacts.find("modules"); m != depArtifacts.end()) {
@@ -2499,6 +2548,25 @@ private:
             }
             for (const auto& x : passedEnv) inst.env.push_back(x);
         }
+        // The programs its googletest jobs run, each with the rest of the bin
+        // artifact of the task it requires that has it (CXX-007).
+        std::map<std::string, ToolFiles> programs;  // by job id
+        for (const auto& job : te.jobs) {
+            if (!cxx::googletest::RunsProgram(job.kind)) continue;
+            auto p = job.fields.find("program");
+            if (p == job.fields.end()) continue;
+            std::lock_guard lock(mu_);
+            for (const auto& d : resolved) {
+                auto tf = programFiles(instances_.at(d.name).exports, p->second);
+                if (!tf) continue;
+                programs.emplace(job.id, std::move(*tf));
+                break;
+            }
+            if (!programs.contains(job.id)) {
+                return std::format("{}:{}:{}: {} isn't the program of the bin artifact of a task that \"{}\" requires", job.file, job.pos.line,
+                                   job.pos.col, p->second.String(), name);
+            }
+        }
         // Its tools: the executables in their tasks' bin artifacts (DSL-008).
         std::map<std::string, ToolFiles> tools;
         std::map<std::string, std::pair<dsl::ToolRef, std::string>> toolRefs;  // the tool line and the tool's instance
@@ -2520,7 +2588,7 @@ private:
             toolRefs.insert_or_assign(t.name, std::pair{t, inst});
         }
         if (auto e = checkToolUses(te, tools, toolRefs)) return e;
-        if (opts_.run_jobs) declareJobs(name, def, params, cfg, te, reads, tools, staged, seenSyslibs, taskToolchain, seenEnv);
+        if (opts_.run_jobs) declareJobs(name, def, params, cfg, te, reads, tools, programs, staged, seenSyslibs, taskToolchain, seenEnv);
         {
             // Evaluated, and its jobs are declared, so tasks that read its
             // artifacts can need them.
