@@ -6,7 +6,7 @@ Feature: Translate toolchain-neutral compile, archive and link settings for gcc,
 
   Background:
     Given a task "lib" that uses rule.cxx.library with the source "src/a.cpp"
-    And it sets optimize = "speed", warnings = "error", defines = ["X=1"] and incpaths = ["include"]
+    And it sets cxx.optimize = "speed", cxx.warnings = "error", cxx.defines = ["X=1"] and cxx.incpaths = ["include"]
 
   @CXX-004-S01
   Scenario Outline: The same settings become each toolchain's arguments
@@ -21,7 +21,7 @@ Feature: Translate toolchain-neutral compile, archive and link settings for gcc,
 
   @CXX-004-S02
   Scenario: Raw flags come last and can override
-    Given the task sets cxxflags = ["-O3"]
+    Given the task sets cxx.flags = ["-O3"]
     When the compile job of "src/a.cpp" is evaluated for linux-amd64-gcc
     Then "-O3" comes after "-O2" in its arguments
 
@@ -51,6 +51,6 @@ Feature: Translate toolchain-neutral compile, archive and link settings for gcc,
 
   @CXX-004-S07
   Scenario: c23 with msvc is an error
-    Given a task with a C source and c_std = "c23"
+    Given a task with a C source and cxx.c_std = "c23"
     When it is evaluated for windows-amd64-msvc
     Then evaluation fails with an error naming "c23" and msvc

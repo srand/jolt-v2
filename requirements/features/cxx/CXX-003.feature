@@ -6,13 +6,13 @@ Feature: Build a runnable C/C++ executable with rule.cxx.executable
 
   Background:
     Given a static library task "base" and a static library task "util" that requires "base"
-    And "util" has libs = ["pthread"]
+    And "util" has cxx.libs = ["pthread"]
     And "app/jolt.build" contains:
       """
       task app {
         use rule.cxx.executable
-        requires = [util]
-        sources  = ["main.cpp"]
+        requires    = [util]
+        cxx.sources = ["main.cpp"]
       }
       """
 
@@ -25,21 +25,21 @@ Feature: Build a runnable C/C++ executable with rule.cxx.executable
 
   @CXX-003-S02
   Scenario: Shared libraries are placed beside the executable
-    Given "util" sets shared = true and requires a shared library "net"
+    Given "util" sets cxx.shared = true and requires a shared library "net"
     When the user runs "jolt build app@linux-amd64-gcc"
     Then the bin artifact of "app" holds "app", "libutil.so" and "libnet.so"
     And "app" has the rpath "$ORIGIN"
 
   @CXX-003-S03
   Scenario: The executable runs from .jolt/out without settings
-    Given "util" sets shared = true
+    Given "util" sets cxx.shared = true
     When the user runs "jolt build app@linux-amd64-gcc"
     And runs ".jolt/out/linux-amd64-gcc/app/bin/app" with no LD_LIBRARY_PATH set
     Then it starts and finds "libutil.so"
 
   @CXX-003-S04
   Scenario: On Windows the DLLs are placed beside the .exe
-    Given "util" sets shared = true
+    Given "util" sets cxx.shared = true
     When the user runs "jolt build app@windows-amd64-msvc"
     Then the bin artifact of "app" holds "app.exe" and "util.dll"
     And "app.exe" runs from that directory

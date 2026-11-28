@@ -15,7 +15,7 @@ Feature: Help developers write recipes in VS Code with a language server
 
   @IDE-001-S02
   Scenario: A syntax error is shown as you type
-    When the user types "  sources = [\"a.cpp\"" on line 3 of "lib/jolt.build" without closing the list
+    When the user types "  cxx.sources = [\"a.cpp\"" on line 3 of "lib/jolt.build" without closing the list
     Then within 1 second the editor shows an error at line 3 of "lib/jolt.build"
 
   @IDE-001-S03
@@ -25,9 +25,9 @@ Feature: Help developers write recipes in VS Code with a language server
 
   @IDE-001-S04
   Scenario: Non-canonical formatting is shown and fixed
-    Given line 3 of "lib/jolt.build" is "  sources=[\"a.cpp\"]"
+    Given line 3 of "lib/jolt.build" is "  cxx.sources=[\"a.cpp\"]"
     When the user formats the document
-    Then line 3 reads "  sources = [\"a.cpp\"]", as jolt fmt writes it
+    Then line 3 reads "  cxx.sources = [\"a.cpp\"]", as jolt fmt writes it
 
   @IDE-001-S05
   Scenario: Names are completed

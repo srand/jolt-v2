@@ -14,9 +14,9 @@ Feature: Inspect a task's parameters, dependencies, jobs and fingerprints with j
         param debug: bool = false
         param backend: string in ["epoll", "uring"]
         use rule.cxx.library
-        requires = [private zlib]
-        sources  = ["a.cpp"]
-        headers  = ["x.h"]
+        requires    = [private zlib]
+        cxx.sources = ["a.cpp"]
+        cxx.headers = ["x.h"]
       }
       """
     And "a.cpp" includes "x.h"

@@ -10,8 +10,8 @@ Feature: Parse recipe files and report syntax errors with their location
       """
       # The application
       task app {
-        sources = ["main.cpp"]
-        defines = { LEVEL = "2" }
+        cxx.sources = ["main.cpp"]
+        cxx.defines = { LEVEL = "2" }
       }
       """
     When the user runs "jolt build app"
@@ -19,7 +19,7 @@ Feature: Parse recipe files and report syntax errors with their location
 
   @DSL-001-S02
   Scenario: A syntax error names the file, line and column
-    Given line 3 of "app/jolt.build" is "  sources = [\"main.cpp\""
+    Given line 3 of "app/jolt.build" is "  cxx.sources = [\"main.cpp\""
     When the user runs "jolt build app"
     Then the build fails
     And the error names "app/jolt.build", line 3 and the column where "]" was expected
@@ -40,7 +40,7 @@ Feature: Parse recipe files and report syntax errors with their location
 
   @DSL-001-S05
   Scenario: Two statements on one line are an error
-    Given line 2 of "app/jolt.build" is "  sources = [\"main.cpp\"]  defines = [\"X\"]"
+    Given line 2 of "app/jolt.build" is "  cxx.sources = [\"main.cpp\"]  cxx.defines = [\"X\"]"
     When the user runs "jolt build app"
     Then the build fails
-    And the error names "app/jolt.build", line 2 and the column of "defines", and says each statement needs its own line
+    And the error names "app/jolt.build", line 2 and the column of "cxx.defines", and says each statement needs its own line

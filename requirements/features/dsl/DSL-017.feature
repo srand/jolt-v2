@@ -11,7 +11,7 @@ Feature: Keep every recipe in one canonical format, enforced by the build
       task   app{
           use    rule.cxx.executable
         requires=[lib]
-           sources = [ "main.cpp" ]
+           cxx.sources = [ "main.cpp" ]
       }
       """
     When the user runs "jolt fmt app/jolt.build"
@@ -19,8 +19,8 @@ Feature: Keep every recipe in one canonical format, enforced by the build
       """
       task app {
         use rule.cxx.executable
-        requires = [lib]
-        sources  = ["main.cpp"]
+        requires    = [lib]
+        cxx.sources = ["main.cpp"]
       }
       """
 
@@ -36,20 +36,20 @@ Feature: Keep every recipe in one canonical format, enforced by the build
     Given "lib/jolt.build" contains:
       """
       task lib {
-        sources = glob("src/*.cpp")
-        incpaths = ["include"]
+        cxx.sources = glob("src/*.cpp")
+        cxx.incpaths = ["include"]
 
-        defines += ["X"]
+        cxx.defines += ["X"]
       }
       """
     When the user runs "jolt fmt lib/jolt.build"
     Then "lib/jolt.build" contains:
       """
       task lib {
-        sources  = glob("src/*.cpp")
-        incpaths = ["include"]
+        cxx.sources  = glob("src/*.cpp")
+        cxx.incpaths = ["include"]
 
-        defines += ["X"]
+        cxx.defines += ["X"]
       }
       """
 
@@ -58,8 +58,8 @@ Feature: Keep every recipe in one canonical format, enforced by the build
     Given "lib/jolt.build" contains:
       """
       task lib {
-        sources = ["a.cpp", "b.cpp"]
-        headers = [
+        cxx.sources = ["a.cpp", "b.cpp"]
+        cxx.headers = [
           "a.h",
           "b.h"
         ]
@@ -69,8 +69,8 @@ Feature: Keep every recipe in one canonical format, enforced by the build
     Then "lib/jolt.build" contains:
       """
       task lib {
-        sources = ["a.cpp", "b.cpp"]
-        headers = [
+        cxx.sources = ["a.cpp", "b.cpp"]
+        cxx.headers = [
           "a.h",
           "b.h",
         ]
@@ -84,11 +84,11 @@ Feature: Keep every recipe in one canonical format, enforced by the build
       # The core library.
       task lib {
         # Sources.
-        sources = ["a.cpp"]  # just one for now
+        cxx.sources = ["a.cpp"]  # just one for now
 
 
 
-        defines = ["X"]
+        cxx.defines = ["X"]
       }
       """
     When the user runs "jolt fmt lib/jolt.build"
@@ -97,9 +97,9 @@ Feature: Keep every recipe in one canonical format, enforced by the build
       # The core library.
       task lib {
         # Sources.
-        sources = ["a.cpp"] # just one for now
+        cxx.sources = ["a.cpp"] # just one for now
 
-        defines = ["X"]
+        cxx.defines = ["X"]
       }
       """
 

@@ -13,14 +13,14 @@ Feature: Choose values with a switch
         use rule.cmake
         switch tls {
           case true {
-            requires += [mbedtls]
-            options  += ["NNG_ENABLE_TLS=ON"]
+            requires      += [mbedtls]
+            cmake.options += ["NNG_ENABLE_TLS=ON"]
           }
-          case false { options += ["NNG_ENABLE_TLS=OFF"] }
+          case false { cmake.options += ["NNG_ENABLE_TLS=OFF"] }
         }
         switch config.os {
-          case "windows" { libs += ["ws2_32"] }
-          case "linux", "macos" { libs += ["pthread"] }
+          case "windows" { cmake.libs += ["ws2_32"] }
+          case "linux", "macos" { cmake.libs += ["pthread"] }
         }
       }
       """
@@ -49,7 +49,7 @@ Feature: Choose values with a switch
 
   @DSL-013-S03
   Scenario: default applies when no case matches
-    Given the switch on config.os also has default { libs += ["c"] }
+    Given the switch on config.os also has default { cmake.libs += ["c"] }
     When the user builds "nng" for a configuration with os "none"
     Then the task instance of "nng" has libs ["c"]
 
@@ -61,7 +61,7 @@ Feature: Choose values with a switch
 
   @DSL-013-S05
   Scenario: An impossible case value is an error
-    Given line 9 of "nng/jolt.build" is "    case \"widnows\" { libs += [\"ws2_32\"] }"
+    Given line 9 of "nng/jolt.build" is "    case \"widnows\" { cmake.libs += [\"ws2_32\"] }"
     When the user runs "jolt build nng"
     Then the build fails
     And the error names the value "widnows", the subject "config.os" and "nng/jolt.build" line 9

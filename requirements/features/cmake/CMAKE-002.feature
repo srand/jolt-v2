@@ -10,8 +10,8 @@ Feature: Build a CMake project as one job per edge of its Ninja graph with rule.
       """
       task mini {
         use rule.cmake.native
-        srcdir = "src"
-        libs   = ["mini"]
+        cmake.srcdir = "src"
+        cmake.libs   = ["mini"]
       }
       """
     And the configuration "linux-amd64-gcc" uses the gcc installed on the machine
@@ -34,7 +34,7 @@ Feature: Build a CMake project as one job per edge of its Ninja graph with rule.
   @CMAKE-002-S03
   Scenario: Configuring again keeps unchanged edges cached
     Given "mini@linux-amd64-gcc" has been built
-    And "mini" sets options = ["MINI_UNUSED=1"], a cache entry no command uses
+    And "mini" sets cmake.options = ["MINI_UNUSED=1"], a cache entry no command uses
     When the user runs "jolt build mini@linux-amd64-gcc"
     Then the configure job runs again
     And no cmake.edge job runs
@@ -59,7 +59,7 @@ Feature: Build a CMake project as one job per edge of its Ninja graph with rule.
   @CMAKE-002-S06
   Scenario: A custom command runs a declared host program
     Given the project has a custom command that runs python3 to generate "gen.h"
-    And "mini" sets hosts = ["python3"]
+    And "mini" sets cmake.hosts = ["python3"]
     When the user runs "jolt build mini@linux-amd64-gcc"
     Then a cmake.edge job of "gen.h" runs python3 and succeeds
 
@@ -95,7 +95,7 @@ Feature: Build a CMake project as one job per edge of its Ninja graph with rule.
   @CMAKE-002-S11
   Scenario: A downloaded source tree is built as edges
     Given a task "mini_src" with use rule.http.get whose download artifact has dir "tree/" holding the project
-    And "mini" sets requires = [mini_src] and srcdir = mini_src.download.dir
+    And "mini" sets requires = [mini_src] and cmake.srcdir = mini_src.download.dir
     When the user runs "jolt build mini@linux-amd64-gcc"
     Then the configure job reads the staged "tree" of "mini_src"
     And there is a cmake.edge job for each of "a.c.o" and "b.c.o"

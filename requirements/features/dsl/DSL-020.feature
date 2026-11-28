@@ -8,22 +8,22 @@ Feature: Define a group of values once with preset and apply it to several tasks
     Given "jolt.build" contains:
       """
       preset jolt.cxx {
-        cxx_std  = "c++26"
-        optimize = "speed"
-        cxxflags = ["-freflection"]
+        cxx.std      = "c++26"
+        cxx.optimize = "speed"
+        cxx.flags    = ["-freflection"]
       }
 
       task jolt.lib {
         use rule.cxx.library
         use preset.jolt.cxx
-        sources = ["a.cpp"]
+        cxx.sources = ["a.cpp"]
       }
 
       task jolt.cli {
         use rule.cxx.executable
         use preset.jolt.cxx
-        sources  = ["main.cpp"]
-        cxxflags += ["-pedantic"]
+        cxx.sources = ["main.cpp"]
+        cxx.flags  += ["-pedantic"]
       }
       """
 
@@ -47,20 +47,20 @@ Feature: Define a group of values once with preset and apply it to several tasks
   @DSL-020-S04
   Scenario: Changing a preset rebuilds the tasks that use it
     Given "jolt.lib" and "jolt.cli" have been built
-    And the preset "jolt.cxx" sets optimize = "size"
+    And the preset "jolt.cxx" sets cxx.optimize = "size"
     When the user runs "jolt build jolt.lib jolt.cli"
     Then the compiles of "a.cpp" and "main.cpp" run again, with new fingerprints
 
   @DSL-020-S05
   Scenario: A preset used from another directory keeps its paths
-    Given the preset "jolt.cxx" also sets incpaths = ["include"]
+    Given the preset "jolt.cxx" also sets cxx.incpaths = ["include"]
     And "third_party/jolt.build" has a task "gopp" with use rule.cxx.library and use preset.jolt.cxx
     When the task "gopp" is evaluated
     Then its compiles get the include path "include", relative to the workspace root, not "third_party/include"
 
   @DSL-020-S06
   Scenario: Presets apply in order and can use presets
-    Given a preset "jolt.strict" with use preset.jolt.cxx and cxxflags += ["-Werror"]
+    Given a preset "jolt.strict" with use preset.jolt.cxx and cxx.flags += ["-Werror"]
     And "jolt.lib" uses preset.jolt.strict instead of preset.jolt.cxx
     When the task "jolt.lib" is evaluated
     Then its compile of "a.cpp" has std "c++26" and the flags ["-freflection", "-Werror"]

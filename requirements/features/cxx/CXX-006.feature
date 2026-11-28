@@ -9,8 +9,8 @@ Feature: Build C++20 named modules, ordering compiles by what a scan of each sou
       """
       task net {
         use rule.cxx.library
-        modules = true
-        sources = ["net.cppm", "socket.cpp", "util.cpp"]
+        cxx.modules = true
+        cxx.sources = ["net.cppm", "socket.cpp", "util.cpp"]
       }
       """
     And "net/net.cppm" starts with "export module net;"
@@ -27,7 +27,7 @@ Feature: Build C++20 named modules, ordering compiles by what a scan of each sou
 
   @CXX-006-S02
   Scenario: A dependent's compile waits only for the module it imports
-    Given "app/jolt.build" has a task "app" with use rule.cxx.executable, modules = true, requires = [net] and sources = ["main.cpp"]
+    Given "app/jolt.build" has a task "app" with use rule.cxx.executable, cxx.modules = true, requires = [net] and cxx.sources = ["main.cpp"]
     And "app/main.cpp" contains "import net;"
     And no artifact of "net" is cached
     When the user runs "jolt build app@linux-amd64-gcc"
@@ -98,20 +98,20 @@ Feature: Build C++20 named modules, ordering compiles by what a scan of each sou
 
   @CXX-006-S11
   Scenario: Modules need C++20 or later
-    Given "net" sets cxx_std = "c++17"
+    Given "net" sets cxx.std = "c++17"
     When the user runs "jolt build net@linux-amd64-gcc"
     Then the build fails before any job runs
-    And the error names the task "net" and cxx_std
+    And the error names the task "net" and cxx.std
 
   @CXX-006-S12
   Scenario: Importing a module built with another C++ standard fails
-    Given "net" sets cxx_std = "c++23" and "app" imports "net" with cxx_std = "c++20"
+    Given "net" sets cxx.std = "c++23" and "app" imports "net" with cxx.std = "c++20"
     When the user runs "jolt build app@linux-amd64-gcc"
     Then the build fails
     And the error names "app/main.cpp", the task "app", the module "net", the dependency "net", "c++23" and "c++20"
 
   @CXX-006-S13
   Scenario: Without modules nothing is scanned
-    Given "lib/jolt.build" has a task "lib" with use rule.cxx.library and sources = ["a.cpp"], without modules
+    Given "lib/jolt.build" has a task "lib" with use rule.cxx.library and cxx.sources = ["a.cpp"], without modules
     When the user runs "jolt build lib@linux-amd64-gcc"
     Then no cxx.scan job is part of the build

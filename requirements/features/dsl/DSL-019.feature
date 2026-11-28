@@ -9,9 +9,9 @@ Feature: Define a task from another task with task <name> : <base>
       """
       task jolt.cli {
         use rule.cxx.executable
-        requires = [jolt.lib]
-        sources  = glob("src/*.cpp")
-        defines  = ["JOLT_CLI"]
+        requires    = [jolt.lib]
+        cxx.sources = glob("src/*.cpp")
+        cxx.defines = ["JOLT_CLI"]
       }
 
       task jolt.cli.cppcheck : jolt.cli {
@@ -33,7 +33,7 @@ Feature: Define a task from another task with task <name> : <base>
 
   @DSL-019-S03
   Scenario: Values can be replaced or extended
-    Given the body of jolt.cli.cppcheck also has defines += ["CPPCHECK"] and sources = ["src/main.cpp"]
+    Given the body of jolt.cli.cppcheck also has cxx.defines += ["CPPCHECK"] and cxx.sources = ["src/main.cpp"]
     When the task "jolt.cli.cppcheck" is evaluated
     Then rule.cxx.cppcheck receives the defines ["JOLT_CLI", "CPPCHECK"] and the sources ["cli/src/main.cpp"]
 

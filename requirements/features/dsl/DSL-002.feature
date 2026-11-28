@@ -7,7 +7,7 @@ Feature: Check types during evaluation
   @DSL-002-S01
   Scenario: A value of the wrong type is rejected
     Given a task "lib" that uses a rule whose param "sources" has type list<path>
-    And line 4 of "lib/jolt.build" is "  sources = true"
+    And line 4 of "lib/jolt.build" is "  cxx.sources = true"
     When the user runs "jolt build lib"
     Then the build fails
     And the error names "lib/jolt.build", line 4, the expected type "list<path>" and the actual type "bool"
@@ -20,7 +20,7 @@ Feature: Check types during evaluation
 
   @DSL-002-S03
   Scenario: A path that escapes the workspace is rejected
-    Given line 5 of "lib/jolt.build" is "  sources = [\"../../outside.cpp\"]"
+    Given line 5 of "lib/jolt.build" is "  cxx.sources = [\"../../outside.cpp\"]"
     And "lib" is directly below the workspace root
     When the user runs "jolt build lib"
     Then the build fails

@@ -9,8 +9,8 @@ Feature: Build a static or shared C/C++ library with rule.cxx.library
       """
       task lib {
         use rule.cxx.library
-        sources = glob("src/*.cpp")
-        headers = glob("include/**/*.h")
+        cxx.sources = glob("src/*.cpp")
+        cxx.headers = glob("include/**/*.h")
         export headers {
           incpaths = ["include"]
           defines  = ["LIB_API=1"]
@@ -32,15 +32,15 @@ Feature: Build a static or shared C/C++ library with rule.cxx.library
       | windows-amd64-msvc  | lib.lib  |
 
   @CXX-002-S02
-  Scenario: A shared library is built when shared = true
-    Given the task "lib" also sets shared = true
+  Scenario: A shared library is built when cxx.shared = true
+    Given the task "lib" also sets cxx.shared = true
     When the user runs "jolt build lib@linux-amd64-gcc"
     Then the shared artifact of "lib" holds "liblib.so" with soname "liblib.so"
     And every compile of "lib" is position-independent
 
   @CXX-002-S03
   Scenario: A shared library on Windows exports every symbol by default
-    Given the task "lib" also sets shared = true and its code has no export markers
+    Given the task "lib" also sets cxx.shared = true and its code has no export markers
     When the user runs "jolt build lib@windows-amd64-msvc"
     Then the shared artifact of "lib" holds "lib.dll" and its import library "lib.lib"
     And "lib.dll" exports every global function of "a.cpp" and "b.cpp"
@@ -59,7 +59,7 @@ Feature: Build a static or shared C/C++ library with rule.cxx.library
   @CXX-002-S06
   Scenario: The language follows the extension unless a file block sets it
     Given "lib/src" also contains "c.c" and "gen.inc"
-    And the task "lib" has file "src/gen.inc" { language = "c++" }
+    And the task "lib" has file "src/gen.inc" { cxx.language = "c++" }
     When the task "lib" is evaluated
     Then "c.c" is compiled as C with -std=c17 and "gen.inc" as C++ with -std=c++20
 
@@ -71,7 +71,7 @@ Feature: Build a static or shared C/C++ library with rule.cxx.library
 
   @CXX-002-S08
   Scenario: A shared library hides its static dependencies
-    Given the task "lib" sets shared = true and requires a static library "base"
+    Given the task "lib" sets cxx.shared = true and requires a static library "base"
     And a task "app" that requires "lib"
     When the task "app" is evaluated
     Then "app" sees the shared artifact of "lib"
@@ -79,7 +79,7 @@ Feature: Build a static or shared C/C++ library with rule.cxx.library
 
   @CXX-002-S09
   Scenario: A shared library names the shared libraries it needs at run time
-    Given the task "lib" sets shared = true and requires a shared library "net", which requires a shared library "zip"
+    Given the task "lib" sets cxx.shared = true and requires a shared library "net", which requires a shared library "zip"
     When the task "lib" is evaluated
     Then the runtime of the shared artifact of "lib" is "libnet.so" and "libzip.so"
 

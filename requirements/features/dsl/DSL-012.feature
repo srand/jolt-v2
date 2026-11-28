@@ -10,21 +10,21 @@ Feature: Set values for specific source files
       """
       task net {
         use rule.cxx.library
-        sources = glob("src/**/*.cpp")
-        defines = ["NET_STATIC"]
+        cxx.sources = glob("src/**/*.cpp")
+        cxx.defines = ["NET_STATIC"]
 
         file "src/fast_path.cpp" {
-          defines  += ["NET_FAST"]
-          cxxflags += ["-O3"]
+          cxx.defines += ["NET_FAST"]
+          cxx.flags   += ["-O3"]
         }
-        file "src/legacy/*.cpp" { defines += ["LEGACY_API"] }
+        file "src/legacy/*.cpp" { cxx.defines += ["LEGACY_API"] }
       }
       """
 
   @DSL-012-S01
   Scenario: Only the named file gets the extra values
     When the task "net" is evaluated
-    Then the compile job for "net/src/fast_path.cpp" has defines ["NET_STATIC", "NET_FAST"] and cxxflags containing "-O3"
+    Then the compile job for "net/src/fast_path.cpp" has defines ["NET_STATIC", "NET_FAST"] and flags containing "-O3"
     And the compile job for "net/src/a.cpp" has defines ["NET_STATIC"]
 
   @DSL-012-S02
@@ -41,13 +41,13 @@ Feature: Set values for specific source files
 
   @DSL-012-S04
   Scenario: Several matching blocks apply in written order
-    Given "net/jolt.build" also contains file "src/legacy/old.cpp" { defines = ["ONLY_OLD"] } after the legacy block
+    Given "net/jolt.build" also contains file "src/legacy/old.cpp" { cxx.defines = ["ONLY_OLD"] } after the legacy block
     When the task "net" is evaluated
     Then the compile job for "net/src/legacy/old.cpp" has defines ["ONLY_OLD"]
 
   @DSL-012-S05
   Scenario: A pattern that matches no source is an error
-    Given line 8 of "net/jolt.build" is "  file \"src/fastpath.cpp\" { defines += [\"X\"] }"
+    Given line 8 of "net/jolt.build" is "  file \"src/fastpath.cpp\" { cxx.defines += [\"X\"] }"
     When the user runs "jolt build net"
     Then the build fails
     And the error names the pattern "src/fastpath.cpp" and "net/jolt.build" line 8
@@ -63,20 +63,20 @@ Feature: Set values for specific source files
   @DSL-012-S07
   Scenario: Generated files can be matched
     Given the task "api" uses rule.protobuf and rule.cxx.library with protos ["proto/a.proto"]
-    And "api/jolt.build" contains file "*.pb.cc" { cxxflags += ["-Wno-unused"] }
+    And "api/jolt.build" contains file "*.pb.cc" { cxx.flags += ["-Wno-unused"] }
     When the task "api" is evaluated
-    Then the compile job for the generated "a.pb.cc" has cxxflags containing "-Wno-unused"
+    Then the compile job for the generated "a.pb.cc" has flags containing "-Wno-unused"
 
   @DSL-012-S08
   Scenario: A component's file block reaches its generated tasks
     Given a component "net" using class.cxx_component and class.clang_tidy, with sources glob("src/*.cpp")
-    And the component contains file "src/fast_path.cpp" { defines += ["NET_FAST"] }
+    And the component contains file "src/fast_path.cpp" { cxx.defines += ["NET_FAST"] }
     When the workspace is evaluated
     Then the jobs for "net/src/fast_path.cpp" in both "net" and "net.tidy" have "NET_FAST" in their defines
 
   @DSL-012-S09
   Scenario: A component's file block that matches nothing is an error
-    Given the component "net" contains file "src/fastpath.cpp" { defines += ["X"] } on line 4 of "net/jolt.build"
+    Given the component "net" contains file "src/fastpath.cpp" { cxx.defines += ["X"] } on line 4 of "net/jolt.build"
     And no task the component generates has a source matching "src/fastpath.cpp"
     When the workspace is evaluated
     Then evaluation fails with an error naming the pattern "src/fastpath.cpp" and "net/jolt.build" line 4

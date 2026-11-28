@@ -17,8 +17,8 @@ Feature: Write rules that declare jobs and compose within a task
             run     = ["${protoc}", "--cpp_out=${out}", p]
           }
         }
-        provides sources += outputs(".pb.cc")
-        provides headers += outputs(".pb.h")
+        provides cxx.sources += outputs(".pb.cc")
+        provides cxx.headers += outputs(".pb.h")
       }
       """
     And "api/proto" contains "a.proto" and "b.proto"
@@ -33,22 +33,22 @@ Feature: Write rules that declare jobs and compose within a task
   Scenario: Provided outputs feed the next rule
     Given the task "api" uses rule.protobuf and then rule.cxx.library
     When the task "api" is evaluated
-    Then the sources that rule.cxx.library receives include "a.pb.cc" and "b.pb.cc"
+    Then the cxx.sources that rule.cxx.library receives include "a.pb.cc" and "b.pb.cc"
 
   @DSL-008-S03
   Scenario: Values in a use block are seen only by that rule
-    Given the task "api" sets defines = ["API"]
-    And has use rule.cxx.library { defines += ["EXTRA"] }
-    And has use rule.clang_tidy
+    Given the task "api" sets cxx.defines = ["API"]
+    And has use rule.cxx.library { cxx.defines += ["EXTRA"] }
+    And has use rule.clang_tidy, which declares param cxx.defines: list<string>
     When the task "api" is evaluated
-    Then rule.cxx.library receives defines ["API", "EXTRA"]
-    And rule.clang_tidy receives defines ["API"]
+    Then rule.cxx.library receives cxx.defines ["API", "EXTRA"]
+    And rule.clang_tidy receives cxx.defines ["API"]
 
   @DSL-008-S04
   Scenario: Assignment order doesn't matter
-    Given the task "api" assigns sources after its use lines
+    Given the task "api" assigns cxx.sources after its use lines
     When the task "api" is evaluated
-    Then the result is the same as when sources is assigned before its use lines
+    Then the result is the same as when cxx.sources is assigned before its use lines
 
   @DSL-008-S05
   Scenario: An undeclared name is an error
@@ -117,3 +117,24 @@ Feature: Write rules that declare jobs and compose within a task
     When the task using the rule is built
     Then every file the tarball holds is in the job's artifact, below "sdk/"
     And a job that has the input "sdk/" of that job reads all of them
+
+  @DSL-008-S14
+  Scenario: A use block sets a rule's prefixed params by their short names
+    Given "lib/jolt.build" contains:
+      """
+      task lib {
+        use rule.cxx.library {
+          sources  = ["a.cpp"]
+          defines += ["LIB"]
+        }
+        cxx.defines = ["API"]
+      }
+      """
+    When the task "lib" is evaluated
+    Then rule.cxx.library receives cxx.sources ["lib/a.cpp"] and cxx.defines ["API", "LIB"]
+
+  @DSL-008-S15
+  Scenario: A short name outside a use block is an unknown name
+    Given the task "lib" uses rule.cxx.library and sets sources = ["a.cpp"] on line 3 of "lib/jolt.build"
+    When the task "lib" is evaluated
+    Then evaluation fails with an error naming "sources" and "lib/jolt.build" line 3, since no rule used by the task declares it

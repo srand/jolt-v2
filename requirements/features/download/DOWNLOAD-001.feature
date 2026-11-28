@@ -11,9 +11,9 @@ Feature: Download a file pinned by its SHA-256 with rule.http.get or rule.http.p
       """
       task protobuf_src {
         use rule.http.get
-        url    = "https://files.example/protobuf-cpp-3.21.12.tar.gz"
-        sha256 = "4eab9b524aa5913c6fffb20b2a8abf5ef7f95a80bc0701f3a6dbb4c607f73460"
-        strip  = 1
+        http.url    = "https://files.example/protobuf-cpp-3.21.12.tar.gz"
+        http.sha256 = "4eab9b524aa5913c6fffb20b2a8abf5ef7f95a80bc0701f3a6dbb4c607f73460"
+        http.strip  = 1
       }
       """
 
@@ -59,8 +59,8 @@ Feature: Download a file pinned by its SHA-256 with rule.http.get or rule.http.p
     Then the build succeeds and the download artifact of "protobuf_src" holds "tree/CMakeLists.txt"
 
   @DOWNLOAD-001-S07
-  Scenario: With redirect = "error" a redirect fails the job
-    Given "protobuf_src" sets redirect = "error"
+  Scenario: With http.redirect = "error" a redirect fails the job
+    Given "protobuf_src" sets http.redirect = "error"
     And "files.example" answers "/protobuf-cpp-3.21.12.tar.gz" with status 302 and Location "https://mirror.example/p.tar.gz"
     When the user runs "jolt build protobuf_src"
     Then the build fails
@@ -69,7 +69,7 @@ Feature: Download a file pinned by its SHA-256 with rule.http.get or rule.http.p
   @DOWNLOAD-001-S08
   Scenario: A plain http url is fetched and its hash checked
     Given "files.example" also serves the file over plain HTTP
-    And "protobuf_src" sets url = "http://files.example/protobuf-cpp-3.21.12.tar.gz"
+    And "protobuf_src" sets http.url = "http://files.example/protobuf-cpp-3.21.12.tar.gz"
     When the user runs "jolt build protobuf_src"
     Then the http job of "protobuf_src" sends a GET request for "http://files.example/protobuf-cpp-3.21.12.tar.gz"
     And the build succeeds because the response body's SHA-256 is "4eab9b524aa5913c6fffb20b2a8abf5ef7f95a80bc0701f3a6dbb4c607f73460"
@@ -84,16 +84,16 @@ Feature: Download a file pinned by its SHA-256 with rule.http.get or rule.http.p
   @DOWNLOAD-001-S10
   Scenario: A file kept as it is, without unpacking
     Given "files.example" serves "/LICENSE" with SHA-256 "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
-    And a task "license" with use rule.http.get, url = "https://files.example/LICENSE", sha256 set to that hash and extract = false
+    And a task "license" with use rule.http.get, http.url = "https://files.example/LICENSE", sha256 set to that hash and http.extract = false
     When the user runs "jolt build license"
     Then the download artifact of "license" has dir "file/" and file "file/LICENSE" with the served bytes
 
   @DOWNLOAD-001-S11
   Scenario: Unpacking a file that isn't a known archive is an evaluation error
-    Given a task "license" with use rule.http.get and url = "https://files.example/LICENSE", without extract = false
+    Given a task "license" with use rule.http.get and http.url = "https://files.example/LICENSE", without http.extract = false
     When the user runs "jolt build license"
     Then the build fails before any job runs
-    And the error names the task "license", the filename "LICENSE", the extensions ".tar", ".tar.gz", ".tgz" and ".zip", and says to set extract = false
+    And the error names the task "license", the filename "LICENSE", the extensions ".tar", ".tar.gz", ".tgz" and ".zip", and says to set http.extract = false
 
   @DOWNLOAD-001-S12
   Scenario: An archive entry that leaves the tree fails the job
@@ -105,14 +105,14 @@ Feature: Download a file pinned by its SHA-256 with rule.http.get or rule.http.p
 
   @DOWNLOAD-001-S13
   Scenario: rule.http.post sends its headers and body, which are fingerprinted
-    Given a task "report" with use rule.http.post, url = "https://files.example/report.zip", headers = { "Accept" = "application/zip" }, body = "{\"week\": 47}" and the sha256 of the response
+    Given a task "report" with use rule.http.post, http.url = "https://files.example/report.zip", http.headers = { "Accept" = "application/zip" }, http.body = "{\"week\": 47}" and the sha256 of the response
     When the user runs "jolt build report"
     Then "files.example" receives a POST request for "/report.zip" with the header "Accept: application/zip" and the body "{\"week\": 47}"
-    And the fingerprint of the http job of "report" differs from its fingerprint with body = "{\"week\": 48}"
+    And the fingerprint of the http job of "report" differs from its fingerprint with http.body = "{\"week\": 48}"
 
   @DOWNLOAD-001-S14
   Scenario: A credential header is an evaluation error
-    Given "protobuf_src" sets headers = { "authorization" = "Bearer abc" }
+    Given "protobuf_src" sets http.headers = { "authorization" = "Bearer abc" }
     When the user runs "jolt build protobuf_src"
     Then the build fails before any job runs
     And the error names the task "protobuf_src" and the header "authorization"

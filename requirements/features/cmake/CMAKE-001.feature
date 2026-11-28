@@ -10,9 +10,9 @@ Feature: Build and install a CMake project with rule.cmake and use it from C/C++
       """
       task zlib {
         use rule.cmake
-        srcdir  = "src"
-        options = ["ZLIB_BUILD_EXAMPLES=OFF"]
-        libs    = ["z"]
+        cmake.srcdir  = "src"
+        cmake.options = ["ZLIB_BUILD_EXAMPLES=OFF"]
+        cmake.libs    = ["z"]
       }
       """
     And the configuration "linux-amd64-gcc" uses the gcc installed on the machine
@@ -27,7 +27,7 @@ Feature: Build and install a CMake project with rule.cmake and use it from C/C++
 
   @CMAKE-001-S02
   Scenario: A C/C++ executable compiles and links against a CMake library
-    Given "app/jolt.build" has a task "app" with use rule.cxx.executable, requires = [zlib] and sources = ["main.c"]
+    Given "app/jolt.build" has a task "app" with use rule.cxx.executable, requires = [zlib] and cxx.sources = ["main.c"]
     And "app/main.c" includes <zlib.h> and calls zlibVersion()
     When the user runs "jolt build app@linux-amd64-gcc"
     Then the compile of "main.c" gets -I with the staged "install/include" of "zlib"
@@ -36,7 +36,7 @@ Feature: Build and install a CMake project with rule.cmake and use it from C/C++
 
   @CMAKE-001-S03
   Scenario: The project is built with the configuration's toolchain and the given settings
-    Given "zlib" sets build_type = "Debug"
+    Given "zlib" sets cmake.build_type = "Debug"
     When the user runs "jolt build zlib@linux-amd64-gcc"
     Then cmake configures with -DCMAKE_BUILD_TYPE=Debug, -DCMAKE_INSTALL_LIBDIR=lib and -DBUILD_SHARED_LIBS=OFF
     And with CMAKE_C_COMPILER and CMAKE_CXX_COMPILER set to the toolchain's gcc and g++
@@ -59,7 +59,7 @@ Feature: Build and install a CMake project with rule.cmake and use it from C/C++
   @CMAKE-001-S06
   Scenario: A CMake dependency is found with find_package
     Given "third_party/png/src" holds a CMake project that calls find_package(ZLIB CONFIG REQUIRED)
-    And a task "png" with use rule.cmake, srcdir = "src", libs = ["png"] and requires = [zlib]
+    And a task "png" with use rule.cmake, cmake.srcdir = "src", cmake.libs = ["png"] and requires = [zlib]
     When the user runs "jolt build png@linux-amd64-gcc"
     Then cmake configures "png" with CMAKE_PREFIX_PATH set to the staged "install" directory of "zlib"
     And find_package finds the CMake package that "zlib" installed
@@ -73,7 +73,7 @@ Feature: Build and install a CMake project with rule.cmake and use it from C/C++
 
   @CMAKE-001-S08
   Scenario: A declared library that isn't installed fails the job
-    Given "zlib" sets libs = ["zz"]
+    Given "zlib" sets cmake.libs = ["zz"]
     When the user runs "jolt build zlib@linux-amd64-gcc"
     Then the build fails
     And the error names the cmake job of "zlib" and the missing output "install/lib/libzz.a"
@@ -103,7 +103,7 @@ Feature: Build and install a CMake project with rule.cmake and use it from C/C++
 
   @CMAKE-001-S12
   Scenario: An installed program is used as a tool
-    Given a task "protoc" with use rule.cmake and programs = ["protoc"]
+    Given a task "protoc" with use rule.cmake and cmake.programs = ["protoc"]
     And a rule with tool protoc = task protoc [config = exec] whose job runs "${protoc}"
     When a task using that rule is built
     Then the job runs the staged "install/bin/protoc" from the bin artifact of "protoc"
@@ -132,7 +132,7 @@ Feature: Build and install a CMake project with rule.cmake and use it from C/C++
   @CMAKE-001-S16
   Scenario: A downloaded source tree is built
     Given "third_party/protobuf/jolt.build" has a task "protobuf_src" with use rule.http.get whose download artifact has dir "tree/" holding protobuf's CMakeLists.txt
-    And a task "protobuf" with use rule.cmake, requires = [protobuf_src], srcdir = protobuf_src.download.dir and libs = ["protobuf"]
+    And a task "protobuf" with use rule.cmake, requires = [protobuf_src], cmake.srcdir = protobuf_src.download.dir and cmake.libs = ["protobuf"]
     When the user runs "jolt build protobuf@linux-amd64-gcc"
     Then cmake configures with the source directory set to the staged "tree" of "protobuf_src"
     And the cmake job of "protobuf" starts after the http job of "protobuf_src" has succeeded
@@ -141,7 +141,7 @@ Feature: Build and install a CMake project with rule.cmake and use it from C/C++
   @CMAKE-001-S17
   Scenario: A downloaded tree without a CMakeLists.txt fails the job
     Given the download artifact of "protobuf_src" holds no "tree/CMakeLists.txt"
-    And a task "protobuf" with use rule.cmake, requires = [protobuf_src] and srcdir = protobuf_src.download.dir
+    And a task "protobuf" with use rule.cmake, requires = [protobuf_src] and cmake.srcdir = protobuf_src.download.dir
     When the user runs "jolt build protobuf@linux-amd64-gcc"
     Then the build fails
     And the error names the cmake job of "protobuf", the staged "tree" directory and the dependency "protobuf_src"
