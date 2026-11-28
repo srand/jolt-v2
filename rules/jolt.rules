@@ -4,7 +4,9 @@
 # Nix daemon it reads the store's database directly, read-only, and needs the
 # directories below; /nix/store/.links stays empty unless the store is
 # optimised. Everything else the tests run is the test program itself
-# (tests/sandbox/helper.hpp).
+# (tests/sandbox/helper.hpp), and the builtin host programs cmake, ninja,
+# make and meson, and python3, which the tests of rule.cmake and rule.meson
+# run (CMAKE-001, CMAKE-002, MESON-001, MESON-002).
 host sh
 
 host nix-store {
@@ -17,6 +19,12 @@ host nix-store {
   ]
 }
 
+# python3, with its standard library, for the custom commands of the
+# projects that the tests of rule.cmake and rule.meson build.
+host python3 {
+  dirs = ["../lib/python3*"]
+}
+
 # Runs Jolt's unit tests, the program jolt.tests builds. The job fails if a
 # test fails; gtest_filter selects tests as googletest's --gtest_filter does.
 rule jolt.unittests {
@@ -24,6 +32,11 @@ rule jolt.unittests {
   tool tests = task jolt.tests
   use host.sh
   use host.nix-store
+  use host.cmake
+  use host.ninja
+  use host.make
+  use host.meson
+  use host.python3
   job {
     outputs = ["report.xml"]
     # Some tests run jobs side by side.
