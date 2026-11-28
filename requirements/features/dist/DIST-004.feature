@@ -1,0 +1,90 @@
+@DIST-004
+Feature: Run, configure, restart and observe the scheduler server
+  As a cluster operator
+  I want to run the scheduler as one container from one configuration file, and redeploy it at any time
+  So that remote builds have a scheduler, and a redeploy never fails anyone's build
+
+  Background:
+    Given a Linux host with "/etc/jolt/scheduler.conf" naming the certificate "/etc/jolt/tls/sched.pem", the key "/etc/jolt/tls/sched.key" and the token store "/var/lib/jolt/scheduler"
+    And the certificate is issued for "sched.example" by the private CA in "certs/company-ca.pem"
+    And the token store holds a ci token and a worker token
+
+  @DIST-004-S01
+  Scenario: The scheduler starts from its configuration file
+    When the operator runs "jolt scheduler"
+    Then it logs one line naming its version, the listen address ":9091" and that it is ready
+    And a client with the ci token can open a build at "https://sched.example:9091"
+    And a connection that offers only TLS 1.2 is refused
+
+  @DIST-004-S02
+  Scenario: An unknown setting stops the scheduler
+    Given "/etc/jolt/scheduler.conf" has the setting "listen_adress"
+    When the operator runs "jolt scheduler"
+    Then it exits with a non-zero code and an error naming "/etc/jolt/scheduler.conf" and "listen_adress"
+
+  @DIST-004-S03
+  Scenario: Command-line options override the file
+    When the operator runs "jolt scheduler --listen :9443"
+    Then it logs that it listens on ":9443"
+
+  @DIST-004-S04
+  Scenario: A listen address in use stops the scheduler
+    Given another process listens on port 9091
+    When the operator runs "jolt scheduler"
+    Then it exits with a non-zero code and an error naming ":9091" and that the address is in use
+
+  @DIST-004-S05
+  Scenario: A client resubmits its build after a scheduler restart
+    Given "jolt build --remote app" has sent 100 jobs to the scheduler, of which 40 have succeeded
+    When the scheduler is restarted
+    Then the client's attach to its build is refused as not found
+    And the client opens a new build with the 60 jobs that aren't final
+    And the build succeeds without running any of the 40 jobs again
+
+  @DIST-004-S06
+  Scenario: Workers register again after a restart and late results are ignored
+    Given worker "w1" is running a job of build "b1"
+    When the scheduler is restarted
+    Then "w1" registers again with the new scheduler
+    And the result "w1" reports for the job of "b1" is ignored
+    And the artifact "w1" uploaded for it stays in the shared cache
+
+  @DIST-004-S07
+  Scenario: A client that reconnects within the retention gets what it missed
+    Given a remote build whose client loses its connection while 3 jobs finish
+    When the client attaches to the build again 30 seconds later
+    Then it receives the results of those 3 jobs
+    And the build continues
+
+  @DIST-004-S08
+  Scenario: A build whose client stays away longer than the retention is stopped
+    Given a remote build with 2 running jobs and 10 ready jobs whose client lost its connection
+    When 180 seconds pass without the client attaching
+    Then the 10 ready jobs are cancelled
+    And the 2 running jobs finish and their artifacts are published to the shared cache
+    And an attach to the build is refused as not found
+
+  @DIST-004-S09
+  Scenario: Stopping the scheduler ends every stream so that clients resubmit
+    Given a remote build is running
+    When the scheduler receives SIGTERM
+    Then it exits with code 0
+    And the client sees its stream end as unavailable and resubmits the build once a scheduler is running again
+
+  @DIST-004-S10
+  Scenario: The log shows what the scheduler does, but never a token
+    Given a worker registers with the worker token and a client opens a build with the ci token
+    And a client with a revoked token tries to open a build
+    When the operator reads the scheduler's log
+    Then it has a line for the worker's registration naming its OS, architecture, CPUs and toolchains
+    And a line for the build naming its id, the ci token's id, role "ci" and its priority
+    And a line for the refused request naming the revoked token's id
+    And no token appears in the log
+
+  @DIST-004-S11
+  Scenario: The scheduler runs as a container with only its mounted files
+    Given the scheduler's container image for linux/amd64
+    And the configuration file, the certificate and key, and the token store directory are mounted into it
+    When the container starts
+    Then the scheduler logs that it is ready
+    And after the container is replaced by a new one with the same mounts, the same tokens are accepted
