@@ -86,3 +86,18 @@ Feature: Share artifacts between builds through the shared cache
     When 30 seconds have passed since the client marked it unreachable
     Then the client's next lookup goes to the shared cache
     And the client prints one line saying the shared cache is reachable again
+
+  @CACHE-002-S12
+  Scenario: A refused token makes the shared cache unreachable
+    Given the client's token was revoked on the shared cache
+    When the user runs "jolt build app"
+    Then the build looks up artifacts only in the local cache and succeeds
+    And the client prints exactly one warning naming "https://cache.example:9090" and saying the token was refused
+    And the warning doesn't contain the token
+
+  @CACHE-002-S13
+  Scenario: A file corrupted in the shared cache's storage is never served
+    Given the shared cache holds the artifact of "lib" and one of its files was changed on the server's disk
+    When a client looks up and downloads that artifact
+    Then the server answers as if it didn't hold it
+    And the client builds "lib" again

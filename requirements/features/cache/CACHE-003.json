@@ -3,7 +3,7 @@
   "title": "Run the shared cache server from one configuration file, in a container",
   "type": "functional",
   "priority": "high",
-  "status": "draft",
+  "status": "approved",
   "intent": "Cluster operators run the shared cache (CACHE-002) as a single Linux container from one configuration file, know when it is ready to serve, can stop or restart it without losing published artifacts or ever exposing a partial upload, and can diagnose refused requests from its log without the log ever holding a token.",
   "preconditions": [],
   "rules": [
@@ -43,7 +43,8 @@
   ],
   "decisions": [
     "ADR-0010",
-    "ADR-0011"
+    "ADR-0011",
+    "ADR-0013"
   ],
   "verification": {
     "required": [
@@ -53,17 +54,5 @@
     ],
     "notes": "Security: no clear-text listener; no token or key in the log; storage directory mode 0700."
   },
-  "open_questions": [
-    "Command: is the server started with `jolt cache serve` (one jolt binary, ADR-0011, which SEC-001's `jolt token` on the server host already implies) or a separate program such as `jolt-cache`? Recommendation: `jolt cache serve`, and later `jolt scheduler serve` for the scheduler.",
-    "Health check: `jolt cache check` does only a verified TLS handshake, so SEC-INV-001 ('every request is authenticated') needs no exception. Alternatives: an authenticated Health RPC (needs a token inside the container), the standard grpc.health.v1 service (x/grpc doesn't port it, and it would be unauthenticated), or a clear-text HTTP port (forbidden by SEC-001). Recommendation: the TLS handshake check.",
-    "Configuration file: location /etc/jolt/cache.conf, the block syntax of DIST-002, and the setting names (listen, storage, cert, key, tokens, size_limit). Recommendation: as written, with the block named `cache_server`.",
-    "Default listen address :9090, taken from the examples in CACHE-002 and SEC-001. Recommendation: keep it.",
-    "Token store location and how `jolt token` finds it (SEC-001 doesn't say). Recommendation: the `tokens` setting, default <storage>/token-store, and `jolt token --config /etc/jolt/cache.conf ...`, defaulting to the cache's configuration file.",
-    "Should the hold renewal interval and expiry (domain/README.md: 'configurable defaults') be server settings? Recommendation: the expiry (5 minutes) is a server setting; the renewal interval belongs to the client.",
-    "Log format: plain text lines or JSON lines, and log levels. Recommendation: plain text, one line per event, no levels in the first release.",
-    "Shutdown grace period of 30 s for calls in progress, matching neither the worker's (time limits of its jobs) nor anything else in the requirements. Recommendation: 30 s, configurable.",
-    "Container image: who builds it (legacy Jolt's build.jolt, the new jolt.build, or a Containerfile), its name and base image, and the uid it runs as. Recommendation: a minimal image built by legacy Jolt from the static jolt binary, named jolt, running as uid 65532.",
-    "Should the server also log every successful request, or only refused ones and publications? Recommendation: only those listed, to keep the log usable at 5,000 lookups per second.",
-    "Metrics (hit rate, storage use, evictions): not required by any requirement; leave out of the first release? Recommendation: leave out."
-  ]
+  "open_questions": []
 }

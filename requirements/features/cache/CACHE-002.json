@@ -19,8 +19,10 @@
     "An upload under a fingerprint the server already holds leaves the stored artifact unchanged, and the upload counts as succeeded (CACHE-INV-003). When several uploads of one fingerprint arrive at once, exactly one copy is kept.",
     "The server keeps at most 16 include records per base fingerprint, dropping the least recently added or matched one first (IDENT-002).",
     "The shared cache's size limit is 80% of the size of the file system that holds its storage, and it is configurable. An artifact or include record is used when it is uploaded, looked up with a hit or downloaded. When the cache is over its size limit, it evicts the least recently used unheld artifacts and include records until it is under the limit again. If held artifacts alone keep it over the limit, it stays over the limit until they are released.",
-    "The shared cache is unreachable for a client or worker when a connection or TLS handshake fails, a request gets no answer within 10 s, or the server answers with a server error. While it is unreachable, lookups count as misses and nothing is uploaded or held; artifacts that would have been uploaded stay in the local cache only.",
-    "After the shared cache becomes unreachable, the client treats it as unreachable for 30 s and then tries it again. It prints one warning per build naming the cache url when the cache first becomes unreachable, and one line when it is reachable again. An unreachable shared cache never fails a job or the build."
+    "The shared cache is unreachable for a client or worker when a connection or TLS handshake fails, a request gets no answer within 10 s (for a streamed upload or download: no message for 10 s), or the server answers with a server error. While it is unreachable, lookups count as misses and nothing is uploaded or held; artifacts that would have been uploaded stay in the local cache only.",
+    "A shared cache that refuses the client's or worker's token on a read, as unauthenticated or permission denied, counts as unreachable, and the warning says the token was refused, naming the cache url but never the token (SEC-001).",
+    "After the shared cache becomes unreachable, the client treats it as unreachable for 30 s and then tries it again. It prints one warning per build naming the cache url when the cache first becomes unreachable, and one line when it is reachable again. An unreachable shared cache never fails a job or the build.",
+    "The server checks the BLAKE3 hash of every file it reads from its own storage before sending it. A file that doesn't match makes its artifact corrupt: the server removes the artifact and answers as if it didn't hold it, so that the client rebuilds it (CACHE-001)."
   ],
   "invariants": [
     "CACHE-INV-001",
@@ -40,20 +42,26 @@
     "CACHE-002-S08",
     "CACHE-002-S09",
     "CACHE-002-S10",
-    "CACHE-002-S11"
+    "CACHE-002-S11",
+    "CACHE-002-S12",
+    "CACHE-002-S13"
   ],
-  "contracts": [],
+  "contracts": [
+    "contracts/cache.proto"
+  ],
   "decisions": [
     "ADR-0005",
     "ADR-0006",
     "ADR-0009",
-    "ADR-0010"
+    "ADR-0010",
+    "ADR-0013"
   ],
   "verification": {
     "required": [
       "acceptance",
       "integration",
-      "security"
+      "security",
+      "contract"
     ]
   },
   "open_questions": []

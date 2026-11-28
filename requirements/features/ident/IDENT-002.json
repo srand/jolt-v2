@@ -38,7 +38,9 @@
     "IDENT-002-S08",
     "IDENT-002-S09"
   ],
-  "contracts": [],
+  "contracts": [
+    "contracts/cache.proto"
+  ],
   "decisions": [
     "ADR-0006",
     "ADR-0007",
@@ -48,7 +50,8 @@
     "required": [
       "acceptance",
       "unit",
-      "integration"
+      "integration",
+      "contract"
     ]
   },
   "open_questions": []

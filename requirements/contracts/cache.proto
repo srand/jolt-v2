@@ -2,17 +2,14 @@
 //
 // requirements: [CACHE-002, SEC-001, DIST-001, DIST-003, IDENT-002]
 //
-// DRAFT. This contract is a proposal that has not been approved. CACHE-002
-// doesn't reference it yet; see the open questions of CACHE-003 and the
-// notes below. Nothing here may be implemented until it is approved.
-//
 // Two services share one TLS listener:
 //
 // - Cache: artifacts by fingerprint, holds and include records
 //   (CACHE-002, IDENT-002).
 // - ObjectStore: content-addressed objects by BLAKE3 digest: the files and
 //   tree objects of workspace trees (DIST-001, DIST-003), and the files of
-//   artifacts, which DIST-003 stores as trees in the same format.
+//   artifacts, which DIST-003 stores as trees in the same format
+//   (TreeObject, at the end of this file).
 //
 // Transport and authentication (SEC-001, SEC-INV-001):
 //
@@ -46,14 +43,16 @@
 //   UNAVAILABLE         the server is starting or stopping.
 //   INTERNAL            any other server fault.
 //
-// Which of these make the shared cache "unreachable" for a client (CACHE-002:
-// "a server error") is an open question; the proposal is UNAVAILABLE,
-// INTERNAL, UNKNOWN, DATA_LOSS and DEADLINE_EXCEEDED.
+// UNAVAILABLE, INTERNAL, UNKNOWN, DATA_LOSS and DEADLINE_EXCEEDED make the
+// shared cache unreachable for a client (CACHE-002's "server error").
+// RESOURCE_EXHAUSTED fails the upload only. UNAUTHENTICATED and
+// PERMISSION_DENIED on a read make it unreachable with a warning that the
+// token was refused (CACHE-002).
 //
 // Sizes: artifacts and their files go up to 10 GB (principles.md). No
 // message is larger than 4 MiB, gRPC's default limit: unary batches carry at
 // most 3 MiB of object content in total, and larger objects are streamed in
-// chunks of at most 1 MiB (proposed values).
+// chunks of at most 1 MiB.
 //
 // Digests and fingerprints are the raw 32 bytes of a BLAKE3-256 hash
 // (ADR-0009, IDENT-001), never hex.
@@ -121,7 +120,7 @@ service Cache {
 
 message LookupRequest {
   bytes build_id = 1;
-  repeated LookupEntry entries = 2;  // at most 1024 (proposed)
+  repeated LookupEntry entries = 2;  // at most 1024
 }
 
 message LookupEntry {
@@ -215,7 +214,7 @@ message GetIncludeRecordsResponse {
 }
 
 message AddIncludeRecordsRequest {
-  repeated NewIncludeRecord records = 1;  // at most 1024 (proposed)
+  repeated NewIncludeRecord records = 1;  // at most 1024
 }
 
 message NewIncludeRecord {
@@ -284,7 +283,7 @@ enum ObjectKind {
 
 message FindMissingRequest {
   bytes build_id = 1;
-  repeated bytes digests = 2;  // at most 4096 (proposed)
+  repeated bytes digests = 2;  // at most 4096
 }
 
 message FindMissingResponse {
@@ -334,4 +333,40 @@ message ReadObjectRequest {
 
 message ReadObjectResponse {
   bytes data = 1;  // the next chunk, at most 1 MiB
+}
+
+// The content of a tree object: one directory of a workspace tree or of an
+// artifact (DIST-001, DIST-003), stored in the ObjectStore under the BLAKE3
+// digest of exactly these bytes. So that the same directory has the same
+// digest on every machine, a tree object is encoded deterministically:
+// fields in field-number order, every field written only when it isn't its
+// default, no unknown fields, and entries sorted by name in UTF-8 byte order
+// with no two entries of the same name. A server or client that receives a
+// tree object breaking these rules refuses it as undecodable
+// (INVALID_ARGUMENT). Names are single path elements: not empty, not "." or
+// "..", and without "/" or NUL.
+// requirements: [DIST-001, DIST-003, CACHE-002]
+message TreeObject {
+  repeated TreeEntry entries = 1;
+}
+
+message TreeEntry {
+  enum Kind {
+    KIND_UNSPECIFIED = 0;
+    KIND_FILE = 1;
+    KIND_EXECUTABLE = 2;
+    KIND_DIRECTORY = 3;
+    KIND_SYMLINK = 4;
+  }
+  string name = 1;
+  Kind kind = 2;
+  // The BLAKE3 digest of the file's content, or of the directory's tree
+  // object; empty for a symbolic link.
+  bytes digest = 3;
+  // The file's bytes, or those of every file below the directory.
+  uint64 size = 4;
+  // 1 for a file; for a directory, its tree object and every object below.
+  uint64 objects = 5;
+  // A symbolic link's target string, never followed (IDENT-001).
+  string target = 6;
 }

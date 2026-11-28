@@ -43,7 +43,9 @@
     "DIST-001-S10",
     "DIST-001-S11"
   ],
-  "contracts": [],
+  "contracts": [
+    "contracts/cache.proto"
+  ],
   "decisions": [
     "ADR-0004",
     "ADR-0005",
@@ -56,7 +58,8 @@
       "acceptance",
       "integration",
       "security",
-      "performance"
+      "performance",
+      "contract"
     ]
   },
   "open_questions": []
