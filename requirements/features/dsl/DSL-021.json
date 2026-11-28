@@ -1,0 +1,51 @@
+{
+  "id": "DSL-021",
+  "title": "A rule adds its generated outputs to a named artifact that another rule of the same task defines",
+  "type": "functional",
+  "priority": "medium",
+  "status": "draft",
+  "intent": "A recipe author who writes a code-generating rule (for example C++ from .proto files) used before rule.cxx.library in one task can make the generated headers' directory part of the library's exported headers from inside that rule, so that tasks requiring the library include them with one use line and no helper rule or helper param.",
+  "preconditions": [
+    "A task uses a rule that generates files (DSL-008) and a rule that defines a named artifact (DSL-009), such as rule.cxx.library and its headers artifact (CXX-002), typically the generating rule first so that it can also provide sources and headers to the other."
+  ],
+  "rules": [
+    "In a rule, provides exports.<artifact>.<field> += <list> adds <list> to the field <field> of the task's named artifact <artifact> (DSL-009), whichever rule of the task defines that artifact, whether it is used before or after this rule. outputs(<ext>) (DSL-008) can be part of <list>, so a rule can add its generated outputs: provides exports.headers.incpaths += outputs(\"gen/\").",
+    "A rule's contributions to an artifact are applied right after the export block of the rule that defines the artifact and after the task's own export blocks for it (DSL-009), in the order of the contributing rules' use lines, so that a task's export headers { incpaths = [...] } doesn't drop them and the defining rule's later statements see them: rule.cxx.library's compiles get them through exports.headers (CXX-002).",
+    "A contributed value is converted to the field's declared type as a value of a task's export block is (DSL-009): a string in a list<path> field becomes a path relative to the contributing rule's task's recipe directory, and outputs() gives paths of the contributing rule's job outputs.",
+    "provides exports.<artifact>.<field> only adds: provides exports.<artifact>.<field> = <value> is an evaluation error naming the location and saying that a rule can only add (+=) to another rule's artifact.",
+    "provides exports.<artifact>.<field> doesn't change any param: the rules after the contributing rule receive the task's values as before (DSL-008), and only the artifact gets the value.",
+    "When the task is evaluated, each of these is an evaluation error naming the location of the provides line: no rule the task uses defines <artifact>, in which case the error names the artifact and the task; the artifact has no field <field>, in which case the error names the field and the fields it has; the value doesn't convert to the field's type, in which case the error names the field, its type and the value's type.",
+    "The jobs whose outputs a contributed value names are among the jobs that produce the artifact (DSL-009): a dependent's job that reads deps.<artifact>.<field> or <task>.<artifact>.<field> waits for them, and their fingerprints are part of its fingerprint (IDENT-001), as for a value the defining rule gives the field itself."
+  ],
+  "invariants": [
+    "IDENT-INV-001"
+  ],
+  "scenarios": [
+    "DSL-021-S01",
+    "DSL-021-S02",
+    "DSL-021-S03",
+    "DSL-021-S04",
+    "DSL-021-S05",
+    "DSL-021-S06",
+    "DSL-021-S07"
+  ],
+  "contracts": [],
+  "decisions": [],
+  "verification": {
+    "required": [
+      "acceptance",
+      "unit"
+    ],
+    "notes": "If approved, these would change, each in its own reviewable commit: DSL-008's provides rule (a second target form, exports.<artifact>.<field> +=, pointing to DSL-021); DSL-009's rule on when a task's export blocks apply (contributions from rules apply after them); CXX-002 needs no rule change (its compiles already read exports.headers), but could note that a generator's provides cxx.incpaths becomes redundant once it contributes to exports.headers.incpaths; rules/jolt.rules (jolt.proto provides exports.headers.incpaths += outputs(\"gen/\"); the rule jolt.proto_headers and the param jolt.proto_incpaths go away) and jolt.build (task jolt.proto drops use rule.jolt.proto_headers); the evaluator in src/dsl, the language server's completions and diagnostics (IDE-001), and the DSL documentation. examples/protobuf's greeting library keeps its generated headers private and doesn't change."
+  },
+  "open_questions": [
+    "Which option? The gap: Today the generating rule can add to the later rule's params with provides (DSL-008) but not to that rule's artifact: outputs() exists only inside a rule, provides reaches only params of the rules listed after it, and a task's export blocks can't read a provided value. The workaround in this repository (rules/jolt.rules and jolt.build, task jolt.proto) is a second rule, jolt.proto_headers, used after rule.cxx.library, that takes a param filled by provides jolt.proto_incpaths and does export headers { incpaths += jolt.proto_incpaths }. Options, with their costs: (1) RECOMMENDED: provides exports.<artifact>.<field> += <list> in a rule, targeting a field of the task's own named artifact, whichever rule defines it. Costs: one new target form for provides in the evaluator and the language server; a rule for when the contributions apply relative to the defining rule's export block and the task's own export blocks; its errors (no such artifact or field). It reuses the name rules already read their own artifacts by (exports.<artifact>.<field>, DSL-009) and keeps the generator self-contained. (2) A rule's export block that only adds (+=) to an artifact no earlier rule has defined is held and applied once a later rule defines it. Costs: no new syntax, but the same export block then means 'define' or 'add later' depending on the order of use lines and on whether it declares typed fields, a mistyped artifact name silently defines a new artifact instead of failing, and DSL-009's 'defines or adds to' rule needs a third case. (3) A task's export blocks may read values that rules provided: export headers { incpaths += jolt.proto_incpaths }. Costs: breaks DSL-008's declarative task body, whose values are all collected before any rule runs; the value still needs a param that some rule of the task declares (DSL-008 refuses undeclared names); and every task that uses the generator must repeat the export line, so the generator can't encapsulate it. (4) rule.cxx.library gains a param, for example cxx.export_incpaths (list<path>), which it appends (+=) to its headers artifact's incpaths after the task's export blocks; the generator provides cxx.export_incpaths += outputs(\"gen/\"). Costs: no DSL change, but it solves the gap for the cxx rules only (rule.cmake and workspace rules that define artifacts get nothing), adds a second way for a task to export include directories next to export headers, and CXX-002 grows a param. Adding every provided cxx.incpaths to the exported headers automatically is not an option: examples/protobuf's greeting library deliberately keeps its generated headers private. (5) Keep the workaround and document it. Costs: nothing to build, but two use lines in a fixed order, a helper param per generator, and forgetting the second rule fails only in dependents' compiles. The draft's rules and scenarios describe option 1.",
+    "Syntax of option 1: provides exports.headers.incpaths += ... (recommended: the name rules already read their own artifacts by, DSL-009), or provides export headers.incpaths += ..., or an export headers { incpaths += ... } block marked as a contribution?",
+    "Only +=, or also = (replacing what the defining rule and the task's export blocks gave the field)? The draft allows only += and refuses =.",
+    "Order: should contributions apply after the task's own export blocks (the draft: a task's incpaths = [...] can't drop them), or before them, so that a task's = can replace what a generator contributed?",
+    "Should a contribution also be allowed to an artifact defined by a rule used before the contributing rule (the draft: yes, whichever rule defines it), or only to one defined by a rule listed after it, like provides for params (DSL-008)? A rule after the defining one can already write export <artifact> { <field> += ... } (DSL-009).",
+    "Is a contribution to an artifact that no rule of the task defines an error (the draft), or does it define the artifact with only that field?",
+    "May a contributing rule target only artifacts of its own task (the draft), and only fields the defining rule declares (the draft), or also add fields?",
+    "Priority: the draft says medium, since the workaround works; should it be higher?"
+  ]
+}
