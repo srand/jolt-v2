@@ -783,17 +783,18 @@ private:
     }
 };
 
-// A jolt.build file may contain task and component blocks only (DSL-001).
+// A jolt.build file may contain task, component and preset blocks only
+// (DSL-001, DSL-020).
 std::optional<SyntaxError> checkBuildFile(const File& f) {
     for (const auto& s : f.stmts) {
-        if (s.kind == Stmt::Kind::block && (s.keyword == "task" || s.keyword == "component")) continue;
+        if (s.kind == Stmt::Kind::block && (s.keyword == "task" || s.keyword == "component" || s.keyword == "preset")) continue;
         std::string msg;
         if (s.kind == Stmt::Kind::block && s.keyword == "rule") {
             msg = "rules belong in a .rules file, not in a jolt.build file";
         } else if (s.kind == Stmt::Kind::block && s.keyword == "class") {
             msg = "classes belong in a .classes file, not in a jolt.build file";
         } else {
-            msg = "a jolt.build file may contain only task and component blocks";
+            msg = "a jolt.build file may contain only task, component and preset blocks";
         }
         return SyntaxError{f.path, s.pos, msg};
     }

@@ -388,6 +388,7 @@ private:
     std::size_t expanding_ = 0;  // component jobs not yet finished (DSL-010)
     std::map<std::string, dsl::ClassDef> classes_;  // DSL-010
     std::map<std::string, dsl::TaskDef> tasks_;
+    std::map<std::string, dsl::PresetDef> presets_;  // DSL-020
     std::map<std::string, dsl::RuleDef> rules_;
     std::map<std::string, dsl::HostDef> hosts_;
     std::map<std::string, dsl::SysLibDef> syslibs_;  // system libraries (DSL-018)
@@ -714,6 +715,9 @@ private:
             auto tasks = dsl::CollectTasks(file);
             if (auto* e = std::get_if<dsl::Error>(&tasks)) return e->String();
             if (auto e = registerTasks(std::move(std::get<std::vector<dsl::TaskDef>>(tasks)))) return e;
+            auto presets = dsl::CollectPresets(file);
+            if (auto* e = std::get_if<dsl::Error>(&presets)) return e->String();
+            if (auto e = registerPresets(std::move(std::get<std::vector<dsl::PresetDef>>(presets)))) return e;
             // Its components' tasks, once the classes they use are parsed (DSL-010).
             auto components = dsl::CollectComponents(file);
             if (auto* e = std::get_if<dsl::Error>(&components)) return e->String();
@@ -767,6 +771,22 @@ private:
                                    definedAt(b));
             }
             tasks_.emplace(t.name, std::move(t));
+        }
+        changed_.Broadcast();
+        return std::nullopt;
+    }
+
+    // Preset names are unique across the workspace (DSL-020).
+    JobError registerPresets(std::vector<dsl::PresetDef> presets) {
+        std::lock_guard lock(mu_);
+        for (auto& p : presets) {
+            if (auto it = presets_.find(p.name); it != presets_.end()) {
+                const auto& a = it->second.file < p.file || (it->second.file == p.file && it->second.pos.line < p.pos.line) ? it->second : p;
+                const auto& b = &a == &it->second ? p : it->second;
+                return std::format("{}:{}:{}: the preset \"{}\" is defined twice: at {} line {} and {} line {}", b.file, b.pos.line, b.pos.col, p.name,
+                                   a.file, a.pos.line, b.file, b.pos.line);
+            }
+            presets_.emplace(p.name, std::move(p));
         }
         changed_.Broadcast();
         return std::nullopt;
@@ -1847,7 +1867,8 @@ private:
         // The task's body through its rules (DSL-008).
         auto eval = dsl::EvaluateTask(
             def, params, cfg, [this](const std::string& n) { return waitFor(rules_, n); },
-            [this](const std::string& n) { return waitFor(hosts_, n); }, ectx, toValue(depArtifacts), name + "/");
+            [this](const std::string& n) { return waitFor(hosts_, n); }, ectx, toValue(depArtifacts), name + "/",
+            [this](const std::string& n) { return waitFor(presets_, n); });
         if (auto* e = std::get_if<dsl::Error>(&eval)) return e->String();
         auto& te = std::get<dsl::TaskEvaluation>(eval);
         {

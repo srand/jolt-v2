@@ -137,6 +137,7 @@ struct TaskEvaluation {
 // nothing if there is none.
 using RuleLookup = std::function<std::optional<RuleDef>(const std::string&)>;
 using HostLookup = std::function<std::optional<HostDef>(const std::string&)>;
+using PresetLookup = std::function<std::optional<PresetDef>(const std::string&)>;  // DSL-020
 
 // Evaluates a task instance's body and the rules it uses, in the order of
 // its use lines (DSL-008).
@@ -146,6 +147,7 @@ using HostLookup = std::function<std::optional<HostDef>(const std::string&)>;
 // other task instances read them.
 std::variant<TaskEvaluation, Error> EvaluateTask(const TaskDef& t, const BoundParams& params, const Config& config,
                                                  const RuleLookup& rules, const HostLookup& hosts, EvalContext ctx,
-                                                 const Value& deps = Value::Map({}), const std::string& id_prefix = {});
+                                                 const Value& deps = Value::Map({}), const std::string& id_prefix = {},
+                                                 const PresetLookup& presets = {});
 
 }  // namespace jolt::dsl

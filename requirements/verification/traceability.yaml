@@ -540,3 +540,17 @@ requirements:
         ref: tests/acceptance/download_test.cpp#DownloadTest.DOWNLOAD001_S14_ACredentialHeaderIsAnEvaluationError
       - kind: security
         ref: tests/acceptance/download_test.cpp#DownloadTest.DOWNLOAD001_S03_AFileWhoseHashDoesntMatchFailsTheJob
+  - id: DSL-020
+    implementation:
+      - src/dsl/parser.cpp
+      - src/dsl/task.hpp
+      - src/dsl/task.cpp
+      - src/dsl/rules.hpp
+      - src/dsl/rules.cpp
+      - src/dsl/classes.cpp
+      - src/engine/session.cpp
+    evidence:
+      - kind: acceptance
+        ref: tests/acceptance/preset_test.cpp#PresetTest.DSL020
+      - kind: unit
+        ref: tests/dsl/preset_test.cpp#DSL020

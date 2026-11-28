@@ -133,8 +133,8 @@ struct ExportRef {
 class TaskEvaluator {
 public:
     TaskEvaluator(const TaskDef& t, const BoundParams& params, const Config& config, const RuleLookup& rules, const HostLookup& hosts,
-                  EvalContext ctx, const Value& deps, std::string prefix)
-        : t_(t), params_(params), rules_(rules), hosts_(hosts), ctx_(std::move(ctx)), deps_(deps), prefix_(std::move(prefix)) {
+                  EvalContext ctx, const Value& deps, std::string prefix, const PresetLookup& presets)
+        : t_(t), params_(params), rules_(rules), hosts_(hosts), presets_(presets), ctx_(std::move(ctx)), deps_(deps), prefix_(std::move(prefix)) {
         ctx_.file = t.file;
         ctx_.config = &config;
         config_ = &config;
@@ -164,6 +164,12 @@ public:
         file_ = t_.file;
         componentFiles_ = false;
         shadowedDependencies(std::get<std::vector<ParamDecl>>(declared));
+        // Preset values first, then the task's own (DSL-020). They aren't the
+        // task's own assignments, so a value no rule declares is ignored.
+        for (auto& [name, pieces] : presetPieces_) {
+            auto& tv = values_[name];
+            tv.pieces.insert(tv.pieces.begin(), pieces.begin(), pieces.end());
+        }
         std::map<std::string, std::pair<ValueType, std::string>> ruleParams;  // param -> type, rule
         for (const auto& u : uses_) runRule(u, ruleParams);
         // Each field from the task's block for the job's kind, its block
@@ -221,6 +227,10 @@ private:
     const BoundParams& params_;
     const RuleLookup& rules_;
     const HostLookup& hosts_;
+    const PresetLookup& presets_;
+    // The values of the presets the task uses, in the order they apply, by
+    // name; they go before the task's own (DSL-020).
+    std::map<std::string, std::vector<Piece>> presetPieces_;
     EvalContext ctx_;
     const Config* config_;
     std::map<std::string, TaskValue> values_;
@@ -308,6 +318,11 @@ private:
             break;
         }
         case Stmt::Kind::use:
+            if (auto preset = UsedPreset(s)) {
+                std::vector<std::string> chain;
+                applyPreset(*preset, file_, s.pos, chain);
+                break;
+            }
             if (inheritedPart_) break;  // a base task's use lines aren't inherited, also in its switches (DSL-019)
             if (s.target.size() < 2 || s.target[0] != "rule") {
                 fail(file_, s.pos, std::format("a task uses rules, as use rule.cxx.library, not \"{}\"", joined(s.target)));
@@ -494,6 +509,33 @@ private:
                                  name, t_.name, it->second, n));
             }
         }
+    }
+
+    // use preset.<name> (DSL-020): the values of the presets it uses, then
+    // its own, each evaluated in the preset's file; chain holds the presets
+    // being applied, for cycles.
+    void applyPreset(const std::string& name, const std::string& file, Pos pos, std::vector<std::string>& chain) {
+        if (std::find(chain.begin(), chain.end(), name) != chain.end()) {
+            std::string cycle;
+            for (const auto& n : chain) cycle += std::format("\"{}\" -> ", n);
+            fail(file, pos, std::format("a cycle of presets using each other: {}\"{}\"", cycle, name));
+        }
+        std::optional<PresetDef> p = presets_ ? presets_(name) : std::nullopt;
+        if (!p) fail(file, pos, std::format("there is no preset named \"preset.{}\"", name));
+        chain.push_back(name);
+        EvalContext c = ctx_;
+        c.file = p->file;
+        c.direct = nullptr;  // a preset reads no task by name
+        for (const auto& s : p->stmt->body->stmts) {
+            if (auto inner = UsedPreset(s)) {
+                applyPreset(*inner, p->file, s.pos, chain);
+                continue;
+            }
+            auto r = Evaluate(*s.value, Scope(), c);
+            if (auto* err = std::get_if<EvalError>(&r)) throw Fail{*err};
+            presetPieces_[joined(s.target)].push_back(Piece{s.op, std::get<Value>(r), p->file, s.value->pos});
+        }
+        chain.pop_back();
     }
 
     // ---- rules
@@ -1060,9 +1102,9 @@ private:
 
 std::variant<TaskEvaluation, Error> EvaluateTask(const TaskDef& t, const BoundParams& params, const Config& config,
                                                  const RuleLookup& rules, const HostLookup& hosts, EvalContext ctx,
-                                                 const Value& deps, const std::string& id_prefix) {
+                                                 const Value& deps, const std::string& id_prefix, const PresetLookup& presets) {
     try {
-        return TaskEvaluator(t, params, config, rules, hosts, std::move(ctx), deps, id_prefix).Run();
+        return TaskEvaluator(t, params, config, rules, hosts, std::move(ctx), deps, id_prefix, presets).Run();
     } catch (const Fail& f) {
         return f.err;
     } catch (const EvalError& e) {

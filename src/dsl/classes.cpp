@@ -52,6 +52,7 @@ public:
         std::vector<Guarded> uses, extensions, files;
         std::vector<std::pair<std::string, Pos>> written;  // component values, in order
         collect(c_.stmt->body->stmts, {}, uses, extensions, files, written);
+        std::vector<Guarded> presets = std::move(presets_);
 
         // Each class gets the component's values and its own use block
         // only, so the order of the use lines doesn't matter.
@@ -93,6 +94,19 @@ public:
             it->parts.push_back(std::move(p));
         }
 
+        // Its presets apply to every task it generates, before the values
+        // the component and its classes give them (DSL-020).
+        for (auto& t : tasks_) {
+            std::vector<TaskPart> first;
+            for (const auto& u : presets) {
+                TaskPart p = part(c_.file);
+                p.stmts = {u.stmt};
+                p.guards = u.guards;
+                first.push_back(std::move(p));
+            }
+            t.parts.insert(t.parts.begin(), first.begin(), first.end());
+        }
+
         // Its file blocks apply to every task it generates (DSL-012).
         for (auto& t : tasks_) {
             for (const auto& f : files) {
@@ -119,8 +133,12 @@ public:
                 break;
             }
             case Stmt::Kind::use:
+                if (UsedPreset(s)) {
+                    presets_.push_back(Guarded{&s, guards});  // DSL-020
+                    break;
+                }
                 if (s.target.size() < 2 || s.target[0] != "class") {
-                    fail(c_.file, s.pos, std::format("a component uses classes, as use class.cxx_component, not \"{}\"", joined(s.target)));
+                    fail(c_.file, s.pos, std::format("a component uses classes and presets, as use class.cxx_component, not \"{}\"", joined(s.target)));
                 }
                 uses.push_back(Guarded{&s, guards});
                 break;
@@ -142,12 +160,13 @@ public:
                 }
                 [[fallthrough]];
             default:
-                fail(c_.file, s.pos, "a component holds use class lines, values, task blocks, file blocks and switches");
+                fail(c_.file, s.pos, "a component holds use class and use preset lines, values, task blocks, file blocks and switches");
             }
         }
     }
 
 private:
+    std::vector<Guarded> presets_;  // its use preset lines (DSL-020)
     const ComponentDef& c_;
     const ClassLookup& classes_;
     std::map<std::string, std::vector<ValuePiece>> values_;  // the component's values

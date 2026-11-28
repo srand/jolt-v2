@@ -87,7 +87,8 @@ TaskDef Inherit(const TaskDef& task, const TaskDef& base) {
     for (auto part : PartsOf(base)) {
         std::vector<const Stmt*> kept;
         for (const Stmt* s : part.stmts) {
-            if (s->kind == Stmt::Kind::use) continue;
+            // Its presets' values are its own values, which are inherited (DSL-020).
+            if (s->kind == Stmt::Kind::use && !UsedPreset(*s)) continue;
             if (s->kind == Stmt::Kind::block && s->keyword == "export") continue;
             kept.push_back(s);
         }
@@ -174,6 +175,41 @@ std::variant<bool, Error> GuardsHold(const std::vector<Guard>& guards, const Con
         if (std::get<const Body*>(r) != g.body) return false;
     }
     return true;
+}
+
+std::optional<std::string> UsedPreset(const Stmt& s) {
+    if (s.kind != Stmt::Kind::use || s.target.size() < 2 || s.target[0] != "preset") return std::nullopt;
+    std::string name;
+    for (std::size_t k = 1; k < s.target.size(); ++k) name += (k > 1 ? "." : "") + s.target[k];
+    return name;
+}
+
+std::variant<std::vector<PresetDef>, Error> CollectPresets(std::shared_ptr<const File> f) {
+    std::vector<PresetDef> out;
+    for (const auto& s : f->stmts) {
+        if (s.kind != Stmt::Kind::block || s.keyword != "preset") continue;
+        std::string name = s.label ? dottedName(*s.label) : std::string();
+        if (name.empty()) return Error{f->path, s.pos, "a preset needs a name: preset <name> { ... }"};
+        if (s.base) return Error{f->path, s.base->pos, "a preset doesn't inherit; it uses other presets with use preset.<name>"};
+        // Only values, and the presets it uses (DSL-020).
+        for (const auto& b : s.body->stmts) {
+            if (b.kind == Stmt::Kind::assign && b.op != "-=" && !(b.target.size() == 1 && (b.target[0] == "requires" || b.target[0] == "env"))) continue;
+            if (UsedPreset(b)) continue;
+            std::string what = b.kind == Stmt::Kind::use        ? std::format("the use line \"use {}\"", [&] {
+                                                                       std::string t;
+                                                                       for (std::size_t k = 0; k < b.target.size(); ++k) t += (k ? "." : "") + b.target[k];
+                                                                       return t;
+                                                                   }())
+                               : b.kind == Stmt::Kind::assign    ? std::format("\"{}\"", b.target.empty() ? std::string() : b.target[0])
+                               : b.kind == Stmt::Kind::block     ? std::format("the {} block", b.keyword)
+                               : b.kind == Stmt::Kind::param     ? std::string("the param")
+                               : b.kind == Stmt::Kind::switch_   ? std::string("the switch")
+                                                                 : std::string("this statement");
+            return Error{f->path, b.pos, std::format("the preset \"{}\" holds only values and use preset lines, not {}", name, what)};
+        }
+        out.push_back(PresetDef{name, f->path, s.pos, &s, f});
+    }
+    return out;
 }
 
 std::variant<std::vector<TaskDef>, Error> CollectTasks(std::shared_ptr<const File> f) {

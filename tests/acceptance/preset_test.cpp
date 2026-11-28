@@ -1,0 +1,259 @@
+// End-to-end tests of presets (DSL-020): groups of values defined once in a
+// jolt.build and applied to tasks with use preset.<name>.
+#include "engine/session.hpp"
+#include "sandbox/helper.hpp"
+
+#include <gtest/gtest.h>
+
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <unistd.h>
+
+using namespace jolt::engine;
+using jolt::dsl::Value;
+namespace fs = std::filesystem;
+
+namespace {
+
+const char* rootBuild = R"(preset jolt.cxx {
+  cxx_std  = "c++26"
+  optimize = "speed"
+  cxxflags = ["-freflection"]
+}
+
+task jolt.lib {
+  use rule.cxx.library
+  use preset.jolt.cxx
+  sources = ["a.cpp"]
+}
+
+task jolt.cli {
+  use rule.cxx.executable
+  use preset.jolt.cxx
+  sources   = ["main.cpp"]
+  cxxflags += ["-pedantic"]
+}
+)";
+
+class PresetTest : public ::testing::Test {
+protected:
+    fs::path ws, cache;
+
+    void SetUp() override {
+        const char* home = std::getenv("HOME");
+        fs::path base = fs::path(home ? home : ".") / ".cache" / "jolt-tests" /
+                        ("preset-" + std::to_string(::getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
+        fs::remove_all(base);
+        ws = base / "ws";
+        cache = base / "cache";
+        write("jolt.workspace", R"(workspace {
+  default_config = linux-amd64-gcc
+  rules          = "rules"
+}
+config linux-amd64-gcc {
+  os        = "linux"
+  arch      = "amd64"
+  toolchain = "gcc"
+}
+)");
+        write("rules/.keep", "");
+        write("jolt.build", rootBuild);
+        write("a.cpp", "int a() { return 1; }\n");
+        write("main.cpp", "int main() { return 0; }\n");
+    }
+    void TearDown() override {
+        std::error_code ec;
+        fs::remove_all(ws.parent_path(), ec);
+    }
+    void write(const std::string& rel, const std::string& text) {
+        fs::create_directories((ws / rel).parent_path());
+        std::ofstream(ws / rel, std::ios::binary) << text;
+    }
+    SessionResult evaluate(std::vector<std::string> requests) {
+        SessionOptions o;
+        o.cwd = ws;
+        o.cache_dir = cache;
+        o.requests = std::move(requests);
+        o.run_jobs = false;
+        return RunSession(o);
+    }
+    static std::string errors(const SessionResult& r) {
+        std::string s;
+        for (const auto& e : r.errors) s += e + "\n";
+        return s;
+    }
+    // A field of the instance's compile of source.
+    static Value compileField(const SessionResult& r, const std::string& instance, const std::string& source, const std::string& field) {
+        for (const auto& i : r.instances) {
+            if (i.name != instance) continue;
+            for (const auto& j : i.jobs) {
+                if (j.kind != "cxx.compile") continue;
+                auto src = j.fields.find("source");
+                if (src == j.fields.end() || !src->second.text.ends_with(source)) continue;
+                auto f = j.fields.find(field);
+                return f == j.fields.end() ? Value::String("(no field)") : f->second;
+            }
+        }
+        return Value::String("(no compile)");
+    }
+    static std::vector<std::string> strings(const Value& v) {
+        std::vector<std::string> out;
+        for (const auto& x : v.items) out.push_back(x.kind == Value::Kind::path ? x.text : x.Plain());
+        return out;
+    }
+};
+
+}  // namespace
+
+TEST_F(PresetTest, DSL020_S01_TasksGetThePresetsValues) {
+    auto r = evaluate({"jolt.lib"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    EXPECT_EQ(compileField(r, "jolt.lib@linux-amd64-gcc", "a.cpp", "std").Plain(), "c++26");
+    EXPECT_EQ(compileField(r, "jolt.lib@linux-amd64-gcc", "a.cpp", "optimize").Plain(), "speed");
+    EXPECT_EQ(strings(compileField(r, "jolt.lib@linux-amd64-gcc", "a.cpp", "flags")), std::vector<std::string>{"-freflection"});
+}
+
+TEST_F(PresetTest, DSL020_S02_ATasksOwnValuesReplaceOrAppendToThePresets) {
+    auto r = evaluate({"jolt.cli"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    EXPECT_EQ(strings(compileField(r, "jolt.cli@linux-amd64-gcc", "main.cpp", "flags")), (std::vector<std::string>{"-freflection", "-pedantic"}));
+    write("jolt.build", std::string(rootBuild) + "\ntask jolt.o0 {\n  use rule.cxx.library\n  use preset.jolt.cxx\n  sources  = [\"a.cpp\"]\n  optimize = \"none\"\n}\n");
+    auto o = evaluate({"jolt.o0"});
+    ASSERT_EQ(o.exit_code, 0) << errors(o);
+    EXPECT_EQ(compileField(o, "jolt.o0@linux-amd64-gcc", "a.cpp", "optimize").Plain(), "none");
+}
+
+TEST_F(PresetTest, DSL020_S03_APresetIsntATask) {
+    auto r = evaluate({"jolt.cxx"});
+    EXPECT_NE(r.exit_code, 0);
+    EXPECT_NE(errors(r).find("there is no task named \"jolt.cxx\""), std::string::npos) << errors(r);
+    SessionOptions o;
+    o.cwd = ws;
+    auto l = ListTasks(o);
+    ASSERT_EQ(l.exit_code, 0);
+    EXPECT_EQ(std::find(l.tasks.begin(), l.tasks.end(), "jolt.cxx"), l.tasks.end());
+    EXPECT_NE(std::find(l.tasks.begin(), l.tasks.end(), "jolt.lib"), l.tasks.end());
+}
+
+TEST_F(PresetTest, DSL020_S04_ChangingAPresetRebuildsTheTasksThatUseIt) {
+    if (!jolt::testing::OnPath("g++")) GTEST_SKIP() << "no g++";
+    auto fingerprints = [&](const std::string& request) {
+        SessionOptions o;
+        o.cwd = ws;
+        o.cache_dir = cache;
+        auto r = InspectTask(o, request, InspectLevel::debug);
+        std::vector<std::string> out;
+        if (!r.inspection) return out;
+        // A compile that hasn't run has only its base fingerprint (IDENT-002).
+        for (const auto& j : r.inspection->jobs) out.push_back(j.fingerprint.value_or(j.base.value_or("")));
+        return out;
+    };
+    auto lib = fingerprints("jolt.lib");
+    auto cli = fingerprints("jolt.cli");
+    ASSERT_FALSE(lib.empty());
+    std::string text = rootBuild;
+    text.replace(text.find("optimize = \"speed\""), 18, "optimize = \"size\"");
+    write("jolt.build", text);
+    auto lib2 = fingerprints("jolt.lib");
+    auto cli2 = fingerprints("jolt.cli");
+    ASSERT_EQ(lib.size(), lib2.size());
+    ASSERT_FALSE(lib[0].empty());
+    EXPECT_NE(lib[0], lib2[0]);  // the compile of a.cpp
+    EXPECT_NE(cli[0], cli2[0]);  // the compile of main.cpp
+}
+
+TEST_F(PresetTest, DSL020_S05_APresetUsedFromAnotherDirectoryKeepsItsPaths) {
+    std::string text = rootBuild;
+    text.replace(text.find("  cxxflags = [\"-freflection\"]\n"), 30, "  cxxflags = [\"-freflection\"]\n  incpaths = [\"include\"]\n");
+    write("jolt.build", text);
+    write("third_party/jolt.build", "task gopp {\n  use rule.cxx.library\n  use preset.jolt.cxx\n  sources = [\"g.cpp\"]\n}\n");
+    write("third_party/g.cpp", "int g() { return 0; }\n");
+    auto r = evaluate({"gopp"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    auto inc = strings(compileField(r, "gopp@linux-amd64-gcc", "g.cpp", "incpaths"));
+    EXPECT_NE(std::find(inc.begin(), inc.end(), "include"), inc.end()) << ::testing::PrintToString(inc);
+    EXPECT_EQ(std::find(inc.begin(), inc.end(), "third_party/include"), inc.end()) << ::testing::PrintToString(inc);
+}
+
+TEST_F(PresetTest, DSL020_S06_PresetsApplyInOrderAndCanUsePresets) {
+    std::string text = rootBuild;
+    text.insert(text.find("task jolt.lib"), "preset jolt.strict {\n  use preset.jolt.cxx\n  cxxflags += [\"-Werror\"]\n}\n\n");
+    text.replace(text.find("use preset.jolt.cxx\n  sources = [\"a.cpp\"]"), 19, "use preset.jolt.strict");
+    write("jolt.build", text);
+    auto r = evaluate({"jolt.lib"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    EXPECT_EQ(compileField(r, "jolt.lib@linux-amd64-gcc", "a.cpp", "std").Plain(), "c++26");
+    EXPECT_EQ(strings(compileField(r, "jolt.lib@linux-amd64-gcc", "a.cpp", "flags")), (std::vector<std::string>{"-freflection", "-Werror"}));
+}
+
+TEST_F(PresetTest, DSL020_S07_AnUnknownPresetIsAnError) {
+    std::string text = rootBuild;
+    text.replace(text.find("use preset.jolt.cxx\n  sources = [\"a.cpp\"]"), 19, "use preset.jolt.cxxx");
+    write("jolt.build", text);
+    auto r = evaluate({"jolt.lib"});
+    EXPECT_NE(r.exit_code, 0);
+    EXPECT_NE(errors(r).find("\"preset.jolt.cxxx\""), std::string::npos) << errors(r);
+    EXPECT_NE(errors(r).find("jolt.build:9:"), std::string::npos) << errors(r);
+}
+
+TEST_F(PresetTest, DSL020_S08_TwoPresetsWithTheSameNameAreAnError) {
+    write("lib/jolt.build", "preset jolt.cxx {\n  optimize = \"size\"\n}\n");
+    auto r = evaluate({"jolt.lib"});
+    EXPECT_NE(r.exit_code, 0);
+    EXPECT_NE(errors(r).find("jolt.build line 1"), std::string::npos) << errors(r);
+    EXPECT_NE(errors(r).find("lib/jolt.build line 1"), std::string::npos) << errors(r);
+}
+
+TEST_F(PresetTest, DSL020_S09_APresetValueNoRuleOfTheTaskDeclaresIsIgnored) {
+    std::string text = rootBuild;
+    text.replace(text.find("  cxxflags = [\"-freflection\"]\n"), 30, "  cxxflags = [\"-freflection\"]\n  cxx_sdt  = \"c++23\"\n");
+    write("jolt.build", text);
+    auto r = evaluate({"jolt.lib"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    EXPECT_EQ(compileField(r, "jolt.lib@linux-amd64-gcc", "a.cpp", "std").Plain(), "c++26");
+}
+
+TEST_F(PresetTest, DSL020_S10_APresetHoldsOnlyValues) {
+    std::string text = rootBuild;
+    text.insert(text.find("  cxx_std"), "  use rule.cxx.library\n");
+    write("jolt.build", text);
+    auto r = evaluate({"jolt.lib"});
+    EXPECT_NE(r.exit_code, 0);
+    EXPECT_NE(errors(r).find("use rule.cxx.library"), std::string::npos) << errors(r);
+    EXPECT_NE(errors(r).find("jolt.build:2:"), std::string::npos) << errors(r);
+}
+
+TEST_F(PresetTest, DSL020_ACycleOfPresetsIsAnError) {
+    write("jolt.build", std::string(rootBuild) + "\npreset a {\n  use preset.b\n}\n\npreset b {\n  use preset.a\n}\n\n"
+                                                 "task c {\n  use rule.cxx.library\n  use preset.a\n  sources = [\"a.cpp\"]\n}\n");
+    auto r = evaluate({"c"});
+    EXPECT_NE(r.exit_code, 0);
+    EXPECT_NE(errors(r).find("a cycle of presets"), std::string::npos) << errors(r);
+}
+
+TEST_F(PresetTest, DSL020_AnInheritingTaskGetsItsBasesPresetValues) {
+    write("jolt.build", std::string(rootBuild) + "\ntask jolt.lib2 : jolt.lib {\n  use rule.cxx.library\n}\n");
+    auto r = evaluate({"jolt.lib2"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    EXPECT_EQ(compileField(r, "jolt.lib2@linux-amd64-gcc", "a.cpp", "std").Plain(), "c++26");
+}
+
+TEST_F(PresetTest, DSL020_AComponentAndAClassTaskBlockApplyPresets) {
+    write("rules/lib.classes", "class lib {\n  param sources: list<path>\n\n  task ${name} {\n    use rule.cxx.library\n    sources = sources\n  }\n\n"
+                               "  task ${name}.fast {\n    use rule.cxx.library\n    use preset.fast\n    sources = sources\n  }\n}\n");
+    write("comp/jolt.build", "preset fast {\n  optimize = \"speed\"\n}\n\ncomponent net {\n  use class.lib\n  use preset.jolt.cxx\n  sources = [\"n.cpp\"]\n}\n");
+    write("comp/n.cpp", "int n() { return 0; }\n");
+    auto r = evaluate({"net", "net.fast"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    EXPECT_EQ(compileField(r, "net@linux-amd64-gcc", "n.cpp", "std").Plain(), "c++26");
+    EXPECT_EQ(compileField(r, "net.fast@linux-amd64-gcc", "n.cpp", "optimize").Plain(), "speed");
+}
+
+TEST_F(PresetTest, DSL020_APresetInATasksSwitchAppliesWhereTheCaseDoes) {
+    write("jolt.build", std::string(rootBuild) + "\ntask s {\n  use rule.cxx.library\n  sources = [\"a.cpp\"]\n  switch config.os {\n    case \"linux\" {\n"
+                                                 "      use preset.jolt.cxx\n    }\n  }\n}\n");
+    auto r = evaluate({"s"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    EXPECT_EQ(compileField(r, "s@linux-amd64-gcc", "a.cpp", "std").Plain(), "c++26");
+}

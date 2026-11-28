@@ -85,6 +85,23 @@ struct TaskDef {
     std::vector<Guard> guards;
 };
 
+// A preset (DSL-020): preset <name> { ... } in a jolt.build, a group of
+// values that tasks apply with use preset.<name>. Its body holds only
+// assignments and use preset lines.
+struct PresetDef {
+    std::string name;
+    std::string file;
+    Pos pos;
+    const Stmt* stmt = nullptr;
+    std::shared_ptr<const File> ast;  // keeps stmt alive
+};
+
+// The preset blocks of a parsed jolt.build, their bodies checked.
+std::variant<std::vector<PresetDef>, Error> CollectPresets(std::shared_ptr<const File> f);
+
+// Whether s is a use preset.<name> line, and the preset's name if so.
+std::optional<std::string> UsedPreset(const Stmt& s);
+
 // An inheriting task with its base's parts first: the base's params,
 // assignments, requires, file blocks and env lines, but not its use lines or
 // export blocks, each still in the file it was written in (DSL-019).
