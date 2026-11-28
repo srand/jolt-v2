@@ -162,6 +162,7 @@ private:
     Options options_;
     gopp::sync::Mutex mu_;
     bool loaded_ = false;
+    std::string failure_;  // why the store couldn't be read, when it was last tried
     std::optional<std::tuple<std::uintmax_t, std::int64_t, std::uint64_t>> stamp_;  // size, mtime ns, inode
     std::map<std::string, Entry> byHash_;  // hex hash -> entry
     std::map<std::string, Time> lastUse_;  // as last written to <store>.last-use

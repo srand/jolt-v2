@@ -182,3 +182,43 @@ TEST_F(TokenTest, SEC001_VerifierRereadsTheStoreAndRecordsLastUse) {
     EXPECT_EQ(std::get<Refused>(unknown).reason, Refusal::unknown);
     EXPECT_FALSE(std::get<Refused>(unknown).token_id.has_value());
 }
+
+// The token store details of SEC-001 that the scenarios don't pin down.
+TEST_F(TokenTest, SEC001_LastUseIsRecordedAtMostOnceAMinuteAndImportNamesTheIdItHas) {
+    TokenStore s(dir / "tokens");
+    auto t = ok(s.Create(Role::ci));
+    auto now = std::chrono::system_clock::time_point(std::chrono::seconds(1764363600));
+    Verifier v(s.File(), {.log = {}, .now = [&] { return now; }});
+    auto lastUse = [&] { return ok(s.List()).at(0).last_use; };
+    EXPECT_EQ(accepted(v, t.token), "t-1 ci");
+    EXPECT_EQ(lastUse(), now);
+    auto first = now;
+    now += std::chrono::seconds(59);
+    EXPECT_EQ(accepted(v, t.token), "t-1 ci");
+    EXPECT_EQ(lastUse(), first);
+    now += std::chrono::seconds(2);
+    EXPECT_EQ(accepted(v, t.token), "t-1 ci");
+    EXPECT_EQ(lastUse(), now);
+
+    // Importing a token the store holds names the id it has.
+    auto dup = s.Import(Role::developer, t.token);
+    ASSERT_TRUE(std::holds_alternative<StoreError>(dup));
+    EXPECT_NE(std::get<StoreError>(dup).message.find("t-1"), std::string::npos) << std::get<StoreError>(dup).message;
+}
+
+TEST_F(TokenTest, SEC001_AServerWhoseStoreCantBeReadRefusesEveryTokenUntilItCan) {
+    if (::geteuid() == 0) GTEST_SKIP() << "root reads files whatever their mode";
+    TokenStore s(dir / "tokens");
+    auto t = ok(s.Create(Role::ci));
+    fs::permissions(s.File(), fs::perms::none);
+    std::vector<std::string> logged;
+    Verifier v(s.File(), {.log = [&](const std::string& l) { logged.push_back(l); }, .now = {}});
+    EXPECT_EQ(accepted(v, t.token), "refused");
+    EXPECT_EQ(accepted(v, t.token), "refused");
+    ASSERT_EQ(logged.size(), 1u);  // logged once, not on every request
+    EXPECT_NE(logged[0].find("refusing every token"), std::string::npos) << logged[0];
+    EXPECT_NE(logged[0].find(s.File().string()), std::string::npos) << logged[0];
+    // Restoring its mode changes neither its contents nor its time.
+    fs::permissions(s.File(), fs::perms::owner_read | fs::perms::owner_write);
+    EXPECT_EQ(accepted(v, t.token), "t-1 ci");
+}

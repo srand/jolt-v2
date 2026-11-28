@@ -371,7 +371,9 @@ void Verifier::refresh() {
                            static_cast<std::int64_t>(st.st_mtim.tv_sec) * 1000000000 + st.st_mtim.tv_nsec,
                            static_cast<std::uint64_t>(st.st_ino)};
     }
-    if (loaded_ && stamp == stamp_) return;
+    // A store that couldn't be read is tried again on every request, since
+    // what fixes it, such as its permissions, may not change its stamp.
+    if (loaded_ && failure_.empty() && stamp == stamp_) return;
     bool first = !loaded_;
     loaded_ = true;
     stamp_ = stamp;
@@ -379,9 +381,13 @@ void Verifier::refresh() {
     byHash_.clear();
     if (auto* e = std::get_if<std::string>(&loaded)) {
         // Fail closed: a store that can't be read refuses every token.
-        if (options_.log) options_.log(std::format("token store {} can't be used, refusing every token: {}", store_.string(), *e));
+        if (options_.log && *e != failure_) {
+            options_.log(std::format("token store {} can't be used, refusing every token: {}", store_.string(), *e));
+        }
+        failure_ = *e;
         return;
     }
+    failure_.clear();
     std::size_t active = 0;
     for (const auto& t : std::get<StoreData>(loaded).tokens) {
         byHash_[t.hash] = Entry{t.id, t.role, t.revoked.has_value()};
