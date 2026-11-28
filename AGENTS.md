@@ -25,7 +25,10 @@ scope and `requirements/architecture/` for constraints and decisions.
 
 Jolt is built with legacy Jolt (ADR-0002) through `build.jolt`, which
 includes go++'s `build.jolt` from the submodule `third_party/go++` (run
-`git submodule update --init` after cloning).
+`git submodule update --init` after cloning). The C++ of
+requirements/contracts/scheduler.proto is generated at build time with the
+machine's `protoc` (3.15 or later, on PATH) and go++'s protoc-gen-gopp
+(ADR-0010).
 
 ```sh
 aint check                      # requirements workspace consistency (gate SPEC-CHECK)
@@ -40,7 +43,8 @@ Jolt is also built with the new Jolt, in parallel with the legacy build:
 build, with OpenSSL, zlib, liburing, googletest and libstdc++exp as system
 libraries (`rules/system.rules`, DSL-018). `shell.nix` provides GCC 16 and
 those libraries (CXX-005), plus cmake, ninja and make for the tests of
-rule.cmake (CMAKE-001); the legacy build stays the reference for the gates.
+rule.cmake (CMAKE-001) and protoc (host program, `rules/jolt.rules`); the
+legacy build stays the reference for the gates.
 
 ```sh
 jolt build jolt                                    # legacy Jolt builds the new jolt: artifacts/jolt/bin/jolt

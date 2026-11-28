@@ -8,9 +8,12 @@ Tasks:
   blake3        the vendored BLAKE3 C library (third_party/blake3, ADR-0009)
   jolt          the jolt client
   jolt/lib      everything but main(), shared by the client and the tests
+  jolt/proto    C++ generated from requirements/contracts/scheduler.proto
   jolt/tests    the unit test program
   test          runs the unit tests; test:filter='DSL001*' runs a subset
 """
+
+import os
 
 from jolt import include
 from jolt.pkgs import googletest  # noqa: F401
@@ -69,12 +72,58 @@ class Blake3(cxx.Library):
         artifact.cxxinfo.incpaths.append("include")
 
 
+class Proto(JoltProject, cxx.Library):
+    """
+    The messages and services of contracts/scheduler.proto, generated at
+    build time with protoc and go++'s protoc-gen-gopp (ADR-0010); the
+    generated code isn't checked in. Its headers are included as
+    "scheduler.pb.hpp" and "scheduler_grpc.pb.hpp".
+
+    contracts/cache.proto isn't generated yet: protoc-gen-gopp names its
+    field FileEntry.size Size, which collides with proto::Message::Size().
+
+    protoc is the machine's, found on PATH (3.15 or later, for proto3's
+    optional); protoc-gen-gopp is built by go++'s task.
+    """
+    name = "jolt/proto"
+    plugin = "gopp/x/protobuf/protoc-gen-gopp"
+    requires = ["gopp/x/grpc", plugin]
+    sources = ["requirements/contracts/scheduler.proto"]
+    protogenerator = "gopp"
+
+    def generate(self, deps, tools):
+        self._plugin = os.path.join(deps[self.plugin].path, "bin", "protoc-gen-gopp")
+        return super().generate(deps, tools)
+
+    def compile_proto_gopp(self, inputs, **kwargs):
+        kwargs["command"] = "{protoc} -I{in_path} --dependency_out={depfile} --plugin=protoc-gen-gopp={plugin} --gopp_out=grpc:{outdir_rel} {inputs}"
+        kwargs["plugin"] = self._plugin
+        kwargs["generator"] = "gopp"
+        kwargs["depfile"] = "{outdir_rel}/{in_base}.pb.d"
+        kwargs["outputs"] = [
+            "{outdir_rel}/{in_base}.pb.hpp",
+            "{outdir_rel}/{in_base}.pb.cpp",
+            "{outdir_rel}/{in_base}_grpc.pb.hpp",
+            "{outdir_rel}/{in_base}_grpc.pb.cpp",
+        ]
+        return self._compile_proto(inputs, **kwargs)
+
+    def publish(self, artifact, tools):
+        super().publish(artifact, tools)
+        with tools.cwd(self.outdir):
+            for source in self.sources:
+                stem = os.path.splitext(os.path.basename(source))[0]
+                artifact.collect(stem + ".pb.hpp", "include/")
+                artifact.collect(stem + "_grpc.pb.hpp", "include/")
+        artifact.cxxinfo.incpaths.append("include")
+
+
 # The builtin rules are embedded with #embed (src/builtin/builtin.cpp).
 @influence.files("src/builtin/*.rules")
 class Lib(JoltProject, cxx.Library):
     """ Everything of Jolt but main(). """
     name = "jolt/lib"
-    requires = ["gopp", "blake3"]
+    requires = ["gopp", "blake3", "jolt/proto"]
     incpaths = ["src"]
     sources = ["src/*/*.hpp", "src/*/*.cpp"]
 

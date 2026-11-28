@@ -22,3 +22,37 @@ task gopp {
   cxx.flags   += ["-fcf-protection=none"]
   export headers { incpaths = ["go++/include"] }
 }
+
+# go++'s protocol buffers (x/protobuf): the wire format and the API of the
+# messages protoc-gen-gopp generates.
+task gopp.protobuf {
+  use rule.cxx.library
+  use preset.jolt.cxx
+  requires     = [gopp]
+  cxx.sources  = glob("go++/x/protobuf/src/*.cpp")
+  cxx.headers  = glob("go++/x/protobuf/include/gopp/*.hpp", "go++/x/protobuf/src/*.hpp")
+  cxx.incpaths = ["go++/x/protobuf/src"]
+  export headers { incpaths = ["go++/x/protobuf/include"] }
+}
+
+# go++'s gRPC servers and clients (x/grpc), for the services protoc-gen-gopp
+# generates.
+task gopp.grpc {
+  use rule.cxx.library
+  use preset.jolt.cxx
+  requires     = [gopp, gopp.protobuf]
+  cxx.sources  = glob("go++/x/grpc/src/*.cpp")
+  cxx.headers  = glob("go++/x/grpc/include/gopp/*.hpp", "go++/x/grpc/include/gopp/grpc/*.hpp", "go++/x/grpc/src/*.hpp")
+  cxx.incpaths = ["go++/x/grpc/src"]
+  export headers { incpaths = ["go++/x/grpc/include"] }
+}
+
+# protoc-gen-gopp, the protoc plugin that generates go++ messages and gRPC
+# services from .proto files (ADR-0010).
+task gopp.protoc_gen_gopp {
+  use rule.cxx.executable
+  use preset.jolt.program
+  requires    = [gopp, gopp.protobuf]
+  cxx.name    = "protoc-gen-gopp"
+  cxx.sources = glob("go++/x/protobuf/cmd/protoc-gen-gopp/*.cpp")
+}
