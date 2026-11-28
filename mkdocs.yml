@@ -40,6 +40,7 @@ nav:
       - Configurations and toolchains: guide/configurations.md
       - CMake projects: guide/cmake.md
       - Downloads: guide/downloads.md
+      - googletest programs: guide/googletest.md
       - Common recipes: guide/recipes.md
   - Caching and fingerprints: caching.md
   - Editor support: editor.md

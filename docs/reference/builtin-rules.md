@@ -1,7 +1,7 @@
 # Builtin rules
 
 Every param of a builtin rule is prefixed with its family: `cxx.`,
-`cmake.` or `http.`. A task sets params by their full names; inside a
+`cmake.`, `http.` or `googletest.`. A task sets params by their full names; inside a
 `use rule.<name> { ... }` block the prefix may be left out
 (`sources` for `cxx.sources`). See
 [How values reach rules](../language/data-flow.md).
@@ -114,6 +114,44 @@ unpack it. Guide: [Downloads](../guide/downloads.md).
 | Artifact | Fields | Transitive |
 | --- | --- | --- |
 | `download` | with `http.extract = true`: `dir = tree/`; with `false`: `dir = file/`, `file = file/<filename>` | no |
+
+## rule.googletest.run
+
+Runs the googletest program of each task in the task's `requires` whose
+`bin` artifact has a `program` (`rule.cxx.executable` sets it); required
+tasks without one, such as libraries, aren't run. Requiring no task with a
+program is an error naming the task. Guide:
+[googletest programs](../guide/googletest.md).
+
+| Param | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `googletest.filter` | `string` | `"*"` | `--gtest_filter`: the tests to run. |
+| `googletest.repeat` | `int`, at least 1 | `1` | `--gtest_repeat`. |
+| `googletest.shuffle` | `bool` | `false` | `--gtest_shuffle`. |
+| `googletest.seed` | `int`, 0 to 99999 | `0` | `--gtest_random_seed`. |
+| `googletest.brief` | `bool` | `false` | `--gtest_brief`. |
+| `googletest.disabled` | `bool` | `false` | `--gtest_also_run_disabled_tests`. |
+| `googletest.fail_fast` | `bool` | `false` | `--gtest_fail_fast`. |
+| `googletest.parallel` | `bool` | `false` | Each test case in a job of its own (`true`), or each program in one job (`false`). |
+
+With `googletest.parallel = false`, each program runs in one
+`googletest.run` job. With `true`, a `googletest.list` job lists the
+program's test cases (`--gtest_list_tests`, with `googletest.filter` and
+`googletest.disabled`) and creates one `googletest.test` job per test case,
+named `<task of the program> <Suite.Name>`; a test case whose suite or name
+starts with `DISABLED_` gets a job only with `googletest.disabled = true`. A
+`googletest.report` job merges their reports. `googletest.shuffle`, a
+`googletest.seed` other than 0 and `googletest.fail_fast` are errors with
+`googletest.parallel = true`. Each of these jobs needs 1 CPU by default
+(`resources googletest.test { ... }` in the task changes that).
+
+The params can't be set on the command line directly: a task declares a
+param of its own and forwards it, as `use rule.googletest.run { filter =
+filter }`.
+
+| Artifact | Fields | Produced by |
+| --- | --- | --- |
+| `report` | `files` (`list<path>`): one JUnit XML report per program, `<task of the program>.xml` | `googletest.run`, or `googletest.report` with `googletest.parallel = true` |
 
 ## Builtin host programs
 
