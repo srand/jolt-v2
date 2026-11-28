@@ -72,3 +72,11 @@ Feature: Run googletest programs with rule.googletest.run and publish their JUni
     Given "unittests" requires only "lib"
     When the user runs "jolt build unittests"
     Then the build fails with an evaluation error naming "unittests" and saying it requires no task with a program to run
+
+  @CXX-007-S10
+  Scenario: A program runs a host program the task lists in hosts
+    Given the test "Shell.Runs" of the program of "lib.tests" runs /bin/sh through the host program "sh", which the workspace defines
+    And the use block of "unittests" also sets hosts = ["sh"]
+    When the user runs "jolt build unittests"
+    Then "Shell.Runs" passes
+    And without hosts = ["sh"] the googletest.run job fails with the sandbox's error naming the path of sh

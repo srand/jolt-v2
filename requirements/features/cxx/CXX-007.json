@@ -11,6 +11,7 @@
   "rules": [
     "rule.googletest.run is a builtin rule (DSL-008). A task that uses it runs, for each task in its requires (DSL-007) whose bin artifact has a program field (CXX-003), that program in one job of kind googletest.run. Required tasks without a program, such as libraries, aren't run. A task that uses the rule and requires no task with a program is an evaluation error naming the task.",
     "Its params, prefixed googletest. like every builtin rule's (DSL-008), and their defaults, which are googletest's own: googletest.filter: string = \"*\" (--gtest_filter), googletest.repeat: int = 1 (--gtest_repeat), googletest.shuffle: bool = false (--gtest_shuffle), googletest.seed: int = 0 (--gtest_random_seed), googletest.brief: bool = false (--gtest_brief), googletest.disabled: bool = false (--gtest_also_run_disabled_tests) and googletest.fail_fast: bool = false (--gtest_fail_fast). Each job runs its program with the options their values give.",
+    "googletest.hosts: list<string> = [] names host programs (DSL-015) that the programs may run, as cmake.hosts does for rule.cmake (CMAKE-001): each job of the rule (googletest.run, and with CXX-008 googletest.list and googletest.test) may use them, they are on its PATH like any host program's, their dirs are readable, and their identities are part of the job's fingerprint (DSL-015). A name that isn't a host program defined for the task's workspace is an evaluation error naming it and the location of the assignment. A program that runs a host program not listed fails its job with the sandbox's error naming the path it tried to run (SANDBOX-001).",
     "googletest.repeat must be at least 1, and googletest.seed between 0 and 99999, as googletest accepts; any other value is an evaluation error naming the param, the value and the allowed range.",
     "The params aren't set from the command line directly: a task that offers one on the command line declares a param of its own and forwards it (DSL-004, DSL-008), for example param filter: string = \"*\" and use rule.googletest.run { filter = filter }, so that jolt build unittests:filter='Parser*' runs only the matching tests.",
     "Each job writes the program's JUnit XML report (--gtest_output=xml). The task exports the reports as its report artifact, one file per program, named <task of the program>.xml, so that requesting the task runs its jobs (ENGINE-004) and leaves the reports in the output directory.",
@@ -30,7 +31,8 @@
     "CXX-007-S06",
     "CXX-007-S07",
     "CXX-007-S08",
-    "CXX-007-S09"
+    "CXX-007-S09",
+    "CXX-007-S10"
   ],
   "contracts": [],
   "decisions": [],
