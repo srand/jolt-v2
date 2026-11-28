@@ -1,6 +1,6 @@
 # protobuf 3.21.12, the last release without abseil, downloaded pinned by its
 # SHA-256 (rule.http.get) and built and installed with its own CMake build
-# (rule.cmake).
+# (rule.cmake), one job per edge of its Ninja graph.
 task protobuf_src {
   use rule.http.get
   http.url    = "https://github.com/protocolbuffers/protobuf/releases/download/v21.12/protobuf-cpp-3.21.12.tar.gz"
@@ -15,8 +15,4 @@ task protobuf {
   cmake.options  = ["protobuf_BUILD_TESTS=OFF", "protobuf_WITH_ZLIB=OFF"]
   cmake.libs     = ["protobuf"]
   cmake.programs = ["protoc"]
-
-  resources cmake {
-    cpus = 8
-  }
 }

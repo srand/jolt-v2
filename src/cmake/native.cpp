@@ -34,6 +34,8 @@ const std::vector<FieldDecl> configureFields = {
     field("srcdir", path(), {}, true),
     field("options", ValueType::ListOf(str())),
     field("build_type", str(), {"Debug", "Release", "RelWithDebInfo", "MinSizeRel"}),
+    // Always Ninja: another value is an error where the task sets it (Check).
+    field("generator", str(), {"Ninja", "Unix Makefiles"}),
     field("shared", ValueType::Of(ValueType::Kind::boolean)),
     field("prefix_path", ValueType::ListOf(path())),
 };
@@ -120,10 +122,21 @@ const std::vector<FieldDecl>& Fields(const std::string& kind) {
     return noFields;
 }
 
+std::optional<FieldError> Check(const std::string& kind, const FieldValues& f, const std::string& task,
+                                const std::function<std::string(const std::string&)>& names) {
+    if (kind != "cmake.configure") return std::nullopt;
+    auto it = f.find("generator");
+    if (it == f.end() || it->second.Plain() == "Ninja") return std::nullopt;
+    return FieldError{"generator", std::format("the task \"{}\" sets {} to {}, which needs cmake.native = false: with cmake.native = true, "
+                                               "rule.cmake always generates Ninja files",
+                                               task, names ? names("generator") : std::string("generator"), it->second.String())};
+}
+
 std::variant<Command, std::string> Translate(const std::string& kind, const FieldValues& f, const Context& ctx) {
     Command c;
     if (kind == "cmake.configure") {
-        if (auto e = CheckToolchain(ctx, "cmake.native")) return *e;
+        if (auto e = CheckToolchain(ctx, "cmake")) return *e;
+        if (auto e = Check(kind, f, ctx.task_name)) return e->message;
         auto inputs = SourceInputs(f, ctx);
         if (auto* e = std::get_if<std::string>(&inputs)) return *e;
         c.inputs = std::get<std::vector<Value>>(inputs);

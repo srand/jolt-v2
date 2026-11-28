@@ -92,7 +92,7 @@ task protobuf {
 ```
 
 `protobuf_src.download.dir` is the path of the unpacked tree in the
-`download` artifact of `protobuf_src`. The cmake job of `protobuf` waits
+`download` artifact of `protobuf_src`. The configure job of `protobuf` waits
 for that artifact only, and the fingerprint of the job that produced it is
 part of its fingerprint.
 

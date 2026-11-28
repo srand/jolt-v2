@@ -135,10 +135,6 @@ task protobuf {
   cmake.options  = ["protobuf_BUILD_TESTS=OFF", "protobuf_WITH_ZLIB=OFF"]
   cmake.libs     = ["protobuf"]
   cmake.programs = ["protoc"]
-
-  resources cmake {
-    cpus = 8
-  }
 }
 ```
 

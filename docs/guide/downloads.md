@@ -36,12 +36,11 @@ task protobuf {
   cmake.options  = ["protobuf_BUILD_TESTS=OFF", "protobuf_WITH_ZLIB=OFF"]
   cmake.libs     = ["protobuf"]
   cmake.programs = ["protoc"]
-  resources cmake { cpus = 8 }
 }
 ```
 
-The cmake job starts once the download has succeeded and builds the staged
-tree. C/C++ tasks that require `protobuf` compile against its installed
+The configure job starts once the download has succeeded and configures
+the staged tree. C/C++ tasks that require `protobuf` compile against its installed
 headers and link `libprotobuf.a`; rules can run its `protoc` as a tool.
 The `download` artifact isn't transitive: only tasks that require
 `protobuf_src` directly see it. A rule reads it as `deps.download.dir`.

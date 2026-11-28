@@ -1,6 +1,6 @@
 // Reading a CMake project's Ninja graph (CMAKE-002): build.ninja and the
 // files it includes, and the edges a build of some targets needs, as
-// rule.cmake.native's import job makes jobs of them.
+// the import job of rule.cmake's native mode makes jobs of them.
 #pragma once
 
 #include <functional>

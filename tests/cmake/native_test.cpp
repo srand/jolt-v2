@@ -1,4 +1,4 @@
-// Unit tests of rule.cmake.native (CMAKE-002): reading a Ninja graph, the
+// Unit tests of rule.cmake's native mode (CMAKE-002): reading a Ninja graph, the
 // edges an import takes from it, and the commands of its primitives.
 #include "cmake/native.hpp"
 #include "cmake/ninja.hpp"
@@ -300,22 +300,22 @@ TEST(CMAKE002, ACycleOfEdgesFailsTheImport) {
 
 TEST(CMAKE002, TheImportedEdgesBecomeCmakeEdgeJobs) {
     dsl::DeclaredJob imp;
-    imp.id = "mini@linux-amd64-gcc/cmake.native#1";
+    imp.id = "mini@linux-amd64-gcc/cmake#1";
     imp.kind = "cmake.import";
-    imp.rule = "cmake.native";
+    imp.rule = "cmake";
     imp.hosts = {"cmake", "ninja", "python3"};
     imp.fields["srcdir"] = Value::Path("third_party/mini/src");
-    imp.fields["configured"] = Value::List({Value::Generated("mini@linux-amd64-gcc/cmake.native#0", "build/")});
+    imp.fields["configured"] = Value::List({Value::Generated("mini@linux-amd64-gcc/cmake#0", "build/")});
     auto created = native::CreatedJobs(imp, native::EncodeEdges(importMini()));
     ASSERT_TRUE(std::holds_alternative<std::vector<native::CreatedJob>>(created)) << std::get<std::string>(created);
     const auto& jobs = std::get<std::vector<native::CreatedJob>>(created);
     ASSERT_EQ(jobs.size(), 4u);
     const auto& a = jobs[1];
     EXPECT_EQ(a.label, "CMakeFiles/mini.dir/a.c.o");
-    EXPECT_EQ(a.job.id, "mini@linux-amd64-gcc/cmake.native#1.1");
+    EXPECT_EQ(a.job.id, "mini@linux-amd64-gcc/cmake#1.1");
     EXPECT_EQ(a.job.kind, "cmake.edge");
     EXPECT_EQ(a.job.outputs, (std::vector<std::string>{"build/CMakeFiles/mini.dir/a.c.o"}));
-    EXPECT_EQ(a.job.inputs, (std::vector<Value>{Value::Path("third_party/mini/src/a.c"), Value::Generated("mini@linux-amd64-gcc/cmake.native#1.0", "build/gen.h")}));
+    EXPECT_EQ(a.job.inputs, (std::vector<Value>{Value::Path("third_party/mini/src/a.c"), Value::Generated("mini@linux-amd64-gcc/cmake#1.0", "build/gen.h")}));
     ASSERT_EQ(a.job.run.size(), 3u);
     EXPECT_EQ(text(a.job.run[0]), "/bin/sh");
     EXPECT_EQ(text(a.job.run[1]), "-c");
@@ -364,8 +364,24 @@ TEST(CMAKE002, TheConfigureJobWritesTheNinjaGraphAtFixedPaths) {
     EXPECT_EQ(c.outputs, (std::vector<std::string>{"build/"}));
     EXPECT_EQ(c.inputs, (std::vector<Value>{Value::Path("mini/src/CMakeLists.txt"), Value::Path("mini/src/a.c")}));
     EXPECT_EQ(c.hosts, (std::vector<std::string>{"cmake", "ninja"}));
-    // No generator: it is always Ninja.
-    for (const auto& d : native::Fields("cmake.configure")) EXPECT_NE(d.name, "generator");
+    // generator Ninja is accepted: it is always Ninja.
+    f.emplace("generator", Value::String("Ninja"));
+    EXPECT_FALSE(native::Check("cmake.configure", f, "mini").has_value());
+    EXPECT_TRUE(std::holds_alternative<cxx::Command>(native::Translate("cmake.configure", f, context())));
+}
+
+// CMAKE-001's rule on cmake.generator in the native mode.
+TEST(CMAKE001, S20_AnotherGeneratorThanNinjaNeedsNativeFalse) {
+    cxx::FieldValues f;
+    f.emplace("srcdir", Value::Path("mini/src"));
+    f.emplace("generator", Value::String("Unix Makefiles"));
+    auto e = native::Check("cmake.configure", f, "mini", [](const std::string& field) { return "cmake." + field; });
+    ASSERT_TRUE(e.has_value());
+    EXPECT_EQ(e->field, "generator");
+    EXPECT_EQ(e->message, "the task \"mini\" sets cmake.generator to \"Unix Makefiles\", which needs cmake.native = false: with cmake.native = true, "
+                          "rule.cmake always generates Ninja files");
+    EXPECT_FALSE(native::Check("cmake.import", f, "mini").has_value());
+    EXPECT_TRUE(std::holds_alternative<std::string>(native::Translate("cmake.configure", f, context())));
 }
 
 TEST(CMAKE002, S13_MsvcIsntSupported) {
@@ -373,8 +389,8 @@ TEST(CMAKE002, S13_MsvcIsntSupported) {
     f.emplace("srcdir", Value::Path("mini/src"));
     auto r = native::Translate("cmake.configure", f, context("msvc"));
     ASSERT_TRUE(std::holds_alternative<std::string>(r));
-    EXPECT_EQ(std::get<std::string>(r), "the task \"mini\" can't use rule.cmake.native in the configuration \"windows-amd64-msvc\": its toolchain is msvc, "
-                                        "which rule.cmake.native doesn't support");
+    EXPECT_EQ(std::get<std::string>(r), "the task \"mini\" can't use rule.cmake in the configuration \"windows-amd64-msvc\": its toolchain is msvc, "
+                                        "which rule.cmake doesn't support");
 }
 
 TEST(CMAKE002, TheImportAndInstallJobs) {

@@ -1352,7 +1352,7 @@ private:
     // depend on those of the jobs whose outputs they read. A job that reads
     // the creating job's outputs as inputs reads, instead, every output of
     // the jobs it created, so that its fingerprint depends on theirs: as the
-    // cmake.install job of rule.cmake.native reads the outputs of the
+    // cmake.install job of rule.cmake's native mode reads the outputs of the
     // cmake.edge jobs its cmake.import job creates (CMAKE-002).
     JobError createJobs(const std::string& id) {
         RunRequest req;

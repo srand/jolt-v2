@@ -1,6 +1,6 @@
-// End-to-end tests of rule.cmake.native (CMAKE-002): a small CMake project,
-// mini, built as one job per edge of its Ninja graph. They need cmake and
-// ninja on the machine.
+// End-to-end tests of rule.cmake's native mode, its default (CMAKE-002): a
+// small CMake project, mini, built as one job per edge of its Ninja graph.
+// They need cmake and ninja on the machine.
 #include "engine/session.hpp"
 #include "ident/run.hpp"
 #include "sandbox/helper.hpp"
@@ -43,7 +43,7 @@ config windows-amd64-msvc {
 )";
 
 const char* miniBuild = R"(task mini {
-  use rule.cmake.native
+  use rule.cmake
   cmake.srcdir = "src"
   cmake.libs   = ["mini"]
 }
@@ -236,6 +236,10 @@ TEST_F(CMakeNativeTest, CMAKE002_S01_TheProjectIsBuiltAsOneJobPerEdge) {
     for (const char* label : {"CMakeFiles/mini.dir/a.c.o", "CMakeFiles/mini.dir/b.c.o", "libmini.a"}) EXPECT_TRUE(ran(r, edge(label))) << label << "\n" << printed;
     EXPECT_EQ(ranOfKind(r, "cmake.edge"), 3u) << printed;
     EXPECT_TRUE(ran(r, inst + " cmake.install install/")) << printed;
+    // By default: no job of the primitive cmake.
+    const InstanceInfo* i = instance(r, inst);
+    ASSERT_TRUE(i);
+    for (const auto& j : i->jobs) EXPECT_NE(j.kind, "cmake") << j.id;
     EXPECT_TRUE(fs::exists(out("mini/headers/install/include/mini.h")));
     EXPECT_EQ(tree(out("mini/archive")).size(), 1u);
     EXPECT_TRUE(fs::exists(out("mini/archive/install/lib/libmini.a")));
@@ -254,7 +258,7 @@ TEST_F(CMakeNativeTest, CMAKE002_S02_AChangedSourceRecompilesOnlyItself) {
 
 TEST_F(CMakeNativeTest, CMAKE002_S03_ConfiguringAgainKeepsUnchangedEdgesCached) {
     ASSERT_EQ(run({"mini@linux-amd64-gcc"}).exit_code, 0) << printed;
-    write("third_party/mini/jolt.build", "task mini {\n  use rule.cmake.native\n  cmake.srcdir  = \"src\"\n  cmake.options = [\"MINI_UNUSED=1\"]\n  cmake.libs    = [\"mini\"]\n}\n");
+    write("third_party/mini/jolt.build", "task mini {\n  use rule.cmake\n  cmake.srcdir  = \"src\"\n  cmake.options = [\"MINI_UNUSED=1\"]\n  cmake.libs    = [\"mini\"]\n}\n");
     auto r = run({"mini@linux-amd64-gcc"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
     EXPECT_TRUE(ran(r, inst + " cmake.configure build/")) << printed;
@@ -285,7 +289,7 @@ TEST_F(CMakeNativeTest, CMAKE002_S05_AFailingEdgeNamesTheJobAndTheEdge) {
 
 TEST_F(CMakeNativeTest, CMAKE002_S06_ACustomCommandRunsADeclaredHostProgram) {
     if (!pythonProject()) GTEST_SKIP() << "python3 isn't on PATH";
-    write("third_party/mini/jolt.build", "task mini {\n  use rule.cmake.native\n  cmake.srcdir = \"src\"\n  cmake.libs   = [\"mini\"]\n  cmake.hosts  = [\"python3\"]\n}\n");
+    write("third_party/mini/jolt.build", "task mini {\n  use rule.cmake\n  cmake.srcdir = \"src\"\n  cmake.libs   = [\"mini\"]\n  cmake.hosts  = [\"python3\"]\n}\n");
     auto r = run({"mini@linux-amd64-gcc"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
     EXPECT_TRUE(ran(r, edge("gen.h"))) << printed;
@@ -362,7 +366,7 @@ TEST_F(CMakeNativeTest, CMAKE002_S10_TwoWorkspacesGiveTheSameJobsAndOutputs) {
 TEST_F(CMakeNativeTest, CMAKE002_S11_ADownloadedSourceTreeIsBuiltAsEdges) {
     auto [url, sha] = serve("mini-1.0.tar.gz", tarGzOf(ws / "third_party/mini/src", "mini-1.0"));
     write("third_party/mini/jolt.build", "task mini_src {\n  use rule.http.get\n  http.url    = \"" + url + "\"\n  http.sha256 = \"" + sha +
-                                             "\"\n  http.strip  = 1\n}\n\ntask mini {\n  use rule.cmake.native\n  requires     = [mini_src]\n"
+                                             "\"\n  http.strip  = 1\n}\n\ntask mini {\n  use rule.cmake\n  requires     = [mini_src]\n"
                                              "  cmake.srcdir = mini_src.download.dir\n  cmake.libs   = [\"mini\"]\n}\n");
     fs::remove_all(ws / "third_party/mini/src");
     auto r = run({"mini@linux-amd64-gcc"});
@@ -401,6 +405,16 @@ TEST_F(CMakeNativeTest, CMAKE002_S13_MsvcIsntSupported) {
     EXPECT_NE(e.find("\"mini\""), std::string::npos) << e;
     EXPECT_NE(e.find("windows-amd64-msvc"), std::string::npos) << e;
     EXPECT_NE(e.find("msvc"), std::string::npos) << e;
+    for (const auto& j : r.jobs) EXPECT_NE(j.kind, "job") << j.name;
+}
+
+TEST_F(CMakeNativeTest, CMAKE002_S14_ThereIsNoRuleCmakeNative) {
+    write("third_party/mini/jolt.build", "task mini {\n  use rule.cmake.native\n  cmake.srcdir = \"src\"\n  cmake.libs   = [\"mini\"]\n}\n");
+    auto r = run({"mini@linux-amd64-gcc"});
+    EXPECT_EQ(r.exit_code, 1);
+    std::string e = errors(r);
+    EXPECT_NE(e.find("rule.cmake.native"), std::string::npos) << e;
+    EXPECT_NE(e.find("third_party/mini/jolt.build:2:"), std::string::npos) << e;
     for (const auto& j : r.jobs) EXPECT_NE(j.kind, "job") << j.name;
 }
 

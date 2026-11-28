@@ -565,6 +565,8 @@ requirements:
     implementation:
       - src/cmake/cmake.hpp
       - src/cmake/cmake.cpp
+      - src/cmake/native.hpp
+      - src/cmake/native.cpp
       - src/builtin/cmake.rules
       - src/builtin/builtin.cpp
       - src/cxx/primitives.cpp
@@ -576,6 +578,8 @@ requirements:
         ref: tests/acceptance/cmake_test.cpp#CMakeTest.CMAKE001
       - kind: unit
         ref: tests/cmake/primitive_test.cpp#CMAKE001
+      - kind: unit
+        ref: tests/cmake/native_test.cpp#CMAKE001
       - kind: integration
         ref: tests/acceptance/cmake_test.cpp#CMakeIntegrationTest.CMAKE001
   - id: CMAKE-002

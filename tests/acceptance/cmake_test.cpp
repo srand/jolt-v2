@@ -1,6 +1,7 @@
 // End-to-end tests of rule.cmake (CMAKE-001): a small CMake project, mini,
-// built and installed in a job and used from C/C++ tasks, other CMake
-// projects and rules. They need cmake, ninja and make on the machine.
+// built and installed in one job (cmake.native = false) and used from C/C++
+// tasks, other CMake projects and rules. They need cmake, ninja and make on
+// the machine.
 #include "engine/session.hpp"
 #include "ident/run.hpp"
 #include "sandbox/helper.hpp"
@@ -15,6 +16,7 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -105,6 +107,7 @@ protected:
         writeIn(root, "build/rules/.keep", "");
         writeIn(root, "third_party/mini/jolt.build", R"(task mini {
   use rule.cmake
+  cmake.native   = false
   cmake.srcdir   = "src"
   cmake.options  = ["MINI_GREETING=hi"]
   cmake.libs     = ["mini"]
@@ -250,7 +253,7 @@ TEST_F(CMakeTest, CMAKE001_S02_ACxxExecutableCompilesAndLinksAgainstACMakeLibrar
 
 TEST_F(CMakeTest, CMAKE001_S03_TheProjectIsBuiltWithTheToolchainAndTheGivenSettings) {
     write("third_party/mini/jolt.build",
-          "task mini {\n  use rule.cmake\n  cmake.srcdir     = \"src\"\n  cmake.build_type = \"Debug\"\n  cmake.options    = [\"MINI_GREETING=hi\"]\n  cmake.libs       = [\"mini\"]\n}\n");
+          "task mini {\n  use rule.cmake\n  cmake.native     = false\n  cmake.srcdir     = \"src\"\n  cmake.build_type = \"Debug\"\n  cmake.options    = [\"MINI_GREETING=hi\"]\n  cmake.libs       = [\"mini\"]\n}\n");
     auto r = run({"mini"}, false);
     ASSERT_EQ(r.exit_code, 0) << errors(r);
     const auto* j = cmakeJob(r, "mini@linux-amd64-gcc");
@@ -285,7 +288,7 @@ TEST_F(CMakeTest, CMAKE001_S05_TheBuildUsesTheJobsCpusWhichDontChangeTheFingerpr
         return r.inspection && !r.inspection->jobs.empty() ? r.inspection->jobs[0].fingerprint.value_or("") : std::string();
     };
     write("third_party/mini/jolt.build",
-          "task mini {\n  use rule.cmake\n  cmake.srcdir = \"src\"\n  cmake.libs   = [\"mini\"]\n  resources cmake {\n    cpus = 8\n  }\n}\n");
+          "task mini {\n  use rule.cmake\n  cmake.native = false\n  cmake.srcdir = \"src\"\n  cmake.libs   = [\"mini\"]\n  resources cmake {\n    cpus = 8\n  }\n}\n");
     auto r = run({"mini"}, false);
     ASSERT_EQ(r.exit_code, 0) << errors(r);
     const auto* j = cmakeJob(r, "mini@linux-amd64-gcc");
@@ -295,12 +298,12 @@ TEST_F(CMakeTest, CMAKE001_S05_TheBuildUsesTheJobsCpusWhichDontChangeTheFingerpr
     std::string eight = fingerprint();
     EXPECT_FALSE(eight.empty());
     write("third_party/mini/jolt.build",
-          "task mini {\n  use rule.cmake\n  cmake.srcdir = \"src\"\n  cmake.libs   = [\"mini\"]\n  resources cmake {\n    cpus = 2\n  }\n}\n");
+          "task mini {\n  use rule.cmake\n  cmake.native = false\n  cmake.srcdir = \"src\"\n  cmake.libs   = [\"mini\"]\n  resources cmake {\n    cpus = 2\n  }\n}\n");
     EXPECT_EQ(fingerprint(), eight);
 }
 
 TEST_F(CMakeTest, CMAKE001_S06_ACMakeDependencyIsFoundWithFindPackage) {
-    write("third_party/user/jolt.build", "task user {\n  use rule.cmake\n  cmake.srcdir = \"src\"\n  requires     = [mini]\n  cmake.libs   = [\"user\"]\n}\n");
+    write("third_party/user/jolt.build", "task user {\n  use rule.cmake\n  cmake.native = false\n  cmake.srcdir = \"src\"\n  requires     = [mini]\n  cmake.libs   = [\"user\"]\n}\n");
     write("third_party/user/src/CMakeLists.txt", R"(cmake_minimum_required(VERSION 3.20)
 project(user C)
 find_package(mini CONFIG REQUIRED)
@@ -325,7 +328,7 @@ TEST_F(CMakeTest, CMAKE001_S07_AFileOutsideSrcdirDoesntRebuildTheProject) {
 }
 
 TEST_F(CMakeTest, CMAKE001_S08_ADeclaredLibraryThatIsntInstalledFailsTheJob) {
-    write("third_party/mini/jolt.build", "task mini {\n  use rule.cmake\n  cmake.srcdir = \"src\"\n  cmake.libs   = [\"zz\"]\n}\n");
+    write("third_party/mini/jolt.build", "task mini {\n  use rule.cmake\n  cmake.native = false\n  cmake.srcdir = \"src\"\n  cmake.libs   = [\"zz\"]\n}\n");
     auto r = run({"mini"});
     EXPECT_EQ(r.exit_code, 1);
     EXPECT_NE(errors(r).find("mini"), std::string::npos) << errors(r);
@@ -437,7 +440,7 @@ TEST_F(CMakeTest, CMAKE001_S15_AChangedSourceBelowSrcdirRebuildsTheProject) {
 
 TEST_F(CMakeIntegrationTest, CMAKE001_TheUnixMakefilesGeneratorUsesMake) {
     write("third_party/mini/jolt.build",
-          "task mini {\n  use rule.cmake\n  cmake.srcdir    = \"src\"\n  cmake.generator = \"Unix Makefiles\"\n  cmake.libs      = [\"mini\"]\n}\n");
+          "task mini {\n  use rule.cmake\n  cmake.native    = false\n  cmake.srcdir    = \"src\"\n  cmake.generator = \"Unix Makefiles\"\n  cmake.libs      = [\"mini\"]\n}\n");
     auto r = run({"mini"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
     const auto* j = cmakeJob(r, "mini@linux-amd64-gcc");
@@ -446,7 +449,7 @@ TEST_F(CMakeIntegrationTest, CMAKE001_TheUnixMakefilesGeneratorUsesMake) {
 }
 
 TEST_F(CMakeIntegrationTest, CMAKE001_ASharedLibraryHasAnUnversionedSoname) {
-    write("third_party/mini/jolt.build", "task mini {\n  use rule.cmake\n  cmake.srcdir = \"src\"\n  cmake.shared = true\n  cmake.libs   = [\"mini\"]\n}\n");
+    write("third_party/mini/jolt.build", "task mini {\n  use rule.cmake\n  cmake.native = false\n  cmake.srcdir = \"src\"\n  cmake.shared = true\n  cmake.libs   = [\"mini\"]\n}\n");
     write("third_party/mini/src/CMakeLists.txt", std::string(miniLists) + "set_target_properties(mini PROPERTIES VERSION 1.2.3 SOVERSION 1)\n");
     write("app/jolt.build", "task app {\n  use rule.cxx.executable\n  requires    = [mini]\n  cxx.sources = [\"main.c\"]\n}\n");
     write("app/main.c", "#include <stdio.h>\n#include <mini.h>\nint main(void) { printf(\"%s\\n\", mini_greeting()); return 0; }\n");
@@ -467,7 +470,7 @@ TEST_F(CMakeIntegrationTest, CMAKE001_ASrcdirWithoutCMakeListsIsAnError) {
 TEST_F(CMakeTest, CMAKE001_S16_ADownloadedSourceTreeIsBuilt) {
     auto [url, sha] = serve("mini-1.0.tar.gz", tarGzOf(ws / "third_party/mini/src", "mini-1.0"));
     write("third_party/mini/jolt.build", "task mini_src {\n  use rule.http.get\n  http.url    = \"" + url + "\"\n  http.sha256 = \"" + sha +
-                                             "\"\n  http.strip  = 1\n}\n\ntask mini {\n  use rule.cmake\n  requires      = [mini_src]\n  cmake.srcdir  = mini_src.download.dir\n"
+                                             "\"\n  http.strip  = 1\n}\n\ntask mini {\n  use rule.cmake\n  cmake.native  = false\n  requires      = [mini_src]\n  cmake.srcdir  = mini_src.download.dir\n"
                                              "  cmake.options = [\"MINI_GREETING=hi\"]\n  cmake.libs    = [\"mini\"]\n}\n");
     fs::remove_all(ws / "third_party/mini/src");
     auto r = run({"mini"});
@@ -491,9 +494,78 @@ TEST_F(CMakeTest, CMAKE001_S17_ADownloadedTreeWithoutACMakeListsFailsTheJob) {
     write("other/README", "no project here\n");
     auto [url, sha] = serve("other.tar.gz", tarGzOf(ws / "other", "other"));
     write("third_party/mini/jolt.build", "task mini_src {\n  use rule.http.get\n  http.url    = \"" + url + "\"\n  http.sha256 = \"" + sha +
-                                             "\"\n  http.strip  = 1\n}\n\ntask mini {\n  use rule.cmake\n  requires     = [mini_src]\n  cmake.srcdir = mini_src.download.dir\n}\n");
+                                             "\"\n  http.strip  = 1\n}\n\ntask mini {\n  use rule.cmake\n  cmake.native = false\n  requires     = [mini_src]\n  cmake.srcdir = mini_src.download.dir\n}\n");
     auto r = run({"mini"});
     EXPECT_EQ(r.exit_code, 1);
     std::string e = errors(r);
     for (const char* s : {"mini@linux-amd64-gcc cmake", "\"tree/\"", "mini_src@linux-amd64-gcc", "CMakeLists.txt"}) EXPECT_NE(e.find(s), std::string::npos) << s << "\n" << e;
+}
+
+TEST_F(CMakeTest, CMAKE001_S18_WithoutCmakeNativeRuleCmakeBuildsOneJobPerEdge) {
+    write("third_party/mini/jolt.build", "task mini {\n  use rule.cmake\n  cmake.srcdir = \"src\"\n  cmake.libs   = [\"mini\"]\n}\n");
+    auto r = run({"mini"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    const InstanceInfo* i = instance(r, "mini@linux-amd64-gcc");
+    ASSERT_TRUE(i);
+    std::vector<std::string> kinds;
+    for (const auto& j : i->jobs) {
+        if (j.kind != "cmake.edge") kinds.push_back(j.kind);
+    }
+    EXPECT_EQ(kinds, (std::vector<std::string>{"cmake.configure", "cmake.import", "cmake.install"}));
+    bool edge = false;
+    for (const auto& j : r.jobs) edge = edge || (j.kind == "job" && j.name.starts_with("mini@linux-amd64-gcc cmake.edge "));
+    EXPECT_TRUE(edge) << printed;
+    EXPECT_FALSE(cmakeJob(r, "mini@linux-amd64-gcc"));
+}
+
+TEST_F(CMakeTest, CMAKE001_S19_CmakeNativeFalseSelectsTheSingleCmakeJob) {
+    auto r = run({"mini"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    const InstanceInfo* i = instance(r, "mini@linux-amd64-gcc");
+    ASSERT_TRUE(i);
+    ASSERT_EQ(i->jobs.size(), 1u);
+    EXPECT_EQ(i->jobs[0].kind, "cmake");
+    for (const auto& j : r.jobs) EXPECT_FALSE(j.name.starts_with("mini@linux-amd64-gcc cmake.")) << j.name;
+}
+
+TEST_F(CMakeTest, CMAKE001_S20_AnotherGeneratorThanNinjaNeedsCmakeNativeFalse) {
+    write("third_party/mini/jolt.build",
+          "task mini {\n  use rule.cmake\n  cmake.native    = true\n  cmake.generator = \"Unix Makefiles\"\n  cmake.srcdir    = \"src\"\n  cmake.libs      = [\"mini\"]\n}\n");
+    auto r = run({"mini"});
+    EXPECT_EQ(r.exit_code, 1);
+    std::string e = errors(r);
+    for (const char* s : {"third_party/mini/jolt.build:4:", "\"mini\"", "cmake.generator", "cmake.native = false"}) EXPECT_NE(e.find(s), std::string::npos) << s << "\n" << e;
+    for (const auto& j : r.jobs) EXPECT_NE(j.kind, "job") << j.name;
+    // With cmake.native = true, generator Ninja is what it uses anyway.
+    write("third_party/mini/jolt.build", "task mini {\n  use rule.cmake\n  cmake.generator = \"Ninja\"\n  cmake.srcdir    = \"src\"\n  cmake.libs      = [\"mini\"]\n}\n");
+    EXPECT_EQ(run({"mini"}, /*jobs=*/false).exit_code, 0) << printed;
+}
+
+TEST_F(CMakeTest, CMAKE001_S21_ACustomCommandRunsADeclaredHostProgramInTheCmakeJob) {
+    auto stdlib = jolt::ident::Output({"python3", "-c", "import sysconfig; print(sysconfig.get_paths()['stdlib'])"});
+    if (!stdlib || stdlib->empty()) GTEST_SKIP() << "python3 isn't on PATH";
+    std::string dir = *stdlib;
+    while (!dir.empty() && (dir.back() == '\n' || dir.back() == '\r')) dir.pop_back();
+    write("build/rules/hosts.rules", "host python3 {\n  dirs = [\"" + dir + "\"]\n}\n");
+    write("third_party/mini/src/CMakeLists.txt", R"(cmake_minimum_required(VERSION 3.20)
+project(mini C)
+add_custom_command(OUTPUT gen.h COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/gen.py ${CMAKE_CURRENT_BINARY_DIR}/gen.h DEPENDS gen.py)
+add_library(mini mini.c gen.h)
+target_include_directories(mini PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
+install(TARGETS mini ARCHIVE DESTINATION lib)
+install(FILES mini.h DESTINATION include)
+)");
+    write("third_party/mini/src/gen.py", "import sys\nopen(sys.argv[1], 'w').write('#define MINI_GREETING \"generated\"\\n')\n");
+    write("third_party/mini/src/mini.c", "#include \"mini.h\"\n#include \"gen.h\"\nconst char* mini_greeting(void) { return MINI_GREETING; }\n");
+    write("third_party/mini/jolt.build",
+          "task mini {\n  use rule.cmake\n  cmake.native = false\n  cmake.srcdir = \"src\"\n  cmake.libs   = [\"mini\"]\n  cmake.hosts  = [\"python3\"]\n}\n");
+    auto r = run({"mini"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    const auto* j = cmakeJob(r, "mini@linux-amd64-gcc");
+    ASSERT_TRUE(j);
+    EXPECT_NE(std::find(j->hosts.begin(), j->hosts.end(), "python3"), j->hosts.end());
+    EXPECT_TRUE(fs::exists(out("mini/archive/install/lib/libmini.a")));
+    // Without hosts, the custom command can't run python3.
+    write("third_party/mini/jolt.build", "task mini {\n  use rule.cmake\n  cmake.native = false\n  cmake.srcdir = \"src\"\n  cmake.libs   = [\"mini\"]\n}\n");
+    EXPECT_EQ(run({"mini"}).exit_code, 1) << printed;
 }

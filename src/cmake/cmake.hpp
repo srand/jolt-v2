@@ -20,10 +20,10 @@ const std::vector<cxx::FieldDecl>& Fields();
 // file below srcdir), its outputs, and the programs it runs.
 std::variant<cxx::Command, std::string> Translate(const cxx::FieldValues& fields, const cxx::Context& ctx);
 
-// What rule.cmake and rule.cmake.native (CMAKE-002) share:
+// What it shares with the primitives of rule.cmake's native mode (CMAKE-002):
 
 // An error unless the toolchain is gcc or clang, naming the task, the
-// configuration, the toolchain and the rule, as cmake or cmake.native.
+// configuration, the toolchain and the rule, as cmake.
 std::optional<std::string> CheckToolchain(const cxx::Context& ctx, const std::string& rule);
 
 // The inputs of the job that reads srcdir: every file below a workspace

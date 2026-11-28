@@ -1,13 +1,16 @@
-// The primitives of rule.cmake.native (CMAKE-002): cmake.configure, which
-// writes a CMake project's Ninja graph; cmake.import, which Jolt runs
-// itself, creating one cmake.edge job per edge of the graph that the build
-// needs (ADR-0004); and cmake.install, which installs the project.
+// The primitives of rule.cmake's native mode, cmake.native = true, its
+// default (CMAKE-002): cmake.configure, which writes a CMake project's Ninja
+// graph; cmake.import, which Jolt runs itself, creating one cmake.edge job
+// per edge of the graph that the build needs (ADR-0004); and cmake.install,
+// which installs the project.
 #pragma once
 
 #include "cmake/ninja.hpp"
 #include "cxx/primitives.hpp"
 #include "dsl/rules.hpp"
 
+#include <functional>
+#include <optional>
 #include <string>
 #include <variant>
 #include <vector>
@@ -23,6 +26,20 @@ inline constexpr const char* EdgesFile = "cmake.edges";
 
 bool IsPrimitive(const std::string& kind);  // cmake.configure, cmake.import or cmake.install
 const std::vector<cxx::FieldDecl>& Fields(const std::string& kind);
+
+// A field's value that can't be used, and why.
+struct FieldError {
+    std::string field;
+    std::string message;
+};
+
+// A job's fields checked where the task sets them: a cmake.configure job's
+// generator is Ninja (CMAKE-001). names gives the name messages call a field
+// by: the rule param that sets it, as cmake.generator; by default the
+// field's own.
+std::optional<FieldError> Check(const std::string& kind, const cxx::FieldValues& fields, const std::string& task,
+                                const std::function<std::string(const std::string&)>& names = {});
+
 std::variant<cxx::Command, std::string> Translate(const std::string& kind, const cxx::FieldValues& fields, const cxx::Context& ctx);
 
 // The import job's result, as its artifact keeps it.

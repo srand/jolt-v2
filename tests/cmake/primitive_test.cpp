@@ -114,6 +114,12 @@ TEST(CMAKE001, TargetsOptionsAndThePrefixPath) {
     EXPECT_EQ(c.hosts, (std::vector<std::string>{"cmake", "make"}));
 }
 
+TEST(CMAKE001, S21_TheHostProgramsOfHostsAreTheJobs) {
+    auto f = fields();
+    f["hosts"] = Value::List(strings({"python3", "cmake"}));
+    EXPECT_EQ(translate(f).hosts, (std::vector<std::string>{"cmake", "ninja", "python3"}));
+}
+
 TEST(CMAKE001, ThePrefixMapsAndDeterministicArchives) {
     auto s = steps(translate(fields()));
     EXPECT_NE(s[0].second.find("-DCMAKE_C_FLAGS=-ffile-prefix-map=<ws>=/jolt/ws -ffile-prefix-map=<out>=/jolt/out"), std::string::npos) << s[0].second;

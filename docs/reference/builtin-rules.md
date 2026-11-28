@@ -58,22 +58,33 @@ Params: those of `rule.cxx.library` except `cxx.shared` and
 
 ## rule.cmake
 
-Configures, builds and installs a CMake project in one `cmake` job.
-Guide: [CMake projects](../guide/cmake.md).
+Builds and installs a CMake project. Guide:
+[CMake projects](../guide/cmake.md). `cmake.native` chooses the jobs:
+
+- `true` (the default): a `cmake.configure` job, a `cmake.import` job,
+  one `cmake.edge` job per edge of the project's Ninja graph that the
+  build needs, and a `cmake.install` job.
+- `false`: one `cmake` job that configures, builds and installs.
 
 | Param | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `cmake.native` | `bool` | `true` | One job per Ninja edge (`true`), or one `cmake` job (`false`). |
 | `cmake.srcdir` | `path` | `"."` (the recipe's directory) | The directory with the top-level `CMakeLists.txt`: in the workspace, or in a direct dependency's artifact (`protobuf_src.download.dir`). |
 | `cmake.options` | `list<string>` | `[]` | Cache entries, `NAME=VALUE` or `NAME:TYPE=VALUE`, passed last. |
 | `cmake.build_type` | `string` in `Debug`, `Release`, `RelWithDebInfo`, `MinSizeRel` | `Release` | `CMAKE_BUILD_TYPE`. |
-| `cmake.generator` | `string` in `Ninja`, `Unix Makefiles` | `Ninja` | The CMake generator. |
+| `cmake.generator` | `string` in `Ninja`, `Unix Makefiles` | `Ninja` | The CMake generator. Only with `cmake.native = false`: with `true`, anything but `Ninja` is an error. |
 | `cmake.targets` | `list<string>` | `[]` (the default target) | The targets to build. |
 | `cmake.shared` | `bool` | `false` | `BUILD_SHARED_LIBS`, and whether `cmake.libs` are shared libraries. |
 | `cmake.libs` | `list<string>` | `[]` | The libraries the project installs, by `-l` name. |
 | `cmake.programs` | `list<string>` | `[]` | The programs the project installs in `bin`. |
+| `cmake.hosts` | `list<string>` | `[]` | Host programs, by name, that the project's custom commands may run. |
 
-The `cmake` job asks for 4 CPUs (`resources cmake { cpus = ... }` in the
-task changes that).
+With `cmake.native = false`, the `cmake` job asks for 4 CPUs
+(`resources cmake { cpus = ... }` in the task changes that). With
+`cmake.native = true`, each `cmake.edge` job runs one command.
+
+The artifacts are the same in both modes, produced by the `cmake` job or
+the `cmake.install` job:
 
 | Artifact | Fields | When |
 | --- | --- | --- |
@@ -82,20 +93,6 @@ task changes that).
 | `archive` | `files`: `install/lib/lib<name>.a` for each of `cmake.libs`, in order; `libs = []` | `cmake.shared = false`; transitive |
 | `shared` | `files`: `lib<name>.so` for each of `cmake.libs`, copied to the top of the artifact; `runtime`: those of its shared dependencies | `cmake.shared = true` |
 | `bin` | `program`: `install/bin/<first of cmake.programs>`; `programs`: a map from each name to `install/bin/<name>`; `files`: each `install/bin/<name>` | `cmake.programs` isn't empty |
-
-## rule.cmake.native
-
-Builds a CMake project as a configure job, an import job, one `cmake.edge`
-job per Ninja edge, and an install job.
-
-Params: those of `rule.cmake` with the same types, defaults and meaning,
-except `cmake.generator` (always Ninja), plus:
-
-| Param | Type | Default | Meaning |
-| --- | --- | --- | --- |
-| `cmake.hosts` | `list<string>` | `[]` | Host programs, by name, that the project's custom commands may run. |
-
-Artifacts: those of `rule.cmake`, produced by the install job.
 
 ## rule.http.get and rule.http.post
 

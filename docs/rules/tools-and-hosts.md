@@ -117,7 +117,7 @@ rule codegen {
   error. Using a host program that isn't defined is an error naming it.
   Two definitions of one host program are an error naming both.
 
-Jolt ships builtin host programs that the CMake rules use: `cmake` (with
+Jolt ships builtin host programs that `rule.cmake` uses: `cmake` (with
 `dirs = ["../share/cmake-*"]`), `ninja` and `make`. A workspace may not
 define a host program with one of those names.
 

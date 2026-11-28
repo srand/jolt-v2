@@ -1,7 +1,9 @@
-# The builtin rules for CMake projects: cmake (CMAKE-001), over the primitive
-# cmake, and cmake.native (CMAKE-002), over cmake.configure, cmake.import and
-# cmake.install; and the host programs they run (DSL-015). Their params are
-# prefixed with cmake. (DSL-008).
+# The builtin rule for CMake projects, rule.cmake, and the host programs it
+# runs (DSL-015). Its params are prefixed with cmake. (DSL-008). cmake.native
+# chooses how it builds: by default, as one job per edge of the project's
+# Ninja graph (CMAKE-002), over the primitives cmake.configure, cmake.import
+# and cmake.install; with cmake.native = false, in one job of the primitive
+# cmake (CMAKE-001). Its artifacts are the same in both modes.
 
 host cmake {
   dirs = ["../share/cmake-*"]
@@ -12,76 +14,12 @@ host ninja
 host make
 
 rule cmake {
+  param cmake.native: bool = true
   param cmake.srcdir: path = "."
   param cmake.options: list<string> = []
   param cmake.build_type: string in ["Debug", "Release", "RelWithDebInfo", "MinSizeRel"] = "Release"
+  # Only with cmake.native = false: the native mode always generates Ninja files.
   param cmake.generator: string in ["Ninja", "Unix Makefiles"] = "Ninja"
-  param cmake.targets: list<string> = []
-  param cmake.shared: bool = false
-  param cmake.libs: list<string> = []
-  param cmake.programs: list<string> = []
-
-  job cmake {
-    resources {
-      cpus = 4
-    }
-    srcdir      = cmake.srcdir
-    options     = cmake.options
-    build_type  = cmake.build_type
-    generator   = cmake.generator
-    targets     = cmake.targets
-    shared      = cmake.shared
-    libs        = cmake.libs
-    programs    = cmake.programs
-    prefix_path = deps.cmake.prefix
-  }
-
-  export cmake {
-    prefix: list<path> = outputs("install/")
-  }
-  export headers {
-    files: list<path>     = []
-    incpaths: list<path>  = outputs("install/include/")
-    defines: list<string> = []
-  }
-
-  switch cmake.shared {
-    case false {
-      export archive {
-        files = outputs(".a")
-        libs  = []
-      }
-    }
-    case true {
-      export shared {
-        files   = [for o in outputs(".so") + outputs(".dylib") if o.dir.name != "lib": o]
-        libs    = []
-        runtime = unique(deps.shared.files + deps.shared.runtime)
-      }
-    }
-  }
-
-  switch cmake.programs == [] {
-    case false {
-      export bin {
-        program  = outputs("install/bin/${cmake.programs[0]}")
-        programs = {for p in cmake.programs: p = outputs("install/bin/${p}")}
-        files    = [for o in outputs("") if o.dir.name == "bin": o]
-      }
-    }
-    case true {
-    }
-  }
-}
-
-# A CMake project built as one job per edge of its Ninja graph (CMAKE-002):
-# the configure job writes the graph, the import job creates a cmake.edge job
-# for each edge the build needs, and the install job installs what they built.
-# Its artifacts are those of rule.cmake, which the install job produces.
-rule cmake.native {
-  param cmake.srcdir: path = "."
-  param cmake.options: list<string> = []
-  param cmake.build_type: string in ["Debug", "Release", "RelWithDebInfo", "MinSizeRel"] = "Release"
   param cmake.targets: list<string> = []
   param cmake.shared: bool = false
   param cmake.libs: list<string> = []
@@ -89,26 +27,52 @@ rule cmake.native {
   # Host programs that the project's custom commands may run (DSL-015).
   param cmake.hosts: list<string> = []
 
-  job cmake.configure {
-    srcdir      = cmake.srcdir
-    options     = cmake.options
-    build_type  = cmake.build_type
-    shared      = cmake.shared
-    prefix_path = deps.cmake.prefix
-  }
-  job cmake.import {
-    configured = outputs("build/")
-    srcdir     = cmake.srcdir
-    targets    = cmake.targets
-    hosts      = cmake.hosts
-  }
-  job cmake.install {
-    configured = outputs("build/")
-    imported   = outputs("cmake.edges")
-    srcdir     = cmake.srcdir
-    shared     = cmake.shared
-    libs       = cmake.libs
-    programs   = cmake.programs
+  switch cmake.native {
+    # The configure job writes the graph, the import job creates a
+    # cmake.edge job for each edge the build needs, and the install job
+    # installs what they built (CMAKE-002).
+    case true {
+      job cmake.configure {
+        srcdir      = cmake.srcdir
+        options     = cmake.options
+        build_type  = cmake.build_type
+        generator   = cmake.generator
+        shared      = cmake.shared
+        prefix_path = deps.cmake.prefix
+      }
+      job cmake.import {
+        configured = outputs("build/")
+        srcdir     = cmake.srcdir
+        targets    = cmake.targets
+        hosts      = cmake.hosts
+      }
+      job cmake.install {
+        configured = outputs("build/")
+        imported   = outputs("cmake.edges")
+        srcdir     = cmake.srcdir
+        shared     = cmake.shared
+        libs       = cmake.libs
+        programs   = cmake.programs
+      }
+    }
+    # One job that configures, builds and installs (CMAKE-001).
+    case false {
+      job cmake {
+        resources {
+          cpus = 4
+        }
+        srcdir      = cmake.srcdir
+        options     = cmake.options
+        build_type  = cmake.build_type
+        generator   = cmake.generator
+        targets     = cmake.targets
+        shared      = cmake.shared
+        libs        = cmake.libs
+        programs    = cmake.programs
+        hosts       = cmake.hosts
+        prefix_path = deps.cmake.prefix
+      }
+    }
   }
 
   export cmake {

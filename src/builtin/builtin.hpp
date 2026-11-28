@@ -1,6 +1,7 @@
 // The rules that ship with Jolt, written in the recipe language (ADR-0007):
 // rule.cxx.library and rule.cxx.executable (CXX-002, CXX-003), and
-// rule.cmake with the host programs cmake, ninja and make (CMAKE-001), and
+// rule.cmake with the host programs cmake, ninja and make (CMAKE-001,
+// CMAKE-002), and
 // rule.http.get and rule.http.post (DOWNLOAD-001).
 #pragma once
 

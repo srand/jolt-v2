@@ -575,7 +575,7 @@ RunResult Executor::Run(const RunRequest& req) {
     if (req.job && req.job->kind == "cmake.import") return runImport(req);
     RunResult res;
     const dsl::DeclaredJob& job = *req.job;
-    // The jobs of rule.cmake.native (CMAKE-002): their source and build
+    // The jobs of rule.cmake's native mode (CMAKE-002): their source and build
     // directories are at fixed paths, and a cmake.edge job is fingerprinted
     // by its command and the contents of what it reads, or as a compile if
     // its edge has a depfile.
@@ -1005,7 +1005,7 @@ RunResult Executor::Run(const RunRequest& req) {
     }
     std::set<std::string> staged;
     for (const auto& [id, pfp] : req.producers) {
-        // A rule.cmake.native job's inputs are staged above.
+        // A native rule.cmake job's inputs are staged above.
         if (native && std::any_of(job.inputs.begin(), job.inputs.end(), [&](const dsl::Value& in) { return in.producer == id; })) continue;
         std::string hex = ident::Hex(pfp);
         if (!staged.insert(hex).second) continue;
@@ -1302,7 +1302,7 @@ RunResult Executor::Run(const RunRequest& req) {
         fs::create_directories(p.parent_path(), ec);
     }
     // The directory of the recipe that defines its task (CXX-001); the build
-    // directory for rule.cmake.native's jobs (CMAKE-002).
+    // directory for the jobs of rule.cmake's native mode (CMAKE-002).
     spec.cwd = native ? fs::path(cmake::native::BuildDir) : (root_ / req.task_dir).lexically_normal();
     spec.tmp = stage / "tmp";
     spec.home = stage / "home";

@@ -35,6 +35,8 @@ const std::vector<FieldDecl> fields = {
     field("shared", ValueType::Of(ValueType::Kind::boolean)),
     field("libs", ValueType::ListOf(str())),
     field("programs", ValueType::ListOf(str())),
+    // Host programs that the project's custom commands may run (DSL-015).
+    field("hosts", ValueType::ListOf(str())),
     // The install trees of its dependencies, for find_package.
     field("prefix_path", ValueType::ListOf(ValueType::Of(ValueType::Kind::path))),
 };
@@ -206,6 +208,9 @@ std::variant<Command, std::string> Translate(const FieldValues& f, const Context
     std::string generator = getString(f, "generator", "Ninja");
     std::string make = generator == "Ninja" ? "ninja" : "make";
     c.hosts = {"cmake", make};
+    for (const auto& h : getList(f, "hosts")) {
+        if (std::find(c.hosts.begin(), c.hosts.end(), h.Plain()) == c.hosts.end()) c.hosts.push_back(h.Plain());
+    }
     // Ninja and make run the project's commands with /bin/sh.
     c.system_programs = {"/bin/sh"};
     auto cmake = [] { return arg().placeholder("host.cmake").v; };

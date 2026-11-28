@@ -1,5 +1,6 @@
 #include "dsl/rules.hpp"
 
+#include "cmake/native.hpp"
 #include "cxx/primitives.hpp"
 #include "download/download.hpp"
 #include "dsl/format.hpp"
@@ -1025,26 +1026,31 @@ private:
         for (const auto& d : decls) {
             if (d.required && !fields.contains(d.name)) fail(file, s.pos, std::format("a {} job needs the field \"{}\"", kind, d.name));
         }
-        // An http job's values are checked where the task sets them, if it
-        // sets them through the rule's params (DOWNLOAD-001).
-        if (kind == "http") {
-            auto checked = download::Check(fields, t_.name, [&](const std::string& field) {
-                auto p = fieldParam.find(field);
-                return p == fieldParam.end() ? field : p->second;
-            });
-            if (auto* e = std::get_if<download::FieldError>(&checked)) {
-                std::string name = fields.contains(e->field) ? e->field : "headers";  // else the name of a header
-                std::string at = file;
-                Pos pos = fieldPos.contains(name) ? fieldPos.at(name) : s.pos;
-                if (auto p = fieldParam.find(name); p != fieldParam.end()) {
-                    if (auto v = values_.find(p->second); v != values_.end() && v->second.from_task) {
-                        at = v->second.first_file;
-                        pos = v->second.first;
-                    }
+        // An http job's values, and a cmake.configure job's generator, are
+        // checked where the task sets them, if it sets them through the
+        // rule's params (DOWNLOAD-001, CMAKE-001).
+        auto paramOf = [&](const std::string& field) {
+            auto p = fieldParam.find(field);
+            return p == fieldParam.end() ? field : p->second;
+        };
+        auto failAt = [&](const std::string& name, const std::string& message) {
+            std::string at = file;
+            Pos pos = fieldPos.contains(name) ? fieldPos.at(name) : s.pos;
+            if (auto p = fieldParam.find(name); p != fieldParam.end()) {
+                if (auto v = values_.find(p->second); v != values_.end() && v->second.from_task) {
+                    at = v->second.first_file;
+                    pos = v->second.first;
                 }
-                fail(at, pos, e->message);
+            }
+            fail(at, pos, message);
+        };
+        if (kind == "http") {
+            auto checked = download::Check(fields, t_.name, paramOf);
+            if (auto* e = std::get_if<download::FieldError>(&checked)) {
+                failAt(fields.contains(e->field) ? e->field : "headers", e->message);  // else the name of a header
             }
         }
+        if (auto e = cmake::native::Check(kind, fields, t_.name, paramOf)) failAt(e->field, e->message);
 
         cxx::Context ctx;
         ctx.toolchain = config_->attrs.at("toolchain").Plain();
