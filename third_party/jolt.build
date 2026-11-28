@@ -14,13 +14,11 @@ task blake3 {
 # enables by default (-fcf-protection).
 task gopp {
   use rule.cxx.library
-  requires = [syslib.liburing, syslib.openssl, syslib.zlib, syslib.stdcxxexp]
-  sources  = glob("go++/src/**/*.cpp")
-  headers  = glob("go++/include/**/*.hpp", "go++/src/**/*.hpp")
-  incpaths = ["go++/src"]
-  cxx_std  = "c++26"
-  optimize = "speed"
-  warnings = "error"
-  cxxflags = ["-freflection", "-pedantic", "-Wno-unused-parameter", "-fno-omit-frame-pointer", "-fcf-protection=none"]
+  use preset.jolt.cxx
+  requires  = [syslib.liburing, syslib.openssl, syslib.zlib, syslib.stdcxxexp]
+  sources   = glob("go++/src/**/*.cpp")
+  headers   = glob("go++/include/**/*.hpp", "go++/src/**/*.hpp")
+  incpaths  = ["go++/src"]
+  cxxflags += ["-fcf-protection=none"]
   export headers { incpaths = ["go++/include"] }
 }
