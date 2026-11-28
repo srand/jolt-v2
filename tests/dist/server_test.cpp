@@ -7,6 +7,7 @@
 #include "dist/serve.hpp"
 #include "dist/server.hpp"
 #include "dist/testcert.hpp"
+#include "sec/token.hpp"
 
 #include "scheduler_grpc.pb.hpp"
 
@@ -95,11 +96,11 @@ struct Cluster {
     ptr<grpc::ClientConn> cc;
     std::vector<context::CancelFunc> cancels;
 
-    explicit Cluster(SchedulerConfig c = {}, bool verbose = false) {
+    explicit Cluster(SchedulerConfig c = {}, bool verbose = false, Authenticate authenticate = testTokens) {
         ServerOptions o;
         o.config = c;
         o.config.jolt_version = "0.1.0";
-        o.authenticate = testTokens;
+        o.authenticate = std::move(authenticate);
         o.log = [this](const std::string& line) {
             std::lock_guard g(logMu);
             logs.push_back(line);
@@ -462,6 +463,51 @@ TEST(ServerSEC001, S06_AWorkerTokenMayNotSubmitABuild) {
     auto err = endOf(cl.s);
     EXPECT_EQ(codeOf(err), codes::PermissionDenied);
     EXPECT_TRUE(contains(messageOf(err), "worker")) << err;
+}
+
+TEST(ServerSEC001, TheSchedulersTokenStoreDecidesWhoMayCall) {
+    // The scheduler checks tokens against a real token store (SEC-001), as
+    // jolt token creates and revokes them.
+    auto dir = std::filesystem::temp_directory_path() / ("jolt-scheduler-tokens-" + std::to_string(::getpid()));
+    std::filesystem::remove_all(dir);
+    jolt::sec::TokenStore store(dir / "tokens");
+    auto ci = store.Create(jolt::sec::Role::ci);
+    auto worker = store.Create(jolt::sec::Role::worker);
+    auto dev = store.Create(jolt::sec::Role::developer);
+    ASSERT_TRUE(std::holds_alternative<jolt::sec::TokenStore::Created>(ci));
+    ASSERT_TRUE(std::holds_alternative<jolt::sec::TokenStore::Created>(worker));
+    ASSERT_TRUE(std::holds_alternative<jolt::sec::TokenStore::Created>(dev));
+    const auto& ciStored = std::get<jolt::sec::TokenStore::Created>(ci).token;
+    const auto& workerStored = std::get<jolt::sec::TokenStore::Created>(worker).token;
+    const auto& revoked = std::get<jolt::sec::TokenStore::Created>(dev);
+    ASSERT_TRUE(std::holds_alternative<jolt::sec::TokenInfo>(store.Revoke(revoked.info.id)));
+
+    {
+        Cluster c({}, false, TokenStoreAuthentication(std::make_shared<jolt::sec::Verifier>(dir / "tokens")));
+        Worker w(c, workerStored);
+        w.connect("w1");
+        EXPECT_TRUE(c.waitFor([](Scheduler& s) { return s.HasWorker("w1"); }));
+
+        Client cl(c, ciStored);
+        ASSERT_FALSE(cl.open(buildId('b')));
+        auto [opened, err] = cl.recv();
+        ASSERT_FALSE(err) << err;
+        EXPECT_TRUE(opened->Opened);
+
+        Client rv(c, revoked.token);
+        ASSERT_FALSE(rv.open(buildId('c')));
+        EXPECT_EQ(codeOf(endOf(rv.s)), codes::Unauthenticated);
+
+        Worker bad(c, ciStored);
+        ASSERT_FALSE(bad.registerAs("w2"));
+        EXPECT_EQ(codeOf(endOf(bad.s)), codes::PermissionDenied);
+
+        std::string log = c.log();
+        EXPECT_TRUE(contains(log, revoked.info.id)) << log;
+        EXPECT_FALSE(contains(log, revoked.token)) << log;
+        EXPECT_FALSE(contains(log, ciStored)) << log;
+    }
+    std::filesystem::remove_all(dir);
 }
 
 TEST(ServerSEC001, S06_AWorkerTokenRegistersAWorker) {

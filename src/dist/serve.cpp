@@ -8,6 +8,7 @@
 #include <format>
 #include <memory>
 #include <mutex>
+#include <variant>
 
 namespace jolt::dist {
 
@@ -27,6 +28,15 @@ struct timedLog {
 };
 
 }  // namespace
+
+Authenticate TokenStoreAuthentication(std::shared_ptr<sec::Verifier> verifier) {
+    return [verifier = std::move(verifier)](std::string_view token) -> Authentication {
+        sec::Verified v = verifier->Verify(token);
+        if (auto* id = std::get_if<sec::Identity>(&v)) return {Caller{id->token_id, std::string(sec::RoleName(id->role))}, id->token_id};
+        const auto& refused = std::get<sec::Refused>(v);
+        return {std::nullopt, refused.token_id.value_or("")};
+    };
+}
 
 int RunScheduler(const ServeSettings& s, gopp::io::Writer& logw, gopp::chan<bool> stop, const std::function<void(const std::string&)>& ready) {
 #ifndef __linux__

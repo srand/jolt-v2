@@ -5,16 +5,23 @@
 #pragma once
 
 #include "dist/server.hpp"
+#include "sec/token.hpp"
 
 #include <gopp/chan.hpp>
 #include <gopp/crypto/tls.hpp>
 #include <gopp/io.hpp>
 
 #include <functional>
+#include <memory>
 #include <string>
 #include <string_view>
 
 namespace jolt::dist {
+
+// The scheduler's Authenticate on its token store (SEC-001): a valid
+// token's id and role, a revoked token's id for the log, nothing for a
+// token the store doesn't know.
+Authenticate TokenStoreAuthentication(std::shared_ptr<sec::Verifier> verifier);
 
 struct ServeSettings {
     std::string listen = ":9091";  // the listen address (DIST-004)

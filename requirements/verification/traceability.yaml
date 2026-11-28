@@ -302,12 +302,13 @@ requirements:
       - kind: security
         ref: tests/cache/server_test.cpp#ServerTest.CACHE003_Security_NoClearTextListenerAndNothingSecretInTheLog
   # SEC-001: the servers' side is built: tokens, token stores, jolt token,
-  # the Verifier that gives a call's identity (token id and role), and TLS
-  # 1.3 with HTTP/2 and certificate reload for gRPC servers (src/sec/grpc,
-  # shared with the scheduler). Still to come: the client's and worker's
-  # side (S03, S04, S07-S11: the workspace's ca, JOLT_TOKEN and the token
-  # file, jolt login, jolt build --remote), the scheduler's roles (S06's
-  # worker rows) and jolt token reading scheduler.conf (S12), and the
+  # the Verifier that gives a call's identity (token id and role), TLS 1.3
+  # with HTTP/2 and certificate reload for the shared cache (src/sec/grpc),
+  # and the scheduler's token checks on its token store
+  # (dist::TokenStoreAuthentication). Still to come: the scheduler's
+  # certificate reload, the client's and worker's side (S03, S04, S07-S11:
+  # the workspace's ca, JOLT_TOKEN and the token file, jolt login, jolt
+  # build --remote), jolt token reading scheduler.conf (S12), and the
   # acceptance evidence.
   - id: SEC-001
     implementation:
@@ -317,9 +318,14 @@ requirements:
       - src/sec/grpc.cpp
       - src/cli/token.hpp
       - src/cli/token.cpp
+      - src/dist/server.cpp
+      - src/dist/serve.hpp
+      - src/dist/serve.cpp
     evidence:
       - kind: integration
         ref: tests/sec/token_test.cpp#TokenTest
+      - kind: security
+        ref: tests/dist/server_test.cpp#ServerSEC001
       - kind: integration
         ref: tests/cache/server_test.cpp#ServerTest.SEC001
       - kind: security
