@@ -39,7 +39,7 @@ public:
                 std::string url = urlOf(s);
                 (s.keyword == "cache" ? out.cache_url : out.scheduler_url) = url;
             } else {
-                fail(s.pos, "the workspace block holds default_config, exclude, rules, ca, cache { url = ... } and "
+                fail(s.pos, "the workspace block holds default_config, exclude, include, rules, ca, cache { url = ... } and "
                             "scheduler { url = ... }");
             }
         }
@@ -69,14 +69,27 @@ private:
             out.default_config = s.value->text;
         } else if (key == "exclude") {
             for (const auto& v : eval(*s.value, ValueType::ListOf(path)).items) out.exclude.push_back(v.text);
+        } else if (key == "include") {
+            include(out, s);
         } else if (key == "rules") {
             out.rules = eval(*s.value, path).text;
         } else if (key == "ca") {
             out.ca = eval(*s.value, path).text;
         } else {
-            fail(s.pos, std::format("unknown setting \"{}\"; the workspace block holds default_config, exclude, rules, "
+            fail(s.pos, std::format("unknown setting \"{}\"; the workspace block holds default_config, exclude, include, rules, "
                                     "ca, cache and scheduler",
                                     key));
+        }
+    }
+
+    // include = ["<dir>", ...] (DSL-022): directories relative to the
+    // workspace root, each with the position of its entry, for errors.
+    void include(WorkspaceSettings& out, const Stmt& s) const {
+        if (s.value->kind != Expr::Kind::list) fail(s.value->pos, "include is a list of directories, as include = [\"third_party/lib\"]");
+        for (const auto& item : s.value->args) {
+            Value v = eval(*item, ValueType::Of(ValueType::Kind::string));
+            if (!v.IsPlainString()) fail(item->pos, "an include entry can't contain placeholders");
+            out.include.push_back(IncludeEntry{v.Plain(), item->pos});
         }
     }
 

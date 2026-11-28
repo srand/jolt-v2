@@ -78,3 +78,32 @@ TEST(DSL011, UnknownSettingIsAnError) {
     auto e = err("workspace {\n  exlcude = [\"x\"]\n}\n");
     EXPECT_NE(e.message.find("unknown setting \"exlcude\""), std::string::npos) << e.message;
 }
+
+TEST(DSL022, IncludeEntriesAreReadAsWrittenWithTheirPositions) {
+    auto r = load("workspace {\n  include = [\"third_party/lib\", \"../x\"]\n}\n");
+    ASSERT_TRUE(std::holds_alternative<WorkspaceSettings>(r)) << std::get<Error>(r).String();
+    const auto& inc = std::get<WorkspaceSettings>(r).include;
+    ASSERT_EQ(inc.size(), 2u);
+    EXPECT_EQ(inc[0].dir, "third_party/lib");
+    EXPECT_EQ(inc[0].pos.line, 2);
+    EXPECT_EQ(inc[0].pos.col, 14);
+    EXPECT_EQ(inc[1].dir, "../x");
+    EXPECT_EQ(inc[1].pos.col, 33);
+}
+
+TEST(DSL022, IncludeIsAListOfStrings) {
+    auto e = err("workspace {\n  include = \"third_party/lib\"\n}\n");
+    EXPECT_NE(e.message.find("include is a list of directories"), std::string::npos) << e.message;
+    EXPECT_EQ(e.pos.line, 2);
+}
+
+// The settings of an included jolt.workspace, parsed under its workspace
+// path, are relative to its root, given relative to the workspace root.
+TEST(DSL022, PathsOfAnIncludedJoltWorkspaceAreRelativeToItsRoot) {
+    auto p = Parse(SourceFile{"third_party/lib/jolt.workspace", "workspace {\n  exclude = [\"tests\"]\n  rules   = \"rules\"\n}\n", FileKind::workspace});
+    ASSERT_FALSE(p.error);
+    auto r = LoadWorkspaceSettings(*p.file);
+    ASSERT_TRUE(std::holds_alternative<WorkspaceSettings>(r)) << std::get<Error>(r).String();
+    EXPECT_EQ(std::get<WorkspaceSettings>(r).exclude, std::vector<std::string>{"third_party/lib/tests"});
+    EXPECT_EQ(std::get<WorkspaceSettings>(r).rules, "third_party/lib/rules");
+}
