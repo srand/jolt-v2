@@ -15,7 +15,8 @@
     "Its import job reads build.ninja from the configure job's artifact, following include and subninja, and creates one job for each build edge that the targets (or the default target all, if targets is empty) and the install step need, directly or through other edges. It executes no command, doesn't count toward the CPU limit (ENGINE-005), and its result is known from the configure job's fingerprint and the targets.",
     "Each imported job's inputs are its edge's explicit, implicit and order-only inputs; its outputs are the edge's explicit and implicit outputs; and its command is the edge's command, run with /bin/sh -c, with the build directory as its working directory. Its name as the build shows it (ENGINE-006) is the task instance, cmake.edge and the edge's first output.",
     "In imported jobs, paths below the source directory become paths of srcdir; paths below the build directory become the outputs of the imported job that builds them or, if no imported edge builds them, files of the configure job's artifact; the toolchain's drivers and archiver become the toolchain's placeholders; cmake and ninja become their host programs' placeholders. The build directory is assembled in each job's sandbox from the files it reads, at the same fixed path as at configure.",
-    "An edge whose command or files name an absolute path that isn't below the source or build directory, the toolchain, a host program the task may use, or /bin/sh fails the import job with an error naming the edge's first output and the path.",
+    "In imported jobs, a path into a dependency's staged artifact, such as an -I or -L that find_package or pkg-config (PKGCONFIG-001) gave at configure, is a file of that dependency's artifact: the imported job reads it from the staged artifact, waits for the job that produces it, and its fingerprint covers that job's fingerprint, not the path at which the machine staged it, so that the same job has the same fingerprint on every machine. The configure job stages its dependencies' cmake artifacts at fixed paths that are the same on every machine.",
+    "An edge whose command or files name an absolute path that isn't below the source or build directory or a dependency's staged artifact, the toolchain, a host program the task may use, or /bin/sh fails the import job with an error naming the edge's first output and the path.",
     "phony edges are not jobs: a phony output stands for its inputs. Edges with generator = 1, such as CMake's rerun rule, are not imported. restat and pool are ignored. An edge with dyndep fails the import job with an error naming the edge's first output and saying dyndep isn't supported yet.",
     "An imported job whose edge has deps = gcc and a depfile is fingerprinted as IDENT-002 fingerprints a compile: its candidate headers are the files of srcdir and of the configure job's artifact, by path, and those its depfile lists count by content.",
     "Every other imported job's fingerprint covers its command and the contents of its inputs, as for any job (IDENT-INV-001). Unchanged edges keep their fingerprints when the project is configured again, so they hit the cache.",
@@ -44,7 +45,8 @@
     "CMAKE-002-S11",
     "CMAKE-002-S12",
     "CMAKE-002-S13",
-    "CMAKE-002-S14"
+    "CMAKE-002-S14",
+    "CMAKE-002-S15"
   ],
   "contracts": [],
   "decisions": [

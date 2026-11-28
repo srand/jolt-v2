@@ -79,3 +79,11 @@ Feature: Build a Meson project as one job per edge of its Ninja graph, rule.meso
     Given the workspaces "/home/a/ws" and "/srv/b/ws" hold the same files
     When the user runs "jolt build pix" in each
     Then every meson.edge job has the same fingerprint in both, and their outputs are byte-identical
+
+  @MESON-002-S11
+  Scenario: An edge that reads a dependency's installed headers reads them from its artifact
+    Given the task "zlib" uses rule.cmake and installs zlib's CMake package and "zlib.h"
+    And "pix" requires "zlib", its meson.build has dependency('ZLIB', method : 'cmake'), and "a.c" includes "zlib.h"
+    When the user runs "jolt build pix" in the workspaces "/home/a/ws" and "/srv/b/ws", which hold the same files
+    Then the import job succeeds, and the meson.edge job for "a.c.o" waits for the job of "zlib" that installs "zlib.h"
+    And that job has the same fingerprint in both workspaces

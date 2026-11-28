@@ -694,6 +694,11 @@ requirements:
         ref: tests/cmake/native_test.cpp#CMAKE001
       - kind: integration
         ref: tests/acceptance/cmake_test.cpp#CMakeIntegrationTest.CMAKE001
+  # CMAKE-002: not yet implemented is the rule that a path into a dependency's
+  # staged artifact in an imported edge is a file of that artifact (S15): the
+  # Ninja import still refuses such paths as outside the allowed directories
+  # (src/cmake/ninja.cpp), and the configure job doesn't stage dependencies
+  # at fixed paths.
   - id: CMAKE-002
     implementation:
       - src/cmake/native.hpp

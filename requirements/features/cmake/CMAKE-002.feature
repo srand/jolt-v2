@@ -120,3 +120,11 @@ Feature: Build a CMake project as one job per edge of its Ninja graph, rule.cmak
     When the user runs "jolt build mini@linux-amd64-gcc"
     Then evaluation fails before any job runs
     And the error names the rule "rule.cmake.native" and "third_party/mini/jolt.build:2"
+
+  @CMAKE-002-S15
+  Scenario: An edge that reads a dependency's installed headers reads them from its artifact
+    Given the task "zlib" uses rule.cmake and installs zlib's CMake package and "zlib.h"
+    And "mini" requires "zlib", its CMakeLists.txt has find_package(ZLIB REQUIRED), and "a.c" includes "zlib.h"
+    When the user runs "jolt build mini" in the workspaces "/home/a/ws" and "/srv/b/ws", which hold the same files
+    Then the import job succeeds, and the cmake.edge job for "a.c" waits for the job of "zlib" that installs "zlib.h"
+    And that job has the same fingerprint in both workspaces
