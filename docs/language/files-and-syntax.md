@@ -36,7 +36,10 @@ named exactly `jolt.build`. It skips:
   `.`;
 - directories listed in `exclude` in the `workspace` block;
 - a subdirectory that has its own `jolt.workspace` (it is another
-  workspace);
+  workspace), unless `include` in the `workspace` block lists it: then it
+  is walked from its root with its own `exclude` list, and its recipes
+  see its own rules directory (see
+  [Including another workspace](../reference/workspace.md#including-another-workspace));
 - symbolic links to directories, and a `jolt.build` that is a symbolic
   link.
 

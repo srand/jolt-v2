@@ -30,6 +30,7 @@ the file.
 | `default_config` | a configuration name | The configuration of build requests without `@<config>`. Without it, the builtin configuration `host` is used. |
 | `rules` | string | The directory, relative to the workspace root, that holds the workspace's `*.rules` and `*.classes` files. |
 | `exclude` | list of strings | Directories, relative to the workspace root, that recipe discovery doesn't walk. |
+| `include` | list of strings | Directories, relative to the workspace root, each holding another project's `jolt.workspace`, whose recipes are part of the build. See [Including another workspace](#including-another-workspace). |
 | `cache { url = ... }` | block | The address of the shared cache. Must be `https://`. |
 | `scheduler { url = ... }` | block | The address of the build cluster's scheduler. Must be `https://`. |
 | `ca` | string | A PEM file, relative to the workspace root, with certificates to trust in addition to the OS's root certificates. |
@@ -39,6 +40,51 @@ scheduler in clear text.
 
 > The shared cache and the build cluster are being built; `cache`,
 > `scheduler` and `ca` have no effect on local builds yet.
+
+## Including another workspace
+
+A third-party project that is itself built with Jolt, such as a git
+submodule in `third_party/lib` with its own `jolt.workspace` and
+`jolt.build` files, is built from its own recipes by listing it in
+`include`:
+
+```jolt
+workspace {
+  default_config = linux-amd64-gcc
+  rules          = "rules"
+  include        = ["third_party/lib"]
+}
+```
+
+`third_party/lib` is then an **included workspace**:
+
+- Its recipes are part of the build. Jolt walks it from its root, with its
+  own `exclude` list, and never walks its `.jolt`. An included workspace
+  may include others in turn, relative to its own root.
+- Its tasks are named, required and requested by their own names:
+  `requires = [lib]`, `jolt build lib`. Task names are unique across the
+  workspace and every included workspace.
+- Its tasks are built in the configuration of the task that requires
+  them, or the one the command line requests, from the configurations of
+  this `jolt.workspace`. Its own `config` blocks, `default_config`,
+  `cache`, `scheduler` and `ca` are checked like any, and otherwise not
+  used.
+- Its recipes see the rules, classes, host programs and system libraries
+  of its own rules directory, and the builtin ones, and no others; your
+  recipes don't see its rules either. The same name in two workspaces'
+  rules directories isn't an error. Presets are also each workspace's
+  own.
+- Its jobs' fingerprints have their paths relative to its root, so they
+  are the same as when the project is built on its own, in a configuration
+  with the same attributes and the same toolchain, and share its cache
+  entries.
+- Its artifacts go to `.jolt/out` of the workspace root; its own `.jolt`
+  is neither read nor written.
+
+An include entry is an error, naming its file and line, if the directory
+doesn't exist, holds no `jolt.workspace`, lies outside the workspace root
+(also through a symbolic link), is excluded by `exclude`, is the workspace
+root itself, or is already included by another entry.
 
 ## config blocks
 
