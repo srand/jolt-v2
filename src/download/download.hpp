@@ -1,0 +1,75 @@
+// The primitive http (DOWNLOAD-001): one GET or POST, whose response body
+// is checked against its SHA-256 and kept as a file or unpacked by Jolt.
+// It executes no command and runs in no sandbox.
+#pragma once
+
+#include "cxx/primitives.hpp"
+
+#include <gopp/net/http.hpp>
+#include <gopp/time.hpp>
+
+#include <cstdint>
+#include <filesystem>
+#include <optional>
+#include <string>
+#include <utility>
+#include <variant>
+#include <vector>
+
+namespace jolt::download {
+
+// Its fields, typed like params.
+const std::vector<cxx::FieldDecl>& Fields();
+
+// A field's value that can't be used, and why.
+struct FieldError {
+    std::string field;  // the field, or the header for a credential header
+    std::string message;
+};
+
+// An http job's fields, checked.
+struct Job {
+    std::string method;  // GET or POST
+    std::string url;
+    std::vector<std::pair<std::string, std::string>> headers;  // as written
+    std::string body;
+    std::string redirect;  // follow or error
+    std::string sha256;
+    bool extract = true;
+    std::int64_t strip = 0;
+    std::string filename;  // as given, or the last segment of url's path
+};
+
+// The job the fields describe, or the first field that can't be used.
+std::variant<Job, FieldError> Check(const cxx::FieldValues& fields, const std::string& task);
+
+// Its outputs, relative to ${out}: tree/ when it unpacks; else file/<filename>,
+// then file/.
+std::vector<std::string> Outputs(const Job& j);
+
+// What its fingerprint covers besides the format version, kind, salt and
+// taint: one (name, value) per field, headers sorted by lower-cased name.
+std::vector<std::vector<std::string>> Influences(const Job& j);
+
+// How requests are sent.
+struct Options {
+    // Sends each request; a transport that doesn't ask for compression if null.
+    gopp::ptr<gopp::http::RoundTripper> transport;
+    // The waits before each retry (DOWNLOAD-001).
+    std::vector<gopp::time::Duration> waits = {1 * gopp::time::Second, 4 * gopp::time::Second, 10 * gopp::time::Second};
+    // How long it may receive no data before the attempt fails.
+    gopp::time::Duration idle = 60 * gopp::time::Second;
+};
+
+// Sends the request, following redirects as j.redirect says, retrying
+// transient failures, and writes the response body to file once its
+// SHA-256 matches. An error names the url.
+std::optional<std::string> Fetch(const Job& j, const std::filesystem::path& file, const Options& o);
+
+// Unpacks file into dir after the format filename's extension names,
+// dropping strip leading path parts. In-tree symbolic and hard links become
+// copies of what they point to, since artifacts hold only files. An error
+// names the entry or the format.
+std::optional<std::string> Unpack(const Job& j, const std::filesystem::path& file, const std::filesystem::path& dir);
+
+}  // namespace jolt::download

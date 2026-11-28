@@ -43,6 +43,20 @@ struct GlobRecord {
     std::vector<std::string> matches;  // workspace paths, sorted
 };
 
+// The direct dependencies of a task, which its body reads as
+// <task>.<artifact>.<field> (DSL-009).
+struct DirectDeps {
+    std::string task;                        // the task that requires them, for errors
+    std::map<std::string, Value> artifacts;  // by task name: a map of its artifacts to their fields
+    // Tasks required through two requires entries, by name: the entries.
+    std::map<std::string, std::string> twice;
+    // Where each is required (its first requires entry), for errors.
+    std::map<std::string, std::pair<std::string, Pos>> entries;
+    // Whether a task of that name exists, for the error of reading one that
+    // isn't a direct dependency.
+    std::function<bool(const std::string&)> task_exists;
+};
+
 // Where an expression is evaluated: the file it is written in, relative to
 // the workspace root, and the workspace root on disk, which glob reads.
 struct EvalContext {
@@ -64,6 +78,8 @@ struct EvalContext {
     // outputs() in a rule (DSL-008). Returns nothing for a name it doesn't
     // know; may throw an EvalError.
     std::function<std::optional<Value>(const std::string&, const std::vector<Value>&, Pos)> functions;
+    // In a task body (not in a rule), its direct dependencies (DSL-009).
+    const DirectDeps* direct = nullptr;
 };
 
 // The type a param declares (DSL-002), or an error naming an unknown type.

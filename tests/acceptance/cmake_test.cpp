@@ -6,6 +6,13 @@
 #include "sandbox/helper.hpp"
 #include "sandbox/sandbox.hpp"
 
+#include <gopp/archive/tar.hpp>
+#include <gopp/bytes.hpp>
+#include <gopp/compress/gzip.hpp>
+#include <gopp/crypto/sha256.hpp>
+#include <gopp/io.hpp>
+#include <gopp/net/http/httptest.hpp>
+
 #include <gtest/gtest.h>
 
 #include <cstdlib>
@@ -59,6 +66,8 @@ class CMakeTest : public ::testing::Test {
 protected:
     fs::path base, ws, cache;
     std::string printed;
+    // Serves downloads (DOWNLOAD-001), if a test starts it.
+    gopp::ptr<gopp::httptest::Server> server;
 
     void SetUp() override {
         if (auto why = jolt::sandbox::Unavailable()) GTEST_SKIP() << *why;
@@ -76,6 +85,7 @@ protected:
         miniProject(ws);
     }
     void TearDown() override {
+        if (server) server->Close();
         std::error_code ec;
         if (!base.empty()) fs::remove_all(base, ec);
     }
@@ -122,12 +132,43 @@ protected:
         o.cache_dir = cache;
         o.run_jobs = jobs;
         o.print = [this](const std::string& s) { printed += s; };
+        if (server) o.http.transport = server->Client().Transport;
         return RunSession(o);
     }
     static std::string errors(const SessionResult& r) {
         std::string s;
         for (const auto& e : r.errors) s += e + "\n";
         return s;
+    }
+    // Serves body at /<name>, and returns its URL and SHA-256.
+    std::pair<std::string, std::string> serve(const std::string& name, std::string body) {
+        server = gopp::httptest::NewTLSServer(gopp::make_ptr<gopp::http::HandlerFunc>(
+            [body](gopp::http::ResponseWriter& w, gopp::http::Request&) { gopp::io::WriteString(w, body); }));
+        auto sum = gopp::sha256::Sum256(body);
+        std::string hex;
+        for (auto c : sum) hex += std::format("{:02x}", c);
+        return {server->URL.str() + "/" + name, hex};
+    }
+    // A gzip-compressed tar of the files below dir, under top/.
+    static std::string tarGzOf(const fs::path& dir, const std::string& top) {
+        namespace tar = gopp::tar;
+        auto buf = gopp::make_ptr<gopp::bytes::Buffer>();
+        auto zw = gopp::gzip::NewWriter(buf);
+        auto tw = tar::NewWriter(zw);
+        for (const auto& entry : fs::recursive_directory_iterator(dir)) {
+            if (!entry.is_regular_file()) continue;
+            std::string text = readFile(entry.path());
+            tar::Header h;
+            h.Name = gopp::string(top + "/" + fs::relative(entry.path(), dir).generic_string());
+            h.Typeflag = tar::TypeReg;
+            h.Mode = 0644;
+            h.Size = static_cast<gopp::int64>(text.size());
+            EXPECT_FALSE(tw->WriteHeader(h));
+            EXPECT_FALSE(gopp::io::WriteString(*tw, text).second);
+        }
+        EXPECT_FALSE(tw->Close());
+        EXPECT_FALSE(zw->Close());
+        return std::string(gopp::asStringView(buf->Bytes()));
     }
     static const InstanceInfo* instance(const SessionResult& r, const std::string& name) {
         for (const auto& i : r.instances) {
@@ -421,4 +462,38 @@ TEST_F(CMakeIntegrationTest, CMAKE001_ASrcdirWithoutCMakeListsIsAnError) {
     auto r = run({"mini"}, false);
     EXPECT_EQ(r.exit_code, 1);
     EXPECT_NE(errors(r).find("has no CMakeLists.txt"), std::string::npos) << errors(r);
+}
+
+TEST_F(CMakeTest, CMAKE001_S16_ADownloadedSourceTreeIsBuilt) {
+    auto [url, sha] = serve("mini-1.0.tar.gz", tarGzOf(ws / "third_party/mini/src", "mini-1.0"));
+    write("third_party/mini/jolt.build", "task mini_src {\n  use rule.http.get\n  url    = \"" + url + "\"\n  sha256 = \"" + sha +
+                                             "\"\n  strip  = 1\n}\n\ntask mini {\n  use rule.cmake\n  requires = [mini_src]\n  srcdir   = mini_src.download.dir\n"
+                                             "  options  = [\"MINI_GREETING=hi\"]\n  libs     = [\"mini\"]\n}\n");
+    fs::remove_all(ws / "third_party/mini/src");
+    auto r = run({"mini"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    const auto* j = cmakeJob(r, "mini@linux-amd64-gcc");
+    ASSERT_TRUE(j);
+    // The source directory is the staged tree of mini_src.
+    EXPECT_NE(args(*j).find("-S <tree/>"), std::string::npos) << args(*j);
+    const JobInfo* download = nullptr;
+    const JobInfo* cmake = nullptr;
+    for (const auto& x : r.jobs) {
+        if (x.name == "mini_src@linux-amd64-gcc http mini-1.0.tar.gz" && x.kind == "job") download = &x;
+        if (x.name.starts_with("mini@linux-amd64-gcc cmake") && x.kind == "job") cmake = &x;
+    }
+    ASSERT_TRUE(download && cmake) << printed;
+    EXPECT_LT(download->finished, cmake->started);
+    EXPECT_TRUE(fs::exists(out("mini/archive/install/lib/libmini.a")));
+}
+
+TEST_F(CMakeTest, CMAKE001_S17_ADownloadedTreeWithoutACMakeListsFailsTheJob) {
+    write("other/README", "no project here\n");
+    auto [url, sha] = serve("other.tar.gz", tarGzOf(ws / "other", "other"));
+    write("third_party/mini/jolt.build", "task mini_src {\n  use rule.http.get\n  url    = \"" + url + "\"\n  sha256 = \"" + sha +
+                                             "\"\n  strip  = 1\n}\n\ntask mini {\n  use rule.cmake\n  requires = [mini_src]\n  srcdir   = mini_src.download.dir\n}\n");
+    auto r = run({"mini"});
+    EXPECT_EQ(r.exit_code, 1);
+    std::string e = errors(r);
+    for (const char* s : {"mini@linux-amd64-gcc cmake", "\"tree/\"", "mini_src@linux-amd64-gcc", "CMakeLists.txt"}) EXPECT_NE(e.find(s), std::string::npos) << s << "\n" << e;
 }

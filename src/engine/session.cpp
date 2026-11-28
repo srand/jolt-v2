@@ -228,6 +228,7 @@ public:
             root_, *cache_, *cpus_, [this](const std::string& n) { return waitFor(hosts_, n); },
             [this](const std::string& text) { emit(0, text); }, [this](const std::string& line) { emit(2, line + "\n"); });
         if (inspect_) executor_->KeepIndexUnchanged();  // ENGINE-009
+        executor_->SetHttp(opts_.http);                   // DOWNLOAD-001
         if (opts_.logs && !inspect_ && !list_) openLog();
         // .jolt/out holds only the requested artifacts of this build (ENGINE-004).
         if (!inspect_ && !list_) {
@@ -1212,6 +1213,11 @@ private:
                 }
             }
             d.req.name = std::format("{} {} {}", name, job.kind, job.outputs.empty() ? std::string() : job.outputs.front());
+            // An http job is named by the file it downloads (DOWNLOAD-001).
+            if (job.kind == "http") {
+                auto checked = download::Check(job.fields, def.name);
+                if (auto* j = std::get_if<download::Job>(&checked)) d.req.name = std::format("{} http {}", name, j->filename);
+            }
             d.req.task = def.name;
             d.req.task_dir = fs::path(def.file).parent_path().generic_string();
             if (!logDir_.empty()) {
@@ -1227,14 +1233,17 @@ private:
             if (job.kind == "cxx.link") d.req.syslibs = syslibs;  // DSL-018
             // The toolchain's files and the exported environment's outputs,
             // and the jobs that produce them (DSL-016).
-            if (taskToolchain && cxx::IsPrimitive(job.kind)) {
+            if (taskToolchain && cxx::IsPrimitive(job.kind) && job.kind != "http") {
                 d.req.task_toolchain = taskToolchain;
                 for (const auto* v : {&taskToolchain->cc, &taskToolchain->cxx, &taskToolchain->ar}) d.producers.insert(v->producer);
                 if (taskToolchain->sysroot) d.producers.insert(taskToolchain->sysroot->producer);
             }
-            d.req.exported_env = env;
-            for (const auto& x : env) {
-                for (const auto& f : x.root_files) d.producers.insert(f.producer);
+            // An http job runs no command, so exported variables don't reach it.
+            if (job.kind != "http") {
+                d.req.exported_env = env;
+                for (const auto& x : env) {
+                    for (const auto& f : x.root_files) d.producers.insert(f.producer);
+                }
             }
             d.job = std::make_shared<dsl::DeclaredJob>(job);
             d.instance = name;
@@ -1773,6 +1782,28 @@ private:
             }
         }
         dedupe(depArtifacts);
+        // Its direct dependencies' own artifacts, which its body reads by
+        // task name (DSL-009).
+        dsl::DirectDeps direct;
+        direct.task = def.name;
+        direct.task_exists = [this](const std::string& n) { return waitForTask(n).has_value(); };
+        {
+            const auto& refs = std::get<std::vector<dsl::DepRef>>(deps);
+            std::lock_guard lock(mu_);
+            for (std::size_t k = 0; k < refs.size() && k < resolved.size(); ++k) {
+                const dsl::DepRef& d = refs[k];
+                std::string at = std::format("{}:{}:{}", d.file, d.pos.line, d.pos.col);
+                if (auto first = direct.entries.find(d.task); first != direct.entries.end()) {
+                    const auto& [file, pos] = first->second;
+                    direct.twice.emplace(d.task, std::format("{}:{}:{} and {}", file, pos.line, pos.col, at));
+                    direct.artifacts.erase(d.task);
+                    continue;
+                }
+                direct.entries.emplace(d.task, std::pair{d.file, d.pos});
+                direct.artifacts.emplace(d.task, toValue(instances_.at(resolved[k].name).exports));
+            }
+        }
+        ectx.direct = &direct;
         // Its toolchain, from a task (DSL-016), whose exported environment
         // reaches every job of the configuration, before its dependencies'.
         std::optional<TaskToolchain> taskToolchain;

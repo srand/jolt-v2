@@ -1,0 +1,563 @@
+#include "download/download.hpp"
+
+#include <gopp/archive/tar.hpp>
+#include <gopp/archive/zip.hpp>
+#include <gopp/compress/gzip.hpp>
+#include <gopp/context.hpp>
+#include <gopp/crypto/sha256.hpp>
+#include <gopp/net/url.hpp>
+#include <gopp/os.hpp>
+#include <gopp/strings.hpp>
+
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <cctype>
+#include <format>
+#include <fstream>
+#include <map>
+#include <memory>
+#include <set>
+
+namespace jolt::download {
+
+namespace fs = std::filesystem;
+using cxx::FieldDecl;
+using dsl::Value;
+using dsl::ValueType;
+
+namespace {
+
+FieldDecl field(std::string name, ValueType type, std::vector<std::string> allowed = {}, bool required = false) {
+    FieldDecl d;
+    d.name = std::move(name);
+    d.type = std::move(type);
+    d.allowed = std::move(allowed);
+    d.required = required;
+    return d;
+}
+
+ValueType str() { return ValueType::Of(ValueType::Kind::string); }
+
+const std::vector<FieldDecl> fields = {
+    field("method", str(), {"GET", "POST"}, true),
+    field("url", str(), {}, true),
+    field("sha256", str(), {}, true),
+    field("headers", ValueType::MapOf(str())),
+    field("body", str()),
+    field("redirect", str(), {"follow", "error"}),
+    field("extract", ValueType::Of(ValueType::Kind::boolean)),
+    field("strip", ValueType::Of(ValueType::Kind::integer)),
+    field("filename", str()),
+};
+
+std::string lower(std::string s) {
+    for (auto& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return s;
+}
+
+// The archive formats Jolt unpacks, by extension (DOWNLOAD-001).
+enum class Format { none, tar, tgz, zip };
+Format formatOf(const std::string& filename) {
+    if (filename.ends_with(".tar")) return Format::tar;
+    if (filename.ends_with(".tar.gz") || filename.ends_with(".tgz")) return Format::tgz;
+    if (filename.ends_with(".zip")) return Format::zip;
+    return Format::none;
+}
+
+// An absolute http:// or https:// URL, parsed; nothing if it isn't one.
+std::optional<gopp::url::URL> httpURL(const std::string& s) {
+    auto [u, err] = gopp::url::Parse(s);
+    if (err) return std::nullopt;
+    std::string scheme = lower(u.Scheme.str());
+    if ((scheme != "http" && scheme != "https") || u.Host.str().empty()) return std::nullopt;
+    return u;
+}
+
+// A redirect's Location against the URL it came from: absolute, or
+// relative to it as RFC 3986 resolves a reference. Nothing if the result
+// isn't an http:// or https:// URL.
+std::optional<std::string> resolve(const std::string& base, const std::string& loc) {
+    if (httpURL(loc)) return loc;
+    auto [ref, err] = gopp::url::Parse(loc);
+    if (err || !ref.Scheme.str().empty()) return std::nullopt;  // another scheme
+    auto b = httpURL(base);
+    if (!b) return std::nullopt;
+    std::string origin = b->Scheme.str() + "://" + b->Host.str();
+    if (loc.starts_with("//")) return httpURL(b->Scheme.str() + ":" + loc) ? std::optional(b->Scheme.str() + ":" + loc) : std::nullopt;
+    if (loc.starts_with("/")) return origin + loc;
+    std::string path = b->EscapedPath().str();
+    if (loc.starts_with("?")) return origin + path + loc;
+    path = path.substr(0, path.rfind('/') + 1);
+    if (path.empty()) path = "/";
+    // Remove the dot segments of the merged path (RFC 3986, 5.2.4).
+    std::string merged = path + loc, query;
+    if (auto q = merged.find_first_of("?#"); q != std::string::npos) {
+        query = merged.substr(q);
+        merged.resize(q);
+    }
+    std::vector<std::string> parts;
+    std::size_t k = 1;
+    for (;;) {
+        std::size_t slash = merged.find('/', k);
+        std::string part = merged.substr(k, slash == std::string::npos ? std::string::npos : slash - k);
+        if (part == "..") {
+            if (!parts.empty()) parts.pop_back();
+        } else if (part != ".") {
+            parts.push_back(part);
+        }
+        if (slash == std::string::npos) break;
+        k = slash + 1;
+    }
+    std::string out;
+    for (const auto& p : parts) out += "/" + p;
+    if (merged.ends_with("/..") || merged.ends_with("/.")) out += "/";
+    return origin + (out.empty() ? "/" : out) + query;
+}
+
+std::string hex(gopp::slice<gopp::byte> b) {
+    static const char digits[] = "0123456789abcdef";
+    std::string out;
+    for (auto c : b) {
+        auto v = static_cast<unsigned char>(c);
+        out += digits[v >> 4];
+        out += digits[v & 15];
+    }
+    return out;
+}
+
+std::string secondsText(gopp::time::Duration d) { return std::format("{} s", static_cast<long long>(d.Seconds())); }
+
+// One attempt: the request and its redirects. retry is set for a failure
+// worth trying again (DOWNLOAD-001).
+struct Attempt {
+    std::optional<std::string> error;
+    bool retry = false;
+};
+
+Attempt once(const Job& j, const fs::path& file, const Options& o, gopp::http::RoundTripper& rt) {
+    namespace http = gopp::http;
+    std::string url = j.url, method = j.method, body = j.body;
+    for (int redirects = 0;;) {
+        auto [ctx, cancel] = gopp::context::WithCancel(gopp::context::Background());
+        // No data for o.idle cancels the request.
+        auto idled = std::make_shared<std::atomic<bool>>(false);
+        auto timer = gopp::time::AfterFunc(o.idle, [cancel, idled] {
+            idled->store(true);
+            cancel();
+        });
+        struct Stop {
+            gopp::ptr<gopp::time::Timer> t;
+            gopp::context::CancelFunc c;
+            ~Stop() {
+                t->Stop();
+                c();
+            }
+        } stop{timer, cancel};
+        auto failed = [&](const gopp::error& e) {
+            if (idled->load()) return Attempt{std::format("{}: no data for {}", url, secondsText(o.idle)), true};
+            return Attempt{std::format("{}: {}", url, e.Error().str()), true};
+        };
+        gopp::ptr<gopp::io::Reader> rb;
+        if (!body.empty()) rb = gopp::strings::NewReader(gopp::string(body));
+        auto [req, err] = http::NewRequestWithContext(ctx, method, url, rb);
+        if (err) return Attempt{std::format("{}: {}", url, err.Error().str()), false};
+        for (const auto& [k, v] : j.headers) req->Header.Set(k, gopp::string(v));
+        auto [resp, rerr] = rt.RoundTrip(*req);
+        if (rerr) return failed(rerr);
+        struct Close {
+            gopp::ptr<http::Response> r;
+            ~Close() {
+                if (r && r->Body) r->Body->Close();
+            }
+        } close{resp};
+        int code = resp->StatusCode;
+        if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
+            std::string loc = resp->Header.Get("Location").str();
+            if (j.redirect == "error") return Attempt{std::format("{}: status {}, a redirect to \"{}\"", url, code, loc), false};
+            auto next = resolve(url, loc);
+            if (loc.empty() || !next) return Attempt{std::format("{}: status {}, a redirect to \"{}\", which isn't an http:// or https:// URL", url, code, loc), false};
+            if (++redirects > 10) return Attempt{std::format("{}: more than 10 redirects, the last to \"{}\"", j.url, *next), false};
+            // A POST redirected with 301, 302 or 303 becomes a GET, as in browsers and Go.
+            if (code != 307 && code != 308 && method == "POST") {
+                method = "GET";
+                body.clear();
+            }
+            url = *next;
+            continue;
+        }
+        if (code == 429 || code >= 500) return Attempt{std::format("{}: status {}", url, code), true};
+        if (code < 200 || code > 299) return Attempt{std::format("{}: status {}", url, code), false};
+
+        auto h = gopp::sha256::New();
+        std::ofstream out(file, std::ios::binary | std::ios::trunc);
+        if (!out) return Attempt{std::format("{}: can't write {}", url, file.string()), false};
+        std::array<gopp::byte, 65536> buf;
+        for (;;) {
+            auto [n, e] = resp->Body->Read(std::span<gopp::byte>(buf.data(), buf.size()));
+            if (n > 0) {
+                timer->Reset(o.idle);
+                auto got = std::span<const gopp::byte>(buf.data(), static_cast<std::size_t>(n));
+                (void)h->Write(got);
+                out.write(reinterpret_cast<const char*>(got.data()), static_cast<std::streamsize>(got.size()));
+            }
+            if (e == gopp::io::EOF_) break;
+            if (e) return failed(e);
+        }
+        out.close();
+        if (!out) return Attempt{std::format("{}: can't write {}", url, file.string()), false};
+        std::string sum = hex(h->Sum(gopp::slice<gopp::byte>()));
+        if (sum != j.sha256) return Attempt{std::format("{}: the SHA-256 of the response body is {}, but {} is expected", url, sum, j.sha256), false};
+        return Attempt{};
+    }
+}
+
+// ---- unpacking
+
+// An entry's path after strip: its parts, without empty and "." ones.
+// Nothing if it has no more than strip parts.
+std::optional<std::vector<std::string>> stripped(const std::string& name, std::int64_t strip) {
+    std::vector<std::string> parts;
+    std::size_t k = 0;
+    for (;;) {
+        std::size_t slash = name.find('/', k);
+        std::string part = name.substr(k, slash == std::string::npos ? std::string::npos : slash - k);
+        if (!part.empty() && part != ".") parts.push_back(part);
+        if (slash == std::string::npos) break;
+        k = slash + 1;
+    }
+    if (static_cast<std::int64_t>(parts.size()) <= strip) return std::nullopt;
+    parts.erase(parts.begin(), parts.begin() + strip);
+    return parts;
+}
+
+std::string joined(const std::vector<std::string>& parts) {
+    std::string out;
+    for (const auto& p : parts) out += (out.empty() ? "" : "/") + p;
+    return out;
+}
+
+// A link inside the tree, made a copy of its target once every entry is out.
+struct Link {
+    std::string entry;  // as the archive names it, for errors
+    std::string path;   // where it goes, relative to the tree
+    std::string target; // what it copies, relative to the tree
+};
+
+class Unpacker {
+public:
+    Unpacker(const Job& j, fs::path dir) : j_(j), dir_(std::move(dir)) {}
+
+    // Where an entry goes in the tree, relative to it; nothing to skip it;
+    // an error for a path that leaves the tree.
+    std::variant<std::optional<std::string>, std::string> place(const std::string& name) {
+        if (name.starts_with("/")) return std::format("the entry \"{}\" has an absolute path", name);
+        auto parts = stripped(name, j_.strip);
+        if (!parts) return std::optional<std::string>();
+        for (const auto& p : *parts) {
+            if (p == "..") return std::format("the entry \"{}\" leaves the tree", name);
+        }
+        return std::optional<std::string>(joined(*parts));
+    }
+
+    std::optional<std::string> file(const std::string& rel, gopp::io::Reader& r, bool exec) {
+        fs::path to = dir_ / rel;
+        std::error_code ec;
+        fs::create_directories(to.parent_path(), ec);
+        fs::remove(to, ec);
+        std::ofstream out(to, std::ios::binary);
+        std::array<gopp::byte, 65536> buf;
+        for (;;) {
+            auto [n, e] = r.Read(std::span<gopp::byte>(buf.data(), buf.size()));
+            if (n > 0) out.write(reinterpret_cast<const char*>(buf.data()), static_cast<std::streamsize>(n));
+            if (e == gopp::io::EOF_) break;
+            if (e) return e.Error().str();
+        }
+        out.close();
+        if (!out) return std::format("can't write {}", to.string());
+        executable(to, exec);
+        return std::nullopt;
+    }
+
+    void directory(const std::string& rel) {
+        std::error_code ec;
+        fs::create_directories(dir_ / rel, ec);
+    }
+
+    // A symbolic link: its target, relative to the link's directory, must
+    // stay in the tree.
+    std::optional<std::string> symlink(const std::string& entry, const std::string& rel, const std::string& target) {
+        if (target.empty() || target.starts_with("/")) return std::format("the symbolic link \"{}\" points to \"{}\", outside the tree", entry, target);
+        std::vector<std::string> parts;
+        auto dirParts = stripped(rel, 0).value_or(std::vector<std::string>{});
+        if (!dirParts.empty()) dirParts.pop_back();
+        parts = dirParts;
+        auto t = stripped(target, 0).value_or(std::vector<std::string>{});
+        for (const auto& p : t) {
+            if (p == "..") {
+                if (parts.empty()) return std::format("the symbolic link \"{}\" points to \"{}\", outside the tree", entry, target);
+                parts.pop_back();
+            } else {
+                parts.push_back(p);
+            }
+        }
+        links_.push_back(Link{entry, rel, joined(parts)});
+        return std::nullopt;
+    }
+
+    // A hard link names another entry of the archive.
+    std::optional<std::string> hardlink(const std::string& entry, const std::string& rel, const std::string& target) {
+        auto to = place(target);
+        if (std::holds_alternative<std::string>(to)) return std::format("the hard link \"{}\" points to \"{}\", outside the tree", entry, target);
+        auto& t = std::get<std::optional<std::string>>(to);
+        if (!t) return std::format("the hard link \"{}\" points to \"{}\", outside the tree", entry, target);
+        links_.push_back(Link{entry, rel, *t});
+        return std::nullopt;
+    }
+
+    // The links, as copies of their targets; links to links are followed.
+    std::optional<std::string> finish() {
+        std::set<std::string> done;
+        for (std::size_t round = 0; done.size() < links_.size(); ++round) {
+            if (round > links_.size()) {
+                for (const auto& l : links_) {
+                    if (!done.contains(l.path)) return std::format("the link \"{}\" points to \"{}\", which isn't in the archive", l.entry, l.target);
+                }
+            }
+            for (const auto& l : links_) {
+                if (done.contains(l.path)) continue;
+                // Wait until a link it points to, or below, is copied.
+                bool pending = false;
+                for (const auto& m : links_) {
+                    if (!done.contains(m.path) && &m != &l && (l.target == m.path || l.target.starts_with(m.path + "/"))) pending = true;
+                }
+                if (pending) continue;
+                std::error_code ec;
+                fs::path from = dir_ / l.target, to = dir_ / l.path;
+                if (l.target.empty() || !fs::exists(from, ec)) return std::format("the link \"{}\" points to \"{}\", which isn't in the archive", l.entry, l.target);
+                fs::create_directories(to.parent_path(), ec);
+                fs::remove_all(to, ec);
+                if (fs::is_directory(from, ec)) {
+                    if (to.lexically_normal().string().starts_with(from.lexically_normal().string() + "/")) {
+                        return std::format("the link \"{}\" points to \"{}\", a directory that holds it", l.entry, l.target);
+                    }
+                    fs::copy(from, to, fs::copy_options::recursive, ec);
+                } else {
+                    fs::copy_file(from, to, ec);
+                }
+                if (ec) return std::format("the link \"{}\": {}", l.entry, ec.message());
+                done.insert(l.path);
+            }
+        }
+        return std::nullopt;
+    }
+
+private:
+    const Job& j_;
+    fs::path dir_;
+    std::vector<Link> links_;
+
+    static void executable(const fs::path& p, bool exec) {
+        std::error_code ec;
+        fs::permissions(p, static_cast<fs::perms>(exec ? 0755 : 0644), fs::perm_options::replace, ec);
+    }
+};
+
+std::optional<std::string> untar(Unpacker& u, gopp::ptr<gopp::io::Reader> in) {
+    namespace tar = gopp::tar;
+    auto tr = tar::NewReader(in);
+    for (;;) {
+        auto [hdr, err] = tr->Next();
+        if (err == gopp::io::EOF_) return std::nullopt;
+        // Its path is checked below, after strip.
+        if (err && err != tar::ErrInsecurePath) return std::format("can't be read as a tar archive: {}", err.Error().str());
+        std::string name = hdr.Name.str();
+        auto where = u.place(name);
+        if (auto* e = std::get_if<std::string>(&where)) return *e;
+        auto rel = std::get<std::optional<std::string>>(where);
+        switch (hdr.Typeflag) {
+        case tar::TypeChar:
+        case tar::TypeBlock:
+        case tar::TypeFifo: return std::format("the entry \"{}\" is a device or FIFO", name);
+        default: break;
+        }
+        if (!rel) continue;
+        if (hdr.Typeflag == tar::TypeDir) {
+            u.directory(*rel);
+        } else if (hdr.Typeflag == tar::TypeSymlink) {
+            if (auto e = u.symlink(name, *rel, hdr.Linkname.str())) return e;
+        } else if (hdr.Typeflag == tar::TypeLink) {
+            if (auto e = u.hardlink(name, *rel, hdr.Linkname.str())) return e;
+        } else if (hdr.Typeflag == tar::TypeReg || hdr.Typeflag == '\0' || hdr.Typeflag == tar::TypeCont) {
+            if (auto e = u.file(*rel, *tr, (hdr.Mode & 0100) != 0)) return std::format("the entry \"{}\": {}", name, *e);
+        }
+    }
+}
+
+std::optional<std::string> unzip(Unpacker& u, const fs::path& file) {
+    namespace zip = gopp::zip;
+    auto [zr, err] = zip::OpenReader(file.string());
+    if (err && err != zip::ErrInsecurePath) return std::format("can't be read as a zip archive: {}", err.Error().str());
+    struct Close {
+        gopp::ptr<zip::ReadCloser> r;
+        ~Close() {
+            if (r) r->Close();
+        }
+    } close{zr};
+    for (const auto& f : zr->File) {
+        std::string name = f->Name.str();
+        auto where = u.place(name);
+        if (auto* e = std::get_if<std::string>(&where)) return *e;
+        auto rel = std::get<std::optional<std::string>>(where);
+        auto mode = f->Mode();
+        if ((mode & gopp::fs::ModeDevice) || (mode & gopp::fs::ModeNamedPipe) || (mode & gopp::fs::ModeSocket)) {
+            return std::format("the entry \"{}\" is a device, FIFO or socket", name);
+        }
+        if (!rel) continue;
+        if (mode.IsDir() || name.ends_with("/")) {
+            u.directory(*rel);
+            continue;
+        }
+        auto [rc, oerr] = f->Open();
+        if (oerr) return std::format("the entry \"{}\": {}", name, oerr.Error().str());
+        struct CloseEntry {
+            gopp::ptr<gopp::io::ReadCloser> r;
+            ~CloseEntry() { r->Close(); }
+        } closeEntry{rc};
+        if (mode & gopp::fs::ModeSymlink) {
+            auto [target, rerr] = gopp::io::ReadAll(*rc);
+            if (rerr) return std::format("the entry \"{}\": {}", name, rerr.Error().str());
+            if (auto e = u.symlink(name, *rel, std::string(gopp::asStringView(target)))) return e;
+            continue;
+        }
+        if (auto e = u.file(*rel, *rc, (static_cast<std::uint32_t>(mode.Perm()) & 0100) != 0)) return std::format("the entry \"{}\": {}", name, *e);
+    }
+    return std::nullopt;
+}
+
+}  // namespace
+
+const std::vector<FieldDecl>& Fields() { return fields; }
+
+std::variant<Job, FieldError> Check(const cxx::FieldValues& f, const std::string& task) {
+    auto get = [&](const char* name, std::string fallback = {}) {
+        auto it = f.find(name);
+        return it == f.end() ? fallback : it->second.Plain();
+    };
+    Job j;
+    j.method = get("method", "GET");
+    j.url = get("url");
+    j.body = get("body");
+    j.redirect = get("redirect", "follow");
+    j.sha256 = get("sha256");
+    if (auto it = f.find("extract"); it != f.end()) j.extract = it->second.b;
+    if (auto it = f.find("strip"); it != f.end()) j.strip = it->second.i;
+    auto in = [&](std::string what) { return std::format("the task \"{}\": {}", task, what); };
+
+    auto u = httpURL(j.url);
+    if (!u) return FieldError{"url", in(std::format("url \"{}\" isn't an absolute http:// or https:// URL", j.url))};
+    bool hexOnly = j.sha256.size() == 64 && std::all_of(j.sha256.begin(), j.sha256.end(), [](char c) { return std::isdigit(static_cast<unsigned char>(c)) || (c >= 'a' && c <= 'f'); });
+    if (!hexOnly) return FieldError{"sha256", in(std::format("sha256 \"{}\" isn't 64 lower-case hexadecimal characters", j.sha256))};
+    if (auto it = f.find("headers"); it != f.end()) {
+        for (const auto& [name, v] : it->second.entries) {
+            std::string l = lower(name);
+            if (l == "authorization" || l == "proxy-authorization" || l == "cookie") {
+                return FieldError{name, in(std::format("the header \"{}\" carries credentials, which jobs can't receive", name))};
+            }
+            j.headers.emplace_back(name, v.Plain());
+        }
+    }
+    if (!j.body.empty() && j.method == "GET") return FieldError{"body", in("a GET request has no body")};
+    if (j.strip < 0) return FieldError{"strip", in(std::format("strip can't be negative ({})", j.strip))};
+    if (j.strip != 0 && !j.extract) return FieldError{"strip", in("strip applies only when the file is unpacked (extract = true)")};
+    auto given = f.find("filename");
+    if (given != f.end() && !given->second.Plain().empty()) {
+        j.filename = given->second.Plain();
+    } else {
+        // The last segment of url's path.
+        std::string path = u->Path.str();
+        j.filename = path.substr(path.rfind('/') == std::string::npos ? 0 : path.rfind('/') + 1);
+        if (j.filename.empty()) return FieldError{"filename", in(std::format("the url \"{}\" names no file; set filename", j.url))};
+    }
+    if (j.filename == "." || j.filename == ".." || j.filename.find_first_of("/\\") != std::string::npos) {
+        return FieldError{"filename", in(std::format("filename \"{}\" isn't one file name", j.filename))};
+    }
+    if (j.extract && formatOf(j.filename) == Format::none) {
+        return FieldError{"filename", in(std::format("the file \"{}\" can't be unpacked: it doesn't end with .tar, .tar.gz, .tgz or .zip; "
+                                                     "set extract = false to keep it as it is",
+                                                     j.filename))};
+    }
+    return j;
+}
+
+std::vector<std::string> Outputs(const Job& j) {
+    if (j.extract) return {"tree/"};
+    return {"file/" + j.filename, "file/"};
+}
+
+std::vector<std::vector<std::string>> Influences(const Job& j) {
+    std::vector<std::vector<std::string>> out = {{"method", j.method}, {"url", j.url}};
+    std::vector<std::pair<std::string, std::string>> headers;
+    for (const auto& [k, v] : j.headers) headers.emplace_back(lower(k), v);
+    std::sort(headers.begin(), headers.end());
+    for (const auto& [k, v] : headers) out.push_back({"header", k, v});
+    out.push_back({"body", j.body});
+    out.push_back({"redirect", j.redirect});
+    out.push_back({"sha256", j.sha256});
+    out.push_back({"extract", j.extract ? "true" : "false"});
+    out.push_back({"strip", std::to_string(j.strip)});
+    out.push_back({"filename", j.filename});
+    return out;
+}
+
+std::optional<std::string> Fetch(const Job& j, const fs::path& file, const Options& o) {
+    gopp::ptr<gopp::http::RoundTripper> rt = o.transport;
+    if (!rt) {
+        // The bytes as served: no compression asked for, none undone.
+        auto t = gopp::make_ptr<gopp::http::Transport>();
+        t->DisableCompression = true;
+        rt = t;
+    }
+    Attempt last;
+    std::size_t attempts = 0;
+    for (std::size_t k = 0; k <= o.waits.size(); ++k) {
+        if (k > 0) gopp::time::Sleep(o.waits[k - 1]);
+        ++attempts;
+        last = once(j, file, o, *rt);
+        if (!last.error) return std::nullopt;
+        if (!last.retry) return last.error;
+    }
+    return std::format("{} attempts failed; the last: {}", attempts, *last.error);
+}
+
+std::optional<std::string> Unpack(const Job& j, const fs::path& file, const fs::path& dir) {
+    std::error_code ec;
+    fs::create_directories(dir, ec);
+    Unpacker u(j, dir);
+    std::optional<std::string> err;
+    switch (formatOf(j.filename)) {
+    case Format::none: return std::format("the file \"{}\" can't be unpacked", j.filename);
+    case Format::zip: err = unzip(u, file); break;
+    case Format::tar:
+    case Format::tgz: {
+        auto [f, oerr] = gopp::os::Open(file.string());
+        if (oerr) return std::format("{}: {}", file.string(), oerr.Error().str());
+        struct Close {
+            gopp::ptr<gopp::os::File> f;
+            ~Close() { f->Close(); }
+        } close{f};
+        if (formatOf(j.filename) == Format::tar) {
+            err = untar(u, f);
+            break;
+        }
+        auto [zr, zerr] = gopp::gzip::NewReader(f);
+        if (zerr) return std::format("can't be read as a gzip-compressed tar archive: {}", zerr.Error().str());
+        err = untar(u, zr);
+        break;
+    }
+    }
+    if (err) return err;
+    return u.finish();
+}
+
+}  // namespace jolt::download

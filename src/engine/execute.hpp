@@ -7,6 +7,7 @@
 #include "dsl/config.hpp"
 #include "dsl/rules.hpp"
 #include "dsl/task.hpp"
+#include "download/download.hpp"
 #include "ident/fingerprint.hpp"
 #include "ident/nix.hpp"
 
@@ -125,6 +126,9 @@ public:
         if (save_index_) index_.Save();
     }
     void KeepIndexUnchanged() { save_index_ = false; }
+    // How http jobs send their requests (DOWNLOAD-001); tests give a
+    // transport that trusts their server.
+    void SetHttp(download::Options o) { http_ = std::move(o); }
 
     RunResult Run(const RunRequest& req);
 
@@ -152,6 +156,9 @@ private:
     std::function<void(const std::string&)> debug_;  // the debug level's lines (ENGINE-006)
     ident::DigestIndex index_;  // the hashes of input, header, host program and library files
     bool save_index_ = true;
+    download::Options http_;
+    // An http job, which runs no command (DOWNLOAD-001).
+    RunResult runHttp(const RunRequest& req);
     void debug(const std::string& line) const {
         if (debug_) debug_(line);
     }

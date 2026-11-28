@@ -3,6 +3,7 @@
 // ENGINE-002, ENGINE-003).
 #pragma once
 
+#include "download/download.hpp"
 #include "dsl/rules.hpp"
 #include "ident/fingerprint.hpp"
 #include "engine/build.hpp"
@@ -64,6 +65,9 @@ struct SessionOptions {
     // Recipe texts that replace the files on disk, by workspace path: an
     // editor's unsaved contents (IDE-001).
     std::map<std::string, std::string> sources;
+    // How http jobs send their requests (DOWNLOAD-001); tests give a
+    // transport that trusts their server.
+    download::Options http;
 };
 
 struct InstanceInfo {

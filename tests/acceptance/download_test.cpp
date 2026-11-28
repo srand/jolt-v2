@@ -1,0 +1,427 @@
+// End-to-end tests of rule.http.get and rule.http.post (DOWNLOAD-001):
+// builds that download from a local HTTPS server, through a transport that
+// trusts its test certificate.
+#include "engine/session.hpp"
+
+#include <gopp/archive/tar.hpp>
+#include <gopp/bytes.hpp>
+#include <gopp/compress/gzip.hpp>
+#include <gopp/crypto/sha256.hpp>
+#include <gopp/io.hpp>
+#include <gopp/net/http/httptest.hpp>
+#include <gopp/sync.hpp>
+
+#include <gtest/gtest.h>
+
+#include <atomic>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <map>
+#include <sstream>
+#include <unistd.h>
+
+using namespace jolt::engine;
+namespace fs = std::filesystem;
+
+namespace {
+
+std::string hexOf(const std::string& data) {
+    auto sum = gopp::sha256::Sum256(data);
+    static const char digits[] = "0123456789abcdef";
+    std::string out;
+    for (auto c : sum) {
+        out += digits[c >> 4];
+        out += digits[c & 15];
+    }
+    return out;
+}
+
+// A gzip-compressed tar of files, with their modes.
+std::string tarGz(const std::vector<std::tuple<std::string, std::string, int>>& files) {
+    namespace tar = gopp::tar;
+    auto buf = gopp::make_ptr<gopp::bytes::Buffer>();
+    auto zw = gopp::gzip::NewWriter(buf);
+    auto tw = tar::NewWriter(zw);
+    for (const auto& [name, text, mode] : files) {
+        tar::Header h;
+        h.Name = gopp::string(name);
+        h.Typeflag = tar::TypeReg;
+        h.Mode = mode;
+        h.Size = static_cast<gopp::int64>(text.size());
+        EXPECT_FALSE(tw->WriteHeader(h));
+        EXPECT_FALSE(gopp::io::WriteString(*tw, text).second);
+    }
+    EXPECT_FALSE(tw->Close());
+    EXPECT_FALSE(zw->Close());
+    return std::string(gopp::asStringView(buf->Bytes()));
+}
+
+std::string readFile(const fs::path& p) {
+    std::ifstream f(p, std::ios::binary);
+    std::stringstream ss;
+    ss << f.rdbuf();
+    return ss.str();
+}
+
+const char* workspaceText = R"(workspace {
+  default_config = linux-amd64-gcc
+  rules          = "build/rules"
+}
+config linux-amd64-gcc {
+  os        = "linux"
+  arch      = "amd64"
+  toolchain = "gcc"
+}
+config linux-arm64-gcc {
+  os        = "linux"
+  arch      = "arm64"
+  toolchain = "gcc"
+}
+)";
+
+// A request the server received.
+struct Received {
+    std::string method, path, accept, body;
+};
+
+class DownloadTest : public ::testing::Test {
+protected:
+    fs::path base, ws, cache;
+    std::string printed;
+    gopp::ptr<gopp::httptest::Server> server;
+    gopp::sync::Mutex mu;
+    std::vector<Received> received;
+    // What the server answers, by path: a status and a body, and a
+    // Location for a redirect. A path it doesn't know is 404.
+    struct Answer {
+        int status = 200;
+        std::string body;
+        std::string location;
+    };
+    std::map<std::string, std::vector<Answer>> answers;  // successive answers; the last repeats
+    std::string archive;
+
+    void SetUp() override {
+        server = gopp::httptest::NewTLSServer(gopp::make_ptr<gopp::http::HandlerFunc>([this](gopp::http::ResponseWriter& w, gopp::http::Request& r) {
+            auto [b, err] = gopp::io::ReadAll(*r.Body);
+            Answer a{404, "", ""};
+            {
+                std::lock_guard lock(mu);
+                std::string path = r.URL.Path.str();
+                std::size_t seen = 0;
+                for (const auto& x : received) seen += x.path == path;
+                received.push_back(Received{r.Method.str(), path, r.Header.Get("Accept").str(), std::string(gopp::asStringView(b))});
+                if (auto it = answers.find(path); it != answers.end() && !it->second.empty()) a = it->second[std::min(seen, it->second.size() - 1)];
+            }
+            if (!a.location.empty()) w.Header().Set("Location", gopp::string(a.location));
+            w.WriteHeader(a.status);
+            gopp::io::WriteString(w, a.body);
+        }));
+        const char* home = std::getenv("HOME");
+        base = fs::path(home ? home : ".") / ".cache" / "jolt-tests" /
+               ("download-" + std::to_string(::getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
+        fs::remove_all(base);
+        ws = base / "ws";
+        cache = base / "cache";
+        write("jolt.workspace", workspaceText);
+        write("build/rules/.keep", "");
+        archive = tarGz({{"protobuf-3.21.12/CMakeLists.txt", "project(protobuf)\n", 0644},
+                         {"protobuf-3.21.12/autogen.sh", "#!/bin/sh\n", 0755},
+                         {"protobuf-3.21.12/README.md", "protobuf\n", 0644}});
+        answers["/protobuf-cpp-3.21.12.tar.gz"] = {Answer{200, archive, ""}};
+        protobufSrc(url("/protobuf-cpp-3.21.12.tar.gz"), {});
+    }
+    void TearDown() override {
+        server->Close();
+        std::error_code ec;
+        if (!base.empty()) fs::remove_all(base, ec);
+    }
+
+    std::string url(const std::string& path) const { return server->URL.str() + path; }
+    void write(const std::string& rel, const std::string& text) {
+        fs::create_directories((ws / rel).parent_path());
+        std::ofstream(ws / rel, std::ios::binary) << text;
+    }
+    // third_party/protobuf/jolt.build: line 3 sets url; more holds other
+    // assignments, as name and value. In canonical format (DSL-017).
+    void protobufSrc(const std::string& u, std::vector<std::pair<std::string, std::string>> more) {
+        std::vector<std::pair<std::string, std::string>> all = {{"url", "\"" + u + "\""}, {"sha256", "\"" + hexOf(archive) + "\""}, {"strip", "1"}};
+        all.insert(all.end(), more.begin(), more.end());
+        std::size_t width = 0;
+        for (const auto& [k, v] : all) width = std::max(width, k.size());
+        std::string text = "task protobuf_src {\n  use rule.http.get\n";
+        for (const auto& [k, v] : all) text += "  " + k + std::string(width - k.size(), ' ') + " = " + v + "\n";
+        write("third_party/protobuf/jolt.build", text + "}\n");
+    }
+    SessionResult run(std::vector<std::string> requests) {
+        printed.clear();
+        SessionOptions o;
+        o.cwd = ws;
+        o.requests = std::move(requests);
+        o.cache_dir = cache;
+        o.print = [this](const std::string& s) { printed += s; };
+        o.http.transport = server->Client().Transport;
+        o.http.waits = {1 * gopp::time::Second, 4 * gopp::time::Second, 10 * gopp::time::Second};
+        return RunSession(o);
+    }
+    std::size_t requestsFor(const std::string& path) {
+        std::lock_guard lock(mu);
+        std::size_t n = 0;
+        for (const auto& x : received) n += x.path == path;
+        return n;
+    }
+    static std::string errors(const SessionResult& r) {
+        std::string s;
+        for (const auto& e : r.errors) s += e + "\n";
+        return s;
+    }
+    static std::size_t executed(const SessionResult& r) {
+        std::size_t n = 0;
+        for (const auto& j : r.jobs) n += j.kind == "job";
+        return n;
+    }
+    static std::string fingerprint(const SessionResult& r, const std::string& instance) {
+        for (const auto& i : r.instances) {
+            if (i.name != instance) continue;
+            for (std::size_t k = 0; k < i.jobs.size() && k < i.fingerprints.size(); ++k) {
+                if (i.jobs[k].kind == "http") return i.fingerprints[k];
+            }
+        }
+        return {};
+    }
+    // Where an artifact of protobuf_src is placed: "_" is percent-encoded in
+    // .jolt/out (ENGINE-004).
+    fs::path out(std::string rel) const {
+        if (rel.starts_with("protobuf_src/")) rel = "protobuf%5Fsrc/" + rel.substr(13);
+        return ws / ".jolt/out/linux-amd64-gcc" / rel;
+    }
+};
+
+}  // namespace
+
+TEST_F(DownloadTest, DOWNLOAD001_S01_AnArchiveIsDownloadedCheckedAndUnpacked) {
+    auto r = run({"protobuf_src"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    ASSERT_EQ(received.size(), 1u);
+    EXPECT_EQ(received[0].method, "GET");
+    EXPECT_EQ(received[0].path, "/protobuf-cpp-3.21.12.tar.gz");
+    EXPECT_EQ(readFile(out("protobuf_src/download/tree/CMakeLists.txt")), "project(protobuf)\n");
+    std::error_code ec;
+    for (auto it = fs::recursive_directory_iterator(out("protobuf_src"), ec); !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
+        EXPECT_NE(it->path().filename(), "protobuf-cpp-3.21.12.tar.gz");
+    }
+    // Shown like a job that executes commands, named by its file (ENGINE-006).
+    EXPECT_NE(printed.find("succeeded protobuf_src@linux-amd64-gcc http protobuf-cpp-3.21.12.tar.gz"), std::string::npos) << printed;
+}
+
+TEST_F(DownloadTest, DOWNLOAD001_S02_ACachedDownloadSendsNoRequest) {
+    ASSERT_EQ(run({"protobuf_src"}).exit_code, 0) << printed;
+    auto r = run({"protobuf_src"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    EXPECT_EQ(received.size(), 1u);
+    EXPECT_EQ(executed(r), 0u);
+}
+
+TEST_F(DownloadTest, DOWNLOAD001_S03_AFileWhoseHashDoesntMatchFailsTheJob) {
+    answers["/protobuf-cpp-3.21.12.tar.gz"] = {Answer{200, "different bytes", ""}};
+    auto r = run({"protobuf_src"});
+    EXPECT_EQ(r.exit_code, 1);
+    std::string e = errors(r);
+    for (const std::string& s : {std::string("protobuf_src@linux-amd64-gcc http protobuf-cpp-3.21.12.tar.gz"), url("/protobuf-cpp-3.21.12.tar.gz"),
+                                 hexOf(archive), hexOf("different bytes")}) {
+        EXPECT_NE(e.find(s), std::string::npos) << s << "\n" << e;
+    }
+    EXPECT_FALSE(fs::exists(out("protobuf_src/download")));
+    // Nothing published: building again downloads again.
+    run({"protobuf_src"});
+    EXPECT_EQ(received.size(), 2u);
+}
+
+TEST_F(DownloadTest, DOWNLOAD001_S04_AResponseThatIsntSuccessFailsTheJob) {
+    answers["/protobuf-cpp-3.21.12.tar.gz"] = {Answer{404, "", ""}};
+    auto r = run({"protobuf_src"});
+    EXPECT_EQ(r.exit_code, 1);
+    std::string e = errors(r);
+    for (const std::string& s : {std::string("protobuf_src@linux-amd64-gcc http"), url("/protobuf-cpp-3.21.12.tar.gz"), std::string("404")}) {
+        EXPECT_NE(e.find(s), std::string::npos) << s << "\n" << e;
+    }
+}
+
+TEST_F(DownloadTest, DOWNLOAD001_S05_ATransientFailureIsRetried) {
+    answers["/protobuf-cpp-3.21.12.tar.gz"] = {Answer{503, "", ""}, Answer{200, archive, ""}};
+    auto start = std::chrono::steady_clock::now();
+    auto r = run({"protobuf_src"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    EXPECT_EQ(requestsFor("/protobuf-cpp-3.21.12.tar.gz"), 2u);
+    EXPECT_GE(std::chrono::steady_clock::now() - start, std::chrono::seconds(1));
+}
+
+TEST_F(DownloadTest, DOWNLOAD001_S06_ARedirectIsFollowed) {
+    answers["/protobuf-cpp-3.21.12.tar.gz"] = {Answer{302, "", url("/mirror/p.tar.gz")}};
+    answers["/mirror/p.tar.gz"] = {Answer{200, archive, ""}};
+    auto r = run({"protobuf_src"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    EXPECT_TRUE(fs::exists(out("protobuf_src/download/tree/CMakeLists.txt")));
+}
+
+TEST_F(DownloadTest, DOWNLOAD001_S07_WithRedirectErrorARedirectFailsTheJob) {
+    protobufSrc(url("/protobuf-cpp-3.21.12.tar.gz"), {{"redirect", "\"error\""}});
+    answers["/protobuf-cpp-3.21.12.tar.gz"] = {Answer{302, "", "https://mirror.example/p.tar.gz"}};
+    auto r = run({"protobuf_src"});
+    EXPECT_EQ(r.exit_code, 1);
+    std::string e = errors(r);
+    for (const std::string& s : {std::string("protobuf_src@linux-amd64-gcc http"), url("/protobuf-cpp-3.21.12.tar.gz"), std::string("302"),
+                                 std::string("https://mirror.example/p.tar.gz")}) {
+        EXPECT_NE(e.find(s), std::string::npos) << s << "\n" << e;
+    }
+}
+
+TEST_F(DownloadTest, DOWNLOAD001_S08_APlainHttpUrlIsFetchedAndItsHashChecked) {
+    // A plain HTTP server with the same answers.
+    auto plain = gopp::httptest::NewServer(gopp::make_ptr<gopp::http::HandlerFunc>([this](gopp::http::ResponseWriter& w, gopp::http::Request& r) {
+        {
+            std::lock_guard lock(mu);
+            received.push_back(Received{r.Method.str(), r.URL.Path.str(), "", ""});
+        }
+        gopp::io::WriteString(w, archive);
+    }));
+    std::string u = plain->URL.str() + "/protobuf-cpp-3.21.12.tar.gz";
+    ASSERT_TRUE(u.starts_with("http://"));
+    protobufSrc(u, {});
+    auto r = run({"protobuf_src"});
+    plain->Close();
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    ASSERT_EQ(received.size(), 1u);
+    EXPECT_EQ(received[0].method, "GET");
+    EXPECT_TRUE(fs::exists(out("protobuf_src/download/tree/CMakeLists.txt")));
+}
+
+TEST_F(DownloadTest, DOWNLOAD001_S09_AMissingSha256IsAnEvaluationError) {
+    write("third_party/protobuf/jolt.build", "task protobuf_src {\n  use rule.http.get\n  url = \"" + url("/protobuf-cpp-3.21.12.tar.gz") + "\"\n}\n");
+    auto r = run({"protobuf_src"});
+    EXPECT_NE(r.exit_code, 0);
+    EXPECT_EQ(executed(r), 0u);
+    EXPECT_TRUE(received.empty());
+    std::string e = errors(r);
+    EXPECT_NE(e.find("\"protobuf_src\""), std::string::npos) << e;
+    EXPECT_NE(e.find("\"sha256\""), std::string::npos) << e;
+}
+
+TEST_F(DownloadTest, DOWNLOAD001_AUrlThatIsntHttpIsAnEvaluationErrorAtTheTasksLine) {
+    protobufSrc("ftp://files.example/protobuf-cpp-3.21.12.tar.gz", {});
+    auto r = run({"protobuf_src"});
+    EXPECT_NE(r.exit_code, 0);
+    EXPECT_EQ(executed(r), 0u);
+    std::string e = errors(r);
+    EXPECT_NE(e.find("third_party/protobuf/jolt.build:3:"), std::string::npos) << e;
+    EXPECT_NE(e.find("\"protobuf_src\""), std::string::npos) << e;
+    EXPECT_NE(e.find("url"), std::string::npos) << e;
+}
+
+TEST_F(DownloadTest, DOWNLOAD001_S10_AFileKeptAsItIs) {
+    answers["/LICENSE"] = {Answer{200, "test", ""}};
+    write("license/jolt.build", "task license {\n  use rule.http.get\n  url     = \"" + url("/LICENSE") +
+                                    "\"\n  sha256  = \"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08\"\n  extract = false\n}\n");
+    auto r = run({"license"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    EXPECT_EQ(readFile(out("license/download/file/LICENSE")), "test");
+}
+
+TEST_F(DownloadTest, DOWNLOAD001_S11_UnpackingAFileThatIsntAKnownArchiveIsAnEvaluationError) {
+    write("license/jolt.build", "task license {\n  use rule.http.get\n  url    = \"" + url("/LICENSE") + "\"\n  sha256 = \"" + hexOf("test") + "\"\n}\n");
+    auto r = run({"license"});
+    EXPECT_NE(r.exit_code, 0);
+    EXPECT_TRUE(received.empty());
+    std::string e = errors(r);
+    for (const char* s : {"\"license\"", "LICENSE", ".tar", ".tar.gz", ".tgz", ".zip", "extract = false"}) EXPECT_NE(e.find(s), std::string::npos) << s << "\n" << e;
+}
+
+TEST_F(DownloadTest, DOWNLOAD001_S12_AnArchiveEntryThatLeavesTheTreeFailsTheJob) {
+    archive = tarGz({{"protobuf-3.21.12/CMakeLists.txt", "x", 0644}, {"protobuf-3.21.12/../../etc/passwd", "x", 0644}});
+    answers["/protobuf-cpp-3.21.12.tar.gz"] = {Answer{200, archive, ""}};
+    protobufSrc(url("/protobuf-cpp-3.21.12.tar.gz"), {});
+    auto r = run({"protobuf_src"});
+    EXPECT_EQ(r.exit_code, 1);
+    std::string e = errors(r);
+    for (const std::string& s : {std::string("protobuf_src@linux-amd64-gcc http"), url("/protobuf-cpp-3.21.12.tar.gz"),
+                                 std::string("protobuf-3.21.12/../../etc/passwd")}) {
+        EXPECT_NE(e.find(s), std::string::npos) << s << "\n" << e;
+    }
+    EXPECT_FALSE(fs::exists(out("protobuf_src/download")));
+}
+
+TEST_F(DownloadTest, DOWNLOAD001_S13_RulePostSendsItsHeadersAndBodyWhichAreFingerprinted) {
+    std::string zip = "PK-report";  // kept as it is: only its hash matters here
+    answers["/report.zip"] = {Answer{200, zip, ""}};
+    auto task = [&](const std::string& week) {
+        write("report/jolt.build", "task report {\n  use rule.http.post\n  url     = \"" + url("/report.zip") +
+                                       "\"\n  headers = { \"Accept\" = \"application/zip\" }\n  body    = \"{\\\"week\\\": " + week + "}\"\n  sha256  = \"" +
+                                       hexOf(zip) + "\"\n  extract = false\n}\n");
+    };
+    task("47");
+    auto r = run({"report"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    ASSERT_EQ(received.size(), 1u);
+    EXPECT_EQ(received[0].method, "POST");
+    EXPECT_EQ(received[0].path, "/report.zip");
+    EXPECT_EQ(received[0].accept, "application/zip");
+    EXPECT_EQ(received[0].body, "{\"week\": 47}");
+    std::string fp47 = fingerprint(r, "report@linux-amd64-gcc");
+    task("48");
+    auto r48 = run({"report"});
+    ASSERT_EQ(r48.exit_code, 0) << errors(r48);
+    EXPECT_FALSE(fp47.empty());
+    EXPECT_NE(fingerprint(r48, "report@linux-amd64-gcc"), fp47);
+}
+
+TEST_F(DownloadTest, DOWNLOAD001_S14_ACredentialHeaderIsAnEvaluationError) {
+    protobufSrc(url("/protobuf-cpp-3.21.12.tar.gz"), {{"headers", "{ \"authorization\" = \"Bearer abc\" }"}});
+    auto r = run({"protobuf_src"});
+    EXPECT_NE(r.exit_code, 0);
+    EXPECT_TRUE(received.empty());
+    std::string e = errors(r);
+    EXPECT_NE(e.find("\"protobuf_src\""), std::string::npos) << e;
+    EXPECT_NE(e.find("\"authorization\""), std::string::npos) << e;
+    EXPECT_EQ(e.find("Bearer abc"), std::string::npos) << e;
+    EXPECT_EQ(printed.find("Bearer abc"), std::string::npos) << printed;
+}
+
+TEST_F(DownloadTest, DOWNLOAD001_S15_ANewUrlGivesANewFingerprint) {
+    auto first = run({"protobuf_src"});
+    ASSERT_EQ(first.exit_code, 0) << errors(first);
+    answers["/mirror/protobuf-cpp-3.21.12.tar.gz"] = {Answer{200, archive, ""}};
+    protobufSrc(url("/mirror/protobuf-cpp-3.21.12.tar.gz"), {});
+    auto r = run({"protobuf_src"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    EXPECT_EQ(requestsFor("/mirror/protobuf-cpp-3.21.12.tar.gz"), 1u);
+    EXPECT_EQ(executed(r), 1u);
+    EXPECT_NE(fingerprint(r, "protobuf_src@linux-amd64-gcc"), fingerprint(first, "protobuf_src@linux-amd64-gcc"));
+}
+
+TEST_F(DownloadTest, DOWNLOAD001_S16_ExecutableBitsSurviveUnpacking) {
+    ASSERT_EQ(run({"protobuf_src"}).exit_code, 0) << printed;
+    auto perms = [&](const char* p) { return fs::status(out(std::string("protobuf_src/download/tree/") + p)).permissions() & fs::perms::owner_exec; };
+    EXPECT_NE(perms("autogen.sh"), fs::perms::none);
+    EXPECT_EQ(perms("README.md"), fs::perms::none);
+}
+
+TEST_F(DownloadTest, DOWNLOAD001_S17_OneDownloadServesEveryConfiguration) {
+    auto amd = run({"protobuf_src@linux-amd64-gcc"});
+    ASSERT_EQ(amd.exit_code, 0) << errors(amd);
+    auto arm = run({"protobuf_src@linux-arm64-gcc"});
+    ASSERT_EQ(arm.exit_code, 0) << errors(arm);
+    EXPECT_EQ(fingerprint(arm, "protobuf_src@linux-arm64-gcc"), fingerprint(amd, "protobuf_src@linux-amd64-gcc"));
+    EXPECT_EQ(received.size(), 1u);
+}
+
+TEST_F(DownloadTest, DOWNLOAD001_S18_AMethodOtherThanGetOrPostIsAnEvaluationError) {
+    write("build/rules/upload.rules", "rule upload {\n  job http {\n    method = \"PUT\"\n    url    = \"" + url("/x.tar") + "\"\n    sha256 = \"" +
+                                          hexOf("x") + "\"\n  }\n}\n");
+    write("up/jolt.build", "task up {\n  use rule.upload\n}\n");
+    auto r = run({"up"});
+    EXPECT_NE(r.exit_code, 0);
+    EXPECT_TRUE(received.empty());
+    std::string e = errors(r);
+    for (const char* s : {"\"PUT\"", "\"GET\"", "\"POST\"", "build/rules/upload.rules:3:"}) EXPECT_NE(e.find(s), std::string::npos) << s << "\n" << e;
+}

@@ -1,8 +1,17 @@
-# protobuf 3.21.12, the last release without abseil, built and installed with
-# its own CMake build (rule.cmake). fetch.sh puts its source in src.
+# protobuf 3.21.12, the last release without abseil, downloaded pinned by its
+# SHA-256 (rule.http.get) and built and installed with its own CMake build
+# (rule.cmake).
+task protobuf_src {
+  use rule.http.get
+  url    = "https://github.com/protocolbuffers/protobuf/releases/download/v21.12/protobuf-cpp-3.21.12.tar.gz"
+  sha256 = "4eab9b524aa5913c6fffb20b2a8abf5ef7f95a80bc0701f3a6dbb4c607f73460"
+  strip  = 1
+}
+
 task protobuf {
   use rule.cmake
-  srcdir   = "src"
+  requires = [protobuf_src]
+  srcdir   = protobuf_src.download.dir
   options  = ["protobuf_BUILD_TESTS=OFF", "protobuf_WITH_ZLIB=OFF"]
   libs     = ["protobuf"]
   programs = ["protoc"]

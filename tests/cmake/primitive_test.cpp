@@ -136,7 +136,20 @@ TEST(CMAKE001, Errors) {
     EXPECT_EQ(error(fields(), context({"lib/src/a.c"})), "the directory \"lib/src\" of the task \"lib\" has no CMakeLists.txt");
     EXPECT_NE(error(fields({"a/b"}), context()).find("isn't a library name"), std::string::npos);
     EXPECT_NE(error(fields({}, {".."}), context()).find("isn't the name of a program"), std::string::npos);
+    // A file of a dependency's artifact isn't a source directory.
     auto generated = fields();
-    generated["srcdir"] = Value::Generated("unpack#0", "src/");
-    EXPECT_NE(error(generated, context()).find("srcdir is a directory of the workspace"), std::string::npos);
+    generated["srcdir"] = Value::Generated("unpack#0", "src.tar");
+    EXPECT_NE(error(generated, context()).find("names a file, not a directory"), std::string::npos);
+}
+
+TEST(CMAKE001, S16_ASrcdirInADependencysArtifactIsTheJobsInput) {
+    auto f = fields();
+    f["srcdir"] = Value::Generated("protobuf_src@linux-amd64-gcc/http.get#0", "tree/");
+    auto r = cmake::Translate(f, context());
+    ASSERT_TRUE(std::holds_alternative<cxx::Command>(r)) << std::get<std::string>(r);
+    const auto& c = std::get<cxx::Command>(r);
+    ASSERT_EQ(c.inputs.size(), 1u);
+    EXPECT_EQ(c.inputs[0], f["srcdir"]);
+    // Configured with the staged directory as its source.
+    EXPECT_NE(steps(c)[0].second.find("-S <tree/>"), std::string::npos) << steps(c)[0].second;
 }

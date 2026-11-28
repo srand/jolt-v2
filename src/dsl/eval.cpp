@@ -230,6 +230,7 @@ private:
     Value lookup(const Expr& e, const Scope& scope) const {
         if (!e.parts.empty()) fail(e.pos, "a name pattern can only name a task");
         if (const Value* v = scope.Find(e.text)) return *v;
+        if (auto v = directRead(e, scope)) return *v;
         if (e.text == "config") fail(e.pos, "read a configuration attribute as config.<name>, as config.os");
         fail(e.pos, std::format("unknown name \"{}\"", e.text));
     }
@@ -246,8 +247,82 @@ private:
         return it->second;
     }
 
+    // <task>.<artifact>.<field> in a task body: a field of a direct
+    // dependency's artifact, with its own type (DSL-009). A dotted task name
+    // matches by the longest direct dependency's name. Nothing if e doesn't
+    // start with a direct dependency's name, or reads past a field, in
+    // which case the expression inside e does.
+    std::optional<Value> directRead(const Expr& e, const Scope& scope) const {
+        const DirectDeps* dd = ctx_.direct;
+        if (!dd) return std::nullopt;
+        std::string d = dotted(e);
+        if (d.empty()) return std::nullopt;
+        std::vector<std::string> parts;
+        for (std::size_t k = 0;;) {
+            std::size_t dot = d.find('.', k);
+            parts.push_back(d.substr(k, dot == std::string::npos ? std::string::npos : dot - k));
+            if (dot == std::string::npos) break;
+            k = dot + 1;
+        }
+        if (scope.Find(parts[0])) return std::nullopt;
+        auto prefix = [&](std::size_t n) {
+            std::string out;
+            for (std::size_t k = 0; k < n; ++k) out += (k ? "." : "") + parts[k];
+            return out;
+        };
+        auto names = [](const Value& m) {
+            std::string out;
+            for (std::size_t k = 0; k < m.entries.size(); ++k) {
+                out += std::format("{}\"{}\"", k == 0 ? "" : k + 1 == m.entries.size() ? " and " : ", ", m.entries[k].first);
+            }
+            return out.empty() ? std::string("none") : out;
+        };
+        for (std::size_t n = parts.size(); n >= 1; --n) {
+            std::string name = prefix(n);
+            if (auto t = dd->twice.find(name); t != dd->twice.end()) {
+                fail(e.pos, std::format("\"{}\" requires \"{}\" twice, at {}, so {}.<artifact> doesn't name one of them", dd->task, name,
+                                        t->second, name));
+            }
+            auto it = dd->artifacts.find(name);
+            if (it == dd->artifacts.end()) continue;
+            std::size_t rest = parts.size() - n;
+            if (rest > 2) return std::nullopt;
+            Value v = it->second;
+            if (rest >= 1) {
+                const std::string& art = parts[n];
+                auto a = std::find_if(v.entries.begin(), v.entries.end(), [&](const auto& en) { return en.first == art; });
+                if (a == v.entries.end()) {
+                    fail(e.pos, std::format("the dependency \"{}\" of \"{}\" has no artifact \"{}\"; its artifacts are {}", name, dd->task, art,
+                                            names(v)));
+                }
+                v = a->second;
+            }
+            if (rest == 2) {
+                const std::string& field = parts[n + 1];
+                auto f = std::find_if(v.entries.begin(), v.entries.end(), [&](const auto& en) { return en.first == field; });
+                if (f == v.entries.end()) {
+                    fail(e.pos, std::format("the artifact \"{}\" of \"{}\" has no field \"{}\"; its fields are {}", parts[n], name, field,
+                                            names(v)));
+                }
+                v = f->second;
+            }
+            return v;
+        }
+        if (dd->task_exists) {
+            for (std::size_t n = parts.size(); n >= 1; --n) {
+                if (dd->task_exists(prefix(n))) {
+                    fail(e.pos, std::format("the task \"{}\" isn't in the requires of \"{}\"; a task reads the artifacts of its direct "
+                                            "dependencies only",
+                                            prefix(n), dd->task));
+                }
+            }
+        }
+        return std::nullopt;
+    }
+
     Value member(const Expr& e, const Scope& scope) {
         if (std::string d = dotted(e); d.starts_with("config.") && !scope.Find("config")) return configRead(d.substr(7), e.pos);
+        if (auto v = directRead(e, scope)) return *v;
         Value base = Eval(*e.args[0], scope);
         const std::string& m = e.text;
         if (base.kind == Value::Kind::path) {

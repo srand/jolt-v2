@@ -1,6 +1,7 @@
 #include "cxx/primitives.hpp"
 
 #include "cmake/cmake.hpp"
+#include "download/download.hpp"
 
 #include <algorithm>
 #include <filesystem>
@@ -273,10 +274,13 @@ std::variant<Command, std::string> link(const FieldValues& f, const Context& ctx
 
 }  // namespace
 
-bool IsPrimitive(const std::string& kind) { return kind == "cxx.compile" || kind == "cxx.archive" || kind == "cxx.link" || kind == "cmake"; }
+bool IsPrimitive(const std::string& kind) {
+    return kind == "cxx.compile" || kind == "cxx.archive" || kind == "cxx.link" || kind == "cmake" || kind == "http";
+}
 
 const std::vector<FieldDecl>& Fields(const std::string& kind) {
     if (kind == "cmake") return cmake::Fields();
+    if (kind == "http") return download::Fields();
     if (kind == "cxx.compile") return compileFields;
     if (kind == "cxx.archive") return archiveFields;
     if (kind == "cxx.link") return linkFields;
@@ -293,6 +297,14 @@ std::optional<std::string> LanguageOf(const std::string& p) {
 
 std::variant<Command, std::string> Translate(const std::string& kind, const FieldValues& fields, const Context& ctx) {
     if (kind == "cmake") return cmake::Translate(fields, ctx);  // CMAKE-001
+    if (kind == "http") {
+        // Executes no command: Jolt sends the request (DOWNLOAD-001).
+        auto j = download::Check(fields, ctx.task_name);
+        if (auto* e = std::get_if<download::FieldError>(&j)) return e->message;
+        Command c;
+        c.outputs = download::Outputs(std::get<download::Job>(j));
+        return c;
+    }
     if (ctx.toolchain != "gcc" && ctx.toolchain != "clang") {
         return std::format("{} with the {} toolchain isn't implemented yet", kind, ctx.toolchain);
     }

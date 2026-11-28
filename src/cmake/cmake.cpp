@@ -93,16 +93,22 @@ std::variant<Command, std::string> Translate(const FieldValues& f, const Context
                            ctx.task_name, ctx.config_name, ctx.toolchain);
     }
     const Value& srcdir = f.at("srcdir");
-    if (!srcdir.producer.empty()) return std::format("srcdir is a directory of the workspace, not an output of a job (\"{}\")", srcdir.text);
 
     Command c;
-    // Every file below srcdir is an input (CMAKE-001).
-    std::vector<std::string> files = ctx.files_below ? ctx.files_below(srcdir.text) : std::vector<std::string>{};
-    std::string lists = srcdir.text == "." || srcdir.text.empty() ? "CMakeLists.txt" : srcdir.text + "/CMakeLists.txt";
-    if (std::find(files.begin(), files.end(), lists) == files.end()) {
-        return std::format("the directory \"{}\" of the task \"{}\" has no CMakeLists.txt", srcdir.text, ctx.task_name);
+    if (!srcdir.producer.empty()) {
+        // A directory of a dependency's artifact: the job reads it, staged,
+        // and its CMakeLists.txt is checked once it is (CMAKE-001).
+        if (!srcdir.text.ends_with("/")) return std::format("srcdir \"{}\" of the task \"{}\" names a file, not a directory", srcdir.text, ctx.task_name);
+        c.inputs.push_back(srcdir);
+    } else {
+        // Every file below srcdir is an input (CMAKE-001).
+        std::vector<std::string> files = ctx.files_below ? ctx.files_below(srcdir.text) : std::vector<std::string>{};
+        std::string lists = srcdir.text == "." || srcdir.text.empty() ? "CMakeLists.txt" : srcdir.text + "/CMakeLists.txt";
+        if (std::find(files.begin(), files.end(), lists) == files.end()) {
+            return std::format("the directory \"{}\" of the task \"{}\" has no CMakeLists.txt", srcdir.text, ctx.task_name);
+        }
+        for (const auto& file : files) c.inputs.push_back(Value::Path(file));
     }
-    for (const auto& file : files) c.inputs.push_back(Value::Path(file));
 
     // The installed tree, and the files it must hold.
     bool shared = f.contains("shared") && f.at("shared").b;

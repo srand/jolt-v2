@@ -1,5 +1,7 @@
-// The primitives cxx.compile, cxx.archive and cxx.link (CXX-004), and cmake
-// (CMAKE-001, src/cmake/cmake.hpp): their fields, and the commands they run,
+// The primitives cxx.compile, cxx.archive and cxx.link (CXX-004), cmake
+// (CMAKE-001, src/cmake/cmake.hpp) and http (DOWNLOAD-001,
+// src/download/download.hpp, which runs no command): their fields, and the
+// commands they run,
 // which own the differences between toolchains. A primitive job becomes an
 // ordinary job whose command is symbolic: the toolchain's programs and the
 // job's directories are placeholders, and its sources are paths (DSL-008).

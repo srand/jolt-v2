@@ -185,6 +185,8 @@ requirements:
     implementation:
       - src/dsl/rules.hpp
       - src/dsl/rules.cpp
+      - src/dsl/eval.hpp
+      - src/dsl/eval.cpp
       - src/engine/session.cpp
     evidence:
       - kind: acceptance
@@ -510,3 +512,28 @@ requirements:
         ref: tests/cmake/primitive_test.cpp#CMAKE001
       - kind: integration
         ref: tests/acceptance/cmake_test.cpp#CMakeIntegrationTest.CMAKE001
+  - id: DOWNLOAD-001
+    implementation:
+      - src/download/download.hpp
+      - src/download/download.cpp
+      - src/builtin/http.rules
+      - src/builtin/builtin.cpp
+      - src/cxx/primitives.cpp
+      - src/dsl/rules.cpp
+      - src/engine/execute.hpp
+      - src/engine/execute.cpp
+      - src/engine/session.hpp
+      - src/engine/session.cpp
+    evidence:
+      - kind: acceptance
+        ref: tests/acceptance/download_test.cpp#DownloadTest.DOWNLOAD001
+      - kind: unit
+        ref: tests/download/download_test.cpp#DOWNLOAD001
+      - kind: integration
+        ref: tests/download/download_test.cpp#HttpPrimitiveTest
+      - kind: security
+        ref: tests/download/download_test.cpp#HttpPrimitiveTest.S12_EntriesThatLeaveTheTreeFail
+      - kind: security
+        ref: tests/acceptance/download_test.cpp#DownloadTest.DOWNLOAD001_S14_ACredentialHeaderIsAnEvaluationError
+      - kind: security
+        ref: tests/acceptance/download_test.cpp#DownloadTest.DOWNLOAD001_S03_AFileWhoseHashDoesntMatchFailsTheJob

@@ -1,0 +1,75 @@
+# The builtin rules for downloads pinned by their SHA-256 (DOWNLOAD-001),
+# over the primitive http, which Jolt runs without a command or sandbox.
+# filename = "" names the file after the last segment of url's path.
+
+rule http.get {
+  param url: string
+  param sha256: string
+  param headers: map<string, string> = {}
+  param redirect: string in ["follow", "error"] = "follow"
+  param extract: bool = true
+  param strip: int = 0
+  param filename: string = ""
+
+  job http {
+    method   = "GET"
+    url      = url
+    sha256   = sha256
+    headers  = headers
+    redirect = redirect
+    extract  = extract
+    strip    = strip
+    filename = filename
+  }
+
+  switch extract {
+    case true {
+      export download {
+        dir: path = outputs("tree/")[0]
+      }
+    }
+    case false {
+      export download {
+        dir: path  = outputs("file/")[0]
+        file: path = outputs("")[0]
+      }
+    }
+  }
+}
+
+rule http.post {
+  param url: string
+  param sha256: string
+  param headers: map<string, string> = {}
+  param body: string = ""
+  param redirect: string in ["follow", "error"] = "follow"
+  param extract: bool = true
+  param strip: int = 0
+  param filename: string = ""
+
+  job http {
+    method   = "POST"
+    url      = url
+    sha256   = sha256
+    headers  = headers
+    body     = body
+    redirect = redirect
+    extract  = extract
+    strip    = strip
+    filename = filename
+  }
+
+  switch extract {
+    case true {
+      export download {
+        dir: path = outputs("tree/")[0]
+      }
+    }
+    case false {
+      export download {
+        dir: path  = outputs("file/")[0]
+        file: path = outputs("")[0]
+      }
+    }
+  }
+}

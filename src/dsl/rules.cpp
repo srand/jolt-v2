@@ -1,6 +1,7 @@
 #include "dsl/rules.hpp"
 
 #include "cxx/primitives.hpp"
+#include "download/download.hpp"
 #include "dsl/format.hpp"
 
 #include <algorithm>
@@ -151,7 +152,10 @@ public:
             Scope scope = ParamScope(params_, std::get<std::vector<ParamDecl>>(declared));
             auto values = PartValues(part, config_, ctx_);
             if (auto* e = std::get_if<Error>(&values)) throw Fail{*e};
-            for (auto& [k, v] : std::get<std::vector<std::pair<std::string, Value>>>(values)) scope.Set(k, std::move(v));
+            for (auto& [k, v] : std::get<std::vector<std::pair<std::string, Value>>>(values)) {
+                partNames_.insert(k);
+                scope.Set(k, std::move(v));
+            }
             file_ = part.file;
             componentFiles_ = part.component_files;
             inheritedPart_ = part.inherited;
@@ -159,6 +163,7 @@ public:
         }
         file_ = t_.file;
         componentFiles_ = false;
+        shadowedDependencies(std::get<std::vector<ParamDecl>>(declared));
         std::map<std::string, std::pair<ValueType, std::string>> ruleParams;  // param -> type, rule
         for (const auto& u : uses_) runRule(u, ruleParams);
         // Each field from the task's block for the job's kind, its block
@@ -247,6 +252,7 @@ private:
         std::optional<std::int64_t> cpus, memory, timeout;
     };
     std::map<std::string, ResourceFields> taskResources_;
+    std::set<std::string> partNames_;  // names its class gives its body (DSL-010)
     std::map<std::size_t, ResourceFields> jobResources_;
 
     [[noreturn]] void fail(const std::string& file, Pos pos, std::string msg) const { throw Fail{Error{file, pos, std::move(msg)}}; }
@@ -254,6 +260,7 @@ private:
     Value eval(const Expr& e, const Scope& scope, const std::string& file, std::optional<ValueType> t = std::nullopt) {
         EvalContext c = ctx_;
         c.file = file;
+        if (file.ends_with(".rules")) c.direct = nullptr;  // a rule reads deps, never a task by name (DSL-009)
         auto r = Evaluate(e, scope, c, t);
         if (auto* err = std::get_if<EvalError>(&r)) throw Fail{*err};
         return std::get<Value>(r);
@@ -270,6 +277,7 @@ private:
     const Body* matchingCase(const Stmt& s, const Scope& scope, const std::string& file) {
         EvalContext c = ctx_;
         c.file = file;
+        if (file.ends_with(".rules")) c.direct = nullptr;
         auto r = MatchSwitch(s, scope, c);
         if (auto* err = std::get_if<EvalError>(&r)) throw Fail{*err};
         return std::get<const Body*>(r);
@@ -459,6 +467,35 @@ private:
         return *v;
     }
 
+    // A direct dependency read as <task>.<artifact>.<field> can't share its
+    // name, or its first part, with a name the task body reads: a param of
+    // the task or of a rule it uses, a class's value, deps, exports or
+    // config (DSL-009).
+    void shadowedDependencies(const std::vector<ParamDecl>& own) {
+        const DirectDeps* dd = ctx_.direct;
+        if (!dd) return;
+        std::map<std::string, std::string> readable;  // name -> what it is, for the error
+        for (const char* n : {"deps", "exports", "config"}) readable.emplace(n, std::format("the name \"{}\"", n));
+        for (const auto& p : own) readable.emplace(p.name, std::format("the param \"{}\" of the task", p.name));
+        for (const auto& n : partNames_) readable.emplace(n, std::format("the value \"{}\" of its class", n));
+        for (const auto& u : uses_) {
+            auto def = rules_(u.rule);
+            if (!def) continue;  // reported when the rule runs
+            for (const auto& s : def->stmt->body->stmts) {
+                if (s.kind == Stmt::Kind::param) readable.emplace(s.name, std::format("the param \"{}\" of rule.{}", s.name, def->name));
+            }
+        }
+        for (const auto& [name, where] : dd->entries) {
+            for (const std::string& n : {name, name.substr(0, name.find('.'))}) {
+                auto it = readable.find(n);
+                if (it == readable.end()) continue;
+                fail(where.first, where.second,
+                     std::format("the dependency \"{}\" of \"{}\" has the name of {}, so {}.<artifact>.<field> can't read it; rename the task",
+                                 name, t_.name, it->second, n));
+            }
+        }
+    }
+
     // ---- rules
 
     void runRule(const Use& u, std::map<std::string, std::pair<ValueType, std::string>>& declared) {
@@ -507,7 +544,7 @@ private:
             } else if (s.value) {
                 v = eval(*s.value, scope, def->file, type);
             } else {
-                fail(u.file, u.stmt->pos, std::format("the rule \"{}\" needs a value for \"{}\", which the task doesn't set", def->name, s.name));
+                fail(u.file, u.stmt->pos, std::format("the rule \"{}\" needs a value for \"{}\", which the task \"{}\" doesn't set", def->name, s.name, t_.name));
             }
             scope.Set(s.name, std::move(v));
             if (s.allowed) scope.SetAllowed(s.name, eval(*s.allowed, Scope(), def->file, ValueType::ListOf(type)).items);
@@ -859,6 +896,8 @@ private:
         const std::string& file = run.def.file;
         const auto& decls = cxx::Fields(kind);
         cxx::FieldValues fields;
+        std::map<std::string, Pos> fieldPos;           // where each field's value is
+        std::map<std::string, std::string> fieldParam;  // the rule param a field takes, if its value is one
         for (const auto& f : s.body->stmts) {
             if (ownResources(f, scope, file)) continue;
             if (f.kind != Stmt::Kind::assign || f.op != "=" || f.target.size() != 1) {
@@ -883,9 +922,28 @@ private:
                 }
             }
             fields.emplace(name, std::move(v));
+            fieldPos.emplace(name, f.value->pos);
+            if (f.value->kind == Expr::Kind::name && f.value->parts.empty() && paramTypes_.contains(f.value->text)) fieldParam.emplace(name, f.value->text);
         }
         for (const auto& d : decls) {
             if (d.required && !fields.contains(d.name)) fail(file, s.pos, std::format("a {} job needs the field \"{}\"", kind, d.name));
+        }
+        // An http job's values are checked where the task sets them, if it
+        // sets them through the rule's params (DOWNLOAD-001).
+        if (kind == "http") {
+            auto checked = download::Check(fields, t_.name);
+            if (auto* e = std::get_if<download::FieldError>(&checked)) {
+                std::string name = fields.contains(e->field) ? e->field : "headers";  // else the name of a header
+                std::string at = file;
+                Pos pos = fieldPos.contains(name) ? fieldPos.at(name) : s.pos;
+                if (auto p = fieldParam.find(name); p != fieldParam.end()) {
+                    if (auto v = values_.find(p->second); v != values_.end() && v->second.from_task) {
+                        at = v->second.first_file;
+                        pos = v->second.first;
+                    }
+                }
+                fail(at, pos, e->message);
+            }
         }
 
         cxx::Context ctx;
@@ -973,6 +1031,7 @@ private:
     EvalContext ruleContext(RuleRun& run) {
         EvalContext c = ctx_;
         c.file = run.def.file;
+        c.direct = nullptr;
         c.functions = [this, &run](const std::string& fn, const std::vector<Value>& args, Pos pos) -> std::optional<Value> {
             if (fn != "outputs") return std::nullopt;
             if (args.size() != 1 || !args[0].IsPlainString()) throw EvalError{run.def.file, pos, "outputs takes one extension, as outputs(\".pb.cc\")"};

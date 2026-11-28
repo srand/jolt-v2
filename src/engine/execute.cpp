@@ -276,7 +276,85 @@ std::vector<std::string> DependencyFile(const fs::path& file) {
     return out;
 }
 
+RunResult Executor::runHttp(const RunRequest& req) {
+    RunResult res;
+    const dsl::DeclaredJob& job = *req.job;
+    auto checked = download::Check(job.fields, req.task);
+    if (auto* e = std::get_if<download::FieldError>(&checked)) {
+        res.error = e->message;
+        return res;
+    }
+    const download::Job& dj = std::get<download::Job>(checked);
+
+    // ---- the fingerprint: the request and how its bytes are kept, but
+    // neither the task, its parameters nor the target, so that one download
+    // serves every configuration (DOWNLOAD-001, IDENT-INV-001).
+    ident::JobInfluences inf;
+    inf.kind = job.kind;
+    for (const auto& field : download::Influences(dj)) {
+        ident::Arg arg;
+        for (const auto& part : field) arg.push_back({ident::ArgPart::Kind::text, part, {}});
+        inf.run.push_back(std::move(arg));
+    }
+    inf.outputs = job.outputs;
+    inf.salt = req.salt;
+    inf.taint = req.taint;
+    res.fingerprint = ident::Fingerprint(inf);
+    const std::string fp = ident::Hex(res.fingerprint);
+    if (req.inspect) res.influences = inf;
+    if (req.inspect ? cache_.Contains(fp) : cache_.Has(fp)) {
+        res.hit = true;
+        if (!req.inspect) debug(std::format("lookup {}: fingerprint {}: hit", req.name, fp));
+        return res;
+    }
+    if (!req.inspect && req.lookup_only) debug(std::format("lookup {}: fingerprint {}: miss", req.name, fp));
+    if (req.lookup_only) return res;
+
+    // ---- the request, outside any sandbox and without CPUs (ENGINE-005).
+    fs::path stage = cache_.Dir() / "jobs" / std::format("{}-{}", fp.substr(0, 16), randomSuffix());
+    std::error_code ec;
+    for (const char* d : {"out", "tmp"}) fs::create_directories(stage / d, ec);
+    if (ec) {
+        res.error = std::format("{}: can't stage the job: {}", stage.string(), ec.message());
+        return res;
+    }
+    struct Cleanup {
+        fs::path p;
+        ~Cleanup() {
+            std::error_code e;
+            fs::remove_all(p, e);
+        }
+    } cleanup{stage};
+    if (req.started) req.started();
+    auto start = std::chrono::steady_clock::now();
+    auto failed = [&](const std::string& why) {
+        res.error = std::format("{}: {}", req.name, why);
+        print_(report("failed", req.name, seconds(std::chrono::steady_clock::now() - start), ""));
+        return res;
+    };
+    debug(std::format("run {}\nrequest: {} {}", req.name, dj.method, dj.url));
+    fs::path file = stage / "tmp" / dj.filename;
+    if (auto e = download::Fetch(dj, file, http_)) return failed(*e);
+    std::vector<std::string> files;
+    if (dj.extract) {
+        if (auto e = download::Unpack(dj, file, stage / "out" / "tree")) return failed(std::format("{}: {}", dj.url, *e));
+        for (auto it = fs::recursive_directory_iterator(stage / "out" / "tree", ec); !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
+            if (it->symlink_status(ec).type() == fs::file_type::regular) files.push_back(fs::relative(it->path(), stage / "out").generic_string());
+        }
+        std::sort(files.begin(), files.end());
+    } else {
+        fs::create_directories(stage / "out" / "file", ec);
+        fs::rename(file, stage / "out" / "file" / dj.filename, ec);
+        if (ec) return failed(std::format("can't keep {}: {}", dj.filename, ec.message()));
+        files.push_back("file/" + dj.filename);
+    }
+    if (auto e = cache_.Store(fp, stage / "out", files, "")) return failed(*e);
+    print_(report("succeeded", req.name, seconds(std::chrono::steady_clock::now() - start), ""));
+    return res;
+}
+
 RunResult Executor::Run(const RunRequest& req) {
+    if (req.job && req.job->kind == "http") return runHttp(req);
     RunResult res;
     const dsl::DeclaredJob& job = *req.job;
     // The toolchain: a task's (DSL-016), whose identity is its kind and the
@@ -584,6 +662,20 @@ RunResult Executor::Run(const RunRequest& req) {
         }
     }
     mounts.insert(stage / "deps");
+    // A CMake project in a dependency's artifact has its CMakeLists.txt
+    // checked once it is staged (CMAKE-001).
+    if (auto it = job.fields.find("srcdir"); job.kind == "cmake" && it != job.fields.end() && !it->second.producer.empty()) {
+        const dsl::Value& src = it->second;
+        auto st = req.staged.find(StagedKey(src.producer, src.text));
+        fs::path dir = st != req.staged.end() ? stage / "deps" / st->second : stage / "deps" / ident::Hex(req.producers.at(src.producer)) / src.text;
+        if (!fs::is_regular_file(dir / "CMakeLists.txt", ec)) {
+            // The producer's task instance: its job ids are <instance>/<rule>#<n>.
+            std::string dep = src.producer.substr(0, src.producer.rfind('/'));
+            res.error = std::format("{}: the directory \"{}\" of the dependency \"{}\", staged at {}, has no CMakeLists.txt", req.name, src.text, dep,
+                                    dir.string());
+            return res;
+        }
+    }
     std::vector<fs::path> exes;
     // A task's toolchain runs from its staged outputs (DSL-016).
     std::optional<fs::path> sysroot;
