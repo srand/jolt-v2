@@ -353,6 +353,8 @@ requirements:
         ref: tests/acceptance/headers_test.cpp#IDENT002
       - kind: acceptance
         ref: tests/acceptance/headers_test.cpp#HeadersTest.IDENT002
+      - kind: acceptance
+        ref: tests/acceptance/cmake_native_test.cpp#CMakeNativeTest.CMAKE002_S04_AHeaderRecompilesOnlyTheSourcesThatReadIt
   - id: DSL-012
     implementation:
       - src/dsl/rules.cpp
@@ -515,6 +517,32 @@ requirements:
         ref: tests/cmake/primitive_test.cpp#CMAKE001
       - kind: integration
         ref: tests/acceptance/cmake_test.cpp#CMakeIntegrationTest.CMAKE001
+  - id: CMAKE-002
+    implementation:
+      - src/cmake/native.hpp
+      - src/cmake/native.cpp
+      - src/cmake/ninja.hpp
+      - src/cmake/ninja.cpp
+      - src/cmake/cmake.hpp
+      - src/cmake/cmake.cpp
+      - src/builtin/cmake.rules
+      - src/cxx/primitives.hpp
+      - src/cxx/primitives.cpp
+      - src/engine/execute.hpp
+      - src/engine/execute.cpp
+      - src/engine/session.hpp
+      - src/engine/session.cpp
+      - src/sandbox/sandbox.hpp
+      - src/sandbox/linux.cpp
+    evidence:
+      - kind: acceptance
+        ref: tests/acceptance/cmake_native_test.cpp#CMakeNativeTest.CMAKE002
+      - kind: unit
+        ref: tests/cmake/native_test.cpp#CMAKE002
+      - kind: integration
+        ref: tests/acceptance/cmake_native_test.cpp#CMakeNativeIntegrationTest.CMAKE002
+      - kind: integration
+        ref: tests/sandbox/sandbox_test.cpp#SandboxTest.CMAKE002_AMountAppearsAtItsFixedPath
   - id: DOWNLOAD-001
     implementation:
       - src/download/download.hpp

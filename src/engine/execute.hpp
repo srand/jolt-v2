@@ -3,6 +3,7 @@
 #pragma once
 
 #include "cache/local.hpp"
+#include "cmake/native.hpp"
 #include "engine/cpus.hpp"
 #include "dsl/config.hpp"
 #include "dsl/rules.hpp"
@@ -16,6 +17,7 @@
 #include <filesystem>
 #include <functional>
 #include <map>
+#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
@@ -132,6 +134,11 @@ public:
 
     RunResult Run(const RunRequest& req);
 
+    // The jobs that a job which creates jobs created, from its artifact
+    // under fingerprint fp, once it has run or hit (ADR-0004): the
+    // cmake.edge jobs of a cmake.import job (CMAKE-002).
+    std::variant<std::vector<cmake::native::CreatedJob>, std::string> Created(const RunRequest& req, const ident::Digest& fp);
+
     // Files hashed in this build, not found in the digest index.
     std::size_t FilesHashed() const { return index_.Hashed(); }
 
@@ -159,6 +166,20 @@ private:
     download::Options http_;
     // An http job, which runs no command (DOWNLOAD-001).
     RunResult runHttp(const RunRequest& req);
+    // A cmake.import job, which runs no command (CMAKE-002).
+    RunResult runImport(const RunRequest& req);
+    // The candidate headers of a cmake.edge job with a depfile (CMAKE-002,
+    // IDENT-002): the files of srcdir and of the configure job's artifact,
+    // by their keys in include records, once per srcdir and configure job.
+    struct CandidateSet {
+        std::string summary;  // what the base fingerprint covers: their paths
+        // A key's content: from an artifact's manifest, or a workspace file's.
+        std::map<std::string, std::variant<ident::Digest, std::filesystem::path>> files;
+    };
+    std::map<std::string, std::shared_ptr<const CandidateSet>> candidateSets_;
+    // The set; nothing if an artifact it lists isn't in the local cache; or an error.
+    std::variant<std::shared_ptr<const CandidateSet>, std::monostate, std::string> candidateSet(const RunRequest& req, const dsl::Value& srcdir,
+                                                                                               const dsl::Value& configured);
     void debug(const std::string& line) const {
         if (debug_) debug_(line);
     }

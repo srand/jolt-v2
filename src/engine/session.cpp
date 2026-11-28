@@ -360,6 +360,10 @@ private:
         std::map<std::string, std::vector<std::string>> seen_syslibs;
         std::vector<std::string> rules;
         std::vector<std::string> wanted;  // outputs of the jobs a request names (ENGINE-010)
+        // Its toolchain from a task and the environment its dependencies
+        // export (DSL-016), for the jobs its jobs create (ADR-0004).
+        std::optional<TaskToolchain> task_toolchain;
+        std::vector<ExportedEnv> seen_env;
     };
 
     // A job a rule declared, added to the build only once it is needed
@@ -371,6 +375,10 @@ private:
         std::string instance;
         std::size_t index = 0;            // among its instance's jobs
         std::optional<JobId> engine;      // once added
+        // Its result is jobs it creates (ADR-0004), and whether they are
+        // declared yet: once it has run or hit.
+        bool creates = false;
+        bool created = false;
     };
 
     const SessionOptions& opts_;
@@ -1264,24 +1272,113 @@ private:
             if (job.kind == "cxx.link") d.req.syslibs = syslibs;  // DSL-018
             // The toolchain's files and the exported environment's outputs,
             // and the jobs that produce them (DSL-016).
-            if (taskToolchain && cxx::IsPrimitive(job.kind) && job.kind != "http") {
-                d.req.task_toolchain = taskToolchain;
-                for (const auto* v : {&taskToolchain->cc, &taskToolchain->cxx, &taskToolchain->ar}) d.producers.insert(v->producer);
-                if (taskToolchain->sysroot) d.producers.insert(taskToolchain->sysroot->producer);
-            }
-            // An http job runs no command, so exported variables don't reach it.
-            if (job.kind != "http") {
-                d.req.exported_env = env;
-                for (const auto& x : env) {
-                    for (const auto& f : x.root_files) d.producers.insert(f.producer);
-                }
-            }
+            // A job Jolt runs itself runs no command, so neither reaches it.
+            if (!cxx::RunsNoCommand(job.kind)) withToolchainAndEnv(d, cxx::IsPrimitive(job.kind) ? taskToolchain : std::nullopt, env);
             d.job = std::make_shared<dsl::DeclaredJob>(job);
             d.instance = name;
             d.index = k;
+            d.creates = cxx::CreatesJobs(job.kind);
             std::lock_guard lock(mu_);
             declared_.insert_or_assign(job.id, std::move(d));
         }
+    }
+
+    // A job that runs a command gets its task's toolchain from a task, for
+    // a primitive, and the environment its task's dependencies export, and
+    // reads the outputs of the jobs that produce them (DSL-016).
+    static void withToolchainAndEnv(Declared& d, const std::optional<TaskToolchain>& taskToolchain, const std::vector<ExportedEnv>& env) {
+        if (taskToolchain) {
+            d.req.task_toolchain = taskToolchain;
+            for (const auto* v : {&taskToolchain->cc, &taskToolchain->cxx, &taskToolchain->ar}) d.producers.insert(v->producer);
+            if (taskToolchain->sysroot) d.producers.insert(taskToolchain->sysroot->producer);
+        }
+        d.req.exported_env = env;
+        for (const auto& x : env) {
+            for (const auto& f : x.root_files) d.producers.insert(f.producer);
+        }
+    }
+
+    // The jobs whose outputs a created job reads: the generated paths of its
+    // inputs, its command and its fields, as a cmake.edge job's srcdir and
+    // configure job's build directory (CMAKE-002).
+    static void readsOutputsOf(Declared& d, const dsl::DeclaredJob& job) {
+        for (const auto& in : job.inputs) {
+            if (!in.producer.empty()) d.producers.insert(in.producer);
+        }
+        for (const auto& a : job.run) {
+            for (const auto& seg : a.segments) {
+                if (!seg.producer.empty()) d.producers.insert(seg.producer);
+            }
+        }
+        std::function<void(const dsl::Value&)> field = [&](const dsl::Value& v) {
+            if (v.kind == dsl::Value::Kind::path && !v.producer.empty()) d.producers.insert(v.producer);
+            for (const auto& item : v.items) field(item);
+        };
+        for (const auto& [name, v] : job.fields) field(v);
+    }
+
+    // The jobs a job created when it ran or hit (ADR-0004), declared like
+    // the jobs its task instance's rules declare, with fingerprints that
+    // depend on those of the jobs whose outputs they read. A job that reads
+    // the creating job's outputs as inputs reads, instead, every output of
+    // the jobs it created, so that its fingerprint depends on theirs: as the
+    // cmake.install job of rule.cmake.native reads the outputs of the
+    // cmake.edge jobs its cmake.import job creates (CMAKE-002).
+    JobError createJobs(const std::string& id) {
+        RunRequest req;
+        std::shared_ptr<dsl::DeclaredJob> job;
+        {
+            std::lock_guard lock(mu_);
+            const Declared& d = declared_.at(id);
+            if (!d.creates || d.created) return std::nullopt;
+            req = d.req;
+            job = d.job;
+        }
+        ident::Digest fp;
+        {
+            std::lock_guard lock(*fpsMu_);
+            fp = fps_->at(id);
+        }
+        req.job = job.get();
+        auto created = executor_->Created(req, fp);
+        if (auto* e = std::get_if<std::string>(&created)) return *e;
+        std::lock_guard lock(mu_);
+        Declared& d = declared_.at(id);
+        if (d.created) return std::nullopt;
+        Instance& inst = instances_.at(d.instance);
+        std::set<std::string> ids;
+        std::vector<dsl::Value> outputs;
+        for (auto& cj : std::get<std::vector<cmake::native::CreatedJob>>(created)) {
+            Declared x;
+            x.req = d.req;
+            x.req.name = std::format("{} {} {}", d.instance, cj.job.kind, cj.label);
+            if (d.req.log_file) x.req.log_file = d.req.log_file->parent_path() / (encode(cj.job.kind + "-" + cj.label) + ".log");
+            withToolchainAndEnv(x, inst.task_toolchain, inst.seen_env);
+            readsOutputsOf(x, cj.job);
+            x.instance = d.instance;
+            x.index = inst.info.jobs.size();
+            x.creates = cxx::CreatesJobs(cj.job.kind);
+            for (const auto& o : cj.job.outputs) outputs.push_back(dsl::Value::Generated(cj.job.id, o));
+            ids.insert(cj.job.id);
+            inst.info.jobs.push_back(cj.job);
+            x.job = std::make_shared<dsl::DeclaredJob>(std::move(cj.job));
+            declared_.insert_or_assign(x.job->id, std::move(x));
+        }
+        d.created = true;
+        for (auto& [other, o] : declared_) {
+            if (!o.producers.contains(id) || ids.contains(other)) continue;
+            auto reader = std::make_shared<dsl::DeclaredJob>(*o.job);
+            std::vector<dsl::Value> inputs;
+            for (const auto& in : reader->inputs) {
+                if (in.producer == id) inputs.insert(inputs.end(), outputs.begin(), outputs.end());
+                else inputs.push_back(in);
+            }
+            reader->inputs = std::move(inputs);
+            o.job = std::move(reader);
+            o.producers.erase(id);
+            o.producers.insert(ids.begin(), ids.end());
+        }
+        return std::nullopt;
     }
 
     // Adds the declared job to the build if it isn't there yet, after the
@@ -1326,7 +1423,7 @@ private:
                     name = declared_.at(id).req.name;
                 }
                 if (announce && opts_.print) opts_.print(std::format("found in the cache: {}\n", name));
-                return std::nullopt;
+                return createJobs(id);  // ADR-0004
             }
             std::lock_guard lock(mu_);
             std::vector<JobId> producers;
@@ -1355,7 +1452,7 @@ private:
                 RunResult r = executor_->Run(req);
                 if (r.error) return r.error;
                 recordFingerprint(id, r.fingerprint);  // a compile's is known only now
-                return std::nullopt;
+                return createJobs(id);                 // ADR-0004
             }}));
             return std::nullopt;
         }});
@@ -1408,6 +1505,22 @@ private:
                 out.unknown.insert(fp.unknown.begin(), fp.unknown.end());
                 continue;
             }
+            // A job that reads the outputs of a job that creates jobs reads
+            // those of the jobs it creates, which are known once it has run
+            // or hit (ADR-0004); then it no longer reads the creating job's.
+            bool creates, created, stale;
+            {
+                std::lock_guard lock(mu_);
+                const Declared& x = declared_.at(p);
+                creates = x.creates;
+                created = x.created;
+                stale = !declared_.at(id).producers.contains(p);
+            }
+            if (creates && !created) {
+                out.unknown.insert(p);
+                continue;
+            }
+            if (creates && stale) return fingerprintOf(id);  // its jobs were created meanwhile
             req.producers[p] = *fp.fingerprint;
         }
         if (!out.unknown.empty()) return out;
@@ -1881,6 +1994,8 @@ private:
             inst.exports = te.exports;
             inst.rules = te.rules;
             inst.seen_syslibs = seenSyslibs;
+            inst.task_toolchain = taskToolchain;
+            inst.seen_env = seenEnv;
             for (const auto& cf : te.component_files) {
                 auto [it, added] = componentFiles_.emplace(std::format("{}:{}:{}", cf.file, cf.pos.line, cf.pos.col), cf);
                 if (!added) it->second.matched = it->second.matched || cf.matched;

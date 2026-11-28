@@ -1,0 +1,615 @@
+#include "cmake/ninja.hpp"
+
+#include <algorithm>
+#include <cctype>
+#include <cstring>
+#include <filesystem>
+#include <format>
+#include <set>
+
+namespace jolt::cmake::ninja {
+
+namespace fs = std::filesystem;
+
+namespace {
+
+// ---- parsing (the subset of Ninja's manifest format that build tools write)
+
+// A value with variable references, evaluated once its scope is known.
+struct EvalString {
+    std::vector<std::pair<bool, std::string>> parts;  // (is a variable, text or name)
+    bool empty() const { return parts.empty(); }
+};
+
+struct Rule {
+    std::string name;
+    std::map<std::string, EvalString> bindings;
+};
+
+struct Env {
+    std::map<std::string, std::string> vars;
+    std::map<std::string, Rule> rules;
+    std::shared_ptr<Env> parent;
+
+    std::optional<std::string> lookup(const std::string& name) const {
+        for (const Env* e = this; e; e = e->parent.get()) {
+            if (auto it = e->vars.find(name); it != e->vars.end()) return it->second;
+        }
+        return std::nullopt;
+    }
+    const Rule* rule(const std::string& name) const {
+        for (const Env* e = this; e; e = e->parent.get()) {
+            if (auto it = e->rules.find(name); it != e->rules.end()) return &it->second;
+        }
+        return nullptr;
+    }
+};
+
+std::string evaluate(const EvalString& s, const std::function<std::string(const std::string&)>& lookup) {
+    std::string out;
+    for (const auto& [var, text] : s.parts) out += var ? lookup(text) : text;
+    return out;
+}
+
+struct Failure {
+    std::string message;
+};
+
+// Ninja's shell quoting of $in and $out.
+std::string shellEscaped(const std::string& p) {
+    bool safe = !p.empty() && std::all_of(p.begin(), p.end(), [](unsigned char c) { return std::isalnum(c) || std::strchr("_+-./", c); });
+    if (safe) return p;
+    std::string out = "'";
+    for (char c : p) out += c == '\'' ? std::string("'\\''") : std::string(1, c);
+    return out + "'";
+}
+
+// Ninja's canonical form of a path: no "." parts, and ".." resolved where it can be.
+std::string canonical(const std::string& p) {
+    if (p.empty()) return p;
+    std::string n = fs::path(p).lexically_normal().generic_string();
+    if (n.size() > 1 && n.ends_with("/")) n.pop_back();
+    return n;
+}
+
+struct PendingEdge {
+    std::string rule;
+    std::vector<std::string> outs, ins;  // evaluated where the build statement is
+    std::size_t explicitOuts = 0, implicitOuts = 0;
+    std::size_t explicitIns = 0, implicitIns = 0, orderOnly = 0;
+    std::map<std::string, std::string> bindings;  // evaluated in the file's scope
+    std::shared_ptr<Env> env;
+    std::string file;
+    int line = 0;
+};
+
+class Parser {
+public:
+    Parser(const ReadFile& read, Graph& g) : read_(read), g_(g) {}
+
+    void parseFile(const std::string& file, const std::shared_ptr<Env>& env, int depth) {
+        if (depth > 64) throw Failure{std::format("{}: include and subninja nest more than 64 deep", file)};
+        auto text = read_(file);
+        if (!text) throw Failure{std::format("{}: the file doesn't exist", file)};
+        Lexer lx{file, *text};
+        while (!lx.done()) {
+            lx.skipBlankLines();
+            if (lx.done()) break;
+            if (lx.atIndent()) lx.fail("expected a statement, not an indented line");
+            std::string word = lx.identifier();
+            if (word.empty()) lx.fail("expected a statement: build, rule, default, pool, include, subninja or a variable");
+            if (word == "rule") {
+                parseRule(lx, *env);
+            } else if (word == "build") {
+                parseBuild(lx, env);
+            } else if (word == "default") {
+                lx.skipSpaces();
+                bool any = false;
+                while (!lx.atEol()) {
+                    EvalString p = lx.path();
+                    if (p.empty()) lx.fail("expected a target after default");
+                    g_.defaults.push_back(canonical(evaluate(p, lookupIn(*env))));
+                    any = true;
+                    lx.skipSpaces();
+                }
+                if (!any) lx.fail("expected a target after default");
+                lx.eol();
+            } else if (word == "pool") {
+                lx.skipSpaces();
+                if (lx.identifier().empty()) lx.fail("expected a pool name");
+                lx.eol();
+                while (lx.atIndent()) {
+                    lx.skipSpaces();
+                    auto [k, v] = lx.binding();
+                    (void)k;
+                    (void)v;
+                }
+            } else if (word == "include" || word == "subninja") {
+                lx.skipSpaces();
+                EvalString p = lx.path();
+                if (p.empty()) lx.fail(std::format("expected a file name after {}", word));
+                lx.eol();
+                std::string path = canonical(evaluate(p, lookupIn(*env)));
+                if (word == "include") {
+                    parseFile(path, env, depth + 1);
+                } else {
+                    auto child = std::make_shared<Env>();
+                    child->parent = env;
+                    parseFile(path, child, depth + 1);
+                }
+            } else {
+                // A variable: name = value, evaluated now.
+                lx.skipSpaces();
+                if (!lx.accept('=')) lx.fail(std::format("expected \"=\" after the variable name \"{}\"", word));
+                lx.skipSpaces();
+                EvalString v = lx.value();
+                lx.eol();
+                env->vars[word] = evaluate(v, lookupIn(*env));
+            }
+        }
+    }
+
+    // Expands each edge's rule once every file is parsed.
+    void finish() {
+        for (auto& pe : pending_) {
+            Edge e;
+            e.rule = pe.rule;
+            e.outputs = pe.outs;
+            e.explicit_outputs = pe.explicitOuts;
+            e.inputs = pe.ins;
+            e.explicit_inputs = pe.explicitIns;
+            if (e.rule != "phony") {
+                const Rule* r = pe.env->rule(e.rule);
+                std::set<std::string> expanding;
+                std::function<std::string(const std::string&)> var = [&](const std::string& name) -> std::string {
+                    if (name == "in" || name == "out" || name == "in_newline") {
+                        std::string s;
+                        std::size_t n = name == "out" ? e.explicit_outputs : e.explicit_inputs;
+                        const auto& list = name == "out" ? e.outputs : e.inputs;
+                        for (std::size_t k = 0; k < n; ++k) s += (k ? (name == "in_newline" ? "\n" : " ") : "") + shellEscaped(list[k]);
+                        return s;
+                    }
+                    if (auto it = pe.bindings.find(name); it != pe.bindings.end()) return it->second;
+                    if (auto it = r->bindings.find(name); it != r->bindings.end()) {
+                        if (!expanding.insert(name).second) throw Failure{std::format("{}:{}: the variable \"{}\" refers to itself", pe.file, pe.line, name)};
+                        std::string v = evaluate(it->second, var);
+                        expanding.erase(name);
+                        return v;
+                    }
+                    return pe.env->lookup(name).value_or("");
+                };
+                e.command = var("command");
+                e.description = var("description");
+                e.depfile = var("depfile");
+                e.deps = var("deps");
+                e.dyndep = var("dyndep");
+                e.generator = !var("generator").empty();
+            }
+            g_.edges.push_back(std::move(e));
+        }
+    }
+
+private:
+    const ReadFile& read_;
+    Graph& g_;
+    std::vector<PendingEdge> pending_;
+
+    static std::function<std::string(const std::string&)> lookupIn(const Env& env) {
+        return [&env](const std::string& n) { return env.lookup(n).value_or(""); };
+    }
+
+    struct Lexer {
+        std::string file;
+        const std::string& s;
+        std::size_t i = 0;
+        int line = 1;
+
+        bool done() const { return i >= s.size(); }
+        [[noreturn]] void fail(const std::string& what) const { throw Failure{std::format("{}:{}: {}", file, line, what)}; }
+        char peek() const { return i < s.size() ? s[i] : '\0'; }
+        bool accept(char c) {
+            if (peek() != c) return false;
+            ++i;
+            return true;
+        }
+        // $ followed by a line break continues the line; the next line's
+        // leading spaces are skipped.
+        bool continuation() {
+            if (peek() == '$' && i + 1 < s.size() && (s[i + 1] == '\n' || (s[i + 1] == '\r' && i + 2 < s.size() && s[i + 2] == '\n'))) {
+                i += s[i + 1] == '\r' ? 3 : 2;
+                ++line;
+                while (peek() == ' ') ++i;
+                return true;
+            }
+            return false;
+        }
+        void skipSpaces() {
+            for (;;) {
+                if (peek() == ' ') {
+                    ++i;
+                } else if (!continuation()) {
+                    return;
+                }
+            }
+        }
+        // Blank lines and comment lines.
+        void skipBlankLines() {
+            for (;;) {
+                std::size_t j = i;
+                while (j < s.size() && s[j] == ' ') ++j;
+                if (j < s.size() && s[j] == '#') {
+                    while (j < s.size() && s[j] != '\n') ++j;
+                }
+                if (j < s.size() && s[j] == '\r') ++j;
+                if (j < s.size() && s[j] == '\n') {
+                    i = j + 1;
+                    ++line;
+                    continue;
+                }
+                if (j >= s.size()) i = j;
+                return;
+            }
+        }
+        bool atIndent() {
+            skipBlankLines();
+            return !done() && peek() == ' ';
+        }
+        bool atEol() const { return done() || peek() == '\n' || peek() == '\r' || peek() == '#'; }
+        void eol() {
+            skipSpaces();
+            if (peek() == '#') {
+                while (!done() && peek() != '\n') ++i;
+            }
+            accept('\r');
+            if (done()) return;
+            if (!accept('\n')) fail(std::format("expected the end of the line, not \"{}\"", std::string(1, peek())));
+            ++line;
+        }
+        static bool identChar(char c) { return std::isalnum(static_cast<unsigned char>(c)) || c == '_' || c == '-' || c == '.'; }
+        std::string identifier() {
+            std::size_t from = i;
+            while (identChar(peek())) ++i;
+            return s.substr(from, i - from);
+        }
+        // name = value on an indented line.
+        std::pair<std::string, EvalString> binding() {
+            std::string k = identifier();
+            if (k.empty()) fail("expected a variable name");
+            skipSpaces();
+            if (!accept('=')) fail(std::format("expected \"=\" after the variable name \"{}\"", k));
+            skipSpaces();
+            EvalString v = value();
+            eol();
+            return {k, v};
+        }
+        EvalString value() { return eval(false); }
+        EvalString path() { return eval(true); }
+        // A value up to the end of the line, or a path up to a space, ":"
+        // or "|", with $ escapes and variable references.
+        EvalString eval(bool isPath) {
+            EvalString out;
+            std::string text;
+            auto flush = [&] {
+                if (!text.empty()) out.parts.emplace_back(false, std::move(text));
+                text.clear();
+            };
+            for (;;) {
+                char c = peek();
+                if (done() || c == '\n' || c == '\r') break;
+                if (isPath && (c == ' ' || c == ':' || c == '|')) break;
+                if (c != '$') {
+                    text += c;
+                    ++i;
+                    continue;
+                }
+                if (continuation()) continue;
+                ++i;
+                char n = peek();
+                if (n == '$' || n == ' ' || n == ':') {
+                    text += n;
+                    ++i;
+                } else if (n == '{') {
+                    ++i;
+                    std::size_t from = i;
+                    while (identChar(peek())) ++i;
+                    std::string name = s.substr(from, i - from);
+                    if (name.empty() || !accept('}')) fail("expected a variable name and \"}\" after \"${\"");
+                    flush();
+                    out.parts.emplace_back(true, name);
+                } else if (std::isalnum(static_cast<unsigned char>(n)) || n == '_' || n == '-') {
+                    std::size_t from = i;
+                    while (std::isalnum(static_cast<unsigned char>(peek())) || peek() == '_' || peek() == '-') ++i;
+                    flush();
+                    out.parts.emplace_back(true, s.substr(from, i - from));
+                } else {
+                    fail("expected a variable, \"$$\", \"$ \", \"$:\" or a line break after \"$\"");
+                }
+            }
+            flush();
+            return out;
+        }
+    };
+
+    void parseRule(Lexer& lx, Env& env) {
+        lx.skipSpaces();
+        std::string name = lx.identifier();
+        if (name.empty()) lx.fail("expected a rule name after rule");
+        lx.eol();
+        if (env.rules.contains(name) || name == "phony") lx.fail(std::format("the rule \"{}\" is defined twice", name));
+        Rule r;
+        r.name = name;
+        while (lx.atIndent()) {
+            lx.skipSpaces();
+            auto [k, v] = lx.binding();
+            r.bindings[k] = std::move(v);
+        }
+        if (!r.bindings.contains("command")) lx.fail(std::format("the rule \"{}\" has no command", name));
+        env.rules.emplace(name, std::move(r));
+    }
+
+    void parseBuild(Lexer& lx, const std::shared_ptr<Env>& env) {
+        PendingEdge pe;
+        pe.file = lx.file;
+        pe.line = lx.line;
+        std::vector<EvalString> outs, ins;
+        auto list = [&](std::vector<EvalString>& to) {
+            std::size_t n = 0;
+            for (;;) {
+                lx.skipSpaces();
+                EvalString p = lx.path();
+                if (p.empty()) return n;
+                to.push_back(std::move(p));
+                ++n;
+            }
+        };
+        pe.explicitOuts = list(outs);
+        if (lx.peek() == '|' && !(lx.i + 1 < lx.s.size() && lx.s[lx.i + 1] == '|')) {
+            ++lx.i;
+            pe.implicitOuts = list(outs);
+        }
+        if (outs.empty()) lx.fail("expected an output after build");
+        if (!lx.accept(':')) lx.fail("expected \":\" after the outputs of build");
+        lx.skipSpaces();
+        pe.rule = lx.identifier();
+        if (pe.rule.empty()) lx.fail("expected a rule name after \":\"");
+        if (pe.rule != "phony" && !env->rule(pe.rule)) lx.fail(std::format("there is no rule named \"{}\"", pe.rule));
+        pe.explicitIns = list(ins);
+        auto group = [&](const char* mark) {
+            std::size_t len = std::strlen(mark);
+            if (lx.s.compare(lx.i, len, mark) != 0) return std::size_t{0};
+            // "|" isn't the start of "||" or "|@".
+            if (len == 1 && lx.i + 1 < lx.s.size() && (lx.s[lx.i + 1] == '|' || lx.s[lx.i + 1] == '@')) return std::size_t{0};
+            lx.i += len;
+            return list(ins);
+        };
+        pe.implicitIns = group("|");
+        pe.orderOnly = group("||");
+        std::vector<EvalString> validations;
+        if (lx.s.compare(lx.i, 2, "|@") == 0) {
+            lx.i += 2;
+            list(validations);
+        }
+        lx.eol();
+        while (lx.atIndent()) {
+            lx.skipSpaces();
+            auto [k, v] = lx.binding();
+            pe.bindings[k] = evaluate(v, lookupIn(*env));
+        }
+        // Its paths, with its own variables before the file's.
+        auto lookup = [&](const std::string& name) { return pe.bindings.contains(name) ? pe.bindings.at(name) : env->lookup(name).value_or(""); };
+        for (const auto& p : outs) pe.outs.push_back(canonical(evaluate(p, lookup)));
+        for (const auto& p : ins) pe.ins.push_back(canonical(evaluate(p, lookup)));
+        pe.env = env;
+        pending_.push_back(std::move(pe));
+    }
+};
+
+// ---- import
+
+bool pathChar(char c) { return std::isalnum(static_cast<unsigned char>(c)) || std::strchr("._-+/~@%", c); }
+
+bool below(const std::string& p, const std::string& dir) { return p == dir || (p.size() > dir.size() && p.starts_with(dir) && p[dir.size()] == '/'); }
+
+}  // namespace
+
+std::variant<Graph, std::string> Parse(const std::string& file, const ReadFile& read) {
+    Graph g;
+    try {
+        Parser p(read, g);
+        p.parseFile(file, std::make_shared<Env>(), 0);
+        p.finish();
+    } catch (const Failure& f) {
+        return f.message;
+    }
+    return g;
+}
+
+std::variant<std::vector<Imported>, std::string> Import(const Graph& g, const ImportOptions& o) {
+    // A path as an absolute path, for comparing paths written either way.
+    auto absolute = [&](const std::string& p) { return p.starts_with("/") ? canonical(p) : canonical(o.build_dir + "/" + p); };
+    auto inBuild = [&](const std::string& abs) { return abs.size() > o.build_dir.size() && below(abs, o.build_dir) ? abs.substr(o.build_dir.size() + 1) : std::string(); };
+    std::map<std::string, std::size_t> producer;  // absolute output -> edge
+    for (std::size_t k = 0; k < g.edges.size(); ++k) {
+        for (const auto& out : g.edges[k].outputs) producer.emplace(absolute(out), k);
+    }
+    auto label = [&](const Edge& e) {
+        std::string abs = absolute(e.outputs.front());
+        std::string rel = inBuild(abs);
+        return rel.empty() ? e.outputs.front() : rel;
+    };
+
+    // The roots: the targets, or all, and what the install step needs: the
+    // inputs of the edge that the install target runs, which the install
+    // job replaces.
+    std::vector<std::string> roots = o.targets.empty() ? std::vector<std::string>{"all"} : o.targets;
+    for (const auto& t : roots) {
+        std::string abs = absolute(t);
+        if (!producer.contains(abs) && !(o.configured && o.configured(inBuild(abs)))) return std::format("build.ninja has no target \"{}\"", t);
+    }
+    if (auto it = producer.find(absolute("install")); it != producer.end() && g.edges[it->second].phony()) {
+        for (const auto& in : g.edges[it->second].inputs) {
+            auto p = producer.find(absolute(in));
+            if (p == producer.end() || g.edges[p->second].phony()) {
+                roots.push_back(in);
+                continue;
+            }
+            for (const auto& x : g.edges[p->second].inputs) roots.push_back(x);
+        }
+    }
+
+    // The edges they need, each after the edges it reads the outputs of.
+    std::vector<int> state(g.edges.size(), 0);  // 0 not seen, 1 being visited, 2 done
+    std::vector<std::size_t> order;
+    std::vector<std::size_t> stack;
+    std::optional<std::string> error;
+    std::function<void(std::size_t)> visit = [&](std::size_t k) {
+        if (error || state[k] == 2) return;
+        if (state[k] == 1) {
+            // ENGINE-INV-001
+            std::string cycle;
+            auto from = std::find(stack.begin(), stack.end(), k);
+            for (auto it = from; it != stack.end(); ++it) cycle += std::format("\"{}\" -> ", label(g.edges[*it]));
+            error = std::format("a dependency cycle: {}\"{}\"", cycle, label(g.edges[k]));
+            return;
+        }
+        const Edge& e = g.edges[k];
+        if (e.generator) {
+            state[k] = 2;  // its outputs are files of the configure job's artifact
+            return;
+        }
+        state[k] = 1;
+        stack.push_back(k);
+        if (!e.phony() && !e.dyndep.empty()) {
+            error = std::format("the edge \"{}\" has dyndep, which isn't supported yet", label(e));
+            return;
+        }
+        for (const auto& in : e.inputs) {
+            if (auto p = producer.find(absolute(in)); p != producer.end()) visit(p->second);
+            if (error) return;
+        }
+        stack.pop_back();
+        state[k] = 2;
+        if (!e.phony()) order.push_back(k);
+    };
+    for (const auto& r : roots) {
+        if (auto p = producer.find(absolute(r)); p != producer.end()) visit(p->second);
+        if (error) return *error;
+    }
+
+    std::map<std::size_t, std::size_t> position;  // edge -> index among the imported
+    for (std::size_t k = 0; k < order.size(); ++k) position[order[k]] = k;
+    auto allowedPath = [&](const std::string& p) {
+        if (below(p, o.source_dir) || below(p, o.build_dir)) return true;
+        if (std::find(o.allowed.begin(), o.allowed.end(), p) != o.allowed.end()) return true;
+        return std::any_of(o.programs.begin(), o.programs.end(), [&](const auto& x) { return x.first == p; });
+    };
+    auto outside = [&](const Edge& e, const std::string& p) {
+        return std::format("the edge \"{}\" names \"{}\", which is neither below the source or build directory, nor the toolchain, a host program the "
+                           "task may use or /bin/sh",
+                           label(e), p);
+    };
+    // Programs by the length of their paths, longest first, so that a path
+    // that begins with another is replaced whole.
+    auto programs = o.programs;
+    std::sort(programs.begin(), programs.end(), [](const auto& a, const auto& b) { return a.first.size() > b.first.size(); });
+
+    std::vector<Imported> out;
+    for (std::size_t k : order) {
+        const Edge& e = g.edges[k];
+        Imported im;
+        im.label = label(e);
+        im.description = e.description;
+        for (const auto& p : e.outputs) {
+            std::string rel = inBuild(absolute(p));
+            if (rel.empty()) return std::format("the edge \"{}\" has the output \"{}\", which is outside the build directory", im.label, p);
+            if (std::find(im.outputs.begin(), im.outputs.end(), rel) == im.outputs.end()) im.outputs.push_back(rel);
+        }
+        if (e.deps == "gcc" && !e.depfile.empty()) im.depfile = inBuild(absolute(e.depfile));
+        // Its inputs; a phony input stands for its inputs.
+        std::set<std::string> seen;
+        std::function<std::optional<std::string>(const std::string&)> input = [&](const std::string& p) -> std::optional<std::string> {
+            std::string abs = absolute(p);
+            if (!seen.insert(abs).second) return std::nullopt;
+            // The directories themselves, as CMake's "phony || .", always exist.
+            if (abs == o.build_dir || abs == o.source_dir) return std::nullopt;
+            if (auto it = producer.find(abs); it != producer.end()) {
+                const Edge& x = g.edges[it->second];
+                if (x.phony()) {
+                    for (const auto& in : x.inputs) {
+                        if (auto err = input(in)) return err;
+                    }
+                    if (!x.inputs.empty() || !o.configured || !o.configured(inBuild(abs))) return std::nullopt;
+                } else if (!x.generator) {
+                    im.inputs.push_back(FileRef{FileRef::Kind::edge, inBuild(abs), position.at(it->second)});
+                    return std::nullopt;
+                }
+            }
+            if (below(abs, o.build_dir)) {
+                std::string rel = inBuild(abs);
+                if (!o.configured || !o.configured(rel)) {
+                    return std::format("the edge \"{}\" reads \"{}\", which no edge builds and the configure job didn't write", im.label, rel);
+                }
+                im.inputs.push_back(FileRef{FileRef::Kind::configured, rel, 0});
+                return std::nullopt;
+            }
+            if (below(abs, o.source_dir) && abs != o.source_dir) {
+                im.inputs.push_back(FileRef{FileRef::Kind::source, abs.substr(o.source_dir.size() + 1), 0});
+                return std::nullopt;
+            }
+            if (allowedPath(abs)) return std::nullopt;  // a program, which is covered as the toolchain or a host program
+            return outside(e, p);
+        };
+        for (const auto& in : e.inputs) {
+            if (auto err = input(in)) return *err;
+        }
+        // Its command, with the programs it names by their paths as their
+        // placeholders, and no other absolute path outside the source and
+        // build directories.
+        im.command.push_back(CommandPart{false, e.command});
+        for (const auto& [path, placeholder] : programs) {
+            std::vector<CommandPart> next;
+            for (const auto& part : im.command) {
+                if (part.placeholder) {
+                    next.push_back(part);
+                    continue;
+                }
+                const std::string& t = part.text;
+                std::size_t from = 0;
+                for (std::size_t at = t.find(path); at != std::string::npos; at = t.find(path, at + 1)) {
+                    bool start = at == 0 || !pathChar(t[at - 1]);
+                    bool end = at + path.size() == t.size() || !pathChar(t[at + path.size()]);
+                    if (!start || !end) continue;
+                    if (at > from) next.push_back(CommandPart{false, t.substr(from, at - from)});
+                    next.push_back(CommandPart{true, placeholder});
+                    from = at + path.size();
+                }
+                if (from < t.size()) next.push_back(CommandPart{false, t.substr(from)});
+            }
+            im.command = std::move(next);
+        }
+        for (const auto& part : im.command) {
+            if (part.placeholder) continue;
+            const std::string& t = part.text;
+            for (std::size_t i = 0; i < t.size(); ++i) {
+                if (t[i] != '/') continue;
+                bool start = i == 0 || !pathChar(t[i - 1]);
+                if (!start) {
+                    // After a flag such as -I or -L.
+                    std::size_t j = i;
+                    while (j > 0 && std::isalpha(static_cast<unsigned char>(t[j - 1]))) --j;
+                    start = j > 0 && t[j - 1] == '-' && j < i && (j == 1 || !pathChar(t[j - 2]));
+                }
+                if (!start) continue;
+                std::size_t end = i;
+                while (end < t.size() && pathChar(t[end])) ++end;
+                std::string p = t.substr(i, end - i);
+                if (!allowedPath(canonical(p))) return outside(e, p);
+                i = end;
+            }
+        }
+        out.push_back(std::move(im));
+    }
+    return out;
+}
+
+}  // namespace jolt::cmake::ninja

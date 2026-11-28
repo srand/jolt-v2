@@ -73,6 +73,7 @@ void writeSpec(const fs::path& file, const Spec& s, const std::string& prog) {
     for (const auto& m : s.mounts) {
         put(o, m.path.string());
         put(o, m.writable ? "1" : "0");
+        put(o, m.at.string());
     }
     put(o, s.tmp.string());
     put(o, s.home.string());
@@ -100,7 +101,8 @@ ReadSpec readSpec(const fs::path& file) {
     r.spec.cwd = get(in);
     for (std::size_t n = std::stoul(get(in)); n; --n) {
         std::string p = get(in);
-        r.spec.mounts.push_back(Mount{p, get(in) == "1"});
+        bool writable = get(in) == "1";
+        r.spec.mounts.push_back(Mount{p, writable, get(in)});
     }
     r.spec.tmp = get(in);
     r.spec.home = get(in);
@@ -154,9 +156,10 @@ void makeDirs(const fs::path& p) {
     }
 }
 
-// Mounts host path at root/path, read-only unless writable.
-void bind(const fs::path& root, const fs::path& path, bool writable) {
-    fs::path target = root / path.relative_path();
+// Mounts host path at root/at (root/path if at is empty), read-only unless
+// writable.
+void bind(const fs::path& root, const fs::path& path, bool writable, const fs::path& at = {}) {
+    fs::path target = root / (at.empty() ? path : at).relative_path();
     std::error_code ec;
     if (fs::is_directory(path, ec)) {
         makeDirs(target);
@@ -199,6 +202,11 @@ void setUp(const Spec& s) {
         if (!fs::is_symlink(m.path, ec)) continue;
         fs::path target = fs::canonical(m.path, ec);
         if (ec) continue;
+        // One shown at a fixed path is the file it resolves to there.
+        if (!m.at.empty()) {
+            m.path = target;
+            continue;
+        }
         fs::path link = root / m.path.relative_path();
         makeDirs(link.parent_path());
         if (!fs::exists(fs::symlink_status(link, ec))) {
@@ -206,8 +214,10 @@ void setUp(const Spec& s) {
         }
         m.path = target;
     }
-    std::stable_sort(all.begin(), all.end(), [](const Mount& a, const Mount& b) {
-        return std::distance(a.path.begin(), a.path.end()) < std::distance(b.path.begin(), b.path.end());
+    // By where they appear in the sandbox.
+    auto shownAt = [](const Mount& m) -> const fs::path& { return m.at.empty() ? m.path : m.at; };
+    std::stable_sort(all.begin(), all.end(), [&](const Mount& a, const Mount& b) {
+        return std::distance(shownAt(a).begin(), shownAt(a).end()) < std::distance(shownAt(b).begin(), shownAt(b).end());
     });
     // A path that a directory mounted above it already shows, from the same
     // mount of the host and as writable or not, isn't mounted again: fewer
@@ -216,6 +226,10 @@ void setUp(const Spec& s) {
     // uncover what a locked mount hides).
     std::map<fs::path, std::pair<std::uint64_t, bool>> mounted;  // path -> mount id, writable
     for (const auto& m : all) {
+        if (!m.at.empty()) {
+            bind(root, m.path, m.writable, m.at);
+            continue;
+        }
         auto id = mountId(m.path);
         bool shown = false;
         for (fs::path p = m.path.parent_path(); id && !p.empty(); p = p.parent_path()) {

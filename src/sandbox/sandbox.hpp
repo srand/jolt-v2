@@ -16,6 +16,10 @@ namespace jolt::sandbox {
 struct Mount {
     std::filesystem::path path;  // on the host and in the sandbox: jobs see real paths
     bool writable = false;
+    // Where it appears in the sandbox instead of at path, if set: a fixed
+    // path that is the same on every machine, such as a CMake project's
+    // source and build directories (CMAKE-002).
+    std::filesystem::path at = {};
 };
 
 struct Spec {

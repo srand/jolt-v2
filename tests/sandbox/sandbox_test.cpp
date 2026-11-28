@@ -166,6 +166,26 @@ TEST_F(SandboxTest, SANDBOX001_AnAllowedSymbolicLinkIsALinkToTheFileItResolvesTo
     EXPECT_EQ(r.output, "link\n" + (dir / "ws/real/file.txt").string() + "\nreal\n");
 }
 
+TEST_F(SandboxTest, CMAKE002_AMountAppearsAtItsFixedPath) {
+    // A directory and a file at fixed paths, the directory writable; the
+    // real paths don't appear (CMAKE-002).
+    fs::create_directories(dir / "ws/build");
+    Spec s = spec({"copy", "/jolt/src/in.txt", "/jolt/build/copy.txt"});
+    s.mounts.push_back(Mount{dir / "ws/gen/in.txt", false, "/jolt/src/in.txt"});
+    s.mounts.push_back(Mount{dir / "ws/build", true, "/jolt/build"});
+    s.cwd = "/jolt/build";
+    Result r = jolt::sandbox::Run(s);
+    ASSERT_FALSE(r.error) << *r.error;
+    EXPECT_EQ(r.exit_code, 0) << r.output;
+    std::ifstream f(dir / "ws/build/copy.txt");
+    std::stringstream ss;
+    ss << f.rdbuf();
+    EXPECT_EQ(ss.str(), "input\n");
+    s.argv = jolt::testing::Helper({"exists", (dir / "ws/build").string()});
+    r = jolt::sandbox::Run(s);
+    EXPECT_EQ(r.output, "missing\n");
+}
+
 TEST_F(SandboxTest, SANDBOX002_S01_TheStandardDevicesWork) {
     // Opened with O_CREAT, as a shell's > does, which a sticky,
     // world-writable /dev would refuse for a device the job doesn't own.

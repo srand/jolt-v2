@@ -1,0 +1,92 @@
+// Reading a CMake project's Ninja graph (CMAKE-002): build.ninja and the
+// files it includes, and the edges a build of some targets needs, as
+// rule.cmake.native's import job makes jobs of them.
+#pragma once
+
+#include <functional>
+#include <map>
+#include <memory>
+#include <optional>
+#include <string>
+#include <variant>
+#include <vector>
+
+namespace jolt::cmake::ninja {
+
+// A build edge, with the variables of its rule expanded.
+struct Edge {
+    std::string rule;
+    std::vector<std::string> outputs;           // explicit, then implicit
+    std::size_t explicit_outputs = 0;
+    std::vector<std::string> inputs;            // explicit, implicit, then order-only
+    std::size_t explicit_inputs = 0;
+    std::string command;
+    std::string description;
+    std::string depfile;
+    std::string deps;
+    std::string dyndep;
+    bool generator = false;
+    bool phony() const { return rule == "phony"; }
+};
+
+struct Graph {
+    std::vector<Edge> edges;
+    std::vector<std::string> defaults;  // the default statement's targets
+};
+
+// Reads a file of the build directory by its path in build.ninja; nothing if
+// it doesn't exist.
+using ReadFile = std::function<std::optional<std::string>(const std::string& path)>;
+
+// Parses file and the files it includes and subninjas. An error names the
+// file, the line and what was expected there.
+std::variant<Graph, std::string> Parse(const std::string& file, const ReadFile& read);
+
+// A file an imported edge reads or writes.
+struct FileRef {
+    enum class Kind { source, configured, edge };
+    Kind kind = Kind::source;
+    std::string path;      // relative to the source or build directory
+    std::size_t edge = 0;  // for an output of an imported edge: its index
+    bool operator==(const FileRef&) const = default;
+};
+
+// A part of an imported edge's command: text, or the placeholder of a
+// program (DSL-008), such as toolchain.cc or host.cmake.
+struct CommandPart {
+    bool placeholder = false;
+    std::string text;
+    bool operator==(const CommandPart&) const = default;
+};
+
+// An edge that becomes a job (CMAKE-002).
+struct Imported {
+    std::string label;        // its first output, as build.ninja names it
+    std::string description;  // as Ninja shows it
+    std::string depfile;      // relative to the build directory, if it has deps = gcc and a depfile
+    std::vector<std::string> outputs;  // relative to the build directory
+    std::vector<FileRef> inputs;
+    std::vector<CommandPart> command;
+};
+
+struct ImportOptions {
+    std::string source_dir;  // where the source and build directories are, fixed
+    std::string build_dir;
+    std::vector<std::string> targets;  // the default target all if empty
+    // Programs commands may name by their absolute paths, with the
+    // placeholders that stand for them: the toolchain's, cmake's, ninja's and
+    // the task's host programs.
+    std::vector<std::pair<std::string, std::string>> programs;
+    // Other absolute paths commands may name, as they are: /bin/sh.
+    std::vector<std::string> allowed;
+    // Whether a file below the build directory is in the configure job's
+    // artifact.
+    std::function<bool(const std::string& path)> configured;
+};
+
+// The edges that the targets and the install step need, directly or
+// through other edges, in an order where an edge comes after those it reads
+// the outputs of; or an error naming the edge and what is wrong with it.
+std::variant<std::vector<Imported>, std::string> Import(const Graph& g, const ImportOptions& o);
+
+}  // namespace jolt::cmake::ninja

@@ -353,10 +353,244 @@ RunResult Executor::runHttp(const RunRequest& req) {
     return res;
 }
 
-RunResult Executor::Run(const RunRequest& req) {
-    if (req.job && req.job->kind == "http") return runHttp(req);
+namespace {
+
+std::optional<std::string> readWhole(const fs::path& p) {
+    std::ifstream f(p, std::ios::binary);
+    if (!f) return std::nullopt;
+    std::stringstream ss;
+    ss << f.rdbuf();
+    return ss.str();
+}
+
+// The entries of a CMakeCache.txt: NAME:TYPE=VALUE.
+std::map<std::string, std::string> cmakeCache(const std::string& text) {
+    std::map<std::string, std::string> out;
+    std::istringstream in(text);
+    for (std::string line; std::getline(in, line);) {
+        if (line.empty() || line[0] == '#' || line.starts_with("//")) continue;
+        auto colon = line.find(':');
+        auto eq = line.find('=');
+        if (colon == std::string::npos || eq == std::string::npos || colon > eq) continue;
+        out[line.substr(0, colon)] = line.substr(eq + 1);
+    }
+    return out;
+}
+
+// The key of a file of a CMake project's source directory in include
+// records: its workspace path, or its producer and its path in that job's
+// artifact (CMAKE-002, IDENT-002).
+std::string sourceKey(const dsl::Value& srcdir, const std::string& rel) {
+    if (!srcdir.producer.empty()) return srcdir.producer + ":" + srcdir.text + rel;
+    return (fs::path(srcdir.text) / rel).lexically_normal().generic_string();
+}
+
+}  // namespace
+
+RunResult Executor::runImport(const RunRequest& req) {
+    namespace native = cmake::native;
     RunResult res;
     const dsl::DeclaredJob& job = *req.job;
+    auto cfg = job.fields.find("configured");
+    if (cfg == job.fields.end() || cfg->second.items.empty()) {
+        res.error = std::format("{}: the import job has no configure job", req.name);
+        return res;
+    }
+    const dsl::Value& configured = cfg->second.items.front();
+    const ident::Digest configureFp = req.producers.at(configured.producer);
+
+    // The host programs its jobs may run, by their paths on this machine,
+    // which commands may name (DSL-015); cmake's and ninja's are those the
+    // configure job ran.
+    std::vector<std::pair<std::string, std::string>> hostPaths;
+    for (const auto& name : job.hosts) {
+        if (name == "cmake" || name == "ninja") continue;
+        auto h = host(name, *req.config);
+        if (auto* e = std::get_if<std::string>(&h)) {
+            res.error = std::format("{}: {}", req.name, *e);
+            return res;
+        }
+        hostPaths.emplace_back(std::get<Host>(h).exe.string(), "host." + name);
+    }
+
+    // ---- the fingerprint: the configure job's, the targets and the host
+    // programs, from which its result is known (CMAKE-002).
+    ident::JobInfluences inf;
+    inf.kind = job.kind;
+    inf.generated.push_back(ident::GeneratedInput{configureFp, configured.text});
+    ident::Arg targets{{ident::ArgPart::Kind::text, "targets", {}}};
+    if (auto t = job.fields.find("targets"); t != job.fields.end()) {
+        for (const auto& v : t->second.items) targets.push_back({ident::ArgPart::Kind::text, v.Plain(), {}});
+    }
+    inf.run.push_back(std::move(targets));
+    for (const auto& name : job.hosts) inf.run.push_back(ident::Arg{{ident::ArgPart::Kind::text, "host", {}}, {ident::ArgPart::Kind::text, name, {}}});
+    for (const auto& [path, placeholder] : hostPaths) {
+        inf.run.push_back(ident::Arg{{ident::ArgPart::Kind::text, placeholder, {}}, {ident::ArgPart::Kind::text, path, {}}});
+    }
+    inf.outputs = job.outputs;
+    inf.salt = req.salt;
+    inf.taint = req.taint;
+    res.fingerprint = ident::Fingerprint(inf);
+    const std::string fp = ident::Hex(res.fingerprint);
+    if (req.inspect) res.influences = inf;
+    if (req.inspect ? cache_.Contains(fp) : cache_.Has(fp)) {
+        res.hit = true;
+        if (!req.inspect) debug(std::format("lookup {}: fingerprint {}: hit", req.name, fp));
+        return res;
+    }
+    if (!req.inspect && req.lookup_only) debug(std::format("lookup {}: fingerprint {}: miss", req.name, fp));
+    if (req.lookup_only) return res;
+
+    // ---- the import, outside any sandbox and without CPUs (ENGINE-005).
+    fs::path stage = cache_.Dir() / "jobs" / std::format("{}-{}", fp.substr(0, 16), randomSuffix());
+    std::error_code ec;
+    for (const char* d : {"out", "tmp"}) fs::create_directories(stage / d, ec);
+    if (ec) {
+        res.error = std::format("{}: can't stage the job: {}", stage.string(), ec.message());
+        return res;
+    }
+    struct Cleanup {
+        fs::path p;
+        ~Cleanup() {
+            std::error_code e;
+            fs::remove_all(p, e);
+        }
+    } cleanup{stage};
+    if (req.started) req.started();
+    auto start = std::chrono::steady_clock::now();
+    auto failed = [&](const std::string& why) {
+        res.error = std::format("{}: {}", req.name, why);
+        print_(report("failed", req.name, seconds(std::chrono::steady_clock::now() - start), ""));
+        return res;
+    };
+    debug(std::format("run {}", req.name));
+    const std::string configureHex = ident::Hex(configureFp);
+    auto manifest = cache_.Read(configureHex);
+    if (auto* e = std::get_if<std::string>(&manifest)) return failed(*e);
+    std::set<std::string> files;
+    for (const auto& f : std::get<cache::Artifact>(manifest).files) files.insert(f.path);
+    if (auto e = cache_.Extract(configureHex, stage / "tmp")) return failed(*e);
+    fs::path build = stage / "tmp" / configured.text;
+    auto graph = cmake::ninja::Parse("build.ninja", [&](const std::string& rel) -> std::optional<std::string> {
+        fs::path p = fs::path(rel).is_absolute() ? fs::path(rel) : build / rel;
+        // Files below the build directory, as the configure job wrote them.
+        if (fs::path(rel).is_absolute()) {
+            std::string r = fs::path(rel).lexically_normal().generic_string();
+            if (!r.starts_with(std::string(native::BuildDir) + "/")) return std::nullopt;
+            p = build / r.substr(std::string(native::BuildDir).size() + 1);
+        }
+        return readWhole(p);
+    });
+    if (auto* e = std::get_if<std::string>(&graph)) return failed(*e);
+    auto entries = cmakeCache(readWhole(build / "CMakeCache.txt").value_or(""));
+
+    cmake::ninja::ImportOptions o;
+    o.source_dir = native::SourceDir;
+    o.build_dir = native::BuildDir;
+    if (auto t = job.fields.find("targets"); t != job.fields.end()) {
+        for (const auto& v : t->second.items) o.targets.push_back(v.Plain());
+    }
+    // The toolchain, cmake and ninja, as the configure job ran them, become
+    // their placeholders, and so do the host programs.
+    for (auto [entry, placeholder] : {std::pair{"CMAKE_C_COMPILER", "toolchain.cc"}, std::pair{"CMAKE_CXX_COMPILER", "toolchain.cxx"},
+                                      std::pair{"CMAKE_AR", "toolchain.ar"}, std::pair{"CMAKE_SYSROOT", "toolchain.sysroot"},
+                                      std::pair{"CMAKE_COMMAND", "host.cmake"}, std::pair{"CMAKE_MAKE_PROGRAM", "host.ninja"}}) {
+        auto it = entries.find(entry);
+        if (it != entries.end() && it->second.starts_with("/")) o.programs.emplace_back(it->second, placeholder);
+    }
+    for (const auto& hp : hostPaths) o.programs.push_back(hp);
+    o.allowed = {"/bin/sh"};
+    o.configured = [&](const std::string& rel) { return !rel.empty() && files.contains(configured.text + rel); };
+    auto edges = cmake::ninja::Import(std::get<cmake::ninja::Graph>(graph), o);
+    if (auto* e = std::get_if<std::string>(&edges)) return failed(*e);
+    std::ofstream(stage / "out" / native::EdgesFile, std::ios::binary) << native::EncodeEdges(std::get<std::vector<cmake::ninja::Imported>>(edges));
+    if (auto e = cache_.Store(fp, stage / "out", {native::EdgesFile}, "")) return failed(*e);
+    print_(report("succeeded", req.name, seconds(std::chrono::steady_clock::now() - start), ""));
+    return res;
+}
+
+std::variant<std::vector<cmake::native::CreatedJob>, std::string> Executor::Created(const RunRequest& req, const ident::Digest& fp) {
+    if (!req.job || req.job->kind != "cmake.import") return std::format("{}: creates no jobs", req.name);
+    fs::path file = cache_.Dir() / "jobs" / std::format("{}-{}.edges", ident::Hex(fp).substr(0, 16), randomSuffix());
+    std::error_code ec;
+    fs::create_directories(file.parent_path(), ec);
+    if (auto e = cache_.ExtractFile(ident::Hex(fp), cmake::native::EdgesFile, file)) return std::format("{}: {}", req.name, *e);
+    auto text = readWhole(file);
+    fs::remove(file, ec);
+    if (!text) return std::format("{}: can't read the jobs it created", req.name);
+    return cmake::native::CreatedJobs(*req.job, *text);
+}
+
+std::variant<std::shared_ptr<const Executor::CandidateSet>, std::monostate, std::string> Executor::candidateSet(const RunRequest& req,
+                                                                                                             const dsl::Value& srcdir,
+                                                                                                             const dsl::Value& configured) {
+    std::string srcFp = srcdir.producer.empty() ? std::string() : ident::Hex(req.producers.at(srcdir.producer));
+    std::string cfgFp = ident::Hex(req.producers.at(configured.producer));
+    std::string key = srcdir.text + "\n" + srcdir.producer + "\n" + srcFp + "\n" + configured.producer + "\n" + cfgFp;
+    {
+        std::lock_guard lock(mu_);
+        if (auto it = candidateSets_.find(key); it != candidateSets_.end()) return it->second;
+    }
+    auto set = std::make_shared<CandidateSet>();
+    auto fromArtifact = [&](const std::string& hex, const std::string& producer, const std::string& below) -> bool {
+        if (!cache_.Contains(hex)) return false;
+        auto a = cache_.Read(hex);
+        if (!std::holds_alternative<cache::Artifact>(a)) return false;
+        for (const auto& f : std::get<cache::Artifact>(a).files) {
+            if (f.path.starts_with(below)) set->files.emplace(producer + ":" + f.path, f.hash);
+        }
+        return true;
+    };
+    if (srcdir.producer.empty()) {
+        // Every file below srcdir, as the configure job's inputs (CMAKE-001).
+        fs::path base = (root_ / srcdir.text).lexically_normal();
+        std::error_code ec;
+        for (auto it = fs::recursive_directory_iterator(base, ec); !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
+            fs::file_status st = it->symlink_status(ec);
+            if (ec) break;
+            if (st.type() == fs::file_type::directory && it->path().filename() == ".jolt") {
+                it.disable_recursion_pending();
+                continue;
+            }
+            if (st.type() == fs::file_type::regular) set->files.emplace(fs::relative(it->path(), root_).generic_string(), it->path());
+        }
+    } else if (!fromArtifact(srcFp, srcdir.producer, srcdir.text)) {
+        return std::monostate{};
+    }
+    if (!fromArtifact(cfgFp, configured.producer, configured.text)) return std::monostate{};
+    // Their paths, sorted (IDENT-002): one hash for them all, so that a
+    // base fingerprint doesn't list every file of a large project.
+    ident::Hasher h;
+    ident::Encoder e(h);
+    e.List(set->files.size());
+    for (const auto& [k, v] : set->files) e.String(k);
+    set->summary = std::format("{} candidates {}", set->files.size(), ident::Hex(h.Final()));
+    std::lock_guard lock(mu_);
+    return candidateSets_.emplace(key, std::move(set)).first->second;
+}
+
+RunResult Executor::Run(const RunRequest& req) {
+    if (req.job && req.job->kind == "http") return runHttp(req);
+    if (req.job && req.job->kind == "cmake.import") return runImport(req);
+    RunResult res;
+    const dsl::DeclaredJob& job = *req.job;
+    // The jobs of rule.cmake.native (CMAKE-002): their source and build
+    // directories are at fixed paths, and a cmake.edge job is fingerprinted
+    // by its command and the contents of what it reads, or as a compile if
+    // its edge has a depfile.
+    const bool edge = job.kind == "cmake.edge";
+    const bool native = edge || job.kind == "cmake.configure" || job.kind == "cmake.install";
+    auto field = [&](const char* name) -> const dsl::Value* {
+        auto it = job.fields.find(name);
+        if (it == job.fields.end()) return nullptr;
+        if (it->second.kind == dsl::Value::Kind::list) return it->second.items.empty() ? nullptr : &it->second.items.front();
+        return &it->second;
+    };
+    const dsl::Value* srcdir = native ? field("srcdir") : nullptr;
+    const dsl::Value* configured = native ? field("configured") : nullptr;
+    const std::string depfile = edge && field("depfile") ? field("depfile")->Plain() : std::string();
+    const std::string description = edge && field("description") ? field("description")->Plain() : std::string();
+    const bool depfileEdge = !depfile.empty();
     // The toolchain: a task's (DSL-016), whose identity is its kind and the
     // fingerprints of the jobs that produce it, or the machine's.
     Toolchain t;
@@ -389,15 +623,54 @@ RunResult Executor::Run(const RunRequest& req) {
     ident::JobInfluences inf;
     inf.kind = job.kind;
     inf.task = req.task;
-    inf.params = req.params;
-    inf.config_reads = req.config_reads;
+    // A cmake.edge job's command holds what its params change, so that an
+    // edge configure doesn't change keeps its fingerprint (CMAKE-002).
+    if (!edge) {
+        inf.params = req.params;
+        inf.config_reads = req.config_reads;
+    }
     inf.target_os = req.config->attrs.at("os").Plain();
     inf.target_arch = req.config->attrs.at("arch").Plain();
     inf.toolchain = t.identity;
     // A compile's inputs after its source are its candidate headers, which
     // count only by path (IDENT-002); their contents count through the
-    // include record that matches.
-    const bool compile = job.kind == "cxx.compile";
+    // include record that matches. A cmake.edge job with a depfile counts
+    // as a compile, whose candidate headers are the files of srcdir and of
+    // the configure job's artifact (CMAKE-002).
+    const bool compile = job.kind == "cxx.compile" || depfileEdge;
+    std::shared_ptr<const CandidateSet> edgeCandidates;
+    if (depfileEdge) {
+        if (!srcdir || !configured) {
+            res.error = std::format("{}: the job has no srcdir or configure job", req.name);
+            return res;
+        }
+        auto cs = candidateSet(req, *srcdir, *configured);
+        if (auto* e = std::get_if<std::string>(&cs)) {
+            res.error = *e;
+            return res;
+        }
+        if (std::holds_alternative<std::monostate>(cs)) {
+            // An artifact it reads isn't here yet: known once it has run.
+            if (req.lookup_only) {
+                res.unknown = true;
+                return res;
+            }
+            res.error = std::format("{}: the configure job's artifact isn't in the local cache", req.name);
+            return res;
+        }
+        edgeCandidates = std::get<std::shared_ptr<const CandidateSet>>(cs);
+        inf.candidate_headers.push_back(edgeCandidates->summary);
+    }
+    // The files of the configure job's artifact that a cmake.edge job reads
+    // count by their contents, so that configuring again doesn't change it.
+    std::optional<std::map<std::string, cache::FileEntry>> configuredFiles;
+    if (edge && configured) {
+        auto a = cache_.Read(ident::Hex(req.producers.at(configured->producer)));
+        if (auto* art = std::get_if<cache::Artifact>(&a)) {
+            configuredFiles.emplace();
+            for (const auto& f : art->files) configuredFiles->emplace(f.path, f);
+        }
+    }
     struct Candidate {
         std::string key;       // its path in include records
         ident::Digest hash{};  // its content now
@@ -407,7 +680,23 @@ RunResult Executor::Run(const RunRequest& req) {
     std::vector<fs::path> candidateFiles;  // workspace candidates, to mount
     for (std::size_t k = 0; k < job.inputs.size(); ++k) {
         const auto& in = job.inputs[k];
-        if (compile && k > 0) {
+        if (edge && configured && in.producer == configured->producer) {
+            const cache::FileEntry* f = nullptr;
+            if (configuredFiles) {
+                if (auto it = configuredFiles->find(in.text); it != configuredFiles->end()) f = &it->second;
+            }
+            if (!f && req.lookup_only && !configuredFiles) {
+                res.unknown = true;  // its producer's artifact isn't here yet
+                return res;
+            }
+            if (!f) {
+                res.error = std::format("{}: {} isn't in the configure job's artifact", req.name, in.text);
+                return res;
+            }
+            inf.inputs.push_back(ident::FileId{in.producer + ":" + in.text, f->hash, f->executable, std::nullopt});
+            continue;
+        }
+        if (job.kind == "cxx.compile" && k > 0) {
             Candidate c;
             c.value = in;
             if (in.producer.empty()) {
@@ -560,15 +849,26 @@ RunResult Executor::Run(const RunRequest& req) {
     // ---- the lookup (ENGINE-004). A compile's fingerprint comes from the
     // first include record whose headers all have their content now; with
     // none, it is known only once the compile has run (IDENT-002).
+    // A candidate header's content now, by its key.
+    std::map<std::string, ident::Digest> now;
+    for (const auto& c : candidates) now[c.key] = c.hash;
+    auto contentNow = [&](const std::string& key) -> std::optional<ident::Digest> {
+        if (edgeCandidates) {
+            auto it = edgeCandidates->files.find(key);
+            if (it == edgeCandidates->files.end()) return std::nullopt;
+            if (auto* d = std::get_if<ident::Digest>(&it->second)) return *d;
+            return index_.Hash(std::get<fs::path>(it->second));
+        }
+        auto it = now.find(key);
+        if (it == now.end()) return std::nullopt;
+        return it->second;
+    };
     if (compile) {
-        std::map<std::string, ident::Digest> now;
-        for (const auto& c : candidates) now[c.key] = c.hash;
         std::optional<cache::LocalCache::IncludeRecord> matched;
         for (const auto& rec : cache_.IncludeRecords(fp)) {
             bool all = true;
             for (const auto& h : rec) {
-                auto it = now.find(h.path);
-                if (it == now.end() || it->second != h.hash) all = false;
+                if (contentNow(h.path) != std::optional(h.hash)) all = false;
             }
             if (all) {
                 matched = rec;
@@ -617,10 +917,87 @@ RunResult Executor::Run(const RunRequest& req) {
 
     sandbox::Spec spec;
     std::set<fs::path> mounts;
-    for (const auto& in : inf.inputs) mounts.insert(root_ / in.path);
+    std::vector<sandbox::Mount> fixed;  // shown at fixed paths (CMAKE-002)
+    if (!native) {
+        for (const auto& in : inf.inputs) mounts.insert(root_ / in.path);
+    }
     for (const auto& f : candidateFiles) mounts.insert(f);
+    if (native) {
+        // The source directory at its fixed path: all of srcdir for the
+        // configure and install jobs and a job with a depfile, whose
+        // candidate headers it holds; for any other cmake.edge job, only the
+        // files it reads.
+        namespace native = cmake::native;
+        if (!srcdir) {
+            res.error = std::format("{}: the job has no srcdir", req.name);
+            return res;
+        }
+        const bool whole = !edge || depfileEdge;
+        if (srcdir->producer.empty()) {
+            fs::path base = (root_ / srcdir->text).lexically_normal();
+            if (whole) {
+                fixed.push_back(sandbox::Mount{base, false, native::SourceDir});
+            } else {
+                for (const auto& in : job.inputs) {
+                    if (!in.producer.empty()) continue;
+                    std::string rel = fs::path(in.text).lexically_relative(srcdir->text).generic_string();
+                    fixed.push_back(sandbox::Mount{root_ / in.text, false, fs::path(native::SourceDir) / rel});
+                }
+            }
+        } else {
+            const std::string hex = ident::Hex(req.producers.at(srcdir->producer));
+            fs::path dir = stage / "src";
+            fs::create_directories(dir, ec);
+            if (whole) {
+                if (auto e = cache_.ExtractFile(hex, srcdir->text, dir)) {
+                    res.error = *e;
+                    return res;
+                }
+            } else {
+                for (const auto& in : job.inputs) {
+                    if (in.producer != srcdir->producer || in.text.size() <= srcdir->text.size()) continue;
+                    if (auto e = cache_.ExtractFile(hex, in.text, dir / in.text.substr(srcdir->text.size()))) {
+                        res.error = *e;
+                        return res;
+                    }
+                }
+            }
+            // A CMake project in a dependency's artifact has its
+            // CMakeLists.txt checked once it is staged (CMAKE-001).
+            if (job.kind == "cmake.configure" && !fs::is_regular_file(dir / "CMakeLists.txt", ec)) {
+                std::string dep = srcdir->producer.substr(0, srcdir->producer.rfind('/'));
+                res.error = std::format("{}: the directory \"{}\" of the dependency \"{}\", staged at {}, has no CMakeLists.txt", req.name, srcdir->text,
+                                        dep, dir.string());
+                return res;
+            }
+            fixed.push_back(sandbox::Mount{dir, false, native::SourceDir});
+        }
+        // The build directory at its fixed path, assembled from the files it
+        // reads: the configure job's, whole for the install job and a job
+        // with a depfile, and the outputs of the cmake.edge jobs it reads.
+        fs::path build = stage / "out" / "build";
+        fs::create_directories(build, ec);
+        const bool wholeBuild = job.kind == "cmake.install" || depfileEdge;
+        if (configured && wholeBuild) {
+            if (auto e = cache_.Extract(ident::Hex(req.producers.at(configured->producer)), stage / "out")) {
+                res.error = *e;
+                return res;
+            }
+        }
+        for (const auto& in : job.inputs) {
+            if (in.producer.empty() || (srcdir && in.producer == srcdir->producer)) continue;
+            if (configured && in.producer == configured->producer && (wholeBuild || in.text == configured->text)) continue;
+            if (auto e = cache_.ExtractFile(ident::Hex(req.producers.at(in.producer)), in.text, stage / "out" / in.text)) {
+                res.error = *e;
+                return res;
+            }
+        }
+        fixed.push_back(sandbox::Mount{build, true, native::BuildDir});
+    }
     std::set<std::string> staged;
     for (const auto& [id, pfp] : req.producers) {
+        // A rule.cmake.native job's inputs are staged above.
+        if (native && std::any_of(job.inputs.begin(), job.inputs.end(), [&](const dsl::Value& in) { return in.producer == id; })) continue;
         std::string hex = ident::Hex(pfp);
         if (!staged.insert(hex).second) continue;
         if (auto e = cache_.Extract(hex, stage / "deps" / hex)) {
@@ -777,6 +1154,7 @@ RunResult Executor::Run(const RunRequest& req) {
     if (fs::exists("/etc/ld.so.cache", ec)) mounts.insert("/etc/ld.so.cache");
     for (const auto& m : mounts) spec.mounts.push_back(sandbox::Mount{m, false});
     spec.mounts.push_back(sandbox::Mount{stage / "out", true});
+    for (const auto& m : fixed) spec.mounts.push_back(m);
 
     // The command, with its placeholders substituted on this machine (DSL-008).
     std::string path;
@@ -883,8 +1261,9 @@ RunResult Executor::Run(const RunRequest& req) {
         fs::path p = stage / "out" / (o.ends_with("/") ? o.substr(0, o.size() - 1) : o);
         fs::create_directories(p.parent_path(), ec);
     }
-    // The directory of the recipe that defines its task (CXX-001).
-    spec.cwd = (root_ / req.task_dir).lexically_normal();
+    // The directory of the recipe that defines its task (CXX-001); the build
+    // directory for rule.cmake.native's jobs (CMAKE-002).
+    spec.cwd = native ? fs::path(cmake::native::BuildDir) : (root_ / req.task_dir).lexically_normal();
     spec.tmp = stage / "tmp";
     spec.home = stage / "home";
     spec.scratch = stage / "scratch";
@@ -951,20 +1330,22 @@ RunResult Executor::Run(const RunRequest& req) {
         std::ofstream(*req.log_file, std::ios::binary) << r.output;
     }
     std::string took = seconds(std::chrono::steady_clock::now() - start);
+    // A cmake.edge job's errors also name its edge's description (CMAKE-002).
+    const std::string who = description.empty() ? req.name : req.name + ": " + description;
     // Past its time limit: a job failure, which publishes nothing (SANDBOX-003).
     if (r.timed_out) {
-        res.error = std::format("{}: timed out after {}", req.name, TimeLimitText(req.job ? req.job->resources.timeout : 3600));
+        res.error = std::format("{}: timed out after {}", who, TimeLimitText(req.job ? req.job->resources.timeout : 3600));
         print_(report("failed", req.name, took, r.output));
         return res;
     }
     if (r.error) {
-        res.error = failedStep.empty() ? std::format("{}: {}", req.name, *r.error) : std::format("{}: the {} step: {}", req.name, failedStep, *r.error);
+        res.error = failedStep.empty() ? std::format("{}: {}", who, *r.error) : std::format("{}: the {} step: {}", who, failedStep, *r.error);
         print_(report("failed", req.name, took, r.output));
         return res;
     }
     if (r.exit_code != 0) {
-        res.error = failedStep.empty() ? std::format("{}: the command exited with code {}", req.name, r.exit_code)
-                                       : std::format("{}: the {} step exited with code {}", req.name, failedStep, r.exit_code);
+        res.error = failedStep.empty() ? std::format("{}: the command exited with code {}", who, r.exit_code)
+                                       : std::format("{}: the {} step exited with code {}", who, failedStep, r.exit_code);
         print_(report("failed", req.name, took, r.output));
         return res;
     }
@@ -995,7 +1376,29 @@ RunResult Executor::Run(const RunRequest& req) {
         std::set<std::string> seen;
         std::erase_if(files, [&](const std::string& f) { return !seen.insert(f).second; });
     }
-    if (compile) {
+    if (depfileEdge) {
+        // The candidate headers its depfile lists give its fingerprint and a
+        // new include record (CMAKE-002, IDENT-002): files of the source
+        // directory and of the configure job's artifact, by their keys.
+        namespace native = cmake::native;
+        const std::string src = native::SourceDir, bld = native::BuildDir;
+        cache::LocalCache::IncludeRecord record;
+        for (const auto& dep : DependencyFile(stage / "out" / "build" / depfile)) {
+            std::string p = (dep.starts_with("/") ? fs::path(dep) : fs::path(bld) / dep).lexically_normal().generic_string();
+            std::string key;
+            if (p.starts_with(src + "/")) key = sourceKey(*srcdir, p.substr(src.size() + 1));
+            else if (p.starts_with(bld + "/")) key = configured->producer + ":" + configured->text + p.substr(bld.size() + 1);
+            else continue;
+            auto hash = contentNow(key);
+            if (!hash) continue;
+            ident::ReadHeader h{key, *hash};
+            if (std::find(record.begin(), record.end(), h) == record.end()) record.push_back(h);
+        }
+        std::sort(record.begin(), record.end(), [](const ident::ReadHeader& a, const ident::ReadHeader& b) { return a.path < b.path; });
+        cache_.AddIncludeRecord(ident::Hex(base), record);
+        res.fingerprint = ident::CompileFingerprint(base, record);
+        fp = ident::Hex(res.fingerprint);
+    } else if (compile) {
         // The candidate headers it read, as its compiler reports them, give
         // its fingerprint and a new include record (IDENT-002).
         std::map<std::string, const Candidate*> byPath;

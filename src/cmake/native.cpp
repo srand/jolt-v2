@@ -1,0 +1,265 @@
+#include "cmake/native.hpp"
+
+#include "cmake/cmake.hpp"
+
+#include <algorithm>
+#include <format>
+#include <sstream>
+
+namespace jolt::cmake::native {
+
+using cxx::Command;
+using cxx::Context;
+using cxx::FieldDecl;
+using cxx::FieldValues;
+using dsl::Segment;
+using dsl::Value;
+using dsl::ValueType;
+
+namespace {
+
+FieldDecl field(std::string name, ValueType type, std::vector<std::string> allowed = {}, bool required = false) {
+    FieldDecl d;
+    d.name = std::move(name);
+    d.type = std::move(type);
+    d.allowed = std::move(allowed);
+    d.required = required;
+    return d;
+}
+
+ValueType str() { return ValueType::Of(ValueType::Kind::string); }
+ValueType path() { return ValueType::Of(ValueType::Kind::path); }
+
+const std::vector<FieldDecl> configureFields = {
+    field("srcdir", path(), {}, true),
+    field("options", ValueType::ListOf(str())),
+    field("build_type", str(), {"Debug", "Release", "RelWithDebInfo", "MinSizeRel"}),
+    field("shared", ValueType::Of(ValueType::Kind::boolean)),
+    field("prefix_path", ValueType::ListOf(path())),
+};
+
+const std::vector<FieldDecl> importFields = {
+    field("configured", ValueType::ListOf(path()), {}, true),  // the configure job's build/
+    field("srcdir", path(), {}, true),
+    field("targets", ValueType::ListOf(str())),
+    field("hosts", ValueType::ListOf(str())),
+};
+
+const std::vector<FieldDecl> installFields = {
+    field("configured", ValueType::ListOf(path()), {}, true),
+    field("imported", ValueType::ListOf(path()), {}, true),  // the import job's result: the outputs of the jobs it creates
+    field("srcdir", path(), {}, true),
+    field("shared", ValueType::Of(ValueType::Kind::boolean)),
+    field("libs", ValueType::ListOf(str())),
+    field("programs", ValueType::ListOf(str())),
+};
+
+const std::vector<FieldDecl> noFields;
+
+std::vector<Value> getList(const FieldValues& f, const std::string& name) {
+    auto it = f.find(name);
+    return it == f.end() ? std::vector<Value>{} : it->second.items;
+}
+
+Value placeholder(const std::string& name) {
+    Value v = Value::String("");
+    v.segments.push_back(Segment{Segment::Kind::placeholder, name});
+    return v;
+}
+
+// ---- the import job's result: length-prefixed strings
+
+void put(std::ostringstream& o, const std::string& s) { o << s.size() << ' ' << s << '\n'; }
+
+struct Reader {
+    const std::string& s;
+    std::size_t i = 0;
+    bool bad = false;
+    std::string get() {
+        std::size_t space = s.find(' ', i);
+        if (bad || space == std::string::npos) {
+            bad = true;
+            return {};
+        }
+        std::size_t n = 0;
+        for (std::size_t k = i; k < space; ++k) {
+            if (s[k] < '0' || s[k] > '9') {
+                bad = true;
+                return {};
+            }
+            n = n * 10 + static_cast<std::size_t>(s[k] - '0');
+        }
+        if (space + 1 + n + 1 > s.size()) {
+            bad = true;
+            return {};
+        }
+        std::string out = s.substr(space + 1, n);
+        i = space + 1 + n + 1;
+        return out;
+    }
+    std::size_t count() {
+        std::string t = get();
+        if (t.empty() || t.find_first_not_of("0123456789") != std::string::npos) {
+            bad = true;
+            return 0;
+        }
+        return std::stoul(t);
+    }
+};
+
+constexpr const char* header = "jolt cmake.edges 1";
+
+}  // namespace
+
+bool IsPrimitive(const std::string& kind) { return kind == "cmake.configure" || kind == "cmake.import" || kind == "cmake.install"; }
+
+const std::vector<FieldDecl>& Fields(const std::string& kind) {
+    if (kind == "cmake.configure") return configureFields;
+    if (kind == "cmake.import") return importFields;
+    if (kind == "cmake.install") return installFields;
+    return noFields;
+}
+
+std::variant<Command, std::string> Translate(const std::string& kind, const FieldValues& f, const Context& ctx) {
+    Command c;
+    if (kind == "cmake.configure") {
+        if (auto e = CheckToolchain(ctx, "cmake.native")) return *e;
+        auto inputs = SourceInputs(f, ctx);
+        if (auto* e = std::get_if<std::string>(&inputs)) return *e;
+        c.inputs = std::get<std::vector<Value>>(inputs);
+        // Its artifact is the build directory (CMAKE-002).
+        c.outputs = {"build/"};
+        c.hosts = {"cmake", "ninja"};
+        // Ninja runs try_compile's commands with /bin/sh.
+        c.system_programs = {"/bin/sh"};
+        // The source and build directories at their fixed paths. The prefix
+        // maps of CXX-001 aren't passed: they would name this job's own
+        // directories in every command of the graph, and the fixed paths
+        // already make what is built the same on every machine.
+        c.run = {placeholder("host.cmake"), Value::String("-S"), Value::String(SourceDir), Value::String("-B"), Value::String(BuildDir),
+                 Value::String("-G"), Value::String("Ninja")};
+        for (auto& v : CacheEntries(f, ctx, "ninja", /*prefix_maps=*/false)) c.run.push_back(std::move(v));
+        return c;
+    }
+    if (kind == "cmake.import") {
+        // Runs no command: Jolt reads the graph and creates its jobs.
+        c.inputs = getList(f, "configured");
+        if (c.inputs.empty()) return std::string("cmake.import needs the configure job's build directory in configured");
+        c.outputs = {EdgesFile};
+        // The programs the imported jobs run (DSL-015).
+        c.hosts = {"cmake", "ninja"};
+        for (const auto& h : getList(f, "hosts")) {
+            if (std::find(c.hosts.begin(), c.hosts.end(), h.Plain()) == c.hosts.end()) c.hosts.push_back(h.Plain());
+        }
+        return c;
+    }
+    if (kind == "cmake.install") {
+        const Value& srcdir = f.at("srcdir");
+        c.inputs = getList(f, "configured");
+        for (const auto& v : getList(f, "imported")) c.inputs.push_back(v);
+        if (!srcdir.producer.empty()) c.inputs.push_back(srcdir);
+        auto outputs = InstallOutputs(f, ctx);
+        if (auto* e = std::get_if<std::string>(&outputs)) return *e;
+        c.outputs = std::get<std::vector<std::string>>(outputs);
+        c.hosts = {"cmake"};
+        for (auto& [args, name] : InstallSteps(f, ctx, Value::String(BuildDir))) {
+            c.steps.emplace_back(name, args.size());
+            for (auto& v : args) c.run.push_back(std::move(v));
+        }
+        return c;
+    }
+    return std::format("there is no primitive named \"{}\"", kind);
+}
+
+std::string EncodeEdges(const std::vector<ninja::Imported>& edges) {
+    std::ostringstream o;
+    put(o, header);
+    put(o, std::to_string(edges.size()));
+    for (const auto& e : edges) {
+        put(o, e.label);
+        put(o, e.description);
+        put(o, e.depfile);
+        put(o, std::to_string(e.outputs.size()));
+        for (const auto& p : e.outputs) put(o, p);
+        put(o, std::to_string(e.inputs.size()));
+        for (const auto& in : e.inputs) {
+            put(o, in.kind == ninja::FileRef::Kind::source ? "s" : in.kind == ninja::FileRef::Kind::configured ? "c" : "e");
+            if (in.kind == ninja::FileRef::Kind::edge) put(o, std::to_string(in.edge));
+            put(o, in.path);
+        }
+        put(o, std::to_string(e.command.size()));
+        for (const auto& part : e.command) {
+            put(o, part.placeholder ? "p" : "t");
+            put(o, part.text);
+        }
+    }
+    return o.str();
+}
+
+std::variant<std::vector<CreatedJob>, std::string> CreatedJobs(const dsl::DeclaredJob& import, const std::string& encoded) {
+    auto srcIt = import.fields.find("srcdir");
+    auto cfgIt = import.fields.find("configured");
+    if (srcIt == import.fields.end() || cfgIt == import.fields.end() || cfgIt->second.items.empty()) {
+        return std::format("{}: the import job has no srcdir or configured", import.id);
+    }
+    const Value srcdir = srcIt->second;
+    const Value configured = cfgIt->second.items.front();
+    auto id = [&](std::size_t k) { return std::format("{}.{}", import.id, k); };
+    Reader r{encoded};
+    if (r.get() != header) return std::format("{}: its result isn't a list of cmake.edge jobs", import.id);
+    std::size_t n = r.count();
+    std::vector<CreatedJob> out;
+    for (std::size_t k = 0; k < n && !r.bad; ++k) {
+        CreatedJob cj;
+        dsl::DeclaredJob& j = cj.job;
+        j.id = id(k);
+        j.kind = "cmake.edge";
+        j.rule = import.rule;
+        j.file = import.file;
+        j.pos = import.pos;
+        j.hosts = import.hosts;
+        j.system_programs = {"/bin/sh"};
+        cj.label = r.get();
+        std::string description = r.get();
+        std::string depfile = r.get();
+        for (std::size_t m = r.count(); m > 0 && !r.bad; --m) j.outputs.push_back("build/" + r.get());
+        for (std::size_t m = r.count(); m > 0 && !r.bad; --m) {
+            std::string kind = r.get();
+            if (kind == "s") {
+                std::string rel = r.get();
+                if (!srcdir.producer.empty()) {
+                    j.inputs.push_back(Value::Generated(srcdir.producer, srcdir.text + rel));
+                } else {
+                    j.inputs.push_back(Value::Path(srcdir.text.empty() || srcdir.text == "." ? rel : srcdir.text + "/" + rel));
+                }
+            } else if (kind == "c") {
+                j.inputs.push_back(Value::Generated(configured.producer, configured.text + r.get()));
+            } else if (kind == "e") {
+                std::string at = r.get();
+                if (at.empty() || at.find_first_not_of("0123456789") != std::string::npos || std::stoul(at) >= k) {
+                    r.bad = true;
+                    break;
+                }
+                j.inputs.push_back(Value::Generated(id(std::stoul(at)), "build/" + r.get()));
+            } else {
+                r.bad = true;
+            }
+        }
+        // Its command, run with /bin/sh -c in the build directory.
+        Value cmd = Value::String("");
+        for (std::size_t m = r.count(); m > 0 && !r.bad; --m) {
+            std::string kind = r.get();
+            cmd.segments.push_back(Segment{kind == "p" ? Segment::Kind::placeholder : Segment::Kind::text, r.get()});
+        }
+        j.run = {Value::String("/bin/sh"), Value::String("-c"), std::move(cmd)};
+        j.fields["srcdir"] = srcdir;
+        j.fields["configured"] = configured;
+        j.fields["description"] = Value::String(description);
+        j.fields["depfile"] = Value::String(depfile);
+        out.push_back(std::move(cj));
+    }
+    if (r.bad) return std::format("{}: its result is damaged", import.id);
+    return out;
+}
+
+}  // namespace jolt::cmake::native

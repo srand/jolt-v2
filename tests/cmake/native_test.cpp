@@ -1,0 +1,405 @@
+// Unit tests of rule.cmake.native (CMAKE-002): reading a Ninja graph, the
+// edges an import takes from it, and the commands of its primitives.
+#include "cmake/native.hpp"
+#include "cmake/ninja.hpp"
+
+#include <gtest/gtest.h>
+
+#include <algorithm>
+#include <map>
+#include <string>
+
+using namespace jolt;
+using namespace jolt::cmake;
+using dsl::Value;
+
+namespace {
+
+ninja::Graph parse(const std::map<std::string, std::string>& files, const std::string& top = "build.ninja") {
+    auto g = ninja::Parse(top, [&](const std::string& p) -> std::optional<std::string> {
+        auto it = files.find(p);
+        if (it == files.end()) return std::nullopt;
+        return it->second;
+    });
+    if (auto* e = std::get_if<std::string>(&g)) {
+        ADD_FAILURE() << *e;
+        return {};
+    }
+    return std::get<ninja::Graph>(g);
+}
+
+std::string parseError(const std::string& text) {
+    auto g = ninja::Parse("build.ninja", [&](const std::string&) -> std::optional<std::string> { return text; });
+    auto* e = std::get_if<std::string>(&g);
+    return e ? *e : std::string("(parsed)");
+}
+
+const ninja::Edge* edge(const ninja::Graph& g, const std::string& out) {
+    for (const auto& e : g.edges) {
+        if (!e.outputs.empty() && e.outputs.front() == out) return &e;
+    }
+    return nullptr;
+}
+
+ninja::ImportOptions options(std::vector<std::string> configured = {"build.ninja", "CMakeCache.txt"}) {
+    ninja::ImportOptions o;
+    o.source_dir = native::SourceDir;
+    o.build_dir = native::BuildDir;
+    o.programs = {{"/usr/bin/gcc", "toolchain.cc"}, {"/usr/bin/ar", "toolchain.ar"}, {"/opt/cmake/bin/cmake", "host.cmake"}};
+    o.allowed = {"/bin/sh"};
+    o.configured = [configured](const std::string& p) { return std::find(configured.begin(), configured.end(), p) != configured.end(); };
+    return o;
+}
+
+std::variant<std::vector<ninja::Imported>, std::string> import(const std::string& text, const ninja::ImportOptions& o = options()) {
+    return ninja::Import(parse({{"build.ninja", text}}), o);
+}
+
+std::vector<ninja::Imported> imported(const std::string& text, const ninja::ImportOptions& o = options()) {
+    auto r = import(text, o);
+    if (auto* e = std::get_if<std::string>(&r)) {
+        ADD_FAILURE() << *e;
+        return {};
+    }
+    return std::get<std::vector<ninja::Imported>>(r);
+}
+
+std::string importError(const std::string& text, const ninja::ImportOptions& o = options()) {
+    auto r = import(text, o);
+    auto* e = std::get_if<std::string>(&r);
+    return e ? *e : std::string("(imported)");
+}
+
+std::string command(const ninja::Imported& e) {
+    std::string s;
+    for (const auto& p : e.command) s += p.placeholder ? "${" + p.text + "}" : p.text;
+    return s;
+}
+
+// A small graph as CMake writes it: two compiles, an archive, a tool outside
+// all, and the edges of CMake's own targets.
+const char* miniNinja = R"(ninja_required_version = 1.5
+include CMakeFiles/rules.ninja
+cmake_ninja_workdir = /jolt/build/
+build cmake_object_order_depends_target_mini: phony || gen.h
+build CMakeFiles/mini.dir/a.c.o: C_COMPILER /jolt/src/a.c || cmake_object_order_depends_target_mini
+  DEP_FILE = CMakeFiles/mini.dir/a.c.o.d
+  INCLUDES = -I/jolt/build
+build CMakeFiles/mini.dir/b.c.o: C_COMPILER /jolt/src/b.c || cmake_object_order_depends_target_mini
+  DEP_FILE = CMakeFiles/mini.dir/b.c.o.d
+build libmini.a: C_STATIC_LIBRARY_LINKER CMakeFiles/mini.dir/a.c.o CMakeFiles/mini.dir/b.c.o
+  TARGET_FILE = libmini.a
+  PRE_LINK = :
+  POST_BUILD = :
+build minitool: C_EXECUTABLE_LINKER /jolt/src/tool.c | libmini.a
+  TARGET_FILE = minitool
+build gen.h | ${cmake_ninja_workdir}gen.h: CUSTOM_COMMAND /jolt/src/gen.py
+  COMMAND = cd /jolt/build && python3 /jolt/src/gen.py /jolt/build/gen.h
+  DESC = Generating gen.h
+build CMakeFiles/install.util: CUSTOM_COMMAND all
+  COMMAND = cd /jolt/build && /opt/cmake/bin/cmake -P cmake_install.cmake
+  DESC = Install the project...
+build install: phony CMakeFiles/install.util
+build mini: phony libmini.a
+build all: phony libmini.a
+build build.ninja: RERUN_CMAKE | /opt/cmake/share/Modules/CMakeCInformation.cmake /jolt/src/CMakeLists.txt
+default all
+)";
+
+const char* miniRules = R"(rule C_COMPILER
+  depfile = $DEP_FILE
+  deps = gcc
+  command = ${LAUNCHER}/usr/bin/gcc $DEFINES $INCLUDES -MD -MT $out -MF $DEP_FILE -o $out -c $in
+  description = Building C object $out
+rule C_STATIC_LIBRARY_LINKER
+  command = $PRE_LINK && /opt/cmake/bin/cmake -E rm -f $TARGET_FILE && /usr/bin/ar qcD $TARGET_FILE $in && $POST_BUILD
+  description = Linking C static library $TARGET_FILE
+rule C_EXECUTABLE_LINKER
+  command = /usr/bin/gcc $in -o $TARGET_FILE
+  description = Linking C executable $TARGET_FILE
+rule CUSTOM_COMMAND
+  command = $COMMAND
+  description = $DESC
+rule RERUN_CMAKE
+  command = /opt/cmake/bin/cmake --regenerate-during-build -S/jolt/src -B/jolt/build
+  description = Re-running CMake...
+  generator = 1
+)";
+
+std::vector<ninja::Imported> importMini(std::vector<std::string> targets = {}) {
+    auto o = options({"build.ninja", "CMakeCache.txt", "CMakeFiles/rules.ninja", "cmake_install.cmake"});
+    o.targets = std::move(targets);
+    auto r = ninja::Import(parse({{"build.ninja", miniNinja}, {"CMakeFiles/rules.ninja", miniRules}}), o);
+    if (auto* e = std::get_if<std::string>(&r)) {
+        ADD_FAILURE() << *e;
+        return {};
+    }
+    return std::get<std::vector<ninja::Imported>>(r);
+}
+
+const ninja::Imported* find(const std::vector<ninja::Imported>& v, const std::string& label) {
+    for (const auto& e : v) {
+        if (e.label == label) return &e;
+    }
+    return nullptr;
+}
+
+std::string text(const Value& a) {
+    std::string s;
+    for (const auto& seg : a.segments) s += seg.kind == dsl::Segment::Kind::text ? seg.text : "<" + seg.text + ">";
+    return s;
+}
+
+}  // namespace
+
+// ---- reading build.ninja
+
+TEST(CMAKE002, NinjaRulesAreExpandedWithTheEdgesVariables) {
+    auto g = parse({{"build.ninja", miniNinja}, {"CMakeFiles/rules.ninja", miniRules}});
+    const auto* a = edge(g, "CMakeFiles/mini.dir/a.c.o");
+    ASSERT_TRUE(a);
+    EXPECT_EQ(a->command, "/usr/bin/gcc  -I/jolt/build -MD -MT CMakeFiles/mini.dir/a.c.o -MF CMakeFiles/mini.dir/a.c.o.d -o CMakeFiles/mini.dir/a.c.o -c /jolt/src/a.c");
+    EXPECT_EQ(a->description, "Building C object CMakeFiles/mini.dir/a.c.o");
+    EXPECT_EQ(a->depfile, "CMakeFiles/mini.dir/a.c.o.d");
+    EXPECT_EQ(a->deps, "gcc");
+    EXPECT_EQ(a->explicit_inputs, 1u);
+    EXPECT_EQ(a->inputs, (std::vector<std::string>{"/jolt/src/a.c", "cmake_object_order_depends_target_mini"}));
+    // A path with a file variable, made canonical.
+    const auto* gen = edge(g, "gen.h");
+    ASSERT_TRUE(gen);
+    EXPECT_EQ(gen->outputs, (std::vector<std::string>{"gen.h", "/jolt/build/gen.h"}));
+    EXPECT_EQ(gen->explicit_outputs, 1u);
+    EXPECT_TRUE(edge(g, "build.ninja")->generator);
+    EXPECT_EQ(g.defaults, (std::vector<std::string>{"all"}));
+}
+
+TEST(CMAKE002, NinjaEscapesContinuationsAndScopes) {
+    auto g = parse({{"build.ninja", "v = outer\n"
+                                    "rule r\n"
+                                    "  command = echo $v $in > $out\n"
+                                    "# a comment\n"
+                                    "build a$ b: r x$:y $\n"
+                                    "    z | imp || order\n"
+                                    "  v = edge\n"
+                                    "subninja sub.ninja\n"
+                                    "build c: r a$$b\n"},
+                    {"sub.ninja", "v = inner\nrule s\n  command = $v\nbuild d: s\n"}});
+    ASSERT_EQ(g.edges.size(), 3u);
+    const auto* a = edge(g, "a b");
+    ASSERT_TRUE(a);
+    EXPECT_EQ(a->inputs, (std::vector<std::string>{"x:y", "z", "imp", "order"}));
+    EXPECT_EQ(a->explicit_inputs, 2u);
+    EXPECT_EQ(a->command, "echo edge 'x:y' z > 'a b'");
+    // A subninja's variables and rules stay in its scope.
+    EXPECT_EQ(edge(g, "d")->command, "inner");
+    EXPECT_EQ(edge(g, "c")->command, "echo outer 'a$b' > c");
+}
+
+TEST(CMAKE002, AnUnparsableBuildNinjaNamesTheFileTheLineAndWhatWasExpected) {
+    EXPECT_EQ(parseError("rule r\n  command = x\nbuild a r\n"), "build.ninja:3: expected \":\" after the outputs of build");
+    EXPECT_EQ(parseError("build a: nosuchrule\n"), "build.ninja:1: there is no rule named \"nosuchrule\"");
+    EXPECT_EQ(parseError("x\n"), "build.ninja:1: expected \"=\" after the variable name \"x\"");
+    EXPECT_EQ(parseError("rule r\n  command = $\"\n"), "build.ninja:2: expected a variable, \"$$\", \"$ \", \"$:\" or a line break after \"$\"");
+    auto g = ninja::Parse("build.ninja", [](const std::string& p) -> std::optional<std::string> {
+        if (p == "build.ninja") return std::string("include CMakeFiles/rules.ninja\n");
+        if (p == "CMakeFiles/rules.ninja") return std::string("rule r\n\n  command\n");
+        return std::nullopt;
+    });
+    ASSERT_TRUE(std::holds_alternative<std::string>(g));
+    EXPECT_EQ(std::get<std::string>(g), "CMakeFiles/rules.ninja:3: expected \"=\" after the variable name \"command\"");
+}
+
+// ---- importing the edges a build needs
+
+TEST(CMAKE002, S01_OneJobPerEdgeThatAllAndTheInstallStepNeed) {
+    auto v = importMini();
+    std::vector<std::string> labels;
+    for (const auto& e : v) labels.push_back(e.label);
+    EXPECT_EQ(labels, (std::vector<std::string>{"gen.h", "CMakeFiles/mini.dir/a.c.o", "CMakeFiles/mini.dir/b.c.o", "libmini.a"}));
+    const auto* a = find(v, "CMakeFiles/mini.dir/a.c.o");
+    ASSERT_TRUE(a);
+    EXPECT_EQ(a->description, "Building C object CMakeFiles/mini.dir/a.c.o");
+    EXPECT_EQ(a->depfile, "CMakeFiles/mini.dir/a.c.o.d");
+    EXPECT_EQ(a->outputs, (std::vector<std::string>{"CMakeFiles/mini.dir/a.c.o"}));
+    // The phony order-only input stands for gen.h, which an imported edge builds.
+    EXPECT_EQ(a->inputs, (std::vector<ninja::FileRef>{{ninja::FileRef::Kind::source, "a.c", 0}, {ninja::FileRef::Kind::edge, "gen.h", 0}}));
+    EXPECT_EQ(command(*a), "${toolchain.cc}  -I/jolt/build -MD -MT CMakeFiles/mini.dir/a.c.o -MF CMakeFiles/mini.dir/a.c.o.d -o CMakeFiles/mini.dir/a.c.o -c /jolt/src/a.c");
+    const auto* lib = find(v, "libmini.a");
+    ASSERT_TRUE(lib);
+    EXPECT_EQ(lib->depfile, "");
+    EXPECT_EQ(lib->inputs, (std::vector<ninja::FileRef>{{ninja::FileRef::Kind::edge, "CMakeFiles/mini.dir/a.c.o", 1},
+                                                        {ninja::FileRef::Kind::edge, "CMakeFiles/mini.dir/b.c.o", 2}}));
+    EXPECT_EQ(command(*lib), ": && ${host.cmake} -E rm -f libmini.a && ${toolchain.ar} qcD libmini.a CMakeFiles/mini.dir/a.c.o CMakeFiles/mini.dir/b.c.o && :");
+    // An implicit output that names the same file as the explicit one.
+    EXPECT_EQ(find(v, "gen.h")->outputs, (std::vector<std::string>{"gen.h"}));
+}
+
+TEST(CMAKE002, S12_OnlyTheEdgesTheTargetsNeedAreImported) {
+    for (const auto& e : importMini()) EXPECT_NE(e.label, "minitool");
+    auto v = importMini({"minitool"});
+    EXPECT_TRUE(find(v, "minitool"));
+    EXPECT_FALSE(find(v, "nosuch"));
+    auto o = options();
+    o.targets = {"nosuch"};
+    EXPECT_EQ(importError("build all: phony\n", o), "build.ninja has no target \"nosuch\"");
+}
+
+TEST(CMAKE002, S08_AnEdgeWithDyndepFailsTheImport) {
+    EXPECT_EQ(importError("rule cxx\n  command = /usr/bin/gcc -c $in -o $out\n"
+                          "build m.o: cxx /jolt/src/m.cppm || m.dd\n  dyndep = m.dd\n"
+                          "build m.dd: cxx /jolt/src/m.cppm\n"
+                          "build all: phony m.o\n"),
+              "the edge \"m.o\" has dyndep, which isn't supported yet");
+}
+
+TEST(CMAKE002, S09_AnEdgeNamingAnOutsidePathFailsTheImport) {
+    const char* rules = "rule c\n  command = $COMMAND\n";
+    EXPECT_EQ(importError(std::string(rules) + "build data.h: c\n  COMMAND = cd /jolt/build && cp /opt/tools/data.txt data.h\nbuild all: phony data.h\n"),
+              "the edge \"data.h\" names \"/opt/tools/data.txt\", which is neither below the source or build directory, nor the toolchain, a host "
+              "program the task may use or /bin/sh");
+    // After a flag, and as an input.
+    EXPECT_NE(importError(std::string(rules) + "build x.o: c\n  COMMAND = /usr/bin/gcc -I/usr/local/include -c a.c\nbuild all: phony x.o\n")
+                  .find("\"/usr/local/include\""),
+              std::string::npos);
+    EXPECT_NE(importError(std::string(rules) + "build x: c /etc/passwd\n  COMMAND = true\nbuild all: phony x\n").find("\"/etc/passwd\""), std::string::npos);
+    // The toolchain, the host programs, /bin/sh and the two directories are allowed.
+    auto v = imported(std::string(rules) + "build x: c /jolt/src/a\n  COMMAND = /bin/sh -c '/usr/bin/gcc -o /jolt/build/x /jolt/src/a'\nbuild all: phony x\n");
+    ASSERT_EQ(v.size(), 1u);
+    EXPECT_EQ(command(v[0]), "/bin/sh -c '${toolchain.cc} -o /jolt/build/x /jolt/src/a'");
+    // A program's path inside a longer path isn't the program.
+    EXPECT_NE(importError(std::string(rules) + "build x: c\n  COMMAND = /usr/bin/gcc-ar x\nbuild all: phony x\n").find("\"/usr/bin/gcc-ar\""), std::string::npos);
+}
+
+TEST(CMAKE002, AnOutputOutsideTheBuildDirectoryFailsTheImport) {
+    EXPECT_EQ(importError("rule c\n  command = true\nbuild /jolt/src/gen.h: c\nbuild all: phony /jolt/src/gen.h\n"),
+              "the edge \"/jolt/src/gen.h\" has the output \"/jolt/src/gen.h\", which is outside the build directory");
+}
+
+TEST(CMAKE002, GeneratorEdgesArentImportedAndTheirOutputsAreConfiguredFiles) {
+    auto v = imported("rule c\n  command = true\nrule g\n  command = true\n  generator = 1\n"
+                      "build build.ninja: g /jolt/src/CMakeLists.txt\n"
+                      "build x: c build.ninja\n"
+                      "build all: phony x\n");
+    ASSERT_EQ(v.size(), 1u);
+    EXPECT_EQ(v[0].inputs, (std::vector<ninja::FileRef>{{ninja::FileRef::Kind::configured, "build.ninja", 0}}));
+    // The build directory itself, as CMake orders on it, is no file to read.
+    auto dot = imported("rule c\n  command = true\nbuild order: phony || .\nbuild x: c || order\nbuild all: phony x\n");
+    ASSERT_EQ(dot.size(), 1u);
+    EXPECT_TRUE(dot[0].inputs.empty());
+    // A build file nothing builds and configure didn't write.
+    EXPECT_EQ(importError("rule c\n  command = true\nbuild x: c missing.h\nbuild all: phony x\n"),
+              "the edge \"x\" reads \"missing.h\", which no edge builds and the configure job didn't write");
+}
+
+TEST(CMAKE002, ACycleOfEdgesFailsTheImport) {
+    // ENGINE-INV-001
+    EXPECT_EQ(importError("rule c\n  command = true\nbuild a: c b\nbuild b: c a\nbuild all: phony a\n"), "a dependency cycle: \"a\" -> \"b\" -> \"a\"");
+}
+
+// ---- the import job's result and the jobs it creates
+
+TEST(CMAKE002, TheImportedEdgesBecomeCmakeEdgeJobs) {
+    dsl::DeclaredJob imp;
+    imp.id = "mini@linux-amd64-gcc/cmake.native#1";
+    imp.kind = "cmake.import";
+    imp.rule = "cmake.native";
+    imp.hosts = {"cmake", "ninja", "python3"};
+    imp.fields["srcdir"] = Value::Path("third_party/mini/src");
+    imp.fields["configured"] = Value::List({Value::Generated("mini@linux-amd64-gcc/cmake.native#0", "build/")});
+    auto created = native::CreatedJobs(imp, native::EncodeEdges(importMini()));
+    ASSERT_TRUE(std::holds_alternative<std::vector<native::CreatedJob>>(created)) << std::get<std::string>(created);
+    const auto& jobs = std::get<std::vector<native::CreatedJob>>(created);
+    ASSERT_EQ(jobs.size(), 4u);
+    const auto& a = jobs[1];
+    EXPECT_EQ(a.label, "CMakeFiles/mini.dir/a.c.o");
+    EXPECT_EQ(a.job.id, "mini@linux-amd64-gcc/cmake.native#1.1");
+    EXPECT_EQ(a.job.kind, "cmake.edge");
+    EXPECT_EQ(a.job.outputs, (std::vector<std::string>{"build/CMakeFiles/mini.dir/a.c.o"}));
+    EXPECT_EQ(a.job.inputs, (std::vector<Value>{Value::Path("third_party/mini/src/a.c"), Value::Generated("mini@linux-amd64-gcc/cmake.native#1.0", "build/gen.h")}));
+    ASSERT_EQ(a.job.run.size(), 3u);
+    EXPECT_EQ(text(a.job.run[0]), "/bin/sh");
+    EXPECT_EQ(text(a.job.run[1]), "-c");
+    EXPECT_TRUE(text(a.job.run[2]).starts_with("<toolchain.cc>  -I/jolt/build")) << text(a.job.run[2]);
+    EXPECT_EQ(a.job.hosts, imp.hosts);
+    EXPECT_EQ(a.job.system_programs, (std::vector<std::string>{"/bin/sh"}));
+    EXPECT_EQ(a.job.fields.at("depfile").Plain(), "CMakeFiles/mini.dir/a.c.o.d");
+    EXPECT_EQ(a.job.fields.at("description").Plain(), "Building C object CMakeFiles/mini.dir/a.c.o");
+    // A srcdir in a dependency's artifact: its files are that job's outputs.
+    imp.fields["srcdir"] = Value::Generated("mini_src@linux-amd64-gcc/http.get#0", "tree/");
+    auto fromDep = native::CreatedJobs(imp, native::EncodeEdges(importMini()));
+    ASSERT_TRUE(std::holds_alternative<std::vector<native::CreatedJob>>(fromDep));
+    EXPECT_EQ(std::get<std::vector<native::CreatedJob>>(fromDep)[1].job.inputs.front(), Value::Generated("mini_src@linux-amd64-gcc/http.get#0", "tree/a.c"));
+    EXPECT_TRUE(std::holds_alternative<std::string>(native::CreatedJobs(imp, "damaged")));
+}
+
+// ---- the primitives
+
+namespace {
+
+cxx::Context context(std::string toolchain = "gcc") {
+    cxx::Context c;
+    c.config_name = toolchain == "msvc" ? "windows-amd64-msvc" : "linux-amd64-gcc";
+    c.toolchain = std::move(toolchain);
+    c.target_os = "linux";
+    c.task_name = "mini";
+    c.files_below = [](const std::string&) { return std::vector<std::string>{"mini/src/CMakeLists.txt", "mini/src/a.c"}; };
+    return c;
+}
+
+}  // namespace
+
+TEST(CMAKE002, TheConfigureJobWritesTheNinjaGraphAtFixedPaths) {
+    cxx::FieldValues f;
+    f.emplace("srcdir", Value::Path("mini/src"));
+    f.emplace("options", Value::List({Value::String("MINI_UNUSED=1")}));
+    auto r = native::Translate("cmake.configure", f, context());
+    ASSERT_TRUE(std::holds_alternative<cxx::Command>(r)) << std::get<std::string>(r);
+    const auto& c = std::get<cxx::Command>(r);
+    std::string a;
+    for (const auto& v : c.run) a += (a.empty() ? "" : " ") + text(v);
+    EXPECT_TRUE(a.starts_with("<host.cmake> -S /jolt/src -B /jolt/build -G Ninja -DCMAKE_BUILD_TYPE=Release")) << a;
+    EXPECT_NE(a.find("-DCMAKE_MAKE_PROGRAM=<host.ninja>"), std::string::npos) << a;
+    EXPECT_TRUE(a.ends_with("-DMINI_UNUSED=1")) << a;
+    EXPECT_EQ(a.find("file-prefix-map"), std::string::npos) << a;
+    EXPECT_EQ(c.outputs, (std::vector<std::string>{"build/"}));
+    EXPECT_EQ(c.inputs, (std::vector<Value>{Value::Path("mini/src/CMakeLists.txt"), Value::Path("mini/src/a.c")}));
+    EXPECT_EQ(c.hosts, (std::vector<std::string>{"cmake", "ninja"}));
+    // No generator: it is always Ninja.
+    for (const auto& d : native::Fields("cmake.configure")) EXPECT_NE(d.name, "generator");
+}
+
+TEST(CMAKE002, S13_MsvcIsntSupported) {
+    cxx::FieldValues f;
+    f.emplace("srcdir", Value::Path("mini/src"));
+    auto r = native::Translate("cmake.configure", f, context("msvc"));
+    ASSERT_TRUE(std::holds_alternative<std::string>(r));
+    EXPECT_EQ(std::get<std::string>(r), "the task \"mini\" can't use rule.cmake.native in the configuration \"windows-amd64-msvc\": its toolchain is msvc, "
+                                        "which rule.cmake.native doesn't support");
+}
+
+TEST(CMAKE002, TheImportAndInstallJobs) {
+    cxx::FieldValues imp;
+    imp.emplace("configured", Value::List({Value::Generated("c", "build/")}));
+    imp.emplace("srcdir", Value::Path("mini/src"));
+    imp.emplace("hosts", Value::List({Value::String("python3")}));
+    auto r = native::Translate("cmake.import", imp, context());
+    ASSERT_TRUE(std::holds_alternative<cxx::Command>(r));
+    EXPECT_TRUE(std::get<cxx::Command>(r).run.empty());
+    EXPECT_EQ(std::get<cxx::Command>(r).outputs, (std::vector<std::string>{"cmake.edges"}));
+    EXPECT_EQ(std::get<cxx::Command>(r).hosts, (std::vector<std::string>{"cmake", "ninja", "python3"}));
+
+    cxx::FieldValues ins;
+    ins.emplace("configured", Value::List({Value::Generated("c", "build/")}));
+    ins.emplace("imported", Value::List({Value::Generated("i", "cmake.edges")}));
+    ins.emplace("srcdir", Value::Path("mini/src"));
+    ins.emplace("libs", Value::List({Value::String("mini")}));
+    auto in = native::Translate("cmake.install", ins, context());
+    ASSERT_TRUE(std::holds_alternative<cxx::Command>(in));
+    const auto& c = std::get<cxx::Command>(in);
+    EXPECT_EQ(c.outputs, (std::vector<std::string>{"install/", "install/include/", "install/lib/libmini.a"}));
+    EXPECT_EQ(c.inputs, (std::vector<Value>{Value::Generated("c", "build/"), Value::Generated("i", "cmake.edges")}));
+    ASSERT_FALSE(c.steps.empty());
+    std::string a;
+    for (std::size_t k = 0; k < c.steps[0].second; ++k) a += (a.empty() ? "" : " ") + text(c.run[k]);
+    EXPECT_EQ(a, "<host.cmake> -E env DESTDIR=<out> <host.cmake> --install /jolt/build");
+}

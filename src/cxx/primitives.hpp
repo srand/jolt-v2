@@ -1,5 +1,6 @@
 // The primitives cxx.compile, cxx.archive and cxx.link (CXX-004), cmake
-// (CMAKE-001, src/cmake/cmake.hpp) and http (DOWNLOAD-001,
+// (CMAKE-001, src/cmake/cmake.hpp), cmake.configure, cmake.import and
+// cmake.install (CMAKE-002, src/cmake/native.hpp) and http (DOWNLOAD-001,
 // src/download/download.hpp, which runs no command): their fields, and the
 // commands they run,
 // which own the differences between toolchains. A primitive job becomes an
@@ -20,6 +21,16 @@ namespace jolt::cxx {
 
 // Whether kind is a primitive job kind.
 bool IsPrimitive(const std::string& kind);
+
+// Whether Jolt runs a job of this primitive kind itself, without a command,
+// a sandbox or the configuration's toolchain: http (DOWNLOAD-001) and
+// cmake.import (CMAKE-002).
+bool RunsNoCommand(const std::string& kind);
+
+// Whether a job of this primitive kind creates jobs when it runs, which the
+// jobs that read its outputs read instead (ADR-0004): cmake.import, whose
+// jobs are the edges of a CMake project's Ninja graph (CMAKE-002).
+bool CreatesJobs(const std::string& kind);
 
 // A field of a primitive, typed like a param.
 struct FieldDecl {

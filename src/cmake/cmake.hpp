@@ -5,7 +5,9 @@
 
 #include "cxx/primitives.hpp"
 
+#include <optional>
 #include <string>
+#include <utility>
 #include <variant>
 #include <vector>
 
@@ -17,5 +19,29 @@ const std::vector<cxx::FieldDecl>& Fields();
 // Its command: the steps configure, build and install, its inputs (every
 // file below srcdir), its outputs, and the programs it runs.
 std::variant<cxx::Command, std::string> Translate(const cxx::FieldValues& fields, const cxx::Context& ctx);
+
+// What rule.cmake and rule.cmake.native (CMAKE-002) share:
+
+// An error unless the toolchain is gcc or clang, naming the task, the
+// configuration, the toolchain and the rule, as cmake or cmake.native.
+std::optional<std::string> CheckToolchain(const cxx::Context& ctx, const std::string& rule);
+
+// The inputs of the job that reads srcdir: every file below a workspace
+// srcdir, which must hold a CMakeLists.txt, or a dependency's directory.
+std::variant<std::vector<dsl::Value>, std::string> SourceInputs(const cxx::FieldValues& fields, const cxx::Context& ctx);
+
+// The cache entries configure passes, in order, then -D and each of options;
+// with prefix_maps, CMAKE_C_FLAGS and CMAKE_CXX_FLAGS hold the prefix maps
+// of CXX-001. make is the generator's host program.
+std::vector<dsl::Value> CacheEntries(const cxx::FieldValues& fields, const cxx::Context& ctx, const std::string& make, bool prefix_maps);
+
+// The outputs of the install step: install/, install/include/ and the files
+// of libs and programs.
+std::variant<std::vector<std::string>, std::string> InstallOutputs(const cxx::FieldValues& fields, const cxx::Context& ctx);
+
+// The commands of the install step, each with its step name, installing the
+// build directory build_dir below ${out}.
+std::vector<std::pair<std::vector<dsl::Value>, std::string>> InstallSteps(const cxx::FieldValues& fields, const cxx::Context& ctx,
+                                                                         const dsl::Value& build_dir);
 
 }  // namespace jolt::cmake
