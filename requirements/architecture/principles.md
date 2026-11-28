@@ -28,10 +28,12 @@
   `build.jolt` at the repository root, which fetches GCC 16 and go++'s
   dependencies. Do not add CMake, Meson or another build system.
 
-- **License: GPLv2**, the same as legacy Jolt. Keep the BSD notices of any Go
-  sources that are ported.
+- **License: GPLv3** (ADR-0013), with the text in LICENSE. Every dependency
+  must be GPLv3-compatible. Keep the notices of third-party code: the BSD
+  notices of any Go sources that are ported, and the Apache-2.0 notices of
+  go++'s x/grpc.
   <!-- OPEN: go++ has no license file; confirm its license is compatible with
-  GPLv2. -->
+  GPLv3. -->
 
 ## Preferences
 
