@@ -1,0 +1,49 @@
+{
+  "id": "DSL-020",
+  "title": "Define a group of values once with preset and apply it to several tasks with use preset",
+  "type": "functional",
+  "priority": "medium",
+  "status": "approved",
+  "intent": "Recipe authors can keep settings that many tasks share, such as the C++ standard, optimization and compiler flags, in one place, without making a task of them, so that changing them once changes every task that uses them.",
+  "preconditions": [
+    "The workspace contains a jolt.workspace file at its root."
+  ],
+  "rules": [
+    "A preset is defined with preset <name> { ... } in any jolt.build file of the workspace. <name> is one or more identifiers joined by \".\", like a task name (DSL-004). A preset isn't a task: it can't be requested, required, built or listed (ENGINE-011), and has no artifacts or jobs.",
+    "Preset names are unique across the workspace. Two presets with the same name are an evaluation error naming both files and lines. A preset may have the same name as a task.",
+    "A preset's body holds only assignments (name = value and name += value) and use preset.<name> lines. Any other statement in it (a use rule line, requires, an export or file block, a param, env) is an evaluation error naming the statement and its location.",
+    "A task applies a preset with use preset.<name> in its body. The preset's values are applied as if written first in the task's body, before its own assignments, presets in the order of the task's use preset lines: in the task, name = value replaces a preset's value and name += [...] appends to it; a later preset's = replaces an earlier one's, and its += appends.",
+    "A preset can use other presets with use preset.<name>; their values come first, in the order of its use lines, then its own. A cycle of presets is an evaluation error naming the presets in the cycle.",
+    "use preset.<name> naming a preset that doesn't exist is an evaluation error naming it and the location of the use line.",
+    "A preset value that no rule used by the task declares is ignored for that task, as an inherited value is (DSL-019), and is never an error.",
+    "Values keep the file they were written in: a relative path in a preset stays relative to the preset's recipe directory (DSL-002).",
+    "use preset.<name> in a component applies the preset to every task it generates (DSL-010), before the values the component and its classes give them. use preset.<name> in a task block of a class applies it to the tasks that block generates.",
+    "A preset's values reach the rules of a task like the task's own values, and influence fingerprints only through them (IDENT-INV-001). Changing a preset value rebuilds exactly the jobs whose rules read it."
+  ],
+  "invariants": [
+    "IDENT-INV-001"
+  ],
+  "scenarios": [
+    "DSL-020-S01",
+    "DSL-020-S02",
+    "DSL-020-S03",
+    "DSL-020-S04",
+    "DSL-020-S05",
+    "DSL-020-S06",
+    "DSL-020-S07",
+    "DSL-020-S08",
+    "DSL-020-S09",
+    "DSL-020-S10"
+  ],
+  "contracts": [],
+  "decisions": [
+    "ADR-0007"
+  ],
+  "verification": {
+    "required": [
+      "acceptance",
+      "unit"
+    ]
+  },
+  "open_questions": []
+}

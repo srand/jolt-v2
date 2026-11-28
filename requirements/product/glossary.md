@@ -36,4 +36,5 @@
 | primitive | A job kind implemented in C++ inside Jolt (sandboxed command, C/C++ compile, link, archive) that rules use | not: rule |
 | named artifact | One of several artifacts a task publishes, such as `headers` or `archive` | |
 | class | Reusable set of task definitions in a `*.classes` file | not: rule, template |
+| preset | Named group of values in a `jolt.build`, applied to tasks with `use preset.<name>`; not a task (DSL-020) | not: profile, class, task |
 | component | Named instance in a `jolt.build` that applies one or more classes and holds their shared values | not: project, module |
