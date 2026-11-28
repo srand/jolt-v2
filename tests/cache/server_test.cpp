@@ -312,6 +312,8 @@ TEST_F(ServerTest, CACHE003_S02_CommandLineOptionsOverrideTheFile) {
     ASSERT_FALSE(addr.empty());
     EXPECT_TRUE(addr.starts_with("127.0.0.1:")) << addr;
     EXPECT_NE(addr, "127.0.0.1:9090");
+    // The ready line comes once it serves, just after it listens.
+    for (int i = 0; i < 500 && !err.has({"ready on"}); ++i) time::Sleep(10 * time::Millisecond);
     o.signals->send(os::Interrupt);
     EXPECT_EQ(done.recv(), 0);
     EXPECT_TRUE(err.has({"ready on 127.0.0.1:0"})) << err.all();
