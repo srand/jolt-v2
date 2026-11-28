@@ -1,8 +1,8 @@
-// The C/C++ primitives cxx.compile, cxx.archive and cxx.link (CXX-004):
-// their fields, and the commands they run, which own the differences
-// between toolchains. A primitive job becomes an ordinary job whose command
-// is symbolic: the toolchain's programs and the job's directories are
-// placeholders, and its sources are paths (DSL-008).
+// The primitives cxx.compile, cxx.archive and cxx.link (CXX-004), and cmake
+// (CMAKE-001, src/cmake/cmake.hpp): their fields, and the commands they run,
+// which own the differences between toolchains. A primitive job becomes an
+// ordinary job whose command is symbolic: the toolchain's programs and the
+// job's directories are placeholders, and its sources are paths (DSL-008).
 #pragma once
 
 #include "dsl/value.hpp"
@@ -44,6 +44,10 @@ struct Context {
     // The language of the compile job that produces a generated object, if
     // it is one of the task's own compiles.
     std::function<std::optional<std::string>(const dsl::Value& object)> object_language;
+    std::string config_name;  // for errors
+    // The files below a directory of the workspace, sorted, as glob("<dir>/**")
+    // finds them without the output directory .jolt (CMAKE-001).
+    std::function<std::vector<std::string>(const std::string& dir)> files_below;
 };
 
 // The command of a primitive job: its run arguments, inputs and outputs.
@@ -52,6 +56,11 @@ struct Command {
     std::vector<dsl::Value> inputs;
     std::vector<std::string> outputs;  // relative to ${out}
     std::string language;              // for a compile: c, c++ or asm
+    // A command of several steps: each step's name and number of arguments
+    // of run (DSL-008's DeclaredJob::steps).
+    std::vector<std::pair<std::string, std::size_t>> steps;
+    std::vector<std::string> hosts;            // host programs it runs (DSL-015)
+    std::vector<std::string> system_programs;  // as /bin/sh
 };
 
 // The command for a primitive job with these fields, or an error message.

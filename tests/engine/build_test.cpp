@@ -78,8 +78,14 @@ TEST(ENGINE003, S06_FailureStopsSchedulingAndLetsRunningJobsFinish) {
 
 TEST(ENGINE003, S07_JobsCreatedAfterAFailureAreCancelled) {
     Build b;
-    b.Add(job("lib/compile-a", [](JobContext&) { return JobError{"boom"}; }));
-    b.Add(job("tool/compile", [](JobContext& ctx) {
+    std::atomic<bool> toolStarted{false};
+    // It fails once tool/compile runs, even where only one job runs at a time.
+    b.Add(job("lib/compile-a", [&](JobContext&) {
+        while (!toolStarted) sleepMs(1);
+        return JobError{"boom"};
+    }));
+    b.Add(job("tool/compile", [&](JobContext& ctx) {
+        toolStarted = true;
         sleepMs(50);  // the failure happens meanwhile
         ctx.build().Add(job("tool/extra", [](JobContext&) {
             ADD_FAILURE() << "tool/extra must never run";
@@ -224,4 +230,17 @@ TEST(ENGINE004, AFailedHandOverTargetCancelsTheDependents) {
     Report r = b.Run();
     EXPECT_EQ(r.failed_jobs, 1u);
     EXPECT_EQ(stateOf(b, "consumer"), State::cancelled);
+}
+
+TEST(ENGINE003, TheBuildEndsOnlyOnceItsJobsCallbacksHaveRun) {
+    // The session that owns a build goes away when Run returns, so no
+    // callback may still be running then.
+    std::atomic<bool> done{false};
+    Build b(Options{.keep_going = false, .on_stop = {}, .on_finish = [&](const JobInfo&, std::chrono::steady_clock::duration) {
+                        sleepMs(50);
+                        done = true;
+                    }});
+    b.Add(job("a"));
+    b.Run();
+    EXPECT_TRUE(done);
 }

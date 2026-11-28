@@ -1,6 +1,7 @@
 # A shell with what the new Jolt needs to build Jolt (jolt.workspace): GCC 16,
-# which C++26 with static reflection needs (ADR-0001), and the system
-# libraries of rules/system.rules (DSL-018).
+# which C++26 with static reflection needs (ADR-0001), the system libraries
+# of rules/system.rules (DSL-018), and cmake, ninja and make, which the tests
+# of rule.cmake run (CMAKE-001).
 #
 #   nix-shell
 #   artifacts/jolt/bin/jolt build
@@ -19,5 +20,8 @@ in
     pkgs.openssl
     pkgs.zlib
     pkgs.gtest
+    pkgs.cmake
+    pkgs.ninja
+    pkgs.gnumake
   ];
 }

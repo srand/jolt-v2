@@ -1,0 +1,13 @@
+# protobuf 3.21.12, the last release without abseil, built and installed with
+# its own CMake build (rule.cmake). fetch.sh puts its source in src.
+task protobuf {
+  use rule.cmake
+  srcdir   = "src"
+  options  = ["protobuf_BUILD_TESTS=OFF", "protobuf_WITH_ZLIB=OFF"]
+  libs     = ["protobuf"]
+  programs = ["protoc"]
+
+  resources cmake {
+    cpus = 8
+  }
+}

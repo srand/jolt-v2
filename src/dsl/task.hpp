@@ -15,6 +15,8 @@
 
 namespace jolt::dsl {
 
+struct Guard;
+
 // An assignment to a component value, kept unevaluated until a task
 // instance's configuration is known (DSL-010).
 struct ValuePiece {
@@ -22,6 +24,7 @@ struct ValuePiece {
     const Expr* expr = nullptr;
     std::string file;
     Pos pos;
+    std::vector<Guard> guards;  // the cases of switches it is in, which must apply (DSL-013)
 };
 
 // A param a class declares, with the component's values for it (DSL-010).
@@ -48,7 +51,22 @@ struct TaskPart {
     std::vector<ClassParam> params;  // bound in this part's statements
     bool component_files = false;    // the component's file blocks: they apply where they match
     bool inherited = false;          // a base task's statements (DSL-019)
+    std::vector<Guard> guards;       // the cases of switches it is in, which must apply (DSL-013)
 };
+
+// A case of a switch in a class or a component, which must apply for what
+// it holds to apply: a task it generates, a task or file block, a value
+// (DSL-013).
+struct Guard {
+    const Stmt* stmt = nullptr;  // the switch
+    const Body* body = nullptr;  // its case that must apply
+    std::string file;
+    TaskPart scope;  // the names its subject sees: name, and its class's params (no statements)
+};
+
+// Whether every guard applies in the configuration, its reads recorded as
+// ctx says; or the error of evaluating one.
+std::variant<bool, Error> GuardsHold(const std::vector<Guard>& guards, const Config& config, EvalContext ctx);
 
 // A task block in a jolt.build file, or a task a component generates.
 struct TaskDef {
@@ -62,6 +80,9 @@ struct TaskDef {
     std::string origin;               // for a generated task: the component "net" in net/jolt.build line 1
     std::string base;                 // task <name> : <base> (DSL-019); empty if none
     Pos base_pos;
+    // For a task generated in a case of a switch: the cases that must apply
+    // for it to exist in a configuration (DSL-013).
+    std::vector<Guard> guards;
 };
 
 // An inheriting task with its base's parts first: the base's params,
@@ -135,7 +156,8 @@ struct DepRef {
 std::variant<std::vector<DepRef>, Error> EvaluateRequires(const TaskDef& t, const BoundParams& params,
                                                           const Config& config, EvalContext ctx);
 
-// A Scope with the task instance's parameters.
-Scope ParamScope(const BoundParams& params);
+// A Scope with the task instance's parameters, and the allowed values of
+// those decls declares them for (DSL-013).
+Scope ParamScope(const BoundParams& params, const std::vector<ParamDecl>& decls = {});
 
 }  // namespace jolt::dsl

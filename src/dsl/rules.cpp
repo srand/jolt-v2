@@ -1,11 +1,17 @@
 #include "dsl/rules.hpp"
 
 #include "cxx/primitives.hpp"
+#include "dsl/format.hpp"
 
 #include <algorithm>
+#include <cstdint>
 #include <filesystem>
 #include <format>
+#include <functional>
+#include <map>
+#include <optional>
 #include <set>
+#include <utility>
 
 namespace jolt::dsl {
 
@@ -134,10 +140,15 @@ public:
     }
 
     TaskEvaluation Run() {
+        auto declared = DeclaredParams(t_);
+        if (auto* e = std::get_if<Error>(&declared)) throw Fail{*e};
+        holds(t_.guards);  // its reads are the task instance's (DSL-013)
         // Each part of its body, in the file it is written in, with the names
-        // it sees: ${name} and its class's params for a generated task (DSL-010).
+        // it sees: ${name} and its class's params for a generated task (DSL-010),
+        // if the cases of switches it is in apply (DSL-013).
         for (const auto& part : PartsOf(t_)) {
-            Scope scope = ParamScope(params_);
+            if (!holds(part.guards)) continue;
+            Scope scope = ParamScope(params_, std::get<std::vector<ParamDecl>>(declared));
             auto values = PartValues(part, config_, ctx_);
             if (auto* e = std::get_if<Error>(&values)) throw Fail{*e};
             for (auto& [k, v] : std::get<std::vector<std::pair<std::string, Value>>>(values)) scope.Set(k, std::move(v));
@@ -148,16 +159,30 @@ public:
         }
         file_ = t_.file;
         componentFiles_ = false;
-        std::map<std::string, std::pair<ValueType, std::string>> declared;  // param -> type, rule
-        for (const auto& u : uses_) runRule(u, declared);
+        std::map<std::string, std::pair<ValueType, std::string>> ruleParams;  // param -> type, rule
+        for (const auto& u : uses_) runRule(u, ruleParams);
+        // Each field from the task's block for the job's kind, its block
+        // for every job, the job's own block, or the default (DSL-014).
+        for (std::size_t k = 0; k < out_.jobs.size(); ++k) {
+            auto& job = out_.jobs[k];
+            std::vector<const ResourceFields*> order;
+            if (auto it = taskResources_.find(job.kind); it != taskResources_.end()) order.push_back(&it->second);
+            if (auto it = taskResources_.find(""); it != taskResources_.end()) order.push_back(&it->second);
+            if (auto it = jobResources_.find(k); it != jobResources_.end()) order.push_back(&it->second);
+            for (auto it = order.rbegin(); it != order.rend(); ++it) {
+                if ((*it)->cpus) job.resources.cpus = *(*it)->cpus;
+                if ((*it)->memory) job.resources.memory = *(*it)->memory;
+                if ((*it)->timeout) job.resources.timeout = *(*it)->timeout;
+            }
+        }
         for (const auto& [name, v] : values_) {
-            if (v.from_task && !declared.contains(name)) {
+            if (v.from_task && !ruleParams.contains(name)) {
                 fail(v.first_file, v.first, std::format("no rule used by the task \"{}\" declares \"{}\"", t_.name, name));
             }
         }
         for (auto& [name, v] : values_) {
             if (v.pieces.empty()) continue;
-            if (auto it = declared.find(name); it != declared.end()) out_.values[name] = combine(name, v, it->second.first);
+            if (auto it = ruleParams.find(name); it != ruleParams.end()) out_.values[name] = combine(name, v, it->second.first);
         }
         // File blocks set only per_file params, and match a source (DSL-012).
         for (const auto& b : fileBlocks_) {
@@ -216,6 +241,13 @@ private:
     const Value& deps_;
     std::string prefix_;
     TaskEvaluation out_;
+    // The fields resources blocks set (DSL-014): the task's, by job kind
+    // ("" for every job), and each job's own, by its index in out_.jobs.
+    struct ResourceFields {
+        std::optional<std::int64_t> cpus, memory, timeout;
+    };
+    std::map<std::string, ResourceFields> taskResources_;
+    std::map<std::size_t, ResourceFields> jobResources_;
 
     [[noreturn]] void fail(const std::string& file, Pos pos, std::string msg) const { throw Fail{Error{file, pos, std::move(msg)}}; }
 
@@ -227,16 +259,20 @@ private:
         return std::get<Value>(r);
     }
 
-    // The cases of a switch that apply (DSL-013).
+    bool holds(const std::vector<Guard>& guards) const {
+        if (guards.empty()) return true;
+        auto r = GuardsHold(guards, *config_, ctx_);
+        if (auto* e = std::get_if<Error>(&r)) throw Fail{*e};
+        return std::get<bool>(r);
+    }
+
+    // The case of a switch that applies (DSL-013).
     const Body* matchingCase(const Stmt& s, const Scope& scope, const std::string& file) {
-        Value subject = eval(*s.value, scope, file);
-        for (const auto& c : s.cases) {
-            if (c.is_default) return &c.body;
-            for (const auto& v : c.values) {
-                if (eval(*v, Scope(), file) == subject) return &c.body;
-            }
-        }
-        return nullptr;
+        EvalContext c = ctx_;
+        c.file = file;
+        auto r = MatchSwitch(s, scope, c);
+        if (auto* err = std::get_if<EvalError>(&r)) throw Fail{*err};
+        return std::get<const Body*>(r);
     }
 
     // ---- the task body
@@ -264,6 +300,7 @@ private:
             break;
         }
         case Stmt::Kind::use:
+            if (inheritedPart_) break;  // a base task's use lines aren't inherited, also in its switches (DSL-019)
             if (s.target.size() < 2 || s.target[0] != "rule") {
                 fail(file_, s.pos, std::format("a task uses rules, as use rule.cxx.library, not \"{}\"", joined(s.target)));
             }
@@ -277,6 +314,7 @@ private:
             }
             break;
         case Stmt::Kind::block:
+            if (s.keyword == "export" && inheritedPart_) break;  // not inherited, also in switches (DSL-019)
             if (s.keyword == "export" && s.label && dottedName(*s.label) == "env") {
                 envBlock(s, scope);  // DSL-016
                 break;
@@ -287,6 +325,20 @@ private:
             }
             if (s.keyword == "file") {
                 fileBlock(s, scope);
+                break;
+            }
+            if (s.keyword == "resources") {
+                if (inheritedPart_) break;  // not inherited (DSL-019)
+                std::string kind = s.label ? dottedName(*s.label) : std::string();
+                if (s.label && (kind.empty() || (kind != "job" && !cxx::IsPrimitive(kind)))) {
+                    fail(file_, s.pos, std::format("there is no job kind \"{}\"; resources names a primitive, as cxx.link, or job",
+                                                   s.label ? FormatExpr(*s.label) : std::string()));
+                }
+                auto fields = resourcesBlock(s, scope, file_);
+                auto& to = taskResources_[kind];
+                if (fields.cpus) to.cpus = fields.cpus;
+                if (fields.memory) to.memory = fields.memory;
+                if (fields.timeout) to.timeout = fields.timeout;
                 break;
             }
             fail(file_, s.pos, std::format("\"{}\" blocks in tasks aren't implemented yet", s.keyword));
@@ -331,11 +383,21 @@ private:
         b.component = componentFiles_;
         if (!s.label || s.label->kind != Expr::Kind::string) fail(file_, s.pos, "a file block names a pattern: file \"src/a.cpp\" { ... }");
         b.pattern = eval(*s.label, scope, file_, ValueType::Of(ValueType::Kind::string)).Plain();
-        for (const auto& st : s.body->stmts) {
+        fileAssignments(s.body->stmts, scope, b);
+        fileBlocks_.push_back(std::move(b));
+    }
+
+    // A file block's assignments, also in the cases of its switches that
+    // apply (DSL-013).
+    void fileAssignments(const std::vector<Stmt>& stmts, const Scope& scope, FileBlock& b) {
+        for (const auto& st : stmts) {
+            if (st.kind == Stmt::Kind::switch_) {
+                if (const Body* c = matchingCase(st, scope, file_)) fileAssignments(c->stmts, scope, b);
+                continue;
+            }
             if (st.kind != Stmt::Kind::assign || st.target.size() != 1) fail(file_, st.pos, "a file block holds assignments, as defines += [\"X\"]");
             b.assignments.emplace_back(st.target[0], Piece{st.op, eval(*st.value, scope, file_), file_, st.value->pos});
         }
-        fileBlocks_.push_back(std::move(b));
     }
 
     // Whether a source matches a file block's pattern: a workspace file by
@@ -448,6 +510,7 @@ private:
                 fail(u.file, u.stmt->pos, std::format("the rule \"{}\" needs a value for \"{}\", which the task doesn't set", def->name, s.name));
             }
             scope.Set(s.name, std::move(v));
+            if (s.allowed) scope.SetAllowed(s.name, eval(*s.allowed, Scope(), def->file, ValueType::ListOf(type)).items);
             declaredHere.push_back(s.name);
             if (s.per_file) {
                 perFile_.insert(s.name);
@@ -484,7 +547,9 @@ private:
             }
             case Stmt::Kind::use: {
                 if (s.target.size() != 2 || s.target[0] != "host") fail(file, s.pos, "a rule uses host programs, as use host.python3");
-                if (!hosts_(s.target[1])) fail(file, s.pos, std::format("there is no host program named \"host.{}\"", s.target[1]));
+                auto hostDef = hosts_(s.target[1]);
+                if (!hostDef) fail(file, s.pos, std::format("there is no host program named \"host.{}\"", s.target[1]));
+                hostDirs(*hostDef);
                 run.hosts.push_back(s.target[1]);
                 Value host = scope.Find("host") ? *scope.Find("host") : Value::Map({});
                 host.entries.emplace_back(s.target[1], Value::Placeholder("host." + s.target[1]));
@@ -537,6 +602,86 @@ private:
                 fail(file, s.pos, "this statement isn't allowed in a rule");
             }
         }
+    }
+
+    // resources { cpus = ...  memory = ...  timeout = ... } (DSL-014): each
+    // field checked, and none may read the configuration.
+    ResourceFields resourcesBlock(const Stmt& s, const Scope& scope, const std::string& file) {
+        ResourceFields out;
+        for (const auto& f : s.body->stmts) {
+            if (f.kind != Stmt::Kind::assign || f.op != "=" || f.target.size() != 1) {
+                fail(file, f.pos, "a resources block sets cpus, memory and timeout, as cpus = 4");
+            }
+            const std::string& name = f.target[0];
+            ValueType::Kind type;
+            if (name == "cpus") type = ValueType::Kind::integer;
+            else if (name == "memory") type = ValueType::Kind::size;
+            else if (name == "timeout") type = ValueType::Kind::duration;
+            else fail(file, f.pos, std::format("a resources block has no field \"{}\"; its fields are cpus, memory and timeout", name));
+            if (auto read = configReadIn(*f.value)) {
+                fail(file, read->second, std::format("a resources block can't read the configuration attribute \"{}\"", read->first));
+            }
+            Value v = eval(*f.value, scope, file, ValueType::Of(type));
+            if (name == "cpus") {
+                if (v.i < 1) fail(file, f.value->pos, std::format("the field \"cpus\" can't be {}: a job needs at least 1 CPU", v.i));
+                out.cpus = v.i;
+            } else if (name == "memory") {
+                if (v.i <= 0) fail(file, f.value->pos, std::format("the field \"memory\" can't be {}: it is greater than 0 B", v.String()));
+                out.memory = v.i;
+            } else {
+                if (v.i <= 0) fail(file, f.value->pos, std::format("the field \"timeout\" can't be {}: it is greater than 0 s", v.String()));
+                out.timeout = v.i;
+            }
+        }
+        return out;
+    }
+
+    // The first configuration attribute an expression reads, and where.
+    static std::optional<std::pair<std::string, Pos>> configReadIn(const Expr& e) {
+        if (std::string d = dottedName(e); d.starts_with("config.")) return std::pair{d.substr(7), e.pos};
+        for (const auto& a : e.args) {
+            if (a) {
+                if (auto r = configReadIn(*a)) return r;
+            }
+        }
+        for (const auto& p : e.parts) {
+            if (p.expr) {
+                if (auto r = configReadIn(*p.expr)) return r;
+            }
+        }
+        for (const auto& en : e.entries) {
+            if (en.value) {
+                if (auto r = configReadIn(*en.value)) return r;
+            }
+        }
+        return std::nullopt;
+    }
+
+    // A host program's definition, as the task instance's configuration
+    // sees it: the attributes it reads are the task instance's (DSL-015,
+    // DSL-006), and a relative directory is an error unless it starts with
+    // ./ or ../, relative to the program's. Whether its
+    // directories exist is the machine's, when a job is staged.
+    void hostDirs(const HostDef& h) {
+        if (!h.stmt || !h.stmt->body) return;
+        std::function<void(const std::vector<Stmt>&)> walk = [&](const std::vector<Stmt>& stmts) {
+            for (const auto& s : stmts) {
+                if (s.kind == Stmt::Kind::switch_) {
+                    if (const Body* b = matchingCase(s, Scope(), h.file)) walk(b->stmts);
+                    continue;
+                }
+                if (s.kind != Stmt::Kind::assign || (s.target.size() != 1 || s.target[0] != "dirs")) continue;
+                Value v = eval(*s.value, Scope(), h.file, ValueType::ListOf(ValueType::Of(ValueType::Kind::string)));
+                for (const auto& d : v.items) {
+                    // Absolute, or relative to the program's directory (DSL-015).
+                    const std::string e = d.Plain();
+                    if (!std::filesystem::path(e).is_absolute() && !e.starts_with("./") && !e.starts_with("../")) {
+                        fail(h.file, s.value->pos, std::format("\"{}\" isn't an absolute directory, or one relative to the program's, as \"../share\"", e));
+                    }
+                }
+            }
+        };
+        walk(h.stmt->body->stmts);
     }
 
     // export <name> { field = value ... } (DSL-009): in a rule, it defines or
@@ -630,6 +775,17 @@ private:
         return d;
     }
 
+    // A job block's own resources block (DSL-014), kept for the job it
+    // declares; false for any other statement.
+    std::optional<ResourceFields> pendingResources_;
+    bool ownResources(const Stmt& f, const Scope& scope, const std::string& file) {
+        if (f.kind != Stmt::Kind::block || f.keyword != "resources") return false;
+        if (f.label) fail(file, f.pos, "a job's resources block names no kind: resources { cpus = 4 }");
+        if (pendingResources_) fail(file, f.pos, "a job has one resources block");
+        pendingResources_ = resourcesBlock(f, scope, file);
+        return true;
+    }
+
     // A job block (DSL-008).
     void job(const Stmt& s, const Scope& scope, RuleRun& run) {
         const std::string& file = run.def.file;
@@ -649,6 +805,7 @@ private:
         j.hosts = run.hosts;
         bool hasRun = false;
         for (const auto& f : s.body->stmts) {
+            if (ownResources(f, scope, file)) continue;
             if (f.kind != Stmt::Kind::assign || f.op != "=" || f.target.size() != 1) {
                 fail(file, f.pos, "a job block sets inputs, outputs and run, as inputs = [p]");
             }
@@ -690,6 +847,7 @@ private:
             }
         }
         if (!hasRun) fail(file, s.pos, "a job needs run, the command it executes");
+        if (pendingResources_) jobResources_[out_.jobs.size()] = *std::exchange(pendingResources_, std::nullopt);
         run.jobs.push_back(out_.jobs.size());
         out_.jobs.push_back(std::move(j));
     }
@@ -702,6 +860,7 @@ private:
         const auto& decls = cxx::Fields(kind);
         cxx::FieldValues fields;
         for (const auto& f : s.body->stmts) {
+            if (ownResources(f, scope, file)) continue;
             if (f.kind != Stmt::Kind::assign || f.op != "=" || f.target.size() != 1) {
                 fail(file, f.pos, std::format("a {} job sets its fields, as {} = ...", kind, decls.front().name));
             }
@@ -754,6 +913,26 @@ private:
             }
             return std::nullopt;
         };
+        ctx.config_name = config_->name;
+        // The files below a workspace directory, as glob("<dir>/**") finds
+        // them, without the output directory .jolt (CMAKE-001).
+        ctx.files_below = [this](const std::string& dir) {
+            namespace fs = std::filesystem;
+            std::vector<std::string> out;
+            fs::path base = dir.empty() || dir == "." ? ctx_.workspace : ctx_.workspace / dir;
+            std::error_code ec;
+            for (auto it = fs::recursive_directory_iterator(base, ec); !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
+                fs::file_status st = it->symlink_status(ec);
+                if (ec) break;
+                if (st.type() == fs::file_type::directory && it->path().filename() == ".jolt") {
+                    it.disable_recursion_pending();
+                    continue;
+                }
+                if (st.type() == fs::file_type::regular) out.push_back(fs::relative(it->path(), ctx_.workspace).generic_string());
+            }
+            std::sort(out.begin(), out.end());
+            return out;
+        };
         auto cmd = cxx::Translate(kind, fields, ctx);
         if (auto* e = std::get_if<std::string>(&cmd)) fail(file, s.pos, *e);
         auto& c = std::get<cxx::Command>(cmd);
@@ -770,11 +949,21 @@ private:
         j.id = std::format("{}{}#{}", prefix_, run.def.name, out_.jobs.size());
         j.tools = run.tools;
         j.hosts = run.hosts;
+        // The host programs the primitive runs, as cmake (CMAKE-001, DSL-015).
+        for (const auto& h : c.hosts) {
+            auto hostDef = hosts_(h);
+            if (!hostDef) fail(file, s.pos, std::format("{} needs the host program \"host.{}\", which isn't defined", kind, h));
+            hostDirs(*hostDef);
+            if (std::find(j.hosts.begin(), j.hosts.end(), h) == j.hosts.end()) j.hosts.push_back(h);
+        }
+        j.system_programs = std::move(c.system_programs);
+        j.steps = std::move(c.steps);
         j.inputs = std::move(c.inputs);
         j.outputs = std::move(c.outputs);
         j.run = std::move(c.run);
         j.fields = std::move(fields);
         j.language = c.language;
+        if (pendingResources_) jobResources_[out_.jobs.size()] = *std::exchange(pendingResources_, std::nullopt);
         run.jobs.push_back(out_.jobs.size());
         out_.jobs.push_back(std::move(j));
     }

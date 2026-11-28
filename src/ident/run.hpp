@@ -1,0 +1,31 @@
+// Running a program to read its output, as toolchain discovery does
+// (IDENT-001, CXX-005). The program is started directly, without a shell:
+// popen needs /bin/sh, which a sandboxed job doesn't have (SANDBOX-001).
+#pragma once
+
+#include <filesystem>
+#include <optional>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace jolt::ident {
+
+struct OutputOptions {
+    std::filesystem::path dir;  // its working directory; this process's if empty
+    std::vector<std::pair<std::string, std::string>> env;  // set in addition to this process's environment
+    bool with_stderr = true;    // stderr goes to the output too; otherwise to /dev/null
+    std::vector<std::string> unset;  // removed from the environment it gets
+};
+
+// The output of argv, with argv[0] found on PATH if it has no "/"; nothing
+// if it can't be started or exits with anything but 0. Its stdin is
+// /dev/null.
+std::optional<std::string> Output(const std::vector<std::string>& argv, const OutputOptions& opts = {});
+
+// The dynamic loader an ELF executable names, and the shared libraries it
+// loads, as the loader lists them (<loader> --list <exe>, which is what ldd
+// runs); nothing for a static executable or a file that isn't ELF.
+std::vector<std::filesystem::path> SharedLibraries(const std::filesystem::path& exe);
+
+}  // namespace jolt::ident

@@ -191,6 +191,75 @@ TEST(DSL003, S04_ListComprehensionFiltersAndMaps) {
               R"(["a.o", "c.o"])");
 }
 
+TEST(DSL003, S05_ListsAndMapsAreIndexed) {
+    Scope s;
+    s.Set("programs", ok(eval(R"(["protoc", "protoc-gen-cpp"])")));
+    s.Set("counts", ok(eval(R"({ a = 1, b = 2 })")));
+    EXPECT_EQ(ok(eval("programs[0]", s)).String(), R"("protoc")");
+    EXPECT_EQ(ok(eval("programs[1]", s)).String(), R"("protoc-gen-cpp")");
+    EXPECT_EQ(ok(eval(R"(counts["b"])", s)).String(), "2");
+}
+
+TEST(DSL003, S06_AnIndexPastTheEndOfAListIsAnError) {
+    Scope s;
+    s.Set("programs", ok(eval(R"(["protoc", "protoc-gen-cpp"])")));
+    auto e = err(eval("programs[2]", s, std::nullopt, "lib/jolt.build", 4));
+    EXPECT_EQ(e.path, "lib/jolt.build");
+    EXPECT_EQ(e.pos.line, 4);
+    EXPECT_NE(e.message.find("index 2"), std::string::npos) << e.message;
+    EXPECT_NE(e.message.find("length is 2"), std::string::npos) << e.message;
+}
+
+TEST(DSL003, S07_AKeyAMapDoesntHaveIsAnError) {
+    Scope s;
+    s.Set("counts", ok(eval(R"({ a = 1, b = 2 })")));
+    auto e = err(eval(R"(counts["c"])", s, std::nullopt, "lib/jolt.build", 4));
+    EXPECT_EQ(e.pos.line, 4);
+    EXPECT_NE(e.message.find(R"(no key "c")"), std::string::npos) << e.message;
+    EXPECT_NE(e.message.find(R"("a", "b")"), std::string::npos) << e.message;
+}
+
+TEST(DSL003, S08_AMapComprehensionBuildsAMapFromAList) {
+    Scope s;
+    s.Set("programs", ok(eval(R"(["protoc", "protoc-gen-cpp", "README"])")));
+    EXPECT_EQ(ok(eval(R"({for p in programs if p != "README": p = "bin/${p}"})", s)).String(),
+              R"({ protoc = "bin/protoc", protoc-gen-cpp = "bin/protoc-gen-cpp" })");
+}
+
+TEST(DSL003, S09_TwoEqualKeysInAMapComprehensionAreAnError) {
+    auto e = err(eval(R"({for f in ["a.c", "a.h"]: replace(f, ".h", ".c") = f})", Scope(), std::nullopt, "lib/jolt.build", 6));
+    EXPECT_EQ(e.pos.line, 6);
+    EXPECT_NE(e.message.find(R"("a.c")"), std::string::npos) << e.message;
+}
+
+TEST(DSL003, IndexesChainWithMembersAndCalls) {
+    Scope s;
+    s.Set("deps", ok(eval(R"({ cmake = { prefix = ["p1", "p2"] } })")));
+    EXPECT_EQ(ok(eval("deps.cmake.prefix[1]", s)).String(), R"("p2")");
+    EXPECT_EQ(ok(eval(R"(split("a,b", ",")[1])", s)).String(), R"("b")");
+    EXPECT_EQ(ok(eval(R"([["x"]][0][0])", s)).String(), R"("x")");
+    // An index binds tighter than operators.
+    EXPECT_EQ(ok(eval(R"(["a"] + [["b"]][0])", s)).String(), R"(["a", "b"])");
+    EXPECT_EQ(ok(eval(R"(!([true][0]))", s)).String(), "false");
+}
+
+TEST(DSL003, IndexesCheckTheirTypes) {
+    Scope s;
+    s.Set("l", ok(eval(R"(["a"])")));
+    s.Set("m", ok(eval(R"({ a = 1 })")));
+    EXPECT_NE(err(eval(R"(l["a"])", s)).message.find("a list's index is an int"), std::string::npos);
+    EXPECT_NE(err(eval("m[0]", s)).message.find("a map's key is a string"), std::string::npos);
+    EXPECT_NE(err(eval(R"("abc"[0])", s)).message.find("only a list or a map can be indexed"), std::string::npos);
+    EXPECT_NE(err(eval(R"({ }["a"])", s)).message.find("it is empty"), std::string::npos);
+}
+
+TEST(DSL003, MapComprehensionsCheckTheirKeysAndOrderThem) {
+    EXPECT_EQ(ok(eval(R"({for x in ["b", "a"]: x = x})")).String(), R"({ a = "a", b = "b" })");
+    EXPECT_EQ(ok(eval(R"({for x in []: x = x})")).String(), "{}");
+    EXPECT_NE(err(eval(R"({for x in [1, 2]: x = x})")).message.find("a map's key is a string, found int"), std::string::npos);
+    EXPECT_NE(err(eval(R"({for x in "ab": x = x})")).message.find("needs a list"), std::string::npos);
+}
+
 // ---- DSL-003 rules
 
 TEST(DSL003, GlobNeverFollowsSymbolicLinks) {
@@ -282,4 +351,60 @@ TEST(DSL003, EvaluationIsTheSameEveryTime) {
     for (int k = 0; k < 5; ++k) {
         EXPECT_EQ(ok(eval(R"(glob("src/**/*.cpp"))", Scope(), std::nullopt, "lib/jolt.build", 2, ws.root)).String(), first);
     }
+}
+
+namespace {
+
+std::variant<Value, EvalError> evalIn(const std::string& text, const Config& c, std::set<std::string>& reads) {
+    Parsed p = parseExpr(text);
+    if (!p.expr) return EvalError{"lib/jolt.build", {}, "parse failed"};
+    EvalContext ctx("lib/jolt.build");
+    ctx.config = &c;
+    ctx.config_reads = &reads;
+    return Evaluate(*p.expr, Scope(), ctx);
+}
+
+Config boardConfig() {
+    Config c;
+    c.name = "c";
+    c.attrs["os"] = Value::String("linux");
+    c.attrs["arch"] = Value::String("amd64");
+    c.attrs["toolchain"] = Value::String("gcc");
+    c.attrs["toolchain.version"] = Value::String("16");
+    c.attrs["board"] = Value::String("stm32f4");
+    return c;
+}
+
+}  // namespace
+
+TEST(DSL006, EveryAttributeReadIsRecorded) {
+    Config c = boardConfig();
+    std::set<std::string> reads;
+    EXPECT_EQ(ok(evalIn(R"("BOARD_${config.board}")", c, reads)).Plain(), "BOARD_stm32f4");
+    EXPECT_EQ(ok(evalIn("config.toolchain.version", c, reads)).Plain(), "16");
+    EXPECT_EQ(reads, (std::set<std::string>{"board", "toolchain.version"}));
+}
+
+TEST(DSL006, AnAttributeNotReadIsNotRecorded) {
+    Config c = boardConfig();
+    std::set<std::string> reads;
+    ok(evalIn("config.os == \"linux\" ? 1 : 2", c, reads));
+    EXPECT_EQ(reads, (std::set<std::string>{"os"}));
+}
+
+TEST(DSL014, SizeLiteralsAreBinary) {
+    EXPECT_EQ(ok(eval("512 B")), Value::Size(512));
+    EXPECT_EQ(ok(eval("1 KiB")), Value::Size(1024));
+    EXPECT_EQ(ok(eval("512 MiB")), Value::Size(512LL << 20));
+    EXPECT_EQ(ok(eval("12 GiB")), Value::Size(12LL << 30));
+    EXPECT_EQ(ok(eval("2 TiB")), Value::Size(2LL << 40));
+    for (const char* d : {"1 KB", "1 MB", "12 GB", "1 TB"}) EXPECT_NE(err(eval(d)).message.find(": use "), std::string::npos) << d;
+    EXPECT_NE(err(eval("1 MB")).message.find("1 MB: use 1 MiB"), std::string::npos);
+}
+
+TEST(DSL014, DurationLiterals) {
+    EXPECT_EQ(ok(eval("90 s")), Value::Duration(90));
+    EXPECT_EQ(ok(eval("30 min")), Value::Duration(1800));
+    EXPECT_EQ(ok(eval("2 h")), Value::Duration(7200));
+    EXPECT_NE(err(eval("30 m")).message.find("30 m: use 30 min"), std::string::npos);
 }

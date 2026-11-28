@@ -19,6 +19,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <ctime>
 #include <format>
 #include <fstream>
@@ -192,6 +193,7 @@ public:
     std::optional<Inspection> TakeInspection() { return inspectFound_ ? std::optional<Inspection>(std::move(inspection_)) : std::nullopt; }
 
     SessionResult Run() {
+        started_at_ = opts_.started.value_or(std::chrono::steady_clock::now());
         SessionResult res;
         auto found = FindWorkspace(opts_.cwd, opts_.cwd.string());
         if (auto* e = std::get_if<std::string>(&found)) return early(2, *e);
@@ -225,6 +227,7 @@ public:
         executor_ = std::make_unique<Executor>(
             root_, *cache_, *cpus_, [this](const std::string& n) { return waitFor(hosts_, n); },
             [this](const std::string& text) { emit(0, text); }, [this](const std::string& line) { emit(2, line + "\n"); });
+        if (inspect_) executor_->KeepIndexUnchanged();  // ENGINE-009
         if (opts_.logs && !inspect_ && !list_) openLog();
         // .jolt/out holds only the requested artifacts of this build (ENGINE-004).
         if (!inspect_ && !list_) {
@@ -301,10 +304,31 @@ public:
             res.notes = notes_;
         }
         res.exit_code = res.report.succeeded ? 0 : 1;
+        // The build's last line, with its total time if a job's command
+        // started (ENGINE-006).
+        bool executed;
+        {
+            std::lock_guard lock(logMu_);
+            executed = !started_.empty();
+        }
+        res.summary = summary(res, executed ? std::optional(std::chrono::steady_clock::now() - started_at_) : std::nullopt);
+        if (!res.summary.empty()) logOnly(res.summary + "\n");
         return res;
     }
 
 private:
+    std::chrono::steady_clock::time_point started_at_;  // when jolt build started (ENGINE-006)
+
+    // "build succeeded in <time>", "build failed in <time>: <counts>" or,
+    // without a time, "build failed: <counts>" (ENGINE-003, ENGINE-006).
+    static std::string summary(const SessionResult& r, std::optional<std::chrono::steady_clock::duration> took) {
+        std::string in = took ? " in " + TotalTimeText(*took) : std::string();
+        if (r.exit_code == 0) return took ? "build succeeded" + in : std::string();
+        if (r.exit_code == 2) return {};
+        return std::format("build failed{}: {} succeeded, {} failed, {} cancelled", in, r.report.succeeded_jobs, r.report.failed_jobs,
+                           r.report.cancelled_jobs);
+    }
+
     struct Instance {
         InstanceInfo info;
         JobId job = 0;
@@ -646,6 +670,7 @@ private:
         SessionResult r;
         r.exit_code = code;
         r.errors.push_back(std::move(err));
+        r.summary = summary(r, std::nullopt);  // no job has run yet
         return r;
     }
 
@@ -752,6 +777,15 @@ private:
     }
 
     void startDiscovery() {
+        // Jobs start as they are added: until every discovery job below is,
+        // the recipes count as being parsed, so that a component can't miss
+        // a class in the rules directory because its job wasn't added yet
+        // (DSL-010).
+        parsingStarted();
+        struct Done {
+            Session* s;
+            ~Done() { s->parsingDone(); }
+        } done{this};
         DiscoverOptions o;
         o.root = root_;
         o.exclude = std::set<std::string>(settings_.exclude.begin(), settings_.exclude.end());
@@ -1071,6 +1105,7 @@ private:
                 if (auto* e = std::get_if<dsl::Error>(&declared)) return e->String();
                 const auto& ps = std::get<std::vector<dsl::ParamDecl>>(declared);
                 if (std::any_of(ps.begin(), ps.end(), [](const dsl::ParamDecl& p) { return !p.default_value; })) continue;
+                if (absentIn(*def, *std::get<const dsl::Config*>(cfg))) continue;  // not in this configuration (DSL-013)
                 auto res = resolve(ctx, *def, {}, *std::get<const dsl::Config*>(cfg), nullptr, n);
                 if (!res.error.empty()) return res.error;
             }
@@ -1083,12 +1118,28 @@ private:
         std::string error;
     };
 
+    // Why a task doesn't exist in a configuration, if it doesn't: a class or
+    // component generates it in a case of a switch that doesn't apply there
+    // (DSL-013).
+    std::optional<std::string> absentIn(const dsl::TaskDef& def, const dsl::Config& cfg) {
+        if (def.guards.empty()) return std::nullopt;
+        dsl::EvalContext ectx{def.file, root_, nullptr};
+        auto holds = dsl::GuardsHold(def.guards, cfg, ectx);
+        if (auto* e = std::get_if<dsl::Error>(&holds)) return e->String();
+        if (std::get<bool>(holds)) return std::nullopt;
+        const dsl::Guard& g = def.guards.back();
+        return std::format("the task \"{}\" doesn't exist in the configuration \"{}\": {} generates it only where a case of the switch in {} line {} "
+                           "applies",
+                           def.name, cfg.name, definedAt(def), g.file, g.stmt->pos.line);
+    }
+
     // Binds the task's parameters, names the task instance, and adds the job
     // that instantiates it unless it exists. parent is the requiring
     // instance, if any.
     Resolved resolve(JobContext& ctx, const dsl::TaskDef& def, const std::vector<dsl::Binding>& bindings,
                                                    const dsl::Config& cfg, const Instance* parent, const std::string& root,
                                                    bool requested = false) {
+        if (auto why = absentIn(def, cfg)) return Resolved{{}, *why};
         dsl::EvalContext ectx{def.file, root_, nullptr};
         auto bound = dsl::BindParams(def, bindings, cfg, ectx);
         if (auto* e = std::get_if<dsl::Error>(&bound)) return Resolved{{}, e->String()};
@@ -1661,6 +1712,7 @@ private:
                 if (auto* e = std::get_if<std::string>(&c)) return std::format("{}:{}:{}: {}", d.file, d.pos.line, d.pos.col, *e);
                 dc = std::get<const dsl::Config*>(c);
             }
+            if (auto why = absentIn(*depDef, *dc)) return std::format("{}:{}:{}: {}", d.file, d.pos.line, d.pos.col, *why);
             std::string root;
             bool depRequested;
             {
@@ -1684,7 +1736,6 @@ private:
             std::lock_guard lock(mu_);
             auto& inst = instances_.at(name);
             for (const auto& d : resolved) inst.dep_entries.emplace_back(d.name, d.private_);
-            for (const auto& r : reads) inst.reads.emplace_back(r, cfg.attrs.at(r));
         }
         std::map<std::string, dsl::ArtifactFields> depArtifacts, passedUp;
         std::map<std::string, std::string> staged, passedOrigins;  // by StagedKey (CXX-001)
@@ -1760,6 +1811,8 @@ private:
         {
             std::lock_guard lock(mu_);
             auto& inst = instances_.at(name);
+            // Also those of its rules and host programs (DSL-006, DSL-015).
+            for (const auto& r : reads) inst.reads.emplace_back(r, cfg.attrs.at(r));
             inst.info.jobs = te.jobs;
             inst.info.env = te.env;
             inst.exports = te.exports;
@@ -1873,6 +1926,15 @@ std::string StatusText(const BuildStatus& s, std::size_t width) {
     if (!s.longest.empty()) t += std::format(" | {} {:.0f} s", s.longest, s.longest_seconds);
     if (t.size() > width) t.resize(width);
     return t;
+}
+
+std::string TotalTimeText(std::chrono::duration<double> d) {
+    double s = std::max(0.0, d.count());
+    if (s < 10) return std::format("{:.1f} s", std::floor(s * 10) / 10);
+    auto whole = static_cast<long long>(s);
+    if (whole < 60) return std::format("{} s", whole);
+    if (whole < 3600) return std::format("{} min {} s", whole / 60, whole % 60);
+    return std::format("{} h {} min", whole / 3600, whole % 3600 / 60);
 }
 
 ListResult ListTasks(const SessionOptions& opts) {

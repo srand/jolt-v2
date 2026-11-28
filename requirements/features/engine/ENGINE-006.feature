@@ -114,3 +114,44 @@ Feature: Show build progress and the output of jobs, and keep their logs
     When the user runs "jolt build lib" without -v
     Then the terminal shows no fingerprint
     And the jolt.log of the build's directory in .jolt/log has the fingerprints, lookup results and commands of the debug level
+
+  @ENGINE-006-S17
+  Scenario: A build that executed a job ends with its total time
+    Given compiling "a.o" and "b.o" isn't in the cache
+    And the build takes 80.4 seconds from the start of "jolt build lib"
+    When the user runs "jolt build lib" in "ws"
+    Then the last line of the output is "build succeeded in 1 min 20 s"
+    And it is also the last line of the build's jolt.log
+
+  @ENGINE-006-S18
+  Scenario: A build of cache hits prints no total time
+    Given "jolt build lib" has succeeded in "ws"
+    When the user runs "jolt build lib" in "ws" again
+    Then the output has no line starting with "build succeeded in"
+
+  @ENGINE-006-S19
+  Scenario: A failed build's summary has the total time
+    Given compiling "b.o" fails
+    And the build takes 12.3 seconds from the start of "jolt build lib"
+    When the user runs "jolt build lib" in "ws"
+    Then the last line of the output starts with "build failed in 12 s: "
+    And it goes on with the numbers of succeeded, failed and cancelled jobs
+
+  @ENGINE-006-S20
+  Scenario: A failed build in which no job executed has no total time
+    Given "lib/jolt.build" reads a configuration attribute that "linux-amd64-gcc" doesn't define
+    When the user runs "jolt build lib" in "ws"
+    Then the last line of the output starts with "build failed: "
+
+  @ENGINE-006-S21
+  Scenario Outline: The total time is written in the largest units that fit
+    Given the build takes <seconds> seconds and executes a job
+    When the build succeeds
+    Then the last line of the output is "build succeeded in <time>"
+
+    Examples:
+      | seconds | time       |
+      | 4.25    | 4.2 s      |
+      | 42.7    | 42 s       |
+      | 80.4    | 1 min 20 s |
+      | 3725.0  | 1 h 2 min  |

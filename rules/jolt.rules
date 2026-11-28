@@ -1,0 +1,35 @@
+# The programs Jolt's unit tests use from the machine (DSL-015): a shell, for
+# the commands of the jobs their recipes declare, and nix-store, which
+# discovering a Nix toolchain asks for its store paths (CXX-005). Without the
+# Nix daemon it reads the store's database directly, read-only, and needs the
+# directories below; /nix/store/.links stays empty unless the store is
+# optimised. Everything else the tests run is the test program itself
+# (tests/sandbox/helper.hpp).
+host sh
+
+host nix-store {
+  dirs = [
+    "/nix/var/nix/db",
+    "/nix/var/nix/temproots",
+    "/nix/var/nix/gcroots",
+    "/nix/var/nix/profiles/per-user",
+    "/nix/store/.links",
+  ]
+}
+
+# Runs Jolt's unit tests, the program jolt.tests builds. The job fails if a
+# test fails; gtest_filter selects tests as googletest's --gtest_filter does.
+rule jolt.unittests {
+  param gtest_filter: string = "*"
+  tool tests = task jolt.tests
+  use host.sh
+  use host.nix-store
+  job {
+    outputs = ["report.xml"]
+    # Some tests run jobs side by side.
+    resources { cpus = 4 }
+    run = ["${tests}", "--gtest_brief=1", "--gtest_filter=${gtest_filter}", "--gtest_output=xml:${out}/report.xml"]
+  }
+  # The report is the requested artifact, so that the job runs (ENGINE-004).
+  export report { files = outputs(".xml") }
+}

@@ -9,12 +9,18 @@
     "The workspace contains a jolt.workspace file at its root."
   ],
   "rules": [
-    "The language has no user-defined functions, no recursion and no while loop; the only loops are for each over a list and list comprehensions over a list, so evaluation always finishes.",
+    "The language has no user-defined functions, no recursion and no while loop; the only loops are for each over a list, and list and map comprehensions over a list, so evaluation always finishes.",
     "Evaluation can't read files except through glob, can't use the network, and can't read the clock or random numbers.",
     "glob returns matching paths sorted, never follows symbolic links, and its result is an influence of every job of the task that called it.",
     "Evaluation can't read environment variables. A task's env list names the variables passed into its jobs; only those are passed, and their values are influences.",
-    "The built-in operations are: list concatenation +, x in list, cond ? a : b, ==, !=, &&, ||, !, string interpolation, the string functions join, replace, starts_with, ends_with and split, the list comprehension [for x in xs if cond: expr], filter_ext, unique and sorted.",
-    "Evaluating the same recipe with the same parameters, configuration and glob results gives the same result on Linux, macOS and Windows."
+    "The built-in operations are: list concatenation +, x in list, cond ? a : b, ==, !=, &&, ||, !, string interpolation, indexing xs[i] and m[k], the string functions join, replace, starts_with, ends_with and split, the list comprehension [for x in xs if cond: expr], the map comprehension {for x in xs if cond: key = value}, filter_ext, unique and sorted.",
+    "Evaluating the same recipe with the same parameters, configuration and glob results gives the same result on Linux, macOS and Windows.",
+    "xs[i] is the element of the list xs at the int i, counting from 0. An index that is negative, or not less than the list's length, is an evaluation error naming the index, the list's length and the location of the index.",
+    "m[k] is the value of the map m at the string k. A key the map doesn't have is an evaluation error naming the key, the keys the map has and the location of the index.",
+    "Indexing a value that isn't a list or a map, a list with anything but an int, or a map with anything but a string, is an evaluation error naming the types and the location of the index.",
+    "An index binds tighter than every operator and applies left to right with member access and calls, as in deps.cmake.prefix[0] and outputs(\".a\")[0]. Brackets right after a name hold attributes when their first entry is key = value, as task protoc [config = exec] (DSL-008), and an index otherwise.",
+    "{for x in xs if cond: key = value} is a map comprehension: for each element x of the list xs for which cond holds (the if part may be left out), it has the entry key = value. Unlike a key in a map literal, key is an expression, evaluated with x bound, that must give a string; anything else is an evaluation error naming its type and location. Its entries are ordered by key, like any map's. Two elements that give the same key are an evaluation error naming the key and the location of the comprehension.",
+    "The canonical format (DSL-017) writes an index without spaces, as xs[0], and a map comprehension on one line as {for x in xs if cond: key = value}, or with its for part, its if part and its entry each on their own line when it doesn't fit, as it writes list comprehensions."
   ],
   "invariants": [
     "IDENT-INV-001"
@@ -23,7 +29,12 @@
     "DSL-003-S01",
     "DSL-003-S02",
     "DSL-003-S03",
-    "DSL-003-S04"
+    "DSL-003-S04",
+    "DSL-003-S05",
+    "DSL-003-S06",
+    "DSL-003-S07",
+    "DSL-003-S08",
+    "DSL-003-S09"
   ],
   "contracts": [],
   "decisions": [

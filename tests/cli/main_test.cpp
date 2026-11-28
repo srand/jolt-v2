@@ -86,3 +86,24 @@ TEST(CLI, ENGINE006_S05_TheStatusLineFitsTheTerminal) {
     EXPECT_EQ(t, "12 succeeded, 3 cached, 4 running, 20 waiting, 1 failed | lib:debug=false@linux-amd64-gcc cxx.compile a.o 3 s");
     EXPECT_EQ(jolt::engine::StatusText(s, 80).size(), 80u);
 }
+
+TEST(CLI, ENGINE006_S21_TheTotalTimeIsWrittenInTheLargestUnitsThatFit) {
+    using jolt::engine::TotalTimeText;
+    using S = std::chrono::duration<double>;
+    EXPECT_EQ(TotalTimeText(S(4.25)), "4.2 s");
+    EXPECT_EQ(TotalTimeText(S(42.7)), "42 s");
+    EXPECT_EQ(TotalTimeText(S(80.4)), "1 min 20 s");
+    EXPECT_EQ(TotalTimeText(S(3725.0)), "1 h 2 min");
+}
+
+TEST(CLI, ENGINE006_TheTotalTimeIsRoundedDown) {
+    using jolt::engine::TotalTimeText;
+    using S = std::chrono::duration<double>;
+    EXPECT_EQ(TotalTimeText(S(0.04)), "0.0 s");
+    EXPECT_EQ(TotalTimeText(S(9.99)), "9.9 s");
+    EXPECT_EQ(TotalTimeText(S(10.0)), "10 s");
+    EXPECT_EQ(TotalTimeText(S(59.9)), "59 s");
+    EXPECT_EQ(TotalTimeText(S(60.0)), "1 min 0 s");
+    EXPECT_EQ(TotalTimeText(S(3599.9)), "59 min 59 s");
+    EXPECT_EQ(TotalTimeText(S(3600.0)), "1 h 0 min");
+}

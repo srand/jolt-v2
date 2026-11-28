@@ -4,18 +4,24 @@
 #include "cli/clean.hpp"
 #include "cli/main.hpp"
 #include "engine/session.hpp"
+#include "sandbox/helper.hpp"
 #include "sandbox/sandbox.hpp"
 
+#include <gopp/archive/tar.hpp>
 #include <gopp/bytes.hpp>
+#include <gopp/io.hpp>
 
 #include <gtest/gtest.h>
 
+#include <chrono>
 #include <cstdlib>
+#include <cstring>
 #include <ctime>
 #include <format>
 #include <filesystem>
 #include <fstream>
 #include <mutex>
+#include <regex>
 #include <sstream>
 
 using namespace jolt::engine;
@@ -91,9 +97,11 @@ config linux-amd64-gcc {
         return ss.str();
     }
     int verbosity = 0;
+    std::optional<std::chrono::steady_clock::time_point> started;  // when jolt build started, if not now
     SessionResult run(std::vector<std::string> requests, bool force = false, std::string salt = {}) {
         printed.clear();
         SessionOptions o;
+        o.started = started;
         o.verbosity = verbosity;
         o.force = force;
         o.salt = std::move(salt);
@@ -321,24 +329,38 @@ TEST_F(NeededTest, ENGINE008_S05_SaltAndForceTogether) {
 }
 
 TEST_F(NeededTest, DSL008_S13_AJobOutputsAWholeDirectory) {
-    // A tarball whose entries are below sdk/.
-    fs::create_directories(ws.parent_path() / "tree/sdk/sub");
-    std::ofstream(ws.parent_path() / "tree/sdk/a.txt") << "alpha\n";
-    std::ofstream(ws.parent_path() / "tree/sdk/sub/b.txt") << "beta\n";
-    fs::create_directories(ws / "sdk");
-    std::string tar = "tar -cf '" + (ws / "sdk/sdk.tar").string() + "' -C '" + (ws.parent_path() / "tree").string() + "' sdk";
-    ASSERT_EQ(std::system(tar.c_str()), 0);
+    // A tarball whose entries are below sdk/, unpacked by the test program
+    // (sandbox/helper.hpp).
+    {
+        namespace tar = gopp::tar;
+        auto buf = gopp::make_ptr<gopp::bytes::Buffer>();
+        auto tw = tar::NewWriter(buf);
+        for (auto [name, text] : {std::pair{"sdk/", ""}, std::pair{"sdk/a.txt", "alpha\n"}, std::pair{"sdk/sub/", ""},
+                                  std::pair{"sdk/sub/b.txt", "beta\n"}}) {
+            tar::Header h;
+            h.Name = gopp::string(name);
+            h.Typeflag = std::string_view(name).ends_with('/') ? tar::TypeDir : tar::TypeReg;
+            h.Mode = h.Typeflag == tar::TypeDir ? 0755 : 0644;
+            h.Size = static_cast<gopp::int64>(std::strlen(text));
+            ASSERT_FALSE(tw->WriteHeader(h));
+            ASSERT_FALSE(gopp::io::WriteString(*tw, text).second);
+        }
+        ASSERT_FALSE(tw->Close());
+        fs::create_directories(ws / "sdk");
+        std::ofstream(ws / "sdk/sdk.tar", std::ios::binary) << gopp::asStringView(buf->Bytes());
+    }
+    jolt::testing::HelperOnPath();  // host jolttest
     write("build/rules/unpack.rules", R"(host sh
-host tar
+host jolttest
 
 rule unpack {
   param tarball: path
-  use host.tar
+  use host.jolttest
   use host.sh
   job {
     inputs  = [tarball]
     outputs = ["sdk/"]
-    run     = ["${host.tar}", "-xf", tarball, "-C", "${out}"]
+    run     = ["${host.jolttest}", "__jolt-test", "untar", tarball, "${out}"]
   }
   job {
     inputs  = outputs("/")
@@ -664,4 +686,57 @@ TEST_F(NeededTest, ENGINE006_AJobWaitingForCpusIsWaitingNotRunning) {
     std::string all;
     for (const auto& s : seen) all += std::format("[{} run {} wait {} ok] ", s.running, s.waiting, s.succeeded);
     EXPECT_TRUE(waited) << all;
+}
+
+// The last line of the latest build's jolt.log.
+static std::string lastLogLine(const fs::path& ws) {
+    std::ifstream latest(ws / ".jolt/log/latest");
+    std::string id;
+    latest >> id;
+    std::ifstream log(ws / ".jolt/log" / id / "jolt.log");
+    std::string line, last;
+    while (std::getline(log, line)) last = line;
+    return last;
+}
+
+TEST_F(NeededTest, ENGINE006_S17_ABuildThatExecutedAJobEndsWithItsTotalTime) {
+    started = std::chrono::steady_clock::now() - std::chrono::milliseconds(80400);
+    auto r = run({"app"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    // 80.4 s before the build, and the build's own fraction of a second.
+    EXPECT_TRUE(std::regex_match(r.summary, std::regex("build succeeded in 1 min 2[01] s"))) << r.summary;
+    EXPECT_EQ(lastLogLine(ws), r.summary);
+}
+
+TEST_F(NeededTest, ENGINE006_S18_ABuildOfCacheHitsPrintsNoTotalTime) {
+    ASSERT_EQ(run({"app"}).exit_code, 0);
+    auto r = run({"app"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    EXPECT_EQ(r.summary, "");
+    EXPECT_EQ(printed.find("build succeeded in"), std::string::npos) << printed;
+    EXPECT_EQ(lastLogLine(ws).find("build succeeded in"), std::string::npos);
+}
+
+TEST_F(NeededTest, ENGINE006_S19_AFailedBuildsSummaryHasTheTotalTime) {
+    write("build/rules/fail.rules", R"(rule fail {
+  use host.sh
+  job {
+    outputs = ["x"]
+    run     = ["${host.sh}", "-c", "exit 1"]
+  }
+  export archive { files = outputs("") }
+}
+)");
+    write("lib/jolt.build", "task lib {\n  use rule.fail\n}\n");
+    auto r = run({"app"});
+    ASSERT_EQ(r.exit_code, 1);
+    EXPECT_TRUE(std::regex_match(r.summary, std::regex("build failed in [0-9.]+ s: [0-9]+ succeeded, 1 failed, [0-9]+ cancelled"))) << r.summary;
+    EXPECT_EQ(lastLogLine(ws), r.summary);
+}
+
+TEST_F(NeededTest, ENGINE006_S20_AFailedBuildInWhichNoJobExecutedHasNoTotalTime) {
+    write("lib/jolt.build", "task lib {\n  use rule.compile\n  x = config.board\n}\n");
+    auto r = run({"app"});
+    ASSERT_EQ(r.exit_code, 1);
+    EXPECT_TRUE(std::regex_match(r.summary, std::regex("build failed: [0-9]+ succeeded, [0-9]+ failed, [0-9]+ cancelled"))) << r.summary;
 }

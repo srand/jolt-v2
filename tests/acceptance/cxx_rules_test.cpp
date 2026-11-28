@@ -4,12 +4,13 @@
 #include "builtin/builtin.hpp"
 #include "dsl/format.hpp"
 #include "dsl/parser.hpp"
+#include "acceptance/elf.hpp"
 #include "engine/session.hpp"
+#include "ident/run.hpp"
 
 #include <gtest/gtest.h>
 
-#include <array>
-#include <cstdio>
+#include <algorithm>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -19,6 +20,13 @@ using namespace jolt::engine;
 namespace fs = std::filesystem;
 
 namespace {
+
+std::string readFile(const fs::path& p) {
+    std::ifstream f(p, std::ios::binary);
+    std::stringstream ss;
+    ss << f.rdbuf();
+    return ss.str();
+}
 
 class CxxRulesTest : public ::testing::Test {
 protected:
@@ -94,15 +102,17 @@ config linux-amd64-gcc {
         fs::create_directories((ws / rel).parent_path());
         std::ofstream(ws / rel, std::ios::binary) << text;
     }
-    static std::string runProgram(const fs::path& p) { return shell("env -u LD_LIBRARY_PATH '" + p.string() + "'"); }
-    static std::string shell(const std::string& cmd) {
-        std::string out;
-        if (FILE* f = ::popen(cmd.c_str(), "r")) {
-            std::array<char, 256> buf;
-            while (std::size_t n = std::fread(buf.data(), 1, buf.size(), f)) out.append(buf.data(), n);
-            ::pclose(f);
-        }
-        return out;
+    // Its output, run without LD_LIBRARY_PATH, so that it finds its
+    // libraries by itself.
+    static std::string runProgram(const fs::path& p) {
+        jolt::ident::OutputOptions o;
+        o.unset = {"LD_LIBRARY_PATH"};
+        return jolt::ident::Output({p.string()}, o).value_or("");
+    }
+    static std::string joined(const std::vector<std::string>& v) {
+        std::string s;
+        for (const auto& x : v) s += (s.empty() ? "" : "\n") + x;
+        return s;
     }
     SessionResult run(std::vector<std::string> requests, bool jobs) {
         printed.clear();
@@ -180,8 +190,8 @@ TEST_F(CxxRulesTest, CXX002_S02_ASharedLibraryIsBuiltWhenSharedIsTrue) {
     for (const auto* c : jobs(lib, "cxx.compile")) EXPECT_NE(args(*c).find(" -fPIC "), std::string::npos) << args(*c);
     fs::path so = ws / ".jolt/out/linux-amd64-gcc/lib/shared/liblib.so";
     ASSERT_TRUE(fs::is_regular_file(so));
-    std::string soname = shell("readelf -d '" + so.string() + "' | grep SONAME");
-    EXPECT_NE(soname.find("[liblib.so]"), std::string::npos) << soname;
+    std::string soname = joined(jolt::testing::DynamicStrings(readFile(so), 14));  // DT_SONAME
+    EXPECT_EQ(soname, "liblib.so");
 }
 
 TEST_F(CxxRulesTest, CXX002_S04_DependentsGetTheExportedIncludePathsAndDefines) {
@@ -356,9 +366,10 @@ TEST_F(CxxRulesTest, CXX003_S02_SharedLibrariesArePlacedBesideTheExecutable) {
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
     fs::path bin = ws / ".jolt/out/linux-amd64-gcc/app/bin";
     EXPECT_EQ(filesIn(bin), (std::vector<std::string>{"app", "libnet.so", "libutil.so", "libzip.so"}));
-    std::string runpath = shell("readelf -d '" + (bin / "app").string() + "' | grep -E 'RUNPATH|RPATH'");
+    std::string app = readFile(bin / "app");
+    std::string runpath = joined(jolt::testing::DynamicStrings(app, 29)) + joined(jolt::testing::DynamicStrings(app, 15));  // DT_RUNPATH, DT_RPATH
     // $ORIGIN first; a toolchain's linker may add its own directories after it.
-    EXPECT_TRUE(runpath.find("[$ORIGIN]") != std::string::npos || runpath.find("[$ORIGIN:") != std::string::npos) << runpath;
+    EXPECT_TRUE(runpath == "$ORIGIN" || runpath.starts_with("$ORIGIN:")) << runpath;
 }
 
 TEST_F(CxxRulesTest, CXX003_S03_TheExecutableRunsFromJoltOutWithoutSettings) {
@@ -409,13 +420,6 @@ void fileLib(const std::function<void(const std::string&, const std::string&)>& 
     write("lib/a.cpp", "const char* where() { return __FILE__; }\n");
 }
 
-std::string readFile(const fs::path& p) {
-    std::ifstream f(p, std::ios::binary);
-    std::stringstream ss;
-    ss << f.rdbuf();
-    return ss.str();
-}
-
 }  // namespace
 
 TEST_F(CxxRulesTest, CXX001_S01_DebugInfoAndFileUseTheFixedWorkspacePath) {
@@ -426,7 +430,7 @@ TEST_F(CxxRulesTest, CXX001_S01_DebugInfoAndFileUseTheFixedWorkspacePath) {
     EXPECT_NE(archive.find("/jolt/ws/lib/a.cpp"), std::string::npos);
     EXPECT_EQ(archive.find(ws.string()), std::string::npos) << "the real workspace path is embedded";
     EXPECT_EQ(archive.find(cache.string()), std::string::npos) << "the real job directories are embedded";
-    std::string info = shell("readelf --debug-dump=info '" + (ws / ".jolt/out/linux-amd64-gcc/lib/archive/liblib.a").string() + "' 2>/dev/null");
+    std::string info = jolt::testing::DebugSections(readFile(ws / ".jolt/out/linux-amd64-gcc/lib/archive/liblib.a"));
     EXPECT_NE(info.find("/jolt/ws/lib"), std::string::npos) << "DW_AT_comp_dir or DW_AT_name";
 }
 
@@ -479,8 +483,8 @@ TEST_F(CxxRulesTest, CXX001_S03_DependencyPathsAreMappedToo) {
     write("app/main.cpp", "#include \"lib/lib.h\"\nint main() { return twice(a()) - 2; }\n");
     auto r = run({"app"}, true);
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
-    std::string info = shell("readelf --debug-dump=line '" + (ws / ".jolt/out/linux-amd64-gcc/app/bin/app").string() + "' 2>/dev/null");
-    EXPECT_NE(info.find("/jolt/deps/linux-amd64-gcc/lib/headers/include"), std::string::npos) << info.substr(0, 3000);
+    std::string info = jolt::testing::DebugSections(readFile(ws / ".jolt/out/linux-amd64-gcc/app/bin/app"));
+    EXPECT_NE(info.find("/jolt/deps/linux-amd64-gcc/lib/headers/include"), std::string::npos) << "in the debug information";
     std::string bytes = readFile(ws / ".jolt/out/linux-amd64-gcc/app/bin/app");
     EXPECT_EQ(bytes.find(ws.string()), std::string::npos) << "the real workspace path is embedded";
     EXPECT_EQ(bytes.find(cache.string()), std::string::npos) << "the real job directories are embedded";

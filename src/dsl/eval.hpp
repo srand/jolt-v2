@@ -24,10 +24,16 @@ public:
     explicit Scope(const Scope* parent = nullptr) : parent_(parent) {}
     void Set(std::string name, Value v) { vars_[std::move(name)] = std::move(v); }
     const Value* Find(const std::string& name) const;
+    // The allowed values of a param, as param x: string in [...] declares
+    // them, which the cases of a switch on it are checked against (DSL-013).
+    void SetAllowed(const std::string& name, std::vector<Value> values) { allowed_[name] = std::move(values); }
+    // Those of the name as this scope sees it; null if it has none.
+    const std::vector<Value>* Allowed(const std::string& name) const;
 
 private:
     const Scope* parent_;
     std::map<std::string, Value> vars_;
+    std::map<std::string, std::vector<Value>> allowed_;
 };
 
 // One call of glob and what it matched: an influence of every job of the
@@ -68,6 +74,14 @@ std::variant<ValueType, EvalError> TypeFromAst(const Type& t, const std::string&
 // directory. Errors name the file, line and column.
 std::variant<Value, EvalError> Evaluate(const Expr& e, const Scope& scope, const EvalContext& ctx,
                                         const std::optional<ValueType>& expected = std::nullopt);
+
+// The body of the switch statement s that applies (DSL-013): the first case
+// whose values include the subject's value, else the default, else null.
+// Only the subject is evaluated, so only its configuration reads are
+// recorded. Errors for a case value the subject can never have, when the
+// subject is a bool, a param with allowed values, or config.os, config.arch
+// or config.toolchain, and for a value in two cases.
+std::variant<const Body*, EvalError> MatchSwitch(const Stmt& s, const Scope& scope, const EvalContext& ctx);
 
 // Converts v to type t, as Evaluate does with expected; pos is reported in errors.
 std::variant<Value, EvalError> Coerce(Value v, const ValueType& t, Pos pos, const EvalContext& ctx);

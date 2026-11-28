@@ -107,6 +107,9 @@ struct RunResult {
 // output (IDENT-002).
 std::vector<std::string> DependencyFile(const std::filesystem::path& file);
 
+// A time limit as recipes write it: 30 s, 90 s, 30 min, 1 h (SANDBOX-003).
+std::string TimeLimitText(std::int64_t seconds);
+
 class Executor {
 public:
     using HostLookup = std::function<std::optional<dsl::HostDef>(const std::string&)>;
@@ -115,8 +118,13 @@ public:
              std::function<void(const std::string&)> print, std::function<void(const std::string&)> debug = {})
         : root_(std::move(root)), cache_(cache), cpus_(cpus), hosts_(std::move(hosts)), print_(std::move(print)), debug_(std::move(debug)),
           index_(cache.Dir() / "index") {}
-    // Keeps the hashes of the files it read for the next build (DIST-001).
-    ~Executor() { index_.Save(); }
+    // Keeps the hashes of the files it read for the next build (DIST-001),
+    // unless told not to, as jolt inspect, which changes nothing in the
+    // local cache's directory (ENGINE-009).
+    ~Executor() {
+        if (save_index_) index_.Save();
+    }
+    void KeepIndexUnchanged() { save_index_ = false; }
 
     RunResult Run(const RunRequest& req);
 
@@ -143,6 +151,7 @@ private:
     std::function<void(const std::string&)> print_;
     std::function<void(const std::string&)> debug_;  // the debug level's lines (ENGINE-006)
     ident::DigestIndex index_;  // the hashes of input, header, host program and library files
+    bool save_index_ = true;
     void debug(const std::string& line) const {
         if (debug_) debug_(line);
     }

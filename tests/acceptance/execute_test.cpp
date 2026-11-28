@@ -2,6 +2,7 @@
 // sandboxed execution and .jolt/out (IDENT-001, CACHE-001, ENGINE-004,
 // ENGINE-005, ENGINE-006, SANDBOX-001).
 #include "engine/session.hpp"
+#include "sandbox/helper.hpp"
 #include "sandbox/sandbox.hpp"
 
 #include <gtest/gtest.h>
@@ -76,7 +77,7 @@ protected:
 
     void SetUp() override {
         if (auto why = jolt::sandbox::Unavailable()) GTEST_SKIP() << *why;
-        if (std::system("command -v g++ >/dev/null 2>&1") != 0) GTEST_SKIP() << "no g++ for the configuration's toolchain";
+        if (!jolt::testing::OnPath("g++")) GTEST_SKIP() << "no g++ for the configuration's toolchain";
         // Not under /tmp, which the sandbox mounts over (see SandboxTest).
         const char* home = std::getenv("HOME");
         fs::path base = fs::path(home ? home : ".") / ".cache" / "jolt-tests" /

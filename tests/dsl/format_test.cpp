@@ -240,3 +240,8 @@ TEST(DSL017, RequirementSnippetsAreCanonical) {
         EXPECT_FALSE(err) << (err ? err->String() : "") << "\nin:\n" << s.text;
     }
 }
+
+TEST(DSL017, IndexesAndMapComprehensions) {
+    EXPECT_EQ(format("app/jolt.build", "task app {\n  x = l[ 0 ]\n  y = {for p in l   if p != \"a\" :p=\"bin/${p}\"}\n  z = m[\"k\"][1]\n}\n"),
+              "task app {\n  x = l[0]\n  y = {for p in l if p != \"a\": p = \"bin/${p}\"}\n  z = m[\"k\"][1]\n}\n");
+}

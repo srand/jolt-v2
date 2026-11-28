@@ -12,7 +12,7 @@
     "A rule makes a host program available to its jobs with use host.<name>. Using a host program that isn't defined is an evaluation error naming it and the location of the use line. use host.<name> in a task or component is an evaluation error naming its location.",
     "${host.<name>} in a command is a placeholder for the program's executable. It stays symbolic in the job and its fingerprint, and the machine that runs the job substitutes it (DSL-008).",
     "<name> is resolved through the PATH of the client or worker process on the machine that runs the job, when the job is staging. If it isn't found, the job fails with an error naming the program and the machine.",
-    "dirs is a list<string> of absolute directories that jobs using the program may also read (SANDBOX-001), for example its standard library. A relative entry is an evaluation error naming the entry and the location of the definition. A listed directory that doesn't exist on the machine fails the job with an error naming the directory and the machine.",
+    "dirs is a list<string> of directories that jobs using the program may also read (SANDBOX-001), for example its standard library. An entry is absolute, or starts with ./ or ../ and is relative to the directory of the resolved executable after its symbolic links are followed, for example ../share/cmake-* for the data directory of a cmake installed in a Nix store path; the last part of an entry may hold *, and then every directory it matches is readable. Any other relative entry is an evaluation error naming the entry and the location of the definition. A listed directory that doesn't exist on the machine, or a pattern that matches none, fails the job with an error naming the directory and the machine.",
     "A definition may choose its dirs with switch on configuration attributes (DSL-013), for example per OS. The attributes it reads count as reads of the task instance whose rule uses it (DSL-006).",
     "The fingerprint of every job of a rule includes, for each host program the rule uses, its name and the hash of its resolved executable. The contents of its dirs are not hashed (IDENT-INV-001)."
   ],
@@ -26,7 +26,8 @@
     "DSL-015-S04",
     "DSL-015-S05",
     "DSL-015-S06",
-    "DSL-015-S07"
+    "DSL-015-S07",
+    "DSL-015-S08"
   ],
   "contracts": [],
   "decisions": [

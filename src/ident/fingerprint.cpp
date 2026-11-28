@@ -1,9 +1,9 @@
 #include "ident/fingerprint.hpp"
 
+#include "ident/run.hpp"
+
 #include <algorithm>
-#include <array>
 #include <atomic>
-#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <format>
@@ -218,24 +218,11 @@ std::variant<Digest, std::string> CachedToolchainIdentity(const ToolchainSpec& s
 
 namespace {
 
-// The output of a command, with stderr; nothing if it can't be run.
-std::optional<std::string> capture(const std::string& cmd) {
-    FILE* f = ::popen((cmd + " 2>&1").c_str(), "r");
-    if (!f) return std::nullopt;
-    std::string out;
-    std::array<char, 4096> buf;
-    while (std::size_t n = std::fread(buf.data(), 1, buf.size(), f)) out.append(buf.data(), n);
-    if (::pclose(f) != 0) return std::nullopt;
-    return out;
-}
-
 std::string trim(std::string s) {
     while (!s.empty() && (s.back() == '\n' || s.back() == '\r' || s.back() == ' ')) s.pop_back();
     std::size_t k = s.find_first_not_of(' ');
     return k == std::string::npos ? std::string() : s.substr(k);
 }
-
-std::string quote(const fs::path& p) { return "'" + p.string() + "'"; }
 
 }  // namespace
 
@@ -285,20 +272,22 @@ TrialLink trialLink(const fs::path& cxx, const fs::path& cc) {
     auto add = [](std::vector<fs::path>& to, const fs::path& p) {
         if (std::find(to.begin(), to.end(), p) == to.end()) to.push_back(p);
     };
-    std::string cd = "cd " + quote(dir) + " && TMPDIR=" + quote(dir) + " ";
-    std::vector<std::string> links;
+    OutputOptions inDir;
+    inDir.dir = dir;
+    inDir.env = {{"TMPDIR", dir.string()}};
+    std::vector<std::vector<std::string>> links;
     for (const auto& [driver, src] : {std::pair{cxx, "t.cpp"}, std::pair{cc, "t.c"}}) {
         // Each its own output, as they run at once.
         std::string out = std::string(src) == "t.c" ? "c" : "cpp";
-        links.push_back(quote(driver) + " -v -Wl,-v -Wl,--trace " + src + " -o t-" + out);
-        links.push_back(quote(driver) + " -v -Wl,-v -Wl,--trace -shared -fPIC " + src + " -o t-" + out + ".so");
+        links.push_back({driver.string(), "-v", "-Wl,-v", "-Wl,--trace", src, "-o", "t-" + out});
+        links.push_back({driver.string(), "-v", "-Wl,-v", "-Wl,--trace", "-shared", "-fPIC", src, "-o", "t-" + out + ".so"});
     }
     // The links run at once; their output is read in this order, so the
     // result doesn't depend on which finishes first.
     std::vector<std::optional<std::string>> texts(links.size());
     {
         std::vector<std::thread> threads;
-        for (std::size_t k = 0; k < links.size(); ++k) threads.emplace_back([&, k] { texts[k] = capture(cd + links[k]); });
+        for (std::size_t k = 0; k < links.size(); ++k) threads.emplace_back([&, k] { texts[k] = Output(links[k], inDir); });
         for (auto& t : threads) t.join();
     }
     for (const auto& text : texts) {
@@ -344,7 +333,7 @@ std::variant<ToolchainSpec, std::string> DiscoverGnuToolchain(const std::string&
     const fs::path cxx = *resolved;
     ToolchainSpec spec;
     spec.kind = kind;
-    auto version = capture(quote(cxx) + (kind == "gcc" ? " -dumpfullversion" : " -dumpversion"));
+    auto version = Output({cxx.string(), kind == "gcc" ? "-dumpfullversion" : "-dumpversion"});
     if (!version) return std::format("{}: can't ask the compiler for its version", cxx.string());
     spec.version = trim(*version);
     auto addProgram = [&](const fs::path& p) {
@@ -370,7 +359,7 @@ std::variant<ToolchainSpec, std::string> DiscoverGnuToolchain(const std::string&
     addProgram(spec.ar);
     // Its search directories, in one call rather than one -print-prog-name
     // or -print-file-name per file: Jolt searches them as the driver does.
-    auto dirs = capture(quote(cxx) + " -print-search-dirs");
+    auto dirs = Output({cxx.string(), "-print-search-dirs"});
     if (!dirs) return std::format("{}: can't ask the compiler for its search directories", cxx.string());
     for (std::size_t k = 0; k < dirs->size();) {
         std::size_t nl = dirs->find('\n', k);
@@ -389,7 +378,7 @@ std::variant<ToolchainSpec, std::string> DiscoverGnuToolchain(const std::string&
             a = c + 1;
         }
     }
-    auto v = capture(quote(cxx) + " -E -v -x c++ /dev/null -o /dev/null");
+    auto v = Output({cxx.string(), "-E", "-v", "-x", "c++", "/dev/null", "-o", "/dev/null"});
     if (!v) return std::format("{}: can't ask the compiler for its include directories", cxx.string());
     for (std::size_t k = 0; k < v->size();) {
         std::size_t nl = v->find('\n', k);

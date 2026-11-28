@@ -54,6 +54,8 @@ requirements:
     implementation:
       - src/dsl/eval.hpp
       - src/dsl/eval.cpp
+      - src/dsl/parser.cpp
+      - src/dsl/format.cpp
     evidence:
       - kind: unit
         ref: tests/dsl/eval_test.cpp#DSL003
@@ -109,6 +111,28 @@ requirements:
         ref: tests/acceptance/session_test.cpp#DSL004Test
       - kind: acceptance
         ref: tests/acceptance/cxx_rules_test.cpp#CxxRulesTest.DSL004
+  # DIST-003: the trees, the push, staging and placement are built and
+  # tested without the network (an in-memory store, simulated workers). Still
+  # to come with the cluster (DIST-001, DIST-002, CACHE-002, SEC-001, gRPC per
+  # ADR-0010): S09, workers reporting what they hold, and the acceptance and
+  # performance evidence.
+  - id: DIST-003
+    implementation:
+      - src/dist/tree.hpp
+      - src/dist/tree.cpp
+      - src/dist/store.hpp
+      - src/dist/store.cpp
+      - src/dist/push.hpp
+      - src/dist/push.cpp
+      - src/dist/stage.hpp
+      - src/dist/stage.cpp
+      - src/dist/placement.hpp
+      - src/dist/placement.cpp
+    evidence:
+      - kind: integration
+        ref: tests/dist/trees_test.cpp#TreesTest.DIST003
+      - kind: integration
+        ref: tests/dist/placement_test.cpp#DIST003
   - id: DSL-005
     implementation:
       - src/dsl/config.hpp
@@ -118,6 +142,18 @@ requirements:
     evidence:
       - kind: acceptance
         ref: tests/acceptance/session_test.cpp#SessionTest.DSL005
+  - id: DSL-006
+    implementation:
+      - src/dsl/eval.cpp
+      - src/engine/session.cpp
+      - src/ident/fingerprint.cpp
+    evidence:
+      - kind: unit
+        ref: tests/dsl/eval_test.cpp#DSL006
+      - kind: unit
+        ref: tests/ident/ident_test.cpp#FingerprintTest.DSL006
+      - kind: acceptance
+        ref: tests/acceptance/config_reads_test.cpp#ConfigReadsTest.DSL006
   - id: DSL-007
     implementation:
       - src/dsl/task.cpp
@@ -155,13 +191,27 @@ requirements:
         ref: tests/acceptance/artifacts_test.cpp#ArtifactsTest.DSL009
       - kind: acceptance
         ref: tests/acceptance/cxx_rules_test.cpp#CxxRulesTest.DSL009
+  - id: DSL-014
+    implementation:
+      - src/dsl/rules.hpp
+      - src/dsl/rules.cpp
+      - src/dsl/eval.cpp
+      - src/engine/execute.cpp
+    evidence:
+      - kind: unit
+        ref: tests/dsl/eval_test.cpp#DSL014
+      - kind: acceptance
+        ref: tests/acceptance/resources_test.cpp#ResourcesTest.DSL014
   - id: DSL-015
     implementation:
       - src/dsl/rules.cpp
       - src/engine/session.cpp
+      - src/engine/execute.cpp
     evidence:
       - kind: acceptance
         ref: tests/acceptance/rules_test.cpp#RulesTest.DSL015
+      - kind: acceptance
+        ref: tests/acceptance/hosts_test.cpp#HostDirsTest.DSL015
   - id: IDENT-001
     implementation:
       - third_party/blake3
@@ -169,6 +219,7 @@ requirements:
       - src/ident/hash.cpp
       - src/ident/fingerprint.hpp
       - src/ident/fingerprint.cpp
+      - src/ident/run.cpp
     evidence:
       - kind: unit
         ref: tests/ident/ident_test.cpp#FingerprintTest
@@ -185,6 +236,8 @@ requirements:
     implementation:
       - src/sandbox/sandbox.hpp
       - src/sandbox/linux.cpp
+      - src/ident/run.hpp
+      - src/ident/run.cpp
     evidence:
       - kind: integration
         ref: tests/sandbox/sandbox_test.cpp#SandboxTest
@@ -234,6 +287,16 @@ requirements:
         ref: tests/engine/cpus_test.cpp#SANDBOX002
       - kind: integration
         ref: tests/sandbox/sandbox_test.cpp#SandboxTest
+  - id: SANDBOX-003
+    implementation:
+      - src/sandbox/sandbox.hpp
+      - src/sandbox/linux.cpp
+      - src/engine/execute.cpp
+    evidence:
+      - kind: integration
+        ref: tests/sandbox/sandbox_test.cpp#SandboxTest.SANDBOX003
+      - kind: acceptance
+        ref: tests/acceptance/timeout_test.cpp#TimeoutTest.SANDBOX003
   - id: CXX-004
     implementation:
       - src/cxx/primitives.hpp
@@ -299,6 +362,23 @@ requirements:
         ref: tests/acceptance/perfile_test.cpp#PerFileTest.DSL012
       - kind: acceptance
         ref: tests/acceptance/classes_test.cpp#ClassesTest.DSL012
+  - id: DSL-013
+    implementation:
+      - src/dsl/eval.hpp
+      - src/dsl/eval.cpp
+      - src/dsl/task.hpp
+      - src/dsl/task.cpp
+      - src/dsl/rules.cpp
+      - src/dsl/classes.cpp
+      - src/engine/session.cpp
+      - src/engine/execute.cpp
+    evidence:
+      - kind: unit
+        ref: tests/dsl/switch_test.cpp#DSL013
+      - kind: acceptance
+        ref: tests/acceptance/switch_test.cpp#SwitchTest.DSL013
+      - kind: acceptance
+        ref: tests/acceptance/config_reads_test.cpp#ConfigReadsTest.DSL013_S09
   - id: DSL-010
     implementation:
       - src/dsl/classes.hpp
@@ -341,6 +421,7 @@ requirements:
     implementation:
       - src/cli/inspect.cpp
       - src/engine/session.cpp
+      - src/engine/execute.hpp
       - src/engine/execute.cpp
       - src/cache/local.cpp
     evidence:
@@ -405,3 +486,20 @@ requirements:
     evidence:
       - kind: unit
         ref: tests/ident/index_test.cpp#DigestIndexTest.DIST001
+  - id: CMAKE-001
+    implementation:
+      - src/cmake/cmake.hpp
+      - src/cmake/cmake.cpp
+      - src/builtin/cmake.rules
+      - src/builtin/builtin.cpp
+      - src/cxx/primitives.cpp
+      - src/dsl/rules.hpp
+      - src/dsl/rules.cpp
+      - src/engine/execute.cpp
+    evidence:
+      - kind: acceptance
+        ref: tests/acceptance/cmake_test.cpp#CMakeTest.CMAKE001
+      - kind: unit
+        ref: tests/cmake/primitive_test.cpp#CMAKE001
+      - kind: integration
+        ref: tests/acceptance/cmake_test.cpp#CMakeIntegrationTest.CMAKE001

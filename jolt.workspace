@@ -2,13 +2,18 @@
 workspace {
   default_config = linux-amd64-gcc
   rules          = "rules"
-  exclude        = ["examples", "build", "artifacts"]
+  exclude        = [
+    "examples",
+    "build",
+    "artifacts",
+    "third_party/go++/artifacts",
+    "third_party/go++/build",
+  ]
 }
 
 # C++26 with static reflection needs GCC 16 (ADR-0001).
 config linux-amd64-gcc {
-  os                = "linux"
-  arch              = "amd64"
-  toolchain         = "gcc"
-  toolchain.version = "16"
+  os        = "linux"
+  arch      = "amd64"
+  toolchain = "gcc"
 }

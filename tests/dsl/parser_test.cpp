@@ -214,3 +214,11 @@ TEST(DSL001, RequirementSnippetsParse) {
         EXPECT_FALSE(r.error) << (r.error ? r.error->String() : "") << "\nin:\n" << s.text;
     }
 }
+
+TEST(DSL001, IndexesAndMapComprehensionsParse) {
+    EXPECT_EQ(dump("app/jolt.build", "task app {\n  x = l[0]\n}\n"), "(task app (= x (index l 0)))");
+    EXPECT_EQ(dump("app/jolt.build", "task app {\n  x = {for p in l if c: p = v}\n}\n"), "(task app (= x (mapfor p l c p v)))");
+    // Brackets after a name hold attributes when they start with key = value.
+    EXPECT_EQ(dump("app/jolt.build", "task app {\n  x = t [config = exec]\n}\n"), "(task app (= x (attrs t (config exec))))");
+    EXPECT_EQ(dump("app/jolt.build", "task app {\n  x = t[n]\n}\n"), "(task app (= x (index t n)))");
+}

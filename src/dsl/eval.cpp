@@ -1,5 +1,7 @@
 #include "dsl/eval.hpp"
 
+#include "dsl/format.hpp"
+
 #include <algorithm>
 #include <format>
 #include <set>
@@ -10,6 +12,15 @@ const Value* Scope::Find(const std::string& name) const {
     for (const Scope* s = this; s; s = s->parent_) {
         auto it = s->vars_.find(name);
         if (it != s->vars_.end()) return &it->second;
+    }
+    return nullptr;
+}
+
+const std::vector<Value>* Scope::Allowed(const std::string& name) const {
+    for (const Scope* s = this; s; s = s->parent_) {
+        if (!s->vars_.contains(name)) continue;
+        auto it = s->allowed_.find(name);
+        return it == s->allowed_.end() ? nullptr : &it->second;
     }
     return nullptr;
 }
@@ -115,6 +126,8 @@ public:
             return Value::List(std::move(items));
         }
         case Expr::Kind::comprehension: return comprehension(e, scope);
+        case Expr::Kind::index: return index(e, scope);
+        case Expr::Kind::map_comprehension: return mapComprehension(e, scope);
         case Expr::Kind::map: {
             std::vector<std::pair<std::string, Value>> entries;
             std::set<std::string> seen;
@@ -367,6 +380,52 @@ private:
         return Value::List(std::move(out));
     }
 
+    // xs[i] and m[k] (DSL-003).
+    Value index(const Expr& e, const Scope& scope) {
+        Value c = Eval(*e.args[0], scope);
+        Value k = Eval(*e.args[1], scope);
+        if (c.kind == Value::Kind::list) {
+            if (k.kind != Value::Kind::integer) fail(e.args[1]->pos, std::format("a list's index is an int, found {}", k.TypeName()));
+            if (k.i < 0 || static_cast<std::uint64_t>(k.i) >= c.items.size()) {
+                fail(e.pos, std::format("the index {} is outside the list, whose length is {}", k.i, c.items.size()));
+            }
+            return c.items[static_cast<std::size_t>(k.i)];
+        }
+        if (c.kind == Value::Kind::map) {
+            if (!k.IsPlainString()) fail(e.args[1]->pos, std::format("a map's key is a string, found {}", k.TypeName()));
+            const std::string key = k.Plain();
+            for (const auto& [name, v] : c.entries) {
+                if (name == key) return v;
+            }
+            std::string keys;
+            for (const auto& [name, v] : c.entries) keys += (keys.empty() ? "" : ", ") + std::format("\"{}\"", name);
+            fail(e.pos, keys.empty() ? std::format("the map has no key \"{}\"; it is empty", key)
+                                     : std::format("the map has no key \"{}\"; its keys are {}", key, keys));
+        }
+        fail(e.args[0]->pos, std::format("only a list or a map can be indexed, found {}", c.TypeName()));
+    }
+
+    // {for x in xs if cond: key = value} (DSL-003): its entries ordered by key.
+    Value mapComprehension(const Expr& e, const Scope& scope) {
+        Value list = Eval(*e.args[0], scope);
+        if (list.kind != Value::Kind::list) fail(e.args[0]->pos, std::format("\"for\" needs a list, found {}", list.TypeName()));
+        std::vector<std::pair<std::string, Value>> out;
+        for (const auto& item : list.items) {
+            Scope inner(&scope);
+            inner.Set(e.text, item);
+            if (e.args[1] && !boolOf(*e.args[1], inner, "\"if\"")) continue;
+            Value k = Eval(*e.args[2], inner);
+            if (!k.IsPlainString()) fail(e.args[2]->pos, std::format("a map's key is a string, found {}", k.TypeName()));
+            std::string key = k.Plain();
+            for (const auto& [name, v] : out) {
+                if (name == key) fail(e.pos, std::format("the key \"{}\" appears twice", key));
+            }
+            out.emplace_back(std::move(key), Eval(*e.args[3], inner));
+        }
+        std::stable_sort(out.begin(), out.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+        return Value::Map(std::move(out));
+    }
+
     // ---- functions
 
     std::string stringArg(const Value& v, Pos pos, const char* fn) const {
@@ -594,6 +653,84 @@ std::variant<Value, EvalError> Coerce(Value v, const ValueType& t, Pos pos, cons
     } catch (const EvalError& err) {
         return err;
     }
+}
+
+namespace {
+
+std::string dottedName(const Expr& e) {
+    if (e.kind == Expr::Kind::name && e.parts.empty()) return e.text;
+    if (e.kind == Expr::Kind::member) {
+        std::string base = dottedName(*e.args[0]);
+        return base.empty() ? base : base + "." + e.text;
+    }
+    return {};
+}
+
+// "a", "b" or "c".
+std::string oneOf(const std::vector<Value>& values) {
+    std::string s;
+    for (std::size_t k = 0; k < values.size(); ++k) {
+        if (k) s += k + 1 == values.size() ? " or " : ", ";
+        s += values[k].String();
+    }
+    return s;
+}
+
+}  // namespace
+
+std::variant<const Body*, EvalError> MatchSwitch(const Stmt& s, const Scope& scope, const EvalContext& ctx) {
+    auto r = Evaluate(*s.value, scope, ctx);
+    if (auto* e = std::get_if<EvalError>(&r)) return *e;
+    const Value& subject = std::get<Value>(r);
+
+    // The values the subject can have, where Jolt knows them.
+    std::string name = dottedName(*s.value);
+    std::optional<std::vector<Value>> possible;
+    auto strings = [](const std::vector<std::string>& v) {
+        std::vector<Value> out;
+        for (const auto& x : v) out.push_back(Value::String(x));
+        return out;
+    };
+    if (!scope.Find("config") && name == "config.os") possible = strings(KnownOses());
+    else if (!scope.Find("config") && name == "config.arch") possible = strings(KnownArches());
+    else if (!scope.Find("config") && name == "config.toolchain") possible = strings(KnownToolchains());
+    else if (subject.kind == Value::Kind::boolean) possible = std::vector{Value::Bool(true), Value::Bool(false)};
+    else if (s.value->kind == Expr::Kind::name && s.value->parts.empty()) {
+        if (const auto* a = scope.Allowed(name)) possible = *a;
+    }
+    std::string what = name.empty() ? FormatExpr(*s.value) : name;
+
+    const Body* match = nullptr;
+    const Body* fallback = nullptr;
+    struct Seen {
+        Value value;
+        std::size_t index;  // of its case
+        Pos pos;            // of its case
+    };
+    std::vector<Seen> seen;
+    for (std::size_t k = 0; k < s.cases.size(); ++k) {
+        const auto& c = s.cases[k];
+        if (c.is_default) {
+            if (!fallback) fallback = &c.body;
+            continue;
+        }
+        for (const auto& ve : c.values) {
+            auto cv = Evaluate(*ve, Scope(), ctx);
+            if (auto* e = std::get_if<EvalError>(&cv)) return *e;
+            const Value& v = std::get<Value>(cv);
+            if (possible && std::find(possible->begin(), possible->end(), v) == possible->end()) {
+                return EvalError{ctx.file, ve->pos, std::format("the case {} can never apply: {} is {}", v.String(), what, oneOf(*possible))};
+            }
+            for (const auto& o : seen) {
+                if (o.index != k && o.value == v) {
+                    return EvalError{ctx.file, ve->pos, std::format("{} is in two cases of the switch, on line {} and line {}", v.String(), o.pos.line, c.pos.line)};
+                }
+            }
+            seen.push_back(Seen{v, k, c.pos});
+            if (!match && v == subject) match = &c.body;
+        }
+    }
+    return match ? match : fallback;
 }
 
 }  // namespace jolt::dsl

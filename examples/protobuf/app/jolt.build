@@ -1,0 +1,9 @@
+task app {
+  use rule.cxx.executable
+  requires = [greeting]
+  sources  = ["main.cpp"]
+}
+
+task default {
+  requires = [app]
+}

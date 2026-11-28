@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <format>
+#include <functional>
 #include <map>
 #include <set>
 
@@ -36,46 +37,25 @@ struct UsePiece {
     ValuePiece piece;
 };
 
+// A statement of a component or class with the cases of switches it is in
+// (DSL-013).
+struct Guarded {
+    const Stmt* stmt;
+    std::vector<Guard> guards;
+};
+
 class Expander {
 public:
     Expander(const ComponentDef& c, const ClassLookup& classes) : c_(c), classes_(classes) {}
 
     std::vector<TaskDef> Run() {
-        std::vector<const Stmt*> uses, extensions, files;
+        std::vector<Guarded> uses, extensions, files;
         std::vector<std::pair<std::string, Pos>> written;  // component values, in order
-        for (const auto& s : c_.stmt->body->stmts) {
-            switch (s.kind) {
-            case Stmt::Kind::assign: {
-                if (s.target.size() != 1) fail(c_.file, s.pos, "a component value is a name, as sources = [...]");
-                const std::string& name = s.target[0];
-                if (!values_.contains(name)) written.emplace_back(name, s.pos);
-                values_[name].push_back(ValuePiece{s.op, s.value.get(), c_.file, s.value->pos});
-                break;
-            }
-            case Stmt::Kind::use:
-                if (s.target.size() < 2 || s.target[0] != "class") {
-                    fail(c_.file, s.pos, std::format("a component uses classes, as use class.cxx_component, not \"{}\"", joined(s.target)));
-                }
-                uses.push_back(&s);
-                break;
-            case Stmt::Kind::block:
-                if (s.keyword == "task") {
-                    extensions.push_back(&s);
-                    break;
-                }
-                if (s.keyword == "file") {
-                    files.push_back(&s);
-                    break;
-                }
-                [[fallthrough]];
-            default:
-                fail(c_.file, s.pos, "a component holds use class lines, values, task blocks and file blocks");
-            }
-        }
+        collect(c_.stmt->body->stmts, {}, uses, extensions, files, written);
 
         // Each class gets the component's values and its own use block
         // only, so the order of the use lines doesn't matter.
-        for (const Stmt* u : uses) expandClass(joined(u->target, 1), usePieces(*u, c_.file), {}, c_.file, u->pos);
+        for (const auto& u : uses) expandClass(joined(u.stmt->target, 1), usePieces(*u.stmt, c_.file), {}, c_.file, u.stmt->pos, u.guards);
 
         for (const auto& [name, pos] : written) {
             if (!declared_.contains(name)) fail(c_.file, pos, std::format("no class used by the component \"{}\" declares \"{}\"", c_.name, name));
@@ -84,7 +64,8 @@ public:
         // task <generated name> { ... } adds to a generated task.
         Scope named;
         named.Set("name", Value::String(c_.name));
-        for (const Stmt* e : extensions) {
+        for (const auto& g : extensions) {
+            const Stmt* e = g.stmt;
             if (!e->label) fail(c_.file, e->pos, "a task block in a component names a task it generates, as task net.test { ... }");
             auto n = TaskName(*e->label, named, EvalContext(c_.file));
             if (auto* err = std::get_if<Error>(&n)) throw Fail{*err};
@@ -108,19 +89,62 @@ public:
             }
             TaskPart p = part(c_.file);
             for (const auto& s : e->body->stmts) p.stmts.push_back(&s);
+            p.guards = g.guards;
             it->parts.push_back(std::move(p));
         }
 
         // Its file blocks apply to every task it generates (DSL-012).
-        if (!files.empty()) {
-            for (auto& t : tasks_) {
+        for (auto& t : tasks_) {
+            for (const auto& f : files) {
                 TaskPart p = part(c_.file);
-                p.stmts = files;
+                p.stmts = {f.stmt};
                 p.component_files = true;
+                p.guards = f.guards;
                 t.parts.push_back(std::move(p));
             }
         }
         return std::move(tasks_);
+    }
+
+    // The statements of the component's body, also in its switches' cases.
+    void collect(const std::vector<Stmt>& stmts, const std::vector<Guard>& guards, std::vector<Guarded>& uses, std::vector<Guarded>& extensions,
+                 std::vector<Guarded>& files, std::vector<std::pair<std::string, Pos>>& written) {
+        for (const auto& s : stmts) {
+            switch (s.kind) {
+            case Stmt::Kind::assign: {
+                if (s.target.size() != 1) fail(c_.file, s.pos, "a component value is a name, as sources = [...]");
+                const std::string& name = s.target[0];
+                if (!values_.contains(name)) written.emplace_back(name, s.pos);
+                values_[name].push_back(ValuePiece{s.op, s.value.get(), c_.file, s.value->pos, guards});
+                break;
+            }
+            case Stmt::Kind::use:
+                if (s.target.size() < 2 || s.target[0] != "class") {
+                    fail(c_.file, s.pos, std::format("a component uses classes, as use class.cxx_component, not \"{}\"", joined(s.target)));
+                }
+                uses.push_back(Guarded{&s, guards});
+                break;
+            case Stmt::Kind::switch_:
+                for (const auto& c : s.cases) {
+                    auto inner = guards;
+                    inner.push_back(Guard{&s, &c.body, c_.file, part(c_.file)});
+                    collect(c.body.stmts, inner, uses, extensions, files, written);
+                }
+                break;
+            case Stmt::Kind::block:
+                if (s.keyword == "task") {
+                    extensions.push_back(Guarded{&s, guards});
+                    break;
+                }
+                if (s.keyword == "file") {
+                    files.push_back(Guarded{&s, guards});
+                    break;
+                }
+                [[fallthrough]];
+            default:
+                fail(c_.file, s.pos, "a component holds use class lines, values, task blocks, file blocks and switches");
+            }
+        }
     }
 
 private:
@@ -146,7 +170,7 @@ private:
         if (!use.body) return out;
         for (const auto& s : use.body->stmts) {
             if (s.kind != Stmt::Kind::assign || s.target.size() != 1) fail(file, s.pos, "a use block holds only assignments, as defines += [\"X\"]");
-            out.push_back(UsePiece{s.target[0], ValuePiece{s.op, s.value.get(), file, s.value->pos}});
+            out.push_back(UsePiece{s.target[0], ValuePiece{s.op, s.value.get(), file, s.value->pos, {}}});
         }
         return out;
     }
@@ -155,7 +179,7 @@ private:
     // values of the use blocks on the way to it.
     // Returns the params that the class and the classes it uses declare.
     std::set<std::string> expandClass(const std::string& name, const std::vector<UsePiece>& uses, std::vector<std::string> stack,
-                                      const std::string& file, Pos pos) {
+                                      const std::string& file, Pos pos, const std::vector<Guard>& outer) {
         if (auto at = std::find(stack.begin(), stack.end(), name); at != stack.end()) {
             std::string cycle;
             for (auto it = at; it != stack.end(); ++it) cycle += std::format("\"{}\" -> ", *it);
@@ -195,51 +219,69 @@ private:
         std::set<std::string> subtree = names;
         Scope named;
         named.Set("name", Value::String(c_.name));
-        for (const auto& s : def->stmt->body->stmts) {
-            switch (s.kind) {
-            case Stmt::Kind::param:
-                break;
-            case Stmt::Kind::use: {
-                if (s.target.size() < 2 || s.target[0] != "class") {
-                    fail(def->file, s.pos, std::format("a class uses classes, as use class.clang_tidy, not \"{}\"", joined(s.target)));
-                }
-                std::vector<UsePiece> inner = uses;
-                for (auto& p : usePieces(s, def->file)) inner.push_back(std::move(p));
-                auto below = expandClass(joined(s.target, 1), inner, stack, def->file, s.pos);
-                subtree.insert(below.begin(), below.end());
-                break;
-            }
-            case Stmt::Kind::block:
-                if (s.keyword == "task") {
-                    if (!s.label) fail(def->file, s.pos, "a task needs a name: task ${name}.tidy { ... }");
-                    auto n = TaskName(*s.label, named, EvalContext(def->file));
-                    if (auto* err = std::get_if<Error>(&n)) throw Fail{*err};
-                    TaskDef t;
-                    t.name = std::get<std::string>(n);
-                    if (t.name.empty()) fail(def->file, s.pos, "a task needs a name: task ${name}.tidy { ... }");
-                    for (const auto& other : tasks_) {
-                        if (other.name == t.name) {
-                            fail(def->file, s.pos, std::format("the component \"{}\" generates the task \"{}\" twice", c_.name, t.name));
-                        }
+        TaskPart scope = part(def->file);  // what a switch in the class sees
+        scope.params = params;
+        std::function<void(const std::vector<Stmt>&, const std::vector<Guard>&, bool)> walk = [&](const std::vector<Stmt>& stmts,
+                                                                                                  const std::vector<Guard>& guards, bool top) {
+            for (const auto& s : stmts) {
+                switch (s.kind) {
+                case Stmt::Kind::param:
+                    if (!top) fail(def->file, s.pos, "a class declares its params outside switches");
+                    break;
+                case Stmt::Kind::use: {
+                    if (s.target.size() < 2 || s.target[0] != "class") {
+                        fail(def->file, s.pos, std::format("a class uses classes, as use class.clang_tidy, not \"{}\"", joined(s.target)));
                     }
-                    t.file = c_.file;
-                    t.pos = c_.pos;
-                    t.stmt = &s;
-                    t.ast = c_.ast;
-                    t.keep.push_back(def->ast);
-                    t.origin = std::format("the component \"{}\" in {} line {}", c_.name, c_.file, c_.pos.line);
-                    TaskPart p = part(def->file);
-                    for (const auto& b : s.body->stmts) p.stmts.push_back(&b);
-                    p.params = params;
-                    t.parts.push_back(std::move(p));
-                    tasks_.push_back(std::move(t));
+                    std::vector<UsePiece> inner = uses;
+                    for (auto& p : usePieces(s, def->file)) inner.push_back(std::move(p));
+                    auto below = expandClass(joined(s.target, 1), inner, stack, def->file, s.pos, guards);
+                    subtree.insert(below.begin(), below.end());
                     break;
                 }
-                [[fallthrough]];
-            default:
-                fail(def->file, s.pos, "a class holds params, task blocks and use class lines");
+                case Stmt::Kind::switch_:
+                    for (const auto& c : s.cases) {
+                        auto inner = guards;
+                        inner.push_back(Guard{&s, &c.body, def->file, scope});
+                        walk(c.body.stmts, inner, false);
+                    }
+                    break;
+                case Stmt::Kind::block:
+                    if (s.keyword == "task") {
+                        if (!s.label) fail(def->file, s.pos, "a task needs a name: task ${name}.tidy { ... }");
+                        auto n = TaskName(*s.label, named, EvalContext(def->file));
+                        if (auto* err = std::get_if<Error>(&n)) throw Fail{*err};
+                        TaskDef t;
+                        t.name = std::get<std::string>(n);
+                        if (t.name.empty()) fail(def->file, s.pos, "a task needs a name: task ${name}.tidy { ... }");
+                        // Unique also across cases that never both apply (DSL-013).
+                        for (const auto& other : tasks_) {
+                            if (other.name == t.name) {
+                                fail(def->file, s.pos,
+                                     std::format("the component \"{}\" generates the task \"{}\" twice: from {} line {} and {} line {}", c_.name,
+                                                 t.name, other.parts.front().file, other.stmt->pos.line, def->file, s.pos.line));
+                            }
+                        }
+                        t.file = c_.file;
+                        t.pos = c_.pos;
+                        t.stmt = &s;
+                        t.ast = c_.ast;
+                        t.keep.push_back(def->ast);
+                        t.origin = std::format("the component \"{}\" in {} line {}", c_.name, c_.file, c_.pos.line);
+                        t.guards = guards;
+                        TaskPart p = part(def->file);
+                        for (const auto& b : s.body->stmts) p.stmts.push_back(&b);
+                        p.params = params;
+                        t.parts.push_back(std::move(p));
+                        tasks_.push_back(std::move(t));
+                        break;
+                    }
+                    [[fallthrough]];
+                default:
+                    fail(def->file, s.pos, "a class holds params, task blocks, use class lines and switches");
+                }
             }
-        }
+        };
+        walk(def->stmt->body->stmts, outer, true);
         // The component's use block sets only what its class, or a class it
         // uses, declares (DSL-010).
         for (const auto& u : uses) {

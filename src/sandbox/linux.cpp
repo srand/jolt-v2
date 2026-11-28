@@ -11,10 +11,14 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <chrono>
+#include <cstdint>
 #include <cstdlib>
 #include <cstring>
 #include <format>
 #include <fstream>
+#include <map>
+#include <optional>
 #include <set>
 #include <sstream>
 
@@ -75,6 +79,8 @@ void writeSpec(const fs::path& file, const Spec& s, const std::string& prog) {
     put(o, s.scratch.string());
     put(o, std::to_string(s.cpus.size()));
     for (int c : s.cpus) put(o, std::to_string(c));
+    put(o, std::to_string(s.timeout ? s.timeout->count() : -1));
+    put(o, std::to_string(s.grace.count()));
 }
 
 struct ReadSpec {
@@ -100,6 +106,8 @@ ReadSpec readSpec(const fs::path& file) {
     r.spec.home = get(in);
     r.spec.scratch = get(in);
     for (std::size_t n = std::stoul(get(in)); n; --n) r.spec.cpus.push_back(std::stoi(get(in)));
+    if (long long t = std::stoll(get(in)); t >= 0) r.spec.timeout = std::chrono::milliseconds(t);
+    r.spec.grace = std::chrono::milliseconds(std::stoll(get(in)));
     return r;
 }
 
@@ -128,6 +136,13 @@ unsigned long lockedFlags(const fs::path& path) {
     if (st.f_flag & ST_NODIRATIME) f |= MS_NODIRATIME;
     if (st.f_flag & ST_RELATIME) f |= MS_RELATIME;
     return f;
+}
+
+// The id of the host mount that holds path; nothing if the kernel can't say.
+std::optional<std::uint64_t> mountId(const fs::path& path) {
+    struct statx st;
+    if (::statx(AT_FDCWD, path.c_str(), 0, STATX_MNT_ID, &st) != 0 || !(st.stx_mask & STATX_MNT_ID)) return std::nullopt;
+    return st.stx_mnt_id;
 }
 
 void makeDirs(const fs::path& p) {
@@ -194,13 +209,35 @@ void setUp(const Spec& s) {
     std::stable_sort(all.begin(), all.end(), [](const Mount& a, const Mount& b) {
         return std::distance(a.path.begin(), a.path.end()) < std::distance(b.path.begin(), b.path.end());
     });
-    for (const auto& m : all) bind(root, m.path, m.writable);
+    // A path that a directory mounted above it already shows, from the same
+    // mount of the host and as writable or not, isn't mounted again: fewer
+    // mounts, and none below a directory's mount, which a sandbox started
+    // inside this one couldn't bind (the kernel refuses a bind that would
+    // uncover what a locked mount hides).
+    std::map<fs::path, std::pair<std::uint64_t, bool>> mounted;  // path -> mount id, writable
+    for (const auto& m : all) {
+        auto id = mountId(m.path);
+        bool shown = false;
+        for (fs::path p = m.path.parent_path(); id && !p.empty(); p = p.parent_path()) {
+            if (auto it = mounted.find(p); it != mounted.end()) {
+                shown = it->second.first == *id && it->second.second == m.writable;
+                break;
+            }
+            if (p == p.root_path()) break;
+        }
+        if (shown) continue;
+        bind(root, m.path, m.writable);
+        mounted[m.path.lexically_normal()] = {id.value_or(0), m.writable};
+    }
 
     // /proc of the new PID namespace, and a minimal /dev (SANDBOX-002).
     makeDirs(root / "proc");
     check(::mount("proc", (root / "proc").c_str(), "proc", MS_NOSUID | MS_NODEV | MS_NOEXEC, nullptr), "can't mount /proc");
     makeDirs(root / "dev");
-    check(::mount("tmpfs", (root / "dev").c_str(), "tmpfs", MS_NOSUID | MS_NOEXEC, nullptr), "can't mount /dev");
+    // Not sticky and world-writable, tmpfs's default, as the host's /dev
+    // isn't either: in such a directory the kernel refuses an O_CREAT open,
+    // as a shell's > makes, of a device the job doesn't own.
+    check(::mount("tmpfs", (root / "dev").c_str(), "tmpfs", MS_NOSUID | MS_NOEXEC, "mode=755"), "can't mount /dev");
     for (const char* dev : {"/dev/null", "/dev/zero", "/dev/random", "/dev/urandom"}) {
         fs::path target = root / fs::path(dev).relative_path();
         std::ofstream(target).close();
@@ -262,6 +299,8 @@ int init(const fs::path& specFile) {
     // Setup errors go to a file in the scratch directory, opened before the
     // host's file system disappears.
     int errFd = ::open((s.scratch / "setup-error").c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+    // Where it says that the command passed its time limit (SANDBOX-003).
+    int timeoutFd = ::open((s.scratch / "timed-out").c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
     auto report = [&](const std::string& msg) {
         if (errFd >= 0) {
             ssize_t r = ::write(errFd, msg.data(), msg.size());
@@ -291,6 +330,13 @@ int init(const fs::path& specFile) {
     CPU_ZERO(&cpus);
     for (int c : s.cpus) CPU_SET(c, &cpus);
     std::string execFailed = std::format("can't run {}, which isn't in the sandbox or isn't a program: ", rs.prog);
+
+    // SIGCHLD stays blocked here, so that waiting for it can time out; the
+    // command gets an empty signal mask.
+    sigset_t chld;
+    ::sigemptyset(&chld);
+    ::sigaddset(&chld, SIGCHLD);
+    ::sigprocmask(SIG_BLOCK, &chld, nullptr);
 
     pid_t cmd = ::fork();
     if (cmd < 0) {
@@ -330,15 +376,44 @@ int init(const fs::path& specFile) {
         (void)r;
         ::_exit(127);
     }
-    // PID 1 reaps every process until the command exits.
+    // PID 1 reaps every process until the command exits. Past its time
+    // limit, every process of the job gets SIGTERM, and those still running
+    // grace later SIGKILL (SANDBOX-003); kill(-1) from PID 1 reaches each
+    // process of the namespace but itself.
+    using clock = std::chrono::steady_clock;
+    std::optional<clock::time_point> deadline;
+    if (s.timeout) deadline = clock::now() + *s.timeout;
+    enum { running, terminating, killing } phase = running;
     for (;;) {
         int status = 0;
-        pid_t w = ::waitpid(-1, &status, 0);
-        if (w < 0) {
-            if (errno == EINTR) continue;
-            return setupFailed;
+        for (pid_t w; (w = ::waitpid(-1, &status, WNOHANG)) != 0;) {
+            if (w < 0) {
+                if (errno == EINTR) continue;
+                return setupFailed;
+            }
+            if (w == cmd) return WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
         }
-        if (w == cmd) return WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
+        if (deadline && clock::now() >= *deadline) {
+            if (phase == running) {
+                if (timeoutFd >= 0 && ::write(timeoutFd, "1", 1) != 1) {}
+                ::kill(-1, SIGTERM);
+                phase = terminating;
+                deadline = clock::now() + s.grace;
+            } else if (phase == terminating) {
+                ::kill(-1, SIGKILL);
+                phase = killing;
+                deadline.reset();
+            }
+            continue;
+        }
+        if (!deadline) {
+            ::sigwaitinfo(&chld, nullptr);
+            continue;
+        }
+        auto left = std::chrono::duration_cast<std::chrono::nanoseconds>(*deadline - clock::now());
+        if (left.count() < 0) left = std::chrono::nanoseconds(0);
+        timespec ts{static_cast<time_t>(left.count() / 1000000000), static_cast<long>(left.count() % 1000000000)};
+        ::sigtimedwait(&chld, nullptr, &ts);
     }
 }
 
@@ -433,6 +508,11 @@ Result Run(const Spec& spec) {
         std::stringstream ss;
         ss << f.rdbuf();
         if (!ss.str().empty()) res.error = "the sandbox couldn't be set up: " + ss.str();
+    }
+    // Stopped for its time limit (SANDBOX-003).
+    {
+        std::ifstream f(spec.scratch / "timed-out");
+        res.timed_out = f.get() == '1';
     }
     // A command that couldn't be executed says so on its output.
     if (res.exit_code == 127 && res.output.starts_with("can't run ")) res.error = res.output.substr(0, res.output.find('\n'));

@@ -1,0 +1,142 @@
+// Unit tests of the primitive cmake (CMAKE-001): the command, inputs and
+// outputs it makes from its fields.
+#include "cmake/cmake.hpp"
+
+#include <gtest/gtest.h>
+
+#include <algorithm>
+#include <string>
+
+using namespace jolt;
+using dsl::Value;
+
+namespace {
+
+cxx::Context context(std::vector<std::string> files = {"lib/src/CMakeLists.txt", "lib/src/a.c"}) {
+    cxx::Context c;
+    c.toolchain = "gcc";
+    c.target_os = "linux";
+    c.task_name = "lib";
+    c.config_name = "linux-amd64-gcc";
+    c.files_below = [files](const std::string&) { return files; };
+    return c;
+}
+
+std::vector<Value> strings(std::vector<std::string> v) {
+    std::vector<Value> out;
+    for (auto& s : v) out.push_back(Value::String(std::move(s)));
+    return out;
+}
+
+cxx::FieldValues fields(std::vector<std::string> libs = {}, std::vector<std::string> programs = {}) {
+    cxx::FieldValues f;
+    f.emplace("srcdir", Value::Path("lib/src"));
+    f.emplace("libs", Value::List(strings(std::move(libs))));
+    f.emplace("programs", Value::List(strings(std::move(programs))));
+    return f;
+}
+
+std::string text(const Value& a) {
+    std::string s;
+    for (const auto& seg : a.segments) s += seg.kind == dsl::Segment::Kind::text ? seg.text : "<" + seg.text + ">";
+    return s;
+}
+
+cxx::Command translate(const cxx::FieldValues& f, const cxx::Context& c = context()) {
+    auto r = cmake::Translate(f, c);
+    if (auto* e = std::get_if<std::string>(&r)) {
+        ADD_FAILURE() << *e;
+        return {};
+    }
+    return std::get<cxx::Command>(r);
+}
+
+// The arguments of each step.
+std::vector<std::pair<std::string, std::string>> steps(const cxx::Command& c) {
+    std::vector<std::pair<std::string, std::string>> out;
+    std::size_t at = 0;
+    for (const auto& [name, count] : c.steps) {
+        std::string s;
+        for (std::size_t k = at; k < at + count; ++k) s += (s.empty() ? "" : " ") + text(c.run[k]);
+        out.emplace_back(name, s);
+        at += count;
+    }
+    EXPECT_EQ(at, c.run.size());
+    return out;
+}
+
+}  // namespace
+
+TEST(CMAKE001, TheCommandIsConfigureBuildAndInstall) {
+    auto c = translate(fields({"z"}));
+    auto s = steps(c);
+    ASSERT_EQ(s.size(), 4u);
+    EXPECT_EQ(s[0].first, "configure");
+    EXPECT_TRUE(s[0].second.starts_with("<host.cmake> -S <lib/src> -B <tmp>/build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/install"))
+        << s[0].second;
+    EXPECT_EQ(s[1], (std::pair<std::string, std::string>{"build", "<host.cmake> --build <tmp>/build --parallel <cpus>"}));
+    EXPECT_EQ(s[2], (std::pair<std::string, std::string>{"install", "<host.cmake> -E env DESTDIR=<out> <host.cmake> --install <tmp>/build"}));
+    EXPECT_EQ(s[3], (std::pair<std::string, std::string>{"install", "<host.cmake> -E make_directory <out>/install/include"}));
+    EXPECT_EQ(c.hosts, (std::vector<std::string>{"cmake", "ninja"}));
+    EXPECT_EQ(c.system_programs, (std::vector<std::string>{"/bin/sh"}));
+}
+
+TEST(CMAKE001, TheInputsAreTheFilesBelowSrcdir) {
+    auto c = translate(fields());
+    ASSERT_EQ(c.inputs.size(), 2u);
+    EXPECT_EQ(c.inputs[0], Value::Path("lib/src/CMakeLists.txt"));
+    EXPECT_EQ(c.inputs[1], Value::Path("lib/src/a.c"));
+}
+
+TEST(CMAKE001, TheOutputsAreTheInstallTreeAndTheDeclaredFiles) {
+    EXPECT_EQ(translate(fields({"z", "png"}, {"tool"})).outputs,
+              (std::vector<std::string>{"install/", "install/include/", "install/lib/libz.a", "install/lib/libpng.a", "install/bin/tool"}));
+    auto f = fields({"z"});
+    f["shared"] = Value::Bool(true);
+    auto c = translate(f);
+    EXPECT_EQ(c.outputs, (std::vector<std::string>{"install/", "install/include/", "install/lib/libz.so", "libz.so"}));
+    EXPECT_EQ(steps(c).back(), (std::pair<std::string, std::string>{"install", "<host.cmake> -E copy <out>/install/lib/libz.so <out>/libz.so"}));
+}
+
+TEST(CMAKE001, TargetsOptionsAndThePrefixPath) {
+    auto f = fields();
+    f["targets"] = Value::List(strings({"a", "b"}));
+    f["options"] = Value::List(strings({"X=1", "CMAKE_BUILD_TYPE=Debug"}));
+    f["prefix_path"] = Value::List({Value::Generated("dep#0", "install/"), Value::Generated("other#0", "install/")});
+    f["generator"] = Value::String("Unix Makefiles");
+    auto c = translate(f);
+    auto s = steps(c);
+    EXPECT_TRUE(s[0].second.ends_with("-DCMAKE_PLATFORM_NO_VERSIONED_SONAME=ON -DX=1 -DCMAKE_BUILD_TYPE=Debug")) << s[0].second;
+    EXPECT_NE(s[0].second.find("-DCMAKE_PREFIX_PATH=<install/>;<install/>"), std::string::npos) << s[0].second;
+    EXPECT_NE(s[0].second.find("-G Unix Makefiles -D"), std::string::npos) << s[0].second;
+    EXPECT_NE(s[0].second.find("-DCMAKE_MAKE_PROGRAM=<host.make>"), std::string::npos) << s[0].second;
+    EXPECT_TRUE(s[1].second.ends_with("--parallel <cpus> --target a b")) << s[1].second;
+    EXPECT_EQ(c.hosts, (std::vector<std::string>{"cmake", "make"}));
+}
+
+TEST(CMAKE001, ThePrefixMapsAndDeterministicArchives) {
+    auto s = steps(translate(fields()));
+    EXPECT_NE(s[0].second.find("-DCMAKE_C_FLAGS=-ffile-prefix-map=<ws>=/jolt/ws -ffile-prefix-map=<out>=/jolt/out"), std::string::npos) << s[0].second;
+    EXPECT_NE(s[0].second.find("-DCMAKE_CXX_ARCHIVE_CREATE=<CMAKE_AR> qcD <TARGET>"), std::string::npos) << s[0].second;
+    EXPECT_EQ(s[0].second.find("CMAKE_SYSROOT"), std::string::npos);
+    auto c = context();
+    c.sysroot = true;
+    EXPECT_NE(steps(translate(fields(), c))[0].second.find("-DCMAKE_SYSROOT=<toolchain.sysroot>"), std::string::npos);
+}
+
+TEST(CMAKE001, Errors) {
+    auto error = [](const cxx::FieldValues& f, const cxx::Context& c) {
+        auto r = cmake::Translate(f, c);
+        return std::holds_alternative<std::string>(r) ? std::get<std::string>(r) : std::string("no error");
+    };
+    auto msvc = context();
+    msvc.toolchain = "msvc";
+    EXPECT_EQ(error(fields(), msvc),
+              "the task \"lib\" can't use rule.cmake in the configuration \"linux-amd64-gcc\": its toolchain is msvc, which rule.cmake doesn't support");
+    EXPECT_EQ(error(fields(), context({"lib/src/a.c"})), "the directory \"lib/src\" of the task \"lib\" has no CMakeLists.txt");
+    EXPECT_NE(error(fields({"a/b"}), context()).find("isn't a library name"), std::string::npos);
+    EXPECT_NE(error(fields({}, {".."}), context()).find("isn't the name of a program"), std::string::npos);
+    auto generated = fields();
+    generated["srcdir"] = Value::Generated("unpack#0", "src/");
+    EXPECT_NE(error(generated, context()).find("srcdir is a directory of the workspace"), std::string::npos);
+}

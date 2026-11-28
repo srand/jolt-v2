@@ -1,6 +1,7 @@
 // Tests of the machine-wide CPU limit (ENGINE-005) and of the CPUs a job
 // sees (SANDBOX-002).
 #include "engine/cpus.hpp"
+#include "sandbox/helper.hpp"
 #include "sandbox/sandbox.hpp"
 
 #include <gtest/gtest.h>
@@ -109,12 +110,10 @@ TEST(SANDBOX002, S04_AJobSeesTheNumberOfCpusItWasGiven) {
     fs::path dir = fs::path(home ? home : ".") / ".cache/jolt-tests" / ("cpus-" + std::to_string(::getpid()));
     for (const char* d : {"out", "tmp", "home", "scratch"}) fs::create_directories(dir / d);
     jolt::sandbox::Spec s;
-    s.argv = {"nproc"};
-    s.env = {{"PATH", "/usr/bin:/bin"}};
+    s.argv = jolt::testing::Helper({"nproc"});
+    s.env = {{"PATH", "/nonexistent"}};
     s.cwd = dir / "out";
-    for (const char* sys : {"/usr", "/bin", "/lib", "/lib64"}) {
-        if (fs::exists(sys)) s.mounts.push_back({sys, false});
-    }
+    s.mounts = jolt::testing::HelperMounts();
     s.mounts.push_back({dir / "out", true});
     s.tmp = dir / "tmp";
     s.home = dir / "home";

@@ -227,6 +227,13 @@ private:
         }
         case Expr::Kind::map:
             return entries(e, "{", "}", level);
+        case Expr::Kind::index:
+            return expr(*e.args[0], level) + "[" + expr(*e.args[1], level) + "]";
+        case Expr::Kind::map_comprehension: {
+            std::string s = "{for " + e.text + " in " + expr(*e.args[0], level);
+            if (e.args[1]) s += " if " + expr(*e.args[1], level);
+            return s + ": " + expr(*e.args[2], level) + " = " + expr(*e.args[3], level) + "}";
+        }
         case Expr::Kind::paren:
             return "(" + expr(*e.args[0], level) + ")";
         }

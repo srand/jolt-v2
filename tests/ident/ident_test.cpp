@@ -1,5 +1,6 @@
 // Tests of hashing and fingerprints (IDENT-001, ADR-0009).
 #include "ident/fingerprint.hpp"
+#include "sandbox/helper.hpp"
 
 #include <gtest/gtest.h>
 
@@ -224,9 +225,23 @@ TEST_F(FingerprintTest, OtherInfluencesChangeTheFingerprint) {
     EXPECT_TRUE(changed([](JobInfluences& j) { j.generated.push_back(GeneratedInput{Digest{}, "a.pb.cc"}); }));
 }
 
+TEST_F(FingerprintTest, DSL006_TheValuesOfTheAttributesReadCountInAnyOrder) {
+    write(dir, "gen/a.txt", "a");
+    write(dir, "gen/b.txt", "b");
+    JobInfluences j = job(dir);
+    j.config_reads = {{"board", jolt::dsl::Value::String("stm32f4")}, {"fpu", jolt::dsl::Value::Bool(true)}};
+    std::string base = Hex(Fingerprint(j));
+    JobInfluences reordered = j;
+    std::swap(reordered.config_reads[0], reordered.config_reads[1]);
+    EXPECT_EQ(Hex(Fingerprint(reordered)), base);
+    JobInfluences other = j;
+    other.config_reads[0].second = jolt::dsl::Value::String("stm32h7");
+    EXPECT_NE(Hex(Fingerprint(other)), base);
+}
+
 TEST(IDENT001, RealToolchainIsDiscovered) {
     // The gcc that builds these tests; skipped where there is none on PATH.
-    if (std::system("command -v g++ >/dev/null 2>&1") != 0) GTEST_SKIP() << "no g++ on PATH";
+    if (!jolt::testing::OnPath("g++")) GTEST_SKIP() << "no g++ on PATH";
     auto spec = DiscoverGnuToolchain("gcc", "g++");
     ASSERT_TRUE(std::holds_alternative<ToolchainSpec>(spec)) << std::get<std::string>(spec);
     const auto& s = std::get<ToolchainSpec>(spec);

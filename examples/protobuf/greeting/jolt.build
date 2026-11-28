@@ -1,0 +1,16 @@
+# A library that keeps a greeting in a protobuf message, with C++ generated
+# from proto/greeting.proto. Its API, greeting/greeting.h, doesn't expose
+# the generated code.
+task greeting {
+  requires = [protobuf]
+  use rule.proto.cxx
+  protos = ["proto/greeting.proto"]
+  use rule.cxx.library
+  sources = ["src/greeting.cpp"]
+  headers = ["include/greeting/greeting.h"]
+  libs    = ["pthread"]
+
+  export headers {
+    incpaths = ["include"]
+  }
+}

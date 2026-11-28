@@ -1,0 +1,67 @@
+{
+  "id": "CMAKE-001",
+  "title": "Build and install a CMake project with rule.cmake and use it from C/C++ tasks",
+  "type": "functional",
+  "priority": "medium",
+  "status": "approved",
+  "intent": "Recipe authors can build third-party libraries and programs that come with a CMakeLists.txt, such as zlib or libpng, without rewriting their build in the DSL, and link them from rule.cxx.* tasks or run them as tools, with the same sandbox, fingerprint and cache guarantees as any other job.",
+  "preconditions": [
+    "A task has use rule.cmake (DSL-008).",
+    "The configuration's toolchain is gcc or clang, installed on the machine or provided by a task (DSL-005, DSL-016)."
+  ],
+  "rules": [
+    "rule.cmake is a builtin rule shipped with Jolt, like rule.cxx.library (CXX-002). It configures, builds and installs the CMake project in its srcdir with one job of the primitive job kind cmake (DSL-008), whose command is three steps run in this order: configure, build and install. Each step runs in the job's sandbox without a shell, and a failing step fails the job and stops it. There are no incremental builds: every run of the job starts from an empty build directory.",
+    "It declares these params: srcdir (path, default \".\", the task's recipe directory), the directory that holds the project's top-level CMakeLists.txt; options (list<string>, default empty), each of the form NAME=VALUE or NAME:TYPE=VALUE; build_type (string in [\"Debug\", \"Release\", \"RelWithDebInfo\", \"MinSizeRel\"], default \"Release\"); generator (string in [\"Ninja\", \"Unix Makefiles\"], default \"Ninja\"); targets (list<string>, default empty, meaning the project's default target); shared (bool, default false); libs (list<string>, default empty), the libraries the project installs, by the name the linker's -l takes; and programs (list<string>, default empty), the programs the project installs in bin.",
+    "The job's declared inputs are every file below srcdir, as glob(\"<srcdir>/**\") returns them (DSL-003), except the output directory .jolt. A srcdir without a CMakeLists.txt is an evaluation error naming the directory and the task.",
+    "Configure runs cmake with the source directory srcdir, a build directory in the job's temp directory, the generator, and these cache entries, in this order: CMAKE_BUILD_TYPE=<build_type>; CMAKE_INSTALL_PREFIX set to the fixed path /install, the same on every machine (the install step puts it below ${out}); CMAKE_INSTALL_LIBDIR=lib; BUILD_SHARED_LIBS=ON or OFF after shared; CMAKE_C_COMPILER, CMAKE_CXX_COMPILER and CMAKE_AR set to the toolchain's C driver, C++ driver and archiver (CXX-004); CMAKE_SYSROOT set to the toolchain's sysroot, if it has one (DSL-005, DSL-016); CMAKE_PREFIX_PATH (see below); CMAKE_MAKE_PROGRAM set to the generator's program; CMAKE_C_FLAGS and CMAKE_CXX_FLAGS holding the prefix maps (see below); CMake's archive commands set to create and index archives in deterministic mode; CMAKE_PLATFORM_NO_VERSIONED_SONAME=ON; and then each entry of options as -D<entry>, so that options can override the entries before them.",
+    "Build runs cmake --build on the build directory with as many parallel jobs as CPUs the job was given (${cpus}, DSL-014), building each of targets, or the default target if targets is empty. The job declares cpus = 4 by default; a task can change it with resources cmake { cpus = ... } (DSL-014).",
+    "Install runs cmake --install on the build directory, with the installed tree landing in ${out}/install/ with the layout below the install prefix (include/, lib/, bin/, share/ and so on); install/include/ exists after the step even if the project installs no headers, and with shared = true, each lib<name>.so of libs is also copied to the top of ${out}. install/ is a directory output (DSL-008): every file below it is part of the job's artifact. The build directory is not.",
+    "Every compile and link that the project runs gets the prefix maps of CXX-001, so that the same job on two machines whose workspace, output, dependency, temp and home directories differ produces a byte-identical install tree, given a deterministic compiler and a project that doesn't embed its build directory in what it installs.",
+    "The rule exports these named artifacts (DSL-009), all produced by the cmake job: cmake, with the field prefix naming install/; headers, with incpaths = [install/include] and defines empty, to which an export headers block of the task adds; with shared = false, archive, with files = install/lib/lib<name>.a for each name in libs, in order, and libs empty; with shared = true, shared, with files = lib<name>.so for each name in libs, a copy of install/lib/lib<name>.so at the top of the job's ${out}, so that it is placed beside the executables that link it (CXX-003), and runtime the files and runtime of its deps.shared (CXX-002); and, if programs isn't empty, bin, with program naming install/bin/<the first name in programs>, programs mapping each name in programs to install/bin/<name>, and files every install/bin/<name>, so that the task can be used as a tool (DSL-008).",
+    "The cmake artifact is transitive except through a private dependency, like headers and archive (DSL-009). rule.cxx.library and rule.cxx.executable tasks that require a rule.cmake task compile against its install/include and link its archives or shared libraries as they do those of a rule.cxx.library task (CXX-002, CXX-003).",
+    "A shared library built by rule.cmake has the soname lib<name>.so on Linux (CMake's CMAKE_PLATFORM_NO_VERSIONED_SONAME), so that an executable that links it finds it beside itself (CXX-003).",
+    "CMAKE_PREFIX_PATH lists the staged install/ directory of each deps.cmake.prefix, in dependency order (DSL-009), separated by ';', so that find_package finds the CMake packages that the project's rule.cmake dependencies installed. The cmake job waits for the cmake artifacts of its dependencies, and for nothing else of theirs. It isn't passed if no dependency has a cmake artifact.",
+    "cmake and the generator's program (ninja for Ninja, make for Unix Makefiles) are builtin host programs (DSL-015), which the cmake job uses: a job with generator Ninja doesn't need make, and the reverse. cmake's builtin host definition has dirs = [\"../share/cmake-*\"], its data directory beside its executable (DSL-015). The generator runs the project's commands with /bin/sh, or with the sh found through PATH, so the cmake job may also read and run /bin/sh, whose directory is on its PATH, and the hash of the file it resolves to is part of the job's fingerprint like a host program's. A machine without cmake or the generator's program fails the job with an error naming the program and the machine (DSL-015).",
+    "The fingerprint of the cmake job includes its declared inputs, its command (and so options, build_type, generator, targets, shared, libs and programs), the identities of cmake, the generator's program and /bin/sh (DSL-015), the identities of the system libraries the task requires (DSL-018), the toolchain's identity and the fingerprints of the jobs whose cmake artifacts it reads, as for any job (IDENT-INV-001). Its cpus don't change it (DSL-014).",
+    "A library named in libs or a program named in programs that the install step didn't produce fails the job, after the command succeeds, with an error naming the job and the missing file, like any missing declared output (SANDBOX-001).",
+    "The job runs in the sandbox like any job (SANDBOX-001): a project that downloads during configure or build, for example with FetchContent or ExternalProject, fails the job with an error naming the host it tried to reach, and a project that writes into srcdir fails it with an error naming the path.",
+    "A step that exits with an error fails the job; the error names the job and the step (configure, build or install), and CMake's and the build tool's output is shown and logged as in ENGINE-006.",
+    "rule.cmake in a configuration whose toolchain is msvc is an evaluation error naming the task, the configuration and the toolchain.",
+    "Cross-compiling settings such as CMAKE_SYSTEM_NAME and CMAKE_SYSTEM_PROCESSOR are not derived from the configuration; a task passes them in options. Options exported by dependencies, the relocation of installed pkg-config files and rpaths, and srcdir naming a dependency's output are not supported.",
+    "A CMake project can find libraries in the toolchain's default library directories, which the sandbox lets jobs read (SANDBOX-001); only those of the system libraries the task requires (syslib, DSL-018) count in the fingerprint."
+  ],
+  "invariants": [
+    "IDENT-INV-001"
+  ],
+  "scenarios": [
+    "CMAKE-001-S01",
+    "CMAKE-001-S02",
+    "CMAKE-001-S03",
+    "CMAKE-001-S04",
+    "CMAKE-001-S05",
+    "CMAKE-001-S06",
+    "CMAKE-001-S07",
+    "CMAKE-001-S08",
+    "CMAKE-001-S09",
+    "CMAKE-001-S10",
+    "CMAKE-001-S11",
+    "CMAKE-001-S12",
+    "CMAKE-001-S13",
+    "CMAKE-001-S14",
+    "CMAKE-001-S15"
+  ],
+  "contracts": [],
+  "decisions": [
+    "ADR-0007",
+    "ADR-0008"
+  ],
+  "verification": {
+    "required": [
+      "acceptance",
+      "unit",
+      "integration"
+    ],
+    "notes": "Acceptance tests need cmake, ninja and make on the test machine (shell.nix)."
+  },
+  "open_questions": []
+}

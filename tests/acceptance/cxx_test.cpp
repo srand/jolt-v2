@@ -2,11 +2,10 @@
 // an executable built with cxx.compile, cxx.archive and cxx.link in the
 // sandbox.
 #include "engine/session.hpp"
+#include "ident/run.hpp"
 
 #include <gtest/gtest.h>
 
-#include <array>
-#include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -114,15 +113,7 @@ config linux-amd64-gcc {
         ss << f.rdbuf();
         return ss.str();
     }
-    static std::string runProgram(const fs::path& p) {
-        std::string out;
-        if (FILE* f = ::popen(("'" + p.string() + "'").c_str(), "r")) {
-            std::array<char, 256> buf;
-            while (std::size_t n = std::fread(buf.data(), 1, buf.size(), f)) out.append(buf.data(), n);
-            ::pclose(f);
-        }
-        return out;
-    }
+    static std::string runProgram(const fs::path& p) { return jolt::ident::Output({p.string()}).value_or(""); }
     SessionResult run(std::vector<std::string> requests, const fs::path& cacheDir = {}) {
         printed.clear();
         SessionOptions o;

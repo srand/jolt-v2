@@ -5,12 +5,15 @@
 #include <gopp/fmt.hpp>
 #include <gopp/sync.hpp>
 
+#include <chrono>
+
 namespace jolt::cli {
 
 using namespace gopp;
 
 int Build(const BuildOptions& bo, const std::filesystem::path& cwd, io::Writer& out, io::Writer& err) {
     engine::SessionOptions opts;
+    opts.started = std::chrono::steady_clock::now();  // the total time counts from here (ENGINE-006)
     opts.cwd = cwd;
     opts.keep_going = bo.keep_going;
     opts.force = bo.force;
@@ -41,13 +44,9 @@ int Build(const BuildOptions& bo, const std::filesystem::path& cwd, io::Writer& 
     if (bo.terminal) fmt::Print(out, "\r\x1b[K");  // the status line goes when the build ends
     for (const auto& n : r.notes) fmt::Println(err, "{}", n);
     for (const auto& e : r.errors) fmt::Println(err, "{}", e);
-    if (r.exit_code == 2) return 2;
-    if (r.exit_code != 0) {
-        fmt::Println(err, "build failed: {} succeeded, {} failed, {} cancelled", r.report.succeeded_jobs, r.report.failed_jobs,
-                     r.report.cancelled_jobs);
-        return r.exit_code;
-    }
-    return 0;
+    // Its result and total time, last (ENGINE-003, ENGINE-006).
+    if (!r.summary.empty()) fmt::Println(err, "{}", r.summary);
+    return r.exit_code;
 }
 
 }  // namespace jolt::cli

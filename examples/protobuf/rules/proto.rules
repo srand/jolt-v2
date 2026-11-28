@@ -1,0 +1,19 @@
+# C++ code generated from .proto files with protoc, the program of the
+# protobuf task, for the C/C++ rules listed after this one: the generated
+# sources, headers and their directory, gen/, are provided to their compiles.
+
+rule proto.cxx {
+  param protos: list<path>
+  tool protoc = task protobuf
+
+  for each p in protos {
+    job {
+      inputs  = [p]
+      outputs = ["gen/", "gen/${p.stem}.pb.cc", "gen/${p.stem}.pb.h"]
+      run     = ["${protoc}", "--cpp_out=${out}/gen", "-I", p.dir, p]
+    }
+  }
+  provides sources += outputs(".pb.cc")
+  provides headers += outputs(".pb.h")
+  provides incpaths += outputs("gen/")
+}

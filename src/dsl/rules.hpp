@@ -8,6 +8,7 @@
 #include "dsl/task.hpp"
 #include "dsl/value.hpp"
 
+#include <cstdint>
 #include <functional>
 #include <map>
 #include <memory>
@@ -58,6 +59,14 @@ struct RuleFile {
 std::variant<RuleFile, Error> CollectRules(std::shared_ptr<const File> f);
 
 // A job that a rule declares (DSL-008).
+// The CPUs, memory and time a job needs (DSL-014). They are never part of
+// its fingerprint (IDENT-INV-001).
+struct Resources {
+    std::int64_t cpus = 1;
+    std::optional<std::int64_t> memory;  // bytes; none reserved if unset
+    std::int64_t timeout = 3600;         // seconds, 1 h by default (SANDBOX-003)
+};
+
 struct DeclaredJob {
     std::string id;     // unique in the task instance: <rule>#<n>
     std::string kind;   // "job", or a primitive such as cxx.compile
@@ -67,12 +76,21 @@ struct DeclaredJob {
     std::vector<Value> inputs;    // paths: workspace files or outputs of other jobs
     std::vector<std::string> outputs;  // relative to the job's ${out}
     std::vector<Value> run;       // arguments, each a string with placeholders and paths
+    // A command of several commands, run one after the other (CMAKE-001):
+    // each step's name and how many arguments of run are its. Empty for a
+    // job of one command.
+    std::vector<std::pair<std::string, std::size_t>> steps;
+    // Absolute paths of programs the command runs that aren't found through
+    // PATH, as /bin/sh, which make and ninja run; they are identified like
+    // host programs (CMAKE-001, DSL-015).
+    std::vector<std::string> system_programs;
     std::vector<std::string> tools;    // tool names its commands may use
     std::vector<std::string> hosts;    // host programs its commands may use
     // For a primitive such as cxx.compile (CXX-004): its fields as
     // evaluated, and for a compile, the language it compiles.
     std::map<std::string, Value> fields;
     std::string language;
+    Resources resources;
 };
 
 // A tool declaration (DSL-008): tool <name> = task <dependency>.

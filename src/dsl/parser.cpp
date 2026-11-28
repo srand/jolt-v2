@@ -492,6 +492,14 @@ private:
         return parsePostfix(b);
     }
 
+    // Whether the "[" next holds attributes, as [config = exec]: empty, or
+    // starting with key = value; an index otherwise (DSL-003).
+    bool atAttributes() const {
+        const Token& first = peek(1);
+        if (first.kind == Tok::rbracket) return true;
+        return (first.kind == Tok::ident || first.kind == Tok::string) && peek(2).kind == Tok::assign;
+    }
+
     static bool isNameLike(const Expr& e) {
         return e.kind == Expr::Kind::name || e.kind == Expr::Kind::member || e.kind == Expr::Kind::binding;
     }
@@ -527,12 +535,20 @@ private:
                 bind->args.push_back(std::move(e));
                 parseEntries(*bind, Tok::lbrace, Tok::rbrace);
                 e = std::move(bind);
-            } else if (at(Tok::lbracket) && !peek().newline_before && isNameLike(*e)) {
+            } else if (at(Tok::lbracket) && !peek().newline_before && isNameLike(*e) && atAttributes()) {
                 Pos p = peek().pos;
                 auto attrs = makeExpr(Expr::Kind::attributes, p);
                 attrs->args.push_back(std::move(e));
                 parseEntries(*attrs, Tok::lbracket, Tok::rbracket);
                 e = std::move(attrs);
+            } else if (at(Tok::lbracket) && !peek().newline_before) {
+                // An index, as xs[0] or m["key"] (DSL-003).
+                Pos p = next().pos;
+                auto idx = makeExpr(Expr::Kind::index, p);
+                idx->args.push_back(std::move(e));
+                idx->args.push_back(parseExpr(true));
+                expect(Tok::rbracket, "\"]\" after the index");
+                e = std::move(idx);
             } else {
                 return e;
             }
@@ -576,6 +592,7 @@ private:
         case Tok::lbracket:
             return parseList();
         case Tok::lbrace: {
+            if (peek(1).kind == Tok::ident && peek(1).text == "for") return parseMapComprehension();
             auto e = makeExpr(Expr::Kind::map, t.pos);
             parseEntries(*e, Tok::lbrace, Tok::rbrace);
             return e;
@@ -590,6 +607,28 @@ private:
         default:
             expected("an expression");
         }
+    }
+
+    // {for x in xs if cond: key = value} (DSL-003).
+    ExprPtr parseMapComprehension() {
+        const Token& open = next();  // {
+        auto e = makeExpr(Expr::Kind::map_comprehension, open.pos);
+        next();  // for
+        e->text = expectName("the name of the loop variable").text;
+        expectWord("in");
+        e->args.push_back(parseOr(true));
+        if (atWord("if")) {
+            next();
+            e->args.push_back(parseOr(true));
+        } else {
+            e->args.push_back(nullptr);
+        }
+        expect(Tok::colon, "\":\" and the key = value of each element");
+        e->args.push_back(parseOr(true));
+        expect(Tok::assign, "\"=\" after the key");
+        e->args.push_back(parseExpr(true));
+        expect(Tok::rbrace);
+        return e;
     }
 
     ExprPtr parseList() {

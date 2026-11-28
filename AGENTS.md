@@ -39,13 +39,22 @@ Jolt is also built with the new Jolt, in parallel with the legacy build:
 `jolt.workspace`, `jolt.build` and `third_party/jolt.build` describe the same
 build, with OpenSSL, zlib, liburing, googletest and libstdc++exp as system
 libraries (`rules/system.rules`, DSL-018). `shell.nix` provides GCC 16 and
-those libraries (CXX-005); the legacy build stays the reference for the gates.
+those libraries (CXX-005), plus cmake, ninja and make for the tests of
+rule.cmake (CMAKE-001); the legacy build stays the reference for the gates.
 
 ```sh
 jolt build jolt                                    # legacy Jolt builds the new jolt: artifacts/jolt/bin/jolt
 nix-shell --run 'artifacts/jolt/bin/jolt build jolt.cli jolt.tests'
 nix-shell --run .jolt/out/linux-amd64-gcc/jolt.tests/bin/jolt.tests
+nix-shell --run 'artifacts/jolt/bin/jolt build jolt.verify'   # the unit tests as a sandboxed job
+nix-shell --run "artifacts/jolt/bin/jolt build jolt.verify:filter='DSL001*'"
 ```
+
+`jolt.verify` runs the test program in a job's sandbox, so the tests use
+nothing of the machine but what `rules/jolt.rules` declares: `sh` and
+`nix-store`, which reads the Nix store's database read-only. Anything else a
+test runs is the test program itself (`tests/sandbox/helper.hpp`), so tests
+use C++ (and go++) rather than external tools.
 
 The VS Code extension is in `editors/vscode` (IDE-001, ADR-0012); it runs the
 installed `jolt lsp`. Package it with `npm install && npx @vscode/vsce package`

@@ -16,7 +16,11 @@
     "If the subject is a param with allowed values, a bool, or config.os, config.arch or config.toolchain, a case value outside the subject's possible values is an error naming the value, the subject and the location. The possible values of config.os, config.arch and config.toolchain are fixed lists built into Jolt, the same in every workspace: os is linux, macos, windows or none; toolchain is gcc, clang or msvc; arch is amd64, arm64, armv6m, armv7m, armv7em, armv8m.main, riscv32, riscv64 or xtensa, with any os.",
     "The same value appearing in two cases of one switch is an error naming the value and both cases.",
     "Cases don't have to cover all possible values.",
-    "Evaluating a switch on config.<attr> counts as reading that attribute (DSL-006); attributes read only inside cases that didn't apply are not recorded."
+    "Evaluating a switch on config.<attr> counts as reading that attribute (DSL-006); attributes read only inside cases that didn't apply are not recorded.",
+    "A task that a class or component generates inside a case of a switch exists only in the configurations where that case applies, for the component's values. Requesting or requiring it in a configuration where it doesn't exist is an error naming the task and the configuration.",
+    "jolt list, which reads no configuration, lists every task that any case of a class or component can generate (ENGINE-011).",
+    "Task names are unique across all cases: two task blocks that can generate the same name are an error naming both places, even if their cases can never both apply (DSL-004, DSL-010).",
+    "A class declares its params outside switches: a param in a case of a switch in a class is an evaluation error naming its location."
   ],
   "invariants": [
     "IDENT-INV-001"
@@ -31,7 +35,10 @@
     "DSL-013-S07",
     "DSL-013-S08",
     "DSL-013-S09",
-    "DSL-013-S10"
+    "DSL-013-S10",
+    "DSL-013-S11",
+    "DSL-013-S12",
+    "DSL-013-S13"
   ],
   "contracts": [],
   "decisions": [

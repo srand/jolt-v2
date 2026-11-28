@@ -108,6 +108,11 @@ void Build::finish(JobId id, JobError err) {
         opts_.on_finish(info, std::chrono::steady_clock::now() - info.start_time);
     }
     if (stopping && opts_.on_stop) opts_.on_stop();
+    // Only now may Run return: the build's owner goes away then, and its
+    // callbacks have run.
+    std::lock_guard lock(mu_);
+    --active_;
+    changed_.Broadcast();
 }
 
 // Whether this made the build stop.
@@ -115,7 +120,6 @@ bool Build::finishLocked(JobId id, JobError err) {
     std::lock_guard lock(mu_);
     bool wasStopped = stopped_;
     Job& job = *jobs_[id];
-    --active_;
     job.info.finished = ++seq_;
     if (err) {
         job.info.state = State::failed;

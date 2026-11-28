@@ -1,0 +1,424 @@
+// End-to-end tests of rule.cmake (CMAKE-001): a small CMake project, mini,
+// built and installed in a job and used from C/C++ tasks, other CMake
+// projects and rules. They need cmake, ninja and make on the machine.
+#include "engine/session.hpp"
+#include "ident/run.hpp"
+#include "sandbox/helper.hpp"
+#include "sandbox/sandbox.hpp"
+
+#include <gtest/gtest.h>
+
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <map>
+#include <sstream>
+
+using namespace jolt::engine;
+namespace fs = std::filesystem;
+
+namespace {
+
+const char* workspaceText = R"(workspace {
+  default_config = linux-amd64-gcc
+  rules          = "build/rules"
+}
+config linux-amd64-gcc {
+  os        = "linux"
+  arch      = "amd64"
+  toolchain = "gcc"
+}
+config windows-amd64-msvc {
+  os        = "windows"
+  arch      = "amd64"
+  toolchain = "msvc"
+}
+)";
+
+const char* miniLists = R"(cmake_minimum_required(VERSION 3.20)
+project(mini C)
+set(MINI_GREETING "hello" CACHE STRING "what mini says")
+add_library(mini mini.c)
+target_compile_definitions(mini PRIVATE MINI_GREETING="${MINI_GREETING}")
+target_include_directories(mini PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}> $<INSTALL_INTERFACE:include>)
+add_executable(minitool tool.c)
+target_link_libraries(minitool mini)
+install(TARGETS mini minitool EXPORT miniTargets ARCHIVE DESTINATION lib LIBRARY DESTINATION lib RUNTIME DESTINATION bin)
+install(FILES mini.h DESTINATION include)
+install(EXPORT miniTargets FILE miniConfig.cmake DESTINATION lib/cmake/mini)
+)";
+
+std::string readFile(const fs::path& p) {
+    std::ifstream f(p, std::ios::binary);
+    std::stringstream ss;
+    ss << f.rdbuf();
+    return ss.str();
+}
+
+class CMakeTest : public ::testing::Test {
+protected:
+    fs::path base, ws, cache;
+    std::string printed;
+
+    void SetUp() override {
+        if (auto why = jolt::sandbox::Unavailable()) GTEST_SKIP() << *why;
+        for (const char* p : {"cmake", "ninja", "make"}) {
+            if (!jolt::testing::OnPath(p)) GTEST_SKIP() << p << " isn't on PATH";
+        }
+        // Which ninja and make run commands with, as in jolt.verify's
+        // sandbox, which has only the sh that PATH finds.
+        if (!fs::exists("/bin/sh")) GTEST_SKIP() << "there is no /bin/sh";
+        const char* home = std::getenv("HOME");
+        base = fs::path(home ? home : ".") / ".cache" / "jolt-tests" /
+               ("cmake-" + std::to_string(::getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
+        fs::remove_all(base);
+        useWorkspace(base / "ws", base / "cache");
+        miniProject(ws);
+    }
+    void TearDown() override {
+        std::error_code ec;
+        if (!base.empty()) fs::remove_all(base, ec);
+    }
+
+    void useWorkspace(const fs::path& w, const fs::path& c) {
+        ws = w;
+        cache = c;
+        fs::create_directories(ws);
+    }
+    void write(const std::string& rel, const std::string& text) { writeIn(ws, rel, text); }
+    static void writeIn(const fs::path& root, const std::string& rel, const std::string& text) {
+        fs::create_directories((root / rel).parent_path());
+        std::ofstream(root / rel, std::ios::binary) << text;
+    }
+    static void miniProject(const fs::path& root) {
+        writeIn(root, "jolt.workspace", workspaceText);
+        writeIn(root, "build/rules/.keep", "");
+        writeIn(root, "third_party/mini/jolt.build", R"(task mini {
+  use rule.cmake
+  srcdir   = "src"
+  options  = ["MINI_GREETING=hi"]
+  libs     = ["mini"]
+  programs = ["minitool"]
+}
+)");
+        writeIn(root, "third_party/mini/README.txt", "outside srcdir\n");
+        writeIn(root, "third_party/mini/src/CMakeLists.txt", miniLists);
+        writeIn(root, "third_party/mini/src/mini.h", "#pragma once\nconst char* mini_greeting(void);\n");
+        writeIn(root, "third_party/mini/src/mini.c", "#include \"mini.h\"\nconst char* mini_greeting(void) { return MINI_GREETING; }\n");
+        writeIn(root, "third_party/mini/src/tool.c",
+                "#include <stdio.h>\n#include \"mini.h\"\n"
+                "int main(int argc, char** argv) {\n"
+                "  FILE* f = argc > 1 ? fopen(argv[1], \"w\") : stdout;\n"
+                "  fprintf(f, \"%s\\n\", mini_greeting());\n"
+                "  return 0;\n"
+                "}\n");
+    }
+
+    SessionResult run(std::vector<std::string> requests, bool jobs = true) {
+        printed.clear();
+        SessionOptions o;
+        o.cwd = ws;
+        o.requests = std::move(requests);
+        o.cache_dir = cache;
+        o.run_jobs = jobs;
+        o.print = [this](const std::string& s) { printed += s; };
+        return RunSession(o);
+    }
+    static std::string errors(const SessionResult& r) {
+        std::string s;
+        for (const auto& e : r.errors) s += e + "\n";
+        return s;
+    }
+    static const InstanceInfo* instance(const SessionResult& r, const std::string& name) {
+        for (const auto& i : r.instances) {
+            if (i.name == name) return &i;
+        }
+        return nullptr;
+    }
+    static const jolt::dsl::DeclaredJob* cmakeJob(const SessionResult& r, const std::string& name) {
+        const InstanceInfo* i = instance(r, name);
+        if (!i) return nullptr;
+        for (const auto& j : i->jobs) {
+            if (j.kind == "cmake") return &j;
+        }
+        return nullptr;
+    }
+    static std::string fingerprintOf(const SessionResult& r, const std::string& name) {
+        const InstanceInfo* i = instance(r, name);
+        if (!i) return {};
+        for (std::size_t k = 0; k < i->jobs.size() && k < i->fingerprints.size(); ++k) {
+            if (i->jobs[k].kind == "cmake") return i->fingerprints[k];
+        }
+        return {};
+    }
+    static std::string args(const jolt::dsl::DeclaredJob& j) {
+        std::string s;
+        for (const auto& a : j.run) {
+            if (!s.empty()) s += " ";
+            for (const auto& seg : a.segments) s += seg.kind == jolt::dsl::Segment::Kind::text ? seg.text : "<" + seg.text + ">";
+        }
+        return s;
+    }
+    // The files below a directory, with their contents.
+    static std::map<std::string, std::string> tree(const fs::path& dir) {
+        std::map<std::string, std::string> out;
+        std::error_code ec;
+        for (auto it = fs::recursive_directory_iterator(dir, ec); !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
+            if (it->is_regular_file()) out[fs::relative(it->path(), dir).generic_string()] = readFile(it->path());
+        }
+        return out;
+    }
+    fs::path out(const std::string& rel) const { return ws / ".jolt/out/linux-amd64-gcc" / rel; }
+};
+
+// Checks of rules that the scenarios don't cover, against the real cmake,
+// generators and linker.
+class CMakeIntegrationTest : public CMakeTest {};
+
+}  // namespace
+
+TEST_F(CMakeTest, CMAKE001_S01_TheInstalledTreeIsTheTasksArtifact) {
+    auto r = run({"mini"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    const auto* j = cmakeJob(r, "mini@linux-amd64-gcc");
+    ASSERT_TRUE(j);
+    ASSERT_EQ(j->steps.size(), 4u);
+    EXPECT_EQ(j->steps[0].first, "configure");
+    EXPECT_EQ(j->steps[1].first, "build");
+    EXPECT_EQ(j->steps[2].first, "install");
+    auto files = tree(out("mini"));
+    bool header = false, archive = false;
+    for (const auto& [path, text] : files) {
+        if (path.ends_with("install/include/mini.h")) header = true;
+        if (path.ends_with("install/lib/libmini.a")) archive = true;
+        // Nothing of the build directory.
+        EXPECT_EQ(path.find("CMakeFiles"), std::string::npos) << path;
+        EXPECT_EQ(path.find("CMakeCache"), std::string::npos) << path;
+    }
+    EXPECT_TRUE(header);
+    EXPECT_TRUE(archive);
+}
+
+TEST_F(CMakeTest, CMAKE001_S02_ACxxExecutableCompilesAndLinksAgainstACMakeLibrary) {
+    write("app/jolt.build", "task app {\n  use rule.cxx.executable\n  requires = [mini]\n  sources  = [\"main.c\"]\n}\n");
+    write("app/main.c", "#include <stdio.h>\n#include <mini.h>\nint main(void) { printf(\"%s\\n\", mini_greeting()); return 0; }\n");
+    auto r = run({"app"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_EQ(jolt::ident::Output({out("app/bin/app").string()}).value_or(""), "hi\n");
+}
+
+TEST_F(CMakeTest, CMAKE001_S03_TheProjectIsBuiltWithTheToolchainAndTheGivenSettings) {
+    write("third_party/mini/jolt.build",
+          "task mini {\n  use rule.cmake\n  srcdir     = \"src\"\n  build_type = \"Debug\"\n  options    = [\"MINI_GREETING=hi\"]\n  libs       = [\"mini\"]\n}\n");
+    auto r = run({"mini"}, false);
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    const auto* j = cmakeJob(r, "mini@linux-amd64-gcc");
+    ASSERT_TRUE(j);
+    std::string a = args(*j);
+    for (const char* want : {"-DCMAKE_BUILD_TYPE=Debug", "-DCMAKE_INSTALL_LIBDIR=lib", "-DBUILD_SHARED_LIBS=OFF", "-DCMAKE_C_COMPILER=<toolchain.cc>",
+                             "-DCMAKE_CXX_COMPILER=<toolchain.cxx>", "-G Ninja", "-DCMAKE_MAKE_PROGRAM=<host.ninja>"}) {
+        EXPECT_NE(a.find(want), std::string::npos) << want << " in " << a;
+    }
+    // The task's options come after every entry the rule sets.
+    auto option = a.find("-DMINI_GREETING=hi");
+    for (const char* rule : {"-DCMAKE_BUILD_TYPE", "-DCMAKE_C_COMPILER", "-DCMAKE_PLATFORM_NO_VERSIONED_SONAME"}) EXPECT_LT(a.find(rule), option) << a;
+    EXPECT_EQ(j->hosts, (std::vector<std::string>{"cmake", "ninja"}));
+}
+
+TEST_F(CMakeTest, CMAKE001_S04_AToolchainSysrootIsPassed) {
+    write("jolt.workspace", std::string(workspaceText) + "config sdk {\n  os        = \"linux\"\n  arch      = \"amd64\"\n  toolchain = \"gcc\"\n  sysroot   = \"/\"\n}\n");
+    auto r = run({"mini@sdk"}, false);
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    const auto* j = cmakeJob(r, "mini@sdk");
+    ASSERT_TRUE(j);
+    EXPECT_NE(args(*j).find("-DCMAKE_SYSROOT=<toolchain.sysroot>"), std::string::npos) << args(*j);
+}
+
+TEST_F(CMakeTest, CMAKE001_S05_TheBuildUsesTheJobsCpusWhichDontChangeTheFingerprint) {
+    auto fingerprint = [&] {
+        SessionOptions o;
+        o.cwd = ws;
+        o.cache_dir = cache;
+        auto r = InspectTask(o, "mini", false);
+        EXPECT_TRUE(r.inspection) << (r.errors.empty() ? "" : r.errors[0]);
+        return r.inspection && !r.inspection->jobs.empty() ? r.inspection->jobs[0].fingerprint.value_or("") : std::string();
+    };
+    write("third_party/mini/jolt.build",
+          "task mini {\n  use rule.cmake\n  srcdir = \"src\"\n  libs   = [\"mini\"]\n  resources cmake {\n    cpus = 8\n  }\n}\n");
+    auto r = run({"mini"}, false);
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    const auto* j = cmakeJob(r, "mini@linux-amd64-gcc");
+    ASSERT_TRUE(j);
+    EXPECT_EQ(j->resources.cpus, 8);
+    EXPECT_NE(args(*j).find("--parallel <cpus>"), std::string::npos) << args(*j);
+    std::string eight = fingerprint();
+    EXPECT_FALSE(eight.empty());
+    write("third_party/mini/jolt.build",
+          "task mini {\n  use rule.cmake\n  srcdir = \"src\"\n  libs   = [\"mini\"]\n  resources cmake {\n    cpus = 2\n  }\n}\n");
+    EXPECT_EQ(fingerprint(), eight);
+}
+
+TEST_F(CMakeTest, CMAKE001_S06_ACMakeDependencyIsFoundWithFindPackage) {
+    write("third_party/user/jolt.build", "task user {\n  use rule.cmake\n  srcdir   = \"src\"\n  requires = [mini]\n  libs     = [\"user\"]\n}\n");
+    write("third_party/user/src/CMakeLists.txt", R"(cmake_minimum_required(VERSION 3.20)
+project(user C)
+find_package(mini CONFIG REQUIRED)
+add_library(user user.c)
+target_link_libraries(user mini)
+install(TARGETS user ARCHIVE DESTINATION lib)
+)");
+    write("third_party/user/src/user.c", "#include <mini.h>\nconst char* user(void) { return mini_greeting(); }\n");
+    auto r = run({"user"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    const auto* j = cmakeJob(r, "user@linux-amd64-gcc");
+    ASSERT_TRUE(j);
+    EXPECT_NE(args(*j).find("-DCMAKE_PREFIX_PATH=<install/>"), std::string::npos) << args(*j);
+}
+
+TEST_F(CMakeTest, CMAKE001_S07_AFileOutsideSrcdirDoesntRebuildTheProject) {
+    ASSERT_EQ(run({"mini"}).exit_code, 0) << printed;
+    write("third_party/mini/README.txt", "changed\n");
+    auto r = run({"mini"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_EQ(printed.find("succeeded mini"), std::string::npos) << printed;
+}
+
+TEST_F(CMakeTest, CMAKE001_S08_ADeclaredLibraryThatIsntInstalledFailsTheJob) {
+    write("third_party/mini/jolt.build", "task mini {\n  use rule.cmake\n  srcdir = \"src\"\n  libs   = [\"zz\"]\n}\n");
+    auto r = run({"mini"});
+    EXPECT_EQ(r.exit_code, 1);
+    EXPECT_NE(errors(r).find("mini"), std::string::npos) << errors(r);
+    EXPECT_NE(errors(r).find("install/lib/libzz.a"), std::string::npos) << errors(r);
+    EXPECT_FALSE(fs::exists(out("mini")));
+}
+
+TEST_F(CMakeTest, CMAKE001_S09_AProjectThatDownloadsDuringConfigureFails) {
+    write("third_party/mini/src/CMakeLists.txt", R"(cmake_minimum_required(VERSION 3.20)
+project(mini C)
+# What FetchContent does, without its retries: download, and show curl's
+# log when that fails.
+file(DOWNLOAD https://github.com/madler/zlib/archive/v1.3.1.tar.gz ${CMAKE_BINARY_DIR}/zlib.tar.gz STATUS status LOG log)
+list(GET status 0 code)
+if(NOT code EQUAL 0)
+  message(FATAL_ERROR "download failed: ${status}\n${log}")
+endif()
+)");
+    auto r = run({"mini"});
+    EXPECT_EQ(r.exit_code, 1);
+    EXPECT_NE(errors(r).find("configure"), std::string::npos) << errors(r);
+    EXPECT_NE(printed.find("github.com"), std::string::npos) << printed;
+}
+
+TEST_F(CMakeTest, CMAKE001_S10_AFailingStepNamesTheStepAndShowsCMakesOutput) {
+    write("third_party/mini/src/CMakeLists.txt", "cmake_minimum_required(VERSION 3.20)\nproject(mini C)\nzlib_bogus()\n");
+    auto r = run({"mini"});
+    EXPECT_EQ(r.exit_code, 1);
+    EXPECT_NE(errors(r).find("the configure step"), std::string::npos) << errors(r);
+    EXPECT_NE(printed.find("CMakeLists.txt:3"), std::string::npos) << printed;
+    EXPECT_NE(printed.find("zlib_bogus"), std::string::npos) << printed;
+}
+
+TEST_F(CMakeTest, CMAKE001_S11_TwoWorkspacesInstallByteIdenticalTrees) {
+    auto first = run({"mini"});
+    ASSERT_EQ(first.exit_code, 0) << errors(first) << printed;
+    auto firstTree = tree(out("mini"));
+    std::string firstFp = fingerprintOf(first, "mini@linux-amd64-gcc");
+    useWorkspace(base / "elsewhere/other-ws", base / "other-cache");
+    miniProject(ws);
+    auto second = run({"mini"});
+    ASSERT_EQ(second.exit_code, 0) << errors(second) << printed;
+    EXPECT_FALSE(firstFp.empty());
+    EXPECT_EQ(fingerprintOf(second, "mini@linux-amd64-gcc"), firstFp);
+    auto secondTree = tree(out("mini"));
+    ASSERT_EQ(firstTree.size(), secondTree.size());
+    for (const auto& [path, text] : firstTree) {
+        ASSERT_TRUE(secondTree.contains(path)) << path;
+        EXPECT_TRUE(secondTree.at(path) == text) << path << " differs";
+    }
+}
+
+TEST_F(CMakeTest, CMAKE001_S12_AnInstalledProgramIsUsedAsATool) {
+    write("build/rules/greet.rules", R"(rule greet {
+  tool minitool = task mini [config = exec]
+  job {
+    outputs = ["greeting.txt"]
+    run     = ["${minitool}", "${out}/greeting.txt"]
+  }
+  export greeting {
+    files = outputs(".txt")
+  }
+}
+)");
+    write("check/jolt.build", "task check {\n  use rule.greet\n}\n");
+    auto r = run({"check"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    std::string greeting;
+    for (const auto& [path, text] : tree(out("check"))) {
+        if (path.ends_with("greeting.txt")) greeting = text;
+    }
+    EXPECT_EQ(greeting, "hi\n");
+}
+
+TEST_F(CMakeTest, CMAKE001_S13_AMissingCmakeFailsTheJob) {
+    // A PATH with the toolchain but without cmake.
+    fs::path bin = base / "bin";
+    fs::create_directories(bin);
+    for (const char* p : {"gcc", "g++", "ar", "ninja", "make"}) {
+        if (auto f = jolt::testing::OnPath(p)) fs::create_symlink(fs::canonical(*f), bin / p);
+    }
+    const char* old = std::getenv("PATH");
+    std::string saved = old ? old : "";
+    ::setenv("PATH", bin.c_str(), 1);
+    auto r = run({"mini"});
+    ::setenv("PATH", saved.c_str(), 1);
+    EXPECT_EQ(r.exit_code, 1);
+    EXPECT_NE(errors(r).find("\"cmake\""), std::string::npos) << errors(r);
+}
+
+TEST_F(CMakeTest, CMAKE001_S14_MsvcIsntSupported) {
+    auto r = run({"mini@windows-amd64-msvc"});
+    EXPECT_EQ(r.exit_code, 1);
+    EXPECT_NE(errors(r).find("\"mini\""), std::string::npos) << errors(r);
+    EXPECT_NE(errors(r).find("windows-amd64-msvc"), std::string::npos) << errors(r);
+    EXPECT_NE(errors(r).find("msvc"), std::string::npos) << errors(r);
+    EXPECT_TRUE(r.jobs.empty() || printed.find("succeeded") == std::string::npos);
+}
+
+TEST_F(CMakeTest, CMAKE001_S15_AChangedSourceBelowSrcdirRebuildsTheProject) {
+    auto first = run({"mini"});
+    ASSERT_EQ(first.exit_code, 0) << errors(first) << printed;
+    write("third_party/mini/src/mini.c", "#include \"mini.h\"\nconst char* mini_greeting(void) { return \"changed\"; }\n");
+    auto second = run({"mini"});
+    ASSERT_EQ(second.exit_code, 0) << errors(second) << printed;
+    EXPECT_NE(printed.find("succeeded mini"), std::string::npos) << printed;
+    EXPECT_NE(fingerprintOf(second, "mini@linux-amd64-gcc"), fingerprintOf(first, "mini@linux-amd64-gcc"));
+}
+
+TEST_F(CMakeIntegrationTest, CMAKE001_TheUnixMakefilesGeneratorUsesMake) {
+    write("third_party/mini/jolt.build",
+          "task mini {\n  use rule.cmake\n  srcdir    = \"src\"\n  generator = \"Unix Makefiles\"\n  libs      = [\"mini\"]\n}\n");
+    auto r = run({"mini"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    const auto* j = cmakeJob(r, "mini@linux-amd64-gcc");
+    ASSERT_TRUE(j);
+    EXPECT_EQ(j->hosts, (std::vector<std::string>{"cmake", "make"}));
+}
+
+TEST_F(CMakeIntegrationTest, CMAKE001_ASharedLibraryHasAnUnversionedSoname) {
+    write("third_party/mini/jolt.build", "task mini {\n  use rule.cmake\n  srcdir = \"src\"\n  shared = true\n  libs   = [\"mini\"]\n}\n");
+    write("third_party/mini/src/CMakeLists.txt", std::string(miniLists) + "set_target_properties(mini PROPERTIES VERSION 1.2.3 SOVERSION 1)\n");
+    write("app/jolt.build", "task app {\n  use rule.cxx.executable\n  requires = [mini]\n  sources  = [\"main.c\"]\n}\n");
+    write("app/main.c", "#include <stdio.h>\n#include <mini.h>\nint main(void) { printf(\"%s\\n\", mini_greeting()); return 0; }\n");
+    auto r = run({"app"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    jolt::ident::OutputOptions o;
+    o.unset = {"LD_LIBRARY_PATH"};
+    EXPECT_EQ(jolt::ident::Output({out("app/bin/app").string()}, o).value_or(""), "hello\n");
+}
+
+TEST_F(CMakeIntegrationTest, CMAKE001_ASrcdirWithoutCMakeListsIsAnError) {
+    fs::remove(ws / "third_party/mini/src/CMakeLists.txt");
+    auto r = run({"mini"}, false);
+    EXPECT_EQ(r.exit_code, 1);
+    EXPECT_NE(errors(r).find("has no CMakeLists.txt"), std::string::npos) << errors(r);
+}

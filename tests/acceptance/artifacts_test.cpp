@@ -1,5 +1,7 @@
 // End-to-end tests of named artifacts and deps (DSL-009).
+#include "engine/cpus.hpp"
 #include "engine/session.hpp"
+#include "sandbox/helper.hpp"
 #include "sandbox/sandbox.hpp"
 
 #include <gtest/gtest.h>
@@ -16,13 +18,13 @@ namespace {
 // A library rule that exports headers and an archive, as rule.cxx.library
 // will (CXX-002), and an executable rule whose job shows what it read.
 const char* rules = R"(host sh
-host sleep
+host jolttest
 
 rule library {
   param headers: list<path> = []
   param incpaths: list<path> = []
   use host.sh
-  use host.sleep
+  use host.jolttest
   job {
     inputs  = headers
     outputs = ["include.stamp"]
@@ -30,7 +32,7 @@ rule library {
   }
   job {
     outputs = ["lib.a"]
-    run     = ["${host.sh}", "-c", "${host.sleep} 1; echo archive > ${out}/lib.a"]
+    run     = ["${host.jolttest}", "__jolt-test", "write", "--sleep", "1", "${out}/lib.a", "archive"]
   }
   export headers {
     incpaths = incpaths
@@ -61,6 +63,7 @@ protected:
     std::string printed;
 
     void SetUp() override {
+        jolt::testing::HelperOnPath();  // host jolttest
         const char* home = std::getenv("HOME");
         fs::path base = fs::path(home ? home : ".") / ".cache" / "jolt-tests" /
                         ("artifacts-" + std::to_string(::getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
@@ -151,7 +154,9 @@ TEST_F(ArtifactsTest, DSL009_S04_PrivateDependencyIsNotPassedUp) {
 
 TEST_F(ArtifactsTest, DSL009_S02_CompilesWaitForHeadersNotForTheArchive) {
     if (auto why = jolt::sandbox::Unavailable()) GTEST_SKIP() << *why;
-    if (std::system("command -v g++ >/dev/null 2>&1") != 0) GTEST_SKIP() << "no g++";
+    if (!jolt::testing::OnPath("g++")) GTEST_SKIP() << "no g++";
+    // The compile runs while the archive job sleeps, on a CPU of its own.
+    if (jolt::engine::LogicalCpus() < 2) GTEST_SKIP() << "needs two CPUs";
     auto r = run({"app"}, /*jobs=*/true);
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
     const JobInfo* compile = nullptr;

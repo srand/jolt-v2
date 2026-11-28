@@ -57,6 +57,8 @@ struct Expr {
         list,           // [args...]
         comprehension,  // [for text in args[0] if args[1]: args[2]]; args[1] may be null
         map,            // { entries }
+        index,          // args[0][args[1]] (DSL-003)
+        map_comprehension,  // {for text in args[0] if args[1]: args[2] = args[3]}; args[1] may be null
         paren,          // (args[0])
     };
     Kind kind;

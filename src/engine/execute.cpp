@@ -1,5 +1,6 @@
 #include "engine/execute.hpp"
 
+#include "ident/run.hpp"
 #include "sandbox/sandbox.hpp"
 
 #include <gopp/time.hpp>
@@ -43,6 +44,13 @@ std::optional<fs::path> onPath(const std::string& name) {
 // recipes can't contain these control characters.
 constexpr const char* cpusMarker = "\x01cpus\x01";
 
+// The machine a job runs on, for errors (DSL-015).
+std::string machineName() {
+    char host[256] = {};
+    if (::gethostname(host, sizeof(host) - 1) != 0 || !host[0]) return "this machine";
+    return host;
+}
+
 std::string randomSuffix() {
     static thread_local std::mt19937_64 rng(std::random_device{}());
     return std::format("{:016x}", rng());
@@ -61,6 +69,12 @@ std::string seconds(std::chrono::steady_clock::duration d) {
 }
 
 }  // namespace
+
+std::string TimeLimitText(std::int64_t seconds) {
+    if (seconds > 0 && seconds % 3600 == 0) return std::format("{} h", seconds / 3600);
+    if (seconds > 0 && seconds % 60 == 0) return std::format("{} min", seconds / 60);
+    return std::format("{} s", seconds);
+}
 
 std::variant<Executor::Toolchain, std::string> Executor::toolchain(const dsl::Config& c) {
     {
@@ -121,7 +135,7 @@ std::variant<Executor::Host, std::string> Executor::host(const std::string& name
     if (!def) return std::format("there is no host program named \"host.{}\"", name);
     Host h;
     auto exe = onPath(name);
-    if (!exe) return std::format("the host program \"{}\" isn't on the PATH of this machine", name);
+    if (!exe) return std::format("the host program \"{}\" isn't on the PATH of {}", name, machineName());
     std::error_code ec;
     // Under the name it was found by, not the file it links to: a multi-call
     // program, such as coreutils, acts by its name (DSL-015). Its hash is
@@ -136,28 +150,39 @@ std::variant<Executor::Host, std::string> Executor::host(const std::string& name
         ctx.config = &c;
         std::function<std::optional<std::string>(const std::vector<dsl::Stmt>&)> walk = [&](const std::vector<dsl::Stmt>& stmts) -> std::optional<std::string> {
             for (const auto& s : stmts) {
-                if (s.kind == dsl::Stmt::Kind::assign && s.target == std::vector<std::string>{"dirs"}) {
+                if (s.kind == dsl::Stmt::Kind::assign && s.target.size() == 1 && s.target[0] == "dirs") {
                     auto v = dsl::Evaluate(*s.value, dsl::Scope(), ctx, dsl::ValueType::ListOf(dsl::ValueType::Of(dsl::ValueType::Kind::string)));
                     if (auto* e = std::get_if<dsl::EvalError>(&v)) return e->String();
                     for (const auto& d : std::get<dsl::Value>(v).items) {
-                        fs::path dir = d.Plain();
-                        if (!dir.is_absolute()) return std::format("{}:{}:{}: \"{}\" isn't an absolute directory", def->file, s.value->pos.line, s.value->pos.col, d.Plain());
-                        if (!fs::is_directory(dir, ec)) return std::format("the directory \"{}\" of host.{} doesn't exist on this machine", dir.string(), name);
+                        std::string entry = d.Plain();
+                        fs::path dir = entry;
+                        bool besideExe = entry.starts_with("./") || entry.starts_with("../");
+                        if (!dir.is_absolute() && !besideExe) {
+                            return std::format("{}:{}:{}: \"{}\" isn't an absolute directory, or one relative to the program's, as \"../share\"",
+                                               def->file, s.value->pos.line, s.value->pos.col, entry);
+                        }
+                        // Relative to the directory of the file the program
+                        // resolves to; the last part may hold * (DSL-015).
+                        if (besideExe) dir = (fs::canonical(h.exe, ec).parent_path() / entry).lexically_normal();
+                        std::string last = dir.filename().string();
+                        if (last.find('*') != std::string::npos) {
+                            std::vector<fs::path> found;
+                            for (auto it = fs::directory_iterator(dir.parent_path(), ec); !ec && it != fs::directory_iterator(); it.increment(ec)) {
+                                if (it->is_directory(ec) && dsl::GlobMatch(last, it->path().filename().string())) found.push_back(it->path());
+                            }
+                            if (found.empty()) return std::format("no directory matches \"{}\" of host.{} on {}", dir.string(), name, machineName());
+                            std::sort(found.begin(), found.end());
+                            for (auto& f : found) h.dirs.push_back(f);
+                            continue;
+                        }
+                        if (!fs::is_directory(dir, ec)) return std::format("the directory \"{}\" of host.{} doesn't exist on {}", dir.string(), name, machineName());
                         h.dirs.push_back(dir);
                     }
                 } else if (s.kind == dsl::Stmt::Kind::switch_) {
-                    auto subject = dsl::Evaluate(*s.value, dsl::Scope(), ctx);
-                    if (auto* e = std::get_if<dsl::EvalError>(&subject)) return e->String();
-                    for (const auto& cs : s.cases) {
-                        bool match = cs.is_default;
-                        for (const auto& v : cs.values) {
-                            auto cv = dsl::Evaluate(*v, dsl::Scope(), ctx);
-                            if (std::holds_alternative<dsl::Value>(cv) && std::get<dsl::Value>(cv) == std::get<dsl::Value>(subject)) match = true;
-                        }
-                        if (match) {
-                            if (auto e = walk(cs.body.stmts)) return e;
-                            break;
-                        }
+                    auto m = dsl::MatchSwitch(s, dsl::Scope(), ctx);  // DSL-013
+                    if (auto* e = std::get_if<dsl::EvalError>(&m)) return e->String();
+                    if (const dsl::Body* b = std::get<const dsl::Body*>(m)) {
+                        if (auto e = walk(b->stmts)) return e;
                     }
                 }
             }
@@ -168,32 +193,14 @@ std::variant<Executor::Host, std::string> Executor::host(const std::string& name
     return h;
 }
 
-// The dynamic loader and the shared libraries an executable loads, as ldd
-// reports them (SANDBOX-001).
+// The dynamic loader and the shared libraries an executable loads
+// (SANDBOX-001), once per executable.
 std::vector<fs::path> Executor::sharedLibraries(const fs::path& exe) {
     {
         std::lock_guard lock(mu_);
         if (auto it = libs_.find(exe.string()); it != libs_.end()) return it->second;
     }
-    std::vector<fs::path> out;
-    std::string cmd = "ldd '" + exe.string() + "' 2>/dev/null";
-    if (FILE* f = ::popen(cmd.c_str(), "r")) {
-        std::array<char, 4096> buf;
-        std::string text;
-        while (std::size_t n = std::fread(buf.data(), 1, buf.size(), f)) text.append(buf.data(), n);
-        ::pclose(f);
-        std::size_t k = 0;
-        while (k < text.size()) {
-            std::size_t nl = text.find('\n', k);
-            std::string line = text.substr(k, nl == std::string::npos ? std::string::npos : nl - k);
-            k = nl == std::string::npos ? text.size() : nl + 1;
-            std::size_t slash = line.find('/');
-            if (slash == std::string::npos) continue;
-            std::string path = line.substr(slash, line.find(' ', slash) - slash);
-            std::error_code ec;
-            if (fs::is_regular_file(path, ec)) out.push_back(path);
-        }
-    }
+    std::vector<fs::path> out = ident::SharedLibraries(exe);
     std::lock_guard lock(mu_);
     libs_[exe.string()] = out;
     return out;
@@ -346,6 +353,12 @@ RunResult Executor::Run(const RunRequest& req) {
                         }
                     }
                 }
+                if (!found && req.lookup_only) {
+                    // Its producer hasn't run yet: the compile's fingerprint
+                    // is known once it has run, after its producer (IDENT-002).
+                    res.unknown = true;
+                    return res;
+                }
                 if (!found) {
                     res.error = std::format("{}: the generated header {} isn't in the local cache", req.name, in.text);
                     return res;
@@ -375,6 +388,16 @@ RunResult Executor::Run(const RunRequest& req) {
         }
         hosts.emplace(name, std::get<Host>(h));
         inf.hosts.emplace_back(name, hosts.at(name).hash);
+    }
+    // Programs at fixed paths, as /bin/sh, by the hash of the file they
+    // resolve to, like host programs (CMAKE-001, DSL-015).
+    for (const auto& p : job.system_programs) {
+        auto hash = index_.Hash(p);
+        if (!hash) {
+            res.error = std::format("{}: {} isn't on {}", req.name, p, machineName());
+            return res;
+        }
+        inf.hosts.emplace_back("system:" + p, *hash);
     }
     for (const auto& name : req.env) {
         if (const char* v = std::getenv(name.c_str())) inf.env.emplace_back(name, v);
@@ -440,6 +463,10 @@ RunResult Executor::Run(const RunRequest& req) {
             }
         }
         inf.run.push_back(std::move(arg));
+    }
+    // A command of several steps: where each step starts (CMAKE-001).
+    for (const auto& [name, count] : job.steps) {
+        inf.run.push_back(ident::Arg{{ident::ArgPart::Kind::text, std::format("\x01step {} {}", name, count), {}}});
     }
     inf.outputs = job.outputs;
     inf.salt = req.salt;
@@ -629,6 +656,15 @@ RunResult Executor::Run(const RunRequest& req) {
         mounts.insert(p);
         exes.push_back(p);
     }
+    for (const auto& p : job.system_programs) {
+        mounts.insert(p);
+        exes.push_back(p);
+    }
+    // A CMake project's source directory as one mount: its files are the
+    // job's inputs (CMAKE-001).
+    if (auto it = job.fields.find("srcdir"); job.kind == "cmake" && it != job.fields.end() && it->second.producer.empty()) {
+        mounts.insert((root_ / it->second.text).lexically_normal());
+    }
     // A Nix toolchain's store paths, for every job like any toolchain (CXX-005).
     if (t.nix) {
         for (const auto& p : t.nix->store_paths) mounts.insert(p);
@@ -654,6 +690,9 @@ RunResult Executor::Run(const RunRequest& req) {
     std::string path;
     for (const auto& b : t.bin_dirs) path += (path.empty() ? "" : ":") + b.string();
     for (const auto& [name, h] : hosts) path += (path.empty() ? "" : ":") + h.exe.parent_path().string();
+    // Programs such as /bin/sh are also found by name: Nix's ninja runs sh
+    // through PATH (CMAKE-001).
+    for (const auto& p : job.system_programs) path += (path.empty() ? "" : ":") + fs::path(p).parent_path().string();
     for (const auto& a : job.run) {
         std::string arg;
         for (const auto& s : a.segments) {
@@ -758,9 +797,9 @@ RunResult Executor::Run(const RunRequest& req) {
     spec.home = stage / "home";
     spec.scratch = stage / "scratch";
 
-    // The CPUs it runs on, machine-wide (ENGINE-005). Jobs declare one until
-    // DSL-014's resources block.
-    CpuGrant grant = cpus_.Acquire(1);
+    // The CPUs it runs on, machine-wide (ENGINE-005): as many as it declares
+    // (DSL-014), at most the CPU limit.
+    CpuGrant grant = cpus_.Acquire(req.job ? static_cast<int>(std::min<std::int64_t>(req.job->resources.cpus, 4096)) : 1);
     spec.cpus = grant.Cpus();
     for (auto& a : spec.argv) {
         for (std::size_t at; (at = a.find(cpusMarker)) != std::string::npos;) {
@@ -776,9 +815,40 @@ RunResult Executor::Run(const RunRequest& req) {
         debug(std::format("run {}\ncommand: {}\nworking directory: {}\nenvironment:{}\nreads:{}\nwrites:{}\n  {}\n  {}", req.name, cmd,
                           spec.cwd.string(), env, ro, rw, spec.tmp.string(), spec.home.string()));
     }
+    // Its time limit (SANDBOX-003, DSL-014).
+    spec.timeout = std::chrono::seconds(req.job ? req.job->resources.timeout : 3600);
     if (req.started) req.started();
     auto start = std::chrono::steady_clock::now();
-    sandbox::Result r = sandbox::Run(spec);
+    // One command, or each step of the command in turn, in the same
+    // directories; a failing step stops the job (CMAKE-001).
+    std::vector<std::vector<std::string>> commands;
+    if (job.steps.empty()) {
+        commands.push_back(spec.argv);
+    } else {
+        std::size_t from = 0;
+        for (const auto& [name, count] : job.steps) {
+            commands.emplace_back(spec.argv.begin() + static_cast<std::ptrdiff_t>(from), spec.argv.begin() + static_cast<std::ptrdiff_t>(from + count));
+            from += count;
+        }
+    }
+    sandbox::Result r;
+    std::string output;
+    std::string failedStep;
+    const auto limit = spec.timeout;
+    for (std::size_t k = 0; k < commands.size(); ++k) {
+        spec.argv = commands[k];
+        if (limit) {
+            auto left = *limit - std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start);
+            spec.timeout = std::max(left, std::chrono::milliseconds(1));
+        }
+        r = sandbox::Run(spec);
+        output += r.output;
+        if (r.timed_out || r.error || r.exit_code != 0) {
+            if (!job.steps.empty()) failedStep = job.steps[k].first;
+            break;
+        }
+    }
+    r.output = std::move(output);
     // Paths of the fixed workspace path point at the client's checkout
     // (ENGINE-006, CXX-001); the stored output keeps what the job printed.
     std::string stored = r.output;
@@ -789,13 +859,20 @@ RunResult Executor::Run(const RunRequest& req) {
         std::ofstream(*req.log_file, std::ios::binary) << r.output;
     }
     std::string took = seconds(std::chrono::steady_clock::now() - start);
+    // Past its time limit: a job failure, which publishes nothing (SANDBOX-003).
+    if (r.timed_out) {
+        res.error = std::format("{}: timed out after {}", req.name, TimeLimitText(req.job ? req.job->resources.timeout : 3600));
+        print_(report("failed", req.name, took, r.output));
+        return res;
+    }
     if (r.error) {
-        res.error = std::format("{}: {}", req.name, *r.error);
+        res.error = failedStep.empty() ? std::format("{}: {}", req.name, *r.error) : std::format("{}: the {} step: {}", req.name, failedStep, *r.error);
         print_(report("failed", req.name, took, r.output));
         return res;
     }
     if (r.exit_code != 0) {
-        res.error = std::format("{}: the command exited with code {}", req.name, r.exit_code);
+        res.error = failedStep.empty() ? std::format("{}: the command exited with code {}", req.name, r.exit_code)
+                                       : std::format("{}: the {} step exited with code {}", req.name, failedStep, r.exit_code);
         print_(report("failed", req.name, took, r.output));
         return res;
     }
@@ -820,6 +897,11 @@ RunResult Executor::Run(const RunRequest& req) {
             print_(report("failed", req.name, took, r.output));
             return res;
         }
+    }
+    // An output inside an output directory is stored once.
+    {
+        std::set<std::string> seen;
+        std::erase_if(files, [&](const std::string& f) { return !seen.insert(f).second; });
     }
     if (compile) {
         // The candidate headers it read, as its compiler reports them, give

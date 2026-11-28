@@ -7,6 +7,7 @@
 
 #include <gtest/gtest.h>
 
+#include <chrono>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -252,6 +253,10 @@ TEST_F(InspectTest, ENGINE009_S09_InspectingChangesNothing) {
         return out;
     };
     auto before = snapshot();
+    // Files the build hashed within 2 s of their last change aren't kept in
+    // the digest index (DIST-001); now older, inspecting hashes them again
+    // and would keep them, which mustn't change the cache's directory.
+    for (const char* f : {"lib/a.cpp", "lib/x.h", "zlib/z.cpp"}) fs::last_write_time(ws / f, fs::last_write_time(ws / f) - std::chrono::hours(1));
     auto r = inspect("lib:backend=epoll", true);
     ASSERT_EQ(r.exit_code, 0) << errors(r);
     auto after = snapshot();

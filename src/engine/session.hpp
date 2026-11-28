@@ -7,6 +7,7 @@
 #include "ident/fingerprint.hpp"
 #include "engine/build.hpp"
 
+#include <chrono>
 #include <filesystem>
 #include <functional>
 #include <map>
@@ -48,6 +49,9 @@ struct SessionOptions {
     std::function<void(const std::string&)> before_parse;
     // Where ENGINE-006's lines and job output go; nowhere if empty.
     std::function<void(const std::string&)> print;
+    // When jolt build started, which the build's total time counts from
+    // (ENGINE-006); when RunSession is called if unset.
+    std::optional<std::chrono::steady_clock::time_point> started;
     // The local cache; its default location if empty (CACHE-001).
     std::filesystem::path cache_dir;
     // Whether declared jobs are looked up and run; tests of evaluation turn
@@ -82,7 +86,15 @@ struct SessionResult {
     std::vector<JobInfo> jobs;
     std::vector<InstanceInfo> instances;  // sorted by name
     std::vector<std::string> notes;       // informational lines, such as the toolchain host chose
+    // The build's last line (ENGINE-006, ENGINE-003): "build succeeded in
+    // <time>", "build failed in <time>: ..." or, if no job's command started,
+    // "build failed: ..." or nothing; also the last line of its jolt.log.
+    std::string summary;
 };
+
+// A build's total time: 4.2 s, 42 s, 1 min 20 s or 1 h 2 min, rounded down
+// (ENGINE-006).
+std::string TotalTimeText(std::chrono::duration<double> d);
 
 SessionResult RunSession(const SessionOptions& opts);
 

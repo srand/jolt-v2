@@ -1,8 +1,8 @@
 #include "ident/nix.hpp"
 
+#include "ident/run.hpp"
+
 #include <algorithm>
-#include <array>
-#include <cstdio>
 #include <format>
 #include <set>
 
@@ -24,16 +24,6 @@ std::optional<std::string> storePathOf(const fs::path& p) {
     if (!s.starts_with(storeDir)) return std::nullopt;
     auto end = s.find('/', storeDir.size());
     return s.substr(0, end);
-}
-
-std::optional<std::string> capture(const std::string& cmd) {
-    FILE* f = ::popen((cmd + " 2>/dev/null").c_str(), "r");
-    if (!f) return std::nullopt;
-    std::string out;
-    std::array<char, 4096> buf;
-    while (std::size_t n = std::fread(buf.data(), 1, buf.size(), f)) out.append(buf.data(), n);
-    if (::pclose(f) != 0) return std::nullopt;
-    return out;
 }
 
 bool hashChar(char c) { return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z'); }
@@ -89,12 +79,25 @@ std::variant<NixToolchain, std::string> DiscoverNixToolchain(const ToolchainSpec
     }
     // A store path that isn't in the store, such as the nix-shell's own
     // output that its -rpath names, has nothing to read.
-    std::string cmd = "nix-store --query --requisites";
+    std::vector<std::string> query = {"--query", "--requisites"};
     for (const auto& r : roots) {
         std::error_code ec;
-        if (fs::exists(r, ec)) cmd += " '" + r + "'";
+        if (fs::exists(r, ec)) query.push_back(r);
     }
-    auto out = capture(cmd);
+    OutputOptions quiet;
+    quiet.with_stderr = false;
+    std::vector<std::string> argv = {"nix-store"};
+    argv.insert(argv.end(), query.begin(), query.end());
+    auto out = Output(argv, quiet);
+    if (!out) {
+        // Where the Nix daemon can't be reached, such as in a sandboxed job,
+        // the store's database read directly, read-only.
+        std::vector<std::string> ro = {"nix-store", "--extra-experimental-features", "read-only-local-store"};
+        ro.insert(ro.end(), query.begin(), query.end());
+        OutputOptions local = quiet;
+        local.env.emplace_back("NIX_REMOTE", "local?read-only=true");
+        out = Output(ro, local);
+    }
     if (!out) {
         return std::format("the Nix toolchain {} needs nix-store --query --requisites for its store paths, which failed or isn't on PATH",
                            spec.cxx.string());

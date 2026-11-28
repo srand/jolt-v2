@@ -1,0 +1,73 @@
+# The builtin rule for CMake projects (CMAKE-001), over the primitive cmake,
+# and the host programs it runs (DSL-015).
+
+host cmake {
+  dirs = ["../share/cmake-*"]
+}
+
+host ninja
+
+host make
+
+rule cmake {
+  param srcdir: path = "."
+  param options: list<string> = []
+  param build_type: string in ["Debug", "Release", "RelWithDebInfo", "MinSizeRel"] = "Release"
+  param generator: string in ["Ninja", "Unix Makefiles"] = "Ninja"
+  param targets: list<string> = []
+  param shared: bool = false
+  param libs: list<string> = []
+  param programs: list<string> = []
+
+  job cmake {
+    resources {
+      cpus = 4
+    }
+    srcdir      = srcdir
+    options     = options
+    build_type  = build_type
+    generator   = generator
+    targets     = targets
+    shared      = shared
+    libs        = libs
+    programs    = programs
+    prefix_path = deps.cmake.prefix
+  }
+
+  export cmake {
+    prefix: list<path> = outputs("install/")
+  }
+  export headers {
+    files: list<path>     = []
+    incpaths: list<path>  = outputs("install/include/")
+    defines: list<string> = []
+  }
+
+  switch shared {
+    case false {
+      export archive {
+        files = outputs(".a")
+        libs  = []
+      }
+    }
+    case true {
+      export shared {
+        files   = [for o in outputs(".so") + outputs(".dylib") if o.dir.name != "lib": o]
+        libs    = []
+        runtime = unique(deps.shared.files + deps.shared.runtime)
+      }
+    }
+  }
+
+  switch programs == [] {
+    case false {
+      export bin {
+        program  = outputs("install/bin/${programs[0]}")
+        programs = {for p in programs: p = outputs("install/bin/${p}")}
+        files    = [for o in outputs("") if o.dir.name == "bin": o]
+      }
+    }
+    case true {
+    }
+  }
+}

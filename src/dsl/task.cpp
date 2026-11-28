@@ -116,6 +116,13 @@ std::variant<std::vector<std::pair<std::string, Value>>, Error> PartValues(const
             const ValueType& type = std::get<ValueType>(ty);
             std::optional<Value> v;
             for (const auto& piece : p.pieces) {
+                // A value set in a case of the component's switch (DSL-013).
+                if (!piece.guards.empty()) {
+                    if (!config) continue;
+                    auto holds = GuardsHold(piece.guards, *config, ctx);
+                    if (auto* e = std::get_if<Error>(&holds)) return *e;
+                    if (!std::get<bool>(holds)) continue;
+                }
                 EvalContext c = ctx;
                 c.file = piece.file;
                 Value pv = evalOrThrow(*piece.expr, Scope(), c);
@@ -151,6 +158,22 @@ std::variant<std::vector<std::pair<std::string, Value>>, Error> PartValues(const
         return f.err;
     }
     return out;
+}
+
+std::variant<bool, Error> GuardsHold(const std::vector<Guard>& guards, const Config& config, EvalContext ctx) {
+    ctx.config = &config;
+    for (const auto& g : guards) {
+        auto values = PartValues(g.scope, &config, ctx);
+        if (auto* e = std::get_if<Error>(&values)) return *e;
+        Scope scope;
+        for (auto& [k, v] : std::get<std::vector<std::pair<std::string, Value>>>(values)) scope.Set(k, std::move(v));
+        EvalContext c = ctx;
+        c.file = g.file;
+        auto r = MatchSwitch(*g.stmt, scope, c);
+        if (auto* e = std::get_if<EvalError>(&r)) return *e;
+        if (std::get<const Body*>(r) != g.body) return false;
+    }
+    return true;
 }
 
 std::variant<std::vector<TaskDef>, Error> CollectTasks(std::shared_ptr<const File> f) {
@@ -226,9 +249,12 @@ Value fromText(const std::string& text, const ParamDecl& p, const TaskDef& t) {
 
 }  // namespace
 
-Scope ParamScope(const BoundParams& params) {
+Scope ParamScope(const BoundParams& params, const std::vector<ParamDecl>& decls) {
     Scope s;
     for (const auto& [k, v] : params) s.Set(k, v);
+    for (const auto& d : decls) {
+        if (d.allowed) s.SetAllowed(d.name, d.allowed->items);
+    }
     return s;
 }
 
@@ -301,10 +327,14 @@ public:
     }
 
     std::vector<DepRef> Run() {
+        auto declared = DeclaredParams(t_);
+        if (auto* e = std::get_if<Error>(&declared)) throw Fail{*e};
+        holds(t_.guards);  // its reads are the task instance's (DSL-013)
         for (const auto& part : PartsOf(t_)) {
             if (part.component_files) continue;
+            if (!holds(part.guards)) continue;
             ctx_.file = part.file;
-            scope_ = ParamScope(params_);
+            scope_ = ParamScope(params_, std::get<std::vector<ParamDecl>>(declared));
             auto values = PartValues(part, &config_, ctx_);
             if (auto* e = std::get_if<Error>(&values)) throw Fail{*e};
             for (auto& [k, v] : std::get<std::vector<std::pair<std::string, Value>>>(values)) scope_.Set(k, std::move(v));
@@ -323,6 +353,13 @@ private:
 
     [[noreturn]] void fail(Pos pos, std::string msg) const { throw Fail{Error{ctx_.file, pos, std::move(msg)}}; }
 
+    bool holds(const std::vector<Guard>& guards) const {
+        if (guards.empty()) return true;
+        auto r = GuardsHold(guards, config_, ctx_);
+        if (auto* e = std::get_if<Error>(&r)) throw Fail{*e};
+        return std::get<bool>(r);
+    }
+
     void stmt(const Stmt& s) {
         if (s.kind == Stmt::Kind::assign && s.target.size() == 1 && s.target[0] == "requires") {
             if (s.op == "=") out_.clear();
@@ -335,14 +372,9 @@ private:
     }
 
     const Body* matchingCase(const Stmt& s) {
-        Value subject = evalOrThrow(*s.value, scope_, ctx_);
-        for (const auto& c : s.cases) {
-            if (c.is_default) return &c.body;
-            for (const auto& v : c.values) {
-                if (evalOrThrow(*v, Scope(), ctx_) == subject) return &c.body;
-            }
-        }
-        return nullptr;
+        auto r = MatchSwitch(s, scope_, ctx_);
+        if (auto* e = std::get_if<EvalError>(&r)) throw Fail{*e};
+        return std::get<const Body*>(r);
     }
 
     void entries(const Expr& list) {

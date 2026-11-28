@@ -4,6 +4,7 @@
 // their real paths (CXX-001), so every other path really doesn't exist.
 #pragma once
 
+#include <chrono>
 #include <filesystem>
 #include <optional>
 #include <string>
@@ -30,12 +31,18 @@ struct Spec {
     // The CPUs the command may run on (ENGINE-005); it sees only these
     // (SANDBOX-002). All of the machine's if empty.
     std::vector<int> cpus;
+    // Its time limit, from when the command starts (SANDBOX-003); none if
+    // unset. Past it, every process of the job is asked to terminate, and
+    // those still running grace later are killed.
+    std::optional<std::chrono::milliseconds> timeout;
+    std::chrono::milliseconds grace{10000};
 };
 
 struct Result {
     int exit_code = 0;       // the command's, or 128 + signal
     std::string output;      // stdout and stderr, interleaved as written
     std::optional<std::string> error;  // the sandbox couldn't be set up; the command didn't run
+    bool timed_out = false;  // stopped for its time limit (SANDBOX-003)
 };
 
 // Whether this machine can set up the sandbox; the reason if not (ADR-0008:

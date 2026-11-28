@@ -118,7 +118,7 @@ private:
     mutable gopp::sync::Mutex mu_;
     gopp::sync::Cond changed_{&mu_};
     std::vector<std::unique_ptr<Job>> jobs_;
-    std::size_t active_ = 0;  // staging or running
+    std::size_t active_ = 0;  // staging or running, or finishing: their callbacks still to run
     std::size_t seq_ = 0;     // the build's event sequence
     bool stopped_ = false;    // a job failed, without keep_going
 

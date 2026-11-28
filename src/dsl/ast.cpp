@@ -118,6 +118,10 @@ std::string Dump(const Expr& e) {
         return std::format("(for {} {} {} {})", e.text, arg(0), arg(1), arg(2));
     case Expr::Kind::map:
         return "(map" + dumpEntries(e.entries) + ")";
+    case Expr::Kind::index:
+        return std::format("(index {} {})", arg(0), arg(1));
+    case Expr::Kind::map_comprehension:
+        return std::format("(mapfor {} {} {} {} {})", e.text, arg(0), arg(1), arg(2), arg(3));
     case Expr::Kind::paren:
         return "(paren " + arg(0) + ")";
     }

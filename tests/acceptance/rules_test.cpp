@@ -6,6 +6,7 @@
 
 #include <filesystem>
 #include <fstream>
+#include <set>
 
 using namespace jolt::engine;
 namespace fs = std::filesystem;
@@ -270,4 +271,62 @@ TEST_F(RulesTest, DSL003_EnvNamesTheVariablesPassedToJobs) {
     auto r = run({"api"});
     ASSERT_EQ(r.exit_code, 0) << errors(r);
     EXPECT_EQ(instance(r, "api@linux-amd64-gcc")->env, (std::vector<std::string>{"CC_LAUNCHER"}));
+}
+
+TEST_F(RulesTest, DSL015_S11_ARelativeDirectoryInADefinitionIsAnError) {
+    write("build/rules/hosts.rules", R"(host python3 {
+  dirs = ["lib/python3"]
+}
+rule codegen {
+  use host.python3
+  job {
+    outputs = ["gen.h"]
+    run     = ["${host.python3}"]
+  }
+}
+)");
+    write("api/jolt.build", "task api {\n  use rule.codegen\n}\n");
+    auto r = run({"api"});
+    EXPECT_EQ(r.exit_code, 1);
+    EXPECT_NE(errors(r).find("build/rules/hosts.rules:2:"), std::string::npos) << errors(r);
+    EXPECT_NE(errors(r).find("lib/python3"), std::string::npos) << errors(r);
+}
+
+TEST_F(RulesTest, DSL015_TheAttributesADefinitionReadsAreTheTasksReads) {
+    write("jolt.workspace", R"(workspace {
+  default_config = linux-amd64-gcc
+  rules          = "build/rules"
+}
+config linux-amd64-gcc {
+  os        = "linux"
+  arch      = "amd64"
+  toolchain = "gcc"
+  board     = "x"
+  fpu       = "none"
+}
+)");
+    write("build/rules/hosts.rules", R"(host python3 {
+  switch config.board {
+    case "x" { dirs = ["/${config.fpu}"] }
+    case "y" { dirs = ["/${config.os}"] }
+  }
+}
+rule codegen {
+  use host.python3
+  job {
+    outputs = ["gen.h"]
+    run     = ["${host.python3}"]
+  }
+}
+)");
+    write("api/jolt.build", "task api {\n  use rule.codegen\n}\n");
+    SessionOptions o;
+    o.cwd = ws;
+    o.cache_dir = ws.parent_path() / "cache";
+    auto r = InspectTask(o, "api", false);
+    ASSERT_TRUE(r.inspection) << (r.errors.empty() ? "" : r.errors[0]);
+    std::set<std::string> reads;
+    for (const auto& [k, v] : r.inspection->config_reads) reads.insert(k);
+    // Those of the case that applies only (DSL-013).
+    EXPECT_EQ(reads, (std::set<std::string>{"board", "fpu"}));
 }

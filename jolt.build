@@ -4,6 +4,7 @@
 # Everything of Jolt but main(), shared by the client and the tests.
 task jolt.lib {
   use rule.cxx.library
+
   requires = [gopp, blake3]
   name     = "jolt"
   sources  = glob("src/*/*.cpp")
@@ -43,6 +44,21 @@ task jolt.tests {
   ldflags  = ["-static-libstdc++", "-static-libgcc"]
 }
 
+# Runs the unit tests: jolt build jolt.verify, or a subset with
+# jolt build jolt.verify:filter='DSL001*'.
+task jolt.verify {
+  param filter: string = "*"
+  use rule.jolt.unittests
+  gtest_filter = filter
+}
+
+task jolt {
+  requires = [
+    jolt.cli,
+    jolt.tests,
+  ]
+}
+
 task default {
-  requires = [jolt.cli, jolt.tests]
+  requires = [jolt]
 }

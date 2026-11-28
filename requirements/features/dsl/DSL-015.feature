@@ -78,3 +78,10 @@ Feature: Define host programs once and use them in rules
     When the task "api" is evaluated
     Then evaluation fails
     And the error names "lib/python3" and "build/rules/hosts.rules" line 2
+
+  @DSL-015-S08
+  Scenario: A directory relative to the executable is found beside it
+    Given "build/rules/hosts.rules" defines host cmake with dirs = ["../share/cmake-*"]
+    And cmake resolves to "/opt/cmake/bin/cmake", a link to "/nix/store/abc-cmake-4.1/bin/cmake", beside "/nix/store/abc-cmake-4.1/share/cmake-4.1"
+    When a job of a rule that uses host.cmake runs
+    Then the job can read "/nix/store/abc-cmake-4.1/share/cmake-4.1"

@@ -78,6 +78,8 @@ First release:
 11. Toolchains and environment variables provided by tasks, such as an SDK
     kept in the workspace or built by a task (DSL-016), next to the
     toolchains installed on the machine.
+12. A builtin rule for CMake projects, whose installed libraries and
+    programs C/C++ tasks use (CMAKE-001).
 
 ## Out of scope
 
@@ -103,8 +105,8 @@ First release:
 These are intended, but out of scope for the first release. Each needs its
 own requirements before it is built; do not build them on speculation.
 
-- **Builtin rules beyond C/C++.** For example CMake, Meson, autotools, Rust,
-  Go, Node.js, Python and containers.
+- **Builtin rules beyond C/C++ and CMake.** For example Meson, autotools,
+  Rust, Go, Node.js, Python and containers.
 - **A package library.** Prebuilt or buildable packages such as zlib, OpenSSL
   and LLVM.
 - **Toolchain provisioning.** Fetching and pinning gcc and clang from

@@ -1,5 +1,7 @@
 #include "cxx/primitives.hpp"
 
+#include "cmake/cmake.hpp"
+
 #include <algorithm>
 #include <filesystem>
 #include <format>
@@ -271,9 +273,10 @@ std::variant<Command, std::string> link(const FieldValues& f, const Context& ctx
 
 }  // namespace
 
-bool IsPrimitive(const std::string& kind) { return kind == "cxx.compile" || kind == "cxx.archive" || kind == "cxx.link"; }
+bool IsPrimitive(const std::string& kind) { return kind == "cxx.compile" || kind == "cxx.archive" || kind == "cxx.link" || kind == "cmake"; }
 
 const std::vector<FieldDecl>& Fields(const std::string& kind) {
+    if (kind == "cmake") return cmake::Fields();
     if (kind == "cxx.compile") return compileFields;
     if (kind == "cxx.archive") return archiveFields;
     if (kind == "cxx.link") return linkFields;
@@ -289,6 +292,7 @@ std::optional<std::string> LanguageOf(const std::string& p) {
 }
 
 std::variant<Command, std::string> Translate(const std::string& kind, const FieldValues& fields, const Context& ctx) {
+    if (kind == "cmake") return cmake::Translate(fields, ctx);  // CMAKE-001
     if (ctx.toolchain != "gcc" && ctx.toolchain != "clang") {
         return std::format("{} with the {} toolchain isn't implemented yet", kind, ctx.toolchain);
     }

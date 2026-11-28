@@ -1,0 +1,130 @@
+@CMAKE-001
+Feature: Build and install a CMake project with rule.cmake and use it from C/C++ tasks
+  As a recipe author
+  I want to build a project that has a CMakeLists.txt with one rule
+  So that I can link its libraries and run its programs from other tasks, cached like any artifact
+
+  Background:
+    Given "third_party/zlib/src" holds a CMake project that installs "include/zlib.h" and "lib/libz.a"
+    And "third_party/zlib/jolt.build" contains:
+      """
+      task zlib {
+        use rule.cmake
+        srcdir  = "src"
+        options = ["ZLIB_BUILD_EXAMPLES=OFF"]
+        libs    = ["z"]
+      }
+      """
+    And the configuration "linux-amd64-gcc" uses the gcc installed on the machine
+
+  @CMAKE-001-S01
+  Scenario: The installed tree is the task's artifact
+    When the user runs "jolt build zlib@linux-amd64-gcc"
+    Then one cmake job of "zlib" configures, builds and installs the project
+    And the headers artifact of "zlib" has incpaths ["install/include"] and holds "install/include/zlib.h"
+    And the archive artifact of "zlib" has files ["install/lib/libz.a"]
+    And no file of the build directory is in any artifact of "zlib"
+
+  @CMAKE-001-S02
+  Scenario: A C/C++ executable compiles and links against a CMake library
+    Given "app/jolt.build" has a task "app" with use rule.cxx.executable, requires = [zlib] and sources = ["main.c"]
+    And "app/main.c" includes <zlib.h> and calls zlibVersion()
+    When the user runs "jolt build app@linux-amd64-gcc"
+    Then the compile of "main.c" gets -I with the staged "install/include" of "zlib"
+    And the link of "app" uses "main.o" and then the staged "install/lib/libz.a"
+    And ".jolt/out/linux-amd64-gcc/app/bin/app" runs and prints the zlib version
+
+  @CMAKE-001-S03
+  Scenario: The project is built with the configuration's toolchain and the given settings
+    Given "zlib" sets build_type = "Debug"
+    When the user runs "jolt build zlib@linux-amd64-gcc"
+    Then cmake configures with -DCMAKE_BUILD_TYPE=Debug, -DCMAKE_INSTALL_LIBDIR=lib and -DBUILD_SHARED_LIBS=OFF
+    And with CMAKE_C_COMPILER and CMAKE_CXX_COMPILER set to the toolchain's gcc and g++
+    And with -DZLIB_BUILD_EXAMPLES=OFF after every entry that the rule sets
+
+  @CMAKE-001-S04
+  Scenario: A toolchain from a task is passed with its sysroot
+    Given the configuration "sdk" has toolchain.task = "yocto-sdk", whose export toolchain names cc, cxx, ar and a sysroot
+    When the user runs "jolt build zlib@sdk"
+    Then cmake configures with CMAKE_C_COMPILER, CMAKE_CXX_COMPILER and CMAKE_AR set to the staged programs of "yocto-sdk"
+    And with CMAKE_SYSROOT set to the staged sysroot of "yocto-sdk"
+
+  @CMAKE-001-S05
+  Scenario: The build uses the CPUs the job was given, which don't change the fingerprint
+    Given "zlib" has resources cmake { cpus = 8 }
+    When the user runs "jolt build zlib@linux-amd64-gcc"
+    Then cmake --build runs with 8 parallel jobs
+    And the fingerprint of the cmake job equals its fingerprint with cpus = 2
+
+  @CMAKE-001-S06
+  Scenario: A CMake dependency is found with find_package
+    Given "third_party/png/src" holds a CMake project that calls find_package(ZLIB CONFIG REQUIRED)
+    And a task "png" with use rule.cmake, srcdir = "src", libs = ["png"] and requires = [zlib]
+    When the user runs "jolt build png@linux-amd64-gcc"
+    Then cmake configures "png" with CMAKE_PREFIX_PATH set to the staged "install" directory of "zlib"
+    And find_package finds the CMake package that "zlib" installed
+
+  @CMAKE-001-S07
+  Scenario: A file outside srcdir doesn't rebuild the project
+    Given "zlib@linux-amd64-gcc" has been built
+    And "third_party/zlib/README.txt", outside srcdir, has been changed
+    When the user runs "jolt build zlib@linux-amd64-gcc"
+    Then no job of "zlib" runs
+
+  @CMAKE-001-S08
+  Scenario: A declared library that isn't installed fails the job
+    Given "zlib" sets libs = ["zz"]
+    When the user runs "jolt build zlib@linux-amd64-gcc"
+    Then the build fails
+    And the error names the cmake job of "zlib" and the missing output "install/lib/libzz.a"
+    And no artifact of "zlib" is published
+
+  @CMAKE-001-S09
+  Scenario: A project that downloads during configure fails
+    Given the CMakeLists.txt of "zlib" fetches "https://github.com/madler/zlib/archive/v1.3.1.tar.gz" with FetchContent
+    When the user runs "jolt build zlib@linux-amd64-gcc"
+    Then the build fails
+    And the error names the cmake job of "zlib" and the host "github.com"
+
+  @CMAKE-001-S10
+  Scenario: A failing step names the step and shows CMake's output
+    Given line 3 of "third_party/zlib/src/CMakeLists.txt" calls an unknown CMake command "zlib_bogus()"
+    When the user runs "jolt build zlib@linux-amd64-gcc"
+    Then the build fails
+    And the error names the cmake job of "zlib" and the step "configure"
+    And CMake's message naming "CMakeLists.txt:3" and "zlib_bogus" is shown and logged
+
+  @CMAKE-001-S11
+  Scenario: Two machines install byte-identical trees
+    Given two workspaces with the same files at different paths, and different output, temp and home directories
+    When "zlib@linux-amd64-gcc" is built in each workspace
+    Then the fingerprints of the two cmake jobs are equal
+    And the two install trees are byte-identical
+
+  @CMAKE-001-S12
+  Scenario: An installed program is used as a tool
+    Given a task "protoc" with use rule.cmake and programs = ["protoc"]
+    And a rule with tool protoc = task protoc [config = exec] whose job runs "${protoc}"
+    When a task using that rule is built
+    Then the job runs the staged "install/bin/protoc" from the bin artifact of "protoc"
+
+  @CMAKE-001-S13
+  Scenario: A missing cmake fails the job
+    Given cmake isn't on the PATH of the machine that runs the cmake job of "zlib"
+    When the user runs "jolt build zlib@linux-amd64-gcc"
+    Then the build fails
+    And the error names the program "cmake" and the machine
+
+  @CMAKE-001-S14
+  Scenario: msvc isn't supported
+    Given the configuration "windows-amd64-msvc" has toolchain = "msvc"
+    When the user runs "jolt build zlib@windows-amd64-msvc"
+    Then the build fails before any job runs
+    And the error names the task "zlib", the configuration "windows-amd64-msvc" and the toolchain "msvc"
+
+  @CMAKE-001-S15
+  Scenario: A changed source file below srcdir rebuilds the project
+    Given "zlib@linux-amd64-gcc" has been built
+    And "third_party/zlib/src/zutil.c" has been changed
+    When the user runs "jolt build zlib@linux-amd64-gcc"
+    Then the cmake job of "zlib" runs again, with a new fingerprint

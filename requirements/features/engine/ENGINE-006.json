@@ -18,6 +18,10 @@
     "A failed job's line is followed by its complete stdout and stderr. A succeeded job's line is followed by its output only if that output isn't empty.",
     "The output of one job is printed as one block directly after its line, and is never interleaved with the output of another job.",
     "Warnings from the client itself, such as an unreachable shared cache (ENGINE-004), are printed as their own lines.",
+    "When a build ends and at least one job that executes commands became running in it (ENGINE-003), on the client's machine or on a worker, whatever its outcome, the client's last line gives the total time of the build: the wall-clock time from the start of jolt build until the build ended, including discovering, parsing, looking up and waiting. A build in which no job became running, such as one where every job was a cache hit, prints no total time.",
+    "That line is \"build succeeded in <time>\" for a build that succeeded, and \"build failed in <time>: <n> succeeded, <n> failed, <n> cancelled\" for a build that failed, including an interrupted one: the summary of a failed build (ENGINE-003) with the time added. A failed build in which no job became running keeps that summary without a time, as \"build failed: <n> succeeded, <n> failed, <n> cancelled\".",
+    "The total time is written with one decimal under 10 s (4.2 s), in whole seconds under 1 min (42 s), in minutes and whole seconds under 1 h (1 min 20 s), and in hours and whole minutes from 1 h (1 h 2 min), always rounded down. Job lines keep their own format.",
+    "The line is printed at every level, after the status line is removed, and is also the last line of the build's jolt.log.",
     "When the client's stdout is a terminal, the bottom line of the terminal is a status line, updated in place at least once per second, with the number of jobs that succeeded, that were cache hits, that are running, that are waiting (pending, ready or staging) and that failed, and the name and running time of the job that has been running longest. It is cut to the terminal's width. Finished-job lines and warnings are printed above it.",
     "When the client's stdout isn't a terminal, there is no status line, and the client writes no terminal escape codes.",
     "Output is shown the same way whether a job ran on the client's machine or on a worker.",
@@ -45,7 +49,12 @@
     "ENGINE-006-S13",
     "ENGINE-006-S14",
     "ENGINE-006-S15",
-    "ENGINE-006-S16"
+    "ENGINE-006-S16",
+    "ENGINE-006-S17",
+    "ENGINE-006-S18",
+    "ENGINE-006-S19",
+    "ENGINE-006-S20",
+    "ENGINE-006-S21"
   ],
   "contracts": [],
   "decisions": [

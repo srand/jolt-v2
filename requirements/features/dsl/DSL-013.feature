@@ -100,3 +100,26 @@ Feature: Choose values with a switch
     And a task "lib" with switch config.toolchain { case "msvc" { defines += ["MSVC"] } default { } }
     When the user runs "jolt build lib"
     Then the build doesn't fail because of the case "msvc"
+
+  @DSL-013-S11
+  Scenario: A task generated for other configurations can't be requested
+    Given class "cxx_component" contains switch config.os { case "linux" { task ${name}.valgrind { use rule.valgrind } } }
+    And a component "net" uses class.cxx_component
+    When the user builds "net.valgrind" for a configuration with os "windows"
+    Then the build fails
+    And the error names the task "net.valgrind" and the configuration
+
+  @DSL-013-S12
+  Scenario: jolt list lists tasks generated in a switch
+    Given class "cxx_component" contains switch config.os { case "linux" { task ${name}.valgrind { use rule.valgrind } } }
+    And a component "net" uses class.cxx_component
+    When the user runs "jolt list"
+    Then the output has the line "net.valgrind"
+
+  @DSL-013-S13
+  Scenario: Two cases that generate one task name are an error
+    Given class "cxx_component" contains switch config.os { case "linux" { task ${name}.check { use rule.valgrind } } case "macos" { task ${name}.check { use rule.leaks } } }
+    And a component "net" uses class.cxx_component
+    When the user runs "jolt build net"
+    Then the build fails
+    And the error names "net.check" and both task blocks

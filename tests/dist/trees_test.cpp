@@ -1,0 +1,272 @@
+// Merkle trees, pushing them to the workspace object store and staging them
+// on a worker (DIST-003), with an in-memory store in place of the shared
+// cache's.
+#include "dist/push.hpp"
+#include "dist/stage.hpp"
+#include "dist/tree.hpp"
+
+#include <gtest/gtest.h>
+
+#include <algorithm>
+#include <cstdlib>
+#include <filesystem>
+#include <format>
+#include <fstream>
+#include <sstream>
+
+using namespace jolt::dist;
+namespace fs = std::filesystem;
+
+namespace {
+
+// The workspace of DIST-003's background, smaller: net and ui, each with
+// sources and headers, and app.
+class TreesTest : public ::testing::Test {
+protected:
+    fs::path base, ws;
+    std::unique_ptr<jolt::ident::DigestIndex> index;
+
+    void SetUp() override {
+        const char* home = std::getenv("HOME");
+        base = fs::path(home ? home : ".") / ".cache" / "jolt-tests" /
+               ("trees-" + std::to_string(::getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
+        fs::remove_all(base);
+        ws = base / "ws";
+        for (const char* lib : {"net", "ui"}) {
+            for (int k = 0; k < 10; ++k) write(std::format("{}/src/s{}.cpp", lib, k), std::format("// {} source {}\n", lib, k));
+            for (int k = 0; k < 20; ++k) write(std::format("{}/include/{}/h{}.h", lib, lib, k), std::format("// {} header {}\n", lib, k));
+        }
+        write("app/main.cpp", "int main() {}\n");
+        index = std::make_unique<jolt::ident::DigestIndex>(base / "index");
+    }
+    void TearDown() override {
+        std::error_code ec;
+        fs::remove_all(base, ec);
+    }
+    void write(const std::string& rel, const std::string& text) {
+        fs::create_directories((ws / rel).parent_path());
+        std::ofstream(ws / rel, std::ios::binary) << text;
+    }
+    std::vector<std::string> headers(const std::string& lib) {
+        std::vector<std::string> out;
+        for (int k = 0; k < 20; ++k) out.push_back(std::format("{}/include/{}/h{}.h", lib, lib, k));
+        return out;
+    }
+    // The input tree of a compile of lib's source k: the source and the
+    // library's headers.
+    MerkleTree compile(const std::string& lib, int k) {
+        auto paths = headers(lib);
+        paths.push_back(std::format("{}/src/s{}.cpp", lib, k));
+        return tree(paths);
+    }
+    MerkleTree tree(const std::vector<std::string>& paths) {
+        auto t = InputTree(paths, ws, *index);
+        if (auto* e = std::get_if<std::string>(&t)) {
+            ADD_FAILURE() << *e;
+            return {};
+        }
+        return std::get<MerkleTree>(t);
+    }
+    // The digest of the tree at a directory of a tree, as its parent lists it.
+    static Digest subtree(const MerkleTree& t, const std::string& dir) {
+        Digest d = t.root;
+        std::string_view rest = dir;
+        while (!rest.empty()) {
+            auto slash = rest.find('/');
+            std::string part(rest.substr(0, slash));
+            const Tree* tree = t.TreeOf(d);
+            auto e = std::find_if(tree->entries.begin(), tree->entries.end(), [&](const TreeEntry& x) { return x.name == part; });
+            if (e == tree->entries.end()) {
+                ADD_FAILURE() << "no " << dir;
+                return {};
+            }
+            d = e->digest;
+            rest = slash == std::string_view::npos ? std::string_view() : rest.substr(slash + 1);
+        }
+        return d;
+    }
+    jolt::ident::Digest fileDigest(const std::string& rel) { return *jolt::ident::HashFile(ws / rel); }
+};
+
+}  // namespace
+
+TEST(DIST003, ATreeObjectRoundTrips) {
+    Tree t;
+    t.entries.push_back(TreeEntry{"a.h", EntryKind::file, ObjectDigest("a"), 1, 1, {}});
+    t.entries.push_back(TreeEntry{"bin", EntryKind::directory, ObjectDigest("x"), 10, 3, {}});
+    t.entries.push_back(TreeEntry{"link", EntryKind::symlink, {}, 0, 1, "a.h"});
+    t.entries.push_back(TreeEntry{"run.sh", EntryKind::executable, ObjectDigest("r"), 2, 1, {}});
+    auto back = Tree::Decode(t.Encode());
+    ASSERT_TRUE(back);
+    EXPECT_EQ(back->entries, t.entries);
+    EXPECT_FALSE(Tree::Decode("not a tree"));
+    std::string truncated = t.Encode();
+    truncated.pop_back();
+    EXPECT_FALSE(Tree::Decode(truncated));
+}
+
+TEST_F(TreesTest, DIST003_ADirectorysDigestCoversEverythingBelowIt) {
+    // Two compiles of net share the subtree of net/include.
+    auto a = compile("net", 0), b = compile("net", 1);
+    EXPECT_NE(a.root, b.root);
+    EXPECT_EQ(subtree(a, "net/include"), subtree(b, "net/include"));
+    EXPECT_NE(subtree(a, "net/src"), subtree(b, "net/src"));
+    // A changed header changes every tree above it.
+    Digest before = subtree(a, "net/include");
+    write("net/include/net/h3.h", "// changed\n");
+    std::filesystem::last_write_time(ws / "net/include/net/h3.h", std::filesystem::file_time_type::clock::now() - std::chrono::hours(1));
+    auto c = compile("net", 0);
+    EXPECT_NE(subtree(c, "net/include"), before);
+    EXPECT_NE(c.root, a.root);
+    // Sizes and object counts add up.
+    EXPECT_EQ(a.objects, a.trees.size() + a.files.size());
+}
+
+TEST_F(TreesTest, DIST003_S01_OnlyTheInputsOfRemoteJobsArePushed) {
+    std::vector<MerkleTree> trees;
+    for (int k = 0; k < 10; ++k) trees.push_back(compile("net", k));
+    trees.push_back(tree({"app/main.cpp", "net/include/net/h0.h"}));
+    std::vector<const MerkleTree*> ptrs;
+    for (const auto& t : trees) ptrs.push_back(&t);
+    MemoryStore store;
+    auto r = Push(ptrs, store);
+    ASSERT_FALSE(r.error) << *r.error;
+    // Every file of net and app they declare, and none of ui.
+    for (int k = 0; k < 10; ++k) EXPECT_TRUE(store.Has({fileDigest(std::format("net/src/s{}.cpp", k))})[0]);
+    for (const auto& h : headers("net")) EXPECT_TRUE(store.Has({fileDigest(h)})[0]) << h;
+    EXPECT_TRUE(store.Has({fileDigest("app/main.cpp")})[0]);
+    for (const auto& h : headers("ui")) EXPECT_FALSE(store.Has({fileDigest(h)})[0]) << h;
+    for (int k = 0; k < 10; ++k) EXPECT_FALSE(store.Has({fileDigest(std::format("ui/src/s{}.cpp", k))})[0]);
+    // Each object once, in batches: far fewer calls than objects.
+    EXPECT_EQ(r.uploaded, store.size());
+    EXPECT_LT(r.uploads, 5u);
+    EXPECT_LT(r.queries, 10u);
+}
+
+TEST_F(TreesTest, DIST003_S02_ASubtreeTheStoreHoldsIsntQueriedBelowItsRoot) {
+    MemoryStore store;
+    // An earlier build pushed the tree of net/include.
+    auto earlier = tree(headers("net"));
+    ASSERT_FALSE(Push({&earlier}, store).error);
+    Digest include = subtree(earlier, "net/include");
+    std::size_t before = store.calls().has.size();
+
+    std::vector<MerkleTree> trees;
+    for (int k = 0; k < 10; ++k) trees.push_back(compile("net", k));
+    std::vector<const MerkleTree*> ptrs;
+    for (const auto& t : trees) ptrs.push_back(&t);
+    auto r = Push(ptrs, store);
+    ASSERT_FALSE(r.error) << *r.error;
+    std::size_t askedInclude = 0, askedBelow = 0;
+    std::set<Digest> below;
+    for (const auto& h : headers("net")) below.insert(fileDigest(h));
+    below.insert(subtree(earlier, "net/include/net"));
+    auto calls = store.calls().has;
+    for (std::size_t c = before; c < calls.size(); ++c) {
+        for (const auto& d : calls[c]) {
+            askedInclude += d == include;
+            askedBelow += below.contains(d);
+        }
+    }
+    EXPECT_EQ(askedInclude, 1u);
+    EXPECT_EQ(askedBelow, 0u);
+    // Only the sources and the trees above them were pushed.
+    EXPECT_EQ(r.uploaded, 10u + 10u * 3u);  // a source, and the trees of net/src, net and the root, per compile
+}
+
+TEST_F(TreesTest, DIST003_APushedTreeIsCompleteInTheStore) {
+    // Each tree object is uploaded after everything below it, even in
+    // batches of one.
+    struct Checking final : ObjectStore {
+        MemoryStore inner;
+        std::vector<std::string> problems;
+        std::vector<bool> Has(const std::vector<Digest>& d) override { return inner.Has(d); }
+        std::map<Digest, std::string> Get(const std::vector<Digest>& d) override { return inner.Get(d); }
+        std::optional<std::string> Put(const std::vector<std::pair<Digest, std::string>>& objects) override {
+            for (const auto& [d, content] : objects) {
+                if (auto t = Tree::Decode(content)) {
+                    for (const auto& e : t->entries) {
+                        if (e.kind != EntryKind::symlink && !inner.Has({e.digest})[0]) problems.push_back(e.name);
+                    }
+                }
+                if (auto err = inner.Put({{d, content}})) return err;
+            }
+            return std::nullopt;
+        }
+    } store;
+    auto t = compile("ui", 3);
+    auto r = Push({&t}, store, 1);
+    ASSERT_FALSE(r.error) << *r.error;
+    EXPECT_TRUE(store.problems.empty()) << store.problems.front();
+    EXPECT_EQ(r.uploaded, t.objects);
+}
+
+TEST_F(TreesTest, DIST003_AStoreRefusesAnObjectThatDoesntMatchItsDigest) {
+    MemoryStore store;
+    auto err = store.Put({{ObjectDigest("a"), "b"}});
+    ASSERT_TRUE(err);
+    EXPECT_EQ(store.size(), 0u);
+}
+
+TEST_F(TreesTest, DIST003_S03_CompilesSharingHeadersFetchThemOncePerWorker) {
+    MemoryStore remote;
+    std::vector<MerkleTree> trees;
+    for (int k = 0; k < 8; ++k) trees.push_back(compile("net", k));
+    std::vector<const MerkleTree*> ptrs;
+    for (const auto& t : trees) ptrs.push_back(&t);
+    ASSERT_FALSE(Push(ptrs, remote).error);
+
+    DirStore local(base / "w1" / "objects");
+    Stager w1(local);
+    Digest include = subtree(trees[0], "net/include");
+    std::size_t gotBefore = remote.calls().got_objects;
+    std::size_t includeFetches = 0;
+    for (int k = 0; k < 8; ++k) {
+        bool held = local.Has({include})[0];
+        auto r = w1.Fetch(trees[k].root, remote);
+        ASSERT_FALSE(r.error) << *r.error;
+        includeFetches += !held && local.Has({include})[0];
+        fs::path sandbox = base / "w1" / std::format("job{}", k);
+        ASSERT_FALSE(w1.Place(trees[k].root, sandbox));
+        for (const auto& h : headers("net")) {
+            std::ifstream f(sandbox / h);
+            std::stringstream ss;
+            ss << f.rdbuf();
+            std::ifstream orig(ws / h);
+            std::stringstream want;
+            want << orig.rdbuf();
+            EXPECT_EQ(ss.str(), want.str()) << h;
+            // Read-only, and the worker's one copy.
+            auto perms = fs::status(sandbox / h).permissions();
+            EXPECT_EQ(perms & (fs::perms::owner_write | fs::perms::group_write | fs::perms::others_write), fs::perms::none) << h;
+            EXPECT_TRUE(fs::equivalent(sandbox / h, local.PathOf(fileDigest(h)))) << h;
+        }
+    }
+    EXPECT_EQ(includeFetches, 1u);
+    // The headers and the tree of net/include once, then a source and its
+    // trees per compile.
+    std::size_t got = remote.calls().got_objects - gotBefore;
+    EXPECT_EQ(got, (20u + 2u) + 8u * (1u + 3u));
+}
+
+TEST_F(TreesTest, DIST003_AWorkerThatHoldsATreeFetchesNothing) {
+    MemoryStore remote;
+    auto t = compile("net", 0);
+    ASSERT_FALSE(Push({&t}, remote).error);
+    DirStore local(base / "w1" / "objects");
+    Stager w1(local);
+    ASSERT_FALSE(w1.Fetch(t.root, remote).error);
+    auto again = w1.Fetch(t.root, remote);
+    EXPECT_FALSE(again.error);
+    EXPECT_EQ(again.fetched, 0u);
+    EXPECT_EQ(again.gets, 0u);
+}
+
+TEST_F(TreesTest, DIST003_AnObjectMissingFromTheStoreIsAnError) {
+    MemoryStore remote;
+    auto t = compile("net", 0);
+    DirStore local(base / "w1" / "objects");
+    auto r = Stager(local).Fetch(t.root, remote);
+    ASSERT_TRUE(r.error);
+    EXPECT_NE(r.error->find("isn't in the store"), std::string::npos) << *r.error;
+}

@@ -13,7 +13,7 @@
     "Each statement starts on its own line. A block with a single statement may be written on one line, as cache { url = \"https://cache.example:9090\" }. A second statement on the same line as another is a syntax error naming its line and column and saying that each statement needs its own line.",
     "A comment starts with # and runs to the end of the line.",
     "Strings are double-quoted and support interpolation with ${expression}.",
-    "Lists are written [a, b] and maps { key = value }.",
+    "Lists are written [a, b] and maps { key = value }. xs[i] indexes a list and m[k] a map, and [for x in xs: expr] and {for x in xs: key = value} are list and map comprehensions (DSL-003).",
     "A syntax error names the file, the line and the column where parsing failed, and what was expected there.",
     "A syntax error in one recipe fails the build under the normal failure policy, and the syntax errors of every recipe parsed so far are reported together.",
     "A jolt.build file may contain task and component blocks only; a rule or class block in a jolt.build file is an error naming the file and line."
