@@ -1,8 +1,8 @@
 """
 Jolt (working name jopp): the build tool that replaces legacy Jolt, on go++.
 
-Built with legacy Jolt (ADR-0002), with go++ from the submodule
-third_party/go++.
+Built with legacy Jolt (ADR-0002) inside the Nix shell of shell.nix, with its
+GCC 16 (ADR-0015), and with go++ from the submodule third_party/go++.
 
 Tasks:
   blake3        the vendored BLAKE3 C library (third_party/blake3, ADR-0009)
@@ -22,7 +22,11 @@ from jolt.plugins.googletest import GTestRunner
 from jolt import attributes
 from jolt import influence
 
-# go++ and its toolchain (gopp, gcc), from the submodule third_party/go++.
+# The compiler is the Nix shell's GCC 16 on PATH (ADR-0015): go++ builds
+# with it too, instead of building GCC from source.
+os.environ["GOPP_TOOLCHAIN"] = "host"
+
+# go++, from the submodule third_party/go++.
 include("third_party/go++/build.jolt", joltdir="third_party/go++")
 
 
@@ -39,7 +43,7 @@ class JoltProject(cxx.Compilation):
     ldflags = ["-static-libstdc++", "-static-libgcc"]
     strip = False
     optimize = "release"
-    requires_toolchain = ["gcc"]
+    requires_toolchain = []
 
 
 @attributes.requires("requires_toolchain")
@@ -50,7 +54,7 @@ class Blake3(cxx.Library):
     Jolt's code.
     """
     name = "blake3"
-    requires_toolchain = ["gcc"]
+    requires_toolchain = []
     incpaths = ["third_party/blake3"]
     cflags = ["-O3"]
     sources = [

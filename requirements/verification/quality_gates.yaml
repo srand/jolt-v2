@@ -19,10 +19,10 @@ quality_gates:
     command: [aint, check]
     required: true
   - id: BUILD
-    description: The library and the test program build with GCC 16 through legacy Jolt; warnings are errors.
-    command: [jolt, build, jolt/tests]
+    description: The library and the test program build with the Nix shell's GCC 16 through legacy Jolt (ADR-0015); warnings are errors.
+    command: [nix-shell, --run, "python3 -m jolt build jolt/tests"]
     required: true
   - id: UNIT-TESTS
     description: All googletest tests pass.
-    command: [jolt, build, test]
+    command: [nix-shell, --run, "python3 -m jolt build test"]
     required: true

@@ -25,16 +25,19 @@ scope and `requirements/architecture/` for constraints and decisions.
 
 Jolt is built with legacy Jolt (ADR-0002) through `build.jolt`, which
 includes go++'s `build.jolt` from the submodule `third_party/go++` (run
-`git submodule update --init` after cloning). The C++ of
+`git submodule update --init` after cloning). Both builds run inside the Nix
+shell of `shell.nix` and compile with its GCC 16 (ADR-0015); legacy Jolt
+doesn't build GCC. Legacy Jolt is the Python package `python3 -m jolt`
+(`jolt` on PATH may be the new Jolt). The C++ of
 requirements/contracts/scheduler.proto and cache.proto is generated at build
 time with the machine's `protoc` (3.15 or later, on PATH) and go++'s
 protoc-gen-gopp (ADR-0010).
 
 ```sh
-aint check                      # requirements workspace consistency (gate SPEC-CHECK)
-jolt build jolt/tests           # build the library and the test program (gate BUILD)
-jolt build test                 # build and run the unit tests (gate UNIT-TESTS)
-jolt build test:filter='DSL001*'  # run a subset (googletest filter)
+aint check                                                  # requirements workspace consistency (gate SPEC-CHECK)
+nix-shell --run 'python3 -m jolt build jolt/tests'          # build the library and the test program (gate BUILD)
+nix-shell --run 'python3 -m jolt build test'                # build and run the unit tests (gate UNIT-TESTS)
+nix-shell --run "python3 -m jolt build test:filter='DSL001*'"  # run a subset (googletest filter)
 # lint: compiler warnings are errors: -Wall -Wextra -pedantic -Werror (part of BUILD)
 ```
 
@@ -47,7 +50,7 @@ rule.cmake (CMAKE-001) and protoc (host program, `rules/jolt.rules`); the
 legacy build stays the reference for the gates.
 
 ```sh
-jolt build jolt                                    # legacy Jolt builds the new jolt: artifacts/jolt/bin/jolt
+nix-shell --run 'python3 -m jolt build jolt'       # legacy Jolt builds the new jolt: artifacts/jolt/bin/jolt
 nix-shell --run 'artifacts/jolt/bin/jolt build jolt.cli jolt.tests'
 nix-shell --run .jolt/out/linux-amd64-gcc/jolt.tests/bin/jolt.tests
 nix-shell --run 'artifacts/jolt/bin/jolt build jolt.verify'   # the unit tests as a sandboxed job

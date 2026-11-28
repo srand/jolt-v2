@@ -25,8 +25,9 @@
   workers need are built in the go++ project. Do not add platform shims in
   Jolt to work around a missing go++ backend.
 - **Built by legacy Jolt** (ADR-0002). Jolt is built from source with legacy Jolt, through
-  `build.jolt` at the repository root, which fetches GCC 16 and go++'s
-  dependencies. Do not add CMake, Meson or another build system.
+  `build.jolt` at the repository root, which fetches go++'s dependencies;
+  it runs in the Nix shell of `shell.nix` and compiles with its GCC 16
+  (ADR-0015). Do not add CMake, Meson or another build system.
 
 - **License: GPLv3** (ADR-0013), with the text in LICENSE. Every dependency
   must be GPLv3-compatible. Keep the notices of third-party code: the BSD
