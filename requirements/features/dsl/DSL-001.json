@@ -16,7 +16,7 @@
     "Lists are written [a, b] and maps { key = value }. xs[i] indexes a list and m[k] a map, and [for x in xs: expr] and {for x in xs: key = value} are list and map comprehensions (DSL-003).",
     "A syntax error names the file, the line and the column where parsing failed, and what was expected there.",
     "A syntax error in one recipe fails the build under the normal failure policy, and the syntax errors of every recipe parsed so far are reported together.",
-    "A jolt.build file may contain task and component blocks only; a rule or class block in a jolt.build file is an error naming the file and line."
+    "A jolt.build file may contain task, component and preset blocks only (DSL-020); a rule or class block in a jolt.build file is an error naming the file and line."
   ],
   "invariants": [],
   "scenarios": [
