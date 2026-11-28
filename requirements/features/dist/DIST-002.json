@@ -8,12 +8,12 @@
   "preconditions": [],
   "rules": [
     "jolt worker starts a worker. It reads its configuration file, /etc/jolt/worker.conf on Linux and macOS and %ProgramData%\\jolt\\worker.conf on Windows, or the file named with --config. Command-line options override the file's values of the same name.",
-    "The file uses the block syntax of jolt.workspace (DSL-001) and holds: the scheduler url and the shared cache url (https only, SEC-INV-001); an optional CA file (SEC-001); the token file, unless JOLT_TOKEN is set (SEC-001); the local cache directory and size limit (CACHE-001); the CPU limit and memory threshold (ENGINE-005); an optional worker id, the machine's host name by default; and an optional list of toolchains.",
+    "The file uses the block syntax of jolt.workspace (DSL-001) and holds: the scheduler url and the shared cache url (https only, SEC-INV-001); an optional CA file (SEC-001); the token file, unless JOLT_TOKEN is set (SEC-001); the local cache directory and size limit (CACHE-001); the CPU limit and memory threshold (ENGINE-005); an optional worker id, the machine's host name by default; an optional list of toolchains; and, for Nix (DIST-005), an optional list of Nix binary cache urls to realise store paths from, which replaces the substituters of the worker's Nix configuration, and the Nix store size limit, the most NAR size of store paths the worker keeps rooted, by default 10% of the size of the file system that holds /nix/store but at most 100 GiB, as for the local cache (CACHE-001).",
     "A missing or invalid configuration file, an unknown setting, a url that isn't https, or no token makes the worker exit with a non-zero code and an error naming the file and the setting.",
     "At startup the worker checks that its sandbox can be set up (ADR-0008). If it can't, it exits with a non-zero code and an error naming the missing facility and how to enable it, without registering.",
     "Without a toolchains list, the worker detects its toolchains: on Linux and macOS each gcc and g++ pair and each clang and clang++ pair on PATH, under those names or with a version suffix such as gcc-13; on Windows each msvc installation that vswhere lists. A toolchains list in the configuration names each toolchain's kind and driver path, and replaces detection.",
     "The worker computes each toolchain's identity (IDENT-001) and prints the kind, version and path of each one it will offer.",
-    "The worker registers with the scheduler with its worker token (SEC-001), through Workers.Work of contracts/scheduler.proto, reporting its worker id, Jolt version, OS, architecture, logical CPUs, total memory, CPU limit, fingerprint format version (IDENT-001) and toolchain identities (DIST-001). It keeps its worker id across reconnects and restarts.",
+    "The worker registers with the scheduler with its worker token (SEC-001), through Workers.Work of contracts/scheduler.proto, reporting its worker id, Jolt version, OS, architecture, logical CPUs, total memory, CPU limit, fingerprint format version (IDENT-001), toolchain identities (DIST-001), and whether it has Nix: a store at /nix/store and nix-store on its PATH (DIST-005), with the store paths it keeps rooted. It keeps its worker id across reconnects and restarts.",
     "The scheduler refuses a worker whose fingerprint format version differs from its own, or whose Jolt version speaks another version of contracts/scheduler.proto. The worker then exits with a non-zero code and an error naming the scheduler and both versions, without taking jobs.",
     "Before staging a job, the worker checks that the job's toolchain identity is still the one it reported. If it changed, for example after a package upgrade, the worker registers again with the new identities, and the job returns to ready to be assigned elsewhere (ENGINE-003).",
     "When the connection to the scheduler is lost, the worker reconnects with the backoff of principles.md, keeps running its jobs, and reports their results once it has reconnected.",
@@ -35,7 +35,8 @@
     "DIST-002-S08",
     "DIST-002-S09",
     "DIST-002-S10",
-    "DIST-002-S11"
+    "DIST-002-S11",
+    "DIST-002-S12"
   ],
   "contracts": [
     "contracts/scheduler.proto#Workers.Work"

@@ -85,3 +85,11 @@ Feature: Define host programs once and use them in rules
     And cmake resolves to "/opt/cmake/bin/cmake", a link to "/nix/store/abc-cmake-4.1/bin/cmake", beside "/nix/store/abc-cmake-4.1/share/cmake-4.1"
     When a job of a rule that uses host.cmake runs
     Then the job can read "/nix/store/abc-cmake-4.1/share/cmake-4.1"
+
+  @DSL-015-S09
+  Scenario: In a Nix shell, a host program in a store path is identified by its store path name
+    Given the client runs in a nix-shell (IN_NIX_SHELL is set) whose PATH finds python3 at "/nix/store/k2v8q1-python3-3.12.4/bin/python3", a store path of the shell's closure
+    And a second machine in the same nix-shell holds "/nix/store/k2v8q1-python3-3.12.4" (DIST-005)
+    When the codegen job's fingerprint is computed on both machines
+    Then the fingerprints are equal
+    And the identity of host python3 is "k2v8q1-python3-3.12.4" with "bin/python3", without hashing the executable

@@ -14,6 +14,7 @@
     "Its store paths are the store closures, as nix-store --query --requisites reports them, of the store paths of its C and C++ drivers and its archiver, and of every store path its Nix variables name.",
     "Like any toolchain (SANDBOX-001), a Nix toolchain is available to every job of its configuration: each job can read its store paths, mounted read-only at their real paths, and gets its Nix variables in its environment. No other path of /nix/store is readable.",
     "The identity of a Nix toolchain is its kind, its version as the driver reports it, the sorted names of its store paths, and the names and values of its Nix variables (IDENT-001). The contents of the store paths aren't hashed: their names already identify them.",
+    "In a build that has a Nix environment (the client runs with IN_NIX_SHELL set, DIST-005), the toolchain's store paths and Nix variables are taken from that environment. With --remote, the client computes the toolchain's identity as above and exports the environment with the build, the scheduler doesn't choose an identity for it (DIST-001), and its jobs run on workers with Nix that realise the environment's store paths and read the exported Nix variables (DIST-005). Without a Nix environment, a Nix toolchain is chosen by the scheduler like an installed toolchain (DIST-001).",
     "A system library's name (DSL-018) also resolves in the -L directories of NIX_LDFLAGS, in order, as lib<name>.so or else lib<name>.a, when the toolchain's -print-file-name doesn't find it.",
     "If nix-store isn't on PATH or fails for a store path, jobs of the configuration fail with an error naming the toolchain, the store path and nix-store."
   ],
@@ -25,7 +26,8 @@
     "CXX-005-S02",
     "CXX-005-S03",
     "CXX-005-S04",
-    "CXX-005-S05"
+    "CXX-005-S05",
+    "CXX-005-S06"
   ],
   "contracts": [],
   "decisions": [

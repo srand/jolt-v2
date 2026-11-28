@@ -81,3 +81,11 @@ Feature: Start, register and stop a worker
     When the operator runs "jolt worker"
     Then the scheduler refuses its registration
     And the worker exits with a non-zero code and an error naming the scheduler and the versions 1 and 2
+
+  @DIST-002-S12
+  Scenario: A worker with Nix reports it at registration
+    Given the machine has a store at "/nix/store" and "nix-store" on its PATH
+    And "/etc/jolt/worker.conf" names the Nix binary cache "https://nixcache.example" and a Nix store size limit of 50 GiB
+    When the operator runs "jolt worker"
+    Then it registers with the scheduler, reporting that it has Nix
+    And it realises store paths for jobs that need a Nix environment from "https://nixcache.example" (DIST-005)

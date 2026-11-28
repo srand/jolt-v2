@@ -125,8 +125,9 @@ Feature: Run a build's executing jobs on the cluster with --remote
     Then "w2" fetches the artifacts of "lib" from the shared cache
 
   @DIST-001-S17
-  Scenario: A host program that differs on the worker fails the job until DIST-005 is decided
+  Scenario: Without a Nix shell, a host program that differs on the worker fails the job
     Given a task "proj" that uses rule.cmake
+    And the client doesn't run in a Nix shell (IN_NIX_SHELL isn't set)
     And the cmake on the worker is another build than the cmake on the client
     When the user runs "jolt build --remote proj"
     Then the cmake job of "proj" fails with a fingerprint mismatch naming "host cmake"

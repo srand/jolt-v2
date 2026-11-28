@@ -1,14 +1,18 @@
 // The scheduler's gRPC services (ADR-0010): between the client and the
 // scheduler (Builds), and between a worker and the scheduler (Workers).
 //
-// requirements: [DIST-001, DIST-002, DIST-003, DIST-004, ENGINE-003, ENGINE-004, ENGINE-006, ENGINE-007, IDENT-002, SEC-001]
+// requirements: [DIST-001, DIST-002, DIST-003, DIST-004, DIST-005, ENGINE-003, ENGINE-004, ENGINE-006, ENGINE-007, IDENT-002, SEC-001]
 // invariants:   [CACHE-INV-002, CACHE-INV-004, IDENT-INV-001, SEC-INV-001]
 //
-// The places marked "GAP(DIST-005)" depend on DIST-005 (draft): how remote
-// jobs get the identities of the build's host programs, system programs,
-// system libraries and Nix environment. Until it is decided, the client
-// computes those identities on its own machine (DIST-001), which a worker
-// with other builds of them doesn't reproduce.
+// The build's Nix environment (DIST-005): a client that runs in a Nix shell
+// exports the shell's variables and store path closure once per build
+// (OpenBuild.nix_environment) and marks the jobs that need it
+// (JobDescription.nix_environment). Programs and libraries inside the
+// closure are identified by store path name (ResolvedIdentity). Workers
+// report whether they have Nix and the store paths they keep rooted, are
+// sent the environment with their first job that needs it, and realise it
+// once. Without a Nix shell, the client computes those identities on its own
+// machine (DIST-001), and only workers that match it in them reproduce them.
 //
 // Transport and authentication (SEC-001, SEC-INV-001):
 // - Every call is HTTP/2 over TLS 1.3. There is no clear-text listener.
@@ -121,9 +125,10 @@ message OpenBuild {
   // Every installed toolchain the build's configurations name, for which
   // the scheduler chooses one identity (DIST-001). Toolchains that a task
   // provides (DSL-016) aren't listed: the client computes their identity.
-  // GAP(DIST-005): Nix toolchains (CXX-005), whose identity is their store
-  // paths and Nix variables, are listed like any installed toolchain until
-  // DIST-005 says how remote jobs get the build's Nix environment.
+  // A Nix toolchain (CXX-005) of a build that exports a Nix environment
+  // isn't listed either: the client computes its identity from the
+  // environment (DIST-005). Without nix_environment, a Nix toolchain is
+  // listed like any installed toolchain.
   repeated ToolchainRequest toolchains = 3;
   // The client's fingerprint format version (IDENT-001). The scheduler
   // assigns the build's jobs only to workers with the same version, and
@@ -132,6 +137,31 @@ message OpenBuild {
   // The build id (see Conventions): 16 random bytes, kept across
   // resubmits.
   bytes build_id = 5;
+  // Set when the client runs in a Nix shell (IN_NIX_SHELL, DIST-005); sent
+  // again with a resubmit. Only jobs whose execution platform is the
+  // client's use it: the client fails, without submitting them, the jobs of
+  // other platforms that would need it (DIST-005).
+  optional NixEnvironment nix_environment = 6;
+}
+
+// The build's exported Nix environment (DIST-005).
+message NixEnvironment {
+  // Names it for preparation and placement; not part of any fingerprint.
+  // The client computes it as the BLAKE3 digest of the sorted store path
+  // names and the sorted variables; the scheduler and workers use it only
+  // as a key.
+  bytes identity = 1;
+  // The variables the Nix shell sets or changes, without those the sandbox
+  // sets itself (DSL-016's list), sorted by name.
+  repeated EnvVar variables = 2;
+  // The closure of every store path the variables name, sorted by name.
+  repeated StorePath closure = 3;
+  Platform platform = 4;  // the client's, the only one it fits
+}
+
+message StorePath {
+  string name = 1;        // the store path's name, such as 9w3fk2-cmake-3.30.5
+  uint64 nar_size = 2;    // as nix path-info reports it (DIST-003 estimate)
 }
 
 message ToolchainRequest {
@@ -351,6 +381,7 @@ message WorkerEvent {
     AttemptResult result = 7;
     Draining draining = 8;
     Deregister deregister = 9;
+    EnvironmentUnavailable environment_unavailable = 10;
   }
 }
 
@@ -365,9 +396,9 @@ message RegisterWorker {
   uint64 total_memory = 4;
   uint32 cpu_limit = 5;           // ENGINE-005
   uint64 memory_threshold = 6;    // ENGINE-005, in bytes
-  // GAP(DIST-005): a worker reports only its toolchains; what it reports of
-  // host programs, system programs, system libraries and Nix environments,
-  // if anything, is DIST-005's.
+  // Its toolchains. It reports no host programs, system programs or system
+  // libraries: inside a Nix environment they come from the environment, and
+  // outside it the client's own identities apply (DIST-005).
   repeated OfferedToolchain toolchains = 7;
   // IDENT-001. Must equal the scheduler's own, or registration is refused
   // (see Workers.Work).
@@ -382,6 +413,12 @@ message RegisterWorker {
   // The worker's Jolt version, for the scheduler's log and errors
   // (DIST-004).
   string jolt_version = 11;
+  // A store at /nix/store and nix-store on its PATH (DIST-002, DIST-005).
+  // Only such workers are assigned jobs that need a Nix environment.
+  bool has_nix = 12;
+  // The names of the store paths it keeps rooted (DIST-005), for the fetch
+  // estimate (DIST-003); later changes come in heartbeats.
+  repeated string store_paths = 13;
 }
 
 message OfferedToolchain {
@@ -400,6 +437,8 @@ message Heartbeat {
   uint64 free_memory = 2;   // available memory above the threshold (ENGINE-005)
   repeated bytes added = 3;    // digests now in its local cache
   repeated bytes removed = 4;  // digests evicted from it
+  repeated string store_paths_added = 5;    // store paths now rooted (DIST-005)
+  repeated string store_paths_removed = 6;  // store paths no longer rooted
 }
 
 // The attempt's sandbox is staged and its first command has started
@@ -410,6 +449,10 @@ message AttemptRunning {
   // What staging fetched from the shared cache, for the scheduler's
   // measured throughput and cost per missing object (DIST-003).
   FetchStats fetched = 3;
+  // What preparing the job's Nix environment realised from the worker's
+  // Nix binary caches (bytes as NAR size), for the measured throughput from
+  // them (DIST-003, DIST-005); empty if nothing was realised.
+  FetchStats realised = 4;
 }
 
 // The attempt goes back to ready, without failing the job (ENGINE-003):
@@ -451,6 +494,19 @@ message AttemptResult {
   uint64 staging_ms = 7;
 }
 
+// The worker couldn't realise a store path of the attempt's Nix environment
+// and doesn't take the job (DIST-005). The job returns to ready without
+// counting toward ENGINE-003's limit on returns, and the scheduler assigns
+// no job that needs that environment to this worker until it registers
+// again. If no registered worker can prepare it, the job fails after the
+// no-worker wait, naming the platform, the environment and store_path.
+message EnvironmentUnavailable {
+  AttemptId attempt = 1;
+  bytes environment = 2;  // NixEnvironment.identity
+  string store_path = 3;  // the one it couldn't realise
+  string error = 4;       // nix-store's error
+}
+
 // The worker was asked to stop and takes no new jobs (DIST-002).
 message Draining {}
 
@@ -482,6 +538,10 @@ message Assign {
   // Dependencies that ran on this worker and whose uploads haven't
   // finished: the worker uses its local copies (DIST-003).
   repeated uint64 local_deps = 3;
+  // The job's Nix environment (description.nix_environment), sent with the
+  // first Assign of a job that needs it since the worker registered; later
+  // ones carry only the identity (DIST-005).
+  optional NixEnvironment nix_environment = 4;
 }
 
 // The attempt's job was cancelled: while staging, by a stop, the failure
@@ -579,6 +639,12 @@ message JobDescription {
   bool is_compile = 6;
   JobInfluences influences = 7;
   JobExecution execution = 8;
+  // NixEnvironment.identity if the job needs the build's Nix environment
+  // (DIST-005): its toolchain is a Nix toolchain, or a host program, system
+  // program or system library it uses is inside the closure. Empty
+  // otherwise. Such a job is assigned only to workers with has_nix, which
+  // resolve its programs and libraries with the exported variables.
+  bytes nix_environment = 9;
 }
 
 // The influences of IDENT-INV-001, as the client computed them.
@@ -590,26 +656,25 @@ message JobInfluences {
   repeated NamedValue config_reads = 5;    // attributes read (DSL-005)
   Platform target = 6;
   // The toolchain identity: chosen by the scheduler (DIST-001), or
-  // computed by the client for a toolchain a task provides (DSL-016).
+  // computed by the client for a toolchain a task provides (DSL-016) or a
+  // Nix toolchain of an exported environment (CXX-005, DIST-005).
   bytes toolchain = 7;
   repeated FileId inputs = 8;              // declared workspace inputs
   repeated GeneratedInput generated = 9;   // inputs other jobs produce
   repeated Arg run = 10;                   // in order
   repeated string outputs = 11;            // in order, relative to ${out}
   repeated EnvVar env = 12;                // declared variables and their values (DSL-003)
-  // Host programs and their identities (DSL-015).
-  // GAP(DIST-005): the client fills these with its own machine's hashes
-  // (DIST-001), which a worker with another build of the program won't
-  // reproduce, so such a job fails with a fingerprint mismatch there. Same
-  // for system_programs and syslibs below (CMAKE-001, DSL-018), and for the
-  // identity of a Nix toolchain (CXX-005).
-  repeated NamedDigest hosts = 13;
+  // Host programs and their identities (DSL-015): by store path name inside
+  // the build's Nix environment, else by the hash of the client's file,
+  // which only a worker with the same file reproduces (DIST-005, DIST-001).
+  // Same for system_programs and syslibs below (CMAKE-001, DSL-018).
+  repeated ResolvedIdentity hosts = 13;
   repeated ToolInfluence tools = 14;       // DSL-008
   repeated string candidate_headers = 15;  // a compile's, by path only (IDENT-002)
   string salt = 16;                        // ENGINE-008
   bytes taint = 17;                        // ENGINE-007; published under it with --remote
-  repeated NamedDigest system_programs = 18;  // CMAKE-001
-  repeated NamedDigest syslibs = 19;          // DSL-018, for a link job
+  repeated ResolvedIdentity system_programs = 18;  // CMAKE-001
+  repeated ResolvedIdentity syslibs = 19;          // DSL-018, for a link job
 }
 
 // What staging and running need beyond the influences.
@@ -768,9 +833,21 @@ message NamedValue {
   Value value = 2;
 }
 
-message NamedDigest {
-  string name = 1;
-  bytes digest = 2;
+// The identity of a host program, system program or system library
+// (IDENT-INV-001): the content hash of the file it resolves to, or, for one
+// inside the build's Nix environment, the store path it lies in and its path
+// there, after symbolic links are followed (DIST-005).
+message ResolvedIdentity {
+  string name = 1;  // the program's name, or for a syslib the name in libs
+  oneof identity {
+    bytes digest = 2;
+    StorePathFile store_path = 3;
+  }
+}
+
+message StorePathFile {
+  string store_path = 1;  // its name, such as 9w3fk2-cmake-3.30.5
+  string path = 2;        // within it, such as bin/cmake
 }
 
 message NamedString {

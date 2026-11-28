@@ -4,55 +4,40 @@ Feature: Run remote jobs with the build's host programs, system libraries and Ni
   I want those jobs to run on the cluster with identities the workers reproduce
   So that remote builds don't fail with fingerprint mismatches and still share cache hits
 
-  DRAFT. The mechanism is not decided; see DIST-005.json open_questions.
-
-  The problem: the client hashes host programs (DSL-015), system programs
-  (CMAKE-001) and system libraries (DSL-018) on its own machine, and takes a
-  Nix toolchain's identity from its own store paths and variables (CXX-005).
-  A worker recomputes every fingerprint from what it staged (CACHE-INV-004);
+  The client hashes host programs (DSL-015), system programs (CMAKE-001)
+  and system libraries (DSL-018) on its own machine, and takes a Nix
+  toolchain's identity from its own store paths and variables (CXX-005). A
+  worker recomputes every fingerprint from what it staged (CACHE-INV-004);
   with another build of cmake, sh or a library, or other store paths, it
   computes another fingerprint and the job fails.
 
-  Options and their costs:
-  (1) The scheduler chooses each identity per build from what workers report,
-      as DIST-001 does for toolchains. Cost: workers don't know a workspace's
-      definitions, so they resolve and hash on request at every build's start
-      (a round trip against O2's 500 ms); the cluster splits when workers
-      disagree; works without Nix.
-  (2) Workers keep long-lived nix-shell environments keyed by the shell's
-      identity, and jobs go to workers that have that shell running. Cost:
-      nix-shell is slow to start; its evaluation differs between machines
-      unless every input is pinned; shells must be started, kept and stopped,
-      and jobs grouped onto them.
-  (3) The client exports its Nix environment: the store path closure and the
-      variables, as nix print-dev-env would print them. The identity is that
-      closure and those variables; workers realise the store paths (from a
-      binary cache, or copied) and run jobs with the variables, without
-      nix-shell. Cost: workers need Nix and access to the store paths; a
-      closure fits only the client's own platform; large closures to realise
-      the first time on each worker.
-  (4) Later, for deployments without Nix: identities relaxed to version
-      requirements. Cost: two machines with the same version may build
-      differently, which weakens what a cache hit guarantees.
+  Decided: when the client runs in a Nix shell, it exports the shell's
+  environment (its variables and the closure of the store paths they name)
+  to the cluster. Programs and libraries inside the closure are identified by
+  their store path names, workers with Nix realise the closure from a Nix
+  binary cache once and keep it, and run jobs with the exported variables,
+  without starting nix-shell. Deployments without Nix, and Windows, keep
+  DIST-001's behaviour: the client's identities, homogeneous workers only.
 
-  Toolchains from a task (DSL-016) already avoid this problem for
-  fingerprints: their identity is the fingerprints of the jobs that produce
-  them, known without staging. Staging and unpacking them on a worker still
-  costs time, which, like realising store paths or starting a shell, argues
-  for sending jobs that need the same environment to workers that already
-  have it (DIST-003 placement).
+  Options that were not chosen: (1) the scheduler choosing each identity
+  from what workers report (a round trip at every build's start, a split
+  cluster when workers disagree); (2) long-lived nix-shell environments on
+  workers (slow to start, evaluation differs between machines unless every
+  input is pinned); (4) version requirements (two machines with the same
+  version may build differently). (1) or (4) may be decided later for
+  deployments without Nix.
 
   Background:
     Given a workspace whose jolt.workspace configures a scheduler and a shared cache
     And a task "proj" that uses rule.cmake, so its cmake job uses the host programs cmake, ninja and sh
-    And the client runs in a Nix shell that provides cmake, ninja and its gcc toolchain
-    And registered Linux amd64 workers
+    And the client runs on linux/amd64 in a nix-shell (IN_NIX_SHELL is set) that provides cmake from "/nix/store/9w3fk2-cmake-3.30.5", ninja and its gcc toolchain
+    And registered Linux amd64 workers with Nix, whose Nix binary cache holds every store path of the shell's closure
 
   @DIST-005-S01
   Scenario: A job that uses host programs runs on a worker without a fingerprint mismatch
     Given a worker whose own cmake, outside any Nix store path, is another build than the client's
     When the user runs "jolt build --remote proj"
-    Then the cmake job of "proj" runs on a worker with the same identities it was fingerprinted with
+    Then the cmake job of "proj" runs on a worker with cmake from "/nix/store/9w3fk2-cmake-3.30.5"
     And it doesn't fail with a fingerprint mismatch
 
   @DIST-005-S02
@@ -60,18 +45,77 @@ Feature: Run remote jobs with the build's host programs, system libraries and Ni
     Given a task "big" with 200 jobs that use the Nix shell's tools
     And exactly 4 registered workers
     When the user runs "jolt build --remote big"
-    Then each of the 4 workers prepares the environment at most once
+    Then each of the 4 workers realises the shell's store paths at most once
 
   @DIST-005-S03
-  Scenario: Jobs prefer workers that already have their environment
-    Given worker "w1" has the build's environment prepared and worker "w2" doesn't
-    And both have the CPUs and memory a ready job of "proj" declares free
-    When the scheduler places that job
-    Then it is assigned to "w1"
+  Scenario: Jobs prefer workers that already hold the environment's store paths
+    Given worker "w1" holds every store path of the shell's closure and has no free CPU, and its running jobs are expected to free one in 3 seconds
+    And worker "w2" is free, holds none of them, and the missing store paths have a NAR size of 4 GiB at a measured 200 MiB/s from its binary cache
+    When a job of "proj" that needs the environment becomes ready
+    Then it is held for "w1" and runs there when a CPU frees
 
   @DIST-005-S04
-  Scenario: A job whose environment no worker can provide fails after the no-worker wait
-    Given no registered worker can provide the build's environment
+  Scenario: A job whose environment no worker can prepare fails after the no-worker wait
+    Given no registered Linux amd64 worker has Nix
     When the user runs "jolt build --remote proj"
-    Then after 60 seconds the cmake job of "proj" fails with an error naming the job, linux/amd64 and the environment it needs
+    Then after 60 seconds the cmake job of "proj" fails with an error naming the job, linux/amd64 and the Nix environment
     And the command exits with exit code 1
+
+  @DIST-005-S05
+  Scenario: A worker that can't realise a store path doesn't take the job
+    Given worker "w1" can't realise "/nix/store/9w3fk2-cmake-3.30.5" from its binary cache and worker "w2" can
+    When the cmake job of "proj" is assigned to "w1"
+    Then it returns to ready without counting toward the limit on returns to ready
+    And it runs on "w2"
+    And no other job that needs the environment is assigned to "w1"
+
+  @DIST-005-S06
+  Scenario: A store path that no worker can realise fails the job, naming it
+    Given no registered worker can realise "/nix/store/9w3fk2-cmake-3.30.5"
+    When the user runs "jolt build --remote proj"
+    Then after 60 seconds the cmake job of "proj" fails with an error naming linux/amd64, the Nix environment and "/nix/store/9w3fk2-cmake-3.30.5"
+    And the command exits with exit code 1
+
+  @DIST-005-S07
+  Scenario: The environment isn't exported to another platform
+    Given a configuration "linux-arm64-gcc" whose execution platform is linux/arm64
+    When the user runs "jolt build --remote proj@linux-arm64-gcc"
+    Then the cmake job of "proj" fails without being sent to the cluster, with an error saying the Nix environment can't be exported to linux/arm64
+    And the command exits with exit code 1
+
+  @DIST-005-S08
+  Scenario: Variables the sandbox sets aren't exported
+    Given the nix-shell sets PATH, NIX_CFLAGS_COMPILE, HOME and TMPDIR
+    When the user runs "jolt build --remote proj"
+    Then the environment the client sends to the scheduler holds PATH and NIX_CFLAGS_COMPILE
+    And it doesn't hold HOME or TMPDIR
+
+  @DIST-005-S09
+  Scenario: A later build reuses the store paths a worker kept
+    Given worker "w1" prepared the shell's environment for an earlier build
+    When the user runs "jolt build --remote proj" again after editing a source of "proj"
+    Then "w1" runs the cmake job of "proj" without realising any store path
+
+  @DIST-005-S10
+  Scenario: Store paths over the size limit are evicted least recently used
+    Given "/etc/jolt/worker.conf" of worker "w1" sets a Nix store size limit of 20 GiB
+    And "w1" roots the store paths of environment "A", 12 GiB used yesterday, and of environment "B", 6 GiB used an hour ago, which share no store path
+    When "w1" prepares environment "C" of 8 GiB for a job
+    Then "w1" no longer roots the store paths of "A"
+    And it still roots those of "B" and "C"
+
+  @DIST-005-S11
+  Scenario: A worker without Nix gets only jobs that don't need the environment
+    Given worker "w3" registers without Nix
+    And a task "docs" whose jobs use no host program, system program, system library or Nix toolchain
+    When the user runs "jolt build --remote proj docs"
+    Then no job of "proj" that needs the environment is assigned to "w3"
+    And jobs of "docs" may be assigned to "w3"
+
+  @DIST-005-S12
+  Scenario: A Nix toolchain's identity comes from the exported environment
+    Given the default configuration's toolchain is the nix-shell's gcc (a Nix toolchain, CXX-005)
+    And no registered worker has gcc installed outside the Nix store
+    When the user runs "jolt build --remote proj"
+    Then the client doesn't ask the scheduler to choose an identity for that toolchain
+    And the jobs of "proj" are fingerprinted with the Nix toolchain's identity from the exported environment and run on the workers with Nix

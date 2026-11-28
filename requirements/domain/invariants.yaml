@@ -11,7 +11,15 @@ invariants:
       identities of the system libraries it links (DSL-018), for a job of a
       forced task instance the build's taint (ENGINE-007), the build's salt if
       it has one (ENGINE-008), and the target OS and architecture. Two jobs whose influences differ never
-      get the same fingerprint. Known exceptions, accepted because they rarely
+      get the same fingerprint. A file's identity is the hash of its
+      contents, with one rule for Nix store paths, whose names identify their
+      contents: a Nix toolchain is identified by its store path names and Nix
+      variables (CXX-005), and in a build that has a Nix environment (the
+      client runs with IN_NIX_SHELL set, DIST-005), local or remote, a host
+      program, system program or system library whose resolved file lies in a
+      store path of the environment's closure is identified by that store
+      path's name and the file's path within it, without hashing its
+      contents; one outside the closure is identified by its content hash. Known exceptions, accepted because they rarely
       change a result and fingerprinting them would rebuild needlessly: a
       job's declared cpus, memory and timeout and the CPU count it sees
       (DSL-014, SANDBOX-002, SANDBOX-003); the contents of a host program's dirs (DSL-015); the
@@ -21,7 +29,7 @@ invariants:
       and architecture of an http job, which downloads the same bytes in
       every configuration (DOWNLOAD-001). No other exception is allowed without changing this
       invariant.
-    requirements: [DSL-003, DSL-006, DSL-008, DSL-012, DSL-013, DSL-014, DSL-015, ENGINE-004, ENGINE-007, ENGINE-008, SANDBOX-001, SANDBOX-002, CXX-001, SANDBOX-003, IDENT-001, IDENT-002, DIST-001, CXX-004, DSL-016, DOWNLOAD-001]
+    requirements: [DSL-003, DSL-006, DSL-008, DSL-012, DSL-013, DSL-014, DSL-015, ENGINE-004, ENGINE-007, ENGINE-008, SANDBOX-001, SANDBOX-002, CXX-001, SANDBOX-003, IDENT-001, IDENT-002, DIST-001, CXX-004, DSL-016, DOWNLOAD-001, CXX-005, DSL-018, DIST-005]
     verification: [unit, integration]
   - id: CACHE-INV-001
     description: >-

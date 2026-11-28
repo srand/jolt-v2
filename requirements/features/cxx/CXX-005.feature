@@ -39,3 +39,10 @@ Feature: Build with a toolchain from a Nix shell
     Given the PATH finds g++ in /nix/store but no nix-store
     When the user runs "jolt build app"
     Then the compile of "app" fails with an error naming the toolchain and nix-store
+
+  @CXX-005-S06
+  Scenario: With --remote, the Nix toolchain's identity comes from the exported environment
+    Given jolt.workspace configures a scheduler and a shared cache, and registered Linux amd64 workers with Nix
+    When the user runs "jolt build --remote app" in the nix-shell
+    Then the client doesn't ask the scheduler to choose an identity for the toolchain
+    And the compile of "app" is fingerprinted with the same toolchain identity as in "jolt build app"
