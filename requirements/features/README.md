@@ -27,5 +27,6 @@ agent may read it as a real requirement.
 | CACHE | `cache/` | The local cache and the shared cache server: upload and download |
 | CXX | `cxx/` | Builtin C/C++ rules for gcc, clang and msvc |
 | SEC | `sec/` | TLS on every connection, and token authentication |
+| DOWNLOAD | `download/` | Downloading files pinned by their hash with rule.http.get and rule.http.post |
 
 See `../README.md` for ID rules, the status lifecycle, and verification kinds.

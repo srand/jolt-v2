@@ -16,10 +16,12 @@ invariants:
       job's declared cpus, memory and timeout and the CPU count it sees
       (DSL-014, SANDBOX-002, SANDBOX-003); the contents of a host program's dirs (DSL-015); the
       system files, devices, locale data and Windows registry keys that
-      SANDBOX-002 allows; and, on macOS and Windows, what the platform
-      exceptions of SANDBOX-001 make readable (ADR-0008). No other exception is allowed without changing this
+      SANDBOX-002 allows; on macOS and Windows, what the platform
+      exceptions of SANDBOX-001 make readable (ADR-0008); and the target OS
+      and architecture of an http job, which downloads the same bytes in
+      every configuration (DOWNLOAD-001). No other exception is allowed without changing this
       invariant.
-    requirements: [DSL-003, DSL-006, DSL-008, DSL-012, DSL-013, DSL-014, DSL-015, ENGINE-004, ENGINE-007, ENGINE-008, SANDBOX-001, SANDBOX-002, CXX-001, SANDBOX-003, IDENT-001, IDENT-002, DIST-001, CXX-004, DSL-016]
+    requirements: [DSL-003, DSL-006, DSL-008, DSL-012, DSL-013, DSL-014, DSL-015, ENGINE-004, ENGINE-007, ENGINE-008, SANDBOX-001, SANDBOX-002, CXX-001, SANDBOX-003, IDENT-001, IDENT-002, DIST-001, CXX-004, DSL-016, DOWNLOAD-001]
     verification: [unit, integration]
   - id: CACHE-INV-001
     description: >-

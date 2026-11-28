@@ -80,6 +80,10 @@ First release:
     toolchains installed on the machine.
 12. A builtin rule for CMake projects, whose installed libraries and
     programs C/C++ tasks use (CMAKE-001).
+13. Downloads pinned by their SHA-256: builtin rules rule.http.get and
+    rule.http.post that fetch a file over HTTP or HTTPS, check its hash and
+    unpack it, for other tasks to build from (DOWNLOAD-001). Jolt itself makes the request; no command a job
+    runs gets network access.
 
 ## Out of scope
 
@@ -134,8 +138,9 @@ own requirements before it is built; do not build them on speculation.
 - **Per-project access control.** Restricting which tokens can read which
   artifacts.
 - **Network access for jobs, including influences.** A job declares
-  `sandbox { network = true }` and may reach any host: for fetching files from
-  a server, or probing something outside the build (a server's ETag, a git
+  `sandbox { network = true }` and may reach any host: for fetching files
+  whose content isn't known in advance (pinned downloads are in the first
+  release, DOWNLOAD-001), or probing something outside the build (a server's ETag, a git
   remote's revision, the current week), as legacy Jolt's influences do. Such
   a job is never looked up or published for reuse, and its dependents use the
   content hash of its output in place of its fingerprint, so they rebuild

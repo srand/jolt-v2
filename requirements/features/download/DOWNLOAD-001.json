@@ -1,0 +1,72 @@
+{
+  "id": "DOWNLOAD-001",
+  "title": "Download a file pinned by its SHA-256 with rule.http.get or rule.http.post, and unpack it for other tasks",
+  "type": "functional",
+  "priority": "medium",
+  "status": "approved",
+  "intent": "Recipe authors can build third-party code published as release archives, such as protobuf's source tarball, straight from its URL, without a script that fetches it before the build. Every artifact stays reproducible, because the download is pinned by its hash and no command a job runs gets network access.",
+  "preconditions": [
+    "A task has use rule.http.get or use rule.http.post (DSL-008), or a rule declares a job of the primitive job kind http."
+  ],
+  "rules": [
+    "rule.http.get and rule.http.post are builtin rules shipped with Jolt, like rule.cmake (CMAKE-001). Each sends one HTTP request, GET for rule.http.get and POST for rule.http.post, with one job of the primitive job kind http (DSL-008), checks the SHA-256 of the response body and, if extract is true, unpacks it.",
+    "Both rules declare these params: url (string, no default); sha256 (string, no default), the SHA-256 of the response body as 64 lower-case hexadecimal characters; headers (map<string, string>, default {}), request headers by name; redirect (string in [\"follow\", \"error\"], default \"follow\"); extract (bool, default true); strip (int, default 0), the number of leading path parts to drop from each archive entry; and filename (string, default the last segment of the path of url, without its query), the name the downloaded file is stored and recognized under. rule.http.post also declares body (string, default \"\"), the request body.",
+    "The primitive http has the fields method (string in [\"GET\", \"POST\"]), url, sha256, headers, body, redirect, extract, strip and filename, with the types and defaults above. Rules other than the builtin ones may declare http jobs, and the rules of this requirement apply to them too.",
+    "Each of these is an evaluation error naming the task, the param or field and its location: url or sha256 not set (DSL-004); a url that isn't an absolute http:// or https:// URL; a sha256 that isn't 64 lower-case hexadecimal characters; a method other than GET or POST (DSL-004); a non-empty body with method GET; a negative strip; strip other than 0 with extract = false; a filename that is empty, is . or .., or contains / or \\; and, with extract = true, a filename that doesn't end with .tar, .tar.gz, .tgz or .zip, in which case the error also lists those extensions and says to set extract = false.",
+    "A header named Authorization, Proxy-Authorization or Cookie, in any letter case, is an evaluation error naming the task, the header and its location, and not its value: jobs receive no credentials in the first release (principles.md, No secrets in jobs).",
+    "The http job sends the request with method, url, headers and, if it isn't empty, body. With redirect = \"follow\" it follows up to 10 redirects, each to an http:// or https:// URL; a redirect to any other scheme, or an 11th redirect, fails the job with an error naming the job, url and the redirect target. With redirect = \"error\", a 3xx response fails the job with an error naming the job, url, the status code and the Location header.",
+    "A final response whose status isn't 2xx fails the job with an error naming the job, url and the status code.",
+    "A connection failure, a TLS failure, 60 s without receiving data, or a status of 429 or 5xx is retried up to 3 times, after waiting 1, 4 and 10 s. After the last attempt the job fails with an error naming the job, url, the number of attempts and the last failure.",
+    "The SHA-256 of the response body is checked against sha256, for http:// and https:// alike; the hash, not the transport, guarantees the content. A mismatch fails the job with an error naming the job, url, the expected hash and the actual hash.",
+    "With extract = false, the downloaded file is the job's output file/<filename>. With extract = true, the file is unpacked by Jolt, without a host program, after its format (tar, gzip-compressed tar or zip, by the extension of filename) into the directory output tree/ (DSL-008), and the downloaded file itself isn't part of the artifact. Archives compressed with xz, bzip2 or zstd are a later addition, once go++ has their decompressors (ADR-0003).",
+    "Unpacking drops the first strip parts of each entry's path; an entry with no more than strip parts is skipped. Only the owner execute bit of each entry is kept, from the tar mode or the zip entry's Unix mode; timestamps, owners and other permission bits are not (IDENT-001).",
+    "An archive entry whose path, after strip, is absolute or has a .. part, a symbolic link whose target is absolute or leads outside tree/, a hard link to a path outside tree/, an entry that is a device, FIFO or socket, or an archive that can't be read in the format of its extension fails the job with an error naming the job, url and the entry or the format.",
+    "A job that fails for any of these reasons publishes no artifact (CACHE-INV-002).",
+    "rule.http.get and rule.http.post export the named artifact download (DSL-009), produced by the http job: with extract = true, download { dir = tree/ }; with extract = false, download { dir = file/, file = file/<filename> }. download is not transitive: only tasks that require the downloading task directly see it. Another task reads it as <task>.download.dir (DSL-009), and a rule reads it as deps.download.dir.",
+    "The fingerprint of an http job includes its fingerprint format version, its job kind, method, url, headers sorted by lower-cased name, body, redirect, sha256, extract, strip and filename. A change to any of them, including only url, gives a new fingerprint. It doesn't include the target OS and architecture, so an http job has the same fingerprint in every configuration and one download serves them all (IDENT-INV-001).",
+    "An http job executes no command and runs in no sandbox, like a lookup. It is the only kind of job that reaches the network, and only url and its redirects. Commands that jobs run still have no network access (SANDBOX-001).",
+    "An http job runs where the task's executing jobs run (ENGINE-005, DIST-001): on the client's machine, or on a worker with --remote. That machine needs outbound access to url. The request goes through the proxy named by HTTP_PROXY (for http://), HTTPS_PROXY (for https://) and NO_PROXY in the environment of the client or worker process, and those variables are not part of the fingerprint.",
+    "An http job doesn't count toward the CPU limit (principles.md, ENGINE-005). It is looked up and published like any job (ENGINE-004, CACHE-002), so a hit sends no request, and it is shown and logged like a job that executes commands (ENGINE-006), named by its filename, for example \"succeeded protobuf_src http protobuf-cpp-3.21.12.tar.gz (3.1 s)\".",
+    "The request may be sent on any machine that runs the job, more than once (retries, a lost worker), or not at all (a cache hit). A POST that changes something on the server therefore can't be relied on to change it exactly once; deploying or publishing is a later release (vision.md, Deploy tasks)."
+  ],
+  "invariants": [
+    "IDENT-INV-001",
+    "CACHE-INV-001",
+    "CACHE-INV-002"
+  ],
+  "scenarios": [
+    "DOWNLOAD-001-S01",
+    "DOWNLOAD-001-S02",
+    "DOWNLOAD-001-S03",
+    "DOWNLOAD-001-S04",
+    "DOWNLOAD-001-S05",
+    "DOWNLOAD-001-S06",
+    "DOWNLOAD-001-S07",
+    "DOWNLOAD-001-S08",
+    "DOWNLOAD-001-S09",
+    "DOWNLOAD-001-S10",
+    "DOWNLOAD-001-S11",
+    "DOWNLOAD-001-S12",
+    "DOWNLOAD-001-S13",
+    "DOWNLOAD-001-S14",
+    "DOWNLOAD-001-S15",
+    "DOWNLOAD-001-S16",
+    "DOWNLOAD-001-S17",
+    "DOWNLOAD-001-S18"
+  ],
+  "contracts": [],
+  "decisions": [
+    "ADR-0004",
+    "ADR-0007"
+  ],
+  "verification": {
+    "required": [
+      "acceptance",
+      "unit",
+      "integration",
+      "security"
+    ],
+    "notes": "Tests serve files from an HTTP and HTTPS server in the test program (go++ net/http) with a test CA, not from the internet."
+  },
+  "open_questions": []
+}

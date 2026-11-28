@@ -44,3 +44,37 @@ Feature: Export named artifacts and read dependencies' artifacts
     Given the task "lib" has export headers { incpaths = ["include"] }
     When rule.cxx.library compiles "lib/src/a.cpp"
     Then the compile gets the include path "lib/include"
+
+  @DSL-009-S07
+  Scenario: A task reads one dependency's artifact by the dependency's name
+    Given the tasks "protobuf_src" and "abseil_src" use rule.http.get, whose download artifacts have dir "tree/"
+    And the task "protobuf" has requires = [protobuf_src, abseil_src] and srcdir = protobuf_src.download.dir
+    When the task "protobuf" is evaluated
+    Then srcdir for "protobuf" is the path "tree/" of the download artifact of "protobuf_src", not a list
+    And it isn't the path of "abseil_src"
+
+  @DSL-009-S08
+  Scenario: A dotted dependency name is resolved by the longest match
+    Given the tasks "jolt" and "jolt.lib" both export headers
+    And the task "app" has requires = [jolt, jolt.lib] and reads jolt.lib.headers.incpaths
+    When the task "app" is evaluated
+    Then the value is the incpaths of the headers of "jolt.lib"
+
+  @DSL-009-S09
+  Scenario: Reading a task that isn't a direct dependency is an error
+    Given the task "app" has requires = [lib] and reads base.headers.incpaths, and the task "base" exists
+    When the task "app" is evaluated
+    Then evaluation fails with an error naming "base", saying it isn't in requires, and naming the location of the read
+
+  @DSL-009-S10
+  Scenario: A dependency without the artifact read is an error
+    Given the task "app" has requires = [lib] and reads lib.download.dir
+    When the task "app" is evaluated
+    Then evaluation fails with an error naming "lib", the artifact "download", the artifacts "headers" and "archive" that "lib" has, and the location of the read
+
+  @DSL-009-S11
+  Scenario: A dependency named like a param of the task's rules is an error
+    Given a task "srcdir" exists
+    And the task "zlib" uses rule.cmake and has requires = [srcdir]
+    When the task "zlib" is evaluated
+    Then evaluation fails with an error naming the dependency "srcdir", the param "srcdir" of rule.cmake and the location of the requires entry

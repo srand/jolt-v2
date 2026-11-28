@@ -128,3 +128,20 @@ Feature: Build and install a CMake project with rule.cmake and use it from C/C++
     And "third_party/zlib/src/zutil.c" has been changed
     When the user runs "jolt build zlib@linux-amd64-gcc"
     Then the cmake job of "zlib" runs again, with a new fingerprint
+
+  @CMAKE-001-S16
+  Scenario: A downloaded source tree is built
+    Given "third_party/protobuf/jolt.build" has a task "protobuf_src" with use rule.http.get whose download artifact has dir "tree/" holding protobuf's CMakeLists.txt
+    And a task "protobuf" with use rule.cmake, requires = [protobuf_src], srcdir = protobuf_src.download.dir and libs = ["protobuf"]
+    When the user runs "jolt build protobuf@linux-amd64-gcc"
+    Then cmake configures with the source directory set to the staged "tree" of "protobuf_src"
+    And the cmake job of "protobuf" starts after the http job of "protobuf_src" has succeeded
+    And the archive artifact of "protobuf" has files ["install/lib/libprotobuf.a"]
+
+  @CMAKE-001-S17
+  Scenario: A downloaded tree without a CMakeLists.txt fails the job
+    Given the download artifact of "protobuf_src" holds no "tree/CMakeLists.txt"
+    And a task "protobuf" with use rule.cmake, requires = [protobuf_src] and srcdir = protobuf_src.download.dir
+    When the user runs "jolt build protobuf@linux-amd64-gcc"
+    Then the build fails
+    And the error names the cmake job of "protobuf", the staged "tree" directory and the dependency "protobuf_src"
