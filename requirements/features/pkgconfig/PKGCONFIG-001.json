@@ -1,0 +1,45 @@
+{
+  "id": "PKGCONFIG-001",
+  "title": "Meson and CMake projects find their dependencies' pkg-config modules through Jolt's own pkg-config",
+  "type": "functional",
+  "priority": "medium",
+  "status": "approved",
+  "intent": "Recipe authors can build Meson and CMake projects that find their libraries with pkg-config, such as dependency('pixman-1') or pkg_check_modules(ZLIB zlib), against libraries that other rule.meson and rule.cmake tasks built, without patching the project, while a job never picks up a library from the machine that its fingerprint doesn't cover.",
+  "preconditions": [
+    "A task uses rule.meson (MESON-001, MESON-002) or rule.cmake (CMAKE-001, CMAKE-002), in either mode."
+  ],
+  "rules": [
+    "Every job of rule.meson and rule.cmake that runs the project's commands (the opaque meson and cmake jobs, the configure jobs and the imported jobs) finds a program named pkg-config first on its PATH, provided by Jolt, not by the machine: the machine's pkg-config or pkgconf is never run, and needn't be installed.",
+    "Jolt's pkg-config answers these options as pkg-config does: --exists, --modversion, --cflags, --cflags-only-I, --cflags-only-other, --libs, --libs-only-l, --libs-only-L, --libs-only-other, --static, --variable=<name>, --print-errors, --short-errors, --atleast-pkgconfig-version, --atleast-version, --exact-version and --max-version, with modules given as names or with a version constraint such as \"glib-2.0 >= 2.70\". Any other option makes it exit with status 1 and a message naming the option, so that the project's own error names what it needed.",
+    "It searches, in this order and nowhere else: the .pc files in install/lib/pkgconfig and install/share/pkgconfig of each deps.cmake.prefix (CMAKE-001) and deps.meson.prefix (MESON-001), in dependency order (DSL-009); then the modules of the system libraries the task requires that are described by a pkg-config module (PKGCONFIG-002). The machine's pkg-config directories and the PKG_CONFIG_PATH and PKG_CONFIG_LIBDIR of the environment aren't searched.",
+    "A module it doesn't find makes it exit with status 1 and pkg-config's message \"Package <name> was not found in the pkg-config search path\", so that the project's own fallback or error applies (for example a Meson subproject fallback).",
+    "In a dependency's .pc file, the variable prefix is the staged install/ directory of that dependency, whatever the file says, as pkg-config's --define-prefix gives it from the file's location; the variables defined from prefix, such as includedir and libdir, follow, so that --cflags and --libs name the staged dependency's include/ and lib/.",
+    "Requires and, with --static, Requires.private are resolved through the same search path, transitively. A required module that isn't found makes it exit with status 1 and a message naming the module that requires it and the one not found.",
+    "Its answers depend only on the .pc files it reads, so the fingerprints of the jobs that run it don't depend on the machine (IDENT-INV-001): each job already covers the fingerprints of the jobs whose cmake and meson artifacts it reads, and, for PKGCONFIG-002's modules, their identities.",
+    "In the per-edge modes, an -I or -L into a dependency's staged artifact that pkg-config gave at configure is a file of that dependency's artifact, as CMAKE-002 and MESON-002 say for any path into a staged dependency, so the import job accepts it.",
+    "CMAKE-001 and MESON-001 find the pkg-config files that dependencies installed through this pkg-config."
+  ],
+  "invariants": [
+    "IDENT-INV-001"
+  ],
+  "scenarios": [
+    "PKGCONFIG-001-S01",
+    "PKGCONFIG-001-S02",
+    "PKGCONFIG-001-S03",
+    "PKGCONFIG-001-S04",
+    "PKGCONFIG-001-S05",
+    "PKGCONFIG-001-S06",
+    "PKGCONFIG-001-S07",
+    "PKGCONFIG-001-S08"
+  ],
+  "contracts": [],
+  "decisions": [],
+  "verification": {
+    "required": [
+      "acceptance",
+      "unit"
+    ],
+    "notes": "The acceptance tests need no pkg-config on the test machine."
+  },
+  "open_questions": []
+}

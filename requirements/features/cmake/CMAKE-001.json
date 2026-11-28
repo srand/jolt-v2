@@ -28,7 +28,7 @@
     "The job runs in the sandbox like any job (SANDBOX-001): a project that downloads during configure or build, for example with FetchContent or ExternalProject, fails the job with an error naming the host it tried to reach, and a project that writes into srcdir fails it with an error naming the path.",
     "A step that exits with an error fails the job; the error names the job and the step (configure, build or install), and CMake's and the build tool's output is shown and logged as in ENGINE-006.",
     "rule.cmake in a configuration whose toolchain is msvc is an evaluation error naming the task, the configuration and the toolchain, whatever opaque is.",
-    "Cross-compiling settings such as CMAKE_SYSTEM_NAME and CMAKE_SYSTEM_PROCESSOR are not derived from the configuration; a task passes them in options. Options exported by dependencies, and the relocation of installed pkg-config files and rpaths, are not supported.",
+    "Cross-compiling settings such as CMAKE_SYSTEM_NAME and CMAKE_SYSTEM_PROCESSOR are not derived from the configuration; a task passes them in options. Options exported by dependencies and the relocation of rpaths are not supported; the pkg-config files that dependencies installed are found, relocated, through Jolt's pkg-config (PKGCONFIG-001).",
     "A CMake project can find libraries in the toolchain's default library directories, which the sandbox lets jobs read (SANDBOX-001); only those of the system libraries the task requires (syslib, DSL-018) count in the fingerprint."
   ],
   "invariants": [

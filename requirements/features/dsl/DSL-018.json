@@ -9,7 +9,7 @@
     "jolt.workspace sets a rules directory (DSL-011)."
   ],
   "rules": [
-    "A system library is defined with syslib <name> { libs = [...] } in a *.rules file in the workspace's rules directory. libs is a non-empty list<string> of library names, as the linker's -l takes them.",
+    "A system library is defined with syslib <name> { libs = [...] } in a *.rules file in the workspace's rules directory. libs is a non-empty list<string> of library names, as the linker's -l takes them. A system library may instead be described by a pkg-config module, syslib <name> { pkgconfig = \"<module>\" } (PKGCONFIG-002).",
     "Two definitions of the same system library are an evaluation error naming both.",
     "A task requires a system library with syslib.<name> in its requires, like a task (DSL-007). Requiring a system library that isn't defined is an evaluation error naming it and the location.",
     "A system library has one artifact, archive, with the field libs holding its libs and no files. Like every archive artifact it is transitive except through a private dependency (DSL-009), so rule.cxx.executable and shared libraries link it with -l<name> (CXX-002, CXX-003).",
