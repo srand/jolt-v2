@@ -26,9 +26,9 @@ scope and `requirements/architecture/` for constraints and decisions.
 Jolt is built with legacy Jolt (ADR-0002) through `build.jolt`, which
 includes go++'s `build.jolt` from the submodule `third_party/go++` (run
 `git submodule update --init` after cloning). The C++ of
-requirements/contracts/scheduler.proto is generated at build time with the
-machine's `protoc` (3.15 or later, on PATH) and go++'s protoc-gen-gopp
-(ADR-0010).
+requirements/contracts/scheduler.proto and cache.proto is generated at build
+time with the machine's `protoc` (3.15 or later, on PATH) and go++'s
+protoc-gen-gopp (ADR-0010).
 
 ```sh
 aint check                      # requirements workspace consistency (gate SPEC-CHECK)

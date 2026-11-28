@@ -16,13 +16,13 @@ preset jolt.program {
   cxx.ldflags = ["-static-libstdc++", "-static-libgcc"]
 }
 
-# The messages and services of contracts/scheduler.proto (ADR-0010),
-# generated at build time. contracts/cache.proto isn't generated yet:
-# protoc-gen-gopp names its field FileEntry.size Size, which collides with
-# proto::Message::Size().
+# The messages and services of contracts/scheduler.proto and
+# contracts/cache.proto (ADR-0010), generated at build time. A field that
+# would collide with a method of the messages takes an underscore, as
+# protoc-gen-go's do: FileEntry.size is Size_.
 task jolt.proto {
   use rule.jolt.proto
-  jolt.protos = ["requirements/contracts/scheduler.proto"]
+  jolt.protos = ["requirements/contracts/scheduler.proto", "requirements/contracts/cache.proto"]
   use rule.cxx.library
   use preset.jolt.cxx
   requires = [gopp, gopp.protobuf, gopp.grpc]
