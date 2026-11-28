@@ -1,0 +1,63 @@
+{
+  "id": "CMAKE-002",
+  "title": "Build a CMake project as one job per edge of its Ninja graph with rule.cmake.native",
+  "type": "functional",
+  "priority": "medium",
+  "status": "approved",
+  "intent": "Recipe authors can build large CMake projects, such as LLVM or protobuf, with each compile, archive, link and custom command cached, distributed and scheduled as its own job, instead of rule.cmake's single job, so that a change rebuilds only what it affects and a remote build spreads the project over the cluster.",
+  "preconditions": [
+    "A task has use rule.cmake.native (DSL-008).",
+    "The configuration's toolchain is gcc or clang, installed on the machine or provided by a task (DSL-005, DSL-016)."
+  ],
+  "rules": [
+    "rule.cmake.native is a builtin rule shipped with Jolt, like rule.cmake (CMAKE-001). It declares the params of rule.cmake with the same types, defaults and meaning, except generator, which it doesn't declare because it always uses Ninja, and adds hosts (list<string>, default empty): host programs (DSL-015) that the project's custom commands may run. srcdir may name a workspace directory or a directory of a direct dependency's artifact, as in CMAKE-001.",
+    "Its configure job runs cmake with the Ninja generator, srcdir and the cache entries of CMAKE-001 (CMAKE_MAKE_PROGRAM set to ninja), in the sandbox, with the source directory and the build directory at fixed paths that are the same on every machine. Its declared inputs are those of rule.cmake's job, and its artifact is the build directory: build.ninja and every file configure wrote there.",
+    "Its import job reads build.ninja from the configure job's artifact, following include and subninja, and creates one job for each build edge that the targets (or the default target all, if targets is empty) and the install step need, directly or through other edges. It executes no command, doesn't count toward the CPU limit (ENGINE-005), and its result is known from the configure job's fingerprint and the targets.",
+    "Each imported job's inputs are its edge's explicit, implicit and order-only inputs; its outputs are the edge's explicit and implicit outputs; and its command is the edge's command, run with /bin/sh -c, with the build directory as its working directory. Its name as the build shows it (ENGINE-006) is the task instance, cmake.edge and the edge's first output.",
+    "In imported jobs, paths below the source directory become paths of srcdir; paths below the build directory become the outputs of the imported job that builds them or, if no imported edge builds them, files of the configure job's artifact; the toolchain's drivers and archiver become the toolchain's placeholders; cmake and ninja become their host programs' placeholders. The build directory is assembled in each job's sandbox from the files it reads, at the same fixed path as at configure.",
+    "An edge whose command or files name an absolute path that isn't below the source or build directory, the toolchain, a host program the task may use, or /bin/sh fails the import job with an error naming the edge's first output and the path.",
+    "phony edges are not jobs: a phony output stands for its inputs. Edges with generator = 1, such as CMake's rerun rule, are not imported. restat and pool are ignored. An edge with dyndep fails the import job with an error naming the edge's first output and saying dyndep isn't supported yet.",
+    "An imported job whose edge has deps = gcc and a depfile is fingerprinted as IDENT-002 fingerprints a compile: its candidate headers are the files of srcdir and of the configure job's artifact, by path, and those its depfile lists count by content.",
+    "Every other imported job's fingerprint covers its command and the contents of its inputs, as for any job (IDENT-INV-001). Unchanged edges keep their fingerprints when the project is configured again, so they hit the cache.",
+    "Its install job runs cmake --install on the build directory assembled from the configure job's artifact and the outputs of every imported job, into ${out}/install/. Its artifacts and their fields are those of rule.cmake (CMAKE-001), produced by the install job.",
+    "Custom commands run in the sandbox (SANDBOX-001) with the toolchain, cmake, ninja, /bin/sh and the host programs listed in hosts. A command that runs another program fails its job with the sandbox's error naming the job and the path it tried to run.",
+    "An imported job whose command exits with an error fails, with an error naming the job and the edge's description as Ninja shows it, and its output is shown and logged as in ENGINE-006.",
+    "A build.ninja that can't be parsed fails the import job with an error naming the file, the line and what was expected there. An edge with an output outside the build directory fails the import job with an error naming the edge and the output.",
+    "The same job in two workspaces whose paths differ has the same fingerprint and produces byte-identical outputs, given a deterministic compiler (CXX-001).",
+    "rule.cmake.native in a configuration whose toolchain is msvc is an evaluation error naming the task, the configuration and the toolchain."
+  ],
+  "invariants": [
+    "IDENT-INV-001",
+    "ENGINE-INV-001"
+  ],
+  "scenarios": [
+    "CMAKE-002-S01",
+    "CMAKE-002-S02",
+    "CMAKE-002-S03",
+    "CMAKE-002-S04",
+    "CMAKE-002-S05",
+    "CMAKE-002-S06",
+    "CMAKE-002-S07",
+    "CMAKE-002-S08",
+    "CMAKE-002-S09",
+    "CMAKE-002-S10",
+    "CMAKE-002-S11",
+    "CMAKE-002-S12",
+    "CMAKE-002-S13"
+  ],
+  "contracts": [],
+  "decisions": [
+    "ADR-0004",
+    "ADR-0007",
+    "ADR-0008"
+  ],
+  "verification": {
+    "required": [
+      "acceptance",
+      "unit",
+      "integration"
+    ],
+    "notes": "Acceptance tests need cmake and ninja on the test machine (shell.nix)."
+  },
+  "open_questions": []
+}

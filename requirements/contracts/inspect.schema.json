@@ -97,7 +97,7 @@
         "fingerprint": { "type": "string", "pattern": "^[0-9a-f]{64}$", "description": "Absent when it is known only once a compile has run." },
         "waits_for": { "type": "array", "items": { "type": "string" }, "description": "The compiles that must run before its fingerprint is known (IDENT-002)." },
         "cached": { "type": "boolean", "description": "Whether the local cache holds its artifact." },
-        "influences": { "$ref": "#/$defs/influences", "description": "With --influence only." }
+        "influences": { "$ref": "#/$defs/influences", "description": "Always present with --json (ENGINE-009); absent only when its fingerprint is known only once a compile has run." }
       }
     },
     "influences": {

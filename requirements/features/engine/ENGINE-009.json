@@ -13,11 +13,12 @@
     "It shows the task's name; its documentation, which is the # comment lines directly above its task line, without the # and one space after it; and the file and line that define it.",
     "It shows each parameter: name, type, allowed values if it has any, default if it has one, its documentation (the # comment lines directly above its param line), and the value the request binds, marked when it is the default.",
     "If a parameter without a default isn't bound, it shows the above, then names the parameters that must be set to show the rest, and exits with code 0.",
-    "Otherwise it shows, for the task instance in the request's configuration (the default configuration if none is given): the configuration's name and the attributes the task instance read (DSL-006) with their values; its dependencies as task instances, each marked private or with its configuration if it has another one; its tools with their task instances; its system libraries (DSL-018); the rules it uses, in order; and its named artifacts with their fields and values (DSL-009).",
-    "It shows each job the task instance declares: its kind, its name as the build shows it (ENGINE-006), its inputs, its outputs, its command with placeholders as written (DSL-008), its fingerprint, and whether the local cache holds its artifact. A compile that no include record matches, and a job that reads its outputs, shows that its fingerprint is known only once that compile has run (IDENT-002).",
-    "With --influence, or -i, it also shows each job's influences as they are fingerprinted (IDENT-INV-001): the fingerprint format version, kind, task, parameters, configuration attributes read, target OS and architecture, toolchain identity, each workspace input with its content hash, each generated input with its producer's fingerprint, the command, the outputs, environment variables and their values, host programs and system libraries with their hashes, tools, the salt if any, and for a compile its candidate headers and the include record that matched.",
-    "--salt <text>, or -s <text>, shows fingerprints and influences as jolt build --salt <text> computes them (ENGINE-008), with the same error for an empty salt.",
-    "--json prints one JSON document instead of text, as contracts/inspect.schema.json defines it.",
+    "Otherwise it shows, for the task instance in the request's configuration (the default configuration if none is given): the configuration's name and the attributes the task instance read (DSL-006) with their values; its dependencies as task instances, each marked private or with its configuration if it has another one; its tools with their task instances; its system libraries (DSL-018); the rules it uses, in order; and its named artifacts with their fields and values (DSL-009). At the default level it shows no jobs, and computes no fingerprint: it hashes no input and discovers no toolchain.",
+    "With -v (the verbose level, ENGINE-006) it also shows each job the task instance declares, by its kind and its name as the build shows it (ENGINE-006), and nothing else of the job.",
+    "With -vv (the debug level) it also shows, for each job: its inputs, its outputs, its command with placeholders as written (DSL-008), its fingerprint, whether the local cache holds its artifact, and its influences as they are fingerprinted (IDENT-INV-001): the fingerprint format version, kind, task, parameters, configuration attributes read, target OS and architecture, toolchain identity, each workspace input with its content hash, each generated input with its producer's fingerprint, the command, the outputs, environment variables and their values, host programs and system libraries with their hashes, tools, the salt if any, and for a compile its candidate headers and the include record that matched. A compile that no include record matches, and a job that reads its outputs, shows that its fingerprint is known only once that compile has run (IDENT-002).",
+    "--salt <text>, or -s <text>, shows fingerprints and influences as jolt build --salt <text> computes them (ENGINE-008), with the same error for an empty salt. It selects the debug level, as -vv does.",
+    "--json prints one JSON document instead of text, as contracts/inspect.schema.json defines it. It always holds everything the debug level shows, whatever level is selected.",
+    "jolt inspect has no --influence or -i option; giving one is a usage error, as for any unknown option (ADR-0011).",
     "jolt inspect never runs a job's command, never changes .jolt/out, and doesn't add, remove or reorder anything in the local cache or its include records."
   ],
   "invariants": [
@@ -32,7 +33,9 @@
     "ENGINE-009-S06",
     "ENGINE-009-S07",
     "ENGINE-009-S08",
-    "ENGINE-009-S09"
+    "ENGINE-009-S09",
+    "ENGINE-009-S10",
+    "ENGINE-009-S11"
   ],
   "contracts": [
     "contracts/inspect.schema.json"

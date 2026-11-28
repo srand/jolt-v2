@@ -44,17 +44,17 @@ Feature: Inspect a task's parameters, dependencies, jobs and fingerprints with j
     And it shows the headers artifact with files ["lib/x.h"]
 
   @ENGINE-009-S04
-  Scenario: Jobs, fingerprints and cache status
+  Scenario: The debug level shows jobs, fingerprints and cache status
     Given "jolt build lib:backend=epoll" has succeeded
-    When the user runs "jolt inspect lib:backend=epoll"
+    When the user runs "jolt inspect -vv lib:backend=epoll"
     Then the output shows the compile job of "a.cpp" and the archive job, each with its inputs, outputs, command and fingerprint
     And each fingerprint equals the one the build used
     And each job is shown as in the local cache
 
   @ENGINE-009-S05
-  Scenario: Influences explain a fingerprint
+  Scenario: The debug level's influences explain a fingerprint
     Given "jolt build lib:backend=epoll" has succeeded
-    When the user runs "jolt inspect -i lib:backend=epoll"
+    When the user runs "jolt inspect -vv lib:backend=epoll"
     Then the compile job of "a.cpp" shows "lib/a.cpp" with its content hash, the toolchain identity, the candidate header "lib/x.h", and the include record that matched with the content hash of "lib/x.h"
     And the archive job shows the compile's fingerprint as the producer of its input "a.cpp.o"
 
@@ -62,15 +62,16 @@ Feature: Inspect a task's parameters, dependencies, jobs and fingerprints with j
   Scenario: A compile that must run before its fingerprint is known
     Given "jolt build lib:backend=epoll" has succeeded
     And "x.h" has been edited
-    When the user runs "jolt inspect lib:backend=epoll"
+    When the user runs "jolt inspect -vv lib:backend=epoll"
     Then the compile job of "a.cpp" shows that its fingerprint is known only once it has run
     And so does the archive job
 
   @ENGINE-009-S07
-  Scenario: Salted fingerprints
+  Scenario: Salted fingerprints, at the debug level without -vv
     Given "jolt build --salt 2026-11 lib:backend=epoll" has succeeded
     When the user runs "jolt inspect -s 2026-11 lib:backend=epoll"
-    Then each job's fingerprint equals the one the salted build used
+    Then each job's fingerprint and influences are shown
+    And each job's fingerprint equals the one the salted build used
     And each job is shown as in the local cache
 
   @ENGINE-009-S08
@@ -78,10 +79,25 @@ Feature: Inspect a task's parameters, dependencies, jobs and fingerprints with j
     When the user runs "jolt inspect --json lib:backend=epoll"
     Then the output is one JSON document that validates against contracts/inspect.schema.json
     And its parameter "backend" lists the allowed values "epoll" and "uring"
+    And it holds each job with its inputs, outputs, command, fingerprint and influences, without -vv
 
   @ENGINE-009-S09
   Scenario: Inspecting changes nothing
     Given "jolt build lib:backend=epoll" has succeeded
-    When the user runs "jolt inspect -i lib:backend=epoll"
+    When the user runs "jolt inspect -vv lib:backend=epoll"
     Then no job's command runs
     And ".jolt/out", the local cache and its include records are as they were
+
+  @ENGINE-009-S10
+  Scenario: The default level shows no jobs and fingerprints nothing
+    Given the configuration "linux-amd64-gcc" names a toolchain that isn't installed
+    When the user runs "jolt inspect lib:backend=epoll"
+    Then the output shows the parameters, the dependencies, the rules and the artifacts
+    And it shows no job, input, command or fingerprint
+    And the command exits with exit code 0
+
+  @ENGINE-009-S11
+  Scenario: The verbose level shows each job's kind and name only
+    When the user runs "jolt inspect -v lib:backend=epoll"
+    Then the output shows the job "lib:backend=epoll@linux-amd64-gcc cxx.compile a.cpp.o" with the kind "cxx.compile", and the archive job
+    And it shows no input, output, command or fingerprint of any job

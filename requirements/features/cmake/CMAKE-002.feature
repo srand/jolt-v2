@@ -1,0 +1,114 @@
+@CMAKE-002
+Feature: Build a CMake project as one job per edge of its Ninja graph with rule.cmake.native
+  As a recipe author
+  I want each compile, archive and link of a CMake project to be its own job
+  So that changes rebuild only what they affect and remote builds spread over the cluster
+
+  Background:
+    Given "third_party/mini/src" holds a CMake project with the sources "a.c" and "b.c", which it builds into "libmini.a" and installs with "mini.h"
+    And "third_party/mini/jolt.build" contains:
+      """
+      task mini {
+        use rule.cmake.native
+        srcdir = "src"
+        libs   = ["mini"]
+      }
+      """
+    And the configuration "linux-amd64-gcc" uses the gcc installed on the machine
+
+  @CMAKE-002-S01
+  Scenario: The project is built as one job per edge
+    When the user runs "jolt build mini@linux-amd64-gcc"
+    Then the build has a configure job, an import job, a cmake.edge job for each of "a.c.o", "b.c.o" and "libmini.a", and an install job
+    And the headers artifact of "mini" holds "install/include/mini.h"
+    And the archive artifact of "mini" has files ["install/lib/libmini.a"]
+
+  @CMAKE-002-S02
+  Scenario: A changed source recompiles only itself
+    Given "mini@linux-amd64-gcc" has been built
+    And "third_party/mini/src/a.c" has been changed
+    When the user runs "jolt build mini@linux-amd64-gcc"
+    Then the cmake.edge jobs of "a.c.o" and "libmini.a" and the install job run again
+    And the cmake.edge job of "b.c.o" doesn't run
+
+  @CMAKE-002-S03
+  Scenario: Configuring again keeps unchanged edges cached
+    Given "mini@linux-amd64-gcc" has been built
+    And "mini" sets options = ["MINI_UNUSED=1"], a cache entry no command uses
+    When the user runs "jolt build mini@linux-amd64-gcc"
+    Then the configure job runs again
+    And no cmake.edge job runs
+
+  @CMAKE-002-S04
+  Scenario: A header recompiles only the sources that read it
+    Given "a.c" includes "mini_a.h" and "b.c" doesn't
+    And "mini@linux-amd64-gcc" has been built
+    And "third_party/mini/src/mini_a.h" has been changed
+    When the user runs "jolt build mini@linux-amd64-gcc"
+    Then the cmake.edge job of "a.c.o" runs again
+    And the cmake.edge job of "b.c.o" doesn't run
+
+  @CMAKE-002-S05
+  Scenario: A failing edge names the job and the edge
+    Given "third_party/mini/src/b.c" has a syntax error on line 3
+    When the user runs "jolt build mini@linux-amd64-gcc"
+    Then the build fails
+    And the error names the cmake.edge job of "b.c.o" and the edge's description "Building C object CMakeFiles/mini.dir/b.c.o"
+    And the compiler's message naming "b.c:3" is shown and logged
+
+  @CMAKE-002-S06
+  Scenario: A custom command runs a declared host program
+    Given the project has a custom command that runs python3 to generate "gen.h"
+    And "mini" sets hosts = ["python3"]
+    When the user runs "jolt build mini@linux-amd64-gcc"
+    Then a cmake.edge job of "gen.h" runs python3 and succeeds
+
+  @CMAKE-002-S07
+  Scenario: A custom command that runs an undeclared program fails
+    Given the project has a custom command that runs python3 to generate "gen.h"
+    And "mini" doesn't set hosts
+    When the user runs "jolt build mini@linux-amd64-gcc"
+    Then the build fails
+    And the error names the cmake.edge job of "gen.h" and the path of python3 it tried to run
+
+  @CMAKE-002-S08
+  Scenario: An edge with dyndep isn't supported yet
+    Given the project builds C++20 modules, so that build.ninja has an edge with dyndep
+    When the user runs "jolt build mini@linux-amd64-gcc"
+    Then the build fails
+    And the error names the import job, the edge's first output and dyndep
+
+  @CMAKE-002-S09
+  Scenario: An edge naming an outside path fails the import
+    Given the project has a custom command that reads "/opt/tools/data.txt"
+    When the user runs "jolt build mini@linux-amd64-gcc"
+    Then the build fails
+    And the error names the import job, the edge's first output and "/opt/tools/data.txt"
+
+  @CMAKE-002-S10
+  Scenario: Two workspaces give the same jobs and outputs
+    Given two workspaces with the same files at different paths, and different output, temp and home directories
+    When "mini@linux-amd64-gcc" is built in each workspace
+    Then each cmake.edge job has the same fingerprint in both
+    And the two install trees are byte-identical
+
+  @CMAKE-002-S11
+  Scenario: A downloaded source tree is built as edges
+    Given a task "mini_src" with use rule.http.get whose download artifact has dir "tree/" holding the project
+    And "mini" sets requires = [mini_src] and srcdir = mini_src.download.dir
+    When the user runs "jolt build mini@linux-amd64-gcc"
+    Then the configure job reads the staged "tree" of "mini_src"
+    And there is a cmake.edge job for each of "a.c.o" and "b.c.o"
+
+  @CMAKE-002-S12
+  Scenario: Only the edges the targets need are imported
+    Given the project also builds an executable "minitool" that isn't installed and isn't part of all
+    When the user runs "jolt build mini@linux-amd64-gcc"
+    Then no cmake.edge job builds "minitool"
+
+  @CMAKE-002-S13
+  Scenario: msvc isn't supported
+    Given the configuration "windows-amd64-msvc" has toolchain = "msvc"
+    When the user runs "jolt build mini@windows-amd64-msvc"
+    Then the build fails before any job runs
+    And the error names the task "mini", the configuration "windows-amd64-msvc" and the toolchain "msvc"

@@ -137,8 +137,10 @@ own requirements before it is built; do not build them on speculation.
   into jobs without putting them into fingerprints or artifacts.
 - **Per-project access control.** Restricting which tokens can read which
   artifacts.
-- **Network access for jobs, including influences.** A job declares
-  `sandbox { network = true }` and may reach any host: for fetching files
+- **Network access for jobs, including influences.** A rule requests the
+  network for its jobs with `use caps.network`, as it uses host programs
+  (DSL-015); capabilities are requested this way, never as flags such as
+  `network = true`. Such a job may reach any host: for fetching files
   whose content isn't known in advance (pinned downloads are in the first
   release, DOWNLOAD-001), or probing something outside the build (a server's ETag, a git
   remote's revision, the current week), as legacy Jolt's influences do. Such
