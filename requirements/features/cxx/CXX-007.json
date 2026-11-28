@@ -1,0 +1,45 @@
+{
+  "id": "CXX-007",
+  "title": "Run googletest programs with rule.googletest.run and publish their JUnit reports",
+  "type": "functional",
+  "priority": "medium",
+  "status": "approved",
+  "intent": "A developer or CI pipeline runs the googletest programs that other tasks build as a task of their own, with googletest's filter, repeat, shuffle and seed options chosen in the recipe or forwarded from the command line, gets a failed build that names the failed tests, and keeps a JUnit report of each run.",
+  "preconditions": [
+    "The test programs are built by tasks that use rule.cxx.executable (CXX-003) and link googletest, for example through a system library (DSL-018)."
+  ],
+  "rules": [
+    "rule.googletest.run is a builtin rule (DSL-008). A task that uses it runs, for each task in its requires (DSL-007) whose bin artifact has a program field (CXX-003), that program in one job of kind googletest.run. Required tasks without a program, such as libraries, aren't run. A task that uses the rule and requires no task with a program is an evaluation error naming the task.",
+    "Its params, prefixed googletest. like every builtin rule's (DSL-008), and their defaults, which are googletest's own: googletest.filter: string = \"*\" (--gtest_filter), googletest.repeat: int = 1 (--gtest_repeat), googletest.shuffle: bool = false (--gtest_shuffle), googletest.seed: int = 0 (--gtest_random_seed), googletest.brief: bool = false (--gtest_brief), googletest.disabled: bool = false (--gtest_also_run_disabled_tests) and googletest.fail_fast: bool = false (--gtest_fail_fast). Each job runs its program with the options their values give.",
+    "googletest.repeat must be at least 1, and googletest.seed between 0 and 99999, as googletest accepts; any other value is an evaluation error naming the param, the value and the allowed range.",
+    "The params aren't set from the command line directly: a task that offers one on the command line declares a param of its own and forwards it (DSL-004, DSL-008), for example param filter: string = \"*\" and use rule.googletest.run { filter = filter }, so that jolt build unittests:filter='Parser*' runs only the matching tests.",
+    "Each job writes the program's JUnit XML report (--gtest_output=xml). The task exports the reports as its report artifact, one file per program, named <task of the program>.xml, so that requesting the task runs its jobs (ENGINE-004) and leaves the reports in the output directory.",
+    "A job whose program exits with a non-zero status fails. Its line is followed by the program's output (ENGINE-006), and the build's error names the job's task instance, the program's task and the names of the failed tests, as Suite.Name, read from the report; if the program wrote no report, for example because it crashed, the error says so and gives its exit status or signal.",
+    "A job's fingerprint covers its program and the values of the googletest. params (IDENT-001), so a run with the same program and values that succeeded is found in the cache and not run again (CACHE-001), and changing a value runs the programs again; jolt build --force runs them again regardless (ENGINE-007). A failed run isn't stored in the cache.",
+    "The program runs in the job's sandbox (SANDBOX-001) with its bin artifact staged, so that the shared libraries beside it are found (CXX-003), and reads nothing else of the workspace than what the job declares."
+  ],
+  "invariants": [
+    "IDENT-INV-001"
+  ],
+  "scenarios": [
+    "CXX-007-S01",
+    "CXX-007-S02",
+    "CXX-007-S03",
+    "CXX-007-S04",
+    "CXX-007-S05",
+    "CXX-007-S06",
+    "CXX-007-S07",
+    "CXX-007-S08",
+    "CXX-007-S09"
+  ],
+  "contracts": [],
+  "decisions": [],
+  "verification": {
+    "required": [
+      "acceptance",
+      "unit"
+    ],
+    "notes": "Rule params that requests can set directly, and rethinking components and classes as namespaces (DSL-010), are separate requirements. Jolt's own jolt.verify (rules/jolt.rules) can move to this rule once it is built. The language server (IDE-001) and the DSL documentation follow."
+  },
+  "open_questions": []
+}
