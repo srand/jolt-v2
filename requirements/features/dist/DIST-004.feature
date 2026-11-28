@@ -5,7 +5,7 @@ Feature: Run, configure, restart and observe the scheduler server
   So that remote builds have a scheduler, and a redeploy never fails anyone's build
 
   Background:
-    Given a Linux host with "/etc/jolt/scheduler.conf" naming the certificate "/etc/jolt/tls/sched.pem", the key "/etc/jolt/tls/sched.key" and the token store "/var/lib/jolt/scheduler"
+    Given a Linux host with "/etc/jolt/scheduler.conf" naming the certificate "/etc/jolt/tls/sched.pem", the key "/etc/jolt/tls/sched.key" and the token store "/var/lib/jolt/scheduler/token-store"
     And the certificate is issued for "sched.example" by the private CA in "certs/company-ca.pem"
     And the token store holds a ci token and a worker token
 
@@ -84,7 +84,7 @@ Feature: Run, configure, restart and observe the scheduler server
   @DIST-004-S11
   Scenario: The scheduler runs as a container with only its mounted files
     Given the scheduler's container image for linux/amd64
-    And the configuration file, the certificate and key, and the token store directory are mounted into it
+    And the configuration file, the certificate and key, and the directory of the token store file are mounted into it
     When the container starts
     Then the scheduler logs that it is ready
     And after the container is replaced by a new one with the same mounts, the same tokens are accepted
