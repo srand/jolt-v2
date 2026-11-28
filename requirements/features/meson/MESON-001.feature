@@ -1,0 +1,105 @@
+@MESON-001
+Feature: Build and install a Meson project with rule.meson and use it from C/C++ tasks
+  As a recipe author
+  I want to build a third-party Meson project with one rule
+  So that C/C++ tasks link its libraries or run its programs without rewriting its build
+
+  Background:
+    Given "third_party/pix/src" holds a Meson project whose meson.build builds and installs the library "pix", its header "pix.h" and the program "pixtool"
+    And "third_party/pix/jolt.build" contains:
+      """
+      task pix {
+        use rule.meson {
+          opaque   = true
+          srcdir   = "src"
+          libs     = ["pix"]
+          programs = ["pixtool"]
+        }
+      }
+      """
+    And the task "app" uses rule.cxx.executable, requires "pix", and its "main.cpp" includes "pix.h" and calls the library
+
+  @MESON-001-S01
+  Scenario: An executable links the static library a Meson project installs
+    When the user runs "jolt build app"
+    Then one meson job of "pix" runs configure, build and install, in that order
+    And "app" compiles against the install/include of "pix" and links install/lib/libpix.a
+    And the build succeeds
+
+  @MESON-001-S02
+  Scenario: A shared library is placed beside the executable under its soname
+    Given the use block of "pix" also sets shared = true, and the project gives "pix" the soname "libpix.so.1"
+    When the user runs "jolt build app"
+    Then "libpix.so" and "libpix.so.1" are in the bin artifact of "app", beside its executable
+    And running "app" finds the library
+
+  @MESON-001-S03
+  Scenario: A program the project installs is used as a tool
+    Given a rule in the task "gen" declares tool t = task pix and runs "${t}"
+    When the user runs "jolt build gen"
+    Then the job of "gen" runs install/bin/pixtool from the artifact of "pix"
+
+  @MESON-001-S04
+  Scenario: Options override the rule's own settings
+    Given the use block of "pix" also sets options = ["buildtype=debug", "tests=false"]
+    When the user runs "jolt build pix"
+    Then configure gets buildtype=debug in place of the rule's buildtype=release, and -Dtests=false
+    And the project is built as a debug build
+
+  @MESON-001-S05
+  Scenario: A subproject Meson would download fails configure with Meson's message
+    Given the project's meson.build uses the subproject "zlib" through subprojects/zlib.wrap, whose sources aren't in srcdir
+    When the user runs "jolt build pix"
+    Then the meson job fails at configure with Meson's message naming the subproject "zlib"
+    And no network access is attempted
+
+  @MESON-001-S06
+  Scenario: A dependency built with rule.cmake is found through the CMake prefix path
+    Given the task "zlib" uses rule.cmake and installs zlib's CMake package
+    And "pix" requires "zlib" and its meson.build has dependency('ZLIB', method : 'cmake')
+    When the user runs "jolt build pix"
+    Then configure gets cmake_prefix_path naming the staged install/ of "zlib"
+    And the dependency is found and the build succeeds
+
+  @MESON-001-S07
+  Scenario: A srcdir without meson.build is an evaluation error
+    Given the use block of "pix" sets srcdir = "empty", a directory without a meson.build
+    When the user runs "jolt build pix"
+    Then the build fails with an evaluation error naming "third_party/pix/empty" and the task "pix"
+
+  @MESON-001-S08
+  Scenario: A library named in libs that isn't installed fails the job
+    Given the use block of "pix" sets libs = ["pix", "missing"]
+    When the user runs "jolt build pix"
+    Then the meson job fails after install with an error naming the job and "install/lib/libmissing.a"
+
+  @MESON-001-S09
+  Scenario: A failing step is named in the error
+    Given "src/pix.c" has a syntax error
+    When the user runs "jolt build pix"
+    Then the meson job fails with an error naming the job and the step "build"
+    And the compiler's output is shown
+
+  @MESON-001-S10
+  Scenario: rule.meson with an msvc toolchain is an evaluation error
+    Given the configuration "windows-amd64-msvc" has toolchain = "msvc"
+    When the user runs "jolt build pix@windows-amd64-msvc"
+    Then the build fails with an evaluation error naming "pix", "windows-amd64-msvc" and "msvc"
+
+  @MESON-001-S11
+  Scenario: Cross-compiling a Meson project is an evaluation error
+    Given the configuration "linux-arm64-gcc" has arch = "arm64" and an execution platform with arch = "amd64"
+    When the user runs "jolt build pix@linux-arm64-gcc"
+    Then the build fails with an evaluation error naming "pix" and "linux-arm64-gcc" and saying cross-compiling Meson projects isn't supported yet
+
+  @MESON-001-S12
+  Scenario: A project that writes into srcdir fails the job
+    Given the project's meson.build runs a command that writes "src/generated.h"
+    When the user runs "jolt build pix"
+    Then the meson job fails with an error naming the path "third_party/pix/src/generated.h"
+
+  @MESON-001-S13
+  Scenario: An unchanged project is found in the cache
+    Given "jolt build pix" succeeded
+    When the user runs "jolt build pix" again without changing any file below "src"
+    Then the meson job is found in the cache and doesn't run

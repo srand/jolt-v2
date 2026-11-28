@@ -84,6 +84,9 @@ First release:
     rule.http.post that fetch a file over HTTP or HTTPS, check its hash and
     unpack it, for other tasks to build from (DOWNLOAD-001). Jolt itself makes the request; no command a job
     runs gets network access.
+14. A builtin rule for Meson projects, built like CMake projects as one job
+    per edge of their Ninja graph or as one opaque job (MESON-001,
+    MESON-002).
 
 ## Out of scope
 
@@ -109,7 +112,7 @@ First release:
 These are intended, but out of scope for the first release. Each needs its
 own requirements before it is built; do not build them on speculation.
 
-- **Builtin rules beyond C/C++ and CMake.** For example Meson, autotools,
+- **Builtin rules beyond C/C++, CMake and Meson.** For example autotools,
   Rust, Go, Node.js, Python and containers.
 - **A package library.** Prebuilt or buildable packages such as zlib, OpenSSL
   and LLVM.
