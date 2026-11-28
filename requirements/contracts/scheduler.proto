@@ -29,7 +29,9 @@
 //   chooses when the build starts, the same id under which it takes and
 //   renews its holds in the shared cache (contracts/cache.proto). The client
 //   keeps it across reattaches and resubmits. Workers use it in their calls
-//   to the shared cache for the jobs of that build.
+//   to the shared cache for the jobs of that build. A build id is exactly 16
+//   bytes; an open with any other length ends the call with
+//   INVALID_ARGUMENT (DIST-004).
 // - No message is larger than 16 MiB; senders batch below it (DIST-004).
 //   There is no other limit on builds, workers or jobs.
 // - A digest is the 32 bytes of a BLAKE3 hash (ADR-0009, IDENT-001); it is
@@ -75,6 +77,8 @@ service Builds {
   //   The client exits with code 2 before the build starts (DIST-001). A
   //   client of a Jolt version that speaks another version of this package
   //   can't call it at all (UNIMPLEMENTED), and exits the same way.
+  // - A build_id that isn't 16 bytes ends the call with INVALID_ARGUMENT
+  //   (DIST-004).
   // - A build id the scheduler already keeps ends the call with
   //   ALREADY_EXISTS; the client attaches to it instead.
   // - Otherwise the scheduler answers with BuildEvent.opened.
@@ -86,11 +90,16 @@ service Builds {
   // - For a build the scheduler still keeps (at most 180 s after its
   //   client disconnected, configurable in the scheduler's file), it answers
   //   BuildEvent.attached and then replays every BuildEvent after
-  //   last_event_seq.
+  //   last_event_seq. attached itself has seq 0 and is never replayed (see
+  //   BuildAttached), so a client whose connection drops during a replay
+  //   attaches again with the seq of the last event it got and misses none.
   // - For a build it doesn't know, because it restarted or because the
   //   build was dropped, the call ends with NOT_FOUND. The client then
   //   resubmits: a new call with open, the same build id, and every job that
-  //   isn't final, with the job ids it had (DIST-004).
+  //   isn't final, with the job ids it had (DIST-004). Jobs that had
+  //   succeeded aren't resubmitted, so the client drops them from the deps
+  //   of the jobs it resubmits; their artifacts are dependency artifacts in
+  //   the shared cache (DIST-004).
   //
   // The build ends for the scheduler when the client sends finish, or when
   // its client has been disconnected for longer than the retention. That
@@ -203,7 +212,11 @@ message ClusterJob {
   // whose dependencies all succeeded, or finished their commands on the
   // same worker while their uploads continue, becomes ready there
   // (DIST-003, ENGINE-003). Artifacts that lookups hit aren't jobs here;
-  // they are listed in description.execution.dependencies.
+  // they are listed in description.execution.dependencies. Each dep must be
+  // a job id already submitted in the build, so a job is submitted after the
+  // jobs it depends on; any other id ends the call with INVALID_ARGUMENT
+  // (DIST-004). On a resubmit, jobs that had succeeded aren't resubmitted
+  // and aren't deps either (see Builds.Build).
   repeated uint64 deps = 2;
   // Whether every workspace object of the job's input tree is already in
   // the workspace object store. If not, the job isn't assigned until an
@@ -240,7 +253,10 @@ message Ack {
 message FinishBuild {}
 
 message BuildEvent {
-  // Increases by 1 with every event of the build, across reattaches.
+  // Increases by 1 with every event of the build, across reattaches, from 1.
+  // BuildAttached is the exception: it has seq 0, doesn't advance the
+  // sequence and is never replayed, so the client's last seq stays that of
+  // the last event it received (see Builds.Build, attach).
   uint64 seq = 1;
   oneof event {
     BuildOpened opened = 2;
@@ -257,8 +273,13 @@ message BuildOpened {
   repeated ToolchainChoice toolchains = 1;
 }
 
-// The identity the scheduler chose for a requested toolchain: the one that
-// the most registered workers of the platform report (DIST-001). The client
+// The identity the scheduler chose for a requested toolchain (DIST-001): of
+// the identities of the request's kind whose OfferedToolchain.version
+// matches ToolchainRequest.version, the one that the most registered workers
+// of the platform report, and of several reported by equally many the
+// smallest digest. A requested version matches an offered one that equals
+// it or that it is a prefix of up to a dot: "13" matches "13" and "13.2.0",
+// not "130.1"; an empty requested version matches every one. The client
 // fingerprints the build's jobs with it. The choice is fixed for the
 // build's lifetime on this scheduler; a resubmitted build is a new open and
 // gets a new choice (DIST-001).
@@ -275,6 +296,11 @@ message ToolchainChoice {
   bool unavailable = 3;
 }
 
+// The answer to an attach, sent before the replay with BuildEvent.seq 0: it
+// has no sequence number of its own and isn't one of the events a later
+// attach replays. A client whose connection drops during the replay thus
+// attaches again with last_event_seq the last replayed event it received,
+// and skips none (DIST-004).
 message BuildAttached {
   // The last ClientEvent.seq the scheduler received; the client sends again
   // everything after it.
@@ -365,6 +391,9 @@ service Workers {
   // A worker that loses the stream reconnects with the backoff of
   // principles.md and registers again with the same worker_id, listing the
   // attempts it still has; it keeps running them meanwhile (DIST-002).
+  // While its stream is gone and it isn't yet lost, the scheduler assigns
+  // it no new jobs; its staging and running jobs stay assigned to it
+  // (DIST-002).
   // The scheduler treats a worker as lost after 60 s without a message on
   // its stream (configurable in the scheduler's file, DIST-004), and
   // returns its staging and running jobs to ready (ENGINE-003). A result
@@ -441,6 +470,11 @@ message OfferedToolchain {
 // placement (DIST-003). Sent at least every heartbeat interval
 // (WorkerRegistered.heartbeat_interval_ms), and whenever what it holds has
 // changed, so that the scheduler is at most 10 s out of date (DIST-003).
+//
+// free_cpus and free_memory are informational only: the scheduler accounts
+// each worker's CPUs and memory itself, from RegisterWorker's cpu_limit (or
+// logical_cpus if it is 0) and total_memory minus memory_threshold, minus
+// what the jobs it has assigned to the worker declare (DIST-001, DIST-003).
 message Heartbeat {
   uint32 free_cpus = 1;
   uint64 free_memory = 2;   // available memory above the threshold (ENGINE-005)

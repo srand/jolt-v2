@@ -89,3 +89,11 @@ Feature: Start, register and stop a worker
     When the operator runs "jolt worker"
     Then it registers with the scheduler, reporting that it has Nix
     And it realises store paths for jobs that need a Nix environment from "https://nixcache.example" (DIST-005)
+
+  @DIST-002-S13
+  Scenario: A disconnected worker gets no new jobs before it is lost
+    Given worker "w1" is running a job of a remote build
+    And "w1" lost its connection to the scheduler 20 seconds ago and hasn't reconnected
+    When another job of the build that "w1" could run becomes ready
+    Then the job isn't assigned to "w1"
+    And the job "w1" is running stays assigned to it

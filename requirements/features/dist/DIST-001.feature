@@ -140,3 +140,27 @@ Feature: Run a build's executing jobs on the cluster with --remote
     Then the scheduler refuses the build when it is opened
     And the command exits with exit code 2 and an error naming the scheduler and the versions 1 and 2
     And no job of the build is sent to the scheduler
+
+  @DIST-001-S19
+  Scenario: A configuration's toolchain version matches the worker versions it is a prefix of
+    Given a configuration "linux-amd64-gcc13" whose toolchain.version is "13"
+    And 2 workers report gcc version "13.2.0" with identity "A"
+    And 1 worker reports gcc version "13" with identity "B"
+    And 3 workers report gcc version "130.1" with identity "D"
+    When the user runs "jolt build --remote lib@linux-amd64-gcc13"
+    Then every job of the build is fingerprinted with identity "A"
+    And no job is assigned to a worker that reports gcc version "130.1"
+
+  @DIST-001-S20
+  Scenario: Of identities reported by equally many workers, the smallest digest is chosen
+    Given 2 workers report a gcc identity whose digest starts with "1f" and 2 workers report one whose digest starts with "0a"
+    When the user runs "jolt build --remote app"
+    Then every job of the build is fingerprinted with the identity whose digest starts with "0a"
+
+  @DIST-001-S21
+  Scenario: The scheduler counts a worker's free CPUs itself, not from its heartbeats
+    Given a single worker with 8 logical CPUs and a CPU limit of 4
+    And the scheduler has assigned it 4 compile jobs of "lib" that each declare 1 CPU
+    And the worker's heartbeats report 8 free CPUs
+    When another compile job of "lib" becomes ready
+    Then it isn't assigned to the worker until one of the 4 jobs has finished

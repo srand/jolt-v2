@@ -120,3 +120,31 @@ Feature: Run, configure, restart and observe the scheduler server
     Given no process listens on port 9091
     When the operator runs "jolt scheduler check"
     Then it exits with code 1 and an error naming ":9091" and the reason
+
+  @DIST-004-S17
+  Scenario: A resubmitted job doesn't depend on jobs that already succeeded
+    Given "jolt build --remote app" has sent the compile jobs of "lib" and the link job of "app", which depends on them
+    And the compile jobs have succeeded and the link job hasn't
+    When the scheduler is restarted and the client resubmits the build
+    Then the resubmitted link job lists none of the compile jobs as dependencies
+    And it is staged with the compile jobs' artifacts from the shared cache
+    And the build succeeds
+
+  @DIST-004-S18
+  Scenario: A job that depends on a job not submitted in the build is refused
+    Given a client has opened a build
+    When it submits a job with id 7 that depends on the job id 3, which it hasn't submitted
+    Then the scheduler ends the build's call as an invalid argument, naming the jobs 7 and 3
+
+  @DIST-004-S19
+  Scenario: A build id that isn't 16 bytes is refused
+    When a client opens a build with a build id of 8 bytes
+    Then the scheduler refuses the open as an invalid argument, saying a build id is 16 bytes
+    And an attach to that build id is refused as not found
+
+  @DIST-004-S20
+  Scenario: A client that drops during a replay misses nothing when it attaches again
+    Given a remote build whose client has received the events up to 10 when its connection drops, and the scheduler has 20 more
+    And the client attaches again and its connection drops once it has received the events up to 15
+    When the client attaches again
+    Then it receives the events 16 to 30, each once and in order
