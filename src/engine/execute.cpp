@@ -131,8 +131,8 @@ std::variant<Executor::Toolchain, std::string> Executor::toolchain(const dsl::Co
     return toolchains_.emplace(c.name, std::move(result)).first->second;
 }
 
-std::variant<Executor::Host, std::string> Executor::host(const std::string& name, const dsl::Config& c) {
-    auto def = hosts_(name);
+std::variant<Executor::Host, std::string> Executor::host(const std::string& workspace, const std::string& name, const dsl::Config& c) {
+    auto def = hosts_(workspace, name);
     if (!def) return std::format("there is no host program named \"host.{}\"", name);
     Host h;
     auto exe = onPath(name);
@@ -406,7 +406,7 @@ RunResult Executor::runImport(const RunRequest& req) {
     std::vector<std::pair<std::string, std::string>> hostPaths;
     for (const auto& name : job.hosts) {
         if (name == "cmake" || name == "ninja") continue;
-        auto h = host(name, *req.config);
+        auto h = host(req.workspace, name, *req.config);
         if (auto* e = std::get_if<std::string>(&h)) {
             res.error = std::format("{}: {}", req.name, *e);
             return res;
@@ -522,12 +522,12 @@ std::variant<std::vector<cmake::native::CreatedJob>, std::string> Executor::Crea
     return cmake::native::CreatedJobs(*req.job, *text);
 }
 
-std::variant<std::shared_ptr<const Executor::CandidateSet>, std::monostate, std::string> Executor::candidateSet(const RunRequest& req,
+std::variant<std::shared_ptr<const Executor::CandidateSet>, std::monostate, std::string> Executor::candidateSet(const RunRequest& req, const fs::path& root,
                                                                                                              const dsl::Value& srcdir,
                                                                                                              const dsl::Value& configured) {
     std::string srcFp = srcdir.producer.empty() ? std::string() : ident::Hex(req.producers.at(srcdir.producer));
     std::string cfgFp = ident::Hex(req.producers.at(configured.producer));
-    std::string key = srcdir.text + "\n" + srcdir.producer + "\n" + srcFp + "\n" + configured.producer + "\n" + cfgFp;
+    std::string key = root.string() + "\n" + srcdir.text + "\n" + srcdir.producer + "\n" + srcFp + "\n" + configured.producer + "\n" + cfgFp;
     {
         std::lock_guard lock(mu_);
         if (auto it = candidateSets_.find(key); it != candidateSets_.end()) return it->second;
@@ -544,7 +544,7 @@ std::variant<std::shared_ptr<const Executor::CandidateSet>, std::monostate, std:
     };
     if (srcdir.producer.empty()) {
         // Every file below srcdir, as the configure job's inputs (CMAKE-001).
-        fs::path base = (root_ / srcdir.text).lexically_normal();
+        fs::path base = (root / srcdir.text).lexically_normal();
         std::error_code ec;
         for (auto it = fs::recursive_directory_iterator(base, ec); !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
             fs::file_status st = it->symlink_status(ec);
@@ -553,7 +553,7 @@ std::variant<std::shared_ptr<const Executor::CandidateSet>, std::monostate, std:
                 it.disable_recursion_pending();
                 continue;
             }
-            if (st.type() == fs::file_type::regular) set->files.emplace(fs::relative(it->path(), root_).generic_string(), it->path());
+            if (st.type() == fs::file_type::regular) set->files.emplace(fs::relative(it->path(), root).generic_string(), it->path());
         }
     } else if (!fromArtifact(srcFp, srcdir.producer, srcdir.text)) {
         return std::monostate{};
@@ -570,7 +570,84 @@ std::variant<std::shared_ptr<const Executor::CandidateSet>, std::monostate, std:
     return candidateSets_.emplace(key, std::move(set)).first->second;
 }
 
+namespace {
+
+// p, a workspace path, relative to ws instead (DSL-022).
+std::string relocatePath(const std::string& p, const std::string& ws) {
+    if (p == ws) return std::string();
+    if (p.starts_with(ws + "/")) return p.substr(ws.size() + 1);
+    std::vector<std::string> a, b;
+    for (const auto& part : fs::path(p)) a.push_back(part.string());
+    for (const auto& part : fs::path(ws)) b.push_back(part.string());
+    std::size_t common = 0;
+    while (common < a.size() && common < b.size() && a[common] == b[common]) ++common;
+    std::string out;
+    for (std::size_t k = common; k < b.size(); ++k) out += (out.empty() ? "" : "/") + std::string("..");
+    for (std::size_t k = common; k < a.size(); ++k) out += (out.empty() ? "" : "/") + a[k];
+    return out;
+}
+
+// Every workspace path in v, relative to ws; paths of generated files are
+// relative to their producers' ${out} and stay.
+void relocate(dsl::Value& v, const std::string& ws) {
+    if (v.kind == dsl::Value::Kind::path && v.producer.empty()) v.text = relocatePath(v.text, ws);
+    for (auto& s : v.segments) {
+        if (s.kind == dsl::Segment::Kind::path && s.producer.empty()) s.text = relocatePath(s.text, ws);
+    }
+    for (auto& item : v.items) relocate(item, ws);
+    for (auto& [k, e] : v.entries) relocate(e, ws);
+}
+
+}  // namespace
+
+std::unique_ptr<RelocatedRequest> Relocate(const RunRequest& in) {
+    const std::string& ws = in.workspace;
+    auto out = std::make_unique<RelocatedRequest>();
+    out->req = in;
+    if (in.job) out->job = *in.job;
+    out->req.job = in.job ? &out->job : nullptr;
+    dsl::DeclaredJob& job = out->job;
+    RunRequest& req = out->req;
+    for (auto& v : job.inputs) relocate(v, ws);
+    for (auto& v : job.run) relocate(v, ws);
+    for (auto& [name, lines] : job.files) {
+        for (auto& v : lines) relocate(v, ws);
+    }
+    for (auto& [name, v] : job.fields) relocate(v, ws);
+    req.task_dir = relocatePath(in.task_dir, ws);
+    for (auto& [k, v] : req.params) relocate(v, ws);
+    for (auto& [k, v] : req.config_reads) relocate(v, ws);
+    for (auto& [name, tf] : req.tools) {
+        if (tf.program) relocate(*tf.program, ws);
+        for (auto& [prog, v] : tf.programs) relocate(v, ws);
+        for (auto& v : tf.files) relocate(v, ws);
+    }
+    auto relocateEnv = [&](std::vector<ExportedEnv>& env) {
+        for (auto& x : env) {
+            for (auto& v : x.values) relocate(v, ws);
+        }
+    };
+    relocateEnv(req.exported_env);
+    if (req.task_toolchain) relocateEnv(req.task_toolchain->env);
+    // Workspace files of dependencies' artifacts are staged by their paths.
+    std::map<std::string, std::string> staged;
+    for (const auto& [key, at] : in.staged) {
+        auto nl = key.find('\n');
+        std::string producer = key.substr(0, nl);
+        std::string text = nl == std::string::npos ? std::string() : key.substr(nl + 1);
+        staged.emplace(producer.empty() ? StagedKey(producer, relocatePath(text, ws)) : key, at);
+    }
+    req.staged = std::move(staged);
+    return out;
+}
+
 RunResult Executor::Run(const RunRequest& req) {
+    if (req.workspace.empty()) return run(req, root_);
+    auto relocated = Relocate(req);
+    return run(relocated->req, root_ / req.workspace);
+}
+
+RunResult Executor::run(const RunRequest& req, const fs::path& root) {
     if (req.job && req.job->kind == "http") return runHttp(req);
     if (req.job && req.job->kind == "cmake.import") return runImport(req);
     RunResult res;
@@ -645,7 +722,7 @@ RunResult Executor::Run(const RunRequest& req) {
             res.error = std::format("{}: the job has no srcdir or configure job", req.name);
             return res;
         }
-        auto cs = candidateSet(req, *srcdir, *configured);
+        auto cs = candidateSet(req, root, *srcdir, *configured);
         if (auto* e = std::get_if<std::string>(&cs)) {
             res.error = *e;
             return res;
@@ -702,13 +779,13 @@ RunResult Executor::Run(const RunRequest& req) {
             c.value = in;
             if (in.producer.empty()) {
                 c.key = in.text;
-                auto h = index_.Hash(root_ / in.text);
+                auto h = index_.Hash(root / in.text);
                 if (!h) {
                     res.error = std::format("{}:{}:{}: the header {} can't be read", job.file, job.pos.line, job.pos.col, in.text);
                     return res;
                 }
                 c.hash = *h;
-                candidateFiles.push_back(root_ / in.text);
+                candidateFiles.push_back(root / in.text);
             } else {
                 c.key = in.producer + ":" + in.text;
                 auto a = cache_.Read(ident::Hex(req.producers.at(in.producer)));
@@ -737,7 +814,7 @@ RunResult Executor::Run(const RunRequest& req) {
             continue;
         }
         if (in.producer.empty()) {
-            auto id = ident::IdentifyFile(root_, in.text, &index_);
+            auto id = ident::IdentifyFile(root, in.text, &index_);
             if (auto* e = std::get_if<std::string>(&id)) {
                 res.error = std::format("{}:{}:{}: the input {}", job.file, job.pos.line, job.pos.col, *e);
                 return res;
@@ -749,7 +826,7 @@ RunResult Executor::Run(const RunRequest& req) {
     }
     std::map<std::string, Host> hosts;
     for (const auto& name : job.hosts) {
-        auto h = host(name, *req.config);
+        auto h = host(req.workspace, name, *req.config);
         if (auto* e = std::get_if<std::string>(&h)) {
             res.error = *e;
             return res;
@@ -809,7 +886,7 @@ RunResult Executor::Run(const RunRequest& req) {
                 ti.generated.push_back(ident::GeneratedInput{req.producers.at(f.producer), f.text});
                 continue;
             }
-            auto id = ident::IdentifyFile(root_, f.text, &index_);
+            auto id = ident::IdentifyFile(root, f.text, &index_);
             if (auto* e = std::get_if<std::string>(&id)) {
                 res.error = std::format("{}: the tool {}: {}", req.name, name, *e);
                 return res;
@@ -928,7 +1005,7 @@ RunResult Executor::Run(const RunRequest& req) {
     std::set<fs::path> mounts;
     std::vector<sandbox::Mount> fixed;  // shown at fixed paths (CMAKE-002)
     if (!native) {
-        for (const auto& in : inf.inputs) mounts.insert(root_ / in.path);
+        for (const auto& in : inf.inputs) mounts.insert(root / in.path);
     }
     for (const auto& f : candidateFiles) mounts.insert(f);
     if (native) {
@@ -943,14 +1020,14 @@ RunResult Executor::Run(const RunRequest& req) {
         }
         const bool whole = !edge || depfileEdge;
         if (srcdir->producer.empty()) {
-            fs::path base = (root_ / srcdir->text).lexically_normal();
+            fs::path base = (root / srcdir->text).lexically_normal();
             if (whole) {
                 fixed.push_back(sandbox::Mount{base, false, native::SourceDir});
             } else {
                 for (const auto& in : job.inputs) {
                     if (!in.producer.empty()) continue;
                     std::string rel = fs::path(in.text).lexically_relative(srcdir->text).generic_string();
-                    fixed.push_back(sandbox::Mount{root_ / in.text, false, fs::path(native::SourceDir) / rel});
+                    fixed.push_back(sandbox::Mount{root / in.text, false, fs::path(native::SourceDir) / rel});
                 }
             }
         } else {
@@ -1023,12 +1100,12 @@ RunResult Executor::Run(const RunRequest& req) {
         std::error_code sec;
         if (fs::exists(to, sec)) return std::nullopt;
         if (!producer.empty()) return cache_.ExtractFile(ident::Hex(req.producers.at(producer)), text, to);
-        if (fs::is_directory(root_ / text, sec)) {
+        if (fs::is_directory(root / text, sec)) {
             fs::create_directories(to, sec);
             return std::nullopt;
         }
         fs::create_directories(to.parent_path(), sec);
-        fs::copy_file(root_ / text, to, sec);
+        fs::copy_file(root / text, to, sec);
         if (sec) return std::format("{}: {}", to.string(), sec.message());
         return std::nullopt;
     };
@@ -1117,7 +1194,7 @@ RunResult Executor::Run(const RunRequest& req) {
         fs::path dir = stage / "tools" / name;
         std::map<std::string, std::string> from;  // path in dir -> where it comes from
         for (const auto& f : tf.files) {
-            fs::path src = f.producer.empty() ? root_ / f.text : stage / "deps" / ident::Hex(req.producers.at(f.producer)) / f.text;
+            fs::path src = f.producer.empty() ? root / f.text : stage / "deps" / ident::Hex(req.producers.at(f.producer)) / f.text;
             auto [it, added] = from.emplace(f.text, src.string());
             if (!added) {
                 if (it->second == src.string()) continue;
@@ -1152,7 +1229,7 @@ RunResult Executor::Run(const RunRequest& req) {
     // A CMake project's source directory as one mount: its files are the
     // job's inputs (CMAKE-001).
     if (auto it = job.fields.find("srcdir"); job.kind == "cmake" && it != job.fields.end() && it->second.producer.empty()) {
-        mounts.insert((root_ / it->second.text).lexically_normal());
+        mounts.insert((root / it->second.text).lexically_normal());
     }
     // A Nix toolchain's store paths, for every job like any toolchain (CXX-005).
     if (t.nix) {
@@ -1191,14 +1268,14 @@ RunResult Executor::Run(const RunRequest& req) {
                 if (auto it = req.staged.find(StagedKey(s.producer, s.text)); it != req.staged.end()) {
                     arg += (stage / "deps" / it->second).string();
                 } else {
-                    arg += s.producer.empty() ? (root_ / s.text).string() : (stage / "deps" / ident::Hex(req.producers.at(s.producer)) / s.text).string();
+                    arg += s.producer.empty() ? (root / s.text).string() : (stage / "deps" / ident::Hex(req.producers.at(s.producer)) / s.text).string();
                 }
                 break;
             case dsl::Segment::Kind::placeholder:
                 if (s.text == "out") {
                     arg += (stage / "out").string();
                 } else if (s.text == "ws") {
-                    arg += root_.string();
+                    arg += root.string();
                 } else if (s.text == "deps") {
                     arg += (stage / "deps").string();
                 } else if (s.text == "home") {
@@ -1268,10 +1345,10 @@ RunResult Executor::Run(const RunRequest& req) {
     }
     // Exported variables: = sets; += entries, earlier dependencies first,
     // go before the variable's other value, PATH's included (DSL-016).
-    auto substitute = [&](const dsl::Value& v, const std::string& root) {
+    auto substitute = [&](const dsl::Value& v, const std::string& rootDir) {
         std::string out;
         for (const auto& seg : v.segments) {
-            if (seg.kind == dsl::Segment::Kind::placeholder && seg.text == "root") out += (stage / "deps" / root).string();
+            if (seg.kind == dsl::Segment::Kind::placeholder && seg.text == "root") out += (stage / "deps" / rootDir).string();
             else out += seg.text;
         }
         return out;
@@ -1303,7 +1380,7 @@ RunResult Executor::Run(const RunRequest& req) {
     }
     // The directory of the recipe that defines its task (CXX-001); the build
     // directory for the jobs of rule.cmake's native mode (CMAKE-002).
-    spec.cwd = native ? fs::path(cmake::native::BuildDir) : (root_ / req.task_dir).lexically_normal();
+    spec.cwd = native ? fs::path(cmake::native::BuildDir) : (root / req.task_dir).lexically_normal();
     spec.tmp = stage / "tmp";
     spec.home = stage / "home";
     spec.scratch = stage / "scratch";
@@ -1363,7 +1440,7 @@ RunResult Executor::Run(const RunRequest& req) {
     // Paths of the fixed workspace path point at the client's checkout
     // (ENGINE-006, CXX-001); the stored output keeps what the job printed.
     std::string stored = r.output;
-    for (std::size_t at; (at = r.output.find("/jolt/ws/")) != std::string::npos;) r.output.replace(at, 8, root_.string());
+    for (std::size_t at; (at = r.output.find("/jolt/ws/")) != std::string::npos;) r.output.replace(at, 8, root.string());
     if (req.log_file) {
         std::error_code lec;
         fs::create_directories(req.log_file->parent_path(), lec);
@@ -1397,7 +1474,7 @@ RunResult Executor::Run(const RunRequest& req) {
                                        : std::format("{}: the {} step exited with code {}", who, failedStep, r.exit_code);
         if (scan && job.fields.contains("source")) {
             const dsl::Value& src = job.fields.at("source");
-            fs::path file = src.producer.empty() ? root_ / src.text : stage / "deps" / ident::Hex(req.producers.at(src.producer)) / src.text;
+            fs::path file = src.producer.empty() ? root / src.text : stage / "deps" / ident::Hex(req.producers.at(src.producer)) / src.text;
             if (auto text = readWhole(file)) {
                 if (auto import = cxx::modules::HeaderUnitImport(*text)) res.error = unsupported(*import);
             }
@@ -1477,7 +1554,7 @@ RunResult Executor::Run(const RunRequest& req) {
             if (auto it = req.staged.find(StagedKey(c.value.producer, c.value.text)); it != req.staged.end()) {
                 real = stage / "deps" / it->second;
             } else if (c.value.producer.empty()) {
-                real = root_ / c.value.text;
+                real = root / c.value.text;
             } else {
                 real = stage / "deps" / ident::Hex(req.producers.at(c.value.producer)) / c.value.text;
             }

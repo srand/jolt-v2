@@ -64,6 +64,13 @@ struct RunRequest {
     std::string name;     // as ENGINE-006 shows it: <task instance> <kind> <first output>
     std::string task;
     std::string task_dir;  // its recipe's directory in the workspace, where its commands start (CXX-001)
+    // For a job of a task of an included workspace (DSL-022): that
+    // workspace's directory, relative to the workspace root. Its job runs
+    // and is fingerprinted with every workspace path relative to that
+    // directory, as if built in the included workspace on its own
+    // (IDENT-001); its host programs are its workspace's. Empty for a task of
+    // the workspace root.
+    std::string workspace;
     dsl::BoundParams params;
     std::vector<std::pair<std::string, dsl::Value>> config_reads;
     const dsl::Config* config = nullptr;
@@ -113,9 +120,21 @@ std::vector<std::string> DependencyFile(const std::filesystem::path& file);
 // A time limit as recipes write it: 30 s, 90 s, 30 min, 1 h (SANDBOX-003).
 std::string TimeLimitText(std::int64_t seconds);
 
+// The request with every workspace path in it, those of its job included,
+// relative to req.workspace instead of the workspace root (DSL-022): paths
+// below it lose that prefix, and others get ../ for each of its parts.
+// The returned request points to the returned job.
+struct RelocatedRequest {
+    dsl::DeclaredJob job;
+    RunRequest req;
+};
+std::unique_ptr<RelocatedRequest> Relocate(const RunRequest& req);
+
 class Executor {
 public:
-    using HostLookup = std::function<std::optional<dsl::HostDef>(const std::string&)>;
+    // A host program's definition, by the workspace whose rules directory
+    // defines it (DSL-022; "" for the workspace root's) and its name.
+    using HostLookup = std::function<std::optional<dsl::HostDef>(const std::string&, const std::string&)>;
 
     Executor(std::filesystem::path root, cache::LocalCache& cache, CpuSlots& cpus, HostLookup hosts,
              std::function<void(const std::string&)> print, std::function<void(const std::string&)> debug = {})
@@ -132,6 +151,8 @@ public:
     // transport that trusts their server.
     void SetHttp(download::Options o) { http_ = std::move(o); }
 
+    // Runs or looks up a job; one of an included workspace's tasks with its
+    // paths relative to that workspace's root (Relocate, DSL-022).
     RunResult Run(const RunRequest& req);
 
     // The jobs that a job which creates jobs created, from its artifact
@@ -164,6 +185,8 @@ private:
     ident::DigestIndex index_;  // the hashes of input, header, host program and library files
     bool save_index_ = true;
     download::Options http_;
+    // Run, with the request's paths relative to root.
+    RunResult run(const RunRequest& req, const std::filesystem::path& root);
     // An http job, which runs no command (DOWNLOAD-001).
     RunResult runHttp(const RunRequest& req);
     // A cmake.import job, which runs no command (CMAKE-002).
@@ -178,7 +201,8 @@ private:
     };
     std::map<std::string, std::shared_ptr<const CandidateSet>> candidateSets_;
     // The set; nothing if an artifact it lists isn't in the local cache; or an error.
-    std::variant<std::shared_ptr<const CandidateSet>, std::monostate, std::string> candidateSet(const RunRequest& req, const dsl::Value& srcdir,
+    std::variant<std::shared_ptr<const CandidateSet>, std::monostate, std::string> candidateSet(const RunRequest& req, const std::filesystem::path& root,
+                                                                                               const dsl::Value& srcdir,
                                                                                                const dsl::Value& configured);
     void debug(const std::string& line) const {
         if (debug_) debug_(line);
@@ -190,7 +214,7 @@ private:
     std::map<std::string, std::vector<std::filesystem::path>> libs_;          // shared libraries of an executable
 
     std::variant<Toolchain, std::string> toolchain(const dsl::Config& c);
-    std::variant<Host, std::string> host(const std::string& name, const dsl::Config& c);
+    std::variant<Host, std::string> host(const std::string& workspace, const std::string& name, const dsl::Config& c);
     std::vector<std::filesystem::path> sharedLibraries(const std::filesystem::path& exe);
     std::map<std::string, std::optional<std::filesystem::path>> syslibFiles_;  // by driver and name
     std::optional<std::filesystem::path> syslibFile(const Toolchain& t, const std::string& name);

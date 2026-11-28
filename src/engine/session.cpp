@@ -111,6 +111,37 @@ std::variant<Request, std::string> parseRequest(const std::string& s) {
     return r;
 }
 
+// Definitions by the workspace whose rules directory or recipes define
+// them, "" for the workspace root's, and by name (DSL-022).
+template <typename T>
+using Scoped = std::map<std::string, std::map<std::string, T>>;
+
+// The scope of the builtin rules, which every workspace sees.
+const std::string builtinScope = "\x01builtin";
+
+// A definition a workspace's recipes see: its own, or a builtin one.
+template <typename T>
+const T* findIn(const Scoped<T>& m, const std::string& ws, const std::string& name) {
+    for (const std::string* scope : {&ws, &builtinScope}) {
+        auto s = m.find(*scope);
+        if (s == m.end()) continue;
+        if (auto it = s->second.find(name); it != s->second.end()) return &it->second;
+    }
+    return nullptr;
+}
+
+// Every definition a workspace's recipes see, by name.
+template <typename T>
+std::map<std::string, const T*> visibleTo(const Scoped<T>& m, const std::string& ws) {
+    std::map<std::string, const T*> out;
+    for (const std::string* scope : {&builtinScope, &ws}) {
+        auto s = m.find(*scope);
+        if (s == m.end()) continue;
+        for (const auto& [name, def] : s->second) out[name] = &def;
+    }
+    return out;
+}
+
 class Session {
 public:
     explicit Session(const SessionOptions& opts)
@@ -172,14 +203,16 @@ public:
         }
         std::set<std::string> builtins;
         for (const auto& [name, text] : builtin::RuleFiles()) builtins.insert(name);
-        for (const auto& [name, r] : rules_) {
-            Symbol y = symbol(name, r.file, r.pos, r.stmt);
-            y.builtin = builtins.contains(r.file);
+        // Those the workspace root's recipes see: the checked recipe is the
+        // root's, an included workspace's is checked as its own (DSL-022).
+        for (const auto& [name, r] : visibleTo(rules_, "")) {
+            Symbol y = symbol(name, r->file, r->pos, r->stmt);
+            y.builtin = builtins.contains(r->file);
             out.rules.push_back(std::move(y));
         }
-        for (const auto& [name, c] : classes_) out.classes.push_back(symbol(name, c.file, c.pos, c.stmt));
-        for (const auto& [name, h] : hosts_) out.hosts.push_back(symbol(name, h.file, h.pos, h.stmt));
-        for (const auto& [name, l] : syslibs_) out.syslibs.push_back(symbol(name, l.file, l.pos, nullptr));
+        for (const auto& [name, c] : visibleTo(classes_, "")) out.classes.push_back(symbol(name, c->file, c->pos, c->stmt));
+        for (const auto& [name, h] : visibleTo(hosts_, "")) out.hosts.push_back(symbol(name, h->file, h->pos, h->stmt));
+        for (const auto& [name, l] : visibleTo(syslibs_, "")) out.syslibs.push_back(symbol(name, l->file, l->pos, nullptr));
         for (const auto& [name, c] : configs_) {
             if (!c.host) out.configs.push_back(symbol(name, "jolt.workspace", c.pos, nullptr));
         }
@@ -217,6 +250,9 @@ public:
         auto configs = dsl::LoadConfigs(wsFile);
         if (auto* e = std::get_if<dsl::Error>(&configs)) return early(1, e->String());
         configs_ = std::get<std::map<std::string, dsl::Config>>(configs);
+        // The workspaces it includes (DSL-022).
+        workspaces_.push_back(Workspace{"", settings_});
+        if (auto e = loadIncludes()) return early(1, *e);
 
         // The local cache (CACHE-001) and the executor of jobs; diagnostics
         // need neither and must not touch the cache (IDE-001).
@@ -226,7 +262,7 @@ public:
         cache_ = std::move(std::get<std::unique_ptr<cache::LocalCache>>(lc));
         cpus_ = std::make_unique<CpuSlots>(opts_.cpu_slots_dir.empty() ? CpuSlots::DefaultDir() : opts_.cpu_slots_dir, opts_.cpus);
         executor_ = std::make_unique<Executor>(
-            root_, *cache_, *cpus_, [this](const std::string& n) { return waitFor(hosts_, n); },
+            root_, *cache_, *cpus_, [this](const std::string& ws, const std::string& n) { return waitFor(hosts_, ws, n); },
             [this](const std::string& text) { emit(0, text); }, [this](const std::string& line) { emit(2, line + "\n"); });
         if (inspect_) executor_->KeepIndexUnchanged();  // ENGINE-009
         executor_->SetHttp(opts_.http);                   // DOWNLOAD-001
@@ -242,7 +278,7 @@ public:
         for (const auto& [name, text] : builtin::RuleFiles()) {
             dsl::ParseResult pr = dsl::Parse(dsl::SourceFile{name, text, dsl::FileKind::rules});
             if (pr.error) return early(1, pr.error->String());
-            if (auto e = registerRules(std::make_shared<const dsl::File>(std::move(*pr.file)))) return early(1, *e);
+            if (auto e = registerRules(std::make_shared<const dsl::File>(std::move(*pr.file)), builtinScope)) return early(1, *e);
         }
 
         if (opts_.force) {
@@ -405,17 +441,28 @@ private:
     fs::path root_;
     dsl::WorkspaceSettings settings_;
     std::map<std::string, dsl::Config> configs_;
+    // The workspace root and the workspaces it includes, at any depth
+    // (DSL-022): each by its directory relative to the root, "" for the
+    // root, with its settings, whose paths are relative to the root.
+    struct Workspace {
+        std::string dir;
+        dsl::WorkspaceSettings settings;
+    };
+    std::vector<Workspace> workspaces_;
 
     gopp::sync::Mutex mu_;
     gopp::sync::Cond changed_{&mu_};
     std::size_t parsing_ = 0;    // discover and parse jobs not yet finished
     std::size_t expanding_ = 0;  // component jobs not yet finished (DSL-010)
-    std::map<std::string, dsl::ClassDef> classes_;  // DSL-010
-    std::map<std::string, dsl::TaskDef> tasks_;
-    std::map<std::string, dsl::PresetDef> presets_;  // DSL-020
-    std::map<std::string, dsl::RuleDef> rules_;
-    std::map<std::string, dsl::HostDef> hosts_;
-    std::map<std::string, dsl::SysLibDef> syslibs_;  // system libraries (DSL-018)
+    // Classes, presets, rules, host programs and system libraries, by the
+    // workspace that defines them and their names: each workspace's recipes
+    // see their own and the builtin ones (DSL-022).
+    Scoped<dsl::ClassDef> classes_;  // DSL-010
+    std::map<std::string, dsl::TaskDef> tasks_;  // across every workspace (DSL-004, DSL-022)
+    Scoped<dsl::PresetDef> presets_;  // DSL-020
+    Scoped<dsl::RuleDef> rules_;
+    Scoped<dsl::HostDef> hosts_;
+    Scoped<dsl::SysLibDef> syslibs_;  // system libraries (DSL-018)
     std::map<std::string, Instance> instances_;
     std::map<std::string, std::set<std::string>> edges_;  // instance -> instances it requires
     std::map<std::string, dsl::Config> derived_;          // configurations made for [config = exec]
@@ -748,15 +795,16 @@ private:
             auto r = parseRecipe(root_, rel, opts_.sources);
             if (auto* e = std::get_if<std::string>(&r)) return *e;
             auto file = std::make_shared<const dsl::File>(std::move(std::get<dsl::File>(r)));
-            if (file->kind == dsl::FileKind::rules) return registerRules(file);
-            if (file->kind == dsl::FileKind::classes) return registerClasses(file);
+            const std::string ws = wsOf(rel);
+            if (file->kind == dsl::FileKind::rules) return registerRules(file, ws);
+            if (file->kind == dsl::FileKind::classes) return registerClasses(file, ws);
             if (file->kind != dsl::FileKind::build) return std::nullopt;
             auto tasks = dsl::CollectTasks(file);
             if (auto* e = std::get_if<dsl::Error>(&tasks)) return e->String();
             if (auto e = registerTasks(std::move(std::get<std::vector<dsl::TaskDef>>(tasks)))) return e;
             auto presets = dsl::CollectPresets(file);
             if (auto* e = std::get_if<dsl::Error>(&presets)) return e->String();
-            if (auto e = registerPresets(std::move(std::get<std::vector<dsl::PresetDef>>(presets)))) return e;
+            if (auto e = registerPresets(std::move(std::get<std::vector<dsl::PresetDef>>(presets)), ws)) return e;
             // Its components' tasks, once the classes they use are parsed (DSL-010).
             auto components = dsl::CollectComponents(file);
             if (auto* e = std::get_if<dsl::Error>(&components)) return e->String();
@@ -781,7 +829,7 @@ private:
                     if (--s->expanding_ == 0) s->changed_.Broadcast();
                 }
             } done{this};
-            auto tasks = dsl::ExpandComponent(c, [this](const std::string& n) { return waitFor(classes_, n); });
+            auto tasks = dsl::ExpandComponent(c, [this, ws = wsOf(c.file)](const std::string& n) { return waitFor(classes_, ws, n); });
             if (auto* e = std::get_if<dsl::Error>(&tasks)) {
                 // After the build stopped for another job's error, a class
                 // may be missing only because its recipe was never found.
@@ -815,35 +863,122 @@ private:
         return std::nullopt;
     }
 
-    // Preset names are unique across the workspace (DSL-020).
-    JobError registerPresets(std::vector<dsl::PresetDef> presets) {
+    // Preset names are unique across the workspace (DSL-020), each
+    // workspace's presets its own (DSL-022).
+    JobError registerPresets(std::vector<dsl::PresetDef> presets, const std::string& ws) {
         std::lock_guard lock(mu_);
+        auto& scope = presets_[ws];
         for (auto& p : presets) {
-            if (auto it = presets_.find(p.name); it != presets_.end()) {
+            if (auto it = scope.find(p.name); it != scope.end()) {
                 const auto& a = it->second.file < p.file || (it->second.file == p.file && it->second.pos.line < p.pos.line) ? it->second : p;
                 const auto& b = &a == &it->second ? p : it->second;
                 return std::format("{}:{}:{}: the preset \"{}\" is defined twice: at {} line {} and {} line {}", b.file, b.pos.line, b.pos.col, p.name,
                                    a.file, a.pos.line, b.file, b.pos.line);
             }
-            presets_.emplace(p.name, std::move(p));
+            scope.emplace(p.name, std::move(p));
         }
         changed_.Broadcast();
         return std::nullopt;
     }
 
-    // Registers the classes of a *.classes file (DSL-010).
-    JobError registerClasses(std::shared_ptr<const dsl::File> file) {
+    // Registers the classes of a *.classes file of the workspace ws's rules
+    // directory (DSL-010, DSL-022).
+    JobError registerClasses(std::shared_ptr<const dsl::File> file, const std::string& ws) {
         auto cs = dsl::CollectClasses(file);
         if (auto* e = std::get_if<dsl::Error>(&cs)) return e->String();
         std::lock_guard lock(mu_);
         for (auto& c : std::get<std::vector<dsl::ClassDef>>(cs)) {
-            if (auto it = classes_.find(c.name); it != classes_.end()) {
+            if (const auto* other = findIn(classes_, ws, c.name)) {
                 return std::format("{}:{}:{}: the class \"{}\" is defined twice: at {} line {} and {} line {}", c.file, c.pos.line, c.pos.col,
-                                   c.name, it->second.file, it->second.pos.line, c.file, c.pos.line);
+                                   c.name, other->file, other->pos.line, c.file, c.pos.line);
             }
-            classes_.emplace(c.name, std::move(c));
+            classes_[ws].emplace(c.name, std::move(c));
         }
         changed_.Broadcast();
+        return std::nullopt;
+    }
+
+    // The workspace a file belongs to (DSL-022): the directory of the
+    // workspace whose root or rules directory holds it most closely, "" for
+    // the workspace root.
+    std::string wsOf(const std::string& file) const {
+        std::string best;
+        std::size_t len = 0;
+        for (const auto& w : workspaces_) {
+            for (const std::string* dir : {&w.dir, w.settings.rules ? &*w.settings.rules : nullptr}) {
+                if (!dir || dir->empty() || dir->size() < len) continue;
+                if (file.starts_with(*dir + "/")) {
+                    best = w.dir;
+                    len = dir->size();
+                }
+            }
+        }
+        return best;
+    }
+
+    // Checks the include entries of the workspace root's jolt.workspace and
+    // of every workspace it includes, at any depth, and reads their
+    // jolt.workspace files (DSL-022).
+    std::optional<std::string> loadIncludes() {
+        std::error_code ec;
+        const fs::path canonRoot = fs::weakly_canonical(root_, ec);
+        struct Entry {
+            std::string file;
+            dsl::Pos pos;
+        };
+        std::map<std::string, Entry> included;  // by directory, relative to the root
+        for (std::size_t w = 0; w < workspaces_.size(); ++w) {
+            const std::string wdir = workspaces_[w].dir;
+            const std::string wfile = wdir.empty() ? std::string("jolt.workspace") : wdir + "/jolt.workspace";
+            const std::vector<dsl::IncludeEntry> entries = workspaces_[w].settings.include;
+            const std::vector<std::string> exclude = workspaces_[w].settings.exclude;
+            const fs::path wroot = wdir.empty() ? canonRoot : canonRoot / wdir;
+            for (const auto& inc : entries) {
+                auto fail = [&](const std::string& msg) { return std::format("{}:{}:{}: {}", wfile, inc.pos.line, inc.pos.col, msg); };
+                // Where it is, after symbolic links are resolved.
+                fs::path dir = fs::weakly_canonical(wroot / inc.dir, ec);
+                if (ec) return fail(std::format("can't read the included directory \"{}\": {}", inc.dir, ec.message()));
+                std::string inW = dir.lexically_relative(wroot).generic_string();
+                if (inW.empty() || inW == ".." || inW.starts_with("../")) {
+                    return fail(std::format("the included directory \"{}\" is outside the workspace root {}", inc.dir,
+                                            wdir.empty() ? std::string(".") : wdir));
+                }
+                if (inW == ".") return fail(std::format("the included directory \"{}\" is the workspace's own root", inc.dir));
+                if (!fs::exists(dir, ec)) return fail(std::format("the included directory \"{}\" doesn't exist", inc.dir));
+                if (!fs::is_directory(dir, ec)) return fail(std::format("the included \"{}\" isn't a directory", inc.dir));
+                std::string rel = dir.lexically_relative(canonRoot).generic_string();
+                // As written, too: the exclude list names directories as
+                // the walk sees them, not where symbolic links lead.
+                std::string written = (fs::path(wdir) / inc.dir).lexically_normal().generic_string();
+                while (written.ends_with("/")) written.pop_back();
+                for (const auto& x : exclude) {
+                    for (const std::string* d : {&rel, &written}) {
+                        if (*d == x || d->starts_with(x + "/")) {
+                            return fail(std::format("the included directory \"{}\" is excluded by the workspace's exclude list (\"{}\")", inc.dir,
+                                                    x));
+                        }
+                    }
+                }
+                if (!fs::is_regular_file(dir / "jolt.workspace", ec)) {
+                    return fail(std::format("the included directory \"{}\" holds no jolt.workspace", inc.dir));
+                }
+                if (auto it = included.find(rel); it != included.end()) {
+                    return fail(std::format("the workspace \"{}\" is included twice: here and at {} line {}", rel, it->second.file,
+                                            it->second.pos.line));
+                }
+                included.emplace(rel, Entry{wfile, inc.pos});
+                // Its jolt.workspace, parsed and checked like any (DSL-011,
+                // DSL-005); of its settings, only include, exclude and rules
+                // are used, relative to its root.
+                auto f = parseRecipe(root_, rel + "/jolt.workspace", opts_.sources);
+                if (auto* e = std::get_if<std::string>(&f)) return *e;
+                auto settings = dsl::LoadWorkspaceSettings(std::get<dsl::File>(f));
+                if (auto* e = std::get_if<dsl::Error>(&settings)) return e->String();
+                auto configs = dsl::LoadConfigs(std::get<dsl::File>(f));
+                if (auto* e = std::get_if<dsl::Error>(&configs)) return e->String();
+                workspaces_.push_back(Workspace{rel, std::get<dsl::WorkspaceSettings>(settings)});
+            }
+        }
         return std::nullopt;
     }
 
@@ -857,17 +992,22 @@ private:
             Session* s;
             ~Done() { s->parsingDone(); }
         } done{this};
-        DiscoverOptions o;
-        o.root = root_;
-        o.exclude = std::set<std::string>(settings_.exclude.begin(), settings_.exclude.end());
-        o.on_recipe = [this](JobContext& ctx, const std::string& rel) { addParse(ctx, rel); };
-        o.job_added = [this] { parsingStarted(); };
-        o.job_done = [this] { parsingDone(); };
-        AddDiscovery(build_, std::move(o));
+        // The workspace root's tree and each included workspace's, each
+        // with its own exclude list (ENGINE-001, DSL-022).
+        for (const auto& w : workspaces_) {
+            DiscoverOptions o;
+            o.root = root_;
+            o.start = w.dir;
+            o.exclude = std::set<std::string>(w.settings.exclude.begin(), w.settings.exclude.end());
+            o.on_recipe = [this](JobContext& ctx, const std::string& rel) { addParse(ctx, rel); };
+            o.job_added = [this] { parsingStarted(); };
+            o.job_done = [this] { parsingDone(); };
+            AddDiscovery(build_, std::move(o));
+        }
         // Recipes only an editor has, not yet saved (IDE-001).
         for (const auto& [rel, text] : opts_.sources) {
             std::error_code ec;
-            if (rel == "jolt.workspace" || fs::exists(root_ / rel, ec)) continue;
+            if (dsl::KindOf(rel) == dsl::FileKind::workspace || fs::exists(root_ / rel, ec)) continue;
             parsingStarted();
             build_.Add(JobSpec{"discover", rel, {}, [this, rel](JobContext& ctx) -> JobError {
                 addParse(ctx, rel);
@@ -875,8 +1015,9 @@ private:
                 return std::nullopt;
             }, /*runs_after_stop=*/true});
         }
-        if (settings_.rules) {
-            std::string rules = *settings_.rules;
+        for (const auto& w : workspaces_) {
+            if (!w.settings.rules) continue;
+            std::string rules = *w.settings.rules;
             parsingStarted();
             build_.Add(JobSpec{"discover", rules, {}, [this, rules](JobContext& ctx) -> JobError {
                 struct Done {
@@ -897,41 +1038,45 @@ private:
         }
     }
 
-    // Registers the rules and host programs of a *.rules file (DSL-008, DSL-015).
-    JobError registerRules(std::shared_ptr<const dsl::File> file) {
+    // Registers the rules, system libraries and host programs of a *.rules
+    // file of the workspace ws's rules directory, or a builtin one
+    // (DSL-008, DSL-015, DSL-018, DSL-022).
+    JobError registerRules(std::shared_ptr<const dsl::File> file, const std::string& ws) {
         auto rf = dsl::CollectRules(file);
         if (auto* e = std::get_if<dsl::Error>(&rf)) return e->String();
         std::lock_guard lock(mu_);
         for (auto& r : std::get<dsl::RuleFile>(rf).rules) {
-            if (auto it = rules_.find(r.name); it != rules_.end()) {
+            if (const auto* other = findIn(rules_, ws, r.name)) {
                 return std::format("{}:{}:{}: the rule \"{}\" is defined twice: at {} line {} and {} line {}", r.file, r.pos.line, r.pos.col,
-                                   r.name, it->second.file, it->second.pos.line, r.file, r.pos.line);
+                                   r.name, other->file, other->pos.line, r.file, r.pos.line);
             }
-            rules_.emplace(r.name, std::move(r));
+            rules_[ws].emplace(r.name, std::move(r));
         }
         for (auto& l : std::get<dsl::RuleFile>(rf).syslibs) {
-            if (auto it = syslibs_.find(l.name); it != syslibs_.end()) {
+            if (const auto* other = findIn(syslibs_, ws, l.name)) {
                 return std::format("{}:{}:{}: the system library \"{}\" is defined twice: at {} line {} and {} line {}", l.file, l.pos.line,
-                                   l.pos.col, l.name, it->second.file, it->second.pos.line, l.file, l.pos.line);
+                                   l.pos.col, l.name, other->file, other->pos.line, l.file, l.pos.line);
             }
-            syslibs_.emplace(l.name, std::move(l));
+            syslibs_[ws].emplace(l.name, std::move(l));
         }
         for (auto& h : std::get<dsl::RuleFile>(rf).hosts) {
-            if (auto it = hosts_.find(h.name); it != hosts_.end()) {
+            if (const auto* other = findIn(hosts_, ws, h.name)) {
                 return std::format("{}:{}:{}: the host program \"{}\" is defined twice: at {} line {} and {} line {}", h.file, h.pos.line,
-                                   h.pos.col, h.name, it->second.file, it->second.pos.line, h.file, h.pos.line);
+                                   h.pos.col, h.name, other->file, other->pos.line, h.file, h.pos.line);
             }
-            hosts_.emplace(h.name, std::move(h));
+            hosts_[ws].emplace(h.name, std::move(h));
         }
         changed_.Broadcast();
         return std::nullopt;
     }
 
-    template <typename Map>
-    std::optional<typename Map::mapped_type> waitFor(Map& m, const std::string& name) {
+    // Waits until the workspace ws's recipes see a definition of name, or
+    // every recipe and rules file has been parsed.
+    template <typename T>
+    std::optional<T> waitFor(Scoped<T>& m, const std::string& ws, const std::string& name) {
         std::lock_guard lock(mu_);
         for (;;) {
-            if (auto it = m.find(name); it != m.end()) return it->second;
+            if (const T* def = findIn(m, ws, name)) return *def;
             if (parsing_ == 0) return std::nullopt;
             changed_.Wait();
         }
@@ -1297,6 +1442,7 @@ private:
             }
             d.req.task = def.name;
             d.req.task_dir = fs::path(def.file).parent_path().generic_string();
+            d.req.workspace = wsOf(def.file);  // DSL-022
             if (!logDir_.empty()) {
                 // <config>/<task>/<kind>-<output>.log (ENGINE-006).
                 d.req.log_file = logDir_ / encode(cfg.name) / outName(def, params, cfg) /
@@ -2118,6 +2264,8 @@ private:
         std::set<std::string> reads;
         dsl::EvalContext ectx{def.file, root_, nullptr};
         ectx.config_reads = &reads;
+        // Its recipe's workspace, whose rules directory it sees (DSL-022).
+        const std::string ws = wsOf(def.file);
         auto deps = dsl::EvaluateRequires(def, params, cfg, ectx);
         if (auto* e = std::get_if<dsl::Error>(&deps)) return e->String();
         const Instance* self;
@@ -2137,13 +2285,15 @@ private:
                 // A system library (DSL-018): an instance that is evaluated
                 // as soon as it exists, whose archive artifact holds its libs.
                 std::string lib = d.task.substr(7);
-                auto def = waitFor(syslibs_, lib);
+                auto def = waitFor(syslibs_, ws, lib);
                 if (!def) return std::format("{}:{}:{}: there is no system library named \"{}\"", d.file, d.pos.line, d.pos.col, d.task);
+                // Each workspace's system libraries are its own (DSL-022).
+                const std::string instName = ws.empty() ? d.task : std::format("{} in {}", d.task, ws);
                 std::lock_guard lock(mu_);
-                auto it = instances_.find(d.task);
+                auto it = instances_.find(instName);
                 if (it == instances_.end()) {
                     Instance inst;
-                    inst.info.name = d.task;
+                    inst.info.name = instName;
                     inst.info.task = d.task;
                     inst.state = Instance::State::evaluated;
                     std::vector<dsl::Value> libs;
@@ -2151,10 +2301,10 @@ private:
                     inst.exports["archive"]["libs"] = dsl::Value::List(std::move(libs));
                     inst.visible = inst.exports;
                     inst.syslibs[lib] = def->libs;
-                    instances_.emplace(d.task, std::move(inst));
+                    instances_.emplace(instName, std::move(inst));
                 }
-                instances_.at(name).info.deps.push_back(d.task);
-                resolved.push_back(Dep{d.task, d.private_});
+                instances_.at(name).info.deps.push_back(instName);
+                resolved.push_back(Dep{instName, d.private_});
                 return std::nullopt;
             }
             auto depDef = waitForTask(d.task);
@@ -2282,9 +2432,9 @@ private:
 
         // The task's body through its rules (DSL-008).
         auto eval = dsl::EvaluateTask(
-            def, params, cfg, [this](const std::string& n) { return waitFor(rules_, n); },
-            [this](const std::string& n) { return waitFor(hosts_, n); }, ectx, toValue(depArtifacts), name + "/",
-            [this](const std::string& n) { return waitFor(presets_, n); });
+            def, params, cfg, [this, &ws](const std::string& n) { return waitFor(rules_, ws, n); },
+            [this, &ws](const std::string& n) { return waitFor(hosts_, ws, n); }, ectx, toValue(depArtifacts), name + "/",
+            [this, &ws](const std::string& n) { return waitFor(presets_, ws, n); });
         if (auto* e = std::get_if<dsl::Error>(&eval)) return e->String();
         auto& te = std::get<dsl::TaskEvaluation>(eval);
         {
