@@ -1,4 +1,4 @@
-// The primitives of rule.cmake's native mode, cmake.native = true, its
+// The primitives of rule.cmake's native mode, cmake.opaque = false, its
 // default (CMAKE-002): cmake.configure, which writes a CMake project's Ninja
 // graph; cmake.import, which Jolt runs itself, creating one cmake.edge job
 // per edge of the graph that the build needs (ADR-0004); and cmake.install,

@@ -2,14 +2,14 @@
 
 Third-party code often comes with a CMake build. Jolt builds it with the
 builtin rule `rule.cmake`, and C/C++ tasks then use what it installs like
-any library. Its param `cmake.native` chooses how the project is built:
+any library. Its param `cmake.opaque` chooses how the project is built:
 
-- **`cmake.native = true`**, the default, configures the project with
+- **`cmake.opaque = false`**, the default, configures the project with
   Ninja, reads the Ninja graph, and runs **one job per edge** of it, each
   cached and scheduled on its own. A change rebuilds only what it affects,
   and a remote build spreads the project over the cluster.
-- **`cmake.native = false`** configures, builds and installs the project
-  in **one job**. Use it for a project whose build doesn't import, such as
+- **`cmake.opaque = true`** configures, builds and installs the project
+  in **one opaque job**: Jolt can't see or cache its parts. Use it for a project whose build doesn't import, such as
   one with custom commands that run programs Jolt can't provide, or that
   needs the `Unix Makefiles` generator.
 
@@ -97,7 +97,7 @@ What reruns after a change:
 
 The project is always generated for Ninja: setting `cmake.generator` to
 anything but `Ninja` is an error that names the task, the param and where
-it is set, and asks for `cmake.native = false`.
+it is set, and asks for `cmake.opaque = true`.
 
 ### Limits
 
@@ -108,12 +108,12 @@ with an output outside the build directory; an edge with `dyndep`, which
 isn't supported yet (C++20 modules use it); and a `build.ninja` it can't
 parse. Phony edges aren't jobs, and CMake's rerun edge isn't imported.
 
-## One job: cmake.native = false
+## One job: cmake.opaque = true
 
 ```jolt
 task zlib {
   use rule.cmake
-  cmake.native  = false
+  cmake.opaque  = true
   cmake.srcdir  = "src"
   cmake.options = ["ZLIB_BUILD_EXAMPLES=OFF"]
   cmake.libs    = ["z"]
@@ -197,7 +197,7 @@ Every job runs in the sandbox like any job:
 
 ## Which mode to use
 
-| | `cmake.native = true` (default) | `cmake.native = false` |
+| | `cmake.opaque = false` (default) | `cmake.opaque = true` |
 | --- | --- | --- |
 | Jobs | Configure, import, one per edge, install | One |
 | A one-file change | Recompiles that file, relinks, reinstalls | Rebuilds the whole project |

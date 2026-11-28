@@ -4,13 +4,13 @@
   "type": "functional",
   "priority": "medium",
   "status": "approved",
-  "intent": "Recipe authors can build large CMake projects, such as LLVM or protobuf, with each compile, archive, link and custom command cached, distributed and scheduled as its own job, instead of the single job of rule.cmake with cmake.native = false (CMAKE-001), so that a change rebuilds only what it affects and a remote build spreads the project over the cluster.",
+  "intent": "Recipe authors can build large CMake projects, such as LLVM or protobuf, with each compile, archive, link and custom command cached, distributed and scheduled as its own job, instead of the single opaque job of rule.cmake with cmake.opaque = true (CMAKE-001), so that a change rebuilds only what it affects and a remote build spreads the project over the cluster.",
   "preconditions": [
-    "A task has use rule.cmake (DSL-008) and doesn't set cmake.native = false (CMAKE-001).",
+    "A task has use rule.cmake (DSL-008) and doesn't set cmake.opaque = true (CMAKE-001).",
     "The configuration's toolchain is gcc or clang, installed on the machine or provided by a task (DSL-005, DSL-016)."
   ],
   "rules": [
-    "With cmake.native = true, its default, rule.cmake (CMAKE-001) builds the project with the configure, import, imported and install jobs below instead of the single cmake job. Its params have the types, defaults and meaning CMAKE-001 gives them, except cmake.generator: the project is always generated for Ninja, and a generator other than \"Ninja\" is an evaluation error (CMAKE-001). cmake.hosts lists host programs (DSL-015) that the project's custom commands may run. srcdir may name a workspace directory or a directory of a direct dependency's artifact, as in CMAKE-001. In this requirement, srcdir, targets and hosts are short for cmake.srcdir, cmake.targets and cmake.hosts (DSL-008).",
+    "With cmake.opaque = false, its default, rule.cmake (CMAKE-001) builds the project with the configure, import, imported and install jobs below instead of the single cmake job. Its params have the types, defaults and meaning CMAKE-001 gives them, except cmake.generator: the project is always generated for Ninja, and a generator other than \"Ninja\" is an evaluation error (CMAKE-001). cmake.hosts lists host programs (DSL-015) that the project's custom commands may run. srcdir may name a workspace directory or a directory of a direct dependency's artifact, as in CMAKE-001. In this requirement, srcdir, targets and hosts are short for cmake.srcdir, cmake.targets and cmake.hosts (DSL-008).",
     "Its configure job runs cmake with the Ninja generator, srcdir and the cache entries of CMAKE-001 (CMAKE_MAKE_PROGRAM set to ninja), in the sandbox, with the source directory and the build directory at fixed paths that are the same on every machine. Its declared inputs are those of the cmake job of CMAKE-001, and its artifact is the build directory: build.ninja and every file configure wrote there.",
     "Its import job reads build.ninja from the configure job's artifact, following include and subninja, and creates one job for each build edge that the targets (or the default target all, if targets is empty) and the install step need, directly or through other edges. It executes no command, doesn't count toward the CPU limit (ENGINE-005), and its result is known from the configure job's fingerprint and the targets.",
     "Each imported job's inputs are its edge's explicit, implicit and order-only inputs; its outputs are the edge's explicit and implicit outputs; and its command is the edge's command, run with /bin/sh -c, with the build directory as its working directory. Its name as the build shows it (ENGINE-006) is the task instance, cmake.edge and the edge's first output.",
@@ -24,7 +24,7 @@
     "An imported job whose command exits with an error fails, with an error naming the job and the edge's description as Ninja shows it, and its output is shown and logged as in ENGINE-006.",
     "A build.ninja that can't be parsed fails the import job with an error naming the file, the line and what was expected there. An edge with an output outside the build directory fails the import job with an error naming the edge and the output.",
     "The same job in two workspaces whose paths differ has the same fingerprint and produces byte-identical outputs, given a deterministic compiler (CXX-001).",
-    "rule.cmake with native = true in a configuration whose toolchain is msvc is an evaluation error naming the task, the configuration and the toolchain, as with native = false (CMAKE-001)."
+    "rule.cmake with cmake.opaque = false in a configuration whose toolchain is msvc is an evaluation error naming the task, the configuration and the toolchain, as with cmake.opaque = true (CMAKE-001)."
   ],
   "invariants": [
     "IDENT-INV-001",

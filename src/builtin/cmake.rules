@@ -1,9 +1,9 @@
 # The builtin rule for CMake projects, rule.cmake, and the host programs it
-# runs (DSL-015). Its params are prefixed with cmake. (DSL-008). cmake.native
+# runs (DSL-015). Its params are prefixed with cmake. (DSL-008). cmake.opaque
 # chooses how it builds: by default, as one job per edge of the project's
 # Ninja graph (CMAKE-002), over the primitives cmake.configure, cmake.import
-# and cmake.install; with cmake.native = false, in one job of the primitive
-# cmake (CMAKE-001). Its artifacts are the same in both modes.
+# and cmake.install; with cmake.opaque = true, in one opaque job of the
+# primitive cmake, whose parts Jolt can't see or cache (CMAKE-001). Its artifacts are the same in both modes.
 
 host cmake {
   dirs = ["../share/cmake-*"]
@@ -14,11 +14,11 @@ host ninja
 host make
 
 rule cmake {
-  param cmake.native: bool = true
+  param cmake.opaque: bool = false
   param cmake.srcdir: path = "."
   param cmake.options: list<string> = []
   param cmake.build_type: string in ["Debug", "Release", "RelWithDebInfo", "MinSizeRel"] = "Release"
-  # Only with cmake.native = false: the native mode always generates Ninja files.
+  # Only with cmake.opaque = true: otherwise rule.cmake always generates Ninja files.
   param cmake.generator: string in ["Ninja", "Unix Makefiles"] = "Ninja"
   param cmake.targets: list<string> = []
   param cmake.shared: bool = false
@@ -27,11 +27,11 @@ rule cmake {
   # Host programs that the project's custom commands may run (DSL-015).
   param cmake.hosts: list<string> = []
 
-  switch cmake.native {
+  switch cmake.opaque {
     # The configure job writes the graph, the import job creates a
     # cmake.edge job for each edge the build needs, and the install job
     # installs what they built (CMAKE-002).
-    case true {
+    case false {
       job cmake.configure {
         srcdir      = cmake.srcdir
         options     = cmake.options
@@ -56,7 +56,7 @@ rule cmake {
       }
     }
     # One job that configures, builds and installs (CMAKE-001).
-    case false {
+    case true {
       job cmake {
         resources {
           cpus = 4

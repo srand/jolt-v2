@@ -371,14 +371,14 @@ TEST(CMAKE002, TheConfigureJobWritesTheNinjaGraphAtFixedPaths) {
 }
 
 // CMAKE-001's rule on cmake.generator in the native mode.
-TEST(CMAKE001, S20_AnotherGeneratorThanNinjaNeedsNativeFalse) {
+TEST(CMAKE001, S20_AnotherGeneratorThanNinjaNeedsOpaqueTrue) {
     cxx::FieldValues f;
     f.emplace("srcdir", Value::Path("mini/src"));
     f.emplace("generator", Value::String("Unix Makefiles"));
     auto e = native::Check("cmake.configure", f, "mini", [](const std::string& field) { return "cmake." + field; });
     ASSERT_TRUE(e.has_value());
     EXPECT_EQ(e->field, "generator");
-    EXPECT_EQ(e->message, "the task \"mini\" sets cmake.generator to \"Unix Makefiles\", which needs cmake.native = false: with cmake.native = true, "
+    EXPECT_EQ(e->message, "the task \"mini\" sets cmake.generator to \"Unix Makefiles\", which needs cmake.opaque = true: with cmake.opaque = false, "
                           "rule.cmake always generates Ninja files");
     EXPECT_FALSE(native::Check("cmake.import", f, "mini").has_value());
     EXPECT_TRUE(std::holds_alternative<std::string>(native::Translate("cmake.configure", f, context())));

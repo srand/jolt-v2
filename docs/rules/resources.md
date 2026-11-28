@@ -63,7 +63,7 @@ sets it:
 The kind is a primitive job kind, such as `cxx.compile`, `cxx.link` or
 `cmake`, or `job` for a plain job block. An unknown kind (`cxx.lnk`) is an
 error; a kind that none of the task's jobs has is allowed and does
-nothing. With `cmake.native = false`, the builtin `rule.cmake` asks for 4
+nothing. With `cmake.opaque = true`, the builtin `rule.cmake` asks for 4
 CPUs for its `cmake` job; a task gives it more with
 `resources cmake { cpus = 8 }`.
 

@@ -59,29 +59,30 @@ Params: those of `rule.cxx.library` except `cxx.shared` and
 ## rule.cmake
 
 Builds and installs a CMake project. Guide:
-[CMake projects](../guide/cmake.md). `cmake.native` chooses the jobs:
+[CMake projects](../guide/cmake.md). `cmake.opaque` chooses the jobs:
 
-- `true` (the default): a `cmake.configure` job, a `cmake.import` job,
+- `false` (the default): a `cmake.configure` job, a `cmake.import` job,
   one `cmake.edge` job per edge of the project's Ninja graph that the
   build needs, and a `cmake.install` job.
-- `false`: one `cmake` job that configures, builds and installs.
+- `true`: one opaque `cmake` job that configures, builds and installs,
+  whose parts Jolt can't see or cache.
 
 | Param | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `cmake.native` | `bool` | `true` | One job per Ninja edge (`true`), or one `cmake` job (`false`). |
+| `cmake.opaque` | `bool` | `false` | One job per Ninja edge (`false`), or one opaque `cmake` job (`true`). |
 | `cmake.srcdir` | `path` | `"."` (the recipe's directory) | The directory with the top-level `CMakeLists.txt`: in the workspace, or in a direct dependency's artifact (`protobuf_src.download.dir`). |
 | `cmake.options` | `list<string>` | `[]` | Cache entries, `NAME=VALUE` or `NAME:TYPE=VALUE`, passed last. |
 | `cmake.build_type` | `string` in `Debug`, `Release`, `RelWithDebInfo`, `MinSizeRel` | `Release` | `CMAKE_BUILD_TYPE`. |
-| `cmake.generator` | `string` in `Ninja`, `Unix Makefiles` | `Ninja` | The CMake generator. Only with `cmake.native = false`: with `true`, anything but `Ninja` is an error. |
+| `cmake.generator` | `string` in `Ninja`, `Unix Makefiles` | `Ninja` | The CMake generator. Only with `cmake.opaque = true`: with `false`, anything but `Ninja` is an error. |
 | `cmake.targets` | `list<string>` | `[]` (the default target) | The targets to build. |
 | `cmake.shared` | `bool` | `false` | `BUILD_SHARED_LIBS`, and whether `cmake.libs` are shared libraries. |
 | `cmake.libs` | `list<string>` | `[]` | The libraries the project installs, by `-l` name. |
 | `cmake.programs` | `list<string>` | `[]` | The programs the project installs in `bin`. |
 | `cmake.hosts` | `list<string>` | `[]` | Host programs, by name, that the project's custom commands may run. |
 
-With `cmake.native = false`, the `cmake` job asks for 4 CPUs
+With `cmake.opaque = true`, the `cmake` job asks for 4 CPUs
 (`resources cmake { cpus = ... }` in the task changes that). With
-`cmake.native = true`, each `cmake.edge` job runs one command.
+`cmake.opaque = false`, each `cmake.edge` job runs one command.
 
 The artifacts are the same in both modes, produced by the `cmake` job or
 the `cmake.install` job:

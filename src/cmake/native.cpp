@@ -127,7 +127,7 @@ std::optional<FieldError> Check(const std::string& kind, const FieldValues& f, c
     if (kind != "cmake.configure") return std::nullopt;
     auto it = f.find("generator");
     if (it == f.end() || it->second.Plain() == "Ninja") return std::nullopt;
-    return FieldError{"generator", std::format("the task \"{}\" sets {} to {}, which needs cmake.native = false: with cmake.native = true, "
+    return FieldError{"generator", std::format("the task \"{}\" sets {} to {}, which needs cmake.opaque = true: with cmake.opaque = false, "
                                                "rule.cmake always generates Ninja files",
                                                task, names ? names("generator") : std::string("generator"), it->second.String())};
 }

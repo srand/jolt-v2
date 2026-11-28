@@ -41,8 +41,8 @@ built from them.
 | `cxx.compile` | Compiles one C, C++ or assembly source into one object. |
 | `cxx.archive` | Builds a static library from objects. |
 | `cxx.link` | Links an executable or a shared library. |
-| `cmake` | Configures, builds and installs a CMake project in one job (`rule.cmake` with `cmake.native = false`). |
-| `cmake.configure`, `cmake.import`, `cmake.edge`, `cmake.install` | The jobs of `rule.cmake` with `cmake.native = true`, its default: configure, read the Ninja graph, one job per edge, install. |
+| `cmake` | Configures, builds and installs a CMake project in one job (`rule.cmake` with `cmake.opaque = true`). |
+| `cmake.configure`, `cmake.import`, `cmake.edge`, `cmake.install` | The jobs of `rule.cmake` with `cmake.opaque = false`, its default: configure, read the Ninja graph, one job per edge, install. |
 | `http` | Downloads one file pinned by its SHA-256, without a command or sandbox. |
 
 ## cxx.compile
