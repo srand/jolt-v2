@@ -24,9 +24,9 @@ task lib {
   param debug: bool = false
   param backend: string in ["epoll", "uring"]
   use rule.cxx.library
-  requires = [private zlib]
-  sources  = ["a.cpp"]
-  headers  = ["x.h"]
+  requires    = [private zlib]
+  cxx.sources = ["a.cpp"]
+  cxx.headers = ["x.h"]
 }
 )";
 
@@ -54,7 +54,7 @@ config linux-amd64-gcc {
         write("lib/jolt.build", libBuild);
         write("lib/x.h", "#pragma once\nint x();\n");
         write("lib/a.cpp", "#include \"x.h\"\nint a() { return 1; }\n");
-        write("zlib/jolt.build", "task zlib {\n  use rule.cxx.library\n  sources = [\"z.cpp\"]\n}\n");
+        write("zlib/jolt.build", "task zlib {\n  use rule.cxx.library\n  cxx.sources = [\"z.cpp\"]\n}\n");
         write("zlib/z.cpp", "int z() { return 0; }\n");
     }
     void TearDown() override {

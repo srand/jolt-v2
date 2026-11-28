@@ -36,13 +36,13 @@ TEST(DSL017, S01_FmtRewritesIntoCanonicalFormat) {
     EXPECT_EQ(format("app/jolt.build", R"(task   app{
     use    rule.cxx.executable
   requires=[lib]
-     sources = [ "main.cpp" ]
+     cxx.sources = [ "main.cpp" ]
 }
 )"),
               R"(task app {
   use rule.cxx.executable
-  requires = [lib]
-  sources  = ["main.cpp"]
+  requires    = [lib]
+  cxx.sources = ["main.cpp"]
 }
 )");
 }
@@ -58,33 +58,33 @@ TEST(DSL017, S02_UnformattedRecipeNamesFirstDifferingLine) {
 
 TEST(DSL017, S03_BlankLineEndsAlignmentRun) {
     EXPECT_EQ(format("lib/jolt.build", R"(task lib {
-  sources = glob("src/*.cpp")
-  incpaths = ["include"]
+  cxx.sources = glob("src/*.cpp")
+  cxx.incpaths = ["include"]
 
-  defines += ["X"]
+  cxx.defines += ["X"]
 }
 )"),
               R"(task lib {
-  sources  = glob("src/*.cpp")
-  incpaths = ["include"]
+  cxx.sources  = glob("src/*.cpp")
+  cxx.incpaths = ["include"]
 
-  defines += ["X"]
+  cxx.defines += ["X"]
 }
 )");
 }
 
 TEST(DSL017, S04_AuthorsLineBreaksInListsAreKept) {
     EXPECT_EQ(format("lib/jolt.build", R"(task lib {
-  sources = ["a.cpp", "b.cpp"]
-  headers = [
+  cxx.sources = ["a.cpp", "b.cpp"]
+  cxx.headers = [
     "a.h",
     "b.h"
   ]
 }
 )"),
               R"(task lib {
-  sources = ["a.cpp", "b.cpp"]
-  headers = [
+  cxx.sources = ["a.cpp", "b.cpp"]
+  cxx.headers = [
     "a.h",
     "b.h",
   ]
@@ -96,19 +96,19 @@ TEST(DSL017, S05_CommentsAndSingleBlankLinesAreKept) {
     EXPECT_EQ(format("lib/jolt.build", R"(# The core library.
 task lib {
   # Sources.
-  sources = ["a.cpp"]  # just one for now
+  cxx.sources = ["a.cpp"]  # just one for now
 
 
 
-  defines = ["X"]
+  cxx.defines = ["X"]
 }
 )"),
               R"(# The core library.
 task lib {
   # Sources.
-  sources = ["a.cpp"] # just one for now
+  cxx.sources = ["a.cpp"] # just one for now
 
-  defines = ["X"]
+  cxx.defines = ["X"]
 }
 )");
 }
@@ -167,6 +167,15 @@ TEST(DSL017, OperatorsAlignOnTheirEqualsSign) {
   }
 }
 )");
+}
+
+// Dotted param names (DSL-008) are written as one name, and assignments to
+// them align with the others in their run (DSL-017).
+TEST(DSL017, DottedParamNamesAreFormatted) {
+    EXPECT_EQ(format("x.rules", "rule r {\n  param  cxx.std :string = \"c++20\"\n  provides cxx.sources+=outputs(\".pb.cc\")\n}\n"),
+              "rule r {\n  param cxx.std: string = \"c++20\"\n  provides cxx.sources += outputs(\".pb.cc\")\n}\n");
+    EXPECT_EQ(format("a/jolt.build", "task a {\n  requires = [b]\n  cxx.sources = [\"a.cpp\"]\n  cxx.flags += [\"-g\"]\n}\n"),
+              "task a {\n  requires    = [b]\n  cxx.sources = [\"a.cpp\"]\n  cxx.flags  += [\"-g\"]\n}\n");
 }
 
 TEST(DSL017, StatementsAndExpressionsGetSingleSpaces) {

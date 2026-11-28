@@ -111,7 +111,7 @@ protected:
         write("rules/sdk.rules", sdkRules);
         write("sdk/jolt.build", sdkBuild);
         write("sdk/fake.c", fakeDriver);
-        write("app/jolt.build", "task app {\n  use rule.cxx.executable\n  requires = [poky-sdk]\n  sources  = [\"main.cpp\"]\n}\n");
+        write("app/jolt.build", "task app {\n  use rule.cxx.executable\n  requires    = [poky-sdk]\n  cxx.sources = [\"main.cpp\"]\n}\n");
         write("app/main.cpp", "int main() { return 0; }\n");
     }
     void TearDown() override {
@@ -202,9 +202,9 @@ TEST_F(ToolchainTest, DSL016_S04_ANewSdkChangesTheToolchainIdentity) {
 }
 
 TEST_F(ToolchainTest, DSL016_S05_ExportedEnvironmentVariablesReachDependentJobsTransitively) {
-    write("lib/jolt.build", "task lib {\n  use rule.cxx.library\n  requires = [poky-sdk]\n  sources  = [\"lib.cpp\"]\n}\n");
+    write("lib/jolt.build", "task lib {\n  use rule.cxx.library\n  requires    = [poky-sdk]\n  cxx.sources = [\"lib.cpp\"]\n}\n");
     write("lib/lib.cpp", "int lib() { return 0; }\n");
-    write("app/jolt.build", "task app {\n  use rule.cxx.executable\n  requires = [lib]\n  sources  = [\"main.cpp\"]\n}\n");
+    write("app/jolt.build", "task app {\n  use rule.cxx.executable\n  requires    = [lib]\n  cxx.sources = [\"main.cpp\"]\n}\n");
     auto r = run({"app@yocto-arm64"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
     std::string bin = app();
@@ -224,7 +224,7 @@ TEST_F(ToolchainTest, DSL016_S05_ExportedEnvironmentVariablesReachDependentJobsT
 
 TEST_F(ToolchainTest, DSL016_S06_ConflictingExportedValuesAreAnError) {
     write("other/jolt.build", "task other {\n  export env { PKG_CONFIG_SYSROOT_DIR = \"/other\" }\n}\n");
-    write("app/jolt.build", "task app {\n  use rule.cxx.executable\n  requires = [poky-sdk, other]\n  sources  = [\"main.cpp\"]\n}\n");
+    write("app/jolt.build", "task app {\n  use rule.cxx.executable\n  requires    = [poky-sdk, other]\n  cxx.sources = [\"main.cpp\"]\n}\n");
     auto r = run({"app@yocto-arm64"}, false);
     EXPECT_EQ(r.exit_code, 1);
     std::string e = errors(r);
@@ -286,7 +286,7 @@ TEST_F(ToolchainTest, DSL016_AMissingFieldIsAnErrorNamingItAndTheTask) {
 }
 
 TEST_F(ToolchainTest, DSL016_S09_TheConfigurationsToolchainTaskExportsItsEnvironmentToEveryJob) {
-    write("app/jolt.build", "task app {\n  use rule.cxx.executable\n  sources = [\"main.cpp\"]\n}\n");
+    write("app/jolt.build", "task app {\n  use rule.cxx.executable\n  cxx.sources = [\"main.cpp\"]\n}\n");
     auto r = run({"app@yocto-arm64"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
     std::string bin = app();

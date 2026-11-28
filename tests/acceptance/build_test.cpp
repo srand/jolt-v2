@@ -46,7 +46,7 @@ protected:
 }  // namespace
 
 TEST_F(BuildTest, DSL001_S01_WellFormedRecipeParses) {
-    write("app/jolt.build", "# The application\ntask app {\n  sources = [\"main.cpp\"]\n  defines = { LEVEL = \"2\" }\n}\n");
+    write("app/jolt.build", "# The application\ntask app {\n  cxx.sources = [\"main.cpp\"]\n  cxx.defines = { LEVEL = \"2\" }\n}\n");
     jolt::engine::SessionOptions o;
     o.cwd = ws;
     o.requests = {"app"};
@@ -56,14 +56,14 @@ TEST_F(BuildTest, DSL001_S01_WellFormedRecipeParses) {
     for (const auto& j : r.jobs) {
         if (j.kind == "parse" && j.name == "app/jolt.build") parsed = j.state == jolt::engine::State::succeeded;
     }
-    // No syntax error. (Evaluating it is another matter: no rule declares sources, DSL-008.)
+    // No syntax error. (Evaluating it is another matter: no rule declares cxx.sources, DSL-008.)
     EXPECT_TRUE(parsed);
 }
 
 TEST_F(BuildTest, DSL001_S02_SyntaxErrorNamesFileLineColumn) {
-    write("app/jolt.build", "task app {\n  # sources\n  sources = [\"main.cpp\"\n  defines = []\n}\n");
+    write("app/jolt.build", "task app {\n  # sources\n  cxx.sources = [\"main.cpp\"\n  cxx.defines = []\n}\n");
     EXPECT_EQ(build({"app"}), 1);
-    EXPECT_NE(errors().find("app/jolt.build:3:24: expected"), std::string::npos) << errors();
+    EXPECT_NE(errors().find("app/jolt.build:3:28: expected"), std::string::npos) << errors();
     EXPECT_NE(errors().find("\"]\""), std::string::npos) << errors();
 }
 
@@ -83,9 +83,9 @@ TEST_F(BuildTest, DSL001_S04_RuleMayNotBeDefinedInRecipe) {
 }
 
 TEST_F(BuildTest, DSL001_S05_TwoStatementsOnOneLineAreAnError) {
-    write("app/jolt.build", "task app {\n  sources = [\"main.cpp\"]  defines = [\"X\"]\n}\n");
+    write("app/jolt.build", "task app {\n  cxx.sources = [\"main.cpp\"]  cxx.defines = [\"X\"]\n}\n");
     EXPECT_EQ(build({"app"}), 1);
-    EXPECT_NE(errors().find("app/jolt.build:2:27:"), std::string::npos) << errors();
+    EXPECT_NE(errors().find("app/jolt.build:2:31:"), std::string::npos) << errors();
     EXPECT_NE(errors().find("its own line"), std::string::npos) << errors();
 }
 

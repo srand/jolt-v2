@@ -1,7 +1,7 @@
 task app {
   use rule.cxx.executable
-  requires = [greeting]
-  sources  = ["main.cpp"]
+  requires    = [greeting]
+  cxx.sources = ["main.cpp"]
 }
 
 task default {

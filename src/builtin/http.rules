@@ -1,28 +1,29 @@
 # The builtin rules for downloads pinned by their SHA-256 (DOWNLOAD-001),
 # over the primitive http, which Jolt runs without a command or sandbox.
-# filename = "" names the file after the last segment of url's path.
+# http.filename = "" names the file after the last segment of http.url's
+# path. The params are prefixed with http. (DSL-008).
 
 rule http.get {
-  param url: string
-  param sha256: string
-  param headers: map<string, string> = {}
-  param redirect: string in ["follow", "error"] = "follow"
-  param extract: bool = true
-  param strip: int = 0
-  param filename: string = ""
+  param http.url: string
+  param http.sha256: string
+  param http.headers: map<string, string> = {}
+  param http.redirect: string in ["follow", "error"] = "follow"
+  param http.extract: bool = true
+  param http.strip: int = 0
+  param http.filename: string = ""
 
   job http {
     method   = "GET"
-    url      = url
-    sha256   = sha256
-    headers  = headers
-    redirect = redirect
-    extract  = extract
-    strip    = strip
-    filename = filename
+    url      = http.url
+    sha256   = http.sha256
+    headers  = http.headers
+    redirect = http.redirect
+    extract  = http.extract
+    strip    = http.strip
+    filename = http.filename
   }
 
-  switch extract {
+  switch http.extract {
     case true {
       export download {
         dir: path = outputs("tree/")[0]
@@ -38,28 +39,28 @@ rule http.get {
 }
 
 rule http.post {
-  param url: string
-  param sha256: string
-  param headers: map<string, string> = {}
-  param body: string = ""
-  param redirect: string in ["follow", "error"] = "follow"
-  param extract: bool = true
-  param strip: int = 0
-  param filename: string = ""
+  param http.url: string
+  param http.sha256: string
+  param http.headers: map<string, string> = {}
+  param http.body: string = ""
+  param http.redirect: string in ["follow", "error"] = "follow"
+  param http.extract: bool = true
+  param http.strip: int = 0
+  param http.filename: string = ""
 
   job http {
     method   = "POST"
-    url      = url
-    sha256   = sha256
-    headers  = headers
-    body     = body
-    redirect = redirect
-    extract  = extract
-    strip    = strip
-    filename = filename
+    url      = http.url
+    sha256   = http.sha256
+    headers  = http.headers
+    body     = http.body
+    redirect = http.redirect
+    extract  = http.extract
+    strip    = http.strip
+    filename = http.filename
   }
 
-  switch extract {
+  switch http.extract {
     case true {
       export download {
         dir: path = outputs("tree/")[0]

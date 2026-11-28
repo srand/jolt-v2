@@ -171,6 +171,7 @@ public:
             tv.pieces.insert(tv.pieces.begin(), pieces.begin(), pieces.end());
         }
         std::map<std::string, std::pair<ValueType, std::string>> ruleParams;  // param -> type, rule
+        undeclaredNames();
         for (const auto& u : uses_) runRule(u, ruleParams);
         // Each field from the task's block for the job's kind, its block
         // for every job, the job's own block, or the default (DSL-014).
@@ -198,7 +199,10 @@ public:
         // File blocks set only per_file params, and match a source (DSL-012).
         for (const auto& b : fileBlocks_) {
             bool any = false;
-            if (auto it = out_.values.find("sources"); it != out_.values.end() && it->second.kind == Value::Kind::list) {
+            // The task's sources: cxx.sources for the builtin C/C++ rules (DSL-012, DSL-008).
+            for (const char* sources : {"sources", "cxx.sources"}) {
+                auto it = out_.values.find(sources);
+                if (it == out_.values.end() || it->second.kind != Value::Kind::list) continue;
                 for (const auto& src : it->second.items) {
                     if (src.kind == Value::Kind::path && matches(b.pattern, src)) any = true;
                 }
@@ -418,8 +422,8 @@ private:
                 if (const Body* c = matchingCase(st, scope, file_)) fileAssignments(c->stmts, scope, b);
                 continue;
             }
-            if (st.kind != Stmt::Kind::assign || st.target.size() != 1) fail(file_, st.pos, "a file block holds assignments, as defines += [\"X\"]");
-            b.assignments.emplace_back(st.target[0], Piece{st.op, eval(*st.value, scope, file_), file_, st.value->pos});
+            if (st.kind != Stmt::Kind::assign) fail(file_, st.pos, "a file block holds assignments, as cxx.defines += [\"X\"]");
+            b.assignments.emplace_back(joined(st.target), Piece{st.op, eval(*st.value, scope, file_), file_, st.value->pos});
         }
     }
 
@@ -540,6 +544,56 @@ private:
 
     // ---- rules
 
+    // The names of the params a rule declares.
+    static std::set<std::string> paramNames(const RuleDef& def) {
+        std::set<std::string> out;
+        for (const auto& s : def.stmt->body->stmts) {
+            if (s.kind == Stmt::Kind::param) out.insert(s.name);
+        }
+        return out;
+    }
+
+    // The param an assignment in a use rule.<name> block sets: a name without
+    // a dot sets the rule's <prefix>.<name>, where <prefix> is the first part
+    // of the rule's name, unless the rule declares the name itself; one it
+    // declares neither way stays as written, for the error naming it (DSL-008).
+    static std::string useBlockName(const Stmt& s, const RuleDef& def, const std::set<std::string>& params) {
+        std::string name = joined(s.target);
+        if (s.target.size() != 1 || params.contains(name)) return name;
+        std::string prefixed = def.name.substr(0, def.name.find('.')) + "." + name;
+        return params.contains(prefixed) ? prefixed : name;
+    }
+
+    // A name the task assigns, also in a use block, that no rule it uses
+    // declares is an error naming it and its location (DSL-008). It is
+    // reported before any rule runs, so that a rule missing a value doesn't
+    // hide it, as when a short name is set outside a use block.
+    void undeclaredNames() {
+        std::set<std::string> declared;
+        std::vector<std::pair<const Use*, std::optional<RuleDef>>> defs;
+        for (const auto& u : uses_) {
+            auto def = rules_(u.rule);
+            if (!def) return;  // reported when the rule runs
+            auto params = paramNames(*def);
+            declared.insert(params.begin(), params.end());
+            defs.emplace_back(&u, std::move(def));
+        }
+        for (const auto& [name, v] : values_) {
+            if (v.from_task && !declared.contains(name)) {
+                fail(v.first_file, v.first, std::format("no rule used by the task \"{}\" declares \"{}\"", t_.name, name));
+            }
+        }
+        for (const auto& [u, def] : defs) {
+            if (!u->stmt->body) continue;
+            const auto params = paramNames(*def);
+            for (const auto& s : u->stmt->body->stmts) {
+                if (s.kind != Stmt::Kind::assign) continue;  // reported when the rule runs
+                std::string name = useBlockName(s, *def, params);
+                if (!declared.contains(name)) fail(u->file, s.pos, std::format("no rule used by the task \"{}\" declares \"{}\"", t_.name, name));
+            }
+        }
+    }
+
     void runRule(const Use& u, std::map<std::string, std::pair<ValueType, std::string>>& declared) {
         auto def = rules_(u.rule);
         if (!def) fail(u.file, u.stmt->pos, std::format("there is no rule named \"rule.{}\"", u.rule));
@@ -550,9 +604,10 @@ private:
         // The values for this rule only: the task's, plus its use block (DSL-008).
         std::map<std::string, TaskValue> local = values_;
         if (u.stmt->body) {
+            const std::set<std::string> params = paramNames(*def);
             for (const auto& s : u.stmt->body->stmts) {
                 if (s.kind != Stmt::Kind::assign) fail(u.file, s.pos, "a use block holds only assignments, as defines += [\"X\"]");
-                std::string name = joined(s.target);
+                std::string name = useBlockName(s, *def, params);
                 local[name].pieces.push_back(Piece{s.op, eval(*s.value, u.scope, u.file), u.file, s.value->pos});
                 values_[name];  // known to the task, so a typo is still reported if no rule declares it
                 if (!values_[name].from_task) {
@@ -789,9 +844,9 @@ private:
             } else {
                 v = eval(*f.value, scope, file);
             }
-            if (!from_task && f.value->kind == Expr::Kind::name) {
+            if (std::string param = dottedName(*f.value); !from_task && !param.empty()) {
                 // A field set from a rule's param has the param's type.
-                if (auto pt = paramTypes_.find(f.value->text); pt != paramTypes_.end()) fieldTypes_[name].insert_or_assign(field, pt->second);
+                if (auto pt = paramTypes_.find(param); pt != paramTypes_.end()) fieldTypes_[name].insert_or_assign(field, pt->second);
             }
             auto it = fields.find(field);
             std::optional<ValueType> type;
@@ -965,7 +1020,7 @@ private:
             }
             fields.emplace(name, std::move(v));
             fieldPos.emplace(name, f.value->pos);
-            if (f.value->kind == Expr::Kind::name && f.value->parts.empty() && paramTypes_.contains(f.value->text)) fieldParam.emplace(name, f.value->text);
+            if (std::string param = dottedName(*f.value); paramTypes_.contains(param)) fieldParam.emplace(name, param);
         }
         for (const auto& d : decls) {
             if (d.required && !fields.contains(d.name)) fail(file, s.pos, std::format("a {} job needs the field \"{}\"", kind, d.name));
@@ -973,7 +1028,10 @@ private:
         // An http job's values are checked where the task sets them, if it
         // sets them through the rule's params (DOWNLOAD-001).
         if (kind == "http") {
-            auto checked = download::Check(fields, t_.name);
+            auto checked = download::Check(fields, t_.name, [&](const std::string& field) {
+                auto p = fieldParam.find(field);
+                return p == fieldParam.end() ? field : p->second;
+            });
             if (auto* e = std::get_if<download::FieldError>(&checked)) {
                 std::string name = fields.contains(e->field) ? e->field : "headers";  // else the name of a header
                 std::string at = file;
@@ -1000,7 +1058,8 @@ private:
                 if (h.kind == Value::Kind::path) ctx.candidate_headers.push_back(h);
             }
         };
-        addHeaders(scope.Find("headers"));
+        // The task's headers: cxx.headers for the builtin C/C++ rules (CXX-002, DSL-008).
+        for (const char* headers : {"headers", "cxx.headers"}) addHeaders(scope.Find(headers));
         for (const auto& [art, fieldsOf] : deps_.entries) {
             if (art != "headers") continue;
             for (const auto& [name, v] : fieldsOf.entries) {

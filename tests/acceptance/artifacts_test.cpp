@@ -197,8 +197,8 @@ const jolt::dsl::Value* firstInput(const SessionResult& r, const std::string& in
 
 TEST_F(ArtifactsTest, DSL009_S07_ATaskReadsOneDependencysArtifactByTheDependencysName) {
     write("build/rules/tree.rules", treeRule);
-    write("third_party/jolt.build", std::string("task protobuf_src {\n  use rule.http.get\n  url    = \"https://files.example/p.tar.gz\"\n  sha256 = \"") + sha +
-                                        "\"\n}\n\ntask abseil_src {\n  use rule.http.get\n  url    = \"https://files.example/a.tar.gz\"\n  sha256 = \"" + sha +
+    write("third_party/jolt.build", std::string("task protobuf_src {\n  use rule.http.get\n  http.url    = \"https://files.example/p.tar.gz\"\n  http.sha256 = \"") + sha +
+                                        "\"\n}\n\ntask abseil_src {\n  use rule.http.get\n  http.url    = \"https://files.example/a.tar.gz\"\n  http.sha256 = \"" + sha +
                                         "\"\n}\n");
     write("protobuf/jolt.build", "task protobuf {\n  use rule.tree\n  requires = [protobuf_src, abseil_src]\n  srcdir   = protobuf_src.download.dir\n}\n");
     auto r = run({"protobuf"});
@@ -245,13 +245,15 @@ TEST_F(ArtifactsTest, DSL009_S10_ADependencyWithoutTheArtifactReadIsAnError) {
     for (const char* s : {"\"lib\"", "\"download\"", "\"archive\"", "\"headers\"", "app/jolt.build:4:"}) EXPECT_NE(e.find(s), std::string::npos) << s << "\n" << e;
 }
 
+// The scenario's param srcdir of rule.cmake is cmake.srcdir since DSL-008
+// prefixed the params of the builtin rules.
 TEST_F(ArtifactsTest, DSL009_S11_ADependencyNamedLikeAParamOfTheTasksRulesIsAnError) {
-    write("srcdir/jolt.build", "task srcdir {\n  use rule.library\n}\n");
-    write("zlib/jolt.build", "task zlib {\n  use rule.cmake\n  requires = [srcdir]\n}\n");
+    write("srcdir/jolt.build", "task cmake.srcdir {\n  use rule.library\n}\n");
+    write("zlib/jolt.build", "task zlib {\n  use rule.cmake\n  requires = [cmake.srcdir]\n}\n");
     auto r = run({"zlib"});
     EXPECT_NE(r.exit_code, 0);
     std::string e = errors(r);
-    for (const char* s : {"dependency \"srcdir\"", "param \"srcdir\" of rule.cmake", "zlib/jolt.build:3:"}) EXPECT_NE(e.find(s), std::string::npos) << s << "\n" << e;
+    for (const char* s : {"dependency \"cmake.srcdir\"", "param \"cmake.srcdir\" of rule.cmake", "zlib/jolt.build:3:"}) EXPECT_NE(e.find(s), std::string::npos) << s << "\n" << e;
 }
 
 TEST_F(ArtifactsTest, DSL009_ATaskRequiredTwiceCantBeReadByName) {
@@ -270,5 +272,5 @@ TEST_F(ArtifactsTest, DSL009_ARuleCantReadADependencyByName) {
     write("app/jolt.build", "task app {\n  use rule.byname\n  requires = [lib]\n}\n");
     auto r = run({"app"});
     EXPECT_NE(r.exit_code, 0);
-    EXPECT_NE(errors(r).find("unknown name \"lib\""), std::string::npos) << errors(r);
+    EXPECT_NE(errors(r).find("unknown name \"lib.headers.incpaths\""), std::string::npos) << errors(r);
 }

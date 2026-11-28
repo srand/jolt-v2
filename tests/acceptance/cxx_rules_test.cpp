@@ -52,8 +52,8 @@ config linux-amd64-gcc {
 )");
         write("lib/jolt.build", R"(task lib {
   use rule.cxx.library
-  sources = glob("src/*.cpp")
-  headers = glob("include/**/*.h")
+  cxx.sources = glob("src/*.cpp")
+  cxx.headers = glob("include/**/*.h")
   export headers {
     incpaths = ["include"]
     defines  = ["LIB_API=1"]
@@ -67,8 +67,8 @@ config linux-amd64-gcc {
         // base <- util (libs pthread) <- app
         write("base/jolt.build", R"(task base {
   use rule.cxx.library
-  sources = ["base.cpp"]
-  headers = ["base.h"]
+  cxx.sources = ["base.cpp"]
+  cxx.headers = ["base.h"]
   export headers { incpaths = ["."] }
 }
 )");
@@ -76,10 +76,10 @@ config linux-amd64-gcc {
         write("base/base.cpp", "#include \"base.h\"\nint base() { return 40; }\n");
         write("util/jolt.build", R"(task util {
   use rule.cxx.library
-  requires = [base]
-  sources  = ["util.cpp"]
-  headers  = ["util.h"]
-  libs     = ["pthread"]
+  requires    = [base]
+  cxx.sources = ["util.cpp"]
+  cxx.headers = ["util.h"]
+  cxx.libs    = ["pthread"]
   export headers { incpaths = ["."] }
 }
 )");
@@ -87,8 +87,8 @@ config linux-amd64-gcc {
         write("util/util.cpp", "#include \"util.h\"\n#include \"base.h\"\nint util() { return base() + 2; }\n");
         write("app/jolt.build", R"(task app {
   use rule.cxx.executable
-  requires = [util]
-  sources  = ["main.cpp"]
+  requires    = [util]
+  cxx.sources = ["main.cpp"]
 }
 )");
         write("app/main.cpp", "#include <cstdio>\n#include \"util.h\"\nint main() { std::printf(\"%d\\n\", util()); }\n");
@@ -175,9 +175,9 @@ TEST_F(CxxRulesTest, CXX002_S01_AStaticLibraryIsBuiltWithGcc) {
 TEST_F(CxxRulesTest, CXX002_S02_ASharedLibraryIsBuiltWhenSharedIsTrue) {
     write("lib/jolt.build", R"(task lib {
   use rule.cxx.library
-  sources = glob("src/*.cpp")
-  headers = glob("include/**/*.h")
-  shared  = true
+  cxx.sources = glob("src/*.cpp")
+  cxx.headers = glob("include/**/*.h")
+  cxx.shared  = true
   export headers {
     incpaths = ["include"]
     defines  = ["LIB_API=1"]
@@ -195,7 +195,7 @@ TEST_F(CxxRulesTest, CXX002_S02_ASharedLibraryIsBuiltWhenSharedIsTrue) {
 }
 
 TEST_F(CxxRulesTest, CXX002_S04_DependentsGetTheExportedIncludePathsAndDefines) {
-    write("app/jolt.build", "task app {\n  use rule.cxx.executable\n  requires = [lib]\n  sources  = [\"main.cpp\"]\n}\n");
+    write("app/jolt.build", "task app {\n  use rule.cxx.executable\n  requires    = [lib]\n  cxx.sources = [\"main.cpp\"]\n}\n");
     auto r = run({"app"}, false);
     ASSERT_EQ(r.exit_code, 0) << errors(r);
     auto compiles = jobs(instance(r, "app@linux-amd64-gcc"), "cxx.compile");
@@ -214,7 +214,7 @@ TEST_F(CxxRulesTest, CXX002_S05_TheLibrarysOwnCompilesSeeItsExportedIncludePaths
 
 TEST_F(CxxRulesTest, CXX002_S07_ASourceWithAnUnknownExtensionIsAnError) {
     write("lib/src/notes.txt", "");
-    write("lib/jolt.build", "task lib {\n  use rule.cxx.library\n  sources = [\"src/a.cpp\", \"src/notes.txt\"]\n}\n");
+    write("lib/jolt.build", "task lib {\n  use rule.cxx.library\n  cxx.sources = [\"src/a.cpp\", \"src/notes.txt\"]\n}\n");
     auto r = run({"lib"}, false);
     EXPECT_EQ(r.exit_code, 1);
     EXPECT_NE(errors(r).find("lib/src/notes.txt"), std::string::npos) << errors(r);
@@ -224,9 +224,9 @@ TEST_F(CxxRulesTest, CXX002_CSourcesGetCStdAndCflags) {
     write("lib/src/c.c", "int c(void) { return 3; }\n");
     write("lib/jolt.build", R"(task lib {
   use rule.cxx.library
-  sources  = glob("src/*.c*")
-  cflags   = ["-DIS_C"]
-  cxxflags = ["-DIS_CXX"]
+  cxx.sources = glob("src/*.c*")
+  cxx.cflags  = ["-DIS_C"]
+  cxx.flags   = ["-DIS_CXX"]
 }
 )");
     auto r = run({"lib"}, false);
@@ -236,6 +236,35 @@ TEST_F(CxxRulesTest, CXX002_CSourcesGetCStdAndCflags) {
         EXPECT_NE(args(*c).find(isC ? "-x c -std=c17" : "-x c++ -std=c++20"), std::string::npos) << args(*c);
         EXPECT_NE(args(*c).find(isC ? "-DIS_C" : "-DIS_CXX"), std::string::npos) << args(*c);
     }
+}
+
+TEST_F(CxxRulesTest, DSL008_S14_AUseBlockSetsARulesPrefixedParamsByTheirShortNames) {
+    write("lib/a.cpp", "int a() { return 1; }\n");
+    write("lib/jolt.build", R"(task lib {
+  use rule.cxx.library {
+    sources  = ["a.cpp"]
+    defines += ["LIB"]
+  }
+  cxx.defines = ["API"]
+}
+)");
+    auto r = run({"lib"}, false);
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    auto compiles = jobs(instance(r, "lib@linux-amd64-gcc"), "cxx.compile");
+    ASSERT_EQ(compiles.size(), 1u);
+    EXPECT_EQ(compiles[0]->fields.at("source").text, "lib/a.cpp");
+    std::vector<std::string> defines;
+    for (const auto& d : compiles[0]->fields.at("defines").items) defines.push_back(d.Plain());
+    EXPECT_EQ(defines, (std::vector<std::string>{"API", "LIB"}));
+}
+
+TEST_F(CxxRulesTest, DSL008_S15_AShortNameOutsideAUseBlockIsAnUnknownName) {
+    write("lib/a.cpp", "int a() { return 1; }\n");
+    write("lib/jolt.build", "task lib {\n  use rule.cxx.library\n  sources = [\"a.cpp\"]\n}\n");
+    auto r = run({"lib"}, false);
+    EXPECT_NE(r.exit_code, 0);
+    EXPECT_NE(errors(r).find("lib/jolt.build:3:"), std::string::npos) << errors(r);
+    EXPECT_NE(errors(r).find("no rule used by the task \"lib\" declares \"sources\""), std::string::npos) << errors(r);
 }
 
 TEST_F(CxxRulesTest, CXX003_S01_StaticLibrariesAreLinkedInDependencyOrder) {
@@ -306,7 +335,7 @@ TEST_F(CxxRulesTest, DSL009_S06_ARuleReadsItsOwnTasksArtifact) {
 }
 
 TEST_F(CxxRulesTest, DSL009_AFieldTypeInATasksExportIsAnError) {
-    write("lib/jolt.build", "task lib {\n  use rule.cxx.library\n  sources = []\n  export headers { incpaths: list<path> = [\"include\"] }\n}\n");
+    write("lib/jolt.build", "task lib {\n  use rule.cxx.library\n  cxx.sources = []\n  export headers { incpaths: list<path> = [\"include\"] }\n}\n");
     auto r = run({"lib"}, false);
     EXPECT_EQ(r.exit_code, 1);
     EXPECT_NE(errors(r).find("lib/jolt.build:4:"), std::string::npos) << errors(r);
@@ -319,20 +348,20 @@ namespace {
 void sharedChain(const std::function<void(const std::string&, const std::string&)>& write) {
     write("util/jolt.build", R"(task util {
   use rule.cxx.library
-  requires = [net]
-  sources  = ["util.cpp"]
-  headers  = ["util.h"]
-  shared   = true
+  requires    = [net]
+  cxx.sources = ["util.cpp"]
+  cxx.headers = ["util.h"]
+  cxx.shared  = true
   export headers { incpaths = ["."] }
 }
 )");
     write("util/util.cpp", "#include \"util.h\"\n#include \"net.h\"\nint util() { return net() + 2; }\n");
     write("net/jolt.build", R"(task net {
   use rule.cxx.library
-  requires = [zip]
-  sources  = ["net.cpp"]
-  headers  = ["net.h"]
-  shared   = true
+  requires    = [zip]
+  cxx.sources = ["net.cpp"]
+  cxx.headers = ["net.h"]
+  cxx.shared  = true
   export headers { incpaths = ["."] }
 }
 )");
@@ -340,9 +369,9 @@ void sharedChain(const std::function<void(const std::string&, const std::string&
     write("net/net.cpp", "#include \"net.h\"\n#include \"zip.h\"\nint net() { return zip() + 30; }\n");
     write("zip/jolt.build", R"(task zip {
   use rule.cxx.library
-  sources = ["zip.cpp"]
-  headers = ["zip.h"]
-  shared  = true
+  cxx.sources = ["zip.cpp"]
+  cxx.headers = ["zip.h"]
+  cxx.shared  = true
   export headers { incpaths = ["."] }
 }
 )");
@@ -396,10 +425,10 @@ TEST_F(CxxRulesTest, CXX002_S09_ASharedLibraryNamesWhatItNeedsAtRunTime) {
 TEST_F(CxxRulesTest, CXX002_S08_ASharedLibraryHidesItsStaticDependencies) {
     write("util/jolt.build", R"(task util {
   use rule.cxx.library
-  requires = [base]
-  sources  = ["util.cpp"]
-  headers  = ["util.h"]
-  shared   = true
+  requires    = [base]
+  cxx.sources = ["util.cpp"]
+  cxx.headers = ["util.h"]
+  cxx.shared  = true
   export headers { incpaths = ["."] }
 }
 )");
@@ -416,7 +445,7 @@ namespace {
 
 // A library whose source embeds __FILE__ and is compiled with debug info.
 void fileLib(const std::function<void(const std::string&, const std::string&)>& write) {
-    write("lib/jolt.build", "task lib {\n  use rule.cxx.library\n  sources = [\"a.cpp\"]\n}\n");
+    write("lib/jolt.build", "task lib {\n  use rule.cxx.library\n  cxx.sources = [\"a.cpp\"]\n}\n");
     write("lib/a.cpp", "const char* where() { return __FILE__; }\n");
 }
 
@@ -479,7 +508,7 @@ rule where {
 
 TEST_F(CxxRulesTest, CXX001_S03_DependencyPathsAreMappedToo) {
     write("lib/include/lib/lib.h", "#pragma once\ninline int twice(int x) { return 2 * x; }\nint a();\nint b();\n");
-    write("app/jolt.build", "task app {\n  use rule.cxx.executable\n  requires = [lib]\n  sources  = [\"main.cpp\"]\n}\n");
+    write("app/jolt.build", "task app {\n  use rule.cxx.executable\n  requires    = [lib]\n  cxx.sources = [\"main.cpp\"]\n}\n");
     write("app/main.cpp", "#include \"lib/lib.h\"\nint main() { return twice(a()) - 2; }\n");
     auto r = run({"app"}, true);
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
@@ -500,15 +529,15 @@ void zlibNet(const std::function<void(const std::string&, const std::string&)>& 
     write("build/rules/system.rules", "syslib zlib { libs = " + libs + " }\n");
     write("net/jolt.build", R"(task net {
   use rule.cxx.library
-  requires = [syslib.zlib]
-  sources  = ["net.cpp"]
-  headers  = ["net.h"]
+  requires    = [syslib.zlib]
+  cxx.sources = ["net.cpp"]
+  cxx.headers = ["net.h"]
   export headers { incpaths = ["."] }
 }
 )");
     write("net/net.h", "#pragma once\nconst char* net();\n");
     write("net/net.cpp", "#include \"net.h\"\n#include <zlib.h>\nconst char* net() { return zlibVersion(); }\n");
-    write("app/jolt.build", "task app {\n  use rule.cxx.executable\n  requires = [net]\n  sources  = [\"main.cpp\"]\n}\n");
+    write("app/jolt.build", "task app {\n  use rule.cxx.executable\n  requires    = [net]\n  cxx.sources = [\"main.cpp\"]\n}\n");
     write("app/main.cpp", "#include <cstdio>\n#include \"net.h\"\nint main() { std::printf(\"%s\\n\", net()[0] ? \"zlib\" : \"none\"); }\n");
 }
 
@@ -548,7 +577,7 @@ TEST_F(CxxRulesTest, DSL018_S02_OnlyTheLinkIsFingerprintedByTheSystemLibrary) {
 
 TEST_F(CxxRulesTest, DSL018_S03_RequiringAnUndefinedSystemLibraryIsAnError) {
     zlibNet([this](const std::string& r, const std::string& t) { write(r, t); });
-    write("net/jolt.build", "task net {\n  use rule.cxx.library\n  requires = [syslib.libfoo]\n  sources  = [\"net.cpp\"]\n}\n");
+    write("net/jolt.build", "task net {\n  use rule.cxx.library\n  requires    = [syslib.libfoo]\n  cxx.sources = [\"net.cpp\"]\n}\n");
     auto r = run({"net"}, false);
     EXPECT_EQ(r.exit_code, 1);
     EXPECT_NE(errors(r).find("net/jolt.build:3:"), std::string::npos) << errors(r);
@@ -575,15 +604,15 @@ TEST_F(CxxRulesTest, DSL018_S05_TwoDefinitionsOfOneSystemLibraryAreAnError) {
 }
 
 TEST_F(CxxRulesTest, CXX003_AnExecutableOfADottedTaskNameIsItsProgram) {
-    write("app/jolt.build", "task my.app {\n  use rule.cxx.executable\n  requires = [util]\n  sources  = [\"main.cpp\"]\n}\n");
+    write("app/jolt.build", "task my.app {\n  use rule.cxx.executable\n  requires    = [util]\n  cxx.sources = [\"main.cpp\"]\n}\n");
     auto r = run({"my.app"}, true);
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
     EXPECT_EQ(runProgram(ws / ".jolt/out/linux-amd64-gcc/my.app/bin/my.app"), "42\n");
 }
 
 TEST_F(CxxRulesTest, DSL004_S06_ADottedTaskNameIsRequiredAndBuiltByItsFullName) {
-    write("lib/jolt.build", "task jolt.lib {\n  use rule.cxx.library\n  sources = glob(\"src/*.cpp\")\n  headers = glob(\"include/**/*.h\")\n  export headers { incpaths = [\"include\"] }\n}\n");
-    write("app/jolt.build", "task jolt.cli {\n  use rule.cxx.executable\n  requires = [jolt.lib]\n  sources  = [\"main.cpp\"]\n}\n");
+    write("lib/jolt.build", "task jolt.lib {\n  use rule.cxx.library\n  cxx.sources = glob(\"src/*.cpp\")\n  cxx.headers = glob(\"include/**/*.h\")\n  export headers { incpaths = [\"include\"] }\n}\n");
+    write("app/jolt.build", "task jolt.cli {\n  use rule.cxx.executable\n  requires    = [jolt.lib]\n  cxx.sources = [\"main.cpp\"]\n}\n");
     write("app/main.cpp", "#include \"lib/lib.h\"\nint main() { return a() - 1; }\n");
     auto r = run({"jolt.cli"}, true);
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
@@ -592,14 +621,14 @@ TEST_F(CxxRulesTest, DSL004_S06_ADottedTaskNameIsRequiredAndBuiltByItsFullName) 
 }
 
 TEST_F(CxxRulesTest, CXX003_S06_AnExecutableCanBeNamedApartFromItsTask) {
-    write("app/jolt.build", "task jolt.cli {\n  use rule.cxx.executable\n  requires = [util]\n  sources  = [\"main.cpp\"]\n  name     = \"jolt\"\n}\n");
+    write("app/jolt.build", "task jolt.cli {\n  use rule.cxx.executable\n  requires    = [util]\n  cxx.sources = [\"main.cpp\"]\n  cxx.name    = \"jolt\"\n}\n");
     auto r = run({"jolt.cli"}, true);
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
     EXPECT_EQ(runProgram(ws / ".jolt/out/linux-amd64-gcc/jolt.cli/bin/jolt"), "42\n");
 }
 
 TEST_F(CxxRulesTest, CXX002_S10_ALibraryCanBeNamedApartFromItsTask) {
-    write("lib/jolt.build", "task jolt.lib {\n  use rule.cxx.library\n  sources  = glob(\"src/*.cpp\")\n  headers  = glob(\"include/**/*.h\")\n  incpaths = [\"include\"]\n  name     = \"jolt\"\n}\n");
+    write("lib/jolt.build", "task jolt.lib {\n  use rule.cxx.library\n  cxx.sources  = glob(\"src/*.cpp\")\n  cxx.headers  = glob(\"include/**/*.h\")\n  cxx.incpaths = [\"include\"]\n  cxx.name     = \"jolt\"\n}\n");
     auto r = run({"jolt.lib"}, true);
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
     EXPECT_TRUE(fs::is_regular_file(ws / ".jolt/out/linux-amd64-gcc/jolt.lib/archive/libjolt.a"));

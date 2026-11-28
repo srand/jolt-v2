@@ -15,14 +15,14 @@ namespace {
 
 const char* netBuild = R"(task net {
   use rule.cxx.library
-  sources = glob("src/**/*.cpp")
-  defines = ["NET_STATIC"]
+  cxx.sources = glob("src/**/*.cpp")
+  cxx.defines = ["NET_STATIC"]
 
   file "src/fast_path.cpp" {
-    defines  += ["NET_FAST"]
-    cxxflags += ["-O3"]
+    cxx.defines += ["NET_FAST"]
+    cxx.flags   += ["-O3"]
   }
-  file "src/legacy/*.cpp" { defines += ["LEGACY_API"] }
+  file "src/legacy/*.cpp" { cxx.defines += ["LEGACY_API"] }
 }
 )";
 
@@ -155,7 +155,7 @@ TEST_F(PerFileTest, DSL012_S03_APerFileChangeOnlyChangesThatFilesFingerprint) {
 
 TEST_F(PerFileTest, DSL012_S04_SeveralMatchingBlocksApplyInWrittenOrder) {
     std::string text = netBuild;
-    text.insert(text.rfind("}"), "  file \"src/legacy/old.cpp\" { defines = [\"ONLY_OLD\"] }\n");
+    text.insert(text.rfind("}"), "  file \"src/legacy/old.cpp\" { cxx.defines = [\"ONLY_OLD\"] }\n");
     write("net/jolt.build", text);
     auto r = run({"net"});
     ASSERT_EQ(r.exit_code, 0) << errors(r);
@@ -167,7 +167,7 @@ TEST_F(PerFileTest, DSL012_S04_SeveralMatchingBlocksApplyInWrittenOrder) {
 
 TEST_F(PerFileTest, DSL012_S05_APatternThatMatchesNoSourceIsAnError) {
     std::string text = netBuild;
-    text.insert(text.rfind("}"), "  file \"src/fastpath.cpp\" { defines += [\"X\"] }\n");
+    text.insert(text.rfind("}"), "  file \"src/fastpath.cpp\" { cxx.defines += [\"X\"] }\n");
     write("net/jolt.build", text);
     auto r = run({"net"});
     EXPECT_EQ(r.exit_code, 1);
@@ -193,15 +193,15 @@ TEST_F(PerFileTest, DSL012_S07_GeneratedFilesCanBeMatched) {
     outputs = ["a.pb.cc"]
     run     = ["gen"]
   }
-  provides sources += outputs(".pb.cc")
+  provides cxx.sources += outputs(".pb.cc")
 }
 )");
     write("api/jolt.build", R"(task api {
   use rule.gen
   use rule.cxx.library
-  sources = []
+  cxx.sources = []
 
-  file "*.pb.cc" { cxxflags += ["-Wno-unused"] }
+  file "*.pb.cc" { cxx.flags += ["-Wno-unused"] }
 }
 )");
     auto r = run({"api"});

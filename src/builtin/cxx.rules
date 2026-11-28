@@ -1,73 +1,74 @@
 # The builtin C/C++ rules (CXX-002, CXX-003), over the primitives cxx.compile,
-# cxx.archive and cxx.link (CXX-004).
+# cxx.archive and cxx.link (CXX-004). Their params are prefixed with cxx.
+# (DSL-008).
 
 rule cxx.library {
-  param sources: list<path>
-  param headers: list<path> = []
-  param incpaths: list<path> = [] per_file
-  param defines: list<string> = [] per_file
-  param cflags: list<string> = [] per_file
-  param cxxflags: list<string> = [] per_file
-  param language: string in ["", "c", "c++", "asm"] = "" per_file
-  param c_std: string in ["c11", "c17", "c23"] = "c17"
-  param cxx_std: string in ["c++17", "c++20", "c++23", "c++26"] = "c++20"
-  param optimize: string in ["none", "debug", "speed", "size"] = "debug"
-  param debug_info: bool = true
-  param warnings: string in ["default", "all", "error"] = "default"
-  param shared: bool = false
-  param visibility: string in ["default", "hidden"] = "default"
-  param ldflags: list<string> = []
-  param libs: list<string> = []
-  param name: string = ""
+  param cxx.sources: list<path>
+  param cxx.headers: list<path> = []
+  param cxx.incpaths: list<path> = [] per_file
+  param cxx.defines: list<string> = [] per_file
+  param cxx.cflags: list<string> = [] per_file
+  param cxx.flags: list<string> = [] per_file
+  param cxx.language: string in ["", "c", "c++", "asm"] = "" per_file
+  param cxx.c_std: string in ["c11", "c17", "c23"] = "c17"
+  param cxx.std: string in ["c++17", "c++20", "c++23", "c++26"] = "c++20"
+  param cxx.optimize: string in ["none", "debug", "speed", "size"] = "debug"
+  param cxx.debug_info: bool = true
+  param cxx.warnings: string in ["default", "all", "error"] = "default"
+  param cxx.shared: bool = false
+  param cxx.visibility: string in ["default", "hidden"] = "default"
+  param cxx.ldflags: list<string> = []
+  param cxx.libs: list<string> = []
+  param cxx.name: string = ""
 
   export headers {
-    files: list<path>     = headers
+    files: list<path>     = cxx.headers
     incpaths: list<path>  = []
     defines: list<string> = []
   }
 
-  for each s in sources {
+  for each s in cxx.sources {
     job cxx.compile {
       source     = s
-      language   = language
-      std        = language == "c" || language == "" && s.ext == ".c" ? c_std : cxx_std
-      optimize   = optimize
-      debug_info = debug_info
-      warnings   = warnings
-      pic        = shared
-      visibility = visibility
-      defines    = defines + deps.headers.defines
-      incpaths   = incpaths + exports.headers.incpaths + deps.headers.incpaths
-      flags      = language == "c" || language == "" && s.ext == ".c" ? cflags : language == "asm" || language == "" && (s.ext == ".S" || s.ext == ".s") ? [] : cxxflags
+      language   = cxx.language
+      std        = cxx.language == "c" || cxx.language == "" && s.ext == ".c" ? cxx.c_std : cxx.std
+      optimize   = cxx.optimize
+      debug_info = cxx.debug_info
+      warnings   = cxx.warnings
+      pic        = cxx.shared
+      visibility = cxx.visibility
+      defines    = cxx.defines + deps.headers.defines
+      incpaths   = cxx.incpaths + exports.headers.incpaths + deps.headers.incpaths
+      flags      = cxx.language == "c" || cxx.language == "" && s.ext == ".c" ? cxx.cflags : cxx.language == "asm" || cxx.language == "" && (s.ext == ".S" || s.ext == ".s") ? [] : cxx.flags
     }
   }
 
-  switch shared {
+  switch cxx.shared {
     case false {
       job cxx.archive {
         objects = outputs(".o")
-        name    = name
+        name    = cxx.name
       }
       export archive {
         files = outputs(".a")
-        libs  = libs
+        libs  = cxx.libs
       }
     }
     case true {
       job cxx.link {
         type        = "shared"
-        name        = name
+        name        = cxx.name
         objects     = outputs(".o")
         archives    = deps.archive.files
         shared_libs = deps.shared.files
         runtime     = deps.shared.runtime
-        libs        = unique(libs + deps.archive.libs + deps.shared.libs)
-        ldflags     = ldflags
-        debug_info  = debug_info
+        libs        = unique(cxx.libs + deps.archive.libs + deps.shared.libs)
+        ldflags     = cxx.ldflags
+        debug_info  = cxx.debug_info
       }
       export shared {
         files   = outputs(".so") + outputs(".dylib")
-        libs    = libs
+        libs    = cxx.libs
         runtime = unique(deps.shared.files + deps.shared.runtime)
       }
     }
@@ -75,45 +76,45 @@ rule cxx.library {
 }
 
 rule cxx.executable {
-  param sources: list<path>
-  param headers: list<path> = []
-  param incpaths: list<path> = [] per_file
-  param defines: list<string> = [] per_file
-  param cflags: list<string> = [] per_file
-  param cxxflags: list<string> = [] per_file
-  param language: string in ["", "c", "c++", "asm"] = "" per_file
-  param c_std: string in ["c11", "c17", "c23"] = "c17"
-  param cxx_std: string in ["c++17", "c++20", "c++23", "c++26"] = "c++20"
-  param optimize: string in ["none", "debug", "speed", "size"] = "debug"
-  param debug_info: bool = true
-  param warnings: string in ["default", "all", "error"] = "default"
-  param ldflags: list<string> = []
-  param libs: list<string> = []
-  param name: string = ""
+  param cxx.sources: list<path>
+  param cxx.headers: list<path> = []
+  param cxx.incpaths: list<path> = [] per_file
+  param cxx.defines: list<string> = [] per_file
+  param cxx.cflags: list<string> = [] per_file
+  param cxx.flags: list<string> = [] per_file
+  param cxx.language: string in ["", "c", "c++", "asm"] = "" per_file
+  param cxx.c_std: string in ["c11", "c17", "c23"] = "c17"
+  param cxx.std: string in ["c++17", "c++20", "c++23", "c++26"] = "c++20"
+  param cxx.optimize: string in ["none", "debug", "speed", "size"] = "debug"
+  param cxx.debug_info: bool = true
+  param cxx.warnings: string in ["default", "all", "error"] = "default"
+  param cxx.ldflags: list<string> = []
+  param cxx.libs: list<string> = []
+  param cxx.name: string = ""
 
-  for each s in sources {
+  for each s in cxx.sources {
     job cxx.compile {
       source     = s
-      language   = language
-      std        = language == "c" || language == "" && s.ext == ".c" ? c_std : cxx_std
-      optimize   = optimize
-      debug_info = debug_info
-      warnings   = warnings
-      defines    = defines + deps.headers.defines
-      incpaths   = incpaths + deps.headers.incpaths
-      flags      = language == "c" || language == "" && s.ext == ".c" ? cflags : language == "asm" || language == "" && (s.ext == ".S" || s.ext == ".s") ? [] : cxxflags
+      language   = cxx.language
+      std        = cxx.language == "c" || cxx.language == "" && s.ext == ".c" ? cxx.c_std : cxx.std
+      optimize   = cxx.optimize
+      debug_info = cxx.debug_info
+      warnings   = cxx.warnings
+      defines    = cxx.defines + deps.headers.defines
+      incpaths   = cxx.incpaths + deps.headers.incpaths
+      flags      = cxx.language == "c" || cxx.language == "" && s.ext == ".c" ? cxx.cflags : cxx.language == "asm" || cxx.language == "" && (s.ext == ".S" || s.ext == ".s") ? [] : cxx.flags
     }
   }
 
   job cxx.link {
-    name        = name
+    name        = cxx.name
     objects     = outputs(".o")
     archives    = deps.archive.files
     shared_libs = deps.shared.files
     runtime     = deps.shared.runtime
-    libs        = unique(libs + deps.archive.libs + deps.shared.libs)
-    ldflags     = ldflags
-    debug_info  = debug_info
+    libs        = unique(cxx.libs + deps.archive.libs + deps.shared.libs)
+    ldflags     = cxx.ldflags
+    debug_info  = cxx.debug_info
   }
   export bin {
     program = [for o in outputs("") if o.ext != ".o" && o.ext != ".obj": o]

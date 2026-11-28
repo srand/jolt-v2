@@ -439,7 +439,8 @@ std::optional<std::string> unzip(Unpacker& u, const fs::path& file) {
 
 const std::vector<FieldDecl>& Fields() { return fields; }
 
-std::variant<Job, FieldError> Check(const cxx::FieldValues& f, const std::string& task) {
+std::variant<Job, FieldError> Check(const cxx::FieldValues& f, const std::string& task, const std::function<std::string(const std::string&)>& names) {
+    auto n = [&](const std::string& field) { return names ? names(field) : field; };
     auto get = [&](const char* name, std::string fallback = {}) {
         auto it = f.find(name);
         return it == f.end() ? fallback : it->second.Plain();
@@ -455,9 +456,9 @@ std::variant<Job, FieldError> Check(const cxx::FieldValues& f, const std::string
     auto in = [&](std::string what) { return std::format("the task \"{}\": {}", task, what); };
 
     auto u = httpURL(j.url);
-    if (!u) return FieldError{"url", in(std::format("url \"{}\" isn't an absolute http:// or https:// URL", j.url))};
+    if (!u) return FieldError{"url", in(std::format("{} \"{}\" isn't an absolute http:// or https:// URL", n("url"), j.url))};
     bool hexOnly = j.sha256.size() == 64 && std::all_of(j.sha256.begin(), j.sha256.end(), [](char c) { return std::isdigit(static_cast<unsigned char>(c)) || (c >= 'a' && c <= 'f'); });
-    if (!hexOnly) return FieldError{"sha256", in(std::format("sha256 \"{}\" isn't 64 lower-case hexadecimal characters", j.sha256))};
+    if (!hexOnly) return FieldError{"sha256", in(std::format("{} \"{}\" isn't 64 lower-case hexadecimal characters", n("sha256"), j.sha256))};
     if (auto it = f.find("headers"); it != f.end()) {
         for (const auto& [name, v] : it->second.entries) {
             std::string l = lower(name);
@@ -468,8 +469,8 @@ std::variant<Job, FieldError> Check(const cxx::FieldValues& f, const std::string
         }
     }
     if (!j.body.empty() && j.method == "GET") return FieldError{"body", in("a GET request has no body")};
-    if (j.strip < 0) return FieldError{"strip", in(std::format("strip can't be negative ({})", j.strip))};
-    if (j.strip != 0 && !j.extract) return FieldError{"strip", in("strip applies only when the file is unpacked (extract = true)")};
+    if (j.strip < 0) return FieldError{"strip", in(std::format("{} can't be negative ({})", n("strip"), j.strip))};
+    if (j.strip != 0 && !j.extract) return FieldError{"strip", in(std::format("{} applies only when the file is unpacked ({} = true)", n("strip"), n("extract")))};
     auto given = f.find("filename");
     if (given != f.end() && !given->second.Plain().empty()) {
         j.filename = given->second.Plain();
@@ -477,15 +478,15 @@ std::variant<Job, FieldError> Check(const cxx::FieldValues& f, const std::string
         // The last segment of url's path.
         std::string path = u->Path.str();
         j.filename = path.substr(path.rfind('/') == std::string::npos ? 0 : path.rfind('/') + 1);
-        if (j.filename.empty()) return FieldError{"filename", in(std::format("the url \"{}\" names no file; set filename", j.url))};
+        if (j.filename.empty()) return FieldError{"filename", in(std::format("the {} \"{}\" names no file; set {}", n("url"), j.url, n("filename")))};
     }
     if (j.filename == "." || j.filename == ".." || j.filename.find_first_of("/\\") != std::string::npos) {
-        return FieldError{"filename", in(std::format("filename \"{}\" isn't one file name", j.filename))};
+        return FieldError{"filename", in(std::format("{} \"{}\" isn't one file name", n("filename"), j.filename))};
     }
     if (j.extract && formatOf(j.filename) == Format::none) {
         return FieldError{"filename", in(std::format("the file \"{}\" can't be unpacked: it doesn't end with .tar, .tar.gz, .tgz or .zip; "
-                                                     "set extract = false to keep it as it is",
-                                                     j.filename))};
+                                                     "set {} = false to keep it as it is",
+                                                     j.filename, n("extract")))};
     }
     return j;
 }

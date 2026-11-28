@@ -44,8 +44,8 @@ config windows-amd64-msvc {
 
 const char* miniBuild = R"(task mini {
   use rule.cmake.native
-  srcdir = "src"
-  libs   = ["mini"]
+  cmake.srcdir = "src"
+  cmake.libs   = ["mini"]
 }
 )";
 
@@ -254,7 +254,7 @@ TEST_F(CMakeNativeTest, CMAKE002_S02_AChangedSourceRecompilesOnlyItself) {
 
 TEST_F(CMakeNativeTest, CMAKE002_S03_ConfiguringAgainKeepsUnchangedEdgesCached) {
     ASSERT_EQ(run({"mini@linux-amd64-gcc"}).exit_code, 0) << printed;
-    write("third_party/mini/jolt.build", "task mini {\n  use rule.cmake.native\n  srcdir  = \"src\"\n  options = [\"MINI_UNUSED=1\"]\n  libs    = [\"mini\"]\n}\n");
+    write("third_party/mini/jolt.build", "task mini {\n  use rule.cmake.native\n  cmake.srcdir  = \"src\"\n  cmake.options = [\"MINI_UNUSED=1\"]\n  cmake.libs    = [\"mini\"]\n}\n");
     auto r = run({"mini@linux-amd64-gcc"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
     EXPECT_TRUE(ran(r, inst + " cmake.configure build/")) << printed;
@@ -285,7 +285,7 @@ TEST_F(CMakeNativeTest, CMAKE002_S05_AFailingEdgeNamesTheJobAndTheEdge) {
 
 TEST_F(CMakeNativeTest, CMAKE002_S06_ACustomCommandRunsADeclaredHostProgram) {
     if (!pythonProject()) GTEST_SKIP() << "python3 isn't on PATH";
-    write("third_party/mini/jolt.build", "task mini {\n  use rule.cmake.native\n  srcdir = \"src\"\n  libs   = [\"mini\"]\n  hosts  = [\"python3\"]\n}\n");
+    write("third_party/mini/jolt.build", "task mini {\n  use rule.cmake.native\n  cmake.srcdir = \"src\"\n  cmake.libs   = [\"mini\"]\n  cmake.hosts  = [\"python3\"]\n}\n");
     auto r = run({"mini@linux-amd64-gcc"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
     EXPECT_TRUE(ran(r, edge("gen.h"))) << printed;
@@ -361,9 +361,9 @@ TEST_F(CMakeNativeTest, CMAKE002_S10_TwoWorkspacesGiveTheSameJobsAndOutputs) {
 
 TEST_F(CMakeNativeTest, CMAKE002_S11_ADownloadedSourceTreeIsBuiltAsEdges) {
     auto [url, sha] = serve("mini-1.0.tar.gz", tarGzOf(ws / "third_party/mini/src", "mini-1.0"));
-    write("third_party/mini/jolt.build", "task mini_src {\n  use rule.http.get\n  url    = \"" + url + "\"\n  sha256 = \"" + sha +
-                                             "\"\n  strip  = 1\n}\n\ntask mini {\n  use rule.cmake.native\n  requires = [mini_src]\n"
-                                             "  srcdir   = mini_src.download.dir\n  libs     = [\"mini\"]\n}\n");
+    write("third_party/mini/jolt.build", "task mini_src {\n  use rule.http.get\n  http.url    = \"" + url + "\"\n  http.sha256 = \"" + sha +
+                                             "\"\n  http.strip  = 1\n}\n\ntask mini {\n  use rule.cmake.native\n  requires     = [mini_src]\n"
+                                             "  cmake.srcdir = mini_src.download.dir\n  cmake.libs   = [\"mini\"]\n}\n");
     fs::remove_all(ws / "third_party/mini/src");
     auto r = run({"mini@linux-amd64-gcc"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
@@ -413,7 +413,7 @@ TEST_F(CMakeNativeIntegrationTest, CMAKE002_ASecondBuildRunsNoJob) {
 }
 
 TEST_F(CMakeNativeIntegrationTest, CMAKE002_AnExecutableLinksTheInstalledLibrary) {
-    write("app/jolt.build", "task app {\n  use rule.cxx.executable\n  requires = [mini]\n  sources  = [\"main.c\"]\n}\n");
+    write("app/jolt.build", "task app {\n  use rule.cxx.executable\n  requires    = [mini]\n  cxx.sources = [\"main.c\"]\n}\n");
     write("app/main.c", "#include <stdio.h>\n#include <mini.h>\nint main(void) { printf(\"%d\\n\", mini_a() + mini_b()); return 0; }\n");
     auto r = run({"app"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;

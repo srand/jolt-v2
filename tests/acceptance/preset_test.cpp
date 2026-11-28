@@ -17,22 +17,22 @@ namespace fs = std::filesystem;
 namespace {
 
 const char* rootBuild = R"(preset jolt.cxx {
-  cxx_std  = "c++26"
-  optimize = "speed"
-  cxxflags = ["-freflection"]
+  cxx.std      = "c++26"
+  cxx.optimize = "speed"
+  cxx.flags    = ["-freflection"]
 }
 
 task jolt.lib {
   use rule.cxx.library
   use preset.jolt.cxx
-  sources = ["a.cpp"]
+  cxx.sources = ["a.cpp"]
 }
 
 task jolt.cli {
   use rule.cxx.executable
   use preset.jolt.cxx
-  sources   = ["main.cpp"]
-  cxxflags += ["-pedantic"]
+  cxx.sources = ["main.cpp"]
+  cxx.flags  += ["-pedantic"]
 }
 )";
 
@@ -118,7 +118,7 @@ TEST_F(PresetTest, DSL020_S02_ATasksOwnValuesReplaceOrAppendToThePresets) {
     auto r = evaluate({"jolt.cli"});
     ASSERT_EQ(r.exit_code, 0) << errors(r);
     EXPECT_EQ(strings(compileField(r, "jolt.cli@linux-amd64-gcc", "main.cpp", "flags")), (std::vector<std::string>{"-freflection", "-pedantic"}));
-    write("jolt.build", std::string(rootBuild) + "\ntask jolt.o0 {\n  use rule.cxx.library\n  use preset.jolt.cxx\n  sources  = [\"a.cpp\"]\n  optimize = \"none\"\n}\n");
+    write("jolt.build", std::string(rootBuild) + "\ntask jolt.o0 {\n  use rule.cxx.library\n  use preset.jolt.cxx\n  cxx.sources  = [\"a.cpp\"]\n  cxx.optimize = \"none\"\n}\n");
     auto o = evaluate({"jolt.o0"});
     ASSERT_EQ(o.exit_code, 0) << errors(o);
     EXPECT_EQ(compileField(o, "jolt.o0@linux-amd64-gcc", "a.cpp", "optimize").Plain(), "none");
@@ -165,9 +165,9 @@ TEST_F(PresetTest, DSL020_S04_ChangingAPresetRebuildsTheTasksThatUseIt) {
 
 TEST_F(PresetTest, DSL020_S05_APresetUsedFromAnotherDirectoryKeepsItsPaths) {
     std::string text = rootBuild;
-    text.replace(text.find("  cxxflags = [\"-freflection\"]\n"), 30, "  cxxflags = [\"-freflection\"]\n  incpaths = [\"include\"]\n");
+    text.insert(text.find("}\n"), "  cxx.incpaths = [\"include\"]\n");
     write("jolt.build", text);
-    write("third_party/jolt.build", "task gopp {\n  use rule.cxx.library\n  use preset.jolt.cxx\n  sources = [\"g.cpp\"]\n}\n");
+    write("third_party/jolt.build", "task gopp {\n  use rule.cxx.library\n  use preset.jolt.cxx\n  cxx.sources = [\"g.cpp\"]\n}\n");
     write("third_party/g.cpp", "int g() { return 0; }\n");
     auto r = evaluate({"gopp"});
     ASSERT_EQ(r.exit_code, 0) << errors(r);
@@ -178,8 +178,8 @@ TEST_F(PresetTest, DSL020_S05_APresetUsedFromAnotherDirectoryKeepsItsPaths) {
 
 TEST_F(PresetTest, DSL020_S06_PresetsApplyInOrderAndCanUsePresets) {
     std::string text = rootBuild;
-    text.insert(text.find("task jolt.lib"), "preset jolt.strict {\n  use preset.jolt.cxx\n  cxxflags += [\"-Werror\"]\n}\n\n");
-    text.replace(text.find("use preset.jolt.cxx\n  sources = [\"a.cpp\"]"), 19, "use preset.jolt.strict");
+    text.insert(text.find("task jolt.lib"), "preset jolt.strict {\n  use preset.jolt.cxx\n  cxx.flags += [\"-Werror\"]\n}\n\n");
+    text.replace(text.find("use preset.jolt.cxx\n  cxx.sources = [\"a.cpp\"]"), 19, "use preset.jolt.strict");
     write("jolt.build", text);
     auto r = evaluate({"jolt.lib"});
     ASSERT_EQ(r.exit_code, 0) << errors(r);
@@ -189,7 +189,7 @@ TEST_F(PresetTest, DSL020_S06_PresetsApplyInOrderAndCanUsePresets) {
 
 TEST_F(PresetTest, DSL020_S07_AnUnknownPresetIsAnError) {
     std::string text = rootBuild;
-    text.replace(text.find("use preset.jolt.cxx\n  sources = [\"a.cpp\"]"), 19, "use preset.jolt.cxxx");
+    text.replace(text.find("use preset.jolt.cxx\n  cxx.sources = [\"a.cpp\"]"), 19, "use preset.jolt.cxxx");
     write("jolt.build", text);
     auto r = evaluate({"jolt.lib"});
     EXPECT_NE(r.exit_code, 0);
@@ -198,7 +198,7 @@ TEST_F(PresetTest, DSL020_S07_AnUnknownPresetIsAnError) {
 }
 
 TEST_F(PresetTest, DSL020_S08_TwoPresetsWithTheSameNameAreAnError) {
-    write("lib/jolt.build", "preset jolt.cxx {\n  optimize = \"size\"\n}\n");
+    write("lib/jolt.build", "preset jolt.cxx {\n  cxx.optimize = \"size\"\n}\n");
     auto r = evaluate({"jolt.lib"});
     EXPECT_NE(r.exit_code, 0);
     EXPECT_NE(errors(r).find("jolt.build line 1"), std::string::npos) << errors(r);
@@ -207,7 +207,7 @@ TEST_F(PresetTest, DSL020_S08_TwoPresetsWithTheSameNameAreAnError) {
 
 TEST_F(PresetTest, DSL020_S09_APresetValueNoRuleOfTheTaskDeclaresIsIgnored) {
     std::string text = rootBuild;
-    text.replace(text.find("  cxxflags = [\"-freflection\"]\n"), 30, "  cxxflags = [\"-freflection\"]\n  cxx_sdt  = \"c++23\"\n");
+    text.insert(text.find("}\n"), "  cxx_sdt      = \"c++23\"\n");
     write("jolt.build", text);
     auto r = evaluate({"jolt.lib"});
     ASSERT_EQ(r.exit_code, 0) << errors(r);
@@ -216,7 +216,7 @@ TEST_F(PresetTest, DSL020_S09_APresetValueNoRuleOfTheTaskDeclaresIsIgnored) {
 
 TEST_F(PresetTest, DSL020_S10_APresetHoldsOnlyValues) {
     std::string text = rootBuild;
-    text.insert(text.find("  cxx_std"), "  use rule.cxx.library\n");
+    text.insert(text.find("  cxx.std"), "  use rule.cxx.library\n");
     write("jolt.build", text);
     auto r = evaluate({"jolt.lib"});
     EXPECT_NE(r.exit_code, 0);
@@ -226,7 +226,7 @@ TEST_F(PresetTest, DSL020_S10_APresetHoldsOnlyValues) {
 
 TEST_F(PresetTest, DSL020_ACycleOfPresetsIsAnError) {
     write("jolt.build", std::string(rootBuild) + "\npreset a {\n  use preset.b\n}\n\npreset b {\n  use preset.a\n}\n\n"
-                                                 "task c {\n  use rule.cxx.library\n  use preset.a\n  sources = [\"a.cpp\"]\n}\n");
+                                                 "task c {\n  use rule.cxx.library\n  use preset.a\n  cxx.sources = [\"a.cpp\"]\n}\n");
     auto r = evaluate({"c"});
     EXPECT_NE(r.exit_code, 0);
     EXPECT_NE(errors(r).find("a cycle of presets"), std::string::npos) << errors(r);
@@ -240,9 +240,9 @@ TEST_F(PresetTest, DSL020_AnInheritingTaskGetsItsBasesPresetValues) {
 }
 
 TEST_F(PresetTest, DSL020_AComponentAndAClassTaskBlockApplyPresets) {
-    write("rules/lib.classes", "class lib {\n  param sources: list<path>\n\n  task ${name} {\n    use rule.cxx.library\n    sources = sources\n  }\n\n"
-                               "  task ${name}.fast {\n    use rule.cxx.library\n    use preset.fast\n    sources = sources\n  }\n}\n");
-    write("comp/jolt.build", "preset fast {\n  optimize = \"speed\"\n}\n\ncomponent net {\n  use class.lib\n  use preset.jolt.cxx\n  sources = [\"n.cpp\"]\n}\n");
+    write("rules/lib.classes", "class lib {\n  param sources: list<path>\n\n  task ${name} {\n    use rule.cxx.library\n    cxx.sources = sources\n  }\n\n"
+                               "  task ${name}.fast {\n    use rule.cxx.library\n    use preset.fast\n    cxx.sources = sources\n  }\n}\n");
+    write("comp/jolt.build", "preset fast {\n  cxx.optimize = \"speed\"\n}\n\ncomponent net {\n  use class.lib\n  use preset.jolt.cxx\n  sources = [\"n.cpp\"]\n}\n");
     write("comp/n.cpp", "int n() { return 0; }\n");
     auto r = evaluate({"net", "net.fast"});
     ASSERT_EQ(r.exit_code, 0) << errors(r);
@@ -251,7 +251,7 @@ TEST_F(PresetTest, DSL020_AComponentAndAClassTaskBlockApplyPresets) {
 }
 
 TEST_F(PresetTest, DSL020_APresetInATasksSwitchAppliesWhereTheCaseDoes) {
-    write("jolt.build", std::string(rootBuild) + "\ntask s {\n  use rule.cxx.library\n  sources = [\"a.cpp\"]\n  switch config.os {\n    case \"linux\" {\n"
+    write("jolt.build", std::string(rootBuild) + "\ntask s {\n  use rule.cxx.library\n  cxx.sources = [\"a.cpp\"]\n  switch config.os {\n    case \"linux\" {\n"
                                                  "      use preset.jolt.cxx\n    }\n  }\n}\n");
     auto r = evaluate({"s"});
     ASSERT_EQ(r.exit_code, 0) << errors(r);

@@ -6,9 +6,9 @@ task greeting {
   use rule.proto.cxx
   protos = ["proto/greeting.proto"]
   use rule.cxx.library
-  sources = ["src/greeting.cpp"]
-  headers = ["include/greeting/greeting.h"]
-  libs    = ["pthread"]
+  cxx.sources = ["src/greeting.cpp"]
+  cxx.headers = ["include/greeting/greeting.h"]
+  cxx.libs    = ["pthread"]
 
   export headers {
     incpaths = ["include"]

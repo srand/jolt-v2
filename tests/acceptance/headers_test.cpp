@@ -56,8 +56,8 @@ rule plain {
 )");
         write("lib/jolt.build", R"(task lib {
   use rule.cxx.library
-  sources = ["a.cpp", "b.cpp"]
-  headers = ["x.h", "y.h"]
+  cxx.sources = ["a.cpp", "b.cpp"]
+  cxx.headers = ["x.h", "y.h"]
   export headers { incpaths = ["."] }
 }
 )");
@@ -144,7 +144,7 @@ TEST_F(HeadersTest, IDENT002_S01_EditingAHeaderRebuildsOnlyTheCompilesThatReadIt
 }
 
 TEST_F(HeadersTest, IDENT002_S02_EditingADependencysHeaderRebuildsOnlyItsIncluders) {
-    write("app/jolt.build", "task app {\n  use rule.cxx.library\n  requires = [lib]\n  sources  = [\"main.cpp\", \"util.cpp\"]\n}\n");
+    write("app/jolt.build", "task app {\n  use rule.cxx.library\n  requires    = [lib]\n  cxx.sources = [\"main.cpp\", \"util.cpp\"]\n}\n");
     write("app/main.cpp", "#include \"x.h\"\nint m() { return x; }\n");
     write("app/util.cpp", "int u() { return 0; }\n");
     ASSERT_EQ(run({"app"}).exit_code, 0) << printed;
@@ -158,7 +158,7 @@ TEST_F(HeadersTest, IDENT002_S02_EditingADependencysHeaderRebuildsOnlyItsInclude
 TEST_F(HeadersTest, IDENT002_S03_AddingACandidateHeaderRebuildsEveryCompileThatCanSeeIt) {
     ASSERT_EQ(run({"lib"}).exit_code, 0) << printed;
     write("lib/z.h", "#pragma once\n");
-    write("lib/jolt.build", "task lib {\n  use rule.cxx.library\n  sources = [\"a.cpp\", \"b.cpp\"]\n  headers = [\"x.h\", \"y.h\", \"z.h\"]\n  export headers { incpaths = [\".\"] }\n}\n");
+    write("lib/jolt.build", "task lib {\n  use rule.cxx.library\n  cxx.sources = [\"a.cpp\", \"b.cpp\"]\n  cxx.headers = [\"x.h\", \"y.h\", \"z.h\"]\n  export headers { incpaths = [\".\"] }\n}\n");
     auto r = run({"lib"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
     EXPECT_TRUE(compiled("lib", "a.cpp.o")) << printed;
@@ -166,14 +166,14 @@ TEST_F(HeadersTest, IDENT002_S03_AddingACandidateHeaderRebuildsEveryCompileThatC
 }
 
 TEST_F(HeadersTest, IDENT002_S04_ANewHeaderThatShadowsAnotherIsNeverMissed) {
-    write("base/jolt.build", "task base {\n  use rule.cxx.library\n  sources = []\n  headers = [\"cfg.h\"]\n  export headers { incpaths = [\".\"] }\n}\n");
+    write("base/jolt.build", "task base {\n  use rule.cxx.library\n  cxx.sources = []\n  cxx.headers = [\"cfg.h\"]\n  export headers { incpaths = [\".\"] }\n}\n");
     write("base/cfg.h", "#pragma once\nconstexpr const char* cfg = \"OLDCFG\";\n");
-    write("lib/jolt.build", "task lib {\n  use rule.cxx.library\n  requires = [base]\n  sources  = [\"a.cpp\"]\n  headers  = [\"x.h\"]\n}\n");
+    write("lib/jolt.build", "task lib {\n  use rule.cxx.library\n  requires    = [base]\n  cxx.sources = [\"a.cpp\"]\n  cxx.headers = [\"x.h\"]\n}\n");
     write("lib/a.cpp", "#include \"cfg.h\"\nconst char* a() { return cfg; }\n");
     ASSERT_EQ(run({"lib"}).exit_code, 0) << printed;
     // lib's own cfg.h, first in the include path.
     write("lib/inc/cfg.h", "#pragma once\nconstexpr const char* cfg = \"NEWCFG\";\n");
-    write("lib/jolt.build", "task lib {\n  use rule.cxx.library\n  requires = [base]\n  sources  = [\"a.cpp\"]\n  headers  = [\"x.h\", \"inc/cfg.h\"]\n  incpaths = [\"inc\"]\n}\n");
+    write("lib/jolt.build", "task lib {\n  use rule.cxx.library\n  requires     = [base]\n  cxx.sources  = [\"a.cpp\"]\n  cxx.headers  = [\"x.h\", \"inc/cfg.h\"]\n  cxx.incpaths = [\"inc\"]\n}\n");
     auto r = run({"lib"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
     EXPECT_TRUE(compiled("lib", "a.cpp.o")) << printed;
@@ -249,7 +249,7 @@ rule gen {
 )");
     write("gen/jolt.build", "task gen {\n  use rule.gen\n  header = \"gen.h.in\"\n}\n");
     write("gen/gen.h.in", "#pragma once\nconstexpr int generated = 7;\n");
-    write("user/jolt.build", "task user {\n  use rule.cxx.library\n  requires = [gen]\n  sources  = [\"u.cpp\"]\n}\n");
+    write("user/jolt.build", "task user {\n  use rule.cxx.library\n  requires    = [gen]\n  cxx.sources = [\"u.cpp\"]\n}\n");
     write("user/u.cpp", "#include \"gen.h\"\nint u() { return generated; }\n");
     auto r = run({"user"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;

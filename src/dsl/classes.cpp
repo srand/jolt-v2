@@ -126,8 +126,7 @@ public:
         for (const auto& s : stmts) {
             switch (s.kind) {
             case Stmt::Kind::assign: {
-                if (s.target.size() != 1) fail(c_.file, s.pos, "a component value is a name, as sources = [...]");
-                const std::string& name = s.target[0];
+                const std::string name = joined(s.target);  // a param name may be dotted (DSL-008)
                 if (!values_.contains(name)) written.emplace_back(name, s.pos);
                 values_[name].push_back(ValuePiece{s.op, s.value.get(), c_.file, s.value->pos, guards});
                 break;
@@ -188,8 +187,8 @@ private:
         std::vector<UsePiece> out;
         if (!use.body) return out;
         for (const auto& s : use.body->stmts) {
-            if (s.kind != Stmt::Kind::assign || s.target.size() != 1) fail(file, s.pos, "a use block holds only assignments, as defines += [\"X\"]");
-            out.push_back(UsePiece{s.target[0], ValuePiece{s.op, s.value.get(), file, s.value->pos, {}}});
+            if (s.kind != Stmt::Kind::assign) fail(file, s.pos, "a use block holds only assignments, as defines += [\"X\"]");
+            out.push_back(UsePiece{joined(s.target), ValuePiece{s.op, s.value.get(), file, s.value->pos, {}}});
         }
         return out;
     }

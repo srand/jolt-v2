@@ -4,16 +4,16 @@
 # The C++ settings Jolt's own code is compiled with: C++26 with static
 # reflection (ADR-0001), warnings as errors (DSL-020).
 preset jolt.cxx {
-  cxx_std  = "c++26"
-  optimize = "speed"
-  warnings = "error"
-  cxxflags = ["-freflection", "-pedantic", "-Wno-unused-parameter", "-fno-omit-frame-pointer"]
+  cxx.std      = "c++26"
+  cxx.optimize = "speed"
+  cxx.warnings = "error"
+  cxx.flags    = ["-freflection", "-pedantic", "-Wno-unused-parameter", "-fno-omit-frame-pointer"]
 }
 
 # Jolt's programs, which carry their C++ runtime with them.
 preset jolt.program {
   use preset.jolt.cxx
-  ldflags = ["-static-libstdc++", "-static-libgcc"]
+  cxx.ldflags = ["-static-libstdc++", "-static-libgcc"]
 }
 
 # Everything of Jolt but main(), shared by the client and the tests.
@@ -21,11 +21,11 @@ task jolt.lib {
   use rule.cxx.library
   use preset.jolt.cxx
 
-  requires = [gopp, blake3]
-  name     = "jolt"
-  sources  = glob("src/*/*.cpp")
+  requires    = [gopp, blake3]
+  cxx.name    = "jolt"
+  cxx.sources = glob("src/*/*.cpp")
   # src/builtin/builtin.cpp embeds the builtin rules with #embed.
-  headers = glob("src/*/*.hpp", "src/builtin/*.rules")
+  cxx.headers = glob("src/*/*.hpp", "src/builtin/*.rules")
   export headers { incpaths = ["src"] }
 }
 
@@ -33,19 +33,19 @@ task jolt.lib {
 task jolt.cli {
   use rule.cxx.executable
   use preset.jolt.program
-  requires = [jolt.lib]
-  name     = "jolt"
-  sources  = glob("cmd/jolt/*.cpp")
+  requires    = [jolt.lib]
+  cxx.name    = "jolt"
+  cxx.sources = glob("cmd/jolt/*.cpp")
 }
 
 # The unit test program.
 task jolt.tests {
   use rule.cxx.executable
   use preset.jolt.program
-  requires = [jolt.lib, syslib.googletest]
-  sources  = ["tests/main.cpp"] + glob("tests/*/*.cpp")
-  headers  = glob("tests/*/*.hpp")
-  incpaths = ["tests"]
+  requires     = [jolt.lib, syslib.googletest]
+  cxx.sources  = ["tests/main.cpp"] + glob("tests/*/*.cpp")
+  cxx.headers  = glob("tests/*/*.hpp")
+  cxx.incpaths = ["tests"]
 }
 
 # Runs the unit tests: jolt build jolt.verify, or a subset with

@@ -10,6 +10,7 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <optional>
 #include <string>
 #include <utility>
@@ -41,7 +42,10 @@ struct Job {
 };
 
 // The job the fields describe, or the first field that can't be used.
-std::variant<Job, FieldError> Check(const cxx::FieldValues& fields, const std::string& task);
+// names gives the name messages call a field by: the rule param that sets
+// it, as http.extract (DOWNLOAD-001, DSL-008); by default the field's own.
+std::variant<Job, FieldError> Check(const cxx::FieldValues& fields, const std::string& task,
+                                    const std::function<std::string(const std::string&)>& names = {});
 
 // Its outputs, relative to ${out}: tree/ when it unpacks; else file/<filename>,
 // then file/.

@@ -105,10 +105,10 @@ protected:
         writeIn(root, "build/rules/.keep", "");
         writeIn(root, "third_party/mini/jolt.build", R"(task mini {
   use rule.cmake
-  srcdir   = "src"
-  options  = ["MINI_GREETING=hi"]
-  libs     = ["mini"]
-  programs = ["minitool"]
+  cmake.srcdir   = "src"
+  cmake.options  = ["MINI_GREETING=hi"]
+  cmake.libs     = ["mini"]
+  cmake.programs = ["minitool"]
 }
 )");
         writeIn(root, "third_party/mini/README.txt", "outside srcdir\n");
@@ -241,7 +241,7 @@ TEST_F(CMakeTest, CMAKE001_S01_TheInstalledTreeIsTheTasksArtifact) {
 }
 
 TEST_F(CMakeTest, CMAKE001_S02_ACxxExecutableCompilesAndLinksAgainstACMakeLibrary) {
-    write("app/jolt.build", "task app {\n  use rule.cxx.executable\n  requires = [mini]\n  sources  = [\"main.c\"]\n}\n");
+    write("app/jolt.build", "task app {\n  use rule.cxx.executable\n  requires    = [mini]\n  cxx.sources = [\"main.c\"]\n}\n");
     write("app/main.c", "#include <stdio.h>\n#include <mini.h>\nint main(void) { printf(\"%s\\n\", mini_greeting()); return 0; }\n");
     auto r = run({"app"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
@@ -250,7 +250,7 @@ TEST_F(CMakeTest, CMAKE001_S02_ACxxExecutableCompilesAndLinksAgainstACMakeLibrar
 
 TEST_F(CMakeTest, CMAKE001_S03_TheProjectIsBuiltWithTheToolchainAndTheGivenSettings) {
     write("third_party/mini/jolt.build",
-          "task mini {\n  use rule.cmake\n  srcdir     = \"src\"\n  build_type = \"Debug\"\n  options    = [\"MINI_GREETING=hi\"]\n  libs       = [\"mini\"]\n}\n");
+          "task mini {\n  use rule.cmake\n  cmake.srcdir     = \"src\"\n  cmake.build_type = \"Debug\"\n  cmake.options    = [\"MINI_GREETING=hi\"]\n  cmake.libs       = [\"mini\"]\n}\n");
     auto r = run({"mini"}, false);
     ASSERT_EQ(r.exit_code, 0) << errors(r);
     const auto* j = cmakeJob(r, "mini@linux-amd64-gcc");
@@ -285,7 +285,7 @@ TEST_F(CMakeTest, CMAKE001_S05_TheBuildUsesTheJobsCpusWhichDontChangeTheFingerpr
         return r.inspection && !r.inspection->jobs.empty() ? r.inspection->jobs[0].fingerprint.value_or("") : std::string();
     };
     write("third_party/mini/jolt.build",
-          "task mini {\n  use rule.cmake\n  srcdir = \"src\"\n  libs   = [\"mini\"]\n  resources cmake {\n    cpus = 8\n  }\n}\n");
+          "task mini {\n  use rule.cmake\n  cmake.srcdir = \"src\"\n  cmake.libs   = [\"mini\"]\n  resources cmake {\n    cpus = 8\n  }\n}\n");
     auto r = run({"mini"}, false);
     ASSERT_EQ(r.exit_code, 0) << errors(r);
     const auto* j = cmakeJob(r, "mini@linux-amd64-gcc");
@@ -295,12 +295,12 @@ TEST_F(CMakeTest, CMAKE001_S05_TheBuildUsesTheJobsCpusWhichDontChangeTheFingerpr
     std::string eight = fingerprint();
     EXPECT_FALSE(eight.empty());
     write("third_party/mini/jolt.build",
-          "task mini {\n  use rule.cmake\n  srcdir = \"src\"\n  libs   = [\"mini\"]\n  resources cmake {\n    cpus = 2\n  }\n}\n");
+          "task mini {\n  use rule.cmake\n  cmake.srcdir = \"src\"\n  cmake.libs   = [\"mini\"]\n  resources cmake {\n    cpus = 2\n  }\n}\n");
     EXPECT_EQ(fingerprint(), eight);
 }
 
 TEST_F(CMakeTest, CMAKE001_S06_ACMakeDependencyIsFoundWithFindPackage) {
-    write("third_party/user/jolt.build", "task user {\n  use rule.cmake\n  srcdir   = \"src\"\n  requires = [mini]\n  libs     = [\"user\"]\n}\n");
+    write("third_party/user/jolt.build", "task user {\n  use rule.cmake\n  cmake.srcdir = \"src\"\n  requires     = [mini]\n  cmake.libs   = [\"user\"]\n}\n");
     write("third_party/user/src/CMakeLists.txt", R"(cmake_minimum_required(VERSION 3.20)
 project(user C)
 find_package(mini CONFIG REQUIRED)
@@ -325,7 +325,7 @@ TEST_F(CMakeTest, CMAKE001_S07_AFileOutsideSrcdirDoesntRebuildTheProject) {
 }
 
 TEST_F(CMakeTest, CMAKE001_S08_ADeclaredLibraryThatIsntInstalledFailsTheJob) {
-    write("third_party/mini/jolt.build", "task mini {\n  use rule.cmake\n  srcdir = \"src\"\n  libs   = [\"zz\"]\n}\n");
+    write("third_party/mini/jolt.build", "task mini {\n  use rule.cmake\n  cmake.srcdir = \"src\"\n  cmake.libs   = [\"zz\"]\n}\n");
     auto r = run({"mini"});
     EXPECT_EQ(r.exit_code, 1);
     EXPECT_NE(errors(r).find("mini"), std::string::npos) << errors(r);
@@ -437,7 +437,7 @@ TEST_F(CMakeTest, CMAKE001_S15_AChangedSourceBelowSrcdirRebuildsTheProject) {
 
 TEST_F(CMakeIntegrationTest, CMAKE001_TheUnixMakefilesGeneratorUsesMake) {
     write("third_party/mini/jolt.build",
-          "task mini {\n  use rule.cmake\n  srcdir    = \"src\"\n  generator = \"Unix Makefiles\"\n  libs      = [\"mini\"]\n}\n");
+          "task mini {\n  use rule.cmake\n  cmake.srcdir    = \"src\"\n  cmake.generator = \"Unix Makefiles\"\n  cmake.libs      = [\"mini\"]\n}\n");
     auto r = run({"mini"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
     const auto* j = cmakeJob(r, "mini@linux-amd64-gcc");
@@ -446,9 +446,9 @@ TEST_F(CMakeIntegrationTest, CMAKE001_TheUnixMakefilesGeneratorUsesMake) {
 }
 
 TEST_F(CMakeIntegrationTest, CMAKE001_ASharedLibraryHasAnUnversionedSoname) {
-    write("third_party/mini/jolt.build", "task mini {\n  use rule.cmake\n  srcdir = \"src\"\n  shared = true\n  libs   = [\"mini\"]\n}\n");
+    write("third_party/mini/jolt.build", "task mini {\n  use rule.cmake\n  cmake.srcdir = \"src\"\n  cmake.shared = true\n  cmake.libs   = [\"mini\"]\n}\n");
     write("third_party/mini/src/CMakeLists.txt", std::string(miniLists) + "set_target_properties(mini PROPERTIES VERSION 1.2.3 SOVERSION 1)\n");
-    write("app/jolt.build", "task app {\n  use rule.cxx.executable\n  requires = [mini]\n  sources  = [\"main.c\"]\n}\n");
+    write("app/jolt.build", "task app {\n  use rule.cxx.executable\n  requires    = [mini]\n  cxx.sources = [\"main.c\"]\n}\n");
     write("app/main.c", "#include <stdio.h>\n#include <mini.h>\nint main(void) { printf(\"%s\\n\", mini_greeting()); return 0; }\n");
     auto r = run({"app"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
@@ -466,9 +466,9 @@ TEST_F(CMakeIntegrationTest, CMAKE001_ASrcdirWithoutCMakeListsIsAnError) {
 
 TEST_F(CMakeTest, CMAKE001_S16_ADownloadedSourceTreeIsBuilt) {
     auto [url, sha] = serve("mini-1.0.tar.gz", tarGzOf(ws / "third_party/mini/src", "mini-1.0"));
-    write("third_party/mini/jolt.build", "task mini_src {\n  use rule.http.get\n  url    = \"" + url + "\"\n  sha256 = \"" + sha +
-                                             "\"\n  strip  = 1\n}\n\ntask mini {\n  use rule.cmake\n  requires = [mini_src]\n  srcdir   = mini_src.download.dir\n"
-                                             "  options  = [\"MINI_GREETING=hi\"]\n  libs     = [\"mini\"]\n}\n");
+    write("third_party/mini/jolt.build", "task mini_src {\n  use rule.http.get\n  http.url    = \"" + url + "\"\n  http.sha256 = \"" + sha +
+                                             "\"\n  http.strip  = 1\n}\n\ntask mini {\n  use rule.cmake\n  requires      = [mini_src]\n  cmake.srcdir  = mini_src.download.dir\n"
+                                             "  cmake.options = [\"MINI_GREETING=hi\"]\n  cmake.libs    = [\"mini\"]\n}\n");
     fs::remove_all(ws / "third_party/mini/src");
     auto r = run({"mini"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
@@ -490,8 +490,8 @@ TEST_F(CMakeTest, CMAKE001_S16_ADownloadedSourceTreeIsBuilt) {
 TEST_F(CMakeTest, CMAKE001_S17_ADownloadedTreeWithoutACMakeListsFailsTheJob) {
     write("other/README", "no project here\n");
     auto [url, sha] = serve("other.tar.gz", tarGzOf(ws / "other", "other"));
-    write("third_party/mini/jolt.build", "task mini_src {\n  use rule.http.get\n  url    = \"" + url + "\"\n  sha256 = \"" + sha +
-                                             "\"\n  strip  = 1\n}\n\ntask mini {\n  use rule.cmake\n  requires = [mini_src]\n  srcdir   = mini_src.download.dir\n}\n");
+    write("third_party/mini/jolt.build", "task mini_src {\n  use rule.http.get\n  http.url    = \"" + url + "\"\n  http.sha256 = \"" + sha +
+                                             "\"\n  http.strip  = 1\n}\n\ntask mini {\n  use rule.cmake\n  requires     = [mini_src]\n  cmake.srcdir = mini_src.download.dir\n}\n");
     auto r = run({"mini"});
     EXPECT_EQ(r.exit_code, 1);
     std::string e = errors(r);

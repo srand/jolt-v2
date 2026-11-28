@@ -241,6 +241,17 @@ private:
         return e;
     }
 
+    // A name of identifiers joined by ".", as cxx.std, as one string: the
+    // name of a param or of what provides adds to (DSL-008).
+    std::string parseDottedText(const char* what) {
+        std::string name = expectName(what).text;
+        while (at(Tok::dot) && !peek().newline_before) {
+            next();
+            name += "." + expectName("a name after \".\"").text;
+        }
+        return name;
+    }
+
     Body parseBody() {
         Body b;
         std::size_t open = i_;
@@ -261,7 +272,7 @@ private:
         Stmt s;
         s.kind = Stmt::Kind::param;
         s.pos = next().pos;  // param
-        s.name = expectName("the name of the parameter").text;
+        s.name = parseDottedText("the name of the parameter");
         expect(Tok::colon, "\":\" and the parameter's type");
         s.type = parseType();
         if (atWord("in") && !peek().newline_before) {
@@ -323,7 +334,7 @@ private:
         Stmt s;
         s.kind = Stmt::Kind::provides;
         s.pos = next().pos;  // provides
-        s.name = expectName("the name of the list it adds to").text;
+        s.name = parseDottedText("the name of the list it adds to");
         if (!at(Tok::assign) && !at(Tok::plus_assign)) expected("\"=\" or \"+=\"");
         s.op = next().kind == Tok::assign ? "=" : "+=";
         s.value = parseExpr(true);

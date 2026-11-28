@@ -321,8 +321,22 @@ private:
     }
 
     Value member(const Expr& e, const Scope& scope) {
+        // A dotted name, as the param cxx.std, is read as one name (DSL-008).
+        if (std::string d = dotted(e); !d.empty() && d.find('$') == std::string::npos) {
+            if (const Value* v = scope.Find(d)) return *v;
+        }
         if (std::string d = dotted(e); d.starts_with("config.") && !scope.Find("config")) return configRead(d.substr(7), e.pos);
         if (auto v = directRead(e, scope)) return *v;
+        // A dotted name none of whose leading parts is a name is unknown as a whole.
+        if (const Expr* root = &e; !ctx_.direct) {
+            std::string d = dotted(e);
+            while (root->kind == Expr::Kind::member) root = root->args[0].get();
+            bool known = root->kind != Expr::Kind::name || !root->parts.empty() || root->text == "config";
+            for (std::size_t dot = d.find('.'); !known && dot != std::string::npos; dot = d.find('.', dot + 1)) {
+                known = scope.Find(d.substr(0, dot)) != nullptr;
+            }
+            if (!known) fail(root->pos, std::format("unknown name \"{}\"", d));
+        }
         Value base = Eval(*e.args[0], scope);
         const std::string& m = e.text;
         if (base.kind == Value::Kind::path) {
@@ -770,7 +784,7 @@ std::variant<const Body*, EvalError> MatchSwitch(const Stmt& s, const Scope& sco
     else if (!scope.Find("config") && name == "config.arch") possible = strings(KnownArches());
     else if (!scope.Find("config") && name == "config.toolchain") possible = strings(KnownToolchains());
     else if (subject.kind == Value::Kind::boolean) possible = std::vector{Value::Bool(true), Value::Bool(false)};
-    else if (s.value->kind == Expr::Kind::name && s.value->parts.empty()) {
+    else if (!name.empty()) {  // a param, also a dotted one as cxx.shared (DSL-008)
         if (const auto* a = scope.Allowed(name)) possible = *a;
     }
     std::string what = name.empty() ? FormatExpr(*s.value) : name;

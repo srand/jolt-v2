@@ -172,11 +172,25 @@ requirements:
     implementation:
       - src/dsl/rules.hpp
       - src/dsl/rules.cpp
+      - src/dsl/parser.cpp
+      - src/dsl/eval.cpp
+      - src/dsl/classes.cpp
+      - src/download/download.hpp
+      - src/download/download.cpp
+      - src/builtin/cxx.rules
+      - src/builtin/cmake.rules
+      - src/builtin/http.rules
       - src/engine/session.cpp
       - src/engine/execute.cpp
     evidence:
+      - kind: unit
+        ref: tests/dsl/parser_test.cpp#DSL008
+      - kind: unit
+        ref: tests/dsl/eval_test.cpp#DSL008
       - kind: acceptance
         ref: tests/acceptance/rules_test.cpp#RulesTest.DSL008
+      - kind: acceptance
+        ref: tests/acceptance/cxx_rules_test.cpp#CxxRulesTest.DSL008
       - kind: acceptance
         ref: tests/acceptance/tools_test.cpp#ToolsTest.DSL008
       - kind: acceptance

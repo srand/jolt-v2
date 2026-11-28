@@ -19,14 +19,14 @@ const char* classes = R"(class cxx_component {
 
   task ${name} {
     use rule.cxx.library
-    sources = sources
-    defines = defines
+    cxx.sources = sources
+    cxx.defines = defines
   }
 
   task ${name}.test {
     use rule.cxx.executable
-    requires = [${name}]
-    sources  = sources
+    requires    = [${name}]
+    cxx.sources = sources
   }
 }
 
@@ -36,20 +36,22 @@ class clang_tidy {
 
   task ${name}.tidy {
     use rule.tidy
-    sources = sources
-    defines = defines
+    cxx.sources = sources
+    cxx.defines = defines
   }
 }
 )";
 
+// It reads the params of the builtin C/C++ rules, as clang-tidy would
+// (DSL-008).
 const char* tidyRule = R"(rule tidy {
-  param sources: list<path>
-  param defines: list<string> = [] per_file
-  for each s in sources {
+  param cxx.sources: list<path>
+  param cxx.defines: list<string> = [] per_file
+  for each s in cxx.sources {
     job {
       inputs  = [s]
       outputs = ["${s.stem}.tidy"]
-      run     = ["tidy", s] + defines
+      run     = ["tidy", s] + cxx.defines
     }
   }
 }
@@ -245,7 +247,7 @@ TEST_F(ClassesTest, DSL010_AnUnknownClassIsAnError) {
 
 TEST_F(ClassesTest, DSL012_S08_AComponentsFileBlockReachesItsGeneratedTasks) {
     std::string text = netBuild;
-    text.insert(text.rfind("}"), "\n  file \"src/fast_path.cpp\" { defines += [\"NET_FAST\"] }\n");
+    text.insert(text.rfind("}"), "\n  file \"src/fast_path.cpp\" { cxx.defines += [\"NET_FAST\"] }\n");
     write("net/jolt.build", text);
     auto r = run(generated);
     ASSERT_EQ(r.exit_code, 0) << errors(r);
@@ -322,7 +324,7 @@ TEST_F(ClassesTest, DSL012_S09_AComponentsFileBlockThatMatchesNothingIsAnError) 
 }
 
 TEST_F(ClassesTest, ENGINE011_S01_S02_EveryTaskSortedIncludingGeneratedOnes) {
-    write("lib/jolt.build", "task lib {\n  use rule.cxx.library\n  sources = []\n}\n\ntask app {\n  use rule.cxx.executable\n  sources = []\n}\n");
+    write("lib/jolt.build", "task lib {\n  use rule.cxx.library\n  cxx.sources = []\n}\n\ntask app {\n  use rule.cxx.executable\n  cxx.sources = []\n}\n");
     write("jolt.build", "task default {\n  requires = [app]\n}\n");
     fs::create_directories(ws / ".jolt/out/keep");
     SessionOptions o;
@@ -339,7 +341,7 @@ TEST_F(ClassesTest, ENGINE011_S01_S02_EveryTaskSortedIncludingGeneratedOnes) {
 }
 
 TEST_F(ClassesTest, ENGINE011_S03_ASyntaxErrorIsReported) {
-    write("lib/jolt.build", "task lib {\n  use rule.cxx.library\n  sources = [\n}\n");
+    write("lib/jolt.build", "task lib {\n  use rule.cxx.library\n  cxx.sources = [\n}\n");
     SessionOptions o;
     o.cwd = ws;
     o.cache_dir = ws.parent_path() / "cache";
@@ -352,14 +354,16 @@ TEST_F(ClassesTest, ENGINE011_S03_ASyntaxErrorIsReported) {
 
 namespace {
 
-const char* checkRule = R"(rule check {
-  param sources: list<path>
-  param defines: list<string> = []
-  for each s in sources {
+// A rule of the cxx family, which shares the params of rule.cxx.executable
+// (DSL-008, DSL-019).
+const char* checkRule = R"(rule cxx.cppcheck {
+  param cxx.sources: list<path>
+  param cxx.defines: list<string> = []
+  for each s in cxx.sources {
     job {
       inputs  = [s]
       outputs = ["${s.stem}.check"]
-      run     = ["check", s] + defines
+      run     = ["check", s] + cxx.defines
     }
   }
 }
@@ -367,13 +371,13 @@ const char* checkRule = R"(rule check {
 
 const char* cliBuild = R"(task jolt.cli {
   use rule.cxx.executable
-  requires = [jolt.lib]
-  sources  = glob("src/*.cpp")
-  defines  = ["JOLT_CLI"]
+  requires    = [jolt.lib]
+  cxx.sources = glob("src/*.cpp")
+  cxx.defines = ["JOLT_CLI"]
 }
 
 task jolt.cli.cppcheck : jolt.cli {
-  use rule.check
+  use rule.cxx.cppcheck
 }
 )";
 
@@ -386,7 +390,7 @@ protected:
         write("rules/check.rules", checkRule);
         write("cli/jolt.build", cliBuild);
         write("cli/src/main.cpp", "int main() { return 0; }\n");
-        write("lib/jolt.build", "task jolt.lib {\n  use rule.cxx.library\n  sources = []\n}\n");
+        write("lib/jolt.build", "task jolt.lib {\n  use rule.cxx.library\n  cxx.sources = []\n}\n");
     }
     static std::vector<std::string> checks(const SessionResult& r, const std::string& name) {
         std::vector<std::string> out;
@@ -419,7 +423,7 @@ TEST_F(InheritTest, DSL019_S02_ItDoesntGetTheBaseTasksRules) {
 
 TEST_F(InheritTest, DSL019_S03_ValuesCanBeReplacedOrExtended) {
     std::string text = cliBuild;
-    text.replace(text.find("  use rule.check\n"), 17, "  use rule.check\n  defines += [\"CPPCHECK\"]\n  sources  = [\"src/main.cpp\"]\n");
+    text.replace(text.find("  use rule.cxx.cppcheck\n"), 24, "  use rule.cxx.cppcheck\n  cxx.defines += [\"CPPCHECK\"]\n  cxx.sources  = [\"src/main.cpp\"]\n");
     write("cli/jolt.build", text);
     write("cli/src/other.cpp", "int other() { return 0; }\n");
     auto r = run({"jolt.cli.cppcheck"});
@@ -439,14 +443,14 @@ TEST_F(InheritTest, DSL019_S04_AMissingBaseIsAnError) {
 }
 
 TEST_F(InheritTest, DSL019_S05_ACycleOfInheritingTasksIsAnError) {
-    write("cyc/jolt.build", "task a : b {\n  use rule.check\n}\n\ntask b : a {\n  use rule.check\n}\n");
+    write("cyc/jolt.build", "task a : b {\n  use rule.cxx.cppcheck\n}\n\ntask b : a {\n  use rule.cxx.cppcheck\n}\n");
     auto r = run({"a"});
     EXPECT_EQ(r.exit_code, 1);
     EXPECT_NE(errors(r).find("a cycle of tasks inheriting from each other: \"a\" -> \"b\" -> \"a\""), std::string::npos) << errors(r);
 }
 
 TEST_F(InheritTest, DSL019_S06_AnInheritedPathStaysRelativeToTheBaseTasksRecipe) {
-    write("analysis/jolt.build", "task cli.lint : jolt.cli {\n  use rule.check\n}\n");
+    write("analysis/jolt.build", "task cli.lint : jolt.cli {\n  use rule.cxx.cppcheck\n}\n");
     auto r = run({"cli.lint"});
     ASSERT_EQ(r.exit_code, 0) << errors(r);
     EXPECT_EQ(checks(r, "cli.lint@linux-amd64-gcc"), std::vector<std::string>{"\"check\" \"${path:cli/src/main.cpp}\" \"JOLT_CLI\""});

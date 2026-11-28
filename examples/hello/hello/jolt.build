@@ -1,9 +1,9 @@
 # An executable that links the greet library.
 task hello {
   use rule.cxx.executable
-  requires = [greet]
-  sources  = ["main.cpp"]
-  warnings = "all"
+  requires     = [greet]
+  cxx.sources  = ["main.cpp"]
+  cxx.warnings = "all"
 }
 
 # What a bare "jolt build" builds.

@@ -3,7 +3,7 @@
 - `protobuf_src` (`third_party/protobuf`) downloads protobuf 3.21.12's
   release tarball with `rule.http.get`, checks its SHA-256 and unpacks it.
 - `protobuf` builds and installs that tree with protobuf's own CMake build
-  (`rule.cmake`, `srcdir = protobuf_src.download.dir`). It exports its
+  (`rule.cmake`, `cmake.srcdir = protobuf_src.download.dir`). It exports its
   headers and `libprotobuf.a`, and `protoc` as a program, so other rules can
   use it as a tool.
 - `rules/proto.rules` defines `rule.proto.cxx`. It runs `protoc` on each

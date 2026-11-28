@@ -408,3 +408,16 @@ TEST(DSL014, DurationLiterals) {
     EXPECT_EQ(ok(eval("2 h")), Value::Duration(7200));
     EXPECT_NE(err(eval("30 m")).message.find("30 m: use 30 min"), std::string::npos);
 }
+
+// ---- DSL-008: a dotted param name is read as one name
+
+TEST(DSL008, ADottedNameIsReadAsOneName) {
+    Scope s;
+    s.Set("cxx.std", Value::String("c++26"));
+    s.Set("cxx.sources", Value::List({Value::Path("lib/a.cpp")}));
+    EXPECT_EQ(ok(eval("cxx.std", s)).Plain(), "c++26");
+    EXPECT_EQ(ok(eval("cxx.sources[0].stem", s)).Plain(), "a");
+    EXPECT_EQ(ok(eval("\"-std=${cxx.std}\"", s)).Plain(), "-std=c++26");
+    auto e = err(eval("cxx.stdd", s));
+    EXPECT_NE(e.message.find("unknown name \"cxx.stdd\""), std::string::npos) << e.message;
+}

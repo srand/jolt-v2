@@ -130,7 +130,7 @@ TEST_F(ResourcesTest, DSL014_S02_AJobWithoutAResourcesBlockNeeds1CpuAndReservesN
 TEST_F(ResourcesTest, DSL014_S03_ATaskOverridesResourcesByJobKindFieldByField) {
     write("app/jolt.build", R"(task app {
   use rule.cxx.executable
-  sources = ["main.cpp"]
+  cxx.sources = ["main.cpp"]
   resources { memory = 1 GiB }
   resources cxx.link {
     memory = 16 GiB

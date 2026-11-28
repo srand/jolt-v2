@@ -143,15 +143,16 @@ protected:
         fs::create_directories((ws / rel).parent_path());
         std::ofstream(ws / rel, std::ios::binary) << text;
     }
-    // third_party/protobuf/jolt.build: line 3 sets url; more holds other
-    // assignments, as name and value. In canonical format (DSL-017).
+    // third_party/protobuf/jolt.build: line 3 sets http.url; more holds other
+    // params of rule.http.get, as short name and value, each set by its
+    // full name http.<name> (DSL-008). In canonical format (DSL-017).
     void protobufSrc(const std::string& u, std::vector<std::pair<std::string, std::string>> more) {
         std::vector<std::pair<std::string, std::string>> all = {{"url", "\"" + u + "\""}, {"sha256", "\"" + hexOf(archive) + "\""}, {"strip", "1"}};
         all.insert(all.end(), more.begin(), more.end());
         std::size_t width = 0;
         for (const auto& [k, v] : all) width = std::max(width, k.size());
         std::string text = "task protobuf_src {\n  use rule.http.get\n";
-        for (const auto& [k, v] : all) text += "  " + k + std::string(width - k.size(), ' ') + " = " + v + "\n";
+        for (const auto& [k, v] : all) text += "  http." + k + std::string(width - k.size(), ' ') + " = " + v + "\n";
         write("third_party/protobuf/jolt.build", text + "}\n");
     }
     SessionResult run(std::vector<std::string> requests) {
@@ -298,14 +299,14 @@ TEST_F(DownloadTest, DOWNLOAD001_S08_APlainHttpUrlIsFetchedAndItsHashChecked) {
 }
 
 TEST_F(DownloadTest, DOWNLOAD001_S09_AMissingSha256IsAnEvaluationError) {
-    write("third_party/protobuf/jolt.build", "task protobuf_src {\n  use rule.http.get\n  url = \"" + url("/protobuf-cpp-3.21.12.tar.gz") + "\"\n}\n");
+    write("third_party/protobuf/jolt.build", "task protobuf_src {\n  use rule.http.get\n  http.url = \"" + url("/protobuf-cpp-3.21.12.tar.gz") + "\"\n}\n");
     auto r = run({"protobuf_src"});
     EXPECT_NE(r.exit_code, 0);
     EXPECT_EQ(executed(r), 0u);
     EXPECT_TRUE(received.empty());
     std::string e = errors(r);
     EXPECT_NE(e.find("\"protobuf_src\""), std::string::npos) << e;
-    EXPECT_NE(e.find("\"sha256\""), std::string::npos) << e;
+    EXPECT_NE(e.find("\"http.sha256\""), std::string::npos) << e;
 }
 
 TEST_F(DownloadTest, DOWNLOAD001_AUrlThatIsntHttpIsAnEvaluationErrorAtTheTasksLine) {
@@ -316,25 +317,25 @@ TEST_F(DownloadTest, DOWNLOAD001_AUrlThatIsntHttpIsAnEvaluationErrorAtTheTasksLi
     std::string e = errors(r);
     EXPECT_NE(e.find("third_party/protobuf/jolt.build:3:"), std::string::npos) << e;
     EXPECT_NE(e.find("\"protobuf_src\""), std::string::npos) << e;
-    EXPECT_NE(e.find("url"), std::string::npos) << e;
+    EXPECT_NE(e.find("http.url"), std::string::npos) << e;
 }
 
 TEST_F(DownloadTest, DOWNLOAD001_S10_AFileKeptAsItIs) {
     answers["/LICENSE"] = {Answer{200, "test", ""}};
-    write("license/jolt.build", "task license {\n  use rule.http.get\n  url     = \"" + url("/LICENSE") +
-                                    "\"\n  sha256  = \"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08\"\n  extract = false\n}\n");
+    write("license/jolt.build", "task license {\n  use rule.http.get\n  http.url     = \"" + url("/LICENSE") +
+                                    "\"\n  http.sha256  = \"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08\"\n  http.extract = false\n}\n");
     auto r = run({"license"});
     ASSERT_EQ(r.exit_code, 0) << errors(r);
     EXPECT_EQ(readFile(out("license/download/file/LICENSE")), "test");
 }
 
 TEST_F(DownloadTest, DOWNLOAD001_S11_UnpackingAFileThatIsntAKnownArchiveIsAnEvaluationError) {
-    write("license/jolt.build", "task license {\n  use rule.http.get\n  url    = \"" + url("/LICENSE") + "\"\n  sha256 = \"" + hexOf("test") + "\"\n}\n");
+    write("license/jolt.build", "task license {\n  use rule.http.get\n  http.url    = \"" + url("/LICENSE") + "\"\n  http.sha256 = \"" + hexOf("test") + "\"\n}\n");
     auto r = run({"license"});
     EXPECT_NE(r.exit_code, 0);
     EXPECT_TRUE(received.empty());
     std::string e = errors(r);
-    for (const char* s : {"\"license\"", "LICENSE", ".tar", ".tar.gz", ".tgz", ".zip", "extract = false"}) EXPECT_NE(e.find(s), std::string::npos) << s << "\n" << e;
+    for (const char* s : {"\"license\"", "LICENSE", ".tar", ".tar.gz", ".tgz", ".zip", "set http.extract = false"}) EXPECT_NE(e.find(s), std::string::npos) << s << "\n" << e;
 }
 
 TEST_F(DownloadTest, DOWNLOAD001_S12_AnArchiveEntryThatLeavesTheTreeFailsTheJob) {
@@ -355,9 +356,9 @@ TEST_F(DownloadTest, DOWNLOAD001_S13_RulePostSendsItsHeadersAndBodyWhichAreFinge
     std::string zip = "PK-report";  // kept as it is: only its hash matters here
     answers["/report.zip"] = {Answer{200, zip, ""}};
     auto task = [&](const std::string& week) {
-        write("report/jolt.build", "task report {\n  use rule.http.post\n  url     = \"" + url("/report.zip") +
-                                       "\"\n  headers = { \"Accept\" = \"application/zip\" }\n  body    = \"{\\\"week\\\": " + week + "}\"\n  sha256  = \"" +
-                                       hexOf(zip) + "\"\n  extract = false\n}\n");
+        write("report/jolt.build", "task report {\n  use rule.http.post\n  http.url     = \"" + url("/report.zip") +
+                                       "\"\n  http.headers = { \"Accept\" = \"application/zip\" }\n  http.body    = \"{\\\"week\\\": " + week + "}\"\n  http.sha256  = \"" +
+                                       hexOf(zip) + "\"\n  http.extract = false\n}\n");
     };
     task("47");
     auto r = run({"report"});

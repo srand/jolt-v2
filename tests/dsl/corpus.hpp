@@ -45,8 +45,8 @@ config cortex-m4-gcc {
       run     = ["${protoc}", "--cpp_out=${out}", p]
     }
   }
-  provides sources += outputs(".pb.cc")
-  provides headers += outputs(".pb.h")
+  provides cxx.sources += outputs(".pb.cc")
+  provides cxx.headers += outputs(".pb.h")
 }
 )"},
     {"net/jolt.build", R"(component net {
@@ -58,14 +58,14 @@ config cortex-m4-gcc {
 )"},
     {"net/jolt.build", R"(task net {
   use rule.cxx.library
-  sources = glob("src/**/*.cpp")
-  defines = ["NET_STATIC"]
+  cxx.sources = glob("src/**/*.cpp")
+  cxx.defines = ["NET_STATIC"]
 
   file "src/fast_path.cpp" {
-    defines  += ["NET_FAST"]
-    cxxflags += ["-O3"]
+    cxx.defines += ["NET_FAST"]
+    cxx.flags   += ["-O3"]
   }
-  file "src/legacy/*.cpp" { defines += ["LEGACY_API"] }
+  file "src/legacy/*.cpp" { cxx.defines += ["LEGACY_API"] }
 }
 )"},
     {"nng/jolt.build", R"(task nng {
@@ -73,14 +73,14 @@ config cortex-m4-gcc {
   use rule.cmake
   switch tls {
     case true {
-      requires += [mbedtls]
-      options  += ["NNG_ENABLE_TLS=ON"]
+      requires      += [mbedtls]
+      cmake.options += ["NNG_ENABLE_TLS=ON"]
     }
-    case false { options += ["NNG_ENABLE_TLS=OFF"] }
+    case false { cmake.options += ["NNG_ENABLE_TLS=OFF"] }
   }
   switch config.os {
-    case "windows" { libs += ["ws2_32"] }
-    case "linux", "macos" { libs += ["pthread"] }
+    case "windows" { cmake.libs += ["ws2_32"] }
+    case "linux", "macos" { cmake.libs += ["pthread"] }
   }
 }
 )"},
@@ -142,8 +142,8 @@ task default { requires = [app] }
 )"},
     {"lib/jolt.build", R"(task lib {
   use rule.cxx.library
-  sources = glob("src/*.cpp")
-  headers = glob("include/**/*.h")
+  cxx.sources = glob("src/*.cpp")
+  cxx.headers = glob("include/**/*.h")
   export headers {
     incpaths = ["include"]
     defines  = ["LIB_API=1"]

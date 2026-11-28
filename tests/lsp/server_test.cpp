@@ -76,7 +76,7 @@ TEST(IDE001, S04_FormattingIsJoltFmt) {
     Workspace ws;
     jolt::lsp::Server s;
     std::string uri = ws.uri("lib/jolt.build");
-    std::string text = "# The network library.\ntask lib {\n  sources=[\"a.cpp\"]\n  use rule.cxx.library\n}\n";
+    std::string text = "# The network library.\ntask lib {\n  cxx.sources=[\"a.cpp\"]\n  use rule.cxx.library\n}\n";
     auto opened = s.Handle(open(uri, text));
     ASSERT_EQ(opened.size(), 1u);
     // Not canonical: a warning.
@@ -89,7 +89,7 @@ TEST(IDE001, S04_FormattingIsJoltFmt) {
     const auto& edits = out[0]["result"].AsArray();
     ASSERT_EQ(edits.size(), 1u);
     std::string formatted(edits[0]["newText"].AsString());
-    EXPECT_NE(formatted.find("  sources = [\"a.cpp\"]\n"), std::string::npos) << formatted;
+    EXPECT_NE(formatted.find("  cxx.sources = [\"a.cpp\"]\n"), std::string::npos) << formatted;
 }
 
 TEST(IDE001, FormattingASyntaxErrorFails) {
@@ -122,7 +122,7 @@ TEST(IDE001, S03_EvaluationErrorIsShownAtItsLine) {
     jolt::lsp::Server s;
     std::string uri = ws.uri("lib/jolt.build");
     // Only in the editor: the file on disk doesn't exist yet.
-    auto out = s.Handle(open(uri, "# The network library.\ntask lib {\n  use rule.cxx.library\n  sorces = [\"a.cpp\"]\n  sources = [\"a.cpp\"]\n}\n"));
+    auto out = s.Handle(open(uri, "# The network library.\ntask lib {\n  use rule.cxx.library\n  sorces = [\"a.cpp\"]\n  cxx.sources = [\"a.cpp\"]\n}\n"));
     ASSERT_EQ(out.size(), 1u);
     // Not canonical either ("sorces  ="): a warning, and the error.
     const auto& diags = out[0]["params"]["diagnostics"].AsArray();
@@ -136,7 +136,7 @@ TEST(IDE001, S03_EvaluationErrorIsShownAtItsLine) {
 TEST(IDE001, S03_ACorrectRecipeHasNoDiagnostics) {
     Workspace ws;
     jolt::lsp::Server s;
-    auto out = s.Handle(open(ws.uri("lib/jolt.build"), "# The network library.\ntask lib {\n  use rule.cxx.library\n  sources = [\"a.cpp\"]\n}\n"));
+    auto out = s.Handle(open(ws.uri("lib/jolt.build"), "# The network library.\ntask lib {\n  use rule.cxx.library\n  cxx.sources = [\"a.cpp\"]\n}\n"));
     ASSERT_EQ(out.size(), 1u);
     const auto& diags = out[0]["params"]["diagnostics"].AsArray();
     EXPECT_TRUE(diags.empty()) << (diags.empty() ? "" : std::string(diags[0]["message"].AsString()));
@@ -161,7 +161,7 @@ TEST(IDE001, S08_DiagnosticsNeverBuild) {
     jolt::engine::SessionOptions opts;
     opts.cwd = ws.root / "lib";
     opts.cache_dir = cache;
-    opts.sources["lib/jolt.build"] = "task lib {\n  use rule.cxx.library\n  sources = [\"a.cpp\"]\n}\n";
+    opts.sources["lib/jolt.build"] = "task lib {\n  use rule.cxx.library\n  cxx.sources = [\"a.cpp\"]\n}\n";
     auto r = jolt::engine::CheckRecipe(opts, "lib/jolt.build");
     EXPECT_TRUE(r.errors.empty()) << r.errors.front();
     EXPECT_FALSE(fs::exists(ws.root / ".jolt"));
@@ -195,8 +195,8 @@ std::vector<std::string> labels(const Value& result) {
     return out;
 }
 
-const char* libText = "# The network library.\ntask lib {\n  use rule.cxx.library\n  sources = [\"a.cpp\"]\n}\n";
-const char* appText = "task app {\n  use rule.cxx.executable\n  requires = [lib]\n  sources  = [\"main.cpp\"]\n}\n";
+const char* libText = "# The network library.\ntask lib {\n  use rule.cxx.library\n  cxx.sources = [\"a.cpp\"]\n}\n";
+const char* appText = "task app {\n  use rule.cxx.executable\n  requires    = [lib]\n  cxx.sources = [\"main.cpp\"]\n}\n";
 
 }  // namespace
 
@@ -206,7 +206,7 @@ TEST(IDE001, S05_RuleNamesAreCompleted) {
     jolt::lsp::Server s;
     std::string uri = ws.uri("lib/jolt.build");
     s.Handle(open(uri, libText));
-    std::string typing = "# The network library.\ntask lib {\n  use rule.\n  sources = [\"a.cpp\"]\n}\n";
+    std::string typing = "# The network library.\ntask lib {\n  use rule.\n  cxx.sources = [\"a.cpp\"]\n}\n";
     s.Handle(change(uri, typing));
     auto out = s.Handle(at("textDocument/completion", 4, uri, 2, 11));
     ASSERT_EQ(out.size(), 1u);
@@ -222,7 +222,7 @@ TEST(IDE001, TaskNamesAreCompletedInRequires) {
     jolt::lsp::Server s;
     std::string uri = ws.uri("app/jolt.build");
     s.Handle(open(uri, appText));
-    auto out = s.Handle(at("textDocument/completion", 5, uri, 2, 14));
+    auto out = s.Handle(at("textDocument/completion", 5, uri, 2, 17));
     auto ls = labels(out[0]["result"]);
     EXPECT_NE(std::find(ls.begin(), ls.end(), "lib"), ls.end());
     EXPECT_NE(std::find(ls.begin(), ls.end(), "app"), ls.end());
@@ -235,8 +235,8 @@ TEST(IDE001, RuleParamsAreCompletedInATask) {
     s.Handle(open(uri, libText));
     auto out = s.Handle(at("textDocument/completion", 6, uri, 3, 2));
     auto ls = labels(out[0]["result"]);
-    EXPECT_NE(std::find(ls.begin(), ls.end(), "defines"), ls.end());
-    EXPECT_NE(std::find(ls.begin(), ls.end(), "shared"), ls.end());
+    EXPECT_NE(std::find(ls.begin(), ls.end(), "cxx.defines"), ls.end());
+    EXPECT_NE(std::find(ls.begin(), ls.end(), "cxx.shared"), ls.end());
 }
 
 TEST(IDE001, S06_HoverShowsTheTasksDocumentation) {
@@ -246,7 +246,7 @@ TEST(IDE001, S06_HoverShowsTheTasksDocumentation) {
     jolt::lsp::Server s;
     std::string uri = ws.uri("app/jolt.build");
     s.Handle(open(uri, appText));
-    auto out = s.Handle(at("textDocument/hover", 7, uri, 2, 15));
+    auto out = s.Handle(at("textDocument/hover", 7, uri, 2, 18));
     ASSERT_EQ(out.size(), 1u);
     std::string md(out[0]["result"]["contents"]["value"].AsString());
     EXPECT_NE(md.find("The network library."), std::string::npos) << md;
@@ -260,7 +260,7 @@ TEST(IDE001, HoverShowsAParam) {
     s.Handle(open(uri, libText));
     auto out = s.Handle(at("textDocument/hover", 8, uri, 3, 4));
     std::string md(out[0]["result"]["contents"]["value"].AsString());
-    EXPECT_NE(md.find("param sources: list<path>"), std::string::npos) << md;
+    EXPECT_NE(md.find("param cxx.sources: list<path>"), std::string::npos) << md;
 }
 
 TEST(IDE001, S07_GoToTheDefinitionOfATask) {
@@ -270,7 +270,7 @@ TEST(IDE001, S07_GoToTheDefinitionOfATask) {
     jolt::lsp::Server s;
     std::string uri = ws.uri("app/jolt.build");
     s.Handle(open(uri, appText));
-    auto out = s.Handle(at("textDocument/definition", 9, uri, 2, 15));
+    auto out = s.Handle(at("textDocument/definition", 9, uri, 2, 18));
     ASSERT_EQ(out.size(), 1u);
     const auto& loc = out[0]["result"];
     ASSERT_TRUE(loc.IsObject());
@@ -284,7 +284,7 @@ TEST(IDE001, GoToTheDefinitionOfAPath) {
     jolt::lsp::Server s;
     std::string uri = ws.uri("lib/jolt.build");
     s.Handle(open(uri, libText));
-    auto out = s.Handle(at("textDocument/definition", 10, uri, 3, 15));
+    auto out = s.Handle(at("textDocument/definition", 10, uri, 3, 19));
     const auto& loc = out[0]["result"];
     ASSERT_TRUE(loc.IsObject());
     EXPECT_EQ(std::string(loc["uri"].AsString()), ws.uri("lib/a.cpp"));

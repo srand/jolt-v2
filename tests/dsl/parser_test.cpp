@@ -222,3 +222,9 @@ TEST(DSL001, IndexesAndMapComprehensionsParse) {
     EXPECT_EQ(dump("app/jolt.build", "task app {\n  x = t [config = exec]\n}\n"), "(task app (= x (attrs t (config exec))))");
     EXPECT_EQ(dump("app/jolt.build", "task app {\n  x = t[n]\n}\n"), "(task app (= x (index t n)))");
 }
+
+// A param name, and the name provides adds to, may be dotted (DSL-008).
+TEST(DSL008, ParamAndProvidesNamesMayBeDotted) {
+    EXPECT_EQ(dump("x.rules", "rule r {\n  param cxx.std: string = \"c++20\"\n  provides cxx.sources += outputs(\".pb.cc\")\n  x = cxx.std\n}\n"),
+              "(rule r (param cxx.std string = \"c++20\") (provides cxx.sources += (call outputs \".pb.cc\")) (= x (. cxx std)))");
+}
