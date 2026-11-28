@@ -423,6 +423,15 @@ private:
     std::map<std::string, Declared> declared_;  // declared jobs, by their build-wide id
     std::shared_ptr<std::map<std::string, ident::Digest>> fps_ = std::make_shared<std::map<std::string, ident::Digest>>();
     std::shared_ptr<gopp::sync::Mutex> fpsMu_ = std::make_shared<gopp::sync::Mutex>();
+    // The compiles whose lookup no include record matched (IDENT-002): so
+    // they stay until they run and record their fingerprints, so the
+    // lookups of the jobs that read them, which walk every job below them,
+    // don't look them up again. Under fpsMu_.
+    std::shared_ptr<std::set<std::string>> unknown_ = std::make_shared<std::set<std::string>>();
+    // One lookup of a job at a time: the lookups of the jobs that read it
+    // start together and would each look it up. Under fpsMu_.
+    std::shared_ptr<std::map<std::string, std::shared_ptr<gopp::sync::Mutex>>> looking_ =
+        std::make_shared<std::map<std::string, std::shared_ptr<gopp::sync::Mutex>>>();
     std::vector<std::string> notes_;
     bool stopped_ = false;  // the build stopped scheduling jobs (ENGINE-003)
     std::map<std::string, dsl::TaskEvaluation::ComponentFile> componentFiles_;  // by location (DSL-012)
@@ -1750,6 +1759,7 @@ private:
         {
             std::lock_guard lock(*fpsMu_);
             if (auto it = fps_->find(id); it != fps_->end()) return Fingerprinted{it->second, std::nullopt, {}};
+            if (unknown_->contains(id)) return Fingerprinted{std::nullopt, std::nullopt, {id}};
         }
         RunRequest req;
         std::shared_ptr<dsl::DeclaredJob> job;
@@ -1792,6 +1802,20 @@ private:
             req.producers[p] = *fp.fingerprint;
         }
         if (!out.unknown.empty()) return out;
+        std::shared_ptr<gopp::sync::Mutex> once;
+        {
+            std::lock_guard lock(*fpsMu_);
+            auto& m = (*looking_)[id];
+            if (!m) m = std::make_shared<gopp::sync::Mutex>();
+            once = m;
+        }
+        std::lock_guard looking(*once);
+        {
+            // Another lookup of it finished meanwhile.
+            std::lock_guard lock(*fpsMu_);
+            if (auto it = fps_->find(id); it != fps_->end()) return Fingerprinted{it->second, std::nullopt, {}};
+            if (unknown_->contains(id)) return Fingerprinted{std::nullopt, std::nullopt, {id}};
+        }
         req.job = job.get();
         req.lookup_only = true;
         RunResult r = executor_->Run(req);
@@ -1800,6 +1824,10 @@ private:
             return out;
         }
         if (r.unknown) {
+            {
+                std::lock_guard lock(*fpsMu_);
+                unknown_->insert(id);
+            }
             out.unknown.insert(id);
             return out;
         }

@@ -255,3 +255,29 @@ rule gen {
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
     EXPECT_TRUE(compiled("user", "u.cpp.o")) << printed;
 }
+
+TEST_F(HeadersTest, IDENT002_ACompileNoRecordMatchesIsLookedUpOnce) {
+    // On a cold cache no include record matches lib's compiles. The lookups
+    // of the jobs that read their outputs, lib's archive and the links of
+    // three programs, wait for them to run instead of looking them up
+    // again: each such lookup once walked every compile below it.
+    for (const char* app : {"app1", "app2", "app3"}) {
+        write(std::string(app) + "/jolt.build", std::string("task ") + app +
+                                                    " {\n  use rule.cxx.executable\n  requires    = [lib]\n  cxx.sources = [\"main.cpp\"]\n}\n");
+        write(std::string(app) + "/main.cpp", "int a();\nint main() { return a() - 1; }\n");
+    }
+    auto r = run({"app1", "app2", "app3"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    std::string id = read(ws / ".jolt/log/latest");
+    while (!id.empty() && (id.back() == '\n' || id.back() == '\r')) id.pop_back();
+    std::string log = read(ws / ".jolt/log" / id / "jolt.log");
+    for (const char* object : {"a.cpp.o", "b.cpp.o"}) {
+        std::string prefix = std::string("lookup lib@linux-amd64-gcc cxx.compile ") + object + ": base fingerprint ";
+        std::size_t n = 0;
+        for (std::size_t at = 0; (at = log.find(prefix, at)) != std::string::npos; at += prefix.size()) {
+            std::size_t eol = log.find('\n', at);
+            if (log.substr(at, eol - at).find("no include record matches") != std::string::npos) ++n;
+        }
+        EXPECT_EQ(n, 1u) << object << "\n" << log;
+    }
+}
