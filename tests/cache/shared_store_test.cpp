@@ -1,0 +1,659 @@
+// Tests of the shared cache's storage (CACHE-002, CACHE-003, IDENT-002,
+// DIST-001, DIST-003, contracts/cache.proto), on real directories.
+#include "cache/shared_store.hpp"
+
+#include <gopp/runtime.hpp>
+#include <gopp/sync.hpp>
+
+#include <gtest/gtest.h>
+
+#include <atomic>
+#include <filesystem>
+#include <fstream>
+#include <sstream>
+
+#include <sys/stat.h>
+#include <sys/statvfs.h>
+#include <unistd.h>
+
+using namespace jolt::cache;
+namespace fs = std::filesystem;
+using jolt::ident::Digest;
+using jolt::ident::HashBytes;
+
+namespace {
+
+using namespace std::chrono_literals;
+
+class SharedStoreTest : public ::testing::Test {
+protected:
+    fs::path dir;
+    std::shared_ptr<std::chrono::system_clock::time_point> clock =
+        std::make_shared<std::chrono::system_clock::time_point>(std::chrono::system_clock::now());
+
+    void SetUp() override {
+        dir = fs::temp_directory_path() / ("jolt-shared-" + std::to_string(::getpid()) + "-" +
+                                           ::testing::UnitTest::GetInstance()->current_test_info()->name());
+        fs::remove_all(dir);
+    }
+    void TearDown() override {
+        std::error_code ec;
+        fs::permissions(dir, fs::perms::owner_all, ec);
+        fs::remove_all(dir, ec);
+    }
+
+    SharedStoreOptions options(std::optional<std::uint64_t> limit = std::nullopt) {
+        SharedStoreOptions o;
+        o.limit = limit;
+        o.now = [c = clock] { return *c; };
+        return o;
+    }
+    std::unique_ptr<SharedStore> open(SharedStoreOptions o) {
+        auto r = SharedStore::Open(dir / "storage", std::move(o));
+        if (auto* e = std::get_if<StoreError>(&r)) {
+            ADD_FAILURE() << e->message;
+            return nullptr;
+        }
+        return std::move(std::get<std::unique_ptr<SharedStore>>(r));
+    }
+    std::unique_ptr<SharedStore> open(std::optional<std::uint64_t> limit = std::nullopt) { return open(options(limit)); }
+    void advance(std::chrono::seconds s) { *clock += s; }
+
+    static BuildId build(std::uint8_t n) {
+        BuildId b{};
+        b.fill(n);
+        return b;
+    }
+    static Digest fp(std::uint8_t n) {
+        Digest d{};
+        d.fill(n);
+        return d;
+    }
+    static Object file(const std::string& content) { return Object{HashBytes(content), ObjectKind::file, content}; }
+    static FileEntry entry(const std::string& path, const std::string& content, bool exec = false) {
+        return FileEntry{path, content.size(), HashBytes(content), exec};
+    }
+    static std::string read(const fs::path& p) {
+        std::ifstream f(p, std::ios::binary);
+        std::stringstream ss;
+        ss << f.rdbuf();
+        return ss.str();
+    }
+    fs::path objectFile(const Digest& d) const {
+        std::string hex = jolt::ident::Hex(d);
+        return dir / "storage" / "objects" / hex.substr(0, 2) / hex;
+    }
+    static void corrupt(const fs::path& p) {
+        fs::permissions(p, fs::perms::owner_read | fs::perms::owner_write);
+        std::fstream f(p, std::ios::binary | std::ios::in | std::ios::out);
+        char c = 0;
+        f.read(&c, 1);
+        f.seekp(0);
+        c = static_cast<char>(c ^ 1);
+        f.write(&c, 1);
+    }
+
+    // Puts the files and publishes them as fp's artifact; whether it was
+    // already present.
+    bool publish(SharedStore& s, const Digest& f, const std::vector<std::pair<std::string, std::string>>& files,
+                 const std::string& output = "") {
+        std::vector<Object> objects;
+        std::vector<FileEntry> entries;
+        for (const auto& [path, content] : files) {
+            objects.push_back(file(content));
+            entries.push_back(entry(path, content));
+        }
+        std::optional<OutputRef> out;
+        if (!output.empty()) {
+            objects.push_back(file(output));
+            out = OutputRef{HashBytes(output), output.size()};
+        }
+        EXPECT_FALSE(s.PutObjects(build(99), objects)) << "PutObjects";
+        auto r = s.PutArtifact(f, entries, out);
+        if (auto* e = std::get_if<StoreError>(&r)) {
+            ADD_FAILURE() << e->message;
+            return false;
+        }
+        return std::get<bool>(r);
+    }
+    static bool hit(SharedStore& s, const Digest& f, const BuildId& b = build(1)) {
+        auto r = s.Lookup(b, {LookupEntry{f, std::nullopt}});
+        return std::get<std::vector<bool>>(r).at(0);
+    }
+    static std::vector<Digest> missing(SharedStore& s, const std::vector<Digest>& ds, const BuildId& b = build(1)) {
+        return std::get<std::vector<Digest>>(s.FindMissing(b, ds));
+    }
+    static ErrorCode code(const Status& s) { return s ? s->code : static_cast<ErrorCode>(-1); }
+    template <class T>
+    static ErrorCode code(const Result<T>& r) {
+        auto* e = std::get_if<StoreError>(&r);
+        return e ? e->code : static_cast<ErrorCode>(-1);
+    }
+};
+
+// Suites named after the requirements they test.
+class CACHE002 : public SharedStoreTest {};
+class CACHE003 : public SharedStoreTest {};
+class DIST001 : public SharedStoreTest {};
+class SharedStoreDIST003 : public SharedStoreTest {};
+class SharedStoreIDENT002 : public SharedStoreTest {};
+
+}  // namespace
+
+// ------------------------------------------------------------ CACHE-002
+
+TEST_F(CACHE002, S06_ADamagedObjectRefusesTheWholeBatch) {
+    auto s = open();
+    Object good = file("good"), bad = file("bad");
+    bad.content = "bAd";  // damaged in transit
+    auto err = s->PutObjects(build(1), {good, bad});
+    ASSERT_EQ(code(err), ErrorCode::invalid_argument);
+    EXPECT_NE(err->message.find(jolt::ident::Hex(bad.digest)), std::string::npos);
+    EXPECT_EQ(missing(*s, {good.digest, bad.digest}).size(), 2u);  // none stored
+    EXPECT_EQ(s->Size(), 0u);
+}
+
+TEST_F(CACHE002, S06_AnArtifactWhoseFileIsMissingOrDiffersIsRefused) {
+    auto s = open();
+    ASSERT_FALSE(s->PutObjects(build(1), {file("a")}));
+    // A listed file not in the store: FAILED_PRECONDITION; nothing visible.
+    auto r = s->PutArtifact(fp(1), {entry("a", "a"), entry("b", "b")}, std::nullopt);
+    EXPECT_EQ(code(r), ErrorCode::failed_precondition);
+    EXPECT_FALSE(hit(*s, fp(1)));
+    // A size that differs from the stored object's: INVALID_ARGUMENT.
+    FileEntry wrong = entry("a", "a");
+    wrong.size = 7;
+    EXPECT_EQ(code(s->PutArtifact(fp(1), {wrong}, std::nullopt)), ErrorCode::invalid_argument);
+    // A missing output object.
+    EXPECT_EQ(code(s->PutArtifact(fp(1), {entry("a", "a")}, OutputRef{HashBytes("out"), 3})), ErrorCode::failed_precondition);
+    EXPECT_FALSE(hit(*s, fp(1)));
+}
+
+TEST_F(CACHE002, S06_InvalidManifestsAreRefused) {
+    auto s = open();
+    ASSERT_FALSE(s->PutObjects(build(1), {file("x")}));
+    for (const char* path : {"", "/abs", "a/./b", "a/../b", ".", "..", "a\\b", "dir/", "a//b"}) {
+        EXPECT_EQ(code(s->PutArtifact(fp(1), {entry(path, "x")}, std::nullopt)), ErrorCode::invalid_argument) << path;
+    }
+    EXPECT_EQ(code(s->PutArtifact(fp(1), {entry("a", "x"), entry("a", "x")}, std::nullopt)), ErrorCode::invalid_argument);
+    EXPECT_EQ(code(s->PutArtifact(fp(1), {entry("a", "x"), entry("a/b", "x")}, std::nullopt)), ErrorCode::invalid_argument);
+    EXPECT_FALSE(hit(*s, fp(1)));
+}
+
+TEST_F(CACHE002, S06_AStreamedObjectThatDoesntMatchIsNotStored) {
+    auto s = open();
+    std::string content = "streamed content";
+    Digest d = HashBytes(content);
+    {
+        auto w = std::get<std::unique_ptr<ObjectWriter>>(s->WriteObject(build(1), d, content.size()));
+        ASSERT_FALSE(w->AlreadyPresent());
+        ASSERT_FALSE(w->Write("streamed CONTENT"));
+        EXPECT_EQ(code(w->Finish()), ErrorCode::invalid_argument);
+    }
+    {
+        auto w = std::get<std::unique_ptr<ObjectWriter>>(s->WriteObject(build(1), d, content.size()));
+        ASSERT_FALSE(w->Write("streamed"));
+        EXPECT_EQ(code(w->Finish()), ErrorCode::invalid_argument);  // shorter than its size
+    }
+    {
+        auto w = std::get<std::unique_ptr<ObjectWriter>>(s->WriteObject(build(1), d, 3));
+        EXPECT_EQ(code(w->Write(content)), ErrorCode::invalid_argument);  // longer than its size
+    }
+    EXPECT_EQ(missing(*s, {d}).size(), 1u);
+    EXPECT_TRUE(fs::is_empty(dir / "storage" / "tmp"));
+}
+
+TEST_F(CACHE002, UploadIsVisibleOnlyOncePublished) {
+    auto s = open();
+    ASSERT_FALSE(s->PutObjects(build(1), {file("one"), file("two")}));
+    EXPECT_FALSE(hit(*s, fp(1)));  // files in the store aren't an artifact
+    auto r = s->PutArtifact(fp(1), {entry("bin/two", "two"), entry("one", "one")}, std::nullopt);
+    ASSERT_EQ(std::get<bool>(r), false);
+    EXPECT_TRUE(hit(*s, fp(1)));
+    auto a = std::get<SharedArtifact>(s->GetArtifact(fp(1)));
+    ASSERT_EQ(a.files.size(), 2u);
+    EXPECT_EQ(a.files[0].path, "bin/two");  // sorted by path
+    EXPECT_EQ(a.files[1].path, "one");
+    EXPECT_FALSE(a.output);
+}
+
+TEST_F(CACHE002, S07_ASecondUploadOfAFingerprintChangesNothing) {
+    auto s = open();
+    EXPECT_FALSE(publish(*s, fp(1), {{"a", "first"}}, "output"));
+    auto before = std::get<SharedArtifact>(s->GetArtifact(fp(1)));
+    EXPECT_TRUE(publish(*s, fp(1), {{"a", "second"}, {"b", "more"}}));  // already_present
+    auto after = std::get<SharedArtifact>(s->GetArtifact(fp(1)));
+    ASSERT_EQ(after.files.size(), 1u);
+    EXPECT_EQ(after.files[0].hash, HashBytes("first"));
+    EXPECT_EQ(after.root, before.root);
+    ASSERT_TRUE(after.output);
+    EXPECT_EQ(after.output->digest, HashBytes("output"));
+}
+
+TEST_F(CACHE002, S07_ConcurrentPublishesOfOneFingerprintKeepOneCopy) {
+    auto s = open();
+    constexpr int n = 16;
+    std::vector<Object> objects;
+    for (int k = 0; k < n; ++k) objects.push_back(file("content " + std::to_string(k)));
+    ASSERT_FALSE(s->PutObjects(build(1), objects));
+    std::atomic<int> stored{0}, present{0}, failed{0};
+    gopp::sync::WaitGroup wg;
+    for (int k = 0; k < n; ++k) {
+        wg.Add(1);
+        gopp::go([&, k] {
+            auto r = s->PutArtifact(fp(7), {entry("f", "content " + std::to_string(k))}, std::nullopt);
+            if (std::holds_alternative<StoreError>(r)) ++failed;
+            else if (std::get<bool>(r)) ++present;
+            else ++stored;
+            wg.Done();
+        });
+    }
+    wg.Wait();
+    EXPECT_EQ(stored.load(), 1);
+    EXPECT_EQ(present.load(), n - 1);
+    EXPECT_EQ(failed.load(), 0);
+    std::size_t manifests = 0;
+    for (const auto& e : fs::recursive_directory_iterator(dir / "storage" / "artifacts")) manifests += e.is_regular_file();
+    EXPECT_EQ(manifests, 1u);
+}
+
+TEST_F(CACHE002, S08_TheDefaultLimitIs80PercentOfTheFileSystem) {
+    EXPECT_EQ(SharedLimitFor(10ull << 40), 8ull << 40);  // 10 TiB -> 8 TiB
+    auto s = open(SharedStoreOptions{});
+    struct statvfs st;
+    ASSERT_EQ(::statvfs((dir / "storage").c_str(), &st), 0);
+    EXPECT_EQ(s->Limit(), SharedLimitFor(static_cast<std::uint64_t>(st.f_blocks) * st.f_frsize));
+}
+
+TEST_F(CACHE002, S08_EvictsTheLeastRecentlyUsedUnheldArtifacts) {
+    std::string big(1000, 'x');
+    auto s = open(std::uint64_t{4000});  // three artifacts of about 1300 bytes
+    for (std::uint8_t k = 1; k <= 3; ++k) {
+        ASSERT_FALSE(publish(*s, fp(k), {{"f", big + char('0' + k)}}));
+        advance(1s);
+    }
+    ASSERT_FALSE(s->ReleaseHolds(build(99), {}, true));  // the uploads' object protection
+    EXPECT_TRUE(hit(*s, fp(1), build(5)));  // used: now 2 is the least recently used
+    ASSERT_FALSE(s->ReleaseHolds(build(5), {}, true));
+    advance(1s);
+    ASSERT_FALSE(publish(*s, fp(4), {{"f", big + '4'}}));
+    EXPECT_LE(s->Size(), 4000u);
+    EXPECT_FALSE(hit(*s, fp(2)));
+    EXPECT_TRUE(hit(*s, fp(1)));
+    EXPECT_TRUE(hit(*s, fp(4)));
+    // The evicted artifact's file went with it, and no tree object is left
+    // without its entries.
+    EXPECT_EQ(missing(*s, {HashBytes(big + '2')}).size(), 1u);
+}
+
+TEST_F(CACHE002, S09_AHeldArtifactIsNotEvicted) {
+    std::string big(1000, 'x');
+    {
+        auto s = open(std::uint64_t{100000});
+        ASSERT_FALSE(publish(*s, fp(1), {{"f", big + '1'}}));
+        advance(1s);
+        ASSERT_FALSE(publish(*s, fp(2), {{"f", big + '2'}}));
+        ASSERT_FALSE(s->ReleaseHolds(build(99), {}, true));
+        advance(1s);
+        EXPECT_TRUE(hit(*s, fp(1), build(5)));  // held by build 5
+        EXPECT_TRUE(hit(*s, fp(2), build(5)));
+    }
+    advance(1s);
+    auto s = open(std::uint64_t{2500});  // a full cache
+    ASSERT_FALSE(publish(*s, fp(3), {{"f", big + '3'}}));
+    // Held artifacts alone keep it over the limit: it stays over.
+    EXPECT_GT(s->Size(), 2500u);
+    EXPECT_TRUE(hit(*s, fp(1), build(5)));
+    EXPECT_TRUE(hit(*s, fp(2), build(5)));
+    // Released, the least recently used goes.
+    ASSERT_FALSE(s->ReleaseHolds(build(5), {fp(1)}, false));
+    ASSERT_FALSE(s->ReleaseHolds(build(99), {}, true));
+    s->EvictToLimit();
+    EXPECT_LE(s->Size(), 2500u);
+    EXPECT_FALSE(hit(*s, fp(1), build(6)));
+    EXPECT_TRUE(hit(*s, fp(2), build(6)));
+}
+
+TEST_F(CACHE002, HoldsExpireUnlessRenewed) {
+    std::string big(1000, 'x');
+    auto o = options(std::uint64_t{500});
+    EXPECT_EQ(o.hold_expiry, 300s);  // 5 minutes by default
+    auto s = open(std::move(o));
+    ASSERT_FALSE(publish(*s, fp(1), {{"f", big}}));
+    ASSERT_FALSE(s->ReleaseHolds(build(99), {}, true));
+    ASSERT_TRUE(hit(*s, fp(1), build(5)));
+    advance(240s);
+    ASSERT_FALSE(s->RenewHolds(build(5)));
+    advance(240s);  // 8 minutes after the hit, 4 after the renewal
+    EXPECT_EQ(s->EvictToLimit().artifacts, 0u);
+    // Over the limit, but held.
+    ASSERT_FALSE(publish(*s, fp(2), {{"f", big + "2"}}));
+    EXPECT_TRUE(hit(*s, fp(1), build(6)));
+    ASSERT_FALSE(s->ReleaseHolds(build(6), {}, true));
+    ASSERT_FALSE(s->ReleaseHolds(build(99), {}, true));
+    advance(301s);  // build 5 stopped renewing
+    s->EvictToLimit();
+    EXPECT_LE(s->Size(), 500u);
+    EXPECT_FALSE(hit(*s, fp(1), build(6)));
+}
+
+TEST_F(CACHE002, ReleaseOneOrAllHolds) {
+    std::string big(1000, 'x');
+    auto s = open(std::uint64_t{100000});
+    for (std::uint8_t k = 1; k <= 3; ++k) ASSERT_FALSE(publish(*s, fp(k), {{"f", big + char('0' + k)}}));
+    ASSERT_FALSE(s->ReleaseHolds(build(99), {}, true));
+    auto r = std::get<std::vector<bool>>(s->Lookup(build(5), {{fp(1), {}}, {fp(2), {}}, {fp(3), {}}, {fp(9), {}}}));
+    EXPECT_EQ(r, (std::vector<bool>{true, true, true, false}));
+    ASSERT_FALSE(s->ReleaseHolds(build(5), {fp(1)}, false));
+    // Shrink the limit to nothing by reopening: only fp(1) can go.
+    s.reset();
+    s = open(std::uint64_t{0});
+    s->EvictToLimit();
+    EXPECT_TRUE(hit(*s, fp(2), build(5)));
+    EXPECT_TRUE(hit(*s, fp(3), build(5)));
+    EXPECT_FALSE(hit(*s, fp(1), build(6)));
+    ASSERT_FALSE(s->ReleaseHolds(build(5), {}, true));
+    s->EvictToLimit();
+    EXPECT_FALSE(hit(*s, fp(2), build(6)));
+    EXPECT_FALSE(hit(*s, fp(3), build(6)));
+}
+
+TEST_F(CACHE002, ObjectsAreProtectedWhileTheirBuildRenews) {
+    std::string big(1000, 'x');
+    auto s = open(std::uint64_t{1500});
+    Object a = file(big + "a"), b = file(big + "b");
+    ASSERT_FALSE(s->PutObjects(build(1), {a}));
+    advance(1s);
+    // Over the limit with a protected object: it stays.
+    ASSERT_FALSE(s->PutObjects(build(2), {b}));
+    EXPECT_TRUE(missing(*s, {a.digest, b.digest}, build(3)).empty());
+    ASSERT_FALSE(s->ReleaseHolds(build(3), {}, true));
+    // Build 1 keeps renewing, build 2 stops.
+    for (int k = 0; k < 11; ++k) {
+        advance(30s);
+        ASSERT_FALSE(s->RenewHolds(build(1)));
+    }
+    s->EvictToLimit();
+    EXPECT_TRUE(missing(*s, {a.digest}, build(1)).empty());
+    EXPECT_EQ(missing(*s, {b.digest}, build(1)).size(), 1u);  // unreferenced, unprotected: evicted
+}
+
+TEST_F(CACHE002, FullDiskRefusesTheUpload) {
+    auto o = options();
+    o.free_space = [] { return std::optional<std::uint64_t>(10); };
+    auto s = open(std::move(o));
+    EXPECT_EQ(code(s->PutObjects(build(1), {file(std::string(100, 'x'))})), ErrorCode::resource_exhausted);
+    EXPECT_EQ(code(s->WriteObject(build(1), HashBytes(std::string(100, 'x')), 100)), ErrorCode::resource_exhausted);
+    EXPECT_FALSE(s->PutObjects(build(1), {file("tiny")}));
+}
+
+TEST_F(CACHE002, S13_AFileCorruptedOnTheServersDiskIsNeverServed) {
+    auto s = open();
+    ASSERT_FALSE(publish(*s, fp(1), {{"lib.a", "library"}, {"include/x.h", "header"}}));
+    ASSERT_TRUE(hit(*s, fp(1)));
+    auto a = std::get<SharedArtifact>(s->GetArtifact(fp(1)));
+    corrupt(objectFile(HashBytes("library")));
+    auto got = std::get<SharedStore::GetObjectsResult>(s->GetObjects({HashBytes("header"), HashBytes("library")}));
+    ASSERT_EQ(got.objects.size(), 1u);
+    EXPECT_EQ(got.objects[0].content, "header");
+    EXPECT_EQ(got.missing, (std::vector<Digest>{HashBytes("library")}));
+    // The artifact is gone, as if it weren't held: the client rebuilds.
+    EXPECT_FALSE(hit(*s, fp(1)));
+    EXPECT_EQ(code(s->GetArtifact(fp(1))), ErrorCode::not_found);
+    EXPECT_EQ(missing(*s, {a.root}).size(), 1u);  // its tree, no longer complete
+    // Rebuilt and published again.
+    EXPECT_FALSE(publish(*s, fp(1), {{"lib.a", "library"}, {"include/x.h", "header"}}));
+    EXPECT_TRUE(hit(*s, fp(1)));
+}
+
+TEST_F(CACHE002, S13_AStreamedReadOfACorruptFileIsNotFound) {
+    auto s = open();
+    std::string big(2 * MaxChunk + 17, 'q');
+    ASSERT_FALSE(publish(*s, fp(1), {{"big", big}}));
+    corrupt(objectFile(HashBytes(big)));
+    EXPECT_EQ(code(s->ReadObject(HashBytes(big))), ErrorCode::not_found);
+    EXPECT_FALSE(hit(*s, fp(1)));
+}
+
+TEST_F(CACHE002, S13_ADamagedManifestIsNotFound) {
+    auto s = open();
+    ASSERT_FALSE(publish(*s, fp(1), {{"a", "a"}}));
+    std::string hex = jolt::ident::Hex(fp(1));
+    corrupt(dir / "storage" / "artifacts" / hex.substr(0, 2) / hex);
+    EXPECT_EQ(code(s->GetArtifact(fp(1))), ErrorCode::not_found);
+    EXPECT_FALSE(hit(*s, fp(1)));
+}
+
+TEST_F(CACHE002, LargeObjectsAreStreamedInChunks) {
+    auto s = open();
+    std::string big;
+    for (int k = 0; big.size() < 5 * MaxChunk + 123; ++k) big += std::to_string(k) + ",";
+    Digest d = HashBytes(big);
+    auto w = std::get<std::unique_ptr<ObjectWriter>>(s->WriteObject(build(1), d, big.size()));
+    for (std::size_t off = 0; off < big.size(); off += MaxChunk) ASSERT_FALSE(w->Write(std::string_view(big).substr(off, MaxChunk)));
+    EXPECT_EQ(std::get<bool>(w->Finish()), false);
+    EXPECT_TRUE(missing(*s, {d}).empty());
+    // A second write of it is answered at once.
+    auto again = std::get<std::unique_ptr<ObjectWriter>>(s->WriteObject(build(1), d, big.size()));
+    EXPECT_TRUE(again->AlreadyPresent());
+    EXPECT_EQ(std::get<bool>(again->Finish()), true);
+    // Read back in chunks of at most 1 MiB.
+    auto r = std::get<std::unique_ptr<ObjectReader>>(s->ReadObject(d));
+    EXPECT_EQ(r->Size(), big.size());
+    std::string back;
+    for (;;) {
+        auto chunk = std::get<std::string>(r->Next());
+        if (chunk.empty()) break;
+        EXPECT_LE(chunk.size(), MaxChunk);
+        back += chunk;
+    }
+    EXPECT_EQ(back, big);
+    // Too large for GetObjects.
+    EXPECT_EQ(code(s->GetObjects({d})), ErrorCode::invalid_argument);
+    EXPECT_EQ(code(s->ReadObject(HashBytes("nothing"))), ErrorCode::not_found);
+}
+
+TEST_F(CACHE002, TheArtifactsTreeIsBuiltFromItsManifest) {
+    auto s = open();
+    ASSERT_FALSE(s->PutObjects(build(1), {file("main"), file("hdr"), file("tool")}));
+    std::vector<FileEntry> files{entry("lib/main.o", "main"), entry("include/x.h", "hdr"), entry("bin/tool", "tool", true)};
+    ASSERT_FALSE(std::get<bool>(s->PutArtifact(fp(1), files, std::nullopt)));
+    auto a = std::get<SharedArtifact>(s->GetArtifact(fp(1)));
+    std::vector<jolt::dist::FileInput> inputs;
+    for (const auto& f : files) inputs.push_back(jolt::dist::FileInput{f.path, f.hash, f.size, f.executable});
+    auto tree = std::get<jolt::dist::MerkleTree>(jolt::dist::BuildTree(inputs, "/"));
+    EXPECT_EQ(a.root, tree.root);
+    // Every tree object is in the store, as a tree.
+    std::vector<Digest> trees;
+    for (const auto& [d, content] : tree.trees) trees.push_back(d);
+    auto got = std::get<SharedStore::GetObjectsResult>(s->GetObjects(trees));
+    EXPECT_TRUE(got.missing.empty());
+    ASSERT_EQ(got.objects.size(), tree.trees.size());
+    for (const auto& o : got.objects) {
+        EXPECT_EQ(o.kind, ObjectKind::tree);
+        EXPECT_EQ(o.content, tree.trees.at(o.digest));
+    }
+}
+
+TEST_F(CACHE002, RequestsOverTheContractsLimitsAreInvalid) {
+    auto s = open();
+    EXPECT_EQ(code(s->Lookup(build(1), std::vector<LookupEntry>(MaxLookupEntries + 1))), ErrorCode::invalid_argument);
+    EXPECT_EQ(code(s->FindMissing(build(1), std::vector<Digest>(MaxFindMissingDigests + 1))), ErrorCode::invalid_argument);
+    EXPECT_EQ(code(s->AddIncludeRecords(std::vector<NewIncludeRecord>(MaxAddIncludeRecords + 1))), ErrorCode::invalid_argument);
+    EXPECT_EQ(code(s->PutObjects(build(1), {file(std::string(MaxBatchContent + 1, 'x'))})), ErrorCode::invalid_argument);
+    auto w = std::get<std::unique_ptr<ObjectWriter>>(s->WriteObject(build(1), fp(1), 2 * MaxChunk + 2));
+    EXPECT_EQ(code(w->Write(std::string(MaxChunk + 1, 'x'))), ErrorCode::invalid_argument);
+    EXPECT_FALSE(DigestFromBytes(std::string(31, 'x')));
+    EXPECT_TRUE(DigestFromBytes(std::string(32, 'x')));
+    EXPECT_FALSE(BuildIdFromBytes(""));
+    EXPECT_TRUE(BuildIdFromBytes(std::string(16, 'x')));
+}
+
+// ------------------------------------------------------------ DIST-001, DIST-003
+
+TEST_F(SharedStoreDIST003, ATreeObjectWithMissingEntriesIsRefused) {
+    auto s = open();
+    jolt::dist::Tree sub{{{"x.h", jolt::dist::EntryKind::file, HashBytes("x"), 1, 1, {}}}};
+    std::string subContent = sub.Encode();
+    Digest subDigest = HashBytes(subContent);
+    jolt::dist::Tree top{{{"include", jolt::dist::EntryKind::directory, subDigest, 1, 2, {}}}};
+    std::string topContent = top.Encode();
+    Object subObj{subDigest, ObjectKind::tree, subContent}, topObj{HashBytes(topContent), ObjectKind::tree, topContent};
+
+    // Its file isn't in the store or the batch.
+    EXPECT_EQ(code(s->PutObjects(build(1), {subObj, topObj})), ErrorCode::failed_precondition);
+    EXPECT_EQ(missing(*s, {subDigest, topObj.digest}).size(), 2u);
+    // A directory entry held only as a file isn't a tree object.
+    ASSERT_FALSE(s->PutObjects(build(1), {file("x"), Object{subDigest, ObjectKind::file, subContent}}));
+    EXPECT_EQ(code(s->PutObjects(build(1), {topObj})), ErrorCode::failed_precondition);
+    // Complete in one batch, parents before children.
+    ASSERT_FALSE(s->PutObjects(build(1), {topObj, subObj}));
+    EXPECT_TRUE(missing(*s, {subDigest, topObj.digest}).empty());
+    auto got = std::get<SharedStore::GetObjectsResult>(s->GetObjects({subDigest}));
+    ASSERT_EQ(got.objects.size(), 1u);
+    EXPECT_EQ(got.objects[0].kind, ObjectKind::tree);
+    // Undecodable.
+    EXPECT_EQ(code(s->PutObjects(build(1), {Object{HashBytes("junk"), ObjectKind::tree, "junk"}})), ErrorCode::invalid_argument);
+}
+
+TEST_F(DIST001, S05_ADamagedWorkspaceObjectIsRefused) {
+    auto s = open();
+    Object o = file("source");
+    o.content = "sourcE";
+    EXPECT_EQ(code(s->PutObjects(build(1), {o})), ErrorCode::invalid_argument);
+}
+
+TEST_F(DIST001, EvictionKeepsEveryHeldTreeComplete) {
+    std::string big(1000, 'y');
+    auto s = open(std::uint64_t{100000});
+    jolt::dist::Tree t{{{"f", jolt::dist::EntryKind::file, HashBytes(big), big.size(), 1, {}}}};
+    std::string content = t.Encode();
+    Digest td = HashBytes(content);
+    ASSERT_FALSE(s->PutObjects(build(1), {file(big), Object{td, ObjectKind::tree, content}}));
+    ASSERT_FALSE(s->ReleaseHolds(build(1), {}, true));
+    s.reset();
+    s = open(std::uint64_t{500});
+    s->EvictToLimit();
+    // The tree object went before (or with) its file, never after.
+    auto m = missing(*s, {td, HashBytes(big)});
+    EXPECT_EQ(m.size(), 2u);
+}
+
+// ------------------------------------------------------------ IDENT-002
+
+TEST_F(SharedStoreIDENT002, S06_AtMost16IncludeRecordsPerBaseFingerprint) {
+    auto s = open();
+    auto record = [](int k) { return std::vector<jolt::ident::ReadHeader>{{"x.h", HashBytes("x" + std::to_string(k))}}; };
+    for (int k = 0; k < 16; ++k) ASSERT_FALSE(s->AddIncludeRecords({NewIncludeRecord{fp(1), record(k)}}));
+    auto rs = std::get<std::vector<SharedIncludeRecord>>(s->GetIncludeRecords(fp(1)));
+    ASSERT_EQ(rs.size(), 16u);
+    EXPECT_EQ(rs.front().headers, record(15));  // most recently added first
+    EXPECT_EQ(rs.back().headers, record(0));
+    // Record 0 is matched by a lookup: it moves first.
+    Digest id0 = IncludeRecordId(record(0));
+    EXPECT_EQ(rs.back().id, id0);
+    auto hits = std::get<std::vector<bool>>(s->Lookup(build(1), {LookupEntry{fp(50), IncludeMatch{fp(1), id0}}}));
+    EXPECT_EQ(hits, (std::vector<bool>{false}));
+    // The 17th drops the least recently added or matched: record 1.
+    ASSERT_FALSE(s->AddIncludeRecords({NewIncludeRecord{fp(1), record(16)}}));
+    rs = std::get<std::vector<SharedIncludeRecord>>(s->GetIncludeRecords(fp(1)));
+    ASSERT_EQ(rs.size(), 16u);
+    EXPECT_EQ(rs[0].headers, record(16));
+    EXPECT_EQ(rs[1].headers, record(0));
+    for (const auto& r : rs) EXPECT_NE(r.headers, record(1));
+}
+
+TEST_F(SharedStoreIDENT002, AnEqualRecordMovesFirstAndHeadersAreSorted) {
+    auto s = open();
+    std::vector<jolt::ident::ReadHeader> a{{"z.h", HashBytes("z")}, {"a.h", HashBytes("a")}};
+    std::vector<jolt::ident::ReadHeader> b{{"b.h", HashBytes("b")}};
+    ASSERT_FALSE(s->AddIncludeRecords({NewIncludeRecord{fp(1), a}, NewIncludeRecord{fp(1), b}, NewIncludeRecord{fp(2), b}}));
+    ASSERT_FALSE(s->AddIncludeRecords({NewIncludeRecord{fp(1), a}}));
+    auto rs = std::get<std::vector<SharedIncludeRecord>>(s->GetIncludeRecords(fp(1)));
+    ASSERT_EQ(rs.size(), 2u);
+    EXPECT_EQ(rs[0].headers[0].path, "a.h");
+    EXPECT_EQ(rs[0].headers[1].path, "z.h");
+    EXPECT_EQ(rs[1].headers, b);
+    EXPECT_EQ(std::get<std::vector<SharedIncludeRecord>>(s->GetIncludeRecords(fp(2))).size(), 1u);
+    EXPECT_TRUE(std::get<std::vector<SharedIncludeRecord>>(s->GetIncludeRecords(fp(3))).empty());
+}
+
+// ------------------------------------------------------------ CACHE-003
+
+TEST_F(CACHE003, TheStorageDirectoryIsOwnerOnly) {
+    auto s = open();
+    struct stat st;
+    ASSERT_EQ(::stat((dir / "storage").c_str(), &st), 0);
+    EXPECT_EQ(st.st_mode & 0777, 0700u);
+}
+
+TEST_F(CACHE003, S04_AStorageDirectoryItCantWriteIsRefused) {
+    if (::geteuid() == 0) GTEST_SKIP() << "root writes anywhere";
+    fs::create_directories(dir);
+    fs::permissions(dir, fs::perms::owner_read | fs::perms::owner_exec, fs::perm_options::replace);
+    auto r = SharedStore::Open(dir / "storage", options());
+    ASSERT_TRUE(std::holds_alternative<StoreError>(r));
+    EXPECT_NE(std::get<StoreError>(r).message.find((dir / "storage").string()), std::string::npos);
+}
+
+TEST_F(CACHE003, OneProcessAtATime) {
+    auto s = open();
+    auto r = SharedStore::Open(dir / "storage", options());
+    EXPECT_TRUE(std::holds_alternative<StoreError>(r));
+}
+
+TEST_F(CACHE003, S05_APartialUploadIsRemovedAtStartup) {
+    std::string content(2 * MaxChunk, 'p');
+    {
+        auto s = open();
+        auto w = std::get<std::unique_ptr<ObjectWriter>>(s->WriteObject(build(1), HashBytes(content), content.size()));
+        ASSERT_FALSE(w->Write(std::string_view(content).substr(0, MaxChunk)));
+        // Killed: the writer's file stays behind, as after a crash.
+        std::ofstream(dir / "storage" / "tmp" / "1-crashed", std::ios::binary) << "partial";
+        (void)w.release();  // never finished nor cleaned up
+    }
+    auto s = open();
+    EXPECT_TRUE(fs::is_empty(dir / "storage" / "tmp"));
+    EXPECT_EQ(missing(*s, {HashBytes(content)}).size(), 1u);
+    EXPECT_FALSE(hit(*s, fp(1)));
+}
+
+TEST_F(CACHE003, S07_ARestartKeepsArtifactsIncludeRecordsAndHolds) {
+    std::string big(1000, 'r');
+    Digest root;
+    {
+        auto s = open(std::uint64_t{1000000});
+        ASSERT_FALSE(publish(*s, fp(1), {{"f", big}}, "out"));
+        ASSERT_FALSE(publish(*s, fp(2), {{"g", big + "2"}}));
+        ASSERT_FALSE(s->ReleaseHolds(build(99), {}, true));
+        ASSERT_TRUE(hit(*s, fp(1), build(5)));
+        ASSERT_FALSE(s->AddIncludeRecords({NewIncludeRecord{fp(3), {{"x.h", HashBytes("x")}}}}));
+        root = std::get<SharedArtifact>(s->GetArtifact(fp(1))).root;
+    }
+    advance(60s);
+    auto s = open(std::uint64_t{0});  // everything unheld can go
+    EXPECT_EQ(std::get<SharedArtifact>(s->GetArtifact(fp(1))).root, root);
+    EXPECT_EQ(std::get<std::vector<SharedIncludeRecord>>(s->GetIncludeRecords(fp(3))).size(), 1u);
+    s->EvictToLimit();
+    EXPECT_TRUE(hit(*s, fp(1), build(5)));  // still held by build 5
+    EXPECT_FALSE(hit(*s, fp(2), build(6)));
+    auto a = std::get<SharedArtifact>(s->GetArtifact(fp(1)));
+    auto got = std::get<SharedStore::GetObjectsResult>(s->GetObjects({HashBytes(big), HashBytes("out"), a.root}));
+    EXPECT_TRUE(got.missing.empty());
+}
+
+TEST_F(CACHE003, ExpiredHoldsAreDroppedAtStartup) {
+    std::string big(1000, 'e');
+    {
+        auto s = open(std::uint64_t{1000000});
+        ASSERT_FALSE(publish(*s, fp(1), {{"f", big}}));
+        ASSERT_FALSE(s->ReleaseHolds(build(99), {}, true));
+        ASSERT_TRUE(hit(*s, fp(1), build(5)));
+    }
+    advance(301s);
+    auto s = open(std::uint64_t{0});
+    EXPECT_TRUE(fs::is_empty(dir / "storage" / "holds"));
+    s->EvictToLimit();
+    EXPECT_FALSE(hit(*s, fp(1), build(6)));
+    EXPECT_EQ(s->Size(), 0u);
+}

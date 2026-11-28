@@ -1,0 +1,373 @@
+// The shared cache's storage (CACHE-002, CACHE-003): the server side of the
+// Cache and ObjectStore services of contracts/cache.proto, without the
+// network. One SharedStore owns one storage directory:
+//
+//   objects/<2 hex>/<hex>      a file object, named by its BLAKE3 digest
+//   objects/<2 hex>/<hex>.t    a tree object (DIST-003)
+//   artifacts/<2 hex>/<hex>    an artifact's manifest, by fingerprint
+//   includes/<2 hex>/<hex>     the include records of a base fingerprint
+//   holds/<hex>                a build's holds and object protection, a log
+//   tmp/                       uploads in progress, removed at startup
+//
+// Each file's modification time is when it was last used, for eviction.
+// Every call is safe from concurrent fibers; each method maps onto one RPC
+// of the contract, and its errors onto the contract's status codes.
+#pragma once
+
+#include "cache/local.hpp"
+#include "dist/tree.hpp"
+#include "ident/fingerprint.hpp"
+#include "ident/hash.hpp"
+
+#include <gopp/sync.hpp>
+
+#include <array>
+#include <chrono>
+#include <cstdint>
+#include <filesystem>
+#include <functional>
+#include <map>
+#include <memory>
+#include <optional>
+#include <set>
+#include <string>
+#include <string_view>
+#include <variant>
+#include <vector>
+
+namespace jolt::cache {
+
+using ident::Digest;
+// A build's id: 16 random bytes chosen by the client (contracts/cache.proto).
+using BuildId = std::array<std::uint8_t, 16>;
+
+// The contract's status codes that the storage answers with; OK is no error.
+enum class ErrorCode {
+    invalid_argument,     // INVALID_ARGUMENT
+    failed_precondition,  // FAILED_PRECONDITION
+    not_found,            // NOT_FOUND
+    resource_exhausted,   // RESOURCE_EXHAUSTED
+    internal,             // INTERNAL
+};
+
+struct StoreError {
+    ErrorCode code;
+    std::string message;
+};
+
+using Status = std::optional<StoreError>;  // nothing on success
+template <class T>
+using Result = std::variant<T, StoreError>;
+
+// The contract's limits on requests (contracts/cache.proto); a request over
+// one is INVALID_ARGUMENT.
+inline constexpr std::size_t MaxLookupEntries = 1024;
+inline constexpr std::size_t MaxFindMissingDigests = 4096;
+inline constexpr std::size_t MaxAddIncludeRecords = 1024;
+inline constexpr std::uint64_t MaxBatchContent = 3u << 20;  // PutObjects, GetObjects
+inline constexpr std::size_t MaxChunk = 1u << 20;           // WriteObject, ReadObject
+inline constexpr std::size_t MaxSharedIncludeRecords = 16;   // per base fingerprint (IDENT-002)
+
+// The raw bytes of a digest or fingerprint (32) or build id (16), as the
+// contract carries them; nothing if the length is wrong (INVALID_ARGUMENT).
+std::optional<Digest> DigestFromBytes(std::string_view bytes);
+std::optional<BuildId> BuildIdFromBytes(std::string_view bytes);
+
+// The default size limit: 80% of the file system that holds dir (CACHE-002).
+std::uint64_t DefaultSharedLimit(const std::filesystem::path& dir);
+// The same rule for a file system of total bytes.
+std::uint64_t SharedLimitFor(std::uint64_t total);
+
+// The encoding of tree objects. The contract's is TreeObject, protobuf with
+// a deterministic encoding; until the protobuf build is in place the store
+// uses dist::Tree's, behind this interface so that it can be swapped.
+class TreeFormat {
+public:
+    virtual ~TreeFormat() = default;
+    virtual std::string Encode(const dist::Tree& tree) const = 0;
+    // The entries, or nothing if the bytes aren't a valid tree object
+    // (undecodable, unsorted or duplicate names, invalid names).
+    virtual std::optional<dist::Tree> Decode(std::string_view content) const = 0;
+};
+// dist::Tree::Encode and Decode.
+const TreeFormat& DistTreeFormat();
+
+enum class ObjectKind { file = 1, tree = 2 };
+
+struct Object {
+    Digest digest{};
+    ObjectKind kind = ObjectKind::file;
+    std::string content;
+};
+
+// An artifact's output object (ENGINE-006); none when output_size is 0.
+struct OutputRef {
+    Digest digest{};
+    std::uint64_t size = 0;
+};
+
+struct SharedArtifact {
+    Digest fingerprint{};
+    std::vector<FileEntry> files;  // sorted by path
+    Digest root{};                 // its tree object, which the store built
+    std::optional<OutputRef> output;
+};
+
+struct IncludeMatch {
+    Digest base{};
+    Digest record_id{};
+};
+
+struct LookupEntry {
+    Digest fingerprint{};
+    std::optional<IncludeMatch> include_match;
+};
+
+struct SharedIncludeRecord {
+    Digest id{};
+    std::vector<ident::ReadHeader> headers;  // sorted by path
+};
+
+struct NewIncludeRecord {
+    Digest base{};
+    std::vector<ident::ReadHeader> headers;
+};
+
+// An include record's id: the BLAKE3 of its headers, sorted by path, in the
+// encoding of IDENT-001 (a list of path and hash pairs).
+Digest IncludeRecordId(const std::vector<ident::ReadHeader>& sorted_headers);
+
+struct EvictionReport {
+    std::size_t artifacts = 0;
+    std::size_t include_records = 0;  // base fingerprints whose records were evicted
+    std::size_t objects = 0;
+    std::uint64_t bytes = 0;
+};
+
+struct SharedStoreOptions {
+    // The size limit in bytes; DefaultSharedLimit of the directory if none.
+    std::optional<std::uint64_t> limit;
+    // How long a hold or an object's protection lasts unrenewed (CACHE-003,
+    // domain/README.md).
+    std::chrono::seconds hold_expiry = HoldExpiry;
+    // The clock; std::chrono::system_clock::now if empty.
+    std::function<std::chrono::system_clock::time_point()> now;
+    // Free bytes on the storage's file system; statvfs if empty.
+    std::function<std::optional<std::uint64_t>()> free_space;
+    // DistTreeFormat() if null.
+    const TreeFormat* tree_format = nullptr;
+    // Called after each eviction run that evicted something, for the log.
+    std::function<void(const EvictionReport&)> on_evict;
+};
+
+class SharedStore;
+
+// A streamed write of one large file object (WriteObject). The object is
+// written aside and stored only by Finish, once its size and digest match;
+// a writer destroyed before then stores nothing.
+class ObjectWriter {
+public:
+    ~ObjectWriter();
+    ObjectWriter(const ObjectWriter&) = delete;
+    ObjectWriter& operator=(const ObjectWriter&) = delete;
+
+    // The store already holds the object: the caller may answer at once,
+    // and Write and Finish do nothing.
+    bool AlreadyPresent() const { return present_; }
+    // The next chunk, at most MaxChunk bytes. INVALID_ARGUMENT past the
+    // declared size.
+    Status Write(std::string_view chunk);
+    // Checks the size and digest and stores the object. Whether it was
+    // already present.
+    Result<bool> Finish();
+
+private:
+    friend class SharedStore;
+    ObjectWriter(SharedStore& store, BuildId build, Digest digest, std::uint64_t size, bool present, int fd,
+                 std::filesystem::path tmp);
+    void abort();
+
+    SharedStore& store_;
+    BuildId build_;
+    Digest digest_;
+    std::uint64_t size_;
+    bool present_;
+    int fd_;
+    std::filesystem::path tmp_;
+    std::uint64_t written_ = 0;
+    std::unique_ptr<ident::Hasher> hasher_;
+    bool done_ = false;
+};
+
+// A streamed read of one object (ReadObject), whose content was checked
+// against its digest before the first chunk.
+class ObjectReader {
+public:
+    ~ObjectReader();
+    ObjectReader(const ObjectReader&) = delete;
+    ObjectReader& operator=(const ObjectReader&) = delete;
+
+    std::uint64_t Size() const { return size_; }
+    // The next chunk of at most max bytes; empty at the end.
+    Result<std::string> Next(std::size_t max = MaxChunk);
+
+private:
+    friend class SharedStore;
+    ObjectReader(int fd, std::uint64_t size) : fd_(fd), size_(size) {}
+    int fd_;
+    std::uint64_t size_;
+    std::uint64_t offset_ = 0;
+};
+
+class SharedStore {
+public:
+    // Opens the storage in dir, creating it (mode 0700) if needed; removes
+    // partial uploads left by an earlier run, expired holds, and anything
+    // an interrupted run left incomplete (CACHE-003). One process at a time.
+    static Result<std::unique_ptr<SharedStore>> Open(const std::filesystem::path& dir, SharedStoreOptions options = {});
+    ~SharedStore();
+    SharedStore(const SharedStore&) = delete;
+    SharedStore& operator=(const SharedStore&) = delete;
+
+    const std::filesystem::path& Dir() const { return dir_; }
+    std::uint64_t Limit() const { return limit_; }
+    std::uint64_t Size() const;  // bytes of objects, manifests and include records
+
+    // ------------------------------------------------------------- Cache
+
+    // Whether it holds each fingerprint's artifact, in order. A hit takes a
+    // hold for build and is a use; a matched include record is a use and
+    // moves first among its base's records (IDENT-002).
+    Result<std::vector<bool>> Lookup(const BuildId& build, const std::vector<LookupEntry>& entries);
+    // Renews every hold and object protection of build.
+    Status RenewHolds(const BuildId& build);
+    // Releases these holds of build, or all of its holds and object
+    // protection.
+    Status ReleaseHolds(const BuildId& build, const std::vector<Digest>& fingerprints, bool all);
+    // The artifact's manifest; a use. NOT_FOUND if it isn't held.
+    Result<SharedArtifact> GetArtifact(const Digest& fingerprint);
+    // Publishes an artifact whose files and output are in the store, with
+    // the tree objects it builds from files, visible in one step. Whether
+    // the fingerprint was already held, which changes nothing
+    // (CACHE-INV-003).
+    Result<bool> PutArtifact(const Digest& fingerprint, std::vector<FileEntry> files, std::optional<OutputRef> output);
+    // The include records of a base fingerprint, the most recently added
+    // or matched first. A use.
+    Result<std::vector<SharedIncludeRecord>> GetIncludeRecords(const Digest& base);
+    // Adds records, each first under its base; an equal one moves first,
+    // and more than MaxSharedIncludeRecords drops the last.
+    Status AddIncludeRecords(const std::vector<NewIncludeRecord>& records);
+
+    // ------------------------------------------------------- ObjectStore
+
+    // The digests it doesn't hold, in order. Found objects are protected
+    // for build and count as used.
+    Result<std::vector<Digest>> FindMissing(const BuildId& build, const std::vector<Digest>& digests);
+    // Stores small objects, all or none: INVALID_ARGUMENT for one whose
+    // content doesn't match its digest or a tree object that isn't valid,
+    // FAILED_PRECONDITION for a tree object with an entry neither stored nor
+    // in the batch. Protected for build.
+    Status PutObjects(const BuildId& build, const std::vector<Object>& objects);
+    // Starts a streamed write of a file object of size bytes.
+    Result<std::unique_ptr<ObjectWriter>> WriteObject(const BuildId& build, const Digest& digest, std::uint64_t size);
+
+    struct GetObjectsResult {
+        std::vector<Object> objects;
+        std::vector<Digest> missing;
+    };
+    // The contents of small objects; the ones it doesn't hold, or whose
+    // content no longer matches its digest, are missing.
+    Result<GetObjectsResult> GetObjects(const std::vector<Digest>& digests);
+    // Starts a streamed read of one object. NOT_FOUND if it isn't held, or
+    // its content no longer matches its digest.
+    Result<std::unique_ptr<ObjectReader>> ReadObject(const Digest& digest);
+
+    // ------------------------------------------------------- Maintenance
+
+    // Evicts the least recently used unheld artifacts, include records and
+    // unreferenced, unprotected objects until it is within its limit.
+    EvictionReport EvictToLimit();
+
+private:
+    friend class ObjectWriter;
+    using Time = std::chrono::system_clock::time_point;
+
+    struct ObjectInfo {
+        ObjectKind kind = ObjectKind::file;
+        std::uint64_t size = 0;
+        Time used{};
+        std::vector<Digest> children;   // a tree object's entries, without duplicates
+        std::vector<Digest> parents;    // tree objects that list it
+        std::vector<Digest> artifacts;  // artifacts whose root or output it is
+        std::map<BuildId, Time> protected_by;
+        std::size_t refs() const { return parents.size() + artifacts.size(); }
+    };
+    struct ArtifactInfo {
+        Digest root{};
+        std::optional<Digest> output;
+        std::uint64_t bytes = 0;  // of the manifest
+        Time used{};
+        std::map<BuildId, Time> held_by;
+    };
+    struct IncludeInfo {
+        std::uint64_t bytes = 0;
+        Time used{};
+    };
+    struct BuildHolds {
+        std::set<Digest> artifacts;
+        std::set<Digest> objects;
+    };
+
+    SharedStore(std::filesystem::path dir, SharedStoreOptions options, int lock_fd);
+
+    Status load();
+    Time now() const { return now_(); }
+    bool live(Time t) const { return now() - t < options_.hold_expiry; }
+
+    std::filesystem::path objectPath(const Digest& d, ObjectKind kind) const;
+    std::filesystem::path artifactPath(const Digest& fp) const;
+    std::filesystem::path includePath(const Digest& base) const;
+    std::filesystem::path holdsPath(const BuildId& b) const;
+    std::filesystem::path tmpPath() const;
+
+    // Under mu_.
+    bool held(const ArtifactInfo& a) const;
+    bool protectedObject(const ObjectInfo& o) const;
+    void touch(const std::filesystem::path& p, Time t);
+    void useObject(const Digest& d, ObjectInfo& o);
+    void protect(const BuildId& b, const Digest& d, ObjectInfo& o);
+    void appendHolds(const BuildId& b, const std::string& lines);
+    using Children = std::vector<std::pair<Digest, ObjectKind>>;  // ObjectKind::tree: must be a tree object
+    void addObject(const Digest& d, ObjectKind kind, std::uint64_t size, Time used, const Children& children);
+    void removeObject(const Digest& d, std::vector<Digest>* orphaned);
+    void removeArtifact(const Digest& fp, std::vector<Digest>* orphaned);
+    void removeIncludes(const Digest& base);
+    void dropCorrupt(const Digest& d);
+    void pruneExpired();
+    bool holdsChild(const Digest& d, ObjectKind kind) const;
+    Status ensureRoom(std::uint64_t bytes, const std::set<Digest>& keep);
+    EvictionReport evict(std::uint64_t need, const std::set<Digest>& keep);
+    static Children childrenOf(const dist::Tree& t);
+    // Moves a written object into place, protected for b if given; whether
+    // it was already there.
+    Result<bool> commitObject(const BuildId* b, const Digest& d, ObjectKind kind, const std::filesystem::path& tmp,
+                              std::uint64_t size, const Children& children);
+    std::optional<std::vector<SharedIncludeRecord>> readIncludes(const Digest& base);
+    Status writeIncludes(const Digest& base, const std::vector<SharedIncludeRecord>& records);
+
+    std::filesystem::path dir_;
+    SharedStoreOptions options_;
+    std::function<Time()> now_;
+    const TreeFormat* trees_;
+    std::uint64_t limit_ = 0;
+    int lockFd_;
+
+    mutable gopp::sync::Mutex mu_;
+    std::map<Digest, ObjectInfo> objects_;
+    std::map<Digest, ArtifactInfo> artifacts_;
+    std::map<Digest, IncludeInfo> includes_;
+    std::map<BuildId, BuildHolds> builds_;
+    std::uint64_t size_ = 0;
+};
+
+}  // namespace jolt::cache

@@ -1,0 +1,1489 @@
+#include "cache/shared_store.hpp"
+
+#include <algorithm>
+#include <atomic>
+#include <cerrno>
+#include <cstring>
+#include <format>
+#include <fstream>
+#include <functional>
+#include <mutex>
+#include <queue>
+#include <sstream>
+#include <tuple>
+
+#include <fcntl.h>
+#include <sys/file.h>
+#include <sys/stat.h>
+#include <sys/statvfs.h>
+#include <unistd.h>
+
+namespace jolt::cache {
+
+namespace fs = std::filesystem;
+using Time = std::chrono::system_clock::time_point;
+
+// ------------------------------------------------------------ helpers
+
+std::optional<Digest> DigestFromBytes(std::string_view bytes) {
+    if (bytes.size() != 32) return std::nullopt;
+    Digest d;
+    std::memcpy(d.data(), bytes.data(), d.size());
+    return d;
+}
+
+std::optional<BuildId> BuildIdFromBytes(std::string_view bytes) {
+    if (bytes.size() != 16) return std::nullopt;
+    BuildId b;
+    std::memcpy(b.data(), bytes.data(), b.size());
+    return b;
+}
+
+std::uint64_t SharedLimitFor(std::uint64_t total) { return total / 10 * 8 + total % 10 * 8 / 10; }
+
+std::uint64_t DefaultSharedLimit(const fs::path& dir) {
+    struct statvfs st;
+    fs::path p = dir;
+    std::error_code ec;
+    while (!fs::exists(p, ec) && p.has_parent_path() && p != p.parent_path()) p = p.parent_path();
+    if (::statvfs(p.c_str(), &st) != 0) return 0;
+    return SharedLimitFor(static_cast<std::uint64_t>(st.f_blocks) * st.f_frsize);
+}
+
+namespace {
+
+class DistFormat final : public TreeFormat {
+public:
+    std::string Encode(const dist::Tree& tree) const override { return tree.Encode(); }
+    std::optional<dist::Tree> Decode(std::string_view content) const override { return dist::Tree::Decode(content); }
+};
+const DistFormat distFormat;
+
+StoreError invalid(std::string m) { return StoreError{ErrorCode::invalid_argument, std::move(m)}; }
+StoreError precondition(std::string m) { return StoreError{ErrorCode::failed_precondition, std::move(m)}; }
+StoreError notFound(std::string m) { return StoreError{ErrorCode::not_found, std::move(m)}; }
+StoreError exhausted(std::string m) { return StoreError{ErrorCode::resource_exhausted, std::move(m)}; }
+StoreError internal(std::string m) { return StoreError{ErrorCode::internal, std::move(m)}; }
+// A failed write: out of space is RESOURCE_EXHAUSTED, anything else INTERNAL.
+StoreError writeError(const fs::path& p, int err) {
+    std::string m = std::format("{}: can't write: {}", p.string(), std::strerror(err));
+    return err == ENOSPC || err == EDQUOT ? exhausted(std::move(m)) : internal(std::move(m));
+}
+
+template <std::size_t N>
+std::string hexOf(const std::array<std::uint8_t, N>& a) {
+    static constexpr char digits[] = "0123456789abcdef";
+    std::string s;
+    s.reserve(2 * N);
+    for (auto b : a) {
+        s.push_back(digits[b >> 4]);
+        s.push_back(digits[b & 15]);
+    }
+    return s;
+}
+
+template <std::size_t N>
+std::optional<std::array<std::uint8_t, N>> parseHex(std::string_view s) {
+    if (s.size() != 2 * N) return std::nullopt;
+    auto nibble = [](char c) -> int { return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : -1; };
+    std::array<std::uint8_t, N> a{};
+    for (std::size_t k = 0; k < N; ++k) {
+        int hi = nibble(s[2 * k]), lo = nibble(s[2 * k + 1]);
+        if (hi < 0 || lo < 0) return std::nullopt;
+        a[k] = static_cast<std::uint8_t>(hi * 16 + lo);
+    }
+    return a;
+}
+
+std::int64_t toMs(Time t) { return std::chrono::duration_cast<std::chrono::milliseconds>(t.time_since_epoch()).count(); }
+Time fromMs(std::int64_t ms) { return Time(std::chrono::duration_cast<Time::duration>(std::chrono::milliseconds(ms))); }
+
+Time mtimeOf(const struct stat& st) {
+    return Time(std::chrono::duration_cast<Time::duration>(std::chrono::seconds(st.st_mtim.tv_sec) +
+                                                           std::chrono::nanoseconds(st.st_mtim.tv_nsec)));
+}
+
+bool writeAll(int fd, std::string_view data) {
+    while (!data.empty()) {
+        ssize_t n = ::write(fd, data.data(), data.size());
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            return false;
+        }
+        data.remove_prefix(static_cast<std::size_t>(n));
+    }
+    return true;
+}
+
+// Reads n bytes at offset; false on an error or a short file.
+bool preadAll(int fd, char* buf, std::size_t n, std::uint64_t offset) {
+    while (n > 0) {
+        ssize_t r = ::pread(fd, buf, n, static_cast<off_t>(offset));
+        if (r < 0) {
+            if (errno == EINTR) continue;
+            return false;
+        }
+        if (r == 0) return false;
+        buf += r;
+        n -= static_cast<std::size_t>(r);
+        offset += static_cast<std::uint64_t>(r);
+    }
+    return true;
+}
+
+std::optional<std::string> readFile(const fs::path& p) {
+    std::ifstream f(p, std::ios::binary);
+    if (!f) return std::nullopt;
+    std::stringstream ss;
+    ss << f.rdbuf();
+    return ss.str();
+}
+
+// A parser of the store's own text formats.
+struct Parser {
+    std::string_view s;
+    bool ok = true;
+
+    void expect(std::string_view lit) {
+        if (!s.starts_with(lit)) ok = false;
+        else s.remove_prefix(lit.size());
+    }
+    // Up to the next space or line break, which it consumes.
+    std::string_view word() {
+        auto end = s.find_first_of(" \n");
+        if (end == std::string_view::npos) {
+            ok = false;
+            return {};
+        }
+        std::string_view w = s.substr(0, end);
+        s.remove_prefix(end + 1);
+        return w;
+    }
+    std::uint64_t number() {
+        std::string_view w = word();
+        if (w.empty() || w.size() > 20 || w.find_first_not_of("0123456789") != std::string_view::npos) {
+            ok = false;
+            return 0;
+        }
+        std::uint64_t v = 0;
+        for (char c : w) v = v * 10 + static_cast<std::uint64_t>(c - '0');
+        return v;
+    }
+    Digest digest() {
+        auto d = parseHex<32>(word());
+        if (!d) ok = false;
+        return d.value_or(Digest{});
+    }
+    // n bytes followed by a line break.
+    std::string bytes(std::uint64_t n) {
+        if (s.size() < n + 1 || s[n] != '\n') {
+            ok = false;
+            return {};
+        }
+        std::string out(s.substr(0, n));
+        s.remove_prefix(n + 1);
+        return out;
+    }
+};
+
+// Appends the checksum line that the store checks when it reads the file back.
+std::string withCheck(std::string body) {
+    body += std::format("check {}\n", ident::Hex(ident::HashBytes(body)));
+    return body;
+}
+// The body of a file with a valid checksum line, or nothing.
+std::optional<std::string_view> checked(std::string_view data) {
+    auto pos = data.rfind("check ");
+    if (pos == std::string_view::npos || (pos > 0 && data[pos - 1] != '\n')) return std::nullopt;
+    std::string_view body = data.substr(0, pos);
+    std::string_view line = data.substr(pos);
+    if (line != std::format("check {}\n", ident::Hex(ident::HashBytes(body)))) return std::nullopt;
+    return body;
+}
+
+std::string encodeManifest(const SharedArtifact& a) {
+    std::string s = "JART1\n";
+    s += std::format("root {}\n", ident::Hex(a.root));
+    if (a.output) s += std::format("output {} {}\n", ident::Hex(a.output->digest), a.output->size);
+    else s += "output -\n";
+    s += std::format("files {}\n", a.files.size());
+    for (const auto& f : a.files) s += std::format("f {} {} {} {} {}\n", f.executable ? 1 : 0, f.size, ident::Hex(f.hash), f.path.size(), f.path);
+    return withCheck(std::move(s));
+}
+
+std::optional<SharedArtifact> decodeManifest(const Digest& fp, std::string_view data) {
+    auto body = checked(data);
+    if (!body) return std::nullopt;
+    Parser p{*body};
+    SharedArtifact a;
+    a.fingerprint = fp;
+    p.expect("JART1\nroot ");
+    a.root = p.digest();
+    p.expect("output ");
+    if (p.s.starts_with("-\n")) p.expect("-\n");
+    else {
+        OutputRef o;
+        o.digest = p.digest();
+        o.size = p.number();
+        a.output = o;
+    }
+    p.expect("files ");
+    std::uint64_t n = p.number();
+    for (std::uint64_t k = 0; p.ok && k < n; ++k) {
+        FileEntry f;
+        p.expect("f ");
+        f.executable = p.number() != 0;
+        f.size = p.number();
+        f.hash = p.digest();
+        f.path = p.bytes(p.number());
+        a.files.push_back(std::move(f));
+    }
+    if (!p.ok || !p.s.empty()) return std::nullopt;
+    return a;
+}
+
+std::string encodeIncludes(const std::vector<SharedIncludeRecord>& records) {
+    std::string s = std::format("JINC1\nrecords {}\n", records.size());
+    for (const auto& r : records) {
+        s += std::format("r {}\n", r.headers.size());
+        for (const auto& h : r.headers) s += std::format("h {} {} {}\n", ident::Hex(h.hash), h.path.size(), h.path);
+    }
+    return withCheck(std::move(s));
+}
+
+std::optional<std::vector<SharedIncludeRecord>> decodeIncludes(std::string_view data) {
+    auto body = checked(data);
+    if (!body) return std::nullopt;
+    Parser p{*body};
+    p.expect("JINC1\nrecords ");
+    std::uint64_t n = p.number();
+    std::vector<SharedIncludeRecord> out;
+    for (std::uint64_t k = 0; p.ok && k < n; ++k) {
+        SharedIncludeRecord r;
+        p.expect("r ");
+        std::uint64_t nh = p.number();
+        for (std::uint64_t j = 0; p.ok && j < nh; ++j) {
+            ident::ReadHeader h;
+            p.expect("h ");
+            h.hash = p.digest();
+            h.path = p.bytes(p.number());
+            r.headers.push_back(std::move(h));
+        }
+        r.id = IncludeRecordId(r.headers);
+        out.push_back(std::move(r));
+    }
+    if (!p.ok || !p.s.empty()) return std::nullopt;
+    return out;
+}
+
+// A path of an artifact's file is relative, "/"-separated and normalized
+// (contracts/cache.proto, PutArtifactRequest).
+bool validPath(std::string_view path) {
+    if (path.empty() || path.find('\\') != std::string_view::npos || path.find('\0') != std::string_view::npos) return false;
+    for (;;) {
+        auto slash = path.find('/');
+        std::string_view part = path.substr(0, slash);
+        if (part.empty() || part == "." || part == "..") return false;
+        if (slash == std::string_view::npos) return true;
+        path.remove_prefix(slash + 1);
+    }
+}
+
+std::atomic<std::uint64_t> tmpCounter{0};
+
+}  // namespace
+
+const TreeFormat& DistTreeFormat() { return distFormat; }
+
+Digest IncludeRecordId(const std::vector<ident::ReadHeader>& sorted_headers) {
+    ident::Hasher h;
+    ident::Encoder e(h);
+    e.List(sorted_headers.size());
+    for (const auto& r : sorted_headers) {
+        e.List(2);
+        e.String(r.path);
+        e.Bytes(r.hash);
+    }
+    return h.Final();
+}
+
+// ------------------------------------------------------------ ObjectWriter
+
+ObjectWriter::ObjectWriter(SharedStore& store, BuildId build, Digest digest, std::uint64_t size, bool present, int fd, fs::path tmp)
+    : store_(store), build_(build), digest_(digest), size_(size), present_(present), fd_(fd), tmp_(std::move(tmp)),
+      hasher_(std::make_unique<ident::Hasher>()) {}
+
+ObjectWriter::~ObjectWriter() { abort(); }
+
+void ObjectWriter::abort() {
+    if (fd_ >= 0) {
+        ::close(fd_);
+        fd_ = -1;
+    }
+    if (!tmp_.empty()) {
+        std::error_code ec;
+        fs::remove(tmp_, ec);
+        tmp_.clear();
+    }
+    done_ = true;
+}
+
+Status ObjectWriter::Write(std::string_view chunk) {
+    if (present_) return std::nullopt;
+    if (done_) return invalid("the write of the object has ended");
+    if (chunk.size() > MaxChunk) {
+        abort();
+        return invalid(std::format("a chunk of {} bytes is over the limit of {}", chunk.size(), MaxChunk));
+    }
+    if (written_ + chunk.size() > size_) {
+        abort();
+        return invalid(std::format("the object {} is larger than its size, {} bytes", ident::Hex(digest_), size_));
+    }
+    if (!writeAll(fd_, chunk)) {
+        int err = errno;
+        fs::path p = tmp_;
+        abort();
+        return writeError(p, err);
+    }
+    hasher_->Update(chunk);
+    written_ += chunk.size();
+    return std::nullopt;
+}
+
+Result<bool> ObjectWriter::Finish() {
+    if (present_) return true;
+    if (done_) return invalid("the write of the object has ended");
+    if (written_ != size_) {
+        abort();
+        return invalid(std::format("the object {} has {} bytes, not its size, {}", ident::Hex(digest_), written_, size_));
+    }
+    if (hasher_->Final() != digest_) {
+        abort();
+        return invalid(std::format("the object {} doesn't match its digest", ident::Hex(digest_)));
+    }
+    ::fchmod(fd_, S_IRUSR);
+    ::close(fd_);
+    fd_ = -1;
+    Result<bool> r = false;
+    {
+        std::lock_guard lock(store_.mu_);
+        r = store_.commitObject(&build_, digest_, ObjectKind::file, tmp_, size_, {});
+    }
+    if (std::holds_alternative<StoreError>(r)) abort();
+    tmp_.clear();  // moved into place, or removed by commitObject
+    done_ = true;
+    return r;
+}
+
+// ------------------------------------------------------------ ObjectReader
+
+ObjectReader::~ObjectReader() {
+    if (fd_ >= 0) ::close(fd_);
+}
+
+Result<std::string> ObjectReader::Next(std::size_t max) {
+    std::uint64_t n = std::min<std::uint64_t>(max, size_ - offset_);
+    std::string out(static_cast<std::size_t>(n), '\0');
+    if (n > 0 && !preadAll(fd_, out.data(), out.size(), offset_)) return internal("can't read the object");
+    offset_ += n;
+    return out;
+}
+
+// ------------------------------------------------------------ SharedStore
+
+SharedStore::SharedStore(fs::path dir, SharedStoreOptions options, int lock_fd)
+    : dir_(std::move(dir)), options_(std::move(options)), lockFd_(lock_fd) {
+    now_ = options_.now ? options_.now : [] { return std::chrono::system_clock::now(); };
+    trees_ = options_.tree_format ? options_.tree_format : &distFormat;
+    limit_ = options_.limit ? *options_.limit : DefaultSharedLimit(dir_);
+    if (!options_.free_space) {
+        options_.free_space = [d = dir_]() -> std::optional<std::uint64_t> {
+            struct statvfs st;
+            if (::statvfs(d.c_str(), &st) != 0) return std::nullopt;
+            return static_cast<std::uint64_t>(st.f_bavail) * st.f_frsize;
+        };
+    }
+}
+
+SharedStore::~SharedStore() {
+    if (lockFd_ >= 0) ::close(lockFd_);
+}
+
+Result<std::unique_ptr<SharedStore>> SharedStore::Open(const fs::path& dir, SharedStoreOptions options) {
+    std::error_code ec;
+    auto fail = [&](std::string_view what) {
+        return internal(std::format("{}: {} the shared cache's storage directory: {}", dir.string(), what, ec.message()));
+    };
+    fs::create_directories(dir, ec);
+    if (ec) return fail("can't create");
+    // Readable and writable only by the user the server runs as (CACHE-003).
+    fs::permissions(dir, fs::perms::owner_all, fs::perm_options::replace, ec);
+    if (ec) return fail("can't restrict to its owner");
+    for (const char* sub : {"objects", "artifacts", "includes", "holds", "tmp"}) {
+        fs::create_directories(dir / sub, ec);
+        if (ec) return fail("can't write");
+    }
+    int lock = ::open((dir / "lock").c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+    if (lock < 0) {
+        ec = std::error_code(errno, std::generic_category());
+        return fail("can't write");
+    }
+    if (::flock(lock, LOCK_EX | LOCK_NB) != 0) {
+        ::close(lock);
+        return internal(std::format("{}: another process uses the shared cache's storage directory", dir.string()));
+    }
+    std::unique_ptr<SharedStore> s(new SharedStore(dir, std::move(options), lock));
+    if (auto err = s->load()) return *err;
+    return s;
+}
+
+fs::path SharedStore::objectPath(const Digest& d, ObjectKind kind) const {
+    std::string hex = ident::Hex(d);
+    return dir_ / "objects" / hex.substr(0, 2) / (kind == ObjectKind::tree ? hex + ".t" : hex);
+}
+fs::path SharedStore::artifactPath(const Digest& fp) const {
+    std::string hex = ident::Hex(fp);
+    return dir_ / "artifacts" / hex.substr(0, 2) / hex;
+}
+fs::path SharedStore::includePath(const Digest& base) const {
+    std::string hex = ident::Hex(base);
+    return dir_ / "includes" / hex.substr(0, 2) / hex;
+}
+fs::path SharedStore::holdsPath(const BuildId& b) const { return dir_ / "holds" / hexOf(b); }
+fs::path SharedStore::tmpPath() const { return dir_ / "tmp" / std::format("{}-{}", ::getpid(), tmpCounter.fetch_add(1)); }
+
+std::uint64_t SharedStore::Size() const {
+    std::lock_guard lock(mu_);
+    return size_;
+}
+
+SharedStore::Children SharedStore::childrenOf(const dist::Tree& t) {
+    Children out;
+    for (const auto& e : t.entries) {
+        switch (e.kind) {
+            case dist::EntryKind::file:
+            case dist::EntryKind::executable: out.emplace_back(e.digest, ObjectKind::file); break;
+            case dist::EntryKind::directory: out.emplace_back(e.digest, ObjectKind::tree); break;
+            case dist::EntryKind::symlink: break;
+        }
+    }
+    return out;
+}
+
+// Loads the index from the storage directory, and removes what an earlier
+// run left partial or incomplete.
+Status SharedStore::load() {
+    std::error_code ec;
+    // Partial uploads: nothing in tmp/ is ever visible (CACHE-003).
+    for (fs::directory_iterator it(dir_ / "tmp", ec), end; !ec && it != end; it.increment(ec)) {
+        std::error_code rec;
+        fs::remove_all(it->path(), rec);
+    }
+    if (ec) return internal(std::format("{}: can't read the shared cache's storage directory: {}", dir_.string(), ec.message()));
+
+    // Objects.
+    struct Scanned {
+        ObjectKind kind;
+        std::uint64_t size;
+        Time used;
+        Children children;
+    };
+    std::map<Digest, Scanned> scanned;
+    for (fs::directory_iterator pre(dir_ / "objects", ec), end; !ec && pre != end; pre.increment(ec)) {
+        std::error_code ec2;
+        for (fs::directory_iterator it(pre->path(), ec2); !ec2 && it != end; it.increment(ec2)) {
+            std::string name = it->path().filename().string();
+            ObjectKind kind = name.ends_with(".t") ? ObjectKind::tree : ObjectKind::file;
+            auto d = parseHex<32>(kind == ObjectKind::tree ? std::string_view(name).substr(0, name.size() - 2) : std::string_view(name));
+            struct stat st;
+            std::error_code rec;
+            if (!d || ::stat(it->path().c_str(), &st) != 0 || !S_ISREG(st.st_mode)) {
+                fs::remove_all(it->path(), rec);
+                continue;
+            }
+            Scanned s{kind, static_cast<std::uint64_t>(st.st_size), mtimeOf(st), {}};
+            if (kind == ObjectKind::tree) {
+                auto content = readFile(it->path());
+                auto t = content ? trees_->Decode(*content) : std::nullopt;
+                if (!t) {
+                    fs::remove(it->path(), rec);
+                    continue;
+                }
+                s.children = childrenOf(*t);
+            }
+            auto [pos, fresh] = scanned.emplace(*d, s);
+            if (!fresh) {
+                // Both a file and a tree object: the tree object is kept.
+                Scanned& old = pos->second;
+                fs::remove(objectPath(*d, ObjectKind::file), rec);
+                if (kind == ObjectKind::tree) old = s;
+            }
+        }
+    }
+    // A tree object whose entries aren't all held is removed, and so on up.
+    for (bool changed = true; changed;) {
+        changed = false;
+        for (auto it = scanned.begin(); it != scanned.end();) {
+            bool complete = true;
+            for (const auto& [c, kind] : it->second.children) {
+                auto ci = scanned.find(c);
+                if (ci == scanned.end() || (kind == ObjectKind::tree && ci->second.kind != ObjectKind::tree)) complete = false;
+            }
+            if (complete) {
+                ++it;
+                continue;
+            }
+            std::error_code rec;
+            fs::remove(objectPath(it->first, it->second.kind), rec);
+            it = scanned.erase(it);
+            changed = true;
+        }
+    }
+    for (const auto& [d, s] : scanned) {
+        ObjectInfo& o = objects_[d];
+        o.kind = s.kind;
+        o.size = s.size;
+        o.used = s.used;
+        size_ += s.size;
+    }
+    for (const auto& [d, s] : scanned) {
+        std::vector<Digest> children;
+        for (const auto& c : s.children) children.push_back(c.first);
+        std::sort(children.begin(), children.end());
+        children.erase(std::unique(children.begin(), children.end()), children.end());
+        for (const auto& c : children) objects_[c].parents.push_back(d);
+        objects_[d].children = std::move(children);
+    }
+
+    // Artifacts: a manifest that doesn't check, or whose objects are gone,
+    // is removed.
+    for (fs::directory_iterator pre(dir_ / "artifacts", ec), end; !ec && pre != end; pre.increment(ec)) {
+        std::error_code ec2;
+        for (fs::directory_iterator it(pre->path(), ec2); !ec2 && it != end; it.increment(ec2)) {
+            auto fp = parseHex<32>(it->path().filename().string());
+            auto content = fp ? readFile(it->path()) : std::nullopt;
+            auto m = content ? decodeManifest(*fp, *content) : std::nullopt;
+            struct stat st;
+            bool ok = m && ::stat(it->path().c_str(), &st) == 0;
+            if (ok) {
+                auto root = objects_.find(m->root);
+                ok = root != objects_.end() && root->second.kind == ObjectKind::tree && (!m->output || objects_.contains(m->output->digest));
+            }
+            if (!ok) {
+                std::error_code rec;
+                fs::remove_all(it->path(), rec);
+                continue;
+            }
+            ArtifactInfo& a = artifacts_[*fp];
+            a.root = m->root;
+            if (m->output) a.output = m->output->digest;
+            a.bytes = static_cast<std::uint64_t>(st.st_size);
+            a.used = mtimeOf(st);
+            size_ += a.bytes;
+            objects_[a.root].artifacts.push_back(*fp);
+            if (a.output) objects_[*a.output].artifacts.push_back(*fp);
+        }
+    }
+
+    // Include records.
+    for (fs::directory_iterator pre(dir_ / "includes", ec), end; !ec && pre != end; pre.increment(ec)) {
+        std::error_code ec2;
+        for (fs::directory_iterator it(pre->path(), ec2); !ec2 && it != end; it.increment(ec2)) {
+            auto base = parseHex<32>(it->path().filename().string());
+            struct stat st;
+            if (!base || ::stat(it->path().c_str(), &st) != 0 || !S_ISREG(st.st_mode)) {
+                std::error_code rec;
+                fs::remove_all(it->path(), rec);
+                continue;
+            }
+            includes_[*base] = IncludeInfo{static_cast<std::uint64_t>(st.st_size), mtimeOf(st)};
+            size_ += static_cast<std::uint64_t>(st.st_size);
+        }
+    }
+
+    // Holds: each build's log is replayed, expired entries dropped, and the
+    // log rewritten with what is left (CACHE-003).
+    std::vector<fs::path> logs;
+    for (fs::directory_iterator it(dir_ / "holds", ec), end; !ec && it != end; it.increment(ec)) logs.push_back(it->path());
+    for (const auto& path : logs) {
+        auto b = parseHex<16>(path.filename().string());
+        auto content = b ? readFile(path) : std::nullopt;
+        std::error_code rec;
+        fs::remove(path, rec);
+        if (!content) continue;
+        std::map<Digest, Time> holds, prot;
+        auto prune = [&](Time at) {
+            std::erase_if(holds, [&](const auto& e) { return at - e.second >= options_.hold_expiry; });
+            std::erase_if(prot, [&](const auto& e) { return at - e.second >= options_.hold_expiry; });
+        };
+        std::istringstream in(*content);
+        std::string line;
+        while (std::getline(in, line)) {
+            line += '\n';
+            Parser p{line};
+            std::string_view op = p.word();
+            if (op == "h" || op == "o") {
+                Digest d = p.digest();
+                std::uint64_t ms = p.number();
+                if (p.ok) (op == "h" ? holds : prot)[d] = fromMs(static_cast<std::int64_t>(ms));
+            } else if (op == "x") {
+                Digest d = p.digest();
+                if (p.ok) holds.erase(d);
+            } else if (op == "r") {
+                std::uint64_t ms = p.number();
+                if (!p.ok) continue;
+                Time at = fromMs(static_cast<std::int64_t>(ms));
+                prune(at);
+                for (auto& e : holds) e.second = at;
+                for (auto& e : prot) e.second = at;
+            }
+        }
+        prune(now());
+        std::string rewritten;
+        for (const auto& [fp, t] : holds) {
+            auto a = artifacts_.find(fp);
+            if (a == artifacts_.end()) continue;
+            a->second.held_by[*b] = t;
+            builds_[*b].artifacts.insert(fp);
+            rewritten += std::format("h {} {}\n", ident::Hex(fp), toMs(t));
+        }
+        for (const auto& [d, t] : prot) {
+            auto o = objects_.find(d);
+            if (o == objects_.end()) continue;
+            o->second.protected_by[*b] = t;
+            builds_[*b].objects.insert(d);
+            rewritten += std::format("o {} {}\n", ident::Hex(d), toMs(t));
+        }
+        if (!rewritten.empty()) appendHolds(*b, rewritten);
+    }
+    return std::nullopt;
+}
+
+bool SharedStore::held(const ArtifactInfo& a) const {
+    return std::ranges::any_of(a.held_by, [&](const auto& e) { return live(e.second); });
+}
+
+bool SharedStore::protectedObject(const ObjectInfo& o) const {
+    return std::ranges::any_of(o.protected_by, [&](const auto& e) { return live(e.second); });
+}
+
+void SharedStore::touch(const fs::path& p, Time t) {
+    auto since = t.time_since_epoch();
+    auto secs = std::chrono::duration_cast<std::chrono::seconds>(since);
+    struct timespec ts[2];
+    ts[0].tv_sec = 0;
+    ts[0].tv_nsec = UTIME_OMIT;
+    ts[1].tv_sec = static_cast<time_t>(secs.count());
+    ts[1].tv_nsec = static_cast<long>(std::chrono::duration_cast<std::chrono::nanoseconds>(since - secs).count());
+    ::utimensat(AT_FDCWD, p.c_str(), ts, 0);
+}
+
+void SharedStore::useObject(const Digest& d, ObjectInfo& o) {
+    o.used = now();
+    touch(objectPath(d, o.kind), o.used);
+}
+
+void SharedStore::protect(const BuildId& b, const Digest& d, ObjectInfo& o) {
+    bool fresh = !o.protected_by.contains(b) || !live(o.protected_by[b]);
+    o.protected_by[b] = now();
+    builds_[b].objects.insert(d);
+    if (fresh) appendHolds(b, std::format("o {} {}\n", ident::Hex(d), toMs(now())));
+}
+
+void SharedStore::appendHolds(const BuildId& b, const std::string& lines) {
+    if (lines.empty()) return;
+    int fd = ::open(holdsPath(b).c_str(), O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0600);
+    if (fd < 0) return;
+    writeAll(fd, lines);  // holds survive a restart only as far as the disk allows
+    ::close(fd);
+}
+
+void SharedStore::addObject(const Digest& d, ObjectKind kind, std::uint64_t size, Time used, const Children& children) {
+    auto [it, fresh] = objects_.try_emplace(d);
+    ObjectInfo& o = it->second;
+    if (fresh) {
+        o.size = size;
+        size_ += size;
+    }
+    o.kind = kind;
+    o.used = used;
+    if (kind != ObjectKind::tree) return;
+    std::vector<Digest> cs;
+    for (const auto& c : children) cs.push_back(c.first);
+    std::sort(cs.begin(), cs.end());
+    cs.erase(std::unique(cs.begin(), cs.end()), cs.end());
+    for (const auto& c : cs) objects_[c].parents.push_back(d);
+    objects_[d].children = std::move(cs);
+}
+
+void SharedStore::removeObject(const Digest& d, std::vector<Digest>* orphaned) {
+    auto it = objects_.find(d);
+    if (it == objects_.end()) return;
+    ObjectInfo o = std::move(it->second);
+    objects_.erase(it);
+    std::error_code ec;
+    fs::remove(objectPath(d, o.kind), ec);
+    size_ -= o.size;
+    for (const auto& c : o.children) {
+        auto ci = objects_.find(c);
+        if (ci == objects_.end()) continue;
+        auto& ps = ci->second.parents;
+        if (auto p = std::find(ps.begin(), ps.end(), d); p != ps.end()) ps.erase(p);
+        if (orphaned && ci->second.refs() == 0) orphaned->push_back(c);
+    }
+    for (const auto& p : o.parents) {
+        auto pi = objects_.find(p);
+        if (pi != objects_.end()) std::erase(pi->second.children, d);
+    }
+}
+
+void SharedStore::removeArtifact(const Digest& fp, std::vector<Digest>* orphaned) {
+    auto it = artifacts_.find(fp);
+    if (it == artifacts_.end()) return;
+    ArtifactInfo a = std::move(it->second);
+    artifacts_.erase(it);
+    std::error_code ec;
+    fs::remove(artifactPath(fp), ec);
+    size_ -= a.bytes;
+    std::vector<Digest> refs{a.root};
+    if (a.output) refs.push_back(*a.output);
+    for (const auto& d : refs) {
+        auto oi = objects_.find(d);
+        if (oi == objects_.end()) continue;
+        auto& as = oi->second.artifacts;
+        if (auto p = std::find(as.begin(), as.end(), fp); p != as.end()) as.erase(p);
+        if (orphaned && oi->second.refs() == 0) orphaned->push_back(d);
+    }
+}
+
+void SharedStore::removeIncludes(const Digest& base) {
+    auto it = includes_.find(base);
+    if (it == includes_.end()) return;
+    size_ -= it->second.bytes;
+    includes_.erase(it);
+    std::error_code ec;
+    fs::remove(includePath(base), ec);
+}
+
+// An object whose content no longer matches its digest: it is removed, with
+// every tree object above it (which would no longer be complete) and every
+// artifact that uses them, so that lookups miss and clients rebuild
+// (CACHE-002, CACHE-001).
+void SharedStore::dropCorrupt(const Digest& d) {
+    std::set<Digest> gone;
+    std::vector<Digest> todo{d};
+    while (!todo.empty()) {
+        Digest x = todo.back();
+        todo.pop_back();
+        auto it = objects_.find(x);
+        if (it == objects_.end() || !gone.insert(x).second) continue;
+        for (const auto& p : it->second.parents) todo.push_back(p);
+    }
+    std::set<Digest> artifacts;
+    for (const auto& x : gone) {
+        for (const auto& fp : objects_[x].artifacts) artifacts.insert(fp);
+    }
+    for (const auto& fp : artifacts) removeArtifact(fp, nullptr);
+    for (const auto& x : gone) removeObject(x, nullptr);
+}
+
+void SharedStore::pruneExpired() {
+    for (auto it = builds_.begin(); it != builds_.end();) {
+        const BuildId& b = it->first;
+        BuildHolds& h = it->second;
+        std::erase_if(h.artifacts, [&](const Digest& fp) {
+            auto a = artifacts_.find(fp);
+            if (a == artifacts_.end()) return true;
+            auto e = a->second.held_by.find(b);
+            if (e != a->second.held_by.end() && live(e->second)) return false;
+            a->second.held_by.erase(b);
+            return true;
+        });
+        std::erase_if(h.objects, [&](const Digest& d) {
+            auto o = objects_.find(d);
+            if (o == objects_.end()) return true;
+            auto e = o->second.protected_by.find(b);
+            if (e != o->second.protected_by.end() && live(e->second)) return false;
+            o->second.protected_by.erase(b);
+            return true;
+        });
+        if (h.artifacts.empty() && h.objects.empty()) {
+            std::error_code ec;
+            fs::remove(holdsPath(b), ec);
+            it = builds_.erase(it);
+        } else {
+            ++it;
+        }
+    }
+}
+
+bool SharedStore::holdsChild(const Digest& d, ObjectKind kind) const {
+    auto it = objects_.find(d);
+    return it != objects_.end() && (kind != ObjectKind::tree || it->second.kind == ObjectKind::tree);
+}
+
+EvictionReport SharedStore::evict(std::uint64_t need, const std::set<Digest>& keep) {
+    pruneExpired();
+    enum Type { artifact, include, object };
+    using Candidate = std::tuple<Time, int, Digest>;
+    std::priority_queue<Candidate, std::vector<Candidate>, std::greater<>> heap;
+    auto evictable = [&](const Digest& d, const ObjectInfo& o) { return o.refs() == 0 && !keep.contains(d) && !protectedObject(o); };
+    for (const auto& [fp, a] : artifacts_) {
+        if (!held(a)) heap.emplace(a.used, artifact, fp);
+    }
+    for (const auto& [base, i] : includes_) heap.emplace(i.used, include, base);
+    for (const auto& [d, o] : objects_) {
+        if (evictable(d, o)) heap.emplace(o.used, object, d);
+    }
+    EvictionReport r;
+    std::vector<Digest> orphaned;
+    while (r.bytes < need && !heap.empty()) {
+        auto [type, key] = std::pair(std::get<1>(heap.top()), std::get<2>(heap.top()));
+        heap.pop();
+        orphaned.clear();
+        if (type == artifact) {
+            auto it = artifacts_.find(key);
+            if (it == artifacts_.end() || held(it->second)) continue;
+            r.bytes += it->second.bytes;
+            ++r.artifacts;
+            removeArtifact(key, &orphaned);
+        } else if (type == include) {
+            auto it = includes_.find(key);
+            if (it == includes_.end()) continue;
+            r.bytes += it->second.bytes;
+            ++r.include_records;
+            removeIncludes(key);
+        } else {
+            auto it = objects_.find(key);
+            if (it == objects_.end() || !evictable(key, it->second)) continue;
+            r.bytes += it->second.size;
+            ++r.objects;
+            removeObject(key, &orphaned);
+        }
+        for (const auto& d : orphaned) {
+            auto it = objects_.find(d);
+            if (it != objects_.end() && evictable(d, it->second)) heap.emplace(it->second.used, object, d);
+        }
+    }
+    if ((r.artifacts || r.include_records || r.objects) && options_.on_evict) options_.on_evict(r);
+    return r;
+}
+
+EvictionReport SharedStore::EvictToLimit() {
+    std::lock_guard lock(mu_);
+    if (size_ <= limit_) {
+        pruneExpired();
+        return {};
+    }
+    return evict(size_ - limit_, {});
+}
+
+// Makes room for bytes more: within the size limit by evicting what isn't
+// held (held artifacts may keep it over the limit, CACHE-002), and on the
+// disk, which refuses the upload when it can't take it.
+Status SharedStore::ensureRoom(std::uint64_t bytes, const std::set<Digest>& keep) {
+    if (size_ + bytes > limit_) evict(size_ + bytes - limit_, keep);
+    auto free = options_.free_space();
+    if (free && *free < bytes) {
+        evict(bytes - *free, keep);
+        free = options_.free_space();
+        if (free && *free < bytes) {
+            return exhausted(std::format("the shared cache's storage is out of space: {} bytes needed, {} free", bytes, *free));
+        }
+    }
+    return std::nullopt;
+}
+
+Result<bool> SharedStore::commitObject(const BuildId* b, const Digest& d, ObjectKind kind, const fs::path& tmp, std::uint64_t size,
+                                       const Children& children) {
+    std::error_code ec;
+    auto it = objects_.find(d);
+    if (it != objects_.end() && (it->second.kind == ObjectKind::tree || kind == ObjectKind::file)) {
+        fs::remove(tmp, ec);
+        useObject(d, it->second);
+        if (b) protect(*b, d, it->second);
+        return true;
+    }
+    fs::path to = objectPath(d, kind);
+    fs::create_directories(to.parent_path(), ec);
+    fs::rename(tmp, to, ec);
+    if (ec) {
+        int err = ec.value();
+        fs::remove(tmp, ec);
+        return writeError(to, err);
+    }
+    if (it != objects_.end()) fs::remove(objectPath(d, ObjectKind::file), ec);  // now a tree object
+    addObject(d, kind, size, now(), children);
+    touch(to, now());
+    if (b) protect(*b, d, objects_[d]);
+    return false;
+}
+
+// ------------------------------------------------------------ Cache
+
+Result<std::vector<bool>> SharedStore::Lookup(const BuildId& build, const std::vector<LookupEntry>& entries) {
+    if (entries.size() > MaxLookupEntries) return invalid(std::format("{} lookups are over the limit of {}", entries.size(), MaxLookupEntries));
+    std::lock_guard lock(mu_);
+    std::vector<bool> hits;
+    std::string log;
+    for (const auto& e : entries) {
+        if (e.include_match) {
+            // The client matched this record: it moves first (IDENT-002).
+            const Digest& base = e.include_match->base;
+            if (auto records = readIncludes(base)) {
+                auto it = std::find_if(records->begin(), records->end(), [&](const auto& r) { return r.id == e.include_match->record_id; });
+                if (it != records->end()) {
+                    std::rotate(records->begin(), it, it + 1);
+                    writeIncludes(base, *records);
+                }
+            }
+        }
+        auto it = artifacts_.find(e.fingerprint);
+        if (it == artifacts_.end()) {
+            hits.push_back(false);
+            continue;
+        }
+        Time t = now();
+        it->second.used = t;
+        touch(artifactPath(e.fingerprint), t);
+        it->second.held_by[build] = t;
+        builds_[build].artifacts.insert(e.fingerprint);
+        log += std::format("h {} {}\n", ident::Hex(e.fingerprint), toMs(t));
+        hits.push_back(true);
+    }
+    appendHolds(build, log);
+    return hits;
+}
+
+Status SharedStore::RenewHolds(const BuildId& build) {
+    std::lock_guard lock(mu_);
+    auto it = builds_.find(build);
+    if (it == builds_.end()) return std::nullopt;
+    Time t = now();
+    std::erase_if(it->second.artifacts, [&](const Digest& fp) {
+        auto a = artifacts_.find(fp);
+        if (a == artifacts_.end()) return true;
+        auto e = a->second.held_by.find(build);
+        if (e == a->second.held_by.end()) return true;
+        if (!live(e->second)) {
+            a->second.held_by.erase(e);
+            return true;
+        }
+        e->second = t;
+        return false;
+    });
+    std::erase_if(it->second.objects, [&](const Digest& d) {
+        auto o = objects_.find(d);
+        if (o == objects_.end()) return true;
+        auto e = o->second.protected_by.find(build);
+        if (e == o->second.protected_by.end()) return true;
+        if (!live(e->second)) {
+            o->second.protected_by.erase(e);
+            return true;
+        }
+        e->second = t;
+        return false;
+    });
+    if (it->second.artifacts.empty() && it->second.objects.empty()) {
+        std::error_code ec;
+        fs::remove(holdsPath(build), ec);
+        builds_.erase(it);
+        return std::nullopt;
+    }
+    appendHolds(build, std::format("r {}\n", toMs(t)));
+    return std::nullopt;
+}
+
+Status SharedStore::ReleaseHolds(const BuildId& build, const std::vector<Digest>& fingerprints, bool all) {
+    std::lock_guard lock(mu_);
+    auto it = builds_.find(build);
+    if (it == builds_.end()) return std::nullopt;
+    if (all) {
+        for (const auto& fp : it->second.artifacts) {
+            if (auto a = artifacts_.find(fp); a != artifacts_.end()) a->second.held_by.erase(build);
+        }
+        for (const auto& d : it->second.objects) {
+            if (auto o = objects_.find(d); o != objects_.end()) o->second.protected_by.erase(build);
+        }
+        builds_.erase(it);
+        std::error_code ec;
+        fs::remove(holdsPath(build), ec);
+        return std::nullopt;
+    }
+    std::string log;
+    for (const auto& fp : fingerprints) {
+        if (!it->second.artifacts.erase(fp)) continue;
+        if (auto a = artifacts_.find(fp); a != artifacts_.end()) a->second.held_by.erase(build);
+        log += std::format("x {}\n", ident::Hex(fp));
+    }
+    appendHolds(build, log);
+    return std::nullopt;
+}
+
+Result<SharedArtifact> SharedStore::GetArtifact(const Digest& fingerprint) {
+    std::lock_guard lock(mu_);
+    auto it = artifacts_.find(fingerprint);
+    if (it == artifacts_.end()) return notFound(std::format("the shared cache doesn't hold the artifact {}", ident::Hex(fingerprint)));
+    auto content = readFile(artifactPath(fingerprint));
+    auto m = content ? decodeManifest(fingerprint, *content) : std::nullopt;
+    if (!m || m->root != it->second.root) {
+        // Damaged on the server's disk: removed, and answered as not held.
+        removeArtifact(fingerprint, nullptr);
+        return notFound(std::format("the shared cache doesn't hold the artifact {}", ident::Hex(fingerprint)));
+    }
+    it->second.used = now();
+    touch(artifactPath(fingerprint), it->second.used);
+    return *m;
+}
+
+Result<bool> SharedStore::PutArtifact(const Digest& fingerprint, std::vector<FileEntry> files, std::optional<OutputRef> output) {
+    // The manifest first (INVALID_ARGUMENT).
+    if (output && output->size == 0) output.reset();  // no output and no object
+    std::sort(files.begin(), files.end(), [](const FileEntry& a, const FileEntry& b) { return a.path < b.path; });
+    std::set<std::string> dirs;
+    for (std::size_t k = 0; k < files.size(); ++k) {
+        const auto& f = files[k];
+        if (!validPath(f.path)) return invalid(std::format("\"{}\" isn't a valid path of an artifact's file", f.path));
+        if (k > 0 && files[k - 1].path == f.path) return invalid(std::format("\"{}\" is listed twice", f.path));
+        for (auto slash = f.path.find('/'); slash != std::string::npos; slash = f.path.find('/', slash + 1)) dirs.insert(f.path.substr(0, slash));
+    }
+    for (const auto& f : files) {
+        if (dirs.contains(f.path)) return invalid(std::format("\"{}\" is both a file and a directory", f.path));
+    }
+
+    std::lock_guard lock(mu_);
+    if (auto it = artifacts_.find(fingerprint); it != artifacts_.end()) {
+        // Never replaced (CACHE-INV-003); the upload counts as succeeded.
+        it->second.used = now();
+        touch(artifactPath(fingerprint), it->second.used);
+        return true;
+    }
+    std::set<Digest> keep;
+    for (const auto& f : files) {
+        auto it = objects_.find(f.hash);
+        if (it == objects_.end()) return precondition(std::format("the file \"{}\" ({}) isn't in the store", f.path, ident::Hex(f.hash)));
+        if (it->second.size != f.size) {
+            return invalid(std::format("the file \"{}\" has {} bytes in the store, not {}", f.path, it->second.size, f.size));
+        }
+        keep.insert(f.hash);
+    }
+    if (output) {
+        auto it = objects_.find(output->digest);
+        if (it == objects_.end()) return precondition(std::format("the output {} isn't in the store", ident::Hex(output->digest)));
+        if (it->second.size != output->size) {
+            return invalid(std::format("the output has {} bytes in the store, not {}", it->second.size, output->size));
+        }
+        keep.insert(output->digest);
+    }
+
+    // The artifact's tree objects (DIST-003), children before parents.
+    struct NewTree {
+        Digest digest;
+        std::string content;
+        Children children;
+    };
+    std::vector<NewTree> trees;
+    struct Node {
+        std::map<std::string, Node> dirs;
+        std::map<std::string, const FileEntry*> files;
+    };
+    Node top;
+    for (const auto& f : files) {
+        Node* n = &top;
+        std::string_view rest = f.path;
+        for (auto slash = rest.find('/'); slash != std::string_view::npos; slash = rest.find('/')) {
+            n = &n->dirs[std::string(rest.substr(0, slash))];
+            rest.remove_prefix(slash + 1);
+        }
+        n->files[std::string(rest)] = &f;
+    }
+    std::function<dist::TreeEntry(const Node&, const std::string&)> build = [&](const Node& n, const std::string& name) {
+        dist::Tree t;
+        auto d = n.dirs.begin();
+        auto f = n.files.begin();
+        while (d != n.dirs.end() || f != n.files.end()) {
+            if (f == n.files.end() || (d != n.dirs.end() && d->first < f->first)) {
+                t.entries.push_back(build(d->second, d->first));
+                ++d;
+            } else {
+                const FileEntry& e = *f->second;
+                t.entries.push_back(dist::TreeEntry{f->first, e.executable ? dist::EntryKind::executable : dist::EntryKind::file, e.hash, e.size, 1, {}});
+                ++f;
+            }
+        }
+        dist::TreeEntry e{name, dist::EntryKind::directory, {}, 0, 1, {}};
+        for (const auto& c : t.entries) {
+            e.size += c.size;
+            e.objects += c.objects;
+        }
+        std::string content = trees_->Encode(t);
+        e.digest = dist::ObjectDigest(content);
+        trees.push_back(NewTree{e.digest, std::move(content), childrenOf(t)});
+        return e;
+    };
+    Digest root = build(top, "").digest;
+
+    SharedArtifact a{fingerprint, std::move(files), root, output};
+    std::string manifest = encodeManifest(a);
+    std::uint64_t bytes = manifest.size();
+    for (const auto& t : trees) {
+        keep.insert(t.digest);
+        if (!holdsChild(t.digest, ObjectKind::tree)) bytes += t.content.size();
+    }
+    if (auto err = ensureRoom(bytes, keep)) return *err;
+
+    std::error_code ec;
+    for (const auto& t : trees) {
+        if (holdsChild(t.digest, ObjectKind::tree)) {
+            useObject(t.digest, objects_[t.digest]);
+            continue;
+        }
+        fs::path tmp = tmpPath();
+        int fd = ::open(tmp.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0400);
+        if (fd < 0 || !writeAll(fd, t.content)) {
+            int err = errno;
+            if (fd >= 0) ::close(fd);
+            fs::remove(tmp, ec);
+            return writeError(tmp, err);
+        }
+        ::close(fd);
+        // Not protected by a build: the artifact references it.
+        auto r = commitObject(nullptr, t.digest, ObjectKind::tree, tmp, t.content.size(), t.children);
+        if (auto* e = std::get_if<StoreError>(&r)) return *e;
+    }
+
+    // Visible in one step: one rename of the complete manifest.
+    fs::path tmp = tmpPath();
+    int fd = ::open(tmp.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+    if (fd < 0 || !writeAll(fd, manifest)) {
+        int err = errno;
+        if (fd >= 0) ::close(fd);
+        fs::remove(tmp, ec);
+        return writeError(tmp, err);
+    }
+    ::close(fd);
+    fs::path to = artifactPath(fingerprint);
+    fs::create_directories(to.parent_path(), ec);
+    fs::rename(tmp, to, ec);
+    if (ec) {
+        int err = ec.value();
+        fs::remove(tmp, ec);
+        return writeError(to, err);
+    }
+    ArtifactInfo& info = artifacts_[fingerprint];
+    info.root = root;
+    if (output) info.output = output->digest;
+    info.bytes = manifest.size();
+    info.used = now();
+    touch(to, info.used);
+    size_ += info.bytes;
+    objects_[root].artifacts.push_back(fingerprint);
+    if (output) objects_[output->digest].artifacts.push_back(fingerprint);
+    return false;
+}
+
+std::optional<std::vector<SharedIncludeRecord>> SharedStore::readIncludes(const Digest& base) {
+    if (!includes_.contains(base)) return std::nullopt;
+    auto content = readFile(includePath(base));
+    auto records = content ? decodeIncludes(*content) : std::nullopt;
+    if (!records) {
+        removeIncludes(base);  // damaged on the server's disk: dropped
+        return std::nullopt;
+    }
+    return records;
+}
+
+Status SharedStore::writeIncludes(const Digest& base, const std::vector<SharedIncludeRecord>& records) {
+    std::string content = encodeIncludes(records);
+    fs::path tmp = tmpPath();
+    std::error_code ec;
+    int fd = ::open(tmp.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+    if (fd < 0 || !writeAll(fd, content)) {
+        int err = errno;
+        if (fd >= 0) ::close(fd);
+        fs::remove(tmp, ec);
+        return writeError(tmp, err);
+    }
+    ::close(fd);
+    fs::path to = includePath(base);
+    fs::create_directories(to.parent_path(), ec);
+    fs::rename(tmp, to, ec);
+    if (ec) {
+        int err = ec.value();
+        fs::remove(tmp, ec);
+        return writeError(to, err);
+    }
+    IncludeInfo& info = includes_[base];
+    size_ -= info.bytes;
+    info.bytes = content.size();
+    size_ += info.bytes;
+    info.used = now();
+    touch(to, info.used);
+    return std::nullopt;
+}
+
+Result<std::vector<SharedIncludeRecord>> SharedStore::GetIncludeRecords(const Digest& base) {
+    std::lock_guard lock(mu_);
+    auto records = readIncludes(base);
+    if (!records) return std::vector<SharedIncludeRecord>{};
+    IncludeInfo& info = includes_[base];
+    info.used = now();
+    touch(includePath(base), info.used);
+    return *records;
+}
+
+Status SharedStore::AddIncludeRecords(const std::vector<NewIncludeRecord>& records) {
+    if (records.size() > MaxAddIncludeRecords) {
+        return invalid(std::format("{} include records are over the limit of {}", records.size(), MaxAddIncludeRecords));
+    }
+    std::lock_guard lock(mu_);
+    std::uint64_t bytes = 0;
+    for (const auto& r : records) {
+        for (const auto& h : r.headers) bytes += h.path.size() + 80;
+    }
+    if (auto err = ensureRoom(bytes, {})) return *err;
+    for (const auto& n : records) {
+        SharedIncludeRecord r;
+        r.headers = n.headers;
+        std::stable_sort(r.headers.begin(), r.headers.end(), [](const auto& a, const auto& b) { return a.path < b.path; });
+        r.id = IncludeRecordId(r.headers);
+        auto existing = readIncludes(n.base).value_or(std::vector<SharedIncludeRecord>{});
+        std::erase_if(existing, [&](const auto& e) { return e.id == r.id; });
+        existing.insert(existing.begin(), std::move(r));
+        if (existing.size() > MaxSharedIncludeRecords) existing.resize(MaxSharedIncludeRecords);
+        if (auto err = writeIncludes(n.base, existing)) return err;
+    }
+    return std::nullopt;
+}
+
+// ------------------------------------------------------------ ObjectStore
+
+Result<std::vector<Digest>> SharedStore::FindMissing(const BuildId& build, const std::vector<Digest>& digests) {
+    if (digests.size() > MaxFindMissingDigests) {
+        return invalid(std::format("{} digests are over the limit of {}", digests.size(), MaxFindMissingDigests));
+    }
+    std::lock_guard lock(mu_);
+    std::vector<Digest> missing;
+    for (const auto& d : digests) {
+        auto it = objects_.find(d);
+        if (it == objects_.end()) {
+            missing.push_back(d);
+            continue;
+        }
+        useObject(d, it->second);
+        protect(build, d, it->second);
+    }
+    return missing;
+}
+
+Status SharedStore::PutObjects(const BuildId& build, const std::vector<Object>& objects) {
+    std::uint64_t total = 0;
+    for (const auto& o : objects) total += o.content.size();
+    if (total > MaxBatchContent) return invalid(std::format("{} bytes of objects are over the limit of {}", total, MaxBatchContent));
+    // Every object against its digest, and every tree object decoded, before
+    // anything is stored (INVALID_ARGUMENT).
+    std::map<Digest, Children> treeChildren;
+    std::map<Digest, ObjectKind> batch;
+    for (const auto& o : objects) {
+        if (o.kind != ObjectKind::file && o.kind != ObjectKind::tree) return invalid(std::format("the object {} has no kind", ident::Hex(o.digest)));
+        if (dist::ObjectDigest(o.content) != o.digest) return invalid(std::format("the object {} doesn't match its digest", ident::Hex(o.digest)));
+        if (o.kind == ObjectKind::tree) {
+            auto t = trees_->Decode(o.content);
+            if (!t) return invalid(std::format("the tree object {} can't be decoded", ident::Hex(o.digest)));
+            treeChildren[o.digest] = childrenOf(*t);
+            batch[o.digest] = ObjectKind::tree;
+        } else {
+            batch.try_emplace(o.digest, ObjectKind::file);
+        }
+    }
+
+    // Written aside before taking the lock.
+    struct Pending {
+        const Object* object;
+        fs::path tmp;
+    };
+    std::vector<Pending> pending;
+    std::set<Digest> seen;
+    auto cleanup = [&] {
+        std::error_code ec;
+        for (const auto& p : pending) fs::remove(p.tmp, ec);
+    };
+    for (const auto& o : objects) {
+        // A digest twice in the batch is written once, as a tree if it is one.
+        if (batch[o.digest] != o.kind || !seen.insert(o.digest).second) continue;
+        fs::path tmp = tmpPath();
+        int fd = ::open(tmp.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0400);
+        if (fd < 0 || !writeAll(fd, o.content)) {
+            int err = errno;
+            if (fd >= 0) ::close(fd);
+            std::error_code ec;
+            fs::remove(tmp, ec);
+            cleanup();
+            return writeError(tmp, err);
+        }
+        ::close(fd);
+        pending.push_back(Pending{&o, tmp});
+    }
+
+    std::lock_guard lock(mu_);
+    // A tree object's entries must be held or in the batch, so that a held
+    // tree is always complete (FAILED_PRECONDITION).
+    std::set<Digest> keep;
+    for (const auto& [d, children] : treeChildren) {
+        for (const auto& [c, kind] : children) {
+            auto b = batch.find(c);
+            bool inBatch = b != batch.end() && (kind != ObjectKind::tree || b->second == ObjectKind::tree);
+            if (!inBatch && !holdsChild(c, kind)) {
+                cleanup();
+                return precondition(std::format("the tree object {} lists {}, which isn't in the store", ident::Hex(d), ident::Hex(c)));
+            }
+            keep.insert(c);
+        }
+    }
+    std::uint64_t bytes = 0;
+    for (const auto& p : pending) {
+        keep.insert(p.object->digest);
+        if (!objects_.contains(p.object->digest)) bytes += p.object->content.size();
+    }
+    if (auto err = ensureRoom(bytes, keep)) {
+        cleanup();
+        return err;
+    }
+    // Files first, then tree objects once the trees they list are in.
+    std::vector<Pending> order;
+    for (const auto& p : pending) {
+        if (p.object->kind == ObjectKind::file) order.push_back(p);
+    }
+    std::vector<Pending> rest;
+    for (const auto& p : pending) {
+        if (p.object->kind == ObjectKind::tree) rest.push_back(p);
+    }
+    std::set<Digest> placed;
+    while (!rest.empty()) {
+        std::size_t before = rest.size();
+        std::erase_if(rest, [&](const Pending& p) {
+            for (const auto& [c, kind] : treeChildren[p.object->digest]) {
+                if (kind == ObjectKind::tree && batch.contains(c) && batch[c] == ObjectKind::tree && !placed.contains(c)) return false;
+            }
+            order.push_back(p);
+            placed.insert(p.object->digest);
+            return true;
+        });
+        if (rest.size() == before) break;  // can't happen: digests make cycles impossible
+    }
+    for (std::size_t k = 0; k < order.size(); ++k) {
+        const Object& o = *order[k].object;
+        auto r = commitObject(&build, o.digest, o.kind, order[k].tmp, o.content.size(),
+                              o.kind == ObjectKind::tree ? treeChildren[o.digest] : Children{});
+        if (auto* e = std::get_if<StoreError>(&r)) {
+            std::error_code ec;
+            for (std::size_t j = k + 1; j < order.size(); ++j) fs::remove(order[j].tmp, ec);
+            return *e;
+        }
+    }
+    return std::nullopt;
+}
+
+Result<std::unique_ptr<ObjectWriter>> SharedStore::WriteObject(const BuildId& build, const Digest& digest, std::uint64_t size) {
+    {
+        std::lock_guard lock(mu_);
+        if (auto it = objects_.find(digest); it != objects_.end()) {
+            useObject(digest, it->second);
+            protect(build, digest, it->second);
+            return std::unique_ptr<ObjectWriter>(new ObjectWriter(*this, build, digest, size, true, -1, {}));
+        }
+        if (auto err = ensureRoom(size, {})) return *err;
+    }
+    fs::path tmp = tmpPath();
+    int fd = ::open(tmp.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+    if (fd < 0) return writeError(tmp, errno);
+    return std::unique_ptr<ObjectWriter>(new ObjectWriter(*this, build, digest, size, false, fd, tmp));
+}
+
+Result<SharedStore::GetObjectsResult> SharedStore::GetObjects(const std::vector<Digest>& digests) {
+    struct Opened {
+        Digest digest;
+        ObjectKind kind;
+        std::uint64_t size;
+        int fd;
+    };
+    std::vector<Opened> open;
+    GetObjectsResult out;
+    {
+        std::lock_guard lock(mu_);
+        std::uint64_t total = 0;
+        for (const auto& d : digests) {
+            if (auto it = objects_.find(d); it != objects_.end()) total += it->second.size;
+        }
+        if (total > MaxBatchContent) return invalid(std::format("{} bytes of objects are over the limit of {}", total, MaxBatchContent));
+        for (const auto& d : digests) {
+            auto it = objects_.find(d);
+            if (it == objects_.end()) {
+                out.missing.push_back(d);
+                continue;
+            }
+            int fd = ::open(objectPath(d, it->second.kind).c_str(), O_RDONLY | O_CLOEXEC);
+            open.push_back(Opened{d, it->second.kind, it->second.size, fd});
+        }
+    }
+    // Read and checked outside the lock; a file that doesn't match its
+    // digest is never served (CACHE-002).
+    std::vector<Digest> corrupt;
+    for (const auto& o : open) {
+        std::string content(static_cast<std::size_t>(o.size), '\0');
+        bool ok = o.fd >= 0 && (o.size == 0 || preadAll(o.fd, content.data(), content.size(), 0));
+        char extra;
+        if (ok && ::pread(o.fd, &extra, 1, static_cast<off_t>(o.size)) != 0) ok = false;  // longer than it was
+        if (o.fd >= 0) ::close(o.fd);
+        if (!ok || dist::ObjectDigest(content) != o.digest) {
+            corrupt.push_back(o.digest);
+            out.missing.push_back(o.digest);
+            continue;
+        }
+        out.objects.push_back(Object{o.digest, o.kind, std::move(content)});
+    }
+    std::lock_guard lock(mu_);
+    for (const auto& d : corrupt) dropCorrupt(d);
+    for (const auto& o : out.objects) {
+        if (auto it = objects_.find(o.digest); it != objects_.end()) useObject(o.digest, it->second);
+    }
+    return out;
+}
+
+Result<std::unique_ptr<ObjectReader>> SharedStore::ReadObject(const Digest& digest) {
+    int fd = -1;
+    std::uint64_t size = 0;
+    {
+        std::lock_guard lock(mu_);
+        auto it = objects_.find(digest);
+        if (it == objects_.end()) return notFound(std::format("the store doesn't hold the object {}", ident::Hex(digest)));
+        fd = ::open(objectPath(digest, it->second.kind).c_str(), O_RDONLY | O_CLOEXEC);
+        size = it->second.size;
+    }
+    // The whole content is checked before the first chunk is sent
+    // (CACHE-002), in chunks, never all in memory.
+    bool ok = fd >= 0;
+    if (ok) {
+        ident::Hasher h;
+        std::string buf(MaxChunk, '\0');
+        for (std::uint64_t off = 0; ok && off < size;) {
+            std::size_t n = static_cast<std::size_t>(std::min<std::uint64_t>(buf.size(), size - off));
+            ok = preadAll(fd, buf.data(), n, off);
+            h.Update(std::string_view(buf.data(), n));
+            off += n;
+        }
+        char extra;
+        if (ok && ::pread(fd, &extra, 1, static_cast<off_t>(size)) != 0) ok = false;
+        ok = ok && h.Final() == digest;
+    }
+    std::lock_guard lock(mu_);
+    if (!ok) {
+        if (fd >= 0) ::close(fd);
+        dropCorrupt(digest);
+        return notFound(std::format("the store doesn't hold the object {}", ident::Hex(digest)));
+    }
+    if (auto it = objects_.find(digest); it != objects_.end()) useObject(digest, it->second);
+    return std::unique_ptr<ObjectReader>(new ObjectReader(fd, size));
+}
+
+}  // namespace jolt::cache
