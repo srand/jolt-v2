@@ -162,6 +162,58 @@ jolt lsp
 Runs the language server on stdin and stdout. See
 [Editor support](../editor.md).
 
+## jolt cache serve
+
+```text
+jolt cache serve [--config <file>] [--listen <addr>] [--storage <dir>]
+                 [--certificate <pem>] [--key <pem>] [--token-store <file>]
+                 [--size-limit <size>]
+```
+
+Runs the shared cache server: the services of `contracts/cache.proto` over
+gRPC, on one TLS 1.3 listener with HTTP/2. There is no clear-text listener.
+It reads `/etc/jolt/cache.conf`, or the file named with `--config`, and the
+command-line options override the file's settings of the same name:
+
+```text
+cache {
+  listen      = ":9090"                    # default
+  storage     = "/var/lib/jolt/cache"      # default; created with mode 0700
+  certificate = "/etc/jolt/tls/cache.pem"  # required: the certificate chain
+  key         = "/etc/jolt/tls/cache.key"  # required: the private key
+  token_store = "/var/lib/jolt/cache/token-store"  # default: token-store in storage
+  size_limit  = 2 TiB                      # default: 80% of storage's file system
+}
+```
+
+Relative paths are relative to the file's directory. An unknown setting, a
+missing certificate or key, or a storage directory it can't write stops it
+before it listens. Once it listens it logs `ready on <listen> with storage
+<dir>`; its log, on standard error, also has each refused call (method,
+status, token id and peer address), each published artifact, each eviction
+and each reload of the certificate or token store, and never a token or key.
+It rereads the certificate, key and token store when they change. SIGTERM
+or SIGINT stops it: calls in progress may finish for up to 30 s and it exits
+with 0; a second signal stops it at once with 1.
+
+## jolt token
+
+```text
+jolt token create --role developer|ci|worker [--config <file>]
+jolt token import --role developer|ci|worker [--config <file>] < token
+jolt token list [--config <file>]
+jolt token revoke <id> [--config <file>]
+```
+
+Manages the token store that a server configuration file names, on the
+server's host: `--config`, or `/etc/jolt/scheduler.conf` if it exists, and
+`/etc/jolt/cache.conf` otherwise. `create` prints the new token once, on
+stdout; `import` reads an existing token from stdin, so that one token can
+be valid on both servers; `list` shows each token's id, role, creation time
+and last use, never the token; `revoke` takes effect on the server's next
+request, without a restart. Developer tokens may read the shared cache; ci
+and worker tokens may also write to it.
+
 ## Files Jolt writes
 
 | Path | Holds |

@@ -1,9 +1,11 @@
 #include "cli/main.hpp"
 
 #include "cli/build.hpp"
+#include "cli/cache.hpp"
 #include "cli/clean.hpp"
 #include "cli/fmt.hpp"
 #include "cli/inspect.hpp"
+#include "cli/token.hpp"
 #include "engine/session.hpp"
 #include "lsp/server.hpp"
 
@@ -190,6 +192,114 @@ int Main(std::vector<std::string> args, const std::filesystem::path& cwd, io::Wr
     });
     fmt->Flags()->BoolVar(&fo.check, "check", false, "list files that aren't canonical, changing nothing");
     root->AddCommand(fmt);
+
+    // jolt cache serve (CACHE-003)
+    auto cacheCmd = cmd::New({
+        .Use = "cache",
+        .Short = "Run the shared cache server",
+        .Long = "Commands of the shared cache server (CACHE-002, CACHE-003).",
+        .Args = cmd::NoArgs,
+    });
+    CacheServeOptions cso;
+    string csConfig, csListen, csStorage, csCert, csKey, csTokens, csLimit;
+    auto serve = cmd::New({
+        .Use = "serve",
+        .Short = "Serve the shared cache over gRPC with TLS 1.3",
+        .Long = "Starts the shared cache server from its configuration file, /etc/jolt/cache.conf or the file named with "
+                "--config. Command-line options override the file's settings of the same name. It logs to standard error "
+                "and stops on SIGTERM or SIGINT, letting calls in progress finish for up to 30 s.",
+        .Args = cmd::NoArgs,
+        .RunE = [&](cmd::Command& c, std::span<const string>) -> error {
+            auto opt = [&](const char* name, const string& v) -> std::optional<std::string> {
+                if (!c.Flags()->Changed(name)) return std::nullopt;
+                return std::string(v);
+            };
+            if (auto v = opt("config", csConfig)) cso.config = *v;
+            cso.listen = opt("listen", csListen);
+            cso.storage = opt("storage", csStorage);
+            cso.certificate = opt("certificate", csCert);
+            cso.key = opt("key", csKey);
+            cso.token_store = opt("token-store", csTokens);
+            cso.size_limit = opt("size-limit", csLimit);
+            code = CacheServe(cso, err);
+            return nullptr;
+        },
+    });
+    serve->Flags()->StringVar(&csConfig, "config", "", "the configuration file (default /etc/jolt/cache.conf)");
+    serve->Flags()->StringVar(&csListen, "listen", "", "the address to listen on (default :9090)");
+    serve->Flags()->StringVar(&csStorage, "storage", "", "the storage directory (default /var/lib/jolt/cache)");
+    serve->Flags()->StringVar(&csCert, "certificate", "", "the PEM file of the certificate chain");
+    serve->Flags()->StringVar(&csKey, "key", "", "the PEM file of the private key");
+    serve->Flags()->StringVar(&csTokens, "token-store", "", "the token store file (default token-store in the storage directory)");
+    serve->Flags()->StringVar(&csLimit, "size-limit", "", "the size limit, as 500 GiB (default 80% of the storage's file system)");
+    cacheCmd->AddCommand(serve);
+    root->AddCommand(cacheCmd);
+
+    // jolt token (SEC-001)
+    TokenOptions to;
+    string tokenConfig, tokenRole;
+    auto tokenCmd = cmd::New({
+        .Use = "token",
+        .Short = "Manage a server's tokens on its host",
+        .Long = "Creates, imports, lists and revokes the tokens of the token store that a server configuration file names: "
+                "--config, or /etc/jolt/scheduler.conf if it exists, and /etc/jolt/cache.conf otherwise.",
+        .Args = cmd::NoArgs,
+    });
+    tokenCmd->PersistentFlags()->StringVar(&tokenConfig, "config", "", "the server configuration file that names the token store");
+    auto tokenSetup = [&](cmd::Command& c) {
+        if (c.Flags()->Changed("config")) to.config = std::filesystem::path(std::string(tokenConfig));
+        to.role = std::string(tokenRole);
+    };
+    auto tokenCreate = cmd::New({
+        .Use = "create --role <role>",
+        .Short = "Create a token and print it, once",
+        .Args = cmd::NoArgs,
+        .RunE = [&](cmd::Command& c, std::span<const string>) -> error {
+            tokenSetup(c);
+            code = TokenCreate(to, out, err);
+            return nullptr;
+        },
+    });
+    tokenCreate->Flags()->StringVar(&tokenRole, "role", "", "developer, ci or worker");
+    auto tokenImport = cmd::New({
+        .Use = "import --role <role>",
+        .Short = "Add an existing token, read from standard input",
+        .Args = cmd::NoArgs,
+        .RunE = [&](cmd::Command& c, std::span<const string>) -> error {
+            tokenSetup(c);
+            to.in = &std::cin;
+            to.in_is_terminal = ::isatty(0) != 0;
+            code = TokenImport(to, out, err);
+            return nullptr;
+        },
+    });
+    tokenImport->Flags()->StringVar(&tokenRole, "role", "", "developer, ci or worker");
+    auto tokenList = cmd::New({
+        .Use = "list",
+        .Short = "List each token's id, role, creation time and last use",
+        .Args = cmd::NoArgs,
+        .RunE = [&](cmd::Command& c, std::span<const string>) -> error {
+            tokenSetup(c);
+            code = TokenList(to, out, err);
+            return nullptr;
+        },
+    });
+    auto tokenRevoke = cmd::New({
+        .Use = "revoke <id>",
+        .Short = "Revoke a token by its id",
+        .Args = cmd::ExactArgs(1),
+        .RunE = [&](cmd::Command& c, std::span<const string> a) -> error {
+            tokenSetup(c);
+            to.id = std::string(a[0]);
+            code = TokenRevoke(to, out, err);
+            return nullptr;
+        },
+    });
+    tokenCmd->AddCommand(tokenCreate);
+    tokenCmd->AddCommand(tokenImport);
+    tokenCmd->AddCommand(tokenList);
+    tokenCmd->AddCommand(tokenRevoke);
+    root->AddCommand(tokenCmd);
 
     std::vector<string> argv;
     for (const auto& a : args) argv.push_back(string(a));
