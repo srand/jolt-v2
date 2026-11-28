@@ -1,0 +1,268 @@
+// A job's description on the wire (contracts/scheduler.proto
+// JobDescription, ADR-0006): converting the engine's influences to the
+// contract's messages, through the wire format and back keeps the
+// fingerprint (IDENT-INV-001), and a worker names the influences that
+// differ from the client's (CACHE-INV-004).
+#include "dist/wire.hpp"
+
+#include <gopp/proto.hpp>
+
+#include <gtest/gtest.h>
+
+using namespace jolt;
+using namespace jolt::dist;
+
+namespace {
+
+ident::Digest d(std::uint8_t b) {
+    ident::Digest x{};
+    x.fill(b);
+    return x;
+}
+
+dsl::Value str(const std::string& s) { return dsl::Value::String(s); }
+
+// Influences with every field set, as a compile with a tool and host
+// programs, system programs and libraries would have them.
+ident::JobInfluences rich() {
+    ident::JobInfluences j;
+    j.kind = "cxx.compile";
+    j.task = "lib";
+    dsl::Value mixed;
+    mixed.kind = dsl::Value::Kind::string;
+    mixed.segments = {dsl::Segment(dsl::Segment::Kind::text, "-I"), dsl::Segment(dsl::Segment::Kind::placeholder, "out"),
+                      dsl::Segment(dsl::Segment::Kind::path, "gen/a.h", "lib/proto#0")};
+    j.params = {{"defines", dsl::Value::List({str("A"), str("B=1")})},
+                {"opt", dsl::Value::Bool(true)},
+                {"jobs", dsl::Value::Int(-4)},
+                {"mem", dsl::Value::Size(1LL << 33)},
+                {"timeout", dsl::Value::Duration(90)},
+                {"src", dsl::Value::Path("lib/a.cpp")},
+                {"gen", dsl::Value::Generated("lib/proto#0", "gen/a.pb.cc")},
+                {"map", dsl::Value::Map({{"z", str("1")}, {"a", mixed}})},
+                {"ph", dsl::Value::Placeholder("out")},
+                {"empty", str("")}};
+    j.config_reads = {{"cxx.std", str("c++26")}, {"os", str("linux")}};
+    j.target_os = "linux";
+    j.target_arch = "amd64";
+    j.toolchain = d(0x11);
+    ident::FileId a{"lib/a.cpp", d(0x22), false, std::nullopt};
+    ident::FileId x{"lib/run.sh", d(0x23), true, std::nullopt};
+    ident::FileId l{"lib/link.h", {}, false, std::string("a.h")};
+    j.inputs = {a, x, l};
+    j.generated = {{d(0x33), "gen/a.h"}};
+    j.run = {{{ident::ArgPart::Kind::placeholder, "cxx", {}}},
+             {{ident::ArgPart::Kind::text, "-c", {}}},
+             {{ident::ArgPart::Kind::text, "-I", {}}, {ident::ArgPart::Kind::generated, "gen", d(0x33)}},
+             {{ident::ArgPart::Kind::path, "lib/a.cpp", {}}}};
+    j.outputs = {"a.o", "a.d"};
+    j.env = {{"CC_LAUNCHER", "ccache"}};
+    j.hosts = {{"python3", d(0x44)}, {"system:/bin/sh", d(0x45)}, {"syslib.openssl/ssl", d(0x46)}};
+    ident::ToolInfluence t;
+    t.name = "protoc";
+    t.program = "bin/protoc";
+    t.programs = {{"plugin", "bin/protoc-gen-gopp"}};
+    t.generated = {{d(0x55), "bin/protoc"}};
+    t.files = {{"tools/protoc.sh", d(0x56), true, std::nullopt}};
+    j.tools = {t};
+    j.candidate_headers = {"lib/a.h", "lib/b.h"};
+    j.salt = "s1";
+    j.taint = std::string("\x01\x02\x00\xff", 4);
+    return j;
+}
+
+template <class M>
+M throughTheWire(const M& m) {
+    auto [wire, err] = gopp::proto::Marshal(m);
+    EXPECT_TRUE(err == nullptr);
+    M back;
+    EXPECT_TRUE(gopp::proto::Unmarshal(std::span<const gopp::byte>(wire.data(), wire.size()), back) == nullptr);
+    return back;
+}
+
+ident::JobInfluences roundTrip(const ident::JobInfluences& j) {
+    auto r = FromWire(throughTheWire(ToWire(j)));
+    if (auto* err = std::get_if<std::string>(&r)) ADD_FAILURE() << *err;
+    return std::get<ident::JobInfluences>(r);
+}
+
+}  // namespace
+
+TEST(WireDIST001, InfluencesThroughTheWireKeepTheFingerprint) {
+    auto j = rich();
+    auto back = roundTrip(j);
+    EXPECT_EQ(ident::Hex(ident::Fingerprint(back)), ident::Hex(ident::Fingerprint(j)));
+    EXPECT_TRUE(ident::DiffInfluences(j, back).empty());
+    // Field by field, too: what fingerprints treat as ordered stays so.
+    ASSERT_EQ(back.params.size(), j.params.size());
+    for (std::size_t k = 0; k < j.params.size(); ++k) {
+        EXPECT_EQ(back.params[k].first, j.params[k].first);
+        EXPECT_TRUE(back.params[k].second == j.params[k].second) << j.params[k].first;
+    }
+    EXPECT_EQ(back.outputs, j.outputs);
+    EXPECT_EQ(back.taint, j.taint);
+    EXPECT_EQ(back.inputs[2].link_target, std::optional<std::string>("a.h"));
+    EXPECT_EQ(back.hosts.size(), 3u);
+}
+
+TEST(WireDIST001, SystemProgramsAndLibrariesAreListedApart) {
+    auto p = ToWire(rich());
+    ASSERT_EQ(p.Hosts.size(), 1u);
+    EXPECT_EQ(std::string(std::string_view(p.Hosts[0]->Name)), "python3");
+    ASSERT_EQ(p.SystemPrograms.size(), 1u);
+    EXPECT_EQ(std::string(std::string_view(p.SystemPrograms[0]->Name)), "/bin/sh");
+    ASSERT_EQ(p.Syslibs.size(), 1u);
+    EXPECT_EQ(std::string(std::string_view(p.Syslibs[0]->Name)), "openssl/ssl");
+}
+
+TEST(WireDIST001, MinimalInfluencesKeepTheFingerprint) {
+    ident::JobInfluences j;
+    j.kind = "job";
+    j.task = "t";
+    EXPECT_EQ(ident::Fingerprint(roundTrip(j)), ident::Fingerprint(j));
+}
+
+TEST(WireDIST001, ADigestThatIsntThirtyTwoBytesIsRefused) {
+    auto p = ToWire(rich());
+    p.Toolchain = p.Toolchain.Sub(0, 31);
+    auto r = FromWire(p);
+    ASSERT_TRUE(std::holds_alternative<std::string>(r));
+    EXPECT_NE(std::get<std::string>(r).find("toolchain"), std::string::npos) << std::get<std::string>(r);
+}
+
+TEST(WireDIST001, ADescriptionThroughTheWireKeepsItsExecution) {
+    Description desc;
+    desc.name = "lib cxx.compile a.o";
+    desc.task_instance = "lib";
+    desc.configuration = "linux-amd64-gcc";
+    desc.os = "linux";
+    desc.arch = "amd64";
+    desc.fingerprint = d(0x99);
+    desc.is_compile = true;
+    desc.influences = rich();
+    auto& e = desc.execution;
+    e.input_tree = d(0x01);
+    e.dependencies = {{d(0x02), d(0x03), "linux-amd64-gcc/net/headers", std::nullopt},
+                      {d(0x04), d(0x05), "linux-amd64-gcc/net/archive", 7}};
+    e.task_dir = "lib";
+    e.steps = {{"configure", 3}, {"build", 2}};
+    e.hosts = {"python3"};
+    e.tools = {"protoc"};
+    engine::ToolFiles tf;
+    tf.program = dsl::Value::Generated("protoc#0", "bin/protoc");
+    tf.programs = {{"plugin", dsl::Value::Path("tools/p")}};
+    tf.files = {dsl::Value::Path("tools/p")};
+    e.tool_files = {{"protoc", tf}};
+    e.fields = {{"source", dsl::Value::Path("lib/a.cpp")}, {"std", str("c++26")}};
+    e.language = "c++";
+    e.resources.cpus = 4;
+    e.resources.memory = 64LL << 30;
+    e.resources.timeout = 600;
+    engine::ExportedEnv env{"PATH", "+=", {str("${root}/bin")}, "tc", "deps/tc", {dsl::Value::Generated("tc#0", "bin/gcc")}};
+    e.task_toolchain = engine::TaskToolchain{"gcc", "tc", str("cc"), str("c++"), str("ar"), str("/sysroot"), {env}};
+    e.exported_env = {env};
+    e.syslibs = {{"openssl", {"ssl", "crypto"}}};
+
+    auto r = FromWire(throughTheWire(ToWire(desc)));
+    ASSERT_TRUE(std::holds_alternative<Description>(r)) << std::get<std::string>(r);
+    const auto& back = std::get<Description>(r);
+    EXPECT_EQ(back.name, desc.name);
+    EXPECT_EQ(back.os + "/" + back.arch, "linux/amd64");
+    EXPECT_EQ(back.fingerprint, desc.fingerprint);
+    EXPECT_TRUE(back.is_compile);
+    EXPECT_EQ(ident::Fingerprint(back.influences), ident::Fingerprint(desc.influences));
+    const auto& b = back.execution;
+    EXPECT_EQ(b.input_tree, e.input_tree);
+    EXPECT_EQ(b.dependencies, e.dependencies);
+    EXPECT_EQ(b.task_dir, "lib");
+    EXPECT_EQ(b.steps, e.steps);
+    EXPECT_EQ(b.hosts, e.hosts);
+    EXPECT_EQ(b.tools, e.tools);
+    ASSERT_EQ(b.tool_files.count("protoc"), 1u);
+    EXPECT_TRUE(*b.tool_files.at("protoc").program == *tf.program);
+    EXPECT_TRUE(b.tool_files.at("protoc").programs.at("plugin") == tf.programs.at("plugin"));
+    EXPECT_EQ(b.fields.size(), 2u);
+    EXPECT_TRUE(b.fields.at("std") == str("c++26"));
+    EXPECT_EQ(b.language, "c++");
+    EXPECT_EQ(b.resources.cpus, 4);
+    EXPECT_EQ(b.resources.memory, std::optional<std::int64_t>(64LL << 30));
+    EXPECT_EQ(b.resources.timeout, 600);
+    ASSERT_TRUE(b.task_toolchain);
+    EXPECT_EQ(b.task_toolchain->kind, "gcc");
+    ASSERT_TRUE(b.task_toolchain->sysroot);
+    EXPECT_TRUE(*b.task_toolchain->sysroot == str("/sysroot"));
+    ASSERT_EQ(b.task_toolchain->env.size(), 1u);
+    EXPECT_EQ(b.task_toolchain->env[0].root, "deps/tc");
+    ASSERT_EQ(b.exported_env.size(), 1u);
+    EXPECT_EQ(b.exported_env[0].op, "+=");
+    EXPECT_TRUE(b.exported_env[0].root_files[0] == env.root_files[0]);
+    EXPECT_EQ(b.syslibs, e.syslibs);
+}
+
+TEST(WireDIST001, AnExecutionComesFromTheRunRequestAndGoesBack) {
+    dsl::DeclaredJob job;
+    job.kind = "cxx.compile";
+    job.steps = {{"one", 1}};
+    job.hosts = {"python3"};
+    job.tools = {"protoc"};
+    job.fields = {{"source", dsl::Value::Path("a.cpp")}};
+    job.language = "c";
+    job.resources.cpus = 2;
+    engine::RunRequest req;
+    req.job = &job;
+    req.task_dir = "lib";
+    req.tools = {{"protoc", engine::ToolFiles{}}};
+    req.syslibs = {{"z", {"z"}}};
+    Execution e = ExecutionOf(req);
+    EXPECT_EQ(e.task_dir, "lib");
+    EXPECT_EQ(e.resources.cpus, 2);
+
+    dsl::DeclaredJob job2;
+    engine::RunRequest req2;
+    req2.job = &job2;
+    ApplyExecution(e, job2, req2);
+    EXPECT_EQ(job2.steps, job.steps);
+    EXPECT_EQ(job2.hosts, job.hosts);
+    EXPECT_EQ(job2.tools, job.tools);
+    EXPECT_EQ(job2.language, "c");
+    EXPECT_EQ(job2.resources.cpus, 2);
+    EXPECT_EQ(req2.task_dir, "lib");
+    EXPECT_EQ(req2.tools.count("protoc"), 1u);
+    EXPECT_EQ(req2.syslibs, req.syslibs);
+}
+
+// CACHE-INV-004: the worker reports the influences that differ.
+TEST(WireDIST001, TheMismatchNamesTheInfluencesThatDiffer) {
+    auto client = rich();
+    auto worker = client;
+    worker.toolchain = d(0x12);
+    worker.inputs[0].content = d(0x24);
+    worker.hosts[0].second = d(0x47);  // python3
+    worker.hosts.erase(worker.hosts.begin() + 2);  // the syslib
+    worker.config_reads = {{"os", str("linux")}, {"cxx.std", str("c++26")}};  // another order: no difference
+    ASSERT_NE(ident::Fingerprint(client), ident::Fingerprint(worker));
+    auto diffs = Mismatch(client, worker);
+    std::map<std::string, std::pair<std::string, std::string>> by;
+    for (std::size_t k = 0; k < diffs.size(); ++k) {
+        by[std::string(std::string_view(diffs[k]->Name))] = {std::string(std::string_view(diffs[k]->Client)), std::string(std::string_view(diffs[k]->Worker))};
+    }
+    EXPECT_EQ(by.size(), 4u);
+    EXPECT_EQ(by["toolchain"], std::pair(ident::Hex(d(0x11)), ident::Hex(d(0x12))));
+    EXPECT_EQ(by["input lib/a.cpp"], std::pair(ident::Hex(d(0x22)), ident::Hex(d(0x24))));
+    EXPECT_EQ(by["host python3"], std::pair(ident::Hex(d(0x44)), ident::Hex(d(0x47))));
+    EXPECT_EQ(by["host syslib.openssl/ssl"], std::pair(ident::Hex(d(0x46)), std::string("(none)")));
+}
+
+TEST(WireDIST001, EqualInfluencesHaveNoDifference) {
+    auto a = rich();
+    auto b = a;
+    std::reverse(b.inputs.begin(), b.inputs.end());  // any order (IDENT-001)
+    std::reverse(b.hosts.begin(), b.hosts.end());
+    EXPECT_EQ(ident::Fingerprint(a), ident::Fingerprint(b));
+    EXPECT_TRUE(ident::DiffInfluences(a, b).empty());
+    std::swap(b.params[0], b.params[1]);  // params are ordered
+    EXPECT_NE(ident::Fingerprint(a), ident::Fingerprint(b));
+    auto diffs = ident::DiffInfluences(a, b);
+    ASSERT_EQ(diffs.size(), 1u);
+    EXPECT_EQ(diffs[0].name, "param order");
+}

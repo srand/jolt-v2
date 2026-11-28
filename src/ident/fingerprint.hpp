@@ -126,6 +126,22 @@ Digest CompileFingerprint(const Digest& base, std::vector<ReadHeader> read);
 
 Digest Fingerprint(const JobInfluences& j);
 
+// One influence whose value differs between two descriptions of a job, as
+// a worker reports it on a fingerprint mismatch (CACHE-INV-004, ADR-0006):
+// named after IDENT-INV-001's list, as "toolchain", "input lib/a.cpp" or
+// "host python3", with each side's value as text for people, digests in
+// hex, and "(none)" where a side doesn't have it.
+struct InfluenceDifference {
+    std::string name;
+    std::string a, b;
+    bool operator==(const InfluenceDifference&) const = default;
+};
+
+// The influences that differ between a and b, compared field by field as
+// Fingerprint encodes them, fields of any order by name: empty when the
+// two fingerprints are equal, and naming what differs when they aren't.
+std::vector<InfluenceDifference> DiffInfluences(const JobInfluences& a, const JobInfluences& b);
+
 // The encoding of a value, as fingerprints use it.
 void EncodeValue(Encoder& e, const dsl::Value& v);
 

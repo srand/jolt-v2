@@ -1,0 +1,565 @@
+#include "dist/wire.hpp"
+
+#include <algorithm>
+#include <concepts>
+#include <cstring>
+#include <format>
+
+namespace jolt::dist {
+
+namespace {
+
+using gopp::make_ptr;
+using gopp::ptr;
+using gopp::slice;
+
+// System programs and system libraries are host programs to fingerprints,
+// named with these prefixes (src/engine/execute.cpp); the contract lists
+// them apart (JobInfluences.system_programs, syslibs).
+constexpr std::string_view systemPrefix = "system:";
+constexpr std::string_view syslibPrefix = "syslib.";
+
+gopp::string str(std::string_view s) { return gopp::string(s); }
+template <class T>
+    requires std::same_as<T, gopp::string>
+std::string str(const T& s) {
+    return std::string(std::string_view(s));
+}
+
+slice<gopp::byte> bytes(std::string_view s) {
+    slice<gopp::byte> out;
+    for (char c : s) out = gopp::append(std::move(out), static_cast<gopp::byte>(c));
+    return out;
+}
+slice<gopp::byte> bytes(const ident::Digest& d) {
+    slice<gopp::byte> out;
+    for (auto b : d) out = gopp::append(std::move(out), static_cast<gopp::byte>(b));
+    return out;
+}
+std::string text(const slice<gopp::byte>& b) { return std::string(reinterpret_cast<const char*>(b.data()), b.size()); }
+
+// A digest: 32 bytes, or none (all zero) when empty.
+ident::Digest digest(const slice<gopp::byte>& b, const std::string& field) {
+    ident::Digest d{};
+    if (b.size() == 0) return d;
+    if (b.size() != d.size()) throw std::string(std::format("{}: a digest is 32 bytes, not {}", field, b.size()));
+    std::memcpy(d.data(), b.data(), d.size());
+    return d;
+}
+
+template <class T, class F>
+auto each(const slice<ptr<T>>& s, F f) {
+    std::vector<decltype(f(*s[0]))> out;
+    for (std::size_t k = 0; k < s.size(); ++k) {
+        if (!s[k]) throw std::string("a repeated field has an empty element");
+        out.push_back(f(*s[k]));
+    }
+    return out;
+}
+
+template <class T>
+void push(slice<ptr<T>>& s, T v) {
+    s = gopp::append(std::move(s), make_ptr<T>(std::move(v)));
+}
+
+std::vector<std::string> strings(const slice<gopp::string>& s) {
+    std::vector<std::string> out;
+    for (std::size_t k = 0; k < s.size(); ++k) out.push_back(str(s[k]));
+    return out;
+}
+slice<gopp::string> strings(const std::vector<std::string>& v) {
+    slice<gopp::string> out;
+    for (const auto& s : v) out = gopp::append(std::move(out), str(s));
+    return out;
+}
+
+dsl::Value value(const pb::Value& v);
+
+dsl::Value value(const ptr<pb::Value>& v, const std::string& field) {
+    if (!v) throw std::string(field + ": no value");
+    return value(*v);
+}
+
+dsl::Value value(const pb::Value& v) {
+    auto r = FromWire(v);
+    if (auto* err = std::get_if<std::string>(&r)) throw *err;
+    return std::get<dsl::Value>(std::move(r));
+}
+
+pb::NamedValue named(const std::string& name, const dsl::Value& v) {
+    pb::NamedValue n;
+    n.Name = str(name);
+    n.Value = make_ptr<pb::Value>(ToWire(v));
+    return n;
+}
+
+pb::FileId fileId(const ident::FileId& f) {
+    pb::FileId p;
+    p.Path = str(f.path);
+    p.Content = bytes(f.content);
+    p.Executable = f.executable;
+    if (f.link_target) p.LinkTarget = str(*f.link_target);
+    return p;
+}
+ident::FileId fileId(const pb::FileId& p) {
+    ident::FileId f;
+    f.path = str(p.Path);
+    f.content = digest(p.Content, "input " + f.path);
+    f.executable = p.Executable;
+    if (p.LinkTarget) f.link_target = str(*p.LinkTarget);
+    return f;
+}
+
+pb::GeneratedInput generated(const ident::GeneratedInput& g) {
+    pb::GeneratedInput p;
+    p.Producer = bytes(g.producer);
+    p.Path = str(g.path);
+    return p;
+}
+ident::GeneratedInput generated(const pb::GeneratedInput& p) {
+    return ident::GeneratedInput{digest(p.Producer, "generated " + str(p.Path)), str(p.Path)};
+}
+
+pb::ExportedEnv exportedEnv(const engine::ExportedEnv& e) {
+    pb::ExportedEnv p;
+    p.Name = str(e.name);
+    p.Op = str(e.op);
+    for (const auto& v : e.values) push(p.Values, ToWire(v));
+    p.Instance = str(e.instance);
+    p.Root = str(e.root);
+    for (const auto& v : e.root_files) push(p.RootFiles, ToWire(v));
+    return p;
+}
+engine::ExportedEnv exportedEnv(const pb::ExportedEnv& p) {
+    engine::ExportedEnv e;
+    e.name = str(p.Name);
+    e.op = str(p.Op);
+    e.values = each(p.Values, [](const pb::Value& v) { return value(v); });
+    e.instance = str(p.Instance);
+    e.root = str(p.Root);
+    e.root_files = each(p.RootFiles, [](const pb::Value& v) { return value(v); });
+    return e;
+}
+
+}  // namespace
+
+// ---- values
+
+pb::Value ToWire(const dsl::Value& v) {
+    using K = dsl::Value::Kind;
+    pb::Value p;
+    switch (v.kind) {
+    case K::string: p.Kind = pb::Value_Kind::STRING; break;
+    case K::boolean: p.Kind = pb::Value_Kind::BOOLEAN; break;
+    case K::integer: p.Kind = pb::Value_Kind::INTEGER; break;
+    case K::size: p.Kind = pb::Value_Kind::SIZE; break;
+    case K::duration: p.Kind = pb::Value_Kind::DURATION; break;
+    case K::path: p.Kind = pb::Value_Kind::PATH; break;
+    case K::list: p.Kind = pb::Value_Kind::LIST; break;
+    case K::map: p.Kind = pb::Value_Kind::MAP; break;
+    case K::placeholder: p.Kind = pb::Value_Kind::PLACEHOLDER; break;
+    }
+    for (const auto& s : v.segments) {
+        pb::Value_Segment seg;
+        switch (s.kind) {
+        case dsl::Segment::Kind::text: seg.Kind = pb::Value_Segment_Kind::TEXT; break;
+        case dsl::Segment::Kind::placeholder: seg.Kind = pb::Value_Segment_Kind::PLACEHOLDER; break;
+        case dsl::Segment::Kind::path: seg.Kind = pb::Value_Segment_Kind::PATH; break;
+        }
+        seg.Text = str(s.text);
+        seg.Producer = str(s.producer);
+        push(p.Segments, std::move(seg));
+    }
+    p.Text = str(v.text);
+    p.Producer = str(v.producer);
+    p.B = v.b;
+    p.I = v.i;
+    for (const auto& item : v.items) push(p.Items, ToWire(item));
+    for (const auto& [k, item] : v.entries) push(p.Entries, named(k, item));
+    return p;
+}
+
+std::variant<dsl::Value, std::string> FromWire(const pb::Value& p) {
+    try {
+        using K = dsl::Value::Kind;
+        dsl::Value v;
+        switch (p.Kind) {
+        case pb::Value_Kind::STRING: v.kind = K::string; break;
+        case pb::Value_Kind::BOOLEAN: v.kind = K::boolean; break;
+        case pb::Value_Kind::INTEGER: v.kind = K::integer; break;
+        case pb::Value_Kind::SIZE: v.kind = K::size; break;
+        case pb::Value_Kind::DURATION: v.kind = K::duration; break;
+        case pb::Value_Kind::PATH: v.kind = K::path; break;
+        case pb::Value_Kind::LIST: v.kind = K::list; break;
+        case pb::Value_Kind::MAP: v.kind = K::map; break;
+        case pb::Value_Kind::PLACEHOLDER: v.kind = K::placeholder; break;
+        default: return std::format("a value of unknown kind {}", static_cast<int>(p.Kind));
+        }
+        for (std::size_t k = 0; k < p.Segments.size(); ++k) {
+            const auto& s = p.Segments[k];
+            if (!s) return std::string("a string has an empty segment");
+            dsl::Segment seg;
+            switch (s->Kind) {
+            case pb::Value_Segment_Kind::TEXT: seg.kind = dsl::Segment::Kind::text; break;
+            case pb::Value_Segment_Kind::PLACEHOLDER: seg.kind = dsl::Segment::Kind::placeholder; break;
+            case pb::Value_Segment_Kind::PATH: seg.kind = dsl::Segment::Kind::path; break;
+            default: return std::format("a string segment of unknown kind {}", static_cast<int>(s->Kind));
+            }
+            seg.text = str(s->Text);
+            seg.producer = str(s->Producer);
+            v.segments.push_back(std::move(seg));
+        }
+        v.text = str(p.Text);
+        v.producer = str(p.Producer);
+        v.b = p.B;
+        v.i = p.I;
+        v.items = each(p.Items, [](const pb::Value& item) { return value(item); });
+        for (std::size_t k = 0; k < p.Entries.size(); ++k) {
+            const auto& e = p.Entries[k];
+            if (!e) return std::string("a map has an empty entry");
+            v.entries.emplace_back(str(e->Name), value(e->Value, "map entry " + str(e->Name)));
+        }
+        return v;
+    } catch (const std::string& err) {
+        return err;
+    }
+}
+
+// ---- influences
+
+pb::JobInfluences ToWire(const ident::JobInfluences& j) {
+    pb::JobInfluences p;
+    p.FormatVersion = static_cast<gopp::uint32>(j.format_version);
+    p.Kind = str(j.kind);
+    p.Task = str(j.task);
+    for (const auto& [k, v] : j.params) push(p.Params, named(k, v));
+    for (const auto& [k, v] : j.config_reads) push(p.ConfigReads, named(k, v));
+    p.Target = make_ptr<pb::Platform>();
+    p.Target->Os = str(j.target_os);
+    p.Target->Arch = str(j.target_arch);
+    p.Toolchain = bytes(j.toolchain);
+    for (const auto& f : j.inputs) push(p.Inputs, fileId(f));
+    for (const auto& g : j.generated) push(p.Generated, generated(g));
+    for (const auto& arg : j.run) {
+        pb::Arg a;
+        for (const auto& part : arg) {
+            pb::ArgPart ap;
+            switch (part.kind) {
+            case ident::ArgPart::Kind::text: ap.Kind = pb::ArgPart_Kind::TEXT; break;
+            case ident::ArgPart::Kind::placeholder: ap.Kind = pb::ArgPart_Kind::PLACEHOLDER; break;
+            case ident::ArgPart::Kind::path: ap.Kind = pb::ArgPart_Kind::PATH; break;
+            case ident::ArgPart::Kind::generated: ap.Kind = pb::ArgPart_Kind::GENERATED; break;
+            }
+            ap.Text = str(part.text);
+            if (part.kind == ident::ArgPart::Kind::generated) ap.Producer = bytes(part.producer);
+            push(a.Parts, std::move(ap));
+        }
+        push(p.Run, std::move(a));
+    }
+    p.Outputs = strings(j.outputs);
+    for (const auto& [k, v] : j.env) {
+        pb::EnvVar e;
+        e.Name = str(k);
+        e.Value = str(v);
+        push(p.Env, std::move(e));
+    }
+    for (const auto& [name, d] : j.hosts) {
+        pb::NamedDigest n;
+        n.Digest = bytes(d);
+        if (name.starts_with(systemPrefix)) {
+            n.Name = str(std::string_view(name).substr(systemPrefix.size()));
+            push(p.SystemPrograms, std::move(n));
+        } else if (name.starts_with(syslibPrefix)) {
+            n.Name = str(std::string_view(name).substr(syslibPrefix.size()));
+            push(p.Syslibs, std::move(n));
+        } else {
+            n.Name = str(name);
+            push(p.Hosts, std::move(n));
+        }
+    }
+    for (const auto& t : j.tools) {
+        pb::ToolInfluence ti;
+        ti.Name = str(t.name);
+        ti.Program = str(t.program);
+        for (const auto& [k, v] : t.programs) {
+            pb::NamedString n;
+            n.Name = str(k);
+            n.Value = str(v);
+            push(ti.Programs, std::move(n));
+        }
+        for (const auto& g : t.generated) push(ti.Generated, generated(g));
+        for (const auto& f : t.files) push(ti.Files, fileId(f));
+        push(p.Tools, std::move(ti));
+    }
+    p.CandidateHeaders = strings(j.candidate_headers);
+    p.Salt = str(j.salt);
+    p.Taint = bytes(j.taint);
+    return p;
+}
+
+std::variant<ident::JobInfluences, std::string> FromWire(const pb::JobInfluences& p) {
+    try {
+        ident::JobInfluences j;
+        j.format_version = static_cast<int>(p.FormatVersion);
+        j.kind = str(p.Kind);
+        j.task = str(p.Task);
+        auto pairs = [](const slice<ptr<pb::NamedValue>>& s, const std::string& what) {
+            return each(s, [&](const pb::NamedValue& n) { return std::pair(str(n.Name), value(n.Value, what + " " + str(n.Name))); });
+        };
+        j.params = pairs(p.Params, "param");
+        j.config_reads = pairs(p.ConfigReads, "config");
+        if (p.Target) {
+            j.target_os = str(p.Target->Os);
+            j.target_arch = str(p.Target->Arch);
+        }
+        j.toolchain = digest(p.Toolchain, "toolchain");
+        j.inputs = each(p.Inputs, [](const pb::FileId& f) { return fileId(f); });
+        j.generated = each(p.Generated, [](const pb::GeneratedInput& g) { return generated(g); });
+        j.run = each(p.Run, [](const pb::Arg& a) {
+            return each(a.Parts, [](const pb::ArgPart& ap) {
+                ident::ArgPart part;
+                switch (ap.Kind) {
+                case pb::ArgPart_Kind::TEXT: part.kind = ident::ArgPart::Kind::text; break;
+                case pb::ArgPart_Kind::PLACEHOLDER: part.kind = ident::ArgPart::Kind::placeholder; break;
+                case pb::ArgPart_Kind::PATH: part.kind = ident::ArgPart::Kind::path; break;
+                case pb::ArgPart_Kind::GENERATED: part.kind = ident::ArgPart::Kind::generated; break;
+                default: throw std::string(std::format("an argument part of unknown kind {}", static_cast<int>(ap.Kind)));
+                }
+                part.text = str(ap.Text);
+                if (part.kind == ident::ArgPart::Kind::generated) part.producer = digest(ap.Producer, "argument " + part.text);
+                return part;
+            });
+        });
+        j.outputs = strings(p.Outputs);
+        j.env = each(p.Env, [](const pb::EnvVar& e) { return std::pair(str(e.Name), str(e.Value)); });
+        auto hosts = [&](const slice<ptr<pb::NamedDigest>>& s, std::string_view prefix) {
+            for (auto& [name, d] : each(s, [&](const pb::NamedDigest& n) {
+                     std::string name = std::string(prefix) + str(n.Name);
+                     return std::pair(name, digest(n.Digest, "host " + name));
+                 })) {
+                j.hosts.emplace_back(std::move(name), d);
+            }
+        };
+        hosts(p.Hosts, "");
+        hosts(p.SystemPrograms, systemPrefix);
+        hosts(p.Syslibs, syslibPrefix);
+        j.tools = each(p.Tools, [](const pb::ToolInfluence& ti) {
+            ident::ToolInfluence t;
+            t.name = str(ti.Name);
+            t.program = str(ti.Program);
+            t.programs = each(ti.Programs, [](const pb::NamedString& n) { return std::pair(str(n.Name), str(n.Value)); });
+            t.generated = each(ti.Generated, [](const pb::GeneratedInput& g) { return generated(g); });
+            t.files = each(ti.Files, [](const pb::FileId& f) { return fileId(f); });
+            return t;
+        });
+        j.candidate_headers = strings(p.CandidateHeaders);
+        j.salt = str(p.Salt);
+        j.taint = text(p.Taint);
+        return j;
+    } catch (const std::string& err) {
+        return err;
+    }
+}
+
+// ---- execution
+
+Execution ExecutionOf(const engine::RunRequest& req) {
+    Execution e;
+    const dsl::DeclaredJob& job = *req.job;
+    e.task_dir = req.task_dir;
+    e.steps = job.steps;
+    e.hosts = job.hosts;
+    e.tools = job.tools;
+    e.tool_files = req.tools;
+    e.fields = job.fields;
+    e.language = job.language;
+    e.resources = job.resources;
+    e.task_toolchain = req.task_toolchain;
+    e.exported_env = req.exported_env;
+    e.syslibs = req.syslibs;
+    return e;
+}
+
+void ApplyExecution(const Execution& e, dsl::DeclaredJob& job, engine::RunRequest& req) {
+    req.task_dir = e.task_dir;
+    job.steps = e.steps;
+    job.hosts = e.hosts;
+    job.tools = e.tools;
+    req.tools = e.tool_files;
+    job.fields = e.fields;
+    job.language = e.language;
+    job.resources = e.resources;
+    req.task_toolchain = e.task_toolchain;
+    req.exported_env = e.exported_env;
+    req.syslibs = e.syslibs;
+}
+
+pb::JobExecution ToWire(const Execution& e) {
+    pb::JobExecution p;
+    p.InputTree = bytes(e.input_tree);
+    for (const auto& d : e.dependencies) {
+        pb::DependencyArtifact a;
+        a.Producer = bytes(d.producer);
+        a.Tree = bytes(d.tree);
+        a.StagedAt = str(d.staged_at);
+        if (d.job_id) a.JobId = *d.job_id;
+        push(p.Dependencies, std::move(a));
+    }
+    p.TaskDir = str(e.task_dir);
+    for (const auto& [name, n] : e.steps) {
+        pb::Step s;
+        s.Name = str(name);
+        s.Args = static_cast<gopp::uint32>(n);
+        push(p.Steps, std::move(s));
+    }
+    p.Hosts = strings(e.hosts);
+    p.Tools = strings(e.tools);
+    for (const auto& [name, t] : e.tool_files) {
+        pb::ToolFiles tf;
+        tf.Name = str(name);
+        if (t.program) tf.Program = make_ptr<pb::Value>(ToWire(*t.program));
+        for (const auto& [k, v] : t.programs) push(tf.Programs, named(k, v));
+        for (const auto& v : t.files) push(tf.Files, ToWire(v));
+        push(p.ToolFiles, std::move(tf));
+    }
+    for (const auto& [k, v] : e.fields) push(p.Fields, named(k, v));
+    p.Language = str(e.language);
+    p.Resources = make_ptr<pb::Resources>();
+    p.Resources->Cpus = static_cast<gopp::uint32>(e.resources.cpus);
+    if (e.resources.memory) p.Resources->Memory = static_cast<gopp::uint64>(*e.resources.memory);
+    p.Resources->TimeoutS = static_cast<gopp::uint64>(e.resources.timeout);
+    if (e.task_toolchain) {
+        const auto& t = *e.task_toolchain;
+        p.TaskToolchain = make_ptr<pb::TaskToolchain>();
+        p.TaskToolchain->Kind = str(t.kind);
+        p.TaskToolchain->Task = str(t.task);
+        p.TaskToolchain->Cc = make_ptr<pb::Value>(ToWire(t.cc));
+        p.TaskToolchain->Cxx = make_ptr<pb::Value>(ToWire(t.cxx));
+        p.TaskToolchain->Ar = make_ptr<pb::Value>(ToWire(t.ar));
+        if (t.sysroot) p.TaskToolchain->Sysroot = make_ptr<pb::Value>(ToWire(*t.sysroot));
+        for (const auto& env : t.env) push(p.TaskToolchain->Env, exportedEnv(env));
+    }
+    for (const auto& env : e.exported_env) push(p.ExportedEnv, exportedEnv(env));
+    for (const auto& [name, libs] : e.syslibs) {
+        pb::SyslibLibs s;
+        s.Name = str(name);
+        s.Libs = strings(libs);
+        push(p.Syslibs, std::move(s));
+    }
+    return p;
+}
+
+std::variant<Execution, std::string> FromWire(const pb::JobExecution& p) {
+    try {
+        Execution e;
+        e.input_tree = digest(p.InputTree, "input_tree");
+        e.dependencies = each(p.Dependencies, [](const pb::DependencyArtifact& a) {
+            DependencyArtifact d;
+            d.staged_at = str(a.StagedAt);
+            d.producer = digest(a.Producer, "dependency " + d.staged_at);
+            d.tree = digest(a.Tree, "dependency " + d.staged_at);
+            d.job_id = a.JobId;
+            return d;
+        });
+        e.task_dir = str(p.TaskDir);
+        e.steps = each(p.Steps, [](const pb::Step& s) { return std::pair(str(s.Name), static_cast<std::size_t>(s.Args)); });
+        e.hosts = strings(p.Hosts);
+        e.tools = strings(p.Tools);
+        for (auto& [name, t] : each(p.ToolFiles, [](const pb::ToolFiles& tf) {
+                 engine::ToolFiles t;
+                 if (tf.Program) t.program = value(*tf.Program);
+                 for (auto& [k, v] : each(tf.Programs, [](const pb::NamedValue& n) { return std::pair(str(n.Name), value(n.Value, "program " + str(n.Name))); })) {
+                     t.programs.emplace(std::move(k), std::move(v));
+                 }
+                 t.files = each(tf.Files, [](const pb::Value& v) { return value(v); });
+                 return std::pair(str(tf.Name), std::move(t));
+             })) {
+            e.tool_files.emplace(std::move(name), std::move(t));
+        }
+        for (auto& [k, v] : each(p.Fields, [](const pb::NamedValue& n) { return std::pair(str(n.Name), value(n.Value, "field " + str(n.Name))); })) {
+            e.fields.emplace(std::move(k), std::move(v));
+        }
+        e.language = str(p.Language);
+        if (p.Resources) {
+            e.resources.cpus = p.Resources->Cpus;
+            if (p.Resources->Memory) e.resources.memory = static_cast<std::int64_t>(*p.Resources->Memory);
+            e.resources.timeout = static_cast<std::int64_t>(p.Resources->TimeoutS);
+        }
+        if (p.TaskToolchain) {
+            const auto& tp = *p.TaskToolchain;
+            engine::TaskToolchain t;
+            t.kind = str(tp.Kind);
+            t.task = str(tp.Task);
+            t.cc = value(tp.Cc, "task toolchain cc");
+            t.cxx = value(tp.Cxx, "task toolchain cxx");
+            t.ar = value(tp.Ar, "task toolchain ar");
+            if (tp.Sysroot) t.sysroot = value(*tp.Sysroot);
+            t.env = each(tp.Env, [](const pb::ExportedEnv& env) { return exportedEnv(env); });
+            e.task_toolchain = std::move(t);
+        }
+        e.exported_env = each(p.ExportedEnv, [](const pb::ExportedEnv& env) { return exportedEnv(env); });
+        for (auto& [name, libs] : each(p.Syslibs, [](const pb::SyslibLibs& s) { return std::pair(str(s.Name), strings(s.Libs)); })) {
+            e.syslibs.emplace(std::move(name), std::move(libs));
+        }
+        return e;
+    } catch (const std::string& err) {
+        return err;
+    }
+}
+
+// ---- descriptions
+
+pb::JobDescription ToWire(const Description& d) {
+    pb::JobDescription p;
+    p.Name = str(d.name);
+    p.TaskInstance = str(d.task_instance);
+    p.Configuration = str(d.configuration);
+    p.Platform = make_ptr<pb::Platform>();
+    p.Platform->Os = str(d.os);
+    p.Platform->Arch = str(d.arch);
+    p.Fingerprint = bytes(d.fingerprint);
+    p.IsCompile = d.is_compile;
+    p.Influences = make_ptr<pb::JobInfluences>(ToWire(d.influences));
+    p.Execution = make_ptr<pb::JobExecution>(ToWire(d.execution));
+    return p;
+}
+
+std::variant<Description, std::string> FromWire(const pb::JobDescription& p) {
+    try {
+        Description d;
+        d.name = str(p.Name);
+        d.task_instance = str(p.TaskInstance);
+        d.configuration = str(p.Configuration);
+        if (p.Platform) {
+            d.os = str(p.Platform->Os);
+            d.arch = str(p.Platform->Arch);
+        }
+        d.fingerprint = digest(p.Fingerprint, "fingerprint");
+        d.is_compile = p.IsCompile;
+        if (!p.Influences) return std::format("{}: the description has no influences", d.name);
+        if (!p.Execution) return std::format("{}: the description has no execution", d.name);
+        auto inf = FromWire(*p.Influences);
+        if (auto* err = std::get_if<std::string>(&inf)) return std::format("{}: {}", d.name, *err);
+        d.influences = std::get<ident::JobInfluences>(std::move(inf));
+        auto exe = FromWire(*p.Execution);
+        if (auto* err = std::get_if<std::string>(&exe)) return std::format("{}: {}", d.name, *err);
+        d.execution = std::get<Execution>(std::move(exe));
+        return d;
+    } catch (const std::string& err) {
+        return err;
+    }
+}
+
+gopp::slice<gopp::ptr<pb::InfluenceDiff>> Mismatch(const ident::JobInfluences& client, const ident::JobInfluences& worker) {
+    slice<ptr<pb::InfluenceDiff>> out;
+    for (const auto& d : ident::DiffInfluences(client, worker)) {
+        pb::InfluenceDiff p;
+        p.Name = str(d.name);
+        p.Client = str(d.a);
+        p.Worker = str(d.b);
+        push(out, std::move(p));
+    }
+    return out;
+}
+
+}  // namespace jolt::dist

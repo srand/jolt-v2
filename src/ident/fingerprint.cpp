@@ -581,6 +581,110 @@ Digest Fingerprint(const JobInfluences& j) {
     return h.Final();
 }
 
+namespace {
+
+// An influence as DiffInfluences compares it: its text for people, and a
+// key that differs whenever its encoding does.
+struct Shown {
+    std::string text, key;
+};
+
+std::string valueKey(const dsl::Value& v) {
+    Hasher h;
+    Encoder e(h);
+    EncodeValue(e, v);
+    return Hex(h.Final());
+}
+
+std::string fileText(const FileId& f) {
+    if (f.link_target) return "-> " + *f.link_target;
+    return Hex(f.content) + (f.executable ? " executable" : "");
+}
+
+std::string argText(const Arg& arg) {
+    std::string s;
+    for (const auto& p : arg) {
+        switch (p.kind) {
+        case ArgPart::Kind::text: s += p.text; break;
+        case ArgPart::Kind::placeholder: s += "${" + p.text + "}"; break;
+        case ArgPart::Kind::path: s += p.text; break;
+        case ArgPart::Kind::generated: s += p.text + " (from " + Hex(p.producer) + ")"; break;
+        }
+    }
+    return s;
+}
+
+std::string argKey(const Arg& arg) {
+    Hasher h;
+    Encoder e(h);
+    e.List(arg.size());
+    for (const auto& p : arg) {
+        e.Int(static_cast<int>(p.kind));
+        e.String(p.text);
+        if (p.kind == ArgPart::Kind::generated) e.Bytes(p.producer);
+    }
+    return Hex(h.Final());
+}
+
+// Every influence of j by name, as Fingerprint covers it.
+std::map<std::string, Shown> shown(const JobInfluences& j) {
+    std::map<std::string, Shown> m;
+    auto plain = [&](const std::string& name, const std::string& text) { m[name] = Shown{text, text}; };
+    plain("format version", std::to_string(j.format_version));
+    plain("kind", j.kind);
+    plain("task", j.task);
+    std::string order;
+    for (const auto& [k, v] : j.params) {
+        m["param " + k] = Shown{v.String(), valueKey(v)};
+        order += (order.empty() ? "" : ", ") + k;
+    }
+    plain("param order", order);  // params are in declaration order
+    for (const auto& [k, v] : j.config_reads) m["config " + k] = Shown{v.String(), valueKey(v)};
+    plain("target", j.target_os + "/" + j.target_arch);
+    plain("toolchain", Hex(j.toolchain));
+    for (const auto& f : j.inputs) plain("input " + f.path, fileText(f));
+    for (const auto& g : j.generated) plain("generated " + g.path + " from " + Hex(g.producer), "yes");
+    for (std::size_t k = 0; k < j.run.size(); ++k) m["argument " + std::to_string(k + 1)] = Shown{argText(j.run[k]), argKey(j.run[k])};
+    for (std::size_t k = 0; k < j.outputs.size(); ++k) plain("output " + std::to_string(k + 1), j.outputs[k]);
+    for (const auto& [k, v] : j.env) plain("env " + k, v);
+    for (const auto& [k, d] : j.hosts) plain("host " + k, Hex(d));
+    for (const auto& t : j.tools) {
+        const std::string p = "tool " + t.name;
+        plain(p, "yes");
+        plain(p + " program", t.program);
+        for (const auto& [k, v] : t.programs) plain(p + " program " + k, v);
+        for (const auto& g : t.generated) plain(p + " generated " + g.path + " from " + Hex(g.producer), "yes");
+        for (const auto& f : t.files) plain(p + " file " + f.path, fileText(f));
+    }
+    for (const auto& h : j.candidate_headers) plain("candidate " + h, "yes");
+    if (!j.salt.empty()) plain("salt", j.salt);
+    if (!j.taint.empty()) plain("taint", j.taint);
+    return m;
+}
+
+}  // namespace
+
+std::vector<InfluenceDifference> DiffInfluences(const JobInfluences& a, const JobInfluences& b) {
+    auto ma = shown(a), mb = shown(b);
+    std::vector<InfluenceDifference> out;
+    const std::string none = "(none)";
+    auto ia = ma.begin(), ib = mb.begin();
+    while (ia != ma.end() || ib != mb.end()) {
+        if (ib == mb.end() || (ia != ma.end() && ia->first < ib->first)) {
+            out.push_back({ia->first, ia->second.text, none});
+            ++ia;
+        } else if (ia == ma.end() || ib->first < ia->first) {
+            out.push_back({ib->first, none, ib->second.text});
+            ++ib;
+        } else {
+            if (ia->second.key != ib->second.key) out.push_back({ia->first, ia->second.text, ib->second.text});
+            ++ia;
+            ++ib;
+        }
+    }
+    return out;
+}
+
 Digest CompileFingerprint(const Digest& base, std::vector<ReadHeader> read) {
     std::sort(read.begin(), read.end(), [](const ReadHeader& a, const ReadHeader& b) { return a.path < b.path; });
     Hasher h;

@@ -1,0 +1,92 @@
+// A job's full description on the wire (contracts/scheduler.proto
+// JobDescription, ADR-0006): conversions between the messages generated
+// from the contract and what the engine fingerprints and runs
+// (ident::JobInfluences, engine::RunRequest, dsl::DeclaredJob). Converting
+// influences to the wire and back keeps the fingerprint (IDENT-INV-001),
+// and a worker names the influences that differ from the client's with
+// Mismatch (CACHE-INV-004).
+#pragma once
+
+#include "engine/execute.hpp"
+#include "ident/fingerprint.hpp"
+
+#include "scheduler.pb.hpp"
+
+#include <cstdint>
+#include <map>
+#include <optional>
+#include <string>
+#include <utility>
+#include <variant>
+#include <vector>
+
+namespace jolt::dist {
+
+namespace pb = ::jolt::scheduler::v1;
+
+// A dependency artifact a job reads (JobExecution.dependencies, DIST-003).
+struct DependencyArtifact {
+    ident::Digest producer{};  // the producing job's fingerprint
+    ident::Digest tree{};      // the artifact's tree in the shared cache
+    std::string staged_at;     // under deps: <config>/<task>/<artifact> (CXX-001)
+    std::optional<std::uint64_t> job_id;  // the cluster job of the build that produces it, if it isn't a hit
+    bool operator==(const DependencyArtifact&) const = default;
+};
+
+// What staging and running a job need beyond its influences
+// (JobExecution): the parts of the client's RunRequest and DeclaredJob that
+// fingerprints don't cover.
+struct Execution {
+    ident::Digest input_tree{};  // DIST-003
+    std::vector<DependencyArtifact> dependencies;
+    std::string task_dir;        // CXX-001
+    std::vector<std::pair<std::string, std::size_t>> steps;  // CMAKE-001
+    std::vector<std::string> hosts;                          // DSL-015
+    std::vector<std::string> tools;                          // DSL-008
+    std::map<std::string, engine::ToolFiles> tool_files;
+    std::map<std::string, dsl::Value> fields;  // a primitive's (CXX-004)
+    std::string language;
+    dsl::Resources resources;                  // DSL-014
+    std::optional<engine::TaskToolchain> task_toolchain;  // DSL-016
+    std::vector<engine::ExportedEnv> exported_env;        // DSL-016
+    std::map<std::string, std::vector<std::string>> syslibs;  // DSL-018
+};
+
+// A JobDescription as the engine sees it.
+struct Description {
+    std::string name;           // as ENGINE-006 shows it
+    std::string task_instance;  // ENGINE-002
+    std::string configuration;  // DSL-005
+    std::string os, arch;       // its execution platform (DIST-001)
+    ident::Digest fingerprint{};  // or, for a compile, its base fingerprint (IDENT-002)
+    bool is_compile = false;
+    ident::JobInfluences influences;
+    Execution execution;
+};
+
+// The execution part of what the client's executor receives for a job;
+// req.job must be set.
+Execution ExecutionOf(const engine::RunRequest& req);
+// Sets the parts of a declared job and a run request that an execution
+// describes, for the executor of the worker that runs it.
+void ApplyExecution(const Execution& e, dsl::DeclaredJob& job, engine::RunRequest& req);
+
+pb::Value ToWire(const dsl::Value& v);
+std::variant<dsl::Value, std::string> FromWire(const pb::Value& v);
+
+pb::JobInfluences ToWire(const ident::JobInfluences& j);
+// An error names the field that isn't valid, such as a digest that isn't
+// 32 bytes.
+std::variant<ident::JobInfluences, std::string> FromWire(const pb::JobInfluences& j);
+
+pb::JobExecution ToWire(const Execution& e);
+std::variant<Execution, std::string> FromWire(const pb::JobExecution& e);
+
+pb::JobDescription ToWire(const Description& d);
+std::variant<Description, std::string> FromWire(const pb::JobDescription& d);
+
+// The influences that differ between the client's description and what
+// the worker staged, for AttemptResult.mismatch (CACHE-INV-004).
+gopp::slice<gopp::ptr<pb::InfluenceDiff>> Mismatch(const ident::JobInfluences& client, const ident::JobInfluences& worker);
+
+}  // namespace jolt::dist
