@@ -1,0 +1,184 @@
+// Tests of tokens and token stores (SEC-001), on real files.
+#include "sec/token.hpp"
+
+#include <gtest/gtest.h>
+
+#include <filesystem>
+#include <fstream>
+#include <sstream>
+#include <regex>
+#include <set>
+
+#include <sys/stat.h>
+#include <unistd.h>
+
+using namespace jolt::sec;
+namespace fs = std::filesystem;
+
+namespace {
+
+class TokenTest : public ::testing::Test {
+protected:
+    fs::path dir;
+
+    void SetUp() override {
+        dir = fs::temp_directory_path() /
+              ("jolt-token-" + std::to_string(::getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
+        fs::remove_all(dir);
+        fs::create_directories(dir);
+    }
+    void TearDown() override { fs::remove_all(dir); }
+
+    static std::string read(const fs::path& p) {
+        std::ifstream f(p, std::ios::binary);
+        std::stringstream ss;
+        ss << f.rdbuf();
+        return ss.str();
+    }
+    template <class T>
+    static T ok(Result<T> r) {
+        if (auto* e = std::get_if<StoreError>(&r)) {
+            ADD_FAILURE() << e->message;
+            return T{};
+        }
+        return std::get<T>(std::move(r));
+    }
+    static std::string accepted(Verifier& v, const std::string& token) {
+        auto r = v.Verify(token);
+        if (auto* id = std::get_if<Identity>(&r)) return id->token_id + " " + std::string(RoleName(id->role));
+        return "refused";
+    }
+};
+
+}  // namespace
+
+TEST_F(TokenTest, SEC001_S01_TokenIsCreatedOnceStoredAsHashAndImportedOnTheOtherServer) {
+    TokenStore sched(dir / "scheduler" / "tokens");
+    TokenStore cache(dir / "cache" / "token-store");
+    auto created = ok(sched.Create(Role::ci));
+    // "jolt_" followed by 43 base64url characters.
+    EXPECT_TRUE(std::regex_match(created.token, std::regex("jolt_[A-Za-z0-9_-]{43}"))) << created.token;
+    EXPECT_TRUE(IsToken(created.token));
+    EXPECT_EQ(created.info.role, Role::ci);
+
+    // The store holds its id and role but never the token.
+    std::string stored = read(sched.File());
+    EXPECT_EQ(stored.find(created.token), std::string::npos);
+    EXPECT_EQ(stored.find(created.token.substr(5)), std::string::npos);
+    auto listed = ok(sched.List());
+    ASSERT_EQ(listed.size(), 1u);
+    EXPECT_EQ(listed[0].id, created.info.id);
+    EXPECT_EQ(listed[0].role, Role::ci);
+
+    // Store files are readable only by their owner.
+    struct stat st{};
+    ASSERT_EQ(::stat(sched.File().c_str(), &st), 0);
+    EXPECT_EQ(st.st_mode & 0777, 0600u);
+    ASSERT_EQ(::stat(sched.File().parent_path().c_str(), &st), 0);
+    EXPECT_EQ(st.st_mode & 0777, 0700u);
+
+    ok(cache.Import(Role::ci, created.token));
+    Verifier onSched(sched.File()), onCache(cache.File());
+    EXPECT_NE(accepted(onSched, created.token), "refused");
+    EXPECT_NE(accepted(onCache, created.token), "refused");
+}
+
+TEST_F(TokenTest, SEC001_S02_RevokedTokenIsRefusedOnItsNextRequest) {
+    TokenStore sched(dir / "sched-tokens");
+    TokenStore cache(dir / "cache-tokens");
+    auto created = ok(cache.Create(Role::developer));
+    ok(sched.Import(Role::developer, created.token));
+    Verifier onCache(cache.File()), onSched(sched.File());
+    ASSERT_EQ(accepted(onCache, created.token), created.info.id + " developer");
+
+    ok(cache.Revoke(created.info.id));
+    auto r = onCache.Verify(created.token);
+    ASSERT_TRUE(std::holds_alternative<Refused>(r));
+    EXPECT_EQ(std::get<Refused>(r).reason, Refusal::revoked);
+    // The revoked token's id stays known, for the server's log (CACHE-003).
+    EXPECT_EQ(std::get<Refused>(r).token_id, created.info.id);
+    EXPECT_TRUE(ok(cache.List()).empty());
+    // Revoking on one server doesn't affect the other.
+    EXPECT_NE(accepted(onSched, created.token), "refused");
+}
+
+TEST_F(TokenTest, SEC001_TokensAreRandomAndWellFormed) {
+    std::set<std::string> seen;
+    for (int i = 0; i < 100; ++i) {
+        std::string t = NewToken();
+        EXPECT_TRUE(IsToken(t)) << t;
+        EXPECT_TRUE(seen.insert(t).second);
+    }
+    EXPECT_FALSE(IsToken(""));
+    EXPECT_FALSE(IsToken("jolt_"));
+    EXPECT_FALSE(IsToken("jolt_EXAMPLEexampleEXAMPLEexampleEXAMPLEexampleEx"));  // 44 characters
+    EXPECT_FALSE(IsToken("jolt_EXAMPLEexampleEXAMPLEexampleEXAMPLEexample"));    // 42 characters
+    EXPECT_FALSE(IsToken("jolt_EXAMPLEexampleEXAMPLEexampleEXAMPLEexampl+E"));  // not base64url
+    EXPECT_FALSE(IsToken("joltXEXAMPLEexampleEXAMPLEexampleEXAMPLEexampleE"));
+    // 43 characters carry 258 bits: the last one's two low bits are zero.
+    EXPECT_TRUE(IsToken("jolt_EXAMPLEexampleEXAMPLEexampleEXAMPLEexampleE"));
+    EXPECT_FALSE(IsToken("jolt_EXAMPLEexampleEXAMPLEexampleEXAMPLEexampleF"));
+}
+
+TEST_F(TokenTest, SEC001_StoreChangesAndErrors) {
+    TokenStore s(dir / "tokens");
+    auto a = ok(s.Create(Role::worker));
+    auto b = ok(s.Create(Role::developer));
+    EXPECT_EQ(a.info.id, "t-1");
+    EXPECT_EQ(b.info.id, "t-2");
+    // Ids are never reused.
+    ok(s.Revoke("t-2"));
+    EXPECT_EQ(ok(s.Create(Role::ci)).info.id, "t-3");
+    // Errors name what is wrong, never a token.
+    auto again = s.Revoke("t-2");
+    ASSERT_TRUE(std::holds_alternative<StoreError>(again));
+    EXPECT_NE(std::get<StoreError>(again).message.find("t-2"), std::string::npos);
+    auto unknown = s.Revoke("t-9");
+    ASSERT_TRUE(std::holds_alternative<StoreError>(unknown));
+    auto dup = s.Import(Role::ci, a.token);
+    ASSERT_TRUE(std::holds_alternative<StoreError>(dup));
+    EXPECT_EQ(std::get<StoreError>(dup).message.find(a.token), std::string::npos);
+    EXPECT_TRUE(std::holds_alternative<StoreError>(s.Import(Role::ci, "not-a-token")));
+
+    // A store that isn't one is an error naming the file; a server refuses
+    // every token while it can't read its store.
+    {
+        std::ofstream f(dir / "bad");
+        f << "something else\n";
+    }
+    auto bad = TokenStore(dir / "bad").List();
+    ASSERT_TRUE(std::holds_alternative<StoreError>(bad));
+    EXPECT_NE(std::get<StoreError>(bad).message.find((dir / "bad").string()), std::string::npos);
+    std::vector<std::string> logged;
+    Verifier v(dir / "bad", {.log = [&](const std::string& l) { logged.push_back(l); }, .now = {}});
+    EXPECT_EQ(accepted(v, a.token), "refused");
+    ASSERT_EQ(logged.size(), 1u);
+    EXPECT_NE(logged[0].find("refusing every token"), std::string::npos);
+}
+
+TEST_F(TokenTest, SEC001_VerifierRereadsTheStoreAndRecordsLastUse) {
+    TokenStore s(dir / "tokens");
+    std::vector<std::string> logged;
+    auto now = std::chrono::system_clock::time_point(std::chrono::seconds(1764363600));
+    Verifier v(s.File(), {.log = [&](const std::string& l) { logged.push_back(l); }, .now = [&] { return now; }});
+    auto t = ok(s.Create(Role::ci));
+    // Created after the verifier started: accepted without a restart.
+    EXPECT_EQ(accepted(v, t.token), "t-1 ci");
+    auto listed = ok(s.List());
+    ASSERT_EQ(listed.size(), 1u);
+    ASSERT_TRUE(listed[0].last_use.has_value());
+    EXPECT_EQ(*listed[0].last_use, now);
+    for (const auto& l : logged) EXPECT_EQ(l.find(t.token), std::string::npos);
+
+    // authorization metadata: exactly one "Bearer <token>".
+    EXPECT_TRUE(std::holds_alternative<Identity>(v.VerifyAuthorization({"Bearer " + t.token})));
+    auto missing = v.VerifyAuthorization({});
+    EXPECT_EQ(std::get<Refused>(missing).reason, Refusal::missing);
+    auto basic = v.VerifyAuthorization({"Basic " + t.token});
+    EXPECT_EQ(std::get<Refused>(basic).reason, Refusal::malformed);
+    auto two = v.VerifyAuthorization({"Bearer " + t.token, "Bearer " + t.token});
+    EXPECT_EQ(std::get<Refused>(two).reason, Refusal::malformed);
+    auto unknown = v.Verify(NewToken());
+    EXPECT_EQ(std::get<Refused>(unknown).reason, Refusal::unknown);
+    EXPECT_FALSE(std::get<Refused>(unknown).token_id.has_value());
+}
