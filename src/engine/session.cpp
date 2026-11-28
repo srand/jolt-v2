@@ -8,6 +8,7 @@
 #include "dsl/task.hpp"
 #include "dsl/workspace.hpp"
 #include "cache/local.hpp"
+#include "cxx/modules.hpp"
 #include "cxx/primitives.hpp"
 #include "engine/discover.hpp"
 #include "engine/execute.hpp"
@@ -364,6 +365,18 @@ private:
         // export (DSL-016), for the jobs its jobs create (ADR-0004).
         std::optional<TaskToolchain> task_toolchain;
         std::vector<ExportedEnv> seen_env;
+        // C++20 modules (CXX-006): the scan results in the modules artifacts
+        // of the dependencies it sees; the job that creates its compiles
+        // once its own scans and theirs are known; and, once it has, each of
+        // its scanned sources by its scan job, with its compile and BMI.
+        std::vector<dsl::Value> seen_modules;
+        std::optional<JobId> modules_job;
+        struct ModuleUnit {
+            cxx::modules::Unit unit;
+            std::string compile;  // the compile job's id
+            std::string bmi;      // its output, if it provides a module
+        };
+        std::map<std::string, ModuleUnit> module_units;
     };
 
     // A job a rule declared, added to the build only once it is needed
@@ -379,6 +392,9 @@ private:
         // declared yet: once it has run or hit.
         bool creates = false;
         bool created = false;
+        // Fails it before its command runs: a compile that imports an
+        // unknown module, or one built with another cxx.std (CXX-006).
+        std::optional<std::string> error;
     };
 
     const SessionOptions& opts_;
@@ -1242,6 +1258,13 @@ private:
                     if (!seg.producer.empty()) d.producers.insert(seg.producer);
                 }
             }
+            for (const auto& [file, lines] : job.files) {
+                for (const auto& l : lines) {
+                    for (const auto& seg : l.segments) {
+                        if (!seg.producer.empty()) d.producers.insert(seg.producer);
+                    }
+                }
+            }
             // Its tools' files, and the jobs that produce them (DSL-008).
             for (const auto& t : job.tools) {
                 auto it = tools.find(t);
@@ -1310,6 +1333,13 @@ private:
                 if (!seg.producer.empty()) d.producers.insert(seg.producer);
             }
         }
+        for (const auto& [file, lines] : job.files) {
+            for (const auto& l : lines) {
+                for (const auto& seg : l.segments) {
+                    if (!seg.producer.empty()) d.producers.insert(seg.producer);
+                }
+            }
+        }
         std::function<void(const dsl::Value&)> field = [&](const dsl::Value& v) {
             if (v.kind == dsl::Value::Kind::path && !v.producer.empty()) d.producers.insert(v.producer);
             for (const auto& item : v.items) field(item);
@@ -1331,6 +1361,9 @@ private:
             std::lock_guard lock(mu_);
             const Declared& d = declared_.at(id);
             if (!d.creates || d.created) return std::nullopt;
+            // A scan's compile is created with the others of its task, once
+            // they are all known (CXX-006, createModuleCompiles).
+            if (d.job->kind == "cxx.scan") return std::nullopt;
             req = d.req;
             job = d.job;
         }
@@ -1390,6 +1423,234 @@ private:
         return *d.engine;
     }
 
+    // What a job that reads the outputs of a job that creates jobs waits
+    // for, before its fingerprint is known (ADR-0004): the creating job,
+    // which creates its jobs when it has run or hit; for a cxx.scan job, the
+    // job that creates the compiles of its task instance (CXX-006). Called
+    // with mu_ held.
+    JobId needCreated(const std::string& id) {
+        Declared& d = declared_.at(id);
+        if (d.creates && !d.created && d.job->kind == "cxx.scan") return modulesJob(d.instance);
+        return need(id);
+    }
+
+    // The job that creates the compiles of a task instance with
+    // cxx.modules = true (CXX-006), after its scan jobs and the jobs that
+    // create the compiles of the dependencies whose modules artifacts it
+    // sees, so that a compile can wait for the compiles that provide the
+    // modules it imports and for nothing else. Called with mu_ held.
+    JobId modulesJob(const std::string& name) {
+        Instance& inst = instances_.at(name);
+        if (inst.modules_job) return *inst.modules_job;
+        std::vector<JobId> deps;
+        for (const auto& id : scansOf(name)) deps.push_back(need(id));
+        std::set<std::string> providers;
+        for (const auto& v : inst.seen_modules) {
+            auto it = declared_.find(v.producer);
+            if (it != declared_.end() && it->second.instance != name) providers.insert(it->second.instance);
+        }
+        for (const auto& p : providers) deps.push_back(modulesJob(p));
+        JobId j = build_.Add(JobSpec{"modules", name, std::move(deps), [this, name](JobContext&) -> JobError { return createModuleCompiles(name); }});
+        instances_.at(name).modules_job = j;
+        return j;
+    }
+
+    // The cxx.scan jobs a task instance's rules declared, in their order.
+    // Called with mu_ held.
+    std::vector<std::string> scansOf(const std::string& name) {
+        std::vector<std::pair<std::size_t, std::string>> found;
+        for (const auto& [id, d] : declared_) {
+            if (d.instance == name && d.job->kind == "cxx.scan") found.emplace_back(d.index, id);
+        }
+        std::sort(found.begin(), found.end());
+        std::vector<std::string> out;
+        for (auto& [k, id] : found) out.push_back(std::move(id));
+        return out;
+    }
+
+    // A file of a job's artifact in the local cache, under fingerprint fp;
+    // nothing, with why in error, if it can't be read.
+    std::optional<std::string> readOutput(const ident::Digest& fp, const std::string& path, std::string& error) {
+        static std::atomic<std::uint64_t> seq{0};
+        fs::path file = cache_->Dir() / "jobs" / std::format("{}-{:x}-{}.read", ident::Hex(fp).substr(0, 16), std::random_device{}(), seq++);
+        std::error_code ec;
+        fs::create_directories(file.parent_path(), ec);
+        if (auto e = cache_->ExtractFile(ident::Hex(fp), path, file)) {
+            error = *e;
+            return std::nullopt;
+        }
+        auto text = readFile(file);
+        fs::remove(file, ec);
+        if (!text) error = std::format("can't read {}", file.string());
+        return text;
+    }
+
+    // Creates the compile of each source a task instance's cxx.scan jobs
+    // scanned (CXX-006), from their scan results and those of the modules
+    // artifacts it sees: each waits for the compiles that provide the
+    // modules it imports, directly or through the modules those import, and
+    // gets their BMIs. Two providers of a module and an import cycle fail
+    // it; an unknown module, or one built with another cxx.std, fails the
+    // importing source's compile. An archive or link that reads a scan
+    // result reads its source's object instead.
+    JobError createModuleCompiles(const std::string& name) {
+        namespace mod = cxx::modules;
+        struct Own {
+            std::string id;
+            RunRequest req;
+            std::shared_ptr<dsl::DeclaredJob> job;
+            ident::Digest fp{};
+        };
+        std::vector<Own> own;
+        std::vector<mod::Unit> units;
+        std::vector<std::pair<std::string, std::string>> theirs;  // compile and BMI of each unit of a dependency
+        {
+            std::lock_guard lock(mu_);
+            for (const auto& id : scansOf(name)) {
+                const Declared& d = declared_.at(id);
+                own.push_back(Own{id, d.req, d.job, {}});
+            }
+            std::set<std::string> seen;
+            for (const auto& v : instances_.at(name).seen_modules) {
+                auto it = declared_.find(v.producer);
+                if (it == declared_.end() || !seen.insert(v.producer).second) continue;
+                const auto& mu = instances_.at(it->second.instance).module_units;
+                auto u = mu.find(v.producer);
+                if (u == mu.end()) continue;
+                mod::Unit x = u->second.unit;
+                x.own = false;
+                units.push_back(std::move(x));
+                theirs.emplace_back(u->second.compile, u->second.bmi);
+            }
+        }
+        {
+            std::lock_guard lock(*fpsMu_);
+            for (auto& o : own) o.fp = fps_->at(o.id);
+        }
+        std::vector<mod::Unit> ownUnits;
+        for (const auto& o : own) {
+            std::string why;
+            auto text = readOutput(o.fp, o.job->outputs.front(), why);
+            if (!text) return std::format("{}: its scan result can't be read: {}", o.req.name, why);
+            auto parsed = mod::ParseP1689(*text);
+            if (auto* e = std::get_if<std::string>(&parsed)) return std::format("{}: its scan result {} can't be read: {}", o.req.name, o.job->outputs.front(), *e);
+            mod::Unit u;
+            u.source = o.job->fields.at("source").text;
+            u.task = o.req.task;
+            u.std = o.job->fields.contains("std") ? o.job->fields.at("std").Plain() : std::string();
+            u.own = true;
+            u.scan = std::get<mod::ScanResult>(parsed);
+            ownUnits.push_back(std::move(u));
+        }
+        units.insert(units.begin(), ownUnits.begin(), ownUnits.end());
+        auto resolved = mod::Resolve(units);
+        if (auto* e = std::get_if<std::string>(&resolved)) return std::format("{}: {}", name, *e);
+        const auto& compiles = std::get<std::vector<mod::Compile>>(resolved);
+
+        std::lock_guard lock(mu_);
+        Instance& inst = instances_.at(name);
+        // The compile and BMI of each unit, own ones first.
+        std::vector<std::pair<std::string, std::string>> made;
+        for (std::size_t k = 0; k < own.size(); ++k) {
+            const auto& u = units[k];
+            std::string toolchain = own[k].req.config->attrs.at("toolchain").Plain();
+            made.emplace_back(own[k].id + ".compile", u.scan.provides ? mod::BmiName(*u.scan.provides, toolchain) : std::string());
+        }
+        made.insert(made.end(), theirs.begin(), theirs.end());
+        std::map<std::string, std::pair<std::string, std::string>> replaced;  // scan result -> object, by StagedKey
+        std::set<std::string> scans, created;
+        for (std::size_t k = 0; k < own.size(); ++k) {
+            const Own& o = own[k];
+            Declared& d = declared_.at(o.id);
+            if (d.created) return std::nullopt;
+            const dsl::DeclaredJob& scan = *o.job;
+            cxx::ModuleUse use;
+            use.provides = units[k].scan.provides;
+            for (std::size_t i : compiles[k].imports) {
+                use.imports.push_back(cxx::ModuleUse::Import{*units[i].scan.provides, dsl::Value::Generated(made[i].first, made[i].second)});
+            }
+            cxx::Context ctx;
+            ctx.toolchain = o.req.config->attrs.at("toolchain").Plain();
+            ctx.target_os = o.req.config->attrs.at("os").Plain();
+            ctx.task_name = o.req.task;
+            ctx.task_dir = o.req.task_dir;
+            ctx.config_name = o.req.config->name;
+            ctx.candidate_headers.assign(scan.inputs.begin() + (scan.inputs.empty() ? 0 : 1), scan.inputs.end());
+            for (const auto& a : scan.run) {
+                for (const auto& seg : a.segments) {
+                    if (seg.kind == dsl::Segment::Kind::placeholder && seg.text == "toolchain.sysroot") ctx.sysroot = true;
+                }
+            }
+            auto cmd = cxx::ModuleCompile(scan.fields, ctx, use);
+            if (auto* e = std::get_if<std::string>(&cmd)) return std::format("{}: {}", o.req.name, *e);
+            auto& c = std::get<cxx::Command>(cmd);
+            dsl::DeclaredJob cj;
+            cj.id = made[k].first;
+            cj.kind = "cxx.compile";
+            cj.rule = scan.rule;
+            cj.file = scan.file;
+            cj.pos = scan.pos;
+            cj.inputs = std::move(c.inputs);
+            cj.outputs = std::move(c.outputs);
+            cj.run = std::move(c.run);
+            cj.files = std::move(c.files);
+            cj.tools = scan.tools;
+            cj.hosts = scan.hosts;
+            cj.fields = scan.fields;
+            cj.language = c.language;
+            cj.resources = scan.resources;
+            Declared x;
+            x.req = d.req;
+            x.req.name = std::format("{} {} {}", d.instance, cj.kind, cj.outputs.front());
+            if (d.req.log_file) x.req.log_file = d.req.log_file->parent_path() / (encode(cj.kind + "-" + cj.outputs.front()) + ".log");
+            withToolchainAndEnv(x, inst.task_toolchain, inst.seen_env);
+            readsOutputsOf(x, cj);
+            x.instance = d.instance;
+            x.index = inst.info.jobs.size();
+            x.error = compiles[k].error;
+            replaced[StagedKey(o.id, scan.outputs.front())] = {cj.id, cj.outputs.front()};
+            scans.insert(o.id);
+            created.insert(cj.id);
+            inst.info.jobs.push_back(cj);
+            x.job = std::make_shared<dsl::DeclaredJob>(std::move(cj));
+            inst.module_units[o.id] = Instance::ModuleUnit{units[k], made[k].first, made[k].second};
+            declared_.insert_or_assign(made[k].first, std::move(x));
+        }
+        for (const auto& id : scans) declared_.at(id).created = true;
+        // An archive or link that reads a scan result reads the object of
+        // its source's compile instead, where the scan result is: among its
+        // inputs, its fields and its command's arguments.
+        auto swap = [&](std::string& producer, std::string& text) -> bool {
+            auto it = replaced.find(StagedKey(producer, text));
+            if (it == replaced.end()) return false;
+            producer = it->second.first;
+            text = it->second.second;
+            return true;
+        };
+        std::function<void(dsl::Value&)> value = [&](dsl::Value& v) {
+            if (v.kind == dsl::Value::Kind::path) swap(v.producer, v.text);
+            for (auto& item : v.items) value(item);
+            for (auto& [k, item] : v.entries) value(item);
+            for (auto& seg : v.segments) {
+                if (seg.kind == dsl::Segment::Kind::path) swap(seg.producer, seg.text);
+            }
+        };
+        for (auto& [other, o] : declared_) {
+            if (created.contains(other) || std::none_of(scans.begin(), scans.end(), [&](const std::string& id) { return o.producers.contains(id); })) continue;
+            auto reader = std::make_shared<dsl::DeclaredJob>(*o.job);
+            for (auto& in : reader->inputs) value(in);
+            for (auto& [f, v] : reader->fields) value(v);
+            for (auto& a : reader->run) value(a);
+            for (auto& [f, lines] : reader->files) {
+                for (auto& l : lines) value(l);
+            }
+            o.job = std::move(reader);
+            for (const auto& id : scans) o.producers.erase(id);
+            readsOutputsOf(o, *o.job);
+        }
+        return std::nullopt;
+    }
+
     // A declared job's lookup (ENGINE-004): a hit needs nothing else; a miss
     // adds the job that executes it, after the lookups of the jobs it reads,
     // and hands its dependents to it. A job whose fingerprint waits for
@@ -1398,6 +1659,10 @@ private:
     JobId addLookup(const std::string& id, std::vector<JobId> deps) {
         const std::string name = declared_.at(id).req.name;
         return build_.Add(JobSpec{"lookup", name, std::move(deps), [this, id](JobContext& ctx) -> JobError {
+            {
+                std::lock_guard lock(mu_);
+                if (const auto& e = declared_.at(id).error) return *e;  // CXX-006
+            }
             auto fp = fingerprintOf(id);
             if (fp.error) return fp.error;
             auto result = [&](const char* r) {
@@ -1409,7 +1674,7 @@ private:
             if (!fp.unknown.empty() && !fp.unknown.contains(id)) {
                 std::lock_guard lock(mu_);
                 std::vector<JobId> first;
-                for (const auto& x : fp.unknown) first.push_back(need(x));
+                for (const auto& x : fp.unknown) first.push_back(needCreated(x));
                 ctx.HandOver(addLookup(id, std::move(first)));
                 return std::nullopt;
             }
@@ -1496,6 +1761,9 @@ private:
             job = d.job;
             producers = d.producers;
             markLocked(req, d.instance);
+            // Its lookup fails it (CXX-006): those that read its outputs
+            // wait for it.
+            if (d.error) return Fingerprinted{std::nullopt, std::nullopt, {id}};
         }
         Fingerprinted out;
         for (const auto& p : producers) {
@@ -1684,7 +1952,8 @@ private:
     }
 
     // Artifacts that pass through a dependency to the tasks above it (DSL-009).
-    static bool transitive(const std::string& artifact) { return artifact == "headers" || artifact == "archive"; }
+    // modules too, like headers (CXX-006).
+    static bool transitive(const std::string& artifact) { return artifact == "headers" || artifact == "archive" || artifact == "modules"; }
 
     // Adds b's fields to a, list fields appended; duplicates are removed
     // later, keeping the last, which is the order static libraries link in.
@@ -1996,6 +2265,10 @@ private:
             inst.seen_syslibs = seenSyslibs;
             inst.task_toolchain = taskToolchain;
             inst.seen_env = seenEnv;
+            // The scan results in the modules artifacts it sees (CXX-006).
+            if (auto m = depArtifacts.find("modules"); m != depArtifacts.end()) {
+                if (auto sc = m->second.find("scans"); sc != m->second.end()) inst.seen_modules = sc->second.items;
+            }
             for (const auto& cf : te.component_files) {
                 auto [it, added] = componentFiles_.emplace(std::format("{}:{}:{}", cf.file, cf.pos.line, cf.pos.col), cf);
                 if (!added) it->second.matched = it->second.matched || cf.matched;

@@ -1,4 +1,5 @@
-// The primitives cxx.compile, cxx.archive and cxx.link (CXX-004), cmake
+// The primitives cxx.compile, cxx.archive and cxx.link (CXX-004), cxx.scan
+// (CXX-006), cmake
 // (CMAKE-001, src/cmake/cmake.hpp), cmake.configure, cmake.import and
 // cmake.install (CMAKE-002, src/cmake/native.hpp) and http (DOWNLOAD-001,
 // src/download/download.hpp, which runs no command): their fields, and the
@@ -29,7 +30,9 @@ bool RunsNoCommand(const std::string& kind);
 
 // Whether a job of this primitive kind creates jobs when it runs, which the
 // jobs that read its outputs read instead (ADR-0004): cmake.import, whose
-// jobs are the edges of a CMake project's Ninja graph (CMAKE-002).
+// jobs are the edges of a CMake project's Ninja graph (CMAKE-002), and
+// cxx.scan, whose source's compile is created once the scans of its task
+// and the modules artifacts it sees are known (CXX-006).
 bool CreatesJobs(const std::string& kind);
 
 // A field of a primitive, typed like a param.
@@ -74,10 +77,34 @@ struct Command {
     std::vector<std::pair<std::string, std::size_t>> steps;
     std::vector<std::string> hosts;            // host programs it runs (DSL-015)
     std::vector<std::string> system_programs;  // as /bin/sh
+    // Files written into ${tmp} before it runs, as DSL-008's
+    // DeclaredJob::files: a module mapper (CXX-006).
+    std::vector<std::pair<std::string, std::vector<dsl::Value>>> files;
 };
 
 // The command for a primitive job with these fields, or an error message.
 std::variant<Command, std::string> Translate(const std::string& kind, const FieldValues& fields, const Context& ctx);
+
+// The module a compile of a source provides, and those it imports (CXX-006).
+struct ModuleUse {
+    std::optional<std::string> provides;  // with the BMI it writes
+    struct Import {
+        std::string name;
+        dsl::Value bmi;  // the providing compile's output
+    };
+    std::vector<Import> imports;  // directly or through the modules those import
+};
+
+// The command of the compile that a cxx.scan job with these fields creates
+// for its source, which provides and imports modules as use says (CXX-006).
+std::variant<Command, std::string> ModuleCompile(const FieldValues& fields, const Context& ctx, const ModuleUse& use);
+
+// The file a cxx.scan job writes, its scan result: the source's object name
+// with .ddi instead of .o (CXX-006).
+std::string ScanResultName(const dsl::Value& source, const Context& ctx);
+
+// The object a compile of source writes (CXX-004).
+std::string ObjectName(const dsl::Value& source, const Context& ctx);
 
 // The language a source's extension implies (CXX-002): c, c++ or asm;
 // nothing for any other extension.

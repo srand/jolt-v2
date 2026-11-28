@@ -482,6 +482,26 @@ requirements:
         ref: tests/acceptance/cxx_rules_test.cpp#CxxRulesTest.CXX005
       - kind: unit
         ref: tests/ident/nix_test.cpp#CXX005
+  - id: CXX-006
+    implementation:
+      - src/cxx/modules.hpp
+      - src/cxx/modules.cpp
+      - src/cxx/primitives.hpp
+      - src/cxx/primitives.cpp
+      - src/builtin/cxx.rules
+      - src/dsl/rules.hpp
+      - src/dsl/rules.cpp
+      - src/engine/session.cpp
+      - src/engine/execute.cpp
+      - src/ident/fingerprint.hpp
+      - src/ident/fingerprint.cpp
+    evidence:
+      - kind: acceptance
+        ref: tests/acceptance/cxx_modules_test.cpp#CxxModulesTest.CXX006
+      - kind: unit
+        ref: tests/cxx/modules_test.cpp#CXX006
+      - kind: integration
+        ref: tests/acceptance/cxx_modules_test.cpp#CxxModulesIntegrationTest.CXX006
   - id: ENGINE-013
     implementation:
       - src/engine/session.cpp

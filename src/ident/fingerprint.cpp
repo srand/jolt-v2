@@ -353,6 +353,18 @@ std::variant<ToolchainSpec, std::string> DiscoverGnuToolchain(const std::string&
     if (!cc) return std::format("{}: the C compiler {} isn't beside it", cxx.string(), name);
     spec.cc = *cc;
     addProgram(spec.cc);
+    // clang's dependency scanner beside it, for C++20 modules (CXX-006):
+    // clang-scan-deps for clang++, clang-scan-deps-21 for clang++-21.
+    if (kind == "clang") {
+        std::string scanner = cxx.filename().string();
+        if (auto at = scanner.find("clang++"); at != std::string::npos) {
+            scanner.replace(at, 7, "clang-scan-deps");
+            if (auto p = resolveProgram(cxx.parent_path() / scanner)) {
+                spec.scan_deps = *p;
+                addProgram(*p);
+            }
+        }
+    }
     auto ar = resolveProgram("ar");
     if (!ar) return std::string("the archiver ar isn't found on PATH");
     spec.ar = *ar;

@@ -84,6 +84,11 @@ struct DeclaredJob {
     // PATH, as /bin/sh, which make and ninja run; they are identified like
     // host programs (CMAKE-001, DSL-015).
     std::vector<std::string> system_programs;
+    // Files that Jolt writes into the job's ${tmp} before its command runs,
+    // each a name and its lines, which hold placeholders and paths as
+    // arguments do and are part of its fingerprint: a compile's module
+    // mapper (CXX-006).
+    std::vector<std::pair<std::string, std::vector<Value>>> files;
     std::vector<std::string> tools;    // tool names its commands may use
     std::vector<std::string> hosts;    // host programs its commands may use
     // For a primitive such as cxx.compile (CXX-004): its fields as

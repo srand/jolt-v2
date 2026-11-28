@@ -1117,6 +1117,7 @@ private:
         }
         j.system_programs = std::move(c.system_programs);
         j.steps = std::move(c.steps);
+        j.files = std::move(c.files);
         j.inputs = std::move(c.inputs);
         j.outputs = std::move(c.outputs);
         j.run = std::move(c.run);

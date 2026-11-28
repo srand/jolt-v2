@@ -2,6 +2,7 @@
 
 #include "cmake/cmake.hpp"
 #include "cmake/native.hpp"
+#include "cxx/modules.hpp"
 #include "download/download.hpp"
 
 #include <algorithm>
@@ -129,7 +130,28 @@ void prefixMaps(Command& c) {
     }
 }
 
-std::variant<Command, std::string> compile(const FieldValues& f, const Context& ctx) {
+// What a compile command is for: an object (CXX-004), the scan result of a
+// cxx.scan job, or an object of a source that provides or imports modules
+// (CXX-006).
+enum class Mode { compile, scan, modules };
+
+// The checks of CXX-006 for a task with cxx.modules = true: C++20 or later,
+// and a toolchain whose scanner and modules Jolt supports.
+std::optional<std::string> modulesSupported(const FieldValues& f, const Context& ctx) {
+    if (ctx.toolchain != "gcc" && ctx.toolchain != "clang") {
+        return std::format("the task \"{}\" uses C++20 modules (cxx.modules = true), which the toolchain \"{}\" of the configuration \"{}\" doesn't "
+                           "support; use gcc or clang",
+                           ctx.task_name, ctx.toolchain, ctx.config_name);
+    }
+    std::string std = getString(f, "std");
+    if (!std.starts_with("c++") || std == "c++17") {
+        return std::format("the task \"{}\" uses C++20 modules (cxx.modules = true), which need cxx.std = \"c++20\" or later; its cxx.std is \"{}\"",
+                           ctx.task_name, std);
+    }
+    return std::nullopt;
+}
+
+std::variant<Command, std::string> compile(const FieldValues& f, const Context& ctx, Mode mode = Mode::compile, const ModuleUse* use = nullptr) {
     Command c;
     const Value& source = f.at("source");
     std::string lang = getString(f, "language");
@@ -138,19 +160,37 @@ std::variant<Command, std::string> compile(const FieldValues& f, const Context& 
         if (!l) return std::format("\"{}\" has no C, C++ or assembly extension; set its language", source.text);
         lang = *l;
     }
+    if (mode != Mode::compile && lang != "c++") return std::format("\"{}\" isn't a C++ source; only C++ sources are scanned for modules", source.text);
     c.language = lang;
     std::string obj = objectName(source, ctx);
-    c.outputs.push_back(obj);
+    std::string scanned = ScanResultName(source, ctx);
+    const bool clang = ctx.toolchain == "clang";
+    c.outputs.push_back(mode == Mode::scan ? scanned : obj);
     c.inputs.push_back(source);
     for (const auto& h : ctx.candidate_headers) {
         if (std::find(c.inputs.begin(), c.inputs.end(), h) == c.inputs.end()) c.inputs.push_back(h);
     }
 
+    // clang's scanner runs with the compile's command after it (CXX-006).
+    if (mode == Mode::scan && clang) {
+        c.run.push_back(withPlaceholder("", "toolchain.scan_deps"));
+        c.run.push_back(text("-format=p1689"));
+        c.run.push_back(text("-o"));
+        c.run.push_back(withPlaceholder("", "out", "/" + scanned));
+        c.run.push_back(text("--"));
+    }
+    // A module unit's BMI (CXX-006).
+    std::string bmi;
+    if (mode == Mode::modules && use && use->provides) {
+        bmi = modules::BmiName(*use->provides, ctx.toolchain);
+        c.outputs.push_back(bmi);
+    }
     // The driver, and the arguments for language and std (CXX-004).
     c.run.push_back(withPlaceholder("", lang == "c" || lang == "asm" ? "toolchain.cc" : "toolchain.cxx"));
     if (ctx.sysroot) c.run.push_back(withPlaceholder("--sysroot=", "toolchain.sysroot"));  // CXX-004
     c.run.push_back(text("-x"));
-    c.run.push_back(text(lang == "c" ? "c" : lang == "c++" ? "c++" : "assembler-with-cpp"));
+    // clang compiles a module unit as c++-module (CXX-006).
+    c.run.push_back(text(lang == "c" ? "c" : lang == "c++" ? (clang && !bmi.empty() ? "c++-module" : "c++") : "assembler-with-cpp"));
     std::string std = getString(f, "std");
     if (!std.empty() && lang != "asm") {
         bool cxxStd = std.starts_with("c++");
@@ -176,11 +216,56 @@ std::variant<Command, std::string> compile(const FieldValues& f, const Context& 
     // override the rest.
     for (const auto& d : getList(f, "defines")) c.run.push_back(text("-D" + d.Plain()));
     for (const auto& i : getList(f, "incpaths")) c.run.push_back(withPath("-I", i));
+    if (mode == Mode::scan) {
+        // gcc's scanner is its preprocessor, which writes the scan result in
+        // P1689 beside a dependency file it needs (CXX-006).
+        if (!clang) {
+            c.run.push_back(text("-fmodules-ts"));
+            c.run.push_back(text("-E"));
+            c.run.push_back(text("-MD"));
+            c.run.push_back(text("-MF"));
+            c.run.push_back(withPlaceholder("", "tmp", "/deps.d"));
+            c.run.push_back(text("-MT"));
+            c.run.push_back(text(obj));
+            c.run.push_back(text("-fdeps-format=p1689r5"));
+            c.run.push_back(withPlaceholder("-fdeps-file=", "out", "/" + scanned));
+            c.run.push_back(text("-fdeps-target=" + obj));
+        }
+        for (const auto& fl : getList(f, "flags")) c.run.push_back(fl);
+        if (clang) c.run.push_back(text("-c"));
+        c.run.push_back(withPath("", source));
+        c.run.push_back(text("-o"));
+        // clang's scanner names the object in the scan result; gcc's
+        // preprocessed output isn't kept.
+        c.run.push_back(clang ? text(obj) : withPlaceholder("", "tmp", "/scan.ii"));
+        return c;
+    }
     // The headers it read, for IDENT-002, and the fixed paths (CXX-001).
     c.run.push_back(text("-MD"));
     c.run.push_back(text("-MF"));
     c.run.push_back(withPlaceholder("", "tmp", "/deps.d"));
     prefixMaps(c);
+    if (mode == Mode::modules && use) {
+        // Where its BMI goes and where those it imports are (CXX-006): gcc
+        // reads both from a module mapper file, clang from its arguments.
+        if (clang) {
+            // A BMI holds the files it was made from, which its importers'
+            // sandboxes don't have.
+            if (!bmi.empty()) c.run.push_back(text("-fmodules-embed-all-files"));
+            if (!bmi.empty()) c.run.push_back(withPlaceholder("-fmodule-output=", "out", "/" + bmi));
+            for (const auto& i : use->imports) c.run.push_back(withPath("-fmodule-file=" + i.name + "=", i.bmi));
+        } else {
+            std::vector<Value> lines;
+            if (!bmi.empty()) lines.push_back(withPlaceholder(*use->provides + " ", "out", "/" + bmi));
+            for (const auto& i : use->imports) lines.push_back(withPath(i.name + " ", i.bmi));
+            c.files.emplace_back("module.map", std::move(lines));
+            c.run.push_back(text("-fmodules-ts"));
+            c.run.push_back(withPlaceholder("-fmodule-mapper=", "tmp", "/module.map"));
+            // The mapper's path, which is the job's own, out of the debug
+            // information's producer string (CXX-001).
+            c.run.push_back(text("-gno-record-gcc-switches"));
+        }
+    }
     for (const auto& fl : getList(f, "flags")) c.run.push_back(fl);
     c.run.push_back(text("-c"));
     c.run.push_back(withPath("", source));
@@ -276,21 +361,33 @@ std::variant<Command, std::string> link(const FieldValues& f, const Context& ctx
 }  // namespace
 
 bool IsPrimitive(const std::string& kind) {
-    return kind == "cxx.compile" || kind == "cxx.archive" || kind == "cxx.link" || kind == "cmake" || kind == "http" || cmake::native::IsPrimitive(kind);
+    return kind == "cxx.compile" || kind == "cxx.scan" || kind == "cxx.archive" || kind == "cxx.link" || kind == "cmake" || kind == "http" || cmake::native::IsPrimitive(kind);
 }
 
 bool RunsNoCommand(const std::string& kind) { return kind == "http" || kind == "cmake.import"; }
 
-bool CreatesJobs(const std::string& kind) { return kind == "cmake.import"; }
+bool CreatesJobs(const std::string& kind) { return kind == "cmake.import" || kind == "cxx.scan"; }
 
 const std::vector<FieldDecl>& Fields(const std::string& kind) {
     if (kind == "cmake") return cmake::Fields();
     if (kind == "http") return download::Fields();
     if (cmake::native::IsPrimitive(kind)) return cmake::native::Fields(kind);  // CMAKE-002
-    if (kind == "cxx.compile") return compileFields;
+    if (kind == "cxx.compile" || kind == "cxx.scan") return compileFields;  // CXX-006: the settings of its compile
     if (kind == "cxx.archive") return archiveFields;
     if (kind == "cxx.link") return linkFields;
     return noFields;
+}
+
+std::variant<Command, std::string> ModuleCompile(const FieldValues& fields, const Context& ctx, const ModuleUse& use) {
+    if (auto e = modulesSupported(fields, ctx)) return *e;
+    return compile(fields, ctx, Mode::modules, &use);
+}
+
+std::string ObjectName(const Value& source, const Context& ctx) { return objectName(source, ctx); }
+
+std::string ScanResultName(const Value& source, const Context& ctx) {
+    std::string obj = objectName(source, ctx);
+    return obj.substr(0, obj.rfind('.')) + ".ddi";
 }
 
 std::optional<std::string> LanguageOf(const std::string& p) {
@@ -311,6 +408,10 @@ std::variant<Command, std::string> Translate(const std::string& kind, const Fiel
         Command c;
         c.outputs = download::Outputs(std::get<download::Job>(j));
         return c;
+    }
+    if (kind == "cxx.scan") {
+        if (auto e = modulesSupported(fields, ctx)) return *e;  // CXX-006
+        return compile(fields, ctx, Mode::scan);
     }
     if (ctx.toolchain != "gcc" && ctx.toolchain != "clang") {
         return std::format("{} with the {} toolchain isn't implemented yet", kind, ctx.toolchain);

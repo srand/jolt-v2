@@ -177,10 +177,28 @@ In a clean build of `app` requiring `util`, the compile of `main.cpp`
 starts while `util` is still compiling; only the link waits for
 `libutil.a`.
 
-## Coming soon
+## C++20 modules
 
-C++20 named modules, with compiles ordered by what each source imports,
-are specified but not available yet.
+With `cxx.modules = true`, a task's sources can be C++20 named modules:
+interface units (`export module net;`, usually `.cppm`), partitions and
+implementation units. You don't list which source provides or imports which
+module:
+
+```
+task net {
+  use rule.cxx.library
+  cxx.modules = true
+  cxx.sources = ["net.cppm", "socket.cpp", "util.cpp"]
+}
+```
+
+Jolt scans each C++ source with the compiler's dependency scanner (one
+`cxx.scan` job each, cached like any job), then compiles each source after
+the compiles of the modules it imports, and of nothing else; a task that
+requires `net` and imports it waits for the compile of `net.cppm`, not for
+`libnet.a`. Modules need `cxx.std` = `c++20` or later and gcc 14 or later,
+or clang 17 or later with `clang-scan-deps` beside `clang++`. Header units
+(`import <vector>;`) and `import std;` aren't supported yet.
 
 See also: [System libraries](system-libraries.md),
 [Configurations and toolchains](configurations.md),

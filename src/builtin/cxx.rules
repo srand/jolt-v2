@@ -1,6 +1,9 @@
 # The builtin C/C++ rules (CXX-002, CXX-003), over the primitives cxx.compile,
 # cxx.archive and cxx.link (CXX-004). Their params are prefixed with cxx.
-# (DSL-008).
+# (DSL-008). With cxx.modules = true, each C++ source gets a cxx.scan job
+# instead, which creates its compile once the modules its task's sources
+# provide and import are known (CXX-006); an archive or link reads its scan
+# result as the object it stands for.
 
 rule cxx.library {
   param cxx.sources: list<path>
@@ -20,6 +23,7 @@ rule cxx.library {
   param cxx.ldflags: list<string> = []
   param cxx.libs: list<string> = []
   param cxx.name: string = ""
+  param cxx.modules: bool = false
 
   export headers {
     files: list<path>     = cxx.headers
@@ -28,25 +32,58 @@ rule cxx.library {
   }
 
   for each s in cxx.sources {
-    job cxx.compile {
-      source     = s
-      language   = cxx.language
-      std        = cxx.language == "c" || cxx.language == "" && s.ext == ".c" ? cxx.c_std : cxx.std
-      optimize   = cxx.optimize
-      debug_info = cxx.debug_info
-      warnings   = cxx.warnings
-      pic        = cxx.shared
-      visibility = cxx.visibility
-      defines    = cxx.defines + deps.headers.defines
-      incpaths   = cxx.incpaths + exports.headers.incpaths + deps.headers.incpaths
-      flags      = cxx.language == "c" || cxx.language == "" && s.ext == ".c" ? cxx.cflags : cxx.language == "asm" || cxx.language == "" && (s.ext == ".S" || s.ext == ".s") ? [] : cxx.flags
+    switch cxx.modules && (cxx.language == "c++" || cxx.language == "" && s.ext in [".cc", ".cpp", ".cxx", ".c++", ".cppm"]) {
+      case true {
+        job cxx.scan {
+          source     = s
+          language   = "c++"
+          std        = cxx.std
+          optimize   = cxx.optimize
+          debug_info = cxx.debug_info
+          warnings   = cxx.warnings
+          pic        = cxx.shared
+          visibility = cxx.visibility
+          defines    = cxx.defines + deps.headers.defines
+          incpaths   = cxx.incpaths + exports.headers.incpaths + deps.headers.incpaths
+          flags      = cxx.flags
+        }
+      }
+      case false {
+        job cxx.compile {
+          source     = s
+          language   = cxx.language
+          std        = cxx.language == "c" || cxx.language == "" && s.ext == ".c" ? cxx.c_std : cxx.std
+          optimize   = cxx.optimize
+          debug_info = cxx.debug_info
+          warnings   = cxx.warnings
+          pic        = cxx.shared
+          visibility = cxx.visibility
+          defines    = cxx.defines + deps.headers.defines
+          incpaths   = cxx.incpaths + exports.headers.incpaths + deps.headers.incpaths
+          flags      = cxx.language == "c" || cxx.language == "" && s.ext == ".c" ? cxx.cflags : cxx.language == "asm" || cxx.language == "" && (s.ext == ".S" || s.ext == ".s") ? [] : cxx.flags
+        }
+      }
+    }
+  }
+
+  # The modules its sources provide (CXX-006): which ones Jolt finds in its
+  # scan results.
+  switch cxx.modules {
+    case true {
+      export modules {
+        scans: list<path> = outputs(".ddi")
+        std: string       = cxx.std
+        toolchain: string = config.toolchain
+      }
+    }
+    case false {
     }
   }
 
   switch cxx.shared {
     case false {
       job cxx.archive {
-        objects = outputs(".o")
+        objects = [for o in outputs("") if o.ext == ".o" || o.ext == ".ddi": o]
         name    = cxx.name
       }
       export archive {
@@ -58,7 +95,7 @@ rule cxx.library {
       job cxx.link {
         type        = "shared"
         name        = cxx.name
-        objects     = outputs(".o")
+        objects     = [for o in outputs("") if o.ext == ".o" || o.ext == ".ddi": o]
         archives    = deps.archive.files
         shared_libs = deps.shared.files
         runtime     = deps.shared.runtime
@@ -91,24 +128,42 @@ rule cxx.executable {
   param cxx.ldflags: list<string> = []
   param cxx.libs: list<string> = []
   param cxx.name: string = ""
+  param cxx.modules: bool = false
 
   for each s in cxx.sources {
-    job cxx.compile {
-      source     = s
-      language   = cxx.language
-      std        = cxx.language == "c" || cxx.language == "" && s.ext == ".c" ? cxx.c_std : cxx.std
-      optimize   = cxx.optimize
-      debug_info = cxx.debug_info
-      warnings   = cxx.warnings
-      defines    = cxx.defines + deps.headers.defines
-      incpaths   = cxx.incpaths + deps.headers.incpaths
-      flags      = cxx.language == "c" || cxx.language == "" && s.ext == ".c" ? cxx.cflags : cxx.language == "asm" || cxx.language == "" && (s.ext == ".S" || s.ext == ".s") ? [] : cxx.flags
+    switch cxx.modules && (cxx.language == "c++" || cxx.language == "" && s.ext in [".cc", ".cpp", ".cxx", ".c++", ".cppm"]) {
+      case true {
+        job cxx.scan {
+          source     = s
+          language   = "c++"
+          std        = cxx.std
+          optimize   = cxx.optimize
+          debug_info = cxx.debug_info
+          warnings   = cxx.warnings
+          defines    = cxx.defines + deps.headers.defines
+          incpaths   = cxx.incpaths + deps.headers.incpaths
+          flags      = cxx.flags
+        }
+      }
+      case false {
+        job cxx.compile {
+          source     = s
+          language   = cxx.language
+          std        = cxx.language == "c" || cxx.language == "" && s.ext == ".c" ? cxx.c_std : cxx.std
+          optimize   = cxx.optimize
+          debug_info = cxx.debug_info
+          warnings   = cxx.warnings
+          defines    = cxx.defines + deps.headers.defines
+          incpaths   = cxx.incpaths + deps.headers.incpaths
+          flags      = cxx.language == "c" || cxx.language == "" && s.ext == ".c" ? cxx.cflags : cxx.language == "asm" || cxx.language == "" && (s.ext == ".S" || s.ext == ".s") ? [] : cxx.flags
+        }
+      }
     }
   }
 
   job cxx.link {
     name        = cxx.name
-    objects     = outputs(".o")
+    objects     = [for o in outputs("") if o.ext == ".o" || o.ext == ".ddi": o]
     archives    = deps.archive.files
     shared_libs = deps.shared.files
     runtime     = deps.shared.runtime

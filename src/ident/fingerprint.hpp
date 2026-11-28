@@ -45,6 +45,9 @@ struct ToolchainSpec {
     std::vector<std::filesystem::path> program_dirs = {};
     std::vector<std::filesystem::path> library_dirs = {};
     std::string target = {};
+    // clang's dependency scanner, clang-scan-deps, beside its driver, among
+    // programs if it is there (CXX-006).
+    std::filesystem::path scan_deps = {};
 };
 
 // The file the driver's -print-file-name gives for name: the first regular

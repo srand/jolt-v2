@@ -1,5 +1,6 @@
 #include "engine/execute.hpp"
 
+#include "cxx/modules.hpp"
 #include "ident/run.hpp"
 #include "sandbox/sandbox.hpp"
 
@@ -817,7 +818,7 @@ RunResult Executor::Run(const RunRequest& req) {
         }
         inf.tools.push_back(std::move(ti));
     }
-    for (const auto& a : job.run) {
+    auto toArg = [&](const dsl::Value& a) {
         ident::Arg arg;
         for (const auto& s : a.segments) {
             switch (s.kind) {
@@ -829,11 +830,19 @@ RunResult Executor::Run(const RunRequest& req) {
                 break;
             }
         }
-        inf.run.push_back(std::move(arg));
-    }
+        return arg;
+    };
+    for (const auto& a : job.run) inf.run.push_back(toArg(a));
     // A command of several steps: where each step starts (CMAKE-001).
     for (const auto& [name, count] : job.steps) {
         inf.run.push_back(ident::Arg{{ident::ArgPart::Kind::text, std::format("\x01step {} {}", name, count), {}}});
+    }
+    // The files written before it runs, line by line like arguments: a
+    // module mapper, whose BMIs count by their producers' fingerprints
+    // (CXX-006).
+    for (const auto& [name, lines] : job.files) {
+        inf.run.push_back(ident::Arg{{ident::ArgPart::Kind::text, std::format("\x01file {} {}", name, lines.size()), {}}});
+        for (const auto& l : lines) inf.run.push_back(toArg(l));
     }
     inf.outputs = job.outputs;
     inf.salt = req.salt;
@@ -1038,6 +1047,17 @@ RunResult Executor::Run(const RunRequest& req) {
             }
         }
     }
+    for (const auto& [name, lines] : job.files) {
+        for (const auto& l : lines) {
+            for (const auto& seg : l.segments) {
+                if (seg.kind != dsl::Segment::Kind::path) continue;
+                if (auto e = stageDep(seg.producer, seg.text)) {
+                    res.error = *e;
+                    return res;
+                }
+            }
+        }
+    }
     mounts.insert(stage / "deps");
     // A CMake project in a dependency's artifact has its CMakeLists.txt
     // checked once it is staged (CMAKE-001).
@@ -1163,8 +1183,7 @@ RunResult Executor::Run(const RunRequest& req) {
     // Programs such as /bin/sh are also found by name: Nix's ninja runs sh
     // through PATH (CMAKE-001).
     for (const auto& p : job.system_programs) path += (path.empty() ? "" : ":") + fs::path(p).parent_path().string();
-    for (const auto& a : job.run) {
-        std::string arg;
+    auto expand = [&](const dsl::Value& a, std::string& arg) -> bool {
         for (const auto& s : a.segments) {
             switch (s.kind) {
             case dsl::Segment::Kind::text: arg += s.text; break;
@@ -1192,6 +1211,8 @@ RunResult Executor::Run(const RunRequest& req) {
                     arg += t.spec.cxx.string();
                 } else if (s.text == "toolchain.ar") {
                     arg += t.spec.ar.string();
+                } else if (s.text == "toolchain.scan_deps" && !t.spec.scan_deps.empty()) {
+                    arg += t.spec.scan_deps.string();  // clang's scanner (CXX-006)
                 } else if (s.text == "toolchain.sysroot" && sysroot) {
                     // From the toolchain task, or the configuration's sysroot (DSL-016, CXX-004).
                     arg += sysroot->string();
@@ -1201,14 +1222,33 @@ RunResult Executor::Run(const RunRequest& req) {
                     arg += toolExes.at(s.text.substr(5)).string();
                 } else if (s.text.starts_with("host.") && hosts.contains(s.text.substr(5))) {
                     arg += hosts.at(s.text.substr(5)).exe.string();
+                } else if (s.text == "toolchain.scan_deps") {
+                    res.error = std::format("{}: the toolchain has no clang-scan-deps beside {}, which scans for C++20 modules", req.name,
+                                            t.spec.cxx.string());
+                    return false;
                 } else {
                     res.error = std::format("{}:{}:{}: the placeholder ${{{}}} isn't supported yet", job.file, job.pos.line, job.pos.col, s.text);
-                    return res;
+                    return false;
                 }
                 break;
             }
         }
+        return true;
+    };
+    for (const auto& a : job.run) {
+        std::string arg;
+        if (!expand(a, arg)) return res;
         spec.argv.push_back(std::move(arg));
+    }
+    // The files it reads that Jolt writes, in its temp directory (CXX-006).
+    for (const auto& [name, lines] : job.files) {
+        std::string text;
+        for (const auto& l : lines) {
+            std::string line;
+            if (!expand(l, line)) return res;
+            text += line + "\n";
+        }
+        std::ofstream(stage / "tmp" / name, std::ios::binary) << text;
     }
     spec.env = {{"PATH", path},
                 {"HOME", (stage / "home").string()},
@@ -1343,11 +1383,41 @@ RunResult Executor::Run(const RunRequest& req) {
         print_(report("failed", req.name, took, r.output));
         return res;
     }
+    // A source that imports a header unit or the std module fails its scan
+    // job, naming the import (CXX-006): from the scan result, or, as gcc's
+    // scanner fails on a header unit, from the source's text.
+    const bool scan = job.kind == "cxx.scan";
+    auto unsupported = [&](const std::string& import) {
+        const dsl::Value& src = job.fields.at("source");
+        return std::format("{}: {} imports {}, which isn't supported yet: header units and the modules std and std.compat are a later addition", who,
+                           src.text, import);
+    };
     if (r.exit_code != 0) {
         res.error = failedStep.empty() ? std::format("{}: the command exited with code {}", who, r.exit_code)
                                        : std::format("{}: the {} step exited with code {}", who, failedStep, r.exit_code);
+        if (scan && job.fields.contains("source")) {
+            const dsl::Value& src = job.fields.at("source");
+            fs::path file = src.producer.empty() ? root_ / src.text : stage / "deps" / ident::Hex(req.producers.at(src.producer)) / src.text;
+            if (auto text = readWhole(file)) {
+                if (auto import = cxx::modules::HeaderUnitImport(*text)) res.error = unsupported(*import);
+            }
+        }
         print_(report("failed", req.name, took, r.output));
         return res;
+    }
+    if (scan && !job.outputs.empty()) {
+        auto text = readWhole(stage / "out" / job.outputs.front());
+        auto parsed = text ? cxx::modules::ParseP1689(*text) : std::variant<cxx::modules::ScanResult, std::string>(std::string("it is missing"));
+        if (auto* e = std::get_if<std::string>(&parsed)) {
+            res.error = std::format("{}: its scan result {} can't be read: {}", who, job.outputs.front(), *e);
+            print_(report("failed", req.name, took, r.output));
+            return res;
+        }
+        if (auto import = cxx::modules::UnsupportedImport(std::get<cxx::modules::ScanResult>(parsed))) {
+            res.error = unsupported(*import);
+            print_(report("failed", req.name, took, r.output));
+            return res;
+        }
     }
     // The files it stores: its output files, and every file below its
     // output directories (DSL-008).
