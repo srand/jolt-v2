@@ -154,3 +154,9 @@ class Test(GTestRunner):
     """ Runs the unit tests. """
     name = "test"
     requires = ["jolt/tests"]
+
+    def run(self, deps, tools):
+        # Only the test program: GTestRunner would run every executable among
+        # the requirements, and protoc-gen-gopp, which jolt/proto requires,
+        # is one too.
+        super().run({task: artifact for task, artifact in deps.items() if artifact.task.name == "jolt/tests"}, tools)
