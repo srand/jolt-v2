@@ -563,6 +563,39 @@ requirements:
         ref: tests/cxx/modules_test.cpp#CXX006
       - kind: integration
         ref: tests/acceptance/cxx_modules_test.cpp#CxxModulesIntegrationTest.CXX006
+  - id: CXX-007
+    implementation:
+      - src/builtin/googletest.rules
+      - src/builtin/builtin.cpp
+      - src/cxx/googletest.hpp
+      - src/cxx/googletest.cpp
+      - src/cxx/primitives.hpp
+      - src/cxx/primitives.cpp
+      - src/dsl/rules.cpp
+      - src/engine/session.cpp
+      - src/engine/execute.hpp
+      - src/engine/execute.cpp
+    evidence:
+      - kind: acceptance
+        ref: tests/acceptance/googletest_test.cpp#GoogletestTest.CXX007
+      - kind: unit
+        ref: tests/cxx/googletest_test.cpp#CXX007
+  - id: CXX-008
+    implementation:
+      - src/builtin/googletest.rules
+      - src/cxx/googletest.hpp
+      - src/cxx/googletest.cpp
+      - src/cxx/primitives.cpp
+      - src/dsl/rules.hpp
+      - src/dsl/rules.cpp
+      - src/engine/session.cpp
+      - src/engine/execute.hpp
+      - src/engine/execute.cpp
+    evidence:
+      - kind: acceptance
+        ref: tests/acceptance/googletest_test.cpp#GoogletestTest.CXX008
+      - kind: unit
+        ref: tests/cxx/googletest_test.cpp#CXX008
   - id: ENGINE-013
     implementation:
       - src/engine/session.cpp
