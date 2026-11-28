@@ -98,9 +98,13 @@ requirements:
     implementation:
       - src/engine/build.hpp
       - src/engine/build.cpp
+      - src/dist/scheduler.hpp
+      - src/dist/scheduler.cpp
     evidence:
       - kind: unit
         ref: tests/engine/build_test.cpp#ENGINE003
+      - kind: unit
+        ref: tests/dist/scheduler_test.cpp#SchedulerENGINE003
   - id: DSL-004
     implementation:
       - src/dsl/task.hpp
@@ -128,8 +132,12 @@ requirements:
       - src/dist/stage.cpp
       - src/dist/placement.hpp
       - src/dist/placement.cpp
+      - src/dist/scheduler.hpp
+      - src/dist/scheduler.cpp
       - src/cache/shared_store.cpp
     evidence:
+      - kind: unit
+        ref: tests/dist/scheduler_test.cpp#SchedulerDIST003
       - kind: integration
         ref: tests/dist/trees_test.cpp#TreesTest.DIST003
       - kind: integration
@@ -559,6 +567,8 @@ requirements:
       - src/dist/wire.hpp
       - src/dist/wire.cpp
       - src/ident/fingerprint.cpp
+      - src/dist/scheduler.hpp
+      - src/dist/scheduler.cpp
     evidence:
       - kind: unit
         ref: tests/ident/index_test.cpp#DigestIndexTest.DIST001
@@ -568,6 +578,22 @@ requirements:
         ref: tests/dist/contract_test.cpp#ContractDIST001
       - kind: unit
         ref: tests/dist/wire_test.cpp#WireDIST001
+      - kind: unit
+        ref: tests/dist/scheduler_test.cpp#SchedulerDIST001
+  - id: DIST-002
+    implementation:
+      - src/dist/scheduler.hpp
+      - src/dist/scheduler.cpp
+    evidence:
+      - kind: unit
+        ref: tests/dist/scheduler_test.cpp#SchedulerDIST002
+  - id: DIST-004
+    implementation:
+      - src/dist/scheduler.hpp
+      - src/dist/scheduler.cpp
+    evidence:
+      - kind: unit
+        ref: tests/dist/scheduler_test.cpp#SchedulerDIST004
   - id: CMAKE-001
     implementation:
       - src/cmake/cmake.hpp

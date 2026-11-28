@@ -60,6 +60,27 @@ public:
     // capacity, and as time passes.
     std::vector<Assignment> Assign(Clock::time_point now);
 
+    // Forgets a worker that was lost, deregistered or went away: the jobs it
+    // ran no longer count as running (their history isn't kept), and no
+    // ready job is held for it any more.
+    void RemoveWorker(const std::string& id);
+    // What a worker's local cache gained and lost since it last reported,
+    // as a heartbeat says (DIST-003).
+    void UpdateHeld(const std::string& id, const std::vector<Digest>& added, const std::vector<Digest>& removed);
+    // A measured fetch from the shared cache onto a worker: its throughput
+    // from now on (DIST-003).
+    void Measured(const std::string& id, std::uint64_t bytes, double seconds);
+    // Changes the workers that can run a ready job, as workers come and go
+    // or as the job becomes ready only on one worker (DIST-003).
+    void SetEligible(const std::string& job, std::set<std::string> eligible);
+    // Forgets a ready or running job without keeping its run time: it was
+    // cancelled, or returned to ready. A running job's CPUs and memory are
+    // free again.
+    void Forget(const std::string& job);
+    bool IsReady(const std::string& job) const;
+    bool IsRunning(const std::string& job) const { return running_.contains(job); }
+    const WorkerState* Worker(const std::string& id) const;
+
     // The worker a ready job is held for, if it is.
     std::optional<std::string> HeldFor(const std::string& job) const;
 
@@ -92,6 +113,9 @@ private:
     std::map<std::string, Running> running_;
     std::map<std::pair<std::string, std::string>, std::deque<double>> history_;
     std::vector<std::string> builds_;  // in the order their first job became ready
+    // The build a job was last assigned from, per priority: the next turn
+    // starts after it, across calls of Assign (DIST-001).
+    std::map<int, std::string> lastServed_;
 
     double throughputOf(const WorkerState& w) const;
     double objectCostOf(const WorkerState& w) const;

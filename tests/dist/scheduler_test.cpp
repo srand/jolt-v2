@@ -1,0 +1,1025 @@
+// The scheduler's core (DIST-001, DIST-002, DIST-003, DIST-004,
+// ENGINE-003) on a simulated clock, with clients and workers simulated by
+// the messages of contracts/scheduler.proto.
+#include "dist/scheduler.hpp"
+
+#include <gtest/gtest.h>
+
+#include <algorithm>
+
+using namespace jolt::dist;
+using namespace std::chrono_literals;
+
+namespace {
+
+constexpr std::uint64_t GiB = 1ULL << 30;
+
+gopp::slice<gopp::byte> bytes(std::string_view s) {
+    gopp::slice<gopp::byte> out;
+    for (char c : s) out = gopp::append(std::move(out), static_cast<gopp::byte>(c));
+    return out;
+}
+std::string text(const gopp::slice<gopp::byte>& b) { return std::string(reinterpret_cast<const char*>(b.data()), b.size()); }
+std::string str(const gopp::string& s) { return std::string(std::string_view(s)); }
+
+// A toolchain identity: 32 bytes of one letter.
+std::string identity(char c) { return std::string(32, c); }
+// A build id: 16 bytes of one letter.
+std::string buildId(char c) { return std::string(16, c); }
+
+const Caller ci{"t-ci", "ci"};
+const Caller dev{"t-dev", "developer"};
+const Caller workerToken{"t-w", "worker"};
+
+struct Offered {
+    std::string kind = "gcc", version = "13.2.0";
+    char id = 'A';
+};
+
+// A client's build and its job descriptions.
+struct JobSpec {
+    std::uint64_t id = 0;
+    std::vector<std::uint64_t> deps = {};
+    char toolchain = 'A';  // 0: a toolchain a task provides
+    std::string os = "linux", arch = "amd64";
+    std::uint32_t cpus = 1;
+    std::optional<std::uint64_t> memory = {};
+    bool inputs_ready = true;
+    std::string name = {};
+};
+
+struct Sim {
+    Clock::time_point now = Clock::time_point{} + 1000h;
+    std::vector<std::string> logs;
+    Scheduler s;
+    std::map<std::string, std::uint64_t> workerCalls;
+    std::map<std::string, std::uint64_t> buildCalls;
+    std::uint64_t seq = 0;
+
+    explicit Sim(SchedulerConfig c = {}, bool verbose = false)
+        : s(c, {}, [this](const std::string& l) { logs.push_back(l); }, verbose) {}
+
+    void tick(Clock::duration d = 0s) {
+        now += d;
+        s.Tick(now);
+    }
+
+    // ---- workers
+
+    pb::RegisterWorker reg(const std::string& id, std::vector<Offered> tcs = {Offered{}}, std::string os = "linux", std::uint32_t cpus = 8,
+                           std::uint64_t memory = 32 * GiB) {
+        pb::RegisterWorker r;
+        r.WorkerId = id;
+        r.Platform = gopp::make_ptr<pb::Platform>();
+        r.Platform->Os = os;
+        r.Platform->Arch = "amd64";
+        r.LogicalCpus = cpus;
+        r.CpuLimit = cpus;
+        r.TotalMemory = memory;
+        r.FingerprintFormatVersion = s.Config().fingerprint_format_version;
+        r.JoltVersion = "0.1.0";
+        for (const auto& t : tcs) {
+            auto o = gopp::make_ptr<pb::OfferedToolchain>();
+            o->Kind = t.kind;
+            o->Version = t.version;
+            o->Path = "/usr/bin/g++";
+            o->Identity = bytes(identity(t.id));
+            r.Toolchains = gopp::append(std::move(r.Toolchains), o);
+        }
+        return r;
+    }
+    Scheduler::Registered connectWorker(pb::RegisterWorker r) {
+        pb::WorkerEvent e;
+        std::string id = str(r.WorkerId);
+        e.Register = gopp::make_ptr<pb::RegisterWorker>(std::move(r));
+        auto out = s.Connect(workerToken, e, now);
+        if (out.status.ok()) workerCalls[id] = out.connection;
+        return out;
+    }
+    void worker(const std::string& id, std::vector<Offered> tcs = {Offered{}}, std::string os = "linux", std::uint32_t cpus = 8,
+                std::uint64_t memory = 32 * GiB) {
+        auto r = connectWorker(reg(id, std::move(tcs), std::move(os), cpus, memory));
+        ASSERT_TRUE(r.status.ok()) << r.status.message;
+    }
+    Status send(const std::string& w, pb::WorkerEvent e) { return s.FromWorker(w, workerCalls.at(w), e, now); }
+    std::vector<pb::WorkerCommand> commands(const std::string& w) { return s.TakeCommands(w, workerCalls.at(w)); }
+    // The attempts assigned to w since last asked.
+    std::vector<pb::Assign> assigned(const std::string& w) {
+        std::vector<pb::Assign> out;
+        for (auto& c : commands(w)) {
+            if (c.Assign) out.push_back(*c.Assign);
+        }
+        return out;
+    }
+    gopp::ptr<pb::AttemptId> attemptOf(const std::string& build, std::uint64_t job) {
+        auto a = s.AttemptOf(build, job);
+        auto id = gopp::make_ptr<pb::AttemptId>();
+        id->BuildId = bytes(build);
+        id->JobId = job;
+        id->Attempt = a ? a->second : 0;
+        return id;
+    }
+    void running(const std::string& w, const std::string& build, std::uint64_t job) {
+        pb::WorkerEvent e;
+        e.Running = gopp::make_ptr<pb::AttemptRunning>();
+        e.Running->Attempt = attemptOf(build, job);
+        ASSERT_TRUE(send(w, e).ok());
+    }
+    void commandSucceeded(const std::string& w, const std::string& build, std::uint64_t job) {
+        pb::WorkerEvent e;
+        e.CommandSucceeded = gopp::make_ptr<pb::AttemptCommandSucceeded>();
+        e.CommandSucceeded->Attempt = attemptOf(build, job);
+        ASSERT_TRUE(send(w, e).ok());
+    }
+    void result(const std::string& w, const std::string& build, std::uint64_t job, pb::JobState state, std::uint32_t attempt = 0,
+                std::string error = {}) {
+        pb::WorkerEvent e;
+        e.Result = gopp::make_ptr<pb::AttemptResult>();
+        e.Result->Attempt = attemptOf(build, job);
+        if (attempt) e.Result->Attempt->Attempt = attempt;
+        e.Result->State = state;
+        e.Result->Fingerprint = bytes(std::string(32, 'F'));
+        e.Result->Error = error;
+        ASSERT_TRUE(send(w, e).ok());
+    }
+    // Runs an assigned job to success on w.
+    void succeed(const std::string& w, const std::string& build, std::uint64_t job) {
+        running(w, build, job);
+        commandSucceeded(w, build, job);
+        result(w, build, job, pb::JobState::SUCCEEDED);
+    }
+    void returned(const std::string& w, const std::string& build, std::uint64_t job, const std::string& cause) {
+        pb::WorkerEvent e;
+        e.Returned = gopp::make_ptr<pb::AttemptReturned>();
+        e.Returned->Attempt = attemptOf(build, job);
+        e.Returned->Cause = cause;
+        ASSERT_TRUE(send(w, e).ok());
+    }
+    void heartbeat(const std::string& w) {
+        pb::WorkerEvent e;
+        e.Heartbeat = gopp::make_ptr<pb::Heartbeat>();
+        ASSERT_TRUE(send(w, e).ok());
+    }
+
+    // ---- clients
+
+    pb::OpenBuild openMsg(const std::string& build, int priority = 0, std::vector<std::string> configs = {"linux-amd64-gcc"}) {
+        pb::OpenBuild o;
+        o.BuildId = bytes(build);
+        o.Priority = priority;
+        o.FingerprintFormatVersion = s.Config().fingerprint_format_version;
+        o.JoltVersion = "0.1.0";
+        for (const auto& c : configs) {
+            auto t = gopp::make_ptr<pb::ToolchainRequest>();
+            t->Configuration = c;
+            t->Platform = gopp::make_ptr<pb::Platform>();
+            bool windows = c.starts_with("windows");
+            t->Platform->Os = windows ? "windows" : "linux";
+            t->Platform->Arch = "amd64";
+            t->Kind = c.ends_with("msvc") ? "msvc" : c.ends_with("clang") ? "clang" : "gcc";
+            o.Toolchains = gopp::append(std::move(o.Toolchains), t);
+        }
+        return o;
+    }
+    Scheduler::Connected open(const Caller& who, pb::OpenBuild o) {
+        pb::ClientEvent e;
+        e.Seq = ++seq;
+        std::string id = text(o.BuildId);
+        e.Open = gopp::make_ptr<pb::OpenBuild>(std::move(o));
+        auto out = s.Connect(who, e, now);
+        if (out.status.ok()) buildCalls[id] = out.connection;
+        return out;
+    }
+    void open(const std::string& build, int priority = 0, bool keepGoing = false, const Caller& who = ci) {
+        auto o = openMsg(build, priority);
+        o.KeepGoing = keepGoing;
+        auto r = open(who, o);
+        ASSERT_TRUE(r.status.ok()) << r.status.message;
+    }
+    Scheduler::Connected attach(const Caller& who, const std::string& build, std::uint64_t lastEvent) {
+        pb::ClientEvent e;
+        e.Seq = ++seq;
+        e.Attach = gopp::make_ptr<pb::AttachBuild>();
+        e.Attach->BuildId = bytes(build);
+        e.Attach->LastEventSeq = lastEvent;
+        auto out = s.Connect(who, e, now);
+        if (out.status.ok()) buildCalls[build] = out.connection;
+        return out;
+    }
+    Status client(const std::string& build, pb::ClientEvent e) {
+        e.Seq = ++seq;
+        return s.FromClient(build, buildCalls.at(build), e, now);
+    }
+    pb::ClusterJob job(const JobSpec& j) {
+        pb::ClusterJob c;
+        c.JobId = j.id;
+        for (auto d : j.deps) c.Deps = gopp::append(std::move(c.Deps), d);
+        c.InputsReady = j.inputs_ready;
+        auto d = gopp::make_ptr<pb::JobDescription>();
+        d->Name = j.name.empty() ? "job " + std::to_string(j.id) : j.name;
+        d->Configuration = j.os == "windows" ? "windows-amd64-msvc" : "linux-amd64-gcc";
+        d->Platform = gopp::make_ptr<pb::Platform>();
+        d->Platform->Os = j.os;
+        d->Platform->Arch = j.arch;
+        d->Influences = gopp::make_ptr<pb::JobInfluences>();
+        d->Influences->Kind = "cxx.compile";
+        d->Influences->Task = "lib";
+        d->Execution = gopp::make_ptr<pb::JobExecution>();
+        d->Execution->Resources = gopp::make_ptr<pb::Resources>();
+        d->Execution->Resources->Cpus = j.cpus;
+        d->Execution->Resources->Memory = j.memory;
+        if (j.toolchain) {
+            d->Influences->Toolchain = bytes(identity(j.toolchain));
+        } else {
+            d->Execution->TaskToolchain = gopp::make_ptr<pb::TaskToolchain>();
+        }
+        c.Description = d;
+        return c;
+    }
+    Status submit(const std::string& build, std::vector<JobSpec> jobs) {
+        pb::ClientEvent e;
+        e.Jobs = gopp::make_ptr<pb::SubmitJobs>();
+        for (const auto& j : jobs) e.Jobs->Jobs = gopp::append(std::move(e.Jobs->Jobs), gopp::make_ptr<pb::ClusterJob>(job(j)));
+        return client(build, e);
+    }
+    std::vector<pb::BuildEvent> events(const std::string& build) { return s.TakeEvents(build, buildCalls.at(build)); }
+    std::optional<pb::JobState> state(const std::string& build, std::uint64_t job) { return s.StateOf(build, job); }
+};
+
+std::vector<pb::JobFinished> finished(const std::vector<pb::BuildEvent>& events) {
+    std::vector<pb::JobFinished> out;
+    for (const auto& e : events) {
+        if (e.JobFinished) out.push_back(*e.JobFinished);
+    }
+    return out;
+}
+
+bool contains(const std::string& s, const std::string& part) { return s.find(part) != std::string::npos; }
+
+}  // namespace
+
+// ---- DIST-001
+
+TEST(SchedulerDIST001, S06_JobsGoOnlyToWorkersWithTheBuildsToolchainIdentity) {
+    Sim sim;
+    sim.worker("a1", {{"gcc", "13.2.0", 'A'}});
+    sim.worker("a2", {{"gcc", "13.2.0", 'A'}});
+    sim.worker("a3", {{"gcc", "13.2.0", 'A'}});
+    sim.worker("b1", {{"gcc", "13.2.0", 'B'}});
+    const auto b = buildId('1');
+    sim.open(b);
+    auto ev = sim.events(b);
+    ASSERT_FALSE(ev.empty());
+    ASSERT_TRUE(ev[0].Opened);
+    ASSERT_EQ(ev[0].Opened->Toolchains.size(), 1u);
+    EXPECT_EQ(text(ev[0].Opened->Toolchains[0]->Identity), identity('A'));  // the most workers report it
+    std::vector<JobSpec> jobs;
+    for (std::uint64_t k = 1; k <= 40; ++k) jobs.push_back({.id = k});
+    ASSERT_TRUE(sim.submit(b, jobs).ok());
+    sim.tick();
+    EXPECT_TRUE(sim.assigned("b1").empty());
+    EXPECT_EQ(sim.assigned("a1").size() + sim.assigned("a2").size() + sim.assigned("a3").size(), 24u);  // 8 CPUs each
+}
+
+TEST(SchedulerDIST001, S07_AJobNoWorkerCanRunFailsAfter60Seconds) {
+    Sim sim;
+    sim.worker("w1");
+    const auto b = buildId('1');
+    ASSERT_TRUE(sim.open(ci, sim.openMsg(b, 0, {"windows-amd64-msvc"})).status.ok());
+    ASSERT_TRUE(sim.submit(b, {{.id = 1, .toolchain = 'M', .os = "windows", .name = "lib cxx.compile a.o"}}).ok());
+    sim.events(b);
+    sim.tick(59s);
+    EXPECT_EQ(sim.state(b, 1), pb::JobState::READY);
+    EXPECT_TRUE(finished(sim.events(b)).empty());
+    sim.tick(1s);
+    auto ev = sim.events(b);
+    // The toolchain no worker reported is unavailable...
+    bool unavailable = false;
+    for (const auto& e : ev) unavailable = unavailable || (e.Toolchain && e.Toolchain->Unavailable);
+    EXPECT_TRUE(unavailable);
+    // ...and the job fails, naming the platform and the toolchain.
+    auto f = finished(ev);
+    ASSERT_EQ(f.size(), 1u);
+    EXPECT_EQ(f[0].State, pb::JobState::FAILED);
+    std::string err = str(f[0].Error);
+    EXPECT_TRUE(contains(err, "lib cxx.compile a.o")) << err;
+    EXPECT_TRUE(contains(err, "windows/amd64")) << err;
+    EXPECT_TRUE(contains(err, "msvc")) << err;
+}
+
+TEST(SchedulerDIST001, S08_AJobOnAnotherWorkerWaitsForItsDependencysUpload) {
+    Sim sim;
+    // The compile runs on w1, which has 1 CPU; the link needs 2, so it can
+    // only run on w2.
+    sim.worker("w1", {Offered{}}, "linux", 1);
+    const auto b = buildId('1');
+    sim.open(b);
+    ASSERT_TRUE(sim.submit(b, {{.id = 1}}).ok());
+    sim.tick();
+    ASSERT_EQ(sim.assigned("w1").size(), 1u);
+    sim.worker("w2");
+    ASSERT_TRUE(sim.submit(b, {{.id = 2, .deps = {1}, .cpus = 2}}).ok());
+    sim.running("w1", b, 1);
+    sim.commandSucceeded("w1", b, 1);
+    sim.tick();
+    EXPECT_TRUE(sim.assigned("w2").empty()) << "staged before w1's upload finished";
+    EXPECT_EQ(sim.state(b, 1), pb::JobState::RUNNING);  // until the upload has finished (DIST-001)
+    EXPECT_EQ(sim.state(b, 2), pb::JobState::PENDING);
+    sim.result("w1", b, 1, pb::JobState::SUCCEEDED);
+    EXPECT_EQ(sim.state(b, 1), pb::JobState::SUCCEEDED);
+    sim.tick();
+    auto link = sim.assigned("w2");
+    ASSERT_EQ(link.size(), 1u);
+    EXPECT_TRUE(link[0].LocalDeps.empty());
+}
+
+TEST(SchedulerDIST001, S09_HigherPriorityBuildsGoFirstEqualOnesTakeTurns) {
+    Sim sim;
+    sim.worker("w1", {Offered{}}, "linux", 1);
+    const auto ciB = buildId('c'), dev1 = buildId('1'), dev2 = buildId('2');
+    sim.open(dev1, 0);
+    sim.open(dev2, 0, false, dev);
+    sim.open(ciB, 5);
+    for (const auto& b : {dev1, dev2, ciB}) {
+        std::vector<JobSpec> jobs;
+        for (std::uint64_t k = 1; k <= 3; ++k) jobs.push_back({.id = k});
+        ASSERT_TRUE(sim.submit(b, jobs).ok());
+    }
+    std::vector<std::string> ran;
+    for (int k = 0; k < 7; ++k) {
+        sim.tick();
+        auto a = sim.assigned("w1");
+        ASSERT_EQ(a.size(), 1u);
+        std::string b = text(a[0].Attempt->BuildId);
+        ran.push_back(b == ciB ? "ci" : b == dev1 ? "dev1" : "dev2");
+        sim.succeed("w1", b, a[0].Attempt->JobId);
+    }
+    EXPECT_EQ(ran, (std::vector<std::string>{"ci", "ci", "ci", "dev1", "dev2", "dev1", "dev2"}));
+}
+
+TEST(SchedulerDIST001, S10_ADeveloperCantRaiseThePriorityOfABuild) {
+    Sim sim;
+    auto r = sim.open(dev, sim.openMsg(buildId('1'), 3));
+    EXPECT_EQ(r.status.code, Code::permission_denied);
+    EXPECT_TRUE(contains(r.status.message, "3")) << r.status.message;
+    EXPECT_TRUE(contains(r.status.message, "at most 0")) << r.status.message;
+    EXPECT_FALSE(sim.s.HasBuild(buildId('1')));
+    // A ci token may, up to 10; outside -10 to 10 is invalid.
+    EXPECT_TRUE(sim.open(ci, sim.openMsg(buildId('2'), 10)).status.ok());
+    EXPECT_EQ(sim.open(ci, sim.openMsg(buildId('3'), 11)).status.code, Code::invalid_argument);
+    EXPECT_EQ(sim.open(dev, sim.openMsg(buildId('4'), -11)).status.code, Code::invalid_argument);
+    // A worker token may not submit builds (SEC-001).
+    EXPECT_EQ(sim.open(workerToken, sim.openMsg(buildId('5'))).status.code, Code::permission_denied);
+}
+
+TEST(SchedulerDIST001, S13_AToolchainNoWorkerReportsYetIsChosenOnceAWorkerRegisters) {
+    Sim sim;
+    sim.worker("w1");  // gcc only
+    const auto b = buildId('1');
+    ASSERT_TRUE(sim.open(ci, sim.openMsg(b, 0, {"linux-amd64-clang"})).status.ok());
+    auto ev = sim.events(b);
+    ASSERT_TRUE(ev[0].Opened);
+    EXPECT_TRUE(ev[0].Opened->Toolchains[0]->Identity.empty());
+    EXPECT_FALSE(ev[0].Opened->Toolchains[0]->Unavailable);
+    sim.tick(20s);
+    sim.worker("w2", {{"clang", "18.1.8", 'C'}});
+    ev = sim.events(b);
+    ASSERT_EQ(ev.size(), 1u);
+    ASSERT_TRUE(ev[0].Toolchain);
+    EXPECT_EQ(text(ev[0].Toolchain->Identity), identity('C'));
+    // The client fingerprints its jobs with it; they run on that worker.
+    ASSERT_TRUE(sim.submit(b, {{.id = 1, .toolchain = 'C'}}).ok());
+    sim.tick();
+    EXPECT_EQ(sim.assigned("w2").size(), 1u);
+    sim.tick(60s);
+    for (const auto& e : sim.events(b)) EXPECT_FALSE(e.Toolchain && e.Toolchain->Unavailable);
+}
+
+TEST(SchedulerDIST001, S14_AJobThatDeclaresMoreMemoryThanAnyWorkerHasFailsAfter60Seconds) {
+    Sim sim;
+    sim.worker("w1");
+    sim.worker("w2");
+    const auto b = buildId('1');
+    sim.open(b);
+    ASSERT_TRUE(sim.submit(b, {{.id = 1, .memory = 64 * GiB}}).ok());
+    sim.events(b);
+    sim.tick(30s);
+    EXPECT_TRUE(sim.assigned("w1").empty());
+    sim.heartbeat("w1");
+    sim.heartbeat("w2");
+    sim.tick(29s);
+    EXPECT_EQ(sim.state(b, 1), pb::JobState::READY);
+    sim.tick(1s);
+    auto f = finished(sim.events(b));
+    ASSERT_EQ(f.size(), 1u);
+    EXPECT_EQ(f[0].State, pb::JobState::FAILED);
+    std::string err = str(f[0].Error);
+    EXPECT_TRUE(contains(err, "linux/amd64")) << err;
+    EXPECT_TRUE(contains(err, "gcc toolchain identity 4141414141414141")) << err;  // in hex
+    EXPECT_TRUE(contains(err, "memory")) << err;
+}
+
+TEST(SchedulerDIST001, S15_AWorkerThatCantUploadReturnsTheJobToReady) {
+    Sim sim;
+    sim.worker("w1", {Offered{}}, "linux", 1);
+    const auto b = buildId('1');
+    sim.open(b);
+    ASSERT_TRUE(sim.submit(b, {{.id = 1}}).ok());
+    sim.tick();
+    ASSERT_EQ(sim.assigned("w1").size(), 1u);
+    sim.running("w1", b, 1);
+    sim.commandSucceeded("w1", b, 1);
+    sim.events(b);
+    sim.returned("w1", b, 1, "can't upload the artifact to the shared cache: connection refused");
+    auto ev = sim.events(b);
+    ASSERT_FALSE(ev.empty());
+    ASSERT_TRUE(ev[0].JobState);
+    EXPECT_EQ(ev[0].JobState->State, pb::JobState::READY);
+    EXPECT_TRUE(contains(str(ev[0].JobState->Cause), "upload")) << str(ev[0].JobState->Cause);
+    sim.tick();
+    auto again = sim.assigned("w1");
+    ASSERT_EQ(again.size(), 1u);
+    EXPECT_EQ(again[0].Attempt->Attempt, 2u);
+    EXPECT_TRUE(finished(sim.events(b)).empty());
+}
+
+TEST(SchedulerDIST001, S18_AClientWithAnotherFingerprintFormatVersionIsRefusedWhenItOpensTheBuild) {
+    SchedulerConfig c;
+    c.fingerprint_format_version = 2;
+    c.jolt_version = "0.2.0";
+    Sim sim(c);
+    auto o = sim.openMsg(buildId('1'));
+    o.FingerprintFormatVersion = 1;
+    o.JoltVersion = "0.1.0";
+    auto r = sim.open(ci, o);
+    EXPECT_EQ(r.status.code, Code::failed_precondition);
+    for (const char* part : {"version 2", "version 1", "0.2.0", "0.1.0"}) EXPECT_TRUE(contains(r.status.message, part)) << r.status.message;
+    EXPECT_FALSE(sim.s.HasBuild(buildId('1')));
+    EXPECT_TRUE(std::any_of(sim.logs.begin(), sim.logs.end(), [](const std::string& l) { return contains(l, "refused"); }));
+}
+
+TEST(SchedulerDIST001, AJobIsAssignedOnlyOnceItsInputsArePushed) {
+    Sim sim;
+    sim.worker("w1");
+    const auto b = buildId('1');
+    sim.open(b);
+    ASSERT_TRUE(sim.submit(b, {{.id = 1, .inputs_ready = false}}).ok());
+    sim.tick();
+    EXPECT_TRUE(sim.assigned("w1").empty());
+    pb::ClientEvent e;
+    e.InputsReady = gopp::make_ptr<pb::InputsReady>();
+    e.InputsReady->JobIds = gopp::append(std::move(e.InputsReady->JobIds), std::uint64_t{1});
+    ASSERT_TRUE(sim.client(b, e).ok());
+    sim.tick();
+    EXPECT_EQ(sim.assigned("w1").size(), 1u);
+}
+
+TEST(SchedulerDIST001, AJobWhoseToolchainATaskProvidesGoesToAnyWorkerOfItsPlatform) {
+    Sim sim;
+    sim.worker("w1", {{"gcc", "13.2.0", 'B'}});
+    const auto b = buildId('1');
+    sim.open(b);
+    ASSERT_TRUE(sim.submit(b, {{.id = 1, .toolchain = 0}}).ok());
+    sim.tick();
+    EXPECT_EQ(sim.assigned("w1").size(), 1u);
+}
+
+TEST(SchedulerDIST001, AJobSucceedsOnlyOnceItsArtifactIsUploaded) {
+    Sim sim;
+    sim.worker("w1");
+    const auto b = buildId('1');
+    sim.open(b);
+    ASSERT_TRUE(sim.submit(b, {{.id = 1}}).ok());
+    sim.tick();
+    ASSERT_EQ(sim.assigned("w1").size(), 1u);
+    EXPECT_EQ(sim.state(b, 1), pb::JobState::STAGING);
+    sim.running("w1", b, 1);
+    sim.commandSucceeded("w1", b, 1);
+    EXPECT_EQ(sim.state(b, 1), pb::JobState::RUNNING);
+    sim.events(b);
+    sim.result("w1", b, 1, pb::JobState::SUCCEEDED);
+    auto f = finished(sim.events(b));
+    ASSERT_EQ(f.size(), 1u);
+    EXPECT_EQ(f[0].State, pb::JobState::SUCCEEDED);
+    EXPECT_EQ(text(f[0].Fingerprint), std::string(32, 'F'));
+    EXPECT_EQ(str(f[0].WorkerId), "w1");
+}
+
+// ---- DIST-002
+
+TEST(SchedulerDIST002, S11_AWorkerWithAnotherFingerprintFormatVersionIsRefused) {
+    SchedulerConfig c;
+    c.fingerprint_format_version = 2;
+    c.jolt_version = "0.2.0";
+    Sim sim(c);
+    auto r = sim.reg("w1");
+    r.FingerprintFormatVersion = 1;
+    auto out = sim.connectWorker(r);
+    EXPECT_EQ(out.status.code, Code::failed_precondition);
+    EXPECT_TRUE(contains(out.status.message, "version 1")) << out.status.message;
+    EXPECT_TRUE(contains(out.status.message, "version 2")) << out.status.message;
+    EXPECT_FALSE(sim.s.HasWorker("w1"));
+    // Only worker tokens register workers (SEC-001).
+    pb::WorkerEvent e;
+    e.Register = gopp::make_ptr<pb::RegisterWorker>(sim.reg("w2"));
+    EXPECT_EQ(sim.s.Connect(ci, e, sim.now).status.code, Code::permission_denied);
+}
+
+TEST(SchedulerDIST002, AWorkerThatReconnectsKeepsTheAttemptsItStillHas) {
+    Sim sim;
+    sim.worker("w1");
+    const auto b = buildId('1');
+    sim.open(b);
+    ASSERT_TRUE(sim.submit(b, {{.id = 1}, {.id = 2}}).ok());
+    sim.tick();
+    ASSERT_EQ(sim.assigned("w1").size(), 2u);
+    sim.running("w1", b, 1);
+    sim.running("w1", b, 2);
+    sim.s.WorkerGone("w1", sim.workerCalls.at("w1"), sim.now);
+    sim.tick(20s);
+    // It reconnects, listing only job 1: job 2 returns to ready.
+    auto r = sim.reg("w1");
+    r.InFlight = gopp::append(std::move(r.InFlight), sim.attemptOf(b, 1));
+    auto out = sim.connectWorker(r);
+    ASSERT_TRUE(out.status.ok());
+    auto cmds = sim.commands("w1");
+    ASSERT_FALSE(cmds.empty());
+    ASSERT_TRUE(cmds[0].Registered);
+    ASSERT_EQ(cmds[0].Registered->Current.size(), 1u);
+    EXPECT_EQ(cmds[0].Registered->Current[0]->JobId, 1u);
+    EXPECT_EQ(cmds[0].Registered->HeartbeatIntervalMs, 10000u);
+    EXPECT_EQ(sim.state(b, 1), pb::JobState::RUNNING);
+    EXPECT_NE(sim.state(b, 2), pb::JobState::RUNNING);
+    sim.result("w1", b, 1, pb::JobState::SUCCEEDED);
+    EXPECT_EQ(sim.state(b, 1), pb::JobState::SUCCEEDED);
+}
+
+TEST(SchedulerDIST002, S07_ADrainingWorkerTakesNoNewJobs) {
+    Sim sim;
+    sim.worker("w1");
+    pb::WorkerEvent e;
+    e.Draining = gopp::make_ptr<pb::Draining>();
+    ASSERT_TRUE(sim.send("w1", e).ok());
+    const auto b = buildId('1');
+    sim.open(b);
+    ASSERT_TRUE(sim.submit(b, {{.id = 1}}).ok());
+    sim.tick();
+    EXPECT_TRUE(sim.assigned("w1").empty());
+    pb::WorkerEvent d;
+    d.Deregister = gopp::make_ptr<pb::Deregister>();
+    ASSERT_TRUE(sim.send("w1", d).ok());
+    EXPECT_FALSE(sim.s.HasWorker("w1"));
+}
+
+TEST(SchedulerDIST002, S06_AJobWhoseToolchainChangedOnItsWorkerGoesElsewhere) {
+    Sim sim;
+    sim.worker("w1", {Offered{}}, "linux", 1);
+    const auto b = buildId('1');
+    sim.open(b);
+    ASSERT_TRUE(sim.submit(b, {{.id = 1}}).ok());
+    sim.tick();
+    ASSERT_EQ(sim.assigned("w1").size(), 1u);
+    sim.worker("w2");
+    // w1 registers again with gcc's new identity, and returns the job.
+    pb::WorkerEvent e;
+    e.Register = gopp::make_ptr<pb::RegisterWorker>(sim.reg("w1", {{"gcc", "13.3.0", 'N'}}, "linux", 1));
+    e.Register->InFlight = gopp::append(std::move(e.Register->InFlight), sim.attemptOf(b, 1));
+    ASSERT_TRUE(sim.send("w1", e).ok());
+    sim.returned("w1", b, 1, "the toolchain gcc changed on worker w1");
+    sim.tick();
+    EXPECT_TRUE(sim.assigned("w1").empty());
+    EXPECT_EQ(sim.assigned("w2").size(), 1u);
+}
+
+// ---- DIST-003
+
+TEST(SchedulerDIST003, S09_ADependentOnTheSameWorkerStartsBeforeTheUploadFinishes) {
+    Sim sim;
+    sim.worker("w1");
+    sim.worker("w2");
+    const auto b = buildId('1');
+    sim.open(b);
+    ASSERT_TRUE(sim.submit(b, {{.id = 1, .cpus = 8}}).ok());  // the archive job
+    sim.tick();
+    auto a1 = sim.assigned("w1"), a2 = sim.assigned("w2");
+    ASSERT_EQ(a1.size() + a2.size(), 1u);
+    const std::string on = a1.empty() ? "w2" : "w1", other = a1.empty() ? "w1" : "w2";
+    ASSERT_TRUE(sim.submit(b, {{.id = 2, .deps = {1}}}).ok());  // the link job
+    sim.running(on, b, 1);
+    sim.commandSucceeded(on, b, 1);
+    sim.tick();
+    auto link = sim.assigned(on);
+    ASSERT_EQ(link.size(), 1u);
+    EXPECT_EQ(link[0].Attempt->JobId, 2u);
+    ASSERT_EQ(link[0].LocalDeps.size(), 1u);
+    EXPECT_EQ(link[0].LocalDeps[0], 1u);  // staged with the local copy
+    EXPECT_TRUE(sim.assigned(other).empty());
+    EXPECT_EQ(sim.state(b, 1), pb::JobState::RUNNING);  // its upload continues
+}
+
+TEST(SchedulerDIST003, ADependentReadyOnlyOnALostWorkerWaitsAgain) {
+    Sim sim;
+    sim.worker("w1", {Offered{}}, "linux", 1);
+    const auto b = buildId('1');
+    sim.open(b);
+    ASSERT_TRUE(sim.submit(b, {{.id = 1}, {.id = 2, .deps = {1}, .cpus = 1}}).ok());
+    sim.tick();
+    ASSERT_EQ(sim.assigned("w1").size(), 1u);
+    sim.running("w1", b, 1);
+    sim.commandSucceeded("w1", b, 1);
+    EXPECT_EQ(sim.state(b, 2), pb::JobState::READY);
+    sim.tick(61s);  // w1 sent nothing for 60 s: lost
+    EXPECT_FALSE(sim.s.HasWorker("w1"));
+    EXPECT_EQ(sim.state(b, 1), pb::JobState::READY);
+    EXPECT_EQ(sim.state(b, 2), pb::JobState::PENDING);
+}
+
+// ---- DIST-004
+
+TEST(SchedulerDIST004, S05_AttachToABuildTheSchedulerDoesntKnowIsNotFoundAndTheClientResubmits) {
+    Sim sim;
+    auto r = sim.attach(ci, buildId('1'), 7);
+    EXPECT_EQ(r.status.code, Code::not_found);
+    // The resubmit: open with the same build id and the jobs that aren't final.
+    sim.open(buildId('1'));
+    EXPECT_TRUE(sim.submit(buildId('1'), {{.id = 41}, {.id = 42}}).ok());
+    EXPECT_EQ(sim.state(buildId('1'), 41), pb::JobState::READY);
+}
+
+TEST(SchedulerDIST004, S06_ALateResultForABuildTheSchedulerDoesntKnowIsIgnored) {
+    Sim sim;  // a scheduler that just restarted
+    auto r = sim.reg("w1");
+    auto stale = gopp::make_ptr<pb::AttemptId>();
+    stale->BuildId = bytes(buildId('9'));
+    stale->JobId = 3;
+    stale->Attempt = 1;
+    r.InFlight = gopp::append(std::move(r.InFlight), stale);
+    ASSERT_TRUE(sim.connectWorker(r).status.ok());
+    auto cmds = sim.commands("w1");
+    ASSERT_TRUE(cmds[0].Registered);
+    EXPECT_TRUE(cmds[0].Registered->Current.empty());
+    pb::WorkerEvent e;
+    e.Result = gopp::make_ptr<pb::AttemptResult>();
+    e.Result->Attempt = stale;
+    e.Result->State = pb::JobState::SUCCEEDED;
+    EXPECT_TRUE(sim.send("w1", e).ok());
+    EXPECT_FALSE(sim.s.HasBuild(buildId('9')));
+}
+
+TEST(SchedulerDIST004, S07_AClientThatReconnectsWithinTheRetentionGetsWhatItMissed) {
+    Sim sim;
+    sim.worker("w1");
+    const auto b = buildId('1');
+    sim.open(b);
+    ASSERT_TRUE(sim.submit(b, {{.id = 1}, {.id = 2}, {.id = 3}}).ok());
+    sim.tick();
+    ASSERT_EQ(sim.assigned("w1").size(), 3u);
+    auto seen = sim.events(b);
+    const std::uint64_t last = seen.back().Seq;
+    sim.s.ClientGone(b, sim.buildCalls.at(b), sim.now);
+    for (std::uint64_t k = 1; k <= 3; ++k) sim.succeed("w1", b, k);
+    sim.tick(30s);
+    auto r = sim.attach(ci, b, last);
+    ASSERT_TRUE(r.status.ok()) << r.status.message;
+    auto ev = sim.events(b);
+    ASSERT_FALSE(ev.empty());
+    ASSERT_TRUE(ev[0].Attached);
+    EXPECT_EQ(finished(ev).size(), 3u);
+    for (std::size_t k = 1; k < ev.size(); ++k) EXPECT_GT(ev[k].Seq, last);
+    // The build continues.
+    EXPECT_TRUE(sim.submit(b, {{.id = 4}}).ok());
+    sim.tick();
+    EXPECT_EQ(sim.assigned("w1").size(), 1u);
+}
+
+TEST(SchedulerDIST004, S08_ABuildWhoseClientStaysAwayLongerThanTheRetentionIsStopped) {
+    Sim sim;
+    sim.worker("w1", {Offered{}}, "linux", 2);
+    const auto b = buildId('1');
+    sim.open(b);
+    std::vector<JobSpec> jobs;
+    for (std::uint64_t k = 1; k <= 12; ++k) jobs.push_back({.id = k});
+    ASSERT_TRUE(sim.submit(b, jobs).ok());
+    sim.tick();
+    auto a = sim.assigned("w1");
+    ASSERT_EQ(a.size(), 2u);
+    for (const auto& x : a) sim.running("w1", b, x.Attempt->JobId);
+    sim.s.ClientGone(b, sim.buildCalls.at(b), sim.now);
+    for (int k = 0; k < 6; ++k) {  // 180 s, with the worker's heartbeats
+        sim.now += 29s;
+        sim.heartbeat("w1");
+        sim.tick();
+    }
+    sim.now += 5s;
+    sim.heartbeat("w1");
+    sim.tick();  // 179 s
+    EXPECT_TRUE(sim.s.HasBuild(b));
+    sim.tick(1s);
+    EXPECT_FALSE(sim.s.HasBuild(b));
+    // The running jobs aren't cancelled on their worker; they finish and publish.
+    for (const auto& c : sim.commands("w1")) EXPECT_FALSE(c.Cancel);
+    EXPECT_EQ(sim.attach(ci, b, 0).status.code, Code::not_found);
+    EXPECT_TRUE(std::any_of(sim.logs.begin(), sim.logs.end(), [](const std::string& l) { return contains(l, "10 cancelled"); }));
+}
+
+TEST(SchedulerDIST004, S12_OnlyTheTokenThatOpenedABuildMayAttachToIt) {
+    Sim sim;
+    const auto b = buildId('1');
+    sim.open(b);
+    sim.s.ClientGone(b, sim.buildCalls.at(b), sim.now);
+    auto r = sim.attach(dev, b, 0);
+    EXPECT_EQ(r.status.code, Code::permission_denied);
+    EXPECT_TRUE(contains(r.status.message, "opened by another token")) << r.status.message;
+    EXPECT_TRUE(sim.s.HasBuild(b));
+    EXPECT_TRUE(sim.attach(ci, b, 0).status.ok());
+}
+
+TEST(SchedulerDIST004, S14_WithVerboseTheLogHasALinePerJobStateChange) {
+    Sim sim({}, true);
+    sim.worker("w1");
+    const auto b = buildId('1');
+    sim.open(b);
+    ASSERT_TRUE(sim.submit(b, {{.id = 1, .name = "lib/compile-a"}}).ok());
+    sim.tick();
+    sim.succeed("w1", b, 1);
+    for (const char* state : {"staging", "running", "succeeded"}) {
+        EXPECT_TRUE(std::any_of(sim.logs.begin(), sim.logs.end(), [&](const std::string& l) {
+            return contains(l, "lib/compile-a") && contains(l, state) && contains(l, "w1") && contains(l, "31313131");
+        })) << state;
+    }
+}
+
+TEST(SchedulerDIST004, AJobIdSubmittedTwiceIsAnInvalidArgument) {
+    Sim sim;
+    const auto b = buildId('1');
+    sim.open(b);
+    ASSERT_TRUE(sim.submit(b, {{.id = 1}}).ok());
+    EXPECT_EQ(sim.submit(b, {{.id = 1}}).code, Code::invalid_argument);
+}
+
+TEST(SchedulerDIST004, OpeningABuildTheSchedulerKeepsIsAlreadyExists) {
+    Sim sim;
+    sim.open(buildId('1'));
+    EXPECT_EQ(sim.open(ci, sim.openMsg(buildId('1'))).status.code, Code::already_exists);
+    pb::ClientEvent e;
+    e.Ack = gopp::make_ptr<pb::Ack>();
+    EXPECT_EQ(sim.s.Connect(ci, e, sim.now).status.code, Code::invalid_argument);  // neither open nor attach
+}
+
+TEST(SchedulerDIST004, AcknowledgedEventsAreNotReplayed) {
+    Sim sim;
+    sim.worker("w1");
+    const auto b = buildId('1');
+    sim.open(b);
+    ASSERT_TRUE(sim.submit(b, {{.id = 1}}).ok());
+    sim.tick();
+    auto ev = sim.events(b);
+    pb::ClientEvent ack;
+    ack.Ack = gopp::make_ptr<pb::Ack>();
+    ack.Ack->Seq = ev.back().Seq;
+    ASSERT_TRUE(sim.client(b, ack).ok());
+    sim.s.ClientGone(b, sim.buildCalls.at(b), sim.now);
+    ASSERT_TRUE(sim.attach(ci, b, 0).status.ok());
+    auto again = sim.events(b);
+    ASSERT_EQ(again.size(), 1u);  // attached only
+    EXPECT_TRUE(again[0].Attached);
+    EXPECT_GE(again[0].Attached->LastClientSeq, 3u);
+}
+
+TEST(SchedulerDIST004, FinishForgetsTheBuild) {
+    Sim sim;
+    const auto b = buildId('1');
+    sim.open(b);
+    pb::ClientEvent e;
+    e.Finish = gopp::make_ptr<pb::FinishBuild>();
+    ASSERT_TRUE(sim.client(b, e).ok());
+    EXPECT_FALSE(sim.s.HasBuild(b));
+    EXPECT_TRUE(sim.s.ClientCallEnded(b, 1));
+}
+
+// ---- ENGINE-003
+
+TEST(SchedulerENGINE003, S02_AJobWaitsUntilItsDependenciesHaveSucceeded) {
+    Sim sim;
+    sim.worker("w1");
+    const auto b = buildId('1');
+    sim.open(b);
+    ASSERT_TRUE(sim.submit(b, {{.id = 1}, {.id = 2, .deps = {1}}}).ok());
+    EXPECT_EQ(sim.state(b, 2), pb::JobState::PENDING);
+    sim.tick();
+    ASSERT_EQ(sim.assigned("w1").size(), 1u);
+    sim.running("w1", b, 1);
+    sim.result("w1", b, 1, pb::JobState::SUCCEEDED);
+    EXPECT_EQ(sim.state(b, 2), pb::JobState::READY);
+}
+
+TEST(SchedulerENGINE003, S04_AJobThatReturnsToReadyA4thTimeFails) {
+    Sim sim;
+    const auto b = buildId('1');
+    sim.open(b);
+    ASSERT_TRUE(sim.submit(b, {{.id = 1, .name = "tool/compile"}}).ok());
+    for (int k = 0; k < 4; ++k) {
+        sim.worker("w1");
+        sim.tick();
+        ASSERT_EQ(sim.assigned("w1").size(), 1u) << k;
+        sim.tick(60s);  // lost while staging
+    }
+    auto f = finished(sim.events(b));
+    ASSERT_EQ(f.size(), 1u);
+    EXPECT_EQ(f[0].State, pb::JobState::FAILED);
+    std::string err = str(f[0].Error);
+    EXPECT_TRUE(contains(err, "tool/compile")) << err;
+    EXPECT_TRUE(contains(err, "worker w1 was lost")) << err;
+}
+
+TEST(SchedulerENGINE003, S13_TheSchedulersConfigurationSetsTheLimit) {
+    SchedulerConfig c;
+    c.max_returns = 1;
+    Sim sim(c);
+    const auto b = buildId('1');
+    sim.open(b);
+    ASSERT_TRUE(sim.submit(b, {{.id = 1, .name = "tool/compile"}}).ok());
+    for (int k = 0; k < 2; ++k) {
+        sim.worker("w1");
+        sim.tick();
+        ASSERT_EQ(sim.assigned("w1").size(), 1u);
+        sim.tick(60s);
+    }
+    EXPECT_EQ(sim.state(b, 1), pb::JobState::FAILED);
+}
+
+TEST(SchedulerENGINE003, S03_AnInfrastructureFailureDuringStagingReturnsTheJobToReady) {
+    Sim sim;
+    sim.worker("w1");
+    const auto b = buildId('1');
+    sim.open(b);
+    ASSERT_TRUE(sim.submit(b, {{.id = 1}}).ok());
+    sim.tick();
+    ASSERT_EQ(sim.assigned("w1").size(), 1u);
+    sim.returned("w1", b, 1, "fetching lib/a.cpp failed: connection reset");
+    EXPECT_EQ(sim.state(b, 1), pb::JobState::READY);
+    sim.tick();
+    ASSERT_EQ(sim.assigned("w1").size(), 1u);
+    sim.succeed("w1", b, 1);
+    EXPECT_EQ(sim.state(b, 1), pb::JobState::SUCCEEDED);
+}
+
+TEST(SchedulerENGINE003, S05_ALateResultFromALostWorkerIsIgnored) {
+    Sim sim;
+    sim.worker("w1", {Offered{}}, "linux", 1);
+    const auto b = buildId('1');
+    sim.open(b);
+    ASSERT_TRUE(sim.submit(b, {{.id = 1}}).ok());
+    sim.tick();
+    ASSERT_EQ(sim.assigned("w1").size(), 1u);
+    sim.running("w1", b, 1);
+    sim.worker("w2");
+    sim.tick(30s);
+    sim.heartbeat("w2");
+    sim.tick(30s);  // w1 lost; job 1 goes to w2
+    ASSERT_EQ(sim.assigned("w2").size(), 1u);
+    sim.running("w2", b, 1);
+    // w1 comes back and reports its old attempt as failed.
+    sim.worker("w1", {Offered{}}, "linux", 1);
+    pb::WorkerEvent e;
+    e.Result = gopp::make_ptr<pb::AttemptResult>();
+    e.Result->Attempt = gopp::make_ptr<pb::AttemptId>();
+    e.Result->Attempt->BuildId = bytes(b);
+    e.Result->Attempt->JobId = 1;
+    e.Result->Attempt->Attempt = 1;
+    e.Result->State = pb::JobState::FAILED;
+    ASSERT_TRUE(sim.send("w1", e).ok());
+    EXPECT_EQ(sim.state(b, 1), pb::JobState::RUNNING);
+    EXPECT_EQ(sim.s.AttemptOf(b, 1), (std::pair<std::string, std::uint32_t>("w2", 2)));
+}
+
+TEST(SchedulerENGINE003, S06_ByDefaultAFailureStopsSchedulingAndLetsRunningJobsFinish) {
+    Sim sim;
+    sim.worker("w1", {Offered{}}, "linux", 2);
+    const auto b = buildId('1');
+    sim.open(b);
+    // 1 fails, 2 is running, 3 depends on 1, 4 is ready.
+    ASSERT_TRUE(sim.submit(b, {{.id = 1}, {.id = 2}, {.id = 3, .deps = {1}}, {.id = 4}}).ok());
+    sim.tick();
+    ASSERT_EQ(sim.assigned("w1").size(), 2u);
+    sim.running("w1", b, 1);
+    sim.running("w1", b, 2);
+    sim.result("w1", b, 1, pb::JobState::FAILED, 0, "the command exited with code 1");
+    EXPECT_EQ(sim.state(b, 1), pb::JobState::FAILED);
+    EXPECT_EQ(sim.state(b, 2), pb::JobState::RUNNING);
+    EXPECT_EQ(sim.state(b, 3), pb::JobState::CANCELLED);
+    EXPECT_EQ(sim.state(b, 4), pb::JobState::CANCELLED);
+    sim.commandSucceeded("w1", b, 2);
+    sim.result("w1", b, 2, pb::JobState::SUCCEEDED);
+    EXPECT_EQ(sim.state(b, 2), pb::JobState::SUCCEEDED);
+}
+
+TEST(SchedulerENGINE003, S07_JobsCreatedAfterAFailureAreAddedAsCancelled) {
+    Sim sim;
+    sim.worker("w1");
+    const auto b = buildId('1');
+    sim.open(b);
+    ASSERT_TRUE(sim.submit(b, {{.id = 1}}).ok());
+    sim.tick();
+    sim.running("w1", b, 1);
+    sim.result("w1", b, 1, pb::JobState::FAILED);
+    sim.events(b);
+    ASSERT_TRUE(sim.submit(b, {{.id = 2}}).ok());
+    EXPECT_EQ(sim.state(b, 2), pb::JobState::CANCELLED);
+    auto f = finished(sim.events(b));
+    ASSERT_EQ(f.size(), 1u);
+    EXPECT_EQ(f[0].State, pb::JobState::CANCELLED);
+}
+
+TEST(SchedulerENGINE003, S08_WithKeepGoingJobsThatDontDependOnAFailureStillRun) {
+    Sim sim;
+    sim.worker("w1", {Offered{}}, "linux", 1);
+    const auto b = buildId('1');
+    sim.open(b, 0, true);
+    ASSERT_TRUE(sim.submit(b, {{.id = 1}, {.id = 2, .deps = {1}}, {.id = 3, .deps = {2}}, {.id = 4}}).ok());
+    sim.tick();
+    ASSERT_EQ(sim.assigned("w1").size(), 1u);
+    sim.running("w1", b, 1);
+    sim.result("w1", b, 1, pb::JobState::FAILED);
+    EXPECT_EQ(sim.state(b, 2), pb::JobState::CANCELLED);
+    EXPECT_EQ(sim.state(b, 3), pb::JobState::CANCELLED);
+    EXPECT_EQ(sim.state(b, 4), pb::JobState::READY);
+    sim.tick();
+    EXPECT_EQ(sim.assigned("w1").size(), 1u);
+}
+
+TEST(SchedulerENGINE003, S10_AnInterruptLetsRunningJobsFinishAndCancelsTheRest) {
+    Sim sim;
+    sim.worker("w1", {Offered{}}, "linux", 2);
+    const auto b = buildId('1');
+    sim.open(b);
+    ASSERT_TRUE(sim.submit(b, {{.id = 1}, {.id = 2}, {.id = 3}}).ok());
+    sim.tick();
+    ASSERT_EQ(sim.assigned("w1").size(), 2u);
+    sim.running("w1", b, 1);  // 2 is still staging
+    pb::ClientEvent e;
+    e.Stop = gopp::make_ptr<pb::StopBuild>();
+    ASSERT_TRUE(sim.client(b, e).ok());
+    EXPECT_EQ(sim.state(b, 1), pb::JobState::RUNNING);
+    EXPECT_EQ(sim.state(b, 2), pb::JobState::CANCELLED);
+    EXPECT_EQ(sim.state(b, 3), pb::JobState::CANCELLED);
+    auto cmds = sim.commands("w1");
+    ASSERT_EQ(cmds.size(), 1u);
+    ASSERT_TRUE(cmds[0].Cancel);
+    EXPECT_EQ(cmds[0].Cancel->Attempt->JobId, 2u);  // staging: cancelled on its worker
+}
+
+TEST(SchedulerENGINE003, S11_ASecondInterruptCancelsTheRunningJobs) {
+    Sim sim;
+    sim.worker("w1");
+    const auto b = buildId('1');
+    sim.open(b);
+    ASSERT_TRUE(sim.submit(b, {{.id = 1}}).ok());
+    sim.tick();
+    sim.assigned("w1");
+    sim.running("w1", b, 1);
+    pb::ClientEvent e;
+    e.Stop = gopp::make_ptr<pb::StopBuild>();
+    e.Stop->CancelRunning = true;
+    ASSERT_TRUE(sim.client(b, e).ok());
+    EXPECT_EQ(sim.state(b, 1), pb::JobState::CANCELLED);
+    auto cmds = sim.commands("w1");
+    ASSERT_EQ(cmds.size(), 1u);
+    EXPECT_TRUE(cmds[0].Cancel);
+    // Its result, if the worker sends one, is ignored.
+    pb::WorkerEvent r;
+    r.Result = gopp::make_ptr<pb::AttemptResult>();
+    r.Result->Attempt = gopp::make_ptr<pb::AttemptId>();
+    r.Result->Attempt->BuildId = bytes(b);
+    r.Result->Attempt->JobId = 1;
+    r.Result->Attempt->Attempt = 1;
+    r.Result->State = pb::JobState::SUCCEEDED;
+    ASSERT_TRUE(sim.send("w1", r).ok());
+    EXPECT_EQ(sim.state(b, 1), pb::JobState::CANCELLED);
+}
+
+TEST(SchedulerENGINE003, TheTimeSpentReadyAndStagingIsMeasuredSeparately) {
+    Sim sim;
+    const auto b = buildId('1');
+    sim.open(b);
+    ASSERT_TRUE(sim.submit(b, {{.id = 1}}).ok());
+    sim.tick(5s);  // ready, no worker yet
+    sim.worker("w1");
+    sim.tick();
+    ASSERT_EQ(sim.assigned("w1").size(), 1u);
+    sim.now += 2s;
+    sim.running("w1", b, 1);
+    sim.commandSucceeded("w1", b, 1);
+    sim.events(b);
+    pb::WorkerEvent e;
+    e.Result = gopp::make_ptr<pb::AttemptResult>();
+    e.Result->Attempt = sim.attemptOf(b, 1);
+    e.Result->State = pb::JobState::SUCCEEDED;
+    e.Result->RunMs = 1234;
+    ASSERT_TRUE(sim.send("w1", e).ok());
+    auto f = finished(sim.events(b));
+    ASSERT_EQ(f.size(), 1u);
+    EXPECT_EQ(f[0].ReadyMs, 5000u);
+    EXPECT_EQ(f[0].StagingMs, 2000u);
+    EXPECT_EQ(f[0].RunMs, 1234u);
+}

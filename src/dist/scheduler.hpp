@@ -1,0 +1,220 @@
+// The scheduler's core (DIST-001, DIST-002, DIST-003, DIST-004,
+// ENGINE-003): builds and their cluster jobs, registered workers, and the
+// rules that move jobs between them, in memory only (DIST-004). It speaks
+// the messages of contracts/scheduler.proto but does no I/O: the server
+// feeds it what arrives on each stream, takes what to send from it, and
+// calls Tick after each batch of messages and periodically. Time is passed
+// in, so that every rule can be tested on a simulated clock.
+#pragma once
+
+#include "dist/placement.hpp"
+#include "dist/tree.hpp"
+#include "ident/fingerprint.hpp"
+
+#include "scheduler.pb.hpp"
+
+#include <chrono>
+#include <cstdint>
+#include <deque>
+#include <functional>
+#include <map>
+#include <memory>
+#include <optional>
+#include <set>
+#include <string>
+#include <vector>
+
+namespace jolt::dist {
+
+namespace pb = ::jolt::scheduler::v1;
+
+// The cluster's settings, from the scheduler's configuration file (DIST-004).
+struct SchedulerConfig {
+    Clock::duration retention = std::chrono::seconds(180);        // a disconnected client's build
+    Clock::duration worker_timeout = std::chrono::seconds(60);    // without a message, a worker is lost
+    Clock::duration no_worker_wait = std::chrono::seconds(60);    // a job no registered worker can run
+    Clock::duration heartbeat_interval = std::chrono::seconds(10);
+    int max_returns = 3;  // returns to ready a job may make (ENGINE-003)
+    std::uint32_t fingerprint_format_version = ident::FormatVersion;
+    std::string jolt_version;
+};
+
+// How the scheduler ends a call, as gRPC status codes (contracts/scheduler.proto).
+enum class Code { ok, invalid_argument, permission_denied, already_exists, not_found, failed_precondition };
+
+struct Status {
+    Code code = Code::ok;
+    std::string message;
+    bool ok() const { return code == Code::ok; }
+};
+
+// Who makes a call, as its token says (SEC-001).
+struct Caller {
+    std::string token_id;
+    std::string role;  // developer, ci or worker
+};
+
+class Scheduler {
+public:
+    // The trees of a job's input tree and dependency artifacts, by digest,
+    // for fetch estimates (DIST-003); nothing if it isn't known, in which
+    // case only whether a worker holds its root counts.
+    using TreeSource = std::function<std::shared_ptr<const MerkleTree>(const Digest&)>;
+    // One line of the scheduler's log (DIST-004), without the time.
+    using Log = std::function<void(const std::string&)>;
+
+    explicit Scheduler(SchedulerConfig config = {}, TreeSource trees = {}, Log log = {}, bool verbose = false);
+
+    // ---- Builds.Build
+
+    // A call that opened or attached to a build; its connection tells it
+    // from earlier calls of the same build.
+    struct Connected {
+        Status status;
+        std::string build;  // the build id
+        std::uint64_t connection = 0;
+    };
+    // The first ClientEvent of a call: open or attach. Anything else is an
+    // invalid argument.
+    Connected Connect(const Caller& who, const pb::ClientEvent& first, Clock::time_point now);
+    // A later ClientEvent of a connected call: jobs, inputs_ready, stop, ack
+    // or finish. An error status ends the call with it.
+    Status FromClient(const std::string& build, std::uint64_t connection, const pb::ClientEvent& e, Clock::time_point now);
+    // The call ended without finish: the build is kept for the retention.
+    void ClientGone(const std::string& build, std::uint64_t connection, Clock::time_point now);
+    // The events to send on the call, in order: after attach, attached and
+    // then every event after the client's last_event_seq.
+    std::vector<pb::BuildEvent> TakeEvents(const std::string& build, std::uint64_t connection);
+    // Whether the call is over for the scheduler: the build finished, was
+    // dropped, or another call attached to it.
+    bool ClientCallEnded(const std::string& build, std::uint64_t connection) const;
+
+    // ---- Workers.Work
+
+    // The first WorkerEvent of a call, which must be register. A worker of
+    // another fingerprint format version is refused (DIST-002).
+    struct Registered {
+        Status status;
+        std::string worker;
+        std::uint64_t connection = 0;
+    };
+    Registered Connect(const Caller& who, const pb::WorkerEvent& first, Clock::time_point now);
+    Status FromWorker(const std::string& worker, std::uint64_t connection, const pb::WorkerEvent& e, Clock::time_point now);
+    // The call ended; the worker is lost only after the worker timeout.
+    void WorkerGone(const std::string& worker, std::uint64_t connection, Clock::time_point now);
+    std::vector<pb::WorkerCommand> TakeCommands(const std::string& worker, std::uint64_t connection);
+    bool WorkerCallEnded(const std::string& worker, std::uint64_t connection) const;
+
+    // Applies the rules of time (lost workers, the retention of builds, the
+    // no-worker wait, held jobs) and assigns ready jobs (DIST-003).
+    void Tick(Clock::time_point now);
+
+    // ---- what it holds, for tests and the log
+
+    bool HasBuild(const std::string& build) const;
+    bool HasWorker(const std::string& worker) const;
+    std::optional<pb::JobState> StateOf(const std::string& build, std::uint64_t job) const;
+    // The worker a job is assigned to, and its current attempt.
+    std::optional<std::pair<std::string, std::uint32_t>> AttemptOf(const std::string& build, std::uint64_t job) const;
+    const SchedulerConfig& Config() const { return config_; }
+
+private:
+    struct ToolchainWanted {
+        pb::ToolchainRequest request;
+        std::string identity;  // chosen, empty while none is known
+        bool unavailable = false;
+    };
+    struct Job {
+        std::uint64_t id = 0;
+        std::string key;  // in placement
+        std::vector<std::uint64_t> deps;
+        std::vector<std::uint64_t> dependents;
+        bool inputs_ready = false;
+        gopp::ptr<pb::JobDescription> description;
+        std::string name;
+        std::string os, arch;
+        std::string toolchain;    // the identity it needs, empty for any
+        int cpus = 1;
+        std::int64_t memory = 0;
+        std::vector<std::shared_ptr<const MerkleTree>> trees;
+
+        pb::JobState state = pb::JobState::PENDING;
+        std::uint32_t attempt = 0;
+        int returns = 0;
+        std::string worker;        // while staging or running
+        bool command_done = false; // its command succeeded and the upload continues (DIST-003)
+        std::string only_on;       // ready only on this worker, which holds a dependency's local copy
+        Clock::time_point ready_since{}, staging_since{};
+        Clock::duration ready_time{}, staging_time{};
+        std::optional<Clock::time_point> no_worker_since;
+    };
+    struct Build {
+        std::string id;
+        Caller opener;
+        int priority = 0;
+        bool keep_going = false;
+        std::vector<ToolchainWanted> toolchains;
+        Clock::time_point opened{};
+        std::map<std::uint64_t, Job> jobs;
+        bool stopping = false;  // no longer scheduling (ENGINE-003)
+        bool dropped = false;   // forgotten: finished, or past its retention
+        bool warned = false;    // logged as exceeding 100,000 jobs
+        std::uint64_t connection = 0;  // 0 while its client is away
+        Clock::time_point away_since{};
+        std::uint64_t last_client_seq = 0;
+        std::uint64_t next_seq = 1;
+        std::deque<pb::BuildEvent> log;  // not yet acknowledged
+        std::uint64_t sent = 0;          // the last seq sent on the connection
+        std::vector<pb::BuildEvent> first;  // sent before the log: attached
+    };
+    struct Worker {
+        std::string id;
+        pb::RegisterWorker reg;
+        std::uint64_t connection = 0;  // 0 while away
+        Clock::time_point last_seen{};
+        bool draining = false;
+        std::deque<pb::WorkerCommand> out;
+    };
+
+    SchedulerConfig config_;
+    TreeSource trees_;
+    Log log_;
+    bool verbose_ = false;
+    Placement placement_;
+    std::map<std::string, Build> builds_;
+    std::map<std::string, Worker> workers_;
+    std::map<std::string, std::pair<std::string, std::uint64_t>> keys_;  // placement key -> build, job
+    std::uint64_t connections_ = 0;
+
+    void log(const std::string& line) const {
+        if (log_) log_(line);
+    }
+    void emit(Build& b, pb::BuildEvent e);
+    void command(const std::string& worker, pb::WorkerCommand c);
+
+    Connected open(const Caller& who, const pb::OpenBuild& o, std::uint64_t seq, Clock::time_point now);
+    Connected attach(const Caller& who, const pb::AttachBuild& a, std::uint64_t seq, Clock::time_point now);
+    Status submit(Build& b, const pb::SubmitJobs& s, Clock::time_point now);
+    void chooseToolchains(Build& b, Clock::time_point now, bool atOpen);
+
+    Registered registerWorker(const pb::RegisterWorker& r, std::uint64_t connection, Clock::time_point now);
+    void loseWorker(const std::string& id, const std::string& cause, Clock::time_point now);
+    Job* current(const pb::AttemptId* a, const std::string& worker, Build** build);
+
+    void becomeReady(Build& b, Job& j, Clock::time_point now);
+    void updateReadiness(Build& b, Job& j, Clock::time_point now);
+    std::set<std::string> eligible(const Build& b, const Job& j) const;
+    void refreshEligibility(Clock::time_point now);
+    void returnToReady(Build& b, Job& j, const std::string& cause, Clock::time_point now);
+    void finish(Build& b, Job& j, pb::JobState state, Clock::time_point now, const pb::AttemptResult* result = nullptr,
+                const std::string& error = {});
+    void cancelDependents(Build& b, const Job& j, Clock::time_point now);
+    void stop(Build& b, bool cancelRunning, Clock::time_point now);
+    void drop(Build& b, const std::string& why, Clock::time_point now);
+    void releaseFromWorker(Job& j, bool keepHistory, Clock::time_point now);
+    void setWorkerCapacity(const Worker& w);
+    void assign(Clock::time_point now);
+    std::string noWorkerError(const Build& b, const Job& j) const;
+};
+
+}  // namespace jolt::dist

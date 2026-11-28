@@ -40,6 +40,56 @@ void Placement::JobFinished(const std::string& job, Clock::time_point now) {
     running_.erase(it);
 }
 
+void Placement::RemoveWorker(const std::string& id) {
+    workers_.erase(id);
+    std::erase_if(running_, [&](const auto& r) { return r.second.worker == id; });
+    for (auto& r : ready_) {
+        if (r.heldFor == id) r.heldFor.reset();
+    }
+}
+
+void Placement::UpdateHeld(const std::string& id, const std::vector<Digest>& added, const std::vector<Digest>& removed) {
+    auto it = workers_.find(id);
+    if (it == workers_.end()) return;
+    for (const auto& d : removed) it->second.held.erase(d);
+    for (const auto& d : added) it->second.held.insert(d);
+}
+
+void Placement::Measured(const std::string& id, std::uint64_t bytes, double seconds) {
+    auto it = workers_.find(id);
+    if (it == workers_.end() || bytes == 0 || seconds <= 0) return;
+    it->second.throughput = static_cast<double>(bytes) / seconds;
+}
+
+void Placement::SetEligible(const std::string& job, std::set<std::string> eligible) {
+    for (auto& r : ready_) {
+        if (r.job.id != job) continue;
+        if (r.heldFor && !eligible.contains(*r.heldFor)) r.heldFor.reset();
+        r.job.eligible = std::move(eligible);
+        return;
+    }
+}
+
+void Placement::Forget(const std::string& job) {
+    std::erase_if(ready_, [&](const Ready& r) { return r.job.id == job; });
+    auto it = running_.find(job);
+    if (it == running_.end()) return;
+    if (auto w = workers_.find(it->second.worker); w != workers_.end()) {
+        w->second.free_cpus += it->second.cpus;
+        w->second.free_memory += it->second.memory;
+    }
+    running_.erase(it);
+}
+
+bool Placement::IsReady(const std::string& job) const {
+    return std::any_of(ready_.begin(), ready_.end(), [&](const Ready& r) { return r.job.id == job; });
+}
+
+const WorkerState* Placement::Worker(const std::string& id) const {
+    auto it = workers_.find(id);
+    return it == workers_.end() ? nullptr : &it->second;
+}
+
 std::optional<std::string> Placement::HeldFor(const std::string& job) const {
     for (const auto& r : ready_) {
         if (r.job.id == job) return r.heldFor;
@@ -128,11 +178,23 @@ std::vector<std::size_t> Placement::order() const {
     }
     std::vector<std::size_t> out;
     for (auto& [p, builds] : byPriority) {
+        // The turns start with the build after the one last served.
+        std::vector<std::vector<std::size_t>*> turns;
+        for (auto& [b, jobs] : builds) turns.push_back(&jobs);
+        if (auto last = lastServed_.find(p); last != lastServed_.end()) {
+            std::size_t lastIndex = static_cast<std::size_t>(std::find(builds_.begin(), builds_.end(), last->second) - builds_.begin());
+            std::size_t first = 0;
+            for (auto& [b, jobs] : builds) {
+                if (b > lastIndex) break;
+                ++first;
+            }
+            std::rotate(turns.begin(), turns.begin() + static_cast<std::ptrdiff_t>(first % turns.size()), turns.end());
+        }
         for (std::size_t turn = 0;; ++turn) {
             bool any = false;
-            for (auto& [b, jobs] : builds) {
-                if (turn < jobs.size()) {
-                    out.push_back(jobs[turn]);
+            for (auto* jobs : turns) {
+                if (turn < jobs->size()) {
+                    out.push_back((*jobs)[turn]);
                     any = true;
                 }
             }
@@ -199,6 +261,7 @@ std::vector<Placement::Assignment> Placement::Assign(Clock::time_point now) {
         to->w->free_memory -= j.memory;
         running_[j.id] = Running{to->w->id, j.task, j.kind, j.cpus, j.memory, now};
         out.push_back(Assignment{j.id, to->w->id});
+        lastServed_[j.priority] = j.build;
         assigned.insert(k);
     }
     std::vector<Ready> left;
