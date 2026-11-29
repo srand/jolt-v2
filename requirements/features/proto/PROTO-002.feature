@@ -1,0 +1,26 @@
+@PROTO-002
+Feature: Generate Go from .proto files with rule.protobuf.go
+  As a developer whose Go uses protocol buffers
+  I want the generated Go passed into my package's build
+  So that I don't check generated code in or write a generation rule
+
+  Background:
+    Given "svc/go.mod" requires google.golang.org/protobuf and "svc/jolt.build" contains:
+      """
+      task svc {
+        pb = use rule.protobuf.go { protos = ["api/api.proto"]  package = "api" }
+        use rule.go.executable { sources = pb.sources }
+      }
+      """
+
+  @PROTO-002-S01
+  Scenario: Generated Go becomes part of the program's package
+    When the user runs "jolt build svc"
+    Then one protobuf.generate job runs protoc --go_out with protoc-gen-go
+    And the go.build job builds with "api/api.pb.go" added to the package directory "svc/api" through -overlay
+
+  @PROTO-002-S02
+  Scenario: gRPC services are generated with grpc = true
+    Given the use block of the protobuf rule also sets grpc = true
+    When the user runs "jolt build svc"
+    Then protoc also runs protoc-gen-go-grpc and pb.sources holds "api/api_grpc.pb.go"

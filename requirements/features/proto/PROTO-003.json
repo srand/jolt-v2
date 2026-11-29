@@ -1,0 +1,36 @@
+{
+  "id": "PROTO-003",
+  "title": "Generate Rust from .proto files with rule.protobuf.rust and pass it into a Rust build",
+  "type": "functional",
+  "priority": "medium",
+  "status": "approved",
+  "intent": "Developers whose Rust uses protocol buffers get the generated Rust made available to their crate without a build script that runs protoc.",
+  "preconditions": [
+    "A task uses rule.protobuf.rust (DSL-008), assigned to a result, and passes its directory to rule.rust.executable or rule.rust.test (RUST-001, RUST-002)."
+  ],
+  "rules": [
+    "rule.protobuf.rust declares the params of PROTO-001's rule.protobuf.cxx. Its protobuf.generate job runs protoc --prost_out through the plugin protoc-gen-prost and, with grpc = true, --tonic_out through protoc-gen-tonic, into one directory.",
+    "Its result has dir: the directory of the generated .rs files, one per protobuf package, as prost names them.",
+    "rule.rust.executable and rule.rust.test (RUST-001, RUST-002) declare generated (path, default none): a directory of generated sources, staged read-only in the job's sandbox and named by the environment variable JOLT_GENERATED_DIR in cargo's environment, so that a crate includes its files with include!(concat!(env!(\"JOLT_GENERATED_DIR\"), \"/<file>\")). Its files count in the job's fingerprint by their contents.",
+    "The Rust protobuf runtime (prost, and tonic with grpc) comes from the workspace's Cargo.lock and the crates of RUST-003; the generated code doesn't build without it, with cargo's error."
+  ],
+  "invariants": [
+    "IDENT-INV-001"
+  ],
+  "scenarios": [
+    "PROTO-003-S01",
+    "PROTO-003-S02"
+  ],
+  "contracts": [],
+  "decisions": [
+    "ADR-0004"
+  ],
+  "verification": {
+    "required": [
+      "acceptance",
+      "unit"
+    ],
+    "notes": "Tests need protoc, protoc-gen-prost and a rust toolchain, and skip with a message without them."
+  },
+  "open_questions": []
+}

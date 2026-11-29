@@ -1,0 +1,36 @@
+{
+  "id": "PROTO-002",
+  "title": "Generate Go from .proto files with rule.protobuf.go and pass it into a Go build",
+  "type": "functional",
+  "priority": "medium",
+  "status": "approved",
+  "intent": "Developers whose Go uses protocol buffers get the generated Go added to their package's build without checking it in or writing a generation rule.",
+  "preconditions": [
+    "A task uses rule.protobuf.go (DSL-008), assigned to a result, and passes its sources to rule.go.executable or rule.go.test (GO-001, GO-002)."
+  ],
+  "rules": [
+    "rule.protobuf.go declares the params of PROTO-001's rule.protobuf.cxx and package (path, no default), the directory below the Go module (GO-001's module) that the generated files belong to. Its protobuf.generate job runs protoc --go_out with paths=source_relative through the plugin protoc-gen-go and, with grpc = true, --go-grpc_out through protoc-gen-go-grpc.",
+    "Its result has sources: each generated .go file, with the path below the module where it belongs (<package>/<name>.pb.go, and <name>_grpc.pb.go with grpc).",
+    "rule.go.executable and rule.go.test (GO-001, GO-002) declare sources (list<path>, default []): generated Go files with the paths below the module they belong to, passed to go build and go test through -overlay, so they are part of their packages as if they were in the workspace. A source whose path is already a file of the workspace is an error naming both. They count in the job's fingerprint by their contents.",
+    "The Go protobuf runtime (google.golang.org/protobuf, and google.golang.org/grpc with grpc) comes from the module's go.mod and the modules of GO-003; the generated code doesn't build without it, with go build's error."
+  ],
+  "invariants": [
+    "IDENT-INV-001"
+  ],
+  "scenarios": [
+    "PROTO-002-S01",
+    "PROTO-002-S02"
+  ],
+  "contracts": [],
+  "decisions": [
+    "ADR-0004"
+  ],
+  "verification": {
+    "required": [
+      "acceptance",
+      "unit"
+    ],
+    "notes": "Tests need protoc, protoc-gen-go and a go toolchain, and skip with a message without them."
+  },
+  "open_questions": []
+}

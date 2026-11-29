@@ -1,0 +1,42 @@
+{
+  "id": "PROTO-001",
+  "title": "Generate C++ from .proto files with rule.protobuf.cxx and pass it on as a result",
+  "type": "functional",
+  "priority": "medium",
+  "status": "approved",
+  "intent": "Developers whose C++ uses protocol buffers get protoc run by a builtin rule, with optional gRPC services, and pass the generated sources to their library through the rule's result, without writing a code generation rule per project.",
+  "preconditions": [
+    "A task uses rule.protobuf.cxx (DSL-008), assigned to a result (rule results, DSL-008)."
+  ],
+  "rules": [
+    "rule.protobuf.cxx, rule.protobuf.go (PROTO-002) and rule.protobuf.rust (PROTO-003) are builtin rules shipped with Jolt, in the family protobuf (DSL-008). They only generate code: they compile nothing, and a task passes what they generate on to a rule of the language through their result (DSL-008), as in pb = use rule.protobuf.cxx { ... } and use rule.cxx.library { use pb }, which passes every field the receiving rule declares (DSL-008), or use rule.cxx.library { sources = pb.sources } for one field.",
+    "Each declares protos (list<path>, no default), the .proto files to compile; import_paths (list<path>, default the directories of protos), protoc's -I directories, to which the headers of the task's dependencies' proto artifacts are added; grpc (bool, default false); protoc (the builtin host program protoc, DSL-015, unless the task gives it as a tool: protoc = task <task>, DSL-008); and the plugins it names below, each a builtin host program unless given as a tool the same way.",
+    "Each declares one job of the primitive job kind protobuf.generate, which runs protoc with the import paths and the language's output options for all of protos, and publishes the artifact proto (DSL-009) with the field files (the .proto files of protos) and incpaths (their import paths), so that a task requiring it can import them: the import paths of a task's dependencies' proto artifacts are added to its import_paths, and their .proto files are readable by its protobuf.generate job, which generates code only for the task's own protos.",
+    "rule.protobuf.cxx runs protoc --cpp_out and, with grpc = true, the plugin grpc_cpp_plugin with --grpc_out. Its result has sources (the generated .pb.cc and, with grpc, .grpc.pb.cc files), headers (the .pb.h and .grpc.pb.h files) and incpaths (their directory). The protobuf runtime (libprotobuf, and libgrpc++ with grpc) is a dependency the task declares itself, such as syslib.protobuf (DSL-018).",
+    "A protoc or plugin that exits with an error fails the job with its output (ENGINE-006). An empty protos is an evaluation error naming the task. A plugin given neither as a tool nor found as a host program is the error of DSL-015.",
+    "The fingerprint of a protobuf.generate job covers the contents of its .proto files and those it imports, the params, and the identities of protoc and the plugins it runs (DSL-015, IDENT-INV-001)."
+  ],
+  "invariants": [
+    "IDENT-INV-001",
+    "CACHE-INV-001"
+  ],
+  "scenarios": [
+    "PROTO-001-S01",
+    "PROTO-001-S02",
+    "PROTO-001-S03",
+    "PROTO-001-S04",
+    "PROTO-001-S05"
+  ],
+  "contracts": [],
+  "decisions": [
+    "ADR-0004"
+  ],
+  "verification": {
+    "required": [
+      "acceptance",
+      "unit"
+    ],
+    "notes": "Tests need protoc (and the plugins of the scenarios) on the test machine or in the Nix shell, and skip with a message without them."
+  },
+  "open_questions": []
+}
