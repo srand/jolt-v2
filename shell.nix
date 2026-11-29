@@ -1,7 +1,8 @@
 # A shell with what the new Jolt needs to build Jolt (jolt.workspace): GCC 16,
 # which C++26 with static reflection needs (ADR-0001), targeting musl so that
 # Jolt's programs link fully statically (ADR-0016), the system libraries of
-# rules/system.rules as static musl libraries (DSL-018), cmake, ninja and
+# rules/system.rules as static musl libraries (DSL-018), among them mimalloc,
+# which replaces musl's malloc in Jolt's programs (ADR-0016), cmake, ninja and
 # meson, which the tests of rule.cmake and rule.meson run (CMAKE-001,
 # MESON-001), and protoc, which generates C++ from the contracts' .proto
 # files (rules/jolt.rules, ADR-0010).
@@ -32,6 +33,12 @@ let
   # musl builds of them need Python for musl, whose tzdata's checks fail.
   gtest = (musl.gtest.override { static = true; }).overrideAttrs (old: {
     nativeBuildInputs = [ pkgs.cmake pkgs.ninja ];
+  });
+  # mimalloc, which Jolt's programs link in place of musl's malloc
+  # (ADR-0016): the static library only, built with the same glibc tools.
+  mimalloc = musl.mimalloc.overrideAttrs (old: {
+    nativeBuildInputs = [ pkgs.cmake pkgs.ninja ];
+    cmakeFlags = old.cmakeFlags ++ [ "-DMI_BUILD_SHARED=OFF" ];
   });
 
   # meson on the minimal Python with zlib linked in statically, so that its
@@ -74,6 +81,7 @@ in
     openssl
     zlib
     gtest
+    mimalloc
     tools
   ];
 }

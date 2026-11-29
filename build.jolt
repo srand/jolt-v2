@@ -37,12 +37,14 @@ class JoltProject(cxx.Compilation):
     Settings of go++'s GoppProject: C++26 with static reflection needs
     GCC 16 (ADR-0001), warnings are errors, and programs link fully
     statically against musl, the C library of the Nix shell's GCC
-    (ADR-0016).
+    (ADR-0016). mimalloc, from the Nix shell, replaces musl's malloc: all
+    of its archive is linked, so that it defines malloc, free and the rest
+    before musl's libc.a would.
     """
     abstract = True
     cxxstd = 26
     cxxflags = ["-freflection", "-g", "-Wall", "-Wextra", "-pedantic", "-Werror", "-Wno-unused-parameter", "-fno-omit-frame-pointer"]
-    ldflags = ["-static"]
+    ldflags = ["-static", "-Wl,--whole-archive", "-lmimalloc", "-Wl,--no-whole-archive"]
     strip = False
     optimize = "release"
     # The Nix shell's compiler: its identity (version and target) is part of
