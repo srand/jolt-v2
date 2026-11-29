@@ -89,4 +89,11 @@ in
     mimalloc
     tools
   ];
+  # python3 for the projects the tests of rule.cmake and rule.meson build
+  # (jolt.verify's googletest.hosts), last on PATH: in nix-shell the
+  # machine's python3, which legacy Jolt runs on, stays ahead of it, and in
+  # the pure shell that the new Jolt dumps (DIST-005) it is the only one.
+  shellHook = ''
+    export PATH="$PATH:${pkgs.python3Minimal}/bin"
+  '';
 }
