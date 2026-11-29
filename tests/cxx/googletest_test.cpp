@@ -1,6 +1,6 @@
 // Unit tests of the primitives of rule.googletest.run (CXX-007, CXX-008):
 // the commands they make from their fields, the checks of their fields,
-// reading listings and reports, merging reports, the googletest.test jobs a
+// reading listings and reports, merging reports, the googletest.suite jobs a
 // listing creates, and the errors of programs that fail.
 #include "cxx/googletest.hpp"
 
@@ -138,7 +138,7 @@ TEST(CXX007, HostsAreTheHostProgramsOfTheRunAndListJobs) {
     }
 }
 
-TEST(CXX007, TheTestJobsGetTheHostProgramsOfTheirListJob) {
+TEST(CXX007, TheSuiteJobsGetTheHostProgramsOfTheirListJob) {
     auto list = listJob();
     list.hosts = {"sh"};
     auto created = gt::CreatedJobs(list, listing);
@@ -207,7 +207,7 @@ TEST(CXX007, ReportsAreReadWithTheirFailures) {
     EXPECT_TRUE(std::holds_alternative<std::string>(gt::ParseReport("not xml")));
 }
 
-// ---- CXX-008: googletest.list, googletest.test and googletest.report
+// ---- CXX-008: googletest.list, googletest.suite and googletest.report
 
 TEST(CXX008, TheListJobListsTheProgramsTestsWithFilterAndDisabled) {
     cxx::FieldValues f;
@@ -221,37 +221,110 @@ TEST(CXX008, TheListJobListsTheProgramsTestsWithFilterAndDisabled) {
     EXPECT_EQ(c.outputs, std::vector<std::string>{"lib.tests.list"});
 }
 
-TEST(CXX008, TheListingCreatesOneTestJobPerTestCaseButNoneForDisabledOnes) {
-    auto created = gt::CreatedJobs(listJob(), listing);
-    ASSERT_TRUE(std::holds_alternative<std::vector<cmake::native::CreatedJob>>(created)) << std::get<std::string>(created);
-    const auto& jobs = std::get<std::vector<cmake::native::CreatedJob>>(created);
-    std::vector<std::string> labels;
-    for (const auto& cj : jobs) labels.push_back(cj.label);
-    EXPECT_EQ(labels, (std::vector<std::string>{"lib.tests Parser.Empty", "lib.tests Parser.Nested", "lib.tests Lexer.Numbers",
-                                                "lib.tests Inst/P.Name/0", "lib.tests Inst/P.Name/1", "lib.tests Typed/0.Works"}));
-    const auto& j = jobs[3].job;
-    EXPECT_EQ(j.kind, "googletest.test");
-    EXPECT_EQ(j.id, "unittests@linux-amd64-gcc/googletest.run#0.3");
-    EXPECT_EQ(args(j.run), "<tool:@program> --gtest_filter=Inst/P.Name/0 --gtest_repeat=3 --gtest_brief=1 --gtest_output=xml:<out>/Inst%2FP.Name%2F0.xml");
-    EXPECT_EQ(j.outputs, std::vector<std::string>{"Inst%2FP.Name%2F0.xml"});
-    EXPECT_EQ(gt::ProgramTask(j), "lib.tests");
-    EXPECT_TRUE(j.inputs.empty()) << "a test job reads nothing of the listing";
+namespace {
+
+std::vector<cmake::native::CreatedJob> createdJobs(const dsl::DeclaredJob& list, const std::string& text) {
+    auto created = gt::CreatedJobs(list, text);
+    if (auto* e = std::get_if<std::string>(&created)) {
+        ADD_FAILURE() << *e;
+        return {};
+    }
+    return std::get<std::vector<cmake::native::CreatedJob>>(created);
 }
 
-TEST(CXX008, DisabledTestCasesGetJobsWithDisabledTrue) {
-    auto created = gt::CreatedJobs(listJob(true), listing);
-    ASSERT_TRUE(std::holds_alternative<std::vector<cmake::native::CreatedJob>>(created)) << std::get<std::string>(created);
-    const auto& jobs = std::get<std::vector<cmake::native::CreatedJob>>(created);
-    ASSERT_EQ(jobs.size(), 8u);
-    EXPECT_EQ(jobs[3].label, "lib.tests Lexer.DISABLED_Unicode");
-    EXPECT_NE(args(jobs[3].job.run).find("--gtest_also_run_disabled_tests"), std::string::npos);
-    EXPECT_EQ(jobs[7].label, "lib.tests DISABLED_Slow.Takes");
+std::vector<std::string> testsOf(const dsl::DeclaredJob& j) {
+    std::vector<std::string> out;
+    for (const auto& t : j.fields.at("tests").items) out.push_back(t.Plain());
+    return out;
+}
+
+// A suite job's report of two test cases, as googletest writes it.
+std::string twoCases(const std::string& suite, const std::string& a, const std::string& b, bool aFailed, bool bFailed) {
+    std::string one = report(suite, a, aFailed), two = report(suite, b, bFailed);
+    std::size_t open = two.find("    <testcase "), close = two.find("  </testsuite>");
+    std::string second = two.substr(open, close - open);
+    std::size_t at = one.find("  </testsuite>");
+    std::string out = one.substr(0, at) + second + one.substr(at);
+    // The testsuite's counts, as the program writes them.
+    std::size_t suiteAt = out.find("<testsuite name=");
+    std::size_t p = out.find("tests=\"1\"", suiteAt);
+    out.replace(p, 9, "tests=\"2\"");
+    p = out.find("failures=\"", suiteAt) + 10;
+    out[p] = static_cast<char>('0' + int(aFailed) + int(bFailed));
+    return out;
+}
+
+}  // namespace
+
+TEST(CXX008, TheListingCreatesOneSuiteJobPerSuiteButNoneForDisabledOnes) {
+    auto jobs = createdJobs(listJob(), listing);
+    std::vector<std::string> labels;
+    for (const auto& cj : jobs) labels.push_back(cj.label);
+    // Typed and parameterized suites by their names as googletest prints
+    // them, with the prefix and /<n>; DISABLED_Slow has no listed test case.
+    EXPECT_EQ(labels, (std::vector<std::string>{"lib.tests Parser", "lib.tests Lexer", "lib.tests Inst/P", "lib.tests Typed/0"}));
+    ASSERT_EQ(jobs.size(), 4u);
+    EXPECT_EQ(testsOf(jobs[0].job), (std::vector<std::string>{"Parser.Empty", "Parser.Nested"}));
+    EXPECT_EQ(testsOf(jobs[1].job), std::vector<std::string>{"Lexer.Numbers"}) << "without the disabled test case";
+    EXPECT_EQ(testsOf(jobs[3].job), std::vector<std::string>{"Typed/0.Works"});
+    const auto& j = jobs[2].job;
+    EXPECT_EQ(j.kind, "googletest.suite");
+    EXPECT_EQ(j.id, "unittests@linux-amd64-gcc/googletest.run#0.2");
+    EXPECT_EQ(j.fields.at("suite").Plain(), "Inst/P");
+    EXPECT_EQ(testsOf(j), (std::vector<std::string>{"Inst/P.Name/0", "Inst/P.Name/1"}));
+    EXPECT_EQ(args(j.run),
+              "<tool:@program> --gtest_filter=Inst/P.Name/0:Inst/P.Name/1 --gtest_repeat=3 --gtest_brief=1 --gtest_output=xml:<out>/Inst%2FP.xml");
+    EXPECT_EQ(j.outputs, std::vector<std::string>{"Inst%2FP.xml"});
+    EXPECT_EQ(gt::ProgramTask(j), "lib.tests");
+    EXPECT_TRUE(j.inputs.empty()) << "a suite job reads nothing of the listing";
+}
+
+TEST(CXX008, DisabledTestCasesAreListedWithDisabledTrue) {
+    auto jobs = createdJobs(listJob(true), listing);
+    ASSERT_EQ(jobs.size(), 5u);
+    EXPECT_EQ(jobs[1].label, "lib.tests Lexer");
+    EXPECT_EQ(testsOf(jobs[1].job), (std::vector<std::string>{"Lexer.Numbers", "Lexer.DISABLED_Unicode"}));
+    EXPECT_NE(args(jobs[1].job.run).find(" --gtest_filter=Lexer.Numbers:Lexer.DISABLED_Unicode "), std::string::npos);
+    EXPECT_NE(args(jobs[1].job.run).find("--gtest_also_run_disabled_tests"), std::string::npos);
+    EXPECT_EQ(jobs[4].label, "lib.tests DISABLED_Slow");
 }
 
 TEST(CXX008, AListingOfNoTestCaseCreatesNoJob) {
-    auto created = gt::CreatedJobs(listJob(), "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<testsuites tests=\"0\" name=\"AllTests\">\n</testsuites>\n");
-    ASSERT_TRUE(std::holds_alternative<std::vector<cmake::native::CreatedJob>>(created)) << std::get<std::string>(created);
-    EXPECT_TRUE(std::get<std::vector<cmake::native::CreatedJob>>(created).empty());
+    EXPECT_TRUE(createdJobs(listJob(), "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<testsuites tests=\"0\" name=\"AllTests\">\n</testsuites>\n").empty());
+}
+
+// A listing with a filter across suites, as *.Empty:*.Numbers gives (S10).
+TEST(CXX008, AFilterAcrossSuitesGivesEachSuiteJobOnlyItsListedTestCases) {
+    auto jobs = createdJobs(listJob(), R"(<?xml version="1.0" encoding="UTF-8"?>
+<testsuites tests="2" name="AllTests">
+  <testsuite name="Parser" tests="1">
+    <testcase name="Empty" file="t.cpp" line="2" />
+  </testsuite>
+  <testsuite name="Lexer" tests="1">
+    <testcase name="Numbers" file="t.cpp" line="4" />
+  </testsuite>
+</testsuites>
+)");
+    ASSERT_EQ(jobs.size(), 2u);
+    EXPECT_NE(args(jobs[0].job.run).find(" --gtest_filter=Parser.Empty "), std::string::npos) << args(jobs[0].job.run);
+    EXPECT_NE(args(jobs[1].job.run).find(" --gtest_filter=Lexer.Numbers "), std::string::npos) << args(jobs[1].job.run);
+}
+
+TEST(CXX008, TheSuiteJobsCommandHoldsItsTestCasesAndOptions) {
+    cxx::FieldValues f;
+    f["program"] = program;
+    f["task"] = Value::String("lib.tests");
+    f["suite"] = Value::String("Parser");
+    f["tests"] = Value::List({Value::String("Parser.Empty")});
+    auto one = translate("googletest.suite", f);
+    EXPECT_EQ(args(one.run), "<tool:@program> --gtest_filter=Parser.Empty --gtest_output=xml:<out>/Parser.xml");
+    f["tests"] = Value::List({Value::String("Parser.Empty"), Value::String("Parser.Nested")});
+    f["disabled"] = Value::Bool(true);
+    auto two = translate("googletest.suite", f);
+    EXPECT_EQ(args(two.run),
+              "<tool:@program> --gtest_filter=Parser.Empty:Parser.Nested --gtest_also_run_disabled_tests --gtest_output=xml:<out>/Parser.xml");
+    f["tests"] = Value::List({});
+    EXPECT_TRUE(std::holds_alternative<std::string>(gt::Translate("googletest.suite", f, context()))) << "a suite job runs at least one test case";
 }
 
 TEST(CXX008, TheReportJobReadsItsProgramsListing) {
@@ -265,9 +338,10 @@ TEST(CXX008, TheReportJobReadsItsProgramsListing) {
     EXPECT_TRUE(c.run.empty()) << "Jolt merges the reports itself";
 }
 
-TEST(CXX008, MergedReportsHoldEveryTestCaseWithATestCountOfTheTestJobs) {
+TEST(CXX008, MergedReportsHoldEveryTestCaseWithATestCountOfTheTestCases) {
     std::string merged;
-    auto e = gt::MergeReports({report("Parser", "Empty", false), report("Parser", "Nested", true), report("Lexer", "Numbers", false)}, merged);
+    // One report per suite job, the first with two test cases.
+    auto e = gt::MergeReports({twoCases("Parser", "Empty", "Nested", false, true), report("Lexer", "Numbers", false)}, merged);
     ASSERT_FALSE(e) << *e;
     EXPECT_NE(merged.find("<testsuites tests=\"3\" failures=\"1\""), std::string::npos) << merged;
     EXPECT_NE(merged.find("<testsuite name=\"Parser\" tests=\"2\" failures=\"1\""), std::string::npos) << merged;
@@ -309,11 +383,13 @@ TEST(CXX008, ShuffleSeedAndFailFastAreErrorsWithParallel) {
     EXPECT_FALSE(check("fail_fast", Value::Bool(false)));
 }
 
-TEST(CXX008, AFailedTestJobNamesItsTestCase) {
-    auto created = gt::CreatedJobs(listJob(), listing);
-    ASSERT_TRUE(std::holds_alternative<std::vector<cmake::native::CreatedJob>>(created));
-    const auto& j = std::get<std::vector<cmake::native::CreatedJob>>(created)[1].job;
-    EXPECT_EQ(gt::Failure(j, 1, report("Parser", "Nested", true)), "a test of \"lib.tests\" failed: Parser.Nested");
+TEST(CXX008, AFailedSuiteJobNamesEachFailedTestCase) {
+    auto jobs = createdJobs(listJob(), listing);
+    ASSERT_FALSE(jobs.empty());
+    const auto& j = jobs[0].job;
+    EXPECT_EQ(jobs[0].label, "lib.tests Parser") << "the job's name names the suite";
+    EXPECT_EQ(gt::Failure(j, 1, twoCases("Parser", "Empty", "Nested", false, true)), "a test of \"lib.tests\" failed: Parser.Nested");
+    EXPECT_EQ(gt::Failure(j, 1, twoCases("Parser", "Empty", "Nested", true, true)), "2 tests of \"lib.tests\" failed: Parser.Empty, Parser.Nested");
     EXPECT_EQ(gt::Failure(j, 128 + 11, std::nullopt), "the program of \"lib.tests\" wrote no report: it was killed by SIGSEGV");
 }
 

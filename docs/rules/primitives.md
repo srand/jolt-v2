@@ -47,7 +47,7 @@ built from them.
 | `meson.configure`, `meson.import`, `meson.edge`, `meson.install` | The jobs of `rule.meson` with `meson.opaque = false`, its default, as for `rule.cmake`. |
 | `http` | Downloads one file pinned by its SHA-256, without a command or sandbox. |
 | `googletest.run` | Runs a googletest program and writes its JUnit XML report (`rule.googletest.run`). |
-| `googletest.list`, `googletest.test`, `googletest.report` | The jobs of `rule.googletest.run` with `googletest.parallel = true`: list the program's test cases and create one `googletest.test` job per test case, which runs it, and merge their reports, without a command. |
+| `googletest.list`, `googletest.suite`, `googletest.report` | The jobs of `rule.googletest.run` with `googletest.parallel = true`: list the program's test cases and create one `googletest.suite` job per test suite, which runs the suite's listed test cases, and merge their reports, without a command. |
 
 ## cxx.compile
 

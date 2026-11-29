@@ -239,7 +239,7 @@ public:
     // The jobs that a job which creates jobs created, from its artifact
     // under fingerprint fp, once it has run or hit (ADR-0004): the
     // cmake.edge jobs of a cmake.import job (CMAKE-002), and the
-    // googletest.test jobs of a googletest.list job (CXX-008).
+    // googletest.suite jobs of a googletest.list job (CXX-008).
     std::variant<std::vector<cmake::native::CreatedJob>, std::string> Created(const RunRequest& req, const ident::Digest& fp);
 
     // The dirs of a host program, as its definition gives them for the
@@ -303,7 +303,7 @@ private:
     // MESON-002).
     RunResult runImport(const RunRequest& req);
     // A googletest.report job, which merges the reports of a program's
-    // googletest.test jobs without a command (CXX-008).
+    // googletest.suite jobs without a command (CXX-008).
     RunResult runReport(const RunRequest& req);
     // The candidate headers of a cmake.edge job with a depfile (CMAKE-002,
     // IDENT-002): the files of srcdir and of the configure job's artifact,

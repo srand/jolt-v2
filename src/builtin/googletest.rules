@@ -4,11 +4,12 @@
 # the task's requires whose bin artifact has one (CXX-003): by default in one
 # googletest.run job per program; with googletest.parallel = true, a
 # googletest.list job lists the program's test cases and creates one
-# googletest.test job for each (ADR-0004), and a googletest.report job merges
-# their reports. Either way the report artifact holds one JUnit XML report
-# per program, <task of the program>.xml. The jobs that run a program may
-# use the host programs of googletest.hosts; the test jobs get those of
-# their googletest.list job.
+# googletest.suite job for each test suite (ADR-0004), which runs the listed
+# test cases of that suite, and a googletest.report job merges their
+# reports. Either way the report artifact holds one JUnit XML report per
+# program, <task of the program>.xml. The jobs that run a program may use
+# the host programs of googletest.hosts; the suite jobs get those of their
+# googletest.list job.
 
 rule googletest.run {
   param googletest.filter: string = "*"

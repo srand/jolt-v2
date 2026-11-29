@@ -165,21 +165,24 @@ program is an error naming the task. Guide:
 | `googletest.brief` | `bool` | `false` | `--gtest_brief`. |
 | `googletest.disabled` | `bool` | `false` | `--gtest_also_run_disabled_tests`. |
 | `googletest.fail_fast` | `bool` | `false` | `--gtest_fail_fast`. |
-| `googletest.parallel` | `bool` | `false` | Each test case in a job of its own (`true`), or each program in one job (`false`). |
+| `googletest.parallel` | `bool` | `false` | Each test suite in a job of its own (`true`), or each program in one job (`false`). |
 | `googletest.hosts` | `list<string>` | `[]` | Host programs, by name, that the programs may run. |
 
 With `googletest.parallel = false`, each program runs in one
 `googletest.run` job. With `true`, a `googletest.list` job lists the
 program's test cases (`--gtest_list_tests`, with `googletest.filter` and
-`googletest.disabled`) and creates one `googletest.test` job per test case,
-named `<task of the program> <Suite.Name>`; a test case whose suite or name
-starts with `DISABLED_` gets a job only with `googletest.disabled = true`. A
-`googletest.report` job merges their reports. `googletest.shuffle`, a
+`googletest.disabled`) and creates one `googletest.suite` job per test suite
+with at least one listed test case, named `<task of the program> <Suite>`,
+which runs the program once with `--gtest_filter` set to exactly the
+suite's listed test cases (`Suite.Name`, joined with `:`); a test case
+whose suite or name starts with `DISABLED_` is listed only with
+`googletest.disabled = true`. A `googletest.report` job merges their
+reports, with a test count equal to the number of listed test cases. `googletest.shuffle`, a
 `googletest.seed` other than 0 and `googletest.fail_fast` are errors with
 `googletest.parallel = true`. Each of these jobs needs 1 CPU by default
-(`resources googletest.test { ... }` in the task changes that). Every job
+(`resources googletest.suite { ... }` in the task changes that). Every job
 that runs a program (`googletest.run`, `googletest.list` and
-`googletest.test`) may use the host programs of `googletest.hosts`, which
+`googletest.suite`) may use the host programs of `googletest.hosts`, which
 must be defined in the task's workspace.
 
 The params can't be set on the command line directly: a task declares a

@@ -107,7 +107,7 @@ failed run isn't stored in the cache.
 
 ## Each test case as its own job
 
-With `googletest.parallel = true`, each test case runs in a job of its own,
+With `googletest.parallel = true`, each test suite runs in a job of its own,
 side by side as CPUs allow, and on the cluster's workers in a distributed
 build:
 
@@ -124,36 +124,44 @@ jolt build unittests:parallel=true
 ```
 
 For each program, a `googletest.list` job runs it with
-`--gtest_list_tests` and creates one `googletest.test` job per test case it
-lists, named by the program's task and the test case:
+`--gtest_list_tests` and creates one `googletest.suite` job per test suite
+with at least one listed test case, named by the program's task and the
+suite as googletest prints it (with the prefix and `/<n>` of typed and
+parameterized suites):
 
 ```text
-succeeded unittests:parallel=true@linux-amd64-gcc googletest.test lib.tests Parser.Nested (0.4 s)
+succeeded unittests:parallel=true@linux-amd64-gcc googletest.suite lib.tests Parser (0.9 s)
 ```
 
-A test case whose suite or name starts with `DISABLED_` gets a job only
-with `googletest.disabled = true`. A `googletest.report` job then merges the
-test jobs' reports into `<task of the program>.xml`, so the `report`
-artifact has the same files as with one job per program. A filter that
-matches no test case creates no test job, and the merged report holds no
-test case.
+Each suite job runs the program once with `--gtest_filter` set to exactly
+its suite's listed test cases, as `--gtest_filter=Parser.Empty:Parser.Nested`,
+so they run one after the other in that job. A test case whose suite or
+name starts with `DISABLED_` is listed only with
+`googletest.disabled = true`. A `googletest.report` job then merges the
+suite jobs' reports into `<task of the program>.xml`, with a test count
+equal to the number of listed test cases, so the `report` artifact has the
+same files as with one job per program. A filter that matches no test case
+creates no suite job, and the merged report holds no test case; a filter
+across suites, as `*.Empty:*.Numbers`, gives each suite job only its
+matching test cases.
 
-A failed test job names its test case; by default the build stops, and the
-report artifact isn't published. A listing is cached by the program,
-`googletest.filter` and `googletest.disabled`, and each test job by the
-program, its test case, `googletest.repeat`, `googletest.brief` and
-`googletest.disabled`: when a build in which one test case failed is
-repeated, only that test case runs again.
+A failed suite job names its suite and each failed test case; by default
+the build stops, and the report artifact isn't published. A listing is
+cached by the program, `googletest.filter` and `googletest.disabled`, and
+each suite job by the program, its suite, its test cases,
+`googletest.repeat`, `googletest.brief` and `googletest.disabled`: when a
+build in which one test case failed is repeated, only that test case's
+suite runs again.
 
 `googletest.shuffle`, a `googletest.seed` other than 0 and
-`googletest.fail_fast` are errors with `googletest.parallel = true`: each
-job runs one test case, so there is no order to shuffle, and the build
-already stops at the first failure.
+`googletest.fail_fast` are errors with `googletest.parallel = true`: the
+suites run as separate jobs in no fixed order, and the build already stops
+at the first failed job.
 
 Each job needs 1 CPU by default. A task changes that for a kind:
 
 ```jolt
-resources googletest.test {
+resources googletest.suite {
   cpus = 2
 }
 ```

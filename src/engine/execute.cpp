@@ -818,13 +818,13 @@ RunResult Executor::runReport(const RunRequest& req) {
     RunResult res;
     const dsl::DeclaredJob& job = *req.job;
     // ---- the fingerprint: the reports it merges, by the fingerprints of
-    // the test jobs that wrote them, and the report it writes (CXX-008).
+    // the suite jobs that wrote them, and the report it writes (CXX-008).
     ident::JobInfluences inf;
     inf.kind = job.kind;
     inf.task = req.task;
     for (const auto& in : job.inputs) {
         if (in.producer.empty()) {
-            res.error = std::format("{}: {} isn't the report of a test job", req.name, in.text);
+            res.error = std::format("{}: {} isn't the report of a suite job", req.name, in.text);
             return res;
         }
         inf.generated.push_back(ident::GeneratedInput{req.producers.at(in.producer), in.text});
@@ -1075,7 +1075,7 @@ RunResult Executor::run(const RunRequest& req, const fs::path& root) {
     // edge configure doesn't change keeps its fingerprint (CMAKE-002). So
     // does a googletest job's: its fingerprint covers its program and the
     // googletest options its command holds (CXX-007, CXX-008), so that a
-    // listing stays cached when only the options of its test jobs change.
+    // listing stays cached when only the options of its suite jobs change.
     if (!edge && !cxx::googletest::IsPrimitive(job.kind)) {
         inf.params = req.params;
         inf.config_reads = req.config_reads;

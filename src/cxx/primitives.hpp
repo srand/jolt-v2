@@ -5,7 +5,7 @@
 // meson.import and meson.install (MESON-001, MESON-002, src/meson/meson.hpp),
 // http (DOWNLOAD-001,
 // src/download/download.hpp, which runs no command) and googletest.run,
-// googletest.list, googletest.test and googletest.report (CXX-007, CXX-008,
+// googletest.list, googletest.suite and googletest.report (CXX-007, CXX-008,
 // src/cxx/googletest.hpp): their fields, and the
 // commands they run,
 // which own the differences between toolchains. A primitive job becomes an
@@ -39,7 +39,7 @@ bool RunsNoCommand(const std::string& kind);
 // meson.import, likewise for a Meson project (MESON-002), and
 // cxx.scan, whose source's compile is created once the scans of its task
 // and the modules artifacts it sees are known (CXX-006), and
-// googletest.list, whose jobs are a googletest program's test cases
+// googletest.list, whose jobs are a googletest program's test suites
 // (CXX-008).
 bool CreatesJobs(const std::string& kind);
 

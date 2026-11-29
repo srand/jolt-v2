@@ -36,21 +36,23 @@ const std::vector<FieldDecl> runFields = {
     field("hosts", ValueType::ListOf(str())),
 };
 
-// googletest.list: the options of its listing, those of the test jobs it
+// googletest.list: the options of its listing, those of the suite jobs it
 // creates, and shuffle, seed and fail_fast, which it checks aren't set
 // (CXX-008).
 const std::vector<FieldDecl> listFields = {
     field("program", path(), true), field("filter", str()),     field("disabled", boolean()), field("repeat", integer()),
     field("brief", boolean()),      field("shuffle", boolean()), field("seed", integer()),     field("fail_fast", boolean()),
-    // Host programs the program may run (DSL-015); the test jobs it creates
+    // Host programs the program may run (DSL-015); the suite jobs it creates
     // get them too.
     field("hosts", ValueType::ListOf(str())),
 };
 
-// googletest.test: one test case of the program of the task task.
-const std::vector<FieldDecl> testFields = {
-    field("program", path(), true), field("task", str(), true), field("test", str(), true),
-    field("repeat", integer()),     field("brief", boolean()),  field("disabled", boolean()),
+// googletest.suite: the listed test cases of one test suite of the program
+// of the task task, by their full names (CXX-008).
+const std::vector<FieldDecl> suiteFields = {
+    field("program", path(), true), field("task", str(), true),  field("suite", str(), true),
+    field("tests", ValueType::ListOf(str()), true),               field("repeat", integer()),
+    field("brief", boolean()),      field("disabled", boolean()),
 };
 
 // googletest.report: the listings of the rule's googletest.list jobs, of
@@ -93,7 +95,7 @@ std::int64_t getInt(const FieldValues& f, const std::string& name, std::int64_t 
     return v ? v->i : fallback;
 }
 
-// A test case's name in a file name: '%' and '/' percent-encoded.
+// A test suite's name in a file name: '%' and '/' percent-encoded.
 std::string fileName(const std::string& s) {
     std::string out;
     for (char ch : s) {
@@ -295,15 +297,15 @@ std::string ended(int exit_code) {
 }  // namespace
 
 bool IsPrimitive(const std::string& kind) {
-    return kind == "googletest.run" || kind == "googletest.list" || kind == "googletest.test" || kind == "googletest.report";
+    return kind == "googletest.run" || kind == "googletest.list" || kind == "googletest.suite" || kind == "googletest.report";
 }
 
-bool RunsProgram(const std::string& kind) { return kind == "googletest.run" || kind == "googletest.list" || kind == "googletest.test"; }
+bool RunsProgram(const std::string& kind) { return kind == "googletest.run" || kind == "googletest.list" || kind == "googletest.suite"; }
 
 const std::vector<FieldDecl>& Fields(const std::string& kind) {
     if (kind == "googletest.run") return runFields;
     if (kind == "googletest.list") return listFields;
-    if (kind == "googletest.test") return testFields;
+    if (kind == "googletest.suite") return suiteFields;
     if (kind == "googletest.report") return reportFields;
     return noFields;
 }
@@ -317,21 +319,21 @@ std::optional<FieldError> Check(const std::string& kind, const FieldValues& fiel
     if (const Value* v = get(fields, "seed"); v && (v->i < 0 || v->i > 99999)) {
         return FieldError{"seed", std::format("{} is {}, outside googletest's range: between 0 and 99999", name("seed"), v->i)};
     }
-    // Each test job runs one test case (CXX-008).
+    // The suites run as separate jobs in no fixed order (CXX-008).
     if (kind == "googletest.list") {
         if (getBool(fields, "shuffle")) {
-            return FieldError{"shuffle", std::format("{} = true can't be set where googletest.parallel = true: each job runs one test case, so "
-                                                     "there is no order to shuffle",
+            return FieldError{"shuffle", std::format("{} = true can't be set where googletest.parallel = true: the suites run as separate "
+                                                     "jobs in no fixed order",
                                                      name("shuffle"))};
         }
         if (getInt(fields, "seed", 0) != 0) {
-            return FieldError{"seed", std::format("{} = {} can't be set where googletest.parallel = true: each job runs one test case, so "
-                                                  "there is no order to shuffle",
+            return FieldError{"seed", std::format("{} = {} can't be set where googletest.parallel = true: the suites run as separate "
+                                                  "jobs in no fixed order",
                                                   name("seed"), getInt(fields, "seed", 0))};
         }
         if (getBool(fields, "fail_fast")) {
             return FieldError{"fail_fast", std::format("{} = true can't be set where googletest.parallel = true: the build failure policy "
-                                                       "already stops at the first failure (ENGINE-003)",
+                                                       "already stops at the first failed job (ENGINE-003)",
                                                        name("fail_fast"))};
         }
     }
@@ -341,12 +343,17 @@ std::optional<FieldError> Check(const std::string& kind, const FieldValues& fiel
 std::variant<Command, std::string> Translate(const std::string& kind, const FieldValues& f, const Context& ctx) {
     Command c;
     const Value program = withPlaceholder("", std::string("tool:") + ProgramTool);
-    if (kind == "googletest.test") {
-        std::string test = getString(f, "test");
-        std::string out = fileName(test) + ".xml";
+    if (kind == "googletest.suite") {
+        // Exactly the suite's listed test cases, by full name (CXX-008).
+        std::string filter;
+        if (const Value* tests = get(f, "tests")) {
+            for (const auto& t : tests->items) filter += (filter.empty() ? "" : ":") + t.Plain();
+        }
+        if (filter.empty()) return std::format("the googletest.suite job of the suite \"{}\" has no test case to run", getString(f, "suite"));
+        std::string out = fileName(getString(f, "suite")) + ".xml";
         c.outputs.push_back(out);
         c.run.push_back(program);
-        c.run.push_back(text("--gtest_filter=" + test));
+        c.run.push_back(text("--gtest_filter=" + filter));
         if (std::int64_t n = getInt(f, "repeat", 1); n != 1) c.run.push_back(text(std::format("--gtest_repeat={}", n)));
         if (getBool(f, "brief")) c.run.push_back(text("--gtest_brief=1"));
         if (getBool(f, "disabled")) c.run.push_back(text("--gtest_also_run_disabled_tests"));
@@ -385,7 +392,7 @@ std::variant<Command, std::string> Translate(const std::string& kind, const Fiel
     }
     if (kind == "googletest.report") {
         // Its program's listing, which Jolt replaces with the reports of the
-        // test jobs the listing creates (ADR-0004).
+        // suite jobs the listing creates (ADR-0004).
         for (const auto& l : f.at("listings").items) {
             if (l.text == t + listingExt) c.inputs.push_back(l);
         }
@@ -399,7 +406,7 @@ std::variant<Command, std::string> Translate(const std::string& kind, const Fiel
 }
 
 std::string ProgramTask(const dsl::DeclaredJob& job) {
-    if (job.kind == "googletest.test") {
+    if (job.kind == "googletest.suite") {
         auto it = job.fields.find("task");
         return it == job.fields.end() ? std::string() : it->second.Plain();
     }
@@ -472,7 +479,7 @@ std::optional<std::string> MergeReports(const std::vector<std::string>& reports,
     std::vector<Suite> suites;
     for (std::size_t k = 0; k < reports.size(); ++k) {
         auto parsed = ParseReport(reports[k]);
-        if (auto* e = std::get_if<std::string>(&parsed)) return std::format("the report of the test job {} can't be read: {}", k + 1, *e);
+        if (auto* e = std::get_if<std::string>(&parsed)) return std::format("the report of the suite job {} can't be read: {}", k + 1, *e);
         for (auto& s : std::get<std::vector<Suite>>(parsed)) {
             auto it = std::find_if(suites.begin(), suites.end(), [&](const Suite& x) { return x.name == s.name; });
             if (it == suites.end()) {
@@ -488,9 +495,11 @@ std::optional<std::string> MergeReports(const std::vector<std::string>& reports,
         }
     }
     std::int64_t failures = 0, disabled = 0, errors = 0;
+    std::size_t tests = 0;
     double time = 0;
     std::string body;
     for (const auto& s : suites) {
+        tests += s.cases.size();
         failures += s.failures;
         disabled += s.disabled;
         errors += s.errors;
@@ -501,7 +510,7 @@ std::optional<std::string> MergeReports(const std::vector<std::string>& reports,
         body += "  </testsuite>\n";
     }
     std::string out = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n";
-    out += std::format("<testsuites tests=\"{}\" failures=\"{}\" disabled=\"{}\" errors=\"{}\" time=\"{:.3f}\" name=\"AllTests\">\n", reports.size(),
+    out += std::format("<testsuites tests=\"{}\" failures=\"{}\" disabled=\"{}\" errors=\"{}\" time=\"{:.3f}\" name=\"AllTests\">\n", tests,
                        failures, disabled, errors, time);
     out += body;
     out += "</testsuites>\n";
@@ -516,37 +525,48 @@ std::variant<std::vector<cmake::native::CreatedJob>, std::string> CreatedJobs(co
     if (programIt == list.fields.end()) return std::format("{}: the list job has no program", list.id);
     const std::string task = ProgramTask(list);
     const bool disabled = getBool(list.fields, "disabled");
-    std::vector<cmake::native::CreatedJob> out;
+    // The listed test cases of each suite, by full name, in the listing's
+    // order; a suite whose test cases are all left out gets no job.
+    std::vector<std::pair<std::string, std::vector<std::string>>> suites;
     for (const auto& s : std::get<std::vector<Suite>>(parsed)) {
         for (const auto& c : s.cases) {
             if (Disabled(c) && !disabled) continue;
-            FieldValues f;
-            f["program"] = programIt->second;
-            f["task"] = Value::String(task);
-            f["test"] = Value::String(FullName(c));
-            for (const char* name : {"repeat", "brief", "disabled"}) {
-                if (auto it = list.fields.find(name); it != list.fields.end()) f[name] = it->second;
-            }
-            auto cmd = googletest::Translate("googletest.test", f, Context{});
-            if (auto* e = std::get_if<std::string>(&cmd)) return std::format("{}: {}", list.id, *e);
-            auto& command = std::get<Command>(cmd);
-            cmake::native::CreatedJob cj;
-            dsl::DeclaredJob& j = cj.job;
-            j.id = std::format("{}.{}", list.id, out.size());
-            j.kind = "googletest.test";
-            j.rule = list.rule;
-            j.file = list.file;
-            j.pos = list.pos;
-            j.tools = list.tools;
-            j.hosts = list.hosts;
-            j.inputs = std::move(command.inputs);
-            j.outputs = std::move(command.outputs);
-            j.run = std::move(command.run);
-            j.fields = std::move(f);
-            // Named by the program's task and the test case (ENGINE-006).
-            cj.label = task + " " + FullName(c);
-            out.push_back(std::move(cj));
+            auto it = std::find_if(suites.begin(), suites.end(), [&](const auto& x) { return x.first == s.name; });
+            if (it == suites.end()) it = suites.insert(suites.end(), {s.name, {}});
+            it->second.push_back(FullName(c));
         }
+    }
+    std::vector<cmake::native::CreatedJob> out;
+    for (const auto& [suite, tests] : suites) {
+        FieldValues f;
+        f["program"] = programIt->second;
+        f["task"] = Value::String(task);
+        f["suite"] = Value::String(suite);
+        std::vector<Value> names;
+        for (const auto& t : tests) names.push_back(Value::String(t));
+        f["tests"] = Value::List(std::move(names));
+        for (const char* name : {"repeat", "brief", "disabled"}) {
+            if (auto it = list.fields.find(name); it != list.fields.end()) f[name] = it->second;
+        }
+        auto cmd = googletest::Translate("googletest.suite", f, Context{});
+        if (auto* e = std::get_if<std::string>(&cmd)) return std::format("{}: {}", list.id, *e);
+        auto& command = std::get<Command>(cmd);
+        cmake::native::CreatedJob cj;
+        dsl::DeclaredJob& j = cj.job;
+        j.id = std::format("{}.{}", list.id, out.size());
+        j.kind = "googletest.suite";
+        j.rule = list.rule;
+        j.file = list.file;
+        j.pos = list.pos;
+        j.tools = list.tools;
+        j.hosts = list.hosts;
+        j.inputs = std::move(command.inputs);
+        j.outputs = std::move(command.outputs);
+        j.run = std::move(command.run);
+        j.fields = std::move(f);
+        // Named by the program's task and the suite (ENGINE-006).
+        cj.label = task + " " + suite;
+        out.push_back(std::move(cj));
     }
     return out;
 }
