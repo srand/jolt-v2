@@ -39,6 +39,12 @@
         "path": "./syntaxes/jolt.tmLanguage.json"
       }
     ],
+    "configurationDefaults": {
+      "[jolt]": {
+        "editor.formatOnSave": true,
+        "editor.defaultFormatter": "jolt.jolt"
+      }
+    },
     "configuration": {
       "title": "Jolt",
       "properties": {

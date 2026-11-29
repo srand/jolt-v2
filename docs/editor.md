@@ -48,4 +48,6 @@ npx @vscode/vsce package
 code --install-extension jolt-0.1.0.vsix
 ```
 
-Turn on format on save for these files to keep recipes canonical.
+The extension formats these files with `jolt fmt` every time they are saved,
+so recipes stay canonical. To turn that off, set `editor.formatOnSave` to
+`false` for the `[jolt]` language in your settings.
