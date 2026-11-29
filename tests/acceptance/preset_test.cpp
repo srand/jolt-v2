@@ -257,3 +257,70 @@ TEST_F(PresetTest, DSL020_APresetInATasksSwitchAppliesWhereTheCaseDoes) {
     ASSERT_EQ(r.exit_code, 0) << errors(r);
     EXPECT_EQ(compileField(r, "s@linux-amd64-gcc", "a.cpp", "std").Plain(), "c++26");
 }
+
+TEST_F(PresetTest, DSL020_S11_APresetInAUseBlockAppliesToThatRuleOnly) {
+    write("jolt.build", "preset jolt.std {\n  cxx.std = \"c++26\"\n}\n\n"
+                        "task app {\n  use rule.cxx.library {\n    use preset.jolt.std\n    sources = [\"a.cpp\"]\n  }\n"
+                        "  use rule.cxx.executable { sources = [\"main.cpp\"] }\n}\n");
+    auto r = evaluate({"app"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    EXPECT_EQ(compileField(r, "app@linux-amd64-gcc", "a.cpp", "std").Plain(), "c++26");
+    EXPECT_EQ(compileField(r, "app@linux-amd64-gcc", "main.cpp", "std").Plain(), "c++20");
+}
+
+TEST_F(PresetTest, DSL020_S12_APresetValueOfAnotherFamilyIsIgnoredInAUseBlock) {
+    write("jolt.build", "preset mixed {\n  cxx.std      = \"c++26\"\n  cmake.shared = true\n}\n\n"
+                        "task jolt.lib {\n  use rule.cxx.library {\n    use preset.mixed\n    sources = [\"a.cpp\"]\n  }\n}\n");
+    auto r = evaluate({"jolt.lib"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    EXPECT_EQ(compileField(r, "jolt.lib@linux-amd64-gcc", "a.cpp", "std").Plain(), "c++26");
+}
+
+// A use block's presets apply as if written first in the block: after the
+// task-scope values it inherits, in the order of its use preset lines, and
+// before its own assignments (DSL-020).
+TEST_F(PresetTest, DSL020_APresetInAUseBlockComesBeforeTheBlocksOwnAssignments) {
+    write("jolt.build", "preset b {\n  cxx.flags += [\"-B\"]\n\n  cxx.std = \"c++23\"\n}\n\npreset c {\n  cxx.flags += [\"-C\"]\n}\n\n"
+                        "task jolt.lib {\n  cxx.flags = [\"-A\"]\n\n  cxx.std = \"c++17\"\n\n"
+                        "  use rule.cxx.library {\n    use preset.b\n    use preset.c\n    sources = [\"a.cpp\"]\n\n    flags += [\"-D\"]\n  }\n}\n");
+    auto r = evaluate({"jolt.lib"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    EXPECT_EQ(compileField(r, "jolt.lib@linux-amd64-gcc", "a.cpp", "std").Plain(), "c++23");
+    EXPECT_EQ(strings(compileField(r, "jolt.lib@linux-amd64-gcc", "a.cpp", "flags")), (std::vector<std::string>{"-A", "-B", "-C", "-D"}));
+    write("jolt.build", "preset b {\n  cxx.std = \"c++23\"\n}\n\n"
+                        "task jolt.lib {\n  use rule.cxx.library {\n    use preset.b\n    sources = [\"a.cpp\"]\n    std     = \"c++17\"\n  }\n}\n");
+    auto o = evaluate({"jolt.lib"});
+    ASSERT_EQ(o.exit_code, 0) << errors(o);
+    EXPECT_EQ(compileField(o, "jolt.lib@linux-amd64-gcc", "a.cpp", "std").Plain(), "c++17");
+}
+
+// With nothing inherited, a preset's += in a use block appends to the
+// param's default, as the block's own += does (DSL-020, DSL-008).
+TEST_F(PresetTest, DSL020_APresetsPlusEqualsInAUseBlockAppendsToTheDefault) {
+    write("rules/demo.rules", "rule demo.opt {\n  param flags: list<string> = [\"-O1\"]\n"
+                              "  job {\n    outputs = [\"o\"]\n    run     = [\"cc\"] + flags\n  }\n}\n");
+    write("jolt.build", "preset p {\n  demo.flags += [\"-g\"]\n}\n\n"
+                        "task t {\n  demo.flags = [\"-O3\"]\n  use rule.demo.opt {\n    inherit none\n    use preset.p\n  }\n}\n");
+    auto r = evaluate({"t"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    std::vector<std::string> run;
+    for (const auto& i : r.instances) {
+        for (const auto& j : i.jobs) {
+            for (const auto& a : j.run) run.push_back(a.Plain());
+        }
+    }
+    EXPECT_EQ(run, (std::vector<std::string>{"cc", "-O1", "-g"}));
+}
+
+// A per_file param's per-file value keeps the block's preset values before
+// the block's own assignments (DSL-020, DSL-012).
+TEST_F(PresetTest, DSL020_APresetInAUseBlockAppliesToEachSourcesPerFileValue) {
+    write("b.cpp", "int b() { return 2; }\n");
+    write("jolt.build", "preset p {\n  cxx.defines = [\"P\"]\n}\n\n"
+                        "task jolt.lib {\n  use rule.cxx.library {\n    use preset.p\n    sources = [\"a.cpp\", \"b.cpp\"]\n\n    defines += cxx.defines\n  }\n\n"
+                        "  cxx.defines = [\"T\"]\n\n  file \"a.cpp\" {\n    cxx.defines += [\"F\"]\n  }\n}\n");
+    auto r = evaluate({"jolt.lib"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    EXPECT_EQ(strings(compileField(r, "jolt.lib@linux-amd64-gcc", "a.cpp", "defines")), (std::vector<std::string>{"P", "T", "F"}));
+    EXPECT_EQ(strings(compileField(r, "jolt.lib@linux-amd64-gcc", "b.cpp", "defines")), (std::vector<std::string>{"P", "T"}));
+}
