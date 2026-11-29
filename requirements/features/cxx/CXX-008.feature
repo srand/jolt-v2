@@ -1,8 +1,8 @@
 @CXX-008
-Feature: Run each googletest test case as its own job, from a job that lists them
+Feature: Run each googletest test suite as its own job, from a job that lists them
   As a developer or CI pipeline with a large googletest program
-  I want its test cases to run as separate jobs
-  So that they run side by side and only a failed one runs again
+  I want its test suites to run as separate jobs
+  So that they run side by side and only the suite of a failed test runs again
 
   Background:
     Given the task "lib.tests" uses rule.cxx.executable and links googletest
@@ -21,11 +21,12 @@ Feature: Run each googletest test case as its own job, from a job that lists the
       """
 
   @CXX-008-S01
-  Scenario: A listing job creates one job per test case
+  Scenario: A listing job creates one job per test suite
     When the user runs "jolt build unittests:parallel=true"
     Then one googletest.list job runs the program of "lib.tests" with --gtest_list_tests
-    And it creates the googletest.test jobs "Parser.Empty", "Parser.Nested" and "Lexer.Numbers", and none for "Lexer.DISABLED_Unicode"
-    And each googletest.test job runs the program with --gtest_filter set to its test case
+    And it creates the googletest.suite jobs "Parser" and "Lexer"
+    And the "Parser" job runs the program with --gtest_filter=Parser.Empty:Parser.Nested
+    And the "Lexer" job runs the program with --gtest_filter=Lexer.Numbers, without "Lexer.DISABLED_Unicode"
     And the build succeeds
 
   @CXX-008-S02
@@ -35,29 +36,29 @@ Feature: Run each googletest test case as its own job, from a job that lists the
     And "lib.tests.xml" holds the 3 test cases "Parser.Empty", "Parser.Nested" and "Lexer.Numbers"
 
   @CXX-008-S03
-  Scenario: The filter selects which test cases get jobs
+  Scenario: The filter selects which suites get jobs
     When the user runs "jolt build unittests:parallel=true:filter='Parser*'"
-    Then googletest.test jobs are created for "Parser.Empty" and "Parser.Nested" only
+    Then only the googletest.suite job "Parser" is created, and it runs "Parser.Empty" and "Parser.Nested"
 
   @CXX-008-S04
-  Scenario: A failed test case is named by its job
+  Scenario: A failed test case is named with its suite job
     Given "Parser.Nested" fails
     When the user runs "jolt build unittests:parallel=true"
-    Then the googletest.test job "Parser.Nested" fails and its line is followed by the program's output
-    And the build's error names "unittests", "lib.tests" and "Parser.Nested"
+    Then the googletest.suite job "Parser" fails and its line is followed by the program's output
+    And the build's error names "unittests", "lib.tests", "Parser" and "Parser.Nested"
     And the report artifact isn't published
 
   @CXX-008-S05
-  Scenario: Repeating the build runs only the test case that failed
-    Given "jolt build unittests:parallel=true" failed only because "Parser.Nested" failed, after the other 2 test jobs succeeded
+  Scenario: Repeating the build runs only the suite of the test case that failed
+    Given "jolt build unittests:parallel=true" failed only because "Parser.Nested" failed, after the suite job "Lexer" succeeded
     When the user runs "jolt build unittests:parallel=true" again with the same program
-    Then the googletest.list job and the test jobs "Parser.Empty" and "Lexer.Numbers" are found in the cache
-    And only the googletest.test job "Parser.Nested" runs
+    Then the googletest.list job and the suite job "Lexer" are found in the cache
+    And only the googletest.suite job "Parser" runs
 
   @CXX-008-S06
   Scenario: A filter that matches no test case creates no test job
     When the user runs "jolt build unittests:parallel=true:filter='Nothing*'"
-    Then no googletest.test job is created
+    Then no googletest.suite job is created
     And "lib.tests.xml" holds no test case
     And the build succeeds
 
@@ -74,7 +75,14 @@ Feature: Run each googletest test case as its own job, from a job that lists the
     Then the googletest.list job fails with an error naming "lib.tests" and exit status 1
 
   @CXX-008-S09
-  Scenario: Test jobs run side by side
+  Scenario: Suite jobs run side by side
     Given the build may use 4 CPUs
     When the user runs "jolt build unittests:parallel=true"
-    Then the googletest.test jobs of "Parser.Empty", "Parser.Nested" and "Lexer.Numbers" can be running at the same time
+    Then the googletest.suite jobs "Parser" and "Lexer" can be running at the same time
+
+  @CXX-008-S10
+  Scenario: A filter across suites runs only the matching cases of each suite
+    When the user runs "jolt build unittests:parallel=true:filter='*.Empty:*.Numbers'"
+    Then the googletest.suite job "Parser" runs the program with --gtest_filter=Parser.Empty
+    And the googletest.suite job "Lexer" runs the program with --gtest_filter=Lexer.Numbers
+    And "lib.tests.xml" holds the 2 test cases "Parser.Empty" and "Lexer.Numbers"
