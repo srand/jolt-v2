@@ -64,7 +64,12 @@ nix-shell --run 'artifacts/jolt/bin/jolt build jolt.cli jolt.tests'
 nix-shell --run .jolt/out/linux-amd64-gcc/jolt.tests/bin/jolt.tests
 nix-shell --run 'artifacts/jolt/bin/jolt build jolt.verify'   # the unit tests as a sandboxed job
 nix-shell --run "artifacts/jolt/bin/jolt build jolt.verify:filter='DSL001*'"
+nix-shell --run 'artifacts/jolt/bin/jolt build -j 4 jolt.verify'   # at most 4 CPUs for this build (ENGINE-005)
 ```
+
+`-j <n>` (`--jobs`) limits one build's jobs on this machine to n CPUs, on
+top of the machine-wide CPU limit; use it to keep a build from taking the
+whole machine when others share it.
 
 `jolt.verify` runs the test program with `rule.googletest.run` (CXX-007)
 in a job's sandbox, and leaves its JUnit report in
