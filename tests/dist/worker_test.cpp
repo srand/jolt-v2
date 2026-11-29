@@ -16,6 +16,7 @@
 #include "dist/worker_config.hpp"
 #include "dist/worker_toolchains.hpp"
 #include "engine/execute.hpp"
+#include "ident/run.hpp"
 #include "sandbox/helper.hpp"
 #include "sec/client.hpp"
 #include "sec/testcert.hpp"
@@ -31,6 +32,7 @@
 
 #include <gtest/gtest.h>
 
+#include <chrono>
 #include <cstdlib>
 #include <filesystem>
 #include <format>
@@ -453,7 +455,12 @@ protected:
         d.execution = ExecutionOf(req);
         d.execution.input_tree = tree.root;
         d.execution.dependencies = std::move(deps);
-        if (nix) d.nix_environment = nix->identity;
+        // As the client describes it (DIST-005): with the environment, and
+        // nix_toolchain if its toolchain is the environment's Nix toolchain.
+        if (nix) {
+            d.nix_environment = nix->identity;
+            d.nix_toolchain = r.nix_toolchain;
+        }
         out.desc = ToWire(d);
         out.fingerprint = r.fingerprint;
         return out;
@@ -896,6 +903,27 @@ TEST_F(WorkerTest, DIST001_S15_AWorkerThatCantUploadReturnsTheJobToReady) {
 
 // ---------------------------------------------------------------- DIST-005
 
+TEST(WorkerDIST005, S14_AFlaggedJobWhoseIdentityIsntTheEnvironmentsNixToolchainNamesBothIdentities) {
+    jolt::ident::Digest wanted{}, env{}, has{};
+    wanted.fill(0xaa);
+    env.fill(0xee);
+    has.fill(0xbb);
+    WorkerToolchain t;
+    t.kind = "gcc";
+    t.version = "16.2.0";
+    t.path = "/nix/store/0123-gcc-wrapper-16.2.0/bin/g++";
+    t.identity = has;
+    auto e = NixToolchainMismatch("lib cxx.compile lib/a.o", wanted, env, {t});
+    EXPECT_TRUE(e.starts_with("lib cxx.compile lib/a.o: ")) << e;
+    EXPECT_NE(e.find(jolt::ident::Hex(wanted)), std::string::npos) << e;
+    EXPECT_NE(e.find(jolt::ident::Hex(has)), std::string::npos) << e;
+    EXPECT_NE(e.find(jolt::ident::Hex(env)), std::string::npos) << e;
+    EXPECT_NE(e.find("gcc 16.2.0"), std::string::npos) << e;
+    auto none = NixToolchainMismatch("j", wanted, env, {});
+    EXPECT_NE(none.find("has no Nix toolchain"), std::string::npos) << none;
+    EXPECT_NE(none.find(jolt::ident::Hex(wanted)), std::string::npos) << none;
+}
+
 TEST_F(WorkerTest, DIST005_S01_AWorkerResolvesHostProgramsThroughTheExportedPathNotItsOwn) {
     // A host program that only the exported PATH has: "nixsh", a link to
     // the sh of this Nix shell, in a directory that isn't on the worker's
@@ -921,7 +949,7 @@ TEST_F(WorkerTest, DIST005_S01_AWorkerResolvesHostProgramsThroughTheExportedPath
     o.path = "";
     o.has_nix = true;  // the machine's store, through nix-store
     auto w = startWorker(gccToolchain() + "  id = \"w1\"\n", o);
-    ASSERT_TRUE(eventually([&] { return schedLog.has("worker w1 registered"); })) << schedLog.str();
+    ASSERT_TRUE(eventually([&] { return schedLog.has("worker w1 registered"); })) << schedLog.str() << w->log->str();
     BuildClient c(schedAddr, ciToken);
     c.open(buildId('n'), nix.get());
     ASSERT_FALSE(c.identity().empty());
@@ -937,10 +965,207 @@ TEST_F(WorkerTest, DIST005_S01_AWorkerResolvesHostProgramsThroughTheExportedPath
     EXPECT_EQ("/nix/store/" + inf.store_hosts[0].second.store_path + "/" + inf.store_hosts[0].second.path, fs::canonical(*sh).string());
     c.submit(1, job.desc);
     auto f = c.finished(1);
-    ASSERT_TRUE(f);
+    ASSERT_TRUE(f) << w->log->str() << schedLog.str();
     EXPECT_EQ(f->State, pb::JobState::SUCCEEDED) << std::string(f->Error.view()) << w->log->str();
     EXPECT_EQ(text(f->Fingerprint), std::string(reinterpret_cast<const char*>(job.fingerprint.data()), 32));
     EXPECT_TRUE(w->log->has("prepared the Nix environment")) << w->log->str();
     // Its registration and heartbeats report the store paths it roots.
     EXPECT_TRUE(eventually([&] { return !w->started->has_nix || fs::exists(base / "worker-cache" / "worker" / "nix-roots"); }));
+}
+
+TEST_F(WorkerTest, DIST005_S14_AFlaggedJobWhoseIdentityIsntTheEnvironmentsNixToolchainFailsAtStaging) {
+    const char* path = std::getenv("PATH");
+    auto sh = jolt::ident::FindOnPath("sh", path ? path : "");
+    std::error_code ec;
+    if (!std::getenv("IN_NIX_SHELL") || !sh || !fs::canonical(*sh, ec).string().starts_with("/nix/store/") || !jolt::testing::OnPath("nix-store") ||
+        !fs::canonical(gcc, ec).string().starts_with("/nix/store/")) {
+        GTEST_SKIP() << "the test program doesn't run in a Nix shell with sh and gcc from it";
+    }
+    fs::path bin = base / "env-bin";
+    fs::create_directories(bin);
+    fs::create_symlink(*sh, bin / "nixsh");
+    auto found = jolt::ident::DiscoverNixEnvironment({{"IN_NIX_SHELL", "impure"}, {"PATH", bin.string() + ":" + (path ? path : "")}}, "linux", "amd64");
+    ASSERT_TRUE(std::holds_alternative<std::optional<jolt::ident::NixEnvironment>>(found)) << std::get<std::string>(found);
+    nix = std::make_shared<const jolt::ident::NixEnvironment>(*std::get<std::optional<jolt::ident::NixEnvironment>>(found));
+    hosts = {"nixsh"};
+    identify();
+    startScheduler();
+    jolt::cli::WorkerCliOptions o;
+    o.path = "";
+    o.has_nix = true;
+    auto w = startWorker(gccToolchain() + "  id = \"w1\"\n", o);
+    ASSERT_TRUE(eventually([&] { return schedLog.has("worker w1 registered"); })) << schedLog.str() << w->log->str();
+    BuildClient c(schedAddr, ciToken);
+    c.open(buildId('m'), nix.get());
+    write("lib/in.txt", "hello\n");
+    auto job = describe("lib job out.txt", {"lib/in.txt"}, {txt("nixsh"), txt("-c"), txt("read l < \"$0\"; echo \"$l!\" > \"$1\""), wsPath("lib/in.txt"), outFile("out.txt")},
+                        {"out.txt"});
+    ASSERT_TRUE(job.desc.NixToolchain) << "its toolchain is the environment's Nix toolchain";
+    // Flagged, but with an identity that isn't the environment's.
+    std::string wanted(32, '\x5a');
+    job.desc.Influences->Toolchain = bytes(wanted);
+    c.submit(1, job.desc);
+    auto f = c.finished(1);
+    ASSERT_TRUE(f) << w->log->str() << schedLog.str();
+    EXPECT_EQ(f->State, pb::JobState::FAILED) << w->log->str();
+    std::string err(f->Error.view());
+    jolt::ident::Digest wd{};
+    std::copy(wanted.begin(), wanted.end(), wd.begin());
+    EXPECT_NE(err.find("lib job out.txt"), std::string::npos) << err;
+    EXPECT_NE(err.find(jolt::ident::Hex(wd)), std::string::npos) << err;
+    EXPECT_NE(err.find(jolt::ident::Hex(nix->identity)), std::string::npos) << err;
+    EXPECT_NE(err.find("whose Nix toolchain is gcc"), std::string::npos) << err;
+}
+
+// ---- DIST-005 integration: a real Nix binary cache and the real /nix/store
+//
+// A store path that only a throwaway file:// binary cache holds: a file
+// the test adds to the store, copies with its closure into the cache,
+// signed with a throwaway key, and deletes from the store again. The
+// worker, with nix_caches naming only that cache and its real
+// SystemNixStore, realises it into /nix/store when it prepares the
+// environment, and roots it. The worker passes the caches as substituters
+// (DIST-002) and no keys: the cache's key is trusted through the Nix
+// configuration, here NIX_CONFIG's extra-trusted-public-keys, as a
+// deployment would list it among trusted-public-keys (docs/workers.md).
+// The daemon accepts substituters and keys from a client only if it trusts
+// the user (trusted-users).
+
+namespace {
+
+// nix-store or nix (next to the nix-store on PATH) with args: its output,
+// or nothing, with what it printed in failed.
+std::optional<std::string> nixRun(const std::string& program, const std::vector<std::string>& args, std::string* failed = nullptr) {
+    auto store = jolt::testing::OnPath("nix-store");
+    if (!store) return std::nullopt;
+    std::error_code ec;
+    fs::path exe = program == "nix-store" ? *store : fs::canonical(*store, ec).parent_path() / program;
+    std::vector<std::string> argv = {exe.string()};
+    argv.insert(argv.end(), args.begin(), args.end());
+    jolt::ident::OutputOptions o;
+    o.failed_output = failed;
+    o.with_stderr = failed != nullptr;
+    return jolt::ident::Output(argv, o);
+}
+
+}  // namespace
+
+TEST_F(WorkerTest, DIST005_S02_AWorkerRealisesTheEnvironmentFromARealNixBinaryCacheOncePerWorker) {
+    const char* path = std::getenv("PATH");
+    auto sh = jolt::ident::FindOnPath("sh", path ? path : "");
+    std::error_code ec;
+    if (!jolt::testing::OnPath("nix-store") || !fs::is_directory("/nix/store", ec)) GTEST_SKIP() << "there is no Nix on this machine";
+    std::string why;
+    auto info = nixRun("nix", {"--extra-experimental-features", "nix-command", "store", "info"}, &why);
+    if (!info || info->find("Trusted: 1") == std::string::npos) {
+        GTEST_SKIP() << "the Nix daemon doesn't trust this user, so it ignores the worker's substituters: add the user to trusted-users "
+                        "in /etc/nix/nix.conf and restart nix-daemon (nix store info: "
+                     << (info ? *info : why) << ")";
+    }
+    ASSERT_TRUE(sh && fs::canonical(*sh, ec).string().starts_with("/nix/store/")) << "sh isn't from the Nix store";
+
+    // ---- the throwaway binary cache, with a store path nothing else roots
+    fs::path cacheDir = base / "nix-cache";
+    fs::create_directories(cacheDir);
+    std::string keyName = std::format("jolt-test-{}", ::getpid());
+    ASSERT_TRUE(nixRun("nix-store", {"--generate-binary-cache-key", keyName, (base / "key.sec").string(), (base / "key.pub").string()}, &why)) << why;
+    std::string pub;
+    std::getline(std::ifstream(base / "key.pub"), pub);
+    fs::path payloadFile = base / "jolt-dist005-payload.txt";
+    std::ofstream(payloadFile) << std::format("jolt DIST-005 integration {} {}\n", ::getpid(), std::chrono::system_clock::now().time_since_epoch().count());
+    auto added = nixRun("nix-store", {"--add", payloadFile.string()}, &why);
+    ASSERT_TRUE(added) << why;
+    std::string payload = added->substr(0, added->find_last_not_of("\n") + 1);
+    ASSERT_TRUE(payload.starts_with("/nix/store/")) << payload;
+    const std::string payloadName = payload.substr(11);
+    fs::path rootsDir = base / "worker-cache" / "worker" / "nix-roots";
+    struct Cleanup {
+        fs::path roots;
+        std::string path;
+        ~Cleanup() {
+            std::error_code e;
+            for (auto it = fs::directory_iterator(roots, e); !e && it != fs::directory_iterator(); it.increment(e)) {
+                std::error_code le;
+                if (fs::read_symlink(it->path(), le) == fs::path(path)) fs::remove(it->path(), le);
+            }
+            nixRun("nix-store", {"--delete", path});
+        }
+    } cleanup{rootsDir, payload};
+    ASSERT_TRUE(nixRun("nix", {"--extra-experimental-features", "nix-command", "copy", "--to",
+                               std::format("file://{}?compression=none&secret-key={}", cacheDir.string(), (base / "key.sec").string()), payload},
+                       &why))
+        << why;
+    ASSERT_TRUE(fs::exists(cacheDir / (payloadName.substr(0, 32) + ".narinfo"))) << "the cache holds it";
+
+    // ---- the build's Nix environment names it, and sh
+    fs::path bin = base / "env-bin";
+    fs::create_directories(bin);
+    fs::create_symlink(*sh, bin / "nixsh");
+    auto found = jolt::ident::DiscoverNixEnvironment(
+        {{"IN_NIX_SHELL", "impure"}, {"PATH", bin.string() + ":" + (path ? path : "")}, {"JOLT_TEST_PAYLOAD", payload}}, "linux", "amd64");
+    ASSERT_TRUE(std::holds_alternative<std::optional<jolt::ident::NixEnvironment>>(found)) << std::get<std::string>(found);
+    nix = std::make_shared<const jolt::ident::NixEnvironment>(*std::get<std::optional<jolt::ident::NixEnvironment>>(found));
+    ASSERT_TRUE(nix->Holds(payloadName));
+    hosts = {"nixsh"};
+
+    // ---- gone from the store: only the cache has it
+    ASSERT_TRUE(nixRun("nix-store", {"--delete", payload}, &why)) << why;
+    ASSERT_FALSE(fs::exists(payload));
+
+    // The cache's key, trusted through the Nix configuration of the
+    // worker's process (and of nothing else once the test is done).
+    const char* oldConfig = std::getenv("NIX_CONFIG");
+    std::string savedConfig = oldConfig ? oldConfig : "";
+    ::setenv("NIX_CONFIG", (savedConfig + (savedConfig.empty() ? "" : "\n") + "extra-trusted-public-keys = " + pub).c_str(), 1);
+    struct RestoreConfig {
+        bool had;
+        std::string value;
+        ~RestoreConfig() {
+            if (had) ::setenv("NIX_CONFIG", value.c_str(), 1);
+            else ::unsetenv("NIX_CONFIG");
+        }
+    } restore{oldConfig != nullptr, savedConfig};
+
+    identify();
+    startScheduler();
+    jolt::cli::WorkerCliOptions o;
+    o.path = "";
+    o.has_nix = true;  // the real SystemNixStore: o.nix_store is unset
+    auto w = startWorker(gccToolchain() + "  id = \"w1\"\n" + std::format("  nix_caches = [\"file://{}\"]\n", cacheDir.string()), o);
+    ASSERT_TRUE(eventually([&] { return schedLog.has("worker w1 registered"); })) << schedLog.str() << w->log->str();
+    ASSERT_EQ(w->started->nix_caches, std::vector<std::string>{"file://" + cacheDir.string()});
+    ASSERT_FALSE(w->started->nix_store) << "no fake store";
+    BuildClient c(schedAddr, ciToken);
+    c.open(buildId('i'), nix.get());
+    ASSERT_FALSE(c.identity().empty());
+    write("lib/in.txt", "hello\n");
+    auto first = describe("lib job out.txt", {"lib/in.txt"}, {txt("nixsh"), txt("-c"), txt("read l < \"$0\"; echo \"$l!\" > \"$1\""), wsPath("lib/in.txt"), outFile("out.txt")},
+                          {"out.txt"});
+    c.submit(1, first.desc);
+    auto f1 = c.finished(1);
+    ASSERT_TRUE(f1) << w->log->str() << schedLog.str();
+    EXPECT_EQ(f1->State, pb::JobState::SUCCEEDED) << std::string(f1->Error.view()) << w->log->str();
+    // Realised from the cache into the real store, and rooted by the worker.
+    EXPECT_TRUE(fs::exists(payload)) << w->log->str();
+    EXPECT_TRUE(nixRun("nix-store", {"--check-validity", payload}, &why)) << why;
+    bool rooted = false;
+    for (auto it = fs::directory_iterator(rootsDir, ec); !ec && it != fs::directory_iterator(); it.increment(ec)) {
+        std::error_code le;
+        rooted = rooted || fs::read_symlink(it->path(), le) == fs::path(payload);
+    }
+    EXPECT_TRUE(rooted) << "a root of the worker's in " << rootsDir;
+    EXPECT_TRUE(w->log->has("prepared the Nix environment")) << w->log->str();
+    EXPECT_TRUE(w->log->has("realised 1 store paths")) << w->log->str();
+    // Once per worker: a second job that needs it realises nothing.
+    write("lib/in2.txt", "again\n");
+    auto second = describe("lib job out2.txt", {"lib/in2.txt"},
+                           {txt("nixsh"), txt("-c"), txt("read l < \"$0\"; echo \"$l!\" > \"$1\""), wsPath("lib/in2.txt"), outFile("out2.txt")}, {"out2.txt"});
+    c.submit(2, second.desc);
+    auto f2 = c.finished(2);
+    ASSERT_TRUE(f2) << w->log->str();
+    EXPECT_EQ(f2->State, pb::JobState::SUCCEEDED) << std::string(f2->Error.view()) << w->log->str();
+    std::string log = w->log->str();
+    std::size_t n = 0;
+    for (std::size_t at = 0; (at = log.find("prepared the Nix environment", at)) != std::string::npos; ++at) ++n;
+    EXPECT_EQ(n, 1u) << log;
 }

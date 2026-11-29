@@ -389,3 +389,19 @@ TEST(WireDIST005, TheNixEnvironmentAndTheJobsNeedForItGoThroughTheWire) {
     desc.nix_environment.reset();
     EXPECT_EQ(ToWire(desc).NixEnvironment.size(), 0u);
 }
+
+TEST(WireDIST005, S14_TheNixToolchainFlagGoesThroughTheWire) {
+    Description desc;
+    desc.name = "lib cxx.compile lib/a.o";
+    desc.influences = rich();
+    desc.nix_environment = ident::Digest{};
+    desc.nix_environment->fill(0x0e);
+    EXPECT_FALSE(ToWire(desc).NixToolchain);
+    desc.nix_toolchain = true;
+    auto wire = ToWire(desc);
+    EXPECT_TRUE(wire.NixToolchain);
+    auto back = FromWire(wire);
+    ASSERT_TRUE(std::holds_alternative<Description>(back)) << std::get<std::string>(back);
+    EXPECT_TRUE(std::get<Description>(back).nix_toolchain);
+    EXPECT_EQ(std::get<Description>(back).nix_environment, desc.nix_environment);
+}

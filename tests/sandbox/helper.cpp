@@ -246,6 +246,11 @@ int run(const std::vector<std::string>& a) {
 }  // namespace
 
 std::optional<int> HelperMain(int argc, char** argv) {
+    // As "nix-store": one that fails, for DIST-005's error (S13).
+    if (argc >= 1 && fs::path(argv[0]).filename() == "nix-store") {
+        std::cerr << "error: fake nix-store failure\nsecond line\n";
+        return 3;
+    }
     if (argc < 2 || std::strcmp(argv[1], helperArg) != 0) return std::nullopt;
     std::vector<std::string> a(argv + 2, argv + argc);
     int code = run(a);

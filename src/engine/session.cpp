@@ -280,13 +280,15 @@ public:
             [this](const std::string& text) { emit(0, text); }, [this](const std::string& line) { emit(2, line + "\n"); });
         if (inspect_) executor_->KeepIndexUnchanged();  // ENGINE-009
         executor_->SetHttp(opts_.http);                   // DOWNLOAD-001
-        // The build's Nix environment, in a Nix shell (DIST-005).
-        {
+        // The build's Nix environment, in a Nix shell (DIST-005); jolt list
+        // computes no fingerprints and needs none.
+        if (!list_) {
             auto nix = ident::DiscoverNixEnvironment(opts_.environment ? *opts_.environment : ident::ProcessEnvironment(), machineOs(), machineArch());
-            // Without a working nix-store the build has none, as outside a Nix
-            // shell: identities by content (an open question of DIST-005).
-            if (auto* e = std::get_if<std::string>(&nix)) emit(2, *e + "; the build has no Nix environment\n");
-            else if (auto& n = std::get<std::optional<ident::NixEnvironment>>(nix)) {
+            // Without a working nix-store the build fails before it starts,
+            // local or remote: it never runs without its Nix environment
+            // (DIST-005; exit code 2, ENGINE-003).
+            if (auto* e = std::get_if<std::string>(&nix)) return early(2, *e);
+            if (auto& n = std::get<std::optional<ident::NixEnvironment>>(nix)) {
                 nix_ = std::make_shared<const ident::NixEnvironment>(std::move(*n));
                 executor_->SetNixEnvironment(nix_);
             }
@@ -1008,6 +1010,9 @@ private:
                                    desc.arch, nix_->os, nix_->arch);
             }
             desc.nix_environment = nix_->identity;
+            // Its toolchain is the environment's Nix toolchain, which the
+            // scheduler didn't choose (JobDescription.nix_toolchain).
+            desc.nix_toolchain = r.nix_toolchain;
         }
         desc.execution = dist::ExecutionOf(req);
         // Its host programs' dirs, as their definitions give them (DSL-015).

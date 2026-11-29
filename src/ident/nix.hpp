@@ -9,6 +9,7 @@
 #include <filesystem>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -68,10 +69,18 @@ EnvVars NixShellVariables(const EnvVars& env);
 // (contracts/scheduler.proto NixEnvironment.identity).
 Digest NixEnvironmentIdentity(const NixEnvironment& e);
 
+// Why a program failed, from its wait status (-1 if it couldn't be
+// started) and its output: "exited with status 1: <first line of output>",
+// "was killed by signal 9", and so on (DIST-005).
+std::string ExitReason(int wait_status, std::string_view output);
+
 // The build's Nix environment, from the client's environment env: nothing
 // without IN_NIX_SHELL; its closure from nix-store --query --requisites and
-// each store path's NAR size from nix-store --query --size. Computed once
-// per process for the same environment. An error names nix-store.
+// each store path's NAR size from nix-store --query --size, with the
+// nix-store of env's PATH. Computed once per process for the same
+// environment. An error, which fails the build (DIST-005), names nix-store
+// and the reason: not found on PATH, or its exit status and first line of
+// output.
 std::variant<std::optional<NixEnvironment>, std::string> DiscoverNixEnvironment(const EnvVars& env, const std::string& os, const std::string& arch);
 
 struct NixToolchain {

@@ -1,5 +1,6 @@
 // Toolchains from a Nix shell (CXX-005): the parts that don't need Nix.
 #include "ident/nix.hpp"
+#include "sandbox/helper.hpp"
 
 #include <gtest/gtest.h>
 
@@ -135,7 +136,11 @@ TEST(DIST005, ABuildInANixShellHasTheClosureOfItsStorePaths) {
     if (!sh || !fs::canonical(*sh, ec).string().starts_with("/nix/store/")) GTEST_SKIP() << "sh isn't in a Nix store on this machine";
     std::string real = fs::canonical(*sh, ec).string();
     std::string top = real.substr(0, real.find('/', 11));
-    auto got = DiscoverNixEnvironment({{"IN_NIX_SHELL", "impure"}, {"PATH", top + "/bin"}, {"HOME", "/home/x"}}, "linux", "amd64");
+    // nix-store must be on the client's PATH too (DIST-005).
+    auto nixStore = FindOnPath("nix-store", path ? path : "");
+    if (!nixStore) GTEST_SKIP() << "nix-store isn't on PATH";
+    std::string exported = top + "/bin:" + nixStore->parent_path().string();
+    auto got = DiscoverNixEnvironment({{"IN_NIX_SHELL", "impure"}, {"PATH", exported}, {"HOME", "/home/x"}}, "linux", "amd64");
     ASSERT_TRUE(std::holds_alternative<std::optional<NixEnvironment>>(got)) << std::get<std::string>(got);
     const auto& e = std::get<std::optional<NixEnvironment>>(got);
     ASSERT_TRUE(e);
@@ -143,8 +148,55 @@ TEST(DIST005, ABuildInANixShellHasTheClosureOfItsStorePaths) {
     EXPECT_GT(e->closure.size(), 1u) << "its requisites, such as its C library";
     for (const auto& p : e->closure) EXPECT_GT(p.nar_size, 0u) << p.name;
     EXPECT_TRUE(std::is_sorted(e->closure.begin(), e->closure.end(), [](const auto& a, const auto& b) { return a.name < b.name; }));
-    EXPECT_EQ(e->Variable("PATH"), top + "/bin");
+    EXPECT_EQ(e->Variable("PATH"), exported);
     EXPECT_FALSE(e->Variable("HOME"));
     EXPECT_EQ(e->os, "linux");
     EXPECT_EQ(e->identity, NixEnvironmentIdentity(*e));
+}
+
+// ---- DIST-005 S13: a Nix shell without a working nix-store fails the build
+
+TEST(DIST005, S13_WithoutNixStoreOnPathTheNixEnvironmentIsAnErrorNamingNixStore) {
+    auto got = DiscoverNixEnvironment({{"IN_NIX_SHELL", "impure"}, {"PATH", "/nonexistent-jolt-dist005"}}, "linux", "amd64");
+    ASSERT_TRUE(std::holds_alternative<std::string>(got)) << "never a build without a Nix environment";
+    const auto& e = std::get<std::string>(got);
+    EXPECT_NE(e.find("nix-store"), std::string::npos) << e;
+    EXPECT_NE(e.find("wasn't found"), std::string::npos) << e;
+    EXPECT_NE(e.find("IN_NIX_SHELL"), std::string::npos) << e;
+}
+
+TEST(DIST005, S13_AFailingNixStoreGivesItsExitStatusAndFirstLineOfOutput) {
+    EXPECT_EQ(ExitReason(3 << 8, "error: cannot open connection to remote store 'daemon'\nsecond line\n"),
+              "exited with status 3: error: cannot open connection to remote store 'daemon'");
+    EXPECT_EQ(ExitReason(1 << 8, "\n  \n  warning: x  \nerror: y\n"), "exited with status 1: warning: x");
+    EXPECT_EQ(ExitReason(2 << 8, ""), "exited with status 2 without output");
+    EXPECT_EQ(ExitReason(9, ""), "was killed by signal 9 without output");
+    EXPECT_EQ(ExitReason(-1, ""), "couldn't be started");
+}
+
+TEST(DIST005, S13_ANixStoreThatFailsIsAnErrorNamingItsExitStatusAndOutput) {
+    namespace fs = std::filesystem;
+    // A nix-store that fails: the test program, which as "nix-store" prints
+    // two lines to stderr and exits with 3 (tests/sandbox/helper.hpp).
+    fs::path dir = fs::temp_directory_path() / std::format("jolt-dist005-s13-{}", ::getpid());
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir);
+    fs::create_symlink(jolt::testing::HelperProgram(), dir / "nix-store");
+    // A variable that names a store path, so that there is a closure to ask
+    // for: any store path of this machine.
+    const char* path = std::getenv("PATH");
+    auto sh = FindOnPath("sh", path ? path : "");
+    std::string real = sh ? fs::canonical(*sh, ec).string() : std::string();
+    if (!real.starts_with("/nix/store/")) {
+        fs::remove_all(dir, ec);
+        GTEST_SKIP() << "sh isn't in a Nix store on this machine";
+    }
+    auto got = DiscoverNixEnvironment({{"IN_NIX_SHELL", "impure"}, {"PATH", dir.string()}, {"SHELL", real}}, "linux", "amd64");
+    fs::remove_all(dir, ec);
+    ASSERT_TRUE(std::holds_alternative<std::string>(got));
+    const auto& e = std::get<std::string>(got);
+    EXPECT_NE(e.find("nix-store --query --requisites"), std::string::npos) << e;
+    EXPECT_NE(e.find("exited with status 3: error: fake nix-store failure"), std::string::npos) << e;
+    EXPECT_EQ(e.find("second line"), std::string::npos) << e;
 }

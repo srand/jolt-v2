@@ -131,6 +131,14 @@ It doesn't prepare that environment again while it keeps its store paths:
 later jobs, of the same build or of later ones, start at once. A worker
 without Nix, which includes every Windows worker, never gets such jobs.
 
+A job whose description says its toolchain is the environment's Nix
+toolchain (`nix_toolchain`) comes to a worker with Nix whether or not the
+worker offers a toolchain of that identity: the worker finds the
+environment's gcc or clang on the environment's `PATH`, identifies it from
+the environment, and never uses one of its own. If its identity isn't the
+job's, the job fails at staging, with an error naming the job, both
+identities and the environment.
+
 Two settings of `worker.conf` are about Nix:
 
 ```text
@@ -141,12 +149,15 @@ worker {
 }
 ```
 
-- `nix_caches` are the Nix binary caches it realises store paths from. They
-  replace the substituters of the machine's Nix configuration. With a
+- `nix_caches` are the Nix binary caches it realises store paths from:
+  `https://` urls, or `file:///<dir>` for a cache on the worker's own file
+  system. They replace the substituters of the machine's Nix configuration. With a
   multi-user Nix, the daemon accepts them only from a trusted user or when
   they are among its `trusted-substituters`, and their signing keys must be
-  among its `trusted-public-keys`. Without the setting, the substituters of
-  the Nix configuration are used.
+  among its `trusted-public-keys`: the worker passes the caches, not their
+  keys, so list the keys in the Nix configuration (`nix.conf`, or
+  `NIX_CONFIG` in the worker's environment). Without the setting, the
+  substituters of the Nix configuration are used.
 - `nix_store_size` is the most NAR size of store paths it keeps rooted: by
   default 10% of the file system that holds `/nix/store`, at most 100 GiB.
 

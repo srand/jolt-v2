@@ -232,6 +232,11 @@ Status Scheduler::submit(Build& b, const pb::SubmitJobs& s, Clock::time_point no
         if (!cj.Description || !cj.Description->Influences) {
             return Status{Code::invalid_argument, std::format("the job {} has no description", cj.JobId)};
         }
+        // A Nix toolchain is realised from the environment the job names
+        // (DIST-005).
+        if (cj.Description->NixToolchain && cj.Description->NixEnvironment.size() == 0) {
+            return Status{Code::invalid_argument, std::format("the job {} has nix_toolchain set but names no Nix environment", cj.JobId)};
+        }
         for (std::size_t d = 0; d < cj.Deps.size(); ++d) {
             if (!b.jobs.contains(cj.Deps[d])) {
                 return Status{Code::invalid_argument, std::format("the job {} depends on the job {}, which isn't submitted", cj.JobId, cj.Deps[d])};
@@ -259,13 +264,12 @@ Status Scheduler::submit(Build& b, const pb::SubmitJobs& s, Clock::time_point no
         if (d.NixEnvironment.size() > 0) {
             j.nix = text(d.NixEnvironment);
         }
-        // A job that needs the build's Nix environment needs a toolchain
-        // identity of workers only if the scheduler chose it: a Nix
-        // toolchain's comes from the environment, which any worker with
-        // Nix prepares (DIST-005).
-        bool chosen = false;
-        for (const auto& w : b.toolchains) chosen = chosen || w.identity == toolchain;
-        if (!taskToolchain && !toolchain.empty() && !allZero(toolchain) && (j.nix.empty() || chosen)) j.toolchain = toolchain;
+        // A job whose toolchain is the environment's Nix toolchain says so:
+        // it is placed by has_nix, not by the toolchains workers offer, and
+        // the worker realises it from the environment. Any other job needs
+        // a worker that reports its identity, which the scheduler chose
+        // (DIST-001, DIST-005).
+        if (!taskToolchain && !d.NixToolchain && !toolchain.empty() && !allZero(toolchain)) j.toolchain = toolchain;
         if (d.Execution && d.Execution->Resources) {
             j.cpus = std::max<int>(1, static_cast<int>(d.Execution->Resources->Cpus));
             if (d.Execution->Resources->Memory) j.memory = static_cast<std::int64_t>(*d.Execution->Resources->Memory);

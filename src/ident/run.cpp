@@ -4,6 +4,7 @@
 #include <array>
 #include <cerrno>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <fstream>
 #include <string_view>
@@ -18,15 +19,25 @@ extern char** environ;
 namespace jolt::ident {
 
 std::optional<std::string> Output(const std::vector<std::string>& argv, const OutputOptions& opts) {
+    if (opts.wait_status) *opts.wait_status = -1;
     if (argv.empty()) return std::nullopt;
     int fds[2];
     if (::pipe2(fds, O_CLOEXEC) != 0) return std::nullopt;
+    // stderr into a file of its own, read back once it exited.
+    std::FILE* errFile = !opts.with_stderr && opts.stderr_text ? std::tmpfile() : nullptr;
+    struct CloseErr {
+        std::FILE* f;
+        ~CloseErr() {
+            if (f) std::fclose(f);
+        }
+    } closeErr{errFile};
 
     posix_spawn_file_actions_t fa;
     posix_spawn_file_actions_init(&fa);
     posix_spawn_file_actions_addopen(&fa, 0, "/dev/null", O_RDONLY, 0);
     posix_spawn_file_actions_adddup2(&fa, fds[1], 1);
     if (opts.with_stderr) posix_spawn_file_actions_adddup2(&fa, fds[1], 2);
+    else if (errFile) posix_spawn_file_actions_adddup2(&fa, ::fileno(errFile), 2);
     else posix_spawn_file_actions_addopen(&fa, 2, "/dev/null", O_WRONLY, 0);
     std::string dir = opts.dir.string();
     if (!dir.empty()) posix_spawn_file_actions_addchdir_np(&fa, dir.c_str());
@@ -68,6 +79,12 @@ std::optional<std::string> Output(const std::vector<std::string>& argv, const Ou
     int status = 0;
     while (::waitpid(pid, &status, 0) < 0) {
         if (errno != EINTR) return std::nullopt;
+    }
+    if (opts.wait_status) *opts.wait_status = status;
+    if (errFile) {
+        std::rewind(errFile);
+        opts.stderr_text->clear();
+        for (std::size_t n; (n = std::fread(buf.data(), 1, buf.size(), errFile)) > 0;) opts.stderr_text->append(buf.data(), n);
     }
     if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
         if (opts.failed_output) *opts.failed_output = out;

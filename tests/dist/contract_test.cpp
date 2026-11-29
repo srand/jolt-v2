@@ -196,3 +196,19 @@ TEST(ContractDIST005, AJobsIdentitiesInsideTheEnvironmentGoByStorePath) {
     EXPECT_FALSE(back.Influences->Hosts[0]->Digest);
     EXPECT_EQ(std::string(back.Influences->Hosts[0]->StorePath->Path), "bin/cmake");
 }
+
+TEST(ContractDIST005, S14_NixToolchainIsField11OfTheJobDescription) {
+    // JobDescription.nix_toolchain = 11 (DIST-005).
+    pb::JobDescription d;
+    d.NixEnvironment = bytes(std::string(32, 'E'));
+    d.NixToolchain = true;
+    auto [wire, err] = gopp::proto::Marshal(d);
+    ASSERT_TRUE(err == nullptr);
+    std::string w(reinterpret_cast<const char*>(wire.data()), wire.size());
+    EXPECT_NE(w.find(std::string("\x58\x01", 2)), std::string::npos) << "field 11, varint 1";
+    EXPECT_TRUE(throughTheWire(d).NixToolchain);
+    // Unset, the field isn't on the wire and reads as false.
+    pb::JobDescription plain;
+    plain.NixEnvironment = bytes(std::string(32, 'E'));
+    EXPECT_FALSE(throughTheWire(plain).NixToolchain);
+}

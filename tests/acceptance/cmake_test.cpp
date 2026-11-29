@@ -404,10 +404,12 @@ TEST_F(CMakeTest, CMAKE001_S12_AnInstalledProgramIsUsedAsATool) {
 }
 
 TEST_F(CMakeTest, CMAKE001_S13_AMissingCmakeFailsTheJob) {
-    // A PATH with the toolchain but without cmake.
+    // A PATH with the toolchain but without cmake; in a Nix shell
+    // (IN_NIX_SHELL), with nix-store too, which the build's Nix environment
+    // needs (DIST-005): the build itself must start.
     fs::path bin = base / "bin";
     fs::create_directories(bin);
-    for (const char* p : {"gcc", "g++", "ar", "ninja", "make"}) {
+    for (const char* p : {"gcc", "g++", "ar", "ninja", "make", "nix-store"}) {
         if (auto f = jolt::testing::OnPath(p)) fs::create_symlink(fs::canonical(*f), bin / p);
     }
     const char* old = std::getenv("PATH");

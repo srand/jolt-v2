@@ -94,6 +94,10 @@ struct Description {
     // The identity of the build's Nix environment, if the job needs it
     // (JobDescription.nix_environment, DIST-005).
     std::optional<ident::Digest> nix_environment;
+    // Whether its toolchain is the Nix toolchain of that environment
+    // (CXX-005), which the client computed, not one the scheduler chose
+    // (JobDescription.nix_toolchain, DIST-005).
+    bool nix_toolchain = false;
 };
 
 // The execution part of what the client's executor receives for a job;

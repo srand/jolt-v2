@@ -17,6 +17,10 @@ struct OutputOptions {
     bool with_stderr = true;    // stderr goes to the output too; otherwise to /dev/null
     std::vector<std::string> unset;  // removed from the environment it gets
     std::string* failed_output = nullptr;  // if it exits with anything but 0: what it printed
+    // If set: its wait status (waitpid), or -1 if it couldn't be started.
+    int* wait_status = nullptr;
+    // If set, and with_stderr is false: what it printed to stderr.
+    std::string* stderr_text = nullptr;
 };
 
 // The output of argv, with argv[0] found on PATH if it has no "/"; nothing

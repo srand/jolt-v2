@@ -22,6 +22,9 @@
 //   on-term <seconds>              sleeps; on SIGTERM prints "terminating" and exits with 0
 //   spawn-sleep <seconds>          starts "sleep <seconds>" in the background, prints "started"
 //   untar <tarball> <dir>          unpacks a tarball into dir, with go++'s archive/tar
+//
+// Run through a link called nix-store, it prints "error: fake nix-store
+// failure" and a second line to stderr and exits with 3 (DIST-005).
 #pragma once
 
 #include "sandbox/sandbox.hpp"

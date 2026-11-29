@@ -1006,14 +1006,43 @@ requirements:
   # recently used store paths over nix_store_size (never one a staging or
   # running job needs), reports its store paths in registration and
   # heartbeats, and runs the job with the exported PATH, PKG_CONFIG_PATH
-  # and Nix variables (engine::Executor::SetNixEnvironment with variables),
-  # finding the environment's Nix toolchain by identity.
-  # Not covered by tests: realising from a real Nix binary cache (the
-  # integration evidence the record asks for). The test user isn't a trusted
-  # Nix user, so the daemon ignores --option substituters and unsigned
-  # file:// caches; the cluster tests realise through FakeNixStore and the
-  # system store only roots store paths this machine already holds
-  # (DIST005.TheSystemStoreRootsAndRealisesThroughNixStore). The 60 s
+  # and Nix variables (engine::Executor::SetNixEnvironment with variables).
+  # Rule 2 (S13): with IN_NIX_SHELL set, the client finds nix-store on its
+  # PATH (the PATH of SessionOptions.environment, this process's by
+  # default); not found, or failing (nix-store --query --requisites or
+  # --size, after the read-only-store retry), fails the build before it
+  # starts with exit code 2 (ENGINE-003's "error found before the build
+  # starts"), local or remote, naming nix-store and "wasn't found on PATH"
+  # or "exited with status N: <first line of its stderr, else stdout>"
+  # (ident::ExitReason); there is no fallback. jolt list doesn't discover
+  # the environment (it computes no fingerprints).
+  # The last rule (S14): the client sets JobDescription.nix_toolchain on a
+  # job whose toolchain is the environment's Nix toolchain (with
+  # nix_environment). The scheduler refuses (invalid_argument) a job with
+  # nix_toolchain but no nix_environment, places flagged jobs by has_nix
+  # only, and requires a worker reporting the identity for every other job
+  # with a toolchain identity (no inference from "identity the scheduler
+  # didn't choose"). The worker takes a flagged job's toolchain only from the
+  # environment (the Nix gcc/clang on its PATH of the toolchain.version the
+  # job reads, identified with its variables), never from its own; an
+  # identity that isn't one of them fails the job at staging naming the job,
+  # both identities and the environment (dist::NixToolchainMismatch); an
+  # unflagged job uses only the worker's own toolchains.
+  # Integration (WorkerTest.DIST005_S02_...RealNixBinaryCache...): a store
+  # path the test adds, copies with nix copy into a throwaway file:// cache
+  # signed with a throwaway key, and deletes, is realised by a worker whose
+  # nix_caches names only that cache, through the real SystemNixStore into
+  # /nix/store, and rooted in <cache_dir>/worker/nix-roots, once for two
+  # jobs. The worker passes caches as substituters and no keys (DIST-002 has
+  # no key setting): the key is trusted through the Nix configuration (the
+  # test sets NIX_CONFIG extra-trusted-public-keys). worker.conf's
+  # nix_caches now takes file:///<dir> urls besides https ones (the loader
+  # took only https, which DIST-002 doesn't ask: "Nix binary cache urls";
+  # file:// crosses no network, so SEC-INV-001 isn't touched; a decision to
+  # confirm, src/dist/worker_config.cpp). The test skips, saying
+  # how to fix it, when the daemon doesn't trust the user (trusted-users) or
+  # can't be reached (as in jolt.verify's sandbox), and when the machine has
+  # no Nix. The other cluster tests realise through FakeNixStore. The 60 s
   # no-worker wait is 5 s in the cluster tests. S01's "worker whose own cmake
   # is another build" is shown by WorkerTest.DIST005_S01 (a host program
   # only the exported PATH has), as in-process workers share the client's
@@ -1032,21 +1061,17 @@ requirements:
   #   closure, as CXX-005's discovery already does. Decided? (Not stated.)
   # - The closure's NAR sizes come from nix-store --query --size, which is
   #   what nix path-info reports (narSize), without the nix-command feature.
-  # - If nix-store fails or isn't on PATH when the client discovers the
-  #   environment, the build has no Nix environment (identities by content,
-  #   as outside a Nix shell; a debug line says why), so that a build whose
-  #   PATH lacks nix-store works as before (CMakeTest.CMAKE001_S13).
-  #   DIST-005 doesn't say; the alternative is failing the build.
   # - CXX-005's "the toolchain's store paths and Nix variables are taken
   #   from that environment" is read as: its Nix variables from the
   #   environment's variables, and its store paths computed from them as
   #   CXX-005 says (not the whole closure), so a Nix toolchain's identity
   #   is the same with and without --remote.
-  # - The scheduler tells a Nix toolchain from a chosen one by the identity:
-  #   a job that needs the environment needs a worker that reports its
-  #   toolchain identity only if the scheduler chose that identity for the
-  #   build (the contract has no field saying a job's toolchain is a Nix
-  #   toolchain).
+  # - "A job without the flag needs a toolchain identity that the scheduler
+  #   chose" is implemented as DIST-001's placement (only workers reporting
+  #   the identity); the scheduler doesn't refuse an unflagged job whose
+  #   identity it didn't choose, which a worker that reports it may still
+  #   run. A flagged job without nix_environment is refused at submit
+  #   (the rule doesn't say).
   # - "Until it is under the limit again" is read as "until it isn't over
   #   it"; eviction is per store path, so of an environment's store paths
   #   only as many go as are needed (S10's environments are one store path
@@ -1082,11 +1107,16 @@ requirements:
       - src/cli/worker.hpp
       - src/cli/worker.cpp
       - src/cli/inspect.cpp
+      - src/dist/worker_config.cpp
     evidence:
       - kind: acceptance
         ref: tests/acceptance/cluster_test.cpp#ClusterTest.DIST005
       - kind: acceptance
         ref: tests/dist/worker_test.cpp#WorkerTest.DIST005_S01
+      - kind: integration
+        ref: tests/dist/worker_test.cpp#WorkerTest.DIST005_S02_AWorkerRealisesTheEnvironmentFromARealNixBinaryCacheOncePerWorker
+      - kind: unit
+        ref: tests/dist/worker_test.cpp#WorkerDIST005
       - kind: contract
         ref: tests/dist/contract_test.cpp#ContractDIST005
       - kind: performance

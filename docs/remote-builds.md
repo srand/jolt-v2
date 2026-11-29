@@ -65,6 +65,14 @@ When you run `jolt build` inside `nix-shell` or `nix develop` (the shell sets
 and the closure of the store paths they name, as `nix-store --query
 --requisites` reports it. There is nothing to configure.
 
+- **`nix-store` must work.** If `IN_NIX_SHELL` is set but `nix-store` isn't
+  on your `PATH`, or fails to report the closure, the build fails before it
+  starts, local or remote, with exit code 2 and an error naming
+  `nix-store` and why: `wasn't found on PATH`, or its exit status and the
+  first line of its output, such as `exited with status 1: error: cannot
+  connect to socket ...`. Jolt never falls back to a build without the Nix
+  environment, whose fingerprints would differ.
+
 - **Programs and libraries from the shell are identified by store path.** A
   host program such as `cmake`, a system program such as `/bin/sh`, or a
   system library whose file, after its symbolic links are followed, lies in
@@ -75,7 +83,12 @@ and the closure of the store paths they name, as `nix-store --query
   still identified by its contents.
 - **The shell's gcc or clang is a Nix toolchain.** Its identity comes from
   the shell (its version, store paths and `NIX_*` variables), and with
-  `--remote` the client computes it; the scheduler doesn't choose one.
+  `--remote` the client computes it; the scheduler doesn't choose one. Each
+  job of such a toolchain says so in its description (`nix_toolchain`): the
+  scheduler sends it to any worker with Nix, whatever toolchains the
+  workers offer, and the worker takes the toolchain from the environment,
+  not from its own. Every other job still needs a worker that reports the
+  toolchain identity the scheduler chose.
 - **With `--remote`, the environment goes with the build.** The client
   sends it once, and marks every job that needs it: a job whose toolchain is
   a Nix toolchain, or that uses something identified by store path. Only

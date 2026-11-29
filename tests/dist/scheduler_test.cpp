@@ -47,6 +47,7 @@ struct JobSpec {
     bool inputs_ready = true;
     std::string name = {};
     bool nix = false;  // needs the build's Nix environment (DIST-005)
+    bool nix_toolchain = false;  // its toolchain is the environment's Nix toolchain (DIST-005)
 };
 
 // The identity of a build's Nix environment (DIST-005).
@@ -233,6 +234,7 @@ struct Sim {
         d->Execution->Resources->Cpus = j.cpus;
         d->Execution->Resources->Memory = j.memory;
         if (j.nix) d->NixEnvironment = bytes(nixEnv);
+        d->NixToolchain = j.nix_toolchain;
         if (j.toolchain) {
             d->Influences->Toolchain = bytes(identity(j.toolchain));
         } else {
@@ -1223,10 +1225,50 @@ TEST(SchedulerDIST005, S12_ANixToolchainsJobsGoToWorkersWithNixNotToWorkersThatR
     ASSERT_TRUE(ev[0].Opened);
     EXPECT_EQ(ev[0].Opened->Toolchains.size(), 0u);
     // Its jobs carry the Nix toolchain's identity, which the client computed.
-    ASSERT_TRUE(sim.submit(b, {{.id = 1, .toolchain = 'N', .nix = true}}).ok());
+    ASSERT_TRUE(sim.submit(b, {{.id = 1, .toolchain = 'N', .nix = true, .nix_toolchain = true}}).ok());
     sim.tick();
     EXPECT_EQ(sim.assigned("w1").size(), 1u);
     EXPECT_TRUE(sim.assigned("w2").empty());
+}
+
+TEST(SchedulerDIST005, S14_AJobFlaggedWithTheNixToolchainIsPlacedByHasNixNotByOfferedToolchains) {
+    Sim sim;
+    nixWorker(sim, "w1", {{"gcc", "16.2.0", 'B'}});  // with Nix, no gcc of that identity
+    sim.worker("w2", {{"gcc", "16.2.0", 'N'}});        // reports that identity, without Nix
+    const auto b = buildId('1');
+    openWithNix(sim, b, {});
+    sim.events(b);
+    ASSERT_TRUE(sim.submit(b, {{.id = 1, .toolchain = 'N', .nix = true, .nix_toolchain = true}}).ok());
+    sim.tick();
+    EXPECT_EQ(sim.assigned("w1").size(), 1u);
+    EXPECT_TRUE(sim.assigned("w2").empty());
+}
+
+TEST(SchedulerDIST005, AJobWithoutTheFlagNeedsAWorkerThatReportsItsIdentityEvenWithTheEnvironment) {
+    Sim sim;
+    nixWorker(sim, "w1", {});  // with Nix, no toolchain
+    const auto b = buildId('1');
+    openWithNix(sim, b, {});
+    sim.events(b);
+    // The scheduler didn't choose N and no worker reports it: no longer
+    // inferred to be a Nix toolchain because the job needs the environment.
+    ASSERT_TRUE(sim.submit(b, {{.id = 1, .toolchain = 'N', .nix = true}}).ok());
+    sim.tick();
+    EXPECT_TRUE(sim.assigned("w1").empty());
+    nixWorker(sim, "w2", {{"gcc", "16.2.0", 'N'}});
+    sim.tick();
+    EXPECT_EQ(sim.assigned("w2").size(), 1u);
+}
+
+TEST(SchedulerDIST005, ANixToolchainWithoutANixEnvironmentIsRefused) {
+    Sim sim;
+    nixWorker(sim, "w1", {});
+    const auto b = buildId('1');
+    openWithNix(sim, b, {});
+    sim.events(b);
+    auto st = sim.submit(b, {{.id = 1, .toolchain = 'N', .nix_toolchain = true}});
+    EXPECT_FALSE(st.ok());
+    EXPECT_NE(st.message.find("nix_toolchain"), std::string::npos) << st.message;
 }
 
 TEST(SchedulerDIST005, AJobWithAToolchainTheSchedulerChoseStillNeedsAWorkerThatReportsIt) {

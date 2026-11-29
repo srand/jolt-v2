@@ -47,6 +47,16 @@ namespace grpc = gopp::grpc;
 namespace codes = gopp::grpc::codes;
 namespace context = gopp::context;
 
+std::string NixToolchainMismatch(const std::string& job, const ident::Digest& wanted, const ident::Digest& environment,
+                                 const std::vector<WorkerToolchain>& found) {
+    std::string has;
+    for (const auto& t : found) {
+        has += std::format("{}{} {} ({}) of identity {}", has.empty() ? "" : ", ", t.kind, t.version, t.path.string(), ident::Hex(t.identity));
+    }
+    return std::format("{}: its toolchain identity {} isn't the Nix toolchain of the Nix environment {}, {}", job, ident::Hex(wanted),
+                       ident::Hex(environment), has.empty() ? std::string("which has no Nix toolchain") : "whose Nix toolchain is " + has);
+}
+
 std::vector<std::chrono::milliseconds> DefaultBackoff() {
     using namespace std::chrono_literals;
     return {1s, 4s, 10s, 15s, 20s, 25s, 35s, 40s};
@@ -173,11 +183,11 @@ private:
     std::set<Digest> held_, reported_;
     // DIST-005: the roots of the store paths it keeps, the Nix environments
     // it was sent, by identity, the store paths last reported, and the Nix
-    // toolchains found in environments, by environment and identity.
+    // toolchains found in environments, by environment and version.
     std::unique_ptr<NixRoots> roots_;
     std::map<Digest, std::shared_ptr<const ident::NixEnvironment>> envs_;
     std::set<std::string> reportedPaths_;
-    std::map<std::pair<Digest, Digest>, std::optional<WorkerToolchain>> nixToolchains_;
+    std::map<std::pair<Digest, std::string>, std::vector<WorkerToolchain>> nixToolchains_;
     bool draining_ = false;
     int stopRequests_ = 0;
 
@@ -213,10 +223,10 @@ private:
 
     // An attempt's fiber.
     void runAttempt(ptr<pb::Assign> a, std::string key);
-    // The Nix toolchain of an environment whose identity a job needs: its
-    // C++ driver on the environment's PATH, identified with its variables
-    // (CXX-005, DIST-005).
-    std::optional<WorkerToolchain> nixToolchain(const Description& d, const ident::NixEnvironment& env);
+    // The Nix toolchains of an environment, of the toolchain.version a job
+    // reads: the C++ drivers on the environment's PATH that lie in the
+    // Nix store, identified with its variables (CXX-005, DIST-005).
+    std::vector<WorkerToolchain> nixToolchains(const Description& d, const ident::NixEnvironment& env);
     // Reports an attempt's final event, now or once reconnected; nothing if
     // it was stopped.
     void finish(const std::string& key, std::optional<pb::WorkerEvent> e);
@@ -656,12 +666,21 @@ void Worker::runAttempt(ptr<pb::Assign> a, std::string key) {
         if (stopped(key)) return finish(key, std::nullopt);
     }
 
-    // The installed toolchain whose identity the job needs, still the one
-    // reported (DIST-002). A job that uses no toolchain, such as a download
-    // (DOWNLOAD-001), has no identity to check. A job that needs the Nix
-    // environment may have the environment's Nix toolchain (CXX-005).
+    // The toolchain whose identity the job needs. A job whose description
+    // says its toolchain is the environment's Nix toolchain gets it from the
+    // environment, never from the worker's own toolchains (CXX-005,
+    // DIST-005); any other gets the installed toolchain of that identity,
+    // still the one reported (DIST-001, DIST-002). A job that uses no
+    // toolchain, such as a download (DOWNLOAD-001), has no identity to check.
     std::optional<WorkerToolchain> tc;
-    if (!d.execution.task_toolchain && d.influences.toolchain != Digest{}) {
+    if (d.nix_toolchain && !d.execution.task_toolchain) {
+        if (!env) return failed(std::format("{}: its toolchain is a Nix toolchain, but it names no Nix environment", d.name));
+        auto found = nixToolchains(d, *env);
+        for (const auto& t : found) {
+            if (t.identity == d.influences.toolchain) tc = t;
+        }
+        if (!tc) return failed(NixToolchainMismatch(d.name, d.influences.toolchain, env->identity, found));
+    } else if (!d.execution.task_toolchain && d.influences.toolchain != Digest{}) {
         WorkerToolchain reported;
         bool found = false;
         {
@@ -673,18 +692,8 @@ void Worker::runAttempt(ptr<pb::Assign> a, std::string key) {
                 }
             }
         }
-        if (!found && env) {
-            if (auto t = nixToolchain(d, *env)) {
-                reported = *t;
-                found = true;
-            }
-        }
-        if (!found && env) {
-            return failed(std::format("{}: the Nix environment {} has no toolchain of identity {}", d.name, ident::Hex(env->identity),
-                                      ident::Hex(d.influences.toolchain)));
-        }
         if (!found) return returned(std::format("worker {} has no toolchain of identity {}", o_.id, ident::Hex(d.influences.toolchain)));
-        auto now = env && ident::InNixStore(reported.spec.cxx) ? std::variant<WorkerToolchain, std::string>(reported) : o_.identify(reported);
+        auto now = o_.identify(reported);
         if (auto* e = std::get_if<std::string>(&now)) return returned(std::format("the toolchain {}: {}", reported.path.string(), *e));
         const WorkerToolchain& t = std::get<WorkerToolchain>(now);
         if (t.identity != reported.identity) {
@@ -913,17 +922,17 @@ void Worker::runAttempt(ptr<pb::Assign> a, std::string key) {
     finish(key, e);
 }
 
-std::optional<WorkerToolchain> Worker::nixToolchain(const Description& d, const ident::NixEnvironment& env) {
-    const auto key = std::pair(env.identity, d.influences.toolchain);
-    {
-        std::lock_guard g(mu_);
-        if (auto it = nixToolchains_.find(key); it != nixToolchains_.end()) return it->second;
-    }
+std::vector<WorkerToolchain> Worker::nixToolchains(const Description& d, const ident::NixEnvironment& env) {
     std::string version;
     for (const auto& [name, v] : d.influences.config_reads) {
         if (name == "toolchain.version" && v.IsPlainString()) version = v.Plain();
     }
-    std::optional<WorkerToolchain> out;
+    const auto key = std::pair(env.identity, version);
+    {
+        std::lock_guard g(mu_);
+        if (auto it = nixToolchains_.find(key); it != nixToolchains_.end()) return it->second;
+    }
+    std::vector<WorkerToolchain> out;
     for (std::string kind : {"gcc", "clang"}) {
         std::string driver = kind == "gcc" ? "g++" : "clang++";
         if (!version.empty()) driver += "-" + version;
@@ -942,10 +951,7 @@ std::optional<WorkerToolchain> Worker::nixToolchain(const Description& d, const 
         t.version = t.spec.version;
         t.path = cxx;
         t.identity = ident::NixToolchainIdentity(t.spec, std::get<ident::NixToolchain>(nix));
-        if (t.identity == d.influences.toolchain) {
-            out = t;
-            break;
-        }
+        out.push_back(std::move(t));
     }
     std::lock_guard g(mu_);
     nixToolchains_[key] = out;

@@ -8,6 +8,7 @@
 #include <mutex>
 #include <set>
 
+#include <sys/wait.h>
 #include <unistd.h>
 
 extern char** environ;
@@ -64,20 +65,38 @@ std::vector<std::string> StorePathsIn(const std::string& text) {
 
 namespace {
 
+// nix-store (exe) with args: its output, or why it failed (ExitReason).
+struct StoreResult {
+    std::optional<std::string> out;
+    std::string reason;
+};
+
 // nix-store with args, and where the Nix daemon can't be reached, such as
 // in a sandboxed job, with the store's database read directly, read-only.
-std::optional<std::string> nixStore(const std::vector<std::string>& args) {
-    OutputOptions quiet;
-    quiet.with_stderr = false;
-    std::vector<std::string> argv = {"nix-store"};
-    argv.insert(argv.end(), args.begin(), args.end());
-    auto out = Output(argv, quiet);
-    if (out) return out;
-    std::vector<std::string> ro = {"nix-store", "--extra-experimental-features", "read-only-local-store"};
-    ro.insert(ro.end(), args.begin(), args.end());
-    OutputOptions local = quiet;
-    local.env.emplace_back("NIX_REMOTE", "local?read-only=true");
-    return Output(ro, local);
+// If both fail, the reason is the first one's.
+StoreResult nixStore(const std::string& exe, const std::vector<std::string>& args) {
+    auto attempt = [&](const std::vector<std::string>& extra, const std::vector<std::pair<std::string, std::string>>& env) {
+        OutputOptions o;
+        o.with_stderr = false;
+        o.env = env;
+        std::string err, failed;
+        int status = -1;
+        o.stderr_text = &err;
+        o.failed_output = &failed;
+        o.wait_status = &status;
+        std::vector<std::string> argv = {exe};
+        argv.insert(argv.end(), extra.begin(), extra.end());
+        argv.insert(argv.end(), args.begin(), args.end());
+        StoreResult r;
+        r.out = Output(argv, o);
+        if (!r.out) r.reason = ExitReason(status, err.find_first_not_of(" \t\r\n") != std::string::npos ? err : failed);
+        return r;
+    };
+    auto first = attempt({}, {});
+    if (first.out) return first;
+    auto ro = attempt({"--extra-experimental-features", "read-only-local-store"}, {{"NIX_REMOTE", "local?read-only=true"}});
+    if (ro.out) return ro;
+    return first;
 }
 
 std::vector<std::string> lines(const std::string& text) {
@@ -91,26 +110,46 @@ std::vector<std::string> lines(const std::string& text) {
     return out;
 }
 
-// The closure of roots, sorted; nothing if nix-store fails. A store path
-// that isn't in the store, such as the nix-shell's own output that its
-// -rpath names, has nothing to read and is left out.
-std::optional<std::vector<std::string>> requisites(const std::set<std::string>& roots) {
+// The closure of roots, sorted, with nix-store exe; why nix-store failed
+// if it does. A store path that isn't in the store, such as the
+// nix-shell's own output that its -rpath names, has nothing to read and is
+// left out.
+std::variant<std::vector<std::string>, std::string> requisites(const std::string& exe, const std::set<std::string>& roots) {
     std::vector<std::string> query = {"--query", "--requisites"};
     for (const auto& r : roots) {
         std::error_code ec;
         if (fs::exists(r, ec)) query.push_back(r);
     }
     if (query.size() == 2) return std::vector<std::string>{};
-    auto out = nixStore(query);
-    if (!out) return std::nullopt;
+    auto r = nixStore(exe, query);
+    if (!r.out) return r.reason;
     std::set<std::string> paths;
-    for (const auto& line : lines(*out)) {
+    for (const auto& line : lines(*r.out)) {
         if (line.starts_with(storeDir)) paths.insert(line);
     }
     return std::vector<std::string>(paths.begin(), paths.end());
 }
 
 }  // namespace
+
+std::string ExitReason(int wait_status, std::string_view output) {
+    if (wait_status == -1) return "couldn't be started";
+    std::string first;
+    for (std::size_t k = 0; k < output.size();) {
+        std::size_t nl = output.find('\n', k);
+        std::string_view line = output.substr(k, nl == std::string_view::npos ? std::string_view::npos : nl - k);
+        k = nl == std::string_view::npos ? output.size() : nl + 1;
+        auto a = line.find_first_not_of(" \t\r");
+        if (a == std::string_view::npos) continue;
+        auto b = line.find_last_not_of(" \t\r");
+        first = std::string(line.substr(a, b - a + 1));
+        break;
+    }
+    std::string how = WIFEXITED(wait_status)     ? std::format("exited with status {}", WEXITSTATUS(wait_status))
+                      : WIFSIGNALED(wait_status) ? std::format("was killed by signal {}", WTERMSIG(wait_status))
+                                                 : std::string("failed");
+    return first.empty() ? how + " without output" : how + ": " + first;
+}
 
 EnvVars ProcessEnvironment() {
     EnvVars env;
@@ -204,18 +243,29 @@ std::variant<std::optional<NixEnvironment>, std::string> DiscoverNixEnvironment(
         std::lock_guard g(mu);
         if (auto it = known.find(key); it != known.end()) return std::optional<NixEnvironment>(it->second);
     }
+    // nix-store, on the client's PATH: without it, or if it fails, the
+    // build fails before it starts, and never runs without its Nix
+    // environment (DIST-005).
+    auto exe = FindOnPath("nix-store", EnvValue(env, "PATH").value_or(""));
+    if (!exe) return std::string("the build's Nix environment (IN_NIX_SHELL is set) needs nix-store, which wasn't found on PATH");
     std::set<std::string> roots;
     for (const auto& [k, v] : n.variables) {
         for (const auto& p : StorePathsIn(v)) roots.insert(p);
     }
-    auto closure = requisites(roots);
-    if (!closure) return std::string("the Nix environment of IN_NIX_SHELL needs nix-store --query --requisites for its store paths, which failed or isn't on PATH");
+    auto found = requisites(exe->string(), roots);
+    if (auto* why = std::get_if<std::string>(&found)) {
+        return std::format("the build's Nix environment (IN_NIX_SHELL is set) needs nix-store --query --requisites, which {}", *why);
+    }
+    auto* closure = &std::get<std::vector<std::string>>(found);
     if (!closure->empty()) {
         std::vector<std::string> query = {"--query", "--size"};
         query.insert(query.end(), closure->begin(), closure->end());
-        auto sizes = nixStore(query);
-        auto ls = sizes ? lines(*sizes) : std::vector<std::string>{};
-        if (ls.size() != closure->size()) return std::string("the Nix environment of IN_NIX_SHELL needs nix-store --query --size for its store paths, which failed");
+        auto sizes = nixStore(exe->string(), query);
+        if (!sizes.out) return std::format("the build's Nix environment (IN_NIX_SHELL is set) needs nix-store --query --size, which {}", sizes.reason);
+        auto ls = lines(*sizes.out);
+        if (ls.size() != closure->size()) {
+            return std::format("nix-store --query --size gave {} sizes for the {} store paths of the build's Nix environment", ls.size(), closure->size());
+        }
         for (std::size_t k = 0; k < closure->size(); ++k) {
             NixEnvironment::StorePath p;
             p.name = fs::path((*closure)[k]).filename().string();
@@ -246,12 +296,12 @@ std::variant<NixToolchain, std::string> DiscoverNixToolchain(const ToolchainSpec
     for (const auto& [k, v] : nix.vars) {
         for (const auto& s : StorePathsIn(v)) roots.insert(s);
     }
-    auto paths = requisites(roots);
-    if (!paths) {
-        return std::format("the Nix toolchain {} needs nix-store --query --requisites for its store paths, which failed or isn't on PATH",
-                           spec.cxx.string());
+    auto paths = requisites("nix-store", roots);
+    if (auto* why = std::get_if<std::string>(&paths)) {
+        return std::format("the Nix toolchain {} needs nix-store --query --requisites for its store paths, which {}", spec.cxx.string(), *why);
     }
-    nix.store_paths.assign(paths->begin(), paths->end());
+    const auto& got = std::get<std::vector<std::string>>(paths);
+    nix.store_paths.assign(got.begin(), got.end());
     return nix;
 }
 

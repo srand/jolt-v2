@@ -642,6 +642,7 @@ pb::JobDescription ToWire(const Description& d) {
     p.Execution = make_ptr<pb::JobExecution>(ToWire(d.execution));
     for (const auto& [id, fp] : d.producers) p.Producers[str(id)] = bytes(fp);
     if (d.nix_environment) p.NixEnvironment = bytes(*d.nix_environment);
+    p.NixToolchain = d.nix_toolchain;
     return p;
 }
 
@@ -667,6 +668,7 @@ std::variant<Description, std::string> FromWire(const pb::JobDescription& p) {
         d.execution = std::get<Execution>(std::move(exe));
         for (const auto& [id, fp] : p.Producers) d.producers.emplace(str(id), digest(fp, "producer " + str(id)));
         if (p.NixEnvironment.size() > 0) d.nix_environment = digest(p.NixEnvironment, "nix_environment");
+        d.nix_toolchain = p.NixToolchain;
         return d;
     } catch (const std::string& err) {
         return err;

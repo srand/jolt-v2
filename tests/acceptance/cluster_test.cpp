@@ -11,7 +11,9 @@
 #include "cli/worker.hpp"
 #include "dist/fake_nix_store.hpp"
 #include "dist/serve.hpp"
+#include "dist/worker_toolchains.hpp"
 #include "engine/session.hpp"
+#include "ident/nix.hpp"
 #include "ident/run.hpp"
 #include "sandbox/helper.hpp"
 #include "sandbox/sandbox.hpp"
@@ -88,6 +90,7 @@ struct WorkerSetup {
     std::optional<bool> has_nix;
     std::shared_ptr<jolt::dist::NixStore> nix_store;
     bool toolchain = true;
+    std::optional<fs::path> driver = {};  // the gcc it offers; the machine's if unset
 };
 
 std::size_t count(std::string_view s, std::string_view part) {
@@ -239,7 +242,8 @@ protected:
         w->id = id;
         fs::path dir = base / id;
         fs::create_directories(dir);
-        std::string toolchain = setup.toolchain ? std::format("  toolchain {{\n    kind   = \"gcc\"\n    driver = \"{}\"\n  }}\n", gcc.string()) : "";
+        std::string toolchain =
+            setup.toolchain ? std::format("  toolchain {{\n    kind   = \"gcc\"\n    driver = \"{}\"\n  }}\n", setup.driver.value_or(gcc).string()) : "";
         std::ofstream(dir / "worker.conf") << std::format(
             "worker {{\n  scheduler  = \"https://{}\"\n  cache      = \"{}\"\n  ca         = \"{}\"\n  token_file = \"{}\"\n"
             "  cache_dir  = \"cache\"\n  cpus       = 4\n  id         = \"{}\"\n{}}}\n",
@@ -970,6 +974,66 @@ TEST_F(ClusterTest, DIST005_S12_ANixToolchainsIdentityComesFromTheExportedEnviro
     compare({"lib"});
     EXPECT_TRUE(contains(schedulerLog.str(), "toolchains none")) << schedulerLog.str();
     EXPECT_TRUE(contains(worker("w1").log->str(), "prepared the Nix environment")) << workerLogs();
+}
+
+TEST_F(ClusterTest, DIST005_S13_ANixShellWithoutAWorkingNixStoreFailsTheBuildBeforeItStarts) {
+    // The user's shell has IN_NIX_SHELL set and no nix-store on its PATH.
+    auto env = jolt::ident::ProcessEnvironment();
+    std::erase_if(env, [](const auto& kv) { return kv.first == "IN_NIX_SHELL" || kv.first == "PATH"; });
+    env.emplace_back("IN_NIX_SHELL", "impure");
+    env.emplace_back("PATH", (base / "no-nix-store").string());
+    clientEnv = env;
+    startWorker("w1", WorkerSetup{.has_nix = true, .nix_store = nullptr});
+    write("build/rules/test.rules", plainRules);
+    write("gen/in.txt", "a\nb\n");
+    write("gen/jolt.build", "task gen {\n  use rule.shout { src = \"in.txt\" }\n  use rule.count\n}\n");
+    for (bool remote : {false, true}) {
+        workspace(remote);
+        auto r = run({"gen"}, remote, base / (remote ? "remote-cache" : "local-cache"));
+        EXPECT_EQ(r.exit_code, 2) << (remote ? "remote: " : "local: ") << errors(r) << printed;
+        EXPECT_TRUE(contains(errors(r), "nix-store")) << errors(r);
+        EXPECT_TRUE(contains(errors(r), "wasn't found")) << errors(r);
+        // No job is looked up or run, and nothing reaches the cluster: never
+        // a build without its Nix environment.
+        EXPECT_FALSE(contains(printed, "succeeded")) << printed;
+        EXPECT_FALSE(fs::exists(ws / ".jolt/out/linux-amd64-gcc/gen")) << printed;
+    }
+    EXPECT_FALSE(contains(schedulerLog.str(), "opened")) << schedulerLog.str();
+    EXPECT_FALSE(contains(worker("w1").log->str(), "Nix environment")) << workerLogs();
+}
+
+TEST_F(ClusterTest, DIST005_S14_AJobsDescriptionSaysItsToolchainIsTheEnvironmentsNixToolchain) {
+    REQUIRE_NIX_SHELL();
+    if (!fs::canonical(gcc).string().starts_with("/nix/store/")) GTEST_SKIP() << "gcc isn't a Nix toolchain here";
+    // Worker w1 has Nix and offers a gcc, but not of the Nix toolchain's
+    // identity: the same driver through links outside the store, which it
+    // identifies by content (IDENT-001).
+    fs::path links = base / "links";
+    fs::create_directories(links);
+    fs::create_symlink(fs::canonical(gcc), links / "gcc");
+    fs::create_symlink(fs::canonical(gcc.parent_path() / "g++"), links / "g++");
+    auto offered = jolt::dist::IdentifyToolchain(jolt::dist::ConfiguredToolchain{"gcc", links / "gcc"}, base / "id-cache");
+    ASSERT_TRUE(std::holds_alternative<jolt::dist::WorkerToolchain>(offered)) << std::get<std::string>(offered);
+    auto spec = jolt::ident::DiscoverGnuToolchain("gcc", gcc.parent_path() / "g++");
+    ASSERT_TRUE(std::holds_alternative<jolt::ident::ToolchainSpec>(spec));
+    auto nix = jolt::ident::DiscoverNixToolchain(std::get<jolt::ident::ToolchainSpec>(spec));
+    ASSERT_TRUE(std::holds_alternative<jolt::ident::NixToolchain>(nix));
+    ASSERT_NE(std::get<jolt::dist::WorkerToolchain>(offered).identity,
+              jolt::ident::NixToolchainIdentity(std::get<jolt::ident::ToolchainSpec>(spec), std::get<jolt::ident::NixToolchain>(nix)))
+        << "w1 must offer no gcc of the Nix toolchain's identity";
+    startWorker("w1", WorkerSetup{.has_nix = true, .nix_store = nullptr, .driver = links / "gcc"});
+    write("build/rules/.keep", "");
+    write("lib/jolt.build", "task lib {\n  use rule.cxx.library\n  cxx.sources = [\"a.cpp\"]\n  cxx.headers = [\"a.h\"]\n}\n");
+    write("lib/a.h", "#pragma once\nint a();\n");
+    write("lib/a.cpp", "#include \"a.h\"\nint a() { return 42; }\n");
+    // A job without nix_toolchain would need a worker that reports its
+    // identity, which none does: the jobs run on w1 only because each is
+    // described with nix_toolchain set, and w1 realises the toolchain from
+    // the environment, with the client's fingerprints.
+    compare({"lib"});
+    EXPECT_TRUE(contains(schedulerLog.str(), "toolchains gcc " + std::get<jolt::dist::WorkerToolchain>(offered).version + " (" + (links / "gcc").string() + ")")) << schedulerLog.str();
+    EXPECT_TRUE(contains(worker("w1").log->str(), "prepared the Nix environment")) << workerLogs();
+    EXPECT_FALSE(contains(worker("w1").log->str(), "has no toolchain of identity")) << workerLogs();
 }
 
 TEST_F(ClusterTest, DIST005_ADeploymentWithoutNixKeepsTodaysBehaviour) {

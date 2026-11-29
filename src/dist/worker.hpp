@@ -71,6 +71,13 @@ struct WorkerOptions {
     download::Options http;
 };
 
+// The staging error of a job whose description says its toolchain is the
+// Nix toolchain of the environment it names, but whose toolchain identity
+// isn't one of that environment's Nix toolchains (found): it names the
+// job, both identities and the environment (DIST-005).
+std::string NixToolchainMismatch(const std::string& job, const ident::Digest& wanted, const ident::Digest& environment,
+                                 const std::vector<WorkerToolchain>& found);
+
 // The principles.md backoff.
 std::vector<std::chrono::milliseconds> DefaultBackoff();
 

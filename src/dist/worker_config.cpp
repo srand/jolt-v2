@@ -73,8 +73,13 @@ public:
             } else if (key == "nix_caches") {
                 dsl::Value v = eval(*s.value, dsl::ValueType::ListOf(dsl::ValueType::Of(dsl::ValueType::Kind::string)));
                 for (const auto& item : v.items) {
-                    if (!item.IsPlainString() || !IsHttpsUrl(item.Plain())) {
-                        fail(s.value->pos, std::format("nix_caches: \"{}\" isn't an https url (https://<host>[:<port>])", item.String()));
+                    // A Nix binary cache url (DIST-002): https, or a
+                    // file:// cache on the worker's own file system,
+                    // which crosses no network.
+                    bool file = item.IsPlainString() && item.Plain().starts_with("file:///");
+                    if (!item.IsPlainString() || (!IsHttpsUrl(item.Plain()) && !file)) {
+                        fail(s.value->pos,
+                             std::format("nix_caches: \"{}\" isn't an https url (https://<host>[:<port>]) or a file:// url (file:///<dir>)", item.String()));
                     }
                     c.nix_caches.push_back(item.Plain());
                 }
