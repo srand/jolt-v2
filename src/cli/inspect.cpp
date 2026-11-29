@@ -134,9 +134,9 @@ std::string render(const Inspection& in, engine::InspectLevel level) {
         return o;
     }
     if (!in.has_instance) return o;
-    o += std::format("\nInstance  {}\nConfiguration  {}\n", in.instance, in.config);
-    if (!in.salt.empty()) o += std::format("Salt  {}\n", in.salt);
+    o += std::format("\nInstance\n  {}\n\nConfiguration\n  {}\n", in.instance, in.config);
     for (const auto& [k, v] : in.config_reads) o += std::format("  reads {} = {}\n", k, text(v));
+    if (!in.salt.empty()) o += std::format("\nSalt\n  {}\n", in.salt);
     o += "\nDependencies\n";
     if (in.deps.empty()) o += "  none\n";
     for (const auto& d : in.deps) {
@@ -159,6 +159,7 @@ std::string render(const Inspection& in, engine::InspectLevel level) {
     }
     // Each rule with its params' values and where they came from.
     o += "\nRules\n";
+    if (in.rule_params.empty()) o += "  none\n";
     for (const auto& r : in.rule_params) {
         o += "  " + r.rule + "\n";
         for (const auto& p : r.params) {
