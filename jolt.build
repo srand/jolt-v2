@@ -10,10 +10,11 @@ preset jolt.cxx {
   cxx.flags    = ["-freflection", "-pedantic", "-Wno-unused-parameter", "-fno-omit-frame-pointer"]
 }
 
-# Jolt's programs, which carry their C++ runtime with them.
+# Jolt's programs, linked fully statically against musl (ADR-0016): one
+# executable with no dynamic dependencies.
 preset jolt.program {
   use preset.jolt.cxx
-  cxx.ldflags = ["-static-libstdc++", "-static-libgcc"]
+  cxx.ldflags = ["-static"]
 }
 
 # The messages and services of contracts/scheduler.proto and

@@ -2,7 +2,8 @@
 Jolt (working name jopp): the build tool that replaces legacy Jolt, on go++.
 
 Built with legacy Jolt (ADR-0002) inside the Nix shell of shell.nix, with its
-GCC 16 (ADR-0015), and with go++ from the submodule third_party/go++.
+GCC 16 (ADR-0015), which targets musl: the programs link fully statically
+(ADR-0016). go++ is from the submodule third_party/go++.
 
 Tasks:
   blake3        the vendored BLAKE3 C library (third_party/blake3, ADR-0009)
@@ -34,16 +35,20 @@ include("third_party/go++/build.jolt", joltdir="third_party/go++")
 class JoltProject(cxx.Compilation):
     """
     Settings of go++'s GoppProject: C++26 with static reflection needs
-    GCC 16 (ADR-0001), warnings are errors, and programs link libstdc++
-    statically.
+    GCC 16 (ADR-0001), warnings are errors, and programs link fully
+    statically against musl, the C library of the Nix shell's GCC
+    (ADR-0016).
     """
     abstract = True
     cxxstd = 26
     cxxflags = ["-freflection", "-g", "-Wall", "-Wextra", "-pedantic", "-Werror", "-Wno-unused-parameter", "-fno-omit-frame-pointer"]
-    ldflags = ["-static-libstdc++", "-static-libgcc"]
+    ldflags = ["-static"]
     strip = False
     optimize = "release"
-    requires_toolchain = []
+    # The Nix shell's compiler: its identity (version and target) is part of
+    # the artifacts', so that a compiler for another C library doesn't reuse
+    # them.
+    requires_toolchain = ["virtual/compiler/c", "virtual/compiler/cxx"]
 
 
 @attributes.requires("requires_toolchain")
@@ -54,7 +59,7 @@ class Blake3(cxx.Library):
     Jolt's code.
     """
     name = "blake3"
-    requires_toolchain = []
+    requires_toolchain = ["virtual/compiler/c"]
     incpaths = ["third_party/blake3"]
     cflags = ["-O3"]
     sources = [
