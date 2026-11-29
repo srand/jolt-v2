@@ -16,6 +16,10 @@
     "The machine has a CPU limit: by default its number of logical CPUs, configurable (principles.md), counted across every Jolt build and worker on that machine, not per build. A job that executes commands takes as many CPUs of the limit as its cpus (DSL-014, 1 by default), and starts only when that many are free.",
     "A job whose cpus is greater than the CPU limit is given the whole limit instead, and ${cpus} (DSL-014) gives that number.",
     "jolt build -j <n>, or --jobs <n>, limits one build: its jobs that execute commands on the client's machine together take at most n CPUs, counted as for the CPU limit (a job takes its cpus, DSL-014), in addition to the machine's CPU limit, which still applies across builds. A job whose cpus is greater than n is given n instead, and ${cpus} gives n. Without -j a build is limited only by the CPU limit. n is an integer of at least 1: 0, a negative number or a non-number is a usage error, exit code 2 (ENGINE-003). With --remote, -j limits only the jobs that run on the client (jobs that create jobs and the jobs of local tasks, DIST-006); jobs sent to the cluster aren't counted. -j isn't part of any fingerprint (IDENT-INV-001).",
+    "jolt build --jobserver <path> takes job slots from an external jobserver as GNU make and ninja do: <path> is a FIFO, or a character device that behaves like one (such as the jobserver /dev/steve), from which one byte is read per slot and to which the same byte is written back when the slot is freed. Without --jobserver, jolt uses the jobserver that MAKEFLAGS names with --jobserver-auth=fifo:<path>, so a build started by make or ninja shares their slots. MAKEFLAGS's older form --jobserver-auth=<r>,<w> (inherited file descriptors) isn't supported and is ignored with a warning, as is a MAKEFLAGS jobserver that can't be opened.",
+    "With a jobserver, the jolt process owns one implicit slot, which one running job uses; every other job that executes commands on the client's machine takes one slot per CPU it needs (its cpus, DSL-014) before it starts, and gives them back when it ends, whatever its result. The machine's CPU limit still applies on top. A job whose cpus exceeds the slots it can get runs once no other job of the build runs, on the slots it holds then, and ${cpus} gives that number. Every slot jolt took is given back before it exits, also when the build fails or is interrupted (ENGINE-003); jolt never writes more bytes than it read.",
+    "With a jobserver, every job that executes commands on the client's machine can read and write <path> in its sandbox (SANDBOX-001), and gets MAKEFLAGS=--jobserver-auth=fifo:<path> in its environment, so that make, ninja and other jobserver clients inside take further slots from the same pool. Neither the path nor MAKEFLAGS is part of any fingerprint (IDENT-INV-001). Jobs sent to the cluster with --remote don't get the jobserver and take no slots.",
+    "-j overrides the jobserver: with -j, jolt neither uses --jobserver nor MAKEFLAGS's jobserver, nor passes one into jobs. --jobserver naming a path that doesn't exist, or isn't a FIFO or character device, is a usage error naming the option and the path, exit code 2.",
     "Jobs that only parse, instantiate, look up or fetch don't count toward the CPU limit, and run while it is reached.",
     "When the machine's available memory is below the threshold, no new job that executes commands starts until available memory is at or above it again. Running jobs are never stopped for this. The default threshold is 10% of the machine's total RAM, and it is configurable (principles.md).",
     "A job that declares memory (DSL-014) starts only when its memory plus the memory declared by every running job on the machine, across all Jolt builds and workers, is at most the machine's total RAM minus the threshold.",
@@ -45,7 +49,13 @@
     "ENGINE-005-S14",
     "ENGINE-005-S15",
     "ENGINE-005-S16",
-    "ENGINE-005-S17"
+    "ENGINE-005-S17",
+    "ENGINE-005-S18",
+    "ENGINE-005-S19",
+    "ENGINE-005-S20",
+    "ENGINE-005-S21",
+    "ENGINE-005-S22",
+    "ENGINE-005-S23"
   ],
   "contracts": [],
   "decisions": [

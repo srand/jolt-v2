@@ -132,3 +132,42 @@ Feature: Run jobs on the client's machine unless the build is sent to the cluste
     When the user runs "jolt build -j 0 app" in "ws"
     Then the command fails with a usage error naming -j and the value 0
     And the command exits with exit code 2
+
+  @ENGINE-005-S18
+  Scenario: Jobs take their slots from an external jobserver
+    Given "/tmp/js" is a FIFO holding 3 tokens, and the task "lib" has 10 independent compile jobs with cpus = 1
+    When the user runs "jolt build --jobserver /tmp/js lib" in "ws"
+    Then at most 4 compile jobs of "lib" run at the same time
+    And "/tmp/js" holds 3 tokens again when the build ends
+
+  @ENGINE-005-S19
+  Scenario: A build started by make uses make's jobserver
+    Given make runs "jolt build lib" with MAKEFLAGS containing --jobserver-auth=fifo:/tmp/js, a FIFO holding 1 token
+    When the build runs
+    Then at most 2 compile jobs of "lib" run at the same time
+
+  @ENGINE-005-S20
+  Scenario: A character device serves as the jobserver
+    Given "/dev/steve" is a character device jobserver holding 7 tokens
+    When the user runs "jolt build --jobserver /dev/steve lib" in "ws"
+    Then at most 8 compile jobs of "lib" run at the same time
+
+  @ENGINE-005-S21
+  Scenario: Jobs pass the jobserver to make inside them
+    Given the task "ext" has a job that runs make, and "/tmp/js" is a FIFO holding 3 tokens
+    When the user runs "jolt build --jobserver /tmp/js ext" in "ws"
+    Then the job's environment has MAKEFLAGS=--jobserver-auth=fifo:/tmp/js and make inside it reads tokens from "/tmp/js"
+    And the job's fingerprint is the same as without --jobserver
+
+  @ENGINE-005-S22
+  Scenario: -j overrides the jobserver
+    Given MAKEFLAGS contains --jobserver-auth=fifo:/tmp/js
+    When the user runs "jolt build -j 2 lib" in "ws"
+    Then no token is read from "/tmp/js" and jobs get no MAKEFLAGS jobserver
+    And at most 2 compile jobs of "lib" run at the same time
+
+  @ENGINE-005-S23
+  Scenario: A jobserver path that isn't a FIFO or character device is a usage error
+    When the user runs "jolt build --jobserver /etc/hosts lib" in "ws"
+    Then the command fails with a usage error naming --jobserver and "/etc/hosts"
+    And the command exits with exit code 2
