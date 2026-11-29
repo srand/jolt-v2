@@ -1,0 +1,44 @@
+{
+  "id": "FLATBUF-001",
+  "title": "Generate C++, Go and Rust from FlatBuffers schemas with rule.flatbuffers.cxx, go and rust, and pass it on as a result",
+  "type": "functional",
+  "priority": "medium",
+  "status": "approved",
+  "intent": "Developers whose code uses FlatBuffers get flatc run by builtin rules, with optional gRPC services, and pass the generated code to their C++, Go or Rust build through the rule's result, without writing a code generation rule per project, as with protocol buffers (PROTO-001).",
+  "preconditions": [
+    "A task uses rule.flatbuffers.cxx, rule.flatbuffers.go or rule.flatbuffers.rust (DSL-008), assigned to a result (DSL-008)."
+  ],
+  "rules": [
+    "rule.flatbuffers.cxx, rule.flatbuffers.go and rule.flatbuffers.rust are builtin rules shipped with Jolt, in the family flatbuffers (DSL-008). Like the protobuf rules (PROTO-001), they only generate code, and a task passes it on to a rule of the language through their result, with use <result> or by field (DSL-008).",
+    "Each declares schemas (list<path>, no default), the .fbs files to compile; include_paths (list<path>, default the directories of schemas), flatc's -I directories, to which the include paths of the task's dependencies' flatbuffers artifacts are added; grpc (bool, default false); and flatc (the builtin host program flatc, DSL-015, unless the task gives it as a tool: flatc = task <task>, DSL-008). rule.flatbuffers.go also declares package (path, no default), as rule.protobuf.go does (PROTO-002).",
+    "Each declares one job of the primitive job kind flatbuffers.generate, which runs flatc with the include paths, --gen-object-api off unless set in a flags param (list<string>, default []), and the language's option for all of schemas: --cpp, --go or --rust, and --grpc with grpc = true. It publishes the artifact flatbuffers (DSL-009) with the fields files (the .fbs files of schemas) and incpaths (their include paths), so that a task requiring it can include them; code is generated only for the task's own schemas.",
+    "The result of rule.flatbuffers.cxx has sources (the generated .cc files, such as <name>.grpc.fb.cc with grpc; none without it), headers (<name>_generated.h, and the gRPC headers with grpc) and incpaths (their directory); that of rule.flatbuffers.go has sources, the generated .go files with the paths below the Go module they belong to, for rule.go.executable and rule.go.test (PROTO-002); that of rule.flatbuffers.rust has dir, the directory of the generated .rs files, for rule.rust.executable and rule.rust.test (PROTO-003).",
+    "The FlatBuffers runtime is a dependency the task declares itself: the flatbuffers headers (such as syslib.flatbuffers, DSL-018) for C++, and grpc++ with grpc; github.com/google/flatbuffers in go.mod for Go (GO-003); the flatbuffers crate in Cargo.lock for Rust (RUST-003).",
+    "flatc exiting with an error fails the job with its output (ENGINE-006). An empty schemas is an evaluation error naming the task. flatc given neither as a tool nor found as a host program is the error of DSL-015.",
+    "The fingerprint of a flatbuffers.generate job covers the contents of its schemas and those they include, the params, and the identity of flatc (DSL-015, IDENT-INV-001)."
+  ],
+  "invariants": [
+    "IDENT-INV-001",
+    "CACHE-INV-001"
+  ],
+  "scenarios": [
+    "FLATBUF-001-S01",
+    "FLATBUF-001-S02",
+    "FLATBUF-001-S03",
+    "FLATBUF-001-S04",
+    "FLATBUF-001-S05",
+    "FLATBUF-001-S06"
+  ],
+  "contracts": [],
+  "decisions": [
+    "ADR-0004"
+  ],
+  "verification": {
+    "required": [
+      "acceptance",
+      "unit"
+    ],
+    "notes": "Tests need flatc (and a go or rust toolchain for those scenarios) and skip with a message without them."
+  },
+  "open_questions": []
+}

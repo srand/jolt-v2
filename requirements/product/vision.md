@@ -99,6 +99,9 @@ First release:
     JUnit report, crates fetched by Jolt and checked against Cargo.lock, a
     rust toolchain named by configurations, and build scripts that compile
     against C/C++ dependencies (RUST-001, RUST-002, RUST-003).
+18. Code generation from protocol buffers and FlatBuffers schemas for C++,
+    Go and Rust, passed on to the language's rules as a result (PROTO-001,
+    PROTO-002, PROTO-003, FLATBUF-001).
 
 ## Out of scope
 
