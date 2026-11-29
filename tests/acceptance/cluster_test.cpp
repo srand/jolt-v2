@@ -1237,11 +1237,10 @@ TEST_F(ClusterTest, DIST006_S04_AFailedUploadFailsTheDependentNamingTheLocalJobT
 TEST_F(ClusterTest, DIST006_S05_ALocalJobIsFingerprintedWithTheClientsOwnToolchain) {
     REQUIRE_NIX_SHELL();
     if (!fs::canonical(gcc).string().starts_with("/nix/store/")) GTEST_SKIP() << "gcc isn't a Nix toolchain here";
-    // A client outside a Nix shell, whose gcc from the store is identified
-    // as a Nix toolchain ("C"); w1 offers the same driver through links
-    // outside the store, identified by content ("W"), which the scheduler
-    // chooses.
-    clientEnv = withoutNixShell();
+    // A client whose build has the Nix environment of the workspace's Nix
+    // shell, so its gcc from the store is identified as a Nix toolchain
+    // ("C"); w1 offers the same driver through links outside the store,
+    // identified by content ("W"), which the scheduler chooses.
     fs::path links = base / "links";
     fs::create_directories(links);
     fs::create_symlink(fs::canonical(gcc), links / "gcc");

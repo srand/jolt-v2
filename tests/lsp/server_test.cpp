@@ -218,7 +218,7 @@ TEST(IDE001, S05_RuleNamesAreCompleted) {
 TEST(IDE001, S10_ConfigurationNamesAreCompletedAfterUseConfig) {
     Workspace ws;
     std::ofstream(ws.root / "jolt.workspace", std::ios::app)
-        << "\nconfig cortex-m4-gcc {\n  os        = \"none\"\n  arch      = \"cortex-m4\"\n  toolchain = \"gcc\"\n}\n";
+        << "\nconfig cortex-m4-gcc {\n  os        = \"linux\"\n  arch      = \"arm64\"\n  toolchain = \"gcc\"\n}\n";
     std::ofstream(ws.root / "lib" / "jolt.build") << libText;
     jolt::lsp::Server s;
     std::string uri = ws.uri("lib/jolt.build");
