@@ -242,3 +242,37 @@ TEST(DSL008, ParamAndProvidesNamesMayBeDotted) {
     EXPECT_EQ(dump("x.rules", "rule r {\n  param cxx.std: string = \"c++20\"\n  provides cxx.sources += outputs(\".pb.cc\")\n  x = cxx.std\n}\n"),
               "(rule r (param cxx.std string = \"c++20\") (provides cxx.sources += (call outputs \".pb.cc\")) (= x (. cxx std)))");
 }
+
+// ---- rule results (DSL-008, DSL-020)
+
+TEST(DSL008Syntax, AUseAssignedToASymbol) {
+    EXPECT_EQ(dump("app/jolt.build", "task app {\n  pp = use rule.cxx.preprocess { sources = [\"a.cpp\"] }\n}\n"),
+              "(task app (use pp rule.cxx.preprocess (= sources (list \"a.cpp\"))))");
+    EXPECT_EQ(dump("app/jolt.build", "task app {\n  use rule.cxx.preprocess\n}\n"), "(task app (use rule.cxx.preprocess))");
+    // An assignment of a name is still an assignment.
+    EXPECT_EQ(dump("app/jolt.build", "task app {\n  use = 1\n  inherit = 2\n  family = 3\n}\n"), "(task app (= use 1) (= inherit 2) (= family 3))");
+}
+
+TEST(DSL008Syntax, InheritNoneAndList) {
+    EXPECT_EQ(dump("app/jolt.build", "task app {\n  use rule.cxx.library {\n    inherit none\n  }\n}\n"), "(task app (use rule.cxx.library (inherit none)))");
+    EXPECT_EQ(dump("app/jolt.build", "task app {\n  use rule.cxx.library {\n    inherit [std, warnings]\n  }\n}\n"),
+              "(task app (use rule.cxx.library (inherit std warnings)))");
+    auto e = error("app/jolt.build", "task app {\n  inherit none\n}\n");
+    EXPECT_EQ(e.pos.line, 2);
+    EXPECT_NE(e.message.find("inherit"), std::string::npos);
+    EXPECT_NE(e.message.find("use block"), std::string::npos);
+    EXPECT_EQ(error("app/jolt.build", "task app {\n  use rule.x {\n    inherit std\n  }\n}\n").pos.line, 3);
+}
+
+TEST(DSL008Syntax, FamilyInARule) {
+    EXPECT_EQ(dump("build/rules/x.rules", "rule cxx.library {\n  family cxx\n}\n"), "(rule (. cxx library) (family cxx))");
+    auto e = error("app/jolt.build", "task app {\n  family cxx\n}\n");
+    EXPECT_EQ(e.pos.line, 2);
+    EXPECT_NE(e.message.find("family"), std::string::npos);
+    EXPECT_NE(e.message.find("rule body"), std::string::npos);
+}
+
+TEST(DSL008Syntax, PresetInAUseBlock) {
+    EXPECT_EQ(dump("app/jolt.build", "task app {\n  use rule.cxx.library {\n    use preset.std\n  }\n}\n"),
+              "(task app (use rule.cxx.library (use preset.std)))");
+}

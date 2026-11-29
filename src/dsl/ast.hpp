@@ -112,6 +112,8 @@ struct Stmt {
         for_each,  // for each name in value { body }
         switch_,   // switch value { cases }
         host,      // host name [{ body }]
+        inherit,   // inherit none | inherit [names], in a use block (DSL-008)
+        family,    // family name, in a rule body (DSL-020)
     };
     Kind kind;
     Pos pos;
@@ -121,7 +123,9 @@ struct Stmt {
     std::string keyword;              // block
     ExprPtr label;                    // block: a name, a dotted name pattern or a string; may be null
     ExprPtr base;                     // task <name> : <base> { ... } (DSL-019); may be null
-    std::string name;                 // param, tool, provides, for_each, host
+    std::string result;               // use: the symbol of "sym = use rule.x", empty if none (DSL-008)
+    std::optional<std::vector<std::string>> names;  // inherit: the uses to inherit from; none means "inherit none"
+    std::string name;                 // param, tool, provides, for_each, host, family
     Type type;                        // param; a typed field in a rule's export block (name empty if none)
     ExprPtr allowed;                  // param
     ExprPtr value;                    // assign, param default, tool, provides, for_each, switch subject

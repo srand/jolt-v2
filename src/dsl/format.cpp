@@ -136,13 +136,21 @@ private:
             return t;
         }
         case Stmt::Kind::use:
-            return "use " + joined(s.target) + (s.body ? " " + body(*s.body, level) : "");
+            return (s.result.empty() ? "" : s.result + " = ") + "use " + joined(s.target) + (s.body ? " " + body(*s.body, level) : "");
         case Stmt::Kind::tool:
             return "tool " + s.name + " = task " + expr(*s.value, level);
         case Stmt::Kind::provides:
             return "provides " + s.name + " " + s.op + " " + expr(*s.value, level);
         case Stmt::Kind::for_each:
             return "for each " + s.name + " in " + expr(*s.value, level) + " " + body(*s.body, level);
+        case Stmt::Kind::inherit: {
+            if (!s.names) return "inherit none";
+            std::string t = "inherit [";
+            for (std::size_t k = 0; k < s.names->size(); ++k) t += (k ? ", " : "") + (*s.names)[k];
+            return t + "]";
+        }
+        case Stmt::Kind::family:
+            return "family " + s.name;
         case Stmt::Kind::host:
             return "host " + s.name + (s.body ? " " + body(*s.body, level) : "");
         case Stmt::Kind::switch_: {

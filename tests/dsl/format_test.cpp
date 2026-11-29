@@ -254,3 +254,12 @@ TEST(DSL017, IndexesAndMapComprehensions) {
     EXPECT_EQ(format("app/jolt.build", "task app {\n  x = l[ 0 ]\n  y = {for p in l   if p != \"a\" :p=\"bin/${p}\"}\n  z = m[\"k\"][1]\n}\n"),
               "task app {\n  x = l[0]\n  y = {for p in l if p != \"a\": p = \"bin/${p}\"}\n  z = m[\"k\"][1]\n}\n");
 }
+
+TEST(DSL017, CanonicalUseResultInheritFamily) {
+    const std::string text =
+        "task app {\n  pp = use rule.x {\n    inherit none\n    use preset.std\n  }\n  use rule.y {\n    inherit [std, warnings]\n  }\n}\n";
+    EXPECT_EQ(format("app/jolt.build", text), text);
+    EXPECT_EQ(format("app/jolt.build", "task app {\n  pp   =  use rule.x {  inherit [ std ,warnings ] }\n}\n"),
+              "task app {\n  pp = use rule.x { inherit [std, warnings] }\n}\n");
+    EXPECT_EQ(format("build/rules/x.rules", "rule cxx.library {\n  family   cxx\n}\n"), "rule cxx.library {\n  family cxx\n}\n");
+}

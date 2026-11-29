@@ -81,6 +81,10 @@ private:
     std::vector<Token> t_;
     std::vector<Used> used_;
     std::size_t i_ = 0;
+    // The blocks the parser is inside: a block's keyword, "use" or "host".
+    // Switches and loops add none, so family and inherit are checked
+    // against the block around them (DSL-008, DSL-020).
+    std::vector<std::string> ctx_;
 
     [[noreturn]] void fail(Pos pos, std::string msg) { throw ParseError{pos, std::move(msg)}; }
 
@@ -175,6 +179,16 @@ private:
         Stmt s;
         s.pos = peek().pos;
         if (!at(Tok::ident)) expected("a statement");
+        // sym = use rule.x { ... }: a use whose result is named (DSL-008).
+        if (peek(1).kind == Tok::assign && peek(2).kind == Tok::ident && peek(2).text == "use" && peek(3).kind == Tok::ident &&
+            !peek(3).newline_before) {
+            std::string result = next().text;
+            next();  // =
+            Stmt u = parseUse();
+            u.pos = s.pos;
+            u.result = std::move(result);
+            return u;
+        }
         if (atAssignment()) {
             s.kind = Stmt::Kind::assign;
             s.target.push_back(next().text);
@@ -199,6 +213,8 @@ private:
         const std::string word = peek().text;
         if (word == "param") return parseParam();
         if (word == "use") return parseUse();
+        if (word == "inherit") return parseInherit();
+        if (word == "family") return parseFamily();
         if (word == "tool") return parseTool();
         if (word == "provides") return parseProvides();
         if (word == "for") return parseForEach();
@@ -223,7 +239,7 @@ private:
         if (!at(Tok::lbrace)) {
             expected(s.label ? Describe(Tok::lbrace) : std::format("\"=\", \"+=\" or \"{{\" after \"{}\"", s.keyword));
         }
-        s.body = parseBody();
+        s.body = parseBody(s.keyword);
         return s;
     }
 
@@ -253,7 +269,13 @@ private:
         return name;
     }
 
-    Body parseBody() {
+    Body parseBody(const std::string& context = {}) {
+        struct Scope {
+            std::vector<std::string>& v;
+            bool pushed;
+            Scope(std::vector<std::string>& v, const std::string& c) : v(v), pushed(!c.empty()) { if (pushed) v.push_back(c); }
+            ~Scope() { if (pushed) v.pop_back(); }
+        } scope(ctx_, context);
         Body b;
         std::size_t open = i_;
         b.open = expect(Tok::lbrace).pos;
@@ -316,7 +338,41 @@ private:
             next();
             s.target.push_back(expectName("a name after \".\"").text);
         }
-        if (at(Tok::lbrace)) s.body = parseBody();
+        if (at(Tok::lbrace)) s.body = parseBody("use");
+        return s;
+    }
+
+    // inherit none | inherit [a, b] in a use block (DSL-008).
+    Stmt parseInherit() {
+        Stmt s;
+        s.kind = Stmt::Kind::inherit;
+        s.pos = next().pos;  // inherit
+        if (ctx_.empty() || ctx_.back() != "use") fail(s.pos, "\"inherit\" belongs in a use block, as use rule.cxx.library { inherit none }");
+        if (atWord("none") && !peek().newline_before) {
+            next();
+            return s;
+        }
+        if (!at(Tok::lbracket) || peek().newline_before) expected("\"none\" or a list of names, as inherit [std, warnings]");
+        next();
+        std::vector<std::string> names;
+        while (!at(Tok::rbracket)) {
+            names.push_back(expectName("the name of a use to inherit from").text);
+            if (!at(Tok::comma)) break;
+            next();
+        }
+        expect(Tok::rbracket);
+        s.names = std::move(names);
+        return s;
+    }
+
+    // family <name> in a rule body (DSL-020).
+    Stmt parseFamily() {
+        Stmt s;
+        s.kind = Stmt::Kind::family;
+        s.pos = next().pos;  // family
+        if (ctx_.empty() || ctx_.back() != "rule") fail(s.pos, "\"family\" belongs in a rule body, as family cxx");
+        if (peek().newline_before) expected("the name of the family");
+        s.name = expectName("the name of the family").text;
         return s;
     }
 
@@ -417,7 +473,7 @@ private:
         s.kind = Stmt::Kind::host;
         s.pos = next().pos;  // host
         s.name = expectName("the name of the host program").text;
-        if (at(Tok::lbrace)) s.body = parseBody();
+        if (at(Tok::lbrace)) s.body = parseBody("host");
         return s;
     }
 

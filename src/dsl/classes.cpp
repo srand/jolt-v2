@@ -131,7 +131,11 @@ public:
                 values_[name].push_back(ValuePiece{s.op, s.value.get(), c_.file, s.value->pos, guards});
                 break;
             }
+            case Stmt::Kind::inherit:
+            case Stmt::Kind::family:
+                fail(c_.file, s.pos, std::format("\"{}\" is not supported yet here", s.kind == Stmt::Kind::inherit ? "inherit" : "family"));
             case Stmt::Kind::use:
+                if (!s.result.empty()) fail(c_.file, s.pos, std::format("\"{} = use ...\" is not supported yet", s.result));
                 if (UsedPreset(s)) {
                     presets_.push_back(Guarded{&s, guards});  // DSL-020
                     break;
@@ -249,7 +253,11 @@ private:
                 case Stmt::Kind::param:
                     if (!top) fail(def->file, s.pos, "a class declares its params outside switches");
                     break;
+                case Stmt::Kind::inherit:
+                case Stmt::Kind::family:
+                    fail(def->file, s.pos, std::format("\"{}\" is not supported yet here", s.kind == Stmt::Kind::inherit ? "inherit" : "family"));
                 case Stmt::Kind::use: {
+                    if (!s.result.empty()) fail(def->file, s.pos, std::format("\"{} = use ...\" is not supported yet", s.result));
                     if (UsesCapability(s)) throw Fail{MisplacedCapability(def->file, s)};  // SANDBOX-004
                     if (UsesConfig(s)) throw Fail{MisplacedConfig(def->file, s)};          // DSL-007
                     if (s.target.size() < 2 || s.target[0] != "class") {

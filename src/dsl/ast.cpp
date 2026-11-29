@@ -55,7 +55,7 @@ std::string dumpStmt(const Stmt& s) {
         return out + ")";
     }
     case Stmt::Kind::use:
-        return std::format("(use {}{})", joined(s.target), s.body ? dumpBody(*s.body) : "");
+        return std::format("(use {}{}{})", s.result.empty() ? "" : s.result + " ", joined(s.target), s.body ? dumpBody(*s.body) : "");
     case Stmt::Kind::tool:
         return std::format("(tool {} {})", s.name, Dump(*s.value));
     case Stmt::Kind::provides:
@@ -71,6 +71,14 @@ std::string dumpStmt(const Stmt& s) {
         }
         return out + ")";
     }
+    case Stmt::Kind::inherit: {
+        if (!s.names) return "(inherit none)";
+        std::string out = "(inherit";
+        for (const auto& n : *s.names) out += " " + n;
+        return out + ")";
+    }
+    case Stmt::Kind::family:
+        return "(family " + s.name + ")";
     case Stmt::Kind::host:
         return std::format("(host {}{})", s.name, s.body ? dumpBody(*s.body) : "");
     }
