@@ -3,7 +3,7 @@
   "title": "Run googletest programs with rule.googletest.run and publish their JUnit reports",
   "type": "functional",
   "priority": "medium",
-  "status": "draft",
+  "status": "approved",
   "intent": "A developer or CI pipeline runs the googletest programs that other tasks build as a task of their own, with googletest's filter, repeat, shuffle and seed options chosen in the recipe or forwarded from the command line, gets a failed build that names the failed tests, and keeps a JUnit report of each run.",
   "preconditions": [
     "The test programs are built by tasks that use rule.cxx.executable (CXX-003) and link googletest, for example through a system library (DSL-018)."

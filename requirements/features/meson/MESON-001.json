@@ -3,7 +3,7 @@
   "title": "Build and install a Meson project with rule.meson and use it from C/C++ tasks",
   "type": "functional",
   "priority": "medium",
-  "status": "draft",
+  "status": "approved",
   "intent": "Recipe authors can build third-party libraries and programs that come with a meson.build, such as libdrm, pixman or GLib, without rewriting their build in the DSL, and link them from rule.cxx.* tasks or run them as tools, with the same sandbox, fingerprint and cache guarantees as any other job. Like rule.cmake (CMAKE-001), one rule covers Meson projects; its param meson.opaque chooses between one job per edge of the project's Ninja graph (MESON-002), the default, and a single opaque job.",
   "preconditions": [
     "A task has use rule.meson (DSL-008). The rules below about the meson job apply when it sets meson.opaque = true; the others apply whatever meson.opaque is.",

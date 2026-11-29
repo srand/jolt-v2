@@ -3,7 +3,7 @@
   "title": "Define a task from another task with task <name> : <base>",
   "type": "functional",
   "priority": "medium",
-  "status": "draft",
+  "status": "approved",
   "intent": "Recipe authors can add a task that works on another task's sources and settings, for example a library built from an executable's sources, or a static analysis of a library's sources, without repeating them.",
   "preconditions": [
     "The workspace contains a jolt.workspace file at its root."

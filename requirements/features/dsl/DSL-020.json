@@ -3,7 +3,7 @@
   "title": "Define a group of values once with preset and apply it to several tasks with use preset",
   "type": "functional",
   "priority": "medium",
-  "status": "draft",
+  "status": "approved",
   "intent": "Recipe authors can keep settings that many tasks share, such as the C++ standard, optimization and compiler flags, in one place, without making a task of them, so that changing them once changes every task that uses them.",
   "preconditions": [
     "The workspace contains a jolt.workspace file at its root."

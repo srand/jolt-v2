@@ -3,7 +3,7 @@
   "title": "Download a file pinned by its SHA-256 with rule.http.get or rule.http.post, and unpack it for other tasks",
   "type": "functional",
   "priority": "medium",
-  "status": "draft",
+  "status": "approved",
   "intent": "Recipe authors can build third-party code published as release archives, such as protobuf's source tarball, straight from its URL, without a script that fetches it before the build. Every artifact stays reproducible, because the download is pinned by its hash and no command a job runs gets network access.",
   "preconditions": [
     "A task has use rule.http.get or use rule.http.post (DSL-008), or a rule declares a job of the primitive job kind http."

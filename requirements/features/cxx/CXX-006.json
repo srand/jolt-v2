@@ -3,7 +3,7 @@
   "title": "Build C++20 named modules, ordering compiles by what a scan of each source finds it imports",
   "type": "functional",
   "priority": "medium",
-  "status": "draft",
+  "status": "approved",
   "intent": "Recipe authors can write C++20 named modules in rule.cxx.library and rule.cxx.executable tasks without listing which source provides or imports which module: Jolt scans each source and orders the compiles from what it finds, so a compile waits only for the module interfaces it imports, also across tasks (outcome O3).",
   "preconditions": [
     "A task uses rule.cxx.library or rule.cxx.executable (CXX-002, CXX-003) and sets modules = true."

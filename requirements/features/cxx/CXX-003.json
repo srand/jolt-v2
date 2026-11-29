@@ -3,7 +3,7 @@
   "title": "Build a runnable C/C++ executable with rule.cxx.executable",
   "type": "functional",
   "priority": "high",
-  "status": "draft",
+  "status": "approved",
   "intent": "Recipe authors get an executable that runs straight from .jolt/out or in a test job's sandbox, with every library it needs linked in the right order or placed beside it.",
   "preconditions": [
     "A task has use rule.cxx.executable (DSL-008)."

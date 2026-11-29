@@ -3,7 +3,7 @@
   "title": "Build a static or shared C/C++ library with rule.cxx.library",
   "type": "functional",
   "priority": "high",
-  "status": "draft",
+  "status": "approved",
   "intent": "Recipe authors describe a C/C++ library once, with toolchain-neutral settings, and get the same library from gcc, clang and msvc, with its headers available to dependents before its objects are built (O3).",
   "preconditions": [
     "A task has use rule.cxx.library (DSL-008)."

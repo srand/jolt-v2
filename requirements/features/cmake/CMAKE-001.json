@@ -3,7 +3,7 @@
   "title": "Build and install a CMake project with rule.cmake and use it from C/C++ tasks",
   "type": "functional",
   "priority": "medium",
-  "status": "draft",
+  "status": "approved",
   "intent": "Recipe authors can build third-party libraries and programs that come with a CMakeLists.txt, such as zlib or libpng, without rewriting their build in the DSL, and link them from rule.cxx.* tasks or run them as tools, with the same sandbox, fingerprint and cache guarantees as any other job. One rule covers CMake projects; its param cmake.opaque chooses between one job per edge of the project's Ninja graph (CMAKE-002), the default, and a single opaque job, whose parts Jolt can't see or cache, for projects whose build doesn't import well or that are small enough not to need it.",
   "preconditions": [
     "A task has use rule.cmake (DSL-008). The rules below about the cmake job apply when it sets cmake.opaque = true; the others apply whatever cmake.opaque is.",
