@@ -83,3 +83,16 @@ Feature: Build a container image from a Dockerfile with rule.oci.build
     Given line 3 of "app/Dockerfile" is "RUN apk add curl"
     When the user runs "jolt build app.image"
     Then the build fails with an evaluation error naming "app/Dockerfile" line 3 and saying RUN isn't supported
+
+  @DOCKER-001-S14
+  Scenario: Independent stages are built in parallel
+    Given "app/Dockerfile" has the stages "docs" and "assets", each FROM busybox:1.36, and a final stage FROM scratch that copies from both with COPY --from
+    When the user runs "jolt build app.image"
+    Then the oci.build jobs of "docs" and "assets" can run at the same time
+    And the final stage's job runs after both and publishes the image
+
+  @DOCKER-001-S15
+  Scenario: Only the stages whose inputs changed are built again
+    Given "jolt build app.image" succeeded with the stages of S14
+    When the user edits a file that only the stage "docs" copies and runs "jolt build app.image"
+    Then the jobs of "docs" and of the final stage run, and the job of "assets" is found in the cache
