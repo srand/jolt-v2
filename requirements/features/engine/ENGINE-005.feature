@@ -114,3 +114,21 @@ Feature: Run jobs on the client's machine unless the build is sent to the cluste
     When a running compile job of "lib" finishes
     Then no other compile job of "lib" starts
     And the link job of "app" starts once the running compile jobs of "lib" have finished
+
+  @ENGINE-005-S15
+  Scenario: -j limits the CPUs one build uses
+    Given the machine's CPU limit is 16 and the task "lib" has 10 independent compile jobs with cpus = 1
+    When the user runs "jolt build -j 4 lib" in "ws"
+    Then at most 4 compile jobs of "lib" run at the same time
+
+  @ENGINE-005-S16
+  Scenario: A job that needs more CPUs than -j gets the -j limit
+    Given a task "app" whose link job declares cpus = 8 and runs ["g++", "-flto=${cpus}", ...]
+    When the user runs "jolt build -j 2 app" in "ws"
+    Then the link job of "app" runs with -flto=2
+
+  @ENGINE-005-S17
+  Scenario: -j 0 is a usage error
+    When the user runs "jolt build -j 0 app" in "ws"
+    Then the command fails with a usage error naming -j and the value 0
+    And the command exits with exit code 2
