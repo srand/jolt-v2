@@ -332,3 +332,22 @@ Feature: Write rules that declare jobs and compose within a task
     And the task "t" uses rule.demo.gen and not rule.tidy.run
     When the user runs "jolt build t"
     Then the build fails before any job runs, with an error naming the param "defines" and "rules/tidy.rules" line 2
+
+  @DSL-008-S43
+  Scenario: use <result> in a use block appends the result's matching fields
+    Given rule pp.gen provides sources, headers and incpaths, and the task "t" has pp = use rule.pp.gen
+    And the task "t" has use rule.cxx.library { use pp  sources += ["main.cpp"] }
+    When the task "t" is evaluated
+    Then rule.cxx.library receives sources pp.sources followed by "main.cpp", and headers and incpaths from pp
+
+  @DSL-008-S44
+  Scenario: Fields the receiving rule doesn't declare are skipped
+    Given pp also provides docs, which rule.cxx.library doesn't declare
+    When the task "t" is evaluated
+    Then rule.cxx.library receives sources, headers and incpaths from pp and no error names docs
+
+  @DSL-008-S45
+  Scenario: use <result> with no matching field is an error
+    Given rule pp.gen provides only docs, and line 4 of "t/jolt.build" is "  use rule.cxx.library { use pp }"
+    When the task "t" is evaluated
+    Then evaluation fails with an error naming pp, rule.cxx.library, the field docs and "t/jolt.build" line 4

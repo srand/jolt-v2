@@ -27,6 +27,7 @@
     "A job's params count in its fingerprint (IDENT-INV-001) under their task-scope address <family>.<name>, not the short name the rule declares.",
     "x = use rule.<name>, with or without a block, assigns the use to the result x. Each name <n> the rule provides becomes the field x.<n> of the result, holding what the rule's provides lines give <n> in their order, and goes nowhere else: task scope doesn't change.",
     "A result is read as x.<n> in the use blocks of the task's later use lines, in its export blocks (DSL-009) and in its file blocks (DSL-012). Each of these is an evaluation error naming the location: reading a field the rule doesn't provide, in which case the error names the field and the fields the result has; reading a result in or before its own use line, including inside its own use block (pb = use rule.protobuf { protos = pb.sources }), in which case the error names the result. An export block applied before the result's use line (DSL-009) reads it before its use line.",
+    "In a use block, use <result> (a result's symbol, without a dot, such as use pb) appends each field of the result whose name is a param of the receiving rule to that param, as if the block had <field> += <result>.<field> at that place: after the values the block inherits, in the block's order with its other statements, so two use lines of results in one block both contribute. Fields the receiving rule doesn't declare are skipped. A use <result> of which no field is a param of the receiving rule is an evaluation error naming the result, the rule and the result's fields; use <name> where <name> isn't a result of the task is an evaluation error naming it and the location.",
     "A result's symbol that is also a name the task body can read (a task param, deps, exports or config), the family of a rule the task uses, the name of a direct dependency or its first part (DSL-009), or the symbol of another result of the task, is an evaluation error naming the symbol, the other name (for a family, the family) and the location of the use line.",
     "provides <n> += <list> in a rule names the provided value by its short name, and outputs(<ext>) returns the outputs of this rule's jobs with that extension: provides sources += outputs(\".pb.cc\"). An unassigned use appends <list> to the task-scope value <family>.<n> of the rule's own family, for the use lines after this one only: a later use of a rule of that family, including the same rule, receives it as far as its block's inherit allows, and an earlier one doesn't.",
     "A rule can't provide into another family's values: a provides line naming a value of another family, such as provides cxx.sources += ... in rule.protobuf, is an evaluation error naming the rule, the name and the location of the provides line. A rule's outputs reach a rule of another family only through a result that the task reads in that rule's use block.",
@@ -84,7 +85,10 @@
     "DSL-008-S39",
     "DSL-008-S40",
     "DSL-008-S41",
-    "DSL-008-S42"
+    "DSL-008-S42",
+    "DSL-008-S43",
+    "DSL-008-S44",
+    "DSL-008-S45"
   ],
   "contracts": [],
   "decisions": [
