@@ -183,8 +183,11 @@ struct DepRef {
 
 // The requires entries of a task instance: requires = and += at the top of
 // its body and in the cases of switch statements that apply (DSL-013).
+// local, if not null, is set to the task's local value (DIST-006), which is
+// found as requires is, also in its class, component and base task: false
+// unless a local = true applies.
 std::variant<std::vector<DepRef>, Error> EvaluateRequires(const TaskDef& t, const BoundParams& params,
-                                                          const Config& config, EvalContext ctx);
+                                                          const Config& config, EvalContext ctx, bool* local = nullptr);
 
 // A Scope with the task instance's parameters, and the allowed values of
 // those decls declares them for (DSL-013).

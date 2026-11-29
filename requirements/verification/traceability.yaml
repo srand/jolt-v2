@@ -1183,6 +1183,25 @@ requirements:
         ref: tests/dist/wire_test.cpp#WireDIST005
       - kind: unit
         ref: tests/ident/nix_test.cpp#DIST005
+  # DIST-006: dsl::EvaluateRequires (src/dsl/task.cpp) finds a task
+  # instance's local value as it finds requires, over its parts (its class's
+  # task block, its component's task blocks, its base task's statements) and
+  # the switch cases that apply; the rule evaluation (src/dsl/rules.cpp)
+  # skips it as it skips requires. The session (src/engine/session.cpp)
+  # keeps it on the task instance and, with --remote, runs every job of a
+  # local instance with the local executor instead of runRemote, as it does
+  # cmake.import; fingerprints don't read it.
+  - id: DIST-006
+    implementation:
+      - src/dsl/task.hpp
+      - src/dsl/task.cpp
+      - src/dsl/rules.cpp
+      - src/engine/session.cpp
+    evidence:
+      - kind: acceptance
+        ref: tests/acceptance/cluster_test.cpp#ClusterTest.DIST006
+      - kind: unit
+        ref: tests/dsl/local_test.cpp#DIST006
   - id: CMAKE-001
     implementation:
       - src/cmake/cmake.hpp

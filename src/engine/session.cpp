@@ -565,6 +565,7 @@ private:
         fs::path out_dir;      // .jolt/out/<config>/<task> (ENGINE-004)
         std::string task_dir;  // its recipe's directory in the workspace
         bool placed = false;   // its artifacts' placement jobs exist
+        bool local = false;    // its task has local = true: with --remote, its jobs run on the client (DIST-006)
         // Where each path of the artifacts tasks that require it see is
         // staged in their jobs, by StagedKey (CXX-001).
         std::map<std::string, std::string> origins;
@@ -2517,12 +2518,14 @@ private:
                 RunRequest req;
                 std::shared_ptr<dsl::DeclaredJob> job;
                 std::set<std::string> producers;
+                bool local;
                 {
                     std::lock_guard lock(mu_);
                     const Declared& x = declared_.at(id);
                     req = x.req;
                     job = x.job;
                     producers = x.producers;
+                    local = instances_.at(x.instance).local;
                     markLocked(req, x.instance);
                 }
                 req.job = job.get();
@@ -2535,8 +2538,9 @@ private:
                     started_[name] = std::chrono::steady_clock::now();
                 };
                 // With --remote, on the cluster, except jobs that create
-                // jobs from an artifact without a command (DIST-001).
-                if (remote_ && !cmake::native::IsImport(job->kind)) return runRemote(jctx, id, req);
+                // jobs from an artifact without a command (DIST-001) and
+                // the jobs of a task with local = true (DIST-006).
+                if (remote_ && !local && !cmake::native::IsImport(job->kind)) return runRemote(jctx, id, req);
                 RunResult r = executor_->Run(req);
                 if (r.error) return r.error;
                 recordFingerprint(id, r.fingerprint);  // a compile's is known only now
@@ -2959,12 +2963,14 @@ private:
         ectx.config_reads = &reads;
         // Its recipe's workspace, whose rules directory it sees (DSL-022).
         const std::string ws = wsOf(def.file);
-        auto deps = dsl::EvaluateRequires(def, params, cfg, ectx);
+        bool local = false;  // DIST-006
+        auto deps = dsl::EvaluateRequires(def, params, cfg, ectx, &local);
         if (auto* e = std::get_if<dsl::Error>(&deps)) return e->String();
         const Instance* self;
         {
             std::lock_guard lock(mu_);
             self = &instances_.at(name);
+            instances_.at(name).local = local;
         }
         // Its dependencies first, so that its rules can read their artifacts
         // (DSL-009); only their evaluation is waited for, never their jobs.

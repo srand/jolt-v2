@@ -1051,3 +1051,125 @@ TEST_F(ClusterTest, DIST005_ADeploymentWithoutNixKeepsTodaysBehaviour) {
     EXPECT_EQ(readFile(ws / ".jolt/out/linux-amd64-gcc/gen/out/count.txt"), "2\n");
     EXPECT_FALSE(contains(worker("w1").log->str(), "Nix environment")) << workerLogs();
 }
+
+// DIST-006: app.push, whose task may have local = true, reads the artifact
+// of app.image.
+namespace {
+
+const char* pushRules = R"(rule collect {
+  use host.sh
+  job {
+    inputs  = deps.out.files
+    outputs = ["pushed.txt"]
+    run     = ["${host.sh}", "-c", "while read l; do echo \"$l\"; done < \"$0\" > ${out}/pushed.txt"] + deps.out.files
+  }
+  export out { files = outputs(".txt") }
+}
+)";
+
+std::string pushRecipe(const std::string& local) {
+    return "task app.image {\n  use rule.shout { src = \"in.txt\" }\n}\n\ntask app.push {\n" + local + "  requires = [app.image]\n  use rule.collect\n}\n";
+}
+
+// The fingerprints of a task instance's jobs.
+std::vector<std::string> fingerprintsOf(const SessionResult& r, const std::string& instance) {
+    for (const auto& i : r.instances) {
+        if (i.name == instance) return i.fingerprints;
+    }
+    ADD_FAILURE() << "no task instance " << instance;
+    return {};
+}
+
+// Whether the local cache in dir holds the artifact of a fingerprint.
+bool cached(const fs::path& dir, const std::string& fp) {
+    std::error_code ec;
+    return fp.size() > 2 && fs::is_directory(dir / "artifacts" / fp.substr(0, 2) / fp, ec);
+}
+
+// The jobs that executed (their lookups missed), by name.
+std::vector<std::string> executed(const SessionResult& r) {
+    std::vector<std::string> out;
+    for (const auto& j : r.jobs) {
+        if (j.kind == "job") out.push_back(j.name);
+    }
+    return out;
+}
+
+}  // namespace
+
+TEST_F(ClusterTest, DIST006_S01_ALocalTasksJobsRunOnTheClientInARemoteBuild) {
+    write("build/rules/test.rules", std::string(plainRules) + "\n" + pushRules);
+    write("app/in.txt", "a\n");
+    write("app/jolt.build", pushRecipe("  local    = true\n"));
+    startWorker("w1");
+    workspace(true);
+    auto r = run({"app.push"}, true, base / "remote-cache");
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed << workerLogs();
+    EXPECT_EQ(readFile(ws / ".jolt/out/linux-amd64-gcc/app.push/out/pushed.txt"), "a!\n");
+    auto image = fingerprintsOf(r, "app.image@linux-amd64-gcc");
+    auto push = fingerprintsOf(r, "app.push@linux-amd64-gcc");
+    ASSERT_EQ(image.size(), 1u);
+    ASSERT_EQ(push.size(), 1u);
+    EXPECT_EQ(executed(r).size(), 2u) << printed;
+    // app.image's job ran on the worker, which keeps the artifact it
+    // produced; app.push's job ran on the client and was never submitted.
+    EXPECT_TRUE(cached(base / "w1" / "cache", image[0])) << workerLogs();
+    EXPECT_FALSE(cached(base / "w1" / "cache", push[0])) << workerLogs();
+    EXPECT_TRUE(cached(base / "remote-cache", push[0]));
+}
+
+TEST_F(ClusterTest, DIST006_S02_LocalDoesntChangeFingerprints) {
+    write("build/rules/test.rules", std::string(plainRules) + "\n" + pushRules);
+    write("app/in.txt", "a\n");
+    startWorker("w1");
+    workspace(true);
+    // Without --remote, local changes nothing: the same jobs and
+    // fingerprints.
+    write("app/jolt.build", pushRecipe("  local    = true\n"));
+    auto plain = run({"app.push"}, false, base / "plain-cache");
+    ASSERT_EQ(plain.exit_code, 0) << errors(plain) << printed;
+    fs::remove_all(ws / ".jolt");
+    write("app/jolt.build", pushRecipe(""));
+    auto plainNotLocal = run({"app.push"}, false, base / "plain-cache-2");
+    ASSERT_EQ(plainNotLocal.exit_code, 0) << errors(plainNotLocal) << printed;
+    EXPECT_EQ(executed(plain), executed(plainNotLocal));
+    EXPECT_EQ(fingerprintsOf(plain, "app.push@linux-amd64-gcc"), fingerprintsOf(plainNotLocal, "app.push@linux-amd64-gcc"));
+    EXPECT_EQ(fingerprintsOf(plain, "app.image@linux-amd64-gcc"), fingerprintsOf(plainNotLocal, "app.image@linux-amd64-gcc"));
+    fs::remove_all(ws / ".jolt");
+
+    // jolt build --remote app.push with local = true leaves both artifacts
+    // in the shared cache.
+    write("app/jolt.build", pushRecipe("  local    = true\n"));
+    auto first = run({"app.push"}, true, base / "remote-cache");
+    ASSERT_EQ(first.exit_code, 0) << errors(first) << printed << workerLogs();
+    EXPECT_EQ(executed(first).size(), 2u) << printed;
+    EXPECT_EQ(fingerprintsOf(first, "app.push@linux-amd64-gcc"), fingerprintsOf(plain, "app.push@linux-amd64-gcc"));
+    fs::remove_all(ws / ".jolt");
+
+    // With local removed, every job of app.image, and of app.push, is found
+    // in the shared cache: none executes.
+    write("app/jolt.build", pushRecipe(""));
+    auto image = run({"app.image"}, true, base / "remote-cache-2");
+    ASSERT_EQ(image.exit_code, 0) << errors(image) << printed << workerLogs();
+    EXPECT_TRUE(executed(image).empty()) << printed;
+    auto push = run({"app.push"}, true, base / "remote-cache-3");
+    ASSERT_EQ(push.exit_code, 0) << errors(push) << printed << workerLogs();
+    EXPECT_TRUE(executed(push).empty()) << printed;
+    EXPECT_EQ(fingerprintsOf(push, "app.push@linux-amd64-gcc"), fingerprintsOf(first, "app.push@linux-amd64-gcc"));
+}
+
+TEST_F(ClusterTest, DIST006_S03_ALocalValueThatIsntABoolIsAnEvaluationError) {
+    write("build/rules/test.rules", std::string(plainRules) + "\n" + pushRules);
+    write("app/in.txt", "a\n");
+    write("app/jolt.build", pushRecipe("  local    = \"yes\"\n"));
+    for (bool remote : {false, true}) {
+        if (remote) startWorker("w1");
+        workspace(remote);
+        auto r = run({"app.push"}, remote, base / "cache");
+        EXPECT_EQ(r.exit_code, 1) << printed;
+        std::string err = errors(r);
+        EXPECT_TRUE(contains(err, "app/jolt.build:6:")) << err;
+        EXPECT_TRUE(contains(err, "\"local\"")) << err;
+        EXPECT_TRUE(contains(err, "\"yes\"")) << err;
+    }
+}

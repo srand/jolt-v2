@@ -147,6 +147,31 @@ Requiring a task that doesn't exist is an error naming the task and the
 location of the entry. A task instance that requires itself, directly or
 through others, is an error naming every task instance in the cycle.
 
+## Jobs that run on your machine: local
+
+`local = true` keeps a task's jobs on your machine in a
+[remote build](../remote-builds.md), for jobs that need what only it has,
+such as a push with your registry credentials:
+
+```jolt
+task app.push {
+  local    = true
+  requires = [app.image]
+  use rule.docker.push
+}
+```
+
+`jolt build --remote app.push` runs every job of `app.push` on your machine
+and never sends one to the scheduler; the jobs of `app.image` run on the
+cluster as usual. Without `--remote`, `local` changes nothing. It is `false`
+by default and set as `requires` is: in a task body, also in a `switch`
+case, by a class's task block or a component's `task <name> { ... }` block
+for the tasks they generate, and inherited by a derived task from its base
+task, which can set it back with `local = false`. It is not part of any
+fingerprint: the jobs hit the same cache entries whether the task is local
+or not. A value that isn't a bool, such as `local = "yes"`, is an error
+naming `local`, the value and its location.
+
 ## Environment variables
 
 A recipe can't read the environment. A task's `env` list names the

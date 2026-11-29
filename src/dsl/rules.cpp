@@ -387,7 +387,7 @@ private:
         switch (s.kind) {
         case Stmt::Kind::assign: {
             std::string name = joined(s.target);
-            if (name == "requires") break;  // instantiation reads it (DSL-007)
+            if (name == "requires" || name == "local") break;  // instantiation reads them (DSL-007, DIST-006)
             if (name == "env") {
                 Value v = eval(*s.value, scope, file_, ValueType::ListOf(ValueType::Of(ValueType::Kind::string)));
                 if (s.op == "=") out_.env.clear();

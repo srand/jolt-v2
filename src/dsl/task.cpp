@@ -408,6 +408,8 @@ public:
         return std::move(out_);
     }
 
+    bool Local() const { return local_; }
+
 private:
     const TaskDef& t_;
     const BoundParams& params_;
@@ -415,6 +417,7 @@ private:
     Scope scope_;
     EvalContext ctx_;
     std::vector<DepRef> out_;
+    bool local_ = false;  // DIST-006
 
     [[noreturn]] void fail(Pos pos, std::string msg) const { throw Fail{Error{ctx_.file, pos, std::move(msg)}}; }
 
@@ -429,11 +432,22 @@ private:
         if (s.kind == Stmt::Kind::assign && s.target.size() == 1 && s.target[0] == "requires") {
             if (s.op == "=") out_.clear();
             entries(*s.value);
+        } else if (s.kind == Stmt::Kind::assign && s.target.size() == 1 && s.target[0] == "local") {
+            local(s);
         } else if (s.kind == Stmt::Kind::switch_) {
             if (const Body* b = matchingCase(s)) {
                 for (const auto& inner : b->stmts) stmt(inner);
             }
         }
+    }
+
+    // local = <bool> (DIST-006): whether the task's jobs run on the client
+    // in a remote build.
+    void local(const Stmt& s) {
+        if (s.op != "=") fail(s.pos, std::format("\"{}\" adds to or removes from a list, and \"local\" is a bool", s.op));
+        Value v = evalOrThrow(*s.value, scope_, ctx_);
+        if (v.kind != Value::Kind::boolean) fail(s.value->pos, std::format("\"local\" is a bool, as local = true, and {} isn't one", v.String()));
+        local_ = v.b;
     }
 
     const Body* matchingCase(const Stmt& s) {
@@ -481,9 +495,12 @@ private:
 }  // namespace
 
 std::variant<std::vector<DepRef>, Error> EvaluateRequires(const TaskDef& t, const BoundParams& params, const Config& config,
-                                                          EvalContext ctx) {
+                                                          EvalContext ctx, bool* local) {
     try {
-        return RequiresEvaluator(t, params, config, std::move(ctx)).Run();
+        RequiresEvaluator ev(t, params, config, std::move(ctx));
+        auto deps = ev.Run();
+        if (local) *local = ev.Local();
+        return deps;
     } catch (const Fail& f) {
         return f.err;
     }
