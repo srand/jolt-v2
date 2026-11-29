@@ -1,0 +1,270 @@
+// Unit tests of Jolt's own pkg-config (PKGCONFIG-001, PKGCONFIG-002): .pc
+// files with pkg-config's semantics for variables, Requires, version
+// comparison and --static, and its command line.
+#include "pkgconfig/pkgconfig.hpp"
+
+#include <gtest/gtest.h>
+
+#include <filesystem>
+#include <fstream>
+#include <string>
+#include <vector>
+
+#include <unistd.h>
+
+using namespace jolt::pkgconfig;
+namespace fs = std::filesystem;
+
+namespace {
+
+class PcFileTest : public ::testing::Test {
+protected:
+    fs::path base;
+    void SetUp() override {
+        base = fs::temp_directory_path() / ("jolt-pkgconfig-" + std::to_string(::getpid()) + "-" +
+                                            ::testing::UnitTest::GetInstance()->current_test_info()->name());
+        fs::remove_all(base);
+        fs::create_directories(base);
+    }
+    void TearDown() override {
+        std::error_code ec;
+        fs::remove_all(base, ec);
+    }
+    void write(const std::string& rel, const std::string& text) {
+        fs::create_directories((base / rel).parent_path());
+        std::ofstream(base / rel, std::ios::binary) << text;
+    }
+    // Runs the command line against the directories (relocated: a
+    // dependency's install tree), as a job does.
+    struct Run {
+        int code;
+        std::string out, err;
+    };
+    Run run(const std::vector<std::string>& args, const std::vector<std::string>& dirs, bool relocate = true) {
+        std::vector<SearchDir> d;
+        for (const auto& x : dirs) d.push_back(SearchDir{base / x, relocate});
+        Run r{};
+        r.code = Main(args, d, r.out, r.err);
+        return r;
+    }
+    // A dependency zlib installed with the prefix /install, as rule.cmake installs it.
+    void zlib(const std::string& version = "1.2.13") {
+        write("zlib/install/lib/pkgconfig/zlib.pc", "prefix=/install\nexec_prefix=${prefix}\nlibdir=${exec_prefix}/lib\nincludedir=${prefix}/include\n\n"
+                                                    "Name: zlib\nDescription: zlib compression library\nVersion: " +
+                                                        version + "\n\nRequires:\nLibs: -L${libdir} -lz\nCflags: -I${includedir}\n");
+    }
+    void png() {
+        write("png/install/lib/pkgconfig/libpng.pc", "prefix=/install\nlibdir=${prefix}/lib\nincludedir=${prefix}/include/libpng16\n\n"
+                                                     "Name: libpng\nDescription: PNG\nVersion: 1.6.43\nRequires: zlib\n"
+                                                     "Requires.private: m-private\nLibs: -L${libdir} -lpng16\nLibs.private: -lm\nCflags: -I${includedir}\n");
+    }
+    std::string inc(const std::string& dep) const { return (base / dep / "install").lexically_normal().generic_string(); }
+};
+
+}  // namespace
+
+// ---- versions (pkg-config's rpmvercmp)
+
+TEST(PKGCONFIG001, VersionsCompareAsPkgConfigComparesThem) {
+    EXPECT_EQ(CompareVersions("1.2.13", "1.2.13"), 0);
+    EXPECT_LT(CompareVersions("1.2.13", "1.3"), 0);
+    EXPECT_GT(CompareVersions("1.10", "1.9"), 0);         // numerically
+    EXPECT_EQ(CompareVersions("1.02", "1.2"), 0);         // leading zeros
+    EXPECT_GT(CompareVersions("1.2.1", "1.2"), 0);        // more segments
+    EXPECT_LT(CompareVersions("1.2a", "1.2.1"), 0);       // a letter segment against a number
+    EXPECT_GT(CompareVersions("2.84.0", "2.70"), 0);
+    EXPECT_LT(CompareVersions("1.0alpha", "1.0beta"), 0); // letters alphabetically
+    EXPECT_EQ(CompareVersions("1_0", "1.0"), 0);          // separators don't count
+}
+
+TEST(PKGCONFIG001, ConstraintsAreParsedAsRequiresListsThem) {
+    auto r = ParseConstraints("glib-2.0 >= 2.70, zlib gio-2.0>=2.1");
+    ASSERT_TRUE(std::holds_alternative<std::vector<Constraint>>(r)) << std::get<std::string>(r);
+    const auto& cs = std::get<std::vector<Constraint>>(r);
+    ASSERT_EQ(cs.size(), 3u);
+    EXPECT_EQ(cs[0].String(), "glib-2.0 >= 2.70");
+    EXPECT_EQ(cs[1].String(), "zlib");
+    EXPECT_EQ(cs[2].String(), "gio-2.0 >= 2.1");
+    EXPECT_TRUE(Satisfies("2.84.0", cs[0]));
+    EXPECT_FALSE(Satisfies("2.68", cs[0]));
+    EXPECT_TRUE(Satisfies("1.0", Constraint{"x", "!=", "1.1"}));
+    EXPECT_TRUE(Satisfies("1.0", Constraint{"x", "<", "1.1"}));
+    EXPECT_TRUE(Satisfies("1.0", Constraint{"x", "=", "1.0"}));
+    EXPECT_TRUE(Satisfies("1.0", Constraint{"x", "<=", "1.0"}));
+    EXPECT_FALSE(Satisfies("1.0", Constraint{"x", ">", "1.0"}));
+    EXPECT_TRUE(std::holds_alternative<std::string>(ParseConstraints("zlib >=")));
+    EXPECT_TRUE(std::holds_alternative<std::string>(ParseConstraints(">= 1.0")));
+}
+
+TEST(PKGCONFIG001, FlagsAreSplitAndQuotedAsAShellWould) {
+    EXPECT_EQ(SplitFlags("-I/a  -DX=\"a b\" '-Dy=c d' -Dz=e\\ f"), (std::vector<std::string>{"-I/a", "-DX=a b", "-Dy=c d", "-Dz=e f"}));
+    EXPECT_EQ(QuoteFlag("-DX=a b"), "-DX=a\\ b");
+    EXPECT_EQ(SplitFlags(QuoteFlag("-DX=\"$y\"")), (std::vector<std::string>{"-DX=\"$y\""}));
+}
+
+// ---- .pc files
+
+TEST_F(PcFileTest, VariablesAreExpandedInOrderAndUndefinedOnesAreErrors) {
+    auto m = Parse("a=x\nb=${a}/y # a comment\nc=$${a}\nd=1\\\n2\n\nName: t\nVersion: ${d}\nCflags: -I${b}\n", "t", base / "t.pc", false);
+    ASSERT_TRUE(std::holds_alternative<Module>(m)) << std::get<std::string>(m);
+    const Module& t = std::get<Module>(m);
+    EXPECT_EQ(t.Variable("b"), "x/y");
+    EXPECT_EQ(t.Variable("c"), "${a}");
+    EXPECT_EQ(t.Field("Version"), "12");
+    EXPECT_EQ(t.Field("Cflags"), "-Ix/y");
+    EXPECT_EQ(t.Variable("pcfiledir"), base.generic_string());
+    auto bad = Parse("Version: ${nope}\n", "t", base / "t.pc", false);
+    ASSERT_TRUE(std::holds_alternative<std::string>(bad));
+    EXPECT_NE(std::get<std::string>(bad).find("Variable 'nope' not defined"), std::string::npos);
+    auto twice = Parse("a=1\na=2\nVersion: 1\n", "t", base / "t.pc", false);
+    ASSERT_TRUE(std::holds_alternative<std::string>(twice));
+    EXPECT_NE(std::get<std::string>(twice).find("Duplicate definition of variable 'a'"), std::string::npos);
+}
+
+TEST_F(PcFileTest, PKGCONFIG001_S01_ThePrefixIsTheStagedInstallDirectory) {
+    zlib();
+    // Also a variable that names the prefix the file gave, not ${prefix}.
+    write("other/install/lib/pkgconfig/other.pc", "prefix=/install\nincludedir=/install/include/other\nlibdir=/installed/lib\nVersion: 1\nCflags: -I${includedir}\nLibs: -L${libdir}\n");
+    auto r = run({"--cflags", "--libs", "zlib"}, {"zlib/install/lib/pkgconfig"});
+    EXPECT_EQ(r.code, 0) << r.err;
+    EXPECT_EQ(r.out, "-I" + inc("zlib") + "/include -L" + inc("zlib") + "/lib -lz\n");
+    EXPECT_EQ(run({"--variable=prefix", "zlib"}, {"zlib/install/lib/pkgconfig"}).out, inc("zlib") + "\n");
+    auto o = run({"--cflags", "--libs", "other"}, {"other/install/lib/pkgconfig"});
+    EXPECT_EQ(o.out, "-I" + inc("other") + "/include/other -L/installed/lib\n");
+    // A file outside a pkgconfig directory, or of a system library, keeps its prefix.
+    EXPECT_EQ(run({"--cflags", "zlib"}, {"zlib/install/lib/pkgconfig"}, false).out, "-I/install/include\n");
+}
+
+TEST_F(PcFileTest, PKGCONFIG001_S03_AModuleThatIsntInTheSearchPathIsntFound) {
+    zlib();
+    write("machine/png.pc", "Version: 1.6\nCflags: -I/usr/include/libpng16\n");
+    auto r = run({"--cflags", "png"}, {"zlib/install/lib/pkgconfig"});
+    EXPECT_EQ(r.code, 1);
+    EXPECT_EQ(r.out, "");
+    EXPECT_NE(r.err.find("Package png was not found in the pkg-config search path"), std::string::npos) << r.err;
+    // --exists is quiet unless --print-errors.
+    auto e = run({"--exists", "png"}, {"zlib/install/lib/pkgconfig"});
+    EXPECT_EQ(e.code, 1);
+    EXPECT_EQ(e.err, "");
+    auto p = run({"--print-errors", "--short-errors", "--exists", "png"}, {"zlib/install/lib/pkgconfig"});
+    EXPECT_EQ(p.code, 1);
+    EXPECT_NE(p.err.find("Package png was not found in the pkg-config search path"), std::string::npos) << p.err;
+    EXPECT_EQ(run({"--exists", "zlib"}, {"zlib/install/lib/pkgconfig"}).code, 0);
+}
+
+TEST_F(PcFileTest, PKGCONFIG001_S05_RequiredModulesAreResolvedThroughTheSamePath) {
+    zlib();
+    png();
+    std::vector<std::string> dirs = {"png/install/lib/pkgconfig", "zlib/install/lib/pkgconfig"};
+    auto r = run({"--cflags", "libpng"}, dirs);
+    EXPECT_EQ(r.code, 0) << r.err;
+    EXPECT_EQ(r.out, "-I" + inc("png") + "/include/libpng16 -I" + inc("zlib") + "/include\n");
+    // Each module before those it requires.
+    EXPECT_EQ(run({"--libs", "libpng"}, dirs).out, "-L" + inc("png") + "/lib -lpng16 -L" + inc("zlib") + "/lib -lz\n");
+    // A required module that isn't found names both.
+    auto missing = run({"--cflags", "libpng"}, {"png/install/lib/pkgconfig"});
+    EXPECT_EQ(missing.code, 1);
+    EXPECT_NE(missing.err.find("Package 'zlib', required by 'libpng', not found"), std::string::npos) << missing.err;
+}
+
+TEST_F(PcFileTest, PKGCONFIG001_StaticAddsRequiresPrivateAndLibsPrivate) {
+    zlib();
+    png();
+    write("m/install/lib/pkgconfig/m-private.pc", "prefix=/install\nVersion: 1\nLibs: -lmprivate\nCflags: -DM_PRIVATE\n");
+    std::vector<std::string> dirs = {"png/install/lib/pkgconfig", "zlib/install/lib/pkgconfig", "m/install/lib/pkgconfig"};
+    // Without --static, Requires.private isn't resolved: a missing one doesn't fail.
+    auto shared = run({"--libs", "libpng"}, {"png/install/lib/pkgconfig", "zlib/install/lib/pkgconfig"});
+    EXPECT_EQ(shared.code, 0) << shared.err;
+    EXPECT_EQ(shared.out.find("-lm"), std::string::npos) << shared.out;
+    auto st = run({"--static", "--libs", "libpng"}, dirs);
+    EXPECT_EQ(st.code, 0) << st.err;
+    EXPECT_EQ(st.out, "-L" + inc("png") + "/lib -lpng16 -lm -lmprivate -L" + inc("zlib") + "/lib -lz\n");
+    auto missing = run({"--static", "--libs", "libpng"}, {"png/install/lib/pkgconfig", "zlib/install/lib/pkgconfig"});
+    EXPECT_EQ(missing.code, 1);
+    EXPECT_NE(missing.err.find("Package 'm-private', required by 'libpng', not found"), std::string::npos) << missing.err;
+}
+
+TEST_F(PcFileTest, PKGCONFIG001_S06_AVersionConstraintTheModuleDoesntMeetFails) {
+    zlib("1.2.13");
+    std::vector<std::string> dirs = {"zlib/install/lib/pkgconfig"};
+    EXPECT_EQ(run({"--modversion", "zlib"}, dirs).out, "1.2.13\n");
+    auto r = run({"--cflags", "zlib >= 1.3"}, dirs);
+    EXPECT_EQ(r.code, 1);
+    EXPECT_NE(r.err.find("Requested 'zlib >= 1.3' but version of zlib is 1.2.13"), std::string::npos) << r.err;
+    // The constraint in separate arguments, as pkg-config takes it.
+    EXPECT_EQ(run({"--exists", "zlib", ">=", "1.2"}, dirs).code, 0);
+    EXPECT_EQ(run({"--atleast-version=1.2", "zlib"}, dirs).code, 0);
+    EXPECT_EQ(run({"--atleast-version", "1.3", "zlib"}, dirs).code, 1);
+    EXPECT_EQ(run({"--exact-version=1.2.13", "zlib"}, dirs).code, 0);
+    EXPECT_EQ(run({"--max-version=1.2", "zlib"}, dirs).code, 1);
+    EXPECT_EQ(run({"--atleast-pkgconfig-version=0.29"}, dirs).code, 0);
+    EXPECT_EQ(run({"--atleast-pkgconfig-version=1.0"}, dirs).code, 1);
+}
+
+TEST_F(PcFileTest, PKGCONFIG001_S07_AnUnsupportedOptionIsNamedInTheError) {
+    zlib();
+    for (const char* opt : {"--list-all", "--define-variable=prefix=/x", "--uninstalled", "-h"}) {
+        auto r = run({opt, "zlib"}, {"zlib/install/lib/pkgconfig"});
+        EXPECT_EQ(r.code, 1) << opt;
+        std::string name = std::string(opt).substr(0, std::string(opt).find('=', 2));
+        EXPECT_NE(r.err.find("the option " + name + " isn't supported"), std::string::npos) << r.err;
+    }
+}
+
+TEST_F(PcFileTest, PKGCONFIG001_TheOnlyOptionsSplitCflagsAndLibs) {
+    write("x/install/lib/pkgconfig/x.pc", "prefix=/install\nVersion: 2\nCflags: -I${prefix}/include -DX=1 -pthread -I/usr/include\n"
+                                          "Libs: -L${prefix}/lib -lx -pthread -L/usr/lib -Wl,--as-needed\n");
+    std::vector<std::string> dirs = {"x/install/lib/pkgconfig"};
+    std::string p = inc("x");
+    // pkg-config's system directories are left out.
+    EXPECT_EQ(run({"--cflags", "x"}, dirs).out, "-I" + p + "/include -DX=1 -pthread\n");
+    EXPECT_EQ(run({"--cflags-only-I", "x"}, dirs).out, "-I" + p + "/include\n");
+    EXPECT_EQ(run({"--cflags-only-other", "x"}, dirs).out, "-DX=1 -pthread\n");
+    EXPECT_EQ(run({"--libs-only-L", "x"}, dirs).out, "-L" + p + "/lib\n");
+    EXPECT_EQ(run({"--libs-only-l", "x"}, dirs).out, "-lx\n");
+    EXPECT_EQ(run({"--libs-only-other", "x"}, dirs).out, "-pthread -Wl,--as-needed\n");
+    EXPECT_EQ(run({"--cflags", "--libs", "x"}, dirs).out, "-I" + p + "/include -DX=1 -pthread -L" + p + "/lib -lx -pthread -Wl,--as-needed\n");
+    EXPECT_EQ(run({"--variable=nope", "x"}, dirs).out, "\n");
+    EXPECT_EQ(run({"--version"}, dirs).out, std::string(Version) + "\n");
+    auto none = run({"--cflags"}, dirs);
+    EXPECT_EQ(none.code, 1);
+    EXPECT_NE(none.err.find("Must specify package names"), std::string::npos);
+}
+
+TEST_F(PcFileTest, PKGCONFIG001_DirectoriesAreSearchedInOrder) {
+    write("a/install/lib/pkgconfig/z.pc", "prefix=/install\nVersion: 1\n");
+    write("b/install/share/pkgconfig/z.pc", "prefix=/install\nVersion: 2\n");
+    EXPECT_EQ(run({"--modversion", "z"}, {"a/install/lib/pkgconfig", "b/install/share/pkgconfig"}).out, "1\n");
+    EXPECT_EQ(run({"--modversion", "z"}, {"b/install/share/pkgconfig", "a/install/lib/pkgconfig"}).out, "2\n");
+}
+
+// ---- system libraries (PKGCONFIG-002)
+
+TEST_F(PcFileTest, PKGCONFIG002_AModuleIsResolvedAndFlattenedForAJobsPkgConfig) {
+    write("machine/glib-2.0.pc", "prefix=/usr\nlibdir=${prefix}/lib\nincludedir=${prefix}/include\nglib_genmarshal=${prefix}/bin/glib-genmarshal\n"
+                                 "Name: GLib\nVersion: 2.84.0\nRequires.private: pcre2\nLibs: -L${libdir} -lglib-2.0\nLibs.private: -pthread\n"
+                                 "Cflags: -I${includedir}/glib-2.0 -I${libdir}/glib-2.0/include\n");
+    write("machine/pcre2.pc", "Version: 10\nLibs: -lpcre2-8\n");
+    Resolver r({SearchDir{base / "machine", false}});
+    auto m = Resolve(r, "glib-2.0");
+    ASSERT_TRUE(std::holds_alternative<Resolved>(m)) << std::get<std::string>(m);
+    const Resolved& g = std::get<Resolved>(m);
+    EXPECT_EQ(g.version, "2.84.0");
+    EXPECT_EQ(g.cflags, (std::vector<std::string>{"-I/usr/include/glib-2.0", "-I/usr/lib/glib-2.0/include"}));
+    EXPECT_EQ(g.libs, (std::vector<std::string>{"-lglib-2.0"}));  // -L/usr/lib is a system directory
+    EXPECT_EQ(g.static_libs, (std::vector<std::string>{"-lglib-2.0", "-pthread", "-lpcre2-8"}));
+    // The flattened file answers the same, and requires nothing.
+    write("job/syslib/glib-2.0.pc", Flattened(g));
+    std::vector<std::string> dirs = {"job/syslib"};
+    EXPECT_EQ(run({"--cflags", "glib-2.0"}, dirs, false).out, "-I/usr/include/glib-2.0 -I/usr/lib/glib-2.0/include\n");
+    EXPECT_EQ(run({"--libs", "glib-2.0"}, dirs, false).out, "-lglib-2.0\n");
+    EXPECT_EQ(run({"--static", "--libs", "glib-2.0"}, dirs, false).out, "-lglib-2.0 -pthread -lpcre2-8\n");
+    EXPECT_EQ(run({"--modversion", "glib-2.0"}, dirs, false).out, "2.84.0\n");
+    EXPECT_EQ(run({"--variable=glib_genmarshal", "glib-2.0"}, dirs, false).out, "/usr/bin/glib-genmarshal\n");
+    // Its required modules aren't answered.
+    EXPECT_EQ(run({"--exists", "pcre2"}, dirs, false).code, 1);
+    // A module that isn't installed.
+    auto none = Resolve(r, "gtk4");
+    ASSERT_TRUE(std::holds_alternative<std::string>(none));
+    EXPECT_EQ(std::get<std::string>(none), NotFound("gtk4"));
+}

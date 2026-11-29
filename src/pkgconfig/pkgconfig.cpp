@@ -1,0 +1,575 @@
+#include "pkgconfig/pkgconfig.hpp"
+
+#include <algorithm>
+#include <cctype>
+#include <cstdio>
+#include <cstring>
+#include <format>
+#include <fstream>
+#include <functional>
+#include <set>
+#include <sstream>
+
+namespace jolt::pkgconfig {
+
+namespace fs = std::filesystem;
+
+namespace {
+
+bool isDigit(char c) { return std::isdigit(static_cast<unsigned char>(c)) != 0; }
+bool isAlpha(char c) { return std::isalpha(static_cast<unsigned char>(c)) != 0; }
+bool isAlnum(char c) { return std::isalnum(static_cast<unsigned char>(c)) != 0; }
+bool isSpace(char c) { return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == '\v'; }
+
+std::string trim(std::string_view s) {
+    std::size_t a = 0, b = s.size();
+    while (a < b && isSpace(s[a])) ++a;
+    while (b > a && isSpace(s[b - 1])) --b;
+    return std::string(s.substr(a, b - a));
+}
+
+std::optional<std::string> readFile(const fs::path& p) {
+    std::ifstream f(p, std::ios::binary);
+    if (!f) return std::nullopt;
+    std::stringstream ss;
+    ss << f.rdbuf();
+    return ss.str();
+}
+
+}  // namespace
+
+// ---- versions
+
+int CompareVersions(std::string_view a, std::string_view b) {
+    // rpmvercmp, as pkg-config compares versions.
+    if (a == b) return 0;
+    std::size_t i = 0, j = 0;
+    while (i < a.size() && j < b.size()) {
+        while (i < a.size() && !isAlnum(a[i])) ++i;
+        while (j < b.size() && !isAlnum(b[j])) ++j;
+        if (i >= a.size() || j >= b.size()) break;
+        std::size_t ei = i, ej = j;
+        bool num = isDigit(a[i]);
+        if (num) {
+            while (ei < a.size() && isDigit(a[ei])) ++ei;
+            while (ej < b.size() && isDigit(b[ej])) ++ej;
+        } else {
+            while (ei < a.size() && isAlpha(a[ei])) ++ei;
+            while (ej < b.size() && isAlpha(b[ej])) ++ej;
+        }
+        // A segment of one kind against one of the other: a numeric one is newer.
+        if (ej == j) return num ? 1 : -1;
+        std::string_view x = a.substr(i, ei - i), y = b.substr(j, ej - j);
+        if (num) {
+            while (x.size() > 1 && x.front() == '0') x.remove_prefix(1);
+            while (y.size() > 1 && y.front() == '0') y.remove_prefix(1);
+            if (x.size() != y.size()) return x.size() > y.size() ? 1 : -1;
+        }
+        if (int c = x.compare(y); c != 0) return c < 0 ? -1 : 1;
+        i = ei;
+        j = ej;
+    }
+    while (i < a.size() && !isAlnum(a[i])) ++i;
+    while (j < b.size() && !isAlnum(b[j])) ++j;
+    if (i >= a.size() && j >= b.size()) return 0;
+    return i >= a.size() ? -1 : 1;
+}
+
+bool Satisfies(const std::string& version, const Constraint& c) {
+    if (c.op.empty()) return true;
+    int r = CompareVersions(version, c.version);
+    if (c.op == "=") return r == 0;
+    if (c.op == "!=") return r != 0;
+    if (c.op == "<") return r < 0;
+    if (c.op == "<=") return r <= 0;
+    if (c.op == ">") return r > 0;
+    if (c.op == ">=") return r >= 0;
+    return false;
+}
+
+std::variant<std::vector<Constraint>, std::string> ParseConstraints(std::string_view text) {
+    // Names, operators and versions, separated by commas and spaces; an
+    // operator may also touch the name and the version: "zlib>=1.2".
+    auto isOp = [](char c) { return c == '<' || c == '>' || c == '=' || c == '!'; };
+    std::vector<std::pair<bool, std::string>> tokens;  // operator?, text
+    for (std::size_t k = 0; k < text.size();) {
+        char c = text[k];
+        if (isSpace(c) || c == ',') {
+            ++k;
+            continue;
+        }
+        std::size_t e = k;
+        bool op = isOp(c);
+        while (e < text.size() && !isSpace(text[e]) && text[e] != ',' && isOp(text[e]) == op) ++e;
+        tokens.emplace_back(op, std::string(text.substr(k, e - k)));
+        k = e;
+    }
+    std::vector<Constraint> out;
+    for (std::size_t k = 0; k < tokens.size(); ++k) {
+        if (tokens[k].first) return std::format("the comparison operator \"{}\" has no package name before it", tokens[k].second);
+        Constraint c;
+        c.name = tokens[k].second;
+        if (k + 1 < tokens.size() && tokens[k + 1].first) {
+            const std::string& op = tokens[k + 1].second;
+            if (op != "=" && op != "!=" && op != "<" && op != "<=" && op != ">" && op != ">=") {
+                return std::format("unknown version comparison operator \"{}\" after package name \"{}\"", op, c.name);
+            }
+            if (k + 2 >= tokens.size() || tokens[k + 2].first) {
+                return std::format("comparison operator but no version after package name \"{}\"", c.name);
+            }
+            c.op = op;
+            c.version = tokens[k + 2].second;
+            k += 2;
+        }
+        out.push_back(std::move(c));
+    }
+    return out;
+}
+
+// ---- flags
+
+std::vector<std::string> SplitFlags(std::string_view text) {
+    // As a shell splits words: quotes and backslashes, no expansions.
+    std::vector<std::string> out;
+    std::string cur;
+    bool in = false;
+    for (std::size_t k = 0; k < text.size(); ++k) {
+        char c = text[k];
+        if (c == '\\' && k + 1 < text.size()) {
+            cur += text[++k];
+            in = true;
+        } else if (c == '\'') {
+            in = true;
+            for (++k; k < text.size() && text[k] != '\''; ++k) cur += text[k];
+        } else if (c == '"') {
+            in = true;
+            for (++k; k < text.size() && text[k] != '"'; ++k) {
+                if (text[k] == '\\' && k + 1 < text.size() && std::strchr("\"\\$`", text[k + 1])) ++k;
+                cur += text[k];
+            }
+        } else if (isSpace(c)) {
+            if (in) out.push_back(std::move(cur));
+            cur.clear();
+            in = false;
+        } else {
+            cur += c;
+            in = true;
+        }
+    }
+    if (in) out.push_back(std::move(cur));
+    return out;
+}
+
+std::string QuoteFlag(const std::string& flag) {
+    std::string out;
+    for (char c : flag) {
+        if (isSpace(c) || std::strchr("\\'\"$`&|;<>()*?[]#~!{}", c)) out += '\\';
+        out += c;
+    }
+    return out;
+}
+
+namespace {
+
+// A flag that names its value in the next argument, as "-I dir", joined.
+std::vector<std::string> joinedFlags(std::vector<std::string> words) {
+    std::vector<std::string> out;
+    for (std::size_t k = 0; k < words.size(); ++k) {
+        if ((words[k] == "-I" || words[k] == "-L" || words[k] == "-l") && k + 1 < words.size()) {
+            out.push_back(words[k] + words[k + 1]);
+            ++k;
+        } else {
+            out.push_back(words[k]);
+        }
+    }
+    return out;
+}
+
+// pkg-config's system directories, which it leaves out of what it prints.
+bool systemFlag(const std::string& f) { return f == "-I/usr/include" || f == "-L/usr/lib" || f == "-L/lib"; }
+
+// Removes consecutive duplicates, as pkg-config does.
+std::vector<std::string> withoutRepeats(const std::vector<std::string>& in) {
+    std::vector<std::string> out;
+    for (const auto& f : in) {
+        if (out.empty() || out.back() != f) out.push_back(f);
+    }
+    return out;
+}
+
+}  // namespace
+
+// ---- .pc files
+
+std::string Module::Field(const std::string& key) const {
+    auto it = fields.find(key);
+    return it == fields.end() ? std::string() : it->second;
+}
+
+std::optional<std::string> Module::Variable(const std::string& n) const {
+    for (const auto& [k, v] : variables) {
+        if (k == n) return v;
+    }
+    if (n == "pcfiledir") return file.parent_path().generic_string();
+    return std::nullopt;
+}
+
+std::variant<Module, std::string> Parse(const std::string& text, const std::string& name, const fs::path& file, bool relocate) {
+    Module m;
+    m.name = name;
+    m.file = file;
+    const std::string where = file.string();
+    std::map<std::string, std::string> vars = {{"pcfiledir", file.parent_path().generic_string()}, {"pc_sysrootdir", "/"}};
+    std::optional<std::string> origPrefix;
+    std::string newPrefix;
+    // Expands ${name}, and $$ to $.
+    auto expand = [&](const std::string& s, std::string& out) -> std::optional<std::string> {
+        out.clear();
+        for (std::size_t k = 0; k < s.size(); ++k) {
+            if (s[k] == '$' && k + 1 < s.size() && s[k + 1] == '$') {
+                out += '$';
+                ++k;
+            } else if (s[k] == '$' && k + 1 < s.size() && s[k + 1] == '{') {
+                std::size_t end = s.find('}', k + 2);
+                if (end == std::string::npos) return std::format("{}: an unterminated variable reference in \"{}\"", where, s);
+                std::string v = s.substr(k + 2, end - k - 2);
+                auto it = vars.find(v);
+                if (it == vars.end()) return std::format("Variable '{}' not defined in '{}'", v, where);
+                out += it->second;
+                k = end;
+            } else {
+                out += s[k];
+            }
+        }
+        return std::nullopt;
+    };
+    // Lines, joined across a backslash at their end, without comments.
+    std::vector<std::string> lines;
+    {
+        std::string cur;
+        for (std::size_t k = 0; k <= text.size(); ++k) {
+            char c = k < text.size() ? text[k] : '\n';
+            if (c == '\\' && k + 1 < text.size() && (text[k + 1] == '\n' || text[k + 1] == '\r')) {
+                ++k;
+                if (text[k] == '\r' && k + 1 < text.size() && text[k + 1] == '\n') ++k;
+                continue;
+            }
+            if (c == '\\' && k + 1 < text.size() && text[k + 1] == '#') {
+                cur += '#';
+                ++k;
+                continue;
+            }
+            if (c == '\n') {
+                if (auto hash = cur.find('#'); hash != std::string::npos) cur.erase(hash);
+                lines.push_back(cur);
+                cur.clear();
+                continue;
+            }
+            cur += c;
+        }
+    }
+    for (const auto& raw : lines) {
+        std::string line = trim(raw);
+        if (line.empty()) continue;
+        std::size_t k = 0;
+        while (k < line.size() && (isAlnum(line[k]) || line[k] == '_' || line[k] == '.')) ++k;
+        std::string tag = line.substr(0, k);
+        while (k < line.size() && isSpace(line[k])) ++k;
+        if (tag.empty() || k >= line.size() || (line[k] != ':' && line[k] != '=')) continue;  // as pkg-config, ignored
+        bool variable = line[k] == '=';
+        std::string value = trim(std::string_view(line).substr(k + 1));
+        if (variable) {
+            if (std::any_of(m.variables.begin(), m.variables.end(), [&](const auto& v) { return v.first == tag; })) {
+                return std::format("Duplicate definition of variable '{}' in '{}'", tag, where);
+            }
+            if (relocate && tag == "prefix" && file.parent_path().filename() == "pkgconfig") {
+                origPrefix = value;
+                newPrefix = file.parent_path().parent_path().parent_path().lexically_normal().generic_string();
+                while (newPrefix.size() > 1 && newPrefix.ends_with("/")) newPrefix.pop_back();
+                vars[tag] = newPrefix;
+                m.variables.emplace_back(tag, newPrefix);
+                continue;
+            }
+            if (origPrefix && !origPrefix->empty() && value.starts_with(*origPrefix) && value.size() > origPrefix->size() &&
+                value[origPrefix->size()] == '/') {
+                value = newPrefix + value.substr(origPrefix->size());
+            }
+            std::string expanded;
+            if (auto e = expand(value, expanded)) return *e;
+            vars[tag] = expanded;
+            m.variables.emplace_back(tag, expanded);
+        } else {
+            if (m.fields.contains(tag)) return std::format("{}: the field {} is defined twice", where, tag);
+            std::string expanded;
+            if (auto e = expand(value, expanded)) return *e;
+            m.fields[tag == "CFlags" ? "Cflags" : tag] = expanded;
+        }
+    }
+    if (!m.fields.contains("Version")) return std::format("Package '{}' has no Version: field", name);
+    return m;
+}
+
+std::string NotFound(const std::string& name) { return std::format("Package {} was not found in the pkg-config search path", name); }
+
+std::variant<const Module*, std::monostate, std::string> Resolver::Find(const std::string& name) {
+    if (auto it = found_.find(name); it != found_.end()) return static_cast<const Module*>(it->second.get());
+    if (name.empty() || name.find('/') != std::string::npos) return std::monostate{};
+    for (const auto& d : dirs_) {
+        fs::path file = d.dir / (name + ".pc");
+        std::error_code ec;
+        if (!fs::is_regular_file(file, ec)) continue;
+        auto text = readFile(file);
+        if (!text) return std::format("{}: can't be read", file.string());
+        auto m = Parse(*text, name, file, d.relocate);
+        if (auto* e = std::get_if<std::string>(&m)) return *e;
+        auto [it, added] = found_.emplace(name, std::make_unique<Module>(std::get<Module>(std::move(m))));
+        return static_cast<const Module*>(it->second.get());
+    }
+    return std::monostate{};
+}
+
+std::variant<Flags, std::string> Collect(Resolver& r, const std::vector<Constraint>& wanted, bool static_) {
+    // Each module given, then each it requires, depth first: every module
+    // before those it requires, each once.
+    std::vector<const Module*> roots;
+    for (const auto& c : wanted) {
+        auto f = r.Find(c.name);
+        if (auto* e = std::get_if<std::string>(&f)) return *e;
+        if (std::holds_alternative<std::monostate>(f)) return NotFound(c.name);
+        const Module* m = std::get<const Module*>(f);
+        if (!Satisfies(m->Field("Version"), c)) return std::format("Requested '{}' but version of {} is {}", c.String(), c.name, m->Field("Version"));
+        roots.push_back(m);
+    }
+    std::vector<const Module*> order;  // built back to front
+    std::set<std::string> visited;
+    std::function<std::optional<std::string>(const Module*)> visit = [&](const Module* m) -> std::optional<std::string> {
+        if (!visited.insert(m->name).second) return std::nullopt;
+        std::string reqs = m->Field("Requires");
+        if (static_) reqs += ", " + m->Field("Requires.private");
+        auto cs = ParseConstraints(reqs);
+        if (auto* e = std::get_if<std::string>(&cs)) return std::format("{}: {}", m->file.string(), *e);
+        for (const auto& c : std::get<std::vector<Constraint>>(cs)) {
+            auto f = r.Find(c.name);
+            if (auto* e = std::get_if<std::string>(&f)) return *e;
+            if (std::holds_alternative<std::monostate>(f)) return std::format("Package '{}', required by '{}', not found", c.name, m->name);
+            const Module* dep = std::get<const Module*>(f);
+            if (!Satisfies(dep->Field("Version"), c)) {
+                return std::format("Package '{}' requires '{}' but version of {} is {}", m->name, c.String(), c.name, dep->Field("Version"));
+            }
+            if (auto e = visit(dep)) return e;
+        }
+        order.push_back(m);
+        return std::nullopt;
+    };
+    for (auto it = roots.rbegin(); it != roots.rend(); ++it) {
+        if (auto e = visit(*it)) return *e;
+    }
+    Flags out;
+    out.modules.assign(order.rbegin(), order.rend());
+    std::vector<std::string> cflags, libs;
+    for (const Module* m : out.modules) {
+        for (auto& f : joinedFlags(SplitFlags(m->Field("Cflags")))) {
+            if (!systemFlag(f)) cflags.push_back(std::move(f));
+        }
+        std::string l = m->Field("Libs");
+        if (static_) l += " " + m->Field("Libs.private");
+        for (auto& f : joinedFlags(SplitFlags(l))) {
+            if (!systemFlag(f)) libs.push_back(std::move(f));
+        }
+    }
+    out.cflags = withoutRepeats(cflags);
+    out.libs = withoutRepeats(libs);
+    return out;
+}
+
+std::variant<Resolved, std::string> Resolve(Resolver& r, const std::string& module) {
+    auto shared = Collect(r, {Constraint{module, "", ""}}, false);
+    if (auto* e = std::get_if<std::string>(&shared)) return *e;
+    auto static_ = Collect(r, {Constraint{module, "", ""}}, true);
+    if (auto* e = std::get_if<std::string>(&static_)) return *e;
+    const Flags& f = std::get<Flags>(shared);
+    Resolved out;
+    out.module = module;
+    out.version = f.modules.front()->Field("Version");
+    out.variables = f.modules.front()->variables;
+    out.cflags = f.cflags;
+    out.libs = f.libs;
+    out.static_libs = std::get<Flags>(static_).libs;
+    return out;
+}
+
+std::string Flattened(const Resolved& m) {
+    auto escape = [](const std::string& s) {
+        std::string out;
+        for (char c : s) {
+            if (c == '$') out += "$$";
+            else if (c == '#') out += "\\#";
+            else if (c != '\n' && c != '\r') out += c;
+        }
+        return out;
+    };
+    auto join = [&](const std::vector<std::string>& flags) {
+        std::string out;
+        for (const auto& f : flags) out += (out.empty() ? "" : " ") + escape(QuoteFlag(f));
+        return out;
+    };
+    std::string out;
+    for (const auto& [k, v] : m.variables) out += k + "=" + escape(v) + "\n";
+    out += "\nName: " + m.module + "\nDescription: " + m.module + "\nVersion: " + escape(m.version) + "\n";
+    out += "Cflags: " + join(m.cflags) + "\n";
+    out += "Libs: " + join(m.libs) + "\n";
+    // With --static, Libs.private after Libs: what --static adds.
+    std::vector<std::string> extra;
+    for (const auto& l : m.static_libs) {
+        if (std::find(m.libs.begin(), m.libs.end(), l) == m.libs.end()) extra.push_back(l);
+    }
+    out += "Libs.private: " + join(extra) + "\n";
+    return out;
+}
+
+// ---- the program
+
+int Main(const std::vector<std::string>& args, const std::vector<SearchDir>& dirs, std::string& out, std::string& err) {
+    enum Want : unsigned {
+        cflagsI = 1,
+        cflagsOther = 2,
+        libsL = 4,
+        libsl = 8,
+        libsOther = 16,
+    };
+    unsigned want = 0;
+    bool modversion = false, static_ = false, printErrors = false, version = false;
+    std::optional<std::string> variable, atleastPkgconfig, atleast, exact, max;
+    std::string modules;
+    const std::vector<std::string> plain = {"--exists",    "--modversion", "--cflags",        "--cflags-only-I", "--cflags-only-other",
+                                            "--libs",      "--libs-only-l", "--libs-only-L",  "--libs-only-other", "--static",
+                                            "--print-errors", "--short-errors", "--version"};
+    const std::vector<std::string> valued = {"--variable", "--atleast-pkgconfig-version", "--atleast-version", "--exact-version", "--max-version"};
+    for (std::size_t k = 0; k < args.size(); ++k) {
+        const std::string& a = args[k];
+        if (a.size() < 2 || a[0] != '-') {
+            modules += (modules.empty() ? "" : " ") + a;
+            continue;
+        }
+        std::string name = a.substr(0, a.find('='));
+        std::optional<std::string> value;
+        if (a.find('=') != std::string::npos) value = a.substr(a.find('=') + 1);
+        bool isPlain = !value && std::find(plain.begin(), plain.end(), name) != plain.end();
+        bool isValued = std::find(valued.begin(), valued.end(), name) != valued.end();
+        if (!isPlain && !isValued) {
+            err += std::format("pkg-config: the option {} isn't supported: Jolt's pkg-config answers --exists, --modversion, --cflags, "
+                               "--cflags-only-I, --cflags-only-other, --libs, --libs-only-l, --libs-only-L, --libs-only-other, --static, "
+                               "--variable, --print-errors, --short-errors, --atleast-pkgconfig-version, --atleast-version, --exact-version "
+                               "and --max-version\n",
+                               name);
+            return 1;
+        }
+        if (isValued && !value) {
+            if (k + 1 >= args.size()) {
+                err += std::format("pkg-config: the option {} needs a value\n", name);
+                return 1;
+            }
+            value = args[++k];
+        }
+        if (name == "--exists") {}  // only the exit status
+        else if (name == "--modversion") modversion = true;
+        else if (name == "--cflags") want |= cflagsI | cflagsOther;
+        else if (name == "--cflags-only-I") want |= cflagsI;
+        else if (name == "--cflags-only-other") want |= cflagsOther;
+        else if (name == "--libs") want |= libsL | libsl | libsOther;
+        else if (name == "--libs-only-l") want |= libsl;
+        else if (name == "--libs-only-L") want |= libsL;
+        else if (name == "--libs-only-other") want |= libsOther;
+        else if (name == "--static") static_ = true;
+        else if (name == "--print-errors") printErrors = true;
+        else if (name == "--short-errors") {}
+        else if (name == "--version") version = true;
+        else if (name == "--variable") variable = value;
+        else if (name == "--atleast-pkgconfig-version") atleastPkgconfig = value;
+        else if (name == "--atleast-version") atleast = value;
+        else if (name == "--exact-version") exact = value;
+        else if (name == "--max-version") max = value;
+    }
+    if (version) {
+        out += std::string(Version) + "\n";
+        return 0;
+    }
+    if (atleastPkgconfig) return CompareVersions(Version, *atleastPkgconfig) >= 0 ? 0 : 1;
+    // Errors are printed unless only whether modules exist was asked, as
+    // pkg-config does; --print-errors prints them anyway.
+    bool quiet = !modversion && !variable && want == 0;
+    auto fail = [&](const std::string& message) {
+        if (printErrors || !quiet) err += message + "\n";
+        return 1;
+    };
+    auto parsed = ParseConstraints(modules);
+    if (auto* e = std::get_if<std::string>(&parsed)) return fail(*e);
+    auto wanted = std::get<std::vector<Constraint>>(parsed);
+    if (wanted.empty()) return fail("Must specify package names on the command line");
+    Resolver r(dirs);
+    // --atleast-version, --exact-version and --max-version: each module's version.
+    for (const auto& [v, op] : {std::pair{&atleast, ">="}, std::pair{&exact, "="}, std::pair{&max, "<="}}) {
+        if (!*v) continue;
+        for (const auto& c : wanted) {
+            auto f = r.Find(c.name);
+            if (auto* e = std::get_if<std::string>(&f)) return fail(*e);
+            if (std::holds_alternative<std::monostate>(f)) return fail(NotFound(c.name));
+            if (!Satisfies(std::get<const Module*>(f)->Field("Version"), Constraint{c.name, op, **v})) return 1;
+        }
+        return 0;
+    }
+    auto flags = Collect(r, wanted, static_);
+    if (auto* e = std::get_if<std::string>(&flags)) return fail(*e);
+    const Flags& f = std::get<Flags>(flags);
+    if (modversion) {
+        for (const auto& c : wanted) out += std::get<const Module*>(r.Find(c.name))->Field("Version") + "\n";
+        return 0;
+    }
+    if (variable) {
+        std::string line;
+        for (const auto& c : wanted) {
+            std::string v = std::get<const Module*>(r.Find(c.name))->Variable(*variable).value_or("");
+            if (!v.empty()) line += (line.empty() ? "" : " ") + v;
+        }
+        out += line + "\n";
+        return 0;
+    }
+    if (want == 0) return 0;  // --exists, or no option
+    std::vector<std::string> printed;
+    for (const auto& c : f.cflags) {
+        bool I = c.starts_with("-I");
+        if ((I && (want & cflagsI)) || (!I && (want & cflagsOther))) printed.push_back(c);
+    }
+    for (const auto& l : f.libs) {
+        bool L = l.starts_with("-L"), lib = l.starts_with("-l");
+        if ((L && (want & libsL)) || (lib && (want & libsl)) || (!L && !lib && (want & libsOther))) printed.push_back(l);
+    }
+    std::string line;
+    for (const auto& p : printed) line += (line.empty() ? "" : " ") + QuoteFlag(p);
+    out += line + "\n";
+    return 0;
+}
+
+std::vector<SearchDir> JobSearch() {
+    std::vector<SearchDir> dirs;
+    std::ifstream in(fs::path(JobDir) / "path");
+    for (std::string line; std::getline(in, line);) {
+        if (!line.empty()) dirs.push_back(SearchDir{fs::path(line).lexically_normal(), true});
+    }
+    dirs.push_back(SearchDir{fs::path(JobDir) / "syslib", false});
+    return dirs;
+}
+
+std::optional<int> ProgramMain(int argc, char** argv) {
+    if (argc < 1 || fs::path(argv[0]).filename() != "pkg-config") return std::nullopt;
+    std::vector<std::string> args(argv + 1, argv + argc);
+    std::string out, err;
+    int code = Main(args, JobSearch(), out, err);
+    std::fwrite(out.data(), 1, out.size(), stdout);
+    std::fwrite(err.data(), 1, err.size(), stderr);
+    std::fflush(stdout);
+    std::fflush(stderr);
+    return code;
+}
+
+}  // namespace jolt::pkgconfig
