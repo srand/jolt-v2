@@ -43,8 +43,10 @@ nix-shell --run "python3 -m jolt build test:filter='DSL001*'"  # run a subset (g
 
 Jolt is also built with the new Jolt, in parallel with the legacy build:
 `jolt.workspace`, `jolt.build` and `third_party/jolt.build` describe the same
-build, with OpenSSL, zlib, liburing, googletest and libstdc++exp as system
-libraries (`rules/system.rules`, DSL-018). `shell.nix` provides GCC 16 and
+build. go++ is an included workspace (DSL-022) with its own `jolt.workspace`
+and `jolt.build`, and its system libraries OpenSSL, zlib, liburing and
+libstdc++exp in its `rules/system.rules`; googletest is Jolt's
+(`rules/system.rules`, DSL-018). `shell.nix` provides GCC 16 and
 those libraries (CXX-005), plus cmake, ninja, make and meson for the tests
 of rule.cmake and rule.meson (CMAKE-001, MESON-001) and protoc (host
 program, `rules/jolt.rules`); the legacy build stays the reference for the
