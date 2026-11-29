@@ -116,8 +116,7 @@ struct Outcome {
 
 const char* plainRules = R"(host sh
 
-rule shout {
-  family text
+rule text.shout {
   param src: path
   use host.sh
   job {
@@ -129,8 +128,7 @@ rule shout {
   export out { files = outputs(".txt") }
 }
 
-rule count {
-  family text
+rule text.count {
   param texts: list<path>
   use host.sh
   job {
@@ -465,7 +463,7 @@ protected:
 TEST_F(ClusterTest, DIST001_APlainJobAndItsDependentRunOnAWorker) {
     write("build/rules/test.rules", plainRules);
     write("gen/in.txt", "a\nb\n");
-    write("gen/jolt.build", "task gen {\n  use rule.shout { src = \"in.txt\" }\n  use rule.count\n}\n");
+    write("gen/jolt.build", "task gen {\n  use rule.text.shout { src = \"in.txt\" }\n  use rule.text.count\n}\n");
     compare({"gen"});
     EXPECT_EQ(readFile(ws / ".jolt/out/linux-amd64-gcc/gen/out/count.txt"), "2\n");
 }
@@ -833,7 +831,7 @@ TEST_F(ClusterTest, DIST005_S02_AnEnvironmentIsPreparedOncePerWorkerNotOncePerJo
     std::string recipe;
     std::vector<std::string> requests;
     for (int k = 0; k < 200; ++k) {
-        recipe += std::format("task t{:03} {{\n  use rule.shout {{ src = \"in.txt\" }}\n}}\n", k);
+        recipe += std::format("task t{:03} {{\n  use rule.text.shout {{ src = \"in.txt\" }}\n}}\n", k);
         requests.push_back(std::format("t{:03}", k));
     }
     write("big/jolt.build", recipe);
@@ -854,7 +852,7 @@ TEST_F(ClusterTest, DIST005_S04_AJobWhoseEnvironmentNoWorkerCanPrepareFailsAfter
     startWorker("w1", WorkerSetup{.has_nix = false, .nix_store = nullptr});
     write("build/rules/test.rules", plainRules);
     write("gen/in.txt", "a\n");
-    write("gen/jolt.build", "task gen {\n  use rule.shout { src = \"in.txt\" }\n}\n");
+    write("gen/jolt.build", "task gen {\n  use rule.text.shout { src = \"in.txt\" }\n}\n");
     workspace(true);
     auto r = run({"gen"}, true, base / "remote-cache");
     EXPECT_EQ(r.exit_code, 1);
@@ -879,7 +877,7 @@ TEST_F(ClusterTest, DIST005_S05_AWorkerThatCantRealiseAStorePathDoesntTakeTheJob
     startWorker("w2", WorkerSetup{.has_nix = true, .nix_store = std::make_shared<jolt::testing::FakeNixStore>()});
     write("build/rules/test.rules", plainRules);
     write("gen/in.txt", "a\nb\n");
-    write("gen/jolt.build", "task gen {\n  use rule.shout { src = \"in.txt\" }\n  use rule.count\n}\n");
+    write("gen/jolt.build", "task gen {\n  use rule.text.shout { src = \"in.txt\" }\n  use rule.text.count\n}\n");
     workspace(true);
     auto r = run({"gen"}, true, base / "remote-cache");
     ASSERT_EQ(r.exit_code, 0) << errors(r) << workerLogs();
@@ -897,7 +895,7 @@ TEST_F(ClusterTest, DIST005_S06_AStorePathNoWorkerCanRealiseFailsTheJobNamingIt)
     startWorker("w1", WorkerSetup{.has_nix = true, .nix_store = store});
     write("build/rules/test.rules", plainRules);
     write("gen/in.txt", "a\n");
-    write("gen/jolt.build", "task gen {\n  use rule.shout { src = \"in.txt\" }\n}\n");
+    write("gen/jolt.build", "task gen {\n  use rule.text.shout { src = \"in.txt\" }\n}\n");
     workspace(true);
     auto r = run({"gen"}, true, base / "remote-cache");
     EXPECT_EQ(r.exit_code, 1);
@@ -914,7 +912,7 @@ TEST_F(ClusterTest, DIST005_S07_TheEnvironmentIsntExportedToAnotherPlatform) {
     extraConfigs = "config linux-arm64-gcc {\n  os        = \"linux\"\n  arch      = \"arm64\"\n  toolchain = \"gcc\"\n}\n";
     write("build/rules/test.rules", plainRules);
     write("gen/in.txt", "a\n");
-    write("gen/jolt.build", "task gen {\n  use rule.shout { src = \"in.txt\" }\n}\n");
+    write("gen/jolt.build", "task gen {\n  use rule.text.shout { src = \"in.txt\" }\n}\n");
     workspace(true);
     auto r = run({"gen@linux-arm64-gcc"}, true, base / "remote-cache");
     EXPECT_EQ(r.exit_code, 1);
@@ -933,7 +931,7 @@ TEST_F(ClusterTest, DIST005_S09_ALaterBuildReusesTheStorePathsAWorkerKept) {
     startWorker("w1");
     write("build/rules/test.rules", plainRules);
     write("gen/in.txt", "a\n");
-    write("gen/jolt.build", "task gen {\n  use rule.shout { src = \"in.txt\" }\n}\n");
+    write("gen/jolt.build", "task gen {\n  use rule.text.shout { src = \"in.txt\" }\n}\n");
     workspace(true);
     auto first = run({"gen"}, true, base / "remote-cache");
     ASSERT_EQ(first.exit_code, 0) << errors(first) << workerLogs();
@@ -964,7 +962,7 @@ TEST_F(ClusterTest, DIST005_S11_AWorkerWithoutNixGetsOnlyJobsThatDontNeedTheEnvi
     startWorker("w3", WorkerSetup{.has_nix = false, .nix_store = nullptr});
     write("build/rules/test.rules", plainRules);
     write("gen/in.txt", "a\n");
-    write("gen/jolt.build", "task gen {\n  use rule.shout { src = \"in.txt\" }\n}\n");
+    write("gen/jolt.build", "task gen {\n  use rule.text.shout { src = \"in.txt\" }\n}\n");
     write("docs/jolt.build", "task docs {\n  use rule.http.get\n  http.url    = \"" + url + "\"\n  http.sha256 = \"" + sha + "\"\n  http.strip  = 1\n}\n");
     workspace(true);
     auto r = run({"gen", "docs"}, true, base / "remote-cache");
@@ -1058,7 +1056,7 @@ TEST_F(ClusterTest, DIST005_ADeploymentWithoutNixKeepsTodaysBehaviour) {
     startWorker("w1", WorkerSetup{.has_nix = false, .nix_store = nullptr});
     write("build/rules/test.rules", plainRules);
     write("gen/in.txt", "a\nb\n");
-    write("gen/jolt.build", "task gen {\n  use rule.shout { src = \"in.txt\" }\n  use rule.count\n}\n");
+    write("gen/jolt.build", "task gen {\n  use rule.text.shout { src = \"in.txt\" }\n  use rule.text.count\n}\n");
     compare({"gen"});
     EXPECT_EQ(readFile(ws / ".jolt/out/linux-amd64-gcc/gen/out/count.txt"), "2\n");
     EXPECT_FALSE(contains(worker("w1").log->str(), "Nix environment")) << workerLogs();

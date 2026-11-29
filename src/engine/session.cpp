@@ -1724,12 +1724,15 @@ private:
                 return std::format("{}:{}:{}: the rule \"{}\" is defined twice: at {} line {} and {} line {}", r.file, r.pos.line, r.pos.col,
                                    r.name, other->file, other->pos.line, r.file, r.pos.line);
             }
-            // The builtin rules' families are theirs, whether a task uses
-            // the rule or not (DSL-008).
-            if (ws != builtinScope && dsl::IsBuiltinFamily(r.family)) {
+            // The builtin rules' families (cxx, cmake, meson, http,
+            // googletest) are theirs, whether a task uses the rule or not
+            // (DSL-008). The builtin rules are registered first.
+            auto builtins = rules_.find(builtinScope);
+            if (ws != builtinScope && builtins != rules_.end() &&
+                std::any_of(builtins->second.begin(), builtins->second.end(), [&](const auto& b) { return b.second.family == r.family; })) {
                 return std::format("{}:{}:{}: the rule \"{}\" is in the family \"{}\" of Jolt's builtin rules; a workspace rule has a family of "
                                    "its own, as rule pp.gen",
-                                   r.file, r.family_pos.line, r.family_pos.col, r.name, r.family);
+                                   r.file, r.pos.line, r.pos.col, r.name, r.family);
             }
             rules_[ws].emplace(r.name, std::move(r));
         }

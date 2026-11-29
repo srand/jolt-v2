@@ -149,8 +149,6 @@ private:
             for (std::size_t k = 0; k < s.names->size(); ++k) t += (k ? ", " : "") + (*s.names)[k];
             return t + "]";
         }
-        case Stmt::Kind::family:
-            return "family " + s.name;
         case Stmt::Kind::host:
             return "host " + s.name + (s.body ? " " + body(*s.body, level) : "");
         case Stmt::Kind::switch_: {

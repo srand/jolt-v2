@@ -82,8 +82,8 @@ private:
     std::vector<Used> used_;
     std::size_t i_ = 0;
     // The blocks the parser is inside: a block's keyword, "use" or "host".
-    // Switches and loops add none, so family and inherit are checked
-    // against the block around them (DSL-008, DSL-020).
+    // Switches and loops add none, so inherit is checked against the
+    // block around it (DSL-008).
     std::vector<std::string> ctx_;
 
     [[noreturn]] void fail(Pos pos, std::string msg) { throw ParseError{pos, std::move(msg)}; }
@@ -214,7 +214,6 @@ private:
         if (word == "param") return parseParam();
         if (word == "use") return parseUse();
         if (word == "inherit") return parseInherit();
-        if (word == "family") return parseFamily();
         if (word == "tool") return parseTool();
         if (word == "provides") return parseProvides();
         if (word == "for") return parseForEach();
@@ -362,17 +361,6 @@ private:
         }
         expect(Tok::rbracket);
         s.names = std::move(names);
-        return s;
-    }
-
-    // family <name> in a rule body (DSL-020).
-    Stmt parseFamily() {
-        Stmt s;
-        s.kind = Stmt::Kind::family;
-        s.pos = next().pos;  // family
-        if (ctx_.empty() || ctx_.back() != "rule") fail(s.pos, "\"family\" belongs in a rule body, as family cxx");
-        if (peek().newline_before) expected("the name of the family");
-        s.name = expectName("the name of the family").text;
         return s;
     }
 

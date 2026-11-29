@@ -132,8 +132,7 @@ public:
                 break;
             }
             case Stmt::Kind::inherit:
-            case Stmt::Kind::family:
-                fail(c_.file, s.pos, std::format("\"{}\" is not supported yet here", s.kind == Stmt::Kind::inherit ? "inherit" : "family"));
+                fail(c_.file, s.pos, "\"inherit\" is not supported yet here");
             case Stmt::Kind::use:
                 if (!s.result.empty()) fail(c_.file, s.pos, std::format("\"{} = use ...\" is not supported yet", s.result));
                 if (UsedPreset(s)) {
@@ -254,8 +253,7 @@ private:
                     if (!top) fail(def->file, s.pos, "a class declares its params outside switches");
                     break;
                 case Stmt::Kind::inherit:
-                case Stmt::Kind::family:
-                    fail(def->file, s.pos, std::format("\"{}\" is not supported yet here", s.kind == Stmt::Kind::inherit ? "inherit" : "family"));
+                    fail(def->file, s.pos, "\"inherit\" is not supported yet here");
                 case Stmt::Kind::use: {
                     if (!s.result.empty()) fail(def->file, s.pos, std::format("\"{} = use ...\" is not supported yet", s.result));
                     if (UsesCapability(s)) throw Fail{MisplacedCapability(def->file, s)};  // SANDBOX-004

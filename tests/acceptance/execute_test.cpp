@@ -19,8 +19,7 @@ namespace {
 
 const char* rules = R"(host sh
 
-rule shout {
-  family text
+rule text.shout {
   param src: path
   use host.sh
   job {
@@ -32,8 +31,7 @@ rule shout {
   export out { files = outputs(".txt") }
 }
 
-rule count {
-  family text
+rule text.count {
   param texts: list<path>
   use host.sh
   job {
@@ -100,7 +98,7 @@ config linux-amd64-gcc {
 )");
         write("build/rules/test.rules", rules);
         write("gen/in.txt", "a\nb\n");
-        write("gen/jolt.build", "task gen {\n  use rule.shout { src = \"in.txt\" }\n}\n");
+        write("gen/jolt.build", "task gen {\n  use rule.text.shout { src = \"in.txt\" }\n}\n");
     }
     void TearDown() override {
         std::error_code ec;
@@ -160,7 +158,7 @@ TEST_F(ExecuteTest, ChangedInputRunsTheJobAgain) {
 }
 
 TEST_F(ExecuteTest, GeneratedFilesFeedTheNextRulesJob) {
-    write("gen/jolt.build", "task gen {\n  use rule.shout { src = \"in.txt\" }\n  use rule.count\n}\n");
+    write("gen/jolt.build", "task gen {\n  use rule.text.shout { src = \"in.txt\" }\n  use rule.text.count\n}\n");
     auto r = run({"gen"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
     EXPECT_EQ(read(ws / ".jolt/out/linux-amd64-gcc/gen/out/count.txt"), "2\n");
@@ -190,7 +188,7 @@ TEST_F(ExecuteTest, SANDBOX001_UndeclaredProgramIsntThere) {
 }
 
 TEST_F(ExecuteTest, ENGINE004_JoltOutHoldsOnlyTheLatestBuildsRequests) {
-    write("other/jolt.build", "task other {\n  use rule.shout { src = \"../gen/in.txt\" }\n}\n");
+    write("other/jolt.build", "task other {\n  use rule.text.shout { src = \"../gen/in.txt\" }\n}\n");
     ASSERT_EQ(run({"gen"}).exit_code, 0) << printed;
     ASSERT_EQ(run({"other"}).exit_code, 0) << printed;
     EXPECT_FALSE(fs::exists(ws / ".jolt/out/linux-amd64-gcc/gen"));

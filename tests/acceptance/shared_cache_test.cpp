@@ -25,8 +25,7 @@ namespace {
 
 const char* rules = R"(host sh
 
-rule shout {
-  family text
+rule text.shout {
   param src: path
   use host.sh
   job {
@@ -38,8 +37,7 @@ rule shout {
   export out { files = outputs(".txt") }
 }
 
-rule count {
-  family text
+rule text.count {
   param texts: list<path>
   use host.sh
   job {
@@ -112,7 +110,7 @@ protected:
         write(m.ws / "certs" / "ca.pem", std::string(jolt::testing::certs::Ca1));
         write(m.ws / "build/rules/test.rules", rules);
         write(m.ws / "gen/in.txt", "a\nb\n");
-        write(m.ws / "gen/jolt.build", "task gen {\n  use rule.shout { src = \"in.txt\" }\n  use rule.count\n}\n");
+        write(m.ws / "gen/jolt.build", "task gen {\n  use rule.text.shout { src = \"in.txt\" }\n  use rule.text.count\n}\n");
         write(m.ws / "bad/jolt.build", "task bad {\n  use rule.fail\n}\n");
     }
 

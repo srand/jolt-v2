@@ -53,8 +53,7 @@ namespace {
 
 const char* rules = R"(host sh
 
-rule shout {
-  family text
+rule text.shout {
   param src: path
   use host.sh
   job {
@@ -66,8 +65,7 @@ rule shout {
   export out { files = outputs(".txt") }
 }
 
-rule count {
-  family text
+rule text.count {
   param texts: list<path>
   use host.sh
   job {
@@ -425,13 +423,13 @@ protected:
         write(ws / "certs" / "ca.pem", std::string(jolt::testing::certs::Ca1));
         write(ws / "build/rules/test.rules", rules);
         write(ws / "gen/in.txt", "a\nb\n");
-        write(ws / "gen/jolt.build", "task gen {\n  use rule.shout { src = \"in.txt\" }\n  use rule.count\n}\n");
+        write(ws / "gen/jolt.build", "task gen {\n  use rule.text.shout { src = \"in.txt\" }\n  use rule.text.count\n}\n");
         write(ws / "two/a.txt", "first\n");
         write(ws / "two/b.txt", "second\n");
         write(ws / "two/other.txt", "not an input\n");
         write(ws / "two/jolt.build", "task pair {\n  use rule.pair {\n    a = \"a.txt\"\n    b = \"b.txt\"\n  }\n}\n");
         write(ws / "bad/jolt.build", "task fail {\n  use rule.fail\n}\n");
-        write(ws / "huge/jolt.build", "task huge {\n  use rule.shout { src = \"h.txt\" }\n}\n");
+        write(ws / "huge/jolt.build", "task huge {\n  use rule.text.shout { src = \"h.txt\" }\n}\n");
         write(ws / "huge/h.txt", "h\n");
     }
 

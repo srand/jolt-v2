@@ -30,7 +30,12 @@ struct RuleDef {
     Pos pos;
     const Stmt* stmt = nullptr;
     std::shared_ptr<const File> ast;
+    // Its family (DSL-008): the first part of its name.
+    std::string family;
 };
+
+// The task-scope address of a rule's param (DSL-008): <family>.<param>.
+std::string Address(const RuleDef& def, const std::string& param);
 
 // A host program definition (DSL-015): host <name> [{ dirs = [...] }].
 struct HostDef {
@@ -64,7 +69,8 @@ struct RuleFile {
     std::vector<ToolchainDef> toolchains;  // DSL-023
 };
 
-// The rule, host, syslib and toolchain blocks of a parsed *.rules file.
+// The rule, host, syslib and toolchain blocks of a parsed *.rules file. A
+// rule declares its params by short names (DSL-008).
 std::variant<RuleFile, Error> CollectRules(std::shared_ptr<const File> f);
 
 // A job that a rule declares (DSL-008).

@@ -77,8 +77,6 @@ std::string dumpStmt(const Stmt& s) {
         for (const auto& n : *s.names) out += " " + n;
         return out + ")";
     }
-    case Stmt::Kind::family:
-        return "(family " + s.name + ")";
     case Stmt::Kind::host:
         return std::format("(host {}{})", s.name, s.body ? dumpBody(*s.body) : "");
     }

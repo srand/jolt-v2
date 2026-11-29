@@ -264,14 +264,6 @@ TEST(DSL008Syntax, InheritNoneAndList) {
     EXPECT_EQ(error("app/jolt.build", "task app {\n  use rule.x {\n    inherit std\n  }\n}\n").pos.line, 3);
 }
 
-TEST(DSL008Syntax, FamilyInARule) {
-    EXPECT_EQ(dump("build/rules/x.rules", "rule cxx.library {\n  family cxx\n}\n"), "(rule (. cxx library) (family cxx))");
-    auto e = error("app/jolt.build", "task app {\n  family cxx\n}\n");
-    EXPECT_EQ(e.pos.line, 2);
-    EXPECT_NE(e.message.find("family"), std::string::npos);
-    EXPECT_NE(e.message.find("rule body"), std::string::npos);
-}
-
 TEST(DSL008Syntax, PresetInAUseBlock) {
     EXPECT_EQ(dump("app/jolt.build", "task app {\n  use rule.cxx.library {\n    use preset.std\n  }\n}\n"),
               "(task app (use rule.cxx.library (use preset.std)))");
