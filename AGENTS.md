@@ -27,7 +27,11 @@ Jolt is built with legacy Jolt (ADR-0002) through `build.jolt`, which
 includes go++'s `build.jolt` from the submodule `third_party/go++` (run
 `git submodule update --init` after cloning). Both builds run inside the Nix
 shell of `shell.nix` and compile with its GCC 16 (ADR-0015); legacy Jolt
-doesn't build GCC. Legacy Jolt is the Python package `python3 -m jolt`
+doesn't build GCC. That GCC targets musl, and both builds link the jolt
+binary and the test program fully statically (`-static`, ADR-0016): one
+executable with no dynamic dependencies. The first `nix-shell` on a machine
+builds GCC and the musl libraries from source (an hour or more, once per
+nixpkgs pin). Legacy Jolt is the Python package `python3 -m jolt`
 (`jolt` on PATH may be the new Jolt). The C++ of
 requirements/contracts/scheduler.proto and cache.proto is generated at build
 time with the machine's `protoc` (3.15 or later, on PATH) and go++'s
@@ -45,12 +49,14 @@ Jolt is also built with the new Jolt, in parallel with the legacy build:
 `jolt.workspace`, `jolt.build` and `third_party/jolt.build` describe the same
 build. go++ is an included workspace (DSL-022) with its own `jolt.workspace`
 and `jolt.build`, and its system libraries OpenSSL, zlib, liburing and
-libstdc++exp in its `rules/system.rules`; googletest is Jolt's
-(`rules/system.rules`, DSL-018). `shell.nix` provides GCC 16 and
-those libraries (CXX-005), plus cmake, ninja, make and meson for the tests
-of rule.cmake and rule.meson (CMAKE-001, MESON-001) and protoc (host
-program, `rules/jolt.rules`); the legacy build stays the reference for the
-gates.
+libstdc++exp in its `rules/system.rules`; googletest and mimalloc are
+Jolt's (`rules/system.rules`, DSL-018). `shell.nix` provides GCC 16 for
+musl and those libraries as static musl libraries (CXX-005), among them
+mimalloc, which Jolt's programs link in place of musl's malloc (ADR-0016),
+plus cmake, ninja, make and meson for the tests of rule.cmake and
+rule.meson (CMAKE-001, MESON-001) and protoc (host program,
+`rules/jolt.rules`), which are glibc programs from the binary cache; the
+legacy build stays the reference for the gates.
 
 ```sh
 nix-shell --run 'python3 -m jolt build jolt'       # legacy Jolt builds the new jolt: artifacts/jolt/bin/jolt

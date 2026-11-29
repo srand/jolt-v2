@@ -91,3 +91,17 @@ Details:
   cached `jolt build jolt.cli` (0.49 s on 2026-11-27, BACKLOG.md) or the unit
   test suite becomes more than 20% slower and an allocator doesn't fix it; or
   GCC 16 for musl doesn't build from the pinned nixpkgs.
+- Note (2026-11-29): the allocator is mimalloc (3.5.3, pkgsMusl's, as a
+  static library from `shell.nix`), linked into the jolt binary and the test
+  program in both builds (`syslib mimalloc` in `rules/system.rules`; the
+  whole archive in `build.jolt`). It defines malloc, free, realloc, calloc,
+  aligned_alloc, posix_memalign, malloc_usable_size and musl's internal
+  `__libc_malloc`, and the binaries have none of musl's mallocng. With
+  musl's own malloc, a cached `jolt build jolt.cli` was 15% to 30% slower
+  than on glibc (median 0.89 s against 0.775 s, and 1.23 s against 0.95 s
+  under heavier load): `perf` showed contention on mallocng's lock, with ten
+  times the context switches. With mimalloc, paired runs under the same load
+  against master on glibc gave 0.790 s against 0.830 s and 0.690 s against
+  0.770 s (medians of 20 runs or more), 5% to 10% faster, and the unit test
+  suite took 321.6 s against 311.9 s (+3%, 1112 tests). Both are within
+  the 20% above.
