@@ -58,7 +58,8 @@ int Main(std::vector<std::string> args, const std::filesystem::path& cwd, io::Wr
     isize verbosity = 0;
     root->PersistentFlags()->CountVarP(&verbosity, "verbose", "v", "more output: -v verbose, -vv debug (repeatable)");
     gopp::isize priority = 0;  // jolt build --priority (DIST-001)
-    auto runBuild = [&](std::span<const string> a, bool salt_given) {
+    gopp::isize jobs = 0;      // jolt build -j (ENGINE-005)
+    auto runBuild = [&](std::span<const string> a, bool salt_given, bool jobs_given = false) {
         bo.requests = strings(a);
         bo.salt = std::string(salt);
         bo.verbosity = static_cast<int>(verbosity);
@@ -70,6 +71,16 @@ int Main(std::vector<std::string> args, const std::filesystem::path& cwd, io::Wr
             gopp::fmt::Println(err, "--salt needs a salt that isn't empty");
             code = 2;
             return;
+        }
+        if (jobs_given) {
+            // At least 1; an error before the build starts (ENGINE-005,
+            // ENGINE-003). A non-number is cobra's usage error.
+            if (jobs < 1) {
+                gopp::fmt::Println(err, "-j, --jobs needs a number of CPUs of at least 1, not {}", jobs);
+                code = 2;
+                return;
+            }
+            bo.jobs = static_cast<int>(std::min<isize>(jobs, 1 << 20));
         }
         code = Build(bo, cwd, out, err);
     };
@@ -92,7 +103,7 @@ int Main(std::vector<std::string> args, const std::filesystem::path& cwd, io::Wr
                 "<task>[:<param>=<value>...][@<config>].",
         .Args = cmd::ArbitraryArgs,
         .RunE = [&](cmd::Command& c, std::span<const string> a) -> error {
-            runBuild(a, c.Flags()->Changed("salt"));
+            runBuild(a, c.Flags()->Changed("salt"), c.Flags()->Changed("jobs"));
             return nullptr;
         },
     });
@@ -101,6 +112,7 @@ int Main(std::vector<std::string> args, const std::filesystem::path& cwd, io::Wr
     build->Flags()->StringVarP(&salt, "salt", "s", "", "include this text in every job's fingerprint");
     build->Flags()->BoolVar(&bo.remote, "remote", false, "run the jobs that execute on the cluster of jolt.workspace's scheduler");
     build->Flags()->IntVar(&priority, "priority", 0, "the priority of a --remote build, from -10 to 10");
+    build->Flags()->IntVarP(&jobs, "jobs", "j", 0, "use at most this many CPUs for the jobs that run on this machine");
     root->AddCommand(build);
 
     CleanOptions co;

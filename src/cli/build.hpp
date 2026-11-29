@@ -4,6 +4,7 @@
 #include <gopp/io.hpp>
 
 #include <filesystem>
+#include <optional>
 #include <vector>
 #include <string>
 
@@ -17,6 +18,7 @@ struct BuildOptions {
     int verbosity = 0;                  // -v (ENGINE-006)
     bool remote = false;                // --remote (DIST-001, ENGINE-005)
     int priority = 0;                   // --priority (DIST-001)
+    std::optional<int> jobs;            // -j, --jobs (ENGINE-005)
     bool terminal = false;              // stdout is a terminal: draw a status line (ENGINE-006)
     std::size_t columns = 80;           // the terminal's width
 };

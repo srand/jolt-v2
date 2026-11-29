@@ -23,6 +23,7 @@ int Build(const BuildOptions& bo, const std::filesystem::path& cwd, io::Writer& 
     opts.requests = bo.requests;
     opts.remote = bo.remote;
     opts.priority = bo.priority;
+    opts.jobs = bo.jobs;
     opts.jolt_version = std::string(JoltVersion);
     // On a terminal, the bottom line is the status line; lines go above it
     // (ENGINE-006). Otherwise no escape codes are written.

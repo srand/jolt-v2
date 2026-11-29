@@ -43,6 +43,7 @@ given, and what they require.
 | `-k`, `--keep-going` | After a job fails, keep building every job that doesn't depend on a failed one. By default, the build stops scheduling: running jobs finish, the rest is cancelled. |
 | `-f`, `--force` | Run the jobs of the requested task instances again, whatever the cache holds. Dependencies aren't forced; forced artifacts are never published to the shared cache. |
 | `-s <text>`, `--salt <text>` | Mix the text into every job's fingerprint. Builds with the same salt share artifacts; others don't. An empty salt is an error. |
+| `-j <n>`, `--jobs <n>` | Use at most `n` CPUs for this build's jobs that run commands on this machine, counted as for the machine's CPU limit: a job takes its `cpus`. A job that declares more than `n` gets `n`, and `${cpus}` gives `n`. The machine's CPU limit, shared by every build and worker on it, still applies. Without `-j`, only the CPU limit applies. `n` is at least `1`; `0`, a negative number or a non-number is an error (exit code `2`). With `--remote`, jobs sent to the cluster don't count. `-j` doesn't change any fingerprint. |
 | `-v`, `-vv` | More output, see below. |
 | `--remote` | Run the jobs that execute on the build cluster of the scheduler that `jolt.workspace` names, see below. |
 | `--priority <n>` | The priority of a `--remote` build, from `-10` to `10`, `0` by default. A developer token allows at most `0`, a ci token `10`. |

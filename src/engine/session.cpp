@@ -408,6 +408,7 @@ public:
             root_, *cache_, *cpus_, [this](const std::string& ws, const std::string& n) { return waitFor(hosts_, ws, n); },
             [this](const std::string& text) { emit(0, text); }, [this](const std::string& line) { emit(2, line + "\n"); });
         if (inspect_) executor_->KeepIndexUnchanged();  // ENGINE-009
+        if (opts_.jobs) executor_->SetBuildCpus(*opts_.jobs);  // -j (ENGINE-005)
         executor_->SetHttp(opts_.http);                   // DOWNLOAD-001
         // The build's Nix environment, in a Nix shell (DIST-005); jolt list
         // computes no fingerprints and needs none.

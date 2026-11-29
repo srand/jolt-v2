@@ -67,6 +67,32 @@ TEST(CLI, ENGINE008_S04_AnEmptySaltIsAnErrorBeforeTheBuildStarts) {
     EXPECT_NE(r.err.find("--salt"), std::string::npos) << r.err;
 }
 
+TEST(CLI, ENGINE005_S17_MinusJ0IsAUsageError) {
+    auto r = run({"build", "-j", "0", "app"});
+    EXPECT_EQ(r.code, 2);
+    EXPECT_NE(r.err.find("-j"), std::string::npos) << r.err;
+    EXPECT_NE(r.err.find("0"), std::string::npos) << r.err;
+    EXPECT_EQ(r.err.find("no jolt.workspace"), std::string::npos) << "the error comes before the build starts: " << r.err;
+}
+
+TEST(CLI, ENGINE005_ANegativeOrNonNumericMinusJIsAUsageError) {
+    for (auto [flag, value] : {std::pair{"-j", "-3"}, std::pair{"--jobs", "0"}, std::pair{"-j", "four"}, std::pair{"--jobs", "2.5"}}) {
+        auto r = run({"build", std::string(flag) + "=" + value, "app"});
+        EXPECT_EQ(r.code, 2) << flag << " " << value;
+        EXPECT_NE(r.err.find("-j"), std::string::npos) << r.err;
+        EXPECT_NE(r.err.find(value), std::string::npos) << r.err;
+        EXPECT_EQ(r.err.find("no jolt.workspace"), std::string::npos) << r.err;
+    }
+}
+
+TEST(CLI, ENGINE005_MinusJWithANumberStartsTheBuild) {
+    // No workspace in the temp directory: the build itself fails before it starts.
+    auto r = run({"build", "-j", "4", "app"});
+    EXPECT_EQ(r.code, 2);
+    EXPECT_NE(r.err.find("no jolt.workspace"), std::string::npos) << r.err;
+    EXPECT_NE(run({"build", "--help"}).out.find("-j, --jobs"), std::string::npos);
+}
+
 TEST(CLI, BuildHelpShowsForceAndSalt) {
     auto r = run({"build", "--help"});
     EXPECT_NE(r.out.find("-f, --force"), std::string::npos) << r.out;

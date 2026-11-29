@@ -181,6 +181,9 @@ public:
         if (save_index_) index_.Save();
     }
     void KeepIndexUnchanged() { save_index_ = false; }
+    // The build's -j limit (ENGINE-005), on top of the machine's CPU limit,
+    // for the jobs this executor runs; none if unset.
+    void SetBuildCpus(int n) { build_cpus_ = std::make_unique<BuildCpus>(n); }
     // How http jobs send their requests (DOWNLOAD-001); tests give a
     // transport that trusts their server.
     void SetHttp(download::Options o) { http_ = std::move(o); }
@@ -277,6 +280,7 @@ private:
     std::filesystem::path root_;
     cache::LocalCache& cache_;
     CpuSlots& cpus_;
+    std::unique_ptr<BuildCpus> build_cpus_;  // jolt build -j (ENGINE-005)
     HostLookup hosts_;
     std::function<void(const std::string&)> print_;
     std::function<void(const std::string&)> debug_;  // the debug level's lines (ENGINE-006)

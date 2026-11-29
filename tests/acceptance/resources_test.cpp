@@ -7,10 +7,18 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
+#include <atomic>
 #include <cstdlib>
 #include <filesystem>
+#include <format>
 #include <fstream>
 #include <sstream>
+#include <thread>
+
+#include <fcntl.h>
+#include <sys/file.h>
+#include <unistd.h>
 
 using namespace jolt::engine;
 namespace fs = std::filesystem;
@@ -286,4 +294,87 @@ rule two {
     std::stringstream ss;
     ss << f.rdbuf();
     EXPECT_EQ(ss.str(), "2\n");
+}
+
+// jolt build -j (ENGINE-005), through the build session.
+TEST_F(ResourcesTest, ENGINE005_S15_MinusJLimitsTheCpusOneBuildUses) {
+    if (auto why = jolt::sandbox::Unavailable()) GTEST_SKIP() << *why;
+    if (LogicalCpus() < 5) GTEST_SKIP() << "needs a CPU limit above -j 4";
+    jolt::testing::HelperOnPath();  // host jolttest
+    write("build/rules/slow.rules", R"(host jolttest
+
+rule slow {
+  use host.jolttest
+  job {
+    outputs = ["n"]
+    run     = ["${host.jolttest}", "__jolt-test", "write", "--sleep", "0.3", "${out}/n", "${cpus}"]
+  }
+  export n { files = outputs("n") }
+}
+)");
+    std::vector<std::string> requests;
+    for (int k = 0; k < 10; ++k) {
+        write(std::format("lib{}/jolt.build", k), std::format("task lib{} {{\n  use rule.slow\n}}\n", k));
+        requests.push_back(std::format("lib{}", k));
+    }
+    SessionOptions o;
+    o.cwd = ws;
+    o.requests = requests;
+    o.cache_dir = cache;
+    o.cpus = LogicalCpus();
+    o.cpu_slots_dir = ws.parent_path() / "cpus";  // this build's alone
+    o.jobs = 4;
+    // The most CPUs of the machine's limit taken at once: the slots' lock
+    // files that are locked, while the build runs.
+    std::atomic<bool> done{false};
+    std::atomic<int> peak{0};
+    std::thread watch([&] {
+        while (!done) {
+            int locked = 0;
+            for (int cpu = 0; cpu < *o.cpus; ++cpu) {
+                int fd = ::open((o.cpu_slots_dir / std::format("cpu{}", cpu)).c_str(), O_RDWR | O_CLOEXEC);
+                if (fd < 0) continue;
+                if (::flock(fd, LOCK_EX | LOCK_NB) != 0) ++locked;
+                ::close(fd);
+            }
+            peak = std::max(peak.load(), locked);
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+    });
+    auto r = RunSession(o);
+    done = true;
+    watch.join();
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    EXPECT_LE(peak.load(), 4);
+    EXPECT_GE(peak.load(), 2) <<"the build's jobs run in parallel up to -j";
+}
+
+TEST_F(ResourcesTest, ENGINE005_S16_AJobThatNeedsMoreCpusThanMinusJGetsMinusJ) {
+    if (auto why = jolt::sandbox::Unavailable()) GTEST_SKIP() << *why;
+    if (LogicalCpus() < 2) GTEST_SKIP() << "needs two CPUs";
+    jolt::testing::HelperOnPath();  // host jolttest
+    write("build/rules/wide.rules", R"(host jolttest
+
+rule wide {
+  use host.jolttest
+  job {
+    outputs = ["n"]
+    resources { cpus = 8 }
+    run = ["${host.jolttest}", "__jolt-test", "write", "${out}/n", "-flto=${cpus}"]
+  }
+  export n { files = outputs("n") }
+}
+)");
+    write("app/jolt.build", "task app {\n  use rule.wide\n}\n");
+    SessionOptions o;
+    o.cwd = ws;
+    o.requests = {"app"};
+    o.cache_dir = cache;
+    o.jobs = 2;
+    auto r = RunSession(o);
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    std::ifstream f(ws / ".jolt/out/linux-amd64-gcc/app/n/n");
+    std::stringstream ss;
+    ss << f.rdbuf();
+    EXPECT_EQ(ss.str(), "-flto=2\n");
 }

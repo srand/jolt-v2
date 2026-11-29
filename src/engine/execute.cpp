@@ -866,7 +866,7 @@ RunResult Executor::runReport(const RunRequest& req) {
             fs::remove_all(p, e);
         }
     } cleanup{stage};
-    CpuGrant grant = cpus_.Acquire(static_cast<int>(std::min<std::int64_t>(job.resources.cpus, 4096)));
+    CpuGrant grant = AcquireCpus(cpus_, build_cpus_.get(), job.resources.cpus);
     if (req.started) req.started();
     auto start = std::chrono::steady_clock::now();
     auto failed = [&](const std::string& why) {
@@ -1991,8 +1991,8 @@ RunResult Executor::run(const RunRequest& req, const fs::path& root) {
     spec.scratch = stage / "scratch";
 
     // The CPUs it runs on, machine-wide (ENGINE-005): as many as it declares
-    // (DSL-014), at most the CPU limit.
-    CpuGrant grant = cpus_.Acquire(req.job ? static_cast<int>(std::min<std::int64_t>(req.job->resources.cpus, 4096)) : 1);
+    // (DSL-014), at most the CPU limit and the build's -j.
+    CpuGrant grant = AcquireCpus(cpus_, build_cpus_.get(), req.job ? req.job->resources.cpus : 1);
     spec.cpus = grant.Cpus();
     for (auto& a : spec.argv) {
         for (std::size_t at; (at = a.find(cpusMarker)) != std::string::npos;) {

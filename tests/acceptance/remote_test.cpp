@@ -353,6 +353,7 @@ protected:
     std::vector<std::unique_ptr<TestWorker>> workers;
     std::string ciToken, devToken, workerToken;
     std::string printed;
+    std::optional<int> jobs;  // jolt build -j (ENGINE-005)
 
     void SetUp() override {
         const char* home = std::getenv("HOME");
@@ -441,6 +442,7 @@ protected:
         o.cache_dir = localCache;
         o.remote = remote;
         o.priority = priority;
+        o.jobs = jobs;
         o.verbosity = verbosity;
         o.print = [this](const std::string& s) { printed += s; };
         o.before_parse = std::move(beforeParse);
@@ -675,6 +677,27 @@ TEST_F(RemoteTest, ENGINE005_S02_RemoteWithoutASchedulerIsAnError) {
     auto r = build({"pair"}, ciToken);
     EXPECT_EQ(r.exit_code, 2);
     EXPECT_EQ(errors(r), "--remote needs a scheduler in jolt.workspace\n");
+}
+
+TEST_F(RemoteTest, ENGINE005_WithRemoteMinusJDoesntCountJobsSentToTheCluster) {
+    startScheduler();
+    workspace();
+    // Two workers of one CPU each, whose jobs wait until released: both
+    // independent jobs run at once on the cluster, although -j is 1.
+    auto& w1 = worker({.id = "w1", .cpus = 1});
+    auto& w2 = worker({.id = "w2", .cpus = 1});
+    w1.Hold(".txt");
+    w2.Hold(".txt");
+    jobs = 1;
+    auto done = gopp::make_chan<SessionResult>(1);
+    gopp::go([this, done] { done.send(build({"gen", "pair"}, ciToken)); });
+    for (int i = 0; i < 1000 && w1.Assigned() + w2.Assigned() < 2; ++i) gopp::time::Sleep(gopp::time::Millisecond * 10);
+    EXPECT_EQ(w1.Assigned() + w2.Assigned(), 2u) << "two jobs running on the cluster at once";
+    w1.Release();
+    w2.Release();
+    SessionResult r = done.recv();
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_EQ(w1.Ran().size() + w2.Ran().size(), 3u);  // gen's two jobs and pair's
 }
 
 TEST_F(RemoteTest, SEC001_S08_ATokenFileOthersCanReadIsRefused) {

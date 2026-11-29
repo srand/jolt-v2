@@ -63,6 +63,10 @@ struct SessionOptions {
     // place if unset (ENGINE-005).
     std::optional<int> cpus;
     std::filesystem::path cpu_slots_dir;
+    // jolt build -j <n>: the build's jobs that execute commands on the
+    // client's machine together take at most n CPUs, on top of the CPU
+    // limit (ENGINE-005); only the CPU limit if unset. At least 1.
+    std::optional<int> jobs;
     // Recipe texts that replace the files on disk, by workspace path: an
     // editor's unsaved contents (IDE-001).
     std::map<std::string, std::string> sources;

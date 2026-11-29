@@ -30,12 +30,38 @@ CpuGrant& CpuGrant::operator=(CpuGrant&& o) noexcept {
         cpus_ = std::move(o.cpus_);
         fds_ = std::move(o.fds_);
         o.fds_.clear();
+        build_ = std::move(o.build_);
     }
     return *this;
 }
 
+BuildCpuGrant& BuildCpuGrant::operator=(BuildCpuGrant&& o) noexcept {
+    if (this != &o) {
+        Release();
+        owner_ = o.owner_;
+        n_ = o.n_;
+        o.owner_ = nullptr;
+    }
+    return *this;
+}
+
+void BuildCpuGrant::Release() {
+    if (owner_) owner_->release(n_);
+    owner_ = nullptr;
+}
+
 CpuGrant::~CpuGrant() {
     for (int fd : fds_) ::close(fd);  // closing releases the lock
+}
+
+int BuildCpus::Held() {
+    std::lock_guard lock(mu_);
+    return held_;
+}
+
+void BuildCpus::release(int n) {
+    std::lock_guard lock(mu_);
+    held_ -= n;
 }
 
 fs::path CpuSlots::DefaultDir() { return fs::temp_directory_path() / "jolt-cpu-slots"; }
@@ -72,6 +98,35 @@ bool EnoughMemory() {
     return avail * 10 >= total;
 }
 
+BuildCpuGrant BuildCpus::Acquire(int n, std::chrono::seconds starvation) {
+    n = std::clamp(n, 1, limit_);  // asking for more than -j gets -j
+    auto start = std::chrono::steady_clock::now();
+    std::uint64_t me;
+    {
+        std::lock_guard lock(mu_);
+        me = next_++;
+    }
+    bool starving = false;
+    for (;;) {
+        {
+            std::lock_guard lock(mu_);
+            if (!starving && std::chrono::steady_clock::now() - start > starvation) {
+                // Waiting too long: the build's other jobs wait for this one.
+                starving_.push_back(me);
+                starving = true;
+            }
+            // While jobs are held back, only the oldest of them may start.
+            bool turn = starving_.empty() || (starving && starving_.front() == me);
+            if (turn && held_ + n <= limit_) {
+                held_ += n;
+                if (starving) starving_.erase(starving_.begin());
+                return BuildCpuGrant(this, n);
+            }
+        }
+        pause();
+    }
+}
+
 CpuGrant CpuSlots::Acquire(int n, std::chrono::seconds starvation) {
     n = std::clamp(n, 1, limit_);  // asking for more than the limit gets the whole limit
     auto start = std::chrono::steady_clock::now();
@@ -105,6 +160,21 @@ CpuGrant CpuSlots::Acquire(int n, std::chrono::seconds starvation) {
         }
         pause();
     }
+}
+
+CpuGrant AcquireCpus(CpuSlots& machine, BuildCpus* build, std::int64_t cpus, std::chrono::seconds starvation) {
+    int n = static_cast<int>(std::clamp<std::int64_t>(cpus, 1, machine.Limit()));
+    if (!build) return machine.Acquire(n, starvation);
+    // A job that needs more than -j gets -j, and ${cpus} gives it. The
+    // build's CPUs are taken first, so that a job waiting for them holds
+    // none of the machine's. The machine's 60 s hold-back counts from when
+    // it has them: only the machine's CPUs are shared with other builds,
+    // and a build's own -j mustn't hold back the others.
+    n = std::min(n, build->Limit());
+    BuildCpuGrant mine = build->Acquire(n, starvation);
+    CpuGrant grant = machine.Acquire(n, starvation);
+    grant.Hold(std::move(mine));
+    return grant;
 }
 
 }  // namespace jolt::engine

@@ -448,11 +448,23 @@ requirements:
       - src/engine/cpus.hpp
       - src/engine/cpus.cpp
       - src/engine/session.cpp
+      - src/cli/main.cpp
+      - src/cli/build.cpp
     evidence:
       - kind: acceptance
         ref: tests/acceptance/remote_test.cpp#RemoteTest.ENGINE005_S02
       - kind: acceptance
+        ref: tests/acceptance/remote_test.cpp#RemoteTest.ENGINE005_WithRemoteMinusJDoesntCountJobsSentToTheCluster
+      - kind: acceptance
         ref: tests/acceptance/execute_test.cpp#ExecuteTest.ENGINE005
+      - kind: acceptance
+        ref: tests/acceptance/resources_test.cpp#ResourcesTest.ENGINE005_S15
+      - kind: acceptance
+        ref: tests/acceptance/resources_test.cpp#ResourcesTest.ENGINE005_S16
+      - kind: acceptance
+        ref: tests/cli/main_test.cpp#CLI.ENGINE005_S17
+      - kind: unit
+        ref: tests/cli/main_test.cpp#CLI.ENGINE005
       - kind: integration
         ref: tests/engine/cpus_test.cpp#CpusTest
   - id: ENGINE-006
