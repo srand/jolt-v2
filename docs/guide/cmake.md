@@ -211,7 +211,9 @@ Every job runs in the sandbox like any job:
 - A project that downloads during configure or build (`FetchContent`,
   `ExternalProject`) fails, naming the host it tried to reach. Download
   the sources with [rule.http.get](downloads.md) and build them from
-  there.
+  there, or grant the rule's jobs the network with
+  `use rule.cmake { use caps.network }`
+  ([capabilities](../rules/writing-rules.md#capabilities)).
 - A project that writes into its source directory fails, naming the path.
 - A project may find libraries in the toolchain's default library
   directories; only the [system libraries](system-libraries.md) the task

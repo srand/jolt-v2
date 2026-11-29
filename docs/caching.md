@@ -24,6 +24,9 @@ looked up under that fingerprint. A job's influences are:
 - the environment variables its task passes in, with their values;
 - host programs and system libraries, by the hash of their files;
 - its tools, by the fingerprints of the jobs that built them;
+- the names of the [capabilities](rules/writing-rules.md#capabilities) its
+  rule grants it, such as `network` (what the network serves isn't an
+  influence);
 - the salt of the build, if any (see below).
 
 Not influences: timestamps, file owners and permissions other than the

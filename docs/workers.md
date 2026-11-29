@@ -114,6 +114,12 @@ them.
 For a job of a build that exports a Nix environment, the worker uses the
 environment's `PATH` and `PKG_CONFIG_PATH` instead of its own (see below).
 
+A job whose rule grants it the
+[network capability](rules/writing-rules.md#capabilities) runs like any
+other job, with the worker's network: it resolves host names with the
+worker's `/etc/resolv.conf` and trusts the worker's certificates. Give
+workers the network access such jobs need.
+
 ## Nix
 
 A worker with a store at `/nix/store` and `nix-store` on its `PATH` has Nix,

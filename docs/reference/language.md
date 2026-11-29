@@ -49,6 +49,7 @@ explains each part with examples.
 | `use preset.<name>` | task, preset, component, class task block | Applies a preset. |
 | `use class.<name> [{ ... }]` | component, class | Applies a class. |
 | `use host.<name>` | rule | Makes a host program available to the rule's jobs. |
+| `use caps.network` | rule, use block of `use rule.<name>` | Grants the rule's jobs the machine's network ([capabilities](../rules/writing-rules.md#capabilities)). The only capability. |
 | `requires = [...]`, `requires += [...]` | task (not a preset) | Declares dependencies. Entries: `t`, `t { p = v }`, `t [config = c]`, `t [config = exec]`, `private t`, `syslib.<name>`. |
 | `env = [...]` | task | Environment variables passed into the task's jobs. |
 | `export <artifact> { ... }` | task, rule | Defines or adds to a named artifact. In a rule, fields may be typed: `files: list<path> = ...`. |

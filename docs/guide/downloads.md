@@ -1,6 +1,8 @@
 # Downloads
 
-Jobs have no network, so a build can't fetch sources while it runs. To
+Jobs have no network, so a build can't fetch sources while it runs
+(unless a rule grants its jobs the
+[network capability](../rules/writing-rules.md#capabilities)). To
 use a release tarball or any other file from the web, download it with
 `rule.http.get` (or `rule.http.post`), pinned by its SHA-256:
 
