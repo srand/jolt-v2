@@ -152,7 +152,7 @@ message OpenBuild {
   // The build id (see Conventions): 16 random bytes, kept across
   // resubmits.
   bytes build_id = 5;
-  // Set when the client runs in a Nix shell (IN_NIX_SHELL, DIST-005); sent
+  // Set when jolt.workspace names a Nix shell (DIST-005); sent
   // again with a resubmit. Only jobs whose execution platform is the
   // client's use it: the client fails, without submitting them, the jobs of
   // other platforms that would need it (DIST-005).

@@ -30,7 +30,7 @@ Feature: Run remote jobs with the build's host programs, system libraries and Ni
   Background:
     Given a workspace whose jolt.workspace configures a scheduler and a shared cache
     And a task "proj" that uses rule.cmake, so its cmake job uses the host programs cmake, ninja and sh
-    And the client runs on linux/amd64 in a nix-shell (IN_NIX_SHELL is set) that provides cmake from "/nix/store/9w3fk2-cmake-3.30.5", ninja and its gcc toolchain
+    And the client runs on linux/amd64 in a workspace whose jolt.workspace names the Nix shell "shell.nix", which provides cmake from "/nix/store/9w3fk2-cmake-3.30.5", ninja and its gcc toolchain
     And registered Linux amd64 workers with Nix, whose Nix binary cache holds every store path of the shell's closure
 
   @DIST-005-S01
@@ -122,7 +122,7 @@ Feature: Run remote jobs with the build's host programs, system libraries and Ni
 
   @DIST-005-S13
   Scenario: A Nix shell without a working nix-store fails the build before it starts
-    Given the user's shell has IN_NIX_SHELL set and no nix-store on its PATH
+    Given jolt.workspace names the Nix shell "shell.nix" and the client's PATH has no nix-store
     When the user runs "jolt build proj"
     Then the build fails before any job runs, with an error naming nix-store and saying it wasn't found
     And no job is looked up or run without a Nix environment
@@ -134,3 +134,24 @@ Feature: Run remote jobs with the build's host programs, system libraries and Ni
     When the user runs "jolt build --remote proj"
     Then each job of "proj" is described with nix_toolchain set
     And the jobs are assigned to "w1", which realises the toolchain from the environment
+
+  @DIST-005-S15
+  Scenario: The environment comes from the named shell even outside a Nix shell
+    Given jolt.workspace names the Nix shell "shell.nix", which provides cmake from "/nix/store/9w3fk2-cmake-3.30.5"
+    And the user runs jolt from a plain terminal, without IN_NIX_SHELL, whose PATH has another cmake
+    When the user runs "jolt build proj"
+    Then the jobs of "proj" run cmake from "/nix/store/9w3fk2-cmake-3.30.5"
+    And their fingerprints are those of the same build run inside "nix-shell shell.nix"
+
+  @DIST-005-S16
+  Scenario: The dumped environment is reused while the shell's derivation is the same
+    Given "jolt build proj" has dumped the environment of "shell.nix"
+    When the user runs "jolt build proj" again without changing "shell.nix" or anything it imports
+    Then the client doesn't run nix-shell, only nix-instantiate
+    And after the user edits a file "shell.nix" imports, the next build runs nix-shell again
+
+  @DIST-005-S17
+  Scenario: A Nix shell that can't be built fails the build before it starts
+    Given jolt.workspace names the Nix shell "shell.nix", which refers to a package that doesn't exist
+    When the user runs "jolt build proj"
+    Then the build fails before any job runs, with an error naming "shell.nix", nix-shell's exit status and the first line of its output

@@ -42,3 +42,9 @@ Feature: Configure the workspace in jolt.workspace
     When the user runs "jolt build"
     Then the build fails
     And the error names the workspace rule and the builtin rule
+
+  @DSL-011-S05
+  Scenario: A Nix shell outside the workspace is an error
+    Given line 4 of "jolt.workspace" is "  nix { shell = \"../shell.nix\" }"
+    When the user runs "jolt build app"
+    Then the build fails with an error naming the setting nix.shell and "jolt.workspace" line 4

@@ -51,7 +51,7 @@ Feature: Declare libraries installed on the machine and link them
 
   @DSL-018-S06
   Scenario: In a Nix shell, a system library in a store path is identified by its store path name
-    Given the client runs in a nix-shell (IN_NIX_SHELL is set) with a Nix toolchain
+    Given jolt.workspace names a Nix shell with a Nix toolchain
     And "ssl" resolves to "/nix/store/p7xm3c-openssl-3.4.1/lib/libssl.so", a store path of the shell's closure
     When the fingerprint of the link of "app" is computed
     Then it identifies "ssl" by "p7xm3c-openssl-3.4.1" with "lib/libssl.so", without hashing the file (DIST-005)

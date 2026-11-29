@@ -14,8 +14,8 @@ invariants:
       get the same fingerprint. A file's identity is the hash of its
       contents, with one rule for Nix store paths, whose names identify their
       contents: a Nix toolchain is identified by its store path names and Nix
-      variables (CXX-005), and in a build that has a Nix environment (the
-      client runs with IN_NIX_SHELL set, DIST-005), local or remote, a host
+      variables (CXX-005), and in a build that has a Nix environment (jolt.workspace
+      names a Nix shell, DIST-005), local or remote, a host
       program, system program or system library whose resolved file lies in a
       store path of the environment's closure is identified by that store
       path's name and the file's path within it, without hashing its
