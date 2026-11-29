@@ -11,7 +11,7 @@
 #include "download/download.hpp"
 #include "ident/fingerprint.hpp"
 #include "ident/nix.hpp"
-#include "pkgconfig/pkgconfig.hpp"
+#include "sandbox/sandbox.hpp"
 
 #include <gopp/sync.hpp>
 
@@ -21,6 +21,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <variant>
 #include <vector>
 
 namespace jolt::engine {
@@ -102,24 +103,14 @@ struct RunRequest {
     // For a link job: the system libraries it links, by name, with their
     // libs (DSL-018).
     std::map<std::string, std::vector<std::string>> syslibs;
-    // The system libraries described by a pkg-config module that its task
-    // instance sees, by name, with their modules (PKGCONFIG-002), for a job
-    // of a kind that UsesSyslibModules: for a link, those it sees as
-    // archive artifacts; for the others, as headers artifacts.
-    std::map<std::string, std::string> syslib_modules;
+    // The values of its declared variables (DSL-003), as the client that
+    // described the job had them: a worker runs and fingerprints it with
+    // these (DIST-001, ADR-0006). This process's environment if unset.
+    std::optional<std::map<std::string, std::string>> env_values;
+    // Stops its command at once when stopped (DIST-002): the job fails and
+    // publishes nothing (CACHE-INV-002).
+    std::shared_ptr<sandbox::Cancel> cancel;
 };
-
-// Whether jobs of the kind get the system libraries described by a
-// pkg-config module (PKGCONFIG-002): compiles and scans their cflags, links
-// their libs, and the jobs of rule.cmake and rule.meson both, which their
-// import jobs pass to the jobs they create.
-bool UsesSyslibModules(const std::string& kind);
-
-// Whether jobs of the kind run the project's commands of rule.cmake or
-// rule.meson, and so find Jolt's pkg-config first on their PATH
-// (PKGCONFIG-001): the opaque jobs, the configure jobs and the imported
-// jobs.
-bool RunsPkgConfig(const std::string& kind);
 
 struct RunResult {
     ident::Digest fingerprint{};
@@ -185,6 +176,13 @@ public:
     };
     void SetSharedIncludeRecords(SharedIncludeRecords s) { shared_ = std::move(s); }
 
+    // The installed toolchain of a configuration, if the caller knows it:
+    // a worker gives the toolchain whose identity the job needs (DIST-001,
+    // DIST-002). Nothing to discover it from the configuration's
+    // toolchain and toolchain.version on PATH, as on the client.
+    using ToolchainLookup = std::function<std::optional<std::variant<ident::ToolchainSpec, std::string>>(const dsl::Config&)>;
+    void SetToolchainLookup(ToolchainLookup l) { toolchainLookup_ = std::move(l); }
+
     // With --remote (DIST-001): a configuration's toolchain identity is the
     // one the scheduler chose, or an error if none is available; it may
     // block until it is known. The machine's toolchain isn't discovered.
@@ -237,6 +235,7 @@ private:
     bool save_index_ = true;
     download::Options http_;
     SharedIncludeRecords shared_;
+    ToolchainLookup toolchainLookup_;
     RemoteToolchain remoteToolchain_;
     // Run, with the request's paths relative to root.
     RunResult run(const RunRequest& req, const std::filesystem::path& root);
@@ -275,20 +274,6 @@ private:
     std::vector<std::filesystem::path> sharedLibraries(const std::filesystem::path& exe);
     std::map<std::string, std::optional<std::filesystem::path>> syslibFiles_;  // by driver and name
     std::optional<std::filesystem::path> syslibFile(const Toolchain& t, const std::string& name);
-    // A system library's pkg-config module, resolved on this machine by
-    // Jolt's pkg-config, once per build (PKGCONFIG-002): what it gives, and
-    // the include and library directories its flags name.
-    struct SyslibModule {
-        pkgconfig::Resolved resolved;
-        std::vector<std::filesystem::path> include_dirs;  // of -I in its cflags
-        std::vector<std::filesystem::path> lib_dirs;      // of -L in its libs
-    };
-    std::map<std::string, std::variant<std::shared_ptr<const SyslibModule>, std::string>> syslibModules_;  // by driver and module
-    std::variant<std::shared_ptr<const SyslibModule>, std::string> syslibModule(const Toolchain& t, const std::string& module);
-    // The identity of an include directory's files, by their paths in it
-    // and their contents, once per build (PKGCONFIG-002, IDENT-001).
-    std::map<std::string, ident::Digest> includeDirs_;
-    ident::Digest includeDir(const std::filesystem::path& dir);
 };
 
 }  // namespace jolt::engine

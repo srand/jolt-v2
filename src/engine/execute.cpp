@@ -118,7 +118,9 @@ std::variant<Executor::Toolchain, std::string> Executor::toolchain(const dsl::Co
         if (auto v = c.attrs.find("toolchain.version"); v != c.attrs.end() && v->second.IsPlainString()) {
             driver += "-" + v->second.Plain();
         }
-        auto spec = ident::DiscoverGnuToolchain(kind, driver);
+        std::optional<std::variant<ident::ToolchainSpec, std::string>> given;
+        if (toolchainLookup_) given = toolchainLookup_(c);
+        auto spec = given ? *given : ident::DiscoverGnuToolchain(kind, driver);
         if (auto* e = std::get_if<std::string>(&spec)) {
             result = std::format("the configuration \"{}\" needs {}: {}", c.name, driver, *e);
         } else {
@@ -1138,7 +1140,11 @@ RunResult Executor::run(const RunRequest& req, const fs::path& root) {
         inf.hosts.emplace_back("system:" + p, *hash);
     }
     for (const auto& name : req.env) {
-        if (const char* v = std::getenv(name.c_str())) inf.env.emplace_back(name, v);
+        if (req.env_values) {
+            if (auto it = req.env_values->find(name); it != req.env_values->end()) inf.env.emplace_back(name, it->second);
+        } else if (const char* v = std::getenv(name.c_str())) {
+            inf.env.emplace_back(name, v);
+        }
     }
     // The environment its dependencies export, with ${root} symbolic, and
     // the outputs ${root} stands for (DSL-016).
@@ -1390,6 +1396,7 @@ RunResult Executor::run(const RunRequest& req, const fs::path& root) {
     } cleanup{stage};
 
     sandbox::Spec spec;
+    spec.cancel = req.cancel;
     std::set<fs::path> mounts;
     std::vector<sandbox::Mount> fixed;  // shown at fixed paths (CMAKE-002)
     if (!native) {
@@ -1823,7 +1830,11 @@ RunResult Executor::run(const RunRequest& req, const fs::path& root) {
                 {"USER", "jolt"},
                 {"LOGNAME", "jolt"}};
     for (const auto& name : req.env) {
-        if (const char* v = std::getenv(name.c_str())) spec.env.emplace_back(name, v);
+        if (req.env_values) {
+            if (auto it = req.env_values->find(name); it != req.env_values->end()) spec.env.emplace_back(name, it->second);
+        } else if (const char* v = std::getenv(name.c_str())) {
+            spec.env.emplace_back(name, v);
+        }
     }
     // A Nix toolchain's variables (CXX-005).
     if (t.nix) {

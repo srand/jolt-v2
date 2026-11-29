@@ -6,6 +6,9 @@
 
 #include <chrono>
 #include <filesystem>
+#include <functional>
+#include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <utility>
@@ -20,6 +23,25 @@ struct Mount {
     // path that is the same on every machine, such as a CMake project's
     // source and build directories (CMAKE-002).
     std::filesystem::path at = {};
+};
+
+// Stops a job's command at once, such as a worker stopped a second time
+// (DIST-002): every process of its sandbox is killed. A command started
+// after Stop is killed as it starts.
+class Cancel {
+public:
+    void Stop();
+    bool Stopped() const;
+
+    // For Run: kill stops the running sandbox while it is attached; it is
+    // called at once if Stop came first.
+    void Attach(std::function<void()> kill);
+    void Detach();
+
+private:
+    mutable std::mutex mu_;
+    bool stopped_ = false;
+    std::function<void()> kill_;
 };
 
 struct Spec {
@@ -40,6 +62,9 @@ struct Spec {
     // those still running grace later are killed.
     std::optional<std::chrono::milliseconds> timeout;
     std::chrono::milliseconds grace{10000};
+    // Stops the command at once when stopped; it then fails with an error
+    // saying so.
+    std::shared_ptr<Cancel> cancel = {};
 };
 
 struct Result {
@@ -47,6 +72,7 @@ struct Result {
     std::string output;      // stdout and stderr, interleaved as written
     std::optional<std::string> error;  // the sandbox couldn't be set up; the command didn't run
     bool timed_out = false;  // stopped for its time limit (SANDBOX-003)
+    bool cancelled = false;  // stopped through Spec::cancel
 };
 
 // Whether this machine can set up the sandbox; the reason if not (ADR-0008:

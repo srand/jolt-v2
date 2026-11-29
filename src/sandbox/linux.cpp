@@ -6,6 +6,7 @@
 // process left in the namespace.
 #include "sandbox/sandbox.hpp"
 
+#include <gopp/bytes.hpp>
 #include <gopp/os/exec.hpp>
 #include <gopp/syscall.hpp>
 
@@ -468,6 +469,36 @@ std::optional<std::string> Unavailable() {
     return std::nullopt;
 }
 
+void Cancel::Stop() {
+    std::function<void()> kill;
+    {
+        std::lock_guard lock(mu_);
+        stopped_ = true;
+        kill = kill_;
+    }
+    if (kill) kill();
+}
+
+bool Cancel::Stopped() const {
+    std::lock_guard lock(mu_);
+    return stopped_;
+}
+
+void Cancel::Attach(std::function<void()> kill) {
+    bool now = false;
+    {
+        std::lock_guard lock(mu_);
+        kill_ = kill;
+        now = stopped_;
+    }
+    if (now) kill();
+}
+
+void Cancel::Detach() {
+    std::lock_guard lock(mu_);
+    kill_ = nullptr;
+}
+
 Result Run(const Spec& spec) {
     using namespace gopp;
     Result res;
@@ -509,8 +540,26 @@ Result Run(const Spec& spec) {
     attr.Pdeathsig = syscall::Signal(SIGKILL);  // the sandbox dies with its client
     cmd->SysProcAttr = attr;
 
-    auto [out, err] = cmd->CombinedOutput();
-    res.output = std::string(asStringView(out));
+    // CombinedOutput, with the process killed if the job is cancelled: the
+    // sandbox's PID 1 takes every process of its namespace with it.
+    auto buf = make_ptr<bytes::Buffer>();
+    cmd->Stdout = buf;
+    cmd->Stderr = buf;
+    error err = cmd->Start();
+    if (!err) {
+        if (spec.cancel) {
+            ptr<os::Process> proc = cmd->Process;
+            spec.cancel->Attach([proc] { proc->Kill(); });
+        }
+        err = cmd->Wait();
+        if (spec.cancel) spec.cancel->Detach();
+    }
+    res.output = std::string(asStringView(buf->Bytes()));
+    if (spec.cancel && spec.cancel->Stopped()) {
+        res.cancelled = true;
+        res.error = "stopped: the job was cancelled";
+        return res;
+    }
     if (!cmd->ProcessState) {
         res.error = std::format("can't start the sandbox: {}", err ? err.Error().str() : std::string("unknown error"));
         return res;
