@@ -42,7 +42,7 @@ toolchain gcc13x : gcc13 { cxx = "/opt/gcc-13/bin/g++" }
 )"},
     {"build/rules/protobuf.rules", R"(rule protobuf {
   param protos: list<path>
-  tool protoc = task protoc [config = exec]
+  tool protoc = task protoc@exec
   for each p in protos {
     job {
       inputs  = [p]

@@ -187,6 +187,7 @@ public:
             }
             const std::string& name = s.label->text;
             if (name == "host") fail(s.label->pos, "host is the builtin configuration of the client machine; choose another name");
+            if (name == "exec") fail(s.label->pos, "exec is reserved for the execution platform (@exec) and can't name a configuration");  // DSL-007
             if (auto it = out.find(name); it != out.end()) {
                 fail(s.label->pos, std::format("the configuration \"{}\" is also defined on line {}", name, it->second.pos.line));
             }

@@ -145,7 +145,7 @@ The rules are few:
   ends the run, and the next run is aligned on its own.
 - Everything else has single spaces between its parts:
   `use rule.cxx.library`, `param debug: bool = false`,
-  `tool protoc = task protoc [config = exec]`, `for each p in protos {`,
+  `tool protoc = task protoc@exec`, `for each p in protos {`,
   `case "linux", "macos" {`.
 - In expressions, binary operators (`+`, `==`, `!=`, `&&`, `||`, `in`) and
   the `?` and `:` of a condition have a space on each side, and `!` has

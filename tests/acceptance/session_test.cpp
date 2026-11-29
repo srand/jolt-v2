@@ -435,7 +435,7 @@ TEST_F(SessionTest, DSL007_S01_DependencyInheritsTheConfiguration) {
 }
 
 TEST_F(SessionTest, DSL007_S02_DependencyCanSwitchConfiguration) {
-    write("image/jolt.build", "task image {\n  requires = [firmware [config = cortex-m4-gcc], companion]\n}\n");
+    write("image/jolt.build", "task image {\n  requires = [firmware@cortex-m4-gcc, companion]\n}\n");
     write("firmware/jolt.build", "task firmware {\n}\n");
     write("companion/jolt.build", "task companion {\n}\n");
     auto r = run({"image@linux-amd64-gcc"});
@@ -451,11 +451,134 @@ TEST_F(SessionTest, DSL007_S03_DependencyCanBindParameters) {
 }
 
 TEST_F(SessionTest, DSL007_ExecDependencyIsBuiltForTheExecutionPlatform) {
-    write("fw/jolt.build", "task fw {\n  requires = [codegen [config = exec]]\n}\n");
+    write("fw/jolt.build", "task fw {\n  requires = [codegen@exec]\n}\n");
     write("codegen/jolt.build", "task codegen {\n  param os: string = config.os\n}\n");
     auto r = run({"fw@cortex-m4-gcc"});
     EXPECT_EQ(r.exit_code, 0) << errors(r);
     EXPECT_EQ(names(r), (V{"codegen:os=linux@cortex-m4-gcc.exec", "fw@cortex-m4-gcc"}));
+}
+
+TEST_F(SessionTest, DSL007_DependencyInAnotherConfigurationTakesParameters) {
+    write("image/jolt.build", "task image {\n  requires = [firmware@cortex-m4-gcc { debug = true }, private lib@windows-arm64-msvc]\n}\n");
+    write("firmware/jolt.build", "task firmware {\n  param debug: bool = false\n}\n");
+    write("lib/jolt.build", "task lib {\n}\n");
+    auto r = run({"image"});
+    EXPECT_EQ(r.exit_code, 0) << errors(r);
+    EXPECT_EQ(names(r), (V{"firmware:debug=true@cortex-m4-gcc", "image@linux-amd64-gcc", "lib@windows-arm64-msvc"}));
+}
+
+TEST_F(SessionTest, DSL007_ExecIsReservedAndCantNameAConfiguration) {
+    write("jolt.workspace", std::string(workspace) + "config exec {\n  os        = \"linux\"\n  arch      = \"amd64\"\n  toolchain = \"gcc\"\n}\n");
+    write("app/jolt.build", "task app {\n}\n");
+    auto r = run({"app"});
+    EXPECT_EQ(r.exit_code, 1);
+    EXPECT_NE(errors(r).find("jolt.workspace:"), std::string::npos) << errors(r);
+    EXPECT_NE(errors(r).find("exec is reserved"), std::string::npos) << errors(r);
+}
+
+// The older form [config = <name>] is no longer valid syntax: brackets
+// right after a name are an index (DSL-003, DSL-007).
+TEST_F(SessionTest, DSL007_BracketConfigurationIsNotValidSyntax) {
+    write("image/jolt.build", "task image {\n  requires = [firmware [config = cortex-m4-gcc]]\n}\n");
+    write("firmware/jolt.build", "task firmware {\n}\n");
+    auto r = run({"image"});
+    EXPECT_EQ(r.exit_code, 1);
+    EXPECT_NE(errors(r).find("image/jolt.build:2:"), std::string::npos) << errors(r);
+}
+
+// A workspace with the configuration py-env, which tasks pin (DSL-007).
+const std::string pyEnvWorkspace =
+    std::string(workspace) + "config py-env {\n  os        = \"linux\"\n  arch      = \"amd64\"\n  toolchain = \"gcc\"\n}\n";
+
+TEST_F(SessionTest, DSL007_S06_ATaskThatPinsItsConfigurationIsBuiltInIt) {
+    write("jolt.workspace", pyEnvWorkspace);
+    write("test/jolt.build", "task test {\n  use config.py-env\n  requires = [lib]\n}\n");
+    write("lib/jolt.build", "task lib {\n}\n");
+    auto r = run({"test"});
+    EXPECT_EQ(r.exit_code, 0) << errors(r);
+    EXPECT_EQ(names(r), (V{"lib@py-env", "test@py-env"}));
+    // So it is when requested with @ and its own configuration.
+    r = run({"test@py-env"});
+    EXPECT_EQ(r.exit_code, 0) << errors(r);
+    EXPECT_EQ(names(r), (V{"lib@py-env", "test@py-env"}));
+}
+
+TEST_F(SessionTest, DSL007_S06_APinnedTaskRequiredFromAnotherConfigurationIsBuiltInIt) {
+    write("jolt.workspace", pyEnvWorkspace);
+    write("test/jolt.build", "task test {\n  use config.py-env\n}\n");
+    write("app/jolt.build", "task app {\n  requires = [test]\n}\n");
+    auto r = run({"app@windows-arm64-msvc"});
+    EXPECT_EQ(r.exit_code, 0) << errors(r);
+    EXPECT_EQ(names(r), (V{"app@windows-arm64-msvc", "test@py-env"}));
+    // Also when the entry names its own configuration.
+    write("app/jolt.build", "task app {\n  requires = [test@py-env]\n}\n");
+    r = run({"app"});
+    EXPECT_EQ(r.exit_code, 0) << errors(r);
+    EXPECT_EQ(names(r), (V{"app@linux-amd64-gcc", "test@py-env"}));
+}
+
+TEST_F(SessionTest, DSL007_S07_RequestingAPinnedTaskInAnotherConfigurationIsAnError) {
+    write("jolt.workspace", pyEnvWorkspace);
+    write("test/jolt.build", "task test {\n  use config.py-env\n}\n");
+    auto r = run({"test@linux-amd64-gcc"});
+    EXPECT_EQ(r.exit_code, 1);
+    const std::string e = errors(r);
+    EXPECT_NE(e.find("\"test\""), std::string::npos) << e;
+    EXPECT_NE(e.find("\"py-env\""), std::string::npos) << e;
+    EXPECT_NE(e.find("\"linux-amd64-gcc\""), std::string::npos) << e;
+}
+
+TEST_F(SessionTest, DSL007_RequiringAPinnedTaskInAnotherConfigurationIsAnError) {
+    write("jolt.workspace", pyEnvWorkspace);
+    write("test/jolt.build", "task test {\n  use config.py-env\n}\n");
+    write("app/jolt.build", "task app {\n  # 2\n  requires = [test@windows-arm64-msvc]\n}\n");
+    auto r = run({"app"});
+    EXPECT_EQ(r.exit_code, 1);
+    const std::string e = errors(r);
+    EXPECT_NE(e.find("app/jolt.build:3:"), std::string::npos) << e;
+    EXPECT_NE(e.find("\"test\""), std::string::npos) << e;
+    EXPECT_NE(e.find("\"py-env\""), std::string::npos) << e;
+    EXPECT_NE(e.find("\"windows-arm64-msvc\""), std::string::npos) << e;
+}
+
+TEST_F(SessionTest, DSL007_MoreThanOneUseConfigIsAnError) {
+    write("jolt.workspace", pyEnvWorkspace);
+    write("test/jolt.build", "task test {\n  use config.py-env\n  use config.linux-amd64-gcc\n}\n");
+    auto r = run({"test"});
+    EXPECT_EQ(r.exit_code, 1);
+    EXPECT_NE(errors(r).find("test/jolt.build:3:"), std::string::npos) << errors(r);
+}
+
+TEST_F(SessionTest, DSL007_UseConfigInAComponentClassOrPresetIsAnError) {
+    write("jolt.workspace", pyEnvWorkspace);
+    // A preset.
+    write("test/jolt.build", "preset pinned {\n  use config.py-env\n}\n\ntask test {\n  use preset.pinned\n}\n");
+    auto r = run({"test"});
+    EXPECT_EQ(r.exit_code, 1);
+    EXPECT_NE(errors(r).find("test/jolt.build:2:"), std::string::npos) << errors(r);
+    EXPECT_NE(errors(r).find("use config.py-env"), std::string::npos) << errors(r);
+    // A component.
+    write("rules/c.classes", "class c {\n  task ${name} {\n  }\n}\n");
+    write("test/jolt.build", "component test {\n  use class.c\n  use config.py-env\n}\n");
+    r = run({"test"});
+    EXPECT_EQ(r.exit_code, 1);
+    EXPECT_NE(errors(r).find("test/jolt.build:3:"), std::string::npos) << errors(r);
+    EXPECT_NE(errors(r).find("use config.py-env"), std::string::npos) << errors(r);
+    // A class's task block.
+    write("rules/c.classes", "class c {\n  task ${name} {\n    use config.py-env\n  }\n}\n");
+    write("test/jolt.build", "component test {\n  use class.c\n}\n");
+    r = run({"test"});
+    EXPECT_EQ(r.exit_code, 1);
+    EXPECT_NE(errors(r).find("rules/c.classes:3:"), std::string::npos) << errors(r);
+    EXPECT_NE(errors(r).find("use config.py-env"), std::string::npos) << errors(r);
+}
+
+TEST_F(SessionTest, DSL007_UseConfigOfExecIsAnError) {
+    write("test/jolt.build", "task test {\n  use config.exec\n}\n");
+    auto r = run({"test"});
+    EXPECT_EQ(r.exit_code, 1);
+    EXPECT_NE(errors(r).find("test/jolt.build:2:"), std::string::npos) << errors(r);
+    EXPECT_NE(errors(r).find("exec is reserved"), std::string::npos) << errors(r);
 }
 
 TEST_F(SessionTest, DSL007_S05_RequiringAnUnknownTaskIsAnError) {

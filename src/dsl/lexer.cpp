@@ -28,6 +28,7 @@ std::string Describe(Tok kind) {
     case Tok::ne: return "\"!=\"";
     case Tok::and_: return "\"&&\"";
     case Tok::or_: return "\"||\"";
+    case Tok::at: return "\"@\"";
     case Tok::not_: return "\"!\"";
     case Tok::lt: return "\"<\"";
     case Tok::gt: return "\">\"";
@@ -223,6 +224,7 @@ private:
         case '?': advance(); t.kind = Tok::question; return std::nullopt;
         case '<': advance(); t.kind = Tok::lt; return std::nullopt;
         case '>': advance(); t.kind = Tok::gt; return std::nullopt;
+        case '@': advance(); t.kind = Tok::at; return std::nullopt;
         case '=': two('=', Tok::eq, Tok::assign); return std::nullopt;
         case '+': two('=', Tok::plus_assign, Tok::plus); return std::nullopt;
         case '!': two('=', Tok::ne, Tok::not_); return std::nullopt;

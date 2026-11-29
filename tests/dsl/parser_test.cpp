@@ -166,10 +166,24 @@ TEST(DSL001, Expressions) {
 
 TEST(DSL001, DependencyForms) {
     EXPECT_EQ(dump("a/jolt.build", R"(task app {
-  requires = [lib { debug = true }, firmware [config = cortex-m4-gcc], private zlib]
+  requires = [lib { debug = true }, firmware@cortex-m4-gcc, private zlib@x, fw@arm { debug = true }, codegen@exec]
 }
 )"),
-              "(task app (= requires (list (bind lib (debug true)) (attrs firmware (config cortex-m4-gcc)) (private zlib))))");
+              "(task app (= requires (list (bind lib (debug true)) (at firmware cortex-m4-gcc) (private (at zlib x))"
+              " (bind (at fw arm) (debug true)) (at codegen exec))))");
+}
+
+// A tool names its configuration the same way (DSL-007, DSL-008).
+TEST(DSL007, ToolNamesItsConfigurationWithAt) {
+    EXPECT_EQ(dump("x.rules", "rule r {\n  tool protoc = task protoc@exec\n}\n"), "(rule r (tool protoc (at protoc exec)))");
+}
+
+// Brackets right after a name are always an index, so the older
+// [config = <name>] is no longer valid syntax (DSL-003, DSL-007).
+TEST(DSL003, BracketsAfterANameAreAnIndexNotAttributes) {
+    auto r = parse("app/jolt.build", "task app {\n  requires = [firmware [config = cortex-m4-gcc]]\n}\n");
+    ASSERT_TRUE(r.error);
+    EXPECT_EQ(r.error->pos.line, 2);
 }
 
 TEST(DSL001, Quantities) {
@@ -218,8 +232,8 @@ TEST(DSL001, RequirementSnippetsParse) {
 TEST(DSL001, IndexesAndMapComprehensionsParse) {
     EXPECT_EQ(dump("app/jolt.build", "task app {\n  x = l[0]\n}\n"), "(task app (= x (index l 0)))");
     EXPECT_EQ(dump("app/jolt.build", "task app {\n  x = {for p in l if c: p = v}\n}\n"), "(task app (= x (mapfor p l c p v)))");
-    // Brackets after a name hold attributes when they start with key = value.
-    EXPECT_EQ(dump("app/jolt.build", "task app {\n  x = t [config = exec]\n}\n"), "(task app (= x (attrs t (config exec))))");
+    // Brackets after a name are always an index (DSL-003).
+    EXPECT_EQ(dump("app/jolt.build", "task app {\n  x = t [n]\n}\n"), "(task app (= x (index t n)))");
     EXPECT_EQ(dump("app/jolt.build", "task app {\n  x = t[n]\n}\n"), "(task app (= x (index t n)))");
 }
 

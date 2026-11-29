@@ -51,7 +51,7 @@ rule kit {
 
 rule farewell {
   param names: list<path>
-  tool kit = task kit [config = exec]
+  tool kit = task kit@exec
   for each n in names {
     job {
       inputs  = [n]
@@ -64,7 +64,7 @@ rule farewell {
 
 rule stripping {
   param names: list<path>
-  tool kit = task kit [config = exec]
+  tool kit = task kit@exec
   for each n in names {
     job {
       inputs  = [n]
@@ -76,7 +76,7 @@ rule stripping {
 
 rule greeting {
   param names: list<path>
-  tool greet = task greeter [config = exec]
+  tool greet = task greeter@exec
   for each n in names {
     job {
       inputs  = [n]

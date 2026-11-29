@@ -518,7 +518,7 @@ rule gen {
 TEST_F(ClusterTest, DSL008_AToolBuiltByATaskRunsInAnotherTasksJobs) {
     write("build/rules/test.rules", R"(rule greeting {
   param names: list<path>
-  tool greet = task greeter [config = exec]
+  tool greet = task greeter@exec
   for each n in names {
     job {
       inputs  = [n]

@@ -138,7 +138,7 @@ public:
             return Value::Map(std::move(entries));
         }
         case Expr::Kind::binding:
-        case Expr::Kind::attributes:
+        case Expr::Kind::at_config:
         case Expr::Kind::private_:
             fail(e.pos, "a dependency can only be written in requires");
         }

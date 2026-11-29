@@ -24,6 +24,7 @@ enum class Tok {
     and_, or_,    // && ||
     not_,         // !
     lt, gt,       // < > (only in types: list<path>)
+    at,           // @, before a configuration: firmware@cortex-m4-gcc (DSL-007)
 };
 
 // A short description of a token kind for error messages, as "\"]\"".

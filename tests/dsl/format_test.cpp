@@ -182,7 +182,7 @@ TEST(DSL017, StatementsAndExpressionsGetSingleSpaces) {
     EXPECT_EQ(format("x.rules", R"(rule  r {
   param   debug:bool=false
   param m :  map<string,int> = {a=1,b=2}
-  tool   protoc =  task protoc[config=exec]
+  tool   protoc =  task protoc @ exec
   provides sources+=outputs( ".pb.cc" )
   x = !a&&b||c in [1,2]  ?  12   GiB : 30 min
   y = [ for s in xs if s.ext==".c" : s.stem ]
@@ -199,7 +199,7 @@ TEST(DSL017, StatementsAndExpressionsGetSingleSpaces) {
               R"(rule r {
   param debug: bool = false
   param m: map<string, int> = { a = 1, b = 2 }
-  tool protoc = task protoc [config = exec]
+  tool protoc = task protoc@exec
   provides sources += outputs(".pb.cc")
   x = !a && b || c in [1, 2] ? 12 GiB : 30 min
   y = [for s in xs if s.ext == ".c": s.stem]

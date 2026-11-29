@@ -126,7 +126,7 @@ task protobuf {
 # protobuf task, for the C/C++ rules listed after this one.
 rule proto.cxx {
   param protos: list<path>
-  tool protoc = task protobuf [config = exec]
+  tool protoc = task protobuf@exec
 
   for each p in protos {
     job {
@@ -186,12 +186,12 @@ task default {
 ## A generator for a cross build
 
 When you build for another target, a code generator must still run on the
-build machine. `[config = exec]` on the `tool` line, as in `proto.cxx`
+build machine. `@exec` on the `tool` line, as in `proto.cxx`
 above, builds the tool for the execution platform of the jobs that run
 it. With a configuration for an ARM board whose `exec` is `linux`/`amd64`,
 `protoc` is built for `linux`/`amd64` while `greeting` is compiled for
 the board. A `requires` entry can switch configuration the same way:
-`requires = [codegen [config = exec]]`.
+`requires = [codegen@exec]`.
 
 ## Debug and release builds
 

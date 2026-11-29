@@ -202,7 +202,7 @@ TEST_F(MesonTest, MESON001_S01_AnExecutableLinksTheStaticLibraryAMesonProjectIns
 
 TEST_F(MesonTest, MESON001_S03_AProgramTheProjectInstallsIsUsedAsATool) {
     write("build/rules/gen.rules", R"(rule gen {
-  tool t = task pix [config = exec]
+  tool t = task pix@exec
   job {
     outputs = ["answer.txt"]
     run     = ["${t}", "${out}/answer.txt"]

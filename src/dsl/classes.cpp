@@ -137,6 +137,7 @@ public:
                     break;
                 }
                 if (UsesCapability(s)) throw Fail{MisplacedCapability(c_.file, s)};  // SANDBOX-004
+                if (UsesConfig(s)) throw Fail{MisplacedConfig(c_.file, s)};          // DSL-007
                 if (s.target.size() < 2 || s.target[0] != "class") {
                     fail(c_.file, s.pos, std::format("a component uses classes and presets, as use class.cxx_component, not \"{}\"", joined(s.target)));
                 }
@@ -250,6 +251,7 @@ private:
                     break;
                 case Stmt::Kind::use: {
                     if (UsesCapability(s)) throw Fail{MisplacedCapability(def->file, s)};  // SANDBOX-004
+                    if (UsesConfig(s)) throw Fail{MisplacedConfig(def->file, s)};          // DSL-007
                     if (s.target.size() < 2 || s.target[0] != "class") {
                         fail(def->file, s.pos, std::format("a class uses classes, as use class.clang_tidy, not \"{}\"", joined(s.target)));
                     }

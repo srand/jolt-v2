@@ -30,7 +30,7 @@ struct Trivia {
     std::optional<Comment> trailing;
 };
 
-// key = value in a map, a binding or attributes.
+// key = value in a map or a binding.
 struct Entry {
     std::string key;
     bool key_is_string = false;
@@ -49,7 +49,7 @@ struct Expr {
         member,         // args[0].text
         call,           // args[0](args[1...])
         binding,        // args[0] { entries }: a task with bound parameters
-        attributes,     // args[0] [entries]: [config = exec]
+        at_config,      // args[0]@text: firmware@cortex-m4-gcc, protoc@exec (DSL-007)
         private_,       // private args[0]
         not_,           // !args[0]
         binary,         // args[0] op args[1]

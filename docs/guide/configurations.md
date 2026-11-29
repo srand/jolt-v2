@@ -100,9 +100,11 @@ error naming what it needs and what the machine has. A
 toolchain, only the execution platform.
 
 Dependencies inherit the configuration of the task that requires them.
-A `requires` entry or a tool can switch it, with `[config = <name>]` or
-`[config = exec]`; see [Tasks](../language/tasks.md#dependencies-requires)
-and [Tools](../rules/tools-and-hosts.md#tools).
+A `requires` entry or a tool can switch it, with `@<name>` or `@exec`,
+as on the command line, and a task can pin its own configuration with
+`use config.<name>`; see [Tasks](../language/tasks.md#dependencies-requires)
+and [Tools](../rules/tools-and-hosts.md#tools). `exec` is reserved and
+can't name a configuration.
 
 ### What a configuration change rebuilds
 

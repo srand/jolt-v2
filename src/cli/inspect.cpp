@@ -142,7 +142,7 @@ std::string render(const Inspection& in, engine::InspectLevel level) {
     for (const auto& d : in.deps) {
         o += "  " + d.instance;
         if (d.private_) o += " (private)";
-        if (!d.config.empty()) o += " [config = " + d.config + "]";
+        if (!d.config.empty()) o += " @" + d.config;
         o += "\n";
     }
     if (!in.tools.empty()) {

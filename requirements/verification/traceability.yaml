@@ -59,6 +59,8 @@ requirements:
     evidence:
       - kind: unit
         ref: tests/dsl/eval_test.cpp#DSL003
+      - kind: unit
+        ref: tests/dsl/parser_test.cpp#DSL003
   - id: DSL-011
     implementation:
       - src/dsl/workspace.hpp
@@ -191,11 +193,19 @@ requirements:
         ref: tests/acceptance/config_reads_test.cpp#ConfigReadsTest.DSL006
   - id: DSL-007
     implementation:
+      - src/dsl/lexer.cpp
+      - src/dsl/parser.cpp
+      - src/dsl/task.hpp
       - src/dsl/task.cpp
+      - src/dsl/rules.cpp
+      - src/dsl/classes.cpp
+      - src/dsl/config.cpp
       - src/engine/session.cpp
     evidence:
       - kind: acceptance
         ref: tests/acceptance/session_test.cpp#SessionTest.DSL007
+      - kind: unit
+        ref: tests/dsl/parser_test.cpp#DSL007
   - id: ENGINE-002
     implementation:
       - src/engine/session.hpp

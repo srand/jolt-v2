@@ -120,8 +120,9 @@ A `requires` entry can do more than name a task:
 | --- | --- |
 | `net` | The task `net`, with its defaults, in this task's configuration. |
 | `net { debug = true }` | `net` with parameters bound. |
-| `firmware [config = cortex-m4-gcc]` | `firmware`, built in another configuration. |
-| `codegen [config = exec]` | Built for the execution platform of the jobs that use it, such as a generator that runs during a cross build. |
+| `firmware@cortex-m4-gcc` | `firmware`, built in another configuration. |
+| `firmware@cortex-m4-gcc { debug = true }` | In another configuration, with parameters bound after it. |
+| `codegen@exec` | Built for the execution platform of the jobs that use it, such as a generator that runs during a cross build. |
 | `private zlib` | Visible to this task, but not passed on to the tasks that require this one. |
 | `syslib.openssl` | A library installed on the machine. See [System libraries](../guide/system-libraries.md). |
 
@@ -135,13 +136,32 @@ task net {
 # The board image: firmware for the microcontroller, and the companion
 # program for the configuration the image is built in.
 task image {
-  requires = [firmware [config = cortex-m4-gcc], companion]
+  requires = [firmware@cortex-m4-gcc, companion]
 }
 ```
 
 A dependency is built in the configuration of the task that requires it
 unless its entry switches it. `jolt build image@linux-amd64-gcc` builds
-`companion@linux-amd64-gcc` and `firmware@cortex-m4-gcc`.
+`companion@linux-amd64-gcc` and `firmware@cortex-m4-gcc`. `exec` is
+reserved for the execution platform and can't name a configuration.
+
+A task can pin its configuration with `use config.<name>` in its body. Its
+instances are then always built in that configuration: `jolt build test`
+builds it there without `@`, and so does a task of another configuration
+that requires it.
+
+```jolt
+task test {
+  use config.py-env
+  use rule.googletest.run
+  requires = [app.tests]
+}
+```
+
+Requesting it with `@` and another configuration, or a `requires` entry
+that names another configuration for it, is an error naming the task and
+both configurations. A task has at most one `use config` line, and a
+component, class or preset can't have one.
 
 Requiring a task that doesn't exist is an error naming the task and the
 location of the entry. A task instance that requires itself, directly or

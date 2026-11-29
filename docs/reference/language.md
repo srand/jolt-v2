@@ -49,9 +49,10 @@ explains each part with examples.
 | `use rule.<name> [{ ... }]` | task, switch case | Applies a rule, optionally with values for it only. |
 | `use preset.<name>` | task, preset, component, class task block | Applies a preset. |
 | `use class.<name> [{ ... }]` | component, class | Applies a class. |
+| `use config.<name>` | task (at most one, not in a switch) | Pins the task's configuration: its instances are always built in `<name>`. |
 | `use host.<name>` | rule | Makes a host program available to the rule's jobs. |
 | `use caps.network` | rule, use block of `use rule.<name>` | Grants the rule's jobs the machine's network ([capabilities](../rules/writing-rules.md#capabilities)). The only capability. |
-| `requires = [...]`, `requires += [...]` | task (not a preset) | Declares dependencies. Entries: `t`, `t { p = v }`, `t [config = c]`, `t [config = exec]`, `private t`, `syslib.<name>`. |
+| `requires = [...]`, `requires += [...]` | task (not a preset) | Declares dependencies. Entries: `t`, `t { p = v }`, `t@c`, `t@c { p = v }`, `t@exec`, `private t`, `syslib.<name>`. |
 | `local = true` | task, class task block, component task block | With `--remote`, the task's jobs run on the client, never on the cluster. A bool, `false` by default; inherited from a base task; not part of any fingerprint. |
 | `env = [...]` | task | Environment variables passed into the task's jobs. |
 | `export <artifact> { ... }` | task, rule | Defines or adds to a named artifact. In a rule, fields may be typed: `files: list<path> = ...`. |
@@ -60,7 +61,7 @@ explains each part with examples.
 | `for each <x> in <list> { ... }` | rule | Repeats its body for each element. |
 | `job [<kind>] { ... }` | rule | Declares a job: plain (`inputs`, `outputs`, `run`) or a primitive kind such as `cxx.compile`. |
 | `resources [<kind>] { ... }` | job, task | `cpus`, `memory`, `timeout`. In a task, optionally for one job kind. |
-| `tool <name> = task <task> [[config = ...]]` | rule | Makes a task's program available as `${<name>}`. |
+| `tool <name> = task <task>[@<config>]` | rule | Makes a task's program available as `${<name>}`. |
 | `provides <param> += <list>` | rule | Adds to a param of the rules that follow in the task. |
 | `exec { os = ..., arch = ... }` | config | The execution platform. |
 

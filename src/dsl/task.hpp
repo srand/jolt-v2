@@ -115,6 +115,28 @@ Error MisplacedCapability(const std::string& file, const Stmt& s);
 // if it names one; name is set to the capability's name (SANDBOX-004).
 std::optional<Error> UnknownCapability(const std::string& file, const Stmt& s, std::string& name);
 
+// Whether s is a use config.<name> line (DSL-007).
+bool UsesConfig(const Stmt& s);
+
+// The error for a use config.<name> line where it isn't allowed: a
+// component, a class or a preset (DSL-007).
+Error MisplacedConfig(const std::string& file, const Stmt& s);
+
+// The configuration a task pins with use config.<name> in its body (DSL-007).
+struct PinnedConfig {
+    std::string name;
+    std::string file;
+    Pos pos;
+
+    // "use config.<name> in <file> line <line>", for messages.
+    std::string Where() const;
+};
+
+// The configuration a task pins, if it pins one, or the error for a use
+// config line that isn't allowed: a second one, one in a switch, one in a
+// task a component or class generates, or one naming exec (DSL-007).
+std::variant<std::optional<PinnedConfig>, Error> PinnedConfigOf(const TaskDef& t);
+
 // An inheriting task with its base's parts first: the base's params,
 // assignments, requires, file blocks and env lines, but not its use lines or
 // export blocks, each still in the file it was written in (DSL-019).
@@ -174,8 +196,8 @@ std::string InstanceName(const std::string& task, const BoundParams& params, con
 struct DepRef {
     std::string task;
     std::vector<Binding> bindings;
-    std::optional<std::string> config;  // [config = <name>]
-    bool exec = false;                   // [config = exec]
+    std::optional<std::string> config;  // @<name>
+    bool exec = false;                   // @exec
     bool private_ = false;
     std::string file;
     Pos pos;

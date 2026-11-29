@@ -212,6 +212,56 @@ std::optional<Error> UnknownCapability(const std::string& file, const Stmt& s, s
     return Error{file, s.pos, std::format("there is no capability \"{}\"; the capabilities there are: {}", dotted(s.target), list)};
 }
 
+bool UsesConfig(const Stmt& s) { return s.kind == Stmt::Kind::use && !s.target.empty() && s.target[0] == "config"; }
+
+Error MisplacedConfig(const std::string& file, const Stmt& s) {
+    return Error{file, s.pos,
+                 std::format("\"use {}\" isn't allowed here: a task block pins its configuration, not a component, a class or a preset",
+                             dotted(s.target))};
+}
+
+std::string PinnedConfig::Where() const { return std::format("use config.{} in {} line {}", name, file, pos.line); }
+
+std::variant<std::optional<PinnedConfig>, Error> PinnedConfigOf(const TaskDef& t) {
+    std::optional<PinnedConfig> pin;
+    // A use config line in a switch's case, which can't decide the
+    // configuration the switch depends on.
+    auto inSwitch = [](auto& self, const Stmt& s, const std::string& file) -> std::optional<Error> {
+        if (s.kind != Stmt::Kind::switch_) return std::nullopt;
+        for (const auto& c : s.cases) {
+            for (const auto& inner : c.body.stmts) {
+                if (UsesConfig(inner)) {
+                    return Error{file, inner.pos,
+                                 std::format("\"use {}\" isn't allowed in a switch: it pins the task's configuration, which the switch depends on",
+                                             dotted(inner.target))};
+                }
+                if (auto e = self(self, inner, file)) return e;
+            }
+        }
+        return std::nullopt;
+    };
+    for (const auto& part : PartsOf(t)) {
+        for (const Stmt* s : part.stmts) {
+            if (auto e = inSwitch(inSwitch, *s, part.file)) return *e;
+            if (!UsesConfig(*s)) continue;
+            if (!part.component.empty()) return MisplacedConfig(part.file, *s);
+            if (s->target.size() != 2) {
+                return Error{part.file, s->pos,
+                             std::format("\"use {}\" names no configuration; a task pins one with use config.<name>", dotted(s->target))};
+            }
+            if (s->target[1] == "exec") {
+                return Error{part.file, s->pos, "exec is reserved for the execution platform (@exec) and can't name a configuration"};
+            }
+            if (pin) {
+                return Error{part.file, s->pos,
+                             std::format("the task \"{}\" has more than one use config line; the first is {}", t.name, pin->Where())};
+            }
+            pin = PinnedConfig{s->target[1], part.file, s->pos};
+        }
+    }
+    return pin;
+}
+
 std::variant<std::vector<PresetDef>, Error> CollectPresets(std::shared_ptr<const File> f) {
     std::vector<PresetDef> out;
     for (const auto& s : f->stmts) {
@@ -224,6 +274,7 @@ std::variant<std::vector<PresetDef>, Error> CollectPresets(std::shared_ptr<const
             if (b.kind == Stmt::Kind::assign && b.op != "-=" && !(b.target.size() == 1 && (b.target[0] == "requires" || b.target[0] == "env"))) continue;
             if (UsedPreset(b)) continue;
             if (UsesCapability(b)) return MisplacedCapability(f->path, b);  // SANDBOX-004
+            if (UsesConfig(b)) return MisplacedConfig(f->path, b);          // DSL-007
             std::string what = b.kind == Stmt::Kind::use        ? std::format("the use line \"use {}\"", [&] {
                                                                        std::string t;
                                                                        for (std::size_t k = 0; k < b.target.size(); ++k) t += (k ? "." : "") + b.target[k];
@@ -470,24 +521,19 @@ private:
             d.private_ = true;
             cur = cur->args[0].get();
         }
-        if (cur->kind == Expr::Kind::attributes) {
-            for (const auto& en : cur->entries) {
-                if (en.key != "config") fail(en.pos, std::format("a dependency has no attribute \"{}\"; it has config", en.key));
-                std::string name = dottedName(*en.value);
-                if (name.empty()) fail(en.value->pos, "config names a configuration, as [config = linux-amd64-gcc] or [config = exec]");
-                if (name == "exec") d.exec = true;
-                else d.config = name;
-            }
-            cur = cur->args[0].get();
-        }
         if (cur->kind == Expr::Kind::binding) {
             for (const auto& en : cur->entries) {
                 d.bindings.push_back(Binding{en.key, evalOrThrow(*en.value, scope_, ctx_), ctx_.file, en.pos});
             }
             cur = cur->args[0].get();
         }
+        if (cur->kind == Expr::Kind::at_config) {
+            if (cur->text == "exec") d.exec = true;
+            else d.config = cur->text;
+            cur = cur->args[0].get();
+        }
         d.task = taskNameOrThrow(*cur, scope_, ctx_);
-        if (d.task.empty()) fail(cur->pos, "a dependency names a task, as lib, lib { debug = true } or tool [config = exec]");
+        if (d.task.empty()) fail(cur->pos, "a dependency names a task, as lib, lib { debug = true } or tool@exec");
         return d;
     }
 };

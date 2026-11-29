@@ -681,7 +681,7 @@ private:
     Scoped<dsl::SysLibDef> syslibs_;  // system libraries (DSL-018)
     std::map<std::string, Instance> instances_;
     std::map<std::string, std::set<std::string>> edges_;  // instance -> instances it requires
-    std::map<std::string, dsl::Config> derived_;          // configurations made for [config = exec]
+    std::map<std::string, dsl::Config> derived_;          // configurations made for @exec
     std::optional<dsl::Config> host_;
     std::map<std::string, Declared> declared_;  // declared jobs, by their build-wide id
     std::shared_ptr<std::map<std::string, ident::Digest>> fps_ = std::make_shared<std::map<std::string, ident::Digest>>();
@@ -1115,7 +1115,7 @@ private:
             for (std::size_t i = 0; i < requests.size() && !found; ++i) {
                 if (requests[i].configuration == c.name) found = i;
             }
-            // A configuration made for [config = exec]: the request of the
+            // A configuration made for @exec: the request of the
             // same toolchain and platform.
             for (std::size_t i = 0; i < requests.size() && !found; ++i) {
                 const auto& q = requests[i];
@@ -1772,7 +1772,30 @@ private:
         return std::format("there is no configuration named \"{}\" in jolt.workspace", n);
     }
 
-    // The configuration of a [config = exec] dependency of a task instance
+    // The configuration a task pins with use config.<name> (DSL-007): the
+    // pin and its configuration, or none if it pins none.
+    struct Pinned {
+        dsl::PinnedConfig pin;
+        const dsl::Config* config;
+    };
+    std::variant<std::optional<Pinned>, std::string> pinned(const dsl::TaskDef& def) {
+        auto p = dsl::PinnedConfigOf(def);
+        if (auto* e = std::get_if<dsl::Error>(&p)) return e->String();
+        const auto& pin = std::get<std::optional<dsl::PinnedConfig>>(p);
+        if (!pin) return std::optional<Pinned>();
+        auto c = config(pin->name);
+        if (auto* e = std::get_if<std::string>(&c)) return std::format("{}:{}:{}: {}", pin->file, pin->pos.line, pin->pos.col, *e);
+        return std::optional<Pinned>(Pinned{*pin, std::get<const dsl::Config*>(c)});
+    }
+
+    // The error for building a task that pins its configuration in another
+    // one (DSL-007).
+    static std::string pinnedElsewhere(const dsl::TaskDef& def, const Pinned& p, const std::string& other) {
+        return std::format("the task \"{}\" is built in the configuration \"{}\" ({}), not in \"{}\"", def.name, p.config->name, p.pin.Where(),
+                           other);
+    }
+
+    // The configuration of a @exec dependency of a task instance
     // in c: c's execution platform as the target, with c's toolchain.
     const dsl::Config* execConfig(const dsl::Config& c) {
         if (c.exec_os == c.attrs.at("os").Plain() && c.exec_arch == c.attrs.at("arch").Plain()) return &c;
@@ -1901,6 +1924,14 @@ private:
                 return std::format("there is no task named \"{}\" in the workspace (requested as \"{}\")", r.task, r.text);
             }
             if (auto e = compose(*def)) return e;
+            if (r.config) {
+                auto pin = pinned(*def);
+                if (auto* e = std::get_if<std::string>(&pin)) return *e;
+                const auto& p = std::get<std::optional<Pinned>>(pin);
+                if (p && p->config->name != std::get<const dsl::Config*>(cfg)->name) {
+                    return pinnedElsewhere(*def, *p, std::get<const dsl::Config*>(cfg)->name);
+                }
+            }
             if (inspect_) {
                 if (auto e = inspectDefinition(*def, r)) return e;
                 if (!inspection_.unbound.empty()) return std::nullopt;  // nothing more to show (ENGINE-009)
@@ -1993,8 +2024,14 @@ private:
     // that instantiates it unless it exists. parent is the requiring
     // instance, if any.
     Resolved resolve(JobContext& ctx, const dsl::TaskDef& def, const std::vector<dsl::Binding>& bindings,
-                                                   const dsl::Config& cfg, const Instance* parent, const std::string& root,
+                                                   const dsl::Config& given, const Instance* parent, const std::string& root,
                                                    bool requested = false) {
+        // A task that pins its configuration is built in it, whichever
+        // configuration requires it (DSL-007).
+        auto pin = pinned(def);
+        if (auto* e = std::get_if<std::string>(&pin)) return Resolved{{}, *e};
+        const auto& p = std::get<std::optional<Pinned>>(pin);
+        const dsl::Config& cfg = p ? *p->config : given;
         if (auto why = absentIn(def, cfg)) return Resolved{{}, *why};
         dsl::EvalContext ectx{def.file, root_, nullptr};
         auto bound = dsl::BindParams(def, bindings, cfg, ectx);
@@ -3046,6 +3083,12 @@ private:
                 auto c = config(d.config);
                 if (auto* e = std::get_if<std::string>(&c)) return std::format("{}:{}:{}: {}", d.file, d.pos.line, d.pos.col, *e);
                 dc = std::get<const dsl::Config*>(c);
+            }
+            if (d.exec || d.config) {
+                auto pin = pinned(*depDef);
+                if (auto* e = std::get_if<std::string>(&pin)) return *e;
+                const auto& p = std::get<std::optional<Pinned>>(pin);
+                if (p && p->config->name != dc->name) return std::format("{}:{}:{}: {}", d.file, d.pos.line, d.pos.col, pinnedElsewhere(*depDef, *p, dc->name));
             }
             if (auto why = absentIn(*depDef, *dc)) return std::format("{}:{}:{}: {}", d.file, d.pos.line, d.pos.col, *why);
             std::string root;

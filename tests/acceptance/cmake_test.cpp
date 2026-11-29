@@ -383,7 +383,7 @@ TEST_F(CMakeTest, CMAKE001_S11_TwoWorkspacesInstallByteIdenticalTrees) {
 
 TEST_F(CMakeTest, CMAKE001_S12_AnInstalledProgramIsUsedAsATool) {
     write("build/rules/greet.rules", R"(rule greet {
-  tool minitool = task mini [config = exec]
+  tool minitool = task mini@exec
   job {
     outputs = ["greeting.txt"]
     run     = ["${minitool}", "${out}/greeting.txt"]

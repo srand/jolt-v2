@@ -99,8 +99,8 @@ std::string Dump(const Expr& e) {
     }
     case Expr::Kind::binding:
         return "(bind " + arg(0) + dumpEntries(e.entries) + ")";
-    case Expr::Kind::attributes:
-        return "(attrs " + arg(0) + dumpEntries(e.entries) + ")";
+    case Expr::Kind::at_config:
+        return "(at " + arg(0) + " " + e.text + ")";
     case Expr::Kind::private_:
         return "(private " + arg(0) + ")";
     case Expr::Kind::not_:

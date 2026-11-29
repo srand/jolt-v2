@@ -208,8 +208,8 @@ private:
         }
         case Expr::Kind::binding:
             return expr(*e.args[0], level) + " " + entries(e, "{", "}", level);
-        case Expr::Kind::attributes:
-            return expr(*e.args[0], level) + " " + entries(e, "[", "]", level);
+        case Expr::Kind::at_config:
+            return expr(*e.args[0], level) + "@" + e.text;
         case Expr::Kind::private_:
             return "private " + expr(*e.args[0], level);
         case Expr::Kind::not_:
@@ -260,7 +260,7 @@ private:
         return "[\n" + inner.out_ + indentOf(level) + "]";
     }
 
-    // A map, a binding or attributes: { k = v, ... } or [k = v, ...].
+    // A map or a binding: { k = v, ... }.
     std::string entries(const Expr& e, const char* open, const char* close, int level) {
         bool brace = std::string_view(open) == "{";
         auto entryText = [&](const Entry& en, int lvl) {

@@ -504,18 +504,6 @@ private:
         return parsePostfix(b);
     }
 
-    // Whether the "[" next holds attributes, as [config = exec]: empty, or
-    // starting with key = value; an index otherwise (DSL-003).
-    bool atAttributes() const {
-        const Token& first = peek(1);
-        if (first.kind == Tok::rbracket) return true;
-        return (first.kind == Tok::ident || first.kind == Tok::string) && peek(2).kind == Tok::assign;
-    }
-
-    static bool isNameLike(const Expr& e) {
-        return e.kind == Expr::Kind::name || e.kind == Expr::Kind::member || e.kind == Expr::Kind::binding;
-    }
-
     ExprPtr parsePostfix(bool allow_braces) {
         auto e = parsePrimary(allow_braces);
         for (;;) {
@@ -540,19 +528,21 @@ private:
                 }
                 expect(Tok::rparen, "\",\" or \")\"");
                 e = std::move(call);
-            } else if (allow_braces && at(Tok::lbrace) && !peek().newline_before &&
+            } else if (at(Tok::at) && !peek().newline_before &&
                        (e->kind == Expr::Kind::name || e->kind == Expr::Kind::member)) {
+                // A task in a configuration: firmware@cortex-m4-gcc, protoc@exec (DSL-007).
+                Pos p = next().pos;
+                auto cfg = makeExpr(Expr::Kind::at_config, p);
+                cfg->text = expectName("the name of a configuration after \"@\"").text;
+                cfg->args.push_back(std::move(e));
+                e = std::move(cfg);
+            } else if (allow_braces && at(Tok::lbrace) && !peek().newline_before &&
+                       (e->kind == Expr::Kind::name || e->kind == Expr::Kind::member || e->kind == Expr::Kind::at_config)) {
                 Pos p = peek().pos;
                 auto bind = makeExpr(Expr::Kind::binding, p);
                 bind->args.push_back(std::move(e));
                 parseEntries(*bind, Tok::lbrace, Tok::rbrace);
                 e = std::move(bind);
-            } else if (at(Tok::lbracket) && !peek().newline_before && isNameLike(*e) && atAttributes()) {
-                Pos p = peek().pos;
-                auto attrs = makeExpr(Expr::Kind::attributes, p);
-                attrs->args.push_back(std::move(e));
-                parseEntries(*attrs, Tok::lbracket, Tok::rbracket);
-                e = std::move(attrs);
             } else if (at(Tok::lbracket) && !peek().newline_before) {
                 // An index, as xs[0] or m["key"] (DSL-003).
                 Pos p = next().pos;

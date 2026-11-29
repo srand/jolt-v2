@@ -412,6 +412,7 @@ private:
             }
             // A capability belongs in a rule or a use block (SANDBOX-004).
             if (UsesCapability(s)) throw Fail{MisplacedCapability(file_, s)};
+            if (UsesConfig(s)) break;  // the instance's configuration already (DSL-007)
             if (inheritedPart_) break;  // a base task's use lines aren't inherited, also in its switches (DSL-019)
             if (s.target.size() < 2 || s.target[0] != "rule") {
                 fail(file_, s.pos, std::format("a task uses rules, as use rule.cxx.library, not \"{}\"", joined(s.target)));
@@ -1073,21 +1074,17 @@ private:
         d.file = file;
         d.pos = e.pos;
         const Expr* cur = &e;
-        if (cur->kind == Expr::Kind::attributes) {
-            for (const auto& en : cur->entries) {
-                std::string name = en.key == "config" ? dottedName(*en.value) : std::string();
-                if (name.empty()) fail(file, en.pos, "a tool takes [config = <name>] or [config = exec]");
-                if (name == "exec") d.exec = true;
-                else d.config = name;
-            }
-            cur = cur->args[0].get();
-        }
         if (cur->kind == Expr::Kind::binding) {
             for (const auto& en : cur->entries) d.bindings.push_back(Binding{en.key, eval(*en.value, scope, file), file, en.pos});
             cur = cur->args[0].get();
         }
+        if (cur->kind == Expr::Kind::at_config) {
+            if (cur->text == "exec") d.exec = true;
+            else d.config = cur->text;
+            cur = cur->args[0].get();
+        }
         d.task = dottedName(*cur);
-        if (d.task.empty()) fail(file, cur->pos, "tool names a task, as tool protoc = task protoc [config = exec]");
+        if (d.task.empty()) fail(file, cur->pos, "tool names a task, as tool protoc = task protoc@exec");
         return d;
     }
 

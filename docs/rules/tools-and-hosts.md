@@ -16,7 +16,7 @@ the rule's commands as `${<name>}`:
 ```jolt
 rule proto.cxx {
   param protos: list<path>
-  tool protoc = task protobuf [config = exec]
+  tool protoc = task protobuf@exec
 
   for each p in protos {
     job {
@@ -41,7 +41,7 @@ rule proto.cxx {
 - The tool task's whole `bin` artifact is staged, read-only, in the sandbox
   of every job of the rule. Shared libraries placed beside the program,
   as `rule.cxx.executable` does, are found.
-- `[config = exec]` builds the tool for the execution platform of the jobs
+- `@exec` builds the tool for the execution platform of the jobs
   that run it, which matters when cross-compiling: the generator must run
   on the build machine, not on the target. Without it, the tool is built in
   the task's own configuration.
