@@ -1,0 +1,615 @@
+#include "dist/client.hpp"
+
+#include "sec/client.hpp"
+#include "sec/grpc.hpp"
+
+#include "scheduler_grpc.pb.hpp"
+
+#include <gopp/context.hpp>
+#include <gopp/grpc.hpp>
+#include <gopp/io.hpp>
+#include <gopp/runtime.hpp>
+#include <gopp/time.hpp>
+
+#include <atomic>
+#include <cstring>
+#include <format>
+
+namespace jolt::dist {
+
+namespace {
+
+using gopp::make_ptr;
+using gopp::ptr;
+namespace grpc = gopp::grpc;
+namespace codes = gopp::grpc::codes;
+namespace context = gopp::context;
+
+using Stream = grpc::BidiStreamingClient<pb::ClientEvent, pb::BuildEvent>;
+
+// The largest message the scheduler accepts (DIST-004); jobs are submitted
+// in batches well below it.
+constexpr int MaxMessageSize = 16 << 20;
+constexpr std::size_t SubmitBatch = 256;
+
+gopp::slice<gopp::byte> bytes(std::string_view s) {
+    auto out = gopp::slice<gopp::byte>::make(s.size());
+    if (!s.empty()) std::memcpy(out.data(), s.data(), s.size());
+    return out;
+}
+std::string text(const gopp::slice<gopp::byte>& b) { return std::string(reinterpret_cast<const char*>(b.data()), b.size()); }
+std::string str(const gopp::string& s) { return std::string(std::string_view(s)); }
+
+struct Failure {
+    codes::Code code = codes::OK;
+    std::string message;
+    bool ok() const { return code == codes::OK; }
+};
+
+Failure failureOf(const gopp::error& err) {
+    if (!err) return {};
+    if (err == gopp::io::EOF_) return Failure{codes::Unavailable, "the scheduler closed the stream"};
+    auto s = grpc::status::Convert(err);
+    return Failure{s->Code(), std::string(s->Message().view())};
+}
+
+// Whether another attempt may reach the scheduler (principles.md,
+// Resilience): no connection, no answer in time, or a server stopping.
+bool retryable(codes::Code c) {
+    return c == codes::Unavailable || c == codes::DeadlineExceeded || c == codes::Canceled || c == codes::Internal || c == codes::Unknown;
+}
+
+// "https://host[:port][/]" to "host:port".
+std::variant<std::string, std::string> targetOf(const std::string& url) {
+    constexpr std::string_view scheme = "https://";
+    using R = std::variant<std::string, std::string>;
+    if (!url.starts_with(scheme)) return R(std::in_place_index<1>, std::format("{}: the url isn't https", url));
+    std::string rest = url.substr(scheme.size());
+    while (rest.ends_with("/")) rest.pop_back();
+    if (rest.empty() || rest.find('/') != std::string::npos) return R(std::in_place_index<1>, std::format("{}: the url must be https://<host>[:<port>]", url));
+    bool hasPort = rest.starts_with("[") ? rest.find("]:") != std::string::npos : rest.find(':') != std::string::npos;
+    if (!hasPort) rest += ":443";
+    return R(std::in_place_index<0>, rest);
+}
+
+std::string platformText(const RemoteToolchainRequest& t) { return t.os + "/" + t.arch; }
+
+}  // namespace
+
+struct RemoteBuild::State : std::enable_shared_from_this<State> {
+    RemoteOptions o;
+    std::string target;
+    gopp::tls::Config tls;
+
+    // Held while a message is sent and while a connection is made, so that
+    // messages go out in the order of their seq.
+    gopp::sync::Mutex sendMu;
+    gopp::sync::Mutex mu;
+    gopp::sync::Cond cond{&mu};
+
+    ptr<grpc::ClientConn> cc;
+    ptr<Stream> stream;  // none while disconnected
+    context::CancelFunc cancel;
+    std::uint64_t seq = 0;        // of the last ClientEvent sent
+    std::uint64_t lastEvent = 0;  // of the last BuildEvent received
+    std::uint64_t acked = 0;
+    // What was sent since the build was opened, for an attach to send again
+    // what the scheduler didn't receive (BuildAttached.last_client_seq).
+    std::vector<pb::ClientEvent> sent;
+
+    struct Choice {
+        std::string identity;
+        bool unavailable = false;
+    };
+    std::vector<Choice> choices;
+
+    struct Job {
+        ptr<pb::JobDescription> description;
+        bool inputs_ready = false;
+        bool final = false;
+        RemoteResult result;
+        std::uint32_t attempt = 0;
+        std::string output;  // of the current attempt
+        std::string workspace_dir;
+        std::function<void()> running;
+        bool ran = false;
+    };
+    std::map<std::uint64_t, Job> jobs;
+    std::uint64_t nextJob = 1;
+
+    std::optional<std::string> fatal;  // the scheduler is lost for good
+    bool finishing = false;
+    bool readerDone = true;
+
+    void debug(const std::string& line) {
+        if (o.debug) o.debug(line);
+    }
+
+    // ---- connections
+
+    void closeStream() {
+        if (cancel) cancel();
+        cancel = nullptr;
+        stream = nullptr;
+        if (cc) cc->Close();
+        cc = nullptr;
+    }
+
+    // One attempt to open (or resubmit) the build, or to attach to it,
+    // under sendMu. On success the stream is installed and its reader runs.
+    Failure connect(bool open) {
+        {
+            std::lock_guard g(mu);
+            closeStream();
+        }
+        auto [conn, derr] = grpc::NewClient(target, {grpc::WithTransportCredentials(grpc::credentials::NewTLS(tls)),
+                                                     grpc::WithPerRPCCredentials(sec::BearerCredentials(o.token)),
+                                                     grpc::WithDefaultCallOptions_MaxCallRecvMsgSize(MaxMessageSize)});
+        if (derr) return failureOf(derr);
+        auto [ctx, cancelCtx] = context::WithCancel(context::Background());
+        auto fail = [&](Failure f) {
+            cancelCtx();
+            conn->Close();
+            return f;
+        };
+        auto [s, serr] = pb::NewBuildsClient(conn)->Build(ctx);
+        if (serr) return fail(failureOf(serr));
+        // No answer within the timeout: the attempt fails.
+        auto answered = std::make_shared<std::atomic<bool>>(false);
+        auto timedOut = std::make_shared<std::atomic<bool>>(false);
+        {
+            auto c = cancelCtx;
+            auto limit = o.answer_timeout;
+            gopp::go([answered, timedOut, c, limit] {
+                auto until = std::chrono::steady_clock::now() + limit;
+                while (!answered->load() && std::chrono::steady_clock::now() < until) gopp::time::Sleep(gopp::time::Millisecond * 20);
+                if (!answered->load()) {
+                    timedOut->store(true);
+                    c();
+                }
+            });
+        }
+        pb::ClientEvent first;
+        std::uint64_t firstSeq;
+        {
+            std::lock_guard g(mu);
+            firstSeq = ++seq;
+        }
+        first.Seq = firstSeq;
+        if (open) {
+            auto& op = first.Open = make_ptr<pb::OpenBuild>();
+            op->Priority = o.priority;
+            op->KeepGoing = o.keep_going;
+            op->FingerprintFormatVersion = o.fingerprint_format_version;
+            op->BuildId = bytes(std::string_view(reinterpret_cast<const char*>(o.build_id.data()), o.build_id.size()));
+            op->JoltVersion = gopp::string(o.jolt_version);
+            for (const auto& t : o.toolchains) {
+                auto r = make_ptr<pb::ToolchainRequest>();
+                r->Configuration = gopp::string(t.configuration);
+                r->Platform = make_ptr<pb::Platform>();
+                r->Platform->Os = gopp::string(t.os);
+                r->Platform->Arch = gopp::string(t.arch);
+                r->Kind = gopp::string(t.kind);
+                r->Version = gopp::string(t.version);
+                op->Toolchains = gopp::append(std::move(op->Toolchains), r);
+            }
+        } else {
+            auto& at = first.Attach = make_ptr<pb::AttachBuild>();
+            at->BuildId = bytes(std::string_view(reinterpret_cast<const char*>(o.build_id.data()), o.build_id.size()));
+            std::lock_guard g(mu);
+            at->LastEventSeq = lastEvent;
+        }
+        if (auto err = s->Send(first)) {
+            answered->store(true);
+            auto [m, rerr] = s->Recv();  // the status that ended the call
+            return fail(failureOf(rerr ? rerr : err));
+        }
+        auto [answer, rerr] = s->Recv();
+        answered->store(true);
+        if (rerr) {
+            if (timedOut->load()) return fail(Failure{codes::DeadlineExceeded, std::format("no answer within {} ms", o.answer_timeout.count())});
+            return fail(failureOf(rerr));
+        }
+        std::vector<pb::ClientEvent> resend;
+        {
+            std::lock_guard g(mu);
+            if (open) {
+                if (!answer->Opened) return fail(Failure{codes::Internal, "the scheduler didn't answer the open with opened"});
+                choices.assign(o.toolchains.size(), Choice{});
+                const auto& ts = answer->Opened->Toolchains;
+                for (std::size_t i = 0; i < ts.size() && i < choices.size(); ++i) {
+                    if (!ts[i]) continue;
+                    choices[i].identity = text(ts[i]->Identity);
+                    choices[i].unavailable = ts[i]->Unavailable;
+                }
+                // A resubmit (DIST-004): every job that isn't final, with
+                // its job id and without deps (cluster jobs never have deps
+                // here: a job is submitted once what it reads is final).
+                sent.clear();
+                lastEvent = 0;
+                acked = 0;
+                std::vector<ptr<pb::ClusterJob>> batch;
+                auto flush = [&] {
+                    if (batch.empty()) return;
+                    pb::ClientEvent e;
+                    e.Seq = ++seq;
+                    e.Jobs = make_ptr<pb::SubmitJobs>();
+                    for (auto& j : batch) e.Jobs->Jobs = gopp::append(std::move(e.Jobs->Jobs), j);
+                    batch.clear();
+                    sent.push_back(e);
+                    resend.push_back(e);
+                };
+                for (auto& [id, j] : jobs) {
+                    if (j.final) continue;
+                    auto cj = make_ptr<pb::ClusterJob>();
+                    cj->JobId = id;
+                    cj->InputsReady = j.inputs_ready;
+                    cj->Description = j.description;
+                    batch.push_back(cj);
+                    if (batch.size() >= SubmitBatch) flush();
+                }
+                flush();
+                cond.Broadcast();
+            } else {
+                if (!answer->Attached) return fail(Failure{codes::Internal, "the scheduler didn't answer the attach with attached"});
+                std::uint64_t got = answer->Attached->LastClientSeq;
+                for (const auto& e : sent) {
+                    if (e.Seq > got) resend.push_back(e);
+                }
+            }
+        }
+        for (const auto& e : resend) {
+            if (auto err = s->Send(e)) return fail(failureOf(err));
+        }
+        {
+            std::lock_guard g(mu);
+            cc = conn;
+            stream = s;
+            cancel = cancelCtx;
+            readerDone = false;
+        }
+        auto self = shared_from_this();
+        gopp::go([self, s] { self->read(s); });
+        return {};
+    }
+
+    // Reaches the scheduler again after the stream ended (principles.md,
+    // Resilience): attaches to the build, or resubmits it if the scheduler
+    // no longer knows it, with the waits of backoff between failed
+    // attempts. Whether it reconnected; if not, the build has lost it.
+    bool reconnect(Failure why) {
+        std::size_t attempt = 0;
+        bool open = false;
+        for (;;) {
+            {
+                std::lock_guard g(mu);
+                if (finishing) return false;
+            }
+            Failure f;
+            {
+                std::lock_guard send(sendMu);
+                f = connect(open);
+            }
+            if (f.ok()) {
+                debug(std::format("{} the build on the scheduler {}", open ? "resubmitted" : "attached again to", o.url));
+                return true;
+            }
+            if (!open && f.code == codes::NotFound) {
+                // It restarted or dropped the build: resubmit (DIST-004).
+                debug(std::format("the scheduler {} no longer knows the build: resubmitting it", o.url));
+                open = true;
+                continue;
+            }
+            if (open && f.code == codes::AlreadyExists) {
+                open = false;
+                continue;
+            }
+            if (!retryable(f.code)) {
+                lose(std::format("the scheduler {} refused the build: {}", o.url, f.message));
+                return false;
+            }
+            why = f;
+            if (attempt >= o.backoff.size()) {
+                lose(std::format("the scheduler {} is unreachable: {}", o.url, why.message));
+                return false;
+            }
+            debug(std::format("the scheduler {} is unreachable ({}): trying again in {} ms", o.url, why.message, o.backoff[attempt].count()));
+            gopp::time::Sleep(gopp::time::Duration(o.backoff[attempt]));
+            ++attempt;
+        }
+    }
+
+    // The build can't reach the scheduler any more: every job that isn't
+    // final fails with why.
+    void lose(const std::string& why) {
+        std::lock_guard g(mu);
+        fatal = why;
+        for (auto& [id, j] : jobs) {
+            if (j.final) continue;
+            j.final = true;
+            j.result.state = pb::JobState::FAILED;
+            j.result.error = std::format("{}: {}", str(j.description->Name), why);
+        }
+        cond.Broadcast();
+    }
+
+    // ---- what the scheduler sends
+
+    void read(ptr<Stream> s) {
+        for (;;) {
+            auto [e, err] = s->Recv();
+            if (err) {
+                Failure f = failureOf(err);
+                bool done;
+                {
+                    std::lock_guard g(mu);
+                    done = finishing || stream != s;
+                    if (stream == s) stream = nullptr;
+                }
+                if (!done && f.code == codes::FailedPrecondition) {
+                    // Another call of the same token attached to the build
+                    // (DIST-004): this one doesn't retry.
+                    lose(std::format("the scheduler {} ended the build's call: {}", o.url, f.message));
+                    done = true;
+                }
+                if (!done) {
+                    debug(std::format("the connection to the scheduler {} dropped: {}", o.url, f.message));
+                    if (reconnect(f)) return;  // a new reader runs
+                }
+                std::lock_guard g(mu);
+                if (stream == nullptr || stream == s) readerDone = true;
+                cond.Broadcast();
+                return;
+            }
+            handle(*e);
+        }
+    }
+
+    void handle(const pb::BuildEvent& e) {
+        bool ack = false;
+        std::uint64_t ackSeq = 0;
+        {
+            std::lock_guard g(mu);
+            if (e.Seq != 0) {
+                if (e.Seq <= lastEvent) return;  // replayed, already handled
+                lastEvent = e.Seq;
+            }
+            if (e.Toolchain) {
+                std::size_t i = e.Toolchain->RequestIndex;
+                if (i < choices.size()) {
+                    choices[i].identity = text(e.Toolchain->Identity);
+                    choices[i].unavailable = e.Toolchain->Unavailable;
+                }
+            } else if (e.JobState) {
+                auto it = jobs.find(e.JobState->JobId);
+                if (it != jobs.end() && !it->second.final) {
+                    Job& j = it->second;
+                    if (e.JobState->Attempt != j.attempt) {
+                        // A new attempt: the output of one that didn't
+                        // finish is dropped (contracts/scheduler.proto JobOutput).
+                        j.attempt = e.JobState->Attempt;
+                        j.output.clear();
+                    }
+                    if (e.JobState->State == pb::JobState::READY && !std::string_view(e.JobState->Cause).empty()) {
+                        j.output.clear();
+                        debug(std::format("{} returned to ready: {}", str(j.description->Name), str(e.JobState->Cause)));
+                    }
+                    if (e.JobState->State == pb::JobState::RUNNING) {
+                        if (e.JobState->Command) j.workspace_dir = str(e.JobState->Command->WorkspaceDir);
+                        if (!j.ran && j.running) {
+                            j.ran = true;
+                            auto f = j.running;
+                            mu.unlock();
+                            f();
+                            mu.lock();
+                        }
+                    }
+                }
+            } else if (e.JobOutput) {
+                auto it = jobs.find(e.JobOutput->JobId);
+                if (it != jobs.end() && !it->second.final && e.JobOutput->Attempt == it->second.attempt) it->second.output += text(e.JobOutput->Data);
+            } else if (e.JobFinished) {
+                auto it = jobs.find(e.JobFinished->JobId);
+                if (it != jobs.end() && !it->second.final) {
+                    Job& j = it->second;
+                    const auto& f = *e.JobFinished;
+                    j.final = true;
+                    j.result.state = f.State;
+                    j.result.worker = str(f.WorkerId);
+                    std::string fp = text(f.Fingerprint);
+                    if (fp.size() == j.result.fingerprint.size()) std::memcpy(j.result.fingerprint.data(), fp.data(), fp.size());
+                    j.result.error = str(f.Error);
+                    for (std::size_t k = 0; k < f.Mismatch.size(); ++k) {
+                        if (!f.Mismatch[k]) continue;
+                        j.result.mismatch.push_back({str(f.Mismatch[k]->Name), str(f.Mismatch[k]->Client), str(f.Mismatch[k]->Worker)});
+                    }
+                    j.result.output = j.output;
+                    j.result.workspace_dir = j.workspace_dir;
+                    j.result.run_ms = f.RunMs;
+                }
+                ack = true;
+            }
+            cond.Broadcast();
+            if (lastEvent >= acked + 64) ack = true;
+            if (ack && lastEvent > acked) {
+                acked = lastEvent;
+                ackSeq = lastEvent;
+            } else {
+                ack = false;
+            }
+        }
+        if (ack) {
+            pb::ClientEvent a;
+            a.Ack = make_ptr<pb::Ack>();
+            a.Ack->Seq = ackSeq;
+            send(std::move(a), false);
+        }
+    }
+
+    // Sends a message on the current stream, if any; one that is kept is
+    // sent again on an attach if the scheduler didn't receive it. A failed
+    // send is noticed by the reader, which reconnects.
+    void send(pb::ClientEvent e, bool keep) {
+        std::lock_guard sending(sendMu);
+        ptr<Stream> s;
+        {
+            std::lock_guard g(mu);
+            e.Seq = ++seq;
+            if (keep) sent.push_back(e);
+            s = stream;
+        }
+        if (s) s->Send(e);
+    }
+};
+
+std::variant<std::unique_ptr<RemoteBuild>, std::string> RemoteBuild::Open(RemoteOptions options) {
+    auto s = std::make_shared<State>();
+    s->o = std::move(options);
+    auto target = targetOf(s->o.url);
+    if (target.index() == 1) return std::get<1>(target);
+    s->target = std::get<0>(target);
+    auto tlsConfig = sec::ClientTLS(s->o.ca_pem);
+    if (auto* e = std::get_if<std::string>(&tlsConfig)) return std::format("the ca: {}", *e);
+    s->tls = std::get<gopp::tls::Config>(tlsConfig);
+
+    std::lock_guard send(s->sendMu);
+    std::size_t attempt = 0;
+    for (;;) {
+        Failure f = s->connect(true);
+        if (f.ok()) break;
+        const std::string& u = s->o.url;
+        switch (f.code) {
+        case codes::Unauthenticated: return std::format("the scheduler {} refused the token: {}", u, f.message);
+        case codes::PermissionDenied:
+        case codes::InvalidArgument:
+        case codes::FailedPrecondition: return std::format("the scheduler {} refused the build: {}", u, f.message);
+        case codes::Unimplemented:
+            return std::format("the scheduler {} doesn't speak the scheduler protocol of this client, Jolt {}: {}", u, s->o.jolt_version, f.message);
+        default: break;
+        }
+        if (!retryable(f.code)) return std::format("the scheduler {} refused the build: {}", u, f.message);
+        if (attempt >= s->o.backoff.size()) return std::format("the scheduler {} is unreachable: {}", u, f.message);
+        s->debug(std::format("the scheduler {} is unreachable ({}): trying again in {} ms", u, f.message, s->o.backoff[attempt].count()));
+        gopp::time::Sleep(gopp::time::Duration(s->o.backoff[attempt]));
+        ++attempt;
+    }
+    return std::unique_ptr<RemoteBuild>(new RemoteBuild(s));
+}
+
+RemoteBuild::~RemoteBuild() {
+    Finish();
+    std::lock_guard g(s_->mu);
+    s_->closeStream();
+}
+
+std::variant<ident::Digest, std::string> RemoteBuild::Toolchain(std::size_t i) {
+    std::lock_guard g(s_->mu);
+    if (i >= s_->o.toolchains.size()) return std::string("no such toolchain request");
+    const RemoteToolchainRequest& t = s_->o.toolchains[i];
+    for (;;) {
+        if (i < s_->choices.size()) {
+            const auto& c = s_->choices[i];
+            if (c.identity.size() == ident::Digest{}.size()) {
+                ident::Digest d{};
+                std::memcpy(d.data(), c.identity.data(), d.size());
+                return d;
+            }
+            if (c.unavailable) {
+                return std::format("no registered worker of {} reports a {} toolchain{} for the configuration \"{}\"", platformText(t), t.kind,
+                                   t.version.empty() ? std::string() : std::format(" of version {}", t.version), t.configuration);
+            }
+        }
+        if (s_->fatal) return *s_->fatal;
+        s_->cond.Wait();
+    }
+}
+
+std::uint64_t RemoteBuild::Submit(ptr<pb::JobDescription> description, bool inputs_ready, std::function<void()> running) {
+    std::uint64_t id;
+    pb::ClientEvent e;
+    {
+        std::lock_guard g(s_->mu);
+        id = s_->nextJob++;
+        auto& j = s_->jobs[id];
+        j.description = description;
+        j.inputs_ready = inputs_ready;
+        j.running = std::move(running);
+        if (s_->fatal) {
+            j.final = true;
+            j.result.state = pb::JobState::FAILED;
+            j.result.error = std::format("{}: {}", str(description->Name), *s_->fatal);
+            return id;
+        }
+    }
+    e.Jobs = make_ptr<pb::SubmitJobs>();
+    auto cj = make_ptr<pb::ClusterJob>();
+    cj->JobId = id;
+    cj->InputsReady = inputs_ready;
+    cj->Description = description;
+    e.Jobs->Jobs = gopp::append(std::move(e.Jobs->Jobs), cj);
+    s_->send(std::move(e), true);
+    return id;
+}
+
+void RemoteBuild::InputsReady(std::uint64_t job) {
+    {
+        std::lock_guard g(s_->mu);
+        auto it = s_->jobs.find(job);
+        if (it == s_->jobs.end() || it->second.final) return;
+        it->second.inputs_ready = true;
+    }
+    pb::ClientEvent e;
+    e.InputsReady = make_ptr<pb::InputsReady>();
+    e.InputsReady->JobIds = gopp::append(std::move(e.InputsReady->JobIds), static_cast<std::uint64_t>(job));
+    s_->send(std::move(e), true);
+}
+
+RemoteResult RemoteBuild::Wait(std::uint64_t job) {
+    std::lock_guard g(s_->mu);
+    for (;;) {
+        auto& j = s_->jobs.at(job);
+        if (j.final) return j.result;
+        s_->cond.Wait();
+    }
+}
+
+void RemoteBuild::Stop(bool cancel_running) {
+    pb::ClientEvent e;
+    e.Stop = make_ptr<pb::StopBuild>();
+    e.Stop->CancelRunning = cancel_running;
+    s_->send(std::move(e), true);
+}
+
+void RemoteBuild::Finish() {
+    ptr<Stream> s;
+    {
+        std::lock_guard sending(s_->sendMu);
+        {
+            std::lock_guard g(s_->mu);
+            if (s_->finishing) return;
+            s_->finishing = true;
+            s = s_->stream;
+            if (s) {
+                pb::ClientEvent e;
+                e.Seq = ++s_->seq;
+                e.Finish = make_ptr<pb::FinishBuild>();
+                s->Send(e);
+                s->CloseSend();
+            }
+        }
+    }
+    s_->cond.Broadcast();
+    // The scheduler closes the stream once it has the finish; not waited
+    // for longer than an answer may take.
+    auto until = std::chrono::steady_clock::now() + s_->o.answer_timeout;
+    for (;;) {
+        {
+            std::lock_guard g(s_->mu);
+            if (s_->readerDone || !s) break;
+        }
+        if (std::chrono::steady_clock::now() >= until) break;
+        gopp::time::Sleep(gopp::time::Millisecond * 10);
+    }
+}
+
+}  // namespace jolt::dist
