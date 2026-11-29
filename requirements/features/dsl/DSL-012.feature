@@ -71,6 +71,7 @@ Feature: Set values for specific source files
   @DSL-012-S08
   Scenario: A component's file block reaches its generated tasks
     Given a component "net" using class.cxx_component and class.clang_tidy, with sources glob("src/*.cpp")
+    And the task "net.tidy" that class.clang_tidy generates has use rule.tidy.run with the lines sources = cxx.sources and defines = cxx.defines in its block, and rule.tidy.run declares defines per_file
     And the component contains file "src/fast_path.cpp" { cxx.defines += ["NET_FAST"] }
     When the workspace is evaluated
     Then the jobs for "net/src/fast_path.cpp" in both "net" and "net.tidy" have "NET_FAST" in their defines
@@ -88,3 +89,11 @@ Feature: Set values for specific source files
     When the user runs "jolt build net"
     Then the build fails
     And the error names "defines" and "net/jolt.build" line 9
+
+  @DSL-012-S11
+  Scenario: A per-file value reaches a rule of another family that reads it in its use block
+    Given rule.tidy.run declares param sources: list<path> and param defines: list<string> = [] per_file
+    And the task "net" also has a use rule.tidy.run block with the lines sources = cxx.sources and defines = cxx.defines
+    When the task "net" is evaluated
+    Then the rule.tidy.run job for "net/src/fast_path.cpp" receives defines ["NET_STATIC", "NET_FAST"]
+    And the rule.tidy.run job for "net/src/a.cpp" receives defines ["NET_STATIC"]

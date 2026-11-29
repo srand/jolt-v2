@@ -167,16 +167,17 @@ Feature: Write rules that declare jobs and compose within a task
   @DSL-008-S18
   Scenario: A workspace rule named in a builtin family is an error
     Given line 1 of "rules/x.rules" is "rule cxx.mine {"
+    And the task "t" uses rule.demo.gen and no rule of "rules/x.rules"
     When the user runs "jolt build t"
     Then the build fails before any job runs
     And the error names the rule "cxx.mine" and the family "cxx"
 
   @DSL-008-S19
-  Scenario: A short name at task level is not a param's address
-    Given rule.demo.gen declares param n: string, and the task "t" uses rule.demo.gen
-    And line 3 of "t/jolt.build" is "  n = \"x\""
+  Scenario: A value addressed by the rule's name instead of its family is undeclared
+    Given rule pp.gen has family demo and declares param n: string, and the task "t" uses rule.pp.gen
+    And line 3 of "t/jolt.build" is "  pp.n = \"x\""
     When the task "t" is evaluated
-    Then evaluation fails with an error naming "n" and "t/jolt.build" line 3
+    Then evaluation fails with an error naming "pp.n" and "t/jolt.build" line 3
 
   @DSL-008-S20
   Scenario: inherit none makes a use block see no task-scope values
@@ -271,6 +272,43 @@ Feature: Write rules that declare jobs and compose within a task
   @DSL-008-S32
   Scenario: A family line naming a builtin family is an error
     Given "rules/x.rules" contains rule gen.mine, whose body has family cmake on line 2
+    And the task "t" uses rule.demo.gen and not rule.gen.mine
     When the user runs "jolt build t"
     Then the build fails before any job runs
     And the error names the rule "gen.mine" and the family "cmake"
+
+  @DSL-008-S33
+  Scenario: A use block's right side reads another family's task-scope value
+    Given rule.tidy.run declares param sources: list<path> and param defines: list<string> = []
+    And the task "net" sets cxx.sources = ["a.cpp"] and cxx.defines = ["NET"], and uses no rule of family cxx
+    And has a use rule.tidy.run block with the lines sources = cxx.sources and defines = cxx.defines
+    When the task "net" is evaluated
+    Then evaluation succeeds without an undeclared-name error
+    And rule.tidy.run receives sources ["net/a.cpp"] and defines ["NET"]
+
+  @DSL-008-S34
+  Scenario: A result named like a task param is an error
+    Given the task "api" declares param pb: bool = false
+    And line 4 of "api/jolt.build" is "  pb = use rule.protobuf { protos = glob(\"proto/*.proto\") }"
+    When the task "api" is evaluated
+    Then evaluation fails with an error naming the result "pb", the param "pb" and "api/jolt.build" line 4
+
+  @DSL-008-S35
+  Scenario: A result named like the family of a rule the task uses is an error
+    Given the task "api" uses rule.cxx.library
+    And line 4 of "api/jolt.build" is "  cxx = use rule.protobuf { protos = glob(\"proto/*.proto\") }"
+    When the task "api" is evaluated
+    Then evaluation fails with an error naming the result "cxx", the family "cxx" and "api/jolt.build" line 4
+
+  @DSL-008-S36
+  Scenario: Two results with the same symbol are an error
+    Given line 3 of "api/jolt.build" is "  pb = use rule.protobuf { protos = [\"proto/a.proto\"] }"
+    And line 4 is "  pb = use rule.protobuf { protos = [\"proto/b.proto\"] }"
+    When the task "api" is evaluated
+    Then evaluation fails with an error naming the result "pb", "api/jolt.build" line 4 and the other result on line 3
+
+  @DSL-008-S37
+  Scenario: Reading a result inside its own use block is an error
+    Given line 3 of "api/jolt.build" is "  pb = use rule.protobuf { protos = pb.sources }"
+    When the task "api" is evaluated
+    Then evaluation fails with an error naming "pb" and "api/jolt.build" line 3

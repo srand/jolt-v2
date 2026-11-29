@@ -87,3 +87,11 @@ Feature: Export named artifacts and read dependencies' artifacts
     And the task "app" uses rule.cxx.executable and has requires = [proto]
     When the task "app" is evaluated
     Then deps.headers.incpaths for "app" contains the "gen/" directory of the rule.gen.proto job of "proto"
+
+  @DSL-009-S13
+  Scenario: An export block reading a result of a later use line is an error
+    Given line 2 of "proto/jolt.build" is "  use rule.cxx.library"
+    And line 3 is "  p = use rule.gen.proto { protos = [\"a.proto\"] }"
+    And line 4 is "  export headers { incpaths += p.incpaths }"
+    When the task "proto" is evaluated
+    Then evaluation fails with an error naming the result "p", the export block on "proto/jolt.build" line 4 and the use line on line 3

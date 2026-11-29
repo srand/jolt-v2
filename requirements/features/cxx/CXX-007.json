@@ -3,14 +3,14 @@
   "title": "Run googletest programs with rule.googletest.run and publish their JUnit reports",
   "type": "functional",
   "priority": "medium",
-  "status": "approved",
+  "status": "draft",
   "intent": "A developer or CI pipeline runs the googletest programs that other tasks build as a task of their own, with googletest's filter, repeat, shuffle and seed options chosen in the recipe or forwarded from the command line, gets a failed build that names the failed tests, and keeps a JUnit report of each run.",
   "preconditions": [
     "The test programs are built by tasks that use rule.cxx.executable (CXX-003) and link googletest, for example through a system library (DSL-018)."
   ],
   "rules": [
     "rule.googletest.run is a builtin rule (DSL-008). A task that uses it runs, for each task in its requires (DSL-007) whose bin artifact has a program field (CXX-003), that program in one job of kind googletest.run. Required tasks without a program, such as libraries, aren't run. A task that uses the rule and requires no task with a program is an evaluation error naming the task.",
-    "Its params, prefixed googletest. like every builtin rule's (DSL-008), and their defaults, which are googletest's own: googletest.filter: string = \"*\" (--gtest_filter), googletest.repeat: int = 1 (--gtest_repeat), googletest.shuffle: bool = false (--gtest_shuffle), googletest.seed: int = 0 (--gtest_random_seed), googletest.brief: bool = false (--gtest_brief), googletest.disabled: bool = false (--gtest_also_run_disabled_tests) and googletest.fail_fast: bool = false (--gtest_fail_fast). Each job runs its program with the options their values give.",
+    "Its params, declared by their short names in the family googletest (DSL-008), so that a task sets each one in task scope as googletest.<name> (googletest.filter), and their defaults, which are googletest's own: filter: string = \"*\" (--gtest_filter), repeat: int = 1 (--gtest_repeat), shuffle: bool = false (--gtest_shuffle), seed: int = 0 (--gtest_random_seed), brief: bool = false (--gtest_brief), disabled: bool = false (--gtest_also_run_disabled_tests) and fail_fast: bool = false (--gtest_fail_fast). Each job runs its program with the options their values give.",
     "The programs may run host programs (DSL-015) that the task grants with use host.<name> in its use block of rule.googletest.run (use rule.googletest.run { use host.sh }): each job of the rule (googletest.run, and with CXX-008 googletest.list and googletest.test) may use them, they are on its PATH like any host program's, their dirs are readable, and their identities are part of the job's fingerprint (DSL-015). A program that runs a host program not granted fails its job with the sandbox's error naming the path it tried to run (SANDBOX-001).",
     "googletest.repeat must be at least 1, and googletest.seed between 0 and 99999, as googletest accepts; any other value is an evaluation error naming the param, the value and the allowed range.",
     "The params aren't set from the command line directly: a task that offers one on the command line declares a param of its own and forwards it (DSL-004, DSL-008), for example param filter: string = \"*\" and use rule.googletest.run { filter = filter }, so that jolt build unittests:filter='Parser*' runs only the matching tests.",

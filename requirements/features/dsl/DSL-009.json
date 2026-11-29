@@ -12,7 +12,7 @@
     "A task can have several named artifacts. export <name> { ... } defines a named artifact or adds to one that a rule defines.",
     "In a rule, an export field may declare a type as a param does, for example export headers { incpaths: list<path> = [] }. A value a task's export block gives that field is converted to its type as a param value is: a string in a list<path> field becomes a path relative to the task's recipe directory.",
     "A task's export blocks for an artifact are applied right after the export block of the rule that defines it, so that the rule's later statements see them. A rule reads its own task's artifacts as exports.<artifact>.<field>.",
-    "A task's export block can read the results of the task's use lines (DSL-008), as it reads any value of the task body: export headers { incpaths += proto.incpaths } adds what the rule of the result proto provided as incpaths.",
+    "A task's export block can read the results of the task's use lines (DSL-008), as it reads any value of the task body: export headers { incpaths += proto.incpaths } adds what the rule of the result proto provided as incpaths. Because the export block is applied right after the export block of the rule that defines the artifact, a result whose use line comes after that rule's use line can't be read there: it is the read-before-use error of DSL-008, naming the result, the export block and the result's use line.",
     "Each named artifact is published by the jobs that produce it, under their fingerprints, and is cached separately from the task's other artifacts.",
     "Rules read the artifacts of a task's dependencies as deps.<artifact>.<field>, collected over all of the task's requires entries in dependency order.",
     "headers and archive artifacts are transitive: a task sees those of its dependencies' dependencies too, except through a private dependency.",
@@ -36,7 +36,8 @@
     "DSL-009-S09",
     "DSL-009-S10",
     "DSL-009-S11",
-    "DSL-009-S12"
+    "DSL-009-S12",
+    "DSL-009-S13"
   ],
   "contracts": [],
   "decisions": [

@@ -3,13 +3,13 @@
   "title": "Build C++20 named modules, ordering compiles by what a scan of each source finds it imports",
   "type": "functional",
   "priority": "medium",
-  "status": "approved",
+  "status": "draft",
   "intent": "Recipe authors can write C++20 named modules in rule.cxx.library and rule.cxx.executable tasks without listing which source provides or imports which module: Jolt scans each source and orders the compiles from what it finds, so a compile waits only for the module interfaces it imports, also across tasks (outcome O3).",
   "preconditions": [
     "A task uses rule.cxx.library or rule.cxx.executable (CXX-002, CXX-003) and sets modules = true."
   ],
   "rules": [
-    "rule.cxx.library and rule.cxx.executable declare cxx.modules (bool, default false). With cxx.modules = false nothing in this requirement applies: no source is scanned and compiles are ordered as CXX-002 and CXX-003 say.",
+    "rule.cxx.library and rule.cxx.executable declare the param modules (bool, default false), set in task scope as cxx.modules (DSL-008). With cxx.modules = false nothing in this requirement applies: no source is scanned and compiles are ordered as CXX-002 and CXX-003 say.",
     "With cxx.modules = true, cxx.std must be c++20 or later and the configuration's toolchain must be gcc or clang. cxx.std = c++17 is an evaluation error naming the task and cxx.std; msvc is an evaluation error naming the task, the configuration and the toolchain.",
     "With cxx.modules = true, every C++ source of the task gets one job of the primitive job kind cxx.scan (DSL-008), with the settings its compile has (std, defines, incpaths, flags, CXX-004). It runs the compiler's dependency scanner (gcc's -fdeps-format=p1689r5, or clang-scan-deps -format=p1689) and its artifact is the scan result: the module the source provides, if any, and the modules it imports. C and assembly sources are not scanned. With cxx.modules = true, a source ending in .cppm is C++ as well (CXX-002).",
     "A scan job's fingerprint covers its source, its settings, the toolchain's identity and the content of every candidate header of the task (IDENT-002's candidates), by path and content. It is looked up and published like any job (ENGINE-004, CACHE-002), so an unchanged source isn't scanned again.",
