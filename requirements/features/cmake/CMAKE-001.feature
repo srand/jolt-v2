@@ -175,6 +175,6 @@ Feature: Build and install a CMake project with rule.cmake and use it from C/C++
   @CMAKE-001-S21
   Scenario: A custom command runs a declared host program in the cmake job
     Given the CMakeLists.txt of "zlib" has a custom command that runs python3 to generate "gen.h"
-    And "zlib" sets cmake.hosts = ["python3"]
+    And "zlib" has use rule.cmake { use host.python3 }
     When the user runs "jolt build zlib@linux-amd64-gcc"
     Then the cmake job of "zlib" runs python3 and succeeds

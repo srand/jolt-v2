@@ -93,3 +93,11 @@ Feature: Define host programs once and use them in rules
     When the codegen job's fingerprint is computed on both machines
     Then the fingerprints are equal
     And the identity of host python3 is "k2v8q1-python3-3.12.4" with "bin/python3", without hashing the executable
+
+  @DSL-015-S10
+  Scenario: A task grants a host program to one rule's jobs in its use block
+    Given the task "lib" uses rule.cxx.library and has use rule.googletest.run { use host.sh }
+    When the user runs "jolt build lib"
+    Then the googletest.run job may run sh and sh's identity is part of its fingerprint
+    And the compile jobs of rule.cxx.library can't run sh
+

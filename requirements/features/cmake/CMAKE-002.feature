@@ -60,14 +60,14 @@ Feature: Build a CMake project as one job per edge of its Ninja graph, rule.cmak
   @CMAKE-002-S06
   Scenario: A custom command runs a declared host program
     Given the project has a custom command that runs python3 to generate "gen.h"
-    And "mini" sets cmake.hosts = ["python3"]
+    And "mini" has use rule.cmake { use host.python3 }
     When the user runs "jolt build mini@linux-amd64-gcc"
     Then a cmake.edge job of "gen.h" runs python3 and succeeds
 
   @CMAKE-002-S07
   Scenario: A custom command that runs an undeclared program fails
     Given the project has a custom command that runs python3 to generate "gen.h"
-    And "mini" doesn't set hosts
+    And "mini" grants rule.cmake no host program
     When the user runs "jolt build mini@linux-amd64-gcc"
     Then the build fails
     And the error names the cmake.edge job of "gen.h" and the path of python3 it tried to run
