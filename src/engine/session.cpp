@@ -14,6 +14,11 @@
 #include "cxx/primitives.hpp"
 #include "engine/discover.hpp"
 #include "engine/execute.hpp"
+#include "dist/cache_store.hpp"
+#include "dist/client.hpp"
+#include "dist/push.hpp"
+#include "dist/tree.hpp"
+#include "dist/wire.hpp"
 #include "sec/client.hpp"
 
 #include <gopp/sync.hpp>
@@ -257,6 +262,12 @@ public:
         workspaces_.push_back(Workspace{"", settings_});
         if (auto e = loadIncludes()) return early(1, *e);
 
+        // jolt build --remote: what it needs, or an error before the build
+        // starts (ENGINE-005, DIST-001, SEC-001).
+        if (opts_.remote && !inspect_ && !list_ && !check_) {
+            if (auto e = remoteNeeds()) return early(2, *e);
+        }
+
         // The local cache (CACHE-001) and the executor of jobs; diagnostics
         // need neither and must not touch the cache (IDE-001).
         if (!check_) {
@@ -271,6 +282,9 @@ public:
         executor_->SetHttp(opts_.http);                   // DOWNLOAD-001
         if (opts_.logs && !inspect_ && !list_) openLog();
         if (!inspect_ && !list_ && opts_.run_jobs && settings_.cache_url) openSharedCache();
+        if (opts_.remote && !inspect_ && !list_) {
+            if (auto e = openRemote()) return early(2, *e);
+        }
         // .jolt/out holds only the requested artifacts of this build (ENGINE-004).
         if (!inspect_ && !list_) {
             std::error_code ec;
@@ -320,6 +334,8 @@ public:
             });
         }
         res.report = build_.Run();
+        // The build ends for the scheduler too (DIST-001).
+        if (remote_) remote_->Finish();
         // The client exits only once its uploads have finished, and the
         // build's holds go with it (CACHE-002).
         if (shared_) shared_->Finish();
@@ -452,6 +468,14 @@ private:
     std::unique_ptr<cache::LocalCache> cache_;
     // The shared cache that jolt.workspace names, if any (CACHE-002).
     std::unique_ptr<cache::SharedCache> shared_;
+    // With --remote, the build on the scheduler (DIST-001), the token and
+    // ca it uses, its toolchain requests, and the trees of the artifacts its
+    // cluster jobs read, by fingerprint (DIST-003).
+    std::unique_ptr<dist::RemoteBuild> remote_;
+    std::string remoteToken_, remoteCa_;
+    std::vector<dist::RemoteToolchainRequest> toolchainRequests_;
+    gopp::sync::Mutex treesMu_;
+    std::map<ident::Digest, ident::Digest> artifactTrees_;
     std::unique_ptr<CpuSlots> cpus_;
     std::unique_ptr<Executor> executor_;
     fs::path root_;
@@ -776,9 +800,239 @@ private:
     // Instances whose instantiation was cancelled will never be evaluated:
     // jobs waiting for them stop waiting.
     void buildStopped() {
-        std::lock_guard lock(mu_);
-        stopped_ = true;
-        changed_.Broadcast();
+        {
+            std::lock_guard lock(mu_);
+            stopped_ = true;
+            changed_.Broadcast();
+        }
+        // The scheduler stops the build's cluster jobs as a first interrupt
+        // would (ENGINE-003, StopBuild).
+        if (remote_) remote_->Stop(false);
+    }
+
+    // What jolt build --remote needs before the build starts: a scheduler
+    // (ENGINE-005) and a shared cache (DIST-001) in jolt.workspace, a token
+    // (SEC-001) and the workspace's ca, if it names one. An error makes the
+    // command exit with code 2.
+    std::optional<std::string> remoteNeeds() {
+        if (!settings_.scheduler_url) return std::string("--remote needs a scheduler in jolt.workspace");
+        if (!settings_.cache_url) return std::string("--remote needs a shared cache in jolt.workspace");
+        sec::TokenSource src;
+        if (opts_.token) {
+            src.env = opts_.token->env;
+            src.file = opts_.token->file;
+        } else {
+            src = sec::TokenSource::FromEnvironment();
+        }
+        auto token = sec::LoadToken(src);
+        if (auto* e = std::get_if<sec::TokenError>(&token)) return e->message;
+        const auto& t = std::get<std::optional<std::string>>(token);
+        if (!t) return std::string("jolt build --remote: no token is configured: set JOLT_TOKEN or run jolt login");
+        remoteToken_ = *t;
+        if (settings_.ca) {
+            fs::path ca = root_ / *settings_.ca;
+            auto text = readFile(ca);
+            if (!text) return std::format("can't read the ca {}", ca.string());
+            remoteCa_ = *text;
+        }
+        return std::nullopt;
+    }
+
+    // A configuration's execution platform (DSL-005).
+    static std::pair<std::string, std::string> platformOf(const dsl::Config& c) {
+        std::string os = c.exec_os, arch = c.exec_arch;
+        if (os.empty() && c.attrs.contains("os")) os = c.attrs.at("os").Plain();
+        if (arch.empty() && c.attrs.contains("arch")) arch = c.attrs.at("arch").Plain();
+        return {os, arch};
+    }
+
+    // Opens the build on the scheduler (DIST-001), under the shared cache's
+    // build id, asking for an identity of every installed toolchain that
+    // jolt.workspace's configurations name. An error exits with 2.
+    std::optional<std::string> openRemote() {
+        if (!shared_ || !shared_->client()) return std::string("--remote needs the shared cache of jolt.workspace");
+        for (const auto& [name, c] : configs_) {
+            auto tc = c.attrs.find("toolchain");
+            if (tc == c.attrs.end() || !tc->second.IsPlainString() || c.attrs.contains("toolchain.task")) continue;
+            dist::RemoteToolchainRequest r;
+            r.configuration = name;
+            std::tie(r.os, r.arch) = platformOf(c);
+            r.kind = tc->second.Plain();
+            if (auto v = c.attrs.find("toolchain.version"); v != c.attrs.end() && v->second.IsPlainString()) r.version = v->second.Plain();
+            toolchainRequests_.push_back(std::move(r));
+        }
+        dist::RemoteOptions o;
+        o.url = *settings_.scheduler_url;
+        o.ca_pem = remoteCa_;
+        o.token = remoteToken_;
+        o.build_id = shared_->Build();
+        o.priority = opts_.priority;
+        o.keep_going = opts_.keep_going;
+        o.toolchains = toolchainRequests_;
+        o.fingerprint_format_version = ident::FormatVersion;
+        o.jolt_version = opts_.jolt_version;
+        if (opts_.remote_backoff) o.backoff = *opts_.remote_backoff;
+        if (opts_.remote_timeout) o.answer_timeout = *opts_.remote_timeout;
+        o.debug = [this](const std::string& line) { emit(2, line + "\n"); };
+        auto rb = dist::RemoteBuild::Open(std::move(o));
+        if (auto* e = std::get_if<std::string>(&rb)) return *e;
+        remote_ = std::move(std::get<std::unique_ptr<dist::RemoteBuild>>(rb));
+        // The holds also protect the workspace objects it pushes (DIST-001).
+        shared_->KeepHolds();
+        dist::RemoteBuild* r = remote_.get();
+        auto requests = toolchainRequests_;
+        executor_->SetRemoteToolchain([r, requests](const dsl::Config& c) -> std::variant<ident::Digest, std::string> {
+            auto [os, arch] = platformOf(c);
+            std::string kind = c.attrs.contains("toolchain") ? c.attrs.at("toolchain").Plain() : std::string();
+            std::string version;
+            if (auto v = c.attrs.find("toolchain.version"); v != c.attrs.end() && v->second.IsPlainString()) version = v->second.Plain();
+            std::optional<std::size_t> found;
+            for (std::size_t i = 0; i < requests.size() && !found; ++i) {
+                if (requests[i].configuration == c.name) found = i;
+            }
+            // A configuration made for [config = exec]: the request of the
+            // same toolchain and platform.
+            for (std::size_t i = 0; i < requests.size() && !found; ++i) {
+                const auto& q = requests[i];
+                if (q.kind == kind && q.version == version && q.os == os && q.arch == arch) found = i;
+            }
+            if (!found) return std::format("the configuration \"{}\" names no toolchain the scheduler was asked for", c.name);
+            return r->Toolchain(*found);
+        });
+        return std::nullopt;
+    }
+
+    // The tree of an artifact in the shared cache, held for the build and
+    // downloaded into the local cache (DIST-001, DIST-003); nothing if the
+    // shared cache doesn't hold it.
+    std::optional<ident::Digest> sharedTree(const ident::Digest& fp) {
+        {
+            std::lock_guard g(treesMu_);
+            if (auto it = artifactTrees_.find(fp); it != artifactTrees_.end()) return it->second;
+        }
+        auto root = shared_->Hold(fp);
+        if (root) {
+            std::lock_guard g(treesMu_);
+            artifactTrees_[fp] = *root;
+        }
+        return root;
+    }
+
+    static std::string secondsText(double s) { return s < 10 ? std::format("{:.1f} s", s) : std::format("{:.0f} s", s); }
+
+    // An executing job on the cluster (DIST-001): its description, sent as
+    // soon as it is known, its input tree pushed meanwhile, and its result,
+    // whose artifact is read from the shared cache. Its output is shown as
+    // a local job's (ENGINE-006).
+    JobError runRemote(JobContext& ctx, const std::string& id, RunRequest req) {
+        RunRequest d = req;
+        d.describe = true;
+        d.lookup_only = true;
+        RunResult r = executor_->Run(d);
+        if (r.error) return r.error;
+        std::string instance;
+        {
+            std::lock_guard lock(mu_);
+            instance = declared_.at(id).instance;
+        }
+        dist::Description desc;
+        desc.name = req.name;
+        desc.task_instance = instance;
+        desc.configuration = req.config->name;
+        std::tie(desc.os, desc.arch) = platformOf(*req.config);
+        desc.is_compile = r.base.has_value();
+        desc.fingerprint = r.base ? *r.base : r.fingerprint;
+        desc.influences = *r.influences;
+        desc.execution = dist::ExecutionOf(req);
+
+        // Its input tree: the workspace files it declares, at the paths its
+        // influences name them by (DIST-003).
+        std::unique_ptr<RelocatedRequest> rel = req.workspace.empty() ? nullptr : Relocate(req);
+        const dsl::DeclaredJob& job = rel ? rel->job : *req.job;
+        const RunRequest& rr = rel ? rel->req : req;
+        const fs::path base = req.workspace.empty() ? root_ : root_ / req.workspace;
+        std::set<std::string> paths;
+        auto add = [&](const dsl::Value& v) {
+            std::error_code ec;
+            if (v.producer.empty() && !v.text.empty() && !fs::is_directory(base / v.text, ec)) paths.insert(v.text);
+        };
+        for (const auto& in : job.inputs) add(in);
+        for (const auto& [name, tf] : rr.tools) {
+            for (const auto& f : tf.files) add(f);
+        }
+        auto tree = dist::InputTree(std::vector<std::string>(paths.begin(), paths.end()), base, executor_->Index());
+        if (auto* e = std::get_if<std::string>(&tree)) return std::format("{}: its input tree: {}", req.name, *e);
+        const dist::MerkleTree& mt = std::get<dist::MerkleTree>(tree);
+        desc.execution.input_tree = mt.root;
+
+        // The artifacts it reads, from the shared cache only (DIST-001):
+        // each at deps/<fingerprint>, and where its files are staged by name
+        // (CXX-001).
+        for (const auto& [pid, pfp] : req.producers) {
+            auto root = sharedTree(pfp);
+            if (!root) {
+                std::string producer;
+                {
+                    std::lock_guard lock(mu_);
+                    producer = declared_.at(pid).req.name;
+                }
+                return std::format("{}: the artifact of {} isn't in the shared cache {}, so no worker can stage it", req.name, producer,
+                                   shared_->Url());
+            }
+            std::set<std::string> at = {ident::Hex(pfp)};
+            for (const auto& [key, where] : req.staged) {
+                if (!key.starts_with(pid + "\n")) continue;
+                std::string text = key.substr(pid.size() + 1);
+                if (where.ends_with("/" + text)) at.insert(where.substr(0, where.size() - text.size() - 1));
+            }
+            for (const auto& a : at) desc.execution.dependencies.push_back(dist::DependencyArtifact{pfp, *root, a, std::nullopt});
+        }
+
+        auto wire = gopp::make_ptr<dist::pb::JobDescription>(dist::ToWire(desc));
+        std::uint64_t job_id = remote_->Submit(wire, false, req.started);
+        // Its inputs, pushed while the scheduler already knows it (DIST-001).
+        dist::CacheObjectStore store(*shared_->client(), shared_->Build());
+        store.KnowTrees(mt);
+        dist::PushResult pushed = dist::Push({&mt}, store);
+        if (pushed.error) return std::format("{}: pushing its inputs to the workspace object store {}: {}", req.name, shared_->Url(), *pushed.error);
+        emit(2, std::format("push {}: {} objects asked about, {} pushed ({} bytes)\n", req.name, pushed.queried, pushed.uploaded,
+                            pushed.uploaded_bytes));
+        remote_->InputsReady(job_id);
+
+        dist::RemoteResult res = remote_->Wait(job_id);
+        std::string output = res.output;
+        const std::string ws = root_.string();
+        for (const std::string& from : {res.workspace_dir, std::string("/jolt/ws")}) {
+            if (from.empty()) continue;
+            for (std::size_t at = 0; (at = output.find(from, at)) != std::string::npos; at += ws.size()) output.replace(at, from.size(), ws);
+        }
+        if (res.state == dist::pb::JobState::CANCELLED) {
+            ctx.Cancel();
+            return std::nullopt;
+        }
+        if (req.log_file) {
+            std::error_code ec;
+            fs::create_directories(req.log_file->parent_path(), ec);
+            std::ofstream(*req.log_file, std::ios::binary) << output;
+        }
+        auto line = [&](const char* state) {
+            std::string text = std::format("{} {} ({})\n", state, req.name, secondsText(static_cast<double>(res.run_ms) / 1000));
+            if (!output.empty()) text += output.ends_with('\n') ? output : output + "\n";
+            emit(0, text);
+        };
+        if (res.state != dist::pb::JobState::SUCCEEDED) {
+            if (!output.empty() || res.run_ms) line("failed");
+            std::string err = res.error.empty() ? std::format("{}: failed on the cluster", req.name) : res.error;
+            for (const auto& m : res.mismatch) err += std::format("\n  {}: {} on the client, {} on the worker", m.name, m.client, m.worker);
+            return err;
+        }
+        line("succeeded");
+        recordFingerprint(id, res.fingerprint);  // a compile's is known only now (IDENT-002)
+        // Held for the build, and read from the shared cache (DIST-001).
+        if (!sharedTree(res.fingerprint)) {
+            return std::format("{}: its artifact {} can't be read from the shared cache {}", req.name, ident::Hex(res.fingerprint), shared_->Url());
+        }
+        return createJobs(id);  // ADR-0004
     }
 
     // The shared cache of jolt.workspace's cache { url } (CACHE-002), with
@@ -1923,7 +2177,10 @@ private:
             };
             // The local cache first, then the shared cache, whose hit is
             // downloaded into the local cache (ENGINE-004, CACHE-002).
-            bool hit = fp.fingerprint && (cache_->Contains(ident::Hex(*fp.fingerprint)) || (shared_ && shared_->Fetch(*fp.fingerprint)));
+            // With --remote, only the shared cache (DIST-001): an artifact
+            // only the local cache holds is a miss, and a hit is held.
+            bool hit = fp.fingerprint && (remote_ ? sharedTree(*fp.fingerprint).has_value()
+                                                  : (cache_->Contains(ident::Hex(*fp.fingerprint)) || (shared_ && shared_->Fetch(*fp.fingerprint))));
             result(hit ? "hit" : "miss");
             if (!fp.unknown.empty() && !fp.unknown.contains(id)) {
                 std::lock_guard lock(mu_);
@@ -1947,7 +2204,7 @@ private:
             std::lock_guard lock(mu_);
             std::vector<JobId> producers;
             for (const auto& p : declared_.at(id).producers) producers.push_back(need(p));
-            ctx.HandOver(build_.Add(JobSpec{"job", declared_.at(id).req.name, producers, [this, id](JobContext&) -> JobError {
+            ctx.HandOver(build_.Add(JobSpec{"job", declared_.at(id).req.name, producers, [this, id](JobContext& jctx) -> JobError {
                 RunRequest req;
                 std::shared_ptr<dsl::DeclaredJob> job;
                 std::set<std::string> producers;
@@ -1968,6 +2225,9 @@ private:
                     std::lock_guard lock(logMu_);
                     started_[name] = std::chrono::steady_clock::now();
                 };
+                // With --remote, on the cluster, except jobs that create
+                // jobs from an artifact without a command (DIST-001).
+                if (remote_ && !cmake::native::IsImport(job->kind)) return runRemote(jctx, id, req);
                 RunResult r = executor_->Run(req);
                 if (r.error) return r.error;
                 recordFingerprint(id, r.fingerprint);  // a compile's is known only now

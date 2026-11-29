@@ -79,6 +79,17 @@ struct SessionOptions {
     // CACHE-002's timeout (10 s) and retry delay (30 s), and the renewal
     // interval of holds (30 s, domain/README.md); tests shorten them.
     std::optional<std::chrono::milliseconds> shared_timeout, shared_retry, shared_renew;
+    // jolt build --remote: executing jobs run on the cluster of
+    // jolt.workspace's scheduler (DIST-001, ENGINE-005), with the build's
+    // priority (--priority, -10 to 10).
+    bool remote = false;
+    int priority = 0;
+    // The waits between attempts to reach the scheduler (principles.md,
+    // Resilience) and how long it may take to answer; tests shorten them.
+    std::optional<std::vector<std::chrono::milliseconds>> remote_backoff;
+    std::optional<std::chrono::milliseconds> remote_timeout;
+    // Jolt's version, sent to the scheduler (DIST-001).
+    std::string jolt_version = "0.0.0-dev";
 };
 
 struct InstanceInfo {
