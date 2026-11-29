@@ -32,15 +32,15 @@ Feature: Grant a rule's jobs network access with use caps.network
 
   @SANDBOX-004-S03
   Scenario: A task passes the capability to a builtin rule in its use block
-    Given "app/Dockerfile" has "RUN wget http://example.com/x" and the task "app.image" has use rule.docker.build { use caps.network }
+    Given "app/Dockerfile" has "RUN wget http://example.com/x" and the task "app.image" has use rule.oci.build { use caps.network }
     When the user runs "jolt build app.image"
-    Then the docker.build job reaches example.com and the image is built
+    Then the oci.build job reaches example.com and the image is built
 
   @SANDBOX-004-S04
   Scenario: Granting the capability changes the job's fingerprint
     Given "jolt build app.image" succeeded without use caps.network
     When use caps.network is added to its use block and the user runs "jolt build app.image"
-    Then the docker.build job is not found in the cache and runs
+    Then the oci.build job is not found in the cache and runs
 
   @SANDBOX-004-S05
   Scenario: A job with network access is cached like any other

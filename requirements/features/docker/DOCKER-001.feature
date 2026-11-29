@@ -1,39 +1,39 @@
 @DOCKER-001
-Feature: Build a container image from a Dockerfile with rule.docker.build
+Feature: Build a container image from a Dockerfile with rule.oci.build
   As a developer who ships software as container images
-  I want images built from a Dockerfile inside Jolt's sandbox
+  I want images assembled by Jolt from a Dockerfile, without a container runtime
   So that an image is cached and rebuilt exactly when its inputs change
 
   Background:
-    Given the task "busybox" pulls "busybox:1.36" with rule.docker.pull (DOCKER-002)
+    Given the task "busybox" pulls "busybox:1.36" with rule.oci.pull (DOCKER-002)
     And "app/Dockerfile" contains "FROM busybox:1.36" and "COPY hello.sh /hello.sh"
     And "app/jolt.build" contains:
       """
       task app.image {
         requires = [busybox]
-        use rule.docker.build {
+        use rule.oci.build {
           tags = ["registry.example/app:1.0"]
         }
       }
       """
 
   @DOCKER-001-S01
-  Scenario: The image is built in the sandbox and published as an OCI archive
+  Scenario: Jolt assembles the image and publishes it as an OCI archive
     When the user runs "jolt build app.image"
-    Then one docker.build job runs buildah in its sandbox, without network
+    Then one oci.build job assembles the image from the layers of "busybox:1.36" and one layer holding "/hello.sh", and runs no command
     And the image artifact of "app.image" holds an OCI image archive tagged "registry.example/app:1.0", with its digest
 
   @DOCKER-001-S02
   Scenario: Building again with the same inputs finds the image in the cache
     Given "jolt build app.image" succeeded
     When the user runs "jolt build app.image" again
-    Then the docker.build job is found in the cache
+    Then the oci.build job is found in the cache
 
   @DOCKER-001-S03
   Scenario: Editing a file of the context builds the image again with another digest
     Given "jolt build app.image" succeeded
     When the user edits "app/hello.sh" and runs "jolt build app.image"
-    Then the docker.build job runs and the image's digest changes
+    Then the oci.build job runs and the image's digest changes
 
   @DOCKER-001-S04
   Scenario: The same inputs give the same digest
@@ -47,17 +47,11 @@ Feature: Build a container image from a Dockerfile with rule.docker.build
     When the user runs "jolt build app.image"
     Then the build fails with an error naming "alpine:3.20", "app/Dockerfile" line 1 and saying no dependency provides it
 
-  @DOCKER-001-S06
-  Scenario: A RUN step has no network
-    Given "app/Dockerfile" also has "RUN wget http://example.com/x"
-    When the user runs "jolt build app.image"
-    Then the docker.build job fails and its output shows that wget couldn't reach the network
-
   @DOCKER-001-S07
   Scenario: Build options reach the builder
     Given the use block of "app.image" also sets buildargs = { VERSION = "1.0" }, labels = { team = "infra" }, target = "runtime" and platform = "linux/arm64"
     When the user runs "jolt build app.image"
-    Then buildah runs with --build-arg VERSION=1.0, --label team=infra, --target runtime and --platform linux/arm64
+    Then the image is the stage "runtime", for linux/arm64, with the label team=infra, and ARG VERSION is 1.0 in the Dockerfile
 
   @DOCKER-001-S08
   Scenario: A compressed archive
@@ -73,7 +67,7 @@ Feature: Build a container image from a Dockerfile with rule.docker.build
 
   @DOCKER-001-S10
   Scenario: An image built by another task is a base image
-    Given the task "app.base" builds an image tagged "app-base:1" with rule.docker.build
+    Given the task "app.base" builds an image tagged "app-base:1" with rule.oci.build
     And "app/Dockerfile" line 1 is "FROM app-base:1" and "app.image" requires "app.base"
     When the user runs "jolt build app.image"
     Then the image of "app.image" is built on the image of "app.base"
@@ -84,9 +78,8 @@ Feature: Build a container image from a Dockerfile with rule.docker.build
     When the user runs "jolt build app.image"
     Then the image is built from that text, and "app/Dockerfile" isn't read
 
-  @DOCKER-001-S12
-  Scenario: A RUN step reaches the network when the use block grants caps.network
-    Given "app/Dockerfile" also has "RUN wget http://example.com/x"
-    And the use block of "app.image" also has use caps.network
+  @DOCKER-001-S13
+  Scenario: A RUN instruction is an evaluation error in this version
+    Given line 3 of "app/Dockerfile" is "RUN apk add curl"
     When the user runs "jolt build app.image"
-    Then the docker.build job reaches example.com and the image is built
+    Then the build fails with an evaluation error naming "app/Dockerfile" line 3 and saying RUN isn't supported

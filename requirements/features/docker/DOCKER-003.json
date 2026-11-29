@@ -1,20 +1,20 @@
 {
   "id": "DOCKER-003",
-  "title": "Push a container image to a registry with rule.docker.push, in every build that requests it",
+  "title": "Push a container image to a registry with rule.oci.push, in every build that requests it",
   "type": "functional",
   "priority": "medium",
   "status": "approved",
   "intent": "Release engineers and CI pipelines push the images a build produced as part of the same recipe, with the registry credentials of the machine, without the push ever being skipped by a cache hit.",
   "preconditions": [
-    "A task has use rule.docker.push (DSL-008) and requires a task that publishes an image artifact (DOCKER-001, DOCKER-002)."
+    "A task has use rule.oci.push (DSL-008) and requires a task that publishes an image artifact (DOCKER-001, DOCKER-002)."
   ],
   "rules": [
-    "rule.docker.push is a builtin rule shipped with Jolt, in the family docker (DSL-008). It declares refs (list<string>, default []): the references to push to, as <registry>/<repository>:<tag>; empty means the tags of each image.",
-    "It declares, for each image artifact of the task's direct dependencies (DSL-009), one job of the primitive job kind docker.push. Jolt itself performs the job: it uploads the image's blobs that the registry doesn't have yet and then its manifest, under each reference, over HTTPS with the OCI distribution API. No command runs and no job gets network access. Its line (ENGINE-006) names each reference and the image's digest.",
-    "A docker.push job is never looked up in a cache and never publishes an artifact: it runs in every build that needs it, after the job that produced its image, even when that job was found in the cache (ENGINE-004). Nothing a build reads depends on it.",
+    "rule.oci.push is a builtin rule shipped with Jolt, in the family oci (DSL-008). It declares refs (list<string>, default []): the references to push to, as <registry>/<repository>:<tag>; empty means the tags of each image.",
+    "It declares, for each image artifact of the task's direct dependencies (DSL-009), one job of the primitive job kind oci.push. Jolt itself performs the job: it uploads the image's blobs that the registry doesn't have yet and then its manifest, under each reference, over HTTPS with the OCI distribution API. No command runs and no job gets network access. Its line (ENGINE-006) names each reference and the image's digest.",
+    "A oci.push job is never looked up in a cache and never publishes an artifact: it runs in every build that needs it, after the job that produced its image, even when that job was found in the cache (ENGINE-004). Nothing a build reads depends on it.",
     "Credentials come from the Docker config file of the machine that runs the job: the file named by DOCKER_CONFIG/config.json, else ~/.docker/config.json; for each registry, its auths entry (auth as base64 user:password, or identitytoken). Credential helpers (credsStore, credHelpers) aren't run. Without an entry the requests are anonymous. Credentials never appear in fingerprints, logs, artifacts or Jolt's output.",
-    "In a distributed build docker.push jobs run like other jobs, on the client or a worker, with that machine's Docker config file, unless the task is local (DIST-006).",
-    "A task that uses rule.docker.push and requires no task with an image artifact is an evaluation error naming the task. A ref that isn't a valid <registry>/<repository>:<tag> is an evaluation error naming it and its location.",
+    "In a distributed build oci.push jobs run like other jobs, on the client or a worker, with that machine's Docker config file, unless the task is local (DIST-006).",
+    "A task that uses rule.oci.push and requires no task with an image artifact is an evaluation error naming the task. A ref that isn't a valid <registry>/<repository>:<tag> is an evaluation error naming it and its location.",
     "The job fails, naming the reference and the reason, when the registry can't be reached, refuses the credentials or answers with an error. The build failure policy applies (ENGINE-003)."
   ],
   "invariants": [
@@ -31,7 +31,7 @@
   "contracts": [],
   "decisions": [
     "ADR-0004",
-    "ADR-0017"
+    "ADR-0018"
   ],
   "verification": {
     "required": [

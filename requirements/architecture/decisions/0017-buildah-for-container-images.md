@@ -1,6 +1,6 @@
 # ADR-0017: Build container images with buildah inside the job's sandbox
 
-- **Status:** accepted
+- **Status:** superseded by ADR-0018
 - **Date:** 2026-11-29
 - **Requirements:** DOCKER-001, DOCKER-002, DOCKER-003, SANDBOX-001, DSL-015
 

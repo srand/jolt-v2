@@ -11,7 +11,7 @@ Feature: Keep a task's jobs on the client with local = true
       task app.push {
         local    = true
         requires = [app.image]
-        use rule.docker.push
+        use rule.oci.push
       }
       """
 
@@ -19,7 +19,7 @@ Feature: Keep a task's jobs on the client with local = true
   Scenario: A local task's jobs run on the client in a remote build
     When the user runs "jolt build --remote app.push"
     Then the jobs of "app.image" may run on workers
-    And the docker.push job of "app.push" runs on the client
+    And the oci.push job of "app.push" runs on the client
 
   @DIST-006-S02
   Scenario: local doesn't change fingerprints
