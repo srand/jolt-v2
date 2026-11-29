@@ -7,6 +7,7 @@
 #include "cli/inspect.hpp"
 #include "cli/scheduler.hpp"
 #include "cli/token.hpp"
+#include "cli/worker.hpp"
 #include "engine/session.hpp"
 #include "lsp/server.hpp"
 #include "sec/client.hpp"
@@ -318,6 +319,51 @@ int Main(std::vector<std::string> args, const std::filesystem::path& cwd, io::Wr
     schedulerCheck->Flags()->StringVar(&schConfig, "config", "", "the configuration file (default /etc/jolt/scheduler.conf)");
     schedulerCmd->AddCommand(schedulerCheck);
     root->AddCommand(schedulerCmd);
+
+    // jolt worker (DIST-002)
+    WorkerCliOptions wo;
+    string wkConfig, wkScheduler, wkCache, wkCa, wkTokenFile, wkCacheDir, wkCacheSize, wkCpus, wkMemory, wkId, wkNixStoreSize;
+    auto workerCmd = cmd::New({
+        .Use = "worker",
+        .Short = "Run a worker of the build cluster",
+        .Long = "Starts a worker from its configuration file, /etc/jolt/worker.conf or the file named with --config. "
+                "Command-line options override the file's settings of the same name. It registers with the scheduler, "
+                "runs the jobs it is assigned in the sandbox and publishes their artifacts to the shared cache. The "
+                "first SIGTERM or SIGINT lets its running jobs finish, then it deregisters and exits with 0; a second "
+                "stops them at once and it exits with 1.",
+        .Args = cmd::NoArgs,
+        .RunE = [&](cmd::Command& c, std::span<const string>) -> error {
+            auto opt = [&](const char* name, const string& v) -> std::optional<std::string> {
+                if (!c.Flags()->Changed(name)) return std::nullopt;
+                return std::string(v);
+            };
+            if (auto v = opt("config", wkConfig)) wo.config = *v;
+            wo.scheduler = opt("scheduler", wkScheduler);
+            wo.cache = opt("cache", wkCache);
+            wo.ca = opt("ca", wkCa);
+            wo.token_file = opt("token-file", wkTokenFile);
+            wo.cache_dir = opt("cache-dir", wkCacheDir);
+            wo.cache_size = opt("cache-size", wkCacheSize);
+            wo.cpus = opt("cpus", wkCpus);
+            wo.memory_threshold = opt("memory-threshold", wkMemory);
+            wo.id = opt("id", wkId);
+            wo.nix_store_size = opt("nix-store-size", wkNixStoreSize);
+            code = Worker(wo, err);
+            return nullptr;
+        },
+    });
+    workerCmd->Flags()->StringVar(&wkConfig, "config", "", "the configuration file (default /etc/jolt/worker.conf)");
+    workerCmd->Flags()->StringVar(&wkScheduler, "scheduler", "", "the scheduler's url, https://<host>[:<port>]");
+    workerCmd->Flags()->StringVar(&wkCache, "cache", "", "the shared cache's url, https://<host>[:<port>]");
+    workerCmd->Flags()->StringVar(&wkCa, "ca", "", "a PEM file of certificates trusted besides the OS's");
+    workerCmd->Flags()->StringVar(&wkTokenFile, "token-file", "", "the file that holds the worker token, unless JOLT_TOKEN is set");
+    workerCmd->Flags()->StringVar(&wkCacheDir, "cache-dir", "", "the local cache's directory");
+    workerCmd->Flags()->StringVar(&wkCacheSize, "cache-size", "", "the local cache's size limit, as 50 GiB");
+    workerCmd->Flags()->StringVar(&wkCpus, "cpus", "", "the CPU limit (default the logical CPUs)");
+    workerCmd->Flags()->StringVar(&wkMemory, "memory-threshold", "", "the memory threshold, as 4 GiB (default 10% of total RAM)");
+    workerCmd->Flags()->StringVar(&wkId, "id", "", "the worker id (default the host name)");
+    workerCmd->Flags()->StringVar(&wkNixStoreSize, "nix-store-size", "", "the Nix store size limit, as 50 GiB");
+    root->AddCommand(workerCmd);
 
     // jolt token (SEC-001)
     TokenOptions to;

@@ -1,0 +1,206 @@
+#include "dist/worker_job.hpp"
+
+#include <format>
+#include <functional>
+#include <map>
+#include <set>
+
+namespace jolt::dist {
+
+namespace {
+
+constexpr std::string_view systemPrefix = "system:";
+constexpr std::string_view syslibPrefix = "syslib.";
+
+// The pseudo-arguments after a job's arguments in its influences
+// (engine::Executor): where each step starts, and files written before it
+// runs.
+bool stepMarker(const ident::Arg& a) {
+    return a.size() == 1 && a[0].kind == ident::ArgPart::Kind::text && a[0].text.starts_with("\x01step ");
+}
+bool fileMarker(const ident::Arg& a, std::string& name, std::size_t& lines) {
+    if (a.size() != 1 || a[0].kind != ident::ArgPart::Kind::text || !a[0].text.starts_with("\x01file ")) return false;
+    std::string rest = a[0].text.substr(6);
+    auto space = rest.rfind(' ');
+    if (space == std::string::npos) return false;
+    name = rest.substr(0, space);
+    try {
+        lines = static_cast<std::size_t>(std::stoull(rest.substr(space + 1)));
+    } catch (...) {
+        return false;
+    }
+    return true;
+}
+
+}  // namespace
+
+std::variant<std::unique_ptr<WorkerJob>, std::string> PrepareJob(const Description& d, const std::string& toolchain_kind) {
+    auto w = std::make_unique<WorkerJob>();
+    const ident::JobInfluences& inf = d.influences;
+    engine::RunRequest& req = w->req;
+    dsl::DeclaredJob& job = w->job;
+
+    // Producers, by the hex of their fingerprints.
+    auto producer = [&](const ident::Digest& fp) {
+        std::string id = ident::Hex(fp);
+        req.producers.emplace(id, fp);
+        return id;
+    };
+    for (const auto& g : inf.generated) producer(g.producer);
+    for (const auto& a : inf.run) {
+        for (const auto& p : a) {
+            if (p.kind == ident::ArgPart::Kind::generated) producer(p.producer);
+        }
+    }
+    for (const auto& t : inf.tools) {
+        for (const auto& g : t.generated) producer(g.producer);
+    }
+    for (const auto& dep : d.execution.dependencies) producer(dep.producer);
+
+    // The configuration: its execution platform, its target, the
+    // toolchain's kind and the attributes the job read (DSL-005).
+    w->config.name = d.configuration;
+    w->config.exec_os = d.os;
+    w->config.exec_arch = d.arch;
+    for (const auto& [name, v] : inf.config_reads) w->config.attrs[name] = v;
+    w->config.attrs["os"] = dsl::Value::String(inf.target_os);
+    w->config.attrs["arch"] = dsl::Value::String(inf.target_arch);
+    w->config.attrs["toolchain"] = dsl::Value::String(toolchain_kind.empty() ? std::string("gcc") : toolchain_kind);
+
+    job.id = "worker#1";
+    job.kind = inf.kind;
+    job.file = d.task_instance;
+    job.outputs = inf.outputs;
+    ApplyExecution(d.execution, job, req);
+
+    // Every producer a value of the execution names must be one the worker
+    // knows.
+    std::optional<std::string> unknown;
+    std::function<void(const dsl::Value&)> check = [&](const dsl::Value& v) {
+        if (!v.producer.empty() && !req.producers.contains(v.producer)) unknown = v.producer;
+        for (const auto& s : v.segments) {
+            if (!s.producer.empty() && !req.producers.contains(s.producer)) unknown = s.producer;
+        }
+        for (const auto& i : v.items) check(i);
+        for (const auto& [_, e] : v.entries) check(e);
+    };
+    for (const auto& [_, tf] : req.tools) {
+        if (tf.program) check(*tf.program);
+        for (const auto& [__, v] : tf.programs) check(v);
+        for (const auto& v : tf.files) check(v);
+    }
+    auto checkEnv = [&](const std::vector<engine::ExportedEnv>& env) {
+        for (const auto& x : env) {
+            for (const auto& v : x.values) check(v);
+            for (const auto& v : x.root_files) check(v);
+        }
+    };
+    checkEnv(req.exported_env);
+    if (req.task_toolchain) {
+        check(req.task_toolchain->cc);
+        check(req.task_toolchain->cxx);
+        check(req.task_toolchain->ar);
+        if (req.task_toolchain->sysroot) check(*req.task_toolchain->sysroot);
+        checkEnv(req.task_toolchain->env);
+    }
+    for (const auto& [_, v] : job.fields) check(v);
+    if (unknown) {
+        return std::format("{}: the description names the producing job \"{}\", which the worker can't map to a fingerprint", d.name, *unknown);
+    }
+
+    // Inputs: for a compile, its source and then its candidate headers
+    // (IDENT-002); otherwise its workspace files and generated files,
+    // without those of the exported environment, which the executor adds.
+    std::multiset<std::pair<std::string, std::string>> exported;
+    for (const auto& x : req.exported_env) {
+        for (const auto& f : x.root_files) exported.insert({f.producer, f.text});
+    }
+    auto addGenerated = [&](const ident::GeneratedInput& g) {
+        std::string id = ident::Hex(g.producer);
+        if (auto it = exported.find({id, g.path}); it != exported.end()) {
+            exported.erase(it);
+            return;
+        }
+        job.inputs.push_back(dsl::Value::Generated(id, g.path));
+    };
+    if (inf.kind == "cxx.compile") {
+        if (!inf.inputs.empty()) job.inputs.push_back(dsl::Value::Path(inf.inputs.front().path));
+        else if (!inf.generated.empty()) job.inputs.push_back(dsl::Value::Generated(ident::Hex(inf.generated.front().producer), inf.generated.front().path));
+        for (const auto& key : inf.candidate_headers) {
+            auto colon = key.find(':');
+            if (colon != std::string::npos && req.producers.contains(key.substr(0, colon))) {
+                job.inputs.push_back(dsl::Value::Generated(key.substr(0, colon), key.substr(colon + 1)));
+            } else if (colon != std::string::npos) {
+                return std::format("{}: the candidate header \"{}\" names a producing job the worker can't map to a fingerprint", d.name, key);
+            } else {
+                job.inputs.push_back(dsl::Value::Path(key));
+            }
+        }
+    } else {
+        for (const auto& f : inf.inputs) job.inputs.push_back(dsl::Value::Path(f.path));
+        for (const auto& g : inf.generated) addGenerated(g);
+    }
+
+    // Arguments, then the steps' and files' pseudo-arguments.
+    std::size_t k = 0;
+    auto toValue = [&](const ident::Arg& a) {
+        dsl::Value v = dsl::Value::String("");
+        v.segments.clear();
+        for (const auto& p : a) {
+            switch (p.kind) {
+            case ident::ArgPart::Kind::text: v.segments.emplace_back(dsl::Segment::Kind::text, p.text); break;
+            case ident::ArgPart::Kind::placeholder: v.segments.emplace_back(dsl::Segment::Kind::placeholder, p.text); break;
+            case ident::ArgPart::Kind::path: v.segments.emplace_back(dsl::Segment::Kind::path, p.text); break;
+            case ident::ArgPart::Kind::generated: v.segments.emplace_back(dsl::Segment::Kind::path, p.text, ident::Hex(p.producer)); break;
+            }
+        }
+        return v;
+    };
+    for (; k < inf.run.size(); ++k) {
+        std::string name;
+        std::size_t lines = 0;
+        if (stepMarker(inf.run[k]) || fileMarker(inf.run[k], name, lines)) break;
+        job.run.push_back(toValue(inf.run[k]));
+    }
+    for (; k < inf.run.size(); ++k) {
+        std::string name;
+        std::size_t lines = 0;
+        if (stepMarker(inf.run[k])) continue;
+        if (!fileMarker(inf.run[k], name, lines)) return std::format("{}: the description's command has an argument after its steps", d.name);
+        std::vector<dsl::Value> text;
+        for (std::size_t l = 0; l < lines && k + 1 < inf.run.size(); ++l) text.push_back(toValue(inf.run[++k]));
+        job.files.emplace_back(name, std::move(text));
+    }
+
+    // Programs at fixed paths; host programs and system libraries come
+    // from the execution (DSL-015, CMAKE-001, DSL-018).
+    for (const auto& [name, _] : inf.hosts) {
+        if (name.starts_with(systemPrefix)) job.system_programs.push_back(name.substr(systemPrefix.size()));
+    }
+    (void)syslibPrefix;
+
+    req.job = &job;
+    req.config = &w->config;
+    req.name = d.name;
+    req.task = inf.task;
+    req.params = inf.params;
+    req.config_reads = inf.config_reads;
+    std::map<std::string, std::string> values;
+    for (const auto& [name, value] : inf.env) {
+        if (name.starts_with("export ")) continue;  // the exported environment's (DSL-016)
+        req.env.push_back(name);
+        values[name] = value;
+    }
+    req.env_values = std::move(values);
+    req.salt = inf.salt;
+    req.taint = inf.taint;
+    return w;
+}
+
+void StageDependency(engine::RunRequest& req, const DependencyArtifact& dep, const std::vector<std::string>& files) {
+    std::string id = ident::Hex(dep.producer);
+    req.producers.emplace(id, dep.producer);
+    for (const auto& f : files) req.staged[engine::StagedKey(id, f)] = dep.staged_at + "/" + f;
+}
+
+}  // namespace jolt::dist

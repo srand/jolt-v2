@@ -1,0 +1,887 @@
+#include "dist/worker.hpp"
+
+#include "cache/client.hpp"
+#include "cache/local.hpp"
+#include "dist/remote_store.hpp"
+#include "dist/server.hpp"
+#include "dist/stage.hpp"
+#include "dist/wire.hpp"
+#include "dist/worker_job.hpp"
+#include "engine/cpus.hpp"
+#include "engine/execute.hpp"
+#include "sandbox/sandbox.hpp"
+#include "sec/client.hpp"
+
+#include "scheduler_grpc.pb.hpp"
+
+#include <gopp/context.hpp>
+#include <gopp/fmt.hpp>
+#include <gopp/grpc.hpp>
+#include <gopp/runtime.hpp>
+#include <gopp/sync.hpp>
+#include <gopp/time.hpp>
+
+#include <atomic>
+#include <format>
+#include <fstream>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <random>
+#include <set>
+#include <sstream>
+
+#include <unistd.h>
+
+namespace jolt::dist {
+
+namespace fs = std::filesystem;
+using gopp::chan;
+using gopp::make_chan;
+using gopp::make_ptr;
+using gopp::ptr;
+namespace grpc = gopp::grpc;
+namespace codes = gopp::grpc::codes;
+namespace context = gopp::context;
+
+std::vector<std::chrono::milliseconds> DefaultBackoff() {
+    using namespace std::chrono_literals;
+    return {1s, 4s, 10s, 15s, 20s, 25s, 35s, 40s};
+}
+
+namespace {
+
+using WorkStream = grpc::BidiStreamingClient<pb::WorkerEvent, pb::WorkerCommand>;
+
+gopp::slice<gopp::byte> bytes(std::string_view s) {
+    gopp::slice<gopp::byte> out;
+    for (char c : s) out = gopp::append(std::move(out), static_cast<gopp::byte>(c));
+    return out;
+}
+gopp::slice<gopp::byte> bytes(const Digest& d) { return bytes(std::string_view(reinterpret_cast<const char*>(d.data()), d.size())); }
+std::string text(const gopp::slice<gopp::byte>& b) { return std::string(reinterpret_cast<const char*>(b.data()), b.size()); }
+template <class T>
+std::string str(const T& s) {
+    return std::string(s.view());
+}
+
+std::uint64_t millis(std::chrono::steady_clock::duration d) {
+    return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(d).count());
+}
+
+// MemTotal and MemAvailable of /proc/meminfo, in bytes.
+std::pair<std::uint64_t, std::uint64_t> memory() {
+    std::ifstream f("/proc/meminfo");
+    std::string key, unit;
+    std::uint64_t v = 0, total = 0, avail = 0;
+    while (f >> key >> v >> unit) {
+        if (key == "MemTotal:") total = v * 1024;
+        if (key == "MemAvailable:") avail = v * 1024;
+    }
+    return {total, avail};
+}
+
+std::string archName() {
+#if defined(__x86_64__) || defined(_M_X64)
+    return "amd64";
+#elif defined(__aarch64__) || defined(_M_ARM64)
+    return "arm64";
+#else
+    return "unknown";
+#endif
+}
+
+std::string osName() {
+#if defined(__linux__)
+    return "linux";
+#elif defined(__APPLE__)
+    return "macos";
+#else
+    return "windows";
+#endif
+}
+
+std::string keyOf(const pb::AttemptId& a) { return std::format("{}:{}:{}", text(a.BuildId), a.JobId, a.Attempt); }
+
+std::string randomSuffix() {
+    std::random_device rd;
+    return std::format("{:08x}", rd());
+}
+
+// An attempt the worker has: staging, running, or finished with a result
+// it hasn't been able to report yet.
+struct Attempt {
+    ptr<pb::AttemptId> id;
+    std::shared_ptr<sandbox::Cancel> cancel = std::make_shared<sandbox::Cancel>();
+    bool finished = false;  // its fiber is done
+    bool stopped = false;   // cancelled: it publishes and reports nothing more
+    std::optional<pb::WorkerEvent> unsent;  // its result, while the scheduler is unreachable
+};
+
+enum class Outcome { reconnect, fatal, done };
+
+class Worker {
+public:
+    Worker(const WorkerOptions& o, gopp::io::Writer& log, chan<bool> stops) : o_(o), log_(log), stops_(std::move(stops)) {
+        toolchains_ = o.toolchains;
+        if (o_.backoff.empty()) o_.backoff = DefaultBackoff();
+        if (!o_.identify) {
+            fs::path dir = o_.cache_dir;
+            o_.identify = [dir](const WorkerToolchain& t) { return IdentifyToolchain(ConfiguredToolchain{t.kind, t.path}, dir); };
+        }
+    }
+
+    int Run();
+
+private:
+    WorkerOptions o_;
+    gopp::io::Writer& log_;
+    chan<bool> stops_;
+
+    std::unique_ptr<cache::LocalCache> local_;
+    std::unique_ptr<cache::Client> cache_;
+    std::unique_ptr<DirStore> objects_;
+    std::unique_ptr<Stager> stager_;
+    std::unique_ptr<engine::CpuSlots> cpus_;
+    ptr<grpc::ClientConn> cc_;
+
+    gopp::sync::Mutex mu_;  // what follows
+    std::vector<WorkerToolchain> toolchains_;
+    std::map<std::string, Attempt> attempts_;
+    std::set<Digest> held_, reported_;
+    bool draining_ = false;
+    int stopRequests_ = 0;
+
+    gopp::sync::Mutex sendMu_;
+    ptr<WorkStream> stream_;  // while connected
+
+    chan<bool> jobDone_ = make_chan<bool>(1024);
+    gopp::sync::WaitGroup jobs_;
+
+    void say(const std::string& line) { gopp::fmt::Println(log_, "{}", line); }
+
+    // Sends on the current connection; false if there is none or it failed.
+    bool send(const pb::WorkerEvent& e) {
+        std::lock_guard g(sendMu_);
+        if (!stream_) return false;
+        if (auto err = stream_->Send(e)) {
+            stream_ = nullptr;
+            return false;
+        }
+        return true;
+    }
+
+    pb::WorkerEvent registration();
+    pb::WorkerEvent heartbeat();
+    void heldChanged() { send(heartbeat()); }
+    std::size_t running();
+
+    Outcome connect(int& code);
+    bool registered_ = false;  // the last connect registered
+    // A first or second request to stop. Whether the worker is done.
+    bool onStop(int& code);
+    void onCommand(const pb::WorkerCommand& c);
+
+    // An attempt's fiber.
+    void runAttempt(ptr<pb::Assign> a, std::string key);
+    // Reports an attempt's final event, now or once reconnected; nothing if
+    // it was stopped.
+    void finish(const std::string& key, std::optional<pb::WorkerEvent> e);
+    // A non-final event of a live attempt.
+    void report(const std::string& key, const pb::WorkerEvent& e) {
+        {
+            std::lock_guard g(mu_);
+            auto it = attempts_.find(key);
+            if (it == attempts_.end() || it->second.stopped) return;
+        }
+        send(e);
+    }
+    bool stopped(const std::string& key) {
+        std::lock_guard g(mu_);
+        auto it = attempts_.find(key);
+        return it == attempts_.end() || it->second.stopped;
+    }
+};
+
+pb::WorkerEvent Worker::registration() {
+    pb::WorkerEvent e;
+    auto& r = e.Register = make_ptr<pb::RegisterWorker>();
+    r->WorkerId = o_.id;
+    r->Platform = make_ptr<pb::Platform>();
+    r->Platform->Os = osName();
+    r->Platform->Arch = archName();
+    r->LogicalCpus = static_cast<gopp::uint32>(engine::LogicalCpus());
+    auto [total, avail] = memory();
+    r->TotalMemory = total;
+    r->CpuLimit = static_cast<gopp::uint32>(o_.cpus.value_or(0));
+    r->MemoryThreshold = o_.memory_threshold.value_or(total / 10);
+    r->FingerprintFormatVersion = static_cast<gopp::uint32>(ident::FormatVersion);
+    r->JoltVersion = o_.version;
+    r->HasNix = o_.has_nix;
+    for (const auto& p : o_.store_paths) r->StorePaths = gopp::append(std::move(r->StorePaths), gopp::string(p));
+    std::lock_guard g(mu_);
+    for (const auto& t : toolchains_) {
+        auto ot = make_ptr<pb::OfferedToolchain>();
+        ot->Kind = t.kind;
+        ot->Version = t.version;
+        ot->Path = t.path.string();
+        ot->Identity = bytes(t.identity);
+        r->Toolchains = gopp::append(std::move(r->Toolchains), ot);
+    }
+    for (const auto& [key, a] : attempts_) {
+        if (!a.stopped && (!a.finished || a.unsent)) r->InFlight = gopp::append(std::move(r->InFlight), a.id);
+    }
+    for (const auto& d : held_) r->Held = gopp::append(std::move(r->Held), bytes(d));
+    reported_ = held_;
+    return e;
+}
+
+pb::WorkerEvent Worker::heartbeat() {
+    pb::WorkerEvent e;
+    auto& h = e.Heartbeat = make_ptr<pb::Heartbeat>();
+    auto [total, avail] = memory();
+    std::uint64_t threshold = o_.memory_threshold.value_or(total / 10);
+    h->FreeMemory = avail > threshold ? avail - threshold : 0;
+    std::lock_guard g(mu_);
+    std::size_t busy = 0;
+    for (const auto& [_, a] : attempts_) busy += a.finished ? 0 : 1;
+    int limit = o_.cpus.value_or(engine::LogicalCpus());
+    h->FreeCpus = static_cast<gopp::uint32>(limit > static_cast<int>(busy) ? limit - static_cast<int>(busy) : 0);
+    for (const auto& d : held_) {
+        if (!reported_.contains(d)) h->Added = gopp::append(std::move(h->Added), bytes(d));
+    }
+    for (const auto& d : reported_) {
+        if (!held_.contains(d)) h->Removed = gopp::append(std::move(h->Removed), bytes(d));
+    }
+    reported_ = held_;
+    return e;
+}
+
+std::size_t Worker::running() {
+    std::lock_guard g(mu_);
+    std::size_t n = 0;
+    for (const auto& [_, a] : attempts_) n += a.finished ? 0 : 1;
+    return n;
+}
+
+void Worker::finish(const std::string& key, std::optional<pb::WorkerEvent> e) {
+    bool deliver = false;
+    {
+        std::lock_guard g(mu_);
+        auto it = attempts_.find(key);
+        if (it == attempts_.end()) return;
+        it->second.finished = true;
+        if (it->second.stopped || !e) {
+            attempts_.erase(it);
+        } else {
+            it->second.unsent = e;
+            deliver = true;
+        }
+    }
+    if (deliver && send(*e)) {
+        std::lock_guard g(mu_);
+        attempts_.erase(key);
+    }
+}
+
+void Worker::onCommand(const pb::WorkerCommand& c) {
+    if (c.Assign && c.Assign->Attempt) {
+        std::string key = keyOf(*c.Assign->Attempt);
+        bool refuse = false;
+        {
+            std::lock_guard g(mu_);
+            if (attempts_.contains(key)) return;
+            refuse = draining_;
+            Attempt a;
+            a.id = c.Assign->Attempt;
+            attempts_.emplace(key, std::move(a));
+        }
+        if (refuse) {
+            pb::WorkerEvent r;
+            r.Returned = make_ptr<pb::AttemptReturned>();
+            r.Returned->Attempt = c.Assign->Attempt;
+            r.Returned->Cause = std::format("worker {} is draining and takes no new jobs", o_.id);
+            finish(key, r);
+            return;
+        }
+        jobs_.Add(1);
+        auto assign = c.Assign;
+        gopp::go([this, assign, key] {
+            runAttempt(assign, key);
+            jobs_.Done();
+            jobDone_.send(true);
+        });
+        return;
+    }
+    if (c.Cancel && c.Cancel->Attempt) {
+        std::shared_ptr<sandbox::Cancel> cancel;
+        {
+            std::lock_guard g(mu_);
+            auto it = attempts_.find(keyOf(*c.Cancel->Attempt));
+            if (it == attempts_.end()) return;
+            it->second.stopped = true;
+            it->second.unsent.reset();
+            cancel = it->second.cancel;
+        }
+        cancel->Stop();
+    }
+}
+
+bool Worker::onStop(int& code) {
+    int n = 0;
+    {
+        std::lock_guard g(mu_);
+        n = ++stopRequests_;
+        draining_ = true;
+    }
+    if (n == 1) {
+        say(std::format("stopping: worker {} takes no new jobs and lets {} running jobs finish", o_.id, running()));
+        pb::WorkerEvent d;
+        d.Draining = make_ptr<pb::Draining>();
+        send(d);
+        return false;
+    }
+    // A second request: stop the running jobs at once; they publish
+    // nothing and return to ready (CACHE-INV-002).
+    say(std::format("stopping at once: worker {} stops its {} running jobs", o_.id, running()));
+    std::vector<std::pair<ptr<pb::AttemptId>, std::shared_ptr<sandbox::Cancel>>> live;
+    {
+        std::lock_guard g(mu_);
+        for (auto& [_, a] : attempts_) {
+            if (a.finished || a.stopped) continue;
+            a.stopped = true;
+            live.emplace_back(a.id, a.cancel);
+        }
+    }
+    for (const auto& [id, cancel] : live) {
+        cancel->Stop();
+        pb::WorkerEvent r;
+        r.Returned = make_ptr<pb::AttemptReturned>();
+        r.Returned->Attempt = id;
+        r.Returned->Cause = std::format("worker {} was stopped a second time", o_.id);
+        send(r);
+    }
+    jobs_.Wait();
+    code = 1;
+    return true;
+}
+
+Outcome Worker::connect(int& code) {
+    auto [ctx, cancel] = context::WithCancel(context::Background());
+    auto [stream, err] = pb::NewWorkersClient(cc_)->Work(ctx);
+    if (err) {
+        cancel();
+        say(std::format("the scheduler {} can't be reached: {}", o_.scheduler, err.Error().str()));
+        return Outcome::reconnect;
+    }
+    if (auto e = stream->Send(registration())) {
+        cancel();
+        say(std::format("the scheduler {} can't be reached: {}", o_.scheduler, e.Error().str()));
+        return Outcome::reconnect;
+    }
+    auto [first, rerr] = stream->Recv();
+    if (rerr || !first || !first->Registered) {
+        cancel();
+        auto s = grpc::status::Convert(rerr);
+        auto c = rerr ? s->Code() : codes::Internal;
+        std::string msg = rerr ? std::string(s->Message().view()) : std::string("no registration answer");
+        if (c == codes::FailedPrecondition || c == codes::Unimplemented || c == codes::Unauthenticated || c == codes::PermissionDenied) {
+            // Refused: another fingerprint format version or protocol, or
+            // its token (DIST-002, SEC-001).
+            if (c == codes::Unimplemented) {
+                msg = std::format("it speaks another version of contracts/scheduler.proto than this worker's Jolt {}", o_.version);
+            }
+            say(std::format("jolt worker: the scheduler {} refused worker {}: {}", o_.scheduler, o_.id, msg));
+            code = 1;
+            return Outcome::fatal;
+        }
+        say(std::format("the scheduler {} can't be reached: {}", o_.scheduler, msg));
+        return Outcome::reconnect;
+    }
+    registered_ = true;
+    std::uint32_t interval = first->Registered->HeartbeatIntervalMs;
+    if (interval == 0) interval = 10000;
+    say(std::format("worker {} registered with the scheduler {}", o_.id, o_.scheduler));
+    // Which attempts it still has are current; the others are dropped.
+    std::set<std::string> current;
+    for (const auto& a : first->Registered->Current) {
+        if (a) current.insert(keyOf(*a));
+    }
+    std::vector<pb::WorkerEvent> pending;
+    std::vector<std::shared_ptr<sandbox::Cancel>> drop;
+    {
+        std::lock_guard g(mu_);
+        for (auto it = attempts_.begin(); it != attempts_.end();) {
+            Attempt& a = it->second;
+            if (!current.contains(it->first) && !a.stopped) {
+                a.stopped = true;
+                drop.push_back(a.cancel);
+            }
+            if (a.stopped && a.finished) {
+                it = attempts_.erase(it);
+                continue;
+            }
+            if (a.unsent && !a.stopped) pending.push_back(*a.unsent);
+            ++it;
+        }
+    }
+    for (auto& c : drop) c->Stop();
+    {
+        std::lock_guard g(sendMu_);
+        stream_ = stream;
+    }
+    bool drainingNow = false;
+    {
+        std::lock_guard g(mu_);
+        drainingNow = draining_;
+    }
+    if (drainingNow) {
+        pb::WorkerEvent d;
+        d.Draining = make_ptr<pb::Draining>();
+        send(d);
+    }
+    for (const auto& e : pending) {
+        if (send(e)) {
+            std::lock_guard g(mu_);
+            for (auto it = attempts_.begin(); it != attempts_.end(); ++it) {
+                if (it->second.unsent && e.Result && it->second.unsent->Result && keyOf(*it->second.unsent->Result->Attempt) == keyOf(*e.Result->Attempt)) {
+                    attempts_.erase(it);
+                    break;
+                }
+                if (it->second.unsent && e.Returned && it->second.unsent->Returned &&
+                    keyOf(*it->second.unsent->Returned->Attempt) == keyOf(*e.Returned->Attempt)) {
+                    attempts_.erase(it);
+                    break;
+                }
+            }
+        }
+    }
+
+    auto cmds = make_chan<ptr<pb::WorkerCommand>>(64);
+    auto ended = make_chan<gopp::error>(1);
+    gopp::go([stream, cmds, ended] {
+        for (;;) {
+            auto [c, e] = stream->Recv();
+            if (e) {
+                ended.send(e);
+                return;
+            }
+            cmds.send(c);
+        }
+    });
+    auto ticker = gopp::time::NewTicker(gopp::time::Duration(std::chrono::milliseconds(interval)));
+    Outcome out = Outcome::reconnect;
+    bool over = false;
+    auto finishIfDrained = [&] {
+        bool d = false;
+        {
+            std::lock_guard g(mu_);
+            d = draining_ && stopRequests_ == 1;
+        }
+        if (!d || running() > 0) return;
+        // Every running job has finished and uploaded: deregister and exit.
+        {
+            std::lock_guard g(mu_);
+            for (const auto& [_, a] : attempts_) {
+                if (a.unsent) return;  // a result not reported yet
+            }
+        }
+        pb::WorkerEvent e;
+        e.Deregister = make_ptr<pb::Deregister>();
+        send(e);
+        {
+            std::lock_guard g(sendMu_);
+            if (stream_) stream_->CloseSend();
+            stream_ = nullptr;
+        }
+        say(std::format("worker {} deregistered", o_.id));
+        code = 0;
+        out = Outcome::done;
+        over = true;
+    };
+    finishIfDrained();
+    while (!over) {
+        gopp::select(gopp::recv(cmds, [&](ptr<pb::WorkerCommand> c) {
+                         if (c) onCommand(*c);
+                     }),
+                     gopp::recv(ended, [&](gopp::error e) {
+                         auto s = grpc::status::Convert(e);
+                         if (s->Code() == codes::FailedPrecondition) {
+                             // Another call registered this worker id (DIST-004): don't retry.
+                             say(std::format("jolt worker: the scheduler {} ended the call: {}", o_.scheduler, str(s->Message())));
+                             code = 1;
+                             out = Outcome::fatal;
+                         } else {
+                             say(std::format("lost the connection to the scheduler {}: {}", o_.scheduler, str(s->Message())));
+                         }
+                         over = true;
+                     }),
+                     gopp::recv(stops_, [&](bool) {
+                         if (onStop(code)) {
+                             out = Outcome::done;
+                             over = true;
+                         } else {
+                             finishIfDrained();
+                         }
+                     }),
+                     gopp::recv(jobDone_, [&](bool) { finishIfDrained(); }),
+                     gopp::recv(ticker->C, [&](gopp::time::Time) { send(heartbeat()); }));
+    }
+    ticker->Stop();
+    {
+        std::lock_guard g(sendMu_);
+        stream_ = nullptr;
+    }
+    cancel();
+    return out;
+}
+
+void Worker::runAttempt(ptr<pb::Assign> a, std::string key) {
+    const auto staging = std::chrono::steady_clock::now();
+    ptr<pb::AttemptId> id = a->Attempt;
+    auto returned = [&](std::string cause) {
+        pb::WorkerEvent r;
+        r.Returned = make_ptr<pb::AttemptReturned>();
+        r.Returned->Attempt = id;
+        r.Returned->Cause = cause;
+        finish(key, r);
+    };
+    auto failed = [&](std::string error, gopp::slice<ptr<pb::InfluenceDiff>> mismatch = {}) {
+        pb::WorkerEvent r;
+        r.Result = make_ptr<pb::AttemptResult>();
+        r.Result->Attempt = id;
+        r.Result->State = pb::JobState::FAILED;
+        r.Result->Error = error;
+        r.Result->Mismatch = mismatch;
+        r.Result->StagingMs = millis(std::chrono::steady_clock::now() - staging);
+        finish(key, r);
+    };
+    if (!a->Description) return failed("the assignment has no job description");
+    auto parsed = FromWire(*a->Description);
+    if (auto* e = std::get_if<std::string>(&parsed)) return failed(*e);
+    const Description d = std::get<Description>(std::move(parsed));
+    auto build = cache::BuildIdFromBytes(text(id->BuildId));
+    if (!build) return failed(std::format("{}: the build id isn't 16 bytes", d.name));
+
+    // Nix environments aren't prepared yet (DIST-005).
+    if (a->Description->NixEnvironment.size() > 0) {
+        pb::WorkerEvent u;
+        u.EnvironmentUnavailable = make_ptr<pb::EnvironmentUnavailable>();
+        u.EnvironmentUnavailable->Attempt = id;
+        u.EnvironmentUnavailable->Environment = a->Description->NixEnvironment;
+        u.EnvironmentUnavailable->Error = "this worker doesn't prepare Nix environments yet (DIST-005)";
+        return finish(key, u);
+    }
+
+    // The installed toolchain whose identity the job needs, still the one
+    // reported (DIST-002).
+    std::optional<WorkerToolchain> tc;
+    if (!d.execution.task_toolchain) {
+        WorkerToolchain reported;
+        bool found = false;
+        {
+            std::lock_guard g(mu_);
+            for (const auto& t : toolchains_) {
+                if (t.identity == d.influences.toolchain) {
+                    reported = t;
+                    found = true;
+                }
+            }
+        }
+        if (!found) return returned(std::format("worker {} has no toolchain of identity {}", o_.id, ident::Hex(d.influences.toolchain)));
+        auto now = o_.identify(reported);
+        if (auto* e = std::get_if<std::string>(&now)) return returned(std::format("the toolchain {}: {}", reported.path.string(), *e));
+        const WorkerToolchain& t = std::get<WorkerToolchain>(now);
+        if (t.identity != reported.identity) {
+            {
+                std::lock_guard g(mu_);
+                for (auto& x : toolchains_) {
+                    if (x.path == reported.path && x.kind == reported.kind) x = t;
+                }
+            }
+            say(std::format("toolchain {} {} {} changed identity: registering again", t.kind, t.version, t.path.string()));
+            send(registration());
+            return returned(std::format("the toolchain {} {} ({}) of worker {} changed", t.kind, t.version, t.path.string(), o_.id));
+        }
+        tc = t;
+    }
+
+    auto prepared = PrepareJob(d, tc ? tc->kind : std::string());
+    if (auto* e = std::get_if<std::string>(&prepared)) return failed(*e);
+    std::unique_ptr<WorkerJob> wj = std::move(std::get<std::unique_ptr<WorkerJob>>(prepared));
+
+    // ---- staging (DIST-003): the input tree and the dependency artifacts,
+    // by tree, into the local copies; the inputs placed read-only.
+    RemoteStore remote(*cache_, *build);
+    pb::FetchStats stats;
+    fs::path jobDir = o_.cache_dir / "worker" / "jobs" / std::format("{}-{}", ident::Hex(d.fingerprint).substr(0, 16), randomSuffix());
+    struct Cleanup {
+        fs::path p;
+        ~Cleanup() {
+            std::error_code e;
+            fs::remove_all(p, e);
+        }
+    } cleanup{jobDir};
+    fs::path ws = jobDir / "ws";
+    std::error_code ec;
+    fs::create_directories(ws, ec);
+    auto fetch = [&](const Digest& root) -> std::optional<std::string> {
+        FetchResult r = stager_->Fetch(root, remote);
+        stats.Bytes += r.fetched_bytes;
+        stats.Objects += r.fetched;
+        if (r.error) {
+            if (auto le = remote.LastError()) return std::format("{}: {}", *r.error, le->String());
+            return r.error;
+        }
+        {
+            std::lock_guard g(mu_);
+            held_.insert(root);
+        }
+        return std::nullopt;
+    };
+    if (d.execution.input_tree != Digest{}) {
+        if (auto e = fetch(d.execution.input_tree)) return returned(std::format("staging {} failed: {}", d.name, *e));
+        if (auto e = stager_->Place(d.execution.input_tree, ws)) return returned(std::format("staging {} failed: {}", d.name, *e));
+    }
+    for (const auto& dep : d.execution.dependencies) {
+        const std::string hex = ident::Hex(dep.producer);
+        std::vector<std::string> files;
+        if (!local_->Contains(hex)) {
+            auto m = cache_->GetArtifact(dep.producer);
+            if (auto* e = std::get_if<cache::CallError>(&m)) {
+                return returned(std::format("staging {} failed: the dependency artifact {} from the shared cache: {}", d.name, hex, e->String()));
+            }
+            const auto& manifest = std::get<cache::SharedArtifact>(m);
+            if (auto e = fetch(manifest.root)) return returned(std::format("staging {} failed: {}", d.name, *e));
+            fs::path tmp = jobDir / "dep" / hex;
+            if (auto e = stager_->Place(manifest.root, tmp)) return returned(std::format("staging {} failed: {}", d.name, *e));
+            std::string output;
+            if (manifest.output) {
+                if (auto e = cache_->ReadObject(manifest.output->digest, [&](std::string_view c) { output.append(c); })) {
+                    return returned(std::format("staging {} failed: the output of {}: {}", d.name, hex, e.String()));
+                }
+            }
+            for (const auto& f : manifest.files) files.push_back(f.path);
+            if (auto e = local_->Store(hex, tmp, files, output)) return returned(std::format("staging {} failed: {}", d.name, *e));
+        } else {
+            auto art = local_->Read(hex);
+            if (auto* e = std::get_if<std::string>(&art)) return returned(std::format("staging {} failed: {}", d.name, *e));
+            for (const auto& f : std::get<cache::Artifact>(art).files) files.push_back(f.path);
+        }
+        StageDependency(wj->req, dep, files);
+    }
+    stats.Ms = millis(std::chrono::steady_clock::now() - staging);
+    heldChanged();
+    if (stopped(key)) return finish(key, std::nullopt);
+
+    // ---- the fingerprint, recomputed from what was staged (ADR-0006).
+    std::string printed;
+    gopp::sync::Mutex printMu;
+    engine::Executor exec(
+        ws, *local_, *cpus_,
+        [](const std::string&, const std::string& name) -> std::optional<dsl::HostDef> {
+            // Host programs are found on the worker's PATH by name; their
+            // definitions' dirs aren't in the description.
+            static const dsl::Stmt empty{};
+            dsl::HostDef h;
+            h.name = name;
+            h.stmt = &empty;
+            return h;
+        },
+        [&](const std::string& line) {
+            std::lock_guard g(printMu);
+            printed += line;
+        });
+    exec.KeepIndexUnchanged();
+    if (tc) {
+        ident::ToolchainSpec spec = tc->spec;
+        exec.SetToolchainLookup([spec](const dsl::Config&) -> std::optional<std::variant<ident::ToolchainSpec, std::string>> { return spec; });
+    }
+    cache::Client* client = cache_.get();
+    std::vector<cache::NewIncludeRecord> records;
+    gopp::sync::Mutex recordsMu;
+    engine::RunRequest probe = wj->req;
+    probe.inspect = true;
+    probe.lookup_only = true;
+    engine::RunResult r0 = exec.Run(probe);
+    if (r0.error) return failed(*r0.error);
+    const Digest computed = d.is_compile && r0.base ? *r0.base : r0.fingerprint;
+    if (computed != d.fingerprint) {
+        auto mismatch = r0.influences ? Mismatch(d.influences, *r0.influences) : gopp::slice<ptr<pb::InfluenceDiff>>{};
+        std::string names;
+        for (const auto& m : mismatch) names += std::format("{}{}", names.empty() ? "" : ", ", str(m->Name));
+        return failed(std::format("{}: fingerprint mismatch on worker {}: {}", d.name, o_.id, names.empty() ? std::string("the fingerprints differ") : names),
+                      mismatch);
+    }
+
+    // ---- running (SANDBOX-001)
+    std::chrono::steady_clock::time_point started{};
+    engine::RunRequest req = wj->req;
+    req.cancel = [&] {
+        std::lock_guard g(mu_);
+        auto it = attempts_.find(key);
+        return it != attempts_.end() ? it->second.cancel : std::make_shared<sandbox::Cancel>();
+    }();
+    req.started = [&] {
+        started = std::chrono::steady_clock::now();
+        pb::WorkerEvent e;
+        e.Running = make_ptr<pb::AttemptRunning>();
+        e.Running->Attempt = id;
+        e.Running->Command = make_ptr<pb::CommandDetail>();
+        e.Running->Command->WorkspaceDir = ws.string();
+        e.Running->Fetched = make_ptr<pb::FetchStats>(stats);
+        report(key, e);
+    };
+    exec.SetSharedIncludeRecords(engine::Executor::SharedIncludeRecords{
+        .get =
+            [client](const Digest& base) {
+                std::vector<engine::Executor::SharedIncludeRecords::Record> out;
+                auto r = client->GetIncludeRecords(base);
+                if (auto* recs = std::get_if<std::vector<cache::SharedIncludeRecord>>(&r)) {
+                    for (const auto& rec : *recs) out.emplace_back(rec.id, rec.headers);
+                }
+                return out;
+            },
+        .matched = {},
+        .added =
+            [&](const std::string&, const Digest& base, const std::vector<ident::ReadHeader>& headers) {
+                std::lock_guard g(recordsMu);
+                records.push_back(cache::NewIncludeRecord{base, headers});
+            },
+    });
+    engine::RunResult res = exec.Run(req);
+    const auto ended = std::chrono::steady_clock::now();
+    if (stopped(key)) return finish(key, std::nullopt);  // cancelled: nothing is published (CACHE-INV-002)
+    auto output = [&](const std::string& data) {
+        if (data.empty()) return;
+        pb::WorkerEvent e;
+        e.Output = make_ptr<pb::AttemptOutput>();
+        e.Output->Attempt = id;
+        e.Output->Data = bytes(data);
+        report(key, e);
+    };
+    if (res.error) {
+        output(printed);
+        return failed(*res.error);
+    }
+    const std::string hex = ident::Hex(res.fingerprint);
+    {
+        pb::WorkerEvent e;
+        e.CommandSucceeded = make_ptr<pb::AttemptCommandSucceeded>();
+        e.CommandSucceeded->Attempt = id;
+        e.CommandSucceeded->Fingerprint = bytes(res.fingerprint);
+        report(key, e);
+    }
+    // ---- publishing (DIST-001, CACHE-002): the artifact, then a compile's
+    // include record.
+    auto art = local_->Read(hex);
+    if (auto* e = std::get_if<std::string>(&art)) return returned(std::format("the artifact of {} isn't in the local cache: {}", d.name, *e));
+    const cache::Artifact& artifact = std::get<cache::Artifact>(art);
+    output(artifact.output);
+    fs::path outDir = jobDir / "publish";
+    if (auto e = local_->Extract(hex, outDir)) return returned(std::format("the artifact of {} can't be read: {}", d.name, *e));
+    if (auto e = cache_->UploadArtifact(*build, res.fingerprint, outDir, artifact.files, artifact.output)) {
+        return returned(std::format("the upload of the artifact of {} to the shared cache {} failed: {}", d.name, o_.cache, e.String()));
+    }
+    if (!records.empty()) cache_->AddIncludeRecords(records);
+    auto published = cache_->GetArtifact(res.fingerprint);
+    if (auto* m = std::get_if<cache::SharedArtifact>(&published)) {
+        std::lock_guard g(mu_);
+        held_.insert(m->root);
+    }
+    heldChanged();
+    pb::WorkerEvent e;
+    e.Result = make_ptr<pb::AttemptResult>();
+    e.Result->Attempt = id;
+    e.Result->State = pb::JobState::SUCCEEDED;
+    e.Result->Fingerprint = bytes(res.fingerprint);
+    e.Result->RunMs = started == std::chrono::steady_clock::time_point{} ? 0 : millis(ended - started);
+    e.Result->StagingMs = stats.Ms;
+    finish(key, e);
+}
+
+int Worker::Run() {
+    auto why = o_.sandbox_unavailable ? o_.sandbox_unavailable() : sandbox::Unavailable();
+    if (why) {
+        say(std::format("jolt worker: the sandbox can't be set up, so worker {} doesn't register: {}", o_.id, *why));
+        return 1;
+    }
+    for (const auto& t : toolchains_) say(std::format("toolchain {} {} {}", t.kind, t.version, t.path.string()));
+    auto lc = cache::LocalCache::Open(o_.cache_dir, o_.cache_size);
+    if (auto* e = std::get_if<std::string>(&lc)) {
+        say(std::format("jolt worker: the local cache {}: {}", o_.cache_dir.string(), *e));
+        return 1;
+    }
+    local_ = std::move(std::get<std::unique_ptr<cache::LocalCache>>(lc));
+    auto cc = cache::Client::Dial({o_.cache, o_.ca_pem, o_.token, o_.cache_timeout});
+    if (auto* e = std::get_if<std::string>(&cc)) {
+        say(std::format("jolt worker: the shared cache {}: {}", o_.cache, *e));
+        return 1;
+    }
+    cache_ = std::move(std::get<std::unique_ptr<cache::Client>>(cc));
+    objects_ = std::make_unique<DirStore>(o_.cache_dir / "worker" / "objects");
+    stager_ = std::make_unique<Stager>(*objects_);
+    cpus_ = std::make_unique<engine::CpuSlots>(engine::CpuSlots::DefaultDir(), o_.cpus);
+
+    auto tlsConfig = sec::ClientTLS(o_.ca_pem);
+    if (auto* e = std::get_if<std::string>(&tlsConfig)) {
+        say(std::format("jolt worker: the ca: {}", *e));
+        return 1;
+    }
+    std::string target = o_.scheduler.substr(std::string_view("https://").size());
+    while (target.ends_with('/')) target.pop_back();
+    bool hasPort = target.starts_with("[") ? target.find("]:") != std::string::npos : target.find(':') != std::string::npos;
+    if (!hasPort) target += ":443";
+    auto [conn, err] = grpc::NewClient(target, {grpc::WithTransportCredentials(grpc::credentials::NewTLS(std::get<gopp::tls::Config>(tlsConfig))),
+                                                grpc::WithPerRPCCredentials(sec::BearerCredentials(o_.token)),
+                                                grpc::WithDefaultCallOptions_MaxCallRecvMsgSize(MaxMessageSize)});
+    if (err) {
+        say(std::format("jolt worker: the scheduler {}: {}", o_.scheduler, err.Error().str()));
+        return 1;
+    }
+    cc_ = conn;
+
+    std::size_t failures = 0;
+    int code = 0;
+    for (;;) {
+        registered_ = false;
+        Outcome out = connect(code);
+        if (out != Outcome::reconnect) break;
+        if (registered_) failures = 0;  // a successful attempt resets the count (principles.md)
+        // Reconnect with the backoff, running jobs meanwhile (DIST-002).
+        if (running() == 0) {
+            std::lock_guard g(mu_);
+            if (draining_) {
+                code = stopRequests_ > 1 ? 1 : 0;
+                break;
+            }
+        }
+        auto wait = o_.backoff[std::min(failures, o_.backoff.size() - 1)];
+        ++failures;
+        bool done = false;
+        auto timer = gopp::time::After(gopp::time::Duration(wait));
+        bool waiting = true;
+        while (waiting) {
+            gopp::select(gopp::recv(timer, [&](gopp::time::Time) { waiting = false; }), gopp::recv(jobDone_, [&](bool) {}),
+                         gopp::recv(stops_, [&](bool) {
+                             if (onStop(code)) {
+                                 done = true;
+                                 waiting = false;
+                             }
+                         }));
+        }
+        if (done) break;
+    }
+    jobs_.Wait();
+    cc_->Close();
+    return code;
+}
+
+}  // namespace
+
+int RunWorker(const WorkerOptions& o, gopp::io::Writer& log, chan<bool> stops) {
+    Worker w(o, log, std::move(stops));
+    return w.Run();
+}
+
+}  // namespace jolt::dist

@@ -1,0 +1,800 @@
+// jolt worker (DIST-002, DIST-003, DIST-001, ADR-0006): a real scheduler
+// (dist::RunScheduler, what jolt scheduler runs) and a real shared cache
+// (jolt cache serve's server) in process, a real worker started through
+// cli::Worker from its worker.conf, and a test client posing as a build
+// client over Builds.Build of contracts/scheduler.proto, which pushes its
+// jobs' inputs to the workspace object store and describes its jobs with
+// the local executor, as jolt build --remote does.
+#include "cache/client.hpp"
+#include "cache/testserver.hpp"
+#include "cli/worker.hpp"
+#include "dist/push.hpp"
+#include "dist/remote_store.hpp"
+#include "dist/serve.hpp"
+#include "dist/tree.hpp"
+#include "dist/wire.hpp"
+#include "dist/worker_config.hpp"
+#include "dist/worker_toolchains.hpp"
+#include "engine/execute.hpp"
+#include "sandbox/helper.hpp"
+#include "sec/client.hpp"
+#include "sec/testcert.hpp"
+#include "sec/token.hpp"
+
+#include "scheduler_grpc.pb.hpp"
+
+#include <gopp/context.hpp>
+#include <gopp/grpc.hpp>
+#include <gopp/net.hpp>
+#include <gopp/sync.hpp>
+#include <gopp/time.hpp>
+
+#include <gtest/gtest.h>
+
+#include <cstdlib>
+#include <filesystem>
+#include <format>
+#include <fstream>
+#include <sstream>
+
+#include <sys/stat.h>
+#include <unistd.h>
+
+using namespace jolt::dist;
+using namespace std::chrono_literals;
+namespace fs = std::filesystem;
+namespace certs = jolt::testing::certs;
+namespace grpc = gopp::grpc;
+namespace context = gopp::context;
+using gopp::make_chan;
+using gopp::make_ptr;
+using gopp::ptr;
+using jolt::dsl::Segment;
+using jolt::dsl::Value;
+using jolt::ident::Digest;
+using jolt::sec::Role;
+
+namespace {
+
+gopp::slice<gopp::byte> bytes(std::string_view s) {
+    gopp::slice<gopp::byte> out;
+    for (char c : s) out = gopp::append(std::move(out), static_cast<gopp::byte>(c));
+    return out;
+}
+std::string text(const gopp::slice<gopp::byte>& b) { return std::string(reinterpret_cast<const char*>(b.data()), b.size()); }
+bool contains(std::string_view s, std::string_view part) { return s.find(part) != std::string_view::npos; }
+
+// A log written by several fibers.
+struct Log : gopp::io::Writer {
+    gopp::sync::Mutex mu;
+    std::string data;
+    std::pair<gopp::isize, gopp::error> Write(std::span<const gopp::byte> p) override {
+        std::lock_guard g(mu);
+        data.append(reinterpret_cast<const char*>(p.data()), p.size());
+        return {static_cast<gopp::isize>(p.size()), nullptr};
+    }
+    std::string str() {
+        std::lock_guard g(mu);
+        return data;
+    }
+    bool has(std::string_view part) { return contains(str(), part); }
+    std::size_t count(std::string_view part) {
+        std::string s = str();
+        std::size_t n = 0;
+        for (std::size_t at = 0; (at = s.find(part, at)) != std::string::npos; at += part.size()) ++n;
+        return n;
+    }
+};
+
+bool eventually(const std::function<bool()>& pred, std::chrono::milliseconds limit = 30s) {
+    auto end = std::chrono::steady_clock::now() + limit;
+    while (std::chrono::steady_clock::now() < end) {
+        if (pred()) return true;
+        gopp::time::Sleep(20ms);
+    }
+    return pred();
+}
+
+std::string freeAddress() {
+    auto [ln, err] = gopp::net::Listen("tcp", "127.0.0.1:0");
+    std::string a(ln->Addr()->String().view());
+    ln->Close();
+    return a;
+}
+
+Value arg(std::vector<Segment> segments) {
+    Value v = Value::String("");
+    v.segments = std::move(segments);
+    return v;
+}
+Value txt(const std::string& s) { return arg({Segment(Segment::Kind::text, s)}); }
+Value outFile(const std::string& name) { return arg({Segment(Segment::Kind::placeholder, "out"), Segment(Segment::Kind::text, "/" + name)}); }
+Value wsPath(const std::string& p) { return arg({Segment(Segment::Kind::path, p)}); }
+
+using BuildStream = grpc::BidiStreamingClient<pb::ClientEvent, pb::BuildEvent>;
+
+// A build client over Builds.Build, with the events it received.
+struct BuildClient {
+    ptr<grpc::ClientConn> cc;
+    ptr<BuildStream> s;
+    context::CancelFunc cancel;
+    std::uint64_t seq = 0;
+    gopp::sync::Mutex mu;
+    std::vector<pb::BuildEvent> events;
+    gopp::chan<bool> done = make_chan<bool>(1);
+
+    BuildClient(const std::string& addr, const std::string& token) {
+        auto tlsConfig = jolt::sec::ClientTLS(certs::Ca1);
+        auto [c, err] = grpc::NewClient(addr, {grpc::WithTransportCredentials(grpc::credentials::NewTLS(std::get<gopp::tls::Config>(tlsConfig))),
+                                               grpc::WithPerRPCCredentials(jolt::sec::BearerCredentials(token))});
+        EXPECT_FALSE(err) << err;
+        cc = c;
+        auto [ctx, cl] = context::WithTimeout(context::Background(), 120s);
+        cancel = cl;
+        auto [stream, serr] = pb::NewBuildsClient(cc)->Build(ctx);
+        EXPECT_FALSE(serr) << serr;
+        s = stream;
+    }
+    ~BuildClient() {
+        cancel();
+        done.recv();
+        cc->Close();
+    }
+    void start() {
+        auto stream = s;
+        auto ch = done;
+        gopp::go([this, stream, ch] {
+            for (;;) {
+                auto [e, err] = stream->Recv();
+                if (err) break;
+                std::lock_guard g(mu);
+                events.push_back(*e);
+            }
+            ch.send(true);
+        });
+    }
+    gopp::error send(pb::ClientEvent e) {
+        e.Seq = ++seq;
+        return s->Send(e);
+    }
+    void open(const std::string& build) {
+        pb::ClientEvent e;
+        e.Open = make_ptr<pb::OpenBuild>();
+        e.Open->BuildId = bytes(build);
+        e.Open->FingerprintFormatVersion = jolt::ident::FormatVersion;
+        e.Open->JoltVersion = "0.1.0";
+        auto t = make_ptr<pb::ToolchainRequest>();
+        t->Configuration = "linux-amd64-gcc";
+        t->Platform = make_ptr<pb::Platform>();
+        t->Platform->Os = "linux";
+        t->Platform->Arch = "amd64";
+        t->Kind = "gcc";
+        e.Open->Toolchains = gopp::append(std::move(e.Open->Toolchains), t);
+        ASSERT_FALSE(send(e));
+        start();
+    }
+    // The identity the scheduler chose for gcc, once it knows one.
+    std::string identity() {
+        std::string id;
+        eventually([&] {
+            std::lock_guard g(mu);
+            for (const auto& e : events) {
+                if (e.Opened && e.Opened->Toolchains.size() > 0 && e.Opened->Toolchains[0]->Identity.size() > 0) id = text(e.Opened->Toolchains[0]->Identity);
+                if (e.Toolchain && e.Toolchain->Identity.size() > 0) id = text(e.Toolchain->Identity);
+            }
+            return !id.empty();
+        });
+        return id;
+    }
+    void submit(std::uint64_t id, const pb::JobDescription& d, std::vector<std::uint64_t> deps = {}) {
+        pb::ClientEvent e;
+        e.Jobs = make_ptr<pb::SubmitJobs>();
+        auto j = make_ptr<pb::ClusterJob>();
+        j->JobId = id;
+        for (auto dep : deps) j->Deps = gopp::append(std::move(j->Deps), dep);
+        j->InputsReady = true;
+        j->Description = make_ptr<pb::JobDescription>(d);
+        e.Jobs->Jobs = gopp::append(std::move(e.Jobs->Jobs), j);
+        ASSERT_FALSE(send(e));
+    }
+    std::optional<pb::JobFinished> finished(std::uint64_t job, std::chrono::milliseconds limit = 60s) {
+        std::optional<pb::JobFinished> out;
+        eventually(
+            [&] {
+                std::lock_guard g(mu);
+                for (const auto& e : events) {
+                    if (e.JobFinished && e.JobFinished->JobId == job) out = *e.JobFinished;
+                }
+                return out.has_value();
+            },
+            limit);
+        return out;
+    }
+    // The causes of the job's returns to ready.
+    std::vector<std::string> returns(std::uint64_t job) {
+        std::lock_guard g(mu);
+        std::vector<std::string> out;
+        for (const auto& e : events) {
+            if (e.JobState && e.JobState->JobId == job && e.JobState->State == pb::JobState::READY && !e.JobState->Cause.empty()) out.push_back(std::string(e.JobState->Cause.view()));
+        }
+        return out;
+    }
+    std::vector<std::string> workersOf(std::uint64_t job) {
+        std::lock_guard g(mu);
+        std::vector<std::string> out;
+        for (const auto& e : events) {
+            if (e.JobState && e.JobState->JobId == job && e.JobState->State == pb::JobState::RUNNING) out.push_back(std::string(e.JobState->WorkerId.view()));
+        }
+        return out;
+    }
+    bool running(std::uint64_t job) { return !workersOf(job).empty(); }
+    std::string output(std::uint64_t job) {
+        std::lock_guard g(mu);
+        std::string out;
+        for (const auto& e : events) {
+            if (e.JobOutput && e.JobOutput->JobId == job) out += text(e.JobOutput->Data);
+        }
+        return out;
+    }
+};
+
+// A worker started with cli::Worker.
+struct RunningWorker {
+    gopp::chan<gopp::os::Signal> signals = make_chan<gopp::os::Signal>(4);
+    gopp::chan<int> code = make_chan<int>(1);
+    std::shared_ptr<Log> log = std::make_shared<Log>();
+    std::shared_ptr<WorkerOptions> started = std::make_shared<WorkerOptions>();
+    bool waited = false;
+
+    void stop() { signals.send(gopp::os::Interrupt); }
+    int wait() {
+        waited = true;
+        return code.recv();
+    }
+};
+
+class WorkerTest : public ::testing::Test {
+protected:
+    fs::path base, ws;
+    std::unique_ptr<jolt::testing::TestCacheServer> cache;
+    std::string schedAddr;
+    gopp::chan<bool> schedStop;
+    gopp::chan<int> schedCode;
+    Log schedLog;
+    bool schedRunning = false;
+    std::string workerToken, ciToken;
+    std::filesystem::path gcc;
+    std::optional<WorkerToolchain> toolchain;
+    std::vector<std::shared_ptr<RunningWorker>> workers;
+    std::unique_ptr<jolt::cache::LocalCache> clientCache;
+    std::unique_ptr<jolt::engine::CpuSlots> clientCpus;
+
+    void SetUp() override {
+        const char* home = std::getenv("HOME");
+        base = fs::path(home ? home : ".") / ".cache" / "jolt-tests" /
+               ("worker-" + std::to_string(::getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
+        fs::remove_all(base);
+        fs::create_directories(base);
+        ws = base / "ws";
+        jolt::testing::HelperOnPath();
+        cache = std::make_unique<jolt::testing::TestCacheServer>(base / "cache");
+        cache->Start();
+        workerToken = cache->Token(Role::worker);
+        ciToken = cache->Token(Role::ci);
+        // The same tokens in the scheduler's token store (SEC-001).
+        jolt::sec::TokenStore store(base / "sched" / "token-store");
+        fs::create_directories(base / "sched");
+        ASSERT_TRUE(std::holds_alternative<jolt::sec::TokenInfo>(store.Import(Role::worker, workerToken)));
+        ASSERT_TRUE(std::holds_alternative<jolt::sec::TokenInfo>(store.Import(Role::ci, ciToken)));
+        std::ofstream(base / "sched" / "sched.pem") << certs::Leaf1;
+        std::ofstream(base / "sched" / "sched.key") << certs::LeafKey1;
+        std::ofstream(base / "ca.pem") << certs::Ca1;
+        std::ofstream(base / "token") << workerToken << "\n";
+        ::chmod((base / "token").c_str(), 0600);
+        auto g = jolt::testing::OnPath("gcc");
+        ASSERT_TRUE(g) << "no gcc on PATH";
+        gcc = *g;
+        auto lc = jolt::cache::LocalCache::Open(base / "client-cache");
+        clientCache = std::move(std::get<std::unique_ptr<jolt::cache::LocalCache>>(lc));
+        clientCpus = std::make_unique<jolt::engine::CpuSlots>(base / "client-cpus");
+    }
+
+    void TearDown() override {
+        for (auto& w : workers) {
+            if (w->waited) continue;
+            w->stop();
+            w->stop();
+            w->wait();
+        }
+        stopScheduler();
+        cache.reset();
+        std::error_code ec;
+        fs::remove_all(base, ec);
+    }
+
+    void startScheduler(std::uint32_t fingerprintFormatVersion = jolt::ident::FormatVersion) {
+        ServeSettings s;
+        if (schedAddr.empty()) schedAddr = freeAddress();
+        s.listen = schedAddr;
+        s.cert = (base / "sched" / "sched.pem").string();
+        s.key = (base / "sched" / "sched.key").string();
+        s.token_store = (base / "sched" / "token-store").string();
+        s.version = "0.1.0";
+        s.cluster.heartbeat_interval = 1s;
+        s.cluster.fingerprint_format_version = fingerprintFormatVersion;
+        schedStop = make_chan<bool>();
+        schedCode = make_chan<int>(1);
+        auto ready = make_chan<std::string>(1);
+        auto stop = schedStop;
+        auto code = schedCode;
+        Log* log = &schedLog;
+        gopp::go([s, log, stop, ready, code] { code.send(RunScheduler(s, *log, stop, [ready](const std::string& a) { ready.send(a); })); });
+        ASSERT_EQ(ready.recv(), schedAddr);
+        schedRunning = true;
+    }
+    void stopScheduler() {
+        if (!schedRunning) return;
+        schedStop.close();
+        schedCode.recv();
+        schedRunning = false;
+    }
+
+    // worker.conf with the scheduler, the cache, the ca, the token file, a
+    // local cache, and extra lines.
+    fs::path config(const std::string& extra, const std::string& name = "worker.conf") {
+        fs::path f = base / name;
+        std::ofstream(f) << std::format("worker {{\n  scheduler = \"https://{}\"\n  cache = \"{}\"\n  ca = \"ca.pem\"\n  token_file = \"token\"\n"
+                                        "  cache_dir = \"worker-cache\"\n  cpus = 4\n{}}}\n",
+                                        schedAddr, cache->Url(), extra);
+        return f;
+    }
+    std::string gccToolchain() { return std::format("  toolchain {{\n    kind = \"gcc\"\n    driver = \"{}\"\n  }}\n", gcc.string()); }
+
+    std::shared_ptr<RunningWorker> startWorker(const std::string& extra, jolt::cli::WorkerCliOptions o = {}) {
+        auto w = std::make_shared<RunningWorker>();
+        o.config = config(extra, std::format("worker{}.conf", workers.size()));
+        o.signals = w->signals;
+        o.env_token = std::optional<std::string>{};
+        if (o.backoff.empty()) o.backoff = {100ms};
+        if (!o.sandbox_unavailable) o.sandbox_unavailable = [] { return std::optional<std::string>{}; };
+        auto started = w->started;
+        auto prev = o.on_start;
+        o.on_start = [started, prev](const WorkerOptions& opts) {
+            *started = opts;
+            if (prev) prev(opts);
+        };
+        auto log = w->log;
+        auto code = w->code;
+        gopp::go([o, log, code] { code.send(jolt::cli::Worker(o, *log)); });
+        workers.push_back(w);
+        return w;
+    }
+
+    void write(const std::string& rel, const std::string& content) {
+        fs::create_directories((ws / rel).parent_path());
+        std::ofstream(ws / rel, std::ios::binary) << content;
+    }
+
+    // A job described as jolt build --remote describes it: fingerprinted by
+    // the local executor with the chosen toolchain identity, its input tree
+    // pushed to the workspace object store.
+    struct Described {
+        pb::JobDescription desc;
+        Digest fingerprint{};
+    };
+    Described describe(const std::string& name, const std::vector<std::string>& inputs, std::vector<Value> run, std::vector<std::string> outputs,
+                       std::vector<std::pair<Digest, std::string>> generated = {}, std::vector<DependencyArtifact> deps = {}) {
+        Described out;
+        jolt::dsl::DeclaredJob job;
+        job.id = "job#1";
+        job.kind = "job";
+        job.file = "lib/jolt.build";
+        for (const auto& p : inputs) job.inputs.push_back(Value::Path(p));
+        for (const auto& [fp, p] : generated) job.inputs.push_back(Value::Generated(jolt::ident::Hex(fp), p));
+        job.outputs = std::move(outputs);
+        job.run = std::move(run);
+        job.hosts = {"jolttest"};
+        job.resources.cpus = 1;
+        job.resources.timeout = 120;
+        jolt::dsl::Config cfg;
+        cfg.name = "linux-amd64-gcc";
+        cfg.attrs["os"] = Value::String("linux");
+        cfg.attrs["arch"] = Value::String("amd64");
+        cfg.attrs["toolchain"] = Value::String("gcc");
+        cfg.exec_os = "linux";
+        cfg.exec_arch = "amd64";
+        jolt::engine::RunRequest req;
+        req.job = &job;
+        req.config = &cfg;
+        req.name = name;
+        req.task = "lib";
+        req.task_dir = "lib";
+        for (const auto& [fp, _] : generated) req.producers[jolt::ident::Hex(fp)] = fp;
+        req.inspect = true;
+        req.lookup_only = true;
+        jolt::engine::Executor exec(
+            ws, *clientCache, *clientCpus,
+            [](const std::string&, const std::string& n) -> std::optional<jolt::dsl::HostDef> {
+                static const jolt::dsl::Stmt empty{};
+                jolt::dsl::HostDef h;
+                h.name = n;
+                h.stmt = &empty;
+                return h;
+            },
+            [](const std::string&) {});
+        exec.KeepIndexUnchanged();
+        auto spec = toolchain->spec;
+        exec.SetToolchainLookup([spec](const jolt::dsl::Config&) -> std::optional<std::variant<jolt::ident::ToolchainSpec, std::string>> { return spec; });
+        auto r = exec.Run(req);
+        EXPECT_FALSE(r.error) << *r.error;
+        EXPECT_TRUE(r.influences);
+        jolt::ident::DigestIndex index(base / "client-index");
+        auto t = InputTree(inputs, ws, index);
+        EXPECT_TRUE(std::holds_alternative<MerkleTree>(t));
+        MerkleTree tree = std::get<MerkleTree>(t);
+        auto c = jolt::cache::Client::Dial({cache->Url(), std::string(certs::Ca1), ciToken});
+        RemoteStore store(*std::get<std::unique_ptr<jolt::cache::Client>>(c), jolt::cache::NewBuildId());
+        auto pushed = Push({&tree}, store);
+        EXPECT_FALSE(pushed.error);
+        Description d;
+        d.name = name;
+        d.task_instance = "lib";
+        d.configuration = cfg.name;
+        d.os = "linux";
+        d.arch = "amd64";
+        d.fingerprint = r.fingerprint;
+        d.influences = *r.influences;
+        d.execution = ExecutionOf(req);
+        d.execution.input_tree = tree.root;
+        d.execution.dependencies = std::move(deps);
+        out.desc = ToWire(d);
+        out.fingerprint = r.fingerprint;
+        return out;
+    }
+
+    void identify() {
+        auto t = IdentifyToolchain(ConfiguredToolchain{"gcc", gcc}, base / "worker-cache");
+        ASSERT_TRUE(std::holds_alternative<WorkerToolchain>(t)) << std::get<std::string>(t);
+        toolchain = std::get<WorkerToolchain>(t);
+    }
+
+    bool sharedHas(const Digest& fp) {
+        auto r = cache->Store().GetArtifact(fp);
+        return std::holds_alternative<jolt::cache::SharedArtifact>(r);
+    }
+};
+
+std::string buildId(char c) { return std::string(16, c); }
+
+}  // namespace
+
+// ---------------------------------------------------------------- DIST-002
+
+TEST_F(WorkerTest, DIST002_S01_AWorkerDetectsAndReportsItsToolchains) {
+    // gcc and g++ under their names and with a version suffix, on PATH.
+    fs::path bin = base / "bin";
+    fs::create_directories(bin);
+    auto gxx = jolt::testing::OnPath("g++");
+    ASSERT_TRUE(gxx);
+    for (const char* n : {"gcc", "gcc-16"}) fs::create_symlink(gcc, bin / n);
+    for (const char* n : {"g++", "g++-16"}) fs::create_symlink(*gxx, bin / n);
+    auto found = DetectToolchains(bin.string());
+    ASSERT_EQ(found.size(), 2u);
+    EXPECT_EQ(found[0].driver, bin / "gcc");
+    EXPECT_EQ(found[1].driver, bin / "gcc-16");
+
+    startScheduler();
+    jolt::cli::WorkerCliOptions o;
+    o.path = bin.string();
+    auto w = startWorker("", o);
+    ASSERT_TRUE(eventually([&] { return schedLog.has("registered"); })) << schedLog.str() << w->log->str();
+    std::string out = w->log->str();
+    EXPECT_TRUE(contains(out, std::format("toolchain gcc {} {}", w->started->toolchains.at(0).version, (bin / "gcc").string()))) << out;
+    EXPECT_TRUE(contains(out, (bin / "gcc-16").string())) << out;
+    std::string sched = schedLog.str();
+    // Its identities, OS, architecture and CPUs reach the scheduler.
+    EXPECT_TRUE(contains(sched, (bin / "gcc").string())) << sched;
+    EXPECT_TRUE(contains(sched, (bin / "gcc-16").string())) << sched;
+    EXPECT_TRUE(contains(sched, "linux/amd64")) << sched;
+    EXPECT_TRUE(contains(sched, std::format("{} CPUs", jolt::engine::LogicalCpus()))) << sched;
+}
+
+TEST_F(WorkerTest, DIST002_S02_AConfiguredToolchainListReplacesDetection) {
+    startScheduler();
+    jolt::cli::WorkerCliOptions o;
+    o.path = "";  // nothing to detect
+    auto w = startWorker(gccToolchain(), o);
+    ASSERT_TRUE(eventually([&] { return schedLog.has("registered"); })) << w->log->str();
+    ASSERT_EQ(w->started->toolchains.size(), 1u);
+    EXPECT_EQ(w->started->toolchains[0].path, gcc);
+    EXPECT_TRUE(contains(schedLog.str(), "toolchains gcc")) << schedLog.str();
+}
+
+TEST_F(WorkerTest, DIST002_S03_CommandLineOptionsOverrideTheFile) {
+    startScheduler();
+    jolt::cli::WorkerCliOptions o;
+    o.cache_dir = (base / "scratch-jolt").string();
+    o.path = "";
+    auto w = startWorker(gccToolchain(), o);
+    ASSERT_TRUE(eventually([&] { return schedLog.has("registered"); })) << w->log->str();
+    EXPECT_EQ(w->started->cache_dir, base / "scratch-jolt");
+    EXPECT_TRUE(fs::is_directory(base / "scratch-jolt"));
+}
+
+TEST_F(WorkerTest, DIST002_S04_AnInvalidConfigurationStopsTheWorker) {
+    fs::path f = base / "worker.conf";
+    std::ofstream(f) << "worker {\n  scheduler = \"http://sched.example:9091\"\n  cache = \"https://cache.example\"\n  token_file = \"token\"\n}\n";
+    jolt::cli::WorkerCliOptions o;
+    o.config = f;
+    Log err;
+    EXPECT_NE(jolt::cli::Worker(o, err), 0);
+    std::string e = err.str();
+    EXPECT_TRUE(contains(e, f.string())) << e;
+    EXPECT_TRUE(contains(e, "http://sched.example:9091")) << e;
+    EXPECT_TRUE(contains(e, "https is required")) << e;
+
+    // An unknown setting, and no token, name the file and the setting.
+    std::ofstream(f) << "worker {\n  scheduler = \"https://s\"\n  cache = \"https://c\"\n  colour = \"red\"\n}\n";
+    Log err2;
+    EXPECT_NE(jolt::cli::Worker(o, err2), 0);
+    EXPECT_TRUE(contains(err2.str(), "unknown setting \"colour\"")) << err2.str();
+    std::ofstream(f) << "worker {\n  scheduler = \"https://s\"\n  cache = \"https://c\"\n}\n";
+    o.env_token = std::optional<std::string>{};
+    Log err3;
+    EXPECT_NE(jolt::cli::Worker(o, err3), 0);
+    EXPECT_TRUE(contains(err3.str(), f.string() + ": token_file is missing")) << err3.str();
+}
+
+TEST_F(WorkerTest, DIST002_S05_AWorkerWithoutAWorkingSandboxDoesntRegister) {
+    startScheduler();
+    jolt::cli::WorkerCliOptions o;
+    o.path = "";
+    o.sandbox_unavailable = [] { return std::optional<std::string>("user namespaces are disabled; set user.max_user_namespaces to a positive value"); };
+    auto w = startWorker(gccToolchain(), o);
+    EXPECT_EQ(w->wait(), 1);
+    EXPECT_TRUE(w->log->has("user namespaces are disabled; set user.max_user_namespaces")) << w->log->str();
+    EXPECT_FALSE(schedLog.has("registered")) << schedLog.str();
+}
+
+TEST_F(WorkerTest, DIST002_S09_AWorkerIsNamedByItsHostNameAcrossRestarts) {
+    char host[256] = {};
+    ::gethostname(host, sizeof(host) - 1);
+    startScheduler();
+    jolt::cli::WorkerCliOptions o;
+    o.path = "";
+    auto w = startWorker(gccToolchain(), o);
+    ASSERT_TRUE(eventually([&] { return schedLog.has(std::format("worker {} registered", host)); })) << schedLog.str();
+    w->stop();
+    EXPECT_EQ(w->wait(), 0);
+    EXPECT_TRUE(eventually([&] { return schedLog.has(std::format("worker {} deregistered", host)); })) << schedLog.str();
+    auto w2 = startWorker(gccToolchain(), o);
+    EXPECT_TRUE(eventually([&] { return schedLog.count(std::format("worker {} ", host)) >= 3 && w2->log->has("registered"); })) << schedLog.str();
+    EXPECT_EQ(w2->started->id, host);
+}
+
+TEST_F(WorkerTest, DIST002_S10_AConfiguredWorkerIdReplacesTheHostName) {
+    startScheduler();
+    jolt::cli::WorkerCliOptions o;
+    o.path = "";
+    startWorker(gccToolchain() + "  id = \"gpu-a\"\n", o);
+    EXPECT_TRUE(eventually([&] { return schedLog.has("worker gpu-a registered"); })) << schedLog.str();
+}
+
+TEST_F(WorkerTest, DIST002_S11_AWorkerWithAnotherFingerprintFormatVersionIsRefused) {
+    startScheduler(jolt::ident::FormatVersion + 1);
+    jolt::cli::WorkerCliOptions o;
+    o.path = "";
+    auto w = startWorker(gccToolchain(), o);
+    EXPECT_EQ(w->wait(), 1);
+    std::string out = w->log->str();
+    EXPECT_TRUE(contains(out, "https://" + schedAddr)) << out;
+    EXPECT_TRUE(contains(out, std::format("fingerprint format version {}", jolt::ident::FormatVersion + 1))) << out;
+    EXPECT_TRUE(contains(out, std::format("fingerprint format version {}", jolt::ident::FormatVersion))) << out;
+}
+
+// A job runs on the worker: staged from the shared cache by tree, run in
+// the sandbox, its output streamed, its artifact published under the
+// fingerprint the worker computed (DIST-001, DIST-003, CACHE-INV-004).
+TEST_F(WorkerTest, DIST001_AJobRunsOnTheWorkerAndItsArtifactIsPublished) {
+    identify();
+    startScheduler();
+    jolt::cli::WorkerCliOptions o;
+    o.path = "";
+    startWorker(gccToolchain() + "  id = \"w1\"\n", o);
+    ASSERT_TRUE(eventually([&] { return schedLog.has("worker w1 registered"); })) << schedLog.str();
+
+    BuildClient c(schedAddr, ciToken);
+    c.open(buildId('a'));
+    ASSERT_EQ(c.identity(), std::string(reinterpret_cast<const char*>(toolchain->identity.data()), 32));
+    write("lib/in.txt", "hello from the client\n");
+    auto job = describe("lib job out.txt", {"lib/in.txt"}, {txt("jolttest"), txt("__jolt-test"), txt("copy"), wsPath("lib/in.txt"), outFile("out.txt")},
+                        {"out.txt"});
+    c.submit(1, job.desc);
+    auto f = c.finished(1);
+    ASSERT_TRUE(f);
+    EXPECT_EQ(f->State, pb::JobState::SUCCEEDED) << std::string(f->Error.view());
+    EXPECT_EQ(text(f->Fingerprint), std::string(reinterpret_cast<const char*>(job.fingerprint.data()), 32));
+    EXPECT_EQ(std::string(f->WorkerId.view()), "w1");
+    ASSERT_TRUE(sharedHas(job.fingerprint));
+    // The artifact holds the job's output file.
+    auto client = jolt::cache::Client::Dial({cache->Url(), std::string(certs::Ca1), ciToken});
+    auto dl = std::get<std::unique_ptr<jolt::cache::Client>>(client)->DownloadArtifact(job.fingerprint, base / "downloaded");
+    ASSERT_TRUE(std::holds_alternative<jolt::cache::Client::Downloaded>(dl));
+    std::ifstream in(base / "downloaded" / "out.txt");
+    std::stringstream ss;
+    ss << in.rdbuf();
+    EXPECT_EQ(ss.str(), "hello from the client\n");
+}
+
+// A job whose description claims an influence the worker doesn't stage
+// fails with a fingerprint mismatch naming it, and publishes nothing
+// (ADR-0006, CACHE-INV-004).
+TEST_F(WorkerTest, ADR0006_AFingerprintMismatchFailsTheJobNamingTheInfluence) {
+    identify();
+    startScheduler();
+    jolt::cli::WorkerCliOptions o;
+    o.path = "";
+    startWorker(gccToolchain() + "  id = \"w1\"\n", o);
+    BuildClient c(schedAddr, ciToken);
+    c.open(buildId('m'));
+    c.identity();
+    write("lib/in.txt", "the real content\n");
+    auto job = describe("lib job out.txt", {"lib/in.txt"}, {txt("jolttest"), txt("__jolt-test"), txt("copy"), wsPath("lib/in.txt"), outFile("out.txt")},
+                        {"out.txt"});
+    // The client claims another content for its input.
+    auto inf = FromWire(*job.desc.Influences);
+    auto claimed = std::get<jolt::ident::JobInfluences>(inf);
+    claimed.inputs[0].content = jolt::ident::HashBytes("what the client had\n");
+    job.desc.Influences = make_ptr<pb::JobInfluences>(ToWire(claimed));
+    Digest fp = jolt::ident::Fingerprint(claimed);
+    job.desc.Fingerprint = bytes(std::string_view(reinterpret_cast<const char*>(fp.data()), fp.size()));
+    c.submit(1, job.desc);
+    auto f = c.finished(1);
+    ASSERT_TRUE(f);
+    EXPECT_EQ(f->State, pb::JobState::FAILED);
+    EXPECT_TRUE(contains(std::string(f->Error.view()), "fingerprint mismatch")) << std::string(f->Error.view());
+    ASSERT_GE(f->Mismatch.size(), 1u);
+    EXPECT_EQ(std::string(f->Mismatch[0]->Name.view()), "input lib/in.txt");
+    EXPECT_FALSE(sharedHas(fp));
+    EXPECT_FALSE(sharedHas(job.fingerprint));
+}
+
+// A job that reads another's artifact: staged on the same worker from its
+// local copy, its input from the dependency's tree (DIST-003, DIST-001).
+TEST_F(WorkerTest, DIST003_ADependentJobReadsItsDependencysArtifact) {
+    identify();
+    startScheduler();
+    jolt::cli::WorkerCliOptions o;
+    o.path = "";
+    startWorker(gccToolchain() + "  id = \"w1\"\n", o);
+    BuildClient c(schedAddr, ciToken);
+    c.open(buildId('d'));
+    c.identity();
+    write("lib/in.txt", "first\n");
+    auto a = describe("lib job a.txt", {"lib/in.txt"}, {txt("jolttest"), txt("__jolt-test"), txt("copy"), wsPath("lib/in.txt"), outFile("a.txt")}, {"a.txt"});
+    c.submit(1, a.desc);
+    std::string hex = jolt::ident::Hex(a.fingerprint);
+    DependencyArtifact dep{a.fingerprint, Digest{}, "linux-amd64-gcc/lib/a", 1};
+    auto b = describe("lib job b.txt", {}, {txt("jolttest"), txt("__jolt-test"), txt("copy"), arg({Segment(Segment::Kind::path, "a.txt", hex)}), outFile("b.txt")},
+                      {"b.txt"}, {{a.fingerprint, "a.txt"}}, {dep});
+    c.submit(2, b.desc, {1});
+    auto fa = c.finished(1);
+    ASSERT_TRUE(fa);
+    EXPECT_EQ(fa->State, pb::JobState::SUCCEEDED) << std::string(fa->Error.view());
+    auto fb = c.finished(2);
+    ASSERT_TRUE(fb);
+    EXPECT_EQ(fb->State, pb::JobState::SUCCEEDED) << std::string(fb->Error.view());
+    EXPECT_TRUE(sharedHas(b.fingerprint));
+}
+
+TEST_F(WorkerTest, DIST002_S06_AToolchainUpgradeIsNoticedBeforeTheNextJob) {
+    identify();
+    startScheduler();
+    // The first worker's gcc is "upgraded" after it registered: its identity
+    // now is another.
+    jolt::cli::WorkerCliOptions o;
+    o.path = "";
+    o.identify = [](const WorkerToolchain& t) -> std::variant<WorkerToolchain, std::string> {
+        WorkerToolchain n = t;
+        n.identity = jolt::ident::HashBytes("gcc after the upgrade");
+        return n;
+    };
+    startWorker(gccToolchain() + "  id = \"w1\"\n", o);
+    ASSERT_TRUE(eventually([&] { return schedLog.has("worker w1 registered"); })) << schedLog.str();
+    BuildClient c(schedAddr, ciToken);
+    c.open(buildId('u'));
+    c.identity();
+    write("lib/in.txt", "x\n");
+    auto job = describe("lib job out.txt", {"lib/in.txt"}, {txt("jolttest"), txt("__jolt-test"), txt("copy"), wsPath("lib/in.txt"), outFile("out.txt")},
+                        {"out.txt"});
+    c.submit(1, job.desc);
+    // It registers again with the new identity, and the job returns to ready.
+    ASSERT_TRUE(eventually([&] { return schedLog.has("worker w1 re-registered"); })) << schedLog.str();
+    ASSERT_TRUE(eventually([&] { return !c.returns(1).empty(); })) << schedLog.str();
+    EXPECT_TRUE(contains(c.returns(1)[0], "changed")) << c.returns(1)[0];
+    // A worker with the old identity runs it.
+    jolt::cli::WorkerCliOptions o2;
+    o2.path = "";
+    startWorker(gccToolchain() + "  id = \"w2\"\n", o2);
+    auto f = c.finished(1);
+    ASSERT_TRUE(f);
+    EXPECT_EQ(f->State, pb::JobState::SUCCEEDED) << std::string(f->Error.view());
+    EXPECT_EQ(std::string(f->WorkerId.view()), "w2");
+}
+
+TEST_F(WorkerTest, DIST002_S07_StoppingDrainsRunningJobs) {
+    identify();
+    startScheduler();
+    jolt::cli::WorkerCliOptions o;
+    o.path = "";
+    auto w = startWorker(gccToolchain() + "  id = \"w1\"\n", o);
+    BuildClient c(schedAddr, ciToken);
+    c.open(buildId('s'));
+    c.identity();
+    write("lib/in.txt", "x\n");
+    for (std::uint64_t j = 1; j <= 2; ++j) {
+        auto job = describe(std::format("lib job out{}.txt", j), {"lib/in.txt"},
+                            {txt("jolttest"), txt("__jolt-test"), txt("write"), txt("--sleep"), txt("2"), outFile(std::format("out{}.txt", j)), txt("done")},
+                            {std::format("out{}.txt", j)});
+        c.submit(j, job.desc);
+    }
+    ASSERT_TRUE(eventually([&] { return c.running(1) && c.running(2); })) << w->log->str();
+    w->stop();
+    // It takes no new jobs while it drains.
+    ASSERT_TRUE(eventually([&] { return schedLog.has("worker w1 draining"); })) << schedLog.str();
+    EXPECT_EQ(w->wait(), 0) << w->log->str();
+    for (std::uint64_t j = 1; j <= 2; ++j) {
+        auto f = c.finished(j, 1s);
+        ASSERT_TRUE(f) << j;
+        EXPECT_EQ(f->State, pb::JobState::SUCCEEDED) << std::string(f->Error.view());
+        EXPECT_TRUE(sharedHas(jolt::ident::Digest(*jolt::cache::DigestFromBytes(text(f->Fingerprint)))));
+    }
+    EXPECT_TRUE(eventually([&] { return schedLog.has("worker w1 deregistered"); })) << schedLog.str();
+}
+
+TEST_F(WorkerTest, DIST002_S08_ASecondStopRequestStopsAtOnce) {
+    identify();
+    startScheduler();
+    jolt::cli::WorkerCliOptions o;
+    o.path = "";
+    auto w = startWorker(gccToolchain() + "  id = \"w1\"\n", o);
+    BuildClient c(schedAddr, ciToken);
+    c.open(buildId('t'));
+    c.identity();
+    write("lib/in.txt", "x\n");
+    std::vector<Digest> fps;
+    for (std::uint64_t j = 1; j <= 2; ++j) {
+        auto job = describe(std::format("lib job out{}.txt", j), {"lib/in.txt"},
+                            {txt("jolttest"), txt("__jolt-test"), txt("write"), txt("--sleep"), txt("60"), outFile(std::format("out{}.txt", j)), txt("done")},
+                            {std::format("out{}.txt", j)});
+        fps.push_back(job.fingerprint);
+        c.submit(j, job.desc);
+    }
+    ASSERT_TRUE(eventually([&] { return c.running(1) && c.running(2); })) << w->log->str();
+    w->stop();
+    ASSERT_TRUE(eventually([&] { return schedLog.has("worker w1 draining"); })) << schedLog.str();
+    auto start = std::chrono::steady_clock::now();
+    w->stop();
+    EXPECT_EQ(w->wait(), 1) << w->log->str();
+    EXPECT_LT(std::chrono::steady_clock::now() - start, 20s);
+    // Both jobs return to ready on the scheduler and publish nothing.
+    for (std::uint64_t j = 1; j <= 2; ++j) {
+        ASSERT_TRUE(eventually([&] { return !c.returns(j).empty(); })) << j << schedLog.str();
+        EXPECT_TRUE(contains(c.returns(j)[0], "stopped a second time")) << c.returns(j)[0];
+    }
+    for (const auto& fp : fps) EXPECT_FALSE(sharedHas(fp));
+}
+
+// DIST-004: a worker whose scheduler restarts reconnects and registers
+// again; the job it was running is reported once it has reconnected.
+TEST_F(WorkerTest, DIST002_AWorkerReconnectsAfterTheSchedulerRestarts) {
+    startScheduler();
+    jolt::cli::WorkerCliOptions o;
+    o.path = "";
+    auto w = startWorker(gccToolchain() + "  id = \"w1\"\n", o);
+    ASSERT_TRUE(eventually([&] { return schedLog.has("worker w1 registered"); })) << schedLog.str();
+    stopScheduler();
+    ASSERT_TRUE(eventually([&] { return w->log->has("lost the connection"); })) << w->log->str();
+    startScheduler();
+    EXPECT_TRUE(eventually([&] { return w->log->count("worker w1 registered with") >= 2; })) << w->log->str();
+}
