@@ -739,5 +739,5 @@ TEST_F(GoogletestTest, CXX008_ATestJobsProgramIsLinkedFromTheLocalCacheNotCopied
     write("tests/jolt.build", unittests8);
     auto r = run({"unittests:parallel=true"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
-    EXPECT_EQ(ran(r, " googletest.test lib.tests Staging.TheProgramIsALinkToTheCachesFile").size(), 1u) << printed;
+    EXPECT_EQ(ran(r, " googletest.suite lib.tests Staging").size(), 1u) << printed;
 }
