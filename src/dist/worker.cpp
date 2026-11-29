@@ -407,7 +407,7 @@ Outcome Worker::connect(int& code) {
     for (const auto& a : first->Registered->Current) {
         if (a) current.insert(keyOf(*a));
     }
-    std::vector<pb::WorkerEvent> pending;
+    std::vector<std::pair<std::string, pb::WorkerEvent>> pending;
     std::vector<std::shared_ptr<sandbox::Cancel>> drop;
     {
         std::lock_guard g(mu_);
@@ -421,7 +421,7 @@ Outcome Worker::connect(int& code) {
                 it = attempts_.erase(it);
                 continue;
             }
-            if (a.unsent && !a.stopped) pending.push_back(*a.unsent);
+            if (a.unsent && !a.stopped) pending.emplace_back(it->first, *a.unsent);
             ++it;
         }
     }
@@ -440,20 +440,10 @@ Outcome Worker::connect(int& code) {
         d.Draining = make_ptr<pb::Draining>();
         send(d);
     }
-    for (const auto& e : pending) {
+    for (const auto& [key, e] : pending) {
         if (send(e)) {
             std::lock_guard g(mu_);
-            for (auto it = attempts_.begin(); it != attempts_.end(); ++it) {
-                if (it->second.unsent && e.Result && it->second.unsent->Result && keyOf(*it->second.unsent->Result->Attempt) == keyOf(*e.Result->Attempt)) {
-                    attempts_.erase(it);
-                    break;
-                }
-                if (it->second.unsent && e.Returned && it->second.unsent->Returned &&
-                    keyOf(*it->second.unsent->Returned->Attempt) == keyOf(*e.Returned->Attempt)) {
-                    attempts_.erase(it);
-                    break;
-                }
-            }
+            attempts_.erase(key);
         }
     }
 
@@ -722,8 +712,10 @@ void Worker::runAttempt(ptr<pb::Assign> a, std::string key) {
         auto it = attempts_.find(key);
         return it != attempts_.end() ? it->second.cancel : std::make_shared<sandbox::Cancel>();
     }();
+    bool runningSent = false;
     req.started = [&] {
         started = std::chrono::steady_clock::now();
+        runningSent = true;
         pb::WorkerEvent e;
         e.Running = make_ptr<pb::AttemptRunning>();
         e.Running->Attempt = id;
@@ -765,6 +757,8 @@ void Worker::runAttempt(ptr<pb::Assign> a, std::string key) {
         return failed(*res.error);
     }
     const std::string hex = ident::Hex(res.fingerprint);
+    // A local hit runs no command; it is running all the same (ENGINE-003).
+    if (!runningSent) req.started();
     {
         pb::WorkerEvent e;
         e.CommandSucceeded = make_ptr<pb::AttemptCommandSucceeded>();

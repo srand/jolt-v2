@@ -798,3 +798,58 @@ TEST_F(WorkerTest, DIST002_AWorkerReconnectsAfterTheSchedulerRestarts) {
     startScheduler();
     EXPECT_TRUE(eventually([&] { return w->log->count("worker w1 registered with") >= 2; })) << w->log->str();
 }
+
+// Workers report what they hold (DIST-003): a job whose input tree a
+// worker already holds goes to that worker rather than to an empty one.
+TEST_F(WorkerTest, DIST003_S04_AJobGoesToAFreeWorkerThatAlreadyHoldsItsData) {
+    identify();
+    startScheduler();
+    jolt::cli::WorkerCliOptions o;
+    o.path = "";
+    startWorker(gccToolchain() + "  id = \"w1\"\n", o);
+    ASSERT_TRUE(eventually([&] { return schedLog.has("worker w1 registered"); })) << schedLog.str();
+    BuildClient c(schedAddr, ciToken);
+    c.open(buildId('h'));
+    c.identity();
+    std::vector<std::string> inputs;
+    for (int k = 0; k < 20; ++k) {
+        inputs.push_back(std::format("net/include/h{}.h", k));
+        write(inputs.back(), std::string(1000, static_cast<char>('a' + k)));
+    }
+    auto first = describe("net job a.txt", inputs, {txt("jolttest"), txt("__jolt-test"), txt("copy"), wsPath("net/include/h0.h"), outFile("a.txt")}, {"a.txt"});
+    c.submit(1, first.desc);
+    auto f1 = c.finished(1);
+    ASSERT_TRUE(f1);
+    ASSERT_EQ(f1->State, pb::JobState::SUCCEEDED) << std::string(f1->Error.view());
+    // w2 registers, holding nothing; the next job with the same inputs goes
+    // to w1, which holds them.
+    startWorker(gccToolchain() + "  id = \"w2\"\n", o);
+    ASSERT_TRUE(eventually([&] { return schedLog.has("worker w2 registered"); })) << schedLog.str();
+    auto second = describe("net job b.txt", inputs, {txt("jolttest"), txt("__jolt-test"), txt("copy"), wsPath("net/include/h1.h"), outFile("b.txt")}, {"b.txt"});
+    c.submit(2, second.desc);
+    auto f2 = c.finished(2);
+    ASSERT_TRUE(f2);
+    EXPECT_EQ(f2->State, pb::JobState::SUCCEEDED) << std::string(f2->Error.view());
+    EXPECT_EQ(std::string(f2->WorkerId.view()), "w1");
+}
+
+// A worker that can't upload the artifact returns the job to ready, with a
+// cause naming the failed upload (DIST-001 S15).
+TEST_F(WorkerTest, DIST001_S15_AWorkerThatCantUploadReturnsTheJobToReady) {
+    identify();
+    startScheduler();
+    jolt::cli::WorkerCliOptions o;
+    o.path = "";
+    startWorker(gccToolchain() + "  id = \"w1\"\n", o);
+    BuildClient c(schedAddr, ciToken);
+    c.open(buildId('f'));
+    c.identity();
+    write("lib/in.txt", "x\n");
+    auto job = describe("lib job out.txt", {"lib/in.txt"},
+                        {txt("jolttest"), txt("__jolt-test"), txt("write"), txt("--sleep"), txt("2"), outFile("out.txt"), txt("done")}, {"out.txt"});
+    c.submit(1, job.desc);
+    ASSERT_TRUE(eventually([&] { return c.running(1); }));
+    cache->Stop();  // unreachable while the command runs
+    ASSERT_TRUE(eventually([&] { return !c.returns(1).empty(); }, 60s)) << schedLog.str();
+    EXPECT_TRUE(contains(c.returns(1)[0], "upload")) << c.returns(1)[0];
+}
