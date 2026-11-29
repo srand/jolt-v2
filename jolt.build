@@ -72,7 +72,7 @@ task jolt.verify {
   use rule.googletest.run {
     filter = filter
     brief  = true
-    hosts  = ["sh", "nix-store"]
+    hosts  = ["sh", "nix-store", "cmake", "ninja", "make", "meson", "python3"]
   }
   # Some tests run jobs side by side.
   resources googletest.run {
