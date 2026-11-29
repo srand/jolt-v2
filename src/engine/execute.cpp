@@ -1126,6 +1126,19 @@ RunResult Executor::run(const RunRequest& req, const fs::path& root) {
                 break;
             }
         }
+        // Then the shared cache's (IDENT-002).
+        if (!matched && !req.inspect && shared_.get) {
+            for (const auto& [id, headers] : shared_.get(base)) {
+                bool all = true;
+                for (const auto& h : headers) {
+                    if (contentNow(h.path) != std::optional(h.hash)) all = false;
+                }
+                if (!all) continue;
+                matched = headers;
+                if (shared_.matched) shared_.matched(ident::CompileFingerprint(base, headers), base, id);
+                break;
+            }
+        }
         if (matched) {
             if (req.inspect) res.include_record = *matched;
             else cache_.MatchedIncludeRecord(fp, *matched);
@@ -1763,6 +1776,7 @@ RunResult Executor::run(const RunRequest& req, const fs::path& root) {
         std::set<std::string> seen;
         std::erase_if(files, [&](const std::string& f) { return !seen.insert(f).second; });
     }
+    std::optional<cache::LocalCache::IncludeRecord> added;  // for the shared cache, once stored
     if (depfileEdge) {
         // The candidate headers its depfile lists give its fingerprint and a
         // new include record (CMAKE-002, IDENT-002): files of the source
@@ -1783,6 +1797,7 @@ RunResult Executor::run(const RunRequest& req, const fs::path& root) {
         }
         std::sort(record.begin(), record.end(), [](const ident::ReadHeader& a, const ident::ReadHeader& b) { return a.path < b.path; });
         cache_.AddIncludeRecord(ident::Hex(base), record);
+        added = record;
         res.fingerprint = ident::CompileFingerprint(base, record);
         fp = ident::Hex(res.fingerprint);
     } else if (compile) {
@@ -1811,6 +1826,7 @@ RunResult Executor::run(const RunRequest& req, const fs::path& root) {
         }
         std::sort(record.begin(), record.end(), [](const ident::ReadHeader& a, const ident::ReadHeader& b) { return a.path < b.path; });
         cache_.AddIncludeRecord(ident::Hex(base), record);
+        added = record;
         res.fingerprint = ident::CompileFingerprint(base, record);
         fp = ident::Hex(res.fingerprint);
     }
@@ -1818,6 +1834,7 @@ RunResult Executor::run(const RunRequest& req, const fs::path& root) {
         res.error = std::format("{}: {}", req.name, *e);
         return res;
     }
+    if (added && shared_.added && req.taint.empty()) shared_.added(req.name, base, *added);
     print_(report("succeeded", req.name, took, r.output));
     return res;
 }

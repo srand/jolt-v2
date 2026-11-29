@@ -8,11 +8,13 @@
 #include "dsl/task.hpp"
 #include "dsl/workspace.hpp"
 #include "cache/local.hpp"
+#include "cache/remote.hpp"
 #include "cxx/googletest.hpp"
 #include "cxx/modules.hpp"
 #include "cxx/primitives.hpp"
 #include "engine/discover.hpp"
 #include "engine/execute.hpp"
+#include "sec/client.hpp"
 
 #include <gopp/sync.hpp>
 #include <gopp/runtime.hpp>
@@ -268,6 +270,7 @@ public:
         if (inspect_) executor_->KeepIndexUnchanged();  // ENGINE-009
         executor_->SetHttp(opts_.http);                   // DOWNLOAD-001
         if (opts_.logs && !inspect_ && !list_) openLog();
+        if (!inspect_ && !list_ && opts_.run_jobs && settings_.cache_url) openSharedCache();
         // .jolt/out holds only the requested artifacts of this build (ENGINE-004).
         if (!inspect_ && !list_) {
             std::error_code ec;
@@ -317,6 +320,9 @@ public:
             });
         }
         res.report = build_.Run();
+        // The client exits only once its uploads have finished, and the
+        // build's holds go with it (CACHE-002).
+        if (shared_) shared_->Finish();
         if (opts_.status) {
             done->store(true);
             ticker->Wait();
@@ -439,6 +445,8 @@ private:
     const SessionOptions& opts_;
     Build build_;
     std::unique_ptr<cache::LocalCache> cache_;
+    // The shared cache that jolt.workspace names, if any (CACHE-002).
+    std::unique_ptr<cache::SharedCache> shared_;
     std::unique_ptr<CpuSlots> cpus_;
     std::unique_ptr<Executor> executor_;
     fs::path root_;
@@ -766,6 +774,56 @@ private:
         std::lock_guard lock(mu_);
         stopped_ = true;
         changed_.Broadcast();
+    }
+
+    // The shared cache of jolt.workspace's cache { url } (CACHE-002), with
+    // the workspace's ca and the token of JOLT_TOKEN or the token file
+    // (SEC-001). A ca or token file that can't be used makes it unreachable
+    // for the build, with a warning, as a missing token does.
+    void openSharedCache() {
+        cache::SharedCacheOptions o;
+        o.url = *settings_.cache_url;
+        if (settings_.ca) {
+            fs::path ca = root_ / *settings_.ca;
+            std::ifstream in(ca, std::ios::binary);
+            std::stringstream ss;
+            ss << in.rdbuf();
+            if (!in) o.problem = std::format("can't read the ca {}", ca.string());
+            else o.ca_pem = ss.str();
+        }
+        sec::TokenSource src;
+        if (opts_.token) {
+            src.env = opts_.token->env;
+            src.file = opts_.token->file;
+        } else {
+            src = sec::TokenSource::FromEnvironment();
+        }
+        auto token = sec::LoadToken(src);
+        if (auto* e = std::get_if<sec::TokenError>(&token)) {
+            if (!o.problem) o.problem = e->message;
+        } else {
+            o.token = std::get<std::optional<std::string>>(token);
+        }
+        o.local = cache_.get();
+        o.print = [this](const std::string& text) { emit(0, text); };
+        if (opts_.shared_timeout) o.timeout = *opts_.shared_timeout;
+        if (opts_.shared_retry) o.retry = *opts_.shared_retry;
+        if (opts_.shared_renew) o.renew = *opts_.shared_renew;
+        shared_ = cache::SharedCache::Open(std::move(o));
+        shared_->debug = [this](const std::string& line) { emit(2, line + "\n"); };
+        // Include records too (IDENT-002).
+        cache::SharedCache* s = shared_.get();
+        Executor::SharedIncludeRecords records;
+        records.get = [s](const ident::Digest& base) {
+            std::vector<Executor::SharedIncludeRecords::Record> out;
+            for (auto& r : s->IncludeRecords(base)) out.emplace_back(r.id, std::move(r.headers));
+            return out;
+        };
+        records.matched = [s](const ident::Digest& fp, const ident::Digest& base, const ident::Digest& id) { s->Matched(fp, base, id); };
+        records.added = [s](const std::string& job, const ident::Digest& base, const std::vector<ident::ReadHeader>& headers) {
+            s->UploadIncludeRecord(job, base, headers);
+        };
+        executor_->SetSharedIncludeRecords(std::move(records));
     }
 
     SessionResult early(int code, std::string err) {
@@ -1852,8 +1910,10 @@ private:
                 std::lock_guard lock(logMu_);
                 lookupResults_[ctx.self()] = r;
             };
-            if (fp.fingerprint && cache_->Contains(ident::Hex(*fp.fingerprint))) result("hit");
-            else result("miss");
+            // The local cache first, then the shared cache, whose hit is
+            // downloaded into the local cache (ENGINE-004, CACHE-002).
+            bool hit = fp.fingerprint && (cache_->Contains(ident::Hex(*fp.fingerprint)) || (shared_ && shared_->Fetch(*fp.fingerprint)));
+            result(hit ? "hit" : "miss");
             if (!fp.unknown.empty() && !fp.unknown.contains(id)) {
                 std::lock_guard lock(mu_);
                 std::vector<JobId> first;
@@ -1861,7 +1921,7 @@ private:
                 ctx.HandOver(addLookup(id, std::move(first)));
                 return std::nullopt;
             }
-            if (fp.fingerprint && cache_->Has(ident::Hex(*fp.fingerprint))) {
+            if (hit && cache_->Has(ident::Hex(*fp.fingerprint))) {
                 // A single job that hits says so (ENGINE-010).
                 bool announce;
                 std::string name;
@@ -1900,6 +1960,9 @@ private:
                 RunResult r = executor_->Run(req);
                 if (r.error) return r.error;
                 recordFingerprint(id, r.fingerprint);  // a compile's is known only now
+                // Its artifact goes to the shared cache in the background,
+                // unless forced (CACHE-002, ENGINE-007).
+                if (shared_ && !r.hit && req.taint.empty()) shared_->Upload(req.name, r.fingerprint);
                 return createJobs(id);                 // ADR-0004
             }}));
             return std::nullopt;

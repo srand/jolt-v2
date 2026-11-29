@@ -69,6 +69,16 @@ struct SessionOptions {
     // How http jobs send their requests (DOWNLOAD-001); tests give a
     // transport that trusts their server.
     download::Options http;
+    // Where the shared cache's token comes from (SEC-001): JOLT_TOKEN's
+    // value, if set, and the token file. From the environment if unset.
+    struct TokenSource {
+        std::optional<std::string> env;
+        std::filesystem::path file;
+    };
+    std::optional<TokenSource> token;
+    // CACHE-002's timeout (10 s) and retry delay (30 s), and the renewal
+    // interval of holds (30 s, domain/README.md); tests shorten them.
+    std::optional<std::chrono::milliseconds> shared_timeout, shared_retry, shared_renew;
 };
 
 struct InstanceInfo {

@@ -151,6 +151,18 @@ public:
     // transport that trusts their server.
     void SetHttp(download::Options o) { http_ = std::move(o); }
 
+    // The shared cache's include records (IDENT-002, CACHE-002): get gives
+    // a base fingerprint's records (id and headers), tried after the local
+    // cache's; matched is told which one gave a compile's fingerprint; added
+    // is given the record of a compile that ran and succeeded, unless forced.
+    struct SharedIncludeRecords {
+        using Record = std::pair<ident::Digest, std::vector<ident::ReadHeader>>;
+        std::function<std::vector<Record>(const ident::Digest& base)> get;
+        std::function<void(const ident::Digest& fingerprint, const ident::Digest& base, const ident::Digest& id)> matched;
+        std::function<void(const std::string& job, const ident::Digest& base, const std::vector<ident::ReadHeader>& headers)> added;
+    };
+    void SetSharedIncludeRecords(SharedIncludeRecords s) { shared_ = std::move(s); }
+
     // Runs or looks up a job; one of an included workspace's tasks with its
     // paths relative to that workspace's root (Relocate, DSL-022).
     RunResult Run(const RunRequest& req);
@@ -192,6 +204,7 @@ private:
     ident::DigestIndex index_;  // the hashes of input, header, host program and library files
     bool save_index_ = true;
     download::Options http_;
+    SharedIncludeRecords shared_;
     // Run, with the request's paths relative to root.
     RunResult run(const RunRequest& req, const std::filesystem::path& root);
     // An http job, which runs no command (DOWNLOAD-001).
