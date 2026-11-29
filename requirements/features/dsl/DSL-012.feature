@@ -54,15 +54,16 @@ Feature: Set values for specific source files
 
   @DSL-012-S06
   Scenario: Only per_file params can be set per file
-    Given rule.cxx.library declares "linkflags" without per_file
-    And "net/jolt.build" contains file "src/a.cpp" { linkflags += ["-s"] } on line 9
+    Given rule.cxx.library declares the param ldflags without per_file
+    And "net/jolt.build" contains file "src/a.cpp" { cxx.ldflags += ["-s"] } on line 9
     When the user runs "jolt build net"
     Then the build fails
-    And the error names "linkflags", says it can't vary per file, and names "net/jolt.build" line 9
+    And the error names "cxx.ldflags", says it can't vary per file, and names "net/jolt.build" line 9
 
   @DSL-012-S07
-  Scenario: Generated files can be matched
-    Given the task "api" uses rule.protobuf and rule.cxx.library with protos ["proto/a.proto"]
+  Scenario: Generated files received through a result can be matched
+    Given the task "api" has pb = use rule.protobuf { protos = ["proto/a.proto"] }, where rule.protobuf provides sources += outputs(".pb.cc")
+    And then has use rule.cxx.library { sources = pb.sources }
     And "api/jolt.build" contains file "*.pb.cc" { cxx.flags += ["-Wno-unused"] }
     When the task "api" is evaluated
     Then the compile job for the generated "a.pb.cc" has flags containing "-Wno-unused"
@@ -80,3 +81,10 @@ Feature: Set values for specific source files
     And no task the component generates has a source matching "src/fastpath.cpp"
     When the workspace is evaluated
     Then evaluation fails with an error naming the pattern "src/fastpath.cpp" and "net/jolt.build" line 4
+
+  @DSL-012-S10
+  Scenario: A short name in a file block is an error
+    Given line 9 of "net/jolt.build" is "  file \"src/a.cpp\" { defines += [\"X\"] }"
+    When the user runs "jolt build net"
+    Then the build fails
+    And the error names "defines" and "net/jolt.build" line 9

@@ -74,7 +74,16 @@ Feature: Export named artifacts and read dependencies' artifacts
 
   @DSL-009-S11
   Scenario: A dependency named like a param of the task's rules is an error
-    Given a task "srcdir" exists
-    And the task "zlib" uses rule.cmake and has requires = [srcdir]
+    Given a task "cmake.srcdir" exists
+    And the task "zlib" uses rule.cmake and has requires = [cmake.srcdir]
     When the task "zlib" is evaluated
-    Then evaluation fails with an error naming the dependency "srcdir", the param "srcdir" of rule.cmake and the location of the requires entry
+    Then evaluation fails with an error naming the dependency "cmake.srcdir", the param srcdir of rule.cmake, whose task-scope address is "cmake.srcdir", and the location of the requires entry
+
+  @DSL-009-S12
+  Scenario: An export block reads a result
+    Given rule.gen.proto provides incpaths += outputs("gen/")
+    And the task "proto" has p = use rule.gen.proto { protos = ["a.proto"] } and then use rule.cxx.library
+    And has export headers { incpaths += p.incpaths }
+    And the task "app" uses rule.cxx.executable and has requires = [proto]
+    When the task "app" is evaluated
+    Then deps.headers.incpaths for "app" contains the "gen/" directory of the rule.gen.proto job of "proto"

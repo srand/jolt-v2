@@ -3,14 +3,15 @@
   "title": "Define a task from another task with task <name> : <base>",
   "type": "functional",
   "priority": "medium",
-  "status": "approved",
+  "status": "draft",
   "intent": "Recipe authors can add a task that works on another task's sources and settings, for example a static analysis of a library, without repeating them.",
   "preconditions": [
     "The workspace contains a jolt.workspace file at its root."
   ],
   "rules": [
     "task <name> : <base> { ... } defines a task that inherits from the task <base>, which can be defined in any jolt.build file of the workspace. A base that doesn't exist is an evaluation error naming it and the location.",
-    "The new task gets the base task's params, assignments, requires entries, file blocks (DSL-012) and env lines (DSL-003), as if they were written first in its own body. It doesn't get the base task's use lines or export blocks: it uses only the rules it names, and exports only what its rules and its own export blocks define.",
+    "The new task gets the base task's params, assignments, requires entries, file blocks (DSL-012) and env lines (DSL-003), as if they were written first in its own body. It doesn't get the base task's use lines, the values inside their use blocks, or its export blocks: it uses only the rules it names, and exports only what its rules and its own export blocks define.",
+    "Values inside the base task's use blocks (use rule.<name> { ... }, DSL-008) aren't passed on, because they belong to the use line, not to task scope. A recipe that shares values with derived tasks keeps them in task scope.",
     "In the new task's body, name = value replaces an inherited value, and name += [...] appends to it. requires += [...] adds dependencies; requires = [...] replaces them.",
     "The base task can itself inherit from a task; the chain is applied from the first base. A cycle of inheriting tasks is an evaluation error naming the tasks in the cycle.",
     "An inherited value that no rule used by the new task declares is not an error (DSL-008); only names assigned in the new task's own body must be declared by one of its rules.",
@@ -24,7 +25,8 @@
     "DSL-019-S03",
     "DSL-019-S04",
     "DSL-019-S05",
-    "DSL-019-S06"
+    "DSL-019-S06",
+    "DSL-019-S07"
   ],
   "contracts": [],
   "decisions": [

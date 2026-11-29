@@ -91,3 +91,20 @@ Feature: Define a group of values once with preset and apply it to several tasks
     When the user runs "jolt build jolt.lib"
     Then the build fails before any job runs
     And the error names the use rule line and its location
+
+  @DSL-020-S11
+  Scenario: A preset in a use block applies to that rule only
+    Given the preset "jolt.std" sets cxx.std = "c++26"
+    And the task "app" has a use rule.cxx.library block with the lines use preset.jolt.std and sources = ["a.cpp"]
+    And has use rule.cxx.executable { sources = ["main.cpp"] }, and sets no cxx.std
+    When the task "app" is evaluated
+    Then its compile of "a.cpp" has std "c++26"
+    And its compile of "main.cpp" has std "c++20", the default of the param std
+
+  @DSL-020-S12
+  Scenario: A preset value of another family is ignored in a use block
+    Given the preset "mixed" sets cxx.std = "c++26" and cmake.shared = true
+    And the task "jolt.lib" has a use rule.cxx.library block with the lines use preset.mixed and sources = ["a.cpp"]
+    When the task "jolt.lib" is evaluated
+    Then evaluation succeeds without an error
+    And its compile of "a.cpp" has std "c++26"

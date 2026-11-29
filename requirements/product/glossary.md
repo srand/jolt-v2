@@ -13,6 +13,9 @@
 | task instance | A task with all of its parameters bound | not: variant, configuration |
 | job | Unit of scheduling and execution; may produce an artifact, create jobs, or both | not: action, step, executor |
 | rule | Reusable recipe logic (for example the builtin C/C++ rules) that tasks use; never runs by itself | not: task |
+| family | The first part of a rule's name (`cxx` for `rule.cxx.library`), or the name its `family` line gives; its rules' params are addressed in task scope as `<family>.<name>`, and cxx, cmake, meson, http and googletest belong to the builtin rules (DSL-008) | not: namespace, prefix |
+| task scope | A task's values outside use blocks, from its own assignments, file blocks, presets and unassigned uses' provides, addressed as `<family>.<name>` (DSL-008) | not: use block |
+| rule result | The symbol a use line is assigned to (`pp = use rule.<name>`), whose fields are what the rule provides; read in later use blocks, export blocks and file blocks (DSL-008) | not: artifact |
 | fingerprint | BLAKE3 hash of everything that influences a job's result, including the fingerprint format version (IDENT-001) | not: hash, digest, identity, key |
 | include record | The headers one compile read and their content hashes, stored in the cache under the compile's base fingerprint (IDENT-002) | not: manifest, depfile |
 | base fingerprint | A compile's fingerprint without header contents, with only the paths of its candidate headers (IDENT-002) | not: fingerprint |

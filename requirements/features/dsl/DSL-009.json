@@ -3,7 +3,7 @@
   "title": "Export named artifacts and read dependencies' artifacts",
   "type": "functional",
   "priority": "high",
-  "status": "approved",
+  "status": "draft",
   "intent": "Consumers of a library wait only for the parts they use, so an application's compiles can start as soon as a library's headers are ready, before its archive is built (outcome O3).",
   "preconditions": [
     "The workspace contains a jolt.workspace file at its root."
@@ -12,6 +12,7 @@
     "A task can have several named artifacts. export <name> { ... } defines a named artifact or adds to one that a rule defines.",
     "In a rule, an export field may declare a type as a param does, for example export headers { incpaths: list<path> = [] }. A value a task's export block gives that field is converted to its type as a param value is: a string in a list<path> field becomes a path relative to the task's recipe directory.",
     "A task's export blocks for an artifact are applied right after the export block of the rule that defines it, so that the rule's later statements see them. A rule reads its own task's artifacts as exports.<artifact>.<field>.",
+    "A task's export block can read the results of the task's use lines (DSL-008), as it reads any value of the task body: export headers { incpaths += proto.incpaths } adds what the rule of the result proto provided as incpaths.",
     "Each named artifact is published by the jobs that produce it, under their fingerprints, and is cached separately from the task's other artifacts.",
     "Rules read the artifacts of a task's dependencies as deps.<artifact>.<field>, collected over all of the task's requires entries in dependency order.",
     "headers and archive artifacts are transitive: a task sees those of its dependencies' dependencies too, except through a private dependency.",
@@ -20,7 +21,7 @@
     "A dotted name is resolved against the task's direct dependencies by the longest match: with requires = [jolt, jolt.lib], jolt.lib.headers.incpaths reads the headers of jolt.lib, and an artifact named lib of jolt can't be read this way.",
     "Reading <task>.<artifact>.<field> makes the jobs that use the value wait for that artifact only, and the fingerprints of the jobs that produce it are part of their fingerprints, as for deps.<artifact>.<field>.",
     "Each of these is an evaluation error naming the location: <task> names a task that exists but isn't a direct dependency, in which case the error names the task and says it isn't in requires; the dependency has no artifact of that name, in which case the error names the task, the artifact and the artifacts it has; the artifact has no such field, in which case the error names the field and the fields it has; the same task is a direct dependency through two requires entries, in which case the error names both entries.",
-    "A direct dependency whose name is also a name the task body can read (a param of a rule the task uses, or deps, exports or config), or whose first part is, is an evaluation error naming the dependency, the other name and the location of the requires entry."
+    "A direct dependency whose name is also a name the task body can read (a param of a rule the task uses, by its task-scope address <family>.<name> (DSL-008), the symbol of a result of the task, or deps, exports or config), or whose first part is, is an evaluation error naming the dependency, the other name and the location of the requires entry."
   ],
   "invariants": [],
   "scenarios": [
@@ -34,7 +35,8 @@
     "DSL-009-S08",
     "DSL-009-S09",
     "DSL-009-S10",
-    "DSL-009-S11"
+    "DSL-009-S11",
+    "DSL-009-S12"
   ],
   "contracts": [],
   "decisions": [

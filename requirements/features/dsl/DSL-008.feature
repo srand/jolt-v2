@@ -17,8 +17,8 @@ Feature: Write rules that declare jobs and compose within a task
             run     = ["${protoc}", "--cpp_out=${out}", p]
           }
         }
-        provides cxx.sources += outputs(".pb.cc")
-        provides cxx.headers += outputs(".pb.h")
+        provides sources += outputs(".pb.cc")
+        provides headers += outputs(".pb.h")
       }
       """
     And "api/proto" contains "a.proto" and "b.proto"
@@ -30,19 +30,21 @@ Feature: Write rules that declare jobs and compose within a task
     Then it has a protobuf job for "api/proto/a.proto" and one for "api/proto/b.proto"
 
   @DSL-008-S02
-  Scenario: Provided outputs feed the next rule
-    Given the task "api" uses rule.protobuf and then rule.cxx.library
+  Scenario: Provided outputs feed a later rule through a result
+    Given the task "api" has pb = use rule.protobuf { protos = glob("proto/*.proto") }
+    And then has use rule.cxx.library { sources = pb.sources }
     When the task "api" is evaluated
-    Then the cxx.sources that rule.cxx.library receives include "a.pb.cc" and "b.pb.cc"
+    Then the sources that rule.cxx.library receives include "a.pb.cc" and "b.pb.cc"
 
   @DSL-008-S03
   Scenario: Values in a use block are seen only by that rule
-    Given the task "api" sets cxx.defines = ["API"]
-    And has use rule.cxx.library { cxx.defines += ["EXTRA"] }
-    And has use rule.clang_tidy, which declares param cxx.defines: list<string>
+    Given rule.lint.tidy and rule.lint.format both declare param defines: list<string>
+    And the task "api" sets lint.defines = ["API"]
+    And has use rule.lint.tidy { defines += ["EXTRA"] }
+    And has use rule.lint.format
     When the task "api" is evaluated
-    Then rule.cxx.library receives cxx.defines ["API", "EXTRA"]
-    And rule.clang_tidy receives cxx.defines ["API"]
+    Then rule.lint.tidy receives defines ["API", "EXTRA"]
+    And rule.lint.format receives defines ["API"]
 
   @DSL-008-S04
   Scenario: Assignment order doesn't matter
@@ -119,7 +121,7 @@ Feature: Write rules that declare jobs and compose within a task
     And a job that has the input "sdk/" of that job reads all of them
 
   @DSL-008-S14
-  Scenario: A use block sets a rule's prefixed params by their short names
+  Scenario: A use block sets a rule's params by their short names
     Given "lib/jolt.build" contains:
       """
       task lib {
@@ -131,10 +133,144 @@ Feature: Write rules that declare jobs and compose within a task
       }
       """
     When the task "lib" is evaluated
-    Then rule.cxx.library receives cxx.sources ["lib/a.cpp"] and cxx.defines ["API", "LIB"]
+    Then rule.cxx.library receives sources ["lib/a.cpp"] and defines ["API", "LIB"]
 
   @DSL-008-S15
   Scenario: A short name outside a use block is an unknown name
     Given the task "lib" uses rule.cxx.library and sets sources = ["a.cpp"] on line 3 of "lib/jolt.build"
     When the task "lib" is evaluated
     Then evaluation fails with an error naming "sources" and "lib/jolt.build" line 3, since no rule used by the task declares it
+
+  @DSL-008-S16
+  Scenario: A rule declares short names, addressed by its family in task scope
+    Given "rules/demo.rules" contains:
+      """
+      rule demo.gen {
+        param n: string
+        job {
+          outputs = ["n.txt"]
+          run     = ["echo", n]
+        }
+      }
+      """
+    And the task "t" has use rule.demo.gen and demo.n = "x"
+    When the task "t" is evaluated
+    Then the job of rule.demo.gen has run ["echo", "x"]
+
+  @DSL-008-S17
+  Scenario: A family line overrides the family from the rule's name
+    Given "rules/demo.rules" contains rule pp.gen, whose body has family demo and param n: string
+    And the task "t" has use rule.pp.gen and demo.n = "x"
+    When the task "t" is evaluated
+    Then rule.pp.gen receives n "x"
+
+  @DSL-008-S18
+  Scenario: A workspace rule named in a builtin family is an error
+    Given line 1 of "rules/x.rules" is "rule cxx.mine {"
+    When the user runs "jolt build t"
+    Then the build fails before any job runs
+    And the error names the rule "cxx.mine" and the family "cxx"
+
+  @DSL-008-S19
+  Scenario: A short name at task level is not a param's address
+    Given rule.demo.gen declares param n: string, and the task "t" uses rule.demo.gen
+    And line 3 of "t/jolt.build" is "  n = \"x\""
+    When the task "t" is evaluated
+    Then evaluation fails with an error naming "n" and "t/jolt.build" line 3
+
+  @DSL-008-S20
+  Scenario: inherit none makes a use block see no task-scope values
+    Given the task "lib" sets cxx.std = "c++26"
+    And has a use rule.cxx.library block with the lines inherit none and sources = ["a.cpp"]
+    When the task "lib" is evaluated
+    Then its compile of "a.cpp" has std "c++20", the default of the param std
+
+  @DSL-008-S21
+  Scenario: inherit with a list lets only those values through
+    Given the task "lib" sets cxx.std = "c++26" and cxx.defines = ["API"]
+    And has a use rule.cxx.library block with the lines inherit [std] and sources = ["a.cpp"]
+    When the task "lib" is evaluated
+    Then its compile of "a.cpp" has std "c++26" and no define "API"
+
+  @DSL-008-S22
+  Scenario: inherit naming a param the rule doesn't declare is an error
+    Given the task "lib" has a use rule.cxx.library block whose line 3 of "lib/jolt.build" is "    inherit [stdd]"
+    When the task "lib" is evaluated
+    Then evaluation fails with an error naming "stdd", rule.cxx.library and "lib/jolt.build" line 3
+
+  @DSL-008-S23
+  Scenario: += with inherit none appends to the param's default
+    Given rule.demo.opt declares param flags: list<string> = ["-O1"]
+    And the task "t" sets demo.flags = ["-O3"]
+    And has a use rule.demo.opt block with the lines inherit none and flags += ["-g"]
+    When the task "t" is evaluated
+    Then rule.demo.opt receives flags ["-O1", "-g"]
+
+  @DSL-008-S24
+  Scenario: An assigned use's provides are fields of its result only
+    Given rule.protobuf.count declares param sources: list<path> = []
+    And the task "api" has pb = use rule.protobuf { protos = glob("proto/*.proto") }
+    And then has use rule.protobuf.count
+    When the task "api" is evaluated
+    Then pb.sources holds "a.pb.cc" and "b.pb.cc", and pb.headers holds "a.pb.h" and "b.pb.h"
+    And rule.protobuf.count receives sources []
+
+  @DSL-008-S25
+  Scenario: An unassigned use provides into its own family
+    Given rule.protobuf.count declares param sources: list<path> = []
+    And the task "api" has use rule.protobuf { protos = glob("proto/*.proto") }
+    And then has use rule.protobuf.count
+    When the task "api" is evaluated
+    Then rule.protobuf.count receives sources "a.pb.cc" and "b.pb.cc"
+
+  @DSL-008-S26
+  Scenario: Providing into another family is an error
+    Given line 11 of "build/rules/protobuf.rules" is "  provides cxx.sources += outputs(\".pb.cc\")"
+    And the task "api" has use rule.protobuf { protos = glob("proto/*.proto") }
+    When the user runs "jolt build api"
+    Then the build fails before any job of "api" runs
+    And the error names the rule "protobuf", "cxx.sources" and "build/rules/protobuf.rules" line 11
+
+  @DSL-008-S27
+  Scenario: Reading a field the result doesn't have is an error
+    Given the task "api" has pb = use rule.protobuf { protos = glob("proto/*.proto") }
+    And line 4 of "api/jolt.build" is "  use rule.cxx.library { sources = pb.srcs }"
+    When the task "api" is evaluated
+    Then evaluation fails with an error naming "srcs", the fields "sources" and "headers", and "api/jolt.build" line 4
+
+  @DSL-008-S28
+  Scenario: Reading a result before its use line is an error
+    Given line 2 of "api/jolt.build" is "  use rule.cxx.library { sources = pb.sources }"
+    And line 3 is "  pb = use rule.protobuf { protos = glob(\"proto/*.proto\") }"
+    When the task "api" is evaluated
+    Then evaluation fails with an error naming "pb" and "api/jolt.build" line 2
+
+  @DSL-008-S29
+  Scenario: A result named like a dependency is an error
+    Given a task "pb" exists
+    And the task "api" has requires = [pb]
+    And line 4 of "api/jolt.build" is "  pb = use rule.protobuf { protos = glob(\"proto/*.proto\") }"
+    When the task "api" is evaluated
+    Then evaluation fails with an error naming the result "pb", the dependency "pb" and "api/jolt.build" line 4
+
+  @DSL-008-S30
+  Scenario: The same rule used twice unassigned sees the first use's provides
+    Given rule.demo.step declares param names: list<string> = [], provides names += ["step"], and has one job whose run lists names
+    And the task "t" has use rule.demo.step twice, unassigned
+    When the task "t" is evaluated
+    Then the job of the first use receives names []
+    And the job of the second use receives names ["step"]
+
+  @DSL-008-S31
+  Scenario: The right side of a use block reads the task body
+    Given the task "tests" declares param filter: string = "*"
+    And has use rule.googletest.run { filter = filter }
+    When the user runs "jolt build tests:filter=DSL001*"
+    Then rule.googletest.run receives filter "DSL001*"
+
+  @DSL-008-S32
+  Scenario: A family line naming a builtin family is an error
+    Given "rules/x.rules" contains rule gen.mine, whose body has family cmake on line 2
+    When the user runs "jolt build t"
+    Then the build fails before any job runs
+    And the error names the rule "gen.mine" and the family "cmake"
