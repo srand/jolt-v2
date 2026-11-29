@@ -2096,6 +2096,10 @@ RunResult Executor::run(const RunRequest& req, const fs::path& root) {
                 real = stage / "deps" / ident::Hex(req.producers.at(c.value.producer)) / c.value.text;
             }
             byPath[real.lexically_normal().string()] = &c;
+            // A workspace header staged by name is also at its workspace
+            // path, where the compiler finds it beside a source that
+            // includes it with quotes.
+            if (c.value.producer.empty()) byPath.emplace((root / c.value.text).lexically_normal().string(), &c);
         }
         cache::LocalCache::IncludeRecord record;
         for (const auto& dep : DependencyFile(stage / "tmp" / "deps.d")) {

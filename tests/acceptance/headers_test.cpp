@@ -281,3 +281,30 @@ TEST_F(HeadersTest, IDENT002_ACompileNoRecordMatchesIsLookedUpOnce) {
         EXPECT_EQ(n, 1u) << object << "\n" << log;
     }
 }
+
+TEST_F(HeadersTest, IDENT002_AHeaderReadBesideItsSourceThroughADependencyIsInTheRecord) {
+    // lib.tests sees lib's headers staged by name under deps/, but its
+    // source, beside x.h in lib/, includes x.h with quotes, so the compiler
+    // reads it at its workspace path: editing it rebuilds the compile.
+    write("lib/jolt.build", R"(task lib {
+  use rule.cxx.library
+  cxx.sources = ["a.cpp", "b.cpp"]
+  cxx.headers = ["x.h", "y.h"]
+  export headers { incpaths = ["."] }
+}
+
+task lib.tests {
+  use rule.cxx.library
+  requires    = [lib]
+  cxx.sources = ["t.cpp"]
+}
+)");
+    write("lib/t.cpp", "#include \"x.h\"\nint t() { return x; }\n");
+    auto first = run({"lib.tests"});
+    ASSERT_EQ(first.exit_code, 0) << errors(first) << printed;
+    ASSERT_TRUE(compiled("lib.tests", "t.cpp.o")) << printed;
+    write("lib/x.h", "#pragma once\nconstexpr int x = 5;\n");
+    auto second = run({"lib.tests"});
+    ASSERT_EQ(second.exit_code, 0) << errors(second) << printed;
+    EXPECT_TRUE(compiled("lib.tests", "t.cpp.o")) << printed;
+}
