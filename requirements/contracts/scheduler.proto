@@ -697,6 +697,12 @@ message JobDescription {
   // by id; this map only tells the worker which artifact an id stands for.
   // Values in execution name producers by fingerprint hex instead.
   map<string, bytes> producers = 10;
+  // Set when influences.toolchain is the Nix toolchain of the build's
+  // environment (CXX-005, DIST-005), which the client computed, rather than
+  // an identity the scheduler chose (DIST-001). The scheduler then places
+  // the job by has_nix, not by the toolchains workers offer, and the worker
+  // realises the toolchain with nix_environment.
+  bool nix_toolchain = 11;
 }
 
 // The influences of IDENT-INV-001, as the client computed them.

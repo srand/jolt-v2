@@ -119,3 +119,18 @@ Feature: Run remote jobs with the build's host programs, system libraries and Ni
     When the user runs "jolt build --remote proj"
     Then the client doesn't ask the scheduler to choose an identity for that toolchain
     And the jobs of "proj" are fingerprinted with the Nix toolchain's identity from the exported environment and run on the workers with Nix
+
+  @DIST-005-S13
+  Scenario: A Nix shell without a working nix-store fails the build before it starts
+    Given the user's shell has IN_NIX_SHELL set and no nix-store on its PATH
+    When the user runs "jolt build proj"
+    Then the build fails before any job runs, with an error naming nix-store and saying it wasn't found
+    And no job is looked up or run without a Nix environment
+
+  @DIST-005-S14
+  Scenario: A job's description says that its toolchain is the environment's Nix toolchain
+    Given the default configuration's toolchain is the nix-shell's gcc (a Nix toolchain, CXX-005)
+    And worker "w1" with Nix offers no gcc of that identity
+    When the user runs "jolt build --remote proj"
+    Then each job of "proj" is described with nix_toolchain set
+    And the jobs are assigned to "w1", which realises the toolchain from the environment

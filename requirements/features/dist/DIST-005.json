@@ -10,6 +10,7 @@
   ],
   "rules": [
     "The build's Nix environment: when the client runs with the environment variable IN_NIX_SHELL set (inside nix-shell or nix develop), the build has a Nix environment, made of (a) its variables: the environment variables that the Nix shell sets or changes relative to the environment it was started from, except those the sandbox sets itself (HOME, USERPROFILE, TMPDIR, TEMP, TMP, LANG, TZ, USER, LOGNAME, SystemRoot and NUMBER_OF_PROCESSORS, as DSL-016 lists them), with their values; and (b) its closure: the store closure, as nix-store --query --requisites reports it, of every store path those variables name. No setting is needed or offered: without IN_NIX_SHELL the build has no Nix environment.",
+    "When the client runs with IN_NIX_SHELL set and nix-store isn't on its PATH, or nix-store fails to report the closure, the build fails before it starts, local or remote, with an error naming nix-store and the reason (not found, or its exit status and first line of output). It never falls back to a build without a Nix environment.",
     "The environment's identity is the sorted names of the store paths of its closure and the sorted names and values of its variables. It names the environment for preparation and placement on workers; it is not itself part of any job's fingerprint.",
     "Identities inside the environment (DSL-015, DSL-018, CMAKE-001): in a build that has a Nix environment, local or remote, a host program, system program or system library whose resolved file, after its symbolic links are followed, lies in a store path of the closure is identified by that store path's name and the file's path within it, instead of the hash of its contents; its contents aren't hashed (IDENT-INV-001). One that resolves outside the closure keeps its content hash.",
     "A Nix toolchain (CXX-005) in a build that has a Nix environment keeps CXX-005's identity (kind, version, sorted store path names and Nix variables), which the client computes from the environment. With --remote, the scheduler doesn't choose an identity for it: it isn't sent among the toolchains the scheduler chooses (DIST-001), and its jobs are assigned to workers that can prepare the environment, not to workers that report the toolchain. DIST-001's choice by the scheduler stays for toolchains that aren't Nix toolchains, and for a Nix toolchain in a build that has no Nix environment.",
@@ -22,7 +23,8 @@
     "A worker keeps the store paths it realised or uses for environments as garbage-collector roots that it manages, so that Nix doesn't collect them. When the total NAR size of the store paths it roots is over the Nix store size limit set in worker.conf (DIST-002), it removes the roots of the least recently used store paths, and has Nix delete those that no other root keeps, until it is under the limit again. A store path is used when an environment that contains it is prepared or a job that needs that environment is staged. A store path that a job staging or running on the worker needs is never removed.",
     "Placement (DIST-003): each worker reports the store paths it roots, in its registration and heartbeats, as it reports trees and artifacts. For a job that needs the environment, a worker's fetch estimate also counts each store path of the closure that it doesn't hold: its NAR size, over the worker's measured throughput from its Nix binary caches, measured and defaulted as DIST-003's throughput from the shared cache is. So jobs that need the same environment tend to go to workers that already hold it. Toolchain artifacts of DSL-016 stay dependency artifacts whose bytes DIST-003 already counts.",
     "Deployments without Nix keep today's behaviour (DIST-001): when the client runs without IN_NIX_SHELL, including every Windows client, and for every program or library that resolves outside the environment's closure, the client computes the identities of host programs, system programs and system libraries on its own machine by hashing their files, workers report none of them, and a worker whose files differ computes another fingerprint, so the job fails there with a fingerprint mismatch (CACHE-INV-004). Such remote builds work only on workers that match the client's machine in those files. Identities for these deployments (the scheduler choosing them from what workers report, or version requirements) are not part of this requirement.",
-    "Local builds run as DSL-015, DSL-018, CMAKE-001 and CXX-005 say, including the identities inside the environment above, so that a job gets the same fingerprint whether it runs locally or on the cluster."
+    "Local builds run as DSL-015, DSL-018, CMAKE-001 and CXX-005 say, including the identities inside the environment above, so that a job gets the same fingerprint whether it runs locally or on the cluster.",
+    "A job whose toolchain is a Nix toolchain of the build's environment (CXX-005) says so in its description (JobDescription.nix_toolchain in contracts/scheduler.proto). The scheduler assigns such a job only to workers with Nix, without matching the toolchain identity against those the workers offer, and the worker realises the toolchain with the environment instead of looking it up among its own toolchains. A job without the flag needs a toolchain identity that the scheduler chose for the build (DIST-001); a flagged job whose identity isn't the Nix toolchain of the environment it names fails at staging with an error naming both identities."
   ],
   "invariants": [
     "CACHE-INV-004",
@@ -40,7 +42,9 @@
     "DIST-005-S09",
     "DIST-005-S10",
     "DIST-005-S11",
-    "DIST-005-S12"
+    "DIST-005-S12",
+    "DIST-005-S13",
+    "DIST-005-S14"
   ],
   "contracts": [
     "contracts/scheduler.proto#Builds.Build",
