@@ -32,6 +32,8 @@ FieldDecl field(std::string name, ValueType type, bool required = false) {
 const std::vector<FieldDecl> runFields = {
     field("program", path(), true), field("filter", str()),  field("repeat", integer()),   field("shuffle", boolean()),
     field("seed", integer()),       field("brief", boolean()), field("disabled", boolean()), field("fail_fast", boolean()),
+    // Host programs the program may run (DSL-015).
+    field("hosts", ValueType::ListOf(str())),
 };
 
 // googletest.list: the options of its listing, those of the test jobs it
@@ -40,6 +42,9 @@ const std::vector<FieldDecl> runFields = {
 const std::vector<FieldDecl> listFields = {
     field("program", path(), true), field("filter", str()),     field("disabled", boolean()), field("repeat", integer()),
     field("brief", boolean()),      field("shuffle", boolean()), field("seed", integer()),     field("fail_fast", boolean()),
+    // Host programs the program may run (DSL-015); the test jobs it creates
+    // get them too.
+    field("hosts", ValueType::ListOf(str())),
 };
 
 // googletest.test: one test case of the program of the task task.
@@ -106,6 +111,17 @@ std::optional<std::string> programTask(const FieldValues& f, const Context& ctx,
     if (ctx.program_task) task = ctx.program_task(program);
     if (!task) error = std::format("{} isn't the program of the bin artifact of a task that \"{}\" requires", program.String(), ctx.task_name);
     return task;
+}
+
+// The host programs of googletest.hosts (CXX-007), each once.
+std::vector<std::string> hosts(const FieldValues& f) {
+    std::vector<std::string> out;
+    if (const Value* v = get(f, "hosts")) {
+        for (const auto& h : v->items) {
+            if (std::find(out.begin(), out.end(), h.Plain()) == out.end()) out.push_back(h.Plain());
+        }
+    }
+    return out;
 }
 
 // --gtest_output=xml: its report, or listing, in ${out}.
@@ -344,6 +360,7 @@ std::variant<Command, std::string> Translate(const std::string& kind, const Fiel
     if (kind == "googletest.run") {
         std::string out = t + ".xml";
         c.outputs.push_back(out);
+        c.hosts = hosts(f);
         c.run.push_back(program);
         c.run.push_back(text("--gtest_filter=" + getString(f, "filter", "*")));
         if (std::int64_t n = getInt(f, "repeat", 1); n != 1) c.run.push_back(text(std::format("--gtest_repeat={}", n)));
@@ -358,6 +375,7 @@ std::variant<Command, std::string> Translate(const std::string& kind, const Fiel
     if (kind == "googletest.list") {
         std::string out = t + listingExt;
         c.outputs.push_back(out);
+        c.hosts = hosts(f);
         c.run.push_back(program);
         c.run.push_back(text("--gtest_list_tests"));
         c.run.push_back(text("--gtest_filter=" + getString(f, "filter", "*")));

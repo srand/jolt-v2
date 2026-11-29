@@ -7,6 +7,7 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -355,6 +356,89 @@ TEST_F(GoogletestTest, CXX007_S09_ARunnerThatRequiresNoProgramIsAnEvaluationErro
     std::string e = errors(r);
     EXPECT_NE(e.find("tests/jolt.build:4:"), std::string::npos) << e;
     EXPECT_NE(e.find("the task \"unittests\" uses rule.googletest.run but requires no task with a program to run"), std::string::npos) << e;
+}
+
+// The test Shell.Runs of lib.tests runs sh, found on its PATH, and checks
+// that it ran.
+const char* shellTest = R"(
+#include <spawn.h>
+#include <sys/wait.h>
+extern char** environ;
+TEST(Shell, Runs) {
+  char sh[] = "sh", c[] = "-c", cmd[] = "exit 7";
+  char* argv[] = {sh, c, cmd, nullptr};
+  pid_t pid = 0;
+  int err = posix_spawnp(&pid, "sh", nullptr, nullptr, argv, environ);
+  ASSERT_EQ(err, 0) << "can't run sh: " << std::strerror(err);
+  int status = 0;
+  ASSERT_EQ(::waitpid(pid, &status, 0), pid);
+  EXPECT_TRUE(WIFEXITED(status) && WEXITSTATUS(status) == 7) << status;
+}
+)";
+
+TEST_F(GoogletestTest, CXX007_S10_AProgramRunsAHostProgramTheTaskListsInHosts) {
+    write("build/rules/hosts.rules", "host sh\n");
+    write("lib/tests.cpp", testsSource() + shellTest);
+    write("tests/jolt.build", R"(task unittests {
+  param filter: string = "*"
+  requires = [lib, lib.tests]
+  use rule.googletest.run {
+    filter = filter
+    hosts  = ["sh"]
+  }
+}
+)");
+    auto r = run({"unittests"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    auto runs = jobs(r, "googletest.run");
+    ASSERT_EQ(runs.size(), 1u);
+    EXPECT_EQ(runs[0]->hosts, std::vector<std::string>{"sh"}) << "its identity is part of the job's fingerprint (DSL-015)";
+    auto cases = testCases(readFile(reportDir(r) / "lib.tests.xml"));
+    EXPECT_NE(std::find(cases.begin(), cases.end(), "Shell.Runs"), cases.end());
+
+    // Without hosts = ["sh"], sh isn't in the sandbox.
+    write("tests/jolt.build", unittests7);
+    auto without = run({"unittests"});
+    ASSERT_EQ(without.exit_code, 1) << printed;
+    auto runsWithout = jobs(without, "googletest.run");
+    ASSERT_EQ(runsWithout.size(), 1u);
+    EXPECT_TRUE(runsWithout[0]->hosts.empty());
+    EXPECT_NE(errors(without).find("a test of \"lib.tests\" failed: Shell.Runs"), std::string::npos) << errors(without);
+    EXPECT_NE(printed.find("can't run sh"), std::string::npos) << printed;
+}
+
+TEST_F(GoogletestTest, CXX007_TheTestJobsOfParallelModeGetTheHostPrograms) {
+    write("build/rules/hosts.rules", "host sh\n");
+    write("lib/tests.cpp", testsSource() + shellTest);
+    write("tests/jolt.build", R"(task unittests {
+  requires = [lib.tests]
+  use rule.googletest.run {
+    parallel = true
+    hosts    = ["sh"]
+  }
+}
+)");
+    auto r = run({"unittests"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    for (const auto* j : jobs(r, "googletest.list")) EXPECT_EQ(j->hosts, std::vector<std::string>{"sh"});
+    EXPECT_EQ(ranOfKind(r, "googletest.test"), 4u) << printed;
+}
+
+TEST_F(GoogletestTest, CXX007_AHostThatIsntDefinedIsAnEvaluationError) {
+    write("build/rules/hosts.rules", "host sh\n");
+    write("tests/jolt.build", R"(task unittests {
+  requires = [lib.tests]
+  use rule.googletest.run {
+    hosts = ["sh", "nothing"]
+  }
+}
+)");
+    auto r = run({"unittests"});
+    ASSERT_NE(r.exit_code, 0) << printed;
+    std::string e = errors(r);
+    EXPECT_NE(e.find("tests/jolt.build:4:"), std::string::npos) << e;
+    EXPECT_NE(e.find("googletest.hosts names the host program \"nothing\", which isn't defined"), std::string::npos) << e;
+    EXPECT_EQ(ranOfKind(r, "googletest.run"), 0u);
 }
 
 TEST_F(GoogletestTest, CXX007_AFailedRunIsntStoredInTheCache) {

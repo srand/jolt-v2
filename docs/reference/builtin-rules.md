@@ -166,6 +166,7 @@ program is an error naming the task. Guide:
 | `googletest.disabled` | `bool` | `false` | `--gtest_also_run_disabled_tests`. |
 | `googletest.fail_fast` | `bool` | `false` | `--gtest_fail_fast`. |
 | `googletest.parallel` | `bool` | `false` | Each test case in a job of its own (`true`), or each program in one job (`false`). |
+| `googletest.hosts` | `list<string>` | `[]` | Host programs, by name, that the programs may run. |
 
 With `googletest.parallel = false`, each program runs in one
 `googletest.run` job. With `true`, a `googletest.list` job lists the
@@ -176,7 +177,10 @@ starts with `DISABLED_` gets a job only with `googletest.disabled = true`. A
 `googletest.report` job merges their reports. `googletest.shuffle`, a
 `googletest.seed` other than 0 and `googletest.fail_fast` are errors with
 `googletest.parallel = true`. Each of these jobs needs 1 CPU by default
-(`resources googletest.test { ... }` in the task changes that).
+(`resources googletest.test { ... }` in the task changes that). Every job
+that runs a program (`googletest.run`, `googletest.list` and
+`googletest.test`) may use the host programs of `googletest.hosts`, which
+must be defined in the task's workspace.
 
 The params can't be set on the command line directly: a task declares a
 param of its own and forwards it, as `use rule.googletest.run { filter =

@@ -53,6 +53,32 @@ one there declares a param of its own and forwards it, as `filter` above:
 jolt build unittests:filter='Parser*'
 ```
 
+## Programs that run host programs
+
+A program runs in the sandbox with nothing of the machine but its `bin`
+artifact. A test that runs another program, such as `sh`, needs it listed
+in `googletest.hosts`, by the name of a
+[host program](../rules/tools-and-hosts.md#host-programs) defined in the
+workspace:
+
+```jolt
+# build/rules/hosts.rules
+host sh
+
+# tests/jolt.build
+task unittests {
+  requires = [lib, lib.tests]
+  use rule.googletest.run { hosts = ["sh"] }
+}
+```
+
+The host programs are on the jobs' `PATH`, the directories their
+definitions list are readable, and their identities are part of the jobs'
+fingerprints. A name that isn't a host program defined in the workspace is
+an error naming it. Without it, a test that runs `sh` fails: `sh` isn't in
+its sandbox. All jobs that run a program get them, also with
+`googletest.parallel = true`.
+
 ## Reports and failures
 
 The task's `report` artifact holds one report per program,

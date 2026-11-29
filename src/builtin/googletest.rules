@@ -6,7 +6,9 @@
 # googletest.list job lists the program's test cases and creates one
 # googletest.test job for each (ADR-0004), and a googletest.report job merges
 # their reports. Either way the report artifact holds one JUnit XML report
-# per program, <task of the program>.xml.
+# per program, <task of the program>.xml. The jobs that run a program may
+# use the host programs of googletest.hosts; the test jobs get those of
+# their googletest.list job.
 
 rule googletest.run {
   param googletest.filter: string = "*"
@@ -17,6 +19,8 @@ rule googletest.run {
   param googletest.disabled: bool = false
   param googletest.fail_fast: bool = false
   param googletest.parallel: bool = false
+  # Host programs that the programs may run (DSL-015), as cmake.hosts.
+  param googletest.hosts: list<string> = []
 
   for each p in deps.bin.program {
     switch googletest.parallel {
@@ -30,6 +34,7 @@ rule googletest.run {
           brief     = googletest.brief
           disabled  = googletest.disabled
           fail_fast = googletest.fail_fast
+          hosts     = googletest.hosts
         }
       }
       # shuffle, seed and fail_fast are set only to be checked: with
@@ -44,6 +49,7 @@ rule googletest.run {
           shuffle   = googletest.shuffle
           seed      = googletest.seed
           fail_fast = googletest.fail_fast
+          hosts     = googletest.hosts
         }
         job googletest.report {
           program  = p

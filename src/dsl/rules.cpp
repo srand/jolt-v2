@@ -1161,9 +1161,18 @@ private:
         j.id = std::format("{}{}#{}", prefix_, run.def.name, out_.jobs.size());
         j.tools = run.tools;
         j.hosts = run.hosts;
-        // The host programs the primitive runs, as cmake (CMAKE-001, DSL-015).
+        // The host programs the primitive runs, as cmake (CMAKE-001, DSL-015),
+        // and those its field hosts lists, as cmake.hosts and
+        // googletest.hosts do (CXX-007): one that isn't defined is named
+        // where the task sets it.
+        auto listed = [&](const std::string& h) {
+            auto it = fields.find("hosts");
+            if (it == fields.end()) return false;
+            return std::any_of(it->second.items.begin(), it->second.items.end(), [&](const Value& v) { return v.Plain() == h; });
+        };
         for (const auto& h : c.hosts) {
             auto hostDef = hosts_(h);
+            if (!hostDef && listed(h)) failAt("hosts", std::format("{} names the host program \"{}\", which isn't defined", paramOf("hosts"), h));
             if (!hostDef) fail(file, s.pos, std::format("{} needs the host program \"host.{}\", which isn't defined", kind, h));
             hostDirs(*hostDef);
             if (std::find(j.hosts.begin(), j.hosts.end(), h) == j.hosts.end()) j.hosts.push_back(h);

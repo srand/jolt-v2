@@ -128,6 +128,24 @@ TEST(CXX007, EachParamBecomesItsGoogletestOption) {
               "--gtest_also_run_disabled_tests --gtest_fail_fast --gtest_output=xml:<out>/lib.tests.xml");
 }
 
+TEST(CXX007, HostsAreTheHostProgramsOfTheRunAndListJobs) {
+    for (const char* kind : {"googletest.run", "googletest.list"}) {
+        cxx::FieldValues f;
+        f["program"] = program;
+        EXPECT_TRUE(translate(kind, f).hosts.empty()) << kind;
+        f["hosts"] = Value::List({Value::String("sh"), Value::String("nix-store"), Value::String("sh")});
+        EXPECT_EQ(translate(kind, f).hosts, (std::vector<std::string>{"sh", "nix-store"})) << kind;
+    }
+}
+
+TEST(CXX007, TheTestJobsGetTheHostProgramsOfTheirListJob) {
+    auto list = listJob();
+    list.hosts = {"sh"};
+    auto created = gt::CreatedJobs(list, listing);
+    ASSERT_TRUE(std::holds_alternative<std::vector<cmake::native::CreatedJob>>(created)) << std::get<std::string>(created);
+    for (const auto& cj : std::get<std::vector<cmake::native::CreatedJob>>(created)) EXPECT_EQ(cj.job.hosts, std::vector<std::string>{"sh"});
+}
+
 TEST(CXX007, AProgramOfNoRequiredTaskIsAnError) {
     cxx::FieldValues f;
     f["program"] = Value::Path("tools/run.sh");
