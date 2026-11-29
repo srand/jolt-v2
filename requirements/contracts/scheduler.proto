@@ -1,7 +1,7 @@
 // The scheduler's gRPC services (ADR-0010): between the client and the
 // scheduler (Builds), and between a worker and the scheduler (Workers).
 //
-// requirements: [DIST-001, DIST-002, DIST-003, DIST-004, DIST-005, ENGINE-003, ENGINE-004, ENGINE-006, ENGINE-007, IDENT-002, SEC-001]
+// requirements: [CMAKE-002, CXX-001, DIST-001, DIST-002, DIST-003, DIST-004, DIST-005, DSL-015, DSL-018, ENGINE-003, ENGINE-004, ENGINE-006, ENGINE-007, IDENT-002, PKGCONFIG-002, SEC-001]
 // invariants:   [CACHE-INV-002, CACHE-INV-004, IDENT-INV-001, SEC-INV-001]
 //
 // The build's Nix environment (DIST-005): a client that runs in a Nix shell
@@ -688,6 +688,15 @@ message JobDescription {
   // otherwise. Such a job is assigned only to workers with has_nix, which
   // resolve its programs and libraries with the exported variables.
   bytes nix_environment = 9;
+  // The producing jobs that its influences name by client job id, such as
+  // a compile's generated candidate headers ("<job id>:<path>",
+  // IDENT-002) and the candidates a cmake.edge job's summary hashes
+  // (CMAKE-002), each with the fingerprint of the artifact the worker
+  // stages for it from execution.dependencies. Job ids are deterministic
+  // (task instance and job index), so fingerprints keep naming producers
+  // by id; this map only tells the worker which artifact an id stands for.
+  // Values in execution name producers by fingerprint hex instead.
+  map<string, bytes> producers = 10;
 }
 
 // The influences of IDENT-INV-001, as the client computed them.
@@ -717,7 +726,7 @@ message JobInfluences {
   string salt = 16;                        // ENGINE-008
   bytes taint = 17;                        // ENGINE-007; published under it with --remote
   repeated ResolvedIdentity system_programs = 18;  // CMAKE-001
-  repeated ResolvedIdentity syslibs = 19;          // DSL-018, for a link job
+  repeated ResolvedIdentity syslibs = 19;          // DSL-018 for a link job; PKGCONFIG-002 for a compile, cmake or meson job too
 }
 
 // What staging and running need beyond the influences.
@@ -736,7 +745,9 @@ message JobExecution {
   // A command of several steps (CMAKE-001): each step's name and how many
   // arguments of influences.run are its.
   repeated Step steps = 4;
-  repeated string hosts = 5;        // host programs its commands may use (DSL-015)
+  // Field 5 was the host programs' names; host_programs replaces it.
+  reserved 5;
+  reserved "hosts";
   repeated string tools = 6;        // tool names its commands may use (DSL-008)
   repeated ToolFiles tool_files = 7;
   // A primitive's fields as evaluated, such as cxx.compile's (CXX-004),
@@ -746,7 +757,36 @@ message JobExecution {
   Resources resources = 10;         // DSL-014
   TaskToolchain task_toolchain = 11;  // DSL-016, if the configuration has toolchain.task
   repeated ExportedEnv exported_env = 12;  // DSL-016, in dependency order
-  repeated SyslibLibs syslibs = 13;       // DSL-018
+  // The system libraries the job's task instance sees (DSL-018,
+  // PKGCONFIG-002), for compile, link, cmake and meson jobs: a link uses
+  // their libs, a compile the cflags of those described by pkgconfig, and
+  // rule.cmake and rule.meson jobs get those modules answered by Jolt's
+  // pkg-config (PKGCONFIG-001).
+  repeated SyslibLibs syslibs = 13;
+  // Workspace files that a dependency artifact holds and that are staged by
+  // name (CXX-001), such as a library's exported headers: each is in
+  // input_tree at its workspace path, and the worker also stages it at
+  // deps/<staged_at>, as the client does for a local job. input_tree keeps
+  // holding workspace paths only.
+  repeated StagedByName staged_by_name = 14;
+  // The host programs its commands may use (DSL-015), with their dirs.
+  repeated HostProgram host_programs = 15;
+}
+
+message StagedByName {
+  string workspace_path = 1;  // a file or directory in input_tree
+  string staged_at = 2;       // under deps: <config>/<task>/<artifact>/<path>
+}
+
+// A host program as the client evaluated its definition (DSL-015): dirs
+// with switch applied (DSL-013), and entries as written, absolute or
+// relative (./, ../) with * patterns. The worker resolves the program
+// through its own PATH, or the build's Nix environment (DIST-005), and the
+// relative entries against the executable it resolved. For a builtin host
+// program the worker uses Jolt's own definition, and dirs is empty.
+message HostProgram {
+  string name = 1;
+  repeated string dirs = 2;
 }
 
 message DependencyArtifact {
@@ -794,9 +834,14 @@ message ToolFiles {
   repeated Value files = 4;
 }
 
+// A system library (DSL-018): either its libs, or the pkg-config module
+// that describes it (PKGCONFIG-002), which the worker resolves when the job
+// is staging, with Jolt's pkg-config, and whose identities (module, version,
+// cflags, libs, files) it compares with influences.syslibs.
 message SyslibLibs {
   string name = 1;
-  repeated string libs = 2;
+  repeated string libs = 2;            // empty when pkgconfig is set
+  optional string pkgconfig = 3;
 }
 
 message FileId {
