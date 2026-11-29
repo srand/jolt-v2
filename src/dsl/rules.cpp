@@ -362,6 +362,9 @@ private:
         EvalContext c = ctx_;
         c.file = file;
         if (file.ends_with(".rules")) c.direct = nullptr;  // a rule reads deps, never a task by name (DSL-009)
+        // A builtin rule file has no directory: its relative paths are
+        // relative to the task's recipe directory (DSL-002).
+        if (file.starts_with("<builtin>/")) c.path_dir = std::filesystem::path(t_.file).parent_path().generic_string();
         auto r = Evaluate(e, scope, c, t);
         if (auto* err = std::get_if<EvalError>(&r)) throw Fail{*err};
         return std::get<Value>(r);

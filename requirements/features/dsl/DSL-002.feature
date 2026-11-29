@@ -38,3 +38,10 @@ Feature: Check types during evaluation
       | ext    | .cpp       |
       | name   | socket.cpp |
       | dir    | src/net    |
+
+  @DSL-002-S05
+  Scenario: A path default of a builtin rule is relative to the task's recipe directory
+    Given "third_party/top/jolt.build" defines a task "top" that uses rule.cmake without setting cmake.srcdir
+    And "third_party/top/CMakeLists.txt" is a CMake project
+    When the user runs "jolt build top"
+    Then the build succeeds, configuring the project in "third_party/top"

@@ -80,6 +80,10 @@ struct EvalContext {
     std::function<std::optional<Value>(const std::string&, const std::vector<Value>&, Pos)> functions;
     // In a task body (not in a rule), its direct dependencies (DSL-009).
     const DirectDeps* direct = nullptr;
+    // The directory relative paths resolve against, when it isn't the
+    // file's: a builtin rule file has none, so its paths are relative to
+    // the recipe directory of the task that uses the rule (DSL-002).
+    std::optional<std::string> path_dir;
 };
 
 // The type a param declares (DSL-002), or an error naming an unknown type.

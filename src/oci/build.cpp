@@ -447,10 +447,9 @@ std::variant<BuildJob, FieldError> CheckBuild(const cxx::FieldValues& f, const s
         j.source = *p;
         if (files.is_file && !files.is_file(j.source)) return FieldError{"source", in(std::format("{} \"{}\" doesn't exist", n("source"), j.source))};
     }
-    // The rule's default "." is written in <builtin>/oci.rules: it is the
-    // task's directory.
+    // The rule's default "." is the task's directory (DSL-002).
     j.context = taskDir;
-    if (const Value* c = get("context"); c && c->text != "<builtin>" && !c->text.starts_with("<builtin>/")) j.context = c->text;
+    if (const Value* c = get("context")) j.context = c->text;
     if (j.context == ".") j.context.clear();
     while (j.context.ends_with("/")) j.context.pop_back();
     if (files.is_dir && !files.is_dir(j.context.empty() ? std::string(".") : j.context)) {

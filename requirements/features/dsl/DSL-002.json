@@ -12,6 +12,7 @@
     "The value types are string, bool, int, size and duration (DSL-014), path, list<T> and map<string, T>. There is no null value.",
     "A value whose type differs from the type expected by a param or operation is an evaluation error naming the file, line and column, the expected type and the actual type.",
     "A path is relative to the directory of the file it is written in, and is normalized.",
+    "A builtin rule file has no directory: a relative path written in it, such as a param default \".\", is relative to the recipe directory of the task that uses the rule.",
     "A path that, once normalized, points outside the workspace is an evaluation error naming the path and its location.",
     "Path values provide stem, ext, dir and name members."
   ],
@@ -20,7 +21,8 @@
     "DSL-002-S01",
     "DSL-002-S02",
     "DSL-002-S03",
-    "DSL-002-S04"
+    "DSL-002-S04",
+    "DSL-002-S05"
   ],
   "contracts": [],
   "decisions": [

@@ -47,9 +47,12 @@ requirements:
       - src/dsl/value.cpp
       - src/dsl/eval.hpp
       - src/dsl/eval.cpp
+      - src/dsl/rules.cpp
     evidence:
       - kind: unit
         ref: tests/dsl/eval_test.cpp#DSL002
+      - kind: acceptance
+        ref: tests/acceptance/cmake_test.cpp#CMakeTest.DSL002_S05_APathDefaultOfABuiltinRuleIsRelativeToTheTasksRecipeDirectory
   - id: DSL-003
     implementation:
       - src/dsl/eval.hpp

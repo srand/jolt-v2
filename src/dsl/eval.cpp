@@ -102,7 +102,7 @@ std::vector<std::string> splitPath(const std::string& p) {
 
 class Evaluator {
 public:
-    explicit Evaluator(const EvalContext& ctx) : ctx_(ctx), dir_(dirOf(ctx.file)) {}
+    explicit Evaluator(const EvalContext& ctx) : ctx_(ctx), dir_(ctx.path_dir ? *ctx.path_dir : dirOf(ctx.file)) {}
 
     [[noreturn]] void fail(Pos pos, std::string msg) const { throw EvalError{ctx_.file, pos, std::move(msg)}; }
 

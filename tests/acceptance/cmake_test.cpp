@@ -221,6 +221,22 @@ class CMakeIntegrationTest : public CMakeTest {};
 
 }  // namespace
 
+// A builtin rule's path default "." is the task's recipe directory, not
+// its <builtin> file (DSL-002).
+TEST_F(CMakeTest, DSL002_S05_APathDefaultOfABuiltinRuleIsRelativeToTheTasksRecipeDirectory) {
+    write("third_party/top/jolt.build", "task top {\n  use rule.cmake\n  cmake.opaque = true\n  cmake.libs   = [\"mini\"]\n}\n");
+    for (const char* f : {"CMakeLists.txt", "mini.h", "mini.c", "tool.c"}) {
+        fs::copy_file(ws / "third_party/mini/src" / f, ws / "third_party/top" / f);
+    }
+    auto r = run({"top"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    bool archive = false;
+    for (const auto& [path, text] : tree(out("top"))) {
+        if (path.ends_with("install/lib/libmini.a")) archive = true;
+    }
+    EXPECT_TRUE(archive);
+}
+
 TEST_F(CMakeTest, CMAKE001_S01_TheInstalledTreeIsTheTasksArtifact) {
     auto r = run({"mini"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
