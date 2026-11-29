@@ -744,8 +744,18 @@ requirements:
   # reattach and resubmit with principles.md's waits, and the exit codes of
   # ENGINE-005, DIST-001 and SEC-001 before the build starts; tested end to
   # end against a real jolt scheduler and jolt cache serve with test workers
-  # (tests/acceptance/remote_test.cpp). Still to come: jolt worker (DIST-002,
-  # another branch); S03, S05, S08, S09, S13 to S17 and S19 to S21 are the
+  # (tests/acceptance/remote_test.cpp), and with real jolt workers
+  # (tests/acceptance/cluster_test.cpp): each representative workspace (a
+  # plain job, a C++ library and executable, a generated header, a tool, a
+  # task's toolchain and exported environment, rule.cmake per edge,
+  # rule.googletest.run, a download, a workspace host program with dirs)
+  # is built locally and with --remote, and the artifacts and every job's
+  # fingerprint must agree (ADR-0006); the cases that a gap of the contract
+  # stops are skipped as expected failures, naming the gap (open question
+  # (3) here, and DIST-002's). With --remote the client also discovers
+  # its own installed toolchain, for what it resolves itself as for a
+  # local build, such as system libraries (rule 11, DSL-018). Still to
+  # come: S03, S05, S08, S09, S13 to S17 and S19 to S21 are the
   # scheduler's and the worker's (scheduler_test, server_test,
   # shared_store_test); DIST-005's Nix environments; interrupts (ENGINE-003
   # interrupts aren't built in jolt build); the workspace index as one
@@ -770,7 +780,10 @@ requirements:
   # worker: DependencyArtifact.staged_at places a whole artifact, so the
   # client sends one per producer at deps/<fingerprint> and one per place
   # its files are staged by name, and workspace files staged by name have no
-  # field. (4) An artifact a job the client runs itself produces (an import)
+  # field: a worker leaves them at their workspace paths, so a compile sees
+  # other include paths than on the client and its artifact differs from a
+  # local build's, under the same fingerprint (ClusterTest.DIST001_* and
+  # CXX007_*). (4) An artifact a job the client runs itself produces (an import)
   # reaches workers only if the client's token may upload it.
   - id: DIST-001
     implementation:
@@ -801,6 +814,8 @@ requirements:
     evidence:
       - kind: acceptance
         ref: tests/acceptance/remote_test.cpp#RemoteTest.DIST001
+      - kind: acceptance
+        ref: tests/acceptance/cluster_test.cpp#ClusterTest.DIST001
       - kind: unit
         ref: tests/ident/index_test.cpp#DigestIndexTest.DIST001
       - kind: integration
@@ -841,13 +856,18 @@ requirements:
   #   names "/opt/gcc-14/bin/gcc"; the C++ driver beside it is g++ (clang++)
   #   with the same suffix. Is that right?
   # - The description names producing jobs by fingerprint in influences and
-  #   DependencyArtifact, but by the client's job id in the Values of
-  #   JobExecution (tool files, exported environment, a task's toolchain,
-  #   fields) and in a compile's generated candidate headers, whose ids are
-  #   part of the base fingerprint. The worker names producers by the hex
-  #   of their fingerprints and fails a job that names a producer it can't
-  #   map, naming it. Options: the client writes producers as fingerprint
-  #   hex on the wire, or the contract maps job ids to fingerprints.
+  #   DependencyArtifact. The Values of JobExecution (tool files, exported
+  #   environment, a task's toolchain, fields) name them by the hex of
+  #   their fingerprints too (dist::ExecutionOf), which fingerprints don't
+  #   cover; the contract says only "its job". Still open: a compile's
+  #   generated candidate headers (IDENT-002) and a depfile edge's
+  #   candidate set (CMAKE-002) name producers by the client's job id,
+  #   which is part of the base fingerprint, so a worker can't map them to
+  #   the artifacts it stages and fails the job (tested by
+  #   tests/acceptance/cluster_test.cpp, ClusterTest.IDENT002_* and
+  #   CMAKE001_*, skipped as expected failures). Options: count a generated
+  #   candidate by its producer's fingerprint (or its staged path) in the
+  #   base fingerprint, or the contract maps job ids to fingerprints.
   # - Staging by name: the client (src/engine/session.cpp) sends one
   #   DependencyArtifact per producer at staged_at = the hex of its
   #   fingerprint (deps/<fingerprint>) and one per location where its files
@@ -856,9 +876,19 @@ requirements:
   #   name-staged location gets every file of the artifact, not only those
   #   the client staged there. Workspace files staged by name have no field
   #   in JobExecution, so a worker can't stage them (the same open question
-  #   as DIST-001's for the client).
+  #   as DIST-001's for the client). The worker leaves them at their
+  #   workspace paths: the job succeeds with the same fingerprint, but the
+  #   compiler sees other include paths, which end up in the debug
+  #   information, so the artifact differs from a local build's
+  #   (ClusterTest.DIST001_ACxxLibraryAndExecutableWithHeaders and
+  #   CXX007_*, skipped as expected failures).
   # - A host program's definition (its dirs, an interpreter) isn't in the
-  #   description; the worker finds host programs on its PATH by name only.
+  #   description. The worker uses Jolt's own definitions of the builtin
+  #   host programs (cmake, ninja, make, meson), which no workspace may
+  #   define again, and finds any other on its PATH by name only, so the
+  #   dirs of a workspace's host program aren't readable in the job's
+  #   sandbox (ClusterTest.DSL015_*, skipped as an expected failure).
+  #   Options: add the resolved dirs (or the definition) to JobExecution.
   # - ENGINE-005's memory threshold is configurable, but engine::CpuSlots
   #   uses 10% of RAM: the worker reports its configured threshold to the
   #   scheduler, which accounts by it, but its local gate is the default.
@@ -895,6 +925,8 @@ requirements:
         ref: tests/dist/server_test.cpp#ServerDIST002
       - kind: integration
         ref: tests/dist/worker_test.cpp#WorkerTest.DIST002
+      - kind: integration
+        ref: tests/acceptance/cluster_test.cpp#ClusterTest
   # DIST-004: the core, the gRPC server (src/dist/server.*, TLS 1.3 only,
   # 16 MiB messages, every stream ended as UNAVAILABLE on stop, the codes of
   # calls it ends), scheduler.conf (src/dist/server_config.*), jolt
