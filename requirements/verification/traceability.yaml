@@ -122,9 +122,9 @@ requirements:
   # tested without the network (an in-memory store, simulated workers). Still
   # to come with the cluster (DIST-001, DIST-002, CACHE-002, SEC-001, gRPC per
   # ADR-0010): S09, workers reporting what they hold, and the acceptance and
-  # performance evidence. The gRPC client of the shared cache's ObjectStore
-  # (src/cache/client) exists for the push and staging to use; dist::ObjectStore
-  # isn't backed by it yet.
+  # performance evidence. dist::CacheObjectStore (src/dist/cache_store.*)
+  # backs dist::ObjectStore with the shared cache's ObjectStore, and jolt
+  # build --remote pushes through it (tests/acceptance/remote_test.cpp).
   - id: DIST-003
     implementation:
       - src/dist/tree.hpp
@@ -140,6 +140,8 @@ requirements:
       - src/dist/scheduler.hpp
       - src/dist/scheduler.cpp
       - src/cache/shared_store.cpp
+      - src/dist/cache_store.hpp
+      - src/dist/cache_store.cpp
     evidence:
       - kind: unit
         ref: tests/dist/scheduler_test.cpp#SchedulerDIST003
@@ -149,6 +151,8 @@ requirements:
         ref: tests/cache/shared_store_test.cpp#SharedStoreDIST003
       - kind: integration
         ref: tests/dist/placement_test.cpp#DIST003
+      - kind: acceptance
+        ref: tests/acceptance/remote_test.cpp#RemoteTest.DIST001_S02
   - id: DSL-005
     implementation:
       - src/dsl/config.hpp
@@ -373,9 +377,13 @@ requirements:
       - src/cache/server.cpp
       - src/cache/client.cpp
       - src/cli/main.cpp
+      - src/dist/client.cpp
+      - src/engine/session.cpp
     evidence:
       - kind: acceptance
         ref: tests/acceptance/shared_cache_test.cpp#SharedCacheTest.SEC001
+      - kind: acceptance
+        ref: tests/acceptance/remote_test.cpp#RemoteTest.SEC001
       - kind: security
         ref: tests/sec/client_test.cpp#SecClientTest.SEC001
       - kind: security
@@ -420,7 +428,10 @@ requirements:
       - src/engine/execute.cpp
       - src/engine/cpus.hpp
       - src/engine/cpus.cpp
+      - src/engine/session.cpp
     evidence:
+      - kind: acceptance
+        ref: tests/acceptance/remote_test.cpp#RemoteTest.ENGINE005_S02
       - kind: acceptance
         ref: tests/acceptance/execute_test.cpp#ExecuteTest.ENGINE005
       - kind: integration
@@ -707,6 +718,45 @@ requirements:
     evidence:
       - kind: unit
         ref: tests/lsp/server_test.cpp#IDE001
+  # DIST-001: the client's side of --remote (src/dist/client.*,
+  # src/engine/session.cpp, jolt build --remote and --priority): the build
+  # opened under the shared cache's build id with a toolchain request per
+  # configuration of jolt.workspace, jobs described (Executor describe mode)
+  # and submitted as their lookups miss, their input trees pushed to the
+  # shared cache's ObjectStore (src/dist/cache_store.*), lookups and
+  # artifacts through the shared cache only, held until the build ends,
+  # workers' output shown as ENGINE-006's, StopBuild when the build stops,
+  # reattach and resubmit with principles.md's waits, and the exit codes of
+  # ENGINE-005, DIST-001 and SEC-001 before the build starts; tested end to
+  # end against a real jolt scheduler and jolt cache serve with test workers
+  # (tests/acceptance/remote_test.cpp). Still to come: jolt worker (DIST-002,
+  # another branch); S03, S05, S08, S09, S13 to S17 and S19 to S21 are the
+  # scheduler's and the worker's (scheduler_test, server_test,
+  # shared_store_test); DIST-005's Nix environments; interrupts (ENGINE-003
+  # interrupts aren't built in jolt build); the workspace index as one
+  # Merkle tree (rule 3: the client hashes declared inputs through the digest
+  # index, which re-hashes only changed files); submitting a job before the
+  # jobs it reads have finished (ClusterJob.deps is always empty, as a
+  # dependent's description needs its producers' fingerprints, so DIST-003's
+  # same-worker early start doesn't happen with this client); and the
+  # performance evidence (O2's 500 ms). The client downloads the artifact of
+  # every cluster job into its local cache, not only requested ones,
+  # because fingerprinting dependents (IDENT-002's generated headers) and
+  # ADR-0004's created jobs read their manifests there. Open questions:
+  # (1) what --remote does in a workspace without a shared cache: DIST-001
+  # makes it a precondition but no rule gives the error; the client exits
+  # with 2, "--remote needs a shared cache in jolt.workspace". (2) Which
+  # configurations are "the build's configurations" whose toolchains are
+  # requested at open: the client requests every configuration of the
+  # workspace root's jolt.workspace with an installed toolchain, as the
+  # build's configurations aren't all known before discovery. (3) How a
+  # dependency artifact's files staged by name (CXX-001's
+  # deps/<config>/<task>/<artifact>/<path>, RunRequest.staged) reach a
+  # worker: DependencyArtifact.staged_at places a whole artifact, so the
+  # client sends one per producer at deps/<fingerprint> and one per place
+  # its files are staged by name, and workspace files staged by name have no
+  # field. (4) An artifact a job the client runs itself produces (an import)
+  # reaches workers only if the client's token may upload it.
   - id: DIST-001
     implementation:
       - src/ident/hash.cpp
@@ -719,7 +769,23 @@ requirements:
       - src/dist/scheduler.cpp
       - src/dist/server.hpp
       - src/dist/server.cpp
+      - src/dist/client.hpp
+      - src/dist/client.cpp
+      - src/dist/cache_store.hpp
+      - src/dist/cache_store.cpp
+      - src/cache/remote.hpp
+      - src/cache/remote.cpp
+      - src/engine/session.hpp
+      - src/engine/session.cpp
+      - src/engine/build.hpp
+      - src/engine/build.cpp
+      - src/engine/execute.hpp
+      - src/cli/build.hpp
+      - src/cli/build.cpp
+      - src/cli/main.cpp
     evidence:
+      - kind: acceptance
+        ref: tests/acceptance/remote_test.cpp#RemoteTest.DIST001
       - kind: unit
         ref: tests/ident/index_test.cpp#DigestIndexTest.DIST001
       - kind: integration
@@ -768,7 +834,11 @@ requirements:
       - src/cli/main.cpp
       - src/sec/grpc.hpp
       - src/sec/grpc.cpp
+      - src/dist/client.hpp
+      - src/dist/client.cpp
     evidence:
+      - kind: acceptance
+        ref: tests/acceptance/remote_test.cpp#RemoteTest.DIST004
       - kind: unit
         ref: tests/dist/scheduler_test.cpp#SchedulerDIST004
       - kind: integration

@@ -45,6 +45,7 @@ nav:
       - Common recipes: guide/recipes.md
   - Caching and fingerprints: caching.md
   - The shared cache: shared-cache.md
+  - Remote builds: remote-builds.md
   - Editor support: editor.md
   - Reference:
       - Builtin rules: reference/builtin-rules.md

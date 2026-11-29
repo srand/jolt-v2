@@ -44,6 +44,8 @@ given, and what they require.
 | `-f`, `--force` | Run the jobs of the requested task instances again, whatever the cache holds. Dependencies aren't forced; forced artifacts are never published to the shared cache. |
 | `-s <text>`, `--salt <text>` | Mix the text into every job's fingerprint. Builds with the same salt share artifacts; others don't. An empty salt is an error. |
 | `-v`, `-vv` | More output, see below. |
+| `--remote` | Run the jobs that execute on the build cluster of the scheduler that `jolt.workspace` names, see below. |
+| `--priority <n>` | The priority of a `--remote` build, from `-10` to `10`, `0` by default. A developer token allows at most `0`, a ci token `10`. |
 
 What it prints:
 
@@ -84,8 +86,22 @@ second Ctrl-C cancels them too.
 Exit codes: `0` succeeded, `1` failed, `2` an error before the build
 started (no `jolt.workspace`, invalid command line), `130` interrupted.
 
-`--remote`, which sends the build to a build cluster, is specified but
-not available yet.
+With `--remote`, the client still discovers, parses and looks up every job
+itself, and sends each job that has to execute to the scheduler as soon as
+its lookup misses, while it pushes the workspace files the job declares to
+the shared cache. A lookup counts only the shared cache: an artifact that
+only the local cache holds is built again on the cluster. Workers' output
+is shown as a local job's, and requested artifacts are fetched from the
+shared cache into `.jolt/out`. Jobs that create jobs from an artifact
+(`cmake.import`, `meson.import`) still run on the client. If the
+connection drops, the client attaches to its build again, and resubmits
+it if the scheduler restarted; an unreachable scheduler is tried 8 times
+over about 150 s. `--remote` exits with `2` before the build starts when
+`jolt.workspace` has no scheduler (`--remote needs a scheduler in
+jolt.workspace`) or no shared cache, when no token is configured or the
+token file can be read by others, when the scheduler refuses the build
+(a priority the token doesn't allow, another fingerprint format version)
+or stays unreachable. See [Remote builds](../remote-builds.md).
 
 ## jolt list
 
