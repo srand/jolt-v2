@@ -22,6 +22,7 @@ std::variant<std::unique_ptr<CacheServer>, std::string> CacheServer::Start(const
 
     SharedStoreOptions so;
     so.limit = config.size_limit;
+    so.free_space = config.free_space;
     so.on_evict = [out](const EvictionReport& r) {
         out(std::format("evicted {} artifacts, the include records of {} base fingerprints and {} objects: {} bytes", r.artifacts,
                         r.include_records, r.objects, r.bytes));

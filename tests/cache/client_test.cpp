@@ -1,0 +1,415 @@
+// The shared cache's client (src/cache/client, src/cache/remote) against a
+// real server in process (CACHE-002, SEC-001, contracts/cache.proto): what
+// a build and a worker do with it, and what happens when the cache is
+// unreachable, refuses the token or can't store an upload.
+#include "cache/client.hpp"
+#include "cache/local.hpp"
+#include "cache/remote.hpp"
+#include "cache/testserver.hpp"
+#include "ident/hash.hpp"
+#include "sec/client.hpp"
+#include "sec/testcert.hpp"
+
+#include <gopp/sync.hpp>
+#include <gopp/time.hpp>
+
+#include <gtest/gtest.h>
+
+#include <filesystem>
+#include <fstream>
+#include <sstream>
+
+#include <unistd.h>
+
+namespace fs = std::filesystem;
+namespace certs = jolt::testing::certs;
+namespace codes = gopp::grpc::codes;
+using jolt::cache::CallError;
+using jolt::cache::Client;
+using jolt::cache::ClientOptions;
+using jolt::cache::Failure;
+using jolt::cache::FailureOf;
+using jolt::cache::SharedCache;
+using jolt::cache::SharedCacheOptions;
+using jolt::ident::Digest;
+using jolt::ident::HashBytes;
+using jolt::sec::Role;
+using jolt::testing::TestCacheServer;
+
+namespace {
+
+std::string readFile(const fs::path& p) {
+    std::ifstream f(p, std::ios::binary);
+    std::stringstream ss;
+    ss << f.rdbuf();
+    return ss.str();
+}
+
+void writeFile(const fs::path& p, std::string_view content) {
+    fs::create_directories(p.parent_path());
+    std::ofstream(p, std::ios::binary) << content;
+}
+
+Digest fp(std::uint8_t n) {
+    Digest d{};
+    d.fill(n);
+    return d;
+}
+
+std::unique_ptr<Client> dial(const std::string& url, const std::string& token, std::string_view ca = certs::Ca1,
+                             std::chrono::milliseconds timeout = std::chrono::milliseconds(10000)) {
+    auto c = Client::Dial(ClientOptions{url, std::string(ca), token, timeout});
+    EXPECT_TRUE(std::holds_alternative<std::unique_ptr<Client>>(c)) << std::get<std::string>(c);
+    return std::move(std::get<std::unique_ptr<Client>>(c));
+}
+
+// Lines printed by a SharedCache, collected safely.
+struct Printed {
+    gopp::sync::Mutex mu;
+    std::vector<std::string> lines;
+    std::function<void(const std::string&)> fn() {
+        return [this](const std::string& l) {
+            std::lock_guard g(mu);
+            lines.push_back(l);
+        };
+    }
+    std::vector<std::string> containing(std::string_view part) {
+        std::lock_guard g(mu);
+        std::vector<std::string> out;
+        for (const auto& l : lines) {
+            if (l.find(part) != std::string::npos) out.push_back(l);
+        }
+        return out;
+    }
+    std::string all() {
+        std::lock_guard g(mu);
+        std::string out;
+        for (const auto& l : lines) out += l;
+        return out;
+    }
+};
+
+class ClientTest : public ::testing::Test {
+protected:
+    fs::path dir;
+    std::unique_ptr<TestCacheServer> server;
+
+    void SetUp() override {
+        dir = fs::temp_directory_path() /
+              ("jolt-client-" + std::to_string(::getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
+        fs::remove_all(dir);
+        fs::create_directories(dir);
+        server = std::make_unique<TestCacheServer>(dir / "server");
+    }
+    void TearDown() override {
+        server.reset();
+        std::error_code ec;
+        fs::remove_all(dir, ec);
+    }
+
+    // A local cache with the artifact of fingerprint f: files and output.
+    std::unique_ptr<jolt::cache::LocalCache> local(const std::string& name) {
+        auto lc = jolt::cache::LocalCache::Open(dir / name);
+        return std::move(std::get<std::unique_ptr<jolt::cache::LocalCache>>(lc));
+    }
+    void store(jolt::cache::LocalCache& lc, const Digest& f, const std::map<std::string, std::string>& files, const std::string& output) {
+        fs::path src = dir / ("src-" + jolt::ident::Hex(f).substr(0, 8));
+        std::vector<std::string> names;
+        for (const auto& [p, c] : files) {
+            writeFile(src / p, c);
+            names.push_back(p);
+        }
+        ASSERT_FALSE(lc.Store(jolt::ident::Hex(f), src, names, output));
+    }
+    SharedCacheOptions options(jolt::cache::LocalCache& lc, const std::string& token, Printed& printed, std::string url = {}) {
+        SharedCacheOptions o;
+        o.url = url.empty() ? server->Url() : url;
+        o.ca_pem = std::string(certs::Ca1);
+        o.token = token;
+        o.local = &lc;
+        o.print = printed.fn();
+        o.timeout = std::chrono::milliseconds(500);
+        o.retry = std::chrono::milliseconds(800);
+        return o;
+    }
+};
+
+}  // namespace
+
+// ------------------------------------------------------------- the client
+
+TEST_F(ClientTest, CACHE002_AnArtifactUploadedIsAHitAndDownloadsWithItsFilesFlagsAndOutput) {
+    server->Start();
+    auto ci = dial(server->Url(), server->Token(Role::ci));
+    // A small file, a large one streamed in chunks, and two files with the
+    // same content.
+    std::string big;
+    for (int i = 0; i < (3 << 20) + 17; ++i) big.push_back(static_cast<char>(i * 31 + i / 7));
+    fs::path src = dir / "src";
+    writeFile(src / "a.txt", "alpha\n");
+    writeFile(src / "bin/tool", big);
+    writeFile(src / "copy/a.txt", "alpha\n");
+    std::vector<jolt::cache::FileEntry> files = {
+        {"a.txt", 6, HashBytes("alpha\n"), false},
+        {"bin/tool", big.size(), HashBytes(big), true},
+        {"copy/a.txt", 6, HashBytes("alpha\n"), false},
+    };
+    auto build = jolt::cache::NewBuildId();
+    CallError up = ci->UploadArtifact(build, fp(1), src, files, "compiled\n");
+    ASSERT_FALSE(up) << up.String();
+
+    auto dev = dial(server->Url(), server->Token(Role::developer));
+    auto hits = dev->Lookup(jolt::cache::NewBuildId(), {{fp(1), std::nullopt}, {fp(2), std::nullopt}});
+    ASSERT_TRUE(std::holds_alternative<std::vector<bool>>(hits)) << std::get<CallError>(hits).String();
+    EXPECT_EQ(std::get<std::vector<bool>>(hits), (std::vector<bool>{true, false}));
+
+    auto got = dev->DownloadArtifact(fp(1), dir / "down");
+    ASSERT_TRUE(std::holds_alternative<Client::Downloaded>(got)) << std::get<CallError>(got).String();
+    EXPECT_EQ(std::get<Client::Downloaded>(got).output, "compiled\n");
+    EXPECT_EQ(readFile(dir / "down" / "a.txt"), "alpha\n");
+    EXPECT_EQ(readFile(dir / "down" / "copy" / "a.txt"), "alpha\n");
+    EXPECT_EQ(readFile(dir / "down" / "bin" / "tool"), big);
+    EXPECT_NE(fs::status(dir / "down" / "bin" / "tool").permissions() & fs::perms::owner_exec, fs::perms::none);
+    EXPECT_EQ(fs::status(dir / "down" / "a.txt").permissions() & fs::perms::owner_exec, fs::perms::none);
+
+    // A fingerprint it doesn't hold: NOT_FOUND, which leaves it reachable.
+    auto none = dev->DownloadArtifact(fp(2), dir / "none");
+    ASSERT_TRUE(std::holds_alternative<CallError>(none));
+    EXPECT_EQ(std::get<CallError>(none).code, codes::NotFound);
+    EXPECT_EQ(FailureOf(std::get<CallError>(none), false), Failure::failed);
+}
+
+TEST_F(ClientTest, CACHE002_S07_SecondUploadOfTheSameFingerprintSucceedsAndChangesNothing) {
+    server->Start();
+    auto ci = dial(server->Url(), server->Token(Role::ci));
+    writeFile(dir / "one" / "f", "first");
+    writeFile(dir / "two" / "f", "second");
+    auto build = jolt::cache::NewBuildId();
+    ASSERT_FALSE(ci->UploadArtifact(build, fp(3), dir / "one", {{"f", 5, HashBytes("first"), false}}, ""));
+    EXPECT_FALSE(ci->UploadArtifact(build, fp(3), dir / "two", {{"f", 6, HashBytes("second"), false}}, ""));
+    auto got = ci->DownloadArtifact(fp(3), dir / "down");
+    ASSERT_TRUE(std::holds_alternative<Client::Downloaded>(got));
+    EXPECT_EQ(readFile(dir / "down" / "f"), "first");
+}
+
+TEST_F(ClientTest, SEC001_S06_AnUploadWithADeveloperTokenIsRefusedAsPermissionDeniedNamingTheRole) {
+    server->Start();
+    auto dev = dial(server->Url(), server->Token(Role::developer));
+    writeFile(dir / "src" / "f", "x");
+    CallError e = dev->UploadArtifact(jolt::cache::NewBuildId(), fp(4), dir / "src", {{"f", 1, HashBytes("x"), false}}, "");
+    EXPECT_EQ(e.code, codes::PermissionDenied) << e.String();
+    EXPECT_NE(e.message.find("developer"), std::string::npos) << e.message;
+    EXPECT_EQ(FailureOf(e, true), Failure::failed);
+    EXPECT_EQ(FailureOf(e, false), Failure::token_refused);
+}
+
+TEST_F(ClientTest, CACHE002_FailureOfFollowsTheContract) {
+    for (auto c : {codes::Unavailable, codes::Internal, codes::Unknown, codes::DataLoss, codes::DeadlineExceeded}) {
+        EXPECT_EQ(FailureOf(CallError{c, ""}, false), Failure::unreachable) << static_cast<int>(c);
+        EXPECT_EQ(FailureOf(CallError{c, ""}, true), Failure::unreachable) << static_cast<int>(c);
+    }
+    EXPECT_EQ(FailureOf(CallError{codes::Unauthenticated, ""}, true), Failure::token_refused);
+    EXPECT_EQ(FailureOf(CallError{codes::ResourceExhausted, ""}, true), Failure::failed);
+    EXPECT_EQ(FailureOf(CallError{codes::NotFound, ""}, false), Failure::failed);
+    EXPECT_EQ(FailureOf(CallError{}, false), Failure::none);
+}
+
+TEST_F(ClientTest, CACHE002_S10_ACacheThatDoesntAnswerFailsTheCallWithinTheTimeout) {
+    jolt::testing::SilentServer silent;
+    auto c = dial(silent.Url(), "jolt_x", certs::Ca1, std::chrono::milliseconds(300));
+    auto start = std::chrono::steady_clock::now();
+    auto r = c->Lookup(jolt::cache::NewBuildId(), {{fp(5), std::nullopt}});
+    auto took = std::chrono::steady_clock::now() - start;
+    ASSERT_TRUE(std::holds_alternative<CallError>(r));
+    EXPECT_EQ(FailureOf(std::get<CallError>(r), false), Failure::unreachable) << std::get<CallError>(r).String();
+    EXPECT_LT(took, std::chrono::seconds(5));
+
+    // No listener at all: refused at once, unreachable too.
+    auto gone = dial("https://" + jolt::testing::FreeAddr(), "jolt_x");
+    auto r2 = gone->Lookup(jolt::cache::NewBuildId(), {{fp(5), std::nullopt}});
+    ASSERT_TRUE(std::holds_alternative<CallError>(r2));
+    EXPECT_EQ(FailureOf(std::get<CallError>(r2), false), Failure::unreachable) << std::get<CallError>(r2).String();
+}
+
+TEST_F(ClientTest, SEC001_S04_ACertificateThatDoesntVerifyEndsTheConnectionBeforeTheToken) {
+    server->Start();
+    std::string token = server->Token(Role::ci);
+    // Trusting only the OS's roots, or another CA: the test CA's
+    // certificate doesn't verify.
+    for (std::string_view ca : {std::string_view(), certs::Ca2}) {
+        auto c = dial(server->Url(), token, ca);
+        auto r = c->Lookup(jolt::cache::NewBuildId(), {{fp(6), std::nullopt}});
+        ASSERT_TRUE(std::holds_alternative<CallError>(r));
+        EXPECT_EQ(FailureOf(std::get<CallError>(r), false), Failure::unreachable) << std::get<CallError>(r).String();
+    }
+    // No request reached the server, so no token did either.
+    EXPECT_FALSE(server->Logged("refused")) << server->Log();
+    EXPECT_FALSE(server->Logged(token));
+}
+
+TEST_F(ClientTest, SEC001_S04_TLS12IsNeverOffered) {
+    auto cfg = jolt::sec::ClientTLS(certs::Ca1);
+    ASSERT_TRUE(std::holds_alternative<gopp::tls::Config>(cfg));
+    EXPECT_EQ(std::get<gopp::tls::Config>(cfg).MinVersion, gopp::tls::VersionTLS13);
+    EXPECT_FALSE(std::get<gopp::tls::Config>(cfg).InsecureSkipVerify);
+    auto c = Client::Dial(ClientOptions{"http://127.0.0.1:1", "", "jolt_x"});
+    EXPECT_TRUE(std::holds_alternative<std::string>(c));
+}
+
+// ------------------------------------------------------ the build's side
+
+TEST_F(ClientTest, CACHE002_S04_FinishWaitsForUploadsAndTheArtifactIsAHitForAnotherMachine) {
+    server->Start();
+    auto lc = local("local");
+    store(*lc, fp(7), {{"lib.a", "archive"}}, "out\n");
+    Printed printed;
+    auto shared = SharedCache::Open(options(*lc, server->Token(Role::ci), printed));
+    shared->Upload("lib cxx.archive lib.a", fp(7));
+    shared->Finish();
+    EXPECT_EQ(printed.all(), "");
+    auto other = local("other");
+    Printed p2;
+    auto dev = SharedCache::Open(options(*other, server->Token(Role::developer), p2));
+    EXPECT_TRUE(dev->Fetch(fp(7)));
+    auto a = other->Read(jolt::ident::Hex(fp(7)));
+    ASSERT_TRUE(std::holds_alternative<jolt::cache::Artifact>(a));
+    EXPECT_EQ(std::get<jolt::cache::Artifact>(a).output, "out\n");
+    dev->Finish();
+    EXPECT_EQ(p2.all(), "");
+}
+
+TEST_F(ClientTest, CACHE002_S02_ADeveloperTokenUploadsNothing) {
+    server->Start();
+    auto lc = local("local");
+    store(*lc, fp(8), {{"f", "dev"}}, "");
+    Printed printed;
+    auto shared = SharedCache::Open(options(*lc, server->Token(Role::developer), printed));
+    shared->Upload("lib job f", fp(8));
+    shared->Upload("lib job g", fp(8));
+    shared->Finish();
+    EXPECT_EQ(printed.all(), "");  // not a failure: it may not write
+    EXPECT_FALSE(server->Logged("published")) << server->Log();
+    EXPECT_FALSE(server->Logged("PutArtifact")) << server->Log();
+    auto c = dial(server->Url(), server->Token(Role::ci));
+    auto hits = c->Lookup(jolt::cache::NewBuildId(), {{fp(8), std::nullopt}});
+    EXPECT_EQ(std::get<std::vector<bool>>(hits), std::vector<bool>{false});
+}
+
+TEST_F(ClientTest, CACHE002_S05_AnUploadRefusedForLackOfSpaceWarnsNamingTheJobAndTheReason) {
+    server->Config().free_space = [] { return std::optional<std::uint64_t>(0); };
+    server->Start();
+    auto lc = local("local");
+    store(*lc, fp(9), {{"f", "too big"}}, "");
+    Printed printed;
+    auto shared = SharedCache::Open(options(*lc, server->Token(Role::ci), printed));
+    shared->Upload("lib/compile", fp(9));
+    shared->Finish();
+    auto w = printed.containing("lib/compile");
+    ASSERT_EQ(w.size(), 1u) << printed.all();
+    EXPECT_NE(w[0].find("warning"), std::string::npos) << w[0];
+    EXPECT_NE(w[0].find("out of space"), std::string::npos) << w[0];
+    // Only the upload failed: the cache stays reachable.
+    EXPECT_TRUE(printed.containing("unreachable").empty()) << printed.all();
+}
+
+TEST_F(ClientTest, CACHE002_S10_AnUnreachableCachePrintsOneWarningAndLookupsMiss) {
+    jolt::testing::SilentServer silent;
+    auto lc = local("local");
+    store(*lc, fp(10), {{"f", "x"}}, "");
+    Printed printed;
+    SharedCacheOptions o = options(*lc, "jolt_x", printed, silent.Url());
+    o.timeout = std::chrono::milliseconds(200);
+    o.retry = std::chrono::milliseconds(300);
+    auto shared = SharedCache::Open(o);
+    EXPECT_FALSE(shared->Fetch(fp(11)));
+    EXPECT_FALSE(shared->Fetch(fp(12)));  // marked unreachable: not tried
+    shared->Upload("lib/compile", fp(10));
+    gopp::time::Sleep(400 * gopp::time::Millisecond);
+    EXPECT_FALSE(shared->Fetch(fp(13)));  // tried again, unreachable again
+    shared->Finish();
+    auto w = printed.containing(silent.Url());
+    ASSERT_EQ(w.size(), 1u) << printed.all();
+    EXPECT_NE(w[0].find("warning"), std::string::npos);
+    EXPECT_EQ(printed.lines.size(), 1u) << printed.all();
+}
+
+TEST_F(ClientTest, CACHE002_S11_TheClientTriesTheCacheAgainAfterTheRetryDelay) {
+    std::string addr = jolt::testing::FreeAddr();
+    server->Config().listen = addr;
+    std::string token = server->Token(Role::ci);
+    auto lc = local("local");
+    Printed printed;
+    SharedCacheOptions o = options(*lc, token, printed, "https://" + addr);
+    o.retry = std::chrono::milliseconds(1000);
+    auto shared = SharedCache::Open(o);
+    EXPECT_FALSE(shared->Fetch(fp(14)));
+    ASSERT_EQ(printed.containing("unreachable").size(), 1u) << printed.all();
+    server->Start();
+    // Within the delay, it isn't asked.
+    EXPECT_FALSE(shared->Fetch(fp(14)));
+    EXPECT_TRUE(printed.containing("reachable again").empty());
+    gopp::time::Sleep(1100 * gopp::time::Millisecond);
+    EXPECT_FALSE(shared->Fetch(fp(14)));  // asked: a miss
+    auto again = printed.containing("reachable again");
+    ASSERT_EQ(again.size(), 1u) << printed.all();
+    EXPECT_NE(again[0].find(o.url), std::string::npos);
+    shared->Finish();
+}
+
+TEST_F(ClientTest, CACHE002_S12_ARefusedTokenMakesTheCacheUnreachableWithOneWarningWithoutTheToken) {
+    std::string token = server->Token(Role::ci);
+    server->RevokeAll();
+    server->Start();
+    auto lc = local("local");
+    store(*lc, fp(15), {{"f", "x"}}, "");
+    Printed printed;
+    auto shared = SharedCache::Open(options(*lc, token, printed));
+    EXPECT_FALSE(shared->Fetch(fp(16)));
+    EXPECT_FALSE(shared->Fetch(fp(17)));
+    shared->Upload("lib/compile", fp(15));
+    shared->Finish();
+    ASSERT_EQ(printed.lines.size(), 1u) << printed.all();
+    EXPECT_NE(printed.lines[0].find(server->Url()), std::string::npos) << printed.lines[0];
+    EXPECT_NE(printed.lines[0].find("refused the token"), std::string::npos) << printed.lines[0];
+    EXPECT_EQ(printed.all().find(token), std::string::npos);
+    EXPECT_EQ(printed.all().find(token.substr(5)), std::string::npos);
+}
+
+TEST_F(ClientTest, SEC001_S10_WithoutATokenTheCacheIsUnreachableWithAWarning) {
+    server->Start();
+    auto lc = local("local");
+    Printed printed;
+    SharedCacheOptions o = options(*lc, "", printed);
+    o.token.reset();
+    auto shared = SharedCache::Open(o);
+    EXPECT_FALSE(shared->Fetch(fp(18)));
+    EXPECT_FALSE(shared->Fetch(fp(19)));
+    shared->Finish();
+    ASSERT_EQ(printed.lines.size(), 1u) << printed.all();
+    EXPECT_NE(printed.lines[0].find("no token is configured"), std::string::npos) << printed.lines[0];
+}
+
+TEST_F(ClientTest, CACHE002_S09_AHitIsHeldWhileTheBuildNeedsItAndReleasedOnceDownloaded) {
+    server->Config().size_limit = 1;  // everything unheld is evicted
+    server->Start();
+    auto ci = dial(server->Url(), server->Token(Role::ci));
+    writeFile(dir / "a" / "f", "held");
+    writeFile(dir / "b" / "f", "free");
+    ASSERT_FALSE(ci->UploadArtifact(jolt::cache::NewBuildId(), fp(20), dir / "a", {{"f", 4, HashBytes("held"), false}}, ""));
+    // Another build's lookup holds fp(20): it survives eviction.
+    auto other = jolt::cache::NewBuildId();
+    auto hits = ci->Lookup(other, {{fp(20), std::nullopt}});
+    ASSERT_EQ(std::get<std::vector<bool>>(hits), std::vector<bool>{true});
+    ASSERT_FALSE(ci->UploadArtifact(jolt::cache::NewBuildId(), fp(21), dir / "b", {{"f", 4, HashBytes("free"), false}}, ""));
+    auto lc = local("local");
+    Printed printed;
+    auto shared = SharedCache::Open(options(*lc, server->Token(Role::developer), printed));
+    // This build's hit on fp(21) is downloaded, then released.
+    EXPECT_TRUE(shared->Fetch(fp(21)));
+    EXPECT_TRUE(lc->Contains(jolt::ident::Hex(fp(21))));
+    server->Store().EvictToLimit();
+    auto after = ci->Lookup(jolt::cache::NewBuildId(), {{fp(20), std::nullopt}, {fp(21), std::nullopt}});
+    EXPECT_EQ(std::get<std::vector<bool>>(after), (std::vector<bool>{true, false}));
+    shared->Finish();
+    EXPECT_EQ(printed.all(), "");
+}

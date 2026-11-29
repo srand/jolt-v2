@@ -16,6 +16,7 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <optional>
 #include <string>
 #include <variant>
@@ -33,6 +34,9 @@ struct ServerConfig {
     std::optional<std::filesystem::path> key;
     std::optional<std::filesystem::path> token_store;  // token-store in storage if unset
     std::optional<std::uint64_t> size_limit;           // 80% of storage's file system if unset
+    // Not a setting: the storage's free bytes, for tests of a full disk;
+    // statvfs if empty.
+    std::function<std::optional<std::uint64_t>()> free_space;
 
     std::filesystem::path TokenStore() const { return token_store ? *token_store : storage / "token-store"; }
 };

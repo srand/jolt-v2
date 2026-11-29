@@ -1,0 +1,130 @@
+// How a client or worker uses the shared cache during a build (CACHE-002,
+// ENGINE-004): lookups that download hits into the local cache, holds
+// renewed every 30 s and released, uploads in the background with write
+// access, and what happens when the cache is unreachable: lookups miss,
+// nothing is uploaded or held, one warning per build, a new try after
+// 30 s, and never a failed job or build.
+//
+// It knows nothing of the build engine beyond the local cache: jolt build
+// uses it, and a worker (DIST-002) can.
+//
+//     auto shared = cache::SharedCache::Open(options);  // never fails: problems are warnings
+//     if (shared->Fetch(fp)) ...                        // a hit, now in the local cache
+//     shared->Upload("lib/compile", fp);                // in the background
+//     shared->Finish();                                 // waits for uploads, releases holds
+#pragma once
+
+#include "cache/client.hpp"
+#include "cache/local.hpp"
+
+#include <gopp/sync.hpp>
+
+#include <atomic>
+#include <chrono>
+#include <functional>
+#include <map>
+#include <memory>
+#include <optional>
+#include <string>
+
+namespace jolt::cache {
+
+struct SharedCacheOptions {
+    std::string url;  // https://..., from jolt.workspace (DSL-011)
+    std::string ca_pem;  // the workspace's ca, if any (SEC-001)
+    // The token; none if none is configured (SEC-001: no JOLT_TOKEN and no
+    // token file). Never printed.
+    std::optional<std::string> token;
+    // Why the cache can't be used at all in this build, such as a token
+    // file others can read or a ca that can't be read; printed as the
+    // build's warning when the cache is first needed.
+    std::optional<std::string> problem;
+    LocalCache* local = nullptr;
+    // One line for the user, ending with "\n": warnings, and that the cache
+    // is reachable again (ENGINE-006). Called from any fiber.
+    std::function<void(const std::string&)> print;
+    // CACHE-002's timeout and retry delay, and domain/README.md's renewal
+    // interval of holds; shorter in tests.
+    std::chrono::milliseconds timeout{10000};
+    std::chrono::milliseconds retry{30000};
+    std::chrono::milliseconds renew{30000};
+};
+
+class SharedCache {
+public:
+    static std::unique_ptr<SharedCache> Open(SharedCacheOptions options);
+    ~SharedCache();
+    SharedCache(const SharedCache&) = delete;
+    SharedCache& operator=(const SharedCache&) = delete;
+
+    const std::string& Url() const { return options_.url; }
+    const BuildId& Build() const { return build_; }
+
+    // The lookup of a job's artifact that the local cache missed
+    // (ENGINE-004): whether the shared cache holds it, in which case it is
+    // downloaded into the local cache, under its hold, which is then
+    // released. A miss if the cache is unreachable, doesn't hold it, or the
+    // download fails; a download that fails for another reason than
+    // unreachability is logged through debug.
+    bool Fetch(const Digest& fingerprint);
+
+    // Uploads the artifact of a job that ran and succeeded, from the local
+    // cache, in the background (CACHE-002), if the token may write and the
+    // cache is reachable. A failed upload prints a warning naming the job
+    // and the reason.
+    void Upload(const std::string& job, const Digest& fingerprint);
+
+    // The include records of a compile's base fingerprint (IDENT-002), the
+    // most recently added or matched first; none while unreachable.
+    std::vector<SharedIncludeRecord> IncludeRecords(const Digest& base);
+    // That a compile's fingerprint came from this include record, which
+    // its lookup then names so that it counts as matched (IDENT-002).
+    void Matched(const Digest& fingerprint, const Digest& base, const Digest& record_id);
+    // Uploads the include record of a compile that ran and succeeded, in
+    // the background, as Upload does an artifact.
+    void UploadIncludeRecord(const std::string& job, const Digest& base, std::vector<ident::ReadHeader> headers);
+
+    // Waits for the uploads, releases every hold of the build and stops
+    // renewing them. Called once, when the build ends.
+    void Finish();
+
+    // Lines for the build's debug level: each lookup's result.
+    std::function<void(const std::string&)> debug;
+
+private:
+    explicit SharedCache(SharedCacheOptions options) : options_(std::move(options)) {}
+
+    // Whether a call may be tried now: the cache isn't marked unreachable,
+    // or was marked more than retry ago. Prints the build's warning for a
+    // problem or a missing token the first time.
+    bool available();
+    // After a call: marks the cache unreachable (with the build's one
+    // warning) or reachable again (with its line). Whether the call failed
+    // because the cache is unreachable or refused the token.
+    bool record(const CallError& e, bool write);
+    // Whether the token may write (CACHE-002), asked once.
+    bool mayWrite();
+    void upload(const std::string& job, const Digest& fingerprint);
+    void warn(const std::string& text);
+    std::filesystem::path scratch();
+
+    SharedCacheOptions options_;
+    BuildId build_{};
+    std::unique_ptr<Client> client_;
+
+    gopp::sync::Mutex mu_;
+    std::optional<std::chrono::steady_clock::time_point> unreachable_since_;
+    bool warned_ = false;
+    std::optional<bool> may_write_;
+    gopp::sync::Mutex probe_mu_;
+    bool held_ = false;  // a lookup has hit: holds to release at the end
+    std::map<Digest, std::shared_ptr<gopp::sync::Mutex>> fetching_;
+    std::map<Digest, IncludeMatch> matched_;  // by the fingerprint it gave
+
+    gopp::sync::WaitGroup uploads_;
+    std::shared_ptr<std::atomic<bool>> stop_ = std::make_shared<std::atomic<bool>>(false);
+    std::shared_ptr<gopp::sync::WaitGroup> renewer_ = std::make_shared<gopp::sync::WaitGroup>();
+    bool finished_ = false;
+};
+
+}  // namespace jolt::cache
