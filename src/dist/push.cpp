@@ -58,11 +58,11 @@ PushResult Push(const std::vector<const MerkleTree*>& trees, ObjectStore& store,
     }
 
     // Bottom up, in batches.
-    std::vector<std::pair<Digest, std::string>> pending;
+    std::vector<std::pair<ObjectRef, std::string>> pending;
     std::uint64_t pendingBytes = 0;
     auto flush = [&]() -> bool {
         if (pending.empty()) return true;
-        if (auto e = store.Put(pending)) {
+        if (auto e = store.PutKnown(pending)) {
             res.error = *e;
             return false;
         }
@@ -73,9 +73,9 @@ PushResult Push(const std::vector<const MerkleTree*>& trees, ObjectStore& store,
         pendingBytes = 0;
         return true;
     };
-    auto add = [&](const Digest& d, std::string content) -> bool {
+    auto add = [&](const Digest& d, bool tree, std::string content) -> bool {
         pendingBytes += content.size();
-        pending.emplace_back(d, std::move(content));
+        pending.emplace_back(ObjectRef{d, tree, content.size()}, std::move(content));
         return pending.size() < batch || flush();
     };
     for (const Digest& d : missingFiles) {
@@ -91,7 +91,7 @@ PushResult Push(const std::vector<const MerkleTree*>& trees, ObjectStore& store,
         }
         std::stringstream ss;
         ss << f.rdbuf();
-        if (!add(d, ss.str())) return res;
+        if (!add(d, false, ss.str())) return res;
     }
     if (!flush()) return res;  // every file before any tree object
     // Each tree object after its subtrees: in order of height, so that
@@ -110,7 +110,7 @@ PushResult Push(const std::vector<const MerkleTree*>& trees, ObjectStore& store,
     for (const Digest& d : missingTrees) order.emplace_back(heightOf(d), d);
     std::sort(order.begin(), order.end());
     for (const auto& [h, d] : order) {
-        if (!add(d, treeOf.at(d)->trees.at(d))) return res;
+        if (!add(d, true, treeOf.at(d)->trees.at(d))) return res;
     }
     flush();
     return res;

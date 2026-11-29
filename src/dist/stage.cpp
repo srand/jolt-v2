@@ -18,24 +18,25 @@ FetchResult Stager::Fetch(const Digest& root, ObjectStore& remote, std::size_t b
     std::map<Digest, std::string> trees;  // fetched tree objects, kept until their subtrees are
     std::map<Digest, Tree> decoded;
     std::set<Digest> seen{root};
-    std::vector<std::pair<Digest, bool>> level{{root, true}};  // digest, is a tree
+    std::vector<ObjectRef> level{{root, true, 0}};
     while (!level.empty()) {
         std::vector<Digest> digests;
-        for (const auto& [d, _] : level) digests.push_back(d);
+        for (const auto& r : level) digests.push_back(r.digest);
         auto held = local_.Has(digests);
-        std::vector<std::pair<Digest, bool>> missing;
+        std::vector<ObjectRef> missing;
         for (std::size_t k = 0; k < level.size(); ++k) {
             if (k >= held.size() || !held[k]) missing.push_back(level[k]);
         }
-        std::vector<std::pair<Digest, bool>> next;
+        std::vector<ObjectRef> next;
         for (std::size_t at = 0; at < missing.size(); at += batch) {
-            std::vector<Digest> part;
-            for (std::size_t k = at; k < std::min(missing.size(), at + batch); ++k) part.push_back(missing[k].first);
-            auto got = remote.Get(part);
+            std::vector<ObjectRef> part(missing.begin() + static_cast<std::ptrdiff_t>(at),
+                                        missing.begin() + static_cast<std::ptrdiff_t>(std::min(missing.size(), at + batch)));
+            auto got = remote.GetKnown(part);
             ++res.gets;
             std::vector<std::pair<Digest, std::string>> files;
             for (std::size_t k = at; k < std::min(missing.size(), at + batch); ++k) {
-                const auto& [d, isTree] = missing[k];
+                const Digest& d = missing[k].digest;
+                const bool isTree = missing[k].tree;
                 auto it = got.find(d);
                 if (it == got.end()) {
                     res.error = std::format("the object {} isn't in the store", ident::Hex(d));
@@ -58,7 +59,10 @@ FetchResult Stager::Fetch(const Digest& root, ObjectStore& remote, std::size_t b
                 }
                 for (const auto& e : t->entries) {
                     if (e.kind == EntryKind::symlink) continue;  // its target is in the entry
-                    if (seen.insert(e.digest).second) next.emplace_back(e.digest, e.kind == EntryKind::directory);
+                    if (seen.insert(e.digest).second) {
+                        const bool dir = e.kind == EntryKind::directory;
+                        next.push_back(ObjectRef{e.digest, dir, dir ? 0 : e.size});
+                    }
                 }
                 trees.emplace(d, std::move(it->second));
                 decoded.emplace(d, std::move(*t));

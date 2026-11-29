@@ -7,6 +7,7 @@
 #include "dist/tree.hpp"
 
 #include <cstddef>
+#include <cstdint>
 #include <filesystem>
 #include <map>
 #include <mutex>
@@ -16,6 +17,15 @@
 #include <vector>
 
 namespace jolt::dist {
+
+// An object as the caller knows it from a tree: whether it is a tree
+// object, and for a file its size, so that a store on the network can
+// batch or stream it (contracts/cache.proto).
+struct ObjectRef {
+    Digest digest{};
+    bool tree = false;
+    std::uint64_t size = 0;  // a file's bytes; 0 if unknown
+};
 
 class ObjectStore {
 public:
@@ -28,6 +38,21 @@ public:
     virtual std::optional<std::string> Put(const std::vector<std::pair<Digest, std::string>>& objects) = 0;
     // The contents of the objects it holds of these.
     virtual std::map<Digest, std::string> Get(const std::vector<Digest>& digests) = 0;
+
+    // Put and Get with what the caller knows of each object, which a store
+    // on the network needs (RemoteStore); by default Put and Get.
+    virtual std::optional<std::string> PutKnown(const std::vector<std::pair<ObjectRef, std::string>>& objects) {
+        std::vector<std::pair<Digest, std::string>> plain;
+        plain.reserve(objects.size());
+        for (const auto& [r, content] : objects) plain.emplace_back(r.digest, content);
+        return Put(plain);
+    }
+    virtual std::map<Digest, std::string> GetKnown(const std::vector<ObjectRef>& refs) {
+        std::vector<Digest> digests;
+        digests.reserve(refs.size());
+        for (const auto& r : refs) digests.push_back(r.digest);
+        return Get(digests);
+    }
 };
 
 // Checks objects against their digests; the error for the first that differs.
