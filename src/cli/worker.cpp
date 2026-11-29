@@ -152,7 +152,11 @@ int Worker(const WorkerCliOptions& o, io::Writer& err) {
     }
     // Nix (DIST-002, DIST-005): a store at /nix/store and nix-store on PATH.
     std::error_code ec;
-    w.has_nix = fs::is_directory("/nix/store", ec) && onPath(path, "nix-store");
+    w.has_nix = o.has_nix ? *o.has_nix : fs::is_directory("/nix/store", ec) && onPath(path, "nix-store");
+    // Its Nix binary caches and Nix store size limit (DIST-002).
+    w.nix_caches = c.nix_caches;
+    w.nix_store_size = c.nix_store_size;
+    w.nix_store = o.nix_store;
     if (o.on_start) o.on_start(w);
 
     chan<os::Signal> signals;

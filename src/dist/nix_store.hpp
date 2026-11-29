@@ -1,0 +1,110 @@
+// A worker's Nix store (DIST-005): which store paths it holds, realising
+// those of a build's Nix environment from the Nix binary caches of
+// worker.conf (DIST-002), and the garbage-collector roots the worker keeps
+// for them, within its Nix store size limit, least recently used first.
+//
+// NixStore is the store itself, through nix-store (SystemNixStore); tests
+// give their own. NixRoots is what the worker decides: what to realise and
+// root when it prepares an environment, and what to evict.
+#pragma once
+
+#include "ident/nix.hpp"
+
+#include <gopp/sync.hpp>
+
+#include <chrono>
+#include <cstdint>
+#include <filesystem>
+#include <functional>
+#include <map>
+#include <memory>
+#include <optional>
+#include <string>
+#include <variant>
+#include <vector>
+
+namespace jolt::dist {
+
+class NixStore {
+public:
+    virtual ~NixStore() = default;
+    // Of the store paths names (by name, such as 9w3fk2-cmake-3.30.5), those
+    // the store doesn't hold; an error if the store can't be asked.
+    virtual std::variant<std::vector<std::string>, std::string> Missing(const std::vector<std::string>& names) = 0;
+    // A store path that couldn't be realised, if it is known, and why.
+    struct Failure {
+        std::string store_path;
+        std::string error;
+    };
+    // Realises the store paths names, with nix-store --realise; nothing once
+    // the store holds them all.
+    virtual std::optional<Failure> Realise(const std::vector<std::string>& names) = 0;
+    // Makes each of names a garbage-collector root of the worker's.
+    virtual std::optional<std::string> AddRoots(const std::vector<std::string>& names) = 0;
+    // No longer a root of the worker's.
+    virtual void RemoveRoot(const std::string& name) = 0;
+    // Has Nix delete the store path, unless another root keeps it.
+    virtual void Delete(const std::string& name) = 0;
+    // The store paths the worker's roots keep, by name.
+    virtual std::vector<std::string> Rooted() = 0;
+};
+
+// The store at /nix/store, through nix-store: roots are symbolic links in
+// roots_dir, registered with Nix as indirect roots (nix-store --add-root);
+// store paths are realised from caches, which replace the substituters of
+// Nix's configuration if there are any (DIST-002).
+std::shared_ptr<NixStore> SystemNixStore(std::filesystem::path roots_dir, std::vector<std::string> caches);
+
+// The Nix store size limit's default (DIST-002): 10% of the file system
+// that holds /nix/store, at most 100 GiB.
+std::uint64_t DefaultNixStoreSize();
+
+class NixRoots {
+public:
+    using Now = std::function<std::chrono::system_clock::time_point()>;
+    // state keeps each rooted store path's NAR size and when it was last
+    // used, across restarts; limit is the most NAR size it roots.
+    NixRoots(std::shared_ptr<NixStore> store, std::filesystem::path state, std::uint64_t limit, Now now = {});
+
+    // What preparing an environment realised (AttemptRunning.realised).
+    struct Realised {
+        std::uint64_t bytes = 0;    // NAR size
+        std::uint64_t objects = 0;  // store paths
+        std::uint64_t ms = 0;
+        bool rooted = false;  // it rooted store paths, rather than finding them all rooted
+    };
+    // Whether every store path of the environment's closure is rooted: it
+    // is prepared, and needs nothing realised.
+    bool Holds(const ident::NixEnvironment& env);
+    // Prepares the environment: realises the store paths of its closure
+    // that the store doesn't hold, roots those not rooted yet, and evicts
+    // what is over the limit. Each store path of it is used now.
+    std::variant<Realised, NixStore::Failure> Prepare(const ident::NixEnvironment& env);
+    // A job that needs the environment is staged: its store paths are used
+    // now, and aren't evicted until Release.
+    void Acquire(const ident::NixEnvironment& env);
+    void Release(const ident::NixEnvironment& env);
+    // The names of the store paths it roots (RegisterWorker.store_paths).
+    std::vector<std::string> Names();
+    // Their total NAR size.
+    std::uint64_t Total();
+
+private:
+    struct Entry {
+        std::uint64_t nar_size = 0;
+        std::chrono::system_clock::time_point used{};
+    };
+    std::shared_ptr<NixStore> store_;
+    std::filesystem::path state_;
+    std::uint64_t limit_;
+    Now now_;
+    gopp::sync::Mutex prepare_;  // one preparation at a time
+    gopp::sync::Mutex mu_;       // what follows
+    std::map<std::string, Entry> rooted_;
+    std::map<std::string, int> in_use_;  // by store path, including those not yet rooted
+
+    void save();     // with mu_ held
+    void evict();    // with mu_ held
+};
+
+}  // namespace jolt::dist

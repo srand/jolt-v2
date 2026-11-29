@@ -33,6 +33,10 @@ struct WorkerCliOptions {
     std::function<std::optional<std::string>()> sandbox_unavailable;
     std::function<std::variant<dist::WorkerToolchain, std::string>(const dist::WorkerToolchain&)> identify;
     download::Options http;
+    // DIST-005: whether it has Nix (a store at /nix/store and nix-store on
+    // PATH if unset), and its Nix store (dist::SystemNixStore if unset).
+    std::optional<bool> has_nix;
+    std::shared_ptr<dist::NixStore> nix_store;
     // Called with the settings the worker runs with, before it starts.
     std::function<void(const dist::WorkerOptions&)> on_start;
 };

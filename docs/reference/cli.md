@@ -337,6 +337,14 @@ another protocol version, or its token) stops it with exit code 1 and an
 error naming the scheduler. A lost connection is retried after 1, 4, 10,
 15, 20, 25, 35 and then every 40 s, while its jobs keep running.
 
+With a store at `/nix/store` and `nix-store` on `PATH` it has Nix: it takes
+the jobs of builds that export a Nix environment, realises their store paths
+from `nix_caches` (which replace the substituters of the Nix configuration;
+those of the Nix configuration without it), and keeps them rooted in
+`<cache_dir>/worker/nix-roots` up to `nix_store_size` (default: 10% of the
+file system of `/nix/store`, at most 100 GiB), least recently used first out
+(see [Running workers](../workers.md#nix)).
+
 The first SIGTERM or SIGINT makes it take no new jobs, let its running jobs
 finish and upload their artifacts, deregister and exit with 0. A second one
 stops its running jobs at once: they publish nothing, return to ready on

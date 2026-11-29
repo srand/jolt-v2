@@ -61,8 +61,14 @@ std::variant<Digest, std::string> ToolchainIdentity(const ToolchainSpec& spec);
 // (IDENT-001).
 std::variant<Digest, std::string> CachedToolchainIdentity(const ToolchainSpec& spec, const std::filesystem::path& dir);
 
-// Asks a gcc or clang driver for what its identity covers.
-std::variant<ToolchainSpec, std::string> DiscoverGnuToolchain(const std::string& kind, const std::filesystem::path& cxx_driver);
+// Environment variables, by name and value, set over this process's.
+using EnvOverlay = std::vector<std::pair<std::string, std::string>>;
+
+// Asks a gcc or clang driver for what its identity covers. With env, the
+// driver runs with those variables and programs are found on its PATH: a
+// build's Nix environment (CXX-005, DIST-005).
+std::variant<ToolchainSpec, std::string> DiscoverGnuToolchain(const std::string& kind, const std::filesystem::path& cxx_driver,
+                                                              const EnvOverlay* env = nullptr);
 
 // One argument of a command: text, a placeholder (stays symbolic), a
 // workspace path, or a file another job generates.
@@ -91,6 +97,16 @@ struct ToolInfluence {
     std::vector<FileId> files;            // workspace files, any order
 };
 
+// A file inside the build's Nix environment (DIST-005): the store path it
+// lies in, by name (9w3fk2-cmake-3.30.5), and its path within it (bin/cmake),
+// after its symbolic links are followed.
+struct StorePathFile {
+    std::string store_path;
+    std::string path;
+    bool operator==(const StorePathFile&) const = default;
+    auto operator<=>(const StorePathFile&) const = default;
+};
+
 struct JobInfluences {
     int format_version = FormatVersion;
     std::string kind;                          // job, cxx.compile, ...
@@ -106,6 +122,11 @@ struct JobInfluences {
     std::vector<std::string> outputs;          // in order
     std::vector<std::pair<std::string, std::string>> env;    // declared variables and their values, any order
     std::vector<std::pair<std::string, Digest>> hosts;       // host programs: name and executable hash, any order
+    // Host programs, system programs and system libraries identified inside
+    // the build's Nix environment by store path name instead of content
+    // (DSL-015, DSL-018, CMAKE-001, DIST-005), named as in hosts; any order.
+    // A name is in hosts or here, not both.
+    std::vector<std::pair<std::string, StorePathFile>> store_hosts;
     std::vector<ToolInfluence> tools;                         // any order
     // For a compile: its candidate headers, by path only (IDENT-002), any order.
     std::vector<std::string> candidate_headers;

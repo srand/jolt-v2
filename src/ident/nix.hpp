@@ -5,13 +5,74 @@
 
 #include "ident/fingerprint.hpp"
 
+#include <cstdint>
 #include <filesystem>
+#include <optional>
 #include <string>
 #include <utility>
 #include <variant>
 #include <vector>
 
 namespace jolt::ident {
+
+// Environment variables, by name and value.
+using EnvVars = std::vector<std::pair<std::string, std::string>>;
+
+// This process's environment.
+EnvVars ProcessEnvironment();
+
+// The value of a variable of env, if it has it.
+std::optional<std::string> EnvValue(const EnvVars& env, std::string_view name);
+
+// The first regular file called name in the directories of path (a PATH
+// value), as found: its symbolic links aren't followed.
+std::optional<std::filesystem::path> FindOnPath(const std::string& name, const std::string& path);
+
+// The build's Nix environment (DIST-005): the variables a Nix shell sets or
+// changes, and the closure of the store paths they name.
+struct NixEnvironment {
+    struct StorePath {
+        std::string name;            // such as 9w3fk2-cmake-3.30.5
+        std::uint64_t nar_size = 0;  // as nix path-info reports it
+        bool operator==(const StorePath&) const = default;
+    };
+    EnvVars variables;               // sorted by name
+    std::vector<StorePath> closure;  // sorted by name
+    std::string os, arch;            // the platform it was made on, the only one it fits
+    Digest identity{};               // NixEnvironmentIdentity
+
+    std::optional<std::string> Variable(std::string_view name) const { return EnvValue(variables, name); }
+    // Whether a store path, by name, is in the closure.
+    bool Holds(std::string_view name) const;
+    // A file inside the closure, after its symbolic links are followed: the
+    // store path it lies in and its path there (DSL-015, DSL-018); nothing
+    // for a file outside it.
+    std::optional<StorePathFile> Identify(const std::filesystem::path& file) const;
+};
+
+// Whether a variable is one the sandbox sets itself (DSL-016's list: HOME,
+// USERPROFILE, TMPDIR, TEMP, TMP, LANG, TZ, USER, LOGNAME, SystemRoot and
+// NUMBER_OF_PROCESSORS), which a Nix environment doesn't export.
+bool SandboxVariable(std::string_view name);
+
+// The variables of a Nix shell's environment that a Nix environment holds,
+// sorted: those whose values name a store path, Nix's own (NIX_*,
+// IN_NIX_SHELL), and PATH and PKG_CONFIG_PATH, which workers read from it
+// (DSL-015, PKGCONFIG-002), without the sandbox's variables. A process
+// doesn't know the environment its Nix shell was started from, so this
+// stands for "the variables the Nix shell sets or changes" of DIST-005
+// (an open question of DIST-005's traceability).
+EnvVars NixShellVariables(const EnvVars& env);
+
+// The BLAKE3 digest of the sorted store path names and the sorted variables
+// (contracts/scheduler.proto NixEnvironment.identity).
+Digest NixEnvironmentIdentity(const NixEnvironment& e);
+
+// The build's Nix environment, from the client's environment env: nothing
+// without IN_NIX_SHELL; its closure from nix-store --query --requisites and
+// each store path's NAR size from nix-store --query --size. Computed once
+// per process for the same environment. An error names nix-store.
+std::variant<std::optional<NixEnvironment>, std::string> DiscoverNixEnvironment(const EnvVars& env, const std::string& os, const std::string& arch);
 
 struct NixToolchain {
     // The variables of the client's environment that Nix's cc-wrapper and
@@ -37,6 +98,9 @@ std::vector<std::string> StorePathsIn(const std::string& text);
 // environment, with nix-store --query --requisites; an error naming
 // nix-store if that fails.
 std::variant<NixToolchain, std::string> DiscoverNixToolchain(const ToolchainSpec& spec);
+// The same from the variables of env instead of this process's
+// environment: a build's Nix environment (CXX-005, DIST-005).
+std::variant<NixToolchain, std::string> DiscoverNixToolchain(const ToolchainSpec& spec, const EnvVars& env);
 
 // Its identity: kind, version, the names of its store paths and its
 // variables (CXX-005, IDENT-001).

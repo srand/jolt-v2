@@ -89,6 +89,7 @@ void influencesText(std::string& o, const Inspection::Job& j) {
     for (const auto& out : f.outputs) o += std::format("        output          {}\n", out);
     for (const auto& [k, v] : f.env) o += std::format("        env             {}={}\n", k, v);
     for (const auto& [k, d] : f.hosts) o += std::format("        host            {} {}\n", k, ident::Hex(d));
+    for (const auto& [k, sp] : f.store_hosts) o += std::format("        host            {} /nix/store/{}/{}\n", k, sp.store_path, sp.path);
     for (const auto& t : f.tools) o += std::format("        tool            {} {}\n", t.name, t.program);
     if (!f.salt.empty()) o += std::format("        salt            {}\n", f.salt);
     if (j.base) o += std::format("        base            {}\n", *j.base);

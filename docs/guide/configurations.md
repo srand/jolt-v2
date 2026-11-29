@@ -127,7 +127,9 @@ When the C++ driver found on `PATH` is a file in `/nix/store`, as in a
   OpenSSL.
 
 `nix-store` must be on `PATH`; if it isn't, the jobs fail with an error
-saying so.
+saying so. With `jolt build --remote`, the client computes a Nix
+toolchain's identity itself and its jobs run on workers with Nix (see
+[Building in a Nix shell](../remote-builds.md#building-in-a-nix-shell)).
 
 ## A toolchain from a task
 

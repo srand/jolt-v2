@@ -448,6 +448,10 @@ protected:
         o.shared_timeout = 2000ms;
         o.remote_backoff = std::vector<std::chrono::milliseconds>{50ms, 100ms, 200ms};
         o.remote_timeout = 2000ms;
+        // A client outside a Nix shell (DIST-005): these test workers pose
+        // as workers without Nix, so the jobs are DIST-001's.
+        o.environment = jolt::ident::ProcessEnvironment();
+        std::erase_if(*o.environment, [](const auto& kv) { return kv.first == "IN_NIX_SHELL"; });
         return RunSession(o);
     }
     static std::string errors(const SessionResult& r) {

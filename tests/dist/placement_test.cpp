@@ -4,6 +4,8 @@
 
 #include <gtest/gtest.h>
 
+#include <format>
+
 using namespace jolt::dist;
 using namespace std::chrono_literals;
 
@@ -208,4 +210,53 @@ TEST(DIST003, ReadyJobsAreTakenByPriorityThenInTurnsOfBuilds) {
     EXPECT_EQ(out[0].job, "c1");
     EXPECT_EQ(out[1].job, "a1");
     EXPECT_EQ(out[2].job, "b1");
+}
+
+// ---- DIST-005
+
+TEST(DIST005, S03_JobsPreferWorkersThatAlreadyHoldTheEnvironmentsStorePaths) {
+    Placement p;
+    auto t0 = Clock::now();
+    occupy(p, t0, 3);  // w1 frees its CPUs in about 3 s
+    auto t = data("proj/CMakeLists.txt", 0);
+    // The environment's closure: 4 GiB of store paths, which w1 roots.
+    auto closure = std::make_shared<StoreClosure>();
+    for (int k = 0; k < 4; ++k) closure->emplace_back(std::format("{:032}-part-{}", k, k), static_cast<std::uint64_t>(GiB));
+    auto w1 = worker("w1", 0, all(t));
+    for (const auto& [name, size] : *closure) w1.store_paths.insert(name);
+    p.SetWorker(w1);
+    // w2 is free, roots none of them, and realises at a measured 200 MiB/s.
+    auto w2 = worker("w2", 8, all(t));
+    w2.nix_throughput = 200.0 * MiB;
+    p.SetWorker(w2);
+    ClusterJob j = job("cmake", t);
+    j.closure = closure;
+    EXPECT_NEAR(p.FetchEstimate(j, w2), 20.48, 0.01);  // 4 GiB at 200 MiB/s
+    EXPECT_NEAR(p.FetchEstimate(j, w1), 0.0, 0.01);
+    p.JobReady(j, t0);
+    EXPECT_TRUE(p.Assign(t0).empty());
+    EXPECT_EQ(p.HeldFor("cmake"), "w1");
+    p.JobFinished("busy", t0 + 3s);
+    EXPECT_EQ(p.Assign(t0 + 3s), (std::vector<Placement::Assignment>{{"cmake", "w1"}}));
+}
+
+TEST(DIST005, TheThroughputFromNixBinaryCachesIsMeasuredAndDefaultedAsTheSharedCaches) {
+    Placement p;
+    auto t = data("proj/CMakeLists.txt", 0);
+    auto closure = std::make_shared<StoreClosure>(StoreClosure{{"aaaa-big", static_cast<std::uint64_t>(1000 * MiB)}});
+    ClusterJob j = job("cmake", t);
+    j.closure = closure;
+    p.SetWorker(worker("w1", 8, all(t)));
+    p.SetWorker(worker("w2", 8, all(t)));
+    // No worker measured yet: 100 MiB/s.
+    EXPECT_NEAR(p.FetchEstimate(j, *p.Worker("w1")), 10.0, 0.01);
+    // w2 measured 50 MiB/s; w1, unmeasured, takes the median of the others.
+    p.MeasuredNix("w2", static_cast<std::uint64_t>(100 * MiB), 2.0);
+    EXPECT_NEAR(p.FetchEstimate(j, *p.Worker("w2")), 20.0, 0.01);
+    EXPECT_NEAR(p.FetchEstimate(j, *p.Worker("w1")), 20.0, 0.01);
+    // A store path it now roots costs nothing.
+    p.UpdateStorePaths("w1", {"aaaa-big"}, {});
+    EXPECT_NEAR(p.FetchEstimate(j, *p.Worker("w1")), 0.0, 0.01);
+    p.UpdateStorePaths("w1", {}, {"aaaa-big"});
+    EXPECT_NEAR(p.FetchEstimate(j, *p.Worker("w1")), 20.0, 0.01);
 }

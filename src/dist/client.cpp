@@ -1,5 +1,7 @@
 #include "dist/client.hpp"
 
+#include "dist/wire.hpp"
+
 #include "sec/client.hpp"
 #include "sec/grpc.hpp"
 
@@ -193,6 +195,8 @@ struct RemoteBuild::State : std::enable_shared_from_this<State> {
                 r->Version = gopp::string(t.version);
                 op->Toolchains = gopp::append(std::move(op->Toolchains), r);
             }
+            // The build's Nix environment, again with a resubmit (DIST-005).
+            if (o.nix_environment) op->NixEnvironment = make_ptr<pb::NixEnvironment>(ToWire(*o.nix_environment));
         } else {
             auto& at = first.Attach = make_ptr<pb::AttachBuild>();
             at->BuildId = bytes(std::string_view(reinterpret_cast<const char*>(o.build_id.data()), o.build_id.size()));

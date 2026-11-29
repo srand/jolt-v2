@@ -229,15 +229,24 @@ std::string trim(std::string s) {
 // Where a program is: as given if it contains a directory, otherwise found
 // on PATH. Symbolic links are kept, so that the sandbox can have the
 // program under the name its callers use (SANDBOX-001).
-std::optional<fs::path> resolveProgram(const fs::path& prog) {
+std::optional<fs::path> resolveProgram(const fs::path& prog, const EnvOverlay* env = nullptr) {
     std::error_code ec;
     if (prog.has_parent_path()) {
         if (!fs::is_regular_file(prog, ec)) return std::nullopt;
         return fs::absolute(prog, ec).lexically_normal();
     }
-    const char* path = std::getenv("PATH");
-    if (!path) return std::nullopt;
-    std::string p = path;
+    std::string p;
+    bool given = false;
+    if (env) {
+        for (const auto& [k, v] : *env) {
+            if (k == "PATH") p = v, given = true;
+        }
+    }
+    if (!given) {
+        const char* path = std::getenv("PATH");
+        if (!path) return std::nullopt;
+        p = path;
+    }
     for (std::size_t k = 0; k <= p.size();) {
         std::size_t colon = p.find(':', k);
         if (colon == std::string::npos) colon = p.size();
@@ -260,7 +269,7 @@ struct TrialLink {
 };
 
 // The C++ and the C driver each link with their own runtime files.
-TrialLink trialLink(const fs::path& cxx, const fs::path& cc) {
+TrialLink trialLink(const fs::path& cxx, const fs::path& cc, const EnvOverlay* env) {
     std::error_code ec;
     static std::atomic<unsigned> counter{0};  // several discoveries may run at once
     fs::path dir = fs::temp_directory_path(ec) / std::format("jolt-toolchain-{}-{}", ::getpid(), counter++);
@@ -274,7 +283,8 @@ TrialLink trialLink(const fs::path& cxx, const fs::path& cc) {
     };
     OutputOptions inDir;
     inDir.dir = dir;
-    inDir.env = {{"TMPDIR", dir.string()}};
+    if (env) inDir.env = *env;
+    inDir.env.emplace_back("TMPDIR", dir.string());
     std::vector<std::vector<std::string>> links;
     for (const auto& [driver, src] : {std::pair{cxx, "t.cpp"}, std::pair{cc, "t.c"}}) {
         // Each its own output, as they run at once.
@@ -327,13 +337,17 @@ std::optional<fs::path> FindLibraryFile(const ToolchainSpec& spec, const std::st
     return std::nullopt;
 }
 
-std::variant<ToolchainSpec, std::string> DiscoverGnuToolchain(const std::string& kind, const fs::path& driver) {
-    auto resolved = resolveProgram(driver);
+std::variant<ToolchainSpec, std::string> DiscoverGnuToolchain(const std::string& kind, const fs::path& driver, const EnvOverlay* env) {
+    // The driver runs with env's variables, and programs are found on its
+    // PATH, if it is given (CXX-005, DIST-005).
+    OutputOptions with;
+    if (env) with.env = *env;
+    auto resolved = resolveProgram(driver, env);
     if (!resolved) return std::format("{}: the compiler isn't found", driver.string());
     const fs::path cxx = *resolved;
     ToolchainSpec spec;
     spec.kind = kind;
-    auto version = Output({cxx.string(), kind == "gcc" ? "-dumpfullversion" : "-dumpversion"});
+    auto version = Output({cxx.string(), kind == "gcc" ? "-dumpfullversion" : "-dumpversion"}, with);
     if (!version) return std::format("{}: can't ask the compiler for its version", cxx.string());
     spec.version = trim(*version);
     auto addProgram = [&](const fs::path& p) {
@@ -349,7 +363,7 @@ std::variant<ToolchainSpec, std::string> DiscoverGnuToolchain(const std::string&
             break;
         }
     }
-    auto cc = resolveProgram(cxx.parent_path() / name);
+    auto cc = resolveProgram(cxx.parent_path() / name, env);
     if (!cc) return std::format("{}: the C compiler {} isn't beside it", cxx.string(), name);
     spec.cc = *cc;
     addProgram(spec.cc);
@@ -359,19 +373,19 @@ std::variant<ToolchainSpec, std::string> DiscoverGnuToolchain(const std::string&
         std::string scanner = cxx.filename().string();
         if (auto at = scanner.find("clang++"); at != std::string::npos) {
             scanner.replace(at, 7, "clang-scan-deps");
-            if (auto p = resolveProgram(cxx.parent_path() / scanner)) {
+            if (auto p = resolveProgram(cxx.parent_path() / scanner, env)) {
                 spec.scan_deps = *p;
                 addProgram(*p);
             }
         }
     }
-    auto ar = resolveProgram("ar");
+    auto ar = resolveProgram("ar", env);
     if (!ar) return std::string("the archiver ar isn't found on PATH");
     spec.ar = *ar;
     addProgram(spec.ar);
     // Its search directories, in one call rather than one -print-prog-name
     // or -print-file-name per file: Jolt searches them as the driver does.
-    auto dirs = Output({cxx.string(), "-print-search-dirs"});
+    auto dirs = Output({cxx.string(), "-print-search-dirs"}, with);
     if (!dirs) return std::format("{}: can't ask the compiler for its search directories", cxx.string());
     for (std::size_t k = 0; k < dirs->size();) {
         std::size_t nl = dirs->find('\n', k);
@@ -390,7 +404,7 @@ std::variant<ToolchainSpec, std::string> DiscoverGnuToolchain(const std::string&
             a = c + 1;
         }
     }
-    auto v = Output({cxx.string(), "-E", "-v", "-x", "c++", "/dev/null", "-o", "/dev/null"});
+    auto v = Output({cxx.string(), "-E", "-v", "-x", "c++", "/dev/null", "-o", "/dev/null"}, with);
     if (!v) return std::format("{}: can't ask the compiler for its include directories", cxx.string());
     for (std::size_t k = 0; k < v->size();) {
         std::size_t nl = v->find('\n', k);
@@ -412,14 +426,14 @@ std::variant<ToolchainSpec, std::string> DiscoverGnuToolchain(const std::string&
                 break;
             }
         }
-        if (!found && !spec.target.empty()) found = resolveProgram(spec.target + "-" + prog);
-        if (!found) found = resolveProgram(prog);
+        if (!found && !spec.target.empty()) found = resolveProgram(spec.target + "-" + prog, env);
+        if (!found) found = resolveProgram(prog, env);
         if (found) addProgram(*found);
     }
     // The driver may run the assembler, and collect2 the linker, by their
     // plain names from PATH, whatever -print-prog-name reports.
     for (const char* prog : {"as", "ld"}) {
-        if (auto path = resolveProgram(prog)) addProgram(*path);
+        if (auto path = resolveProgram(prog, env)) addProgram(*path);
     }
     bool in = false;
     std::size_t k = 0;
@@ -449,7 +463,7 @@ std::variant<ToolchainSpec, std::string> DiscoverGnuToolchain(const std::string&
                            "libstdc++.a", "libsupc++.a", "libgcc_eh.a"}) {
         if (auto path = FindLibraryFile(spec, rt)) runtime.push_back(*path);
     }
-    TrialLink trial = trialLink(cxx, spec.cc);
+    TrialLink trial = trialLink(cxx, spec.cc, env);
     for (const auto& p : trial.programs) addProgram(p);
     for (const auto& p : trial.files) runtime.push_back(p);
     std::sort(runtime.begin(), runtime.end());
@@ -531,6 +545,19 @@ Digest Fingerprint(const JobInfluences& j) {
     for (const auto& [k, d] : hosts) {
         e.String(k);
         e.Bytes(d);
+    }
+    // Only jobs with identities inside a Nix environment have this field,
+    // so that the fingerprints of the others stay as they were (DIST-005).
+    if (!j.store_hosts.empty()) {
+        e.Field("store-hosts");
+        auto stored = j.store_hosts;
+        std::sort(stored.begin(), stored.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+        e.List(stored.size());
+        for (const auto& [k, f] : stored) {
+            e.String(k);
+            e.String(f.store_path);
+            e.String(f.path);
+        }
     }
     // Only jobs that run tools have this field, so that the fingerprints of
     // the others stay as they were.
@@ -648,6 +675,7 @@ std::map<std::string, Shown> shown(const JobInfluences& j) {
     for (std::size_t k = 0; k < j.outputs.size(); ++k) plain("output " + std::to_string(k + 1), j.outputs[k]);
     for (const auto& [k, v] : j.env) plain("env " + k, v);
     for (const auto& [k, d] : j.hosts) plain("host " + k, Hex(d));
+    for (const auto& [k, f] : j.store_hosts) plain("host " + k, "/nix/store/" + f.store_path + "/" + f.path);
     for (const auto& t : j.tools) {
         const std::string p = "tool " + t.name;
         plain(p, "yes");

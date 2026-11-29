@@ -19,6 +19,7 @@
 
 #include "cache/shared_store.hpp"
 #include "ident/hash.hpp"
+#include "ident/nix.hpp"
 
 #include "scheduler.pb.hpp"
 
@@ -57,6 +58,9 @@ struct RemoteOptions {
     bool keep_going = false;   // ENGINE-003
     std::vector<RemoteToolchainRequest> toolchains;
     std::uint32_t fingerprint_format_version = 0;  // IDENT-001
+    // The build's Nix environment, when the client runs in a Nix shell
+    // (OpenBuild.nix_environment, DIST-005).
+    std::shared_ptr<const ident::NixEnvironment> nix_environment;
     std::string jolt_version;
     // The waits between attempts to reach the scheduler again
     // (principles.md, Resilience): 1, 4, 10, 15, 20, 25, 35 and 40 s.

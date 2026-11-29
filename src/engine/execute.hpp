@@ -142,6 +142,9 @@ struct RunResult {
     std::optional<ident::JobInfluences> influences;
     std::optional<ident::Digest> base;
     std::vector<ident::ReadHeader> include_record;
+    // Its toolchain is a Nix toolchain (CXX-005): with the build's Nix
+    // environment, the job needs it on the cluster (DIST-005).
+    bool nix_toolchain = false;
 };
 
 // The prerequisites a make-style dependency file lists, such as gcc's -MD
@@ -204,8 +207,26 @@ public:
     // With --remote (DIST-001): a configuration's toolchain identity is the
     // one the scheduler chose, or an error if none is available; it may
     // block until it is known. The machine's toolchain isn't discovered.
-    using RemoteToolchain = std::function<std::variant<ident::Digest, std::string>(const dsl::Config&)>;
+    // Nothing for a toolchain whose identity the client computes on this
+    // machine: a Nix toolchain in a build that has a Nix environment
+    // (CXX-005, DIST-005).
+    using RemoteToolchain = std::function<std::optional<std::variant<ident::Digest, std::string>>(const dsl::Config&)>;
     void SetRemoteToolchain(RemoteToolchain f) { remoteToolchain_ = std::move(f); }
+
+    // The build's Nix environment (DIST-005), if it has one: host programs,
+    // system programs and system libraries that resolve inside its closure
+    // are identified by store path name instead of content (DSL-015,
+    // DSL-018, CMAKE-001, PKGCONFIG-002). The client gives its own, and
+    // resolves through its own process's environment. A worker gives the
+    // one a job's description names with variables: host programs and the
+    // drivers of toolchains are then found through the environment's PATH,
+    // pkg-config modules through its PKG_CONFIG_PATH, and a Nix toolchain's
+    // variables are its own (CXX-005), instead of the worker process's.
+    void SetNixEnvironment(std::shared_ptr<const ident::NixEnvironment> e, bool variables = false) {
+        nix_ = std::move(e);
+        nixVariables_ = variables;
+    }
+    const ident::NixEnvironment* NixEnvironment() const { return nix_.get(); }
 
     // The hashes of workspace files, for the input trees of jobs sent to the
     // cluster (DIST-001, DIST-003).
@@ -241,12 +262,15 @@ private:
     struct Host {
         std::filesystem::path exe;
         ident::Digest hash{};
+        // Inside the build's Nix environment: identified by store path
+        // instead of hash (DSL-015, DIST-005).
+        std::optional<ident::StorePathFile> store;
         std::vector<std::filesystem::path> dirs;
         // For a program run through the interpreter its #! line names, as
         // the builtin meson (MESON-001): what its jobs may read and run, with
         // their hashes (env, if the line runs the interpreter through it,
         // then the interpreter), and the interpreter commands name.
-        std::vector<std::pair<std::filesystem::path, ident::Digest>> interpreters;
+        std::vector<std::pair<std::filesystem::path, std::variant<ident::Digest, ident::StorePathFile>>> interpreters;
         std::optional<std::filesystem::path> interpreter;
     };
 
@@ -262,6 +286,15 @@ private:
     SharedIncludeRecords shared_;
     ToolchainLookup toolchainLookup_;
     RemoteToolchain remoteToolchain_;
+    std::shared_ptr<const ident::NixEnvironment> nix_;
+    bool nixVariables_ = false;  // resolve through its variables (a worker)
+    // A program on the PATH of the build's Nix environment, or of this
+    // process without one, as found (DSL-015, DIST-005).
+    std::optional<std::filesystem::path> findProgram(const std::string& name) const;
+    // The identity of a file the job uses: inside the build's Nix
+    // environment by store path, otherwise by content; nothing if it can't
+    // be read.
+    std::optional<std::variant<ident::Digest, ident::StorePathFile>> identify(const std::filesystem::path& file);
     // Run, with the request's paths relative to root.
     RunResult run(const RunRequest& req, const std::filesystem::path& root);
     // An http job, which runs no command (DOWNLOAD-001).
@@ -316,6 +349,9 @@ private:
     // and their contents, once per build (PKGCONFIG-002, IDENT-001).
     std::map<std::string, ident::Digest> includeDirs_;
     ident::Digest includeDir(const std::filesystem::path& dir);
+    // The include directories of the toolchain's pkg-config search, and
+    // PKG_CONFIG_PATH: the build's Nix environment's, or this process's.
+    std::optional<std::string> pkgConfigPath() const;
 };
 
 }  // namespace jolt::engine

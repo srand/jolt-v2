@@ -111,7 +111,54 @@ toolchain's directories. Its version, flags and files must be those your
 machine found, or the job fails with a fingerprint mismatch that names
 them.
 
-## Not yet
+For a job of a build that exports a Nix environment, the worker uses the
+environment's `PATH` and `PKG_CONFIG_PATH` instead of its own (see below).
 
-Workers don't prepare Nix environments yet (exported Nix shells of remote
-builds): such jobs are handed back to the scheduler.
+## Nix
+
+A worker with a store at `/nix/store` and `nix-store` on its `PATH` has Nix,
+and takes the jobs of builds whose clients run in a Nix shell (see
+[Building in a Nix shell](remote-builds.md#building-in-a-nix-shell)). The
+first time it gets a job of such an environment, it realises the store
+paths of the environment's closure that its store doesn't hold, with
+`nix-store --realise`, and logs a line such as:
+
+```text
+worker w1 prepared the Nix environment 3f2a…: realised 12 store paths (845201408 bytes) of 214
+```
+
+It doesn't prepare that environment again while it keeps its store paths:
+later jobs, of the same build or of later ones, start at once. A worker
+without Nix, which includes every Windows worker, never gets such jobs.
+
+Two settings of `worker.conf` are about Nix:
+
+```text
+worker {
+  ...
+  nix_caches     = ["https://nixcache.example"]
+  nix_store_size = 50 GiB
+}
+```
+
+- `nix_caches` are the Nix binary caches it realises store paths from. They
+  replace the substituters of the machine's Nix configuration. With a
+  multi-user Nix, the daemon accepts them only from a trusted user or when
+  they are among its `trusted-substituters`, and their signing keys must be
+  among its `trusted-public-keys`. Without the setting, the substituters of
+  the Nix configuration are used.
+- `nix_store_size` is the most NAR size of store paths it keeps rooted: by
+  default 10% of the file system that holds `/nix/store`, at most 100 GiB.
+
+The worker keeps the store paths it prepared as garbage-collector roots of
+its own, symbolic links in `<cache_dir>/worker/nix-roots`, so that Nix
+doesn't collect them. Over `nix_store_size`, it removes the roots of the
+least recently used store paths and has Nix delete those no other root
+keeps, but never one that a job staging or running on it needs. It reports
+what it roots to the scheduler, which prefers workers that already hold a
+job's store paths.
+
+A worker that can't realise a store path, because its binary caches don't
+have it, logs the store path and Nix's error and hands the job back; the
+scheduler sends it no more jobs of that environment until it registers
+again. The job doesn't count as a return to ready.

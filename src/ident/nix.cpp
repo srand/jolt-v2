@@ -4,6 +4,8 @@
 
 #include <algorithm>
 #include <format>
+#include <map>
+#include <mutex>
 #include <set>
 
 #include <unistd.h>
@@ -60,16 +62,183 @@ std::vector<std::string> StorePathsIn(const std::string& text) {
     return out;
 }
 
-std::variant<NixToolchain, std::string> DiscoverNixToolchain(const ToolchainSpec& spec) {
-    NixToolchain nix;
-    std::vector<std::pair<std::string, std::string>> env;
+namespace {
+
+// nix-store with args, and where the Nix daemon can't be reached, such as
+// in a sandboxed job, with the store's database read directly, read-only.
+std::optional<std::string> nixStore(const std::vector<std::string>& args) {
+    OutputOptions quiet;
+    quiet.with_stderr = false;
+    std::vector<std::string> argv = {"nix-store"};
+    argv.insert(argv.end(), args.begin(), args.end());
+    auto out = Output(argv, quiet);
+    if (out) return out;
+    std::vector<std::string> ro = {"nix-store", "--extra-experimental-features", "read-only-local-store"};
+    ro.insert(ro.end(), args.begin(), args.end());
+    OutputOptions local = quiet;
+    local.env.emplace_back("NIX_REMOTE", "local?read-only=true");
+    return Output(ro, local);
+}
+
+std::vector<std::string> lines(const std::string& text) {
+    std::vector<std::string> out;
+    std::size_t k = 0;
+    while (k < text.size()) {
+        std::size_t nl = text.find('\n', k);
+        out.push_back(text.substr(k, nl == std::string::npos ? std::string::npos : nl - k));
+        k = nl == std::string::npos ? text.size() : nl + 1;
+    }
+    return out;
+}
+
+// The closure of roots, sorted; nothing if nix-store fails. A store path
+// that isn't in the store, such as the nix-shell's own output that its
+// -rpath names, has nothing to read and is left out.
+std::optional<std::vector<std::string>> requisites(const std::set<std::string>& roots) {
+    std::vector<std::string> query = {"--query", "--requisites"};
+    for (const auto& r : roots) {
+        std::error_code ec;
+        if (fs::exists(r, ec)) query.push_back(r);
+    }
+    if (query.size() == 2) return std::vector<std::string>{};
+    auto out = nixStore(query);
+    if (!out) return std::nullopt;
+    std::set<std::string> paths;
+    for (const auto& line : lines(*out)) {
+        if (line.starts_with(storeDir)) paths.insert(line);
+    }
+    return std::vector<std::string>(paths.begin(), paths.end());
+}
+
+}  // namespace
+
+EnvVars ProcessEnvironment() {
+    EnvVars env;
     for (char** e = environ; e && *e; ++e) {
         std::string kv = *e;
         auto eq = kv.find('=');
         if (eq != std::string::npos) env.emplace_back(kv.substr(0, eq), kv.substr(eq + 1));
     }
-    nix.vars = NixVariables(env);
+    return env;
+}
 
+std::optional<std::string> EnvValue(const EnvVars& env, std::string_view name) {
+    for (const auto& [k, v] : env) {
+        if (k == name) return v;
+    }
+    return std::nullopt;
+}
+
+std::optional<fs::path> FindOnPath(const std::string& name, const std::string& path) {
+    for (std::size_t k = 0; k <= path.size();) {
+        std::size_t colon = path.find(':', k);
+        if (colon == std::string::npos) colon = path.size();
+        fs::path cand = fs::path(path.substr(k, colon - k)) / name;
+        std::error_code ec;
+        if (colon > k && fs::is_regular_file(cand, ec)) return cand;
+        k = colon + 1;
+    }
+    return std::nullopt;
+}
+
+bool NixEnvironment::Holds(std::string_view name) const {
+    auto it = std::lower_bound(closure.begin(), closure.end(), name, [](const StorePath& p, std::string_view n) { return p.name < n; });
+    return it != closure.end() && it->name == name;
+}
+
+std::optional<StorePathFile> NixEnvironment::Identify(const fs::path& file) const {
+    std::error_code ec;
+    fs::path real = fs::canonical(file, ec);
+    if (ec) return std::nullopt;
+    std::string s = real.string();
+    if (!s.starts_with(storeDir)) return std::nullopt;
+    auto slash = s.find('/', storeDir.size());
+    std::string name = s.substr(storeDir.size(), slash == std::string::npos ? std::string::npos : slash - storeDir.size());
+    if (!Holds(name)) return std::nullopt;
+    return StorePathFile{name, slash == std::string::npos ? std::string() : s.substr(slash + 1)};
+}
+
+bool SandboxVariable(std::string_view name) {
+    static const std::set<std::string, std::less<>> names = {"HOME", "USERPROFILE", "TMPDIR", "TEMP",       "TMP",
+                                                             "LANG", "TZ",          "USER",   "LOGNAME", "SystemRoot", "NUMBER_OF_PROCESSORS"};
+    return names.contains(name);
+}
+
+EnvVars NixShellVariables(const EnvVars& env) {
+    EnvVars out;
+    for (const auto& [k, v] : env) {
+        if (SandboxVariable(k)) continue;
+        if (k.starts_with("NIX_") || k == "IN_NIX_SHELL" || k == "PATH" || k == "PKG_CONFIG_PATH" || !StorePathsIn(v).empty()) out.emplace_back(k, v);
+    }
+    std::sort(out.begin(), out.end());
+    return out;
+}
+
+Digest NixEnvironmentIdentity(const NixEnvironment& n) {
+    Hasher h;
+    Encoder e(h);
+    e.Field("nix-environment");
+    e.List(n.closure.size());
+    for (const auto& p : n.closure) e.String(p.name);
+    e.List(n.variables.size());
+    for (const auto& [k, v] : n.variables) {
+        e.String(k);
+        e.String(v);
+    }
+    return h.Final();
+}
+
+std::variant<std::optional<NixEnvironment>, std::string> DiscoverNixEnvironment(const EnvVars& env, const std::string& os, const std::string& arch) {
+    if (!EnvValue(env, "IN_NIX_SHELL")) return std::optional<NixEnvironment>{};
+    NixEnvironment n;
+    n.variables = NixShellVariables(env);
+    n.os = os;
+    n.arch = arch;
+    // Once per process for the same variables: every build of a test
+    // program, or of jolt lsp, runs in the same shell.
+    std::string key = os + "/" + arch + "\n";
+    for (const auto& [k, v] : n.variables) key += k + "=" + v + "\n";
+    static std::mutex mu;
+    static std::map<std::string, NixEnvironment> known;
+    {
+        std::lock_guard g(mu);
+        if (auto it = known.find(key); it != known.end()) return std::optional<NixEnvironment>(it->second);
+    }
+    std::set<std::string> roots;
+    for (const auto& [k, v] : n.variables) {
+        for (const auto& p : StorePathsIn(v)) roots.insert(p);
+    }
+    auto closure = requisites(roots);
+    if (!closure) return std::string("the Nix environment of IN_NIX_SHELL needs nix-store --query --requisites for its store paths, which failed or isn't on PATH");
+    if (!closure->empty()) {
+        std::vector<std::string> query = {"--query", "--size"};
+        query.insert(query.end(), closure->begin(), closure->end());
+        auto sizes = nixStore(query);
+        auto ls = sizes ? lines(*sizes) : std::vector<std::string>{};
+        if (ls.size() != closure->size()) return std::string("the Nix environment of IN_NIX_SHELL needs nix-store --query --size for its store paths, which failed");
+        for (std::size_t k = 0; k < closure->size(); ++k) {
+            NixEnvironment::StorePath p;
+            p.name = fs::path((*closure)[k]).filename().string();
+            try {
+                p.nar_size = std::stoull(ls[k]);
+            } catch (...) {
+                return std::format("nix-store --query --size gave \"{}\" for {}", ls[k], (*closure)[k]);
+            }
+            n.closure.push_back(std::move(p));
+        }
+        std::sort(n.closure.begin(), n.closure.end(), [](const auto& a, const auto& b) { return a.name < b.name; });
+    }
+    n.identity = NixEnvironmentIdentity(n);
+    std::lock_guard g(mu);
+    known.emplace(key, n);
+    return std::optional<NixEnvironment>(std::move(n));
+}
+
+std::variant<NixToolchain, std::string> DiscoverNixToolchain(const ToolchainSpec& spec) { return DiscoverNixToolchain(spec, ProcessEnvironment()); }
+
+std::variant<NixToolchain, std::string> DiscoverNixToolchain(const ToolchainSpec& spec, const EnvVars& env) {
+    NixToolchain nix;
+    nix.vars = NixVariables(env);
     std::set<std::string> roots;
     for (const auto& p : {spec.cc, spec.cxx, spec.ar}) {
         if (auto s = storePathOf(p)) roots.insert(*s);
@@ -77,40 +246,12 @@ std::variant<NixToolchain, std::string> DiscoverNixToolchain(const ToolchainSpec
     for (const auto& [k, v] : nix.vars) {
         for (const auto& s : StorePathsIn(v)) roots.insert(s);
     }
-    // A store path that isn't in the store, such as the nix-shell's own
-    // output that its -rpath names, has nothing to read.
-    std::vector<std::string> query = {"--query", "--requisites"};
-    for (const auto& r : roots) {
-        std::error_code ec;
-        if (fs::exists(r, ec)) query.push_back(r);
-    }
-    OutputOptions quiet;
-    quiet.with_stderr = false;
-    std::vector<std::string> argv = {"nix-store"};
-    argv.insert(argv.end(), query.begin(), query.end());
-    auto out = Output(argv, quiet);
-    if (!out) {
-        // Where the Nix daemon can't be reached, such as in a sandboxed job,
-        // the store's database read directly, read-only.
-        std::vector<std::string> ro = {"nix-store", "--extra-experimental-features", "read-only-local-store"};
-        ro.insert(ro.end(), query.begin(), query.end());
-        OutputOptions local = quiet;
-        local.env.emplace_back("NIX_REMOTE", "local?read-only=true");
-        out = Output(ro, local);
-    }
-    if (!out) {
+    auto paths = requisites(roots);
+    if (!paths) {
         return std::format("the Nix toolchain {} needs nix-store --query --requisites for its store paths, which failed or isn't on PATH",
                            spec.cxx.string());
     }
-    std::set<fs::path> paths;
-    std::size_t k = 0;
-    while (k < out->size()) {
-        std::size_t nl = out->find('\n', k);
-        std::string line = out->substr(k, nl == std::string::npos ? std::string::npos : nl - k);
-        k = nl == std::string::npos ? out->size() : nl + 1;
-        if (line.starts_with(storeDir)) paths.insert(line);
-    }
-    nix.store_paths.assign(paths.begin(), paths.end());
+    nix.store_paths.assign(paths->begin(), paths->end());
     return nix;
 }
 

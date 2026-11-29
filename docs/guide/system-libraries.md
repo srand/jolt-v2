@@ -97,9 +97,10 @@ evaluation error naming the system library and where it is defined.
 > no such path (CMAKE-002, MESON-002); it is an open question whether it
 > should. Use the opaque mode for such projects for now.
 
-> TODO(docs): in a Nix shell, PKGCONFIG-002 identifies a module's files
-> that lie in a store path of the shell's closure by the store path's name;
-> Jolt doesn't do this yet, and hashes them like any file.
+In a Nix shell, a library file, or a pkg-config module's include
+directory, that lies in a store path of the shell's closure is identified
+by that store path's name and its path in it, not by its contents (see
+[Building in a Nix shell](../remote-builds.md#building-in-a-nix-shell)).
 
 `cxx.libs = ["pthread"]` on a task also links a library by name. Use
 `syslib` for libraries installed on the machine whose updates should

@@ -99,3 +99,100 @@ TEST(ContractDIST001, OpenBuildCarriesTheClientsVersions) {
     EXPECT_EQ(std::string(back.Open->JoltVersion), "0.1.0");
     EXPECT_EQ(back.Open->Priority, -3);
 }
+
+namespace {
+
+template <class M>
+M throughTheWire(const M& m) {
+    auto [wire, err] = gopp::proto::Marshal(m);
+    EXPECT_TRUE(err == nullptr);
+    M back;
+    EXPECT_TRUE(gopp::proto::Unmarshal(std::span<const gopp::byte>(wire.data(), wire.size()), back) == nullptr);
+    return back;
+}
+
+}  // namespace
+
+TEST(ContractDIST005, TheNixEnvironmentSurvivesTheWireFormat) {
+    // OpenBuild.nix_environment and Assign.nix_environment (DIST-005).
+    pb::ClientEvent e;
+    e.Open = gopp::make_ptr<pb::OpenBuild>();
+    auto& n = e.Open->NixEnvironment = gopp::make_ptr<pb::NixEnvironment>();
+    n->Identity = bytes(std::string(32, 'E'));
+    auto v = gopp::make_ptr<pb::EnvVar>();
+    v->Name = "PATH";
+    v->Value = "/nix/store/9w3fk2-cmake-3.30.5/bin";
+    n->Variables = gopp::append(std::move(n->Variables), v);
+    auto p = gopp::make_ptr<pb::StorePath>();
+    p->Name = "9w3fk2-cmake-3.30.5";
+    p->NarSize = 4ULL << 30;
+    n->Closure = gopp::append(std::move(n->Closure), p);
+    n->Platform = gopp::make_ptr<pb::Platform>();
+    n->Platform->Os = "linux";
+    n->Platform->Arch = "amd64";
+    auto back = throughTheWire(e);
+    ASSERT_TRUE(back.Open && back.Open->NixEnvironment);
+    const auto& b = *back.Open->NixEnvironment;
+    EXPECT_EQ(str(b.Identity), std::string(32, 'E'));
+    ASSERT_EQ(b.Variables.size(), 1u);
+    EXPECT_EQ(std::string(b.Variables[0]->Name), "PATH");
+    ASSERT_EQ(b.Closure.size(), 1u);
+    EXPECT_EQ(std::string(b.Closure[0]->Name), "9w3fk2-cmake-3.30.5");
+    EXPECT_EQ(b.Closure[0]->NarSize, 4ULL << 30);
+    EXPECT_EQ(std::string(b.Platform->Arch), "amd64");
+    // Without it, an open has none.
+    pb::ClientEvent plain;
+    plain.Open = gopp::make_ptr<pb::OpenBuild>();
+    EXPECT_FALSE(throughTheWire(plain).Open->NixEnvironment);
+}
+
+TEST(ContractDIST005, WorkersReportNixAndTheirStorePathsAndWhatTheyCouldntRealise) {
+    pb::WorkerEvent r;
+    r.Register = gopp::make_ptr<pb::RegisterWorker>();
+    r.Register->HasNix = true;
+    r.Register->StorePaths = gopp::append(gopp::slice<gopp::string>{}, gopp::string("9w3fk2-cmake-3.30.5"));
+    auto rb = throughTheWire(r);
+    EXPECT_TRUE(rb.Register->HasNix);
+    ASSERT_EQ(rb.Register->StorePaths.size(), 1u);
+
+    pb::WorkerEvent h;
+    h.Heartbeat = gopp::make_ptr<pb::Heartbeat>();
+    h.Heartbeat->StorePathsAdded = gopp::append(gopp::slice<gopp::string>{}, gopp::string("a"));
+    h.Heartbeat->StorePathsRemoved = gopp::append(gopp::slice<gopp::string>{}, gopp::string("b"));
+    auto hb = throughTheWire(h);
+    EXPECT_EQ(std::string(hb.Heartbeat->StorePathsAdded[0]), "a");
+    EXPECT_EQ(std::string(hb.Heartbeat->StorePathsRemoved[0]), "b");
+
+    pb::WorkerEvent u;
+    u.EnvironmentUnavailable = gopp::make_ptr<pb::EnvironmentUnavailable>();
+    u.EnvironmentUnavailable->Environment = bytes(std::string(32, 'E'));
+    u.EnvironmentUnavailable->StorePath = "9w3fk2-cmake-3.30.5";
+    u.EnvironmentUnavailable->Error = "error: some substitutes failed";
+    auto ub = throughTheWire(u);
+    ASSERT_TRUE(ub.EnvironmentUnavailable);
+    EXPECT_EQ(std::string(ub.EnvironmentUnavailable->StorePath), "9w3fk2-cmake-3.30.5");
+
+    pb::WorkerEvent run;
+    run.Running = gopp::make_ptr<pb::AttemptRunning>();
+    run.Running->Realised = gopp::make_ptr<pb::FetchStats>();
+    run.Running->Realised->Bytes = 1000;
+    EXPECT_EQ(throughTheWire(run).Running->Realised->Bytes, 1000u);
+}
+
+TEST(ContractDIST005, AJobsIdentitiesInsideTheEnvironmentGoByStorePath) {
+    pb::JobDescription d;
+    d.NixEnvironment = bytes(std::string(32, 'E'));
+    d.Influences = gopp::make_ptr<pb::JobInfluences>();
+    auto h = gopp::make_ptr<pb::ResolvedIdentity>();
+    h->Name = "cmake";
+    h->StorePath = gopp::make_ptr<pb::StorePathFile>();
+    h->StorePath->StorePath = "9w3fk2-cmake-3.30.5";
+    h->StorePath->Path = "bin/cmake";
+    d.Influences->Hosts = gopp::append(std::move(d.Influences->Hosts), h);
+    auto back = throughTheWire(d);
+    EXPECT_EQ(str(back.NixEnvironment), std::string(32, 'E'));
+    ASSERT_EQ(back.Influences->Hosts.size(), 1u);
+    ASSERT_TRUE(back.Influences->Hosts[0]->StorePath);
+    EXPECT_FALSE(back.Influences->Hosts[0]->Digest);
+    EXPECT_EQ(std::string(back.Influences->Hosts[0]->StorePath->Path), "bin/cmake");
+}

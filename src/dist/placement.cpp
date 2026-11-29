@@ -61,6 +61,19 @@ void Placement::Measured(const std::string& id, std::uint64_t bytes, double seco
     it->second.throughput = static_cast<double>(bytes) / seconds;
 }
 
+void Placement::UpdateStorePaths(const std::string& id, const std::vector<std::string>& added, const std::vector<std::string>& removed) {
+    auto it = workers_.find(id);
+    if (it == workers_.end()) return;
+    for (const auto& p : removed) it->second.store_paths.erase(p);
+    for (const auto& p : added) it->second.store_paths.insert(p);
+}
+
+void Placement::MeasuredNix(const std::string& id, std::uint64_t bytes, double seconds) {
+    auto it = workers_.find(id);
+    if (it == workers_.end() || bytes == 0 || seconds <= 0) return;
+    it->second.nix_throughput = static_cast<double>(bytes) / seconds;
+}
+
 void Placement::SetEligible(const std::string& job, std::set<std::string> eligible) {
     for (auto& r : ready_) {
         if (r.job.id != job) continue;
@@ -106,6 +119,16 @@ double Placement::throughputOf(const WorkerState& w) const {
     return median(others).value_or(defaultThroughput);
 }
 
+// Measured and defaulted as the throughput from the shared cache (DIST-003, DIST-005).
+double Placement::nixThroughputOf(const WorkerState& w) const {
+    if (w.nix_throughput && *w.nix_throughput > 0) return *w.nix_throughput;
+    std::vector<double> others;
+    for (const auto& [id, o] : workers_) {
+        if (id != w.id && o.nix_throughput && *o.nix_throughput > 0) others.push_back(*o.nix_throughput);
+    }
+    return median(others).value_or(defaultThroughput);
+}
+
 double Placement::objectCostOf(const WorkerState& w) const {
     if (w.object_cost) return *w.object_cost;
     std::vector<double> others;
@@ -136,7 +159,17 @@ double Placement::FetchEstimate(const ClusterJob& j, const WorkerState& w) const
             }
         };
     for (const MerkleTree* t : j.trees) walk(*t, t->root, true, t->size, t->objects);
-    return static_cast<double>(bytes) / throughputOf(w) + static_cast<double>(objects) * objectCostOf(w);
+    double estimate = static_cast<double>(bytes) / throughputOf(w) + static_cast<double>(objects) * objectCostOf(w);
+    // The store paths of its Nix environment that the worker doesn't root,
+    // realised from its Nix binary caches (DIST-005).
+    if (j.closure) {
+        std::uint64_t missing = 0;
+        for (const auto& [name, size] : *j.closure) {
+            if (!w.store_paths.contains(name)) missing += size;
+        }
+        estimate += static_cast<double>(missing) / nixThroughputOf(w);
+    }
+    return estimate;
 }
 
 // The expected remaining run time of a running job: the moving average of

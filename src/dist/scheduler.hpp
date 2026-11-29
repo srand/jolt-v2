@@ -134,6 +134,7 @@ private:
         std::string name;
         std::string os, arch;
         std::string toolchain;    // the identity it needs, empty for any
+        std::string nix;          // the identity of the Nix environment it needs, empty for none (DIST-005)
         int cpus = 1;
         std::int64_t memory = 0;
         std::vector<std::shared_ptr<const MerkleTree>> trees;
@@ -154,6 +155,13 @@ private:
         int priority = 0;
         bool keep_going = false;
         std::vector<ToolchainWanted> toolchains;
+        // Its Nix environment, if its client runs in a Nix shell, and the
+        // closure for placement (DIST-005).
+        gopp::ptr<pb::NixEnvironment> nix;
+        std::string nix_identity;
+        std::shared_ptr<const StoreClosure> closure;
+        // The last store path of it a worker couldn't realise, and why.
+        std::string unrealised, unrealised_error, unrealised_worker;
         Clock::time_point opened{};
         std::map<std::uint64_t, Job> jobs;
         bool stopping = false;  // no longer scheduling (ENGINE-003)
@@ -174,6 +182,9 @@ private:
         Clock::time_point last_seen{};
         bool draining = false;
         std::deque<pb::WorkerCommand> out;
+        // DIST-005, since it last registered: the Nix environments it was
+        // sent, and those it couldn't prepare.
+        std::set<std::string> envs_sent, envs_unavailable;
     };
 
     SchedulerConfig config_;
@@ -205,7 +216,8 @@ private:
     void updateReadiness(Build& b, Job& j, Clock::time_point now);
     std::set<std::string> eligible(const Build& b, const Job& j) const;
     void refreshEligibility(Clock::time_point now);
-    void returnToReady(Build& b, Job& j, const std::string& cause, Clock::time_point now);
+    // counted: whether it counts toward the limit on returns (ENGINE-003).
+    void returnToReady(Build& b, Job& j, const std::string& cause, Clock::time_point now, bool counted = true);
     void finish(Build& b, Job& j, pb::JobState state, Clock::time_point now, const pb::AttemptResult* result = nullptr,
                 const std::string& error = {});
     void cancelDependents(Build& b, const Job& j, Clock::time_point now);

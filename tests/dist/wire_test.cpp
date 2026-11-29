@@ -316,3 +316,76 @@ TEST(WireDIST001, EqualInfluencesHaveNoDifference) {
     ASSERT_EQ(diffs.size(), 1u);
     EXPECT_EQ(diffs[0].name, "param order");
 }
+
+// ---- DIST-005
+
+TEST(WireDIST005, IdentitiesInsideTheNixEnvironmentGoByStorePathAndKeepTheFingerprint) {
+    auto j = rich();
+    j.store_hosts = {{"cmake", {"9w3fk2-cmake-3.30.5", "bin/cmake"}},
+                     {"system:/bin/sh", {"aaaa-bash-5.3", "bin/bash"}},
+                     {"syslib.zlib/z", {"bbbb-zlib-1.3", "lib/libz.so.1.3"}}};
+    j.hosts.erase(j.hosts.begin() + 1);  // /bin/sh is in the store now
+    auto p = ToWire(j);
+    ASSERT_EQ(p.Hosts.size(), 2u);
+    bool cmake = false;
+    for (const auto& h : p.Hosts) {
+        if (std::string(std::string_view(h->Name)) != "cmake") continue;
+        cmake = true;
+        ASSERT_TRUE(h->StorePath);
+        EXPECT_EQ(std::string(std::string_view(h->StorePath->StorePath)), "9w3fk2-cmake-3.30.5");
+        EXPECT_EQ(std::string(std::string_view(h->StorePath->Path)), "bin/cmake");
+        EXPECT_FALSE(h->Digest);
+    }
+    EXPECT_TRUE(cmake);
+    ASSERT_EQ(p.SystemPrograms.size(), 1u);
+    EXPECT_TRUE(p.SystemPrograms[0]->StorePath);
+    ASSERT_EQ(p.Syslibs.size(), 2u);
+    auto back = roundTrip(j);
+    EXPECT_EQ(ident::Hex(ident::Fingerprint(back)), ident::Hex(ident::Fingerprint(j)));
+    EXPECT_TRUE(ident::DiffInfluences(j, back).empty());
+    EXPECT_EQ(back.store_hosts.size(), 3u);
+    // Another store path is another fingerprint, and the mismatch names it.
+    auto other = j;
+    other.store_hosts[0].second.store_path = "zzzzzz-cmake-3.31.0";
+    EXPECT_NE(ident::Fingerprint(other), ident::Fingerprint(j));
+    auto m = Mismatch(j, other);
+    ASSERT_EQ(m.size(), 1u);
+    EXPECT_EQ(std::string(std::string_view(m[0]->Name)), "host cmake");
+    EXPECT_EQ(std::string(std::string_view(m[0]->Client)), "/nix/store/9w3fk2-cmake-3.30.5/bin/cmake");
+}
+
+TEST(WireDIST005, WithoutIdentitiesInsideANixEnvironmentTheFingerprintIsAsBefore) {
+    auto j = rich();
+    auto before = ident::Fingerprint(j);
+    j.store_hosts.clear();
+    EXPECT_EQ(ident::Fingerprint(j), before);
+}
+
+TEST(WireDIST005, TheNixEnvironmentAndTheJobsNeedForItGoThroughTheWire) {
+    ident::NixEnvironment e;
+    e.variables = {{"NIX_CFLAGS_COMPILE", "-O2"}, {"PATH", "/nix/store/x/bin"}};
+    e.closure = {{"aaaa-cmake-3.30.5", 1000}, {"bbbb-ninja-1.12.1", 2000}};
+    e.os = "linux";
+    e.arch = "amd64";
+    e.identity = ident::NixEnvironmentIdentity(e);
+    auto p = ToWire(e);
+    auto back = FromWire(p);
+    ASSERT_TRUE(std::holds_alternative<ident::NixEnvironment>(back));
+    const auto& b = std::get<ident::NixEnvironment>(back);
+    EXPECT_EQ(b.identity, e.identity);
+    EXPECT_EQ(b.variables, e.variables);
+    EXPECT_EQ(b.closure, e.closure);
+    EXPECT_EQ(b.os, "linux");
+    EXPECT_EQ(b.arch, "amd64");
+    Description desc;
+    desc.name = "proj cmake proj";
+    desc.influences = rich();
+    desc.nix_environment = e.identity;
+    auto wire = ToWire(desc);
+    EXPECT_EQ(wire.NixEnvironment.size(), 32u);
+    auto d2 = FromWire(wire);
+    ASSERT_TRUE(std::holds_alternative<Description>(d2)) << std::get<std::string>(d2);
+    EXPECT_EQ(std::get<Description>(d2).nix_environment, e.identity);
+    desc.nix_environment.reset();
+    EXPECT_EQ(ToWire(desc).NixEnvironment.size(), 0u);
+}

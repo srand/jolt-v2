@@ -280,6 +280,17 @@ public:
             [this](const std::string& text) { emit(0, text); }, [this](const std::string& line) { emit(2, line + "\n"); });
         if (inspect_) executor_->KeepIndexUnchanged();  // ENGINE-009
         executor_->SetHttp(opts_.http);                   // DOWNLOAD-001
+        // The build's Nix environment, in a Nix shell (DIST-005).
+        {
+            auto nix = ident::DiscoverNixEnvironment(opts_.environment ? *opts_.environment : ident::ProcessEnvironment(), machineOs(), machineArch());
+            // Without a working nix-store the build has none, as outside a Nix
+            // shell: identities by content (an open question of DIST-005).
+            if (auto* e = std::get_if<std::string>(&nix)) emit(2, *e + "; the build has no Nix environment\n");
+            else if (auto& n = std::get<std::optional<ident::NixEnvironment>>(nix)) {
+                nix_ = std::make_shared<const ident::NixEnvironment>(std::move(*n));
+                executor_->SetNixEnvironment(nix_);
+            }
+        }
         if (opts_.logs && !inspect_ && !list_) openLog();
         if (!inspect_ && !list_ && opts_.run_jobs && settings_.cache_url) openSharedCache();
         if (opts_.remote && !inspect_ && !list_) {
@@ -472,6 +483,9 @@ private:
     // ca it uses, its toolchain requests, and the trees of the artifacts its
     // cluster jobs read, by fingerprint (DIST-003).
     std::unique_ptr<dist::RemoteBuild> remote_;
+    // The build's Nix environment, when the client runs in a Nix shell
+    // (DIST-005).
+    std::shared_ptr<const ident::NixEnvironment> nix_;
     std::string remoteToken_, remoteCa_;
     std::vector<dist::RemoteToolchainRequest> toolchainRequests_;
     gopp::sync::Mutex treesMu_;
@@ -846,6 +860,40 @@ private:
         return {os, arch};
     }
 
+    // This machine's OS and architecture, the platform of the build's Nix
+    // environment (DIST-005).
+    static std::string machineOs() {
+#if defined(__linux__)
+        return "linux";
+#elif defined(__APPLE__)
+        return "macos";
+#else
+        return "windows";
+#endif
+    }
+    static std::string machineArch() {
+#if defined(__x86_64__) || defined(_M_X64)
+        return "amd64";
+#elif defined(__aarch64__) || defined(_M_ARM64)
+        return "arm64";
+#else
+        return "unknown";
+#endif
+    }
+
+    // Whether a configuration's toolchain of kind and version is a Nix
+    // toolchain of the build's Nix environment: its C++ driver, found on
+    // the client's PATH, is in /nix/store (CXX-005, DIST-005).
+    bool nixToolchain(const std::string& kind, const std::string& version) const {
+        if (!nix_ || (kind != "gcc" && kind != "clang")) return false;
+        std::string driver = kind == "gcc" ? "g++" : "clang++";
+        if (!version.empty()) driver += "-" + version;
+        const char* path = std::getenv("PATH");  // the client resolves through its own PATH (DSL-015)
+        auto exe = ident::FindOnPath(driver, path ? path : "");
+        std::error_code ec;
+        return exe && ident::InNixStore(fs::absolute(*exe, ec).lexically_normal());
+    }
+
     // Opens the build on the scheduler (DIST-001), under the shared cache's
     // build id, asking for an identity of every installed toolchain that
     // jolt.workspace's configurations name. An error exits with 2.
@@ -859,6 +907,9 @@ private:
             std::tie(r.os, r.arch) = platformOf(c);
             r.kind = tc->second.Plain();
             if (auto v = c.attrs.find("toolchain.version"); v != c.attrs.end() && v->second.IsPlainString()) r.version = v->second.Plain();
+            // A Nix toolchain's identity comes from the build's Nix
+            // environment: the scheduler isn't asked for one (CXX-005, DIST-005).
+            if (nixToolchain(r.kind, r.version)) continue;
             toolchainRequests_.push_back(std::move(r));
         }
         dist::RemoteOptions o;
@@ -871,6 +922,7 @@ private:
         o.toolchains = toolchainRequests_;
         o.fingerprint_format_version = ident::FormatVersion;
         o.jolt_version = opts_.jolt_version;
+        o.nix_environment = nix_;  // DIST-005
         if (opts_.remote_backoff) o.backoff = *opts_.remote_backoff;
         if (opts_.remote_timeout) o.answer_timeout = *opts_.remote_timeout;
         o.debug = [this](const std::string& line) { emit(2, line + "\n"); };
@@ -881,11 +933,14 @@ private:
         shared_->KeepHolds();
         dist::RemoteBuild* r = remote_.get();
         auto requests = toolchainRequests_;
-        executor_->SetRemoteToolchain([r, requests](const dsl::Config& c) -> std::variant<ident::Digest, std::string> {
+        executor_->SetRemoteToolchain([this, r, requests](const dsl::Config& c) -> std::optional<std::variant<ident::Digest, std::string>> {
             auto [os, arch] = platformOf(c);
             std::string kind = c.attrs.contains("toolchain") ? c.attrs.at("toolchain").Plain() : std::string();
             std::string version;
             if (auto v = c.attrs.find("toolchain.version"); v != c.attrs.end() && v->second.IsPlainString()) version = v->second.Plain();
+            // A Nix toolchain's identity, computed here from the build's Nix
+            // environment (CXX-005, DIST-005).
+            if (nixToolchain(kind, version)) return std::nullopt;
             std::optional<std::size_t> found;
             for (std::size_t i = 0; i < requests.size() && !found; ++i) {
                 if (requests[i].configuration == c.name) found = i;
@@ -943,6 +998,17 @@ private:
         desc.is_compile = r.base.has_value();
         desc.fingerprint = r.base ? *r.base : r.fingerprint;
         desc.influences = *r.influences;
+        // A job needs the build's Nix environment when its toolchain is a
+        // Nix toolchain or something it uses is identified inside the
+        // environment; the environment fits only the client's platform
+        // (DIST-005).
+        if (nix_ && (r.nix_toolchain || !desc.influences.store_hosts.empty())) {
+            if (desc.os != nix_->os || desc.arch != nix_->arch) {
+                return std::format("{}: the Nix environment can't be exported to {}/{}: it is built for this machine's {}/{}", req.name, desc.os,
+                                   desc.arch, nix_->os, nix_->arch);
+            }
+            desc.nix_environment = nix_->identity;
+        }
         desc.execution = dist::ExecutionOf(req);
         // Its host programs' dirs, as their definitions give them (DSL-015).
         for (auto& h : desc.execution.host_programs) {

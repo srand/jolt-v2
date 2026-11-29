@@ -58,6 +58,49 @@ jolt build --remote --priority 5 app   # CI: a ci token allows up to 10
 - **Jobs that create jobs** from an artifact, such as `cmake.import`, run on
   your machine with the artifact fetched from the shared cache.
 
+## Building in a Nix shell
+
+When you run `jolt build` inside `nix-shell` or `nix develop` (the shell sets
+`IN_NIX_SHELL`), the build has a *Nix environment*: the shell's variables
+and the closure of the store paths they name, as `nix-store --query
+--requisites` reports it. There is nothing to configure.
+
+- **Programs and libraries from the shell are identified by store path.** A
+  host program such as `cmake`, a system program such as `/bin/sh`, or a
+  system library whose file, after its symbolic links are followed, lies in
+  a store path of the closure is identified by that store path's name and
+  its path in it, such as `9w3fk2-cmake-3.30.5/bin/cmake`, instead of a hash
+  of its contents. This holds for local builds too, so a job has the same
+  fingerprint locally and on the cluster. Anything outside the closure is
+  still identified by its contents.
+- **The shell's gcc or clang is a Nix toolchain.** Its identity comes from
+  the shell (its version, store paths and `NIX_*` variables), and with
+  `--remote` the client computes it; the scheduler doesn't choose one.
+- **With `--remote`, the environment goes with the build.** The client
+  sends it once, and marks every job that needs it: a job whose toolchain is
+  a Nix toolchain, or that uses something identified by store path. Only
+  workers with Nix take those jobs. A worker realises the store paths it
+  doesn't have from its Nix binary caches, once, and keeps them for later
+  builds; it then finds your job's programs and libraries through the
+  shell's `PATH`, `PKG_CONFIG_PATH` and `NIX_LDFLAGS`, not its own. It never
+  starts a shell itself.
+- **Your machine's platform only.** The closure is built for your machine,
+  so a job of another execution platform that needs the environment fails
+  at once, without being sent, with an error such as `the Nix environment
+  can't be exported to linux/arm64`.
+- **When no worker can prepare it,** because none has Nix or none can
+  realise a store path from its binary caches, the job fails after the
+  scheduler's no-worker wait (60 s by default), naming the platform, the
+  Nix environment and the store path that couldn't be realised.
+
+The variables exported are those that name a store path, Nix's own
+(`NIX_*`, `IN_NIX_SHELL`), and `PATH` and `PKG_CONFIG_PATH`, without those the
+sandbox sets itself (`HOME`, `TMPDIR`, `LANG` and the like).
+
+Outside a Nix shell, and on Windows, a remote build works as before: your
+machine's files identify host programs and system libraries, so jobs that
+use them run only on workers whose files are the same.
+
 ## Losing the connection
 
 If the connection to the scheduler drops, the client attaches to its build

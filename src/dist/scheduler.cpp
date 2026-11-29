@@ -139,6 +139,15 @@ Scheduler::Connected Scheduler::open(const Caller& who, const pb::OpenBuild& o, 
         if (o.Toolchains[k]) w.request = *o.Toolchains[k];
         b.toolchains.push_back(std::move(w));
     }
+    if (o.NixEnvironment) {
+        b.nix = o.NixEnvironment;
+        b.nix_identity = text(o.NixEnvironment->Identity);
+        auto closure = std::make_shared<StoreClosure>();
+        for (std::size_t k = 0; k < o.NixEnvironment->Closure.size(); ++k) {
+            if (const auto& p = o.NixEnvironment->Closure[k]) closure->emplace_back(str(p->Name), p->NarSize);
+        }
+        b.closure = std::move(closure);
+    }
     chooseToolchains(b, now, true);
     pb::BuildEvent e;
     e.Opened = make_ptr<pb::BuildOpened>();
@@ -247,7 +256,16 @@ Status Scheduler::submit(Build& b, const pb::SubmitJobs& s, Clock::time_point no
         // A toolchain a task provides isn't reported by workers (DIST-001).
         const bool taskToolchain = d.Execution && d.Execution->TaskToolchain;
         std::string toolchain = text(d.Influences->Toolchain);
-        if (!taskToolchain && !toolchain.empty() && !allZero(toolchain)) j.toolchain = toolchain;
+        if (d.NixEnvironment.size() > 0) {
+            j.nix = text(d.NixEnvironment);
+        }
+        // A job that needs the build's Nix environment needs a toolchain
+        // identity of workers only if the scheduler chose it: a Nix
+        // toolchain's comes from the environment, which any worker with
+        // Nix prepares (DIST-005).
+        bool chosen = false;
+        for (const auto& w : b.toolchains) chosen = chosen || w.identity == toolchain;
+        if (!taskToolchain && !toolchain.empty() && !allZero(toolchain) && (j.nix.empty() || chosen)) j.toolchain = toolchain;
         if (d.Execution && d.Execution->Resources) {
             j.cpus = std::max<int>(1, static_cast<int>(d.Execution->Resources->Cpus));
             if (d.Execution->Resources->Memory) j.memory = static_cast<std::int64_t>(*d.Execution->Resources->Memory);
@@ -381,6 +399,9 @@ Scheduler::Registered Scheduler::registerWorker(const pb::RegisterWorker& r, std
     w.last_seen = now;
     if (!sameCall) w.draining = false;
     w.connection = connection;
+    // Environments are sent again, and tried again, after a registration (DIST-005).
+    w.envs_sent.clear();
+    w.envs_unavailable.clear();
 
     // Which of the attempts it still has are current; on a new call, the
     // attempts assigned to it that it no longer has return to ready.
@@ -440,7 +461,9 @@ void Scheduler::setWorkerCapacity(const Worker& w) {
     if (const WorkerState* old = placement_.Worker(w.id)) {
         s.throughput = old->throughput;
         s.object_cost = old->object_cost;
+        s.nix_throughput = old->nix_throughput;
     }
+    for (std::size_t k = 0; k < w.reg.StorePaths.size(); ++k) s.store_paths.insert(str(w.reg.StorePaths[k]));
     for (std::size_t k = 0; k < w.reg.Held.size(); ++k) {
         if (auto d = digestOf(w.reg.Held[k])) s.held.insert(*d);
     }
@@ -481,6 +504,10 @@ Status Scheduler::FromWorker(const std::string& worker, std::uint64_t connection
             if (auto d = digestOf(e.Heartbeat->Removed[k])) removed.push_back(*d);
         }
         placement_.UpdateHeld(worker, added, removed);
+        std::vector<std::string> pathsAdded, pathsRemoved;
+        for (std::size_t k = 0; k < e.Heartbeat->StorePathsAdded.size(); ++k) pathsAdded.push_back(str(e.Heartbeat->StorePathsAdded[k]));
+        for (std::size_t k = 0; k < e.Heartbeat->StorePathsRemoved.size(); ++k) pathsRemoved.push_back(str(e.Heartbeat->StorePathsRemoved[k]));
+        placement_.UpdateStorePaths(worker, pathsAdded, pathsRemoved);
         return Status{};
     }
     Build* b = nullptr;
@@ -491,6 +518,9 @@ Status Scheduler::FromWorker(const std::string& worker, std::uint64_t connection
         j->staging_time += now - j->staging_since;
         if (e.Running->Fetched && e.Running->Fetched->Ms > 0) {
             placement_.Measured(worker, e.Running->Fetched->Bytes, static_cast<double>(e.Running->Fetched->Ms) / 1000.0);
+        }
+        if (e.Running->Realised && e.Running->Realised->Ms > 0) {
+            placement_.MeasuredNix(worker, e.Running->Realised->Bytes, static_cast<double>(e.Running->Realised->Ms) / 1000.0);
         }
         pb::BuildEvent ev;
         ev.JobState = make_ptr<pb::JobStateChanged>();
@@ -537,6 +567,34 @@ Status Scheduler::FromWorker(const std::string& worker, std::uint64_t connection
         if (!j->command_done) placement_.JobFinished(j->key, now);
         const auto state = e.Result->State == pb::JobState::SUCCEEDED ? pb::JobState::SUCCEEDED : pb::JobState::FAILED;
         finish(*b, *j, state, now, e.Result.get());
+        return Status{};
+    }
+    if (e.EnvironmentUnavailable) {
+        // The worker couldn't realise a store path: the job returns to ready
+        // without counting, and the worker gets no job that needs that
+        // environment until it registers again (DIST-005).
+        Job* j = current(e.EnvironmentUnavailable->Attempt.get(), worker, &b);
+        const std::string env = text(e.EnvironmentUnavailable->Environment);
+        w.envs_unavailable.insert(env);
+        if (!j) {
+            refreshEligibility(now);
+            return Status{};
+        }
+        if (b->nix_identity == env) {
+            b->unrealised = str(e.EnvironmentUnavailable->StorePath);
+            b->unrealised_error = str(e.EnvironmentUnavailable->Error);
+            b->unrealised_worker = worker;
+        }
+        log(std::format("worker {} can't prepare the Nix environment {}: {}{}", worker, hex(env),
+                        b->unrealised.empty() ? std::string() : std::format("/nix/store/{}: ", str(e.EnvironmentUnavailable->StorePath)),
+                        str(e.EnvironmentUnavailable->Error)));
+        releaseFromWorker(*j, false, now);
+        returnToReady(*b, *j,
+                      std::format("worker {} couldn't prepare the Nix environment{}", worker,
+                                  e.EnvironmentUnavailable->StorePath.size() ? std::format(": /nix/store/{}", str(e.EnvironmentUnavailable->StorePath))
+                                                                             : std::string()),
+                      now, false);
+        refreshEligibility(now);
         return Status{};
     }
     if (e.Draining) {
@@ -620,6 +678,7 @@ void Scheduler::updateReadiness(Build& b, Job& j, Clock::time_point now) {
         probe.os = j.os;
         probe.arch = j.arch;
         probe.toolchain = j.toolchain;
+        probe.nix = j.nix;
         probe.cpus = j.cpus;
         probe.memory = j.memory;
         probe.only_on = onlyOn;
@@ -660,6 +719,7 @@ void Scheduler::becomeReady(Build& b, Job& j, Clock::time_point now) {
     c.cpus = j.cpus;
     c.memory = j.memory;
     for (const auto& t : j.trees) c.trees.push_back(t.get());
+    if (!j.nix.empty()) c.closure = b.closure;
     c.eligible = eligible(b, j);
     j.no_worker_since.reset();
     if (c.eligible.empty()) j.no_worker_since = now;
@@ -673,6 +733,8 @@ void Scheduler::becomeReady(Build& b, Job& j, Clock::time_point now) {
 // it is ready only there (DIST-003).
 std::set<std::string> Scheduler::eligible(const Build& b, const Job& j) const {
     std::set<std::string> out;
+    // An environment the build didn't open with can't be sent to any worker.
+    if (!j.nix.empty() && j.nix != b.nix_identity) return out;
     for (const auto& [id, w] : workers_) {
         if (!w.connection || w.draining) continue;
         if (!j.only_on.empty() && id != j.only_on) continue;
@@ -680,6 +742,9 @@ std::set<std::string> Scheduler::eligible(const Build& b, const Job& j) const {
         if (!r.Platform || str(r.Platform->Os) != j.os || str(r.Platform->Arch) != j.arch) continue;
         if (static_cast<std::int64_t>(capacity(r)) < j.cpus) continue;
         if (static_cast<std::int64_t>(r.TotalMemory) < j.memory) continue;
+        // A job that needs a Nix environment: only workers with Nix that
+        // haven't failed to prepare it since they registered (DIST-005).
+        if (!j.nix.empty() && (!r.HasNix || w.envs_unavailable.contains(j.nix))) continue;
         if (!j.toolchain.empty()) {
             bool offers = false;
             for (std::size_t k = 0; k < r.Toolchains.size() && !offers; ++k) offers = r.Toolchains[k] && text(r.Toolchains[k]->Identity) == j.toolchain;
@@ -715,11 +780,11 @@ void Scheduler::releaseFromWorker(Job& j, bool keepHistory, Clock::time_point no
 
 // An infrastructure failure: the job goes back to ready, unless it has
 // already returned as often as allowed (ENGINE-003).
-void Scheduler::returnToReady(Build& b, Job& j, const std::string& cause, Clock::time_point now) {
+void Scheduler::returnToReady(Build& b, Job& j, const std::string& cause, Clock::time_point now, bool counted) {
     j.worker.clear();
     j.command_done = false;
     j.state = pb::JobState::PENDING;
-    ++j.returns;
+    if (counted) ++j.returns;
     pb::BuildEvent ev;
     ev.JobState = make_ptr<pb::JobStateChanged>();
     ev.JobState->JobId = j.id;
@@ -849,8 +914,25 @@ std::string Scheduler::noWorkerError(const Build& b, const Job& j) const {
     bool anyHasIt = false;
     for (const auto& [id, w] : workers_) anyHasIt = anyHasIt || static_cast<std::int64_t>(w.reg.TotalMemory) >= j.memory;
     if (j.memory > 0 && !anyHasIt) memory = std::format(", with {} bytes of memory, more than any registered worker has", j.memory);
-    return std::format("{}: no registered worker could run it within {} s: it needs {}/{}{}{}", j.name,
-                       std::chrono::duration_cast<std::chrono::seconds>(config_.no_worker_wait).count(), j.os, j.arch, toolchain, memory);
+    // A Nix environment: why no worker could prepare it (DIST-005).
+    std::string nix;
+    if (!j.nix.empty()) {
+        nix = std::format(" and the Nix environment {}", hex(j.nix));
+        bool anyNix = false;
+        for (const auto& [id, w] : workers_) {
+            anyNix = anyNix || (w.reg.HasNix && w.reg.Platform && str(w.reg.Platform->Os) == j.os && str(w.reg.Platform->Arch) == j.arch);
+        }
+        if (!b.unrealised.empty()) {
+            nix += std::format(": worker {} couldn't realise the store path /nix/store/{}{}", b.unrealised_worker, b.unrealised,
+                               b.unrealised_error.empty() ? std::string() : ": " + b.unrealised_error);
+        } else if (!b.unrealised_worker.empty()) {
+            nix += std::format(": worker {} couldn't prepare it{}", b.unrealised_worker, b.unrealised_error.empty() ? std::string() : ": " + b.unrealised_error);
+        } else if (!anyNix) {
+            nix += std::format(", which only a worker with Nix can prepare, and no registered {}/{} worker has Nix", j.os, j.arch);
+        }
+    }
+    return std::format("{}: no registered worker could run it within {} s: it needs {}/{}{}{}{}", j.name,
+                       std::chrono::duration_cast<std::chrono::seconds>(config_.no_worker_wait).count(), j.os, j.arch, toolchain, nix, memory);
 }
 
 void Scheduler::assign(Clock::time_point now) {
@@ -879,6 +961,12 @@ void Scheduler::assign(Clock::time_point now) {
         c.Assign->Attempt->JobId = j.id;
         c.Assign->Attempt->Attempt = j.attempt;
         c.Assign->Description = j.description;
+        // The Nix environment with the worker's first job that needs it
+        // since it registered (DIST-005).
+        if (!j.nix.empty() && b.nix) {
+            auto w = workers_.find(a.worker);
+            if (w != workers_.end() && w->second.envs_sent.insert(j.nix).second) c.Assign->NixEnvironment = b.nix;
+        }
         for (auto d : j.deps) {
             const Job& dep = b.jobs.at(d);
             if (dep.state == pb::JobState::RUNNING && dep.command_done && dep.worker == a.worker) {

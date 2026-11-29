@@ -46,7 +46,11 @@ struct JobSpec {
     std::optional<std::uint64_t> memory = {};
     bool inputs_ready = true;
     std::string name = {};
+    bool nix = false;  // needs the build's Nix environment (DIST-005)
 };
+
+// The identity of a build's Nix environment (DIST-005).
+const std::string nixEnv(32, 'E');
 
 struct Sim {
     Clock::time_point now = Clock::time_point{} + 1000h;
@@ -228,6 +232,7 @@ struct Sim {
         d->Execution->Resources = gopp::make_ptr<pb::Resources>();
         d->Execution->Resources->Cpus = j.cpus;
         d->Execution->Resources->Memory = j.memory;
+        if (j.nix) d->NixEnvironment = bytes(nixEnv);
         if (j.toolchain) {
             d->Influences->Toolchain = bytes(identity(j.toolchain));
         } else {
@@ -1022,4 +1027,243 @@ TEST(SchedulerENGINE003, TheTimeSpentReadyAndStagingIsMeasuredSeparately) {
     EXPECT_EQ(f[0].ReadyMs, 5000u);
     EXPECT_EQ(f[0].StagingMs, 2000u);
     EXPECT_EQ(f[0].RunMs, 1234u);
+}
+
+// ---- DIST-005
+
+namespace {
+
+// A worker with Nix (RegisterWorker.has_nix) that roots store paths.
+void nixWorker(Sim& sim, const std::string& id, std::vector<Offered> tcs = {Offered{}}, std::uint32_t cpus = 8, std::vector<std::string> paths = {}) {
+    auto r = sim.reg(id, std::move(tcs), "linux", cpus);
+    r.HasNix = true;
+    for (const auto& p : paths) r.StorePaths = gopp::append(std::move(r.StorePaths), gopp::string(p));
+    auto out = sim.connectWorker(std::move(r));
+    ASSERT_TRUE(out.status.ok()) << out.status.message;
+}
+
+// Opens a build whose client runs in a Nix shell: its environment, with a
+// closure of two store paths (OpenBuild.nix_environment).
+void openWithNix(Sim& sim, const std::string& build, std::vector<std::string> configs = {"linux-amd64-gcc"}) {
+    auto o = sim.openMsg(build, 0, std::move(configs));
+    o.NixEnvironment = gopp::make_ptr<pb::NixEnvironment>();
+    o.NixEnvironment->Identity = bytes(nixEnv);
+    for (const char* name : {"9w3fk2-cmake-3.30.5", "a1b2c3-ninja-1.12.1"}) {
+        auto p = gopp::make_ptr<pb::StorePath>();
+        p->Name = name;
+        p->NarSize = 50 << 20;
+        o.NixEnvironment->Closure = gopp::append(std::move(o.NixEnvironment->Closure), p);
+    }
+    auto v = gopp::make_ptr<pb::EnvVar>();
+    v->Name = "PATH";
+    v->Value = "/nix/store/9w3fk2-cmake-3.30.5/bin";
+    o.NixEnvironment->Variables = gopp::append(std::move(o.NixEnvironment->Variables), v);
+    auto r = sim.open(ci, o);
+    ASSERT_TRUE(r.status.ok()) << r.status.message;
+}
+
+void unavailable(Sim& sim, const std::string& w, const std::string& build, std::uint64_t job, const std::string& path) {
+    pb::WorkerEvent e;
+    e.EnvironmentUnavailable = gopp::make_ptr<pb::EnvironmentUnavailable>();
+    e.EnvironmentUnavailable->Attempt = sim.attemptOf(build, job);
+    e.EnvironmentUnavailable->Environment = bytes(nixEnv);
+    e.EnvironmentUnavailable->StorePath = path;
+    e.EnvironmentUnavailable->Error = "error: some substitutes failed";
+    ASSERT_TRUE(sim.send(w, e).ok());
+}
+
+}  // namespace
+
+TEST(SchedulerDIST005, S11_AWorkerWithoutNixGetsOnlyJobsThatDontNeedTheEnvironment) {
+    Sim sim;
+    nixWorker(sim, "w1", {Offered{}}, 2);
+    sim.worker("w3", {Offered{}}, "linux", 8);  // without Nix
+    const auto b = buildId('1');
+    openWithNix(sim, b);
+    std::vector<JobSpec> jobs;
+    for (std::uint64_t k = 1; k <= 4; ++k) jobs.push_back({.id = k, .name = "proj " + std::to_string(k), .nix = true});
+    for (std::uint64_t k = 5; k <= 8; ++k) jobs.push_back({.id = k, .name = "docs " + std::to_string(k)});
+    ASSERT_TRUE(sim.submit(b, jobs).ok());
+    sim.tick();
+    for (const auto& a : sim.assigned("w3")) {
+        EXPECT_FALSE(str(a.Description->Name).starts_with("proj")) << str(a.Description->Name) << " needs the environment";
+        EXPECT_EQ(a.Description->NixEnvironment.size(), 0u);
+    }
+    auto onW1 = sim.assigned("w1");
+    ASSERT_EQ(onW1.size(), 2u);  // its 2 CPUs
+    for (const auto& a : onW1) EXPECT_TRUE(str(a.Description->Name).starts_with("proj")) << "the docs jobs went to w3";
+    for (std::uint64_t k = 5; k <= 8; ++k) EXPECT_EQ(sim.state(b, k), pb::JobState::STAGING) << "docs " << k << " may go to w3";
+}
+
+TEST(SchedulerDIST005, S04_AJobWhoseEnvironmentNoWorkerCanPrepareFailsAfterTheNoWorkerWait) {
+    Sim sim;
+    sim.worker("w1");  // without Nix
+    const auto b = buildId('1');
+    openWithNix(sim, b);
+    ASSERT_TRUE(sim.submit(b, {{.id = 1, .name = "proj cmake proj", .nix = true}}).ok());
+    sim.events(b);
+    sim.tick(59s);
+    EXPECT_EQ(sim.state(b, 1), pb::JobState::READY);
+    EXPECT_TRUE(sim.assigned("w1").empty());
+    sim.tick(1s);
+    auto f = finished(sim.events(b));
+    ASSERT_EQ(f.size(), 1u);
+    EXPECT_EQ(f[0].State, pb::JobState::FAILED);
+    std::string err = str(f[0].Error);
+    EXPECT_TRUE(contains(err, "proj cmake proj")) << err;
+    EXPECT_TRUE(contains(err, "linux/amd64")) << err;
+    EXPECT_TRUE(contains(err, "Nix environment")) << err;
+    EXPECT_TRUE(contains(err, "has Nix")) << err;
+}
+
+TEST(SchedulerDIST005, S05_AWorkerThatCantRealiseAStorePathDoesntTakeTheJob) {
+    SchedulerConfig c;
+    c.max_returns = 0;  // a return that counted would fail the job
+    Sim sim(c);
+    nixWorker(sim, "w1", {Offered{}}, 1);
+    nixWorker(sim, "w2", {Offered{}}, 1);
+    const auto b = buildId('1');
+    openWithNix(sim, b);
+    ASSERT_TRUE(sim.submit(b, {{.id = 1, .name = "proj cmake proj", .nix = true}}).ok());
+    sim.tick();
+    ASSERT_EQ(sim.assigned("w1").size(), 1u);  // by worker id, as both lack the same
+    unavailable(sim, "w1", b, 1, "9w3fk2-cmake-3.30.5");
+    EXPECT_EQ(sim.state(b, 1), pb::JobState::READY) << "it doesn't count toward the limit on returns to ready";
+    sim.tick();
+    EXPECT_TRUE(sim.assigned("w1").empty());
+    ASSERT_EQ(sim.assigned("w2").size(), 1u);
+    sim.running("w2", b, 1);
+    // No other job that needs the environment goes to w1, even while w2 is
+    // busy; jobs that don't need it still do.
+    ASSERT_TRUE(sim.submit(b, {{.id = 2, .nix = true}, {.id = 3}}).ok());
+    sim.tick();
+    auto onW1 = sim.assigned("w1");
+    ASSERT_EQ(onW1.size(), 1u);
+    EXPECT_EQ(onW1[0].Attempt->JobId, 3u);
+    sim.succeed("w1", b, 3);
+    sim.tick(10s);
+    EXPECT_TRUE(sim.assigned("w1").empty());
+    // Once it registers again, it is tried again.
+    auto r = sim.reg("w1", {Offered{}}, "linux", 1);
+    r.HasNix = true;
+    pb::WorkerEvent e;
+    e.Register = gopp::make_ptr<pb::RegisterWorker>(r);
+    ASSERT_TRUE(sim.send("w1", e).ok());
+    sim.commands("w1");
+    sim.tick();
+    auto again = sim.assigned("w1");
+    ASSERT_EQ(again.size(), 1u);
+    EXPECT_EQ(again[0].Attempt->JobId, 2u);
+}
+
+TEST(SchedulerDIST005, S06_AStorePathNoWorkerCanRealiseFailsTheJobNamingIt) {
+    Sim sim;
+    nixWorker(sim, "w1");
+    const auto b = buildId('1');
+    openWithNix(sim, b);
+    ASSERT_TRUE(sim.submit(b, {{.id = 1, .name = "proj cmake proj", .nix = true}}).ok());
+    sim.tick();
+    ASSERT_EQ(sim.assigned("w1").size(), 1u);
+    unavailable(sim, "w1", b, 1, "9w3fk2-cmake-3.30.5");
+    sim.events(b);
+    sim.tick(59s);
+    EXPECT_EQ(sim.state(b, 1), pb::JobState::READY);
+    sim.tick(1s);
+    auto f = finished(sim.events(b));
+    ASSERT_EQ(f.size(), 1u);
+    EXPECT_EQ(f[0].State, pb::JobState::FAILED);
+    std::string err = str(f[0].Error);
+    EXPECT_TRUE(contains(err, "proj cmake proj")) << err;
+    EXPECT_TRUE(contains(err, "linux/amd64")) << err;
+    EXPECT_TRUE(contains(err, "Nix environment")) << err;
+    EXPECT_TRUE(contains(err, "/nix/store/9w3fk2-cmake-3.30.5")) << err;
+}
+
+TEST(SchedulerDIST005, TheEnvironmentIsSentWithAWorkersFirstJobThatNeedsItSinceItRegistered) {
+    Sim sim;
+    nixWorker(sim, "w1", {Offered{}}, 1);
+    const auto b = buildId('1');
+    openWithNix(sim, b);
+    ASSERT_TRUE(sim.submit(b, {{.id = 1, .nix = true}, {.id = 2, .nix = true}, {.id = 3, .nix = true}}).ok());
+    sim.tick();
+    auto first = sim.assigned("w1");
+    ASSERT_EQ(first.size(), 1u);
+    ASSERT_TRUE(first[0].NixEnvironment);
+    EXPECT_EQ(text(first[0].NixEnvironment->Identity), nixEnv);
+    EXPECT_EQ(first[0].NixEnvironment->Closure.size(), 2u);
+    EXPECT_EQ(text(first[0].Description->NixEnvironment), nixEnv);
+    sim.succeed("w1", b, first[0].Attempt->JobId);
+    sim.tick();
+    auto second = sim.assigned("w1");
+    ASSERT_EQ(second.size(), 1u);
+    EXPECT_FALSE(second[0].NixEnvironment) << "later ones carry only the identity";
+    EXPECT_EQ(text(second[0].Description->NixEnvironment), nixEnv);
+    sim.succeed("w1", b, second[0].Attempt->JobId);
+    // After it registers again, it is sent again.
+    auto r = sim.reg("w1", {Offered{}}, "linux", 1);
+    r.HasNix = true;
+    pb::WorkerEvent e;
+    e.Register = gopp::make_ptr<pb::RegisterWorker>(r);
+    ASSERT_TRUE(sim.send("w1", e).ok());
+    sim.commands("w1");
+    sim.tick();
+    auto third = sim.assigned("w1");
+    ASSERT_EQ(third.size(), 1u);
+    EXPECT_TRUE(third[0].NixEnvironment);
+}
+
+TEST(SchedulerDIST005, S12_ANixToolchainsJobsGoToWorkersWithNixNotToWorkersThatReportTheToolchain) {
+    Sim sim;
+    nixWorker(sim, "w1", {});         // no toolchain at all
+    sim.worker("w2", {{"gcc", "16.2.0", 'N'}});  // reports it, without Nix
+    const auto b = buildId('1');
+    openWithNix(sim, b, {});  // the client asks for no identity
+    auto ev = sim.events(b);
+    ASSERT_FALSE(ev.empty());
+    ASSERT_TRUE(ev[0].Opened);
+    EXPECT_EQ(ev[0].Opened->Toolchains.size(), 0u);
+    // Its jobs carry the Nix toolchain's identity, which the client computed.
+    ASSERT_TRUE(sim.submit(b, {{.id = 1, .toolchain = 'N', .nix = true}}).ok());
+    sim.tick();
+    EXPECT_EQ(sim.assigned("w1").size(), 1u);
+    EXPECT_TRUE(sim.assigned("w2").empty());
+}
+
+TEST(SchedulerDIST005, AJobWithAToolchainTheSchedulerChoseStillNeedsAWorkerThatReportsIt) {
+    Sim sim;
+    nixWorker(sim, "w1", {{"gcc", "13.2.0", 'B'}});
+    nixWorker(sim, "w2", {{"gcc", "13.2.0", 'A'}});
+    nixWorker(sim, "w3", {{"gcc", "13.2.0", 'A'}});
+    const auto b = buildId('1');
+    openWithNix(sim, b);  // the scheduler chooses A, which most report
+    sim.events(b);
+    // A job that needs the environment only for a host program.
+    ASSERT_TRUE(sim.submit(b, {{.id = 1, .toolchain = 'A', .nix = true}}).ok());
+    sim.tick();
+    EXPECT_TRUE(sim.assigned("w1").empty());
+    EXPECT_EQ(sim.assigned("w2").size() + sim.assigned("w3").size(), 1u);
+}
+
+TEST(SchedulerDIST005, WorkersReportTheStorePathsTheyRootForPlacement) {
+    Sim sim;
+    nixWorker(sim, "w1", {Offered{}}, 8);
+    nixWorker(sim, "w2", {Offered{}}, 8, {"9w3fk2-cmake-3.30.5", "a1b2c3-ninja-1.12.1"});
+    const auto b = buildId('1');
+    openWithNix(sim, b);
+    ASSERT_TRUE(sim.submit(b, {{.id = 1, .nix = true}}).ok());
+    sim.tick();
+    EXPECT_TRUE(sim.assigned("w1").empty());
+    EXPECT_EQ(sim.assigned("w2").size(), 1u) << "w2 holds the environment";
+    // w2 evicts them and w1 roots them: the next job goes to w1.
+    pb::WorkerEvent h1;
+    h1.Heartbeat = gopp::make_ptr<pb::Heartbeat>();
+    h1.Heartbeat->StorePathsAdded = gopp::append(gopp::slice<gopp::string>{}, gopp::string("9w3fk2-cmake-3.30.5"), gopp::string("a1b2c3-ninja-1.12.1"));
+    ASSERT_TRUE(sim.send("w1", h1).ok());
+    pb::WorkerEvent h2;
+    h2.Heartbeat = gopp::make_ptr<pb::Heartbeat>();
+    h2.Heartbeat->StorePathsRemoved = gopp::append(gopp::slice<gopp::string>{}, gopp::string("9w3fk2-cmake-3.30.5"), gopp::string("a1b2c3-ninja-1.12.1"));
+    ASSERT_TRUE(sim.send("w2", h2).ok());
+    ASSERT_TRUE(sim.submit(b, {{.id = 2, .nix = true}}).ok());
+    sim.tick();
+    EXPECT_EQ(sim.assigned("w1").size(), 1u);
 }

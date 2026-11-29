@@ -9,6 +9,7 @@
 
 #include "engine/execute.hpp"
 #include "ident/fingerprint.hpp"
+#include "ident/nix.hpp"
 
 #include "scheduler.pb.hpp"
 
@@ -90,6 +91,9 @@ struct Description {
     // The producing jobs its influences name by client job id (IDENT-002,
     // CMAKE-002), with their fingerprints (JobDescription.producers).
     std::map<std::string, ident::Digest> producers;
+    // The identity of the build's Nix environment, if the job needs it
+    // (JobDescription.nix_environment, DIST-005).
+    std::optional<ident::Digest> nix_environment;
 };
 
 // The execution part of what the client's executor receives for a job;
@@ -121,6 +125,11 @@ std::variant<Execution, std::string> FromWire(const pb::JobExecution& e);
 
 pb::JobDescription ToWire(const Description& d);
 std::variant<Description, std::string> FromWire(const pb::JobDescription& d);
+
+// The build's exported Nix environment (OpenBuild.nix_environment,
+// Assign.nix_environment, DIST-005).
+pb::NixEnvironment ToWire(const ident::NixEnvironment& e);
+std::variant<ident::NixEnvironment, std::string> FromWire(const pb::NixEnvironment& e);
 
 // The influences that differ between the client's description and what
 // the worker staged, for AttemptResult.mismatch (CACHE-INV-004).

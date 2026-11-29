@@ -171,6 +171,13 @@ private:
     std::vector<WorkerToolchain> toolchains_;
     std::map<std::string, Attempt> attempts_;
     std::set<Digest> held_, reported_;
+    // DIST-005: the roots of the store paths it keeps, the Nix environments
+    // it was sent, by identity, the store paths last reported, and the Nix
+    // toolchains found in environments, by environment and identity.
+    std::unique_ptr<NixRoots> roots_;
+    std::map<Digest, std::shared_ptr<const ident::NixEnvironment>> envs_;
+    std::set<std::string> reportedPaths_;
+    std::map<std::pair<Digest, Digest>, std::optional<WorkerToolchain>> nixToolchains_;
     bool draining_ = false;
     int stopRequests_ = 0;
 
@@ -206,6 +213,10 @@ private:
 
     // An attempt's fiber.
     void runAttempt(ptr<pb::Assign> a, std::string key);
+    // The Nix toolchain of an environment whose identity a job needs: its
+    // C++ driver on the environment's PATH, identified with its variables
+    // (CXX-005, DIST-005).
+    std::optional<WorkerToolchain> nixToolchain(const Description& d, const ident::NixEnvironment& env);
     // Reports an attempt's final event, now or once reconnected; nothing if
     // it was stopped.
     void finish(const std::string& key, std::optional<pb::WorkerEvent> e);
@@ -239,9 +250,11 @@ pb::WorkerEvent Worker::registration() {
     r->MemoryThreshold = o_.memory_threshold.value_or(total / 10);
     r->FingerprintFormatVersion = static_cast<gopp::uint32>(ident::FormatVersion);
     r->JoltVersion = o_.version;
-    r->HasNix = o_.has_nix;
-    for (const auto& p : o_.store_paths) r->StorePaths = gopp::append(std::move(r->StorePaths), gopp::string(p));
+    r->HasNix = o_.has_nix && roots_ != nullptr;
+    std::vector<std::string> paths = roots_ ? roots_->Names() : std::vector<std::string>{};
+    for (const auto& p : paths) r->StorePaths = gopp::append(std::move(r->StorePaths), gopp::string(p));
     std::lock_guard g(mu_);
+    reportedPaths_ = std::set<std::string>(paths.begin(), paths.end());
     for (const auto& t : toolchains_) {
         auto ot = make_ptr<pb::OfferedToolchain>();
         ot->Kind = t.kind;
@@ -264,7 +277,17 @@ pb::WorkerEvent Worker::heartbeat() {
     auto [total, avail] = memory();
     std::uint64_t threshold = o_.memory_threshold.value_or(total / 10);
     h->FreeMemory = avail > threshold ? avail - threshold : 0;
+    std::vector<std::string> names = roots_ ? roots_->Names() : std::vector<std::string>{};
+    std::set<std::string> paths(names.begin(), names.end());
     std::lock_guard g(mu_);
+    // The store paths it roots now and no longer roots (DIST-005).
+    for (const auto& p : paths) {
+        if (!reportedPaths_.contains(p)) h->StorePathsAdded = gopp::append(std::move(h->StorePathsAdded), gopp::string(p));
+    }
+    for (const auto& p : reportedPaths_) {
+        if (!paths.contains(p)) h->StorePathsRemoved = gopp::append(std::move(h->StorePathsRemoved), gopp::string(p));
+    }
+    reportedPaths_ = std::move(paths);
     std::size_t busy = 0;
     for (const auto& [_, a] : attempts_) busy += a.finished ? 0 : 1;
     int limit = o_.cpus.value_or(engine::LogicalCpus());
@@ -575,19 +598,68 @@ void Worker::runAttempt(ptr<pb::Assign> a, std::string key) {
     auto build = cache::BuildIdFromBytes(text(id->BuildId));
     if (!build) return failed(std::format("{}: the build id isn't 16 bytes", d.name));
 
-    // Nix environments aren't prepared yet (DIST-005).
-    if (a->Description->NixEnvironment.size() > 0) {
-        pb::WorkerEvent u;
-        u.EnvironmentUnavailable = make_ptr<pb::EnvironmentUnavailable>();
-        u.EnvironmentUnavailable->Attempt = id;
-        u.EnvironmentUnavailable->Environment = a->Description->NixEnvironment;
-        u.EnvironmentUnavailable->Error = "this worker doesn't prepare Nix environments yet (DIST-005)";
-        return finish(key, u);
+    // ---- the build's Nix environment (DIST-005): prepared once, when the
+    // first job that needs it comes, and not again while its store paths
+    // stay rooted; a store path it can't realise hands the job back.
+    std::shared_ptr<const ident::NixEnvironment> env;
+    std::optional<NixRoots::Realised> realised;
+    struct ReleaseEnv {
+        NixRoots* roots = nullptr;
+        std::shared_ptr<const ident::NixEnvironment> env;
+        ~ReleaseEnv() {
+            if (roots && env) roots->Release(*env);
+        }
+    } releaseEnv;
+    if (d.nix_environment) {
+        auto unavailable = [&](const std::string& path, const std::string& error) {
+            pb::WorkerEvent u;
+            u.EnvironmentUnavailable = make_ptr<pb::EnvironmentUnavailable>();
+            u.EnvironmentUnavailable->Attempt = id;
+            u.EnvironmentUnavailable->Environment = a->Description->NixEnvironment;
+            u.EnvironmentUnavailable->StorePath = path;
+            u.EnvironmentUnavailable->Error = error;
+            finish(key, u);
+        };
+        if (!roots_) {
+            say(std::format("worker {} can't prepare the Nix environment {}: it has no Nix", o_.id, ident::Hex(*d.nix_environment)));
+            return unavailable("", std::format("worker {} has no Nix", o_.id));
+        }
+        if (a->NixEnvironment) {
+            auto parsed = FromWire(*a->NixEnvironment);
+            if (auto* e = std::get_if<std::string>(&parsed)) return failed(std::format("{}: its Nix environment: {}", d.name, *e));
+            auto e = std::make_shared<const ident::NixEnvironment>(std::get<ident::NixEnvironment>(std::move(parsed)));
+            std::lock_guard g(mu_);
+            envs_[e->identity] = e;
+        }
+        {
+            std::lock_guard g(mu_);
+            if (auto it = envs_.find(*d.nix_environment); it != envs_.end()) env = it->second;
+        }
+        if (!env) return returned(std::format("worker {} wasn't sent the Nix environment {}", o_.id, ident::Hex(*d.nix_environment)));
+        roots_->Acquire(*env);
+        releaseEnv.roots = roots_.get();
+        releaseEnv.env = env;
+        if (!roots_->Holds(*env)) {
+            auto p = roots_->Prepare(*env);
+            if (auto* f = std::get_if<NixStore::Failure>(&p)) {
+                say(std::format("worker {} can't prepare the Nix environment {}: {}{}", o_.id, ident::Hex(env->identity),
+                                f->store_path.empty() ? std::string() : "/nix/store/" + f->store_path + ": ", f->error));
+                return unavailable(f->store_path, f->error);
+            }
+            realised = std::get<NixRoots::Realised>(p);
+            if (realised->rooted) {
+                say(std::format("worker {} prepared the Nix environment {}: realised {} store paths ({} bytes) of {}", o_.id,
+                                ident::Hex(env->identity), realised->objects, realised->bytes, env->closure.size()));
+            }
+            heldChanged();
+        }
+        if (stopped(key)) return finish(key, std::nullopt);
     }
 
     // The installed toolchain whose identity the job needs, still the one
     // reported (DIST-002). A job that uses no toolchain, such as a download
-    // (DOWNLOAD-001), has no identity to check.
+    // (DOWNLOAD-001), has no identity to check. A job that needs the Nix
+    // environment may have the environment's Nix toolchain (CXX-005).
     std::optional<WorkerToolchain> tc;
     if (!d.execution.task_toolchain && d.influences.toolchain != Digest{}) {
         WorkerToolchain reported;
@@ -601,8 +673,18 @@ void Worker::runAttempt(ptr<pb::Assign> a, std::string key) {
                 }
             }
         }
+        if (!found && env) {
+            if (auto t = nixToolchain(d, *env)) {
+                reported = *t;
+                found = true;
+            }
+        }
+        if (!found && env) {
+            return failed(std::format("{}: the Nix environment {} has no toolchain of identity {}", d.name, ident::Hex(env->identity),
+                                      ident::Hex(d.influences.toolchain)));
+        }
         if (!found) return returned(std::format("worker {} has no toolchain of identity {}", o_.id, ident::Hex(d.influences.toolchain)));
-        auto now = o_.identify(reported);
+        auto now = env && ident::InNixStore(reported.spec.cxx) ? std::variant<WorkerToolchain, std::string>(reported) : o_.identify(reported);
         if (auto* e = std::get_if<std::string>(&now)) return returned(std::format("the toolchain {}: {}", reported.path.string(), *e));
         const WorkerToolchain& t = std::get<WorkerToolchain>(now);
         if (t.identity != reported.identity) {
@@ -713,6 +795,7 @@ void Worker::runAttempt(ptr<pb::Assign> a, std::string key) {
         });
     exec.KeepIndexUnchanged();
     exec.SetHttp(o_.http);
+    if (env) exec.SetNixEnvironment(env, true);  // its variables, not the worker's (DIST-005)
     if (tc) {
         ident::ToolchainSpec spec = tc->spec;
         exec.SetToolchainLookup([spec](const dsl::Config&) -> std::optional<std::variant<ident::ToolchainSpec, std::string>> { return spec; });
@@ -752,6 +835,12 @@ void Worker::runAttempt(ptr<pb::Assign> a, std::string key) {
         e.Running->Command = make_ptr<pb::CommandDetail>();
         e.Running->Command->WorkspaceDir = ws.string();
         e.Running->Fetched = make_ptr<pb::FetchStats>(stats);
+        if (realised && realised->objects > 0) {
+            e.Running->Realised = make_ptr<pb::FetchStats>();
+            e.Running->Realised->Bytes = realised->bytes;
+            e.Running->Realised->Objects = realised->objects;
+            e.Running->Realised->Ms = realised->ms;
+        }
         report(key, e);
     };
     exec.SetSharedIncludeRecords(engine::Executor::SharedIncludeRecords{
@@ -824,6 +913,45 @@ void Worker::runAttempt(ptr<pb::Assign> a, std::string key) {
     finish(key, e);
 }
 
+std::optional<WorkerToolchain> Worker::nixToolchain(const Description& d, const ident::NixEnvironment& env) {
+    const auto key = std::pair(env.identity, d.influences.toolchain);
+    {
+        std::lock_guard g(mu_);
+        if (auto it = nixToolchains_.find(key); it != nixToolchains_.end()) return it->second;
+    }
+    std::string version;
+    for (const auto& [name, v] : d.influences.config_reads) {
+        if (name == "toolchain.version" && v.IsPlainString()) version = v.Plain();
+    }
+    std::optional<WorkerToolchain> out;
+    for (std::string kind : {"gcc", "clang"}) {
+        std::string driver = kind == "gcc" ? "g++" : "clang++";
+        if (!version.empty()) driver += "-" + version;
+        auto exe = ident::FindOnPath(driver, env.Variable("PATH").value_or(""));
+        std::error_code ec;
+        if (!exe) continue;
+        fs::path cxx = fs::absolute(*exe, ec).lexically_normal();
+        if (!ident::InNixStore(cxx)) continue;
+        auto spec = ident::DiscoverGnuToolchain(kind, cxx, &env.variables);
+        if (!std::holds_alternative<ident::ToolchainSpec>(spec)) continue;
+        auto nix = ident::DiscoverNixToolchain(std::get<ident::ToolchainSpec>(spec), env.variables);
+        if (!std::holds_alternative<ident::NixToolchain>(nix)) continue;
+        WorkerToolchain t;
+        t.kind = kind;
+        t.spec = std::get<ident::ToolchainSpec>(spec);
+        t.version = t.spec.version;
+        t.path = cxx;
+        t.identity = ident::NixToolchainIdentity(t.spec, std::get<ident::NixToolchain>(nix));
+        if (t.identity == d.influences.toolchain) {
+            out = t;
+            break;
+        }
+    }
+    std::lock_guard g(mu_);
+    nixToolchains_[key] = out;
+    return out;
+}
+
 int Worker::Run() {
     auto why = o_.sandbox_unavailable ? o_.sandbox_unavailable() : sandbox::Unavailable();
     if (why) {
@@ -844,6 +972,11 @@ int Worker::Run() {
     }
     cache_ = std::move(std::get<std::unique_ptr<cache::Client>>(cc));
     objects_ = std::make_unique<DirStore>(o_.cache_dir / "worker" / "objects");
+    // The store paths it keeps rooted for Nix environments (DIST-005).
+    if (o_.has_nix) {
+        auto store = o_.nix_store ? o_.nix_store : SystemNixStore(o_.cache_dir / "worker" / "nix-roots", o_.nix_caches);
+        roots_ = std::make_unique<NixRoots>(store, o_.cache_dir / "worker" / "nix-roots.state", o_.nix_store_size.value_or(DefaultNixStoreSize()));
+    }
     stager_ = std::make_unique<Stager>(*objects_);
     cpus_ = std::make_unique<engine::CpuSlots>(engine::CpuSlots::DefaultDir(), o_.cpus);
 

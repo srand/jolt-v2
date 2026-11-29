@@ -69,7 +69,10 @@ std::optional<std::string> Output(const std::vector<std::string>& argv, const Ou
     while (::waitpid(pid, &status, 0) < 0) {
         if (errno != EINTR) return std::nullopt;
     }
-    if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) return std::nullopt;
+    if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
+        if (opts.failed_output) *opts.failed_output = out;
+        return std::nullopt;
+    }
     return out;
 }
 

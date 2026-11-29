@@ -157,9 +157,10 @@ struct BuildClient {
         e.Seq = ++seq;
         return s->Send(e);
     }
-    void open(const std::string& build) {
+    void open(const std::string& build, const jolt::ident::NixEnvironment* nix = nullptr) {
         pb::ClientEvent e;
         e.Open = make_ptr<pb::OpenBuild>();
+        if (nix) e.Open->NixEnvironment = make_ptr<pb::NixEnvironment>(ToWire(*nix));  // DIST-005
         e.Open->BuildId = bytes(build);
         e.Open->FingerprintFormatVersion = jolt::ident::FormatVersion;
         e.Open->JoltVersion = "0.1.0";
@@ -382,6 +383,10 @@ protected:
         pb::JobDescription desc;
         Digest fingerprint{};
     };
+    // With nix, as a client in a Nix shell describes it, resolving through
+    // the environment's variables (DIST-005).
+    std::shared_ptr<const jolt::ident::NixEnvironment> nix;
+    std::vector<std::string> hosts = {"jolttest"};
     Described describe(const std::string& name, const std::vector<std::string>& inputs, std::vector<Value> run, std::vector<std::string> outputs,
                        std::vector<std::pair<Digest, std::string>> generated = {}, std::vector<DependencyArtifact> deps = {}) {
         Described out;
@@ -393,7 +398,7 @@ protected:
         for (const auto& [fp, p] : generated) job.inputs.push_back(Value::Generated(jolt::ident::Hex(fp), p));
         job.outputs = std::move(outputs);
         job.run = std::move(run);
-        job.hosts = {"jolttest"};
+        job.hosts = hosts;
         job.resources.cpus = 1;
         job.resources.timeout = 120;
         jolt::dsl::Config cfg;
@@ -423,6 +428,7 @@ protected:
             },
             [](const std::string&) {});
         exec.KeepIndexUnchanged();
+        if (nix) exec.SetNixEnvironment(nix, true);
         auto spec = toolchain->spec;
         exec.SetToolchainLookup([spec](const jolt::dsl::Config&) -> std::optional<std::variant<jolt::ident::ToolchainSpec, std::string>> { return spec; });
         auto r = exec.Run(req);
@@ -447,6 +453,7 @@ protected:
         d.execution = ExecutionOf(req);
         d.execution.input_tree = tree.root;
         d.execution.dependencies = std::move(deps);
+        if (nix) d.nix_environment = nix->identity;
         out.desc = ToWire(d);
         out.fingerprint = r.fingerprint;
         return out;
@@ -885,4 +892,55 @@ TEST_F(WorkerTest, DIST001_S15_AWorkerThatCantUploadReturnsTheJobToReady) {
     cache->Stop();  // unreachable while the command runs
     ASSERT_TRUE(eventually([&] { return !c.returns(1).empty(); }, 60s)) << schedLog.str();
     EXPECT_TRUE(contains(c.returns(1)[0], "upload")) << c.returns(1)[0];
+}
+
+// ---------------------------------------------------------------- DIST-005
+
+TEST_F(WorkerTest, DIST005_S01_AWorkerResolvesHostProgramsThroughTheExportedPathNotItsOwn) {
+    // A host program that only the exported PATH has: "nixsh", a link to
+    // the sh of this Nix shell, in a directory that isn't on the worker's
+    // own PATH.
+    const char* path = std::getenv("PATH");
+    auto sh = jolt::ident::FindOnPath("sh", path ? path : "");
+    std::error_code ec;
+    if (!std::getenv("IN_NIX_SHELL") || !sh || !fs::canonical(*sh, ec).string().starts_with("/nix/store/") || !jolt::testing::OnPath("nix-store")) {
+        GTEST_SKIP() << "the test program doesn't run in a Nix shell with sh from it";
+    }
+    fs::path bin = base / "env-bin";
+    fs::create_directories(bin);
+    fs::create_symlink(*sh, bin / "nixsh");
+    ASSERT_FALSE(jolt::testing::OnPath("nixsh"));
+    auto found = jolt::ident::DiscoverNixEnvironment({{"IN_NIX_SHELL", "impure"}, {"PATH", bin.string() + ":" + (path ? path : "")}}, "linux", "amd64");
+    ASSERT_TRUE(std::holds_alternative<std::optional<jolt::ident::NixEnvironment>>(found)) << std::get<std::string>(found);
+    nix = std::make_shared<const jolt::ident::NixEnvironment>(*std::get<std::optional<jolt::ident::NixEnvironment>>(found));
+    hosts = {"nixsh"};
+
+    identify();
+    startScheduler();
+    jolt::cli::WorkerCliOptions o;
+    o.path = "";
+    o.has_nix = true;  // the machine's store, through nix-store
+    auto w = startWorker(gccToolchain() + "  id = \"w1\"\n", o);
+    ASSERT_TRUE(eventually([&] { return schedLog.has("worker w1 registered"); })) << schedLog.str();
+    BuildClient c(schedAddr, ciToken);
+    c.open(buildId('n'), nix.get());
+    ASSERT_FALSE(c.identity().empty());
+    write("lib/in.txt", "hello\n");
+    auto job = describe("lib job out.txt", {"lib/in.txt"}, {txt("nixsh"), txt("-c"), txt("read l < \"$0\"; echo \"$l!\" > \"$1\""), wsPath("lib/in.txt"), outFile("out.txt")},
+                        {"out.txt"});
+    // The client identified it by its store path, not its contents.
+    auto parsed = FromWire(job.desc);
+    ASSERT_TRUE(std::holds_alternative<Description>(parsed));
+    const auto& inf = std::get<Description>(parsed).influences;
+    ASSERT_EQ(inf.store_hosts.size(), 1u);
+    EXPECT_EQ(inf.store_hosts[0].first, "nixsh");
+    EXPECT_EQ("/nix/store/" + inf.store_hosts[0].second.store_path + "/" + inf.store_hosts[0].second.path, fs::canonical(*sh).string());
+    c.submit(1, job.desc);
+    auto f = c.finished(1);
+    ASSERT_TRUE(f);
+    EXPECT_EQ(f->State, pb::JobState::SUCCEEDED) << std::string(f->Error.view()) << w->log->str();
+    EXPECT_EQ(text(f->Fingerprint), std::string(reinterpret_cast<const char*>(job.fingerprint.data()), 32));
+    EXPECT_TRUE(w->log->has("prepared the Nix environment")) << w->log->str();
+    // Its registration and heartbeats report the store paths it roots.
+    EXPECT_TRUE(eventually([&] { return !w->started->has_nix || fs::exists(base / "worker-cache" / "worker" / "nix-roots"); }));
 }

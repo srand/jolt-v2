@@ -9,6 +9,7 @@
 // if it equals the client's (ADR-0006, CACHE-INV-004).
 #include "cache/testserver.hpp"
 #include "cli/worker.hpp"
+#include "dist/fake_nix_store.hpp"
 #include "dist/serve.hpp"
 #include "engine/session.hpp"
 #include "ident/run.hpp"
@@ -81,6 +82,28 @@ bool eventually(const std::function<bool()>& pred, std::chrono::milliseconds lim
     return pred();
 }
 
+// How a test's worker differs from the default (DIST-005): whether it has
+// Nix, its Nix store, and whether it offers the machine's gcc.
+struct WorkerSetup {
+    std::optional<bool> has_nix;
+    std::shared_ptr<jolt::dist::NixStore> nix_store;
+    bool toolchain = true;
+};
+
+std::size_t count(std::string_view s, std::string_view part) {
+    std::size_t n = 0;
+    for (std::size_t at = 0; (at = s.find(part, at)) != std::string_view::npos; at += part.size()) ++n;
+    return n;
+}
+
+// This process's environment, without IN_NIX_SHELL: a client that doesn't
+// run in a Nix shell (DIST-005).
+std::vector<std::pair<std::string, std::string>> withoutNixShell() {
+    auto env = jolt::ident::ProcessEnvironment();
+    std::erase_if(env, [](const auto& kv) { return kv.first == "IN_NIX_SHELL"; });
+    return env;
+}
+
 // A worker started with cli::Worker (jolt worker).
 struct RunningWorker {
     std::string id;
@@ -142,6 +165,10 @@ protected:
     std::vector<std::string> volatileSuffixes;
     // Serves downloads (DOWNLOAD-001), if a test starts it.
     gopp::ptr<gopp::httptest::Server> server;
+    // The client's environment (DIST-005); this process's if unset.
+    std::optional<std::vector<std::pair<std::string, std::string>>> clientEnv;
+    // The scheduler's limit on returns to ready (ENGINE-003).
+    int maxReturns = 3;
 
     void SetUp() override {
         if (auto why = jolt::sandbox::Unavailable()) GTEST_SKIP() << *why;
@@ -192,6 +219,7 @@ protected:
         s.cluster.no_worker_wait = 5s;
         s.cluster.heartbeat_interval = 1s;
         s.cluster.jolt_version = "0.0.0-dev";
+        s.cluster.max_returns = maxReturns;
         s.version = "0.0.0-dev";
         stopScheduler = make_chan<bool>();
         schedulerExit = make_chan<int>(1);
@@ -206,17 +234,25 @@ protected:
 
     // jolt worker with its own worker.conf and local cache, offering the
     // machine's gcc; returns once it has registered.
-    RunningWorker& startWorker(const std::string& id) {
+    RunningWorker& startWorker(const std::string& id, const WorkerSetup& setup = {}) {
         auto w = std::make_shared<RunningWorker>();
         w->id = id;
         fs::path dir = base / id;
         fs::create_directories(dir);
+        std::string toolchain = setup.toolchain ? std::format("  toolchain {{\n    kind   = \"gcc\"\n    driver = \"{}\"\n  }}\n", gcc.string()) : "";
         std::ofstream(dir / "worker.conf") << std::format(
             "worker {{\n  scheduler  = \"https://{}\"\n  cache      = \"{}\"\n  ca         = \"{}\"\n  token_file = \"{}\"\n"
-            "  cache_dir  = \"cache\"\n  cpus       = 4\n  id         = \"{}\"\n  toolchain {{\n    kind   = \"gcc\"\n    driver = \"{}\"\n  }}\n}}\n",
-            schedulerAddr, cache->Url(), (base / "ca.pem").string(), (base / "worker-token").string(), id, gcc.string());
+            "  cache_dir  = \"cache\"\n  cpus       = 4\n  id         = \"{}\"\n{}}}\n",
+            schedulerAddr, cache->Url(), (base / "ca.pem").string(), (base / "worker-token").string(), id, toolchain);
         jolt::cli::WorkerCliOptions o;
         o.config = dir / "worker.conf";
+        o.has_nix = setup.has_nix;
+        o.nix_store = setup.nix_store;
+        if (!setup.toolchain) {
+            // Nothing to detect: it offers no toolchain.
+            fs::create_directories(dir / "empty");
+            o.path = (dir / "empty").string();
+        }
         o.signals = w->signals;
         o.env_token = std::optional<std::string>{};
         o.backoff = {100ms};
@@ -263,6 +299,7 @@ protected:
         o.remote_backoff = std::vector<std::chrono::milliseconds>{50ms, 100ms, 200ms};
         o.remote_timeout = 5000ms;
         if (server) o.http.transport = server->Client().Transport;
+        if (clientEnv) o.environment = *clientEnv;
         auto res = RunSession(o);
         if (const char* dd = std::getenv("JOLT_TEST_DIFF")) {
             fs::path d = fs::path(dd) / ::testing::UnitTest::GetInstance()->current_test_info()->name();
@@ -357,6 +394,22 @@ protected:
             [&] { GTEST_SKIP() << "expected to fail: " << gap.reason << "\ndiffering:" << names; }();
         }
         return remote;
+    }
+
+    // Stops a worker as a second SIGTERM does, and forgets it.
+    void stopWorker(const std::string& id) {
+        auto it = std::find_if(workers.begin(), workers.end(), [&](const auto& w) { return w->id == id; });
+        ASSERT_NE(it, workers.end());
+        (*it)->signals.send(gopp::os::Interrupt);
+        (*it)->signals.send(gopp::os::Interrupt);
+        (*it)->code.recv();
+        workers.erase(it);
+    }
+    RunningWorker& worker(const std::string& id) {
+        for (auto& w : workers) {
+            if (w->id == id) return *w;
+        }
+        throw std::runtime_error("no worker " + id);
     }
 
     std::string workerLogs() {
@@ -696,4 +749,240 @@ TEST_F(ClusterTest, PKGCONFIG002_ACompileAndLinkWithAPkgConfigSyslib) {
     write("app/main.cpp", "#include <cstdio>\nextern \"C\" {\n#include <greet.h>\n}\nint main() { std::printf(\"%d\\n\", greet_answer()); }\n");
     compare({"app"});
     EXPECT_EQ(jolt::ident::Output({(ws / ".jolt/out/linux-amd64-gcc/app/bin/app").string()}).value_or(""), "42\n");
+}
+
+// ---- DIST-005: the build's Nix environment
+//
+// These tests run where the test program runs: in the Nix shell of
+// shell.nix (IN_NIX_SHELL), with /nix/store and nix-store, so the client's
+// build has a Nix environment and the workers, in this process, have Nix.
+// Workers given a jolt::testing::FakeNixStore realise from a binary cache
+// the test controls (the store paths are already in this machine's store,
+// so their jobs run); the others use the machine's store through nix-store,
+// where every store path of the shell is already valid, so realising it
+// needs no binary cache. No test realises from a real Nix binary cache.
+
+namespace {
+
+// The store path, by name, that sh resolves to, if the test program runs
+// in a Nix shell with Nix.
+std::optional<std::string> nixShellSh() {
+    std::error_code ec;
+    if (!std::getenv("IN_NIX_SHELL") || !fs::is_directory("/nix/store", ec) || !jolt::testing::OnPath("nix-store")) return std::nullopt;
+    auto sh = jolt::testing::OnPath("sh");
+    if (!sh) return std::nullopt;
+    std::string real = fs::canonical(*sh, ec).string();
+    if (!real.starts_with("/nix/store/")) return std::nullopt;
+    return real.substr(11, real.find('/', 11) - 11);
+}
+
+}  // namespace
+
+#define REQUIRE_NIX_SHELL()                                                                         \
+    auto shStorePath = nixShellSh();                                                                \
+    if (!shStorePath) GTEST_SKIP() << "the test program doesn't run in a Nix shell with sh from it"; \
+    (void)shStorePath
+
+TEST_F(ClusterTest, DIST005_S01_AJobThatUsesHostProgramsRunsOnAWorkerWithoutAFingerprintMismatch) {
+    REQUIRE_NIX_SHELL();
+    for (const char* p : {"cmake", "ninja"}) {
+        auto exe = jolt::testing::OnPath(p);
+        if (!exe || !fs::canonical(*exe).string().starts_with("/nix/store/")) GTEST_SKIP() << p << " isn't on PATH from the Nix store";
+    }
+    write("build/rules/.keep", "");
+    write("proj/jolt.build", "task proj {\n  use rule.cmake\n  cmake.srcdir = \"src\"\n  cmake.libs   = [\"mini\"]\n}\n");
+    write("proj/src/CMakeLists.txt", R"(cmake_minimum_required(VERSION 3.20)
+project(mini C)
+add_library(mini mini.c)
+install(TARGETS mini ARCHIVE DESTINATION lib)
+)");
+    write("proj/src/mini.c", "int mini(void) { return 1; }\n");
+    // cmake, ninja and sh are identified by their store paths, which the
+    // worker resolves through the exported PATH; the same fingerprints as
+    // the local build, and no mismatch.
+    compare({"proj"});
+    EXPECT_TRUE(fs::exists(ws / ".jolt/out/linux-amd64-gcc/proj/archive/install/lib/libmini.a"));
+    EXPECT_TRUE(contains(worker("w1").log->str(), "prepared the Nix environment")) << workerLogs();
+}
+
+TEST_F(ClusterTest, DIST005_S02_AnEnvironmentIsPreparedOncePerWorkerNotOncePerJob) {
+    REQUIRE_NIX_SHELL();
+    std::vector<std::shared_ptr<jolt::testing::FakeNixStore>> stores;
+    for (int k = 1; k <= 4; ++k) {
+        stores.push_back(std::make_shared<jolt::testing::FakeNixStore>());
+        startWorker("w" + std::to_string(k), WorkerSetup{.has_nix = true, .nix_store = stores.back()});
+    }
+    write("build/rules/test.rules", plainRules);
+    write("big/in.txt", "a\n");
+    std::string recipe;
+    std::vector<std::string> requests;
+    for (int k = 0; k < 200; ++k) {
+        recipe += std::format("task t{:03} {{\n  use rule.shout {{ src = \"in.txt\" }}\n}}\n", k);
+        requests.push_back(std::format("t{:03}", k));
+    }
+    write("big/jolt.build", recipe);
+    workspace(true);
+    auto r = run(requests, true, base / "remote-cache");
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << workerLogs();
+    int total = 0;
+    for (std::size_t k = 0; k < stores.size(); ++k) {
+        EXPECT_LE(stores[k]->Realisations(), 1) << "w" << k + 1;
+        EXPECT_LE(count(workers[k]->log->str(), "prepared the Nix environment"), 1u) << workers[k]->log->str();
+        total += stores[k]->Realisations();
+    }
+    EXPECT_GE(total, 1);
+}
+
+TEST_F(ClusterTest, DIST005_S04_AJobWhoseEnvironmentNoWorkerCanPrepareFailsAfterTheNoWorkerWait) {
+    REQUIRE_NIX_SHELL();
+    startWorker("w1", WorkerSetup{.has_nix = false, .nix_store = nullptr});
+    write("build/rules/test.rules", plainRules);
+    write("gen/in.txt", "a\n");
+    write("gen/jolt.build", "task gen {\n  use rule.shout { src = \"in.txt\" }\n}\n");
+    workspace(true);
+    auto r = run({"gen"}, true, base / "remote-cache");
+    EXPECT_EQ(r.exit_code, 1);
+    std::string err = errors(r);
+    // The scheduler of these tests waits 5 s rather than 60 s.
+    EXPECT_TRUE(contains(err, "gen")) << err;
+    EXPECT_TRUE(contains(err, "linux/amd64")) << err;
+    EXPECT_TRUE(contains(err, "the Nix environment")) << err;
+    EXPECT_TRUE(contains(err, "has Nix")) << err;
+}
+
+TEST_F(ClusterTest, DIST005_S05_AWorkerThatCantRealiseAStorePathDoesntTakeTheJob) {
+    REQUIRE_NIX_SHELL();
+    // A return to ready that counted would fail the job.
+    maxReturns = 0;
+    stopScheduler.close();
+    schedulerExit.recv();
+    startScheduler();
+    auto w1Store = std::make_shared<jolt::testing::FakeNixStore>();
+    w1Store->unrealisable.insert(*shStorePath);
+    startWorker("w1", WorkerSetup{.has_nix = true, .nix_store = w1Store});
+    startWorker("w2", WorkerSetup{.has_nix = true, .nix_store = std::make_shared<jolt::testing::FakeNixStore>()});
+    write("build/rules/test.rules", plainRules);
+    write("gen/in.txt", "a\nb\n");
+    write("gen/jolt.build", "task gen {\n  use rule.shout { src = \"in.txt\" }\n  use rule.count\n}\n");
+    workspace(true);
+    auto r = run({"gen"}, true, base / "remote-cache");
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << workerLogs();
+    EXPECT_EQ(readFile(ws / ".jolt/out/linux-amd64-gcc/gen/out/count.txt"), "2\n");
+    // w1 was tried once, and got no other job that needs the environment.
+    EXPECT_EQ(count(worker("w1").log->str(), "can't prepare the Nix environment"), 1u) << workerLogs();
+    EXPECT_TRUE(contains(worker("w1").log->str(), "/nix/store/" + *shStorePath)) << workerLogs();
+    EXPECT_TRUE(contains(worker("w2").log->str(), "prepared the Nix environment")) << workerLogs();
+}
+
+TEST_F(ClusterTest, DIST005_S06_AStorePathNoWorkerCanRealiseFailsTheJobNamingIt) {
+    REQUIRE_NIX_SHELL();
+    auto store = std::make_shared<jolt::testing::FakeNixStore>();
+    store->unrealisable.insert(*shStorePath);
+    startWorker("w1", WorkerSetup{.has_nix = true, .nix_store = store});
+    write("build/rules/test.rules", plainRules);
+    write("gen/in.txt", "a\n");
+    write("gen/jolt.build", "task gen {\n  use rule.shout { src = \"in.txt\" }\n}\n");
+    workspace(true);
+    auto r = run({"gen"}, true, base / "remote-cache");
+    EXPECT_EQ(r.exit_code, 1);
+    std::string err = errors(r);
+    EXPECT_TRUE(contains(err, "linux/amd64")) << err;
+    EXPECT_TRUE(contains(err, "the Nix environment")) << err;
+    EXPECT_TRUE(contains(err, "/nix/store/" + *shStorePath)) << err;
+}
+
+TEST_F(ClusterTest, DIST005_S07_TheEnvironmentIsntExportedToAnotherPlatform) {
+    REQUIRE_NIX_SHELL();
+    auto store = std::make_shared<jolt::testing::FakeNixStore>();
+    startWorker("w1", WorkerSetup{.has_nix = true, .nix_store = store});
+    extraConfigs = "config linux-arm64-gcc {\n  os        = \"linux\"\n  arch      = \"arm64\"\n  toolchain = \"gcc\"\n}\n";
+    write("build/rules/test.rules", plainRules);
+    write("gen/in.txt", "a\n");
+    write("gen/jolt.build", "task gen {\n  use rule.shout { src = \"in.txt\" }\n}\n");
+    workspace(true);
+    auto r = run({"gen@linux-arm64-gcc"}, true, base / "remote-cache");
+    EXPECT_EQ(r.exit_code, 1);
+    std::string err = errors(r);
+    EXPECT_TRUE(contains(err, "the Nix environment can't be exported to linux/arm64")) << err;
+    EXPECT_TRUE(contains(err, "gen@linux-arm64-gcc")) << err;
+    // It wasn't sent to the cluster.
+    EXPECT_EQ(store->Realisations(), 0);
+    EXPECT_FALSE(contains(worker("w1").log->str(), "Nix environment")) << workerLogs();
+}
+
+TEST_F(ClusterTest, DIST005_S09_ALaterBuildReusesTheStorePathsAWorkerKept) {
+    REQUIRE_NIX_SHELL();
+    // The machine's store, through nix-store: the worker roots the shell's
+    // store paths in its cache directory.
+    startWorker("w1");
+    write("build/rules/test.rules", plainRules);
+    write("gen/in.txt", "a\n");
+    write("gen/jolt.build", "task gen {\n  use rule.shout { src = \"in.txt\" }\n}\n");
+    workspace(true);
+    auto first = run({"gen"}, true, base / "remote-cache");
+    ASSERT_EQ(first.exit_code, 0) << errors(first) << workerLogs();
+    EXPECT_EQ(count(worker("w1").log->str(), "prepared the Nix environment"), 1u) << workerLogs();
+    std::size_t roots = 0;
+    std::error_code ec;
+    for (auto it = fs::directory_iterator(base / "w1" / "cache" / "worker" / "nix-roots", ec); !ec && it != fs::directory_iterator(); it.increment(ec)) {
+        if (fs::read_symlink(it->path(), ec).string() == "/nix/store/" + *shStorePath) ++roots;
+    }
+    EXPECT_EQ(roots, 1u) << "sh's store path is rooted";
+    // The worker restarts, and a later build after an edit needs nothing
+    // realised: it keeps the store paths.
+    stopWorker("w1");
+    startWorker("w1");
+    write("gen/in.txt", "a\nb\n");
+    auto later = run({"gen"}, true, base / "remote-cache");
+    ASSERT_EQ(later.exit_code, 0) << errors(later) << workerLogs();
+    EXPECT_EQ(readFile(ws / ".jolt/out/linux-amd64-gcc/gen/out/out.txt"), "a!\nb!\n");
+    EXPECT_FALSE(contains(worker("w1").log->str(), "prepared the Nix environment")) << workerLogs();
+}
+
+TEST_F(ClusterTest, DIST005_S11_AWorkerWithoutNixGetsOnlyJobsThatDontNeedTheEnvironment) {
+    REQUIRE_NIX_SHELL();
+    // docs: a download, which uses no host program, system program, system
+    // library or toolchain.
+    auto [url, sha] = serve("docs-1.0.tar.gz", tarGzOf({{"index.html", "<p>docs</p>\n"}}, "docs-1.0"));
+    startWorker("w1", WorkerSetup{.has_nix = true, .nix_store = std::make_shared<jolt::testing::FakeNixStore>()});
+    startWorker("w3", WorkerSetup{.has_nix = false, .nix_store = nullptr});
+    write("build/rules/test.rules", plainRules);
+    write("gen/in.txt", "a\n");
+    write("gen/jolt.build", "task gen {\n  use rule.shout { src = \"in.txt\" }\n}\n");
+    write("docs/jolt.build", "task docs {\n  use rule.http.get\n  http.url    = \"" + url + "\"\n  http.sha256 = \"" + sha + "\"\n  http.strip  = 1\n}\n");
+    workspace(true);
+    auto r = run({"gen", "docs"}, true, base / "remote-cache");
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << workerLogs();
+    EXPECT_FALSE(contains(worker("w3").log->str(), "can't prepare the Nix environment")) << "w3 was assigned a job that needs it\n" << workerLogs();
+    EXPECT_TRUE(contains(worker("w1").log->str(), "prepared the Nix environment")) << workerLogs();
+}
+
+TEST_F(ClusterTest, DIST005_S12_ANixToolchainsIdentityComesFromTheExportedEnvironment) {
+    REQUIRE_NIX_SHELL();
+    if (!fs::canonical(gcc).string().starts_with("/nix/store/")) GTEST_SKIP() << "gcc isn't a Nix toolchain here";
+    // The only worker has Nix and offers no toolchain at all: the scheduler
+    // could choose no identity for gcc.
+    startWorker("w1", WorkerSetup{.has_nix = true, .nix_store = nullptr, .toolchain = false});
+    write("build/rules/.keep", "");
+    write("lib/jolt.build", "task lib {\n  use rule.cxx.library\n  cxx.sources = [\"a.cpp\"]\n  cxx.headers = [\"a.h\"]\n}\n");
+    write("lib/a.h", "#pragma once\nint a();\n");
+    write("lib/a.cpp", "#include \"a.h\"\nint a() { return 42; }\n");
+    compare({"lib"});
+    EXPECT_TRUE(contains(schedulerLog.str(), "toolchains none")) << schedulerLog.str();
+    EXPECT_TRUE(contains(worker("w1").log->str(), "prepared the Nix environment")) << workerLogs();
+}
+
+TEST_F(ClusterTest, DIST005_ADeploymentWithoutNixKeepsTodaysBehaviour) {
+    REQUIRE_NIX_SHELL();
+    // A client that doesn't run in a Nix shell: its build has no Nix
+    // environment, sh is identified by its contents as DIST-001 says, and
+    // a worker without Nix runs the jobs.
+    clientEnv = withoutNixShell();
+    startWorker("w1", WorkerSetup{.has_nix = false, .nix_store = nullptr});
+    write("build/rules/test.rules", plainRules);
+    write("gen/in.txt", "a\nb\n");
+    write("gen/jolt.build", "task gen {\n  use rule.shout { src = \"in.txt\" }\n  use rule.count\n}\n");
+    compare({"gen"});
+    EXPECT_EQ(readFile(ws / ".jolt/out/linux-amd64-gcc/gen/out/count.txt"), "2\n");
+    EXPECT_FALSE(contains(worker("w1").log->str(), "Nix environment")) << workerLogs();
 }

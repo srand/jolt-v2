@@ -227,6 +227,9 @@ std::variant<std::unique_ptr<WorkerJob>, std::string> PrepareJob(const Descripti
     for (const auto& [name, _] : inf.hosts) {
         if (name.starts_with(systemPrefix)) job.system_programs.push_back(name.substr(systemPrefix.size()));
     }
+    for (const auto& [name, _] : inf.store_hosts) {
+        if (name.starts_with(systemPrefix)) job.system_programs.push_back(name.substr(systemPrefix.size()));
+    }
     (void)syslibPrefix;
 
     req.job = &job;

@@ -89,8 +89,10 @@ std::variant<Executor::Toolchain, std::string> Executor::toolchain(const dsl::Co
     // With --remote, the identity the scheduler chose (DIST-001), which may
     // take a while to be known: waited for outside discoverMu_, so that
     // other configurations' jobs don't wait for it.
-    if (remoteToolchain_) {
-        auto id = remoteToolchain_(c);
+    std::optional<std::variant<ident::Digest, std::string>> remote;
+    if (remoteToolchain_) remote = remoteToolchain_(c);
+    if (remote) {
+        auto& id = *remote;
         std::variant<Toolchain, std::string> result;
         if (auto* e = std::get_if<std::string>(&id)) {
             result = *e;
@@ -134,7 +136,15 @@ std::variant<Executor::Toolchain, std::string> Executor::discoverToolchain(const
         }
         std::optional<std::variant<ident::ToolchainSpec, std::string>> given;
         if (toolchainLookup_) given = toolchainLookup_(c);
-        auto spec = given ? *given : ident::DiscoverGnuToolchain(kind, driver);
+        // In a build that has a Nix environment, its PATH finds the driver,
+        // and the driver runs with its variables (CXX-005, DIST-005).
+        std::optional<std::variant<ident::ToolchainSpec, std::string>> found;
+        if (!given && nix_ && nixVariables_) {
+            auto exe = findProgram(driver);
+            if (!exe) found = std::format("{}: the compiler isn't found", driver);
+            else found = ident::DiscoverGnuToolchain(kind, fs::absolute(*exe).lexically_normal(), &nix_->variables);
+        }
+        auto spec = given ? *given : found ? *found : ident::DiscoverGnuToolchain(kind, driver);
         if (auto* e = std::get_if<std::string>(&spec)) {
             result = std::format("the configuration \"{}\" needs {}: {}", c.name, driver, *e);
         } else {
@@ -143,7 +153,7 @@ std::variant<Executor::Toolchain, std::string> Executor::discoverToolchain(const
             std::variant<ident::Digest, std::string> id;
             if (ident::InNixStore(t.spec.cxx)) {
                 // A Nix toolchain: its store paths and variables (CXX-005).
-                auto nix = ident::DiscoverNixToolchain(t.spec);
+                auto nix = nix_ && nixVariables_ ? ident::DiscoverNixToolchain(t.spec, nix_->variables) : ident::DiscoverNixToolchain(t.spec);
                 if (auto* e = std::get_if<std::string>(&nix)) {
                     id = *e;
                 } else {
@@ -208,6 +218,26 @@ std::variant<std::vector<std::string>, std::string> hostDirEntries(const dsl::Ho
 
 }  // namespace
 
+std::optional<fs::path> Executor::findProgram(const std::string& name) const {
+    if (nix_ && nixVariables_) return ident::FindOnPath(name, nix_->Variable("PATH").value_or(""));
+    return onPath(name);
+}
+
+std::optional<std::variant<ident::Digest, ident::StorePathFile>> Executor::identify(const fs::path& file) {
+    if (nix_) {
+        if (auto in = nix_->Identify(file)) return *in;  // its contents aren't hashed (IDENT-INV-001)
+    }
+    auto hash = index_.Hash(file);
+    if (!hash) return std::nullopt;
+    return *hash;
+}
+
+std::optional<std::string> Executor::pkgConfigPath() const {
+    if (nix_ && nixVariables_) return nix_->Variable("PKG_CONFIG_PATH");
+    if (const char* p = std::getenv("PKG_CONFIG_PATH")) return std::string(p);
+    return std::nullopt;
+}
+
 std::variant<std::vector<std::string>, std::string> Executor::HostDirs(const std::string& workspace, const std::string& name, const dsl::Config& c) {
     auto def = hosts_(workspace, name);
     if (!def) return std::format("there is no host program named \"host.{}\"", name);
@@ -220,16 +250,18 @@ std::variant<Executor::Host, std::string> Executor::host(const std::string& work
     auto def = hosts_(workspace, name);
     if (!def) return std::format("there is no host program named \"host.{}\"", name);
     Host h;
-    auto exe = onPath(name);
+    auto exe = findProgram(name);
     if (!exe) return std::format("the host program \"{}\" isn't on the PATH of {}", name, machineName());
     std::error_code ec;
     // Under the name it was found by, not the file it links to: a multi-call
     // program, such as coreutils, acts by its name (DSL-015). Its hash is
-    // that of the file it resolves to.
+    // that of the file it resolves to; inside the build's Nix environment,
+    // that file's store path and its path there (DIST-005).
     h.exe = fs::absolute(*exe, ec).lexically_normal();
-    auto hash = index_.Hash(h.exe);
-    if (!hash) return std::format("{}: can't read the host program", h.exe.string());
-    h.hash = *hash;
+    auto id = identify(h.exe);
+    if (!id) return std::format("{}: can't read the host program", h.exe.string());
+    if (auto* d = std::get_if<ident::Digest>(&*id)) h.hash = *d;
+    else h.store = std::get<ident::StorePathFile>(*id);
     // Its dirs, which may depend on the configuration (DSL-015): as a
     // client evaluated them for a cluster job (DIST-001), or from its
     // definition.
@@ -283,14 +315,14 @@ std::variant<Executor::Host, std::string> Executor::host(const std::string& work
             if (interpreter.filename() == "env") {
                 auto prog = std::find_if(words.begin() + 1, words.end(), [](const std::string& w) { return !w.starts_with("-"); });
                 if (prog != words.end()) {
-                    auto found = onPath(*prog);
+                    auto found = findProgram(*prog);
                     if (!found) return std::format("the interpreter \"{}\" of host.{} isn't on the PATH of {}", *prog, name, machineName());
                     interpreter = fs::absolute(*found, ec).lexically_normal();
                     exes.push_back(interpreter);
                 }
             }
             for (const auto& x : exes) {
-                auto xh = index_.Hash(x);
+                auto xh = identify(x);
                 if (!xh) return std::format("the interpreter {} of host.{} isn't on {}", x.string(), name, machineName());
                 h.interpreters.emplace_back(x, *xh);
             }
@@ -379,8 +411,8 @@ std::variant<std::shared_ptr<const Executor::SyslibModule>, std::string> Executo
         fs::path n = d.lexically_normal();
         if (std::none_of(dirs.begin(), dirs.end(), [&](const pkgconfig::SearchDir& s) { return s.dir == n; })) dirs.push_back(pkgconfig::SearchDir{n, false});
     };
-    if (const char* p = std::getenv("PKG_CONFIG_PATH")) {
-        std::string s = p;
+    if (auto p = pkgConfigPath()) {
+        std::string s = *p;
         for (std::size_t k = 0; k <= s.size();) {
             std::size_t colon = s.find(':', k);
             if (colon == std::string::npos) colon = s.size();
@@ -1033,6 +1065,7 @@ RunResult Executor::run(const RunRequest& req, const fs::path& root) {
         }
         t = std::get<Toolchain>(tc);
     }
+    res.nix_toolchain = t.nix.has_value();
 
     // ---- the fingerprint (IDENT-001)
     ident::JobInfluences inf;
@@ -1172,23 +1205,27 @@ RunResult Executor::run(const RunRequest& req, const fs::path& root) {
             return res;
         }
         hosts.emplace(name, std::get<Host>(h));
-        inf.hosts.emplace_back(name, hosts.at(name).hash);
+        if (const auto& store = hosts.at(name).store) inf.store_hosts.emplace_back(name, *store);
+        else inf.hosts.emplace_back(name, hosts.at(name).hash);
         // The interpreter it runs through, like a host program (MESON-001).
         const auto& interpreters = hosts.at(name).interpreters;
         for (std::size_t k = 0; k < interpreters.size(); ++k) {
-            inf.hosts.emplace_back(std::format("{}.interpreter{}", name, k + 1 < interpreters.size() ? std::format(".{}", k) : std::string()),
-                                   interpreters[k].second);
+            std::string iname = std::format("{}.interpreter{}", name, k + 1 < interpreters.size() ? std::format(".{}", k) : std::string());
+            if (auto* d = std::get_if<ident::Digest>(&interpreters[k].second)) inf.hosts.emplace_back(iname, *d);
+            else inf.store_hosts.emplace_back(iname, std::get<ident::StorePathFile>(interpreters[k].second));
         }
     }
     // Programs at fixed paths, as /bin/sh, by the hash of the file they
     // resolve to, like host programs (CMAKE-001, DSL-015).
+    // Inside the build's Nix environment by store path (DIST-005).
     for (const auto& p : job.system_programs) {
-        auto hash = index_.Hash(p);
-        if (!hash) {
+        auto id = identify(p);
+        if (!id) {
             res.error = std::format("{}: {} isn't on {}", req.name, p, machineName());
             return res;
         }
-        inf.hosts.emplace_back("system:" + p, *hash);
+        if (auto* d = std::get_if<ident::Digest>(&*id)) inf.hosts.emplace_back("system:" + p, *d);
+        else inf.store_hosts.emplace_back("system:" + p, std::get<ident::StorePathFile>(*id));
     }
     for (const auto& name : req.env) {
         if (req.env_values) {
@@ -1217,12 +1254,13 @@ RunResult Executor::run(const RunRequest& req, const fs::path& root) {
                 res.error = std::format("{}: the system library \"{}\" needs lib{}, which isn't installed on {}", req.name, name, lib, host);
                 return res;
             }
-            auto hash = index_.Hash(*file);
-            if (!hash) {
+            auto id = identify(*file);
+            if (!id) {
                 res.error = std::format("{}: can't read {}", req.name, file->string());
                 return res;
             }
-            inf.hosts.emplace_back("syslib." + name + "/" + lib, *hash);
+            if (auto* d = std::get_if<ident::Digest>(&*id)) inf.hosts.emplace_back("syslib." + name + "/" + lib, *d);
+            else inf.store_hosts.emplace_back("syslib." + name + "/" + lib, std::get<ident::StorePathFile>(*id));
             syslibPaths.push_back(*file);
         }
     }
@@ -1263,7 +1301,12 @@ RunResult Executor::run(const RunRequest& req, const fs::path& root) {
                 moduleDirs.push_back(d);
                 bool toolchains = std::any_of(t.spec.include_dirs.begin(), t.spec.include_dirs.end(),
                                               [&](const fs::path& x) { return x.lexically_normal() == d; });
-                if (!toolchains) inf.hosts.emplace_back("syslib." + name + " include " + d.generic_string(), includeDir(d));
+                if (!toolchains) {
+                    // Inside the build's Nix environment by store path (DIST-005).
+                    std::string iname = "syslib." + name + " include " + d.generic_string();
+                    if (auto in = nix_ ? nix_->Identify(d) : std::nullopt) inf.store_hosts.emplace_back(iname, *in);
+                    else inf.hosts.emplace_back(iname, includeDir(d));
+                }
             }
             if (!pkgconfigJob) moduleFlags.insert(moduleFlags.end(), m->resolved.cflags.begin(), m->resolved.cflags.end());
         }
@@ -1294,12 +1337,13 @@ RunResult Executor::run(const RunRequest& req, const fs::path& root) {
                                             name, lib, module, machineName());
                     return res;
                 }
-                auto hash = index_.Hash(*file);
-                if (!hash) {
+                auto id = identify(*file);
+                if (!id) {
                     res.error = std::format("{}: can't read {}", req.name, file->string());
                     return res;
                 }
-                inf.hosts.emplace_back("syslib." + name + "/" + lib, *hash);
+                if (auto* d = std::get_if<ident::Digest>(&*id)) inf.hosts.emplace_back("syslib." + name + "/" + lib, *d);
+                else inf.store_hosts.emplace_back("syslib." + name + "/" + lib, std::get<ident::StorePathFile>(*id));
                 syslibPaths.push_back(*file);
             }
             if (!pkgconfigJob) moduleFlags.insert(moduleFlags.end(), m->resolved.libs.begin(), m->resolved.libs.end());
@@ -1696,7 +1740,7 @@ RunResult Executor::run(const RunRequest& req, const fs::path& root) {
         mounts.insert(h.exe);
         exes.push_back(h.exe);
         for (const auto& d : h.dirs) mounts.insert(d);
-        for (const auto& [p, hash] : h.interpreters) {
+        for (const auto& [p, id] : h.interpreters) {
             mounts.insert(p);
             exes.push_back(p);
         }

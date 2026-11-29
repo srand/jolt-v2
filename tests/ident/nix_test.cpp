@@ -3,6 +3,13 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
+#include <cstdlib>
+#include <filesystem>
+#include <format>
+
+#include <unistd.h>
+
 using namespace jolt::ident;
 
 TEST(CXX005, StorePathsAreFoundInVariables) {
@@ -41,4 +48,103 @@ TEST(CXX005, TheIdentityIsTheStorePathNamesAndTheVariables) {
     NixToolchain c = a;
     c.vars = {{"NIX_LDFLAGS", "-L/nix/store/cccc/lib"}};
     EXPECT_NE(NixToolchainIdentity(spec, a), NixToolchainIdentity(spec, c));
+}
+
+// ---- DIST-005: the build's Nix environment
+
+namespace {
+
+const std::string cmakePath = "/nix/store/9w3fk2abcdefghijklmnopqrstuvwxyz-cmake-3.30.5";
+
+}  // namespace
+
+TEST(DIST005, S08_VariablesTheSandboxSetsArentExported) {
+    EnvVars shell = {{"PATH", cmakePath + "/bin:/usr/bin"},
+                     {"NIX_CFLAGS_COMPILE", "-isystem " + cmakePath + "/include"},
+                     {"NIX_HARDENING_ENABLE", "fortify"},
+                     {"IN_NIX_SHELL", "impure"},
+                     {"HOME", "/nix/store/9w3fk2abcdefghijklmnopqrstuvwxyz-home"},  // names a store path, but the sandbox sets it
+                     {"TMPDIR", "/tmp/nix-shell-1"},
+                     {"TEMP", "/tmp/nix-shell-1"},
+                     {"LANG", "en_US.UTF-8"},
+                     {"TERM", "xterm"},
+                     {"PKG_CONFIG_PATH", "/opt/lib/pkgconfig"},
+                     {"CMAKE_PREFIX_PATH", cmakePath}};
+    std::vector<std::string> names;
+    for (const auto& [k, v] : NixShellVariables(shell)) names.push_back(k);
+    EXPECT_EQ(names, (std::vector<std::string>{"CMAKE_PREFIX_PATH", "IN_NIX_SHELL", "NIX_CFLAGS_COMPILE", "NIX_HARDENING_ENABLE", "PATH",
+                                                "PKG_CONFIG_PATH"}));
+    for (const char* v : {"HOME", "USERPROFILE", "TMPDIR", "TEMP", "TMP", "LANG", "TZ", "USER", "LOGNAME", "SystemRoot", "NUMBER_OF_PROCESSORS"}) {
+        EXPECT_TRUE(SandboxVariable(v)) << v;
+    }
+    EXPECT_FALSE(SandboxVariable("PATH"));
+}
+
+TEST(DIST005, WithoutInNixShellABuildHasNoNixEnvironment) {
+    auto e = DiscoverNixEnvironment({{"PATH", cmakePath + "/bin"}}, "linux", "amd64");
+    ASSERT_TRUE(std::holds_alternative<std::optional<NixEnvironment>>(e));
+    EXPECT_FALSE(std::get<std::optional<NixEnvironment>>(e));
+}
+
+TEST(DIST005, TheIdentityIsTheSortedStorePathNamesAndVariables) {
+    NixEnvironment a;
+    a.variables = {{"NIX_CFLAGS_COMPILE", "-O2"}, {"PATH", "/nix/store/x/bin"}};
+    a.closure = {{"aaaa-cmake-3.30.5", 1}, {"bbbb-ninja-1.12.1", 2}};
+    NixEnvironment b = a;
+    b.closure[0].nar_size = 99;  // sizes aren't part of it
+    b.os = "linux";
+    EXPECT_EQ(NixEnvironmentIdentity(a), NixEnvironmentIdentity(b));
+    b.variables[0].second = "-O3";
+    EXPECT_NE(NixEnvironmentIdentity(a), NixEnvironmentIdentity(b));
+    NixEnvironment c = a;
+    c.closure[1].name = "cccc-ninja-1.12.1";
+    EXPECT_NE(NixEnvironmentIdentity(a), NixEnvironmentIdentity(c));
+}
+
+TEST(DIST005, AFileInsideTheClosureIsIdentifiedByItsStorePathAfterItsLinksAreFollowed) {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    const char* path = std::getenv("PATH");
+    auto sh = FindOnPath("sh", path ? path : "");
+    if (!sh || !fs::canonical(*sh, ec).string().starts_with("/nix/store/")) GTEST_SKIP() << "sh isn't in a Nix store on this machine";
+    std::string real = fs::canonical(*sh, ec).string();
+    std::string name = real.substr(11, real.find('/', 11) - 11);
+    NixEnvironment e;
+    e.closure = {{name, 1}};
+    // Through a link outside the store, as /bin/sh or a profile's bin.
+    fs::path link = fs::temp_directory_path() / std::format("jolt-dist005-sh-{}", ::getpid());
+    fs::remove(link, ec);
+    fs::create_symlink(*sh, link);
+    auto id = e.Identify(link);
+    fs::remove(link, ec);
+    ASSERT_TRUE(id);
+    EXPECT_EQ(id->store_path, name);
+    EXPECT_EQ(id->path, real.substr(11 + name.size() + 1));
+    // Outside the closure: by content, as before.
+    NixEnvironment other;
+    other.closure = {{"0000-other", 1}};
+    EXPECT_FALSE(other.Identify(*sh));
+    EXPECT_FALSE(e.Identify("/etc/hostname"));
+}
+
+TEST(DIST005, ABuildInANixShellHasTheClosureOfItsStorePaths) {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    const char* path = std::getenv("PATH");
+    auto sh = FindOnPath("sh", path ? path : "");
+    if (!sh || !fs::canonical(*sh, ec).string().starts_with("/nix/store/")) GTEST_SKIP() << "sh isn't in a Nix store on this machine";
+    std::string real = fs::canonical(*sh, ec).string();
+    std::string top = real.substr(0, real.find('/', 11));
+    auto got = DiscoverNixEnvironment({{"IN_NIX_SHELL", "impure"}, {"PATH", top + "/bin"}, {"HOME", "/home/x"}}, "linux", "amd64");
+    ASSERT_TRUE(std::holds_alternative<std::optional<NixEnvironment>>(got)) << std::get<std::string>(got);
+    const auto& e = std::get<std::optional<NixEnvironment>>(got);
+    ASSERT_TRUE(e);
+    EXPECT_TRUE(e->Holds(fs::path(top).filename().string()));
+    EXPECT_GT(e->closure.size(), 1u) << "its requisites, such as its C library";
+    for (const auto& p : e->closure) EXPECT_GT(p.nar_size, 0u) << p.name;
+    EXPECT_TRUE(std::is_sorted(e->closure.begin(), e->closure.end(), [](const auto& a, const auto& b) { return a.name < b.name; }));
+    EXPECT_EQ(e->Variable("PATH"), top + "/bin");
+    EXPECT_FALSE(e->Variable("HOME"));
+    EXPECT_EQ(e->os, "linux");
+    EXPECT_EQ(e->identity, NixEnvironmentIdentity(*e));
 }

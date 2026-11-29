@@ -8,11 +8,15 @@
 // reconnects as DIST-002 and DIST-004 say, and drains and deregisters when
 // asked to stop.
 //
-// Nix environments (DIST-005) aren't prepared yet: a job that needs one is
-// returned to ready (EnvironmentUnavailable); has_nix and store_paths are
-// the seam.
+// A job that needs the build's Nix environment (DIST-005) runs with it: the
+// worker prepares each environment once, realising the store paths of its
+// closure it doesn't hold and rooting them (dist::NixRoots), and resolves
+// the job's programs, libraries and Nix toolchain through the environment's
+// variables. A worker that can't realise a store path hands the job back
+// with EnvironmentUnavailable.
 #pragma once
 
+#include "dist/nix_store.hpp"
 #include "dist/worker_toolchains.hpp"
 #include "download/download.hpp"
 
@@ -42,10 +46,14 @@ struct WorkerOptions {
     std::string id;                            // the worker id (DIST-002)
     std::vector<WorkerToolchain> toolchains;   // what it offers, identified
     std::string version;                       // Jolt's version
-    // DIST-005: a store at /nix/store and nix-store on PATH, and the store
-    // paths it keeps rooted. Preparing environments isn't built yet.
+    // DIST-005: a store at /nix/store and nix-store on PATH; the store, the
+    // Nix binary caches of worker.conf it realises store paths from, and its
+    // Nix store size limit (DIST-002). The store is SystemNixStore of
+    // cache_dir/worker/nix-roots if unset; tests give their own.
     bool has_nix = false;
-    std::vector<std::string> store_paths;
+    std::shared_ptr<NixStore> nix_store;
+    std::vector<std::string> nix_caches;
+    std::optional<std::uint64_t> nix_store_size;  // DefaultNixStoreSize if unset
 
     // Waits between attempts to connect (principles.md: 1, 4, 10, 15, 20,
     // 25, 35 and 40 s; the last is repeated). Tests shorten them.

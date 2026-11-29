@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <deque>
 #include <map>
+#include <memory>
 #include <optional>
 #include <set>
 #include <string>
@@ -27,7 +28,15 @@ struct WorkerState {
     std::optional<double> throughput;   // bytes per second from the shared cache, once measured
     std::optional<double> object_cost;  // seconds per missing object, once measured
     std::set<Digest> held;              // the trees and files in its local cache
+    // DIST-005: the store paths it keeps rooted, by name, and its
+    // throughput from its Nix binary caches, once measured.
+    std::set<std::string> store_paths;
+    std::optional<double> nix_throughput;
 };
+
+// The closure of a build's Nix environment: each store path's name and NAR
+// size (DIST-005).
+using StoreClosure = std::vector<std::pair<std::string, std::uint64_t>>;
 
 // A job that executes commands, as the scheduler sees it.
 struct ClusterJob {
@@ -40,6 +49,8 @@ struct ClusterJob {
     // Its input tree and the trees of the dependency artifacts it reads.
     std::vector<const MerkleTree*> trees;
     std::set<std::string> eligible;  // the workers that can run it (DIST-001)
+    // The closure of the Nix environment it needs, if it needs one (DIST-005).
+    std::shared_ptr<const StoreClosure> closure;
 };
 
 class Placement {
@@ -70,6 +81,11 @@ public:
     // A measured fetch from the shared cache onto a worker: its throughput
     // from now on (DIST-003).
     void Measured(const std::string& id, std::uint64_t bytes, double seconds);
+    // The store paths a worker now roots and no longer roots (DIST-005).
+    void UpdateStorePaths(const std::string& id, const std::vector<std::string>& added, const std::vector<std::string>& removed);
+    // A measured realisation from a worker's Nix binary caches: its
+    // throughput from them from now on (DIST-005).
+    void MeasuredNix(const std::string& id, std::uint64_t bytes, double seconds);
     // Changes the workers that can run a ready job, as workers come and go
     // or as the job becomes ready only on one worker (DIST-003).
     void SetEligible(const std::string& job, std::set<std::string> eligible);
@@ -84,7 +100,8 @@ public:
     // The worker a ready job is held for, if it is.
     std::optional<std::string> HeldFor(const std::string& job) const;
 
-    // Seconds to fetch what the worker lacks of the job's trees.
+    // Seconds to fetch what the worker lacks of the job's trees, and to
+    // realise what it lacks of the closure of its Nix environment (DIST-005).
     double FetchEstimate(const ClusterJob& j, const WorkerState& w) const;
     // Seconds until the worker has the job's CPUs and memory free; nothing
     // if it never will while its running jobs are all it runs.
@@ -118,6 +135,7 @@ private:
     std::map<int, std::string> lastServed_;
 
     double throughputOf(const WorkerState& w) const;
+    double nixThroughputOf(const WorkerState& w) const;
     double objectCostOf(const WorkerState& w) const;
     double remaining(const Running& r, Clock::time_point now) const;
     std::vector<std::size_t> order() const;

@@ -266,10 +266,7 @@ pb::JobInfluences ToWire(const ident::JobInfluences& j) {
         e.Value = str(v);
         push(p.Env, std::move(e));
     }
-    for (const auto& [name, d] : j.hosts) {
-        // A content digest; store path identities (DIST-005) aren't produced yet.
-        pb::ResolvedIdentity n;
-        n.Digest = bytes(d);
+    auto host = [&](const std::string& name, pb::ResolvedIdentity n) {
         if (name.starts_with(systemPrefix)) {
             n.Name = str(std::string_view(name).substr(systemPrefix.size()));
             push(p.SystemPrograms, std::move(n));
@@ -280,6 +277,20 @@ pb::JobInfluences ToWire(const ident::JobInfluences& j) {
             n.Name = str(name);
             push(p.Hosts, std::move(n));
         }
+    };
+    // By content digest, or inside the build's Nix environment by store
+    // path (DIST-005).
+    for (const auto& [name, d] : j.hosts) {
+        pb::ResolvedIdentity n;
+        n.Digest = bytes(d);
+        host(name, std::move(n));
+    }
+    for (const auto& [name, f] : j.store_hosts) {
+        pb::ResolvedIdentity n;
+        n.StorePath = make_ptr<pb::StorePathFile>();
+        n.StorePath->StorePath = str(f.store_path);
+        n.StorePath->Path = str(f.path);
+        host(name, std::move(n));
     }
     for (const auto& t : j.tools) {
         pb::ToolInfluence ti;
@@ -337,13 +348,18 @@ std::variant<ident::JobInfluences, std::string> FromWire(const pb::JobInfluences
         j.outputs = strings(p.Outputs);
         j.env = each(p.Env, [](const pb::EnvVar& e) { return std::pair(str(e.Name), str(e.Value)); });
         auto hosts = [&](const slice<ptr<pb::ResolvedIdentity>>& s, std::string_view prefix) {
-            for (auto& [name, d] : each(s, [&](const pb::ResolvedIdentity& n) {
-                     std::string name = std::string(prefix) + str(n.Name);
-                     // Store path identities (DIST-005) aren't supported by this engine yet.
-                     if (!n.Digest) throw std::string(std::format("host {}: a store path identity isn't supported yet (DIST-005)", name));
-                     return std::pair(name, digest(*n.Digest, "host " + name));
-                 })) {
-                j.hosts.emplace_back(std::move(name), d);
+            for (std::size_t k = 0; k < s.size(); ++k) {
+                if (!s[k]) throw std::string("an empty host identity");
+                const pb::ResolvedIdentity& n = *s[k];
+                std::string name = std::string(prefix) + str(n.Name);
+                if (n.StorePath) {
+                    // Inside the build's Nix environment (DIST-005).
+                    j.store_hosts.emplace_back(name, ident::StorePathFile{str(n.StorePath->StorePath), str(n.StorePath->Path)});
+                } else if (n.Digest) {
+                    j.hosts.emplace_back(name, digest(*n.Digest, "host " + name));
+                } else {
+                    throw std::string(std::format("host {}: neither a digest nor a store path", name));
+                }
             }
         };
         hosts(p.Hosts, "");
@@ -625,6 +641,7 @@ pb::JobDescription ToWire(const Description& d) {
     p.Influences = make_ptr<pb::JobInfluences>(ToWire(d.influences));
     p.Execution = make_ptr<pb::JobExecution>(ToWire(d.execution));
     for (const auto& [id, fp] : d.producers) p.Producers[str(id)] = bytes(fp);
+    if (d.nix_environment) p.NixEnvironment = bytes(*d.nix_environment);
     return p;
 }
 
@@ -649,6 +666,7 @@ std::variant<Description, std::string> FromWire(const pb::JobDescription& p) {
         if (auto* err = std::get_if<std::string>(&exe)) return std::format("{}: {}", d.name, *err);
         d.execution = std::get<Execution>(std::move(exe));
         for (const auto& [id, fp] : p.Producers) d.producers.emplace(str(id), digest(fp, "producer " + str(id)));
+        if (p.NixEnvironment.size() > 0) d.nix_environment = digest(p.NixEnvironment, "nix_environment");
         return d;
     } catch (const std::string& err) {
         return err;
@@ -665,6 +683,53 @@ gopp::slice<gopp::ptr<pb::InfluenceDiff>> Mismatch(const ident::JobInfluences& c
         push(out, std::move(p));
     }
     return out;
+}
+
+}  // namespace jolt::dist
+
+namespace jolt::dist {
+
+pb::NixEnvironment ToWire(const ident::NixEnvironment& e) {
+    pb::NixEnvironment p;
+    p.Identity = bytes(e.identity);
+    for (const auto& [k, v] : e.variables) {
+        pb::EnvVar x;
+        x.Name = str(k);
+        x.Value = str(v);
+        push(p.Variables, std::move(x));
+    }
+    for (const auto& sp : e.closure) {
+        pb::StorePath x;
+        x.Name = str(sp.name);
+        x.NarSize = sp.nar_size;
+        push(p.Closure, std::move(x));
+    }
+    p.Platform = make_ptr<pb::Platform>();
+    p.Platform->Os = str(e.os);
+    p.Platform->Arch = str(e.arch);
+    return p;
+}
+
+std::variant<ident::NixEnvironment, std::string> FromWire(const pb::NixEnvironment& p) {
+    try {
+        ident::NixEnvironment e;
+        e.identity = digest(p.Identity, "the Nix environment's identity");
+        for (std::size_t k = 0; k < p.Variables.size(); ++k) {
+            if (p.Variables[k]) e.variables.emplace_back(str(p.Variables[k]->Name), str(p.Variables[k]->Value));
+        }
+        for (std::size_t k = 0; k < p.Closure.size(); ++k) {
+            if (p.Closure[k]) e.closure.push_back(ident::NixEnvironment::StorePath{str(p.Closure[k]->Name), p.Closure[k]->NarSize});
+        }
+        std::sort(e.variables.begin(), e.variables.end());
+        std::sort(e.closure.begin(), e.closure.end(), [](const auto& a, const auto& b) { return a.name < b.name; });
+        if (p.Platform) {
+            e.os = str(p.Platform->Os);
+            e.arch = str(p.Platform->Arch);
+        }
+        return e;
+    } catch (const std::string& err) {
+        return err;
+    }
 }
 
 }  // namespace jolt::dist
