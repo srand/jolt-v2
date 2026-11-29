@@ -292,6 +292,56 @@ succeeds only if the scheduler presents the leaf certificate of the
 configuration's `certificate` file. No token and no request; exits with 0 if
 it completes and 1 otherwise.
 
+## jolt worker
+
+```text
+jolt worker [--config <file>] [--scheduler <url>] [--cache <url>] [--ca <pem>]
+            [--token-file <file>] [--cache-dir <dir>] [--cache-size <size>]
+            [--cpus <n>] [--memory-threshold <size>] [--id <id>]
+            [--nix-store-size <size>]
+```
+
+Runs a worker of the build cluster (see [Running workers](../workers.md)).
+It reads `/etc/jolt/worker.conf` (`%ProgramData%\jolt\worker.conf` on
+Windows), or the file named with `--config`, and the command-line options
+override the file's settings of the same name:
+
+```text
+worker {
+  scheduler        = "https://sched.example:9091"  # required, https only
+  cache            = "https://cache.example:9092"  # required, https only
+  ca               = "/etc/jolt/ca.pem"            # certificates trusted besides the OS's
+  token_file       = "/etc/jolt/worker.token"      # required unless JOLT_TOKEN is set
+  cache_dir        = "/var/cache/jolt"             # the local cache
+  cache_size       = 50 GiB                        # its size limit
+  cpus             = 8                             # the CPU limit (default: logical CPUs)
+  memory_threshold = 4 GiB                         # default: 10% of total RAM
+  id               = "gpu-a"                       # default: the host name
+  toolchain {                                      # repeatable; replaces detection
+    kind   = "gcc"
+    driver = "/opt/gcc-14/bin/gcc"
+  }
+  nix_caches       = ["https://nixcache.example"]  # Nix binary caches (DIST-005)
+  nix_store_size   = 50 GiB                        # Nix store size limit (DIST-005)
+}
+```
+
+Relative paths are relative to the file's directory. A missing or invalid
+file, an unknown setting, a url that isn't https or no token stops it with
+an error naming the file and the setting. So does a machine whose sandbox
+can't be set up, before it registers. Without `toolchain` blocks it detects
+each `gcc`/`g++` and `clang`/`clang++` pair on `PATH`, also with a version
+suffix such as `gcc-14`, and prints the kind, version and path of each one
+it offers. A scheduler that refuses it (another fingerprint format version,
+another protocol version, or its token) stops it with exit code 1 and an
+error naming the scheduler. A lost connection is retried after 1, 4, 10,
+15, 20, 25, 35 and then every 40 s, while its jobs keep running.
+
+The first SIGTERM or SIGINT makes it take no new jobs, let its running jobs
+finish and upload their artifacts, deregister and exit with 0. A second one
+stops its running jobs at once: they publish nothing, return to ready on
+the scheduler, and it exits with 1.
+
 ## jolt token
 
 ```text

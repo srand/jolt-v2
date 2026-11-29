@@ -46,6 +46,7 @@ nav:
   - Caching and fingerprints: caching.md
   - The shared cache: shared-cache.md
   - Remote builds: remote-builds.md
+  - Running workers: workers.md
   - Editor support: editor.md
   - Reference:
       - Builtin rules: reference/builtin-rules.md

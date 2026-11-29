@@ -119,12 +119,17 @@ requirements:
       - kind: acceptance
         ref: tests/acceptance/cxx_rules_test.cpp#CxxRulesTest.DSL004
   # DIST-003: the trees, the push, staging and placement are built and
-  # tested without the network (an in-memory store, simulated workers). Still
-  # to come with the cluster (DIST-001, DIST-002, CACHE-002, SEC-001, gRPC per
-  # ADR-0010): S09, workers reporting what they hold, and the acceptance and
-  # performance evidence. dist::CacheObjectStore (src/dist/cache_store.*)
-  # backs dist::ObjectStore with the shared cache's ObjectStore, and jolt
-  # build --remote pushes through it (tests/acceptance/remote_test.cpp).
+  # tested without the network (an in-memory store, simulated workers).
+  # dist::ObjectStore is backed by the shared cache's ObjectStore service
+  # (src/dist/remote_store, through src/cache/client): jolt build --remote
+  # pushes through it (tests/acceptance/remote_test.cpp), and workers stage by
+  # tree from it and report the trees they hold in their registration and
+  # heartbeats (src/dist/worker), tested with a real scheduler, cache and
+  # workers (S04 through placement). Still to come: S09's timing (a
+  # dependent on the same worker uses the local copy, tested; that it starts
+  # before the upload finishes isn't measured), and the acceptance and
+  # performance evidence. The worker's local object copies (DirStore) have
+  # no size limit or eviction yet, so heartbeats never report a removal.
   - id: DIST-003
     implementation:
       - src/dist/tree.hpp
@@ -140,8 +145,10 @@ requirements:
       - src/dist/scheduler.hpp
       - src/dist/scheduler.cpp
       - src/cache/shared_store.cpp
-      - src/dist/cache_store.hpp
-      - src/dist/cache_store.cpp
+      - src/dist/remote_store.hpp
+      - src/dist/remote_store.cpp
+      - src/dist/worker.hpp
+      - src/dist/worker.cpp
     evidence:
       - kind: unit
         ref: tests/dist/scheduler_test.cpp#SchedulerDIST003
@@ -151,6 +158,10 @@ requirements:
         ref: tests/cache/shared_store_test.cpp#SharedStoreDIST003
       - kind: integration
         ref: tests/dist/placement_test.cpp#DIST003
+      - kind: integration
+        ref: tests/dist/remote_store_test.cpp#RemoteStoreTest.DIST003
+      - kind: integration
+        ref: tests/dist/worker_test.cpp#WorkerTest.DIST003
       - kind: acceptance
         ref: tests/acceptance/remote_test.cpp#RemoteTest.DIST001_S02
   - id: DSL-005
@@ -354,7 +365,11 @@ requirements:
   # that need TLS, and jolt login; tested with real builds against a real
   # server (S03, S04, S07-S11 for jolt build). Still to come: jolt build
   # --remote (S03, S04, S07, S08 and S10's exit code 2 with the scheduler),
-  # the worker's side, and the Windows token file ACL check. Open question:
+  # and the Windows token file ACL check. The worker's side is built
+  # (src/cli/worker.cpp, src/dist/worker.cpp): one worker token, from
+  # JOLT_TOKEN or worker.conf's token_file (refused if others can read or
+  # write it), sent as Bearer credentials over TLS 1.3 to the scheduler and
+  # the shared cache. Open question:
   # without --remote, a token file others can read is refused with a
   # warning and the build goes on without the shared cache (CACHE-002's
   # intent), rather than exiting with 2 as S08 says for --remote; is that
@@ -723,7 +738,7 @@ requirements:
   # opened under the shared cache's build id with a toolchain request per
   # configuration of jolt.workspace, jobs described (Executor describe mode)
   # and submitted as their lookups miss, their input trees pushed to the
-  # shared cache's ObjectStore (src/dist/cache_store.*), lookups and
+  # shared cache's ObjectStore (src/dist/remote_store.*), lookups and
   # artifacts through the shared cache only, held until the build ends,
   # workers' output shown as ENGINE-006's, StopBuild when the build stops,
   # reattach and resubmit with principles.md's waits, and the exit codes of
@@ -771,8 +786,8 @@ requirements:
       - src/dist/server.cpp
       - src/dist/client.hpp
       - src/dist/client.cpp
-      - src/dist/cache_store.hpp
-      - src/dist/cache_store.cpp
+      - src/dist/remote_store.hpp
+      - src/dist/remote_store.cpp
       - src/cache/remote.hpp
       - src/cache/remote.cpp
       - src/engine/session.hpp
@@ -798,17 +813,88 @@ requirements:
         ref: tests/dist/scheduler_test.cpp#SchedulerDIST001
       - kind: integration
         ref: tests/dist/server_test.cpp#ServerDIST001
+      - kind: integration
+        ref: tests/dist/worker_test.cpp#WorkerTest.DIST001
+      - kind: integration
+        ref: tests/dist/remote_store_test.cpp#RemoteStoreTest.DIST001
+  # DIST-002: the scheduler's side, and jolt worker (src/dist/worker*,
+  # src/cli/worker.*): worker.conf, toolchain detection and identities,
+  # registration, heartbeats, staging by tree from the shared cache,
+  # fingerprints recomputed and checked (ADR-0006), jobs run in the sandbox
+  # by the local executor, artifacts and include records published, results
+  # reported, a changed toolchain noticed before a job (S06), reconnecting
+  # with the backoff, draining (S07) and stopping at once (S08, through
+  # sandbox::Cancel). Tested with a real scheduler, a real shared cache and
+  # real workers in process, driven by a test build client over
+  # scheduler.proto (S01-S11; S13 is the scheduler's, ServerDIST002). Still
+  # to come: S12 beyond reporting has_nix (preparing Nix environments is
+  # DIST-005's; a job that needs one is answered EnvironmentUnavailable),
+  # Windows (service stop, vswhere, msvc), and the acceptance and contract
+  # evidence. Open questions:
+  # - DIST-002 lists what worker.conf holds but not the settings' names. The
+  #   worker uses scheduler.conf's pattern: one worker { ... } block with
+  #   scheduler, cache, ca, token_file, cache_dir, cache_size, cpus,
+  #   memory_threshold, id, toolchain { kind, driver } (repeatable),
+  #   nix_caches and nix_store_size; options --<name-with-dashes>. S03's
+  #   --cache-dir fits. Options: keep, or name them in DIST-002.
+  # - A toolchain's driver in the list is taken as its C driver, as S02
+  #   names "/opt/gcc-14/bin/gcc"; the C++ driver beside it is g++ (clang++)
+  #   with the same suffix. Is that right?
+  # - The description names producing jobs by fingerprint in influences and
+  #   DependencyArtifact, but by the client's job id in the Values of
+  #   JobExecution (tool files, exported environment, a task's toolchain,
+  #   fields) and in a compile's generated candidate headers, whose ids are
+  #   part of the base fingerprint. The worker names producers by the hex
+  #   of their fingerprints and fails a job that names a producer it can't
+  #   map, naming it. Options: the client writes producers as fingerprint
+  #   hex on the wire, or the contract maps job ids to fingerprints.
+  # - Staging by name: the client (src/engine/session.cpp) sends one
+  #   DependencyArtifact per producer at staged_at = the hex of its
+  #   fingerprint (deps/<fingerprint>) and one per location where its files
+  #   are staged by name; the worker stages each of the artifact's files at
+  #   staged_at/<path> (src/dist/worker_job.cpp StageDependency), so a
+  #   name-staged location gets every file of the artifact, not only those
+  #   the client staged there. Workspace files staged by name have no field
+  #   in JobExecution, so a worker can't stage them (the same open question
+  #   as DIST-001's for the client).
+  # - A host program's definition (its dirs, an interpreter) isn't in the
+  #   description; the worker finds host programs on its PATH by name only.
+  # - ENGINE-005's memory threshold is configurable, but engine::CpuSlots
+  #   uses 10% of RAM: the worker reports its configured threshold to the
+  #   scheduler, which accounts by it, but its local gate is the default.
+  # - A scheduler that refuses the worker's token (UNAUTHENTICATED,
+  #   PERMISSION_DENIED) makes it exit with 1 naming the scheduler, as for a
+  #   refused fingerprint format version; DIST-002 doesn't say. And after
+  #   principles.md's 8 waits, the worker keeps retrying every 40 s rather
+  #   than exiting as a client does. Are both right?
   - id: DIST-002
     implementation:
       - src/dist/scheduler.hpp
       - src/dist/scheduler.cpp
       - src/dist/server.hpp
       - src/dist/server.cpp
+      - src/dist/worker_config.hpp
+      - src/dist/worker_config.cpp
+      - src/dist/worker_toolchains.hpp
+      - src/dist/worker_toolchains.cpp
+      - src/dist/worker_job.hpp
+      - src/dist/worker_job.cpp
+      - src/dist/worker.hpp
+      - src/dist/worker.cpp
+      - src/cli/worker.hpp
+      - src/cli/worker.cpp
+      - src/cli/main.cpp
+      - src/engine/execute.hpp
+      - src/engine/execute.cpp
+      - src/sandbox/sandbox.hpp
+      - src/sandbox/linux.cpp
     evidence:
       - kind: unit
         ref: tests/dist/scheduler_test.cpp#SchedulerDIST002
       - kind: integration
         ref: tests/dist/server_test.cpp#ServerDIST002
+      - kind: integration
+        ref: tests/dist/worker_test.cpp#WorkerTest.DIST002
   # DIST-004: the core, the gRPC server (src/dist/server.*, TLS 1.3 only,
   # 16 MiB messages, every stream ended as UNAVAILABLE on stop, the codes of
   # calls it ends), scheduler.conf (src/dist/server_config.*), jolt
@@ -991,36 +1077,3 @@ requirements:
         ref: tests/engine/relocate_test.cpp#DSL022
       - kind: unit
         ref: tests/engine/discover_test.cpp#DiscoverTest.DSL022
-  - id: PKGCONFIG-001
-    implementation:
-      - src/pkgconfig/pkgconfig.hpp
-      - src/pkgconfig/pkgconfig.cpp
-      - cmd/jolt/main.cpp
-      - src/engine/execute.hpp
-      - src/engine/execute.cpp
-      - src/cmake/cmake.hpp
-      - src/cmake/cmake.cpp
-      - src/cmake/native.cpp
-      - src/meson/meson.cpp
-      - src/builtin/cmake.rules
-    evidence:
-      - kind: unit
-        ref: tests/pkgconfig/pkgconfig_test.cpp#PKGCONFIG001
-      - kind: unit
-        ref: tests/pkgconfig/pkgconfig_test.cpp#PcFileTest.PKGCONFIG001
-      - kind: acceptance
-        ref: tests/acceptance/pkgconfig_test.cpp#PkgConfigTest.PKGCONFIG001
-  - id: PKGCONFIG-002
-    implementation:
-      - src/pkgconfig/pkgconfig.hpp
-      - src/pkgconfig/pkgconfig.cpp
-      - src/dsl/rules.hpp
-      - src/dsl/rules.cpp
-      - src/engine/session.cpp
-      - src/engine/execute.hpp
-      - src/engine/execute.cpp
-    evidence:
-      - kind: unit
-        ref: tests/pkgconfig/pkgconfig_test.cpp#PcFileTest.PKGCONFIG002
-      - kind: acceptance
-        ref: tests/acceptance/pkgconfig_test.cpp#PkgConfigSyslibTest.PKGCONFIG002
