@@ -8,7 +8,7 @@
 // contents of everything it staged, which it uploads to the shared cache.
 #include "cache/client.hpp"
 #include "cache/testserver.hpp"
-#include "dist/cache_store.hpp"
+#include "dist/remote_store.hpp"
 #include "dist/serve.hpp"
 #include "dist/stage.hpp"
 #include "dist/wire.hpp"
@@ -255,7 +255,7 @@ private:
         auto client = jolt::cache::Client::Dial({.url = cacheUrl_, .ca_pem = std::string(jolt::testing::certs::Ca1), .token = token_});
         ASSERT_TRUE(std::holds_alternative<std::unique_ptr<jolt::cache::Client>>(client));
         auto& c = *std::get<std::unique_ptr<jolt::cache::Client>>(client);
-        jolt::dist::CacheObjectStore remote(c, build);
+        jolt::dist::RemoteStore remote(c, build);
         jolt::dist::DirStore local(dir_ / "objects");
         jolt::dist::Stager stager(local);
 

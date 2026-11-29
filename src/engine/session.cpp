@@ -14,9 +14,9 @@
 #include "cxx/primitives.hpp"
 #include "engine/discover.hpp"
 #include "engine/execute.hpp"
-#include "dist/cache_store.hpp"
 #include "dist/client.hpp"
 #include "dist/push.hpp"
+#include "dist/remote_store.hpp"
 #include "dist/tree.hpp"
 #include "dist/wire.hpp"
 #include "sec/client.hpp"
@@ -991,8 +991,7 @@ private:
         auto wire = gopp::make_ptr<dist::pb::JobDescription>(dist::ToWire(desc));
         std::uint64_t job_id = remote_->Submit(wire, false, req.started);
         // Its inputs, pushed while the scheduler already knows it (DIST-001).
-        dist::CacheObjectStore store(*shared_->client(), shared_->Build());
-        store.KnowTrees(mt);
+        dist::RemoteStore store(*shared_->client(), shared_->Build());
         dist::PushResult pushed = dist::Push({&mt}, store);
         if (pushed.error) return std::format("{}: pushing its inputs to the workspace object store {}: {}", req.name, shared_->Url(), *pushed.error);
         emit(2, std::format("push {}: {} objects asked about, {} pushed ({} bytes)\n", req.name, pushed.queried, pushed.uploaded,
