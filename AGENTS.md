@@ -61,9 +61,11 @@ legacy build stays the reference for the gates. `jolt.workspace` names
 that shell itself (`nix-shell --pure`, kept in the local cache under the
 shell's derivation path) and resolves gcc, protoc and the libraries through
 it: `jolt build` works the same inside nix-shell and from a plain terminal
-with Nix on PATH. `jolt.verify` fails in either until the shell provides the
-host programs `googletest.hosts` lists that only the impure shell had from
-the machine (nix-store, python3).
+with Nix on PATH. The shell therefore provides the host programs
+`jolt.verify`'s `googletest.hosts` lists, nix-store included, except
+python3: a python3 in the shell would shadow the machine's python3 that
+legacy Jolt (`python3 -m jolt`) runs on, so `jolt.verify` fails until that
+is decided.
 
 ```sh
 nix-shell --run 'python3 -m jolt build jolt'       # legacy Jolt builds the new jolt: artifacts/jolt/bin/jolt

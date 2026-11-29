@@ -67,12 +67,17 @@ let
 
   # The tools the tests run are separate programs: glibc builds from the
   # binary cache will do. Only their programs go on PATH, so that their
-  # libraries and headers stay out of the compiler's flags.
+  # libraries and headers stay out of the compiler's flags. jolt.verify's
+  # googletest.hosts (jolt.build) also needs nix-store, which reads this
+  # machine's store database read-only in a job's sandbox: the build's
+  # environment is this shell's, dumped with nix-shell --pure (DIST-005), so
+  # it comes from here rather than from the machine.
   tools = pkgs.runCommand "jolt-host-tools" { } ''
     mkdir -p $out/bin
     for p in ${pkgs.cmake} ${pkgs.ninja} ${meson} ${pkgs.protobuf}; do
       ln -s $p/bin/* $out/bin/
     done
+    ln -s ${pkgs.nix}/bin/nix-store $out/bin/
   '';
 in
 (musl.mkShell.override { stdenv = musl.gcc16Stdenv; }) {
