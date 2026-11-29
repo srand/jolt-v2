@@ -1,0 +1,44 @@
+{
+  "id": "RUST-002",
+  "title": "Run Rust tests with rule.rust.test, in one job or one job per package, and publish a JUnit report",
+  "type": "functional",
+  "priority": "medium",
+  "status": "approved",
+  "intent": "Developers and CI pipelines test Rust packages with Jolt, in one job or one cached job per package that runs on workers, with failed tests named in the build's error and a merged JUnit report like rule.googletest.run's.",
+  "preconditions": [
+    "A task uses rule.rust.test (DSL-008), and its configuration names a rust toolchain (DSL-005, DSL-023)."
+  ],
+  "rules": [
+    "rule.rust.test is a builtin rule shipped with Jolt, in the family rust (DSL-008). It declares workspace (path, default \".\"); package (string, default \"\", every package of the workspace); filter (string, default \"\"), libtest's test name filter; features (list<string>, default []); profile (string, default \"test\"); parallel (bool, default false); and cc (bool, default false), as for rule.rust.executable (RUST-001).",
+    "With parallel = false, one job of the primitive job kind rust.test runs cargo test --offline --locked for the workspace, or for package if set. With parallel = true, a job of the primitive job kind rust.list lists the workspace's packages (cargo metadata --offline) and creates (ADR-0004) one rust.test job for each package that has tests, named by the package's name; a task can forward parallel from the command line, as with rule.googletest.run (CXX-008).",
+    "Each rust.test job runs cargo test as cargo build runs in RUST-001 (toolchain, target, crates, CARGO_HOME and CARGO_TARGET_DIR in its temp directory, cc), with the filter after --, and Jolt converts libtest's output into a JUnit XML report of its own: each line test <name> ... ok, FAILED or ignored is one test case, a failed test's section of the output is its failure message, and a test binary with a custom harness (harness = false) is one test case named after the binary.",
+    "A job of the primitive job kind rust.report, which waits for all rust.test jobs, merges their reports into one JUnit XML report <task>.xml, published in the task's report artifact, like rule.googletest.run's (CXX-007).",
+    "A rust.test job whose cargo test exits with a non-zero status fails; the build's error names the task instance, the package and each failed test. The build failure policy applies (ENGINE-003).",
+    "The fingerprint of a rust.test job covers its packages' files and those of the workspace's packages they depend on, the params, the rust toolchain's identity and the rust.crates job's fingerprint, so with parallel = true a passing package whose inputs are unchanged is found in the cache and not tested again."
+  ],
+  "invariants": [
+    "IDENT-INV-001",
+    "CACHE-INV-001",
+    "CACHE-INV-002"
+  ],
+  "scenarios": [
+    "RUST-002-S01",
+    "RUST-002-S02",
+    "RUST-002-S03",
+    "RUST-002-S04",
+    "RUST-002-S05"
+  ],
+  "contracts": [],
+  "decisions": [
+    "ADR-0004"
+  ],
+  "verification": {
+    "required": [
+      "acceptance",
+      "unit",
+      "integration"
+    ],
+    "notes": "Tests need rustc and cargo and skip with a message without them."
+  },
+  "open_questions": []
+}

@@ -95,6 +95,10 @@ First release:
     test into a JUnit report, modules fetched by Jolt and checked against
     go.sum, a Go toolchain named by configurations like the C/C++ one, and
     cgo against C/C++ dependencies (GO-001, GO-002, GO-003).
+17. Builtin rules for Rust: binaries built with cargo, tests run into a
+    JUnit report, crates fetched by Jolt and checked against Cargo.lock, a
+    rust toolchain named by configurations, and build scripts that compile
+    against C/C++ dependencies (RUST-001, RUST-002, RUST-003).
 
 ## Out of scope
 
@@ -121,7 +125,7 @@ These are intended, but out of scope for the first release. Each needs its
 own requirements before it is built; do not build them on speculation.
 
 - **Builtin rules beyond C/C++, CMake and Meson.** For example autotools,
-  Rust, Node.js and Python.
+  Node.js and Python.
 - **A package library.** Prebuilt or buildable packages such as zlib, OpenSSL
   and LLVM.
 - **Toolchain provisioning.** Fetching and pinning gcc and clang from

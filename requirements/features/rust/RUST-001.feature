@@ -1,0 +1,54 @@
+@RUST-001
+Feature: Build a Rust binary with rule.rust.executable
+  As a developer who writes Rust
+  I want Jolt to build my Rust binaries with the configuration's rust toolchain
+  So that they are cached and built on workers like C/C++ and Go programs
+
+  Background:
+    Given the configuration "linux-amd64" has toolchain = ["gcc", "rust"]
+    And "tool/Cargo.toml" declares the package "tool" with the binary "tool"
+    And "tool/jolt.build" contains:
+      """
+      task tool {
+        use rule.rust.executable
+      }
+      """
+
+  @RUST-001-S01
+  Scenario: A Rust binary is built and published as the task's program
+    When the user runs "jolt build tool"
+    Then one rust.build job runs cargo build --release --offline --locked --target x86_64-unknown-linux-gnu --bin tool
+    And the bin artifact of "tool" holds the program "tool" as its program (DSL-008)
+
+  @RUST-001-S02
+  Scenario: Editing a Rust source builds the binary again
+    Given "jolt build tool" succeeded
+    When the user edits "tool/src/main.rs" and runs "jolt build tool"
+    Then the rust.build job runs again, and the rust.crates job is found in the cache
+
+  @RUST-001-S03
+  Scenario: A toolchain definition sets the target
+    Given "rules/toolchains.rules" defines toolchain rust-musl : rust { target = "x86_64-unknown-linux-musl" } (DSL-023)
+    And the configuration "linux-amd64" has toolchain = ["gcc", "rust-musl"]
+    When the user runs "jolt build tool"
+    Then cargo build runs with --target x86_64-unknown-linux-musl
+
+  @RUST-001-S04
+  Scenario: A build script compiles C against a dependency
+    Given the task "crc" builds a static C library with rule.cxx.library and exports its headers
+    And "tool" requires "crc", sets rust.cc = true, and "tool/build.rs" compiles "shim.c" including "crc.h" with the cc crate
+    When the user runs "jolt build tool"
+    Then the rust.build job runs with CC from the gcc toolchain, -I the headers of "crc", and links the archive of "crc"
+    And the binary runs and calls the C function
+
+  @RUST-001-S05
+  Scenario: A build script has no network
+    Given "tool/build.rs" tries to connect to example.com
+    When the user runs "jolt build tool"
+    Then the rust.build job fails and its output shows the build script couldn't reach the network
+
+  @RUST-001-S06
+  Scenario: A configuration without a rust toolchain can't build Rust
+    Given the configuration "linux-amd64" has toolchain = "gcc"
+    When the user runs "jolt build tool"
+    Then the build fails with an evaluation error naming "tool", rule.rust.executable and the configuration "linux-amd64", saying it names no rust toolchain

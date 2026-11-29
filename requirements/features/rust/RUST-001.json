@@ -1,0 +1,48 @@
+{
+  "id": "RUST-001",
+  "title": "Build a Rust binary with rule.rust.executable, with the configuration's rust toolchain",
+  "type": "functional",
+  "priority": "medium",
+  "status": "approved",
+  "intent": "Developers who write Rust get their binaries built by Jolt with the configuration's rust toolchain, cached and distributed like C/C++ and Go programs, with build scripts that may compile against C/C++ dependencies.",
+  "preconditions": [
+    "A task uses rule.rust.executable (DSL-008), and its configuration names a rust toolchain (DSL-005, DSL-023)."
+  ],
+  "rules": [
+    "Jolt ships the builtin toolchain rust (DSL-023): rustc and cargo found on PATH, or through the build's Nix environment (DIST-005), identified by rustc's version and host triple, the target, and the contents of the toolchain's sysroot (or its store path names, CXX-005). A rust toolchain definition may set version and target (a Rust target triple). Without target, the target follows the configuration's os and arch: x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu, x86_64-apple-darwin, aarch64-apple-darwin, x86_64-pc-windows-msvc or aarch64-pc-windows-msvc. A target whose standard library the toolchain doesn't have fails the job, naming the toolchain and the target. Workers report rust toolchains as they do C/C++ and go (DIST-002).",
+    "rule.rust.executable is a builtin rule shipped with Jolt, in the family rust (DSL-008). It declares workspace (path, default \".\"), the directory of the Cargo workspace (Cargo.toml and Cargo.lock); package (string, default \"\"), the package to build when the workspace has several; bin (string, default the package's single binary), the binary target; features (list<string>, default []); profile (string, default \"release\"); and cc (bool, default false).",
+    "It declares one job of the primitive job kind rust.build, which runs cargo build --offline --locked --profile <profile> --target <target> -p <package> --bin <bin> --features <features>, with CARGO_HOME and CARGO_TARGET_DIR in the job's temp directory, the crates of RUST-003 as a source replacement for crates.io, and --remap-path-prefix in RUSTFLAGS so that paths of the stage don't reach the binary. Its inputs are Cargo.toml and Cargo.lock of the workspace, and every file below the directories of the workspace's packages, as declared inputs (SANDBOX-001). Build scripts (build.rs) and procedural macros run inside the job's sandbox, without network.",
+    "The job publishes the bin artifact (DSL-008, DSL-009) with the binary as its program, so other tasks can use it as a tool.",
+    "With cc = true the job also gets CC, CXX and AR from the configuration's C/C++ toolchain, CFLAGS and CXXFLAGS with the incpaths and defines of its dependencies' headers artifacts, and RUSTFLAGS with -L and -l for its dependencies' archives, shared libraries and libs and the system libraries its task instance sees (DSL-009, DSL-018). cc = true in a configuration without a C/C++ toolchain is an evaluation error naming the task and the configuration.",
+    "A task that uses rule.rust.executable in a configuration whose toolchain names no rust is an evaluation error naming the task, the rule and the configuration.",
+    "The fingerprint of a rust.build job covers its declared inputs, the params, the target, the rust toolchain's identity (IDENT-001), with cc also the C/C++ toolchain's identity and the dependency artifacts it reads, and the fingerprint of the rust.crates job (RUST-003)."
+  ],
+  "invariants": [
+    "IDENT-INV-001",
+    "CACHE-INV-001",
+    "CACHE-INV-002"
+  ],
+  "scenarios": [
+    "RUST-001-S01",
+    "RUST-001-S02",
+    "RUST-001-S03",
+    "RUST-001-S04",
+    "RUST-001-S05",
+    "RUST-001-S06"
+  ],
+  "contracts": [
+    "contracts/scheduler.proto#Workers.Work"
+  ],
+  "decisions": [
+    "ADR-0004"
+  ],
+  "verification": {
+    "required": [
+      "acceptance",
+      "unit",
+      "integration"
+    ],
+    "notes": "Tests need rustc and cargo on the test machine (or in the Nix shell) and skip with a message without them."
+  },
+  "open_questions": []
+}

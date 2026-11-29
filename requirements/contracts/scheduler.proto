@@ -185,7 +185,7 @@ message StorePath {
 message ToolchainRequest {
   string configuration = 1;  // the configuration that names it (DSL-005)
   Platform platform = 2;     // its execution platform
-  string kind = 3;           // gcc, clang, msvc or go (GO-001)
+  string kind = 3;           // gcc, clang, msvc, go (GO-001) or rust (RUST-001)
   string version = 4;        // the version of the configuration's toolchain definition, empty if unset (DSL-023)
 }
 
@@ -460,7 +460,7 @@ message RegisterWorker {
 }
 
 message OfferedToolchain {
-  string kind = 1;     // gcc, clang, msvc or go (GO-001)
+  string kind = 1;     // gcc, clang, msvc, go (GO-001) or rust (RUST-001)
   string version = 2;  // as the driver reports it
   string path = 3;     // the driver's path, as DIST-002 prints it
   bytes identity = 4;  // IDENT-001
