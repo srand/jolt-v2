@@ -726,7 +726,13 @@ message JobInfluences {
   string salt = 16;                        // ENGINE-008
   bytes taint = 17;                        // ENGINE-007; published under it with --remote
   repeated ResolvedIdentity system_programs = 18;  // CMAKE-001
-  repeated ResolvedIdentity syslibs = 19;          // DSL-018 for a link job; PKGCONFIG-002 for a compile, cmake or meson job too
+  // The system libraries (DSL-018, PKGCONFIG-002): for a link, the files
+  // its syslibs' libs resolve to, and each pkg-config module's libs and the
+  // files its -l names resolve to; for a compile, each pkg-config module's
+  // name, version and cflags and the files of the include directories they
+  // name that aren't the toolchain's; for the jobs of rule.cmake and
+  // rule.meson, both of each pkg-config module.
+  repeated ResolvedIdentity syslibs = 19;
 }
 
 // What staging and running need beyond the influences.

@@ -122,17 +122,6 @@ rule count {
 }
 )";
 
-// The gaps of the contract that need the user's decision (see DIST-001 and
-// DIST-002 in requirements/verification/traceability.yaml).
-const char* producerGap =
-    "contract gap: a compile's generated candidate header (IDENT-002), and a depfile edge's candidate set (CMAKE-002), name the "
-    "producing job by the client's job id, which is part of the base fingerprint, and nothing in JobDescription maps a job id to "
-    "the fingerprint a worker knows the producer by";
-const char* stagedByNameGap =
-    "contract gap: a dependency's workspace files staged by name (CXX-001's deps/<config>/<task>/<artifact>/<path>, such as a "
-    "library's exported headers) have no field in JobExecution, so the worker leaves them at their workspace paths and the "
-    "compiler sees other include paths than on the client, which end up in the debug information";
-
 class ClusterTest : public ::testing::Test {
 protected:
     fs::path base, ws;
@@ -431,7 +420,9 @@ TEST_F(ClusterTest, DIST001_ACxxLibraryAndExecutableWithHeaders) {
     write("lib/src/b.cpp", "#include \"lib.h\"\nint b() { return 2; }\n");
     write("app/jolt.build", "task app {\n  use rule.cxx.executable\n  requires    = [lib]\n  cxx.sources = [\"main.cpp\"]\n}\n");
     write("app/main.cpp", "#include <cstdio>\n#include \"lib.h\"\nint main() { std::printf(\"%d\\n\", a() + b()); }\n");
-    compare({"app"}, 2, {.error = {}, .differing = {"linux-amd64-gcc/app/bin/app"}, .reason = stagedByNameGap});
+    // The library's headers are staged by name on the worker too
+    // (JobExecution.staged_by_name): the same -I paths, the same binary.
+    compare({"app"}, 2);
     EXPECT_EQ(jolt::ident::Output({(ws / ".jolt/out/linux-amd64-gcc/app/bin/app").string()}).value_or(""), "42\n");
 }
 
@@ -457,7 +448,9 @@ rule gen {
     write("gen/gen.h.in", "#pragma once\nconstexpr int generated = 7;\n");
     write("user/jolt.build", "task user {\n  use rule.cxx.executable\n  requires    = [gen]\n  cxx.sources = [\"u.cpp\"]\n}\n");
     write("user/u.cpp", "#include \"gen.h\"\nint main() { return generated - 7; }\n");
-    compare({"user"}, 1, {.error = "names a producing job the worker can't map", .differing = {}, .reason = producerGap});
+    // The candidate header "<job id>:gen/gen.h" names gen's job by the
+    // client's job id, which JobDescription.producers maps.
+    compare({"user"});
 }
 
 TEST_F(ClusterTest, DSL008_AToolBuiltByATaskRunsInAnotherTasksJobs) {
@@ -581,8 +574,9 @@ install(EXPORT miniTargets FILE miniConfig.cmake DESTINATION lib/cmake/mini)
 )");
     write("mini/src/mini.h", "#pragma once\nconst char* mini_greeting(void);\n");
     write("mini/src/mini.c", "#include \"mini.h\"\nconst char* mini_greeting(void) { return \"hi\"; }\n");
-    compare({"mini"}, 1, {.error = "fingerprint mismatch on worker w1: candidate ", .differing = {}, .reason = producerGap});
-    if (IsSkipped()) return;
+    // A depfile edge's candidate summary hashes keys that name the
+    // configure job by the client's job id (JobDescription.producers).
+    compare({"mini"});
     EXPECT_TRUE(fs::exists(ws / ".jolt/out/linux-amd64-gcc/mini/archive/install/lib/libmini.a"));
 }
 
@@ -618,7 +612,7 @@ int main(int argc, char** argv) {
 )");
     // The report has times in it, which differ from run to run.
     volatileSuffixes = {".xml"};
-    compare({"unittests"}, 1, {.error = {}, .differing = {"linux-amd64-gcc/lib.tests/bin/lib.tests"}, .reason = stagedByNameGap});
+    compare({"unittests"});
     EXPECT_TRUE(contains(readFile(ws / ".jolt/out/linux-amd64-gcc/unittests/report/lib.tests.xml"), "tests=\"1\" failures=\"0\""));
 }
 
@@ -663,11 +657,43 @@ rule greet {
 }
 )");
     write("hello/jolt.build", "task hello {\n  use rule.greet\n}\n");
-    compare({"hello"}, 1,
-            {.error = "hello@linux-amd64-gcc job msg.txt: the command exited", .differing = {},
-             .reason = "contract gap: a host program's definition (its dirs, DSL-015) isn't in JobDescription, so the worker finds "
-                       "a workspace's host program by name only and its dirs aren't readable in the job's sandbox (builtin host "
-                       "programs, such as cmake, use Jolt's own definitions)"});
-    if (IsSkipped()) return;
+    // Its dirs, as the client evaluated them, are in the description
+    // (JobExecution.host_programs), and resolved beside the program the
+    // worker finds on its PATH.
+    compare({"hello"});
     EXPECT_EQ(readFile(ws / ".jolt/out/linux-amd64-gcc/hello/out/msg.txt"), "from the data directory\n");
+}
+
+TEST_F(ClusterTest, PKGCONFIG002_ACompileAndLinkWithAPkgConfigSyslib) {
+    // A library of the machine described by a pkg-config module, found
+    // through PKG_CONFIG_PATH by the client and by the worker (which share
+    // this process's environment): the worker resolves the module itself
+    // and gives the compile its cflags and the link its libs
+    // (JobExecution.syslibs with pkgconfig).
+    auto ar = jolt::testing::OnPath("ar");
+    if (!ar) GTEST_SKIP() << "ar isn't on PATH";
+    fs::path machine = base / "machine";
+    fs::create_directories(machine / "include" / "greet");
+    fs::create_directories(machine / "lib" / "pkgconfig");
+    std::ofstream(machine / "include" / "greet" / "greet.h") << "#pragma once\nint greet_answer(void);\n";
+    std::ofstream(machine / "greet.c") << "int greet_answer(void) { return 42; }\n";
+    ASSERT_TRUE(jolt::ident::Output({gcc.string(), "-c", "-o", (machine / "greet.o").string(), (machine / "greet.c").string()}));
+    ASSERT_TRUE(jolt::ident::Output({ar->string(), "rcs", (machine / "lib" / "libgreet.a").string(), (machine / "greet.o").string()}));
+    std::ofstream(machine / "lib" / "pkgconfig" / "greet.pc")
+        << "prefix=" << machine.string() << "\nlibdir=${prefix}/lib\nincludedir=${prefix}/include\n\nName: greet\nDescription: greet for tests\n"
+        << "Version: 1.2.3\nLibs: -L${libdir} -lgreet\nCflags: -I${includedir}/greet\n";
+    const char* old = std::getenv("PKG_CONFIG_PATH");
+    struct Restore {
+        std::optional<std::string> v;
+        ~Restore() {
+            if (v) ::setenv("PKG_CONFIG_PATH", v->c_str(), 1);
+            else ::unsetenv("PKG_CONFIG_PATH");
+        }
+    } restore{old ? std::optional<std::string>(old) : std::nullopt};
+    ::setenv("PKG_CONFIG_PATH", (machine / "lib" / "pkgconfig").string().c_str(), 1);
+    write("build/rules/system.rules", "syslib greet {\n  pkgconfig = \"greet\"\n}\n");
+    write("app/jolt.build", "task app {\n  use rule.cxx.executable\n  requires    = [syslib.greet]\n  cxx.sources = [\"main.cpp\"]\n}\n");
+    write("app/main.cpp", "#include <cstdio>\nextern \"C\" {\n#include <greet.h>\n}\nint main() { std::printf(\"%d\\n\", greet_answer()); }\n");
+    compare({"app"});
+    EXPECT_EQ(jolt::ident::Output({(ws / ".jolt/out/linux-amd64-gcc/app/bin/app").string()}).value_or(""), "42\n");
 }

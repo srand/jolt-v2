@@ -221,6 +221,13 @@ public:
     // googletest.test jobs of a googletest.list job (CXX-008).
     std::variant<std::vector<cmake::native::CreatedJob>, std::string> Created(const RunRequest& req, const ident::Digest& fp);
 
+    // The dirs of a host program, as its definition gives them for the
+    // configuration (DSL-015): switch applied (DSL-013), and entries as
+    // written, absolute or relative to the program's directory with *
+    // patterns; empty for a builtin host program (JobExecution.host_programs,
+    // DIST-001). An error names the definition's location.
+    std::variant<std::vector<std::string>, std::string> HostDirs(const std::string& workspace, const std::string& name, const dsl::Config& c);
+
     // Files hashed in this build, not found in the digest index.
     std::size_t FilesHashed() const { return index_.Hashed(); }
 

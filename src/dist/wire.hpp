@@ -33,6 +33,25 @@ struct DependencyArtifact {
     bool operator==(const DependencyArtifact&) const = default;
 };
 
+// A host program its commands may use (JobExecution.host_programs,
+// DSL-015): its dirs as the client evaluated its definition, with switch
+// applied (DSL-013) and entries as written; empty for a builtin host
+// program, whose definition the worker has.
+struct HostProgram {
+    std::string name;
+    std::vector<std::string> dirs;
+    bool operator==(const HostProgram&) const = default;
+};
+
+// A workspace file or directory of a dependency artifact that is staged by
+// name (JobExecution.staged_by_name, CXX-001): at its workspace path in the
+// input tree, and also at deps/<staged_at>.
+struct StagedByName {
+    std::string workspace_path;
+    std::string staged_at;  // <config>/<task>/<artifact>/<path>
+    bool operator==(const StagedByName&) const = default;
+};
+
 // What staging and running a job need beyond its influences
 // (JobExecution): the parts of the client's RunRequest and DeclaredJob that
 // fingerprints don't cover.
@@ -41,7 +60,7 @@ struct Execution {
     std::vector<DependencyArtifact> dependencies;
     std::string task_dir;        // CXX-001
     std::vector<std::pair<std::string, std::size_t>> steps;  // CMAKE-001
-    std::vector<std::string> hosts;                          // DSL-015
+    std::vector<HostProgram> host_programs;                  // DSL-015
     std::vector<std::string> tools;                          // DSL-008
     std::map<std::string, engine::ToolFiles> tool_files;
     std::map<std::string, dsl::Value> fields;  // a primitive's (CXX-004)
@@ -49,7 +68,13 @@ struct Execution {
     dsl::Resources resources;                  // DSL-014
     std::optional<engine::TaskToolchain> task_toolchain;  // DSL-016
     std::vector<engine::ExportedEnv> exported_env;        // DSL-016
-    std::map<std::string, std::vector<std::string>> syslibs;  // DSL-018
+    // The system libraries the job's task instance sees (DSL-018,
+    // PKGCONFIG-002): those with libs, for a link, and those described by a
+    // pkg-config module, by name, for the jobs of a kind that
+    // UsesSyslibModules.
+    std::map<std::string, std::vector<std::string>> syslibs;
+    std::map<std::string, std::string> syslib_modules;
+    std::vector<StagedByName> staged_by_name;  // CXX-001
 };
 
 // A JobDescription as the engine sees it.
@@ -62,11 +87,23 @@ struct Description {
     bool is_compile = false;
     ident::JobInfluences influences;
     Execution execution;
+    // The producing jobs its influences name by client job id (IDENT-002,
+    // CMAKE-002), with their fingerprints (JobDescription.producers).
+    std::map<std::string, ident::Digest> producers;
 };
 
 // The execution part of what the client's executor receives for a job;
-// req.job must be set.
+// req.job must be set. Its host programs' dirs are empty: the client sets
+// them from their definitions (engine::Executor::HostDirs). For a job of an
+// included workspace (DSL-022), its workspace paths are relative to that
+// workspace, as its influences name them.
 Execution ExecutionOf(const engine::RunRequest& req);
+// The producers of req that its influences name by job id: a compile's
+// generated candidate headers ("<job id>:<path>", IDENT-002), the files of
+// a configure job's artifact that a cmake.edge job reads, and the srcdir
+// and configure jobs whose files a depfile edge's candidate summary hashes
+// (CMAKE-002).
+std::map<std::string, ident::Digest> ProducersNamed(const engine::RunRequest& req, const ident::JobInfluences& inf);
 // Sets the parts of a declared job and a run request that an execution
 // describes, for the executor of the worker that runs it.
 void ApplyExecution(const Execution& e, dsl::DeclaredJob& job, engine::RunRequest& req);

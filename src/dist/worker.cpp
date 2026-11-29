@@ -23,6 +23,7 @@
 #include <gopp/sync.hpp>
 #include <gopp/time.hpp>
 
+#include <algorithm>
 #include <atomic>
 #include <format>
 #include <fstream>
@@ -680,7 +681,7 @@ void Worker::runAttempt(ptr<pb::Assign> a, std::string key) {
             if (auto* e = std::get_if<std::string>(&art)) return returned(std::format("staging {} failed: {}", d.name, *e));
             for (const auto& f : std::get<cache::Artifact>(art).files) files.push_back(f.path);
         }
-        StageDependency(wj->req, dep, files);
+        StageDependency(*wj, dep, files);
     }
     stats.Ms = millis(std::chrono::steady_clock::now() - staging);
     heldChanged();
@@ -691,17 +692,19 @@ void Worker::runAttempt(ptr<pb::Assign> a, std::string key) {
     gopp::sync::Mutex printMu;
     engine::Executor exec(
         ws, *local_, *cpus_,
-        [](const std::string&, const std::string& name) -> std::optional<dsl::HostDef> {
+        [&d](const std::string&, const std::string& name) -> std::optional<dsl::HostDef> {
             // The builtin host programs, such as cmake, by Jolt's own
             // definitions, which no workspace may define again (DSL-015,
-            // CMAKE-001). Others are found on the worker's PATH by name:
-            // their definitions' dirs and interpreters aren't in the
-            // description.
+            // CMAKE-001). Others are found on the worker's PATH by name,
+            // with the dirs the client evaluated (JobExecution.host_programs).
             if (const dsl::HostDef* b = BuiltinHost(name)) return *b;
-            static const dsl::Stmt empty{};
+            const auto& hp = d.execution.host_programs;
+            auto it = std::find_if(hp.begin(), hp.end(), [&](const HostProgram& h) { return h.name == name; });
+            if (it == hp.end()) return std::nullopt;
             dsl::HostDef h;
             h.name = name;
-            h.stmt = &empty;
+            h.file = "<description>";
+            h.evaluated_dirs = it->dirs;
             return h;
         },
         [&](const std::string& line) {

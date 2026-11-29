@@ -39,6 +39,10 @@ struct HostDef {
     Pos pos;
     const Stmt* stmt = nullptr;
     std::shared_ptr<const File> ast;
+    // Its dirs as a client evaluated them, with switch applied and entries
+    // as written, for the worker that runs a cluster job (DSL-015, DIST-001);
+    // stmt isn't evaluated then.
+    std::optional<std::vector<std::string>> evaluated_dirs;
 };
 
 // A system library definition (DSL-018): syslib <name> { libs = [...] },

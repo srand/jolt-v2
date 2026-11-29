@@ -659,6 +659,39 @@ TEST_F(WorkerTest, ADR0006_AFingerprintMismatchFailsTheJobNamingTheInfluence) {
     EXPECT_FALSE(sharedHas(job.fingerprint));
 }
 
+// A host program's dirs, as the client evaluated them
+// (JobExecution.host_programs), are resolved on the worker beside the
+// program it finds on its PATH: a directory that isn't there, or a pattern
+// that matches none, fails the job naming it and the machine (DSL-015).
+TEST_F(WorkerTest, DSL015_AHostProgramsDirThatTheWorkerDoesntHaveFailsTheJob) {
+    identify();
+    startScheduler();
+    jolt::cli::WorkerCliOptions o;
+    o.path = "";
+    startWorker(gccToolchain() + "  id = \"w1\"\n", o);
+    write("lib/in.txt", "hello\n");
+    std::uint64_t n = 0;
+    // One build each: a failed job stops its build.
+    for (const std::string& entry : {std::string("../no-such-dir"), std::string("../no-such-*")}) {
+        BuildClient c(schedAddr, ciToken);
+        c.open(buildId(static_cast<char>('h' + n)));
+        c.identity();
+        auto job = describe(std::format("lib job out{}.txt", n), {"lib/in.txt"},
+                            {txt("jolttest"), txt("__jolt-test"), txt("copy"), wsPath("lib/in.txt"), outFile(std::format("out{}.txt", n))},
+                            {std::format("out{}.txt", n)});
+        ASSERT_EQ(job.desc.Execution->HostPrograms.size(), 1u);
+        job.desc.Execution->HostPrograms[0]->Dirs = gopp::append(gopp::slice<gopp::string>{}, gopp::string(entry));
+        c.submit(++n, job.desc);
+        auto f = c.finished(n);
+        ASSERT_TRUE(f);
+        EXPECT_EQ(f->State, pb::JobState::FAILED);
+        std::string err(f->Error.view());
+        EXPECT_TRUE(contains(err, entry.substr(3))) << err;
+        EXPECT_TRUE(contains(err, "of host.jolttest")) << err;
+        EXPECT_TRUE(contains(err, entry.ends_with("*") ? "no directory matches" : "doesn't exist on ")) << err;
+    }
+}
+
 // A job that reads another's artifact: staged on the same worker from its
 // local copy, its input from the dependency's tree (DIST-003, DIST-001).
 TEST_F(WorkerTest, DIST003_ADependentJobReadsItsDependencysArtifact) {

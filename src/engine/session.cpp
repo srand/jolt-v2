@@ -944,6 +944,14 @@ private:
         desc.fingerprint = r.base ? *r.base : r.fingerprint;
         desc.influences = *r.influences;
         desc.execution = dist::ExecutionOf(req);
+        // Its host programs' dirs, as their definitions give them (DSL-015).
+        for (auto& h : desc.execution.host_programs) {
+            auto dirs = executor_->HostDirs(req.workspace, h.name, *req.config);
+            if (auto* e = std::get_if<std::string>(&dirs)) return std::format("{}: {}", req.name, *e);
+            h.dirs = std::get<std::vector<std::string>>(std::move(dirs));
+        }
+        // The producers its influences name by job id (IDENT-002, CMAKE-002).
+        desc.producers = dist::ProducersNamed(req, desc.influences);
 
         // Its input tree: the workspace files it declares, at the paths its
         // influences name them by (DIST-003).
@@ -1930,6 +1938,18 @@ private:
                 else inputs.push_back(in);
             }
             reader->inputs = std::move(inputs);
+            // So do its fields, such as cmake.install's imported, which name
+            // no job that isn't one of its producers then: a worker stages
+            // what a description's values name (DIST-001).
+            for (auto& [name, v] : reader->fields) {
+                if (v.kind != dsl::Value::Kind::list) continue;
+                std::vector<dsl::Value> items;
+                for (const auto& item : v.items) {
+                    if (item.producer == id) items.insert(items.end(), outputs.begin(), outputs.end());
+                    else items.push_back(item);
+                }
+                v.items = std::move(items);
+            }
             o.job = std::move(reader);
             o.producers.erase(id);
             o.producers.insert(ids.begin(), ids.end());

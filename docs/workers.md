@@ -97,20 +97,21 @@ workers register again on their own. A worker whose Jolt uses another
 fingerprint format version than the scheduler is refused and exits with an
 error naming both versions.
 
+## What a job finds on the worker
+
+A host program of your workspace is found on the worker's `PATH`, and the
+`dirs` of its definition, as your machine evaluated them, are resolved
+beside the program the worker found: each must exist on the worker too, or
+the job fails naming the directory and the worker. Jolt's own host programs
+(`cmake`, `ninja`, `make`, `meson`) use Jolt's definitions.
+
+A system library described by a pkg-config module is resolved on the
+worker by Jolt's pkg-config, from the worker's `PKG_CONFIG_PATH` and its
+toolchain's directories. Its version, flags and files must be those your
+machine found, or the job fails with a fingerprint mismatch that names
+them.
+
 ## Not yet
 
 Workers don't prepare Nix environments yet (exported Nix shells of remote
 builds): such jobs are handed back to the scheduler.
-
-Some jobs don't run on a worker as they do on your machine yet, until the
-job description that the client sends can say more:
-
-- A compile that reads a header another job generates, and the edge jobs of
-  `rule.cmake` without `cmake.opaque`, fail on the worker: it can't tell
-  which job produced the generated files they list.
-- A host program of your workspace is found on the worker's `PATH` by name,
-  without the `dirs` of its definition. Jolt's own host programs (`cmake`,
-  `ninja`, `make`, `meson`) are complete.
-- A library's headers that are files of the workspace are seen at their
-  workspace paths rather than under `deps/`, so the debug information of
-  objects built on a worker names other include directories.

@@ -6,14 +6,15 @@
 // (CACHE-INV-004).
 //
 // Producers: the description names producing jobs by fingerprint
-// (GeneratedInput, Arg, DependencyArtifact), and the executor by job id;
-// the worker names each producer by the hex of its fingerprint. Values of
-// the job's execution (tool files, exported environment, a task's
-// toolchain, a primitive's fields) and a compile's generated candidate
-// headers name producers by the client's job id, which the description
-// doesn't map to a fingerprint (see the open question in
-// requirements/verification/traceability.yaml, DIST-002): a job that names
-// a producer the worker can't map fails with an error naming it.
+// (GeneratedInput, Arg, DependencyArtifact, and the hex of a fingerprint in
+// the values of its execution), and the executor by job id. A compile's
+// generated candidate headers ("<job id>:<path>", IDENT-002) and a
+// cmake.edge job's candidates (CMAKE-002) name them by the client's job
+// id, which JobDescription.producers maps to a fingerprint: the worker
+// names each producer by that job id, so that those keys and the
+// fingerprints are the client's, and producers the map doesn't name by the
+// hex of their fingerprints. A job that names a producer the worker can't
+// map fails with an error naming it.
 #pragma once
 
 #include "dist/wire.hpp"
@@ -21,6 +22,7 @@
 #include "dsl/rules.hpp"
 #include "engine/execute.hpp"
 
+#include <map>
 #include <memory>
 #include <string>
 #include <variant>
@@ -31,6 +33,12 @@ struct WorkerJob {
     dsl::DeclaredJob job;
     dsl::Config config;
     engine::RunRequest req;  // req.job and req.config point at job and config
+    // The client's job id of a producer, by the hex of its fingerprint,
+    // where JobDescription.producers names exactly one.
+    std::map<std::string, std::string> names;
+    // The name of the producer of fingerprint fp in req: its job id, or the
+    // hex of fp, which is then added to req.producers.
+    std::string Producer(const ident::Digest& fp);
 };
 
 // The job of a description, run with the installed toolchain of kind
@@ -44,6 +52,6 @@ std::variant<std::unique_ptr<WorkerJob>, std::string> PrepareJob(const Descripti
 // per location where its files are staged by name
 // (deps/<config>/<task>/<artifact>, CXX-001), at which each of its files
 // is staged, by StagedKey of the producer and the file's path.
-void StageDependency(engine::RunRequest& req, const DependencyArtifact& dep, const std::vector<std::string>& files);
+void StageDependency(WorkerJob& w, const DependencyArtifact& dep, const std::vector<std::string>& files);
 
 }  // namespace jolt::dist

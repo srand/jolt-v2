@@ -167,6 +167,55 @@ std::variant<Executor::Toolchain, std::string> Executor::discoverToolchain(const
     return result;
 }
 
+namespace {
+
+// A dirs entry that is absolute, or relative to the program's directory.
+bool besideExecutable(const std::string& entry) { return entry.starts_with("./") || entry.starts_with("../"); }
+
+// The dirs entries of a host program's definition for a configuration
+// (DSL-015), switch applied (DSL-013).
+std::variant<std::vector<std::string>, std::string> hostDirEntries(const dsl::HostDef& def, const dsl::Config& c) {
+    std::vector<std::string> out;
+    if (!def.stmt || !def.stmt->body) return out;
+    dsl::EvalContext ctx(def.file);
+    ctx.config = &c;
+    std::function<std::optional<std::string>(const std::vector<dsl::Stmt>&)> walk = [&](const std::vector<dsl::Stmt>& stmts) -> std::optional<std::string> {
+        for (const auto& s : stmts) {
+            if (s.kind == dsl::Stmt::Kind::assign && s.target.size() == 1 && s.target[0] == "dirs") {
+                auto v = dsl::Evaluate(*s.value, dsl::Scope(), ctx, dsl::ValueType::ListOf(dsl::ValueType::Of(dsl::ValueType::Kind::string)));
+                if (auto* e = std::get_if<dsl::EvalError>(&v)) return e->String();
+                for (const auto& d : std::get<dsl::Value>(v).items) {
+                    std::string entry = d.Plain();
+                    if (!fs::path(entry).is_absolute() && !besideExecutable(entry)) {
+                        return std::format("{}:{}:{}: \"{}\" isn't an absolute directory, or one relative to the program's, as \"../share\"", def.file,
+                                           s.value->pos.line, s.value->pos.col, entry);
+                    }
+                    out.push_back(entry);
+                }
+            } else if (s.kind == dsl::Stmt::Kind::switch_) {
+                auto m = dsl::MatchSwitch(s, dsl::Scope(), ctx);  // DSL-013
+                if (auto* e = std::get_if<dsl::EvalError>(&m)) return e->String();
+                if (const dsl::Body* b = std::get<const dsl::Body*>(m)) {
+                    if (auto e = walk(b->stmts)) return e;
+                }
+            }
+        }
+        return std::nullopt;
+    };
+    if (auto e = walk(def.stmt->body->stmts)) return *e;
+    return out;
+}
+
+}  // namespace
+
+std::variant<std::vector<std::string>, std::string> Executor::HostDirs(const std::string& workspace, const std::string& name, const dsl::Config& c) {
+    auto def = hosts_(workspace, name);
+    if (!def) return std::format("there is no host program named \"host.{}\"", name);
+    if (def->file.starts_with("<builtin>/")) return std::vector<std::string>{};  // the worker has its definition
+    if (def->evaluated_dirs) return *def->evaluated_dirs;
+    return hostDirEntries(*def, c);
+}
+
 std::variant<Executor::Host, std::string> Executor::host(const std::string& workspace, const std::string& name, const dsl::Config& c) {
     auto def = hosts_(workspace, name);
     if (!def) return std::format("there is no host program named \"host.{}\"", name);
@@ -181,51 +230,40 @@ std::variant<Executor::Host, std::string> Executor::host(const std::string& work
     auto hash = index_.Hash(h.exe);
     if (!hash) return std::format("{}: can't read the host program", h.exe.string());
     h.hash = *hash;
-    // Its dirs, which may depend on the configuration (DSL-015).
-    if (def->stmt->body) {
-        dsl::EvalContext ctx(def->file);
-        ctx.config = &c;
-        std::function<std::optional<std::string>(const std::vector<dsl::Stmt>&)> walk = [&](const std::vector<dsl::Stmt>& stmts) -> std::optional<std::string> {
-            for (const auto& s : stmts) {
-                if (s.kind == dsl::Stmt::Kind::assign && s.target.size() == 1 && s.target[0] == "dirs") {
-                    auto v = dsl::Evaluate(*s.value, dsl::Scope(), ctx, dsl::ValueType::ListOf(dsl::ValueType::Of(dsl::ValueType::Kind::string)));
-                    if (auto* e = std::get_if<dsl::EvalError>(&v)) return e->String();
-                    for (const auto& d : std::get<dsl::Value>(v).items) {
-                        std::string entry = d.Plain();
-                        fs::path dir = entry;
-                        bool besideExe = entry.starts_with("./") || entry.starts_with("../");
-                        if (!dir.is_absolute() && !besideExe) {
-                            return std::format("{}:{}:{}: \"{}\" isn't an absolute directory, or one relative to the program's, as \"../share\"",
-                                               def->file, s.value->pos.line, s.value->pos.col, entry);
-                        }
-                        // Relative to the directory of the file the program
-                        // resolves to; the last part may hold * (DSL-015).
-                        if (besideExe) dir = (fs::canonical(h.exe, ec).parent_path() / entry).lexically_normal();
-                        std::string last = dir.filename().string();
-                        if (last.find('*') != std::string::npos) {
-                            std::vector<fs::path> found;
-                            for (auto it = fs::directory_iterator(dir.parent_path(), ec); !ec && it != fs::directory_iterator(); it.increment(ec)) {
-                                if (it->is_directory(ec) && dsl::GlobMatch(last, it->path().filename().string())) found.push_back(it->path());
-                            }
-                            if (found.empty()) return std::format("no directory matches \"{}\" of host.{} on {}", dir.string(), name, machineName());
-                            std::sort(found.begin(), found.end());
-                            for (auto& f : found) h.dirs.push_back(f);
-                            continue;
-                        }
-                        if (!fs::is_directory(dir, ec)) return std::format("the directory \"{}\" of host.{} doesn't exist on {}", dir.string(), name, machineName());
-                        h.dirs.push_back(dir);
-                    }
-                } else if (s.kind == dsl::Stmt::Kind::switch_) {
-                    auto m = dsl::MatchSwitch(s, dsl::Scope(), ctx);  // DSL-013
-                    if (auto* e = std::get_if<dsl::EvalError>(&m)) return e->String();
-                    if (const dsl::Body* b = std::get<const dsl::Body*>(m)) {
-                        if (auto e = walk(b->stmts)) return e;
-                    }
-                }
+    // Its dirs, which may depend on the configuration (DSL-015): as a
+    // client evaluated them for a cluster job (DIST-001), or from its
+    // definition.
+    std::vector<std::string> entries;
+    if (def->evaluated_dirs) {
+        entries = *def->evaluated_dirs;
+        for (const auto& entry : entries) {
+            if (!fs::path(entry).is_absolute() && !besideExecutable(entry)) {
+                return std::format("the dirs entry \"{}\" of host.{} isn't an absolute directory, or one relative to the program's", entry, name);
             }
-            return std::nullopt;
-        };
-        if (auto e = walk(def->stmt->body->stmts)) return *e;
+        }
+    } else {
+        auto e = hostDirEntries(*def, c);
+        if (auto* err = std::get_if<std::string>(&e)) return *err;
+        entries = std::get<std::vector<std::string>>(std::move(e));
+    }
+    for (const auto& entry : entries) {
+        fs::path dir = entry;
+        // Relative to the directory of the file the program resolves to;
+        // the last part may hold * (DSL-015).
+        if (besideExecutable(entry)) dir = (fs::canonical(h.exe, ec).parent_path() / entry).lexically_normal();
+        std::string last = dir.filename().string();
+        if (last.find('*') != std::string::npos) {
+            std::vector<fs::path> found;
+            for (auto it = fs::directory_iterator(dir.parent_path(), ec); !ec && it != fs::directory_iterator(); it.increment(ec)) {
+                if (it->is_directory(ec) && dsl::GlobMatch(last, it->path().filename().string())) found.push_back(it->path());
+            }
+            if (found.empty()) return std::format("no directory matches \"{}\" of host.{} on {}", dir.string(), name, machineName());
+            std::sort(found.begin(), found.end());
+            for (auto& f : found) h.dirs.push_back(f);
+            continue;
+        }
+        if (!fs::is_directory(dir, ec)) return std::format("the directory \"{}\" of host.{} doesn't exist on {}", dir.string(), name, machineName());
+        h.dirs.push_back(dir);
     }
     // The interpreter its #! line names, which its jobs may read and run,
     // with that interpreter's library directories (MESON-001).

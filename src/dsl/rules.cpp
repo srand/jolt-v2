@@ -49,7 +49,7 @@ std::variant<RuleFile, Error> CollectRules(std::shared_ptr<const File> f) {
             if (name.empty()) return Error{f->path, s.pos, "a rule needs a name: rule <name> { ... }"};
             out.rules.push_back(RuleDef{name, f->path, s.pos, &s, f});
         } else if (s.kind == Stmt::Kind::host) {
-            out.hosts.push_back(HostDef{s.name, f->path, s.pos, &s, f});
+            out.hosts.push_back(HostDef{s.name, f->path, s.pos, &s, f, std::nullopt});
         } else if (s.kind == Stmt::Kind::block && s.keyword == "syslib") {
             SysLibDef d;
             d.name = s.label ? dottedName(*s.label) : std::string();

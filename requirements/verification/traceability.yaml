@@ -259,6 +259,10 @@ requirements:
         ref: tests/acceptance/rules_test.cpp#RulesTest.DSL015
       - kind: acceptance
         ref: tests/acceptance/hosts_test.cpp#HostDirsTest.DSL015
+      - kind: acceptance
+        ref: tests/acceptance/cluster_test.cpp#ClusterTest.DSL015
+      - kind: integration
+        ref: tests/dist/worker_test.cpp#WorkerTest.DSL015
   - id: IDENT-001
     implementation:
       - third_party/blake3
@@ -542,6 +546,10 @@ requirements:
         ref: tests/acceptance/cmake_native_test.cpp#CMakeNativeTest.CMAKE002_S04_AHeaderRecompilesOnlyTheSourcesThatReadIt
       - kind: integration
         ref: tests/cache/shared_store_test.cpp#SharedStoreIDENT002
+      - kind: acceptance
+        ref: tests/acceptance/cluster_test.cpp#ClusterTest.IDENT002
+      - kind: unit
+        ref: tests/dist/wire_test.cpp#WireIDENT002
   - id: DSL-012
     implementation:
       - src/dsl/rules.cpp
@@ -748,11 +756,13 @@ requirements:
   # (tests/acceptance/cluster_test.cpp): each representative workspace (a
   # plain job, a C++ library and executable, a generated header, a tool, a
   # task's toolchain and exported environment, rule.cmake per edge,
-  # rule.googletest.run, a download, a workspace host program with dirs)
-  # is built locally and with --remote, and the artifacts and every job's
-  # fingerprint must agree (ADR-0006); the cases that a gap of the contract
-  # stops are skipped as expected failures, naming the gap (open question
-  # (3) here, and DIST-002's). With --remote the client also discovers
+  # rule.googletest.run, a download, a workspace host program with dirs,
+  # a pkg-config syslib) is built locally and with --remote, and the
+  # artifacts and every job's fingerprint must agree (ADR-0006). The
+  # description carries JobDescription.producers (the producers that
+  # influences name by job id, dist::ProducersNamed), JobExecution's
+  # staged_by_name, host_programs (dirs from engine::Executor::HostDirs)
+  # and syslibs with pkgconfig (PKGCONFIG-002). With --remote the client also discovers
   # its own installed toolchain, for what it resolves itself as for a
   # local build, such as system libraries (rule 11, DSL-018). Still to
   # come: S03, S05, S08, S09, S13 to S17 and S19 to S21 are the
@@ -774,17 +784,20 @@ requirements:
   # configurations are "the build's configurations" whose toolchains are
   # requested at open: the client requests every configuration of the
   # workspace root's jolt.workspace with an installed toolchain, as the
-  # build's configurations aren't all known before discovery. (3) How a
+  # build's configurations aren't all known before discovery. (3) A
   # dependency artifact's files staged by name (CXX-001's
   # deps/<config>/<task>/<artifact>/<path>, RunRequest.staged) reach a
-  # worker: DependencyArtifact.staged_at places a whole artifact, so the
-  # client sends one per producer at deps/<fingerprint> and one per place
-  # its files are staged by name, and workspace files staged by name have no
-  # field: a worker leaves them at their workspace paths, so a compile sees
-  # other include paths than on the client and its artifact differs from a
-  # local build's, under the same fingerprint (ClusterTest.DIST001_* and
-  # CXX007_*). (4) An artifact a job the client runs itself produces (an import)
-  # reaches workers only if the client's token may upload it.
+  # worker as DependencyArtifact.staged_at, one per producer at
+  # deps/<fingerprint> and one per place its files are staged by name, so a
+  # name-staged location gets every file of the artifact; workspace files
+  # staged by name are JobExecution.staged_by_name (decided). (4) An
+  # artifact a job the client runs itself produces (an import) reaches
+  # workers only if the client's token may upload it. (5) JobExecution.syslibs
+  # carries what the job's run request has: the libs syslibs of a link
+  # (DSL-018) and the pkg-config syslibs of a job that UsesSyslibModules
+  # (a link's archive ones, the headers ones otherwise), as the client's
+  # fingerprint covers them; a compile's libs syslibs aren't sent, as they
+  # are in none of its influences.
   - id: DIST-001
     implementation:
       - src/ident/hash.cpp
@@ -855,40 +868,46 @@ requirements:
   # - A toolchain's driver in the list is taken as its C driver, as S02
   #   names "/opt/gcc-14/bin/gcc"; the C++ driver beside it is g++ (clang++)
   #   with the same suffix. Is that right?
-  # - The description names producing jobs by fingerprint in influences and
-  #   DependencyArtifact. The Values of JobExecution (tool files, exported
-  #   environment, a task's toolchain, fields) name them by the hex of
-  #   their fingerprints too (dist::ExecutionOf), which fingerprints don't
-  #   cover; the contract says only "its job". Still open: a compile's
-  #   generated candidate headers (IDENT-002) and a depfile edge's
-  #   candidate set (CMAKE-002) name producers by the client's job id,
-  #   which is part of the base fingerprint, so a worker can't map them to
-  #   the artifacts it stages and fails the job (tested by
-  #   tests/acceptance/cluster_test.cpp, ClusterTest.IDENT002_* and
-  #   CMAKE001_*, skipped as expected failures). Options: count a generated
-  #   candidate by its producer's fingerprint (or its staged path) in the
-  #   base fingerprint, or the contract maps job ids to fingerprints.
+  # - Producers (decided): the description names producing jobs by
+  #   fingerprint in influences and DependencyArtifact, and the Values of
+  #   JobExecution by the hex of their fingerprints (dist::ExecutionOf). A
+  #   compile's generated candidate headers (IDENT-002) and a cmake.edge
+  #   job's candidates (CMAKE-002) name them by the client's job id, which
+  #   JobDescription.producers maps to fingerprints: the worker names each
+  #   producer the map names by that job id (src/dist/worker_job.cpp
+  #   WorkerJob::Producer), renames the execution's values to it, and so
+  #   recomputes the candidate summary, the inputs and the include records
+  #   with the client's keys (ClusterTest.IDENT002_*, CMAKE001_*). Where
+  #   the map names several job ids for one fingerprint, the worker keeps
+  #   naming that producer by its hex. A job that reads the outputs of a
+  #   job that creates jobs (cmake.install's imported, ADR-0004) has the
+  #   created jobs' outputs in its fields as well as in its inputs, so that
+  #   no value of its description names a job that isn't its producer.
   # - Staging by name: the client (src/engine/session.cpp) sends one
   #   DependencyArtifact per producer at staged_at = the hex of its
   #   fingerprint (deps/<fingerprint>) and one per location where its files
   #   are staged by name; the worker stages each of the artifact's files at
-  #   staged_at/<path> (src/dist/worker_job.cpp StageDependency), so a
-  #   name-staged location gets every file of the artifact, not only those
-  #   the client staged there. Workspace files staged by name have no field
-  #   in JobExecution, so a worker can't stage them (the same open question
-  #   as DIST-001's for the client). The worker leaves them at their
-  #   workspace paths: the job succeeds with the same fingerprint, but the
-  #   compiler sees other include paths, which end up in the debug
-  #   information, so the artifact differs from a local build's
-  #   (ClusterTest.DIST001_ACxxLibraryAndExecutableWithHeaders and
-  #   CXX007_*, skipped as expected failures).
-  # - A host program's definition (its dirs, an interpreter) isn't in the
-  #   description. The worker uses Jolt's own definitions of the builtin
-  #   host programs (cmake, ninja, make, meson), which no workspace may
-  #   define again, and finds any other on its PATH by name only, so the
-  #   dirs of a workspace's host program aren't readable in the job's
-  #   sandbox (ClusterTest.DSL015_*, skipped as an expected failure).
-  #   Options: add the resolved dirs (or the definition) to JobExecution.
+  #   staged_at/<path>, and each of its directories at staged_at/<dir>/, as
+  #   an incpath "gen/" names one (src/dist/worker_job.cpp StageDependency),
+  #   so a name-staged location gets every file of the artifact, not only
+  #   those the client staged there. Workspace files staged by name are
+  #   JobExecution.staged_by_name, which the worker stages at deps/<staged_at>
+  #   as well as at their workspace paths in the input tree
+  #   (ClusterTest.DIST001_ACxxLibraryAndExecutableWithHeaders, CXX007_*).
+  # - Host programs (decided): JobExecution.host_programs gives each one's
+  #   dirs as the client evaluated them (engine::Executor::HostDirs), empty
+  #   for a builtin host program (cmake, ninja, make, meson), whose
+  #   definition the worker has. The worker finds the program on its PATH
+  #   and resolves the relative entries beside it, failing the job as
+  #   DSL-015 says for a missing directory or a pattern that matches none
+  #   (ClusterTest.DSL015_*, WorkerTest.DSL015_*). A workspace host program's
+  #   interpreter (RunsThroughInterpreter) is only the builtin meson's.
+  # - Pkg-config syslibs (decided): JobExecution.syslibs with pkgconfig; the
+  #   worker's executor resolves each module with Jolt's pkg-config from
+  #   the worker's PKG_CONFIG_PATH and its toolchain's directories, and the
+  #   fingerprint check compares the identities with influences.syslibs
+  #   (ClusterTest.PKGCONFIG002_*). DIST-005's Nix environment isn't
+  #   prepared yet, so a job that needs it never reaches this.
   # - ENGINE-005's memory threshold is configurable, but engine::CpuSlots
   #   uses 10% of RAM: the worker reports its configured threshold to the
   #   scheduler, which accounts by it, but its local gate is the default.
@@ -1137,8 +1156,11 @@ requirements:
       - src/engine/session.cpp
       - src/engine/execute.hpp
       - src/engine/execute.cpp
+      - src/dist/wire.cpp
     evidence:
       - kind: unit
         ref: tests/pkgconfig/pkgconfig_test.cpp#PcFileTest.PKGCONFIG002
       - kind: acceptance
         ref: tests/acceptance/pkgconfig_test.cpp#PkgConfigSyslibTest.PKGCONFIG002
+      - kind: acceptance
+        ref: tests/acceptance/cluster_test.cpp#ClusterTest.PKGCONFIG002

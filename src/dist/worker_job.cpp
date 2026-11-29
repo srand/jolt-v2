@@ -40,12 +40,19 @@ std::variant<std::unique_ptr<WorkerJob>, std::string> PrepareJob(const Descripti
     engine::RunRequest& req = w->req;
     dsl::DeclaredJob& job = w->job;
 
-    // Producers, by the hex of their fingerprints.
-    auto producer = [&](const ident::Digest& fp) {
-        std::string id = ident::Hex(fp);
+    // Producers: by the client's job id where the description maps it to
+    // the producer's fingerprint (JobDescription.producers), as the
+    // client's influences name them (IDENT-002, CMAKE-002); otherwise by
+    // the hex of their fingerprints.
+    std::map<std::string, std::vector<std::string>> ids;  // by the hex of their fingerprints
+    for (const auto& [id, fp] : d.producers) {
         req.producers.emplace(id, fp);
-        return id;
-    };
+        ids[ident::Hex(fp)].push_back(id);
+    }
+    for (const auto& [hex, named] : ids) {
+        if (named.size() == 1) w->names.emplace(hex, named.front());
+    }
+    auto producer = [&](const ident::Digest& fp) { return w->Producer(fp); };
     for (const auto& g : inf.generated) producer(g.producer);
     for (const auto& a : inf.run) {
         for (const auto& p : a) {
@@ -72,6 +79,40 @@ std::variant<std::unique_ptr<WorkerJob>, std::string> PrepareJob(const Descripti
     job.file = d.task_instance;
     job.outputs = inf.outputs;
     ApplyExecution(d.execution, job, req);
+
+    // Values of the execution name producers by fingerprint: by job id
+    // where the description maps one to it.
+    std::function<void(dsl::Value&)> rename = [&](dsl::Value& v) {
+        auto byId = [&](std::string& p) {
+            if (auto it = w->names.find(p); it != w->names.end()) p = it->second;
+        };
+        if (!v.producer.empty()) byId(v.producer);
+        for (auto& s : v.segments) {
+            if (!s.producer.empty()) byId(s.producer);
+        }
+        for (auto& i : v.items) rename(i);
+        for (auto& [_, e] : v.entries) rename(e);
+    };
+    auto renameEnv = [&](std::vector<engine::ExportedEnv>& env) {
+        for (auto& x : env) {
+            for (auto& v : x.values) rename(v);
+            for (auto& v : x.root_files) rename(v);
+        }
+    };
+    for (auto& [_, tf] : req.tools) {
+        if (tf.program) rename(*tf.program);
+        for (auto& [__, v] : tf.programs) rename(v);
+        for (auto& v : tf.files) rename(v);
+    }
+    renameEnv(req.exported_env);
+    if (req.task_toolchain) {
+        rename(req.task_toolchain->cc);
+        rename(req.task_toolchain->cxx);
+        rename(req.task_toolchain->ar);
+        if (req.task_toolchain->sysroot) rename(*req.task_toolchain->sysroot);
+        renameEnv(req.task_toolchain->env);
+    }
+    for (auto& [_, v] : job.fields) rename(v);
 
     // Every producer a value of the execution names must be one the worker
     // knows.
@@ -116,7 +157,7 @@ std::variant<std::unique_ptr<WorkerJob>, std::string> PrepareJob(const Descripti
         for (const auto& f : x.root_files) exported.insert({f.producer, f.text});
     }
     auto addGenerated = [&](const ident::GeneratedInput& g) {
-        std::string id = ident::Hex(g.producer);
+        std::string id = producer(g.producer);
         if (auto it = exported.find({id, g.path}); it != exported.end()) {
             exported.erase(it);
             return;
@@ -125,10 +166,10 @@ std::variant<std::unique_ptr<WorkerJob>, std::string> PrepareJob(const Descripti
     };
     if (inf.kind == "cxx.compile") {
         if (!inf.inputs.empty()) job.inputs.push_back(dsl::Value::Path(inf.inputs.front().path));
-        else if (!inf.generated.empty()) job.inputs.push_back(dsl::Value::Generated(ident::Hex(inf.generated.front().producer), inf.generated.front().path));
+        else if (!inf.generated.empty()) job.inputs.push_back(dsl::Value::Generated(producer(inf.generated.front().producer), inf.generated.front().path));
         for (const auto& key : inf.candidate_headers) {
             auto colon = key.find(':');
-            if (colon != std::string::npos && req.producers.contains(key.substr(0, colon))) {
+            if (colon != std::string::npos && d.producers.contains(key.substr(0, colon))) {
                 job.inputs.push_back(dsl::Value::Generated(key.substr(0, colon), key.substr(colon + 1)));
             } else if (colon != std::string::npos) {
                 return std::format("{}: the candidate header \"{}\" names a producing job the worker can't map to a fingerprint", d.name, key);
@@ -137,7 +178,16 @@ std::variant<std::unique_ptr<WorkerJob>, std::string> PrepareJob(const Descripti
             }
         }
     } else {
-        for (const auto& f : inf.inputs) job.inputs.push_back(dsl::Value::Path(f.path));
+        // A cmake.edge job's files of the configure job's artifact are
+        // inputs "<job id>:<path>" (CMAKE-002).
+        for (const auto& f : inf.inputs) {
+            auto colon = f.path.find(':');
+            if (colon != std::string::npos && d.producers.contains(f.path.substr(0, colon))) {
+                job.inputs.push_back(dsl::Value::Generated(f.path.substr(0, colon), f.path.substr(colon + 1)));
+            } else {
+                job.inputs.push_back(dsl::Value::Path(f.path));
+            }
+        }
         for (const auto& g : inf.generated) addGenerated(g);
     }
 
@@ -151,7 +201,7 @@ std::variant<std::unique_ptr<WorkerJob>, std::string> PrepareJob(const Descripti
             case ident::ArgPart::Kind::text: v.segments.emplace_back(dsl::Segment::Kind::text, p.text); break;
             case ident::ArgPart::Kind::placeholder: v.segments.emplace_back(dsl::Segment::Kind::placeholder, p.text); break;
             case ident::ArgPart::Kind::path: v.segments.emplace_back(dsl::Segment::Kind::path, p.text); break;
-            case ident::ArgPart::Kind::generated: v.segments.emplace_back(dsl::Segment::Kind::path, p.text, ident::Hex(p.producer)); break;
+            case ident::ArgPart::Kind::generated: v.segments.emplace_back(dsl::Segment::Kind::path, p.text, producer(p.producer)); break;
             }
         }
         return v;
@@ -197,13 +247,27 @@ std::variant<std::unique_ptr<WorkerJob>, std::string> PrepareJob(const Descripti
     return w;
 }
 
-void StageDependency(engine::RunRequest& req, const DependencyArtifact& dep, const std::vector<std::string>& files) {
-    std::string id = ident::Hex(dep.producer);
-    req.producers.emplace(id, dep.producer);
+std::string WorkerJob::Producer(const ident::Digest& fp) {
+    std::string hex = ident::Hex(fp);
+    if (auto it = names.find(hex); it != names.end()) return it->second;
+    req.producers.emplace(hex, fp);
+    return hex;
+}
+
+void StageDependency(WorkerJob& w, const DependencyArtifact& dep, const std::vector<std::string>& files) {
+    std::string id = w.Producer(dep.producer);
     // At deps/<fingerprint>, where the executor stages a producer's files
     // unless they are staged by name (the client's convention, src/engine/session.cpp).
-    if (dep.staged_at == id) return;
-    for (const auto& f : files) req.staged[engine::StagedKey(id, f)] = dep.staged_at + "/" + f;
+    if (dep.staged_at == ident::Hex(dep.producer)) return;
+    for (const auto& f : files) {
+        w.req.staged[engine::StagedKey(id, f)] = dep.staged_at + "/" + f;
+        // And its directories, as "gen/" of an output directory or an
+        // incpath (CXX-001).
+        for (auto slash = f.find('/'); slash != std::string::npos; slash = f.find('/', slash + 1)) {
+            std::string dir = f.substr(0, slash + 1);
+            w.req.staged[engine::StagedKey(id, dir)] = dep.staged_at + "/" + dir;
+        }
+    }
 }
 
 }  // namespace jolt::dist

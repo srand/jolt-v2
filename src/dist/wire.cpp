@@ -1,5 +1,7 @@
 #include "dist/wire.hpp"
 
+#include "cmake/native.hpp"
+
 #include <algorithm>
 #include <concepts>
 #include <cstring>
@@ -367,12 +369,16 @@ std::variant<ident::JobInfluences, std::string> FromWire(const pb::JobInfluences
 
 // ---- execution
 
-Execution ExecutionOf(const engine::RunRequest& req) {
+Execution ExecutionOf(const engine::RunRequest& in) {
+    // A job of an included workspace runs with its paths relative to that
+    // workspace (DSL-022), as its influences and input tree name them.
+    std::unique_ptr<engine::RelocatedRequest> rel = in.workspace.empty() ? nullptr : engine::Relocate(in);
+    const engine::RunRequest& req = rel ? rel->req : in;
     Execution e;
     const dsl::DeclaredJob& job = *req.job;
     e.task_dir = req.task_dir;
     e.steps = job.steps;
-    e.hosts = job.hosts;
+    for (const auto& h : job.hosts) e.host_programs.push_back(HostProgram{h, {}});
     e.tools = job.tools;
     e.tool_files = req.tools;
     e.fields = job.fields;
@@ -381,6 +387,11 @@ Execution ExecutionOf(const engine::RunRequest& req) {
     e.task_toolchain = req.task_toolchain;
     e.exported_env = req.exported_env;
     e.syslibs = req.syslibs;
+    e.syslib_modules = req.syslib_modules;
+    // The workspace files of dependency artifacts staged by name (CXX-001).
+    for (const auto& [key, at] : req.staged) {
+        if (key.starts_with(engine::StagedKey("", ""))) e.staged_by_name.push_back(StagedByName{key.substr(1), at});
+    }
 
     // The description names a producing job by its fingerprint, as
     // GeneratedInput, ArgPart and DependencyArtifact do: the client's job
@@ -419,10 +430,36 @@ Execution ExecutionOf(const engine::RunRequest& req) {
     return e;
 }
 
+std::map<std::string, ident::Digest> ProducersNamed(const engine::RunRequest& req, const ident::JobInfluences& inf) {
+    std::map<std::string, ident::Digest> out;
+    auto named = [&](const std::string& id) {
+        if (auto it = req.producers.find(id); it != req.producers.end()) out.emplace(id, it->second);
+    };
+    // "<job id>:<path>": a candidate header's key, or a cmake.edge job's
+    // input from the configure job's artifact.
+    auto keyed = [&](const std::string& key) {
+        for (auto colon = key.find(':'); colon != std::string::npos; colon = key.find(':', colon + 1)) named(key.substr(0, colon));
+    };
+    for (const auto& k : inf.candidate_headers) keyed(k);
+    for (const auto& f : inf.inputs) keyed(f.path);
+    // A depfile edge's candidate summary hashes the keys of the files of
+    // srcdir and the configure job's artifact (CMAKE-002).
+    if (req.job && cmake::native::IsNative(req.job->kind)) {
+        for (const char* field : {"srcdir", "configured"}) {
+            auto it = req.job->fields.find(field);
+            if (it == req.job->fields.end()) continue;
+            const dsl::Value& v = it->second.kind == dsl::Value::Kind::list && !it->second.items.empty() ? it->second.items.front() : it->second;
+            if (!v.producer.empty()) named(v.producer);
+        }
+    }
+    return out;
+}
+
 void ApplyExecution(const Execution& e, dsl::DeclaredJob& job, engine::RunRequest& req) {
     req.task_dir = e.task_dir;
     job.steps = e.steps;
-    job.hosts = e.hosts;
+    job.hosts.clear();
+    for (const auto& h : e.host_programs) job.hosts.push_back(h.name);
     job.tools = e.tools;
     req.tools = e.tool_files;
     job.fields = e.fields;
@@ -431,6 +468,8 @@ void ApplyExecution(const Execution& e, dsl::DeclaredJob& job, engine::RunReques
     req.task_toolchain = e.task_toolchain;
     req.exported_env = e.exported_env;
     req.syslibs = e.syslibs;
+    req.syslib_modules = e.syslib_modules;
+    for (const auto& s : e.staged_by_name) req.staged[engine::StagedKey("", s.workspace_path)] = s.staged_at;
 }
 
 pb::JobExecution ToWire(const Execution& e) {
@@ -451,7 +490,12 @@ pb::JobExecution ToWire(const Execution& e) {
         s.Args = static_cast<gopp::uint32>(n);
         push(p.Steps, std::move(s));
     }
-    p.Hosts = strings(e.hosts);
+    for (const auto& h : e.host_programs) {
+        pb::HostProgram hp;
+        hp.Name = str(h.name);
+        hp.Dirs = strings(h.dirs);
+        push(p.HostPrograms, std::move(hp));
+    }
     p.Tools = strings(e.tools);
     for (const auto& [name, t] : e.tool_files) {
         pb::ToolFiles tf;
@@ -485,6 +529,18 @@ pb::JobExecution ToWire(const Execution& e) {
         s.Libs = strings(libs);
         push(p.Syslibs, std::move(s));
     }
+    for (const auto& [name, module] : e.syslib_modules) {
+        pb::SyslibLibs s;
+        s.Name = str(name);
+        s.Pkgconfig = str(module);
+        push(p.Syslibs, std::move(s));
+    }
+    for (const auto& sb : e.staged_by_name) {
+        pb::StagedByName s;
+        s.WorkspacePath = str(sb.workspace_path);
+        s.StagedAt = str(sb.staged_at);
+        push(p.StagedByName, std::move(s));
+    }
     return p;
 }
 
@@ -502,7 +558,7 @@ std::variant<Execution, std::string> FromWire(const pb::JobExecution& p) {
         });
         e.task_dir = str(p.TaskDir);
         e.steps = each(p.Steps, [](const pb::Step& s) { return std::pair(str(s.Name), static_cast<std::size_t>(s.Args)); });
-        e.hosts = strings(p.Hosts);
+        e.host_programs = each(p.HostPrograms, [](const pb::HostProgram& h) { return HostProgram{str(h.Name), strings(h.Dirs)}; });
         e.tools = strings(p.Tools);
         for (auto& [name, t] : each(p.ToolFiles, [](const pb::ToolFiles& tf) {
                  engine::ToolFiles t;
@@ -537,9 +593,17 @@ std::variant<Execution, std::string> FromWire(const pb::JobExecution& p) {
             e.task_toolchain = std::move(t);
         }
         e.exported_env = each(p.ExportedEnv, [](const pb::ExportedEnv& env) { return exportedEnv(env); });
-        for (auto& [name, libs] : each(p.Syslibs, [](const pb::SyslibLibs& s) { return std::pair(str(s.Name), strings(s.Libs)); })) {
-            e.syslibs.emplace(std::move(name), std::move(libs));
+        for (std::size_t k = 0; k < p.Syslibs.size(); ++k) {
+            if (!p.Syslibs[k]) throw std::string("a repeated field has an empty element");
+            const pb::SyslibLibs& s = *p.Syslibs[k];
+            if (s.Pkgconfig) {
+                if (s.Libs.size() != 0) throw std::string(std::format("syslib {}: libs and pkgconfig are both set", str(s.Name)));
+                e.syslib_modules.emplace(str(s.Name), str(*s.Pkgconfig));
+            } else {
+                e.syslibs.emplace(str(s.Name), strings(s.Libs));
+            }
         }
+        e.staged_by_name = each(p.StagedByName, [](const pb::StagedByName& s) { return StagedByName{str(s.WorkspacePath), str(s.StagedAt)}; });
         return e;
     } catch (const std::string& err) {
         return err;
@@ -560,6 +624,7 @@ pb::JobDescription ToWire(const Description& d) {
     p.IsCompile = d.is_compile;
     p.Influences = make_ptr<pb::JobInfluences>(ToWire(d.influences));
     p.Execution = make_ptr<pb::JobExecution>(ToWire(d.execution));
+    for (const auto& [id, fp] : d.producers) p.Producers[str(id)] = bytes(fp);
     return p;
 }
 
@@ -583,6 +648,7 @@ std::variant<Description, std::string> FromWire(const pb::JobDescription& p) {
         auto exe = FromWire(*p.Execution);
         if (auto* err = std::get_if<std::string>(&exe)) return std::format("{}: {}", d.name, *err);
         d.execution = std::get<Execution>(std::move(exe));
+        for (const auto& [id, fp] : p.Producers) d.producers.emplace(str(id), digest(fp, "producer " + str(id)));
         return d;
     } catch (const std::string& err) {
         return err;

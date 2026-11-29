@@ -146,7 +146,7 @@ TEST(WireDIST001, ADescriptionThroughTheWireKeepsItsExecution) {
                       {d(0x04), d(0x05), "linux-amd64-gcc/net/archive", 7}};
     e.task_dir = "lib";
     e.steps = {{"configure", 3}, {"build", 2}};
-    e.hosts = {"python3"};
+    e.host_programs = {{"python3", {"../share/python3", "/opt/py*"}}};
     e.tools = {"protoc"};
     engine::ToolFiles tf;
     tf.program = dsl::Value::Generated("protoc#0", "bin/protoc");
@@ -162,6 +162,9 @@ TEST(WireDIST001, ADescriptionThroughTheWireKeepsItsExecution) {
     e.task_toolchain = engine::TaskToolchain{"gcc", "tc", str("cc"), str("c++"), str("ar"), str("/sysroot"), {env}};
     e.exported_env = {env};
     e.syslibs = {{"openssl", {"ssl", "crypto"}}};
+    e.syslib_modules = {{"glib", "glib-2.0"}};
+    e.staged_by_name = {{"lib/include/lib.h", "linux-amd64-gcc/lib/headers/lib/include/lib.h"}};
+    desc.producers = {{"gen#0", d(0x0a)}, {"cfg#1", d(0x0b)}};
 
     auto r = FromWire(throughTheWire(ToWire(desc)));
     ASSERT_TRUE(std::holds_alternative<Description>(r)) << std::get<std::string>(r);
@@ -176,7 +179,7 @@ TEST(WireDIST001, ADescriptionThroughTheWireKeepsItsExecution) {
     EXPECT_EQ(b.dependencies, e.dependencies);
     EXPECT_EQ(b.task_dir, "lib");
     EXPECT_EQ(b.steps, e.steps);
-    EXPECT_EQ(b.hosts, e.hosts);
+    EXPECT_EQ(b.host_programs, e.host_programs);
     EXPECT_EQ(b.tools, e.tools);
     ASSERT_EQ(b.tool_files.count("protoc"), 1u);
     EXPECT_TRUE(*b.tool_files.at("protoc").program == *tf.program);
@@ -197,6 +200,23 @@ TEST(WireDIST001, ADescriptionThroughTheWireKeepsItsExecution) {
     EXPECT_EQ(b.exported_env[0].op, "+=");
     EXPECT_TRUE(b.exported_env[0].root_files[0] == env.root_files[0]);
     EXPECT_EQ(b.syslibs, e.syslibs);
+    EXPECT_EQ(b.syslib_modules, e.syslib_modules);
+    EXPECT_EQ(b.staged_by_name, e.staged_by_name);
+    EXPECT_EQ(back.producers, desc.producers);
+}
+
+// A syslib on the wire has libs or a pkg-config module, not both
+// (SyslibLibs, PKGCONFIG-002).
+TEST(WireDIST001, ASyslibWithLibsAndPkgconfigIsntValid) {
+    pb::JobExecution p;
+    auto s = gopp::make_ptr<pb::SyslibLibs>();
+    s->Name = gopp::string("glib");
+    s->Libs = gopp::append(gopp::slice<gopp::string>{}, gopp::string("glib-2.0"));
+    s->Pkgconfig = gopp::string("glib-2.0");
+    p.Syslibs = gopp::append(gopp::slice<gopp::ptr<pb::SyslibLibs>>{}, s);
+    auto r = FromWire(p);
+    ASSERT_TRUE(std::holds_alternative<std::string>(r));
+    EXPECT_NE(std::get<std::string>(r).find("syslib glib"), std::string::npos) << std::get<std::string>(r);
 }
 
 TEST(WireDIST001, AnExecutionComesFromTheRunRequestAndGoesBack) {
@@ -213,7 +233,14 @@ TEST(WireDIST001, AnExecutionComesFromTheRunRequestAndGoesBack) {
     req.task_dir = "lib";
     req.tools = {{"protoc", engine::ToolFiles{}}};
     req.syslibs = {{"z", {"z"}}};
+    req.syslib_modules = {{"glib", "glib-2.0"}};
+    req.staged = {{engine::StagedKey("", "lib/lib.h"), "linux-amd64-gcc/lib/headers/lib/lib.h"},
+                  {engine::StagedKey("gen#0", "gen.h"), "linux-amd64-gcc/gen/headers/gen.h"}};
     Execution e = ExecutionOf(req);
+    // Only workspace files are staged by name in the execution (CXX-001):
+    // a producer's files are staged where its dependency artifact says.
+    EXPECT_EQ(e.staged_by_name, (std::vector<StagedByName>{{"lib/lib.h", "linux-amd64-gcc/lib/headers/lib/lib.h"}}));
+    EXPECT_EQ(e.host_programs, (std::vector<HostProgram>{{"python3", {}}}));
     EXPECT_EQ(e.task_dir, "lib");
     EXPECT_EQ(e.resources.cpus, 2);
 
@@ -229,6 +256,29 @@ TEST(WireDIST001, AnExecutionComesFromTheRunRequestAndGoesBack) {
     EXPECT_EQ(req2.task_dir, "lib");
     EXPECT_EQ(req2.tools.count("protoc"), 1u);
     EXPECT_EQ(req2.syslibs, req.syslibs);
+    EXPECT_EQ(req2.syslib_modules, req.syslib_modules);
+    EXPECT_EQ(req2.staged, (std::map<std::string, std::string>{{engine::StagedKey("", "lib/lib.h"), "linux-amd64-gcc/lib/headers/lib/lib.h"}}));
+}
+
+// JobDescription.producers (IDENT-002, CMAKE-002): the producers that the
+// influences name by job id, and no others.
+TEST(WireIDENT002, TheProducersNamedByJobIdAreThoseOfItsCandidateKeys) {
+    dsl::DeclaredJob job;
+    job.kind = "cxx.compile";
+    engine::RunRequest req;
+    req.job = &job;
+    req.producers = {{"gen#0", d(0x01)}, {"other#1", d(0x02)}};
+    ident::JobInfluences inf;
+    inf.candidate_headers = {"lib/a.h", "gen#0:gen/gen.h"};
+    EXPECT_EQ(ProducersNamed(req, inf), (std::map<std::string, ident::Digest>{{"gen#0", d(0x01)}}));
+
+    // A cmake.edge job: the configure job of its candidate summary, and
+    // its inputs from that job's artifact.
+    job.kind = "cmake.edge";
+    job.fields = {{"srcdir", dsl::Value::Path("src")}, {"configured", dsl::Value::Generated("cfg#2", "build/")}};
+    req.producers["cfg#2"] = d(0x03);
+    inf.candidate_headers = {"12 candidates abcd"};
+    EXPECT_EQ(ProducersNamed(req, inf), (std::map<std::string, ident::Digest>{{"cfg#2", d(0x03)}}));
 }
 
 // CACHE-INV-004: the worker reports the influences that differ.
