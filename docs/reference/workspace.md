@@ -36,10 +36,14 @@ the file.
 | `ca` | string | A PEM file, relative to the workspace root, with certificates to trust in addition to the OS's root certificates. |
 
 A `url` that isn't `https://` is an error: Jolt never talks to a cache or
-scheduler in clear text.
+scheduler in clear text. A `url` without a port means port 443.
 
-> The shared cache and the build cluster are being built; `cache`,
-> `scheduler` and `ca` have no effect on local builds yet.
+With `cache { url = ... }`, `jolt build` looks up, downloads and uploads
+artifacts in that shared cache, over TLS 1.3, verifying its certificate
+against the OS's root certificates plus those in `ca`; see
+[The shared cache](../shared-cache.md).
+
+> The build cluster is being built; `scheduler` has no effect yet.
 
 ## Including another workspace
 

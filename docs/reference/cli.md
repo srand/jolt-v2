@@ -69,6 +69,15 @@ A single-job request (`:<output>`) runs that job and the jobs it reads
 from, prints its line even on a cache hit, and places nothing in
 `.jolt/out`.
 
+With a shared cache in `jolt.workspace`, a lookup that misses the local
+cache asks the shared cache, and a hit is downloaded into the local cache.
+If the token may write (a ci or worker token), the artifact of every job
+that ran is uploaded in the background, and the build waits for its
+uploads before it exits; a failed upload is a warning, never a failure. A
+shared cache that is unreachable, refuses the token, or has no token to
+use is a single warning; the build goes on without it and tries it again
+after 30 s. See [The shared cache](../shared-cache.md).
+
 Interrupting with Ctrl-C stops scheduling and lets running jobs finish; a
 second Ctrl-C cancels them too.
 
@@ -286,6 +295,20 @@ request, without a restart. Developer tokens may read the shared cache; ci
 and worker tokens may also write to it. On the scheduler, developer and ci
 tokens may submit builds and only worker tokens may register workers.
 
+## jolt login
+
+```text
+jolt login < token
+```
+
+Reads a token from stdin, without echoing it on a terminal, and writes it
+to the token file, which only you can read and write (mode 0600):
+`~/.config/jolt/token` on Linux and macOS (`$XDG_CONFIG_HOME/jolt/token` if
+set), `%APPDATA%\jolt\token` on Windows. A token is never accepted as an
+argument. The client uses `JOLT_TOKEN` instead of the file when it is set,
+which suits CI. A token file that others can read or write is refused, with
+an error saying to run `chmod 600` on it.
+
 ## Files Jolt writes
 
 | Path | Holds |
@@ -295,3 +318,4 @@ tokens may submit builds and only worker tokens may register workers.
 | `.jolt/log/<id>/<config>/<task>/<kind>-<output>.log` | The complete output of each job that ran. |
 | `.jolt/log/latest` | The `<id>` of the newest build. The 10 newest are kept. |
 | `~/.cache/jolt` (Linux, or `$XDG_CACHE_HOME/jolt`), `~/Library/Caches/jolt` (macOS), `%LOCALAPPDATA%\jolt` (Windows) | The local cache. |
+| `~/.config/jolt/token` (Linux and macOS, or `$XDG_CONFIG_HOME/jolt/token`), `%APPDATA%\jolt\token` (Windows) | The token `jolt login` stores, mode 0600. |

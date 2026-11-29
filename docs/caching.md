@@ -52,8 +52,11 @@ evicts the least recently used artifacts when it grows past its limit (by
 default 10% of its file system, at most 100 GiB), and checks each file's
 hash whenever it is read, dropping corrupt artifacts.
 
-> The shared cache, which lets a team and CI share artifacts, is being
-> built. Until then, only the local cache is used.
+The **shared cache**, named in `jolt.workspace`, lets a team and CI share
+artifacts: a hit there is downloaded into your local cache, and a client
+whose token may write uploads the artifact of every job it runs. If it is
+unreachable, a build only loses speed. See
+[The shared cache](shared-cache.md).
 
 ## What rebuilds, and why
 

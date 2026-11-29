@@ -64,9 +64,12 @@ requirements:
       - src/dsl/workspace.hpp
       - src/dsl/workspace.cpp
       - src/cli/build.cpp
+      - src/engine/session.cpp
     evidence:
       - kind: unit
         ref: tests/dsl/workspace_test.cpp#DSL011
+      - kind: security
+        ref: tests/acceptance/shared_cache_test.cpp#SharedCacheTest.SEC001_S04_AServerCertificateOutsideTheOsRootsAndTheWorkspaceCaIsRefused
   - id: DSL-017
     implementation:
       - src/dsl/format.hpp
@@ -119,7 +122,9 @@ requirements:
   # tested without the network (an in-memory store, simulated workers). Still
   # to come with the cluster (DIST-001, DIST-002, CACHE-002, SEC-001, gRPC per
   # ADR-0010): S09, workers reporting what they hold, and the acceptance and
-  # performance evidence.
+  # performance evidence. The gRPC client of the shared cache's ObjectStore
+  # (src/cache/client) exists for the push and staging to use; dist::ObjectStore
+  # isn't backed by it yet.
   - id: DIST-003
     implementation:
       - src/dist/tree.hpp
@@ -263,9 +268,24 @@ requirements:
   # checks, the gRPC services of contracts/cache.proto with token and role
   # checks (SEC-001), jolt cache serve and jolt cache check (the pinned leaf
   # check of src/sec/grpc, S08), tested with a real server and a real gRPC
-  # client in process. Still to come: the container image (S10), the
-  # client's side (uploads, holds, unreachability: CACHE-002 S02, S04, S05,
-  # S08-S12 end to end), and the acceptance evidence.
+  # client in process. The client's side is built: src/cache/client (the
+  # gRPC client of Cache and ObjectStore, independent of the build, for the
+  # worker and remote builds too) and src/cache/remote (lookups that
+  # download hits into the local cache, holds renewed and released, uploads
+  # in the background that the client waits for, include records, and
+  # unreachability: one warning, a new try after 30 s), used by jolt build
+  # and tested end to end with real builds against a real server. Still to
+  # come: the container image (CACHE-003 S10), an interrupt stopping the
+  # wait for uploads (ENGINE-003's interrupts aren't built in jolt build),
+  # and a dependency fetch that fails returning its job to ready (ENGINE-003
+  # requeues aren't built): a hit is downloaded in its lookup instead, and a
+  # download that fails is a miss. Open question: how a client learns that
+  # its token may write without attempting an upload (CACHE-002 rule 2);
+  # cache.proto has no method that says, so the client asks once per build
+  # with an AddIncludeRecords call that adds nothing, which a developer
+  # token is refused as PERMISSION_DENIED (the server logs it as refused).
+  # Options: keep that, or add a method to cache.proto that names the
+  # token's role.
   - id: CACHE-002
     implementation:
       - src/cache/shared_store.hpp
@@ -274,7 +294,19 @@ requirements:
       - src/cache/service.cpp
       - src/cache/server.hpp
       - src/cache/server.cpp
+      - src/cache/client.hpp
+      - src/cache/client.cpp
+      - src/cache/remote.hpp
+      - src/cache/remote.cpp
+      - src/engine/session.cpp
+      - src/engine/execute.cpp
     evidence:
+      - kind: acceptance
+        ref: tests/acceptance/shared_cache_test.cpp#SharedCacheTest.CACHE002
+      - kind: integration
+        ref: tests/cache/client_test.cpp#ClientTest.CACHE002
+      - kind: security
+        ref: tests/acceptance/shared_cache_test.cpp#SharedCacheTest.CACHE002_S12_ARefusedTokenMakesTheSharedCacheUnreachable
       - kind: contract
         ref: tests/cache/contract_test.cpp#ContractCACHE002
       - kind: integration
@@ -311,12 +343,22 @@ requirements:
   # and certificate reload in both servers through go++'s
   # tls::Config::GetCertificate (src/sec/grpc: a failed reload keeps the
   # last good certificate and is logged), and the scheduler's token checks
-  # on its token store (dist::TokenStoreAuthentication). Still to come: the
-  # client's and worker's side (S03, S04, S07-S11: the workspace's ca,
-  # JOLT_TOKEN and the token file, jolt login, jolt build --remote), and the
-  # acceptance evidence.
+  # on its token store (dist::TokenStoreAuthentication). The client's side
+  # for the shared cache is built (src/sec/client): TLS 1.3 verified against
+  # the OS's roots plus the workspace's ca, the token of JOLT_TOKEN or the
+  # token file (refused if others can read or write it), Bearer credentials
+  # that need TLS, and jolt login; tested with real builds against a real
+  # server (S03, S04, S07-S11 for jolt build). Still to come: jolt build
+  # --remote (S03, S04, S07, S08 and S10's exit code 2 with the scheduler),
+  # the worker's side, and the Windows token file ACL check. Open question:
+  # without --remote, a token file others can read is refused with a
+  # warning and the build goes on without the shared cache (CACHE-002's
+  # intent), rather than exiting with 2 as S08 says for --remote; is that
+  # right?
   - id: SEC-001
     implementation:
+      - src/sec/client.hpp
+      - src/sec/client.cpp
       - src/sec/token.hpp
       - src/sec/token.cpp
       - src/sec/grpc.hpp
@@ -329,7 +371,15 @@ requirements:
       - src/dist/server_config.hpp
       - src/dist/server_config.cpp
       - src/cache/server.cpp
+      - src/cache/client.cpp
+      - src/cli/main.cpp
     evidence:
+      - kind: acceptance
+        ref: tests/acceptance/shared_cache_test.cpp#SharedCacheTest.SEC001
+      - kind: security
+        ref: tests/sec/client_test.cpp#SecClientTest.SEC001
+      - kind: security
+        ref: tests/cache/client_test.cpp#ClientTest.SEC001
       - kind: integration
         ref: tests/sec/token_test.cpp#TokenTest
       - kind: security

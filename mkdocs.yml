@@ -44,6 +44,7 @@ nav:
       - googletest programs: guide/googletest.md
       - Common recipes: guide/recipes.md
   - Caching and fingerprints: caching.md
+  - The shared cache: shared-cache.md
   - Editor support: editor.md
   - Reference:
       - Builtin rules: reference/builtin-rules.md
