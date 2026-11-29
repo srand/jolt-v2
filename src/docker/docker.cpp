@@ -1,0 +1,1003 @@
+#include "docker/docker.hpp"
+
+#include <gopp/archive/tar.hpp>
+#include <gopp/context.hpp>
+#include <gopp/crypto/sha256.hpp>
+#include <gopp/encoding/base64.hpp>
+#include <gopp/encoding/json.hpp>
+#include <gopp/io.hpp>
+#include <gopp/net/url.hpp>
+#include <gopp/os.hpp>
+#include <gopp/strings.hpp>
+
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <cctype>
+#include <cstdlib>
+#include <format>
+#include <fstream>
+#include <map>
+#include <memory>
+#include <set>
+#include <sstream>
+
+namespace jolt::docker {
+
+namespace fs = std::filesystem;
+namespace json = gopp::json;
+using cxx::FieldDecl;
+using dsl::Value;
+using dsl::ValueType;
+
+namespace {
+
+FieldDecl field(std::string name, ValueType type, bool required = false) {
+    FieldDecl d;
+    d.name = std::move(name);
+    d.type = std::move(type);
+    d.required = required;
+    return d;
+}
+
+ValueType str() { return ValueType::Of(ValueType::Kind::string); }
+
+const std::vector<FieldDecl> pullFields = {
+    field("image", str(), true),
+    field("digest", str(), true),
+    field("name", str()),
+    field("platform", str()),
+};
+
+const std::vector<FieldDecl> pushFields = {
+    field("archive", ValueType::Of(ValueType::Kind::path), true),
+    field("refs", ValueType::ListOf(str())),
+};
+
+const std::vector<FieldDecl> noFields;
+
+bool isHex(char c) { return std::isdigit(static_cast<unsigned char>(c)) || (c >= 'a' && c <= 'f'); }
+
+std::string hexOf(std::span<const gopp::byte> sum) {
+    static const char digits[] = "0123456789abcdef";
+    std::string out;
+    for (auto c : sum) {
+        out += digits[static_cast<unsigned char>(c) >> 4];
+        out += digits[static_cast<unsigned char>(c) & 15];
+    }
+    return out;
+}
+
+std::string digestOf(std::string_view data) {
+    auto sum = gopp::sha256::Sum256(data);
+    return "sha256:" + hexOf(std::span<const gopp::byte>(sum.data(), sum.size()));
+}
+
+// A path component of a repository: lower-case letters and digits,
+// separated by '.', '_', '__' or runs of '-' (the OCI distribution spec).
+bool isComponent(const std::string& s) {
+    if (s.empty() || !std::isalnum(static_cast<unsigned char>(s.front())) || !std::isalnum(static_cast<unsigned char>(s.back()))) return false;
+    for (std::size_t k = 0; k < s.size(); ++k) {
+        char c = s[k];
+        if ((c >= 'a' && c <= 'z') || std::isdigit(static_cast<unsigned char>(c))) continue;
+        if (c == '.' || c == '_' || c == '-') {
+            if (c == '.' && (s[k - 1] == '.' || s[k + 1] == '.')) return false;
+            continue;
+        }
+        return false;
+    }
+    return true;
+}
+
+bool isTag(const std::string& s) {
+    if (s.empty() || s.size() > 128) return false;
+    if (!std::isalnum(static_cast<unsigned char>(s.front())) && s.front() != '_') return false;
+    return std::all_of(s.begin(), s.end(), [](char c) { return std::isalnum(static_cast<unsigned char>(c)) || c == '_' || c == '.' || c == '-'; });
+}
+
+// A registry host: a name with a dot or a port, or localhost.
+bool isRegistry(const std::string& s) {
+    if (s.empty()) return false;
+    if (s != "localhost" && s.find('.') == std::string::npos && s.find(':') == std::string::npos) return false;
+    return std::all_of(s.begin(), s.end(), [](char c) { return std::isalnum(static_cast<unsigned char>(c)) || c == '.' || c == '-' || c == ':' || c == '[' || c == ']'; });
+}
+
+std::string getString(const cxx::FieldValues& f, const char* name) {
+    auto it = f.find(name);
+    return it == f.end() ? std::string() : it->second.Plain();
+}
+
+// ---- the registry's HTTP API
+
+namespace http = gopp::http;
+
+const char* const ociManifest = "application/vnd.oci.image.manifest.v1+json";
+const char* const ociIndex = "application/vnd.oci.image.index.v1+json";
+const char* const dockerManifest = "application/vnd.docker.distribution.manifest.v2+json";
+const char* const dockerList = "application/vnd.docker.distribution.manifest.list.v2+json";
+
+// The most a manifest or a registry's error may have.
+constexpr std::size_t maxDocument = 4 << 20;
+
+// The host that serves a registry's API: Docker Hub's is not docker.io.
+std::string apiHost(const std::string& registry) {
+    if (registry == "docker.io" || registry == "index.docker.io") return "registry-1.docker.io";
+    return registry;
+}
+
+// A redirect's Location against the URL it came from.
+std::string resolve(const std::string& base, const std::string& loc) {
+    if (loc.starts_with("https://") || loc.starts_with("http://")) return loc;
+    auto [u, err] = gopp::url::Parse(base);
+    if (err) return loc;
+    if (loc.starts_with("/")) return u.Scheme.str() + "://" + u.Host.str() + loc;
+    std::string path = u.Path.str();
+    return u.Scheme.str() + "://" + u.Host.str() + path.substr(0, path.rfind('/') + 1) + loc;
+}
+
+std::string hostOf(const std::string& url) {
+    auto [u, err] = gopp::url::Parse(url);
+    return err ? std::string() : u.Host.str();
+}
+
+// The parameters of a WWW-Authenticate challenge: its scheme, lower-cased,
+// and key="value" pairs.
+struct Challenge {
+    std::string scheme;
+    std::map<std::string, std::string> params;
+};
+
+Challenge parseChallenge(const std::string& h) {
+    Challenge c;
+    std::size_t k = 0;
+    while (k < h.size() && h[k] != ' ') c.scheme += static_cast<char>(std::tolower(static_cast<unsigned char>(h[k++])));
+    while (k < h.size()) {
+        while (k < h.size() && (h[k] == ' ' || h[k] == ',')) ++k;
+        std::string key;
+        while (k < h.size() && h[k] != '=' && h[k] != ',') key += static_cast<char>(std::tolower(static_cast<unsigned char>(h[k++])));
+        if (k >= h.size() || h[k] != '=') continue;
+        ++k;
+        std::string value;
+        if (k < h.size() && h[k] == '"') {
+            for (++k; k < h.size() && h[k] != '"'; ++k) {
+                if (h[k] == '\\' && k + 1 < h.size()) ++k;
+                value += h[k];
+            }
+            ++k;
+        } else {
+            while (k < h.size() && h[k] != ',') value += h[k++];
+        }
+        c.params[key] = value;
+    }
+    return c;
+}
+
+// The first message of a registry's error document, if it has one.
+std::string registryError(const std::string& body) {
+    json::Value v;
+    if (json::Unmarshal(std::string_view(body), &v) || !v.IsObject()) return {};
+    const json::Value& errors = v["errors"];
+    if (!errors.IsArray() || errors.size() == 0) return {};
+    const json::Value& e = errors[0];
+    std::string code = e["code"].IsString() ? e["code"].AsString().str() : std::string();
+    std::string message = e["message"].IsString() ? e["message"].AsString().str() : std::string();
+    if (code.empty()) return message;
+    return message.empty() ? code : code + ": " + message;
+}
+
+// A response: its status and headers, and its body unless a sink took it.
+struct Reply {
+    int status = 0;
+    std::string location;
+    std::string contentType;
+    std::string body;
+    std::optional<std::string> error;  // the request failed, or authentication did
+    bool transient = false;            // worth trying again
+};
+
+// A body to send: opened again for each attempt.
+struct Body {
+    std::function<gopp::ptr<gopp::io::Reader>()> open;
+    std::int64_t length = 0;
+    std::string type;
+};
+
+// Receives a successful response's body, in pieces.
+using Sink = std::function<std::optional<std::string>(std::span<const gopp::byte>)>;
+
+// One repository of a registry, with the token or credentials its requests
+// carry once it asked for authentication (DOCKER-002, DOCKER-003). No
+// secret ever goes into an error or a URL it reports.
+class Repository {
+public:
+    Repository(const Reference& ref, std::string actions, const download::Options& o)
+        : ref_(ref), actions_(std::move(actions)), o_(o), base_("https://" + apiHost(ref.registry) + "/v2/" + ref.repository + "/") {
+        rt_ = o.transport;
+        if (!rt_) {
+            auto t = gopp::make_ptr<http::Transport>();
+            t->DisableCompression = true;
+            rt_ = t;
+        }
+    }
+
+    const std::string& Base() const { return base_; }
+
+    // Sends method to url (relative to the repository's base), retrying
+    // transient failures.
+    Reply Do(const std::string& method, const std::string& url, const std::vector<std::pair<std::string, std::string>>& headers,
+             const Body* body = nullptr, const Sink& sink = {}, const std::function<void()>& restart = {}) {
+        std::string target = url.starts_with("https://") || url.starts_with("http://") ? url : base_ + url;
+        Reply last;
+        std::size_t attempts = 0;
+        for (std::size_t k = 0; k <= o_.waits.size(); ++k) {
+            if (k > 0) gopp::time::Sleep(o_.waits[k - 1]);
+            ++attempts;
+            if (restart) restart();
+            last = once(method, target, headers, body, sink);
+            if (!last.transient) return last;
+        }
+        if (last.error) last.error = std::format("{} attempts failed; the last: {}", attempts, *last.error);
+        return last;
+    }
+
+private:
+    Reply once(const std::string& method, std::string url, const std::vector<std::pair<std::string, std::string>>& headers, const Body* body,
+               const Sink& sink) {
+        bool sendAuth = true;
+        bool authenticated = false;
+        for (int redirects = 0;;) {
+            auto [ctx, cancel] = gopp::context::WithCancel(gopp::context::Background());
+            auto idled = std::make_shared<std::atomic<bool>>(false);
+            auto timer = gopp::time::AfterFunc(o_.idle, [cancel, idled] {
+                idled->store(true);
+                cancel();
+            });
+            struct Stop {
+                gopp::ptr<gopp::time::Timer> t;
+                gopp::context::CancelFunc c;
+                ~Stop() {
+                    t->Stop();
+                    c();
+                }
+            } stop{timer, cancel};
+            Reply r;
+            auto failed = [&](const gopp::error& e) {
+                r.transient = true;
+                r.error = idled->load() ? std::format("{} {}: no data for {} s", method, url, static_cast<long long>(o_.idle.Seconds()))
+                                        : std::format("{} {}: {}", method, url, e.Error().str());
+                return r;
+            };
+            gopp::ptr<gopp::io::Reader> rb;
+            if (body) rb = body->open();
+            auto [req, err] = http::NewRequestWithContext(ctx, method, url, rb);
+            if (err) {
+                r.error = std::format("{} {}: {}", method, url, err.Error().str());
+                return r;
+            }
+            if (body) {
+                req->ContentLength = body->length;
+                req->Header.Set("Content-Type", gopp::string(body->type));
+            }
+            for (const auto& [k, v] : headers) req->Header.Set(k, gopp::string(v));
+            if (sendAuth && !authorization_.empty()) req->Header.Set("Authorization", gopp::string(authorization_));
+            auto [resp, rerr] = rt_->RoundTrip(*req);
+            if (rerr) return failed(rerr);
+            struct Close {
+                gopp::ptr<http::Response> r;
+                ~Close() {
+                    if (r && r->Body) r->Body->Close();
+                }
+            } close{resp};
+            r.status = resp->StatusCode;
+            r.location = resp->Header.Get("Location").str();
+            r.contentType = resp->Header.Get("Content-Type").str();
+            if ((method == "GET" || method == "HEAD") && (r.status == 301 || r.status == 302 || r.status == 303 || r.status == 307 || r.status == 308)) {
+                if (r.location.empty() || ++redirects > 10) {
+                    r.error = std::format("{} {}: status {}, a redirect that can't be followed", method, url, r.status);
+                    return r;
+                }
+                std::string next = resolve(url, r.location);
+                // Credentials go to the registry only, never to the
+                // storage a blob is redirected to.
+                if (hostOf(next) != hostOf(url)) sendAuth = false;
+                url = next;
+                continue;
+            }
+            if (r.status == 401 && !authenticated && sendAuth) {
+                if (auto e = authenticate(resp->Header.Get("WWW-Authenticate").str())) {
+                    r.error = *e;
+                    return r;
+                }
+                authenticated = true;
+                continue;
+            }
+            bool keep = !(sink && r.status >= 200 && r.status <= 299);
+            std::size_t kept = 0;
+            std::array<gopp::byte, 65536> buf;
+            for (;;) {
+                auto [n, e] = resp->Body->Read(std::span<gopp::byte>(buf.data(), buf.size()));
+                if (n > 0) {
+                    timer->Reset(o_.idle);
+                    auto got = std::span<const gopp::byte>(buf.data(), static_cast<std::size_t>(n));
+                    if (!keep) {
+                        if (auto se = sink(got)) {
+                            r.error = *se;
+                            return r;
+                        }
+                    } else if (kept < maxDocument) {
+                        r.body.append(reinterpret_cast<const char*>(got.data()), got.size());
+                        kept += got.size();
+                    }
+                }
+                if (e == gopp::io::EOF_) break;
+                if (e) return failed(e);
+            }
+            if (r.status == 429 || r.status >= 500) {
+                r.transient = true;
+                std::string why = registryError(r.body);
+                r.error = std::format("{} {}: status {}{}", method, url, r.status, why.empty() ? std::string() : ": " + why);
+                return r;
+            }
+            if (r.status == 401 || r.status == 403) {
+                r.error = credentials_ ? std::format("the registry {} refused the credentials of the Docker config file {} (status {})", ref_.registry,
+                                                     ConfigFile().string(), r.status)
+                                       : std::format("the registry {} requires credentials, and the Docker config file {} has none for it (status {})",
+                                                     ref_.registry, ConfigFile().string(), r.status);
+                return r;
+            }
+            return r;
+        }
+    }
+
+    // Answers a challenge: the registry's token for the repository, or the
+    // credentials themselves with Basic.
+    std::optional<std::string> authenticate(const std::string& header) {
+        Challenge c = parseChallenge(header);
+        if (!loaded_) {
+            loaded_ = true;
+            auto creds = CredentialsFor(ref_.registry, ConfigFile());
+            if (auto* e = std::get_if<std::string>(&creds)) return *e;
+            credentials_ = std::get<std::optional<Credentials>>(creds);
+        }
+        if (c.scheme == "basic") {
+            if (!credentials_ || credentials_->username.empty()) {
+                return std::format("the registry {} requires credentials, and the Docker config file {} has none for it", ref_.registry, ConfigFile().string());
+            }
+            std::string up = credentials_->username + ":" + credentials_->password;
+            authorization_ = "Basic " + gopp::base64::StdEncoding.EncodeToString(gopp::as_bytes(std::string_view(up))).str();
+            return std::nullopt;
+        }
+        if (c.scheme != "bearer" || c.params["realm"].empty()) {
+            return std::format("the registry {} asks for authentication Jolt doesn't know: \"{}\"", ref_.registry, c.scheme);
+        }
+        std::string realm = c.params["realm"];
+        std::string scope = std::format("repository:{}:{}", ref_.repository, actions_);
+        std::string query = "service=" + gopp::url::QueryEscape(c.params["service"]).str() + "&scope=" + gopp::url::QueryEscape(scope).str();
+        auto [ctx, cancel] = gopp::context::WithCancel(gopp::context::Background());
+        struct Stop {
+            gopp::context::CancelFunc c;
+            ~Stop() { c(); }
+        } stop{cancel};
+        gopp::ptr<http::Request> req;
+        gopp::error err;
+        if (credentials_ && !credentials_->identitytoken.empty()) {
+            // An identity token is an OAuth2 refresh token.
+            std::string form = query + "&grant_type=refresh_token&client_id=jolt&refresh_token=" + gopp::url::QueryEscape(credentials_->identitytoken).str();
+            std::tie(req, err) = http::NewRequestWithContext(ctx, "POST", realm, gopp::strings::NewReader(gopp::string(form)));
+            if (!err) {
+                req->ContentLength = static_cast<std::int64_t>(form.size());
+                req->Header.Set("Content-Type", "application/x-www-form-urlencoded");
+            }
+        } else {
+            std::tie(req, err) = http::NewRequestWithContext(ctx, "GET", realm + (realm.find('?') == std::string::npos ? "?" : "&") + query);
+            if (!err && credentials_ && !credentials_->username.empty()) {
+                std::string up = credentials_->username + ":" + credentials_->password;
+                req->Header.Set("Authorization", gopp::string("Basic " + gopp::base64::StdEncoding.EncodeToString(gopp::as_bytes(std::string_view(up))).str()));
+            }
+        }
+        if (err) return std::format("the token service {} of the registry {}: {}", realm, ref_.registry, err.Error().str());
+        auto [resp, rerr] = rt_->RoundTrip(*req);
+        if (rerr) return std::format("the token service {} of the registry {}: {}", realm, ref_.registry, rerr.Error().str());
+        struct Close {
+            gopp::ptr<http::Response> r;
+            ~Close() {
+                if (r && r->Body) r->Body->Close();
+            }
+        } close{resp};
+        auto [b, berr] = gopp::io::ReadAll(*resp->Body);
+        if (resp->StatusCode == 401 || resp->StatusCode == 403) {
+            if (credentials_) {
+                return std::format("the registry {} refused the credentials of the Docker config file {} (status {})", ref_.registry, ConfigFile().string(),
+                                   resp->StatusCode);
+            }
+            return std::format("the registry {} requires credentials, and the Docker config file {} has none for it (status {})", ref_.registry,
+                               ConfigFile().string(), resp->StatusCode);
+        }
+        if (berr || resp->StatusCode < 200 || resp->StatusCode > 299) {
+            return std::format("the token service {} of the registry {} answered with status {}", realm, ref_.registry, resp->StatusCode);
+        }
+        json::Value v;
+        if (json::Unmarshal(gopp::asStringView(b), &v) || !v.IsObject()) {
+            return std::format("the token service {} of the registry {} answered with something that isn't JSON", realm, ref_.registry);
+        }
+        std::string token = v["token"].IsString() ? v["token"].AsString().str() : v["access_token"].IsString() ? v["access_token"].AsString().str() : "";
+        if (token.empty()) return std::format("the token service {} of the registry {} gave no token", realm, ref_.registry);
+        authorization_ = "Bearer " + token;
+        return std::nullopt;
+    }
+
+    Reference ref_;
+    std::string actions_;  // pull, or pull,push
+    const download::Options& o_;
+    std::string base_;
+    gopp::ptr<http::RoundTripper> rt_;
+    bool loaded_ = false;
+    std::optional<Credentials> credentials_;
+    std::string authorization_;  // a secret: never reported
+};
+
+// What a request that didn't succeed says.
+std::string failure(const std::string& what, const Reply& r) {
+    if (r.error) return std::format("{}: {}", what, *r.error);
+    std::string why = registryError(r.body);
+    return std::format("{}: the registry answered with status {}{}", what, r.status, why.empty() ? std::string() : ": " + why);
+}
+
+const std::vector<std::pair<std::string, std::string>> acceptManifests = {
+    {"Accept", std::format("{}, {}, {}, {}", ociManifest, ociIndex, dockerManifest, dockerList)}};
+
+// A manifest or index, with its media type.
+struct Document {
+    std::string bytes;
+    std::string mediaType;
+    json::Value value;
+};
+
+std::variant<Document, std::string> parseDocument(std::string bytes, const std::string& contentType) {
+    Document d;
+    d.bytes = std::move(bytes);
+    if (json::Unmarshal(std::string_view(d.bytes), &d.value) || !d.value.IsObject()) return std::string("it isn't a JSON object");
+    if (d.value["mediaType"].IsString()) d.mediaType = d.value["mediaType"].AsString().str();
+    if (d.mediaType.empty()) d.mediaType = contentType.substr(0, contentType.find(';'));
+    if (d.mediaType.empty() || d.mediaType == "application/json") d.mediaType = d.value["manifests"].IsArray() ? ociIndex : ociManifest;
+    return d;
+}
+
+bool isIndex(const std::string& mediaType) { return mediaType == ociIndex || mediaType == dockerList; }
+
+// A descriptor's platform as <os>/<arch>[/<variant>].
+std::string platformOf(const json::Value& d) {
+    const json::Value& p = d["platform"];
+    if (!p.IsObject()) return {};
+    std::string os = p["os"].IsString() ? p["os"].AsString().str() : "";
+    std::string arch = p["architecture"].IsString() ? p["architecture"].AsString().str() : "";
+    std::string variant = p["variant"].IsString() ? p["variant"].AsString().str() : "";
+    return variant.empty() ? os + "/" + arch : os + "/" + arch + "/" + variant;
+}
+
+// A blob of an image: its digest and size, from a descriptor.
+struct Blob {
+    std::string digest;
+    std::int64_t size = -1;
+};
+
+std::optional<Blob> descriptor(const json::Value& d) {
+    if (!d.IsObject() || !d["digest"].IsString() || !IsDigest(d["digest"].AsString().str())) return std::nullopt;
+    Blob b;
+    b.digest = d["digest"].AsString().str();
+    if (d["size"].IsNumber()) b.size = static_cast<std::int64_t>(d["size"].AsNumber());
+    return b;
+}
+
+// The config and layers of an image manifest.
+std::variant<std::vector<Blob>, std::string> blobsOf(const Document& m) {
+    std::vector<Blob> out;
+    auto config = descriptor(m.value["config"]);
+    if (!config) return std::string("the manifest has no config");
+    out.push_back(*config);
+    const json::Value& layers = m.value["layers"];
+    if (!layers.IsArray()) return std::string("the manifest has no layers");
+    for (std::size_t k = 0; k < layers.size(); ++k) {
+        auto l = descriptor(layers[k]);
+        if (!l) return std::format("the manifest's layer {} has no digest", k);
+        out.push_back(*l);
+    }
+    return out;
+}
+
+std::string hexPart(const std::string& digest) { return digest.substr(7); }
+
+// A file written in a tar archive: header, then content.
+std::optional<std::string> tarFile(gopp::tar::Writer& tw, const std::string& name, const fs::path* file, const std::string* text) {
+    namespace tar = gopp::tar;
+    tar::Header h;
+    h.Name = gopp::string(name);
+    h.Typeflag = tar::TypeReg;
+    h.Mode = 0644;
+    h.ModTime = gopp::time::Unix(0, 0);
+    std::error_code ec;
+    h.Size = file ? static_cast<gopp::int64>(fs::file_size(*file, ec)) : static_cast<gopp::int64>(text->size());
+    if (ec) return std::format("{}: {}", file->string(), ec.message());
+    if (auto e = tw.WriteHeader(h)) return std::format("can't write {} in the archive: {}", name, e.Error().str());
+    if (text) {
+        if (auto [n, e] = tw.Write(gopp::as_bytes(std::string_view(*text))); e) return std::format("can't write {} in the archive: {}", name, e.Error().str());
+        return std::nullopt;
+    }
+    std::ifstream in(*file, std::ios::binary);
+    std::array<char, 65536> buf;
+    while (in) {
+        in.read(buf.data(), buf.size());
+        std::streamsize n = in.gcount();
+        if (n <= 0) break;
+        auto [w, e] = tw.Write(std::span<const gopp::byte>(reinterpret_cast<const gopp::byte*>(buf.data()), static_cast<std::size_t>(n)));
+        if (e) return std::format("can't write {} in the archive: {}", name, e.Error().str());
+    }
+    return std::nullopt;
+}
+
+std::optional<std::string> tarDir(gopp::tar::Writer& tw, const std::string& name) {
+    namespace tar = gopp::tar;
+    tar::Header h;
+    h.Name = gopp::string(name);
+    h.Typeflag = tar::TypeDir;
+    h.Mode = 0755;
+    h.ModTime = gopp::time::Unix(0, 0);
+    if (auto e = tw.WriteHeader(h)) return std::format("can't write {} in the archive: {}", name, e.Error().str());
+    return std::nullopt;
+}
+
+// An OCI image archive of one image: its layout, its index naming the
+// manifest, and its blobs, with every time 0, so that the same image gives
+// the same archive.
+std::optional<std::string> writeArchive(const fs::path& archive, const Document& manifest, const std::string& digest, const std::string& platform,
+                                        const fs::path& blobs, const std::vector<Blob>& parts) {
+    auto [f, err] = gopp::os::Create(archive.string());
+    if (err) return std::format("{}: {}", archive.string(), err.Error().str());
+    auto tw = gopp::tar::NewWriter(f);
+    std::string layout = R"({"imageLayoutVersion":"1.0.0"})";
+    std::string plat;
+    if (!platform.empty()) {
+        std::string os = platform.substr(0, platform.find('/'));
+        std::string rest = platform.substr(platform.find('/') + 1);
+        std::string arch = rest.substr(0, rest.find('/'));
+        std::string variant = rest.find('/') == std::string::npos ? std::string() : rest.substr(rest.find('/') + 1);
+        plat = std::format(R"(,"platform":{{"architecture":"{}","os":"{}"{}}})", arch, os, variant.empty() ? std::string() : std::format(R"(,"variant":"{}")", variant));
+    }
+    std::string index = std::format(R"({{"schemaVersion":2,"manifests":[{{"mediaType":"{}","digest":"{}","size":{}{}}}]}})", manifest.mediaType, digest,
+                                    manifest.bytes.size(), plat);
+    std::optional<std::string> e;
+    if (!e) e = tarFile(*tw, "oci-layout", nullptr, &layout);
+    if (!e) e = tarFile(*tw, "index.json", nullptr, &index);
+    if (!e) e = tarDir(*tw, "blobs/");
+    if (!e) e = tarDir(*tw, "blobs/sha256/");
+    std::set<std::string> written{hexPart(digest)};
+    if (!e) e = tarFile(*tw, "blobs/sha256/" + hexPart(digest), nullptr, &manifest.bytes);
+    for (const auto& b : parts) {
+        if (e) break;
+        if (!written.insert(hexPart(b.digest)).second) continue;
+        fs::path file = blobs / hexPart(b.digest);
+        e = tarFile(*tw, "blobs/sha256/" + hexPart(b.digest), &file, nullptr);
+    }
+    if (auto ce = tw->Close(); ce && !e) e = std::format("can't write {}: {}", archive.string(), ce.Error().str());
+    if (auto ce = f->Close(); ce && !e) e = std::format("can't write {}: {}", archive.string(), ce.Error().str());
+    return e;
+}
+
+}  // namespace
+
+// ---- fields and references
+
+bool IsPrimitive(const std::string& kind) { return kind == "docker.pull" || kind == "docker.push"; }
+
+bool NeverCached(const std::string& kind) { return kind == "docker.push"; }
+
+const std::vector<FieldDecl>& Fields(const std::string& kind) {
+    if (kind == "docker.pull") return pullFields;
+    if (kind == "docker.push") return pushFields;
+    return noFields;
+}
+
+std::string Reference::String() const {
+    std::string s = registry + "/" + repository;
+    if (!tag.empty()) s += ":" + tag;
+    if (!digest.empty()) s += "@" + digest;
+    return s;
+}
+
+std::optional<Reference> ParseReference(const std::string& s) {
+    Reference r;
+    std::string rest = s;
+    if (auto at = rest.find('@'); at != std::string::npos) {
+        r.digest = rest.substr(at + 1);
+        rest = rest.substr(0, at);
+        if (!IsDigest(r.digest)) return std::nullopt;
+    }
+    auto slash = rest.find('/');
+    if (slash == std::string::npos) return std::nullopt;
+    r.registry = rest.substr(0, slash);
+    if (!isRegistry(r.registry)) return std::nullopt;
+    std::string path = rest.substr(slash + 1);
+    // A tag follows the last colon after the last slash.
+    auto lastSlash = path.rfind('/');
+    auto colon = path.rfind(':');
+    if (colon != std::string::npos && (lastSlash == std::string::npos || colon > lastSlash)) {
+        r.tag = path.substr(colon + 1);
+        path = path.substr(0, colon);
+        if (!isTag(r.tag)) return std::nullopt;
+    }
+    if (path.empty()) return std::nullopt;
+    for (std::size_t k = 0; k <= path.size();) {
+        std::size_t next = path.find('/', k);
+        if (next == std::string::npos) next = path.size();
+        if (!isComponent(path.substr(k, next - k))) return std::nullopt;
+        k = next + 1;
+    }
+    r.repository = path;
+    return r;
+}
+
+bool IsDigest(const std::string& s) { return s.size() == 71 && s.starts_with("sha256:") && std::all_of(s.begin() + 7, s.end(), isHex); }
+
+bool IsPlatform(const std::string& s) {
+    std::vector<std::string> parts;
+    for (std::size_t k = 0; k <= s.size();) {
+        std::size_t next = s.find('/', k);
+        if (next == std::string::npos) next = s.size();
+        parts.push_back(s.substr(k, next - k));
+        k = next + 1;
+    }
+    if (parts.size() < 2 || parts.size() > 3) return false;
+    return std::all_of(parts.begin(), parts.end(), [](const std::string& p) {
+        return !p.empty() && std::all_of(p.begin(), p.end(), [](char c) { return std::isalnum(static_cast<unsigned char>(c)) || c == '_' || c == '-'; });
+    });
+}
+
+std::variant<PullJob, FieldError> CheckPull(const cxx::FieldValues& f, const std::string& task, const std::string& platform,
+                                            const std::function<std::string(const std::string&)>& names) {
+    auto n = [&](const std::string& field) { return names ? names(field) : field; };
+    auto in = [&](std::string what) { return std::format("the task \"{}\": {}", task, what); };
+    PullJob j;
+    j.image = getString(f, "image");
+    j.digest = getString(f, "digest");
+    j.name = getString(f, "name");
+    j.platform = getString(f, "platform");
+    if (j.platform.empty()) j.platform = platform;
+    if (j.name.empty()) j.name = j.image;
+    auto ref = ParseReference(j.image);
+    if (j.image.empty()) return FieldError{"image", in(std::format("{} isn't set", n("image")))};
+    if (!ref || !ref->tag.empty() || !ref->digest.empty()) {
+        return FieldError{"image", in(std::format("{} \"{}\" isn't of the form <registry>/<repository>, such as docker.io/library/busybox", n("image"), j.image))};
+    }
+    j.ref = *ref;
+    if (j.digest.empty()) return FieldError{"digest", in(std::format("{} isn't set", n("digest")))};
+    if (!IsDigest(j.digest)) {
+        return FieldError{"digest", in(std::format("{} \"{}\" isn't sha256: followed by 64 lower-case hexadecimal characters", n("digest"), j.digest))};
+    }
+    if (!IsPlatform(j.platform)) return FieldError{"platform", in(std::format("{} \"{}\" isn't of the form <os>/<arch>[/<variant>]", n("platform"), j.platform))};
+    return j;
+}
+
+std::variant<PushJob, FieldError> CheckPush(const cxx::FieldValues& f, const std::string& task, const std::function<std::string(const std::string&)>& names) {
+    auto n = [&](const std::string& field) { return names ? names(field) : field; };
+    PushJob j;
+    if (auto it = f.find("archive"); it != f.end()) j.archive = it->second;
+    if (auto it = f.find("refs"); it != f.end()) {
+        for (const auto& r : it->second.items) {
+            auto ref = ParseReference(r.Plain());
+            if (!ref || ref->tag.empty() || !ref->digest.empty()) {
+                return FieldError{"refs", std::format("the task \"{}\": {} has \"{}\", which isn't of the form <registry>/<repository>:<tag>", task, n("refs"),
+                                                      r.Plain())};
+            }
+            j.refs.push_back(*ref);
+        }
+    }
+    return j;
+}
+
+std::vector<std::string> PullOutputs(const std::string& task) { return {task + ".oci.tar", task + ".digest"}; }
+
+std::vector<std::vector<std::string>> PullInfluences(const PullJob& j) {
+    return {{"image", j.image}, {"digest", j.digest}, {"platform", j.platform}};
+}
+
+std::variant<cxx::Command, std::string> Translate(const std::string& kind, const cxx::FieldValues& fields, const cxx::Context& ctx) {
+    cxx::Command c;
+    if (kind == "docker.pull") {
+        auto j = CheckPull(fields, ctx.task_name, ctx.target_os + "/" + ctx.target_arch);
+        if (auto* e = std::get_if<FieldError>(&j)) return e->message;
+        c.outputs = PullOutputs(ctx.task_name);
+        return c;
+    }
+    if (kind == "docker.push") {
+        auto j = CheckPush(fields, ctx.task_name);
+        if (auto* e = std::get_if<FieldError>(&j)) return e->message;
+        // It reads the image's archive and writes nothing.
+        c.inputs.push_back(std::get<PushJob>(j).archive);
+        return c;
+    }
+    return std::format("there is no primitive named \"{}\"", kind);
+}
+
+// ---- credentials
+
+fs::path ConfigFile() {
+    if (const char* d = std::getenv("DOCKER_CONFIG"); d && *d) return fs::path(d) / "config.json";
+    const char* home = std::getenv("HOME");
+    return fs::path(home ? home : "") / ".docker" / "config.json";
+}
+
+std::variant<std::optional<Credentials>, std::string> CredentialsFor(const std::string& registry, const fs::path& file) {
+    std::error_code ec;
+    if (!fs::exists(file, ec)) return std::optional<Credentials>{};
+    std::ifstream in(file, std::ios::binary);
+    std::stringstream ss;
+    ss << in.rdbuf();
+    if (!in && !in.eof()) return std::format("the Docker config file {} can't be read", file.string());
+    json::Value v;
+    if (json::Unmarshal(std::string_view(ss.str()), &v) || !v.IsObject()) return std::format("the Docker config file {} isn't a JSON object", file.string());
+    const json::Value& auths = v["auths"];
+    if (!auths.IsObject()) return std::optional<Credentials>{};
+    // An entry's key may be a URL: https://index.docker.io/v1/ is docker.io's.
+    auto hostOfKey = [](std::string k) {
+        for (const char* scheme : {"https://", "http://"}) {
+            if (k.starts_with(scheme)) k = k.substr(std::string(scheme).size());
+        }
+        k = k.substr(0, k.find('/'));
+        if (k == "index.docker.io" || k == "registry-1.docker.io") k = "docker.io";
+        return k;
+    };
+    std::string want = hostOfKey(registry);
+    for (const auto& [key, entry] : auths.AsObject()) {
+        if (hostOfKey(key.str()) != want || !entry.IsObject()) continue;
+        Credentials c;
+        if (entry["identitytoken"].IsString()) c.identitytoken = entry["identitytoken"].AsString().str();
+        if (entry["auth"].IsString() && !entry["auth"].AsString().empty()) {
+            auto [b, err] = gopp::base64::StdEncoding.DecodeString(entry["auth"].AsString().str());
+            std::string up(gopp::asStringView(b));
+            auto colon = up.find(':');
+            if (err || colon == std::string::npos) {
+                return std::format("the Docker config file {}: the auth of {} isn't base64 user:password", file.string(), key.str());
+            }
+            c.username = up.substr(0, colon);
+            c.password = up.substr(colon + 1);
+        } else if (entry["username"].IsString()) {
+            c.username = entry["username"].AsString().str();
+            if (entry["password"].IsString()) c.password = entry["password"].AsString().str();
+        }
+        if (c.username.empty() && c.identitytoken.empty()) continue;
+        return std::optional<Credentials>(c);
+    }
+    return std::optional<Credentials>{};
+}
+
+// ---- pull
+
+std::variant<std::string, std::string> Pull(const PullJob& j, const fs::path& archive, const fs::path& tmp, const download::Options& o) {
+    auto fail = [&](const std::string& why) { return std::variant<std::string, std::string>(std::in_place_index<1>, std::format("{}: {}", j.image, why)); };
+    Repository repo(j.ref, "pull", o);
+
+    // The manifest or index the digest names, checked against it.
+    auto fetchDocument = [&](const std::string& digest, const std::string& what) -> std::variant<Document, std::string> {
+        Reply r = repo.Do("GET", "manifests/" + digest, acceptManifests);
+        if (r.error || r.status != 200) return failure(std::format("the {} {}", what, digest), r);
+        std::string got = digestOf(r.body);
+        if (got != digest) return std::format("the registry served a {} with the digest {}, but {} is expected", what, got, digest);
+        auto d = parseDocument(std::move(r.body), r.contentType);
+        if (auto* e = std::get_if<std::string>(&d)) return std::format("the {} {}: {}", what, digest, *e);
+        return d;
+    };
+    auto first = fetchDocument(j.digest, "manifest");
+    if (auto* e = std::get_if<std::string>(&first)) return fail(*e);
+    Document manifest = std::get<Document>(std::move(first));
+    std::string digest = j.digest;
+    if (isIndex(manifest.mediaType)) {
+        // The image manifest of the platform: the first that matches, a
+        // platform without a variant matching every variant.
+        const json::Value& ms = manifest.value["manifests"];
+        std::optional<std::string> chosen;
+        std::vector<std::string> platforms;
+        for (std::size_t k = 0; ms.IsArray() && k < ms.size(); ++k) {
+            std::string p = platformOf(ms[k]);
+            if (p.empty() || p.starts_with("unknown/")) continue;  // attestations
+            if (std::find(platforms.begin(), platforms.end(), p) == platforms.end()) platforms.push_back(p);
+            auto d = descriptor(ms[k]);
+            if (!d || chosen) continue;
+            if (p == j.platform || (std::count(j.platform.begin(), j.platform.end(), '/') == 1 && p.starts_with(j.platform + "/"))) chosen = d->digest;
+        }
+        if (!chosen) {
+            std::string list;
+            for (const auto& p : platforms) list += (list.empty() ? "" : ", ") + p;
+            return fail(std::format("the index {} has no image for the platform {}; it has {}", j.digest, j.platform, list.empty() ? std::string("none") : list));
+        }
+        auto m = fetchDocument(*chosen, "manifest");
+        if (auto* e = std::get_if<std::string>(&m)) return fail(*e);
+        manifest = std::get<Document>(std::move(m));
+        digest = *chosen;
+        if (isIndex(manifest.mediaType)) return fail(std::format("the index {} names another index, {}, for {}", j.digest, digest, j.platform));
+    }
+    auto blobs = blobsOf(manifest);
+    if (auto* e = std::get_if<std::string>(&blobs)) return fail(std::format("the manifest {}: {}", digest, *e));
+
+    // Its config and layers, each checked against its digest.
+    fs::path dir = tmp / "blobs";
+    std::error_code ec;
+    fs::create_directories(dir, ec);
+    if (ec) return fail(std::format("can't create {}: {}", dir.string(), ec.message()));
+    std::set<std::string> fetched;
+    for (const auto& b : std::get<std::vector<Blob>>(blobs)) {
+        if (!fetched.insert(b.digest).second) continue;
+        fs::path file = dir / hexPart(b.digest);
+        // Written again from the start by each attempt.
+        gopp::ptr<gopp::hash::Hash> sum;
+        std::ofstream out;
+        auto restart = [&] {
+            sum = gopp::sha256::New();
+            out.close();
+            out.clear();
+            out.open(file, std::ios::binary | std::ios::trunc);
+        };
+        auto sink = [&](std::span<const gopp::byte> got) -> std::optional<std::string> {
+            (void)sum->Write(got);
+            out.write(reinterpret_cast<const char*>(got.data()), static_cast<std::streamsize>(got.size()));
+            if (!out) return std::format("can't write {}", file.string());
+            return std::nullopt;
+        };
+        Reply r = repo.Do("GET", "blobs/" + b.digest, {}, nullptr, sink, restart);
+        out.close();
+        if (r.error || r.status != 200) return fail(failure(std::format("the blob {}", b.digest), r));
+        std::string got = "sha256:" + hexOf(sum->Sum(gopp::slice<gopp::byte>()));
+        if (got != b.digest) return fail(std::format("the blob {} the manifest {} names has the digest {}", b.digest, digest, got));
+    }
+    if (auto e = writeArchive(archive, manifest, digest, j.platform, dir, std::get<std::vector<Blob>>(blobs))) return fail(*e);
+    fs::remove_all(dir, ec);
+    return std::variant<std::string, std::string>(std::in_place_index<0>, digest);
+}
+
+// ---- push
+
+namespace {
+
+// An OCI image archive, unpacked: its one image's manifest and the
+// references its index names.
+struct Image {
+    Document manifest;
+    std::string digest;
+    std::vector<std::string> names;  // org.opencontainers.image.ref.name
+    fs::path blobs;                  // blobs/sha256/
+    std::vector<Blob> parts;
+};
+
+std::variant<Image, std::string> unpackImage(const fs::path& archive, const fs::path& dir) {
+    namespace tar = gopp::tar;
+    auto [f, oerr] = gopp::os::Open(archive.string());
+    if (oerr) return std::format("{}: {}", archive.string(), oerr.Error().str());
+    struct Close {
+        gopp::ptr<gopp::os::File> f;
+        ~Close() { f->Close(); }
+    } close{f};
+    auto tr = tar::NewReader(f);
+    std::error_code ec;
+    for (;;) {
+        auto [h, err] = tr->Next();
+        if (err == gopp::io::EOF_) break;
+        if (err) return std::format("{} isn't a tar archive: {}", archive.string(), err.Error().str());
+        std::string name = h.Name.str();
+        while (name.starts_with("./")) name = name.substr(2);
+        if (h.Typeflag != tar::TypeReg) continue;
+        // Only the layout's files: blobs/sha256/<hex>, index.json, oci-layout.
+        bool blob = name.starts_with("blobs/sha256/") && name.size() == 13 + 64 && std::all_of(name.begin() + 13, name.end(), isHex);
+        if (!blob && name != "index.json" && name != "oci-layout") continue;
+        fs::path to = dir / name;
+        fs::create_directories(to.parent_path(), ec);
+        std::ofstream out(to, std::ios::binary | std::ios::trunc);
+        std::array<gopp::byte, 65536> buf;
+        for (;;) {
+            auto [n, e] = tr->Read(std::span<gopp::byte>(buf.data(), buf.size()));
+            if (n > 0) out.write(reinterpret_cast<const char*>(buf.data()), n);
+            if (e == gopp::io::EOF_) break;
+            if (e) return std::format("{}: {}: {}", archive.string(), name, e.Error().str());
+        }
+        if (!out) return std::format("can't write {}", to.string());
+    }
+    std::ifstream in(dir / "index.json", std::ios::binary);
+    if (!in) return std::format("{} isn't an OCI image archive: it has no index.json", archive.string());
+    std::stringstream ss;
+    ss << in.rdbuf();
+    json::Value index;
+    if (json::Unmarshal(std::string_view(ss.str()), &index) || !index.IsObject() || !index["manifests"].IsArray()) {
+        return std::format("{}: its index.json isn't an image index", archive.string());
+    }
+    Image img;
+    img.blobs = dir / "blobs" / "sha256";
+    const json::Value& ms = index["manifests"];
+    std::string mediaType;
+    for (std::size_t k = 0; k < ms.size(); ++k) {
+        auto d = descriptor(ms[k]);
+        if (!d) return std::format("{}: its index.json names a manifest without a digest", archive.string());
+        if (!img.digest.empty() && img.digest != d->digest) return std::format("{} holds more than one image", archive.string());
+        img.digest = d->digest;
+        if (ms[k]["mediaType"].IsString()) mediaType = ms[k]["mediaType"].AsString().str();
+        const json::Value& name = ms[k]["annotations"]["org.opencontainers.image.ref.name"];
+        if (name.IsString()) img.names.push_back(name.AsString().str());
+    }
+    if (img.digest.empty()) return std::format("{} holds no image", archive.string());
+    std::ifstream m(img.blobs / hexPart(img.digest), std::ios::binary);
+    if (!m) return std::format("{}: the manifest {} isn't in it", archive.string(), img.digest);
+    std::stringstream ms2;
+    ms2 << m.rdbuf();
+    std::string bytes = ms2.str();
+    if (digestOf(bytes) != img.digest) return std::format("{}: the manifest {} has the digest {}", archive.string(), img.digest, digestOf(bytes));
+    auto doc = parseDocument(std::move(bytes), mediaType);
+    if (auto* e = std::get_if<std::string>(&doc)) return std::format("{}: the manifest {}: {}", archive.string(), img.digest, *e);
+    img.manifest = std::get<Document>(std::move(doc));
+    if (!mediaType.empty()) img.manifest.mediaType = mediaType;
+    if (isIndex(img.manifest.mediaType)) return std::format("{}: {} is an index, not an image manifest", archive.string(), img.digest);
+    auto parts = blobsOf(img.manifest);
+    if (auto* e = std::get_if<std::string>(&parts)) return std::format("{}: the manifest {}: {}", archive.string(), img.digest, *e);
+    img.parts = std::get<std::vector<Blob>>(parts);
+    for (const auto& b : img.parts) {
+        if (!fs::exists(img.blobs / hexPart(b.digest), ec)) return std::format("{}: the blob {} isn't in it", archive.string(), b.digest);
+    }
+    return img;
+}
+
+}  // namespace
+
+std::variant<std::vector<Pushed>, std::string> Push(const fs::path& archive, const std::vector<Reference>& refs, const fs::path& tmp,
+                                                    const download::Options& o) {
+    auto unpacked = unpackImage(archive, tmp / "image");
+    if (auto* e = std::get_if<std::string>(&unpacked)) return *e;
+    const Image& img = std::get<Image>(unpacked);
+    std::vector<Reference> to = refs;
+    if (to.empty()) {
+        for (const auto& n : img.names) {
+            auto r = ParseReference(n);
+            if (!r || r->tag.empty()) return std::format("the image {} is tagged \"{}\", which isn't of the form <registry>/<repository>:<tag>; set refs", img.digest, n);
+            to.push_back(*r);
+        }
+    }
+    if (to.empty()) return std::format("the image {} has no tags to push to; set refs", img.digest);
+    std::vector<Pushed> out;
+    for (const auto& ref : to) {
+        const std::string name = ref.String();
+        auto fail = [&](const std::string& why) { return std::variant<std::vector<Pushed>, std::string>(std::format("{}: {}", name, why)); };
+        Repository repo(ref, "pull,push", o);
+        Pushed p{name, img.digest, 0};
+        std::set<std::string> done;
+        for (const auto& b : img.parts) {
+            if (!done.insert(b.digest).second) continue;
+            Reply head = repo.Do("HEAD", "blobs/" + b.digest, {});
+            if (head.error) return fail(*head.error);
+            if (head.status == 200) continue;
+            if (head.status != 404) return fail(failure(std::format("the blob {}", b.digest), head));
+            Reply start = repo.Do("POST", "blobs/uploads/", {});
+            if (start.error || start.status != 202 || start.location.empty()) return fail(failure(std::format("starting the upload of the blob {}", b.digest), start));
+            std::string loc = resolve(repo.Base(), start.location);
+            loc += (loc.find('?') == std::string::npos ? "?" : "&") + std::string("digest=") + gopp::url::QueryEscape(b.digest).str();
+            fs::path file = img.blobs / hexPart(b.digest);
+            std::error_code ec;
+            Body body;
+            body.length = static_cast<std::int64_t>(fs::file_size(file, ec));
+            body.type = "application/octet-stream";
+            body.open = [file]() -> gopp::ptr<gopp::io::Reader> {
+                auto [f, err] = gopp::os::Open(file.string());
+                if (err) return gopp::strings::NewReader(gopp::string());
+                return f;
+            };
+            Reply put = repo.Do("PUT", loc, {}, &body);
+            if (put.error || (put.status != 201 && put.status != 204)) return fail(failure(std::format("uploading the blob {}", b.digest), put));
+            ++p.uploaded;
+        }
+        Body manifest;
+        manifest.length = static_cast<std::int64_t>(img.manifest.bytes.size());
+        manifest.type = img.manifest.mediaType;
+        std::string bytes = img.manifest.bytes;
+        manifest.open = [bytes]() -> gopp::ptr<gopp::io::Reader> { return gopp::strings::NewReader(gopp::string(bytes)); };
+        Reply put = repo.Do("PUT", "manifests/" + ref.tag, {}, &manifest);
+        if (put.error || (put.status != 201 && put.status != 200 && put.status != 204)) return fail(failure(std::format("uploading the manifest {}", img.digest), put));
+        out.push_back(p);
+    }
+    return out;
+}
+
+}  // namespace jolt::docker

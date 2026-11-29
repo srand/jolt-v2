@@ -24,6 +24,10 @@ constexpr char googletestRules[] = {
 #embed "googletest.rules"
     , '\0'};
 
+constexpr char dockerRules[] = {
+#embed "docker.rules"
+    , '\0'};
+
 }  // namespace
 
 const std::vector<std::pair<std::string, std::string>>& RuleFiles() {
@@ -33,6 +37,7 @@ const std::vector<std::pair<std::string, std::string>>& RuleFiles() {
         {"<builtin>/meson.rules", std::string(mesonRules)},
         {"<builtin>/http.rules", std::string(httpRules)},
         {"<builtin>/googletest.rules", std::string(googletestRules)},
+        {"<builtin>/docker.rules", std::string(dockerRules)},
     };
     return files;
 }

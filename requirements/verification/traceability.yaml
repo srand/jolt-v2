@@ -1520,3 +1520,46 @@ requirements:
         ref: tests/acceptance/pkgconfig_test.cpp#PkgConfigSyslibTest.PKGCONFIG002
       - kind: acceptance
         ref: tests/acceptance/cluster_test.cpp#ClusterTest.PKGCONFIG002
+  - id: DOCKER-002
+    implementation:
+      - src/docker/docker.hpp
+      - src/docker/docker.cpp
+      - src/builtin/docker.rules
+      - src/builtin/builtin.cpp
+      - src/cxx/primitives.cpp
+      - src/dsl/rules.cpp
+      - src/engine/execute.hpp
+      - src/engine/execute.cpp
+    evidence:
+      - kind: acceptance
+        ref: tests/acceptance/docker_test.cpp#DockerTest.DOCKER002
+      - kind: unit
+        ref: tests/docker/docker_test.cpp#DOCKER002
+      - kind: integration
+        ref: tests/acceptance/docker_test.cpp#DockerTest.DOCKER002_Integration_PullWritesAnArchiveOfOnePlatform
+      - kind: security
+        ref: tests/acceptance/docker_test.cpp#DockerTest.DOCKER003_S04_CredentialsAreNeverShown
+      - kind: security
+        ref: tests/acceptance/docker_test.cpp#DockerTest.DOCKER002_S03_ARegistryThatServesAnotherDigestFailsTheJob
+  - id: DOCKER-003
+    implementation:
+      - src/docker/docker.hpp
+      - src/docker/docker.cpp
+      - src/builtin/docker.rules
+      - src/builtin/builtin.cpp
+      - src/cxx/primitives.cpp
+      - src/dsl/rules.cpp
+      - src/engine/execute.hpp
+      - src/engine/execute.cpp
+      - src/engine/session.cpp
+    evidence:
+      - kind: acceptance
+        ref: tests/acceptance/docker_test.cpp#DockerTest.DOCKER003
+      - kind: unit
+        ref: tests/docker/docker_test.cpp#DOCKER003
+      - kind: unit
+        ref: tests/docker/docker_test.cpp#ConfigFileTest.DOCKER003
+      - kind: integration
+        ref: tests/acceptance/docker_test.cpp#DockerTest.DOCKER003_Integration_PushUploadsOnlyMissingBlobs
+      - kind: security
+        ref: tests/acceptance/docker_test.cpp#DockerTest.DOCKER003_S04_CredentialsAreNeverShown

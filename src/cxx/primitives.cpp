@@ -4,6 +4,7 @@
 #include "cmake/native.hpp"
 #include "cxx/googletest.hpp"
 #include "cxx/modules.hpp"
+#include "docker/docker.hpp"
 #include "download/download.hpp"
 #include "meson/meson.hpp"
 
@@ -364,10 +365,12 @@ std::variant<Command, std::string> link(const FieldValues& f, const Context& ctx
 
 bool IsPrimitive(const std::string& kind) {
     return kind == "cxx.compile" || kind == "cxx.scan" || kind == "cxx.archive" || kind == "cxx.link" || kind == "cmake" || kind == "http" || cmake::native::IsPrimitive(kind) ||
-           meson::IsPrimitive(kind) || googletest::IsPrimitive(kind);
+           meson::IsPrimitive(kind) || googletest::IsPrimitive(kind) || docker::IsPrimitive(kind);
 }
 
-bool RunsNoCommand(const std::string& kind) { return kind == "http" || cmake::native::IsImport(kind) || kind == "googletest.report"; }
+bool RunsNoCommand(const std::string& kind) {
+    return kind == "http" || cmake::native::IsImport(kind) || kind == "googletest.report" || docker::IsPrimitive(kind);
+}
 
 bool CreatesJobs(const std::string& kind) { return cmake::native::IsImport(kind) || kind == "cxx.scan" || kind == "googletest.list"; }
 
@@ -377,6 +380,7 @@ const std::vector<FieldDecl>& Fields(const std::string& kind) {
     if (cmake::native::IsPrimitive(kind)) return cmake::native::Fields(kind);  // CMAKE-002
     if (meson::IsPrimitive(kind)) return meson::Fields(kind);                  // MESON-001, MESON-002
     if (googletest::IsPrimitive(kind)) return googletest::Fields(kind);        // CXX-007, CXX-008
+    if (docker::IsPrimitive(kind)) return docker::Fields(kind);                // DOCKER-002, DOCKER-003
     if (kind == "cxx.compile" || kind == "cxx.scan") return compileFields;  // CXX-006: the settings of its compile
     if (kind == "cxx.archive") return archiveFields;
     if (kind == "cxx.link") return linkFields;
@@ -408,6 +412,7 @@ std::variant<Command, std::string> Translate(const std::string& kind, const Fiel
     if (cmake::native::IsPrimitive(kind)) return cmake::native::Translate(kind, fields, ctx);  // CMAKE-002
     if (meson::IsPrimitive(kind)) return meson::Translate(kind, fields, ctx);                  // MESON-001, MESON-002
     if (googletest::IsPrimitive(kind)) return googletest::Translate(kind, fields, ctx);        // CXX-007, CXX-008
+    if (docker::IsPrimitive(kind)) return docker::Translate(kind, fields, ctx);                // DOCKER-002, DOCKER-003
     if (kind == "http") {
         // Executes no command: Jolt sends the request (DOWNLOAD-001).
         auto j = download::Check(fields, ctx.task_name);

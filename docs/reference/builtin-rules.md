@@ -1,7 +1,7 @@
 # Builtin rules
 
 Every param of a builtin rule is prefixed with its family: `cxx.`,
-`cmake.`, `meson.`, `http.` or `googletest.`. A task sets params by their full names; inside a
+`cmake.`, `meson.`, `http.`, `googletest.` or `docker.`. A task sets params by their full names; inside a
 `use rule.<name> { ... }` block the prefix may be left out
 (`sources` for `cxx.sources`). See
 [How values reach rules](../language/data-flow.md).
@@ -192,6 +192,43 @@ filter }`.
 | Artifact | Fields | Produced by |
 | --- | --- | --- |
 | `report` | `files` (`list<path>`): one JUnit XML report per program, `<task of the program>.xml` | `googletest.run`, or `googletest.report` with `googletest.parallel = true` |
+
+## rule.docker.pull
+
+Fetches an image pinned by its digest with one `docker.pull` job, which
+Jolt runs itself, without a command or sandbox, and publishes it as an OCI
+image archive. Guide: [Container images](../guide/containers.md).
+
+| Param | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `docker.image` | `string` | required | The repository with its registry: `<registry>/<repository>`, such as `docker.io/library/busybox`. |
+| `docker.digest` | `string` | required | The digest of the image manifest or index: `sha256:` and 64 lower-case hex characters. |
+| `docker.name` | `string` | `""`, which is `docker.image` | The name Dockerfiles of other tasks use in `FROM`, such as `busybox:1.36`. |
+| `docker.platform` | `string` | `""`, which is the configuration's `<os>/<arch>` | The platform picked from an index: `<os>/<arch>[/<variant>]`. |
+
+| Artifact | Fields | Transitive |
+| --- | --- | --- |
+| `image` | `archive`: `[<task>.oci.tar]`; `digest`: `[<task>.digest]`, a file holding the digest of the image manifest; `name`; `platform` | no |
+
+The fingerprint covers `docker.image`, `docker.digest` and
+`docker.platform`, not `docker.name`.
+
+## rule.docker.push
+
+Uploads the image of each `image` artifact of the task's `requires` with
+one `docker.push` job per image, which Jolt runs itself. A push job is
+never looked up in a cache and publishes nothing: it runs in every build
+that requests the task. Requiring no task with an image artifact is an
+error naming the task. Guide: [Container images](../guide/containers.md).
+
+| Param | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `docker.refs` | `list<string>` | `[]`, which is the tags of each image | The references to push to: `<registry>/<repository>:<tag>`. |
+
+Credentials come from the registry's `auths` entry (`auth` or
+`identitytoken`) in `$DOCKER_CONFIG/config.json`, or else
+`~/.docker/config.json`; credential helpers aren't run. It exports no
+artifact.
 
 ## Builtin host programs
 

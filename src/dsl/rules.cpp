@@ -3,6 +3,7 @@
 #include "cmake/native.hpp"
 #include "cxx/googletest.hpp"
 #include "cxx/primitives.hpp"
+#include "docker/docker.hpp"
 #include "download/download.hpp"
 #include "dsl/format.hpp"
 
@@ -828,6 +829,14 @@ private:
                              "bin artifact with a program",
                              t_.name));
         }
+        // rule.docker.push pushes the images of the tasks the task requires,
+        // and needs one (DOCKER-003).
+        if (def->name == "docker.push" && def->file.starts_with("<builtin>/") && run.jobs.empty()) {
+            fail(u.file, u.stmt->pos,
+                 std::format("the task \"{}\" uses rule.docker.push but requires no task with an image to push: none of its requires has an "
+                             "image artifact",
+                             t_.name));
+        }
     }
 
     struct RuleRun {
@@ -1230,6 +1239,14 @@ private:
         }
         if (auto e = cmake::native::Check(kind, fields, t_.name, paramOf)) failAt(e->field, e->message);
         if (auto e = cxx::googletest::Check(kind, fields, paramOf)) failAt(e->field, e->message);  // CXX-007, CXX-008
+        if (kind == "docker.pull") {  // DOCKER-002
+            auto checked = docker::CheckPull(fields, t_.name, config_->attrs.at("os").Plain() + "/" + config_->attrs.at("arch").Plain(), paramOf);
+            if (auto* e = std::get_if<docker::FieldError>(&checked)) failAt(e->field, e->message);
+        }
+        if (kind == "docker.push") {  // DOCKER-003
+            auto checked = docker::CheckPush(fields, t_.name, paramOf);
+            if (auto* e = std::get_if<docker::FieldError>(&checked)) failAt(e->field, e->message);
+        }
 
         cxx::Context ctx;
         ctx.toolchain = config_->attrs.at("toolchain").Plain();

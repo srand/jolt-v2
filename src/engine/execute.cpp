@@ -926,6 +926,142 @@ RunResult Executor::runReport(const RunRequest& req) {
     return res;
 }
 
+RunResult Executor::runDockerPull(const RunRequest& req) {
+    RunResult res;
+    const dsl::DeclaredJob& job = *req.job;
+    const std::string platform = req.config ? req.config->attrs.at("os").Plain() + "/" + req.config->attrs.at("arch").Plain() : std::string();
+    auto checked = docker::CheckPull(job.fields, req.task, platform);
+    if (auto* e = std::get_if<docker::FieldError>(&checked)) {
+        res.error = e->message;
+        return res;
+    }
+    const docker::PullJob& pj = std::get<docker::PullJob>(checked);
+
+    // ---- the fingerprint: image, digest and platform, and the files it
+    // writes, but not name: one pull serves every task that names the image
+    // differently (DOCKER-002, IDENT-INV-001).
+    ident::JobInfluences inf;
+    inf.kind = job.kind;
+    for (const auto& field : docker::PullInfluences(pj)) {
+        ident::Arg arg;
+        for (const auto& part : field) arg.push_back({ident::ArgPart::Kind::text, part, {}});
+        inf.run.push_back(std::move(arg));
+    }
+    inf.outputs = job.outputs;
+    inf.salt = req.salt;
+    inf.taint = req.taint;
+    res.fingerprint = ident::Fingerprint(inf);
+    const std::string fp = ident::Hex(res.fingerprint);
+    if (req.inspect || req.describe) res.influences = inf;
+    if (req.describe) return res;
+    if (req.inspect ? cache_.Contains(fp) : cache_.Has(fp)) {
+        res.hit = true;
+        if (!req.inspect) debug(std::format("lookup {}: fingerprint {}: hit", req.name, fp));
+        return res;
+    }
+    if (!req.inspect && req.lookup_only) debug(std::format("lookup {}: fingerprint {}: miss", req.name, fp));
+    if (req.lookup_only) return res;
+    if (job.outputs.size() != 2) {
+        res.error = std::format("{}: the job writes an archive and a digest", req.name);
+        return res;
+    }
+
+    // ---- the requests, outside any sandbox and without CPUs (ENGINE-005):
+    // no job gets network access.
+    fs::path stage = cache_.Dir() / "jobs" / std::format("{}-{}", fp.substr(0, 16), randomSuffix());
+    std::error_code ec;
+    for (const char* d : {"out", "tmp"}) fs::create_directories(stage / d, ec);
+    if (ec) {
+        res.error = std::format("{}: can't stage the job: {}", stage.string(), ec.message());
+        return res;
+    }
+    struct Cleanup {
+        fs::path p;
+        ~Cleanup() {
+            std::error_code e;
+            fs::remove_all(p, e);
+        }
+    } cleanup{stage};
+    if (req.started) req.started();
+    auto start = std::chrono::steady_clock::now();
+    auto failed = [&](const std::string& why) {
+        res.error = std::format("{}: {}", req.name, why);
+        print_(report("failed", req.name, seconds(std::chrono::steady_clock::now() - start), ""));
+        return res;
+    };
+    debug(std::format("run {}\npull: {}@{} for {}", req.name, pj.image, pj.digest, pj.platform));
+    auto pulled = docker::Pull(pj, stage / "out" / job.outputs[0], stage / "tmp", http_);
+    if (pulled.index() == 1) return failed(std::get<1>(pulled));
+    std::ofstream(stage / "out" / job.outputs[1], std::ios::binary) << std::get<0>(pulled) << "\n";
+    if (auto e = cache_.Store(fp, stage / "out", {job.outputs[0], job.outputs[1]}, "")) return failed(*e);
+    print_(report("succeeded", req.name, seconds(std::chrono::steady_clock::now() - start), ""));
+    return res;
+}
+
+RunResult Executor::runDockerPush(const RunRequest& req) {
+    RunResult res;
+    const dsl::DeclaredJob& job = *req.job;
+    auto checked = docker::CheckPush(job.fields, req.task);
+    if (auto* e = std::get_if<docker::FieldError>(&checked)) {
+        res.error = e->message;
+        return res;
+    }
+    const docker::PushJob& pj = std::get<docker::PushJob>(checked);
+    if (pj.archive.producer.empty() || !req.producers.contains(pj.archive.producer)) {
+        res.error = std::format("{}: {} isn't the archive of an image another job built", req.name, pj.archive.text);
+        return res;
+    }
+
+    // ---- its fingerprint only describes it: it is never looked up and
+    // publishes nothing, and runs in every build that needs it (DOCKER-003).
+    // No credential is part of it.
+    ident::JobInfluences inf;
+    inf.kind = job.kind;
+    inf.task = req.task;
+    inf.generated.push_back(ident::GeneratedInput{req.producers.at(pj.archive.producer), pj.archive.text});
+    for (const auto& r : pj.refs) inf.run.push_back(ident::Arg{{ident::ArgPart::Kind::text, r.String(), {}}});
+    inf.salt = req.salt;
+    inf.taint = req.taint;
+    res.fingerprint = ident::Fingerprint(inf);
+    if (req.inspect || req.describe) res.influences = inf;
+    if (req.describe || req.inspect || req.lookup_only) return res;
+
+    fs::path stage = cache_.Dir() / "jobs" / std::format("{}-{}", ident::Hex(res.fingerprint).substr(0, 16), randomSuffix());
+    std::error_code ec;
+    fs::create_directories(stage / "tmp", ec);
+    if (ec) {
+        res.error = std::format("{}: can't stage the job: {}", stage.string(), ec.message());
+        return res;
+    }
+    struct Cleanup {
+        fs::path p;
+        ~Cleanup() {
+            std::error_code e;
+            fs::remove_all(p, e);
+        }
+    } cleanup{stage};
+    if (req.started) req.started();
+    auto start = std::chrono::steady_clock::now();
+    auto failed = [&](const std::string& why) {
+        res.error = std::format("{}: {}", req.name, why);
+        print_(report("failed", req.name, seconds(std::chrono::steady_clock::now() - start), ""));
+        return res;
+    };
+    debug(std::format("run {}", req.name));
+    fs::path archive = stage / "tmp" / fs::path(pj.archive.text).filename();
+    if (auto e = cache_.ExtractFile(ident::Hex(req.producers.at(pj.archive.producer)), pj.archive.text, archive)) return failed(*e);
+    auto pushed = docker::Push(archive, pj.refs, stage / "tmp", http_);
+    if (auto* e = std::get_if<std::string>(&pushed)) return failed(*e);
+    // Its line names each reference and the image's digest (DOCKER-003).
+    std::string line = req.name;
+    for (const auto& p : std::get<std::vector<docker::Pushed>>(pushed)) {
+        line += std::format(" {}@{}", p.ref, p.digest);
+        debug(std::format("pushed {}: {} blob(s) uploaded", p.ref, p.uploaded));
+    }
+    print_(report("succeeded", line, seconds(std::chrono::steady_clock::now() - start), ""));
+    return res;
+}
+
 std::variant<std::shared_ptr<const Executor::CandidateSet>, std::monostate, std::string> Executor::candidateSet(const RunRequest& req, const fs::path& root,
                                                                                                              const dsl::Value& srcdir,
                                                                                                              const dsl::Value& configured) {
@@ -1055,6 +1191,8 @@ RunResult Executor::run(const RunRequest& req, const fs::path& root) {
     if (req.job && req.job->kind == "http") return runHttp(req);
     if (req.job && cmake::native::IsImport(req.job->kind)) return runImport(req);
     if (req.job && req.job->kind == "googletest.report") return runReport(req);
+    if (req.job && req.job->kind == "docker.pull") return runDockerPull(req);  // DOCKER-002
+    if (req.job && req.job->kind == "docker.push") return runDockerPush(req);  // DOCKER-003
     RunResult res;
     const dsl::DeclaredJob& job = *req.job;
     // The jobs of rule.cmake's and rule.meson's native modes (CMAKE-002,

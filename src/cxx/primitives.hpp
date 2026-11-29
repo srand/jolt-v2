@@ -6,7 +6,9 @@
 // http (DOWNLOAD-001,
 // src/download/download.hpp, which runs no command) and googletest.run,
 // googletest.list, googletest.suite and googletest.report (CXX-007, CXX-008,
-// src/cxx/googletest.hpp): their fields, and the
+// src/cxx/googletest.hpp), and docker.pull and docker.push (DOCKER-002,
+// DOCKER-003, src/docker/docker.hpp, which run no command): their fields,
+// and the
 // commands they run,
 // which own the differences between toolchains. A primitive job becomes an
 // ordinary job whose command is symbolic: the toolchain's programs and the
@@ -29,8 +31,8 @@ bool IsPrimitive(const std::string& kind);
 
 // Whether Jolt runs a job of this primitive kind itself, without a command,
 // a sandbox or the configuration's toolchain: http (DOWNLOAD-001),
-// cmake.import (CMAKE-002), meson.import (MESON-002) and googletest.report
-// (CXX-008).
+// cmake.import (CMAKE-002), meson.import (MESON-002), googletest.report
+// (CXX-008), docker.pull (DOCKER-002) and docker.push (DOCKER-003).
 bool RunsNoCommand(const std::string& kind);
 
 // Whether a job of this primitive kind creates jobs when it runs, which the

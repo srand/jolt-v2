@@ -1,0 +1,66 @@
+# The builtin rules for container images, in the family docker (DSL-008):
+# rule.docker.pull fetches an image pinned by its digest (DOCKER-002), and
+# rule.docker.push uploads the images of the tasks a task requires
+# (DOCKER-003). Jolt runs their primitives docker.pull and docker.push
+# itself, without a command or a sandbox, as it runs http (DOWNLOAD-001):
+# no job gets network access.
+#
+# The image artifact holds archive, the OCI image archive <task>.oci.tar,
+# and digest, the file <task>.digest that holds the digest of the image
+# manifest in it, which is known only once the job has run; each is a list
+# of one path, so that deps.image.archive lists the archives of every task
+# required, as deps.bin.program does (CXX-003). name and platform are
+# strings.
+
+rule docker.pull {
+  param docker.image: string
+  param docker.digest: string
+  # "" is docker.image.
+  param docker.name: string = ""
+  # "" is the configuration's <os>/<arch> (DSL-005).
+  param docker.platform: string = ""
+
+  job docker.pull {
+    image    = docker.image
+    digest   = docker.digest
+    name     = docker.name
+    platform = docker.platform
+  }
+
+  export image {
+    archive = outputs(".oci.tar")
+    digest  = outputs(".digest")
+  }
+  switch docker.name == "" {
+    case true {
+      export image { name: string = docker.image }
+    }
+    case false {
+      export image { name: string = docker.name }
+    }
+  }
+  switch docker.platform == "" {
+    case true {
+      export image { platform: string = "${config.os}/${config.arch}" }
+    }
+    case false {
+      export image { platform: string = docker.platform }
+    }
+  }
+}
+
+# One docker.push job per image artifact of the task's requires. It is never
+# looked up in a cache and publishes nothing: it runs in every build that
+# needs it, and requesting the task needs it (ENGINE-004).
+rule docker.push {
+  # The references to push to, as <registry>/<repository>:<tag>; [] is the
+  # tags of each image.
+  param docker.refs: list<string> = []
+
+  for each a in deps.image.archive {
+    job docker.push {
+      archive = a
+      refs    = docker.refs
+    }
+  }
+}
