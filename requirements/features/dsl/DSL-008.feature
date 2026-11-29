@@ -364,3 +364,18 @@ Feature: Write rules that declare jobs and compose within a task
     Given lines 3 and 4 of "t/jolt.build" are "    inherit [std]" and "    inherit [warnings]" in one use block
     When the task "t" is evaluated
     Then evaluation fails with an error naming "t/jolt.build" lines 3 and 4
+
+  @DSL-008-S48
+  Scenario: An unset address inside an expression reads as the receiving param's default
+    Given rule tidy.run declares param defines: list<string> = ["TIDY"]
+    And the task "net" uses rule.cxx.library and has use rule.tidy.run { defines = cxx.defines + ["X"] } and never sets cxx.defines
+    When the task "net" is evaluated
+    Then rule.tidy.run receives defines ["TIDY", "X"]
+
+  @DSL-008-S49
+  Scenario: Reading an address no used rule declares is an error
+    Given line 4 of "net/jolt.build" is "    defines = cxx.defins" in the use block of rule.tidy.run
+    And no rule the task "net" uses declares cxx.defins
+    When the task "net" is evaluated
+    Then evaluation fails with an error naming "cxx.defins" and "net/jolt.build" line 4
+
