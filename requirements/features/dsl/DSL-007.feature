@@ -12,7 +12,7 @@ Feature: Declare dependencies that pass configuration down
 
   @DSL-007-S02
   Scenario: A dependency can switch configuration
-    Given the task "image" has requires = [firmware [config = cortex-m4-gcc], companion]
+    Given the task "image" has requires = [firmware@cortex-m4-gcc, companion]
     When the user runs "jolt build image@linux-amd64-gcc"
     Then the build has a task instance of "firmware" for "cortex-m4-gcc"
     And a task instance of "companion" for "linux-amd64-gcc"
@@ -26,7 +26,7 @@ Feature: Declare dependencies that pass configuration down
   @DSL-007-S04
   Scenario: A tool is built for the execution platform
     Given the configuration "cortex-m4-gcc" has an exec block with os = "linux" and arch = "amd64"
-    And a rule used by "firmware" declares tool gen = task codegen [config = exec]
+    And a rule used by "firmware" declares tool gen = task codegen@exec
     When the user runs "jolt build firmware@cortex-m4-gcc"
     Then the task instance of "codegen" is built for os "linux" and arch "amd64"
 
@@ -36,3 +36,15 @@ Feature: Declare dependencies that pass configuration down
     When the user runs "jolt build app"
     Then the build fails
     And the error names the task "nosuchlib" and "app/jolt.build" line 3
+
+  @DSL-007-S06
+  Scenario: A task that pins its configuration is built in it
+    Given the task "test" has use config.py-env, and the default configuration is "linux-amd64-gcc"
+    When the user runs "jolt build test"
+    Then "test" is built in the configuration "py-env"
+
+  @DSL-007-S07
+  Scenario: Requesting a pinned task in another configuration is an error
+    Given the task "test" has use config.py-env
+    When the user runs "jolt build test@linux-amd64-gcc"
+    Then the build fails with an evaluation error naming "test", "py-env" and "linux-amd64-gcc"

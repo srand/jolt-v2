@@ -1,0 +1,47 @@
+{
+  "id": "SANDBOX-008",
+  "title": "Run a configuration's jobs inside an OCI image with root = task <image>",
+  "type": "functional",
+  "priority": "medium",
+  "status": "approved",
+  "intent": "Developers who need a fixed build or test environment, such as a Python environment with pytest or a distribution's compilers, run a configuration's jobs with an image's root filesystem as /, so that its tools and toolchain come from the image on every machine and worker, with nothing installed on them.",
+  "preconditions": [
+    "A configuration sets root = task <task>, whose task publishes an image artifact (DOCKER-001, DOCKER-002)."
+  ],
+  "rules": [
+    "A configuration may set root = task <task> (DSL-005), naming a task that publishes an image artifact: rule.oci.pull or rule.oci.build (DOCKER-002, DOCKER-001). The root task is built in the configuration an @<config> after it names, root = task py.env@linux-amd64-gcc, else in the builtin configuration host (DSL-005), never inside the image itself. A root task that publishes no image, or whose image's platform isn't the configuration's execution platform, is an error naming the configuration, the task and the reason. A configuration whose root task is built, directly or through other roots, in that same configuration is an error naming the configurations in the cycle.",
+    "Every job of a task instance in a configuration with a root runs with the image's root filesystem as /, read-only. Jolt unpacks the image's layers itself into a root directory of the local cache keyed by the image's digest, shared by every job that uses it, and checks each layer's digest. On top of it, the job's declared inputs, the dependency artifacts it reads, ${out}, its temp and home directories are mounted at their usual paths (SANDBOX-001); nothing else of the machine is visible, except what SANDBOX-002 and the job's capabilities (SANDBOX-004) allow.",
+    "The job's environment starts from the image's configuration (its ENV, so its PATH), and then gets the variables of DSL-003 and DSL-016 as usual. Host programs (DSL-015), system libraries (DSL-018, PKGCONFIG-002) and the configuration's toolchain (DSL-023) are found inside the root, on the image's PATH and library directories, and drivers a toolchain definition names are paths inside the root. They are identified by the image's digest and their path inside the root, and their contents aren't hashed: the digest identifies them.",
+    "The fingerprint of a job in a configuration with a root includes the image's digest (IDENT-INV-001), so another image runs its jobs again, and the same image gives the same fingerprints on every machine.",
+    "A task instance in another configuration that requires a task built in a configuration with a root, or the other way round with @<config> (DSL-007), reads its artifacts as any dependency's: only the jobs of instances in the root's configuration run inside the image.",
+    "In a distributed build, a job in a configuration with a root needs no toolchain the worker offers: the scheduler places it by its execution platform only, as for a Nix toolchain (DIST-005), and the job's description names the image (JobDescription.root in contracts/scheduler.proto), which the worker fetches from the shared cache and unpacks as above."
+  ],
+  "invariants": [
+    "IDENT-INV-001"
+  ],
+  "scenarios": [
+    "SANDBOX-008-S01",
+    "SANDBOX-008-S02",
+    "SANDBOX-008-S03",
+    "SANDBOX-008-S04",
+    "SANDBOX-008-S05",
+    "SANDBOX-008-S06"
+  ],
+  "contracts": [
+    "contracts/scheduler.proto#Workers.Work"
+  ],
+  "decisions": [
+    "ADR-0008",
+    "ADR-0018"
+  ],
+  "verification": {
+    "required": [
+      "acceptance",
+      "unit",
+      "contract",
+      "security"
+    ],
+    "notes": "Tests build small images with rule.oci.build from files the test program provides, and need no registry beyond the test program's."
+  },
+  "open_questions": []
+}

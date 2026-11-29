@@ -10,10 +10,11 @@
   ],
   "rules": [
     "A task declares dependencies with requires = [...], naming tasks; a dependency can bind parameters with name { param = value }.",
-    "A dependency is built in the configuration of the task that requires it, unless the requires entry switches it with [config = <name>].",
-    "[config = exec] builds the dependency for the execution platform of the jobs that use it.",
+    "A dependency is built in the configuration of the task that requires it, unless the requires entry names another one with @<config>, as on the command line (DSL-004): requires = [firmware@cortex-m4-gcc]. Parameters are bound after it: firmware@cortex-m4-gcc { debug = true }. The older form [config = <name>] is an evaluation error naming its location and saying to write @<name> instead.",
+    "@exec builds the dependency for the execution platform of the jobs that use it; exec is reserved and can't name a configuration.",
     "A dependency marked private (requires = [private zlib]) is visible to the requiring task but not passed further up.",
-    "Requiring a task that doesn't exist is an error naming the task and the location of the requires entry."
+    "Requiring a task that doesn't exist is an error naming the task and the location of the requires entry.",
+    "A task may pin its configuration with use config.<name> in its body: its instances are always built in that configuration, whether a request names it without @<config> (DSL-004) or a task of another configuration requires it, so that a task such as a test in a fixed environment (SANDBOX-008) needs no @ on the command line. A task with more than one use config line, or use config in a component, class or preset, is an evaluation error naming its location. A request with @<config> naming another configuration, and a requires entry whose @<config> names another configuration, are evaluation errors naming the task, its configuration and the other one."
   ],
   "invariants": [],
   "scenarios": [
@@ -21,7 +22,9 @@
     "DSL-007-S02",
     "DSL-007-S03",
     "DSL-007-S04",
-    "DSL-007-S05"
+    "DSL-007-S05",
+    "DSL-007-S06",
+    "DSL-007-S07"
   ],
   "contracts": [],
   "decisions": [

@@ -109,7 +109,7 @@ Feature: Build and install a CMake project with rule.cmake and use it from C/C++
   @CMAKE-001-S12
   Scenario: An installed program is used as a tool
     Given a task "protoc" with use rule.cmake, cmake.opaque = true and cmake.programs = ["protoc"]
-    And a rule with tool protoc = task protoc [config = exec] whose job runs "${protoc}"
+    And a rule with tool protoc = task protoc@exec whose job runs "${protoc}"
     When a task using that rule is built
     Then the job runs the staged "install/bin/protoc" from the bin artifact of "protoc"
 

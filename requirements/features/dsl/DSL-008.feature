@@ -9,7 +9,7 @@ Feature: Write rules that declare jobs and compose within a task
       """
       rule protobuf {
         param protos: list<path>
-        tool protoc = task protoc [config = exec]
+        tool protoc = task protoc@exec
         for each p in protos {
           job {
             inputs  = [p]
@@ -81,7 +81,7 @@ Feature: Write rules that declare jobs and compose within a task
   @DSL-008-S09
   Scenario: A tool task without a bin artifact is an error
     Given the task "protoc" uses rule.cxx.library
-    And line 3 of "build/rules/protobuf.rules" is "  tool protoc = task protoc [config = exec]"
+    And line 3 of "build/rules/protobuf.rules" is "  tool protoc = task protoc@exec"
     When the user runs "jolt build api"
     Then the build fails before any job of "api" runs
     And the error names the tool "protoc", the task "protoc" and "build/rules/protobuf.rules" line 3
@@ -96,7 +96,7 @@ Feature: Write rules that declare jobs and compose within a task
   @DSL-008-S11
   Scenario: A rule runs one of a tool's named programs
     Given the task "binutils" exports bin { programs = { as = ..., objcopy = ... } } with "libbfd.so" beside them
-    And "build/rules/firmware.rules" has tool binutils = task binutils [config = exec]
+    And "build/rules/firmware.rules" has tool binutils = task binutils@exec
     And a job of rule.firmware with run = ["${binutils.objcopy}", "-O", "binary", elf, "${out}/fw.bin"]
     When the user runs "jolt build fw"
     Then the job runs the staged "objcopy", which loads the staged "libbfd.so"
@@ -105,7 +105,7 @@ Feature: Write rules that declare jobs and compose within a task
   @DSL-008-S12
   Scenario: A program the tool doesn't have is an error
     Given the task "binutils" exports bin { programs = { as = ..., objcopy = ... } }
-    And line 2 of "build/rules/firmware.rules" is "  tool binutils = task binutils [config = exec]"
+    And line 2 of "build/rules/firmware.rules" is "  tool binutils = task binutils@exec"
     And a job of rule.firmware with run = ["${binutils.strip}", elf]
     When the user runs "jolt build fw"
     Then the build fails before any job of "fw" runs
