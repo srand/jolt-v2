@@ -61,6 +61,8 @@ requirements:
         ref: tests/dsl/eval_test.cpp#DSL003
       - kind: unit
         ref: tests/dsl/parser_test.cpp#DSL003
+      - kind: acceptance
+        ref: tests/acceptance/rules_test.cpp#RulesTest.DSL003_EnvNamesTheVariablesPassedToJobs
   - id: DSL-011
     implementation:
       - src/dsl/workspace.hpp
@@ -95,7 +97,7 @@ requirements:
       - src/engine/discover.cpp
       - src/cli/build.cpp
     evidence:
-      - kind: acceptance
+      - kind: unit
         ref: tests/engine/discover_test.cpp#DiscoverTest
       - kind: integration
         ref: tests/engine/discover_test.cpp#DiscoverTest
@@ -112,6 +114,10 @@ requirements:
         ref: tests/engine/build_test.cpp#ENGINE003
       - kind: unit
         ref: tests/dist/scheduler_test.cpp#SchedulerENGINE003
+      - kind: acceptance
+        ref: tests/acceptance/build_test.cpp#BuildTest.ENGINE003_S12_ErrorBeforeTheBuildStartsExitsWith2
+      - kind: acceptance
+        ref: tests/acceptance/execute_test.cpp#ExecuteTest.ENGINE003_FailingCommandFailsTheBuildAndShowsItsOutput
   - id: DSL-004
     implementation:
       - src/dsl/task.hpp
@@ -240,6 +246,8 @@ requirements:
         ref: tests/acceptance/tools_test.cpp#ToolsTest.DSL008
       - kind: acceptance
         ref: tests/acceptance/needed_test.cpp#NeededTest.DSL008
+      - kind: integration
+        ref: tests/acceptance/cluster_test.cpp#ClusterTest.DSL008_AToolBuiltByATaskRunsInAnotherTasksJobs
   - id: DSL-009
     implementation:
       - src/dsl/rules.hpp
@@ -290,12 +298,18 @@ requirements:
         ref: tests/ident/ident_test.cpp#FingerprintTest
       - kind: unit
         ref: tests/ident/ident_test.cpp#BLAKE3
+      - kind: integration
+        ref: tests/ident/ident_test.cpp#IDENT001.RealToolchainIsDiscovered
   - id: CACHE-001
     implementation:
       - src/cache/local.hpp
       - src/cache/local.cpp
     evidence:
       - kind: integration
+        ref: tests/cache/local_test.cpp#LocalCacheTest
+      - kind: security
+        ref: tests/cache/local_test.cpp#LocalCacheTest.S01_DefaultLocationIsPerUserAndPrivate
+      - kind: unit
         ref: tests/cache/local_test.cpp#LocalCacheTest
   # CACHE-002, CACHE-003: the server side is built: the storage and its
   # checks, the gRPC services of contracts/cache.proto with token and role
@@ -442,6 +456,14 @@ requirements:
     evidence:
       - kind: integration
         ref: tests/sandbox/sandbox_test.cpp#SandboxTest
+      - kind: acceptance
+        ref: tests/acceptance/execute_test.cpp#ExecuteTest.SANDBOX001
+      - kind: security
+        ref: tests/sandbox/sandbox_test.cpp#SandboxTest.S03_UndeclaredPathsLookAsIfTheyDontExist
+      - kind: security
+        ref: tests/sandbox/sandbox_test.cpp#SandboxTest.S05_WritesOutsideTheWritableDirectoriesNeverReachTheHost
+      - kind: security
+        ref: tests/sandbox/sandbox_test.cpp#SandboxTest.S08_OnlyLoopbackIsReachable
   - id: ENGINE-004
     implementation:
       - src/engine/execute.hpp
@@ -554,6 +576,8 @@ requirements:
         ref: tests/cxx/primitives_test.cpp#CXX004
       - kind: acceptance
         ref: tests/acceptance/cxx_test.cpp#CxxTest.CXX004
+      - kind: integration
+        ref: tests/acceptance/cxx_test.cpp#CxxTest.CXX004
   - id: CXX-002
     implementation:
       - src/builtin/cxx.rules
@@ -562,12 +586,16 @@ requirements:
     evidence:
       - kind: acceptance
         ref: tests/acceptance/cxx_rules_test.cpp#CxxRulesTest.CXX002
+      - kind: integration
+        ref: tests/acceptance/cxx_rules_test.cpp#CxxRulesTest.CXX002
   - id: CXX-003
     implementation:
       - src/builtin/cxx.rules
       - src/cxx/primitives.cpp
     evidence:
       - kind: acceptance
+        ref: tests/acceptance/cxx_rules_test.cpp#CxxRulesTest.CXX003
+      - kind: integration
         ref: tests/acceptance/cxx_rules_test.cpp#CxxRulesTest.CXX003
   - id: CXX-001
     implementation:
@@ -576,6 +604,8 @@ requirements:
       - src/sandbox/linux.cpp
     evidence:
       - kind: acceptance
+        ref: tests/acceptance/cxx_rules_test.cpp#CxxRulesTest.CXX001
+      - kind: integration
         ref: tests/acceptance/cxx_rules_test.cpp#CxxRulesTest.CXX001
   - id: DSL-018
     implementation:
@@ -653,6 +683,8 @@ requirements:
     evidence:
       - kind: acceptance
         ref: tests/acceptance/toolchain_test.cpp#ToolchainTest.DSL016
+      - kind: integration
+        ref: tests/acceptance/cluster_test.cpp#ClusterTest.DSL016_ATaskProvidedToolchainAndItsExportedEnvironment
   - id: ENGINE-007
     implementation:
       - src/cli/main.cpp
@@ -703,6 +735,8 @@ requirements:
         ref: tests/acceptance/cxx_rules_test.cpp#CxxRulesTest.CXX005
       - kind: unit
         ref: tests/ident/nix_test.cpp#CXX005
+      - kind: integration
+        ref: tests/acceptance/cxx_rules_test.cpp#CxxRulesTest.CXX005
   - id: CXX-006
     implementation:
       - src/cxx/modules.hpp
@@ -909,6 +943,12 @@ requirements:
         ref: tests/dist/worker_test.cpp#WorkerTest.DIST001
       - kind: integration
         ref: tests/dist/remote_store_test.cpp#RemoteStoreTest.DIST001
+      - kind: security
+        ref: tests/acceptance/remote_test.cpp#RemoteTest.DIST001_S04_ADeveloperWithAReadOnlyTokenCanPushWorkspaceObjects
+      - kind: security
+        ref: tests/acceptance/remote_test.cpp#RemoteTest.DIST001_S10_ADeveloperCantRaiseThePriorityOfABuild
+      - kind: security
+        ref: tests/dist/server_test.cpp#ServerDIST001.S10_ADeveloperCantRaiseThePriorityOfABuild
   # DIST-002: the scheduler's side, and jolt worker (src/dist/worker*,
   # src/cli/worker.*): worker.conf, toolchain detection and identities,
   # registration, heartbeats, staging by tree from the shared cache,
