@@ -81,16 +81,19 @@ std::string TimeLimitText(std::int64_t seconds) {
     return std::format("{} s", seconds);
 }
 
-std::variant<Executor::Toolchain, std::string> Executor::toolchain(const dsl::Config& c) {
+std::variant<Executor::Toolchain, std::string> Executor::toolchain(const dsl::Config& c, bool own) {
+    // A local job's, with --remote, is this machine's own (DIST-006).
+    own = own && remoteToolchain_;
+    auto& known = own ? ownToolchains_ : toolchains_;
     {
         std::lock_guard lock(mu_);
-        if (auto it = toolchains_.find(c.name); it != toolchains_.end()) return it->second;
+        if (auto it = known.find(c.name); it != known.end()) return it->second;
     }
     // With --remote, the identity the scheduler chose (DIST-001), which may
     // take a while to be known: waited for outside discoverMu_, so that
     // other configurations' jobs don't wait for it.
     std::optional<std::variant<ident::Digest, std::string>> remote;
-    if (remoteToolchain_) remote = remoteToolchain_(c);
+    if (remoteToolchain_ && !own) remote = remoteToolchain_(c);
     if (remote) {
         auto& id = *remote;
         std::variant<Toolchain, std::string> result;
@@ -111,17 +114,17 @@ std::variant<Executor::Toolchain, std::string> Executor::toolchain(const dsl::Co
             result = std::move(t);
         }
         std::lock_guard lock(mu_);
-        return toolchains_.emplace(c.name, std::move(result)).first->second;
+        return known.emplace(c.name, std::move(result)).first->second;
     }
     // One discovery at a time: the jobs that start together wait for it.
     std::lock_guard discovering(discoverMu_);
     {
         std::lock_guard lock(mu_);
-        if (auto it = toolchains_.find(c.name); it != toolchains_.end()) return it->second;
+        if (auto it = known.find(c.name); it != known.end()) return it->second;
     }
     auto result = discoverToolchain(c);
     std::lock_guard lock(mu_);
-    return toolchains_.emplace(c.name, std::move(result)).first->second;
+    return known.emplace(c.name, std::move(result)).first->second;
 }
 
 std::vector<std::string> CxxDriverCandidates(const dsl::Toolchain& t) {
@@ -1091,10 +1094,10 @@ RunResult Executor::run(const RunRequest& req, const fs::path& root) {
         }
         t.identity = h.Final();
     } else {
-        auto tc = toolchain(*req.config);
+        auto tc = toolchain(*req.config, req.own_toolchain);
         if (auto* e = std::get_if<std::string>(&tc)) {
             // A toolchain no worker has names the job too (DIST-001).
-            res.error = remoteToolchain_ ? std::format("{}: {}", req.name, *e) : *e;
+            res.error = remoteToolchain_ && !req.own_toolchain ? std::format("{}: {}", req.name, *e) : *e;
             return res;
         }
         t = std::get<Toolchain>(tc);

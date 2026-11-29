@@ -163,7 +163,13 @@ task app.push {
 
 `jolt build --remote app.push` runs every job of `app.push` on your machine
 and never sends one to the scheduler; the jobs of `app.image` run on the
-cluster as usual. Without `--remote`, `local` changes nothing. It is `false`
+cluster as usual. A local job uses your machine's own toolchain, found and
+identified as in a local build, not the one the scheduler chose for the
+cluster; without it, the job fails as in a local build. A cluster job that
+reads a local job's artifact is sent only once that artifact has been
+uploaded to the shared cache, and fails, naming the local job, the artifact
+and why, if the upload fails, for example with a developer's read-only
+token. Without `--remote`, `local` changes nothing. It is `false`
 by default and set as `requires` is: in a task body, also in a `switch`
 case, by a class's task block or a component's `task <name> { ... }` block
 for the tasks they generate, and inherited by a derived task from its base

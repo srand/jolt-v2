@@ -92,6 +92,10 @@ struct RunRequest {
     // Where its complete stdout and stderr are logged, if anywhere (ENGINE-006).
     std::optional<std::filesystem::path> log_file;
     std::string taint;  // jolt build --force, for a requested task instance's job (ENGINE-007)
+    // With --remote, a job of a local task instance (DIST-006): fingerprinted
+    // with the client's own toolchain, as in a local build, not with the
+    // identity the scheduler chose.
+    bool own_toolchain = false;
     // For a C/C++ primitive in a configuration whose toolchain a task
     // provides (DSL-016, DSL-023).
     std::optional<TaskToolchain> task_toolchain;
@@ -344,9 +348,13 @@ private:
     gopp::sync::Mutex mu_;
     gopp::sync::Mutex discoverMu_;  // held while a toolchain is discovered
     std::map<std::string, std::variant<Toolchain, std::string>> toolchains_;  // by configuration name
+    // With --remote, this machine's own, for local jobs (DIST-006).
+    std::map<std::string, std::variant<Toolchain, std::string>> ownToolchains_;
     std::map<std::string, std::vector<std::filesystem::path>> libs_;          // shared libraries of an executable
 
-    std::variant<Toolchain, std::string> toolchain(const dsl::Config& c);
+    // The toolchain of a configuration; with own, this machine's even with
+    // --remote (DIST-006).
+    std::variant<Toolchain, std::string> toolchain(const dsl::Config& c, bool own = false);
     // The installed toolchain of this machine that a configuration names,
     // with discoverMu_ held.
     std::variant<Toolchain, std::string> discoverToolchain(const dsl::Config& c);

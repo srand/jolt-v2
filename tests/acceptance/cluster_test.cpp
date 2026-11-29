@@ -172,6 +172,8 @@ protected:
     std::optional<std::vector<std::pair<std::string, std::string>>> clientEnv;
     // The scheduler's limit on returns to ready (ENGINE-003).
     int maxReturns = 3;
+    // The client's token with --remote; the ci token if unset.
+    std::optional<std::string> clientToken;
 
     void SetUp() override {
         if (auto why = jolt::sandbox::Unavailable()) GTEST_SKIP() << *why;
@@ -298,7 +300,7 @@ protected:
         o.run_jobs = true;
         if (std::getenv("JOLT_TEST_DIFF")) o.verbosity = 2;
         o.print = [this](const std::string& s) { printed += s; };
-        o.token = SessionOptions::TokenSource{remote ? std::optional<std::string>(ciToken) : std::nullopt, base / "no-token-file"};
+        o.token = SessionOptions::TokenSource{remote ? std::optional<std::string>(clientToken.value_or(ciToken)) : std::nullopt, base / "no-token-file"};
         o.shared_timeout = 5000ms;
         o.remote_backoff = std::vector<std::chrono::milliseconds>{50ms, 100ms, 200ms};
         o.remote_timeout = 5000ms;
@@ -1172,4 +1174,100 @@ TEST_F(ClusterTest, DIST006_S03_ALocalValueThatIsntABoolIsAnEvaluationError) {
         EXPECT_TRUE(contains(err, "\"local\"")) << err;
         EXPECT_TRUE(contains(err, "\"yes\"")) << err;
     }
+}
+
+namespace {
+
+// report isn't local, requires app.push and reads its artifact.
+std::string reportRecipe() {
+    return pushRecipe("  local    = true\n") + "\ntask report {\n  requires = [app.push]\n  use rule.collect\n}\n";
+}
+
+}  // namespace
+
+TEST_F(ClusterTest, DIST006_S04_AClusterJobThatReadsALocalJobsArtifactWaitsForItsUpload) {
+    write("build/rules/test.rules", std::string(plainRules) + "\n" + pushRules);
+    write("app/in.txt", "a\n");
+    write("app/jolt.build", reportRecipe());
+    startWorker("w1");
+    workspace(true);
+    auto r = run({"report"}, true, base / "remote-cache");
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed << workerLogs();
+    EXPECT_EQ(readFile(ws / ".jolt/out/linux-amd64-gcc/report/out/pushed.txt"), "a!\n");
+    auto push = fingerprintsOf(r, "app.push@linux-amd64-gcc");
+    auto report = fingerprintsOf(r, "report@linux-amd64-gcc");
+    ASSERT_EQ(push.size(), 1u);
+    ASSERT_EQ(report.size(), 1u);
+    // app.push ran on the client; report on the worker, which staged
+    // app.push's artifact from the shared cache.
+    EXPECT_TRUE(cached(base / "w1" / "cache", report[0])) << workerLogs();
+    EXPECT_TRUE(cached(base / "remote-cache", push[0]));
+}
+
+TEST_F(ClusterTest, DIST006_S04_AFailedUploadFailsTheDependentNamingTheLocalJobTheArtifactAndTheReason) {
+    write("build/rules/test.rules", std::string(plainRules) + "\n" + pushRules);
+    write("app/in.txt", "a\n");
+    write("app/jolt.build", reportRecipe());
+    startWorker("w1");
+    workspace(true);
+    // A developer's token may build on the cluster but not write to the
+    // shared cache: app.push's artifact can't be uploaded.
+    clientToken = cache->Token(Role::developer);
+    auto r = run({"report"}, true, base / "remote-cache");
+    EXPECT_EQ(r.exit_code, 1) << printed;
+    auto push = fingerprintsOf(r, "app.push@linux-amd64-gcc");
+    ASSERT_EQ(push.size(), 1u) << errors(r);
+    std::string err = errors(r);
+    EXPECT_TRUE(contains(err, "report@linux-amd64-gcc")) << err;
+    EXPECT_TRUE(contains(err, "of app.push@linux-amd64-gcc")) << err;
+    EXPECT_TRUE(contains(err, push[0])) << err;
+    EXPECT_TRUE(contains(err, "can't be uploaded to the shared cache")) << err;
+    EXPECT_TRUE(contains(err, "may not write")) << err;
+    // The local job itself succeeded.
+    EXPECT_TRUE(cached(base / "remote-cache", push[0]));
+}
+
+TEST_F(ClusterTest, DIST006_S05_ALocalJobIsFingerprintedWithTheClientsOwnToolchain) {
+    REQUIRE_NIX_SHELL();
+    if (!fs::canonical(gcc).string().starts_with("/nix/store/")) GTEST_SKIP() << "gcc isn't a Nix toolchain here";
+    // A client outside a Nix shell, whose gcc from the store is identified
+    // as a Nix toolchain ("C"); w1 offers the same driver through links
+    // outside the store, identified by content ("W"), which the scheduler
+    // chooses.
+    clientEnv = withoutNixShell();
+    fs::path links = base / "links";
+    fs::create_directories(links);
+    fs::create_symlink(fs::canonical(gcc), links / "gcc");
+    fs::create_symlink(fs::canonical(gcc.parent_path() / "g++"), links / "g++");
+    auto offered = jolt::dist::IdentifyToolchain(jolt::dist::ConfiguredToolchain{"gcc", links / "gcc"}, base / "id-cache");
+    ASSERT_TRUE(std::holds_alternative<jolt::dist::WorkerToolchain>(offered)) << std::get<std::string>(offered);
+    auto spec = jolt::ident::DiscoverGnuToolchain("gcc", gcc.parent_path() / "g++");
+    ASSERT_TRUE(std::holds_alternative<jolt::ident::ToolchainSpec>(spec));
+    auto nix = jolt::ident::DiscoverNixToolchain(std::get<jolt::ident::ToolchainSpec>(spec));
+    ASSERT_TRUE(std::holds_alternative<jolt::ident::NixToolchain>(nix));
+    ASSERT_NE(std::get<jolt::dist::WorkerToolchain>(offered).identity,
+              jolt::ident::NixToolchainIdentity(std::get<jolt::ident::ToolchainSpec>(spec), std::get<jolt::ident::NixToolchain>(nix)))
+        << "w1 must offer a gcc of another identity than the client's";
+    startWorker("w1", WorkerSetup{.has_nix = false, .nix_store = nullptr, .driver = links / "gcc"});
+    write("build/rules/.keep", "");
+    write("tool/jolt.build", "task tool.sign {\n  use rule.cxx.library\n  local       = true\n  cxx.sources = [\"a.cpp\"]\n  cxx.headers = [\"a.h\"]\n}\n");
+    write("tool/a.h", "#pragma once\nint a();\n");
+    write("tool/a.cpp", "#include \"a.h\"\nint a() { return 42; }\n");
+
+    // A local build: the client's own toolchain.
+    workspace(false);
+    auto plain = run({"tool.sign"}, false, base / "plain-cache");
+    ASSERT_EQ(plain.exit_code, 0) << errors(plain) << printed;
+    fs::remove_all(ws / ".jolt");
+
+    // With --remote, the compiles run on the client with the same
+    // fingerprints: its own toolchain's identity, not w1's.
+    workspace(true);
+    auto r = run({"tool.sign"}, true, base / "remote-cache");
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed << workerLogs();
+    auto fps = fingerprintsOf(r, "tool.sign@linux-amd64-gcc");
+    EXPECT_FALSE(fps.empty());
+    EXPECT_EQ(fps, fingerprintsOf(plain, "tool.sign@linux-amd64-gcc"));
+    for (const auto& fp : fps) EXPECT_FALSE(cached(base / "w1" / "cache", fp)) << workerLogs();
+    EXPECT_TRUE(contains(schedulerLog.str(), "toolchains gcc " + std::get<jolt::dist::WorkerToolchain>(offered).version)) << schedulerLog.str();
 }

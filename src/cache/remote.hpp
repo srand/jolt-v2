@@ -92,6 +92,12 @@ public:
     // and the reason.
     void Upload(const std::string& job, const Digest& fingerprint);
 
+    // Waits for the upload of the artifact of fingerprint that Upload
+    // started, if it did (DIST-006): nothing if it succeeded or none was
+    // started, else why it failed, including an upload Upload didn't try
+    // (no token that may write, or the build has ended).
+    std::optional<std::string> WaitUploaded(const Digest& fingerprint);
+
     // The include records of a compile's base fingerprint (IDENT-002), the
     // most recently added or matched first; none while unreachable.
     std::vector<SharedIncludeRecord> IncludeRecords(const Digest& base);
@@ -122,7 +128,8 @@ private:
     bool record(const CallError& e, bool write);
     // Whether the token may write (CACHE-002), asked once.
     bool mayWrite();
-    void upload(const std::string& job, const Digest& fingerprint);
+    // Uploads an artifact; why it failed, if it did.
+    std::optional<std::string> upload(const std::string& job, const Digest& fingerprint);
     void warn(const std::string& text);
     std::filesystem::path scratch();
 
@@ -140,6 +147,13 @@ private:
     std::map<Digest, IncludeMatch> matched_;  // by the fingerprint it gave
 
     gopp::sync::WaitGroup uploads_;
+    // Each artifact Upload was asked for, by fingerprint: done once its
+    // upload has finished, with why it failed (DIST-006).
+    struct UploadState {
+        gopp::sync::WaitGroup done;
+        std::optional<std::string> error;
+    };
+    std::map<Digest, std::shared_ptr<UploadState>> uploaded_;
     std::shared_ptr<std::atomic<bool>> stop_ = std::make_shared<std::atomic<bool>>(false);
     std::shared_ptr<gopp::sync::WaitGroup> renewer_ = std::make_shared<gopp::sync::WaitGroup>();
     bool finished_ = false;

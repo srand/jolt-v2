@@ -62,7 +62,11 @@ jolt build --remote --priority 5 app   # CI: a ci token allows up to 10
 - **A task with `local = true`** keeps all its jobs on your machine, such as
   a push that needs your registry credentials; they are never sent to the
   scheduler. Its dependencies' jobs still run on the cluster, and their
-  artifacts are fetched from the shared cache. `local` is not part of any
+  artifacts are fetched from the shared cache. Its jobs use your machine's
+  own toolchain, as in a local build. A cluster job that reads a local
+  job's artifact waits until it is uploaded to the shared cache, and fails,
+  naming the local job, the artifact and why, if the upload fails, as with
+  a developer's read-only token. `local` is not part of any
   fingerprint, so the jobs hit the same cache entries either way. See
   [Jobs that run on your machine](language/tasks.md#jobs-that-run-on-your-machine-local).
 

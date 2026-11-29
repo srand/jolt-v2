@@ -265,41 +265,67 @@ bool SharedCache::mayWrite() {
 }
 
 void SharedCache::Upload(const std::string& job, const Digest& fingerprint) {
-    if (!options_.local || !client_) return;
+    auto state = std::make_shared<UploadState>();
     {
         std::lock_guard g(mu_);
-        if (finished_ || may_write_ == std::optional<bool>(false)) return;
+        if (!options_.local || !client_) state->error = options_.problem ? std::format("it can't be used: {}", *options_.problem) : "no token is configured for it";
+        else if (finished_) state->error = "the build has ended";
+        else if (may_write_ == std::optional<bool>(false)) state->error = "the token may not write to it";
+        else state->done.Add(1);
+        uploaded_[fingerprint] = state;
+        if (state->error) return;
     }
     uploads_.Add(1);
-    gopp::go([this, job, fingerprint] {
-        upload(job, fingerprint);
+    gopp::go([this, job, fingerprint, state] {
+        state->error = upload(job, fingerprint);
+        state->done.Done();
         uploads_.Done();
     });
 }
 
-void SharedCache::upload(const std::string& job, const Digest& fingerprint) {
+std::optional<std::string> SharedCache::WaitUploaded(const Digest& fingerprint) {
+    std::shared_ptr<UploadState> state;
+    {
+        std::lock_guard g(mu_);
+        auto it = uploaded_.find(fingerprint);
+        if (it == uploaded_.end()) return std::nullopt;
+        state = it->second;
+    }
+    state->done.Wait();
+    return state->error;
+}
+
+std::optional<std::string> SharedCache::upload(const std::string& job, const Digest& fingerprint) {
     // While unreachable, artifacts stay in the local cache only (CACHE-002).
-    if (!available() || !mayWrite()) return;
+    if (!available()) return std::string("it can't be reached");
+    if (!mayWrite()) {
+        std::lock_guard g(mu_);
+        return std::string(may_write_ == std::optional<bool>(false) ? "the token may not write to it" : "it can't be reached");
+    }
     const std::string hex = ident::Hex(fingerprint);
     auto manifest = options_.local->Read(hex);
     if (auto* e = std::get_if<std::string>(&manifest)) {
         warn(std::format("warning: {}: uploading to the shared cache {} failed: {}", job, options_.url, *e));
-        return;
+        return *e;
     }
     fs::path dir = scratch();
     if (auto e = options_.local->Extract(hex, dir)) {
         warn(std::format("warning: {}: uploading to the shared cache {} failed: {}", job, options_.url, *e));
         std::error_code ec;
         fs::remove_all(dir, ec);
-        return;
+        return e;
     }
     const auto& a = std::get<Artifact>(manifest);
     CallError e = client_->UploadArtifact(build_, fingerprint, dir, a.files, a.output);
     std::error_code ec;
     fs::remove_all(dir, ec);
     record(e, true);
-    if (e) warn(std::format("warning: {}: uploading to the shared cache {} failed: {}", job, options_.url, e.String()));
-    else if (debug) debug(std::format("uploaded {} to the shared cache: {}", job, hex));
+    if (e) {
+        warn(std::format("warning: {}: uploading to the shared cache {} failed: {}", job, options_.url, e.String()));
+        return e.String();
+    }
+    if (debug) debug(std::format("uploaded {} to the shared cache: {}", job, hex));
+    return std::nullopt;
 }
 
 std::vector<SharedIncludeRecord> SharedCache::IncludeRecords(const Digest& base) {

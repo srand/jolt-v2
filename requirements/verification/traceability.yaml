@@ -1190,18 +1190,33 @@ requirements:
   # skips it as it skips requires. The session (src/engine/session.cpp)
   # keeps it on the task instance and, with --remote, runs every job of a
   # local instance with the local executor instead of runRemote, as it does
-  # cmake.import; fingerprints don't read it.
+  # cmake.import; fingerprints don't read it. S04: cache::SharedCache keeps
+  # each Upload's state by fingerprint, and WaitUploaded waits for it and
+  # returns why it failed; runRemote waits for the upload of every local
+  # producer before it submits the job, failing it with the local job, the
+  # artifact and the reason. A local job's artifact is uploaded also when
+  # the executor found it in the local cache, since the shared cache's
+  # lookup missed. S05: markLocked sets RunRequest.own_toolchain for local
+  # jobs with --remote, and Executor::toolchain then discovers this
+  # machine's own toolchain (kept apart from the scheduler's) for the
+  # fingerprint and the run.
   - id: DIST-006
     implementation:
       - src/dsl/task.hpp
       - src/dsl/task.cpp
       - src/dsl/rules.cpp
       - src/engine/session.cpp
+      - src/engine/execute.hpp
+      - src/engine/execute.cpp
+      - src/cache/remote.hpp
+      - src/cache/remote.cpp
     evidence:
       - kind: acceptance
         ref: tests/acceptance/cluster_test.cpp#ClusterTest.DIST006
       - kind: unit
         ref: tests/dsl/local_test.cpp#DIST006
+      - kind: unit
+        ref: tests/cache/client_test.cpp#ClientTest.DIST006
   - id: CMAKE-001
     implementation:
       - src/cmake/cmake.hpp

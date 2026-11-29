@@ -295,6 +295,45 @@ TEST_F(ClientTest, CACHE002_S02_ADeveloperTokenUploadsNothing) {
     EXPECT_EQ(std::get<std::vector<bool>>(hits), std::vector<bool>{false});
 }
 
+// DIST-006: a dependent cluster job waits for a local job's upload.
+TEST_F(ClientTest, DIST006_WaitUploadedReturnsOnceTheArtifactIsAHit) {
+    server->Start();
+    auto lc = local("local");
+    store(*lc, fp(11), {{"f", "pushed"}}, "");
+    Printed printed;
+    auto shared = SharedCache::Open(options(*lc, server->Token(Role::ci), printed));
+    EXPECT_EQ(shared->WaitUploaded(fp(12)), std::nullopt);  // none started
+    shared->Upload("app.push job f", fp(11));
+    EXPECT_EQ(shared->WaitUploaded(fp(11)), std::nullopt);
+    auto c = dial(server->Url(), server->Token(Role::ci));
+    auto hits = c->Lookup(jolt::cache::NewBuildId(), {{fp(11), std::nullopt}});
+    EXPECT_EQ(std::get<std::vector<bool>>(hits), std::vector<bool>{true});
+    shared->Finish();
+}
+
+TEST_F(ClientTest, DIST006_WaitUploadedSaysWhyAnUploadFailed) {
+    server->Start();
+    auto lc = local("local");
+    store(*lc, fp(13), {{"f", "pushed"}}, "");
+    Printed printed;
+    auto shared = SharedCache::Open(options(*lc, server->Token(Role::developer), printed));
+    shared->Upload("app.push job f", fp(13));
+    auto e = shared->WaitUploaded(fp(13));
+    ASSERT_TRUE(e);
+    EXPECT_NE(e->find("may not write"), std::string::npos) << *e;
+    // Asked again, once the token is known not to write.
+    shared->Upload("app.push job f", fp(13));
+    e = shared->WaitUploaded(fp(13));
+    ASSERT_TRUE(e);
+    EXPECT_NE(e->find("may not write"), std::string::npos) << *e;
+    // An artifact the local cache doesn't hold.
+    auto ci = SharedCache::Open(options(*lc, server->Token(Role::ci), printed));
+    ci->Upload("app.push job g", fp(14));
+    EXPECT_TRUE(ci->WaitUploaded(fp(14)));
+    shared->Finish();
+    ci->Finish();
+}
+
 TEST_F(ClientTest, CACHE002_S05_AnUploadRefusedForLackOfSpaceWarnsNamingTheJobAndTheReason) {
     server->Config().free_space = [] { return std::optional<std::uint64_t>(0); };
     server->Start();

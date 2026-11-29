@@ -965,6 +965,8 @@ private:
         req.inspect = inspect_;
         const Instance& inst = instances_.at(instance);
         if (opts_.force && (inst.requested || inst.on_command_line)) req.taint = taint_;
+        // With --remote, a local job's toolchain is the client's own (DIST-006).
+        req.own_toolchain = remote_ && inst.local;
     }
 
     // Instances whose instantiation was cancelled will never be evaluated:
@@ -1224,13 +1226,24 @@ private:
         // each at deps/<fingerprint>, and where its files are staged by name
         // (CXX-001).
         for (const auto& [pid, pfp] : req.producers) {
+            std::string producer;
+            bool localProducer;
+            {
+                std::lock_guard lock(mu_);
+                const Declared& p = declared_.at(pid);
+                producer = p.req.name;
+                localProducer = instances_.at(p.instance).local;
+            }
+            // A local job's artifact is uploaded before the job that reads
+            // it is submitted, which waits for it (DIST-006).
+            if (localProducer) {
+                if (auto e = shared_->WaitUploaded(pfp)) {
+                    return std::format("{}: the artifact {} of {} can't be uploaded to the shared cache {}: {}", req.name, ident::Hex(pfp), producer,
+                                       shared_->Url(), *e);
+                }
+            }
             auto root = sharedTree(pfp);
             if (!root) {
-                std::string producer;
-                {
-                    std::lock_guard lock(mu_);
-                    producer = declared_.at(pid).req.name;
-                }
                 return std::format("{}: the artifact of {} isn't in the shared cache {}, so no worker can stage it", req.name, producer,
                                    shared_->Url());
             }
@@ -2546,7 +2559,10 @@ private:
                 recordFingerprint(id, r.fingerprint);  // a compile's is known only now
                 // Its artifact goes to the shared cache in the background,
                 // unless forced (CACHE-002, ENGINE-007).
-                if (shared_ && !r.hit && req.taint.empty()) shared_->Upload(req.name, r.fingerprint);
+                // With --remote, a local job's artifact also when the local
+                // cache had it: the shared cache's lookup missed, and cluster
+                // jobs may read it (DIST-006).
+                if (shared_ && (!r.hit || (remote_ && local)) && req.taint.empty()) shared_->Upload(req.name, r.fingerprint);
                 return createJobs(id);                 // ADR-0004
             }}));
             return std::nullopt;
