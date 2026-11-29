@@ -351,3 +351,16 @@ Feature: Write rules that declare jobs and compose within a task
     Given rule pp.gen provides only docs, and line 4 of "t/jolt.build" is "  use rule.cxx.library { use pp }"
     When the task "t" is evaluated
     Then evaluation fails with an error naming pp, rule.cxx.library, the field docs and "t/jolt.build" line 4
+
+  @DSL-008-S46
+  Scenario: Reading an address the task never sets gives the receiving param its default
+    Given rule tidy.run declares param defines: list<string> = ["TIDY"]
+    And the task "net" has use rule.tidy.run { defines = cxx.defines } and never sets cxx.defines
+    When the task "net" is evaluated
+    Then rule.tidy.run receives defines ["TIDY"]
+
+  @DSL-008-S47
+  Scenario: Two inherit statements in one use block are an error
+    Given lines 3 and 4 of "t/jolt.build" are "    inherit [std]" and "    inherit [warnings]" in one use block
+    When the task "t" is evaluated
+    Then evaluation fails with an error naming "t/jolt.build" lines 3 and 4
