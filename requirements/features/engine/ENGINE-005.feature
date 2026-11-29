@@ -171,3 +171,24 @@ Feature: Run jobs on the client's machine unless the build is sent to the cluste
     When the user runs "jolt build --jobserver /etc/hosts lib" in "ws"
     Then the command fails with a usage error naming --jobserver and "/etc/hosts"
     And the command exits with exit code 2
+
+  @ENGINE-005-S24
+  Scenario: Builds with different temp directories share the CPU limit
+    Given the machine's CPU limit is 4
+    And one build runs with TMPDIR="/run/user/1000" and another with TMPDIR="/tmp", each with 4 independent compile jobs with cpus = 1
+    When both builds run at the same time on the machine
+    Then at most 4 compile jobs run at the same time across both builds
+
+  @ENGINE-005-S25
+  Scenario: A process configured with another limit uses the recorded one
+    Given a worker on the machine runs with the CPU limit 8 and has jobs running
+    And the client's machine file sets cpus = 4
+    When the user runs "jolt build lib" on the machine
+    Then the build prints a warning naming the limits 4 and 8
+    And at most 8 jobs run at the same time across the build and the worker
+
+  @ENGINE-005-S26
+  Scenario: The CPU affinity of a process doesn't change the machine's limit
+    Given the machine has 16 logical CPUs and no cpus setting
+    When the user runs "taskset -c 0-3 jolt build lib" while a worker on the machine runs without an affinity
+    Then both count the same CPU limit of 16

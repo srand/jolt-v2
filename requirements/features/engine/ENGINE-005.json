@@ -14,6 +14,7 @@
     "A job that executes commands runs on the client's machine only if the machine's OS and architecture equal the job's execution platform and the machine has the job's toolchain, with the version of the configuration's toolchain definition if it sets one (DSL-023). A toolchain that a task provides (DSL-016) needs no installed toolchain, only the execution platform.",
     "A job that the client's machine can't run fails, with an error naming the job, the execution platform and toolchain it needs, and the OS, architecture and toolchains the machine has. The build failure policy applies (ENGINE-003).",
     "The machine has a CPU limit: by default its number of logical CPUs, configurable (principles.md), counted across every Jolt build and worker on that machine, not per build. A job that executes commands takes as many CPUs of the limit as its cpus (DSL-014, 1 by default), and starts only when that many are free.",
+    "Every Jolt process on a machine, every user's builds and every worker, counts the CPU limit in one place, which doesn't depend on TMPDIR or any other variable of the process: /tmp/jolt-cpu-slots on Linux and macOS, %ProgramData%\\jolt\\cpu-slots on Windows. The limit itself is the machine's: the number of logical CPUs of the machine (not of the process's CPU affinity) unless the client's machine file (SANDBOX-006) or worker.conf (DIST-002) sets cpus. The first process to use the place records its limit there, and every process uses the recorded limit; a process configured with another limit prints a warning naming both and uses the recorded one. The recorded limit is replaced by the next process's when no job of any process holds a CPU, so that a changed setting takes effect once the machine is idle.",
     "A job whose cpus is greater than the CPU limit is given the whole limit instead, and ${cpus} (DSL-014) gives that number.",
     "jolt build -j <n>, or --jobs <n>, limits one build: its jobs that execute commands on the client's machine together take at most n CPUs, counted as for the CPU limit (a job takes its cpus, DSL-014), in addition to the machine's CPU limit, which still applies across builds. A job whose cpus is greater than n is given n instead, and ${cpus} gives n. Without -j a build is limited only by the CPU limit. n is an integer of at least 1: 0, a negative number or a non-number is a usage error, exit code 2 (ENGINE-003). With --remote, -j limits only the jobs that run on the client (jobs that create jobs and the jobs of local tasks, DIST-006); jobs sent to the cluster aren't counted. -j isn't part of any fingerprint (IDENT-INV-001).",
     "jolt build --jobserver <path> takes job slots from an external jobserver as GNU make and ninja do: <path> is a FIFO, or a character device that behaves like one (such as the jobserver /dev/steve), from which one byte is read per slot and to which the same byte is written back when the slot is freed. Without --jobserver, jolt uses the jobserver that MAKEFLAGS names with --jobserver-auth=fifo:<path>, so a build started by make or ninja shares their slots. MAKEFLAGS's older form --jobserver-auth=<r>,<w> (inherited file descriptors) isn't supported and is ignored with a warning, as is a MAKEFLAGS jobserver that can't be opened.",
@@ -55,7 +56,10 @@
     "ENGINE-005-S20",
     "ENGINE-005-S21",
     "ENGINE-005-S22",
-    "ENGINE-005-S23"
+    "ENGINE-005-S23",
+    "ENGINE-005-S24",
+    "ENGINE-005-S25",
+    "ENGINE-005-S26"
   ],
   "contracts": [],
   "decisions": [
