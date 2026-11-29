@@ -83,6 +83,14 @@ live in the requirement record. A requirement is **done** when every kind in
 its `verification.required` has at least one evidence entry and the required
 quality gates pass.
 
+Two classification rules for this project:
+
+- One test may be recorded under more than one kind when it is both. An
+  acceptance test that runs the jolt binary with a real compiler, sandbox or
+  cluster is also `integration` evidence.
+- A test of one module through its API is `unit`, even when it uses a
+  temporary directory on the real file system.
+
 ## Validation
 
 Run `aint check` from the project root. It validates every structured file
