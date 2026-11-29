@@ -199,7 +199,7 @@ bool UsesCapability(const Stmt& s) { return s.kind == Stmt::Kind::use && !s.targ
 
 Error MisplacedCapability(const std::string& file, const Stmt& s) {
     return Error{file, s.pos,
-                 std::format("\"use {}\" isn't allowed here: a capability belongs in a rule or a use block, as use rule.docker.build {{ use caps.network }}",
+                 std::format("\"use {}\" isn't allowed here: a capability belongs in a rule or a use block, as use rule.oci.build {{ use caps.network }}",
                              dotted(s.target))};
 }
 

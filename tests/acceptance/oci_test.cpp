@@ -1,7 +1,7 @@
-// End-to-end tests of rule.docker.pull (DOCKER-002) and rule.docker.push
+// End-to-end tests of rule.oci.pull (DOCKER-002) and rule.oci.push
 // (DOCKER-003): builds that pull from and push to an OCI registry served by
 // the test program over HTTPS with a test certificate, never the internet.
-#include "docker/docker.hpp"
+#include "oci/oci.hpp"
 #include "engine/session.hpp"
 #include "sandbox/helper.hpp"
 
@@ -14,6 +14,7 @@
 #include <gopp/io.hpp>
 #include <gopp/net/http/httptest.hpp>
 #include <gopp/os.hpp>
+#include <gopp/strings.hpp>
 #include <gopp/sync.hpp>
 
 #include <gtest/gtest.h>
@@ -25,6 +26,7 @@
 #include <set>
 #include <sstream>
 #include <unistd.h>
+#include <utility>
 
 using namespace jolt::engine;
 namespace fs = std::filesystem;
@@ -155,7 +157,7 @@ config linux-amd64-gcc {
 )";
 
 // A rule that publishes an image archive of the workspace as its image
-// artifact, as rule.docker.build would (DOCKER-001), so that pushes have
+// artifact, as rule.oci.build would (DOCKER-001), so that pushes have
 // an image with tags.
 const char* imageRules = R"(host jolttest
 
@@ -183,7 +185,7 @@ struct Received {
     std::string method, path, authorization;
 };
 
-class DockerTest : public ::testing::Test {
+class OciTest : public ::testing::Test {
 protected:
     fs::path base, ws, cache, dockerConfig;
     std::string printed;
@@ -212,7 +214,7 @@ protected:
             gopp::make_ptr<gopp::http::HandlerFunc>([this](gopp::http::ResponseWriter& w, gopp::http::Request& r) { serve(w, r); }));
         const char* home = std::getenv("HOME");
         base = fs::path(home ? home : ".") / ".cache" / "jolt-tests" /
-               ("docker-" + std::to_string(::getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
+               ("oci-" + std::to_string(::getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
         fs::remove_all(base);
         ws = base / "ws";
         cache = base / "cache";
@@ -265,12 +267,12 @@ protected:
     }
     // base/jolt.build: line 4 sets the digest (DOCKER-002's Background).
     void busybox(const std::string& digest, const std::string& extra = "") {
-        write("base/jolt.build", std::format("task busybox {{\n  use rule.docker.pull {{\n    image  = \"{}/library/busybox\"\n    digest = \"{}\"\n"
+        write("base/jolt.build", std::format("task busybox {{\n  use rule.oci.pull {{\n    image  = \"{}/library/busybox\"\n    digest = \"{}\"\n"
                                              "    name   = \"busybox:1.36\"\n{}  }}\n}}\n",
                                              host(), digest, extra));
     }
     // app/: app.image, an image tagged <registry>/app:1.0, and app.push.
-    void app(const std::string& pushBody = "  use rule.docker.push\n") {
+    void app(const std::string& pushBody = "  use rule.oci.push\n") {
         write("app/app.oci.tar", archiveOf(appImage, {host() + "/app:1.0"}));
         write("app/jolt.build", "task app.image {\n  use rule.test.image\n  file = \"app.oci.tar\"\n}\n\ntask app.push {\n  requires = [app.image]\n" +
                                     pushBody + "}\n");
@@ -372,9 +374,9 @@ protected:
 
 }  // namespace
 
-// ---- DOCKER-002: rule.docker.pull
+// ---- DOCKER-002: rule.oci.pull
 
-TEST_F(DockerTest, DOCKER002_S01_TheImageIsFetchedAndPublishedAsAnOciArchive) {
+TEST_F(OciTest, DOCKER002_S01_TheImageIsFetchedAndPublishedAsAnOciArchive) {
     auto r = run({"busybox"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
     // The index, then linux/amd64's manifest, config and layer.
@@ -401,10 +403,10 @@ TEST_F(DockerTest, DOCKER002_S01_TheImageIsFetchedAndPublishedAsAnOciArchive) {
     const auto& image = in.inspection->artifacts.at("image");
     EXPECT_EQ(image.at("name").Plain(), "busybox:1.36");
     EXPECT_EQ(image.at("platform").Plain(), "linux/amd64");
-    EXPECT_NE(printed.find("succeeded busybox@linux-amd64-gcc docker.pull busybox.oci.tar"), std::string::npos) << printed;
+    EXPECT_NE(printed.find("succeeded busybox@linux-amd64-gcc oci.pull busybox.oci.tar"), std::string::npos) << printed;
 }
 
-TEST_F(DockerTest, DOCKER002_S02_APulledImageIsFoundInTheCacheAndNotFetchedAgain) {
+TEST_F(OciTest, DOCKER002_S02_APulledImageIsFoundInTheCacheAndNotFetchedAgain) {
     ASSERT_EQ(run({"busybox"}).exit_code, 0) << printed;
     clearReceived();
     auto r = run({"busybox"});
@@ -414,7 +416,7 @@ TEST_F(DockerTest, DOCKER002_S02_APulledImageIsFoundInTheCacheAndNotFetchedAgain
     EXPECT_TRUE(received.empty());
 }
 
-TEST_F(DockerTest, DOCKER002_S03_ARegistryThatServesAnotherDigestFailsTheJob) {
+TEST_F(OciTest, DOCKER002_S03_ARegistryThatServesAnotherDigestFailsTheJob) {
     // The digest names content the registry serves differently.
     std::string expected = digestOf(index);
     manifests["library/busybox@" + expected] = {"application/vnd.oci.image.index.v1+json", index + " "};
@@ -429,7 +431,7 @@ TEST_F(DockerTest, DOCKER002_S03_ARegistryThatServesAnotherDigestFailsTheJob) {
     EXPECT_EQ(count("GET", "/manifests/" + expected), 1u);
 }
 
-TEST_F(DockerTest, DOCKER002_S04_AnIndexWithoutTheRequestedPlatformFailsTheJob) {
+TEST_F(OciTest, DOCKER002_S04_AnIndexWithoutTheRequestedPlatformFailsTheJob) {
     std::string armOnly = makeIndex({{"linux/arm64", &arm64}});
     publish("library/busybox", armOnly, "application/vnd.oci.image.index.v1+json");
     busybox(digestOf(armOnly));
@@ -441,26 +443,26 @@ TEST_F(DockerTest, DOCKER002_S04_AnIndexWithoutTheRequestedPlatformFailsTheJob) 
     }
 }
 
-TEST_F(DockerTest, DOCKER002_S05_AMalformedDigestIsAnEvaluationError) {
+TEST_F(OciTest, DOCKER002_S05_AMalformedDigestIsAnEvaluationError) {
     busybox("latest");
     auto r = run({"busybox"});
     EXPECT_NE(r.exit_code, 0);
     std::string e = errors(r);
-    for (const std::string& s : {std::string("docker.digest"), std::string("\"latest\""), std::string("base/jolt.build:4:")}) {
+    for (const std::string& s : {std::string("oci.digest"), std::string("\"latest\""), std::string("base/jolt.build:4:")}) {
         EXPECT_NE(e.find(s), std::string::npos) << s << "\n" << e;
     }
     std::lock_guard lock(mu);
     EXPECT_TRUE(received.empty());
 }
 
-TEST_F(DockerTest, DOCKER002_AnImageManifestDigestIsPulledWithoutAnIndex) {
+TEST_F(OciTest, DOCKER002_AnImageManifestDigestIsPulledWithoutAnIndex) {
     busybox(amd64.digest());
     auto r = run({"busybox"});
     ASSERT_EQ(r.exit_code, 0) << errors(r);
     EXPECT_EQ(readFile(out("busybox/image/busybox.digest")), amd64.digest() + "\n");
 }
 
-TEST_F(DockerTest, DOCKER002_ALayerWhoseDigestDiffersFailsTheJob) {
+TEST_F(OciTest, DOCKER002_ALayerWhoseDigestDiffersFailsTheJob) {
     blobs[digestOf(amd64.layer)] = "tampered";
     auto r = run({"busybox"});
     EXPECT_EQ(r.exit_code, 1);
@@ -470,7 +472,7 @@ TEST_F(DockerTest, DOCKER002_ALayerWhoseDigestDiffersFailsTheJob) {
     EXPECT_FALSE(fs::exists(out("busybox/image")));
 }
 
-TEST_F(DockerTest, DOCKER002_TheRegistrysCredentialsAreUsedOnlyWhenItAsks) {
+TEST_F(OciTest, DOCKER002_TheRegistrysCredentialsAreUsedOnlyWhenItAsks) {
     // Anonymous first: without auth, no request carries credentials.
     ASSERT_EQ(run({"busybox"}).exit_code, 0) << printed;
     {
@@ -489,9 +491,9 @@ TEST_F(DockerTest, DOCKER002_TheRegistrysCredentialsAreUsedOnlyWhenItAsks) {
     EXPECT_TRUE(asked);
 }
 
-// ---- DOCKER-003: rule.docker.push
+// ---- DOCKER-003: rule.oci.push
 
-TEST_F(DockerTest, DOCKER003_S01_TheImageIsPushedUnderItsTags) {
+TEST_F(OciTest, DOCKER003_S01_TheImageIsPushedUnderItsTags) {
     app();
     auto r = run({"app.push"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
@@ -501,10 +503,10 @@ TEST_F(DockerTest, DOCKER003_S01_TheImageIsPushedUnderItsTags) {
     EXPECT_EQ(blobs[digestOf(appImage.layer)], appImage.layer);
     EXPECT_EQ(blobs[digestOf(appImage.config)], appImage.config);
     // Its line names the reference and the image's digest.
-    EXPECT_NE(printed.find("docker.push app.oci.tar " + host() + "/app:1.0@" + appImage.digest()), std::string::npos) << printed;
+    EXPECT_NE(printed.find("oci.push app.oci.tar " + host() + "/app:1.0@" + appImage.digest()), std::string::npos) << printed;
 }
 
-TEST_F(DockerTest, DOCKER003_S02_APushJobRunsInEveryBuildNeverFromTheCache) {
+TEST_F(OciTest, DOCKER003_S02_APushJobRunsInEveryBuildNeverFromTheCache) {
     app();
     ASSERT_EQ(run({"app.push"}).exit_code, 0) << printed;
     EXPECT_EQ(count("POST", "/blobs/uploads/"), 2u);
@@ -513,22 +515,22 @@ TEST_F(DockerTest, DOCKER003_S02_APushJobRunsInEveryBuildNeverFromTheCache) {
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
     // The image's job is found in the cache; the push runs again and
     // uploads only what the registry doesn't have: nothing but the manifest.
-    EXPECT_NE(printed.find("docker.push app.oci.tar"), std::string::npos) << printed;
+    EXPECT_NE(printed.find("oci.push app.oci.tar"), std::string::npos) << printed;
     EXPECT_EQ(executed(r), 1u);
     EXPECT_EQ(count("POST", "/blobs/uploads/"), 0u);
     EXPECT_EQ(count("HEAD", "/blobs/"), 2u);
     EXPECT_EQ(count("PUT", "/manifests/1.0"), 1u);
 }
 
-TEST_F(DockerTest, DOCKER003_S03_ThePushGoesToOtherReferencesThanTheImagesTags) {
-    app("  use rule.docker.push {\n    refs = [\"" + host() + "/app:latest\"]\n  }\n");
+TEST_F(OciTest, DOCKER003_S03_ThePushGoesToOtherReferencesThanTheImagesTags) {
+    app("  use rule.oci.push {\n    refs = [\"" + host() + "/app:latest\"]\n  }\n");
     auto r = run({"app.push"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
     EXPECT_TRUE(manifests.contains("app@latest"));
     EXPECT_FALSE(manifests.contains("app@1.0"));
 }
 
-TEST_F(DockerTest, DOCKER003_S04_CredentialsAreNeverShown) {
+TEST_F(OciTest, DOCKER003_S04_CredentialsAreNeverShown) {
     // Security: with a registry that needs the token, a pull and a push at
     // the debug level; neither the output, the logs, any artifact nor any
     // fingerprint holds the password, the auth entry or the token.
@@ -580,7 +582,7 @@ TEST_F(DockerTest, DOCKER003_S04_CredentialsAreNeverShown) {
     }
 }
 
-TEST_F(DockerTest, DOCKER003_S05_ARegistryThatRefusesTheCredentialsFailsTheBuild) {
+TEST_F(OciTest, DOCKER003_S05_ARegistryThatRefusesTheCredentialsFailsTheBuild) {
     auth = true;
     credentials("wrong-password");
     app();
@@ -592,8 +594,8 @@ TEST_F(DockerTest, DOCKER003_S05_ARegistryThatRefusesTheCredentialsFailsTheBuild
     EXPECT_FALSE(manifests.contains("app@1.0"));
 }
 
-TEST_F(DockerTest, DOCKER003_S06_APushTaskWithoutAnImageDependencyIsAnEvaluationError) {
-    write("app/jolt.build", "task app.push {\n  use rule.docker.push\n}\n");
+TEST_F(OciTest, DOCKER003_S06_APushTaskWithoutAnImageDependencyIsAnEvaluationError) {
+    write("app/jolt.build", "task app.push {\n  use rule.oci.push\n}\n");
     auto r = run({"app.push"});
     EXPECT_NE(r.exit_code, 0);
     std::string e = errors(r);
@@ -602,18 +604,18 @@ TEST_F(DockerTest, DOCKER003_S06_APushTaskWithoutAnImageDependencyIsAnEvaluation
     }
 }
 
-TEST_F(DockerTest, DOCKER003_ARefThatIsntAReferenceIsAnEvaluationError) {
-    app("  use rule.docker.push {\n    refs = [\"app:latest\"]\n  }\n");
+TEST_F(OciTest, DOCKER003_ARefThatIsntAReferenceIsAnEvaluationError) {
+    app("  use rule.oci.push {\n    refs = [\"app:latest\"]\n  }\n");
     auto r = run({"app.push"});
     EXPECT_NE(r.exit_code, 0);
     std::string e = errors(r);
-    for (const std::string& s : {std::string("\"app:latest\""), std::string("docker.refs"), std::string("app/jolt.build:")}) {
+    for (const std::string& s : {std::string("\"app:latest\""), std::string("oci.refs"), std::string("app/jolt.build:")}) {
         EXPECT_NE(e.find(s), std::string::npos) << s << "\n" << e;
     }
 }
 
-TEST_F(DockerTest, DOCKER003_APulledImageIsPushedToTheRefsItIsGiven) {
-    write("app/jolt.build", "task app.push {\n  requires = [busybox]\n  use rule.docker.push {\n    refs = [\"" + host() + "/mirror/busybox:1.36\"]\n  }\n}\n");
+TEST_F(OciTest, DOCKER003_APulledImageIsPushedToTheRefsItIsGiven) {
+    write("app/jolt.build", "task app.push {\n  requires = [busybox]\n  use rule.oci.push {\n    refs = [\"" + host() + "/mirror/busybox:1.36\"]\n  }\n}\n");
     auto r = run({"app.push"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
     ASSERT_TRUE(manifests.contains("mirror/busybox@1.36"));
@@ -622,36 +624,36 @@ TEST_F(DockerTest, DOCKER003_APulledImageIsPushedToTheRefsItIsGiven) {
 
 // ---- the registry client on its own, against the test registry
 
-TEST_F(DockerTest, DOCKER002_Integration_PullWritesAnArchiveOfOnePlatform) {
+TEST_F(OciTest, DOCKER002_Integration_PullWritesAnArchiveOfOnePlatform) {
     jolt::download::Options o;
     o.transport = server->Client().Transport;
     o.waits = {};
-    jolt::docker::PullJob j;
+    jolt::oci::PullJob j;
     j.image = host() + "/library/busybox";
-    j.ref = *jolt::docker::ParseReference(j.image);
+    j.ref = *jolt::oci::ParseReference(j.image);
     j.digest = digestOf(index);
     j.platform = "linux/arm64";
     fs::create_directories(base / "pull");
-    auto got = jolt::docker::Pull(j, base / "pull/image.oci.tar", base / "pull", o);
+    auto got = jolt::oci::Pull(j, base / "pull/image.oci.tar", base / "pull", o);
     ASSERT_EQ(got.index(), 0u) << std::get<1>(got);
     EXPECT_EQ(std::get<0>(got), arm64.digest());
     auto files = untar(base / "pull/image.oci.tar");
     EXPECT_TRUE(files.contains("blobs/sha256/" + digestOf(arm64.layer).substr(7)));
     EXPECT_FALSE(files.contains("blobs/sha256/" + digestOf(amd64.layer).substr(7)));
     // The same image gives the same archive.
-    auto again = jolt::docker::Pull(j, base / "pull/again.oci.tar", base / "pull", o);
+    auto again = jolt::oci::Pull(j, base / "pull/again.oci.tar", base / "pull", o);
     ASSERT_EQ(again.index(), 0u);
     EXPECT_EQ(readFile(base / "pull/image.oci.tar"), readFile(base / "pull/again.oci.tar"));
 }
 
-TEST_F(DockerTest, DOCKER003_Integration_PushUploadsOnlyMissingBlobs) {
+TEST_F(OciTest, DOCKER003_Integration_PushUploadsOnlyMissingBlobs) {
     jolt::download::Options o;
     o.transport = server->Client().Transport;
     o.waits = {};
     fs::create_directories(base / "push");
     std::ofstream(base / "push/app.oci.tar", std::ios::binary) << archiveOf(appImage, {host() + "/app:2.0"});
     blobs[digestOf(appImage.config)] = appImage.config;  // already there
-    auto got = jolt::docker::Push(base / "push/app.oci.tar", {}, base / "push", o);
+    auto got = jolt::oci::Push(base / "push/app.oci.tar", {}, base / "push", o);
     ASSERT_EQ(got.index(), 0u) << std::get<1>(got);
     const auto& pushed = std::get<0>(got);
     ASSERT_EQ(pushed.size(), 1u);
@@ -659,4 +661,392 @@ TEST_F(DockerTest, DOCKER003_Integration_PushUploadsOnlyMissingBlobs) {
     EXPECT_EQ(pushed[0].digest, appImage.digest());
     EXPECT_EQ(pushed[0].uploaded, 1u);
     EXPECT_EQ(manifests["app@2.0"].second, appImage.manifest);
+}
+
+// ---- DOCKER-001: rule.oci.build
+
+namespace {
+
+// A layer's entries: name, mode, owner, time and content.
+struct LayerEntry {
+    std::string name;
+    std::int64_t mode = 0;
+    long uid = 0, gid = 0;
+    std::int64_t mtime = 0;
+    std::string content;
+    char type = 0;
+};
+
+std::vector<LayerEntry> layerEntries(const std::string& data) {
+    std::vector<LayerEntry> out;
+    gopp::ptr<gopp::io::Reader> r = gopp::strings::NewReader(gopp::string(data));
+    if (data.size() > 2 && static_cast<unsigned char>(data[0]) == 0x1f) {
+        auto [zr, zerr] = gopp::gzip::NewReader(r);
+        if (zerr) return out;
+        r = zr;
+    }
+    auto tr = gopp::tar::NewReader(r);
+    for (;;) {
+        auto [h, e] = tr->Next();
+        if (e) break;
+        auto [b, re] = gopp::io::ReadAll(*tr);
+        out.push_back(LayerEntry{h.Name.str(), h.Mode, static_cast<long>(h.Uid), static_cast<long>(h.Gid), h.ModTime.Unix(),
+                                 std::string(gopp::asStringView(b)), static_cast<char>(h.Typeflag)});
+    }
+    return out;
+}
+
+// A built image: its archive's files, index, manifest and config.
+struct Built {
+    std::map<std::string, std::string> files;
+    json::Value index, manifest, config;
+    std::string digest;
+    std::vector<std::string> layers;  // layer digests
+    std::string blob(const std::string& digest) { return files["blobs/sha256/" + digest.substr(7)]; }
+};
+
+Built readImage(const fs::path& archive) {
+    Built b;
+    b.files = untar(archive);
+    (void)json::Unmarshal(std::string_view(b.files["index.json"]), &b.index);
+    if (!b.index["manifests"].IsArray() || b.index["manifests"].size() == 0) return b;
+    b.digest = std::as_const(b.index)["manifests"][std::size_t{0}]["digest"].AsString().str();
+    (void)json::Unmarshal(std::string_view(b.blob(b.digest)), &b.manifest);
+    (void)json::Unmarshal(std::string_view(b.blob(b.manifest["config"]["digest"].AsString().str())), &b.config);
+    for (std::size_t k = 0; k < b.manifest["layers"].size(); ++k) b.layers.push_back(std::as_const(b.manifest)["layers"][k]["digest"].AsString().str());
+    return b;
+}
+
+}  // namespace
+
+class OciBuildTest : public OciTest {
+protected:
+    // app/: the Dockerfile and app.image, which builds it on busybox:1.36
+    // (DOCKER-001's Background); use holds more of its use block.
+    void buildApp(const std::string& dockerfile = "FROM busybox:1.36\nCOPY hello.sh /hello.sh\n", const std::string& use = "") {
+        write("app/hello.sh", "echo hello\n");
+        if (!dockerfile.empty()) write("app/Dockerfile", dockerfile);
+        // In canonical format: the use block's assignments aligned (DSL-017).
+        std::vector<std::pair<std::string, std::string>> lines = {{"tags", "[\"registry.example/app:1.0\"]"}};
+        std::istringstream in(use);
+        for (std::string line; std::getline(in, line);) {
+            auto eq = line.find(" = ");
+            if (eq == std::string::npos) continue;
+            std::string name = line.substr(0, eq);
+            name = name.substr(name.find_first_not_of(' '));
+            while (!name.empty() && name.back() == ' ') name.pop_back();
+            lines.emplace_back(name, line.substr(eq + 3));
+        }
+        std::size_t width = 0;
+        for (const auto& [n, v] : lines) width = std::max(width, n.size());
+        std::string block;
+        for (const auto& [n, v] : lines) block += "    " + n + std::string(width - n.size(), ' ') + " = " + v + "\n";
+        write("app/jolt.build", "task app.image {\n  requires = [busybox]\n  use rule.oci.build {\n" + block + "  }\n}\n");
+    }
+    fs::path archive() const { return out("app.image/image/app.image.oci.tar"); }
+    static std::vector<std::string> ran(const SessionResult& r) {
+        std::vector<std::string> out;
+        for (const auto& j : r.jobs) {
+            if (j.kind == "job") out.push_back(j.name);
+        }
+        return out;
+    }
+};
+
+TEST_F(OciBuildTest, DOCKER001_S01_JoltAssemblesTheImageAndPublishesItAsAnOciArchive) {
+    buildApp();
+    auto r = run({"app.image"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_NE(printed.find("succeeded app.image@linux-amd64-gcc oci.build 0"), std::string::npos) << printed;
+    Built b = readImage(archive());
+    ASSERT_FALSE(b.digest.empty()) << printed;
+    EXPECT_NE(b.files["index.json"].find("\"org.opencontainers.image.ref.name\":\"registry.example/app:1.0\""), std::string::npos) << b.files["index.json"];
+    // The layers of busybox:1.36, then one holding /hello.sh, owned by 0:0, time 0.
+    ASSERT_EQ(b.layers.size(), 2u);
+    EXPECT_EQ(b.layers[0], digestOf(amd64.layer));
+    auto entries = layerEntries(b.blob(b.layers[1]));
+    ASSERT_EQ(entries.size(), 1u);
+    EXPECT_EQ(entries[0].name, "hello.sh");
+    EXPECT_EQ(entries[0].content, "echo hello\n");
+    EXPECT_EQ(entries[0].uid, 0);
+    EXPECT_EQ(entries[0].gid, 0);
+    EXPECT_EQ(entries[0].mtime, 0);
+    EXPECT_EQ(entries[0].mode & 0777, 0644);
+    EXPECT_EQ(b.config["created"].AsString().str(), "1970-01-01T00:00:00Z");
+    EXPECT_EQ(b.config["architecture"].AsString().str(), "amd64");
+    EXPECT_EQ(readFile(out("app.image/image/app.image.digest")), b.digest + "\n");
+    // It runs no command: nothing is executed in a sandbox, no job has a command line.
+    for (const auto& i : r.instances) {
+        for (const auto& j : i.jobs) {
+            if (j.kind == "oci.build") {
+                EXPECT_TRUE(j.run.empty());
+            }
+        }
+    }
+}
+
+TEST_F(OciBuildTest, DOCKER001_S02_BuildingAgainWithTheSameInputsFindsTheImageInTheCache) {
+    buildApp();
+    ASSERT_EQ(run({"app.image"}).exit_code, 0) << printed;
+    auto r = run({"app.image"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    EXPECT_EQ(executed(r), 0u) << printed;
+}
+
+TEST_F(OciBuildTest, DOCKER001_S03_EditingAFileOfTheContextBuildsTheImageAgainWithAnotherDigest) {
+    buildApp();
+    ASSERT_EQ(run({"app.image"}).exit_code, 0) << printed;
+    std::string before = readImage(archive()).digest;
+    write("app/hello.sh", "echo changed\n");
+    auto r = run({"app.image"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    EXPECT_EQ(ran(r).size(), 1u) << printed;
+    EXPECT_NE(readImage(archive()).digest, before);
+}
+
+TEST_F(OciBuildTest, DOCKER001_S04_TheSameInputsGiveTheSameDigest) {
+    buildApp();
+    ASSERT_EQ(run({"app.image"}).exit_code, 0) << printed;
+    std::string bytes = readFile(archive());
+    std::string before = readImage(archive()).digest;
+    fs::remove_all(cache);
+    fs::remove_all(ws / ".jolt");
+    auto r = run({"app.image"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    EXPECT_EQ(readImage(archive()).digest, before);
+    EXPECT_EQ(readFile(archive()), bytes);
+}
+
+TEST_F(OciBuildTest, DOCKER001_S05_AFromImageNoDependencyProvidesIsAnError) {
+    buildApp("FROM alpine:3.20\nCOPY hello.sh /hello.sh\n");
+    auto r = run({"app.image"});
+    EXPECT_NE(r.exit_code, 0);
+    std::string e = errors(r);
+    for (const std::string& s : {std::string("alpine:3.20"), std::string("app/Dockerfile:1:"), std::string("no dependency provides")}) {
+        EXPECT_NE(e.find(s), std::string::npos) << s << "\n" << e;
+    }
+    EXPECT_EQ(executed(r), 0u);
+}
+
+TEST_F(OciBuildTest, DOCKER001_S07_BuildOptionsReachTheBuilder) {
+    buildApp("ARG VERSION=0\nFROM busybox:1.36 AS build\nARG VERSION\nCOPY hello.sh /v-${VERSION}.sh\n"
+             "FROM scratch AS runtime\nARG VERSION\nCOPY --from=build /v-${VERSION}.sh /hello.sh\nLABEL version=$VERSION\n"
+             "FROM busybox:1.36 AS last\n",
+             "    buildargs = { VERSION = \"1.0\" }\n    labels    = { team = \"infra\" }\n    target    = \"runtime\"\n    platform  = \"linux/arm64\"\n");
+    auto r = run({"app.image"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    Built b = readImage(archive());
+    // The stage runtime, from scratch: one layer, its file copied from the
+    // stage build, where ARG VERSION was 1.0.
+    ASSERT_EQ(b.layers.size(), 1u);
+    auto entries = layerEntries(b.blob(b.layers[0]));
+    ASSERT_EQ(entries.size(), 1u);
+    EXPECT_EQ(entries[0].name, "hello.sh");
+    EXPECT_EQ(b.config["architecture"].AsString().str(), "arm64");
+    EXPECT_NE(b.files["index.json"].find("\"architecture\":\"arm64\""), std::string::npos);
+    EXPECT_EQ(b.config["config"]["Labels"]["team"].AsString().str(), "infra");
+    EXPECT_EQ(b.config["config"]["Labels"]["version"].AsString().str(), "1.0");
+    // The stage last isn't needed: it gets no job.
+    for (const auto& n : ran(r)) EXPECT_EQ(n.find("oci.build last"), std::string::npos) << n;
+}
+
+TEST_F(OciBuildTest, DOCKER001_S08_ACompressedArchive) {
+    buildApp("FROM busybox:1.36\nCOPY hello.sh /hello.sh\n", "    compression = \"gz\"\n");
+    auto r = run({"app.image"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    fs::path gz = out("app.image/image/app.image.oci.tar.gz");
+    ASSERT_TRUE(fs::exists(gz));
+    EXPECT_FALSE(fs::exists(archive()));
+    std::string data = readFile(gz);
+    ASSERT_GT(data.size(), 2u);
+    EXPECT_EQ(static_cast<unsigned char>(data[0]), 0x1f);
+    bool index = false;
+    for (const auto& e : layerEntries(data)) index = index || e.name == "index.json";
+    EXPECT_TRUE(index);
+}
+
+TEST_F(OciBuildTest, DOCKER001_S09_AnExtractedRootFileSystemInsteadOfAnArchive) {
+    buildApp("FROM busybox:1.36\nCOPY hello.sh /hello.sh\n", "    extract = true\n");
+    auto r = run({"app.image"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_EQ(readFile(out("app.image/image/rootfs/hello.sh")), "echo hello\n");
+    EXPECT_EQ(readFile(out("app.image/image/rootfs/hello.txt")), "hello amd64\n");
+    EXPECT_FALSE(fs::exists(archive()));
+}
+
+TEST_F(OciBuildTest, DOCKER001_S10_AnImageBuiltByAnotherTaskIsABaseImage) {
+    write("base2/base.txt", "base\n");
+    write("base2/Dockerfile", "FROM busybox:1.36\nCOPY base.txt /base.txt\n");
+    write("base2/jolt.build", "task app.base {\n  requires = [busybox]\n  use rule.oci.build {\n    tags = [\"app-base:1\"]\n  }\n}\n");
+    buildApp("FROM app-base:1\nCOPY hello.sh /hello.sh\n");
+    write("app/jolt.build", "task app.image {\n  requires = [app.base]\n  use rule.oci.build {\n    tags = [\"registry.example/app:1.0\"]\n  }\n}\n");
+    auto r = run({"app.image", "app.base"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    Built base = readImage(out("app.base/image/app.base.oci.tar"));
+    Built b = readImage(archive());
+    ASSERT_EQ(base.layers.size(), 2u);
+    ASSERT_EQ(b.layers.size(), 3u);
+    EXPECT_EQ(b.layers[0], base.layers[0]);
+    EXPECT_EQ(b.layers[1], base.layers[1]);
+}
+
+TEST_F(OciBuildTest, DOCKER001_S11_ADockerfileGivenAsText) {
+    buildApp("", "    source = \"FROM busybox:1.36\\nCMD [\\\"true\\\"]\"\n");
+    ASSERT_FALSE(fs::exists(ws / "app/Dockerfile"));
+    auto r = run({"app.image"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    Built b = readImage(archive());
+    ASSERT_TRUE(b.config["config"]["Cmd"].IsArray());
+    EXPECT_EQ(std::as_const(b.config)["config"]["Cmd"][std::size_t{0}].AsString().str(), "true");
+    EXPECT_EQ(b.layers.size(), 1u);
+}
+
+TEST_F(OciBuildTest, DOCKER001_S13_ARunInstructionIsAnEvaluationError) {
+    buildApp("FROM busybox:1.36\nCOPY hello.sh /hello.sh\nRUN apk add curl\n");
+    auto r = run({"app.image"});
+    EXPECT_NE(r.exit_code, 0);
+    std::string e = errors(r);
+    for (const std::string& s : {std::string("app/Dockerfile:3:"), std::string("RUN isn't supported")}) EXPECT_NE(e.find(s), std::string::npos) << s << "\n" << e;
+    EXPECT_EQ(executed(r), 0u);
+}
+
+TEST_F(OciBuildTest, DOCKER001_S14_IndependentStagesAreBuiltInParallel) {
+    write("app/docs/index.html", "<p>docs</p>\n");
+    write("app/assets/logo.svg", "<svg/>\n");
+    buildApp("FROM busybox:1.36 AS docs\nCOPY docs/ /docs/\nFROM busybox:1.36 AS assets\nCOPY assets/ /assets/\n"
+             "FROM scratch\nCOPY --from=docs /docs /srv/docs\nCOPY --from=assets /assets /srv/assets\n");
+    auto r = run({"app.image"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    // Three jobs, the final stage's after both, which depend on nothing
+    // but the base image, so they may run at the same time.
+    std::map<std::string, const JobInfo*> jobs;
+    for (const auto& j : r.jobs) {
+        if (j.kind == "job") jobs[j.name] = &j;
+    }
+    ASSERT_TRUE(jobs.contains("app.image@linux-amd64-gcc oci.build docs")) << printed;
+    ASSERT_TRUE(jobs.contains("app.image@linux-amd64-gcc oci.build assets")) << printed;
+    ASSERT_TRUE(jobs.contains("app.image@linux-amd64-gcc oci.build 2")) << printed;
+    for (const auto& i : r.instances) {
+        if (i.name != "app.image@linux-amd64-gcc") continue;
+        std::map<std::string, const jolt::dsl::DeclaredJob*> byLabel;
+        for (const auto& j : i.jobs) {
+            if (j.kind == "oci.build") byLabel[j.fields.at("stage_label").Plain()] = &j;
+        }
+        ASSERT_EQ(byLabel.size(), 3u);
+        auto reads = [&](const std::string& reader, const std::string& stage) {
+            for (const auto& in : byLabel[reader]->inputs) {
+                if (in.producer == byLabel[stage]->id) return true;
+            }
+            return false;
+        };
+        EXPECT_TRUE(reads("2", "docs"));
+        EXPECT_TRUE(reads("2", "assets"));
+        EXPECT_FALSE(reads("docs", "assets"));
+        EXPECT_FALSE(reads("assets", "docs"));
+    }
+    Built b = readImage(archive());
+    ASSERT_EQ(b.layers.size(), 2u);
+    auto docs = layerEntries(b.blob(b.layers[0]));
+    bool found = false;
+    for (const auto& e : docs) found = found || (e.name == "srv/docs/index.html" && e.content == "<p>docs</p>\n");
+    EXPECT_TRUE(found);
+}
+
+TEST_F(OciBuildTest, DOCKER001_S15_OnlyTheStagesWhoseInputsChangedAreBuiltAgain) {
+    write("app/docs/index.html", "<p>docs</p>\n");
+    write("app/assets/logo.svg", "<svg/>\n");
+    buildApp("FROM busybox:1.36 AS docs\nCOPY docs/ /docs/\nFROM busybox:1.36 AS assets\nCOPY assets/ /assets/\n"
+             "FROM scratch\nCOPY --from=docs /docs /srv/docs\nCOPY --from=assets /assets /srv/assets\n");
+    ASSERT_EQ(run({"app.image"}).exit_code, 0) << printed;
+    write("app/docs/index.html", "<p>new docs</p>\n");
+    auto r = run({"app.image"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    auto names = ran(r);
+    std::sort(names.begin(), names.end());
+    EXPECT_EQ(names, (std::vector<std::string>{"app.image@linux-amd64-gcc oci.build 2", "app.image@linux-amd64-gcc oci.build docs"})) << printed;
+}
+
+TEST_F(OciBuildTest, DOCKER001_InstructionsSetTheConfigurationAndLayers) {
+    write("app/bin/tool", "#!/bin/sh\n");
+    fs::permissions(ws / "app/bin/tool", fs::perms::owner_all | fs::perms::group_read | fs::perms::group_exec | fs::perms::others_read | fs::perms::others_exec);
+    // An archive for ADD to unpack.
+    write("app/data.tar", archiveOf(arm64, {}));
+    buildApp("FROM busybox:1.36\nENV APP=/opt/app PATH=/bin\nWORKDIR $APP\nCOPY --chown=1000:1000 --chmod=750 bin/ bin/\nADD data.tar /data/\n"
+             "USER 1000:1000\nEXPOSE 8080 53/udp\nVOLUME /var/data\nSTOPSIGNAL SIGTERM\nENTRYPOINT [\"/opt/app/bin/tool\"]\nCMD --help\n");
+    auto r = run({"app.image"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    Built b = readImage(archive());
+    const json::Value& c = b.config["config"];
+    EXPECT_EQ(c["WorkingDir"].AsString().str(), "/opt/app");
+    EXPECT_EQ(c["User"].AsString().str(), "1000:1000");
+    EXPECT_TRUE(c["ExposedPorts"]["8080/tcp"].IsObject());
+    EXPECT_TRUE(c["ExposedPorts"]["53/udp"].IsObject());
+    EXPECT_TRUE(c["Volumes"]["/var/data"].IsObject());
+    EXPECT_EQ(c["StopSignal"].AsString().str(), "SIGTERM");
+    EXPECT_EQ(c["Entrypoint"][0].AsString().str(), "/opt/app/bin/tool");
+    EXPECT_EQ(c["Cmd"][2].AsString().str(), "--help");
+    bool env = false;
+    for (const auto& e : c["Env"].AsArray()) env = env || e.AsString().str() == "APP=/opt/app";
+    EXPECT_TRUE(env);
+    ASSERT_EQ(b.layers.size(), 3u);
+    auto copied = layerEntries(b.blob(b.layers[1]));
+    bool tool = false;
+    for (const auto& e : copied) {
+        if (e.name != "opt/app/bin/tool") continue;
+        tool = true;
+        EXPECT_EQ(e.uid, 1000);
+        EXPECT_EQ(e.gid, 1000);
+        EXPECT_EQ(e.mode & 0777, 0750);
+    }
+    EXPECT_TRUE(tool);
+    // Entries are sorted: parents before what is in them.
+    for (std::size_t k = 1; k < copied.size(); ++k) EXPECT_LT(copied[k - 1].name, copied[k].name);
+    auto added = layerEntries(b.blob(b.layers[2]));
+    bool index = false;
+    for (const auto& e : added) index = index || e.name == "data/index.json";
+    EXPECT_TRUE(index);
+}
+
+TEST_F(OciBuildTest, DOCKER001_AnUnsupportedInstructionIsAnErrorNamingItsLine) {
+    buildApp("FROM busybox:1.36\nHEALTHCHECK CMD true\n");
+    auto r = run({"app.image"});
+    EXPECT_NE(r.exit_code, 0);
+    std::string e = errors(r);
+    EXPECT_NE(e.find("app/Dockerfile:2:"), std::string::npos) << e;
+    EXPECT_NE(e.find("HEALTHCHECK isn't supported"), std::string::npos) << e;
+    buildApp("FROM busybox:1.36\nCOPY --link hello.sh /\n");
+    e = errors(run({"app.image"}));
+    EXPECT_NE(e.find("COPY --link isn't supported"), std::string::npos) << e;
+}
+
+TEST_F(OciBuildTest, DOCKER001_ParamErrorsNameTheTaskAndTheParam) {
+    buildApp("FROM busybox:1.36\n", "");
+    write("app/jolt.build", "task app.image {\n  requires = [busybox]\n  use rule.oci.build {\n    tags = []\n  }\n}\n");
+    std::string e = errors(run({"app.image"}));
+    EXPECT_NE(e.find("oci.tags"), std::string::npos) << e;
+    EXPECT_NE(e.find("app/jolt.build:4:"), std::string::npos) << e;
+    write("app/jolt.build", "task app.image {\n  requires = [busybox]\n  use rule.oci.build {\n    source = \"Missing\"\n  }\n}\n");
+    e = errors(run({"app.image"}));
+    EXPECT_NE(e.find("oci.source"), std::string::npos) << e;
+    write("app/jolt.build", "task app.image {\n  requires = [busybox]\n  use rule.oci.build {\n    platform = \"linux\"\n  }\n}\n");
+    e = errors(run({"app.image"}));
+    EXPECT_NE(e.find("oci.platform"), std::string::npos) << e;
+}
+
+TEST_F(OciBuildTest, DOCKER001_TheDefaultTagIsTheTasksName) {
+    buildApp();
+    write("app/jolt.build", "task app.image {\n  requires = [busybox]\n  use rule.oci.build\n}\n");
+    auto r = run({"app.image"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_NE(readImage(archive()).files["index.json"].find("\"org.opencontainers.image.ref.name\":\"app.image\""), std::string::npos);
+}
+
+TEST_F(OciBuildTest, DOCKER003_ABuiltImageIsPushedUnderItsTags) {
+    buildApp("FROM busybox:1.36\nCOPY hello.sh /hello.sh\n");
+    write("app/jolt.build", "task app.image {\n  requires = [busybox]\n  use rule.oci.build {\n    tags = [\"" + host() +
+                                "/app:3.0\"]\n  }\n}\n\ntask app.push {\n  requires = [app.image]\n  use rule.oci.push\n}\n");
+    auto r = run({"app.push", "app.image"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    ASSERT_TRUE(manifests.contains("app@3.0"));
+    EXPECT_EQ(manifests["app@3.0"].second, readImage(archive()).blob(readImage(archive()).digest));
 }

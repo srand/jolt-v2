@@ -1,6 +1,10 @@
-#include "docker/docker.hpp"
+#include "oci/oci.hpp"
+
+#include "oci/build.hpp"
+#include "oci/layout.hpp"
 
 #include <gopp/archive/tar.hpp>
+#include <gopp/compress/gzip.hpp>
 #include <gopp/context.hpp>
 #include <gopp/crypto/sha256.hpp>
 #include <gopp/encoding/base64.hpp>
@@ -22,7 +26,7 @@
 #include <set>
 #include <sstream>
 
-namespace jolt::docker {
+namespace jolt::oci {
 
 namespace fs = std::filesystem;
 namespace json = gopp::json;
@@ -446,14 +450,13 @@ std::string failure(const std::string& what, const Reply& r) {
 const std::vector<std::pair<std::string, std::string>> acceptManifests = {
     {"Accept", std::format("{}, {}, {}, {}", ociManifest, ociIndex, dockerManifest, dockerList)}};
 
-// A manifest or index, with its media type.
-struct Document {
-    std::string bytes;
-    std::string mediaType;
-    json::Value value;
-};
+}  // namespace
 
-std::variant<Document, std::string> parseDocument(std::string bytes, const std::string& contentType) {
+// ---- layouts and archives
+
+std::string DigestOf(std::string_view data) { return digestOf(data); }
+
+std::variant<Document, std::string> ParseDocument(std::string bytes, const std::string& contentType) {
     Document d;
     d.bytes = std::move(bytes);
     if (json::Unmarshal(std::string_view(d.bytes), &d.value) || !d.value.IsObject()) return std::string("it isn't a JSON object");
@@ -463,7 +466,9 @@ std::variant<Document, std::string> parseDocument(std::string bytes, const std::
     return d;
 }
 
-bool isIndex(const std::string& mediaType) { return mediaType == ociIndex || mediaType == dockerList; }
+bool IsIndex(const std::string& mediaType) { return mediaType == ociIndex || mediaType == dockerList; }
+
+namespace {
 
 // A descriptor's platform as <os>/<arch>[/<variant>].
 std::string platformOf(const json::Value& d) {
@@ -475,34 +480,13 @@ std::string platformOf(const json::Value& d) {
     return variant.empty() ? os + "/" + arch : os + "/" + arch + "/" + variant;
 }
 
-// A blob of an image: its digest and size, from a descriptor.
-struct Blob {
-    std::string digest;
-    std::int64_t size = -1;
-};
-
 std::optional<Blob> descriptor(const json::Value& d) {
     if (!d.IsObject() || !d["digest"].IsString() || !IsDigest(d["digest"].AsString().str())) return std::nullopt;
     Blob b;
     b.digest = d["digest"].AsString().str();
     if (d["size"].IsNumber()) b.size = static_cast<std::int64_t>(d["size"].AsNumber());
+    if (d["mediaType"].IsString()) b.mediaType = d["mediaType"].AsString().str();
     return b;
-}
-
-// The config and layers of an image manifest.
-std::variant<std::vector<Blob>, std::string> blobsOf(const Document& m) {
-    std::vector<Blob> out;
-    auto config = descriptor(m.value["config"]);
-    if (!config) return std::string("the manifest has no config");
-    out.push_back(*config);
-    const json::Value& layers = m.value["layers"];
-    if (!layers.IsArray()) return std::string("the manifest has no layers");
-    for (std::size_t k = 0; k < layers.size(); ++k) {
-        auto l = descriptor(layers[k]);
-        if (!l) return std::format("the manifest's layer {} has no digest", k);
-        out.push_back(*l);
-    }
-    return out;
 }
 
 std::string hexPart(const std::string& digest) { return digest.substr(7); }
@@ -546,14 +530,40 @@ std::optional<std::string> tarDir(gopp::tar::Writer& tw, const std::string& name
     return std::nullopt;
 }
 
-// An OCI image archive of one image: its layout, its index naming the
-// manifest, and its blobs, with every time 0, so that the same image gives
-// the same archive.
-std::optional<std::string> writeArchive(const fs::path& archive, const Document& manifest, const std::string& digest, const std::string& platform,
-                                        const fs::path& blobs, const std::vector<Blob>& parts) {
+std::string jsonString(const std::string& s) {
+    auto [b, err] = json::Marshal(gopp::string(s));
+    return std::string(gopp::asStringView(b));
+}
+
+}  // namespace
+
+std::variant<std::vector<Blob>, std::string> BlobsOf(const Document& m) {
+    std::vector<Blob> out;
+    auto config = descriptor(m.value["config"]);
+    if (!config) return std::string("the manifest has no config");
+    out.push_back(*config);
+    const json::Value& layers = m.value["layers"];
+    if (!layers.IsArray()) return std::string("the manifest has no layers");
+    for (std::size_t k = 0; k < layers.size(); ++k) {
+        auto l = descriptor(layers[k]);
+        if (!l) return std::format("the manifest's layer {} has no digest", k);
+        out.push_back(*l);
+    }
+    return out;
+}
+
+std::optional<std::string> WriteArchive(const fs::path& archive, const Document& manifest, const std::string& digest, const std::string& platform,
+                                        const std::vector<std::string>& names, const std::vector<ArchiveBlob>& blobs, bool gzip) {
     auto [f, err] = gopp::os::Create(archive.string());
     if (err) return std::format("{}: {}", archive.string(), err.Error().str());
-    auto tw = gopp::tar::NewWriter(f);
+    gopp::ptr<gopp::gzip::Writer> zw;
+    gopp::ptr<gopp::tar::Writer> tw;
+    if (gzip) {
+        zw = gopp::gzip::NewWriter(f);
+        tw = gopp::tar::NewWriter(zw);
+    } else {
+        tw = gopp::tar::NewWriter(f);
+    }
     std::string layout = R"({"imageLayoutVersion":"1.0.0"})";
     std::string plat;
     if (!platform.empty()) {
@@ -563,37 +573,57 @@ std::optional<std::string> writeArchive(const fs::path& archive, const Document&
         std::string variant = rest.find('/') == std::string::npos ? std::string() : rest.substr(rest.find('/') + 1);
         plat = std::format(R"(,"platform":{{"architecture":"{}","os":"{}"{}}})", arch, os, variant.empty() ? std::string() : std::format(R"(,"variant":"{}")", variant));
     }
-    std::string index = std::format(R"({{"schemaVersion":2,"manifests":[{{"mediaType":"{}","digest":"{}","size":{}{}}}]}})", manifest.mediaType, digest,
-                                    manifest.bytes.size(), plat);
+    std::string entries;
+    auto entry = [&](const std::string& annotations) {
+        entries += std::format(R"({}{{"mediaType":"{}","digest":"{}","size":{}{}{}}})", entries.empty() ? "" : ",", manifest.mediaType, digest,
+                               manifest.bytes.size(), plat, annotations);
+    };
+    if (names.empty()) entry("");
+    for (const auto& n : names) entry(std::format(R"(,"annotations":{{"org.opencontainers.image.ref.name":{}}})", jsonString(n)));
+    std::string index = std::format(R"({{"schemaVersion":2,"manifests":[{}]}})", entries);
     std::optional<std::string> e;
     if (!e) e = tarFile(*tw, "oci-layout", nullptr, &layout);
     if (!e) e = tarFile(*tw, "index.json", nullptr, &index);
     if (!e) e = tarDir(*tw, "blobs/");
     if (!e) e = tarDir(*tw, "blobs/sha256/");
-    std::set<std::string> written{hexPart(digest)};
-    if (!e) e = tarFile(*tw, "blobs/sha256/" + hexPart(digest), nullptr, &manifest.bytes);
-    for (const auto& b : parts) {
+    // The manifest and the blobs, sorted by digest.
+    std::vector<const ArchiveBlob*> sorted;
+    for (const auto& b : blobs) sorted.push_back(&b);
+    std::sort(sorted.begin(), sorted.end(), [](const ArchiveBlob* x, const ArchiveBlob* y) { return x->digest < y->digest; });
+    std::set<std::string> written;
+    bool manifestWritten = false;
+    auto writeManifest = [&] {
+        if (manifestWritten || e) return;
+        manifestWritten = true;
+        if (written.insert(hexPart(digest)).second) e = tarFile(*tw, "blobs/sha256/" + hexPart(digest), nullptr, &manifest.bytes);
+    };
+    for (const ArchiveBlob* b : sorted) {
         if (e) break;
-        if (!written.insert(hexPart(b.digest)).second) continue;
-        fs::path file = blobs / hexPart(b.digest);
-        e = tarFile(*tw, "blobs/sha256/" + hexPart(b.digest), &file, nullptr);
+        if (!manifestWritten && digest < b->digest) writeManifest();
+        if (e || !written.insert(hexPart(b->digest)).second) continue;
+        e = b->bytes ? tarFile(*tw, "blobs/sha256/" + hexPart(b->digest), nullptr, &*b->bytes)
+                     : tarFile(*tw, "blobs/sha256/" + hexPart(b->digest), &b->file, nullptr);
     }
+    writeManifest();
     if (auto ce = tw->Close(); ce && !e) e = std::format("can't write {}: {}", archive.string(), ce.Error().str());
+    if (zw) {
+        if (auto ce = zw->Close(); ce && !e) e = std::format("can't write {}: {}", archive.string(), ce.Error().str());
+    }
     if (auto ce = f->Close(); ce && !e) e = std::format("can't write {}: {}", archive.string(), ce.Error().str());
     return e;
 }
 
-}  // namespace
 
 // ---- fields and references
 
-bool IsPrimitive(const std::string& kind) { return kind == "docker.pull" || kind == "docker.push"; }
+bool IsPrimitive(const std::string& kind) { return kind == "oci.pull" || kind == "oci.push" || kind == "oci.build"; }
 
-bool NeverCached(const std::string& kind) { return kind == "docker.push"; }
+bool NeverCached(const std::string& kind) { return kind == "oci.push"; }
 
 const std::vector<FieldDecl>& Fields(const std::string& kind) {
-    if (kind == "docker.pull") return pullFields;
-    if (kind == "docker.push") return pushFields;
+    if (kind == "oci.pull") return pullFields;
+    if (kind == "oci.build") return BuildFields();
+    if (kind == "oci.push") return pushFields;
     return noFields;
 }
 
@@ -701,14 +731,15 @@ std::vector<std::vector<std::string>> PullInfluences(const PullJob& j) {
 }
 
 std::variant<cxx::Command, std::string> Translate(const std::string& kind, const cxx::FieldValues& fields, const cxx::Context& ctx) {
+    if (kind == "oci.build") return TranslateBuild(fields, ctx);  // DOCKER-001
     cxx::Command c;
-    if (kind == "docker.pull") {
+    if (kind == "oci.pull") {
         auto j = CheckPull(fields, ctx.task_name, ctx.target_os + "/" + ctx.target_arch);
         if (auto* e = std::get_if<FieldError>(&j)) return e->message;
         c.outputs = PullOutputs(ctx.task_name);
         return c;
     }
-    if (kind == "docker.push") {
+    if (kind == "oci.push") {
         auto j = CheckPush(fields, ctx.task_name);
         if (auto* e = std::get_if<FieldError>(&j)) return e->message;
         // It reads the image's archive and writes nothing.
@@ -782,7 +813,7 @@ std::variant<std::string, std::string> Pull(const PullJob& j, const fs::path& ar
         if (r.error || r.status != 200) return failure(std::format("the {} {}", what, digest), r);
         std::string got = digestOf(r.body);
         if (got != digest) return std::format("the registry served a {} with the digest {}, but {} is expected", what, got, digest);
-        auto d = parseDocument(std::move(r.body), r.contentType);
+        auto d = ParseDocument(std::move(r.body), r.contentType);
         if (auto* e = std::get_if<std::string>(&d)) return std::format("the {} {}: {}", what, digest, *e);
         return d;
     };
@@ -790,7 +821,7 @@ std::variant<std::string, std::string> Pull(const PullJob& j, const fs::path& ar
     if (auto* e = std::get_if<std::string>(&first)) return fail(*e);
     Document manifest = std::get<Document>(std::move(first));
     std::string digest = j.digest;
-    if (isIndex(manifest.mediaType)) {
+    if (IsIndex(manifest.mediaType)) {
         // The image manifest of the platform: the first that matches, a
         // platform without a variant matching every variant.
         const json::Value& ms = manifest.value["manifests"];
@@ -813,9 +844,9 @@ std::variant<std::string, std::string> Pull(const PullJob& j, const fs::path& ar
         if (auto* e = std::get_if<std::string>(&m)) return fail(*e);
         manifest = std::get<Document>(std::move(m));
         digest = *chosen;
-        if (isIndex(manifest.mediaType)) return fail(std::format("the index {} names another index, {}, for {}", j.digest, digest, j.platform));
+        if (IsIndex(manifest.mediaType)) return fail(std::format("the index {} names another index, {}, for {}", j.digest, digest, j.platform));
     }
-    auto blobs = blobsOf(manifest);
+    auto blobs = BlobsOf(manifest);
     if (auto* e = std::get_if<std::string>(&blobs)) return fail(std::format("the manifest {}: {}", digest, *e));
 
     // Its config and layers, each checked against its digest.
@@ -848,26 +879,16 @@ std::variant<std::string, std::string> Pull(const PullJob& j, const fs::path& ar
         std::string got = "sha256:" + hexOf(sum->Sum(gopp::slice<gopp::byte>()));
         if (got != b.digest) return fail(std::format("the blob {} the manifest {} names has the digest {}", b.digest, digest, got));
     }
-    if (auto e = writeArchive(archive, manifest, digest, j.platform, dir, std::get<std::vector<Blob>>(blobs))) return fail(*e);
+    std::vector<ArchiveBlob> parts;
+    for (const auto& b : std::get<std::vector<Blob>>(blobs)) parts.push_back(ArchiveBlob{b.digest, dir / hexPart(b.digest), std::nullopt});
+    if (auto e = WriteArchive(archive, manifest, digest, j.platform, {}, parts)) return fail(*e);
     fs::remove_all(dir, ec);
     return std::variant<std::string, std::string>(std::in_place_index<0>, digest);
 }
 
 // ---- push
 
-namespace {
-
-// An OCI image archive, unpacked: its one image's manifest and the
-// references its index names.
-struct Image {
-    Document manifest;
-    std::string digest;
-    std::vector<std::string> names;  // org.opencontainers.image.ref.name
-    fs::path blobs;                  // blobs/sha256/
-    std::vector<Blob> parts;
-};
-
-std::variant<Image, std::string> unpackImage(const fs::path& archive, const fs::path& dir) {
+std::variant<Image, std::string> UnpackImage(const fs::path& archive, const fs::path& dir) {
     namespace tar = gopp::tar;
     auto [f, oerr] = gopp::os::Open(archive.string());
     if (oerr) return std::format("{}: {}", archive.string(), oerr.Error().str());
@@ -927,12 +948,12 @@ std::variant<Image, std::string> unpackImage(const fs::path& archive, const fs::
     ms2 << m.rdbuf();
     std::string bytes = ms2.str();
     if (digestOf(bytes) != img.digest) return std::format("{}: the manifest {} has the digest {}", archive.string(), img.digest, digestOf(bytes));
-    auto doc = parseDocument(std::move(bytes), mediaType);
+    auto doc = ParseDocument(std::move(bytes), mediaType);
     if (auto* e = std::get_if<std::string>(&doc)) return std::format("{}: the manifest {}: {}", archive.string(), img.digest, *e);
     img.manifest = std::get<Document>(std::move(doc));
     if (!mediaType.empty()) img.manifest.mediaType = mediaType;
-    if (isIndex(img.manifest.mediaType)) return std::format("{}: {} is an index, not an image manifest", archive.string(), img.digest);
-    auto parts = blobsOf(img.manifest);
+    if (IsIndex(img.manifest.mediaType)) return std::format("{}: {} is an index, not an image manifest", archive.string(), img.digest);
+    auto parts = BlobsOf(img.manifest);
     if (auto* e = std::get_if<std::string>(&parts)) return std::format("{}: the manifest {}: {}", archive.string(), img.digest, *e);
     img.parts = std::get<std::vector<Blob>>(parts);
     for (const auto& b : img.parts) {
@@ -941,11 +962,9 @@ std::variant<Image, std::string> unpackImage(const fs::path& archive, const fs::
     return img;
 }
 
-}  // namespace
-
 std::variant<std::vector<Pushed>, std::string> Push(const fs::path& archive, const std::vector<Reference>& refs, const fs::path& tmp,
                                                     const download::Options& o) {
-    auto unpacked = unpackImage(archive, tmp / "image");
+    auto unpacked = UnpackImage(archive, tmp / "image");
     if (auto* e = std::get_if<std::string>(&unpacked)) return *e;
     const Image& img = std::get<Image>(unpacked);
     std::vector<Reference> to = refs;
@@ -1000,4 +1019,4 @@ std::variant<std::vector<Pushed>, std::string> Push(const fs::path& archive, con
     return out;
 }
 
-}  // namespace jolt::docker
+}  // namespace jolt::oci

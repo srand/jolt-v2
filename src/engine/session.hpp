@@ -70,7 +70,7 @@ struct SessionOptions {
     // Recipe texts that replace the files on disk, by workspace path: an
     // editor's unsaved contents (IDE-001).
     std::map<std::string, std::string> sources;
-    // How http, docker.pull and docker.push jobs send their requests
+    // How http, oci.pull and oci.push jobs send their requests
     // (DOWNLOAD-001, DOCKER-002, DOCKER-003); tests give a transport that
     // trusts their server.
     download::Options http;

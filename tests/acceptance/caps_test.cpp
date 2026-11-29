@@ -163,7 +163,7 @@ TEST_F(CapsTest, SANDBOX004_S02_OtherJobsOfTheSameBuildStillHaveNoNetwork) {
 }
 
 TEST_F(CapsTest, SANDBOX004_S03_ATaskPassesTheCapabilityToARuleInItsUseBlock) {
-    // A workspace rule standing in for rule.docker.build, whose job reaches
+    // A workspace rule standing in for rule.oci.build, whose job reaches
     // the network only with the task's use caps.network; the other rule of
     // the task doesn't get it.
     write("rules/image.rules", "rule image {\n  use host.jolttest\n" + jobBlock("fetch", "layer.txt") +

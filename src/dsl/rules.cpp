@@ -3,7 +3,8 @@
 #include "cmake/native.hpp"
 #include "cxx/googletest.hpp"
 #include "cxx/primitives.hpp"
-#include "docker/docker.hpp"
+#include "oci/build.hpp"
+#include "oci/oci.hpp"
 #include "download/download.hpp"
 #include "dsl/format.hpp"
 
@@ -11,10 +12,12 @@
 #include <cstdint>
 #include <filesystem>
 #include <format>
+#include <fstream>
 #include <functional>
 #include <map>
 #include <optional>
 #include <set>
+#include <sstream>
 #include <utility>
 
 namespace jolt::dsl {
@@ -829,14 +832,103 @@ private:
                              "bin artifact with a program",
                              t_.name));
         }
-        // rule.docker.push pushes the images of the tasks the task requires,
+        // rule.oci.push pushes the images of the tasks the task requires,
         // and needs one (DOCKER-003).
-        if (def->name == "docker.push" && def->file.starts_with("<builtin>/") && run.jobs.empty()) {
+        if (def->name == "oci.push" && def->file.starts_with("<builtin>/") && run.jobs.empty()) {
             fail(u.file, u.stmt->pos,
-                 std::format("the task \"{}\" uses rule.docker.push but requires no task with an image to push: none of its requires has an "
+                 std::format("the task \"{}\" uses rule.oci.push but requires no task with an image to push: none of its requires has an "
                              "image artifact",
                              t_.name));
         }
+    }
+
+    // An oci.build job's checks where the task sets its params, and the
+    // images its direct dependencies provide, by the names a Dockerfile's
+    // FROM uses: an oci.pull image's name and an oci.build image's tags,
+    // which Jolt adds as the field froms (DOCKER-001). A Dockerfile's error
+    // names its line.
+    template <typename FailAt, typename ParamOf>
+    oci::Plan buildChecks(cxx::FieldValues& fields, const std::map<std::string, Pos>& fieldPos, FailAt& failAt, ParamOf& paramOf, Pos jobPos,
+                     const std::string& file) {
+        namespace fs = std::filesystem;
+        std::vector<std::pair<std::string, Value>> froms;
+        std::set<std::string> seen;
+        if (ctx_.direct) {
+            for (const auto& [task, arts] : ctx_.direct->artifacts) {
+                for (const auto& [art, fieldsOf] : arts.entries) {
+                    if (art != "image") continue;
+                    std::optional<Value> archive;
+                    std::vector<std::string> names;
+                    for (const auto& [name, v] : fieldsOf.entries) {
+                        if (name == "archive") {
+                            if (v.kind == Value::Kind::path) archive = v;
+                            else if (v.kind == Value::Kind::list && !v.items.empty()) archive = v.items.front();
+                        } else if (name == "name" && v.IsPlainString()) {
+                            names.push_back(v.Plain());
+                        } else if (name == "tags" && v.kind == Value::Kind::list) {
+                            for (const auto& t : v.items) names.push_back(t.Plain());
+                        }
+                    }
+                    if (!archive) continue;
+                    for (const auto& n : names) {
+                        if (seen.insert(n).second) froms.emplace_back(n, *archive);
+                    }
+                }
+            }
+        }
+        fields["froms"] = Value::Map(froms);
+        oci::WorkspaceFiles wf;
+        wf.is_file = [this](const std::string& p) {
+            std::error_code ec;
+            return fs::is_regular_file(ctx_.workspace / p, ec);
+        };
+        wf.is_dir = [this](const std::string& p) {
+            std::error_code ec;
+            return fs::is_directory(ctx_.workspace / p, ec);
+        };
+        bool tagsGiven = false;
+        if (std::string param = paramOf("tags"); param != "tags") {
+            if (auto v = values_.find(param); v != values_.end()) tagsGiven = v->second.from_task;
+        }
+        const std::string taskDir = fs::path(t_.file).parent_path().generic_string();
+        auto checked = oci::CheckBuild(fields, t_.name, taskDir, config_->attrs.at("os").Plain() + "/" + config_->attrs.at("arch").Plain(), tagsGiven, wf, paramOf);
+        if (auto* e = std::get_if<oci::FieldError>(&checked)) failAt(e->field, e->message);
+        const oci::BuildJob& j = std::get<oci::BuildJob>(checked);
+        std::string text = j.source;
+        if (!j.text) {
+            std::ifstream in(ctx_.workspace / j.source, std::ios::binary);
+            std::stringstream ss;
+            ss << in.rdbuf();
+            text = ss.str();
+        }
+        auto at = [&](const oci::DockerfileError& e) {
+            if (j.text) failAt("source", std::format("the Dockerfile of {}{}: {}", paramOf("source"), e.line > 0 ? std::format(", line {}", e.line) : "", e.message));
+            if (e.line == 0 && !j.target.empty()) failAt("target", e.message);
+            fail(j.source, Pos{e.line > 0 ? e.line : 1, 1}, e.message);
+        };
+        std::set<std::string> images;
+        for (const auto& [n, v] : froms) images.insert(n);
+        auto plan = oci::PlanBuild(text, j, images);
+        if (auto* e = std::get_if<oci::DockerfileError>(&plan)) at(*e);
+        // Each COPY and ADD source matches files of the context.
+        std::vector<std::string> listing;
+        fs::path base = j.context.empty() ? ctx_.workspace : ctx_.workspace / j.context;
+        std::error_code ec;
+        for (auto it = fs::recursive_directory_iterator(base, ec); !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
+            fs::file_status st = it->symlink_status(ec);
+            if (st.type() == fs::file_type::directory && it->path().filename() == ".jolt") {
+                it.disable_recursion_pending();
+                continue;
+            }
+            if (st.type() == fs::file_type::regular || st.type() == fs::file_type::symlink) listing.push_back(fs::relative(it->path(), base).generic_string());
+        }
+        std::sort(listing.begin(), listing.end());
+        auto files = oci::ContextFiles(std::get<oci::Plan>(plan), listing);
+        if (auto* e = std::get_if<oci::DockerfileError>(&files)) at(*e);
+        (void)fieldPos;
+        (void)jobPos;
+        (void)file;
+        return std::get<oci::Plan>(plan);
     }
 
     struct RuleRun {
@@ -1239,13 +1331,15 @@ private:
         }
         if (auto e = cmake::native::Check(kind, fields, t_.name, paramOf)) failAt(e->field, e->message);
         if (auto e = cxx::googletest::Check(kind, fields, paramOf)) failAt(e->field, e->message);  // CXX-007, CXX-008
-        if (kind == "docker.pull") {  // DOCKER-002
-            auto checked = docker::CheckPull(fields, t_.name, config_->attrs.at("os").Plain() + "/" + config_->attrs.at("arch").Plain(), paramOf);
-            if (auto* e = std::get_if<docker::FieldError>(&checked)) failAt(e->field, e->message);
+        std::optional<oci::Plan> buildPlan;
+        if (kind == "oci.build") buildPlan = buildChecks(fields, fieldPos, failAt, paramOf, s.pos, file);  // DOCKER-001
+        if (kind == "oci.pull") {  // DOCKER-002
+            auto checked = oci::CheckPull(fields, t_.name, config_->attrs.at("os").Plain() + "/" + config_->attrs.at("arch").Plain(), paramOf);
+            if (auto* e = std::get_if<oci::FieldError>(&checked)) failAt(e->field, e->message);
         }
-        if (kind == "docker.push") {  // DOCKER-003
-            auto checked = docker::CheckPush(fields, t_.name, paramOf);
-            if (auto* e = std::get_if<docker::FieldError>(&checked)) failAt(e->field, e->message);
+        if (kind == "oci.push") {  // DOCKER-003
+            auto checked = oci::CheckPush(fields, t_.name, paramOf);
+            if (auto* e = std::get_if<oci::FieldError>(&checked)) failAt(e->field, e->message);
         }
 
         cxx::Context ctx;
@@ -1278,6 +1372,13 @@ private:
             return std::nullopt;
         };
         ctx.config_name = config_->name;
+        ctx.read_file = [this](const std::string& p) -> std::optional<std::string> {
+            std::ifstream in(ctx_.workspace / p, std::ios::binary);
+            if (!in) return std::nullopt;
+            std::stringstream ss;
+            ss << in.rdbuf();
+            return ss.str();
+        };
         // The direct dependency whose bin artifact's program a path is
         // (CXX-007): found among the artifacts of the task's direct
         // dependencies, or by the task instance that produces it.
@@ -1319,49 +1420,69 @@ private:
             std::sort(out.begin(), out.end());
             return out;
         };
-        auto cmd = cxx::Translate(kind, fields, ctx);
-        if (auto* e = std::get_if<std::string>(&cmd)) fail(file, s.pos, *e);
-        auto& c = std::get<cxx::Command>(cmd);
-        for (const auto& o : c.outputs) {
-            auto norm = ResolvePath("", o);
-            if (!norm || norm->empty()) fail(file, s.pos, std::format("the output \"{}\" must stay inside the job's ${{out}}", o));
-        }
+        auto declare = [&](cxx::FieldValues fields) -> std::string {
+            auto cmd = cxx::Translate(kind, fields, ctx);
+            if (auto* e = std::get_if<std::string>(&cmd)) fail(file, s.pos, *e);
+            auto& c = std::get<cxx::Command>(cmd);
+            for (const auto& o : c.outputs) {
+                auto norm = ResolvePath("", o);
+                if (!norm || norm->empty()) fail(file, s.pos, std::format("the output \"{}\" must stay inside the job's ${{out}}", o));
+            }
 
-        DeclaredJob j;
-        j.kind = kind;
-        j.rule = run.def.name;
-        j.file = file;
-        j.pos = s.pos;
-        j.id = std::format("{}{}#{}", prefix_, run.def.name, out_.jobs.size());
-        j.tools = run.tools;
-        j.hosts = run.hosts;
-        // The host programs the primitive runs, as cmake (CMAKE-001, DSL-015),
-        // and those its field hosts lists, as cmake.hosts and
-        // googletest.hosts do (CXX-007): one that isn't defined is named
-        // where the task sets it.
-        auto listed = [&](const std::string& h) {
-            auto it = fields.find("hosts");
-            if (it == fields.end()) return false;
-            return std::any_of(it->second.items.begin(), it->second.items.end(), [&](const Value& v) { return v.Plain() == h; });
+            DeclaredJob j;
+            j.kind = kind;
+            j.rule = run.def.name;
+            j.file = file;
+            j.pos = s.pos;
+            j.id = std::format("{}{}#{}", prefix_, run.def.name, out_.jobs.size());
+            j.tools = run.tools;
+            j.hosts = run.hosts;
+            // The host programs the primitive runs, as cmake (CMAKE-001, DSL-015),
+            // and those its field hosts lists, as cmake.hosts and
+            // googletest.hosts do (CXX-007): one that isn't defined is named
+            // where the task sets it.
+            auto listed = [&](const std::string& h) {
+                auto it = fields.find("hosts");
+                if (it == fields.end()) return false;
+                return std::any_of(it->second.items.begin(), it->second.items.end(), [&](const Value& v) { return v.Plain() == h; });
+            };
+            for (const auto& h : c.hosts) {
+                auto hostDef = hosts_(h);
+                if (!hostDef && listed(h)) failAt("hosts", std::format("{} names the host program \"{}\", which isn't defined", paramOf("hosts"), h));
+                if (!hostDef) fail(file, s.pos, std::format("{} needs the host program \"host.{}\", which isn't defined", kind, h));
+                hostDirs(*hostDef);
+                if (std::find(j.hosts.begin(), j.hosts.end(), h) == j.hosts.end()) j.hosts.push_back(h);
+            }
+            j.system_programs = std::move(c.system_programs);
+            j.steps = std::move(c.steps);
+            j.files = std::move(c.files);
+            j.inputs = std::move(c.inputs);
+            j.outputs = std::move(c.outputs);
+            j.run = std::move(c.run);
+            j.fields = std::move(fields);
+            j.language = c.language;
+            if (pendingResources_) jobResources_[out_.jobs.size()] = *std::exchange(pendingResources_, std::nullopt);
+            run.jobs.push_back(out_.jobs.size());
+            out_.jobs.push_back(std::move(j));
+            return out_.jobs.back().id;
         };
-        for (const auto& h : c.hosts) {
-            auto hostDef = hosts_(h);
-            if (!hostDef && listed(h)) failAt("hosts", std::format("{} names the host program \"{}\", which isn't defined", paramOf("hosts"), h));
-            if (!hostDef) fail(file, s.pos, std::format("{} needs the host program \"host.{}\", which isn't defined", kind, h));
-            hostDirs(*hostDef);
-            if (std::find(j.hosts.begin(), j.hosts.end(), h) == j.hosts.end()) j.hosts.push_back(h);
+        if (!buildPlan) {
+            declare(std::move(fields));
+            return;
         }
-        j.system_programs = std::move(c.system_programs);
-        j.steps = std::move(c.steps);
-        j.files = std::move(c.files);
-        j.inputs = std::move(c.inputs);
-        j.outputs = std::move(c.outputs);
-        j.run = std::move(c.run);
-        j.fields = std::move(fields);
-        j.language = c.language;
-        if (pendingResources_) jobResources_[out_.jobs.size()] = *std::exchange(pendingResources_, std::nullopt);
-        run.jobs.push_back(out_.jobs.size());
-        out_.jobs.push_back(std::move(j));
+        // One oci.build job per stage the target needs, each reading the
+        // results of the stages it names (DOCKER-001).
+        std::map<std::size_t, Value> results;
+        for (std::size_t k : buildPlan->built) {
+            cxx::FieldValues f = fields;
+            f["stage"] = Value::Int(static_cast<std::int64_t>(k));
+            f["stage_label"] = Value::String(oci::StageLabel(*buildPlan, k));
+            std::vector<std::pair<std::string, Value>> inputs;
+            for (std::size_t d : buildPlan->stage_deps[k]) inputs.emplace_back(std::to_string(d), results.at(d));
+            f["stage_inputs"] = Value::Map(std::move(inputs));
+            std::string id = declare(std::move(f));
+            if (k != buildPlan->target) results.emplace(k, Value::Generated(id, out_.jobs.back().outputs.front()));
+        }
     }
 
     // The context of expressions in a rule's body, with outputs(<ext>): the

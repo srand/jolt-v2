@@ -1,9 +1,9 @@
-// The primitives docker.pull (DOCKER-002) and docker.push (DOCKER-003),
-// which Jolt runs itself, without a command or a sandbox, as it runs http
-// (DOWNLOAD-001): it talks to the registry with the OCI distribution API
-// over HTTPS (ADR-0017). A pulled image is published as an OCI image
-// archive; a push uploads an archive's image under references and never
-// publishes anything.
+// The primitives oci.pull (DOCKER-002), oci.push (DOCKER-003) and
+// oci.build (DOCKER-001, src/oci/build.hpp), which Jolt runs itself,
+// without a command or a sandbox, as it runs http (DOWNLOAD-001; ADR-0018):
+// it talks to registries with the OCI distribution API over HTTPS. A pulled
+// or built image is published as an OCI image archive; a push uploads an
+// archive's image under references and never publishes anything.
 #pragma once
 
 #include "cxx/primitives.hpp"
@@ -16,13 +16,13 @@
 #include <variant>
 #include <vector>
 
-namespace jolt::docker {
+namespace jolt::oci {
 
-// docker.pull or docker.push.
+// oci.pull, oci.push or oci.build.
 bool IsPrimitive(const std::string& kind);
 
 // Whether a job of this kind is never looked up in a cache and never
-// publishes an artifact, but runs in every build that needs it: docker.push
+// publishes an artifact, but runs in every build that needs it: oci.push
 // (DOCKER-003).
 bool NeverCached(const std::string& kind);
 
@@ -55,7 +55,7 @@ bool IsDigest(const std::string& s);
 // <os>/<arch>[/<variant>].
 bool IsPlatform(const std::string& s);
 
-// A docker.pull job's fields, checked.
+// A oci.pull job's fields, checked.
 struct PullJob {
     std::string image;     // <registry>/<repository>
     std::string digest;    // of the manifest or index
@@ -67,11 +67,11 @@ struct PullJob {
 // The job the fields describe, or the first field that can't be used, in
 // a message naming the task. platform is used when the field is empty: the configuration's
 // <os>/<arch>. names gives the name messages call a field by: the rule
-// param that sets it, as docker.digest (DSL-008).
+// param that sets it, as oci.digest (DSL-008).
 std::variant<PullJob, FieldError> CheckPull(const cxx::FieldValues& fields, const std::string& task, const std::string& platform,
                                             const std::function<std::string(const std::string&)>& names = {});
 
-// A docker.push job's fields, checked.
+// A oci.push job's fields, checked.
 struct PushJob {
     dsl::Value archive;             // the image's OCI archive, another job's output
     std::vector<Reference> refs;    // empty: the image's tags
@@ -80,12 +80,12 @@ struct PushJob {
 std::variant<PushJob, FieldError> CheckPush(const cxx::FieldValues& fields, const std::string& task,
                                             const std::function<std::string(const std::string&)>& names = {});
 
-// A docker.pull job's outputs, relative to ${out}: the archive
+// A oci.pull job's outputs, relative to ${out}: the archive
 // <task>.oci.tar and <task>.digest, which holds the digest of its image
 // manifest.
 std::vector<std::string> PullOutputs(const std::string& task);
 
-// What a docker.pull job's fingerprint covers besides the format version,
+// What a oci.pull job's fingerprint covers besides the format version,
 // kind, outputs, salt and taint: image, digest and platform, not name
 // (DOCKER-002, IDENT-INV-001).
 std::vector<std::vector<std::string>> PullInfluences(const PullJob& j);
@@ -130,4 +130,4 @@ struct Pushed {
 std::variant<std::vector<Pushed>, std::string> Push(const std::filesystem::path& archive, const std::vector<Reference>& refs,
                                                     const std::filesystem::path& tmp, const download::Options& o);
 
-}  // namespace jolt::docker
+}  // namespace jolt::oci

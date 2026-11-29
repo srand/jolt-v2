@@ -8,6 +8,8 @@
 #include "dsl/config.hpp"
 #include "dsl/rules.hpp"
 #include "dsl/task.hpp"
+#include "oci/build.hpp"
+#include "oci/oci.hpp"
 #include "download/download.hpp"
 #include "ident/fingerprint.hpp"
 #include "ident/nix.hpp"
@@ -194,8 +196,9 @@ public:
     // The build's -j limit (ENGINE-005), on top of the machine's CPU limit,
     // for the jobs this executor runs; none if unset.
     void SetBuildCpus(int n) { build_cpus_ = std::make_unique<BuildCpus>(n); }
-    // How http jobs send their requests (DOWNLOAD-001); tests give a
-    // transport that trusts their server.
+    // How http, oci.pull and oci.push jobs send their requests
+    // (DOWNLOAD-001, DOCKER-002, DOCKER-003); tests give a transport that
+    // trusts their server.
     void SetHttp(download::Options o) { http_ = std::move(o); }
 
     // The shared cache's include records (IDENT-002, CACHE-002): get gives
@@ -328,6 +331,14 @@ private:
     // A googletest.report job, which merges the reports of a program's
     // googletest.suite jobs without a command (CXX-008).
     RunResult runReport(const RunRequest& req);
+    // A oci.pull job, which fetches an image without a command
+    // (DOCKER-002), and a oci.push job, which uploads one and is never
+    // looked up or published (DOCKER-003).
+    RunResult runOciPull(const RunRequest& req);
+    RunResult runOciPush(const RunRequest& req);
+    // An oci.build job, which assembles an image without a command
+    // (DOCKER-001), with the request's paths relative to root.
+    RunResult runOciBuild(const RunRequest& req, const std::filesystem::path& root);
     // The candidate headers of a cmake.edge job with a depfile (CMAKE-002,
     // IDENT-002): the files of srcdir and of the configure job's artifact,
     // by their keys in include records, once per srcdir and configure job.

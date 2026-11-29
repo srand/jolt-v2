@@ -1520,11 +1520,40 @@ requirements:
         ref: tests/acceptance/pkgconfig_test.cpp#PkgConfigSyslibTest.PKGCONFIG002
       - kind: acceptance
         ref: tests/acceptance/cluster_test.cpp#ClusterTest.PKGCONFIG002
+  # DOCKER-001, DOCKER-002: rulings on the image artifact (2026-11-29): its
+  # digest field is a path to <task>.digest, a file holding the digest of the
+  # image manifest, which is known only once the job has run; archive and
+  # digest are lists of one path, so that deps.image.archive collects every
+  # required image. A pulled image's archive carries no name, so pushing one
+  # needs refs; oci.pull's outputs carry the task name. With --remote,
+  # oci.push runs on the client. oci.build writes archives uncompressed or
+  # with gz: compression = "bz2" and "xz" are evaluation errors until go++
+  # has their writers.
+  - id: DOCKER-001
+    implementation:
+      - src/oci/build.hpp
+      - src/oci/build.cpp
+      - src/oci/layout.hpp
+      - src/oci/oci.cpp
+      - src/builtin/oci.rules
+      - src/cxx/primitives.hpp
+      - src/dsl/rules.cpp
+      - src/engine/execute.hpp
+      - src/engine/execute.cpp
+      - src/engine/session.cpp
+    evidence:
+      - kind: acceptance
+        ref: tests/acceptance/oci_test.cpp#OciBuildTest.DOCKER001
+      - kind: unit
+        ref: tests/oci/oci_test.cpp#DOCKER001
+      - kind: integration
+        ref: tests/acceptance/oci_test.cpp#OciBuildTest.DOCKER003_ABuiltImageIsPushedUnderItsTags
   - id: DOCKER-002
     implementation:
-      - src/docker/docker.hpp
-      - src/docker/docker.cpp
-      - src/builtin/docker.rules
+      - src/oci/oci.hpp
+      - src/oci/oci.cpp
+      - src/oci/layout.hpp
+      - src/builtin/oci.rules
       - src/builtin/builtin.cpp
       - src/cxx/primitives.cpp
       - src/dsl/rules.cpp
@@ -1532,20 +1561,21 @@ requirements:
       - src/engine/execute.cpp
     evidence:
       - kind: acceptance
-        ref: tests/acceptance/docker_test.cpp#DockerTest.DOCKER002
+        ref: tests/acceptance/oci_test.cpp#OciTest.DOCKER002
       - kind: unit
-        ref: tests/docker/docker_test.cpp#DOCKER002
+        ref: tests/oci/oci_test.cpp#DOCKER002
       - kind: integration
-        ref: tests/acceptance/docker_test.cpp#DockerTest.DOCKER002_Integration_PullWritesAnArchiveOfOnePlatform
+        ref: tests/acceptance/oci_test.cpp#OciTest.DOCKER002_Integration_PullWritesAnArchiveOfOnePlatform
       - kind: security
-        ref: tests/acceptance/docker_test.cpp#DockerTest.DOCKER003_S04_CredentialsAreNeverShown
+        ref: tests/acceptance/oci_test.cpp#OciTest.DOCKER003_S04_CredentialsAreNeverShown
       - kind: security
-        ref: tests/acceptance/docker_test.cpp#DockerTest.DOCKER002_S03_ARegistryThatServesAnotherDigestFailsTheJob
+        ref: tests/acceptance/oci_test.cpp#OciTest.DOCKER002_S03_ARegistryThatServesAnotherDigestFailsTheJob
   - id: DOCKER-003
     implementation:
-      - src/docker/docker.hpp
-      - src/docker/docker.cpp
-      - src/builtin/docker.rules
+      - src/oci/oci.hpp
+      - src/oci/oci.cpp
+      - src/oci/layout.hpp
+      - src/builtin/oci.rules
       - src/builtin/builtin.cpp
       - src/cxx/primitives.cpp
       - src/dsl/rules.cpp
@@ -1554,12 +1584,12 @@ requirements:
       - src/engine/session.cpp
     evidence:
       - kind: acceptance
-        ref: tests/acceptance/docker_test.cpp#DockerTest.DOCKER003
+        ref: tests/acceptance/oci_test.cpp#OciTest.DOCKER003
       - kind: unit
-        ref: tests/docker/docker_test.cpp#DOCKER003
+        ref: tests/oci/oci_test.cpp#DOCKER003
       - kind: unit
-        ref: tests/docker/docker_test.cpp#ConfigFileTest.DOCKER003
+        ref: tests/oci/oci_test.cpp#ConfigFileTest.DOCKER003
       - kind: integration
-        ref: tests/acceptance/docker_test.cpp#DockerTest.DOCKER003_Integration_PushUploadsOnlyMissingBlobs
+        ref: tests/acceptance/oci_test.cpp#OciTest.DOCKER003_Integration_PushUploadsOnlyMissingBlobs
       - kind: security
-        ref: tests/acceptance/docker_test.cpp#DockerTest.DOCKER003_S04_CredentialsAreNeverShown
+        ref: tests/acceptance/oci_test.cpp#OciTest.DOCKER003_S04_CredentialsAreNeverShown

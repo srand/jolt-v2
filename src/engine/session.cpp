@@ -12,6 +12,7 @@
 #include "cxx/googletest.hpp"
 #include "cxx/modules.hpp"
 #include "cxx/primitives.hpp"
+#include "oci/oci.hpp"
 #include "engine/discover.hpp"
 #include "engine/execute.hpp"
 #include "dist/client.hpp"
@@ -2127,13 +2128,25 @@ private:
                 auto checked = download::Check(job.fields, def.name);
                 if (auto* j = std::get_if<download::Job>(&checked)) d.req.name = std::format("{} http {}", name, j->filename);
             }
+            // A oci.push job, which writes nothing, by the archive it
+            // pushes (DOCKER-003).
+            std::string label = job.outputs.empty() ? std::string() : job.outputs.front();
+            // An oci.build job by the stage it builds (DOCKER-001).
+            if (job.kind == "oci.build" && job.fields.contains("stage_label")) {
+                label = job.fields.at("stage_label").Plain();
+                d.req.name = std::format("{} oci.build {}", name, label);
+            }
+            if (job.kind == "oci.push" && job.fields.contains("archive")) {
+                label = fs::path(job.fields.at("archive").text).filename().string();
+                d.req.name = std::format("{} oci.push {}", name, label);
+            }
             d.req.task = def.name;
             d.req.task_dir = fs::path(def.file).parent_path().generic_string();
             d.req.workspace = wsOf(def.file);  // DSL-022
             if (!logDir_.empty()) {
                 // <config>/<task>/<kind>-<output>.log (ENGINE-006).
                 d.req.log_file = logDir_ / encode(cfg.name) / outName(def, params, cfg) /
-                                 (encode(job.kind + "-" + (job.outputs.empty() ? std::string() : job.outputs.front())) + ".log");
+                                 (encode(job.kind + "-" + label) + ".log");
             }
             d.req.params = params;
             d.req.config_reads = configReads;
@@ -2294,7 +2307,9 @@ private:
     // Called with mu_ held.
     JobId need(const std::string& id) {
         Declared& d = declared_.at(id);
-        if (!d.engine) d.engine = addLookup(id, {});
+        // A job that publishes nothing is never looked up: it runs in every
+        // build that needs it (DOCKER-003).
+        if (!d.engine) d.engine = oci::NeverCached(d.job->kind) ? addExecute(id) : addLookup(id, {});
         return *d.engine;
     }
 
@@ -2572,9 +2587,17 @@ private:
                 return createJobs(id);  // ADR-0004
             }
             std::lock_guard lock(mu_);
-            std::vector<JobId> producers;
-            for (const auto& p : declared_.at(id).producers) producers.push_back(need(p));
-            ctx.HandOver(build_.Add(JobSpec{"job", declared_.at(id).req.name, producers, [this, id](JobContext& jctx) -> JobError {
+            ctx.HandOver(addExecute(id));
+            return std::nullopt;
+        }});
+    }
+
+    // The job that executes a declared job, after the jobs whose outputs it
+    // reads, which become needed. Called with mu_ held.
+    JobId addExecute(const std::string& id) {
+        std::vector<JobId> producers;
+        for (const auto& p : declared_.at(id).producers) producers.push_back(need(p));
+        return build_.Add(JobSpec{"job", declared_.at(id).req.name, producers, [this, id](JobContext& jctx) -> JobError {
                 RunRequest req;
                 std::shared_ptr<dsl::DeclaredJob> job;
                 std::set<std::string> producers;
@@ -2598,9 +2621,11 @@ private:
                     started_[name] = std::chrono::steady_clock::now();
                 };
                 // With --remote, on the cluster, except jobs that create
-                // jobs from an artifact without a command (DIST-001) and
-                // the jobs of a task with local = true (DIST-006).
-                if (remote_ && !local && !cmake::native::IsImport(job->kind)) return runRemote(jctx, id, req);
+                // jobs from an artifact without a command (DIST-001), the
+                // jobs of a task with local = true (DIST-006), and jobs that
+                // publish nothing, as oci.push (DOCKER-003), which the
+                // client runs.
+                if (remote_ && !local && !cmake::native::IsImport(job->kind) && !oci::NeverCached(job->kind)) return runRemote(jctx, id, req);
                 RunResult r = executor_->Run(req);
                 if (r.error) return r.error;
                 recordFingerprint(id, r.fingerprint);  // a compile's is known only now
@@ -2608,11 +2633,10 @@ private:
                 // unless forced (CACHE-002, ENGINE-007).
                 // With --remote, a local job's artifact also when the local
                 // cache had it: the shared cache's lookup missed, and cluster
-                // jobs may read it (DIST-006).
-                if (shared_ && (!r.hit || (remote_ && local)) && req.taint.empty()) shared_->Upload(req.name, r.fingerprint);
+                // jobs may read it (DIST-006). A job that publishes nothing
+                // uploads nothing (DOCKER-003).
+                if (shared_ && (!r.hit || (remote_ && local)) && req.taint.empty() && !oci::NeverCached(job->kind)) shared_->Upload(req.name, r.fingerprint);
                 return createJobs(id);                 // ADR-0004
-            }}));
-            return std::nullopt;
         }});
     }
 
@@ -2749,6 +2773,11 @@ private:
         Instance& inst = instances_.at(name);
         if (inspect_ || !opts_.run_jobs || !inst.requested || inst.state != Instance::State::evaluated || inst.placed) return;
         inst.placed = true;
+        // Its jobs that publish nothing run whenever it is requested
+        // (DOCKER-003).
+        for (const auto& [id, d] : declared_) {
+            if (d.instance == name && oci::NeverCached(d.job->kind)) need(id);
+        }
         for (const auto& [art, fields] : inst.exports) {
             std::vector<dsl::Value> files;
             for (const auto& [f, v] : fields) artifactFiles(v, files);

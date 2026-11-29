@@ -149,7 +149,7 @@ included, in that rule's use block; its other rules don't get it:
 
 ```jolt
 task app.image {
-  use rule.docker.build {
+  use rule.oci.build {
     use caps.network
   }
 }

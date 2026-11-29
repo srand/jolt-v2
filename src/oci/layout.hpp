@@ -1,0 +1,79 @@
+// OCI image layouts and archives (DOCKER-001, DOCKER-002, DOCKER-003):
+// manifests and their blobs, an archive unpacked, and an archive written
+// reproducibly, with sorted entries and every time 0.
+#pragma once
+
+#include <gopp/encoding/json.hpp>
+
+#include <cstdint>
+#include <filesystem>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <variant>
+#include <vector>
+
+namespace jolt::oci {
+
+inline constexpr const char* OciManifest = "application/vnd.oci.image.manifest.v1+json";
+inline constexpr const char* OciIndex = "application/vnd.oci.image.index.v1+json";
+inline constexpr const char* OciConfig = "application/vnd.oci.image.config.v1+json";
+inline constexpr const char* OciLayer = "application/vnd.oci.image.layer.v1.tar";
+inline constexpr const char* OciLayerGzip = "application/vnd.oci.image.layer.v1.tar+gzip";
+
+// sha256:<hex> of data.
+std::string DigestOf(std::string_view data);
+// The hex part of a digest.
+inline std::string HexPart(const std::string& digest) { return digest.substr(7); }
+
+// A manifest or index, with its media type.
+struct Document {
+    std::string bytes;
+    std::string mediaType;
+    gopp::json::Value value;
+};
+
+// The document bytes are, typed by its mediaType field, else contentType.
+std::variant<Document, std::string> ParseDocument(std::string bytes, const std::string& contentType);
+
+bool IsIndex(const std::string& mediaType);
+
+// A blob of an image: its digest, size and media type, from a descriptor.
+struct Blob {
+    std::string digest;
+    std::int64_t size = -1;
+    std::string mediaType;
+};
+
+// The config, then the layers, of an image manifest.
+std::variant<std::vector<Blob>, std::string> BlobsOf(const Document& manifest);
+
+// An OCI image archive, unpacked: its one image's manifest, the references
+// its index names, and where its blobs are.
+struct Image {
+    Document manifest;
+    std::string digest;
+    std::vector<std::string> names;  // org.opencontainers.image.ref.name
+    std::filesystem::path blobs;     // blobs/sha256/
+    std::vector<Blob> parts;         // config first
+};
+
+// Unpacks archive's layout into dir; an error names the archive.
+std::variant<Image, std::string> UnpackImage(const std::filesystem::path& archive, const std::filesystem::path& dir);
+
+// A blob to write in an archive: a file, or bytes.
+struct ArchiveBlob {
+    std::string digest;
+    std::filesystem::path file;
+    std::optional<std::string> bytes;
+};
+
+// Writes an OCI image archive of one image: oci-layout, an index.json with
+// one entry per name (org.opencontainers.image.ref.name; one entry without
+// it if names is empty), the manifest and the blobs, every time 0;
+// gzip-compressed with gzip.
+std::optional<std::string> WriteArchive(const std::filesystem::path& archive, const Document& manifest, const std::string& digest,
+                                        const std::string& platform, const std::vector<std::string>& names, const std::vector<ArchiveBlob>& blobs,
+                                        bool gzip = false);
+
+}  // namespace jolt::oci
