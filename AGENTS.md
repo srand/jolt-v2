@@ -56,11 +56,18 @@ mimalloc, which Jolt's programs link in place of musl's malloc (ADR-0016),
 plus cmake, ninja, make and meson for the tests of rule.cmake and
 rule.meson (CMAKE-001, MESON-001) and protoc (host program,
 `rules/jolt.rules`), which are glibc programs from the binary cache; the
-legacy build stays the reference for the gates.
+legacy build stays the reference for the gates. `jolt.workspace` names
+`shell.nix` (`nix { shell = "shell.nix" }`, DIST-005), so the new Jolt dumps
+that shell itself (`nix-shell --pure`, kept in the local cache under the
+shell's derivation path) and resolves gcc, protoc and the libraries through
+it: `jolt build` works the same inside nix-shell and from a plain terminal
+with Nix on PATH. `jolt.verify` fails in either until the shell provides the
+host programs `googletest.hosts` lists that only the impure shell had from
+the machine (nix-store, python3).
 
 ```sh
 nix-shell --run 'python3 -m jolt build jolt'       # legacy Jolt builds the new jolt: artifacts/jolt/bin/jolt
-nix-shell --run 'artifacts/jolt/bin/jolt build jolt.cli jolt.tests'
+artifacts/jolt/bin/jolt build jolt.cli jolt.tests  # inside nix-shell or not
 nix-shell --run .jolt/out/linux-amd64-gcc/jolt.tests/bin/jolt.tests
 nix-shell --run 'artifacts/jolt/bin/jolt build jolt.verify'   # the unit tests as a sandboxed job
 nix-shell --run "artifacts/jolt/bin/jolt build jolt.verify:filter='DSL001*'"
