@@ -83,3 +83,10 @@ Feature: Build a container image from a Dockerfile with rule.docker.build
     Given the use block of "app.image" sets source to the two lines "FROM busybox:1.36" and "CMD [\"true\"]"
     When the user runs "jolt build app.image"
     Then the image is built from that text, and "app/Dockerfile" isn't read
+
+  @DOCKER-001-S12
+  Scenario: A RUN step reaches the network when the use block grants caps.network
+    Given "app/Dockerfile" also has "RUN wget http://example.com/x"
+    And the use block of "app.image" also has use caps.network
+    When the user runs "jolt build app.image"
+    Then the docker.build job reaches example.com and the image is built

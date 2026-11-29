@@ -1,0 +1,47 @@
+{
+  "id": "SANDBOX-004",
+  "title": "Grant a rule's jobs network access with use caps.network",
+  "type": "functional",
+  "priority": "medium",
+  "status": "approved",
+  "intent": "Developers whose jobs must reach the network, such as a Dockerfile that installs packages or a package manager that fetches dependencies, grant network access to exactly those jobs, while every other job stays confined (SANDBOX-001).",
+  "preconditions": [
+    "A rule declares use caps.network, or a task's use rule.<name> { ... } block holds use caps.network."
+  ],
+  "rules": [
+    "A capability is a permission beyond SANDBOX-001 that a rule grants its jobs. Capabilities are named caps.<name>; the only one is caps.network.",
+    "A rule declares use caps.network in its body, like use host.<name> (DSL-015): every job the rule declares gets network access. A task grants it to the jobs of one rule it uses, builtin ones included, with use caps.network inside that rule's use block: use rule.docker.build { use caps.network }. Other rules of the task don't get it.",
+    "A job with network access uses the network of the machine that runs it, local or a worker, instead of the private loopback of SANDBOX-001: it can resolve host names and connect to any address. The files the platform needs for name resolution and TLS trust are readable to it (on Linux /etc/resolv.conf, /etc/hosts, /etc/nsswitch.conf, /etc/ssl/certs and the files they name). Everything else of SANDBOX-001 applies unchanged: it reads only what SANDBOX-001 lets it read and writes only its own directories.",
+    "The fingerprint of a job includes the names of its capabilities (IDENT-INV-001), so granting or removing one runs the job again. What the network serves is not part of any fingerprint: a job with network access is cached, looked up and shared like any other job (CACHE-001, CACHE-002), and keeping its result reproducible, for example by pinning versions or checksums in its command, is the recipe author's responsibility.",
+    "In a distributed build, workers run jobs with network access like other jobs (DIST-001, DIST-002), and the job description carries its capabilities (contracts/scheduler.proto JobInfluences.caps).",
+    "Each of these is an evaluation error naming the location of the use line: a capability other than caps.network, in which case the error also lists the capabilities there are; use caps.<name> in a task body, a component, a class or a preset, saying that a capability belongs in a rule or a use block."
+  ],
+  "invariants": [
+    "IDENT-INV-001"
+  ],
+  "scenarios": [
+    "SANDBOX-004-S01",
+    "SANDBOX-004-S02",
+    "SANDBOX-004-S03",
+    "SANDBOX-004-S04",
+    "SANDBOX-004-S05",
+    "SANDBOX-004-S06",
+    "SANDBOX-004-S07"
+  ],
+  "contracts": [
+    "contracts/scheduler.proto#Workers.Work"
+  ],
+  "decisions": [
+    "ADR-0008"
+  ],
+  "verification": {
+    "required": [
+      "acceptance",
+      "unit",
+      "contract",
+      "security"
+    ],
+    "notes": "Network tests use a server the test program runs on a non-loopback address of the machine, not the internet."
+  },
+  "open_questions": []
+}

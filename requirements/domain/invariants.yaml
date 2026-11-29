@@ -10,7 +10,7 @@ invariants:
       identities of its declared host programs, for a link job the
       identities of the system libraries it links (DSL-018), for a job of a
       forced task instance the build's taint (ENGINE-007), the build's salt if
-      it has one (ENGINE-008), and the target OS and architecture. Two jobs whose influences differ never
+      it has one (ENGINE-008), the names of its capabilities (SANDBOX-004), and the target OS and architecture. Two jobs whose influences differ never
       get the same fingerprint. A file's identity is the hash of its
       contents, with one rule for Nix store paths, whose names identify their
       contents: a Nix toolchain is identified by its store path names and Nix
