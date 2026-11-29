@@ -3,7 +3,7 @@
   "title": "Keep symbolic links in artifacts as links",
   "type": "functional",
   "priority": "medium",
-  "status": "draft",
+  "status": "approved",
   "intent": "Recipe authors get unpacked archives, image root file systems and build outputs with their symbolic links intact, so a tree such as a busybox root file system holds one copy of a program instead of one per link, and programs that look themselves up through a link keep working.",
   "preconditions": [],
   "rules": [
