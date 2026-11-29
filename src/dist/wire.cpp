@@ -4,6 +4,7 @@
 #include <concepts>
 #include <cstring>
 #include <format>
+#include <functional>
 
 namespace jolt::dist {
 
@@ -380,6 +381,41 @@ Execution ExecutionOf(const engine::RunRequest& req) {
     e.task_toolchain = req.task_toolchain;
     e.exported_env = req.exported_env;
     e.syslibs = req.syslibs;
+
+    // The description names a producing job by its fingerprint, as
+    // GeneratedInput, ArgPart and DependencyArtifact do: the client's job
+    // ids mean nothing to a worker. In a Value it is the fingerprint's hex.
+    std::function<void(dsl::Value&)> rename = [&](dsl::Value& v) {
+        auto byFingerprint = [&](std::string& producer) {
+            if (auto it = req.producers.find(producer); it != req.producers.end()) producer = ident::Hex(it->second);
+        };
+        if (!v.producer.empty()) byFingerprint(v.producer);
+        for (auto& seg : v.segments) {
+            if (!seg.producer.empty()) byFingerprint(seg.producer);
+        }
+        for (auto& i : v.items) rename(i);
+        for (auto& [_, x] : v.entries) rename(x);
+    };
+    auto renameEnv = [&](std::vector<engine::ExportedEnv>& env) {
+        for (auto& x : env) {
+            for (auto& v : x.values) rename(v);
+            for (auto& v : x.root_files) rename(v);
+        }
+    };
+    for (auto& [_, tf] : e.tool_files) {
+        if (tf.program) rename(*tf.program);
+        for (auto& [__, v] : tf.programs) rename(v);
+        for (auto& v : tf.files) rename(v);
+    }
+    for (auto& [_, v] : e.fields) rename(v);
+    if (e.task_toolchain) {
+        rename(e.task_toolchain->cc);
+        rename(e.task_toolchain->cxx);
+        rename(e.task_toolchain->ar);
+        if (e.task_toolchain->sysroot) rename(*e.task_toolchain->sysroot);
+        renameEnv(e.task_toolchain->env);
+    }
+    renameEnv(e.exported_env);
     return e;
 }
 

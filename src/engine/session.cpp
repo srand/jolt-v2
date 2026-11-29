@@ -957,6 +957,24 @@ private:
             if (v.producer.empty() && !v.text.empty() && !fs::is_directory(base / v.text, ec)) paths.insert(v.text);
         };
         for (const auto& in : job.inputs) add(in);
+        // A native rule.cmake or rule.meson job sees all of a workspace
+        // srcdir, whose files are a depfile edge's candidate headers
+        // (CMAKE-002, IDENT-002); the configure job declares them all.
+        if (cmake::native::IsNative(job.kind)) {
+            if (auto sd = job.fields.find("srcdir"); sd != job.fields.end() && sd->second.producer.empty()) {
+                std::error_code ec;
+                fs::path dir = (base / sd->second.text).lexically_normal();
+                for (auto it = fs::recursive_directory_iterator(dir, ec); !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
+                    fs::file_status st = it->symlink_status(ec);
+                    if (ec) break;
+                    if (st.type() == fs::file_type::directory && it->path().filename() == ".jolt") {
+                        it.disable_recursion_pending();
+                        continue;
+                    }
+                    if (st.type() == fs::file_type::regular) paths.insert(fs::relative(it->path(), base).generic_string());
+                }
+            }
+        }
         for (const auto& [name, tf] : rr.tools) {
             for (const auto& f : tf.files) add(f);
         }

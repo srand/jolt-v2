@@ -288,6 +288,9 @@ private:
     std::map<std::string, std::vector<std::filesystem::path>> libs_;          // shared libraries of an executable
 
     std::variant<Toolchain, std::string> toolchain(const dsl::Config& c);
+    // The installed toolchain of this machine that a configuration names,
+    // with discoverMu_ held.
+    std::variant<Toolchain, std::string> discoverToolchain(const dsl::Config& c);
     std::variant<Host, std::string> host(const std::string& workspace, const std::string& name, const dsl::Config& c);
     std::vector<std::filesystem::path> sharedLibraries(const std::filesystem::path& exe);
     std::map<std::string, std::optional<std::filesystem::path>> syslibFiles_;  // by driver and name

@@ -95,7 +95,15 @@ std::variant<Executor::Toolchain, std::string> Executor::toolchain(const dsl::Co
         if (auto* e = std::get_if<std::string>(&id)) {
             result = *e;
         } else {
+            // This machine's installed toolchain of the same kind, if it has
+            // one, for what the client resolves itself as for a local build,
+            // such as system libraries (DIST-001, DSL-018).
             Toolchain t;
+            {
+                std::lock_guard discovering(discoverMu_);
+                auto local = discoverToolchain(c);
+                if (auto* lt = std::get_if<Toolchain>(&local)) t = std::move(*lt);
+            }
             t.spec.kind = c.attrs.at("toolchain").Plain();
             t.identity = std::get<ident::Digest>(id);
             result = std::move(t);
@@ -109,6 +117,12 @@ std::variant<Executor::Toolchain, std::string> Executor::toolchain(const dsl::Co
         std::lock_guard lock(mu_);
         if (auto it = toolchains_.find(c.name); it != toolchains_.end()) return it->second;
     }
+    auto result = discoverToolchain(c);
+    std::lock_guard lock(mu_);
+    return toolchains_.emplace(c.name, std::move(result)).first->second;
+}
+
+std::variant<Executor::Toolchain, std::string> Executor::discoverToolchain(const dsl::Config& c) {
     std::variant<Toolchain, std::string> result;
     std::string kind = c.attrs.at("toolchain").Plain();
     if (kind == "msvc") {
@@ -150,8 +164,7 @@ std::variant<Executor::Toolchain, std::string> Executor::toolchain(const dsl::Co
             }
         }
     }
-    std::lock_guard lock(mu_);
-    return toolchains_.emplace(c.name, std::move(result)).first->second;
+    return result;
 }
 
 std::variant<Executor::Host, std::string> Executor::host(const std::string& workspace, const std::string& name, const dsl::Config& c) {
