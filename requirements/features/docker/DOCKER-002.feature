@@ -1,0 +1,48 @@
+@DOCKER-002
+Feature: Pull a container image pinned by its digest with rule.docker.pull
+  As a developer who builds container images
+  I want base images fetched by Jolt and pinned by their digest
+  So that an image build never depends on what a registry serves today
+
+  Background:
+    Given "base/jolt.build" contains:
+      """
+      task busybox {
+        use rule.docker.pull {
+          image  = "docker.io/library/busybox"
+          digest = "sha256:7b3ccabffc97de872a30dfd234fd972a66d247c8cfc69b0550f276481852627c"
+          name   = "busybox:1.36"
+        }
+      }
+      """
+
+  @DOCKER-002-S01
+  Scenario: The image is fetched and published as an OCI archive
+    When the user runs "jolt build busybox"
+    Then one docker.pull job fetches the manifest and layers of "docker.io/library/busybox" for linux/amd64
+    And the image artifact of "busybox" holds an OCI image archive, with the name "busybox:1.36" and the digest of its manifest
+
+  @DOCKER-002-S02
+  Scenario: A pulled image is found in the cache and not fetched again
+    Given "jolt build busybox" succeeded
+    When the user runs "jolt build busybox" again
+    Then the docker.pull job is found in the cache and no request is sent to the registry
+
+  @DOCKER-002-S03
+  Scenario: A registry that serves another digest fails the job
+    Given the registry serves a manifest whose digest differs from the task's digest
+    When the user runs "jolt build busybox"
+    Then the docker.pull job fails with an error naming the image, the expected digest and the digest received
+    And nothing is published
+
+  @DOCKER-002-S04
+  Scenario: An index without the requested platform fails the job
+    Given the digest names an image index with linux/arm64 only
+    When the user runs "jolt build busybox"
+    Then the docker.pull job fails with an error naming the image, the platform linux/amd64 and the platforms the index has
+
+  @DOCKER-002-S05
+  Scenario: A malformed digest is an evaluation error
+    Given the use block of "busybox" sets digest = "latest"
+    When the user runs "jolt build busybox"
+    Then the build fails with an evaluation error naming docker.digest, the value "latest" and its location

@@ -87,6 +87,10 @@ First release:
 14. A builtin rule for Meson projects, built like CMake projects as one job
     per edge of their Ninja graph or as one opaque job (MESON-001,
     MESON-002).
+15. Container images: builtin rules that pull a base image pinned by its
+    digest, build an OCI image from a Dockerfile with a daemonless builder
+    inside the job's sandbox, and push an image to a registry (DOCKER-001,
+    DOCKER-002, DOCKER-003). They replace legacy Jolt's DockerImage class.
 
 ## Out of scope
 
@@ -113,7 +117,7 @@ These are intended, but out of scope for the first release. Each needs its
 own requirements before it is built; do not build them on speculation.
 
 - **Builtin rules beyond C/C++, CMake and Meson.** For example autotools,
-  Rust, Go, Node.js, Python and containers.
+  Rust, Go, Node.js and Python.
 - **A package library.** Prebuilt or buildable packages such as zlib, OpenSSL
   and LLVM.
 - **Toolchain provisioning.** Fetching and pinning gcc and clang from

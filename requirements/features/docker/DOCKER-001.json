@@ -1,0 +1,52 @@
+{
+  "id": "DOCKER-001",
+  "title": "Build a container image from a Dockerfile with rule.docker.build, in the sandbox and without network",
+  "type": "functional",
+  "priority": "medium",
+  "status": "approved",
+  "intent": "Developers who ship software as container images, replacing legacy Jolt's DockerImage class, get images built from a Dockerfile inside Jolt's sandbox, cached under a fingerprint that covers the Dockerfile, the context and the base images, so that an image is rebuilt exactly when one of them changes.",
+  "preconditions": [
+    "A task has use rule.docker.build (DSL-008), and buildah is installed on the machine that runs the job (ADR-0017)."
+  ],
+  "rules": [
+    "rule.docker.build is a builtin rule shipped with Jolt, in the family docker (DSL-008). It declares source (string, default \"Dockerfile\"): the Dockerfile, as a path relative to the task's recipe directory, or, if the value contains a newline, the Dockerfile's text; context (path, default \".\"), the build context directory; buildargs, labels and annotations (map<string, string>, default {}); target (string, default \"\", the last stage), the stage to build; platform (string, default the configuration's os and arch as <os>/<arch>, DSL-005); tags (list<string>, default [<task name>]); compression (string in [\"none\", \"gz\", \"bz2\", \"xz\"], default \"none\"); and extract (bool, default false).",
+    "It declares one job of the primitive job kind docker.build, which runs buildah build through the builtin host program buildah (DSL-015) in the job's sandbox (SANDBOX-001), rootless and without a daemon (ADR-0017), with --build-arg, --label, --annotation, --target and --platform for the params above. The job has no network: a RUN step that needs one fails, and the job fails with the builder's output (ENGINE-006).",
+    "The job's inputs are the Dockerfile (unless given as text) and every file below context, as declared inputs (SANDBOX-001), and the image artifacts of the task's dependencies (DSL-009). Each FROM of the Dockerfile names scratch, an earlier stage, or the name of a docker.pull image (DOCKER-002) or a tag of a docker.build image of a direct dependency, and the build uses that image without pulling anything. A FROM that names anything else is an error naming the image, the Dockerfile and its line, saying that no dependency provides it, before the builder runs.",
+    "The job publishes the artifact image (DSL-009) with the fields archive (path: an OCI image archive <task>.oci.tar, or <task>.oci.tar.<compression> when compression isn't none), tags, digest (the digest of the image manifest) and platform. With extract = true it publishes instead the field rootfs (path: the directory rootfs/, the image's layers applied in order, with whiteouts applied) and no archive.",
+    "The image's timestamps (its config's created and history times, and the modification times of the files in its layers) are 0, so that the same inputs give an image of the same digest, unless a RUN step writes content that differs from run to run.",
+    "The fingerprint of a docker.build job covers the Dockerfile's content, the path and content of every file below context, the params above, the digests of the base images it reads, and the identity of buildah (DSL-015, IDENT-INV-001). Editing a file of the context, the Dockerfile or a base image builds the image again; nothing else does.",
+    "Each of these is an evaluation error naming the task, the param and its location: a source path that doesn't exist; a context that isn't a directory of the workspace; a platform that isn't <os>/<arch>[/<variant>]; an empty tags list or a tag that isn't a valid image reference. buildah not being found is the error of DSL-015."
+  ],
+  "invariants": [
+    "IDENT-INV-001",
+    "CACHE-INV-001",
+    "CACHE-INV-002"
+  ],
+  "scenarios": [
+    "DOCKER-001-S01",
+    "DOCKER-001-S02",
+    "DOCKER-001-S03",
+    "DOCKER-001-S04",
+    "DOCKER-001-S05",
+    "DOCKER-001-S06",
+    "DOCKER-001-S07",
+    "DOCKER-001-S08",
+    "DOCKER-001-S09",
+    "DOCKER-001-S10",
+    "DOCKER-001-S11"
+  ],
+  "contracts": [],
+  "decisions": [
+    "ADR-0004",
+    "ADR-0017"
+  ],
+  "verification": {
+    "required": [
+      "acceptance",
+      "unit",
+      "integration"
+    ],
+    "notes": "Acceptance tests need buildah on the test machine and skip with a message without it; the base images come from a registry served by the test program (DOCKER-002)."
+  },
+  "open_questions": []
+}

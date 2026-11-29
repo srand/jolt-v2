@@ -1,0 +1,37 @@
+{
+  "id": "DIST-006",
+  "title": "Keep a task's jobs on the client in a distributed build with local = true",
+  "type": "functional",
+  "priority": "medium",
+  "status": "approved",
+  "intent": "Developers and release engineers can mark a task whose jobs must run on their own machine, such as a push with the client's registry credentials, while the rest of a distributed build runs on the cluster.",
+  "preconditions": [
+    "A task body sets local = true."
+  ],
+  "rules": [
+    "A task body may set local (bool, default false), like requires (DSL-007). A class or component may set it for the tasks it generates (DSL-010), and a derived task inherits it from its base task (DSL-019).",
+    "In a build with --remote (DIST-001), every job of a task instance whose task has local = true runs on the client, like the jobs that create jobs, and is never submitted to the scheduler. Its dependencies' jobs run wherever they would otherwise. Without --remote, local changes nothing.",
+    "local is not part of any fingerprint (IDENT-INV-001): a job has the same fingerprint, and hits the same cache entries, whether its task is local or not.",
+    "A local value that isn't a bool is an evaluation error naming local, the value and its location."
+  ],
+  "invariants": [
+    "IDENT-INV-001"
+  ],
+  "scenarios": [
+    "DIST-006-S01",
+    "DIST-006-S02",
+    "DIST-006-S03"
+  ],
+  "contracts": [],
+  "decisions": [
+    "ADR-0004"
+  ],
+  "verification": {
+    "required": [
+      "acceptance",
+      "unit"
+    ],
+    "notes": ""
+  },
+  "open_questions": []
+}

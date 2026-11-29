@@ -1,0 +1,52 @@
+@DOCKER-003
+Feature: Push a container image to a registry with rule.docker.push
+  As a release engineer or CI pipeline
+  I want a built image pushed to a registry as part of the build
+  So that publishing an image is part of the same recipe as building it
+
+  Background:
+    Given the task "app.image" builds an image tagged "registry.example/app:1.0" with rule.docker.build (DOCKER-001)
+    And "app/jolt.build" also contains:
+      """
+      task app.push {
+        requires = [app.image]
+        use rule.docker.push
+      }
+      """
+    And the Docker config file of the client has credentials for "registry.example"
+
+  @DOCKER-003-S01
+  Scenario: The image is pushed under its tags
+    When the user runs "jolt build app.push"
+    Then one docker.push job uploads the image of "app.image" to "registry.example/app:1.0"
+    And its line names the reference and the image's digest
+
+  @DOCKER-003-S02
+  Scenario: A push job runs in every build, never from the cache
+    Given "jolt build app.push" succeeded
+    When the user runs "jolt build app.push" again
+    Then the docker.build job of "app.image" is found in the cache
+    And the docker.push job runs again and uploads only what the registry doesn't have
+
+  @DOCKER-003-S03
+  Scenario: The push goes to other references than the image's tags
+    Given the use block of "app.push" sets refs = ["registry.example/app:latest"]
+    When the user runs "jolt build app.push"
+    Then the image is pushed to "registry.example/app:latest" only
+
+  @DOCKER-003-S04
+  Scenario: Credentials are never shown
+    When the user runs "jolt build -vv app.push"
+    Then neither the output, the logs nor any artifact contain the password or token of "registry.example"
+
+  @DOCKER-003-S05
+  Scenario: A registry that refuses the credentials fails the build
+    Given "registry.example" refuses the credentials
+    When the user runs "jolt build app.push"
+    Then the docker.push job fails with an error naming "registry.example/app:1.0" and saying the registry refused the credentials
+
+  @DOCKER-003-S06
+  Scenario: A push task without an image dependency is an evaluation error
+    Given "app.push" requires no task with an image artifact
+    When the user runs "jolt build app.push"
+    Then the build fails with an evaluation error naming "app.push" and saying it requires no task with an image to push
