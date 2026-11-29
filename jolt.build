@@ -59,8 +59,8 @@ task jolt.cli {
 task jolt.tests {
   use rule.cxx.executable
   use preset.jolt.program
-  requires     = [jolt.lib, syslib.googletest, syslib.mimalloc]
-  cxx.sources  = ["tests/main.cpp"] + glob("tests/*/*.cpp")
+  requires    = [jolt.lib, syslib.googletest, syslib.mimalloc]
+  cxx.sources = ["tests/main.cpp"] + glob("tests/*/*.cpp")
   # tests/acceptance/inspect_test.cpp embeds the schema of jolt inspect
   # --json with #embed (ENGINE-009).
   cxx.headers  = glob("tests/*/*.hpp") + ["requirements/contracts/inspect.schema.json"]
