@@ -3,7 +3,7 @@
   "title": "A rule adds its generated outputs to a named artifact that another rule of the same task defines",
   "type": "functional",
   "priority": "medium",
-  "status": "approved",
+  "status": "retired",
   "intent": "A recipe author who writes a code-generating rule (for example C++ from .proto files) used before rule.cxx.library in one task can make the generated headers' directory part of the library's exported headers from inside that rule, so that tasks requiring the library include them with one use line and no helper rule or helper param.",
   "preconditions": [
     "A task uses a rule that generates files (DSL-008) and a rule that defines a named artifact (DSL-009), such as rule.cxx.library and its headers artifact (CXX-002), typically the generating rule first so that it can also provide sources and headers to the other."
