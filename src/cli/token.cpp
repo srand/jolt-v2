@@ -3,6 +3,7 @@
 #include "cache/server_config.hpp"
 #include "dist/server_config.hpp"
 #include "dsl/parser.hpp"
+#include "sec/client.hpp"
 #include "sec/token.hpp"
 
 #include <gopp/fmt.hpp>
@@ -165,6 +166,29 @@ int TokenRevoke(const TokenOptions& o, io::Writer& out, io::Writer& err) {
         return 1;
     }
     fmt::Println(out, "revoked token {}", o.id);
+    return 0;
+}
+
+int Login(const LoginOptions& o, io::Writer& out, io::Writer& err) {
+    std::string token;
+    {
+        // Not echoed on a terminal (SEC-001).
+        if (o.in_is_terminal) fmt::Print(err, "Token: ");
+        NoEcho quiet(o.in_is_terminal);
+        if (o.in) std::getline(*o.in, token);
+    }
+    if (o.in_is_terminal) fmt::Println(err, "");
+    while (!token.empty() && (token.back() == '\r' || token.back() == ' ' || token.back() == '\t')) token.pop_back();
+    while (!token.empty() && (token.front() == ' ' || token.front() == '\t')) token.erase(0, 1);
+    if (token.empty()) {
+        fmt::Println(err, "no token on standard input");
+        return 1;
+    }
+    if (auto e = sec::WriteTokenFile(o.file, token)) {
+        fmt::Println(err, "{}", *e);
+        return 1;
+    }
+    fmt::Println(out, "wrote the token to {}", o.file.string());
     return 0;
 }
 

@@ -45,4 +45,15 @@ int TokenList(const TokenOptions& o, gopp::io::Writer& out, gopp::io::Writer& er
 // jolt token revoke <id>
 int TokenRevoke(const TokenOptions& o, gopp::io::Writer& out, gopp::io::Writer& err);
 
+// jolt login (SEC-001): reads a token from in, without echoing it on a
+// terminal, and writes it to the token file with owner-only permissions.
+// A token is never a command-line argument.
+struct LoginOptions {
+    std::istream* in = nullptr;
+    bool in_is_terminal = false;
+    std::filesystem::path file;  // the token file (sec::TokenFilePath)
+};
+// The exit code: 0, or 1 with an error on err naming the file, never the token.
+int Login(const LoginOptions& o, gopp::io::Writer& out, gopp::io::Writer& err);
+
 }  // namespace jolt::cli

@@ -9,6 +9,7 @@
 #include "cli/token.hpp"
 #include "engine/session.hpp"
 #include "lsp/server.hpp"
+#include "sec/client.hpp"
 
 #include <gopp/cmd.hpp>
 #include <gopp/fmt.hpp>
@@ -379,6 +380,26 @@ int Main(std::vector<std::string> args, const std::filesystem::path& cwd, io::Wr
     tokenCmd->AddCommand(tokenList);
     tokenCmd->AddCommand(tokenRevoke);
     root->AddCommand(tokenCmd);
+
+    // jolt login (SEC-001)
+    auto login = cmd::New({
+        .Use = "login",
+        .Short = "Store the token for the shared cache and the scheduler",
+        .Long = "Reads a token from standard input, without echoing it, and writes it to the token file, "
+                "~/.config/jolt/token ($XDG_CONFIG_HOME/jolt/token if set, %APPDATA%\\jolt\\token on Windows), readable "
+                "and writable only by you. JOLT_TOKEN, if set, is used instead of the file. A token is never accepted "
+                "as a command-line argument.",
+        .Args = cmd::NoArgs,
+        .RunE = [&](cmd::Command&, std::span<const string>) -> error {
+            LoginOptions lo;
+            lo.in = &std::cin;
+            lo.in_is_terminal = ::isatty(0) != 0;
+            lo.file = sec::TokenFilePath();
+            code = Login(lo, out, err);
+            return nullptr;
+        },
+    });
+    root->AddCommand(login);
 
     std::vector<string> argv;
     for (const auto& a : args) argv.push_back(string(a));
