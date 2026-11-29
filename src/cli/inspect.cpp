@@ -161,7 +161,11 @@ std::string render(const Inspection& in, engine::InspectLevel level) {
     o += "\nRules\n";
     for (const auto& r : in.rule_params) {
         o += "  " + r.rule + "\n";
-        for (const auto& p : r.params) o += std::format("    {} = {}  from {}\n", p.name, text(p.value), originText(p.origin));
+        for (const auto& p : r.params) {
+            std::string v = text(p.value);
+            if (v.empty() && p.value.kind == dsl::Value::Kind::string) v = "\"\"";  // visibly empty
+            o += std::format("    {} = {}  from {}\n", p.name, v, originText(p.origin));
+        }
     }
     if (!in.per_file.empty()) {
         o += "\nPer-file values\n";
