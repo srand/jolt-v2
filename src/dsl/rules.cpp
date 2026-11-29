@@ -56,15 +56,37 @@ std::variant<RuleFile, Error> CollectRules(std::shared_ptr<const File> f) {
             d.file = f->path;
             d.pos = s.pos;
             if (d.name.empty()) return Error{f->path, s.pos, "a system library needs a name: syslib <name> { libs = [...] }"};
+            bool libsSet = false, pkgconfigSet = false;
             for (const auto& st : s.body->stmts) {
-                if (st.kind != Stmt::Kind::assign || st.op != "=" || st.target.size() != 1 || st.target[0] != "libs") {
-                    return Error{f->path, st.pos, "a system library sets libs, the names its libraries are linked by, as libs = [\"ssl\"]"};
+                bool assign = st.kind == Stmt::Kind::assign && st.op == "=" && st.target.size() == 1;
+                if (assign && st.target[0] == "pkgconfig") {
+                    // Described by a pkg-config module (PKGCONFIG-002).
+                    auto v = Evaluate(*st.value, Scope(), EvalContext(f->path), ValueType::Of(ValueType::Kind::string));
+                    if (auto* e = std::get_if<EvalError>(&v)) return *e;
+                    d.pkgconfig = std::get<Value>(v).Plain();
+                    if (d.pkgconfig.empty()) return Error{f->path, st.value->pos, std::format("the system library \"{}\" names no pkg-config module", d.name)};
+                    pkgconfigSet = true;
+                    continue;
+                }
+                if (!assign || st.target[0] != "libs") {
+                    return Error{f->path, st.pos,
+                                 "a system library sets libs, the names its libraries are linked by, as libs = [\"ssl\"], or pkgconfig, the "
+                                 "pkg-config module that describes it, as pkgconfig = \"glib-2.0\""};
                 }
                 auto v = Evaluate(*st.value, Scope(), EvalContext(f->path), ValueType::ListOf(ValueType::Of(ValueType::Kind::string)));
                 if (auto* e = std::get_if<EvalError>(&v)) return *e;
                 for (const auto& l : std::get<Value>(v).items) d.libs.push_back(l.Plain());
+                libsSet = true;
             }
-            if (d.libs.empty()) return Error{f->path, s.pos, std::format("the system library \"{}\" needs libs, the names its libraries are linked by", d.name)};
+            if (libsSet && pkgconfigSet) {
+                return Error{f->path, s.pos, std::format("the system library \"{}\" sets both libs and pkgconfig: it is described by one of them", d.name)};
+            }
+            if (d.libs.empty() && !pkgconfigSet) {
+                return Error{f->path, s.pos,
+                             std::format("the system library \"{}\" needs libs, the names its libraries are linked by, or pkgconfig, the pkg-config "
+                                         "module that describes it",
+                                         d.name)};
+            }
             out.syslibs.push_back(std::move(d));
         } else if (f->kind == FileKind::rules) {
             return Error{f->path, s.pos, "a .rules file may contain only rule, host and syslib blocks"};

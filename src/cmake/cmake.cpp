@@ -1,5 +1,7 @@
 #include "cmake/cmake.hpp"
 
+#include "pkgconfig/pkgconfig.hpp"
+
 #include <algorithm>
 #include <format>
 
@@ -39,6 +41,8 @@ const std::vector<FieldDecl> fields = {
     field("hosts", ValueType::ListOf(str())),
     // The install trees of its dependencies, for find_package.
     field("prefix_path", ValueType::ListOf(ValueType::Of(ValueType::Kind::path))),
+    // Those whose pkg-config files Jolt's pkg-config finds (PKGCONFIG-001).
+    field("pkgconfig_path", ValueType::ListOf(ValueType::Of(ValueType::Kind::path))),
 };
 
 // An argument built from text, placeholders and paths.
@@ -171,6 +175,15 @@ std::variant<std::vector<std::string>, std::string> InstallOutputs(const FieldVa
     return outputs;
 }
 
+std::vector<std::pair<std::string, std::vector<Value>>> PkgConfigFiles(const std::vector<Value>& prefixes) {
+    if (prefixes.empty()) return {};
+    std::vector<Value> lines;
+    for (const auto& p : prefixes) {
+        for (const char* sub : {"/lib/pkgconfig", "/share/pkgconfig"}) lines.push_back(arg().path(p).text(sub).v);
+    }
+    return {{pkgconfig::PathFile, std::move(lines)}};
+}
+
 std::vector<std::pair<std::vector<Value>, std::string>> InstallSteps(const FieldValues& f, const Context& ctx, const Value& build_dir) {
     bool shared = f.contains("shared") && f.at("shared").b;
     std::string ext = !shared ? ".a" : ctx.target_os == "macos" ? ".dylib" : ".so";
@@ -213,6 +226,7 @@ std::variant<Command, std::string> Translate(const FieldValues& f, const Context
     }
     // Ninja and make run the project's commands with /bin/sh.
     c.system_programs = {"/bin/sh"};
+    c.files = PkgConfigFiles(getList(f, "pkgconfig_path"));
     auto cmake = [] { return arg().placeholder("host.cmake").v; };
     auto text = [](std::string s) { return Value::String(std::move(s)); };
     auto step = [&](const std::string& name, std::size_t before) { c.steps.emplace_back(name, c.run.size() - before); };

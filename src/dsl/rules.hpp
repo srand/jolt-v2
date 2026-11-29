@@ -41,12 +41,14 @@ struct HostDef {
     std::shared_ptr<const File> ast;
 };
 
-// A system library definition (DSL-018): syslib <name> { libs = [...] }.
+// A system library definition (DSL-018): syslib <name> { libs = [...] },
+// or syslib <name> { pkgconfig = "<module>" } (PKGCONFIG-002).
 struct SysLibDef {
     std::string name;
     std::string file;
     Pos pos;
     std::vector<std::string> libs;  // names, as -l takes them
+    std::string pkgconfig;          // the pkg-config module that describes it, instead of libs
 };
 
 struct RuleFile {

@@ -265,6 +265,8 @@ std::variant<Command, std::string> Translate(const std::string& kind, const Fiel
         // Ninja runs the project's commands with /bin/sh.
         c.system_programs = {"/bin/sh"};
         c.files = {{NativeFile, NativeFileLines(ctx)}};
+        // The pkg-config files its dependencies installed (PKGCONFIG-001).
+        for (auto& pc : cmake::PkgConfigFiles(getList(f, "prefix_path"))) c.files.push_back(std::move(pc));
         auto build = [] { return arg().placeholder("tmp").text("/build").v; };
         auto step = [&](const std::string& name, std::vector<Value> args) {
             c.steps.emplace_back(name, args.size());
@@ -292,6 +294,8 @@ std::variant<Command, std::string> Translate(const std::string& kind, const Fiel
         c.hosts = hostsOf(f, {"meson", "ninja"});
         c.system_programs = {"/bin/sh"};
         c.files = {{NativeFile, NativeFileLines(ctx)}};
+        // The pkg-config files its dependencies installed (PKGCONFIG-001).
+        for (auto& pc : cmake::PkgConfigFiles(getList(f, "prefix_path"))) c.files.push_back(std::move(pc));
         // The source and build directories at their fixed paths. The prefix
         // maps of CXX-001 aren't passed: they would name this job's own
         // directories in every command of the graph, and the fixed paths

@@ -285,6 +285,111 @@ std::optional<fs::path> Executor::syslibFile(const Toolchain& t, const std::stri
     return found;
 }
 
+bool UsesSyslibModules(const std::string& kind) {
+    return kind == "cxx.compile" || kind == "cxx.scan" || kind == "cxx.link" || kind == "cmake" || kind == "cmake.configure" ||
+           kind == "cmake.import" || kind == "meson" || kind == "meson.configure" || kind == "meson.import" || cmake::native::IsEdge(kind);
+}
+
+bool RunsPkgConfig(const std::string& kind) {
+    return kind == "cmake" || kind == "cmake.configure" || kind == "meson" || kind == "meson.configure" || cmake::native::IsEdge(kind);
+}
+
+// The module, found by Jolt's pkg-config in the directories of this
+// process's PKG_CONFIG_PATH, then the pkgconfig/ subdirectory of each of
+// the toolchain's default library directories and <prefix>/share/pkgconfig
+// for each one's prefix, the directory above its lib* part (PKGCONFIG-002).
+std::variant<std::shared_ptr<const Executor::SyslibModule>, std::string> Executor::syslibModule(const Toolchain& t, const std::string& module) {
+    std::string key = t.spec.cxx.string() + "\n" + module;
+    {
+        std::lock_guard lock(mu_);
+        if (auto it = syslibModules_.find(key); it != syslibModules_.end()) return it->second;
+    }
+    std::vector<pkgconfig::SearchDir> dirs;
+    auto add = [&](const fs::path& d) {
+        fs::path n = d.lexically_normal();
+        if (std::none_of(dirs.begin(), dirs.end(), [&](const pkgconfig::SearchDir& s) { return s.dir == n; })) dirs.push_back(pkgconfig::SearchDir{n, false});
+    };
+    if (const char* p = std::getenv("PKG_CONFIG_PATH")) {
+        std::string s = p;
+        for (std::size_t k = 0; k <= s.size();) {
+            std::size_t colon = s.find(':', k);
+            if (colon == std::string::npos) colon = s.size();
+            if (colon > k) add(s.substr(k, colon - k));
+            k = colon + 1;
+        }
+    }
+    std::vector<fs::path> prefixes;
+    for (const auto& d : t.spec.library_dirs) {
+        fs::path dir = d.lexically_normal();
+        add(dir / "pkgconfig");
+        fs::path prefix;
+        bool found = false;
+        std::vector<fs::path> parts(dir.begin(), dir.end());
+        for (std::size_t k = parts.size(); k-- > 0;) {
+            if (parts[k].string().starts_with("lib")) {
+                for (std::size_t m = 0; m < k; ++m) prefix /= parts[m];
+                found = true;
+                break;
+            }
+        }
+        if (found && std::find(prefixes.begin(), prefixes.end(), prefix) == prefixes.end()) prefixes.push_back(prefix);
+    }
+    for (const auto& p : prefixes) add(p / "share" / "pkgconfig");
+    pkgconfig::Resolver r(dirs);
+    std::variant<std::shared_ptr<const SyslibModule>, std::string> result;
+    auto resolved = pkgconfig::Resolve(r, module);
+    if (auto* e = std::get_if<std::string>(&resolved)) {
+        result = *e;
+    } else {
+        auto m = std::make_shared<SyslibModule>();
+        m->resolved = std::get<pkgconfig::Resolved>(std::move(resolved));
+        auto dirsOf = [](const std::vector<std::string>& flags, const char* opt) {
+            std::vector<fs::path> out;
+            for (const auto& f : flags) {
+                if (!f.starts_with(opt) || f.size() <= 2) continue;
+                fs::path d = fs::path(f.substr(2)).lexically_normal();
+                if (d.is_absolute() && std::find(out.begin(), out.end(), d) == out.end()) out.push_back(d);
+            }
+            return out;
+        };
+        m->include_dirs = dirsOf(m->resolved.cflags, "-I");
+        m->lib_dirs = dirsOf(m->resolved.libs, "-L");
+        result = std::shared_ptr<const SyslibModule>(std::move(m));
+    }
+    std::lock_guard lock(mu_);
+    return syslibModules_.emplace(key, std::move(result)).first->second;
+}
+
+ident::Digest Executor::includeDir(const fs::path& dir) {
+    {
+        std::lock_guard lock(mu_);
+        if (auto it = includeDirs_.find(dir.string()); it != includeDirs_.end()) return it->second;
+    }
+    // Every file below it, by its path in it and its content; a directory
+    // that doesn't exist has none.
+    std::vector<std::pair<std::string, ident::Digest>> files;
+    std::error_code ec;
+    for (auto it = fs::recursive_directory_iterator(dir, fs::directory_options::skip_permission_denied, ec); !ec && it != fs::recursive_directory_iterator();
+         it.increment(ec)) {
+        if (!it->is_regular_file(ec)) continue;
+        auto h = index_.Hash(it->path());
+        if (!h) continue;
+        files.emplace_back(fs::relative(it->path(), dir).generic_string(), *h);
+    }
+    std::sort(files.begin(), files.end());
+    ident::Hasher h;
+    ident::Encoder e(h);
+    e.Field("include-dir");
+    e.List(files.size());
+    for (const auto& [path, hash] : files) {
+        e.String(path);
+        e.Bytes(hash);
+    }
+    ident::Digest d = h.Final();
+    std::lock_guard lock(mu_);
+    return includeDirs_.emplace(dir.string(), d).first->second;
+}
+
 std::vector<std::string> DependencyFile(const fs::path& file) {
     std::ifstream in(file, std::ios::binary);
     std::stringstream ss;
@@ -574,7 +679,9 @@ RunResult Executor::runImport(const RunRequest& req) {
     }
     // And so do the host programs.
     for (const auto& hp : hostPaths) o.programs.push_back(hp);
-    o.allowed = {"/bin/sh"};
+    // /bin/sh, and Jolt's pkg-config, which a command may run by the path
+    // configure found it at, the same on every machine (PKGCONFIG-001).
+    o.allowed = {"/bin/sh", (fs::path(pkgconfig::JobDir) / "bin" / "pkg-config").string()};
     o.dependencies = depRoots;
     o.configured = [&](const std::string& rel) { return !rel.empty() && files.contains(configured.text + rel); };
     auto edges = cmake::ninja::Import(g, o);
@@ -1041,6 +1148,85 @@ RunResult Executor::run(const RunRequest& req, const fs::path& root) {
             syslibPaths.push_back(*file);
         }
     }
+    // The system libraries described by a pkg-config module, resolved on
+    // this machine (PKGCONFIG-002): a compile's fingerprint covers each
+    // one's name, version and cflags, and the files of the include
+    // directories they name that aren't the toolchain's; a link's its libs
+    // and the files its -l names resolve to; the jobs of rule.cmake and
+    // rule.meson both.
+    const bool pkgconfigJob = RunsPkgConfig(job.kind);
+    const bool moduleCflags = job.kind == "cxx.compile" || job.kind == "cxx.scan" || pkgconfigJob;
+    const bool moduleLibs = job.kind == "cxx.link" || pkgconfigJob;
+    std::vector<std::shared_ptr<const SyslibModule>> modules;  // for the job's pkg-config
+    std::vector<fs::path> moduleDirs;                          // the directories they name, which the job may read
+    std::vector<std::string> moduleFlags;                      // added to a compile's or a link's command
+    for (const auto& [name, module] : req.syslib_modules) {
+        if (!moduleCflags && !moduleLibs) break;
+        auto found = syslibModule(t, module);
+        if (auto* e = std::get_if<std::string>(&found)) {
+            res.error = *e == pkgconfig::NotFound(module)
+                            ? std::format("{}: the system library \"{}\" needs the pkg-config module \"{}\", which isn't installed on {}: {}", req.name, name,
+                                          module, machineName(), *e)
+                            : std::format("{}: the pkg-config module \"{}\" of the system library \"{}\" on {}: {}", req.name, module, name, machineName(), *e);
+            return res;
+        }
+        const auto& m = std::get<std::shared_ptr<const SyslibModule>>(found);
+        modules.push_back(m);
+        if (moduleCflags) {
+            ident::Hasher h;
+            ident::Encoder e(h);
+            e.Field("pkgconfig-cflags");
+            e.String(m->resolved.module);
+            e.String(m->resolved.version);
+            e.List(m->resolved.cflags.size());
+            for (const auto& f : m->resolved.cflags) e.String(f);
+            inf.hosts.emplace_back("syslib." + name + " pkgconfig " + module, h.Final());
+            for (const auto& d : m->include_dirs) {
+                moduleDirs.push_back(d);
+                bool toolchains = std::any_of(t.spec.include_dirs.begin(), t.spec.include_dirs.end(),
+                                              [&](const fs::path& x) { return x.lexically_normal() == d; });
+                if (!toolchains) inf.hosts.emplace_back("syslib." + name + " include " + d.generic_string(), includeDir(d));
+            }
+            if (!pkgconfigJob) moduleFlags.insert(moduleFlags.end(), m->resolved.cflags.begin(), m->resolved.cflags.end());
+        }
+        if (moduleLibs) {
+            ident::Hasher h;
+            ident::Encoder e(h);
+            e.Field("pkgconfig-libs");
+            e.String(m->resolved.module);
+            e.List(m->resolved.libs.size());
+            for (const auto& f : m->resolved.libs) e.String(f);
+            inf.hosts.emplace_back("syslib." + name + " pkgconfig libs " + module, h.Final());
+            for (const auto& d : m->lib_dirs) moduleDirs.push_back(d);
+            // Each -l: in the module's library directories, or the toolchain's.
+            for (const auto& f : m->resolved.libs) {
+                if (!f.starts_with("-l") || f.size() <= 2) continue;
+                std::string lib = f.substr(2);
+                std::optional<fs::path> file;
+                for (const auto& d : m->lib_dirs) {
+                    for (const char* ext : {".so", ".a"}) {
+                        std::error_code lec;
+                        if (!file && fs::is_regular_file(d / ("lib" + lib + ext), lec)) file = d / ("lib" + lib + ext);
+                    }
+                    if (file) break;
+                }
+                if (!file) file = syslibFile(t, lib);
+                if (!file) {
+                    res.error = std::format("{}: the system library \"{}\" needs lib{} of the pkg-config module \"{}\", which isn't installed on {}", req.name,
+                                            name, lib, module, machineName());
+                    return res;
+                }
+                auto hash = index_.Hash(*file);
+                if (!hash) {
+                    res.error = std::format("{}: can't read {}", req.name, file->string());
+                    return res;
+                }
+                inf.hosts.emplace_back("syslib." + name + "/" + lib, *hash);
+                syslibPaths.push_back(*file);
+            }
+            if (!pkgconfigJob) moduleFlags.insert(moduleFlags.end(), m->resolved.libs.begin(), m->resolved.libs.end());
+        }
+    }
     for (const auto& [name, tf] : req.tools) {
         ident::ToolInfluence ti;
         ti.name = name;
@@ -1456,6 +1642,44 @@ RunResult Executor::run(const RunRequest& req, const fs::path& root) {
         mounts.insert(p);
         mounts.insert(fs::canonical(p, ec));
     }
+    // The include and library directories of its system libraries'
+    // pkg-config modules (PKGCONFIG-002, SANDBOX-001).
+    for (const auto& d : moduleDirs) {
+        if (fs::is_directory(d, ec)) mounts.insert(d);
+    }
+    // Jolt's pkg-config, first on the PATH of a job of rule.cmake or
+    // rule.meson that runs the project's commands (PKGCONFIG-001): this
+    // executable at a fixed path, which answers as pkg-config under that
+    // name, with the directories it searches and the modules of the task's
+    // system libraries (PKGCONFIG-002).
+    if (pkgconfigJob) {
+        const fs::path pc = stage / "pkgconfig", at = pkgconfig::JobDir;
+        fs::create_directories(pc / "syslib", ec);
+        // A configure or opaque job lists its directories among its files
+        // (pkgconfig::PathFile, written below); an imported job searches its
+        // dependencies' install trees, where they are staged (CMAKE-002,
+        // MESON-002).
+        std::string dirs;
+        if (auto it = job.fields.find("dependencies"); edge && it != job.fields.end()) {
+            for (const auto& d : it->second.items) {
+                auto st = req.staged.find(StagedKey(d.producer, d.text));
+                if (st == req.staged.end()) continue;
+                fs::path prefix = fs::path(cmake::native::DepsDir) / st->second;
+                for (const char* sub : {"lib/pkgconfig", "share/pkgconfig"}) dirs += (prefix / sub).lexically_normal().generic_string() + "\n";
+            }
+        }
+        std::ofstream(pc / "path", std::ios::binary) << dirs;
+        for (const auto& m : modules) std::ofstream(pc / "syslib" / (m->resolved.module + ".pc"), std::ios::binary) << pkgconfig::Flattened(m->resolved);
+        fs::path self = fs::read_symlink("/proc/self/exe", ec);
+        if (ec) {
+            res.error = std::format("{}: can't find the jolt executable, which is the job's pkg-config: {}", req.name, ec.message());
+            return res;
+        }
+        fixed.push_back(sandbox::Mount{self, false, at / "bin" / "pkg-config"});
+        fixed.push_back(sandbox::Mount{pc / "path", false, at / "path"});
+        fixed.push_back(sandbox::Mount{pc / "syslib", false, at / "syslib"});
+        exes.push_back(self);
+    }
     for (const auto& d : t.spec.include_dirs) {
         if (fs::exists(d, ec)) mounts.insert(d);
     }
@@ -1479,6 +1703,8 @@ RunResult Executor::run(const RunRequest& req, const fs::path& root) {
     // Programs such as /bin/sh are also found by name: Nix's ninja runs sh
     // through PATH (CMAKE-001).
     for (const auto& p : job.system_programs) path += (path.empty() ? "" : ":") + fs::path(p).parent_path().string();
+    // Jolt's pkg-config before every other program (PKGCONFIG-001).
+    if (pkgconfigJob) path = (fs::path(pkgconfig::JobDir) / "bin").string() + (path.empty() ? "" : ":") + path;
     auto expand = [&](const dsl::Value& a, std::string& arg) -> bool {
         for (const auto& s : a.segments) {
             switch (s.kind) {
@@ -1542,6 +1768,9 @@ RunResult Executor::run(const RunRequest& req, const fs::path& root) {
         if (!expand(a, arg)) return res;
         spec.argv.push_back(std::move(arg));
     }
+    // A compile's cflags and a link's libs of its system libraries'
+    // pkg-config modules, after the rest (PKGCONFIG-002).
+    for (const auto& f : moduleFlags) spec.argv.push_back(f);
     // The files it reads that Jolt writes, in its temp directory (CXX-006);
     // a meson.configure job's native file in its build directory, so that
     // its import job reads it (MESON-002).
@@ -1552,6 +1781,11 @@ RunResult Executor::run(const RunRequest& req, const fs::path& root) {
             std::string line;
             if (!expand(l, line)) return res;
             text += line + "\n";
+        }
+        // The directories Jolt's pkg-config searches (PKGCONFIG-001).
+        if (name == pkgconfig::PathFile && pkgconfigJob) {
+            std::ofstream(stage / "pkgconfig" / "path", std::ios::binary) << text;
+            continue;
         }
         std::ofstream(filesDir / name, std::ios::binary) << text;
     }

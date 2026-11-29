@@ -39,13 +39,18 @@ rule cmake {
         generator   = cmake.generator
         shared      = cmake.shared
         prefix_path = deps.cmake.prefix
+        # Jolt's pkg-config finds the pkg-config files of rule.cmake and
+        # rule.meson dependencies (PKGCONFIG-001).
+        pkgconfig_path = deps.cmake.prefix + deps.meson.prefix
       }
       job cmake.import {
         configured  = outputs("build/")
         srcdir      = cmake.srcdir
         targets     = cmake.targets
         hosts       = cmake.hosts
-        prefix_path = deps.cmake.prefix
+        # Paths below these in the graph, as find_package and pkg-config
+        # gave them, are files of the dependencies' artifacts.
+        prefix_path = deps.cmake.prefix + deps.meson.prefix
       }
       job cmake.install {
         configured = outputs("build/")
@@ -72,6 +77,7 @@ rule cmake {
         programs    = cmake.programs
         hosts       = cmake.hosts
         prefix_path = deps.cmake.prefix
+        pkgconfig_path = deps.cmake.prefix + deps.meson.prefix
       }
     }
   }

@@ -393,6 +393,11 @@ private:
         // The system libraries tasks that require it link through its
         // archive artifact, by name, with their libs (DSL-018).
         std::map<std::string, std::vector<std::string>> syslibs;
+        // And those described by a pkg-config module, by name, with their
+        // modules (PKGCONFIG-002): whose libs tasks that require it link,
+        // as archive artifacts are passed, and whose cflags they compile
+        // with, as headers artifacts are, also through a shared library.
+        std::map<std::string, std::string> syslib_modules, syslib_module_headers;
         // The environment variables that tasks that require it get: its own
         // export env and those it passes up (DSL-016).
         std::vector<ExportedEnv> env;
@@ -1466,6 +1471,7 @@ private:
                      const dsl::TaskEvaluation& te, const std::set<std::string>& reads, const std::map<std::string, ToolFiles>& tools,
                      const std::map<std::string, ToolFiles>& programs,
                      const std::map<std::string, std::string>& staged, const std::map<std::string, std::vector<std::string>>& syslibs,
+                     const std::map<std::string, std::string>& syslibModules, const std::map<std::string, std::string>& syslibModuleHeaders,
                      const std::optional<TaskToolchain>& taskToolchain, const std::vector<ExportedEnv>& env) {
         std::vector<std::pair<std::string, dsl::Value>> configReads;
         for (const auto& r : reads) configReads.emplace_back(r, cfg.attrs.at(r));
@@ -1524,6 +1530,11 @@ private:
             d.req.env = te.env;
             d.req.staged = staged;
             if (job.kind == "cxx.link") d.req.syslibs = syslibs;  // DSL-018
+            // The system libraries described by a pkg-config module: their
+            // cflags for compiles (and scans), their libs for links, and
+            // both for the jobs of rule.cmake and rule.meson, whose import
+            // jobs pass them to the jobs they create (PKGCONFIG-002).
+            if (UsesSyslibModules(job.kind)) d.req.syslib_modules = job.kind == "cxx.link" ? syslibModules : syslibModuleHeaders;
             // The toolchain's files and the exported environment's outputs,
             // and the jobs that produce them (DSL-016).
             // A job Jolt runs itself runs no command, so neither reaches it.
@@ -2413,7 +2424,11 @@ private:
                     for (const auto& l : def->libs) libs.push_back(dsl::Value::String(l));
                     inst.exports["archive"]["libs"] = dsl::Value::List(std::move(libs));
                     inst.visible = inst.exports;
-                    inst.syslibs[lib] = def->libs;
+                    // One described by a pkg-config module gets its flags
+                    // and libraries on the machine that runs each job that
+                    // sees it, when the job is staging (PKGCONFIG-002).
+                    if (!def->pkgconfig.empty()) inst.syslib_modules[lib] = inst.syslib_module_headers[lib] = def->pkgconfig;
+                    else inst.syslibs[lib] = def->libs;
                     instances_.emplace(instName, std::move(inst));
                 }
                 instances_.at(name).info.deps.push_back(instName);
@@ -2459,6 +2474,7 @@ private:
         std::map<std::string, dsl::ArtifactFields> depArtifacts, passedUp;
         std::map<std::string, std::string> staged, passedOrigins;  // by StagedKey (CXX-001)
         std::map<std::string, std::vector<std::string>> seenSyslibs, passedSyslibs;  // DSL-018
+        std::map<std::string, std::string> seenModules, passedModules, seenModuleHeaders, passedModuleHeaders;  // PKGCONFIG-002
         std::vector<ExportedEnv> seenEnv, passedEnv;  // DSL-016, in dependency order
         for (const auto& d : resolved) {
             std::lock_guard lock(mu_);
@@ -2484,6 +2500,14 @@ private:
             for (const auto& [k, v] : dep.syslibs) {
                 seenSyslibs.emplace(k, v);
                 if (!d.private_) passedSyslibs.emplace(k, v);
+            }
+            for (const auto& [k, v] : dep.syslib_modules) {
+                seenModules.emplace(k, v);
+                if (!d.private_) passedModules.emplace(k, v);
+            }
+            for (const auto& [k, v] : dep.syslib_module_headers) {
+                seenModuleHeaders.emplace(k, v);
+                if (!d.private_) passedModuleHeaders.emplace(k, v);
             }
             for (const auto& x : dep.env) {
                 auto same = [&](const ExportedEnv& y) { return y.instance == x.instance && y.name == x.name && y.op == x.op; };
@@ -2591,7 +2615,11 @@ private:
             for (const auto& [k, v] : passedOrigins) inst.origins.emplace(k, v);
             // Like its archives, a shared library's system libraries are
             // linked into it, not passed up (CXX-002).
-            if (!te.exports.contains("shared")) inst.syslibs = passedSyslibs;
+            if (!te.exports.contains("shared")) {
+                inst.syslibs = passedSyslibs;
+                inst.syslib_modules = passedModules;  // PKGCONFIG-002
+            }
+            inst.syslib_module_headers = passedModuleHeaders;
             // Its export env, with the outputs of its jobs as ${root}, then
             // those it passes up (DSL-016).
             std::vector<dsl::Value> outputs;
@@ -2653,7 +2681,8 @@ private:
             toolRefs.insert_or_assign(t.name, std::pair{t, inst});
         }
         if (auto e = checkToolUses(te, tools, toolRefs)) return e;
-        if (opts_.run_jobs) declareJobs(name, def, params, cfg, te, reads, tools, programs, staged, seenSyslibs, taskToolchain, seenEnv);
+        if (opts_.run_jobs) declareJobs(name, def, params, cfg, te, reads, tools, programs, staged, seenSyslibs, seenModules, seenModuleHeaders, taskToolchain,
+                                        seenEnv);
         {
             // Evaluated, and its jobs are declared, so tasks that read its
             // artifacts can need them.

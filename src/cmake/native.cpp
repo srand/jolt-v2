@@ -38,6 +38,8 @@ const std::vector<FieldDecl> configureFields = {
     field("generator", str(), {"Ninja", "Unix Makefiles"}),
     field("shared", ValueType::Of(ValueType::Kind::boolean)),
     field("prefix_path", ValueType::ListOf(path())),
+    // Those whose pkg-config files Jolt's pkg-config finds (PKGCONFIG-001).
+    field("pkgconfig_path", ValueType::ListOf(path())),
 };
 
 const std::vector<FieldDecl> importFields = {
@@ -159,6 +161,7 @@ std::variant<Command, std::string> Translate(const std::string& kind, const Fiel
         c.hosts = {"cmake", "ninja"};
         // Ninja runs try_compile's commands with /bin/sh.
         c.system_programs = {"/bin/sh"};
+        c.files = PkgConfigFiles(getList(f, "pkgconfig_path"));
         // The source and build directories at their fixed paths. The prefix
         // maps of CXX-001 aren't passed: they would name this job's own
         // directories in every command of the graph, and the fixed paths

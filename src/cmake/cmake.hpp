@@ -41,6 +41,13 @@ std::vector<dsl::Value> CacheEntries(const cxx::FieldValues& fields, const cxx::
 // of libs and programs; rule.meson's are the same (MESON-001).
 std::variant<std::vector<std::string>, std::string> InstallOutputs(const cxx::FieldValues& fields, const cxx::Context& ctx);
 
+// The job file (pkgconfig::PathFile) that lists the directories Jolt's
+// pkg-config searches in the job: install/lib/pkgconfig and
+// install/share/pkgconfig of each prefix, an install/ directory of a
+// dependency, in order (PKGCONFIG-001); none without prefixes. rule.meson's
+// jobs use it too (MESON-001).
+std::vector<std::pair<std::string, std::vector<dsl::Value>>> PkgConfigFiles(const std::vector<dsl::Value>& prefixes);
+
 // The commands of the install step, each with its step name, installing the
 // build directory build_dir below ${out}.
 std::vector<std::pair<std::vector<dsl::Value>, std::string>> InstallSteps(const cxx::FieldValues& fields, const cxx::Context& ctx,
