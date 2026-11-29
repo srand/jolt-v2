@@ -38,9 +38,12 @@ struct WorkerJob {
 // isn't set: it depends on the dependency artifacts' files (StageDeps).
 std::variant<std::unique_ptr<WorkerJob>, std::string> PrepareJob(const Description& d, const std::string& toolchain_kind);
 
-// Where the files of a dependency artifact are staged, by StagedKey of the
-// producer (the hex of its fingerprint) and each file's path: under
-// staged_at (DIST-003, CXX-001).
+// Where the files of a dependency artifact are staged, as the client
+// describes it: one DependencyArtifact per producer at staged_at = the hex
+// of its fingerprint (deps/<fingerprint>, the executor's default), and one
+// per location where its files are staged by name
+// (deps/<config>/<task>/<artifact>, CXX-001), at which each of its files
+// is staged, by StagedKey of the producer and the file's path.
 void StageDependency(engine::RunRequest& req, const DependencyArtifact& dep, const std::vector<std::string>& files);
 
 }  // namespace jolt::dist

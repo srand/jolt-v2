@@ -200,6 +200,9 @@ std::variant<std::unique_ptr<WorkerJob>, std::string> PrepareJob(const Descripti
 void StageDependency(engine::RunRequest& req, const DependencyArtifact& dep, const std::vector<std::string>& files) {
     std::string id = ident::Hex(dep.producer);
     req.producers.emplace(id, dep.producer);
+    // At deps/<fingerprint>, where the executor stages a producer's files
+    // unless they are staged by name (the client's convention, src/engine/session.cpp).
+    if (dep.staged_at == id) return;
     for (const auto& f : files) req.staged[engine::StagedKey(id, f)] = dep.staged_at + "/" + f;
 }
 
