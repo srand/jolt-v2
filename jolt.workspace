@@ -2,12 +2,12 @@
 workspace {
   default_config = linux-amd64-gcc
   rules          = "rules"
-  exclude        = [
+  # go++ builds with its own recipes (DSL-022).
+  include = ["third_party/go++"]
+  exclude = [
     "examples",
     "build",
     "artifacts",
-    "third_party/go++/artifacts",
-    "third_party/go++/build",
   ]
 }
 

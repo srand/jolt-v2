@@ -1,12 +1,4 @@
-# Libraries installed on the machine (DSL-018).
-
-syslib liburing { libs = ["uring"] }
-
-syslib openssl { libs = ["ssl", "crypto"] }
-
-syslib zlib { libs = ["z"] }
+# Libraries installed on the machine (DSL-018). go++ defines those it links
+# (liburing, openssl, zlib, stdcxxexp) in its own rules (DSL-022).
 
 syslib googletest { libs = ["gtest"] }
-
-# GCC's libbacktrace, which go++'s tracebacks symbolize with.
-syslib stdcxxexp { libs = ["stdc++exp"] }
