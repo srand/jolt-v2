@@ -584,6 +584,43 @@ TEST_F(RulesTest, DSL008_S42_AnAddressOfOnePartIsAnError) {
     for (const auto& i : r.instances) EXPECT_TRUE(i.fingerprints.empty()) << i.name;  // no job ran
 }
 
+TEST_F(RulesTest, DSL008_S46_ReadingAnAddressTheTaskNeverSetsGivesTheReceivingParamItsDefault) {
+    write("build/rules/tidy.rules", R"(rule tidy.run {
+  param defines: list<string> = ["TIDY"]
+  job {
+    outputs = ["tidy.txt"]
+    run     = ["tidy"] + defines
+  }
+}
+)");
+    write("net/jolt.build", "task net {\n  use rule.tidy.run { defines = cxx.defines }\n}\n");
+    auto r = run({"net"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    auto* net = instance(r, "net@linux-amd64-gcc");
+    ASSERT_TRUE(net);
+    ASSERT_EQ(net->jobs.size(), 1u);
+    EXPECT_EQ(args(net->jobs[0]), "\"tidy\" \"TIDY\"");
+}
+
+// Without a default, the rule needs a value (DSL-008).
+TEST_F(RulesTest, DSL008_ReadingAnUnsetAddressIntoAParamWithoutADefaultNeedsAValue) {
+    write("build/rules/tidy.rules", tidyRun);
+    write("net/jolt.build", "task net {\n  use rule.tidy.run { sources = cxx.sources }\n}\n");
+    auto r = run({"net"});
+    EXPECT_EQ(r.exit_code, 1);
+    EXPECT_NE(errors(r).find("needs a value for \"tidy.sources\""), std::string::npos) << errors(r);
+}
+
+TEST_F(RulesTest, DSL008_S47_TwoInheritStatementsInOneUseBlockAreAnError) {
+    write("build/rules/opt.rules", "rule demo.opt {\n  param std: string = \"a\"\n  param warnings: string = \"b\"\n  job {\n    run = [\"cc\", std, warnings]\n  }\n}\n");
+    write("t/jolt.build", "task t {\n  use rule.demo.opt {\n    inherit [std]\n    inherit [warnings]\n  }\n}\n");
+    auto r = run({"t"});
+    EXPECT_EQ(r.exit_code, 1);
+    std::string e = errors(r);
+    EXPECT_NE(e.find("t/jolt.build:4:"), std::string::npos) << e;
+    EXPECT_NE(e.find("t/jolt.build:3"), std::string::npos) << e;
+}
+
 TEST_F(RulesTest, DSL015_HostProgramsAreUsedByName) {
     write("build/rules/hosts.rules", R"(host python3 {
   switch config.os {

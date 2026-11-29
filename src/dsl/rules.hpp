@@ -32,6 +32,8 @@ struct RuleDef {
     std::shared_ptr<const File> ast;
     // Its family (DSL-008): the first part of its name.
     std::string family;
+    // The addresses its params declare with from <address>, by short name.
+    std::map<std::string, std::string> addresses;
 };
 
 // The task-scope address of a rule's param (DSL-008): the address it declares

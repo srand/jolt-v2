@@ -319,3 +319,125 @@ TEST_F(PerFileTest, DSL012_AFileBlockMatchesSourcesARuleReceivesInItsUseBlock) {
     EXPECT_NE(tidyArgs(r, "src/fast_path.cpp").find("\"NET\" \"NET_FAST\" "), std::string::npos) << tidyArgs(r, "src/fast_path.cpp");
     EXPECT_EQ(tidyArgs(r, "src/a.cpp").find("NET_FAST"), std::string::npos) << tidyArgs(r, "src/a.cpp");
 }
+
+// An address the task sets only in a file block has a value for the
+// matching sources only (DSL-008-S46, DSL-012).
+TEST_F(PerFileTest, DSL008_S46_AnAddressSetOnlyInAFileBlockIsSetForThoseSources) {
+    write("rules/tidy.rules", R"(rule tidy.run {
+  param sources: list<path>
+  param defines: list<string> = ["TIDY"] per_file
+  for each s in sources {
+    job {
+      inputs  = [s]
+      outputs = ["${s.stem}.tidy"]
+      run     = ["tidy", s] + defines
+    }
+  }
+}
+)");
+    write("net/jolt.build", R"(task net {
+  use rule.tidy.run {
+    sources = glob("src/*.cpp")
+    defines = cxx.defines
+  }
+
+  file "src/fast_path.cpp" { cxx.defines += ["NET_FAST"] }
+}
+)");
+    auto r = run({"net"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    std::string fast = tidyArgs(r, "src/fast_path.cpp");
+    EXPECT_NE(fast.find("\"${path:net/src/fast_path.cpp}\" \"NET_FAST\" "), std::string::npos) << fast;
+    EXPECT_EQ(fast.find("TIDY"), std::string::npos) << fast;
+    std::string a = tidyArgs(r, "src/a.cpp");
+    EXPECT_NE(a.find("\"${path:net/src/a.cpp}\" \"TIDY\" "), std::string::npos) << a;
+}
+
+// += of such an address appends to the default for those sources (DSL-008).
+TEST_F(PerFileTest, DSL008_PlusEqualsOfAnAddressSetOnlyInAFileBlockAppendsToTheDefault) {
+    write("rules/tidy.rules", R"(rule tidy.run {
+  param sources: list<path>
+  param defines: list<string> = ["TIDY"] per_file
+  for each s in sources {
+    job {
+      inputs  = [s]
+      outputs = ["${s.stem}.tidy"]
+      run     = ["tidy", s] + defines
+    }
+  }
+}
+)");
+    write("net/jolt.build", R"(task net {
+  use rule.tidy.run {
+    sources  = glob("src/*.cpp")
+    defines += cxx.defines
+  }
+
+  file "src/fast_path.cpp" { cxx.defines += ["NET_FAST"] }
+}
+)");
+    auto r = run({"net"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    std::string fast = tidyArgs(r, "src/fast_path.cpp");
+    EXPECT_NE(fast.find("\"TIDY\" \"NET_FAST\" "), std::string::npos) << fast;
+    std::string a = tidyArgs(r, "src/a.cpp");
+    EXPECT_NE(a.find("\"${path:net/src/a.cpp}\" \"TIDY\" "), std::string::npos) << a;
+    EXPECT_EQ(a.find("NET_FAST"), std::string::npos) << a;
+}
+
+namespace {
+
+// rule.tidy.run, whose job runs, reading defines natively in its family or
+// from cxx.defines.
+std::string runnableTidy(bool fromCxx) {
+    return std::string("host sh\n\nrule tidy.run {\n") +
+           (fromCxx ? "  param sources: list<path> from cxx.sources\n  param defines: list<string> from cxx.defines\n"
+                    : "  param sources: list<path>\n  param defines: list<string>\n") +
+           R"(  use host.sh
+  for each s in sources {
+    job {
+      inputs  = [s]
+      outputs = ["${s.stem}.tidy"]
+      run     = ["${host.sh}", "-c", ": > ${out}/${s.stem}.tidy"] + defines
+    }
+  }
+  export out { files = outputs(".tidy") }
+}
+)";
+}
+
+std::string tidyFingerprint(const SessionResult& r) {
+    for (const auto& i : r.instances) {
+        if (i.name != "lint@linux-amd64-gcc") continue;
+        for (std::size_t k = 0; k < i.jobs.size() && k < i.fingerprints.size(); ++k) {
+            if (i.jobs[k].rule == "tidy.run") return i.fingerprints[k];
+        }
+    }
+    return "";
+}
+
+}  // namespace
+
+// A param declared from an address counts in the job's fingerprint as the
+// value at that address (DSL-008): the same as the param read at its
+// family's own address with the same value, and a change of the value at
+// the declared address changes it. Params of rules are fingerprinted by
+// their values in the job's command and fields, not by name.
+TEST_F(PerFileTest, DSL008_AParamFromAnAddressCountsInTheFingerprintAsThatAddresssValue) {
+    write("lint/a.cpp", "int a() { return 0; }\n");
+    write("rules/tidy.rules", runnableTidy(true));
+    write("lint/jolt.build", "task lint {\n  use rule.tidy.run\n  cxx.sources = [\"a.cpp\"]\n  cxx.defines = [\"X\"]\n}\n");
+    auto from = run({"lint"}, true);
+    ASSERT_EQ(from.exit_code, 0) << errors(from) << printed;
+    write("rules/tidy.rules", runnableTidy(false));
+    write("lint/jolt.build", "task lint {\n  use rule.tidy.run\n  tidy.sources = [\"a.cpp\"]\n  tidy.defines = [\"X\"]\n}\n");
+    auto native = run({"lint"}, true);
+    ASSERT_EQ(native.exit_code, 0) << errors(native) << printed;
+    ASSERT_FALSE(tidyFingerprint(from).empty());
+    EXPECT_EQ(tidyFingerprint(from), tidyFingerprint(native));
+    write("rules/tidy.rules", runnableTidy(true));
+    write("lint/jolt.build", "task lint {\n  use rule.tidy.run\n  cxx.sources = [\"a.cpp\"]\n  cxx.defines = [\"Y\"]\n}\n");
+    auto changed = run({"lint"}, true);
+    ASSERT_EQ(changed.exit_code, 0) << errors(changed) << printed;
+    EXPECT_NE(tidyFingerprint(from), tidyFingerprint(changed));
+}
