@@ -11,6 +11,8 @@
   "rules": [
     "A task body may set local (bool, default false), like requires (DSL-007). A class or component may set it for the tasks it generates (DSL-010), and a derived task inherits it from its base task (DSL-019).",
     "In a build with --remote (DIST-001), every job of a task instance whose task has local = true runs on the client, like the jobs that create jobs, and is never submitted to the scheduler. Its dependencies' jobs run wherever they would otherwise. Without --remote, local changes nothing.",
+    "In a build with --remote, the artifact of a job of a local task instance that a job of another task instance reads is uploaded to the shared cache before that job is submitted to the scheduler: the dependent job waits for the upload to finish, as it would wait for the job itself. A failed upload fails the dependent job with an error naming the local job, the artifact and the reason, and the build failure policy applies (ENGINE-003). Artifacts that no cluster job reads are still uploaded in the background (CACHE-002).",
+    "In a build with --remote, a job of a local task instance is fingerprinted with the toolchain identity of the client's own toolchain for its configuration, found and identified as for a local build (IDENT-001, CXX-005), not with the identity the scheduler chose for the cluster (DIST-001). A local task instance whose configuration's toolchain the client doesn't have fails as a local build would (ENGINE-005).",
     "local is not part of any fingerprint (IDENT-INV-001): a job has the same fingerprint, and hits the same cache entries, whether its task is local or not.",
     "A local value that isn't a bool is an evaluation error naming local, the value and its location."
   ],
@@ -20,7 +22,9 @@
   "scenarios": [
     "DIST-006-S01",
     "DIST-006-S02",
-    "DIST-006-S03"
+    "DIST-006-S03",
+    "DIST-006-S04",
+    "DIST-006-S05"
   ],
   "contracts": [],
   "decisions": [

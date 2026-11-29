@@ -32,3 +32,17 @@ Feature: Keep a task's jobs on the client with local = true
     Given "app.push" sets local = "yes"
     When the user runs "jolt build app.push"
     Then the build fails with an evaluation error naming local, the value "yes" and its location
+
+  @DIST-006-S04
+  Scenario: A cluster job that reads a local job's artifact waits for its upload
+    Given the task "report" isn't local, requires "app.push", and runs on workers
+    When the user runs "jolt build --remote report"
+    Then the job of "report" is submitted to the scheduler only after the artifact of "app.push" is in the shared cache
+    And the job of "report" finds it there
+
+  @DIST-006-S05
+  Scenario: A local job is fingerprinted with the client's own toolchain
+    Given the local task "tool.sign" compiles C++ in a configuration whose gcc the scheduler chose with identity "W"
+    And the client's own gcc has identity "C"
+    When the user runs "jolt build --remote tool.sign"
+    Then the compiles of "tool.sign" run on the client and are fingerprinted with identity "C"
