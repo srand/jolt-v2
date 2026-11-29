@@ -44,10 +44,10 @@ rule cmake {
         pkgconfig_path = deps.cmake.prefix + deps.meson.prefix
       }
       job cmake.import {
-        configured  = outputs("build/")
-        srcdir      = cmake.srcdir
-        targets     = cmake.targets
-        hosts       = cmake.hosts
+        configured = outputs("build/")
+        srcdir     = cmake.srcdir
+        targets    = cmake.targets
+        hosts      = cmake.hosts
         # Paths below these in the graph, as find_package and pkg-config
         # gave them, are files of the dependencies' artifacts.
         prefix_path = deps.cmake.prefix + deps.meson.prefix
@@ -67,16 +67,16 @@ rule cmake {
         resources {
           cpus = 4
         }
-        srcdir      = cmake.srcdir
-        options     = cmake.options
-        build_type  = cmake.build_type
-        generator   = cmake.generator
-        targets     = cmake.targets
-        shared      = cmake.shared
-        libs        = cmake.libs
-        programs    = cmake.programs
-        hosts       = cmake.hosts
-        prefix_path = deps.cmake.prefix
+        srcdir         = cmake.srcdir
+        options        = cmake.options
+        build_type     = cmake.build_type
+        generator      = cmake.generator
+        targets        = cmake.targets
+        shared         = cmake.shared
+        libs           = cmake.libs
+        programs       = cmake.programs
+        hosts          = cmake.hosts
+        prefix_path    = deps.cmake.prefix
         pkgconfig_path = deps.cmake.prefix + deps.meson.prefix
       }
     }
