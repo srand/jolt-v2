@@ -418,11 +418,12 @@ std::string tidyFingerprint(const SessionResult& r) {
 
 }  // namespace
 
-// A param declared from an address counts in the job's fingerprint as the
-// value at that address (DSL-008): the same as the param read at its
-// family's own address with the same value, and a change of the value at
-// the declared address changes it. Params of rules are fingerprinted by
-// their values in the job's command and fields, not by name.
+// A param declared from an address counts in the job's fingerprint by the
+// value it gives the job (DSL-008 rules 7 and 16): the same as the param
+// read at its family's own address with the same value, and a change of the
+// value at the declared address changes it. Params of rules are
+// fingerprinted by their values in the job's command and fields, not by
+// address or name.
 TEST_F(PerFileTest, DSL008_AParamFromAnAddressCountsInTheFingerprintAsThatAddresssValue) {
     write("lint/a.cpp", "int a() { return 0; }\n");
     write("rules/tidy.rules", runnableTidy(true));

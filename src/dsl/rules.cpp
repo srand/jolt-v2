@@ -45,13 +45,37 @@ std::string joined(const std::vector<std::string>& parts, std::size_t from = 0) 
 
 }  // namespace
 
+// A param's declared address, from <address>, or <family>.<param> (DSL-008).
+std::string Address(const RuleDef& def, const std::string& param) {
+    if (auto it = def.addresses.find(param); it != def.addresses.end()) return it->second;
+    return def.family + "." + param;
+}
+
 std::variant<RuleFile, Error> CollectRules(std::shared_ptr<const File> f) {
     RuleFile out;
     for (const auto& s : f->stmts) {
         if (s.kind == Stmt::Kind::block && s.keyword == "rule") {
             std::string name = s.label ? dottedName(*s.label) : std::string();
             if (name.empty()) return Error{f->path, s.pos, "a rule needs a name: rule <name> { ... }"};
-            out.rules.push_back(RuleDef{name, f->path, s.pos, &s, f});
+            // Its family is the first part of its name (DSL-008).
+            RuleDef def{name, f->path, s.pos, &s, f, name.substr(0, name.find('.')), {}};
+            for (const auto& st : s.body->stmts) {
+                if (st.kind == Stmt::Kind::param && st.name.find('.') != std::string::npos) {
+                    return Error{f->path, st.pos,
+                                 std::format("a rule declares params by short names, and \"{}\" contains \".\": declare it as param {}, which tasks "
+                                             "address as {}.{}",
+                                             st.name, st.name.substr(st.name.rfind('.') + 1), def.family, st.name.substr(st.name.rfind('.') + 1))};
+                }
+                // A declared address names a family and a param (DSL-008).
+                if (st.kind == Stmt::Kind::param && st.address && st.address->find('.') == std::string::npos) {
+                    return Error{f->path, st.pos,
+                                 std::format("the param \"{}\" declares the address \"{}\", which has one part: an address is <family>.<name>, as "
+                                             "cxx.{}",
+                                             st.name, *st.address, *st.address)};
+                }
+                if (st.kind == Stmt::Kind::param && st.address) def.addresses.emplace(st.name, *st.address);
+            }
+            out.rules.push_back(std::move(def));
         } else if (s.kind == Stmt::Kind::host) {
             out.hosts.push_back(HostDef{s.name, f->path, s.pos, &s, f, std::nullopt});
         } else if (s.kind == Stmt::Kind::block && s.keyword == "syslib") {
@@ -174,7 +198,7 @@ struct Piece {
     std::string file;
     Pos pos;
     bool typed = false;  // already of the parameter's type, as values that provides adds
-    ValueOrigin from;    // for jolt inspect only (ENGINE-009)
+    ValueOrigin from{};  // for jolt inspect only (ENGINE-009)
 };
 
 struct TaskValue {
@@ -273,7 +297,7 @@ public:
             out_.created_resources[kind] = r;
         }
         for (const auto& [name, v] : values_) {
-            if (v.from_task && !ruleParams.contains(name)) {
+            if (v.from_task && !ruleParams.contains(name) && !readNames_.contains(name)) {
                 fail(v.first_file, v.first, std::format("no rule used by the task \"{}\" declares \"{}\"", t_.name, name));
             }
         }
@@ -284,13 +308,17 @@ public:
         // File blocks set only per_file params, and match a source (DSL-012).
         for (const auto& b : fileBlocks_) {
             bool any = false;
-            // The task's sources: cxx.sources for the builtin C/C++ rules (DSL-012, DSL-008).
-            for (const char* sources : {"sources", "cxx.sources"}) {
-                auto it = out_.values.find(sources);
-                if (it == out_.values.end() || it->second.kind != Value::Kind::list) continue;
-                for (const auto& src : it->second.items) {
+            // The task's sources: the values of the params sources of its
+            // rules, as cxx.sources for the builtin C/C++ rules (DSL-012, DSL-008).
+            for (const auto& [name, v] : out_.values) {
+                if (!name.ends_with(".sources") || v.kind != Value::Kind::list) continue;
+                for (const auto& src : v.items) {
                     if (src.kind == Value::Kind::path && matches(b.pattern, src)) any = true;
                 }
+            }
+            // And those a rule received from its use block (DSL-012).
+            for (const auto& src : received_) {
+                if (src.kind == Value::Kind::path && matches(b.pattern, src)) any = true;
             }
             // A component's file block applies to the generated tasks whose
             // sources it matches (DSL-012).
@@ -342,8 +370,32 @@ private:
         std::vector<std::pair<std::string, Piece>> assignments;  // param, value
     };
     std::vector<FileBlock> fileBlocks_;
-    std::set<std::string> perFile_;          // params some rule used by the task declares per_file
-    std::set<std::string> perFileHere_;      // those of the rule running now
+    std::set<std::string> perFile_;          // addresses of params some rule used by the task declares per_file
+    std::map<std::string, std::string> perFileHere_;  // those of the rule running now: short name -> address
+    // Where the use block of the rule running now sets each param it sets, by short name.
+    std::map<std::string, std::pair<std::string, Pos>> blockPos_;
+    // The types of the task-scope addresses of the params of the rules the
+    // task uses (DSL-008).
+    std::map<std::string, ValueType> addressTypes_;
+    // Task-scope names that the right sides of the task's use blocks read,
+    // which count as declared (DSL-008).
+    std::set<std::string> readNames_;
+    // How the rule running now fills each param, by short name, so that its
+    // per-file values can be found (DSL-012).
+    struct ParamSource {
+        std::vector<Piece> inherited;       // the task-scope pieces its use block inherited
+        std::vector<Piece> preset;          // the values of its use block's presets (DSL-020)
+        std::vector<const Stmt*> block;     // its use block's assignments to it
+        std::set<std::string> reads;        // the task-scope names their right sides read
+        std::optional<Value> fallback;      // its default, when += in the block appends to it
+        bool defaulted = false;             // it has its default: the block set nothing for the whole task
+    };
+    std::map<std::string, ParamSource> sources_;
+    const Use* use_ = nullptr;  // the use line of the rule running now
+    const RuleDef* def_ = nullptr;  // the rule running now
+    // The task-scope addresses of the params of the rules the task uses (DSL-008).
+    std::set<std::string> declaredAddresses_;
+    std::vector<Value> received_;  // the values of the params sources of the rules that ran
     const Value& deps_;
     std::string prefix_;
     TaskEvaluation out_;
@@ -411,10 +463,13 @@ private:
             tv.pieces.push_back(Piece{s.op, eval(*s.value, scope, file_), file_, s.value->pos, false, originAt(partOrigin_, file_, s.pos)});
             break;
         }
+        case Stmt::Kind::inherit:
+            fail(file_, s.pos, "\"inherit\" belongs in a use block, as use rule.cxx.library { inherit none }");
         case Stmt::Kind::use:
+            if (!s.result.empty()) fail(file_, s.pos, std::format("\"{} = use ...\" is not supported yet", s.result));
             if (auto preset = UsedPreset(s)) {
                 std::vector<std::string> chain;
-                applyPreset(*preset, file_, s.pos, chain);
+                applyPreset(*preset, file_, s.pos, chain, presetPieces_);
                 break;
             }
             // A capability belongs in a rule or a use block (SANDBOX-004).
@@ -516,6 +571,12 @@ private:
                 continue;
             }
             if (st.kind != Stmt::Kind::assign) fail(file_, st.pos, "a file block holds assignments, as cxx.defines += [\"X\"]");
+            // A param is addressed by <family>.<name> there, as in task scope (DSL-012).
+            if (st.target.size() == 1) {
+                fail(file_, st.pos,
+                     std::format("\"{}\" is a short name, and a file block sets a param by its task-scope address <family>.<name>, as cxx.{}",
+                                 st.target[0], st.target[0]));
+            }
             b.assignments.emplace_back(joined(st.target), Piece{st.op, eval(*st.value, scope, file_), file_, st.value->pos, false, {}});
         }
     }
@@ -535,24 +596,60 @@ private:
         return GlobMatch(pattern, rel);
     }
 
-    // A per_file param's value for one source: the task's value with the
-    // matching file blocks applied in written order; nothing if none match.
-    std::optional<Value> perFileValue(const std::string& name, const Value& src, const Scope& scope) {
+    // A per_file param's value for one source: the rule's value with the
+    // matching file blocks applied in written order, which set it by its
+    // address (DSL-012); nothing if none match. A param whose use block
+    // reads task-scope values (defines = cxx.defines) gets the per-file
+    // values of those for the source: its right sides are read again with
+    // them (DSL-012, DSL-008).
+    std::optional<Value> perFileValue(const std::string& name, const std::string& address, const Value& src, const Scope& scope) {
+        if (fileBlocks_.empty()) return std::nullopt;
         const Value* base = scope.Find(name);
         if (!base) return std::nullopt;
-        TaskValue tv;
-        tv.pieces.push_back(Piece{"=", *base, t_.file, {}, /*typed=*/true, {}});
-        bool any = false;
+        static const ParamSource none;
+        auto found = sources_.find(name);
+        const ParamSource& ps = found == sources_.end() ? none : found->second;
+        bool reread = false;
         for (const auto& b : fileBlocks_) {
             if (!matches(b.pattern, src)) continue;
+            for (const auto& [n, piece] : b.assignments) reread = reread || ps.reads.contains(n);
+        }
+        TaskValue tv;
+        bool any = false;
+        if (reread) {
+            const ValueType& type = paramTypes_.at(name);
+            TaskValue fresh;
+            fresh.pieces = ps.inherited;
+            fresh.pieces.insert(fresh.pieces.end(), ps.preset.begin(), ps.preset.end());
+            if (ps.fallback) fresh.pieces.insert(fresh.pieces.begin(), Piece{"=", *ps.fallback, use_->file, {}, /*typed=*/true});
+            for (const Stmt* st : ps.block) {
+                Scope rs = readScope(*st->value, *use_, name, type, &src);
+                // An unset address that no file block sets for src gives no value.
+                if (std::string a = addressRead(*st->value, use_->scope); !a.empty() && !rs.Find(a)) continue;
+                fresh.pieces.push_back(Piece{st->op, eval(*st->value, rs, use_->file), use_->file, st->value->pos});
+            }
+            // += of a value only a file block sets appends to the default.
+            if (ps.defaulted && !fresh.pieces.empty() && fresh.pieces.front().op == "+=") {
+                fresh.pieces.insert(fresh.pieces.begin(), Piece{"=", *base, use_->file, {}, /*typed=*/true});
+            }
+            if (fresh.pieces.empty()) fresh.pieces.push_back(Piece{"=", *base, use_->file, {}, /*typed=*/true});
+            tv.pieces.push_back(Piece{"=", combine(address, fresh, type), t_.file, {}, /*typed=*/true});
+            any = true;
+        } else {
+            tv.pieces.push_back(Piece{"=", *base, t_.file, {}, /*typed=*/true});
+        }
+        // The file blocks that set its own address, unless its use block
+        // read that address and so has them already.
+        for (const auto& b : fileBlocks_) {
+            if (!matches(b.pattern, src) || ps.reads.contains(address)) continue;
             for (const auto& [n, piece] : b.assignments) {
-                if (n != name) continue;
+                if (n != address) continue;
                 tv.pieces.push_back(piece);
                 any = true;
             }
         }
         if (!any) return std::nullopt;
-        return combine(name, tv, paramTypes_.at(name));
+        return combine(address, tv, paramTypes_.at(name));
     }
 
     // For jolt inspect (ENGINE-009): each source a file block matches, with
@@ -563,13 +660,12 @@ private:
         if (fileBlocks_.empty()) return;
         std::map<std::string, const Value*> taskWide;
         for (const auto& r : out_.rule_params) {
-            for (const auto& p : r.params) taskWide.emplace(p.name, &p.value);
+            for (const auto& p : r.params) taskWide.emplace(p.name, &p.value);  // by address
         }
         std::set<std::string> seen;
-        for (const char* sources : {"sources", "cxx.sources"}) {
-            auto it = out_.values.find(sources);
-            if (it == out_.values.end() || it->second.kind != Value::Kind::list) continue;
-            for (const auto& src : it->second.items) {
+        {
+            // The sources the task's rules received (DSL-012).
+            for (const auto& src : received_) {
                 if (src.kind != Value::Kind::path || !seen.insert(src.String()).second) continue;
                 PerFileValues pf{src, {}};
                 for (const auto& name : perFile_) {
@@ -655,7 +751,7 @@ private:
             auto def = rules_(u.rule);
             if (!def) continue;  // reported when the rule runs
             for (const auto& s : def->stmt->body->stmts) {
-                if (s.kind == Stmt::Kind::param) readable.emplace(s.name, std::format("the param \"{}\" of rule.{}", s.name, def->name));
+                if (s.kind == Stmt::Kind::param) readable.emplace(Address(*def, s.name), std::format("the param \"{}\" of rule.{}", Address(*def, s.name), def->name));
             }
         }
         for (const auto& [name, where] : dd->entries) {
@@ -670,9 +766,10 @@ private:
     }
 
     // use preset.<name> (DSL-020): the values of the presets it uses, then
-    // its own, each evaluated in the preset's file; chain holds the presets
-    // being applied, for cycles.
-    void applyPreset(const std::string& name, const std::string& file, Pos pos, std::vector<std::string>& chain) {
+    // its own, each evaluated in the preset's file, added to into by
+    // task-scope address; chain holds the presets being applied, for cycles.
+    void applyPreset(const std::string& name, const std::string& file, Pos pos, std::vector<std::string>& chain,
+                     std::map<std::string, std::vector<Piece>>& into) {
         if (std::find(chain.begin(), chain.end(), name) != chain.end()) {
             std::string cycle;
             for (const auto& n : chain) cycle += std::format("\"{}\" -> ", n);
@@ -686,20 +783,19 @@ private:
         c.direct = nullptr;  // a preset reads no task by name
         for (const auto& s : p->stmt->body->stmts) {
             if (auto inner = UsedPreset(s)) {
-                applyPreset(*inner, p->file, s.pos, chain);
+                applyPreset(*inner, p->file, s.pos, chain, into);
                 continue;
             }
             auto r = Evaluate(*s.value, Scope(), c);
             if (auto* err = std::get_if<EvalError>(&r)) throw Fail{*err};
-            presetPieces_[joined(s.target)].push_back(
-                Piece{s.op, std::get<Value>(r), p->file, s.value->pos, false, ValueOrigin{"preset", name, p->file, s.pos, false}});
+            into[joined(s.target)].push_back(Piece{s.op, std::get<Value>(r), p->file, s.value->pos, false, ValueOrigin{"preset", name, p->file, s.pos, false}});
         }
         chain.pop_back();
     }
 
     // ---- rules
 
-    // The names of the params a rule declares.
+    // The short names of the params a rule declares (DSL-008).
     static std::set<std::string> paramNames(const RuleDef& def) {
         std::set<std::string> out;
         for (const auto& s : def.stmt->body->stmts) {
@@ -708,33 +804,226 @@ private:
         return out;
     }
 
-    // The param an assignment in a use rule.<name> block sets: a name without
-    // a dot sets the rule's <prefix>.<name>, where <prefix> is the first part
-    // of the rule's name, unless the rule declares the name itself; one it
-    // declares neither way stays as written, for the error naming it (DSL-008).
-    static std::string useBlockName(const Stmt& s, const RuleDef& def, const std::set<std::string>& params) {
+    // The param an assignment in a use rule.<name> block sets, by its short
+    // name (DSL-008); one the rule doesn't declare is an error naming it.
+    std::string useBlockName(const Stmt& s, const Use& u, const RuleDef& def, const std::set<std::string>& params) const {
         std::string name = joined(s.target);
-        if (s.target.size() != 1 || params.contains(name)) return name;
-        std::string prefixed = def.name.substr(0, def.name.find('.')) + "." + name;
-        return params.contains(prefixed) ? prefixed : name;
+        if (s.target.size() == 1 && params.contains(name)) return name;
+        if (s.target.size() == 2 && s.target[0] == def.family && params.contains(s.target[1])) {
+            fail(u.file, s.pos,
+                 std::format("a use block names the params of rule.{} by their short names: {}, not {}", def.name, s.target[1], name));
+        }
+        fail(u.file, s.pos, std::format("the rule \"{}\" used by the task \"{}\" declares no param \"{}\"", def.name, t_.name, name));
     }
 
-    // A name the task assigns, also in a use block, that no rule it uses
-    // declares is an error naming it and its location (DSL-008). It is
-    // reported before any rule runs, so that a rule missing a value doesn't
-    // hide it, as when a short name is set outside a use block.
+    // The dotted names an expression reads, with their leading parts.
+    static void dottedNames(const Expr& e, std::set<std::string>& out) {
+        if (std::string d = dottedName(e); !d.empty()) out.insert(d);
+        for (const auto& a : e.args) {
+            if (a) dottedNames(*a, out);
+        }
+        for (const auto& p : e.parts) {
+            if (p.expr) dottedNames(*p.expr, out);
+        }
+        for (const auto& en : e.entries) {
+            if (en.value) dottedNames(*en.value, out);
+        }
+    }
+
+    // The task-scope values the right side of a use block's assignment reads
+    // by their addresses, as cxx.defines (DSL-008): dotted names the task
+    // assigns or earlier rules provided, and that the use line's scope
+    // doesn't name.
+    std::set<std::string> taskScopeReads(const Expr& e, const Scope& scope) const {
+        std::set<std::string> names, out;
+        dottedNames(e, names);
+        for (const auto& n : names) {
+            if (n.find('.') != std::string::npos && values_.contains(n) && !scope.Find(n)) out.insert(n);
+        }
+        return out;
+    }
+
+    // The address a right side reads when it is just a dotted name, as
+    // cxx.defines, that the use line's scope, the configuration and the
+    // task's direct dependencies don't name; "" otherwise (DSL-008).
+    std::string addressRead(const Expr& rhs, const Scope& scope) const {
+        std::string d = dottedName(rhs);
+        return taskScopeName(d, scope) ? d : std::string();
+    }
+
+    // Whether a dotted name read on a right side names task scope: the use
+    // line's scope, the configuration and the task's direct dependencies
+    // don't name it (DSL-008).
+    bool taskScopeName(const std::string& d, const Scope& scope) const {
+        if (d.find('.') == std::string::npos || d.starts_with("config.") || scope.Find(d) || scope.Find(d.substr(0, d.find('.')))) return false;
+        if (const DirectDeps* dd = ctx_.direct) {
+            for (const auto& [task, arts] : dd->artifacts) {
+                if (d == task || d.starts_with(task + ".")) return false;
+            }
+        }
+        return true;
+    }
+
+    // The whole dotted names an expression reads, as cxx.defines, with
+    // where each is read; not their leading parts.
+    static void wholeDottedNames(const Expr& e, std::vector<std::pair<std::string, Pos>>& out) {
+        if (std::string d = dottedName(e); !d.empty()) {
+            out.emplace_back(d, e.pos);
+            return;
+        }
+        for (const auto& a : e.args) {
+            if (a) wholeDottedNames(*a, out);
+        }
+        for (const auto& p : e.parts) {
+            if (p.expr) wholeDottedNames(*p.expr, out);
+        }
+        for (const auto& en : e.entries) {
+            if (en.value) wholeDottedNames(*en.value, out);
+        }
+    }
+
+    // Reading a task-scope address that no rule the task uses declares, and
+    // that the task, its file blocks and the rules before this one don't
+    // set, is an error naming it and where it is read (DSL-008). A name
+    // whose leading parts are such an address reads a field of its value.
+    void undeclaredReads(const Expr& rhs, const Use& u) const {
+        std::vector<std::pair<std::string, Pos>> names;
+        wholeDottedNames(rhs, names);
+        for (const auto& [d, pos] : names) {
+            if (!taskScopeName(d, u.scope)) continue;
+            bool known = false;
+            for (std::size_t dot = d.find('.'); !known && dot != std::string::npos; dot = d.find('.', dot + 1)) {
+                known = knownAddress(d.substr(0, d.find('.', dot + 1)));
+            }
+            if (!known) fail(u.file, pos, std::format("no rule used by the task \"{}\" declares \"{}\"", t_.name, d));
+        }
+    }
+
+    // Whether a rule the task uses declares an address, or the task, a file
+    // block of it or an earlier rule sets it.
+    bool knownAddress(const std::string& address) const {
+        if (declaredAddresses_.contains(address) || values_.contains(address)) return true;
+        for (const auto& b : fileBlocks_) {
+            for (const auto& [n, piece] : b.assignments) {
+                if (n == address) return true;
+            }
+        }
+        return false;
+    }
+
+    // The default of the param name of the rule running now, which an unset
+    // address read inside an expression reads as; without one, the rule
+    // needs a value (DSL-008).
+    Value receivingDefault(const std::string& name) {
+        for (const auto& s : def_->stmt->body->stmts) {
+            if (s.kind != Stmt::Kind::param || s.name != name) continue;
+            if (!s.value) break;
+            auto ty = TypeFromAst(s.type, def_->file);
+            if (auto* e = std::get_if<EvalError>(&ty)) throw Fail{*e};
+            return eval(*s.value, Scope(), def_->file, std::get<ValueType>(ty));
+        }
+        fail(use_->file, use_->stmt->pos,
+             std::format("the rule \"{}\" needs a value for \"{}\", which the task \"{}\" doesn't set", def_->name, Address(*def_, name), t_.name));
+    }
+
+    // Whether the task never sets a task-scope value, and no rule provided it.
+    bool unset(const std::string& address) const {
+        auto it = values_.find(address);
+        return it == values_.end() || it->second.pieces.empty();
+    }
+
+    // The final value of a task value of a type, or as written if its type
+    // isn't known: then = replaces and += appends to a list.
+    Value combineAs(const std::string& name, const TaskValue& tv, const std::optional<ValueType>& t) {
+        if (t) return combine(name, tv, *t);
+        std::optional<Value> v;
+        for (const auto& p : tv.pieces) {
+            if (p.op == "=" || !v) {
+                v = p.value;
+            } else {
+                if (v->kind != Value::Kind::list || p.value.kind != Value::Kind::list) {
+                    fail(p.file, p.pos, std::format("\"+=\" adds to a list, and \"{}\" isn't one", name));
+                }
+                for (const auto& item : p.value.items) v->items.push_back(item);
+            }
+        }
+        return *v;
+    }
+
+    // The scope of the right side of a use block's assignment: the use
+    // line's, with the task-scope values it reads by their addresses
+    // (DSL-008), and with src, those values for that source (DSL-012). A
+    // value is of the type of the params at its address, or, if no rule the
+    // task uses declares it and the right side is just its address, of the
+    // param it is assigned to. Inside an expression, an address a rule the
+    // task uses declares and nothing sets reads as the default of the param
+    // receiving it (DSL-008).
+    Scope readScope(const Expr& rhs, const Use& u, const std::string& receiver, const std::optional<ValueType>& receiving,
+                    const Value* src = nullptr) {
+        Scope out(&u.scope);
+        const std::string whole = dottedName(rhs);
+        std::set<std::string> names = taskScopeReads(rhs, u.scope);
+        if (std::string a = addressRead(rhs, u.scope); !a.empty()) names.insert(a);
+        std::vector<std::pair<std::string, Pos>> reads;
+        wholeDottedNames(rhs, reads);
+        for (const auto& [d, pos] : reads) {
+            if (declaredAddresses_.contains(d) && taskScopeName(d, u.scope)) names.insert(d);
+        }
+        for (const auto& name : names) {
+            TaskValue tv;
+            if (auto it = values_.find(name); it != values_.end()) tv = it->second;
+            if (src) {
+                for (const auto& b : fileBlocks_) {
+                    if (!matches(b.pattern, *src)) continue;
+                    for (const auto& [n, piece] : b.assignments) {
+                        if (n == name) tv.pieces.push_back(piece);
+                    }
+                }
+            }
+            if (tv.pieces.empty()) {
+                // A bare read gives no value, which its callers handle.
+                if (name != whole && declaredAddresses_.contains(name)) out.Set(name, receivingDefault(receiver));
+                continue;
+            }
+            std::optional<ValueType> type;
+            if (auto it = addressTypes_.find(name); it != addressTypes_.end()) type = it->second;
+            else if (name == whole) type = receiving;
+            out.Set(name, combineAs(name, tv, type));
+        }
+        return out;
+    }
+
+    // A name the task assigns in task scope that isn't the address
+    // <family>.<name> of a param of a rule it uses, or a name a use block
+    // sets that its rule doesn't declare, is an error naming it and its
+    // location (DSL-008). It is reported before any rule runs, so that a
+    // rule missing a value doesn't hide it, as when a short name is set
+    // outside a use block.
     void undeclaredNames() {
         std::set<std::string> declared;
         std::vector<std::pair<const Use*, std::optional<RuleDef>>> defs;
         for (const auto& u : uses_) {
             auto def = rules_(u.rule);
             if (!def) return;  // reported when the rule runs
-            auto params = paramNames(*def);
-            declared.insert(params.begin(), params.end());
+            for (const auto& s : def->stmt->body->stmts) {
+                if (s.kind != Stmt::Kind::param) continue;
+                declared.insert(Address(*def, s.name));
+                declaredAddresses_.insert(Address(*def, s.name));
+                auto ty = TypeFromAst(s.type, def->file);  // an error is reported when the rule runs
+                if (auto* t = std::get_if<ValueType>(&ty)) addressTypes_.try_emplace(Address(*def, s.name), *t);
+            }
             defs.emplace_back(&u, std::move(def));
         }
+        // A task-scope name a use block's right side reads counts as declared.
+        for (const auto& u : uses_) {
+            if (!u.stmt->body) continue;
+            for (const auto& s : u.stmt->body->stmts) {
+                if (s.kind != Stmt::Kind::assign) continue;
+                for (const auto& n : taskScopeReads(*s.value, u.scope)) readNames_.insert(n);
+            }
+        }
         for (const auto& [name, v] : values_) {
-            if (v.from_task && !declared.contains(name)) {
+            if (v.from_task && !declared.contains(name) && !readNames_.contains(name)) {
                 fail(v.first_file, v.first, std::format("no rule used by the task \"{}\" declares \"{}\"", t_.name, name));
             }
         }
@@ -742,9 +1031,7 @@ private:
             if (!u->stmt->body) continue;
             const auto params = paramNames(*def);
             for (const auto& s : u->stmt->body->stmts) {
-                if (s.kind != Stmt::Kind::assign) continue;  // reported when the rule runs
-                std::string name = useBlockName(s, *def, params);
-                if (!declared.contains(name)) fail(u->file, s.pos, std::format("no rule used by the task \"{}\" declares \"{}\"", t_.name, name));
+                if (s.kind == Stmt::Kind::assign) useBlockName(s, *u, *def, params);  // others are reported when the rule runs
             }
         }
     }
@@ -756,68 +1043,153 @@ private:
 
         paramTypes_.clear();
         perFileHere_.clear();
-        // The values for this rule only: the task's, plus its use block (DSL-008).
-        std::map<std::string, TaskValue> local = values_;
+        blockPos_.clear();
+        use_ = &u;
+        def_ = &*def;
+        sources_.clear();
+        const std::set<std::string> params = paramNames(*def);
+        std::map<std::string, ValueType> types;  // of its params, by short name
         RuleRun run{*def, {}, {}, {}, {}};
+        RuleParams inspected{def->name, {}};  // for jolt inspect (ENGINE-009)
+        for (const auto& s : def->stmt->body->stmts) {
+            if (s.kind != Stmt::Kind::param) continue;
+            auto ty = TypeFromAst(s.type, def->file);
+            if (auto* e = std::get_if<EvalError>(&ty)) throw Fail{*e};
+            types.emplace(s.name, std::get<ValueType>(ty));
+        }
+        // inherit none, or inherit [names]: the params whose task-scope
+        // values the use block inherits; every one without it (DSL-008).
+        std::optional<std::set<std::string>> inherits;
+        Pos inheritPos;
         if (u.stmt->body) {
-            const std::set<std::string> params = paramNames(*def);
             for (const auto& s : u.stmt->body->stmts) {
+                if (s.kind != Stmt::Kind::inherit) continue;
+                if (inherits) {
+                    fail(u.file, s.pos,
+                         std::format("a use block has one inherit statement, and this one follows the one at {}:{}", u.file, inheritPos.line));
+                }
+                inheritPos = s.pos;
+                inherits.emplace();
+                for (const auto& n : s.names.value_or(std::vector<std::string>{})) {
+                    if (!params.contains(n)) {
+                        fail(u.file, s.pos, std::format("inherit names \"{}\", which the rule \"rule.{}\" doesn't declare", n, def->name));
+                    }
+                    inherits->insert(n);
+                }
+            }
+        }
+        // The values for this rule only, by short name: the task-scope
+        // values at its params' addresses that it inherits, which include
+        // what earlier rules provided, plus its use block (DSL-008).
+        std::map<std::string, TaskValue> local;
+        for (const auto& p : params) {
+            if (inherits && !inherits->contains(p)) continue;
+            if (auto it = values_.find(Address(*def, p)); it != values_.end()) {
+                local[p] = it->second;
+                sources_[p].inherited = it->second.pieces;
+            }
+        }
+        // use preset.<name> in the block: the preset's values at the
+        // task-scope addresses of this rule's params, as if written
+        // first in the block, in the order of its use preset lines; values of
+        // other addresses are ignored, and task scope is unchanged (DSL-020).
+        if (u.stmt->body) {
+            std::map<std::string, std::vector<Piece>> presets;
+            for (const auto& s : u.stmt->body->stmts) {
+                if (auto preset = UsedPreset(s)) {
+                    std::vector<std::string> chain;
+                    applyPreset(*preset, u.file, s.pos, chain, presets);
+                }
+            }
+            for (const auto& p : params) {
+                auto it = presets.find(Address(*def, p));
+                if (it == presets.end()) continue;
+                for (const auto& piece : it->second) local[p].pieces.push_back(piece);
+                sources_[p].preset = it->second;
+            }
+        }
+        if (u.stmt->body) {
+            for (const auto& s : u.stmt->body->stmts) {
+                if (s.kind == Stmt::Kind::inherit || UsedPreset(s)) continue;
                 // use caps.<name>: the capability for this rule's jobs only (SANDBOX-004).
                 if (UsesCapability(s)) {
                     capability(s, u.file, run);
                     continue;
                 }
-                if (s.kind != Stmt::Kind::assign) fail(u.file, s.pos, "a use block holds only assignments, as defines += [\"X\"]");
-                std::string name = useBlockName(s, *def, params);
-                local[name].pieces.push_back(
-                    Piece{s.op, eval(*s.value, u.scope, u.file), u.file, s.value->pos, false, ValueOrigin{"use_block", {}, u.file, s.pos, false}});
-                values_[name];  // known to the task, so a typo is still reported if no rule declares it
-                if (!values_[name].from_task) {
-                    values_[name].first = s.pos;
-                    values_[name].first_file = u.file;
-                    values_[name].from_task = true;
-                    values_[name].pieces.clear();
+                if (s.kind != Stmt::Kind::assign) {
+                    fail(u.file, s.pos, "a use block holds only assignments, use preset and use caps lines, as defines += [\"X\"]");
                 }
+                std::string name = useBlockName(s, u, *def, params);
+                // Its right side reads the task body, task-scope values
+                // of any family included (DSL-008).
+                undeclaredReads(*s.value, u);
+                auto& src = sources_[name];
+                src.block.push_back(&s);
+                for (const auto& n : taskScopeReads(*s.value, u.scope)) src.reads.insert(n);
+                // An address the task never sets gives no value, so the
+                // param keeps what it inherited, or its default; a file
+                // block may still set it for some sources (DSL-008, DSL-012).
+                if (std::string address = addressRead(*s.value, u.scope); !address.empty()) {
+                    src.reads.insert(address);
+                    if (unset(address)) continue;
+                }
+                local[name].pieces.push_back(Piece{s.op, eval(*s.value, readScope(*s.value, u, name, types.at(name)), u.file), u.file, s.value->pos, false,
+                                                 ValueOrigin{"use_block", {}, u.file, s.pos, false}});
+                blockPos_.try_emplace(name, u.file, s.pos);
             }
         }
+        // A param only a preset of the block sets is found where the preset sets it.
+        for (const auto& [p, ps] : sources_) {
+            if (!ps.preset.empty()) blockPos_.try_emplace(p, ps.preset.front().file, ps.preset.front().pos);
+        }
 
-        // The rule's params, filled by name.
+        // The rule's params, filled by short name; their task-scope address
+        // is <family>.<name> (DSL-008).
         Scope scope;
-        std::vector<std::string> declaredHere;
-        RuleParams params{def->name, {}};
         for (const auto& s : def->stmt->body->stmts) {
             if (s.kind != Stmt::Kind::param) continue;
-            auto ty = TypeFromAst(s.type, def->file);
-            if (auto* e = std::get_if<EvalError>(&ty)) throw Fail{*e};
-            ValueType type = std::get<ValueType>(ty);
-            if (auto it = declared.find(s.name); it != declared.end() && it->second.first.String() != type.String()) {
+            const ValueType& type = types.at(s.name);
+            const std::string address = Address(*def, s.name);
+            if (auto it = declared.find(address); it != declared.end() && it->second.first.String() != type.String()) {
                 fail(def->file, s.pos,
-                     std::format("the rules \"{}\" and \"{}\" both declare \"{}\", as {} and {}", it->second.second, def->name, s.name,
+                     std::format("the rules \"{}\" and \"{}\" both declare \"{}\", as {} and {}", it->second.second, def->name, address,
                                  it->second.first.String(), type.String()));
             }
-            declared.emplace(s.name, std::pair{type, def->name});
+            declared.emplace(address, std::pair{type, def->name});
             paramTypes_[s.name] = type;
             Value v;
             ValueOrigin origin{"default", {}, def->file, s.pos, false};
             auto it = local.find(s.name);
             if (it != local.end() && !it->second.pieces.empty()) {
-                v = combine(s.name, it->second, type);
-                origin = originOf(it->second);
+                // += in the use block with nothing inherited appends to the
+                // param's default (DSL-008).
+                TaskValue tv = it->second;
+                auto& ps = sources_[s.name];
+                if (ps.inherited.empty() && tv.pieces.front().op == "+=" && s.value) {
+                    ps.fallback = eval(*s.value, scope, def->file, type);
+                    tv.pieces.insert(tv.pieces.begin(), Piece{"=", *ps.fallback, def->file, s.value->pos, /*typed=*/true, ValueOrigin{"default", {}, def->file, s.pos, false}});
+                }
+                v = combine(address, tv, type);
+                origin = originOf(tv);
             } else if (s.value) {
                 v = eval(*s.value, scope, def->file, type);
+                sources_[s.name].defaulted = true;
             } else {
-                fail(u.file, u.stmt->pos, std::format("the rule \"{}\" needs a value for \"{}\", which the task \"{}\" doesn't set", def->name, s.name, t_.name));
+                fail(u.file, u.stmt->pos, std::format("the rule \"{}\" needs a value for \"{}\", which the task \"{}\" doesn't set", def->name, address, t_.name));
             }
-            params.params.push_back(RuleParamValue{s.name, v, std::move(origin)});
+            if (s.name == "sources" && v.kind == Value::Kind::list) received_.insert(received_.end(), v.items.begin(), v.items.end());
+            // By its task-scope address (ENGINE-009, DSL-008).
+            inspected.params.push_back(RuleParamValue{address, v, std::move(origin)});
             scope.Set(s.name, std::move(v));
             if (s.allowed) scope.SetAllowed(s.name, eval(*s.allowed, Scope(), def->file, ValueType::ListOf(type)).items);
-            declaredHere.push_back(s.name);
             if (s.per_file) {
-                perFile_.insert(s.name);
-                perFileHere_.insert(s.name);
+                perFile_.insert(address);
+                perFileHere_.emplace(s.name, address);
+                // The values its use block reads vary per file into it (DSL-012).
+                for (const auto& n : sources_[s.name].reads) perFile_.insert(n);
             }
         }
-        out_.rule_params.push_back(std::move(params));
+        out_.rule_params.push_back(std::move(inspected));
         scope.Set("out", Value::Placeholder("out"));
         scope.Set("cpus", Value::Placeholder("cpus"));
         scope.Set("deps", deps_);
@@ -893,6 +1265,7 @@ private:
         if (std::string param = paramOf("tags"); param != "tags") {
             if (auto v = values_.find(param); v != values_.end()) tagsGiven = v->second.from_task;
         }
+        if (blockPos_.contains("tags")) tagsGiven = true;  // set in its use block (DSL-008)
         const std::string taskDir = fs::path(t_.file).parent_path().generic_string();
         auto checked = oci::CheckBuild(fields, t_.name, taskDir, config_->attrs.at("os").Plain() + "/" + config_->attrs.at("arch").Plain(), tagsGiven, wf, paramOf);
         if (auto* e = std::get_if<oci::FieldError>(&checked)) failAt(e->field, e->message);
@@ -963,7 +1336,10 @@ private:
                 scope.Set(s.name, Value::Placeholder("tool:" + s.name));
                 break;
             }
+            case Stmt::Kind::inherit:
+                fail(file, s.pos, "\"inherit\" belongs in a use block of a task");
             case Stmt::Kind::use: {
+                if (!s.result.empty()) fail(file, s.pos, std::format("\"{} = use ...\" is not supported yet", s.result));
                 if (UsesCapability(s)) {
                     capability(s, file, run);
                     break;
@@ -987,8 +1363,8 @@ private:
                     // A job for a source gets the per-file values of the
                     // file blocks that match it (DSL-012).
                     if (item.kind == Value::Kind::path) {
-                        for (const auto& p : perFileHere_) {
-                            if (auto v = perFileValue(p, item, scope)) inner.Set(p, std::move(*v));
+                        for (const auto& [p, address] : perFileHere_) {
+                            if (auto v = perFileValue(p, address, item, scope)) inner.Set(p, std::move(*v));
                         }
                     }
                     ruleBody(s.body->stmts, inner, run);
@@ -1312,15 +1688,20 @@ private:
         // An http job's values, and a cmake.configure job's generator, are
         // checked where the task sets them, if it sets them through the
         // rule's params (DOWNLOAD-001, CMAKE-001).
+        // A param is named by its task-scope address (DSL-008), and found
+        // where the use block sets it, or else where the task does.
         auto paramOf = [&](const std::string& field) {
             auto p = fieldParam.find(field);
-            return p == fieldParam.end() ? field : p->second;
+            return p == fieldParam.end() ? field : Address(run.def, p->second);
         };
         auto failAt = [&](const std::string& name, const std::string& message) {
             std::string at = file;
             Pos pos = fieldPos.contains(name) ? fieldPos.at(name) : s.pos;
             if (auto p = fieldParam.find(name); p != fieldParam.end()) {
-                if (auto v = values_.find(p->second); v != values_.end() && v->second.from_task) {
+                if (auto b = blockPos_.find(p->second); b != blockPos_.end()) {
+                    at = b->second.first;
+                    pos = b->second.second;
+                } else if (auto v = values_.find(Address(run.def, p->second)); v != values_.end() && v->second.from_task) {
                     at = v->second.first_file;
                     pos = v->second.first;
                 }
@@ -1361,8 +1742,10 @@ private:
                 if (h.kind == Value::Kind::path) ctx.candidate_headers.push_back(h);
             }
         };
-        // The task's headers: cxx.headers for the builtin C/C++ rules (CXX-002, DSL-008).
-        for (const char* headers : {"headers", "cxx.headers"}) addHeaders(scope.Find(headers));
+        // The task's headers list (IDENT-002): the param headers of the rule
+        // that declares the compile, cxx.headers for the builtin C/C++ rules
+        // (CXX-002, DSL-008), and so for a workspace rule over the primitives.
+        addHeaders(scope.Find("headers"));
         for (const auto& [art, fieldsOf] : deps_.entries) {
             if (art != "headers") continue;
             for (const auto& [name, v] : fieldsOf.entries) {
@@ -1519,13 +1902,13 @@ private:
         return c;
     }
 
-    // provides <name> += <list> (DSL-008).
+    // provides <name> += <list> (DSL-008): a short name is the task-scope
+    // value <family>.<name> of the rule's own family.
     void provides(const Stmt& s, const Scope& scope, RuleRun& run) {
         auto r = Evaluate(*s.value, scope, ruleContext(run));
         if (auto* err = std::get_if<EvalError>(&r)) throw Fail{*err};
-        auto& tv = values_[s.name];
-        tv.pieces.push_back(
-            Piece{s.op, std::get<Value>(r), run.def.file, s.value->pos, /*typed=*/true, ValueOrigin{"provided", run.def.name, run.def.file, s.pos, false}});
+        auto& tv = values_[s.name.find('.') == std::string::npos ? Address(run.def, s.name) : s.name];
+        tv.pieces.push_back(Piece{s.op, std::get<Value>(r), run.def.file, s.value->pos, /*typed=*/true, ValueOrigin{"provided", run.def.name, run.def.file, s.pos, false}});
     }
 };
 

@@ -324,3 +324,22 @@ TEST_F(PresetTest, DSL020_APresetInAUseBlockAppliesToEachSourcesPerFileValue) {
     EXPECT_EQ(strings(compileField(r, "jolt.lib@linux-amd64-gcc", "a.cpp", "defines")), (std::vector<std::string>{"P", "T", "F"}));
     EXPECT_EQ(strings(compileField(r, "jolt.lib@linux-amd64-gcc", "b.cpp", "defines")), (std::vector<std::string>{"P", "T"}));
 }
+
+// A param declared with from <address> takes a block preset's value at that
+// address, not at <family>.<name> of its rule (DSL-020, DSL-008).
+TEST_F(PresetTest, DSL020_APresetInAUseBlockFillsAParamFromItsDeclaredAddress) {
+    write("rules/tidy.rules", "rule tidy.run {\n  param defines: list<string> from cxx.defines = []\n"
+                              "  job {\n    outputs = [\"tidy.txt\"]\n    run     = [\"tidy\"] + defines\n  }\n}\n");
+    write("jolt.build", "preset p {\n  cxx.defines  = [\"P\"]\n  tidy.defines = [\"Q\"]\n}\n\n"
+                        "task t {\n  use rule.tidy.run {\n    use preset.p\n  }\n}\n");
+    auto r = evaluate({"t"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    std::vector<std::string> run;
+    for (const auto& i : r.instances) {
+        for (const auto& j : i.jobs) {
+            if (j.rule != "tidy.run") continue;
+            for (const auto& a : j.run) run.push_back(a.Plain());
+        }
+    }
+    EXPECT_EQ(run, (std::vector<std::string>{"tidy", "P"}));
+}

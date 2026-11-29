@@ -584,31 +584,96 @@ TEST_F(RulesTest, DSL008_S42_AnAddressOfOnePartIsAnError) {
     for (const auto& i : r.instances) EXPECT_TRUE(i.fingerprints.empty()) << i.name;  // no job ran
 }
 
-TEST_F(RulesTest, DSL008_S46_ReadingAnAddressTheTaskNeverSetsGivesTheReceivingParamItsDefault) {
-    write("build/rules/tidy.rules", R"(rule tidy.run {
+namespace {
+
+// A rule of the family tidy whose defines have a default.
+const char* tidyDefault = R"(rule tidy.run {
   param defines: list<string> = ["TIDY"]
   job {
     outputs = ["tidy.txt"]
     run     = ["tidy"] + defines
   }
 }
-)");
-    write("net/jolt.build", "task net {\n  use rule.tidy.run { defines = cxx.defines }\n}\n");
+)";
+
+// The arguments of the task's job of rule.tidy.run.
+std::string tidyArgs(const SessionResult& r, const std::string& instance) {
+    for (const auto& i : r.instances) {
+        if (i.name != instance) continue;
+        for (const auto& j : i.jobs) {
+            if (j.rule != "tidy.run") continue;
+            std::string s;
+            for (const auto& a : j.run) s += (s.empty() ? "" : " ") + a.String();
+            return s;
+        }
+    }
+    return "(no tidy job)";
+}
+
+}  // namespace
+
+// rule.cxx.library declares cxx.defines, and the task never sets it.
+TEST_F(RulesTest, DSL008_S46_ReadingAnAddressTheTaskNeverSetsGivesTheReceivingParamItsDefault) {
+    write("build/rules/tidy.rules", tidyDefault);
+    write("net/a.cpp", "");
+    write("net/jolt.build", "task net {\n  cxx.sources = [\"a.cpp\"]\n  use rule.cxx.library\n  use rule.tidy.run { defines = cxx.defines }\n}\n");
     auto r = run({"net"});
     ASSERT_EQ(r.exit_code, 0) << errors(r);
-    auto* net = instance(r, "net@linux-amd64-gcc");
-    ASSERT_TRUE(net);
-    ASSERT_EQ(net->jobs.size(), 1u);
-    EXPECT_EQ(args(net->jobs[0]), "\"tidy\" \"TIDY\"");
+    EXPECT_EQ(tidyArgs(r, "net@linux-amd64-gcc"), "\"tidy\" \"TIDY\"");
+}
+
+// A bare read of an unset declared address leaves the param what it
+// inherited (DSL-008).
+TEST_F(RulesTest, DSL008_ReadingAnUnsetAddressKeepsWhatTheParamInherited) {
+    write("build/rules/tidy.rules", tidyDefault);
+    write("net/a.cpp", "");
+    write("net/jolt.build", "task net {\n  cxx.sources  = [\"a.cpp\"]\n  tidy.defines = [\"T\"]\n  use rule.cxx.library\n"
+                            "  use rule.tidy.run { defines = cxx.defines }\n}\n");
+    auto r = run({"net"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    EXPECT_EQ(tidyArgs(r, "net@linux-amd64-gcc"), "\"tidy\" \"T\"");
 }
 
 // Without a default, the rule needs a value (DSL-008).
 TEST_F(RulesTest, DSL008_ReadingAnUnsetAddressIntoAParamWithoutADefaultNeedsAValue) {
     write("build/rules/tidy.rules", tidyRun);
-    write("net/jolt.build", "task net {\n  use rule.tidy.run { sources = cxx.sources }\n}\n");
+    write("net/jolt.build", "task net {\n  use rule.tidy.run { sources = cxx.sources }\n  use rule.cxx.library\n}\n");
     auto r = run({"net"});
     EXPECT_EQ(r.exit_code, 1);
     EXPECT_NE(errors(r).find("needs a value for \"tidy.sources\""), std::string::npos) << errors(r);
+}
+
+TEST_F(RulesTest, DSL008_S48_AnUnsetAddressInsideAnExpressionReadsAsTheReceivingParamsDefault) {
+    write("build/rules/tidy.rules", tidyDefault);
+    write("net/a.cpp", "");
+    write("net/jolt.build", "task net {\n  cxx.sources = [\"a.cpp\"]\n  use rule.cxx.library\n"
+                            "  use rule.tidy.run { defines = cxx.defines + [\"X\"] }\n}\n");
+    auto r = run({"net"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    EXPECT_EQ(tidyArgs(r, "net@linux-amd64-gcc"), "\"tidy\" \"TIDY\" \"X\"");
+}
+
+// Inside an expression, with no default, the rule needs a value (DSL-008).
+TEST_F(RulesTest, DSL008_AnUnsetAddressInsideAnExpressionWithoutADefaultNeedsAValue) {
+    write("build/rules/tidy.rules", tidyRun);
+    write("net/jolt.build", "task net {\n  use rule.tidy.run { sources = cxx.sources + [\"a.cpp\"] }\n  use rule.cxx.library\n}\n");
+    auto r = run({"net"});
+    EXPECT_EQ(r.exit_code, 1);
+    EXPECT_NE(errors(r).find("needs a value for \"tidy.sources\""), std::string::npos) << errors(r);
+}
+
+TEST_F(RulesTest, DSL008_S49_ReadingAnAddressNoUsedRuleDeclaresIsAnError) {
+    write("build/rules/tidy.rules", tidyDefault);
+    write("net/a.cpp", "");
+    for (const std::string rhs : {"cxx.defins", "cxx.defins + [\"X\"]"}) {
+        write("net/jolt.build", "task net {\n  cxx.sources = [\"a.cpp\"]\n  use rule.tidy.run {\n    defines = " + rhs +
+                                    "\n  }\n  use rule.cxx.library\n}\n");
+        auto r = run({"net"});
+        EXPECT_EQ(r.exit_code, 1) << rhs;
+        EXPECT_NE(errors(r).find("net/jolt.build:4:"), std::string::npos) << rhs << ": " << errors(r);
+        EXPECT_NE(errors(r).find("\"cxx.defins\""), std::string::npos) << rhs << ": " << errors(r);
+        EXPECT_EQ(errors(r).find("unknown name"), std::string::npos) << rhs << ": " << errors(r);
+    }
 }
 
 TEST_F(RulesTest, DSL008_S47_TwoInheritStatementsInOneUseBlockAreAnError) {
