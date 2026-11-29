@@ -60,7 +60,8 @@ nix-shell --run "artifacts/jolt/bin/jolt build jolt.verify:filter='DSL001*'"
 
 `jolt.verify` runs the test program with `rule.googletest.run` (CXX-007)
 in a job's sandbox, and leaves its JUnit report in
-`.jolt/out/linux-amd64-gcc/jolt.verify/report/jolt.tests.xml`. The tests use
+`.jolt/out/linux-amd64-gcc/jolt.verify/report/jolt.tests.xml` (with a
+filter, in `jolt.verify_filter_DSL001%2A/` and so on). The tests use
 nothing of the machine but the host programs its `googletest.hosts` lists
 (defined in `rules/jolt.rules` and builtin): `sh`, `nix-store`, which reads
 the Nix store's database read-only, and cmake, ninja, make, meson and
