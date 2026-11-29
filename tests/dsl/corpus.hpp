@@ -11,10 +11,9 @@ struct Snippet {
 inline const Snippet snippets[] = {
     {"jolt.workspace", R"(workspace { default_config = linux-amd64-gcc }
 config linux-amd64-gcc {
-  os                = "linux"
-  arch              = "amd64"
-  toolchain         = "gcc"
-  toolchain.version = "14"
+  os        = "linux"
+  arch      = "amd64"
+  toolchain = "gcc14"
 }
 config cortex-m4-gcc {
   os        = "none"
@@ -26,6 +25,12 @@ config cortex-m4-gcc {
     arch = "amd64"
   }
 }
+)"},
+    {"rules/toolchains.rules", R"(toolchain gcc14 : gcc { version = "14" }
+toolchain gcc13 : gcc { version = "13" }
+toolchain go123 : go { version = "1.23" }
+toolchain poky : gcc { task = poky-sdk }
+toolchain gcc13x : gcc13 { cxx = "/opt/gcc-13/bin/g++" }
 )"},
     {"jolt.workspace", R"(workspace {
   default_config = linux-amd64-gcc

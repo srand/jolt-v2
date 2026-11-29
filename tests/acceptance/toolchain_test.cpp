@@ -119,23 +119,25 @@ protected:
         fs::remove_all(ws.parent_path(), ec);
     }
 
-    void workspace(const std::string& toolchain) {
+    // The configuration yocto-arm64 names the toolchain poky, of the given
+    // kind, which the task poky-sdk provides (DSL-023).
+    void workspace(const std::string& kind) {
         write("jolt.workspace", R"(workspace {
   default_config = yocto-arm64
   rules          = "rules"
 }
 
 config yocto-arm64 {
-  os             = "linux"
-  arch           = "arm64"
-  toolchain      = ")" + toolchain + R"("
-  toolchain.task = "poky-sdk"
+  os        = "linux"
+  arch      = "arm64"
+  toolchain = "poky"
   exec {
     os   = "linux"
     arch = "amd64"
   }
 }
 )");
+        write("rules/toolchains.rules", "toolchain poky : " + kind + " { task = poky-sdk }\n");
     }
     void write(const std::string& rel, const std::string& text) {
         fs::create_directories((ws / rel).parent_path());
@@ -264,8 +266,29 @@ TEST_F(ToolchainTest, DSL016_S08_AToolchainOfTheWrongKindIsAnError) {
     std::string e = errors(r);
     EXPECT_NE(e.find("\"yocto-arm64\""), std::string::npos) << e;
     EXPECT_NE(e.find("\"poky-sdk\""), std::string::npos) << e;
-    EXPECT_NE(e.find("clang"), std::string::npos) << e;
+    EXPECT_NE(e.find("\"poky\", a clang toolchain"), std::string::npos) << e;
     EXPECT_NE(e.find("gcc toolchain"), std::string::npos) << e;
+}
+
+TEST_F(ToolchainTest, DSL023_S03_AToolchainProvidedByATask) {
+    // The toolchain poky is defined with task = poky-sdk; the compiles of
+    // app run the drivers that poky-sdk exports.
+    auto r = run({"app@yocto-arm64"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    std::string bin = app();
+    auto input = bin.find("INPUT main.cpp.o\nFAKE aarch64-poky-linux-g++ VERSION 1 --sysroot=");
+    EXPECT_NE(input, std::string::npos) << bin;
+    EXPECT_NE(bin.find(" -c ", input), std::string::npos) << bin;
+}
+
+TEST_F(ToolchainTest, DSL023_AToolchainTaskThatDoesntExistIsAnErrorNamingTheDefinition) {
+    write("rules/toolchains.rules", "toolchain poky : gcc { task = no-such-sdk }\n");
+    auto r = run({"app@yocto-arm64"}, false);
+    EXPECT_EQ(r.exit_code, 1);
+    std::string e = errors(r);
+    EXPECT_NE(e.find("rules/toolchains.rules:1:1: the toolchain \"poky\" of the configuration \"yocto-arm64\" has task = no-such-sdk"),
+              std::string::npos)
+        << e;
 }
 
 TEST_F(ToolchainTest, DSL016_AMissingFieldIsAnErrorNamingItAndTheTask) {

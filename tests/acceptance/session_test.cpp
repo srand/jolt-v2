@@ -16,12 +16,16 @@ namespace fs = std::filesystem;
 
 namespace {
 
-const char* workspace = R"(workspace { default_config = linux-amd64-gcc }
+// DSL-005's Background: the toolchain gcc14 is defined in the rules
+// directory (DSL-023).
+const char* workspace = R"(workspace {
+  default_config = linux-amd64-gcc
+  rules          = "rules"
+}
 config linux-amd64-gcc {
-  os                = "linux"
-  arch              = "amd64"
-  toolchain         = "gcc"
-  toolchain.version = "14"
+  os        = "linux"
+  arch      = "amd64"
+  toolchain = "gcc14"
 }
 config windows-arm64-msvc {
   os        = "windows"
@@ -50,6 +54,7 @@ protected:
         fs::remove_all(ws.parent_path());
         fs::create_directories(ws);
         write("jolt.workspace", workspace);
+        write("rules/toolchains.rules", "toolchain gcc14 : gcc { version = \"14\" }\n");
     }
     void TearDown() override { fs::remove_all(ws.parent_path()); }
 
@@ -328,6 +333,97 @@ TEST_F(SessionTest, DSL005_MissingRequiredAttributeIsAnError) {
     auto r = run({});
     EXPECT_EQ(r.exit_code, 1);
     EXPECT_NE(errors(r).find("\"c\" has no toolchain"), std::string::npos) << errors(r);
+}
+
+TEST_F(SessionTest, DSL005_S07_AToolchainListWithTwoCxxKindsIsAnError) {
+    write("jolt.workspace", "workspace {\n}\nconfig linux-amd64 {\n  os        = \"linux\"\n  arch      = \"amd64\"\n  toolchain = [\"gcc\", \"clang\"]\n}\n");
+    write("app/jolt.build", "task app {\n}\n");
+    auto r = run({"app"});
+    EXPECT_EQ(r.exit_code, 1);
+    EXPECT_NE(errors(r).find("the configuration \"linux-amd64\" names two C/C++ toolchains"), std::string::npos) << errors(r);
+}
+
+TEST_F(SessionTest, DSL005_AToolchainListHasOneToolchainOfEachLanguage) {
+    write("jolt.workspace", "workspace {\n}\nconfig c {\n  os        = \"linux\"\n  arch      = \"amd64\"\n  toolchain = [\"gcc\", \"go\"]\n}\n");
+    write("app/jolt.build", "task app {\n  param t: string = config.toolchain\n}\n");
+    auto r = run({"app@c"});
+    EXPECT_EQ(r.exit_code, 0) << errors(r);
+    // config.toolchain is the C/C++ toolchain's kind (DSL-013).
+    EXPECT_EQ(names(r), (V{"app:t=gcc@c"}));
+
+    write("jolt.workspace", "workspace {\n}\nconfig c {\n  os        = \"linux\"\n  arch      = \"amd64\"\n  toolchain = [\"go\", \"go\"]\n}\n");
+    r = run({"app@c"});
+    EXPECT_EQ(r.exit_code, 1);
+    EXPECT_NE(errors(r).find("names two go toolchains"), std::string::npos) << errors(r);
+}
+
+TEST_F(SessionTest, DSL005_AnEmptyToolchainListIsAnError) {
+    write("jolt.workspace", "workspace {\n}\nconfig c {\n  os        = \"linux\"\n  arch      = \"amd64\"\n  toolchain = []\n}\n");
+    auto r = run({});
+    EXPECT_EQ(r.exit_code, 1);
+    EXPECT_NE(errors(r).find("the configuration \"c\" has an empty toolchain list"), std::string::npos) << errors(r);
+}
+
+// ---- DSL-023
+
+TEST_F(SessionTest, DSL023_S05_AToolchainWithAnUnknownBaseIsAnError) {
+    write("rules/toolchains.rules", "toolchain gcc14 : gcc { version = \"14\" }\n\n# 3\ntoolchain x : gccc { version = \"13\" }\n");
+    write("app/jolt.build", "task app {\n}\n");
+    auto r = run({"app"});
+    EXPECT_EQ(r.exit_code, 1);
+    std::string e = errors(r);
+    EXPECT_NE(e.find("rules/toolchains.rules:4:"), std::string::npos) << e;
+    EXPECT_NE(e.find("\"gccc\""), std::string::npos) << e;
+    EXPECT_NE(e.find("the toolchains are \"clang\", \"gcc\", \"gcc14\", \"go\", \"msvc\" or \"x\""), std::string::npos) << e;
+}
+
+TEST_F(SessionTest, DSL023_S06_ToolchainVersionInAConfigurationIsAnErrorNamingTheReplacement) {
+    write("jolt.workspace", "workspace {\n}\nconfig linux-amd64 {\n  os                = \"linux\"\n  arch              = \"amd64\"\n"
+                            "  toolchain         = \"gcc\"\n  toolchain.version = \"13\"\n}\n");
+    write("app/jolt.build", "task app {\n}\n");
+    auto r = run({"app"});
+    EXPECT_EQ(r.exit_code, 1);
+    std::string e = errors(r);
+    EXPECT_NE(e.find("jolt.workspace:7:"), std::string::npos) << e;
+    EXPECT_NE(e.find("toolchain.version"), std::string::npos) << e;
+    EXPECT_NE(e.find("define a toolchain with version instead"), std::string::npos) << e;
+}
+
+TEST_F(SessionTest, DSL023_ToolchainTaskInAConfigurationIsAnErrorNamingTheReplacement) {
+    write("jolt.workspace", "workspace {\n}\nconfig c {\n  os             = \"linux\"\n  arch           = \"amd64\"\n"
+                            "  toolchain      = \"gcc\"\n  toolchain.task = \"sdk\"\n}\n");
+    auto r = run({});
+    EXPECT_EQ(r.exit_code, 1);
+    std::string e = errors(r);
+    EXPECT_NE(e.find("jolt.workspace:7:"), std::string::npos) << e;
+    EXPECT_NE(e.find("define a toolchain with task instead"), std::string::npos) << e;
+}
+
+TEST_F(SessionTest, DSL023_AnUnknownToolchainListsTheToolchainsThereAre) {
+    write("jolt.workspace", "workspace {\n  rules = \"rules\"\n}\nconfig c {\n  os        = \"linux\"\n  arch      = \"amd64\"\n  toolchain = \"gcc13\"\n}\n");
+    auto r = run({});
+    EXPECT_EQ(r.exit_code, 1);
+    std::string e = errors(r);
+    EXPECT_NE(e.find("no toolchain named \"gcc13\""), std::string::npos) << e;
+    EXPECT_NE(e.find("\"gcc14\""), std::string::npos) << e;
+}
+
+TEST_F(SessionTest, DSL023_AnIncludedWorkspacesToolchainsAreItsOwn) {
+    // lib's configuration names its own toolchain; the root's can't (DSL-022).
+    write("jolt.workspace", "workspace {\n  default_config = linux-amd64-gcc\n  rules          = \"rules\"\n  include        = [\"lib\"]\n}\n"
+                            "config linux-amd64-gcc {\n  os        = \"linux\"\n  arch      = \"amd64\"\n  toolchain = \"gcc14\"\n}\n");
+    write("lib/jolt.workspace", "workspace {\n  rules = \"rules\"\n}\nconfig l {\n  os        = \"linux\"\n  arch      = \"amd64\"\n  toolchain = \"libgcc\"\n}\n");
+    write("lib/rules/toolchains.rules", "toolchain libgcc : gcc { version = \"15\" }\n");
+    write("lib/jolt.build", "task lib {\n}\n");
+    auto r = run({"lib"});
+    EXPECT_EQ(r.exit_code, 0) << errors(r);
+    EXPECT_EQ(names(r), (V{"lib@linux-amd64-gcc"}));
+
+    write("jolt.workspace", "workspace {\n  default_config = linux-amd64-gcc\n  rules          = \"rules\"\n  include        = [\"lib\"]\n}\n"
+                            "config linux-amd64-gcc {\n  os        = \"linux\"\n  arch      = \"amd64\"\n  toolchain = \"libgcc\"\n}\n");
+    r = run({"lib"});
+    EXPECT_EQ(r.exit_code, 1);
+    EXPECT_NE(errors(r).find("no toolchain named \"libgcc\""), std::string::npos) << errors(r);
 }
 
 // ---- DSL-007

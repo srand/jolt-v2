@@ -92,7 +92,8 @@ struct RunRequest {
     // Where its complete stdout and stderr are logged, if anywhere (ENGINE-006).
     std::optional<std::filesystem::path> log_file;
     std::string taint;  // jolt build --force, for a requested task instance's job (ENGINE-007)
-    // For a C/C++ primitive in a configuration with toolchain.task (DSL-016).
+    // For a C/C++ primitive in a configuration whose toolchain a task
+    // provides (DSL-016, DSL-023).
     std::optional<TaskToolchain> task_toolchain;
     // The environment variables its task's dependencies export, in
     // dependency order (DSL-016).
@@ -154,6 +155,11 @@ std::vector<std::string> DependencyFile(const std::filesystem::path& file);
 // A time limit as recipes write it: 30 s, 90 s, 30 min, 1 h (SANDBOX-003).
 std::string TimeLimitText(std::int64_t seconds);
 
+// The C++ drivers a gcc or clang toolchain is looked for by, in order: its
+// definition's cxx; or g++ or clang++ on PATH, and with a version, also
+// with that version as a suffix, as g++-13 (DSL-023, DIST-002).
+std::vector<std::string> CxxDriverCandidates(const dsl::Toolchain& t);
+
 // The request with every workspace path in it, those of its job included,
 // relative to req.workspace instead of the workspace root (DSL-022): paths
 // below it lose that prefix, and others get ../ for each of its parts.
@@ -203,7 +209,7 @@ public:
     // The installed toolchain of a configuration, if the caller knows it:
     // a worker gives the toolchain whose identity the job needs (DIST-001,
     // DIST-002). Nothing to discover it from the configuration's
-    // toolchain and toolchain.version on PATH, as on the client.
+    // toolchain definition, as on the client (DSL-023).
     using ToolchainLookup = std::function<std::optional<std::variant<ident::ToolchainSpec, std::string>>(const dsl::Config&)>;
     void SetToolchainLookup(ToolchainLookup l) { toolchainLookup_ = std::move(l); }
 
@@ -254,6 +260,15 @@ public:
 
     // Files hashed in this build, not found in the digest index.
     std::size_t FilesHashed() const { return index_.Hashed(); }
+
+    // Finds and identifies a configuration's toolchain now, as its jobs
+    // would: an error if the machine has none that matches its definition
+    // (DSL-023, ENGINE-005).
+    std::optional<std::string> CheckToolchain(const dsl::Config& c) {
+        auto t = toolchain(c);
+        if (auto* e = std::get_if<std::string>(&t)) return *e;
+        return std::nullopt;
+    }
 
 private:
     struct Toolchain {

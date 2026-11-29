@@ -90,8 +90,46 @@ std::variant<RuleFile, Error> CollectRules(std::shared_ptr<const File> f) {
                                          d.name)};
             }
             out.syslibs.push_back(std::move(d));
+        } else if (s.kind == Stmt::Kind::block && s.keyword == "toolchain") {
+            // A toolchain definition (DSL-023); its base is resolved, and its
+            // settings checked against its kind, with the workspace's others.
+            ToolchainDef d;
+            d.name = s.label ? dottedName(*s.label) : std::string();
+            d.file = f->path;
+            d.pos = s.pos;
+            if (d.name.empty() || !s.base) {
+                return Error{f->path, s.pos, "a toolchain definition needs a name and a base: toolchain <name> : <base> { ... }"};
+            }
+            d.base = dottedName(*s.base);
+            d.base_pos = s.base->pos;
+            for (const auto& st : s.body->stmts) {
+                bool assign = st.kind == Stmt::Kind::assign && st.op == "=" && st.target.size() == 1;
+                const std::string key = assign ? st.target[0] : std::string();
+                if (key != "version" && key != "cc" && key != "cxx" && key != "cl" && key != "task") {
+                    return Error{f->path, st.pos,
+                                 std::format("the toolchain \"{}\" sets {}; a toolchain definition sets version, cc, cxx, cl or task", d.name,
+                                             assign ? "\"" + key + "\"" : std::string("something other than a setting"))};
+                }
+                if (d.settings.contains(key)) return Error{f->path, st.pos, std::format("the toolchain \"{}\" sets {} twice", d.name, key)};
+                std::string value;
+                if (key == "task" && st.value->kind != Expr::Kind::string) {
+                    // A task name, as task = poky-sdk.
+                    value = dottedName(*st.value);
+                    if (value.empty()) return Error{f->path, st.value->pos, std::format("the task of the toolchain \"{}\" is a task name", d.name)};
+                } else {
+                    auto v = Evaluate(*st.value, Scope(), EvalContext(f->path), ValueType::Of(ValueType::Kind::string));
+                    if (auto* e = std::get_if<EvalError>(&v)) return *e;
+                    value = std::get<Value>(v).Plain();
+                }
+                if (value.empty()) {
+                    return Error{f->path, st.value->pos,
+                                 std::format("the toolchain \"{}\" has an empty {}", d.name, key)};
+                }
+                d.settings.emplace(key, ToolchainDef::Setting{value, st.value->pos});
+            }
+            out.toolchains.push_back(std::move(d));
         } else if (f->kind == FileKind::rules) {
-            return Error{f->path, s.pos, "a .rules file may contain only rule, host and syslib blocks"};
+            return Error{f->path, s.pos, "a .rules file may contain only rule, host, syslib and toolchain blocks"};
         }
     }
     return out;

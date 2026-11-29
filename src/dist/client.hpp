@@ -46,7 +46,7 @@ struct RemoteToolchainRequest {
     std::string configuration;
     std::string os, arch;  // its execution platform
     std::string kind;      // gcc, clang or msvc
-    std::string version;   // toolchain.version, empty if unset (DSL-005)
+    std::string version;   // the version of the configuration's toolchain definition, empty if unset (DSL-023)
 };
 
 struct RemoteOptions {

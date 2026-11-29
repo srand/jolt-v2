@@ -288,6 +288,32 @@ TEST(SchedulerDIST001, S06_JobsGoOnlyToWorkersWithTheBuildsToolchainIdentity) {
     EXPECT_EQ(sim.assigned("a1").size() + sim.assigned("a2").size() + sim.assigned("a3").size(), 24u);  // 8 CPUs each
 }
 
+TEST(SchedulerDIST001, S19_AToolchainVersionMatchesTheWorkerVersionsItIsAPrefixOf) {
+    // The configuration's toolchain is defined with version "13" (DSL-023).
+    Sim sim;
+    sim.worker("a1", {{"gcc", "13.2.0", 'A'}});
+    sim.worker("a2", {{"gcc", "13.2.0", 'A'}});
+    sim.worker("b1", {{"gcc", "13", 'B'}});
+    sim.worker("d1", {{"gcc", "130.1", 'D'}});
+    sim.worker("d2", {{"gcc", "130.1", 'D'}});
+    sim.worker("d3", {{"gcc", "130.1", 'D'}});
+    const auto b = buildId('1');
+    auto o = sim.openMsg(b);
+    o.Toolchains[0]->Version = "13";
+    ASSERT_TRUE(sim.open(ci, std::move(o)).status.ok());
+    auto ev = sim.events(b);
+    ASSERT_FALSE(ev.empty());
+    ASSERT_TRUE(ev[0].Opened);
+    ASSERT_EQ(ev[0].Opened->Toolchains.size(), 1u);
+    EXPECT_EQ(text(ev[0].Opened->Toolchains[0]->Identity), identity('A'));
+    std::vector<JobSpec> jobs;
+    for (std::uint64_t k = 1; k <= 40; ++k) jobs.push_back({.id = k});
+    ASSERT_TRUE(sim.submit(b, jobs).ok());
+    sim.tick();
+    for (const char* w : {"b1", "d1", "d2", "d3"}) EXPECT_TRUE(sim.assigned(w).empty()) << w;
+    EXPECT_FALSE(sim.assigned("a1").empty());
+}
+
 TEST(SchedulerDIST001, S07_AJobNoWorkerCanRunFailsAfter60Seconds) {
     Sim sim;
     sim.worker("w1");

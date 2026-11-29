@@ -1,5 +1,7 @@
 #include "dist/scheduler.hpp"
 
+#include "dsl/config.hpp"
+
 #include <algorithm>
 #include <cstring>
 #include <format>
@@ -63,13 +65,10 @@ const char* stateName(pb::JobState s) {
 
 bool isFinal(pb::JobState s) { return s == pb::JobState::SUCCEEDED || s == pb::JobState::FAILED || s == pb::JobState::CANCELLED; }
 
-// A toolchain's version, as the configuration names it, matches the version
-// a worker's driver reports when it is equal or a prefix up to a dot: "13"
-// matches "13.2.0" (DSL-005, DIST-002).
-bool versionMatches(const std::string& wanted, const std::string& offered) {
-    if (wanted.empty() || wanted == offered) return true;
-    return offered.starts_with(wanted) && offered.size() > wanted.size() && offered[wanted.size()] == '.';
-}
+// A toolchain's version, as its definition sets it, matches the version a
+// worker's driver reports when it is equal or a prefix up to a dot: "13"
+// matches "13.2.0" (DSL-023, DIST-001).
+bool versionMatches(const std::string& wanted, const std::string& offered) { return dsl::ToolchainVersionMatches(wanted, offered); }
 
 std::uint32_t capacity(const pb::RegisterWorker& r) { return r.CpuLimit ? r.CpuLimit : r.LogicalCpus; }
 

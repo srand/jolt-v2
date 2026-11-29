@@ -235,7 +235,7 @@ private:
         fail(e.pos, std::format("unknown name \"{}\"", e.text));
     }
 
-    // config.<attribute>, with dotted attributes such as toolchain.version
+    // config.<attribute>, with dotted attributes such as board.revision
     // read as one name (DSL-005), and the read recorded (DSL-006).
     Value configRead(const std::string& attr, Pos pos) const {
         if (!ctx_.config) fail(pos, "no configuration applies here");

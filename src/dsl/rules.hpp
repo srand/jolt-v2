@@ -61,9 +61,10 @@ struct RuleFile {
     std::vector<RuleDef> rules;
     std::vector<HostDef> hosts;
     std::vector<SysLibDef> syslibs;
+    std::vector<ToolchainDef> toolchains;  // DSL-023
 };
 
-// The rule and host blocks of a parsed *.rules file.
+// The rule, host, syslib and toolchain blocks of a parsed *.rules file.
 std::variant<RuleFile, Error> CollectRules(std::shared_ptr<const File> f);
 
 // A job that a rule declares (DSL-008).

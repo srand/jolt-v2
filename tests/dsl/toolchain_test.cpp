@@ -1,0 +1,231 @@
+// Tests of toolchain definitions in *.rules files and the toolchains that
+// configurations name (DSL-023, DSL-005).
+#include "dsl/config.hpp"
+#include "dsl/format.hpp"
+#include "dsl/parser.hpp"
+#include "dsl/rules.hpp"
+
+#include <gtest/gtest.h>
+
+#include <memory>
+
+using namespace jolt::dsl;
+
+namespace {
+
+// The definitions of rules files, by path and text, resolved.
+std::variant<Toolchains, Error> resolve(const std::vector<std::pair<std::string, std::string>>& files) {
+    std::vector<ToolchainDef> defs;
+    for (const auto& [path, text] : files) {
+        auto r = Parse(SourceFile{path, text, FileKind::rules});
+        if (r.error) return *r.error;
+        auto rf = CollectRules(std::make_shared<const File>(std::move(*r.file)));
+        if (auto* e = std::get_if<Error>(&rf)) return *e;
+        for (auto& d : std::get<RuleFile>(rf).toolchains) defs.push_back(std::move(d));
+    }
+    return ResolveToolchains(defs);
+}
+
+std::variant<Toolchains, Error> resolve(const std::string& text) { return resolve({{"rules/toolchains.rules", text}}); }
+
+Toolchains ok(const std::variant<Toolchains, Error>& r) {
+    if (auto* e = std::get_if<Error>(&r)) {
+        ADD_FAILURE() << e->String();
+        return {};
+    }
+    return std::get<Toolchains>(r);
+}
+
+std::string err(const std::variant<Toolchains, Error>& r) {
+    if (!std::holds_alternative<Error>(r)) {
+        ADD_FAILURE() << "expected an error";
+        return {};
+    }
+    return std::get<Error>(r).String();
+}
+
+const char* background = R"(toolchain gcc13 : gcc { version = "13" }
+toolchain go123 : go { version = "1.23" }
+toolchain poky : gcc { task = poky-sdk }
+)";
+
+using ConfigMap = std::map<std::string, Config>;
+
+std::variant<ConfigMap, Error> configs(const std::string& text, const Toolchains& t) {
+    auto r = Parse(SourceFile{"jolt.workspace", text, FileKind::workspace});
+    if (r.error) return *r.error;
+    return LoadConfigs(*r.file, t);
+}
+
+}  // namespace
+
+TEST(DSL023, TheBuiltinToolchains) {
+    const auto& b = BuiltinToolchains();
+    ASSERT_EQ(b.size(), 4u);
+    for (const char* k : {"gcc", "clang", "msvc", "go"}) {
+        ASSERT_TRUE(b.contains(k)) << k;
+        EXPECT_EQ(b.at(k).kind, k);
+        EXPECT_TRUE(b.at(k).version.empty());
+    }
+    EXPECT_EQ(b.at("gcc").Language(), "C/C++");
+    EXPECT_EQ(b.at("msvc").Language(), "C/C++");
+    EXPECT_EQ(b.at("go").Language(), "go");
+}
+
+TEST(DSL023, DefinitionsAreParsedFormattedAndDumped) {
+    std::string text = std::string(background) + "toolchain gcc13x : gcc13 { cxx = \"/opt/gcc-13/bin/g++\" }\n";
+    EXPECT_FALSE(CheckFormat(SourceFile{"rules/toolchains.rules", text, FileKind::rules}));
+    auto r = Parse(SourceFile{"rules/toolchains.rules", "toolchain gcc13 : gcc { version = \"13\" }\n", FileKind::rules});
+    ASSERT_FALSE(r.error) << r.error->String();
+    EXPECT_EQ(Dump(*r.file), "(toolchain gcc13 : gcc (= version \"13\"))");
+    auto f = Format(SourceFile{"rules/toolchains.rules", "toolchain   gcc13:gcc {\nversion=\"13\"\n}\n", FileKind::rules});
+    ASSERT_TRUE(std::holds_alternative<std::string>(f));
+    EXPECT_EQ(std::get<std::string>(f), "toolchain gcc13 : gcc {\n  version = \"13\"\n}\n");
+}
+
+TEST(DSL023, BackgroundDefinitionsResolve) {
+    auto t = ok(resolve(background));
+    ASSERT_TRUE(t.contains("gcc13") && t.contains("go123") && t.contains("poky"));
+    EXPECT_EQ(t.at("gcc13").kind, "gcc");
+    EXPECT_EQ(t.at("gcc13").version, "13");
+    EXPECT_EQ(t.at("gcc13").file, "rules/toolchains.rules");
+    EXPECT_EQ(t.at("gcc13").pos.line, 1);
+    EXPECT_EQ(t.at("go123").kind, "go");
+    EXPECT_EQ(t.at("go123").version, "1.23");
+    EXPECT_EQ(t.at("poky").kind, "gcc");
+    EXPECT_EQ(t.at("poky").task, "poky-sdk");
+    EXPECT_TRUE(t.contains("gcc") && t.contains("go"));  // and the builtin ones
+}
+
+TEST(DSL023, S04_AToolchainBasedOnAnotherInheritsItsSettings) {
+    auto t = ok(resolve(std::string(background) + "toolchain gcc13x : gcc13 { cxx = \"/opt/gcc-13/bin/g++\" }\n"));
+    ASSERT_TRUE(t.contains("gcc13x"));
+    const Toolchain& x = t.at("gcc13x");
+    EXPECT_EQ(x.kind, "gcc");
+    EXPECT_EQ(x.version, "13");
+    EXPECT_EQ(x.cxx, "/opt/gcc-13/bin/g++");
+    EXPECT_TRUE(x.cc.empty());
+    // Bases chain, across files and in any order.
+    t = ok(resolve({{"rules/a.rules", "toolchain c : b { version = \"14\" }\n"},
+                    {"rules/b.rules", "toolchain b : a { cc = \"/opt/bin/gcc\" }\ntoolchain a : clang { cxx = \"/opt/bin/clang++\" }\n"}}));
+    EXPECT_EQ(t.at("c").kind, "clang");
+    EXPECT_EQ(t.at("c").version, "14");
+    EXPECT_EQ(t.at("c").cc, "/opt/bin/gcc");
+    EXPECT_EQ(t.at("c").cxx, "/opt/bin/clang++");
+    // A setting of its own replaces its base's.
+    t = ok(resolve("toolchain a : gcc { version = \"13\" }\ntoolchain b : a { version = \"13.2\" }\n"));
+    EXPECT_EQ(t.at("b").version, "13.2");
+}
+
+TEST(DSL023, S05_AnUnknownBaseIsAnErrorListingTheToolchains) {
+    std::string e = err(resolve("toolchain gcc13 : gcc { version = \"13\" }\n\n# 3\ntoolchain x : gccc { version = \"13\" }\n"));
+    EXPECT_NE(e.find("rules/toolchains.rules:4:15: "), std::string::npos) << e;
+    EXPECT_NE(e.find("\"x\" is based on \"gccc\""), std::string::npos) << e;
+    EXPECT_NE(e.find("the toolchains are \"clang\", \"gcc\", \"gcc13\", \"go\", \"msvc\" or \"x\""), std::string::npos) << e;
+}
+
+TEST(DSL023, ACycleOfBasesIsAnErrorNamingIt) {
+    std::string e = err(resolve("toolchain a : b { version = \"1\" }\ntoolchain b : c { version = \"2\" }\ntoolchain c : a { version = \"3\" }\n"));
+    EXPECT_NE(e.find("rules/toolchains.rules:3:"), std::string::npos) << e;
+    EXPECT_NE(e.find("a cycle of toolchains based on each other: \"a\" -> \"b\" -> \"c\" -> \"a\""), std::string::npos) << e;
+    e = err(resolve("toolchain a : a { version = \"1\" }\n"));
+    EXPECT_NE(e.find("\"a\" -> \"a\""), std::string::npos) << e;
+}
+
+TEST(DSL023, ADuplicateOrBuiltinNameIsAnErrorNamingBothLocations) {
+    std::string e = err(resolve({{"rules/a.rules", "toolchain x : gcc { version = \"13\" }\n"}, {"rules/b.rules", "\ntoolchain x : gcc { version = \"14\" }\n"}}));
+    EXPECT_NE(e.find("rules/b.rules:2:1: the toolchain \"x\" is defined twice: at rules/a.rules line 1 and rules/b.rules line 2"), std::string::npos) << e;
+    e = err(resolve("toolchain gcc : clang { version = \"18\" }\n"));
+    EXPECT_NE(e.find("rules/toolchains.rules:1:1: the toolchain \"gcc\" is builtin"), std::string::npos) << e;
+    e = err(resolve("toolchain go : go { version = \"1.23\" }\n"));
+    EXPECT_NE(e.find("the toolchain \"go\" is builtin"), std::string::npos) << e;
+}
+
+TEST(DSL023, AnUnknownSettingIsAnError) {
+    std::string e = err(resolve("toolchain x : gcc {\n  version = \"13\"\n  ar      = \"/usr/bin/ar\"\n}\n"));
+    EXPECT_NE(e.find("rules/toolchains.rules:3:3: the toolchain \"x\" sets \"ar\"; a toolchain definition sets version, cc, cxx, cl or task"),
+              std::string::npos)
+        << e;
+    e = err(resolve("toolchain x : gcc {\n  job { run = [] }\n}\n"));
+    EXPECT_NE(e.find("a toolchain definition sets version, cc, cxx, cl or task"), std::string::npos) << e;
+}
+
+TEST(DSL023, ASettingThatDoesntApplyToTheKindIsAnError) {
+    for (const char* s : {"task = sdk", "cc = \"/usr/bin/gcc\"", "cxx = \"/usr/bin/g++\"", "cl = \"cl.exe\""}) {
+        std::string e = err(resolve(std::string("toolchain g : go { ") + s + " }\n"));
+        EXPECT_NE(e.find("doesn't apply to a go toolchain; a go toolchain sets only version"), std::string::npos) << s << ": " << e;
+    }
+    std::string e = err(resolve("toolchain m : msvc { cxx = \"cl.exe\" }\n"));
+    EXPECT_NE(e.find("the toolchain \"m\" sets cxx, which doesn't apply to a msvc toolchain"), std::string::npos) << e;
+    e = err(resolve("toolchain g : gcc { cl = \"cl.exe\" }\n"));
+    EXPECT_NE(e.find("the toolchain \"g\" sets cl, which doesn't apply to a gcc toolchain"), std::string::npos) << e;
+    // Of the kind of the builtin root, through bases.
+    e = err(resolve("toolchain go123 : go { version = \"1.23\" }\ntoolchain g : go123 { cxx = \"/usr/bin/g++\" }\n"));
+    EXPECT_NE(e.find("rules/toolchains.rules:2:"), std::string::npos) << e;
+    EXPECT_NE(e.find("doesn't apply to a go toolchain"), std::string::npos) << e;
+    ok(resolve("toolchain m : msvc { cl = \"C:/VS/cl.exe\" }\ntoolchain n : msvc { task = sdk }\n"));
+}
+
+TEST(DSL023, TaskTogetherWithVersionOrDriversIsAnError) {
+    for (const char* s : {"version = \"13\"", "cc = \"/usr/bin/gcc\"", "cxx = \"/usr/bin/g++\""}) {
+        std::string e = err(resolve(std::string("toolchain x : gcc {\n  task = sdk\n  ") + s + "\n}\n"));
+        EXPECT_NE(e.find("rules/toolchains.rules:3:"), std::string::npos) << s << ": " << e;
+        EXPECT_NE(e.find("the toolchain \"x\" has both task and "), std::string::npos) << s << ": " << e;
+    }
+    // Also with a setting of its base.
+    std::string e = err(resolve("toolchain gcc13 : gcc { version = \"13\" }\ntoolchain x : gcc13 { task = sdk }\n"));
+    EXPECT_NE(e.find("rules/toolchains.rules:2:"), std::string::npos) << e;
+    EXPECT_NE(e.find("has both task and version, one of them from its base"), std::string::npos) << e;
+}
+
+TEST(DSL023, AnEmptyVersionIsAnError) {
+    std::string e = err(resolve("toolchain x : gcc { version = \"\" }\n"));
+    EXPECT_NE(e.find("rules/toolchains.rules:1:31: the toolchain \"x\" has an empty version"), std::string::npos) << e;
+}
+
+TEST(DSL023, ADefinitionNeedsANameAndABase) {
+    std::string e = err(resolve("toolchain x { version = \"13\" }\n"));
+    EXPECT_NE(e.find("a toolchain definition needs a name and a base: toolchain <name> : <base> { ... }"), std::string::npos) << e;
+}
+
+TEST(DSL023, AVersionMatchesAsAPrefixEndingBeforeADot) {
+    EXPECT_TRUE(ToolchainVersionMatches("13", "13"));
+    EXPECT_TRUE(ToolchainVersionMatches("13", "13.2.0"));
+    EXPECT_TRUE(ToolchainVersionMatches("13.2", "13.2.0"));
+    EXPECT_FALSE(ToolchainVersionMatches("13", "130.1"));
+    EXPECT_FALSE(ToolchainVersionMatches("13", "14.1.0"));
+    EXPECT_FALSE(ToolchainVersionMatches("13.2.0", "13.2"));
+    EXPECT_TRUE(ToolchainVersionMatches("", "14.1.0"));
+}
+
+TEST(DSL005, S07_ConfigurationsNameDefinedToolchainsAtMostOneOfEachLanguage) {
+    auto t = ok(resolve(background));
+    auto r = configs("config linux-amd64 {\n  os        = \"linux\"\n  arch      = \"amd64\"\n  toolchain = [\"gcc13\", \"go123\"]\n}\n", t);
+    ASSERT_TRUE(std::holds_alternative<ConfigMap>(r)) << std::get<Error>(r).String();
+    const Config& c = std::get<ConfigMap>(r).at("linux-amd64");
+    ASSERT_EQ(c.toolchains.size(), 2u);
+    ASSERT_TRUE(c.CxxToolchain());
+    ASSERT_TRUE(c.GoToolchain());
+    EXPECT_EQ(c.CxxToolchain()->name, "gcc13");
+    EXPECT_EQ(c.CxxToolchain()->version, "13");
+    EXPECT_EQ(c.GoToolchain()->name, "go123");
+    EXPECT_EQ(c.attrs.at("toolchain").Plain(), "gcc");  // the C/C++ kind (DSL-013)
+
+    // A go toolchain alone: config.toolchain isn't defined.
+    r = configs("config g {\n  os        = \"linux\"\n  arch      = \"amd64\"\n  toolchain = \"go\"\n}\n", t);
+    ASSERT_TRUE(std::holds_alternative<ConfigMap>(r)) << std::get<Error>(r).String();
+    const Config& g = std::get<ConfigMap>(r).at("g");
+    EXPECT_FALSE(g.CxxToolchain());
+    EXPECT_FALSE(g.attrs.contains("toolchain"));
+
+    r = configs("config linux-amd64 {\n  os        = \"linux\"\n  arch      = \"amd64\"\n  toolchain = [\"gcc13\", \"poky\"]\n}\n", t);
+    ASSERT_TRUE(std::holds_alternative<Error>(r));
+    EXPECT_NE(std::get<Error>(r).String().find("the configuration \"linux-amd64\" names two C/C++ toolchains, \"gcc13\" and \"poky\""),
+              std::string::npos)
+        << std::get<Error>(r).String();
+
+    r = configs("config c {\n  os        = \"linux\"\n  arch      = \"amd64\"\n  toolchain = [\"gcc13\", 3]\n}\n", t);
+    ASSERT_TRUE(std::holds_alternative<Error>(r));
+    EXPECT_NE(std::get<Error>(r).String().find("toolchain is the name of a toolchain, or a list of names"), std::string::npos)
+        << std::get<Error>(r).String();
+}

@@ -6,7 +6,7 @@
 | --- | --- | --- |
 | `jolt.workspace` | The workspace root, exactly one | One `workspace` block and any number of `config` blocks. See [jolt.workspace](../reference/workspace.md). |
 | `jolt.build` | Any directory, at most one per directory | `task`, `component` and `preset` blocks. These files are the **recipes**. |
-| `*.rules` | The workspace's rules directory | `rule`, `host` and `syslib` definitions. See [Writing rules](../rules/writing-rules.md). |
+| `*.rules` | The workspace's rules directory | `rule`, `host`, `syslib` and `toolchain` definitions. See [Writing rules](../rules/writing-rules.md) and [Named toolchains](../guide/configurations.md#named-toolchains). |
 | `*.classes` | The workspace's rules directory | `class` definitions. See [Classes and components](classes.md). |
 
 The rules directory is named by `rules` in the `workspace` block:

@@ -1,4 +1,5 @@
-// Named configurations (DSL-005), defined in jolt.workspace.
+// Named configurations (DSL-005), defined in jolt.workspace, and the
+// toolchains they name (DSL-023).
 #pragma once
 
 #include "dsl/ast.hpp"
@@ -13,24 +14,78 @@
 
 namespace jolt::dsl {
 
+// A toolchain definition of a *.rules file (DSL-023):
+// toolchain <name> : <base> { version = "13"  cxx = "..."  task = <task> }.
+struct ToolchainDef {
+    std::string name;
+    std::string base;
+    std::string file;
+    Pos pos;
+    Pos base_pos;
+    struct Setting {
+        std::string value;
+        Pos pos;
+    };
+    std::map<std::string, Setting> settings;  // version, cc, cxx, cl and task, as set
+};
+
+// A toolchain, builtin or defined, with the settings it inherits from its
+// bases (DSL-023).
+struct Toolchain {
+    std::string name;     // as configurations name it
+    std::string kind;     // gcc, clang, msvc or go: its builtin root's
+    std::string version;  // the version a machine toolchain must match, empty if unset
+    std::string cc, cxx, cl;  // driver paths to use instead of looking them up on PATH, empty if unset
+    std::string task;     // the task whose export toolchain provides it (DSL-016), empty if unset
+    std::string file;     // where it is defined, empty for a builtin one
+    Pos pos;
+    // C/C++ for gcc, clang and msvc; go for go.
+    std::string Language() const { return kind == "go" ? "go" : "C/C++"; }
+};
+
+// The toolchains a workspace's configurations can name, by name.
+using Toolchains = std::map<std::string, Toolchain>;
+
+// The builtin toolchains: gcc, clang, msvc and go (DSL-023).
+const Toolchains& BuiltinToolchains();
+
+// The builtin toolchains and the definitions of a workspace's rules, their
+// bases resolved and their settings checked (DSL-023).
+std::variant<Toolchains, Error> ResolveToolchains(const std::vector<ToolchainDef>& defs);
+
+// Whether a toolchain's version, as a definition sets it, matches the
+// version a driver reports: equal, or a prefix of it that ends before a
+// dot, so "13" matches "13.2.0" but not "130.1"; every version matches an
+// empty one (DSL-023, DIST-001).
+bool ToolchainVersionMatches(const std::string& wanted, const std::string& found);
+
 struct Config {
     std::string name;
     Pos pos;
-    // Attributes by their dotted name: os, arch, toolchain, toolchain.version, board, ...
+    // Attributes by their dotted name: os, arch, toolchain, sysroot, board, ...
+    // toolchain is the kind of its C/C++ toolchain, if it names one: gcc,
+    // clang or msvc (DSL-013).
     std::map<std::string, Value> attrs;
+    // The toolchains it names, at most one of each language (DSL-005).
+    std::vector<Toolchain> toolchains;
     std::string exec_os;    // the execution platform; the target's own unless an exec block says otherwise
     std::string exec_arch;
     bool host = false;      // the builtin host configuration
+
+    // Its C/C++ toolchain, or its go toolchain; null if it names none.
+    const Toolchain* CxxToolchain() const;
+    const Toolchain* GoToolchain() const;
 };
 
-// The fixed values of os, arch and toolchain (DSL-013).
+// The fixed values of os, arch and config.toolchain (DSL-013).
 const std::vector<std::string>& KnownOses();
 const std::vector<std::string>& KnownArches();
 const std::vector<std::string>& KnownToolchains();
 
 // The config blocks of a parsed jolt.workspace, by name, checked as DSL-005
-// requires.
-std::variant<std::map<std::string, Config>, Error> LoadConfigs(const File& workspace);
+// requires, naming the builtin toolchains or those of the workspace's rules
+// (DSL-023).
+std::variant<std::map<std::string, Config>, Error> LoadConfigs(const File& workspace, const Toolchains& toolchains = BuiltinToolchains());
 
 // The builtin configuration host: the client machine's OS and architecture,
 // and its toolchain (DSL-005). On an error, a message saying that no

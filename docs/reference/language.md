@@ -28,7 +28,7 @@ explains each part with examples.
 | --- | --- |
 | `jolt.workspace` | `workspace { ... }` (exactly one), `config <name> { ... }` |
 | `jolt.build` | `task`, `component`, `preset` |
-| `*.rules` | `rule`, `host`, `syslib` |
+| `*.rules` | `rule`, `host`, `syslib`, `toolchain` |
 | `*.classes` | `class` |
 
 ## Statement forms
@@ -43,6 +43,7 @@ explains each part with examples.
 | `class <name> { ... }` | `*.classes` | Defines a class, used as `class.<name>`. |
 | `host <name>`, `host <name> { dirs = [...] }` | `*.rules` | Defines a host program, used as `host.<name>`. |
 | `syslib <name> { libs = [...] }`, `syslib <name> { pkgconfig = "<module>" }` | `*.rules` | Defines a system library, required as `syslib.<name>`: linked by its `libs`, or with the flags and libraries of a pkg-config module. |
+| `toolchain <name> : <base> { version = "..."  cc = "..."  cxx = "..."  cl = "..."  task = <task> }` | `*.rules` | Defines a toolchain based on a builtin one (`gcc`, `clang`, `msvc`, `go`) or another definition, named in a configuration's `toolchain`. See [Named toolchains](../guide/configurations.md#named-toolchains). |
 | `<name> = <expr>`, `<name> += <list>` | most blocks | Sets or appends to a value. |
 | `param <name>: <type> [in [...]] [= <default>] [per_file]` | task, rule, class | Declares a parameter. `per_file` only in rules. |
 | `use rule.<name> [{ ... }]` | task, switch case | Applies a rule, optionally with values for it only. |
@@ -130,4 +131,4 @@ Comprehensions: `[for x in xs if cond: expr]` and
 | --- | --- |
 | `config.os` | `linux`, `macos`, `windows`, `none` |
 | `config.arch` | `amd64`, `arm64`, `armv6m`, `armv7m`, `armv7em`, `armv8m.main`, `riscv32`, `riscv64`, `xtensa` |
-| `config.toolchain` | `gcc`, `clang`, `msvc` |
+| `config.toolchain` | `gcc`, `clang`, `msvc`: the kind of the configuration's C/C++ toolchain, also when it names a defined toolchain |

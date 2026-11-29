@@ -47,7 +47,9 @@ jolt build --remote --priority 5 app   # CI: a ci token allows up to 10
   developer's read-only one.
 - **Toolchains come from the workers.** For each configuration in
   `jolt.workspace`, the scheduler picks the toolchain identity most of its
-  workers report, and the client fingerprints jobs with it. A job no worker
+  workers report, of the version of the configuration's
+  [toolchain definition](guide/configurations.md#named-toolchains) if it
+  sets one, and the client fingerprints jobs with it. A job no worker
   can run fails after the scheduler's no-worker wait (60 s by default) with
   an error naming the platform and toolchain.
 - **Output looks the same.** A worker's job line and output appear as for a

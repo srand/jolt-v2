@@ -106,7 +106,7 @@ std::variant<Executor::Toolchain, std::string> Executor::toolchain(const dsl::Co
                 auto local = discoverToolchain(c);
                 if (auto* lt = std::get_if<Toolchain>(&local)) t = std::move(*lt);
             }
-            t.spec.kind = c.attrs.at("toolchain").Plain();
+            if (const dsl::Toolchain* named = c.CxxToolchain()) t.spec.kind = named->kind;
             t.identity = std::get<ident::Digest>(id);
             result = std::move(t);
         }
@@ -124,32 +124,63 @@ std::variant<Executor::Toolchain, std::string> Executor::toolchain(const dsl::Co
     return toolchains_.emplace(c.name, std::move(result)).first->second;
 }
 
+std::vector<std::string> CxxDriverCandidates(const dsl::Toolchain& t) {
+    if (!t.cxx.empty()) return {t.cxx};
+    std::string driver = t.kind == "gcc" ? "g++" : "clang++";
+    if (t.version.empty()) return {driver};
+    return {driver, driver + "-" + t.version};
+}
+
 std::variant<Executor::Toolchain, std::string> Executor::discoverToolchain(const dsl::Config& c) {
     std::variant<Toolchain, std::string> result;
-    std::string kind = c.attrs.at("toolchain").Plain();
-    if (kind == "msvc") {
+    const dsl::Toolchain* named = c.CxxToolchain();
+    std::string kind = named ? named->kind : std::string();
+    if (!named) {
+        result = std::format("the configuration \"{}\" names no C/C++ toolchain", c.name);
+    } else if (kind == "msvc") {
         result = std::string("msvc toolchains aren't supported on this machine yet");
     } else {
-        std::string driver = kind == "gcc" ? "g++" : "clang++";
-        if (auto v = c.attrs.find("toolchain.version"); v != c.attrs.end() && v->second.IsPlainString()) {
-            driver += "-" + v->second.Plain();
-        }
         std::optional<std::variant<ident::ToolchainSpec, std::string>> given;
         if (toolchainLookup_) given = toolchainLookup_(c);
-        // In a build that has a Nix environment, its PATH finds the driver,
-        // and the driver runs with its variables (CXX-005, DIST-005).
-        std::optional<std::variant<ident::ToolchainSpec, std::string>> found;
-        if (!given && nix_ && nixVariables_) {
-            auto exe = findProgram(driver);
-            if (!exe) found = std::format("{}: the compiler isn't found", driver);
-            else found = ident::DiscoverGnuToolchain(kind, fs::absolute(*exe).lexically_normal(), &nix_->variables);
+        // The definition's C driver, if it names one (DSL-023).
+        const fs::path cc = named->cc;
+        // Its C++ driver: the definition's, or the kind's on PATH, of the
+        // definition's version, also with that version as a suffix, as
+        // g++-13 (DSL-023, DIST-002).
+        std::vector<std::string> drivers = CxxDriverCandidates(*named);
+        std::string driver = drivers.front();
+        std::optional<std::variant<ident::ToolchainSpec, std::string>> spec = given;
+        std::optional<std::string> other;  // the version of a toolchain found that doesn't match
+        for (std::size_t k = 0; !given && k < drivers.size(); ++k) {
+            std::variant<ident::ToolchainSpec, std::string> found;
+            // In a build that has a Nix environment, its PATH finds the
+            // driver, and the driver runs with its variables (CXX-005, DIST-005).
+            if (nix_ && nixVariables_) {
+                auto exe = findProgram(drivers[k]);
+                if (!exe) found = std::format("{}: the compiler isn't found", drivers[k]);
+                else found = ident::DiscoverGnuToolchain(kind, fs::absolute(*exe).lexically_normal(), &nix_->variables, cc);
+            } else {
+                found = ident::DiscoverGnuToolchain(kind, drivers[k], nullptr, cc);
+            }
+            if (auto* s = std::get_if<ident::ToolchainSpec>(&found); s && !dsl::ToolchainVersionMatches(named->version, s->version)) {
+                if (!other) other = std::format("{} is version {}", s->cxx.string(), s->version);
+                continue;
+            }
+            if (!spec || std::holds_alternative<ident::ToolchainSpec>(found)) {
+                spec = std::move(found);
+                driver = drivers[k];
+            }
+            if (std::holds_alternative<ident::ToolchainSpec>(*spec)) break;
         }
-        auto spec = given ? *given : found ? *found : ident::DiscoverGnuToolchain(kind, driver);
-        if (auto* e = std::get_if<std::string>(&spec)) {
+        if (!given && other && (!spec || std::holds_alternative<std::string>(*spec))) {
+            // No toolchain of the machine has its version (DSL-023).
+            result = std::format("the configuration \"{}\" names the toolchain \"{}\" of version {}, but this machine has no {} of that version: {}",
+                                 c.name, named->name, named->version, kind, *other);
+        } else if (auto* e = std::get_if<std::string>(&*spec)) {
             result = std::format("the configuration \"{}\" needs {}: {}", c.name, driver, *e);
         } else {
             Toolchain t;
-            t.spec = std::get<ident::ToolchainSpec>(spec);
+            t.spec = std::get<ident::ToolchainSpec>(*spec);
             std::variant<ident::Digest, std::string> id;
             if (ident::InNixStore(t.spec.cxx)) {
                 // A Nix toolchain: its store paths and variables (CXX-005).

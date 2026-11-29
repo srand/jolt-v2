@@ -23,6 +23,44 @@ const std::vector<std::string>& KnownToolchains() {
     return v;
 }
 
+const Toolchains& BuiltinToolchains() {
+    static const Toolchains v = [] {
+        Toolchains t;
+        for (const char* k : {"gcc", "clang", "msvc", "go"}) {
+            Toolchain b;
+            b.name = b.kind = k;
+            t.emplace(k, std::move(b));
+        }
+        return t;
+    }();
+    return v;
+}
+
+bool ToolchainVersionMatches(const std::string& wanted, const std::string& found) {
+    if (wanted.empty() || wanted == found) return true;
+    return found.starts_with(wanted) && found.size() > wanted.size() && found[wanted.size()] == '.';
+}
+
+const Toolchain* Config::CxxToolchain() const {
+    for (const auto& t : toolchains) {
+        if (t.Language() == "C/C++") return &t;
+    }
+    // A configuration made with only its toolchain attribute, as a worker
+    // makes one for a job (DIST-001): the builtin toolchain of that kind.
+    if (auto a = attrs.find("toolchain"); toolchains.empty() && a != attrs.end() && a->second.IsPlainString()) {
+        auto b = BuiltinToolchains().find(a->second.Plain());
+        if (b != BuiltinToolchains().end() && b->second.Language() == "C/C++") return &b->second;
+    }
+    return nullptr;
+}
+
+const Toolchain* Config::GoToolchain() const {
+    for (const auto& t : toolchains) {
+        if (t.Language() == "go") return &t;
+    }
+    return nullptr;
+}
+
 namespace {
 
 struct Fail {
@@ -38,6 +76,98 @@ std::string joinQuoted(const std::vector<std::string>& v) {
     return s;
 }
 
+// The names of the toolchains there are, for an error naming an unknown one.
+std::string toolchainNames(const Toolchains& t) {
+    std::vector<std::string> names;
+    for (const auto& [n, _] : t) names.push_back(n);
+    return joinQuoted(names);
+}
+
+// Resolves the definitions' bases and checks their settings (DSL-023).
+class ToolchainResolver {
+public:
+    explicit ToolchainResolver(const std::vector<ToolchainDef>& defs) : out_(BuiltinToolchains()) {
+        for (const auto& d : defs) {
+            if (out_.contains(d.name)) {
+                fail(d, d.pos, std::format("the toolchain \"{}\" is builtin; a definition needs another name", d.name));
+            }
+            if (auto [it, added] = defs_.emplace(d.name, &d); !added) {
+                const ToolchainDef& a = *it->second;
+                fail(d, d.pos, std::format("the toolchain \"{}\" is defined twice: at {} line {} and {} line {}", d.name, a.file, a.pos.line, d.file,
+                                           d.pos.line));
+            }
+            order_.push_back(&d);
+        }
+    }
+
+    Toolchains Resolve() {
+        for (const ToolchainDef* d : order_) resolve(*d);
+        return out_;
+    }
+
+private:
+    Toolchains out_;
+    std::map<std::string, const ToolchainDef*> defs_;
+    std::vector<const ToolchainDef*> order_;
+    std::vector<std::string> chain_;  // the definitions being resolved, outermost first
+
+    [[noreturn]] static void fail(const ToolchainDef& d, Pos pos, std::string msg) { throw Fail{Error{d.file, pos, std::move(msg)}}; }
+
+    // Every toolchain name there is: builtin and defined.
+    std::string allNames() const {
+        Toolchains all = BuiltinToolchains();
+        for (const auto& [n, d] : defs_) all.emplace(n, Toolchain{});
+        return toolchainNames(all);
+    }
+
+    const Toolchain& resolve(const ToolchainDef& d) {
+        if (auto it = out_.find(d.name); it != out_.end()) return it->second;
+        chain_.push_back(d.name);
+        if (auto from = std::find(chain_.begin(), chain_.end(), d.base); from != chain_.end()) {
+            std::string cycle;
+            for (auto it = from; it != chain_.end(); ++it) cycle += std::format("\"{}\" -> ", *it);
+            fail(d, d.base_pos, std::format("a cycle of toolchains based on each other: {}\"{}\"", cycle, d.base));
+        }
+        Toolchain t;
+        if (auto b = out_.find(d.base); b != out_.end()) {
+            t = b->second;
+        } else if (auto def = defs_.find(d.base); def != defs_.end()) {
+            t = resolve(*def->second);
+        } else {
+            fail(d, d.base_pos, std::format("the toolchain \"{}\" is based on \"{}\", which isn't a toolchain; the toolchains are {}", d.name, d.base,
+                                            allNames()));
+        }
+        t.name = d.name;
+        t.file = d.file;
+        t.pos = d.pos;
+        for (const auto& [key, s] : d.settings) {
+            bool applies = key == "version" || (t.kind != "go" && (key == "task" || (key == "cl" ? t.kind == "msvc" : t.kind != "msvc")));
+            if (!applies) {
+                fail(d, s.pos, std::format("the toolchain \"{}\" sets {}, which doesn't apply to a {} toolchain; {}", d.name, key, t.kind,
+                                           t.kind == "go"      ? std::string("a go toolchain sets only version")
+                                           : t.kind == "msvc" ? std::string("an msvc toolchain sets version, cl or task")
+                                                              : std::format("a {} toolchain sets version, cc, cxx or task", t.kind)));
+            }
+            std::string* to = key == "version" ? &t.version : key == "cc" ? &t.cc : key == "cxx" ? &t.cxx : key == "cl" ? &t.cl : &t.task;
+            *to = s.value;
+        }
+        // The task decides the drivers, and their version (DSL-016).
+        if (!t.task.empty()) {
+            for (auto [key, v] : {std::pair{"version", &t.version}, std::pair{"cc", &t.cc}, std::pair{"cxx", &t.cxx}, std::pair{"cl", &t.cl}}) {
+                if (v->empty()) continue;
+                auto own = d.settings.find(key);
+                auto task = d.settings.find("task");
+                Pos at = own != d.settings.end() ? own->second.pos : task != d.settings.end() ? task->second.pos : d.pos;
+                fail(d, at, std::format("the toolchain \"{}\" has both task and {}{}: the task decides its drivers, so a toolchain provided by a task "
+                                        "sets neither version nor drivers",
+                                        d.name, key, own == d.settings.end() || task == d.settings.end() ? ", one of them from its base" : ""));
+            }
+        }
+        chain_.pop_back();
+        return out_.emplace(d.name, std::move(t)).first->second;
+    }
+};
+
 std::string joined(const std::vector<std::string>& parts) {
     std::string s;
     for (std::size_t k = 0; k < parts.size(); ++k) s += (k ? "." : "") + parts[k];
@@ -46,7 +176,7 @@ std::string joined(const std::vector<std::string>& parts) {
 
 class Loader {
 public:
-    explicit Loader(const File& f) : f_(f), ctx_{f.path, {}, nullptr} {}
+    Loader(const File& f, const Toolchains& toolchains) : f_(f), toolchains_(toolchains), ctx_{f.path, {}, nullptr} {}
 
     std::map<std::string, Config> Load() {
         std::map<std::string, Config> out;
@@ -67,7 +197,44 @@ public:
 
 private:
     const File& f_;
+    const Toolchains& toolchains_;
     EvalContext ctx_;
+
+    // toolchain = "<name>" or a list of names, at most one of each language
+    // (DSL-005, DSL-023).
+    std::vector<Toolchain> toolchainsOf(const Stmt& s, const std::string& cfg) const {
+        auto r = Evaluate(*s.value, Scope(), ctx_);
+        if (auto* e = std::get_if<EvalError>(&r)) throw Fail{*e};
+        const Value v = std::get<Value>(r);
+        std::vector<Value> names;
+        if (v.kind == Value::Kind::list) {
+            names = v.items;
+            if (names.empty()) fail(s.value->pos, std::format("the configuration \"{}\" has an empty toolchain list; it names at least one toolchain", cfg));
+        } else {
+            names.push_back(v);
+        }
+        std::vector<Toolchain> out;
+        for (const auto& n : names) {
+            if (!n.IsPlainString()) {
+                fail(s.value->pos, std::format("the configuration \"{}\" has toolchain = {}; toolchain is the name of a toolchain, or a list of names",
+                                               cfg, v.String()));
+            }
+            auto it = toolchains_.find(n.Plain());
+            if (it == toolchains_.end()) {
+                fail(s.value->pos, std::format("the configuration \"{}\" has toolchain = \"{}\", but there is no toolchain named \"{}\"; the toolchains "
+                                               "are {}",
+                                               cfg, n.Plain(), n.Plain(), toolchainNames(toolchains_)));
+            }
+            for (const auto& o : out) {
+                if (o.Language() != it->second.Language()) continue;
+                fail(s.value->pos, std::format("the configuration \"{}\" names two {} toolchains, \"{}\" and \"{}\"; it names at most one toolchain of "
+                                               "each language",
+                                               cfg, o.Language(), o.name, it->second.name));
+            }
+            out.push_back(it->second);
+        }
+        return out;
+    }
 
     [[noreturn]] void fail(Pos pos, std::string msg) const { throw Fail{Error{f_.path, pos, std::move(msg)}}; }
 
@@ -87,7 +254,7 @@ private:
         Config c;
         c.name = name;
         c.pos = s.pos;
-        bool has_exec = false;
+        bool has_exec = false, has_toolchain = false;
         for (const auto& st : s.body->stmts) {
             if (st.kind == Stmt::Kind::block && st.keyword == "exec" && !st.label) {
                 if (has_exec) fail(st.pos, std::format("the configuration \"{}\" has more than one exec block", name));
@@ -117,7 +284,17 @@ private:
             } else if (attr == "arch") {
                 c.attrs[attr] = Value::String(fixed(st, name, "arch", KnownArches()));
             } else if (attr == "toolchain") {
-                c.attrs[attr] = Value::String(fixed(st, name, "toolchain", KnownToolchains()));
+                if (has_toolchain) fail(st.pos, std::format("the attribute \"{}\" is set twice", attr));
+                has_toolchain = true;
+                c.toolchains = toolchainsOf(st, name);
+                // config.toolchain is the kind of its C/C++ toolchain (DSL-013).
+                if (const Toolchain* t = c.CxxToolchain()) c.attrs[attr] = Value::String(t->kind);
+            } else if (attr == "toolchain.version" || attr == "toolchain.task") {
+                // Replaced by toolchain definitions (DSL-023).
+                std::string setting = attr.substr(10);
+                fail(st.pos, std::format("the configuration \"{}\" sets {}, which a toolchain definition holds now: define a toolchain with {} instead, "
+                                         "as toolchain {} in a *.rules file of the rules directory, and name it in toolchain",
+                                         name, attr, setting, setting == "version" ? "gcc13 : gcc { version = \"13\" }" : "sdk : gcc { task = sdk-task }"));
             } else {
                 auto r = Evaluate(*st.value, Scope(), ctx_);
                 if (auto* e = std::get_if<EvalError>(&r)) throw Fail{*e};
@@ -125,7 +302,7 @@ private:
             }
         }
         for (const char* req : {"os", "arch", "toolchain"}) {
-            if (!c.attrs.contains(req)) fail(s.pos, std::format("the configuration \"{}\" has no {}; os, arch and toolchain are required", name, req));
+            if (std::string_view(req) == "toolchain" ? !has_toolchain : !c.attrs.contains(req)) fail(s.pos, std::format("the configuration \"{}\" has no {}; os, arch and toolchain are required", name, req));
         }
         std::string os = c.attrs["os"].Plain();
         if (!has_exec) {
@@ -178,9 +355,17 @@ std::optional<std::filesystem::path> onPath(const std::string& name) {
 
 }  // namespace
 
-std::variant<std::map<std::string, Config>, Error> LoadConfigs(const File& workspace) {
+std::variant<std::map<std::string, Config>, Error> LoadConfigs(const File& workspace, const Toolchains& toolchains) {
     try {
-        return Loader(workspace).Load();
+        return Loader(workspace, toolchains).Load();
+    } catch (const Fail& e) {
+        return e.err;
+    }
+}
+
+std::variant<Toolchains, Error> ResolveToolchains(const std::vector<ToolchainDef>& defs) {
+    try {
+        return ToolchainResolver(defs).Resolve();
     } catch (const Fail& e) {
         return e.err;
     }
@@ -210,6 +395,7 @@ std::variant<Config, std::string> HostConfig() {
         return std::string("no toolchain found for the builtin configuration host; set default_config in jolt.workspace");
     }
     c.attrs["toolchain"] = Value::String(toolchain);
+    c.toolchains.push_back(BuiltinToolchains().at(toolchain));
     return c;
 }
 

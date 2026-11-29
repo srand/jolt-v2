@@ -223,9 +223,9 @@ private:
 
     // An attempt's fiber.
     void runAttempt(ptr<pb::Assign> a, std::string key);
-    // The Nix toolchains of an environment, of the toolchain.version a job
-    // reads: the C++ drivers on the environment's PATH that lie in the
-    // Nix store, identified with its variables (CXX-005, DIST-005).
+    // The Nix toolchains of an environment: the C++ drivers g++ and clang++
+    // on the environment's PATH that lie in the Nix store, identified with
+    // its variables (CXX-005, DIST-005).
     std::vector<WorkerToolchain> nixToolchains(const Description& d, const ident::NixEnvironment& env);
     // Reports an attempt's final event, now or once reconnected; nothing if
     // it was stopped.
@@ -922,11 +922,11 @@ void Worker::runAttempt(ptr<pb::Assign> a, std::string key) {
     finish(key, e);
 }
 
-std::vector<WorkerToolchain> Worker::nixToolchains(const Description& d, const ident::NixEnvironment& env) {
-    std::string version;
-    for (const auto& [name, v] : d.influences.config_reads) {
-        if (name == "toolchain.version" && v.IsPlainString()) version = v.Plain();
-    }
+std::vector<WorkerToolchain> Worker::nixToolchains(const Description&, const ident::NixEnvironment& env) {
+    // The drivers of the environment's PATH: the job's toolchain is the one
+    // whose identity it needs, whatever the version of its definition
+    // (DSL-023).
+    const std::string version;
     const auto key = std::pair(env.identity, version);
     {
         std::lock_guard g(mu_);
@@ -935,7 +935,6 @@ std::vector<WorkerToolchain> Worker::nixToolchains(const Description& d, const i
     std::vector<WorkerToolchain> out;
     for (std::string kind : {"gcc", "clang"}) {
         std::string driver = kind == "gcc" ? "g++" : "clang++";
-        if (!version.empty()) driver += "-" + version;
         auto exe = ident::FindOnPath(driver, env.Variable("PATH").value_or(""));
         std::error_code ec;
         if (!exe) continue;

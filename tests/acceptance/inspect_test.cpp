@@ -285,14 +285,15 @@ TEST_F(InspectTest, ENGINE009_S10_TheDefaultLevelShowsNoJobsAndFingerprintsNothi
     // A toolchain that isn't installed: discovering it would fail.
     write("jolt.workspace", R"(workspace {
   default_config = linux-amd64-gcc
+  rules          = "rules"
 }
 config linux-amd64-gcc {
-  os                = "linux"
-  arch              = "amd64"
-  toolchain         = "gcc"
-  toolchain.version = "99"
+  os        = "linux"
+  arch      = "amd64"
+  toolchain = "gcc99"
 }
 )");
+    write("rules/toolchains.rules", "toolchain gcc99 : gcc { version = \"99\" }\n");
     auto r = inspect("lib:backend=epoll", InspectLevel::instance);
     ASSERT_EQ(r.exit_code, 0) << errors(r);
     EXPECT_TRUE(r.inspection->has_instance);
@@ -300,11 +301,12 @@ config linux-amd64-gcc {
     auto [code, text] = cli({"lib:backend=epoll"});
     EXPECT_EQ(code, 0) << text;
     for (const char* s : {"Parameters", "Dependencies", "Rules", "Artifacts"}) EXPECT_NE(text.find(s), std::string::npos) << s << "\n" << text;
-    for (const char* s : {"Jobs", "fingerprint", "command", "g++-99"}) EXPECT_EQ(text.find(s), std::string::npos) << s << "\n" << text;
+    for (const char* s : {"Jobs", "fingerprint", "command", "gcc99"}) EXPECT_EQ(text.find(s), std::string::npos) << s << "\n" << text;
     // The debug level does discover it, and says why it can't.
     auto d = inspect("lib:backend=epoll", InspectLevel::debug);
     ASSERT_FALSE(d.inspection->jobs.empty());
-    EXPECT_NE(d.inspection->jobs[0].waits_for.at(0).find("g++-99"), std::string::npos);
+    EXPECT_NE(d.inspection->jobs[0].waits_for.at(0).find("the toolchain \"gcc99\" of version 99"), std::string::npos)
+        << d.inspection->jobs[0].waits_for.at(0);
 }
 
 TEST_F(InspectTest, ENGINE009_S11_TheVerboseLevelShowsEachJobsKindAndNameOnly) {

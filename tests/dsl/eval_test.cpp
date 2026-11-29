@@ -370,7 +370,7 @@ Config boardConfig() {
     c.attrs["os"] = Value::String("linux");
     c.attrs["arch"] = Value::String("amd64");
     c.attrs["toolchain"] = Value::String("gcc");
-    c.attrs["toolchain.version"] = Value::String("16");
+    c.attrs["board.revision"] = Value::String("16");
     c.attrs["board"] = Value::String("stm32f4");
     return c;
 }
@@ -381,8 +381,8 @@ TEST(DSL006, EveryAttributeReadIsRecorded) {
     Config c = boardConfig();
     std::set<std::string> reads;
     EXPECT_EQ(ok(evalIn(R"("BOARD_${config.board}")", c, reads)).Plain(), "BOARD_stm32f4");
-    EXPECT_EQ(ok(evalIn("config.toolchain.version", c, reads)).Plain(), "16");
-    EXPECT_EQ(reads, (std::set<std::string>{"board", "toolchain.version"}));
+    EXPECT_EQ(ok(evalIn("config.board.revision", c, reads)).Plain(), "16");
+    EXPECT_EQ(reads, (std::set<std::string>{"board", "board.revision"}));
 }
 
 TEST(DSL006, AnAttributeNotReadIsNotRecorded) {

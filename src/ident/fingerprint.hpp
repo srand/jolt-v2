@@ -66,9 +66,11 @@ using EnvOverlay = std::vector<std::pair<std::string, std::string>>;
 
 // Asks a gcc or clang driver for what its identity covers. With env, the
 // driver runs with those variables and programs are found on its PATH: a
-// build's Nix environment (CXX-005, DIST-005).
+// build's Nix environment (CXX-005, DIST-005). The C driver is cc_driver,
+// if given, as a toolchain definition names it (DSL-023), and otherwise
+// the one beside the C++ driver.
 std::variant<ToolchainSpec, std::string> DiscoverGnuToolchain(const std::string& kind, const std::filesystem::path& cxx_driver,
-                                                              const EnvOverlay* env = nullptr);
+                                                              const EnvOverlay* env = nullptr, const std::filesystem::path& cc_driver = {});
 
 // One argument of a command: text, a placeholder (stays symbolic), a
 // workspace path, or a file another job generates.

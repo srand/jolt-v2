@@ -173,6 +173,8 @@ requirements:
     evidence:
       - kind: acceptance
         ref: tests/acceptance/session_test.cpp#SessionTest.DSL005
+      - kind: unit
+        ref: tests/dsl/toolchain_test.cpp#DSL005
   - id: DSL-006
     implementation:
       - src/dsl/eval.cpp
@@ -1073,8 +1075,8 @@ requirements:
   # only, and requires a worker reporting the identity for every other job
   # with a toolchain identity (no inference from "identity the scheduler
   # didn't choose"). The worker takes a flagged job's toolchain only from the
-  # environment (the Nix gcc/clang on its PATH of the toolchain.version the
-  # job reads, identified with its variables), never from its own; an
+  # environment (the Nix g++/clang++ on its PATH, identified with its
+  # variables), never from its own; an
   # identity that isn't one of them fails the job at staging naming the job,
   # both identities and the environment (dist::NixToolchainMismatch); an
   # unflagged job uses only the worker's own toolchains.
@@ -1327,6 +1329,41 @@ requirements:
         ref: tests/engine/relocate_test.cpp#DSL022
       - kind: unit
         ref: tests/engine/discover_test.cpp#DiscoverTest.DSL022
+  # DSL-023: toolchain definitions in *.rules files (src/dsl/rules.cpp
+  # CollectRules, src/dsl/config.cpp ResolveToolchains), read before the
+  # build starts for each workspace's configurations (session.cpp
+  # loadToolchains, also for an included workspace, DSL-022); config.toolchain
+  # stays the C/C++ toolchain's kind (DSL-013). Versions are matched with
+  # dsl::ToolchainVersionMatches, which the scheduler also uses (DIST-001).
+  # A machine toolchain with a version is looked for as the kind's driver
+  # on PATH and then with the version as a suffix (g++-13), as before;
+  # the requested configurations' versioned toolchains are checked before
+  # the build starts (exit 2). Go jobs (S01's second half) come with GO-001:
+  # a configuration may name go, and nothing builds with it yet.
+  - id: DSL-023
+    implementation:
+      - src/dsl/config.hpp
+      - src/dsl/config.cpp
+      - src/dsl/rules.hpp
+      - src/dsl/rules.cpp
+      - src/dsl/parser.cpp
+      - src/dsl/ast.cpp
+      - src/engine/session.cpp
+      - src/engine/execute.hpp
+      - src/engine/execute.cpp
+      - src/ident/fingerprint.hpp
+      - src/ident/fingerprint.cpp
+      - src/dist/scheduler.cpp
+      - src/dist/worker.cpp
+    evidence:
+      - kind: acceptance
+        ref: tests/acceptance/named_toolchain_test.cpp#NamedToolchainTest.DSL023
+      - kind: acceptance
+        ref: tests/acceptance/session_test.cpp#SessionTest.DSL023
+      - kind: acceptance
+        ref: tests/acceptance/toolchain_test.cpp#ToolchainTest.DSL023
+      - kind: unit
+        ref: tests/dsl/toolchain_test.cpp#DSL023
   - id: PKGCONFIG-001
     implementation:
       - src/pkgconfig/pkgconfig.hpp

@@ -384,7 +384,10 @@ public:
         auto settings = dsl::LoadWorkspaceSettings(wsFile);
         if (auto* e = std::get_if<dsl::Error>(&settings)) return early(1, e->String());
         settings_ = std::get<dsl::WorkspaceSettings>(settings);
-        auto configs = dsl::LoadConfigs(wsFile);
+        // The toolchains its configurations name (DSL-023).
+        auto toolchains = loadToolchains(settings_);
+        if (auto* e = std::get_if<std::string>(&toolchains)) return early(1, *e);
+        auto configs = dsl::LoadConfigs(wsFile, std::get<dsl::Toolchains>(toolchains));
         if (auto* e = std::get_if<dsl::Error>(&configs)) return early(1, e->String());
         configs_ = std::get<std::map<std::string, dsl::Config>>(configs);
         // The workspaces it includes (DSL-022).
@@ -432,6 +435,22 @@ public:
         if (!inspect_ && !list_) {
             std::error_code ec;
             fs::remove_all(root_ / ".jolt" / "out", ec);
+        }
+        // The machine toolchain of the version that a requested
+        // configuration's toolchain definition sets, or an error before the
+        // build starts (DSL-023); with --remote, the scheduler chooses one.
+        if (!inspect_ && !list_ && !opts_.remote && opts_.run_jobs) {
+            std::set<std::string> names;
+            const std::string def = settings_.default_config.value_or("host");
+            if (requests.empty()) names.insert(def);
+            for (const auto& r : requests) names.insert(r.config.value_or(def));
+            for (const auto& n : names) {
+                auto it = configs_.find(n);
+                if (it == configs_.end()) continue;
+                const dsl::Toolchain* t = it->second.CxxToolchain();
+                if (!t || t->version.empty() || !t->task.empty()) continue;
+                if (auto e = executor_->CheckToolchain(it->second)) return early(2, *e);
+            }
         }
         }
 
@@ -1020,14 +1039,17 @@ private:
     // Whether a configuration's toolchain of kind and version is a Nix
     // toolchain of the build's Nix environment: its C++ driver, found on
     // the client's PATH, is in /nix/store (CXX-005, DIST-005).
-    bool nixToolchain(const std::string& kind, const std::string& version) const {
-        if (!nix_ || (kind != "gcc" && kind != "clang")) return false;
-        std::string driver = kind == "gcc" ? "g++" : "clang++";
-        if (!version.empty()) driver += "-" + version;
+    bool nixToolchain(const dsl::Toolchain& t) const {
+        if (!nix_ || (t.kind != "gcc" && t.kind != "clang")) return false;
         const char* path = std::getenv("PATH");  // the client resolves through its own PATH (DSL-015)
-        auto exe = ident::FindOnPath(driver, path ? path : "");
-        std::error_code ec;
-        return exe && ident::InNixStore(fs::absolute(*exe, ec).lexically_normal());
+        for (const auto& driver : CxxDriverCandidates(t)) {
+            std::error_code ec;
+            std::optional<fs::path> exe;
+            if (driver.find('/') == std::string::npos) exe = ident::FindOnPath(driver, path ? path : "");
+            else if (fs::is_regular_file(driver, ec)) exe = fs::path(driver);
+            if (exe) return ident::InNixStore(fs::absolute(*exe, ec).lexically_normal());
+        }
+        return false;
     }
 
     // Opens the build on the scheduler (DIST-001), under the shared cache's
@@ -1036,16 +1058,17 @@ private:
     std::optional<std::string> openRemote() {
         if (!shared_ || !shared_->client()) return std::string("--remote needs the shared cache of jolt.workspace");
         for (const auto& [name, c] : configs_) {
-            auto tc = c.attrs.find("toolchain");
-            if (tc == c.attrs.end() || !tc->second.IsPlainString() || c.attrs.contains("toolchain.task")) continue;
+            // Its C/C++ toolchain, unless a task provides it (DSL-016, DSL-023).
+            const dsl::Toolchain* tc = c.CxxToolchain();
+            if (!tc || !tc->task.empty()) continue;
             dist::RemoteToolchainRequest r;
             r.configuration = name;
             std::tie(r.os, r.arch) = platformOf(c);
-            r.kind = tc->second.Plain();
-            if (auto v = c.attrs.find("toolchain.version"); v != c.attrs.end() && v->second.IsPlainString()) r.version = v->second.Plain();
+            r.kind = tc->kind;
+            r.version = tc->version;  // the definition's (DSL-023)
             // A Nix toolchain's identity comes from the build's Nix
             // environment: the scheduler isn't asked for one (CXX-005, DIST-005).
-            if (nixToolchain(r.kind, r.version)) continue;
+            if (nixToolchain(*tc)) continue;
             toolchainRequests_.push_back(std::move(r));
         }
         dist::RemoteOptions o;
@@ -1071,12 +1094,12 @@ private:
         auto requests = toolchainRequests_;
         executor_->SetRemoteToolchain([this, r, requests](const dsl::Config& c) -> std::optional<std::variant<ident::Digest, std::string>> {
             auto [os, arch] = platformOf(c);
-            std::string kind = c.attrs.contains("toolchain") ? c.attrs.at("toolchain").Plain() : std::string();
-            std::string version;
-            if (auto v = c.attrs.find("toolchain.version"); v != c.attrs.end() && v->second.IsPlainString()) version = v->second.Plain();
+            const dsl::Toolchain* tc = c.CxxToolchain();
+            if (!tc) return std::format("the configuration \"{}\" names no C/C++ toolchain", c.name);
+            const std::string kind = tc->kind, version = tc->version;
             // A Nix toolchain's identity, computed here from the build's Nix
             // environment (CXX-005, DIST-005).
-            if (nixToolchain(kind, version)) return std::nullopt;
+            if (nixToolchain(*tc)) return std::nullopt;
             std::optional<std::size_t> found;
             for (std::size_t i = 0; i < requests.size() && !found; ++i) {
                 if (requests[i].configuration == c.name) found = i;
@@ -1524,12 +1547,45 @@ private:
                 if (auto* e = std::get_if<std::string>(&f)) return *e;
                 auto settings = dsl::LoadWorkspaceSettings(std::get<dsl::File>(f));
                 if (auto* e = std::get_if<dsl::Error>(&settings)) return e->String();
-                auto configs = dsl::LoadConfigs(std::get<dsl::File>(f));
+                // Its configurations name its own toolchains (DSL-023).
+                auto toolchains = loadToolchains(std::get<dsl::WorkspaceSettings>(settings));
+                if (auto* e = std::get_if<std::string>(&toolchains)) return *e;
+                auto configs = dsl::LoadConfigs(std::get<dsl::File>(f), std::get<dsl::Toolchains>(toolchains));
                 if (auto* e = std::get_if<dsl::Error>(&configs)) return e->String();
                 workspaces_.push_back(Workspace{rel, std::get<dsl::WorkspaceSettings>(settings)});
             }
         }
         return std::nullopt;
+    }
+
+    // The toolchains a workspace's configurations can name: the builtin ones
+    // and the definitions of the *.rules files of its rules directory
+    // (DSL-023), read before the build starts, since configurations need
+    // them. Discovery parses these files again for their rules.
+    std::variant<dsl::Toolchains, std::string> loadToolchains(const dsl::WorkspaceSettings& settings) {
+        if (!settings.rules) return dsl::BuiltinToolchains();
+        const std::string rules = *settings.rules;
+        std::set<std::string> files;
+        std::error_code ec;
+        for (fs::directory_iterator it(root_ / rules, ec), end; !ec && it != end; it.increment(ec)) {
+            std::string name = it->path().filename().string();
+            if (name.ends_with(".rules") && it->symlink_status(ec).type() == fs::file_type::regular) files.insert(rules + "/" + name);
+        }
+        // Rules files only an editor has, not yet saved (IDE-001).
+        for (const auto& [rel, text] : opts_.sources) {
+            if (rel.starts_with(rules + "/") && rel.ends_with(".rules") && rel.find('/', rules.size() + 1) == std::string::npos) files.insert(rel);
+        }
+        std::vector<dsl::ToolchainDef> defs;
+        for (const auto& rel : files) {
+            auto f = parseRecipe(root_, rel, opts_.sources);
+            if (auto* e = std::get_if<std::string>(&f)) return *e;
+            auto rf = dsl::CollectRules(std::make_shared<const dsl::File>(std::move(std::get<dsl::File>(f))));
+            if (auto* e = std::get_if<dsl::Error>(&rf)) return e->String();
+            for (auto& d : std::get<dsl::RuleFile>(rf).toolchains) defs.push_back(std::move(d));
+        }
+        auto resolved = dsl::ResolveToolchains(defs);
+        if (auto* e = std::get_if<dsl::Error>(&resolved)) return e->String();
+        return std::get<dsl::Toolchains>(resolved);
     }
 
     void startDiscovery() {
@@ -1704,7 +1760,10 @@ private:
             e.name = name;
             e.attrs["os"] = dsl::Value::String(c.exec_os);
             e.attrs["arch"] = dsl::Value::String(c.exec_arch);
-            e.attrs["toolchain"] = c.attrs.at("toolchain");
+            if (auto t = c.attrs.find("toolchain"); t != c.attrs.end()) e.attrs["toolchain"] = t->second;
+            // The builtin toolchains of its toolchains' kinds: a definition's
+            // version, drivers and task are for c's target (DSL-023).
+            for (const auto& t : c.toolchains) e.toolchains.push_back(dsl::BuiltinToolchains().at(t.kind));
             e.exec_os = c.exec_os;
             e.exec_arch = c.exec_arch;
             it = derived_.emplace(name, std::move(e)).first;
@@ -1713,29 +1772,37 @@ private:
     }
 
     // The configuration a configuration's toolchain task is built in: its
-    // execution platform (DSL-016), without toolchain.task, so that the
+    // execution platform (DSL-016), with the builtin toolchain of its
+    // toolchain's kind instead of the one the task provides, so that the
     // toolchain task gets the machine's toolchain.
     const dsl::Config* toolchainConfig(const dsl::Config& c) {
         const dsl::Config* e = execConfig(c);
-        if (!e->attrs.contains("toolchain.task")) return e;
+        const dsl::Toolchain* t = e->CxxToolchain();
+        if (!t || t->task.empty()) return e;
         std::lock_guard lock(mu_);
         std::string name = c.name + ".exec";
         auto it = derived_.find(name);
         if (it == derived_.end()) {
             dsl::Config d = *e;
             d.name = name;
-            d.attrs.erase("toolchain.task");
+            for (auto& x : d.toolchains) {
+                if (!x.task.empty()) x = dsl::BuiltinToolchains().at(x.kind);
+            }
             it = derived_.emplace(name, std::move(d)).first;
         }
         return &it->second;
     }
 
-    // The toolchain that a configuration's toolchain.task provides, from its
-    // export toolchain (DSL-016).
+    // The toolchain that a configuration's toolchain provides through its
+    // definition's task, from the task's export toolchain (DSL-016, DSL-023).
     std::variant<TaskToolchain, std::string> toolchainFromTask(JobContext& ctx, const dsl::Config& cfg, const std::string& task,
                                                                const Instance* self) {
+        const dsl::Toolchain& named = *cfg.CxxToolchain();
         auto def = waitForTask(task);
-        if (!def) return std::format("the configuration \"{}\" has toolchain.task = \"{}\", but there is no task named \"{}\"", cfg.name, task, task);
+        if (!def) {
+            return std::format("{}:{}:{}: the toolchain \"{}\" of the configuration \"{}\" has task = {}, but there is no task named \"{}\"", named.file,
+                               named.pos.line, named.pos.col, named.name, cfg.name, task, task);
+        }
         std::string root;
         {
             std::lock_guard lock(mu_);
@@ -1766,10 +1833,9 @@ private:
         TaskToolchain tt;
         tt.kind = kind->Plain();
         tt.task = r.name;
-        std::string want = cfg.attrs.at("toolchain").Plain();
-        if (tt.kind != want) {
-            return std::format("the configuration \"{}\" has toolchain = \"{}\", but the task \"{}\" provides a {} toolchain", cfg.name, want, task,
-                               tt.kind);
+        if (tt.kind != named.kind) {
+            return std::format("the configuration \"{}\" has toolchain = \"{}\", a {} toolchain, but the task \"{}\" provides a {} toolchain", cfg.name,
+                               named.name, named.kind, task, tt.kind);
         }
         if (tt.kind != "gcc" && tt.kind != "clang") return std::format("{} toolchains from a task aren't implemented yet (the task \"{}\")", tt.kind, task);
         // Its paths are relative to the outputs of the task's jobs.
@@ -3044,8 +3110,8 @@ private:
         // Its toolchain, from a task (DSL-016), whose exported environment
         // reaches every job of the configuration, before its dependencies'.
         std::optional<TaskToolchain> taskToolchain;
-        if (auto it = cfg.attrs.find("toolchain.task"); it != cfg.attrs.end()) {
-            auto tt = toolchainFromTask(ctx, cfg, it->second.Plain(), self);
+        if (const dsl::Toolchain* t = cfg.CxxToolchain(); t && !t->task.empty()) {
+            auto tt = toolchainFromTask(ctx, cfg, t->task, self);
             if (auto* e = std::get_if<std::string>(&tt)) {
                 if (e->empty()) return std::nullopt;  // the build stopped, for another job's error
                 return *e;

@@ -210,8 +210,9 @@ private:
         s.keyword = next().text;
         if (at(Tok::ident) && !peek().newline_before) {
             s.label = parseDottedName();
-            // task <name> : <base> { ... } (DSL-019).
-            if (s.keyword == "task" && at(Tok::colon) && !peek().newline_before) {
+            // task <name> : <base> { ... } (DSL-019), and
+            // toolchain <name> : <base> { ... } (DSL-023).
+            if ((s.keyword == "task" || s.keyword == "toolchain") && at(Tok::colon) && !peek().newline_before) {
                 next();
                 s.base = parseDottedName();
             }

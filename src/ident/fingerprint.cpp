@@ -337,7 +337,8 @@ std::optional<fs::path> FindLibraryFile(const ToolchainSpec& spec, const std::st
     return std::nullopt;
 }
 
-std::variant<ToolchainSpec, std::string> DiscoverGnuToolchain(const std::string& kind, const fs::path& driver, const EnvOverlay* env) {
+std::variant<ToolchainSpec, std::string> DiscoverGnuToolchain(const std::string& kind, const fs::path& driver, const EnvOverlay* env,
+                                                              const fs::path& cc_driver) {
     // The driver runs with env's variables, and programs are found on its
     // PATH, if it is given (CXX-005, DIST-005).
     OutputOptions with;
@@ -363,7 +364,9 @@ std::variant<ToolchainSpec, std::string> DiscoverGnuToolchain(const std::string&
             break;
         }
     }
-    auto cc = resolveProgram(cxx.parent_path() / name, env);
+    // Or the C driver a toolchain definition names (DSL-023).
+    auto cc = resolveProgram(cc_driver.empty() ? cxx.parent_path() / name : cc_driver, env);
+    if (!cc && !cc_driver.empty()) return std::format("{}: the C compiler isn't found", cc_driver.string());
     if (!cc) return std::format("{}: the C compiler {} isn't beside it", cxx.string(), name);
     spec.cc = *cc;
     addProgram(spec.cc);

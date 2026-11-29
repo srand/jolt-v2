@@ -598,11 +598,12 @@ rule sdk {
 )");
     write("app/jolt.build", "task app {\n  use rule.cxx.executable\n  requires    = [x-sdk]\n  cxx.sources = [\"main.cpp\"]\n}\n");
     write("app/main.cpp", "int main() { return 0; }\n");
+    // A toolchain defined with task = x-sdk (DSL-023).
+    write("build/rules/toolchains.rules", "toolchain x : gcc { task = x-sdk }\n");
     extraConfigs = R"(config yocto-arm64 {
-  os             = "linux"
-  arch           = "arm64"
-  toolchain      = "gcc"
-  toolchain.task = "x-sdk"
+  os        = "linux"
+  arch      = "arm64"
+  toolchain = "x"
   exec {
     os   = "linux"
     arch = "amd64"

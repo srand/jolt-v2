@@ -21,6 +21,12 @@ A rule `rule proto.cxx { ... }` in `rules/proto.rules` is used by tasks as
 `use rule.proto.cxx`. Rule names may be dotted. A workspace rule may not
 have the name of a builtin rule.
 
+The same files define host programs (`host`, see
+[Tools and host programs](tools-and-hosts.md)), system libraries
+(`syslib`, see [System libraries](../guide/system-libraries.md)) and
+toolchains (`toolchain`, see
+[Named toolchains](../guide/configurations.md#named-toolchains)).
+
 ## A first rule
 
 This rule generates a C++ header from a template with a Python script, and

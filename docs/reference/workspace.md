@@ -77,7 +77,8 @@ workspace {
   of its own rules directory, and the builtin ones, and no others; your
   recipes don't see its rules either. The same name in two workspaces'
   rules directories isn't an error. Presets are also each workspace's
-  own.
+  own, and so are toolchain definitions: its own `config` blocks name its
+  toolchains, and the configurations its tasks are built in name yours.
 - Its jobs' fingerprints have their paths relative to its root, so they
   are the same as when the project is built on its own, in a configuration
   with the same attributes and the same toolchain, and share its cache
@@ -109,12 +110,15 @@ config cortex-m4-gcc {
 | --- | --- | --- |
 | `os` | yes | `linux`, `macos`, `windows`, `none` |
 | `arch` | yes | `amd64`, `arm64`, `armv6m`, `armv7m`, `armv7em`, `armv8m.main`, `riscv32`, `riscv64`, `xtensa` |
-| `toolchain` | yes | `gcc`, `clang`, `msvc` |
-| `toolchain.version` | no | The version of the installed toolchain a machine must have. |
-| `toolchain.task` | no | The name of a task that exports the toolchain. |
+| `toolchain` | yes | A builtin toolchain (`gcc`, `clang`, `msvc`, `go`) or one the rules directory defines, or a list of them with at most one C/C++ toolchain and one go toolchain. |
 | `sysroot` | no | The sysroot passed to every compile and link. |
 | `exec { os, arch }` | when `os = "none"` | The execution platform; defaults to `os` and `arch`. |
 | any other name | no | Your own attribute, read as `config.<name>`. |
+
+A toolchain's version, its drivers and the task that provides it are set
+in its definition, `toolchain <name> : <base> { ... }` in a `*.rules` file
+(see [Named toolchains](../guide/configurations.md#named-toolchains));
+`toolchain.version` and `toolchain.task` in a `config` block are errors.
 
 The builtin configuration `host` describes the client's machine; see
 [Configurations and toolchains](../guide/configurations.md#choosing-a-configuration).
