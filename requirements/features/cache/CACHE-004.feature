@@ -1,0 +1,74 @@
+@CACHE-004
+Feature: Keep symbolic links in artifacts as links
+  As a recipe author
+  I want the symbolic links of build outputs, archives and images kept as links
+  So that trees with many links stay small and programs that rely on their links work
+
+  Background:
+    Given a Linux machine
+    And a task "rootfs" whose job writes the file "bin/busybox" and the symbolic link "bin/sh" with target "busybox" to its output directory
+
+  @CACHE-004-S01
+  Scenario: A job's output link is kept as a link
+    When the user runs "jolt build rootfs"
+    Then in .jolt/out the artifact of "rootfs" has "bin/sh" as a symbolic link with target "busybox"
+    And the artifact holds one copy of busybox's content
+
+  @CACHE-004-S02
+  Scenario: A link survives the shared cache
+    Given a CI machine has built "rootfs" and uploaded its artifact to the shared cache
+    When a developer with an empty local cache runs "jolt build rootfs"
+    Then the artifact is downloaded and "bin/sh" is a symbolic link with target "busybox"
+
+  @CACHE-004-S03
+  Scenario: A dependent job sees the link, and its target counts in its fingerprint
+    Given a task "image" that requires "rootfs" and whose job reads "bin/sh"
+    And "image" has been built
+    When the job of "rootfs" is changed so that "bin/sh" has target "busybox.static", which it also writes
+    And the user runs "jolt build image"
+    Then in the job of "image" "bin/sh" is a symbolic link with target "busybox.static"
+    And the job of "image" runs again
+
+  @CACHE-004-S04
+  Scenario: A link with an absolute target fails the job
+    Given the job of "rootfs" writes "bin/sh" with target "/bin/busybox" instead
+    When the user runs "jolt build rootfs"
+    Then the build fails with an error naming the job of "rootfs", the link "bin/sh" and its target "/bin/busybox"
+
+  @CACHE-004-S05
+  Scenario: A link that leads outside the artifact fails the job
+    Given the job of "rootfs" writes "bin/sh" with target "../../busybox" instead
+    When the user runs "jolt build rootfs"
+    Then the build fails with an error naming the job of "rootfs", the link "bin/sh" and its target "../../busybox"
+
+  @CACHE-004-S06
+  Scenario: A dangling link fails the job
+    Given the job of "rootfs" writes "bin/sh" with target "ash", which it doesn't write
+    When the user runs "jolt build rootfs"
+    Then the build fails with an error naming the job of "rootfs", the link "bin/sh" and its target "ash"
+
+  @CACHE-004-S07
+  Scenario: A link to a directory is allowed
+    Given the job of "rootfs" also writes the directory "usr/lib" with a file in it and the link "lib" with target "usr/lib"
+    When the user runs "jolt build rootfs"
+    Then the build succeeds and "lib" is a symbolic link with target "usr/lib"
+
+  @CACHE-004-S08
+  Scenario: Unpacking an archive keeps its links
+    Given a task "bb" that uses rule.http.get with extract = true on a tar archive holding "bin/busybox" and 300 symbolic links to it
+    When the user runs "jolt build bb"
+    Then tree/ holds one file "bin/busybox" and 300 symbolic links with their targets from the archive
+
+  @CACHE-004-S09
+  Scenario: An extracted image root file system keeps its links
+    Given a task "base" that requires a pulled image whose layer holds "bin/busybox" and the link "bin/sh" with target "busybox"
+    And "base" uses rule.oci.build with extract = true on a Dockerfile "FROM" that image
+    When the user runs "jolt build base"
+    Then rootfs/ holds "bin/sh" as a symbolic link with target "busybox"
+
+  @CACHE-004-S10
+  Scenario: On Windows without permission to create links, a link is placed as a copy
+    Given a Windows worker that isn't allowed to create symbolic links
+    When the artifact of "rootfs" is staged into a job's sandbox on that worker
+    Then "bin/sh" is a copy of "bin/busybox"
+    And the job's fingerprint is the same as on Linux

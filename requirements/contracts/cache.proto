@@ -1,6 +1,6 @@
 // The shared cache's gRPC services (ADR-0010).
 //
-// requirements: [CACHE-002, SEC-001, DIST-001, DIST-003, IDENT-002]
+// requirements: [CACHE-002, CACHE-004, SEC-001, DIST-001, DIST-003, IDENT-002]
 //
 // Two services share one TLS listener:
 //
@@ -163,6 +163,9 @@ message FileEntry {
   uint64 size = 2;
   bool executable = 3;
   bytes hash = 4;       // BLAKE3 of the content: the file's object digest
+  // Set for a symbolic link (CACHE-004): its relative target string, never
+  // followed; size, executable and hash are then unset.
+  string link_target = 5;
 }
 
 message Artifact {
@@ -367,6 +370,6 @@ message TreeEntry {
   uint64 size = 4;
   // 1 for a file; for a directory, its tree object and every object below.
   uint64 objects = 5;
-  // A symbolic link's target string, never followed (IDENT-001).
+  // A symbolic link's target string, never followed (IDENT-001, CACHE-004).
   string target = 6;
 }
