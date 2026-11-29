@@ -16,8 +16,8 @@
 #   JOLT_SERVERS_ADDR   address clients use for it (default: ssh -G's hostname)
 #   JOLT_SERVERS_DIR    directory on the host, relative to its home (default: jolt-servers)
 #   JOLT_BIN            the jolt binary to copy (default: artifacts/jolt/bin/jolt)
-#   JOLT_CACHE_PORT     (default: 9090)
-#   JOLT_SCHEDULER_PORT (default: 9091)
+#   JOLT_CACHE_PORT     (default: 9190)
+#   JOLT_SCHEDULER_PORT (default: 9191)
 set -euo pipefail
 
 usage() { echo "usage: $0 up|down|status" >&2; exit 2; }
@@ -26,8 +26,8 @@ usage() { echo "usage: $0 up|down|status" >&2; exit 2; }
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 HOST=${JOLT_SERVERS_SSH:-mac}
 BIN=${JOLT_BIN:-$ROOT/artifacts/jolt/bin/jolt}
-CACHE_PORT=${JOLT_CACHE_PORT:-9090}
-SCHED_PORT=${JOLT_SCHEDULER_PORT:-9091}
+CACHE_PORT=${JOLT_CACHE_PORT:-9190}
+SCHED_PORT=${JOLT_SCHEDULER_PORT:-9191}
 RDIR=${JOLT_SERVERS_DIR:-jolt-servers}
 STATE=${XDG_STATE_HOME:-$HOME/.local/state}/jolt-servers/$HOST
 
@@ -169,11 +169,23 @@ wait_ready() {
     tail -n 20 "logs/$name.log" >&2
     return 1
 }
+# Both ports must be free: another program on them would make the
+# server exit, or worse, answer in its place.
+for port in "$1" "$2"; do
+    if ss -ltnH "sport = :$port" 2>/dev/null | grep -q .; then
+        echo "error: port $port on $(hostname) is already in use; pick others with JOLT_CACHE_PORT and JOLT_SCHEDULER_PORT" >&2
+        exit 1
+    fi
+done
+# If either server fails to come up, stop both, so that up leaves nothing
+# half started behind.
+trap "stop scheduler; stop cache" ERR
 start cache cache serve --config cache.conf
 start scheduler scheduler --config scheduler.conf
 wait_ready cache "cache check --config cache.conf"
 wait_ready scheduler "scheduler check --config scheduler.conf"
-'
+trap - ERR
+' "$CACHE_PORT" "$SCHED_PORT"
 
     # Tokens, valid on both servers: created on the cache, imported on the
     # scheduler. Created again if the host's token stores were removed.
