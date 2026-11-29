@@ -21,6 +21,11 @@ std::string_view Name(State s) {
 
 void JobContext::HandOver(JobId job) { build_.handOver(self_, job); }
 
+void JobContext::Cancel() {
+    std::lock_guard lock(build_.mu_);
+    build_.jobs_.at(self_)->cancel = true;
+}
+
 void Build::handOver(JobId from, JobId to) {
     std::lock_guard lock(mu_);
     jobs_.at(from)->handover = to;
@@ -126,6 +131,10 @@ bool Build::finishLocked(JobId id, JobError err) {
         job.info.error = *err;
         for (JobId d : job.dependents) cancelLocked(d);
         if (!opts_.keep_going) stopLocked();
+        startReadyLocked();
+    } else if (job.cancel) {
+        job.info.state = State::cancelled;
+        for (JobId d : job.dependents) cancelLocked(d);
         startReadyLocked();
     } else {
         job.info.state = State::succeeded;

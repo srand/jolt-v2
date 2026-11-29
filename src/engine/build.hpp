@@ -33,6 +33,10 @@ public:
     // wait for job instead: as a lookup that misses hands its dependents to
     // the job that executes (ENGINE-004).
     void HandOver(JobId job);
+    // Ends this job as cancelled instead of succeeded, once it returns
+    // without an error: as a cluster job that the scheduler cancelled
+    // (DIST-001, ENGINE-003). Its dependents are cancelled too.
+    void Cancel();
 
 private:
     Build& build_;
@@ -111,6 +115,7 @@ private:
         std::vector<JobId> dependents;
         std::size_t waiting = 0;  // dependencies not yet succeeded
         std::optional<JobId> handover;  // set by JobContext::HandOver
+        bool cancel = false;            // set by JobContext::Cancel
     };
     friend class JobContext;
 

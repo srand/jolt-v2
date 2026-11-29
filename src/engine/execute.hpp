@@ -79,6 +79,10 @@ struct RunRequest {
     std::map<std::string, ident::Digest> producers;  // fingerprints of the jobs it reads outputs of, by job id
     std::map<std::string, ToolFiles> tools;          // the tools its commands run, by name
     bool lookup_only = false;  // fingerprint and look up, but don't execute (ENGINE-004)
+    // Fingerprint and return the influences (and a compile's base
+    // fingerprint), without looking up or executing: the description of a
+    // job sent to the cluster (DIST-001).
+    bool describe = false;
     std::string salt;   // jolt build --salt (ENGINE-008)
     // jolt inspect (ENGINE-009): look up without counting a use or
     // reordering include records, and return the influences.
@@ -181,6 +185,16 @@ public:
     };
     void SetSharedIncludeRecords(SharedIncludeRecords s) { shared_ = std::move(s); }
 
+    // With --remote (DIST-001): a configuration's toolchain identity is the
+    // one the scheduler chose, or an error if none is available; it may
+    // block until it is known. The machine's toolchain isn't discovered.
+    using RemoteToolchain = std::function<std::variant<ident::Digest, std::string>(const dsl::Config&)>;
+    void SetRemoteToolchain(RemoteToolchain f) { remoteToolchain_ = std::move(f); }
+
+    // The hashes of workspace files, for the input trees of jobs sent to the
+    // cluster (DIST-001, DIST-003).
+    ident::DigestIndex& Index() { return index_; }
+
     // Runs or looks up a job; one of an included workspace's tasks with its
     // paths relative to that workspace's root (Relocate, DSL-022).
     RunResult Run(const RunRequest& req);
@@ -223,6 +237,7 @@ private:
     bool save_index_ = true;
     download::Options http_;
     SharedIncludeRecords shared_;
+    RemoteToolchain remoteToolchain_;
     // Run, with the request's paths relative to root.
     RunResult run(const RunRequest& req, const std::filesystem::path& root);
     // An http job, which runs no command (DOWNLOAD-001).

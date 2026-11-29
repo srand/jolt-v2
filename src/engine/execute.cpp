@@ -86,6 +86,23 @@ std::variant<Executor::Toolchain, std::string> Executor::toolchain(const dsl::Co
         std::lock_guard lock(mu_);
         if (auto it = toolchains_.find(c.name); it != toolchains_.end()) return it->second;
     }
+    // With --remote, the identity the scheduler chose (DIST-001), which may
+    // take a while to be known: waited for outside discoverMu_, so that
+    // other configurations' jobs don't wait for it.
+    if (remoteToolchain_) {
+        auto id = remoteToolchain_(c);
+        std::variant<Toolchain, std::string> result;
+        if (auto* e = std::get_if<std::string>(&id)) {
+            result = *e;
+        } else {
+            Toolchain t;
+            t.spec.kind = c.attrs.at("toolchain").Plain();
+            t.identity = std::get<ident::Digest>(id);
+            result = std::move(t);
+        }
+        std::lock_guard lock(mu_);
+        return toolchains_.emplace(c.name, std::move(result)).first->second;
+    }
     // One discovery at a time: the jobs that start together wait for it.
     std::lock_guard discovering(discoverMu_);
     {
@@ -454,7 +471,8 @@ RunResult Executor::runHttp(const RunRequest& req) {
     inf.taint = req.taint;
     res.fingerprint = ident::Fingerprint(inf);
     const std::string fp = ident::Hex(res.fingerprint);
-    if (req.inspect) res.influences = inf;
+    if (req.inspect || req.describe) res.influences = inf;
+    if (req.describe) return res;
     if (req.inspect ? cache_.Contains(fp) : cache_.Has(fp)) {
         res.hit = true;
         if (!req.inspect) debug(std::format("lookup {}: fingerprint {}: hit", req.name, fp));
@@ -600,7 +618,8 @@ RunResult Executor::runImport(const RunRequest& req) {
     inf.taint = req.taint;
     res.fingerprint = ident::Fingerprint(inf);
     const std::string fp = ident::Hex(res.fingerprint);
-    if (req.inspect) res.influences = inf;
+    if (req.inspect || req.describe) res.influences = inf;
+    if (req.describe) return res;
     if (req.inspect ? cache_.Contains(fp) : cache_.Has(fp)) {
         res.hit = true;
         if (!req.inspect) debug(std::format("lookup {}: fingerprint {}: hit", req.name, fp));
@@ -730,7 +749,8 @@ RunResult Executor::runReport(const RunRequest& req) {
     inf.taint = req.taint;
     res.fingerprint = ident::Fingerprint(inf);
     const std::string fp = ident::Hex(res.fingerprint);
-    if (req.inspect) res.influences = inf;
+    if (req.inspect || req.describe) res.influences = inf;
+    if (req.describe) return res;
     if (req.inspect ? cache_.Contains(fp) : cache_.Has(fp)) {
         res.hit = true;
         if (!req.inspect) debug(std::format("lookup {}: fingerprint {}: hit", req.name, fp));
@@ -954,7 +974,8 @@ RunResult Executor::run(const RunRequest& req, const fs::path& root) {
     } else {
         auto tc = toolchain(*req.config);
         if (auto* e = std::get_if<std::string>(&tc)) {
-            res.error = *e;
+            // A toolchain no worker has names the job too (DIST-001).
+            res.error = remoteToolchain_ ? std::format("{}: {}", req.name, *e) : *e;
             return res;
         }
         t = std::get<Toolchain>(tc);
@@ -1278,10 +1299,13 @@ RunResult Executor::run(const RunRequest& req, const fs::path& root) {
     res.fingerprint = ident::Fingerprint(inf);
     std::string fp = ident::Hex(res.fingerprint);
     const ident::Digest base = res.fingerprint;
-    if (req.inspect) {
+    if (req.inspect || req.describe) {
         res.influences = inf;
         if (compile) res.base = base;
     }
+    // A job sent to the cluster is described by its influences and, for a
+    // compile, its base fingerprint (DIST-001, IDENT-002).
+    if (req.describe) return res;
 
     // ---- the lookup (ENGINE-004). A compile's fingerprint comes from the
     // first include record whose headers all have their content now; with
