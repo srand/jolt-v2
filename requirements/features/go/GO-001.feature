@@ -1,0 +1,54 @@
+@GO-001
+Feature: Build a Go program with rule.go.executable
+  As a developer who writes Go
+  I want Jolt to build my Go programs with the configuration's Go toolchain
+  So that they are cached and built on workers like C/C++ programs
+
+  Background:
+    Given "rules/toolchains.rules" defines toolchain go123 : go { version = "1.23" } (DSL-023)
+    And the configuration "linux-amd64" has toolchain = ["gcc", "go123"]
+    And "svc/go.mod" declares module example.com/svc and "svc/main.go" is package main
+    And "svc/jolt.build" contains:
+      """
+      task svc {
+        use rule.go.executable
+      }
+      """
+
+  @GO-001-S01
+  Scenario: A Go program is built and published as the task's program
+    When the user runs "jolt build svc"
+    Then one go.build job runs go build with GOOS=linux, GOARCH=amd64, -trimpath and CGO_ENABLED=0
+    And the bin artifact of "svc" holds the program "svc" as its program (DSL-008)
+
+  @GO-001-S02
+  Scenario: Editing a Go source builds the program again
+    Given "jolt build svc" succeeded
+    When the user edits "svc/main.go" and runs "jolt build svc"
+    Then the go.build job runs again, and the go.modules job is found in the cache
+
+  @GO-001-S03
+  Scenario: A configuration without a Go toolchain can't build Go
+    Given the configuration "linux-amd64" has toolchain = "gcc"
+    When the user runs "jolt build svc"
+    Then the build fails with an evaluation error naming "svc", rule.go.executable and the configuration "linux-amd64", saying it names no go toolchain
+
+  @GO-001-S04
+  Scenario: A Go toolchain of another version is not used
+    Given the only go on PATH is go1.22.5
+    When the user runs "jolt build svc"
+    Then the build fails with an error naming the toolchain "go123", the version "1.23" and the version found, 1.22.5
+
+  @GO-001-S05
+  Scenario: cgo links a C library of a dependency
+    Given the task "crc" builds a static C library with rule.cxx.library and exports its headers
+    And "svc" requires "crc", sets go.cgo = true, and "svc/crc.go" includes "crc.h" through cgo
+    When the user runs "jolt build svc"
+    Then the go.build job runs with CGO_ENABLED=1, CC from the gcc toolchain, -I the headers of "crc" and the archive of "crc"
+    And the program runs and calls the C function
+
+  @GO-001-S06
+  Scenario: Build tags and ldflags reach go build
+    Given the use block of "svc" sets tags = ["netgo"] and ldflags = ["-X", "main.version=1.0"]
+    When the user runs "jolt build svc"
+    Then go build runs with -tags netgo and -ldflags "-X main.version=1.0"

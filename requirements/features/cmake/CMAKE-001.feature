@@ -49,7 +49,7 @@ Feature: Build and install a CMake project with rule.cmake and use it from C/C++
 
   @CMAKE-001-S04
   Scenario: A toolchain from a task is passed with its sysroot
-    Given the configuration "sdk" has toolchain.task = "yocto-sdk", whose export toolchain names cc, cxx, ar and a sysroot
+    Given the configuration "sdk" names a toolchain defined with task = yocto-sdk (DSL-023), whose export toolchain names cc, cxx, ar and a sysroot
     When the user runs "jolt build zlib@sdk"
     Then cmake configures with CMAKE_C_COMPILER, CMAKE_CXX_COMPILER and CMAKE_AR set to the staged programs of "yocto-sdk"
     And with CMAKE_SYSROOT set to the staged sysroot of "yocto-sdk"

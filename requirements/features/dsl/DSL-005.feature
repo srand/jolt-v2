@@ -5,14 +5,14 @@ Feature: Define named configurations in the workspace
   So that one build can cover several platforms
 
   Background:
-    Given "jolt.workspace" contains:
+    Given "rules/toolchains.rules" defines toolchain gcc14 : gcc { version = "14" } (DSL-023)
+    And "jolt.workspace" contains:
       """
       workspace { default_config = linux-amd64-gcc }
       config linux-amd64-gcc {
         os                = "linux"
         arch              = "amd64"
-        toolchain         = "gcc"
-        toolchain.version = "14"
+        toolchain = "gcc14"
       }
       config windows-arm64-msvc {
         os        = "windows"
@@ -66,3 +66,9 @@ Feature: Define named configurations in the workspace
     When the user runs "jolt build app@solaris-sparc"
     Then the build fails
     And the error names the configuration "solaris-sparc"
+
+  @DSL-005-S07
+  Scenario: A toolchain list with two C/C++ kinds is an error
+    Given the configuration "linux-amd64" in "jolt.workspace" sets toolchain = ["gcc", "clang"], two C/C++ toolchains
+    When the user runs "jolt build app"
+    Then the build fails with an error naming the configuration "linux-amd64" and saying it names two C/C++ toolchains

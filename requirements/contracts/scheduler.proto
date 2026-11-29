@@ -185,8 +185,8 @@ message StorePath {
 message ToolchainRequest {
   string configuration = 1;  // the configuration that names it (DSL-005)
   Platform platform = 2;     // its execution platform
-  string kind = 3;           // gcc, clang or msvc
-  string version = 4;        // the configuration's toolchain.version, empty if unset (DSL-005)
+  string kind = 3;           // gcc, clang, msvc or go (GO-001)
+  string version = 4;        // the version of the configuration's toolchain definition, empty if unset (DSL-023)
 }
 
 message AttachBuild {
@@ -460,7 +460,7 @@ message RegisterWorker {
 }
 
 message OfferedToolchain {
-  string kind = 1;     // gcc, clang or msvc
+  string kind = 1;     // gcc, clang, msvc or go (GO-001)
   string version = 2;  // as the driver reports it
   string path = 3;     // the driver's path, as DIST-002 prints it
   bytes identity = 4;  // IDENT-001
@@ -770,7 +770,7 @@ message JobExecution {
   repeated NamedValue fields = 8;
   string language = 9;
   Resources resources = 10;         // DSL-014
-  TaskToolchain task_toolchain = 11;  // DSL-016, if the configuration has toolchain.task
+  TaskToolchain task_toolchain = 11;  // DSL-016, if the configuration's toolchain is defined with task (DSL-023)
   repeated ExportedEnv exported_env = 12;  // DSL-016, in dependency order
   // The system libraries the job's task instance sees (DSL-018,
   // PKGCONFIG-002), for compile, link, cmake and meson jobs: a link uses

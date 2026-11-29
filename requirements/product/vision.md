@@ -91,6 +91,10 @@ First release:
     digest, build an OCI image from a Dockerfile with a daemonless builder
     inside the job's sandbox, and push an image to a registry (DOCKER-001,
     DOCKER-002, DOCKER-003). They replace legacy Jolt's DockerImage class.
+16. Builtin rules for Go: programs built with go build, tests run with go
+    test into a JUnit report, modules fetched by Jolt and checked against
+    go.sum, a Go toolchain named by configurations like the C/C++ one, and
+    cgo against C/C++ dependencies (GO-001, GO-002, GO-003).
 
 ## Out of scope
 
@@ -117,7 +121,7 @@ These are intended, but out of scope for the first release. Each needs its
 own requirements before it is built; do not build them on speculation.
 
 - **Builtin rules beyond C/C++, CMake and Meson.** For example autotools,
-  Rust, Go, Node.js and Python.
+  Rust, Node.js and Python.
 - **A package library.** Prebuilt or buildable packages such as zlib, OpenSSL
   and LLVM.
 - **Toolchain provisioning.** Fetching and pinning gcc and clang from

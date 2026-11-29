@@ -143,7 +143,7 @@ Feature: Run a build's executing jobs on the cluster with --remote
 
   @DIST-001-S19
   Scenario: A configuration's toolchain version matches the worker versions it is a prefix of
-    Given a configuration "linux-amd64-gcc13" whose toolchain.version is "13"
+    Given a configuration "linux-amd64-gcc13" whose toolchain is defined with version "13" (DSL-023)
     And 2 workers report gcc version "13.2.0" with identity "A"
     And 1 worker reports gcc version "13" with identity "B"
     And 3 workers report gcc version "130.1" with identity "D"

@@ -25,8 +25,7 @@ Feature: Provide a toolchain and environment variables from a task
       config yocto-arm64 {
         os             = "linux"
         arch           = "arm64"
-        toolchain      = "gcc"
-        toolchain.task = "poky-sdk"
+        toolchain      = "poky"
         exec {
           os   = "linux"
           arch = "amd64"
