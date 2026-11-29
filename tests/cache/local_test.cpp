@@ -174,3 +174,48 @@ TEST_F(LocalCacheTest, MissingOutputIsAnError) {
     ASSERT_TRUE(err);
     EXPECT_FALSE(c->Has(fp('8')));
 }
+
+// A link shares the cache's file instead of copying it; the default stays a
+// copy, which the destination's owner may change.
+TEST_F(LocalCacheTest, ExtractLinksWhereAskedTo) {
+    auto c = open();
+    write("bin/program", "program");
+    write("lib.a", "archive");
+    ASSERT_FALSE(c->Store(fp('1'), out, {"bin/program", "lib.a"}, ""));
+    const fs::path files = cacheDir / "artifacts" / "11" / fp('1') / "files";
+
+    ASSERT_FALSE(c->Extract(fp('1'), dir / "linked", LocalCache::Place::link));
+    EXPECT_TRUE(fs::equivalent(dir / "linked/bin/program", files / "bin/program"));
+    EXPECT_TRUE(fs::equivalent(dir / "linked/lib.a", files / "lib.a"));
+    EXPECT_EQ(read(dir / "linked/bin/program"), "program");
+
+    ASSERT_FALSE(c->ExtractFile(fp('1'), "lib.a", dir / "one/lib.a", LocalCache::Place::link));
+    EXPECT_TRUE(fs::equivalent(dir / "one/lib.a", files / "lib.a"));
+    ASSERT_FALSE(c->ExtractFile(fp('1'), "bin/", dir / "tree", LocalCache::Place::link));
+    EXPECT_TRUE(fs::equivalent(dir / "tree/program", files / "bin/program"));
+    // Placed again where a file is: the file is replaced, not written through.
+    std::ofstream(dir / "again.a") << "old";
+    ASSERT_FALSE(c->ExtractFile(fp('1'), "lib.a", dir / "again.a", LocalCache::Place::link));
+    EXPECT_TRUE(fs::equivalent(dir / "again.a", files / "lib.a"));
+
+    ASSERT_FALSE(c->Extract(fp('1'), dir / "copied"));
+    EXPECT_FALSE(fs::equivalent(dir / "copied/lib.a", files / "lib.a"));
+    EXPECT_EQ(read(dir / "copied/lib.a"), "archive");
+    // Removing the links leaves the artifact as it was.
+    fs::remove_all(dir / "linked");
+    ASSERT_FALSE(c->Extract(fp('1'), dir / "after"));
+    EXPECT_EQ(read(dir / "after/bin/program"), "program");
+}
+
+// A corrupt artifact is found and removed when it is linked too (CACHE-001).
+TEST_F(LocalCacheTest, S08_CorruptArtifactIsRemovedWhenLinked) {
+    auto c = open();
+    write("lib.a", "archive");
+    ASSERT_FALSE(c->Store(fp('9'), out, {"lib.a"}, ""));
+    std::ofstream(cacheDir / "artifacts" / "99" / fp('9') / "files" / "lib.a", std::ios::trunc) << "tampered";
+    auto err = c->Extract(fp('9'), dir / "staged", LocalCache::Place::link);
+    ASSERT_TRUE(err);
+    EXPECT_NE(err->find("corrupt"), std::string::npos) << *err;
+    EXPECT_FALSE(c->Has(fp('9')));
+    EXPECT_FALSE(fs::exists(dir / "staged/lib.a"));
+}

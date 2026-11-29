@@ -1607,7 +1607,11 @@ RunResult Executor::run(const RunRequest& req, const fs::path& root) {
         if (native && std::any_of(job.inputs.begin(), job.inputs.end(), [&](const dsl::Value& in) { return in.producer == id; })) continue;
         std::string hex = ident::Hex(pfp);
         if (!staged.insert(hex).second) continue;
-        if (auto e = cache_.Extract(hex, stage / "deps" / hex)) {
+        // Links, not copies: the job only reads deps, and a copy of a large
+        // artifact for each of many jobs, such as a test program's for each
+        // of its googletest.test jobs (CXX-008), takes them longer than
+        // running does and fills the disk.
+        if (auto e = cache_.Extract(hex, stage / "deps" / hex, cache::LocalCache::Place::link)) {
             res.error = *e;
             return res;
         }
@@ -1620,7 +1624,7 @@ RunResult Executor::run(const RunRequest& req, const fs::path& root) {
         fs::path to = stage / "deps" / it->second;
         std::error_code sec;
         if (fs::exists(to, sec)) return std::nullopt;
-        if (!producer.empty()) return cache_.ExtractFile(ident::Hex(req.producers.at(producer)), text, to);
+        if (!producer.empty()) return cache_.ExtractFile(ident::Hex(req.producers.at(producer)), text, to, cache::LocalCache::Place::link);
         if (fs::is_directory(root / text, sec)) {
             fs::create_directories(to, sec);
             return std::nullopt;
@@ -1702,7 +1706,7 @@ RunResult Executor::run(const RunRequest& req, const fs::path& root) {
         for (const auto& f : x.root_files) {
             fs::path to = stage / "deps" / x.root / f.text;
             if (fs::exists(to, ec)) continue;
-            if (auto e = cache_.ExtractFile(ident::Hex(req.producers.at(f.producer)), f.text, to)) {
+            if (auto e = cache_.ExtractFile(ident::Hex(req.producers.at(f.producer)), f.text, to, cache::LocalCache::Place::link)) {
                 res.error = *e;
                 return res;
             }
@@ -1725,7 +1729,10 @@ RunResult Executor::run(const RunRequest& req, const fs::path& root) {
                 return res;
             }
             fs::create_directories((dir / f.text).parent_path(), ec);
-            fs::copy_file(src, dir / f.text, fs::copy_options::overwrite_existing, ec);
+            // A staged dependency's file is linked, as deps are; the job
+            // only reads its tools too.
+            if (!f.producer.empty()) fs::create_hard_link(src, dir / f.text, ec);
+            if (f.producer.empty() || ec) fs::copy_file(src, dir / f.text, fs::copy_options::overwrite_existing, ec);
             if (ec) {
                 res.error = std::format("{}: can't stage the tool {}: {}: {}", req.name, name, src.string(), ec.message());
                 return res;

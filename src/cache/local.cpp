@@ -216,7 +216,23 @@ std::variant<Artifact, std::string> LocalCache::Read(const std::string& fp) {
     return a;
 }
 
-std::optional<std::string> LocalCache::Extract(const std::string& fp, const fs::path& dest) {
+namespace {
+
+// Puts the cache's file from at to: a hard link if place asks for one and
+// one can be made, else a copy.
+void placeFile(const fs::path& from, const fs::path& to, LocalCache::Place place, std::error_code& ec) {
+    if (place == LocalCache::Place::link) {
+        fs::remove(to, ec);
+        fs::create_hard_link(from, to, ec);
+        if (!ec) return;
+    }
+    ec.clear();
+    fs::copy_file(from, to, fs::copy_options::overwrite_existing, ec);
+}
+
+}  // namespace
+
+std::optional<std::string> LocalCache::Extract(const std::string& fp, const fs::path& dest, Place place) {
     auto r = Read(fp);
     if (auto* e = std::get_if<std::string>(&r)) return *e;
     const Artifact& a = std::get<Artifact>(r);
@@ -231,13 +247,13 @@ std::optional<std::string> LocalCache::Extract(const std::string& fp, const fs::
         }
         fs::path to = dest / f.path;
         fs::create_directories(to.parent_path(), ec);
-        fs::copy_file(from, to, fs::copy_options::overwrite_existing, ec);
+        placeFile(from, to, place, ec);
         if (ec) return std::format("{}: {}", to.string(), ec.message());
     }
     return std::nullopt;
 }
 
-std::optional<std::string> LocalCache::ExtractFile(const std::string& fp, const std::string& path, const fs::path& dest) {
+std::optional<std::string> LocalCache::ExtractFile(const std::string& fp, const std::string& path, const fs::path& dest, Place place) {
     auto r = Read(fp);
     if (auto* e = std::get_if<std::string>(&r)) return *e;
     if (path.ends_with("/")) {
@@ -245,7 +261,7 @@ std::optional<std::string> LocalCache::ExtractFile(const std::string& fp, const 
         fs::create_directories(dest, ec);
         for (const auto& f : std::get<Artifact>(r).files) {
             if (!f.path.starts_with(path)) continue;
-            if (auto e = ExtractFile(fp, f.path, dest / f.path.substr(path.size()))) return e;
+            if (auto e = ExtractFile(fp, f.path, dest / f.path.substr(path.size()), place)) return e;
         }
         return std::nullopt;
     }
@@ -259,7 +275,7 @@ std::optional<std::string> LocalCache::ExtractFile(const std::string& fp, const 
             return std::format("the artifact {} in the local cache is corrupt ({} doesn't match its hash); it was removed", fp, f.path);
         }
         fs::create_directories(dest.parent_path(), ec);
-        fs::copy_file(from, dest, fs::copy_options::overwrite_existing, ec);
+        placeFile(from, dest, place, ec);
         if (ec) return std::format("{}: {}", dest.string(), ec.message());
         return std::nullopt;
     }

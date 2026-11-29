@@ -717,3 +717,27 @@ TEST_F(GoogletestTest, CXX008_ATaskChangesTheResourcesOfTheSuiteJobs) {
     for (const auto* j : js) EXPECT_EQ(j->resources.cpus, 2);
     for (const auto* j : jobs(r, "googletest.list")) EXPECT_EQ(j->resources.cpus, 1);
 }
+
+// The test Staging.TheProgramIsALinkToTheCachesFile of lib.tests checks that
+// its own executable has more names than one: the local cache's file and
+// the staged ones.
+const char* stagingTest = R"(
+#include <cerrno>
+#include <sys/stat.h>
+TEST(Staging, TheProgramIsALinkToTheCachesFile) {
+  struct stat st;
+  ASSERT_EQ(::stat("/proc/self/exe", &st), 0) << std::strerror(errno);
+  EXPECT_GT(st.st_nlink, 1u) << "the program was copied for the job";
+}
+)";
+
+// Each test job stages the program, however large it is, without copying
+// it: with a copy per job, the test jobs of a large program wrote more than
+// the disk took in time (a 460 MB program, twice per job).
+TEST_F(GoogletestTest, CXX008_ATestJobsProgramIsLinkedFromTheLocalCacheNotCopied) {
+    write("lib/tests.cpp", testsSource() + stagingTest);
+    write("tests/jolt.build", unittests8);
+    auto r = run({"unittests:parallel=true"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_EQ(ran(r, " googletest.test lib.tests Staging.TheProgramIsALinkToTheCachesFile").size(), 1u) << printed;
+}

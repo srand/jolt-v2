@@ -67,13 +67,22 @@ public:
     // The artifact's manifest and output; a use.
     std::variant<Artifact, std::string> Read(const std::string& fp);
 
+    // How Extract and ExtractFile place a file. A link is a hard link to the
+    // cache's own file, which costs the same however large the file is; it
+    // is a copy where a link can't be made (another file system, too many
+    // links). Only for a destination that nothing writes to, such as the
+    // dependencies staged for a job, which its sandbox shows read-only:
+    // writing through a link would change the cache's file.
+    enum class Place { copy, link };
+
     // Copies the artifact's files into dest, checking every file's hash. A
     // corrupt artifact is removed, and the error says so (CACHE-001).
-    std::optional<std::string> Extract(const std::string& fp, const std::filesystem::path& dest);
+    std::optional<std::string> Extract(const std::string& fp, const std::filesystem::path& dest, Place place = Place::copy);
     // Copies one file of the artifact (path relative to its root) to dest,
     // checking its hash as Extract does. A path that ends with "/" is a
     // directory output (DSL-008): every file below it is copied below dest.
-    std::optional<std::string> ExtractFile(const std::string& fp, const std::string& path, const std::filesystem::path& dest);
+    std::optional<std::string> ExtractFile(const std::string& fp, const std::string& path, const std::filesystem::path& dest,
+                                           Place place = Place::copy);
 
     // The include records of a compile's base fingerprint (IDENT-002), the
     // most recently added or matched first; at most MaxIncludeRecords.
