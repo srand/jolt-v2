@@ -54,6 +54,11 @@ default, for the values the developer writes themselves.
 - A rule's **family** is the first part of its name (`cxx` for
   `rule.cxx.library`), and nothing else sets it (decided 2026-11-29: the
   `family` line was dropped).
+- A param may declare its own task-scope address with `from <address>`,
+  overriding `<family>.<name>`: `param defines: list<string> from cxx.defines`
+  in `rule tidy.run` reads task-scope `cxx.defines` (and its per-file
+  values). The address may name any family, builtin ones included, since it
+  only reads (decided 2026-11-29).
 - In task scope, values are addressed as `<family>.<name>`, such as
   `cxx.std = "c++26"` or `cmake.shared = true`. Builtin rules keep their
   families (cxx, cmake, meson, http, googletest), so tasks that mix

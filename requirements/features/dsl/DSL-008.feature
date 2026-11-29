@@ -297,3 +297,38 @@ Feature: Write rules that declare jobs and compose within a task
     Given line 3 of "api/jolt.build" is "  pb = use rule.protobuf { protos = pb.sources }"
     When the task "api" is evaluated
     Then evaluation fails with an error naming "pb" and "api/jolt.build" line 3
+
+  @DSL-008-S38
+  Scenario: A param declared from another family's address receives that task-scope value
+    Given "rules/tidy.rules" contains rule tidy.run with param defines: list<string> from cxx.defines
+    And the task "net" sets cxx.defines = ["FAST"] and uses rule.cxx.library and rule.tidy.run
+    When the task "net" is evaluated
+    Then rule.tidy.run receives defines ["FAST"]
+
+  @DSL-008-S39
+  Scenario: A per_file param declared from an address receives that address's per-file values
+    Given rule tidy.run declares param defines: list<string> from cxx.defines per_file
+    And the task "net" has the sources "a.cpp" and "b.cpp" and a file block "b.cpp" with cxx.defines += ["SLOW"]
+    When the task "net" is evaluated
+    Then rule.tidy.run's job for "b.cpp" receives defines ["SLOW"] and its job for "a.cpp" receives defines []
+
+  @DSL-008-S40
+  Scenario: A use block sets a param declared from an address by its short name
+    Given rule tidy.run declares param defines: list<string> from cxx.defines
+    And the task "net" sets cxx.defines = ["FAST"] and has use rule.tidy.run { defines += ["CHECK"] }
+    When the task "net" is evaluated
+    Then rule.tidy.run receives defines ["FAST", "CHECK"]
+
+  @DSL-008-S41
+  Scenario: A task may set an address that only a declared address names
+    Given rule tidy.run declares param defines: list<string> from cxx.defines
+    And the task "lint" uses only rule.tidy.run and sets cxx.defines = ["FAST"]
+    When the task "lint" is evaluated
+    Then rule.tidy.run receives defines ["FAST"] and no error names cxx.defines
+
+  @DSL-008-S42
+  Scenario: An address of one part is an error
+    Given line 2 of "rules/tidy.rules" is "  param defines: list<string> from defines" in rule tidy.run
+    And the task "t" uses rule.demo.gen and not rule.tidy.run
+    When the user runs "jolt build t"
+    Then the build fails before any job runs, with an error naming the param "defines" and "rules/tidy.rules" line 2
