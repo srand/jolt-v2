@@ -34,12 +34,36 @@ let
     nativeBuildInputs = [ pkgs.cmake pkgs.ninja ];
   });
 
+  # meson on the minimal Python with zlib linked in statically, so that its
+  # modules link nothing but glibc and libgcc. A job's sandbox lets meson's
+  # interpreter read its own libraries, but not those that the full Python's
+  # modules load (binascii's zlib), which were readable only while the
+  # shell's zlib was that same glibc zlib (MESON-001). meson's packages are
+  # the binary cache's build.
+  python = pkgs.python3Minimal.overrideAttrs (old: {
+    buildInputs = old.buildInputs ++ [ (pkgs.zlib.override { shared = false; }) ];
+  });
+  meson = pkgs.runCommand "meson-${pkgs.meson.version}-python3-minimal" { } ''
+    mkdir -p $out/bin $out/lib
+    cp -r ${pkgs.meson}/lib/python3* $out/lib/
+    chmod -R u+w $out/lib
+    site=$(echo $out/lib/python3*/site-packages)
+    cat > $out/bin/meson <<EOF
+    #!${python}/bin/python3
+    import sys
+    sys.path.insert(0, "$site")
+    from mesonbuild.mesonmain import main
+    sys.exit(main())
+    EOF
+    chmod +x $out/bin/meson
+  '';
+
   # The tools the tests run are separate programs: glibc builds from the
   # binary cache will do. Only their programs go on PATH, so that their
   # libraries and headers stay out of the compiler's flags.
   tools = pkgs.runCommand "jolt-host-tools" { } ''
     mkdir -p $out/bin
-    for p in ${pkgs.cmake} ${pkgs.ninja} ${pkgs.meson} ${pkgs.protobuf}; do
+    for p in ${pkgs.cmake} ${pkgs.ninja} ${meson} ${pkgs.protobuf}; do
       ln -s $p/bin/* $out/bin/
     done
   '';
