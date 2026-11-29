@@ -11,13 +11,13 @@ preset jolt.cxx {
 }
 
 # Jolt's programs, linked fully statically against musl (ADR-0016): one
-# executable with no dynamic dependencies. mimalloc replaces musl's malloc:
-# all of its archive is linked, so that it defines malloc, free and the rest
-# before musl's libc.a would (ADR-0016). The tasks require syslib.mimalloc
-# for its identity (DSL-018).
+# executable with no dynamic dependencies. They require syslib.mimalloc,
+# which replaces musl's malloc (ADR-0016): -lmimalloc comes after the
+# archives that call malloc and before musl's libc.a, so mimalloc defines
+# malloc, free and the rest.
 preset jolt.program {
   use preset.jolt.cxx
-  cxx.ldflags = ["-static", "-Wl,--whole-archive", "-lmimalloc", "-Wl,--no-whole-archive"]
+  cxx.ldflags = ["-static"]
 }
 
 # The messages and services of contracts/scheduler.proto and

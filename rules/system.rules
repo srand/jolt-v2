@@ -4,5 +4,5 @@
 syslib googletest { libs = ["gtest"] }
 
 # mimalloc, which Jolt's programs link in place of musl's malloc
-# (ADR-0016, preset.jolt.program in jolt.build).
+# (ADR-0016): jolt.cli and jolt.tests in jolt.build.
 syslib mimalloc { libs = ["mimalloc"] }
