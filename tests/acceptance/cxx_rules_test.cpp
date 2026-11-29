@@ -423,9 +423,12 @@ TEST_F(CxxRulesTest, CXX002_S09_ASharedLibraryNamesWhatItNeedsAtRunTime) {
 }
 
 TEST_F(CxxRulesTest, CXX002_S08_ASharedLibraryHidesItsStaticDependencies) {
+    // Not libutil.so, which musl's dynamic loader takes for part of libc and
+    // never loads.
     write("util/jolt.build", R"(task util {
   use rule.cxx.library
   requires    = [base]
+  cxx.name    = "utility"
   cxx.sources = ["util.cpp"]
   cxx.headers = ["util.h"]
   cxx.shared  = true
@@ -436,7 +439,7 @@ TEST_F(CxxRulesTest, CXX002_S08_ASharedLibraryHidesItsStaticDependencies) {
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
     auto links = jobs(instance(r, "app@linux-amd64-gcc"), "cxx.link");
     ASSERT_EQ(links.size(), 1u);
-    EXPECT_NE(args(*links[0]).find("libutil.so"), std::string::npos) << args(*links[0]);
+    EXPECT_NE(args(*links[0]).find("libutility.so"), std::string::npos) << args(*links[0]);
     EXPECT_EQ(args(*links[0]).find("libbase.a"), std::string::npos) << args(*links[0]);
     EXPECT_EQ(runProgram(ws / ".jolt/out/linux-amd64-gcc/app/bin/app"), "42\n");
 }
