@@ -1,10 +1,13 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://jolt.build/contracts/inspect.schema.json",
-  "$comment": "requirements: [ENGINE-009]. The output of jolt inspect --json.",
+  "$comment": "requirements: [ENGINE-009]. The output of jolt inspect --json: either a task instance (task, ...) or, for jolt inspect rule.|preset.|host.|syslib.<name>, its definitions.",
   "title": "jolt inspect output",
   "type": "object",
-  "required": ["task", "file", "line", "doc", "parameters"],
+  "oneOf": [
+    { "required": ["task", "file", "line", "doc", "parameters"], "not": { "required": ["definitions"] } },
+    { "required": ["definitions"], "not": { "required": ["task"] } }
+  ],
   "additionalProperties": false,
   "properties": {
     "task": { "type": "string", "description": "The task's name." },
@@ -63,11 +66,129 @@
           "additionalProperties": { "type": "object", "additionalProperties": { "$ref": "#/$defs/value" } },
           "description": "Named artifact to its fields."
         },
-        "jobs": { "type": "array", "items": { "$ref": "#/$defs/job" } }
+        "jobs": { "type": "array", "items": { "$ref": "#/$defs/job" } },
+        "rule_params": {
+          "type": "array",
+          "description": "Each rule the task instance uses, in order, with its params' final values and where they came from.",
+          "items": {
+            "type": "object",
+            "required": ["rule", "params"],
+            "additionalProperties": false,
+            "properties": {
+              "rule": { "type": "string" },
+              "params": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": ["name", "value", "origin"],
+                  "additionalProperties": false,
+                  "properties": {
+                    "name": { "type": "string" },
+                    "value": { "$ref": "#/$defs/value" },
+                    "origin": { "$ref": "#/$defs/origin" }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "per_file": {
+          "type": "array",
+          "description": "Sources whose per_file params differ from the task-wide values (DSL-012).",
+          "items": {
+            "type": "object",
+            "required": ["source", "params"],
+            "additionalProperties": false,
+            "properties": {
+              "source": { "type": "string" },
+              "params": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": ["name", "value", "file", "line"],
+                  "additionalProperties": false,
+                  "properties": {
+                    "name": { "type": "string" },
+                    "value": { "$ref": "#/$defs/value" },
+                    "file": { "type": "string" },
+                    "line": { "type": "integer", "minimum": 1 }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "definitions": {
+      "type": "array",
+      "description": "jolt inspect rule.|preset.|host.|syslib.<name>: each definition of that name.",
+      "items": {
+        "type": "object",
+        "required": ["kind", "name", "builtin", "doc"],
+        "additionalProperties": false,
+        "properties": {
+          "kind": { "enum": ["rule", "preset", "host", "syslib"] },
+          "name": { "type": "string" },
+          "builtin": { "type": "boolean" },
+          "workspace": { "type": "string", "description": "The included workspace's directory relative to the workspace root (DSL-022); absent for the workspace root." },
+          "file": { "type": "string", "description": "Absent for a builtin definition." },
+          "line": { "type": "integer", "minimum": 1 },
+          "doc": { "type": "string" },
+          "params": {
+            "type": "array",
+            "description": "A rule's params.",
+            "items": {
+              "type": "object",
+              "required": ["name", "type", "per_file", "doc"],
+              "additionalProperties": false,
+              "properties": {
+                "name": { "type": "string" },
+                "type": { "type": "string" },
+                "allowed": { "type": "array", "items": { "$ref": "#/$defs/value" } },
+                "default": { "$ref": "#/$defs/value" },
+                "per_file": { "type": "boolean" },
+                "doc": { "type": "string" }
+              }
+            }
+          },
+          "provides": { "type": "array", "items": { "type": "string" }, "description": "The names a rule provides." },
+          "values": {
+            "type": "array",
+            "description": "A preset's values, in order.",
+            "items": {
+              "type": "object",
+              "required": ["name", "op", "value"],
+              "additionalProperties": false,
+              "properties": {
+                "name": { "type": "string" },
+                "op": { "enum": ["=", "+="] },
+                "value": { "$ref": "#/$defs/value" }
+              }
+            }
+          },
+          "uses": { "type": "array", "items": { "type": "string" }, "description": "The presets a preset uses." },
+          "dirs": { "type": "array", "items": { "type": "string" }, "description": "A host program's dirs, as written." },
+          "libs": { "type": "array", "items": { "type": "string" }, "description": "A system library's libs." },
+          "pkgconfig": { "type": "string", "description": "A system library's pkg-config module." }
+        }
       }
     }
   },
   "$defs": {
+    "origin": {
+      "type": "object",
+      "description": "Where a rule param's value came from; for a value built by several contributions, the last one.",
+      "required": ["kind", "others"],
+      "additionalProperties": false,
+      "properties": {
+        "kind": { "enum": ["use_block", "task", "preset", "class", "component", "base_task", "provided", "default"] },
+        "name": { "type": "string", "description": "The preset, class, component, base task or providing rule." },
+        "file": { "type": "string" },
+        "line": { "type": "integer", "minimum": 1 },
+        "others": { "type": "boolean", "description": "Other contributions built the value too." }
+      }
+    },
     "value": {
       "description": "A recipe value: strings, bools and ints as JSON; a path as {\"path\": ...} with \"producer\" for a generated file; lists and maps as JSON arrays and objects.",
       "anyOf": [

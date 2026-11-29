@@ -14,11 +14,15 @@
     "It shows each parameter: name, type, allowed values if it has any, default if it has one, its documentation (the # comment lines directly above its param line), and the value the request binds, marked when it is the default.",
     "If a parameter without a default isn't bound, it shows the above, then names the parameters that must be set to show the rest, and exits with code 0.",
     "Otherwise it shows, for the task instance in the request's configuration (the default configuration if none is given): the configuration's name and the attributes the task instance read (DSL-006) with their values; its dependencies as task instances, each marked private or with its configuration if it has another one; its tools with their task instances; its system libraries (DSL-018); the rules it uses, in order; and its named artifacts with their fields and values (DSL-009). At the default level it shows no jobs, and computes no fingerprint: it hashes no input and discovers no toolchain.",
+    "At the default level, for each rule the task instance uses, in order, it also shows each of the rule's params with its final value and where that value came from, with the file and line: the rule's use block, the task's body, a preset (named, DSL-020), a class, component or base task (named, DSL-010, DSL-019), a value an earlier rule of the task provided (naming that rule, DSL-008), or the param's default. A value that several of these built, such as a list appended to with +=, names the origin of its last contribution and says that there are others.",
+    "At the default level it also shows, for each source of the task instance that a file block matches (DSL-012), the per_file params whose value for that source differs from the task-wide value, each with its value and the file and line of the last file block that changed it. Sources no file block matches, and per_file params whose value doesn't differ, aren't listed.",
     "With -v (the verbose level, ENGINE-006) it also shows each job the task instance declares, by its kind and its name as the build shows it (ENGINE-006), and nothing else of the job.",
     "With -vv (the debug level) it also shows, for each job: its inputs, its outputs, its command with placeholders as written (DSL-008), its fingerprint, whether the local cache holds its artifact, and its influences as they are fingerprinted (IDENT-INV-001): the fingerprint format version, kind, task, parameters, configuration attributes read, target OS and architecture, toolchain identity, each workspace input with its content hash, each generated input with its producer's fingerprint, the command, the outputs, environment variables and their values, host programs and system libraries with their hashes, tools, the salt if any, and for a compile its candidate headers and the include record that matched. A compile that no include record matches, and a job that reads its outputs, shows that its fingerprint is known only once that compile has run (IDENT-002).",
     "--salt <text>, or -s <text>, shows fingerprints and influences as jolt build --salt <text> computes them (ENGINE-008), with the same error for an empty salt. It selects the debug level, as -vv does.",
-    "--json prints one JSON document instead of text, as contracts/inspect.schema.json defines it. It always holds everything the debug level shows, whatever level is selected.",
+    "--json prints one JSON document instead of text, as contracts/inspect.schema.json defines it. It always holds everything the debug level shows, whatever level is selected, and the rule params with their origins, the per-file values and the definitions above.",
     "jolt inspect has no --influence or -i option; giving one is a usage error, as for any unknown option (ADR-0011).",
+    "jolt inspect rule.<name>, preset.<name>, host.<name> or syslib.<name> shows that definition instead of a task instance, without evaluating any task: where it is defined (file and line, or that it is builtin), and its documentation (the # comment lines directly above it). For a rule: each param with its type, allowed values, default, per_file marking and documentation, and the names it provides (DSL-008). For a preset: its values in order and the presets it uses (DSL-020). For a host program: its dirs as written (DSL-015). For a system library: its libs or its pkg-config module (DSL-018, PKGCONFIG-002). A request with one of these prefixes always names a definition, never a task.",
+    "When the workspace and its included workspaces (DSL-022) define the named rule, preset, host program or system library more than once, each definition is shown, with the included workspace's directory relative to the workspace root. A name that nothing defines, builtin or in any workspace, is an error naming it, with exit code 2.",
     "jolt inspect never runs a job's command, never changes .jolt/out, and doesn't add, remove or reorder anything in the local cache or its include records."
   ],
   "invariants": [
@@ -35,7 +39,13 @@
     "ENGINE-009-S08",
     "ENGINE-009-S09",
     "ENGINE-009-S10",
-    "ENGINE-009-S11"
+    "ENGINE-009-S11",
+    "ENGINE-009-S12",
+    "ENGINE-009-S13",
+    "ENGINE-009-S14",
+    "ENGINE-009-S15",
+    "ENGINE-009-S16",
+    "ENGINE-009-S17"
   ],
   "contracts": [
     "contracts/inspect.schema.json"

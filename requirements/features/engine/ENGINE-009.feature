@@ -101,3 +101,46 @@ Feature: Inspect a task's parameters, dependencies, jobs and fingerprints with j
     When the user runs "jolt inspect -v lib:backend=epoll"
     Then the output shows the job "lib:backend=epoll@linux-amd64-gcc cxx.compile a.cpp.o" with the kind "cxx.compile", and the archive job
     And it shows no input, output, command or fingerprint of any job
+
+  @ENGINE-009-S12
+  Scenario: Each rule's params with their values and where they came from
+    Given "lib/jolt.build" also has a preset "strict" with cxx.warnings = "error", which "lib" uses
+    When the user runs "jolt inspect lib:backend=epoll"
+    Then under rule.cxx.library the output shows cxx.sources as ["a.cpp"], from the task "lib" at "lib/jolt.build" line 8
+    And it shows cxx.warnings as "error", from the preset "strict" with its file and line
+    And it shows cxx.std as "c++20", from the param's default
+
+  @ENGINE-009-S13
+  Scenario: A list built by several contributions names the last one
+    Given the preset "strict" sets cxx.flags = ["-Wshadow"] and "lib" sets cxx.flags += ["-DNDEBUG"]
+    When the user runs "jolt inspect lib:backend=epoll"
+    Then the output shows cxx.flags as ["-Wshadow", "-DNDEBUG"], from the task "lib" with its file and line
+    And it says that other contributions built the value
+
+  @ENGINE-009-S14
+  Scenario: Per-file values are shown only where they differ
+    Given "lib" also has the sources "b.cpp" and "c.cpp" and a file block "b.cpp" with cxx.defines += ["FAST"]
+    When the user runs "jolt inspect lib:backend=epoll"
+    Then the output shows the source "b.cpp" with cxx.defines ["FAST"] and the file block's file and line
+    And it shows neither "a.cpp" nor "c.cpp" among the per-file values
+
+  @ENGINE-009-S15
+  Scenario: A builtin rule's definition
+    When the user runs "jolt inspect rule.cxx.library"
+    Then the output says that rule.cxx.library is builtin
+    And it shows cxx.std as a string with the allowed values "c++17", "c++20", "c++23" and "c++26" and the default "c++20"
+    And it shows cxx.defines marked per_file
+    And no task is evaluated
+
+  @ENGINE-009-S16
+  Scenario: A system library defined in two workspaces
+    Given the workspace includes "third_party/go++" (DSL-022), and both define syslib.zlib
+    When the user runs "jolt inspect syslib.zlib"
+    Then the output shows both definitions with their libs, files and lines
+    And it names "third_party/go++" for the included one
+
+  @ENGINE-009-S17
+  Scenario: A definition that doesn't exist
+    When the user runs "jolt inspect rule.cxx.libary"
+    Then the command fails with an error naming "rule.cxx.libary"
+    And the command exits with exit code 2
