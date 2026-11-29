@@ -52,14 +52,14 @@ default, for the values the developer writes themselves.
 
 - A rule declares its params by short names: `param sources: list<path>`.
 - A rule's **family** is the first part of its name (`cxx` for
-  `rule.cxx.library`), unless the rule declares one with `family <name>`,
-  which overrides it.
+  `rule.cxx.library`), and nothing else sets it (decided 2026-11-29: the
+  `family` line was dropped).
 - In task scope, values are addressed as `<family>.<name>`, such as
   `cxx.std = "c++26"` or `cmake.shared = true`. Builtin rules keep their
   families (cxx, cmake, meson, http, googletest), so tasks that mix
   families don't collide in task scope. This is why the prefix stays.
 - Inside a rule body, in a use block and in a result, names are short.
-- A workspace rule whose name or `family` line claims a builtin family
+- A workspace rule whose name claims a builtin family
   (cxx, cmake, meson, http, googletest) is an evaluation error naming the
   rule and the family. Workspace rules use their own family, such as
   `rule pp.gen`. A `rule.cxx.preprocess` would be a builtin rule, specified
@@ -152,7 +152,8 @@ task build {
 
 Also considered for the family: an explicit `family` line in every rule,
 and a per-param address (`param sources from cxx.sources`). The rule name
-is the default and `family` overrides it, as decided. For inheritance, a
+is the only source of the family: the user dropped the `family` override
+(2026-11-29). For inheritance, a
 keyword on the use line (`isolated`) and a task-wide switch were
 considered. The `inherit` statement was chosen because it covers both
 "nothing" and "only these".
@@ -173,7 +174,7 @@ considered. The `inherit` statement was chosen because it covers both
 
 ## Left to the builder
 
-- The concrete grammar for `x = use ...`, `inherit` and `family`, within
+- The concrete grammar for `x = use ...` and `inherit`, within
   the DSL's existing style (DSL-001), and `jolt fmt`'s canonical form.
 - The error messages and their locations for the new error cases, at least:
   - reading a result field the rule doesn't provide;
@@ -181,7 +182,6 @@ considered. The `inherit` statement was chosen because it covers both
   - `inherit` naming a param the rule doesn't declare;
   - a result symbol that clashes with a param, a dependency name or another
     result (as DSL-009's name rule);
-  - `family` naming a family that a builtin rule owns.
 - How file blocks (DSL-012) address per-file params under the new names.
 - The order of migration: builtin rules, workspace rules (rules/*.rules),
   recipes, docs, editor support.

@@ -157,13 +157,6 @@ Feature: Write rules that declare jobs and compose within a task
     When the task "t" is evaluated
     Then the job of rule.demo.gen has run ["echo", "x"]
 
-  @DSL-008-S17
-  Scenario: A family line overrides the family from the rule's name
-    Given "rules/demo.rules" contains rule pp.gen, whose body has family demo and param n: string
-    And the task "t" has use rule.pp.gen and demo.n = "x"
-    When the task "t" is evaluated
-    Then rule.pp.gen receives n "x"
-
   @DSL-008-S18
   Scenario: A workspace rule named in a builtin family is an error
     Given line 1 of "rules/x.rules" is "rule cxx.mine {"
@@ -173,11 +166,11 @@ Feature: Write rules that declare jobs and compose within a task
     And the error names the rule "cxx.mine" and the family "cxx"
 
   @DSL-008-S19
-  Scenario: A value addressed by the rule's name instead of its family is undeclared
-    Given rule pp.gen has family demo and declares param n: string, and the task "t" uses rule.pp.gen
-    And line 3 of "t/jolt.build" is "  pp.n = \"x\""
+  Scenario: A value addressed by another family than the rule's is undeclared
+    Given rule pp.gen declares param n: string, and the task "t" uses rule.pp.gen and no other rule
+    And line 3 of "t/jolt.build" is "  demo.n = \"x\""
     When the task "t" is evaluated
-    Then evaluation fails with an error naming "pp.n" and "t/jolt.build" line 3
+    Then evaluation fails with an error naming "demo.n" and "t/jolt.build" line 3
 
   @DSL-008-S20
   Scenario: inherit none makes a use block see no task-scope values
@@ -268,14 +261,6 @@ Feature: Write rules that declare jobs and compose within a task
     And has use rule.googletest.run { filter = filter }
     When the user runs "jolt build tests:filter=DSL001*"
     Then rule.googletest.run receives filter "DSL001*"
-
-  @DSL-008-S32
-  Scenario: A family line naming a builtin family is an error
-    Given "rules/x.rules" contains rule gen.mine, whose body has family cmake on line 2
-    And the task "t" uses rule.demo.gen and not rule.gen.mine
-    When the user runs "jolt build t"
-    Then the build fails before any job runs
-    And the error names the rule "gen.mine" and the family "cmake"
 
   @DSL-008-S33
   Scenario: A use block's right side reads another family's task-scope value
