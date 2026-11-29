@@ -1,5 +1,6 @@
 #include "dist/worker.hpp"
 
+#include "builtin/builtin.hpp"
 #include "cache/client.hpp"
 #include "cache/local.hpp"
 #include "dist/remote_store.hpp"
@@ -7,6 +8,7 @@
 #include "dist/stage.hpp"
 #include "dist/wire.hpp"
 #include "dist/worker_job.hpp"
+#include "dsl/parser.hpp"
 #include "engine/cpus.hpp"
 #include "engine/execute.hpp"
 #include "sandbox/sandbox.hpp"
@@ -99,6 +101,25 @@ std::string osName() {
 #else
     return "windows";
 #endif
+}
+
+// The host programs of Jolt's builtin rules (DSL-015, CMAKE-001,
+// MESON-001), by name.
+const dsl::HostDef* BuiltinHost(const std::string& name) {
+    static const std::map<std::string, dsl::HostDef> hosts = [] {
+        std::map<std::string, dsl::HostDef> out;
+        for (const auto& [file, text] : builtin::RuleFiles()) {
+            dsl::ParseResult pr = dsl::Parse(dsl::SourceFile{file, text, dsl::FileKind::rules});
+            if (pr.error) continue;
+            auto rf = dsl::CollectRules(std::make_shared<const dsl::File>(std::move(*pr.file)));
+            if (auto* r = std::get_if<dsl::RuleFile>(&rf)) {
+                for (auto& h : r->hosts) out.emplace(h.name, std::move(h));
+            }
+        }
+        return out;
+    }();
+    auto it = hosts.find(name);
+    return it != hosts.end() ? &it->second : nullptr;
 }
 
 std::string keyOf(const pb::AttemptId& a) { return std::format("{}:{}:{}", text(a.BuildId), a.JobId, a.Attempt); }
@@ -564,9 +585,10 @@ void Worker::runAttempt(ptr<pb::Assign> a, std::string key) {
     }
 
     // The installed toolchain whose identity the job needs, still the one
-    // reported (DIST-002).
+    // reported (DIST-002). A job that uses no toolchain, such as a download
+    // (DOWNLOAD-001), has no identity to check.
     std::optional<WorkerToolchain> tc;
-    if (!d.execution.task_toolchain) {
+    if (!d.execution.task_toolchain && d.influences.toolchain != Digest{}) {
         WorkerToolchain reported;
         bool found = false;
         {
@@ -670,8 +692,12 @@ void Worker::runAttempt(ptr<pb::Assign> a, std::string key) {
     engine::Executor exec(
         ws, *local_, *cpus_,
         [](const std::string&, const std::string& name) -> std::optional<dsl::HostDef> {
-            // Host programs are found on the worker's PATH by name; their
-            // definitions' dirs aren't in the description.
+            // The builtin host programs, such as cmake, by Jolt's own
+            // definitions, which no workspace may define again (DSL-015,
+            // CMAKE-001). Others are found on the worker's PATH by name:
+            // their definitions' dirs and interpreters aren't in the
+            // description.
+            if (const dsl::HostDef* b = BuiltinHost(name)) return *b;
             static const dsl::Stmt empty{};
             dsl::HostDef h;
             h.name = name;
@@ -683,6 +709,7 @@ void Worker::runAttempt(ptr<pb::Assign> a, std::string key) {
             printed += line;
         });
     exec.KeepIndexUnchanged();
+    exec.SetHttp(o_.http);
     if (tc) {
         ident::ToolchainSpec spec = tc->spec;
         exec.SetToolchainLookup([spec](const dsl::Config&) -> std::optional<std::variant<ident::ToolchainSpec, std::string>> { return spec; });

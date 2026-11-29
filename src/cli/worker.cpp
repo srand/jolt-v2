@@ -133,6 +133,7 @@ int Worker(const WorkerCliOptions& o, io::Writer& err) {
     w.backoff = o.backoff;
     w.sandbox_unavailable = o.sandbox_unavailable;
     w.identify = o.identify;
+    w.http = o.http;
 
     // Its toolchains: the file's list, or those detected on PATH (DIST-002).
     std::string path = o.path ? *o.path : std::string(std::getenv("PATH") ? std::getenv("PATH") : "");

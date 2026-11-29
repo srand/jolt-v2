@@ -14,6 +14,7 @@
 #pragma once
 
 #include "dist/worker_toolchains.hpp"
+#include "download/download.hpp"
 
 #include <gopp/chan.hpp>
 #include <gopp/io.hpp>
@@ -57,6 +58,9 @@ struct WorkerOptions {
     // A toolchain's identity now, before each job (DIST-002);
     // IdentifyToolchain if unset.
     std::function<std::variant<WorkerToolchain, std::string>(const WorkerToolchain&)> identify;
+    // How http jobs send their requests (DOWNLOAD-001); tests give a
+    // transport that trusts their server.
+    download::Options http;
 };
 
 // The principles.md backoff.
