@@ -405,3 +405,29 @@ TEST(WireDIST005, S14_TheNixToolchainFlagGoesThroughTheWire) {
     EXPECT_TRUE(std::get<Description>(back).nix_toolchain);
     EXPECT_EQ(std::get<Description>(back).nix_environment, desc.nix_environment);
 }
+
+// The capabilities its rule grants a job go through the wire, and keep its
+// fingerprint (SANDBOX-004, JobInfluences.caps).
+TEST(WireSANDBOX004, TheCapabilitiesGoThroughTheWireAndKeepTheFingerprint) {
+    auto j = rich();
+    j.caps = {"network"};
+    auto p = ToWire(j);
+    ASSERT_EQ(p.Caps.size(), 1u);
+    EXPECT_EQ(std::string(std::string_view(p.Caps[0])), "network");
+    auto back = roundTrip(j);
+    EXPECT_EQ(back.caps, j.caps);
+    EXPECT_EQ(ident::Hex(ident::Fingerprint(back)), ident::Hex(ident::Fingerprint(j)));
+    EXPECT_NE(ident::Hex(ident::Fingerprint(back)), ident::Hex(ident::Fingerprint(rich())));
+    // A worker that lost them would name the difference (CACHE-INV-004).
+    auto lost = back;
+    lost.caps.clear();
+    auto diff = ident::DiffInfluences(j, lost);
+    ASSERT_EQ(diff.size(), 1u);
+    EXPECT_EQ(diff[0].name, "capability network");
+}
+
+TEST(WireSANDBOX004, WithoutCapabilitiesNoneAreOnTheWire) {
+    auto p = ToWire(rich());
+    EXPECT_EQ(p.Caps.size(), 0u);
+    EXPECT_TRUE(roundTrip(rich()).caps.empty());
+}

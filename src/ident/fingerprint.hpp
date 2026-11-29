@@ -130,6 +130,9 @@ struct JobInfluences {
     std::vector<ToolInfluence> tools;                         // any order
     // For a compile: its candidate headers, by path only (IDENT-002), any order.
     std::vector<std::string> candidate_headers;
+    // The names of the capabilities its rule grants it, such as "network"
+    // (SANDBOX-004), any order.
+    std::vector<std::string> caps;
     std::string salt;   // the build's --salt (ENGINE-008), if any
     std::string taint;  // the build's --force taint (ENGINE-007), for a job of a requested task instance
 };

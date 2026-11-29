@@ -99,6 +99,9 @@ struct DeclaredJob {
     std::vector<std::pair<std::string, std::vector<Value>>> files;
     std::vector<std::string> tools;    // tool names its commands may use
     std::vector<std::string> hosts;    // host programs its commands may use
+    // The capabilities its rule grants it (SANDBOX-004), such as
+    // "network", sorted: with network it uses the machine's network.
+    std::vector<std::string> caps;
     // For a primitive such as cxx.compile (CXX-004): its fields as
     // evaluated, and for a compile, the language it compiles.
     std::map<std::string, Value> fields;

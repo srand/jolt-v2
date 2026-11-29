@@ -78,6 +78,7 @@ std::variant<std::unique_ptr<WorkerJob>, std::string> PrepareJob(const Descripti
     job.kind = inf.kind;
     job.file = d.task_instance;
     job.outputs = inf.outputs;
+    job.caps = inf.caps;  // SANDBOX-004
     ApplyExecution(d.execution, job, req);
 
     // Values of the execution name producers by fingerprint: by job id

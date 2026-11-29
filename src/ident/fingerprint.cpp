@@ -596,6 +596,15 @@ Digest Fingerprint(const JobInfluences& j) {
         e.List(hs.size());
         for (const auto& p : hs) e.String(p);
     }
+    // Only jobs with capabilities have this field, so that the fingerprints
+    // of the others stay as they were (SANDBOX-004).
+    if (!j.caps.empty()) {
+        e.Field("caps");
+        auto caps = j.caps;
+        std::sort(caps.begin(), caps.end());
+        e.List(caps.size());
+        for (const auto& c : caps) e.String(c);
+    }
     // Only salted builds and forced jobs have these (ENGINE-008, ENGINE-007).
     if (!j.salt.empty()) {
         e.Field("salt");
@@ -685,6 +694,7 @@ std::map<std::string, Shown> shown(const JobInfluences& j) {
         for (const auto& f : t.files) plain(p + " file " + f.path, fileText(f));
     }
     for (const auto& h : j.candidate_headers) plain("candidate " + h, "yes");
+    for (const auto& c : j.caps) plain("capability " + c, "yes");
     if (!j.salt.empty()) plain("salt", j.salt);
     if (!j.taint.empty()) plain("taint", j.taint);
     return m;

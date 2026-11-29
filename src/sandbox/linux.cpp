@@ -83,6 +83,7 @@ void writeSpec(const fs::path& file, const Spec& s, const std::string& prog) {
     for (int c : s.cpus) put(o, std::to_string(c));
     put(o, std::to_string(s.timeout ? s.timeout->count() : -1));
     put(o, std::to_string(s.grace.count()));
+    put(o, s.network ? "1" : "0");
 }
 
 struct ReadSpec {
@@ -111,6 +112,7 @@ ReadSpec readSpec(const fs::path& file) {
     for (std::size_t n = std::stoul(get(in)); n; --n) r.spec.cpus.push_back(std::stoi(get(in)));
     if (long long t = std::stoll(get(in)); t >= 0) r.spec.timeout = std::chrono::milliseconds(t);
     r.spec.grace = std::chrono::milliseconds(std::stoll(get(in)));
+    r.spec.network = get(in) == "1";
     return r;
 }
 
@@ -195,6 +197,11 @@ void setUp(const Spec& s) {
     std::vector<Mount> all = s.mounts;
     all.push_back(Mount{s.tmp, true});
     all.push_back(Mount{s.home, true});
+    // With the machine's network, what name resolution and TLS trust read
+    // (SANDBOX-004).
+    if (s.network) {
+        for (const auto& f : NetworkFiles()) all.push_back(Mount{f, false});
+    }
     // A symbolic link is a symbolic link in the sandbox too, to the file it
     // resolves to, which is mounted instead: programs such as a relocatable
     // compiler find their files through the path they really are at.
@@ -265,12 +272,15 @@ void setUp(const Spec& s) {
     makeDirs(root / "dev/shm");
     check(::mount("tmpfs", (root / "dev/shm").c_str(), "tmpfs", MS_NOSUID | MS_NODEV, nullptr), "can't mount /dev/shm");
 
-    // /etc/hosts holds only localhost (SANDBOX-002).
-    makeDirs(s.scratch / "etc");
-    std::ofstream(s.scratch / "etc/hosts") << "127.0.0.1 localhost\n::1 localhost\n";
-    makeDirs(root / "etc");
-    std::ofstream(root / "etc/hosts").close();
-    check(::mount((s.scratch / "etc/hosts").c_str(), (root / "etc/hosts").c_str(), nullptr, MS_BIND, nullptr), "can't mount /etc/hosts");
+    // /etc/hosts holds only localhost (SANDBOX-002), unless the job has the
+    // machine's network, which mounted the machine's (SANDBOX-004).
+    if (!s.network) {
+        makeDirs(s.scratch / "etc");
+        std::ofstream(s.scratch / "etc/hosts") << "127.0.0.1 localhost\n::1 localhost\n";
+        makeDirs(root / "etc");
+        std::ofstream(root / "etc/hosts").close();
+        check(::mount((s.scratch / "etc/hosts").c_str(), (root / "etc/hosts").c_str(), nullptr, MS_BIND, nullptr), "can't mount /etc/hosts");
+    }
 
     // The working directory exists even if nothing in it is allowed: an
     // empty directory then (CXX-001).
@@ -284,16 +294,19 @@ void setUp(const Spec& s) {
     check(::mount(nullptr, "/", nullptr, MS_REMOUNT | MS_BIND | MS_RDONLY | MS_NOSUID | MS_NODEV, nullptr),
           "can't make the sandbox's root read-only");
 
-    // The private loopback (SANDBOX-001).
-    int sock = ::socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
-    if (sock < 0) fail("can't bring up the sandbox's loopback");
-    struct ifreq ifr;
-    std::memset(&ifr, 0, sizeof(ifr));
-    std::memcpy(ifr.ifr_name, "lo", 3);
-    check(::ioctl(sock, SIOCGIFFLAGS, &ifr), "can't bring up the sandbox's loopback");
-    ifr.ifr_flags = static_cast<short>(ifr.ifr_flags | IFF_UP | IFF_RUNNING);
-    check(::ioctl(sock, SIOCSIFFLAGS, &ifr), "can't bring up the sandbox's loopback");
-    ::close(sock);
+    // The private loopback (SANDBOX-001); a job with the machine's network
+    // has the machine's interfaces instead (SANDBOX-004).
+    if (!s.network) {
+        int sock = ::socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+        if (sock < 0) fail("can't bring up the sandbox's loopback");
+        struct ifreq ifr;
+        std::memset(&ifr, 0, sizeof(ifr));
+        std::memcpy(ifr.ifr_name, "lo", 3);
+        check(::ioctl(sock, SIOCGIFFLAGS, &ifr), "can't bring up the sandbox's loopback");
+        ifr.ifr_flags = static_cast<short>(ifr.ifr_flags | IFF_UP | IFF_RUNNING);
+        check(::ioctl(sock, SIOCSIFFLAGS, &ifr), "can't bring up the sandbox's loopback");
+        ::close(sock);
+    }
 
     check(::chdir(s.cwd.c_str()), "can't enter the working directory " + s.cwd.string());
 }
@@ -451,6 +464,35 @@ std::optional<std::string> findOnPath(const std::string& prog, const std::vector
 
 }  // namespace
 
+std::vector<fs::path> NetworkFiles() {
+    std::vector<fs::path> out;
+    std::set<fs::path> seen;
+    auto add = [&](const fs::path& p) {
+        if (seen.insert(p).second) out.push_back(p);
+    };
+    for (const char* f : {"/etc/resolv.conf", "/etc/hosts", "/etc/nsswitch.conf", "/etc/ssl/certs"}) {
+        std::error_code ec;
+        if (!fs::exists(f, ec)) continue;
+        add(f);
+        if (!fs::is_directory(f, ec)) continue;
+        // The files the directory's symbolic links name, as the system's
+        // CA bundle's certificates, wherever they are.
+        const fs::path dir = fs::canonical(f, ec);
+        if (ec) continue;
+        for (auto it = fs::recursive_directory_iterator(dir, fs::directory_options::skip_permission_denied, ec);
+             !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
+            std::error_code e;
+            if (!it->is_symlink(e)) continue;
+            fs::path target = fs::canonical(it->path(), e);
+            if (e) continue;
+            auto rel = target.lexically_relative(dir);
+            if (!rel.empty() && *rel.begin() != "..") continue;  // inside the directory, mounted with it
+            add(target);
+        }
+    }
+    return out;
+}
+
 std::optional<int> InitMain(int argc, char** argv) {
     if (argc < 3 || std::strcmp(argv[1], initArg) != 0) return std::nullopt;
     return init(argv[2]);
@@ -530,8 +572,11 @@ Result Run(const Spec& spec) {
     cmd->Args = {string(self.string()), string(initArg), string(specFile.string())};
     cmd->Env = {string("JOLT_SANDBOX_INIT=1")};  // not the client's environment
     syscall::SysProcAttr attr;
-    attr.Cloneflags = syscall::CLONE_NEWUSER_ | syscall::CLONE_NEWNS_ | syscall::CLONE_NEWPID_ | syscall::CLONE_NEWNET_ |
-                      syscall::CLONE_NEWUTS_ | syscall::CLONE_NEWIPC_ | syscall::CLONE_NEWCGROUP_;
+    attr.Cloneflags = syscall::CLONE_NEWUSER_ | syscall::CLONE_NEWNS_ | syscall::CLONE_NEWPID_ | syscall::CLONE_NEWUTS_ |
+                      syscall::CLONE_NEWIPC_ | syscall::CLONE_NEWCGROUP_;
+    // A network namespace of its own, with only a loopback, unless it has
+    // the machine's network (SANDBOX-001, SANDBOX-004).
+    if (!spec.network) attr.Cloneflags |= syscall::CLONE_NEWNET_;
     // The init is root in its namespace, so that it keeps the capabilities
     // it sets up the sandbox with across execve; the command runs as 1000
     // in a nested namespace (see init).

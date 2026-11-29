@@ -552,6 +552,7 @@ RunResult Executor::runHttp(const RunRequest& req) {
         inf.run.push_back(std::move(arg));
     }
     inf.outputs = job.outputs;
+    inf.caps = job.caps;  // SANDBOX-004
     inf.salt = req.salt;
     inf.taint = req.taint;
     res.fingerprint = ident::Fingerprint(inf);
@@ -699,6 +700,7 @@ RunResult Executor::runImport(const RunRequest& req) {
     }
     for (const auto& root : depRoots) inf.run.push_back(ident::Arg{{ident::ArgPart::Kind::text, "dependency", {}}, {ident::ArgPart::Kind::text, root, {}}});
     inf.outputs = job.outputs;
+    inf.caps = job.caps;  // SANDBOX-004
     inf.salt = req.salt;
     inf.taint = req.taint;
     res.fingerprint = ident::Fingerprint(inf);
@@ -830,6 +832,7 @@ RunResult Executor::runReport(const RunRequest& req) {
         inf.generated.push_back(ident::GeneratedInput{req.producers.at(in.producer), in.text});
     }
     inf.outputs = job.outputs;
+    inf.caps = job.caps;  // SANDBOX-004
     inf.salt = req.salt;
     inf.taint = req.taint;
     res.fingerprint = ident::Fingerprint(inf);
@@ -1395,6 +1398,7 @@ RunResult Executor::run(const RunRequest& req, const fs::path& root) {
         for (const auto& l : lines) inf.run.push_back(toArg(l));
     }
     inf.outputs = job.outputs;
+    inf.caps = job.caps;  // SANDBOX-004
     inf.salt = req.salt;
     inf.taint = req.taint;
     res.fingerprint = ident::Fingerprint(inf);
@@ -1492,6 +1496,8 @@ RunResult Executor::run(const RunRequest& req, const fs::path& root) {
 
     sandbox::Spec spec;
     spec.cancel = req.cancel;
+    // The machine's network instead of the private loopback (SANDBOX-004).
+    spec.network = std::find(job.caps.begin(), job.caps.end(), "network") != job.caps.end();
     std::set<fs::path> mounts;
     std::vector<sandbox::Mount> fixed;  // shown at fixed paths (CMAKE-002)
     if (!native) {

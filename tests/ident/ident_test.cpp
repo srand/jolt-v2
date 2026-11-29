@@ -225,6 +225,41 @@ TEST_F(FingerprintTest, OtherInfluencesChangeTheFingerprint) {
     EXPECT_TRUE(changed([](JobInfluences& j) { j.generated.push_back(GeneratedInput{Digest{}, "a.pb.cc"}); }));
 }
 
+TEST_F(FingerprintTest, SANDBOX004_TheCapabilitiesNamesChangeTheFingerprintInAnyOrder) {
+    write(dir, "gen/a.txt", "a");
+    write(dir, "gen/b.txt", "b");
+    const std::string base = fp(dir);
+    JobInfluences j = job(dir);
+    j.caps = {"network"};
+    const std::string net = Hex(Fingerprint(j));
+    EXPECT_NE(net, base);
+    j.caps = {"network", "zzz"};
+    const std::string two = Hex(Fingerprint(j));
+    EXPECT_NE(two, net);
+    j.caps = {"zzz", "network"};
+    EXPECT_EQ(Hex(Fingerprint(j)), two) << "sorted";
+    // A capability isn't a host program or a parameter of the same name.
+    JobInfluences h = job(dir);
+    h.hosts.emplace_back("network", Digest{});
+    EXPECT_NE(Hex(Fingerprint(h)), net);
+    // Each side of a difference is named.
+    JobInfluences a = job(dir), b = job(dir);
+    b.caps = {"network"};
+    auto diff = DiffInfluences(a, b);
+    ASSERT_EQ(diff.size(), 1u);
+    EXPECT_EQ(diff[0].name, "capability network");
+    EXPECT_EQ(diff[0].a, "(none)");
+}
+
+TEST(SANDBOX004, WithoutCapabilitiesAJobKeepsItsFingerprint) {
+    // A golden fingerprint of influences without capabilities, the same as
+    // before capabilities were fingerprinted: no capabilities add nothing.
+    JobInfluences j;
+    j.kind = "job";
+    j.task = "t";
+    EXPECT_EQ(Hex(Fingerprint(j)), "752c070b5c1d03dd17e6d6b56f26071fd79ddfbf4c855e1d6e900bd72c9af29e");
+}
+
 TEST_F(FingerprintTest, DSL006_TheValuesOfTheAttributesReadCountInAnyOrder) {
     write(dir, "gen/a.txt", "a");
     write(dir, "gen/b.txt", "b");

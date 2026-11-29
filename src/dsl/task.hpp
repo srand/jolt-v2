@@ -104,6 +104,17 @@ std::variant<std::vector<PresetDef>, Error> CollectPresets(std::shared_ptr<const
 // Whether s is a use preset.<name> line, and the preset's name if so.
 std::optional<std::string> UsedPreset(const Stmt& s);
 
+// Whether s is a use caps.<name> line (SANDBOX-004).
+bool UsesCapability(const Stmt& s);
+
+// The error for a use caps.<name> line where a capability isn't allowed: a
+// task body, a component, a class or a preset (SANDBOX-004).
+Error MisplacedCapability(const std::string& file, const Stmt& s);
+
+// The error for a use caps.<name> line that names no capability, or nothing
+// if it names one; name is set to the capability's name (SANDBOX-004).
+std::optional<Error> UnknownCapability(const std::string& file, const Stmt& s, std::string& name);
+
 // An inheriting task with its base's parts first: the base's params,
 // assignments, requires, file blocks and env lines, but not its use lines or
 // export blocks, each still in the file it was written in (DSL-019).

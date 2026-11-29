@@ -487,6 +487,35 @@ requirements:
         ref: tests/sandbox/sandbox_test.cpp#SandboxTest.SANDBOX003
       - kind: acceptance
         ref: tests/acceptance/timeout_test.cpp#TimeoutTest.SANDBOX003
+  - id: SANDBOX-004
+    implementation:
+      - src/dsl/task.hpp
+      - src/dsl/task.cpp
+      - src/dsl/rules.hpp
+      - src/dsl/rules.cpp
+      - src/dsl/classes.cpp
+      - src/ident/fingerprint.hpp
+      - src/ident/fingerprint.cpp
+      - src/engine/execute.cpp
+      - src/engine/session.cpp
+      - src/cmake/native.cpp
+      - src/sandbox/sandbox.hpp
+      - src/sandbox/linux.cpp
+      - src/dist/wire.cpp
+      - src/dist/worker_job.cpp
+    evidence:
+      - kind: acceptance
+        ref: tests/acceptance/caps_test.cpp#CapsTest.SANDBOX004
+      - kind: unit
+        ref: tests/dsl/caps_test.cpp#SANDBOX004
+      - kind: unit
+        ref: tests/ident/ident_test.cpp#SANDBOX004
+      - kind: contract
+        ref: tests/dist/contract_test.cpp#ContractSANDBOX004
+      - kind: contract
+        ref: tests/dist/wire_test.cpp#WireSANDBOX004
+      - kind: security
+        ref: tests/sandbox/sandbox_test.cpp#SandboxTest.SANDBOX004
   - id: CXX-004
     implementation:
       - src/cxx/primitives.hpp

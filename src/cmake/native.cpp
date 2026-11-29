@@ -253,6 +253,7 @@ std::variant<std::vector<CreatedJob>, std::string> CreatedJobs(const dsl::Declar
         j.file = import.file;
         j.pos = import.pos;
         j.hosts = import.hosts;
+        j.caps = import.caps;  // its rule's capabilities (SANDBOX-004)
         j.system_programs = {"/bin/sh"};
         cj.label = r.get();
         std::string description = r.get();

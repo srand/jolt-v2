@@ -212,3 +212,21 @@ TEST(ContractDIST005, S14_NixToolchainIsField11OfTheJobDescription) {
     plain.NixEnvironment = bytes(std::string(32, 'E'));
     EXPECT_FALSE(throughTheWire(plain).NixToolchain);
 }
+
+TEST(ContractSANDBOX004, CapsIsField20OfJobInfluences) {
+    // JobInfluences.caps = 20, repeated string (SANDBOX-004).
+    pb::JobInfluences j;
+    j.Caps = gopp::append(std::move(j.Caps), gopp::string("network"));
+    auto [wire, err] = gopp::proto::Marshal(j);
+    ASSERT_TRUE(err == nullptr);
+    std::string w(reinterpret_cast<const char*>(wire.data()), wire.size());
+    EXPECT_NE(w.find(std::string("\xa2\x01\x07network", 10)), std::string::npos) << "field 20, length-delimited";
+    pb::JobInfluences back;
+    ASSERT_TRUE(gopp::proto::Unmarshal(std::span<const gopp::byte>(wire.data(), wire.size()), back) == nullptr);
+    ASSERT_EQ(back.Caps.size(), 1u);
+    EXPECT_EQ(std::string(std::string_view(back.Caps[0])), "network");
+    // Unset, the field is not on the wire at all.
+    auto [empty, err2] = gopp::proto::Marshal(pb::JobInfluences{});
+    ASSERT_TRUE(err2 == nullptr);
+    EXPECT_EQ(empty.size(), 0u);
+}

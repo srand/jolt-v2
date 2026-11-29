@@ -185,6 +185,33 @@ std::optional<std::string> UsedPreset(const Stmt& s) {
     return name;
 }
 
+namespace {
+
+std::string dotted(const std::vector<std::string>& parts) {
+    std::string out;
+    for (const auto& p : parts) out += (out.empty() ? "" : ".") + p;
+    return out;
+}
+
+}  // namespace
+
+bool UsesCapability(const Stmt& s) { return s.kind == Stmt::Kind::use && !s.target.empty() && s.target[0] == "caps"; }
+
+Error MisplacedCapability(const std::string& file, const Stmt& s) {
+    return Error{file, s.pos,
+                 std::format("\"use {}\" isn't allowed here: a capability belongs in a rule or a use block, as use rule.docker.build {{ use caps.network }}",
+                             dotted(s.target))};
+}
+
+std::optional<Error> UnknownCapability(const std::string& file, const Stmt& s, std::string& name) {
+    static const std::vector<std::string> known = {"network"};
+    name = s.target.size() == 2 ? s.target[1] : std::string();
+    if (std::find(known.begin(), known.end(), name) != known.end()) return std::nullopt;
+    std::string list;
+    for (const auto& k : known) list += (list.empty() ? "" : ", ") + k;
+    return Error{file, s.pos, std::format("there is no capability \"{}\"; the capabilities there are: {}", dotted(s.target), list)};
+}
+
 std::variant<std::vector<PresetDef>, Error> CollectPresets(std::shared_ptr<const File> f) {
     std::vector<PresetDef> out;
     for (const auto& s : f->stmts) {
@@ -196,6 +223,7 @@ std::variant<std::vector<PresetDef>, Error> CollectPresets(std::shared_ptr<const
         for (const auto& b : s.body->stmts) {
             if (b.kind == Stmt::Kind::assign && b.op != "-=" && !(b.target.size() == 1 && (b.target[0] == "requires" || b.target[0] == "env"))) continue;
             if (UsedPreset(b)) continue;
+            if (UsesCapability(b)) return MisplacedCapability(f->path, b);  // SANDBOX-004
             std::string what = b.kind == Stmt::Kind::use        ? std::format("the use line \"use {}\"", [&] {
                                                                        std::string t;
                                                                        for (std::size_t k = 0; k < b.target.size(); ++k) t += (k ? "." : "") + b.target[k];

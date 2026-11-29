@@ -372,6 +372,8 @@ private:
                 applyPreset(*preset, file_, s.pos, chain);
                 break;
             }
+            // A capability belongs in a rule or a use block (SANDBOX-004).
+            if (UsesCapability(s)) throw Fail{MisplacedCapability(file_, s)};
             if (inheritedPart_) break;  // a base task's use lines aren't inherited, also in its switches (DSL-019)
             if (s.target.size() < 2 || s.target[0] != "rule") {
                 fail(file_, s.pos, std::format("a task uses rules, as use rule.cxx.library, not \"{}\"", joined(s.target)));
@@ -710,9 +712,15 @@ private:
         perFileHere_.clear();
         // The values for this rule only: the task's, plus its use block (DSL-008).
         std::map<std::string, TaskValue> local = values_;
+        RuleRun run{*def, {}, {}, {}, {}};
         if (u.stmt->body) {
             const std::set<std::string> params = paramNames(*def);
             for (const auto& s : u.stmt->body->stmts) {
+                // use caps.<name>: the capability for this rule's jobs only (SANDBOX-004).
+                if (UsesCapability(s)) {
+                    capability(s, u.file, run);
+                    continue;
+                }
                 if (s.kind != Stmt::Kind::assign) fail(u.file, s.pos, "a use block holds only assignments, as defines += [\"X\"]");
                 std::string name = useBlockName(s, *def, params);
                 local[name].pieces.push_back(
@@ -768,8 +776,11 @@ private:
         scope.Set("cpus", Value::Placeholder("cpus"));
         scope.Set("deps", deps_);
         scope.Set("exports", exportsValue());
-        RuleRun run{*def, {}, {}, {}};
         ruleBody(def->stmt->body->stmts, scope, run);
+        // Every job the rule declares gets its capabilities, sorted, also
+        // those declared before its use caps line (SANDBOX-004).
+        std::sort(run.caps.begin(), run.caps.end());
+        for (std::size_t k : run.jobs) out_.jobs[k].caps = run.caps;
         // rule.googletest.run runs the programs of the tasks the task
         // requires, and needs one (CXX-007).
         if (def->name == "googletest.run" && def->file.starts_with("<builtin>/") && run.jobs.empty()) {
@@ -785,7 +796,15 @@ private:
         std::vector<std::size_t> jobs;  // indexes into out_.jobs
         std::vector<std::string> tools;
         std::vector<std::string> hosts;
+        std::vector<std::string> caps;  // its capabilities (SANDBOX-004)
     };
+
+    // use caps.<name> in a rule's body or a task's use block (SANDBOX-004).
+    void capability(const Stmt& s, const std::string& file, RuleRun& run) {
+        std::string name;
+        if (auto e = UnknownCapability(file, s, name)) throw Fail{*e};
+        if (std::find(run.caps.begin(), run.caps.end(), name) == run.caps.end()) run.caps.push_back(name);
+    }
 
     void ruleBody(const std::vector<Stmt>& stmts, Scope& scope, RuleRun& run) {
         const std::string& file = run.def.file;
@@ -801,6 +820,10 @@ private:
                 break;
             }
             case Stmt::Kind::use: {
+                if (UsesCapability(s)) {
+                    capability(s, file, run);
+                    break;
+                }
                 if (s.target.size() != 2 || s.target[0] != "host") fail(file, s.pos, "a rule uses host programs, as use host.python3");
                 auto hostDef = hosts_(s.target[1]);
                 if (!hostDef) fail(file, s.pos, std::format("there is no host program named \"host.{}\"", s.target[1]));

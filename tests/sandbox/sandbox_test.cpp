@@ -2,6 +2,7 @@
 #include "sandbox/sandbox.hpp"
 
 #include "sandbox/helper.hpp"
+#include "sandbox/netserver.hpp"
 
 #include <gtest/gtest.h>
 
@@ -241,4 +242,89 @@ TEST_F(SandboxTest, SANDBOX003_S04_ACommandThatExitsWithinTheGracePeriodIsntKill
 TEST(SANDBOX003, TheGracePeriodIs10Seconds) {
     EXPECT_EQ(Spec().grace, std::chrono::seconds(10));
     EXPECT_FALSE(Spec().timeout);
+}
+
+// ---- the machine's network for a job whose rule grants caps.network
+// (SANDBOX-004), with a server on a non-loopback address of the machine.
+
+TEST(SANDBOX004, ASpecHasNoNetworkByDefault) { EXPECT_FALSE(Spec().network); }
+
+TEST_F(SandboxTest, SANDBOX004_WithNetworkTheJobReachesTheMachinesNetwork) {
+    auto ip = jolt::testing::NonLoopbackAddress();
+    if (!ip) GTEST_SKIP() << "the machine has no non-loopback address";
+    jolt::testing::TcpServer server(*ip, "hello\n");
+    ASSERT_TRUE(server.Ok());
+    Spec s = spec({"fetch", *ip, std::to_string(server.Port()), (dir / "out/got.txt").string()});
+    s.network = true;
+    Result r = jolt::sandbox::Run(s);
+    ASSERT_FALSE(r.error) << *r.error;
+    EXPECT_EQ(r.exit_code, 0) << r.output;
+    std::ifstream f(dir / "out/got.txt");
+    std::stringstream ss;
+    ss << f.rdbuf();
+    EXPECT_EQ(ss.str(), "hello\n");
+    EXPECT_EQ(server.Connections(), 1);
+}
+
+TEST_F(SandboxTest, SANDBOX004_WithoutNetworkTheSameServerIsUnreachable) {
+    auto ip = jolt::testing::NonLoopbackAddress();
+    if (!ip) GTEST_SKIP() << "the machine has no non-loopback address";
+    jolt::testing::TcpServer server(*ip, "hello\n");
+    ASSERT_TRUE(server.Ok());
+    auto r = run({"connect", *ip, std::to_string(server.Port())});
+    EXPECT_NE(r.exit_code, 0);
+    EXPECT_NE(r.output.find("unreachable"), std::string::npos) << r.output;
+    EXPECT_EQ(server.Connections(), 0);
+}
+
+TEST_F(SandboxTest, SANDBOX004_WithNetworkTheNameResolutionAndTrustFilesAreReadable) {
+    for (const auto& f : NetworkFiles()) {
+        EXPECT_TRUE(f == "/etc/resolv.conf" || f == "/etc/hosts" || f == "/etc/nsswitch.conf" || f == "/etc/ssl/certs" || !fs::is_symlink(f))
+            << f << ": only the listed files and the files their links name";
+    }
+    for (const char* f : {"/etc/resolv.conf", "/etc/hosts", "/etc/nsswitch.conf"}) {
+        std::error_code ec;
+        if (!fs::is_regular_file(f, ec)) continue;
+        Spec s = spec({"read", f});
+        s.network = true;
+        Result r = jolt::sandbox::Run(s);
+        ASSERT_FALSE(r.error) << *r.error;
+        EXPECT_EQ(r.exit_code, 0) << f << ": " << r.output;
+        std::ifstream in(f);
+        std::stringstream ss;
+        ss << in.rdbuf();
+        EXPECT_EQ(r.output, ss.str()) << f;
+    }
+    // A certificate of the CA bundle, through the link that names it.
+    std::error_code ec;
+    if (fs::is_directory("/etc/ssl/certs", ec)) {
+        for (const auto& e : fs::directory_iterator("/etc/ssl/certs", ec)) {
+            std::error_code e2;
+            if (!e.is_symlink(e2) || !fs::is_regular_file(e.path(), e2)) continue;
+            Spec s = spec({"exists", e.path().string()});
+            s.network = true;
+            Result r = jolt::sandbox::Run(s);
+            ASSERT_FALSE(r.error) << *r.error;
+            EXPECT_EQ(r.output, "visible\n") << e.path();
+            break;
+        }
+    }
+}
+
+TEST_F(SandboxTest, SANDBOX004_WithNetworkEverythingElseStaysConfined) {
+    // Undeclared paths still don't exist, and writes outside the writable
+    // directories still never reach the host (SANDBOX-001).
+    Spec s = spec({"exists", (dir / "ws/gen/secret.txt").string()});
+    s.network = true;
+    Result r = jolt::sandbox::Run(s);
+    ASSERT_FALSE(r.error) << *r.error;
+    EXPECT_EQ(r.output, "missing\n");
+    s = spec({"write", (dir / "ws/gen/generated.h").string(), "x"});
+    s.network = true;
+    r = jolt::sandbox::Run(s);
+    EXPECT_NE(r.exit_code, 0);
+    EXPECT_FALSE(fs::exists(dir / "ws/gen/generated.h"));
+    // Without network, /etc/hosts holds only localhost (SANDBOX-002).
+    r = run({"read", "/etc/hosts"});
+    EXPECT_EQ(r.output, "127.0.0.1 localhost\n::1 localhost\n");
 }

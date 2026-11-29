@@ -188,6 +188,32 @@ int run(const std::vector<std::string>& a) {
         std::cout << std::strerror(e) << "\n";
         return 1;
     }
+    if (cmd == "fetch" || cmd == "probe") {
+        need(4);
+        // What the server sends, or why connecting failed (SANDBOX-004).
+        std::string got;
+        int s = ::socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+        if (s < 0) return fail("socket");
+        sockaddr_in addr{};
+        addr.sin_family = AF_INET;
+        addr.sin_port = htons(static_cast<std::uint16_t>(std::stoi(a[2])));
+        ::inet_pton(AF_INET, a[1].c_str(), &addr.sin_addr);
+        bool ok = ::connect(s, reinterpret_cast<sockaddr*>(&addr), sizeof addr) == 0;
+        int e = errno;
+        if (ok) {
+            char buf[256];
+            for (ssize_t n; (n = ::read(s, buf, sizeof buf)) > 0;) got.append(buf, static_cast<std::size_t>(n));
+        } else {
+            got = std::string("error: ") + std::strerror(e) + "\n";
+        }
+        ::close(s);
+        std::ofstream(a[3], std::ios::binary) << got;
+        if (!ok && cmd == "fetch") {
+            std::cout << "can't connect to " << a[1] << ":" << a[2] << ": " << std::strerror(e) << "\n";
+            return 1;
+        }
+        return 0;
+    }
     if (cmd == "link") {
         need(2);
         std::error_code ec;

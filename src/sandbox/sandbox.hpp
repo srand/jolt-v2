@@ -65,7 +65,17 @@ struct Spec {
     // Stops the command at once when stopped; it then fails with an error
     // saying so.
     std::shared_ptr<Cancel> cancel = {};
+    // The machine's network instead of the private loopback, and the files
+    // name resolution and TLS trust need, read-only: a job whose rule
+    // grants it caps.network (SANDBOX-004). Everything else stays as it is.
+    bool network = false;
 };
+
+// The files a job with network access may read besides its mounts, for
+// name resolution and TLS trust (SANDBOX-004): on Linux /etc/resolv.conf,
+// /etc/hosts, /etc/nsswitch.conf and /etc/ssl/certs, those of them that
+// exist on this machine, and the files their symbolic links name.
+std::vector<std::filesystem::path> NetworkFiles();
 
 struct Result {
     int exit_code = 0;       // the command's, or 128 + signal

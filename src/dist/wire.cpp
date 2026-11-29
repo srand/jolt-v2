@@ -307,6 +307,7 @@ pb::JobInfluences ToWire(const ident::JobInfluences& j) {
         push(p.Tools, std::move(ti));
     }
     p.CandidateHeaders = strings(j.candidate_headers);
+    p.Caps = strings(j.caps);  // SANDBOX-004
     p.Salt = str(j.salt);
     p.Taint = bytes(j.taint);
     return p;
@@ -375,6 +376,7 @@ std::variant<ident::JobInfluences, std::string> FromWire(const pb::JobInfluences
             return t;
         });
         j.candidate_headers = strings(p.CandidateHeaders);
+        j.caps = strings(p.Caps);  // SANDBOX-004
         j.salt = str(p.Salt);
         j.taint = text(p.Taint);
         return j;

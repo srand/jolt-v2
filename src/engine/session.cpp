@@ -2343,6 +2343,7 @@ private:
             cj.files = std::move(c.files);
             cj.tools = scan.tools;
             cj.hosts = scan.hosts;
+            cj.caps = scan.caps;  // its rule's capabilities (SANDBOX-004)
             cj.fields = scan.fields;
             cj.language = c.language;
             cj.resources = scan.resources;

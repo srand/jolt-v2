@@ -136,6 +136,7 @@ public:
                     presets_.push_back(Guarded{&s, guards});  // DSL-020
                     break;
                 }
+                if (UsesCapability(s)) throw Fail{MisplacedCapability(c_.file, s)};  // SANDBOX-004
                 if (s.target.size() < 2 || s.target[0] != "class") {
                     fail(c_.file, s.pos, std::format("a component uses classes and presets, as use class.cxx_component, not \"{}\"", joined(s.target)));
                 }
@@ -187,6 +188,7 @@ private:
         std::vector<UsePiece> out;
         if (!use.body) return out;
         for (const auto& s : use.body->stmts) {
+            if (UsesCapability(s)) throw Fail{MisplacedCapability(file, s)};  // a class's use block (SANDBOX-004)
             if (s.kind != Stmt::Kind::assign) fail(file, s.pos, "a use block holds only assignments, as defines += [\"X\"]");
             out.push_back(UsePiece{joined(s.target), ValuePiece{s.op, s.value.get(), file, s.value->pos, {}}});
         }
@@ -247,6 +249,7 @@ private:
                     if (!top) fail(def->file, s.pos, "a class declares its params outside switches");
                     break;
                 case Stmt::Kind::use: {
+                    if (UsesCapability(s)) throw Fail{MisplacedCapability(def->file, s)};  // SANDBOX-004
                     if (s.target.size() < 2 || s.target[0] != "class") {
                         fail(def->file, s.pos, std::format("a class uses classes, as use class.clang_tidy, not \"{}\"", joined(s.target)));
                     }
