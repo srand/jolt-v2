@@ -57,3 +57,9 @@ Feature: Help developers write recipes in VS Code with a language server
     When the user opens "lib/jolt.build"
     Then the editor shows one error saying that Jolt must be installed, naming the jolt.path setting
     And the file is still highlighted
+
+  @IDE-001-S10
+  Scenario: Configuration names are completed after use config.
+    Given jolt.workspace defines the configurations "linux-amd64-gcc" and "cortex-m4-gcc"
+    When the user types "  use config." in a task block
+    Then the completions are "linux-amd64-gcc" and "cortex-m4-gcc", and none of them is a configuration attribute

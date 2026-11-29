@@ -287,10 +287,14 @@ Value Server::completion(const std::string& uri, int line, int character) const 
         for (const auto& r : ys->second.rules) add(r.name, kindFunction, start + 5, "rule");
     } else if (afterUse && typed.starts_with("class.")) {
         for (const auto& c : ys->second.classes) add(c.name, kindClass, start + 6, "class");
+    } else if (afterUse && typed.starts_with("config.")) {
+        // use config.<name> pins a task's configuration (DSL-007).
+        for (const auto& c : ys->second.configs) add(c.name, kindConstant, start + 7, "configuration");
     } else if (afterUse) {
         add("rule.", kindModule, start, "");
         add("class.", kindModule, start, "");
-    } else if (trimmed.ends_with("@") || trimmed.ends_with("config =") || trimmed.ends_with("config")) {
+        add("config.", kindModule, start, "");
+    } else if (trimmed.ends_with("@") || trimmed.ends_with("default_config =")) {
         for (const auto& c : ys->second.configs) add(c.name, kindConstant, start, "configuration");
     } else if (inRequires(lines, line, start)) {
         for (const auto& t : ys->second.tasks) add(t.name, kindModule, start, "task");

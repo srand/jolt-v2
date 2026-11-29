@@ -13,7 +13,7 @@
     "A VS Code extension, in editors/vscode of this repository, assumes that Jolt is installed and bundles no copy of it: it uses the jolt on PATH, or the one its jolt.path setting names, for everything but highlighting. It starts jolt lsp for diagnostics, completion, hover and navigation, and formats documents with that jolt's formatter, the same as jolt fmt. It highlights the files with a TextMate grammar that works without jolt.",
     "Diagnostics: for the open file, the server reports syntax errors (DSL-001), non-canonical formatting (DSL-017) and evaluation errors of the tasks, rules and classes the file defines (unknown names, type errors, unknown rules, tasks and classes, values no rule declares, and the other errors evaluation reports), each at its file, line and column, within 1 second of the last change to a file of up to 2000 lines. They are computed from the open editors' contents, not only from the files on disk.",
     "Diagnostics evaluate recipes as jolt build does, with the workspace's default configuration, but never run a job, never change .jolt or the local cache, and never run a host program.",
-    "Completion: the server completes task names in requires and after task references, rule names after use rule., class names after use class., the params of the rules a task uses (and their per_file ones in file blocks), the fields of primitive jobs (CXX-004), configuration names after config = and @, and the attributes of config. after config.",
+    "Completion: the server completes task names in requires and after task references, rule names after use rule., class names after use class., the params of the rules a task uses (and their per_file ones in file blocks), the fields of primitive jobs (CXX-004), configuration names after @, after default_config = and after use config., and the attributes of config. after config.",
     "Hover: over a task name the server shows its documentation (the # comment lines above it) and where it is defined; over a param, its type, allowed values, default and documentation; over a rule or class name, its params.",
     "Go to definition: from a task, rule, class, host program or system library name to where it is defined; from a path in a recipe to that file.",
     "Formatting: the server formats a document exactly as jolt fmt does (DSL-017), and refuses a document with a syntax error, reporting the error.",
@@ -30,7 +30,8 @@
     "IDE-001-S06",
     "IDE-001-S07",
     "IDE-001-S08",
-    "IDE-001-S09"
+    "IDE-001-S09",
+    "IDE-001-S10"
   ],
   "contracts": [],
   "decisions": [

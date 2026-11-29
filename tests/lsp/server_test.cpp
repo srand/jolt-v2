@@ -215,6 +215,23 @@ TEST(IDE001, S05_RuleNamesAreCompleted) {
     EXPECT_NE(std::find(ls.begin(), ls.end(), "cxx.executable"), ls.end());
 }
 
+TEST(IDE001, S10_ConfigurationNamesAreCompletedAfterUseConfig) {
+    Workspace ws;
+    std::ofstream(ws.root / "jolt.workspace", std::ios::app)
+        << "\nconfig cortex-m4-gcc {\n  os        = \"none\"\n  arch      = \"cortex-m4\"\n  toolchain = \"gcc\"\n}\n";
+    std::ofstream(ws.root / "lib" / "jolt.build") << libText;
+    jolt::lsp::Server s;
+    std::string uri = ws.uri("lib/jolt.build");
+    s.Handle(open(uri, libText));
+    std::string typing = "# The network library.\ntask lib {\n  use config.\n  cxx.sources = [\"a.cpp\"]\n}\n";
+    s.Handle(change(uri, typing));
+    auto out = s.Handle(at("textDocument/completion", 4, uri, 2, 13));
+    ASSERT_EQ(out.size(), 1u);
+    auto ls = labels(out[0]["result"]);
+    std::sort(ls.begin(), ls.end());
+    EXPECT_EQ(ls, (std::vector<std::string>{"cortex-m4-gcc", "linux-amd64-gcc"}));
+}
+
 TEST(IDE001, TaskNamesAreCompletedInRequires) {
     Workspace ws;
     fs::create_directories(ws.root / "app");

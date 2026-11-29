@@ -36,7 +36,10 @@ alternatives for each choice, is in
   arbitrary attributes, and an execution platform. They flow down
   dependencies, any dependency can switch configuration, and one build can use
   several. `[config = exec]` builds a tool for the platform of the jobs that
-  use it.
+  use it. (Syntax note, 2026-11-29: DSL-007 now writes this `tool@exec`, and
+  any other configuration `task@<config>`; a task can pin its configuration
+  with `use config.<name>`. The bracket form is no longer valid syntax. The
+  decision is unchanged.)
 - **Fingerprints** include only the configuration attributes a task instance
   read, plus OS, architecture and toolchain identity, always.
 - **Binding:** a task's or component's values form one shared set. Rules and
