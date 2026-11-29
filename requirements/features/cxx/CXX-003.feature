@@ -32,10 +32,10 @@ Feature: Build a runnable C/C++ executable with rule.cxx.executable
 
   @CXX-003-S03
   Scenario: The executable runs from .jolt/out without settings
-    Given "util" sets cxx.shared = true
+    Given "util" sets cxx.shared = true and cxx.name = "utility"
     When the user runs "jolt build app@linux-amd64-gcc"
     And runs ".jolt/out/linux-amd64-gcc/app/bin/app" with no LD_LIBRARY_PATH set
-    Then it starts and finds "libutil.so"
+    Then it starts and finds "libutility.so"
 
   @CXX-003-S04
   Scenario: On Windows the DLLs are placed beside the .exe

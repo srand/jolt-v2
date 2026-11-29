@@ -403,9 +403,23 @@ TEST_F(CxxRulesTest, CXX003_S02_SharedLibrariesArePlacedBesideTheExecutable) {
 
 TEST_F(CxxRulesTest, CXX003_S03_TheExecutableRunsFromJoltOutWithoutSettings) {
     sharedChain([this](const std::string& r, const std::string& t) { write(r, t); });
+    // libutility.so, not libutil.so, which musl's dynamic loader takes for
+    // part of libc and never loads.
+    write("util/jolt.build", R"(task util {
+  use rule.cxx.library
+  requires    = [net]
+  cxx.name    = "utility"
+  cxx.sources = ["util.cpp"]
+  cxx.headers = ["util.h"]
+  cxx.shared  = true
+  export headers { incpaths = ["."] }
+}
+)");
     auto r = run({"app"}, true);
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
-    EXPECT_EQ(runProgram(ws / ".jolt/out/linux-amd64-gcc/app/bin/app"), "42\n");
+    fs::path bin = ws / ".jolt/out/linux-amd64-gcc/app/bin";
+    EXPECT_TRUE(fs::exists(bin / "libutility.so")) << joined(filesIn(bin));
+    EXPECT_EQ(runProgram(bin / "app"), "42\n");
 }
 
 TEST_F(CxxRulesTest, CXX002_S09_ASharedLibraryNamesWhatItNeedsAtRunTime) {
