@@ -10,7 +10,7 @@
   ],
   "rules": [
     "A task declares dependencies with requires = [...], naming tasks; a dependency can bind parameters with name { param = value }.",
-    "A dependency is built in the configuration of the task that requires it, unless the requires entry names another one with @<config>, as on the command line (DSL-004): requires = [firmware@cortex-m4-gcc]. Parameters are bound after it: firmware@cortex-m4-gcc { debug = true }. The older form [config = <name>] is an evaluation error naming its location and saying to write @<name> instead.",
+    "A dependency is built in the configuration of the task that requires it, unless the requires entry names another one with @<config>, as on the command line (DSL-004): requires = [firmware@cortex-m4-gcc]. Parameters are bound after it: firmware@cortex-m4-gcc { debug = true }.",
     "@exec builds the dependency for the execution platform of the jobs that use it; exec is reserved and can't name a configuration.",
     "A dependency marked private (requires = [private zlib]) is visible to the requiring task but not passed further up.",
     "Requiring a task that doesn't exist is an error naming the task and the location of the requires entry.",
