@@ -174,6 +174,75 @@ bool SharedCache::Fetch(const Digest& fingerprint) {
     return ok;
 }
 
+std::optional<Digest> SharedCache::Hold(const Digest& fingerprint) {
+    if (!options_.local || !available()) return std::nullopt;
+    const std::string hex = ident::Hex(fingerprint);
+    std::shared_ptr<gopp::sync::Mutex> once;
+    {
+        std::lock_guard g(mu_);
+        auto& m = fetching_[fingerprint];
+        if (!m) m = std::make_shared<gopp::sync::Mutex>();
+        once = m;
+    }
+    std::lock_guard fetching(*once);
+    LookupEntry entry{fingerprint, std::nullopt};
+    {
+        std::lock_guard g(mu_);
+        if (auto it = matched_.find(fingerprint); it != matched_.end()) entry.include_match = it->second;
+    }
+    auto hit = client_->Lookup(build_, {entry});
+    if (auto* e = std::get_if<CallError>(&hit)) {
+        record(*e, false);
+        if (debug) debug(std::format("shared cache lookup {}: {}", hex, e->String()));
+        return std::nullopt;
+    }
+    record({}, false);
+    if (!std::get<std::vector<bool>>(hit).front()) {
+        if (debug) debug(std::format("shared cache lookup {}: miss", hex));
+        return std::nullopt;
+    }
+    {
+        std::lock_guard g(mu_);
+        held_ = true;
+    }
+    if (options_.local->Has(hex)) {
+        auto a = client_->GetArtifact(fingerprint);
+        if (auto* e = std::get_if<CallError>(&a)) {
+            record(*e, false);
+            if (debug) debug(std::format("shared cache artifact {}: {}", hex, e->String()));
+            return std::nullopt;
+        }
+        if (debug) debug(std::format("shared cache lookup {}: hit, held", hex));
+        return std::get<SharedArtifact>(a).root;
+    }
+    fs::path dir = scratch();
+    auto got = client_->DownloadArtifact(fingerprint, dir / "files");
+    std::optional<Digest> root;
+    if (auto* e = std::get_if<CallError>(&got)) {
+        record(*e, false);
+        if (debug) debug(std::format("shared cache download {}: {}", hex, e->String()));
+    } else {
+        record({}, false);
+        const auto& d = std::get<Client::Downloaded>(got);
+        std::vector<std::string> files;
+        for (const auto& f : d.manifest.files) files.push_back(f.path);
+        if (auto err = options_.local->Store(hex, dir / "files", files, d.output)) {
+            if (debug) debug(std::format("shared cache download {}: {}", hex, *err));
+        } else {
+            root = d.manifest.root;
+            if (debug) debug(std::format("shared cache lookup {}: hit, held and downloaded", hex));
+        }
+    }
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    return root;
+}
+
+void SharedCache::KeepHolds() {
+    std::lock_guard g(mu_);
+    held_ = true;
+}
+
 bool SharedCache::mayWrite() {
     std::lock_guard g(probe_mu_);
     {

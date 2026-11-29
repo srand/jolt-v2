@@ -68,6 +68,24 @@ public:
     // unreachability is logged through debug.
     bool Fetch(const Digest& fingerprint);
 
+    // With --remote (DIST-001): looks up the artifact under the build id,
+    // which holds it in the shared cache until the build ends, and
+    // downloads it into the local cache if it isn't there yet. The digest
+    // of its tree in the shared cache (DIST-003) if the shared cache holds
+    // it and the download succeeded; nothing for a miss, an unreachable
+    // cache or a failed download. An artifact only the local cache holds is
+    // a miss.
+    std::optional<Digest> Hold(const Digest& fingerprint);
+
+    // Keeps renewing the build's holds until Finish, even before a lookup
+    // has hit: with --remote, they also protect the workspace objects the
+    // build pushed (DIST-001, contracts/cache.proto ObjectStore).
+    void KeepHolds();
+
+    // The client of the shared cache, or nothing if it can't be used (no
+    // token, or a problem): for the push of a remote build (DIST-003).
+    Client* client() { return client_.get(); }
+
     // Uploads the artifact of a job that ran and succeeded, from the local
     // cache, in the background (CACHE-002), if the token may write and the
     // cache is reachable. A failed upload prints a warning naming the job
