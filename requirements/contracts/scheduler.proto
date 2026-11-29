@@ -1,7 +1,7 @@
 // The scheduler's gRPC services (ADR-0010): between the client and the
 // scheduler (Builds), and between a worker and the scheduler (Workers).
 //
-// requirements: [CMAKE-002, CXX-001, DIST-001, DIST-002, DIST-003, DIST-004, DIST-005, DSL-015, DSL-018, ENGINE-003, ENGINE-004, ENGINE-006, ENGINE-007, IDENT-002, PKGCONFIG-002, SANDBOX-004, SEC-001]
+// requirements: [CMAKE-002, CXX-001, DIST-001, DIST-002, DIST-003, DIST-004, DIST-005, DSL-015, DSL-018, ENGINE-003, ENGINE-004, ENGINE-006, ENGINE-007, IDENT-002, PKGCONFIG-002, SANDBOX-004, SANDBOX-005, SANDBOX-006, SANDBOX-007, SEC-001]
 // invariants:   [CACHE-INV-002, CACHE-INV-004, IDENT-INV-001, SEC-INV-001]
 //
 // The build's Nix environment (DIST-005): a client that runs in a Nix shell
@@ -457,6 +457,11 @@ message RegisterWorker {
   // The names of the store paths it keeps rooted (DIST-005), for the fetch
   // estimate (DIST-003); later changes come in heartbeats.
   repeated string store_paths = 13;
+  // The capabilities it offers besides network (SANDBOX-004): "kvm",
+  // "device.<name>" and "secret.<name>" (SANDBOX-005, SANDBOX-006,
+  // SANDBOX-007), sorted; never a secret's value. Later changes come in
+  // heartbeats.
+  repeated string caps = 14;
 }
 
 message OfferedToolchain {

@@ -18,7 +18,8 @@
     "Before staging a job, the worker checks that the job's toolchain identity is still the one it reported. If it changed, for example after a package upgrade, the worker registers again with the new identities, and the job returns to ready to be assigned elsewhere (ENGINE-003).",
     "When the connection to the scheduler is lost, the worker reconnects with the backoff of principles.md, keeps running its jobs, and reports their results once it has reconnected. While its connection is lost but it isn't yet lost to the scheduler (60 s without a message, principles.md), the scheduler assigns it no new jobs; its staging and running jobs stay assigned to it until it reconnects or is lost.",
     "When asked to stop (SIGTERM or SIGINT on Linux and macOS, a service stop or Ctrl-C on Windows), the worker stops taking jobs and lets its running jobs finish and upload their artifacts, within their time limits (SANDBOX-003). It then deregisters and exits with code 0.",
-    "A second request to stop makes the worker stop its running jobs at once. Their partial output is never published (CACHE-INV-002), they return to ready on the scheduler, and the worker exits with code 1."
+    "A second request to stop makes the worker stop its running jobs at once. Their partial output is never published (CACHE-INV-002), they return to ready on the scheduler, and the worker exits with code 1.",
+    "A worker offers capabilities beyond network (SANDBOX-004): kvm when it has a usable /dev/kvm (SANDBOX-005), device.<name> for each device in worker.conf's devices block (SANDBOX-006), and secret.<name> for each secret it has in JOLT_SECRET_<NAME> or the secrets directory that worker.conf's secrets_dir names (SANDBOX-007). It reports their names in RegisterWorker.caps, never a secret's value, and again when they change."
   ],
   "invariants": [
     "SEC-INV-001",

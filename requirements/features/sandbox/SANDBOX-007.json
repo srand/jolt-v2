@@ -1,0 +1,44 @@
+{
+  "id": "SANDBOX-007",
+  "title": "Give a rule's jobs a named secret with use caps.secret.<name>, redacted from output and never fingerprinted",
+  "type": "functional",
+  "priority": "high",
+  "status": "approved",
+  "intent": "Release engineers sign and publish inside the build: a job gets exactly the secrets its rule names, from the machine that runs it, and their values never appear in output, logs, fingerprints, inspect output or the wire.",
+  "preconditions": [
+    "A rule declares use caps.secret.<name>, or a task's use block holds it (SANDBOX-004)."
+  ],
+  "rules": [
+    "caps.secret.<name> is a capability (SANDBOX-004), granted like caps.network. <name> is an identifier in lower case.",
+    "A secret's value comes from the machine that runs the job: the environment variable JOLT_SECRET_<NAME> (<name> in upper case) of the Jolt process, or else the file <name> in the machine's secrets directory, set with secrets_dir in the client's machine file (SANDBOX-006) or in worker.conf (DIST-002). A secrets directory or file that others can read or write is refused with an error saying to run chmod 700 or 600, as for the token file (SEC-001).",
+    "A job with caps.secret.<name> gets the value as the environment variable JOLT_SECRET_<NAME> and as the file secrets/<name> in its temp directory, readable only by the job; nothing else of the machine's secrets is readable to it.",
+    "Every occurrence of a secret's value in a job's output and log (ENGINE-006) is replaced by ****. A secret's value never appears in Jolt's output, logs, fingerprints (only the capability's name counts, IDENT-INV-001), jolt inspect (ENGINE-009), artifacts Jolt writes itself, or any message to the scheduler or shared cache. Jobs with secrets are cached like others: keeping the value out of a job's outputs is the recipe author's responsibility.",
+    "When the client would run a job whose secret it doesn't have, the build fails before it starts, with an error naming the secret and where it was looked for. In a distributed build, a job with this capability is assigned only to workers that offer it (RegisterWorker.caps in contracts/scheduler.proto, DIST-002); a job no registered worker can run fails after the scheduler's no-worker wait (DIST-001), with an error naming the job and the capability. Workers offer the names of their secrets, never their values."
+  ],
+  "invariants": [
+    "IDENT-INV-001"
+  ],
+  "scenarios": [
+    "SANDBOX-007-S01",
+    "SANDBOX-007-S02",
+    "SANDBOX-007-S03",
+    "SANDBOX-007-S04",
+    "SANDBOX-007-S05"
+  ],
+  "contracts": [
+    "contracts/scheduler.proto#Workers.Work"
+  ],
+  "decisions": [
+    "ADR-0008"
+  ],
+  "verification": {
+    "required": [
+      "acceptance",
+      "unit",
+      "contract",
+      "security"
+    ],
+    "notes": "The security test greps the output, logs, cache, inspect output and recorded wire messages of a build for a secret's value."
+  },
+  "open_questions": []
+}

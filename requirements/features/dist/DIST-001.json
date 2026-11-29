@@ -29,7 +29,8 @@
     "A build has a priority from -10 to 10, set with jolt build --priority <n>, 0 by default. The scheduler assigns the ready jobs of higher-priority builds first. Among builds of the same priority, it takes ready jobs from each build in turn, and within a build in the order they became ready.",
     "A developer token may submit builds with priority at most 0, and a ci token with priority at most 10. A higher priority, or one outside -10 to 10, makes the command exit with code 2 before the build starts, with an error naming the priority and the most the token allows.",
     "When it opens a build, the client sends its fingerprint format version (IDENT-001) and its Jolt version. A scheduler whose own fingerprint format version differs refuses the build when it is opened, so that no job waits for a worker that can't exist: the command exits with code 2 before the build starts, with an error naming the scheduler, both fingerprint format versions and both Jolt versions. A client whose Jolt version speaks another version of contracts/scheduler.proto can't open a build at all, and exits the same way, with an error naming the scheduler and its own Jolt version.",
-    "Losing the scheduler or a worker is handled as in principles.md (Resilience) and ENGINE-003: the client resubmits or reattaches, and the jobs of a lost worker return to ready."
+    "Losing the scheduler or a worker is handled as in principles.md (Resilience) and ENGINE-003: the client resubmits or reattaches, and the jobs of a lost worker return to ready.",
+    "A job whose capabilities (JobInfluences.caps, SANDBOX-004) include kvm, a device or a secret is assigned only to workers that offer each of them (RegisterWorker.caps, DIST-002); network is offered by every worker."
   ],
   "invariants": [
     "CACHE-INV-004",

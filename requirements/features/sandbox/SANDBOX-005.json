@@ -1,0 +1,40 @@
+{
+  "id": "SANDBOX-005",
+  "title": "Grant a rule's jobs /dev/kvm with use caps.kvm, on machines that have it",
+  "type": "functional",
+  "priority": "medium",
+  "status": "approved",
+  "intent": "Developers whose tests boot virtual machines or emulators get KVM inside the job's sandbox on machines that have it, and remote builds place those jobs on such workers.",
+  "preconditions": [
+    "A rule declares use caps.kvm, or a task's use block holds it (SANDBOX-004)."
+  ],
+  "rules": [
+    "caps.kvm is a capability (SANDBOX-004), granted like caps.network: use caps.kvm in a rule, or in a task's use block for one rule.",
+    "A machine offers kvm when /dev/kvm exists and the user that runs Jolt can read and write it; no setting is needed. A job with caps.kvm can read and write /dev/kvm in its sandbox; any number of jobs may use it at once.",
+    "On a machine that doesn't offer kvm, the job fails before its command runs, with an error naming the job, caps.kvm and saying the machine has no usable /dev/kvm. In a distributed build, a job with this capability is assigned only to workers that offer it (RegisterWorker.caps in contracts/scheduler.proto, DIST-002); a job no registered worker can run fails after the scheduler's no-worker wait (DIST-001), with an error naming the job and the capability.",
+    "The capability's name counts in the job's fingerprint (SANDBOX-004)."
+  ],
+  "invariants": [
+    "IDENT-INV-001"
+  ],
+  "scenarios": [
+    "SANDBOX-005-S01",
+    "SANDBOX-005-S02",
+    "SANDBOX-005-S03"
+  ],
+  "contracts": [
+    "contracts/scheduler.proto#Workers.Work"
+  ],
+  "decisions": [
+    "ADR-0008"
+  ],
+  "verification": {
+    "required": [
+      "acceptance",
+      "unit",
+      "contract"
+    ],
+    "notes": "Tests that need /dev/kvm skip with a message on machines without it."
+  },
+  "open_questions": []
+}

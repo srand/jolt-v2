@@ -1,0 +1,42 @@
+{
+  "id": "SANDBOX-006",
+  "title": "Grant a rule's jobs a named device with use caps.device.<name>, one job at a time per device",
+  "type": "functional",
+  "priority": "medium",
+  "status": "approved",
+  "intent": "Developers who test on embedded hardware run hardware-in-the-loop jobs as part of the build: a job gets exactly the device its rule names, one job at a time per device, on the machine or worker that has it.",
+  "preconditions": [
+    "A rule declares use caps.device.<name>, or a task's use block holds it (SANDBOX-004), and a machine declares the device."
+  ],
+  "rules": [
+    "caps.device.<name> is a capability (SANDBOX-004), granted like caps.network. <name> is an identifier.",
+    "A machine declares its devices with devices { <name> = \"<path>\" ... } in the machine block of the client's machine file ($XDG_CONFIG_HOME/jolt/machine.conf, by default ~/.config/jolt/machine.conf, in the block syntax of DSL-001) and in the worker block of worker.conf (DIST-002). A path that doesn't exist when a job needs it fails that job, naming the device, the path and the machine.",
+    "A job with caps.device.<name> can read and write that device's path in its sandbox, and no other device beyond SANDBOX-002's. A device is used by one job at a time on its machine, across every Jolt build and worker of the machine: a job that needs a device in use waits until it is free, without holding CPUs (ENGINE-005).",
+    "On a machine that doesn't declare the device, the job fails before its command runs, with an error naming the job, the capability and saying the machine declares no such device. In a distributed build, a job with this capability is assigned only to workers that offer it (RegisterWorker.caps in contracts/scheduler.proto, DIST-002); a job no registered worker can run fails after the scheduler's no-worker wait (DIST-001), with an error naming the job and the capability.",
+    "The capability's name counts in the job's fingerprint; the device's path doesn't (SANDBOX-004, IDENT-INV-001)."
+  ],
+  "invariants": [
+    "IDENT-INV-001"
+  ],
+  "scenarios": [
+    "SANDBOX-006-S01",
+    "SANDBOX-006-S02",
+    "SANDBOX-006-S03",
+    "SANDBOX-006-S04"
+  ],
+  "contracts": [
+    "contracts/scheduler.proto#Workers.Work"
+  ],
+  "decisions": [
+    "ADR-0008"
+  ],
+  "verification": {
+    "required": [
+      "acceptance",
+      "unit",
+      "contract"
+    ],
+    "notes": "Tests use a pseudo-terminal or a FIFO created by the test as the device."
+  },
+  "open_questions": []
+}
