@@ -264,6 +264,22 @@ TEST(DSL008Syntax, InheritNoneAndList) {
     EXPECT_EQ(error("app/jolt.build", "task app {\n  use rule.x {\n    inherit std\n  }\n}\n").pos.line, 3);
 }
 
+// param <name>: <type> from <address> declares a rule param's task-scope
+// address, right after its type (DSL-008).
+TEST(DSL008Syntax, AParamFromAnAddress) {
+    EXPECT_EQ(dump("x.rules", "rule tidy.run {\n  param defines: list<string> from cxx.defines = [] per_file\n}\n"),
+              "(rule (. tidy run) (param defines list<string> from cxx.defines = (list) per_file))");
+    EXPECT_EQ(dump("x.rules", "rule tidy.run {\n  param std: string from cxx.std in [\"c++20\"]\n}\n"),
+              "(rule (. tidy run) (param std string from cxx.std in (list \"c++20\")))");
+    // One part parses; CollectRules reports it with the rule's file.
+    EXPECT_EQ(dump("x.rules", "rule tidy.run {\n  param defines: list<string> from defines\n}\n"),
+              "(rule (. tidy run) (param defines list<string> from defines))");
+    // It belongs to a rule's param.
+    auto e = error("app/jolt.build", "task app {\n  param filter: string from cxx.filter = \"*\"\n}\n");
+    EXPECT_EQ(e.pos.line, 2);
+    EXPECT_NE(e.message.find("rule's param"), std::string::npos) << e.message;
+}
+
 TEST(DSL008Syntax, PresetInAUseBlock) {
     EXPECT_EQ(dump("app/jolt.build", "task app {\n  use rule.cxx.library {\n    use preset.std\n  }\n}\n"),
               "(task app (use rule.cxx.library (use preset.std)))");

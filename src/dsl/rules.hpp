@@ -34,7 +34,8 @@ struct RuleDef {
     std::string family;
 };
 
-// The task-scope address of a rule's param (DSL-008): <family>.<param>.
+// The task-scope address of a rule's param (DSL-008): the address it declares
+// with from <address>, else <family>.<param>.
 std::string Address(const RuleDef& def, const std::string& param);
 
 // A host program definition (DSL-015): host <name> [{ dirs = [...] }].

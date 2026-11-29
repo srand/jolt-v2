@@ -297,6 +297,12 @@ private:
         s.name = parseDottedText("the name of the parameter");
         expect(Tok::colon, "\":\" and the parameter's type");
         s.type = parseType();
+        if (atWord("from") && !peek().newline_before) {
+            // A rule param's task-scope address (DSL-008).
+            Pos at = next().pos;
+            if (ctx_.empty() || ctx_.back() != "rule") fail(at, "from <address> belongs to a rule's param, as param defines: list<string> from cxx.defines");
+            s.address = parseDottedText("a task-scope address, as cxx.defines");
+        }
         if (atWord("in") && !peek().newline_before) {
             next();
             s.allowed = parseExpr(true);

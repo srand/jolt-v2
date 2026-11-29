@@ -351,6 +351,239 @@ TEST_F(RulesTest, DSL008_AShortNameAtTaskLevelIsUndeclared) {
     EXPECT_NE(errors(r).find("no rule used by the task \"t\" declares \"n\""), std::string::npos) << errors(r);
 }
 
+// ---- inherit, cross-family reads and declared addresses (DSL-008)
+
+TEST_F(RulesTest, DSL008_S23_PlusEqualsWithInheritNoneAppendsToTheParamsDefault) {
+    write("build/rules/opt.rules", R"(rule demo.opt {
+  param flags: list<string> = ["-O1"]
+  job {
+    outputs = ["o"]
+    run     = ["cc"] + flags
+  }
+}
+)");
+    write("t/jolt.build", R"(task t {
+  demo.flags = ["-O3"]
+  use rule.demo.opt {
+    inherit none
+    flags += ["-g"]
+  }
+}
+)");
+    auto r = run({"t"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    auto* t = instance(r, "t@linux-amd64-gcc");
+    ASSERT_TRUE(t);
+    ASSERT_EQ(t->jobs.size(), 1u);
+    EXPECT_EQ(args(t->jobs[0]), "\"cc\" \"-O1\" \"-g\"");
+}
+
+// Values that an earlier rule provided are filtered by inherit like any
+// other (DSL-008).
+TEST_F(RulesTest, DSL008_InheritFiltersProvidedValues) {
+    write("api/jolt.build", R"(task api {
+  use rule.protobuf { protos = glob("proto/*.proto") }
+  use rule.cc.library {
+    inherit [defines]
+    sources += []
+  }
+}
+)");
+    auto r = run({"api"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    auto* api = instance(r, "api@linux-amd64-gcc");
+    ASSERT_TRUE(api);
+    ASSERT_EQ(api->jobs.size(), 3u);
+    EXPECT_TRUE(api->jobs[2].inputs.empty()) << args(api->jobs[2]);
+}
+
+namespace {
+
+// A rule of the family tidy that reads what a C/C++ library gets.
+const char* tidyRun = R"(rule tidy.run {
+  param sources: list<path>
+  param defines: list<string> = []
+  for each s in sources {
+    job {
+      inputs  = [s]
+      outputs = ["${s.stem}.tidy"]
+      run     = ["tidy", s] + defines
+    }
+  }
+}
+)";
+
+// The same, with its params declared from the addresses of cxx.
+const char* tidyFromCxx = R"(rule tidy.run {
+  param sources: list<path> from cxx.sources
+  param defines: list<string> from cxx.defines
+  for each s in sources {
+    job {
+      inputs  = [s]
+      outputs = ["${s.stem}.tidy"]
+      run     = ["tidy", s] + defines
+    }
+  }
+}
+)";
+
+}  // namespace
+
+TEST_F(RulesTest, DSL008_S33_AUseBlocksRightSideReadsAnotherFamilysTaskScopeValue) {
+    write("build/rules/tidy.rules", tidyRun);
+    write("net/a.cpp", "");
+    write("net/jolt.build", R"(task net {
+  cxx.sources = ["a.cpp"]
+  cxx.defines = ["NET"]
+  use rule.tidy.run {
+    sources = cxx.sources
+    defines = cxx.defines
+  }
+}
+)");
+    auto r = run({"net"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    auto* net = instance(r, "net@linux-amd64-gcc");
+    ASSERT_TRUE(net);
+    ASSERT_EQ(net->jobs.size(), 1u);
+    ASSERT_EQ(net->jobs[0].inputs.size(), 1u);
+    EXPECT_EQ(net->jobs[0].inputs[0].text, "net/a.cpp");
+    EXPECT_EQ(args(net->jobs[0]), "\"tidy\" \"${path:net/a.cpp}\" \"NET\"");
+}
+
+// A right side can be an expression over task-scope values (DSL-008).
+TEST_F(RulesTest, DSL008_AUseBlocksRightSideIsAnExpressionOverTaskScopeValues) {
+    write("build/rules/tidy.rules", tidyRun);
+    write("net/a.cpp", "");
+    write("net/b.cpp", "");
+    write("net/jolt.build", R"(task net {
+  cxx.sources = ["a.cpp"]
+  cxx.defines = ["NET"]
+  use rule.tidy.run {
+    sources = cxx.sources + ["b.cpp"]
+    defines = cxx.defines + ["CHECK"]
+  }
+}
+)");
+    auto r = run({"net"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    auto* net = instance(r, "net@linux-amd64-gcc");
+    ASSERT_TRUE(net);
+    ASSERT_EQ(net->jobs.size(), 2u);
+    EXPECT_EQ(args(net->jobs[0]), "\"tidy\" \"${path:net/a.cpp}\" \"NET\" \"CHECK\"");
+    EXPECT_EQ(args(net->jobs[1]), "\"tidy\" \"${path:net/b.cpp}\" \"NET\" \"CHECK\"");
+}
+
+TEST_F(RulesTest, DSL008_S38_AParamDeclaredFromAnotherFamilysAddressReceivesThatValue) {
+    write("build/rules/tidy.rules", tidyFromCxx);
+    write("net/a.cpp", "int a() { return 0; }\n");
+    write("net/jolt.build", R"(task net {
+  cxx.sources = ["a.cpp"]
+  cxx.defines = ["FAST"]
+  use rule.cxx.library
+  use rule.tidy.run
+}
+)");
+    auto r = run({"net"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    auto* net = instance(r, "net@linux-amd64-gcc");
+    ASSERT_TRUE(net);
+    const jolt::dsl::DeclaredJob* tidy = nullptr;
+    for (const auto& j : net->jobs) {
+        if (j.rule == "tidy.run") tidy = &j;
+    }
+    ASSERT_TRUE(tidy);
+    EXPECT_EQ(args(*tidy), "\"tidy\" \"${path:net/a.cpp}\" \"FAST\"");
+}
+
+TEST_F(RulesTest, DSL008_S39_APerFileParamDeclaredFromAnAddressReceivesItsPerFileValues) {
+    write("build/rules/tidy.rules", R"(rule tidy.run {
+  param sources: list<path> from cxx.sources
+  param defines: list<string> from cxx.defines = [] per_file
+  for each s in sources {
+    job {
+      inputs  = [s]
+      outputs = ["${s.stem}.tidy"]
+      run     = ["tidy", s] + defines
+    }
+  }
+}
+)");
+    write("net/a.cpp", "");
+    write("net/b.cpp", "");
+    write("net/jolt.build", R"(task net {
+  cxx.sources = ["a.cpp", "b.cpp"]
+  use rule.tidy.run
+
+  file "b.cpp" { cxx.defines += ["SLOW"] }
+}
+)");
+    auto r = run({"net"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    auto* net = instance(r, "net@linux-amd64-gcc");
+    ASSERT_TRUE(net);
+    ASSERT_EQ(net->jobs.size(), 2u);
+    EXPECT_EQ(args(net->jobs[0]), "\"tidy\" \"${path:net/a.cpp}\"");
+    EXPECT_EQ(args(net->jobs[1]), "\"tidy\" \"${path:net/b.cpp}\" \"SLOW\"");
+}
+
+TEST_F(RulesTest, DSL008_S40_AUseBlockSetsAParamDeclaredFromAnAddressByItsShortName) {
+    write("build/rules/tidy.rules", tidyFromCxx);
+    write("net/a.cpp", "");
+    write("net/jolt.build", R"(task net {
+  cxx.sources = ["a.cpp"]
+  cxx.defines = ["FAST"]
+  use rule.tidy.run { defines += ["CHECK"] }
+}
+)");
+    auto r = run({"net"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    auto* net = instance(r, "net@linux-amd64-gcc");
+    ASSERT_TRUE(net);
+    ASSERT_EQ(net->jobs.size(), 1u);
+    EXPECT_EQ(args(net->jobs[0]), "\"tidy\" \"${path:net/a.cpp}\" \"FAST\" \"CHECK\"");
+}
+
+TEST_F(RulesTest, DSL008_S41_ATaskMaySetAnAddressThatOnlyADeclaredAddressNames) {
+    write("build/rules/tidy.rules", tidyFromCxx);
+    write("lint/a.cpp", "");
+    write("lint/jolt.build", R"(task lint {
+  use rule.tidy.run
+  cxx.sources = ["a.cpp"]
+  cxx.defines = ["FAST"]
+}
+)");
+    auto r = run({"lint"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    EXPECT_EQ(errors(r).find("cxx.defines"), std::string::npos) << errors(r);
+    auto* lint = instance(r, "lint@linux-amd64-gcc");
+    ASSERT_TRUE(lint);
+    ASSERT_EQ(lint->jobs.size(), 1u);
+    EXPECT_EQ(args(lint->jobs[0]), "\"tidy\" \"${path:lint/a.cpp}\" \"FAST\"");
+}
+
+// With a declared address, the family's own address names nothing (DSL-008).
+TEST_F(RulesTest, DSL008_AParamDeclaredFromAnAddressIsntAtItsFamilysAddress) {
+    write("build/rules/tidy.rules", tidyFromCxx);
+    write("lint/a.cpp", "");
+    write("lint/jolt.build", "task lint {\n  use rule.tidy.run\n  cxx.sources  = [\"a.cpp\"]\n  tidy.defines = [\"FAST\"]\n}\n");
+    auto r = run({"lint"});
+    EXPECT_EQ(r.exit_code, 1);
+    EXPECT_NE(errors(r).find("lint/jolt.build:4:"), std::string::npos) << errors(r);
+    EXPECT_NE(errors(r).find("declares \"tidy.defines\""), std::string::npos) << errors(r);
+}
+
+TEST_F(RulesTest, DSL008_S42_AnAddressOfOnePartIsAnError) {
+    write("build/rules/demo.rules", demoRule);
+    write("build/rules/tidy.rules", "rule tidy.run {\n  param defines: list<string> from defines\n}\n");
+    write("t/jolt.build", "task t {\n  use rule.demo.gen\n  demo.n = \"x\"\n}\n");
+    auto r = run({"t"});
+    EXPECT_EQ(r.exit_code, 1);
+    EXPECT_NE(errors(r).find("build/rules/tidy.rules:2:"), std::string::npos) << errors(r);
+    EXPECT_NE(errors(r).find("the param \"defines\""), std::string::npos) << errors(r);
+    for (const auto& i : r.instances) EXPECT_TRUE(i.fingerprints.empty()) << i.name;  // no job ran
+}
+
 TEST_F(RulesTest, DSL015_HostProgramsAreUsedByName) {
     write("build/rules/hosts.rules", R"(host python3 {
   switch config.os {

@@ -245,22 +245,32 @@ TEST_F(ClassesTest, DSL010_AnUnknownClassIsAnError) {
     EXPECT_NE(errors(r).find("there is no class named \"class.nosuch\""), std::string::npos) << errors(r);
 }
 
-// Disabled until Task 3 of the rule results plan: rule.tidy is in the family
-// tidy, so the file block's cxx.defines reaches net.tidy only through its use
-// block reading cxx.defines (DSL-008-S33, DSL-012-S08, DSL-012-S10), which
-// isn't implemented yet. Task 3 rewrites this fixture as DSL-012-S08 says
-// and enables it.
-TEST_F(ClassesTest, DISABLED_DSL012_S08_AComponentsFileBlockReachesItsGeneratedTasks) {
-    std::string text = netBuild;
-    text.insert(text.rfind("}"), "\n  file \"src/fast_path.cpp\" { cxx.defines += [\"NET_FAST\"] }\n");
-    write("net/jolt.build", text);
+// The task net.tidy reads cxx.sources and cxx.defines in the use block of
+// rule.tidy.run, which is in its own family, tidy, and declares defines
+// per_file, so the component's file block reaches it (DSL-012, DSL-008).
+TEST_F(ClassesTest, DSL012_S08_AComponentsFileBlockReachesItsGeneratedTasks) {
+    std::string text = classes;
+    const std::string old = "    use rule.tidy\n    tidy.sources = sources\n    tidy.defines = defines\n";
+    text.replace(text.find(old), old.size(),
+                 "    use rule.tidy.run {\n      sources = cxx.sources\n      defines = cxx.defines\n    }\n"
+                 "    cxx.sources = sources\n    cxx.defines = defines\n");
+    write("rules/cxx.classes", text);
+    std::string rule = tidyRule;
+    rule.replace(0, std::string("rule tidy {").size(), "rule tidy.run {");
+    write("rules/tidy.rules", rule);
+    std::string build = netBuild;
+    build.insert(build.rfind("}"), "\n  file \"src/fast_path.cpp\" { cxx.defines += [\"NET_FAST\"] }\n");
+    write("net/jolt.build", build);
     auto r = run(generated);
     ASSERT_EQ(r.exit_code, 0) << errors(r);
     std::string compile = jobFor(r, "net@linux-amd64-gcc", "fast_path.cpp");
     EXPECT_NE(compile.find("\"-DNET_FAST\""), std::string::npos) << compile;
     std::string tidy = jobFor(r, "net.tidy@linux-amd64-gcc", "fast_path.cpp");
     EXPECT_NE(tidy.find("\"NET_FAST\""), std::string::npos) << tidy;
-    EXPECT_EQ(jobFor(r, "net.tidy@linux-amd64-gcc", "a.cpp").find("NET_FAST"), std::string::npos);
+    EXPECT_NE(tidy.find("\"TIDY\""), std::string::npos) << tidy;
+    std::string a = jobFor(r, "net.tidy@linux-amd64-gcc", "a.cpp");
+    EXPECT_NE(a.find("\"NET_STATIC\" \"TIDY\""), std::string::npos) << a;
+    EXPECT_EQ(a.find("NET_FAST"), std::string::npos) << a;
 }
 
 TEST_F(ClassesTest, DSL010_S08_AUseBlocksValuesReachTheClassesItsClassUses) {
@@ -320,7 +330,7 @@ TEST_F(ClassesTest, DSL010_S09_AGeneratedTasksOwnParamsCantBeAssigned) {
 
 TEST_F(ClassesTest, DSL012_S09_AComponentsFileBlockThatMatchesNothingIsAnError) {
     std::string text = netBuild;
-    text.insert(text.rfind("}"), "\n  file \"src/fastpath.cpp\" { defines += [\"X\"] }\n");
+    text.insert(text.rfind("}"), "\n  file \"src/fastpath.cpp\" { cxx.defines += [\"X\"] }\n");
     write("net/jolt.build", text);
     auto r = run(generated);
     EXPECT_EQ(r.exit_code, 1);

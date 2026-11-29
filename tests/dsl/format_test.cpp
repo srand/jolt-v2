@@ -255,6 +255,13 @@ TEST(DSL017, IndexesAndMapComprehensions) {
               "task app {\n  x = l[0]\n  y = {for p in l if p != \"a\": p = \"bin/${p}\"}\n  z = m[\"k\"][1]\n}\n");
 }
 
+TEST(DSL017, CanonicalParamFromAnAddress) {
+    const std::string text = "rule tidy.run {\n  param defines: list<string> from cxx.defines per_file\n}\n";
+    EXPECT_EQ(format("x.rules", text), text);
+    EXPECT_EQ(format("x.rules", "rule tidy.run {\n  param defines :list<string>   from  cxx.defines   = []  per_file\n}\n"),
+              "rule tidy.run {\n  param defines: list<string> from cxx.defines = [] per_file\n}\n");
+}
+
 TEST(DSL017, CanonicalUseResultInherit) {
     const std::string text =
         "task app {\n  pp = use rule.x {\n    inherit none\n    use preset.std\n  }\n  use rule.y {\n    inherit [std, warnings]\n  }\n}\n";

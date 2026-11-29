@@ -236,7 +236,10 @@ requirements:
     implementation:
       - src/dsl/rules.hpp
       - src/dsl/rules.cpp
+      - src/dsl/ast.hpp
+      - src/dsl/ast.cpp
       - src/dsl/parser.cpp
+      - src/dsl/format.cpp
       - src/dsl/eval.cpp
       - src/dsl/classes.cpp
       - src/download/download.hpp
@@ -253,6 +256,8 @@ requirements:
         ref: tests/dsl/parser_test.cpp#DSL008
       - kind: unit
         ref: tests/dsl/eval_test.cpp#DSL008
+      - kind: unit
+        ref: tests/dsl/format_test.cpp#DSL017.CanonicalParamFromAnAddress
       - kind: acceptance
         ref: tests/acceptance/rules_test.cpp#RulesTest.DSL008
       - kind: acceptance

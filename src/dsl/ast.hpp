@@ -105,7 +105,7 @@ struct Stmt {
     enum class Kind {
         assign,    // target op value
         block,     // keyword label { body }: task, rule, config, job, export, file, ...
-        param,     // param name: type [in allowed] [= value] [per_file]
+        param,     // param name: type [from address] [in allowed] [= value] [per_file]
         use,       // use target [{ body }]
         tool,      // tool name = task value
         provides,  // provides name op value
@@ -126,6 +126,7 @@ struct Stmt {
     std::optional<std::vector<std::string>> names;  // inherit: the uses to inherit from; none means "inherit none"
     std::string name;                 // param, tool, provides, for_each, host
     Type type;                        // param; a typed field in a rule's export block (name empty if none)
+    std::optional<std::string> address;  // param: from <address>, its task-scope address in a rule (DSL-008)
     ExprPtr allowed;                  // param
     ExprPtr value;                    // assign, param default, tool, provides, for_each, switch subject
     bool per_file = false;            // param

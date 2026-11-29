@@ -49,6 +49,7 @@ std::string dumpStmt(const Stmt& s) {
         return std::format("({}{}{}{})", s.keyword, s.label ? " " + Dump(*s.label) : "", s.base ? " : " + Dump(*s.base) : "", dumpBody(*s.body));
     case Stmt::Kind::param: {
         std::string out = std::format("(param {} {}", s.name, dumpType(s.type));
+        if (s.address) out += " from " + *s.address;
         if (s.allowed) out += " in " + Dump(*s.allowed);
         if (s.value) out += " = " + Dump(*s.value);
         if (s.per_file) out += " per_file";

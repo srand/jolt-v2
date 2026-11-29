@@ -209,3 +209,113 @@ TEST_F(PerFileTest, DSL012_S07_GeneratedFilesCanBeMatched) {
     EXPECT_NE(compileArgs(r, "api@linux-amd64-gcc", "a.pb.cc").find("\"-Wno-unused\""), std::string::npos)
         << compileArgs(r, "api@linux-amd64-gcc", "a.pb.cc");
 }
+
+TEST_F(PerFileTest, DSL012_S10_AShortNameInAFileBlockIsAnError) {
+    std::string text = netBuild;
+    text.insert(text.rfind("}"), "  file \"src/a.cpp\" { defines += [\"X\"] }\n");
+    write("net/jolt.build", text);
+    auto r = run({"net"});
+    EXPECT_EQ(r.exit_code, 1);
+    EXPECT_NE(errors(r).find("net/jolt.build:11:"), std::string::npos) << errors(r);
+    EXPECT_NE(errors(r).find("\"defines\""), std::string::npos) << errors(r);
+}
+
+// The arguments of rule.tidy.run's job for source.
+static std::string tidyArgs(const SessionResult& r, const std::string& source) {
+    for (const auto& i : r.instances) {
+        if (i.name != "net@linux-amd64-gcc") continue;
+        for (const auto& j : i.jobs) {
+            if (j.rule != "tidy.run" || j.inputs.empty() || !j.inputs[0].text.ends_with(source)) continue;
+            std::string s;
+            for (const auto& a : j.run) s += a.String() + " ";
+            return s;
+        }
+    }
+    return "(no tidy job for " + source + ")";
+}
+
+TEST_F(PerFileTest, DSL012_S11_APerFileValueReachesARuleOfAnotherFamilyThatReadsItInItsUseBlock) {
+    write("rules/tidy.rules", R"(rule tidy.run {
+  param sources: list<path>
+  param defines: list<string> = [] per_file
+  for each s in sources {
+    job {
+      inputs  = [s]
+      outputs = ["${s.stem}.tidy"]
+      run     = ["tidy", s] + defines
+    }
+  }
+}
+)");
+    std::string text = netBuild;
+    text.replace(text.find("  use rule.cxx.library\n"), 23,
+                 "  use rule.cxx.library\n  use rule.tidy.run {\n    sources = cxx.sources\n    defines = cxx.defines\n  }\n");
+    write("net/jolt.build", text);
+    auto r = run({"net"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    std::string fast = tidyArgs(r, "src/fast_path.cpp");
+    EXPECT_NE(fast.find("\"${path:net/src/fast_path.cpp}\" \"NET_STATIC\" \"NET_FAST\" "), std::string::npos) << fast;
+    std::string a = tidyArgs(r, "src/a.cpp");
+    EXPECT_NE(a.find("\"${path:net/src/a.cpp}\" \"NET_STATIC\" "), std::string::npos) << a;
+    EXPECT_EQ(a.find("NET_FAST"), std::string::npos) << a;
+    // The compile still gets its own per-file values.
+    EXPECT_NE(compileArgs(r, "net@linux-amd64-gcc", "src/fast_path.cpp").find("\"-DNET_STATIC\" \"-DNET_FAST\""), std::string::npos);
+}
+
+// A right side that is an expression is read again for each source with
+// that source's per-file values (DSL-012, DSL-008).
+TEST_F(PerFileTest, DSL012_AnExpressionInAUseBlockGetsEachSourcesPerFileValues) {
+    write("rules/tidy.rules", R"(rule tidy.run {
+  param sources: list<path>
+  param defines: list<string> = [] per_file
+  for each s in sources {
+    job {
+      inputs  = [s]
+      outputs = ["${s.stem}.tidy"]
+      run     = ["tidy", s] + defines
+    }
+  }
+}
+)");
+    std::string text = netBuild;
+    text.replace(text.find("  use rule.cxx.library\n"), 23,
+                 "  use rule.cxx.library\n  use rule.tidy.run {\n    sources = cxx.sources\n    defines = cxx.defines + [\"CHECK\"]\n  }\n");
+    write("net/jolt.build", text);
+    auto r = run({"net"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    std::string fast = tidyArgs(r, "src/fast_path.cpp");
+    EXPECT_NE(fast.find("\"NET_STATIC\" \"NET_FAST\" \"CHECK\" "), std::string::npos) << fast;
+    std::string a = tidyArgs(r, "src/a.cpp");
+    EXPECT_NE(a.find("\"NET_STATIC\" \"CHECK\" "), std::string::npos) << a;
+}
+
+// A file block matches the sources a rule receives in its use block too
+// (DSL-012), and its value reaches the rule that reads it there.
+TEST_F(PerFileTest, DSL012_AFileBlockMatchesSourcesARuleReceivesInItsUseBlock) {
+    write("rules/tidy.rules", R"(rule tidy.run {
+  param sources: list<path>
+  param defines: list<string> = [] per_file
+  for each s in sources {
+    job {
+      inputs  = [s]
+      outputs = ["${s.stem}.tidy"]
+      run     = ["tidy", s] + defines
+    }
+  }
+}
+)");
+    write("net/jolt.build", R"(task net {
+  use rule.tidy.run {
+    sources = glob("src/*.cpp")
+    defines = cxx.defines
+  }
+  cxx.defines = ["NET"]
+
+  file "src/fast_path.cpp" { cxx.defines += ["NET_FAST"] }
+}
+)");
+    auto r = run({"net"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    EXPECT_NE(tidyArgs(r, "src/fast_path.cpp").find("\"NET\" \"NET_FAST\" "), std::string::npos) << tidyArgs(r, "src/fast_path.cpp");
+    EXPECT_EQ(tidyArgs(r, "src/a.cpp").find("NET_FAST"), std::string::npos) << tidyArgs(r, "src/a.cpp");
+}

@@ -267,6 +267,93 @@ TEST_F(CxxRulesTest, DSL008_S15_AShortNameOutsideAUseBlockIsAnUnknownName) {
     EXPECT_NE(errors(r).find("no rule used by the task \"lib\" declares \"sources\""), std::string::npos) << errors(r);
 }
 
+// The std and defines of the compile of lib/a.cpp, for inherit (DSL-008).
+namespace {
+struct Compiled {
+    std::string std;
+    std::vector<std::string> defines;
+};
+}  // namespace
+
+static Compiled compiledWith(const std::vector<const jolt::dsl::DeclaredJob*>& compiles) {
+    Compiled c;
+    if (compiles.size() != 1u) return c;
+    c.std = compiles[0]->fields.at("std").Plain();
+    for (const auto& d : compiles[0]->fields.at("defines").items) c.defines.push_back(d.Plain());
+    return c;
+}
+
+TEST_F(CxxRulesTest, DSL008_S20_InheritNoneMakesAUseBlockSeeNoTaskScopeValues) {
+    write("lib/a.cpp", "int a() { return 1; }\n");
+    write("lib/jolt.build", R"(task lib {
+  cxx.std = "c++26"
+  use rule.cxx.library {
+    inherit none
+    sources = ["a.cpp"]
+  }
+}
+)");
+    auto r = run({"lib"}, false);
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    auto compiles = jobs(instance(r, "lib@linux-amd64-gcc"), "cxx.compile");
+    ASSERT_EQ(compiles.size(), 1u);
+    EXPECT_EQ(compiledWith(compiles).std, "c++20");
+}
+
+TEST_F(CxxRulesTest, DSL008_S21_InheritWithAListLetsOnlyThoseValuesThrough) {
+    write("lib/a.cpp", "int a() { return 1; }\n");
+    write("lib/jolt.build", R"(task lib {
+  cxx.std     = "c++26"
+  cxx.defines = ["API"]
+  use rule.cxx.library {
+    inherit [std]
+    sources = ["a.cpp"]
+  }
+}
+)");
+    auto r = run({"lib"}, false);
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    auto c = compiledWith(jobs(instance(r, "lib@linux-amd64-gcc"), "cxx.compile"));
+    EXPECT_EQ(c.std, "c++26");
+    EXPECT_EQ(c.defines, std::vector<std::string>{});
+}
+
+// inherit [] inherits nothing, as inherit none does (DSL-008).
+TEST_F(CxxRulesTest, DSL008_InheritAnEmptyListIsInheritNone) {
+    write("lib/a.cpp", "int a() { return 1; }\n");
+    write("lib/jolt.build", R"(task lib {
+  cxx.std     = "c++26"
+  cxx.defines = ["API"]
+  use rule.cxx.library {
+    inherit []
+    sources = ["a.cpp"]
+  }
+}
+)");
+    auto r = run({"lib"}, false);
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    auto c = compiledWith(jobs(instance(r, "lib@linux-amd64-gcc"), "cxx.compile"));
+    EXPECT_EQ(c.std, "c++20");
+    EXPECT_EQ(c.defines, std::vector<std::string>{});
+}
+
+TEST_F(CxxRulesTest, DSL008_S22_InheritNamingAParamTheRuleDoesntDeclareIsAnError) {
+    write("lib/a.cpp", "int a() { return 1; }\n");
+    write("lib/jolt.build", R"(task lib {
+  use rule.cxx.library {
+    inherit [stdd]
+    sources = ["a.cpp"]
+  }
+}
+)");
+    auto r = run({"lib"}, false);
+    EXPECT_EQ(r.exit_code, 1);
+    std::string e = errors(r);
+    EXPECT_NE(e.find("lib/jolt.build:3:"), std::string::npos) << e;
+    EXPECT_NE(e.find("\"stdd\""), std::string::npos) << e;
+    EXPECT_NE(e.find("rule.cxx.library"), std::string::npos) << e;
+}
+
 TEST_F(CxxRulesTest, CXX003_S01_StaticLibrariesAreLinkedInDependencyOrder) {
     auto r = run({"app"}, true);
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
