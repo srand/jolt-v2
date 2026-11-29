@@ -1,5 +1,6 @@
 # The builtin rule that runs googletest programs, rule.googletest.run
-# (CXX-007, CXX-008). Its params are prefixed with googletest. (DSL-008) and
+# (CXX-007, CXX-008). Its params have short names in the family
+# googletest, so tasks set them as googletest.<name> (DSL-008), and
 # default to googletest's own defaults. It runs the program of each task in
 # the task's requires whose bin artifact has one (CXX-003): by default in one
 # googletest.run job per program; with googletest.parallel = true, a
@@ -12,30 +13,30 @@
 # googletest.list job.
 
 rule googletest.run {
-  param googletest.filter: string = "*"
-  param googletest.repeat: int = 1
-  param googletest.shuffle: bool = false
-  param googletest.seed: int = 0
-  param googletest.brief: bool = false
-  param googletest.disabled: bool = false
-  param googletest.fail_fast: bool = false
-  param googletest.parallel: bool = false
+  param filter: string = "*"
+  param repeat: int = 1
+  param shuffle: bool = false
+  param seed: int = 0
+  param brief: bool = false
+  param disabled: bool = false
+  param fail_fast: bool = false
+  param parallel: bool = false
   # Host programs that the programs may run (DSL-015), as cmake.hosts.
-  param googletest.hosts: list<string> = []
+  param hosts: list<string> = []
 
   for each p in deps.bin.program {
-    switch googletest.parallel {
+    switch parallel {
       case false {
         job googletest.run {
           program   = p
-          filter    = googletest.filter
-          repeat    = googletest.repeat
-          shuffle   = googletest.shuffle
-          seed      = googletest.seed
-          brief     = googletest.brief
-          disabled  = googletest.disabled
-          fail_fast = googletest.fail_fast
-          hosts     = googletest.hosts
+          filter    = filter
+          repeat    = repeat
+          shuffle   = shuffle
+          seed      = seed
+          brief     = brief
+          disabled  = disabled
+          fail_fast = fail_fast
+          hosts     = hosts
         }
       }
       # shuffle, seed and fail_fast are set only to be checked: with
@@ -43,14 +44,14 @@ rule googletest.run {
       case true {
         job googletest.list {
           program   = p
-          filter    = googletest.filter
-          disabled  = googletest.disabled
-          repeat    = googletest.repeat
-          brief     = googletest.brief
-          shuffle   = googletest.shuffle
-          seed      = googletest.seed
-          fail_fast = googletest.fail_fast
-          hosts     = googletest.hosts
+          filter    = filter
+          disabled  = disabled
+          repeat    = repeat
+          brief     = brief
+          shuffle   = shuffle
+          seed      = seed
+          fail_fast = fail_fast
+          hosts     = hosts
         }
         job googletest.report {
           program  = p

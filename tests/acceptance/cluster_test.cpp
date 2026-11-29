@@ -117,6 +117,7 @@ struct Outcome {
 const char* plainRules = R"(host sh
 
 rule shout {
+  family text
   param src: path
   use host.sh
   job {
@@ -129,6 +130,7 @@ rule shout {
 }
 
 rule count {
+  family text
   param texts: list<path>
   use host.sh
   job {
@@ -507,7 +509,7 @@ rule gen {
   }
 }
 )");
-    write("gen/jolt.build", "task gen {\n  use rule.gen\n  header = \"gen.h.in\"\n}\n");
+    write("gen/jolt.build", "task gen {\n  use rule.gen\n  gen.header = \"gen.h.in\"\n}\n");
     write("gen/gen.h.in", "#pragma once\nconstexpr int generated = 7;\n");
     write("user/jolt.build", "task user {\n  use rule.cxx.executable\n  requires    = [gen]\n  cxx.sources = [\"u.cpp\"]\n}\n");
     write("user/u.cpp", "#include \"gen.h\"\nint main() { return generated - 7; }\n");
@@ -588,7 +590,7 @@ rule sdk {
 )");
     write("sdk/jolt.build", R"(task x-sdk {
   use rule.sdk
-  src = "fake.c"
+  sdk.src = "fake.c"
 
   export toolchain {
     kind    = "gcc"

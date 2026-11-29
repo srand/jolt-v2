@@ -277,7 +277,7 @@ TEST(IDE001, HoverShowsAParam) {
     s.Handle(open(uri, libText));
     auto out = s.Handle(at("textDocument/hover", 8, uri, 3, 4));
     std::string md(out[0]["result"]["contents"]["value"].AsString());
-    EXPECT_NE(md.find("param cxx.sources: list<path>"), std::string::npos) << md;
+    EXPECT_NE(md.find("param sources: list<path>"), std::string::npos) << md;
 }
 
 TEST(IDE001, S07_GoToTheDefinitionOfATask) {

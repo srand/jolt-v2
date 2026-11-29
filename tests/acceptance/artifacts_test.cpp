@@ -200,7 +200,7 @@ TEST_F(ArtifactsTest, DSL009_S07_ATaskReadsOneDependencysArtifactByTheDependency
     write("third_party/jolt.build", std::string("task protobuf_src {\n  use rule.http.get\n  http.url    = \"https://files.example/p.tar.gz\"\n  http.sha256 = \"") + sha +
                                         "\"\n}\n\ntask abseil_src {\n  use rule.http.get\n  http.url    = \"https://files.example/a.tar.gz\"\n  http.sha256 = \"" + sha +
                                         "\"\n}\n");
-    write("protobuf/jolt.build", "task protobuf {\n  use rule.tree\n  requires = [protobuf_src, abseil_src]\n  srcdir   = protobuf_src.download.dir\n}\n");
+    write("protobuf/jolt.build", "task protobuf {\n  use rule.tree\n  requires    = [protobuf_src, abseil_src]\n  tree.srcdir = protobuf_src.download.dir\n}\n");
     auto r = run({"protobuf"});
     ASSERT_EQ(r.exit_code, 0) << errors(r);
     const auto* in = firstInput(r, "protobuf@linux-amd64-gcc");
@@ -216,7 +216,7 @@ TEST_F(ArtifactsTest, DSL009_S08_ADottedDependencyNameIsResolvedByTheLongestMatc
     write("jlib/inc/b.h", "");
     write("jroot/jolt.build", "task jolt {\n  use rule.library\n  export headers { incpaths = [\"inc\"] }\n}\n");
     write("jlib/jolt.build", "task jolt.lib {\n  use rule.library\n  export headers { incpaths = [\"inc\"] }\n}\n");
-    write("app2/jolt.build", "task app2 {\n  use rule.tree\n  requires = [jolt, jolt.lib]\n  srcdir   = jolt.lib.headers.incpaths[0]\n}\n");
+    write("app2/jolt.build", "task app2 {\n  use rule.tree\n  requires    = [jolt, jolt.lib]\n  tree.srcdir = jolt.lib.headers.incpaths[0]\n}\n");
     auto r = run({"app2"});
     ASSERT_EQ(r.exit_code, 0) << errors(r);
     const auto* in = firstInput(r, "app2@linux-amd64-gcc");
@@ -227,7 +227,7 @@ TEST_F(ArtifactsTest, DSL009_S08_ADottedDependencyNameIsResolvedByTheLongestMatc
 TEST_F(ArtifactsTest, DSL009_S09_ReadingATaskThatIsntADirectDependencyIsAnError) {
     write("build/rules/tree.rules", treeRule);
     write("base/jolt.build", "task base {\n  use rule.library\n  export headers { incpaths = [\"include\"] }\n}\n");
-    write("app/jolt.build", "task app {\n  use rule.tree\n  requires = [lib]\n  srcdir   = base.headers.incpaths[0]\n}\n");
+    write("app/jolt.build", "task app {\n  use rule.tree\n  requires    = [lib]\n  tree.srcdir = base.headers.incpaths[0]\n}\n");
     auto r = run({"app"});
     EXPECT_NE(r.exit_code, 0);
     std::string e = errors(r);
@@ -238,7 +238,7 @@ TEST_F(ArtifactsTest, DSL009_S09_ReadingATaskThatIsntADirectDependencyIsAnError)
 
 TEST_F(ArtifactsTest, DSL009_S10_ADependencyWithoutTheArtifactReadIsAnError) {
     write("build/rules/tree.rules", treeRule);
-    write("app/jolt.build", "task app {\n  use rule.tree\n  requires = [lib]\n  srcdir   = lib.download.dir\n}\n");
+    write("app/jolt.build", "task app {\n  use rule.tree\n  requires    = [lib]\n  tree.srcdir = lib.download.dir\n}\n");
     auto r = run({"app"});
     EXPECT_NE(r.exit_code, 0);
     std::string e = errors(r);
@@ -259,7 +259,7 @@ TEST_F(ArtifactsTest, DSL009_S11_ADependencyNamedLikeAParamOfTheTasksRulesIsAnEr
 TEST_F(ArtifactsTest, DSL009_ATaskRequiredTwiceCantBeReadByName) {
     write("build/rules/tree.rules", treeRule);
     write("two/jolt.build", "task two {\n  param v: bool = false\n  use rule.library\n  export headers { incpaths = [\"include\"] }\n}\n");
-    write("app/jolt.build", "task app {\n  use rule.tree\n  requires = [two { v = true }, two]\n  srcdir   = two.headers.incpaths[0]\n}\n");
+    write("app/jolt.build", "task app {\n  use rule.tree\n  requires    = [two { v = true }, two]\n  tree.srcdir = two.headers.incpaths[0]\n}\n");
     auto r = run({"app"});
     EXPECT_NE(r.exit_code, 0);
     std::string e = errors(r);

@@ -4,7 +4,7 @@
 task greeting {
   requires = [protobuf]
   use rule.proto.cxx
-  protos = ["proto/greeting.proto"]
+  proto.protos = ["proto/greeting.proto"]
   use rule.cxx.library
   cxx.sources = ["src/greeting.cpp"]
   cxx.headers = ["include/greeting/greeting.h"]

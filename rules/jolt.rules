@@ -37,11 +37,11 @@ host protoc
 # is provided to the compiles and, through jolt.proto_incpaths, to the rule
 # jolt.proto_headers.
 rule jolt.proto {
-  param jolt.protos: list<path>
+  param protos: list<path>
   tool protoc_gen_gopp = task gopp.protoc_gen_gopp
   use host.protoc
 
-  for each p in jolt.protos {
+  for each p in protos {
     job {
       inputs  = [p]
       outputs = ["gen/", "gen/${p.stem}.pb.cpp", "gen/${p.stem}.pb.hpp", "gen/${p.stem}_grpc.pb.cpp", "gen/${p.stem}_grpc.pb.hpp"]
@@ -51,13 +51,13 @@ rule jolt.proto {
   provides cxx.sources += outputs(".pb.cpp")
   provides cxx.headers += outputs(".pb.hpp")
   provides cxx.incpaths += outputs("gen/")
-  provides jolt.proto_incpaths += outputs("gen/")
+  provides proto_incpaths += outputs("gen/")
 }
 
 # Adds the directory of the generated headers to the headers of the library
 # that rule.cxx.library defined before it, so that the tasks that require
 # it include them too.
 rule jolt.proto_headers {
-  param jolt.proto_incpaths: list<path> = []
-  export headers { incpaths += jolt.proto_incpaths }
+  param proto_incpaths: list<path> = []
+  export headers { incpaths += proto_incpaths }
 }

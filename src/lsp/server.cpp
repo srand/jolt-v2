@@ -302,8 +302,10 @@ Value Server::completion(const std::string& uri, int line, int character) const 
         // A statement in a task block: the params of the rules it uses.
         if (auto* task = enclosingTask(ys->second, WorkspacePath(uri), line + 1)) {
             std::set<std::string> seen;
+            // A rule's param by its task-scope address (DSL-008).
             for (const auto* p : usedParams(ys->second, *task)) {
-                if (seen.insert(p->name).second) add(p->name, kindField, start, paramText(*p));
+                const std::string& n = p->address.empty() ? p->name : p->address;
+                if (seen.insert(n).second) add(n, kindField, start, paramText(*p));
             }
         }
     }
@@ -330,7 +332,7 @@ Value Server::hover(const std::string& uri, int line, int character) const {
         md = std::format("**task {}**\n\n{}{}{}", t->name, t->doc, t->doc.empty() ? "" : "\n\n", at(*t));
     } else if (auto* task = enclosingTask(ys->second, WorkspacePath(uri), line + 1)) {
         for (const auto* p : usedParams(ys->second, *task)) {
-            if (p->name != name) continue;
+            if ((p->address.empty() ? p->name : p->address) != name) continue;
             md = std::format("```jolt\n{}\n```{}{}", paramText(*p), p->doc.empty() ? "" : "\n\n", p->doc);
             break;
         }

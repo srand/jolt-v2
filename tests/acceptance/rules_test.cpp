@@ -23,20 +23,21 @@ const char* protobufRule = R"(rule protobuf {
       run     = ["${protoc}", "--cpp_out=${out}", p]
     }
   }
-  provides cxx.sources += outputs(".pb.cc")
-  provides cxx.headers += outputs(".pb.h")
+  provides cc.sources += outputs(".pb.cc")
+  provides cc.headers += outputs(".pb.h")
 }
 )";
 
-// Stand-ins for builtin rules, which come with CXX-002, with params of
-// dotted names like theirs (DSL-008).
+// Stand-ins for builtin rules, which come with CXX-002, with params in a
+// family of their own, cc, as the builtin rules' are in cxx (DSL-008).
 const char* standIns = R"(rule library {
-  param cxx.sources: list<path>
-  param cxx.defines: list<string> = []
+  family cc
+  param sources: list<path>
+  param defines: list<string> = []
   job {
-    inputs  = cxx.sources
+    inputs  = sources
     outputs = ["lib.a"]
-    run     = ["ar"] + cxx.defines + cxx.sources
+    run     = ["ar"] + defines + sources
   }
 }
 rule executable {
@@ -47,10 +48,11 @@ rule executable {
   export bin { program = outputs("protoc") }
 }
 rule tidy {
-  param cxx.defines: list<string> = []
+  family cc
+  param defines: list<string> = []
   job {
     outputs = ["tidy.txt"]
-    run     = ["tidy"] + cxx.defines
+    run     = ["tidy"] + defines
   }
 }
 )";
@@ -138,7 +140,7 @@ TEST_F(RulesTest, DSL008_ToolIsADependencyForTheExecutionPlatform) {
 }
 
 TEST_F(RulesTest, DSL008_S02_ProvidedOutputsFeedTheNextRule) {
-    write("api/jolt.build", "task api {\n  use rule.protobuf\n  use rule.library\n  protos = glob(\"proto/*.proto\")\n}\n");
+    write("api/jolt.build", "task api {\n  use rule.protobuf\n  use rule.library\n  protobuf.protos = glob(\"proto/*.proto\")\n}\n");
     auto r = run({"api"});
     ASSERT_EQ(r.exit_code, 0) << errors(r);
     auto* api = instance(r, "api@linux-amd64-gcc");
@@ -152,7 +154,7 @@ TEST_F(RulesTest, DSL008_S02_ProvidedOutputsFeedTheNextRule) {
 
 TEST_F(RulesTest, DSL008_S03_ValuesInAUseBlockAreSeenOnlyByThatRule) {
     write("api/jolt.build",
-          "task api {\n  cxx.defines = [\"API\"]\n  cxx.sources = []\n  use rule.library { cxx.defines += [\"EXTRA\"] }\n  use rule.tidy\n}\n");
+          "task api {\n  cc.defines = [\"API\"]\n  cc.sources = []\n  use rule.library { defines += [\"EXTRA\"] }\n  use rule.tidy\n}\n");
     auto r = run({"api"});
     ASSERT_EQ(r.exit_code, 0) << errors(r);
     auto* api = instance(r, "api@linux-amd64-gcc");
@@ -163,8 +165,8 @@ TEST_F(RulesTest, DSL008_S03_ValuesInAUseBlockAreSeenOnlyByThatRule) {
 }
 
 TEST_F(RulesTest, DSL008_S04_AssignmentOrderDoesntMatter) {
-    write("a/jolt.build", "task a {\n  cxx.sources = [\"x.cpp\"]\n  use rule.library\n}\n");
-    write("b/jolt.build", "task b {\n  use rule.library\n  cxx.sources = [\"x.cpp\"]\n}\n");
+    write("a/jolt.build", "task a {\n  cc.sources = [\"x.cpp\"]\n  use rule.library\n}\n");
+    write("b/jolt.build", "task b {\n  use rule.library\n  cc.sources = [\"x.cpp\"]\n}\n");
     auto r = run({"a", "b"});
     ASSERT_EQ(r.exit_code, 0) << errors(r);
     auto* a = instance(r, "a@linux-amd64-gcc");
@@ -176,47 +178,47 @@ TEST_F(RulesTest, DSL008_S04_AssignmentOrderDoesntMatter) {
 }
 
 TEST_F(RulesTest, DSL008_S05_UndeclaredNameIsAnError) {
-    write("api/jolt.build", "task api {\n  use rule.library\n  cxx.sources = []\n  sorces      = [\"x.cpp\"]\n}\n");
+    write("api/jolt.build", "task api {\n  use rule.library\n  cc.sources = []\n  sorces     = [\"x.cpp\"]\n}\n");
     auto r = run({"api"});
     EXPECT_EQ(r.exit_code, 1);
     EXPECT_NE(errors(r).find("api/jolt.build:4:"), std::string::npos) << errors(r);
     EXPECT_NE(errors(r).find("\"sorces\""), std::string::npos) << errors(r);
 }
 
-// A use block's name without a dot is the rule's own param when the rule
-// declares it, and <prefix>.<name> otherwise (DSL-008).
-TEST_F(RulesTest, DSL008_AShortNameTheRuleDeclaresItselfIsntPrefixed) {
-    write("build/rules/gen.rules", R"(rule gen.files {
-  param sources: list<string> = []
-  param gen.sources: list<string> = []
-  param gen.flags: list<string> = []
-  job {
-    outputs = ["out.txt"]
-    run     = ["gen"] + sources + ["--"] + gen.sources + ["--"] + gen.flags
-  }
-}
-)");
-    write("api/jolt.build", "task api {\n  use rule.gen.files {\n    sources = [\"own\"]\n    flags   = [\"-x\"]\n  }\n}\n");
-    auto r = run({"api"});
-    ASSERT_EQ(r.exit_code, 0) << errors(r);
-    auto* api = instance(r, "api@linux-amd64-gcc");
-    ASSERT_TRUE(api);
-    ASSERT_EQ(api->jobs.size(), 1u);
-    EXPECT_EQ(args(api->jobs[0]), "\"gen\" \"own\" \"--\" \"--\" \"-x\"");
-}
-
-TEST_F(RulesTest, DSL008_AShortNameTheRuleDeclaresNeitherWayIsAnError) {
-    write("api/jolt.build", "task api {\n  use rule.library {\n    cxx.sources = []\n    sorces      = [\"x.cpp\"]\n  }\n}\n");
+// A use block names the rule's params by their short names; a name the
+// rule doesn't declare is an error naming it, and so is a param named by
+// its task-scope address (DSL-008).
+TEST_F(RulesTest, DSL008_AUseBlockNameTheRuleDoesntDeclareIsAnError) {
+    write("api/jolt.build", "task api {\n  use rule.library {\n    sources = []\n    sorces  = [\"x.cpp\"]\n  }\n}\n");
     auto r = run({"api"});
     EXPECT_EQ(r.exit_code, 1);
     EXPECT_NE(errors(r).find("api/jolt.build:4:"), std::string::npos) << errors(r);
-    EXPECT_NE(errors(r).find("declares \"sorces\""), std::string::npos) << errors(r);
+    EXPECT_NE(errors(r).find("declares no param \"sorces\""), std::string::npos) << errors(r);
+}
+
+TEST_F(RulesTest, DSL008_AUseBlockNamingAParamByItsAddressIsAnError) {
+    write("api/jolt.build", "task api {\n  use rule.library {\n    cc.sources = []\n  }\n}\n");
+    auto r = run({"api"});
+    EXPECT_EQ(r.exit_code, 1);
+    EXPECT_NE(errors(r).find("api/jolt.build:3:"), std::string::npos) << errors(r);
+    EXPECT_NE(errors(r).find("by their short names: sources, not cc.sources"), std::string::npos) << errors(r);
+}
+
+// A rule declares each param by a short name (DSL-008).
+TEST_F(RulesTest, DSL008_AParamNameWithADotIsAnError) {
+    write("build/rules/dotted.rules", "rule dotted {\n  param cc.defines: list<string> = []\n}\n");
+    write("api/jolt.build", "task api {\n  use rule.tidy\n}\n");
+    auto r = run({"api"});
+    EXPECT_EQ(r.exit_code, 1);
+    EXPECT_NE(errors(r).find("build/rules/dotted.rules:2:3: a rule declares params by short names, and \"cc.defines\" contains \".\""),
+              std::string::npos)
+        << errors(r);
 }
 
 // A rule reads a dotted param by its full name; an unknown dotted name is
 // named whole (DSL-008).
 TEST_F(RulesTest, DSL008_AnUnknownDottedNameInARuleIsNamedWhole) {
-    write("build/rules/typo.rules", "rule typo {\n  param cxx.defines: list<string> = []\n  job {\n    run = [\"x\"] + cxx.defnes\n  }\n}\n");
+    write("build/rules/typo.rules", "rule typo {\n  param defines: list<string> = []\n  job {\n    run = [\"x\"] + cxx.defnes\n  }\n}\n");
     write("api/jolt.build", "task api {\n  use rule.typo\n}\n");
     auto r = run({"api"});
     EXPECT_EQ(r.exit_code, 1);
@@ -244,18 +246,18 @@ TEST_F(RulesTest, DSL008_S10_BinArtifactWithoutProgramIsAnError) {
 }
 
 TEST_F(RulesTest, DSL008_RulesDeclaringOneParamWithDifferentTypesAreAnError) {
-    write("build/rules/clash.rules", "rule clash {\n  param cxx.defines: list<path> = []\n  job {\n    run = [\"x\"]\n  }\n}\n");
-    write("api/jolt.build", "task api {\n  cxx.sources = []\n  use rule.library\n  use rule.clash\n}\n");
+    write("build/rules/clash.rules", "rule clash {\n  family cc\n  param defines: list<path> = []\n  job {\n    run = [\"x\"]\n  }\n}\n");
+    write("api/jolt.build", "task api {\n  cc.sources = []\n  use rule.library\n  use rule.clash\n}\n");
     auto r = run({"api"});
     EXPECT_EQ(r.exit_code, 1);
-    EXPECT_NE(errors(r).find("\"library\" and \"clash\" both declare \"cxx.defines\""), std::string::npos) << errors(r);
+    EXPECT_NE(errors(r).find("\"library\" and \"clash\" both declare \"cc.defines\""), std::string::npos) << errors(r);
 }
 
 TEST_F(RulesTest, DSL008_MissingValueForARuleParamIsAnError) {
     write("api/jolt.build", "task api {\n  use rule.library\n}\n");
     auto r = run({"api"});
     EXPECT_EQ(r.exit_code, 1);
-    EXPECT_NE(errors(r).find("needs a value for \"cxx.sources\""), std::string::npos) << errors(r);
+    EXPECT_NE(errors(r).find("needs a value for \"cc.sources\""), std::string::npos) << errors(r);
 }
 
 TEST_F(RulesTest, DSL008_UnknownRuleIsAnError) {
@@ -271,6 +273,117 @@ TEST_F(RulesTest, DSL008_OutputsMayNotLeaveOut) {
     auto r = run({"api"});
     EXPECT_EQ(r.exit_code, 1);
     EXPECT_NE(errors(r).find("must stay inside"), std::string::npos) << errors(r);
+}
+
+// ---- families and short names (DSL-008)
+
+namespace {
+
+const char* demoRule = R"(rule demo.gen {
+  param n: string
+  job {
+    outputs = ["n.txt"]
+    run     = ["echo", n]
+  }
+}
+)";
+
+const char* ppRule = R"(rule pp.gen {
+  family demo
+  param n: string
+  job {
+    outputs = ["n.txt"]
+    run     = ["echo", n]
+  }
+}
+)";
+
+}  // namespace
+
+TEST_F(RulesTest, DSL008_S16_ARuleDeclaresShortNamesAddressedByItsFamilyInTaskScope) {
+    write("build/rules/demo.rules", demoRule);
+    write("t/jolt.build", "task t {\n  use rule.demo.gen\n  demo.n = \"x\"\n}\n");
+    auto r = run({"t"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    auto* t = instance(r, "t@linux-amd64-gcc");
+    ASSERT_TRUE(t);
+    ASSERT_EQ(t->jobs.size(), 1u);
+    EXPECT_EQ(t->jobs[0].rule, "demo.gen");
+    EXPECT_EQ(args(t->jobs[0]), "\"echo\" \"x\"");
+}
+
+TEST_F(RulesTest, DSL008_S17_AFamilyLineOverridesTheFamilyFromTheRulesName) {
+    write("build/rules/demo.rules", ppRule);
+    write("t/jolt.build", "task t {\n  use rule.pp.gen\n  demo.n = \"x\"\n}\n");
+    auto r = run({"t"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    auto* t = instance(r, "t@linux-amd64-gcc");
+    ASSERT_TRUE(t);
+    ASSERT_EQ(t->jobs.size(), 1u);
+    EXPECT_EQ(t->jobs[0].rule, "pp.gen");
+    EXPECT_EQ(args(t->jobs[0]), "\"echo\" \"x\"");
+}
+
+TEST_F(RulesTest, DSL008_S18_AWorkspaceRuleNamedInABuiltinFamilyIsAnError) {
+    write("build/rules/demo.rules", demoRule);
+    write("build/rules/x.rules", "rule cxx.mine {\n  job {\n    outputs = [\"m\"]\n    run     = [\"m\"]\n  }\n}\n");
+    write("t/jolt.build", "task t {\n  use rule.demo.gen\n  demo.n = \"x\"\n}\n");
+    auto r = run({"t"});
+    EXPECT_EQ(r.exit_code, 1);
+    EXPECT_NE(errors(r).find("build/rules/x.rules:1:"), std::string::npos) << errors(r);
+    EXPECT_NE(errors(r).find("the rule \"cxx.mine\" is in the family \"cxx\" of Jolt's builtin rules"), std::string::npos) << errors(r);
+    for (const auto& i : r.instances) EXPECT_TRUE(i.fingerprints.empty()) << i.name;  // no job ran
+}
+
+// A workspace rule with exactly a builtin rule's name gets the error of
+// DSL-011 instead (DSL-008).
+TEST_F(RulesTest, DSL008_AWorkspaceRuleWithABuiltinRulesNameIsDefinedTwice) {
+    write("build/rules/x.rules", "rule cxx.library {\n  job {\n    outputs = [\"m\"]\n    run     = [\"m\"]\n  }\n}\n");
+    write("t/jolt.build", "task t {\n  use rule.tidy\n}\n");
+    auto r = run({"t"});
+    EXPECT_EQ(r.exit_code, 1);
+    EXPECT_NE(errors(r).find("the rule \"cxx.library\" is defined twice"), std::string::npos) << errors(r);
+    EXPECT_EQ(errors(r).find("family"), std::string::npos) << errors(r);
+}
+
+TEST_F(RulesTest, DSL008_S19_AValueAddressedByTheRulesNameInsteadOfItsFamilyIsUndeclared) {
+    write("build/rules/demo.rules", ppRule);
+    write("t/jolt.build", "task t {\n  use rule.pp.gen\n  pp.n = \"x\"\n}\n");
+    auto r = run({"t"});
+    EXPECT_EQ(r.exit_code, 1);
+    EXPECT_NE(errors(r).find("t/jolt.build:3:"), std::string::npos) << errors(r);
+    EXPECT_NE(errors(r).find("declares \"pp.n\""), std::string::npos) << errors(r);
+}
+
+// The Review Focus of the plan: a short name at task level is undeclared,
+// with no silent mapping to the family (DSL-008).
+TEST_F(RulesTest, DSL008_AShortNameAtTaskLevelIsUndeclared) {
+    write("build/rules/demo.rules", demoRule);
+    write("t/jolt.build", "task t {\n  use rule.demo.gen\n  n = \"x\"\n}\n");
+    auto r = run({"t"});
+    EXPECT_EQ(r.exit_code, 1);
+    EXPECT_NE(errors(r).find("t/jolt.build:3:"), std::string::npos) << errors(r);
+    EXPECT_NE(errors(r).find("no rule used by the task \"t\" declares \"n\""), std::string::npos) << errors(r);
+}
+
+TEST_F(RulesTest, DSL008_S32_AFamilyLineNamingABuiltinFamilyIsAnError) {
+    write("build/rules/demo.rules", demoRule);
+    write("build/rules/x.rules", "rule gen.mine {\n  family cmake\n  job {\n    outputs = [\"m\"]\n    run     = [\"m\"]\n  }\n}\n");
+    write("t/jolt.build", "task t {\n  use rule.demo.gen\n  demo.n = \"x\"\n}\n");
+    auto r = run({"t"});
+    EXPECT_EQ(r.exit_code, 1);
+    EXPECT_NE(errors(r).find("build/rules/x.rules:2:"), std::string::npos) << errors(r);
+    EXPECT_NE(errors(r).find("the rule \"gen.mine\" is in the family \"cmake\" of Jolt's builtin rules"), std::string::npos) << errors(r);
+    for (const auto& i : r.instances) EXPECT_TRUE(i.fingerprints.empty()) << i.name;  // no job ran
+}
+
+TEST_F(RulesTest, DSL008_AFamilyLineInASwitchIsAnError) {
+    write("build/rules/x.rules", "rule gen.mine {\n  switch config.os {\n    case \"linux\" {\n      family demo\n    }\n  }\n}\n");
+    write("t/jolt.build", "task t {\n  use rule.tidy\n}\n");
+    auto r = run({"t"});
+    EXPECT_EQ(r.exit_code, 1);
+    EXPECT_NE(errors(r).find("build/rules/x.rules:4:"), std::string::npos) << errors(r);
+    EXPECT_NE(errors(r).find("is at the top of its body"), std::string::npos) << errors(r);
 }
 
 TEST_F(RulesTest, DSL015_HostProgramsAreUsedByName) {
@@ -308,7 +421,7 @@ TEST_F(RulesTest, DSL015_UndefinedHostProgramIsAnError) {
 }
 
 TEST_F(RulesTest, DSL003_EnvNamesTheVariablesPassedToJobs) {
-    write("api/jolt.build", "task api {\n  cxx.sources = []\n  env         = [\"CC_LAUNCHER\"]\n  use rule.library\n}\n");
+    write("api/jolt.build", "task api {\n  cc.sources = []\n  env        = [\"CC_LAUNCHER\"]\n  use rule.library\n}\n");
     auto r = run({"api"});
     ASSERT_EQ(r.exit_code, 0) << errors(r);
     EXPECT_EQ(instance(r, "api@linux-amd64-gcc")->env, (std::vector<std::string>{"CC_LAUNCHER"}));

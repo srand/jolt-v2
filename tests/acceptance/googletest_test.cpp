@@ -259,6 +259,18 @@ TEST_F(GoogletestTest, CXX007_S02_AParamForwardedFromTheCommandLineSelectsTheTes
     EXPECT_EQ(testCases(readFile(reportDir(r) / "lib.tests.xml")), (std::vector<std::string>{"Parser.Empty", "Parser.Nested"}));
 }
 
+// The task's param filter reaches the rule's param filter through the
+// right side of the use block, which reads the task body (DSL-008).
+TEST_F(GoogletestTest, DSL008_S31_TheRightSideOfAUseBlockReadsTheTaskBody) {
+    write("tests/jolt.build", unittests7);
+    auto r = run({"unittests:filter=DSL001*"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    auto runs = jobs(r, "googletest.run");
+    ASSERT_EQ(runs.size(), 1u);
+    EXPECT_EQ(runs[0]->fields.at("filter").Plain(), "DSL001*");
+    EXPECT_NE(args(*runs[0]).find("--gtest_filter=DSL001*"), std::string::npos) << args(*runs[0]);
+}
+
 TEST_F(GoogletestTest, CXX007_S03_AFailedTestFailsTheBuildAndIsNamedInTheError) {
     write("lib/tests.cpp", testsSource("false"));
     auto r = run({"unittests"});

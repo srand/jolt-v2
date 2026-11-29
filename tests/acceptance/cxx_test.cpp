@@ -86,16 +86,16 @@ config linux-amd64-gcc {
         write("build/rules/cxx.rules", rules);
         write("lib/jolt.build", R"(task lib {
   use rule.clib
-  sources  = ["src/net/util.cpp", "src/io/util.cpp"]
-  headers  = ["include/lib.h"]
-  incpaths = ["include"]
-  defines  = ["GREETING=\"hello\""]
+  clib.sources  = ["src/net/util.cpp", "src/io/util.cpp"]
+  clib.headers  = ["include/lib.h"]
+  clib.incpaths = ["include"]
+  clib.defines  = ["GREETING=\"hello\""]
 }
 )");
         write("lib/include/lib.h", "#pragma once\nconst char* net();\nconst char* io();\n");
         write("lib/src/net/util.cpp", "#include \"lib.h\"\nconst char* net() { return GREETING; }\n");
         write("lib/src/io/util.cpp", "#include \"lib.h\"\nconst char* io() { return \"world\"; }\n");
-        write("app/jolt.build", "task app {\n  requires = [lib]\n  use rule.cexe\n  sources = [\"main.cpp\"]\n}\n");
+        write("app/jolt.build", "task app {\n  requires = [lib]\n  use rule.cexe\n  cexe.sources = [\"main.cpp\"]\n}\n");
         write("app/main.cpp", "#include <cstdio>\n#include \"lib.h\"\nint main() { std::printf(\"%s, %s\\n\", net(), io()); }\n");
     }
     void TearDown() override {

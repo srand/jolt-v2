@@ -287,6 +287,7 @@ DefinitionsResult InspectDefinitions(const SessionOptions& opts, const std::stri
 // What jolt lsp completes, shows on hover and goes to (IDE-001).
 struct SymbolParam {
     std::string name;
+    std::string address;        // a rule's param: its task-scope address <family>.<name> (DSL-008)
     std::string type;           // as written: list<path>
     std::string allowed;        // as written, or empty
     std::string default_value;  // as written, or empty if it has none

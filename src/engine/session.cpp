@@ -217,6 +217,7 @@ public:
         for (const auto& [name, r] : visibleTo(rules_, "")) {
             Symbol y = symbol(name, r->file, r->pos, r->stmt);
             y.builtin = builtins.contains(r->file);
+            for (auto& p : y.params) p.address = dsl::Address(*r, p.name);
             out.rules.push_back(std::move(y));
         }
         for (const auto& [name, c] : visibleTo(classes_, "")) out.classes.push_back(symbol(name, c->file, c->pos, c->stmt));
@@ -1722,6 +1723,13 @@ private:
             if (const auto* other = findIn(rules_, ws, r.name)) {
                 return std::format("{}:{}:{}: the rule \"{}\" is defined twice: at {} line {} and {} line {}", r.file, r.pos.line, r.pos.col,
                                    r.name, other->file, other->pos.line, r.file, r.pos.line);
+            }
+            // The builtin rules' families are theirs, whether a task uses
+            // the rule or not (DSL-008).
+            if (ws != builtinScope && dsl::IsBuiltinFamily(r.family)) {
+                return std::format("{}:{}:{}: the rule \"{}\" is in the family \"{}\" of Jolt's builtin rules; a workspace rule has a family of "
+                                   "its own, as rule pp.gen",
+                                   r.file, r.family_pos.line, r.family_pos.col, r.name, r.family);
             }
             rules_[ws].emplace(r.name, std::move(r));
         }

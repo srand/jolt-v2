@@ -26,6 +26,7 @@ namespace {
 const char* rules = R"(host sh
 
 rule shout {
+  family text
   param src: path
   use host.sh
   job {
@@ -38,6 +39,7 @@ rule shout {
 }
 
 rule count {
+  family text
   param texts: list<path>
   use host.sh
   job {

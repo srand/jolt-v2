@@ -244,6 +244,8 @@ requirements:
       - src/builtin/cxx.rules
       - src/builtin/cmake.rules
       - src/builtin/http.rules
+      - src/builtin/meson.rules
+      - src/builtin/googletest.rules
       - src/engine/session.cpp
       - src/engine/execute.cpp
     evidence:
@@ -259,6 +261,8 @@ requirements:
         ref: tests/acceptance/tools_test.cpp#ToolsTest.DSL008
       - kind: acceptance
         ref: tests/acceptance/needed_test.cpp#NeededTest.DSL008
+      - kind: acceptance
+        ref: tests/acceptance/googletest_test.cpp#GoogletestTest.DSL008
       - kind: integration
         ref: tests/acceptance/cluster_test.cpp#ClusterTest.DSL008_AToolBuiltByATaskRunsInAnotherTasksJobs
   - id: DSL-009

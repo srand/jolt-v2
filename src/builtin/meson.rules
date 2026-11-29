@@ -1,6 +1,7 @@
 # The builtin rule for Meson projects, rule.meson, and the host program meson
-# (DSL-015); ninja is defined with rule.cmake (cmake.rules). Its params are
-# prefixed with meson. (DSL-008). meson.opaque chooses how it builds: by
+# (DSL-015); ninja is defined with rule.cmake (cmake.rules). Its params have
+# short names in the family meson, so tasks set them as meson.<name>
+# (DSL-008). meson.opaque chooses how it builds: by
 # default, as one job per edge of the project's Ninja graph (MESON-002), over
 # the primitives meson.configure, meson.import and meson.install; with
 # meson.opaque = true, in one opaque job of the primitive meson, whose parts
@@ -15,44 +16,44 @@ host meson {
 }
 
 rule meson {
-  param meson.opaque: bool = false
-  param meson.srcdir: path = "."
-  param meson.options: list<string> = []
-  param meson.buildtype: string in ["plain", "debug", "debugoptimized", "release", "minsize"] = "release"
-  param meson.targets: list<string> = []
-  param meson.shared: bool = false
-  param meson.libs: list<string> = []
-  param meson.programs: list<string> = []
+  param opaque: bool = false
+  param srcdir: path = "."
+  param options: list<string> = []
+  param buildtype: string in ["plain", "debug", "debugoptimized", "release", "minsize"] = "release"
+  param targets: list<string> = []
+  param shared: bool = false
+  param libs: list<string> = []
+  param programs: list<string> = []
   # Host programs that the project's custom targets and generators may run (DSL-015).
-  param meson.hosts: list<string> = []
+  param hosts: list<string> = []
 
-  switch meson.opaque {
+  switch opaque {
     # The configure job writes the graph, the import job creates a
     # meson.edge job for each edge the build needs, and the install job
     # installs what they built (MESON-002).
     case false {
       job meson.configure {
-        srcdir      = meson.srcdir
-        options     = meson.options
-        buildtype   = meson.buildtype
-        shared      = meson.shared
-        hosts       = meson.hosts
+        srcdir      = srcdir
+        options     = options
+        buildtype   = buildtype
+        shared      = shared
+        hosts       = hosts
         prefix_path = deps.cmake.prefix + deps.meson.prefix
       }
       job meson.import {
         configured  = outputs("build/")
-        srcdir      = meson.srcdir
-        targets     = meson.targets
-        hosts       = meson.hosts
+        srcdir      = srcdir
+        targets     = targets
+        hosts       = hosts
         prefix_path = deps.cmake.prefix + deps.meson.prefix
       }
       job meson.install {
         configured = outputs("build/")
         imported   = outputs("meson.edges")
-        srcdir     = meson.srcdir
-        shared     = meson.shared
-        libs       = meson.libs
-        programs   = meson.programs
+        srcdir     = srcdir
+        shared     = shared
+        libs       = libs
+        programs   = programs
       }
     }
     # One job that configures, builds and installs (MESON-001).
@@ -61,14 +62,14 @@ rule meson {
         resources {
           cpus = 4
         }
-        srcdir      = meson.srcdir
-        options     = meson.options
-        buildtype   = meson.buildtype
-        targets     = meson.targets
-        shared      = meson.shared
-        libs        = meson.libs
-        programs    = meson.programs
-        hosts       = meson.hosts
+        srcdir      = srcdir
+        options     = options
+        buildtype   = buildtype
+        targets     = targets
+        shared      = shared
+        libs        = libs
+        programs    = programs
+        hosts       = hosts
         prefix_path = deps.cmake.prefix + deps.meson.prefix
       }
     }
@@ -83,7 +84,7 @@ rule meson {
     defines: list<string> = []
   }
 
-  switch meson.shared {
+  switch shared {
     case false {
       export archive {
         files = outputs(".a")
@@ -99,11 +100,11 @@ rule meson {
     }
   }
 
-  switch meson.programs == [] {
+  switch programs == [] {
     case false {
       export bin {
-        program  = outputs("install/bin/${meson.programs[0]}")
-        programs = {for p in meson.programs: p = outputs("install/bin/${p}")}
+        program  = outputs("install/bin/${programs[0]}")
+        programs = {for p in programs: p = outputs("install/bin/${p}")}
         files    = [for o in outputs("") if o.dir.name == "bin": o]
       }
     }

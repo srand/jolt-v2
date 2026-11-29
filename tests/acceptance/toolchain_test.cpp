@@ -77,7 +77,7 @@ rule sdk {
 
 const char* sdkBuild = R"(task poky-sdk {
   use rule.sdk
-  src = "fake.c"
+  sdk.src = "fake.c"
 
   export toolchain {
     kind    = "gcc"
@@ -238,7 +238,7 @@ TEST_F(ToolchainTest, DSL016_S06_ConflictingExportedValuesAreAnError) {
 TEST_F(ToolchainTest, DSL016_S07_ExportingAVariableTheSandboxSetsIsAnError) {
     write("sdk/jolt.build", R"(task poky-sdk {
   use rule.sdk
-  src = "fake.c"
+  sdk.src = "fake.c"
 
   export toolchain {
     kind = "gcc"
@@ -294,7 +294,7 @@ TEST_F(ToolchainTest, DSL023_AToolchainTaskThatDoesntExistIsAnErrorNamingTheDefi
 TEST_F(ToolchainTest, DSL016_AMissingFieldIsAnErrorNamingItAndTheTask) {
     write("sdk/jolt.build", R"(task poky-sdk {
   use rule.sdk
-  src = "fake.c"
+  sdk.src = "fake.c"
 
   export toolchain {
     kind = "gcc"

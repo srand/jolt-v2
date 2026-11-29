@@ -179,12 +179,12 @@ TEST_F(PerFileTest, DSL012_S06_OnlyPerFileParamsCanBeSetPerFile) {
     write("rules/extra.rules", "rule extra {\n  param linkflags: list<string> = []\n}\n");
     std::string text = netBuild;
     text.replace(text.find("  use rule.cxx.library\n"), 23, "  use rule.cxx.library\n  use rule.extra\n");
-    text.insert(text.rfind("}"), "  file \"src/a.cpp\" { linkflags += [\"-s\"] }\n");
+    text.insert(text.rfind("}"), "  file \"src/a.cpp\" { extra.linkflags += [\"-s\"] }\n");
     write("net/jolt.build", text);
     auto r = run({"net"});
     EXPECT_EQ(r.exit_code, 1);
     EXPECT_NE(errors(r).find("net/jolt.build:12:"), std::string::npos) << errors(r);
-    EXPECT_NE(errors(r).find("\"linkflags\" can't vary per file"), std::string::npos) << errors(r);
+    EXPECT_NE(errors(r).find("\"extra.linkflags\" can't vary per file"), std::string::npos) << errors(r);
 }
 
 TEST_F(PerFileTest, DSL012_S07_GeneratedFilesCanBeMatched) {

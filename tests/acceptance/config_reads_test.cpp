@@ -46,11 +46,11 @@ protected:
         write("lib/jolt.build", R"(task lib {
   use rule.plain
   switch config.os {
-    case "linux" { defines += ["LINUX"] }
+    case "linux" { plain.defines += ["LINUX"] }
   }
 }
 )");
-        write("firmware/jolt.build", "task firmware {\n  use rule.plain\n  defines = [\"BOARD_${config.board}\"]\n}\n");
+        write("firmware/jolt.build", "task firmware {\n  use rule.plain\n  plain.defines = [\"BOARD_${config.board}\"]\n}\n");
     }
     void TearDown() override {
         std::error_code ec;
@@ -134,7 +134,7 @@ TEST_F(ConfigReadsTest, DSL006_AReadInAClassCounts) {
   param board: string = config.board
   task ${name}.fw {
     use rule.plain
-    defines = ["BOARD_${board}"]
+    plain.defines = ["BOARD_${board}"]
   }
 }
 )");
@@ -150,7 +150,7 @@ TEST_F(ConfigReadsTest, DSL013_S09_OnlyTheMatchedCasesReadsAreRecorded) {
     write("fw/jolt.build", R"(task fw {
   use rule.plain
   switch config.os {
-    case "none" { defines += ["BOARD_${config.board}"] }
+    case "none" { plain.defines += ["BOARD_${config.board}"] }
     default {
     }
   }

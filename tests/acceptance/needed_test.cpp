@@ -372,7 +372,7 @@ rule unpack {
 }
 )");
     write("build/rules/test.rules", std::string(rules).substr(std::string("host sh\n\n").size()));
-    write("sdk/jolt.build", "task sdk {\n  use rule.unpack\n  tarball = \"sdk.tar\"\n}\n");
+    write("sdk/jolt.build", "task sdk {\n  use rule.unpack\n  unpack.tarball = \"sdk.tar\"\n}\n");
     auto r = run({"sdk"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
     EXPECT_EQ(read(ws / ".jolt/out/linux-amd64-gcc/sdk/out/both.txt"), "alpha beta\n");

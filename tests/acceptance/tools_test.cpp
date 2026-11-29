@@ -112,7 +112,7 @@ config linux-amd64-gcc {
 }
 )");
         write("build/rules/test.rules", rules);
-        write("greeter/jolt.build", "task greeter {\n  use rule.greeter\n  lib  = \"src/lib.cpp\"\n  main = \"src/main.cpp\"\n}\n");
+        write("greeter/jolt.build", "task greeter {\n  use rule.greeter\n  greeter.lib  = \"src/lib.cpp\"\n  greeter.main = \"src/main.cpp\"\n}\n");
         write("greeter/src/lib.cpp", "const char* greeting() { return \"hello\"; }\n");
         write("greeter/src/main.cpp", R"(#include <fstream>
 #include <string>
@@ -124,7 +124,7 @@ int main(int, char** argv) {
     std::ofstream(argv[2]) << greeting() << ", " << name << "\n";
 }
 )");
-        write("kit/jolt.build", "task kit {\n  use rule.kit\n  lib   = \"../greeter/src/lib.cpp\"\n  hello = \"../greeter/src/main.cpp\"\n  bye   = \"src/bye.cpp\"\n}\n");
+        write("kit/jolt.build", "task kit {\n  use rule.kit\n  kit.lib   = \"../greeter/src/lib.cpp\"\n  kit.hello = \"../greeter/src/main.cpp\"\n  kit.bye   = \"src/bye.cpp\"\n}\n");
         write("kit/src/bye.cpp", R"(#include <fstream>
 #include <string>
 const char* greeting();

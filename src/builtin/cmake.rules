@@ -1,5 +1,6 @@
 # The builtin rule for CMake projects, rule.cmake, and the host programs it
-# runs (DSL-015). Its params are prefixed with cmake. (DSL-008). cmake.opaque
+# runs (DSL-015). Its params have short names in the family cmake, so tasks
+# set them as cmake.<name> (DSL-008). cmake.opaque
 # chooses how it builds: by default, as one job per edge of the project's
 # Ninja graph (CMAKE-002), over the primitives cmake.configure, cmake.import
 # and cmake.install; with cmake.opaque = true, in one opaque job of the
@@ -14,30 +15,30 @@ host ninja
 host make
 
 rule cmake {
-  param cmake.opaque: bool = false
-  param cmake.srcdir: path = "."
-  param cmake.options: list<string> = []
-  param cmake.build_type: string in ["Debug", "Release", "RelWithDebInfo", "MinSizeRel"] = "Release"
+  param opaque: bool = false
+  param srcdir: path = "."
+  param options: list<string> = []
+  param build_type: string in ["Debug", "Release", "RelWithDebInfo", "MinSizeRel"] = "Release"
   # Only with cmake.opaque = true: otherwise rule.cmake always generates Ninja files.
-  param cmake.generator: string in ["Ninja", "Unix Makefiles"] = "Ninja"
-  param cmake.targets: list<string> = []
-  param cmake.shared: bool = false
-  param cmake.libs: list<string> = []
-  param cmake.programs: list<string> = []
+  param generator: string in ["Ninja", "Unix Makefiles"] = "Ninja"
+  param targets: list<string> = []
+  param shared: bool = false
+  param libs: list<string> = []
+  param programs: list<string> = []
   # Host programs that the project's custom commands may run (DSL-015).
-  param cmake.hosts: list<string> = []
+  param hosts: list<string> = []
 
-  switch cmake.opaque {
+  switch opaque {
     # The configure job writes the graph, the import job creates a
     # cmake.edge job for each edge the build needs, and the install job
     # installs what they built (CMAKE-002).
     case false {
       job cmake.configure {
-        srcdir      = cmake.srcdir
-        options     = cmake.options
-        build_type  = cmake.build_type
-        generator   = cmake.generator
-        shared      = cmake.shared
+        srcdir      = srcdir
+        options     = options
+        build_type  = build_type
+        generator   = generator
+        shared      = shared
         prefix_path = deps.cmake.prefix
         # Jolt's pkg-config finds the pkg-config files of rule.cmake and
         # rule.meson dependencies (PKGCONFIG-001).
@@ -45,9 +46,9 @@ rule cmake {
       }
       job cmake.import {
         configured = outputs("build/")
-        srcdir     = cmake.srcdir
-        targets    = cmake.targets
-        hosts      = cmake.hosts
+        srcdir     = srcdir
+        targets    = targets
+        hosts      = hosts
         # Paths below these in the graph, as find_package and pkg-config
         # gave them, are files of the dependencies' artifacts.
         prefix_path = deps.cmake.prefix + deps.meson.prefix
@@ -55,10 +56,10 @@ rule cmake {
       job cmake.install {
         configured = outputs("build/")
         imported   = outputs("cmake.edges")
-        srcdir     = cmake.srcdir
-        shared     = cmake.shared
-        libs       = cmake.libs
-        programs   = cmake.programs
+        srcdir     = srcdir
+        shared     = shared
+        libs       = libs
+        programs   = programs
       }
     }
     # One job that configures, builds and installs (CMAKE-001).
@@ -67,15 +68,15 @@ rule cmake {
         resources {
           cpus = 4
         }
-        srcdir         = cmake.srcdir
-        options        = cmake.options
-        build_type     = cmake.build_type
-        generator      = cmake.generator
-        targets        = cmake.targets
-        shared         = cmake.shared
-        libs           = cmake.libs
-        programs       = cmake.programs
-        hosts          = cmake.hosts
+        srcdir         = srcdir
+        options        = options
+        build_type     = build_type
+        generator      = generator
+        targets        = targets
+        shared         = shared
+        libs           = libs
+        programs       = programs
+        hosts          = hosts
         prefix_path    = deps.cmake.prefix
         pkgconfig_path = deps.cmake.prefix + deps.meson.prefix
       }
@@ -91,7 +92,7 @@ rule cmake {
     defines: list<string> = []
   }
 
-  switch cmake.shared {
+  switch shared {
     case false {
       export archive {
         files = outputs(".a")
@@ -107,11 +108,11 @@ rule cmake {
     }
   }
 
-  switch cmake.programs == [] {
+  switch programs == [] {
     case false {
       export bin {
-        program  = outputs("install/bin/${cmake.programs[0]}")
-        programs = {for p in cmake.programs: p = outputs("install/bin/${p}")}
+        program  = outputs("install/bin/${programs[0]}")
+        programs = {for p in programs: p = outputs("install/bin/${p}")}
         files    = [for o in outputs("") if o.dir.name == "bin": o]
       }
     }

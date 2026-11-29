@@ -74,14 +74,14 @@ const char* nng = R"(task nng {
   use rule.cmake_args
   switch tls {
     case true {
-      requires += [mbedtls]
-      options  += ["NNG_ENABLE_TLS=ON"]
+      requires           += [mbedtls]
+      cmake_args.options += ["NNG_ENABLE_TLS=ON"]
     }
-    case false { options += ["NNG_ENABLE_TLS=OFF"] }
+    case false { cmake_args.options += ["NNG_ENABLE_TLS=OFF"] }
   }
   switch config.os {
-    case "windows" { libs += ["ws2_32"] }
-    case "linux", "macos" { libs += ["pthread"] }
+    case "windows" { cmake_args.libs += ["ws2_32"] }
+    case "linux", "macos" { cmake_args.libs += ["pthread"] }
   }
 }
 )";
@@ -175,9 +175,9 @@ TEST_F(SwitchTest, DSL013_S03_DefaultAppliesWhenNoCaseMatches) {
     write("nng/jolt.build", R"(task nng {
   use rule.cmake_args
   switch config.os {
-    case "windows" { libs += ["ws2_32"] }
-    case "linux", "macos" { libs += ["pthread"] }
-    default { libs += ["c"] }
+    case "windows" { cmake_args.libs += ["ws2_32"] }
+    case "linux", "macos" { cmake_args.libs += ["pthread"] }
+    default { cmake_args.libs += ["c"] }
   }
 }
 )");
@@ -201,12 +201,12 @@ TEST_F(SwitchTest, DSL013_S05_AnImpossibleCaseValueIsAnError) {
   param tls: bool = false
   use rule.cmake_args
   switch tls {
-    case true { options += ["NNG_ENABLE_TLS=ON"] }
-    case false { options += ["NNG_ENABLE_TLS=OFF"] }
+    case true { cmake_args.options += ["NNG_ENABLE_TLS=ON"] }
+    case false { cmake_args.options += ["NNG_ENABLE_TLS=OFF"] }
   }
   switch config.os {
-    case "widnows" { libs += ["ws2_32"] }
-    case "linux", "macos" { libs += ["pthread"] }
+    case "widnows" { cmake_args.libs += ["ws2_32"] }
+    case "linux", "macos" { cmake_args.libs += ["pthread"] }
   }
 }
 )");
@@ -223,8 +223,8 @@ TEST_F(SwitchTest, DSL013_AnImpossibleCaseValueOfAParameterIsAnError) {
   param backend: string in ["epoll", "uring"] = "epoll"
   use rule.cmake_args
   switch backend {
-    case "epoll" { options += ["EPOLL"] }
-    case "kqueue" { options += ["KQUEUE"] }
+    case "epoll" { cmake_args.options += ["EPOLL"] }
+    case "kqueue" { cmake_args.options += ["KQUEUE"] }
   }
 }
 )");
@@ -257,8 +257,8 @@ TEST_F(SwitchTest, DSL013_S06_TheSameValueInTwoCasesIsAnError) {
     write("nng/jolt.build", R"(task nng {
   use rule.cmake_args
   switch config.os {
-    case "linux" { libs += ["dl"] }
-    case "linux", "macos" { libs += ["pthread"] }
+    case "linux" { cmake_args.libs += ["dl"] }
+    case "linux", "macos" { cmake_args.libs += ["pthread"] }
   }
 }
 )");
@@ -294,8 +294,8 @@ TEST_F(SwitchTest, DSL013_ACaseCanHoldAnExportBlockAndANestedSwitch) {
   switch config.os {
     case "linux" {
       switch debug {
-        case true { defines += ["LINUX_DEBUG"] }
-        default { defines += ["LINUX"] }
+        case true { plain.defines += ["LINUX_DEBUG"] }
+        default { plain.defines += ["LINUX"] }
       }
       export headers { incpaths = ["include"] }
     }
@@ -337,11 +337,11 @@ TEST_F(SwitchTest, DSL013_AFileBlockCanHoldASwitch) {
     write("lib/b.c", "");
     write("lib/jolt.build", R"(task lib {
   use rule.compile
-  sources = ["a.c", "b.c"]
+  compile.sources = ["a.c", "b.c"]
   file "a.c" {
     switch config.os {
-      case "linux" { defines += ["A_LINUX"] }
-      case "windows" { defines += ["A_WINDOWS"] }
+      case "linux" { compile.defines += ["A_LINUX"] }
+      case "windows" { compile.defines += ["A_WINDOWS"] }
     }
   }
 }
@@ -400,7 +400,7 @@ config linux {
     write("lib/jolt.build", R"(task lib {
   use rule.plain
   switch config.toolchain {
-    case "msvc" { defines += ["MSVC"] }
+    case "msvc" { plain.defines += ["MSVC"] }
     default {
     }
   }
@@ -420,7 +420,7 @@ TEST_F(SwitchTest, DSL013_AnInheritingTaskDoesntInheritUseLinesInItsBasesSwitche
   switch config.os {
     case "linux" {
       use rule.msvc_manifest
-      defines += ["LINUX"]
+      plain.defines += ["LINUX"]
     }
   }
 }
@@ -444,7 +444,7 @@ const char* componentClasses = R"(class cxx_component {
 
   task ${name} {
     use rule.plain
-    defines = defines
+    plain.defines = defines
   }
 
   switch config.os {
@@ -563,7 +563,7 @@ TEST_F(SwitchTest, DSL013_AComponentCanChooseItsValuesClassesAndTaskBlocks) {
     }
     case "windows" {
       task net {
-        defines += ["WIN"]
+        plain.defines += ["WIN"]
       }
     }
   }
