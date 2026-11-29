@@ -69,6 +69,11 @@ python3, which the tests of rule.cmake and rule.meson build projects with. Anyth
 program itself (`tests/sandbox/helper.hpp`), so tests use C++ (and go++)
 rather than external tools.
 
+`scripts/servers.sh up|down|status` runs a test scheduler and shared cache
+on another Linux machine over ssh (`JOLT_SERVERS_SSH`, default `mac`): it
+copies `artifacts/jolt/bin/jolt`, and keeps a test CA, tokens and a
+`worker.conf` in `~/.local/state/jolt-servers/<host>`.
+
 The VS Code extension is in `editors/vscode` (IDE-001, ADR-0012); it runs the
 installed `jolt lsp`. Package it with `npm install && npx @vscode/vsce package`
 in that directory.
