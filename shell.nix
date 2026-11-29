@@ -1,31 +1,55 @@
 # A shell with what the new Jolt needs to build Jolt (jolt.workspace): GCC 16,
-# which C++26 with static reflection needs (ADR-0001), the system libraries
-# of rules/system.rules (DSL-018), cmake, ninja, make and meson, which the
-# tests of rule.cmake and rule.meson run (CMAKE-001, MESON-001), and
-# protoc, which generates C++ from the
-# contracts' .proto files (rules/jolt.rules, ADR-0010).
+# which C++26 with static reflection needs (ADR-0001), targeting musl so that
+# Jolt's programs link fully statically (ADR-0016), the system libraries of
+# rules/system.rules as static musl libraries (DSL-018), cmake, ninja and
+# meson, which the tests of rule.cmake and rule.meson run (CMAKE-001,
+# MESON-001), and protoc, which generates C++ from the contracts' .proto
+# files (rules/jolt.rules, ADR-0010).
 #
 #   nix-shell
 #   artifacts/jolt/bin/jolt build
 #
-# nixpkgs is pinned to a nixos-unstable commit that has GCC 16.2.0.
+# nixpkgs is pinned to a nixos-unstable commit that has GCC 16.2.0. The
+# compiler is native musl (pkgsMusl), so gcc and g++ are on PATH unprefixed.
+# cache.nixos.org has none of the musl packages: the first nix-shell builds
+# GCC and the libraries from source, once per pin.
 let
   nixpkgs = builtins.fetchTarball {
     url = "https://github.com/NixOS/nixpkgs/archive/2786a2a72088ecf32aea5b3ec52099e6a7cff78f.tar.gz";
     sha256 = "0fm3lxj743j3ksdhs31lb2sn9bkix3kvam2qb4hc8ipr2yzmbxbz";
   };
   pkgs = import nixpkgs { };
+  musl = pkgs.pkgsMusl;
+
+  # Static libraries only, so that a system library resolves to lib<name>.a
+  # (DSL-018) and -static links it.
+  liburing = musl.liburing.overrideAttrs (old: {
+    postInstall = builtins.replaceStrings [ "liburing*.a" ] [ "liburing*.so*" ] old.postInstall;
+  });
+  openssl = musl.openssl.override { static = true; };
+  zlib = musl.zlib.override { shared = false; };
+  # Configured and built with the glibc cmake and ninja of the binary cache:
+  # musl builds of them need Python for musl, whose tzdata's checks fail.
+  gtest = (musl.gtest.override { static = true; }).overrideAttrs (old: {
+    nativeBuildInputs = [ pkgs.cmake pkgs.ninja ];
+  });
+
+  # The tools the tests run are separate programs: glibc builds from the
+  # binary cache will do. Only their programs go on PATH, so that their
+  # libraries and headers stay out of the compiler's flags.
+  tools = pkgs.runCommand "jolt-host-tools" { } ''
+    mkdir -p $out/bin
+    for p in ${pkgs.cmake} ${pkgs.ninja} ${pkgs.meson} ${pkgs.protobuf}; do
+      ln -s $p/bin/* $out/bin/
+    done
+  '';
 in
-(pkgs.mkShell.override { stdenv = pkgs.gcc16Stdenv; }) {
+(musl.mkShell.override { stdenv = musl.gcc16Stdenv; }) {
   packages = [
-    pkgs.liburing
-    pkgs.openssl
-    pkgs.zlib
-    pkgs.gtest
-    pkgs.cmake
-    pkgs.ninja
-    pkgs.meson
-    pkgs.gnumake
-    pkgs.protobuf
+    liburing
+    openssl
+    zlib
+    gtest
+    tools
   ];
 }
