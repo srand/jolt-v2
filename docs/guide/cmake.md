@@ -167,6 +167,21 @@ dependency's artifact: the edge job waits for the job that installs it,
 and its fingerprint covers that job's fingerprint rather than where a
 machine staged it, so the edge hits the cache on every machine.
 
+### pkg-config
+
+`pkg_check_modules(ZLIB REQUIRED zlib)` finds the pkg-config files that the
+task's `rule.cmake` and `rule.meson` dependencies installed, through Jolt's
+own pkg-config, which every job that runs the project's commands (the
+opaque job, the configure job and the imported jobs) finds first on its
+`PATH`; the machine's `pkg-config` is never run and needn't be installed.
+`ZLIB_INCLUDE_DIRS` then names the staged dependency's `install/include`
+(`/jolt/deps/<config>/zlib/cmake/install/include` with one job per edge).
+It searches the dependencies' files, in dependency order, then the modules
+of the [system libraries](system-libraries.md#libraries-described-by-pkg-config)
+the task requires, and nothing of the machine. See
+[Meson projects](meson.md#pkg-config) for how it relocates `prefix`,
+resolves `Requires` and which options it answers.
+
 ## Custom commands
 
 Commands run in the sandbox with the toolchain, `cmake`, the generator's

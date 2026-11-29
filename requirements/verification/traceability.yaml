@@ -921,3 +921,36 @@ requirements:
         ref: tests/engine/relocate_test.cpp#DSL022
       - kind: unit
         ref: tests/engine/discover_test.cpp#DiscoverTest.DSL022
+  - id: PKGCONFIG-001
+    implementation:
+      - src/pkgconfig/pkgconfig.hpp
+      - src/pkgconfig/pkgconfig.cpp
+      - cmd/jolt/main.cpp
+      - src/engine/execute.hpp
+      - src/engine/execute.cpp
+      - src/cmake/cmake.hpp
+      - src/cmake/cmake.cpp
+      - src/cmake/native.cpp
+      - src/meson/meson.cpp
+      - src/builtin/cmake.rules
+    evidence:
+      - kind: unit
+        ref: tests/pkgconfig/pkgconfig_test.cpp#PKGCONFIG001
+      - kind: unit
+        ref: tests/pkgconfig/pkgconfig_test.cpp#PcFileTest.PKGCONFIG001
+      - kind: acceptance
+        ref: tests/acceptance/pkgconfig_test.cpp#PkgConfigTest.PKGCONFIG001
+  - id: PKGCONFIG-002
+    implementation:
+      - src/pkgconfig/pkgconfig.hpp
+      - src/pkgconfig/pkgconfig.cpp
+      - src/dsl/rules.hpp
+      - src/dsl/rules.cpp
+      - src/engine/session.cpp
+      - src/engine/execute.hpp
+      - src/engine/execute.cpp
+    evidence:
+      - kind: unit
+        ref: tests/pkgconfig/pkgconfig_test.cpp#PcFileTest.PKGCONFIG002
+      - kind: acceptance
+        ref: tests/acceptance/pkgconfig_test.cpp#PkgConfigSyslibTest.PKGCONFIG002

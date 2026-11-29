@@ -116,6 +116,58 @@ The configure job sees those trees at fixed paths, and an edge that
 compiles with their headers or links their libraries reads them from the
 dependency's artifact, so it hits the cache on every machine.
 
+### pkg-config
+
+`dependency('zlib')` finds the pkg-config files that the task's
+`rule.cmake` and `rule.meson` dependencies installed (in
+`install/lib/pkgconfig` and `install/share/pkgconfig`), through Jolt's own
+pkg-config: every job that runs the project's commands (the opaque job,
+the configure job and the imported jobs) finds a `pkg-config` that Jolt
+provides first on its `PATH`, so the machine's `pkg-config` or `pkgconf` is
+never run and needn't be installed.
+
+```jolt
+task pix {
+  requires = [zlib]
+  use rule.meson {
+    srcdir = "src"
+    libs   = ["pix"]
+    hosts  = ["rm"]
+  }
+}
+```
+
+```meson
+zdep = dependency('zlib', version : '>= 1.2')
+```
+
+- **Relocated.** In a dependency's `.pc` file, `prefix` is where the job
+  sees that dependency's `install/`, whatever the file says, as
+  `pkg-config --define-prefix` gives it; `includedir`, `libdir` and other
+  variables that start with the prefix follow. So `--cflags` names the
+  staged dependency's `include/`, at the fixed path
+  `/jolt/deps/<config>/<task>/<artifact>/install/include` with one job per
+  edge, and an edge that compiles with it reads the dependency's artifact.
+- **Only the dependencies.** It searches the dependencies' `.pc` files in
+  dependency order, then the modules of the
+  [system libraries](system-libraries.md#libraries-described-by-pkg-config)
+  the task requires, and nothing else: not the machine's `.pc` files, and
+  not `PKG_CONFIG_PATH`. A module it doesn't find gives pkg-config's
+  message "Package png was not found in the pkg-config search path", and
+  Meson's own fallback or error applies.
+- **Requires.** `Requires`, and with `--static` `Requires.private`, are
+  resolved through the same search path, transitively.
+- **Options.** It answers `--exists`, `--modversion`, `--cflags`,
+  `--cflags-only-I`, `--cflags-only-other`, `--libs`, `--libs-only-l`,
+  `--libs-only-L`, `--libs-only-other`, `--static`, `--variable=<name>`,
+  `--print-errors`, `--short-errors`, `--atleast-pkgconfig-version`,
+  `--atleast-version`, `--exact-version` and `--max-version`, with modules
+  given as names or with a version constraint such as `"zlib >= 1.2"`. Any
+  other option fails with a message naming it.
+
+> TODO(docs): it also answers `--version`, which Meson and CMake run to
+> detect pkg-config and which PKGCONFIG-001 doesn't list yet.
+
 Subprojects whose sources are in `srcdir/subprojects` are built; one that
 Meson would have to download fails configure with Meson's message (Jolt
 passes `wrap_mode=nodownload`). Download its sources with

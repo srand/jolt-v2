@@ -42,7 +42,7 @@ explains each part with examples.
 | `rule <name> { ... }` | `*.rules` | Defines a rule, used as `rule.<name>`. |
 | `class <name> { ... }` | `*.classes` | Defines a class, used as `class.<name>`. |
 | `host <name>`, `host <name> { dirs = [...] }` | `*.rules` | Defines a host program, used as `host.<name>`. |
-| `syslib <name> { libs = [...] }` | `*.rules` | Defines a system library, required as `syslib.<name>`. |
+| `syslib <name> { libs = [...] }`, `syslib <name> { pkgconfig = "<module>" }` | `*.rules` | Defines a system library, required as `syslib.<name>`: linked by its `libs`, or with the flags and libraries of a pkg-config module. |
 | `<name> = <expr>`, `<name> += <list>` | most blocks | Sets or appends to a value. |
 | `param <name>: <type> [in [...]] [= <default>] [per_file]` | task, rule, class | Declares a parameter. `per_file` only in rules. |
 | `use rule.<name> [{ ... }]` | task, switch case | Applies a rule, optionally with values for it only. |
