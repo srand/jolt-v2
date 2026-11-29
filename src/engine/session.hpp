@@ -94,9 +94,9 @@ struct SessionOptions {
     std::optional<std::chrono::milliseconds> remote_timeout;
     // Jolt's version, sent to the scheduler (DIST-001).
     std::string jolt_version = "0.0.0-dev";
-    // The client's environment, from which a build in a Nix shell
-    // (IN_NIX_SHELL) takes its Nix environment (DIST-005); this process's
-    // if unset. Tests give one.
+    // The client's environment, whose PATH finds nix-instantiate, nix-shell
+    // and nix-store, which run with it, when jolt.workspace names a Nix
+    // shell (DIST-005); this process's if unset. Tests give one.
     std::optional<std::vector<std::pair<std::string, std::string>>> environment;
 };
 

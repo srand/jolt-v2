@@ -38,9 +38,12 @@ public:
             } else if (s.kind == Stmt::Kind::block && !s.label && (s.keyword == "cache" || s.keyword == "scheduler")) {
                 std::string url = urlOf(s);
                 (s.keyword == "cache" ? out.cache_url : out.scheduler_url) = url;
+            } else if (s.kind == Stmt::Kind::block && !s.label && s.keyword == "nix") {
+                if (out.nix_shell) fail(s.pos, "the workspace block has more than one nix block");
+                out.nix_shell = nixShell(s);
             } else {
-                fail(s.pos, "the workspace block holds default_config, exclude, include, rules, ca, cache { url = ... } and "
-                            "scheduler { url = ... }");
+                fail(s.pos, "the workspace block holds default_config, exclude, include, rules, ca, cache { url = ... }, "
+                            "scheduler { url = ... } and nix { shell = ... }");
             }
         }
         return out;
@@ -77,7 +80,7 @@ private:
             out.ca = eval(*s.value, path).text;
         } else {
             fail(s.pos, std::format("unknown setting \"{}\"; the workspace block holds default_config, exclude, include, rules, "
-                                    "ca, cache and scheduler",
+                                    "ca, cache, scheduler and nix",
                                     key));
         }
     }
@@ -91,6 +94,33 @@ private:
             if (!v.IsPlainString()) fail(item->pos, "an include entry can't contain placeholders");
             out.include.push_back(IncludeEntry{v.Plain(), item->pos});
         }
+    }
+
+    // nix { shell = "<file>" } (DSL-011, DIST-005): a file relative to the
+    // workspace root, inside it; an error names the setting and where it is.
+    std::string nixShell(const Stmt& block) const {
+        const Stmt* shell = nullptr;
+        for (const auto& s : block.body->stmts) {
+            if (s.kind == Stmt::Kind::assign && s.target.size() == 1 && s.target[0] == "shell" && s.op == "=" && !shell) {
+                shell = &s;
+            } else {
+                fail(s.pos, "the nix block holds only shell = \"<file>\", the Nix shell of the build relative to the workspace root");
+            }
+        }
+        if (!shell) fail(block.pos, "the setting nix.shell is missing: the nix block names the build's Nix shell, as nix { shell = \"shell.nix\" }");
+        Value v = eval(*shell->value, ValueType::Of(ValueType::Kind::string));
+        if (!v.IsPlainString()) fail(shell->value->pos, "the setting nix.shell can't contain placeholders");
+        std::string rel = v.Plain();
+        if (rel.empty()) fail(shell->value->pos, "the setting nix.shell is empty; it names a file relative to the workspace root");
+        bool absolute = rel.starts_with("/") || rel.starts_with("\\") || (rel.size() >= 2 && rel[1] == ':');
+        if (absolute) fail(shell->value->pos, std::format("the setting nix.shell \"{}\" is an absolute path; it names a file relative to the workspace root", rel));
+        // Inside this jolt.workspace's own workspace, and relative to the
+        // including workspace's root for an included one (DSL-022).
+        if (!ResolvePath("", rel)) fail(shell->value->pos, std::format("the setting nix.shell \"{}\" points outside the workspace root", rel));
+        auto slash = f_.path.rfind('/');
+        auto p = ResolvePath(slash == std::string::npos ? std::string() : f_.path.substr(0, slash), rel);
+        if (!p || p->empty()) fail(shell->value->pos, std::format("the setting nix.shell \"{}\" names no file inside the workspace root", rel));
+        return *p;
     }
 
     std::string urlOf(const Stmt& block) const {

@@ -1,0 +1,305 @@
+// End-to-end tests of the Nix shell jolt.workspace names (DIST-005,
+// DSL-011): the client dumps it with nix-shell --pure, keeps the dump under
+// the shell's derivation path, and resolves host programs through its
+// variables whether or not it runs in a Nix shell itself. The fake
+// nix-instantiate and nix-shell of the test program play Nix
+// (tests/sandbox/helper.hpp), except in the integration test at the end,
+// which uses the machine's Nix.
+#include "engine/session.hpp"
+#include "ident/nix.hpp"
+#include "ident/run.hpp"
+#include "sandbox/helper.hpp"
+#include "sandbox/sandbox.hpp"
+
+#include <gtest/gtest.h>
+
+#include <algorithm>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <sstream>
+
+#include <unistd.h>
+
+using namespace jolt::engine;
+namespace fs = std::filesystem;
+
+namespace {
+
+using Env = std::vector<std::pair<std::string, std::string>>;
+
+// jtprog, the test program as a host program, writes the path it was
+// resolved to.
+const char* whichRules = R"(host jtprog
+
+rule which {
+  use host.jtprog
+  job {
+    outputs = ["which.txt"]
+    run     = ["${host.jtprog}", "__jolt-test", "write", "${out}/which.txt", "${host.jtprog}"]
+  }
+  export out { files = outputs(".txt") }
+}
+)";
+
+class NixShellTest : public ::testing::Test {
+protected:
+    fs::path base, ws, fake;
+    std::string printed;
+
+    void SetUp() override {
+        if (auto why = jolt::sandbox::Unavailable()) GTEST_SKIP() << *why;
+        const char* home = std::getenv("HOME");
+        base = fs::path(home ? home : ".") / ".cache" / "jolt-tests" /
+               ("nixshell-" + std::to_string(::getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
+        fs::remove_all(base);
+        ws = base / "ws";
+        fs::create_directories(ws);
+        // The fake nix-instantiate and nix-shell, and a nix-store: the
+        // machine's, or the fake one, which a shell whose variables name no
+        // store path never runs.
+        fake = jolt::testing::FakeNixPrograms(base / "fake-nix");
+        auto real = jolt::testing::OnPath("nix-store");
+        fs::create_symlink(real ? *real : jolt::testing::HelperProgram(), fake / "nix-store");
+    }
+    void TearDown() override {
+        std::error_code ec;
+        if (!base.empty()) fs::remove_all(base, ec);
+    }
+    void write(const std::string& rel, const std::string& text) {
+        fs::create_directories((ws / rel).parent_path());
+        std::ofstream(ws / rel, std::ios::binary) << text;
+    }
+    static std::string readFile(const fs::path& p) {
+        std::ifstream f(p, std::ios::binary);
+        std::stringstream ss;
+        ss << f.rdbuf();
+        return ss.str();
+    }
+    // jolt.workspace, with nixLine in its workspace block, as its fourth
+    // line if it has one.
+    void workspace(const std::string& nixLine) {
+        write("jolt.workspace", "workspace {\n  default_config = linux-amd64-gcc\n  rules          = \"build/rules\"\n" + nixLine +
+                                    "}\nconfig linux-amd64-gcc {\n  os        = \"linux\"\n  arch      = \"amd64\"\n  toolchain = \"gcc\"\n}\n");
+    }
+    // A client environment: this process's, with IN_NIX_SHELL as given
+    // (unset if empty) and PATH as given.
+    static Env client(const std::string& inNixShell, const std::string& path) {
+        Env env;
+        for (const auto& [k, v] : jolt::ident::ProcessEnvironment()) {
+            if (k != "IN_NIX_SHELL" && k != "PATH") env.emplace_back(k, v);
+        }
+        if (!inNixShell.empty()) env.emplace_back("IN_NIX_SHELL", inNixShell);
+        env.emplace_back("PATH", path);
+        return env;
+    }
+    SessionResult run(const std::vector<std::string>& requests, const Env& env, const fs::path& cache) {
+        printed.clear();
+        SessionOptions o;
+        o.cwd = ws;
+        o.requests = requests;
+        o.cache_dir = cache;
+        o.run_jobs = true;
+        o.print = [this](const std::string& s) { printed += s; };
+        o.environment = env;
+        // This process is the client: its PATH is the environment's, as a
+        // client without a Nix environment resolves through its own PATH.
+        std::string saved = processPath();
+        for (const auto& [k, v] : env) {
+            if (k == "PATH") ::setenv("PATH", v.c_str(), 1);
+        }
+        auto r = RunSession(o);
+        ::setenv("PATH", saved.c_str(), 1);
+        return r;
+    }
+    static std::string errors(const SessionResult& r) {
+        std::string s;
+        for (const auto& e : r.errors) s += e + "\n";
+        return s;
+    }
+    static std::vector<std::string> fingerprints(const SessionResult& r) {
+        std::vector<std::string> out;
+        for (const auto& i : r.instances) out.insert(out.end(), i.fingerprints.begin(), i.fingerprints.end());
+        return out;
+    }
+    std::vector<std::string> calls() const { return jolt::testing::FakeNixCalls(ws / "shell.nix"); }
+    static std::string processPath() {
+        const char* p = std::getenv("PATH");
+        return p ? p : "";
+    }
+    // dir/jtprog: the test program, with extra appended so that its
+    // contents, and so its hash, differ from another copy's.
+    static void jtprog(const fs::path& dir, const std::string& extra) {
+        fs::create_directories(dir);
+        fs::copy_file(jolt::testing::HelperProgram(), dir / "jtprog", fs::copy_options::overwrite_existing);
+        std::ofstream(dir / "jtprog", std::ios::binary | std::ios::app) << extra;
+        fs::permissions(dir / "jtprog", fs::perms::owner_all, fs::perm_options::replace);
+    }
+};
+
+}  // namespace
+
+TEST_F(NixShellTest, DIST005_S15_TheEnvironmentComesFromTheNamedShellEvenOutsideANixShell) {
+    // The shell provides jtprog from shell/bin; the plain terminal's PATH
+    // has another jtprog, from plain/bin.
+    jtprog(base / "shell/bin", "shell");
+    jtprog(base / "plain/bin", "plain");
+    write("shell.nix", "PATH=" + (base / "shell/bin").string() + ":" + processPath() + "\n");
+    workspace("  nix { shell = \"shell.nix\" }\n");
+    write("build/rules/test.rules", whichRules);
+    write("t/jolt.build", "task t {\n  use rule.which\n}\n");
+    // A plain terminal, without IN_NIX_SHELL.
+    auto plain = run({"t"}, client("", fake.string() + ":" + (base / "plain/bin").string() + ":" + processPath()), base / "plain-cache");
+    ASSERT_EQ(plain.exit_code, 0) << errors(plain) << printed;
+    EXPECT_EQ(readFile(ws / ".jolt/out/linux-amd64-gcc/t/out/which.txt"), (base / "shell/bin/jtprog").string() + "\n");
+    // The same build inside "nix-shell shell.nix", whose PATH finds the
+    // shell's jtprog: the same fingerprints.
+    auto inside = run({"t"}, client("impure", fake.string() + ":" + (base / "shell/bin").string() + ":" + processPath()), base / "inside-cache");
+    ASSERT_EQ(inside.exit_code, 0) << errors(inside) << printed;
+    EXPECT_EQ(readFile(ws / ".jolt/out/linux-amd64-gcc/t/out/which.txt"), (base / "shell/bin/jtprog").string() + "\n");
+    EXPECT_FALSE(fingerprints(plain).empty());
+    EXPECT_EQ(fingerprints(plain), fingerprints(inside));
+    // Without the setting the plain terminal's own jtprog runs, with
+    // another fingerprint: the environment comes from the setting alone.
+    workspace("");
+    auto without = run({"t"}, client("", fake.string() + ":" + (base / "plain/bin").string() + ":" + processPath()), base / "without-cache");
+    ASSERT_EQ(without.exit_code, 0) << errors(without) << printed;
+    EXPECT_EQ(readFile(ws / ".jolt/out/linux-amd64-gcc/t/out/which.txt"), (base / "plain/bin/jtprog").string() + "\n");
+    EXPECT_NE(fingerprints(without), fingerprints(plain));
+}
+
+TEST_F(NixShellTest, DIST005_WithoutTheSettingThereIsNoNixEnvironmentEvenInANixShell) {
+    jtprog(base / "plain/bin", "plain");
+    write("shell.nix", "PATH=/nonexistent\n");
+    workspace("");
+    write("build/rules/test.rules", whichRules);
+    write("t/jolt.build", "task t {\n  use rule.which\n}\n");
+    auto r = run({"t"}, client("impure", fake.string() + ":" + (base / "plain/bin").string() + ":" + processPath()), base / "cache");
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_EQ(readFile(ws / ".jolt/out/linux-amd64-gcc/t/out/which.txt"), (base / "plain/bin/jtprog").string() + "\n");
+    EXPECT_TRUE(calls().empty()) << "no Nix program ran";
+}
+
+TEST_F(NixShellTest, DIST005_S16_TheDumpedEnvironmentIsReusedWhileTheShellsDerivationIsTheSame) {
+    jtprog(base / "shell/bin", "shell");
+    write("shell.nix", "import pkgs.nix\nPATH=" + (base / "shell/bin").string() + ":" + processPath() + "\n");
+    write("pkgs.nix", "VERSION=1\n");
+    workspace("  nix { shell = \"shell.nix\" }\n");
+    write("build/rules/test.rules", whichRules);
+    write("t/jolt.build", "task t {\n  use rule.which\n}\n");
+    Env env = client("", fake.string() + ":" + processPath());
+    auto first = run({"t"}, env, base / "cache");
+    ASSERT_EQ(first.exit_code, 0) << errors(first) << printed;
+    EXPECT_EQ(calls(), (std::vector<std::string>{"nix-instantiate", "nix-shell"}));
+    // Again, with shell.nix and what it imports unchanged: nix-instantiate
+    // only.
+    auto again = run({"t"}, env, base / "cache");
+    ASSERT_EQ(again.exit_code, 0) << errors(again) << printed;
+    EXPECT_EQ(calls(), (std::vector<std::string>{"nix-instantiate", "nix-shell", "nix-instantiate"}));
+    EXPECT_EQ(fingerprints(again), fingerprints(first));
+    // After an edit of a file shell.nix imports, nix-shell runs again.
+    write("pkgs.nix", "VERSION=2\n");
+    auto edited = run({"t"}, env, base / "cache");
+    ASSERT_EQ(edited.exit_code, 0) << errors(edited) << printed;
+    EXPECT_EQ(calls(), (std::vector<std::string>{"nix-instantiate", "nix-shell", "nix-instantiate", "nix-instantiate", "nix-shell"}));
+}
+
+TEST_F(NixShellTest, DIST005_S17_ANixShellThatCantBeBuiltFailsTheBuildBeforeItStarts) {
+    write("shell.nix", "fail undefined variable 'nonexistent-package' at shell.nix:1:40\n");
+    workspace("  nix { shell = \"shell.nix\" }\n");
+    write("build/rules/test.rules", whichRules);
+    write("t/jolt.build", "task t {\n  use rule.which\n}\n");
+    auto r = run({"t"}, client("", fake.string() + ":" + processPath()), base / "cache");
+    EXPECT_EQ(r.exit_code, 2) << errors(r) << printed;
+    std::string e = errors(r);
+    EXPECT_NE(e.find("\"shell.nix\""), std::string::npos) << e;
+    EXPECT_NE(e.find("nix-shell exited with status 1: error: undefined variable 'nonexistent-package' at shell.nix:1:40"), std::string::npos) << e;
+    EXPECT_EQ(e.find("second line"), std::string::npos) << e;
+    // No job ran.
+    EXPECT_EQ(printed.find("succeeded"), std::string::npos) << printed;
+    EXPECT_FALSE(fs::exists(ws / ".jolt/out/linux-amd64-gcc/t"));
+}
+
+TEST_F(NixShellTest, DIST005_AMissingShellFileFailsTheBuildBeforeItStarts) {
+    workspace("  nix { shell = \"nix/shell.nix\" }\n");
+    write("build/rules/test.rules", whichRules);
+    write("t/jolt.build", "task t {\n  use rule.which\n}\n");
+    auto r = run({"t"}, client("", fake.string() + ":" + processPath()), base / "cache");
+    EXPECT_EQ(r.exit_code, 2) << errors(r) << printed;
+    EXPECT_NE(errors(r).find("\"nix/shell.nix\""), std::string::npos) << errors(r);
+    EXPECT_NE(errors(r).find("doesn't exist"), std::string::npos) << errors(r);
+    EXPECT_FALSE(fs::exists(ws / ".jolt/out/linux-amd64-gcc/t"));
+}
+
+TEST_F(NixShellTest, DSL011_S05_ANixShellOutsideTheWorkspaceIsAnError) {
+    write("../shell.nix", "PATH=/bin\n");
+    workspace("  nix { shell = \"../shell.nix\" }\n");
+    write("build/rules/test.rules", whichRules);
+    write("app/jolt.build", "task app {\n  use rule.which\n}\n");
+    auto r = run({"app"}, client("", fake.string() + ":" + processPath()), base / "cache");
+    EXPECT_NE(r.exit_code, 0);
+    std::string e = errors(r);
+    EXPECT_NE(e.find("nix.shell"), std::string::npos) << e;
+    EXPECT_NE(e.find("jolt.workspace:4:"), std::string::npos) << e;
+    EXPECT_TRUE(jolt::testing::FakeNixCalls(base / "shell.nix").empty());
+}
+
+// ---- Integration: the machine's Nix, with a tiny shell of <nixpkgs>
+
+TEST_F(NixShellTest, DIST005_IntegrationARealNixShellIsDumpedKeptAndItsProgramsRun) {
+    for (const char* p : {"nix-instantiate", "nix-shell", "nix-store"}) {
+        if (!jolt::testing::OnPath(p)) GTEST_SKIP() << "Nix isn't usable here: " << p << " isn't on PATH";
+    }
+    write("shell.nix", "with import <nixpkgs> { }; mkShell { packages = [ hello ]; }\n");
+    // Nix must be able to build the shell: <nixpkgs> on NIX_PATH, a daemon
+    // or store it can reach, and hello in the store or a binary cache.
+    {
+        jolt::ident::OutputOptions o;
+        o.dir = ws;
+        o.with_stderr = true;
+        std::string failed;
+        o.failed_output = &failed;
+        if (!jolt::ident::Output({"nix-shell", "--pure", (ws / "shell.nix").string(), "--run", "true"}, o)) {
+            GTEST_SKIP() << "Nix isn't usable here: nix-shell can't build a shell of <nixpkgs> with hello: " << failed.substr(0, 400);
+        }
+    }
+    workspace("  nix { shell = \"shell.nix\" }\n");
+    write("build/rules/test.rules", R"(host sh
+host hello
+
+rule greet {
+  use host.sh
+  use host.hello
+  job {
+    outputs = ["hello.txt"]
+    run     = ["${host.sh}", "-c", "\"$0\" > ${out}/hello.txt", "${host.hello}"]
+  }
+  export out { files = outputs(".txt") }
+}
+)");
+    write("t/jolt.build", "task t {\n  use rule.greet\n}\n");
+    // The client's own PATH: this process's, without hello, whose Nix
+    // programs the client runs.
+    auto r = run({"t"}, client("", processPath()), base / "cache");
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_EQ(readFile(ws / ".jolt/out/linux-amd64-gcc/t/out/hello.txt"), "Hello, world!\n");
+    // The dump is kept under the derivation path nix-instantiate prints.
+    jolt::ident::OutputOptions q;
+    q.dir = ws;
+    q.with_stderr = false;
+    auto drv = jolt::ident::Output({"nix-instantiate", (ws / "shell.nix").string()}, q);
+    ASSERT_TRUE(drv);
+    while (!drv->empty() && drv->back() == '\n') drv->pop_back();
+    fs::path dump = jolt::ident::NixShellDumpFile(base / "cache", *drv);
+    ASSERT_TRUE(fs::exists(dump)) << dump;
+    // Its variables are the pure shell's: hello's store path on PATH, and
+    // nothing nix-shell --pure keeps from the client.
+    std::string kept = readFile(dump);
+    EXPECT_NE(kept.find("-hello-"), std::string::npos);
+    EXPECT_EQ(kept.find(std::string(1, '\0') + "IN_NIX_SHELL="), std::string::npos);
+    EXPECT_EQ(kept.find(std::string(1, '\0') + "HOME="), std::string::npos);
+    // A second build reads the dump, with the same fingerprints.
+    auto again = run({"t"}, client("", processPath()), base / "cache");
+    ASSERT_EQ(again.exit_code, 0) << errors(again) << printed;
+    EXPECT_EQ(fingerprints(again), fingerprints(r));
+}

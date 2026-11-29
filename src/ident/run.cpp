@@ -43,7 +43,7 @@ std::optional<std::string> Output(const std::vector<std::string>& argv, const Ou
     if (!dir.empty()) posix_spawn_file_actions_addchdir_np(&fa, dir.c_str());
 
     std::vector<std::string> envStore;
-    for (char** e = environ; *e; ++e) {
+    for (char** e = environ; !opts.only_env && *e; ++e) {
         std::string_view kv(*e);
         auto eq = kv.find('=');
         bool replaced = false;

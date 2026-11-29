@@ -336,11 +336,8 @@ std::string machineArch() {
 #endif
 }
 
-// The first executable named name on PATH.
-std::optional<std::filesystem::path> onPath(const std::string& name) {
-    const char* path = std::getenv("PATH");
-    if (!path) return std::nullopt;
-    std::string p = path;
+// The first executable named name on path, a PATH value.
+std::optional<std::filesystem::path> onPath(const std::string& name, const std::string& p) {
     std::size_t k = 0;
     while (k <= p.size()) {
         std::size_t colon = p.find(':', k);
@@ -372,6 +369,11 @@ std::variant<Toolchains, Error> ResolveToolchains(const std::vector<ToolchainDef
 }
 
 std::variant<Config, std::string> HostConfig() {
+    const char* path = std::getenv("PATH");
+    return HostConfig(path ? path : "");
+}
+
+std::variant<Config, std::string> HostConfig(const std::string& path) {
     Config c;
     c.name = "host";
     c.host = true;
@@ -381,14 +383,14 @@ std::variant<Config, std::string> HostConfig() {
     c.exec_os = os;
     c.exec_arch = arch;
     std::string toolchain;
-    if (auto cc = onPath("cc")) {
+    if (auto cc = onPath("cc", path)) {
         std::error_code ec;
         auto real = std::filesystem::canonical(*cc, ec);
         std::string name = (ec ? *cc : real).filename().string();
         toolchain = name.find("clang") != std::string::npos ? "clang" : "gcc";
-    } else if (onPath("gcc")) {
+    } else if (onPath("gcc", path)) {
         toolchain = "gcc";
-    } else if (onPath("clang")) {
+    } else if (onPath("clang", path)) {
         toolchain = "clang";
     }
     if (toolchain.empty()) {

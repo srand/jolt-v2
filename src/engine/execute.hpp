@@ -229,12 +229,12 @@ public:
     // The build's Nix environment (DIST-005), if it has one: host programs,
     // system programs and system libraries that resolve inside its closure
     // are identified by store path name instead of content (DSL-015,
-    // DSL-018, CMAKE-001, PKGCONFIG-002). The client gives its own, and
-    // resolves through its own process's environment. A worker gives the
-    // one a job's description names with variables: host programs and the
-    // drivers of toolchains are then found through the environment's PATH,
-    // pkg-config modules through its PKG_CONFIG_PATH, and a Nix toolchain's
-    // variables are its own (CXX-005), instead of the worker process's.
+    // DSL-018, CMAKE-001, PKGCONFIG-002). With variables, as the client
+    // gives its own and a worker the one a job's description names, host
+    // programs and the drivers of toolchains are found through the
+    // environment's PATH, pkg-config modules through its PKG_CONFIG_PATH,
+    // and a Nix toolchain's variables are its own (CXX-005), instead of
+    // this process's (DIST-005).
     void SetNixEnvironment(std::shared_ptr<const ident::NixEnvironment> e, bool variables = false) {
         nix_ = std::move(e);
         nixVariables_ = variables;

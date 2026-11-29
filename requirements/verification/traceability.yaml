@@ -68,6 +68,8 @@ requirements:
     evidence:
       - kind: unit
         ref: tests/dsl/workspace_test.cpp#DSL011
+      - kind: acceptance
+        ref: tests/acceptance/nix_shell_test.cpp#NixShellTest.DSL011_S05_ANixShellOutsideTheWorkspaceIsAnError
       - kind: security
         ref: tests/acceptance/shared_cache_test.cpp#SharedCacheTest.SEC001_S04_AServerCertificateOutsideTheOsRootsAndTheWorkspaceCaIsRefused
   - id: DSL-017
@@ -1098,16 +1100,42 @@ requirements:
   # no-worker wait is 5 s in the cluster tests. S01's "worker whose own cmake
   # is another build" is shown by WorkerTest.DIST005_S01 (a host program
   # only the exported PATH has), as in-process workers share the client's
-  # PATH. Open questions:
-  # - "The variables the Nix shell sets or changes relative to the
-  #   environment it was started from" can't be computed: neither nix-shell
-  #   nor nix develop records that environment. The client exports, of its
-  #   environment, the variables whose values name a store path, NIX_* and
-  #   IN_NIX_SHELL, and PATH and PKG_CONFIG_PATH (which workers read from it,
-  #   DSL-015, PKGCONFIG-002), less DSL-016's list (ident::NixShellVariables).
-  #   A variable the user exported in the shell that names a store path is
-  #   thus exported too, and one the shell set without a store path (such
-  #   as name=nix-shell) isn't. Options: keep; or specify the rule this way.
+  # PATH.
+  #
+  # The Nix shell jolt.workspace names (rules 1 to 3, S13, S15 to S17): the
+  # client runs nix-instantiate, nix-shell and nix-store of its own PATH,
+  # with its environment alone, in the workspace root
+  # (ident::DiscoverNixEnvironment); the dump is a file per derivation path,
+  # <cache>/nix-shells/<hex BLAKE3 of nix-instantiate's output>, written to a
+  # temporary file and renamed. The client resolves through the
+  # environment's variables as a worker does (Executor::SetNixEnvironment
+  # with variables; the builtin configuration host and the Nix toolchain
+  # check use its PATH too). The tests inject the shell with the test
+  # program as nix-instantiate and nix-shell (tests/sandbox/helper.hpp),
+  # counting their calls (S16); the cluster tests' fake shell dumps the
+  # environment the tests run in. NixShellTest.DIST005_Integration... runs
+  # the machine's nix-shell on a shell of <nixpkgs> with hello, and skips
+  # when Nix can't build it. Readings:
+  # - Output that a shellHook prints before env -0's is left out: the first
+  #   entry starts at its last line that starts with NAME=. A first variable
+  #   whose value holds a line NAME=... would be cut there; nothing in
+  #   env -0's output tells the two apart.
+  # - The variables are all the others, as the rule says, including those
+  #   bash sets itself in nix-shell (PWD, OLDPWD, _) and nix-shell's
+  #   NIX_BUILD_TOP and TEMPDIR; PWD is the workspace root, where the
+  #   client runs nix-shell.
+  # - The first line of nix-shell's output is the first non-blank line of
+  #   its stderr (of its stdout if stderr is empty), as for nix-store; for a
+  #   shell that must be built first, that line can be Nix's "these
+  #   derivations will be built" rather than the error.
+  # - S17's "refers to a package that doesn't exist" fails at evaluation,
+  #   which nix-instantiate does before nix-shell runs: the error then names
+  #   nix-instantiate, its exit status and first line. The tests make
+  #   nix-shell fail (a shell that evaluates but can't be built), as S17's
+  #   Then says.
+  # - Only the root jolt.workspace's nix block counts; an included
+  #   workspace's (DSL-022) is checked as DSL-011 says and ignored.
+  # Open questions:
   # - Store paths that the variables name but the store doesn't hold (the
   #   shell's own output in NIX_LDFLAGS' -rpath) are left out of the
   #   closure, as CXX-005's discovery already does. Decided? (Not stated.)
@@ -1160,6 +1188,10 @@ requirements:
       - src/cli/worker.cpp
       - src/cli/inspect.cpp
       - src/dist/worker_config.cpp
+      - src/dsl/workspace.hpp
+      - src/dsl/workspace.cpp
+      - src/dsl/config.hpp
+      - src/dsl/config.cpp
     evidence:
       - kind: acceptance
         ref: tests/acceptance/cluster_test.cpp#ClusterTest.DIST005
@@ -1183,6 +1215,10 @@ requirements:
         ref: tests/dist/wire_test.cpp#WireDIST005
       - kind: unit
         ref: tests/ident/nix_test.cpp#DIST005
+      - kind: acceptance
+        ref: tests/acceptance/nix_shell_test.cpp#NixShellTest.DIST005
+      - kind: integration
+        ref: tests/acceptance/nix_shell_test.cpp#NixShellTest.DIST005_IntegrationARealNixShellIsDumpedKeptAndItsProgramsRun
   # DIST-006: dsl::EvaluateRequires (src/dsl/task.cpp) finds a task
   # instance's local value as it finds requires, over its parts (its class's
   # task block, its component's task blocks, its base task's statements) and

@@ -1,5 +1,6 @@
 #include "sandbox/helper.hpp"
 
+#include "ident/hash.hpp"
 #include "ident/run.hpp"
 
 #include <gopp/archive/tar.hpp>
@@ -271,12 +272,132 @@ int run(const std::vector<std::string>& a) {
 
 }  // namespace
 
+namespace {
+
+// The lines of a fake shell file, with those of the files it imports in
+// place of their import lines.
+std::vector<std::string> fakeShellLines(const fs::path& file, int depth = 0) {
+    std::vector<std::string> out;
+    std::ifstream in(file);
+    for (std::string line; std::getline(in, line);) {
+        if (line.starts_with("import ") && depth < 8) {
+            auto more = fakeShellLines(file.parent_path() / line.substr(7), depth + 1);
+            out.insert(out.end(), more.begin(), more.end());
+        } else {
+            out.push_back(line);
+        }
+    }
+    return out;
+}
+
+void logFakeCall(const fs::path& file, const std::string& program) { std::ofstream(file.string() + ".calls", std::ios::app) << program << "\n"; }
+
+std::vector<std::pair<std::string, std::string>> ownEnvironment() {
+    std::vector<std::pair<std::string, std::string>> env;
+    for (char** e = environ; e && *e; ++e) {
+        std::string kv = *e;
+        auto eq = kv.find('=');
+        if (eq != std::string::npos) env.emplace_back(kv.substr(0, eq), kv.substr(eq + 1));
+    }
+    std::sort(env.begin(), env.end());
+    return env;
+}
+
+// PATH without the directory the fake programs are in.
+std::string withoutDir(const std::string& path, const fs::path& dir) {
+    std::string out;
+    for (std::size_t a = 0; a <= path.size();) {
+        std::size_t c = path.find(':', a);
+        if (c == std::string::npos) c = path.size();
+        std::string part = path.substr(a, c - a);
+        std::error_code ec;
+        if (!part.empty() && !fs::equivalent(part, dir, ec)) out += (out.empty() ? "" : ":") + part;
+        a = c + 1;
+    }
+    return out;
+}
+
+// nix-instantiate <file>, faked (helper.hpp).
+int fakeNixInstantiate(int argc, char** argv) {
+    if (argc != 2) {
+        std::cerr << "fake nix-instantiate: expected one file\n";
+        return 2;
+    }
+    fs::path file = argv[1];
+    logFakeCall(file, "nix-instantiate");
+    if (!fs::is_regular_file(file)) {
+        std::cerr << "error: getting status of '" << file.string() << "': No such file or directory\n";
+        return 1;
+    }
+    std::string text;
+    for (const auto& line : fakeShellLines(file)) {
+        if (line.starts_with("fail-instantiate ")) {
+            std::cerr << "error: " << line.substr(17) << "\nsecond line\n";
+            return 1;
+        }
+        if (line == "inherit") {
+            // Its variables come from the environment it runs in, which is
+            // then part of the derivation.
+            for (const auto& [k, v] : ownEnvironment()) text += k + "=" + v + '\0';
+        }
+        text += line + "\n";
+    }
+    std::cerr << "warning: you did not specify '--add-root'; the result might be removed by the garbage collector\n";
+    std::cout << "/nix/store/" << ident::Hex(ident::HashBytes(text)).substr(0, 32) << "-fake-shell.drv\n";
+    return 0;
+}
+
+// nix-shell --pure <file> --run 'env -0', faked (helper.hpp).
+int fakeNixShell(int argc, char** argv) {
+    std::vector<std::string> a(argv + 1, argv + argc);
+    if (a.size() != 4 || a[0] != "--pure" || a[2] != "--run" || a[3] != "env -0") {
+        std::cerr << "fake nix-shell: expected --pure <file> --run 'env -0'\n";
+        return 2;
+    }
+    fs::path file = a[1];
+    logFakeCall(file, "nix-shell");
+    std::vector<std::pair<std::string, std::string>> vars;
+    // What nix-shell --pure keeps from the environment it is started from.
+    for (const auto& [k, v] : ownEnvironment()) {
+        for (const char* kept : {"HOME", "USER", "LOGNAME", "DISPLAY", "TERM", "NIX_SHELL_PRESERVE_PROMPT", "TZ", "PAGER", "NIX_BUILD_SHELL"}) {
+            if (k == kept) vars.emplace_back(k, v);
+        }
+    }
+    vars.emplace_back("IN_NIX_SHELL", "pure");
+    vars.emplace_back("SHLVL", "1");
+    std::string before;
+    for (const auto& line : fakeShellLines(file)) {
+        if (line.starts_with("fail ")) {
+            std::cerr << "error: " << line.substr(5) << "\nsecond line\n";
+            return 1;
+        }
+        if (line.starts_with("echo ")) {
+            before += line.substr(5) + "\n";  // a shellHook's output
+        } else if (line == "inherit") {
+            fs::path self = fs::absolute(argv[0]).parent_path();
+            for (auto [k, v] : ownEnvironment()) {
+                if (k == "PATH") v = withoutDir(v, self);
+                vars.emplace_back(k, v);
+            }
+        } else if (auto eq = line.find('='); eq != std::string::npos && eq > 0 && !line.starts_with("#")) {
+            vars.emplace_back(line.substr(0, eq), line.substr(eq + 1));
+        }
+    }
+    std::cout << before;
+    for (const auto& [k, v] : vars) std::cout << k << "=" << v << '\0';
+    return 0;
+}
+
+}  // namespace
+
 std::optional<int> HelperMain(int argc, char** argv) {
     // As "nix-store": one that fails, for DIST-005's error (S13).
     if (argc >= 1 && fs::path(argv[0]).filename() == "nix-store") {
         std::cerr << "error: fake nix-store failure\nsecond line\n";
         return 3;
     }
+    if (argc >= 1 && fs::path(argv[0]).filename() == "nix-instantiate") return fakeNixInstantiate(argc, argv);
+    if (argc >= 1 && fs::path(argv[0]).filename() == "nix-shell") return fakeNixShell(argc, argv);
     if (argc < 2 || std::strcmp(argv[1], helperArg) != 0) return std::nullopt;
     std::vector<std::string> a(argv + 2, argv + argc);
     int code = run(a);
@@ -334,6 +455,41 @@ fs::path HelperOnPath() {
         });
     });
     return dir;
+}
+
+fs::path FakeNixPrograms(const fs::path& dir) {
+    std::error_code ec;
+    fs::create_directories(dir, ec);
+    for (const char* p : {"nix-instantiate", "nix-shell"}) {
+        fs::remove(dir / p, ec);
+        fs::create_symlink(HelperProgram(), dir / p, ec);
+    }
+    return dir;
+}
+
+std::vector<std::pair<std::string, std::string>> EnvironmentWithPath(const fs::path& dir) {
+    std::vector<std::pair<std::string, std::string>> env;
+    bool found = false;
+    for (char** e = environ; e && *e; ++e) {
+        std::string kv = *e;
+        auto eq = kv.find('=');
+        if (eq == std::string::npos) continue;
+        std::string k = kv.substr(0, eq), v = kv.substr(eq + 1);
+        if (k == "PATH") {
+            v = dir.string() + (v.empty() ? "" : ":" + v);
+            found = true;
+        }
+        env.emplace_back(k, v);
+    }
+    if (!found) env.emplace_back("PATH", dir.string());
+    return env;
+}
+
+std::vector<std::string> FakeNixCalls(const fs::path& file) {
+    std::vector<std::string> out;
+    std::ifstream in(file.string() + ".calls");
+    for (std::string line; std::getline(in, line);) out.push_back(line);
+    return out;
 }
 
 }  // namespace jolt::testing

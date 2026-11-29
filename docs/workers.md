@@ -123,7 +123,7 @@ workers the network access such jobs need.
 ## Nix
 
 A worker with a store at `/nix/store` and `nix-store` on its `PATH` has Nix,
-and takes the jobs of builds whose clients run in a Nix shell (see
+and takes the jobs of builds whose `jolt.workspace` names a Nix shell (see
 [Building in a Nix shell](remote-builds.md#building-in-a-nix-shell)). The
 first time it gets a job of such an environment, it realises the store
 paths of the environment's closure that its store doesn't hold, with

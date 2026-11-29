@@ -931,16 +931,17 @@ TEST_F(WorkerTest, DIST005_S01_AWorkerResolvesHostProgramsThroughTheExportedPath
     const char* path = std::getenv("PATH");
     auto sh = jolt::ident::FindOnPath("sh", path ? path : "");
     std::error_code ec;
-    if (!std::getenv("IN_NIX_SHELL") || !sh || !fs::canonical(*sh, ec).string().starts_with("/nix/store/") || !jolt::testing::OnPath("nix-store")) {
+    if (!sh || !fs::canonical(*sh, ec).string().starts_with("/nix/store/") || !jolt::testing::OnPath("nix-store")) {
         GTEST_SKIP() << "the test program doesn't run in a Nix shell with sh from it";
     }
     fs::path bin = base / "env-bin";
     fs::create_directories(bin);
     fs::create_symlink(*sh, bin / "nixsh");
     ASSERT_FALSE(jolt::testing::OnPath("nixsh"));
-    auto found = jolt::ident::DiscoverNixEnvironment({{"IN_NIX_SHELL", "impure"}, {"PATH", bin.string() + ":" + (path ? path : "")}}, "linux", "amd64");
-    ASSERT_TRUE(std::holds_alternative<std::optional<jolt::ident::NixEnvironment>>(found)) << std::get<std::string>(found);
-    nix = std::make_shared<const jolt::ident::NixEnvironment>(*std::get<std::optional<jolt::ident::NixEnvironment>>(found));
+    jolt::ident::EnvVars client = {{"PATH", path ? path : ""}};
+    auto found = jolt::ident::NixEnvironmentOf({{"PATH", bin.string() + ":" + (path ? path : "")}}, client, "linux", "amd64");
+    ASSERT_TRUE(std::holds_alternative<jolt::ident::NixEnvironment>(found)) << std::get<std::string>(found);
+    nix = std::make_shared<const jolt::ident::NixEnvironment>(std::get<jolt::ident::NixEnvironment>(found));
     hosts = {"nixsh"};
 
     identify();
@@ -977,16 +978,17 @@ TEST_F(WorkerTest, DIST005_S14_AFlaggedJobWhoseIdentityIsntTheEnvironmentsNixToo
     const char* path = std::getenv("PATH");
     auto sh = jolt::ident::FindOnPath("sh", path ? path : "");
     std::error_code ec;
-    if (!std::getenv("IN_NIX_SHELL") || !sh || !fs::canonical(*sh, ec).string().starts_with("/nix/store/") || !jolt::testing::OnPath("nix-store") ||
+    if (!sh || !fs::canonical(*sh, ec).string().starts_with("/nix/store/") || !jolt::testing::OnPath("nix-store") ||
         !fs::canonical(gcc, ec).string().starts_with("/nix/store/")) {
         GTEST_SKIP() << "the test program doesn't run in a Nix shell with sh and gcc from it";
     }
     fs::path bin = base / "env-bin";
     fs::create_directories(bin);
     fs::create_symlink(*sh, bin / "nixsh");
-    auto found = jolt::ident::DiscoverNixEnvironment({{"IN_NIX_SHELL", "impure"}, {"PATH", bin.string() + ":" + (path ? path : "")}}, "linux", "amd64");
-    ASSERT_TRUE(std::holds_alternative<std::optional<jolt::ident::NixEnvironment>>(found)) << std::get<std::string>(found);
-    nix = std::make_shared<const jolt::ident::NixEnvironment>(*std::get<std::optional<jolt::ident::NixEnvironment>>(found));
+    jolt::ident::EnvVars client = {{"PATH", path ? path : ""}};
+    auto found = jolt::ident::NixEnvironmentOf({{"PATH", bin.string() + ":" + (path ? path : "")}}, client, "linux", "amd64");
+    ASSERT_TRUE(std::holds_alternative<jolt::ident::NixEnvironment>(found)) << std::get<std::string>(found);
+    nix = std::make_shared<const jolt::ident::NixEnvironment>(std::get<jolt::ident::NixEnvironment>(found));
     hosts = {"nixsh"};
     identify();
     startScheduler();
@@ -1101,10 +1103,10 @@ TEST_F(WorkerTest, DIST005_S02_AWorkerRealisesTheEnvironmentFromARealNixBinaryCa
     fs::path bin = base / "env-bin";
     fs::create_directories(bin);
     fs::create_symlink(*sh, bin / "nixsh");
-    auto found = jolt::ident::DiscoverNixEnvironment(
-        {{"IN_NIX_SHELL", "impure"}, {"PATH", bin.string() + ":" + (path ? path : "")}, {"JOLT_TEST_PAYLOAD", payload}}, "linux", "amd64");
-    ASSERT_TRUE(std::holds_alternative<std::optional<jolt::ident::NixEnvironment>>(found)) << std::get<std::string>(found);
-    nix = std::make_shared<const jolt::ident::NixEnvironment>(*std::get<std::optional<jolt::ident::NixEnvironment>>(found));
+    jolt::ident::EnvVars client = {{"PATH", path ? path : ""}};
+    auto found = jolt::ident::NixEnvironmentOf({{"JOLT_TEST_PAYLOAD", payload}, {"PATH", bin.string() + ":" + (path ? path : "")}}, client, "linux", "amd64");
+    ASSERT_TRUE(std::holds_alternative<jolt::ident::NixEnvironment>(found)) << std::get<std::string>(found);
+    nix = std::make_shared<const jolt::ident::NixEnvironment>(std::get<jolt::ident::NixEnvironment>(found));
     ASSERT_TRUE(nix->Holds(payloadName));
     hosts = {"nixsh"};
 

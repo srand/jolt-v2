@@ -72,18 +72,47 @@ jolt build --remote --priority 5 app   # CI: a ci token allows up to 10
 
 ## Building in a Nix shell
 
-When you run `jolt build` inside `nix-shell` or `nix develop` (the shell sets
-`IN_NIX_SHELL`), the build has a *Nix environment*: the shell's variables
-and the closure of the store paths they name, as `nix-store --query
---requisites` reports it. There is nothing to configure.
+When `jolt.workspace` names a Nix shell, the build has a *Nix environment*:
 
-- **`nix-store` must work.** If `IN_NIX_SHELL` is set but `nix-store` isn't
-  on your `PATH`, or fails to report the closure, the build fails before it
-  starts, local or remote, with exit code 2 and an error naming
-  `nix-store` and why: `wasn't found on PATH`, or its exit status and the
-  first line of its output, such as `exited with status 1: error: cannot
-  connect to socket ...`. Jolt never falls back to a build without the Nix
-  environment, whose fingerprints would differ.
+```
+workspace {
+  nix { shell = "shell.nix" }
+}
+```
+
+The file is relative to the workspace root and must lie inside it. Jolt
+runs `nix-shell --pure shell.nix --run 'env -0'` and keeps the variables it
+prints, without those `nix-shell --pure` keeps from your environment (`HOME`,
+`USER`, `LOGNAME`, `DISPLAY`, `TERM`, `IN_NIX_SHELL`,
+`NIX_SHELL_PRESERVE_PROMPT`, `TZ`, `PAGER`, `NIX_BUILD_SHELL`, `SHLVL`) and
+those the sandbox sets itself (`HOME`, `TMPDIR`, `LANG` and the like). The
+environment is those variables and the closure of the store paths they
+name, as `nix-store --query --requisites` reports it.
+
+It doesn't matter whether you run `jolt build` inside `nix-shell` or
+`nix develop` or from a plain terminal: `IN_NIX_SHELL` no longer decides
+anything, and without the setting the build has no Nix environment. Host
+programs, system programs, system libraries and the toolchain resolve
+through the environment's `PATH`, `PKG_CONFIG_PATH` and `NIX_*` variables,
+on your machine as on a worker, so a local and a remote build of the same
+commit use the same files.
+
+- **The dump is cached.** Jolt keeps the variables in the local cache
+  directory (`nix-shells/` in it), under the derivation path
+  `nix-instantiate shell.nix` prints, and runs only `nix-instantiate` while
+  that path is the same. Editing the shell file or a file it imports, the
+  nixpkgs pin or the `shellHook` changes the path, and the next build runs
+  `nix-shell` again. A `shellHook` whose output depends on anything but the
+  derivation is dumped once per derivation path.
+- **Nix must work.** `nix-instantiate`, `nix-shell` and `nix-store` come
+  from your `PATH` and run with your environment. If the shell file doesn't
+  exist, one of them isn't on your `PATH`, or one of them fails (the shell
+  can't be built, `nix-store` can't report the closure), the build fails
+  before it starts, local or remote, with exit code 2 and an error naming
+  the file or the program and why: `wasn't found on PATH`, or its exit
+  status and the first line of its output, such as `nix-shell exited with
+  status 1: error: undefined variable 'nonexistent'`. Jolt never falls back
+  to a build without the Nix environment, whose fingerprints would differ.
 
 - **Programs and libraries from the shell are identified by store path.** A
   host program such as `cmake`, a system program such as `/bin/sh`, or a
@@ -118,13 +147,9 @@ and the closure of the store paths they name, as `nix-store --query
   scheduler's no-worker wait (60 s by default), naming the platform, the
   Nix environment and the store path that couldn't be realised.
 
-The variables exported are those that name a store path, Nix's own
-(`NIX_*`, `IN_NIX_SHELL`), and `PATH` and `PKG_CONFIG_PATH`, without those the
-sandbox sets itself (`HOME`, `TMPDIR`, `LANG` and the like).
-
-Outside a Nix shell, and on Windows, a remote build works as before: your
-machine's files identify host programs and system libraries, so jobs that
-use them run only on workers whose files are the same.
+Without `nix { shell = ... }`, and on Windows, a remote build works as
+before: your machine's files identify host programs and system libraries,
+so jobs that use them run only on workers whose files are the same.
 
 ## Losing the connection
 

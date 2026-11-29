@@ -26,6 +26,9 @@ struct WorkspaceSettings {
     std::optional<std::string> cache_url;       // https only
     std::optional<std::string> scheduler_url;   // https only
     std::vector<IncludeEntry> include;          // included workspaces (DSL-022)
+    // nix { shell = "<file>" }: the workspace-relative Nix shell of the
+    // build's Nix environment (DSL-011, DIST-005).
+    std::optional<std::string> nix_shell;
 };
 
 // Reads the settings of the single workspace block of a parsed

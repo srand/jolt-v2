@@ -34,9 +34,20 @@ the file.
 | `cache { url = ... }` | block | The address of the shared cache. Must be `https://`. |
 | `scheduler { url = ... }` | block | The address of the build cluster's scheduler. Must be `https://`. |
 | `ca` | string | A PEM file, relative to the workspace root, with certificates to trust in addition to the OS's root certificates. |
+| `nix { shell = ... }` | block | The Nix shell of the build's Nix environment, a file relative to the workspace root, such as `shell.nix`. See [Building in a Nix shell](../remote-builds.md#building-in-a-nix-shell). |
 
 A `url` that isn't `https://` is an error: Jolt never talks to a cache or
 scheduler in clear text. A `url` without a port means port 443.
+
+With `nix { shell = "shell.nix" }`, every build has a Nix environment,
+whether or not you run `jolt` inside `nix-shell`: Jolt dumps the shell with
+`nix-shell --pure shell.nix --run 'env -0'`, keeps the dump in the local
+cache under the shell's derivation path, and resolves host programs,
+system libraries and the toolchain through the shell's variables. A `nix`
+block without `shell`, or a `shell` that is absolute or points outside the
+workspace root, is an error naming the setting `nix.shell` and its line.
+Only the `jolt.workspace` at the root of the build counts; an included
+workspace's `nix` block is checked but has no effect.
 
 With `cache { url = ... }`, `jolt build` looks up, downloads and uploads
 artifacts in that shared cache, over TLS 1.3, verifying its certificate

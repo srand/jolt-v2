@@ -99,14 +99,6 @@ std::size_t count(std::string_view s, std::string_view part) {
     return n;
 }
 
-// This process's environment, without IN_NIX_SHELL: a client that doesn't
-// run in a Nix shell (DIST-005).
-std::vector<std::pair<std::string, std::string>> withoutNixShell() {
-    auto env = jolt::ident::ProcessEnvironment();
-    std::erase_if(env, [](const auto& kv) { return kv.first == "IN_NIX_SHELL"; });
-    return env;
-}
-
 // A worker started with cli::Worker (jolt worker).
 struct RunningWorker {
     std::string id;
@@ -170,6 +162,12 @@ protected:
     gopp::ptr<gopp::httptest::Server> server;
     // The client's environment (DIST-005); this process's if unset.
     std::optional<std::vector<std::pair<std::string, std::string>>> clientEnv;
+    // jolt.workspace names the Nix shell shell.nix (DIST-005), which the
+    // fake nix-shell of the test program dumps as the environment this
+    // process runs in: the Nix shell of the tests (tests/sandbox/helper.hpp).
+    // Unless the test gives clientEnv, the client finds the fake Nix
+    // programs first on PATH, and the machine's nix-store after them.
+    bool nixShell = false;
     // The scheduler's limit on returns to ready (ENGINE-003).
     int maxReturns = 3;
     // The client's token with --remote; the ci token if unset.
@@ -286,6 +284,10 @@ protected:
             w += "  cache { url = \"" + cache->Url() + "\" }\n";
             w += "  scheduler { url = \"https://" + schedulerAddr + "\" }\n";
         }
+        if (nixShell) {
+            w += "  nix { shell = \"shell.nix\" }\n";
+            write("shell.nix", "inherit\n");
+        }
         w += "}\nconfig linux-amd64-gcc {\n  os        = \"linux\"\n  arch      = \"amd64\"\n  toolchain = \"gcc\"\n}\n" + extraConfigs;
         write("jolt.workspace", w);
     }
@@ -306,6 +308,7 @@ protected:
         o.remote_timeout = 5000ms;
         if (server) o.http.transport = server->Client().Transport;
         if (clientEnv) o.environment = *clientEnv;
+        else if (nixShell) o.environment = jolt::testing::EnvironmentWithPath(jolt::testing::FakeNixPrograms(base / "fake-nix"));
         auto res = RunSession(o);
         if (const char* dd = std::getenv("JOLT_TEST_DIFF")) {
             fs::path d = fs::path(dd) / ::testing::UnitTest::GetInstance()->current_test_info()->name();
@@ -761,8 +764,10 @@ TEST_F(ClusterTest, PKGCONFIG002_ACompileAndLinkWithAPkgConfigSyslib) {
 // ---- DIST-005: the build's Nix environment
 //
 // These tests run where the test program runs: in the Nix shell of
-// shell.nix (IN_NIX_SHELL), with /nix/store and nix-store, so the client's
-// build has a Nix environment and the workers, in this process, have Nix.
+// shell.nix, with /nix/store and nix-store. Their jolt.workspace names a
+// Nix shell, which the fake nix-shell dumps as this process's environment
+// (nixShell), so the client's build has a Nix environment, and the
+// workers, in this process, have Nix.
 // Workers given a jolt::testing::FakeNixStore realise from a binary cache
 // the test controls (the store paths are already in this machine's store,
 // so their jobs run); the others use the machine's store through nix-store,
@@ -775,7 +780,7 @@ namespace {
 // in a Nix shell with Nix.
 std::optional<std::string> nixShellSh() {
     std::error_code ec;
-    if (!std::getenv("IN_NIX_SHELL") || !fs::is_directory("/nix/store", ec) || !jolt::testing::OnPath("nix-store")) return std::nullopt;
+    if (!fs::is_directory("/nix/store", ec) || !jolt::testing::OnPath("nix-store")) return std::nullopt;
     auto sh = jolt::testing::OnPath("sh");
     if (!sh) return std::nullopt;
     std::string real = fs::canonical(*sh, ec).string();
@@ -788,6 +793,7 @@ std::optional<std::string> nixShellSh() {
 #define REQUIRE_NIX_SHELL()                                                                         \
     auto shStorePath = nixShellSh();                                                                \
     if (!shStorePath) GTEST_SKIP() << "the test program doesn't run in a Nix shell with sh from it"; \
+    nixShell = true;                                                                                \
     (void)shStorePath
 
 TEST_F(ClusterTest, DIST005_S01_AJobThatUsesHostProgramsRunsOnAWorkerWithoutAFingerprintMismatch) {
@@ -980,11 +986,12 @@ TEST_F(ClusterTest, DIST005_S12_ANixToolchainsIdentityComesFromTheExportedEnviro
 }
 
 TEST_F(ClusterTest, DIST005_S13_ANixShellWithoutAWorkingNixStoreFailsTheBuildBeforeItStarts) {
-    // The user's shell has IN_NIX_SHELL set and no nix-store on its PATH.
+    // jolt.workspace names the Nix shell "shell.nix" and the client's PATH
+    // has no nix-store: only nix-instantiate and nix-shell.
+    nixShell = true;
     auto env = jolt::ident::ProcessEnvironment();
-    std::erase_if(env, [](const auto& kv) { return kv.first == "IN_NIX_SHELL" || kv.first == "PATH"; });
-    env.emplace_back("IN_NIX_SHELL", "impure");
-    env.emplace_back("PATH", (base / "no-nix-store").string());
+    std::erase_if(env, [](const auto& kv) { return kv.first == "PATH"; });
+    env.emplace_back("PATH", jolt::testing::FakeNixPrograms(base / "no-nix-store").string());
     clientEnv = env;
     startWorker("w1", WorkerSetup{.has_nix = true, .nix_store = nullptr});
     write("build/rules/test.rules", plainRules);
@@ -1041,10 +1048,10 @@ TEST_F(ClusterTest, DIST005_S14_AJobsDescriptionSaysItsToolchainIsTheEnvironment
 
 TEST_F(ClusterTest, DIST005_ADeploymentWithoutNixKeepsTodaysBehaviour) {
     REQUIRE_NIX_SHELL();
-    // A client that doesn't run in a Nix shell: its build has no Nix
-    // environment, sh is identified by its contents as DIST-001 says, and
-    // a worker without Nix runs the jobs.
-    clientEnv = withoutNixShell();
+    // A jolt.workspace that names no Nix shell, though the client runs in
+    // one: its build has no Nix environment, sh is identified by its
+    // contents as DIST-001 says, and a worker without Nix runs the jobs.
+    nixShell = false;
     startWorker("w1", WorkerSetup{.has_nix = false, .nix_store = nullptr});
     write("build/rules/test.rules", plainRules);
     write("gen/in.txt", "a\nb\n");

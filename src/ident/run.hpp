@@ -14,6 +14,7 @@ namespace jolt::ident {
 struct OutputOptions {
     std::filesystem::path dir;  // its working directory; this process's if empty
     std::vector<std::pair<std::string, std::string>> env;  // set in addition to this process's environment
+    bool only_env = false;      // its environment is env alone, not this process's with env
     bool with_stderr = true;    // stderr goes to the output too; otherwise to /dev/null
     std::vector<std::string> unset;  // removed from the environment it gets
     std::string* failed_output = nullptr;  // if it exits with anything but 0: what it printed

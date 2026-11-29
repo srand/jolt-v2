@@ -107,3 +107,62 @@ TEST(DSL022, PathsOfAnIncludedJoltWorkspaceAreRelativeToItsRoot) {
     EXPECT_EQ(std::get<WorkspaceSettings>(r).exclude, std::vector<std::string>{"third_party/lib/tests"});
     EXPECT_EQ(std::get<WorkspaceSettings>(r).rules, "third_party/lib/rules");
 }
+
+// ---- nix { shell = "<file>" } (DSL-011, DIST-005)
+
+TEST(DSL011, TheNixShellIsAWorkspacePath) {
+    auto r = load("workspace {\n  nix { shell = \"nix/shell.nix\" }\n}\n");
+    ASSERT_TRUE(std::holds_alternative<WorkspaceSettings>(r)) << std::get<Error>(r).String();
+    EXPECT_EQ(std::get<WorkspaceSettings>(r).nix_shell, "nix/shell.nix");
+    auto normal = load("workspace {\n  nix { shell = \"./nix/../shell.nix\" }\n}\n");
+    ASSERT_TRUE(std::holds_alternative<WorkspaceSettings>(normal)) << std::get<Error>(normal).String();
+    EXPECT_EQ(std::get<WorkspaceSettings>(normal).nix_shell, "shell.nix");
+}
+
+TEST(DSL011, WithoutANixBlockThereIsNoNixShell) {
+    auto r = load(example);
+    ASSERT_TRUE(std::holds_alternative<WorkspaceSettings>(r));
+    EXPECT_FALSE(std::get<WorkspaceSettings>(r).nix_shell);
+}
+
+TEST(DSL011, S05_ANixShellOutsideTheWorkspaceIsAnErrorNamingTheSettingAndItsLocation) {
+    auto e = err("workspace {\n  default_config = linux-amd64-gcc\n  rules          = \"rules\"\n  nix { shell = \"../shell.nix\" }\n}\n");
+    EXPECT_EQ(e.path, "jolt.workspace");
+    EXPECT_EQ(e.pos.line, 4);
+    EXPECT_NE(e.message.find("nix.shell"), std::string::npos) << e.message;
+    EXPECT_NE(e.message.find("outside the workspace root"), std::string::npos) << e.message;
+    EXPECT_NE(e.String().find("jolt.workspace:4:"), std::string::npos) << e.String();
+}
+
+TEST(DSL011, AnAbsoluteNixShellIsAnErrorNamingTheSetting) {
+    auto e = err("workspace {\n  nix { shell = \"/etc/shell.nix\" }\n}\n");
+    EXPECT_EQ(e.pos.line, 2);
+    EXPECT_NE(e.message.find("nix.shell"), std::string::npos) << e.message;
+    EXPECT_NE(e.message.find("absolute"), std::string::npos) << e.message;
+}
+
+TEST(DSL011, ANixBlockWithoutShellIsAnErrorNamingTheSetting) {
+    auto e = err("workspace {\n  rules = \"rules\"\n  nix {\n  }\n}\n");
+    EXPECT_EQ(e.pos.line, 3);
+    EXPECT_NE(e.message.find("nix.shell"), std::string::npos) << e.message;
+    EXPECT_NE(e.message.find("missing"), std::string::npos) << e.message;
+}
+
+TEST(DSL011, ANixBlockHoldsOnlyShell) {
+    auto e = err("workspace {\n  nix {\n    shell = \"shell.nix\"\n    pure = \"yes\"\n  }\n}\n");
+    EXPECT_EQ(e.pos.line, 4);
+    EXPECT_NE(e.message.find("shell"), std::string::npos) << e.message;
+    auto twice = err("workspace {\n  nix { shell = \"a.nix\" }\n  nix { shell = \"b.nix\" }\n}\n");
+    EXPECT_EQ(twice.pos.line, 3);
+}
+
+TEST(DSL011, ANixShellInAnIncludedWorkspaceIsRelativeToTheIncludingRoot) {
+    auto r = Parse(SourceFile{"third_party/lib/jolt.workspace", "workspace {\n  nix { shell = \"shell.nix\" }\n}\n", FileKind::workspace});
+    ASSERT_FALSE(r.error);
+    auto s = LoadWorkspaceSettings(*r.file);
+    ASSERT_TRUE(std::holds_alternative<WorkspaceSettings>(s));
+    EXPECT_EQ(std::get<WorkspaceSettings>(s).nix_shell, "third_party/lib/shell.nix");
+    auto out = Parse(SourceFile{"third_party/lib/jolt.workspace", "workspace {\n  nix { shell = \"../shell.nix\" }\n}\n", FileKind::workspace});
+    ASSERT_FALSE(out.error);
+    EXPECT_TRUE(std::holds_alternative<Error>(LoadWorkspaceSettings(*out.file)));
+}

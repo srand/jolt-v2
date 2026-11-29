@@ -89,7 +89,9 @@ std::variant<std::map<std::string, Config>, Error> LoadConfigs(const File& works
 
 // The builtin configuration host: the client machine's OS and architecture,
 // and its toolchain (DSL-005). On an error, a message saying that no
-// toolchain was found.
+// toolchain was found. The toolchain is found on this process's PATH, or on
+// path, the PATH of the build's Nix environment (DIST-005).
 std::variant<Config, std::string> HostConfig();
+std::variant<Config, std::string> HostConfig(const std::string& path);
 
 }  // namespace jolt::dsl

@@ -413,18 +413,26 @@ public:
         if (inspect_) executor_->KeepIndexUnchanged();  // ENGINE-009
         if (opts_.jobs) executor_->SetBuildCpus(*opts_.jobs);  // -j (ENGINE-005)
         executor_->SetHttp(opts_.http);                   // DOWNLOAD-001
-        // The build's Nix environment, in a Nix shell (DIST-005); jolt list
-        // computes no fingerprints and needs none.
-        if (!list_) {
-            auto nix = ident::DiscoverNixEnvironment(opts_.environment ? *opts_.environment : ident::ProcessEnvironment(), machineOs(), machineArch());
-            // Without a working nix-store the build fails before it starts,
-            // local or remote: it never runs without its Nix environment
-            // (DIST-005; exit code 2, ENGINE-003).
+        // The build's Nix environment, from the Nix shell jolt.workspace
+        // names (DIST-005); jolt list computes no fingerprints and needs
+        // none.
+        if (!list_ && settings_.nix_shell) {
+            ident::NixShell shell;
+            shell.root = root_;
+            shell.file = *settings_.nix_shell;
+            shell.client = opts_.environment ? *opts_.environment : ident::ProcessEnvironment();
+            shell.cache_dir = cache_->Dir();
+            shell.os = machineOs();
+            shell.arch = machineArch();
+            auto nix = ident::DiscoverNixEnvironment(shell);
+            // Without it the build fails before it starts, local or remote:
+            // it never runs without its Nix environment (DIST-005; exit code
+            // 2, ENGINE-003).
             if (auto* e = std::get_if<std::string>(&nix)) return early(2, *e);
-            if (auto& n = std::get<std::optional<ident::NixEnvironment>>(nix)) {
-                nix_ = std::make_shared<const ident::NixEnvironment>(std::move(*n));
-                executor_->SetNixEnvironment(nix_);
-            }
+            nix_ = std::make_shared<const ident::NixEnvironment>(std::move(std::get<ident::NixEnvironment>(nix)));
+            // Host programs, system libraries and the toolchain resolve
+            // through its variables, as on a worker (DIST-005).
+            executor_->SetNixEnvironment(nix_, true);
         }
         if (opts_.logs && !inspect_ && !list_) openLog();
         if (!inspect_ && !list_ && opts_.run_jobs && settings_.cache_url) openSharedCache();
@@ -637,7 +645,7 @@ private:
     // ca it uses, its toolchain requests, and the trees of the artifacts its
     // cluster jobs read, by fingerprint (DIST-003).
     std::unique_ptr<dist::RemoteBuild> remote_;
-    // The build's Nix environment, when the client runs in a Nix shell
+    // The build's Nix environment, when jolt.workspace names a Nix shell
     // (DIST-005).
     std::shared_ptr<const ident::NixEnvironment> nix_;
     std::string remoteToken_, remoteCa_;
@@ -1041,14 +1049,14 @@ private:
 
     // Whether a configuration's toolchain of kind and version is a Nix
     // toolchain of the build's Nix environment: its C++ driver, found on
-    // the client's PATH, is in /nix/store (CXX-005, DIST-005).
+    // the environment's PATH, is in /nix/store (CXX-005, DIST-005).
     bool nixToolchain(const dsl::Toolchain& t) const {
         if (!nix_ || (t.kind != "gcc" && t.kind != "clang")) return false;
-        const char* path = std::getenv("PATH");  // the client resolves through its own PATH (DSL-015)
+        std::string path = nix_->Variable("PATH").value_or("");
         for (const auto& driver : CxxDriverCandidates(t)) {
             std::error_code ec;
             std::optional<fs::path> exe;
-            if (driver.find('/') == std::string::npos) exe = ident::FindOnPath(driver, path ? path : "");
+            if (driver.find('/') == std::string::npos) exe = ident::FindOnPath(driver, path);
             else if (fs::is_regular_file(driver, ec)) exe = fs::path(driver);
             if (exe) return ident::InNixStore(fs::absolute(*exe, ec).lexically_normal());
         }
@@ -1751,7 +1759,9 @@ private:
         if (auto it = derived_.find(n); it != derived_.end()) return &it->second;
         if (n == "host") {
             if (!host_) {
-                auto h = dsl::HostConfig();
+                // In a build that has a Nix environment, its PATH finds the
+                // toolchain (DIST-005).
+                auto h = nix_ ? dsl::HostConfig(nix_->Variable("PATH").value_or("")) : dsl::HostConfig();
                 if (auto* e = std::get_if<std::string>(&h)) return *e;
                 host_ = std::get<dsl::Config>(h);
                 notes_.push_back(std::format("the builtin configuration host uses {} for {}/{}", host_->attrs["toolchain"].Plain(),

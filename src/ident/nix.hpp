@@ -56,14 +56,26 @@ struct NixEnvironment {
 // NUMBER_OF_PROCESSORS), which a Nix environment doesn't export.
 bool SandboxVariable(std::string_view name);
 
-// The variables of a Nix shell's environment that a Nix environment holds,
-// sorted: those whose values name a store path, Nix's own (NIX_*,
-// IN_NIX_SHELL), and PATH and PKG_CONFIG_PATH, which workers read from it
-// (DSL-015, PKGCONFIG-002), without the sandbox's variables. A process
-// doesn't know the environment its Nix shell was started from, so this
-// stands for "the variables the Nix shell sets or changes" of DIST-005
-// (an open question of DIST-005's traceability).
-EnvVars NixShellVariables(const EnvVars& env);
+// Whether a variable is one nix-shell --pure keeps from the environment it
+// is started from (HOME, USER, LOGNAME, DISPLAY, TERM, IN_NIX_SHELL,
+// NIX_SHELL_PRESERVE_PROMPT, TZ, PAGER, NIX_BUILD_SHELL and SHLVL), which a
+// Nix environment doesn't hold (DIST-005).
+bool PureShellVariable(std::string_view name);
+
+// The variables of env -0's output: NAME=value entries, each ended by a
+// NUL. Output before the first entry, such as what a shellHook prints, is
+// left out: the first entry starts at its last line that starts with a
+// name and =. An entry without = is left out.
+EnvVars ParseNulEnvironment(std::string_view text);
+
+// Variables as env -0 prints them.
+std::string FormatNulEnvironment(const EnvVars& env);
+
+// The variables of a Nix environment, from what nix-shell --pure <file>
+// --run 'env -0' printed: all of them except those nix-shell --pure keeps
+// from the client's environment (PureShellVariable) and those the sandbox
+// sets (SandboxVariable), sorted by name (DIST-005).
+EnvVars NixShellVariables(const EnvVars& dumped);
 
 // The BLAKE3 digest of the sorted store path names and the sorted variables
 // (contracts/scheduler.proto NixEnvironment.identity).
@@ -74,14 +86,40 @@ Digest NixEnvironmentIdentity(const NixEnvironment& e);
 // "was killed by signal 9", and so on (DIST-005).
 std::string ExitReason(int wait_status, std::string_view output);
 
-// The build's Nix environment, from the client's environment env: nothing
-// without IN_NIX_SHELL; its closure from nix-store --query --requisites and
-// each store path's NAR size from nix-store --query --size, with the
-// nix-store of env's PATH. Computed once per process for the same
-// environment. An error, which fails the build (DIST-005), names nix-store
-// and the reason: not found on PATH, or its exit status and first line of
-// output.
-std::variant<std::optional<NixEnvironment>, std::string> DiscoverNixEnvironment(const EnvVars& env, const std::string& os, const std::string& arch);
+// A Nix environment of variables (NixShellVariables): its closure from
+// nix-store --query --requisites and each store path's NAR size from
+// nix-store --query --size, with the nix-store of the client's PATH
+// (client, its environment). Computed once per process for the same
+// variables. An error names what (such as "the Nix shell \"shell.nix\""),
+// nix-store and the reason: not found on PATH, or its exit status and
+// first line of output (DIST-005).
+std::variant<NixEnvironment, std::string> NixEnvironmentOf(EnvVars variables, const EnvVars& client, const std::string& os,
+                                                           const std::string& arch, const std::string& what = "the build's Nix environment");
+
+// The Nix shell that jolt.workspace names (DSL-011, DIST-005).
+struct NixShell {
+    std::filesystem::path root;       // the workspace root
+    std::string file;                 // relative to root, as nix { shell = ... } names it
+    EnvVars client;                   // the client's environment: its PATH finds the Nix programs, which run with it
+    std::filesystem::path cache_dir;  // the local cache directory (CACHE-001)
+    std::string os, arch;             // the client's platform
+};
+
+// The file of the local cache directory that keeps the variables dumped
+// for a derivation path: <cache>/nix-shells/<hex BLAKE3 of the path>.
+std::filesystem::path NixShellDumpFile(const std::filesystem::path& cache_dir, const std::string& derivation);
+
+// The build's Nix environment, from the Nix shell jolt.workspace names
+// (DIST-005): nix-instantiate <file> gives the shell's derivation path;
+// the variables kept for it in the local cache directory, or else those
+// of nix-shell --pure <file> --run 'env -0', kept there for the next
+// build; and their closure (NixEnvironmentOf). nix-instantiate, nix-shell
+// and nix-store are those of the client's PATH, run in the workspace root
+// with the client's environment. An error, which fails the build before it
+// starts, names the file or the program and the reason: the file doesn't
+// exist, a program wasn't found on PATH, or its exit status and first
+// line of output.
+std::variant<NixEnvironment, std::string> DiscoverNixEnvironment(const NixShell& shell);
 
 struct NixToolchain {
     // The variables of the client's environment that Nix's cc-wrapper and

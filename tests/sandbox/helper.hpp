@@ -29,6 +29,26 @@
 //
 // Run through a link called nix-store, it prints "error: fake nix-store
 // failure" and a second line to stderr and exits with 3 (DIST-005).
+//
+// Run through links called nix-instantiate and nix-shell (FakeNixPrograms),
+// it plays them on a fake shell file (DIST-005), whose lines are:
+//
+//   NAME=value                     a variable of the shell
+//   import <file>                  the lines of another file, relative to this one
+//   inherit                        the variables of the environment nix-shell runs
+//                                  in, without the fake programs' directory on PATH
+//                                  (a shell started from the Nix shell the tests
+//                                  run in); the environment is part of the derivation
+//   echo <text>                    nix-shell prints text before env -0's output, as a
+//                                  shellHook would
+//   fail <text>                    nix-shell prints "error: <text>" and a second line
+//                                  to stderr and exits with 1
+//   fail-instantiate <text>        the same for nix-instantiate
+//
+// nix-instantiate <file> prints /nix/store/<hash>-fake-shell.drv, the hash of
+// the lines; nix-shell accepts only --pure <file> --run 'env -0' and prints
+// the variables NUL-separated, with those --pure keeps (HOME, USER, TERM,
+// ..., IN_NIX_SHELL=pure, SHLVL=1). Each appends its name to <file>.calls.
 #pragma once
 
 #include "sandbox/sandbox.hpp"
@@ -62,5 +82,16 @@ std::optional<std::filesystem::path> OnPath(const std::string& name);
 // Puts the test program on PATH as "jolttest", for recipes that declare
 // host jolttest (DSL-015), and returns the directory it is in.
 std::filesystem::path HelperOnPath();
+
+// Creates dir with the test program in it as nix-instantiate and nix-shell
+// (see above), and returns it.
+std::filesystem::path FakeNixPrograms(const std::filesystem::path& dir);
+
+// This process's environment with dir first on its PATH: the environment
+// of a client that finds the fake Nix programs there (DIST-005).
+std::vector<std::pair<std::string, std::string>> EnvironmentWithPath(const std::filesystem::path& dir);
+
+// The programs <file>.calls names, in order, one per call (see above).
+std::vector<std::string> FakeNixCalls(const std::filesystem::path& file);
 
 }  // namespace jolt::testing

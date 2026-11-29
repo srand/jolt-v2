@@ -155,7 +155,7 @@ private:
         int priority = 0;
         bool keep_going = false;
         std::vector<ToolchainWanted> toolchains;
-        // Its Nix environment, if its client runs in a Nix shell, and the
+        // Its Nix environment, if its jolt.workspace names a Nix shell, and the
         // closure for placement (DIST-005).
         gopp::ptr<pb::NixEnvironment> nix;
         std::string nix_identity;

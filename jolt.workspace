@@ -4,6 +4,10 @@ workspace {
   rules          = "rules"
   # go++ builds with its own recipes (DSL-022).
   include = ["third_party/go++"]
+  # GCC 16 for musl, the static system libraries and the host programs
+  # (ADR-0015, ADR-0016): every build resolves them through this shell's
+  # environment, inside nix-shell or not (DIST-005).
+  nix { shell = "shell.nix" }
   exclude = [
     "examples",
     "build",

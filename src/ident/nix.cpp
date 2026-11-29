@@ -2,7 +2,13 @@
 
 #include "ident/run.hpp"
 
+#include "ident/hash.hpp"
+
 #include <algorithm>
+#include <atomic>
+#include <cctype>
+#include <fstream>
+#include <iterator>
 #include <format>
 #include <map>
 #include <mutex>
@@ -203,14 +209,80 @@ bool SandboxVariable(std::string_view name) {
     return names.contains(name);
 }
 
-EnvVars NixShellVariables(const EnvVars& env) {
-    EnvVars out;
-    for (const auto& [k, v] : env) {
-        if (SandboxVariable(k)) continue;
-        if (k.starts_with("NIX_") || k == "IN_NIX_SHELL" || k == "PATH" || k == "PKG_CONFIG_PATH" || !StorePathsIn(v).empty()) out.emplace_back(k, v);
+bool PureShellVariable(std::string_view name) {
+    static const std::set<std::string, std::less<>> names = {"HOME", "USER",  "LOGNAME",         "DISPLAY", "TERM", "IN_NIX_SHELL", "NIX_SHELL_PRESERVE_PROMPT",
+                                                             "TZ",   "PAGER", "NIX_BUILD_SHELL", "SHLVL"};
+    return names.contains(name);
+}
+
+namespace {
+
+// Whether text starts with a variable's name, as a shell writes one, and =.
+bool validName(std::string_view text) {
+    std::size_t k = 0;
+    while (k < text.size() && (text[k] == '_' || std::isalpha(static_cast<unsigned char>(text[k])) ||
+                               (k > 0 && std::isdigit(static_cast<unsigned char>(text[k]))))) {
+        ++k;
     }
-    std::sort(out.begin(), out.end());
+    return k > 0 && k < text.size() && text[k] == '=';
+}
+
+}  // namespace
+
+EnvVars ParseNulEnvironment(std::string_view text) {
+    EnvVars out;
+    bool first = true;
+    for (std::size_t k = 0; k < text.size();) {
+        std::size_t end = text.find('\0', k);
+        if (end == std::string_view::npos) end = text.size();
+        std::string_view entry = text.substr(k, end - k);
+        k = end + 1;
+        auto eq = entry.find('=');
+        if (eq == std::string_view::npos) continue;
+        if (first) {
+            // What was printed before env ran, such as a shellHook's output:
+            // the entry starts at its last line that starts with a name and
+            // =, or else after the last newline ahead of its first =.
+            std::size_t start = std::string_view::npos;
+            for (std::size_t at = 0; at < entry.size();) {
+                if (validName(entry.substr(at))) start = at;
+                auto nl = entry.find('\n', at);
+                if (nl == std::string_view::npos) break;
+                at = nl + 1;
+            }
+            if (start == std::string_view::npos) {
+                auto nl = entry.substr(0, eq).rfind('\n');
+                start = nl == std::string_view::npos ? 0 : nl + 1;
+            }
+            entry.remove_prefix(start);
+            eq = entry.find('=');
+            if (eq == std::string_view::npos) continue;
+        }
+        if (eq == 0) continue;
+        first = false;
+        out.emplace_back(std::string(entry.substr(0, eq)), std::string(entry.substr(eq + 1)));
+    }
     return out;
+}
+
+std::string FormatNulEnvironment(const EnvVars& env) {
+    std::string out;
+    for (const auto& [k, v] : env) {
+        out += k;
+        out += '=';
+        out += v;
+        out += '\0';
+    }
+    return out;
+}
+
+EnvVars NixShellVariables(const EnvVars& dumped) {
+    std::map<std::string, std::string> kept;
+    for (const auto& [k, v] : dumped) {
+        if (PureShellVariable(k) || SandboxVariable(k)) continue;
+        kept[k] = v;  // the last of a name, as a process's getenv sees it
+    }
+    return EnvVars(kept.begin(), kept.end());
 }
 
 Digest NixEnvironmentIdentity(const NixEnvironment& n) {
@@ -227,44 +299,43 @@ Digest NixEnvironmentIdentity(const NixEnvironment& n) {
     return h.Final();
 }
 
-std::variant<std::optional<NixEnvironment>, std::string> DiscoverNixEnvironment(const EnvVars& env, const std::string& os, const std::string& arch) {
-    if (!EnvValue(env, "IN_NIX_SHELL")) return std::optional<NixEnvironment>{};
+std::variant<NixEnvironment, std::string> NixEnvironmentOf(EnvVars variables, const EnvVars& client, const std::string& os, const std::string& arch,
+                                                           const std::string& what) {
     NixEnvironment n;
-    n.variables = NixShellVariables(env);
+    n.variables = std::move(variables);
+    std::sort(n.variables.begin(), n.variables.end());
     n.os = os;
     n.arch = arch;
+    // nix-store, on the client's PATH: without it, or if it fails, the
+    // build fails before it starts, and never runs without its Nix
+    // environment (DIST-005).
+    auto exe = FindOnPath("nix-store", EnvValue(client, "PATH").value_or(""));
+    if (!exe) return std::format("{} needs nix-store, which wasn't found on PATH", what);
     // Once per process for the same variables: every build of a test
-    // program, or of jolt lsp, runs in the same shell.
-    std::string key = os + "/" + arch + "\n";
-    for (const auto& [k, v] : n.variables) key += k + "=" + v + "\n";
+    // program, or of jolt lsp, has the same environment.
+    std::string key = os + "/" + arch + "\n" + exe->string() + "\n";
+    for (const auto& [k, v] : n.variables) key += k + "=" + v + '\0';
     static std::mutex mu;
     static std::map<std::string, NixEnvironment> known;
     {
         std::lock_guard g(mu);
-        if (auto it = known.find(key); it != known.end()) return std::optional<NixEnvironment>(it->second);
+        if (auto it = known.find(key); it != known.end()) return it->second;
     }
-    // nix-store, on the client's PATH: without it, or if it fails, the
-    // build fails before it starts, and never runs without its Nix
-    // environment (DIST-005).
-    auto exe = FindOnPath("nix-store", EnvValue(env, "PATH").value_or(""));
-    if (!exe) return std::string("the build's Nix environment (IN_NIX_SHELL is set) needs nix-store, which wasn't found on PATH");
     std::set<std::string> roots;
     for (const auto& [k, v] : n.variables) {
         for (const auto& p : StorePathsIn(v)) roots.insert(p);
     }
     auto found = requisites(exe->string(), roots);
-    if (auto* why = std::get_if<std::string>(&found)) {
-        return std::format("the build's Nix environment (IN_NIX_SHELL is set) needs nix-store --query --requisites, which {}", *why);
-    }
+    if (auto* why = std::get_if<std::string>(&found)) return std::format("{} needs nix-store --query --requisites, which {}", what, *why);
     auto* closure = &std::get<std::vector<std::string>>(found);
     if (!closure->empty()) {
         std::vector<std::string> query = {"--query", "--size"};
         query.insert(query.end(), closure->begin(), closure->end());
         auto sizes = nixStore(exe->string(), query);
-        if (!sizes.out) return std::format("the build's Nix environment (IN_NIX_SHELL is set) needs nix-store --query --size, which {}", sizes.reason);
+        if (!sizes.out) return std::format("{} needs nix-store --query --size, which {}", what, sizes.reason);
         auto ls = lines(*sizes.out);
         if (ls.size() != closure->size()) {
-            return std::format("nix-store --query --size gave {} sizes for the {} store paths of the build's Nix environment", ls.size(), closure->size());
+            return std::format("nix-store --query --size gave {} sizes for the {} store paths of {}", ls.size(), closure->size(), what);
         }
         for (std::size_t k = 0; k < closure->size(); ++k) {
             NixEnvironment::StorePath p;
@@ -281,7 +352,98 @@ std::variant<std::optional<NixEnvironment>, std::string> DiscoverNixEnvironment(
     n.identity = NixEnvironmentIdentity(n);
     std::lock_guard g(mu);
     known.emplace(key, n);
-    return std::optional<NixEnvironment>(std::move(n));
+    return n;
+}
+
+fs::path NixShellDumpFile(const fs::path& cache_dir, const std::string& derivation) { return cache_dir / "nix-shells" / Hex(HashBytes(derivation)); }
+
+namespace {
+
+// A Nix program of the client, run in the workspace root with the client's
+// environment: its stdout, or why it failed (ExitReason, from its stderr,
+// or its stdout if it printed nothing there).
+StoreResult runNix(const fs::path& exe, std::vector<std::string> args, const NixShell& shell) {
+    OutputOptions o;
+    o.dir = shell.root;
+    o.env = shell.client;
+    o.only_env = true;
+    o.with_stderr = false;
+    std::string err, failed;
+    int status = -1;
+    o.stderr_text = &err;
+    o.failed_output = &failed;
+    o.wait_status = &status;
+    args.insert(args.begin(), exe.string());
+    StoreResult r;
+    r.out = Output(args, o);
+    if (!r.out) r.reason = ExitReason(status, err.find_first_not_of(" \t\r\n") != std::string::npos ? err : failed);
+    return r;
+}
+
+constexpr std::string_view dumpHeader = "jolt nix-shell dump 1\n";
+
+// The variables kept for a derivation path, if the file holds them.
+std::optional<EnvVars> readDump(const fs::path& file, const std::string& derivation) {
+    std::ifstream f(file, std::ios::binary);
+    if (!f) return std::nullopt;
+    std::string text((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+    std::string head = std::string(dumpHeader) + derivation + '\0';
+    if (!text.starts_with(head)) return std::nullopt;
+    return ParseNulEnvironment(std::string_view(text).substr(head.size()));
+}
+
+// Keeps the variables for a derivation path: written to a file of its own
+// and renamed, so that a build never reads half of one. A failure to write
+// it only means that the next build dumps the shell again.
+void writeDump(const fs::path& file, const std::string& derivation, const EnvVars& vars) {
+    std::error_code ec;
+    fs::create_directories(file.parent_path(), ec);
+    static std::atomic<unsigned> serial{0};
+    fs::path tmp = file;
+    tmp += std::format(".tmp-{}-{}", ::getpid(), serial++);
+    {
+        std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
+        f << dumpHeader << derivation << '\0' << FormatNulEnvironment(vars);
+        f.close();
+        if (!f) {
+            fs::remove(tmp, ec);
+            return;
+        }
+    }
+    fs::rename(tmp, file, ec);
+    if (ec) fs::remove(tmp, ec);
+}
+
+}  // namespace
+
+std::variant<NixEnvironment, std::string> DiscoverNixEnvironment(const NixShell& shell) {
+    std::string what = std::format("the Nix shell \"{}\" of jolt.workspace", shell.file);
+    fs::path file = (shell.root / shell.file).lexically_normal();
+    std::error_code ec;
+    if (!fs::is_regular_file(file, ec)) return std::format("{} doesn't exist: there is no file {}", what, file.string());
+    // The client's Nix programs, all of them before any runs.
+    std::string path = EnvValue(shell.client, "PATH").value_or("");
+    std::map<std::string, fs::path> exe;
+    for (const char* p : {"nix-instantiate", "nix-shell", "nix-store"}) {
+        auto found = FindOnPath(p, path);
+        if (!found) return std::format("{} needs {}, which wasn't found on PATH", what, p);
+        exe[p] = *found;
+    }
+    // The shell's derivation path names the dump.
+    auto drv = runNix(exe["nix-instantiate"], {file.string()}, shell);
+    if (!drv.out) return std::format("{}: nix-instantiate {}", what, drv.reason);
+    std::string derivation = *drv.out;
+    while (!derivation.empty() && (derivation.back() == '\n' || derivation.back() == '\r' || derivation.back() == ' ')) derivation.pop_back();
+    if (derivation.empty()) return std::format("{}: nix-instantiate printed no derivation path", what);
+    fs::path dump = NixShellDumpFile(shell.cache_dir, derivation);
+    auto vars = readDump(dump, derivation);
+    if (!vars) {
+        auto out = runNix(exe["nix-shell"], {"--pure", file.string(), "--run", "env -0"}, shell);
+        if (!out.out) return std::format("{}: nix-shell {}", what, out.reason);
+        vars = NixShellVariables(ParseNulEnvironment(*out.out));
+        writeDump(dump, derivation, *vars);
+    }
+    return NixEnvironmentOf(std::move(*vars), shell.client, shell.os, shell.arch, what);
 }
 
 std::variant<NixToolchain, std::string> DiscoverNixToolchain(const ToolchainSpec& spec) { return DiscoverNixToolchain(spec, ProcessEnvironment()); }
