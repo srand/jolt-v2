@@ -94,6 +94,7 @@ TaskDef Inherit(const TaskDef& task, const TaskDef& base) {
         }
         part.stmts = std::move(kept);
         part.inherited = true;
+        if (part.base_task.empty()) part.base_task = base.name;
         part.component_files = false;
         out.parts.push_back(std::move(part));
     }

@@ -232,6 +232,135 @@ public:
         for (const auto& [name, def] : tasks_) out.push_back(name);
         return out;  // a std::map's keys: sorted in byte order
     }
+
+    // Every definition of a rule, preset, host program or system library
+    // named name, once Run returned: the builtin one, the workspace root's,
+    // then those of the workspaces it includes, in the order they are
+    // included (ENGINE-009, DSL-022). Nothing is evaluated for a task.
+    std::vector<Definition> Definitions(const std::string& kind, const std::string& name) {
+        std::lock_guard lock(mu_);
+        std::vector<std::string> scopes{builtinScope};
+        for (const auto& w : workspaces_) scopes.push_back(w.dir);
+        // A value as a definition holds it, evaluated without a task where it
+        // can be, else as written.
+        auto value = [this](const dsl::Expr& e, const std::string& file, std::optional<dsl::ValueType> t) -> std::optional<dsl::Value> {
+            dsl::EvalContext c(file, root_);
+            auto v = dsl::Evaluate(e, dsl::Scope(), c, t);
+            if (auto* x = std::get_if<dsl::Value>(&v)) return *x;
+            return std::nullopt;
+        };
+        auto base = [&](const std::string& scope, const std::string& file, dsl::Pos pos, const dsl::Stmt* s) {
+            Definition d;
+            d.kind = kind;
+            d.name = name;
+            d.builtin = scope == builtinScope;
+            if (!d.builtin) {
+                d.workspace = scope;
+                d.file = file;
+                d.line = pos.line;
+            }
+            d.doc = docOf(s);
+            return d;
+        };
+        std::vector<Definition> out;
+        for (const auto& scope : scopes) {
+            if (kind == "rule") {
+                auto s = rules_.find(scope);
+                if (s == rules_.end()) continue;
+                auto it = s->second.find(name);
+                if (it == s->second.end()) continue;
+                const dsl::RuleDef& r = it->second;
+                Definition d = base(scope, r.file, r.pos, r.stmt);
+                std::function<void(const std::vector<dsl::Stmt>&)> provided = [&](const std::vector<dsl::Stmt>& stmts) {
+                    for (const auto& st : stmts) {
+                        if (st.kind == dsl::Stmt::Kind::provides && std::find(d.provides.begin(), d.provides.end(), st.name) == d.provides.end()) {
+                            d.provides.push_back(st.name);
+                        }
+                        if (st.body) provided(st.body->stmts);
+                        for (const auto& c : st.cases) provided(c.body.stmts);
+                    }
+                };
+                for (const auto& st : r.stmt->body->stmts) {
+                    if (st.kind != dsl::Stmt::Kind::param) continue;
+                    Definition::Param p;
+                    p.name = st.name;
+                    p.type = dsl::FormatType(st.type);
+                    p.per_file = st.per_file;
+                    p.doc = docOf(&st);
+                    auto ty = dsl::TypeFromAst(st.type, r.file);
+                    auto* type = std::get_if<dsl::ValueType>(&ty);
+                    if (st.allowed) {
+                        p.allowed_text = dsl::FormatExpr(*st.allowed);
+                        if (type) p.allowed = value(*st.allowed, r.file, dsl::ValueType::ListOf(*type));
+                    }
+                    if (st.value) {
+                        p.has_default = true;
+                        p.default_text = dsl::FormatExpr(*st.value);
+                        if (type) p.default_value = value(*st.value, r.file, *type);
+                    }
+                    d.params.push_back(std::move(p));
+                }
+                provided(r.stmt->body->stmts);
+                out.push_back(std::move(d));
+            } else if (kind == "preset") {
+                auto s = presets_.find(scope);
+                if (s == presets_.end()) continue;
+                auto it = s->second.find(name);
+                if (it == s->second.end()) continue;
+                const dsl::PresetDef& p = it->second;
+                Definition d = base(scope, p.file, p.pos, p.stmt);
+                for (const auto& st : p.stmt->body->stmts) {
+                    if (auto used = dsl::UsedPreset(st)) {
+                        d.uses.push_back(*used);
+                        continue;
+                    }
+                    if (st.kind != dsl::Stmt::Kind::assign) continue;
+                    Definition::PresetValue v;
+                    for (const auto& part : st.target) v.name += (v.name.empty() ? "" : ".") + part;
+                    v.op = st.op;
+                    v.text = dsl::FormatExpr(*st.value);
+                    v.value = value(*st.value, p.file, std::nullopt).value_or(dsl::Value::String(v.text));
+                    d.values.push_back(std::move(v));
+                }
+                out.push_back(std::move(d));
+            } else if (kind == "host") {
+                auto s = hosts_.find(scope);
+                if (s == hosts_.end()) continue;
+                auto it = s->second.find(name);
+                if (it == s->second.end()) continue;
+                const dsl::HostDef& h = it->second;
+                Definition d = base(scope, h.file, h.pos, h.stmt);
+                // Its dirs as written, also those in the cases of switches (DSL-015).
+                std::function<void(const std::vector<dsl::Stmt>&)> dirs = [&](const std::vector<dsl::Stmt>& stmts) {
+                    for (const auto& st : stmts) {
+                        if (st.kind == dsl::Stmt::Kind::switch_) {
+                            for (const auto& c : st.cases) dirs(c.body.stmts);
+                            continue;
+                        }
+                        if (st.kind != dsl::Stmt::Kind::assign || st.target.size() != 1 || st.target[0] != "dirs") continue;
+                        if (st.value->kind != dsl::Expr::Kind::list) {
+                            d.dirs.push_back(dsl::FormatExpr(*st.value));
+                            continue;
+                        }
+                        for (const auto& item : st.value->args) d.dirs.push_back(item->kind == dsl::Expr::Kind::string ? item->raw : dsl::FormatExpr(*item));
+                    }
+                };
+                if (h.stmt && h.stmt->body) dirs(h.stmt->body->stmts);
+                out.push_back(std::move(d));
+            } else if (kind == "syslib") {
+                auto s = syslibs_.find(scope);
+                if (s == syslibs_.end()) continue;
+                auto it = s->second.find(name);
+                if (it == s->second.end()) continue;
+                const dsl::SysLibDef& l = it->second;
+                Definition d = base(scope, l.file, l.pos, l.stmt);
+                d.libs = l.libs;
+                d.pkgconfig = l.pkgconfig;
+                out.push_back(std::move(d));
+            }
+        }
+        return out;
+    }
     std::optional<Inspection> TakeInspection() { return inspectFound_ ? std::optional<Inspection>(std::move(inspection_)) : std::nullopt; }
 
     SessionResult Run() {
@@ -437,6 +566,8 @@ private:
         std::map<std::string, std::string> tools_used;          // tool name -> instance
         std::map<std::string, std::vector<std::string>> seen_syslibs;
         std::vector<std::string> rules;
+        std::vector<dsl::RuleParams> rule_params;
+        std::vector<dsl::PerFileValues> per_file;
         std::vector<std::string> wanted;  // outputs of the jobs a request names (ENGINE-010)
         // Its toolchain from a task and the environment its dependencies
         // export (DSL-016), for the jobs its jobs create (ADR-0004).
@@ -737,6 +868,8 @@ private:
             in.tools = inst->tools_used;
             in.syslibs = inst->seen_syslibs;
             in.rules = inst->rules;
+            in.rule_params = inst->rule_params;
+            in.per_file = inst->per_file;
             in.artifacts = inst->exports;
         }
         // The default level shows no jobs and computes no fingerprint
@@ -2951,6 +3084,10 @@ private:
             inst.info.env = te.env;
             inst.exports = te.exports;
             inst.rules = te.rules;
+            if (inspect_) {  // ENGINE-009
+                inst.rule_params = te.rule_params;
+                inst.per_file = te.per_file;
+            }
             inst.seen_syslibs = seenSyslibs;
             inst.task_toolchain = taskToolchain;
             inst.created_resources = te.created_resources;
@@ -3136,6 +3273,40 @@ InspectResult InspectTask(const SessionOptions& opts, const std::string& request
     out.exit_code = r.exit_code;
     out.errors = r.errors;
     out.inspection = s.TakeInspection();
+    return out;
+}
+
+bool IsDefinitionRequest(const std::string& request) {
+    for (const char* p : {"rule.", "preset.", "host.", "syslib."}) {
+        if (request.starts_with(p)) return true;
+    }
+    return false;
+}
+
+DefinitionsResult InspectDefinitions(const SessionOptions& opts, const std::string& request) {
+    DefinitionsResult out;
+    auto dot = request.find('.');
+    std::string kind = request.substr(0, dot);
+    std::string name = dot == std::string::npos ? std::string() : request.substr(dot + 1);
+    // Every recipe parsed, nothing instantiated, as for jolt list.
+    SessionOptions o = opts;
+    o.requests.clear();
+    o.run_jobs = false;
+    o.force = false;
+    o.logs = false;
+    Session s(o);
+    s.SetList();
+    SessionResult r = s.Run();
+    out.exit_code = r.exit_code;
+    out.errors = r.errors;
+    if (r.exit_code != 0) return out;
+    out.definitions = s.Definitions(kind, name);
+    if (out.definitions.empty()) {
+        static const std::map<std::string, std::string> what = {
+            {"rule", "rule"}, {"preset", "preset"}, {"host", "host program"}, {"syslib", "system library"}};
+        out.exit_code = 2;
+        out.errors.push_back(std::format("there is no {} named \"{}\"", what.at(kind), request));
+    }
     return out;
 }
 

@@ -51,6 +51,8 @@ struct TaskPart {
     std::vector<ClassParam> params;  // bound in this part's statements
     bool component_files = false;    // the component's file blocks: they apply where they match
     bool inherited = false;          // a base task's statements (DSL-019)
+    std::string base_task;           // for those, the base task that has them (ENGINE-009)
+    std::string class_name;          // the class whose task block they are (DSL-010, ENGINE-009)
     std::vector<Guard> guards;       // the cases of switches it is in, which must apply (DSL-013)
 };
 

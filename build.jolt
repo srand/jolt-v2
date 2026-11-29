@@ -152,6 +152,9 @@ class Jolt(JoltProject, cxx.Executable):
     sources = ["cmd/jolt/*.cpp"]
 
 
+# tests/acceptance/inspect_test.cpp embeds the schema it validates jolt
+# inspect --json against with #embed (ENGINE-009).
+@influence.files("requirements/contracts/inspect.schema.json")
 class Tests(JoltProject, cxx.Executable):
     """ Unit tests. """
     name = "jolt/tests"

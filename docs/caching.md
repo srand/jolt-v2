@@ -151,6 +151,14 @@ Jobs
         read            greet/include/greet/greet.h d5b30190...efe3a0e8c6
 ```
 
+When the command line itself isn't what you expected, `jolt inspect
+<request>` (without `-vv`) shows, under each rule, every param's value
+and where it came from: the task, a preset, a class or component, a base
+task, a use block, a rule that provided it, or the param's default, with
+file and line. It also lists the per-file values of the sources that
+`file` blocks change. `jolt inspect rule.<name>` shows a rule's params
+and their defaults, and `jolt inspect preset.<name>` a preset's values.
+
 `jolt inspect` never runs a job and never changes the cache. With
 `--salt <text>` it shows the fingerprints that a salted build would
 compute, and `--json` prints the same information as one JSON document.

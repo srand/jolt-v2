@@ -164,6 +164,8 @@ struct Inspection {
     std::map<std::string, std::vector<std::string>> syslibs;
     std::vector<std::string> rules;
     std::map<std::string, dsl::ArtifactFields> artifacts;
+    std::vector<dsl::RuleParams> rule_params;  // each rule's params, values and origins
+    std::vector<dsl::PerFileValues> per_file;  // per-file values where they differ (DSL-012)
 
     struct Job {
         std::string kind;
@@ -216,6 +218,60 @@ enum class InspectLevel {
 // without running any job or changing .jolt/out or the local cache.
 // opts.requests is ignored.
 InspectResult InspectTask(const SessionOptions& opts, const std::string& request, InspectLevel level);
+
+// A rule, preset, host program or system library, as jolt inspect
+// <kind>.<name> shows it (ENGINE-009).
+struct Definition {
+    std::string kind;       // rule, preset, host or syslib
+    std::string name;
+    bool builtin = false;
+    std::string workspace;  // the included workspace's directory (DSL-022); "" for the root's
+    std::string file;       // empty for a builtin one
+    int line = 0;
+    std::string doc;        // the # comment lines above it
+
+    struct Param {  // a rule's
+        std::string name;
+        std::string type;                   // as written
+        std::string allowed_text;           // as written, or empty
+        std::string default_text;           // as written, or empty if it has none
+        std::optional<dsl::Value> allowed;  // evaluated, if it can be without a task
+        std::optional<dsl::Value> default_value;
+        bool has_default = false;
+        bool per_file = false;
+        std::string doc;
+    };
+    std::vector<Param> params;
+    std::vector<std::string> provides;  // the names a rule provides (DSL-008)
+
+    struct PresetValue {  // a preset's (DSL-020)
+        std::string name;
+        std::string op;  // = or +=
+        std::string text;  // the value as written
+        dsl::Value value;  // evaluated, or the text as a string if it can't be without a task
+    };
+    std::vector<PresetValue> values;
+    std::vector<std::string> uses;  // the presets a preset uses
+    std::vector<std::string> dirs;  // a host program's dirs, as written (DSL-015)
+    std::vector<std::string> libs;  // a system library's (DSL-018)
+    std::string pkgconfig;          // or its pkg-config module (PKGCONFIG-002)
+};
+
+struct DefinitionsResult {
+    int exit_code = 0;
+    std::vector<std::string> errors;
+    std::vector<Definition> definitions;
+};
+
+// Whether a jolt inspect request names a definition: rule.<name>,
+// preset.<name>, host.<name> or syslib.<name> (ENGINE-009).
+bool IsDefinitionRequest(const std::string& request);
+
+// jolt inspect rule.|preset.|host.|syslib.<name> (ENGINE-009): every
+// definition of the name, builtin, in the workspace root or in a workspace it
+// includes (DSL-022), without evaluating any task; an error naming it, with
+// exit code 2, if nothing defines it.
+DefinitionsResult InspectDefinitions(const SessionOptions& opts, const std::string& request);
 
 // What jolt lsp completes, shows on hover and goes to (IDE-001).
 struct SymbolParam {

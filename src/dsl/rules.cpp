@@ -55,6 +55,8 @@ std::variant<RuleFile, Error> CollectRules(std::shared_ptr<const File> f) {
             d.name = s.label ? dottedName(*s.label) : std::string();
             d.file = f->path;
             d.pos = s.pos;
+            d.stmt = &s;
+            d.ast = f;
             if (d.name.empty()) return Error{f->path, s.pos, "a system library needs a name: syslib <name> { libs = [...] }"};
             bool libsSet = false, pkgconfigSet = false;
             for (const auto& st : s.body->stmts) {
@@ -130,6 +132,7 @@ struct Piece {
     std::string file;
     Pos pos;
     bool typed = false;  // already of the parameter's type, as values that provides adds
+    ValueOrigin from;    // for jolt inspect only (ENGINE-009)
 };
 
 struct TaskValue {
@@ -183,6 +186,10 @@ public:
             file_ = part.file;
             componentFiles_ = part.component_files;
             inheritedPart_ = part.inherited;
+            partOrigin_ = part.inherited             ? ValueOrigin{"base_task", part.base_task, {}, {}, false}
+                          : !part.class_name.empty() ? ValueOrigin{"class", part.class_name, {}, {}, false}
+                          : !part.component.empty()  ? ValueOrigin{"component", part.component, {}, {}, false}
+                                                     : ValueOrigin{"task", t_.name, {}, {}, false};
             for (const Stmt* s : part.stmts) collectOne(*s, scope);
         }
         file_ = t_.file;
@@ -255,6 +262,7 @@ public:
             }
             if (!any) fail(b.file, b.pos, std::format("the file pattern \"{}\" matches none of the task's sources", b.pattern));
         }
+        perFileValues(ruleParams);
         // Export blocks for artifacts no rule defines.
         for (const auto& e : exports_) {
             if (!applied_.contains(e.stmt)) exportBlock(*e.stmt, e.scope, e.file, /*from_task=*/true);
@@ -279,6 +287,7 @@ private:
     std::set<const Stmt*> applied_;     // those applied after the rule export that defines their artifact
     std::string file_;                  // of the part of the task's body being collected
     bool inheritedPart_ = false;        // that part is a base task's (DSL-019)
+    ValueOrigin partOrigin_;            // what that part is, for jolt inspect (ENGINE-009)
     bool componentFiles_ = false;       // that part is a component's file blocks
     std::map<std::string, std::map<std::string, ValueType>> fieldTypes_;  // of export fields set from typed params
     std::map<std::string, ValueType> paramTypes_;  // of the rule running now
@@ -354,7 +363,7 @@ private:
             }
             // Only the task's own assignments must be declared by its rules (DSL-019).
             if (!inheritedPart_) tv.from_task = true;
-            tv.pieces.push_back(Piece{s.op, eval(*s.value, scope, file_), file_, s.value->pos});
+            tv.pieces.push_back(Piece{s.op, eval(*s.value, scope, file_), file_, s.value->pos, false, originAt(partOrigin_, file_, s.pos)});
             break;
         }
         case Stmt::Kind::use:
@@ -459,7 +468,7 @@ private:
                 continue;
             }
             if (st.kind != Stmt::Kind::assign) fail(file_, st.pos, "a file block holds assignments, as cxx.defines += [\"X\"]");
-            b.assignments.emplace_back(joined(st.target), Piece{st.op, eval(*st.value, scope, file_), file_, st.value->pos});
+            b.assignments.emplace_back(joined(st.target), Piece{st.op, eval(*st.value, scope, file_), file_, st.value->pos, false, {}});
         }
     }
 
@@ -484,7 +493,7 @@ private:
         const Value* base = scope.Find(name);
         if (!base) return std::nullopt;
         TaskValue tv;
-        tv.pieces.push_back(Piece{"=", *base, t_.file, {}, /*typed=*/true});
+        tv.pieces.push_back(Piece{"=", *base, t_.file, {}, /*typed=*/true, {}});
         bool any = false;
         for (const auto& b : fileBlocks_) {
             if (!matches(b.pattern, src)) continue;
@@ -496,6 +505,67 @@ private:
         }
         if (!any) return std::nullopt;
         return combine(name, tv, paramTypes_.at(name));
+    }
+
+    // For jolt inspect (ENGINE-009): each source a file block matches, with
+    // the per_file params whose value for it differs from the task-wide one
+    // (the value of the first rule that declares it), and the last file
+    // block that changed each.
+    void perFileValues(const std::map<std::string, std::pair<ValueType, std::string>>& types) {
+        if (fileBlocks_.empty()) return;
+        std::map<std::string, const Value*> taskWide;
+        for (const auto& r : out_.rule_params) {
+            for (const auto& p : r.params) taskWide.emplace(p.name, &p.value);
+        }
+        std::set<std::string> seen;
+        for (const char* sources : {"sources", "cxx.sources"}) {
+            auto it = out_.values.find(sources);
+            if (it == out_.values.end() || it->second.kind != Value::Kind::list) continue;
+            for (const auto& src : it->second.items) {
+                if (src.kind != Value::Kind::path || !seen.insert(src.String()).second) continue;
+                PerFileValues pf{src, {}};
+                for (const auto& name : perFile_) {
+                    auto base = taskWide.find(name);
+                    auto type = types.find(name);
+                    if (base == taskWide.end() || type == types.end()) continue;
+                    TaskValue tv;
+                    tv.pieces.push_back(Piece{"=", *base->second, t_.file, {}, /*typed=*/true, {}});
+                    const FileBlock* last = nullptr;
+                    for (const auto& b : fileBlocks_) {
+                        if (!matches(b.pattern, src)) continue;
+                        for (const auto& [n, piece] : b.assignments) {
+                            if (n != name) continue;
+                            tv.pieces.push_back(piece);
+                            last = &b;
+                        }
+                    }
+                    if (!last) continue;
+                    Value v = combine(name, tv, type->second.first);
+                    if (v == *base->second) continue;
+                    pf.params.push_back(PerFileValue{name, std::move(v), last->file, last->pos});
+                }
+                if (!pf.params.empty()) out_.per_file.push_back(std::move(pf));
+            }
+        }
+    }
+
+    static ValueOrigin originAt(ValueOrigin o, const std::string& file, Pos pos) {
+        o.file = file;
+        o.pos = pos;
+        return o;
+    }
+
+    // Where a task value came from (ENGINE-009): its last piece, and whether
+    // the pieces since the last = (the first piece counts as one) built it
+    // too.
+    static ValueOrigin originOf(const TaskValue& tv) {
+        ValueOrigin o = tv.pieces.back().from;
+        std::size_t from = 0;
+        for (std::size_t k = 0; k < tv.pieces.size(); ++k) {
+            if (tv.pieces[k].op == "=") from = k;
+        }
+        o.others = tv.pieces.size() - from > 1;
+        return o;
     }
 
     // The final value of a task value for a parameter of type t: each piece
@@ -573,7 +643,8 @@ private:
             }
             auto r = Evaluate(*s.value, Scope(), c);
             if (auto* err = std::get_if<EvalError>(&r)) throw Fail{*err};
-            presetPieces_[joined(s.target)].push_back(Piece{s.op, std::get<Value>(r), p->file, s.value->pos});
+            presetPieces_[joined(s.target)].push_back(
+                Piece{s.op, std::get<Value>(r), p->file, s.value->pos, false, ValueOrigin{"preset", name, p->file, s.pos, false}});
         }
         chain.pop_back();
     }
@@ -644,7 +715,8 @@ private:
             for (const auto& s : u.stmt->body->stmts) {
                 if (s.kind != Stmt::Kind::assign) fail(u.file, s.pos, "a use block holds only assignments, as defines += [\"X\"]");
                 std::string name = useBlockName(s, *def, params);
-                local[name].pieces.push_back(Piece{s.op, eval(*s.value, u.scope, u.file), u.file, s.value->pos});
+                local[name].pieces.push_back(
+                    Piece{s.op, eval(*s.value, u.scope, u.file), u.file, s.value->pos, false, ValueOrigin{"use_block", {}, u.file, s.pos, false}});
                 values_[name];  // known to the task, so a typo is still reported if no rule declares it
                 if (!values_[name].from_task) {
                     values_[name].first = s.pos;
@@ -658,6 +730,7 @@ private:
         // The rule's params, filled by name.
         Scope scope;
         std::vector<std::string> declaredHere;
+        RuleParams params{def->name, {}};
         for (const auto& s : def->stmt->body->stmts) {
             if (s.kind != Stmt::Kind::param) continue;
             auto ty = TypeFromAst(s.type, def->file);
@@ -671,14 +744,17 @@ private:
             declared.emplace(s.name, std::pair{type, def->name});
             paramTypes_[s.name] = type;
             Value v;
+            ValueOrigin origin{"default", {}, def->file, s.pos, false};
             auto it = local.find(s.name);
             if (it != local.end() && !it->second.pieces.empty()) {
                 v = combine(s.name, it->second, type);
+                origin = originOf(it->second);
             } else if (s.value) {
                 v = eval(*s.value, scope, def->file, type);
             } else {
                 fail(u.file, u.stmt->pos, std::format("the rule \"{}\" needs a value for \"{}\", which the task \"{}\" doesn't set", def->name, s.name, t_.name));
             }
+            params.params.push_back(RuleParamValue{s.name, v, std::move(origin)});
             scope.Set(s.name, std::move(v));
             if (s.allowed) scope.SetAllowed(s.name, eval(*s.allowed, Scope(), def->file, ValueType::ListOf(type)).items);
             declaredHere.push_back(s.name);
@@ -687,6 +763,7 @@ private:
                 perFileHere_.insert(s.name);
             }
         }
+        out_.rule_params.push_back(std::move(params));
         scope.Set("out", Value::Placeholder("out"));
         scope.Set("cpus", Value::Placeholder("cpus"));
         scope.Set("deps", deps_);
@@ -1238,7 +1315,8 @@ private:
         auto r = Evaluate(*s.value, scope, ruleContext(run));
         if (auto* err = std::get_if<EvalError>(&r)) throw Fail{*err};
         auto& tv = values_[s.name];
-        tv.pieces.push_back(Piece{s.op, std::get<Value>(r), run.def.file, s.value->pos, /*typed=*/true});
+        tv.pieces.push_back(
+            Piece{s.op, std::get<Value>(r), run.def.file, s.value->pos, /*typed=*/true, ValueOrigin{"provided", run.def.name, run.def.file, s.pos, false}});
     }
 };
 

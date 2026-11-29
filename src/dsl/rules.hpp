@@ -53,6 +53,8 @@ struct SysLibDef {
     Pos pos;
     std::vector<std::string> libs;  // names, as -l takes them
     std::string pkgconfig;          // the pkg-config module that describes it, instead of libs
+    const Stmt* stmt = nullptr;     // for its documentation (ENGINE-009)
+    std::shared_ptr<const File> ast;
 };
 
 struct RuleFile {
@@ -124,6 +126,43 @@ struct EnvExport {
     Pos pos;
 };
 
+// Where a rule param's value came from, for jolt inspect (ENGINE-009): its
+// last contribution, and whether others built the value too. It is never
+// part of a fingerprint (IDENT-INV-001).
+struct ValueOrigin {
+    // use_block, task, preset, class, component, base_task, provided or
+    // default, as contracts/inspect.schema.json names them.
+    std::string kind = "default";
+    std::string name;  // the task, preset, class, component, base task or providing rule
+    std::string file;
+    Pos pos;
+    bool others = false;
+};
+
+// A rule's params with their final values and origins (ENGINE-009).
+struct RuleParamValue {
+    std::string name;
+    Value value;
+    ValueOrigin origin;
+};
+struct RuleParams {
+    std::string rule;
+    std::vector<RuleParamValue> params;  // in the order the rule declares them
+};
+
+// A source's per_file params whose value differs from the task-wide one,
+// each with the last file block that changed it (DSL-012, ENGINE-009).
+struct PerFileValue {
+    std::string name;
+    Value value;
+    std::string file;
+    Pos pos;
+};
+struct PerFileValues {
+    Value source;
+    std::vector<PerFileValue> params;
+};
+
 struct TaskEvaluation {
     std::vector<DeclaredJob> jobs;
     std::map<std::string, ArtifactFields> exports;  // its own named artifacts, by name
@@ -132,6 +171,8 @@ struct TaskEvaluation {
     std::vector<std::string> env;         // environment variables passed into its jobs (DSL-003)
     std::vector<EnvExport> env_exports;   // its export env block (DSL-016)
     std::vector<std::string> rules;       // the rules it uses, in order (ENGINE-009)
+    std::vector<RuleParams> rule_params;  // their params' values and origins (ENGINE-009)
+    std::vector<PerFileValues> per_file;  // per-file values where they differ (ENGINE-009)
     // The resources of a job of a kind that its jobs create (ADR-0004), as
     // the task's resources blocks set them (DSL-014): by kind, from its block
     // for the kind, then its block for every job; "" for a kind it has no

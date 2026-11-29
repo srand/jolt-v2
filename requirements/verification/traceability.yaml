@@ -626,9 +626,18 @@ requirements:
       - src/engine/execute.hpp
       - src/engine/execute.cpp
       - src/cache/local.cpp
+      - src/dsl/rules.hpp
+      - src/dsl/rules.cpp
+      - src/dsl/task.hpp
+      - src/dsl/task.cpp
+      - src/dsl/classes.cpp
     evidence:
       - kind: acceptance
         ref: tests/acceptance/inspect_test.cpp#InspectTest.ENGINE009
+      - kind: unit
+        ref: tests/dsl/origin_test.cpp#ENGINE009
+      - kind: contract
+        ref: tests/acceptance/inspect_test.cpp#InspectTest.ENGINE009_Contract
   - id: CXX-005
     implementation:
       - src/ident/nix.hpp

@@ -164,9 +164,11 @@ int Main(std::vector<std::string> args, const std::filesystem::path& cwd, io::Wr
     auto inspect = cmd::New({
         .Use = "inspect <request>",
         .Short = "Show a task's parameters, dependencies, jobs and fingerprints",
-        .Long = "Shows how to build a task: its parameters, allowed values, dependencies, rules and artifacts. -v also "
+        .Long = "Shows how to build a task: its parameters, allowed values, dependencies, rules with their params' values "
+                "and where they came from, per-file values and artifacts. -v also "
                 "shows its jobs by kind and name; -vv also their inputs, outputs, commands, fingerprints and what each "
-                "fingerprint is computed from. A request is <task>[:<param>=<value>...][@<config>]. Nothing is built.",
+                "fingerprint is computed from. A request is <task>[:<param>=<value>...][@<config>]; rule.<name>, "
+                "preset.<name>, host.<name> or syslib.<name> shows that definition instead. Nothing is built.",
         .Args = cmd::ExactArgs(1),
         .RunE = [&](cmd::Command& c, std::span<const string> a) -> error {
             io.request = std::string(a[0]);

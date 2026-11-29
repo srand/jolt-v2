@@ -5,6 +5,7 @@
 #include <gopp/fmt.hpp>
 
 #include <format>
+#include <map>
 #include <string>
 
 namespace jolt::cli {
@@ -96,6 +97,21 @@ void influencesText(std::string& o, const Inspection::Job& j) {
     for (const auto& h : j.include_record) o += std::format("        read            {} {}\n", h.path, ident::Hex(h.hash));
 }
 
+// Where a rule param's value came from (ENGINE-009).
+std::string originText(const dsl::ValueOrigin& o) {
+    static const std::map<std::string, std::string> what = {{"task", "the task"},           {"preset", "the preset"},
+                                                            {"class", "the class"},         {"component", "the component"},
+                                                            {"base_task", "the base task"}};
+    std::string s;
+    if (o.kind == "default") s = "the param's default";
+    else if (o.kind == "use_block") s = "the use block";
+    else if (o.kind == "provided") s = "the value provided by rule." + o.name;
+    else s = std::format("{} \"{}\"", what.at(o.kind), o.name);
+    s += std::format(" at {} line {}", o.file, o.pos.line);
+    if (o.others) s += ", and other contributions";
+    return s;
+}
+
 std::string render(const Inspection& in, engine::InspectLevel level) {
     std::string o;
     o += std::format("{}  ({} line {})\n", in.task, in.file, in.line);
@@ -141,8 +157,19 @@ std::string render(const Inspection& in, engine::InspectLevel level) {
             o += std::format("  {} ({})\n", n, ls);
         }
     }
+    // Each rule with its params' values and where they came from.
     o += "\nRules\n";
-    for (const auto& r : in.rules) o += "  " + r + "\n";
+    for (const auto& r : in.rule_params) {
+        o += "  " + r.rule + "\n";
+        for (const auto& p : r.params) o += std::format("    {} = {}  from {}\n", p.name, text(p.value), originText(p.origin));
+    }
+    if (!in.per_file.empty()) {
+        o += "\nPer-file values\n";
+        for (const auto& f : in.per_file) {
+            o += "  " + text(f.source) + "\n";
+            for (const auto& p : f.params) o += std::format("    {} = {}  from the file block at {} line {}\n", p.name, text(p.value), p.file, p.pos.line);
+        }
+    }
     o += "\nArtifacts\n";
     if (in.artifacts.empty()) o += "  none\n";
     for (const auto& [a, fields] : in.artifacts) {
@@ -279,6 +306,102 @@ std::string influencesJson(const Inspection::Job& j) {
     return o + "}";
 }
 
+std::string originJson(const dsl::ValueOrigin& o) {
+    std::string s = "{\"kind\":" + quote(o.kind);
+    if (!o.name.empty()) s += ",\"name\":" + quote(o.name);
+    if (!o.file.empty()) s += ",\"file\":" + quote(o.file);
+    if (o.pos.line > 0) s += ",\"line\":" + std::to_string(o.pos.line);
+    return s + ",\"others\":" + (o.others ? "true" : "false") + "}";
+}
+
+std::string renderJson(const Inspection& in);
+
+// ---- definitions (jolt inspect rule.|preset.|host.|syslib.<name>)
+
+std::string renderDefinitions(const std::vector<engine::Definition>& defs) {
+    std::string o;
+    for (const auto& d : defs) {
+        if (!o.empty()) o += "\n";
+        o += d.kind + "." + d.name;
+        if (d.builtin) o += "  (builtin)\n";
+        else o += std::format("  ({} line {}{})\n", d.file, d.line, d.workspace.empty() ? "" : ", in the included workspace " + d.workspace);
+        if (!d.doc.empty()) {
+            for (std::size_t at = 0; at <= d.doc.size();) {
+                auto nl = d.doc.find('\n', at);
+                if (nl == std::string::npos) nl = d.doc.size();
+                o += "  " + d.doc.substr(at, nl - at) + "\n";
+                at = nl + 1;
+            }
+        }
+        if (d.kind == "rule") {
+            o += "\nParameters\n";
+            if (d.params.empty()) o += "  none\n";
+            for (const auto& p : d.params) {
+                std::string decl = p.name + ": " + p.type;
+                if (!p.allowed_text.empty()) decl += " in " + p.allowed_text;
+                if (p.has_default) decl += " = " + p.default_text;
+                if (p.per_file) decl += " per_file";
+                o += "  " + decl + "\n";
+                if (!p.doc.empty()) o += "      " + p.doc + "\n";
+            }
+            if (!d.provides.empty()) {
+                o += "\nProvides\n";
+                for (const auto& n : d.provides) o += "  " + n + "\n";
+            }
+        } else if (d.kind == "preset") {
+            if (!d.uses.empty()) {
+                o += "\nUses\n";
+                for (const auto& u : d.uses) o += "  preset." + u + "\n";
+            }
+            o += "\nValues\n";
+            if (d.values.empty()) o += "  none\n";
+            for (const auto& v : d.values) o += std::format("  {} {} {}\n", v.name, v.op, v.text);
+        } else if (d.kind == "host") {
+            o += "\nDirs\n";
+            if (d.dirs.empty()) o += "  none\n";
+            for (const auto& x : d.dirs) o += "  " + x + "\n";
+        } else if (d.kind == "syslib") {
+            if (!d.pkgconfig.empty()) {
+                o += "\npkg-config module\n  " + d.pkgconfig + "\n";
+            } else {
+                o += "\nLibs\n";
+                for (const auto& l : d.libs) o += "  " + l + "\n";
+            }
+        }
+    }
+    return o;
+}
+
+std::string renderDefinitionsJson(const std::vector<engine::Definition>& defs) {
+    auto strings = [](const std::vector<std::string>& v) { return array(v, [](const std::string& x) { return quote(x); }); };
+    return "{\"definitions\":" + array(defs, [&](const engine::Definition& d) {
+               std::string s = "{\"kind\":" + quote(d.kind) + ",\"name\":" + quote(d.name) + ",\"builtin\":" + (d.builtin ? "true" : "false");
+               if (!d.workspace.empty()) s += ",\"workspace\":" + quote(d.workspace);
+               if (!d.builtin) s += ",\"file\":" + quote(d.file) + ",\"line\":" + std::to_string(d.line);
+               s += ",\"doc\":" + quote(d.doc);
+               if (d.kind == "rule") {
+                   s += ",\"params\":" + array(d.params, [](const engine::Definition::Param& p) {
+                            std::string x = "{\"name\":" + quote(p.name) + ",\"type\":" + quote(p.type);
+                            if (!p.allowed_text.empty()) x += ",\"allowed\":" + (p.allowed ? json(*p.allowed) : "[" + quote(p.allowed_text) + "]");
+                            if (p.has_default) x += ",\"default\":" + (p.default_value ? json(*p.default_value) : quote(p.default_text));
+                            return x + ",\"per_file\":" + (p.per_file ? "true" : "false") + ",\"doc\":" + quote(p.doc) + "}";
+                        });
+                   s += ",\"provides\":" + strings(d.provides);
+               } else if (d.kind == "preset") {
+                   s += ",\"values\":" + array(d.values, [](const engine::Definition::PresetValue& v) {
+                            return "{\"name\":" + quote(v.name) + ",\"op\":" + quote(v.op) + ",\"value\":" + json(v.value) + "}";
+                        });
+                   s += ",\"uses\":" + strings(d.uses);
+               } else if (d.kind == "host") {
+                   s += ",\"dirs\":" + strings(d.dirs);
+               } else if (d.kind == "syslib") {
+                   if (!d.pkgconfig.empty()) s += ",\"pkgconfig\":" + quote(d.pkgconfig);
+                   else s += ",\"libs\":" + strings(d.libs);
+               }
+               return s + "}";
+           }) + "}";
+}
+
 std::string renderJson(const Inspection& in) {
     std::string o = "{";
     o += std::format("\"task\":{},\"file\":{},\"line\":{},\"doc\":{}", quote(in.task), quote(in.file), in.line, quote(in.doc));
@@ -335,6 +458,17 @@ std::string renderJson(const Inspection& in) {
             if (j.influences) s += ",\"influences\":" + influencesJson(j);
             return s + "}";
         });
+        o += ",\"rule_params\":" + array(in.rule_params, [](const dsl::RuleParams& r) {
+            return "{\"rule\":" + quote(r.rule) + ",\"params\":" + array(r.params, [](const dsl::RuleParamValue& p) {
+                       return "{\"name\":" + quote(p.name) + ",\"value\":" + json(p.value) + ",\"origin\":" + originJson(p.origin) + "}";
+                   }) + "}";
+        });
+        o += ",\"per_file\":" + array(in.per_file, [](const dsl::PerFileValues& f) {
+            return "{\"source\":" + quote(text(f.source)) + ",\"params\":" + array(f.params, [](const dsl::PerFileValue& p) {
+                       return "{\"name\":" + quote(p.name) + ",\"value\":" + json(p.value) + ",\"file\":" + quote(p.file) +
+                              ",\"line\":" + std::to_string(p.pos.line) + "}";
+                   }) + "}";
+        });
         o += "}";
     }
     return o + "}";
@@ -346,6 +480,15 @@ int Inspect(const InspectOptions& io, const std::filesystem::path& cwd, gopp::io
     engine::SessionOptions opts;
     opts.cwd = cwd;
     opts.salt = io.salt;
+    // rule.|preset.|host.|syslib.<name> always names a definition.
+    if (engine::IsDefinitionRequest(io.request)) {
+        engine::DefinitionsResult d = engine::InspectDefinitions(opts, io.request);
+        for (const auto& e : d.errors) fmt::Println(err, "{}", e);
+        if (d.exit_code != 0) return d.exit_code;
+        if (io.json) fmt::Println(out, "{}", renderDefinitionsJson(d.definitions));
+        else fmt::Print(out, "{}", renderDefinitions(d.definitions));
+        return 0;
+    }
     // --salt changes only fingerprints, and --json holds everything: both
     // select the debug level (ENGINE-009).
     auto level = io.verbosity >= 2 || !io.salt.empty() || io.json ? engine::InspectLevel::debug

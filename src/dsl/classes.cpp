@@ -289,6 +289,7 @@ private:
                         TaskPart p = part(def->file);
                         for (const auto& b : s.body->stmts) p.stmts.push_back(&b);
                         p.params = params;
+                        p.class_name = name;
                         t.parts.push_back(std::move(p));
                         tasks_.push_back(std::move(t));
                         break;

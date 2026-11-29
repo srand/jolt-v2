@@ -131,14 +131,54 @@ changing the cache:
   bound, it stops here and names the parameters to set (exit code 0);
 - the configuration and the attributes the task instance read, its
   dependencies (marked private, or with their configuration), tools,
-  system libraries, rules in order, and named artifacts with their fields.
+  system libraries, rules in order, and named artifacts with their fields;
+- under each rule, each of its params with its final value and where that
+  value came from, with file and line: the rule's use block, the task, a
+  preset, a class, a component, a base task, a value an earlier rule
+  provided, or the param's default. A value several contributions built,
+  such as a list appended to with `+=`, names the last one and says so;
+- for each source that a `file` block matches, the per-file params whose
+  value differs from the task-wide one, with the last file block that
+  changed each.
+
+```text
+Rules
+  cxx.library
+    cxx.sources = [lib/a.cpp]  from the task "lib" at lib/jolt.build line 8
+    cxx.flags = [-Wshadow, -DNDEBUG]  from the task "lib" at lib/jolt.build line 11, and other contributions
+    cxx.std = c++20  from the param's default at <builtin>/cxx.rules line 17
+    cxx.warnings = error  from the preset "strict" at lib/jolt.build line 14
+```
+
+`jolt inspect rule.<name>`, `preset.<name>`, `host.<name>` or
+`syslib.<name>` shows that definition instead, without evaluating any
+task: where it is defined (or that it is builtin) and its documentation;
+for a rule, its params with type, allowed values, default, `per_file` and
+documentation, and the names it provides; for a preset, its values in
+order and the presets it uses; for a host program, its dirs as written;
+for a system library, its libs or pkg-config module. A request with one of
+these prefixes always names a definition. If the workspace and the
+workspaces it includes define the name more than once, each definition is
+shown with the included workspace's directory. A name nothing defines is an
+error, with exit code 2.
+
+```text
+$ jolt inspect rule.cxx.library
+rule.cxx.library  (builtin)
+
+Parameters
+  cxx.sources: list<path>
+  cxx.headers: list<path> = []
+  cxx.incpaths: list<path> = [] per_file
+  ...
+```
 
 | Option | Meaning |
 | --- | --- |
 | `-v` | Also list each job the task instance declares, by kind and name. |
 | `-vv` | Also, for each job: inputs, outputs, command with placeholders, fingerprint, whether the local cache holds it, and every influence as fingerprinted. |
 | `-s <text>`, `--salt <text>` | Show fingerprints as `jolt build --salt <text>` would. Implies `-vv`. |
-| `--json` | Print one JSON document with everything `-vv` shows (schema: `requirements/contracts/inspect.schema.json` in the Jolt repository). |
+| `--json` | Print one JSON document with everything `-vv` shows, the rule params with their origins, the per-file values, or the definitions (schema: `requirements/contracts/inspect.schema.json` in the Jolt repository). |
 
 See [Caching and fingerprints](../caching.md#debugging-a-rebuild).
 

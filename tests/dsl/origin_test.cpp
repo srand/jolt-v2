@@ -1,0 +1,272 @@
+// Where each rule param's value came from, as the evaluator records it for
+// jolt inspect (ENGINE-009): presets (DSL-020), base tasks (DSL-019),
+// classes and components (DSL-010), use blocks and provides (DSL-008), and
+// per-file values (DSL-012).
+#include "dsl/classes.hpp"
+#include "dsl/parser.hpp"
+#include "dsl/rules.hpp"
+#include "dsl/task.hpp"
+
+#include <gtest/gtest.h>
+
+#include <memory>
+#include <string>
+
+using namespace jolt::dsl;
+
+namespace {
+
+const char* rulesText = R"(rule r {
+  param sources: list<path> = []
+  param flags: list<string> = []
+  param mode: string = "plain"
+  param defs: list<string> = [] per_file
+}
+
+rule p {
+  provides flags += ["provided"]
+}
+)";
+
+class Recipes {
+public:
+    Recipes() { add("rules/r.rules", rulesText, FileKind::rules); }
+
+    void add(const std::string& path, const std::string& text, FileKind kind) {
+        ParseResult r = Parse(SourceFile{path, text, kind});
+        ASSERT_FALSE(r.error) << r.error->String();
+        auto f = std::make_shared<const File>(std::move(*r.file));
+        if (kind == FileKind::rules) {
+            auto rf = CollectRules(f);
+            ASSERT_TRUE(std::holds_alternative<RuleFile>(rf)) << std::get<Error>(rf).String();
+            for (auto& d : std::get<RuleFile>(rf).rules) rules_.push_back(d);
+        } else if (kind == FileKind::classes) {
+            auto cs = CollectClasses(f);
+            ASSERT_TRUE(std::holds_alternative<std::vector<ClassDef>>(cs)) << std::get<Error>(cs).String();
+            for (auto& c : std::get<std::vector<ClassDef>>(cs)) classes_.push_back(c);
+        } else {
+            auto ts = CollectTasks(f);
+            ASSERT_TRUE(std::holds_alternative<std::vector<TaskDef>>(ts)) << std::get<Error>(ts).String();
+            for (auto& t : std::get<std::vector<TaskDef>>(ts)) tasks_.push_back(t);
+            auto ps = CollectPresets(f);
+            ASSERT_TRUE(std::holds_alternative<std::vector<PresetDef>>(ps)) << std::get<Error>(ps).String();
+            for (auto& p : std::get<std::vector<PresetDef>>(ps)) presets_.push_back(p);
+            auto cs = CollectComponents(f);
+            ASSERT_TRUE(std::holds_alternative<std::vector<ComponentDef>>(cs)) << std::get<Error>(cs).String();
+            for (auto& c : std::get<std::vector<ComponentDef>>(cs)) components_.push_back(c);
+        }
+    }
+
+    // A task of the recipes, with its base's statements first, or one a
+    // component generates.
+    TaskDef task(const std::string& name) {
+        for (const auto& c : components_) {
+            auto ts = ExpandComponent(c, [this](const std::string& n) -> std::optional<ClassDef> {
+                for (const auto& d : classes_) {
+                    if (d.name == n) return d;
+                }
+                return std::nullopt;
+            });
+            if (auto* e = std::get_if<Error>(&ts)) ADD_FAILURE() << e->String();
+            else {
+                for (const auto& t : std::get<std::vector<TaskDef>>(ts)) {
+                    if (t.name == name) return t;
+                }
+            }
+        }
+        for (const auto& t : tasks_) {
+            if (t.name != name) continue;
+            if (t.base.empty()) return t;
+            return Inherit(t, task(t.base));
+        }
+        ADD_FAILURE() << "no task " << name;
+        return {};
+    }
+
+    TaskEvaluation evaluate(const std::string& name) {
+        TaskDef t = task(name);
+        auto r = EvaluateTask(
+            t, {}, config_,
+            [this](const std::string& n) -> std::optional<RuleDef> {
+                for (const auto& d : rules_) {
+                    if (d.name == n) return d;
+                }
+                return std::nullopt;
+            },
+            [](const std::string&) -> std::optional<HostDef> { return std::nullopt; }, EvalContext(t.file), Value::Map({}), name + "/",
+            [this](const std::string& n) -> std::optional<PresetDef> {
+                for (const auto& d : presets_) {
+                    if (d.name == n) return d;
+                }
+                return std::nullopt;
+            });
+        if (auto* e = std::get_if<Error>(&r)) {
+            ADD_FAILURE() << e->String();
+            return {};
+        }
+        return std::get<TaskEvaluation>(r);
+    }
+
+private:
+    Config config_;
+    std::vector<RuleDef> rules_;
+    std::vector<ClassDef> classes_;
+    std::vector<TaskDef> tasks_;
+    std::vector<PresetDef> presets_;
+    std::vector<ComponentDef> components_;
+};
+
+const RuleParamValue* param(const TaskEvaluation& e, const std::string& rule, const std::string& name) {
+    for (const auto& r : e.rule_params) {
+        if (r.rule != rule) continue;
+        for (const auto& p : r.params) {
+            if (p.name == name) return &p;
+        }
+    }
+    return nullptr;
+}
+
+}  // namespace
+
+TEST(ENGINE009, EachRuleParamHasItsValueAndOriginInTheRulesOrder) {
+    Recipes rs;
+    rs.add("lib/jolt.build", "task lib {\n  use rule.r\n  mode = \"fast\"\n}\n", FileKind::build);
+    auto e = rs.evaluate("lib");
+    ASSERT_EQ(e.rule_params.size(), 1u);
+    EXPECT_EQ(e.rule_params[0].rule, "r");
+    ASSERT_EQ(e.rule_params[0].params.size(), 4u);
+    EXPECT_EQ(e.rule_params[0].params[0].name, "sources");
+    const auto* mode = param(e, "r", "mode");
+    ASSERT_TRUE(mode);
+    EXPECT_EQ(mode->value, Value::String("fast"));
+    EXPECT_EQ(mode->origin.kind, "task");
+    EXPECT_EQ(mode->origin.name, "lib");
+    EXPECT_EQ(mode->origin.file, "lib/jolt.build");
+    EXPECT_EQ(mode->origin.pos.line, 3);
+    EXPECT_FALSE(mode->origin.others);
+    const auto* flags = param(e, "r", "flags");
+    ASSERT_TRUE(flags);
+    EXPECT_EQ(flags->origin.kind, "default");
+    EXPECT_EQ(flags->origin.file, "rules/r.rules");
+    EXPECT_EQ(flags->origin.pos.line, 3);
+}
+
+TEST(ENGINE009, AnAssignmentAfterAnAppendIsTheOnlyContribution) {
+    Recipes rs;
+    rs.add("lib/jolt.build", "task lib {\n  use rule.r\n  use preset.p\n  flags = [\"b\"]\n}\n\npreset p {\n  flags += [\"a\"]\n}\n", FileKind::build);
+    auto e = rs.evaluate("lib");
+    const auto* flags = param(e, "r", "flags");
+    ASSERT_TRUE(flags);
+    EXPECT_EQ(flags->value, Value::List({Value::String("b")}));
+    EXPECT_EQ(flags->origin.kind, "task");
+    EXPECT_EQ(flags->origin.pos.line, 4);
+    EXPECT_FALSE(flags->origin.others);
+}
+
+TEST(ENGINE009, AnAppendAfterAnAssignmentSaysThatOthersBuiltTheValue) {
+    Recipes rs;
+    rs.add("lib/jolt.build", "task lib {\n  use rule.r\n  use preset.p\n  flags += [\"b\"]\n}\n\npreset p {\n  flags = [\"a\"]\n}\n", FileKind::build);
+    auto e = rs.evaluate("lib");
+    const auto* flags = param(e, "r", "flags");
+    ASSERT_TRUE(flags);
+    EXPECT_EQ(flags->value, Value::List({Value::String("a"), Value::String("b")}));
+    EXPECT_EQ(flags->origin.kind, "task");
+    EXPECT_EQ(flags->origin.pos.line, 4);
+    EXPECT_TRUE(flags->origin.others);
+}
+
+TEST(ENGINE009, APresetThatAnotherPresetUsesIsNamedForItsOwnValues) {
+    Recipes rs;
+    rs.add("lib/jolt.build",
+           "task lib {\n  use rule.r\n  use preset.outer\n}\n\npreset outer {\n  use preset.inner\n  flags += [\"o\"]\n}\n\npreset inner {\n  mode = \"i\"\n  flags = [\"i\"]\n}\n",
+           FileKind::build);
+    auto e = rs.evaluate("lib");
+    const auto* mode = param(e, "r", "mode");
+    ASSERT_TRUE(mode);
+    EXPECT_EQ(mode->origin.kind, "preset");
+    EXPECT_EQ(mode->origin.name, "inner");
+    EXPECT_EQ(mode->origin.file, "lib/jolt.build");
+    EXPECT_EQ(mode->origin.pos.line, 12);
+    const auto* flags = param(e, "r", "flags");
+    ASSERT_TRUE(flags);
+    EXPECT_EQ(flags->value, Value::List({Value::String("i"), Value::String("o")}));
+    EXPECT_EQ(flags->origin.name, "outer");
+    EXPECT_EQ(flags->origin.pos.line, 8);
+    EXPECT_TRUE(flags->origin.others);
+}
+
+TEST(ENGINE009, ABaseTasksValueNamesTheBaseTask) {
+    Recipes rs;
+    rs.add("base/jolt.build", "task base {\n  mode = \"b\"\n}\n\ntask top : base {\n  use rule.r\n  flags = [\"t\"]\n}\n", FileKind::build);
+    auto e = rs.evaluate("top");
+    const auto* mode = param(e, "r", "mode");
+    ASSERT_TRUE(mode);
+    EXPECT_EQ(mode->origin.kind, "base_task");
+    EXPECT_EQ(mode->origin.name, "base");
+    EXPECT_EQ(mode->origin.pos.line, 2);
+    const auto* flags = param(e, "r", "flags");
+    ASSERT_TRUE(flags);
+    EXPECT_EQ(flags->origin.kind, "task");
+    EXPECT_EQ(flags->origin.name, "top");
+}
+
+TEST(ENGINE009, ClassAndComponentValuesNameTheClassAndTheComponent) {
+    Recipes rs;
+    rs.add("rules/c.classes", "class c {\n  param m: string\n  task ${name}.x {\n    use rule.r\n    mode = m\n  }\n}\n", FileKind::classes);
+    rs.add("net/jolt.build", "component net {\n  use class.c\n  m = \"cm\"\n  task net.x {\n    flags += [\"z\"]\n  }\n}\n", FileKind::build);
+    auto e = rs.evaluate("net.x");
+    const auto* mode = param(e, "r", "mode");
+    ASSERT_TRUE(mode);
+    EXPECT_EQ(mode->value, Value::String("cm"));
+    EXPECT_EQ(mode->origin.kind, "class");
+    EXPECT_EQ(mode->origin.name, "c");
+    EXPECT_EQ(mode->origin.file, "rules/c.classes");
+    EXPECT_EQ(mode->origin.pos.line, 5);
+    const auto* flags = param(e, "r", "flags");
+    ASSERT_TRUE(flags);
+    EXPECT_EQ(flags->origin.kind, "component");
+    EXPECT_EQ(flags->origin.name, "net");
+    EXPECT_EQ(flags->origin.file, "net/jolt.build");
+    EXPECT_EQ(flags->origin.pos.line, 5);
+}
+
+TEST(ENGINE009, UseBlocksAndProvidedValuesAreNamed) {
+    Recipes rs;
+    rs.add("lib/jolt.build", "task lib {\n  use rule.p\n  use rule.r {\n    mode = \"u\"\n  }\n}\n", FileKind::build);
+    auto e = rs.evaluate("lib");
+    ASSERT_EQ(e.rule_params.size(), 2u);
+    EXPECT_EQ(e.rule_params[0].rule, "p");
+    EXPECT_TRUE(e.rule_params[0].params.empty());
+    const auto* mode = param(e, "r", "mode");
+    ASSERT_TRUE(mode);
+    EXPECT_EQ(mode->origin.kind, "use_block");
+    EXPECT_EQ(mode->origin.file, "lib/jolt.build");
+    EXPECT_EQ(mode->origin.pos.line, 4);
+    const auto* flags = param(e, "r", "flags");
+    ASSERT_TRUE(flags);
+    EXPECT_EQ(flags->value, Value::List({Value::String("provided")}));
+    EXPECT_EQ(flags->origin.kind, "provided");
+    EXPECT_EQ(flags->origin.name, "p");
+    EXPECT_EQ(flags->origin.file, "rules/r.rules");
+    EXPECT_EQ(flags->origin.pos.line, 9);
+}
+
+TEST(ENGINE009, PerFileValuesOnlyWhereTheyDiffer) {
+    Recipes rs;
+    rs.add("lib/jolt.build",
+           "task lib {\n  use rule.r\n  sources = [\"a.c\", \"b.c\", \"c.c\"]\n  defs = [\"X\"]\n  file \"b.c\" {\n    defs = [\"Y\"]\n  }\n  file \"*.c\" {\n"
+           "    defs += [\"Z\"]\n  }\n  file \"c.c\" {\n    defs = [\"X\"]\n  }\n}\n",
+           FileKind::build);
+    auto e = rs.evaluate("lib");
+    // a.c: X, Z (the *.c block); b.c: Y, Z (the *.c block); c.c: X again (the c.c block), as task-wide.
+    ASSERT_EQ(e.per_file.size(), 2u);
+    EXPECT_EQ(e.per_file[0].source, Value::Path("lib/a.c"));
+    ASSERT_EQ(e.per_file[0].params.size(), 1u);
+    EXPECT_EQ(e.per_file[0].params[0].name, "defs");
+    EXPECT_EQ(e.per_file[0].params[0].value, Value::List({Value::String("X"), Value::String("Z")}));
+    EXPECT_EQ(e.per_file[0].params[0].pos.line, 8);
+    EXPECT_EQ(e.per_file[1].source, Value::Path("lib/b.c"));
+    EXPECT_EQ(e.per_file[1].params[0].value, Value::List({Value::String("Y"), Value::String("Z")}));
+    EXPECT_EQ(e.per_file[1].params[0].file, "lib/jolt.build");
+    EXPECT_EQ(e.per_file[1].params[0].pos.line, 8);
+}
