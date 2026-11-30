@@ -66,6 +66,14 @@ changing only a link's target rebuilds the readers. On Windows, where a
 worker may not be allowed to create links, a link is placed as a copy of
 what it names; fingerprints stay the same on every OS. See
 [Writing rules](rules/writing-rules.md) for what a link's target may be.
+Unpacking an archive (`http.extract`) or an image (`oci.extract`)
+rewrites a link's absolute target as the relative target that names the
+same path in the unpacked tree, so `bin/sh -> /bin/busybox` is kept as
+`bin/sh -> busybox`; an absolute link that a job writes fails the job.
+The shared cache's server checks every link of an upload: a path and a
+target and nothing else, a path that no other file, link or directory of
+the upload has, and a target that names a file or directory of the same
+artifact. One bad link refuses the whole upload.
 
 The **shared cache**, named in `jolt.workspace`, lets a team and CI share
 artifacts: a hit there is downloaded into your local cache, and a client

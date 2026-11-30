@@ -353,8 +353,8 @@ TEST_F(DownloadTest, DOWNLOAD001_S12_AnArchiveEntryThatLeavesTheTreeFailsTheJob)
 }
 
 // A gzip-compressed tar of "bb/bin/busybox" and n symbolic links to it,
-// "bb/bin/l<k>" with target "busybox".
-static std::string busyboxTarGz(int n) {
+// "bb/bin/l<k>" with target target.
+static std::string busyboxTarGz(int n, const std::string& target = "busybox") {
     namespace tar = gopp::tar;
     auto buf = gopp::make_ptr<gopp::bytes::Buffer>();
     auto zw = gopp::gzip::NewWriter(buf);
@@ -370,7 +370,7 @@ static std::string busyboxTarGz(int n) {
         tar::Header l;
         l.Name = gopp::string("bb/bin/l" + std::to_string(k));
         l.Typeflag = tar::TypeSymlink;
-        l.Linkname = gopp::string("busybox");
+        l.Linkname = gopp::string(target);
         l.Mode = 0777;
         EXPECT_FALSE(tw->WriteHeader(l));
     }
@@ -399,6 +399,30 @@ TEST_F(DownloadTest, CACHE004_S08_UnpackingAnArchiveKeepsItsLinks) {
     EXPECT_EQ(links, 300u);
     EXPECT_EQ(files, 1u);
     EXPECT_EQ(readFile(tree / "bin/l299"), "busybox");
+}
+
+TEST_F(DownloadTest, CACHE004_S11_UnpackingRewritesAnAbsoluteLinkAsRelative) {
+    archive = busyboxTarGz(1, "/bin/busybox");
+    answers["/protobuf-cpp-3.21.12.tar.gz"] = {Answer{200, archive, ""}};
+    protobufSrc(url("/protobuf-cpp-3.21.12.tar.gz"), {});
+    auto r = run({"protobuf_src"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    fs::path tree = out("protobuf_src/download/tree");
+    ASSERT_TRUE(fs::is_symlink(tree / "bin/l0"));
+    EXPECT_EQ(fs::read_symlink(tree / "bin/l0"), fs::path("busybox"));
+    EXPECT_EQ(readFile(tree / "bin/l0"), "busybox");
+}
+
+TEST_F(DownloadTest, CACHE004_S11_AnAbsoluteLinkThatClimbsAboveTheTreeStillFailsTheJob) {
+    archive = busyboxTarGz(1, "/../../etc/passwd");
+    answers["/protobuf-cpp-3.21.12.tar.gz"] = {Answer{200, archive, ""}};
+    protobufSrc(url("/protobuf-cpp-3.21.12.tar.gz"), {});
+    auto r = run({"protobuf_src"});
+    EXPECT_EQ(r.exit_code, 1);
+    std::string e = errors(r);
+    for (const std::string& s : {std::string("protobuf_src@linux-amd64-gcc http"), std::string("bb/bin/l0"), std::string("outside the tree")}) {
+        EXPECT_NE(e.find(s), std::string::npos) << s << "\n" << e;
+    }
 }
 
 TEST_F(DownloadTest, CACHE004_S08_AnArchivesDanglingLinkFailsTheJob) {

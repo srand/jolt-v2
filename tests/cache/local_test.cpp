@@ -356,6 +356,27 @@ TEST_F(LinksInLocalCacheTest, CACHE004_TargetRule) {
     EXPECT_NE(broken({file("a"), symlink("m", "/x"), symlink("l", "/y")}).find("\"l\""), std::string::npos);
 }
 
+TEST_F(LinksInLocalCacheTest, CACHE004_S11_S12_UnpackingRewritesAnAbsoluteTargetAsTheRelativeTargetOfTheSamePath) {
+    EXPECT_EQ(RelativeLinkTarget("bin/sh", "/bin/busybox"), "busybox");
+    EXPECT_EQ(RelativeLinkTarget("lib", "/usr/lib"), "usr/lib");
+    EXPECT_EQ(RelativeLinkTarget("lib", "/usr/lib/"), "usr/lib");
+    EXPECT_EQ(RelativeLinkTarget("usr/sbin/sh", "/bin/busybox"), "../../bin/busybox");
+    EXPECT_EQ(RelativeLinkTarget("usr/lib/x/l", "/usr/lib/y/z"), "../y/z");
+    EXPECT_EQ(RelativeLinkTarget("bin/sh", "//bin/./busybox"), "busybox");
+    EXPECT_EQ(RelativeLinkTarget("bin/sh", "/usr/../bin/busybox"), "busybox");
+    // The link's own directory, and the root.
+    EXPECT_EQ(RelativeLinkTarget("bin/self", "/bin"), ".");
+    EXPECT_EQ(RelativeLinkTarget("root", "/"), ".");
+    EXPECT_EQ(RelativeLinkTarget("bin/root", "/"), "..");
+    // A climb above the root stays a climb out of it, which the target
+    // rule refuses.
+    EXPECT_EQ(RelativeLinkTarget("bin/sh", "/../etc/passwd"), "../../etc/passwd");
+    EXPECT_EQ(RelativeLinkTarget("sh", "/../../bin/sh"), "../../bin/sh");
+    EXPECT_NE(CheckLinks({file("etc/passwd"), symlink("bin/sh", RelativeLinkTarget("bin/sh", "/../etc/passwd"))}).value_or("").find("outside the artifact"),
+              std::string::npos);
+    EXPECT_FALSE(CheckLinks({file("bin/busybox"), symlink("bin/sh", RelativeLinkTarget("bin/sh", "/bin/busybox"))}));
+}
+
 TEST_F(LinksInLocalCacheTest, CACHE004_S10_WhereLinksCantBeMadeALinkIsPlacedAsACopyOfWhatItNames) {
     // The copy a Windows worker places when it may not create links,
     // exercised here directly: a chain, and a directory with a link in it.

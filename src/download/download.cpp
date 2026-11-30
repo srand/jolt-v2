@@ -289,10 +289,13 @@ public:
         fs::create_directories(dir_ / rel, ec);
     }
 
-    // A symbolic link: its target, relative to the link's directory, must
+    // A symbolic link: an absolute target is first rewritten as the
+    // relative target that names the same path counted from tree/
+    // (CACHE-004); the target, relative to the link's directory, must then
     // stay in the tree.
-    std::optional<std::string> symlink(const std::string& entry, const std::string& rel, const std::string& target) {
-        if (target.empty() || target.starts_with("/")) return std::format("the symbolic link \"{}\" points to \"{}\", outside the tree", entry, target);
+    std::optional<std::string> symlink(const std::string& entry, const std::string& rel, const std::string& archived) {
+        const std::string target = archived.starts_with("/") ? cache::RelativeLinkTarget(rel, archived) : archived;
+        if (target.empty()) return std::format("the symbolic link \"{}\" points to \"{}\", outside the tree", entry, archived);
         std::vector<std::string> parts;
         auto dirParts = stripped(rel, 0).value_or(std::vector<std::string>{});
         if (!dirParts.empty()) dirParts.pop_back();
@@ -300,7 +303,7 @@ public:
         auto t = stripped(target, 0).value_or(std::vector<std::string>{});
         for (const auto& p : t) {
             if (p == "..") {
-                if (parts.empty()) return std::format("the symbolic link \"{}\" points to \"{}\", outside the tree", entry, target);
+                if (parts.empty()) return std::format("the symbolic link \"{}\" points to \"{}\", outside the tree", entry, archived);
                 parts.pop_back();
             } else {
                 parts.push_back(p);

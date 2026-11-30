@@ -98,6 +98,28 @@ private:
 
 }  // namespace
 
+std::string RelativeLinkTarget(const std::string& path, const std::string& target) {
+    std::vector<std::string> dir;
+    for (const auto& p : split(path)) {
+        if (!p.empty() && p != ".") dir.push_back(p);
+    }
+    if (!dir.empty()) dir.pop_back();
+    // The target's path from the root, and how far it first climbs above it.
+    std::vector<std::string> to;
+    std::size_t above = 0;
+    for (const auto& p : split(target)) {
+        if (p.empty() || p == ".") continue;
+        if (p != "..") to.push_back(p);
+        else if (!to.empty()) to.pop_back();
+        else ++above;
+    }
+    std::size_t common = 0;
+    while (above == 0 && common < dir.size() && common < to.size() && dir[common] == to[common]) ++common;
+    std::vector<std::string> out(dir.size() - common + above, "..");
+    out.insert(out.end(), to.begin() + static_cast<std::ptrdiff_t>(common), to.end());
+    return out.empty() ? std::string(".") : join(out);
+}
+
 std::optional<std::string> CheckLinks(const std::vector<FileEntry>& entries) {
     Index idx(entries);
     for (const auto& [path, target] : idx.Links()) {

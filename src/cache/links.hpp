@@ -30,6 +30,14 @@ std::optional<std::string> CheckLinks(const std::vector<FileEntry>& entries);
 // of entries or breaks the target rule.
 std::optional<std::string> ResolveLink(const std::vector<FileEntry>& entries, const std::string& path);
 
+// Unpacking (CACHE-004): the relative target that names the same path as
+// the absolute target, counted from the root that holds the link at path
+// (relative to that root, with "/"). bin/sh with target /bin/busybox gives
+// busybox; lib with target /usr/lib gives usr/lib. A ".." that climbs
+// above the root is kept as a climb out of it, so that the target rule
+// still refuses it; a target naming the link's own directory gives ".".
+std::string RelativeLinkTarget(const std::string& path, const std::string& target);
+
 // Whether this machine can't create symbolic links: on Windows, without the
 // privilege or developer mode (CACHE-004). Never on Linux and macOS.
 bool LinksUnavailable();

@@ -920,15 +920,18 @@ TEST_F(OciBuildTest, CACHE004_S09_AnExtractedImageRootFileSystemKeepsItsLinks) {
     EXPECT_EQ(readFile(sh), "busybox");
 }
 
-TEST_F(OciBuildTest, CACHE004_S09_AnImageLinkWithAnAbsoluteTargetFailsTheJob) {
-    Image bb = busyboxImage("/bin/busybox");
+// An absolute target is rewritten as relative (S12), and the rewritten
+// link still keeps the target rule: one that names nothing in rootfs/ fails
+// the job, naming the link and its rewritten target.
+TEST_F(OciBuildTest, CACHE004_S12_ARewrittenImageLinkThatNamesNothingFailsTheJob) {
+    Image bb = busyboxImage("/bin/ash");
     addImage("library/busybox", bb);
     busybox(bb.digest());
     buildApp("FROM busybox:1.36\n", "    extract = true\n");
     auto r = run({"app.image"});
     EXPECT_EQ(r.exit_code, 1);
     std::string e = errors(r);
-    for (const std::string& s : {std::string("app.image@linux-amd64-gcc"), std::string("\"rootfs/bin/sh\""), std::string("\"/bin/busybox\"")}) {
+    for (const std::string& s : {std::string("app.image@linux-amd64-gcc"), std::string("\"rootfs/bin/sh\""), std::string("\"ash\"")}) {
         EXPECT_NE(e.find(s), std::string::npos) << s << "\n" << e;
     }
 }
@@ -1110,10 +1113,11 @@ TEST_F(OciBuildTest, DOCKER003_ABuiltImageIsPushedUnderItsTags) {
     EXPECT_EQ(manifests["app@3.0"].second, readImage(archive()).blob(readImage(archive()).digest));
 }
 
-// ---- Layers never write through a symbolic link (DOCKER-001, CACHE-004,
-// DOWNLOAD-001): an entry below a link that an earlier entry or layer made
-// fails the job, naming the job, the layer and the entry, and nothing is
-// written, removed or read outside rootfs/.
+// ---- Layers are applied within rootfs/ (DOCKER-001, CACHE-004): an entry
+// below a link that an earlier entry or layer made goes through the link
+// when it names a directory inside rootfs/; a link that leads outside or
+// names nothing fails the job, naming the job, the layer, the entry and the
+// link, and nothing is written, removed or read outside rootfs/.
 
 namespace {
 
@@ -1205,16 +1209,74 @@ protected:
     }
 };
 
-TEST_F(LayerLinkTest, DOCKER001_AnEntryBelowAnAbsoluteLinkFailsAndWritesNothingOutsideRootfs) {
-    auto layers = baseImage({{{"a", '2', outside.string()}, {"a/evil", '0', "evil\n"}}});
+// S16: an entry below a link that names a directory inside rootfs/ goes
+// through it, and the link stays a link.
+TEST_F(LayerLinkTest, DOCKER001_S16_ALayerEntryBelowALinkInsideRootfsGoesThroughTheLink) {
+    baseImage({{{"usr/lib/", '5', ""}, {"lib", '2', "usr/lib"}}, {{"lib/libx.so", '0', "x\n"}}});
     buildApp("FROM busybox:1.36\n", "    extract = true\n");
     auto r = run({"app.image"});
-    expectFails(r, layers[0], "a/evil", "a");
-    EXPECT_FALSE(fs::exists(outside / "evil"));
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    fs::path rootfs = out("app.image/image/rootfs");
+    EXPECT_TRUE(fs::is_regular_file(fs::symlink_status(rootfs / "usr/lib/libx.so")));
+    EXPECT_EQ(readFile(rootfs / "usr/lib/libx.so"), "x\n");
+    ASSERT_TRUE(fs::is_symlink(rootfs / "lib"));
+    EXPECT_EQ(fs::read_symlink(rootfs / "lib"), fs::path("usr/lib"));
     expectOutsideUntouched();
 }
 
-TEST_F(LayerLinkTest, DOCKER001_AnEntryBelowARelativeLinkOutOfRootfsFailsAndWritesNothingOutsideRootfs) {
+// S16: within one layer too, and for a directory entry, a whiteout, an
+// opaque whiteout and a hard link's target; a chain of links and an
+// absolute target, counted from rootfs/, go through as well.
+TEST_F(LayerLinkTest, DOCKER001_S16_EveryKindOfEntryGoesThroughALinkInsideRootfs) {
+    baseImage({{{"usr/lib/", '5', ""},
+                {"usr/lib/old.so", '0', "old\n"},
+                {"usr/share/doc/", '5', ""},
+                {"usr/share/doc/x", '0', "doc\n"},
+                {"lib", '2', "usr/lib"},
+                {"lib64", '2', "lib"},  // a chain
+                {"abs", '2', "/usr/lib"},
+                {"lib/same.so", '0', "same\n"}},
+               {{"lib64/sub/", '5', ""},
+                {"abs/sub/deep.so", '0', "deep\n"},
+                {"lib/.wh.old.so", '0', ""},
+                {"hard", '1', "lib64/same.so"},
+                {"docs", '2', "usr/share/doc"},
+                {"docs/.wh..wh..opq", '0', ""},
+                {"docs/new", '0', "new\n"}}});
+    buildApp("FROM busybox:1.36\n", "    extract = true\n");
+    auto r = run({"app.image"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    fs::path rootfs = out("app.image/image/rootfs");
+    EXPECT_EQ(readFile(rootfs / "usr/lib/same.so"), "same\n");
+    EXPECT_TRUE(fs::is_directory(fs::symlink_status(rootfs / "usr/lib/sub")));
+    EXPECT_EQ(readFile(rootfs / "usr/lib/sub/deep.so"), "deep\n");
+    EXPECT_FALSE(fs::exists(fs::symlink_status(rootfs / "usr/lib/old.so")));
+    EXPECT_FALSE(fs::is_symlink(rootfs / "hard"));
+    EXPECT_EQ(readFile(rootfs / "hard"), "same\n");
+    EXPECT_FALSE(fs::exists(fs::symlink_status(rootfs / "usr/share/doc/x")));
+    EXPECT_EQ(readFile(rootfs / "usr/share/doc/new"), "new\n");
+    for (const auto& [l, target] : std::vector<std::pair<std::string, std::string>>{{"lib", "usr/lib"}, {"lib64", "lib"}, {"abs", "usr/lib"}}) {
+        ASSERT_TRUE(fs::is_symlink(rootfs / l)) << l;
+        EXPECT_EQ(fs::read_symlink(rootfs / l), fs::path(target)) << l;
+    }
+    expectOutsideUntouched();
+}
+
+// S17: a link that leads outside rootfs/ fails the job, naming it, the
+// second layer's digest, the entry and the link; nothing is written outside.
+TEST_F(LayerLinkTest, DOCKER001_S17_ALayerEntryBelowALinkThatLeadsOutsideRootfsFailsTheJob) {
+    auto layers = baseImage({{{"a", '2', "../../outside"}}, {{"a/evil", '0', "evil\n"}}});
+    buildApp("FROM busybox:1.36\n", "    extract = true\n");
+    auto r = run({"app.image"});
+    expectFails(r, layers[1], "a/evil", "a");
+    fs::path rootfs = out("app.image/image/rootfs");
+    EXPECT_FALSE(fs::exists(rootfs.parent_path().parent_path() / "outside"));
+    expectOutsideUntouched();
+}
+
+// ---- Security: no walk leaves rootfs/ (DOCKER-001, CACHE-004).
+
+TEST_F(LayerLinkTest, DOCKER001_S17_AnEntryBelowARelativeLinkOutOfRootfsFailsAndWritesNothingOutsideRootfs) {
     auto layers = baseImage({{{"a", '2', climbing()}, {"a/evil", '0', "evil\n"}}});
     buildApp("FROM busybox:1.36\n", "    extract = true\n");
     auto r = run({"app.image"});
@@ -1223,7 +1285,92 @@ TEST_F(LayerLinkTest, DOCKER001_AnEntryBelowARelativeLinkOutOfRootfsFailsAndWrit
     expectOutsideUntouched();
 }
 
-TEST_F(LayerLinkTest, DOCKER001_AnEntryBelowALinkOfAnEarlierLayerFails) {
+// An absolute target counts from rootfs/: the host's outside/ is a path
+// that rootfs/ doesn't hold, so the link names nothing.
+TEST_F(LayerLinkTest, DOCKER001_S17_AnAbsoluteLinkCountsFromRootfsNeverFromTheHost) {
+    auto layers = baseImage({{{"a", '2', outside.string()}, {"a/evil", '0', "evil\n"}}});
+    buildApp("FROM busybox:1.36\n", "    extract = true\n");
+    auto r = run({"app.image"});
+    expectFails(r, layers[0], "a/evil", "a");
+    EXPECT_NE(errors(r).find("names nothing"), std::string::npos) << errors(r);
+    EXPECT_FALSE(fs::exists(outside / "evil"));
+    expectOutsideUntouched();
+}
+
+// A link to / is rootfs/ itself: an entry below it lands in rootfs/.
+TEST_F(LayerLinkTest, DOCKER001_S16_AnAbsoluteLinkToTheRootNamesRootfs) {
+    baseImage({{{"etc/", '5', ""}, {"a", '2', "/"}}, {{"a/etc/x", '0', "x\n"}}});
+    buildApp("FROM busybox:1.36\n", "    extract = true\n");
+    auto r = run({"app.image"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    fs::path rootfs = out("app.image/image/rootfs");
+    EXPECT_EQ(readFile(rootfs / "etc/x"), "x\n");
+    EXPECT_EQ(fs::read_symlink(rootfs / "a"), fs::path("."));
+    expectOutsideUntouched();
+}
+
+// An absolute target with ".." above the root still leads outside rootfs/.
+TEST_F(LayerLinkTest, DOCKER001_S17_AnAbsoluteLinkThatClimbsAboveTheRootFails) {
+    auto layers = baseImage({{{"a", '2', "/../.." + outside.string()}}, {{"a/evil", '0', "evil\n"}}});
+    buildApp("FROM busybox:1.36\n", "    extract = true\n");
+    auto r = run({"app.image"});
+    expectFails(r, layers[1], "a/evil", "a");
+    EXPECT_NE(errors(r).find("leads outside rootfs/"), std::string::npos) << errors(r);
+    EXPECT_FALSE(fs::exists(outside / "evil"));
+    expectOutsideUntouched();
+}
+
+// A chain of links whose last link leads out fails at the first link of
+// the entry's path, however the chain mixes relative and absolute links.
+TEST_F(LayerLinkTest, DOCKER001_S17_AChainOfLinksThatLeadsOutFails) {
+    auto layers = baseImage({{{"d/", '5', ""}, {"c", '2', climbing()}, {"b", '2', "/d/../c"}, {"a", '2', "b"}}, {{"a/evil", '0', "evil\n"}}});
+    buildApp("FROM busybox:1.36\n", "    extract = true\n");
+    auto r = run({"app.image"});
+    expectFails(r, layers[1], "a/evil", "a");
+    EXPECT_FALSE(fs::exists(outside / "evil"));
+    expectOutsideUntouched();
+}
+
+// ".." in a link's target goes up from where the walk is, physically: a
+// chain of ".." links climbs out once it passes rootfs/.
+TEST_F(LayerLinkTest, DOCKER001_S17_ADotDotChainThatClimbsOutFails) {
+    auto layers = baseImage({{{"d/e/", '5', ""}, {"d/e/u", '2', "../.."}, {"d/e/v", '2', "u/.."}},
+                             {{"d/e/u/ok", '0', "ok\n"}, {"d/e/v/" + outside.filename().string() + "/evil", '0', "evil\n"}}});
+    buildApp("FROM busybox:1.36\n", "    extract = true\n");
+    auto r = run({"app.image"});
+    expectFails(r, layers[1], "d/e/v/" + outside.filename().string() + "/evil", "d/e/v");
+    EXPECT_NE(errors(r).find("leads outside rootfs/"), std::string::npos) << errors(r);
+    EXPECT_FALSE(fs::exists(outside / "evil"));
+    expectOutsideUntouched();
+}
+
+TEST_F(LayerLinkTest, DOCKER001_S16_ADotDotChainInsideRootfsGoesThrough) {
+    baseImage({{{"d/e/", '5', ""}, {"d/e/u", '2', "../.."}, {"d/e/w", '2', "u/d/e/u/d"}}, {{"d/e/u/ok", '0', "ok\n"}, {"d/e/w/e/ok2", '0', "ok2\n"}}});
+    buildApp("FROM busybox:1.36\n", "    extract = true\n");
+    auto r = run({"app.image"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    fs::path rootfs = out("app.image/image/rootfs");
+    EXPECT_EQ(readFile(rootfs / "ok"), "ok\n");
+    EXPECT_EQ(readFile(rootfs / "d/e/ok2"), "ok2\n");
+    expectOutsideUntouched();
+}
+
+// A cycle of links names nothing; so does a link to a file, which is no
+// directory to go through.
+TEST_F(LayerLinkTest, DOCKER001_S17_ACycleOrALinkToAFileOnTheWayFails) {
+    for (const auto& [entries, link] : std::vector<std::pair<std::vector<TarEntry>, std::string>>{
+             {{{"a", '2', "b"}, {"b", '2', "a"}, {"a/x", '0', "x\n"}}, "a"},
+             {{{"s", '2', "s"}, {"s/x", '0', "x\n"}}, "s"},
+             {{{"f", '0', "f\n"}, {"l", '2', "f"}, {"l/x", '0', "x\n"}}, "l"}}) {
+        auto layers = baseImage({entries});
+        buildApp("FROM busybox:1.36\n", "    extract = true\n");
+        auto r = run({"app.image"});
+        expectFails(r, layers[0], link + "/x", link);
+        expectOutsideUntouched();
+    }
+}
+
+TEST_F(LayerLinkTest, DOCKER001_S17_AnEntryBelowALinkOfAnEarlierLayerFails) {
     auto layers = baseImage({{{"a", '2', climbing()}}, {{"a/b/evil", '0', "evil\n"}}});
     buildApp("FROM busybox:1.36\n", "    extract = true\n");
     auto r = run({"app.image"});
@@ -1232,17 +1379,31 @@ TEST_F(LayerLinkTest, DOCKER001_AnEntryBelowALinkOfAnEarlierLayerFails) {
     expectOutsideUntouched();
 }
 
-TEST_F(LayerLinkTest, DOCKER001_AWhiteoutBelowALinkFailsAndRemovesNothingOutsideRootfs) {
-    for (const std::string& wh : {std::string("a/.wh.victim"), std::string("a/.wh..wh..opq")}) {
-        auto layers = baseImage({{{"a", '2', outside.string()}}, {{wh, '0', ""}}});
-        buildApp("FROM busybox:1.36\n", "    extract = true\n");
-        auto r = run({"app.image"});
-        expectFails(r, layers[1], wh, "a");
-        expectOutsideUntouched();
+// An entry that replaces a directory with a link in the same layer can't
+// redirect the entries after it out of rootfs/.
+TEST_F(LayerLinkTest, DOCKER001_S17_ALaterEntryThatTurnsADirectoryIntoALinkCantRedirectTheNext) {
+    auto layers = baseImage({{{"a/", '5', ""}, {"a/f", '0', "f\n"}, {"a", '2', climbing()}, {"a/evil", '0', "evil\n"}}});
+    buildApp("FROM busybox:1.36\n", "    extract = true\n");
+    auto r = run({"app.image"});
+    expectFails(r, layers[0], "a/evil", "a");
+    EXPECT_FALSE(fs::exists(outside / "evil"));
+    EXPECT_FALSE(fs::exists(outside / "f"));
+    expectOutsideUntouched();
+}
+
+TEST_F(LayerLinkTest, DOCKER001_S17_AWhiteoutBelowALinkThatLeadsOutFailsAndRemovesNothingOutsideRootfs) {
+    for (const std::string& target : {outside.string(), climbing()}) {
+        for (const std::string& wh : {std::string("a/.wh.victim"), std::string("a/.wh..wh..opq")}) {
+            auto layers = baseImage({{{"a", '2', target}}, {{wh, '0', ""}}});
+            buildApp("FROM busybox:1.36\n", "    extract = true\n");
+            auto r = run({"app.image"});
+            expectFails(r, layers[1], wh, "a");
+            expectOutsideUntouched();
+        }
     }
 }
 
-TEST_F(LayerLinkTest, DOCKER001_AHardLinkBelowALinkFailsAndReadsNothingOutsideRootfs) {
+TEST_F(LayerLinkTest, DOCKER001_S17_AHardLinkBelowALinkThatLeadsOutFailsAndReadsNothingOutsideRootfs) {
     auto layers = baseImage({{{"a", '2', climbing()}, {"stolen", '1', "a/secret"}}});
     buildApp("FROM busybox:1.36\n", "    extract = true\n");
     auto r = run({"app.image"});
@@ -1251,33 +1412,88 @@ TEST_F(LayerLinkTest, DOCKER001_AHardLinkBelowALinkFailsAndReadsNothingOutsideRo
     expectOutsideUntouched();
 }
 
-TEST_F(LayerLinkTest, DOCKER001_AnEntryBelowALinkInsideRootfsFailsToo) {
-    auto layers = baseImage({{{"usr/lib/", '5', ""}, {"lib", '2', "usr/lib"}, {"lib/x.so", '0', "x\n"}}});
-    buildApp("FROM busybox:1.36\n", "    extract = true\n");
-    auto r = run({"app.image"});
-    expectFails(r, layers[0], "lib/x.so", "lib");
-}
-
 TEST_F(LayerLinkTest, DOCKER001_ADirectoryEntryReplacesALinkAndFilesGoBelowIt) {
-    baseImage({{{"a", '2', outside.string()}}, {{"a/", '5', ""}, {"a/f", '0', "f\n"}}});
+    baseImage({{{"a", '2', climbing()}}, {{"a/", '5', ""}, {"a/f", '0', "f\n"}}});
     buildApp("FROM busybox:1.36\n", "    extract = true\n");
     auto r = run({"app.image"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
     fs::path a = out("app.image/image/rootfs/a");
     EXPECT_FALSE(fs::is_symlink(a));
     EXPECT_EQ(readFile(a / "f"), "f\n");
+    EXPECT_FALSE(fs::exists(outside / "f"));
     expectOutsideUntouched();
 }
 
-TEST_F(LayerLinkTest, DOCKER001_COPYFromAStageWhoseLayerWritesThroughALinkFails) {
-    auto layers = baseImage({{{"a", '2', outside.string()}, {"a/evil", '0', "evil\n"}, {"x", '0', "x\n"}}});
+// The stage roots that COPY --from reads are applied the same way: through
+// a link inside the stage's root, never through one that leads out.
+TEST_F(LayerLinkTest, DOCKER001_S16_COPYFromAStageReadsWhatALayerWroteThroughALinkInsideItsRoot) {
+    baseImage({{{"usr/lib/", '5', ""}, {"lib", '2', "/usr/lib"}}, {{"lib/x", '0', "x\n"}}});
+    buildApp("FROM busybox:1.36 AS b\nFROM scratch\nCOPY --from=b /usr/lib/x /x\n");
+    auto r = run({"app.image"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    expectOutsideUntouched();
+}
+
+TEST_F(LayerLinkTest, DOCKER001_S17_COPYFromAStageWhoseLayerWritesThroughALinkThatLeadsOutFails) {
+    auto layers = baseImage({{{"a", '2', climbing()}, {"a/evil", '0', "evil\n"}, {"x", '0', "x\n"}}});
     buildApp("FROM busybox:1.36 AS b\nFROM scratch\nCOPY --from=b /x /x\n");
     auto r = run({"app.image"});
     EXPECT_EQ(r.exit_code, 1) << printed;
     std::string e = errors(r);
-    for (const std::string& s : {"the layer " + layers[0], std::string("\"a/evil\"")}) EXPECT_NE(e.find(s), std::string::npos) << s << "\n" << e;
+    for (const std::string& s : {"the layer " + layers[0], std::string("\"a/evil\""), std::string("\"a\"")}) EXPECT_NE(e.find(s), std::string::npos) << s << "\n" << e;
     EXPECT_FALSE(fs::exists(outside / "evil"));
     expectOutsideUntouched();
+}
+
+// ---- CACHE-004 S12: rule.oci.build's extract rewrites an absolute link
+// as the relative target of the same path counted from rootfs/.
+
+TEST_F(LayerLinkTest, CACHE004_S12_AnExtractedImagesAbsoluteLinksAreRewrittenAsRelative) {
+    baseImage({{{"bin/busybox", '0', "busybox\n"},
+                {"bin/sh", '2', "/bin/busybox"},
+                {"usr/lib/", '5', ""},
+                {"usr/lib/libc.so", '0', "libc\n"},
+                {"lib", '2', "/usr/lib"},
+                {"usr/sbin/sh", '2', "/bin/busybox"}}});
+    buildApp("FROM busybox:1.36\n", "    extract = true\n");
+    auto r = run({"app.image"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    fs::path rootfs = out("app.image/image/rootfs");
+    for (const auto& [l, target] : std::vector<std::pair<std::string, std::string>>{{"bin/sh", "busybox"}, {"lib", "usr/lib"}, {"usr/sbin/sh", "../../bin/busybox"}}) {
+        ASSERT_TRUE(fs::is_symlink(rootfs / l)) << l;
+        EXPECT_EQ(fs::read_symlink(rootfs / l), fs::path(target)) << l;
+    }
+    EXPECT_EQ(readFile(rootfs / "bin/sh"), "busybox\n");
+    EXPECT_EQ(readFile(rootfs / "lib/libc.so"), "libc\n");
+}
+
+// Counted from where the link lands: a link written through another link
+// is rewritten relative to its real directory.
+TEST_F(LayerLinkTest, CACHE004_S12_ALinkWrittenThroughALinkIsRewrittenFromWhereItLands) {
+    baseImage({{{"usr/lib/", '5', ""}, {"usr/share/", '5', ""}, {"usr/share/f", '0', "f\n"}, {"lib", '2', "usr/lib"}}, {{"lib/f", '2', "/usr/share/f"}}});
+    buildApp("FROM busybox:1.36\n", "    extract = true\n");
+    auto r = run({"app.image"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    fs::path rootfs = out("app.image/image/rootfs");
+    ASSERT_TRUE(fs::is_symlink(rootfs / "usr/lib/f"));
+    EXPECT_EQ(fs::read_symlink(rootfs / "usr/lib/f"), fs::path("../share/f"));
+    EXPECT_EQ(readFile(rootfs / "lib/f"), "f\n");
+}
+
+// Only extract rewrites: a stage root that COPY --from reads keeps the
+// layer's absolute target, which the copied layer then holds as it is.
+TEST_F(LayerLinkTest, CACHE004_S12_COPYFromCopiesALinkWithTheLayersTarget) {
+    baseImage({{{"bin/busybox", '0', "busybox\n"}, {"bin/sh", '2', "/bin/busybox"}}});
+    buildApp("FROM busybox:1.36 AS b\nFROM scratch\nCOPY --from=b /bin/sh /sh\n");
+    auto r = run({"app.image"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    Built b = readImage(archive());
+    ASSERT_FALSE(b.layers.empty());
+    bool link = false;
+    for (const auto& e : layerEntries(b.blob(b.layers.back()))) {
+        if (e.name == "sh") link = e.type == gopp::tar::TypeSymlink && e.link == "/bin/busybox";
+    }
+    EXPECT_TRUE(link);
 }
 
 // ---- A symbolic link in the build context is listed and copied as a link,

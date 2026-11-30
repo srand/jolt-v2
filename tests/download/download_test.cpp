@@ -450,7 +450,9 @@ TEST_F(HttpPrimitiveTest, S12_EntriesThatLeaveTheTreeFail) {
     std::vector<Case> cases = {
         {{{"p/../../etc/passwd", "x"}}, "p/../../etc/passwd"},
         {{{"/etc/passwd", "x"}}, "/etc/passwd"},
-        {{{"p/l", "", 0777, gopp::tar::TypeSymlink, "/etc/passwd"}}, "p/l"},
+        // An absolute target is counted from tree/ (CACHE-004), so only one
+        // that climbs above it leaves the tree.
+        {{{"p/l", "", 0777, gopp::tar::TypeSymlink, "/../../etc/passwd"}}, "p/l"},
         {{{"p/l", "", 0777, gopp::tar::TypeSymlink, "../../x"}}, "p/l"},
         {{{"p/h", "", 0644, gopp::tar::TypeLink, "../x"}}, "p/h"},
         {{{"p/dev", "", 0644, gopp::tar::TypeChar}}, "p/dev"},
@@ -499,6 +501,46 @@ TEST_F(HttpPrimitiveTest, CACHE004_S08_AZipsSymbolicLinksStayLinks) {
     ASSERT_FALSE(download::Unpack(checked(f), dir / "p.zip", dir / "tree"));
     ASSERT_TRUE(fs::is_symlink(dir / "tree/link"));
     EXPECT_EQ(fs::read_symlink(dir / "tree/link"), fs::path("real.txt"));
+}
+
+// An absolute target is rewritten as the relative target of the same path
+// counted from tree/ (CACHE-004), after strip, in a tar and a zip.
+TEST_F(HttpPrimitiveTest, CACHE004_S11_AnAbsoluteLinkIsRewrittenAsRelative) {
+    std::string data = tarOf({{"p/bin/busybox", "busybox", 0755},
+                              {"p/usr/lib/libc.so", "libc", 0644},
+                              {"p/bin/sh", "", 0777, gopp::tar::TypeSymlink, "/bin/busybox"},
+                              {"p/lib", "", 0777, gopp::tar::TypeSymlink, "/usr/lib"},
+                              {"p/usr/sbin/sh", "", 0777, gopp::tar::TypeSymlink, "/bin/busybox"}},
+                             false);
+    std::ofstream(dir / "p.tar", std::ios::binary) << data;
+    auto f = getFields("https://files.example/p.tar", hexOf(data));
+    f["strip"] = Value::Int(1);
+    ASSERT_FALSE(download::Unpack(checked(f), dir / "p.tar", dir / "tree"));
+    for (const auto& [p, target] : std::vector<std::pair<std::string, std::string>>{{"bin/sh", "busybox"}, {"lib", "usr/lib"}, {"usr/sbin/sh", "../../bin/busybox"}}) {
+        ASSERT_TRUE(fs::is_symlink(dir / "tree" / p)) << p;
+        EXPECT_EQ(fs::read_symlink(dir / "tree" / p), fs::path(target)) << p;
+    }
+    EXPECT_EQ(readFile(dir / "tree/lib/libc.so"), "libc");
+
+    std::string z = zipOf({{"p/bin/busybox", "busybox", 0755}, {"p/bin/sh", "", 0777, gopp::tar::TypeSymlink, "/bin/busybox"}});
+    std::ofstream(dir / "p.zip", std::ios::binary) << z;
+    auto zf = getFields("https://files.example/p.zip", hexOf(z));
+    zf["strip"] = Value::Int(1);
+    ASSERT_FALSE(download::Unpack(checked(zf), dir / "p.zip", dir / "ztree"));
+    EXPECT_EQ(fs::read_symlink(dir / "ztree/bin/sh"), fs::path("busybox"));
+}
+
+// Rewritten, an absolute link still meets the target rule: one that names
+// nothing in the tree fails, naming the link; nothing is followed outside.
+TEST_F(HttpPrimitiveTest, CACHE004_S11_ARewrittenLinkThatNamesNothingFails) {
+    std::string data = tarOf({{"p/l", "", 0777, gopp::tar::TypeSymlink, "/etc/passwd"}}, false);
+    std::ofstream(dir / "p.tar", std::ios::binary) << data;
+    auto f = getFields("https://files.example/p.tar", hexOf(data));
+    f["strip"] = Value::Int(1);
+    auto e = download::Unpack(checked(f), dir / "p.tar", dir / "tree");
+    ASSERT_TRUE(e);
+    EXPECT_NE(e->find("\"l\""), std::string::npos) << *e;
+    EXPECT_NE(e->find("names nothing"), std::string::npos) << *e;
 }
 
 TEST_F(HttpPrimitiveTest, CACHE004_ALinkToALinkThatLeavesTheTreeOrACycleFails) {

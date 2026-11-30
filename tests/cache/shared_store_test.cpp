@@ -560,6 +560,51 @@ TEST_F(CACHE004, TheServerRefusesTheWholeUploadIfALinkBreaksTheTargetRule) {
     EXPECT_FALSE(hit(*s, fp(1)));
 }
 
+// Each listed link has a path and a target and nothing else, a path that
+// is unique in the upload and isn't also a file or directory, and keeps the
+// target rule; one link that doesn't refuses the whole upload.
+TEST_F(CACHE004, TheServerChecksEachListedLinkAndRefusesTheWholeUploadForOne) {
+    auto s = open();
+    ASSERT_FALSE(s->PutObjects(build(1), {file("busybox"), file("libc")}));
+    const std::vector<FileEntry> good{entry("bin/busybox", "busybox"), entry("usr/lib/libc.so", "libc"), link("lib", "usr/lib"), link("bin/sh", "busybox")};
+    auto with = [&](FileEntry bad) {
+        auto files = good;
+        files.push_back(std::move(bad));
+        return files;
+    };
+    FileEntry sized = link("bin/ash", "busybox");
+    sized.size = 7;
+    FileEntry executable = link("bin/ash", "busybox");
+    executable.executable = true;
+    FileEntry hashed = link("bin/ash", "busybox");
+    hashed.hash = HashBytes("busybox");
+    struct Case {
+        std::vector<FileEntry> files;
+        std::string why;
+    };
+    for (const auto& c : std::vector<Case>{
+             {with(sized), "size, hash or executable flag"},
+             {with(executable), "size, hash or executable flag"},
+             {with(hashed), "size, hash or executable flag"},
+             {with(link("", "busybox")), "isn't a valid path"},
+             {with(link("bin/sh", "busybox")), "listed twice"},          // two links at one path
+             {with(link("bin/busybox", "sh")), "listed twice"},          // a link at a file's path
+             {with(link("usr", "bin")), "both a file and a directory"},  // a link at a directory's path
+             {with(link("usr/lib/libc.so/x", "../../../bin")), "both a file and a directory"},
+             {with(link("bin/ash", "/bin/busybox")), "isn't relative"},
+             {with(link("bin/ash", "../../bin/busybox")), "outside the artifact"},
+             {with(link("bin/ash", "dash")), "names nothing"},
+         }) {
+        auto r = s->PutArtifact(fp(3), c.files, std::nullopt);
+        ASSERT_EQ(code(r), ErrorCode::invalid_argument) << c.why;
+        EXPECT_NE(std::get<StoreError>(r).message.find(c.why), std::string::npos) << std::get<StoreError>(r).message;
+        EXPECT_FALSE(hit(*s, fp(3))) << c.why;
+    }
+    // The same upload with only good links is kept.
+    ASSERT_FALSE(std::get<bool>(s->PutArtifact(fp(3), good, std::nullopt)));
+    EXPECT_TRUE(hit(*s, fp(3)));
+}
+
 TEST_F(CACHE002, RequestsOverTheContractsLimitsAreInvalid) {
     auto s = open();
     EXPECT_EQ(code(s->Lookup(build(1), std::vector<LookupEntry>(MaxLookupEntries + 1))), ErrorCode::invalid_argument);

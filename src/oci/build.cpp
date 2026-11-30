@@ -1,5 +1,6 @@
 #include "oci/build.hpp"
 
+#include "cache/links.hpp"
 #include "dsl/eval.hpp"
 #include "oci/layout.hpp"
 
@@ -13,6 +14,7 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <deque>
 #include <format>
 #include <fstream>
 #include <sstream>
@@ -820,38 +822,117 @@ std::optional<std::string> writeStream(gopp::io::Reader& r, const fs::path& to) 
     return std::nullopt;
 }
 
-// The first of the leading n parts below dir that is a symbolic link, as a
-// path relative to dir; nothing if none is.
-std::optional<std::string> linkAlong(const fs::path& dir, const std::vector<std::string>& parts, std::size_t n) {
-    fs::path p = dir;
-    for (std::size_t k = 0; k < n && k < parts.size(); ++k) {
-        p /= parts[k];
+// How many symbolic links one walk below a root follows at most, as Linux
+// limits a path's resolution; more names nothing (a cycle never ends).
+constexpr int MaxLinkHops = 40;
+
+// A walk below a root: the path it names, relative to the root, as real
+// directories followed by parts that don't exist yet; or the link on the
+// way that it can't go through, with why.
+struct Walk {
+    std::vector<std::string> parts;
+    std::string link;  // set on failure: the link, as a prefix of the walked path
+    std::string why;
+    bool failed() const { return !why.empty(); }
+};
+
+// Walks the leading n parts below root as a container runtime applies a
+// layer (DOCKER-001): a symbolic link on the way is gone through when it
+// names a directory inside root, its target counted from root when
+// absolute and from the link's directory otherwise, chains followed. The
+// walk never leaves root: a ".." above root, a link that names nothing or
+// no directory, or a chain longer than MaxLinkHops fails it, naming the
+// link of parts it was going through. Every part it returns was a real
+// directory when it looked (symlink_status, never following), or doesn't
+// exist; only this job writes below root, one entry at a time, so what it
+// returns is what the entry's write or removal then uses.
+Walk walkBelow(const fs::path& root, const std::vector<std::string>& parts, std::size_t n) {
+    struct Step {
+        std::string name;
+        bool own;  // a part of the walked path, not of a link's target
+    };
+    std::deque<Step> todo;
+    for (std::size_t k = 0; k < n && k < parts.size(); ++k) todo.push_back(Step{parts[k], true});
+    Walk w;
+    std::size_t own = 0;  // the walked path's parts taken so far
+    std::string via;      // the link of the walked path being gone through
+    int hops = 0;
+    bool missing = false;  // a part doesn't exist: the rest goes below it
+    auto fail = [&](std::string why) {
+        w.link = via;
+        w.why = std::move(why);
+        return w;
+    };
+    while (!todo.empty()) {
+        Step s = std::move(todo.front());
+        todo.pop_front();
+        if (s.own) ++own;
+        if (s.name.empty() || s.name == ".") continue;
+        if (s.name == "..") {
+            // Only a link's target has "..": the walked path is normalized.
+            if (w.parts.empty()) return fail("which leads outside rootfs/");
+            w.parts.pop_back();
+            continue;
+        }
+        if (missing) {
+            w.parts.push_back(s.name);
+            continue;
+        }
         std::error_code ec;
+        fs::path p = root / join(w.parts, w.parts.size()) / s.name;
         auto st = fs::symlink_status(p, ec);
-        if (st.type() == fs::file_type::symlink) return join(parts, k + 1);
-        if (st.type() != fs::file_type::directory) return std::nullopt;  // nothing further down exists yet
+        if (st.type() == fs::file_type::symlink) {
+            if (s.own) via = join(parts, own);
+            if (++hops > MaxLinkHops) return fail("which names nothing: its links nest too deep or form a cycle");
+            std::string target = fs::read_symlink(p, ec).generic_string();
+            if (ec || target.empty()) return fail("which names nothing");
+            if (target.starts_with("/")) w.parts.clear();
+            std::vector<Step> expanded;
+            for (std::size_t k = 0; k <= target.size();) {
+                std::size_t slash = target.find('/', k);
+                if (slash == std::string::npos) slash = target.size();
+                expanded.push_back(Step{target.substr(k, slash - k), false});
+                k = slash + 1;
+            }
+            todo.insert(todo.begin(), expanded.begin(), expanded.end());
+            continue;
+        }
+        if (st.type() == fs::file_type::directory) {
+            w.parts.push_back(s.name);
+            continue;
+        }
+        if (!s.own) return fail(st.type() == fs::file_type::not_found ? "which names nothing" : "which names no directory");
+        // A part of the entry's own path that doesn't exist yet, or that
+        // isn't a directory: created below, or failing to be, as before.
+        missing = true;
+        w.parts.push_back(s.name);
     }
-    return std::nullopt;
+    return w;
 }
 
-// Applies a layer to dir: its entries, and its whiteouts. No entry is
-// written, removed or read through a symbolic link that an earlier entry
-// or layer made, so none lands outside dir: an entry below such a link
-// fails, naming the layer, the entry and the link.
-std::optional<std::string> applyLayer(const Layer& layer, const fs::path& dir) {
+// Applies a layer to dir: its entries, and its whiteouts (DOCKER-001). An
+// entry, a whiteout or a hard link's target below a symbolic link that an
+// earlier entry or layer made goes through the link when it names a
+// directory inside dir (walkBelow); a link that leads outside dir or names
+// nothing fails the layer, naming it, the entry and the link, and nothing
+// is written, removed or read outside dir. With relative, a link's
+// absolute target is written as the relative target that names the same
+// path counted from dir (CACHE-004: rule.oci.build's extract).
+std::optional<std::string> applyLayer(const Layer& layer, const fs::path& dir, bool relative) {
     namespace tar = gopp::tar;
     std::error_code ec;
-    auto throughLink = [&](const std::string& entry, const std::string& link) {
-        return std::format("the layer {}: the entry \"{}\" is below the symbolic link \"{}\", and no entry is written through a link", layer.digest, entry,
-                           link);
+    auto blocked = [&](const std::string& entry, const Walk& w) {
+        return std::format("the layer {}: the entry \"{}\" is below the symbolic link \"{}\", {}", layer.digest, entry, w.link, w.why);
     };
     auto r = readTar(layer.file, [&](const tar::Header& h, gopp::io::Reader& body) -> std::optional<std::string> {
         auto parts = components(h.Name.str());
         if (parts.empty()) return std::nullopt;
-        if (auto l = linkAlong(dir, parts, parts.size() - 1)) return throughLink(h.Name.str(), *l);
+        auto w = walkBelow(dir, parts, parts.size() - 1);
+        if (w.failed()) return blocked(h.Name.str(), w);
         std::string base = parts.back();
-        fs::path parent = dir / join(parts, parts.size() - 1);
+        fs::path parent = dir / join(w.parts, w.parts.size());
         if (base == ".wh..wh..opq") {
+            // remove_all removes a link itself, never what it names.
             for (auto it = fs::directory_iterator(parent, ec); !ec && it != fs::directory_iterator(); it.increment(ec)) fs::remove_all(it->path(), ec);
             ec.clear();
             return std::nullopt;
@@ -861,8 +942,8 @@ std::optional<std::string> applyLayer(const Layer& layer, const fs::path& dir) {
             ec.clear();
             return std::nullopt;
         }
-        fs::path to = dir / join(parts, parts.size());
-        fs::create_directories(to.parent_path(), ec);
+        fs::path to = parent / base;
+        fs::create_directories(parent, ec);
         if (h.Typeflag == tar::TypeDir) {
             // A directory replaces anything else at its path, a link included.
             if (fs::symlink_status(to, ec).type() != fs::file_type::directory) fs::remove_all(to, ec);
@@ -873,18 +954,27 @@ std::optional<std::string> applyLayer(const Layer& layer, const fs::path& dir) {
         fs::remove_all(to, ec);
         ec.clear();
         if (h.Typeflag == tar::TypeSymlink) {
-            fs::create_symlink(h.Linkname.str(), to, ec);
+            std::string target = h.Linkname.str();
+            // Counted from where the link lands, which a link on its way
+            // may have moved.
+            if (relative && target.starts_with("/")) {
+                auto at = w.parts;
+                at.push_back(base);
+                target = cache::RelativeLinkTarget(join(at, at.size()), target);
+            }
+            fs::create_symlink(target, to, ec);
             ec.clear();
             return std::nullopt;
         }
         if (h.Typeflag == tar::TypeLink) {
             auto target = components(h.Linkname.str());
             if (target.empty()) return std::nullopt;
-            if (auto l = linkAlong(dir, target, target.size() - 1)) return throughLink(h.Name.str(), *l);
-            fs::path from = dir / join(target, target.size());
+            auto tw = walkBelow(dir, target, target.size() - 1);
+            if (tw.failed()) return blocked(h.Name.str(), tw);
+            fs::path from = dir / join(tw.parts, tw.parts.size()) / target.back();
             // A hard link to a symbolic link is that link, never what it names.
             if (fs::symlink_status(from, ec).type() == fs::file_type::symlink) fs::copy_symlink(from, to, ec);
-            else fs::copy_file(from, to, ec);
+            else if (fs::symlink_status(from, ec).type() == fs::file_type::regular) fs::copy_file(from, to, ec);
             ec.clear();
             return std::nullopt;
         }
@@ -911,13 +1001,16 @@ std::vector<std::string> listing(const fs::path& dir) {
     return out;
 }
 
-// The stage's root file system, its layers applied in order.
-std::optional<std::string> materialize(State& s, const fs::path& dir) {
+// The stage's root file system, its layers applied in order; with
+// relative, its links' absolute targets rewritten as relative (CACHE-004),
+// which only the published rootfs/ is, never a stage root that COPY --from
+// reads.
+std::optional<std::string> materialize(State& s, const fs::path& dir, bool relative = false) {
     if (!s.rootfs.empty()) return std::nullopt;
     std::error_code ec;
     fs::create_directories(dir, ec);
     for (const auto& l : s.layers) {
-        if (auto e = applyLayer(l, dir)) return e;
+        if (auto e = applyLayer(l, dir, relative)) return e;
     }
     s.rootfs = dir;
     return std::nullopt;
@@ -1313,11 +1406,12 @@ std::variant<std::vector<std::string>, DockerfileError> Build(const BuildJob& jo
     }
     if (job.extract) {
         // The layers applied in order, with whiteouts; symbolic links stay
-        // links, which the local cache checks against CACHE-004's target
-        // rule when it stores the artifact.
+        // links, an absolute target rewritten as relative, which the local
+        // cache checks against CACHE-004's target rule when it stores the
+        // artifact.
         fs::path dir = in.out / "rootfs";
         image.rootfs.clear();
-        if (auto e = materialize(image, dir)) return DockerfileError{0, *e};
+        if (auto e = materialize(image, dir, true)) return DockerfileError{0, *e};
         for (const auto& f : listing(dir)) written.push_back("rootfs/" + f);
     } else {
         if (auto e = WriteArchive(in.out / outputs[0], doc, digest, job.platform, job.tags, blobs, job.compression == "gz")) return DockerfileError{0, *e};
