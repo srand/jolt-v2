@@ -97,6 +97,24 @@ config linux-amd64-gcc {
         for (const auto& e : r.errors) s += e + "\n";
         return s;
     }
+    // The most jobs of lib0..lib<n-1> that ran at once, from when each says
+    // it ran: the "<start> <end>" of __jolt-test interval in lib<k>/n/n, in
+    // nanoseconds of the monotonic clock.
+    int peakRunning(int n = 10) const {
+        std::vector<std::pair<long long, int>> events;  // time, +1 start or -1 end
+        for (int k = 0; k < n; ++k) {
+            std::ifstream f(ws / std::format(".jolt/out/linux-amd64-gcc/lib{}/n/n", k), std::ios::binary);
+            long long start = 0, end = 0;
+            if (f >> start >> end) {
+                events.push_back({start, 1});
+                events.push_back({end, -1});
+            }
+        }
+        std::sort(events.begin(), events.end());  // an end before a start at the same time
+        int running = 0, peak = 0;
+        for (const auto& [t, d] : events) peak = std::max(peak, running += d);
+        return peak;
+    }
     // The jobs of the task instance of app, of this kind.
     static std::vector<const jolt::dsl::DeclaredJob*> jobs(const SessionResult& r, const std::string& kind) {
         std::vector<const jolt::dsl::DeclaredJob*> out;
@@ -310,7 +328,8 @@ rule slow {
   use host.jolttest
   job {
     outputs = ["n"]
-    run     = ["${host.jolttest}", "__jolt-test", "write", "--sleep", "0.3", "${out}/n", "${cpus}"]
+    resources { cpus = 1 }
+    run = ["${host.jolttest}", "__jolt-test", "interval", "${out}/n", "0.3"]
   }
   export n { files = outputs("n") }
 }
@@ -327,29 +346,13 @@ rule slow {
     o.cpus = LogicalCpus();
     o.cpu_slots_dir = ws.parent_path() / "cpus";  // this build's alone
     o.jobs = 4;
-    // The most CPUs of the machine's limit taken at once: the slots' lock
-    // files that are locked, while the build runs.
-    std::atomic<bool> done{false};
-    std::atomic<int> peak{0};
-    std::thread watch([&] {
-        while (!done) {
-            int locked = 0;
-            for (int cpu = 0; cpu < *o.cpus; ++cpu) {
-                int fd = ::open((o.cpu_slots_dir / std::format("cpu{}", cpu)).c_str(), O_RDWR | O_CLOEXEC);
-                if (fd < 0) continue;
-                if (::flock(fd, LOCK_EX | LOCK_NB) != 0) ++locked;
-                ::close(fd);
-            }
-            peak = std::max(peak.load(), locked);
-            std::this_thread::sleep_for(std::chrono::milliseconds(10));
-        }
-    });
     auto r = RunSession(o);
-    done = true;
-    watch.join();
     ASSERT_EQ(r.exit_code, 0) << errors(r);
-    EXPECT_LE(peak.load(), 4);
-    EXPECT_GE(peak.load(), 2) <<"the build's jobs run in parallel up to -j";
+    // The most CPUs taken at once: each job takes one, so the most jobs
+    // that ran at once, from the times each wrote.
+    int peak = peakRunning();
+    EXPECT_LE(peak, 4);
+    EXPECT_GE(peak, 2) << "the build's jobs run in parallel up to -j";
 }
 
 TEST_F(ResourcesTest, ENGINE005_S16_AJobThatNeedsMoreCpusThanMinusJGetsMinusJ) {
@@ -467,18 +470,7 @@ protected:
     // once, from when each says it ran.
     std::pair<SessionResult, int> runCounting(const SessionOptions& o) {
         auto r = RunSession(o);
-        std::vector<std::pair<long long, int>> events;  // time, +1 start or -1 end
-        for (int k = 0; k < 10; ++k) {
-            std::istringstream in(slurp(ws / std::format(".jolt/out/linux-amd64-gcc/lib{}/n/n", k)));
-            long long start = 0, end = 0;
-            if (in >> start >> end) {
-                events.push_back({start, 1});
-                events.push_back({end, -1});
-            }
-        }
-        std::sort(events.begin(), events.end());  // an end before a start at the same time
-        int running = 0, peak = 0;
-        for (const auto& [t, d] : events) peak = std::max(peak, running += d);
+        int peak = peakRunning();
         return {std::move(r), peak};
     }
     void SetUp() override {
