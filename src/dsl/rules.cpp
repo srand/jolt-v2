@@ -913,7 +913,8 @@ private:
         for (const auto& [n, v] : froms) images.insert(n);
         auto plan = oci::PlanBuild(text, j, images);
         if (auto* e = std::get_if<oci::DockerfileError>(&plan)) at(*e);
-        // Each COPY and ADD source matches files of the context.
+        // Each COPY and ADD source matches files of the context; a symbolic
+        // link is listed by its own path, never followed (CACHE-004).
         std::vector<std::string> listing;
         fs::path base = j.context.empty() ? ctx_.workspace : ctx_.workspace / j.context;
         std::error_code ec;
@@ -923,7 +924,7 @@ private:
                 it.disable_recursion_pending();
                 continue;
             }
-            if (st.type() == fs::file_type::regular || st.type() == fs::file_type::symlink) listing.push_back(fs::relative(it->path(), base).generic_string());
+            if (st.type() == fs::file_type::regular || st.type() == fs::file_type::symlink) listing.push_back(it->path().lexically_relative(base).generic_string());
         }
         std::sort(listing.begin(), listing.end());
         auto files = oci::ContextFiles(std::get<oci::Plan>(plan), listing);
@@ -1406,7 +1407,9 @@ private:
         };
         // The files below a workspace directory, as glob("<dir>/**") finds
         // them, without the output directory .jolt (CMAKE-001).
-        ctx.files_below = [this](const std::string& dir) {
+        // With links, the symbolic links too, by their own paths (DOCKER-001,
+        // CACHE-004).
+        auto below = [this](const std::string& dir, bool links) {
             namespace fs = std::filesystem;
             std::vector<std::string> out;
             fs::path base = dir.empty() || dir == "." ? ctx_.workspace : ctx_.workspace / dir;
@@ -1419,10 +1422,17 @@ private:
                     continue;
                 }
                 if (st.type() == fs::file_type::regular) out.push_back(fs::relative(it->path(), ctx_.workspace).generic_string());
+                // A link's directory relative to the workspace, and the link's
+                // own name: fs::relative would follow the link itself.
+                if (links && st.type() == fs::file_type::symlink) {
+                    out.push_back((fs::relative(it->path().parent_path(), ctx_.workspace) / it->path().filename()).lexically_normal().generic_string());
+                }
             }
             std::sort(out.begin(), out.end());
             return out;
         };
+        ctx.files_below = [below](const std::string& dir) { return below(dir, false); };
+        ctx.entries_below = [below](const std::string& dir) { return below(dir, true); };
         auto declare = [&](cxx::FieldValues fields) -> std::string {
             auto cmd = cxx::Translate(kind, fields, ctx);
             if (auto* e = std::get_if<std::string>(&cmd)) fail(file, s.pos, *e);

@@ -79,6 +79,10 @@ struct Context {
     // The files below a directory of the workspace, sorted, as glob("<dir>/**")
     // finds them without the output directory .jolt (CMAKE-001).
     std::function<std::vector<std::string>(const std::string& dir)> files_below;
+    // As files_below, with the symbolic links below the directory too, by
+    // their own paths and never followed: a build context (DOCKER-001,
+    // CACHE-004).
+    std::function<std::vector<std::string>(const std::string& dir)> entries_below;
     // The task whose bin artifact's program a path is, among the tasks the
     // task requires; nothing if it is none's (CXX-007).
     std::function<std::optional<std::string>(const dsl::Value& program)> program_task;

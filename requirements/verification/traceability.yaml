@@ -443,6 +443,8 @@ requirements:
         ref: tests/cache/shared_store_test.cpp#CACHE004.TheServerRefusesTheWholeUploadIfALinkBreaksTheTargetRule
       - kind: security
         ref: tests/acceptance/links_test.cpp#LinksTest.CACHE004_S05_ALinkThatLeadsOutsideTheArtifactFailsTheJob
+      - kind: security
+        ref: tests/acceptance/oci_test.cpp#LayerLinkTest.DOCKER001
   # SEC-001: the servers' side is built: tokens, token stores, jolt token
   # (with --config naming scheduler.conf or cache.conf, S12), the Verifier
   # that gives a call's identity (token id and role), TLS 1.3 with HTTP/2
@@ -1607,6 +1609,8 @@ requirements:
         ref: tests/oci/oci_test.cpp#DOCKER001
       - kind: integration
         ref: tests/acceptance/oci_test.cpp#OciBuildTest.DOCKER003_ABuiltImageIsPushedUnderItsTags
+      - kind: security
+        ref: tests/acceptance/oci_test.cpp#LayerLinkTest.DOCKER001
   - id: DOCKER-002
     implementation:
       - src/oci/oci.hpp

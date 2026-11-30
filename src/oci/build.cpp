@@ -639,9 +639,11 @@ std::variant<cxx::Command, std::string> TranslateBuild(const cxx::FieldValues& f
     auto plan = PlanBuild(text, j, images);
     if (auto* e = std::get_if<DockerfileError>(&plan)) return e->line > 0 ? std::format("{}:{}: {}", j.text ? "the Dockerfile" : j.source, e->line, e->message) : e->message;
     std::vector<std::string> listing;
-    if (ctx.files_below) {
+    // The files and symbolic links of the context, links never followed.
+    const auto& below = ctx.entries_below ? ctx.entries_below : ctx.files_below;
+    if (below) {
         std::string prefix = j.context.empty() ? std::string() : j.context + "/";
-        for (const auto& f : ctx.files_below(j.context.empty() ? std::string(".") : j.context)) {
+        for (const auto& f : below(j.context.empty() ? std::string(".") : j.context)) {
             if (f.starts_with(prefix)) listing.push_back(f.substr(prefix.size()));
         }
     }
@@ -818,13 +820,35 @@ std::optional<std::string> writeStream(gopp::io::Reader& r, const fs::path& to) 
     return std::nullopt;
 }
 
-// Applies a layer to dir: its entries, and its whiteouts.
-std::optional<std::string> applyLayer(const fs::path& layer, const fs::path& dir) {
+// The first of the leading n parts below dir that is a symbolic link, as a
+// path relative to dir; nothing if none is.
+std::optional<std::string> linkAlong(const fs::path& dir, const std::vector<std::string>& parts, std::size_t n) {
+    fs::path p = dir;
+    for (std::size_t k = 0; k < n && k < parts.size(); ++k) {
+        p /= parts[k];
+        std::error_code ec;
+        auto st = fs::symlink_status(p, ec);
+        if (st.type() == fs::file_type::symlink) return join(parts, k + 1);
+        if (st.type() != fs::file_type::directory) return std::nullopt;  // nothing further down exists yet
+    }
+    return std::nullopt;
+}
+
+// Applies a layer to dir: its entries, and its whiteouts. No entry is
+// written, removed or read through a symbolic link that an earlier entry
+// or layer made, so none lands outside dir: an entry below such a link
+// fails, naming the layer, the entry and the link.
+std::optional<std::string> applyLayer(const Layer& layer, const fs::path& dir) {
     namespace tar = gopp::tar;
     std::error_code ec;
-    auto r = readTar(layer, [&](const tar::Header& h, gopp::io::Reader& body) -> std::optional<std::string> {
+    auto throughLink = [&](const std::string& entry, const std::string& link) {
+        return std::format("the layer {}: the entry \"{}\" is below the symbolic link \"{}\", and no entry is written through a link", layer.digest, entry,
+                           link);
+    };
+    auto r = readTar(layer.file, [&](const tar::Header& h, gopp::io::Reader& body) -> std::optional<std::string> {
         auto parts = components(h.Name.str());
         if (parts.empty()) return std::nullopt;
+        if (auto l = linkAlong(dir, parts, parts.size() - 1)) return throughLink(h.Name.str(), *l);
         std::string base = parts.back();
         fs::path parent = dir / join(parts, parts.size() - 1);
         if (base == ".wh..wh..opq") {
@@ -833,14 +857,15 @@ std::optional<std::string> applyLayer(const fs::path& layer, const fs::path& dir
             return std::nullopt;
         }
         if (base.starts_with(".wh.")) {
-            fs::remove_all(parent / base.substr(4), ec);
+            fs::remove_all(parent / base.substr(4), ec);  // a link itself, never what it names
             ec.clear();
             return std::nullopt;
         }
         fs::path to = dir / join(parts, parts.size());
         fs::create_directories(to.parent_path(), ec);
         if (h.Typeflag == tar::TypeDir) {
-            if (!fs::is_directory(to, ec)) fs::remove_all(to, ec);
+            // A directory replaces anything else at its path, a link included.
+            if (fs::symlink_status(to, ec).type() != fs::file_type::directory) fs::remove_all(to, ec);
             fs::create_directories(to, ec);
             ec.clear();
             return std::nullopt;
@@ -854,7 +879,12 @@ std::optional<std::string> applyLayer(const fs::path& layer, const fs::path& dir
         }
         if (h.Typeflag == tar::TypeLink) {
             auto target = components(h.Linkname.str());
-            fs::copy_file(dir / join(target, target.size()), to, ec);
+            if (target.empty()) return std::nullopt;
+            if (auto l = linkAlong(dir, target, target.size() - 1)) return throughLink(h.Name.str(), *l);
+            fs::path from = dir / join(target, target.size());
+            // A hard link to a symbolic link is that link, never what it names.
+            if (fs::symlink_status(from, ec).type() == fs::file_type::symlink) fs::copy_symlink(from, to, ec);
+            else fs::copy_file(from, to, ec);
             ec.clear();
             return std::nullopt;
         }
@@ -887,7 +917,7 @@ std::optional<std::string> materialize(State& s, const fs::path& dir) {
     std::error_code ec;
     fs::create_directories(dir, ec);
     for (const auto& l : s.layers) {
-        if (auto e = applyLayer(l.file, dir)) return e;
+        if (auto e = applyLayer(l, dir)) return e;
     }
     s.rootfs = dir;
     return std::nullopt;

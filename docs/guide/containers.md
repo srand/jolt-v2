@@ -111,7 +111,14 @@ doesn't need gets no job.
   `rootfs/`, instead of an archive. Its symbolic links stay links, and
   must be relative and name a file or directory of `rootfs/`: an image
   whose links have absolute targets, such as `/bin/sh -> /bin/busybox`,
-  fails the job, naming the link. Hard links become copies.
+  fails the job, naming the link. Hard links become copies. A layer
+  entry below a symbolic link that an earlier entry or layer made, such
+  as `lib/x.so` after `lib -> usr/lib`, is never written through the link:
+  it fails the job, naming the layer and the entry. This also applies to
+  the stages that `COPY --from` reads.
+
+Symbolic links in the build context are copied as links, with their
+targets, and never followed.
 
 The job's fingerprint covers the Dockerfile, the path, content and mode
 of each file its `COPY` and `ADD` read, the params and the base images.

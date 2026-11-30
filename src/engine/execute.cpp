@@ -1029,7 +1029,9 @@ RunResult Executor::runOciBuild(const RunRequest& req, const fs::path& root) {
     };
     if (auto* e = std::get_if<oci::DockerfileError>(&planned)) return failNow(where(*e));
     const oci::Plan& plan = std::get<oci::Plan>(planned);
-    // The files below the context, without the output directory .jolt.
+    // The files and symbolic links below the context, without the output
+    // directory .jolt; a link is listed by its own path, never followed
+    // (CACHE-004, IDENT-001).
     fs::path contextDir = bj.context.empty() ? root : root / bj.context;
     std::vector<std::string> listing;
     {
@@ -1040,7 +1042,7 @@ RunResult Executor::runOciBuild(const RunRequest& req, const fs::path& root) {
                 it.disable_recursion_pending();
                 continue;
             }
-            if (st.type() == fs::file_type::regular || st.type() == fs::file_type::symlink) listing.push_back(fs::relative(it->path(), contextDir).generic_string());
+            if (st.type() == fs::file_type::regular || st.type() == fs::file_type::symlink) listing.push_back(it->path().lexically_relative(contextDir).generic_string());
         }
         std::sort(listing.begin(), listing.end());
     }

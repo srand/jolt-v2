@@ -675,6 +675,7 @@ struct LayerEntry {
     std::int64_t mtime = 0;
     std::string content;
     char type = 0;
+    std::string link;
 };
 
 std::vector<LayerEntry> layerEntries(const std::string& data) {
@@ -691,7 +692,7 @@ std::vector<LayerEntry> layerEntries(const std::string& data) {
         if (e) break;
         auto [b, re] = gopp::io::ReadAll(*tr);
         out.push_back(LayerEntry{h.Name.str(), h.Mode, static_cast<long>(h.Uid), static_cast<long>(h.Gid), h.ModTime.Unix(),
-                                 std::string(gopp::asStringView(b)), static_cast<char>(h.Typeflag)});
+                                 std::string(gopp::asStringView(b)), static_cast<char>(h.Typeflag), h.Linkname.str()});
     }
     return out;
 }
@@ -1107,4 +1108,220 @@ TEST_F(OciBuildTest, DOCKER003_ABuiltImageIsPushedUnderItsTags) {
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
     ASSERT_TRUE(manifests.contains("app@3.0"));
     EXPECT_EQ(manifests["app@3.0"].second, readImage(archive()).blob(readImage(archive()).digest));
+}
+
+// ---- Layers never write through a symbolic link (DOCKER-001, CACHE-004,
+// DOWNLOAD-001): an entry below a link that an earlier entry or layer made
+// fails the job, naming the job, the layer and the entry, and nothing is
+// written, removed or read outside rootfs/.
+
+namespace {
+
+// An entry of a test layer: a file ('0') with its content, a directory
+// ('5'), a symbolic link ('2') or a hard link ('1') with its target.
+struct TarEntry {
+    std::string name;
+    char type;
+    std::string text;
+};
+
+std::string tarLayer(const std::vector<TarEntry>& entries) {
+    namespace tar = gopp::tar;
+    auto buf = gopp::make_ptr<gopp::bytes::Buffer>();
+    auto zw = gopp::gzip::NewWriter(buf);
+    auto tw = tar::NewWriter(zw);
+    for (const auto& e : entries) {
+        tar::Header h;
+        h.Name = gopp::string(e.name);
+        h.Typeflag = static_cast<decltype(h.Typeflag)>(e.type);
+        h.Mode = e.type == '5' ? 0755 : 0644;
+        if (e.type == '2' || e.type == '1') h.Linkname = gopp::string(e.text);
+        if (e.type == '0') h.Size = static_cast<gopp::int64>(e.text.size());
+        EXPECT_FALSE(tw->WriteHeader(h));
+        if (e.type == '0') {
+            EXPECT_FALSE(gopp::io::WriteString(*tw, e.text).second);
+        }
+    }
+    EXPECT_FALSE(tw->Close());
+    EXPECT_FALSE(zw->Close());
+    return std::string(gopp::asStringView(buf->Bytes()));
+}
+
+}  // namespace
+
+class LayerLinkTest : public OciBuildTest {
+protected:
+    fs::path outside;  // a directory outside rootfs/ that no layer may touch
+    void SetUp() override {
+        OciBuildTest::SetUp();
+        outside = base / "outside";
+        fs::create_directories(outside);
+        std::ofstream(outside / "victim") << "victim\n";
+        std::ofstream(outside / "secret") << "secret\n";
+    }
+    // busybox:1.36 as an image of these layers, in order; their digests.
+    std::vector<std::string> baseImage(const std::vector<std::vector<TarEntry>>& layers) {
+        std::vector<std::string> digests;
+        std::string ls;
+        for (const auto& l : layers) {
+            std::string data = tarLayer(l);
+            digests.push_back(digestOf(data));
+            ls += std::format(R"({}{{"mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","digest":"{}","size":{}}})", ls.empty() ? "" : ",",
+                              digests.back(), data.size());
+            blobs[digests.back()] = data;
+        }
+        std::string config = std::format(R"({{"architecture":"amd64","os":"linux","config":{{"Labels":{{"layers":"{}"}}}},"rootfs":{{"type":"layers","diff_ids":[]}}}})",
+                                         digestOf(ls));
+        std::string manifest = std::format(
+            R"({{"schemaVersion":2,"mediaType":"application/vnd.oci.image.manifest.v1+json","config":{{"mediaType":"application/vnd.oci.image.config.v1+json","digest":"{}","size":{}}},"layers":[{}]}})",
+            digestOf(config), config.size(), ls);
+        blobs[digestOf(config)] = config;
+        publish("library/busybox", manifest, "application/vnd.oci.image.manifest.v1+json");
+        busybox(digestOf(manifest));
+        return digests;
+    }
+    // The outside directory holds exactly what SetUp put there.
+    void expectOutsideUntouched() {
+        std::set<std::string> names;
+        for (const auto& e : fs::directory_iterator(outside)) names.insert(e.path().filename().string());
+        EXPECT_EQ(names, (std::set<std::string>{"victim", "secret"}));
+        EXPECT_EQ(readFile(outside / "victim"), "victim\n");
+        EXPECT_EQ(readFile(outside / "secret"), "secret\n");
+    }
+    // The build fails naming the job, the layer, the entry and the link.
+    void expectFails(const SessionResult& r, const std::string& layer, const std::string& entry, const std::string& link) {
+        EXPECT_EQ(r.exit_code, 1) << printed;
+        std::string e = errors(r);
+        for (const std::string& s : {std::string("app.image@linux-amd64-gcc"), "the layer " + layer, "\"" + entry + "\"", "\"" + link + "\""}) {
+            EXPECT_NE(e.find(s), std::string::npos) << s << "\n" << e;
+        }
+    }
+    // A relative target that climbs out of any directory and then names
+    // outside/.
+    std::string climbing() const {
+        std::string t;
+        for (int k = 0; k < 64; ++k) t += "../";
+        return t + outside.relative_path().generic_string();
+    }
+};
+
+TEST_F(LayerLinkTest, DOCKER001_AnEntryBelowAnAbsoluteLinkFailsAndWritesNothingOutsideRootfs) {
+    auto layers = baseImage({{{"a", '2', outside.string()}, {"a/evil", '0', "evil\n"}}});
+    buildApp("FROM busybox:1.36\n", "    extract = true\n");
+    auto r = run({"app.image"});
+    expectFails(r, layers[0], "a/evil", "a");
+    EXPECT_FALSE(fs::exists(outside / "evil"));
+    expectOutsideUntouched();
+}
+
+TEST_F(LayerLinkTest, DOCKER001_AnEntryBelowARelativeLinkOutOfRootfsFailsAndWritesNothingOutsideRootfs) {
+    auto layers = baseImage({{{"a", '2', climbing()}, {"a/evil", '0', "evil\n"}}});
+    buildApp("FROM busybox:1.36\n", "    extract = true\n");
+    auto r = run({"app.image"});
+    expectFails(r, layers[0], "a/evil", "a");
+    EXPECT_FALSE(fs::exists(outside / "evil"));
+    expectOutsideUntouched();
+}
+
+TEST_F(LayerLinkTest, DOCKER001_AnEntryBelowALinkOfAnEarlierLayerFails) {
+    auto layers = baseImage({{{"a", '2', climbing()}}, {{"a/b/evil", '0', "evil\n"}}});
+    buildApp("FROM busybox:1.36\n", "    extract = true\n");
+    auto r = run({"app.image"});
+    expectFails(r, layers[1], "a/b/evil", "a");
+    EXPECT_FALSE(fs::exists(outside / "b"));
+    expectOutsideUntouched();
+}
+
+TEST_F(LayerLinkTest, DOCKER001_AWhiteoutBelowALinkFailsAndRemovesNothingOutsideRootfs) {
+    for (const std::string& wh : {std::string("a/.wh.victim"), std::string("a/.wh..wh..opq")}) {
+        auto layers = baseImage({{{"a", '2', outside.string()}}, {{wh, '0', ""}}});
+        buildApp("FROM busybox:1.36\n", "    extract = true\n");
+        auto r = run({"app.image"});
+        expectFails(r, layers[1], wh, "a");
+        expectOutsideUntouched();
+    }
+}
+
+TEST_F(LayerLinkTest, DOCKER001_AHardLinkBelowALinkFailsAndReadsNothingOutsideRootfs) {
+    auto layers = baseImage({{{"a", '2', climbing()}, {"stolen", '1', "a/secret"}}});
+    buildApp("FROM busybox:1.36\n", "    extract = true\n");
+    auto r = run({"app.image"});
+    expectFails(r, layers[0], "stolen", "a");
+    EXPECT_FALSE(fs::exists(out("app.image/image/rootfs/stolen")));
+    expectOutsideUntouched();
+}
+
+TEST_F(LayerLinkTest, DOCKER001_AnEntryBelowALinkInsideRootfsFailsToo) {
+    auto layers = baseImage({{{"usr/lib/", '5', ""}, {"lib", '2', "usr/lib"}, {"lib/x.so", '0', "x\n"}}});
+    buildApp("FROM busybox:1.36\n", "    extract = true\n");
+    auto r = run({"app.image"});
+    expectFails(r, layers[0], "lib/x.so", "lib");
+}
+
+TEST_F(LayerLinkTest, DOCKER001_ADirectoryEntryReplacesALinkAndFilesGoBelowIt) {
+    baseImage({{{"a", '2', outside.string()}}, {{"a/", '5', ""}, {"a/f", '0', "f\n"}}});
+    buildApp("FROM busybox:1.36\n", "    extract = true\n");
+    auto r = run({"app.image"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    fs::path a = out("app.image/image/rootfs/a");
+    EXPECT_FALSE(fs::is_symlink(a));
+    EXPECT_EQ(readFile(a / "f"), "f\n");
+    expectOutsideUntouched();
+}
+
+TEST_F(LayerLinkTest, DOCKER001_COPYFromAStageWhoseLayerWritesThroughALinkFails) {
+    auto layers = baseImage({{{"a", '2', outside.string()}, {"a/evil", '0', "evil\n"}, {"x", '0', "x\n"}}});
+    buildApp("FROM busybox:1.36 AS b\nFROM scratch\nCOPY --from=b /x /x\n");
+    auto r = run({"app.image"});
+    EXPECT_EQ(r.exit_code, 1) << printed;
+    std::string e = errors(r);
+    for (const std::string& s : {"the layer " + layers[0], std::string("\"a/evil\"")}) EXPECT_NE(e.find(s), std::string::npos) << s << "\n" << e;
+    EXPECT_FALSE(fs::exists(outside / "evil"));
+    expectOutsideUntouched();
+}
+
+// ---- A symbolic link in the build context is listed and copied as a link,
+// never followed (DOCKER-001, CACHE-004).
+
+TEST_F(OciBuildTest, DOCKER001_ALinkInTheContextIsCopiedAsALink) {
+    buildApp("FROM busybox:1.36\nCOPY hello.sh sh /\n");
+    fs::create_symlink("hello.sh", ws / "app/sh");
+    auto r = run({"app.image"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    Built b = readImage(archive());
+    ASSERT_EQ(b.layers.size(), 2u);
+    bool link = false, file = false;
+    for (const auto& e : layerEntries(b.blob(b.layers[1]))) {
+        if (e.name == "sh") link = e.type == gopp::tar::TypeSymlink && e.link == "hello.sh" && e.content.empty();
+        if (e.name == "hello.sh") file = e.type == gopp::tar::TypeReg && e.content == "echo hello\n";
+    }
+    EXPECT_TRUE(link);
+    EXPECT_TRUE(file);
+}
+
+TEST_F(OciBuildTest, DOCKER001_ALinkInTheContextStaysALinkInAnExtractedRootfs) {
+    buildApp("FROM busybox:1.36\nCOPY hello.sh sh /\n", "    extract = true\n");
+    fs::create_symlink("hello.sh", ws / "app/sh");
+    auto r = run({"app.image"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    fs::path sh = out("app.image/image/rootfs/sh");
+    ASSERT_TRUE(fs::is_symlink(sh)) << sh;
+    EXPECT_EQ(fs::read_symlink(sh), fs::path("hello.sh"));
+}
+
+TEST_F(OciBuildTest, DOCKER001_ChangingOnlyAContextLinksTargetBuildsTheImageAgain) {
+    buildApp("FROM busybox:1.36\nCOPY sh /\n");
+    write("app/other.sh", "echo other\n");
+    fs::create_symlink("hello.sh", ws / "app/sh");
+    auto r = run({"app.image"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    fs::remove(ws / "app/sh");
+    fs::create_symlink("other.sh", ws / "app/sh");
+    r = run({"app.image"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_EQ(executed(r), 1u) << printed;
+    Built b = readImage(archive());
+    auto entries = layerEntries(b.blob(b.layers.back()));
+    ASSERT_EQ(entries.size(), 1u);
+    EXPECT_EQ(entries[0].link, "other.sh");
 }
