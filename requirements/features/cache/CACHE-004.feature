@@ -72,3 +72,16 @@ Feature: Keep symbolic links in artifacts as links
     When the artifact of "rootfs" is staged into a job's sandbox on that worker
     Then "bin/sh" is a copy of "bin/busybox"
     And the job's fingerprint is the same as on Linux
+
+  @CACHE-004-S11
+  Scenario: Unpacking rewrites an absolute link as relative
+    Given a task "bb" that uses rule.http.get with extract = true on a tar archive holding "bin/busybox" and the symbolic link "bin/sh" with target "/bin/busybox"
+    When the user runs "jolt build bb"
+    Then tree/ holds "bin/sh" as a symbolic link with target "busybox"
+
+  @CACHE-004-S12
+  Scenario: An extracted image's absolute links are rewritten as relative
+    Given a task "base" that requires a pulled image whose layer holds "bin/busybox", the link "bin/sh" with target "/bin/busybox" and the link "lib" with target "/usr/lib" next to the directory "usr/lib"
+    And "base" uses rule.oci.build with extract = true on a Dockerfile "FROM" that image
+    When the user runs "jolt build base"
+    Then rootfs/ holds "bin/sh" as a symbolic link with target "busybox" and "lib" as a symbolic link with target "usr/lib"

@@ -31,3 +31,10 @@ Feature: Grant a rule's jobs a named device with use caps.device.<name>
     Given worker "w1" declares board1 in worker.conf and worker "w2" doesn't
     When the user runs "jolt build --remote fw.test"
     Then the job of rule.hil.flash is assigned to "w1"
+
+  @SANDBOX-006-S05
+  Scenario: The machine file sets the machine's CPU limit
+    Given "~/.config/jolt/machine.conf" contains "machine { cpus = 2 }" on a machine with 8 logical CPUs
+    And the task "many" has 6 jobs of 1 CPU each that don't depend on each other
+    When the user runs "jolt build many"
+    Then at most 2 of its jobs run at the same time

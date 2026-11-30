@@ -96,3 +96,18 @@ Feature: Build a container image from a Dockerfile with rule.oci.build
     Given "jolt build app.image" succeeded with the stages of S14
     When the user edits a file that only the stage "docs" copies and runs "jolt build app.image"
     Then the jobs of "docs" and of the final stage run, and the job of "assets" is found in the cache
+
+  @DOCKER-001-S16
+  Scenario: A layer entry below a link inside rootfs goes through the link
+    Given a pulled image whose first layer holds the directory "usr/lib" and the link "lib" with target "usr/lib", and whose second layer holds "lib/libx.so"
+    And the task "base" uses rule.oci.build with extract = true on a Dockerfile "FROM" that image
+    When the user runs "jolt build base"
+    Then rootfs/ holds "usr/lib/libx.so", and "lib" is still a symbolic link with target "usr/lib"
+
+  @DOCKER-001-S17
+  Scenario: A layer entry below a link that leads outside rootfs fails the job
+    Given a pulled image whose first layer holds the link "a" with target "../../outside", and whose second layer holds "a/evil"
+    And the task "base" uses rule.oci.build with extract = true on a Dockerfile "FROM" that image
+    When the user runs "jolt build base"
+    Then the build fails with an error naming the job of "base", the second layer's digest, the entry "a/evil" and the link "a"
+    And nothing is written outside rootfs/

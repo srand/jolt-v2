@@ -11,9 +11,9 @@
     "A symbolic link in a job's output directory is stored as a link, never followed, as IDENT-001 identifies a link among a job's inputs.",
     "A link's target must be relative and, resolved from the link's directory, name a file or directory of the same artifact. A link to a directory is allowed. A link whose target is absolute, leads outside the artifact, or names nothing in the artifact fails the job with an error naming the job, the link's path and its target. A chain of links counts as naming what its last link names; a cycle of links names nothing.",
     "Wherever an artifact is placed, its links are recreated as links with the same target: in the local cache (CACHE-001), when staged into a job's sandbox (SANDBOX-001), in .jolt/out (ENGINE-004), and when uploaded to or downloaded from the shared cache (CACHE-002). A dependent job identifies a link it reads by its path and target string (IDENT-001), so changing only a link's target changes the dependent's fingerprint.",
-    "An upload to the shared cache lists each link with its path and target alongside the files (CACHE-002, contracts/cache.proto). The server checks the links it receives against that list as it checks files, and refuses the whole upload if a link differs, is missing or is extra, or breaks the target rule above.",
+    "An upload to the shared cache lists each link with its path and target alongside the files (CACHE-002, contracts/cache.proto). The server checks each listed link: it has a path and a target and nothing else (no size, content hash or executable flag), its path is unique in the upload and isn't also a file or directory, and it meets the target rule above. If any link fails these checks the server refuses the whole upload.",
     "On Windows, where the client or worker isn't allowed to create symbolic links, a link is placed as a copy of what it names (for a directory, a copy of the directory). Its identity stays its path and target, so fingerprints are the same on every OS.",
-    "Unpacking keeps symbolic links as links: http with extract = true (DOWNLOAD-001) and rule.oci.build with extract = true (DOCKER-001) write the archive's or layers' links as links in tree/ or rootfs/, subject to the target rule above and to DOWNLOAD-001's existing checks.",
+    "Unpacking keeps symbolic links as links: http with extract = true (DOWNLOAD-001) and rule.oci.build with extract = true (DOCKER-001) write the archive's or layers' links as links in tree/ or rootfs/. A link with an absolute target is first rewritten as the relative target that names the same path counted from tree/ or rootfs/ (bin/sh with target /bin/busybox becomes busybox; lib with target /usr/lib becomes usr/lib). Each link is then subject to the target rule above and to DOWNLOAD-001's existing checks. Only unpacking rewrites: an absolute link that a job writes to its output directory fails the job as above.",
     "A symbolic link counts zero bytes toward the local and shared cache size limits."
   ],
   "invariants": [],
@@ -27,7 +27,9 @@
     "CACHE-004-S07",
     "CACHE-004-S08",
     "CACHE-004-S09",
-    "CACHE-004-S10"
+    "CACHE-004-S10",
+    "CACHE-004-S11",
+    "CACHE-004-S12"
   ],
   "contracts": [
     "contracts/cache.proto"
