@@ -1118,6 +1118,23 @@ TEST_F(OciBuildTest, DOCKER001_ParamErrorsNameTheTaskAndTheParam) {
     EXPECT_NE(e.find("platform (oci.platform)"), std::string::npos) << e;
 }
 
+// A rule whose param for the field tags has another name: the task sets it
+// to [], in its use block or in task scope, so an empty tags list is an
+// error naming the param, not the default tag (DOCKER-001, DSL-008).
+TEST_F(OciBuildTest, DOCKER001_EmptyTagsSetThroughAParamOfAnotherNameIsAnError) {
+    buildApp("FROM busybox:1.36\n", "");
+    write("build/rules/img.rules",
+          "rule img.build {\n  param dir: path\n  param names: list<string> = [\"x:1\"]\n\n  job oci.build {\n    context = dir\n    tags    = names\n  }\n}\n");
+    write("app/jolt.build", "task app.image {\n  requires = [busybox]\n  use rule.img.build {\n    names = []\n    dir   = \".\"\n  }\n}\n");
+    std::string e = errors(run({"app.image"}));
+    EXPECT_NE(e.find("app/jolt.build:4:"), std::string::npos) << e;
+    EXPECT_NE(e.find("names (img.names) is empty; an image needs a tag"), std::string::npos) << e;
+    write("app/jolt.build", "task app.image {\n  requires  = [busybox]\n  img.names = []\n  img.dir   = \".\"\n  use rule.img.build\n}\n");
+    e = errors(run({"app.image"}));
+    EXPECT_NE(e.find("app/jolt.build:3:"), std::string::npos) << e;
+    EXPECT_NE(e.find("img.names is empty; an image needs a tag"), std::string::npos) << e;
+}
+
 TEST_F(OciBuildTest, DOCKER001_TheDefaultTagIsTheTasksName) {
     buildApp();
     write("app/jolt.build", "task app.image {\n  requires = [busybox]\n  use rule.oci.build\n}\n");

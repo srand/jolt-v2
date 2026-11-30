@@ -1677,8 +1677,8 @@ private:
     // which Jolt adds as the field froms (DOCKER-001). A Dockerfile's error
     // names its line.
     template <typename FailAt, typename ParamOf>
-    oci::Plan buildChecks(cxx::FieldValues& fields, const std::map<std::string, Pos>& fieldPos, FailAt& failAt, ParamOf& paramOf, Pos jobPos,
-                     const std::string& file) {
+    oci::Plan buildChecks(cxx::FieldValues& fields, const std::map<std::string, Pos>& fieldPos, FailAt& failAt, ParamOf& paramOf, bool tagsGiven,
+                          Pos jobPos, const std::string& file) {
         namespace fs = std::filesystem;
         std::vector<std::pair<std::string, Value>> froms;
         std::set<std::string> seen;
@@ -1715,11 +1715,6 @@ private:
             std::error_code ec;
             return fs::is_directory(ctx_.workspace / p, ec);
         };
-        bool tagsGiven = false;
-        if (std::string param = paramOf("tags"); param != "tags") {
-            if (auto v = values_.find(param); v != values_.end()) tagsGiven = v->second.from_task;
-        }
-        if (blockPos_.contains("tags")) tagsGiven = true;  // set in its use block (DSL-008)
         const std::string taskDir = fs::path(t_.file).parent_path().generic_string();
         auto checked = oci::CheckBuild(fields, t_.name, taskDir, config_->attrs.at("os").Plain() + "/" + config_->attrs.at("arch").Plain(), tagsGiven, wf, paramOf);
         if (auto* e = std::get_if<oci::FieldError>(&checked)) failAt(e->field, e->message);
@@ -2164,18 +2159,25 @@ private:
         // An http job's values, and a cmake.configure job's generator, are
         // checked where the task sets them, if it sets them through the
         // rule's params (DOWNLOAD-001, CMAKE-001).
-        // A param is named as the task writes it: by its task-scope address
-        // (DSL-008), and if its use block sets it, by its short name there
-        // followed by that address, which the errors name (CXX-007, CXX-008,
-        // DOCKER-002); and found where the use block sets it, or else where
-        // the task does.
-        auto paramOf = [&](const std::string& field) {
+        // The param of the rule a field is set from, by its short name, or
+        // "" if none: the key into its use block's values (blockPos_,
+        // sources_), and, as Address(run.def, key), into the task's.
+        auto paramKey = [&](const std::string& field) -> std::string {
             auto p = fieldParam.find(field);
-            if (p == fieldParam.end()) return field;
-            if (auto ps = sources_.find(p->second); ps != sources_.end() && !ps->second.block.empty()) {
-                return std::format("{} ({})", p->second, Address(run.def, p->second));
+            return p == fieldParam.end() ? std::string() : p->second;
+        };
+        // For errors only, a param is named as the task writes it: by its
+        // task-scope address (DSL-008), and if its use block sets it, by its
+        // short name there followed by that address, which the errors name
+        // (CXX-007, CXX-008, DOCKER-002); it is found where the use block
+        // sets it, or else where the task does (failAt).
+        auto paramOf = [&](const std::string& field) {
+            std::string key = paramKey(field);
+            if (key.empty()) return field;
+            if (auto ps = sources_.find(key); ps != sources_.end() && !ps->second.block.empty()) {
+                return std::format("{} ({})", key, Address(run.def, key));
             }
-            return Address(run.def, p->second);
+            return Address(run.def, key);
         };
         auto failAt = [&](const std::string& name, const std::string& message) {
             std::string at = file;
@@ -2200,7 +2202,20 @@ private:
         if (auto e = cmake::native::Check(kind, fields, t_.name, paramOf)) failAt(e->field, e->message);
         if (auto e = cxx::googletest::Check(kind, fields, paramOf)) failAt(e->field, e->message);  // CXX-007, CXX-008
         std::optional<oci::Plan> buildPlan;
-        if (kind == "oci.build") buildPlan = buildChecks(fields, fieldPos, failAt, paramOf, s.pos, file);  // DOCKER-001
+        if (kind == "oci.build") {  // DOCKER-001
+            // Whether the task set the param of tags, in its use block or
+            // in task scope (DSL-008), so that [] is an error, not the
+            // default tag.
+            bool tagsGiven = false;
+            if (std::string key = paramKey("tags"); !key.empty()) {
+                if (blockPos_.contains(key)) {
+                    tagsGiven = true;
+                } else if (auto v = values_.find(Address(run.def, key)); v != values_.end()) {
+                    tagsGiven = v->second.from_task;
+                }
+            }
+            buildPlan = buildChecks(fields, fieldPos, failAt, paramOf, tagsGiven, s.pos, file);
+        }
         if (kind == "oci.pull") {  // DOCKER-002
             auto checked = oci::CheckPull(fields, t_.name, config_->attrs.at("os").Plain() + "/" + config_->attrs.at("arch").Plain(), paramOf);
             if (auto* e = std::get_if<oci::FieldError>(&checked)) failAt(e->field, e->message);
