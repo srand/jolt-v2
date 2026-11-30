@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
-# Runs a jolt scheduler and shared cache on another Linux machine over ssh,
-# as the ssh user, without root: everything lives in ~/jolt-servers there.
+# Runs a jolt scheduler, shared cache and worker on another Linux machine
+# over ssh, as the ssh user, without root: everything lives in
+# ~/jolt-servers there.
 #
-#   scripts/servers.sh up       copy jolt, start (or restart) both servers
-#   scripts/servers.sh down     stop both servers
+#   scripts/servers.sh up       copy jolt, start (or restart) the servers and the worker
+#   scripts/servers.sh down     stop them
 #   scripts/servers.sh status   show whether they run
 #
 # up creates, once, a test CA and a server certificate for the machine's
@@ -18,6 +19,7 @@
 #   JOLT_BIN            the jolt binary to copy (default: artifacts/jolt/bin/jolt)
 #   JOLT_CACHE_PORT     (default: 9190)
 #   JOLT_SCHEDULER_PORT (default: 9191)
+#   JOLT_SERVERS_WORKER 0 to start no worker on the host (default: 1)
 set -euo pipefail
 
 usage() { echo "usage: $0 up|down|status" >&2; exit 2; }
@@ -29,6 +31,7 @@ BIN=${JOLT_BIN:-$ROOT/artifacts/jolt/bin/jolt}
 CACHE_PORT=${JOLT_CACHE_PORT:-9190}
 SCHED_PORT=${JOLT_SCHEDULER_PORT:-9191}
 RDIR=${JOLT_SERVERS_DIR:-jolt-servers}
+WORKER=${JOLT_SERVERS_WORKER:-1}
 STATE=${XDG_STATE_HOME:-$HOME/.local/state}/jolt-servers/$HOST
 
 addr() {
@@ -122,7 +125,18 @@ up() {
     local stage; stage=$(mktemp -d); trap 'rm -rf "$stage"' RETURN
     bundle "$stage/jolt"
     mkdir -p "$stage/tls"
-    cp "$STATE/server.pem" "$STATE/server.key" "$stage/tls/"
+    cp "$STATE/server.pem" "$STATE/server.key" "$STATE/ca.pem" "$stage/tls/"
+    # The host's own worker: it reaches the servers by the address their
+    # certificate names, and keeps its token in tokens/ (copied below).
+    cat > "$stage/worker.conf" <<EOF
+worker {
+  scheduler  = "https://$a:$SCHED_PORT"
+  cache      = "https://$a:$CACHE_PORT"
+  ca         = "tls/ca.pem"
+  token_file = "tokens/worker.token"
+  cache_dir  = "worker-cache"
+}
+EOF
     cat > "$stage/cache.conf" <<EOF
 cache {
   listen      = ":$CACHE_PORT"
@@ -142,7 +156,7 @@ scheduler {
 EOF
 
     # Stop what runs, then replace the binary and configuration.
-    remote "$REMOTE_LIB"'stop scheduler; stop cache'
+    remote "$REMOTE_LIB"'stop worker; stop scheduler; stop cache'
     ssh "$HOST" "rm -rf ~/$RDIR/jolt && mkdir -p ~/$RDIR"
     tar -C "$stage" -czf - . | ssh "$HOST" "tar -C ~/$RDIR -xzf - && chmod 700 ~/$RDIR/tls && chmod 600 ~/$RDIR/tls/server.key"
 
@@ -200,6 +214,34 @@ trap - ERR
         fi
     done
 
+    # The worker on the host, with the worker token, once both servers run.
+    if [[ $WORKER == 1 ]]; then
+        ssh "$HOST" "umask 077 && cat > ~/$RDIR/tokens/worker.token" < "$STATE/worker.token"
+        remote "$REMOTE_LIB"'
+start() {
+    local name=$1; shift
+    setsid nohup jolt/bin/jolt "$@" >> "logs/$name.log" 2>&1 < /dev/null &
+    echo $! > "run/$name.pid"
+}
+# Ready once the scheduler logs a registration after the start.
+seen=$(wc -c < logs/scheduler.log)
+start worker worker --config worker.conf
+for _ in $(seq 60); do
+    if ! alive worker; then
+        echo "error: the worker exited; the end of logs/worker.log:" >&2
+        tail -n 20 logs/worker.log >&2
+        exit 1
+    fi
+    if tail -c +$((seen + 1)) logs/scheduler.log | grep -qE "worker [^ ]+ (re-)?registered:"; then echo "worker ready"; exit 0; fi
+    sleep 0.5
+done
+echo "error: the worker didn'"'"'t register within 30 s; the end of logs/worker.log:" >&2
+tail -n 20 logs/worker.log >&2
+stop worker
+exit 1
+'
+    fi
+
     cat > "$STATE/worker.conf" <<EOF
 worker {
   scheduler  = "https://$a:$SCHED_PORT"
@@ -212,8 +254,8 @@ EOF
 
     cat <<EOF
 
-The scheduler and shared cache run on $HOST ($a).
-Logs: ssh $HOST tail -f $RDIR/logs/cache.log $RDIR/logs/scheduler.log
+The scheduler and shared cache$([[ $WORKER == 1 ]] && echo ", and a worker,") run on $HOST ($a).
+Logs: ssh $HOST tail -f $RDIR/logs/cache.log $RDIR/logs/scheduler.log$([[ $WORKER == 1 ]] && echo " $RDIR/logs/worker.log")
 
 In a workspace, copy the CA:
   cp $STATE/ca.pem certs/jolt-test-ca.pem
@@ -225,18 +267,18 @@ and add to jolt.workspace:
 Store a token (developer reads, ci also uploads):
   jolt login < $STATE/ci.token
 
-Run a worker on this machine:
+Run another worker on this machine:
   jolt worker --config $STATE/worker.conf
 EOF
 }
 
 down() {
-    remote "$REMOTE_LIB"'stop scheduler; stop cache'
+    remote "$REMOTE_LIB"'stop worker; stop scheduler; stop cache'
 }
 
 status() {
     remote "$REMOTE_LIB"'
-for s in cache scheduler; do
+for s in cache scheduler worker; do
     if alive "$s"; then echo "$s: running (pid $(cat run/$s.pid))"; else echo "$s: stopped"; fi
 done'
 }
