@@ -199,6 +199,12 @@ public:
             if (auto bad = BadNamePart(name, true)) fail(s.pos, BadNameMessage("configuration", name, *bad, true));
             if (name == "host") fail(s.label->pos, "host is the builtin configuration of the client machine; choose another name");
             if (name == "exec") fail(s.label->pos, "exec is reserved for the execution platform (@exec) and can't name a configuration");  // DSL-007
+            // Jolt names the execution platform of a configuration <name>.exec (DSL-005).
+            if (name.ends_with(".exec")) {
+                fail(s.label->pos, std::format("the configuration name \"{}\" ends in exec, which is reserved: Jolt names the execution platform of a "
+                                               "configuration <name>.exec",
+                                               name));
+            }
             if (auto it = out.find(name); it != out.end()) {
                 fail(s.label->pos, std::format("the configuration \"{}\" is also defined on line {}", name, it->second.pos.line));
             }

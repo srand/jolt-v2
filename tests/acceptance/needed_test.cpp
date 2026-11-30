@@ -197,7 +197,7 @@ TEST_F(NeededTest, ENGINE004_S08_TheOutputPathIncludesParametersBoundToNonDefaul
     ASSERT_EQ(run({"lib:debug=false"}).exit_code, 0);
     EXPECT_TRUE(fs::is_regular_file(ws / ".jolt/out/linux-amd64-gcc/lib/archive/lib.a"));
     ASSERT_EQ(run({"lib:debug=true@linux-amd64-gcc"}).exit_code, 0);
-    EXPECT_TRUE(fs::is_regular_file(ws / ".jolt/out/linux-amd64-gcc/lib_debug_true/archive/lib.a"));
+    EXPECT_TRUE(fs::is_regular_file(ws / ".jolt/out/linux-amd64-gcc/lib+debug=true/archive/lib.a"));
 }
 
 TEST_F(NeededTest, ENGINE004_S09_JoltOutHoldsOnlyTheRequestedArtifactsOfTheLatestBuild) {
@@ -231,9 +231,9 @@ TEST_F(NeededTest, ENGINE004_ARequestPassesThroughTasksWithoutRules) {
 }
 
 TEST_F(NeededTest, ENGINE004_S11_AmbiguousCharactersArePercentEncoded) {
-    auto r = run({"lib:name=a_b/c"});
+    auto r = run({"lib:name=a+b/c_d"});
     ASSERT_EQ(r.exit_code, 0) << errors(r);
-    EXPECT_TRUE(fs::is_regular_file(ws / ".jolt/out/linux-amd64-gcc/lib_name_a%5Fb%2Fc/archive/lib.a"));
+    EXPECT_TRUE(fs::is_regular_file(ws / ".jolt/out/linux-amd64-gcc/lib+name=a%2Bb%2Fc_d/archive/lib.a"));
 }
 
 TEST_F(NeededTest, ENGINE004_AJobInNoRequestedArtifactNeverRuns) {

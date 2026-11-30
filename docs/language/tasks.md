@@ -99,8 +99,8 @@ paths lead to it.
 In messages, a task instance is written in the command-line form, with
 every parameter: `net:debug=true:backend=epoll@linux-amd64-gcc`. Its named
 artifacts land in `.jolt/out/<config>/<task>/<artifact>/`, where the task
-part gets `_<param>_<value>` for each parameter bound to a value other than
-its default, as in `.jolt/out/linux-amd64-gcc/net_debug_true/archive/`.
+part gets `+<param>=<value>` for each parameter bound to a value other than
+its default, as in `.jolt/out/linux-amd64-gcc/net+debug=true/archive/`.
 
 ## Dependencies: requires
 

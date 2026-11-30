@@ -95,7 +95,7 @@ they remain the gates.
 `jolt.verify` runs the test program with `rule.googletest.run` (CXX-007)
 in a job's sandbox, and leaves its JUnit report in
 `.jolt/out/linux-amd64-gcc/jolt.verify/report/jolt.tests.xml` (with a
-filter, in `jolt.verify_filter_DSL001%2A/` and so on). The tests use
+filter, in `jolt.verify+filter=DSL001%2A/` and so on). The tests use
 nothing of the machine but the host programs its use block grants with
 `use host.<name>` (DSL-015; defined in `rules/jolt.rules` and builtin): `sh`, `nix-store`, which reads
 the Nix store's database read-only, and cmake, ninja, make, meson and

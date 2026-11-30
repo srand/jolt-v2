@@ -281,7 +281,7 @@ std::variant<Command, std::string> compile(const FieldValues& f, const Context& 
 std::string encoded(const std::string& s) {
     std::string out;
     for (unsigned char ch : s) {
-        if (ch == '%' || ch == '_' || ch == '/' || ch == '\\' || ch == ':' || ch == '*' || ch == '?' || ch == '"' || ch == '<' || ch == '>' ||
+        if (ch == '%' || ch == '+' || ch == '=' || ch == '/' || ch == '\\' || ch == ':' || ch == '*' || ch == '?' || ch == '"' || ch == '<' || ch == '>' ||
             ch == '|' || ch < 0x20) {
             out += std::format("%{:02X}", ch);
         } else {

@@ -216,12 +216,12 @@ TEST_F(ToolchainTest, DSL016_S05_ExportedEnvironmentVariablesReachDependentJobsT
     std::string line = bin.substr(path + 6, bin.find('\n', path + 1) - path - 6);
     auto colon = line.find(':');
     // The configuration's toolchain task, built for the execution platform,
-    // comes first (DSL-016). (A deps directory escapes "_" as %5F.)
-    EXPECT_TRUE(line.substr(0, colon).ends_with("/poky%5Fsdk/env/sdk/bin")) << line;
+    // comes first (DSL-016).
+    EXPECT_TRUE(line.substr(0, colon).ends_with("/poky_sdk/env/sdk/bin")) << line;
     auto pkg = bin.find("\nPKG_CONFIG_SYSROOT_DIR=");
     ASSERT_NE(pkg, std::string::npos);
     std::string value = bin.substr(pkg + 24, bin.find('\n', pkg + 1) - pkg - 24);
-    EXPECT_TRUE(value.ends_with("/poky%5Fsdk/env/sdk/sysroots/cortexa53-poky-linux")) << value;
+    EXPECT_TRUE(value.ends_with("/poky_sdk/env/sdk/sysroots/cortexa53-poky-linux")) << value;
 }
 
 TEST_F(ToolchainTest, DSL016_S06_ConflictingExportedValuesAreAnError) {
@@ -316,7 +316,7 @@ TEST_F(ToolchainTest, DSL016_S09_TheConfigurationsToolchainTaskExportsItsEnviron
     auto path = bin.find("\nPATH=");
     ASSERT_NE(path, std::string::npos) << bin;
     std::string line = bin.substr(path + 6, bin.find('\n', path + 1) - path - 6);
-    EXPECT_TRUE(line.substr(0, line.find(':')).ends_with("/poky%5Fsdk/env/sdk/bin")) << line;
+    EXPECT_TRUE(line.substr(0, line.find(':')).ends_with("/poky_sdk/env/sdk/bin")) << line;
     // Built once, for the execution platform.
     std::vector<std::string> sdks;
     for (const auto& i : r.instances) {

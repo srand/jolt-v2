@@ -3060,7 +3060,7 @@ private:
     static std::string encode(const std::string& s) {
         std::string out;
         for (unsigned char c : s) {
-            if (c == '%' || c == '_' || c == '/' || c == '\\' || c == ':' || c == '*' || c == '?' || c == '"' || c == '<' || c == '>' || c == '|' || c < 0x20) {
+            if (c == '%' || c == '+' || c == '=' || c == '/' || c == '\\' || c == ':' || c == '*' || c == '?' || c == '"' || c == '<' || c == '>' || c == '|' || c < 0x20) {
                 out += std::format("%{:02X}", c);
             } else {
                 out += static_cast<char>(c);
@@ -3069,7 +3069,7 @@ private:
         return out;
     }
 
-    // <task>, followed by _<param>_<value> for each parameter bound to a
+    // <task>, followed by +<param>=<value> for each parameter bound to a
     // value other than its default (ENGINE-004).
     std::string outName(const dsl::TaskDef& def, const dsl::BoundParams& params, const dsl::Config& cfg) {
         std::string s = encode(def.name);
@@ -3091,7 +3091,7 @@ private:
             if (!isDefault) {
                 std::string text = v.IsPlainString() ? v.Plain() : v.kind == dsl::Value::Kind::boolean ? (v.b ? "true" : "false")
                                    : v.kind == dsl::Value::Kind::integer ? std::to_string(v.i) : v.String();
-                s += "_" + encode(k) + "_" + encode(text);
+                s += "+" + encode(k) + "=" + encode(text);
             }
             sofar.emplace_back(k, v);
         }

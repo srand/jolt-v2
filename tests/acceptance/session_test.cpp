@@ -395,6 +395,20 @@ TEST_F(SessionTest, DSL005_S08_AConfigurationNameThatStartsWithADigitIsAnError) 
     EXPECT_EQ(jobsOf(r, "parse", "lib/jolt.build"), 0u);
 }
 
+TEST_F(SessionTest, DSL005_S09_AConfigurationNameEndingInExecIsAnError) {
+    write("jolt.workspace", "workspace {\n  default_config = linux-amd64-gcc\n  rules          = \"rules\"\n}\nconfig arm.exec {\n  os        = \"linux\"\n"
+                            "  arch      = \"arm64\"\n  toolchain = \"gcc14\"\n}\nconfig linux-amd64-gcc {\n  os        = \"linux\"\n  arch      = \"amd64\"\n"
+                            "  toolchain = \"gcc14\"\n}\n");
+    write("lib/jolt.build", "task lib {\n}\n");
+    auto r = run({"lib"});
+    EXPECT_EQ(r.exit_code, 1);
+    EXPECT_NE(errors(r).find("jolt.workspace:5:"), std::string::npos) << errors(r);
+    EXPECT_NE(errors(r).find("\"arm.exec\""), std::string::npos) << errors(r);
+    EXPECT_NE(errors(r).find("exec, which is reserved"), std::string::npos) << errors(r);
+    EXPECT_TRUE(r.instances.empty());
+    EXPECT_EQ(jobsOf(r, "parse", "lib/jolt.build"), 0u);
+}
+
 // Configuration names may hold -, and parts joined by "." (DSL-005 rule 1).
 TEST_F(SessionTest, DSL005_ConfigurationNamesMayHoldHyphensAndDots) {
     write("jolt.workspace", "workspace {\n  default_config = linux-amd64.gcc_14\n  rules          = \"rules\"\n}\nconfig linux-amd64.gcc_14 {\n"

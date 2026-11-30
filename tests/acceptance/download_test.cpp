@@ -191,10 +191,8 @@ protected:
         }
         return {};
     }
-    // Where an artifact of protobuf_src is placed: "_" is percent-encoded in
-    // .jolt/out (ENGINE-004).
-    fs::path out(std::string rel) const {
-        if (rel.starts_with("protobuf_src/")) rel = "protobuf%5Fsrc/" + rel.substr(13);
+    // Where an artifact of a task is placed in .jolt/out (ENGINE-004).
+    fs::path out(const std::string& rel) const {
         return ws / ".jolt/out/linux-amd64-gcc" / rel;
     }
 };

@@ -582,7 +582,7 @@ int main(int argc, char** argv) {
     FILE* f = fopen(out, "w");
     if (!f) return 1;
     const char* path = getenv("PATH");
-    fprintf(f, "FAKE %s\n", path && strstr(path, "/x%5Fsdk/env/sdk/bin") ? "with sdk/bin on PATH" : "without sdk/bin");
+    fprintf(f, "FAKE %s\n", path && strstr(path, "/x_sdk/env/sdk/bin") ? "with sdk/bin on PATH" : "without sdk/bin");
     fclose(f);
     return 0;
 }

@@ -253,7 +253,7 @@ task app {
 ```
 
 `jolt build app:debug=true` puts the result in
-`.jolt/out/<config>/app_debug_true/`, next to the default build's
+`.jolt/out/<config>/app+debug=true/`, next to the default build's
 `app/`; both stay cached.
 
 A parameter applies to its task only. To build a dependency differently
