@@ -1,5 +1,7 @@
 #include "cache/shared_store.hpp"
 
+#include "cache/links.hpp"
+
 #include <algorithm>
 #include <atomic>
 #include <cerrno>
@@ -207,7 +209,12 @@ std::string encodeManifest(const SharedArtifact& a) {
     if (a.output) s += std::format("output {} {}\n", ident::Hex(a.output->digest), a.output->size);
     else s += "output -\n";
     s += std::format("files {}\n", a.files.size());
-    for (const auto& f : a.files) s += std::format("f {} {} {} {} {}\n", f.executable ? 1 : 0, f.size, ident::Hex(f.hash), f.path.size(), f.path);
+    for (const auto& f : a.files) {
+        // A symbolic link (CACHE-004): "l <path length> <path>", then
+        // "<target length> <target>".
+        if (f.IsLink()) s += std::format("l {} {}\n{} {}\n", f.path.size(), f.path, f.link_target.size(), f.link_target);
+        else s += std::format("f {} {} {} {} {}\n", f.executable ? 1 : 0, f.size, ident::Hex(f.hash), f.path.size(), f.path);
+    }
     return withCheck(std::move(s));
 }
 
@@ -231,6 +238,14 @@ std::optional<SharedArtifact> decodeManifest(const Digest& fp, std::string_view 
     std::uint64_t n = p.number();
     for (std::uint64_t k = 0; p.ok && k < n; ++k) {
         FileEntry f;
+        if (p.s.starts_with("l ")) {
+            p.expect("l ");
+            f.path = p.bytes(p.number());
+            f.link_target = p.bytes(p.number());
+            if (f.link_target.empty()) p.ok = false;
+            a.files.push_back(std::move(f));
+            continue;
+        }
         p.expect("f ");
         f.executable = p.number() != 0;
         f.size = p.number();
@@ -1049,7 +1064,13 @@ Result<bool> SharedStore::PutArtifact(const Digest& fingerprint, std::vector<Fil
     }
     for (const auto& f : files) {
         if (dirs.contains(f.path)) return invalid(std::format("\"{}\" is both a file and a directory", f.path));
+        if (f.IsLink() && (f.size != 0 || f.executable || f.hash != Digest{})) {
+            return invalid(std::format("the symbolic link \"{}\" has a size, hash or executable flag", f.path));
+        }
     }
+    // Its symbolic links keep CACHE-004's target rule, or the whole upload
+    // is refused.
+    if (auto e = CheckLinks(files)) return invalid(*e);
 
     std::lock_guard lock(mu_);
     if (auto it = artifacts_.find(fingerprint); it != artifacts_.end()) {
@@ -1060,6 +1081,7 @@ Result<bool> SharedStore::PutArtifact(const Digest& fingerprint, std::vector<Fil
     }
     std::set<Digest> keep;
     for (const auto& f : files) {
+        if (f.IsLink()) continue;  // no object
         auto it = objects_.find(f.hash);
         if (it == objects_.end()) return precondition(std::format("the file \"{}\" ({}) isn't in the store", f.path, ident::Hex(f.hash)));
         if (it->second.size != f.size) {
@@ -1107,7 +1129,12 @@ Result<bool> SharedStore::PutArtifact(const Digest& fingerprint, std::vector<Fil
                 ++d;
             } else {
                 const FileEntry& e = *f->second;
-                t.entries.push_back(dist::TreeEntry{f->first, e.executable ? dist::EntryKind::executable : dist::EntryKind::file, e.hash, e.size, 1, {}});
+                if (e.IsLink()) {
+                    // No object and no bytes (CACHE-004).
+                    t.entries.push_back(dist::TreeEntry{f->first, dist::EntryKind::symlink, {}, 0, 0, e.link_target});
+                } else {
+                    t.entries.push_back(dist::TreeEntry{f->first, e.executable ? dist::EntryKind::executable : dist::EntryKind::file, e.hash, e.size, 1, {}});
+                }
                 ++f;
             }
         }

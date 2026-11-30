@@ -20,6 +20,10 @@
 //   probe <ip> <port> <file>       as fetch, but writes "error: <why>" to file and succeeds
 //                                  if it can't connect
 //   link <path>                    prints "link" if path is a symbolic link, what it resolves to and its contents
+//   tree <dir> <entry>...          "path=text" writes a file, "path->target" makes a symbolic
+//                                  link, "path/" a directory, below dir
+//   readlink <out> <path> [<rel>]  writes "link -> <target>: <content>" or "file: <content>"
+//                                  of path (or path/rel) to out
 //   sleep <seconds>                sleeps
 //   print-sleep <text> <seconds>   prints text, then sleeps
 //   ignore-term <seconds>          sleeps, ignoring SIGTERM

@@ -469,7 +469,9 @@ TEST_F(HttpPrimitiveTest, S12_EntriesThatLeaveTheTreeFail) {
     }
 }
 
-TEST_F(HttpPrimitiveTest, LinksInsideTheTreeBecomeCopies) {
+// Symbolic links stay links with the archive's targets (CACHE-004); hard
+// links become copies.
+TEST_F(HttpPrimitiveTest, CACHE004_S08_SymbolicLinksStayLinksAndHardLinksBecomeCopies) {
     std::string data = tarOf({{"p/real/f.txt", "content", 0755},
                               {"p/file-link", "", 0777, gopp::tar::TypeSymlink, "real/f.txt"},
                               {"p/dir-link", "", 0777, gopp::tar::TypeSymlink, "real"},
@@ -480,11 +482,33 @@ TEST_F(HttpPrimitiveTest, LinksInsideTheTreeBecomeCopies) {
     auto f = getFields("https://files.example/p.tar", hexOf(data));
     f["strip"] = Value::Int(1);
     ASSERT_FALSE(download::Unpack(checked(f), dir / "p.tar", dir / "tree"));
-    for (const char* p : {"file-link", "dir-link/f.txt", "chain", "hard"}) {
-        EXPECT_FALSE(fs::is_symlink(dir / "tree" / p)) << p;
-        EXPECT_EQ(readFile(dir / "tree" / p), "content") << p;
+    for (const auto& [p, target] : std::vector<std::pair<std::string, std::string>>{{"file-link", "real/f.txt"}, {"dir-link", "real"}, {"chain", "file-link"}}) {
+        ASSERT_TRUE(fs::is_symlink(dir / "tree" / p)) << p;
+        EXPECT_EQ(fs::read_symlink(dir / "tree" / p), fs::path(target)) << p;
     }
+    for (const char* p : {"file-link", "dir-link/f.txt", "chain", "hard"}) EXPECT_EQ(readFile(dir / "tree" / p), "content") << p;
+    EXPECT_FALSE(fs::is_symlink(dir / "tree/hard"));
     EXPECT_TRUE(executable(dir / "tree/file-link"));
+}
+
+TEST_F(HttpPrimitiveTest, CACHE004_S08_AZipsSymbolicLinksStayLinks) {
+    std::string data = zipOf({{"p/real.txt", "content", 0644}, {"p/link", "", 0777, gopp::tar::TypeSymlink, "real.txt"}});
+    std::ofstream(dir / "p.zip", std::ios::binary) << data;
+    auto f = getFields("https://files.example/p.zip", hexOf(data));
+    f["strip"] = Value::Int(1);
+    ASSERT_FALSE(download::Unpack(checked(f), dir / "p.zip", dir / "tree"));
+    ASSERT_TRUE(fs::is_symlink(dir / "tree/link"));
+    EXPECT_EQ(fs::read_symlink(dir / "tree/link"), fs::path("real.txt"));
+}
+
+TEST_F(HttpPrimitiveTest, CACHE004_ALinkToALinkThatLeavesTheTreeOrACycleFails) {
+    for (const auto& entries : std::vector<std::vector<Entry>>{{{"l", "", 0777, gopp::tar::TypeSymlink, "m"}, {"m", "", 0777, gopp::tar::TypeSymlink, "l"}}}) {
+        std::string data = tarOf(entries, false);
+        std::ofstream(dir / "c.tar", std::ios::binary) << data;
+        auto e = download::Unpack(checked(getFields("https://files.example/c.tar", hexOf(data))), dir / "c.tar", dir / "cycle");
+        ASSERT_TRUE(e);
+        EXPECT_NE(e->find("names nothing"), std::string::npos) << *e;
+    }
 }
 
 TEST_F(HttpPrimitiveTest, ALinkToNothingInTheArchiveFails) {

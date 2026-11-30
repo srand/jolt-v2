@@ -1,5 +1,6 @@
 #include "cache/client.hpp"
 
+#include "cache/links.hpp"
 #include "sec/client.hpp"
 #include "sec/grpc.hpp"
 
@@ -253,6 +254,14 @@ Client::Result<SharedArtifact> Client::GetArtifact(const Digest& fingerprint) {
     a.fingerprint = fingerprint;
     for (const auto& f : res->Files) {
         if (!f) return protocolError("the artifact's manifest has an empty file entry");
+        if (!f->LinkTarget.view().empty()) {
+            // A symbolic link: its target, no content (CACHE-004).
+            FileEntry l;
+            l.path = std::string(f->Path.view());
+            l.link_target = std::string(f->LinkTarget.view());
+            a.files.push_back(std::move(l));
+            continue;
+        }
         auto h = DigestFromBytes(view(f->Hash));
         if (!h) return protocolError(std::format("the artifact's file {} has no valid hash", f->Path.view()));
         a.files.push_back(FileEntry{std::string(f->Path.view()), f->Size_, *h, f->Executable});
@@ -272,9 +281,13 @@ Client::Result<bool> Client::PutArtifact(const Digest& fingerprint, const std::v
     for (const auto& f : files) {
         auto e = make_ptr<pb::FileEntry>();
         e->Path = string(f.path);
-        e->Size_ = f.size;
-        e->Executable = f.executable;
-        e->Hash = bytes(f.hash);
+        if (f.IsLink()) {
+            e->LinkTarget = string(f.link_target);  // size, executable and hash unset (CACHE-004)
+        } else {
+            e->Size_ = f.size;
+            e->Executable = f.executable;
+            e->Hash = bytes(f.hash);
+        }
         req.Files = append(std::move(req.Files), e);
     }
     if (output && output->size > 0) {
@@ -453,7 +466,9 @@ CallError Client::UploadArtifact(const BuildId& build, const Digest& fingerprint
     if (!output.empty()) out = OutputRef{ident::HashBytes(output), output.size()};
     // Where each object's content comes from: a file of dir, or the output.
     std::map<Digest, std::pair<std::string, std::uint64_t>> sources;  // digest -> path ("" for the output), size
-    for (const auto& f : files) sources.emplace(f.hash, std::pair{f.path, f.size});
+    for (const auto& f : files) {
+        if (!f.IsLink()) sources.emplace(f.hash, std::pair{f.path, f.size});  // a link has no object (CACHE-004)
+    }
     if (out) sources.emplace(out->digest, std::pair{std::string(), out->size});
 
     auto push = [&]() -> CallError {
@@ -529,6 +544,7 @@ Client::Result<Client::Downloaded> Client::DownloadArtifact(const Digest& finger
     std::map<Digest, std::vector<const FileEntry*>> byDigest;
     std::map<Digest, std::uint64_t> sizes;
     for (const auto& f : d.manifest.files) {
+        if (f.IsLink()) continue;  // placed below, once the files are
         byDigest[f.hash].push_back(&f);
         sizes[f.hash] = f.size;
     }
@@ -619,6 +635,19 @@ Client::Result<Client::Downloaded> Client::DownloadArtifact(const Digest& finger
         batchBytes += size;
     }
     if (auto e = flush()) return *e;
+    // The symbolic links, as links with their targets (CACHE-004), or
+    // copies of what they name where links can't be made.
+    for (const auto& f : d.manifest.files) {
+        if (!f.IsLink()) continue;
+        fs::path to = dir / f.path;
+        std::error_code dec;
+        fs::create_directories(to.parent_path(), dec);
+        if (LinksUnavailable()) {
+            if (auto e = PlaceLinkCopy(d.manifest.files, f.path, to, [&](const FileEntry& e) { return dir / e.path; })) return CallError{codes::DataLoss, *e};
+            continue;
+        }
+        if (auto lec = PlaceLink(f.link_target, to)) return CallError{codes::Canceled, std::format("can't write {}: {}", to.string(), lec.message())};
+    }
     return d;
 }
 

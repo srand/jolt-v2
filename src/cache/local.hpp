@@ -8,6 +8,7 @@
 #include <chrono>
 #include <cstdint>
 #include <filesystem>
+#include <map>
 #include <memory>
 #include <optional>
 #include <string>
@@ -25,11 +26,16 @@ std::uint64_t DefaultLimit(const std::filesystem::path& dir);
 // The same rule for a file system of total bytes.
 std::uint64_t LimitFor(std::uint64_t total);
 
+// A file or a symbolic link of an artifact (CACHE-004). A link has its
+// target string and no content: size 0, no hash, not executable.
 struct FileEntry {
     std::string path;  // relative to the artifact's root, with "/"
     std::uint64_t size = 0;
     ident::Digest hash{};
     bool executable = false;
+    std::string link_target = {};  // a symbolic link's target; empty for a file
+
+    bool IsLink() const { return !link_target.empty(); }
 };
 
 struct Artifact {
@@ -58,11 +64,17 @@ public:
     bool Contains(const std::string& fp) const;
 
     // Stores the files of a job's output directory (paths relative to it)
-    // and its output under fp, atomically. An artifact that is already there
+    // and its output under fp, atomically. A path that is a symbolic link
+    // there is stored as a link, never followed, and fails the store if its
+    // target breaks CACHE-004's rule (CheckLinks); a link counts zero bytes
+    // toward the limit. An artifact that is already there
     // is left unchanged (CACHE-INV-003). Evicts unheld artifacts first if the
     // cache would go over its limit, and fails if the disk can't take it.
+    // links names paths of files that are symbolic links with these
+    // targets whatever src holds there: an artifact's links from the shared
+    // cache's manifest, placed as copies where links can't be made.
     std::optional<std::string> Store(const std::string& fp, const std::filesystem::path& src, const std::vector<std::string>& files,
-                                     const std::string& output);
+                                     const std::string& output, const std::map<std::string, std::string>& links = {});
 
     // The artifact's manifest and output; a use.
     std::variant<Artifact, std::string> Read(const std::string& fp);
@@ -75,7 +87,9 @@ public:
     // writing through a link would change the cache's file.
     enum class Place { copy, link };
 
-    // Copies the artifact's files into dest, checking every file's hash. A
+    // Copies the artifact's files into dest, checking every file's hash,
+    // and recreates its symbolic links as links with the same target
+    // (CACHE-004; copies of what they name where links can't be made). A
     // corrupt artifact is removed, and the error says so (CACHE-001).
     std::optional<std::string> Extract(const std::string& fp, const std::filesystem::path& dest, Place place = Place::copy);
     // Copies one file of the artifact (path relative to its root) to dest,
@@ -117,6 +131,9 @@ private:
     std::uint64_t limit_;
 
     std::filesystem::path artifactDir(const std::string& fp) const;
+    // Places one entry of the artifact a of fp at to: a file checked
+    // against its hash, a link recreated (CACHE-004).
+    std::optional<std::string> placeEntry(const std::string& fp, const Artifact& a, const FileEntry& f, const std::filesystem::path& to, Place place);
     void touch(const std::string& fp);
     bool held(const std::string& fp) const;
     void evict(std::uint64_t need);

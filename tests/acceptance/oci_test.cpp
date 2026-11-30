@@ -874,6 +874,64 @@ TEST_F(OciBuildTest, DOCKER001_S09_AnExtractedRootFileSystemInsteadOfAnArchive) 
     EXPECT_FALSE(fs::exists(archive()));
 }
 
+// An image whose layer holds "bin/busybox" and the link "bin/sh" with
+// target, as makeImage builds one.
+static Image busyboxImage(const std::string& target) {
+    namespace tar = gopp::tar;
+    auto buf = gopp::make_ptr<gopp::bytes::Buffer>();
+    auto zw = gopp::gzip::NewWriter(buf);
+    auto tw = tar::NewWriter(zw);
+    tar::Header f;
+    f.Name = gopp::string("bin/busybox");
+    f.Typeflag = tar::TypeReg;
+    f.Mode = 0755;
+    f.Size = 7;
+    EXPECT_FALSE(tw->WriteHeader(f));
+    EXPECT_FALSE(gopp::io::WriteString(*tw, "busybox").second);
+    tar::Header l;
+    l.Name = gopp::string("bin/sh");
+    l.Typeflag = tar::TypeSymlink;
+    l.Linkname = gopp::string(target);
+    l.Mode = 0777;
+    EXPECT_FALSE(tw->WriteHeader(l));
+    EXPECT_FALSE(tw->Close());
+    EXPECT_FALSE(zw->Close());
+    Image i;
+    i.layer = std::string(gopp::asStringView(buf->Bytes()));
+    i.config = std::format(R"({{"architecture":"amd64","os":"linux","config":{{"Labels":{{"layer":"{}"}}}},"rootfs":{{"type":"layers","diff_ids":[]}}}})",
+                           digestOf(i.layer));
+    i.manifest = std::format(
+        R"({{"schemaVersion":2,"mediaType":"application/vnd.oci.image.manifest.v1+json","config":{{"mediaType":"application/vnd.oci.image.config.v1+json","digest":"{}","size":{}}},"layers":[{{"mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","digest":"{}","size":{}}}]}})",
+        digestOf(i.config), i.config.size(), digestOf(i.layer), i.layer.size());
+    return i;
+}
+
+TEST_F(OciBuildTest, CACHE004_S09_AnExtractedImageRootFileSystemKeepsItsLinks) {
+    Image bb = busyboxImage("busybox");
+    addImage("library/busybox", bb);
+    busybox(bb.digest());
+    buildApp("FROM busybox:1.36\n", "    extract = true\n");
+    auto r = run({"app.image"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    fs::path sh = out("app.image/image/rootfs/bin/sh");
+    ASSERT_TRUE(fs::is_symlink(sh)) << sh;
+    EXPECT_EQ(fs::read_symlink(sh), fs::path("busybox"));
+    EXPECT_EQ(readFile(sh), "busybox");
+}
+
+TEST_F(OciBuildTest, CACHE004_S09_AnImageLinkWithAnAbsoluteTargetFailsTheJob) {
+    Image bb = busyboxImage("/bin/busybox");
+    addImage("library/busybox", bb);
+    busybox(bb.digest());
+    buildApp("FROM busybox:1.36\n", "    extract = true\n");
+    auto r = run({"app.image"});
+    EXPECT_EQ(r.exit_code, 1);
+    std::string e = errors(r);
+    for (const std::string& s : {std::string("app.image@linux-amd64-gcc"), std::string("\"rootfs/bin/sh\""), std::string("\"/bin/busybox\"")}) {
+        EXPECT_NE(e.find(s), std::string::npos) << s << "\n" << e;
+    }
+}
+
 TEST_F(OciBuildTest, DOCKER001_S10_AnImageBuiltByAnotherTaskIsABaseImage) {
     write("base2/base.txt", "base\n");
     write("base2/Dockerfile", "FROM busybox:1.36\nCOPY base.txt /base.txt\n");

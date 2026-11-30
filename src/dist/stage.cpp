@@ -1,5 +1,7 @@
 #include "dist/stage.hpp"
 
+#include "cache/links.hpp"
+
 #include <algorithm>
 #include <format>
 #include <functional>
@@ -98,8 +100,12 @@ FetchResult Stager::Fetch(const Digest& root, ObjectStore& remote, std::size_t b
 }
 
 std::optional<std::string> Stager::Place(const Digest& root, const fs::path& dest) {
-    std::function<std::optional<std::string>(const Digest&, const fs::path&)> place = [&](const Digest& d,
-                                                                                         const fs::path& at) -> std::optional<std::string> {
+    // Where links can't be made (Windows without permission), each link is
+    // placed as a copy of what it names once the files are (CACHE-004).
+    const bool copies = cache::LinksUnavailable();
+    std::vector<cache::FileEntry> entries;  // with copies: every file and link, by its path below dest
+    std::function<std::optional<std::string>(const Digest&, const fs::path&, const std::string&)> place =
+        [&](const Digest& d, const fs::path& at, const std::string& rel) -> std::optional<std::string> {
         auto got = local_.Get({d});
         auto t = got.contains(d) ? Tree::Decode(got.at(d)) : std::nullopt;
         if (!t) return std::format("the tree {} isn't held here", ident::Hex(d));
@@ -108,11 +114,20 @@ std::optional<std::string> Stager::Place(const Digest& root, const fs::path& des
         if (ec) return std::format("{}: can't create the directory: {}", at.string(), ec.message());
         for (const auto& e : t->entries) {
             fs::path p = at / e.name;
+            const std::string path = rel.empty() ? e.name : rel + "/" + e.name;
+            if (copies && e.kind != EntryKind::directory) {
+                cache::FileEntry f;
+                f.path = path;
+                f.hash = e.digest;
+                f.link_target = e.kind == EntryKind::symlink ? e.target : std::string();
+                entries.push_back(std::move(f));
+            }
             switch (e.kind) {
             case EntryKind::directory:
-                if (auto err = place(e.digest, p)) return err;
+                if (auto err = place(e.digest, p, path)) return err;
                 break;
             case EntryKind::symlink:
+                if (copies) break;  // below
                 fs::create_symlink(e.target, p, ec);
                 if (ec) return std::format("{}: can't create the link: {}", p.string(), ec.message());
                 break;
@@ -148,7 +163,14 @@ std::optional<std::string> Stager::Place(const Digest& root, const fs::path& des
         }
         return std::nullopt;
     };
-    return place(root, dest);
+    if (auto err = place(root, dest, "")) return err;
+    for (const auto& f : entries) {
+        if (!f.IsLink()) continue;
+        if (auto err = cache::PlaceLinkCopy(entries, f.path, dest / f.path, [&](const cache::FileEntry& e) { return local_.PathOf(e.hash); })) {
+            return std::format("{}: can't place a copy for the link: {}", (dest / f.path).string(), *err);
+        }
+    }
+    return std::nullopt;
 }
 
 }  // namespace jolt::dist

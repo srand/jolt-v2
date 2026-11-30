@@ -86,6 +86,60 @@ TEST(ContractCACHE002, AnArtifactManifestSurvivesTheWireFormat) {
     EXPECT_EQ(back.OutputSize, 42u);
 }
 
+// CACHE-004: a symbolic link is a FileEntry with link_target set and size,
+// executable and hash unset, and a TreeEntry of KIND_SYMLINK with its
+// target and no digest.
+TEST(ContractCACHE004, ALinkSurvivesTheWireFormatAsAFileEntryWithItsTarget) {
+    pb::PutArtifactRequest r;
+    r.Fingerprint = bytes(std::string(32, '\x7f'));
+    auto f = gopp::make_ptr<pb::FileEntry>();
+    f->Path = "bin/busybox";
+    f->Size_ = 7;
+    f->Executable = true;
+    f->Hash = bytes(std::string(32, '\x01'));
+    r.Files = gopp::append(std::move(r.Files), f);
+    auto l = gopp::make_ptr<pb::FileEntry>();
+    l->Path = "bin/sh";
+    l->LinkTarget = "busybox";
+    r.Files = gopp::append(std::move(r.Files), l);
+
+    auto [wire, err] = gopp::proto::Marshal(r);
+    ASSERT_TRUE(err == nullptr);
+    pb::PutArtifactRequest back;
+    ASSERT_TRUE(gopp::proto::Unmarshal(std::span<const gopp::byte>(wire.data(), wire.size()), back) == nullptr);
+    ASSERT_EQ(back.Files.size(), 2u);
+    EXPECT_EQ(std::string(back.Files[0]->LinkTarget), "");
+    EXPECT_EQ(std::string(back.Files[1]->Path), "bin/sh");
+    EXPECT_EQ(std::string(back.Files[1]->LinkTarget), "busybox");
+    EXPECT_EQ(back.Files[1]->Size_, 0u);
+    EXPECT_FALSE(back.Files[1]->Executable);
+    EXPECT_EQ(back.Files[1]->Hash.size(), 0u);
+
+    // Field 5 of FileEntry, as the contract numbers it: tag (5 << 3) | 2.
+    pb::FileEntry only;
+    only.LinkTarget = "busybox";
+    auto [one, err2] = gopp::proto::Marshal(only);
+    ASSERT_TRUE(err2 == nullptr);
+    ASSERT_GE(one.size(), 2u);
+    EXPECT_EQ(static_cast<unsigned>(one[0]), (5u << 3) | 2u);
+    EXPECT_EQ(static_cast<unsigned>(one[1]), 7u);
+
+    pb::TreeObject t;
+    auto e = gopp::make_ptr<pb::TreeEntry>();
+    e->Name = "sh";
+    e->Kind = pb::TreeEntry_Kind::KIND_SYMLINK;
+    e->Target = "busybox";
+    t.Entries = gopp::append(std::move(t.Entries), e);
+    auto [tw, terr] = gopp::proto::Marshal(t);
+    ASSERT_TRUE(terr == nullptr);
+    pb::TreeObject tb;
+    ASSERT_TRUE(gopp::proto::Unmarshal(std::span<const gopp::byte>(tw.data(), tw.size()), tb) == nullptr);
+    ASSERT_EQ(tb.Entries.size(), 1u);
+    EXPECT_EQ(tb.Entries[0]->Kind, pb::TreeEntry_Kind::KIND_SYMLINK);
+    EXPECT_EQ(std::string(tb.Entries[0]->Target), "busybox");
+    EXPECT_EQ(tb.Entries[0]->Digest.size(), 0u);
+}
+
 TEST(ContractCACHE002, ATreeEntryKeepsItsKindAndSize) {
     pb::TreeObject t;
     auto e = gopp::make_ptr<pb::TreeEntry>();

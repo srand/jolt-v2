@@ -92,6 +92,11 @@ Jolt's output, logs, fingerprints or artifacts.
 - With a `developer` token, nothing is uploaded: artifacts stay in the
   local cache.
 
+An upload lists each symbolic link of the artifact with its path and
+target, beside its files; the server checks the links as it checks files
+and refuses the whole upload if one has an absolute target, leads outside
+the artifact or names nothing in it. A download recreates them as links.
+
 ## When the shared cache can't be reached
 
 A shared cache only ever costs speed, never a build. It counts as

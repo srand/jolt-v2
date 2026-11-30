@@ -17,7 +17,7 @@ looked up under that fingerprint. A job's influences are:
 - the toolchain's identity (see
   [Configurations and toolchains](guide/configurations.md#toolchains-installed-on-the-machine));
 - each workspace input, by path and content hash, and whether it is
-  executable;
+  executable; a symbolic link by its path and target, never followed;
 - each input produced by another job, by that job's fingerprint;
 - its command, with placeholders such as `${out}` left symbolic, and its
   outputs;
@@ -54,6 +54,18 @@ checkouts: a branch you built in one checkout is a hit in another. It
 evicts the least recently used artifacts when it grows past its limit (by
 default 10% of its file system, at most 100 GiB), and checks each file's
 hash whenever it is read, dropping corrupt artifacts.
+
+An artifact holds files and **symbolic links**. A link is stored by its
+path and target string, with no content, so a tree such as a root file
+system with hundreds of links to one program holds one copy of it, and a
+link counts zero bytes toward the cache's limit. Links are recreated as
+links wherever the artifact goes: in the local and shared caches, in
+`.jolt/out`, and in the sandbox of a job that reads it. Since a job that
+reads an artifact depends on the fingerprint of the job that wrote it,
+changing only a link's target rebuilds the readers. On Windows, where a
+worker may not be allowed to create links, a link is placed as a copy of
+what it names; fingerprints stay the same on every OS. See
+[Writing rules](rules/writing-rules.md) for what a link's target may be.
 
 The **shared cache**, named in `jolt.workspace`, lets a team and CI share
 artifacts: a hit there is downloaded into your local cache, and a client

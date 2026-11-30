@@ -1,6 +1,7 @@
 // Merkle trees, pushing them to the workspace object store and staging them
 // on a worker (DIST-003), with an in-memory store in place of the shared
 // cache's.
+#include "cache/local.hpp"
 #include "dist/push.hpp"
 #include "dist/stage.hpp"
 #include "dist/tree.hpp"
@@ -247,6 +248,41 @@ TEST_F(TreesTest, DIST003_S03_CompilesSharingHeadersFetchThemOncePerWorker) {
     // trees per compile.
     std::size_t got = remote.calls().got_objects - gotBefore;
     EXPECT_EQ(got, (20u + 2u) + 8u * (1u + 3u));
+}
+
+// A worker stages a dependency's artifact from its tree (DIST-003) and
+// stores it in its local cache with its links as links (CACHE-004).
+TEST_F(TreesTest, CACHE004_AWorkerStagesAnArtifactsLinksAsLinks) {
+    MemoryStore remote;
+    // The tree the shared cache builds for bin/busybox and bin/sh -> busybox.
+    const std::string busybox = "busybox";
+    Tree bin;
+    bin.entries.push_back(TreeEntry{"busybox", EntryKind::executable, ObjectDigest(busybox), busybox.size(), 1, {}});
+    bin.entries.push_back(TreeEntry{"sh", EntryKind::symlink, {}, 0, 0, "busybox"});
+    std::string binContent = bin.Encode();
+    Tree top;
+    top.entries.push_back(TreeEntry{"bin", EntryKind::directory, ObjectDigest(binContent), busybox.size(), 2, {}});
+    std::string topContent = top.Encode();
+    ASSERT_FALSE(remote.Put({{ObjectDigest(busybox), busybox}}));
+    ASSERT_FALSE(remote.Put({{ObjectDigest(binContent), binContent}}));
+    ASSERT_FALSE(remote.Put({{ObjectDigest(topContent), topContent}}));
+
+    DirStore objects(base / "w1" / "objects");
+    Stager w1(objects);
+    ASSERT_FALSE(w1.Fetch(ObjectDigest(topContent), remote).error);
+    fs::path staged = base / "w1" / "dep";
+    ASSERT_FALSE(w1.Place(ObjectDigest(topContent), staged));
+    ASSERT_TRUE(fs::is_symlink(staged / "bin/sh"));
+    EXPECT_EQ(fs::read_symlink(staged / "bin/sh"), fs::path("busybox"));
+
+    auto lc = std::get<std::unique_ptr<jolt::cache::LocalCache>>(jolt::cache::LocalCache::Open(base / "w1" / "cache"));
+    const std::string fp(64, 'a');
+    ASSERT_FALSE(lc->Store(fp, staged, {"bin/busybox", "bin/sh"}, "", {{"bin/sh", "busybox"}}));
+    auto a = std::get<jolt::cache::Artifact>(lc->Read(fp));
+    ASSERT_EQ(a.files.size(), 2u);
+    EXPECT_EQ(a.files[1].link_target, "busybox");
+    ASSERT_FALSE(lc->Extract(fp, base / "w1" / "job" / "deps", jolt::cache::LocalCache::Place::link));
+    EXPECT_EQ(fs::read_symlink(base / "w1" / "job" / "deps" / "bin/sh"), fs::path("busybox"));
 }
 
 TEST_F(TreesTest, DIST003_AWorkerThatHoldsATreeFetchesNothing) {

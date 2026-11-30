@@ -875,7 +875,7 @@ std::vector<std::string> listing(const fs::path& dir) {
     std::error_code ec;
     for (auto it = fs::recursive_directory_iterator(dir, ec); !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
         auto st = it->symlink_status(ec);
-        if (st.type() == fs::file_type::regular || st.type() == fs::file_type::symlink) out.push_back(fs::relative(it->path(), dir).generic_string());
+        if (st.type() == fs::file_type::regular || st.type() == fs::file_type::symlink) out.push_back(it->path().lexically_relative(dir).generic_string());
     }
     std::sort(out.begin(), out.end());
     return out;
@@ -1282,25 +1282,12 @@ std::variant<std::vector<std::string>, DockerfileError> Build(const BuildJob& jo
         return std::vector<std::string>{outputs[0]};
     }
     if (job.extract) {
-        // The layers applied in order, with whiteouts; links inside the
-        // tree become copies of what they point to, since artifacts hold
-        // only files.
+        // The layers applied in order, with whiteouts; symbolic links stay
+        // links, which the local cache checks against CACHE-004's target
+        // rule when it stores the artifact.
         fs::path dir = in.out / "rootfs";
         image.rootfs.clear();
         if (auto e = materialize(image, dir)) return DockerfileError{0, *e};
-        std::vector<fs::path> links;
-        for (auto it = fs::recursive_directory_iterator(dir, ec); !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
-            if (it->symlink_status(ec).type() == fs::file_type::symlink) links.push_back(it->path());
-        }
-        for (const auto& l : links) {
-            fs::path target = fs::read_symlink(l, ec);
-            fs::path resolved = target.is_absolute() ? dir / target.relative_path() : l.parent_path() / target;
-            fs::path canonical = fs::weakly_canonical(resolved, ec);
-            fs::remove(l, ec);
-            std::string rel = fs::relative(canonical, fs::weakly_canonical(dir, ec), ec).generic_string();
-            if (!ec && !rel.starts_with("..") && fs::is_regular_file(canonical, ec)) fs::copy_file(canonical, l, ec);
-            ec.clear();
-        }
         for (const auto& f : listing(dir)) written.push_back("rootfs/" + f);
     } else {
         if (auto e = WriteArchive(in.out / outputs[0], doc, digest, job.platform, job.tags, blobs, job.compression == "gz")) return DockerfileError{0, *e};

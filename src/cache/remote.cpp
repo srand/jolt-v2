@@ -15,6 +15,21 @@ namespace codes = gopp::grpc::codes;
 
 namespace {
 
+std::vector<std::string> pathsOf(const SharedArtifact& a) {
+    std::vector<std::string> out;
+    for (const auto& f : a.files) out.push_back(f.path);
+    return out;
+}
+
+// Its symbolic links, which the local cache stores as links (CACHE-004).
+std::map<std::string, std::string> linksOf(const SharedArtifact& a) {
+    std::map<std::string, std::string> out;
+    for (const auto& f : a.files) {
+        if (f.IsLink()) out.emplace(f.path, f.link_target);
+    }
+    return out;
+}
+
 std::string secondsText(std::chrono::milliseconds d) {
     if (d.count() % 1000 == 0) return std::format("{} s", d.count() / 1000);
     return std::format("{} ms", d.count());
@@ -158,9 +173,7 @@ bool SharedCache::Fetch(const Digest& fingerprint) {
     } else {
         record({}, false);
         const auto& d = std::get<Client::Downloaded>(got);
-        std::vector<std::string> files;
-        for (const auto& f : d.manifest.files) files.push_back(f.path);
-        if (auto err = options_.local->Store(hex, dir / "files", files, d.output)) {
+        if (auto err = options_.local->Store(hex, dir / "files", pathsOf(d.manifest), d.output, linksOf(d.manifest))) {
             if (debug) debug(std::format("shared cache download {}: {}", hex, *err));
         } else {
             ok = true;
@@ -224,9 +237,7 @@ std::optional<Digest> SharedCache::Hold(const Digest& fingerprint) {
     } else {
         record({}, false);
         const auto& d = std::get<Client::Downloaded>(got);
-        std::vector<std::string> files;
-        for (const auto& f : d.manifest.files) files.push_back(f.path);
-        if (auto err = options_.local->Store(hex, dir / "files", files, d.output)) {
+        if (auto err = options_.local->Store(hex, dir / "files", pathsOf(d.manifest), d.output, linksOf(d.manifest))) {
             if (debug) debug(std::format("shared cache download {}: {}", hex, *err));
         } else {
             root = d.manifest.root;

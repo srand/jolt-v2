@@ -765,8 +765,13 @@ void Worker::runAttempt(ptr<pb::Assign> a, std::string key) {
                     return returned(std::format("staging {} failed: the output of {}: {}", d.name, hex, e.String()));
                 }
             }
-            for (const auto& f : manifest.files) files.push_back(f.path);
-            if (auto e = local_->Store(hex, tmp, files, output)) return returned(std::format("staging {} failed: {}", d.name, *e));
+            // Its symbolic links as links, by their targets (CACHE-004).
+            std::map<std::string, std::string> links;
+            for (const auto& f : manifest.files) {
+                files.push_back(f.path);
+                if (f.IsLink()) links.emplace(f.path, f.link_target);
+            }
+            if (auto e = local_->Store(hex, tmp, files, output, links)) return returned(std::format("staging {} failed: {}", d.name, *e));
         } else {
             auto art = local_->Read(hex);
             if (auto* e = std::get_if<std::string>(&art)) return returned(std::format("staging {} failed: {}", d.name, *e));

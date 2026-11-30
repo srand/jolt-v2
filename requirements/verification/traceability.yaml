@@ -387,6 +387,62 @@ requirements:
         ref: tests/cache/server_test.cpp#ServerTest.CACHE003_Security_NoClearTextListenerAndNothingSecretInTheLog
       - kind: security
         ref: tests/cache/server_test.cpp#ServerTest.CACHE003_S08_HealthCheckNeedsNoToken
+  # CACHE-004: an artifact holds files and symbolic links (cache::FileEntry
+  # with link_target); the target rule is cache::CheckLinks (src/cache/links),
+  # applied by the local cache's Store (every job's outputs, http's and
+  # rule.oci.build's extract, downloads from the shared cache, a worker's
+  # staged dependencies), by http's unpacking, and by the shared cache's
+  # PutArtifact, which also builds the artifact's tree with KIND_SYMLINK
+  # entries that workers stage as links. A link counts zero bytes in both
+  # caches. S10 (Windows without permission to create links: a copy of what
+  # the link names, cache::PlaceLinkCopy behind cache::LinksUnavailable) is
+  # built but only its copy function is tested, on Linux, as Jolt doesn't
+  # build on Windows yet.
+  - id: CACHE-004
+    implementation:
+      - src/cache/links.hpp
+      - src/cache/links.cpp
+      - src/cache/local.hpp
+      - src/cache/local.cpp
+      - src/cache/client.cpp
+      - src/cache/remote.cpp
+      - src/cache/service.cpp
+      - src/cache/shared_store.cpp
+      - src/dist/stage.cpp
+      - src/dist/worker.cpp
+      - src/download/download.hpp
+      - src/download/download.cpp
+      - src/oci/build.cpp
+      - src/engine/execute.cpp
+    evidence:
+      - kind: acceptance
+        ref: tests/acceptance/links_test.cpp#LinksTest.CACHE004
+      - kind: integration
+        ref: tests/acceptance/links_test.cpp#LinksTest.CACHE004
+      - kind: acceptance
+        ref: tests/acceptance/shared_cache_test.cpp#SharedCacheTest.CACHE004_S02_ALinkSurvivesTheSharedCache
+      - kind: acceptance
+        ref: tests/acceptance/download_test.cpp#DownloadTest.CACHE004
+      - kind: acceptance
+        ref: tests/acceptance/oci_test.cpp#OciBuildTest.CACHE004
+      - kind: integration
+        ref: tests/cache/client_test.cpp#ClientTest.CACHE004
+      - kind: integration
+        ref: tests/cache/shared_store_test.cpp#CACHE004
+      - kind: integration
+        ref: tests/dist/trees_test.cpp#TreesTest.CACHE004_AWorkerStagesAnArtifactsLinksAsLinks
+      - kind: unit
+        ref: tests/cache/local_test.cpp#LinksInLocalCacheTest.CACHE004
+      - kind: unit
+        ref: tests/download/download_test.cpp#HttpPrimitiveTest.CACHE004
+      - kind: contract
+        ref: tests/cache/contract_test.cpp#ContractCACHE004
+      - kind: security
+        ref: tests/cache/local_test.cpp#LinksInLocalCacheTest.CACHE004_TargetRule
+      - kind: security
+        ref: tests/cache/shared_store_test.cpp#CACHE004.TheServerRefusesTheWholeUploadIfALinkBreaksTheTargetRule
+      - kind: security
+        ref: tests/acceptance/links_test.cpp#LinksTest.CACHE004_S05_ALinkThatLeadsOutsideTheArtifactFailsTheJob
   # SEC-001: the servers' side is built: tokens, token stores, jolt token
   # (with --config naming scheduler.conf or cache.conf, S12), the Verifier
   # that gives a call's identity (token id and role), TLS 1.3 with HTTP/2

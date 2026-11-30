@@ -1,6 +1,8 @@
 // Tests of the local cache (CACHE-001), on real directories.
 #include "cache/local.hpp"
 
+#include "cache/links.hpp"
+
 #include <gopp/runtime.hpp>
 #include <gopp/sync.hpp>
 
@@ -218,4 +220,169 @@ TEST_F(LocalCacheTest, S08_CorruptArtifactIsRemovedWhenLinked) {
     EXPECT_NE(err->find("corrupt"), std::string::npos) << *err;
     EXPECT_FALSE(c->Has(fp('9')));
     EXPECT_FALSE(fs::exists(dir / "staged/lib.a"));
+}
+
+// ---- symbolic links (CACHE-004)
+
+namespace {
+
+class LinksInLocalCacheTest : public LocalCacheTest {
+protected:
+    void link(const std::string& rel, const std::string& target) {
+        fs::create_directories((out / rel).parent_path());
+        fs::create_symlink(target, out / rel);
+    }
+    static FileEntry file(const std::string& path) { return FileEntry{path, 1, {}, false}; }
+    static FileEntry symlink(const std::string& path, const std::string& target) {
+        FileEntry e;
+        e.path = path;
+        e.link_target = target;
+        return e;
+    }
+};
+
+}  // namespace
+
+TEST_F(LinksInLocalCacheTest, CACHE004_S01_ALinkIsStoredAndPlacedAsALinkNeverFollowed) {
+    auto c = open();
+    write("bin/busybox", "busybox");
+    link("bin/sh", "busybox");
+    ASSERT_FALSE(c->Store(fp('a'), out, {"bin/busybox", "bin/sh"}, ""));
+    auto a = std::get<Artifact>(c->Read(fp('a')));
+    ASSERT_EQ(a.files.size(), 2u);
+    EXPECT_FALSE(a.files[0].IsLink());
+    EXPECT_EQ(a.files[1].path, "bin/sh");
+    EXPECT_EQ(a.files[1].link_target, "busybox");
+    EXPECT_EQ(a.files[1].size, 0u);
+    // Copied and linked placements both recreate it as a link.
+    for (auto place : {LocalCache::Place::copy, LocalCache::Place::link}) {
+        fs::path to = dir / (place == LocalCache::Place::copy ? "copied" : "linked");
+        ASSERT_FALSE(c->Extract(fp('a'), to, place));
+        ASSERT_TRUE(fs::is_symlink(to / "bin/sh"));
+        EXPECT_EQ(fs::read_symlink(to / "bin/sh"), fs::path("busybox"));
+        EXPECT_EQ(read(to / "bin/sh"), "busybox");
+    }
+    ASSERT_FALSE(c->ExtractFile(fp('a'), "bin/sh", dir / "one/sh"));
+    EXPECT_EQ(fs::read_symlink(dir / "one/sh"), fs::path("busybox"));
+    ASSERT_FALSE(c->ExtractFile(fp('a'), "bin/", dir / "dir"));
+    EXPECT_EQ(fs::read_symlink(dir / "dir/sh"), fs::path("busybox"));
+    // Placed again over an earlier placement: replaced.
+    ASSERT_FALSE(c->ExtractFile(fp('a'), "bin/sh", dir / "one/sh"));
+    EXPECT_EQ(fs::read_symlink(dir / "one/sh"), fs::path("busybox"));
+}
+
+TEST_F(LinksInLocalCacheTest, CACHE004_ALinkCountsZeroBytesTowardTheLimit) {
+    auto c = open();
+    write("bin/busybox", std::string(100000, 'x'));
+    std::vector<std::string> files{"bin/busybox"};
+    for (int k = 0; k < 50; ++k) {
+        link("bin/l" + std::to_string(k), "busybox");
+        files.push_back("bin/l" + std::to_string(k));
+    }
+    ASSERT_FALSE(c->Store(fp('b'), out, files, ""));
+    EXPECT_LT(c->Size(), 150000u) << "the links' targets aren't counted";
+    auto freed = c->Remove(fp('b'));
+    ASSERT_TRUE(freed);
+    EXPECT_LT(*freed, 150000u);
+}
+
+TEST_F(LinksInLocalCacheTest, CACHE004_S04_S05_S06_ALinkThatBreaksTheTargetRuleFailsTheStore) {
+    struct Case {
+        std::string target, why;
+    };
+    int k = 0;
+    for (const auto& c : std::vector<Case>{{"/bin/busybox", "isn't relative"}, {"../../busybox", "outside the artifact"}, {"ash", "names nothing"}}) {
+        fs::remove_all(out);
+        write("bin/busybox", "busybox");
+        link("bin/sh", c.target);
+        auto cache = open();
+        auto err = cache->Store(fp(static_cast<char>('0' + k++)), out, {"bin/busybox", "bin/sh"}, "");
+        ASSERT_TRUE(err) << c.target;
+        EXPECT_NE(err->find("\"bin/sh\""), std::string::npos) << *err;
+        EXPECT_NE(err->find("\"" + c.target + "\""), std::string::npos) << *err;
+        EXPECT_NE(err->find(c.why), std::string::npos) << *err;
+    }
+    EXPECT_TRUE(fs::is_empty(cacheDir / "tmp"));
+}
+
+TEST_F(LinksInLocalCacheTest, CACHE004_S07_ALinkToADirectoryIsStored) {
+    auto c = open();
+    write("usr/lib/libc.so", "libc");
+    link("lib", "usr/lib");
+    ASSERT_FALSE(c->Store(fp('c'), out, {"usr/lib/libc.so", "lib"}, ""));
+    ASSERT_FALSE(c->Extract(fp('c'), dir / "staged"));
+    EXPECT_EQ(fs::read_symlink(dir / "staged/lib"), fs::path("usr/lib"));
+    EXPECT_EQ(read(dir / "staged/lib/libc.so"), "libc");
+}
+
+TEST_F(LinksInLocalCacheTest, CACHE004_ALinkWhoseStoredTargetChangedIsCorrupt) {
+    auto c = open();
+    write("bin/busybox", "busybox");
+    link("bin/sh", "busybox");
+    ASSERT_FALSE(c->Store(fp('d'), out, {"bin/busybox", "bin/sh"}, ""));
+    fs::path stored = cacheDir / "artifacts" / "dd" / fp('d') / "files" / "bin/sh";
+    fs::remove(stored);
+    fs::create_symlink("elsewhere", stored);
+    auto err = c->Extract(fp('d'), dir / "staged");
+    ASSERT_TRUE(err);
+    EXPECT_NE(err->find("corrupt"), std::string::npos) << *err;
+    EXPECT_FALSE(c->Has(fp('d')));
+}
+
+TEST_F(LinksInLocalCacheTest, CACHE004_TargetRule) {
+    // Relative, inside the artifact, naming a file or directory of it.
+    EXPECT_FALSE(CheckLinks({file("bin/busybox"), symlink("bin/sh", "busybox")}));
+    EXPECT_FALSE(CheckLinks({file("bin/busybox"), symlink("sbin/sh", "../bin/busybox")}));
+    EXPECT_FALSE(CheckLinks({file("usr/lib/libc.so"), symlink("lib", "usr/lib"), symlink("lib64", "./usr/lib/")}));
+    // A chain names what its last link names; through a directory link too.
+    EXPECT_FALSE(CheckLinks({file("bin/busybox"), symlink("bin/sh", "ash"), symlink("bin/ash", "busybox")}));
+    EXPECT_FALSE(CheckLinks({file("usr/lib/libc.so"), symlink("lib", "usr/lib"), symlink("libc", "lib/libc.so")}));
+    EXPECT_EQ(ResolveLink({file("usr/lib/libc.so"), symlink("lib", "usr/lib"), symlink("libc", "lib/libc.so")}, "libc"), "usr/lib/libc.so");
+    EXPECT_EQ(ResolveLink({file("bin/busybox"), symlink("bin/sh", "busybox")}, "bin/busybox"), std::nullopt);
+
+    auto broken = [](std::vector<FileEntry> entries) { return CheckLinks(entries).value_or("(kept the rule)"); };
+    EXPECT_NE(broken({file("a"), symlink("l", "/a")}).find("isn't relative"), std::string::npos);
+    EXPECT_NE(broken({file("a"), symlink("d/l", "../../a")}).find("outside the artifact"), std::string::npos);
+    // Out and back in still leaves the artifact on the way.
+    EXPECT_NE(broken({file("d/a"), symlink("d/l", "../../d/a")}).find("outside the artifact"), std::string::npos);
+    EXPECT_NE(broken({file("a"), symlink("l", "b")}).find("names nothing"), std::string::npos);
+    // A cycle names nothing, as does a chain that ends in one.
+    EXPECT_NE(broken({file("a"), symlink("x", "y"), symlink("y", "x")}).find("names nothing"), std::string::npos);
+    EXPECT_NE(broken({file("a"), symlink("s", "s")}).find("names nothing"), std::string::npos);
+    EXPECT_NE(broken({file("a"), symlink("l", "x"), symlink("x", "y"), symlink("y", "x")}).find("names nothing"), std::string::npos);
+    // A file isn't a directory to go through.
+    EXPECT_NE(broken({file("a"), file("b"), symlink("l", "a/../b")}).find("names nothing"), std::string::npos);
+    // The first broken link by path is named.
+    EXPECT_NE(broken({file("a"), symlink("m", "/x"), symlink("l", "/y")}).find("\"l\""), std::string::npos);
+}
+
+TEST_F(LinksInLocalCacheTest, CACHE004_S10_WhereLinksCantBeMadeALinkIsPlacedAsACopyOfWhatItNames) {
+    // The copy a Windows worker places when it may not create links,
+    // exercised here directly: a chain, and a directory with a link in it.
+    auto c = open();
+    write("bin/busybox", "busybox");
+    write("usr/lib/libc.so", "libc");
+    link("bin/sh", "busybox");
+    link("bin/ash", "sh");
+    link("usr/lib/libc.so.6", "libc.so");
+    link("lib", "usr/lib");
+    std::vector<std::string> files{"bin/busybox", "bin/sh", "bin/ash", "usr/lib/libc.so", "usr/lib/libc.so.6", "lib"};
+    ASSERT_FALSE(c->Store(fp('e'), out, files, ""));
+    auto a = std::get<Artifact>(c->Read(fp('e')));
+    const fs::path stored = cacheDir / "artifacts" / "ee" / fp('e') / "files";
+    auto source = [&](const FileEntry& e) { return stored / e.path; };
+    ASSERT_FALSE(PlaceLinkCopy(a.files, "bin/ash", dir / "w/bin/ash", source));
+    EXPECT_FALSE(fs::is_symlink(dir / "w/bin/ash"));
+    EXPECT_EQ(read(dir / "w/bin/ash"), "busybox");
+    ASSERT_FALSE(PlaceLinkCopy(a.files, "lib", dir / "w/lib", source));
+    EXPECT_FALSE(fs::is_symlink(dir / "w/lib"));
+    EXPECT_EQ(read(dir / "w/lib/libc.so"), "libc");
+    EXPECT_FALSE(fs::is_symlink(dir / "w/lib/libc.so.6"));
+    EXPECT_EQ(read(dir / "w/lib/libc.so.6"), "libc");
+    // A link to a directory that holds it nests without end: an error.
+    write("d/f", "f");
+    std::vector<FileEntry> loop{file("d/f"), symlink("d/up", "..")};
+    auto err = PlaceLinkCopy(loop, "d/up", dir / "loop", [&](const FileEntry& e) { return out / e.path; });
+    ASSERT_TRUE(err);
+    EXPECT_NE(err->find("\"d/up\""), std::string::npos) << *err;
 }

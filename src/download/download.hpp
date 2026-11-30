@@ -71,9 +71,10 @@ struct Options {
 std::optional<std::string> Fetch(const Job& j, const std::filesystem::path& file, const Options& o);
 
 // Unpacks file into dir after the format filename's extension names,
-// dropping strip leading path parts. In-tree symbolic and hard links become
-// copies of what they point to, since artifacts hold only files. An error
-// names the entry or the format.
+// dropping strip leading path parts. Symbolic links stay links with the
+// archive's targets, which must name a file or directory of the tree
+// (CACHE-004); hard links become copies of what they name. An error names
+// the entry, the link or the format.
 std::optional<std::string> Unpack(const Job& j, const std::filesystem::path& file, const std::filesystem::path& dir);
 
 }  // namespace jolt::download

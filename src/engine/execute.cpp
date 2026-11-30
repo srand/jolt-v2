@@ -1,6 +1,7 @@
 #include "engine/execute.hpp"
 
 #include "builtin/builtin.hpp"
+#include "cache/links.hpp"
 #include "cxx/googletest.hpp"
 #include "cxx/modules.hpp"
 #include "ident/run.hpp"
@@ -630,7 +631,9 @@ RunResult Executor::runHttp(const RunRequest& req) {
     if (dj.extract) {
         if (auto e = download::Unpack(dj, file, stage / "out" / "tree")) return failed(std::format("{}: {}", dj.url, *e));
         for (auto it = fs::recursive_directory_iterator(stage / "out" / "tree", ec); !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
-            if (it->symlink_status(ec).type() == fs::file_type::regular) files.push_back(fs::relative(it->path(), stage / "out").generic_string());
+            // Its files and symbolic links, kept as links (CACHE-004).
+            auto type = it->symlink_status(ec).type();
+            if (type == fs::file_type::regular || type == fs::file_type::symlink) files.push_back(it->path().lexically_relative(stage / "out").generic_string());
         }
         std::sort(files.begin(), files.end());
     } else {
@@ -1235,7 +1238,7 @@ std::variant<std::shared_ptr<const Executor::CandidateSet>, std::monostate, std:
         auto a = cache_.Read(hex);
         if (!std::holds_alternative<cache::Artifact>(a)) return false;
         for (const auto& f : std::get<cache::Artifact>(a).files) {
-            if (f.path.starts_with(below)) set->files.emplace(producer + ":" + f.path, f.hash);
+            if (f.path.starts_with(below)) set->files.emplace(producer + ":" + f.path, cache::ContentDigest(f));
         }
         return true;
     };
@@ -1477,7 +1480,9 @@ RunResult Executor::run(const RunRequest& req, const fs::path& root) {
                 res.error = std::format("{}: {} isn't in the configure job's artifact", req.name, in.text);
                 return res;
             }
-            inf.inputs.push_back(ident::FileId{in.producer + ":" + in.text, f->hash, f->executable, std::nullopt});
+            // A symbolic link by its target (IDENT-001, CACHE-004).
+            inf.inputs.push_back(ident::FileId{in.producer + ":" + in.text, f->hash, f->executable,
+                                               f->IsLink() ? std::optional(f->link_target) : std::nullopt});
             continue;
         }
         if (job.kind == "cxx.compile" && k > 0) {
@@ -1499,7 +1504,7 @@ RunResult Executor::run(const RunRequest& req, const fs::path& root) {
                 if (auto* art = std::get_if<cache::Artifact>(&a)) {
                     for (const auto& f : art->files) {
                         if (f.path == in.text) {
-                            c.hash = f.hash;
+                            c.hash = cache::ContentDigest(f);
                             found = true;
                         }
                     }
@@ -2066,9 +2071,15 @@ RunResult Executor::run(const RunRequest& req, const fs::path& root) {
             }
             fs::create_directories((dir / f.text).parent_path(), ec);
             // A staged dependency's file is linked, as deps are; the job
-            // only reads its tools too.
-            if (!f.producer.empty()) fs::create_hard_link(src, dir / f.text, ec);
-            if (f.producer.empty() || ec) fs::copy_file(src, dir / f.text, fs::copy_options::overwrite_existing, ec);
+            // only reads its tools too. A symbolic link stays a link with
+            // its target (CACHE-004).
+            if (!f.producer.empty() && fs::is_symlink(fs::symlink_status(src, ec))) {
+                fs::path target = fs::read_symlink(src, ec);
+                if (!ec) ec = cache::PlaceLink(target.string(), dir / f.text);
+            } else {
+                if (!f.producer.empty()) fs::create_hard_link(src, dir / f.text, ec);
+                if (f.producer.empty() || ec) fs::copy_file(src, dir / f.text, fs::copy_options::overwrite_existing, ec);
+            }
             if (ec) {
                 res.error = std::format("{}: can't stage the tool {}: {}: {}", req.name, name, src.string(), ec.message());
                 return res;
@@ -2457,8 +2468,13 @@ RunResult Executor::run(const RunRequest& req, const fs::path& root) {
         }
     }
     // The files it stores: its output files, and every file below its
-    // output directories (DSL-008).
+    // output directories (DSL-008). A symbolic link among them is stored as
+    // a link, never followed (CACHE-004).
     std::vector<std::string> files;
+    auto fileOrLink = [&](const fs::path& p) {
+        auto type = fs::symlink_status(p, ec).type();
+        return type == fs::file_type::regular || type == fs::file_type::symlink;
+    };
     for (const auto& o : job.outputs) {
         if (o.ends_with("/")) {
             if (!fs::is_directory(stage / "out" / o, ec)) {
@@ -2467,12 +2483,12 @@ RunResult Executor::run(const RunRequest& req, const fs::path& root) {
                 return res;
             }
             for (auto it = fs::recursive_directory_iterator(stage / "out" / o, ec); !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
-                if (it->is_regular_file(ec)) files.push_back(fs::relative(it->path(), stage / "out").generic_string());
+                if (fileOrLink(it->path())) files.push_back(it->path().lexically_relative(stage / "out").generic_string());
             }
             continue;
         }
         files.push_back(o);
-        if (!fs::is_regular_file(stage / "out" / o, ec)) {
+        if (!fileOrLink(stage / "out" / o)) {
             res.error = std::format("{}: the declared output \"{}\" is missing", req.name, o);
             print_(report("failed", req.name, took, r.output));
             return res;
@@ -2542,7 +2558,10 @@ RunResult Executor::run(const RunRequest& req, const fs::path& root) {
         fp = ident::Hex(res.fingerprint);
     }
     if (auto e = cache_.Store(fp, stage / "out", files, stored)) {
+        // Such as a symbolic link that breaks CACHE-004's target rule: the
+        // job fails, and publishes nothing.
         res.error = std::format("{}: {}", req.name, *e);
+        print_(report("failed", req.name, took, r.output));
         return res;
     }
     if (added && shared_.added && req.taint.empty()) shared_.added(req.name, base, *added);

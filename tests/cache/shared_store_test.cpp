@@ -475,6 +475,91 @@ TEST_F(CACHE002, TheArtifactsTreeIsBuiltFromItsManifest) {
     }
 }
 
+// ------------------------------------------------------------ CACHE-004
+
+namespace {
+
+class CACHE004 : public SharedStoreTest {
+protected:
+    static FileEntry link(const std::string& path, const std::string& target) {
+        FileEntry e;
+        e.path = path;
+        e.link_target = target;
+        return e;
+    }
+};
+
+}  // namespace
+
+TEST_F(CACHE004, S02_AnArtifactsLinksAreKeptInItsManifestAndTree) {
+    auto s = open();
+    ASSERT_FALSE(s->PutObjects(build(1), {file("busybox")}));
+    std::vector<FileEntry> files{entry("bin/busybox", "busybox", true), link("bin/sh", "busybox")};
+    ASSERT_FALSE(std::get<bool>(s->PutArtifact(fp(1), files, std::nullopt)));
+    auto a = std::get<SharedArtifact>(s->GetArtifact(fp(1)));
+    ASSERT_EQ(a.files.size(), 2u);
+    EXPECT_EQ(a.files[1].path, "bin/sh");
+    EXPECT_EQ(a.files[1].link_target, "busybox");
+    EXPECT_EQ(a.files[1].size, 0u);
+    // Its tree holds the link as a symlink entry with its target, no object
+    // and no bytes.
+    auto root = std::get<SharedStore::GetObjectsResult>(s->GetObjects({a.root}));
+    ASSERT_EQ(root.objects.size(), 1u);
+    auto top = jolt::dist::Tree::Decode(root.objects[0].content);
+    ASSERT_TRUE(top);
+    ASSERT_EQ(top->entries.size(), 1u);
+    EXPECT_EQ(top->entries[0].size, 7u) << "the link counts zero bytes";
+    auto bin = jolt::dist::Tree::Decode(std::get<SharedStore::GetObjectsResult>(s->GetObjects({top->entries[0].digest})).objects.at(0).content);
+    ASSERT_TRUE(bin);
+    ASSERT_EQ(bin->entries.size(), 2u);
+    EXPECT_EQ(bin->entries[1].name, "sh");
+    EXPECT_EQ(bin->entries[1].kind, jolt::dist::EntryKind::symlink);
+    EXPECT_EQ(bin->entries[1].target, "busybox");
+    EXPECT_EQ(bin->entries[1].size, 0u);
+}
+
+TEST_F(CACHE004, S02_ALinkSurvivesARestart) {
+    // A target with spaces and a line break in it, as a name may have.
+    const std::string odd = "busy box\nx";
+    {
+        auto s = open();
+        ASSERT_FALSE(s->PutObjects(build(1), {file("odd")}));
+        ASSERT_FALSE(std::get<bool>(s->PutArtifact(fp(2), {entry("d/" + odd, "odd"), link("d/l", odd)}, std::nullopt)));
+    }
+    auto s = open();
+    auto a = std::get<SharedArtifact>(s->GetArtifact(fp(2)));
+    ASSERT_EQ(a.files.size(), 2u);
+    EXPECT_EQ(a.files[1].path, "d/l");
+    EXPECT_EQ(a.files[1].link_target, odd);
+}
+
+TEST_F(CACHE004, TheServerRefusesTheWholeUploadIfALinkBreaksTheTargetRule) {
+    auto s = open();
+    ASSERT_FALSE(s->PutObjects(build(1), {file("busybox")}));
+    struct Case {
+        FileEntry l;
+        std::string why;
+    };
+    for (const auto& c : std::vector<Case>{{link("bin/sh", "/bin/busybox"), "isn't relative"},
+                                           {link("bin/sh", "../../busybox"), "outside the artifact"},
+                                           {link("bin/sh", "ash"), "names nothing"},
+                                           {link("bin/sh", "sh"), "names nothing"}}) {
+        auto r = s->PutArtifact(fp(1), {entry("bin/busybox", "busybox"), c.l}, std::nullopt);
+        ASSERT_EQ(code(r), ErrorCode::invalid_argument) << c.l.link_target;
+        const std::string& msg = std::get<StoreError>(r).message;
+        EXPECT_NE(msg.find("\"bin/sh\""), std::string::npos) << msg;
+        EXPECT_NE(msg.find(c.why), std::string::npos) << msg;
+    }
+    // A link with content, an invalid path, or listed twice, is invalid too.
+    FileEntry withHash = link("bin/sh", "busybox");
+    withHash.hash = HashBytes("busybox");
+    EXPECT_EQ(code(s->PutArtifact(fp(1), {entry("bin/busybox", "busybox"), withHash}, std::nullopt)), ErrorCode::invalid_argument);
+    EXPECT_EQ(code(s->PutArtifact(fp(1), {entry("bin/busybox", "busybox"), link("bin/../sh", "busybox")}, std::nullopt)), ErrorCode::invalid_argument);
+    EXPECT_EQ(code(s->PutArtifact(fp(1), {entry("bin/busybox", "busybox"), link("bin/busybox", "busybox")}, std::nullopt)),
+              ErrorCode::invalid_argument);
+    EXPECT_FALSE(hit(*s, fp(1)));
+}
+
 TEST_F(CACHE002, RequestsOverTheContractsLimitsAreInvalid) {
     auto s = open();
     EXPECT_EQ(code(s->Lookup(build(1), std::vector<LookupEntry>(MaxLookupEntries + 1))), ErrorCode::invalid_argument);

@@ -278,6 +278,70 @@ TEST_F(ClientTest, CACHE002_S04_FinishWaitsForUploadsAndTheArtifactIsAHitForAnot
     EXPECT_EQ(p2.all(), "");
 }
 
+TEST_F(ClientTest, CACHE004_S02_ALinkSurvivesTheSharedCache) {
+    server->Start();
+    // CI's local cache holds rootfs's artifact: a file, a link to it and a
+    // link to a directory.
+    auto lc = local("ci");
+    fs::path src = dir / "src";
+    writeFile(src / "bin/busybox", "busybox");
+    writeFile(src / "usr/lib/libc.so", "libc");
+    fs::create_symlink("busybox", src / "bin/sh");
+    fs::create_symlink("usr/lib", src / "lib");
+    ASSERT_FALSE(lc->Store(jolt::ident::Hex(fp(8)), src, {"bin/busybox", "bin/sh", "usr/lib/libc.so", "lib"}, ""));
+    Printed printed;
+    auto ci = SharedCache::Open(options(*lc, server->Token(Role::ci), printed));
+    ci->Upload("rootfs job bin/", fp(8));
+    ci->Finish();
+    EXPECT_EQ(printed.all(), "");
+
+    // The manifest lists the links with their targets, and no object for them.
+    auto c = dial(server->Url(), server->Token(Role::developer));
+    auto m = c->GetArtifact(fp(8));
+    ASSERT_TRUE(std::holds_alternative<jolt::cache::SharedArtifact>(m)) << std::get<CallError>(m).String();
+    std::map<std::string, std::string> links;
+    for (const auto& f : std::get<jolt::cache::SharedArtifact>(m).files) {
+        if (f.IsLink()) links[f.path] = f.link_target;
+    }
+    EXPECT_EQ(links, (std::map<std::string, std::string>{{"bin/sh", "busybox"}, {"lib", "usr/lib"}}));
+
+    // A developer with an empty local cache downloads it, links and all.
+    auto other = local("dev");
+    Printed p2;
+    auto dev = SharedCache::Open(options(*other, server->Token(Role::developer), p2));
+    EXPECT_TRUE(dev->Fetch(fp(8)));
+    dev->Finish();
+    EXPECT_EQ(p2.all(), "");
+    ASSERT_FALSE(other->Extract(jolt::ident::Hex(fp(8)), dir / "placed"));
+    ASSERT_TRUE(fs::is_symlink(dir / "placed/bin/sh"));
+    EXPECT_EQ(fs::read_symlink(dir / "placed/bin/sh"), fs::path("busybox"));
+    EXPECT_EQ(readFile(dir / "placed/bin/sh"), "busybox");
+    EXPECT_EQ(fs::read_symlink(dir / "placed/lib"), fs::path("usr/lib"));
+    EXPECT_EQ(readFile(dir / "placed/lib/libc.so"), "libc");
+    // The client's download writes them as links too.
+    auto got = c->DownloadArtifact(fp(8), dir / "down");
+    ASSERT_TRUE(std::holds_alternative<Client::Downloaded>(got)) << std::get<CallError>(got).String();
+    EXPECT_EQ(fs::read_symlink(dir / "down/bin/sh"), fs::path("busybox"));
+}
+
+TEST_F(ClientTest, CACHE004_TheServerRefusesAnUploadWhoseLinkBreaksTheTargetRule) {
+    server->Start();
+    auto ci = dial(server->Url(), server->Token(Role::ci));
+    fs::path src = dir / "src";
+    writeFile(src / "bin/busybox", "busybox");
+    jolt::cache::FileEntry link;
+    link.path = "bin/sh";
+    link.link_target = "/bin/busybox";
+    std::vector<jolt::cache::FileEntry> files = {{"bin/busybox", 7, HashBytes("busybox"), true}, link};
+    CallError up = ci->UploadArtifact(jolt::cache::NewBuildId(), fp(9), src, files, "");
+    EXPECT_EQ(up.code, codes::InvalidArgument) << up.String();
+    EXPECT_NE(up.message.find("\"bin/sh\""), std::string::npos) << up.message;
+    EXPECT_NE(up.message.find("\"/bin/busybox\""), std::string::npos) << up.message;
+    auto hits = ci->Lookup(jolt::cache::NewBuildId(), {{fp(9), std::nullopt}});
+    ASSERT_TRUE(std::holds_alternative<std::vector<bool>>(hits));
+    EXPECT_EQ(std::get<std::vector<bool>>(hits), (std::vector<bool>{false}));
+}
+
 TEST_F(ClientTest, CACHE002_S02_ADeveloperTokenUploadsNothing) {
     server->Start();
     auto lc = local("local");

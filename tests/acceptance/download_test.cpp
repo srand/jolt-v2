@@ -352,6 +352,79 @@ TEST_F(DownloadTest, DOWNLOAD001_S12_AnArchiveEntryThatLeavesTheTreeFailsTheJob)
     EXPECT_FALSE(fs::exists(out("protobuf_src/download")));
 }
 
+// A gzip-compressed tar of "bb/bin/busybox" and n symbolic links to it,
+// "bb/bin/l<k>" with target "busybox".
+static std::string busyboxTarGz(int n) {
+    namespace tar = gopp::tar;
+    auto buf = gopp::make_ptr<gopp::bytes::Buffer>();
+    auto zw = gopp::gzip::NewWriter(buf);
+    auto tw = tar::NewWriter(zw);
+    tar::Header f;
+    f.Name = gopp::string("bb/bin/busybox");
+    f.Typeflag = tar::TypeReg;
+    f.Mode = 0755;
+    f.Size = 7;
+    EXPECT_FALSE(tw->WriteHeader(f));
+    EXPECT_FALSE(gopp::io::WriteString(*tw, "busybox").second);
+    for (int k = 0; k < n; ++k) {
+        tar::Header l;
+        l.Name = gopp::string("bb/bin/l" + std::to_string(k));
+        l.Typeflag = tar::TypeSymlink;
+        l.Linkname = gopp::string("busybox");
+        l.Mode = 0777;
+        EXPECT_FALSE(tw->WriteHeader(l));
+    }
+    EXPECT_FALSE(tw->Close());
+    EXPECT_FALSE(zw->Close());
+    return std::string(gopp::asStringView(buf->Bytes()));
+}
+
+TEST_F(DownloadTest, CACHE004_S08_UnpackingAnArchiveKeepsItsLinks) {
+    archive = busyboxTarGz(300);
+    answers["/protobuf-cpp-3.21.12.tar.gz"] = {Answer{200, archive, ""}};
+    protobufSrc(url("/protobuf-cpp-3.21.12.tar.gz"), {});
+    auto r = run({"protobuf_src"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    fs::path tree = out("protobuf_src/download/tree");
+    EXPECT_TRUE(fs::is_regular_file(fs::symlink_status(tree / "bin/busybox")));
+    std::size_t links = 0, files = 0;
+    for (const auto& e : fs::directory_iterator(tree / "bin")) {
+        if (fs::is_symlink(e.symlink_status())) {
+            ++links;
+            EXPECT_EQ(fs::read_symlink(e.path()), fs::path("busybox")) << e.path();
+        } else {
+            ++files;
+        }
+    }
+    EXPECT_EQ(links, 300u);
+    EXPECT_EQ(files, 1u);
+    EXPECT_EQ(readFile(tree / "bin/l299"), "busybox");
+}
+
+TEST_F(DownloadTest, CACHE004_S08_AnArchivesDanglingLinkFailsTheJob) {
+    namespace tar = gopp::tar;
+    auto buf = gopp::make_ptr<gopp::bytes::Buffer>();
+    auto zw = gopp::gzip::NewWriter(buf);
+    auto tw = tar::NewWriter(zw);
+    tar::Header l;
+    l.Name = gopp::string("bb/bin/sh");
+    l.Typeflag = tar::TypeSymlink;
+    l.Linkname = gopp::string("ash");
+    l.Mode = 0777;
+    EXPECT_FALSE(tw->WriteHeader(l));
+    EXPECT_FALSE(tw->Close());
+    EXPECT_FALSE(zw->Close());
+    archive = std::string(gopp::asStringView(buf->Bytes()));
+    answers["/protobuf-cpp-3.21.12.tar.gz"] = {Answer{200, archive, ""}};
+    protobufSrc(url("/protobuf-cpp-3.21.12.tar.gz"), {});
+    auto r = run({"protobuf_src"});
+    EXPECT_EQ(r.exit_code, 1);
+    std::string e = errors(r);
+    for (const std::string& s : {std::string("protobuf_src@linux-amd64-gcc http"), std::string("\"bin/sh\""), std::string("\"ash\"")}) {
+        EXPECT_NE(e.find(s), std::string::npos) << s << "\n" << e;
+    }
+}
+
 TEST_F(DownloadTest, DOWNLOAD001_S13_RulePostSendsItsHeadersAndBodyWhichAreFingerprinted) {
     std::string zip = "PK-report";  // kept as it is: only its hash matters here
     answers["/report.zip"] = {Answer{200, zip, ""}};

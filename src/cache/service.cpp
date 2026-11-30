@@ -59,6 +59,17 @@ std::pair<std::vector<FileEntry>, gopp::error> filesOf(const slice<ptr<v1::FileE
     std::vector<FileEntry> out;
     for (const auto& f : in) {
         if (!f) return {{}, invalid("a file entry is empty")};
+        if (!f->LinkTarget.view().empty()) {
+            // A symbolic link (CACHE-004): its target, and no content.
+            if (f->Size_ != 0 || f->Executable || f->Hash.size() != 0) {
+                return {{}, invalid(std::format("the symbolic link \"{}\" has a size, hash or executable flag", f->Path.view()))};
+            }
+            FileEntry l;
+            l.path = std::string(f->Path.view());
+            l.link_target = std::string(f->LinkTarget.view());
+            out.push_back(std::move(l));
+            continue;
+        }
         auto [hash, err] = digestOf(f->Hash, "a file's hash");
         if (err) return {{}, err};
         out.push_back(FileEntry{std::string(f->Path.view()), f->Size_, hash, f->Executable});
@@ -158,9 +169,13 @@ std::pair<ptr<v1::Artifact>, gopp::error> CacheServices::GetArtifact(Ctx, const 
     for (const auto& f : a.files) {
         auto e = make_ptr<v1::FileEntry>();
         e->Path = string(f.path);
-        e->Size_ = f.size;
-        e->Executable = f.executable;
-        e->Hash = bytes(f.hash);
+        if (f.IsLink()) {
+            e->LinkTarget = string(f.link_target);  // CACHE-004
+        } else {
+            e->Size_ = f.size;
+            e->Executable = f.executable;
+            e->Hash = bytes(f.hash);
+        }
         out->Files = append(std::move(out->Files), e);
     }
     out->Root = bytes(a.root);

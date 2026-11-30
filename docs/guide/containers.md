@@ -108,8 +108,10 @@ doesn't need gets no job.
 - `oci.compression = "gz"`: the archive is `<task>.oci.tar.gz`. `bz2` and
   `xz` aren't supported yet.
 - `oci.extract = true`: the artifact holds the image's root file system,
-  `rootfs/`, instead of an archive. Links inside it become copies of what
-  they point to, since artifacts hold only files.
+  `rootfs/`, instead of an archive. Its symbolic links stay links, and
+  must be relative and name a file or directory of `rootfs/`: an image
+  whose links have absolute targets, such as `/bin/sh -> /bin/busybox`,
+  fails the job, naming the link. Hard links become copies.
 
 The job's fingerprint covers the Dockerfile, the path, content and mode
 of each file its `COPY` and `ADD` read, the params and the base images.

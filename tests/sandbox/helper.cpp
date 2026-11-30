@@ -222,6 +222,39 @@ int run(const std::vector<std::string>& a) {
         std::cout << fs::canonical(a[1], ec).string() << "\n" << readAll(a[1]);
         return 0;
     }
+    if (cmd == "tree") {
+        // tree <dir> <entry>...: "path=text" writes a file, "path->target"
+        // makes a symbolic link, "path/" a directory; parents are made.
+        need(2);
+        for (std::size_t k = 2; k < a.size(); ++k) {
+            const std::string& e = a[k];
+            std::error_code ec;
+            if (auto arrow = e.find("->"); arrow != std::string::npos) {
+                fs::path to = fs::path(a[1]) / e.substr(0, arrow);
+                fs::create_directories(to.parent_path(), ec);
+                fs::create_symlink(e.substr(arrow + 2), to, ec);
+                if (ec) return fail(to.string());
+            } else if (auto eq = e.find('='); eq != std::string::npos) {
+                fs::path to = fs::path(a[1]) / e.substr(0, eq);
+                fs::create_directories(to.parent_path(), ec);
+                std::ofstream(to, std::ios::binary) << e.substr(eq + 1);
+            } else {
+                fs::create_directories(fs::path(a[1]) / e, ec);
+            }
+        }
+        return 0;
+    }
+    if (cmd == "readlink") {
+        // readlink <out> <path> [<rel>]: writes "link -> <target>: <content>"
+        // or "file: <content>" of path (or path/rel) to out.
+        need(3);
+        std::error_code ec;
+        fs::path p = a.size() > 3 ? fs::path(a[2]) / a[3] : fs::path(a[2]);
+        std::ofstream o(a[1], std::ios::binary);
+        if (fs::is_symlink(p, ec)) o << "link -> " << fs::read_symlink(p, ec).string() << ": " << readAll(p) << "\n";
+        else o << "file: " << readAll(p) << "\n";
+        return 0;
+    }
     if (cmd == "sleep") {
         need(2);
         std::this_thread::sleep_for(std::chrono::duration<double>(std::stod(a[1])));

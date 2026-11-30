@@ -1,5 +1,7 @@
 #include "download/download.hpp"
 
+#include "cache/links.hpp"
+
 #include <gopp/archive/tar.hpp>
 #include <gopp/archive/zip.hpp>
 #include <gopp/compress/gzip.hpp>
@@ -237,11 +239,14 @@ std::string joined(const std::vector<std::string>& parts) {
     return out;
 }
 
-// A link inside the tree, made a copy of its target once every entry is out.
+// A link inside the tree, made once every entry is out: a symbolic link as
+// a link with the archive's target (CACHE-004), a hard link as a copy of
+// what it names.
 struct Link {
     std::string entry;  // as the archive names it, for errors
     std::string path;   // where it goes, relative to the tree
-    std::string target; // what it copies, relative to the tree
+    std::string target; // what it names, relative to the tree
+    std::string symbolic = {};  // a symbolic link's target as the archive gives it; empty for a hard link
 };
 
 class Unpacker {
@@ -301,7 +306,7 @@ public:
                 parts.push_back(p);
             }
         }
-        links_.push_back(Link{entry, rel, joined(parts)});
+        links_.push_back(Link{entry, rel, joined(parts), target});
         return std::nullopt;
     }
 
@@ -315,9 +320,20 @@ public:
         return std::nullopt;
     }
 
-    // The links, as copies of their targets; links to links are followed.
+    // The symbolic links as links with their targets, which must name a
+    // file or directory of the tree (CACHE-004); then the hard links, as
+    // copies of what they name, links to links followed.
     std::optional<std::string> finish() {
         std::set<std::string> done;
+        for (const auto& l : links_) {
+            if (l.symbolic.empty()) continue;
+            std::error_code ec;
+            fs::path to = dir_ / l.path;
+            fs::create_directories(to.parent_path(), ec);
+            fs::remove_all(to, ec);
+            if (auto lec = cache::PlaceLink(l.symbolic, to)) return std::format("the link \"{}\": {}", l.entry, lec.message());
+            done.insert(l.path);
+        }
         for (std::size_t round = 0; done.size() < links_.size(); ++round) {
             if (round > links_.size()) {
                 for (const auto& l : links_) {
@@ -349,13 +365,28 @@ public:
                 done.insert(l.path);
             }
         }
-        return std::nullopt;
+        return checkLinks();
     }
 
 private:
     const Job& j_;
     fs::path dir_;
     std::vector<Link> links_;
+
+    // The tree's symbolic links against CACHE-004's target rule.
+    std::optional<std::string> checkLinks() const {
+        std::vector<cache::FileEntry> entries;
+        std::error_code ec;
+        for (auto it = fs::recursive_directory_iterator(dir_, ec); !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
+            auto st = it->symlink_status(ec);
+            if (st.type() != fs::file_type::regular && st.type() != fs::file_type::symlink) continue;
+            cache::FileEntry e;
+            e.path = it->path().lexically_relative(dir_).generic_string();
+            if (st.type() == fs::file_type::symlink) e.link_target = fs::read_symlink(it->path(), ec).generic_string();
+            entries.push_back(std::move(e));
+        }
+        return cache::CheckLinks(entries);
+    }
 
     static void executable(const fs::path& p, bool exec) {
         std::error_code ec;

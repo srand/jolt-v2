@@ -1,5 +1,7 @@
 #include "cache/local.hpp"
 
+#include "cache/links.hpp"
+
 #include <algorithm>
 #include <cstdlib>
 #include <format>
@@ -125,7 +127,7 @@ bool LocalCache::Contains(const std::string& fp) const {
 }
 
 std::optional<std::string> LocalCache::Store(const std::string& fp, const fs::path& src, const std::vector<std::string>& files,
-                                             const std::string& output) {
+                                             const std::string& output, const std::map<std::string, std::string>& links) {
     if (!validFingerprint(fp)) return std::format("not a fingerprint: {}", fp);
     std::error_code ec;
     if (fs::is_regular_file(artifactDir(fp) / manifestName, ec)) {
@@ -133,12 +135,28 @@ std::optional<std::string> LocalCache::Store(const std::string& fp, const fs::pa
         return std::nullopt;  // already there; never replaced (CACHE-INV-003)
     }
 
+    // The files and symbolic links, each link by its target, never followed
+    // (CACHE-004); a link counts zero bytes.
     std::uint64_t bytes = output.size();
+    std::vector<FileEntry> entries;
     for (const auto& f : files) {
         if (f.find('\n') != std::string::npos) return std::format("{}: an output's name can't contain a line break", f);
-        bytes += fs::file_size(src / f, ec);
-        if (ec) return std::format("{}: the output is missing: {}", f, ec.message());
+        FileEntry e;
+        e.path = f;
+        fs::file_status st = fs::symlink_status(src / f, ec);
+        if (auto l = links.find(f); l != links.end()) {
+            e.link_target = l->second;
+        } else if (!ec && fs::is_symlink(st)) {
+            e.link_target = fs::read_symlink(src / f, ec).generic_string();
+            if (ec) return std::format("{}: can't read the symbolic link: {}", f, ec.message());
+            if (e.link_target.empty()) return std::format("the symbolic link \"{}\" has an empty target", f);
+        } else {
+            bytes += fs::file_size(src / f, ec);
+            if (ec) return std::format("{}: the output is missing: {}", f, ec.message());
+        }
+        entries.push_back(std::move(e));
     }
+    if (auto e = CheckLinks(entries)) return e;
     // Room first, by evicting unheld artifacts (CACHE-001): within the limit,
     // and on the disk.
     if (Size() + bytes > limit_) evict(Size() + bytes - limit_);
@@ -157,9 +175,21 @@ std::optional<std::string> LocalCache::Store(const std::string& fp, const fs::pa
     fs::create_directories(tmp / "files", ec);
     if (ec) return std::format("{}: can't store in the local cache: {}", dir_.string(), ec.message());
     std::string manifest;
-    for (const auto& f : files) {
+    for (const auto& entry : entries) {
+        const std::string& f = entry.path;
         fs::path to = tmp / "files" / f;
         fs::create_directories(to.parent_path(), ec);
+        if (entry.IsLink()) {
+            // As a link in the cache too, where links can be made: "l
+            // <target length> <target> <path>".
+            if (!LinksUnavailable()) fs::create_symlink(entry.link_target, to, ec);
+            if (ec) {
+                cleanup();
+                return std::format("{}: can't store the symbolic link {}: {}", dir_.string(), f, ec.message());
+            }
+            manifest += std::format("l {} {} {}\n", entry.link_target.size(), entry.link_target, f);
+            continue;
+        }
         fs::copy_file(src / f, to, fs::copy_options::overwrite_existing, ec);
         if (ec) {
             cleanup();
@@ -198,7 +228,24 @@ std::variant<Artifact, std::string> LocalCache::Read(const std::string& fp) {
     Artifact a;
     std::istringstream in(*m);
     std::string line;
-    while (std::getline(in, line)) {
+    while (in.peek() != std::char_traits<char>::eof()) {
+        if (in.peek() == 'l') {
+            // A symbolic link (CACHE-004): its target by length, as it may
+            // hold any byte but NUL.
+            FileEntry e;
+            std::size_t n = 0;
+            in.get();
+            in >> n;
+            in.get();
+            e.link_target.resize(n);
+            in.read(e.link_target.data(), static_cast<std::streamsize>(n));
+            in.get();
+            std::getline(in, e.path);
+            if (!in || e.link_target.empty() || e.path.empty()) return std::format("{}: the artifact's manifest is damaged", fp);
+            a.files.push_back(std::move(e));
+            continue;
+        }
+        if (!std::getline(in, line)) break;
         std::istringstream ls(line);
         int exec = 0;
         std::string hex;
@@ -232,23 +279,44 @@ void placeFile(const fs::path& from, const fs::path& to, LocalCache::Place place
 
 }  // namespace
 
+std::optional<std::string> LocalCache::placeEntry(const std::string& fp, const Artifact& a, const FileEntry& f, const fs::path& to, Place place) {
+    fs::path from = artifactDir(fp) / "files" / f.path;
+    std::error_code ec;
+    if (f.IsLink()) {
+        // Recreated as a link with the same target (CACHE-004); where links
+        // can't be made, which the cache then holds only in its manifest, a
+        // copy of what it names.
+        if (LinksUnavailable()) {
+            const fs::path files = artifactDir(fp) / "files";
+            return PlaceLinkCopy(a.files, f.path, to, [&](const FileEntry& e) { return files / e.path; });
+        }
+        fs::path stored = fs::read_symlink(from, ec);
+        if (ec || stored.generic_string() != f.link_target) {
+            fs::remove_all(artifactDir(fp), ec);
+            return std::format("the artifact {} in the local cache is corrupt ({} isn't the symbolic link its manifest lists); it was removed", fp, f.path);
+        }
+        fs::create_directories(to.parent_path(), ec);
+        if (auto lec = PlaceLink(f.link_target, to)) return std::format("{}: {}", to.string(), lec.message());
+        return std::nullopt;
+    }
+    auto h = ident::HashFile(from);
+    if (!h || *h != f.hash) {
+        // Corrupt: removed, so that a later build rebuilds it (CACHE-001).
+        fs::remove_all(artifactDir(fp), ec);
+        return std::format("the artifact {} in the local cache is corrupt ({} doesn't match its hash); it was removed", fp, f.path);
+    }
+    fs::create_directories(to.parent_path(), ec);
+    placeFile(from, to, place, ec);
+    if (ec) return std::format("{}: {}", to.string(), ec.message());
+    return std::nullopt;
+}
+
 std::optional<std::string> LocalCache::Extract(const std::string& fp, const fs::path& dest, Place place) {
     auto r = Read(fp);
     if (auto* e = std::get_if<std::string>(&r)) return *e;
     const Artifact& a = std::get<Artifact>(r);
-    std::error_code ec;
     for (const auto& f : a.files) {
-        fs::path from = artifactDir(fp) / "files" / f.path;
-        auto h = ident::HashFile(from);
-        if (!h || *h != f.hash) {
-            // Corrupt: removed, so that a later build rebuilds it (CACHE-001).
-            fs::remove_all(artifactDir(fp), ec);
-            return std::format("the artifact {} in the local cache is corrupt ({} doesn't match its hash); it was removed", fp, f.path);
-        }
-        fs::path to = dest / f.path;
-        fs::create_directories(to.parent_path(), ec);
-        placeFile(from, to, place, ec);
-        if (ec) return std::format("{}: {}", to.string(), ec.message());
+        if (auto e = placeEntry(fp, a, f, dest / f.path, place)) return e;
     }
     return std::nullopt;
 }
@@ -256,28 +324,18 @@ std::optional<std::string> LocalCache::Extract(const std::string& fp, const fs::
 std::optional<std::string> LocalCache::ExtractFile(const std::string& fp, const std::string& path, const fs::path& dest, Place place) {
     auto r = Read(fp);
     if (auto* e = std::get_if<std::string>(&r)) return *e;
+    const Artifact& a = std::get<Artifact>(r);
     if (path.ends_with("/")) {
         std::error_code ec;
         fs::create_directories(dest, ec);
-        for (const auto& f : std::get<Artifact>(r).files) {
+        for (const auto& f : a.files) {
             if (!f.path.starts_with(path)) continue;
-            if (auto e = ExtractFile(fp, f.path, dest / f.path.substr(path.size()), place)) return e;
+            if (auto e = placeEntry(fp, a, f, dest / f.path.substr(path.size()), place)) return e;
         }
         return std::nullopt;
     }
-    for (const auto& f : std::get<Artifact>(r).files) {
-        if (f.path != path) continue;
-        fs::path from = artifactDir(fp) / "files" / f.path;
-        auto h = ident::HashFile(from);
-        std::error_code ec;
-        if (!h || *h != f.hash) {
-            fs::remove_all(artifactDir(fp), ec);
-            return std::format("the artifact {} in the local cache is corrupt ({} doesn't match its hash); it was removed", fp, f.path);
-        }
-        fs::create_directories(dest.parent_path(), ec);
-        placeFile(from, dest, place, ec);
-        if (ec) return std::format("{}: {}", dest.string(), ec.message());
-        return std::nullopt;
+    for (const auto& f : a.files) {
+        if (f.path == path) return placeEntry(fp, a, f, dest, place);
     }
     return std::format("the artifact {} has no file {}", fp, path);
 }
@@ -389,7 +447,7 @@ std::optional<std::uint64_t> LocalCache::Remove(const std::string& fp) {
     std::uint64_t size = 0;
     std::error_code ec;
     for (fs::recursive_directory_iterator it(artifactDir(fp), ec), end; !ec && it != end; it.increment(ec)) {
-        if (it->is_regular_file(ec)) size += it->file_size(ec);
+        if (it->symlink_status(ec).type() == fs::file_type::regular) size += it->file_size(ec);
     }
     fs::remove_all(artifactDir(fp), ec);
     return size;
@@ -421,7 +479,7 @@ std::uint64_t LocalCache::Size() {
     std::uint64_t total = 0;
     std::error_code ec;
     for (fs::recursive_directory_iterator it(dir_ / "artifacts", ec), end; !ec && it != end; it.increment(ec)) {
-        if (it->is_regular_file(ec)) total += it->file_size(ec);
+        if (it->symlink_status(ec).type() == fs::file_type::regular) total += it->file_size(ec);
     }
     return total;
 }
@@ -439,7 +497,7 @@ void LocalCache::evict(std::uint64_t need) {
             std::string fp = it->path().filename().string();
             std::uint64_t size = 0;
             for (fs::recursive_directory_iterator f(it->path(), ec), fe; !ec && f != fe; f.increment(ec)) {
-                if (f->is_regular_file(ec)) size += f->file_size(ec);
+                if (f->symlink_status(ec).type() == fs::file_type::regular) size += f->file_size(ec);
             }
             auto used = fs::last_write_time(it->path() / usedName, ec);
             if (ec) {
