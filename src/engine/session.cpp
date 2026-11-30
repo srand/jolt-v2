@@ -285,7 +285,7 @@ public:
                 for (const auto& st : r.stmt->body->stmts) {
                     if (st.kind != dsl::Stmt::Kind::param) continue;
                     Definition::Param p;
-                    p.name = st.name;
+                    p.name = dsl::Address(r, st.name);  // as a task sets it (DSL-008)
                     p.type = dsl::FormatType(st.type);
                     p.per_file = st.per_file;
                     p.doc = docOf(&st);

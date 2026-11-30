@@ -274,7 +274,7 @@ protected:
     // app/: app.image, an image tagged <registry>/app:1.0, and app.push.
     void app(const std::string& pushBody = "  use rule.oci.push\n") {
         write("app/app.oci.tar", archiveOf(appImage, {host() + "/app:1.0"}));
-        write("app/jolt.build", "task app.image {\n  use rule.test.image\n  file = \"app.oci.tar\"\n}\n\ntask app.push {\n  requires = [app.image]\n" +
+        write("app/jolt.build", "task app.image {\n  use rule.test.image\n  test.file = \"app.oci.tar\"\n}\n\ntask app.push {\n  requires = [app.image]\n" +
                                     pushBody + "}\n");
     }
 

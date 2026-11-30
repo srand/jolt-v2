@@ -997,7 +997,7 @@ TEST_F(ClusterTest, DIST005_S13_ANixShellWithoutAWorkingNixStoreFailsTheBuildBef
     startWorker("w1", WorkerSetup{.has_nix = true, .nix_store = nullptr});
     write("build/rules/test.rules", plainRules);
     write("gen/in.txt", "a\nb\n");
-    write("gen/jolt.build", "task gen {\n  use rule.shout { src = \"in.txt\" }\n  use rule.count\n}\n");
+    write("gen/jolt.build", "task gen {\n  use rule.text.shout { src = \"in.txt\" }\n  use rule.text.count\n}\n");
     for (bool remote : {false, true}) {
         workspace(remote);
         auto r = run({"gen"}, remote, base / (remote ? "remote-cache" : "local-cache"));
@@ -1078,7 +1078,7 @@ const char* pushRules = R"(rule collect {
 )";
 
 std::string pushRecipe(const std::string& local) {
-    return "task app.image {\n  use rule.shout { src = \"in.txt\" }\n}\n\ntask app.push {\n" + local + "  requires = [app.image]\n  use rule.collect\n}\n";
+    return "task app.image {\n  use rule.text.shout { src = \"in.txt\" }\n}\n\ntask app.push {\n" + local + "  requires = [app.image]\n  use rule.collect\n}\n";
 }
 
 // The fingerprints of a task instance's jobs.

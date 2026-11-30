@@ -1,4 +1,5 @@
 # The builtin rules for container images, in the family oci (DSL-008):
+# their params have short names, so tasks set them as oci.<name>.
 # rule.oci.pull fetches an image pinned by its digest (DOCKER-002),
 # rule.oci.build assembles one from a Dockerfile (DOCKER-001), and
 # rule.oci.push uploads the images of the tasks a task requires
@@ -12,76 +13,76 @@
 # of one path, so that deps.image.archive lists the archives of every task
 # required, as deps.bin.program does (CXX-003). name (rule.oci.pull),
 # tags (rule.oci.build) and platform are the names a Dockerfile's FROM uses
-# and the image's platform. With oci.extract = true, rule.oci.build exports
+# and the image's platform. With extract = true, rule.oci.build exports
 # rootfs, the image's root file system, instead of archive.
 
 rule oci.pull {
-  param oci.image: string
-  param oci.digest: string
-  # "" is oci.image.
-  param oci.name: string = ""
+  param image: string
+  param digest: string
+  # "" is image.
+  param name: string = ""
   # "" is the configuration's <os>/<arch> (DSL-005).
-  param oci.platform: string = ""
+  param platform: string = ""
 
   job oci.pull {
-    image    = oci.image
-    digest   = oci.digest
-    name     = oci.name
-    platform = oci.platform
+    image    = image
+    digest   = digest
+    name     = name
+    platform = platform
   }
 
   export image {
     archive = outputs(".oci.tar")
     digest  = outputs(".digest")
   }
-  switch oci.name == "" {
+  switch name == "" {
     case true {
-      export image { name: string = oci.image }
+      export image { name: string = image }
     }
     case false {
-      export image { name: string = oci.name }
+      export image { name: string = name }
     }
   }
-  switch oci.platform == "" {
+  switch platform == "" {
     case true {
       export image { platform: string = "${config.os}/${config.arch}" }
     }
     case false {
-      export image { platform: string = oci.platform }
+      export image { platform: string = platform }
     }
   }
 }
 
 rule oci.build {
   # The Dockerfile: a path, or its text if it has a newline.
-  param oci.source: string = "Dockerfile"
-  param oci.context: path = "."
-  param oci.buildargs: map<string, string> = {}
-  param oci.labels: map<string, string> = {}
-  param oci.annotations: map<string, string> = {}
+  param source: string = "Dockerfile"
+  param context: path = "."
+  param buildargs: map<string, string> = {}
+  param labels: map<string, string> = {}
+  param annotations: map<string, string> = {}
   # "" is the last stage.
-  param oci.target: string = ""
+  param target: string = ""
   # "" is the configuration's <os>/<arch> (DSL-005).
-  param oci.platform: string = ""
+  param platform: string = ""
   # [] is [<task name>].
-  param oci.tags: list<string> = []
-  param oci.compression: string in ["none", "gz", "bz2", "xz"] = "none"
-  param oci.extract: bool = false
+  param tags: list<string> = []
+  param compression: string in ["none", "gz", "bz2", "xz"] = "none"
+  param extract: bool = false
 
   job oci.build {
-    source      = oci.source
-    context     = oci.context
-    buildargs   = oci.buildargs
-    labels      = oci.labels
-    annotations = oci.annotations
-    target      = oci.target
-    platform    = oci.platform
-    tags        = oci.tags
-    compression = oci.compression
-    extract     = oci.extract
+    source      = source
+    context     = context
+    buildargs   = buildargs
+    labels      = labels
+    annotations = annotations
+    target      = target
+    platform    = platform
+    tags        = tags
+    compression = compression
+    extract     = extract
   }
 
-  switch oci.extract {
+  switch extract {
     case false {
       export image {
         archive = outputs(".oci.tar") + outputs(".oci.tar.gz")
@@ -95,20 +96,20 @@ rule oci.build {
       }
     }
   }
-  switch oci.tags == [] {
+  switch tags == [] {
     case true {
       export image { tags: list<string> = [replace(outputs(".digest")[0].name, ".digest", "")] }
     }
     case false {
-      export image { tags: list<string> = oci.tags }
+      export image { tags: list<string> = tags }
     }
   }
-  switch oci.platform == "" {
+  switch platform == "" {
     case true {
       export image { platform: string = "${config.os}/${config.arch}" }
     }
     case false {
-      export image { platform: string = oci.platform }
+      export image { platform: string = platform }
     }
   }
 }
@@ -119,12 +120,12 @@ rule oci.build {
 rule oci.push {
   # The references to push to, as <registry>/<repository>:<tag>; [] is the
   # tags of each image.
-  param oci.refs: list<string> = []
+  param refs: list<string> = []
 
   for each a in deps.image.archive {
     job oci.push {
       archive = a
-      refs    = oci.refs
+      refs    = refs
     }
   }
 }

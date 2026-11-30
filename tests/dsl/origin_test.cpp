@@ -23,7 +23,7 @@ const char* rulesText = R"(rule r {
   param defs: list<string> = [] per_file
 }
 
-rule p {
+rule r.p {
   provides flags += ["provided"]
 }
 )";
@@ -130,13 +130,13 @@ const RuleParamValue* param(const TaskEvaluation& e, const std::string& rule, co
 
 TEST(ENGINE009, EachRuleParamHasItsValueAndOriginInTheRulesOrder) {
     Recipes rs;
-    rs.add("lib/jolt.build", "task lib {\n  use rule.r\n  mode = \"fast\"\n}\n", FileKind::build);
+    rs.add("lib/jolt.build", "task lib {\n  use rule.r\n  r.mode = \"fast\"\n}\n", FileKind::build);
     auto e = rs.evaluate("lib");
     ASSERT_EQ(e.rule_params.size(), 1u);
     EXPECT_EQ(e.rule_params[0].rule, "r");
     ASSERT_EQ(e.rule_params[0].params.size(), 4u);
-    EXPECT_EQ(e.rule_params[0].params[0].name, "sources");
-    const auto* mode = param(e, "r", "mode");
+    EXPECT_EQ(e.rule_params[0].params[0].name, "r.sources");
+    const auto* mode = param(e, "r", "r.mode");
     ASSERT_TRUE(mode);
     EXPECT_EQ(mode->value, Value::String("fast"));
     EXPECT_EQ(mode->origin.kind, "task");
@@ -144,7 +144,7 @@ TEST(ENGINE009, EachRuleParamHasItsValueAndOriginInTheRulesOrder) {
     EXPECT_EQ(mode->origin.file, "lib/jolt.build");
     EXPECT_EQ(mode->origin.pos.line, 3);
     EXPECT_FALSE(mode->origin.others);
-    const auto* flags = param(e, "r", "flags");
+    const auto* flags = param(e, "r", "r.flags");
     ASSERT_TRUE(flags);
     EXPECT_EQ(flags->origin.kind, "default");
     EXPECT_EQ(flags->origin.file, "rules/r.rules");
@@ -153,9 +153,9 @@ TEST(ENGINE009, EachRuleParamHasItsValueAndOriginInTheRulesOrder) {
 
 TEST(ENGINE009, AnAssignmentAfterAnAppendIsTheOnlyContribution) {
     Recipes rs;
-    rs.add("lib/jolt.build", "task lib {\n  use rule.r\n  use preset.p\n  flags = [\"b\"]\n}\n\npreset p {\n  flags += [\"a\"]\n}\n", FileKind::build);
+    rs.add("lib/jolt.build", "task lib {\n  use rule.r\n  use preset.p\n  r.flags = [\"b\"]\n}\n\npreset p {\n  r.flags += [\"a\"]\n}\n", FileKind::build);
     auto e = rs.evaluate("lib");
-    const auto* flags = param(e, "r", "flags");
+    const auto* flags = param(e, "r", "r.flags");
     ASSERT_TRUE(flags);
     EXPECT_EQ(flags->value, Value::List({Value::String("b")}));
     EXPECT_EQ(flags->origin.kind, "task");
@@ -165,9 +165,9 @@ TEST(ENGINE009, AnAssignmentAfterAnAppendIsTheOnlyContribution) {
 
 TEST(ENGINE009, AnAppendAfterAnAssignmentSaysThatOthersBuiltTheValue) {
     Recipes rs;
-    rs.add("lib/jolt.build", "task lib {\n  use rule.r\n  use preset.p\n  flags += [\"b\"]\n}\n\npreset p {\n  flags = [\"a\"]\n}\n", FileKind::build);
+    rs.add("lib/jolt.build", "task lib {\n  use rule.r\n  use preset.p\n  r.flags += [\"b\"]\n}\n\npreset p {\n  r.flags = [\"a\"]\n}\n", FileKind::build);
     auto e = rs.evaluate("lib");
-    const auto* flags = param(e, "r", "flags");
+    const auto* flags = param(e, "r", "r.flags");
     ASSERT_TRUE(flags);
     EXPECT_EQ(flags->value, Value::List({Value::String("a"), Value::String("b")}));
     EXPECT_EQ(flags->origin.kind, "task");
@@ -178,16 +178,16 @@ TEST(ENGINE009, AnAppendAfterAnAssignmentSaysThatOthersBuiltTheValue) {
 TEST(ENGINE009, APresetThatAnotherPresetUsesIsNamedForItsOwnValues) {
     Recipes rs;
     rs.add("lib/jolt.build",
-           "task lib {\n  use rule.r\n  use preset.outer\n}\n\npreset outer {\n  use preset.inner\n  flags += [\"o\"]\n}\n\npreset inner {\n  mode = \"i\"\n  flags = [\"i\"]\n}\n",
+           "task lib {\n  use rule.r\n  use preset.outer\n}\n\npreset outer {\n  use preset.inner\n  r.flags += [\"o\"]\n}\n\npreset inner {\n  r.mode = \"i\"\n  r.flags = [\"i\"]\n}\n",
            FileKind::build);
     auto e = rs.evaluate("lib");
-    const auto* mode = param(e, "r", "mode");
+    const auto* mode = param(e, "r", "r.mode");
     ASSERT_TRUE(mode);
     EXPECT_EQ(mode->origin.kind, "preset");
     EXPECT_EQ(mode->origin.name, "inner");
     EXPECT_EQ(mode->origin.file, "lib/jolt.build");
     EXPECT_EQ(mode->origin.pos.line, 12);
-    const auto* flags = param(e, "r", "flags");
+    const auto* flags = param(e, "r", "r.flags");
     ASSERT_TRUE(flags);
     EXPECT_EQ(flags->value, Value::List({Value::String("i"), Value::String("o")}));
     EXPECT_EQ(flags->origin.name, "outer");
@@ -197,14 +197,14 @@ TEST(ENGINE009, APresetThatAnotherPresetUsesIsNamedForItsOwnValues) {
 
 TEST(ENGINE009, ABaseTasksValueNamesTheBaseTask) {
     Recipes rs;
-    rs.add("base/jolt.build", "task base {\n  mode = \"b\"\n}\n\ntask top : base {\n  use rule.r\n  flags = [\"t\"]\n}\n", FileKind::build);
+    rs.add("base/jolt.build", "task base {\n  r.mode = \"b\"\n}\n\ntask top : base {\n  use rule.r\n  r.flags = [\"t\"]\n}\n", FileKind::build);
     auto e = rs.evaluate("top");
-    const auto* mode = param(e, "r", "mode");
+    const auto* mode = param(e, "r", "r.mode");
     ASSERT_TRUE(mode);
     EXPECT_EQ(mode->origin.kind, "base_task");
     EXPECT_EQ(mode->origin.name, "base");
     EXPECT_EQ(mode->origin.pos.line, 2);
-    const auto* flags = param(e, "r", "flags");
+    const auto* flags = param(e, "r", "r.flags");
     ASSERT_TRUE(flags);
     EXPECT_EQ(flags->origin.kind, "task");
     EXPECT_EQ(flags->origin.name, "top");
@@ -212,17 +212,17 @@ TEST(ENGINE009, ABaseTasksValueNamesTheBaseTask) {
 
 TEST(ENGINE009, ClassAndComponentValuesNameTheClassAndTheComponent) {
     Recipes rs;
-    rs.add("rules/c.classes", "class c {\n  param m: string\n  task ${name}.x {\n    use rule.r\n    mode = m\n  }\n}\n", FileKind::classes);
-    rs.add("net/jolt.build", "component net {\n  use class.c\n  m = \"cm\"\n  task net.x {\n    flags += [\"z\"]\n  }\n}\n", FileKind::build);
+    rs.add("rules/c.classes", "class c {\n  param m: string\n  task ${name}.x {\n    use rule.r\n    r.mode = m\n  }\n}\n", FileKind::classes);
+    rs.add("net/jolt.build", "component net {\n  use class.c\n  m = \"cm\"\n  task net.x {\n    r.flags += [\"z\"]\n  }\n}\n", FileKind::build);
     auto e = rs.evaluate("net.x");
-    const auto* mode = param(e, "r", "mode");
+    const auto* mode = param(e, "r", "r.mode");
     ASSERT_TRUE(mode);
     EXPECT_EQ(mode->value, Value::String("cm"));
     EXPECT_EQ(mode->origin.kind, "class");
     EXPECT_EQ(mode->origin.name, "c");
     EXPECT_EQ(mode->origin.file, "rules/c.classes");
     EXPECT_EQ(mode->origin.pos.line, 5);
-    const auto* flags = param(e, "r", "flags");
+    const auto* flags = param(e, "r", "r.flags");
     ASSERT_TRUE(flags);
     EXPECT_EQ(flags->origin.kind, "component");
     EXPECT_EQ(flags->origin.name, "net");
@@ -232,21 +232,21 @@ TEST(ENGINE009, ClassAndComponentValuesNameTheClassAndTheComponent) {
 
 TEST(ENGINE009, UseBlocksAndProvidedValuesAreNamed) {
     Recipes rs;
-    rs.add("lib/jolt.build", "task lib {\n  use rule.p\n  use rule.r {\n    mode = \"u\"\n  }\n}\n", FileKind::build);
+    rs.add("lib/jolt.build", "task lib {\n  use rule.r.p\n  use rule.r {\n    mode = \"u\"\n  }\n}\n", FileKind::build);
     auto e = rs.evaluate("lib");
     ASSERT_EQ(e.rule_params.size(), 2u);
-    EXPECT_EQ(e.rule_params[0].rule, "p");
+    EXPECT_EQ(e.rule_params[0].rule, "r.p");
     EXPECT_TRUE(e.rule_params[0].params.empty());
-    const auto* mode = param(e, "r", "mode");
+    const auto* mode = param(e, "r", "r.mode");
     ASSERT_TRUE(mode);
     EXPECT_EQ(mode->origin.kind, "use_block");
     EXPECT_EQ(mode->origin.file, "lib/jolt.build");
     EXPECT_EQ(mode->origin.pos.line, 4);
-    const auto* flags = param(e, "r", "flags");
+    const auto* flags = param(e, "r", "r.flags");
     ASSERT_TRUE(flags);
     EXPECT_EQ(flags->value, Value::List({Value::String("provided")}));
     EXPECT_EQ(flags->origin.kind, "provided");
-    EXPECT_EQ(flags->origin.name, "p");
+    EXPECT_EQ(flags->origin.name, "r.p");
     EXPECT_EQ(flags->origin.file, "rules/r.rules");
     EXPECT_EQ(flags->origin.pos.line, 9);
 }
@@ -254,15 +254,15 @@ TEST(ENGINE009, UseBlocksAndProvidedValuesAreNamed) {
 TEST(ENGINE009, PerFileValuesOnlyWhereTheyDiffer) {
     Recipes rs;
     rs.add("lib/jolt.build",
-           "task lib {\n  use rule.r\n  sources = [\"a.c\", \"b.c\", \"c.c\"]\n  defs = [\"X\"]\n  file \"b.c\" {\n    defs = [\"Y\"]\n  }\n  file \"*.c\" {\n"
-           "    defs += [\"Z\"]\n  }\n  file \"c.c\" {\n    defs = [\"X\"]\n  }\n}\n",
+           "task lib {\n  use rule.r\n  r.sources = [\"a.c\", \"b.c\", \"c.c\"]\n  r.defs = [\"X\"]\n  file \"b.c\" {\n    r.defs = [\"Y\"]\n  }\n  file \"*.c\" {\n"
+           "    r.defs += [\"Z\"]\n  }\n  file \"c.c\" {\n    r.defs = [\"X\"]\n  }\n}\n",
            FileKind::build);
     auto e = rs.evaluate("lib");
     // a.c: X, Z (the *.c block); b.c: Y, Z (the *.c block); c.c: X again (the c.c block), as task-wide.
     ASSERT_EQ(e.per_file.size(), 2u);
     EXPECT_EQ(e.per_file[0].source, Value::Path("lib/a.c"));
     ASSERT_EQ(e.per_file[0].params.size(), 1u);
-    EXPECT_EQ(e.per_file[0].params[0].name, "defs");
+    EXPECT_EQ(e.per_file[0].params[0].name, "r.defs");
     EXPECT_EQ(e.per_file[0].params[0].value, Value::List({Value::String("X"), Value::String("Z")}));
     EXPECT_EQ(e.per_file[0].params[0].pos.line, 8);
     EXPECT_EQ(e.per_file[1].source, Value::Path("lib/b.c"));
