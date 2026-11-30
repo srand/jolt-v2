@@ -9,7 +9,7 @@ Feature: Define named toolchains in the rules directory
       """
       toolchain gcc13 : gcc { version = "13" }
       toolchain go123 : go { version = "1.23" }
-      toolchain poky : gcc { task = poky-sdk }
+      toolchain poky : gcc { task = poky_sdk }
       """
 
   @DSL-023-S01
@@ -27,9 +27,9 @@ Feature: Define named toolchains in the rules directory
 
   @DSL-023-S03
   Scenario: A toolchain provided by a task
-    Given the task "poky-sdk" exports toolchain { kind = "gcc" ... } (DSL-016) and the configuration "yocto" sets toolchain = "poky"
+    Given the task "poky_sdk" exports toolchain { kind = "gcc" ... } (DSL-016) and the configuration "yocto" sets toolchain = "poky"
     When the user runs "jolt build app@yocto"
-    Then the compiles of "app" run the drivers that "poky-sdk" exports
+    Then the compiles of "app" run the drivers that "poky_sdk" exports
 
   @DSL-023-S04
   Scenario: A toolchain based on another workspace toolchain inherits its settings
