@@ -13,8 +13,8 @@
     "exclude lists directories, relative to the workspace root, that recipe discovery doesn't walk (ENGINE-001).",
     "rules names the directory, relative to the workspace root, that holds the workspace's *.rules and *.classes files.",
     "A rule, class or host program (DSL-015) in <rules>/<file>.rules or <file>.classes is referenced by its name, prefixed with rule., class. or host.; builtin rules, classes and host programs shipped with Jolt are referenced the same way, and a workspace one with the same name as a builtin one is an error naming both.",
-    "cache { url = ... } and scheduler { url = ... } give the addresses of the shared cache and the scheduler; a url that isn't https is an error (SEC-INV-001).",
-    "ca = \"<path>\" names a PEM file, relative to the workspace root, with certificates that clients trust in addition to the OS's root certificates (SEC-001).",
+    "cache { url = ... } and scheduler { url = ... } give the addresses of the shared cache and the scheduler; a url that isn't https is an error (SEC-INV-001). The user's client.conf may replace them (DSL-026).",
+    "ca = \"<path>\" names a PEM file, relative to the workspace root, with certificates that clients trust in addition to the OS's root certificates (SEC-001). The user's client.conf may replace it (DSL-026).",
     "A jolt.workspace with no workspace block, or more than one, is an error naming the file.",
     "The workspace block may contain nix { shell = \"<file>\" }, which names the Nix shell of the build's Nix environment (DIST-005), relative to the workspace root. A nix block without shell, or with an absolute path or one outside the workspace root, is an error naming the setting and its location."
   ],

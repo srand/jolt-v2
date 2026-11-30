@@ -1,0 +1,34 @@
+{
+  "id": "DSL-026",
+  "title": "Set the shared cache, scheduler and CA for every workspace in the user's client.conf",
+  "type": "functional",
+  "priority": "medium",
+  "status": "draft",
+  "intent": "A developer points every checkout at their own cluster, such as a test scheduler and shared cache, once in a file of their own, without editing any workspace's jolt.workspace.",
+  "preconditions": [],
+  "rules": [
+    "The client reads the user's client configuration file, if it exists: client.conf in the same directory as the token file (SEC-001), $XDG_CONFIG_HOME/jolt/client.conf, by default ~/.config/jolt/client.conf, on Linux and macOS, and %APPDATA%\\jolt\\client.conf on Windows. A missing file sets nothing.",
+    "client.conf is written in the block syntax of DSL-001 and may hold, at its top level, the settings of jolt.workspace's workspace block for the cluster: ca = \"<path>\" (SEC-001), cache { url = ... } and scheduler { url = ... } (DSL-011). Any other statement is an error naming the file, its line and the statement, and no build starts; a cache or scheduler url that isn't https is an error as in jolt.workspace (SEC-INV-001).",
+    "A relative ca path in client.conf is relative to the directory of client.conf; an absolute one is used as it is. A ca file that doesn't exist or holds no PEM certificate is an error naming the file client.conf and the ca path, and no build starts.",
+    "Each of ca, cache and scheduler that client.conf sets replaces the one the workspace's jolt.workspace sets, for every workspace the user builds; each one client.conf leaves out comes from jolt.workspace. jolt inspect and jolt build -v name, for each of the three, the file that set the value used.",
+    "client.conf holds no token and nothing secret: the token stays in the token file or JOLT_TOKEN (SEC-001). It changes no fingerprint: none of its settings is an influence (IDENT-INV-001)."
+  ],
+  "invariants": [],
+  "scenarios": [
+    "DSL-026-S01",
+    "DSL-026-S02",
+    "DSL-026-S03",
+    "DSL-026-S04",
+    "DSL-026-S05"
+  ],
+  "contracts": [],
+  "decisions": [],
+  "verification": {
+    "required": [
+      "acceptance",
+      "unit",
+      "security"
+    ]
+  },
+  "open_questions": []
+}
