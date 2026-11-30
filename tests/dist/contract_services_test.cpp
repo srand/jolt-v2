@@ -503,6 +503,10 @@ WorkerOptions workerOptions(const RecordingServer& sched, const std::string& cac
     o.ca_pem = std::string(certs::Ca1);
     o.token = std::string(workerToken);
     o.cache_dir = dir / "worker-cache";
+    // Not the machine's: there another Jolt process's recorded limit
+    // applies while it holds a CPU, and the 3 here would be recorded for
+    // every other process (ENGINE-005).
+    o.cpu_slots_dir = dir / "cpus";
     o.cpus = 3;
     o.memory_threshold = 1ULL << 30;
     o.id = "contract-w";
@@ -791,10 +795,10 @@ TEST(ContractDIST002, TheWorkerRegistersWithEveryFieldAndHeartbeatsWithinTheInte
         if (events[k].event.Draining && draining < 0) draining = static_cast<std::ptrdiff_t>(k);
         if (events[k].event.Deregister) deregister = static_cast<std::ptrdiff_t>(k);
     }
-    ASSERT_GE(draining, 0);
-    ASSERT_GE(deregister, 0);
+    ASSERT_GE(draining, 0) << w.log->str();
+    ASSERT_GE(deregister, 0) << w.log->str();
     EXPECT_LT(draining, deregister);
-    EXPECT_EQ(deregister, static_cast<std::ptrdiff_t>(events.size()) - 1) << "Deregister is the worker's last message";
+    EXPECT_EQ(deregister, static_cast<std::ptrdiff_t>(events.size()) - 1) << "Deregister is the worker's last message\n" << w.log->str();
 }
 
 // Deregister is the stopping worker's last message, and it isn't lost:
