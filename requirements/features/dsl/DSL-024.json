@@ -3,7 +3,7 @@
   "title": "Include a downloaded workspace of recipes, pinned by URL and hash",
   "type": "functional",
   "priority": "medium",
-  "status": "draft",
+  "status": "approved",
   "intent": "Developers get a ready set of package recipes, such as zlib or OpenSSL, by naming one pinned archive in jolt.workspace, the way a nixpkgs revision is pinned, instead of copying recipes into every workspace.",
   "preconditions": [],
   "rules": [
