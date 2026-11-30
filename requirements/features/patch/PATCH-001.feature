@@ -60,3 +60,11 @@ Feature: Apply a list of patches to a copy of a directory with rule.patch
     Given patches also lists "patches/0009-missing.patch", which doesn't exist, on line 4 of "zlib/jolt.build"
     When the user runs "jolt build zlib.patched"
     Then evaluation fails with an error naming the task "zlib.patched", "patches/0009-missing.patch" and "zlib/jolt.build" line 4
+
+  @PATCH-001-S09
+  Scenario: One task downloads, patches and builds
+    Given the task "zlib" has src = use rule.http.get with extract = true and strip = 1
+    And then p = use rule.patch { dir = src.dir  patches = ["patches/0001-fix.patch"] }
+    And then use rule.cmake { srcdir = p.dir }
+    When the user runs "jolt build zlib"
+    Then the http, patch and cmake jobs run in that order, and the cmake job builds the patched tree

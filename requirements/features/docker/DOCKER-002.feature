@@ -46,3 +46,10 @@ Feature: Pull a container image pinned by its digest with rule.oci.pull
     Given the use block of "busybox" sets digest = "latest"
     When the user runs "jolt build busybox"
     Then the build fails with an evaluation error naming oci.digest, the value "latest" and its location
+
+  @DOCKER-002-S06
+  Scenario: The same task pulls an image and builds on it
+    Given the task "app.image" has base = use rule.oci.pull { image = "docker.io/library/busybox"  digest = "sha256:0d0f1a6e5c8d2b7f9e4a3c6b1d8e7f2a5c9b4d3e6f1a0b7c8d9e2f3a4b5c6d7e"  name = "busybox:1.36" }
+    And then use rule.oci.build on a Dockerfile "FROM busybox:1.36"
+    When the user runs "jolt build app.image"
+    Then the pull job runs first, and the build uses the pulled image without pulling anything

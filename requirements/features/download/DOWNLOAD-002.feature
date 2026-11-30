@@ -55,3 +55,10 @@ Feature: Check out a git repository at a pinned commit with rule.git
     Given ".gitmodules" gives "ext/c4core" the URL "git@git.example:c4core.git"
     When the user runs "jolt build ryml_src"
     Then the job fails with an error naming the job and the submodule "ext/c4core"
+
+  @DOWNLOAD-002-S09
+  Scenario: A later rule of the same task builds the checkout
+    Given the task "ryml" has src = use rule.git with the url and rev above and submodules = true
+    And then use rule.cmake { srcdir = src.dir }
+    When the user runs "jolt build ryml"
+    Then the git job runs first, and the cmake job configures the project from the checkout

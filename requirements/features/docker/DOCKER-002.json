@@ -15,7 +15,8 @@
     "Requests are anonymous unless the registry asks for authentication; then the credentials of the registry in the Docker config file of the machine that runs the job are used (DOCKER-003). Credentials never appear in fingerprints, logs, artifacts or Jolt's output.",
     "Each of these is an evaluation error naming the task, the param and its location: image not set, or not of the form <registry>/<repository>; digest not set, or not sha256: followed by 64 lower-case hexadecimal characters; a platform that isn't <os>/<arch>[/<variant>].",
     "The job fails, naming the image and the reason, and publishes nothing, when: the registry can't be reached or answers with an error; the manifest's digest differs from digest (the error names both digests); an index has no image for platform (the error lists the platforms it has); a config or layer's digest differs from the manifest's.",
-    "The fingerprint of a oci.pull job covers image, digest and platform, and not name (IDENT-INV-001): a pulled image is found in the cache, local or shared, and never fetched again for the same digest and platform (CACHE-001, CACHE-002). In a distributed build, oci.pull jobs run on workers like http jobs (DIST-001)."
+    "The fingerprint of a oci.pull job covers image, digest and platform, and not name (IDENT-INV-001): a pulled image is found in the cache, local or shared, and never fetched again for the same digest and platform (CACHE-001, CACHE-002). In a distributed build, oci.pull jobs run on workers like http jobs (DIST-001).",
+    "rule.oci.pull also provides (DSL-008) archive, name, digest and platform, the fields of the image it publishes, so that a later use line of the same task reads them as a result: a rule.oci.build of the same task may then name the pulled image in a FROM (DOCKER-001). Without an assigned result they are provided into the family as oci.archive, oci.name, oci.digest and oci.platform."
   ],
   "invariants": [
     "IDENT-INV-001",
@@ -27,7 +28,8 @@
     "DOCKER-002-S02",
     "DOCKER-002-S03",
     "DOCKER-002-S04",
-    "DOCKER-002-S05"
+    "DOCKER-002-S05",
+    "DOCKER-002-S06"
   ],
   "contracts": [],
   "decisions": [

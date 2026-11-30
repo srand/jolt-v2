@@ -13,7 +13,8 @@
     "Each hunk applies where its context and removed lines match the file exactly. If they don't match at the hunk's stated line, the hunk applies at the nearest line where they do (an offset), and the job prints a note naming the patch file, the file, the hunk and the offset. Context lines never partly match (no fuzz): a hunk that matches nowhere fails the job with an error naming the job, the patch file, the file it patches and the hunk's line in the patch file, and nothing of the task's tree is published.",
     "A file name in a patch that, after strip, is absolute, has a .. part, or leads through a symbolic link outside tree/, a change to a file that doesn't exist, a new file that already exists, and a rename onto a file that exists fail the job with an error naming the job, the patch file and the file name.",
     "Each of these is an evaluation error naming the task, the param and its location: dir or patches not set (DSL-004); patches empty; a negative strip; a patch file that doesn't exist.",
-    "The fingerprint of a patch job covers the content of every patch file and its order, strip, and the files of dir, identified as any job input (IDENT-001): changing a patch, reordering patches or changing a file of dir patches again; nothing else does."
+    "The fingerprint of a patch job covers the content of every patch file and its order, strip, and the files of dir, identified as any job input (IDENT-001): changing a patch, reordering patches or changing a file of dir patches again; nothing else does.",
+    "rule.patch also provides (DSL-008) dir, the path of the patched tree/, so that a later use line of the same task reads it as a result. Its dir param may itself be a directory a job of the same task produces, read as the result of an earlier use line, such as src.dir of src = use rule.http.get or rule.git (DOWNLOAD-001, DOWNLOAD-002); the patch job then waits for that job and reads the directory as its input, identified by that job's fingerprint (IDENT-001). So one task can download, patch and build: src = use rule.http.get { ... }, p = use rule.patch { dir = src.dir  patches = [...] }, use rule.cmake { srcdir = p.dir }."
   ],
   "invariants": [],
   "scenarios": [
@@ -24,7 +25,8 @@
     "PATCH-001-S05",
     "PATCH-001-S06",
     "PATCH-001-S07",
-    "PATCH-001-S08"
+    "PATCH-001-S08",
+    "PATCH-001-S09"
   ],
   "contracts": [],
   "decisions": [],

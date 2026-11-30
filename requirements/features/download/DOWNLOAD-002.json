@@ -13,7 +13,8 @@
     "After the checkout the job checks that the checked-out commit is rev, and with submodules = true that each submodule is at the commit its superproject records; a mismatch, a rev the repository doesn't have, a fetch the server refuses (for example a shallow fetch of a commit that isn't advertised) or any git failure fails the job with an error naming the job, url, rev and git's message.",
     "The job's output is the checked-out tree in tree/, without .git directories or files, with its files, symbolic links (CACHE-004), empty directories (CACHE-005) and executable flags; with sparse, only the listed directories. rule.git exports the named artifact git (DSL-009): git { dir = tree/ }. Like download, it is not transitive: another task reads it as <task>.git.dir.",
     "The fingerprint of a git job includes its fingerprint format version, its job kind, url, rev, submodules, lfs and sparse. It doesn't include depth or reference, which change how the commit is fetched but not what is checked out, nor the identity of the host program git: rev pins every file. Like an http job's, it has the same fingerprint in every configuration (DOWNLOAD-001).",
-    "A git job executes no command of the recipe and is, with http jobs, the only kind of job that reaches the network, and only url, its submodules' URLs and their LFS servers (SANDBOX-001). It runs where the task's executing jobs run (DIST-001), through the proxies of the client's or worker's environment as an http job does, and receives no credentials in the first release (principles.md, No secrets in jobs): only repositories that need no authentication can be fetched."
+    "A git job executes no command of the recipe and is, with http jobs, the only kind of job that reaches the network, and only url, its submodules' URLs and their LFS servers (SANDBOX-001). It runs where the task's executing jobs run (DIST-001), through the proxies of the client's or worker's environment as an http job does, and receives no credentials in the first release (principles.md, No secrets in jobs): only repositories that need no authentication can be fetched.",
+    "rule.git also provides (DSL-008) dir, the path of the checked-out tree/, so that a later use line of the same task reads it as a result: with src = use rule.git { ... }, use rule.cmake { srcdir = src.dir } builds the checkout in the same task (CMAKE-001, MESON-001); without an assigned result it is provided into the family as git.dir."
   ],
   "invariants": [],
   "scenarios": [
@@ -24,7 +25,8 @@
     "DOWNLOAD-002-S05",
     "DOWNLOAD-002-S06",
     "DOWNLOAD-002-S07",
-    "DOWNLOAD-002-S08"
+    "DOWNLOAD-002-S08",
+    "DOWNLOAD-002-S09"
   ],
   "contracts": [],
   "decisions": [],
