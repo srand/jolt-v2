@@ -133,6 +133,10 @@ own requirements before it is built; do not build them on speculation.
   and LLVM. Loading a pinned archive of recipes (DSL-024) is in scope; the
   package recipes themselves, rewritten in the DSL, are a separate project
   with its own requirements.
+- **Discovering a CMake or Meson project's installed archives.** Taking every
+  lib*.a the install step produced as the task's libraries, linked in a group,
+  for projects that install no pkg-config modules. The first release takes them
+  from libs or from the installed pkg-config modules (CMAKE-001, MESON-001).
 - **Toolchain provisioning.** Fetching and pinning gcc and clang from
   upstream, and builtin recipes that build them. The first release uses
   toolchains installed on the machine, or provided by a task from files in

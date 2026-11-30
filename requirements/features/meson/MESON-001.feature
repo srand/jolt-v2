@@ -110,3 +110,21 @@ Feature: Build and install a Meson project with rule.meson and use it from C/C++
     And the task "app" uses rule.cxx.executable, requires eigen, and its "main.cpp" has #include <Eigen/Dense>
     When the user runs "jolt build app"
     Then the compile of "main.cpp" finds "Eigen/Dense" in the staged install/include/eigen3 of eigen's artifact
+
+  @MESON-001-S15
+  Scenario: A task's libraries and their link order come from its installed pkg-config modules
+    Given the task "abseil" has use rule.meson { pkgconfig = ["absl_log", "absl_strings"] }, and the project installs those modules with Requires on further absl modules
+    When the user runs "jolt build app", where "app" requires abseil and links statically
+    Then the link of "app" names every absl library those modules need, in the order pkg-config --static --libs gives them, followed by pthread
+
+  @MESON-001-S16
+  Scenario: A module's requirements are found in a dependency's install
+    Given the task "protobuf.lib" requires abseil and has use rule.meson { pkgconfig = ["protobuf"] }, and protobuf.pc has Requires.private on absl modules that abseil installed
+    When the user runs "jolt build app", where "app" requires protobuf.lib and links statically
+    Then the link of "app" names libprotobuf, then the absl libraries from abseil's artifact, in pkg-config's order
+
+  @MESON-001-S17
+  Scenario: A module the project doesn't install fails the job
+    Given the task "abseil" has use rule.meson { pkgconfig = ["absl_nonesuch"] }
+    When the user runs "jolt build abseil"
+    Then the meson job fails with an error naming the job and the module "absl_nonesuch"
