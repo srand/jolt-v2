@@ -7,7 +7,7 @@
   "intent": "Developers get a ready set of package recipes, such as zlib or OpenSSL, by naming one pinned archive in jolt.workspace, the way a nixpkgs revision is pinned, instead of copying recipes into every workspace.",
   "preconditions": [],
   "rules": [
-    "An entry of the workspace block's include list (DSL-022) may be { url = \"<url>\", sha256 = \"<hash>\" } instead of a directory: a remote include. url is an absolute https:// URL of a .tar, .tar.gz, .tgz or .zip archive; sha256 is the SHA-256 of the archive's bytes as 64 lower-case hexadecimal characters. Both are required. A url that isn't https://, a missing or malformed sha256, or an archive extension other than these is an error naming the include entry's file and line.",
+    "An entry of the workspace block's include list (DSL-022) may be { url = \"<url>\", sha256 = \"<hash>\" } instead of a directory: a remote include. url is an absolute https:// URL of a tar or zip archive with one of the archive extensions of DOWNLOAD-001 rule 10 (.tar, .tar.gz, .tgz, .tar.xz, .txz, .tar.bz2, .tbz2, .tbz, .tar.zst, .tzst, .tar.lz4 or .zip); sha256 is the SHA-256 of the archive's bytes as 64 lower-case hexadecimal characters. Both are required. A url that isn't https://, a missing or malformed sha256, or an archive extension other than these is an error naming the include entry's file and line.",
     "Before recipe discovery (ENGINE-001), Jolt fetches each remote include's archive over HTTPS, as DOWNLOAD-001 fetches a file, unless the local cache already holds the archive's bytes for that sha256, and keeps it in the local cache (CACHE-001), keyed by its sha256. A build with the archive in the local cache fetches nothing and works without network access.",
     "A fetched archive whose SHA-256 differs from sha256 is an error naming the url, the expected and the actual hash; nothing of it is loaded or kept, and no build starts. A url that can't be fetched, when the local cache doesn't hold the archive, is an error naming the url and the reason, and no build starts.",
     "The archive is unpacked with DOWNLOAD-001's checks on entries (no absolute path, no .. part, no link leading outside the tree) and CACHE-004's handling of symbolic links. If all its entries lie below one top-level directory, as in a source archive of a git hosting service, that directory is the included workspace's root; otherwise the archive's root is. A root without a jolt.workspace is an error naming the url.",
@@ -24,7 +24,8 @@
     "DSL-024-S04",
     "DSL-024-S05",
     "DSL-024-S06",
-    "DSL-024-S07"
+    "DSL-024-S07",
+    "DSL-024-S08"
   ],
   "contracts": [],
   "decisions": [],

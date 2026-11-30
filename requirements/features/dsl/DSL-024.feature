@@ -55,3 +55,10 @@ Feature: Include a downloaded workspace of recipes, pinned by URL and hash
     And archive rev2 differs from rev1 only in the recipe of a task "curl" that app doesn't require
     When the include entry is changed to rev2's url and sha256 and the user runs "jolt build app"
     Then zlib and app are found in the cache and not built again
+
+  @DSL-024-S08
+  Scenario: A remote include may be an xz-compressed tar archive
+    Given "https://example.com/pkgs/rev1.tar.xz" serves the same recipes as an xz-compressed tar archive
+    And the include entry names that url and its sha256
+    When the user runs "jolt build app"
+    Then zlib is built from the archive's recipe, and then app

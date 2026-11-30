@@ -93,7 +93,7 @@ Feature: Download a file pinned by its SHA-256 with rule.http.get or rule.http.p
     Given a task "license" with use rule.http.get and http.url = "https://files.example/LICENSE", without http.extract = false
     When the user runs "jolt build license"
     Then the build fails before any job runs
-    And the error names the task "license", the filename "LICENSE", the extensions ".tar", ".tar.gz", ".tgz" and ".zip", and says to set http.extract = false
+    And the error names the task "license", the filename "LICENSE", the extensions ".tar", ".tar.gz", ".tgz", ".tar.xz", ".txz", ".tar.bz2", ".tbz2", ".tbz", ".tar.zst", ".tzst", ".tar.lz4", ".zip", ".gz", ".xz", ".bz2", ".zst" and ".lz4", and says to set http.extract = false
 
   @DOWNLOAD-001-S12
   Scenario: An archive entry that leaves the tree fails the job
@@ -146,3 +146,32 @@ Feature: Download a file pinned by its SHA-256 with rule.http.get or rule.http.p
     When the user runs "jolt build up"
     Then the build fails before any job runs
     And the error names the value "PUT", the allowed values "GET" and "POST", and the location of the method field
+
+  @DOWNLOAD-001-S19
+  Scenario Outline: A compressed tar archive is unpacked
+    Given a task "src" with use rule.http.get, http.url = "https://files.example/<file>", its sha256, and http.extract = true
+    And "<file>" holds the tar entries "lib/a.c" and "lib/b.c"
+    When the user runs "jolt build src"
+    Then tree/ of "src" holds "lib/a.c" and "lib/b.c"
+
+    Examples:
+      | file         |
+      | lib.tar.xz   |
+      | lib.txz      |
+      | lib.tar.bz2  |
+      | lib.tbz2     |
+      | lib.tar.zst  |
+      | lib.tar.lz4  |
+
+  @DOWNLOAD-001-S20
+  Scenario: A single compressed file is decompressed
+    Given a task "data" with use rule.http.get, http.url = "https://files.example/words.txt.xz", its sha256, and http.extract = true
+    When the user runs "jolt build data"
+    Then tree/ of "data" holds the decompressed file "words.txt"
+
+  @DOWNLOAD-001-S21
+  Scenario: A file that isn't in the format of its extension fails the job
+    Given a task "src" with use rule.http.get, http.url = "https://files.example/lib.tar.xz", its sha256, and http.extract = true
+    And "lib.tar.xz" is a gzip-compressed tar archive
+    When the user runs "jolt build src"
+    Then the job fails with an error naming the job, the url and the format xz

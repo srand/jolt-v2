@@ -111,3 +111,16 @@ Feature: Build a container image from a Dockerfile with rule.oci.build
     When the user runs "jolt build base"
     Then the build fails with an error naming the job of "base", the second layer's digest, the entry "a/evil" and the link "a"
     And nothing is written outside rootfs/
+
+  @DOCKER-001-S18
+  Scenario Outline: The image archive is compressed as compression says
+    Given the task "app" uses rule.oci.build with compression = "<compression>"
+    When the user runs "jolt build app"
+    Then the field archive of its image artifact is "app.oci.tar.<compression>", which decompresses with <tool> to the image's OCI archive
+
+    Examples:
+      | compression | tool  |
+      | bz2         | bzip2 |
+      | xz          | xz    |
+      | zst         | zstd  |
+      | lz4         | lz4   |
