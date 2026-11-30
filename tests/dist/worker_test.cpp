@@ -1219,6 +1219,32 @@ TEST_F(WorkerTest, DIST002_AWorkerRegistersWithTheNamesOfItsCapabilities) {
     EXPECT_FALSE(contains(sched + w->log->str(), "file-secret-value"));
 }
 
+// When /dev/kvm appears or becomes unusable while the worker runs, it
+// registers again, on the same call, with the new list (DIST-002 rule 13).
+TEST_F(WorkerTest, DIST002_AWorkerRegistersAgainWhenKvmAppearsOrDisappears) {
+    startScheduler();
+    jolt::cli::WorkerCliOptions o;
+    o.path = "";
+    o.kvm_device = base / "kvm";
+    o.environment = std::vector<std::pair<std::string, std::string>>{};
+    auto w = startWorker(gccToolchain() + "  id = \"w1\"\n", o);
+    ASSERT_TRUE(eventually([&] { return schedLog.has("worker w1 registered"); })) << schedLog.str() << w->log->str();
+    EXPECT_FALSE(schedLog.has("capabilities")) << schedLog.str();
+    // It appears.
+    std::ofstream(base / "kvm") << "";
+    ::chmod((base / "kvm").c_str(), 0600);
+    ASSERT_TRUE(eventually([&] { return schedLog.has("worker w1 re-registered") && schedLog.has("capabilities kvm"); })) << schedLog.str() << w->log->str();
+    EXPECT_TRUE(w->log->has("the capabilities of worker w1 changed to kvm: registering again")) << w->log->str();
+    // It becomes unusable.
+    ::chmod((base / "kvm").c_str(), 0);
+    if (::access((base / "kvm").c_str(), R_OK | W_OK) == 0) fs::remove(base / "kvm");  // as root, a mode doesn't stop it
+    ASSERT_TRUE(eventually([&] { return schedLog.count("worker w1 re-registered") >= 2; })) << schedLog.str() << w->log->str();
+    EXPECT_TRUE(w->log->has("the capabilities of worker w1 changed to none: registering again")) << w->log->str();
+    // Registered again on the same call, not reconnected.
+    EXPECT_EQ(w->log->count("registered with the scheduler"), 1u) << w->log->str();
+    EXPECT_FALSE(w->log->has("lost the connection")) << w->log->str();
+}
+
 // A secrets directory others can read stops the worker before it
 // registers, saying to run chmod 700 (SANDBOX-007).
 TEST_F(WorkerTest, SANDBOX007_AWorkerWhoseSecretsDirectoryOthersCanReadDoesntRegister) {

@@ -228,6 +228,66 @@ TEST_F(MachineTest, DIST002_AMachineWithNothingOffersNothing) {
     EXPECT_TRUE(std::get<std::vector<std::string>>(caps).empty());
 }
 
+// A worker notices when its capabilities change while it runs: /dev/kvm
+// appears or becomes unusable, or a secret is added to or removed from its
+// secrets directory (DIST-002 rule 13, DIST-002-S14).
+TEST_F(MachineTest, DIST002_S14_ACapsWatchNoticesWhenTheCapabilitiesChange) {
+    fs::create_directories(dir / "secrets");
+    ::chmod((dir / "secrets").c_str(), 0700);
+    write("secrets/deploy", "v");
+    Machine m;
+    m.kvm = write("kvm", "", 0600);
+    m.secrets_dir = dir / "secrets";
+    m.environment = std::vector<std::pair<std::string, std::string>>{{"JOLT_SECRET_SIGNING_KEY", "k"}};
+    auto first = OfferedCaps(m);
+    ASSERT_TRUE(std::holds_alternative<std::vector<std::string>>(first));
+    CapsWatch w(m, std::get<std::vector<std::string>>(first));
+    using L = std::vector<std::string>;
+    EXPECT_EQ(w.Caps(), (L{"kvm", "secret.deploy", "secret.signing_key"}));
+    // Nothing changed.
+    EXPECT_FALSE(w.Check());
+    // A secret removed from the directory.
+    fs::remove(dir / "secrets" / "deploy");
+    EXPECT_TRUE(w.Check());
+    EXPECT_EQ(w.Caps(), (L{"kvm", "secret.signing_key"}));
+    EXPECT_FALSE(w.Check());
+    // A secret added to it.
+    write("secrets/release", "r");
+    EXPECT_TRUE(w.Check());
+    EXPECT_EQ(w.Caps(), (L{"kvm", "secret.release", "secret.signing_key"}));
+    // The KVM device disappears, and appears again.
+    fs::remove(dir / "kvm");
+    EXPECT_TRUE(w.Check());
+    EXPECT_EQ(w.Caps(), (L{"secret.release", "secret.signing_key"}));
+    write("kvm", "", 0600);
+    EXPECT_TRUE(w.Check());
+    EXPECT_EQ(w.Caps(), (L{"kvm", "secret.release", "secret.signing_key"}));
+    // A file that isn't a secret's name changes nothing.
+    write("secrets/Not-A-Name", "x");
+    EXPECT_FALSE(w.Check());
+}
+
+TEST_F(MachineTest, DIST002_ACapsWatchKeepsItsListWhenTheSecretsCantBeRead) {
+    fs::create_directories(dir / "secrets");
+    ::chmod((dir / "secrets").c_str(), 0700);
+    write("secrets/deploy", "v");
+    Machine m;
+    m.kvm = dir / "no-kvm";
+    m.secrets_dir = dir / "secrets";
+    m.environment = std::vector<std::pair<std::string, std::string>>{};
+    CapsWatch w(m, {"secret.deploy"});
+    // A secret others can read is refused (SANDBOX-007): the list stays.
+    write("secrets/other", "o", 0644);
+    std::string error;
+    EXPECT_FALSE(w.Check(&error));
+    EXPECT_NE(error.find("chmod 600"), std::string::npos) << error;
+    EXPECT_EQ(w.Caps(), std::vector<std::string>{"secret.deploy"});
+    ::chmod((dir / "secrets" / "other").c_str(), 0600);
+    EXPECT_TRUE(w.Check(&error));
+    EXPECT_TRUE(error.empty());
+    EXPECT_EQ(w.Caps(), (std::vector<std::string>{"secret.deploy", "secret.other"}));
+}
+
 // ---- device locks (SANDBOX-006)
 
 TEST_F(MachineTest, SANDBOX006_ADeviceIsHeldByOneJobAtATime) {

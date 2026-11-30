@@ -117,6 +117,13 @@ A secret can also come from the worker's environment, as
 `JOLT_SECRET_<NAME>`. The worker tells the scheduler the names of its
 devices and secrets when it registers, never a secret's value.
 
+The worker looks again with each heartbeat. When `/dev/kvm` appears or
+becomes unusable, or you add a secret to the secrets directory or remove
+one, it registers again with the new list, without reconnecting. The jobs
+it is running carry on, and the scheduler places new jobs by the new list.
+If a file in the secrets directory can be read by others, the worker logs
+it and keeps offering what it offered until you fix it.
+
 ## Stopping it
 
 Send SIGTERM (or press Ctrl-C) once: the worker takes no new jobs, lets

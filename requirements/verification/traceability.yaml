@@ -1276,8 +1276,17 @@ requirements:
   # contract tests (ContractDIST002) check Workers.Work's registration and
   # heartbeats both ways: the scheduler's answers and refusals, and what the
   # real worker sends to a recording Workers service. RegisterWorker.caps
-  # isn't sent yet (SANDBOX-005 to SANDBOX-007 aren't implemented). Still
-  # to come: Windows (service stop, vswhere, msvc), and the acceptance
+  # lists kvm, device.<name> and secret.<name> (engine::OfferedCaps). Rule
+  # 13's re-registration (S14): the worker checks its capabilities again
+  # with each heartbeat and before each registration (engine::CapsWatch)
+  # and, when they changed, sends RegisterWorker again on the same call;
+  # the scheduler keeps the jobs of a same-call registration and places new
+  # ones by the new caps (SchedulerDIST002.S14, WorkerTest kvm,
+  # CapsClusterTest.DIST002_S14). Not decided by a requirement: the check
+  # runs at the heartbeat interval the scheduler gives (10 s by default);
+  # a secrets directory or file that becomes readable by others while the
+  # worker runs is logged once and the last list is kept (at startup it
+  # stops the worker, SANDBOX-007). Still to come: Windows (service stop, vswhere, msvc), and the acceptance
   # evidence. Open questions:
   # - DIST-002 lists what worker.conf holds but not the settings' names. The
   #   worker uses scheduler.conf's pattern: one worker { ... } block with
@@ -1366,6 +1375,14 @@ requirements:
         ref: tests/dist/scheduler_test.cpp#SchedulerDIST002.TheRegistrationLogNamesTheCapabilitiesOffered
       - kind: acceptance
         ref: tests/dist/worker_test.cpp#WorkerTest.DIST002_AWorkerRegistersWithTheNamesOfItsCapabilities
+      - kind: unit
+        ref: tests/engine/machine_test.cpp#MachineTest.DIST002_S14_ACapsWatchNoticesWhenTheCapabilitiesChange
+      - kind: unit
+        ref: tests/dist/scheduler_test.cpp#SchedulerDIST002.S14_AWorkerWhoseCapabilitiesChangeRegistersAgainAndKeepsItsRunningJob
+      - kind: integration
+        ref: tests/dist/worker_test.cpp#WorkerTest.DIST002_AWorkerRegistersAgainWhenKvmAppearsOrDisappears
+      - kind: acceptance
+        ref: tests/acceptance/cluster_test.cpp#CapsClusterTest.DIST002_S14_AWorkerWhoseCapabilitiesChangeRegistersAgain
       - kind: unit
         ref: tests/dist/scheduler_test.cpp#SchedulerDIST002
       - kind: integration

@@ -277,6 +277,19 @@ std::variant<std::vector<std::string>, std::string> OfferedCaps(const Machine& m
     return std::vector<std::string>(caps.begin(), caps.end());
 }
 
+bool CapsWatch::Check(std::string* error) {
+    if (error) error->clear();
+    auto now = OfferedCaps(machine_);
+    if (auto* e = std::get_if<std::string>(&now)) {
+        if (error) *error = *e;
+        return false;
+    }
+    auto& caps = std::get<std::vector<std::string>>(now);
+    if (caps == caps_) return false;
+    caps_ = std::move(caps);
+    return true;
+}
+
 std::string Redact(std::string text, const std::vector<std::string>& secrets) {
     std::vector<std::string> values;
     for (const auto& s : secrets) {

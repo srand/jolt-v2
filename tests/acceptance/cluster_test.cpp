@@ -1384,3 +1384,69 @@ TEST_F(CapsClusterTest, SANDBOX007_S05_ARemoteBuildPlacesTheJobOnAWorkerThatHasT
         }
     }
 }
+
+// A worker whose secret is removed from its secrets directory while it runs
+// a job registers again with the capability kvm only: the job keeps running
+// and succeeds, and a job that needs caps.secret.deploy is no longer placed
+// on it (DIST-002 rule 13, DIST-002-S14).
+TEST_F(CapsClusterTest, DIST002_S14_AWorkerWhoseCapabilitiesChangeRegistersAgain) {
+    fs::path dir = base / "w1";
+    fs::create_directories(dir / "secrets");
+    ::chmod((dir / "secrets").c_str(), 0700);
+    std::ofstream(dir / "secrets" / "deploy") << "deploy-value";
+    ::chmod((dir / "secrets" / "deploy").c_str(), 0600);
+    std::ofstream(dir / "kvm") << "";
+    ::chmod((dir / "kvm").c_str(), 0600);
+    startWorker("w1", WorkerSetup{.has_nix = std::nullopt,
+                                  .nix_store = nullptr,
+                                  .conf = "  secrets_dir = \"" + (dir / "secrets").string() + "\"\n",
+                                  .kvm = dir / "kvm"});
+    ASSERT_TRUE(contains(schedulerLog.str(), "capabilities kvm, secret.deploy")) << schedulerLog.str();
+    workspace(true);
+    // The first job takes 5 s, long enough for the change to be noticed
+    // while it runs (heartbeats every second).
+    auto rule = [](const std::string& name, const std::string& output) {
+        return "rule " + name + " {\n  use host.jolttest\n  use caps.secret.deploy\n" + helperJob(output, {"write", "--sleep", "5", "${out}/" + output, "done"}) +
+               "  export out { files = outputs(\"\") }\n}\n";
+    };
+    write("build/rules/deploy.rules", "host jolttest\n" + rule("deploy.run", "deployed.txt") + rule("deploy.again", "again.txt"));
+    write("app/jolt.build", "task app.deploy {\n  use rule.deploy.run\n}\ntask app.again {\n  use rule.deploy.again\n}\n");
+    // The client has no such secret: the jobs run on a worker.
+    auto env = jolt::testing::EnvironmentWithPath(base / "none");
+    std::erase_if(env, [](const auto& kv) { return kv.first.starts_with("JOLT_SECRET_"); });
+    clientEnv = env;
+    // The first job runs on w1; meanwhile, its secret is removed.
+    auto result = std::make_shared<SessionResult>();
+    auto done = make_chan<bool>(1);
+    gopp::go([this, result, done] {
+        *result = run({"app.deploy"}, true, base / "client-cache");
+        done.send(true);
+    });
+    ASSERT_TRUE(eventually([&] { return contains(schedulerLog.str(), "job deployed.txt running on w1"); })) << schedulerLog.str() << workerLogs();
+    fs::remove(dir / "secrets" / "deploy");
+    // It registers again with kvm only.
+    bool registered = eventually([&] { return contains(schedulerLog.str(), "worker w1 re-registered"); });
+    std::string log = schedulerLog.str();
+    std::size_t again = log.find("worker w1 re-registered");
+    EXPECT_TRUE(registered) << log << workerLogs();
+    if (registered) {
+        std::string line = log.substr(again, log.find('\n', again) - again);
+        EXPECT_TRUE(line.ends_with("capabilities kvm")) << line;
+    }
+    EXPECT_TRUE(contains(worker("w1").log->str(), "the capabilities of worker w1 changed to kvm: registering again")) << workerLogs();
+    // The job it was running keeps running, and succeeds.
+    done.recv();
+    ASSERT_EQ(result->exit_code, 0) << errors(*result) << workerLogs();
+    EXPECT_EQ(readFile(ws / ".jolt/out/linux-amd64-gcc/app.deploy/out/deployed.txt"), "done\n");
+    log = schedulerLog.str();
+    std::size_t succeeded = log.find("job deployed.txt succeeded on w1");
+    ASSERT_NE(succeeded, std::string::npos) << log;
+    EXPECT_LT(again, succeeded) << log;
+    EXPECT_FALSE(contains(log, "ready again")) << log;
+    // A job that needs caps.secret.deploy is no longer placed on it.
+    auto r = run({"app.again"}, true, base / "client-cache");
+    EXPECT_NE(r.exit_code, 0);
+    EXPECT_TRUE(contains(errors(r), "no registered worker offers caps.secret.deploy")) << errors(r) << printed;
+    EXPECT_FALSE(contains(schedulerLog.str(), "job again.txt staging on w1")) << schedulerLog.str();
+    EXPECT_FALSE(contains(printed + errors(r) + schedulerLog.str(), "deploy-value"));
+}

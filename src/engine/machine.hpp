@@ -85,6 +85,27 @@ std::string SecretVariable(const std::string& name);
 // directory or one of its files is refused (LookUpSecret).
 std::variant<std::vector<std::string>, std::string> OfferedCaps(const Machine& m);
 
+// Notices that the capabilities a machine offers changed while it runs
+// (DIST-002): /dev/kvm appeared or became unusable, or a secret was added to
+// or removed from the secrets directory. Each Check computes OfferedCaps
+// again and compares it with the list it holds; a worker checks with each
+// heartbeat and registers again when the list changed.
+class CapsWatch {
+public:
+    CapsWatch(Machine m, std::vector<std::string> caps) : machine_(std::move(m)), caps_(std::move(caps)) {}
+    // The list last computed (or given).
+    const std::vector<std::string>& Caps() const { return caps_; }
+    // True if the capabilities differ from Caps(), which then holds the new
+    // list. If OfferedCaps fails (a secrets directory or file others can
+    // read or write, SANDBOX-007), Caps() is kept, *error says why, and
+    // Check returns false.
+    bool Check(std::string* error = nullptr);
+
+private:
+    Machine machine_;
+    std::vector<std::string> caps_;
+};
+
 // Every occurrence of each secret's value in text replaced by ****
 // (SANDBOX-007); the longest values first, so that one inside another
 // leaves nothing of it. Empty values are ignored.

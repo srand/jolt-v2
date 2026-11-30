@@ -1452,3 +1452,41 @@ TEST(SchedulerDIST002, TheRegistrationLogNamesTheCapabilitiesOffered) {
     for (const auto& l : sim.logs) logged = logged || (contains(l, "worker w1 registered") && contains(l, "capabilities device.board1, kvm, secret.signing_key"));
     EXPECT_TRUE(logged);
 }
+
+// A worker whose capabilities changed registers again on the same call
+// with the new list: the job it is running stays assigned to it and
+// finishes, and a job that needs the capability it lost isn't placed on it
+// (DIST-002 rule 13, DIST-002-S14).
+TEST(SchedulerDIST002, S14_AWorkerWhoseCapabilitiesChangeRegistersAgainAndKeepsItsRunningJob) {
+    Sim sim;
+    offeringWorker(sim, "w1", {"kvm", "secret.deploy"});
+    const auto b = buildId('1');
+    sim.open(b);
+    ASSERT_TRUE(sim.submit(b, {{.id = 1, .caps = {"secret.deploy"}}}).ok());
+    sim.tick();
+    ASSERT_EQ(sim.assigned("w1").size(), 1u);
+    sim.running("w1", b, 1);
+    // It registers again with kvm only, listing the job it runs.
+    pb::WorkerEvent e;
+    e.Register = gopp::make_ptr<pb::RegisterWorker>(sim.reg("w1"));
+    e.Register->Caps = gopp::append(std::move(e.Register->Caps), gopp::string("kvm"));
+    e.Register->InFlight = gopp::append(std::move(e.Register->InFlight), sim.attemptOf(b, 1));
+    ASSERT_TRUE(sim.send("w1", e).ok());
+    bool logged = false;
+    for (const auto& l : sim.logs) logged = logged || (contains(l, "worker w1 re-registered") && contains(l, "capabilities kvm") && !contains(l, "secret"));
+    EXPECT_TRUE(logged);
+    sim.tick();
+    EXPECT_EQ(sim.state(b, 1), pb::JobState::RUNNING);
+    // New jobs are placed by the new list.
+    ASSERT_TRUE(sim.submit(b, {{.id = 2, .caps = {"secret.deploy"}}, {.id = 3, .caps = {"kvm"}}}).ok());
+    sim.tick();
+    auto a = sim.assigned("w1");
+    ASSERT_EQ(a.size(), 1u);
+    EXPECT_EQ(a[0].Attempt->JobId, 3u);
+    EXPECT_EQ(sim.state(b, 2), pb::JobState::READY);
+    sim.succeed("w1", b, 1);
+    EXPECT_EQ(sim.state(b, 1), pb::JobState::SUCCEEDED);
+    sim.tick();
+    EXPECT_TRUE(sim.assigned("w1").empty());
+    EXPECT_EQ(sim.state(b, 2), pb::JobState::READY);
+}

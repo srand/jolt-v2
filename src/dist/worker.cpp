@@ -183,11 +183,15 @@ private:
     // What it offers jobs with capabilities, and their names, which it
     // registers with (SANDBOX-005, SANDBOX-006, SANDBOX-007, DIST-002).
     std::shared_ptr<const engine::Machine> machine_;
-    std::vector<std::string> caps_;
+    // Checked with each heartbeat and before each registration, from the
+    // fiber of Run only; caps_ follows it, under mu_ (DIST-002).
+    std::unique_ptr<engine::CapsWatch> capsWatch_;
+    std::string capsError_;  // the last error of a check, said once
     ptr<grpc::ClientConn> cc_;
 
     gopp::sync::Mutex mu_;  // what follows
     std::vector<WorkerToolchain> toolchains_;
+    std::vector<std::string> caps_;
     std::map<std::string, Attempt> attempts_;
     std::set<Digest> held_, reported_;
     // DIST-005: the roots of the store paths it keeps, the Nix environments
@@ -229,6 +233,9 @@ private:
         for (const auto& e : heartbeat()) send(e);
     }
     void heldChanged() { sendHeartbeat(); }
+    // Whether the capabilities it offers changed since it last looked
+    // (DIST-002); caps_ then holds the new list.
+    bool capsChanged();
     std::size_t running();
 
     Outcome connect(int& code);
@@ -280,11 +287,11 @@ pb::WorkerEvent Worker::registration(bool* complete) {
     r->FingerprintFormatVersion = static_cast<gopp::uint32>(ident::FormatVersion);
     r->JoltVersion = o_.version;
     r->HasNix = o_.has_nix && roots_ != nullptr;
+    std::vector<std::string> paths = roots_ ? roots_->Names() : std::vector<std::string>{};
+    std::lock_guard g(mu_);
     // The names of the capabilities it offers, never a secret's value
     // (DIST-002, SANDBOX-007).
     for (const auto& c : caps_) r->Caps = gopp::append(std::move(r->Caps), gopp::string(c));
-    std::vector<std::string> paths = roots_ ? roots_->Names() : std::vector<std::string>{};
-    std::lock_guard g(mu_);
     for (const auto& t : toolchains_) {
         auto ot = make_ptr<pb::OfferedToolchain>();
         ot->Kind = t.kind;
@@ -355,6 +362,23 @@ std::vector<pb::WorkerEvent> Worker::heartbeat() {
     }
     reported_ = held_;
     return SplitHeartbeat(*h);
+}
+
+bool Worker::capsChanged() {
+    std::string error;
+    bool changed = capsWatch_->Check(&error);
+    if (!error.empty()) {
+        // It keeps offering what it offered; a job that needs a refused
+        // secret fails with the same error (SANDBOX-007).
+        if (error != capsError_) say(std::format("worker {} keeps its capabilities: {}", o_.id, error));
+        capsError_ = error;
+        return false;
+    }
+    capsError_.clear();
+    if (!changed) return false;
+    std::lock_guard g(mu_);
+    caps_ = capsWatch_->Caps();
+    return true;
 }
 
 std::size_t Worker::running() {
@@ -474,6 +498,9 @@ Outcome Worker::connect(int& code) {
         say(std::format("the scheduler {} can't be reached: {}", o_.scheduler, err.Error().str()));
         return Outcome::reconnect;
     }
+    // Capabilities that changed while it was away are in this registration
+    // (DIST-002).
+    capsChanged();
     bool registeredAll = true;
     if (auto e = stream->Send(registration(&registeredAll))) {
         cancel();
@@ -621,7 +648,22 @@ Outcome Worker::connect(int& code) {
                          }
                      }),
                      gopp::recv(jobDone_, [&](bool) { finishIfDrained(); }),
-                     gopp::recv(ticker->C, [&](gopp::time::Time) { sendHeartbeat(); }));
+                     gopp::recv(ticker->C, [&](gopp::time::Time) {
+                         // When its capabilities changed, it registers again
+                         // with the new list; the jobs it runs are kept, as
+                         // the scheduler keeps them on the same call
+                         // (DIST-002).
+                         if (capsChanged()) {
+                             std::string list;
+                             {
+                                 std::lock_guard g(mu_);
+                                 for (const auto& c : caps_) list += (list.empty() ? "" : ", ") + c;
+                             }
+                             say(std::format("the capabilities of worker {} changed to {}: registering again", o_.id, list.empty() ? "none" : list));
+                             send(registration());
+                         }
+                         sendHeartbeat();  // also what didn't fit in a registration
+                     }));
     }
     ticker->Stop();
     {
@@ -1085,6 +1127,7 @@ int Worker::Run() {
             return 1;
         }
         caps_ = std::get<std::vector<std::string>>(caps);
+        capsWatch_ = std::make_unique<engine::CapsWatch>(*m, caps_);
         machine_ = std::move(m);
     }
 
