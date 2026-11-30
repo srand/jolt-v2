@@ -20,6 +20,12 @@
 #   JOLT_CACHE_PORT     (default: 9190)
 #   JOLT_SCHEDULER_PORT (default: 9191)
 #   JOLT_SERVERS_WORKER 0 to start no worker on the host (default: 1)
+#
+# Where AppArmor restricts unprivileged user namespaces (Ubuntu 23.10 and
+# newer), the worker needs Jolt's AppArmor profile for the host's jolt
+# (packaging/apparmor/jolt, ADR-0008). Without a loaded one, up leaves the
+# profile for that path in the server directory as apparmor-jolt, prints the
+# sudo command that installs it, and starts no worker.
 set -euo pipefail
 
 usage() { echo "usage: $0 up|down|status" >&2; exit 2; }
@@ -214,8 +220,37 @@ trap - ERR
         fi
     done
 
-    # The worker on the host, with the worker token, once both servers run.
+    # The worker's sandbox needs unprivileged user namespaces (ADR-0008).
+    # Where AppArmor restricts them (Ubuntu 23.10 and newer), only for a
+    # binary that a loaded profile allows them to: Jolt's profile
+    # (packaging/apparmor/jolt) is named after the binary's real path. Without
+    # one the worker would exit at once, so it isn't started; the profile for
+    # the host's path is left in the server directory, with the command that
+    # installs it.
+    local started=0 sandbox="" apparmor_exe="" apparmor_dir=""
     if [[ $WORKER == 1 ]]; then
+        sandbox=$(remote '
+restricted=$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null || echo 0)
+[[ $restricted != 0 ]] || { echo ok; exit 0; }
+# The executable the kernel runs: the dynamic loader of a bundle, else jolt.
+exe=$(readlink -f jolt/bin/jolt)
+for l in jolt/lib/ld-linux*; do
+    if [[ -e $l ]]; then exe=$(readlink -f "$l"); fi
+done
+for n in /sys/kernel/security/apparmor/policy/profiles/*/name; do
+    if [[ -r $n && $(cat "$n") == "$exe" ]]; then echo ok; exit 0; fi
+done
+echo "restricted $exe $PWD"')
+        if [[ $sandbox != ok ]]; then
+            read -r _ apparmor_exe apparmor_dir <<<"$sandbox"
+            sed "s|^profile [^ ]*|profile $apparmor_exe|" "$ROOT/packaging/apparmor/jolt" |
+                ssh "$HOST" "cat > ~/$RDIR/apparmor-jolt"
+        fi
+    fi
+
+    # The worker on the host, with the worker token, once both servers run.
+    if [[ $WORKER == 1 && $sandbox == ok ]]; then
+        started=1
         ssh "$HOST" "umask 077 && cat > ~/$RDIR/tokens/worker.token" < "$STATE/worker.token"
         remote "$REMOTE_LIB"'
 start() {
@@ -254,8 +289,8 @@ EOF
 
     cat <<EOF
 
-The scheduler and shared cache$([[ $WORKER == 1 ]] && echo ", and a worker,") run on $HOST ($a).
-Logs: ssh $HOST tail -f $RDIR/logs/cache.log $RDIR/logs/scheduler.log$([[ $WORKER == 1 ]] && echo " $RDIR/logs/worker.log")
+The scheduler and shared cache$([[ $started == 1 ]] && echo ", and a worker,") run on $HOST ($a).
+Logs: ssh $HOST tail -f $RDIR/logs/cache.log $RDIR/logs/scheduler.log$([[ $started == 1 ]] && echo " $RDIR/logs/worker.log")
 
 In a workspace, copy the CA:
   cp $STATE/ca.pem certs/jolt-test-ca.pem
@@ -270,6 +305,18 @@ Store a token (developer reads, ci also uploads):
 Run another worker on this machine:
   jolt worker --config $STATE/worker.conf
 EOF
+
+    if [[ $WORKER == 1 && $started == 0 ]]; then
+        cat >&2 <<EOF
+
+No worker was started on $HOST: AppArmor restricts unprivileged user namespaces
+there (kernel.apparmor_restrict_unprivileged_userns=1), and no AppArmor profile
+allows them for $apparmor_exe, so the worker's sandbox can't be set up
+(ADR-0008). Jolt's profile for that path is in $apparmor_dir/apparmor-jolt.
+Install it once, with sudo, then run $0 up again:
+  ssh -t $HOST 'sudo install -m 644 $apparmor_dir/apparmor-jolt /etc/apparmor.d/jolt-servers && sudo apparmor_parser -r /etc/apparmor.d/jolt-servers'
+EOF
+    fi
 }
 
 down() {

@@ -86,8 +86,46 @@ struct Result {
 };
 
 // Whether this machine can set up the sandbox; the reason if not (ADR-0008:
-// jobs never run without one).
+// jobs never run without one). Runs Probe once per process and keeps the
+// answer; Diagnose turns it into the reason.
 std::optional<std::string> Unavailable();
+
+// What the sandbox needs of the kernel, tried in a forked child of this
+// process: a user namespace with this user mapped to root, the mount, PID,
+// UTS, IPC, cgroup and network namespaces, a private mount tree with a tmpfs
+// mounted on it, and the command's nested user namespace. Reading sysctls
+// isn't enough: under Ubuntu's AppArmor restriction creating a user
+// namespace succeeds and what is done in it is denied, unless a profile
+// allows user namespaces for this executable.
+struct ProbeResult {
+    enum class Step {
+        None,  // everything worked
+        Fork,
+        UserNamespace,
+        IdMaps,
+        Namespaces,
+        PrivateMounts,
+        Tmpfs,
+        NestedUserNamespace,
+        NestedIdMaps,
+    };
+    Step failed = Step::None;
+    int error = 0;  // errno of the step that failed
+};
+ProbeResult Probe();
+
+// What the machine says about user namespaces, to explain a failed probe.
+struct HostFacts {
+    std::optional<int> apparmor_restrict_unprivileged_userns;  // kernel.apparmor_restrict_unprivileged_userns
+    std::optional<int> unprivileged_userns_clone;              // kernel.unprivileged_userns_clone (Debian)
+    std::optional<long> max_user_namespaces;                   // user.max_user_namespaces
+    std::filesystem::path exe;                                 // this executable, which a profile must name
+};
+HostFacts ReadHostFacts();
+
+// The reason the sandbox can't be set up, from a probe and the host's facts;
+// none if the probe succeeded.
+std::optional<std::string> Diagnose(const ProbeResult& probe, const HostFacts& host);
 
 Result Run(const Spec& spec);
 

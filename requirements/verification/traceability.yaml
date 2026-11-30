@@ -629,9 +629,12 @@ requirements:
       - src/sandbox/linux.cpp
       - src/ident/run.hpp
       - src/ident/run.cpp
+      - packaging/apparmor/jolt
     evidence:
       - kind: integration
         ref: tests/sandbox/sandbox_test.cpp#SandboxTest
+      - kind: unit
+        ref: tests/sandbox/probe_test.cpp#SandboxProbe
       - kind: acceptance
         ref: tests/acceptance/execute_test.cpp#ExecuteTest.SANDBOX001
       - kind: security

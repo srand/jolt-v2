@@ -106,7 +106,11 @@ rather than external tools.
 `scripts/servers.sh up|down|status` runs a test scheduler and shared cache
 on another Linux machine over ssh (`JOLT_SERVERS_SSH`, default `mac`): it
 copies `artifacts/jolt/bin/jolt`, and keeps a test CA, tokens and a
-`worker.conf` in `~/.local/state/jolt-servers/<host>`.
+`worker.conf` in `~/.local/state/jolt-servers/<host>`. Where AppArmor
+restricts user namespaces (Ubuntu 23.10 and newer), the host's worker needs
+Jolt's AppArmor profile (`packaging/apparmor/jolt`, ADR-0008) for its jolt;
+without it `up` leaves the profile in `~/jolt-servers/apparmor-jolt`,
+prints the sudo command that installs it, and starts no worker.
 
 The VS Code extension is in `editors/vscode` (IDE-001, ADR-0012); it runs the
 installed `jolt lsp`. Package it with `npm install && npx @vscode/vsce package`

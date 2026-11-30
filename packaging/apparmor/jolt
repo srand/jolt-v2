@@ -1,0 +1,26 @@
+# AppArmor profile for Jolt (ADR-0008, SANDBOX-001).
+#
+# Jolt runs every job in a sandbox made of unprivileged user namespaces.
+# Ubuntu 23.10 and newer allow those only to programs whose AppArmor profile
+# says so (kernel.apparmor_restrict_unprivileged_userns=1). This profile
+# allows them for the jolt binary and confines nothing else, as Ubuntu's own
+# profiles for programs such as chrome do.
+#
+# The profile's name is the path of the jolt binary it applies to, with
+# symbolic links resolved (readlink -f): AppArmor attaches profiles to the
+# real path of the executable. If jolt isn't /usr/local/bin/jolt, change the
+# path on the line that starts with "profile" and install the result:
+#
+#   sed "s|^profile [^ ]*|profile $(readlink -f "$(command -v jolt)")|" packaging/apparmor/jolt > jolt
+#   sudo install -m 644 jolt /etc/apparmor.d/jolt
+#   sudo apparmor_parser -r /etc/apparmor.d/jolt
+
+abi <abi/4.0>,
+include <tunables/global>
+
+profile /usr/local/bin/jolt flags=(unconfined) {
+  userns,
+
+  # Site-specific additions and overrides. See local/README for details.
+  include if exists <local/jolt>
+}

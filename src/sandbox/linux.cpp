@@ -510,17 +510,159 @@ std::optional<int> InitMain(int argc, char** argv) {
     return init(argv[2]);
 }
 
-std::optional<std::string> Unavailable() {
-    std::ifstream f("/proc/sys/kernel/apparmor_restrict_unprivileged_userns");
-    int restricted = 0;
-    if (f >> restricted && restricted != 0) {
-        return std::string("unprivileged user namespaces are restricted by AppArmor; install Jolt's AppArmor profile, or set "
-                           "kernel.apparmor_restrict_unprivileged_userns=0");
-    }
-    std::ifstream m("/proc/sys/user/max_user_namespaces");
-    long max = 1;
-    if (m >> max && max == 0) return std::string("user namespaces are disabled; set user.max_user_namespaces to a positive value");
+namespace {
+
+// A file below the directory dir, written whole; errno says why not.
+bool writeFileAt(int dir, const char* path, const char* text) {
+    int fd = ::openat(dir, path, O_WRONLY | O_CLOEXEC);
+    if (fd < 0) return false;
+    std::size_t n = std::strlen(text);
+    ssize_t w = ::write(fd, text, n);
+    int e = errno;
+    ::close(fd);
+    if (w == static_cast<ssize_t>(n)) return true;
+    errno = w < 0 ? e : EIO;
+    return false;
+}
+
+template <typename T>
+std::optional<T> readSysctl(const char* path) {
+    std::ifstream f(path);
+    T v{};
+    if (f >> v) return v;
     return std::nullopt;
+}
+
+const char* describe(ProbeResult::Step s) {
+    using S = ProbeResult::Step;
+    switch (s) {
+        case S::None: return "";
+        case S::Fork: return "can't start the process that tries the sandbox";
+        case S::UserNamespace: return "can't create a user namespace";
+        case S::IdMaps: return "can't map the user to root in a new user namespace";
+        case S::Namespaces: return "can't create mount, PID, UTS, IPC, cgroup and network namespaces in a new user namespace";
+        case S::PrivateMounts: return "can't make the mounts private in a new mount namespace";
+        case S::Tmpfs: return "can't mount a tmpfs in a new mount namespace";
+        case S::NestedUserNamespace: return "can't create the command's nested user namespace";
+        case S::NestedIdMaps: return "can't map the user in the command's nested user namespace";
+    }
+    return "";
+}
+
+}  // namespace
+
+ProbeResult Probe() {
+    using S = ProbeResult::Step;
+    // Everything the child needs, prepared before fork: after it, the child
+    // only makes system calls, as this process may have other threads.
+    const std::string uidMap = std::format("0 {} 1", ::getuid());
+    const std::string gidMap = std::format("0 {} 1", ::getgid());
+    // Where the tmpfs goes: a directory every machine and sandbox has.
+    struct stat st{};
+    const char* tmpfsAt = ::stat("/tmp", &st) == 0 && S_ISDIR(st.st_mode) ? "/tmp" : "/dev";
+    // /proc, opened before anything covers it.
+    int proc = ::open("/proc", O_PATH | O_DIRECTORY | O_CLOEXEC);
+    if (proc < 0) return {S::Fork, errno};
+    int fds[2];
+    if (::pipe2(fds, O_CLOEXEC) != 0) {
+        int e = errno;
+        ::close(proc);
+        return {S::Fork, e};
+    }
+    pid_t pid = ::fork();
+    if (pid < 0) {
+        int e = errno;
+        ::close(proc);
+        ::close(fds[0]);
+        ::close(fds[1]);
+        return {S::Fork, e};
+    }
+    if (pid == 0) {
+        ::close(fds[0]);
+        auto fail = [&](S step) {
+            int msg[2] = {static_cast<int>(step), errno};
+            ssize_t r = ::write(fds[1], msg, sizeof msg);
+            (void)r;
+            ::_exit(1);
+        };
+        // As Run's clone: this user as root in a new user namespace that
+        // owns the other namespaces.
+        if (::unshare(CLONE_NEWUSER) != 0) fail(S::UserNamespace);
+        if (!writeFileAt(proc, "self/setgroups", "deny") || !writeFileAt(proc, "self/uid_map", uidMap.c_str()) ||
+            !writeFileAt(proc, "self/gid_map", gidMap.c_str())) {
+            fail(S::IdMaps);
+        }
+        if (::unshare(CLONE_NEWNS | CLONE_NEWPID | CLONE_NEWUTS | CLONE_NEWIPC | CLONE_NEWCGROUP | CLONE_NEWNET) != 0) {
+            fail(S::Namespaces);
+        }
+        // As setUp: a private mount tree, and a tmpfs; the namespace goes
+        // away with this process. Not on /: a process whose root a mount
+        // covers counts as chrooted, and may create no user namespace.
+        if (::mount(nullptr, "/", nullptr, MS_REC | MS_PRIVATE, nullptr) != 0) fail(S::PrivateMounts);
+        if (::mount("tmpfs", tmpfsAt, "tmpfs", MS_NOSUID | MS_NODEV, nullptr) != 0) fail(S::Tmpfs);
+        // As init's command: uid and gid 1000 in a nested user namespace.
+        if (::unshare(CLONE_NEWUSER) != 0) fail(S::NestedUserNamespace);
+        if (!writeFileAt(proc, "self/setgroups", "deny") || !writeFileAt(proc, "self/uid_map", "1000 0 1") ||
+            !writeFileAt(proc, "self/gid_map", "1000 0 1")) {
+            fail(S::NestedIdMaps);
+        }
+        ::_exit(0);
+    }
+    ::close(proc);
+    ::close(fds[1]);
+    int msg[2] = {0, 0};
+    ssize_t got = 0;
+    while (got < static_cast<ssize_t>(sizeof msg)) {
+        ssize_t r = ::read(fds[0], reinterpret_cast<char*>(msg) + got, sizeof msg - static_cast<std::size_t>(got));
+        if (r < 0 && errno == EINTR) continue;
+        if (r <= 0) break;
+        got += r;
+    }
+    ::close(fds[0]);
+    int status = 0;
+    while (::waitpid(pid, &status, 0) < 0 && errno == EINTR) {
+    }
+    if (got == static_cast<ssize_t>(sizeof msg)) return {static_cast<S>(msg[0]), msg[1]};
+    if (WIFEXITED(status) && WEXITSTATUS(status) == 0) return {};
+    return {S::Fork, ECHILD};  // it ended without saying which step failed
+}
+
+HostFacts ReadHostFacts() {
+    HostFacts h;
+    h.apparmor_restrict_unprivileged_userns = readSysctl<int>("/proc/sys/kernel/apparmor_restrict_unprivileged_userns");
+    h.unprivileged_userns_clone = readSysctl<int>("/proc/sys/kernel/unprivileged_userns_clone");
+    h.max_user_namespaces = readSysctl<long>("/proc/sys/user/max_user_namespaces");
+    std::error_code ec;
+    h.exe = fs::read_symlink("/proc/self/exe", ec);
+    return h;
+}
+
+std::optional<std::string> Diagnose(const ProbeResult& probe, const HostFacts& host) {
+    if (probe.failed == ProbeResult::Step::None) return std::nullopt;
+    std::string what = describe(probe.failed);
+    if (probe.error != 0) what += std::format(": {}", std::strerror(probe.error));
+    if (host.max_user_namespaces && *host.max_user_namespaces == 0) {
+        return std::format("user namespaces are disabled ({}); set user.max_user_namespaces to a positive value", what);
+    }
+    if (host.unprivileged_userns_clone && *host.unprivileged_userns_clone == 0) {
+        return std::format("unprivileged user namespaces are disabled ({}); set kernel.unprivileged_userns_clone=1", what);
+    }
+    if (host.apparmor_restrict_unprivileged_userns && *host.apparmor_restrict_unprivileged_userns != 0) {
+        const std::string exe = host.exe.empty() ? std::string("the jolt executable") : host.exe.string();
+        return std::format(
+            "unprivileged user namespaces are restricted by AppArmor and no AppArmor profile allows them for {0} ({1}); "
+            "install Jolt's AppArmor profile, packaging/apparmor/jolt in Jolt's sources, with the path in it changed to {0}: "
+            "sudo install -m 644 jolt /etc/apparmor.d/jolt && sudo apparmor_parser -r /etc/apparmor.d/jolt; "
+            "or set kernel.apparmor_restrict_unprivileged_userns=0",
+            exe, what);
+    }
+    return std::format("user namespaces can't be used for the sandbox: {}", what);
+}
+
+std::optional<std::string> Unavailable() {
+    // Once per process: the machine's answer doesn't change while it runs.
+    static const std::optional<std::string> why = Diagnose(Probe(), ReadHostFacts());
+    return why;
 }
 
 void Cancel::Stop() {

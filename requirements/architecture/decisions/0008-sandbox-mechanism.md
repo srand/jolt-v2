@@ -241,3 +241,26 @@ fails with an error naming the missing facility and how to enable it.
   can't be set up. That is new behavior for DIST.
 - **principles.md** records the lasting rule: jobs never run unsandboxed,
   and there is no option to turn the sandbox off.
+
+## Amendment (2026-11-30)
+
+Corrects "Requirements on the host" without changing the decision:
+
+- **The AppArmor profile.** There is no Jolt package yet. The profile is
+  `packaging/apparmor/jolt` in the repository: abi/4.0, `userns,` and
+  otherwise `flags=(unconfined)`, like Ubuntu's own profiles for programs
+  such as chrome. Its name is the jolt binary's real path, which AppArmor
+  attaches it by (`/usr/local/bin/jolt` until edited). It is installed by
+  hand, once per machine: `sudo install -m 644 jolt /etc/apparmor.d/jolt &&
+  sudo apparmor_parser -r /etc/apparmor.d/jolt` (docs/rules/sandbox.md). A
+  package, when there is one, installs it for the path it puts jolt at.
+- **The check probes.** Whether the sandbox can be set up isn't read from
+  sysctls: with the profile loaded, `kernel.apparmor_restrict_unprivileged_userns`
+  stays 1 and user namespaces work for jolt, and under the restriction
+  without one, creating a user namespace succeeds and what is done in it is
+  denied. Once per process, a forked child tries what the sandbox does: a
+  user namespace with the user mapped to root, the mount, PID, UTS, IPC,
+  cgroup and network namespaces, a private mount tree with a tmpfs, and the
+  command's nested user namespace. The first step that fails is named in the
+  error; the sysctls only say how to enable it (SANDBOX-001 rule 1,
+  DIST-002-S05).

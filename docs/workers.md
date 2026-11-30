@@ -50,8 +50,23 @@ given on the command line, such as `jolt worker --cache-dir /scratch/jolt`.
 jolt worker
 ```
 
-It first checks that it can set up the sandbox; on a machine with user
-namespaces disabled it stops and says how to enable them. It then prints
+It first checks that it can set up the sandbox, by trying what the sandbox
+does in a short-lived process; on a machine with user namespaces disabled
+it stops, without registering, and says which step failed and how to enable
+them. On Ubuntu 23.10 and newer, AppArmor allows user namespaces only to
+programs whose profile says so: install Jolt's AppArmor profile,
+`packaging/apparmor/jolt` in Jolt's sources, for the worker's `jolt` once,
+with the path in it changed to the binary's real path (`readlink -f`):
+
+```sh
+sed "s|^profile [^ ]*|profile $(readlink -f "$(command -v jolt)")|" packaging/apparmor/jolt > jolt
+sudo install -m 644 jolt /etc/apparmor.d/jolt
+sudo apparmor_parser -r /etc/apparmor.d/jolt
+```
+
+See [What the machine needs](rules/sandbox.md#what-the-machine-needs).
+
+Once the sandbox works, the worker prints
 the toolchains it offers, for example:
 
 ```text
