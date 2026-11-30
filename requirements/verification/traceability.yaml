@@ -48,11 +48,27 @@ requirements:
       - src/dsl/eval.hpp
       - src/dsl/eval.cpp
       - src/dsl/rules.cpp
+      - src/dsl/lexer.hpp
+      - src/dsl/lexer.cpp
+      - src/dsl/ast.hpp
+      - src/dsl/parser.cpp
+      - src/dsl/format.cpp
+      - src/cxx/primitives.hpp
+      - src/cmake/cmake.cpp
+      - src/cmake/native.cpp
+      - src/meson/meson.cpp
+      - src/cache/local.cpp
+      - src/engine/execute.cpp
+      - editors/vscode/syntaxes/jolt.tmLanguage.json
     evidence:
       - kind: unit
         ref: tests/dsl/eval_test.cpp#DSL002
+      - kind: unit
+        ref: tests/dsl/parser_test.cpp#DSL002
+      - kind: unit
+        ref: tests/dsl/format_test.cpp#DSL002
       - kind: acceptance
-        ref: tests/acceptance/cmake_test.cpp#CMakeTest.DSL002_S05_APathDefaultOfABuiltinRuleIsRelativeToTheTasksRecipeDirectory
+        ref: tests/acceptance/cmake_test.cpp#CMakeTest.DSL002
   - id: DSL-003
     implementation:
       - src/dsl/eval.hpp

@@ -255,6 +255,14 @@ TEST(DSL017, IndexesAndMapComprehensions) {
               "task app {\n  x = l[0]\n  y = {for p in l if p != \"a\": p = \"bin/${p}\"}\n  z = m[\"k\"][1]\n}\n");
 }
 
+// The path operator has one space on each side (DSL-002, DSL-017).
+TEST(DSL002, TheCanonicalFormatWritesSlashWithOneSpaceOnEachSide) {
+    const std::string text = "task app {\n  cmake.srcdir = src.dir / \"c\" / \"d\"\n  x            = [r.install / \"include/eigen3\"] + [(p / \"a\").dir]\n}\n";
+    EXPECT_EQ(format("app/jolt.build", text), text);
+    EXPECT_EQ(format("app/jolt.build", "task app {\n  cmake.srcdir = src.dir/\"c\"  /   \"d\"\n  x = [r.install/\"include/eigen3\"] + [( p/\"a\" ).dir]\n}\n"),
+              text);
+}
+
 TEST(DSL017, CanonicalParamFromAnAddress) {
     const std::string text = "rule tidy.run {\n  param defines: list<string> from cxx.defines per_file\n}\n";
     EXPECT_EQ(format("x.rules", text), text);

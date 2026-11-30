@@ -805,6 +805,52 @@ std::map<std::string, std::string> cmakeCache(const std::string& text) {
     return out;
 }
 
+// Whether the artifact fp holds the path text: the file, or something
+// below the directory (DSL-002, DSL-008).
+bool artifactHas(cache::LocalCache& cache, const std::string& fp, const std::string& text) {
+    auto a = cache.Read(fp);
+    auto* art = std::get_if<cache::Artifact>(&a);
+    if (!art) return true;  // the error is Extract's to report
+    std::string dir = text.ends_with("/") ? text : text + "/";
+    // An empty directory is an entry of its own, named without its "/" (CACHE-005).
+    return std::any_of(art->files.begin(), art->files.end(),
+                       [&](const cache::FileEntry& f) { return f.path == text || f.path + "/" == dir || f.path.starts_with(dir); });
+}
+
+// The error of a job whose input names a path that the output of the job
+// producing it doesn't have, as src.dir / "cc" for a tree without cc
+// (DSL-002): it names the job, the path and, for a path into a
+// dependency's artifact, the dependency and its artifact, which staged
+// names as <config>/<task>/<artifact>/<path> (CXX-001).
+std::string missingPath(const RunRequest& req, const std::string& producer, const std::string& text) {
+    auto decode = [](const std::string& s) {
+        std::string out;
+        for (std::size_t k = 0; k < s.size(); ++k) {
+            if (s[k] == '%' && k + 2 < s.size()) {
+                out += static_cast<char>(std::stoi(s.substr(k + 1, 2), nullptr, 16));
+                k += 2;
+            } else {
+                out += s[k];
+            }
+        }
+        return out;
+    };
+    for (const auto& [key, where] : req.staged) {
+        if (!key.starts_with(producer + "\n")) continue;
+        std::string at = key.substr(producer.size() + 1);
+        if (at != text && !(at.ends_with("/") && text.starts_with(at)) && !text.starts_with(at + "/")) continue;
+        std::vector<std::string> parts;
+        for (std::size_t k = 0, slash = 0; k <= where.size() && parts.size() < 3; k = slash + 1) {
+            slash = where.find('/', k);
+            if (slash == std::string::npos) slash = where.size();
+            parts.push_back(where.substr(k, slash - k));
+        }
+        if (parts.size() < 3) break;
+        return std::format("{}: the artifact \"{}\" of the dependency \"{}\" has no \"{}\"", req.name, decode(parts[2]), decode(parts[1]), text);
+    }
+    return std::format("{}: the output of the job \"{}\" has no \"{}\"", req.name, producer, text);
+}
+
 // The key of a file of a CMake project's source directory in include
 // records: its workspace path, or its producer and its path in that job's
 // artifact (CMAKE-002, IDENT-002).
@@ -2222,6 +2268,10 @@ RunResult Executor::run(const RunRequest& req, const fs::path& root) {
             const std::string hex = ident::Hex(req.producers.at(srcdir->producer));
             fs::path dir = stage / "src";
             fs::create_directories(dir, ec);
+            if (!artifactHas(cache_, hex, srcdir->text)) {
+                res.error = missingPath(req, srcdir->producer, srcdir->text);
+                return res;
+            }
             if (whole) {
                 if (auto e = cache_.ExtractFile(hex, srcdir->text, dir)) {
                     res.error = *e;
@@ -2322,7 +2372,11 @@ RunResult Executor::run(const RunRequest& req, const fs::path& root) {
         fs::path to = stage / "deps" / it->second;
         std::error_code sec;
         if (fs::exists(to, sec)) return std::nullopt;
-        if (!producer.empty()) return cache_.ExtractFile(ident::Hex(req.producers.at(producer)), text, to, cache::LocalCache::Place::link);
+        if (!producer.empty()) {
+            const std::string hex = ident::Hex(req.producers.at(producer));
+            if (!artifactHas(cache_, hex, text)) return missingPath(req, producer, text);
+            return cache_.ExtractFile(hex, text, to, cache::LocalCache::Place::link);
+        }
         if (fs::is_directory(root / text, sec)) {
             fs::create_directories(to, sec);
             return std::nullopt;
@@ -2364,6 +2418,10 @@ RunResult Executor::run(const RunRequest& req, const fs::path& root) {
     const bool opaque = job.kind == "cmake" || job.kind == "meson";
     if (auto it = job.fields.find("srcdir"); opaque && it != job.fields.end() && !it->second.producer.empty()) {
         const dsl::Value& src = it->second;
+        if (!artifactHas(cache_, ident::Hex(req.producers.at(src.producer)), src.text)) {
+            res.error = missingPath(req, src.producer, src.text);
+            return res;
+        }
         const std::string project = cmake::native::ProjectFileOf(job.kind);
         auto st = req.staged.find(StagedKey(src.producer, src.text));
         fs::path dir = st != req.staged.end() ? stage / "deps" / st->second : stage / "deps" / ident::Hex(req.producers.at(src.producer)) / src.text;

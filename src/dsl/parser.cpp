@@ -564,10 +564,22 @@ private:
     }
 
     ExprPtr parseAdd(bool b) {
-        auto l = parseUnary(b);
+        auto l = parseSlash(b);
         while (at(Tok::plus)) {
-            next();
-            l = binary("+", std::move(l), parseUnary(b));
+            Pos p = next().pos;
+            l = binary("+", std::move(l), parseSlash(b));
+            l->op_pos = p;
+        }
+        return l;
+    }
+
+    // The path operator p / s (DSL-002): left to right, tighter than +.
+    ExprPtr parseSlash(bool b) {
+        auto l = parseUnary(b);
+        while (at(Tok::slash)) {
+            Pos p = next().pos;
+            l = binary("/", std::move(l), parseUnary(b));
+            l->op_pos = p;
         }
         return l;
     }

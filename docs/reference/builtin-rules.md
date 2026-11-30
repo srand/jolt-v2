@@ -99,6 +99,12 @@ the `cmake.install` job:
 | `shared` | `files`: `lib<name>.so` for each of `cmake.libs`, copied to the top of the artifact; `runtime`: those of its shared dependencies | `cmake.shared = true` |
 | `bin` | `program`: `install/bin/<first of cmake.programs>`; `programs`: a map from each name to `install/bin/<name>`; `files`: each `install/bin/<name>` | `cmake.programs` isn't empty |
 
+It also provides `install`, the job's `install/` directory, as a result:
+with `r = use rule.cmake`, `r.install / "include/eigen3"` names a directory
+of the installed tree ([path operator](../language/types.md#the-path-operator)).
+Without an assigned result, it is `cmake.install` for the task's later use
+lines.
+
 ## rule.meson
 
 Builds and installs a Meson project. Guide:
@@ -133,6 +139,12 @@ that the task grants with `use host.<name>` in its use block, as
 | `archive` | `files`: `install/lib/lib<name>.a` for each of `meson.libs`, in order; `libs = []` | `meson.shared = false`; transitive |
 | `shared` | `files`: `lib<name>.so` for each of `meson.libs`, copied to the top of the artifact; `runtime`: those of its shared dependencies | `meson.shared = true` |
 | `bin` | `program`: `install/bin/<first of meson.programs>`; `programs`: a map from each name to `install/bin/<name>`; `files`: each `install/bin/<name>` | `meson.programs` isn't empty |
+
+It also provides `install`, the job's `install/` directory, as a result:
+with `r = use rule.meson`, `r.install / "include/eigen3"` names a directory
+of the installed tree ([path operator](../language/types.md#the-path-operator)).
+Without an assigned result, it is `meson.install` for the task's later use
+lines.
 
 ## rule.http.get and rule.http.post
 

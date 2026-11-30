@@ -52,7 +52,7 @@ struct Expr {
         at_config,      // args[0]@text: firmware@cortex-m4-gcc, protoc@exec (DSL-007)
         private_,       // private args[0]
         not_,           // !args[0]
-        binary,         // args[0] op args[1]
+        binary,         // args[0] op args[1]; op_pos is where op is
         conditional,    // args[0] ? args[1] : args[2]
         list,           // [args...]
         comprehension,  // [for text in args[0] if args[1]: args[2]]; args[1] may be null
@@ -67,6 +67,7 @@ struct Expr {
     std::string unit;
     std::string raw;
     std::string op;
+    Pos op_pos;                       // binary: the position of the operator, which errors of "/" name (DSL-002)
     std::vector<TemplatePart> parts;
     std::vector<ExprPtr> args;
     std::vector<Entry> entries;

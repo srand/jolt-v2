@@ -600,3 +600,130 @@ install(FILES mini.h DESTINATION include)
     write("third_party/mini/jolt.build", "task mini {\n  use rule.cmake\n  cmake.opaque = true\n  cmake.srcdir = \"src\"\n  cmake.libs   = [\"mini\"]\n}\n");
     EXPECT_EQ(run({"mini"}).exit_code, 1) << printed;
 }
+
+// ---- the path operator / (DSL-002) and the install result (CMAKE-001)
+
+namespace {
+
+// A recipe with blake3, which builds the project in c/ of blake3_src's
+// download with rule.cmake, srcdir_line being its line 6, and blake3_src.
+std::string blake3Recipe(const std::string& url, const std::string& sha, const std::string& srcdir_line, bool opaque = false) {
+    return std::string("task blake3 {\n  use rule.cmake") + (opaque ? " { opaque = true }" : "") + "\n  requires   = [blake3_src]\n  cmake.libs = [\"mini\"]\n" +
+           "  # line 5\n" + srcdir_line + "\n}\n\ntask blake3_src {\n  use rule.http.get\n  http.url    = \"" +
+           url + "\"\n  http.sha256 = \"" + sha + "\"\n  http.strip  = 1\n}\n";
+}
+
+}  // namespace
+
+TEST_F(CMakeTest, DSL002_S06_ASubdirectoryOfADependencysArtifactIsNamedWithSlash) {
+    // The download's tree holds mini's project in c/.
+    fs::create_directories(ws / "pkg");
+    fs::rename(ws / "third_party/mini/src", ws / "pkg/c");
+    auto [url, sha] = serve("blake3-1.0.tar.gz", tarGzOf(ws / "pkg", "blake3-1.0"));
+    fs::remove_all(ws / "pkg");
+    write("blake3/jolt.build", blake3Recipe(url, sha, "  cmake.srcdir = blake3_src.download.dir / \"c\""));
+    auto r = run({"blake3"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    const InstanceInfo* i = instance(r, "blake3@linux-amd64-gcc");
+    ASSERT_TRUE(i);
+    const jolt::dsl::DeclaredJob* configure = nullptr;
+    for (const auto& j : i->jobs) {
+        if (j.kind == "cmake.configure") configure = &j;
+    }
+    ASSERT_TRUE(configure);
+    // Its source directory is c/ of blake3_src's download artifact, which it reads.
+    const auto& srcdir = configure->fields.at("srcdir");
+    EXPECT_TRUE(srcdir.producer.starts_with("blake3_src@linux-amd64-gcc/")) << srcdir.producer;
+    EXPECT_EQ(srcdir.text, "tree/c/");
+    EXPECT_NE(std::find(configure->inputs.begin(), configure->inputs.end(), srcdir), configure->inputs.end());
+    EXPECT_TRUE(fs::exists(out("blake3/archive/install/lib/libmini.a")));
+}
+
+TEST_F(CMakeTest, DSL002_S07_ADotDotPartOnTheRightOfSlashIsAnEvaluationError) {
+    write("blake3/jolt.build", blake3Recipe("https://example.invalid/b.tar.gz", std::string(64, '0'), "  cmake.srcdir = blake3_src.download.dir / \"../c\""));
+    auto r = run({"blake3"});
+    EXPECT_EQ(r.exit_code, 1);
+    std::string e = errors(r);
+    for (const char* s : {"\"..\"", "blake3/jolt.build:6"}) EXPECT_NE(e.find(s), std::string::npos) << s << "\n" << e;
+}
+
+TEST_F(CMakeTest, DSL002_S08_APathOnTheRightOfSlashIsAnEvaluationError) {
+    write("blake3/jolt.build",
+          blake3Recipe("https://example.invalid/b.tar.gz", std::string(64, '0'), "  cmake.srcdir = blake3_src.download.dir / blake3_src.download.dir"));
+    auto r = run({"blake3"});
+    EXPECT_EQ(r.exit_code, 1);
+    std::string e = errors(r);
+    for (const char* s : {"expected string, found path", "blake3/jolt.build:6"}) EXPECT_NE(e.find(s), std::string::npos) << s << "\n" << e;
+}
+
+TEST_F(CMakeTest, DSL002_S09_ASubdirectoryTheArtifactDoesntHaveFailsTheJobThatReadsIt) {
+    fs::create_directories(ws / "pkg");
+    fs::rename(ws / "third_party/mini/src", ws / "pkg/c");
+    auto [url, sha] = serve("blake3-1.0.tar.gz", tarGzOf(ws / "pkg", "blake3-1.0"));
+    for (bool opaque : {false, true}) {
+        write("blake3/jolt.build", blake3Recipe(url, sha, "  cmake.srcdir = blake3_src.download.dir / \"cc\"", opaque));
+        auto r = run({"blake3"});
+        EXPECT_EQ(r.exit_code, 1);
+        std::string e = errors(r);
+        const char* job = opaque ? "blake3@linux-amd64-gcc cmake" : "blake3@linux-amd64-gcc cmake.configure";
+        for (const char* s : {job, "\"tree/cc/\"", "\"blake3_src\"", "\"download\""}) EXPECT_NE(e.find(s), std::string::npos) << s << "\n" << e;
+    }
+}
+
+TEST_F(CMakeTest, CMAKE001_S22_ATaskExportsAnIncludeDirectoryInsideItsInstallTree) {
+    write("third_party/eigen/jolt.build", R"(task eigen {
+  r = use rule.cmake
+  export headers { incpaths = [r.install / "include/eigen3"] }
+}
+)");
+    write("third_party/eigen/CMakeLists.txt",
+          "cmake_minimum_required(VERSION 3.20)\nproject(eigen NONE)\ninstall(FILES Dense DESTINATION include/eigen3/Eigen)\n");
+    write("third_party/eigen/Dense", "#pragma once\ninline int eigen_answer() { return 42; }\n");
+    write("app/jolt.build", "task app {\n  use rule.cxx.executable\n  requires    = [eigen]\n  cxx.sources = [\"main.cpp\"]\n}\n");
+    write("app/main.cpp", "#include <Eigen/Dense>\n#include <cstdio>\nint main() { std::printf(\"%d\\n\", eigen_answer()); return 0; }\n");
+    auto r = run({"app"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_EQ(jolt::ident::Output({out("app/bin/app").string()}).value_or(""), "42\n");
+    // The compile names eigen's install/include/eigen3, a path into eigen's artifact.
+    const InstanceInfo* i = instance(r, "app@linux-amd64-gcc");
+    ASSERT_TRUE(i);
+    bool found = false;
+    for (const auto& j : i->jobs) {
+        for (const auto& a : j.run) {
+            for (const auto& s : a.segments) {
+                found = found || (s.kind == jolt::dsl::Segment::Kind::path && s.text == "install/include/eigen3" && s.producer.starts_with("eigen@"));
+            }
+        }
+    }
+    EXPECT_TRUE(found) << printed;
+}
+
+// Without an assigned result, install is provided into the family as
+// cmake.install, which the task's later use lines read (CMAKE-001, DSL-008).
+TEST_F(CMakeTest, CMAKE001_WithoutAResultInstallIsCmakeInstall) {
+    write("build/rules/probe.rules", R"(rule probe {
+  param tree: path from cmake.install
+  job {
+    inputs  = [tree / "include/mini.h"]
+    outputs = ["probe.txt"]
+    run     = ["probe", tree / "include"]
+  }
+}
+)");
+    write("third_party/mini/jolt.build", "task mini {\n  use rule.cmake\n  use rule.probe\n  cmake.srcdir = \"src\"\n  cmake.libs   = [\"mini\"]\n}\n");
+    auto r = run({"mini"}, false);
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    const InstanceInfo* i = instance(r, "mini@linux-amd64-gcc");
+    ASSERT_TRUE(i);
+    const jolt::dsl::DeclaredJob* install = nullptr;
+    const jolt::dsl::DeclaredJob* probe = nullptr;
+    for (const auto& j : i->jobs) {
+        if (j.kind == "cmake.install") install = &j;
+        if (j.run.size() == 2 && j.run[0].IsPlainString() && j.run[0].Plain() == "probe") probe = &j;
+    }
+    ASSERT_TRUE(install && probe);
+    ASSERT_EQ(probe->inputs.size(), 1u);
+    EXPECT_EQ(probe->inputs[0], jolt::dsl::Value::Generated(install->id, "install/include/mini.h"));
+    ASSERT_EQ(probe->run[1].segments.size(), 1u);
+    EXPECT_EQ(probe->run[1].segments[0], (jolt::dsl::Segment{jolt::dsl::Segment::Kind::path, "install/include", install->id}));
+}

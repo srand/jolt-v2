@@ -319,3 +319,32 @@ TEST(DSL004Parser, ANumberFollowedByALetterIsAnErrorElsewhere) {
 TEST(DSL005Parser, AConfigurationAfterAtMayBeDotted) {
     EXPECT_EQ(dump("a/jolt.build", "task a {\n  requires = [b@linux.amd64-gcc]\n}\n"), "(task a (= requires (list (at b linux.amd64-gcc))))");
 }
+
+// The path operator / applies left to right and binds tighter than +, the
+// comparisons and the logical operators, and looser than member access,
+// calls and indexes (DSL-002).
+TEST(DSL002, ThePathOperatorIsLeftAssociativeAndBindsTighterThanPlus) {
+    EXPECT_EQ(dump("a/jolt.build", R"(task t {
+  a = p / "a" / "b"
+  b = [p / "a"] + [src.download.dir / "c/d"]
+  c = p / "a" == q && r / "b" in xs
+  d = xs[0] / "a"
+  e = (p / "a").name
+  f = c ? p / "x" : q
+  g = p / "a" + q
+}
+)"),
+              "(task t"
+              " (= a (/ (/ p \"a\") \"b\"))"
+              " (= b (+ (list (/ p \"a\")) (list (/ (. (. src download) dir) \"c/d\"))))"
+              " (= c (&& (== (/ p \"a\") q) (in (/ r \"b\") xs)))"
+              " (= d (/ (index xs 0) \"a\"))"
+              " (= e (. (paren (/ p \"a\")) name))"
+              " (= f (? c (/ p \"x\") q))"
+              " (= g (+ (/ p \"a\") q)))");
+}
+
+TEST(DSL002, AMissingRightSideOfThePathOperatorIsASyntaxError) {
+    auto e = error("a/jolt.build", "task t {\n  a = p /\n}\n");
+    EXPECT_EQ(e.pos.line, 2);
+}

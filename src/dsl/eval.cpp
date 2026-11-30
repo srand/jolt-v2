@@ -453,7 +453,48 @@ private:
             if (r.kind != Value::Kind::list) fail(e.args[1]->pos, std::format("\"in\" needs a list, found {}", r.TypeName()));
             return Value::Bool(std::find(r.items.begin(), r.items.end(), l) != r.items.end());
         }
+        if (op == "/") return below(e, std::move(l), r);
         fail(e.pos, std::format("unknown operator \"{}\"", op));
+    }
+
+    // p / s (DSL-002): the path below p named by the relative, /-separated
+    // string s. A path into a job's output stays one, a workspace path stays
+    // a workspace path. Nothing is read: the path needn't exist.
+    Value below(const Expr& e, Value l, const Value& r) const {
+        if (l.kind != Value::Kind::path) {
+            fail(e.op_pos, std::format("\"/\" needs a path on its left, found {}", l.TypeName()));
+        }
+        if (r.kind != Value::Kind::string) {
+            fail(e.op_pos, std::format("\"/\" needs a string on its right, a relative path as in dir / \"include\": expected string, found {}",
+                                       r.TypeName()));
+        }
+        if (!r.IsPlainString()) fail(e.op_pos, "the right side of \"/\" can't contain placeholders or paths");
+        const std::string s = r.Plain();
+        if (s.empty()) fail(e.op_pos, "the right side of \"/\" is empty: it names a path below the left side, as dir / \"include\"");
+        if (s.starts_with("/") || s.starts_with("\\") || (s.size() >= 2 && s[1] == ':')) {
+            fail(e.op_pos, std::format("the right side of \"/\", \"{}\", is absolute: it names a path below the left side, as dir / \"include\"", s));
+        }
+        std::vector<std::string> parts;
+        for (std::size_t k = 0;;) {
+            std::size_t slash = s.find('/', k);
+            std::string part = s.substr(k, slash == std::string::npos ? std::string::npos : slash - k);
+            if (part.empty()) fail(e.op_pos, std::format("the right side of \"/\", \"{}\", has an empty part", s));
+            if (part == "..") fail(e.op_pos, std::format("the right side of \"/\", \"{}\", has a \"..\" part: \"/\" names a path below its left side", s));
+            if (part != ".") parts.push_back(std::move(part));
+            if (slash == std::string::npos) break;
+            k = slash + 1;
+        }
+        if (parts.empty()) return l;  // p / "." is p
+        std::string rel;
+        for (const auto& p : parts) rel += (rel.empty() ? "" : "/") + p;
+        if (!l.producer.empty()) {
+            // A file or directory inside the producing job's output: a
+            // directory output ends with "/" (DSL-008).
+            std::string base = l.text;
+            if (!base.empty() && !base.ends_with("/")) base += "/";
+            return Value::Generated(l.producer, base + rel);
+        }
+        return Value::Path(l.text.empty() || l.text == "." ? rel : l.text + "/" + rel);
     }
 
     Value comprehension(const Expr& e, const Scope& scope) {

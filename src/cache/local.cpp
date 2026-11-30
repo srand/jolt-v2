@@ -393,6 +393,12 @@ std::optional<std::string> LocalCache::ExtractFile(const std::string& fp, const 
     for (const auto& f : a.files) {
         if (f.path == path) return placeEntry(fp, a, f, dest, place);
     }
+    // A directory inside a directory output, named without its trailing
+    // "/", as the path operator gives it: install/ / "include/eigen3"
+    // (DSL-002).
+    if (!path.empty() && std::any_of(a.files.begin(), a.files.end(), [&](const auto& f) { return f.path.starts_with(path + "/"); })) {
+        return ExtractFile(fp, path + "/", dest, place);
+    }
     return std::format("the artifact {} has no file {}", fp, path);
 }
 

@@ -341,6 +341,34 @@ TEST_F(MesonTest, MESON001_S13_AnUnchangedProjectIsFoundInTheCache) {
     EXPECT_EQ(printed.find("succeeded " + pix), std::string::npos) << printed;
 }
 
+// rule.meson provides install, which the path operator reaches into
+// (MESON-001, DSL-002).
+TEST_F(MesonTest, MESON001_S14_ATaskExportsAnIncludeDirectoryInsideItsInstallTree) {
+    write("third_party/eigen/jolt.build", R"(task eigen {
+  r = use rule.meson
+  export headers { incpaths = [r.install / "include/eigen3"] }
+}
+)");
+    write("third_party/eigen/meson.build", "project('eigen')\ninstall_headers('Dense', subdir : 'eigen3/Eigen')\n");
+    write("third_party/eigen/Dense", "#pragma once\ninline int eigen_answer() { return 42; }\n");
+    write("app/jolt.build", "task app {\n  use rule.cxx.executable\n  requires    = [eigen]\n  cxx.sources = [\"main.cpp\"]\n}\n");
+    write("app/main.cpp", "#include <Eigen/Dense>\n#include <cstdio>\nint main() { std::printf(\"%d\\n\", eigen_answer()); return 0; }\n");
+    auto r = run({"app"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_EQ(jolt::ident::Output({out("app/bin/app").string()}).value_or(""), "42\n");
+    bool found = false;
+    const InstanceInfo* i = instance(r, "app@linux-amd64-gcc");
+    ASSERT_TRUE(i);
+    for (const auto& j : i->jobs) {
+        for (const auto& a : j.run) {
+            for (const auto& s : a.segments) {
+                found = found || (s.kind == jolt::dsl::Segment::Kind::path && s.text == "install/include/eigen3" && s.producer.starts_with("eigen@"));
+            }
+        }
+    }
+    EXPECT_TRUE(found) << printed;
+}
+
 TEST_F(MesonIntegrationTest, MESON001_ASharedLibraryIsBesideTheExecutable) {
     write("third_party/pix/jolt.build", pixBuild("    shared   = true\n"));
     auto r = run({"app", "pix"});

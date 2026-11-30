@@ -1851,9 +1851,27 @@ private:
                     // The task's export blocks for this artifact, so that the
                     // rule's later statements see them (DSL-009).
                     std::string name = dottedName(*s.label);
+                    // They read the result of the rule's own use line as
+                    // what the rule has provided so far, as r.install of
+                    // r = use rule.cmake in export headers (DSL-009,
+                    // CMAKE-001).
+                    const std::string sym = use_ ? use_->stmt->result : std::string();
+                    struct Unbind {
+                        std::map<std::string, Value>& results;
+                        std::string sym;
+                        ~Unbind() {
+                            if (!sym.empty()) results.erase(sym);
+                        }
+                    } unbind{results_, std::string()};
                     for (const auto& e : exports_) {
                         if (applied_.contains(e.stmt) || !e.stmt->label || dottedName(*e.stmt->label) != name) continue;
                         applied_.insert(e.stmt);
+                        if (!sym.empty() && !results_.contains(sym)) {
+                            std::vector<std::pair<std::string, Value>> fields;
+                            for (const auto& [n, tv] : provided_) fields.emplace_back(n, combineAs(n, tv, std::nullopt));
+                            results_[sym] = Value::Map(std::move(fields));
+                            unbind.sym = sym;
+                        }
                         exportBlock(*e.stmt, e.scope, e.file, /*from_task=*/true);
                     }
                     scope.Set("exports", exportsValue());
@@ -2146,6 +2164,7 @@ private:
             auto r = Evaluate(*f.value, scope, ruleContext(run), d->type);  // with outputs(), for archives and links
             if (auto* err = std::get_if<EvalError>(&r)) throw Fail{*err};
             Value v = std::get<Value>(r);
+            if (d->directory && v.kind == Value::Kind::path && !v.producer.empty() && !v.text.empty() && !v.text.ends_with("/")) v.text += "/";
             if (!d->allowed.empty()) {
                 if (!v.IsPlainString() || std::find(d->allowed.begin(), d->allowed.end(), v.Plain()) == d->allowed.end()) {
                     std::string allowed;

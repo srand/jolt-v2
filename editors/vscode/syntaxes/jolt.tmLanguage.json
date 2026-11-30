@@ -133,7 +133,7 @@
       "captures": { "1": { "name": "variable.other.property.jolt" } }
     },
     "operator": {
-      "match": "\\+=|==|!=|&&|\\|\\||[=+!<>?:]",
+      "match": "\\+=|==|!=|&&|\\|\\||[=+!<>?:/]",
       "name": "keyword.operator.jolt"
     }
   }

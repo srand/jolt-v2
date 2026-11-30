@@ -28,8 +28,15 @@ FieldDecl field(std::string name, ValueType type, std::vector<std::string> allow
 
 ValueType str() { return ValueType::Of(ValueType::Kind::string); }
 
+// srcdir: a directory, in the workspace or in a job's output (DSL-002).
+FieldDecl srcdirField() {
+    FieldDecl d = field("srcdir", ValueType::Of(ValueType::Kind::path), {}, true);
+    d.directory = true;
+    return d;
+}
+
 const std::vector<FieldDecl> fields = {
-    field("srcdir", ValueType::Of(ValueType::Kind::path), {}, true),
+    srcdirField(),
     field("options", ValueType::ListOf(str())),
     field("build_type", str(), {"Debug", "Release", "RelWithDebInfo", "MinSizeRel"}),
     field("generator", str(), {"Ninja", "Unix Makefiles"}),

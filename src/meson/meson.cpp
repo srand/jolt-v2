@@ -29,13 +29,20 @@ FieldDecl field(std::string name, ValueType type, std::vector<std::string> allow
 }
 
 ValueType str() { return ValueType::Of(ValueType::Kind::string); }
+
+// srcdir: a directory, in the workspace or in a job's output (DSL-002).
+FieldDecl srcdirField() {
+    FieldDecl d = field("srcdir", ValueType::Of(ValueType::Kind::path), {}, true);
+    d.directory = true;
+    return d;
+}
 ValueType path() { return ValueType::Of(ValueType::Kind::path); }
 ValueType boolean() { return ValueType::Of(ValueType::Kind::boolean); }
 
 const std::vector<std::string> buildtypes = {"plain", "debug", "debugoptimized", "release", "minsize"};
 
 const std::vector<FieldDecl> mesonFields = {
-    field("srcdir", path(), {}, true),
+    srcdirField(),
     field("options", ValueType::ListOf(str())),
     field("buildtype", str(), buildtypes),
     field("targets", ValueType::ListOf(str())),
@@ -47,7 +54,7 @@ const std::vector<FieldDecl> mesonFields = {
 };
 
 const std::vector<FieldDecl> configureFields = {
-    field("srcdir", path(), {}, true),
+    srcdirField(),
     field("options", ValueType::ListOf(str())),
     field("buildtype", str(), buildtypes),
     field("shared", boolean()),
@@ -56,7 +63,7 @@ const std::vector<FieldDecl> configureFields = {
 
 const std::vector<FieldDecl> importFields = {
     field("configured", ValueType::ListOf(path()), {}, true),  // the configure job's build/
-    field("srcdir", path(), {}, true),
+    srcdirField(),
     field("targets", ValueType::ListOf(str())),
     field("prefix_path", ValueType::ListOf(path())),
 };
@@ -64,7 +71,7 @@ const std::vector<FieldDecl> importFields = {
 const std::vector<FieldDecl> installFields = {
     field("configured", ValueType::ListOf(path()), {}, true),
     field("imported", ValueType::ListOf(path()), {}, true),  // the import job's result: the outputs of the jobs it creates
-    field("srcdir", path(), {}, true),
+    srcdirField(),
     field("shared", boolean()),
     field("libs", ValueType::ListOf(str())),
     field("programs", ValueType::ListOf(str())),

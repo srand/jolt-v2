@@ -21,6 +21,7 @@ enum class Tok {
     assign,       // =
     plus_assign,  // +=
     plus,         // +
+    slash,        // /, the path operator (DSL-002)
     eq, ne,       // == !=
     and_, or_,    // && ||
     not_,         // !

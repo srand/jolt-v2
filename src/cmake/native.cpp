@@ -28,10 +28,17 @@ FieldDecl field(std::string name, ValueType type, std::vector<std::string> allow
 }
 
 ValueType str() { return ValueType::Of(ValueType::Kind::string); }
+
+// srcdir: a directory, in the workspace or in a job's output (DSL-002).
+FieldDecl srcdirField() {
+    FieldDecl d = field("srcdir", ValueType::Of(ValueType::Kind::path), {}, true);
+    d.directory = true;
+    return d;
+}
 ValueType path() { return ValueType::Of(ValueType::Kind::path); }
 
 const std::vector<FieldDecl> configureFields = {
-    field("srcdir", path(), {}, true),
+    srcdirField(),
     field("options", ValueType::ListOf(str())),
     field("build_type", str(), {"Debug", "Release", "RelWithDebInfo", "MinSizeRel"}),
     // Always Ninja: another value is an error where the task sets it (Check).
@@ -44,7 +51,7 @@ const std::vector<FieldDecl> configureFields = {
 
 const std::vector<FieldDecl> importFields = {
     field("configured", ValueType::ListOf(path()), {}, true),  // the configure job's build/
-    field("srcdir", path(), {}, true),
+    srcdirField(),
     field("targets", ValueType::ListOf(str())),
     // The dependencies' install trees that configure saw: paths below them
     // in the graph are files of their artifacts.
@@ -54,7 +61,7 @@ const std::vector<FieldDecl> importFields = {
 const std::vector<FieldDecl> installFields = {
     field("configured", ValueType::ListOf(path()), {}, true),
     field("imported", ValueType::ListOf(path()), {}, true),  // the import job's result: the outputs of the jobs it creates
-    field("srcdir", path(), {}, true),
+    srcdirField(),
     field("shared", ValueType::Of(ValueType::Kind::boolean)),
     field("libs", ValueType::ListOf(str())),
     field("programs", ValueType::ListOf(str())),

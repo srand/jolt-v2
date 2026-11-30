@@ -54,6 +54,11 @@ struct FieldDecl {
     dsl::ValueType type;
     std::vector<std::string> allowed;  // for a string: its allowed values, if limited
     bool required = false;
+    // A path field that names a directory, as rule.cmake's srcdir: a path
+    // into a job's output without a trailing "/", as src.dir / "c" gives
+    // (DSL-002), names the directory below it (a directory output ends
+    // with "/", DSL-008).
+    bool directory = false;
 };
 
 // The fields of a primitive job kind, in the order the requirement lists them.

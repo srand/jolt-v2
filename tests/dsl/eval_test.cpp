@@ -331,6 +331,91 @@ TEST(DSL003, OperationsCheckTheirTypes) {
     EXPECT_NE(err(eval(R"(sorted(["a", 1]))")).message.find("of one type"), std::string::npos);
 }
 
+// ---- the path operator / (DSL-002, DSL-003)
+
+namespace {
+
+// blake3_src.download.dir: the directory output tree/ of a dependency's job.
+Scope downloadScope() {
+    Scope s;
+    s.Set("d", Value::Generated("blake3_src@linux-amd64-gcc/http.get#0", "tree/"));
+    s.Set("f", Value::Generated("blake3_src@linux-amd64-gcc/http.get#0", "file/b.tar"));
+    s.Set("w", Value::Path("lib/src"));
+    s.Set("root", Value::Path(""));
+    return s;
+}
+
+}  // namespace
+
+TEST(DSL002, S06_ASubdirectoryOfADependencysArtifactIsNamedWithSlash) {
+    Value v = ok(eval(R"(d / "c")", downloadScope()));
+    EXPECT_EQ(v, Value::Generated("blake3_src@linux-amd64-gcc/http.get#0", "tree/c"));
+    // It stays a path into the artifact where a path param takes it.
+    EXPECT_EQ(ok(eval(R"(d / "c")", downloadScope(), ValueType::Of(ValueType::Kind::path))), v);
+}
+
+TEST(DSL002, S07_ADotDotPartOnTheRightOfSlashIsAnError) {
+    auto e = err(eval(R"(d / "../c")", downloadScope(), std::nullopt, "blake3/jolt.build", 6));
+    EXPECT_EQ(e.path, "blake3/jolt.build");
+    EXPECT_EQ(e.pos.line, 6);
+    EXPECT_EQ(e.pos.col, 9);  // the "/" of "  x = d / ..."
+    EXPECT_NE(e.message.find("\"..\""), std::string::npos) << e.message;
+}
+
+TEST(DSL002, S08_APathOnTheRightOfSlashIsAnError) {
+    auto e = err(eval("d / d", downloadScope(), std::nullopt, "blake3/jolt.build", 6));
+    EXPECT_EQ(e.path, "blake3/jolt.build");
+    EXPECT_EQ(e.pos.line, 6);
+    EXPECT_EQ(e.pos.col, 9);
+    EXPECT_NE(e.message.find("expected string, found path"), std::string::npos) << e.message;
+}
+
+TEST(DSL002, SlashKeepsTheKindOfItsLeftSide) {
+    Scope s = downloadScope();
+    // A workspace path stays one, below the path, normalized.
+    EXPECT_EQ(ok(eval(R"(w / "net/socket.cpp")", s)), Value::Path("lib/src/net/socket.cpp"));
+    EXPECT_EQ(ok(eval(R"(w / "./net/./x")", s)), Value::Path("lib/src/net/x"));
+    EXPECT_EQ(ok(eval(R"(root / "a")", s)), Value::Path("a"));
+    EXPECT_EQ(ok(eval(R"(w / ".")", s)), Value::Path("lib/src"));
+    // Several parts, and left to right: p / "a" / "b" is p / "a/b".
+    EXPECT_EQ(ok(eval(R"(d / "a" / "b")", s)), ok(eval(R"(d / "a/b")", s)));
+    EXPECT_EQ(ok(eval(R"(d / "a/b")", s)), Value::Generated("blake3_src@linux-amd64-gcc/http.get#0", "tree/a/b"));
+    EXPECT_EQ(ok(eval(R"(w / "a" / "b")", s)), Value::Path("lib/src/a/b"));
+    // Below a file output, as below any path: nothing is checked.
+    EXPECT_EQ(ok(eval(R"(f / "x")", s)), Value::Generated("blake3_src@linux-amd64-gcc/http.get#0", "file/b.tar/x"));
+    // An interpolated string is a string.
+    s.Set("sub", Value::String("include"));
+    EXPECT_EQ(ok(eval(R"(w / "${sub}/eigen3")", s)), Value::Path("lib/src/include/eigen3"));
+    // Members of the result.
+    EXPECT_EQ(ok(eval(R"((w / "a/b.cpp").stem)", s)), Value::String("b"));
+    EXPECT_EQ(ok(eval(R"([w / "a"] + [w / "b"])", s)).String(), "[path:lib/src/a, path:lib/src/b]");
+}
+
+TEST(DSL002, SlashChecksItsRightSideAtTheOperator) {
+    Scope s = downloadScope();
+    for (const char* bad : {R"(w / "/etc")", R"(w / "")", R"(w / "a//b")", R"(w / "a/")", R"(w / "a/../b")", R"(w / "..")", R"(w / "\\x")",
+                            R"(w / "C:/x")"}) {
+        auto e = err(eval(bad, s, std::nullopt, "lib/jolt.build", 3));
+        EXPECT_EQ(e.pos.line, 3) << bad;
+        EXPECT_EQ(e.pos.col, 9) << bad << ": " << e.message;
+    }
+    EXPECT_NE(err(eval(R"(w / "/etc")", s)).message.find("absolute"), std::string::npos);
+    EXPECT_NE(err(eval(R"(w / "")", s)).message.find("empty"), std::string::npos);
+    EXPECT_NE(err(eval(R"(w / "a//b")", s)).message.find("empty part"), std::string::npos);
+    EXPECT_NE(err(eval(R"(w / "a/../b")", s)).message.find("\"..\""), std::string::npos);
+    // The right side is a string: not an int, a list or a path.
+    EXPECT_NE(err(eval("w / 1", s)).message.find("expected string, found int"), std::string::npos);
+    EXPECT_NE(err(eval(R"(w / ["a"])", s)).message.find("expected string, found list<string>"), std::string::npos);
+    EXPECT_NE(err(eval("w / w", s)).message.find("expected string, found path"), std::string::npos);
+    // The left side is a path, not a string.
+    auto e = err(eval(R"("lib" / "a")", s));
+    EXPECT_EQ(e.pos.col, 13);
+    EXPECT_NE(e.message.find("needs a path on its left, found string"), std::string::npos) << e.message;
+    // A placeholder isn't a relative path.
+    s.Set("out", Value::Placeholder("out"));
+    EXPECT_NE(err(eval(R"(w / "${out}")", s)).message.find("placeholders"), std::string::npos);
+}
+
 TEST(DSL003, PlaceholdersAndPathsStaySymbolicInStrings) {
     Scope s;
     s.Set("out", Value::Placeholder("out"));

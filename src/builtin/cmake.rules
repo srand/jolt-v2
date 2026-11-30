@@ -79,6 +79,12 @@ rule cmake {
     }
   }
 
+  # The install tree, as a result field (DSL-008): with r = use rule.cmake,
+  # a task's export block reaches a directory in it as
+  # r.install / "include/eigen3" (DSL-002); without an assigned result, it
+  # is cmake.install for the task's later use lines.
+  provides install = outputs("install/")[0]
+
   export cmake {
     prefix: list<path> = outputs("install/")
   }
