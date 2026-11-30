@@ -23,6 +23,7 @@
     "An archive entry whose path, after strip, is absolute or has a .. part, a symbolic link whose target leads outside tree/ (an absolute target is first rewritten as the relative target of the same path in tree/, CACHE-004), a hard link to a path outside tree/, an entry that is a device, FIFO or socket, or an archive that can't be read in the format of its extension fails the job with an error naming the job, url and the entry or the format.",
     "A job that fails for any of these reasons publishes no artifact (CACHE-INV-002).",
     "rule.http.get and rule.http.post export the named artifact download (DSL-009), produced by the http job: with extract = true, download { dir = tree/ }; with extract = false, download { dir = file/, file = file/<filename> }. download is not transitive: only tasks that require the downloading task directly see it. Another task reads it as <task>.download.dir (DSL-009), and a rule reads it as deps.download.dir.",
+    "rule.http.get and rule.http.post also provide (DSL-008) what the http job produces, so that a later use line of the same task reads it as a result: dir, the path of tree/ with extract = true and of file/ with extract = false, and, with extract = false, file, the path of file/<filename>. With src = use rule.http.get { ... }, a later rule of the task reads src.dir; without an assigned result they are provided into the family as http.dir and http.file.",
     "The fingerprint of an http job includes its fingerprint format version, its job kind, method, url, headers sorted by lower-cased name, body, redirect, sha256, extract, strip and filename. A change to any of them, including only url, gives a new fingerprint. It doesn't include the target OS and architecture, so an http job has the same fingerprint in every configuration and one download serves them all (IDENT-INV-001).",
     "An http job executes no command and runs in no sandbox, like a lookup. It and the git job (DOWNLOAD-002) are the only kinds of job that reach the network: an http job reaches only url and its redirects. Commands that jobs run still have no network access (SANDBOX-001).",
     "An http job runs where the task's executing jobs run (ENGINE-005, DIST-001): on the client's machine, or on a worker with --remote. That machine needs outbound access to url. The request goes through the proxy named by HTTP_PROXY (for http://), HTTPS_PROXY (for https://) and NO_PROXY in the environment of the client or worker process, and those variables are not part of the fingerprint.",
@@ -55,7 +56,8 @@
     "DOWNLOAD-001-S18",
     "DOWNLOAD-001-S19",
     "DOWNLOAD-001-S20",
-    "DOWNLOAD-001-S21"
+    "DOWNLOAD-001-S21",
+    "DOWNLOAD-001-S22"
   ],
   "contracts": [],
   "decisions": [

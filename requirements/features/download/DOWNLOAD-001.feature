@@ -175,3 +175,10 @@ Feature: Download a file pinned by its SHA-256 with rule.http.get or rule.http.p
     And "lib.tar.xz" is a gzip-compressed tar archive
     When the user runs "jolt build src"
     Then the job fails with an error naming the job, the url and the format xz
+
+  @DOWNLOAD-001-S22
+  Scenario: A later rule of the same task reads the download as a result
+    Given the task "zlib" has src = use rule.http.get with an archive url, its sha256, extract = true and strip = 1
+    And then use rule.cmake { srcdir = src.dir }
+    When the user runs "jolt build zlib"
+    Then the http job runs first, and the cmake job configures the project from the unpacked tree

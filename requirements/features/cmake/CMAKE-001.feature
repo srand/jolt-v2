@@ -203,3 +203,11 @@ Feature: Build and install a CMake project with rule.cmake and use it from C/C++
     Given the task "abseil" has use rule.cmake { pkgconfig = ["absl_nonesuch"] }
     When the user runs "jolt build abseil"
     Then the cmake job fails with an error naming the job and the module "absl_nonesuch"
+
+  @CMAKE-001-S26
+  Scenario: srcdir is a directory a job of the same task produces
+    Given the task "zlib" has src = use rule.http.get with extract = true and strip = 1 on an archive holding "CMakeLists.txt"
+    And then use rule.cmake { srcdir = src.dir }
+    When the user runs "jolt build zlib"
+    Then the cmake job waits for the http job and builds the project from its tree
+    And changing only the archive's sha256 and url to another version builds the project again
