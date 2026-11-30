@@ -46,6 +46,7 @@ built from them.
 | `meson` | Configures, builds and installs a Meson project in one job (`rule.meson` with `meson.opaque = true`). |
 | `meson.configure`, `meson.import`, `meson.edge`, `meson.install` | The jobs of `rule.meson` with `meson.opaque = false`, its default, as for `rule.cmake`. |
 | `http` | Downloads one file pinned by its SHA-256, without a command or sandbox. |
+| `patch` | Copies a directory into `tree/` and applies patch files to the copy, without a command or sandbox (`rule.patch`). |
 | `googletest.run` | Runs a googletest program and writes its JUnit XML report (`rule.googletest.run`). |
 | `googletest.list`, `googletest.suite`, `googletest.report` | The jobs of `rule.googletest.run` with `googletest.parallel = true`: list the program's test cases and create one `googletest.suite` job per test suite, which runs the suite's listed test cases, and merge their reports, without a command. |
 | `oci.pull` | Fetches a container image pinned by its digest and writes it as an OCI image archive, without a command or sandbox. |
@@ -100,6 +101,17 @@ and `src/io/util.cpp` don't collide: `src/net/util.cpp.o`,
 Any rule may declare `http` jobs, with the same checks as the builtin
 download rules. See [Downloads](../guide/downloads.md) for what an `http`
 job does.
+
+## patch
+
+| Field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `dir` | `path` | | The directory to copy: a workspace directory or a directory of another job's output. |
+| `patches` | `list<path>` | | The patch files, applied in order; not empty. |
+| `strip` | `int` | `1` | Leading path parts to drop from each file name in a patch. |
+
+Its output is `tree/`. See [rule.patch](../reference/builtin-rules.md#rulepatch)
+for what a `patch` job applies and checks.
 
 ## oci.pull and oci.push
 

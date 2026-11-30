@@ -2,7 +2,8 @@
 // rule.cxx.library and rule.cxx.executable (CXX-002, CXX-003), and
 // rule.cmake with the host programs cmake, ninja and make (CMAKE-001,
 // CMAKE-002), rule.meson with the host program meson (MESON-001,
-// MESON-002), rule.http.get and rule.http.post (DOWNLOAD-001),
+// MESON-002), rule.http.get and rule.http.post (DOWNLOAD-001), rule.patch
+// (PATCH-001),
 // rule.googletest.run (CXX-007, CXX-008), and rule.oci.pull and
 // rule.oci.push (DOCKER-002, DOCKER-003).
 #pragma once

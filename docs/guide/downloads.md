@@ -55,6 +55,64 @@ headers and link `libprotobuf.a`; rules can run its `protoc` as a tool.
 The `download` artifact isn't transitive: only tasks that require
 `protobuf_src` directly see it. A rule reads it as `deps.download.dir`.
 
+## Patching a downloaded tree
+
+To fix or adapt third-party sources, keep patch files in the workspace and
+apply them with `rule.patch`. It copies a directory, here the download's,
+and applies the patches to the copy in the order listed; Jolt applies them
+itself, so no `patch` program is needed and every machine gets the same
+result:
+
+```jolt
+task zlib.patched {
+  requires = [zlib_src]
+  use rule.patch {
+    dir     = zlib_src.download.dir
+    patches = ["patches/0001-fix.patch", "patches/0002-add.patch"]
+  }
+}
+```
+
+The patched copy is the `patched` artifact's `dir`; build it as you would
+the download, with `cmake.srcdir = zlib.patched.patched.dir`. The download
+itself stays unchanged. A patch file is what `git diff`, `git format-patch`
+or `diff -u` writes: changed lines, new and deleted files, renames and the
+executable flag. `patch.strip` (default 1) drops the `a/` and `b/` of git's
+file names; set it as you would `patch -p`.
+
+A hunk must match exactly. If the file has moved lines around it, the
+hunk applies at the nearest place it matches and the build prints a note
+naming the patch, the hunk and the offset, so that you can refresh the
+patch. A hunk that matches nowhere fails the job, as do binary patches and
+file names that would leave the copy (absolute, with `..`, or through a
+symbolic link that leads out). Changing a patch, its order or the
+downloaded sources patches again; anything else reuses the cached result.
+See [rule.patch](../reference/builtin-rules.md#rulepatch).
+
+One task can also download, patch and build, passing each tree to the
+next rule as a [result](../language/data-flow.md#provides-one-rule-feeds-the-next):
+`rule.http.get` provides `dir`, the downloaded tree, and `rule.patch`
+provides `dir`, the patched one. Each job waits for the one that writes
+its tree:
+
+```jolt
+task zlib {
+  src = use rule.http.get {
+    url    = "https://zlib.net/zlib-1.3.1.tar.gz"
+    sha256 = "9a93b2b7dfdac77ceba5a558a580e74667dd6fede4585b91eefb60f03b72df23"
+    strip  = 1
+  }
+  p = use rule.patch {
+    dir     = src.dir
+    patches = ["patches/0001-fix.patch"]
+  }
+  use rule.cmake {
+    srcdir = p.dir
+    libs   = ["z"]
+  }
+}
+```
+
 ## A file kept as it is
 
 With `http.extract = false` the file isn't unpacked. The artifact's `dir`

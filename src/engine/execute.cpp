@@ -6,6 +6,7 @@
 #include "cxx/modules.hpp"
 #include "ident/run.hpp"
 #include "meson/meson.hpp"
+#include "patch/patch.hpp"
 #include "sandbox/sandbox.hpp"
 
 #include <gopp/time.hpp>
@@ -1039,6 +1040,180 @@ RunResult Executor::runOciPull(const RunRequest& req) {
     return res;
 }
 
+RunResult Executor::runPatch(const RunRequest& req, const fs::path& root) {
+    RunResult res;
+    const dsl::DeclaredJob& job = *req.job;
+    auto checked = patch::Check(job.fields, req.task);
+    if (auto* e = std::get_if<patch::FieldError>(&checked)) {
+        res.error = e->message;
+        return res;
+    }
+    const patch::Job& pj = std::get<patch::Job>(checked);
+    auto failNow = [&](const std::string& why) {
+        res.error = std::format("{}: {}", req.name, why);
+        return res;
+    };
+    auto producerOf = [&](const dsl::Value& v) -> const ident::Digest* {
+        auto it = req.producers.find(v.producer);
+        return it == req.producers.end() ? nullptr : &it->second;
+    };
+
+    // ---- the fingerprint: the content of each patch file and its order,
+    // strip, and the files of dir, identified as any job input; neither the
+    // task, its parameters nor the target (PATCH-001, IDENT-001).
+    ident::JobInfluences inf;
+    inf.kind = job.kind;
+    auto text1 = [&](std::vector<std::string> parts) {
+        ident::Arg arg;
+        for (auto& p : parts) arg.push_back({ident::ArgPart::Kind::text, std::move(p), {}});
+        inf.run.push_back(std::move(arg));
+    };
+    text1({"strip", std::to_string(pj.strip)});
+    for (const auto& p : pj.patches) {
+        if (!p.producer.empty()) {
+            const ident::Digest* d = producerOf(p);
+            if (!d) return failNow(std::format("the patch file {} isn't another job's output", p.text));
+            inf.generated.push_back(ident::GeneratedInput{*d, p.text});
+            text1({"patch", ident::Hex(*d), p.text});
+            continue;
+        }
+        auto id = ident::IdentifyFile(root, p.text, &index_);
+        if (auto* e = std::get_if<std::string>(&id)) return failNow(std::format("the patch file {}", *e));
+        text1({"patch", ident::Hex(std::get<ident::FileId>(id).content)});
+    }
+    if (!pj.dir.producer.empty()) {
+        const ident::Digest* d = producerOf(pj.dir);
+        if (!d) return failNow(std::format("the directory {} isn't another job's output", pj.dir.text));
+        inf.generated.push_back(ident::GeneratedInput{*d, pj.dir.text});
+    } else {
+        // Its files and symbolic links, a link by its own path and never
+        // followed (CACHE-004), and its empty directories (CACHE-005),
+        // without the output directory .jolt.
+        fs::path base = pj.dir.text.empty() ? root : root / pj.dir.text;
+        std::error_code ec;
+        if (!fs::is_directory(base, ec)) return failNow(std::format("the directory {} doesn't exist", pj.dir.text.empty() ? "." : pj.dir.text));
+        for (auto it = fs::recursive_directory_iterator(base, ec); !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
+            fs::file_status st = it->symlink_status(ec);
+            if (ec) break;
+            if (st.type() == fs::file_type::directory && it->path().filename() == ".jolt") {
+                it.disable_recursion_pending();
+                continue;
+            }
+            std::string rel = it->path().lexically_relative(root).generic_string();
+            if (st.type() == fs::file_type::regular || st.type() == fs::file_type::symlink) {
+                auto id = ident::IdentifyFile(root, rel, &index_);
+                if (auto* e = std::get_if<std::string>(&id)) return failNow(std::format("the input {}", *e));
+                inf.inputs.push_back(std::get<ident::FileId>(id));
+            } else if (cache::IsEmptyDirectory(it->path())) {
+                ident::FileId dir;
+                dir.path = rel;
+                dir.directory = true;
+                inf.inputs.push_back(std::move(dir));
+            }
+        }
+        if (ec) return failNow(std::format("the directory {} can't be read: {}", pj.dir.text, ec.message()));
+    }
+    inf.outputs = job.outputs;
+    inf.salt = req.salt;
+    inf.taint = req.taint;
+    res.fingerprint = ident::Fingerprint(inf);
+    const std::string fp = ident::Hex(res.fingerprint);
+    if (req.inspect || req.describe) res.influences = inf;
+    if (req.describe) return res;
+    if (req.inspect ? cache_.Contains(fp) : cache_.Has(fp)) {
+        res.hit = true;
+        if (!req.inspect) debug(std::format("lookup {}: fingerprint {}: hit", req.name, fp));
+        return res;
+    }
+    if (!req.inspect && req.lookup_only) debug(std::format("lookup {}: fingerprint {}: miss", req.name, fp));
+    if (req.lookup_only) return res;
+
+    // ---- the copy and the patches, outside any sandbox and without a
+    // command or CPUs: everything is written below the job's own stage.
+    fs::path stage = cache_.Dir() / "jobs" / std::format("{}-{}", fp.substr(0, 16), randomSuffix());
+    std::error_code ec;
+    for (const char* d : {"out", "tmp"}) fs::create_directories(stage / d, ec);
+    if (ec) {
+        res.error = std::format("{}: can't stage the job: {}", stage.string(), ec.message());
+        return res;
+    }
+    struct Cleanup {
+        fs::path p;
+        ~Cleanup() {
+            std::error_code e;
+            fs::remove_all(p, e);
+        }
+    } cleanup{stage};
+    if (req.started) req.started();
+    auto start = std::chrono::steady_clock::now();
+    auto failed = [&](const std::string& why) {
+        res.error = std::format("{}: {}", req.name, why);
+        print_(report("failed", req.name, seconds(std::chrono::steady_clock::now() - start), ""));
+        return res;
+    };
+    debug(std::format("run {}", req.name));
+    const fs::path tree = stage / "out" / "tree";
+    fs::create_directories(tree, ec);
+    if (!pj.dir.producer.empty()) {
+        std::string below = pj.dir.text.empty() || pj.dir.text.ends_with('/') ? pj.dir.text : pj.dir.text + "/";
+        if (auto e = cache_.ExtractFile(ident::Hex(*producerOf(pj.dir)), below, tree)) return failed(*e);
+    } else {
+        fs::path base = pj.dir.text.empty() ? root : root / pj.dir.text;
+        for (auto it = fs::recursive_directory_iterator(base, ec); !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
+            fs::file_status st = it->symlink_status(ec);
+            if (ec) break;
+            if (st.type() == fs::file_type::directory && it->path().filename() == ".jolt") {
+                it.disable_recursion_pending();
+                continue;
+            }
+            fs::path to = tree / it->path().lexically_relative(base);
+            if (st.type() == fs::file_type::directory) {
+                fs::create_directories(to, ec);
+            } else if (st.type() == fs::file_type::symlink) {
+                fs::path target = fs::read_symlink(it->path(), ec);
+                if (!ec) ec = cache::PlaceLink(target.generic_string(), to);
+            } else if (st.type() == fs::file_type::regular) {
+                fs::copy_file(it->path(), to, fs::copy_options::overwrite_existing, ec);
+                if (!ec) fs::permissions(to, st.permissions() | fs::perms::owner_write, ec);
+            }
+            if (ec) return failed(std::format("{} can't be copied: {}", it->path().lexically_relative(root).generic_string(), ec.message()));
+        }
+        if (ec) return failed(std::format("the directory {} can't be copied: {}", pj.dir.text, ec.message()));
+    }
+    std::vector<std::string> notes;
+    for (std::size_t k = 0; k < pj.patches.size(); ++k) {
+        const dsl::Value& p = pj.patches[k];
+        fs::path file = root / p.text;
+        if (!p.producer.empty()) {
+            file = stage / "tmp" / std::format("patch-{}", k);
+            if (auto e = cache_.ExtractFile(ident::Hex(*producerOf(p)), p.text, file)) return failed(*e);
+        }
+        auto text = readWhole(file);
+        if (!text) return failed(std::format("the patch file {} can't be read", p.text));
+        auto parsed = patch::Parse(*text);
+        if (auto* e = std::get_if<patch::ParseError>(&parsed)) return failed(std::format("{}:{}: {}", p.text, e->line, e->message));
+        auto applied = patch::Apply(std::get<std::vector<patch::FilePatch>>(parsed), p.text, pj.strip, tree);
+        if (auto* e = std::get_if<std::string>(&applied)) return failed(*e);
+        for (auto& n : std::get<patch::Applied>(applied).notes) notes.push_back(std::move(n));
+    }
+    // Its files, symbolic links (CACHE-004) and empty directories (CACHE-005).
+    std::vector<std::string> files;
+    for (auto it = fs::recursive_directory_iterator(tree, ec); !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
+        auto type = it->symlink_status(ec).type();
+        if (type == fs::file_type::regular || type == fs::file_type::symlink || cache::IsEmptyDirectory(it->path())) {
+            files.push_back(it->path().lexically_relative(stage / "out").generic_string());
+        }
+    }
+    if (ec) return failed(std::format("the patched tree can't be read: {}", ec.message()));
+    if (files.empty()) files.push_back("tree");  // an empty tree/ (CACHE-005)
+    std::sort(files.begin(), files.end());
+    std::string output;
+    for (const auto& n : notes) output += n + "\n";
+    if (auto e = cache_.Store(fp, stage / "out", files, output)) return failed(*e);
+    print_(report("succeeded", req.name, seconds(std::chrono::steady_clock::now() - start), output));
+    return res;
+}
+
 RunResult Executor::runOciBuild(const RunRequest& req, const fs::path& root) {
     RunResult res;
     const dsl::DeclaredJob& job = *req.job;
@@ -1389,6 +1564,7 @@ RunResult Executor::Run(const RunRequest& req) {
 
 RunResult Executor::run(const RunRequest& req, const fs::path& root) {
     if (req.job && req.job->kind == "http") return runHttp(req);
+    if (req.job && req.job->kind == "patch") return runPatch(req, root);  // PATCH-001
     if (req.job && cmake::native::IsImport(req.job->kind)) return runImport(req);
     if (req.job && req.job->kind == "googletest.report") return runReport(req);
     if (req.job && req.job->kind == "oci.pull") return runOciPull(req);  // DOCKER-002

@@ -1,0 +1,28 @@
+# The builtin rule that applies patch files to a copy of a directory
+# (PATCH-001), over the primitive patch, which Jolt runs itself without a
+# host program, a command or a sandbox. The params have short names in the
+# family patch, so tasks set them as patch.<name> (DSL-008): dir, the
+# directory to patch, a directory of the workspace or of a dependency's
+# artifact; patches, the patch files, applied in the order listed; and
+# strip, the number of leading path parts dropped from each file name in a
+# patch, as patch -p drops them. dir may be the result of an earlier use
+# line of the same task, as src.dir of src = use rule.http.get.
+
+rule patch {
+  param dir: path
+  param patches: list<path>
+  param strip: int = 1
+
+  job patch {
+    dir     = dir
+    patches = patches
+    strip   = strip
+  }
+
+  export patched {
+    dir: path = outputs("tree/")[0]
+  }
+  # The patched tree, for a later use line of the task, as p.dir of
+  # p = use rule.patch (PATCH-001).
+  provides dir = outputs("tree/")[0]
+}

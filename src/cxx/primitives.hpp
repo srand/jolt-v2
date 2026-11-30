@@ -4,7 +4,8 @@
 // cmake.install (CMAKE-002, src/cmake/native.hpp), meson, meson.configure,
 // meson.import and meson.install (MESON-001, MESON-002, src/meson/meson.hpp),
 // http (DOWNLOAD-001,
-// src/download/download.hpp, which runs no command) and googletest.run,
+// src/download/download.hpp, which runs no command), patch (PATCH-001,
+// src/patch/patch.hpp, which runs no command) and googletest.run,
 // googletest.list, googletest.suite and googletest.report (CXX-007, CXX-008,
 // src/cxx/googletest.hpp), and oci.pull and oci.push (DOCKER-002,
 // DOCKER-003, src/oci/oci.hpp, which run no command): their fields,
@@ -30,8 +31,8 @@ namespace jolt::cxx {
 bool IsPrimitive(const std::string& kind);
 
 // Whether Jolt runs a job of this primitive kind itself, without a command,
-// a sandbox or the configuration's toolchain: http (DOWNLOAD-001),
-// cmake.import (CMAKE-002), meson.import (MESON-002), googletest.report
+// a sandbox or the configuration's toolchain: http (DOWNLOAD-001), patch
+// (PATCH-001), cmake.import (CMAKE-002), meson.import (MESON-002), googletest.report
 // (CXX-008), oci.pull (DOCKER-002) and oci.push (DOCKER-003).
 bool RunsNoCommand(const std::string& kind);
 

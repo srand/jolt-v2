@@ -2,7 +2,7 @@
 
 A builtin rule declares its params by short names, such as `sources`. Its
 family is the first part of its name: `cxx`, `cmake`, `meson`, `http`,
-`googletest` or `oci`. A task sets a param in task scope by its task-scope
+`patch`, `googletest` or `oci`. A task sets a param in task scope by its task-scope
 address `<family>.<name>` (`cxx.sources`), which every rule of the family
 the task uses receives, and in a `use rule.<name> { ... }` block by its
 short name (`sources`), for that rule only. The tables list both. See
@@ -153,6 +153,60 @@ unpack it. Guide: [Downloads](../guide/downloads.md).
 | Artifact | Fields | Transitive |
 | --- | --- | --- |
 | `download` | with `http.extract = true`: `dir = tree/`; with `false`: `dir = file/`, `file = file/<filename>` | no |
+
+They also provide `dir` (and, with `http.extract = false`, `file`), the
+same paths, as a result for the later use lines of the task
+(`src = use rule.http.get { ... }`, then `srcdir = src.dir`).
+
+## rule.patch
+
+Copies a directory and applies patch files to the copy with one `patch`
+job, which Jolt runs itself: no `patch` program is needed. Guide:
+[Patching a downloaded tree](../guide/downloads.md#patching-a-downloaded-tree).
+
+| Param | Task-scope address | Type | Default | Meaning |
+| --- | --- | --- | --- | --- |
+| `dir` | `patch.dir` | `path` | required | The directory to patch: a workspace directory or one of a dependency's artifact, as `zlib_src.download.dir`. It is never changed. |
+| `patches` | `patch.patches` | `list<path>` | required | The patch files, applied in this order. Each must exist; the list can't be empty. |
+| `strip` | `patch.strip` | `int`, at least 0 | `1` | Leading path parts dropped from each file name in a patch, as `patch -p` drops them. |
+
+| Artifact | Fields | Transitive |
+| --- | --- | --- |
+| `patched` | `dir = tree/`: the patched copy | no |
+
+It also provides `dir`, the patched copy, as a result for the later use
+lines of the task (`p = use rule.patch { ... }`, then `srcdir = p.dir`).
+`patch.dir` may itself be such a result, as `src.dir` of
+`src = use rule.http.get`: the `patch` job then waits for the job that
+writes it.
+
+A patch file is a unified diff, as `diff -u` and `git diff` write it, of
+one or more files. git's headers for a new file, a deleted file, a rename
+(with or without changes) and a change of the executable flag are
+applied; a binary patch, a copy, a change to a symbolic link or a
+submodule, a context diff and a file that holds no diff fail the job,
+naming the patch file and its line. Text before and between the files,
+such as the mail of `git format-patch`, is skipped.
+
+Each hunk applies where its context and removed lines match the file
+exactly, byte for byte (a CRLF line matches only a CRLF line). If they
+don't match at the line the hunk states, it applies at the nearest line
+where they do, and the job prints a note:
+
+```text
+note: zlib/patches/0001-fix.patch:12: hunk #1 of zutil.c applied at an offset of 3 lines
+```
+
+There is no fuzz: a hunk that matches nowhere fails the job, naming the
+patch file, the hunk's line and the file. The job also fails on a file
+name that is absolute, has a `..` part or leads through a symbolic link
+outside the copy, on a change to a symbolic link, a change to a file that
+doesn't exist, a new file that already exists and a rename onto a file
+that exists. A failed job publishes nothing.
+
+Its fingerprint covers the content of each patch file and their order,
+`patch.strip`, and the files of `patch.dir`; not the task, the
+configuration or the patch files' names.
 
 ## rule.googletest.run
 

@@ -343,6 +343,10 @@ private:
     RunResult run(const RunRequest& req, const std::filesystem::path& root);
     // An http job, which runs no command (DOWNLOAD-001).
     RunResult runHttp(const RunRequest& req);
+    // A patch job, which copies a directory and applies patch files to the
+    // copy without a command (PATCH-001), with the request's paths relative
+    // to root.
+    RunResult runPatch(const RunRequest& req, const std::filesystem::path& root);
     // A cmake.import or meson.import job, which runs no command (CMAKE-002,
     // MESON-002).
     RunResult runImport(const RunRequest& req);

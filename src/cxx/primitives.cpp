@@ -7,6 +7,7 @@
 #include "oci/oci.hpp"
 #include "download/download.hpp"
 #include "meson/meson.hpp"
+#include "patch/patch.hpp"
 
 #include <algorithm>
 #include <filesystem>
@@ -364,12 +365,12 @@ std::variant<Command, std::string> link(const FieldValues& f, const Context& ctx
 }  // namespace
 
 bool IsPrimitive(const std::string& kind) {
-    return kind == "cxx.compile" || kind == "cxx.scan" || kind == "cxx.archive" || kind == "cxx.link" || kind == "cmake" || kind == "http" || cmake::native::IsPrimitive(kind) ||
+    return kind == "cxx.compile" || kind == "cxx.scan" || kind == "cxx.archive" || kind == "cxx.link" || kind == "cmake" || kind == "http" || kind == "patch" || cmake::native::IsPrimitive(kind) ||
            meson::IsPrimitive(kind) || googletest::IsPrimitive(kind) || oci::IsPrimitive(kind);
 }
 
 bool RunsNoCommand(const std::string& kind) {
-    return kind == "http" || cmake::native::IsImport(kind) || kind == "googletest.report" || oci::IsPrimitive(kind);
+    return kind == "http" || kind == "patch" || cmake::native::IsImport(kind) || kind == "googletest.report" || oci::IsPrimitive(kind);
 }
 
 bool CreatesJobs(const std::string& kind) { return cmake::native::IsImport(kind) || kind == "cxx.scan" || kind == "googletest.list"; }
@@ -377,6 +378,7 @@ bool CreatesJobs(const std::string& kind) { return cmake::native::IsImport(kind)
 const std::vector<FieldDecl>& Fields(const std::string& kind) {
     if (kind == "cmake") return cmake::Fields();
     if (kind == "http") return download::Fields();
+    if (kind == "patch") return patch::Fields();  // PATCH-001
     if (cmake::native::IsPrimitive(kind)) return cmake::native::Fields(kind);  // CMAKE-002
     if (meson::IsPrimitive(kind)) return meson::Fields(kind);                  // MESON-001, MESON-002
     if (googletest::IsPrimitive(kind)) return googletest::Fields(kind);        // CXX-007, CXX-008
@@ -419,6 +421,24 @@ std::variant<Command, std::string> Translate(const std::string& kind, const Fiel
         if (auto* e = std::get_if<download::FieldError>(&j)) return e->message;
         Command c;
         c.outputs = download::Outputs(std::get<download::Job>(j));
+        return c;
+    }
+    if (kind == "patch") {
+        // Executes no command: Jolt copies dir and applies the patches
+        // (PATCH-001). Its inputs are the patch files and dir: a directory
+        // of another job's output, or the files and links below a
+        // workspace directory.
+        auto j = patch::Check(fields, ctx.task_name);
+        if (auto* e = std::get_if<patch::FieldError>(&j)) return e->message;
+        const patch::Job& pj = std::get<patch::Job>(j);
+        Command c;
+        c.inputs = pj.patches;
+        if (!pj.dir.producer.empty()) {
+            c.inputs.push_back(pj.dir);
+        } else if (const auto& below = ctx.entries_below ? ctx.entries_below : ctx.files_below) {
+            for (const auto& f : below(pj.dir.text.empty() ? std::string(".") : pj.dir.text)) c.inputs.push_back(Value::Path(f));
+        }
+        c.outputs = patch::Outputs();
         return c;
     }
     if (kind == "cxx.scan") {

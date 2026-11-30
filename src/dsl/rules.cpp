@@ -7,6 +7,7 @@
 #include "oci/oci.hpp"
 #include "download/download.hpp"
 #include "dsl/format.hpp"
+#include "patch/patch.hpp"
 #include "dsl/lexer.hpp"
 
 #include <algorithm>
@@ -2199,6 +2200,17 @@ private:
             auto checked = download::Check(fields, t_.name, paramOf);
             if (auto* e = std::get_if<download::FieldError>(&checked)) {
                 failAt(fields.contains(e->field) ? e->field : "headers", e->message);  // else the name of a header
+            }
+        }
+        if (kind == "patch") {  // PATCH-001
+            auto checked = patch::Check(fields, t_.name, paramOf);
+            if (auto* e = std::get_if<patch::FieldError>(&checked)) failAt(e->field, e->message);
+            // Each patch file of the workspace must exist; one of another
+            // job's output is checked when the job runs.
+            for (const auto& p : std::get<patch::Job>(checked).patches) {
+                std::error_code ec;
+                if (!p.producer.empty() || std::filesystem::is_regular_file(ctx_.workspace / p.text, ec)) continue;
+                failAt("patches", std::format("the task \"{}\": {} lists the patch file \"{}\", which doesn't exist", t_.name, paramOf("patches"), p.text));
             }
         }
         if (auto e = cmake::native::Check(kind, fields, t_.name, paramOf)) failAt(e->field, e->message);

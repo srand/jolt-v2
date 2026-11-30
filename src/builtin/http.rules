@@ -2,7 +2,10 @@
 # over the primitive http, which Jolt runs without a command or sandbox.
 # http.filename = "" names the file after the last segment of http.url's
 # path. The params have short names in the family
-# http, so tasks set them as http.<name> (DSL-008).
+# http, so tasks set them as http.<name> (DSL-008). Each also provides
+# (DSL-008) dir, and with extract = false file, what its artifact
+# download holds, so that a later use line of the task reads them as a
+# result, as src.dir of src = use rule.http.get (DOWNLOAD-001).
 
 rule http.get {
   param url: string
@@ -29,12 +32,15 @@ rule http.get {
       export download {
         dir: path = outputs("tree/")[0]
       }
+      provides dir = outputs("tree/")[0]
     }
     case false {
       export download {
         dir: path  = outputs("file/")[0]
         file: path = outputs("")[0]
       }
+      provides dir = outputs("file/")[0]
+      provides file = outputs("")[0]
     }
   }
 }
@@ -66,12 +72,15 @@ rule http.post {
       export download {
         dir: path = outputs("tree/")[0]
       }
+      provides dir = outputs("tree/")[0]
     }
     case false {
       export download {
         dir: path  = outputs("file/")[0]
         file: path = outputs("")[0]
       }
+      provides dir = outputs("file/")[0]
+      provides file = outputs("")[0]
     }
   }
 }

@@ -1983,3 +1983,29 @@ requirements:
         ref: tests/acceptance/oci_test.cpp#OciTest.DOCKER003_Integration_PushUploadsOnlyMissingBlobs
       - kind: security
         ref: tests/acceptance/oci_test.cpp#OciTest.DOCKER003_S04_CredentialsAreNeverShown
+  - id: PATCH-001
+    implementation:
+      - src/patch/patch.hpp
+      - src/patch/patch.cpp
+      - src/builtin/patch.rules
+      - src/builtin/http.rules
+      - src/builtin/builtin.cpp
+      - src/cxx/primitives.cpp
+      - src/dsl/rules.cpp
+      - src/engine/execute.hpp
+      - src/engine/execute.cpp
+    evidence:
+      - kind: acceptance
+        ref: tests/acceptance/patch_test.cpp#PatchTest.PATCH001
+      - kind: unit
+        ref: tests/patch/patch_test.cpp#PATCH001
+      - kind: unit
+        ref: tests/patch/patch_test.cpp#PatchTreeTest
+      - kind: security
+        ref: tests/patch/patch_test.cpp#PATCH001.Security_AbsoluteNamesAndDotDotPartsAreRefused
+      - kind: security
+        ref: tests/patch/patch_test.cpp#PatchTreeTest.Security
+      - kind: security
+        ref: tests/acceptance/patch_test.cpp#PatchTest.PATCH001_S05_AFileNameLeadingOutsideTheTreeFailsTheJob
+      - kind: security
+        ref: tests/acceptance/patch_test.cpp#PatchTest.PATCH001_Security_ALinkLeadingOutsideIsNeverFollowed
