@@ -4,6 +4,7 @@
 #pragma once
 
 #include "download/download.hpp"
+#include "download/git.hpp"
 #include "dsl/rules.hpp"
 #include "ident/fingerprint.hpp"
 #include "engine/build.hpp"
@@ -86,6 +87,9 @@ struct SessionOptions {
     // (DOWNLOAD-001, DOCKER-002, DOCKER-003); tests give a transport that
     // trusts their server.
     download::Options http;
+    // How git jobs run git (DOWNLOAD-002); tests give the environment that
+    // trusts their server.
+    git::Options git;
     // Where the shared cache's token comes from (SEC-001): JOLT_TOKEN's
     // value, if set, and the token file. From the environment if unset.
     struct TokenSource {

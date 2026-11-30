@@ -1,0 +1,464 @@
+#include "download/git.hpp"
+
+#include "ident/run.hpp"
+
+#include <algorithm>
+#include <cctype>
+#include <format>
+#include <fstream>
+#include <map>
+#include <set>
+#include <sys/wait.h>
+
+extern char** environ;
+
+namespace jolt::git {
+
+namespace fs = std::filesystem;
+using cxx::FieldDecl;
+using dsl::ValueType;
+
+namespace {
+
+FieldDecl field(std::string name, ValueType type, bool required = false) {
+    FieldDecl d;
+    d.name = std::move(name);
+    d.type = std::move(type);
+    d.required = required;
+    return d;
+}
+
+ValueType str() { return ValueType::Of(ValueType::Kind::string); }
+
+const std::vector<FieldDecl> fields = {
+    field("url", str(), true),
+    field("rev", str(), true),
+    field("submodules", ValueType::Of(ValueType::Kind::boolean)),
+    field("depth", ValueType::Of(ValueType::Kind::integer)),
+    field("reference", str()),
+    field("lfs", ValueType::Of(ValueType::Kind::boolean)),
+    field("sparse", ValueType::ListOf(str())),
+};
+
+std::string lower(std::string s) {
+    for (auto& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return s;
+}
+
+bool isCommitId(const std::string& s) {
+    return (s.size() == 40 || s.size() == 64) && std::all_of(s.begin(), s.end(), [](char c) { return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'); });
+}
+
+// The parts of a path split at "/".
+std::vector<std::string> parts(const std::string& p) {
+    std::vector<std::string> out;
+    std::size_t k = 0;
+    for (;;) {
+        std::size_t slash = p.find('/', k);
+        out.push_back(p.substr(k, slash == std::string::npos ? std::string::npos : slash - k));
+        if (slash == std::string::npos) break;
+        k = slash + 1;
+    }
+    return out;
+}
+
+// A sparse entry as a relative directory without "." parts or a trailing
+// "/": "./src/" is "src", "." is "".
+std::string normalized(const std::string& entry) {
+    std::string out;
+    for (const auto& part : parts(entry)) {
+        if (part.empty() || part == ".") continue;
+        out += (out.empty() ? "" : "/") + part;
+    }
+    return out;
+}
+
+std::string trimmed(std::string s) {
+    while (!s.empty() && std::isspace(static_cast<unsigned char>(s.back()))) s.pop_back();
+    std::size_t k = 0;
+    while (k < s.size() && std::isspace(static_cast<unsigned char>(s[k]))) ++k;
+    return s.substr(k);
+}
+
+// A word for sh, in single quotes.
+std::string shellQuoted(const std::string& s) {
+    std::string out = "'";
+    for (char c : s) out += c == '\'' ? std::string("'\\''") : std::string(1, c);
+    return out + "'";
+}
+
+// Runs git commands with the checkout's configuration and environment.
+class Git {
+public:
+    Git(const Programs& p, std::vector<std::pair<std::string, std::string>> env, bool lfs) : p_(p), env_(std::move(env)), cfg_(ConfigArgs(p, lfs)) {}
+
+    // Its standard output, or what it printed to stderr when it failed.
+    struct Result {
+        std::optional<std::string> error;
+        std::string out;
+    };
+    Result Run(const fs::path& dir, const std::vector<std::string>& args) const {
+        std::vector<std::string> argv = {p_.git.string()};
+        argv.insert(argv.end(), cfg_.begin(), cfg_.end());
+        argv.insert(argv.end(), args.begin(), args.end());
+        ident::OutputOptions o;
+        o.dir = dir;
+        o.env = env_;
+        o.only_env = true;
+        o.with_stderr = false;
+        std::string err, failedOut;
+        int status = 0;
+        o.stderr_text = &err;
+        o.failed_output = &failedOut;
+        o.wait_status = &status;
+        auto out = ident::Output(argv, o);
+        if (out) return Result{std::nullopt, std::move(*out)};
+        if (status == -1) return Result{std::format("can't run {}", p_.git.string()), {}};
+        std::string msg = trimmed(err);
+        if (msg.empty()) msg = trimmed(failedOut);
+        if (msg.empty()) msg = std::format("git {} exited with status {}", args.empty() ? std::string() : args.front(), WIFEXITED(status) ? WEXITSTATUS(status) : -1);
+        return Result{msg, {}};
+    }
+
+private:
+    const Programs& p_;
+    std::vector<std::pair<std::string, std::string>> env_;
+    std::vector<std::string> cfg_;
+};
+
+}  // namespace
+
+const std::vector<FieldDecl>& Fields() { return fields; }
+
+std::optional<std::string> UrlProblem(const std::string& url) {
+    std::string l = lower(url);
+    if (!l.starts_with("https://")) return "isn't an absolute https:// URL";
+    std::string rest = url.substr(8);
+    std::string authority = rest.substr(0, rest.find_first_of("/?#"));
+    if (authority.find('@') != std::string::npos) return "holds a user name or password, which jobs can't receive";
+    std::string host = authority.starts_with("[") ? authority.substr(0, authority.find(']') + 1) : authority.substr(0, authority.rfind(':'));
+    if (host.empty() || host == "[]") return "names no host";
+    for (char c : url) {
+        if (static_cast<unsigned char>(c) < 0x21 || c == 0x7f) return "holds a space or control character";
+    }
+    return std::nullopt;
+}
+
+std::string Redacted(const std::string& url) {
+    std::size_t scheme = url.find("://");
+    if (scheme == std::string::npos) return url;  // a path, or scp-like user@host:path
+    std::size_t start = scheme + 3;
+    std::size_t end = url.find_first_of("/?#", start);
+    std::size_t at = url.substr(0, end).rfind('@');
+    if (at == std::string::npos || at < start) return url;
+    return url.substr(0, start) + "***" + url.substr(at);
+}
+
+std::variant<Job, FieldError> Check(const cxx::FieldValues& f, const std::string& task, const std::function<std::string(const std::string&)>& names) {
+    auto n = [&](const std::string& field) { return names ? names(field) : field; };
+    auto get = [&](const char* name) {
+        auto it = f.find(name);
+        return it == f.end() ? std::string() : it->second.Plain();
+    };
+    auto in = [&](std::string what) { return std::format("the task \"{}\": {}", task, what); };
+    Job j;
+    j.url = get("url");
+    j.rev = get("rev");
+    j.reference = get("reference");
+    if (auto it = f.find("submodules"); it != f.end()) j.submodules = it->second.b;
+    if (auto it = f.find("depth"); it != f.end()) j.depth = it->second.i;
+    if (auto it = f.find("lfs"); it != f.end()) j.lfs = it->second.b;
+    if (auto it = f.find("sparse"); it != f.end()) {
+        for (const auto& v : it->second.items) j.sparse.push_back(v.Plain());
+    }
+    if (auto e = UrlProblem(j.url)) return FieldError{"url", in(std::format("{} \"{}\" {}", n("url"), Redacted(j.url), *e))};
+    if (!isCommitId(j.rev)) {
+        return FieldError{"rev", in(std::format("{} \"{}\" isn't a full commit id: 40 or 64 lower-case hexadecimal characters, not a branch, a tag "
+                                                "or an abbreviated id",
+                                                n("rev"), j.rev))};
+    }
+    if (j.depth < 0) return FieldError{"depth", in(std::format("{} can't be negative ({}); 0 fetches all of the history", n("depth"), j.depth))};
+    for (const auto& s : j.sparse) {
+        std::string why;
+        if (s.empty()) why = "is empty";
+        else if (s.starts_with("/") || s.starts_with("\\") || (s.size() > 1 && s[1] == ':')) why = "is absolute";
+        else if (std::ranges::any_of(parts(s), [](const std::string& p) { return p == ".."; })) why = "has a .. part";
+        if (!why.empty()) return FieldError{"sparse", in(std::format("the entry \"{}\" of {} {}: it names a directory of the repository", s, n("sparse"), why))};
+    }
+    return j;
+}
+
+std::vector<std::string> Outputs(const Job&) { return {"tree/"}; }
+
+std::vector<std::vector<std::string>> Influences(const Job& j) {
+    std::vector<std::vector<std::string>> out = {
+        {"url", j.url},
+        {"rev", j.rev},
+        {"submodules", j.submodules ? "true" : "false"},
+        {"lfs", j.lfs ? "true" : "false"},
+    };
+    std::vector<std::string> sparse = {"sparse"};
+    sparse.insert(sparse.end(), j.sparse.begin(), j.sparse.end());
+    out.push_back(std::move(sparse));
+    return out;
+}
+
+std::variant<std::string, std::string> SubmoduleUrl(const std::string& base, const std::string& url) {
+    if (!url.starts_with("./") && !url.starts_with("../")) return std::variant<std::string, std::string>(std::in_place_index<0>, url);
+    // As git resolves it: each ../ drops the last part of the base URL's
+    // path, ./ drops nothing.
+    std::string b = base;
+    while (b.ends_with("/")) b.pop_back();
+    std::size_t pathStart = b.find('/', b.find("://") == std::string::npos ? 0 : b.find("://") + 3);
+    std::string rel = url;
+    for (;;) {
+        if (rel.starts_with("./")) {
+            rel = rel.substr(2);
+        } else if (rel.starts_with("../")) {
+            rel = rel.substr(3);
+            std::size_t slash = b.rfind('/');
+            if (pathStart == std::string::npos || slash == std::string::npos || slash < pathStart) {
+                return std::variant<std::string, std::string>(std::in_place_index<1>, std::format("the relative URL \"{}\" climbs above the host of \"{}\"", url, base));
+            }
+            b.resize(slash);
+        } else {
+            break;
+        }
+    }
+    return std::variant<std::string, std::string>(std::in_place_index<0>, b + "/" + rel);
+}
+
+std::optional<std::string> SubmodulePathProblem(const std::string& path) {
+    if (path.empty()) return "is empty";
+    if (path.starts_with("/") || path.find('\\') != std::string::npos) return "is absolute or holds a backslash";
+    for (const auto& p : parts(path)) {
+        if (p.empty() || p == "." || p == "..") return "has an empty, . or .. part";
+        if (lower(p) == ".git") return "has a .git part";
+    }
+    return std::nullopt;
+}
+
+std::string SparsePattern(const std::string& entry) {
+    std::string n = normalized(entry);
+    if (n.empty()) return "/*";
+    std::string out = "/";
+    for (char c : n) {
+        if (c == '\\' || c == '*' || c == '?' || c == '[' || c == '!' || c == '#' || c == ' ') out += '\\';
+        out += c;
+    }
+    return out + "/";
+}
+
+std::vector<std::pair<std::string, std::string>> Environment(const Programs& p, const fs::path& home, const fs::path& tmp, const std::vector<std::string>& inherited,
+                                                             const Options& o) {
+    // The proxies an http job also uses (DOWNLOAD-001) and where TLS finds
+    // its trusted certificates; nothing else of this process's environment,
+    // such as GIT_* variables or credentials.
+    static const std::set<std::string> kept = {"http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY", "no_proxy",          "NO_PROXY",
+                                               "all_proxy",  "ALL_PROXY",   "SSL_CERT_FILE", "SSL_CERT_DIR", "NIX_SSL_CERT_FILE", "CURL_CA_BUNDLE"};
+    std::vector<std::pair<std::string, std::string>> env = {
+        {"PATH", p.path},
+        {"HOME", home.string()},
+        {"XDG_CONFIG_HOME", (home / ".config").string()},
+        {"TMPDIR", tmp.string()},
+        {"LANG", "C"},
+        {"LC_ALL", "C"},
+        {"GIT_CONFIG_NOSYSTEM", "1"},
+        {"GIT_CONFIG_SYSTEM", "/dev/null"},
+        {"GIT_CONFIG_GLOBAL", "/dev/null"},
+        {"GIT_TERMINAL_PROMPT", "0"},
+        {"GIT_ASKPASS", ""},
+        {"GCM_INTERACTIVE", "never"},
+    };
+    for (const auto& kv : inherited) {
+        auto eq = kv.find('=');
+        if (eq == std::string::npos || !kept.contains(kv.substr(0, eq))) continue;
+        env.emplace_back(kv.substr(0, eq), kv.substr(eq + 1));
+    }
+    for (const auto& [k, v] : o.env) {
+        std::erase_if(env, [&](const auto& e) { return e.first == k; });
+        env.emplace_back(k, v);
+    }
+    return env;
+}
+
+std::vector<std::string> ConfigArgs(const Programs& p, bool lfs) {
+    std::vector<std::string> out;
+    for (const char* c : {"core.hooksPath=/dev/null", "credential.helper=", "core.askPass=", "core.autocrlf=false", "core.symlinks=true",
+                          "core.fsmonitor=false", "protocol.allow=never", "protocol.https.allow=always", "transfer.credentialsInUrl=die",
+                          "advice.detachedHead=false", "init.defaultBranch=jolt", "gc.auto=0", "maintenance.auto=false", "fetch.recurseSubmodules=false",
+                          "submodule.recurse=false"}) {
+        out.push_back("-c");
+        out.push_back(c);
+    }
+    if (lfs && p.lfs) {
+        std::string exe = shellQuoted(p.lfs->string());
+        for (const std::string& c : {"filter.lfs.process=" + exe + " filter-process", "filter.lfs.smudge=" + exe + " smudge -- %f",
+                                     "filter.lfs.clean=" + exe + " clean -- %f", std::string("filter.lfs.required=true")}) {
+            out.push_back("-c");
+            out.push_back(c);
+        }
+    }
+    return out;
+}
+
+namespace {
+
+// A repository fetched and checked out at rev in dir, with its submodules.
+struct Checkouter {
+    const Job& job;
+    const Git& git;
+
+    // label: the submodule's path from the top, or "" for the repository itself.
+    std::optional<std::string> repo(const fs::path& dir, const std::string& url, const std::string& rev, const std::string& label, bool top) {
+        auto where = [&] { return label.empty() ? std::format("{} at {}", url, rev) : std::format("the submodule \"{}\" ({} at {})", label, url, rev); };
+        std::error_code ec;
+        fs::create_directories(dir, ec);
+        if (ec) return std::format("{}: can't create {}: {}", where(), dir.string(), ec.message());
+        std::vector<std::string> init = {"init", "-q", "--template="};
+        if (rev.size() == 64) init.push_back("--object-format=sha256");
+        init.push_back(dir.string());
+        if (auto e = git.Run(dir.parent_path(), init).error) return std::format("{}: git init failed: {}", where(), *e);
+        if (auto e = git.Run(dir, {"remote", "add", "origin", url}).error) return std::format("{}: git remote failed: {}", where(), *e);
+        // Objects borrowed from the reference repository, if it is one
+        // (git's --reference-if-able); the tree is copied out, so nothing
+        // keeps depending on it.
+        if (top && !job.reference.empty()) {
+            fs::path ref = job.reference;
+            for (const fs::path& objects : {ref / ".git" / "objects", ref / "objects"}) {
+                if (!fs::is_directory(objects, ec)) continue;
+                fs::create_directories(dir / ".git" / "objects" / "info", ec);
+                std::ofstream(dir / ".git" / "objects" / "info" / "alternates", std::ios::binary) << fs::absolute(objects, ec).string() << "\n";
+                break;
+            }
+        }
+        std::vector<std::string> fetch = {"fetch", "-q", "--no-tags", "--no-recurse-submodules"};
+        if (job.depth > 0) fetch.push_back(std::format("--depth={}", job.depth));
+        fetch.push_back("origin");
+        fetch.push_back(rev);
+        if (auto e = git.Run(dir, fetch).error) return std::format("{}: the fetch failed: {}", where(), *e);
+        if (top && !job.sparse.empty()) {
+            std::string patterns;
+            for (const auto& s : job.sparse) patterns += SparsePattern(s) + "\n";
+            fs::create_directories(dir / ".git" / "info", ec);
+            std::ofstream(dir / ".git" / "info" / "sparse-checkout", std::ios::binary) << patterns;
+            for (const auto& [k, v] : {std::pair{"core.sparseCheckout", "true"}, std::pair{"core.sparseCheckoutCone", "false"}}) {
+                if (auto e = git.Run(dir, {"config", k, v}).error) return std::format("{}: git config failed: {}", where(), *e);
+            }
+        }
+        if (auto e = git.Run(dir, {"checkout", "-q", "--detach", rev}).error) return std::format("{}: the checkout failed: {}", where(), *e);
+        auto head = git.Run(dir, {"rev-parse", "--verify", "HEAD"});
+        if (head.error) return std::format("{}: git rev-parse failed: {}", where(), *head.error);
+        if (std::string h = trimmed(head.out); h != rev) return std::format("{}: the checked-out commit is {}, not {}", where(), h, rev);
+        if (job.submodules) return submodules(dir, url, rev, label, top);
+        return std::nullopt;
+    }
+
+    std::optional<std::string> submodules(const fs::path& dir, const std::string& url, const std::string& rev, const std::string& label, bool top) {
+        auto where = [&] { return label.empty() ? std::format("{} at {}", url, rev) : std::format("the submodule \"{}\" ({} at {})", label, url, rev); };
+        // The submodules rev's tree records: its gitlinks, and their commits.
+        auto tree = git.Run(dir, {"ls-tree", "-r", "-z", "--full-tree", "HEAD"});
+        if (tree.error) return std::format("{}: git ls-tree failed: {}", where(), *tree.error);
+        std::vector<std::pair<std::string, std::string>> links;  // path, commit
+        const std::string& t = tree.out;
+        for (std::size_t k = 0; k < t.size();) {
+            std::size_t end = t.find('\0', k);
+            std::string entry = t.substr(k, end == std::string::npos ? std::string::npos : end - k);
+            k = end == std::string::npos ? t.size() : end + 1;
+            auto tab = entry.find('\t');
+            if (tab == std::string::npos || !entry.starts_with("160000 commit ")) continue;
+            std::string path = entry.substr(tab + 1);
+            std::string commit = entry.substr(14, tab - 14);
+            if (top && !job.sparse.empty()) {
+                bool in = std::ranges::any_of(job.sparse, [&](const std::string& s) {
+                    std::string n = normalized(s);
+                    return n.empty() || path == n || path.starts_with(n + "/");
+                });
+                if (!in) continue;
+            }
+            links.emplace_back(path, commit);
+        }
+        if (links.empty()) return std::nullopt;
+        // Their URLs, from the .gitmodules of rev.
+        std::map<std::string, std::string> pathOf, urlOf;  // by name
+        auto cfg = git.Run(dir, {"config", "-z", "--blob", "HEAD:.gitmodules", "--list"});
+        if (!cfg.error) {
+            const std::string* text = &cfg.out;
+            for (std::size_t k = 0; k < text->size();) {
+                std::size_t end = text->find('\0', k);
+                std::string kv = text->substr(k, end == std::string::npos ? std::string::npos : end - k);
+                k = end == std::string::npos ? text->size() : end + 1;
+                auto nl = kv.find('\n');
+                if (nl == std::string::npos) continue;
+                std::string key = kv.substr(0, nl), value = kv.substr(nl + 1);
+                if (!key.starts_with("submodule.")) continue;
+                auto dot = key.rfind('.');
+                std::string name = key.substr(10, dot - 10), var = key.substr(dot + 1);
+                if (var == "path") pathOf[name] = value;
+                if (var == "url") urlOf[name] = value;
+            }
+        }
+        for (const auto& [path, commit] : links) {
+            std::string sub = label.empty() ? path : label + "/" + path;
+            if (auto e = SubmodulePathProblem(path)) return std::format("{}: the submodule \"{}\" can't be checked out: its path {}", where(), sub, *e);
+            std::optional<std::string> given;
+            for (const auto& [name, p] : pathOf) {
+                if (p == path && urlOf.contains(name)) given = urlOf.at(name);
+            }
+            if (!given) return std::format("{}: the submodule \"{}\" has no URL in .gitmodules", where(), sub);
+            auto resolved = SubmoduleUrl(url, *given);
+            if (auto* e = std::get_if<1>(&resolved)) return std::format("{}: the submodule \"{}\": {}", where(), sub, *e);
+            const std::string& subUrl = std::get<0>(resolved);
+            if (auto e = UrlProblem(subUrl)) return std::format("{}: the submodule \"{}\" has the URL \"{}\", which {}", where(), sub, Redacted(*given), *e);
+            // Checked out where git left its empty directory, never through
+            // a symbolic link.
+            fs::path at = dir;
+            std::error_code ec;
+            for (const auto& part : parts(path)) {
+                at /= part;
+                auto st = fs::symlink_status(at, ec);
+                if (st.type() != fs::file_type::directory) {
+                    return std::format("{}: the submodule \"{}\" can't be checked out: \"{}\" isn't a directory of the checkout", where(), sub,
+                                       at.lexically_relative(dir).generic_string());
+                }
+            }
+            if (!fs::is_empty(at, ec)) return std::format("{}: the submodule \"{}\" can't be checked out: its directory isn't empty", where(), sub);
+            if (auto e = repo(at, subUrl, commit, sub, false)) return e;
+        }
+        return std::nullopt;
+    }
+};
+
+}  // namespace
+
+std::optional<std::string> Checkout(const Job& j, const Programs& p, const fs::path& tmp, const fs::path& tree, const Options& o) {
+    std::vector<std::string> env;
+    for (char** e = environ; *e; ++e) env.emplace_back(*e);
+    std::error_code ec;
+    const fs::path home = tmp / "home", work = tmp / "tmp", repo = tmp / "repo";
+    for (const auto& d : {home, work}) fs::create_directories(d, ec);
+    if (ec) return std::format("can't create {}: {}", tmp.string(), ec.message());
+    if (j.lfs && !p.lfs) return "git-lfs isn't available";
+    Git git(p, Environment(p, home, work, env, o), j.lfs);
+    Checkouter c{j, git};
+    if (auto e = c.repo(repo, j.url, j.rev, "", true)) return e;
+    // Without .git directories or files, at any depth.
+    std::vector<fs::path> dotGit;
+    for (auto it = fs::recursive_directory_iterator(repo, ec); !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
+        if (it->path().filename() == ".git") {
+            dotGit.push_back(it->path());
+            it.disable_recursion_pending();
+        }
+    }
+    if (ec) return std::format("can't read the checkout: {}", ec.message());
+    for (const auto& d : dotGit) {
+        fs::remove_all(d, ec);
+        if (ec) return std::format("can't remove {}: {}", d.string(), ec.message());
+    }
+    fs::create_directories(tree.parent_path(), ec);
+    fs::rename(repo, tree, ec);
+    if (ec) return std::format("can't keep the checkout: {}", ec.message());
+    return std::nullopt;
+}
+
+}  // namespace jolt::git

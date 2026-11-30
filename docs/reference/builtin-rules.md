@@ -2,7 +2,7 @@
 
 A builtin rule declares its params by short names, such as `sources`. Its
 family is the first part of its name: `cxx`, `cmake`, `meson`, `http`,
-`patch`, `googletest` or `oci`. A task sets a param in task scope by its task-scope
+`patch`, `git`, `googletest` or `oci`. A task sets a param in task scope by its task-scope
 address `<family>.<name>` (`cxx.sources`), which every rule of the family
 the task uses receives, and in a `use rule.<name> { ... }` block by its
 short name (`sources`), for that rule only. The tables list both. See
@@ -207,6 +207,30 @@ that exists. A failed job publishes nothing.
 Its fingerprint covers the content of each patch file and their order,
 `patch.strip`, and the files of `patch.dir`; not the task, the
 configuration or the patch files' names.
+
+## rule.git
+
+Check out a git repository at a pinned commit, with its submodules, with
+one `git` job that runs the machine's `git`. Guide:
+[Git repositories](../guide/downloads.md#git-repositories).
+
+| Param | Task-scope address | Type | Default | Meaning |
+| --- | --- | --- | --- | --- |
+| `url` | `git.url` | `string` | required | The repository's absolute `https://` URL, without a user name or password. |
+| `rev` | `git.rev` | `string` | required | The commit to check out, as its full id: 40 (SHA-1) or 64 (SHA-256) lower-case hex characters. Not a branch, a tag or an abbreviated id. |
+| `submodules` | `git.submodules` | `bool` | `false` | Also check out the submodules, recursively, at the commits `rev` records. |
+| `depth` | `git.depth` | `int` | `1` | How much history to fetch; `0` fetches all of it. Not part of the fingerprint. |
+| `reference` | `git.reference` | `string` | `""` | A local repository to borrow objects from, used only if it exists (git's `--reference-if-able`). Not part of the fingerprint. |
+| `lfs` | `git.lfs` | `bool` | `false` | Fetch the Git LFS objects (needs `git-lfs` on the machine). |
+| `sparse` | `git.sparse` | `list<string>` | `[]` | Directories to check out instead of the whole tree; relative, without `..`. |
+
+| Artifact | Fields | Transitive |
+| --- | --- | --- |
+| `git` | `dir = tree/`: the checked-out tree, without `.git` directories or files | no |
+
+It also provides `dir`, the checked-out `tree/`, to the later use lines
+of its task: the field `dir` of an assigned result (`src = use rule.git
+{ ... }`, then `srcdir = src.dir`), or else `git.dir` in task scope.
 
 ## rule.googletest.run
 

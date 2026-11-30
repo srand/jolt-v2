@@ -24,6 +24,10 @@ constexpr char patchRules[] = {
 #embed "patch.rules"
     , '\0'};
 
+constexpr char gitRules[] = {
+#embed "git.rules"
+    , '\0'};
+
 constexpr char googletestRules[] = {
 #embed "googletest.rules"
     , '\0'};
@@ -41,6 +45,7 @@ const std::vector<std::pair<std::string, std::string>>& RuleFiles() {
         {"<builtin>/meson.rules", std::string(mesonRules)},
         {"<builtin>/http.rules", std::string(httpRules)},
         {"<builtin>/patch.rules", std::string(patchRules)},
+        {"<builtin>/git.rules", std::string(gitRules)},
         {"<builtin>/googletest.rules", std::string(googletestRules)},
         {"<builtin>/oci.rules", std::string(ociRules)},
     };

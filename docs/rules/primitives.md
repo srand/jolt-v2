@@ -47,6 +47,7 @@ built from them.
 | `meson.configure`, `meson.import`, `meson.edge`, `meson.install` | The jobs of `rule.meson` with `meson.opaque = false`, its default, as for `rule.cmake`. |
 | `http` | Downloads one file pinned by its SHA-256, without a command or sandbox. |
 | `patch` | Copies a directory into `tree/` and applies patch files to the copy, without a command or sandbox (`rule.patch`). |
+| `git` | Checks out a git repository at a pinned commit with the machine's `git`, without a command of the recipe or a sandbox. |
 | `googletest.run` | Runs a googletest program and writes its JUnit XML report (`rule.googletest.run`). |
 | `googletest.list`, `googletest.suite`, `googletest.report` | The jobs of `rule.googletest.run` with `googletest.parallel = true`: list the program's test cases and create one `googletest.suite` job per test suite, which runs the suite's listed test cases, and merge their reports, without a command. |
 | `oci.pull` | Fetches a container image pinned by its digest and writes it as an OCI image archive, without a command or sandbox. |
@@ -112,6 +113,21 @@ job does.
 
 Its output is `tree/`. See [rule.patch](../reference/builtin-rules.md#rulepatch)
 for what a `patch` job applies and checks.
+
+## git
+
+| Field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `url` | `string` | | The repository's absolute `https://` URL, without credentials. |
+| `rev` | `string` | | The commit's full id, 40 or 64 lower-case hex characters. |
+| `submodules` | `bool` | `false` | Check out the submodules too, recursively. |
+| `depth` | `int` | `1` | How much history to fetch; `0` for all of it. |
+| `reference` | `string` | `""` | A local repository to borrow objects from, if it exists. |
+| `lfs` | `bool` | `false` | Fetch Git LFS objects. |
+| `sparse` | `list<string>` | `[]` | Directories to check out instead of the whole tree. |
+
+Any rule may declare `git` jobs, with the same checks as `rule.git`. Its
+output is `tree/`. See [Git repositories](../guide/downloads.md#git-repositories).
 
 ## oci.pull and oci.push
 

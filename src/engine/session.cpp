@@ -456,6 +456,7 @@ public:
             if (auto e = openJobserver()) return early(2, *e);
         }
         executor_->SetHttp(opts_.http);                   // DOWNLOAD-001
+        executor_->SetGit(opts_.git);                     // DOWNLOAD-002
         executor_->SetMachine(machine_);                  // SANDBOX-005, SANDBOX-006, SANDBOX-007
         // The build's Nix environment, from the Nix shell jolt.workspace
         // names (DIST-005); jolt list computes no fingerprints and needs
@@ -2401,6 +2402,16 @@ private:
             if (job.kind == "http") {
                 auto checked = download::Check(job.fields, def.name);
                 if (auto* j = std::get_if<download::Job>(&checked)) d.req.name = std::format("{} http {}", name, j->filename);
+            }
+            // A git job by the repository it checks out, the last part of
+            // its url's path (DOWNLOAD-002).
+            if (job.kind == "git" && job.fields.contains("url")) {
+                std::string repo = job.fields.at("url").Plain();
+                repo = repo.substr(0, repo.find_first_of("?#"));
+                while (repo.ends_with("/")) repo.pop_back();
+                repo = repo.substr(repo.rfind('/') + 1);
+                if (repo.ends_with(".git")) repo.resize(repo.size() - 4);
+                if (!repo.empty()) d.req.name = std::format("{} git {}", name, repo);
             }
             // A oci.push job, which writes nothing, by the archive it
             // pushes (DOCKER-003).

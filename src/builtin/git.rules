@@ -1,0 +1,36 @@
+# The builtin rule for git repositories checked out at a pinned commit
+# (DOWNLOAD-002), over the primitive git, which Jolt runs with the machine's
+# git and a configuration of its own, without a command or sandbox. The
+# params have short names in the family git, so tasks set them as
+# git.<name> (DSL-008). git.depth = 0 fetches all of the history;
+# git.reference is used only if it exists. It provides the checkout as
+# dir to the later use lines of the task (DOWNLOAD-002).
+
+rule git {
+  param url: string
+  param rev: string
+  param submodules: bool = false
+  param depth: int = 1
+  param reference: string = ""
+  param lfs: bool = false
+  param sparse: list<string> = []
+
+  job git {
+    url        = url
+    rev        = rev
+    submodules = submodules
+    depth      = depth
+    reference  = reference
+    lfs        = lfs
+    sparse     = sparse
+  }
+
+  export git {
+    dir: path = outputs("tree/")[0]
+  }
+
+  # The checkout, for the later use lines of the same task: the field dir
+  # of an assigned result (src = use rule.git, then srcdir = src.dir), or
+  # else git.dir in task scope (DSL-008).
+  provides dir = outputs("tree/")[0]
+}

@@ -1,0 +1,109 @@
+// The primitive git (DOWNLOAD-002): a git repository checked out at a
+// pinned commit, with its submodules, by the machine's git run with a
+// configuration of Jolt's own. Like http (DOWNLOAD-001), it executes no
+// command of the recipe and runs in no sandbox.
+#pragma once
+
+#include "cxx/primitives.hpp"
+
+#include <cstdint>
+#include <filesystem>
+#include <functional>
+#include <optional>
+#include <string>
+#include <utility>
+#include <variant>
+#include <vector>
+
+namespace jolt::git {
+
+// Its fields, typed like params.
+const std::vector<cxx::FieldDecl>& Fields();
+
+// A field's value that can't be used, and why.
+struct FieldError {
+    std::string field;
+    std::string message;
+};
+
+// A git job's fields, checked.
+struct Job {
+    std::string url;  // https://, without credentials
+    std::string rev;  // a full commit id: 40 or 64 lower-case hexadecimal characters
+    bool submodules = false;
+    std::int64_t depth = 1;  // 0: all of the history
+    std::string reference;   // a local repository to borrow objects from, if it exists
+    bool lfs = false;
+    std::vector<std::string> sparse;  // directories to check out; all if empty
+};
+
+// The job the fields describe, or the first field that can't be used.
+// names gives the name messages call a field by: the rule param that sets
+// it, as git.rev (DSL-008); by default the field's own.
+std::variant<Job, FieldError> Check(const cxx::FieldValues& fields, const std::string& task,
+                                    const std::function<std::string(const std::string&)>& names = {});
+
+// Its outputs, relative to ${out}: tree/.
+std::vector<std::string> Outputs(const Job& j);
+
+// What its fingerprint covers besides the format version, kind, salt and
+// taint: url, rev, submodules, lfs and sparse; not depth or reference,
+// which change how the commit is fetched but not what is checked out.
+std::vector<std::vector<std::string>> Influences(const Job& j);
+
+// Why url isn't an absolute https:// URL without a user name or password;
+// nothing if it is one.
+std::optional<std::string> UrlProblem(const std::string& url);
+
+// url for messages: a user name and password it holds replaced with ***.
+std::string Redacted(const std::string& url);
+
+// A submodule's URL from .gitmodules, relative ones ("./x", "../x")
+// resolved against the URL of the repository that records it, as git
+// does; an error if a relative one climbs above its host.
+std::variant<std::string, std::string> SubmoduleUrl(const std::string& base, const std::string& url);
+
+// Why a submodule's path, as its superproject's tree records it, can't be
+// checked out: absolute, empty, or with an empty, ".", ".." or ".git" part.
+std::optional<std::string> SubmodulePathProblem(const std::string& path);
+
+// The pattern of a non-cone sparse-checkout file that selects the
+// directory entry and everything below it, and nothing else.
+std::string SparsePattern(const std::string& entry);
+
+// How git is run.
+struct Options {
+    // Environment variables given to git besides its own, as a test's
+    // GIT_SSL_CAINFO that trusts its server.
+    std::vector<std::pair<std::string, std::string>> env;
+};
+
+// The programs a checkout runs, found on the machine that runs the job.
+struct Programs {
+    std::filesystem::path git;
+    std::optional<std::filesystem::path> lfs;  // git-lfs, when the job fetches LFS objects
+    std::string path;                          // the PATH git and git-lfs get
+};
+
+// The environment git runs with: none of this process's but the proxies
+// and the TLS trust of inherited (this process's environment, as
+// NAME=value), and
+// PATH, a home directory of its own, no system or user configuration and
+// no prompts.
+std::vector<std::pair<std::string, std::string>> Environment(const Programs& p, const std::filesystem::path& home,
+                                                             const std::filesystem::path& tmp, const std::vector<std::string>& inherited,
+                                                             const Options& o);
+
+// The -c options every git command of a checkout runs with: no hooks, no
+// credential helper, core.autocrlf off, https:// as the only transport,
+// and no filters but Git LFS's, with lfs.
+std::vector<std::string> ConfigArgs(const Programs& p, bool lfs);
+
+// Checks the repository out at j.rev into tree, which must not exist, with
+// its submodules if j.submodules, and without .git directories or files;
+// tmp is an empty directory for its work. An error names the url, the rev
+// and git's message, or the submodule.
+std::optional<std::string> Checkout(const Job& j, const Programs& p, const std::filesystem::path& tmp, const std::filesystem::path& tree,
+                                    const Options& o);
+
+}  // namespace jolt::git

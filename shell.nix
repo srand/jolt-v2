@@ -71,7 +71,8 @@ let
   # googletest.hosts (jolt.build) also needs nix-store, which reads this
   # machine's store database read-only in a job's sandbox: the build's
   # environment is this shell's, dumped with nix-shell --pure (DIST-005), so
-  # it comes from here rather than from the machine.
+  # it comes from here rather than from the machine. git and git-lfs, which
+  # rule.git runs and its tests serve repositories with (DOWNLOAD-002), too.
   # ccache's masquerade directory: gcc, g++, cc and c++ that are ccache,
   # which then runs the next compiler of that name on PATH. build.jolt puts
   # it first on PATH for legacy Jolt's builds only (ADR-0015), so CC and CXX
@@ -83,7 +84,7 @@ let
 
   tools = pkgs.runCommand "jolt-host-tools" { } ''
     mkdir -p $out/bin
-    for p in ${pkgs.cmake} ${pkgs.ninja} ${meson} ${pkgs.protobuf}; do
+    for p in ${pkgs.cmake} ${pkgs.ninja} ${meson} ${pkgs.protobuf} ${pkgs.git} ${pkgs.git-lfs}; do
       ln -s $p/bin/* $out/bin/
     done
     ln -s ${pkgs.nix}/bin/nix-store $out/bin/

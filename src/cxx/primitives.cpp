@@ -6,6 +6,7 @@
 #include "cxx/modules.hpp"
 #include "oci/oci.hpp"
 #include "download/download.hpp"
+#include "download/git.hpp"
 #include "meson/meson.hpp"
 #include "patch/patch.hpp"
 
@@ -365,12 +366,12 @@ std::variant<Command, std::string> link(const FieldValues& f, const Context& ctx
 }  // namespace
 
 bool IsPrimitive(const std::string& kind) {
-    return kind == "cxx.compile" || kind == "cxx.scan" || kind == "cxx.archive" || kind == "cxx.link" || kind == "cmake" || kind == "http" || kind == "patch" || cmake::native::IsPrimitive(kind) ||
+    return kind == "cxx.compile" || kind == "cxx.scan" || kind == "cxx.archive" || kind == "cxx.link" || kind == "cmake" || kind == "http" || kind == "patch" || kind == "git" || cmake::native::IsPrimitive(kind) ||
            meson::IsPrimitive(kind) || googletest::IsPrimitive(kind) || oci::IsPrimitive(kind);
 }
 
 bool RunsNoCommand(const std::string& kind) {
-    return kind == "http" || kind == "patch" || cmake::native::IsImport(kind) || kind == "googletest.report" || oci::IsPrimitive(kind);
+    return kind == "http" || kind == "patch" || kind == "git" || cmake::native::IsImport(kind) || kind == "googletest.report" || oci::IsPrimitive(kind);
 }
 
 bool CreatesJobs(const std::string& kind) { return cmake::native::IsImport(kind) || kind == "cxx.scan" || kind == "googletest.list"; }
@@ -379,6 +380,7 @@ const std::vector<FieldDecl>& Fields(const std::string& kind) {
     if (kind == "cmake") return cmake::Fields();
     if (kind == "http") return download::Fields();
     if (kind == "patch") return patch::Fields();  // PATCH-001
+    if (kind == "git") return git::Fields();  // DOWNLOAD-002
     if (cmake::native::IsPrimitive(kind)) return cmake::native::Fields(kind);  // CMAKE-002
     if (meson::IsPrimitive(kind)) return meson::Fields(kind);                  // MESON-001, MESON-002
     if (googletest::IsPrimitive(kind)) return googletest::Fields(kind);        // CXX-007, CXX-008
@@ -439,6 +441,14 @@ std::variant<Command, std::string> Translate(const std::string& kind, const Fiel
             for (const auto& f : below(pj.dir.text.empty() ? std::string(".") : pj.dir.text)) c.inputs.push_back(Value::Path(f));
         }
         c.outputs = patch::Outputs();
+        return c;
+    }
+    if (kind == "git") {
+        // Executes no command of the recipe: Jolt runs git (DOWNLOAD-002).
+        auto j = git::Check(fields, ctx.task_name);
+        if (auto* e = std::get_if<git::FieldError>(&j)) return e->message;
+        Command c;
+        c.outputs = git::Outputs(std::get<git::Job>(j));
         return c;
     }
     if (kind == "cxx.scan") {

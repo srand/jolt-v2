@@ -8,7 +8,8 @@
 # optimised. Everything else the tests run is the test program itself
 # (tests/sandbox/helper.hpp), and the builtin host programs cmake, ninja,
 # make and meson, and python3, which the tests of rule.cmake and rule.meson
-# run (CMAKE-001, CMAKE-002, MESON-001, MESON-002).
+# run (CMAKE-001, CMAKE-002, MESON-001, MESON-002), and git and git-lfs,
+# which the tests of rule.git run (DOWNLOAD-002).
 host sh
 
 host nix-store {
@@ -26,6 +27,17 @@ host nix-store {
 host python3 {
   dirs = ["../lib/python3*"]
 }
+
+# git, which the tests of rule.git run as the job's host program and as
+# the test server's git http-backend (DOWNLOAD-002), with its helper
+# programs and templates, and git-lfs. nix-shell provides both
+# (shell.nix). git's helpers, such as git-remote-https, load libraries of
+# other store paths than git's own (libcurl's), so the store is readable.
+host git {
+  dirs = ["../libexec/git-core", "../share/git-core", "/nix/store"]
+}
+
+host git-lfs
 
 # protoc, the protocol buffer compiler, from the machine (DSL-015): nix-shell
 # provides it (shell.nix).

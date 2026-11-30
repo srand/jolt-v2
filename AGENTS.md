@@ -57,7 +57,8 @@ Jolt's (`rules/system.rules`, DSL-018). `shell.nix` provides GCC 16 for
 musl and those libraries as static musl libraries (CXX-005), among them
 mimalloc, which Jolt's programs link in place of musl's malloc (ADR-0016),
 plus cmake, ninja, make and meson for the tests of rule.cmake and
-rule.meson (CMAKE-001, MESON-001) and protoc (host program,
+rule.meson (CMAKE-001, MESON-001), git and git-lfs for the tests of
+rule.git (DOWNLOAD-002) and protoc (host program,
 `rules/jolt.rules`), which are glibc programs from the binary cache; the
 legacy build stays the reference for the gates. `jolt.workspace` names
 `shell.nix` (`nix { shell = "shell.nix" }`, DIST-005), so the new Jolt dumps
@@ -99,7 +100,9 @@ filter, in `jolt.verify+filter=DSL001%2A/` and so on). The tests use
 nothing of the machine but the host programs its use block grants with
 `use host.<name>` (DSL-015; defined in `rules/jolt.rules` and builtin): `sh`, `nix-store`, which reads
 the Nix store's database read-only, and cmake, ninja, make, meson and
-python3, which the tests of rule.cmake and rule.meson build projects with. Anything else a test runs is the test
+python3, which the tests of rule.cmake and rule.meson build projects with,
+and git and git-lfs, which the tests of rule.git check out and serve
+repositories with. Anything else a test runs is the test
 program itself (`tests/sandbox/helper.hpp`), so tests use C++ (and go++)
 rather than external tools.
 

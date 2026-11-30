@@ -12,6 +12,7 @@
 #include "oci/build.hpp"
 #include "oci/oci.hpp"
 #include "download/download.hpp"
+#include "download/git.hpp"
 #include "ident/fingerprint.hpp"
 #include "ident/nix.hpp"
 #include "pkgconfig/pkgconfig.hpp"
@@ -206,6 +207,9 @@ public:
     // (DOWNLOAD-001, DOCKER-002, DOCKER-003); tests give a transport that
     // trusts their server.
     void SetHttp(download::Options o) { http_ = std::move(o); }
+    // How git jobs run git (DOWNLOAD-002); tests give the environment that
+    // trusts their server.
+    void SetGit(git::Options o) { git_ = std::move(o); }
     // What the machine offers jobs with capabilities: /dev/kvm, its named
     // devices and its secrets (SANDBOX-005, SANDBOX-006, SANDBOX-007); a
     // machine with no devices or secrets directory, and this process's
@@ -326,6 +330,7 @@ private:
     ident::WorkspaceIndex index_;  // the hashes of input, header, host program and library files
     bool save_index_ = true;
     download::Options http_;
+    git::Options git_;
     std::shared_ptr<const Machine> machine_;  // SANDBOX-005, SANDBOX-006, SANDBOX-007
     SharedIncludeRecords shared_;
     ToolchainLookup toolchainLookup_;
@@ -347,6 +352,9 @@ private:
     // copy without a command (PATCH-001), with the request's paths relative
     // to root.
     RunResult runPatch(const RunRequest& req, const std::filesystem::path& root);
+    // A git job, which runs the machine's git but no command of the recipe
+    // (DOWNLOAD-002).
+    RunResult runGit(const RunRequest& req);
     // A cmake.import or meson.import job, which runs no command (CMAKE-002,
     // MESON-002).
     RunResult runImport(const RunRequest& req);

@@ -686,6 +686,101 @@ RunResult Executor::runHttp(const RunRequest& req) {
     return res;
 }
 
+RunResult Executor::runGit(const RunRequest& req) {
+    RunResult res;
+    const dsl::DeclaredJob& job = *req.job;
+    auto checked = git::Check(job.fields, req.task);
+    if (auto* e = std::get_if<git::FieldError>(&checked)) {
+        res.error = e->message;
+        return res;
+    }
+    const git::Job& gj = std::get<git::Job>(checked);
+
+    // ---- the fingerprint: what is checked out, but neither how it is
+    // fetched (depth, reference), git's identity, the task, its parameters
+    // nor the target, so that one checkout serves every configuration
+    // (DOWNLOAD-002, IDENT-INV-001).
+    ident::JobInfluences inf;
+    inf.kind = job.kind;
+    for (const auto& field : git::Influences(gj)) {
+        ident::Arg arg;
+        for (const auto& part : field) arg.push_back({ident::ArgPart::Kind::text, part, {}});
+        inf.run.push_back(std::move(arg));
+    }
+    inf.outputs = job.outputs;
+    inf.caps = job.caps;  // SANDBOX-004
+    inf.salt = req.salt;
+    inf.taint = req.taint;
+    res.fingerprint = ident::Fingerprint(inf);
+    const std::string fp = ident::Hex(res.fingerprint);
+    if (req.inspect || req.describe) res.influences = inf;
+    if (req.describe) return res;
+    if (req.inspect ? cache_.Contains(fp) : cache_.Has(fp)) {
+        res.hit = true;
+        if (!req.inspect) debug(std::format("lookup {}: fingerprint {}: hit", req.name, fp));
+        return res;
+    }
+    if (!req.inspect && req.lookup_only) debug(std::format("lookup {}: fingerprint {}: miss", req.name, fp));
+    if (req.lookup_only) return res;
+
+    // ---- the checkout, with the machine's git, outside any sandbox and
+    // without CPUs (DSL-015, ENGINE-005).
+    if (req.started) req.started();
+    auto start = std::chrono::steady_clock::now();
+    auto failed = [&](const std::string& why) {
+        res.error = std::format("{}: {}", req.name, why);
+        print_(report("failed", req.name, seconds(std::chrono::steady_clock::now() - start), ""));
+        return res;
+    };
+    git::Programs progs;
+    auto exe = findProgram("git");
+    if (!exe) return failed(std::format("the host program \"git\" isn't on the PATH of {}", machineName()));
+    std::error_code ec;
+    progs.git = fs::absolute(*exe, ec).lexically_normal();
+    if (gj.lfs) {
+        auto lfs = findProgram("git-lfs");
+        if (!lfs) {
+            return failed(std::format("{} at {}: the host program \"git-lfs\", which fetches its LFS objects, isn't on the PATH of {}", gj.url, gj.rev,
+                                      machineName()));
+        }
+        progs.lfs = fs::absolute(*lfs, ec).lexically_normal();
+    }
+    if (nix_ && nixVariables_) {
+        progs.path = nix_->Variable("PATH").value_or("");
+    } else if (const char* p = std::getenv("PATH")) {
+        progs.path = p;
+    }
+    fs::path stage = cache_.Dir() / "jobs" / std::format("{}-{}", fp.substr(0, 16), randomSuffix());
+    for (const char* d : {"out", "tmp"}) fs::create_directories(stage / d, ec);
+    if (ec) {
+        res.error = std::format("{}: can't stage the job: {}", stage.string(), ec.message());
+        return res;
+    }
+    struct Cleanup {
+        fs::path p;
+        ~Cleanup() {
+            std::error_code e;
+            fs::remove_all(p, e);
+        }
+    } cleanup{stage};
+    debug(std::format("run {}\ngit: {} at {}", req.name, gj.url, gj.rev));
+    if (auto e = git::Checkout(gj, progs, stage / "tmp", stage / "out" / "tree", git_)) return failed(*e);
+    // Its files, symbolic links, kept as links (CACHE-004), and empty
+    // directories (CACHE-005).
+    std::vector<std::string> files;
+    for (auto it = fs::recursive_directory_iterator(stage / "out" / "tree", ec); !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
+        auto type = it->symlink_status(ec).type();
+        if (type == fs::file_type::regular || type == fs::file_type::symlink || cache::IsEmptyDirectory(it->path())) {
+            files.push_back(it->path().lexically_relative(stage / "out").generic_string());
+        }
+    }
+    if (ec) return failed(std::format("can't read the checkout: {}", ec.message()));
+    std::sort(files.begin(), files.end());
+    if (auto e = cache_.Store(fp, stage / "out", files, "")) return failed(*e);
+    print_(report("succeeded", req.name, seconds(std::chrono::steady_clock::now() - start), ""));
+    return res;
+}
+
 namespace {
 
 std::optional<std::string> readWhole(const fs::path& p) {
@@ -1565,6 +1660,7 @@ RunResult Executor::Run(const RunRequest& req) {
 RunResult Executor::run(const RunRequest& req, const fs::path& root) {
     if (req.job && req.job->kind == "http") return runHttp(req);
     if (req.job && req.job->kind == "patch") return runPatch(req, root);  // PATCH-001
+    if (req.job && req.job->kind == "git") return runGit(req);  // DOWNLOAD-002
     if (req.job && cmake::native::IsImport(req.job->kind)) return runImport(req);
     if (req.job && req.job->kind == "googletest.report") return runReport(req);
     if (req.job && req.job->kind == "oci.pull") return runOciPull(req);  // DOCKER-002

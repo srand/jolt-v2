@@ -6,6 +6,7 @@
 #include "oci/build.hpp"
 #include "oci/oci.hpp"
 #include "download/download.hpp"
+#include "download/git.hpp"
 #include "dsl/format.hpp"
 #include "patch/patch.hpp"
 #include "dsl/lexer.hpp"
@@ -2212,6 +2213,10 @@ private:
                 if (!p.producer.empty() || std::filesystem::is_regular_file(ctx_.workspace / p.text, ec)) continue;
                 failAt("patches", std::format("the task \"{}\": {} lists the patch file \"{}\", which doesn't exist", t_.name, paramOf("patches"), p.text));
             }
+        }
+        if (kind == "git") {  // DOWNLOAD-002
+            auto checked = git::Check(fields, t_.name, paramOf);
+            if (auto* e = std::get_if<git::FieldError>(&checked)) failAt(e->field, e->message);
         }
         if (auto e = cmake::native::Check(kind, fields, t_.name, paramOf)) failAt(e->field, e->message);
         if (auto e = cxx::googletest::Check(kind, fields, paramOf)) failAt(e->field, e->message);  // CXX-007, CXX-008

@@ -84,6 +84,8 @@ task jolt.verify {
     use host.make
     use host.meson
     use host.python3
+    use host.git
+    use host.git-lfs
     filter = filter
     brief  = true
   }

@@ -1757,6 +1757,35 @@ requirements:
         ref: tests/acceptance/download_test.cpp#DownloadTest.DOWNLOAD001_S14_ACredentialHeaderIsAnEvaluationError
       - kind: security
         ref: tests/acceptance/download_test.cpp#DownloadTest.DOWNLOAD001_S03_AFileWhoseHashDoesntMatchFailsTheJob
+  - id: DOWNLOAD-002
+    implementation:
+      - src/download/git.hpp
+      - src/download/git.cpp
+      - src/builtin/git.rules
+      - src/builtin/builtin.cpp
+      - src/cxx/primitives.cpp
+      - src/dsl/rules.cpp
+      - src/engine/execute.hpp
+      - src/engine/execute.cpp
+      - src/engine/session.hpp
+      - src/engine/session.cpp
+    evidence:
+      - kind: acceptance
+        ref: tests/acceptance/git_test.cpp#GitTest.DOWNLOAD002
+      - kind: unit
+        ref: tests/download/git_test.cpp#DOWNLOAD002
+      - kind: integration
+        ref: tests/acceptance/git_test.cpp#GitTest.DOWNLOAD002_TheMachinesGitConfigurationIsIgnored
+      - kind: integration
+        ref: tests/acceptance/git_test.cpp#GitTest.DOWNLOAD002_S09_ALaterRuleOfTheSameTaskBuildsTheCheckout
+      - kind: security
+        ref: tests/acceptance/git_test.cpp#GitTest.DOWNLOAD002_AUrlWithCredentialsIsAnEvaluationError
+      - kind: security
+        ref: tests/acceptance/git_test.cpp#GitTest.DOWNLOAD002_ASubmoduleUrlWithCredentialsOrAnotherSchemeFailsTheJob
+      - kind: security
+        ref: tests/acceptance/git_test.cpp#GitTest.DOWNLOAD002_ASubmodulePathThatLeavesTheTreeFailsTheJob
+      - kind: security
+        ref: tests/acceptance/git_test.cpp#GitTest.DOWNLOAD002_S01_ARepositoryIsCheckedOutAtThePinnedCommitWithItsSubmodules
   - id: DSL-020
     implementation:
       - src/dsl/parser.cpp
