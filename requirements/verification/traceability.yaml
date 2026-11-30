@@ -306,6 +306,8 @@ requirements:
       - kind: acceptance
         ref: tests/acceptance/googletest_test.cpp#GoogletestTest.DSL015_S10_ATaskGrantsAHostProgramToOneRulesJobsInItsUseBlock
       - kind: acceptance
+        ref: tests/acceptance/cmake_test.cpp#CMakeTest.DSL015_S10_AHostProgramGrantedToAPrimitiveComesAfterThePrimitivesOwn
+      - kind: acceptance
         ref: tests/acceptance/rules_test.cpp#RulesTest.DSL015
       - kind: acceptance
         ref: tests/acceptance/hosts_test.cpp#HostDirsTest.DSL015

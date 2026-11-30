@@ -37,7 +37,6 @@ const std::vector<FieldDecl> fields = {
     field("shared", ValueType::Of(ValueType::Kind::boolean)),
     field("libs", ValueType::ListOf(str())),
     field("programs", ValueType::ListOf(str())),
-    // Host programs that the project's custom commands may run (DSL-015).
     // The install trees of its dependencies, for find_package.
     field("prefix_path", ValueType::ListOf(ValueType::Of(ValueType::Kind::path))),
     // Those whose pkg-config files Jolt's pkg-config finds (PKGCONFIG-001).

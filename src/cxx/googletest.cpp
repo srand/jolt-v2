@@ -32,7 +32,6 @@ FieldDecl field(std::string name, ValueType type, bool required = false) {
 const std::vector<FieldDecl> runFields = {
     field("program", path(), true), field("filter", str()),  field("repeat", integer()),   field("shuffle", boolean()),
     field("seed", integer()),       field("brief", boolean()), field("disabled", boolean()), field("fail_fast", boolean()),
-    // Host programs the program may run (DSL-015).
 };
 
 // googletest.list: the options of its listing, those of the suite jobs it
@@ -41,8 +40,6 @@ const std::vector<FieldDecl> runFields = {
 const std::vector<FieldDecl> listFields = {
     field("program", path(), true), field("filter", str()),     field("disabled", boolean()), field("repeat", integer()),
     field("brief", boolean()),      field("shuffle", boolean()), field("seed", integer()),     field("fail_fast", boolean()),
-    // Host programs the program may run (DSL-015); the suite jobs it creates
-    // get them too.
 };
 
 // googletest.suite: the listed test cases of one test suite of the program

@@ -558,6 +558,19 @@ TEST_F(CMakeTest, CMAKE001_S20_AnotherGeneratorThanNinjaNeedsCmakeOpaqueTrue) {
     EXPECT_EQ(run({"mini"}, /*jobs=*/false).exit_code, 0) << printed;
 }
 
+// The host programs the cmake primitive runs come first, then those the
+// task's use block grants (DSL-015 rule 2, CMAKE-001).
+TEST_F(CMakeTest, DSL015_S10_AHostProgramGrantedToAPrimitiveComesAfterThePrimitivesOwn) {
+    write("build/rules/hosts.rules", "host python3\n");
+    write("third_party/mini/jolt.build",
+          "task mini {\n  use rule.cmake {\n    use host.python3\n    use host.ninja\n  }\n  cmake.opaque = true\n  cmake.srcdir = \"src\"\n  cmake.libs   = [\"mini\"]\n}\n");
+    auto r = run({"mini"}, false);
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    const auto* j = cmakeJob(r, "mini@linux-amd64-gcc");
+    ASSERT_TRUE(j);
+    EXPECT_EQ(j->hosts, (std::vector<std::string>{"cmake", "ninja", "python3"}));
+}
+
 TEST_F(CMakeTest, CMAKE001_S21_ACustomCommandRunsADeclaredHostProgramInTheCmakeJob) {
     auto stdlib = jolt::ident::Output({"python3", "-c", "import sysconfig; print(sysconfig.get_paths()['stdlib'])"});
     if (!stdlib || stdlib->empty()) GTEST_SKIP() << "python3 isn't on PATH";

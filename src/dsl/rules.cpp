@@ -332,7 +332,7 @@ public:
             }
             if (!any) fail(b.file, b.pos, std::format("the file pattern \"{}\" matches none of the task's sources", b.pattern));
         }
-        perFileValues(ruleParams);
+        perFileValues();
         // Export blocks for artifacts no rule defines.
         for (const auto& e : exports_) {
             if (!applied_.contains(e.stmt)) exportBlock(*e.stmt, e.scope, e.file, /*from_task=*/true);
@@ -391,6 +391,7 @@ private:
         bool defaulted = false;             // it has its default: the block set nothing for the whole task
     };
     std::map<std::string, ParamSource> sources_;
+    std::map<std::string, ValueOrigin> paramOrigins_;  // where the task-wide values of its params came from, by short name
     const Use* use_ = nullptr;  // the use line of the rule running now
     const RuleDef* def_ = nullptr;  // the rule running now
     // The rule's params before the one a use block's right side is read
@@ -399,6 +400,19 @@ private:
     // The task-scope addresses of the params of the rules the task uses (DSL-008).
     std::set<std::string> declaredAddresses_;
     std::vector<Value> received_;  // the values of the params sources of the rules that ran
+    // The state a rule that has per_file params ran with, so that jolt
+    // inspect finds their per-file values as its jobs got them (ENGINE-009).
+    struct RanRule {
+        const Use* use;
+        RuleDef def;
+        std::map<std::string, ParamSource> sources;
+        std::map<std::string, ValueType> paramTypes;
+        std::map<std::string, ValueOrigin> origins;
+        std::map<std::string, TaskValue> values;
+        std::map<std::string, std::string> perFileHere;
+        Scope scope;  // its params
+    };
+    std::vector<RanRule> ranRules_;
     const Value& deps_;
     std::string prefix_;
     TaskEvaluation out_;
@@ -582,7 +596,8 @@ private:
                      std::format("\"{}\" is a short name, and a file block sets a param by its task-scope address <family>.<name>, as cxx.{}",
                                  st.target[0], st.target[0]));
             }
-            b.assignments.emplace_back(joined(st.target), Piece{st.op, eval(*st.value, scope, file_), file_, st.value->pos, false, {}});
+            b.assignments.emplace_back(joined(st.target),
+                                       Piece{st.op, eval(*st.value, scope, file_), file_, st.value->pos, false, originAt(partOrigin_, file_, st.pos)});
         }
     }
 
@@ -606,44 +621,67 @@ private:
     // address (DSL-012); nothing if none match. A param whose use block
     // reads task-scope values (defines = cxx.defines) gets the per-file
     // values of those for the source: its right sides are read again with
-    // them (DSL-012, DSL-008).
-    std::optional<Value> perFileValue(const std::string& name, const std::string& address, const Value& src, const Scope& scope) {
+    // them (DSL-012, DSL-008). last, if given, is set to the last file block
+    // that changed it, for jolt inspect (ENGINE-009).
+    std::optional<Value> perFileValue(const std::string& name, const std::string& address, const Value& src, const Scope& scope,
+                                      const FileBlock** last = nullptr) {
         if (fileBlocks_.empty()) return std::nullopt;
         const Value* base = scope.Find(name);
         if (!base) return std::nullopt;
         static const ParamSource none;
         auto found = sources_.find(name);
         const ParamSource& ps = found == sources_.end() ? none : found->second;
+        static const ValueOrigin unknown;
+        auto origin = paramOrigins_.find(name);
+        const ValueOrigin& baseOrigin = origin == paramOrigins_.end() ? unknown : origin->second;
         bool reread = false;
         for (const auto& b : fileBlocks_) {
             if (!matches(b.pattern, src)) continue;
-            for (const auto& [n, piece] : b.assignments) reread = reread || ps.reads.contains(n);
+            for (const auto& [n, piece] : b.assignments) {
+                if (ps.reads.contains(n)) reread = true;
+                if ((ps.reads.contains(n) || n == address) && last) *last = &b;
+            }
         }
         TaskValue tv;
         bool any = false;
         if (reread) {
             const ValueType& type = paramTypes_.at(name);
+            const Stmt* decl = nullptr;
+            // The params before it, which a default its right sides read may
+            // read, as when the rule's params are filled (DSL-008).
+            Scope earlier;
+            for (const auto& s : def_->stmt->body->stmts) {
+                if (s.kind != Stmt::Kind::param) continue;
+                if (s.name == name) {
+                    decl = &s;
+                    break;
+                }
+                if (const Value* v = scope.Find(s.name)) earlier.Set(s.name, *v);
+                if (const auto* allowed = scope.Allowed(s.name)) earlier.SetAllowed(s.name, *allowed);
+            }
+            const ValueOrigin byDefault{"default", {}, def_->file, decl ? decl->pos : Pos{}, false};
             TaskValue fresh;
             fresh.pieces = ps.inherited;
             fresh.pieces.insert(fresh.pieces.end(), ps.preset.begin(), ps.preset.end());
-            if (ps.fallback) fresh.pieces.insert(fresh.pieces.begin(), Piece{"=", *ps.fallback, use_->file, {}, /*typed=*/true});
-            earlier_ = &scope;
+            if (ps.fallback) fresh.pieces.insert(fresh.pieces.begin(), Piece{"=", *ps.fallback, def_->file, {}, /*typed=*/true, byDefault});
+            earlier_ = &earlier;
             for (const Stmt* st : ps.block) {
                 Scope rs = readScope(*st->value, *use_, name, type, &src);
                 // An unset address that no file block sets for src gives no value.
                 if (std::string a = addressRead(*st->value, use_->scope); !a.empty() && !rs.Find(a)) continue;
-                fresh.pieces.push_back(Piece{st->op, eval(*st->value, rs, use_->file), use_->file, st->value->pos});
+                fresh.pieces.push_back(Piece{st->op, eval(*st->value, rs, use_->file), use_->file, st->value->pos, false,
+                                             ValueOrigin{"use_block", {}, use_->file, st->pos, false}});
             }
             earlier_ = nullptr;
             // += of a value only a file block sets appends to the default.
             if (ps.defaulted && !fresh.pieces.empty() && fresh.pieces.front().op == "+=") {
-                fresh.pieces.insert(fresh.pieces.begin(), Piece{"=", *base, use_->file, {}, /*typed=*/true});
+                fresh.pieces.insert(fresh.pieces.begin(), Piece{"=", *base, def_->file, {}, /*typed=*/true, byDefault});
             }
-            if (fresh.pieces.empty()) fresh.pieces.push_back(Piece{"=", *base, use_->file, {}, /*typed=*/true});
-            tv.pieces.push_back(Piece{"=", combine(address, fresh, type), t_.file, {}, /*typed=*/true});
+            if (fresh.pieces.empty()) fresh.pieces.push_back(Piece{"=", *base, use_->file, {}, /*typed=*/true, baseOrigin});
+            tv.pieces.push_back(Piece{"=", combine(address, fresh, type), t_.file, {}, /*typed=*/true, originOf(fresh)});
             any = true;
         } else {
-            tv.pieces.push_back(Piece{"=", *base, t_.file, {}, /*typed=*/true});
+            tv.pieces.push_back(Piece{"=", *base, t_.file, {}, /*typed=*/true, baseOrigin});
         }
         // The file blocks that set its own address, unless its use block
         // read that address and so has them already.
@@ -659,45 +697,44 @@ private:
         return combine(address, tv, paramTypes_.at(name));
     }
 
-    // For jolt inspect (ENGINE-009): each source a file block matches, with
-    // the per_file params whose value for it differs from the task-wide one
-    // (the value of the first rule that declares it), and the last file
-    // block that changed each.
-    void perFileValues(const std::map<std::string, std::pair<ValueType, std::string>>& types) {
-        if (fileBlocks_.empty()) return;
-        std::map<std::string, const Value*> taskWide;
-        for (const auto& r : out_.rule_params) {
-            for (const auto& p : r.params) taskWide.emplace(p.name, &p.value);  // by address
-        }
+    // For jolt inspect (ENGINE-009): each source the task's rules received
+    // that a file block matches, with the per_file params whose value for it
+    // differs from the task-wide one, and the last file block that changed
+    // each. The values are found as the rule's jobs get them (perFileValue),
+    // with the state the rule ran with; a param that several rules declare
+    // is listed with the first one whose value differs.
+    void perFileValues() {
+        if (fileBlocks_.empty() || ranRules_.empty()) return;
         std::set<std::string> seen;
-        {
-            // The sources the task's rules received (DSL-012).
-            for (const auto& src : received_) {
-                if (src.kind != Value::Kind::path || !seen.insert(src.String()).second) continue;
-                PerFileValues pf{src, {}};
-                for (const auto& name : perFile_) {
-                    auto base = taskWide.find(name);
-                    auto type = types.find(name);
-                    if (base == taskWide.end() || type == types.end()) continue;
-                    TaskValue tv;
-                    tv.pieces.push_back(Piece{"=", *base->second, t_.file, {}, /*typed=*/true, {}});
+        for (const auto& src : received_) {
+            if (src.kind != Value::Kind::path || !seen.insert(src.String()).second) continue;
+            std::map<std::string, PerFileValue> differ;  // by address
+            for (auto& ran : ranRules_) {
+                const RuleDef* running = std::exchange(def_, &ran.def);
+                enter(ran);
+                for (const auto& [p, address] : ran.perFileHere) {
+                    if (differ.contains(address)) continue;
                     const FileBlock* last = nullptr;
-                    for (const auto& b : fileBlocks_) {
-                        if (!matches(b.pattern, src)) continue;
-                        for (const auto& [n, piece] : b.assignments) {
-                            if (n != name) continue;
-                            tv.pieces.push_back(piece);
-                            last = &b;
-                        }
-                    }
-                    if (!last) continue;
-                    Value v = combine(name, tv, type->second.first);
-                    if (v == *base->second) continue;
-                    pf.params.push_back(PerFileValue{name, std::move(v), last->file, last->pos});
+                    auto v = perFileValue(p, address, src, ran.scope, &last);
+                    if (!v || !last || *v == *ran.scope.Find(p)) continue;
+                    differ.emplace(address, PerFileValue{address, std::move(*v), last->file, last->pos});
                 }
-                if (!pf.params.empty()) out_.per_file.push_back(std::move(pf));
+                enter(ran);  // swaps back
+                def_ = running;
             }
+            PerFileValues pf{src, {}};
+            for (auto& [address, v] : differ) pf.params.push_back(std::move(v));
+            if (!pf.params.empty()) out_.per_file.push_back(std::move(pf));
         }
+    }
+
+    // Swaps the state of the rule running now with a rule's that ran.
+    void enter(RanRule& ran) {
+        std::swap(use_, ran.use);
+        std::swap(sources_, ran.sources);
+        std::swap(paramTypes_, ran.paramTypes);
+        std::swap(paramOrigins_, ran.origins);
+        std::swap(values_, ran.values);
     }
 
     static ValueOrigin originAt(ValueOrigin o, const std::string& file, Pos pos) {
@@ -1071,6 +1108,7 @@ private:
         use_ = &u;
         def_ = &*def;
         sources_.clear();
+        paramOrigins_.clear();
         const std::set<std::string> params = paramNames(*def);
         std::map<std::string, ValueType> types;  // of its params, by short name
         RuleRun run{*def, {}, {}, {}, {}};
@@ -1157,6 +1195,16 @@ private:
                 auto& src = sources_[name];
                 src.block.push_back(&s);
                 for (const auto& n : taskScopeReads(*s.value, u.scope)) src.reads.insert(n);
+                // Also an address a rule declares and the task doesn't set,
+                // read inside an expression, which a file block may set for
+                // some sources, as readScope reads it (DSL-012, DSL-008).
+                {
+                    std::vector<std::pair<std::string, Pos>> reads;
+                    wholeDottedNames(*s.value, reads);
+                    for (const auto& [d, pos] : reads) {
+                        if (declaredAddresses_.contains(d) && taskScopeName(d, u.scope)) src.reads.insert(d);
+                    }
+                }
                 // An address the task never sets gives no value, so the
                 // param keeps what it inherited, or its default; a file
                 // block may still set it for some sources (DSL-008, DSL-012).
@@ -1217,6 +1265,7 @@ private:
             }
             if (s.name == "sources" && v.kind == Value::Kind::list) received_.insert(received_.end(), v.items.begin(), v.items.end());
             // By its task-scope address (ENGINE-009, DSL-008).
+            paramOrigins_[s.name] = origin;
             inspected.params.push_back(RuleParamValue{address, v, std::move(origin)});
             scope.Set(s.name, std::move(v));
             if (s.allowed) scope.SetAllowed(s.name, eval(*s.allowed, Scope(), def->file, ValueType::ListOf(type)).items);
@@ -1228,6 +1277,9 @@ private:
             }
         }
         out_.rule_params.push_back(std::move(inspected));
+        if (!fileBlocks_.empty() && !perFileHere_.empty()) {
+            ranRules_.push_back(RanRule{use_, *def_, sources_, paramTypes_, paramOrigins_, values_, perFileHere_, scope});
+        }
         scope.Set("out", Value::Placeholder("out"));
         scope.Set("cpus", Value::Placeholder("cpus"));
         scope.Set("deps", deps_);

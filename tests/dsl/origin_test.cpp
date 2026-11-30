@@ -26,6 +26,11 @@ const char* rulesText = R"(rule r {
 rule r.p {
   provides flags += ["provided"]
 }
+
+rule tidy.run {
+  param sources: list<path> = []
+  param defines: list<string> = [] per_file
+}
 )";
 
 class Recipes {
@@ -269,4 +274,50 @@ TEST(ENGINE009, PerFileValuesOnlyWhereTheyDiffer) {
     EXPECT_EQ(e.per_file[1].params[0].value, Value::List({Value::String("Y"), Value::String("Z")}));
     EXPECT_EQ(e.per_file[1].params[0].file, "lib/jolt.build");
     EXPECT_EQ(e.per_file[1].params[0].pos.line, 8);
+}
+
+// A per_file param whose use block reads a task-scope value gets that
+// value's per-file values (DSL-012, DSL-008), and inspect lists them as the
+// jobs get them, with the file block that changed them.
+TEST(ENGINE009, PerFileValuesThatReachAParamThroughItsUseBlockAreListed) {
+    Recipes rs;
+    rs.add("lib/jolt.build",
+           "task lib {\n  use rule.r\n  r.sources = [\"a.c\", \"b.c\"]\n  r.defs = [\"X\"]\n  use rule.tidy.run {\n    sources = r.sources\n"
+           "    defines = r.defs\n  }\n  file \"b.c\" {\n    r.defs += [\"Y\"]\n  }\n}\n",
+           FileKind::build);
+    auto e = rs.evaluate("lib");
+    const auto* defines = param(e, "tidy.run", "tidy.defines");
+    ASSERT_TRUE(defines);
+    EXPECT_EQ(defines->value, Value::List({Value::String("X")}));
+    EXPECT_EQ(defines->origin.kind, "use_block");
+    EXPECT_EQ(defines->origin.pos.line, 7);
+    // a.c: no file block matches it.
+    ASSERT_EQ(e.per_file.size(), 1u);
+    EXPECT_EQ(e.per_file[0].source, Value::Path("lib/b.c"));
+    ASSERT_EQ(e.per_file[0].params.size(), 2u);
+    EXPECT_EQ(e.per_file[0].params[0].name, "r.defs");
+    EXPECT_EQ(e.per_file[0].params[0].value, Value::List({Value::String("X"), Value::String("Y")}));
+    const auto& tidy = e.per_file[0].params[1];
+    EXPECT_EQ(tidy.name, "tidy.defines");
+    EXPECT_EQ(tidy.value, Value::List({Value::String("X"), Value::String("Y")}));
+    // Where it changed: the file block that set the value its use block reads.
+    EXPECT_EQ(tidy.file, "lib/jolt.build");
+    EXPECT_EQ(tidy.pos.line, 9);
+}
+
+// A per_file param changed both by a file block that sets the value its use
+// block reads and by one that sets its own address names the later one.
+TEST(ENGINE009, APerFileValueThroughAUseBlockNamesTheLastFileBlockThatChangedIt) {
+    Recipes rs;
+    rs.add("lib/jolt.build",
+           "task lib {\n  use rule.r\n  r.sources = [\"a.c\"]\n  use rule.tidy.run {\n    sources = r.sources\n    defines = r.defs + [\"T\"]\n  }\n"
+           "  file \"*.c\" {\n    r.defs += [\"A\"]\n  }\n  file \"a.c\" {\n    tidy.defines += [\"B\"]\n  }\n}\n",
+           FileKind::build);
+    auto e = rs.evaluate("lib");
+    ASSERT_EQ(e.per_file.size(), 1u);
+    ASSERT_EQ(e.per_file[0].params.size(), 2u);
+    const auto& tidy = e.per_file[0].params[1];
+    EXPECT_EQ(tidy.name, "tidy.defines");
+    EXPECT_EQ(tidy.value, Value::List({Value::String("A"), Value::String("T"), Value::String("B")}));
+    EXPECT_EQ(tidy.pos.line, 11);
 }

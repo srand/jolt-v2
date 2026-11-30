@@ -42,7 +42,6 @@ const std::vector<FieldDecl> mesonFields = {
     field("shared", boolean()),
     field("libs", ValueType::ListOf(str())),
     field("programs", ValueType::ListOf(str())),
-    // Host programs that the project's custom targets and generators may run (DSL-015).
     // The install trees of its dependencies, for dependency(..., method : 'cmake').
     field("prefix_path", ValueType::ListOf(path())),
 };
