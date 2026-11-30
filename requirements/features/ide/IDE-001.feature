@@ -63,3 +63,27 @@ Feature: Help developers write recipes in VS Code with a language server
     Given jolt.workspace defines the configurations "linux-amd64-gcc" and "cortex-m4-gcc"
     When the user types "  use config." in a task block
     Then the completions are "linux-amd64-gcc" and "cortex-m4-gcc", and none of them is a configuration attribute
+
+  @IDE-001-S11
+  Scenario: The fields of a result are completed
+    Given rule gen.pp provides sources and headers, and the task "t" has pp = use rule.gen.pp
+    When the user types "  use rule.cxx.library { sources = pp." on a later line of "t"
+    Then the completions are "sources" and "headers"
+
+  @IDE-001-S12
+  Scenario: Short param names and inherit are completed in a use block
+    Given rule tidy.run declares the params sources and defines
+    When the user types "    " at the start of a line inside "use rule.tidy.run { ... }"
+    Then the completions include "sources", "defines" and "inherit"
+
+  @IDE-001-S13
+  Scenario: Family addresses are completed on the right side of a use block
+    Given the task "net" uses rule.cxx.library, which declares sources and defines
+    When the user types "    defines = cxx." inside "use rule.tidy.run { ... }" in "net"
+    Then the completions include "sources" and "defines"
+
+  @IDE-001-S14
+  Scenario: Hover on a result shows its rule and fields
+    Given rule gen.pp provides sources and headers, and the task "t" has pp = use rule.gen.pp
+    When the user hovers over "pp" in "pp.sources"
+    Then the hover names rule.gen.pp and the fields "sources" and "headers"

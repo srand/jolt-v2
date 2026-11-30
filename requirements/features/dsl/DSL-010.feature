@@ -72,3 +72,9 @@ Feature: Reuse sets of tasks with classes and components
     And line 6 of "net/jolt.build" is "    debug = true" in the component's task net { ... } block
     When the workspace is evaluated
     Then evaluation fails with an error naming "debug" and "net/jolt.build" line 6
+
+  @DSL-010-S10
+  Scenario: A class use has no result
+    Given line 2 of "libs/jolt.build" is "  x = use class.library" in component "net"
+    When the user runs "jolt build net"
+    Then evaluation fails with an error naming "libs/jolt.build" line 2 and saying that a class use has no result

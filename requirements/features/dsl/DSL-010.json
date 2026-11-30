@@ -17,7 +17,8 @@
     "A component can add to (+=) or set (=) the values that the rules of a generated task read with task <generated name> { ... }, but can't remove a generated task. A task's own params are bound only by requests and requires entries (DSL-004, DSL-007): assigning one of them in such a block is an evaluation error naming it and the location.",
     "A class reads only the component's values and its own use block, never another class's generated tasks; the order of use class lines doesn't change the result.",
     "Assigning a component value that no class declares is an error, and two classes declaring the same param with different types is an error naming both classes.",
-    "A class may use other classes; a cycle between classes is an evaluation error naming the classes in the cycle."
+    "A class may use other classes; a cycle between classes is an evaluation error naming the classes in the cycle.",
+    "A use class.<name> line gives no result and a component or class body has no inherit: x = use ... and inherit in a component's or class's body (outside its task blocks) are evaluation errors naming the location and saying that a class use has no result, or that inherit belongs in a rule's use block (DSL-008)."
   ],
   "invariants": [],
   "scenarios": [
@@ -29,7 +30,8 @@
     "DSL-010-S06",
     "DSL-010-S07",
     "DSL-010-S08",
-    "DSL-010-S09"
+    "DSL-010-S09",
+    "DSL-010-S10"
   ],
   "contracts": [],
   "decisions": [
