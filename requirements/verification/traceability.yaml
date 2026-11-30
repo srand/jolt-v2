@@ -685,6 +685,12 @@ requirements:
         ref: tests/acceptance/resources_test.cpp#JobserverTest.ENGINE005_S25
       - kind: unit
         ref: tests/engine/cpus_test.cpp#ENGINE005.S24
+      - kind: acceptance
+        ref: tests/acceptance/index_test.cpp#WorkspaceIndexTest.ENGINE005_S27_IndexingHashesWithAtMostTheBuildsJThreads
+      - kind: acceptance
+        ref: tests/acceptance/index_test.cpp#WorkspaceIndexTest.ENGINE005_S28_IndexingProceedsOnOneThreadWhenNoCpuIsFree
+      - kind: unit
+        ref: tests/ident/index_test.cpp#IndexTest.ENGINE005
       - kind: unit
         ref: tests/engine/cpus_test.cpp#CpusTest.ENGINE005_S25
       - kind: unit
@@ -1189,7 +1195,11 @@ requirements:
   # are in none of its influences.
   - id: DIST-001
     implementation:
-      - src/ident/hash.cpp
+      - src/ident/index.hpp
+      - src/ident/index.cpp
+      - src/engine/discover.hpp
+      - src/engine/discover.cpp
+      - src/dist/tree.cpp
       - src/engine/execute.cpp
       - src/cache/shared_store.cpp
       - src/dist/wire.hpp
@@ -1218,8 +1228,18 @@ requirements:
         ref: tests/acceptance/remote_test.cpp#RemoteTest.DIST001
       - kind: acceptance
         ref: tests/acceptance/cluster_test.cpp#ClusterTest.DIST001
+      - kind: acceptance
+        ref: tests/acceptance/index_test.cpp#WorkspaceIndexTest.DIST001_S22_EachCheckoutKeepsItsOwnIndexOfHashes
+      - kind: acceptance
+        ref: tests/acceptance/index_test.cpp#WorkspaceIndexTest.DIST001_S23_ADeletedFileLeavesTheIndex
+      - kind: acceptance
+        ref: tests/acceptance/index_test.cpp#WorkspaceIndexTest.DIST001_S24_AWorkspaceFileChangedDuringTheBuildFailsTheJobThatReadsIt
+      - kind: acceptance
+        ref: tests/acceptance/index_test.cpp#WorkspaceIndexTest.DIST001_S25_ToolchainFilesAreHashedAgainOnlyWhenTheyChange
       - kind: unit
-        ref: tests/ident/index_test.cpp#DigestIndexTest.DIST001
+        ref: tests/ident/index_test.cpp#IndexTest.DIST001
+      - kind: unit
+        ref: tests/ident/index_test.cpp#IndexFormat.DIST001
       - kind: integration
         ref: tests/cache/shared_store_test.cpp#DIST001
       - kind: contract

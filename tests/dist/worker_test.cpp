@@ -437,7 +437,7 @@ protected:
         auto r = exec.Run(req);
         EXPECT_FALSE(r.error) << *r.error;
         EXPECT_TRUE(r.influences);
-        jolt::ident::DigestIndex index(base / "client-index");
+        jolt::ident::WorkspaceIndex index(ws, base / "client-index");
         auto t = InputTree(inputs, ws, index);
         EXPECT_TRUE(std::holds_alternative<MerkleTree>(t));
         MerkleTree tree = std::get<MerkleTree>(t);

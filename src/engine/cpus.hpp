@@ -119,6 +119,9 @@ public:
     // back the build's others until it has its CPUs; several such jobs get
     // them in the order they started to wait, as the machine's limit does.
     BuildCpuGrant Acquire(int n, std::chrono::seconds starvation = std::chrono::seconds(60));
+    // Takes one CPU of the build's limit if one is free and no job is held
+    // back waiting for its CPUs, without waiting (ENGINE-005 rule 14).
+    std::optional<BuildCpuGrant> TryAcquire();
 
 private:
     friend class BuildCpuGrant;
@@ -209,6 +212,10 @@ public:
     // has its CPUs (ENGINE-005). Also waits while available memory is below
     // the threshold.
     CpuGrant Acquire(int n, std::chrono::seconds starvation = std::chrono::seconds(60));
+    // Takes one CPU if one is free and no job is held back waiting for its
+    // CPUs, without waiting, whatever the available memory: for a thread
+    // that hashes files for the workspace index (ENGINE-005 rule 14).
+    std::optional<CpuGrant> TryAcquire();
 
 private:
     std::filesystem::path dir_;

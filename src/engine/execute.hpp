@@ -186,7 +186,9 @@ public:
     Executor(std::filesystem::path root, cache::LocalCache& cache, CpuSlots& cpus, HostLookup hosts,
              std::function<void(const std::string&)> print, std::function<void(const std::string&)> debug = {})
         : root_(std::move(root)), cache_(cache), cpus_(cpus), hosts_(std::move(hosts)), print_(std::move(print)), debug_(std::move(debug)),
-          index_(cache.Dir() / "index") {}
+          index_(root_, ident::IndexFileOf(cache.Dir(), root_)) {
+        index_.SetDebug(debug_);
+    }
     // Keeps the hashes of the files it read for the next build (DIST-001),
     // unless told not to, as jolt inspect, which changes nothing in the
     // local cache's directory (ENGINE-009).
@@ -253,9 +255,14 @@ public:
     }
     const ident::NixEnvironment* NixEnvironment() const { return nix_.get(); }
 
-    // The hashes of workspace files, for the input trees of jobs sent to the
-    // cluster (DIST-001, DIST-003).
-    ident::DigestIndex& Index() { return index_; }
+    // The workspace index (DIST-001, ADR-0019): the walk of recipe
+    // discovery lists the workspace into it, and fingerprints and the input
+    // trees of jobs sent to the cluster read it (DIST-003).
+    ident::WorkspaceIndex& Index() { return index_; }
+    // Completes the index once the walk is done: its hashing threads take
+    // CPUs of the machine's limit and the build's -j without waiting for
+    // them, and give them back before it returns (ENGINE-005 rule 14).
+    ident::IndexStats CompleteIndex();
 
     // Runs or looks up a job; one of an included workspace's tasks with its
     // paths relative to that workspace's root (Relocate, DSL-022).
@@ -274,7 +281,7 @@ public:
     // DIST-001). An error names the definition's location.
     std::variant<std::vector<std::string>, std::string> HostDirs(const std::string& workspace, const std::string& name, const dsl::Config& c);
 
-    // Files hashed in this build, not found in the digest index.
+    // Files hashed in this invocation, not found in the workspace index.
     std::size_t FilesHashed() const { return index_.Hashed(); }
 
     // Finds and identifies a configuration's toolchain now, as its jobs
@@ -316,7 +323,7 @@ private:
     HostLookup hosts_;
     std::function<void(const std::string&)> print_;
     std::function<void(const std::string&)> debug_;  // the debug level's lines (ENGINE-006)
-    ident::DigestIndex index_;  // the hashes of input, header, host program and library files
+    ident::WorkspaceIndex index_;  // the hashes of input, header, host program and library files
     bool save_index_ = true;
     download::Options http_;
     std::shared_ptr<const Machine> machine_;  // SANDBOX-005, SANDBOX-006, SANDBOX-007

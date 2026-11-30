@@ -1,0 +1,774 @@
+#include "ident/index.hpp"
+
+#include <gopp/runtime.hpp>
+
+#include <algorithm>
+#include <chrono>
+#include <cstring>
+#include <format>
+#include <unordered_map>
+
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+namespace jolt::ident {
+
+namespace fs = std::filesystem;
+
+bool IndexOrder(std::string_view a, std::string_view b) {
+    std::size_t n = std::min(a.size(), b.size());
+    for (std::size_t k = 0; k < n; ++k) {
+        unsigned char x = static_cast<unsigned char>(a[k]), y = static_cast<unsigned char>(b[k]);
+        if (x == y) continue;
+        // '/' ends an element: it sorts before every other byte.
+        if (x == '/') return true;
+        if (y == '/') return false;
+        return x < y;
+    }
+    return a.size() < b.size();
+}
+
+namespace {
+
+// ---- the file format
+
+constexpr std::string_view magic = "JOLTIDX\n";
+constexpr std::uint8_t flagExecutable = 1, flagUnverified = 2, flagUnreadable = 4;
+
+void putU32(std::string& out, std::uint32_t v) {
+    char b[4];
+    for (int k = 0; k < 4; ++k) b[k] = static_cast<char>((v >> (8 * k)) & 0xff);
+    out.append(b, 4);
+}
+
+void putU64(std::string& out, std::uint64_t v) {
+    char b[8];
+    for (int k = 0; k < 8; ++k) b[k] = static_cast<char>((v >> (8 * k)) & 0xff);
+    out.append(b, 8);
+}
+
+void putEntry(std::string& out, const IndexEntry& e) {
+    putU32(out, static_cast<std::uint32_t>(e.path.size()));
+    out += e.path;
+    out += static_cast<char>(e.type);
+    out += static_cast<char>((e.executable ? flagExecutable : 0) | (e.unverified ? flagUnverified : 0) | (e.unreadable ? flagUnreadable : 0));
+    putU64(out, e.size);
+    putU64(out, static_cast<std::uint64_t>(e.mtime_ns));
+    if (e.type == IndexType::symlink) {
+        putU32(out, static_cast<std::uint32_t>(e.target.size()));
+        out += e.target;
+    } else {
+        out.append(reinterpret_cast<const char*>(e.digest.data()), e.digest.size());
+    }
+}
+
+class Reader {
+public:
+    explicit Reader(std::string_view b) : b_(b) {}
+    bool Bytes(std::size_t n, std::string_view& out) {
+        if (b_.size() - at_ < n) return false;
+        out = b_.substr(at_, n);
+        at_ += n;
+        return true;
+    }
+    bool U8(std::uint8_t& v) {
+        std::string_view s;
+        if (!Bytes(1, s)) return false;
+        v = static_cast<std::uint8_t>(s[0]);
+        return true;
+    }
+    bool U32(std::uint32_t& v) {
+        std::string_view s;
+        if (!Bytes(4, s)) return false;
+        v = 0;
+        for (int k = 0; k < 4; ++k) v |= static_cast<std::uint32_t>(static_cast<unsigned char>(s[k])) << (8 * k);
+        return true;
+    }
+    bool U64(std::uint64_t& v) {
+        std::string_view s;
+        if (!Bytes(8, s)) return false;
+        v = 0;
+        for (int k = 0; k < 8; ++k) v |= static_cast<std::uint64_t>(static_cast<unsigned char>(s[k])) << (8 * k);
+        return true;
+    }
+    std::size_t Left() const { return b_.size() - at_; }
+
+private:
+    std::string_view b_;
+    std::size_t at_ = 0;
+};
+
+// A workspace path: relative, '/'-separated, without empty, "." or ".."
+// elements.
+bool validRelative(std::string_view p) {
+    if (p.empty() || p.front() == '/' || p.back() == '/') return false;
+    std::size_t at = 0;
+    while (at <= p.size()) {
+        std::size_t slash = p.find('/', at);
+        std::string_view el = p.substr(at, slash == std::string_view::npos ? std::string_view::npos : slash - at);
+        if (el.empty() || el == "." || el == "..") return false;
+        if (slash == std::string_view::npos) break;
+        at = slash + 1;
+    }
+    return p.find('\0') == std::string_view::npos;
+}
+
+bool readEntry(Reader& r, bool outside, IndexEntry& e) {
+    std::uint32_t len;
+    std::string_view s;
+    if (!r.U32(len) || !r.Bytes(len, s)) return false;
+    e.path.assign(s);
+    if (outside ? (e.path.empty() || e.path.front() != '/' || e.path.find('\0') != std::string::npos) : !validRelative(e.path)) return false;
+    std::uint8_t type, flags;
+    if (!r.U8(type) || !r.U8(flags)) return false;
+    if (type < 1 || type > 3 || (flags & ~(flagExecutable | flagUnverified | flagUnreadable))) return false;
+    e.type = static_cast<IndexType>(type);
+    e.executable = flags & flagExecutable;
+    e.unverified = flags & flagUnverified;
+    e.unreadable = flags & flagUnreadable;
+    std::uint64_t mtime;
+    if (!r.U64(e.size) || !r.U64(mtime)) return false;
+    e.mtime_ns = static_cast<std::int64_t>(mtime);
+    if (e.type == IndexType::symlink) {
+        if (!r.U32(len) || !r.Bytes(len, s)) return false;
+        e.target.assign(s);
+    } else {
+        if (!r.Bytes(32, s)) return false;
+        std::memcpy(e.digest.data(), s.data(), 32);
+    }
+    return true;
+}
+
+bool readSection(Reader& r, bool outside, std::vector<IndexEntry>& out) {
+    std::uint64_t n;
+    if (!r.U64(n)) return false;
+    // An entry takes at least 4 + 1 + 1 + 8 + 8 + 4 bytes.
+    if (n > r.Left() / 26) return false;
+    out.resize(static_cast<std::size_t>(n));
+    for (std::size_t k = 0; k < out.size(); ++k) {
+        if (!readEntry(r, outside, out[k])) return false;
+        if (k > 0 && !IndexOrder(out[k - 1].path, out[k].path)) return false;  // sorted, each path once
+    }
+    return true;
+}
+
+// ---- hashing
+
+std::int64_t nowNs() {
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+}
+
+std::int64_t mtimeOf(const struct stat& st) {
+#if defined(__APPLE__)
+    return static_cast<std::int64_t>(st.st_mtimespec.tv_sec) * 1000000000 + st.st_mtimespec.tv_nsec;
+#else
+    return static_cast<std::int64_t>(st.st_mtim.tv_sec) * 1000000000 + st.st_mtim.tv_nsec;
+#endif
+}
+
+constexpr std::int64_t racyNs = 2'000'000'000;
+
+// Hashes the regular file at path, which the walk found with e's size and
+// modification time, into e: its digest, or unreadable; unverified if it
+// was modified less than 2 s before it was hashed or isn't as the walk
+// found it. A link is followed only if follow is true.
+void hashInto(const std::string& path, IndexEntry& e, bool follow = false) {
+    e.unreadable = false;
+    e.unverified = false;
+    e.digest = Digest{};
+    std::int64_t before = nowNs();
+    bool ok = gopp::runtime::blocking([&] {
+        int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC | (follow ? 0 : O_NOFOLLOW));
+        if (fd < 0) return false;
+        Hasher h;
+        thread_local std::vector<char> buf(1 << 18);
+        bool good = true;
+        for (;;) {
+            ssize_t n = ::read(fd, buf.data(), buf.size());
+            if (n < 0 && errno == EINTR) continue;
+            if (n < 0) {
+                good = false;
+                break;
+            }
+            if (n == 0) break;
+            h.Update(std::string_view(buf.data(), static_cast<std::size_t>(n)));
+        }
+        struct stat st;
+        if (good && (::fstat(fd, &st) != 0 || static_cast<std::uint64_t>(st.st_size) != e.size || mtimeOf(st) != e.mtime_ns)) e.unverified = true;
+        ::close(fd);
+        if (good) e.digest = h.Final();
+        return good;
+    });
+    if (!ok) {
+        e.unreadable = true;
+        e.unverified = true;
+        return;
+    }
+    if (e.mtime_ns >= before - racyNs) e.unverified = true;
+}
+
+// ---- the Merkle tree, in contracts/cache.proto's TreeObject encoding as
+// dist::Tree::Encode writes it: fields in number order, defaults omitted.
+
+void putVarint(std::string& out, std::uint64_t v) {
+    while (v >= 0x80) {
+        out += static_cast<char>((v & 0x7f) | 0x80);
+        v >>= 7;
+    }
+    out += static_cast<char>(v);
+}
+
+std::size_t varintSize(std::uint64_t v) {
+    std::size_t n = 1;
+    while (v >= 0x80) {
+        v >>= 7;
+        ++n;
+    }
+    return n;
+}
+
+// Appends one TreeObject.entries element.
+void putTreeEntry(std::string& out, std::string_view name, int kind, const Digest* digest, std::uint64_t size, std::uint64_t objects,
+                  std::string_view target) {
+    std::size_t len = 1 + varintSize(name.size()) + name.size() + 2;  // name, kind
+    if (digest) len += 2 + 32;
+    if (size) len += 1 + varintSize(size);
+    if (objects) len += 1 + varintSize(objects);
+    if (!target.empty()) len += 1 + varintSize(target.size()) + target.size();
+    out += '\x0a';
+    putVarint(out, len);
+    out += '\x0a';
+    putVarint(out, name.size());
+    out += name;
+    out += '\x10';
+    out += static_cast<char>(kind);
+    if (digest) {
+        out += '\x1a';
+        out += '\x20';
+        out.append(reinterpret_cast<const char*>(digest->data()), 32);
+    }
+    if (size) {
+        out += '\x20';
+        putVarint(out, size);
+    }
+    if (objects) {
+        out += '\x28';
+        putVarint(out, objects);
+    }
+    if (!target.empty()) {
+        out += '\x32';
+        putVarint(out, target.size());
+        out += target;
+    }
+}
+
+std::string_view nameOf(std::string_view path) {
+    auto slash = path.rfind('/');
+    return slash == std::string_view::npos ? path : path.substr(slash + 1);
+}
+
+std::string_view parentOf(std::string_view path) {
+    auto slash = path.rfind('/');
+    return slash == std::string_view::npos ? std::string_view() : path.substr(0, slash);
+}
+
+// Computes each directory's digest and size into snap, which is sorted in
+// IndexOrder with every directory before its entries, and returns the
+// root's digest.
+Digest merkle(std::vector<IndexEntry>& snap) {
+    struct Frame {
+        std::size_t index;  // of the directory's entry; npos for the root
+        std::string buf;
+        std::uint64_t size = 0;
+        std::uint64_t objects = 1;
+    };
+    constexpr std::size_t npos = static_cast<std::size_t>(-1);
+    std::vector<Frame> stack;
+    stack.push_back(Frame{npos, {}, 0, 1});
+    auto finish = [&]() -> Digest {
+        Frame f = std::move(stack.back());
+        stack.pop_back();
+        Digest d = HashBytes(f.buf);
+        if (f.index != npos) {
+            IndexEntry& e = snap[f.index];
+            e.digest = d;
+            e.size = f.size;
+            Frame& parent = stack.back();
+            putTreeEntry(parent.buf, nameOf(e.path), 3, &d, f.size, f.objects, {});
+            parent.size += f.size;
+            parent.objects += f.objects;
+        }
+        return d;
+    };
+    for (std::size_t k = 0; k < snap.size(); ++k) {
+        IndexEntry& e = snap[k];
+        std::string_view parent = parentOf(e.path);
+        while (stack.back().index != npos && snap[stack.back().index].path != parent) finish();
+        if (e.type == IndexType::directory) {
+            stack.push_back(Frame{k, {}, 0, 1});
+            continue;
+        }
+        Frame& f = stack.back();
+        if (e.type == IndexType::symlink) {
+            putTreeEntry(f.buf, nameOf(e.path), 4, nullptr, 0, 0, e.target);
+        } else {
+            putTreeEntry(f.buf, nameOf(e.path), e.executable ? 2 : 1, &e.digest, e.size, 1, {});
+            f.size += e.size;
+            f.objects += 1;
+        }
+    }
+    while (stack.size() > 1) finish();
+    return finish();
+}
+
+}  // namespace
+
+std::string EncodeIndex(const IndexContents& c) {
+    std::string out;
+    std::size_t guess = 64;
+    for (const auto* s : {&c.workspace, &c.outside}) {
+        for (const auto& e : *s) guess += 60 + e.path.size() + e.target.size();
+    }
+    out.reserve(guess);
+    out += magic;
+    putU32(out, IndexFormatVersion);
+    for (const auto* s : {&c.workspace, &c.outside}) {
+        putU64(out, s->size());
+        for (const auto& e : *s) putEntry(out, e);
+    }
+    Digest sum = HashBytes(out);
+    out.append(reinterpret_cast<const char*>(sum.data()), sum.size());
+    return out;
+}
+
+std::optional<IndexContents> DecodeIndex(std::string_view bytes) {
+    if (bytes.size() < magic.size() + 4 + 16 + 32) return std::nullopt;
+    std::string_view body = bytes.substr(0, bytes.size() - 32);
+    Digest sum = HashBytes(body);
+    if (std::memcmp(sum.data(), bytes.data() + body.size(), 32) != 0) return std::nullopt;
+    Reader r(body);
+    std::string_view m;
+    std::uint32_t version;
+    if (!r.Bytes(magic.size(), m) || m != magic || !r.U32(version) || version != IndexFormatVersion) return std::nullopt;
+    IndexContents c;
+    if (!readSection(r, false, c.workspace) || !readSection(r, true, c.outside) || r.Left() != 0) return std::nullopt;
+    return c;
+}
+
+std::optional<IndexContents> ReadIndexFile(const fs::path& file) {
+    int fd = ::open(file.c_str(), O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return std::nullopt;
+    struct stat st;
+    std::string bytes;
+    bool ok = ::fstat(fd, &st) == 0;
+    if (ok) {
+        bytes.resize(static_cast<std::size_t>(st.st_size));
+        std::size_t got = 0;
+        while (got < bytes.size()) {
+            ssize_t n = ::read(fd, bytes.data() + got, bytes.size() - got);
+            if (n < 0 && errno == EINTR) continue;
+            if (n <= 0) break;
+            got += static_cast<std::size_t>(n);
+        }
+        ok = got == bytes.size();
+    }
+    ::close(fd);
+    if (!ok) return std::nullopt;
+    return DecodeIndex(bytes);
+}
+
+fs::path IndexFileOf(const fs::path& cache_dir, const fs::path& root) {
+    std::error_code ec;
+    fs::path abs = fs::absolute(root, ec);
+    if (ec) abs = root;
+    return cache_dir / "indexes" / Hex(HashBytes(abs.lexically_normal().string()));
+}
+
+WorkspaceIndex::WorkspaceIndex(fs::path root, fs::path file) : file_(std::move(file)) {
+    std::error_code ec;
+    root_ = fs::absolute(root, ec).lexically_normal();
+    if (ec) root_ = root.lexically_normal();
+    std::string r = root_.string();
+    while (r.size() > 1 && r.back() == '/') r.pop_back();
+    root_ = r;
+    root_prefix_ = r == "/" ? r : r + "/";
+}
+
+void WorkspaceIndex::load() {
+    if (loaded_) return;
+    loaded_ = true;
+    // Decoding a large index is long: as a blocking call, which doesn't hold
+    // the fiber's processor (see Complete).
+    auto c = gopp::runtime::blocking([&] { return ReadIndexFile(file_); });
+    if (!c) return;
+    old_.workspace = std::move(c->workspace);
+    for (auto& e : c->outside) {
+        std::string key = e.path;
+        outside_.emplace(std::move(key), Outside{std::move(e), false});
+    }
+}
+
+void WorkspaceIndex::ExpectWalk() {
+    std::lock_guard lock(mu_);
+    walk_ = true;
+    completed_ = false;
+    walk_start_ = std::chrono::steady_clock::now();
+}
+
+void WorkspaceIndex::AddListing(std::optional<IndexEntry> dir, std::vector<IndexEntry> entries) {
+    std::sort(entries.begin(), entries.end(), [](const IndexEntry& a, const IndexEntry& b) { return IndexOrder(a.path, b.path); });
+    std::lock_guard lock(mu_);
+    listings_.emplace_back(std::move(dir), std::move(entries));
+}
+
+void WorkspaceIndex::WalkFailed() {
+    std::lock_guard lock(mu_);
+    walk_ok_ = false;
+}
+
+bool WorkspaceIndex::Completed() const {
+    std::lock_guard lock(mu_);
+    return completed_;
+}
+
+IndexStats WorkspaceIndex::Complete(IndexCpus* cpus) {
+    std::vector<std::pair<std::optional<IndexEntry>, std::vector<IndexEntry>>> ls;
+    {
+        std::lock_guard lock(mu_);
+        load();
+        ls = std::move(listings_);
+        listings_.clear();
+    }
+
+    // The work on the whole tree below, which takes long for a large
+    // workspace and takes no lock, runs as blocking calls of the fiber
+    // (gopp::runtime::blocking), so that it doesn't hold the fiber's
+    // processor.
+    std::vector<IndexEntry> snap;
+    std::vector<std::size_t> work;
+    gopp::runtime::blocking([&] {
+    // ---- the listings, in IndexOrder: each directory's entries after it.
+    struct Node {
+        std::vector<IndexEntry>* entries = nullptr;
+        std::vector<IndexEntry> extra;  // directories its listing doesn't hold: an included workspace's root
+        bool added = false;             // a directory without a listing, added to its parent
+    };
+    std::unordered_map<std::string, Node> nodes;
+    std::size_t total = 0;
+    for (auto& [dir, entries] : ls) {
+        total += entries.size() + 1;
+        Node& n = nodes[dir ? dir->path : std::string()];
+        if (!n.entries) n.entries = &entries;
+        else for (auto& e : entries) n.extra.push_back(std::move(e));
+    }
+    auto byPath = [](const IndexEntry& a, const IndexEntry& b) { return IndexOrder(a.path, b.path); };
+    auto addChild = [&](auto& self, IndexEntry e) -> void {
+        std::string parent(parentOf(e.path));
+        Node& n = nodes[parent];
+        if (n.entries && std::binary_search(n.entries->begin(), n.entries->end(), e, byPath)) return;
+        for (const auto& x : n.extra) {
+            if (x.path == e.path) return;
+        }
+        n.extra.push_back(std::move(e));
+        if (!parent.empty() && !n.entries && !n.added) {
+            n.added = true;
+            IndexEntry d;
+            d.path = parent;
+            d.type = IndexType::directory;
+            self(self, std::move(d));
+        }
+    };
+    for (auto& [dir, entries] : ls) {
+        if (dir) addChild(addChild, *dir);
+    }
+    for (auto& [path, n] : nodes) std::sort(n.extra.begin(), n.extra.end(), byPath);
+    snap.reserve(total);
+    auto emit = [&](auto& self, const std::string& key) -> void {
+        auto it = nodes.find(key);
+        if (it == nodes.end()) return;
+        Node& n = it->second;
+        static std::vector<IndexEntry> none;
+        std::vector<IndexEntry>& a = n.entries ? *n.entries : none;
+        std::vector<IndexEntry>& b = n.extra;
+        std::size_t i = 0, j = 0;
+        while (i < a.size() || j < b.size()) {
+            IndexEntry* c;
+            if (j == b.size() || (i < a.size() && !IndexOrder(b[j].path, a[i].path))) {
+                if (j < b.size() && a[i].path == b[j].path) ++j;  // listed twice
+                c = &a[i++];
+            } else {
+                c = &b[j++];
+            }
+            bool dir = c->type == IndexType::directory;
+            std::string path = dir ? c->path : std::string();
+            snap.push_back(std::move(*c));
+            if (dir) self(self, path);
+        }
+    };
+    emit(emit, "");
+    ls.clear();
+    nodes.clear();
+
+    // ---- merged with the loaded entries: a file keeps its digest if its
+    // size and modification time are those it was hashed with, and it
+    // wasn't modified within 2 s before (DIST-001).
+    {
+        const auto& old = old_.workspace;
+        std::size_t o = 0;
+        for (std::size_t k = 0; k < snap.size(); ++k) {
+            IndexEntry& e = snap[k];
+            while (o < old.size() && IndexOrder(old[o].path, e.path)) ++o;
+            if (e.type != IndexType::file) continue;
+            if (o < old.size() && old[o].path == e.path) {
+                const IndexEntry& p = old[o];
+                if (p.type == IndexType::file && p.size == e.size && p.mtime_ns == e.mtime_ns && !p.unverified && !p.unreadable) {
+                    e.digest = p.digest;
+                    continue;
+                }
+            }
+            work.push_back(k);
+        }
+    }
+    });
+
+    // ---- hashing, in path order, on at least one thread and on one more
+    // for each CPU free under the limits (ENGINE-005 rule 14).
+    std::atomic<std::size_t> next{0};
+    std::atomic<int> active{0}, most{0};
+    gopp::sync::WaitGroup wg;
+    int threads = 1;
+    bool cpu0 = cpus && !work.empty() && cpus->TryTake();
+    (void)cpu0;  // the first thread runs with or without a CPU
+    auto hashOne = [&](std::size_t k) {
+        int now = active.fetch_add(1) + 1;
+        for (int m = most.load(); now > m && !most.compare_exchange_weak(m, now);) {
+        }
+        IndexEntry& e = snap[work[k]];
+        hashInto(root_prefix_ + e.path, e);
+        active.fetch_sub(1);
+        if (hashed_fn_) hashed_fn_(e.path);
+    };
+    auto worker = [&] {
+        for (std::size_t k; (k = next.fetch_add(1)) < work.size();) hashOne(k);
+        wg.Done();
+    };
+    auto addThreads = [&] {
+        if (!cpus) return;
+        while (static_cast<std::size_t>(threads) < work.size() - std::min(work.size(), next.load()) && cpus->TryTake()) {
+            ++threads;
+            wg.Add(1);
+            gopp::go(worker);
+        }
+    };
+    addThreads();
+    auto lastTry = std::chrono::steady_clock::now();
+    for (std::size_t k; (k = next.fetch_add(1)) < work.size();) {
+        hashOne(k);
+        if (auto t = std::chrono::steady_clock::now(); t - lastTry > std::chrono::milliseconds(20)) {
+            addThreads();
+            lastTry = t;
+        }
+    }
+    wg.Wait();
+    if (cpus) cpus->GiveBack();
+
+    // ---- the Merkle tree.
+    Digest tree = gopp::runtime::blocking([&] { return merkle(snap); });
+
+    IndexStats stats;
+    stats.entries = snap.size();
+    stats.hashed = work.size();
+    stats.max_threads = most.load();
+    bool changed = gopp::runtime::blocking([&] { return snap != old_.workspace; });
+    {
+        std::lock_guard lock(mu_);
+        stats.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - walk_start_).count();
+    }
+    // Before any lookup reads the snapshot.
+    debug(std::format("index: {} entries, {} hashed on at most {} threads, in {:.2f} s", stats.entries, stats.hashed, stats.max_threads,
+                      stats.seconds));
+    {
+        std::lock_guard lock(mu_);
+        if (walk_ok_) old_.workspace = {};  // replaced by the snapshot
+        snapshot_ = std::move(snap);
+        tree_ = tree;
+        workspace_changed_ = changed;
+        hashed_ = work.size();
+        completed_ = true;
+        done_.Broadcast();
+    }
+    return stats;
+}
+
+void WorkspaceIndex::waitSnapshot() {
+    std::unique_lock lock(mu_);
+    while (!completed_) done_.Wait();
+}
+
+std::optional<std::string> WorkspaceIndex::relative(const fs::path& p) const {
+    std::string s;
+    if (p.is_absolute()) {
+        s = p.lexically_normal().string();
+    } else {
+        std::error_code ec;
+        s = fs::absolute(p, ec).lexically_normal().string();
+    }
+    if (!s.starts_with(root_prefix_) || s.size() == root_prefix_.size()) return std::nullopt;
+    s.erase(0, root_prefix_.size());
+    if (s.ends_with('/')) return std::nullopt;
+    return s;
+}
+
+const IndexEntry* WorkspaceIndex::findLocked(std::string_view rel) const {
+    auto it = std::lower_bound(snapshot_.begin(), snapshot_.end(), rel, [](const IndexEntry& e, std::string_view r) { return IndexOrder(e.path, r); });
+    if (it == snapshot_.end() || it->path != rel) return nullptr;
+    return &*it;
+}
+
+std::optional<IndexEntry> WorkspaceIndex::Find(std::string_view rel) {
+    waitSnapshot();
+    std::lock_guard lock(mu_);
+    const IndexEntry* e = findLocked(rel);
+    if (!e) return std::nullopt;
+    return *e;
+}
+
+std::optional<Digest> WorkspaceIndex::Hash(const fs::path& p) {
+    bool walk;
+    {
+        std::lock_guard lock(mu_);
+        walk = walk_;
+    }
+    if (walk) {
+        if (auto rel = relative(p)) {
+            waitSnapshot();
+            std::lock_guard lock(mu_);
+            if (const IndexEntry* e = findLocked(*rel); e && e->type == IndexType::file) {
+                if (e->unreadable) return std::nullopt;
+                return e->digest;
+            }
+        }
+    }
+    std::error_code ec;
+    std::string key = (p.is_absolute() ? p : fs::absolute(p, ec)).lexically_normal().string();
+    return hashOutside(key, p);
+}
+
+std::optional<Digest> WorkspaceIndex::hashOutside(const std::string& key, const fs::path& p) {
+    // A file outside the workspace is followed if it is a link, as the
+    // programs that read it do.
+    struct stat st;
+    if (::stat(p.c_str(), &st) != 0 || !S_ISREG(st.st_mode)) return HashFile(p);
+    IndexEntry e;
+    e.path = key;
+    e.size = static_cast<std::uint64_t>(st.st_size);
+    e.mtime_ns = mtimeOf(st);
+    e.executable = st.st_mode & S_IXUSR;
+    {
+        std::lock_guard lock(mu_);
+        load();
+        if (auto it = outside_.find(key); it != outside_.end()) {
+            const IndexEntry& o = it->second.e;
+            it->second.used = true;
+            if (o.type == IndexType::file && o.size == e.size && o.mtime_ns == e.mtime_ns && !o.unverified && !o.unreadable) return o.digest;
+        }
+    }
+    hashInto(p.string(), e, /*follow=*/true);
+    outside_hashed_.fetch_add(1);
+    if (hashed_fn_) hashed_fn_(key);
+    if (e.unreadable) return HashFile(p);  // not a file this index can open, as one behind a link
+    Digest d = e.digest;
+    std::lock_guard lock(mu_);
+    auto [it, fresh] = outside_.try_emplace(key);
+    if (fresh || !(it->second.e == e)) outside_changed_ = true;
+    it->second = Outside{std::move(e), true};
+    return d;
+}
+
+std::optional<std::string> WorkspaceIndex::Changed(const fs::path& p) {
+    {
+        std::lock_guard lock(mu_);
+        if (!walk_) return std::nullopt;
+    }
+    auto rel = relative(p);
+    if (!rel) return std::nullopt;
+    auto e = Find(*rel);
+    if (!e || e->type != IndexType::file) return std::nullopt;
+    struct stat st;
+    if (::lstat(p.c_str(), &st) != 0 || !S_ISREG(st.st_mode) || static_cast<std::uint64_t>(st.st_size) != e->size || mtimeOf(st) != e->mtime_ns) {
+        return std::format("{} changed during the build: its size or modification time isn't what it was when the build indexed the workspace", *rel);
+    }
+    return std::nullopt;
+}
+
+Digest WorkspaceIndex::Tree() {
+    waitSnapshot();
+    std::lock_guard lock(mu_);
+    return tree_;
+}
+
+std::size_t WorkspaceIndex::Hashed() const {
+    std::lock_guard lock(mu_);
+    return hashed_ + outside_hashed_.load();
+}
+
+std::size_t WorkspaceIndex::OutsideHashed() const { return outside_hashed_.load(); }
+
+void WorkspaceIndex::Save() {
+    std::lock_guard lock(mu_);
+    load();
+    IndexContents c;
+    bool changed = outside_changed_;
+    // The workspace's entries are the snapshot's only if the walk listed
+    // all of it; otherwise those the file had.
+    const bool snapshot = walk_ && completed_ && walk_ok_;
+    if (snapshot) changed = changed || workspace_changed_;
+    // Files outside it that this invocation didn't look up stay while they
+    // exist.
+    c.outside.reserve(outside_.size());
+    for (auto& [key, o] : outside_) {
+        if (!o.used) {
+            struct stat st;
+            if (::stat(key.c_str(), &st) != 0) {
+                changed = true;
+                continue;
+            }
+        }
+        c.outside.push_back(o.e);
+    }
+    if (!changed) return;
+    // std::map's order isn't IndexOrder.
+    std::sort(c.outside.begin(), c.outside.end(), [](const IndexEntry& a, const IndexEntry& b) { return IndexOrder(a.path, b.path); });
+    c.workspace = snapshot ? std::move(snapshot_) : std::move(old_.workspace);
+    std::string bytes = EncodeIndex(c);
+    if (snapshot) snapshot_ = std::move(c.workspace);
+    else old_.workspace = std::move(c.workspace);
+
+    std::error_code ec;
+    fs::create_directories(file_.parent_path(), ec);
+    fs::path tmp = file_;
+    tmp += std::format(".{}.tmp", ::getpid());
+    int fd = ::open(tmp.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+    if (fd < 0) return;
+    std::size_t put = 0;
+    while (put < bytes.size()) {
+        ssize_t n = ::write(fd, bytes.data() + put, bytes.size() - put);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) break;
+        put += static_cast<std::size_t>(n);
+    }
+    bool ok = put == bytes.size();
+    if (::close(fd) != 0) ok = false;
+    if (ok) {
+        fs::rename(tmp, file_, ec);
+        if (!ec) {
+            outside_changed_ = false;
+            workspace_changed_ = false;
+            return;
+        }
+    }
+    fs::remove(tmp, ec);
+}
+
+}  // namespace jolt::ident

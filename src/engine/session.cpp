@@ -723,6 +723,7 @@ private:
     gopp::sync::Mutex mu_;
     gopp::sync::Cond changed_{&mu_};
     std::size_t parsing_ = 0;    // discover and parse jobs not yet finished
+    std::atomic<std::size_t> walking_{0};  // the walk's jobs not yet finished, and startDiscovery
     std::size_t expanding_ = 0;  // component jobs not yet finished (DSL-010)
     // Classes, presets, rules, host programs and system libraries, by the
     // workspace that defines them and their names: each workspace's recipes
@@ -1465,6 +1466,12 @@ private:
         std::lock_guard lock(mu_);
         if (--parsing_ == 0) changed_.Broadcast();
     }
+    // The walk's jobs not yet finished; the last completes the workspace
+    // index (DIST-001, ADR-0019).
+    void walkStarted() { walking_.fetch_add(1); }
+    void walkDone() {
+        if (walking_.fetch_sub(1) == 1) executor_->CompleteIndex();
+    }
 
     // ---- discovery and parsing (ENGINE-001, DSL-001)
 
@@ -1847,6 +1854,17 @@ private:
             Session* s;
             ~Done() { s->parsingDone(); }
         } done{this};
+        // The workspace index shares the walk (DIST-001, ADR-0019): a build
+        // and jolt inspect, which compute fingerprints, index the workspace
+        // as it is walked; the last walk job to finish completes the index,
+        // before any lookup reads it.
+        const bool indexing = executor_ && !list_ && !check_ && opts_.run_jobs;
+        if (indexing) {
+            ident::WorkspaceIndex& index = executor_->Index();
+            if (opts_.verbosity >= 2) index.SetHashed([this](const std::string& path) { emit(2, std::format("index: hashed {}\n", path)); });
+            index.ExpectWalk();
+            walkStarted();
+        }
         // The workspace root's tree and each included workspace's, each
         // with its own exclude list (ENGINE-001, DSL-022).
         for (const auto& w : workspaces_) {
@@ -1855,10 +1873,27 @@ private:
             o.start = w.dir;
             o.exclude = std::set<std::string>(w.settings.exclude.begin(), w.settings.exclude.end());
             o.on_recipe = [this](JobContext& ctx, const std::string& rel) { addParse(ctx, rel); };
-            o.job_added = [this] { parsingStarted(); };
-            o.job_done = [this] { parsingDone(); };
+            if (indexing) {
+                ident::WorkspaceIndex* index = &executor_->Index();
+                o.on_listing = [index](std::optional<ident::IndexEntry> dir, std::vector<ident::IndexEntry> entries) {
+                    index->AddListing(std::move(dir), std::move(entries));
+                };
+                o.on_error = [index] { index->WalkFailed(); };
+                o.job_added = [this] {
+                    parsingStarted();
+                    walkStarted();
+                };
+                o.job_done = [this] {
+                    parsingDone();
+                    walkDone();
+                };
+            } else {
+                o.job_added = [this] { parsingStarted(); };
+                o.job_done = [this] { parsingDone(); };
+            }
             AddDiscovery(build_, std::move(o));
         }
+        if (indexing) walkDone();
         // Recipes only an editor has, not yet saved (IDE-001).
         for (const auto& [rel, text] : opts_.sources) {
             std::error_code ec;

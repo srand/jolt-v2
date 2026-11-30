@@ -25,7 +25,7 @@ namespace {
 class TreesTest : public ::testing::Test {
 protected:
     fs::path base, ws;
-    std::unique_ptr<jolt::ident::DigestIndex> index;
+    std::unique_ptr<jolt::ident::WorkspaceIndex> index;
 
     void SetUp() override {
         const char* home = std::getenv("HOME");
@@ -38,7 +38,7 @@ protected:
             for (int k = 0; k < 20; ++k) write(std::format("{}/include/{}/h{}.h", lib, lib, k), std::format("// {} header {}\n", lib, k));
         }
         write("app/main.cpp", "int main() {}\n");
-        index = std::make_unique<jolt::ident::DigestIndex>(base / "index");
+        index = std::make_unique<jolt::ident::WorkspaceIndex>(ws, base / "index");
     }
     void TearDown() override {
         std::error_code ec;

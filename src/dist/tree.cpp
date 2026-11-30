@@ -166,7 +166,7 @@ std::variant<MerkleTree, std::string> BuildTree(const std::vector<FileInput>& fi
     return out;
 }
 
-std::variant<MerkleTree, std::string> InputTree(const std::vector<std::string>& paths, const fs::path& workspace, ident::DigestIndex& index) {
+std::variant<MerkleTree, std::string> InputTree(const std::vector<std::string>& paths, const fs::path& workspace, ident::WorkspaceIndex& index) {
     std::vector<FileInput> files;
     std::function<std::optional<std::string>(const std::string&)> add = [&](const std::string& rel) -> std::optional<std::string> {
         fs::path p = workspace / rel;
@@ -181,6 +181,9 @@ std::variant<MerkleTree, std::string> InputTree(const std::vector<std::string>& 
         }
         auto d = index.Hash(p);
         if (!d) return std::format("{}: can't read the file", rel);
+        // Its content must be the one the build indexed, which its
+        // fingerprint covers (DIST-001).
+        if (auto changed = index.Changed(p)) return *changed;
         auto size = fs::file_size(p, ec);
         if (ec) return std::format("{}: can't read the file", rel);
         bool exec = (st.permissions() & fs::perms::owner_exec) != fs::perms::none;

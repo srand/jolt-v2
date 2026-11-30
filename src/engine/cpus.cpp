@@ -233,6 +233,39 @@ BuildCpuGrant BuildCpus::Acquire(int n, std::chrono::seconds starvation) {
     }
 }
 
+std::optional<BuildCpuGrant> BuildCpus::TryAcquire() {
+    std::lock_guard lock(mu_);
+    if (!starving_.empty() || held_ + 1 > limit_) return std::nullopt;
+    held_ += 1;
+    return BuildCpuGrant(this, 1);
+}
+
+std::optional<CpuGrant> CpuSlots::TryAcquire() {
+    // A job held back too long holds the gate exclusively: no CPU for
+    // anything else until it has its own.
+    int gate = openLock(dir_ / "gate");
+    if (gate >= 0 && ::flock(gate, LOCK_SH | LOCK_NB) != 0) {
+        ::close(gate);
+        return std::nullopt;
+    }
+    std::optional<CpuGrant> out;
+    int limit = Limit();
+    for (int cpu = 0; cpu < limit; ++cpu) {
+        int fd = openLock(dir_ / std::format("cpu{}", cpu));
+        if (fd < 0) continue;
+        if (::flock(fd, LOCK_EX | LOCK_NB) == 0) {
+            out.emplace(std::vector<int>{allowed_.empty() ? cpu : allowed_[static_cast<std::size_t>(cpu) % allowed_.size()]}, std::vector<int>{fd});
+            break;
+        }
+        ::close(fd);
+    }
+    if (gate >= 0) {
+        ::flock(gate, LOCK_UN);
+        ::close(gate);
+    }
+    return out;
+}
+
 CpuGrant CpuSlots::Acquire(int want, std::chrono::seconds starvation) {
     auto start = std::chrono::steady_clock::now();
     int gate = openLock(dir_ / "gate");

@@ -7,7 +7,7 @@
 // objects below it, which the scheduler's fetch estimates count.
 #pragma once
 
-#include "ident/hash.hpp"
+#include "ident/index.hpp"
 
 #include <cstdint>
 #include <filesystem>
@@ -88,8 +88,9 @@ private:
 std::variant<MerkleTree, std::string> BuildTree(const std::vector<FileInput>& files, const std::filesystem::path& base);
 
 // The input tree of a job: its declared inputs at their workspace paths,
-// hashed through the workspace's digest index (DIST-001).
+// hashed through the workspace index (DIST-001); an error for a file that
+// changed since the index was taken.
 std::variant<MerkleTree, std::string> InputTree(const std::vector<std::string>& paths, const std::filesystem::path& workspace,
-                                                ident::DigestIndex& index);
+                                                ident::WorkspaceIndex& index);
 
 }  // namespace jolt::dist

@@ -31,7 +31,7 @@ class RemoteStoreTest : public ::testing::Test {
 protected:
     fs::path base, ws;
     std::unique_ptr<TestCacheServer> server;
-    std::unique_ptr<jolt::ident::DigestIndex> index;
+    std::unique_ptr<jolt::ident::WorkspaceIndex> index;
 
     void SetUp() override {
         const char* home = std::getenv("HOME");
@@ -41,7 +41,7 @@ protected:
         ws = base / "ws";
         server = std::make_unique<TestCacheServer>(base / "server");
         server->Start();
-        index = std::make_unique<jolt::ident::DigestIndex>(base / "index");
+        index = std::make_unique<jolt::ident::WorkspaceIndex>(ws, base / "index");
     }
     void TearDown() override {
         server.reset();

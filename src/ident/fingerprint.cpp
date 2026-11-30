@@ -17,7 +17,7 @@ namespace jolt::ident {
 
 namespace fs = std::filesystem;
 
-std::variant<FileId, std::string> IdentifyFile(const fs::path& root, const std::string& rel, DigestIndex* index) {
+std::variant<FileId, std::string> IdentifyFile(const fs::path& root, const std::string& rel, WorkspaceIndex* index) {
     std::error_code ec;
     fs::path p = root / rel;
     fs::file_status st = fs::symlink_status(p, ec);

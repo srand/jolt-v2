@@ -269,6 +269,39 @@ std::optional<std::variant<ident::Digest, ident::StorePathFile>> Executor::ident
     return *hash;
 }
 
+ident::IndexStats Executor::CompleteIndex() {
+    // One CPU of the machine's limit and of the build's -j per hashing
+    // thread, taken without waiting (ENGINE-005 rule 14).
+    class Cpus : public ident::IndexCpus {
+    public:
+        Cpus(CpuSlots& machine, BuildCpus* build) : machine_(machine), build_(build) {}
+        bool TryTake() override {
+            std::optional<BuildCpuGrant> mine;
+            if (build_) {
+                mine = build_->TryAcquire();
+                if (!mine) return false;
+            }
+            auto g = machine_.TryAcquire();
+            if (!g) return false;  // the build's CPU goes back with mine
+            if (mine) g->Hold(std::move(*mine));
+            std::lock_guard lock(mu_);
+            held_.push_back(std::move(*g));
+            return true;
+        }
+        void GiveBack() override {
+            std::lock_guard lock(mu_);
+            held_.clear();
+        }
+
+    private:
+        CpuSlots& machine_;
+        BuildCpus* build_;
+        std::mutex mu_;
+        std::vector<CpuGrant> held_;
+    } cpus(cpus_, build_cpus_.get());
+    return index_.Complete(&cpus);
+}
+
 std::optional<std::string> Executor::pkgConfigPath() const {
     if (nix_ && nixVariables_) return nix_->Variable("PKG_CONFIG_PATH");
     if (const char* p = std::getenv("PKG_CONFIG_PATH")) return std::string(p);
@@ -2223,6 +2256,22 @@ RunResult Executor::run(const RunRequest& req, const fs::path& root) {
         for (const auto& lib : sharedLibraries(exe)) mounts.insert(lib);
     }
     if (fs::exists("/etc/ld.so.cache", ec)) mounts.insert("/etc/ld.so.cache");
+    // The workspace files it reads must be those the build indexed, which
+    // its fingerprint covers: one that changed since fails the job, and no
+    // artifact is stored under that fingerprint (DIST-001).
+    for (const auto& p : mounts) {
+        if (auto changed = index_.Changed(p)) {
+            res.error = std::format("{}: {}", req.name, *changed);
+            return res;
+        }
+    }
+    for (const auto& m : fixed) {
+        if (m.writable) continue;
+        if (auto changed = index_.Changed(m.path)) {
+            res.error = std::format("{}: {}", req.name, *changed);
+            return res;
+        }
+    }
     for (const auto& m : mounts) spec.mounts.push_back(sandbox::Mount{m, false});
     spec.mounts.push_back(sandbox::Mount{stage / "out", true});
     for (const auto& m : fixed) spec.mounts.push_back(m);
