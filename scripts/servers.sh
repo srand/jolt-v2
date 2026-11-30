@@ -260,6 +260,12 @@ start() {
 }
 # Ready once the scheduler logs a registration after the start.
 seen=$(wc -c < logs/scheduler.log)
+# A multi-user Nix puts its programs on PATH only for login shells; ssh
+# runs this one without, so the worker gets them here, or it would register
+# without Nix and never get the jobs of a workspace with a Nix shell.
+for d in /nix/var/nix/profiles/default/bin "$HOME/.nix-profile/bin"; do
+    if [[ -x $d/nix-store ]]; then export PATH="$d:$PATH"; break; fi
+done
 start worker worker --config worker.conf
 for _ in $(seq 60); do
     if ! alive worker; then
