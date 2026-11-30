@@ -78,3 +78,9 @@ Feature: Define named configurations in the workspace
     Given line 5 of "jolt.workspace" is "config 64bit-gcc {"
     When the user runs "jolt build lib"
     Then the build fails before any job runs, with an error naming "64bit-gcc" and "jolt.workspace" line 5
+
+  @DSL-005-S09
+  Scenario: A configuration name ending in exec is an error
+    Given line 5 of "jolt.workspace" is "config arm.exec {"
+    When the user runs "jolt build lib"
+    Then the build fails before any job runs, with an error naming "arm.exec", "jolt.workspace" line 5 and that exec is reserved

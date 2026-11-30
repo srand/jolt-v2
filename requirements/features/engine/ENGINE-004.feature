@@ -75,7 +75,7 @@ Feature: Look up each needed job's artifact and run only what is missing
       | request                         | path                                            |
       | lib                             | .jolt/out/linux-amd64-gcc/lib/archive/          |
       | lib:debug=false                 | .jolt/out/linux-amd64-gcc/lib/archive/          |
-      | lib:debug=true@linux-amd64-gcc  | .jolt/out/linux-amd64-gcc/lib_debug_true/archive/ |
+      | lib:debug=true@linux-amd64-gcc  | .jolt/out/linux-amd64-gcc/lib+debug=true/archive/ |
 
   @ENGINE-004-S09
   Scenario: .jolt/out holds only the requested artifacts of the latest build
@@ -94,8 +94,8 @@ Feature: Look up each needed job's artifact and run only what is missing
   @ENGINE-004-S11
   Scenario: Characters that are ambiguous or invalid in file names are percent-encoded
     Given the task "lib" also has a parameter "name" of type string defaulting to ""
-    When the user runs "jolt build lib:name=a_b/c" in "ws"
-    Then the archive artifact of "lib" is at ".jolt/out/linux-amd64-gcc/lib_name_a%5Fb%2Fc/archive/"
+    When the user runs "jolt build lib:name=a+b/c_d" in "ws"
+    Then the archive artifact of "lib" is at ".jolt/out/linux-amd64-gcc/lib+name=a%2Bb%2Fc_d/archive/"
 
   @ENGINE-004-S12
   Scenario: A task without rules passes the request on to the tasks it requires

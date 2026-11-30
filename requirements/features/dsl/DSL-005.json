@@ -18,7 +18,8 @@
     "jolt.workspace may name a default configuration with default_config; a build request without @<config> uses it, and without default_config it uses the builtin configuration host, which describes the machine running the client.",
     "The builtin host configuration has the client machine's OS and architecture. Its toolchain is, on Linux and macOS, the toolchain that cc on PATH belongs to, or if there is no cc, gcc, then clang; on Windows, the newest msvc that vswhere finds. If none is found, using host is an error saying no toolchain was found and suggesting default_config. When a build uses host, the client prints the toolchain it chose.",
     "Naming a configuration that isn't defined is an error naming it.",
-    "One build may request several configurations, for example jolt build app@linux-amd64-gcc app@windows-arm64-msvc, and builds them in parallel as separate task instances."
+    "One build may request several configurations, for example jolt build app@linux-amd64-gcc app@windows-arm64-msvc, and builds them in parallel as separate task instances.",
+    "exec is reserved as the last part of a configuration name: Jolt names the execution platform of a configuration <name>.exec. A configuration whose name's last part is exec is an error naming it, the location of its config line and that exec is reserved, and no build starts."
   ],
   "invariants": [],
   "scenarios": [
@@ -29,7 +30,8 @@
     "DSL-005-S05",
     "DSL-005-S06",
     "DSL-005-S07",
-    "DSL-005-S08"
+    "DSL-005-S08",
+    "DSL-005-S09"
   ],
   "contracts": [],
   "decisions": [
