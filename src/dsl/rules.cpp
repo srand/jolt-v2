@@ -291,6 +291,13 @@ public:
         std::map<std::string, std::pair<ValueType, std::string>> ruleParams;  // param -> type, rule
         undeclaredNames();
         for (const auto& u : uses_) runRule(u, ruleParams);
+        // A file block's reads of results are checked once the use lines
+        // have run, also those whose value no job needs (DSL-008).
+        for (const auto& b : fileBlocks_) {
+            for (const auto& [n, piece] : b.assignments) {
+                if (piece.later) resultReads(*piece.later->expr, piece.later->scope, piece.file);
+            }
+        }
         // Each field from the task's block for the job's kind, its block
         // for every job, the job's own block, or the default (DSL-014).
         for (std::size_t k = 0; k < out_.jobs.size(); ++k) {
@@ -439,6 +446,8 @@ private:
     // For each per_file param of the rule running now that a per-file re-read
     // needs, the params declared before it, built once for all its sources.
     std::map<std::string, Scope> earlierCache_;
+    // The params of the rule running now, while its body runs.
+    const Scope* ruleScope_ = nullptr;
     // The state a rule that has per_file params ran with, so that jolt
     // inspect finds their per-file values as its jobs got them (ENGINE-009).
     struct RanRule {
@@ -711,7 +720,8 @@ private:
             }
             // The params before it, which a default its right sides read may
             // read, as when the rule's params are filled (DSL-008); built once
-            // per param, not per source.
+            // per param, not per source. scope is always the rule's params,
+            // never a loop's, so the cache holds for every caller.
             auto cached = earlierCache_.find(name);
             if (cached == earlierCache_.end()) {
                 Scope e;
@@ -916,7 +926,10 @@ private:
             }
             if (const DirectDeps* dd = ctx_.direct) {
                 for (const auto& [name, where] : dd->entries) {
-                    if (name == sym || name.substr(0, name.find('.')) == sym) clash(std::format("the dependency \"{}\"", name));
+                    // Both locations: the use line, and the requires entry (DSL-009).
+                    if (name == sym || name.substr(0, name.find('.')) == sym) {
+                        clash(std::format("the dependency \"{}\" required at {}:{}", name, where.first, where.second.line));
+                    }
                 }
             }
         }
@@ -1258,10 +1271,26 @@ private:
             TaskValue tv;
             if (auto it = values_.find(name); it != values_.end()) tv = it->second;
             if (src) {
+                // Inside an expression, a file block's value for an address
+                // the task never sets builds on the value the task-wide read
+                // gives: the receiving param's default (DSL-008).
+                const bool unsetInExpr = tv.pieces.empty() && name != whole && declaredAddresses_.contains(name);
                 for (const auto& b : fileBlocks_) {
                     if (!matches(b.pattern, *src)) continue;
                     for (const auto& [n, piece] : b.assignments) {
-                        if (n == name) tv.pieces.push_back(read(piece));
+                        if (n != name) continue;
+                        if (unsetInExpr && tv.pieces.empty()) {
+                            Pos at = use_->stmt->pos;
+                            for (const auto& [d, pos] : reads) {
+                                if (d == name) {
+                                    at = pos;
+                                    break;
+                                }
+                            }
+                            tv.pieces.push_back(Piece{"=", receivingDefault(receiver, u.file, at), def_->file, {}, false,
+                                                      ValueOrigin{"default", {}, def_->file, {}, false}});
+                        }
+                        tv.pieces.push_back(read(piece));
                     }
                 }
             }
@@ -1545,7 +1574,9 @@ private:
         scope.Set("cpus", Value::Placeholder("cpus"));
         scope.Set("deps", deps_);
         scope.Set("exports", exportsValue());
+        ruleScope_ = &scope;
         ruleBody(def->stmt->body->stmts, scope, run);
+        ruleScope_ = nullptr;
         // An assigned use's provides are the fields of its result (DSL-008).
         if (!u.stmt->result.empty()) {
             std::vector<std::pair<std::string, Value>> fields;
@@ -1732,10 +1763,11 @@ private:
                     Scope inner(&scope);
                     inner.Set(s.name, item);
                     // A job for a source gets the per-file values of the
-                    // file blocks that match it (DSL-012).
+                    // file blocks that match it (DSL-012), from the rule's
+                    // params, not the variables of loops around this one.
                     if (item.kind == Value::Kind::path) {
                         for (const auto& [p, address] : perFileHere_) {
-                            if (auto v = perFileValue(p, address, item, scope)) inner.Set(p, std::move(*v));
+                            if (auto v = perFileValue(p, address, item, *ruleScope_)) inner.Set(p, std::move(*v));
                         }
                     }
                     ruleBody(s.body->stmts, inner, run);

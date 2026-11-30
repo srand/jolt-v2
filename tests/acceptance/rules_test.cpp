@@ -754,9 +754,8 @@ std::vector<std::string> ruleArgs(const SessionResult& r, const std::string& ins
 }
 
 // A generator that provides sources, headers, incpaths and docs, and a
-// library that declares the first three, as rule.cxx.library does. The
-// scenarios' rule pp.gen is gen.pp here: a result named like the family of
-// a rule the task uses is an error (DSL-008 rule 19, S35).
+// library that declares the first three, as rule.cxx.library does
+// (DSL-008-S43 to S45).
 const char* ppRules = R"(rule gen.pp {
   job {
     outputs = ["gen/", "gen/a.cc", "gen/a.h", "a.txt"]
@@ -856,7 +855,10 @@ TEST_F(RulesTest, DSL008_S29_AResultNamedLikeADependencyIsAnError) {
     auto r = run({"api"});
     EXPECT_EQ(r.exit_code, 1);
     std::string e = errors(r);
-    for (const char* s : {"api/jolt.build:4:", "result \"pb\"", "dependency \"pb\""}) EXPECT_NE(e.find(s), std::string::npos) << s << "\n" << e;
+    // The use line, and the requires entry (DSL-009 rule 13).
+    for (const char* s : {"api/jolt.build:4:", "result \"pb\"", "dependency \"pb\"", "api/jolt.build:2"}) {
+        EXPECT_NE(e.find(s), std::string::npos) << s << "\n" << e;
+    }
 }
 
 // A dependency whose first part is a result's symbol (DSL-008, DSL-009).

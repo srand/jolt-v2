@@ -209,6 +209,157 @@ TEST_F(PerFileTest, DSL012_S07_GeneratedFilesReceivedThroughAResultCanBeMatched)
         << compileArgs(r, "api@linux-amd64-gcc", "a.pb.cc");
 }
 
+// The arguments of the job of a rule for source, in the instance.
+static std::string ruleJobArgs(const SessionResult& r, const std::string& instance, const std::string& rule, const std::string& source,
+                               std::size_t nth = 0) {
+    for (const auto& i : r.instances) {
+        if (i.name != instance) continue;
+        for (const auto& j : i.jobs) {
+            if (j.rule != rule || j.inputs.empty() || !j.inputs[0].String().ends_with(source)) continue;
+            if (nth-- > 0) continue;
+            std::string s;
+            for (const auto& a : j.run) s += a.String() + " ";
+            return s;
+        }
+    }
+    return "(no job of " + rule + " for " + source + ")";
+}
+
+// Generated files an earlier rule of the family provided into task scope
+// (an unassigned use) can be matched too (DSL-012 rule 8, DSL-008).
+TEST_F(PerFileTest, DSL012_GeneratedFilesProvidedIntoTaskScopeCanBeMatched) {
+    write("rules/gen.rules", R"(rule gen.a {
+  job {
+    outputs = ["a.pb.cc", "b.pb.cc"]
+    run     = ["gen"]
+  }
+  provides sources += outputs(".pb.cc")
+}
+
+rule gen.b {
+  param sources: list<path> = []
+  param flags: list<string> = [] per_file
+  for each s in sources {
+    job {
+      inputs  = [s]
+      outputs = ["${s.stem}.o"]
+      run     = ["cc", s] + flags
+    }
+  }
+}
+)");
+    write("api/jolt.build", R"(task api {
+  use rule.gen.a
+  use rule.gen.b
+
+  file "a.pb.cc" { gen.flags += ["-Wno-unused"] }
+}
+)");
+    auto r = run({"api"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    std::string a = ruleJobArgs(r, "api@linux-amd64-gcc", "gen.b", "/a.pb.cc");
+    EXPECT_NE(a.find("\"-Wno-unused\""), std::string::npos) << a;
+    std::string b = ruleJobArgs(r, "api@linux-amd64-gcc", "gen.b", "/b.pb.cc");
+    EXPECT_NE(b.find("\"cc\""), std::string::npos) << b;
+    EXPECT_EQ(b.find("-Wno-unused"), std::string::npos) << b;
+}
+
+// A file block's read of a result field the result doesn't have is an
+// error also when no job needs the file block's value (DSL-008 rule 18).
+TEST_F(PerFileTest, DSL012_AFileBlockReadingAMissingResultFieldIsAnErrorEvenIfNoJobNeedsIt) {
+    write("rules/gen.rules", R"(rule gen {
+  job {
+    outputs = ["gen/"]
+    run     = ["gen"]
+  }
+  provides incpaths += outputs("gen/")
+}
+
+rule chk.one {
+  param sources: list<path> = []
+  param flags: list<string> = [] per_file
+  for each s in sources {
+    job {
+      inputs  = [s]
+      outputs = ["${s.stem}.one"]
+      run     = ["one", s] + flags
+    }
+  }
+}
+
+rule chk.two {
+  param sources: list<path> = []
+  for each s in sources {
+    job {
+      inputs  = [s]
+      outputs = ["${s.stem}.two"]
+      run     = ["two", s]
+    }
+  }
+}
+)");
+    write("api/a.cpp", "");
+    write("api/b.cpp", "");
+    // b.cpp is a source of chk.two only, so no job needs chk.flags for it.
+    write("api/jolt.build", R"(task api {
+  pb = use rule.gen
+  use rule.chk.one { sources = ["a.cpp"] }
+  use rule.chk.two { sources = ["b.cpp"] }
+
+  file "b.cpp" { chk.flags += pb.nosuch }
+}
+)");
+    auto r = run({"api"});
+    EXPECT_EQ(r.exit_code, 1);
+    std::string e = errors(r);
+    for (const char* s : {"api/jolt.build:6:", "result \"pb\"", "no field \"nosuch\"", "\"incpaths\""}) EXPECT_NE(e.find(s), std::string::npos) << s << "\n" << e;
+}
+
+// A per-file re-read in a nested for each reads the defaults of the rule's
+// params, not the loop variables that shadow them, in every iteration
+// (DSL-008, DSL-012).
+TEST_F(PerFileTest, DSL012_APerFileReReadInANestedLoopReadsTheEarlierParamsNotLoopVariables) {
+    write("rules/demo.rules", R"(rule demo.decl {
+  param y: list<string> = [] per_file
+  param z: list<string> = []
+}
+
+rule demo.r {
+  param x: string = "P"
+  param sources: list<path> = []
+  param flags: list<string> = [x] per_file
+  for each x in ["one", "two"] {
+    for each s in sources {
+      job {
+        inputs  = [s]
+        outputs = ["${x}-${s.stem}.o"]
+        run     = ["cc", x, s] + flags
+      }
+    }
+  }
+}
+)");
+    write("t/a.cpp", "");
+    write("t/jolt.build", R"(task t {
+  use rule.demo.decl
+  use rule.demo.r {
+    sources = ["a.cpp"]
+    flags   = demo.y + demo.z
+  }
+
+  file "a.cpp" { demo.y = ["Y"] }
+}
+)");
+    auto r = run({"t"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    std::string one = ruleJobArgs(r, "t@linux-amd64-gcc", "demo.r", "/a.cpp", 0);
+    std::string two = ruleJobArgs(r, "t@linux-amd64-gcc", "demo.r", "/a.cpp", 1);
+    EXPECT_NE(one.find("\"cc\" \"one\""), std::string::npos) << one;
+    EXPECT_NE(one.find("\"Y\" \"P\" "), std::string::npos) << one;
+    EXPECT_NE(two.find("\"cc\" \"two\""), std::string::npos) << two;
+    EXPECT_NE(two.find("\"Y\" \"P\" "), std::string::npos) << two;
+}
+
 // A file block reads a result, as a use block after the result's use line
 // does (DSL-008, DSL-012).
 TEST_F(PerFileTest, DSL012_AFileBlockReadsAResult) {
@@ -490,4 +641,37 @@ TEST_F(PerFileTest, DSL008_AParamFromAnAddressCountsInTheFingerprintAsThatAddres
     auto changed = run({"lint"}, true);
     ASSERT_EQ(changed.exit_code, 0) << errors(changed) << printed;
     EXPECT_NE(tidyFingerprint(from), tidyFingerprint(changed));
+}
+
+TEST_F(PerFileTest, DSL008_S50_AFileBlocksValueForAnUnsetAddressBuildsOnTheReceivingParamsDefault) {
+    write("rules/r.rules", "rule r.lib {\n  param defs: list<string> = []\n}\n");
+    write("rules/tidy.rules", R"(rule tidy.run {
+  param sources: list<path>
+  param defines: list<string> = ["Z"] per_file
+  for each s in sources {
+    job {
+      inputs  = [s]
+      outputs = ["${s.stem}.tidy"]
+      run     = ["tidy", s] + defines
+    }
+  }
+}
+)");
+    write("net/b.cpp", "");
+    write("net/jolt.build", R"(task net {
+  use rule.r.lib
+  use rule.tidy.run {
+    sources = ["src/a.cpp", "b.cpp"]
+    defines = r.defs + ["T"]
+  }
+
+  file "b.cpp" { r.defs += ["A"] }
+}
+)");
+    auto r = run({"net"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    std::string a = tidyArgs(r, "src/a.cpp");
+    EXPECT_NE(a.find("\"${path:net/src/a.cpp}\" \"Z\" \"T\" "), std::string::npos) << a;
+    std::string b = tidyArgs(r, "/b.cpp");
+    EXPECT_NE(b.find("\"${path:net/b.cpp}\" \"Z\" \"A\" \"T\" "), std::string::npos) << b;
 }

@@ -284,6 +284,17 @@ TEST_F(ArtifactsTest, DSL009_S12_AnExportBlockReadsAResult) {
     // The generated directory, by its path in its job's output directory;
     // proto's own directory would be proto/gen/.
     EXPECT_NE(a.find("\"${path:gen/}\""), std::string::npos) << a;
+    // Produced by the rule.gen.proto job of proto.
+    std::vector<std::string> producers;
+    for (const auto& i : r.instances) {
+        if (i.name != "app@linux-amd64-gcc" || i.jobs.empty()) continue;
+        for (const auto& arg : i.jobs[0].run) {
+            for (const auto& seg : arg.segments) {
+                if (seg.kind == jolt::dsl::Segment::Kind::path && seg.text == "gen/") producers.push_back(seg.producer);
+            }
+        }
+    }
+    EXPECT_EQ(producers, (std::vector<std::string>{"proto@linux-amd64-gcc/gen.proto#0"}));
 }
 
 TEST_F(ArtifactsTest, DSL009_S13_AnExportBlockReadingAResultOfALaterUseLineIsAnError) {
@@ -294,6 +305,20 @@ TEST_F(ArtifactsTest, DSL009_S13_AnExportBlockReadingAResultOfALaterUseLineIsAnE
     EXPECT_NE(r.exit_code, 0);
     std::string e = errors(r);
     for (const char* s : {"proto/jolt.build:4:", "result \"p\"", "export block", "proto/jolt.build:3"}) EXPECT_NE(e.find(s), std::string::npos) << s << "\n" << e;
+}
+
+// A dependency named like a result of the task is an error naming the
+// requires entry's location, and the result's use line (DSL-009 rule 13,
+// DSL-008 rule 20).
+TEST_F(ArtifactsTest, DSL009_ADependencyNamedLikeAResultNamesTheRequiresEntry) {
+    write("build/rules/gen.rules", genProtoRule);
+    write("proto/a.proto", "");
+    write("p/jolt.build", "task p {\n  use rule.library\n}\n");
+    write("app/jolt.build", "task app {\n  p = use rule.gen.proto { protos = [\"a.proto\"] }\n  use rule.executable\n\n  requires = [p]\n}\n");
+    auto r = run({"app"});
+    EXPECT_NE(r.exit_code, 0);
+    std::string e = errors(r);
+    for (const char* s : {"dependency \"p\"", "result \"p\"", "app/jolt.build:5", "app/jolt.build:2"}) EXPECT_NE(e.find(s), std::string::npos) << s << "\n" << e;
 }
 
 TEST_F(ArtifactsTest, DSL009_ATaskRequiredTwiceCantBeReadByName) {
