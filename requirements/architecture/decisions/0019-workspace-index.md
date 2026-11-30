@@ -1,6 +1,6 @@
 # ADR-0019: Index the workspace with Jolt's own binary index, walked and hashed in parallel
 
-- **Status:** proposed
+- **Status:** accepted (2026-11-30, option b)
 - **Date:** 2026-11-30
 - **Requirements:** DIST-001 (rule 3, S22, S23), IDENT-001, ENGINE-001, DSL-022, DSL-024, CACHE-001, CACHE-004, CACHE-005, ENGINE-005; principles.md (go++ first, Scale); ADR-0009, ADR-0013, ADR-0016
 
