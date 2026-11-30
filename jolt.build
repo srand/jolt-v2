@@ -23,14 +23,15 @@ preset jolt.program {
 # The messages and services of contracts/scheduler.proto and
 # contracts/cache.proto (ADR-0010), generated at build time. A field that
 # would collide with a method of the messages takes an underscore, as
-# protoc-gen-go's do: FileEntry.size is Size_.
+# protoc-gen-go's do: FileEntry.size is Size_. The tasks that require it
+# include the generated headers through its export block.
 task jolt.proto {
-  use rule.jolt.proto
+  pb = use rule.jolt.proto
   jolt.protos = ["requirements/contracts/scheduler.proto", "requirements/contracts/cache.proto"]
-  use rule.cxx.library
+  use rule.cxx.library { use pb }
   use preset.jolt.cxx
   requires = [gopp, gopp.protobuf, gopp.grpc]
-  use rule.jolt.proto_headers
+  export headers { incpaths += pb.incpaths }
 }
 
 # Everything of Jolt but main(), shared by the client and the tests.

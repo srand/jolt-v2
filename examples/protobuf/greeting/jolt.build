@@ -3,9 +3,9 @@
 # the generated code.
 task greeting {
   requires = [protobuf]
-  use rule.proto.cxx
+  pb = use rule.proto.cxx
   proto.protos = ["proto/greeting.proto"]
-  use rule.cxx.library
+  use rule.cxx.library { use pb }
   cxx.sources = ["src/greeting.cpp"]
   cxx.headers = ["include/greeting/greeting.h"]
   cxx.libs    = ["pthread"]

@@ -30,7 +30,7 @@ toolchains (`toolchain`, see
 ## A first rule
 
 This rule generates a C++ header from a template with a Python script, and
-provides it to the C/C++ rule that comes after it in the task:
+provides it, so that a task can pass it to a C/C++ rule after it:
 
 ```jolt
 # rules/version.rules
@@ -43,8 +43,8 @@ host python3 {
   }
 }
 
-# Writes gen/version.h, which defines VERSION, for the C/C++ rule listed
-# after this one.
+# Writes gen/version.h, which defines VERSION, and provides it and its
+# directory as headers and incpaths.
 rule version_header {
   param script: path
   param version: string
@@ -54,19 +54,19 @@ rule version_header {
     outputs = ["gen/", "gen/version.h"]
     run     = ["${host.python3}", script, version, "${out}/gen/version.h"]
   }
-  provides cxx.headers += outputs(".h")
-  provides cxx.incpaths += outputs("gen/")
+  provides headers += outputs(".h")
+  provides incpaths += outputs("gen/")
 }
 ```
 
 ```jolt
 # app/jolt.build
 task app {
-  use rule.version_header {
+  v = use rule.version_header {
     script  = "gen_version.py"
     version = "1.4.0"
   }
-  use rule.cxx.executable
+  use rule.cxx.executable { use v }
   cxx.sources = ["main.cpp"]
 }
 ```
@@ -196,9 +196,9 @@ rule proto.cxx {
       run     = ["${protoc}", "--cpp_out=${out}/gen", "-I", p.dir, p]
     }
   }
-  provides cxx.sources += outputs(".pb.cc")
-  provides cxx.headers += outputs(".pb.h")
-  provides cxx.incpaths += outputs("gen/")
+  provides sources += outputs(".pb.cc")
+  provides headers += outputs(".pb.h")
+  provides incpaths += outputs("gen/")
 }
 ```
 
@@ -282,9 +282,14 @@ rule unittests {
 
 ## provides
 
-`provides <param> += <list>` adds to the task's value of a param for the
-rules listed after this one in the task. It names the param by its full
-name. See [How values reach rules](../language/data-flow.md#provides-one-rule-feeds-the-next).
+`provides <name> += <list>` names a value by its short name. When the task
+assigns the use to a result (`pb = use rule.proto.cxx`), the value is the
+field `pb.<name>` of the result, which the task passes to the rules after
+it in their use blocks. Otherwise it is added to the task-scope value
+`<family>.<name>` of the rule's own family, for the rules of that family
+listed after this one. A rule can't provide into another family's values:
+`provides cxx.sources += ...` is an error. See
+[How values reach rules](../language/data-flow.md#provides-one-rule-feeds-the-next).
 
 ## switch in a rule
 

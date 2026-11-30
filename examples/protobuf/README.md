@@ -9,7 +9,8 @@
   use it as a tool.
 - `rules/proto.rules` defines `rule.proto.cxx`. It runs `protoc` on each
   `.proto` file and provides the generated sources, headers and their
-  directory to the C/C++ rule listed after it.
+  directory. `greeting` assigns its use to the result `pb` and passes them
+  to `rule.cxx.library` with `use pb` in its use block.
 - `greeting` is a static library (`rule.cxx.library`). It compiles the code
   generated from `proto/greeting.proto` and its own `src/greeting.cpp`, and
   exports only `include/greeting/greeting.h`, which doesn't expose the

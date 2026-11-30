@@ -106,10 +106,10 @@ task lib {
 
 ## Provides: one rule feeds the next
 
-A rule can add to the values that the rules after it receive, with
-`provides`. This is how a code generator hands its output to a C++ rule.
-The rule `proto.cxx` from the Jolt repository's protobuf example runs
-`protoc` on each `.proto` file:
+A rule hands values to the rules after it with `provides`. This is how a
+code generator hands its output to a C++ rule. The rule `proto.cxx` from
+the Jolt repository's protobuf example runs `protoc` on each `.proto`
+file:
 
 ```jolt
 rule proto.cxx {
@@ -123,20 +123,23 @@ rule proto.cxx {
       run     = ["${protoc}", "--cpp_out=${out}/gen", "-I", p.dir, p]
     }
   }
-  provides cxx.sources += outputs(".pb.cc")
-  provides cxx.headers += outputs(".pb.h")
-  provides cxx.incpaths += outputs("gen/")
+  provides sources += outputs(".pb.cc")
+  provides headers += outputs(".pb.h")
+  provides incpaths += outputs("gen/")
 }
 ```
 
-A task lists it before the C++ rule:
+A rule provides values by short names, into its own family only: a rule
+of the family `proto` can't write `cxx.sources`. A task assigns the use to
+a result, whose fields are what the rule provides, and passes them to the
+C++ rule in its use block, field by field (`sources = pb.sources`) or all
+the fields the C++ rule declares at once with `use pb`:
 
 ```jolt
 task greeting {
   requires = [protobuf]
-  use rule.proto.cxx
-  protos = ["proto/greeting.proto"]
-  use rule.cxx.library
+  pb = use rule.proto.cxx { protos = ["proto/greeting.proto"] }
+  use rule.cxx.library { use pb }
   cxx.sources = ["src/greeting.cpp"]
   cxx.headers = ["include/greeting/greeting.h"]
   cxx.libs    = ["pthread"]
@@ -147,9 +150,14 @@ task greeting {
 `rule.cxx.library` compiles `src/greeting.cpp` and the generated
 `greeting.pb.cc`, with the generated directory on its include path. The
 compile of `greeting.pb.cc` waits for the `protoc` job that writes it, and
-nothing else. `provides` names the param by its full name, and the
-generated files are matched by later [file blocks](file-blocks.md) like any
-source.
+nothing else. The generated files are matched by
+[file blocks](file-blocks.md) like any source. A result is read only in the
+use lines after its own, and in the task's export blocks
+(`export headers { incpaths += pb.incpaths }`) and file blocks.
+
+Without a result, `use rule.proto.cxx` provides into the task-scope values
+of its own family, `proto.sources` and so on, which only the later rules of
+the family `proto` receive.
 
 ## What comes out
 
