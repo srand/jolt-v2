@@ -10,6 +10,7 @@
 #include <gopp/context.hpp>
 #include <gopp/grpc.hpp>
 #include <gopp/io.hpp>
+#include <gopp/proto.hpp>
 #include <gopp/runtime.hpp>
 #include <gopp/time.hpp>
 
@@ -29,10 +30,13 @@ namespace context = gopp::context;
 
 using Stream = grpc::BidiStreamingClient<pb::ClientEvent, pb::BuildEvent>;
 
-// The largest message the scheduler accepts (DIST-004); jobs are submitted
-// in batches well below it.
-constexpr int MaxMessageSize = 16 << 20;
-constexpr std::size_t SubmitBatch = 256;
+// The largest message the scheduler accepts (DIST-004).
+constexpr int MaxMessageSize = static_cast<int>(MaxMessageBytes);
+// A ClientEvent's seq and the tag and length of its SubmitJobs, at most.
+constexpr std::size_t SubmitEnvelope = 11 + 6;
+
+// The bytes a job adds to a SubmitJobs.
+std::size_t submittedSize(const pb::ClusterJob& j) { return FieldSize(static_cast<std::size_t>(gopp::proto::Size(j))); }
 
 gopp::slice<gopp::byte> bytes(std::string_view s) {
     auto out = gopp::slice<gopp::byte>::make(s.size());
@@ -232,7 +236,10 @@ struct RemoteBuild::State : std::enable_shared_from_this<State> {
                 sent.clear();
                 lastEvent = 0;
                 acked = 0;
+                // In messages of at most 16 MiB (DIST-004); every job
+                // fits alone, or Submit failed it.
                 std::vector<ptr<pb::ClusterJob>> batch;
+                std::size_t batchSize = SubmitEnvelope;
                 auto flush = [&] {
                     if (batch.empty()) return;
                     pb::ClientEvent e;
@@ -240,6 +247,7 @@ struct RemoteBuild::State : std::enable_shared_from_this<State> {
                     e.Jobs = make_ptr<pb::SubmitJobs>();
                     for (auto& j : batch) e.Jobs->Jobs = gopp::append(std::move(e.Jobs->Jobs), j);
                     batch.clear();
+                    batchSize = SubmitEnvelope;
                     sent.push_back(e);
                     resend.push_back(e);
                 };
@@ -249,8 +257,10 @@ struct RemoteBuild::State : std::enable_shared_from_this<State> {
                     cj->JobId = id;
                     cj->InputsReady = j.inputs_ready;
                     cj->Description = j.description;
+                    std::size_t n = submittedSize(*cj);
+                    if (batchSize + n > MaxMessageBytes) flush();
                     batch.push_back(cj);
-                    if (batch.size() >= SubmitBatch) flush();
+                    batchSize += n;
                 }
                 flush();
                 cond.Broadcast();
@@ -531,9 +541,13 @@ std::variant<ident::Digest, std::string> RemoteBuild::Toolchain(std::size_t i) {
 std::uint64_t RemoteBuild::Submit(ptr<pb::JobDescription> description, bool inputs_ready, std::function<void()> running) {
     std::uint64_t id;
     pb::ClientEvent e;
+    auto cj = make_ptr<pb::ClusterJob>();
+    cj->InputsReady = inputs_ready;
+    cj->Description = description;
     {
         std::lock_guard g(s_->mu);
         id = s_->nextJob++;
+        cj->JobId = id;
         auto& j = s_->jobs[id];
         j.description = description;
         j.inputs_ready = inputs_ready;
@@ -544,12 +558,17 @@ std::uint64_t RemoteBuild::Submit(ptr<pb::JobDescription> description, bool inpu
             j.result.error = std::format("{}: {}", str(description->Name), *s_->fatal);
             return id;
         }
+        // A job whose description alone is over the limit can't be sent
+        // (DIST-004): it fails, and nothing is sent for it.
+        if (std::size_t n = SubmitEnvelope + submittedSize(*cj); n > MaxMessageBytes) {
+            j.final = true;
+            j.result.state = pb::JobState::FAILED;
+            j.result.error = std::format("{}: its description is {} bytes, over the scheduler's message limit of {} bytes (16 MiB)", str(description->Name),
+                                         n, MaxMessageBytes);
+            return id;
+        }
     }
     e.Jobs = make_ptr<pb::SubmitJobs>();
-    auto cj = make_ptr<pb::ClusterJob>();
-    cj->JobId = id;
-    cj->InputsReady = inputs_ready;
-    cj->Description = description;
     e.Jobs->Jobs = gopp::append(std::move(e.Jobs->Jobs), cj);
     s_->send(std::move(e), true);
     return id;

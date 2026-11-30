@@ -106,6 +106,51 @@ TEST(DIST003, ATreeObjectRoundTrips) {
     EXPECT_FALSE(Tree::Decode(truncated));
 }
 
+// contracts/cache.proto TreeObject: "fields in field-number order, every
+// field written only when it isn't its default, no unknown fields, and
+// entries sorted by name"; bytes that break a rule are refused.
+TEST(DIST003, ATreeObjectThatIsntTheDeterministicEncodingIsRefused) {
+    const Digest d = ObjectDigest("a");
+    const std::string digest(reinterpret_cast<const char*>(d.data()), d.size());
+    auto object = [](const std::vector<std::string>& entries) {
+        std::string out;
+        for (const auto& e : entries) out += std::string("\x0a") + static_cast<char>(e.size()) + e;
+        return out;
+    };
+    const std::string name = std::string("\x0a\x01") + "a";
+    const std::string kind = "\x10\x01";
+    const std::string dig = std::string("\x1a\x20") + digest;
+    const std::string sizes = "\x20\x01\x28\x01";
+    const std::string good = object({name + kind + dig + sizes});
+    Tree t{{TreeEntry{"a", EntryKind::file, d, 1, 1, {}}}};
+    EXPECT_EQ(t.Encode(), good);
+    ASSERT_TRUE(Tree::Decode(good));
+    EXPECT_EQ(Tree::Decode(good)->entries, t.entries);
+
+    EXPECT_FALSE(Tree::Decode(object({kind + name + dig + sizes}))) << "fields out of order";
+    EXPECT_FALSE(Tree::Decode(object({name + kind + dig + sizes + "\x32\x00"}))) << "a default written";
+    EXPECT_FALSE(Tree::Decode(object({name + kind + dig + sizes + "\x38\x01"}))) << "an unknown field";
+    EXPECT_FALSE(Tree::Decode(good + "\x10\x01")) << "an unknown field of the tree object";
+    EXPECT_FALSE(Tree::Decode(object({name + kind + kind + dig + sizes}))) << "a field twice";
+    EXPECT_FALSE(Tree::Decode(object({name + dig + sizes}))) << "no kind";
+    EXPECT_FALSE(Tree::Decode(object({name + "\x10\x07" + dig + sizes}))) << "no such kind";
+    EXPECT_FALSE(Tree::Decode(object({name + kind + "\x1a\x01x" + sizes}))) << "a digest of 1 byte";
+    EXPECT_FALSE(Tree::Decode(object({name + "\x10\x04" + dig + sizes + "\x32\x01" + "b"}))) << "a symbolic link with a digest";
+    EXPECT_FALSE(Tree::Decode(object({name + kind + dig + sizes + "\x32\x01" + "b"}))) << "a file with a target";
+    EXPECT_FALSE(Tree::Decode(object({"\x10\x01" + dig + sizes}))) << "an empty name";
+    const std::string b = std::string("\x0a\x01") + "b" + kind + dig + sizes;
+    EXPECT_FALSE(Tree::Decode(object({b, name + kind + dig + sizes}))) << "unsorted";
+    EXPECT_FALSE(Tree::Decode(object({name + kind + dig + sizes, name + kind + dig + sizes}))) << "a name twice";
+    EXPECT_TRUE(Tree::Decode(object({name + kind + dig + sizes, b})));
+    // A symbolic link: no digest, its target (CACHE-004).
+    Tree link{{TreeEntry{"l", EntryKind::symlink, {}, 0, 0, "a.h"}}};
+    EXPECT_EQ(link.Encode(), object({std::string("\x0a\x01l\x10\x04\x32\x03") + "a.h"}));
+    // The empty directory: no bytes.
+    EXPECT_EQ(Tree{}.Encode(), "");
+    ASSERT_TRUE(Tree::Decode(""));
+    EXPECT_TRUE(Tree::Decode("")->entries.empty());
+}
+
 TEST_F(TreesTest, DIST003_ADirectorysDigestCoversEverythingBelowIt) {
     // Two compiles of net share the subtree of net/include.
     auto a = compile("net", 0), b = compile("net", 1);

@@ -19,6 +19,7 @@
 #include <gopp/context.hpp>
 #include <gopp/fmt.hpp>
 #include <gopp/grpc.hpp>
+#include <gopp/proto.hpp>
 #include <gopp/runtime.hpp>
 #include <gopp/sync.hpp>
 #include <gopp/time.hpp>
@@ -210,9 +211,16 @@ private:
         return true;
     }
 
-    pb::WorkerEvent registration();
-    pb::WorkerEvent heartbeat();
-    void heldChanged() { send(heartbeat()); }
+    // The registration, of at most MaxMessageBytes (DIST-004). What it
+    // holds or roots beyond that isn't in it, and complete is false: the
+    // heartbeats that follow report it.
+    pb::WorkerEvent registration(bool* complete = nullptr);
+    // The heartbeat, in as many messages as it needs (DIST-004).
+    std::vector<pb::WorkerEvent> heartbeat();
+    void sendHeartbeat() {
+        for (const auto& e : heartbeat()) send(e);
+    }
+    void heldChanged() { sendHeartbeat(); }
     std::size_t running();
 
     Outcome connect(int& code);
@@ -246,7 +254,7 @@ private:
     }
 };
 
-pb::WorkerEvent Worker::registration() {
+pb::WorkerEvent Worker::registration(bool* complete) {
     pb::WorkerEvent e;
     auto& r = e.Register = make_ptr<pb::RegisterWorker>();
     r->WorkerId = o_.id;
@@ -265,9 +273,7 @@ pb::WorkerEvent Worker::registration() {
     r->JoltVersion = o_.version;
     r->HasNix = o_.has_nix && roots_ != nullptr;
     std::vector<std::string> paths = roots_ ? roots_->Names() : std::vector<std::string>{};
-    for (const auto& p : paths) r->StorePaths = gopp::append(std::move(r->StorePaths), gopp::string(p));
     std::lock_guard g(mu_);
-    reportedPaths_ = std::set<std::string>(paths.begin(), paths.end());
     for (const auto& t : toolchains_) {
         auto ot = make_ptr<pb::OfferedToolchain>();
         ot->Kind = t.kind;
@@ -279,14 +285,39 @@ pb::WorkerEvent Worker::registration() {
     for (const auto& [key, a] : attempts_) {
         if (!a.stopped && (!a.finished || a.unsent)) r->InFlight = gopp::append(std::move(r->InFlight), a.id);
     }
-    for (const auto& d : held_) r->Held = gopp::append(std::move(r->Held), bytes(d));
-    reported_ = held_;
+    // The held digests and rooted store paths while the message stays
+    // below the limit (with the WorkerEvent's tag and length); the rest
+    // goes in heartbeats.
+    std::size_t size = static_cast<std::size_t>(gopp::proto::Size(*r));
+    bool all = true;
+    reported_.clear();
+    for (const auto& d : held_) {
+        std::size_t n = FieldSize(d.size());
+        if (FieldSize(size + n) > MaxMessageBytes) {
+            all = false;
+            break;
+        }
+        r->Held = gopp::append(std::move(r->Held), bytes(d));
+        reported_.insert(d);
+        size += n;
+    }
+    reportedPaths_.clear();
+    for (const auto& p : paths) {
+        std::size_t n = FieldSize(p.size());
+        if (!all || FieldSize(size + n) > MaxMessageBytes) {
+            all = false;
+            break;
+        }
+        r->StorePaths = gopp::append(std::move(r->StorePaths), gopp::string(p));
+        reportedPaths_.insert(p);
+        size += n;
+    }
+    if (complete) *complete = all;
     return e;
 }
 
-pb::WorkerEvent Worker::heartbeat() {
-    pb::WorkerEvent e;
-    auto& h = e.Heartbeat = make_ptr<pb::Heartbeat>();
+std::vector<pb::WorkerEvent> Worker::heartbeat() {
+    auto h = make_ptr<pb::Heartbeat>();
     auto [total, avail] = memory();
     std::uint64_t threshold = o_.memory_threshold.value_or(total / 10);
     h->FreeMemory = avail > threshold ? avail - threshold : 0;
@@ -312,7 +343,7 @@ pb::WorkerEvent Worker::heartbeat() {
         if (!held_.contains(d)) h->Removed = gopp::append(std::move(h->Removed), bytes(d));
     }
     reported_ = held_;
-    return e;
+    return SplitHeartbeat(*h);
 }
 
 std::size_t Worker::running() {
@@ -432,7 +463,8 @@ Outcome Worker::connect(int& code) {
         say(std::format("the scheduler {} can't be reached: {}", o_.scheduler, err.Error().str()));
         return Outcome::reconnect;
     }
-    if (auto e = stream->Send(registration())) {
+    bool registeredAll = true;
+    if (auto e = stream->Send(registration(&registeredAll))) {
         cancel();
         say(std::format("the scheduler {} can't be reached: {}", o_.scheduler, e.Error().str()));
         return Outcome::reconnect;
@@ -488,6 +520,7 @@ Outcome Worker::connect(int& code) {
         std::lock_guard g(sendMu_);
         stream_ = stream;
     }
+    if (!registeredAll) sendHeartbeat();  // what didn't fit in the registration
     bool drainingNow = false;
     {
         std::lock_guard g(mu_);
@@ -573,7 +606,7 @@ Outcome Worker::connect(int& code) {
                          }
                      }),
                      gopp::recv(jobDone_, [&](bool) { finishIfDrained(); }),
-                     gopp::recv(ticker->C, [&](gopp::time::Time) { send(heartbeat()); }));
+                     gopp::recv(ticker->C, [&](gopp::time::Time) { sendHeartbeat(); }));
     }
     ticker->Stop();
     {
@@ -707,7 +740,8 @@ void Worker::runAttempt(ptr<pb::Assign> a, std::string key) {
                 }
             }
             say(std::format("toolchain {} {} {} changed identity: registering again", t.kind, t.version, t.path.string()));
-            send(registration());
+            bool all = true;
+            if (send(registration(&all)) && !all) sendHeartbeat();
             return returned(std::format("the toolchain {} {} ({}) of worker {} changed", t.kind, t.version, t.path.string(), o_.id));
         }
         tc = t;
@@ -880,13 +914,16 @@ void Worker::runAttempt(ptr<pb::Assign> a, std::string key) {
     engine::RunResult res = exec.Run(req);
     const auto ended = std::chrono::steady_clock::now();
     if (stopped(key)) return finish(key, std::nullopt);  // cancelled: nothing is published (CACHE-INV-002)
+    // In chunks of at most 1 MiB, well below the limit (DIST-004).
     auto output = [&](const std::string& data) {
-        if (data.empty()) return;
-        pb::WorkerEvent e;
-        e.Output = make_ptr<pb::AttemptOutput>();
-        e.Output->Attempt = id;
-        e.Output->Data = bytes(data);
-        report(key, e);
+        constexpr std::size_t chunk = 1u << 20;
+        for (std::size_t at = 0; at < data.size(); at += chunk) {
+            pb::WorkerEvent e;
+            e.Output = make_ptr<pb::AttemptOutput>();
+            e.Output->Attempt = id;
+            e.Output->Data = bytes(data.substr(at, chunk));
+            report(key, e);
+        }
     };
     if (res.error) {
         output(printed);

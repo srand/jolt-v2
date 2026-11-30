@@ -54,13 +54,6 @@ std::uint64_t DefaultSharedLimit(const fs::path& dir) {
 
 namespace {
 
-class DistFormat final : public TreeFormat {
-public:
-    std::string Encode(const dist::Tree& tree) const override { return tree.Encode(); }
-    std::optional<dist::Tree> Decode(std::string_view content) const override { return dist::Tree::Decode(content); }
-};
-const DistFormat distFormat;
-
 StoreError invalid(std::string m) { return StoreError{ErrorCode::invalid_argument, std::move(m)}; }
 StoreError precondition(std::string m) { return StoreError{ErrorCode::failed_precondition, std::move(m)}; }
 StoreError notFound(std::string m) { return StoreError{ErrorCode::not_found, std::move(m)}; }
@@ -308,8 +301,6 @@ std::atomic<std::uint64_t> tmpCounter{0};
 
 }  // namespace
 
-const TreeFormat& DistTreeFormat() { return distFormat; }
-
 Digest IncludeRecordId(const std::vector<ident::ReadHeader>& sorted_headers) {
     ident::Hasher h;
     ident::Encoder e(h);
@@ -409,7 +400,6 @@ Result<std::string> ObjectReader::Next(std::size_t max) {
 SharedStore::SharedStore(fs::path dir, SharedStoreOptions options, int lock_fd)
     : dir_(std::move(dir)), options_(std::move(options)), lockFd_(lock_fd) {
     now_ = options_.now ? options_.now : [] { return std::chrono::system_clock::now(); };
-    trees_ = options_.tree_format ? options_.tree_format : &distFormat;
     limit_ = options_.limit ? *options_.limit : DefaultSharedLimit(dir_);
     if (!options_.free_space) {
         options_.free_space = [d = dir_]() -> std::optional<std::uint64_t> {
@@ -519,7 +509,7 @@ Status SharedStore::load() {
             Scanned s{kind, static_cast<std::uint64_t>(st.st_size), mtimeOf(st), {}};
             if (kind == ObjectKind::tree) {
                 auto content = readFile(it->path());
-                auto t = content ? trees_->Decode(*content) : std::nullopt;
+                auto t = content ? dist::Tree::Decode(*content) : std::nullopt;
                 if (!t) {
                     fs::remove(it->path(), rec);
                     continue;
@@ -1143,7 +1133,7 @@ Result<bool> SharedStore::PutArtifact(const Digest& fingerprint, std::vector<Fil
             e.size += c.size;
             e.objects += c.objects;
         }
-        std::string content = trees_->Encode(t);
+        std::string content = t.Encode();
         e.digest = dist::ObjectDigest(content);
         trees.push_back(NewTree{e.digest, std::move(content), childrenOf(t)});
         return e;
@@ -1315,7 +1305,7 @@ Status SharedStore::PutObjects(const BuildId& build, const std::vector<Object>& 
         if (o.kind != ObjectKind::file && o.kind != ObjectKind::tree) return invalid(std::format("the object {} has no kind", ident::Hex(o.digest)));
         if (dist::ObjectDigest(o.content) != o.digest) return invalid(std::format("the object {} doesn't match its digest", ident::Hex(o.digest)));
         if (o.kind == ObjectKind::tree) {
-            auto t = trees_->Decode(o.content);
+            auto t = dist::Tree::Decode(o.content);
             if (!t) return invalid(std::format("the tree object {} can't be decoded", ident::Hex(o.digest)));
             treeChildren[o.digest] = childrenOf(*t);
             batch[o.digest] = ObjectKind::tree;

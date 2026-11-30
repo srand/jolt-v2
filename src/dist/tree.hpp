@@ -39,7 +39,14 @@ struct TreeEntry {
 struct Tree {
     std::vector<TreeEntry> entries;
 
+    // The tree object: contracts/cache.proto's TreeObject, deterministically
+    // encoded (DIST-003), the same bytes on every machine.
     std::string Encode() const;
+    // The entries, or nothing if the bytes aren't a valid tree object: not a
+    // TreeObject, not its deterministic encoding (fields out of order or
+    // twice, defaults written, unknown fields), names unsorted, repeated or
+    // invalid, a kind that isn't one, or a digest that isn't 32 bytes (empty
+    // for a symbolic link).
     static std::optional<Tree> Decode(std::string_view data);
 };
 

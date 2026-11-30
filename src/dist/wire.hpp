@@ -139,4 +139,16 @@ std::variant<ident::NixEnvironment, std::string> FromWire(const pb::NixEnvironme
 // the worker staged, for AttemptResult.mismatch (CACHE-INV-004).
 gopp::slice<gopp::ptr<pb::InfluenceDiff>> Mismatch(const ident::JobInfluences& client, const ident::JobInfluences& worker);
 
+// "No message is larger than 16 MiB; senders batch below it" (DIST-004,
+// contracts/scheduler.proto).
+inline constexpr std::size_t MaxMessageBytes = 16u << 20;
+// The bytes an element of len bytes adds to a message's encoding in a
+// field of number below 16 (a tag byte, its length, the element), or that
+// a message of len bytes adds in such a field.
+std::size_t FieldSize(std::size_t len);
+// A heartbeat as WorkerEvents of at most limit bytes each: its digests and
+// store paths spread over as many heartbeats as they need, each with the
+// same free CPUs and memory (DIST-003, DIST-004).
+std::vector<pb::WorkerEvent> SplitHeartbeat(const pb::Heartbeat& h, std::size_t limit = MaxMessageBytes);
+
 }  // namespace jolt::dist

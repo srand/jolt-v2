@@ -2,6 +2,8 @@
 
 #include "cmake/native.hpp"
 
+#include <gopp/proto.hpp>
+
 #include <algorithm>
 #include <concepts>
 #include <cstring>
@@ -734,6 +736,47 @@ std::variant<ident::NixEnvironment, std::string> FromWire(const pb::NixEnvironme
     } catch (const std::string& err) {
         return err;
     }
+}
+
+std::size_t FieldSize(std::size_t len) {
+    std::size_t n = 1;
+    for (std::size_t v = len; v >= 0x80; v >>= 7) ++n;
+    return 1 + n + len;
+}
+
+std::vector<pb::WorkerEvent> SplitHeartbeat(const pb::Heartbeat& h, std::size_t limit) {
+    auto fresh = [&] {
+        auto n = gopp::make_ptr<pb::Heartbeat>();
+        n->FreeCpus = h.FreeCpus;
+        n->FreeMemory = h.FreeMemory;
+        return n;
+    };
+    std::vector<pb::WorkerEvent> out;
+    auto cur = fresh();
+    const std::size_t empty = static_cast<std::size_t>(gopp::proto::Size(*cur));
+    std::size_t size = empty;
+    auto push = [&] {
+        pb::WorkerEvent e;
+        e.Heartbeat = cur;
+        out.push_back(std::move(e));
+        cur = fresh();
+        size = empty;
+    };
+    auto addAll = [&](auto field, const auto& items) {
+        for (const auto& v : items) {
+            std::size_t n = FieldSize(v.size());
+            // The WorkerEvent adds the heartbeat's tag and length.
+            if (size > empty && FieldSize(size + n) > limit) push();
+            (*cur).*field = gopp::append(std::move((*cur).*field), v);
+            size += n;
+        }
+    };
+    addAll(&pb::Heartbeat::Added, h.Added);
+    addAll(&pb::Heartbeat::Removed, h.Removed);
+    addAll(&pb::Heartbeat::StorePathsAdded, h.StorePathsAdded);
+    addAll(&pb::Heartbeat::StorePathsRemoved, h.StorePathsRemoved);
+    push();
+    return out;
 }
 
 }  // namespace jolt::dist

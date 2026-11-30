@@ -67,6 +67,19 @@ inline constexpr std::size_t MaxAddIncludeRecords = 1024;
 inline constexpr std::uint64_t MaxBatchContent = 3u << 20;  // PutObjects, GetObjects
 inline constexpr std::size_t MaxChunk = 1u << 20;           // WriteObject, ReadObject
 inline constexpr std::size_t MaxSharedIncludeRecords = 16;   // per base fingerprint (IDENT-002)
+// "No message is larger than 4 MiB, gRPC's default limit"; clients batch
+// below it, with this much left for a request's other fields.
+inline constexpr std::size_t MaxMessage = 4u << 20;
+inline constexpr std::size_t MessageReserve = 1024;
+// What an object adds to a PutObjects or GetObjects message besides its
+// content, at most: its digest, kind and the framing of both.
+inline constexpr std::size_t ObjectFraming = 48;
+// Whether objects of content bytes in total fit in one PutObjects or
+// GetObjects: at most MaxBatchContent of content, and the message below
+// MaxMessage.
+inline bool BatchFits(std::uint64_t content, std::size_t objects) {
+    return content <= MaxBatchContent && content + objects * ObjectFraming <= MaxMessage - MessageReserve;
+}
 
 // The raw bytes of a digest or fingerprint (32) or build id (16), as the
 // contract carries them; nothing if the length is wrong (INVALID_ARGUMENT).
@@ -77,20 +90,6 @@ std::optional<BuildId> BuildIdFromBytes(std::string_view bytes);
 std::uint64_t DefaultSharedLimit(const std::filesystem::path& dir);
 // The same rule for a file system of total bytes.
 std::uint64_t SharedLimitFor(std::uint64_t total);
-
-// The encoding of tree objects. The contract's is TreeObject, protobuf with
-// a deterministic encoding; until the protobuf build is in place the store
-// uses dist::Tree's, behind this interface so that it can be swapped.
-class TreeFormat {
-public:
-    virtual ~TreeFormat() = default;
-    virtual std::string Encode(const dist::Tree& tree) const = 0;
-    // The entries, or nothing if the bytes aren't a valid tree object
-    // (undecodable, unsorted or duplicate names, invalid names).
-    virtual std::optional<dist::Tree> Decode(std::string_view content) const = 0;
-};
-// dist::Tree::Encode and Decode.
-const TreeFormat& DistTreeFormat();
 
 enum class ObjectKind { file = 1, tree = 2 };
 
@@ -154,8 +153,6 @@ struct SharedStoreOptions {
     std::function<std::chrono::system_clock::time_point()> now;
     // Free bytes on the storage's file system; statvfs if empty.
     std::function<std::optional<std::uint64_t>()> free_space;
-    // DistTreeFormat() if null.
-    const TreeFormat* tree_format = nullptr;
     // Called after each eviction run that evicted something, for the log.
     std::function<void(const EvictionReport&)> on_evict;
 };
@@ -358,7 +355,6 @@ private:
     std::filesystem::path dir_;
     SharedStoreOptions options_;
     std::function<Time()> now_;
-    const TreeFormat* trees_;
     std::uint64_t limit_ = 0;
     int lockFd_;
 

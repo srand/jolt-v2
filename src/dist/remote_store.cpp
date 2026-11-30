@@ -76,8 +76,9 @@ std::optional<std::string> RemoteStore::PutKnown(const std::vector<std::pair<Obj
         });
         if (auto* e = std::get_if<cache::CallError>(&w)) return fail(*e);
     }
-    // The others in batches of at most 3 MiB, in their order, so that a
-    // tree object comes after what it lists.
+    // The others in batches of at most 3 MiB of content and 4 MiB of message
+    // (cache::BatchFits), in their order, so that a tree object comes after
+    // what it lists.
     std::vector<cache::Object> batch;
     std::uint64_t bytes = 0;
     auto flush = [&]() -> std::optional<std::string> {
@@ -90,7 +91,7 @@ std::optional<std::string> RemoteStore::PutKnown(const std::vector<std::pair<Obj
     };
     for (const auto& [r, content] : objects) {
         if (!r.tree && content.size() > cache::MaxChunk) continue;
-        if (!batch.empty() && bytes + content.size() > cache::MaxBatchContent) {
+        if (!batch.empty() && !cache::BatchFits(bytes + content.size(), batch.size() + 1)) {
             if (auto e = flush()) return e;
         }
         bytes += content.size();
@@ -140,7 +141,7 @@ std::map<Digest, std::string> RemoteStore::GetKnown(const std::vector<ObjectRef>
             continue;
         }
         std::uint64_t size = r.tree ? TreeEstimate : r.size;
-        if (!batch.empty() && bytes + size > cache::MaxBatchContent) flush();
+        if (!batch.empty() && !cache::BatchFits(bytes + size, batch.size() + 1)) flush();
         bytes += size;
         batch.push_back(r.digest);
     }

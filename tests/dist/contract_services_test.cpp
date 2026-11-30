@@ -951,11 +951,8 @@ TEST(ContractDIST003, ATreeDigestOfAJobDescriptionIsThirtyTwoBytesThroughTheWire
 // A tree object is "encoded deterministically" as cache.proto's TreeObject
 // and "stored in the ObjectStore under the BLAKE3 digest of exactly these
 // bytes"; scheduler.proto: "Digest and the tree format ... both use the same
-// encoding (DIST-003)". Disabled: dist::Tree::Encode writes its own "JTRE"
-// format (src/dist/tree.cpp), which the shared cache also decodes
-// (cache::DistTreeFormat, src/cache/shared_store.hpp), not TreeObject. See
-// the traceability note of DIST-003.
-TEST(ContractDIST003, DISABLED_ATreeObjectIsTheContractsTreeObjectEncoding) {
+// encoding (DIST-003)".
+TEST(ContractDIST003, ATreeObjectIsTheContractsTreeObjectEncoding) {
     std::vector<FileInput> files = {{"bin/tool", jolt::ident::HashBytes("tool"), 4, true}, {"src/a.c", jolt::ident::HashBytes("a"), 1, false}};
     auto built = BuildTree(files, "/nonexistent");
     ASSERT_TRUE(std::holds_alternative<MerkleTree>(built));
@@ -1236,12 +1233,39 @@ TEST(ContractDIST004, TheClientResubmitsABuildToARestartedScheduler) {
 
 // "No message is larger than 16 MiB; senders batch below it": a build
 // whose jobs together are larger than 16 MiB, 256 jobs of 70 KiB, is
-// resubmitted in messages of at most 16 MiB. Disabled: src/dist/client.cpp
-// batches a resubmit by count (SubmitBatch = 256 jobs), not by size, so this
-// one is one SubmitJobs of about 17.5 MiB, which the scheduler refuses as
-// RESOURCE_EXHAUSTED, again on every reconnect. See the traceability note
-// of DIST-004.
-TEST(ContractDIST004, DISABLED_TheClientResubmitsInMessagesOfAtMostSixteenMiB) {
+// resubmitted in messages of at most 16 MiB.
+TEST(ContractDIST004, TheClientResubmitsInMessagesOfAtMostSixteenMiB) {
     std::string debug;
     EXPECT_TRUE(resubmitReachesARestartedScheduler(256, 70 << 10, debug)) << debug;
+}
+
+// A job whose description alone is larger than 16 MiB can't be sent below
+// the limit: neither requirement nor contract says more, so the client fails
+// that job, naming the limit, without sending it, and the build goes on.
+TEST(ContractDIST004, AJobLargerThanTheLimitFailsWithoutBeingSent) {
+    Cluster c;
+    RemoteOptions o;
+    o.url = "https://" + c.addr;
+    o.ca_pem = testcert::localhostCert;
+    o.token = std::string(ciToken);
+    o.build_id = jolt::cache::NewBuildId();
+    o.fingerprint_format_version = jolt::ident::FormatVersion;
+    o.jolt_version = "0.1.0";
+    o.answer_timeout = 2s;
+    const std::string b(reinterpret_cast<const char*>(o.build_id.data()), o.build_id.size());
+    auto opened = RemoteBuild::Open(o);
+    ASSERT_TRUE(std::holds_alternative<std::unique_ptr<RemoteBuild>>(opened)) << std::get<std::string>(opened);
+    auto rb = std::move(std::get<std::unique_ptr<RemoteBuild>>(opened));
+    auto big = clusterJob(0)->Description;
+    big->Name = std::string(MaxMessageSize + 1, 'b');
+    auto id = rb->Submit(big, true);
+    RemoteResult r = rb->Wait(id);
+    EXPECT_EQ(r.state, pb::JobState::FAILED);
+    EXPECT_TRUE(contains(r.error, "over the scheduler's message limit")) << r.error.substr(r.error.size() - 200);
+    // The build goes on: a job of normal size reaches the scheduler.
+    auto small = clusterJob(0)->Description;
+    small->Name = "small";
+    auto next = rb->Submit(small, true);
+    EXPECT_TRUE(c.waitFor([&](Scheduler& s) { return s.StateOf(b, next).has_value(); }));
+    EXPECT_TRUE(c.waitFor([&](Scheduler& s) { return !s.StateOf(b, id).has_value(); }));
 }

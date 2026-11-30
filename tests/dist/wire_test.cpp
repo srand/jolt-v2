@@ -9,6 +9,11 @@
 
 #include <gtest/gtest.h>
 
+#include <cstring>
+#include <format>
+#include <string>
+#include <vector>
+
 using namespace jolt;
 using namespace jolt::dist;
 
@@ -430,4 +435,50 @@ TEST(WireSANDBOX004, WithoutCapabilitiesNoneAreOnTheWire) {
     auto p = ToWire(rich());
     EXPECT_EQ(p.Caps.size(), 0u);
     EXPECT_TRUE(roundTrip(rich()).caps.empty());
+}
+
+// "No message is larger than 16 MiB; senders batch below it" (DIST-004): a
+// heartbeat whose digests and store paths would make it larger is sent as
+// several, each below the limit, together listing every one.
+TEST(WireDIST004, AHeartbeatOverTheLimitIsSplitBelowIt) {
+    pb::Heartbeat h;
+    h.FreeCpus = 3;
+    h.FreeMemory = 1000;
+    std::vector<std::string> added, removed, paths;
+    for (int k = 0; k < 40; ++k) {
+        added.push_back(std::string(32, static_cast<char>(k)));
+        removed.push_back(std::string(32, static_cast<char>(100 + k)));
+        paths.push_back(std::format("/nix/store/{:032}-p", k));
+    }
+    auto b = [](const std::string& s) {
+        auto out = gopp::slice<gopp::byte>::make(s.size());
+        std::memcpy(out.data(), s.data(), s.size());
+        return out;
+    };
+    for (const auto& d : added) h.Added = gopp::append(std::move(h.Added), b(d));
+    for (const auto& d : removed) h.Removed = gopp::append(std::move(h.Removed), b(d));
+    for (const auto& p : paths) h.StorePathsAdded = gopp::append(std::move(h.StorePathsAdded), gopp::string(p));
+    constexpr std::size_t limit = 300;
+    auto events = SplitHeartbeat(h, limit);
+    ASSERT_GT(events.size(), 1u);
+    std::vector<std::string> gotAdded, gotRemoved, gotPaths;
+    for (const auto& e : events) {
+        EXPECT_LE(static_cast<std::size_t>(gopp::proto::Size(e)), limit);
+        ASSERT_TRUE(e.Heartbeat);
+        EXPECT_EQ(e.Heartbeat->FreeCpus, 3u);
+        EXPECT_EQ(e.Heartbeat->FreeMemory, 1000u);
+        for (const auto& d : e.Heartbeat->Added) gotAdded.emplace_back(reinterpret_cast<const char*>(d.data()), d.size());
+        for (const auto& d : e.Heartbeat->Removed) gotRemoved.emplace_back(reinterpret_cast<const char*>(d.data()), d.size());
+        for (const auto& p : e.Heartbeat->StorePathsAdded) gotPaths.emplace_back(std::string_view(p));
+    }
+    EXPECT_EQ(gotAdded, added);
+    EXPECT_EQ(gotRemoved, removed);
+    EXPECT_EQ(gotPaths, paths);
+    // One that fits stays one message.
+    pb::Heartbeat small;
+    small.FreeCpus = 1;
+    small.Added = gopp::append(std::move(small.Added), b(added[0]));
+    auto one = SplitHeartbeat(small);
+    ASSERT_EQ(one.size(), 1u);
+    EXPECT_EQ(one[0].Heartbeat->Added.size(), 1u);
 }

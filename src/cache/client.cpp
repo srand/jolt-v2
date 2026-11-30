@@ -9,6 +9,7 @@
 #include <gopp/context.hpp>
 #include <gopp/errors.hpp>
 #include <gopp/io.hpp>
+#include <gopp/proto.hpp>
 #include <gopp/runtime.hpp>
 #include <gopp/time.hpp>
 
@@ -325,18 +326,26 @@ Client::Result<std::vector<SharedIncludeRecord>> Client::GetIncludeRecords(const
 CallError Client::AddIncludeRecords(const std::vector<NewIncludeRecord>& records) {
     std::size_t off = 0;
     do {
+        // At most MaxAddIncludeRecords records, in a message below
+        // MaxMessage (contracts/cache.proto); a record is sent even if it
+        // is alone over it, for the server to refuse.
         pb::AddIncludeRecordsRequest req;
-        std::size_t end = std::min(records.size(), off + MaxAddIncludeRecords);
-        for (std::size_t i = off; i < end; ++i) {
+        std::size_t end = off;
+        std::size_t size = 0;
+        while (end < records.size() && end - off < MaxAddIncludeRecords) {
             auto r = make_ptr<pb::NewIncludeRecord>();
-            r->BaseFingerprint = bytes(records[i].base);
-            for (const auto& h : records[i].headers) {
+            r->BaseFingerprint = bytes(records[end].base);
+            for (const auto& h : records[end].headers) {
                 auto m = make_ptr<pb::ReadHeader>();
                 m->Path = string(h.path);
                 m->Hash = bytes(h.hash);
                 r->Headers = append(std::move(r->Headers), m);
             }
+            std::size_t n = static_cast<std::size_t>(gopp::proto::Size(*r)) + 6;  // with its tag and length
+            if (end > off && size + n > MaxMessage - MessageReserve) break;
             req.Records = append(std::move(req.Records), r);
+            size += n;
+            ++end;
         }
         auto [res, err] = impl_->unary(req, [c = impl_->cache](ptr<context::Context> ctx, const auto& r) { return c->AddIncludeRecords(ctx, r); });
         if (err) return errorOf(err);
@@ -510,7 +519,7 @@ CallError Client::UploadArtifact(const BuildId& build, const Digest& fingerprint
                 if (!c) return CallError{codes::Canceled, std::format("can't read {}", (dir / path).string())};
                 content = std::move(*c);
             }
-            if (batchBytes + content.size() > MaxBatchContent) {
+            if (!batch.empty() && !BatchFits(batchBytes + content.size(), batch.size() + 1)) {
                 if (auto e = flush()) return e;
             }
             batchBytes += content.size();
@@ -628,7 +637,7 @@ Client::Result<Client::Downloaded> Client::DownloadArtifact(const Digest& finger
             if (auto e = streamed(digest)) return *e;
             continue;
         }
-        if (batchBytes + size > MaxBatchContent) {
+        if (!batch.empty() && !BatchFits(batchBytes + size, batch.size() + 1)) {
             if (auto e = flush()) return *e;
         }
         batch.push_back(digest);

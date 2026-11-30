@@ -1,5 +1,10 @@
 #include "dist/tree.hpp"
 
+#include "cache.pb.hpp"
+
+#include <gopp/proto.hpp>
+
+#include <cstring>
 #include <format>
 #include <functional>
 
@@ -9,84 +14,88 @@ namespace fs = std::filesystem;
 
 namespace {
 
-constexpr std::string_view magic = "JTRE";
-constexpr char version = 1;
-
-void putU32(std::string& out, std::uint32_t v) {
-    for (int k = 0; k < 4; ++k) out.push_back(static_cast<char>((v >> (8 * k)) & 0xff));
-}
-void putU64(std::string& out, std::uint64_t v) {
-    for (int k = 0; k < 8; ++k) out.push_back(static_cast<char>((v >> (8 * k)) & 0xff));
-}
-void putString(std::string& out, std::string_view s) {
-    putU32(out, static_cast<std::uint32_t>(s.size()));
-    out.append(s);
-}
-
-struct Reader {
-    std::string_view d;
-    bool ok = true;
-    std::uint64_t le(int n) {
-        if (d.size() < static_cast<std::size_t>(n)) {
-            ok = false;
-            return 0;
-        }
-        std::uint64_t v = 0;
-        for (int k = n - 1; k >= 0; --k) v = v << 8 | static_cast<unsigned char>(d[static_cast<std::size_t>(k)]);
-        d.remove_prefix(static_cast<std::size_t>(n));
-        return v;
-    }
-    std::string bytes(std::size_t n) {
-        if (d.size() < n) {
-            ok = false;
-            return {};
-        }
-        std::string s(d.substr(0, n));
-        d.remove_prefix(n);
-        return s;
-    }
-    std::string str() { return bytes(static_cast<std::size_t>(le(4))); }
-};
+namespace pb = cache::v1;
 
 bool validName(std::string_view n) { return !n.empty() && n != "." && n != ".." && n.find('/') == std::string_view::npos && n.find('\0') == std::string_view::npos; }
 
-}  // namespace
-
-std::string Tree::Encode() const {
-    std::string out(magic);
-    out.push_back(version);
-    for (const auto& e : entries) {
-        out.push_back(static_cast<char>(e.kind));
-        putString(out, e.name);
-        out.append(reinterpret_cast<const char*>(e.digest.data()), e.digest.size());
-        putU64(out, e.size);
-        putU64(out, e.objects);
-        if (e.kind == EntryKind::symlink) putString(out, e.target);
+pb::TreeEntry_Kind kindToWire(EntryKind k) {
+    switch (k) {
+        case EntryKind::file: return pb::TreeEntry_Kind::KIND_FILE;
+        case EntryKind::executable: return pb::TreeEntry_Kind::KIND_EXECUTABLE;
+        case EntryKind::directory: return pb::TreeEntry_Kind::KIND_DIRECTORY;
+        case EntryKind::symlink: return pb::TreeEntry_Kind::KIND_SYMLINK;
     }
-    return out;
+    return pb::TreeEntry_Kind::KIND_UNSPECIFIED;
 }
 
+std::optional<EntryKind> kindFromWire(pb::TreeEntry_Kind k) {
+    switch (k) {
+        case pb::TreeEntry_Kind::KIND_FILE: return EntryKind::file;
+        case pb::TreeEntry_Kind::KIND_EXECUTABLE: return EntryKind::executable;
+        case pb::TreeEntry_Kind::KIND_DIRECTORY: return EntryKind::directory;
+        case pb::TreeEntry_Kind::KIND_SYMLINK: return EntryKind::symlink;
+        default: return std::nullopt;
+    }
+}
+
+}  // namespace
+
+// contracts/cache.proto TreeObject. go++'s generated messages write their
+// fields in field-number order and only those that aren't their default;
+// a symbolic link's digest is empty, and only a symbolic link has a target.
+std::string Tree::Encode() const {
+    pb::TreeObject t;
+    for (const auto& e : entries) {
+        auto w = gopp::make_ptr<pb::TreeEntry>();
+        w->Name = gopp::string(e.name);
+        w->Kind = kindToWire(e.kind);
+        if (e.kind != EntryKind::symlink) {
+            w->Digest = gopp::slice<gopp::byte>::make(e.digest.size());
+            std::memcpy(w->Digest.data(), e.digest.data(), e.digest.size());
+        } else {
+            w->Target = gopp::string(e.target);
+        }
+        w->Size_ = e.size;
+        w->Objects = e.objects;
+        t.Entries = gopp::append(std::move(t.Entries), std::move(w));
+    }
+    auto [b, err] = gopp::proto::Marshal(t);
+    if (err) return {};
+    return std::string(reinterpret_cast<const char*>(b.data()), b.size());
+}
+
+// The contract's rules are checked by encoding the entries again: bytes
+// that aren't exactly the deterministic encoding of what they decode to
+// (fields out of order, defaults written, unknown fields, a field twice,
+// a digest on a symbolic link or a target on anything else) are refused.
 std::optional<Tree> Tree::Decode(std::string_view data) {
-    if (!data.starts_with(magic) || data.size() < magic.size() + 1 || data[magic.size()] != version) return std::nullopt;
-    Reader r{data.substr(magic.size() + 1)};
+    pb::TreeObject w;
+    if (gopp::proto::Unmarshal(std::span<const gopp::byte>(reinterpret_cast<const gopp::byte*>(data.data()), data.size()), w)) return std::nullopt;
+    if (!w.unknownFields_.empty()) return std::nullopt;
     Tree t;
-    while (r.ok && !r.d.empty()) {
+    t.entries.reserve(w.Entries.size());
+    for (std::size_t k = 0; k < w.Entries.size(); ++k) {
+        const auto& we = w.Entries[k];
+        if (!we || !we->unknownFields_.empty()) return std::nullopt;
         TreeEntry e;
-        char k = r.bytes(1).c_str()[0];
-        if (k != 'f' && k != 'x' && k != 'd' && k != 'l') return std::nullopt;
-        e.kind = static_cast<EntryKind>(k);
-        e.name = r.str();
-        std::string d = r.bytes(e.digest.size());
-        if (!r.ok) return std::nullopt;
-        std::copy(d.begin(), d.end(), e.digest.begin());
-        e.size = r.le(8);
-        e.objects = r.le(8);
-        if (e.kind == EntryKind::symlink) e.target = r.str();
-        if (!r.ok || !validName(e.name)) return std::nullopt;
+        auto kind = kindFromWire(we->Kind);
+        if (!kind) return std::nullopt;
+        e.kind = *kind;
+        e.name = std::string(std::string_view(we->Name));
+        if (!validName(e.name)) return std::nullopt;
+        if (e.kind == EntryKind::symlink) {
+            if (!we->Digest.empty()) return std::nullopt;
+            e.target = std::string(std::string_view(we->Target));
+        } else {
+            if (we->Digest.size() != e.digest.size() || !std::string_view(we->Target).empty()) return std::nullopt;
+            std::memcpy(e.digest.data(), we->Digest.data(), e.digest.size());
+        }
+        e.size = we->Size_;
+        e.objects = we->Objects;
         if (!t.entries.empty() && !(t.entries.back().name < e.name)) return std::nullopt;  // sorted, unique
         t.entries.push_back(std::move(e));
     }
-    if (!r.ok) return std::nullopt;
+    if (t.Encode() != data) return std::nullopt;
     return t;
 }
 

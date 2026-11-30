@@ -143,18 +143,12 @@ requirements:
   # before the upload finishes isn't measured), and the acceptance and
   # performance evidence. The worker's local object copies (DirStore) have
   # no size limit or eviction yet, so heartbeats never report a removal.
-  # Contract: not recorded, because of a contract violation found by
-  # tests/dist/contract_services_test.cpp#ContractDIST003.
-  # DISABLED_ATreeObjectIsTheContractsTreeObjectEncoding: tree objects are
-  # encoded by dist::Tree::Encode (src/dist/tree.cpp, its "JTRE" format) and
-  # decoded so by the shared cache (cache::DistTreeFormat,
-  # src/cache/shared_store.hpp), not as cache.proto's TreeObject ("a tree
-  # object is encoded deterministically ... stored in the ObjectStore under
-  # the BLAKE3 digest of exactly these bytes"; scheduler.proto: "both use the
-  # same encoding (DIST-003)"). The other ContractDIST003 tests pass: held,
-  # added and removed as the scheduler places by them and as the real worker
-  # reports a tree it staged, and the tree digests of a job description.
-  # They become the contract evidence once the encoding is the contract's.
+  # Tree objects are cache.proto's TreeObject in its deterministic encoding
+  # (dist::Tree::Encode and Decode, through go++'s generated messages), on
+  # the client, the worker and the shared cache alike; Decode refuses bytes
+  # that aren't exactly the encoding of what they decode to. A worker's
+  # registration and heartbeats stay below 16 MiB (DIST-004): what doesn't
+  # fit in the registration follows in heartbeats.
   - id: DIST-003
     implementation:
       - src/dist/tree.hpp
@@ -189,6 +183,10 @@ requirements:
         ref: tests/dist/worker_test.cpp#WorkerTest.DIST003
       - kind: acceptance
         ref: tests/acceptance/remote_test.cpp#RemoteTest.DIST001_S02
+      - kind: unit
+        ref: tests/dist/trees_test.cpp#DIST003.ATreeObjectThatIsntTheDeterministicEncodingIsRefused
+      - kind: contract
+        ref: tests/dist/contract_services_test.cpp#ContractDIST003
   - id: DSL-005
     implementation:
       - src/dsl/config.hpp
@@ -1165,17 +1163,11 @@ requirements:
   # container image (S11), and the acceptance, contract and performance
   # evidence. Open question: Jolt's version, which the ready line names, isn't
   # specified; the scheduler says 0.0.0-dev (cli::JoltVersion) until it is.
-  # Contract: not recorded, because of a contract violation found by
-  # tests/dist/contract_services_test.cpp#ContractDIST004.
-  # DISABLED_TheClientResubmitsInMessagesOfAtMostSixteenMiB: the client
-  # batches a resubmit by count (src/dist/client.cpp SubmitBatch = 256 jobs),
-  # not by size, so 256 jobs of 70 KiB go as one SubmitJobs of about
-  # 17.5 MiB, which the scheduler refuses as RESOURCE_EXHAUSTED on every
-  # reconnect ("No message is larger than 16 MiB; senders batch below it").
-  # The other ContractDIST004 tests pass: open or attach first, attached
-  # with seq 0 and the replay after last_event_seq, attach by another token,
-  # NOT_FOUND and the resubmit (also through the real client), and 16 MiB
-  # passing and one byte more refused on both services.
+  # Senders batch below 16 MiB by encoded size: the client's resubmit, a
+  # worker's registration and heartbeats (split, src/dist/wire.cpp
+  # SplitHeartbeat) and its output (1 MiB chunks). A job whose description
+  # alone is over the limit fails without being sent, naming the limit;
+  # neither DIST-004 nor the contract says what to do with one.
   - id: DIST-004
     implementation:
       - src/dist/scheduler.hpp
@@ -1193,6 +1185,9 @@ requirements:
       - src/sec/grpc.cpp
       - src/dist/client.hpp
       - src/dist/client.cpp
+      - src/dist/wire.hpp
+      - src/dist/wire.cpp
+      - src/dist/worker.cpp
     evidence:
       - kind: acceptance
         ref: tests/acceptance/remote_test.cpp#RemoteTest.DIST004
@@ -1202,6 +1197,10 @@ requirements:
         ref: tests/dist/server_test.cpp#ServerDIST004
       - kind: security
         ref: tests/dist/server_test.cpp#ServerSEC001
+      - kind: unit
+        ref: tests/dist/wire_test.cpp#WireDIST004
+      - kind: contract
+        ref: tests/dist/contract_services_test.cpp#ContractDIST004
   # DIST-005: both sides. The client (src/engine/session.cpp) discovers the
   # build's Nix environment when IN_NIX_SHELL is set (ident::
   # DiscoverNixEnvironment: variables, closure from nix-store --query
