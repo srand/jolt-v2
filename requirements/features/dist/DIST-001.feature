@@ -164,3 +164,16 @@ Feature: Run a build's executing jobs on the cluster with --remote
     And the worker's heartbeats report 8 free CPUs
     When another compile job of "lib" becomes ready
     Then it isn't assigned to the worker until one of the 4 jobs has finished
+
+  @DIST-001-S22
+  Scenario: Each checkout keeps its own index of hashes
+    Given two worktrees "a" and "b" of one repository, each built once
+    And "src/x.cpp" is changed in "b" only
+    When the user runs "jolt build lib" in "a"
+    Then only the files of "a" whose size or modification time changed are hashed, and the index in "b/.jolt" is unchanged
+
+  @DIST-001-S23
+  Scenario: A deleted file leaves the index
+    Given the workspace has been built and "src/old.cpp" is then deleted
+    When the user runs "jolt build lib"
+    Then the index in ".jolt" no longer lists "src/old.cpp"
