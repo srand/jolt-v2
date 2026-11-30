@@ -296,9 +296,15 @@ requirements:
   - id: DSL-015
     implementation:
       - src/dsl/rules.cpp
+      - src/dsl/task.cpp
+      - src/dsl/classes.cpp
       - src/engine/session.cpp
       - src/engine/execute.cpp
     evidence:
+      - kind: unit
+        ref: tests/dsl/host_grant_test.cpp#DSL015
+      - kind: acceptance
+        ref: tests/acceptance/googletest_test.cpp#GoogletestTest.DSL015_S10_ATaskGrantsAHostProgramToOneRulesJobsInItsUseBlock
       - kind: acceptance
         ref: tests/acceptance/rules_test.cpp#RulesTest.DSL015
       - kind: acceptance

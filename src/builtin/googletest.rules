@@ -9,8 +9,8 @@
 # test cases of that suite, and a googletest.report job merges their
 # reports. Either way the report artifact holds one JUnit XML report per
 # program, <task of the program>.xml. The jobs that run a program may use
-# the host programs of googletest.hosts; the suite jobs get those of their
-# googletest.list job.
+# the host programs that the task grants with use host.<name> in its use
+# block (DSL-015); the suite jobs get those of their googletest.list job.
 
 rule googletest.run {
   param filter: string = "*"
@@ -21,8 +21,6 @@ rule googletest.run {
   param disabled: bool = false
   param fail_fast: bool = false
   param parallel: bool = false
-  # Host programs that the programs may run (DSL-015), as cmake.hosts.
-  param hosts: list<string> = []
 
   for each p in deps.bin.program {
     switch parallel {
@@ -36,7 +34,6 @@ rule googletest.run {
           brief     = brief
           disabled  = disabled
           fail_fast = fail_fast
-          hosts     = hosts
         }
       }
       # shuffle, seed and fail_fast are set only to be checked: with
@@ -51,7 +48,6 @@ rule googletest.run {
           shuffle   = shuffle
           seed      = seed
           fail_fast = fail_fast
-          hosts     = hosts
         }
         job googletest.report {
           program  = p

@@ -289,13 +289,13 @@ TEST_F(CMakeNativeTest, CMAKE002_S05_AFailingEdgeNamesTheJobAndTheEdge) {
 
 TEST_F(CMakeNativeTest, CMAKE002_S06_ACustomCommandRunsADeclaredHostProgram) {
     if (!pythonProject()) GTEST_SKIP() << "python3 isn't on PATH";
-    write("third_party/mini/jolt.build", "task mini {\n  use rule.cmake\n  cmake.srcdir = \"src\"\n  cmake.libs   = [\"mini\"]\n  cmake.hosts  = [\"python3\"]\n}\n");
+    write("third_party/mini/jolt.build", "task mini {\n  use rule.cmake { use host.python3 }\n  cmake.srcdir = \"src\"\n  cmake.libs   = [\"mini\"]\n}\n");
     auto r = run({"mini@linux-amd64-gcc"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
     EXPECT_TRUE(ran(r, edge("gen.h"))) << printed;
 }
 
-TEST_F(CMakeNativeTest, CMAKE002_S07_ACustomCommandThatRunsAnUndeclaredProgramFails) {
+TEST_F(CMakeNativeTest, CMAKE002_S07_ACustomCommandThatRunsAProgramTheTaskDoesntGrantFails) {
     if (!pythonProject()) GTEST_SKIP() << "python3 isn't on PATH";
     auto r = run({"mini@linux-amd64-gcc"});
     EXPECT_EQ(r.exit_code, 1);

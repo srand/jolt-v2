@@ -212,6 +212,14 @@ std::optional<Error> UnknownCapability(const std::string& file, const Stmt& s, s
     return Error{file, s.pos, std::format("there is no capability \"{}\"; the capabilities there are: {}", dotted(s.target), list)};
 }
 
+bool UsesHost(const Stmt& s) { return s.kind == Stmt::Kind::use && !s.target.empty() && s.target[0] == "host"; }
+
+Error MisplacedHost(const std::string& file, const Stmt& s) {
+    return Error{file, s.pos,
+                 std::format("\"use {}\" isn't allowed here: a task grants a host program in the use block of a rule, as use rule.googletest.run {{ use host.sh }}",
+                             dotted(s.target))};
+}
+
 bool UsesConfig(const Stmt& s) { return s.kind == Stmt::Kind::use && !s.target.empty() && s.target[0] == "config"; }
 
 Error MisplacedConfig(const std::string& file, const Stmt& s) {
@@ -274,6 +282,7 @@ std::variant<std::vector<PresetDef>, Error> CollectPresets(std::shared_ptr<const
             if (b.kind == Stmt::Kind::assign && b.op != "-=" && !(b.target.size() == 1 && (b.target[0] == "requires" || b.target[0] == "env"))) continue;
             if (UsedPreset(b)) continue;
             if (UsesCapability(b)) return MisplacedCapability(f->path, b);  // SANDBOX-004
+            if (UsesHost(b)) return MisplacedHost(f->path, b);              // DSL-015
             if (UsesConfig(b)) return MisplacedConfig(f->path, b);          // DSL-007
             std::string what = b.kind == Stmt::Kind::use        ? std::format("the use line \"use {}\"", [&] {
                                                                        std::string t;

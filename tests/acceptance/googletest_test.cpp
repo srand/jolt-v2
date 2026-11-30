@@ -388,15 +388,15 @@ TEST(Shell, Runs) {
 }
 )";
 
-TEST_F(GoogletestTest, CXX007_S10_AProgramRunsAHostProgramTheTaskListsInHosts) {
+TEST_F(GoogletestTest, CXX007_S10_AProgramRunsAHostProgramTheTaskGrantsInItsUseBlock) {
     write("build/rules/hosts.rules", "host sh\n");
     write("lib/tests.cpp", testsSource() + shellTest);
     write("tests/jolt.build", R"(task unittests {
   param filter: string = "*"
   requires = [lib, lib.tests]
   use rule.googletest.run {
+    use host.sh
     filter = filter
-    hosts  = ["sh"]
   }
 }
 )");
@@ -408,7 +408,7 @@ TEST_F(GoogletestTest, CXX007_S10_AProgramRunsAHostProgramTheTaskListsInHosts) {
     auto cases = testCases(readFile(reportDir(r) / "lib.tests.xml"));
     EXPECT_NE(std::find(cases.begin(), cases.end(), "Shell.Runs"), cases.end());
 
-    // Without hosts = ["sh"], sh isn't in the sandbox.
+    // Without use host.sh, sh isn't in the sandbox.
     write("tests/jolt.build", unittests7);
     auto without = run({"unittests"});
     ASSERT_EQ(without.exit_code, 1) << printed;
@@ -419,14 +419,39 @@ TEST_F(GoogletestTest, CXX007_S10_AProgramRunsAHostProgramTheTaskListsInHosts) {
     EXPECT_NE(printed.find("can't run sh"), std::string::npos) << printed;
 }
 
+// DSL-015 S10: the task grants sh to the jobs of rule.googletest.run only;
+// the compile jobs of its rule.cxx.library don't get it.
+TEST_F(GoogletestTest, DSL015_S10_ATaskGrantsAHostProgramToOneRulesJobsInItsUseBlock) {
+    write("build/rules/hosts.rules", "host sh\n");
+    write("lib/tests.cpp", testsSource() + shellTest);
+    write("tests/c.cpp", "int c() { return 3; }\n");
+    write("tests/jolt.build", R"(task unittests {
+  use rule.cxx.library
+  use rule.googletest.run { use host.sh }
+  requires    = [lib.tests]
+  cxx.sources = ["c.cpp"]
+}
+)");
+    auto r = run({"unittests"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    auto runs = jobs(r, "googletest.run");
+    ASSERT_EQ(runs.size(), 1u);
+    EXPECT_EQ(runs[0]->hosts, std::vector<std::string>{"sh"}) << "its identity is part of the job's fingerprint (DSL-015)";
+    auto compiles = jobs(r, "cxx.compile");
+    ASSERT_FALSE(compiles.empty());
+    for (const auto* j : compiles) EXPECT_TRUE(j->hosts.empty()) << j->id;
+    auto cases = testCases(readFile(reportDir(r) / "lib.tests.xml"));
+    EXPECT_NE(std::find(cases.begin(), cases.end(), "Shell.Runs"), cases.end());
+}
+
 TEST_F(GoogletestTest, CXX007_TheTestJobsOfParallelModeGetTheHostPrograms) {
     write("build/rules/hosts.rules", "host sh\n");
     write("lib/tests.cpp", testsSource() + shellTest);
     write("tests/jolt.build", R"(task unittests {
   requires = [lib.tests]
   use rule.googletest.run {
+    use host.sh
     parallel = true
-    hosts    = ["sh"]
   }
 }
 )");
@@ -441,15 +466,16 @@ TEST_F(GoogletestTest, CXX007_AHostThatIsntDefinedIsAnEvaluationError) {
     write("tests/jolt.build", R"(task unittests {
   requires = [lib.tests]
   use rule.googletest.run {
-    hosts = ["sh", "nothing"]
+    use host.sh
+    use host.nothing
   }
 }
 )");
     auto r = run({"unittests"});
     ASSERT_NE(r.exit_code, 0) << printed;
     std::string e = errors(r);
-    EXPECT_NE(e.find("tests/jolt.build:4:"), std::string::npos) << e;
-    EXPECT_NE(e.find("googletest.hosts names the host program \"nothing\", which isn't defined"), std::string::npos) << e;
+    EXPECT_NE(e.find("tests/jolt.build:5:"), std::string::npos) << e;
+    EXPECT_NE(e.find("there is no host program named \"host.nothing\""), std::string::npos) << e;
     EXPECT_EQ(ranOfKind(r, "googletest.run"), 0u);
 }
 

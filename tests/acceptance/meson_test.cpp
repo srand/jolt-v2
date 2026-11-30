@@ -52,11 +52,12 @@ executable('pixtool', 'tool.c', link_with : lib, install : true)
 )";
 
 // Meson's rule for static libraries runs rm -f before ar, and rm isn't one
-// of the programs rule.meson's jobs may run without hosts (MESON-001): the
-// tasks list it, pending the open question of whether they must.
+// of the programs rule.meson's jobs may run without a grant (MESON-001):
+// the tasks grant it with use host.rm, pending the open question of whether
+// they must.
 std::string pixBuild(const std::string& extra = "") {
-    return "task pix {\n  use rule.meson {\n    opaque   = true\n    srcdir   = \"src\"\n    libs     = [\"pix\"]\n    programs = [\"pixtool\"]\n"
-           "    hosts    = [\"rm\"]\n" + extra + "  }\n}\n";
+    return "task pix {\n  use rule.meson {\n    use host.rm\n    opaque   = true\n    srcdir   = \"src\"\n    libs     = [\"pix\"]\n"
+           "    programs = [\"pixtool\"]\n" + extra + "  }\n}\n";
 }
 
 std::string readFile(const fs::path& p) {
@@ -255,9 +256,9 @@ TEST_F(MesonTest, MESON001_S05_ASubprojectMesonWouldDownloadFailsConfigureWithMe
 TEST_F(MesonTest, MESON001_S06_ADependencyBuiltWithRuleCmakeIsFoundThroughTheCMakePrefixPath) {
     if (!jolt::testing::OnPath("cmake")) GTEST_SKIP() << "cmake isn't on PATH";
     zlibProject();
-    // Meson's cmake method runs cmake, a host program the task lists.
-    write("third_party/pix/jolt.build", "task pix {\n  requires = [zlib]\n  use rule.meson {\n    opaque = true\n    srcdir = \"src\"\n    libs   = [\"pix\"]\n"
-                                        "    hosts  = [\"cmake\", \"rm\"]\n  }\n}\n");
+    // Meson's cmake method runs cmake, a host program the task grants.
+    write("third_party/pix/jolt.build", "task pix {\n  requires = [zlib]\n  use rule.meson {\n    use host.cmake\n    use host.rm\n    opaque = true\n"
+                                        "    srcdir = \"src\"\n    libs   = [\"pix\"]\n  }\n}\n");
     write("third_party/pix/src/meson.build", R"(project('pix', 'c')
 zdep = dependency('ZLIB', method : 'cmake')
 library('pix', 'pix.c', dependencies : zdep, install : true)
@@ -284,7 +285,7 @@ TEST_F(MesonTest, MESON001_S07_ASrcdirWithoutMesonBuildIsAnEvaluationError) {
 }
 
 TEST_F(MesonTest, MESON001_S08_ALibraryNamedInLibsThatIsntInstalledFailsTheJob) {
-    write("third_party/pix/jolt.build", "task pix {\n  use rule.meson {\n    opaque = true\n    srcdir = \"src\"\n    libs   = [\"pix\", \"missing\"]\n    hosts  = [\"rm\"]\n  }\n}\n");
+    write("third_party/pix/jolt.build", "task pix {\n  use rule.meson {\n    use host.rm\n    opaque = true\n    srcdir = \"src\"\n    libs   = [\"pix\", \"missing\"]\n  }\n}\n");
     auto r = run({"pix"});
     EXPECT_EQ(r.exit_code, 1);
     std::string e = errors(r);

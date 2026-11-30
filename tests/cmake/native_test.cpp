@@ -436,12 +436,13 @@ TEST(CMAKE002, TheImportAndInstallJobs) {
     cxx::FieldValues imp;
     imp.emplace("configured", Value::List({Value::Generated("c", "build/")}));
     imp.emplace("srcdir", Value::Path("mini/src"));
-    imp.emplace("hosts", Value::List({Value::String("python3")}));
     auto r = native::Translate("cmake.import", imp, context());
     ASSERT_TRUE(std::holds_alternative<cxx::Command>(r));
     EXPECT_TRUE(std::get<cxx::Command>(r).run.empty());
     EXPECT_EQ(std::get<cxx::Command>(r).outputs, (std::vector<std::string>{"cmake.edges"}));
-    EXPECT_EQ(std::get<cxx::Command>(r).hosts, (std::vector<std::string>{"cmake", "ninja", "python3"}));
+    // The programs the imported jobs run; those the task grants are added by
+    // the evaluator (DSL-015).
+    EXPECT_EQ(std::get<cxx::Command>(r).hosts, (std::vector<std::string>{"cmake", "ninja"}));
 
     cxx::FieldValues ins;
     ins.emplace("configured", Value::List({Value::Generated("c", "build/")}));

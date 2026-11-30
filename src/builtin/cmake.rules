@@ -25,8 +25,6 @@ rule cmake {
   param shared: bool = false
   param libs: list<string> = []
   param programs: list<string> = []
-  # Host programs that the project's custom commands may run (DSL-015).
-  param hosts: list<string> = []
 
   switch opaque {
     # The configure job writes the graph, the import job creates a
@@ -48,7 +46,6 @@ rule cmake {
         configured = outputs("build/")
         srcdir     = srcdir
         targets    = targets
-        hosts      = hosts
         # Paths below these in the graph, as find_package and pkg-config
         # gave them, are files of the dependencies' artifacts.
         prefix_path = deps.cmake.prefix + deps.meson.prefix
@@ -76,7 +73,6 @@ rule cmake {
         shared         = shared
         libs           = libs
         programs       = programs
-        hosts          = hosts
         prefix_path    = deps.cmake.prefix
         pkgconfig_path = deps.cmake.prefix + deps.meson.prefix
       }

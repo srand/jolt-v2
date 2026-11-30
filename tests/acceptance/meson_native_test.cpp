@@ -14,6 +14,7 @@
 #include <functional>
 #include <map>
 #include <sstream>
+#include <vector>
 
 using namespace jolt::engine;
 namespace fs = std::filesystem;
@@ -37,10 +38,13 @@ config windows-amd64-msvc {
 )";
 
 // Meson's rule for static libraries runs rm -f before ar, and rm isn't one
-// of the programs rule.meson's jobs may run without hosts (MESON-002): the
-// tasks list it, pending the open question of whether they must.
-std::string pixBuild(const std::string& hosts = "[\"python3\", \"rm\"]", const std::string& extra = "") {
-    return "task pix {\n" + extra + "  use rule.meson {\n    srcdir = \"src\"\n    libs   = [\"pix\"]\n    hosts  = " + hosts + "\n  }\n}\n";
+// of the programs rule.meson's jobs may run without a grant (MESON-002):
+// the tasks grant it with use host.rm, pending the open question of whether
+// they must.
+std::string pixBuild(const std::vector<std::string>& hosts = {"python3", "rm"}, const std::string& extra = "") {
+    std::string grants;
+    for (const auto& h : hosts) grants += "    use host." + h + "\n";
+    return "task pix {\n" + extra + "  use rule.meson {\n" + grants + "    srcdir = \"src\"\n    libs   = [\"pix\"]\n  }\n}\n";
 }
 
 // The custom target runs python3 through the shell, so that Meson doesn't
@@ -234,8 +238,8 @@ TEST_F(MesonNativeTest, MESON002_S03_ChangingAHeaderRebuildsOnlyTheCompilesThatR
 }
 
 TEST_F(MesonNativeTest, MESON002_S04_AnEdgeThatRunsMesonInternalUsesTheMachinesMeson) {
-    write("third_party/pix/jolt.build", "task pix {\n  use rule.meson {\n    srcdir = \"src\"\n    shared = true\n    libs   = [\"pix\"]\n"
-                                        "    hosts  = [\"python3\"]\n  }\n}\n");
+    write("third_party/pix/jolt.build", "task pix {\n  use rule.meson {\n    use host.python3\n    srcdir = \"src\"\n    shared = true\n"
+                                        "    libs   = [\"pix\"]\n  }\n}\n");
     // An executable that links the library reads its symbols file.
     write("third_party/pix/src/meson.build", pixMeson("lib = library('pix', 'a.c', 'b.c', version_h, install : true)",
                                                       "executable('pixtool', 'tool.c', link_with : lib, install : true)\n"));
@@ -250,8 +254,8 @@ TEST_F(MesonNativeTest, MESON002_S04_AnEdgeThatRunsMesonInternalUsesTheMachinesM
     EXPECT_TRUE(fs::exists(out("pix/shared/libpix.so")));
 }
 
-TEST_F(MesonNativeTest, MESON002_S05_ACustomTargetThatRunsAProgramNotInHostsFailsItsJob) {
-    write("third_party/pix/jolt.build", pixBuild("[\"rm\"]"));
+TEST_F(MesonNativeTest, MESON002_S05_ACustomTargetThatRunsAHostProgramTheTaskDoesntGrantFailsItsJob) {
+    write("third_party/pix/jolt.build", pixBuild({"rm"}));
     auto r = run({"pix"});
     EXPECT_EQ(r.exit_code, 1);
     std::string e = errors(r);
@@ -327,7 +331,7 @@ install(EXPORT ZLIBTargets NAMESPACE ZLIB:: FILE ZLIBConfig.cmake DESTINATION li
         writeIn(root, "third_party/zlib/src/zlib.h", "#define ZLIB_VERSION \"1.3.1\"\nint zlib_answer(void);\n");
         writeIn(root, "third_party/zlib/src/zlib.c", "#include \"zlib.h\"\nint zlib_answer(void) { return 42; }\n");
         // Meson's cmake method runs cmake, a host program the task lists.
-        writeIn(root, "third_party/pix/jolt.build", pixBuild("[\"python3\", \"cmake\", \"rm\"]", "  requires = [zlib]\n"));
+        writeIn(root, "third_party/pix/jolt.build", pixBuild({"python3", "cmake", "rm"}, "  requires = [zlib]\n"));
         writeIn(root, "third_party/pix/src/meson.build",
                 pixMeson("zdep = dependency('ZLIB', method : 'cmake')\nlibrary('pix', 'a.c', 'b.c', version_h, dependencies : zdep, install : true)"));
         writeIn(root, "third_party/pix/src/a.c",

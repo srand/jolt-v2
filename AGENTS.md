@@ -65,7 +65,7 @@ that shell itself (`nix-shell --pure`, kept in the local cache under the
 shell's derivation path) and resolves gcc, protoc and the libraries through
 it: `jolt build` works the same inside nix-shell and from a plain terminal
 with Nix on PATH. The shell therefore provides every host program
-`jolt.verify`'s `googletest.hosts` lists, nix-store included; its shellHook
+`jolt.verify` grants with `use host.<name>`, nix-store included; its shellHook
 appends python3 to the end of PATH, so that in nix-shell the machine's
 python3, which legacy Jolt (`python3 -m jolt`) runs on, stays ahead of it.
 
@@ -86,8 +86,8 @@ whole machine when others share it.
 in a job's sandbox, and leaves its JUnit report in
 `.jolt/out/linux-amd64-gcc/jolt.verify/report/jolt.tests.xml` (with a
 filter, in `jolt.verify_filter_DSL001%2A/` and so on). The tests use
-nothing of the machine but the host programs its `googletest.hosts` lists
-(defined in `rules/jolt.rules` and builtin): `sh`, `nix-store`, which reads
+nothing of the machine but the host programs its use block grants with
+`use host.<name>` (DSL-015; defined in `rules/jolt.rules` and builtin): `sh`, `nix-store`, which reads
 the Nix store's database read-only, and cmake, ninja, make, meson and
 python3, which the tests of rule.cmake and rule.meson build projects with. Anything else a test runs is the test
 program itself (`tests/sandbox/helper.hpp`), so tests use C++ (and go++)

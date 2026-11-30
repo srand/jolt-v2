@@ -76,9 +76,15 @@ task jolt.verify {
   param filter: string = "*"
   requires = [jolt.tests]
   use rule.googletest.run {
+    use host.sh
+    use host.nix-store
+    use host.cmake
+    use host.ninja
+    use host.make
+    use host.meson
+    use host.python3
     filter = filter
     brief  = true
-    hosts  = ["sh", "nix-store", "cmake", "ninja", "make", "meson", "python3"]
   }
   # Some tests run jobs side by side.
   resources googletest.run {

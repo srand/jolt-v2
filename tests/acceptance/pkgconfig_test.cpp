@@ -149,9 +149,9 @@ install(FILES ${CMAKE_CURRENT_BINARY_DIR}/zlib.pc DESTINATION lib/pkgconfig)
         writeIn(root, "third_party/" + name + "/src/zlib.c", "#include \"zlib.h\"\nint zlib_answer(void) { return 42; }\n");
     }
     // Meson's rule for static libraries runs rm -f before ar, a host
-    // program the task lists (MESON-002).
+    // program the task grants (MESON-002, DSL-015).
     static std::string pixBuild(const std::string& extra = "", const std::string& requires_ = "[zlib]") {
-        return "task pix {\n  requires = " + requires_ + "\n  use rule.meson {\n    srcdir = \"src\"\n    libs   = [\"pix\"]\n    hosts  = [\"rm\"]\n" +
+        return "task pix {\n  requires = " + requires_ + "\n  use rule.meson {\n    use host.rm\n    srcdir = \"src\"\n    libs   = [\"pix\"]\n" +
                extra + "  }\n}\n";
     }
     static std::string pixMeson(const std::string& deps = "zdep = dependency('zlib')", const std::string& extra = "") {
@@ -456,7 +456,7 @@ TEST_F(PkgConfigSyslibTest, PKGCONFIG002_S03_AMesonProjectFindsTheModuleThroughJ
     if (!fs::exists("/bin/sh")) GTEST_SKIP() << "there is no /bin/sh";
     write("build/rules/hosts.rules", "host rm\n");
     // In one opaque job: see the open question on per-edge builds.
-    write("pix/jolt.build", "task pix {\n  requires = [syslib.glib]\n  use rule.meson {\n    srcdir = \".\"\n    opaque = true\n    libs   = [\"pix\"]\n    hosts  = [\"rm\"]\n  }\n}\n");
+    write("pix/jolt.build", "task pix {\n  requires = [syslib.glib]\n  use rule.meson {\n    use host.rm\n    srcdir = \".\"\n    opaque = true\n    libs   = [\"pix\"]\n  }\n}\n");
     write("pix/meson.build", "project('pix', 'c')\ng = dependency('glib-2.0')\nmessage('cflags: ' + ' '.join(g.get_variable(pkgconfig : 'includedir')))\n"
                              "library('pix', 'pix.c', dependencies : g, install : true)\n");
     write("pix/pix.c", "#include <glib.h>\nint pix_answer(void) { return g_answer(); }\n");

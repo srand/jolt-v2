@@ -78,11 +78,13 @@ Builds and installs a CMake project. Guide:
 | `cmake.shared` | `bool` | `false` | `BUILD_SHARED_LIBS`, and whether `cmake.libs` are shared libraries. |
 | `cmake.libs` | `list<string>` | `[]` | The libraries the project installs, by `-l` name. |
 | `cmake.programs` | `list<string>` | `[]` | The programs the project installs in `bin`. |
-| `cmake.hosts` | `list<string>` | `[]` | Host programs, by name, that the project's custom commands may run. |
 
 With `cmake.opaque = true`, the `cmake` job asks for 4 CPUs
 (`resources cmake { cpus = ... }` in the task changes that). With
 `cmake.opaque = false`, each `cmake.edge` job runs one command.
+The project's custom commands may run the host programs that the task
+grants with `use host.<name>` in its use block, as
+`use rule.cmake { use host.python3 }`, in either mode.
 
 The artifacts are the same in both modes, produced by the `cmake` job or
 the `cmake.install` job:
@@ -115,10 +117,12 @@ Builds and installs a Meson project. Guide:
 | `meson.shared` | `bool` | `false` | `default_library=shared` or `static`, and whether `meson.libs` are shared libraries. |
 | `meson.libs` | `list<string>` | `[]` | The libraries the project installs, by `-l` name. |
 | `meson.programs` | `list<string>` | `[]` | The programs the project installs in `bin`. |
-| `meson.hosts` | `list<string>` | `[]` | Host programs, by name, that the project's custom targets and generators may run. |
 
 With `meson.opaque = true`, the `meson` job asks for 4 CPUs
 (`resources meson { cpus = ... }` in the task changes that).
+The project's custom targets and generators may run the host programs
+that the task grants with `use host.<name>` in its use block, as
+`use rule.meson { use host.python3 }`.
 
 | Artifact | Fields | When |
 | --- | --- | --- |
@@ -166,7 +170,6 @@ program is an error naming the task. Guide:
 | `googletest.disabled` | `bool` | `false` | `--gtest_also_run_disabled_tests`. |
 | `googletest.fail_fast` | `bool` | `false` | `--gtest_fail_fast`. |
 | `googletest.parallel` | `bool` | `false` | Each test suite in a job of its own (`true`), or each program in one job (`false`). |
-| `googletest.hosts` | `list<string>` | `[]` | Host programs, by name, that the programs may run. |
 
 With `googletest.parallel = false`, each program runs in one
 `googletest.run` job. With `true`, a `googletest.list` job lists the
@@ -182,8 +185,9 @@ reports, with a test count equal to the number of listed test cases. `googletest
 `googletest.parallel = true`. Each of these jobs needs 1 CPU by default
 (`resources googletest.suite { ... }` in the task changes that). Every job
 that runs a program (`googletest.run`, `googletest.list` and
-`googletest.suite`) may use the host programs of `googletest.hosts`, which
-must be defined in the task's workspace.
+`googletest.suite`) may use the host programs that the task grants with
+`use host.<name>` in its use block, which must be defined in the task's
+workspace.
 
 The params can't be set on the command line directly: a task declares a
 param of its own and forwards it, as `use rule.googletest.run { filter =

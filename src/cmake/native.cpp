@@ -46,7 +46,6 @@ const std::vector<FieldDecl> importFields = {
     field("configured", ValueType::ListOf(path()), {}, true),  // the configure job's build/
     field("srcdir", path(), {}, true),
     field("targets", ValueType::ListOf(str())),
-    field("hosts", ValueType::ListOf(str())),
     // The dependencies' install trees that configure saw: paths below them
     // in the graph are files of their artifacts.
     field("prefix_path", ValueType::ListOf(path())),
@@ -178,9 +177,6 @@ std::variant<Command, std::string> Translate(const std::string& kind, const Fiel
         c.outputs = {EdgesFile};
         // The programs the imported jobs run (DSL-015).
         c.hosts = {"cmake", "ninja"};
-        for (const auto& h : getList(f, "hosts")) {
-            if (std::find(c.hosts.begin(), c.hosts.end(), h.Plain()) == c.hosts.end()) c.hosts.push_back(h.Plain());
-        }
         return c;
     }
     if (kind == "cmake.install") {

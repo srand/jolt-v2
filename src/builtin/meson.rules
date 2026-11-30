@@ -24,8 +24,6 @@ rule meson {
   param shared: bool = false
   param libs: list<string> = []
   param programs: list<string> = []
-  # Host programs that the project's custom targets and generators may run (DSL-015).
-  param hosts: list<string> = []
 
   switch opaque {
     # The configure job writes the graph, the import job creates a
@@ -37,14 +35,12 @@ rule meson {
         options     = options
         buildtype   = buildtype
         shared      = shared
-        hosts       = hosts
         prefix_path = deps.cmake.prefix + deps.meson.prefix
       }
       job meson.import {
         configured  = outputs("build/")
         srcdir      = srcdir
         targets     = targets
-        hosts       = hosts
         prefix_path = deps.cmake.prefix + deps.meson.prefix
       }
       job meson.install {
@@ -69,7 +65,6 @@ rule meson {
         shared      = shared
         libs        = libs
         programs    = programs
-        hosts       = hosts
         prefix_path = deps.cmake.prefix + deps.meson.prefix
       }
     }

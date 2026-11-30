@@ -115,6 +115,14 @@ Error MisplacedCapability(const std::string& file, const Stmt& s);
 // if it names one; name is set to the capability's name (SANDBOX-004).
 std::optional<Error> UnknownCapability(const std::string& file, const Stmt& s, std::string& name);
 
+// Whether s is a use host.<name> line (DSL-015).
+bool UsesHost(const Stmt& s);
+
+// The error for a use host.<name> line where a task can't grant a host
+// program: a task body outside a use block, a component, a class or a
+// preset (DSL-015).
+Error MisplacedHost(const std::string& file, const Stmt& s);
+
 // Whether s is a use config.<name> line (DSL-007).
 bool UsesConfig(const Stmt& s);
 

@@ -43,7 +43,6 @@ const std::vector<FieldDecl> mesonFields = {
     field("libs", ValueType::ListOf(str())),
     field("programs", ValueType::ListOf(str())),
     // Host programs that the project's custom targets and generators may run (DSL-015).
-    field("hosts", ValueType::ListOf(str())),
     // The install trees of its dependencies, for dependency(..., method : 'cmake').
     field("prefix_path", ValueType::ListOf(path())),
 };
@@ -53,7 +52,6 @@ const std::vector<FieldDecl> configureFields = {
     field("options", ValueType::ListOf(str())),
     field("buildtype", str(), buildtypes),
     field("shared", boolean()),
-    field("hosts", ValueType::ListOf(str())),
     field("prefix_path", ValueType::ListOf(path())),
 };
 
@@ -61,7 +59,6 @@ const std::vector<FieldDecl> importFields = {
     field("configured", ValueType::ListOf(path()), {}, true),  // the configure job's build/
     field("srcdir", path(), {}, true),
     field("targets", ValueType::ListOf(str())),
-    field("hosts", ValueType::ListOf(str())),
     field("prefix_path", ValueType::ListOf(path())),
 };
 
@@ -104,14 +101,6 @@ bool getBool(const FieldValues& f, const std::string& name) {
 }
 
 Value text(std::string s) { return Value::String(std::move(s)); }
-
-// The project's hosts after meson's and ninja's.
-std::vector<std::string> hostsOf(const FieldValues& f, std::vector<std::string> hosts) {
-    for (const auto& h : getList(f, "hosts")) {
-        if (std::find(hosts.begin(), hosts.end(), h.Plain()) == hosts.end()) hosts.push_back(h.Plain());
-    }
-    return hosts;
-}
 
 // <lang>_args with the prefix maps of CXX-001: the job's machine-specific
 // directories appear under fixed paths in what it builds.
@@ -261,7 +250,7 @@ std::variant<Command, std::string> Translate(const std::string& kind, const Fiel
         auto outputs = cmake::InstallOutputs(f, ctx);
         if (auto* e = std::get_if<std::string>(&outputs)) return *e;
         c.outputs = std::get<std::vector<std::string>>(outputs);
-        c.hosts = hostsOf(f, {"meson", "ninja"});
+        c.hosts = {"meson", "ninja"};
         // Ninja runs the project's commands with /bin/sh.
         c.system_programs = {"/bin/sh"};
         c.files = {{NativeFile, NativeFileLines(ctx)}};
@@ -291,7 +280,7 @@ std::variant<Command, std::string> Translate(const std::string& kind, const Fiel
         // Its artifact is the build directory (MESON-002).
         c.outputs = {"build/"};
         // find_program finds the task's host programs.
-        c.hosts = hostsOf(f, {"meson", "ninja"});
+        c.hosts = {"meson", "ninja"};
         c.system_programs = {"/bin/sh"};
         c.files = {{NativeFile, NativeFileLines(ctx)}};
         // The pkg-config files its dependencies installed (PKGCONFIG-001).
@@ -310,7 +299,7 @@ std::variant<Command, std::string> Translate(const std::string& kind, const Fiel
         if (c.inputs.empty()) return std::string("meson.import needs the configure job's build directory in configured");
         c.outputs = {native::EdgesFileOf(kind)};
         // The programs the imported jobs run (DSL-015).
-        c.hosts = hostsOf(f, {"meson", "ninja"});
+        c.hosts = {"meson", "ninja"};
         return c;
     }
     if (kind == "meson.install") {

@@ -474,6 +474,8 @@ private:
             }
             // A capability belongs in a rule or a use block (SANDBOX-004).
             if (UsesCapability(s)) throw Fail{MisplacedCapability(file_, s)};
+            // A task grants a host program in a use block (DSL-015).
+            if (UsesHost(s)) throw Fail{MisplacedHost(file_, s)};
             if (UsesConfig(s)) break;  // the instance's configuration already (DSL-007)
             if (inheritedPart_) break;  // a base task's use lines aren't inherited, also in its switches (DSL-019)
             if (s.target.size() < 2 || s.target[0] != "rule") {
@@ -1116,8 +1118,13 @@ private:
                     capability(s, u.file, run);
                     continue;
                 }
+                // use host.<name>: the host program for this rule's jobs only (DSL-015).
+                if (UsesHost(s)) {
+                    grant(s, u.file, run);
+                    continue;
+                }
                 if (s.kind != Stmt::Kind::assign) {
-                    fail(u.file, s.pos, "a use block holds only assignments, use preset and use caps lines, as defines += [\"X\"]");
+                    fail(u.file, s.pos, "a use block holds only assignments and use preset, use caps and use host lines, as defines += [\"X\"]");
                 }
                 std::string name = useBlockName(s, u, *def, params);
                 // Its right side reads the task body, task-scope values
@@ -1314,7 +1321,17 @@ private:
         std::vector<std::string> tools;
         std::vector<std::string> hosts;
         std::vector<std::string> caps;  // its capabilities (SANDBOX-004)
+        std::vector<std::string> granted{};  // host programs its use block grants (DSL-015)
     };
+
+    // use host.<name> in a task's use block (DSL-015).
+    void grant(const Stmt& s, const std::string& file, RuleRun& run) {
+        if (s.target.size() != 2) fail(file, s.pos, "a use block grants host programs, as use host.sh");
+        auto hostDef = hosts_(s.target[1]);
+        if (!hostDef) fail(file, s.pos, std::format("there is no host program named \"host.{}\"", s.target[1]));
+        hostDirs(*hostDef);
+        if (std::find(run.granted.begin(), run.granted.end(), s.target[1]) == run.granted.end()) run.granted.push_back(s.target[1]);
+    }
 
     // use caps.<name> in a rule's body or a task's use block (SANDBOX-004).
     void capability(const Stmt& s, const std::string& file, RuleRun& run) {
@@ -1597,6 +1614,9 @@ private:
         j.id = std::format("{}{}#{}", prefix_, run.def.name, out_.jobs.size());
         j.tools = run.tools;
         j.hosts = run.hosts;
+        for (const auto& h : run.granted) {  // granted by the task's use block (DSL-015)
+            if (std::find(j.hosts.begin(), j.hosts.end(), h) == j.hosts.end()) j.hosts.push_back(h);
+        }
         bool hasRun = false;
         for (const auto& f : s.body->stmts) {
             if (ownResources(f, scope, file)) continue;
@@ -1833,20 +1853,15 @@ private:
             j.id = std::format("{}{}#{}", prefix_, run.def.name, out_.jobs.size());
             j.tools = run.tools;
             j.hosts = run.hosts;
-            // The host programs the primitive runs, as cmake (CMAKE-001, DSL-015),
-            // and those its field hosts lists, as cmake.hosts and
-            // googletest.hosts do (CXX-007): one that isn't defined is named
-            // where the task sets it.
-            auto listed = [&](const std::string& h) {
-                auto it = fields.find("hosts");
-                if (it == fields.end()) return false;
-                return std::any_of(it->second.items.begin(), it->second.items.end(), [&](const Value& v) { return v.Plain() == h; });
-            };
+            // The host programs the primitive runs, as cmake (CMAKE-001,
+            // DSL-015), then those the task's use block grants (DSL-015).
             for (const auto& h : c.hosts) {
                 auto hostDef = hosts_(h);
-                if (!hostDef && listed(h)) failAt("hosts", std::format("{} names the host program \"{}\", which isn't defined", paramOf("hosts"), h));
                 if (!hostDef) fail(file, s.pos, std::format("{} needs the host program \"host.{}\", which isn't defined", kind, h));
                 hostDirs(*hostDef);
+                if (std::find(j.hosts.begin(), j.hosts.end(), h) == j.hosts.end()) j.hosts.push_back(h);
+            }
+            for (const auto& h : run.granted) {
                 if (std::find(j.hosts.begin(), j.hosts.end(), h) == j.hosts.end()) j.hosts.push_back(h);
             }
             j.system_programs = std::move(c.system_programs);

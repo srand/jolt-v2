@@ -128,13 +128,13 @@ TEST(CXX007, EachParamBecomesItsGoogletestOption) {
               "--gtest_also_run_disabled_tests --gtest_fail_fast --gtest_output=xml:<out>/lib.tests.xml");
 }
 
-TEST(CXX007, HostsAreTheHostProgramsOfTheRunAndListJobs) {
+// The run and list jobs run no host program of their own: they get those
+// the task grants in its use block from the evaluator (DSL-015, CXX-007).
+TEST(CXX007, TheRunAndListJobsNeedNoHostProgramOfTheirOwn) {
     for (const char* kind : {"googletest.run", "googletest.list"}) {
         cxx::FieldValues f;
         f["program"] = program;
         EXPECT_TRUE(translate(kind, f).hosts.empty()) << kind;
-        f["hosts"] = Value::List({Value::String("sh"), Value::String("nix-store"), Value::String("sh")});
-        EXPECT_EQ(translate(kind, f).hosts, (std::vector<std::string>{"sh", "nix-store"})) << kind;
     }
 }
 

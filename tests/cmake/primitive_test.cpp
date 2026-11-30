@@ -114,10 +114,11 @@ TEST(CMAKE001, TargetsOptionsAndThePrefixPath) {
     EXPECT_EQ(c.hosts, (std::vector<std::string>{"cmake", "make"}));
 }
 
-TEST(CMAKE001, S21_TheHostProgramsOfHostsAreTheJobs) {
-    auto f = fields();
-    f["hosts"] = Value::List(strings({"python3", "cmake"}));
-    EXPECT_EQ(translate(f).hosts, (std::vector<std::string>{"cmake", "ninja", "python3"}));
+// The cmake job's own host programs; those the task grants with use
+// host.<name> in its use block are added by the evaluator (DSL-015,
+// CMAKE-001 S21).
+TEST(CMAKE001, TheCmakeJobsOwnHostProgramsAreCmakeAndTheGenerators) {
+    EXPECT_EQ(translate(fields()).hosts, (std::vector<std::string>{"cmake", "ninja"}));
 }
 
 TEST(CMAKE001, ThePrefixMapsAndDeterministicArchives) {

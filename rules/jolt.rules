@@ -1,5 +1,6 @@
 # The programs Jolt's unit tests use from the machine (DSL-015), which
-# jolt.verify lists in googletest.hosts (CXX-007): a shell, for
+# jolt.verify grants with use host.<name> in its use block of
+# rule.googletest.run (DSL-015, CXX-007): a shell, for
 # the commands of the jobs their recipes declare, and nix-store, which
 # discovering a Nix toolchain asks for its store paths (CXX-005). Without the
 # Nix daemon it reads the store's database directly, read-only, and needs the

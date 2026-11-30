@@ -212,14 +212,14 @@ TEST(MESON001, TheSharedLibrariesAndProgramsAreDeclaredOutputs) {
 
 TEST(MESON002, TheConfigureJobWritesTheNinjaGraphAtFixedPaths) {
     auto f = pix();
-    f.emplace("hosts", Value::List({Value::String("python3")}));
     auto r = meson::Translate("meson.configure", f, context());
     ASSERT_TRUE(std::holds_alternative<cxx::Command>(r)) << std::get<std::string>(r);
     const auto& c = std::get<cxx::Command>(r);
     EXPECT_EQ(joined(c.run), "<host.meson> setup --backend=ninja /jolt/src /jolt/build -Dbuildtype=release -Dprefix=/install -Dlibdir=lib "
                              "-Ddefault_library=static -Dwrap_mode=nodownload --native-file /jolt/build/jolt-native.ini");
     EXPECT_EQ(c.outputs, (std::vector<std::string>{"build/"}));
-    EXPECT_EQ(c.hosts, (std::vector<std::string>{"meson", "ninja", "python3"}));
+    // Those the task grants are added by the evaluator (DSL-015).
+    EXPECT_EQ(c.hosts, (std::vector<std::string>{"meson", "ninja"}));
     ASSERT_EQ(c.files.size(), 1u);
     EXPECT_EQ(c.files[0].first, "jolt-native.ini");
 }
@@ -228,12 +228,11 @@ TEST(MESON002, TheImportAndInstallJobs) {
     cxx::FieldValues imp;
     imp.emplace("configured", Value::List({Value::Generated("c", "build/")}));
     imp.emplace("srcdir", Value::Path("pix/src"));
-    imp.emplace("hosts", Value::List({Value::String("python3")}));
     auto r = meson::Translate("meson.import", imp, context());
     ASSERT_TRUE(std::holds_alternative<cxx::Command>(r));
     EXPECT_TRUE(std::get<cxx::Command>(r).run.empty());
     EXPECT_EQ(std::get<cxx::Command>(r).outputs, (std::vector<std::string>{"meson.edges"}));
-    EXPECT_EQ(std::get<cxx::Command>(r).hosts, (std::vector<std::string>{"meson", "ninja", "python3"}));
+    EXPECT_EQ(std::get<cxx::Command>(r).hosts, (std::vector<std::string>{"meson", "ninja"}));
 
     auto ins = pix();
     ins.emplace("configured", Value::List({Value::Generated("c", "build/")}));

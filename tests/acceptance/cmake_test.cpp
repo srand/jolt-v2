@@ -575,14 +575,14 @@ install(FILES mini.h DESTINATION include)
     write("third_party/mini/src/gen.py", "import sys\nopen(sys.argv[1], 'w').write('#define MINI_GREETING \"generated\"\\n')\n");
     write("third_party/mini/src/mini.c", "#include \"mini.h\"\n#include \"gen.h\"\nconst char* mini_greeting(void) { return MINI_GREETING; }\n");
     write("third_party/mini/jolt.build",
-          "task mini {\n  use rule.cmake\n  cmake.opaque = true\n  cmake.srcdir = \"src\"\n  cmake.libs   = [\"mini\"]\n  cmake.hosts  = [\"python3\"]\n}\n");
+          "task mini {\n  use rule.cmake { use host.python3 }\n  cmake.opaque = true\n  cmake.srcdir = \"src\"\n  cmake.libs   = [\"mini\"]\n}\n");
     auto r = run({"mini"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
     const auto* j = cmakeJob(r, "mini@linux-amd64-gcc");
     ASSERT_TRUE(j);
     EXPECT_NE(std::find(j->hosts.begin(), j->hosts.end(), "python3"), j->hosts.end());
     EXPECT_TRUE(fs::exists(out("mini/archive/install/lib/libmini.a")));
-    // Without hosts, the custom command can't run python3.
+    // Without use host.python3, the custom command can't run python3.
     write("third_party/mini/jolt.build", "task mini {\n  use rule.cmake\n  cmake.opaque = true\n  cmake.srcdir = \"src\"\n  cmake.libs   = [\"mini\"]\n}\n");
     EXPECT_EQ(run({"mini"}).exit_code, 1) << printed;
 }
