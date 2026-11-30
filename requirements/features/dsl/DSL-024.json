@@ -1,0 +1,40 @@
+{
+  "id": "DSL-024",
+  "title": "Include a downloaded workspace of recipes, pinned by URL and hash",
+  "type": "functional",
+  "priority": "medium",
+  "status": "draft",
+  "intent": "Developers get a ready set of package recipes, such as zlib or OpenSSL, by naming one pinned archive in jolt.workspace, the way a nixpkgs revision is pinned, instead of copying recipes into every workspace.",
+  "preconditions": [],
+  "rules": [
+    "An entry of the workspace block's include list (DSL-022) may be { url = \"<url>\", sha256 = \"<hash>\" } instead of a directory: a remote include. url is an absolute https:// URL of a .tar, .tar.gz, .tgz or .zip archive; sha256 is the SHA-256 of the archive's bytes as 64 lower-case hexadecimal characters. Both are required. A url that isn't https://, a missing or malformed sha256, or an archive extension other than these is an error naming the include entry's file and line.",
+    "Before recipe discovery (ENGINE-001), Jolt fetches each remote include's archive over HTTPS, as DOWNLOAD-001 fetches a file, unless the local cache already holds the archive's bytes for that sha256, and keeps it in the local cache (CACHE-001), keyed by its sha256. A build with the archive in the local cache fetches nothing and works without network access.",
+    "A fetched archive whose SHA-256 differs from sha256 is an error naming the url, the expected and the actual hash; nothing of it is loaded or kept, and no build starts. A url that can't be fetched, when the local cache doesn't hold the archive, is an error naming the url and the reason, and no build starts.",
+    "The archive is unpacked with DOWNLOAD-001's checks on entries (no absolute path, no .. part, no link leading outside the tree) and CACHE-004's handling of symbolic links. If all its entries lie below one top-level directory, as in a source archive of a git hosting service, that directory is the included workspace's root; otherwise the archive's root is. A root without a jolt.workspace is an error naming the url.",
+    "The unpacked root is an included workspace (DSL-022), with every rule of DSL-022 that isn't about directories on disk: its recipes are part of the build, it sees only its own rules, classes, host programs, system libraries and presets, its own include entries (directories relative to its root, and remote includes) are followed at any depth, and its tasks are named, required and requested by their own names, for example requires = [zlib].",
+    "A task of the workspace root, or of an included workspace that is a directory of it, replaces a task of the same name of a remote include, for every task that requires that name, the remote include's own tasks included; Jolt prints a note naming both definitions. Two tasks of one name in two remote includes, or in the workspace root and one of its directory includes, are an error naming both, as in DSL-022.",
+    "A job of a task of a remote include has the fingerprint that DSL-022 gives a job of an included task: its paths are relative to the remote include's root. Its recipe and source files are identified by their content as any workspace input (IDENT-001); the url and sha256 aren't part of any fingerprint, so a new archive changes only the jobs whose inputs changed.",
+    "The files of a remote include are read-only to the build: Jolt never writes into the unpacked archive, and the artifacts and job outputs of its tasks go to the output directory of the workspace root (ENGINE-004, DSL-022)."
+  ],
+  "invariants": [],
+  "scenarios": [
+    "DSL-024-S01",
+    "DSL-024-S02",
+    "DSL-024-S03",
+    "DSL-024-S04",
+    "DSL-024-S05",
+    "DSL-024-S06",
+    "DSL-024-S07"
+  ],
+  "contracts": [],
+  "decisions": [],
+  "verification": {
+    "required": [
+      "acceptance",
+      "unit",
+      "integration",
+      "security"
+    ]
+  },
+  "open_questions": []
+}

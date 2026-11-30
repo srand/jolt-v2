@@ -130,7 +130,9 @@ own requirements before it is built; do not build them on speculation.
 - **Builtin rules beyond C/C++, CMake and Meson.** For example autotools,
   Node.js and Python.
 - **A package library.** Prebuilt or buildable packages such as zlib, OpenSSL
-  and LLVM.
+  and LLVM. Loading a pinned archive of recipes (DSL-024) is in scope; the
+  package recipes themselves, rewritten in the DSL, are a separate project
+  with its own requirements.
 - **Toolchain provisioning.** Fetching and pinning gcc and clang from
   upstream, and builtin recipes that build them. The first release uses
   toolchains installed on the machine, or provided by a task from files in

@@ -6,6 +6,7 @@
 | legacy Jolt | The current Python implementation of Jolt, which this product replaces | not: Jolt |
 | workspace | Directory tree, marked by a `jolt.workspace` file at its root, that holds the recipes of one build | |
 | included workspace | Workspace inside another workspace, listed in its `include`, whose recipes, with its own rules, are part of the including workspace's build (DSL-022) | not: subproject, nested workspace |
+| remote include | Included workspace fetched as an archive pinned by its URL and SHA-256, listed in `include` as `{ url, sha256 }` (DSL-024) | not: channel, overlay |
 | output directory | `.jolt` at the workspace root, where Jolt writes its output; never part of recipe discovery | |
 | recipe | A file named exactly `jolt.build`, at most one per directory | not: `*.jolt` (legacy Jolt's Python recipes) |
 | task | Named, parameterizable unit of work defined in a recipe | not: target, rule |
