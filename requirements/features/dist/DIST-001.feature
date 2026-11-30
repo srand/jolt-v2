@@ -170,10 +170,10 @@ Feature: Run a build's executing jobs on the cluster with --remote
     Given two worktrees "a" and "b" of one repository, each built once
     And "src/x.cpp" is changed in "b" only
     When the user runs "jolt build lib" in "a"
-    Then only the files of "a" whose size or modification time changed are hashed, and the index in "b/.jolt" is unchanged
+    Then only the files of "a" whose size or modification time changed are hashed, and the index of "b" in the local cache is unchanged
 
   @DIST-001-S23
   Scenario: A deleted file leaves the index
     Given the workspace has been built and "src/old.cpp" is then deleted
     When the user runs "jolt build lib"
-    Then the index in ".jolt" no longer lists "src/old.cpp"
+    Then the workspace's index in the local cache no longer lists "src/old.cpp"
