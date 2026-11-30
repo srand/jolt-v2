@@ -352,7 +352,7 @@ private:
         Stmt s;
         s.kind = Stmt::Kind::inherit;
         s.pos = next().pos;  // inherit
-        if (ctx_.empty() || ctx_.back() != "use") fail(s.pos, "\"inherit\" belongs in a use block, as use rule.cxx.library { inherit none }");
+        if (ctx_.empty() || ctx_.back() != "use") fail(s.pos, "\"inherit\" belongs in a rule's use block, as use rule.cxx.library { inherit none }");
         if (atWord("none") && !peek().newline_before) {
             next();
             return s;

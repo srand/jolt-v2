@@ -713,3 +713,59 @@ TEST_F(PerFileTest, DSL008_S50_TheDefaultKeepsTheReceivingParamsTypeWhenTheAddre
     std::string b = tidyArgs(r, "/b.cpp");
     EXPECT_NE(b.find("\"${path:net/b.cpp}\" \"${path:rules/z.h}\" "), std::string::npos) << b;
 }
+
+// A file block's values are task-scope values for the matching file, and a
+// use block treats them as it treats task scope (DSL-012 rule 11).
+namespace {
+
+std::string netWithUseBlock(const std::string& block) {
+    return "task net {\n  use rule.cxx.library {\n" + block + "\n  }\n  cxx.sources = [\"src/a.cpp\", \"src/fast_path.cpp\"]\n\n  file \"src/a.cpp\" { cxx.defines += [\"X\"] }\n}\n";
+}
+
+}  // namespace
+
+TEST_F(PerFileTest, DSL012_S12_AUseBlocksInheritNoneKeepsFileBlockValuesOut) {
+    write("net/jolt.build", netWithUseBlock("    inherit none\n    sources = cxx.sources"));
+    auto r = run({"net"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    std::string a = compileArgs(r, "net@linux-amd64-gcc", "src/a.cpp");
+    EXPECT_NE(a.find("src/a.cpp"), std::string::npos) << a;
+    EXPECT_EQ(a.find("-DX"), std::string::npos) << a;
+}
+
+// An inherit list without the param keeps them out too.
+TEST_F(PerFileTest, DSL012_AnInheritListWithoutTheParamKeepsFileBlockValuesOut) {
+    write("net/jolt.build", netWithUseBlock("    inherit [sources]"));
+    auto r = run({"net"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    std::string a = compileArgs(r, "net@linux-amd64-gcc", "src/a.cpp");
+    EXPECT_NE(a.find("src/a.cpp"), std::string::npos) << a;
+    EXPECT_EQ(a.find("-DX"), std::string::npos) << a;
+    // And with the param in the list, they reach it.
+    write("net/jolt.build", netWithUseBlock("    inherit [sources, defines]"));
+    auto with = run({"net"});
+    ASSERT_EQ(with.exit_code, 0) << errors(with);
+    EXPECT_NE(compileArgs(with, "net@linux-amd64-gcc", "src/a.cpp").find("\"-DX\""), std::string::npos);
+}
+
+TEST_F(PerFileTest, DSL012_S13_AUseBlocksAssignmentReplacesFileBlockValues) {
+    write("net/jolt.build", netWithUseBlock("    defines = [\"Z\"]"));
+    auto r = run({"net"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    for (const char* f : {"src/a.cpp", "src/fast_path.cpp"}) {
+        std::string args = compileArgs(r, "net@linux-amd64-gcc", f);
+        EXPECT_NE(args.find("\"-DZ\""), std::string::npos) << args;
+        EXPECT_EQ(args.find("-DX"), std::string::npos) << args;
+    }
+}
+
+TEST_F(PerFileTest, DSL012_S14_AUseBlocksPlusEqualsBuildsOnFileBlockValues) {
+    write("net/jolt.build", netWithUseBlock("    defines += [\"Z\"]"));
+    auto r = run({"net"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    std::string a = compileArgs(r, "net@linux-amd64-gcc", "src/a.cpp");
+    EXPECT_NE(a.find("\"-DX\" \"-DZ\""), std::string::npos) << a;
+    std::string b = compileArgs(r, "net@linux-amd64-gcc", "src/fast_path.cpp");
+    EXPECT_NE(b.find("\"-DZ\""), std::string::npos) << b;
+    EXPECT_EQ(b.find("-DX"), std::string::npos) << b;
+}

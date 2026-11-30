@@ -131,10 +131,10 @@ public:
                 values_[name].push_back(ValuePiece{s.op, s.value.get(), c_.file, s.value->pos, guards});
                 break;
             }
-            case Stmt::Kind::inherit:
-                fail(c_.file, s.pos, "\"inherit\" is not supported yet here");
             case Stmt::Kind::use:
-                if (!s.result.empty()) fail(c_.file, s.pos, std::format("\"{} = use ...\" is not supported yet", s.result));
+                // A use class.<name> line gives no result (DSL-010); the
+                // parser keeps inherit to rules' use blocks.
+                if (!s.result.empty()) fail(c_.file, s.pos, std::format("\"{} = use ...\": a class use has no result", s.result));
                 if (UsedPreset(s)) {
                     presets_.push_back(Guarded{&s, guards});  // DSL-020
                     break;
@@ -195,6 +195,7 @@ private:
         for (const auto& s : use.body->stmts) {
             if (UsesCapability(s)) throw Fail{MisplacedCapability(file, s)};  // a class's use block (SANDBOX-004)
             if (UsesHost(s)) throw Fail{MisplacedHost(file, s)};  // DSL-015
+            if (s.kind == Stmt::Kind::inherit) fail(file, s.pos, "\"inherit\" belongs in a rule's use block, as use rule.cxx.library { inherit none }");  // DSL-010
             if (s.kind != Stmt::Kind::assign) fail(file, s.pos, "a use block holds only assignments, as defines += [\"X\"]");
             out.push_back(UsePiece{joined(s.target), ValuePiece{s.op, s.value.get(), file, s.value->pos, {}}});
         }
@@ -254,10 +255,9 @@ private:
                 case Stmt::Kind::param:
                     if (!top) fail(def->file, s.pos, "a class declares its params outside switches");
                     break;
-                case Stmt::Kind::inherit:
-                    fail(def->file, s.pos, "\"inherit\" is not supported yet here");
                 case Stmt::Kind::use: {
-                    if (!s.result.empty()) fail(def->file, s.pos, std::format("\"{} = use ...\" is not supported yet", s.result));
+                    // A class use has no result (DSL-010).
+                    if (!s.result.empty()) fail(def->file, s.pos, std::format("\"{} = use ...\": a class use has no result", s.result));
                     if (UsesCapability(s)) throw Fail{MisplacedCapability(def->file, s)};  // SANDBOX-004
                     if (UsesHost(s)) throw Fail{MisplacedHost(def->file, s)};  // DSL-015
                     if (UsesConfig(s)) throw Fail{MisplacedConfig(def->file, s)};          // DSL-007

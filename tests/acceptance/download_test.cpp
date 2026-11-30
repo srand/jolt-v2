@@ -320,6 +320,20 @@ TEST_F(DownloadTest, DOWNLOAD001_AUrlThatIsntHttpIsAnEvaluationErrorAtTheTasksLi
     EXPECT_NE(e.find("http.url"), std::string::npos) << e;
 }
 
+// The error names the param as the task wrote it: by its short name when the
+// use block sets it, by its address in task scope (DSL-008).
+TEST_F(DownloadTest, DOWNLOAD001_AnErrorNamesAParamSetInTheUseBlockByItsShortName) {
+    write("third_party/protobuf/jolt.build", "task protobuf_src {\n  use rule.http.get {\n    url    = \"ftp://files.example/p.tar.gz\"\n    sha256 = \"" +
+                                                 hexOf(archive) + "\"\n  }\n}\n");
+    auto r = run({"protobuf_src"});
+    EXPECT_NE(r.exit_code, 0);
+    EXPECT_EQ(executed(r), 0u);
+    std::string e = errors(r);
+    EXPECT_NE(e.find("third_party/protobuf/jolt.build:3:"), std::string::npos) << e;
+    EXPECT_NE(e.find(": url \"ftp://files.example/p.tar.gz\""), std::string::npos) << e;
+    EXPECT_EQ(e.find("http.url"), std::string::npos) << e;
+}
+
 TEST_F(DownloadTest, DOWNLOAD001_S10_AFileKeptAsItIs) {
     answers["/LICENSE"] = {Answer{200, "test", ""}};
     write("license/jolt.build", "task license {\n  use rule.http.get\n  http.url     = \"" + url("/LICENSE") +

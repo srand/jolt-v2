@@ -307,8 +307,7 @@ TEST(IDE001, GoToTheDefinitionOfAPath) {
     EXPECT_EQ(std::string(loc["uri"].AsString()), ws.uri("lib/a.cpp"));
 }
 
-// Results, inherit and family addresses (DSL-008). IDE-001 has no scenario
-// of its own for these; the tests are named after what they check.
+// Results, inherit and family addresses (DSL-008, IDE-001 S11-S14).
 namespace {
 
 const char* genRules = R"(rule gen.pp {
@@ -356,7 +355,7 @@ std::string hoverAt(const Workspace& ws, int line, int character) {
 
 }  // namespace
 
-TEST(IDE001, CompletesResultFields) {
+TEST(IDE001, S11_TheFieldsOfAResultAreCompleted) {
     Workspace ws;
     EXPECT_EQ(completeAt(ws, "    sources = pp.", 17), (std::vector<std::string>{"headers", "sources"}));
 }
@@ -370,28 +369,54 @@ TEST(IDE001, CompletesInheritNames) {
     EXPECT_EQ(completeAt(ws, "    inherit ", 12), (std::vector<std::string>{"none"}));
 }
 
-TEST(IDE001, CompletesFamilyAddresses) {
+namespace {
+
+// The task "net" uses rule.cxx.library and rule.tidy.run; line 3 (0-based)
+// is the statement of the tidy.run use block (S12, S13).
+std::string tidyText(const std::string& statement) {
+    return "task net {\n  use rule.cxx.library\n  use rule.tidy.run {\n" + statement + "\n  }\n  cxx.sources = [\"a.cpp\"]\n}\n";
+}
+
+std::vector<std::string> completeInTidyAt(const Workspace& ws, const std::string& statement, int character) {
+    std::ofstream(ws.root / "rules" / "tidy.rules") << "rule tidy.run {\n  param sources: list<path> = []\n  param defines: list<string> = []\n}\n";
+    jolt::lsp::Server s;
+    std::string uri = ws.uri("lib/jolt.build");
+    auto opened = s.Handle(open(uri, tidyText("    sources = cxx.sources")));
+    EXPECT_TRUE(opened[0]["params"]["diagnostics"].AsArray().empty()) << std::string(opened[0]["params"]["diagnostics"].AsArray()[0]["message"].AsString());
+    s.Handle(change(uri, tidyText(statement)));
+    auto out = s.Handle(at("textDocument/completion", 22, uri, 3, character));
+    auto ls = labels(out[0]["result"]);
+    std::sort(ls.begin(), ls.end());
+    return ls;
+}
+
+}  // namespace
+
+TEST(IDE001, S12_ShortParamNamesAndInheritAreCompletedInAUseBlock) {
     Workspace ws;
-    auto ls = completeAt(ws, "    defines = cxx.", 18);
+    auto ls = completeInTidyAt(ws, "    ", 4);
+    EXPECT_TRUE(has(ls, "sources"));
+    EXPECT_TRUE(has(ls, "defines"));
+    EXPECT_TRUE(has(ls, "inherit"));
+    EXPECT_FALSE(has(ls, "cxx.defines"));  // task-scope addresses aren't the block's params
+    EXPECT_FALSE(has(ls, "std"));          // cxx.library's, not the block's rule's
+}
+
+// The items are the task-scope addresses (IDE-001 rule 5): after "cxx."
+// they complete to cxx.sources and cxx.defines.
+TEST(IDE001, S13_FamilyAddressesAreCompletedOnTheRightSideOfAUseBlock) {
+    Workspace ws;
+    auto ls = completeInTidyAt(ws, "    defines = cxx.", 18);
+    EXPECT_TRUE(has(ls, "cxx.sources"));
     EXPECT_TRUE(has(ls, "cxx.defines"));
-    EXPECT_TRUE(has(ls, "cxx.std"));
     EXPECT_FALSE(has(ls, "defines"));
 }
 
-TEST(IDE001, CompletesShortParamNamesInUseBlocks) {
+TEST(IDE001, S14_HoverOnAResultShowsItsRuleAndFields) {
     Workspace ws;
-    auto ls = completeAt(ws, "    ", 4);
-    EXPECT_TRUE(has(ls, "defines"));
-    EXPECT_TRUE(has(ls, "sources"));
-    EXPECT_TRUE(has(ls, "inherit"));
-    EXPECT_FALSE(has(ls, "cxx.defines"));
-    EXPECT_FALSE(has(ls, "srcs"));  // gen.pp's, not the block's rule's
-}
-
-TEST(IDE001, HoverOnAResultShowsItsRuleAndFields) {
-    Workspace ws;
-    for (auto [line, character] : {std::pair{1, 3}, std::pair{3, 20}}) {  // pp in its use line, pp.sources in the block
+    for (auto [line, character] : {std::pair{3, 15}, std::pair{1, 3}}) {  // pp in pp.sources, and in its use line
         std::string md = hoverAt(ws, line, character);
+        EXPECT_NE(md.find("rule.gen.pp"), std::string::npos) << md;
         EXPECT_NE(md.find("**result pp** = use rule.gen.pp"), std::string::npos) << md;
         EXPECT_NE(md.find("fields: sources, headers"), std::string::npos) << md;
     }

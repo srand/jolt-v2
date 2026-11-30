@@ -455,6 +455,28 @@ TEST_F(InspectTest, ENGINE009_S14_PerFileValuesAreShownOnlyWhereTheyDiffer) {
     EXPECT_EQ(perFile.find("c.cpp"), std::string::npos) << text;
 }
 
+// The per-file values agree with what the jobs get when a use block's
+// inherit, = or += decides about the file block's values (DSL-012 rule 11,
+// S12-S14).
+TEST_F(InspectTest, ENGINE009_PerFileValuesFollowTheUseBlockAsTheJobsDo) {
+    auto perFile = [&](const std::string& block) {
+        write("lib/jolt.build", "task lib {\n  param backend: string in [\"epoll\", \"uring\"]\n  use rule.cxx.library {\n" + block +
+                                    "\n  }\n  cxx.sources = [\"a.cpp\", \"b.cpp\"]\n  file \"b.cpp\" {\n    cxx.defines += [\"FAST\"]\n  }\n}\n");
+        write("lib/b.cpp", "int b() { return 2; }\n");
+        auto r = inspect("lib:backend=epoll", InspectLevel::instance);
+        EXPECT_EQ(r.exit_code, 0) << errors(r);
+        return r.inspection ? r.inspection->per_file : decltype(r.inspection->per_file){};
+    };
+    EXPECT_TRUE(perFile("    inherit none\n    sources = cxx.sources").empty());  // S12
+    EXPECT_TRUE(perFile("    defines = [\"Z\"]").empty());                        // S13
+    auto plus = perFile("    defines += [\"Z\"]");                                // S14
+    ASSERT_EQ(plus.size(), 1u);
+    EXPECT_EQ(plus[0].source, jolt::dsl::Value::Path("lib/b.cpp"));
+    ASSERT_EQ(plus[0].params.size(), 1u);
+    EXPECT_EQ(plus[0].params[0].name, "cxx.defines");
+    EXPECT_EQ(plus[0].params[0].value, jolt::dsl::Value::List(strings({"FAST", "Z"})));
+}
+
 TEST_F(InspectTest, ENGINE009_S15_ABuiltinRulesDefinition) {
     // A task that can't be evaluated: inspecting a definition evaluates none.
     write("broken/jolt.build", "task broken {\n  use rule.nosuch\n}\n");

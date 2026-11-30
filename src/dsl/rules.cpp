@@ -240,6 +240,7 @@ public:
         ctx_.file = t.file;
         ctx_.config = &config;
         config_ = &config;
+        taskDir_ = std::filesystem::path(t.file).parent_path().generic_string();
     }
 
     TaskEvaluation Run() {
@@ -407,6 +408,14 @@ private:
         std::vector<std::pair<std::string, Piece>> assignments;  // param, value
     };
     std::vector<FileBlock> fileBlocks_;
+    // The task's directory, which a workspace source's path is matched
+    // relative to (DSL-012).
+    std::string taskDir_;
+    // The indices of the file blocks that match a source, by its producer
+    // and path, found once per source; they are found again if file blocks
+    // were added since (matchingCount_).
+    std::map<std::pair<std::string, std::string>, std::vector<std::size_t>> matching_;
+    std::size_t matchingCount_ = 0;
     std::set<std::string> perFile_;          // addresses of params some rule used by the task declares per_file
     std::map<std::string, std::string> perFileHere_;  // those of the rule running now: short name -> address
     // Where the use block of the rule running now sets each param it sets, by short name.
@@ -432,6 +441,7 @@ private:
         std::set<std::string> reads;        // the task-scope names their right sides read
         std::optional<Value> fallback;      // its default, when += in the block appends to it
         bool defaulted = false;             // it has its default: the block set nothing for the whole task
+        bool inherits = true;               // its use block's inherit lets its task-scope values through (DSL-008)
     };
     std::map<std::string, ParamSource> sources_;
     std::map<std::string, ValueOrigin> paramOrigins_;  // where the task-wide values of its params came from, by short name
@@ -532,7 +542,7 @@ private:
             break;
         }
         case Stmt::Kind::inherit:
-            fail(file_, s.pos, "\"inherit\" belongs in a use block, as use rule.cxx.library { inherit none }");
+            fail(file_, s.pos, "\"inherit\" belongs in a rule's use block, as use rule.cxx.library { inherit none }");
         case Stmt::Kind::use:
             // Only a use of a rule has a result (DSL-008).
             if (!s.result.empty() && (s.target.size() < 2 || s.target[0] != "rule")) {
@@ -671,23 +681,41 @@ private:
     // in its producer's output directory.
     bool matches(const std::string& pattern, const Value& src) const {
         std::string rel = src.text;
-        if (src.producer.empty()) {
-            std::string dir = std::filesystem::path(t_.file).parent_path().generic_string();
-            if (!dir.empty()) {
-                if (!rel.starts_with(dir + "/")) return false;
-                rel = rel.substr(dir.size() + 1);
-            }
+        if (src.producer.empty() && !taskDir_.empty()) {
+            if (!rel.starts_with(taskDir_ + "/")) return false;
+            rel = rel.substr(taskDir_.size() + 1);
         }
         return GlobMatch(pattern, rel);
     }
 
+    // The indices of the file blocks that match a source, in written order.
+    const std::vector<std::size_t>& matchingBlocks(const Value& src) {
+        if (matchingCount_ != fileBlocks_.size()) {
+            matching_.clear();
+            matchingCount_ = fileBlocks_.size();
+        }
+        auto key = std::pair{src.producer, src.text};
+        auto it = matching_.find(key);
+        if (it == matching_.end()) {
+            std::vector<std::size_t> found;
+            for (std::size_t k = 0; k < fileBlocks_.size(); ++k) {
+                if (matches(fileBlocks_[k].pattern, src)) found.push_back(k);
+            }
+            it = matching_.emplace(std::move(key), std::move(found)).first;
+        }
+        return it->second;
+    }
+
     // A per_file param's value for one source: the rule's value with the
     // matching file blocks applied in written order, which set it by its
-    // address (DSL-012); nothing if none match. A param whose use block
-    // reads task-scope values (defines = cxx.defines) gets the per-file
-    // values of those for the source: its right sides are read again with
-    // them (DSL-012, DSL-008). last, if given, is set to the last file block
-    // that changed it, for jolt inspect (ENGINE-009).
+    // address (DSL-012); nothing if none match. They are task-scope values
+    // for the source, so its use block treats them as task scope: its
+    // inherit may keep them out, = replaces them and += builds on them
+    // (DSL-012 rule 11). A param whose use block reads task-scope values
+    // (defines = cxx.defines) gets the per-file values of those for the
+    // source: its right sides are read again with them (DSL-012, DSL-008).
+    // last, if given, is set to the last file block that changed it, for
+    // jolt inspect (ENGINE-009).
     std::optional<Value> perFileValue(const std::string& name, const std::string& address, const Value& src, const Scope& scope,
                                       const FileBlock** last = nullptr) {
         if (fileBlocks_.empty()) return std::nullopt;
@@ -699,14 +727,26 @@ private:
         static const ValueOrigin unknown;
         auto origin = paramOrigins_.find(name);
         const ValueOrigin& baseOrigin = origin == paramOrigins_.end() ? unknown : origin->second;
+        const std::vector<std::size_t>& blocks = matchingBlocks(src);
+        if (blocks.empty()) return std::nullopt;
+        // The file blocks' values at its own address reach it unless its use
+        // block's inherit keeps them out, or the block reads that address
+        // and so has them already (DSL-012 rule 11).
+        const bool own = ps.inherits && !ps.reads.contains(address);
         bool reread = false;
-        for (const auto& b : fileBlocks_) {
-            if (!matches(b.pattern, src)) continue;
+        bool ownSet = false;
+        for (std::size_t k : blocks) {
+            const auto& b = fileBlocks_[k];
             for (const auto& [n, piece] : b.assignments) {
                 if (ps.reads.contains(n)) reread = true;
-                if ((ps.reads.contains(n) || n == address) && last) *last = &b;
+                if (own && n == address) ownSet = true;
+                if ((ps.reads.contains(n) || (own && n == address)) && last) *last = &b;
             }
         }
+        // A use block that sets it (its assignments, use <result> lines or
+        // presets) applies to them as to the task-scope value it inherits,
+        // so its value is found again with them (DSL-012 rule 11).
+        if (ownSet && (!ps.block.empty() || !ps.preset.empty())) reread = true;
         TaskValue tv;
         bool any = false;
         if (reread) {
@@ -737,6 +777,15 @@ private:
             const ValueOrigin byDefault{"default", {}, def_->file, decl ? decl->pos : Pos{}, false};
             TaskValue fresh;
             fresh.pieces = ps.inherited;
+            // Its file blocks' values come after the task-scope ones it
+            // inherited, before its use block's (DSL-012 rule 11).
+            if (own) {
+                for (std::size_t k : blocks) {
+                    for (const auto& [n, piece] : fileBlocks_[k].assignments) {
+                        if (n == address) fresh.pieces.push_back(read(piece));
+                    }
+                }
+            }
             fresh.pieces.insert(fresh.pieces.end(), ps.preset.begin(), ps.preset.end());
             if (ps.fallback) fresh.pieces.insert(fresh.pieces.begin(), Piece{"=", *ps.fallback, def_->file, {}, /*typed=*/true, byDefault});
             earlier_ = &earlier;
@@ -763,14 +812,15 @@ private:
         } else {
             tv.pieces.push_back(Piece{"=", *base, t_.file, {}, /*typed=*/true, baseOrigin});
         }
-        // The file blocks that set its own address, unless its use block
-        // read that address and so has them already.
-        for (const auto& b : fileBlocks_) {
-            if (!matches(b.pattern, src) || ps.reads.contains(address)) continue;
-            for (const auto& [n, piece] : b.assignments) {
-                if (n != address) continue;
-                tv.pieces.push_back(read(piece));
-                any = true;
+        // Without a use block that sets it, the file blocks that set its own
+        // address apply to its value.
+        if (own && !reread) {
+            for (std::size_t k : blocks) {
+                for (const auto& [n, piece] : fileBlocks_[k].assignments) {
+                    if (n != address) continue;
+                    tv.pieces.push_back(read(piece));
+                    any = true;
+                }
             }
         }
         if (!any) return std::nullopt;
@@ -1275,9 +1325,8 @@ private:
                 // the task never sets builds on the value the task-wide read
                 // gives: the receiving param's default (DSL-008).
                 const bool unsetInExpr = tv.pieces.empty() && name != whole && declaredAddresses_.contains(name);
-                for (const auto& b : fileBlocks_) {
-                    if (!matches(b.pattern, *src)) continue;
-                    for (const auto& [n, piece] : b.assignments) {
+                for (std::size_t k : matchingBlocks(*src)) {
+                    for (const auto& [n, piece] : fileBlocks_[k].assignments) {
                         if (n != name) continue;
                         if (unsetInExpr && tv.pieces.empty()) {
                             Pos at = use_->stmt->pos;
@@ -1429,7 +1478,10 @@ private:
         // what earlier rules provided, plus its use block (DSL-008).
         std::map<std::string, TaskValue> local;
         for (const auto& p : params) {
-            if (inherits && !inherits->contains(p)) continue;
+            // Also its file blocks' values, which are task-scope values for
+            // the files they match (DSL-012).
+            sources_[p].inherits = !inherits || inherits->contains(p);
+            if (!sources_[p].inherits) continue;
             if (auto it = values_.find(Address(*def, p)); it != values_.end()) {
                 local[p] = it->second;
                 sources_[p].inherited = it->second.pieces;
@@ -2107,11 +2159,14 @@ private:
         // An http job's values, and a cmake.configure job's generator, are
         // checked where the task sets them, if it sets them through the
         // rule's params (DOWNLOAD-001, CMAKE-001).
-        // A param is named by its task-scope address (DSL-008), and found
-        // where the use block sets it, or else where the task does.
+        // A param is named as the task writes it: by its short name if its
+        // use block sets it, else by its task-scope address (DSL-008); and
+        // found where the use block sets it, or else where the task does.
         auto paramOf = [&](const std::string& field) {
             auto p = fieldParam.find(field);
-            return p == fieldParam.end() ? field : Address(run.def, p->second);
+            if (p == fieldParam.end()) return field;
+            if (auto ps = sources_.find(p->second); ps != sources_.end() && !ps->second.block.empty()) return p->second;
+            return Address(run.def, p->second);
         };
         auto failAt = [&](const std::string& name, const std::string& message) {
             std::string at = file;

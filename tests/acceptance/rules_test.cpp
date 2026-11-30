@@ -1024,7 +1024,7 @@ TEST_F(RulesTest, DSL003_EnvNamesTheVariablesPassedToJobs) {
     EXPECT_EQ(instance(r, "api@linux-amd64-gcc")->env, (std::vector<std::string>{"CC_LAUNCHER"}));
 }
 
-TEST_F(RulesTest, DSL015_S11_ARelativeDirectoryInADefinitionIsAnError) {
+TEST_F(RulesTest, DSL015_S07_ARelativeDirectoryInADefinitionIsAnError) {
     write("build/rules/hosts.rules", R"(host python3 {
   dirs = ["lib/python3"]
 }

@@ -1736,7 +1736,7 @@ private:
                                    r.name, other->file, other->pos.line, r.file, r.pos.line);
             }
             // The builtin rules' families (cxx, cmake, meson, http,
-            // googletest) are theirs, whether a task uses the rule or not
+            // googletest, oci) are theirs, whether a task uses the rule or not
             // (DSL-008). The builtin rules are registered first.
             auto builtins = rules_.find(builtinScope);
             if (ws != builtinScope && builtins != rules_.end() &&

@@ -338,6 +338,49 @@ TEST_F(ClassesTest, DSL012_S09_AComponentsFileBlockThatMatchesNothingIsAnError) 
     EXPECT_NE(errors(r).find("\"src/fastpath.cpp\""), std::string::npos) << errors(r);
 }
 
+TEST_F(ClassesTest, DSL010_S10_AClassUseHasNoResult) {
+    fs::remove(ws / "net" / "jolt.build");
+    write("libs/jolt.build", "component net {\n  x = use class.cxx_component\n  sources = glob(\"src/*.cpp\")\n}\n");
+    auto r = run({"net"});
+    EXPECT_EQ(r.exit_code, 1);
+    EXPECT_NE(errors(r).find("libs/jolt.build:2:"), std::string::npos) << errors(r);
+    EXPECT_NE(errors(r).find("a class use has no result"), std::string::npos) << errors(r);
+}
+
+// Also in a class's body (DSL-010 rule 10).
+TEST_F(ClassesTest, DSL010_AClassUseInAClassHasNoResult) {
+    write("rules/wrap.classes", "class wrap {\n  param sources: list<path>\n  x = use class.clang_tidy\n}\n");
+    write("net/jolt.build", "component net {\n  use class.wrap\n  sources = glob(\"src/*.cpp\")\n}\n");
+    auto r = run({"net.tidy"});
+    EXPECT_EQ(r.exit_code, 1);
+    EXPECT_NE(errors(r).find("rules/wrap.classes:3:"), std::string::npos) << errors(r);
+    EXPECT_NE(errors(r).find("a class use has no result"), std::string::npos) << errors(r);
+}
+
+// inherit belongs in a rule's use block: not in a component's or class's
+// body, nor in a class's use block (DSL-010 rule 10, DSL-008).
+TEST_F(ClassesTest, DSL010_InheritBelongsInARulesUseBlock) {
+    write("net/jolt.build", "component net {\n  use class.clang_tidy\n  inherit none\n  sources = glob(\"src/*.cpp\")\n}\n");
+    auto r = run({"net.tidy"});
+    EXPECT_EQ(r.exit_code, 1);
+    EXPECT_NE(errors(r).find("net/jolt.build:3:"), std::string::npos) << errors(r);
+    EXPECT_NE(errors(r).find("\"inherit\" belongs in a rule's use block"), std::string::npos) << errors(r);
+
+    write("rules/wrap.classes", "class wrap {\n  param sources: list<path>\n  inherit none\n}\n");
+    write("net/jolt.build", "component net {\n  use class.wrap\n  sources = glob(\"src/*.cpp\")\n}\n");
+    r = run({"net"});
+    EXPECT_EQ(r.exit_code, 1);
+    EXPECT_NE(errors(r).find("rules/wrap.classes:3:"), std::string::npos) << errors(r);
+    EXPECT_NE(errors(r).find("\"inherit\" belongs in a rule's use block"), std::string::npos) << errors(r);
+
+    fs::remove(ws / "rules" / "wrap.classes");
+    write("net/jolt.build", "component net {\n  use class.clang_tidy {\n    inherit none\n  }\n  sources = glob(\"src/*.cpp\")\n}\n");
+    r = run({"net.tidy"});
+    EXPECT_EQ(r.exit_code, 1);
+    EXPECT_NE(errors(r).find("net/jolt.build:3:"), std::string::npos) << errors(r);
+    EXPECT_NE(errors(r).find("\"inherit\" belongs in a rule's use block"), std::string::npos) << errors(r);
+}
+
 TEST_F(ClassesTest, ENGINE011_S01_S02_EveryTaskSortedIncludingGeneratedOnes) {
     write("lib/jolt.build", "task lib {\n  use rule.cxx.library\n  cxx.sources = []\n}\n\ntask app {\n  use rule.cxx.executable\n  cxx.sources = []\n}\n");
     write("jolt.build", "task default {\n  requires = [app]\n}\n");
