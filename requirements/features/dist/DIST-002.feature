@@ -97,3 +97,11 @@ Feature: Start, register and stop a worker
     When another job of the build that "w1" could run becomes ready
     Then the job isn't assigned to "w1"
     And the job "w1" is running stays assigned to it
+
+  @DIST-002-S14
+  Scenario: A worker whose capabilities change registers again
+    Given a worker registered with the capabilities kvm and secret.deploy, running one job
+    When the file "deploy" is removed from its secrets directory
+    Then the worker registers again with the capability kvm only
+    And the job it was running keeps running
+    And a job that needs caps.secret.deploy is no longer placed on it

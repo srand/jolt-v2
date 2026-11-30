@@ -459,8 +459,8 @@ message RegisterWorker {
   repeated string store_paths = 13;
   // The capabilities it offers besides network (SANDBOX-004): "kvm",
   // "device.<name>" and "secret.<name>" (SANDBOX-005, SANDBOX-006,
-  // SANDBOX-007), sorted; never a secret's value. Later changes come in
-  // heartbeats.
+  // SANDBOX-007), sorted; never a secret's value. When they change, the
+  // worker registers again with the new list (DIST-002).
   repeated string caps = 14;
 }
 
