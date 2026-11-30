@@ -82,6 +82,16 @@ nix-shell --run 'artifacts/jolt/bin/jolt build -j 4 jolt.verify'   # at most 4 C
 top of the machine-wide CPU limit; use it to keep a build from taking the
 whole machine when others share it.
 
+While working on a change, build and test with the new Jolt: it caches each
+compile, in a cache every checkout and worktree shares, so a change rebuilds
+only what it touches (measured: one changed source, 26 to 41 s, against
+several minutes for the legacy build, which rebuilds a whole task). Use a
+jolt binary that understands the recipes of the checkout: the main checkout's
+`artifacts/jolt/bin/jolt`, or, on a branch that changes the recipe language
+or the builtin rules, one built from that branch with the legacy build
+first. Run the legacy build and its tests once at the end, before merging:
+they remain the gates.
+
 `jolt.verify` runs the test program with `rule.googletest.run` (CXX-007)
 in a job's sandbox, and leaves its JUnit report in
 `.jolt/out/linux-amd64-gcc/jolt.verify/report/jolt.tests.xml` (with a
