@@ -448,7 +448,7 @@ TEST_F(OciTest, DOCKER002_S05_AMalformedDigestIsAnEvaluationError) {
     auto r = run({"busybox"});
     EXPECT_NE(r.exit_code, 0);
     std::string e = errors(r);
-    for (const std::string& s : {std::string("oci.digest"), std::string("\"latest\""), std::string("base/jolt.build:4:")}) {
+    for (const std::string& s : {std::string("digest (oci.digest) \"latest\""), std::string("\"latest\""), std::string("base/jolt.build:4:")}) {
         EXPECT_NE(e.find(s), std::string::npos) << s << "\n" << e;
     }
     std::lock_guard lock(mu);
@@ -609,7 +609,7 @@ TEST_F(OciTest, DOCKER003_ARefThatIsntAReferenceIsAnEvaluationError) {
     auto r = run({"app.push"});
     EXPECT_NE(r.exit_code, 0);
     std::string e = errors(r);
-    for (const std::string& s : {std::string("\"app:latest\""), std::string("oci.refs"), std::string("app/jolt.build:")}) {
+    for (const std::string& s : {std::string("\"app:latest\""), std::string("refs (oci.refs)"), std::string("app/jolt.build:")}) {
         EXPECT_NE(e.find(s), std::string::npos) << s << "\n" << e;
     }
 }
@@ -1108,14 +1108,14 @@ TEST_F(OciBuildTest, DOCKER001_ParamErrorsNameTheTaskAndTheParam) {
     buildApp("FROM busybox:1.36\n", "");
     write("app/jolt.build", "task app.image {\n  requires = [busybox]\n  use rule.oci.build {\n    tags = []\n  }\n}\n");
     std::string e = errors(run({"app.image"}));
-    EXPECT_NE(e.find("oci.tags"), std::string::npos) << e;
+    EXPECT_NE(e.find("tags (oci.tags)"), std::string::npos) << e;
     EXPECT_NE(e.find("app/jolt.build:4:"), std::string::npos) << e;
     write("app/jolt.build", "task app.image {\n  requires = [busybox]\n  use rule.oci.build {\n    source = \"Missing\"\n  }\n}\n");
     e = errors(run({"app.image"}));
-    EXPECT_NE(e.find("oci.source"), std::string::npos) << e;
+    EXPECT_NE(e.find("source (oci.source)"), std::string::npos) << e;
     write("app/jolt.build", "task app.image {\n  requires = [busybox]\n  use rule.oci.build {\n    platform = \"linux\"\n  }\n}\n");
     e = errors(run({"app.image"}));
-    EXPECT_NE(e.find("oci.platform"), std::string::npos) << e;
+    EXPECT_NE(e.find("platform (oci.platform)"), std::string::npos) << e;
 }
 
 TEST_F(OciBuildTest, DOCKER001_TheDefaultTagIsTheTasksName) {

@@ -307,8 +307,29 @@ TEST(ENGINE009, PerFileValuesThatReachAParamThroughItsUseBlockAreListed) {
 }
 
 // A per_file param changed both by a file block that sets the value its use
-// block reads and by one that sets its own address names the later one.
+// block reads and by one that sets its own address names the later one. Its
+// use block's += builds on the file block's value at its own address, which
+// comes first (DSL-012 rule 11).
 TEST(ENGINE009, APerFileValueThroughAUseBlockNamesTheLastFileBlockThatChangedIt) {
+    auto lib = [](const std::string& op) {
+        return "task lib {\n  use rule.r\n  r.sources = [\"a.c\"]\n  use rule.tidy.run {\n    sources = r.sources\n    defines " + op +
+               " r.defs + [\"T\"]\n  }\n  file \"*.c\" {\n    r.defs += [\"A\"]\n  }\n  file \"a.c\" {\n    tidy.defines += [\"B\"]\n  }\n}\n";
+    };
+    Recipes rs;
+    rs.add("lib/jolt.build", lib("+="), FileKind::build);
+    auto e = rs.evaluate("lib");
+    ASSERT_EQ(e.per_file.size(), 1u);
+    ASSERT_EQ(e.per_file[0].params.size(), 2u);
+    const auto& tidy = e.per_file[0].params[1];
+    EXPECT_EQ(tidy.name, "tidy.defines");
+    EXPECT_EQ(tidy.value, Value::List({Value::String("B"), Value::String("A"), Value::String("T")}));
+    EXPECT_EQ(tidy.pos.line, 11);
+}
+
+// A use block's = replaces the file block's value at its own address, so
+// the file block that changed it is the one setting the value it reads
+// (DSL-012 rule 11, S13).
+TEST(ENGINE009, AUseBlocksAssignmentReplacesAFileBlocksValueInThePerFileValues) {
     Recipes rs;
     rs.add("lib/jolt.build",
            "task lib {\n  use rule.r\n  r.sources = [\"a.c\"]\n  use rule.tidy.run {\n    sources = r.sources\n    defines = r.defs + [\"T\"]\n  }\n"
@@ -319,6 +340,6 @@ TEST(ENGINE009, APerFileValueThroughAUseBlockNamesTheLastFileBlockThatChangedIt)
     ASSERT_EQ(e.per_file[0].params.size(), 2u);
     const auto& tidy = e.per_file[0].params[1];
     EXPECT_EQ(tidy.name, "tidy.defines");
-    EXPECT_EQ(tidy.value, Value::List({Value::String("A"), Value::String("T"), Value::String("B")}));
-    EXPECT_EQ(tidy.pos.line, 11);
+    EXPECT_EQ(tidy.value, Value::List({Value::String("A"), Value::String("T")}));
+    EXPECT_EQ(tidy.pos.line, 8);
 }

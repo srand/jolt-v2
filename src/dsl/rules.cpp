@@ -733,6 +733,11 @@ private:
         // block's inherit keeps them out, or the block reads that address
         // and so has them already (DSL-012 rule 11).
         const bool own = ps.inherits && !ps.reads.contains(address);
+        // A use block that sets it with = replaces them, so they don't change
+        // its value for jolt inspect (ENGINE-009).
+        bool replaced = false;
+        for (const auto& p : ps.preset) replaced = replaced || p.op == "=";
+        for (const auto& entry : ps.block) replaced = replaced || (entry.stmt ? entry.stmt->op : entry.piece.op) == "=";
         bool reread = false;
         bool ownSet = false;
         for (std::size_t k : blocks) {
@@ -740,7 +745,7 @@ private:
             for (const auto& [n, piece] : b.assignments) {
                 if (ps.reads.contains(n)) reread = true;
                 if (own && n == address) ownSet = true;
-                if ((ps.reads.contains(n) || (own && n == address)) && last) *last = &b;
+                if ((ps.reads.contains(n) || (own && !replaced && n == address)) && last) *last = &b;
             }
         }
         // A use block that sets it (its assignments, use <result> lines or
@@ -2159,13 +2164,17 @@ private:
         // An http job's values, and a cmake.configure job's generator, are
         // checked where the task sets them, if it sets them through the
         // rule's params (DOWNLOAD-001, CMAKE-001).
-        // A param is named as the task writes it: by its short name if its
-        // use block sets it, else by its task-scope address (DSL-008); and
-        // found where the use block sets it, or else where the task does.
+        // A param is named as the task writes it: by its task-scope address
+        // (DSL-008), and if its use block sets it, by its short name there
+        // followed by that address, which the errors name (CXX-007, CXX-008,
+        // DOCKER-002); and found where the use block sets it, or else where
+        // the task does.
         auto paramOf = [&](const std::string& field) {
             auto p = fieldParam.find(field);
             if (p == fieldParam.end()) return field;
-            if (auto ps = sources_.find(p->second); ps != sources_.end() && !ps->second.block.empty()) return p->second;
+            if (auto ps = sources_.find(p->second); ps != sources_.end() && !ps->second.block.empty()) {
+                return std::format("{} ({})", p->second, Address(run.def, p->second));
+            }
             return Address(run.def, p->second);
         };
         auto failAt = [&](const std::string& name, const std::string& message) {

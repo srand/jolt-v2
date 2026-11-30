@@ -352,7 +352,7 @@ TEST_F(GoogletestTest, CXX007_S08_AnOptionOutsideGoogletestsRangeIsAnEvaluationE
     ASSERT_NE(r.exit_code, 0) << printed;
     std::string e = errors(r);
     EXPECT_NE(e.find("tests/jolt.build:6:"), std::string::npos) << e;
-    EXPECT_NE(e.find("googletest.repeat is 0, outside googletest's range: at least 1"), std::string::npos) << e;
+    EXPECT_NE(e.find("repeat (googletest.repeat) is 0, outside googletest's range: at least 1"), std::string::npos) << e;
     EXPECT_EQ(ranOfKind(r, "googletest.run"), 0u);
 }
 
@@ -634,7 +634,7 @@ TEST_F(GoogletestTest, CXX008_S07_ShufflingWithParallelOnIsAnEvaluationError) {
     ASSERT_NE(r.exit_code, 0) << printed;
     std::string e = errors(r);
     EXPECT_NE(e.find("tests/jolt.build:8:"), std::string::npos) << e;
-    EXPECT_NE(e.find("googletest.shuffle"), std::string::npos) << e;
+    EXPECT_NE(e.find("shuffle (googletest.shuffle) = true"), std::string::npos) << e;
     EXPECT_NE(e.find("googletest.parallel"), std::string::npos) << e;
     EXPECT_EQ(ranOfKind(r, "googletest.list"), 0u);
     // Without parallel, it shuffles.
