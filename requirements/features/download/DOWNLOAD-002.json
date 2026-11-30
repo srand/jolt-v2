@@ -3,7 +3,7 @@
   "title": "Check out a git repository at a pinned commit with rule.git",
   "type": "functional",
   "priority": "medium",
-  "status": "draft",
+  "status": "approved",
   "intent": "Recipe authors build projects whose sources come from git, with submodules, reproducibly: a commit id pins every file, so the checkout is cached and reused like a download, without giving builds network access.",
   "preconditions": [],
   "rules": [
