@@ -1,0 +1,40 @@
+{
+  "id": "CACHE-005",
+  "title": "Keep empty directories in artifacts",
+  "type": "functional",
+  "priority": "medium",
+  "status": "approved",
+  "intent": "Recipe authors get build outputs, unpacked archives and image root file systems with their empty directories intact, so a root file system keeps the empty directories programs expect (such as tmp/, proc/ or an empty usr/lib a link names) and a symbolic link to an empty directory names something.",
+  "preconditions": [],
+  "rules": [
+    "This requirement amends CACHE-001 and CACHE-004: an artifact holds files, symbolic links and empty directories. An empty directory is a directory below the artifact's root that holds no file, link or directory; it is recorded by its path alone, with no content, no content hash and no executable flag. A directory that holds anything isn't recorded on its own; it is implied by what it holds. The artifact's root itself is never recorded.",
+    "An empty directory in a job's output directory, or below a declared output directory, is kept in the artifact, as files and links are (CACHE-001, CACHE-004). Unpacking keeps an archive's or image layer's empty directories in tree/ or rootfs/ (DOWNLOAD-001, DOCKER-001).",
+    "An empty directory counts as a directory for CACHE-004's target rule: a symbolic link may name it.",
+    "Wherever an artifact is placed, its empty directories are created: in the local cache (CACHE-001), when staged into a job's sandbox (SANDBOX-001), in .jolt/out (ENGINE-004), and when uploaded to or downloaded from the shared cache (CACHE-002).",
+    "A dependent job identifies an empty directory it reads by its path (IDENT-001), so adding or removing only an empty directory in an artifact changes the fingerprint of a job that reads that artifact.",
+    "An upload to the shared cache lists each empty directory by its path alongside the files and links (CACHE-002, contracts/cache.proto). The server checks each one: it has a path and nothing else (no size, content hash, executable flag or link target), its path is unique in the upload, and no other entry of the upload lies below it. If any fails these checks the server refuses the whole upload.",
+    "An empty directory counts zero bytes toward the local and shared cache size limits."
+  ],
+  "invariants": [],
+  "scenarios": [
+    "CACHE-005-S01",
+    "CACHE-005-S02",
+    "CACHE-005-S03",
+    "CACHE-005-S04",
+    "CACHE-005-S05",
+    "CACHE-005-S06"
+  ],
+  "contracts": [
+    "contracts/cache.proto"
+  ],
+  "decisions": [],
+  "verification": {
+    "required": [
+      "acceptance",
+      "unit",
+      "integration",
+      "contract"
+    ]
+  },
+  "open_questions": []
+}

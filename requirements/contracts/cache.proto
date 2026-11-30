@@ -1,6 +1,6 @@
 // The shared cache's gRPC services (ADR-0010).
 //
-// requirements: [CACHE-002, CACHE-004, SEC-001, DIST-001, DIST-003, IDENT-002]
+// requirements: [CACHE-002, CACHE-004, CACHE-005, SEC-001, DIST-001, DIST-003, IDENT-002]
 //
 // Two services share one TLS listener:
 //
@@ -166,6 +166,9 @@ message FileEntry {
   // Set for a symbolic link (CACHE-004): its relative target string, never
   // followed; size, executable and hash are then unset.
   string link_target = 5;
+  // Set for an empty directory (CACHE-005): path is all it has; size,
+  // executable, hash and link_target are then unset.
+  bool directory = 6;
 }
 
 message Artifact {
@@ -182,9 +185,10 @@ message Artifact {
 
 message PutArtifactRequest {
   bytes fingerprint = 1;
-  // Every file of the artifact. Invalid: an empty, absolute or
-  // non-normalized path (".", "..", "\", a trailing "/"), a duplicate path,
-  // or a path that is both a file and a directory. Objects in the store
+  // Every file, symbolic link (CACHE-004) and empty directory (CACHE-005)
+  // of the artifact. Invalid: an empty, absolute or non-normalized path
+  // (".", "..", "\", a trailing "/"), a duplicate path, a path that is both
+  // a file and a directory, or an empty directory with an entry below it. Objects in the store
   // that the list doesn't name are not part of the artifact, so no extra
   // file can enter it.
   repeated FileEntry files = 2;
