@@ -80,7 +80,7 @@ Feature: Help developers write recipes in VS Code with a language server
   Scenario: Family addresses are completed on the right side of a use block
     Given the task "net" uses rule.cxx.library, which declares sources and defines
     When the user types "    defines = cxx." inside "use rule.tidy.run { ... }" in "net"
-    Then the completions include "sources" and "defines"
+    Then the completions include the addresses "cxx.sources" and "cxx.defines"
 
   @IDE-001-S14
   Scenario: Hover on a result shows its rule and fields
