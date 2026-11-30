@@ -256,7 +256,10 @@ pb::WorkerEvent Worker::registration() {
     r->LogicalCpus = static_cast<gopp::uint32>(engine::LogicalCpus());
     auto [total, avail] = memory();
     r->TotalMemory = total;
-    r->CpuLimit = static_cast<gopp::uint32>(o_.cpus.value_or(0));
+    // The machine's recorded CPU limit, if it isn't this worker's own
+    // (ENGINE-005).
+    int limit = cpus_ ? cpus_->Limit() : o_.cpus.value_or(0);
+    r->CpuLimit = static_cast<gopp::uint32>(cpus_ && limit != cpus_->Configured() ? limit : o_.cpus.value_or(0));
     r->MemoryThreshold = o_.memory_threshold.value_or(total / 10);
     r->FingerprintFormatVersion = static_cast<gopp::uint32>(ident::FormatVersion);
     r->JoltVersion = o_.version;
@@ -300,7 +303,7 @@ pb::WorkerEvent Worker::heartbeat() {
     reportedPaths_ = std::move(paths);
     std::size_t busy = 0;
     for (const auto& [_, a] : attempts_) busy += a.finished ? 0 : 1;
-    int limit = o_.cpus.value_or(engine::LogicalCpus());
+    int limit = cpus_ ? cpus_->Limit() : o_.cpus.value_or(engine::LogicalCpus());
     h->FreeCpus = static_cast<gopp::uint32>(limit > static_cast<int>(busy) ? limit - static_cast<int>(busy) : 0);
     for (const auto& d : held_) {
         if (!reported_.contains(d)) h->Added = gopp::append(std::move(h->Added), bytes(d));
@@ -988,7 +991,8 @@ int Worker::Run() {
         roots_ = std::make_unique<NixRoots>(store, o_.cache_dir / "worker" / "nix-roots.state", o_.nix_store_size.value_or(DefaultNixStoreSize()));
     }
     stager_ = std::make_unique<Stager>(*objects_);
-    cpus_ = std::make_unique<engine::CpuSlots>(engine::CpuSlots::DefaultDir(), o_.cpus);
+    cpus_ = std::make_unique<engine::CpuSlots>(o_.cpu_slots_dir.empty() ? engine::CpuSlots::DefaultDir() : o_.cpu_slots_dir, o_.cpus);
+    if (cpus_->Warning()) say(*cpus_->Warning());  // another process's limit is used (ENGINE-005)
 
     auto tlsConfig = sec::ClientTLS(o_.ca_pem);
     if (auto* e = std::get_if<std::string>(&tlsConfig)) {

@@ -134,6 +134,47 @@ int run(const std::vector<std::string>& a) {
         for (char** e = environ; *e; ++e) std::cout << *e << "\n";
         return 0;
     }
+    if (cmd == "interval") {
+        // Sleeps, and writes when it started and ended, in nanoseconds of
+        // the machine's monotonic clock: "<start> <end>".
+        need(3);
+        auto now = [] {
+            timespec ts;
+            ::clock_gettime(CLOCK_MONOTONIC, &ts);
+            return static_cast<long long>(ts.tv_sec) * 1000000000LL + ts.tv_nsec;
+        };
+        long long start = now();
+        std::this_thread::sleep_for(std::chrono::duration<double>(std::stod(a[2])));
+        long long end = now();
+        std::ofstream(a[1], std::ios::binary) << start << " " << end << "\n";
+        return 0;
+    }
+    if (cmd == "jobserver") {
+        // As make inside a job (ENGINE-005): writes MAKEFLAGS to the file,
+        // and, if it names a jobserver fifo:<path>, takes a slot from it
+        // and gives it back, writing "token" then.
+        need(2);
+        const char* mf = std::getenv("MAKEFLAGS");
+        std::string flags = mf ? mf : "";
+        std::ofstream out(a[1], std::ios::binary);
+        out << "MAKEFLAGS=" << flags << "\n";
+        auto at = flags.find("--jobserver-auth=fifo:");
+        if (at == std::string::npos) return 0;
+        std::string path = flags.substr(at + std::strlen("--jobserver-auth=fifo:"));
+        path = path.substr(0, path.find(' '));
+        int fd = ::open(path.c_str(), O_RDWR | O_NONBLOCK | O_CLOEXEC);
+        if (fd < 0) return fail(path);
+        unsigned char byte;
+        for (int tries = 0;; ++tries) {
+            if (::read(fd, &byte, 1) == 1) break;
+            if (tries > 1000) return fail("no token from " + path);
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        bool ok = ::write(fd, &byte, 1) == 1;
+        ::close(fd);
+        out << "token\n";
+        return ok ? 0 : fail(path);
+    }
     if (cmd == "ids") {
         std::cout << ::getuid() << "\n" << ::getgid() << "\n";
         return 0;

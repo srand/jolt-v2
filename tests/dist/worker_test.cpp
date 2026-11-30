@@ -358,6 +358,7 @@ protected:
         o.config = config(extra, std::format("worker{}.conf", workers.size()));
         o.signals = w->signals;
         o.env_token = std::optional<std::string>{};
+        if (o.cpu_slots_dir.empty()) o.cpu_slots_dir = base / "cpus";  // not the machine's (ENGINE-005)
         if (o.backoff.empty()) o.backoff = {100ms};
         if (!o.sandbox_unavailable) o.sandbox_unavailable = [] { return std::optional<std::string>{}; };
         auto started = w->started;

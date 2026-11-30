@@ -17,7 +17,10 @@
 #include <thread>
 
 #include <fcntl.h>
+#include <poll.h>
 #include <sys/file.h>
+#include <sys/stat.h>
+#include <termios.h>
 #include <unistd.h>
 
 using namespace jolt::engine;
@@ -377,4 +380,257 @@ rule wide {
     std::stringstream ss;
     ss << f.rdbuf();
     EXPECT_EQ(ss.str(), "-flto=2\n");
+}
+
+// The external jobserver (ENGINE-005), through the build session.
+namespace {
+
+// A FIFO holding tokens bytes '+', and a descriptor that keeps it open.
+struct Fifo {
+    fs::path path;
+    int fd = -1;
+    Fifo(const fs::path& p, int tokens) : path(p) {
+        fs::create_directories(p.parent_path());
+        ::mkfifo(p.c_str(), 0600);
+        fd = ::open(p.c_str(), O_RDWR | O_NONBLOCK | O_CLOEXEC);
+        for (int k = 0; k < tokens; ++k) {
+            if (::write(fd, "+", 1) != 1) break;
+        }
+    }
+    ~Fifo() { ::close(fd); }
+    // The tokens it holds now, read and written back.
+    int Tokens() {
+        std::string got;
+        char c;
+        while (::read(fd, &c, 1) == 1) got += c;
+        if (!got.empty() && ::write(fd, got.data(), got.size()) != static_cast<ssize_t>(got.size())) return -1;
+        return static_cast<int>(got.size());
+    }
+};
+
+std::string slurp(const fs::path& p) {
+    std::ifstream f(p, std::ios::binary);
+    std::stringstream ss;
+    ss << f.rdbuf();
+    return ss.str();
+}
+
+}  // namespace
+
+class JobserverTest : public ResourcesTest {
+protected:
+    // 10 independent tasks lib0..lib9 whose job sleeps 0.3 s and writes
+    // when it ran; their requests.
+    std::vector<std::string> slowTasks() {
+        write("build/rules/slow.rules", R"(rule slow {
+  use host.jolttest
+  job {
+    outputs = ["n"]
+    run     = ["${host.jolttest}", "__jolt-test", "interval", "${out}/n", "0.3"]
+  }
+  export n { files = outputs("n") }
+}
+)");
+        std::vector<std::string> requests;
+        for (int k = 0; k < 10; ++k) {
+            write(std::format("lib{}/jolt.build", k), std::format("task lib{} {{\n  use rule.slow\n}}\n", k));
+            requests.push_back(std::format("lib{}", k));
+        }
+        return requests;
+    }
+    // The task ext, whose job runs make: the helper, as a jobserver client
+    // that writes its MAKEFLAGS and takes and gives back a slot.
+    void makeTask() {
+        write("build/rules/make.rules", R"(rule make {
+  use host.jolttest
+  job {
+    outputs = ["seen"]
+    run     = ["${host.jolttest}", "__jolt-test", "jobserver", "${out}/seen"]
+  }
+  export seen { files = outputs("seen") }
+}
+)");
+        write("ext/jolt.build", "task ext {\n  use rule.make\n}\n");
+    }
+    std::string seen() { return slurp(ws / ".jolt/out/linux-amd64-gcc/ext/seen/seen"); }
+    SessionOptions options(std::vector<std::string> requests) {
+        SessionOptions o;
+        o.cwd = ws;
+        o.requests = std::move(requests);
+        o.cache_dir = cache;
+        o.cpus = LogicalCpus();
+        o.cpu_slots_dir = ws.parent_path() / "cpus";  // this build's alone
+        o.environment = std::vector<std::pair<std::string, std::string>>{};  // no MAKEFLAGS
+        return o;
+    }
+    // Runs the session and returns the most jobs of lib0..lib9 that ran at
+    // once, from when each says it ran.
+    std::pair<SessionResult, int> runCounting(const SessionOptions& o) {
+        auto r = RunSession(o);
+        std::vector<std::pair<long long, int>> events;  // time, +1 start or -1 end
+        for (int k = 0; k < 10; ++k) {
+            std::istringstream in(slurp(ws / std::format(".jolt/out/linux-amd64-gcc/lib{}/n/n", k)));
+            long long start = 0, end = 0;
+            if (in >> start >> end) {
+                events.push_back({start, 1});
+                events.push_back({end, -1});
+            }
+        }
+        std::sort(events.begin(), events.end());  // an end before a start at the same time
+        int running = 0, peak = 0;
+        for (const auto& [t, d] : events) peak = std::max(peak, running += d);
+        return {std::move(r), peak};
+    }
+    void SetUp() override {
+        ResourcesTest::SetUp();
+        if (auto why = jolt::sandbox::Unavailable()) GTEST_SKIP() << *why;
+        jolt::testing::HelperOnPath();  // host jolttest
+        write("build/rules/hosts.rules", "host jolttest\n");
+    }
+};
+
+TEST_F(JobserverTest, ENGINE005_S18_JobsTakeTheirSlotsFromAnExternalJobserver) {
+    if (LogicalCpus() < 5) GTEST_SKIP() << "needs a CPU limit above 4";
+    Fifo fifo(ws.parent_path() / "js", 3);
+    SessionOptions o = options(slowTasks());
+    o.jobserver = fifo.path;
+    auto [r, peak] = runCounting(o);
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    EXPECT_LE(peak, 4) << "3 tokens and jolt's implicit slot";
+    EXPECT_GE(peak, 2) << "the build's jobs run in parallel up to the jobserver's slots";
+    EXPECT_EQ(fifo.Tokens(), 3) << "the FIFO holds its 3 tokens again when the build ends";
+}
+
+TEST_F(JobserverTest, ENGINE005_S19_ABuildStartedByMakeUsesMakesJobserver) {
+    if (LogicalCpus() < 3) GTEST_SKIP() << "needs a CPU limit above 2";
+    Fifo fifo(ws.parent_path() / "js", 1);
+    SessionOptions o = options(slowTasks());
+    o.environment = std::vector<std::pair<std::string, std::string>>{{"MAKEFLAGS", "-j2 --jobserver-auth=fifo:" + fifo.path.string()}};
+    auto [r, peak] = runCounting(o);
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    EXPECT_LE(peak, 2);
+    EXPECT_EQ(peak, 2) << "the token and the implicit slot";
+    EXPECT_EQ(fifo.Tokens(), 1);
+}
+
+TEST_F(JobserverTest, ENGINE005_AMakeflagsJobserverThatCantBeUsedIsIgnoredWithAWarning) {
+    write("app/jolt.build", "task app {\n  use rule.plain\n}\n");
+    for (std::string flags : {"--jobserver-auth=3,4", "--jobserver-auth=fifo:/nonexistent/js"}) {
+        SessionOptions o = options({"app"});
+        o.run_jobs = false;
+        o.environment = std::vector<std::pair<std::string, std::string>>{{"MAKEFLAGS", flags}};
+        auto r = RunSession(o);
+        EXPECT_EQ(r.exit_code, 0) << errors(r);
+        std::string notes;
+        for (const auto& n : r.notes) notes += n + "\n";
+        EXPECT_NE(notes.find("warning"), std::string::npos) << flags << ": " << notes;
+        EXPECT_NE(notes.find("MAKEFLAGS"), std::string::npos) << flags << ": " << notes;
+    }
+}
+
+TEST_F(JobserverTest, ENGINE005_S20_ACharacterDeviceServesAsTheJobserver) {
+    // A pseudo-terminal's slave is a character device; this test writes
+    // what comes out of the master back into it, so that it behaves like a
+    // FIFO holding 7 tokens, as the jobserver /dev/steve does.
+    int master = ::posix_openpt(O_RDWR | O_NOCTTY | O_CLOEXEC);
+    if (master < 0 || ::grantpt(master) != 0 || ::unlockpt(master) != 0) GTEST_SKIP() << "no pseudo-terminals";
+    fs::path dev = ::ptsname(master);
+    int slave = ::open(dev.c_str(), O_RDWR | O_NOCTTY | O_CLOEXEC);
+    ASSERT_GE(slave, 0);
+    termios t;
+    ::tcgetattr(slave, &t);
+    ::cfmakeraw(&t);
+    ::tcsetattr(slave, TCSANOW, &t);
+    ASSERT_EQ(::write(master, "+++++++", 7), 7);
+    std::atomic<bool> stop{false};
+    std::thread relay([&] {
+        while (!stop) {
+            pollfd p{master, POLLIN, 0};
+            if (::poll(&p, 1, 20) <= 0) continue;
+            char buf[64];
+            ssize_t n = ::read(master, buf, sizeof(buf));
+            if (n > 0 && ::write(master, buf, static_cast<std::size_t>(n)) != n) break;
+        }
+    });
+    makeTask();
+    std::vector<std::string> requests = slowTasks();
+    requests.push_back("ext");
+    SessionOptions o = options(requests);
+    o.jobserver = dev;
+    auto [r, peak] = runCounting(o);
+    stop = true;
+    relay.join();
+    ::close(slave);
+    ::close(master);
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    if (LogicalCpus() >= 9) {
+        EXPECT_LE(peak, 8) << "7 tokens and the implicit slot";
+    }
+    EXPECT_GE(peak, 2);
+    // The job reached the device in its sandbox, through MAKEFLAGS.
+    EXPECT_EQ(seen(), "MAKEFLAGS=--jobserver-auth=fifo:" + dev.string() + "\ntoken\n");
+}
+
+TEST_F(JobserverTest, ENGINE005_S21_JobsPassTheJobserverToMakeInsideThem) {
+    Fifo fifo(ws.parent_path() / "js", 3);
+    makeTask();
+    SessionOptions o = options({"ext"});
+    o.jobserver = fifo.path;
+    auto r = RunSession(o);
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    EXPECT_EQ(seen(), "MAKEFLAGS=--jobserver-auth=fifo:" + fifo.path.string() + "\ntoken\n")
+        << "make inside reads a token from the FIFO";
+    EXPECT_EQ(fifo.Tokens(), 3);
+    ASSERT_EQ(r.instances.size(), 1u);
+    auto with = r.instances[0].fingerprints;
+    // Without --jobserver: the same fingerprint, so a cache hit.
+    o.jobserver.reset();
+    auto again = RunSession(o);
+    ASSERT_EQ(again.exit_code, 0) << errors(again);
+    ASSERT_EQ(again.instances.size(), 1u);
+    EXPECT_EQ(again.instances[0].fingerprints, with);
+    EXPECT_EQ(seen(), "MAKEFLAGS=--jobserver-auth=fifo:" + fifo.path.string() + "\ntoken\n") << "not run again";
+}
+
+TEST_F(JobserverTest, ENGINE005_S22_MinusJOverridesTheJobserver) {
+    if (LogicalCpus() < 3) GTEST_SKIP() << "needs a CPU limit above 2";
+    // No tokens: with the jobserver, one job at a time.
+    Fifo fifo(ws.parent_path() / "js", 0);
+    makeTask();
+    std::vector<std::string> requests = slowTasks();
+    requests.push_back("ext");
+    SessionOptions o = options(requests);
+    o.environment = std::vector<std::pair<std::string, std::string>>{{"MAKEFLAGS", "--jobserver-auth=fifo:" + fifo.path.string()}};
+    o.jobs = 2;
+    auto [r, peak] = runCounting(o);
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    EXPECT_EQ(peak, 2) << "-j 2, not the jobserver's single slot";
+    EXPECT_EQ(seen(), "MAKEFLAGS=\n") << "jobs get no MAKEFLAGS jobserver";
+}
+
+TEST_F(JobserverTest, ENGINE005_S23_AJobserverPathThatIsntAFifoOrCharacterDeviceIsAnError) {
+    write("app/jolt.build", "task app {\n  use rule.plain\n}\n");
+    SessionOptions o = options({"app"});
+    o.jobserver = "/etc/hosts";
+    auto r = RunSession(o);
+    EXPECT_EQ(r.exit_code, 2);
+    EXPECT_NE(errors(r).find("--jobserver"), std::string::npos) << errors(r);
+    EXPECT_NE(errors(r).find("\"/etc/hosts\""), std::string::npos) << errors(r);
+}
+
+TEST_F(JobserverTest, ENGINE005_S25_ABuildConfiguredWithAnotherLimitWarnsAndUsesTheRecordedOne) {
+    write("app/jolt.build", "task app {\n  use rule.plain\n}\n");
+    SessionOptions o = options({"app"});
+    o.run_jobs = false;
+    // A worker with the CPU limit 8 has a job running.
+    CpuSlots worker(o.cpu_slots_dir, 8);
+    CpuGrant running = worker.Acquire(1);
+    o.cpus = 4;
+    auto r = RunSession(o);
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    std::string notes;
+    for (const auto& n : r.notes) notes += n + "\n";
+    EXPECT_NE(notes.find("warning"), std::string::npos) << notes;
+    EXPECT_NE(notes.find(" 4"), std::string::npos) << notes;
+    EXPECT_NE(notes.find(" 8"), std::string::npos) << notes;
 }

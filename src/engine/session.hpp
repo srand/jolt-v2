@@ -67,6 +67,11 @@ struct SessionOptions {
     // client's machine together take at most n CPUs, on top of the CPU
     // limit (ENGINE-005); only the CPU limit if unset. At least 1.
     std::optional<int> jobs;
+    // jolt build --jobserver <path>: the external jobserver, a FIFO or a
+    // character device, that the build's jobs take slots from and pass to
+    // make inside them; without it, MAKEFLAGS's --jobserver-auth=fifo:<path>
+    // of environment. Neither with -j (ENGINE-005).
+    std::optional<std::filesystem::path> jobserver;
     // Recipe texts that replace the files on disk, by workspace path: an
     // editor's unsaved contents (IDE-001).
     std::map<std::string, std::string> sources;
@@ -97,7 +102,8 @@ struct SessionOptions {
     std::string jolt_version = "0.0.0-dev";
     // The client's environment, whose PATH finds nix-instantiate, nix-shell
     // and nix-store, which run with it, when jolt.workspace names a Nix
-    // shell (DIST-005); this process's if unset. Tests give one.
+    // shell (DIST-005), and whose MAKEFLAGS may name a jobserver
+    // (ENGINE-005); this process's if unset. Tests give one.
     std::optional<std::vector<std::pair<std::string, std::string>>> environment;
 };
 

@@ -42,6 +42,7 @@ struct WorkerOptions {
     std::filesystem::path cache_dir;           // the local cache (CACHE-001)
     std::optional<std::uint64_t> cache_size;   // its size limit
     std::optional<int> cpus;                   // the CPU limit (ENGINE-005)
+    std::filesystem::path cpu_slots_dir;       // where it is shared; CpuSlots::DefaultDir if empty (tests give their own)
     std::optional<std::uint64_t> memory_threshold;  // ENGINE-005; 10% of total RAM if unset
     std::string id;                            // the worker id (DIST-002)
     std::vector<WorkerToolchain> toolchains;   // what it offers, identified

@@ -93,6 +93,22 @@ TEST(CLI, ENGINE005_MinusJWithANumberStartsTheBuild) {
     EXPECT_NE(run({"build", "--help"}).out.find("-j, --jobs"), std::string::npos);
 }
 
+TEST(CLI, ENGINE005_S23_AJobserverPathThatIsntAFifoOrCharacterDeviceIsAUsageError) {
+    for (const char* path : {"/etc/hosts", "/nonexistent/js"}) {
+        auto r = run({"build", "--jobserver", path, "app"});
+        EXPECT_EQ(r.code, 2) << path;
+        EXPECT_NE(r.err.find("--jobserver"), std::string::npos) << r.err;
+        EXPECT_NE(r.err.find(std::string("\"") + path + "\""), std::string::npos) << r.err;
+        EXPECT_EQ(r.err.find("no jolt.workspace"), std::string::npos) << "the error comes before the build starts: " << r.err;
+    }
+    // A character device is accepted: the build itself then fails before it
+    // starts, for want of a workspace.
+    auto r = run({"build", "--jobserver", "/dev/null", "app"});
+    EXPECT_EQ(r.code, 2);
+    EXPECT_NE(r.err.find("no jolt.workspace"), std::string::npos) << r.err;
+    EXPECT_NE(run({"build", "--help"}).out.find("--jobserver"), std::string::npos);
+}
+
 TEST(CLI, BuildHelpShowsForceAndSalt) {
     auto r = run({"build", "--help"});
     EXPECT_NE(r.out.find("-f, --force"), std::string::npos) << r.out;

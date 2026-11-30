@@ -903,7 +903,7 @@ RunResult Executor::runReport(const RunRequest& req) {
             fs::remove_all(p, e);
         }
     } cleanup{stage};
-    CpuGrant grant = AcquireCpus(cpus_, build_cpus_.get(), job.resources.cpus);
+    CpuGrant grant = AcquireCpus(cpus_, build_cpus_.get(), job.resources.cpus, std::chrono::seconds(60), jobserver_.get());
     if (req.started) req.started();
     auto start = std::chrono::steady_clock::now();
     auto failed = [&](const std::string& why) {
@@ -2334,8 +2334,18 @@ RunResult Executor::run(const RunRequest& req, const fs::path& root) {
     spec.scratch = stage / "scratch";
 
     // The CPUs it runs on, machine-wide (ENGINE-005): as many as it declares
-    // (DSL-014), at most the CPU limit and the build's -j.
-    CpuGrant grant = AcquireCpus(cpus_, build_cpus_.get(), req.job ? req.job->resources.cpus : 1);
+    // (DSL-014), at most the CPU limit and the build's -j, or the slots it
+    // gets of the jobserver.
+    CpuGrant grant = AcquireCpus(cpus_, build_cpus_.get(), req.job ? req.job->resources.cpus : 1, std::chrono::seconds(60),
+                                 jobserver_.get());
+    // The jobserver, for make and other jobserver clients inside the job:
+    // in neither fingerprint nor the job's declared environment
+    // (ENGINE-005, IDENT-INV-001).
+    if (jobserver_) {
+        spec.mounts.push_back({jobserver_->Path(), true});
+        std::erase_if(spec.env, [](const auto& kv) { return kv.first == "MAKEFLAGS"; });
+        spec.env.emplace_back("MAKEFLAGS", "--jobserver-auth=fifo:" + jobserver_->Path().string());
+    }
     spec.cpus = grant.Cpus();
     for (auto& a : spec.argv) {
         for (std::size_t at; (at = a.find(cpusMarker)) != std::string::npos;) {

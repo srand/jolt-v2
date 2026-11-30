@@ -233,7 +233,18 @@ void setUp(const Spec& s) {
     // inside this one couldn't bind (the kernel refuses a bind that would
     // uncover what a locked mount hides).
     std::map<fs::path, std::pair<std::uint64_t, bool>> mounted;  // path -> mount id, writable
+    // Devices below /dev, such as a jobserver (ENGINE-005), go into the
+    // sandbox's own /dev, once it is there.
+    std::vector<Mount> devices;
+    auto inDev = [](const Mount& m) {
+        fs::path rel = m.path.lexically_normal().lexically_relative("/dev");
+        return m.at.empty() && m.path.is_absolute() && !rel.empty() && *rel.begin() != ".." && rel != ".";
+    };
     for (const auto& m : all) {
+        if (inDev(m)) {
+            devices.push_back(m);
+            continue;
+        }
         if (!m.at.empty()) {
             bind(root, m.path, m.writable, m.at);
             continue;
@@ -271,6 +282,7 @@ void setUp(const Spec& s) {
     }
     makeDirs(root / "dev/shm");
     check(::mount("tmpfs", (root / "dev/shm").c_str(), "tmpfs", MS_NOSUID | MS_NODEV, nullptr), "can't mount /dev/shm");
+    for (const auto& m : devices) bind(root, m.path, m.writable);
 
     // /etc/hosts holds only localhost (SANDBOX-002), unless the job has the
     // machine's network, which mounted the machine's (SANDBOX-004).

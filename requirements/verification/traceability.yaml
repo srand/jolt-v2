@@ -547,7 +547,33 @@ requirements:
       - src/engine/session.cpp
       - src/cli/main.cpp
       - src/cli/build.cpp
+      - src/sandbox/linux.cpp
+      - src/dist/worker.cpp
     evidence:
+      - kind: acceptance
+        ref: tests/acceptance/resources_test.cpp#JobserverTest.ENGINE005_S18
+      - kind: acceptance
+        ref: tests/acceptance/resources_test.cpp#JobserverTest.ENGINE005_S19
+      - kind: acceptance
+        ref: tests/acceptance/resources_test.cpp#JobserverTest.ENGINE005_S20
+      - kind: acceptance
+        ref: tests/acceptance/resources_test.cpp#JobserverTest.ENGINE005_S21
+      - kind: acceptance
+        ref: tests/acceptance/resources_test.cpp#JobserverTest.ENGINE005_S22
+      - kind: acceptance
+        ref: tests/acceptance/resources_test.cpp#JobserverTest.ENGINE005_S23
+      - kind: acceptance
+        ref: tests/cli/main_test.cpp#CLI.ENGINE005_S23
+      - kind: acceptance
+        ref: tests/acceptance/resources_test.cpp#JobserverTest.ENGINE005_S25
+      - kind: unit
+        ref: tests/engine/cpus_test.cpp#ENGINE005.S24
+      - kind: unit
+        ref: tests/engine/cpus_test.cpp#CpusTest.ENGINE005_S25
+      - kind: unit
+        ref: tests/engine/cpus_test.cpp#CpusTest.ENGINE005_S26
+      - kind: unit
+        ref: tests/engine/cpus_test.cpp#ENGINE005.MakeflagsNamesTheJobserver
       - kind: acceptance
         ref: tests/acceptance/remote_test.cpp#RemoteTest.ENGINE005_S02
       - kind: acceptance

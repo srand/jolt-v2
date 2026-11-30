@@ -196,6 +196,9 @@ public:
     // The build's -j limit (ENGINE-005), on top of the machine's CPU limit,
     // for the jobs this executor runs; none if unset.
     void SetBuildCpus(int n) { build_cpus_ = std::make_unique<BuildCpus>(n); }
+    // The external jobserver its jobs take slots from, and pass to make and
+    // other jobserver clients inside them (ENGINE-005); none if unset.
+    void SetJobserver(std::unique_ptr<Jobserver> js) { jobserver_ = std::move(js); }
     // How http, oci.pull and oci.push jobs send their requests
     // (DOWNLOAD-001, DOCKER-002, DOCKER-003); tests give a transport that
     // trusts their server.
@@ -303,6 +306,7 @@ private:
     cache::LocalCache& cache_;
     CpuSlots& cpus_;
     std::unique_ptr<BuildCpus> build_cpus_;  // jolt build -j (ENGINE-005)
+    std::unique_ptr<Jobserver> jobserver_;   // jolt build --jobserver, or MAKEFLAGS's (ENGINE-005)
     HostLookup hosts_;
     std::function<void(const std::string&)> print_;
     std::function<void(const std::string&)> debug_;  // the debug level's lines (ENGINE-006)

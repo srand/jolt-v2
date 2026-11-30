@@ -259,6 +259,7 @@ protected:
         }
         o.signals = w->signals;
         o.env_token = std::optional<std::string>{};
+        o.cpu_slots_dir = base / "cpus";  // not the machine's (ENGINE-005)
         o.backoff = {100ms};
         if (server) o.http.transport = server->Client().Transport;
         auto log = w->log;

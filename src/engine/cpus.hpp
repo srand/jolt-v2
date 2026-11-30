@@ -5,16 +5,21 @@
 #include <chrono>
 #include <cstdint>
 #include <filesystem>
+#include <memory>
 #include <mutex>
 #include <optional>
+#include <string>
+#include <variant>
 #include <vector>
 
 namespace jolt::engine {
 
-// The machine's logical CPUs that this process may use.
+// The machine's logical CPUs, whatever this process's CPU affinity
+// (ENGINE-005).
 int LogicalCpus();
 
 class BuildCpus;
+class Jobserver;
 
 // CPUs of one build's -j limit held by one job (ENGINE-005): given back when
 // it goes out of scope.
@@ -36,14 +41,51 @@ private:
     int n_ = 0;
 };
 
+// Slots of an external jobserver held by one job (ENGINE-005): the jolt
+// process's implicit slot, or not, and the bytes read from the jobserver,
+// written back when it goes out of scope.
+class JobserverGrant {
+public:
+    JobserverGrant() = default;
+    explicit JobserverGrant(Jobserver* owner) : owner_(owner) {}
+    JobserverGrant(JobserverGrant&& o) noexcept
+        : owner_(o.owner_), implicit_(o.implicit_), counted_(o.counted_), tokens_(std::move(o.tokens_)) {
+        o.owner_ = nullptr;
+        o.tokens_.clear();
+    }
+    JobserverGrant& operator=(JobserverGrant&& o) noexcept;
+    JobserverGrant(const JobserverGrant&) = delete;
+    JobserverGrant& operator=(const JobserverGrant&) = delete;
+    ~JobserverGrant() { Release(); }
+
+    // Slots held: the implicit one and one per byte.
+    int Count() const { return owner_ ? (implicit_ ? 1 : 0) + static_cast<int>(tokens_.size()) : 0; }
+    void Release();
+
+private:
+    friend class Jobserver;
+    struct Token {
+        unsigned char byte;
+        int slot;  // where the signal handler finds it; -1 if it isn't there
+    };
+    Jobserver* owner_ = nullptr;
+    bool implicit_ = false;
+    bool counted_ = false;  // counted as a job of the build that holds slots
+    std::vector<Token> tokens_;
+};
+
 // CPUs held by one job: released when it goes out of scope. Each is a CPU
 // number, which the sandbox pins the job's command to (SANDBOX-002). It
-// also holds the job's CPUs of its build's -j limit, if the build has one.
+// also holds the job's CPUs of its build's -j limit, or its slots of the
+// jobserver, if the build has one.
 class CpuGrant {
 public:
     CpuGrant() = default;
     CpuGrant(std::vector<int> cpus, std::vector<int> fds) : cpus_(std::move(cpus)), fds_(std::move(fds)) {}
-    CpuGrant(CpuGrant&& o) noexcept : cpus_(std::move(o.cpus_)), fds_(std::move(o.fds_)), build_(std::move(o.build_)) { o.fds_.clear(); }
+    CpuGrant(CpuGrant&& o) noexcept
+        : cpus_(std::move(o.cpus_)), fds_(std::move(o.fds_)), build_(std::move(o.build_)), jobserver_(std::move(o.jobserver_)) {
+        o.fds_.clear();
+    }
     CpuGrant& operator=(CpuGrant&& o) noexcept;
     CpuGrant(const CpuGrant&) = delete;
     CpuGrant& operator=(const CpuGrant&) = delete;
@@ -52,11 +94,14 @@ public:
     const std::vector<int>& Cpus() const { return cpus_; }
     // Keeps the build's CPUs until this grant's are released.
     void Hold(BuildCpuGrant build) { build_ = std::move(build); }
+    // Keeps the jobserver's slots until this grant's CPUs are released.
+    void Hold(JobserverGrant slots) { jobserver_ = std::move(slots); }
 
 private:
     std::vector<int> cpus_;
     std::vector<int> fds_;
     BuildCpuGrant build_;
+    JobserverGrant jobserver_;
 };
 
 // One build's limit, jolt build -j <n> (ENGINE-005): its jobs that execute
@@ -86,15 +131,78 @@ private:
     std::vector<std::uint64_t> starving_;  // waiters held back too long, oldest first
 };
 
+// An external jobserver, as GNU make and ninja use (ENGINE-005): a FIFO, or
+// a character device that behaves like one, holding one byte per free slot.
+// The jolt process owns one implicit slot besides.
+class Jobserver {
+public:
+    // Opens path, which must be a FIFO or a character device; the reason if
+    // it can't be used.
+    static std::variant<std::unique_ptr<Jobserver>, std::string> Open(const std::filesystem::path& path);
+    ~Jobserver();
+    Jobserver(const Jobserver&) = delete;
+    Jobserver& operator=(const Jobserver&) = delete;
+
+    const std::filesystem::path& Path() const { return path_; }
+
+    // Takes n slots (at least 1) for a job: the implicit slot if it is free,
+    // and a byte from the jobserver for each other. A job that can't get n
+    // runs once no other job holds slots, on those it holds then. Jobs take
+    // their slots one at a time, so that none waits holding part of them
+    // while another does too.
+    JobserverGrant Acquire(int n);
+
+    // From now on, SIGINT and SIGTERM first give back every slot that a
+    // Jobserver of this process holds, then end the process as they would
+    // have. Only for a signal whose handling is the default.
+    static void GiveBackOnSignals();
+
+private:
+    friend class JobserverGrant;
+    Jobserver(std::filesystem::path path, int fd) : path_(std::move(path)), fd_(fd) {}
+    void release(JobserverGrant& g);
+
+    std::filesystem::path path_;
+    int fd_;
+    std::mutex acquiring_;  // one job takes slots at a time
+    std::mutex mu_;
+    bool implicit_free_ = true;
+    int holders_ = 0;  // jobs that hold slots
+};
+
+// MAKEFLAGS's jobserver (ENGINE-005): the path of the last
+// --jobserver-auth=fifo:<path>, if any. Another form, such as <r>,<w>
+// (inherited file descriptors), isn't supported: a warning instead.
+struct MakeflagsJobserver {
+    std::optional<std::filesystem::path> path;
+    std::optional<std::string> warning;
+};
+MakeflagsJobserver ParseMakeflags(const std::string& makeflags);
+
+// Why path can't be a jobserver: it doesn't exist or isn't a FIFO or a
+// character device (ENGINE-005). Nothing if it can.
+std::optional<std::string> NotAJobserver(const std::filesystem::path& path);
+
 // The CPU limit: by default one slot per logical CPU, counted across every
 // process on the machine through lock files in dir, which the kernel
-// releases if a process dies.
+// releases if a process dies. The first process to use dir records its
+// limit there, and every process uses the recorded limit; a process
+// replaces it with its own if no job holds a CPU when it starts
+// (ENGINE-005).
 class CpuSlots {
 public:
     explicit CpuSlots(std::filesystem::path dir = DefaultDir(), std::optional<int> limit = std::nullopt);
 
+    // The one place of the machine, whatever TMPDIR: /tmp/jolt-cpu-slots
+    // (%ProgramData%\jolt\cpu-slots on Windows).
     static std::filesystem::path DefaultDir();
-    int Limit() const { return limit_; }
+    // The limit in use: the recorded one, or this process's if none is.
+    int Limit() const;
+    // This process's own limit: configured, or the logical CPUs.
+    int Configured() const { return configured_; }
+    // A warning naming both limits, if this process's isn't the recorded
+    // one, which it uses instead.
+    const std::optional<std::string>& Warning() const { return warning_; }
 
     // Waits until n CPUs (at most the limit) are free and takes them. A job
     // that has waited longer than starvation holds back the others until it
@@ -104,14 +212,17 @@ public:
 
 private:
     std::filesystem::path dir_;
-    int limit_;
+    int configured_;
+    std::vector<int> allowed_;  // the CPUs this process may run on, which jobs are pinned to
+    std::optional<std::string> warning_;
 };
 
 // The CPUs of a job that executes commands and declares cpus (DSL-014):
-// first of its build's -j limit, if build isn't null, then of the machine's
-// CPU limit (ENGINE-005). It gets at most the smaller of the two limits.
+// first of its build's -j limit, if build isn't null, or else of the
+// jobserver, if jobserver isn't null, then of the machine's CPU limit
+// (ENGINE-005). It gets at most the smallest of the limits.
 CpuGrant AcquireCpus(CpuSlots& machine, BuildCpus* build, std::int64_t cpus,
-                     std::chrono::seconds starvation = std::chrono::seconds(60));
+                     std::chrono::seconds starvation = std::chrono::seconds(60), Jobserver* jobserver = nullptr);
 
 // Whether available memory is at least the threshold: 10% of total RAM
 // (ENGINE-005).

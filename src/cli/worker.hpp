@@ -37,6 +37,8 @@ struct WorkerCliOptions {
     // PATH if unset), and its Nix store (dist::SystemNixStore if unset).
     std::optional<bool> has_nix;
     std::shared_ptr<dist::NixStore> nix_store;
+    // Where the CPU limit is shared (engine::CpuSlots::DefaultDir if empty).
+    std::filesystem::path cpu_slots_dir;
     // Called with the settings the worker runs with, before it starts.
     std::function<void(const dist::WorkerOptions&)> on_start;
 };

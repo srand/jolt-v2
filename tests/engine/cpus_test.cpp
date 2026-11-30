@@ -7,10 +7,21 @@
 #include <gtest/gtest.h>
 
 #include <atomic>
+#include <condition_variable>
 #include <cstdlib>
+#include <memory>
+#include <mutex>
 #include <filesystem>
+#include <optional>
 #include <thread>
 #include <vector>
+
+#include <fcntl.h>
+#include <poll.h>
+#include <sched.h>
+#include <sys/stat.h>
+#include <termios.h>
+#include <unistd.h>
 
 using namespace jolt::engine;
 namespace fs = std::filesystem;
@@ -275,4 +286,282 @@ TEST(SANDBOX002, S04_AJobSeesTheNumberOfCpusItWasGiven) {
     fs::remove_all(dir);
     ASSERT_FALSE(r.error) << *r.error;
     EXPECT_EQ(r.output, "2\n");
+}
+
+// The external jobserver (ENGINE-005): FIFOs and character devices that hold
+// one byte per free slot, as GNU make's.
+namespace {
+
+// A FIFO in dir holding tokens bytes '+', and a descriptor that keeps it
+// open, to count them later.
+struct Fifo {
+    fs::path path;
+    int fd = -1;
+    Fifo(const fs::path& dir, int tokens) {
+        fs::create_directories(dir);
+        path = dir / "js";
+        ::mkfifo(path.c_str(), 0600);
+        fd = ::open(path.c_str(), O_RDWR | O_NONBLOCK | O_CLOEXEC);
+        for (int k = 0; k < tokens; ++k) {
+            if (::write(fd, "+", 1) != 1) break;
+        }
+    }
+    ~Fifo() { ::close(fd); }
+    // The tokens it holds, read and written back.
+    int Tokens() {
+        std::string got;
+        char c;
+        while (::read(fd, &c, 1) == 1) got += c;
+        if (!got.empty() && ::write(fd, got.data(), got.size()) != static_cast<ssize_t>(got.size())) return -1;
+        return static_cast<int>(got.size());
+    }
+};
+
+// Runs jobs on threads, each taking n CPUs of slots and the jobserver for
+// hold; returns the most jobs running at once.
+int maxRunning(CpuSlots& slots, Jobserver& js, int jobs, int n, std::chrono::milliseconds hold) {
+    std::atomic<int> running{0}, peak{0};
+    std::vector<std::thread> ts;
+    for (int k = 0; k < jobs; ++k) {
+        ts.emplace_back([&] {
+            CpuGrant g = AcquireCpus(slots, nullptr, n, std::chrono::seconds(60), &js);
+            raise(peak, ++running);
+            std::this_thread::sleep_for(hold);
+            --running;
+        });
+    }
+    for (auto& t : ts) t.join();
+    return peak;
+}
+
+std::unique_ptr<Jobserver> openJobserver(const fs::path& p) {
+    auto js = Jobserver::Open(p);
+    if (auto* e = std::get_if<std::string>(&js)) {
+        ADD_FAILURE() << *e;
+        return nullptr;
+    }
+    return std::move(std::get<std::unique_ptr<Jobserver>>(js));
+}
+
+}  // namespace
+
+TEST_F(CpusTest, ENGINE005_S18_JobsTakeTheirSlotsFromAnExternalJobserver) {
+    Fifo fifo(dir / "fifo", 3);
+    auto js = openJobserver(fifo.path);
+    ASSERT_TRUE(js);
+    CpuSlots slots(dir / "slots", 16);
+    int peak = maxRunning(slots, *js, 10, 1, std::chrono::milliseconds(60));
+    EXPECT_LE(peak, 4) << "3 tokens and the implicit slot";
+    EXPECT_GE(peak, 2);
+    EXPECT_EQ(fifo.Tokens(), 3) << "every token is given back";
+}
+
+TEST_F(CpusTest, ENGINE005_AJobThatCantGetItsSlotsRunsAloneOnThoseItHolds) {
+    Fifo fifo(dir / "fifo", 1);
+    auto js = openJobserver(fifo.path);
+    ASSERT_TRUE(js);
+    CpuSlots slots(dir / "slots", 16);
+    {
+        CpuGrant g = AcquireCpus(slots, nullptr, 4, std::chrono::seconds(60), js.get());
+        EXPECT_EQ(g.Cpus().size(), 2u) << "the implicit slot and the one token: ${cpus} is 2";
+        EXPECT_EQ(fifo.Tokens(), 0);
+    }
+    EXPECT_EQ(fifo.Tokens(), 1);
+    // Another job runs: the wide job waits for it, then runs on what it has.
+    std::atomic<bool> wideStarted{false};
+    std::optional<CpuGrant> small(AcquireCpus(slots, nullptr, 1, std::chrono::seconds(60), js.get()));
+    std::thread wide([&] {
+        CpuGrant g = AcquireCpus(slots, nullptr, 4, std::chrono::seconds(60), js.get());
+        wideStarted = true;
+        EXPECT_EQ(g.Cpus().size(), 2u);
+    });
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    EXPECT_FALSE(wideStarted) << "it can't get 4 slots while another job runs";
+    small.reset();
+    wide.join();
+    EXPECT_TRUE(wideStarted);
+    EXPECT_EQ(fifo.Tokens(), 1);
+}
+
+TEST_F(CpusTest, ENGINE005_TheMachinesCpuLimitStillAppliesWithAJobserver) {
+    Fifo fifo(dir / "fifo", 7);
+    auto js = openJobserver(fifo.path);
+    ASSERT_TRUE(js);
+    CpuSlots slots(dir / "slots", 2);
+    EXPECT_LE(maxRunning(slots, *js, 8, 1, std::chrono::milliseconds(40)), 2);
+    EXPECT_EQ(fifo.Tokens(), 7);
+}
+
+TEST_F(CpusTest, ENGINE005_S20_ACharacterDeviceServesAsTheJobserver) {
+    // A pseudo-terminal's slave is a character device; what is written to
+    // it comes out of the master, which this test writes back into it, so
+    // that it behaves like a FIFO, as /dev/steve does.
+    int master = ::posix_openpt(O_RDWR | O_NOCTTY | O_CLOEXEC);
+    if (master < 0 || ::grantpt(master) != 0 || ::unlockpt(master) != 0) GTEST_SKIP() << "no pseudo-terminals";
+    fs::path dev = ::ptsname(master);
+    int slave = ::open(dev.c_str(), O_RDWR | O_NOCTTY | O_CLOEXEC);
+    ASSERT_GE(slave, 0);
+    termios t;
+    ::tcgetattr(slave, &t);
+    ::cfmakeraw(&t);
+    ::tcsetattr(slave, TCSANOW, &t);
+    ASSERT_EQ(::write(master, "+++++++", 7), 7);
+    std::atomic<bool> stop{false};
+    std::thread relay([&] {
+        while (!stop) {
+            pollfd p{master, POLLIN, 0};
+            if (::poll(&p, 1, 20) <= 0) continue;
+            char buf[64];
+            ssize_t n = ::read(master, buf, sizeof(buf));
+            if (n > 0 && ::write(master, buf, static_cast<std::size_t>(n)) != n) break;
+        }
+    });
+    EXPECT_FALSE(NotAJobserver(dev)) << dev;
+    {
+        auto js = openJobserver(dev);
+        ASSERT_TRUE(js);
+        CpuSlots slots(dir / "slots", 16);
+        int peak = maxRunning(slots, *js, 12, 1, std::chrono::milliseconds(80));
+        EXPECT_LE(peak, 8) << "7 tokens and the implicit slot";
+        EXPECT_GE(peak, 2);
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    stop = true;
+    relay.join();
+    // The 7 tokens are back, readable from the device.
+    int fd = ::open(dev.c_str(), O_RDWR | O_NOCTTY | O_NONBLOCK | O_CLOEXEC);
+    char buf[64];
+    ssize_t n = ::read(fd, buf, sizeof(buf));
+    EXPECT_EQ(n, 7);
+    ::close(fd);
+    ::close(slave);
+    ::close(master);
+}
+
+TEST(ENGINE005, MakeflagsNamesTheJobserver) {
+    auto m = ParseMakeflags("w -j4 --jobserver-auth=fifo:/tmp/js -- X=1");
+    ASSERT_TRUE(m.path);
+    EXPECT_EQ(*m.path, "/tmp/js");
+    EXPECT_FALSE(m.warning);
+    // The last one counts, as for make.
+    m = ParseMakeflags("--jobserver-auth=fifo:/tmp/a --jobserver-auth=fifo:/tmp/b");
+    EXPECT_EQ(m.path.value_or(""), "/tmp/b");
+    // A blank in the path, as make escapes it.
+    m = ParseMakeflags("--jobserver-auth=fifo:/tmp/a\\ b");
+    EXPECT_EQ(m.path.value_or(""), "/tmp/a b");
+    m = ParseMakeflags("-j4 -s");
+    EXPECT_FALSE(m.path);
+    EXPECT_FALSE(m.warning);
+    // Inherited descriptors aren't supported: a warning, and no jobserver.
+    m = ParseMakeflags(" -j4 --jobserver-auth=3,4");
+    EXPECT_FALSE(m.path);
+    ASSERT_TRUE(m.warning);
+    EXPECT_NE(m.warning->find("--jobserver-auth=3,4"), std::string::npos) << *m.warning;
+}
+
+TEST_F(CpusTest, ENGINE005_S23_OnlyAFifoOrCharacterDeviceIsAJobserver) {
+    auto why = NotAJobserver("/etc/hosts");
+    ASSERT_TRUE(why);
+    EXPECT_NE(why->find("\"/etc/hosts\""), std::string::npos) << *why;
+    why = NotAJobserver(dir / "missing");
+    ASSERT_TRUE(why);
+    EXPECT_NE(why->find("doesn't exist"), std::string::npos) << *why;
+    EXPECT_FALSE(NotAJobserver("/dev/null"));  // a character device
+    Fifo fifo(dir / "fifo", 0);
+    EXPECT_FALSE(NotAJobserver(fifo.path));
+    EXPECT_TRUE(std::holds_alternative<std::string>(Jobserver::Open("/etc/hosts")));
+}
+
+// The fixed place and the agreed limit (ENGINE-005).
+namespace {
+
+// slots.Acquire(n), or a failure and no CPUs if it doesn't return within
+// 10 s; the waiting thread is then left behind.
+std::size_t cpusWithin(CpuSlots& slots, int n, std::shared_ptr<CpuGrant>& keep) {
+    struct State {
+        std::mutex mu;
+        std::condition_variable cv;
+        std::shared_ptr<CpuGrant> grant;
+    };
+    auto st = std::make_shared<State>();
+    std::thread([st, &slots, n] {
+        auto g = std::make_shared<CpuGrant>(slots.Acquire(n));
+        std::lock_guard lock(st->mu);
+        st->grant = std::move(g);
+        st->cv.notify_all();
+    }).detach();
+    std::unique_lock lock(st->mu);
+    if (!st->cv.wait_for(lock, std::chrono::seconds(10), [&] { return st->grant != nullptr; })) {
+        ADD_FAILURE() << "Acquire(" << n << ") didn't return within 10 s";
+        return 0;
+    }
+    keep = st->grant;
+    return keep->Cpus().size();
+}
+
+}  // namespace
+
+TEST(ENGINE005, S24_BuildsWithDifferentTempDirectoriesShareTheCpuLimit) {
+    const char* was = std::getenv("TMPDIR");
+    std::string saved = was ? was : "";
+    ::setenv("TMPDIR", "/run/user/1000", 1);
+    fs::path a = CpuSlots::DefaultDir();
+    ::setenv("TMPDIR", "/tmp", 1);
+    fs::path b = CpuSlots::DefaultDir();
+    if (was) ::setenv("TMPDIR", saved.c_str(), 1);
+    else ::unsetenv("TMPDIR");
+    EXPECT_EQ(a, b);
+    EXPECT_EQ(a, fs::path("/tmp/jolt-cpu-slots"));
+}
+
+TEST_F(CpusTest, ENGINE005_S25_AProcessConfiguredWithAnotherLimitUsesTheRecordedOne) {
+    CpuSlots worker(dir, 8);
+    EXPECT_FALSE(worker.Warning());
+    CpuGrant running = worker.Acquire(1);  // the worker has jobs running
+    CpuSlots build(dir, 4);
+    EXPECT_EQ(build.Limit(), 8);
+    ASSERT_TRUE(build.Warning());
+    EXPECT_NE(build.Warning()->find(" 4"), std::string::npos) << *build.Warning();
+    EXPECT_NE(build.Warning()->find(" 8"), std::string::npos) << *build.Warning();
+    // The build takes the other 7 of the recorded 8, not at most 4.
+    std::shared_ptr<CpuGrant> g;
+    EXPECT_EQ(cpusWithin(build, 7, g), 7u);
+}
+
+TEST_F(CpusTest, ENGINE005_TheRecordedLimitIsReplacedWhenNoJobHoldsACpu) {
+    CpuSlots first(dir, 8);
+    { CpuGrant g = first.Acquire(2); }
+    CpuSlots next(dir, 4);  // the machine is idle: its limit is recorded
+    EXPECT_FALSE(next.Warning());
+    EXPECT_EQ(next.Limit(), 4);
+    EXPECT_EQ(first.Limit(), 4) << "every process uses the recorded limit";
+    std::shared_ptr<CpuGrant> g;
+    EXPECT_EQ(cpusWithin(first, 16, g), 4u);
+}
+
+TEST_F(CpusTest, ENGINE005_S26_TheCpuAffinityDoesntChangeTheMachinesLimit) {
+    if (LogicalCpus() < 2) GTEST_SKIP() << "needs two CPUs";
+    int machine = LogicalCpus();  // without a narrower affinity
+    cpu_set_t was, one;
+    ASSERT_EQ(::sched_getaffinity(0, sizeof(was), &was), 0);
+    int first = 0;
+    while (first < CPU_SETSIZE && !CPU_ISSET(first, &was)) ++first;
+    CPU_ZERO(&one);
+    CPU_SET(first, &one);
+    ASSERT_EQ(::sched_setaffinity(0, sizeof(one), &one), 0);  // as taskset -c <first>
+    int restricted = LogicalCpus();
+    std::optional<CpuSlots> slots;
+    slots.emplace(dir);
+    int limit = slots->Limit();
+    std::vector<int> pinned;
+    {
+        std::shared_ptr<CpuGrant> g;
+        cpusWithin(*slots, 2, g);
+        if (g) pinned = g->Cpus();
+    }
+    ::sched_setaffinity(0, sizeof(was), &was);
+    EXPECT_EQ(restricted, machine);
+    EXPECT_EQ(limit, machine) << "the same limit as a process without an affinity";
+    // Its jobs are pinned to CPUs it may run on.
+    EXPECT_EQ(pinned, (std::vector<int>{first, first}));
 }

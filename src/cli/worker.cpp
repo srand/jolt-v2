@@ -121,6 +121,7 @@ int Worker(const WorkerCliOptions& o, io::Writer& err) {
     w.cache_dir = c.cache_dir ? *c.cache_dir : cache::DefaultDirectory();
     w.cache_size = c.cache_size;
     w.cpus = c.cpus;
+    w.cpu_slots_dir = o.cpu_slots_dir;
     w.memory_threshold = c.memory_threshold;
     if (c.id) {
         w.id = *c.id;

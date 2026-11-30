@@ -408,11 +408,20 @@ public:
         if (auto* e = std::get_if<std::string>(&lc)) return early(1, *e);
         cache_ = std::move(std::get<std::unique_ptr<cache::LocalCache>>(lc));
         cpus_ = std::make_unique<CpuSlots>(opts_.cpu_slots_dir.empty() ? CpuSlots::DefaultDir() : opts_.cpu_slots_dir, opts_.cpus);
+        // Another process's recorded CPU limit is used instead of this
+        // one's, with a warning naming both (ENGINE-005).
+        if (cpus_->Warning() && !inspect_ && !list_) notes_.push_back(*cpus_->Warning());
         executor_ = std::make_unique<Executor>(
             root_, *cache_, *cpus_, [this](const std::string& ws, const std::string& n) { return waitFor(hosts_, ws, n); },
             [this](const std::string& text) { emit(0, text); }, [this](const std::string& line) { emit(2, line + "\n"); });
         if (inspect_) executor_->KeepIndexUnchanged();  // ENGINE-009
-        if (opts_.jobs) executor_->SetBuildCpus(*opts_.jobs);  // -j (ENGINE-005)
+        if (opts_.jobs) {
+            executor_->SetBuildCpus(*opts_.jobs);  // -j (ENGINE-005)
+        } else if (!inspect_ && !list_) {
+            // The jobserver of --jobserver, or else of MAKEFLAGS; -j
+            // overrides both (ENGINE-005).
+            if (auto e = openJobserver()) return early(2, *e);
+        }
         executor_->SetHttp(opts_.http);                   // DOWNLOAD-001
         // The build's Nix environment, from the Nix shell jolt.workspace
         // names (DIST-005); jolt list computes no fingerprints and needs
@@ -989,6 +998,41 @@ private:
         // The scheduler stops the build's cluster jobs as a first interrupt
         // would (ENGINE-003, StopBuild).
         if (remote_) remote_->Stop(false);
+    }
+
+    // The external jobserver (ENGINE-005): --jobserver's, which must be a
+    // FIFO or a character device (an error makes the command exit with
+    // code 2), or else MAKEFLAGS's --jobserver-auth=fifo:<path>, ignored
+    // with a warning if it can't be used.
+    std::optional<std::string> openJobserver() {
+        std::optional<fs::path> path = opts_.jobserver;
+        if (!path) {
+            std::optional<std::string> makeflags;
+            if (opts_.environment) {
+                for (const auto& [k, v] : *opts_.environment) {
+                    if (k == "MAKEFLAGS") makeflags = v;
+                }
+            } else if (const char* v = std::getenv("MAKEFLAGS")) {
+                makeflags = v;
+            }
+            if (!makeflags) return std::nullopt;
+            MakeflagsJobserver m = ParseMakeflags(*makeflags);
+            if (m.warning) notes_.push_back(*m.warning);
+            if (!m.path) return std::nullopt;
+            auto js = Jobserver::Open(*m.path);
+            if (auto* e = std::get_if<std::string>(&js)) {
+                notes_.push_back(std::format("warning: ignoring MAKEFLAGS's jobserver: {}", *e));
+                return std::nullopt;
+            }
+            executor_->SetJobserver(std::move(std::get<std::unique_ptr<Jobserver>>(js)));
+        } else {
+            auto js = Jobserver::Open(*path);
+            if (auto* e = std::get_if<std::string>(&js)) return std::format("--jobserver: {}", *e);
+            executor_->SetJobserver(std::move(std::get<std::unique_ptr<Jobserver>>(js)));
+        }
+        // Every slot taken is given back, also when the build is interrupted.
+        Jobserver::GiveBackOnSignals();
+        return std::nullopt;
     }
 
     // What jolt build --remote needs before the build starts: a scheduler
