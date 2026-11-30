@@ -103,3 +103,10 @@ Feature: Build and install a Meson project with rule.meson and use it from C/C++
     Given "jolt build pix" succeeded
     When the user runs "jolt build pix" again without changing any file below "src"
     Then the meson job is found in the cache and doesn't run
+
+  @MESON-001-S14
+  Scenario: A task exports an include directory inside its install tree
+    Given the task "eigen" has r = use rule.meson and export headers { incpaths = [r.install / "include/eigen3"] }, and the project installs "include/eigen3/Eigen/Dense"
+    And the task "app" uses rule.cxx.executable, requires eigen, and its "main.cpp" has #include <Eigen/Dense>
+    When the user runs "jolt build app"
+    Then the compile of "main.cpp" finds "Eigen/Dense" in the staged install/include/eigen3 of eigen's artifact

@@ -19,6 +19,7 @@
     "Install runs cmake --install on the build directory, with the installed tree landing in ${out}/install/ with the layout below the install prefix (include/, lib/, bin/, share/ and so on); install/include/ exists after the step even if the project installs no headers, and with shared = true, each lib<name>.so of libs is also copied to the top of ${out}. install/ is a directory output (DSL-008): every file below it is part of the job's artifact. The build directory is not.",
     "Every compile and link that the project runs gets the prefix maps of CXX-001, so that the same job on two machines whose workspace, output, dependency, temp and home directories differ produces a byte-identical install tree, given a deterministic compiler and a project that doesn't embed its build directory in what it installs.",
     "The rule exports these named artifacts (DSL-009), all produced by the cmake job: cmake, with the field prefix naming install/; headers, with incpaths = [install/include] and defines empty, to which an export headers block of the task adds; with shared = false, archive, with files = install/lib/lib<name>.a for each name in libs, in order, and libs empty; with shared = true, shared, with files = lib<name>.so for each name in libs, a copy of install/lib/lib<name>.so at the top of the job's ${out}, so that it is placed beside the executables that link it (CXX-003), and runtime the files and runtime of its deps.shared (CXX-002); and, if programs isn't empty, bin, with program naming install/bin/<the first name in programs>, programs mapping each name in programs to install/bin/<name>, and files every install/bin/<name>, so that the task can be used as a tool (DSL-008).",
+    "The rule provides install (DSL-008), the path of the cmake job's install/ directory, so that a task reaches any directory of its installed tree with the path operator (DSL-002): with r = use rule.cmake, export headers { incpaths = [r.install / \"include/eigen3\"] } exports the include directory install/include/eigen3 as a path into the task's own artifact, not one relative to the recipe. Without an assigned result, it is provided into the family as cmake.install for the task's later use lines (DSL-008).",
     "The cmake artifact is transitive except through a private dependency, like headers and archive (DSL-009). rule.cxx.library and rule.cxx.executable tasks that require a rule.cmake task compile against its install/include and link its archives or shared libraries as they do those of a rule.cxx.library task (CXX-002, CXX-003).",
     "A shared library built by rule.cmake has the soname lib<name>.so on Linux (CMake's CMAKE_PLATFORM_NO_VERSIONED_SONAME), so that an executable that links it finds it beside itself (CXX-003).",
     "CMAKE_PREFIX_PATH lists the staged install/ directory of each deps.cmake.prefix, in dependency order (DSL-009), separated by ';', so that find_package finds the CMake packages that the project's rule.cmake dependencies installed. The cmake job waits for the cmake artifacts of its dependencies, and for nothing else of theirs. It isn't passed if no dependency has a cmake artifact.",
@@ -55,7 +56,8 @@
     "CMAKE-001-S18",
     "CMAKE-001-S19",
     "CMAKE-001-S20",
-    "CMAKE-001-S21"
+    "CMAKE-001-S21",
+    "CMAKE-001-S22"
   ],
   "contracts": [],
   "decisions": [

@@ -178,3 +178,10 @@ Feature: Build and install a CMake project with rule.cmake and use it from C/C++
     And "zlib" has use rule.cmake { use host.python3 }
     When the user runs "jolt build zlib@linux-amd64-gcc"
     Then the cmake job of "zlib" runs python3 and succeeds
+
+  @CMAKE-001-S22
+  Scenario: A task exports an include directory inside its install tree
+    Given the task "eigen" has r = use rule.cmake and export headers { incpaths = [r.install / "include/eigen3"] }, and the project installs "include/eigen3/Eigen/Dense"
+    And the task "app" uses rule.cxx.executable, requires eigen, and its "main.cpp" has #include <Eigen/Dense>
+    When the user runs "jolt build app"
+    Then the compile of "main.cpp" finds "Eigen/Dense" in the staged install/include/eigen3 of eigen's artifact
