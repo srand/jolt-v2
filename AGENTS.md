@@ -31,7 +31,10 @@ doesn't build GCC. That GCC targets musl, and both builds link the jolt
 binary and the test program fully statically (`-static`, ADR-0016): one
 executable with no dynamic dependencies. The first `nix-shell` on a machine
 builds GCC and the musl libraries from source (an hour or more, once per
-nixpkgs pin). Legacy Jolt is the Python package `python3 -m jolt`
+nixpkgs pin). In the shell, legacy Jolt's compiles go through ccache
+(build.jolt puts the shell's ccache masquerade directory `JOLT_CCACHE_BIN` first on PATH; one cache in `~/.cache/ccache` for every checkout and
+worktree, ADR-0015), so a rebuild under another salt (`-s`) or in another
+worktree mostly hits the cache; `ccache -s` shows the hit rate. Legacy Jolt is the Python package `python3 -m jolt`
 (`jolt` on PATH may be the new Jolt). The C++ of
 requirements/contracts/scheduler.proto and cache.proto is generated at build
 time with the machine's `protoc` (3.15 or later, on PATH) and go++'s

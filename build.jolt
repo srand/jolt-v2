@@ -27,6 +27,14 @@ from jolt import influence
 # with it too, instead of building GCC from source.
 os.environ["GOPP_TOOLCHAIN"] = "host"
 
+# Compile through ccache when the Nix shell provides it (ADR-0015): its
+# masquerade directory goes first on PATH, so gcc and g++ are ccache, which
+# runs the shell's compiler. CC and CXX stay gcc and g++, as configure
+# scripts want them. The compiler's identity (go++'s build) is still the
+# compiler's: ccache passes --version and -dumpmachine through to it.
+if os.environ.get("JOLT_CCACHE_BIN"):
+    os.environ["PATH"] = os.environ["JOLT_CCACHE_BIN"] + os.pathsep + os.environ["PATH"]
+
 # go++, from the submodule third_party/go++.
 include("third_party/go++/build.jolt", joltdir="third_party/go++")
 

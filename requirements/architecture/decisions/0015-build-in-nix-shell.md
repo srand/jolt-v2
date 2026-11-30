@@ -42,3 +42,19 @@ toolchain task. ADR-0002's decision stands: legacy Jolt still builds Jolt.
   After a compiler change, clear the cache or use `--force`.
 - Wrong if Nix's compiler wrapper (hardening flags) breaks a dependency's
   build that GCC from source built.
+
+## Note (2026-11-30): the legacy build compiles through ccache
+
+`shell.nix` builds ccache's masquerade directory (gcc, g++, cc and c++ that
+are ccache) and names it in `JOLT_CCACHE_BIN`; `build.jolt` puts it first on
+PATH for legacy Jolt's builds only, so `CC` and `CXX` stay `gcc` and `g++`, as
+configure scripts want them. There is one cache for every checkout and worktree
+(`$HOME/.cache/ccache`, `CCACHE_BASEDIR` the checkout,
+`CCACHE_NOHASHDIR=1` because of `-g`, `CCACHE_COMPILERCHECK=content`). A
+legacy build under another salt, or the same sources in another worktree,
+compiles from the cache instead of from scratch. ccache is a developer tool
+in the shell, not a dependency of Jolt: the new Jolt doesn't read these
+variables, and its own builds use its own cache. Because the compiler check
+is the content of the compiler driver, a change of shell.nix's GCC misses
+the cache rather than reusing objects of the old compiler. go++'s C++ module
+interface units aren't cacheable by ccache and always compile.

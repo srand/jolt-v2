@@ -72,6 +72,15 @@ let
   # machine's store database read-only in a job's sandbox: the build's
   # environment is this shell's, dumped with nix-shell --pure (DIST-005), so
   # it comes from here rather than from the machine.
+  # ccache's masquerade directory: gcc, g++, cc and c++ that are ccache,
+  # which then runs the next compiler of that name on PATH. build.jolt puts
+  # it first on PATH for legacy Jolt's builds only (ADR-0015), so CC and CXX
+  # stay plain command names that configure scripts take as they are.
+  ccacheBin = pkgs.runCommand "jolt-ccache-bin" { } ''
+    mkdir -p $out/bin
+    for c in gcc g++ cc c++; do ln -s ${pkgs.ccache}/bin/ccache $out/bin/$c; done
+  '';
+
   tools = pkgs.runCommand "jolt-host-tools" { } ''
     mkdir -p $out/bin
     for p in ${pkgs.cmake} ${pkgs.ninja} ${meson} ${pkgs.protobuf}; do
@@ -93,7 +102,19 @@ in
   # (jolt.verify's googletest.hosts), last on PATH: in nix-shell the
   # machine's python3, which legacy Jolt runs on, stays ahead of it, and in
   # the pure shell that the new Jolt dumps (DIST-005) it is the only one.
+  #
+  # Legacy Jolt's builds compile through ccache (ADR-0015): build.jolt puts
+  # JOLT_CCACHE_BIN (above) first on PATH. One cache for every checkout and
+  # worktree, outside them; paths below the checkout are rewritten relative
+  # and the working directory isn't hashed (-g puts it in the debug info), so
+  # the same file in two worktrees, or a rebuild under another legacy Jolt
+  # salt, is a hit. The new Jolt doesn't read these variables.
   shellHook = ''
-    export PATH="$PATH:${pkgs.python3Minimal}/bin"
+    export PATH="$PATH:${pkgs.python3Minimal}/bin:${pkgs.ccache}/bin"
+    export JOLT_CCACHE_BIN=${ccacheBin}/bin
+    export CCACHE_DIR="''${CCACHE_DIR:-$HOME/.cache/ccache}"
+    export CCACHE_BASEDIR="''${CCACHE_BASEDIR:-$PWD}"
+    export CCACHE_NOHASHDIR=1 CCACHE_COMPILERCHECK=content
+    export CCACHE_MAXSIZE="''${CCACHE_MAXSIZE:-20G}"
   '';
 }
