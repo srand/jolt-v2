@@ -192,3 +192,16 @@ Feature: Run jobs on the client's machine unless the build is sent to the cluste
     Given the machine has 16 logical CPUs and no cpus setting
     When the user runs "taskset -c 0-3 jolt build lib" while a worker on the machine runs without an affinity
     Then both count the same CPU limit of 16
+
+  @ENGINE-005-S27
+  Scenario: Indexing a changed workspace hashes with at most the build's -j threads
+    Given a workspace in which 1000 files changed since the last build, on a machine with a CPU limit of 16
+    When the user runs "jolt build -j 4 lib"
+    Then at most 4 files are hashed at the same time
+
+  @ENGINE-005-S28
+  Scenario: Indexing proceeds on one thread when no CPU is free
+    Given another Jolt process holds every CPU of the machine's limit
+    And 1000 files of the workspace changed since the last build
+    When the user runs "jolt build lib"
+    Then the index is completed by hashing one file at a time, without waiting for a CPU

@@ -22,6 +22,7 @@
     "With a jobserver, every job that executes commands on the client's machine can read and write <path> in its sandbox (SANDBOX-001), and gets MAKEFLAGS=--jobserver-auth=fifo:<path> in its environment, so that make, ninja and other jobserver clients inside take further slots from the same pool. Neither the path nor MAKEFLAGS is part of any fingerprint (IDENT-INV-001). Jobs sent to the cluster with --remote don't get the jobserver and take no slots.",
     "-j overrides the jobserver: with -j, jolt neither uses --jobserver nor MAKEFLAGS's jobserver, nor passes one into jobs. --jobserver naming a path that doesn't exist, or isn't a FIFO or character device, is a usage error naming the option and the path, exit code 2.",
     "Jobs that only parse, instantiate, look up or fetch don't count toward the CPU limit, and run while it is reached.",
+    "Hashing files for the workspace index (DIST-001, ADR-0019) counts toward the CPU limit and the build's -j: each hashing thread takes one CPU, as a job of cpus 1 does. Indexing never waits for CPUs: it always hashes with at least one thread, and adds a thread only while a CPU is free under both limits. Its CPUs are given back when the index is complete, before any job of the build starts. Walking the tree and reading file metadata take no CPU of the limit.",
     "When the machine's available memory is below the threshold, no new job that executes commands starts until available memory is at or above it again. Running jobs are never stopped for this. The default threshold is 10% of the machine's total RAM, and it is configurable (principles.md).",
     "A job that declares memory (DSL-014) starts only when its memory plus the memory declared by every running job on the machine, across all Jolt builds and workers, is at most the machine's total RAM minus the threshold.",
     "A job that declares more memory than the machine's total RAM minus the threshold fails, with an error naming the job, the memory it declares and the most the machine can give.",
@@ -59,7 +60,9 @@
     "ENGINE-005-S23",
     "ENGINE-005-S24",
     "ENGINE-005-S25",
-    "ENGINE-005-S26"
+    "ENGINE-005-S26",
+    "ENGINE-005-S27",
+    "ENGINE-005-S28"
   ],
   "contracts": [],
   "decisions": [
