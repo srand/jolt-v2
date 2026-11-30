@@ -3,7 +3,7 @@
   "title": "Write a job's command as a Python script that gets the rule's values as globals",
   "type": "functional",
   "priority": "medium",
-  "status": "draft",
+  "status": "approved",
   "intent": "Rule authors write code generators and other build steps in Python, either as a script file or inline in the rule, and read the rule's params, the job's inputs and outputs and the dependencies' artifacts directly as Python values, instead of passing each one on a command line.",
   "preconditions": [],
   "rules": [
