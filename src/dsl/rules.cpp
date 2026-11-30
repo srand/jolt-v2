@@ -1287,7 +1287,9 @@ private:
                                     break;
                                 }
                             }
-                            tv.pieces.push_back(Piece{"=", receivingDefault(receiver, u.file, at), def_->file, {}, false,
+                            // Of the receiving param's type, as the task-wide
+                            // read gives it, not converted to the address's.
+                            tv.pieces.push_back(Piece{"=", receivingDefault(receiver, u.file, at), def_->file, {}, true,
                                                       ValueOrigin{"default", {}, def_->file, {}, false}});
                         }
                         tv.pieces.push_back(read(piece));
@@ -1574,9 +1576,15 @@ private:
         scope.Set("cpus", Value::Placeholder("cpus"));
         scope.Set("deps", deps_);
         scope.Set("exports", exportsValue());
-        ruleScope_ = &scope;
-        ruleBody(def->stmt->body->stmts, scope, run);
-        ruleScope_ = nullptr;
+        {
+            // Reset also when the rule's body fails: scope ends here.
+            struct Reset {
+                const Scope*& p;
+                ~Reset() { p = nullptr; }
+            } reset{ruleScope_};
+            ruleScope_ = &scope;
+            ruleBody(def->stmt->body->stmts, scope, run);
+        }
         // An assigned use's provides are the fields of its result (DSL-008).
         if (!u.stmt->result.empty()) {
             std::vector<std::pair<std::string, Value>> fields;

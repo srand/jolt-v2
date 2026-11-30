@@ -675,3 +675,41 @@ TEST_F(PerFileTest, DSL008_S50_AFileBlocksValueForAnUnsetAddressBuildsOnTheRecei
     std::string b = tidyArgs(r, "/b.cpp");
     EXPECT_NE(b.find("\"${path:net/b.cpp}\" \"Z\" \"A\" \"T\" "), std::string::npos) << b;
 }
+
+// The default a file block's value builds on is the receiving param's, of
+// its type, for every source alike: with the address of type list<string>
+// and the receiving param of type list<path>, the default "z.h" is the path
+// rules/z.h for b.cpp as it is for a.cpp, not converted to the address's
+// type (DSL-008 rule 11).
+TEST_F(PerFileTest, DSL008_S50_TheDefaultKeepsTheReceivingParamsTypeWhenTheAddressHasAnother) {
+    write("rules/r.rules", "rule r.lib {\n  param defs: list<string> = []\n}\n");
+    write("rules/tidy.rules", R"(rule tidy.run {
+  param sources: list<path>
+  param defines: list<path> = ["z.h"] per_file
+  for each s in sources {
+    job {
+      inputs  = [s]
+      outputs = ["${s.stem}.tidy"]
+      run     = ["tidy", s] + defines
+    }
+  }
+}
+)");
+    write("net/b.cpp", "");
+    write("net/jolt.build", R"(task net {
+  use rule.r.lib
+  use rule.tidy.run {
+    sources = ["src/a.cpp", "b.cpp"]
+    defines = r.defs + ["T"]
+  }
+
+  file "b.cpp" { r.defs += ["A"] }
+}
+)");
+    auto r = run({"net"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    std::string a = tidyArgs(r, "src/a.cpp");
+    EXPECT_NE(a.find("\"${path:net/src/a.cpp}\" \"${path:rules/z.h}\" "), std::string::npos) << a;
+    std::string b = tidyArgs(r, "/b.cpp");
+    EXPECT_NE(b.find("\"${path:net/b.cpp}\" \"${path:rules/z.h}\" "), std::string::npos) << b;
+}
