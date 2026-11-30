@@ -3299,7 +3299,7 @@ private:
         auto eval = dsl::EvaluateTask(
             def, params, cfg, [this, &ws](const std::string& n) { return waitFor(rules_, ws, n); },
             [this, &ws](const std::string& n) { return waitFor(hosts_, ws, n); }, ectx, toValue(depArtifacts), name + "/",
-            [this, &ws](const std::string& n) { return waitFor(presets_, ws, n); });
+            [this, &ws](const std::string& n) { return waitFor(presets_, ws, n); }, inspect_);
         if (auto* e = std::get_if<dsl::Error>(&eval)) return e->String();
         auto& te = std::get<dsl::TaskEvaluation>(eval);
         {

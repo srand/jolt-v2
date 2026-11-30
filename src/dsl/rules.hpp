@@ -185,7 +185,7 @@ struct TaskEvaluation {
     std::vector<EnvExport> env_exports;   // its export env block (DSL-016)
     std::vector<std::string> rules;       // the rules it uses, in order (ENGINE-009)
     std::vector<RuleParams> rule_params;  // their params' values and origins (ENGINE-009)
-    std::vector<PerFileValues> per_file;  // per-file values where they differ (ENGINE-009)
+    std::vector<PerFileValues> per_file;  // per-file values where they differ, with inspect only (ENGINE-009)
     // The resources of a job of a kind that its jobs create (ADR-0004), as
     // the task's resources blocks set them (DSL-014): by kind, from its block
     // for the kind, then its block for every job; "" for a kind it has no
@@ -214,10 +214,11 @@ using PresetLookup = std::function<std::optional<PresetDef>(const std::string&)>
 // deps is what its rules read as deps: a map from artifact name to fields
 // (DSL-009). id_prefix makes the ids of its jobs unique in the build, so
 // that generated paths in its exports still name their producers when
-// other task instances read them.
+// other task instances read them. With inspect, it also finds the values
+// jolt inspect shows that the jobs don't need: per_file (ENGINE-009).
 std::variant<TaskEvaluation, Error> EvaluateTask(const TaskDef& t, const BoundParams& params, const Config& config,
                                                  const RuleLookup& rules, const HostLookup& hosts, EvalContext ctx,
                                                  const Value& deps = Value::Map({}), const std::string& id_prefix = {},
-                                                 const PresetLookup& presets = {});
+                                                 const PresetLookup& presets = {}, bool inspect = false);
 
 }  // namespace jolt::dsl

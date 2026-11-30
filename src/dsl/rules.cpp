@@ -226,8 +226,9 @@ struct ExportRef {
 class TaskEvaluator {
 public:
     TaskEvaluator(const TaskDef& t, const BoundParams& params, const Config& config, const RuleLookup& rules, const HostLookup& hosts,
-                  EvalContext ctx, const Value& deps, std::string prefix, const PresetLookup& presets)
-        : t_(t), params_(params), rules_(rules), hosts_(hosts), presets_(presets), ctx_(std::move(ctx)), deps_(deps), prefix_(std::move(prefix)) {
+                  EvalContext ctx, const Value& deps, std::string prefix, const PresetLookup& presets, bool inspect)
+        : t_(t), params_(params), rules_(rules), hosts_(hosts), presets_(presets), ctx_(std::move(ctx)), deps_(deps), prefix_(std::move(prefix)),
+          inspect_(inspect) {
         ctx_.file = t.file;
         ctx_.config = &config;
         config_ = &config;
@@ -332,7 +333,7 @@ public:
             }
             if (!any) fail(b.file, b.pos, std::format("the file pattern \"{}\" matches none of the task's sources", b.pattern));
         }
-        perFileValues();
+        if (inspect_) perFileValues();
         // Export blocks for artifacts no rule defines.
         for (const auto& e : exports_) {
             if (!applied_.contains(e.stmt)) exportBlock(*e.stmt, e.scope, e.file, /*from_task=*/true);
@@ -400,6 +401,9 @@ private:
     // The task-scope addresses of the params of the rules the task uses (DSL-008).
     std::set<std::string> declaredAddresses_;
     std::vector<Value> received_;  // the values of the params sources of the rules that ran
+    // For each per_file param of the rule running now that a per-file re-read
+    // needs, the params declared before it, built once for all its sources.
+    std::map<std::string, Scope> earlierCache_;
     // The state a rule that has per_file params ran with, so that jolt
     // inspect finds their per-file values as its jobs got them (ENGINE-009).
     struct RanRule {
@@ -411,10 +415,13 @@ private:
         std::map<std::string, TaskValue> values;
         std::map<std::string, std::string> perFileHere;
         Scope scope;  // its params
+        std::vector<Value> received;  // the values of its param sources
+        std::map<std::string, Scope> earlier{};  // earlierCache_ while it is entered
     };
     std::vector<RanRule> ranRules_;
     const Value& deps_;
     std::string prefix_;
+    bool inspect_ = false;  // for jolt inspect: find per_file (ENGINE-009)
     TaskEvaluation out_;
     // The fields resources blocks set (DSL-014): the task's, by job kind
     // ("" for every job), and each job's own, by its index in out_.jobs.
@@ -647,18 +654,27 @@ private:
         if (reread) {
             const ValueType& type = paramTypes_.at(name);
             const Stmt* decl = nullptr;
-            // The params before it, which a default its right sides read may
-            // read, as when the rule's params are filled (DSL-008).
-            Scope earlier;
             for (const auto& s : def_->stmt->body->stmts) {
-                if (s.kind != Stmt::Kind::param) continue;
-                if (s.name == name) {
+                if (s.kind == Stmt::Kind::param && s.name == name) {
                     decl = &s;
                     break;
                 }
-                if (const Value* v = scope.Find(s.name)) earlier.Set(s.name, *v);
-                if (const auto* allowed = scope.Allowed(s.name)) earlier.SetAllowed(s.name, *allowed);
             }
+            // The params before it, which a default its right sides read may
+            // read, as when the rule's params are filled (DSL-008); built once
+            // per param, not per source.
+            auto cached = earlierCache_.find(name);
+            if (cached == earlierCache_.end()) {
+                Scope e;
+                for (const auto& s : def_->stmt->body->stmts) {
+                    if (s.kind != Stmt::Kind::param) continue;
+                    if (s.name == name) break;
+                    if (const Value* v = scope.Find(s.name)) e.Set(s.name, *v);
+                    if (const auto* allowed = scope.Allowed(s.name)) e.SetAllowed(s.name, *allowed);
+                }
+                cached = earlierCache_.emplace(name, std::move(e)).first;
+            }
+            const Scope& earlier = cached->second;
             const ValueOrigin byDefault{"default", {}, def_->file, decl ? decl->pos : Pos{}, false};
             TaskValue fresh;
             fresh.pieces = ps.inherited;
@@ -701,29 +717,37 @@ private:
     // that a file block matches, with the per_file params whose value for it
     // differs from the task-wide one, and the last file block that changed
     // each. The values are found as the rule's jobs get them (perFileValue),
-    // with the state the rule ran with; a param that several rules declare
-    // is listed with the first one whose value differs.
+    // with the state the rule ran with, for the sources that rule received;
+    // a param that several rules declare is listed with the first one whose
+    // value differs.
     void perFileValues() {
         if (fileBlocks_.empty() || ranRules_.empty()) return;
-        std::set<std::string> seen;
-        for (const auto& src : received_) {
-            if (src.kind != Value::Kind::path || !seen.insert(src.String()).second) continue;
-            std::map<std::string, PerFileValue> differ;  // by address
-            for (auto& ran : ranRules_) {
-                const RuleDef* running = std::exchange(def_, &ran.def);
-                enter(ran);
+        std::map<std::string, std::map<std::string, PerFileValue>> differ;  // by source, then by address
+        for (auto& ran : ranRules_) {
+            const RuleDef* running = std::exchange(def_, &ran.def);
+            enter(ran);
+            std::set<std::string> seen;
+            for (const auto& src : ran.received) {
+                if (src.kind != Value::Kind::path || !seen.insert(src.String()).second) continue;
+                auto& here = differ[src.String()];
                 for (const auto& [p, address] : ran.perFileHere) {
-                    if (differ.contains(address)) continue;
+                    if (here.contains(address)) continue;
                     const FileBlock* last = nullptr;
                     auto v = perFileValue(p, address, src, ran.scope, &last);
                     if (!v || !last || *v == *ran.scope.Find(p)) continue;
-                    differ.emplace(address, PerFileValue{address, std::move(*v), last->file, last->pos});
+                    here.emplace(address, PerFileValue{address, std::move(*v), last->file, last->pos});
                 }
-                enter(ran);  // swaps back
-                def_ = running;
             }
+            enter(ran);  // swaps back
+            def_ = running;
+        }
+        std::set<std::string> seen;
+        for (const auto& src : received_) {
+            if (src.kind != Value::Kind::path || !seen.insert(src.String()).second) continue;
+            auto it = differ.find(src.String());
+            if (it == differ.end()) continue;
             PerFileValues pf{src, {}};
-            for (auto& [address, v] : differ) pf.params.push_back(std::move(v));
+            for (auto& [address, v] : it->second) pf.params.push_back(std::move(v));
             if (!pf.params.empty()) out_.per_file.push_back(std::move(pf));
         }
     }
@@ -735,6 +759,7 @@ private:
         std::swap(paramTypes_, ran.paramTypes);
         std::swap(paramOrigins_, ran.origins);
         std::swap(values_, ran.values);
+        std::swap(earlierCache_, ran.earlier);
     }
 
     static ValueOrigin originAt(ValueOrigin o, const std::string& file, Pos pos) {
@@ -1109,6 +1134,7 @@ private:
         def_ = &*def;
         sources_.clear();
         paramOrigins_.clear();
+        earlierCache_.clear();
         const std::set<std::string> params = paramNames(*def);
         std::map<std::string, ValueType> types;  // of its params, by short name
         RuleRun run{*def, {}, {}, {}, {}};
@@ -1227,6 +1253,7 @@ private:
         // The rule's params, filled by short name; their task-scope address
         // is <family>.<name> (DSL-008).
         Scope scope;
+        std::vector<Value> receivedHere;  // its param sources
         for (const auto& s : def->stmt->body->stmts) {
             if (s.kind != Stmt::Kind::param) continue;
             const ValueType& type = types.at(s.name);
@@ -1263,7 +1290,10 @@ private:
             } else {
                 fail(u.file, u.stmt->pos, std::format("the rule \"{}\" needs a value for \"{}\", which the task \"{}\" doesn't set", def->name, address, t_.name));
             }
-            if (s.name == "sources" && v.kind == Value::Kind::list) received_.insert(received_.end(), v.items.begin(), v.items.end());
+            if (s.name == "sources" && v.kind == Value::Kind::list) {
+                received_.insert(received_.end(), v.items.begin(), v.items.end());
+                receivedHere = v.items;
+            }
             // By its task-scope address (ENGINE-009, DSL-008).
             paramOrigins_[s.name] = origin;
             inspected.params.push_back(RuleParamValue{address, v, std::move(origin)});
@@ -1278,7 +1308,7 @@ private:
         }
         out_.rule_params.push_back(std::move(inspected));
         if (!fileBlocks_.empty() && !perFileHere_.empty()) {
-            ranRules_.push_back(RanRule{use_, *def_, sources_, paramTypes_, paramOrigins_, values_, perFileHere_, scope});
+            if (inspect_) ranRules_.push_back(RanRule{use_, *def_, sources_, paramTypes_, paramOrigins_, values_, perFileHere_, scope, std::move(receivedHere)});
         }
         scope.Set("out", Value::Placeholder("out"));
         scope.Set("cpus", Value::Placeholder("cpus"));
@@ -2014,9 +2044,9 @@ private:
 
 std::variant<TaskEvaluation, Error> EvaluateTask(const TaskDef& t, const BoundParams& params, const Config& config,
                                                  const RuleLookup& rules, const HostLookup& hosts, EvalContext ctx,
-                                                 const Value& deps, const std::string& id_prefix, const PresetLookup& presets) {
+                                                 const Value& deps, const std::string& id_prefix, const PresetLookup& presets, bool inspect) {
     try {
-        return TaskEvaluator(t, params, config, rules, hosts, std::move(ctx), deps, id_prefix, presets).Run();
+        return TaskEvaluator(t, params, config, rules, hosts, std::move(ctx), deps, id_prefix, presets, inspect).Run();
     } catch (const Fail& f) {
         return f.err;
     } catch (const EvalError& e) {

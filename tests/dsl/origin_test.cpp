@@ -104,7 +104,8 @@ public:
                     if (d.name == n) return d;
                 }
                 return std::nullopt;
-            });
+            },
+            /*inspect=*/true);
         if (auto* e = std::get_if<Error>(&r)) {
             ADD_FAILURE() << e->String();
             return {};
