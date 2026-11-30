@@ -164,9 +164,9 @@ Detail:
   (write to a temporary file, rename), only when something changed.
 - A file's digest is reused only if its size and mtime are equal and it
   wasn't modified within 2 s before it was hashed, as DigestIndex does now.
-- Hashing runs in parallel on the machine's CPUs. Whether it counts toward
-  ENGINE-005's CPU limit and `-j` is open: ENGINE-005 exempts jobs that
-  parse, instantiate, look up or fetch, and doesn't name indexing.
+- Hashing runs in parallel on the machine's CPUs, within ENGINE-005's CPU
+  limit and `-j` (ENGINE-005 rule 14, decided 2026-11-30; see the amendment
+  below).
 - The fingerprint code asks the index for a file's digest, as it asks
   DigestIndex now; a file outside the indexed tree (a toolchain file, for
   example) is hashed as today.
@@ -220,3 +220,25 @@ Detail:
   wrong if a warm build at 1M files is dominated by something else, so that
   the index's few seconds don't matter (measure `jolt build` of a cached
   target on the 1M tree once the index exists).
+
+## Amendment (2026-11-30)
+
+Decided after acceptance, refining the detail above without changing the
+decision:
+
+- **Indexing CPUs.** Hashing threads take CPUs from ENGINE-005's CPU limit
+  and the build's `-j`, one each, never wait for one, and always run at
+  least one thread (ENGINE-005 rule 14, S27, S28). The walk and lstat take
+  none.
+- **Files changed during a build.** The index is a snapshot taken once, at
+  the start of an invocation; fingerprints and input trees read it. When a
+  job's workspace input is staged, its size and mtime are checked against
+  the index; if they differ, the job fails with an error naming the file and
+  saying it changed during the build, so that no artifact is stored under a
+  fingerprint of content it wasn't built from (DIST-001). A later build
+  indexes the new content.
+- **Files outside the workspace.** Toolchain files, host programs and system
+  libraries, which the walk doesn't reach, are kept in a second section of
+  the same per-checkout index file, keyed by absolute path, with the same
+  size, mtime and 2-second rules, and hashed again only when those change
+  (DIST-001).

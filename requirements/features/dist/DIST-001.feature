@@ -177,3 +177,17 @@ Feature: Run a build's executing jobs on the cluster with --remote
     Given the workspace has been built and "src/old.cpp" is then deleted
     When the user runs "jolt build lib"
     Then the workspace's index in the local cache no longer lists "src/old.cpp"
+
+  @DIST-001-S24
+  Scenario: A workspace file changed during the build fails the job that reads it
+    Given the build of "lib" has indexed the workspace
+    And "src/a.cpp" is changed before the job that compiles it is staged
+    When that job is staged
+    Then the job fails with an error naming "src/a.cpp" and saying it changed during the build
+    And no artifact of that job is stored
+
+  @DIST-001-S25
+  Scenario: Toolchain files are hashed again only when they change
+    Given "lib" has been built once with the toolchain's compiler unchanged since
+    When the user runs "jolt build lib" again after a change to "src/a.cpp"
+    Then the compiler's files are not hashed again, and only "src/a.cpp" is
