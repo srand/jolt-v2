@@ -206,6 +206,7 @@ public:
                     std::string u;
                     for (const auto& part : st.target) u += (u.empty() ? "" : ".") + part;
                     y.uses.push_back(u);
+                    if (!st.result.empty() && st.target.size() > 1 && st.target[0] == "rule") y.results.push_back(SymbolResult{st.result, u.substr(5)});
                 }
             }
             out.tasks.push_back(std::move(y));
@@ -218,6 +219,16 @@ public:
             Symbol y = symbol(name, r->file, r->pos, r->stmt);
             y.builtin = builtins.contains(r->file);
             for (auto& p : y.params) p.address = dsl::Address(*r, p.name);
+            std::function<void(const std::vector<dsl::Stmt>&)> provided = [&](const std::vector<dsl::Stmt>& stmts) {
+                for (const auto& st : stmts) {
+                    if (st.kind == dsl::Stmt::Kind::provides && std::find(y.provides.begin(), y.provides.end(), st.name) == y.provides.end()) {
+                        y.provides.push_back(st.name);
+                    }
+                    if (st.body) provided(st.body->stmts);
+                    for (const auto& c : st.cases) provided(c.body.stmts);
+                }
+            };
+            if (r->stmt && r->stmt->body) provided(r->stmt->body->stmts);
             out.rules.push_back(std::move(y));
         }
         for (const auto& [name, c] : visibleTo(classes_, "")) out.classes.push_back(symbol(name, c->file, c->pos, c->stmt));

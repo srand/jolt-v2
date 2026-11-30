@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <optional>
 #include <set>
 #include <format>
 
@@ -165,8 +166,14 @@ Value location(const fs::path& root, const engine::Symbol& y) {
     return Value(Value::object{{"uri", gopp::string(fileUri(root / y.file))}, {"range", range(y.line, y.col, y.line, y.col)}});
 }
 
-// Whether the text before a position is inside an open [ of requires.
-bool inRequires(const std::vector<std::string>& lines, int line, std::size_t col) {
+// The innermost bracket ( [ { still open before a position of a line
+// (0-based), skipping strings and comments: its line and column.
+struct Open {
+    int line;
+    std::size_t col;
+    char c;
+};
+std::optional<Open> enclosingOpen(const std::vector<std::string>& lines, int line, std::size_t col) {
     int depth = 0;
     for (int l = line; l >= 0; --l) {
         const std::string& text = lines[static_cast<std::size_t>(l)];
@@ -180,20 +187,57 @@ bool inRequires(const std::vector<std::string>& lines, int line, std::size_t col
             char c = text[k];
             if (c == ']' || c == ')' || c == '}') ++depth;
             if (c == '[' || c == '(' || c == '{') {
-                if (depth == 0) {
-                    if (c != '[') return false;
-                    std::string before = text.substr(0, k);
-                    while (!before.empty() && before.back() == ' ') before.pop_back();
-                    if (before.ends_with("+=")) before.resize(before.size() - 2);
-                    else if (before.ends_with("=")) before.pop_back();
-                    while (!before.empty() && before.back() == ' ') before.pop_back();
-                    return before.ends_with("requires");
-                }
+                if (depth == 0) return Open{l, k, c};
                 --depth;
             }
         }
     }
-    return false;
+    return std::nullopt;
+}
+
+// The text of a line before a column, without trailing spaces.
+std::string textBefore(const std::vector<std::string>& lines, const Open& o) {
+    std::string s = lines[static_cast<std::size_t>(o.line)].substr(0, o.col);
+    while (!s.empty() && s.back() == ' ') s.pop_back();
+    return s;
+}
+
+// Whether the text before a position is inside an open [ of requires.
+bool inRequires(const std::vector<std::string>& lines, int line, std::size_t col) {
+    auto o = enclosingOpen(lines, line, col);
+    if (!o || o->c != '[') return false;
+    std::string b = textBefore(lines, *o);
+    if (b.ends_with("+=")) b.resize(b.size() - 2);
+    else if (b.ends_with("=")) b.pop_back();
+    while (!b.empty() && b.back() == ' ') b.pop_back();
+    return b.ends_with("requires");
+}
+
+// The rule of the use block a { opens, as in use rule.gen.pp { or
+// pp = use rule.gen.pp { (DSL-008), or empty if it opens none.
+std::string useBlockRule(const std::vector<std::string>& lines, const Open& o) {
+    if (o.c != '{') return {};
+    std::string b = textBefore(lines, o);
+    std::size_t a = b.find_first_not_of(' ');
+    if (a == std::string::npos) return {};
+    b = b.substr(a);
+    if (auto eq = b.find(" = "); eq != std::string::npos && !b.starts_with("use ")) b = b.substr(eq + 3);
+    if (!b.starts_with("use rule.") || b.find(' ', 4) != std::string::npos) return {};
+    return b.substr(9);
+}
+
+// The result of a task named name (DSL-008).
+const engine::SymbolResult* resultOf(const engine::Symbol& task, const std::string& name) {
+    for (const auto& r : task.results) {
+        if (r.name == name) return &r;
+    }
+    return nullptr;
+}
+
+std::string joinedNames(const std::vector<std::string>& names) {
+    std::string s;
+    for (const auto& n : names) s += (s.empty() ? "" : ", ") + n;
+    return s;
 }
 
 }  // namespace
@@ -279,10 +323,38 @@ Value Server::completion(const std::string& uri, int line, int character) const 
         if (!detail.empty()) item.AsObject()["detail"] = Value(gopp::string(detail));
         items.push_back(std::move(item));
     };
-    constexpr int kindModule = 9, kindClass = 7, kindField = 5, kindConstant = 21, kindFunction = 3;
+    constexpr int kindModule = 9, kindClass = 7, kindField = 5, kindConstant = 21, kindFunction = 3, kindKeyword = 14;
     std::string trimmed = before.substr(0, start);
     while (!trimmed.empty() && trimmed.back() == ' ') trimmed.pop_back();
     bool afterUse = trimmed.ends_with("use");
+    const engine::Symbol* task = enclosingTask(ys->second, WorkspacePath(uri), line + 1);
+    // The first part of a dotted name being typed: a result or a family.
+    std::string head = typed.find('.') == std::string::npos ? std::string() : typed.substr(0, typed.find('.'));
+    const engine::SymbolResult* result = task && !head.empty() ? resultOf(*task, head) : nullptr;
+    // The use block the position is in (DSL-008), and whether it is in
+    // the list of its inherit statement.
+    auto open = enclosingOpen(lines, line, start);
+    bool inInherit = open && open->c == '[' && textBefore(lines, *open).ends_with("inherit");
+    if (inInherit) open = enclosingOpen(lines, open->line, open->col);
+    const engine::Symbol* useRule = nullptr;
+    if (open) {
+        if (auto r = useBlockRule(lines, *open); !r.empty()) useRule = find(ys->second.rules, r);
+    }
+    // The task-scope addresses <family>.<name> of the params of the rules a
+    // task uses, from after a statement's start (DSL-008).
+    auto addAddresses = [&](const std::string& prefix) {
+        std::set<std::string> seen;
+        for (const auto* p : usedParams(ys->second, *task)) {
+            const std::string& n = p->address.empty() ? p->name : p->address;
+            if (n.starts_with(prefix) && seen.insert(n).second) add(n, kindField, start, paramText(*p));
+        }
+    };
+    // Whether the dotted name typed after a statement's start begins with a
+    // family that an address of a used rule's param has.
+    bool family = false;
+    if (task && !head.empty() && !trimmed.empty()) {
+        for (const auto* p : usedParams(ys->second, *task)) family = family || p->address.starts_with(head + ".");
+    }
     if (afterUse && typed.starts_with("rule.")) {
         for (const auto& r : ys->second.rules) add(r.name, kindFunction, start + 5, "rule");
     } else if (afterUse && typed.starts_with("class.")) {
@@ -298,16 +370,27 @@ Value Server::completion(const std::string& uri, int line, int character) const 
         for (const auto& c : ys->second.configs) add(c.name, kindConstant, start, "configuration");
     } else if (inRequires(lines, line, start)) {
         for (const auto& t : ys->second.tasks) add(t.name, kindModule, start, "task");
-    } else if (trimmed.empty()) {
-        // A statement in a task block: the params of the rules it uses.
-        if (auto* task = enclosingTask(ys->second, WorkspacePath(uri), line + 1)) {
-            std::set<std::string> seen;
-            // A rule's param by its task-scope address (DSL-008).
-            for (const auto* p : usedParams(ys->second, *task)) {
-                const std::string& n = p->address.empty() ? p->name : p->address;
-                if (seen.insert(n).second) add(n, kindField, start, paramText(*p));
-            }
+    } else if (result) {
+        // The fields of a result: the names its rule provides (DSL-008).
+        if (auto* r = find(ys->second.rules, result->rule)) {
+            for (const auto& n : r->provides) add(n, kindField, start + head.size() + 1, "provided by rule." + r->name);
         }
+    } else if (family) {
+        // A family's task-scope values, read on the right side (DSL-008).
+        addAddresses(head + ".");
+    } else if (useRule && inInherit) {
+        // inherit [std, warnings] names the rule's params (DSL-008).
+        for (const auto& p : useRule->params) add(p.name, kindField, start, paramText(p));
+    } else if (useRule && trimmed.ends_with("inherit")) {
+        add("none", kindKeyword, start, "");
+    } else if (useRule && trimmed.empty()) {
+        // A statement in a use block: the rule's params by short name.
+        for (const auto& p : useRule->params) add(p.name, kindField, start, paramText(p));
+        add("inherit", kindKeyword, start, "");
+    } else if (trimmed.empty() && task) {
+        // A statement in a task block: the params of the rules it uses, by
+        // their task-scope address (DSL-008).
+        addAddresses("");
     }
     return Value(Value::object{{"isIncomplete", false}, {"items", Value(std::move(items))}});
 }
@@ -322,15 +405,33 @@ Value Server::hover(const std::string& uri, int line, int character) const {
     auto [start, end] = nameAt(text, static_cast<std::size_t>(character));
     if (start == end) return Value();
     std::string name = text.substr(start, end - start);
+    const engine::Symbol* task = enclosingTask(ys->second, WorkspacePath(uri), line + 1);
+    // The rule of the use block the name is on the left side of (DSL-008).
+    const engine::Symbol* useRule = nullptr;
+    bool lhs = name.find('.') == std::string::npos && text.find_first_not_of(' ') == start;
+    if (auto open = lhs ? enclosingOpen(lines, line, start) : std::nullopt) {
+        if (auto r = useBlockRule(lines, *open); !r.empty()) useRule = find(ys->second.rules, r);
+    }
     auto at = [&](const engine::Symbol& y) { return y.builtin ? std::string("builtin ") + y.file : std::format("{} line {}", y.file, y.line); };
     std::string md;
     if (name.starts_with("rule.")) {
         if (auto* r = find(ys->second.rules, name.substr(5))) md = std::format("**rule {}**\n\n{}{}```jolt\n{}```\n\n{}", r->name, r->doc, r->doc.empty() ? "" : "\n\n", paramsText(*r), at(*r));
     } else if (name.starts_with("class.")) {
         if (auto* c = find(ys->second.classes, name.substr(6))) md = std::format("**class {}**\n\n{}{}```jolt\n{}```\n\n{}", c->name, c->doc, c->doc.empty() ? "" : "\n\n", paramsText(*c), at(*c));
+    } else if (const engine::SymbolResult* res = task ? resultOf(*task, name.substr(0, name.find('.'))) : nullptr) {
+        // A result: its rule and its fields (DSL-008).
+        md = std::format("**result {}** = use rule.{}", res->name, res->rule);
+        if (auto* r = find(ys->second.rules, res->rule)) md += std::format("\n\nfields: {}\n\n{}", r->provides.empty() ? "none" : joinedNames(r->provides), at(*r));
     } else if (auto* t = find(ys->second.tasks, name)) {
         md = std::format("**task {}**\n\n{}{}{}", t->name, t->doc, t->doc.empty() ? "" : "\n\n", at(*t));
-    } else if (auto* task = enclosingTask(ys->second, WorkspacePath(uri), line + 1)) {
+    } else if (useRule) {
+        // A param of the use block's rule, by its short name (DSL-008).
+        for (const auto& p : useRule->params) {
+            if (p.name != name) continue;
+            md = std::format("```jolt\n{}\n```{}{}", paramText(p), p.doc.empty() ? "" : "\n\n", p.doc);
+            break;
+        }
+    } else if (task) {
         for (const auto* p : usedParams(ys->second, *task)) {
             if ((p->address.empty() ? p->name : p->address) != name) continue;
             md = std::format("```jolt\n{}\n```{}{}", paramText(*p), p->doc.empty() ? "" : "\n\n", p->doc);

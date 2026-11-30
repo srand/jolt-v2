@@ -295,6 +295,12 @@ struct SymbolParam {
     bool per_file = false;
 };
 
+// A task's assigned use, x = use rule.<rule> (DSL-008).
+struct SymbolResult {
+    std::string name;  // x
+    std::string rule;  // its rule's name: gen.pp
+};
+
 struct Symbol {
     std::string name;
     std::string file;  // workspace path; a builtin rule's is its name, such as cxx.rules
@@ -304,6 +310,8 @@ struct Symbol {
     std::vector<SymbolParam> params;  // a task's, rule's or class's own
     std::vector<std::string> uses;    // a task's use lines: rule.cxx.library, class.x
     bool builtin = false;             // a builtin rule, in no workspace file
+    std::vector<std::string> provides;  // a rule's provided names, by short name (DSL-008)
+    std::vector<SymbolResult> results;  // a task's results, in the order of its use lines
 };
 
 struct Symbols {

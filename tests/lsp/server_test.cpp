@@ -306,3 +306,99 @@ TEST(IDE001, GoToTheDefinitionOfAPath) {
     ASSERT_TRUE(loc.IsObject());
     EXPECT_EQ(std::string(loc["uri"].AsString()), ws.uri("lib/a.cpp"));
 }
+
+// Results, inherit and family addresses (DSL-008). IDE-001 has no scenario
+// of its own for these; the tests are named after what they check.
+namespace {
+
+const char* genRules = R"(rule gen.pp {
+  param srcs: list<path> = []
+  job {
+    outputs = ["a.cc", "a.h"]
+    run     = ["pp"]
+  }
+  provides sources += outputs(".cc")
+  provides headers += outputs(".h")
+}
+)";
+
+// Line 3 (0-based) is the statement of the cxx.library use block.
+std::string resultText(const std::string& statement) {
+    return "task lib {\n  pp = use rule.gen.pp\n  use rule.cxx.library {\n" + statement + "\n  }\n}\n";
+}
+
+// A server whose symbols come from the recipe with sources = pp.sources,
+// and whose document then has the statement being typed.
+std::vector<std::string> completeAt(const Workspace& ws, const std::string& statement, int character) {
+    std::ofstream(ws.root / "rules" / "gen.rules") << genRules;
+    jolt::lsp::Server s;
+    std::string uri = ws.uri("lib/jolt.build");
+    auto opened = s.Handle(open(uri, resultText("    sources = pp.sources")));
+    EXPECT_TRUE(opened[0]["params"]["diagnostics"].AsArray().empty()) << std::string(opened[0]["params"]["diagnostics"].AsArray()[0]["message"].AsString());
+    s.Handle(change(uri, resultText(statement)));
+    auto out = s.Handle(at("textDocument/completion", 20, uri, 3, character));
+    auto ls = labels(out[0]["result"]);
+    std::sort(ls.begin(), ls.end());
+    return ls;
+}
+
+bool has(const std::vector<std::string>& ls, const std::string& l) { return std::find(ls.begin(), ls.end(), l) != ls.end(); }
+
+std::string hoverAt(const Workspace& ws, int line, int character) {
+    std::ofstream(ws.root / "rules" / "gen.rules") << genRules;
+    jolt::lsp::Server s;
+    std::string uri = ws.uri("lib/jolt.build");
+    s.Handle(open(uri, resultText("    sources = pp.sources\n    defines = [\"X\"]")));
+    auto out = s.Handle(at("textDocument/hover", 21, uri, line, character));
+    if (!out[0]["result"].IsObject()) return "";
+    return std::string(out[0]["result"]["contents"]["value"].AsString());
+}
+
+}  // namespace
+
+TEST(IDE001, CompletesResultFields) {
+    Workspace ws;
+    EXPECT_EQ(completeAt(ws, "    sources = pp.", 17), (std::vector<std::string>{"headers", "sources"}));
+}
+
+TEST(IDE001, CompletesInheritNames) {
+    Workspace ws;
+    auto ls = completeAt(ws, "    inherit [std, ", 18);
+    EXPECT_TRUE(has(ls, "std"));
+    EXPECT_TRUE(has(ls, "warnings"));
+    EXPECT_FALSE(has(ls, "cxx.std"));
+    EXPECT_EQ(completeAt(ws, "    inherit ", 12), (std::vector<std::string>{"none"}));
+}
+
+TEST(IDE001, CompletesFamilyAddresses) {
+    Workspace ws;
+    auto ls = completeAt(ws, "    defines = cxx.", 18);
+    EXPECT_TRUE(has(ls, "cxx.defines"));
+    EXPECT_TRUE(has(ls, "cxx.std"));
+    EXPECT_FALSE(has(ls, "defines"));
+}
+
+TEST(IDE001, CompletesShortParamNamesInUseBlocks) {
+    Workspace ws;
+    auto ls = completeAt(ws, "    ", 4);
+    EXPECT_TRUE(has(ls, "defines"));
+    EXPECT_TRUE(has(ls, "sources"));
+    EXPECT_TRUE(has(ls, "inherit"));
+    EXPECT_FALSE(has(ls, "cxx.defines"));
+    EXPECT_FALSE(has(ls, "srcs"));  // gen.pp's, not the block's rule's
+}
+
+TEST(IDE001, HoverOnAResultShowsItsRuleAndFields) {
+    Workspace ws;
+    for (auto [line, character] : {std::pair{1, 3}, std::pair{3, 20}}) {  // pp in its use line, pp.sources in the block
+        std::string md = hoverAt(ws, line, character);
+        EXPECT_NE(md.find("**result pp** = use rule.gen.pp"), std::string::npos) << md;
+        EXPECT_NE(md.find("fields: sources, headers"), std::string::npos) << md;
+    }
+}
+
+TEST(IDE001, HoverShowsAShortParamInAUseBlock) {
+    Workspace ws;
+    std::string md = hoverAt(ws, 4, 6);
+    EXPECT_NE(md.find("param defines: list<string> = [] per_file"), std::string::npos) << md;
+}

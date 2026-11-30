@@ -6,6 +6,10 @@
     { "include": "#comment" },
     { "include": "#block" },
     { "include": "#string" },
+    { "include": "#result" },
+    { "include": "#use" },
+    { "include": "#inherit" },
+    { "include": "#from" },
     { "include": "#keyword" },
     { "include": "#constant" },
     { "include": "#number" },
@@ -20,7 +24,7 @@
       "name": "comment.line.number-sign.jolt"
     },
     "block": {
-      "match": "^\\s*(task|rule|class|component|job|export|file|env|toolchain|config|primitive|syslib|tool)\\s+([A-Za-z_][A-Za-z0-9_.\\-]*)?",
+      "match": "^\\s*(task|rule|class|component|preset|job|export|file|env|toolchain|config|primitive|syslib|tool|host)\\s+([A-Za-z_][A-Za-z0-9_.\\-]*)?",
       "captures": {
         "1": { "name": "keyword.other.declaration.jolt" },
         "2": { "name": "entity.name.type.jolt" }
@@ -55,9 +59,44 @@
         { "include": "#string" }
       ]
     },
+    "result": {
+      "comment": "pp = use rule.gen.pp: an assigned use and its result (DSL-008)",
+      "match": "^\\s*([A-Za-z_][A-Za-z0-9_]*)\\s*(=)\\s*(?=use\\b)",
+      "captures": {
+        "1": { "name": "variable.other.result.jolt" },
+        "2": { "name": "keyword.operator.jolt" }
+      }
+    },
+    "use": {
+      "comment": "use rule., class., preset., config., host. and caps. lines, and use <result> in a use block (DSL-008)",
+      "match": "\\b(use)\\s+(?:(rule|class|preset|config|host|caps)(\\.)([A-Za-z0-9_.\\-]+)|([A-Za-z_][A-Za-z0-9_]*)\\b)",
+      "captures": {
+        "1": { "name": "keyword.control.jolt" },
+        "2": { "name": "support.class.jolt" },
+        "3": { "name": "punctuation.accessor.jolt" },
+        "4": { "name": "entity.name.type.jolt" },
+        "5": { "name": "variable.other.result.jolt" }
+      }
+    },
+    "inherit": {
+      "comment": "inherit none and inherit [std, warnings] in a use block (DSL-008); a param named inherit stays a field",
+      "match": "^\\s*(inherit)\\s+(none\\b)?(?=\\s*(none\\b|\\[|$))",
+      "captures": {
+        "1": { "name": "keyword.control.jolt" },
+        "2": { "name": "constant.language.jolt" }
+      }
+    },
+    "from": {
+      "comment": "param defines: list<string> from cxx.defines (DSL-008)",
+      "match": "\\b(from)\\s+([A-Za-z_][A-Za-z0-9_]*(?:\\.[A-Za-z_][A-Za-z0-9_]*)+)",
+      "captures": {
+        "1": { "name": "keyword.control.jolt" },
+        "2": { "name": "variable.other.property.jolt" }
+      }
+    },
     "keyword": {
       "patterns": [
-        { "match": "\\b(use|param|requires|for|each|in|if|else|default|per_file)\\b", "name": "keyword.control.jolt" }
+        { "match": "\\b(use|param|provides|requires|for|each|in|if|else|switch|case|default|per_file|private)\\b", "name": "keyword.control.jolt" }
       ]
     },
     "constant": {

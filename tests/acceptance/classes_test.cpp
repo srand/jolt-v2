@@ -456,6 +456,16 @@ TEST_F(InheritTest, DSL019_S06_AnInheritedPathStaysRelativeToTheBaseTasksRecipe)
     EXPECT_EQ(compiles(r, "cli.objs@linux-amd64-gcc"), std::vector<std::string>{"cli/src/main.cpp JOLT_CLI"});
 }
 
+TEST_F(InheritTest, DSL019_S07_ValuesInsideTheBaseTasksUseBlocksArentPassedOn) {
+    std::string text = cliBuild;
+    text.replace(text.find("  use rule.cxx.executable\n"), 26, "  use rule.cxx.executable { defines += [\"MAIN\"] }\n");
+    write("cli/jolt.build", text);
+    auto r = run({"jolt.cli", "jolt.cli.objs"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    EXPECT_EQ(compiles(r, "jolt.cli.objs@linux-amd64-gcc"), std::vector<std::string>{"cli/src/main.cpp JOLT_CLI"});
+    EXPECT_EQ(compiles(r, "jolt.cli@linux-amd64-gcc"), std::vector<std::string>{"cli/src/main.cpp JOLT_CLI MAIN"});  // the base keeps it
+}
+
 TEST_F(InheritTest, DSL019_TheNewTaskIsFormattedCanonically) {
     auto r = run({"jolt.cli.objs"});
     EXPECT_EQ(r.exit_code, 0) << errors(r);  // the recipe passes the format check of DSL-017
