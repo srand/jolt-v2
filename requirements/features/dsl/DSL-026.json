@@ -3,7 +3,7 @@
   "title": "Set the shared cache, scheduler and CA for every workspace in the user's client.conf",
   "type": "functional",
   "priority": "medium",
-  "status": "draft",
+  "status": "approved",
   "intent": "A developer points every checkout at their own cluster, such as a test scheduler and shared cache, once in a file of their own, without editing any workspace's jolt.workspace.",
   "preconditions": [],
   "rules": [
