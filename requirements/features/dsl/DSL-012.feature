@@ -97,3 +97,21 @@ Feature: Set values for specific source files
     When the task "net" is evaluated
     Then the rule.tidy.run job for "net/src/fast_path.cpp" receives defines ["NET_STATIC", "NET_FAST"]
     And the rule.tidy.run job for "net/src/a.cpp" receives defines ["NET_STATIC"]
+
+  @DSL-012-S12
+  Scenario: A use block's inherit none keeps file-block values out
+    Given the task "net" has the sources "a.cpp" and "b.cpp", use rule.cxx.library { inherit none } and a file block "a.cpp" with cxx.defines += ["X"]
+    When the task "net" is evaluated
+    Then the compile of "a.cpp" receives defines []
+
+  @DSL-012-S13
+  Scenario: A use block's = replaces file-block values
+    Given the task "net" has the sources "a.cpp" and "b.cpp", use rule.cxx.library { defines = ["Z"] } and a file block "a.cpp" with cxx.defines += ["X"]
+    When the task "net" is evaluated
+    Then the compiles of "a.cpp" and "b.cpp" each receive defines ["Z"]
+
+  @DSL-012-S14
+  Scenario: A use block's += builds on file-block values
+    Given the task "net" has the sources "a.cpp" and "b.cpp", use rule.cxx.library { defines += ["Z"] } and a file block "a.cpp" with cxx.defines += ["X"]
+    When the task "net" is evaluated
+    Then the compile of "a.cpp" receives defines ["X", "Z"] and the compile of "b.cpp" receives defines ["Z"]

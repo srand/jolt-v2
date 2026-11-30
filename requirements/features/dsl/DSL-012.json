@@ -18,7 +18,8 @@
     "A file block whose pattern matches none of the task's sources is an error naming the pattern and its location.",
     "Patterns also match generated files that a rule receives as sources, whether an earlier rule of its family provided them into task scope or the rule received them through a result (sources = pb.sources, DSL-008), matched by the generated file's path relative to the producing job's output directory.",
     "A file block in a component applies to every task generated from the component whose sources contain a matching file. A component's file block whose pattern matches no source of any task the component generates is an evaluation error naming the pattern and its location.",
-    "A per-file value influences only the jobs for the matching files; other files' jobs keep their fingerprints."
+    "A per-file value influences only the jobs for the matching files; other files' jobs keep their fingerprints.",
+    "A file block's values are task-scope values for the matching file (DSL-008), and a use block treats them as it treats task scope: a param the block's inherit doesn't let through (inherit none, or an inherit list without it) doesn't receive them, and a param the block sets with = receives the block's value for every file, not the file block's. A param the block extends with += builds on the per-file value, as it builds on the task-scope value."
   ],
   "invariants": [
     "IDENT-INV-001"
@@ -34,7 +35,10 @@
     "DSL-012-S08",
     "DSL-012-S09",
     "DSL-012-S10",
-    "DSL-012-S11"
+    "DSL-012-S11",
+    "DSL-012-S12",
+    "DSL-012-S13",
+    "DSL-012-S14"
   ],
   "contracts": [],
   "decisions": [
