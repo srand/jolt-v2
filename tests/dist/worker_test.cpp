@@ -1173,3 +1173,62 @@ TEST_F(WorkerTest, DIST005_S02_AWorkerRealisesTheEnvironmentFromARealNixBinaryCa
     for (std::size_t at = 0; (at = log.find("prepared the Nix environment", at)) != std::string::npos; ++at) ++n;
     EXPECT_EQ(n, 1u) << log;
 }
+
+// ---------------------------------------------------------------- capabilities
+
+// worker.conf's devices block and secrets_dir (SANDBOX-006, SANDBOX-007).
+TEST(SANDBOX006, WorkerConfDeclaresDevicesAndTheSecretsDirectory) {
+    fs::path dir = fs::temp_directory_path() / ("jolt-workerconf-" + std::to_string(::getpid()));
+    fs::create_directories(dir);
+    std::ofstream(dir / "worker.conf") << "worker {\n  scheduler = \"https://s\"\n  cache = \"https://c\"\n  token_file = \"t\"\n"
+                                          "  devices {\n    board1 = \"/dev/ttyUSB0\"\n  }\n  secrets_dir = \"secrets\"\n}\n";
+    auto c = LoadWorkerConfig(dir / "worker.conf");
+    ASSERT_TRUE(std::holds_alternative<WorkerFileConfig>(c)) << std::get<std::string>(c);
+    const auto& w = std::get<WorkerFileConfig>(c);
+    ASSERT_EQ(w.devices.size(), 1u);
+    EXPECT_EQ(w.devices.at("board1"), fs::path("/dev/ttyUSB0"));
+    EXPECT_EQ(w.secrets_dir, fs::absolute(dir) / "secrets");
+    std::ofstream(dir / "worker.conf") << "worker {\n  devices {\n    use caps.x\n  }\n}\n";
+    auto bad = LoadWorkerConfig(dir / "worker.conf");
+    ASSERT_TRUE(std::holds_alternative<std::string>(bad));
+    EXPECT_TRUE(contains(std::get<std::string>(bad), "a devices block holds")) << std::get<std::string>(bad);
+    fs::remove_all(dir);
+}
+
+// The worker registers with the names of the capabilities it offers, never
+// a secret's value (DIST-002, SANDBOX-005, SANDBOX-006, SANDBOX-007).
+TEST_F(WorkerTest, DIST002_AWorkerRegistersWithTheNamesOfItsCapabilities) {
+    fs::create_directories(base / "secrets");
+    ::chmod((base / "secrets").c_str(), 0700);
+    std::ofstream(base / "secrets" / "release_token") << "file-secret-value";
+    ::chmod((base / "secrets" / "release_token").c_str(), 0600);
+    std::ofstream(base / "kvm") << "";
+    ::chmod((base / "kvm").c_str(), 0600);
+    startScheduler();
+    jolt::cli::WorkerCliOptions o;
+    o.path = "";
+    o.kvm_device = base / "kvm";
+    o.environment = std::vector<std::pair<std::string, std::string>>{{"JOLT_SECRET_SIGNING_KEY", "s3cr3t-key"}};
+    auto w = startWorker(gccToolchain() + "  id = \"w1\"\n  devices {\n    board1 = \"/dev/ttyUSB0\"\n  }\n  secrets_dir = \"" + (base / "secrets").string() +
+                             "\"\n",
+                         o);
+    ASSERT_TRUE(eventually([&] { return schedLog.has("worker w1 registered"); })) << schedLog.str() << w->log->str();
+    std::string sched = schedLog.str();
+    EXPECT_TRUE(contains(sched, "capabilities device.board1, kvm, secret.release_token, secret.signing_key")) << sched;
+    EXPECT_FALSE(contains(sched + w->log->str(), "s3cr3t-key"));
+    EXPECT_FALSE(contains(sched + w->log->str(), "file-secret-value"));
+}
+
+// A secrets directory others can read stops the worker before it
+// registers, saying to run chmod 700 (SANDBOX-007).
+TEST_F(WorkerTest, SANDBOX007_AWorkerWhoseSecretsDirectoryOthersCanReadDoesntRegister) {
+    fs::create_directories(base / "secrets");
+    ::chmod((base / "secrets").c_str(), 0755);
+    startScheduler();
+    jolt::cli::WorkerCliOptions o;
+    o.path = "";
+    auto w = startWorker(gccToolchain() + "  id = \"w1\"\n  secrets_dir = \"" + (base / "secrets").string() + "\"\n", o);
+    EXPECT_EQ(w->wait(), 1);
+    EXPECT_TRUE(w->log->has("chmod 700 " + (base / "secrets").string())) << w->log->str();
+    EXPECT_FALSE(schedLog.has("registered")) << schedLog.str();
+}

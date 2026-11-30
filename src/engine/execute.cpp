@@ -12,6 +12,7 @@
 
 #include <array>
 #include <cctype>
+#include <cerrno>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -23,6 +24,7 @@
 #include <random>
 #include <set>
 
+#include <fcntl.h>
 #include <unistd.h>
 
 namespace jolt::engine {
@@ -1839,6 +1841,50 @@ RunResult Executor::run(const RunRequest& req, const fs::path& root) {
     spec.cancel = req.cancel;
     // The machine's network instead of the private loopback (SANDBOX-004).
     spec.network = std::find(job.caps.begin(), job.caps.end(), "network") != job.caps.end();
+    // The machine's /dev/kvm, devices and secrets the job's other
+    // capabilities grant it, or an error before its command runs
+    // (SANDBOX-005, SANDBOX-006, SANDBOX-007).
+    Machine fallback;
+    if (!machine_) fallback.name = machineName();
+    const Machine& machine = machine_ ? *machine_ : fallback;
+    std::vector<fs::path> devices;               // to hold, one job at a time (SANDBOX-006)
+    std::vector<std::pair<std::string, std::string>> secrets;  // name, value (SANDBOX-007)
+    for (const auto& cap : job.caps) {
+        if (cap == "kvm") {
+            if (!OffersKvm(machine)) {
+                res.error = std::format("{}: caps.kvm: the machine {} has no usable {}: it doesn't exist, or the user that runs Jolt can't read and "
+                                        "write it",
+                                        req.name, machine.name, machine.kvm.string());
+                return res;
+            }
+            spec.mounts.push_back(sandbox::Mount{machine.kvm, true});
+        } else if (cap.starts_with("device.")) {
+            const std::string name = cap.substr(7);
+            auto it = machine.devices.find(name);
+            if (it == machine.devices.end()) {
+                res.error = std::format("{}: caps.{}: the machine {} declares no device {}", req.name, cap, machine.name, name);
+                return res;
+            }
+            std::error_code dec;
+            if (!fs::exists(it->second, dec)) {
+                res.error = std::format("{}: caps.{}: the device {}'s path {} doesn't exist on the machine {}", req.name, cap, name,
+                                        it->second.string(), machine.name);
+                return res;
+            }
+            spec.mounts.push_back(sandbox::Mount{it->second, true});
+            devices.push_back(it->second);
+        } else if (cap.starts_with("secret.")) {
+            const std::string name = cap.substr(7);
+            SecretValue v = LookUpSecret(machine, name);
+            if (!v.value) {
+                res.error = std::format("{}: caps.{}: {}", req.name, cap, v.error);
+                return res;
+            }
+            secrets.emplace_back(name, std::move(*v.value));
+        }
+    }
+    std::vector<std::string> secretValues;
+    for (const auto& [name, value] : secrets) secretValues.push_back(value);
     std::set<fs::path> mounts;
     std::vector<sandbox::Mount> fixed;  // shown at fixed paths (CMAKE-002)
     if (!native) {
@@ -2340,6 +2386,45 @@ RunResult Executor::run(const RunRequest& req, const fs::path& root) {
     spec.home = stage / "home";
     spec.scratch = stage / "scratch";
 
+    // Its secrets, as JOLT_SECRET_<NAME> and as secrets/<name> in its temp
+    // directory, readable only by the job (SANDBOX-007).
+    if (!secrets.empty()) {
+        fs::path dir = stage / "tmp" / "secrets";
+        fs::create_directories(dir, ec);
+        fs::permissions(dir, fs::perms::owner_all, ec);
+        for (const auto& [name, value] : secrets) {
+            fs::path file = dir / name;
+            int fd = ::open(file.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+            bool ok = fd >= 0;
+            for (std::size_t off = 0; ok && off < value.size();) {
+                auto n = ::write(fd, value.data() + off, value.size() - off);
+                if (n <= 0) ok = false;
+                else off += static_cast<std::size_t>(n);
+            }
+            if (fd >= 0) ::close(fd);
+            if (!ok) {
+                res.error = std::format("{}: can't give the job its secret {}: {}", req.name, name, std::strerror(errno));
+                return res;
+            }
+            std::erase_if(spec.env, [&](const auto& kv) { return kv.first == SecretVariable(name); });
+            spec.env.emplace_back(SecretVariable(name), value);
+        }
+    }
+
+    // Its devices, one job at a time on the machine, before its CPUs: a job
+    // waits for a device in use without holding CPUs (SANDBOX-006,
+    // ENGINE-005).
+    std::vector<DeviceLock> held;
+    for (const auto& d : devices) {
+        auto lock = DeviceLock::Acquire(machine.device_locks_dir.empty() ? DefaultDeviceLocksDir() : machine.device_locks_dir, d,
+                                        [&] { return req.cancel && req.cancel->Stopped(); });
+        if (auto* e = std::get_if<std::string>(&lock)) {
+            res.error = std::format("{}: {}", req.name, *e);
+            return res;
+        }
+        held.push_back(std::move(std::get<DeviceLock>(lock)));
+    }
+
     // The CPUs it runs on, machine-wide (ENGINE-005): as many as it declares
     // (DSL-014), at most the CPU limit and the build's -j, or the slots it
     // gets of the jobserver.
@@ -2365,8 +2450,10 @@ RunResult Executor::run(const RunRequest& req, const fs::path& root) {
         for (const auto& a : spec.argv) cmd += (cmd.empty() ? "" : " ") + a;
         for (const auto& [k, v] : spec.env) env += std::format("\n  {}={}", k, v);
         for (const auto& m : spec.mounts) (m.writable ? rw : ro) += "\n  " + m.path.string();
-        debug(std::format("run {}\ncommand: {}\nworking directory: {}\nenvironment:{}\nreads:{}\nwrites:{}\n  {}\n  {}", req.name, cmd,
-                          spec.cwd.string(), env, ro, rw, spec.tmp.string(), spec.home.string()));
+        // Never a secret's value (SANDBOX-007).
+        debug(Redact(std::format("run {}\ncommand: {}\nworking directory: {}\nenvironment:{}\nreads:{}\nwrites:{}\n  {}\n  {}", req.name, cmd,
+                                 spec.cwd.string(), env, ro, rw, spec.tmp.string(), spec.home.string()),
+                     secretValues));
     }
     // Its time limit (SANDBOX-003, DSL-014).
     spec.timeout = std::chrono::seconds(req.job ? req.job->resources.timeout : 3600);
@@ -2401,7 +2488,9 @@ RunResult Executor::run(const RunRequest& req, const fs::path& root) {
             break;
         }
     }
-    r.output = std::move(output);
+    // Its secrets' values replaced by **** in its output and log, and in
+    // the output stored with its artifact (SANDBOX-007).
+    r.output = Redact(std::move(output), secretValues);
     // Paths of the fixed workspace path point at the client's checkout
     // (ENGINE-006, CXX-001); the stored output keeps what the job printed.
     std::string stored = r.output;

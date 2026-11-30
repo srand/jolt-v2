@@ -206,12 +206,28 @@ Error MisplacedCapability(const std::string& file, const Stmt& s) {
 }
 
 std::optional<Error> UnknownCapability(const std::string& file, const Stmt& s, std::string& name) {
-    static const std::vector<std::string> known = {"network"};
-    name = s.target.size() == 2 ? s.target[1] : std::string();
-    if (std::find(known.begin(), known.end(), name) != known.end()) return std::nullopt;
-    std::string list;
-    for (const auto& k : known) list += (list.empty() ? "" : ", ") + k;
-    return Error{file, s.pos, std::format("there is no capability \"{}\"; the capabilities there are: {}", dotted(s.target), list)};
+    // caps.network (SANDBOX-004), caps.kvm (SANDBOX-005), caps.device.<name>
+    // (SANDBOX-006) and caps.secret.<name>, a name in lower case (SANDBOX-007).
+    name.clear();
+    const auto& t = s.target;
+    if (t.size() == 2 && (t[1] == "network" || t[1] == "kvm")) {
+        name = t[1];
+        return std::nullopt;
+    }
+    if (t.size() == 3 && t[1] == "device") {
+        name = "device." + t[2];
+        return std::nullopt;
+    }
+    if (t.size() == 3 && t[1] == "secret") {
+        const bool lower = std::none_of(t[2].begin(), t[2].end(), [](char c) { return c >= 'A' && c <= 'Z'; });
+        if (!lower) {
+            return Error{file, s.pos, std::format("the secret's name in \"{}\" must be in lower case, as caps.secret.signing_key", dotted(t))};
+        }
+        name = "secret." + t[2];
+        return std::nullopt;
+    }
+    return Error{file, s.pos,
+                 std::format("there is no capability \"{}\"; the capabilities there are: network, kvm, device.<name> and secret.<name>", dotted(t))};
 }
 
 bool UsesHost(const Stmt& s) { return s.kind == Stmt::Kind::use && !s.target.empty() && s.target[0] == "host"; }

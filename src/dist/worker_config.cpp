@@ -17,8 +17,8 @@ namespace fs = std::filesystem;
 namespace {
 
 constexpr std::string_view Settings =
-    "scheduler, cache, ca, token_file, cache_dir, cache_size, cpus, memory_threshold, id, toolchain { kind, driver }, nix_caches and "
-    "nix_store_size";
+    "scheduler, cache, ca, token_file, cache_dir, cache_size, cpus, memory_threshold, id, toolchain { kind, driver }, nix_caches, "
+    "nix_store_size, devices { <name> = \"<path>\" } and secrets_dir";
 
 struct Fail {
     dsl::Error err;
@@ -44,6 +44,17 @@ public:
             if (s.kind == dsl::Stmt::Kind::block && s.keyword == "toolchain" && !s.label) {
                 if (!c.toolchains) c.toolchains.emplace();
                 c.toolchains->push_back(toolchain(s));
+                continue;
+            }
+            // The devices it offers its jobs (SANDBOX-006).
+            if (s.kind == dsl::Stmt::Kind::block && s.keyword == "devices" && !s.label) {
+                for (const auto& d : s.body->stmts) {
+                    if (d.kind != dsl::Stmt::Kind::assign || d.target.size() != 1 || d.op != "=") {
+                        fail(d.pos, "a devices block holds <name> = \"<path>\" lines, as board1 = \"/dev/ttyUSB0\"");
+                    }
+                    if (c.devices.contains(d.target[0])) fail(d.pos, std::format("the device {} is declared twice", d.target[0]));
+                    c.devices[d.target[0]] = path(d);
+                }
                 continue;
             }
             if (s.kind != dsl::Stmt::Kind::assign || s.target.size() != 1 || s.op != "=") {
@@ -85,6 +96,8 @@ public:
                 }
             } else if (key == "nix_store_size") {
                 c.nix_store_size = size(s);
+            } else if (key == "secrets_dir") {
+                c.secrets_dir = path(s);  // SANDBOX-007
             } else {
                 fail(s.pos, std::format("unknown setting \"{}\"; the worker block holds {}", key, Settings));
             }

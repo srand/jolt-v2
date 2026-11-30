@@ -9,7 +9,11 @@
 //                                  writes text and a newline, as a shell's > or >> would
 //   read <path>                    prints a file
 //   exit <out> <err> <code>        prints out to stdout, err to stderr, and exits with code
-//   env                            prints the environment
+//   env [<file>]                   prints the environment; creates file, empty, if given
+//   getenv <name> <file>           writes a variable's value, or "unset", to file
+//   open <path> <file> [<text>]    opens path for reading and writing, writing text and a
+//                                  newline to it if given; writes "opened" or
+//                                  "error: <why>" to file
 //   ids                            prints the user and group ids
 //   procs                          prints the number of processes /proc shows
 //   nproc                          prints the number of CPUs it may run on

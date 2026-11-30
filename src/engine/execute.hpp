@@ -5,6 +5,7 @@
 #include "cache/local.hpp"
 #include "cmake/native.hpp"
 #include "engine/cpus.hpp"
+#include "engine/machine.hpp"
 #include "dsl/config.hpp"
 #include "dsl/rules.hpp"
 #include "dsl/task.hpp"
@@ -203,6 +204,11 @@ public:
     // (DOWNLOAD-001, DOCKER-002, DOCKER-003); tests give a transport that
     // trusts their server.
     void SetHttp(download::Options o) { http_ = std::move(o); }
+    // What the machine offers jobs with capabilities: /dev/kvm, its named
+    // devices and its secrets (SANDBOX-005, SANDBOX-006, SANDBOX-007); a
+    // machine with no devices or secrets directory, and this process's
+    // environment, if unset.
+    void SetMachine(std::shared_ptr<const Machine> m) { machine_ = std::move(m); }
 
     // The shared cache's include records (IDENT-002, CACHE-002): get gives
     // a base fingerprint's records (id and headers), tried after the local
@@ -313,6 +319,7 @@ private:
     ident::DigestIndex index_;  // the hashes of input, header, host program and library files
     bool save_index_ = true;
     download::Options http_;
+    std::shared_ptr<const Machine> machine_;  // SANDBOX-005, SANDBOX-006, SANDBOX-007
     SharedIncludeRecords shared_;
     ToolchainLookup toolchainLookup_;
     RemoteToolchain remoteToolchain_;

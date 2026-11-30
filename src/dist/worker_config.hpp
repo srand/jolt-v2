@@ -15,6 +15,8 @@
 //     toolchain { kind = "gcc"  driver = "/opt/gcc-14/bin/gcc" }  // replaces detection; repeatable
 //     nix_caches       = ["https://nixcache.example"]             // DIST-005
 //     nix_store_size   = 50 GiB                                   // DIST-005
+//     devices          { board1 = "/dev/ttyUSB0" }                // SANDBOX-006
+//     secrets_dir      = "/etc/jolt/secrets"                      // SANDBOX-007
 //   }
 //
 // DIST-002 lists what the file holds but not the settings' names; these
@@ -26,6 +28,7 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <map>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -59,6 +62,8 @@ struct WorkerFileConfig {
     std::optional<std::vector<ConfiguredToolchain>> toolchains;  // replaces detection
     std::vector<std::string> nix_caches;             // DIST-005
     std::optional<std::uint64_t> nix_store_size;     // DIST-005
+    std::map<std::string, std::filesystem::path> devices;  // by name (SANDBOX-006)
+    std::optional<std::filesystem::path> secrets_dir;      // SANDBOX-007
 };
 
 // The settings of the file; an error names the file, and the setting if

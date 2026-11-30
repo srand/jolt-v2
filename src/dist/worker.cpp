@@ -180,6 +180,10 @@ private:
     std::unique_ptr<DirStore> objects_;
     std::unique_ptr<Stager> stager_;
     std::unique_ptr<engine::CpuSlots> cpus_;
+    // What it offers jobs with capabilities, and their names, which it
+    // registers with (SANDBOX-005, SANDBOX-006, SANDBOX-007, DIST-002).
+    std::shared_ptr<const engine::Machine> machine_;
+    std::vector<std::string> caps_;
     ptr<grpc::ClientConn> cc_;
 
     gopp::sync::Mutex mu_;  // what follows
@@ -276,6 +280,9 @@ pb::WorkerEvent Worker::registration(bool* complete) {
     r->FingerprintFormatVersion = static_cast<gopp::uint32>(ident::FormatVersion);
     r->JoltVersion = o_.version;
     r->HasNix = o_.has_nix && roots_ != nullptr;
+    // The names of the capabilities it offers, never a secret's value
+    // (DIST-002, SANDBOX-007).
+    for (const auto& c : caps_) r->Caps = gopp::append(std::move(r->Caps), gopp::string(c));
     std::vector<std::string> paths = roots_ ? roots_->Names() : std::vector<std::string>{};
     std::lock_guard g(mu_);
     for (const auto& t : toolchains_) {
@@ -882,6 +889,7 @@ void Worker::runAttempt(ptr<pb::Assign> a, std::string key) {
         });
     exec.KeepIndexUnchanged();
     exec.SetHttp(o_.http);
+    exec.SetMachine(machine_);  // SANDBOX-005, SANDBOX-006, SANDBOX-007
     if (env) exec.SetNixEnvironment(env, true);  // its variables, not the worker's (DIST-005)
     if (tc) {
         ident::ToolchainSpec spec = tc->spec;
@@ -1066,6 +1074,19 @@ int Worker::Run() {
     stager_ = std::make_unique<Stager>(*objects_);
     cpus_ = std::make_unique<engine::CpuSlots>(o_.cpu_slots_dir.empty() ? engine::CpuSlots::DefaultDir() : o_.cpu_slots_dir, o_.cpus);
     if (cpus_->Warning()) say(*cpus_->Warning());  // another process's limit is used (ENGINE-005)
+    // The capabilities it offers (DIST-002): a secrets directory or file
+    // that others can read or write stops it (SANDBOX-007).
+    {
+        auto m = std::make_shared<engine::Machine>(o_.machine);
+        if (m->name.empty()) m->name = o_.id;
+        auto caps = engine::OfferedCaps(*m);
+        if (auto* e = std::get_if<std::string>(&caps)) {
+            say(std::format("jolt worker: {}", *e));
+            return 1;
+        }
+        caps_ = std::get<std::vector<std::string>>(caps);
+        machine_ = std::move(m);
+    }
 
     auto tlsConfig = sec::ClientTLS(o_.ca_pem);
     if (auto* e = std::get_if<std::string>(&tlsConfig)) {

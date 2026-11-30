@@ -19,6 +19,7 @@
 #include "dist/nix_store.hpp"
 #include "dist/worker_toolchains.hpp"
 #include "download/download.hpp"
+#include "engine/machine.hpp"
 
 #include <gopp/chan.hpp>
 #include <gopp/io.hpp>
@@ -55,6 +56,11 @@ struct WorkerOptions {
     std::shared_ptr<NixStore> nix_store;
     std::vector<std::string> nix_caches;
     std::optional<std::uint64_t> nix_store_size;  // DefaultNixStoreSize if unset
+    // What it offers jobs with capabilities: /dev/kvm, the devices and the
+    // secrets directory of worker.conf, and its environment's
+    // JOLT_SECRET_<NAME> (SANDBOX-005, SANDBOX-006, SANDBOX-007). It
+    // reports their names in RegisterWorker.caps (DIST-002).
+    engine::Machine machine;
 
     // Waits between attempts to connect (principles.md: 1, 4, 10, 15, 20,
     // 25, 35 and 40 s; the last is repeated). Tests shorten them.

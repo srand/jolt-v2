@@ -659,6 +659,8 @@ requirements:
       - src/engine/execute.cpp
       - src/engine/cpus.hpp
       - src/engine/cpus.cpp
+      - src/engine/machine.hpp
+      - src/engine/machine.cpp
       - src/engine/session.cpp
       - src/cli/main.cpp
       - src/cli/build.cpp
@@ -766,6 +768,91 @@ requirements:
         ref: tests/dist/wire_test.cpp#WireSANDBOX004
       - kind: security
         ref: tests/sandbox/sandbox_test.cpp#SandboxTest.SANDBOX004
+  - id: SANDBOX-005
+    implementation:
+      - src/dsl/task.cpp
+      - src/engine/machine.hpp
+      - src/engine/machine.cpp
+      - src/engine/execute.cpp
+      - src/engine/session.cpp
+      - src/dist/worker.cpp
+      - src/dist/scheduler.hpp
+      - src/dist/scheduler.cpp
+      - src/cli/worker.cpp
+    evidence:
+      - kind: acceptance
+        ref: tests/acceptance/machine_caps_test.cpp#MachineCapsTest.SANDBOX005
+      - kind: acceptance
+        ref: tests/acceptance/cluster_test.cpp#CapsClusterTest.SANDBOX005
+      - kind: unit
+        ref: tests/engine/machine_test.cpp#MachineTest.SANDBOX005
+      - kind: unit
+        ref: tests/dsl/caps_test.cpp#SANDBOX005
+      - kind: unit
+        ref: tests/dist/scheduler_test.cpp#SchedulerSANDBOX005
+      - kind: contract
+        ref: tests/dist/contract_test.cpp#ContractSANDBOX005
+  - id: SANDBOX-006
+    implementation:
+      - src/dsl/task.cpp
+      - src/engine/machine.hpp
+      - src/engine/machine.cpp
+      - src/engine/execute.cpp
+      - src/engine/session.hpp
+      - src/engine/session.cpp
+      - src/dist/worker_config.hpp
+      - src/dist/worker_config.cpp
+      - src/dist/worker.cpp
+      - src/dist/scheduler.hpp
+      - src/dist/scheduler.cpp
+      - src/cli/worker.cpp
+    evidence:
+      - kind: acceptance
+        ref: tests/acceptance/machine_caps_test.cpp#MachineCapsTest.SANDBOX006
+      - kind: acceptance
+        ref: tests/acceptance/cluster_test.cpp#CapsClusterTest.SANDBOX006
+      - kind: unit
+        ref: tests/engine/machine_test.cpp#MachineTest.SANDBOX006
+      - kind: unit
+        ref: tests/dsl/caps_test.cpp#SANDBOX006
+      - kind: unit
+        ref: tests/dist/scheduler_test.cpp#SchedulerSANDBOX006
+      - kind: unit
+        ref: tests/dist/worker_test.cpp#SANDBOX006
+      - kind: contract
+        ref: tests/dist/contract_test.cpp#ContractSANDBOX006
+  - id: SANDBOX-007
+    implementation:
+      - src/dsl/task.cpp
+      - src/engine/machine.hpp
+      - src/engine/machine.cpp
+      - src/engine/execute.cpp
+      - src/engine/session.cpp
+      - src/dist/worker_config.hpp
+      - src/dist/worker_config.cpp
+      - src/dist/worker.cpp
+      - src/dist/scheduler.hpp
+      - src/dist/scheduler.cpp
+      - src/cli/worker.cpp
+    evidence:
+      - kind: acceptance
+        ref: tests/acceptance/machine_caps_test.cpp#MachineCapsTest.SANDBOX007
+      - kind: acceptance
+        ref: tests/acceptance/cluster_test.cpp#CapsClusterTest.SANDBOX007
+      - kind: unit
+        ref: tests/engine/machine_test.cpp#MachineTest.SANDBOX007
+      - kind: unit
+        ref: tests/dsl/caps_test.cpp#SANDBOX007
+      - kind: unit
+        ref: tests/dist/scheduler_test.cpp#SchedulerSANDBOX007
+      - kind: contract
+        ref: tests/dist/contract_test.cpp#ContractSANDBOX007
+      - kind: security
+        ref: tests/acceptance/machine_caps_test.cpp#MachineCapsTest.SANDBOX007_S02_TheSecretsValueIsRedactedFromOutputAndLogs
+      - kind: security
+        ref: tests/acceptance/cluster_test.cpp#CapsClusterTest.SANDBOX007_S05_ARemoteBuildPlacesTheJobOnAWorkerThatHasTheSecret
+      - kind: security
+        ref: tests/dist/worker_test.cpp#WorkerTest.SANDBOX007_AWorkerWhoseSecretsDirectoryOthersCanReadDoesntRegister
   - id: CXX-004
     implementation:
       - src/cxx/primitives.hpp
@@ -1245,9 +1332,17 @@ requirements:
       - src/cli/main.cpp
       - src/engine/execute.hpp
       - src/engine/execute.cpp
+      - src/engine/machine.hpp
+      - src/engine/machine.cpp
       - src/sandbox/sandbox.hpp
       - src/sandbox/linux.cpp
     evidence:
+      - kind: unit
+        ref: tests/engine/machine_test.cpp#MachineTest.DIST002
+      - kind: unit
+        ref: tests/dist/scheduler_test.cpp#SchedulerDIST002.TheRegistrationLogNamesTheCapabilitiesOffered
+      - kind: acceptance
+        ref: tests/dist/worker_test.cpp#WorkerTest.DIST002_AWorkerRegistersWithTheNamesOfItsCapabilities
       - kind: unit
         ref: tests/dist/scheduler_test.cpp#SchedulerDIST002
       - kind: integration

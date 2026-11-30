@@ -39,6 +39,13 @@ struct WorkerCliOptions {
     std::shared_ptr<dist::NixStore> nix_store;
     // Where the CPU limit is shared (engine::CpuSlots::DefaultDir if empty).
     std::filesystem::path cpu_slots_dir;
+    // Where device locks are shared (engine::DefaultDeviceLocksDir if
+    // empty), the KVM device's path (/dev/kvm if unset), and the
+    // environment whose JOLT_SECRET_<NAME> give secrets (the process's if
+    // unset): SANDBOX-005, SANDBOX-006, SANDBOX-007.
+    std::filesystem::path device_locks_dir;
+    std::optional<std::filesystem::path> kvm_device;
+    std::optional<std::vector<std::pair<std::string, std::string>>> environment;
     // Called with the settings the worker runs with, before it starts.
     std::function<void(const dist::WorkerOptions&)> on_start;
 };

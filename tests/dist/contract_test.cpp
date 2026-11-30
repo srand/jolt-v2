@@ -230,3 +230,39 @@ TEST(ContractSANDBOX004, CapsIsField20OfJobInfluences) {
     ASSERT_TRUE(err2 == nullptr);
     EXPECT_EQ(empty.size(), 0u);
 }
+
+namespace {
+
+// RegisterWorker.caps = 14, repeated string: a worker's offered
+// capabilities by name (SANDBOX-005, SANDBOX-006, SANDBOX-007, DIST-002).
+void expectRegisterWorkerCaps(const std::string& cap) {
+    pb::RegisterWorker r;
+    r.WorkerId = "w1";
+    r.Caps = gopp::append(std::move(r.Caps), gopp::string(cap));
+    auto [wire, err] = gopp::proto::Marshal(r);
+    ASSERT_TRUE(err == nullptr);
+    std::string w(reinterpret_cast<const char*>(wire.data()), wire.size());
+    std::string field = std::string("\x72", 1) + static_cast<char>(cap.size()) + cap;
+    EXPECT_NE(w.find(field), std::string::npos) << "field 14, length-delimited";
+    pb::RegisterWorker back;
+    ASSERT_TRUE(gopp::proto::Unmarshal(std::span<const gopp::byte>(wire.data(), wire.size()), back) == nullptr);
+    ASSERT_EQ(back.Caps.size(), 1u);
+    EXPECT_EQ(std::string(std::string_view(back.Caps[0])), cap);
+}
+
+}  // namespace
+
+TEST(ContractSANDBOX005, AWorkerOffersKvmInField14OfRegisterWorker) { expectRegisterWorkerCaps("kvm"); }
+
+TEST(ContractSANDBOX006, AWorkerOffersADeviceByNameInRegisterWorkerCaps) { expectRegisterWorkerCaps("device.board1"); }
+
+TEST(ContractSANDBOX007, AWorkerOffersASecretByNameInRegisterWorkerCaps) {
+    expectRegisterWorkerCaps("secret.signing_key");
+    // A job's description carries the capability's name, never a value.
+    pb::JobInfluences j;
+    j.Caps = gopp::append(std::move(j.Caps), gopp::string("secret.signing_key"));
+    auto [wire, err] = gopp::proto::Marshal(j);
+    ASSERT_TRUE(err == nullptr);
+    std::string w(reinterpret_cast<const char*>(wire.data()), wire.size());
+    EXPECT_EQ(w, std::string("\xa2\x01\x12secret.signing_key", 21));
+}

@@ -48,6 +48,7 @@ struct JobSpec {
     std::string name = {};
     bool nix = false;  // needs the build's Nix environment (DIST-005)
     bool nix_toolchain = false;  // its toolchain is the environment's Nix toolchain (DIST-005)
+    std::vector<std::string> caps = {};  // its capabilities (SANDBOX-004 to SANDBOX-007)
 };
 
 // The identity of a build's Nix environment (DIST-005).
@@ -235,6 +236,7 @@ struct Sim {
         d->Execution->Resources->Memory = j.memory;
         if (j.nix) d->NixEnvironment = bytes(nixEnv);
         d->NixToolchain = j.nix_toolchain;
+        for (const auto& c : j.caps) d->Influences->Caps = gopp::append(std::move(d->Influences->Caps), gopp::string(c));
         if (j.toolchain) {
             d->Influences->Toolchain = bytes(identity(j.toolchain));
         } else {
@@ -1334,4 +1336,119 @@ TEST(SchedulerDIST005, WorkersReportTheStorePathsTheyRootForPlacement) {
     ASSERT_TRUE(sim.submit(b, {{.id = 2, .nix = true}}).ok());
     sim.tick();
     EXPECT_EQ(sim.assigned("w1").size(), 1u);
+}
+
+// ---------------------------------------------------------------- capabilities
+// A job with caps.kvm, caps.device.<name> or caps.secret.<name> is assigned
+// only to workers that offer them in RegisterWorker.caps (SANDBOX-005,
+// SANDBOX-006, SANDBOX-007, DIST-002); network every worker has
+// (SANDBOX-004).
+
+namespace {
+
+void offeringWorker(Sim& sim, const std::string& id, std::vector<std::string> caps) {
+    auto r = sim.reg(id);
+    for (const auto& c : caps) r.Caps = gopp::append(std::move(r.Caps), gopp::string(c));
+    auto out = sim.connectWorker(std::move(r));
+    ASSERT_TRUE(out.status.ok()) << out.status.message;
+}
+
+// Opens a build with one job of the capabilities, and returns which of the
+// workers it was assigned to, if any.
+std::vector<std::string> placedOn(Sim& sim, std::vector<std::string> caps, const std::vector<std::string>& workers) {
+    const auto b = buildId('1');
+    sim.open(b);
+    EXPECT_TRUE(sim.submit(b, {{.id = 1, .name = "img.test job boot.txt", .caps = std::move(caps)}}).ok());
+    sim.tick();
+    std::vector<std::string> out;
+    for (const auto& w : workers) {
+        if (!sim.assigned(w).empty()) out.push_back(w);
+    }
+    return out;
+}
+
+}  // namespace
+
+TEST(SchedulerSANDBOX005, S03_AJobWithCapsKvmIsAssignedToTheWorkerWithKvm) {
+    for (int round = 0; round < 4; ++round) {
+        Sim sim;
+        // Registered in either order: placement doesn't decide it by chance.
+        if (round % 2) {
+            offeringWorker(sim, "w2", {});
+            offeringWorker(sim, "w1", {"kvm"});
+        } else {
+            offeringWorker(sim, "w1", {"kvm"});
+            offeringWorker(sim, "w2", {});
+        }
+        EXPECT_EQ(placedOn(sim, {"kvm"}, {"w1", "w2"}), std::vector<std::string>{"w1"});
+    }
+}
+
+TEST(SchedulerSANDBOX006, S04_AJobWithADeviceIsAssignedToTheWorkerThatDeclaresIt) {
+    Sim sim;
+    offeringWorker(sim, "w2", {"device.board2", "kvm"});
+    offeringWorker(sim, "w1", {"device.board1"});
+    EXPECT_EQ(placedOn(sim, {"device.board1"}, {"w1", "w2"}), std::vector<std::string>{"w1"});
+}
+
+TEST(SchedulerSANDBOX007, S05_AJobWithASecretIsAssignedToTheWorkerThatHasIt) {
+    Sim sim;
+    offeringWorker(sim, "w2", {"secret.other"});
+    offeringWorker(sim, "w1", {"secret.signing_key"});
+    EXPECT_EQ(placedOn(sim, {"network", "secret.signing_key"}, {"w1", "w2"}), std::vector<std::string>{"w1"});
+}
+
+TEST(SchedulerSANDBOX004, NetworkNeedsNoOfferedCapability) {
+    Sim sim;
+    offeringWorker(sim, "w1", {});
+    EXPECT_EQ(placedOn(sim, {"network"}, {"w1"}), std::vector<std::string>{"w1"});
+}
+
+TEST(SchedulerSANDBOX006, AJobNeedsEveryOneOfItsCapabilities) {
+    Sim sim;
+    offeringWorker(sim, "w1", {"kvm"});
+    offeringWorker(sim, "w2", {"device.board1"});
+    offeringWorker(sim, "w3", {"device.board1", "kvm"});
+    EXPECT_EQ(placedOn(sim, {"device.board1", "kvm"}, {"w1", "w2", "w3"}), std::vector<std::string>{"w3"});
+}
+
+TEST(SchedulerSANDBOX005, AJobNoWorkerOffersTheCapabilityForFailsAfterTheNoWorkerWaitNamingIt) {
+    Sim sim;
+    offeringWorker(sim, "w1", {"device.board1"});
+    const auto b = buildId('1');
+    sim.open(b);
+    ASSERT_TRUE(sim.submit(b, {{.id = 1, .name = "img.test job boot.txt", .caps = {"kvm"}}}).ok());
+    sim.events(b);
+    sim.tick(59s);
+    EXPECT_EQ(sim.state(b, 1), pb::JobState::READY);
+    EXPECT_TRUE(sim.assigned("w1").empty());
+    sim.tick(1s);
+    auto f = finished(sim.events(b));
+    ASSERT_EQ(f.size(), 1u);
+    EXPECT_EQ(f[0].State, pb::JobState::FAILED);
+    std::string err = str(f[0].Error);
+    EXPECT_TRUE(contains(err, "img.test job boot.txt")) << err;
+    EXPECT_TRUE(contains(err, "caps.kvm")) << err;
+    EXPECT_TRUE(contains(err, "no registered worker offers caps.kvm")) << err;
+}
+
+TEST(SchedulerSANDBOX007, AWorkerThatRegistersWithTheSecretLaterGetsTheJob) {
+    Sim sim;
+    offeringWorker(sim, "w2", {});
+    const auto b = buildId('1');
+    sim.open(b);
+    ASSERT_TRUE(sim.submit(b, {{.id = 1, .caps = {"secret.signing_key"}}}).ok());
+    sim.tick(30s);
+    EXPECT_TRUE(sim.assigned("w2").empty());
+    offeringWorker(sim, "w1", {"secret.signing_key"});
+    sim.tick();
+    EXPECT_EQ(sim.assigned("w1").size(), 1u);
+}
+
+TEST(SchedulerDIST002, TheRegistrationLogNamesTheCapabilitiesOffered) {
+    Sim sim;
+    offeringWorker(sim, "w1", {"device.board1", "kvm", "secret.signing_key"});
+    bool logged = false;
+    for (const auto& l : sim.logs) logged = logged || (contains(l, "worker w1 registered") && contains(l, "capabilities device.board1, kvm, secret.signing_key"));
+    EXPECT_TRUE(logged);
 }

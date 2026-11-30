@@ -132,6 +132,29 @@ int run(const std::vector<std::string>& a) {
     }
     if (cmd == "env") {
         for (char** e = environ; *e; ++e) std::cout << *e << "\n";
+        if (a.size() > 1) std::ofstream(a[1], std::ios::binary) << "";  // an output to declare
+        return 0;
+    }
+    if (cmd == "getenv") {
+        // Writes a variable's value to a file, or "unset" (SANDBOX-007).
+        need(3);
+        const char* v = std::getenv(a[1].c_str());
+        std::ofstream(a[2], std::ios::binary) << (v ? v : "unset");
+        return 0;
+    }
+    if (cmd == "open") {
+        // Opens a path for reading and writing, as a program that uses a
+        // device does (SANDBOX-005, SANDBOX-006), and writes "opened" or
+        // "error: <why>" to a file.
+        need(3);
+        int fd = ::open(a[1].c_str(), O_RDWR | O_NOCTTY | O_NONBLOCK | O_CLOEXEC);
+        std::string what = fd >= 0 ? std::string("opened") : "error: " + std::string(std::strerror(errno));
+        if (fd >= 0 && a.size() > 3) {
+            std::string text = a[3] + "\n";
+            if (::write(fd, text.data(), text.size()) != static_cast<ssize_t>(text.size())) what = "error: " + std::string(std::strerror(errno));
+        }
+        if (fd >= 0) ::close(fd);
+        std::ofstream(a[2], std::ios::binary) << what << "\n";
         return 0;
     }
     if (cmd == "interval") {

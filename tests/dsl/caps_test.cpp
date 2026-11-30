@@ -193,3 +193,50 @@ TEST(SANDBOX004, CapsNetworkInAClassIsAnError) {
     expectMisplaced(expand("class lib {\n  use caps.network\n\n  task ${name} {\n  }\n}\n", "component net {\n  use class.lib\n}\n"),
                     "rules/x.classes", 2);
 }
+
+// ---- caps.kvm (SANDBOX-005), caps.device.<name> (SANDBOX-006) and
+// caps.secret.<name> (SANDBOX-007): granted like caps.network.
+
+TEST(SANDBOX005, ARuleThatUsesCapsKvmGrantsIt) {
+    auto r = evaluate("task t {\n  use rule.vm\n}\n", "rule vm {\n  use caps.kvm\n  job {\n    outputs = [\"a\"]\n    run = [\"a\"]\n  }\n}\n");
+    ASSERT_TRUE(std::holds_alternative<TaskEvaluation>(r)) << std::get<Error>(r).String();
+    EXPECT_EQ(capsOf(std::get<TaskEvaluation>(r), "a"), std::vector<std::string>{"kvm"});
+}
+
+TEST(SANDBOX006, AUseBlockGrantsANamedDevice) {
+    auto r = evaluate("task t {\n  use rule.plain { use caps.device.board1 }\n  use rule.other\n}\n");
+    ASSERT_TRUE(std::holds_alternative<TaskEvaluation>(r)) << std::get<Error>(r).String();
+    const auto& e = std::get<TaskEvaluation>(r);
+    EXPECT_EQ(capsOf(e, "c"), std::vector<std::string>{"device.board1"});
+    EXPECT_TRUE(capsOf(e, "d").empty());
+}
+
+TEST(SANDBOX007, ARuleThatUsesASecretGrantsItWithTheOthersSorted) {
+    auto r = evaluate("task t {\n  use rule.sign { use caps.network }\n}\n",
+                      "rule sign {\n  use caps.secret.signing_key\n  use caps.kvm\n  job {\n    outputs = [\"a\"]\n    run = [\"a\"]\n  }\n}\n");
+    ASSERT_TRUE(std::holds_alternative<TaskEvaluation>(r)) << std::get<Error>(r).String();
+    EXPECT_EQ(capsOf(std::get<TaskEvaluation>(r), "a"), (std::vector<std::string>{"kvm", "network", "secret.signing_key"}));
+}
+
+TEST(SANDBOX007, ASecretsNameInUpperCaseIsAnError) {
+    auto r = evaluate("task t {\n  use rule.plain {\n    use caps.secret.Signing_Key\n  }\n}\n");
+    ASSERT_TRUE(std::holds_alternative<Error>(r));
+    const Error& e = std::get<Error>(r);
+    EXPECT_EQ(e.pos.line, 3);
+    EXPECT_NE(e.message.find("lower case"), std::string::npos) << e.message;
+}
+
+TEST(SANDBOX006, CapsDeviceWithoutANameIsAnErrorListingTheCapabilities) {
+    for (const std::string cap : {"caps.device", "caps.secret", "caps.kvm.x", "caps.network.x"}) {
+        auto r = evaluate("task t {\n  use rule.plain {\n    use " + cap + "\n  }\n}\n");
+        ASSERT_TRUE(std::holds_alternative<Error>(r)) << cap;
+        const Error& e = std::get<Error>(r);
+        EXPECT_NE(e.message.find("the capabilities there are: network, kvm, device.<name> and secret.<name>"), std::string::npos) << e.message;
+    }
+}
+
+TEST(SANDBOX007, CapsSecretInATaskBodyIsAnError) {
+    auto r = evaluate("task t {\n  use caps.secret.signing_key\n  use rule.plain\n}\n");
+    ASSERT_TRUE(std::holds_alternative<Error>(r));
+    EXPECT_NE(std::get<Error>(r).message.find("a capability belongs in a rule or a use block"), std::string::npos);
+}

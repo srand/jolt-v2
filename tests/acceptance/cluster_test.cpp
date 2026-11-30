@@ -91,6 +91,12 @@ struct WorkerSetup {
     std::shared_ptr<jolt::dist::NixStore> nix_store;
     bool toolchain = true;
     std::optional<fs::path> driver = {};  // the gcc it offers; the machine's if unset
+    // SANDBOX-005, SANDBOX-006, SANDBOX-007: more lines of worker.conf (its
+    // devices block, secrets_dir), its KVM device (none if unset), and its
+    // environment's JOLT_SECRET_<NAME> (none if unset).
+    std::string conf = {};
+    std::optional<fs::path> kvm = {};
+    std::vector<std::pair<std::string, std::string>> secrets = {};
 };
 
 std::size_t count(std::string_view s, std::string_view part) {
@@ -172,6 +178,9 @@ protected:
     int maxReturns = 3;
     // The client's token with --remote; the ci token if unset.
     std::optional<std::string> clientToken;
+    // The scheduler logs a line per job state change, naming the worker
+    // (DIST-004).
+    bool schedulerVerbose = false;
 
     void SetUp() override {
         if (auto why = jolt::sandbox::Unavailable()) GTEST_SKIP() << *why;
@@ -224,6 +233,7 @@ protected:
         s.cluster.jolt_version = "0.0.0-dev";
         s.cluster.max_returns = maxReturns;
         s.version = "0.0.0-dev";
+        s.verbose = schedulerVerbose;
         stopScheduler = make_chan<bool>();
         schedulerExit = make_chan<int>(1);
         auto ready = make_chan<std::string>(1);
@@ -246,8 +256,8 @@ protected:
             setup.toolchain ? std::format("  toolchain {{\n    kind   = \"gcc\"\n    driver = \"{}\"\n  }}\n", setup.driver.value_or(gcc).string()) : "";
         std::ofstream(dir / "worker.conf") << std::format(
             "worker {{\n  scheduler  = \"https://{}\"\n  cache      = \"{}\"\n  ca         = \"{}\"\n  token_file = \"{}\"\n"
-            "  cache_dir  = \"cache\"\n  cpus       = 4\n  id         = \"{}\"\n{}}}\n",
-            schedulerAddr, cache->Url(), (base / "ca.pem").string(), (base / "worker-token").string(), id, toolchain);
+            "  cache_dir  = \"cache\"\n  cpus       = 4\n  id         = \"{}\"\n{}{}}}\n",
+            schedulerAddr, cache->Url(), (base / "ca.pem").string(), (base / "worker-token").string(), id, toolchain, setup.conf);
         jolt::cli::WorkerCliOptions o;
         o.config = dir / "worker.conf";
         o.has_nix = setup.has_nix;
@@ -260,6 +270,9 @@ protected:
         o.signals = w->signals;
         o.env_token = std::optional<std::string>{};
         o.cpu_slots_dir = base / "cpus";  // not the machine's (ENGINE-005)
+        o.device_locks_dir = base / "locks";
+        o.kvm_device = setup.kvm.value_or(dir / "no-kvm");
+        o.environment = setup.secrets;
         o.backoff = {100ms};
         if (server) o.http.transport = server->Client().Transport;
         auto log = w->log;
@@ -1277,4 +1290,97 @@ TEST_F(ClusterTest, DIST006_S05_ALocalJobIsFingerprintedWithTheClientsOwnToolcha
     EXPECT_EQ(fps, fingerprintsOf(plain, "tool.sign@linux-amd64-gcc"));
     for (const auto& fp : fps) EXPECT_FALSE(cached(base / "w1" / "cache", fp)) << workerLogs();
     EXPECT_TRUE(contains(schedulerLog.str(), "toolchains gcc " + std::get<jolt::dist::WorkerToolchain>(offered).version)) << schedulerLog.str();
+}
+
+// ---------------------------------------------------------------- capabilities
+// A remote build places a job with caps.kvm, caps.device.<name> or
+// caps.secret.<name> on the worker that offers it (SANDBOX-005-S03,
+// SANDBOX-006-S04, SANDBOX-007-S05).
+
+namespace {
+
+class CapsClusterTest : public ClusterTest {
+protected:
+    void SetUp() override {
+        schedulerVerbose = true;
+        ClusterTest::SetUp();
+    }
+    // The job ran on w1, and on no other worker.
+    void ranOnW1(const std::string& job) {
+        std::string log = schedulerLog.str();
+        EXPECT_TRUE(contains(log, job + " succeeded on w1")) << log;
+        EXPECT_FALSE(contains(log, "on w2")) << log;
+    }
+    static std::string helperJob(const std::string& output, const std::vector<std::string>& args) {
+        std::string run = "[\"${host.jolttest}\", \"__jolt-test\"";
+        for (const auto& a : args) run += ", \"" + a + "\"";
+        return "  job {\n    outputs = [\"" + output + "\"]\n    run     = " + run + "]\n  }\n";
+    }
+};
+
+}  // namespace
+
+TEST_F(CapsClusterTest, SANDBOX005_S03_ARemoteBuildPlacesTheJobOnAWorkerWithKvm) {
+    fs::create_directories(base / "w1");
+    std::ofstream(base / "w1" / "kvm") << "";
+    ::chmod((base / "w1" / "kvm").c_str(), 0600);
+    startWorker("w2");
+    startWorker("w1", WorkerSetup{.has_nix = std::nullopt, .nix_store = nullptr, .kvm = base / "w1" / "kvm"});
+    workspace(true);
+    write("build/rules/vm.rules", "host jolttest\nrule vm.test {\n  use host.jolttest\n  use caps.kvm\n" +
+                                      helperJob("boot.txt", {"write", "${out}/boot.txt", "booted"}) + "  export out { files = outputs(\"\") }\n}\n");
+    write("img/jolt.build", "task img.test {\n  use rule.vm.test\n}\n");
+    auto r = run({"img.test"}, true, base / "client-cache");
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed << workerLogs();
+    EXPECT_EQ(readFile(ws / ".jolt/out/linux-amd64-gcc/img.test/out/boot.txt"), "booted\n");
+    ranOnW1("img.test@linux-amd64-gcc job boot.txt");
+}
+
+TEST_F(CapsClusterTest, SANDBOX006_S04_ARemoteBuildPlacesTheJobOnTheWorkerThatHasTheDevice) {
+    fs::create_directories(base / "w1");
+    ASSERT_EQ(::mkfifo((base / "w1" / "ttyUSB0").c_str(), 0600), 0);
+    startWorker("w2");
+    startWorker("w1", WorkerSetup{.has_nix = std::nullopt, .nix_store = nullptr, .conf = "  devices {\n    board1 = \"" + (base / "w1" / "ttyUSB0").string() + "\"\n  }\n"});
+    workspace(true);
+    write("build/rules/hil.rules", "host jolttest\nrule hil.flash {\n  use host.jolttest\n  use caps.device.board1\n" +
+                                       helperJob("flash.txt", {"open", (base / "w1" / "ttyUSB0").string(), "${out}/flash.txt"}) +
+                                       "  export out { files = outputs(\"\") }\n}\n");
+    write("fw/jolt.build", "task fw.test {\n  use rule.hil.flash\n}\n");
+    auto r = run({"fw.test"}, true, base / "client-cache");
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed << workerLogs();
+    // It opened w1's device (a FIFO, opened without waiting for a reader).
+    EXPECT_EQ(readFile(ws / ".jolt/out/linux-amd64-gcc/fw.test/out/flash.txt"), "opened\n");
+    ranOnW1("fw.test@linux-amd64-gcc job flash.txt");
+}
+
+TEST_F(CapsClusterTest, SANDBOX007_S05_ARemoteBuildPlacesTheJobOnAWorkerThatHasTheSecret) {
+    startWorker("w2");
+    startWorker("w1", WorkerSetup{.has_nix = std::nullopt, .nix_store = nullptr, .secrets = {{"JOLT_SECRET_SIGNING_KEY", "s3cr3t-key"}}});
+    workspace(true);
+    write("build/rules/sign.rules", "host jolttest\nrule sign.binary {\n  use host.jolttest\n  use caps.secret.signing_key\n" +
+                                        helperJob("env.txt", {"env", "${out}/env.txt"}) + "  export out { files = outputs(\"\") }\n}\n");
+    write("app/jolt.build", "task app.signed {\n  use rule.sign.binary\n}\n");
+    // The client has no such secret: the job runs on a worker.
+    auto env = jolt::testing::EnvironmentWithPath(base / "none");
+    std::erase_if(env, [](const auto& kv) { return kv.first.starts_with("JOLT_SECRET_"); });
+    clientEnv = env;
+    auto r = run({"app.signed"}, true, base / "client-cache");
+    std::string log = schedulerLog.str();
+    EXPECT_TRUE(contains(log, "app.signed@linux-amd64-gcc job env.txt") && contains(log, "on w1")) << log << errors(r) << printed << workerLogs();
+    EXPECT_FALSE(contains(log, "on w2")) << log;
+    // The job's output reached the client with the value redacted; the value
+    // never reached the scheduler or the client, nor the shared cache.
+    EXPECT_NE(printed.find("JOLT_SECRET_SIGNING_KEY=****"), std::string::npos) << printed << workerLogs();
+    EXPECT_FALSE(contains(printed + errors(r) + log, "s3cr3t-key"));
+    std::error_code ec;
+    for (auto it = fs::recursive_directory_iterator(base / "server", ec); !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
+        if (it->is_regular_file(ec)) {
+            EXPECT_FALSE(contains(readFile(it->path()), "s3cr3t-key")) << it->path();
+        }
+    }
+    for (auto it = fs::recursive_directory_iterator(base / "client-cache", ec); !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
+        if (it->is_regular_file(ec)) {
+            EXPECT_FALSE(contains(readFile(it->path()), "s3cr3t-key")) << it->path();
+        }
+    }
 }

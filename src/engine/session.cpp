@@ -40,6 +40,8 @@
 #include <set>
 #include <sstream>
 
+#include <unistd.h>
+
 namespace jolt::engine {
 
 namespace fs = std::filesystem;
@@ -419,7 +421,25 @@ public:
         auto lc = cache::LocalCache::Open(opts_.cache_dir.empty() ? cache::DefaultDirectory() : opts_.cache_dir);
         if (auto* e = std::get_if<std::string>(&lc)) return early(1, *e);
         cache_ = std::move(std::get<std::unique_ptr<cache::LocalCache>>(lc));
-        cpus_ = std::make_unique<CpuSlots>(opts_.cpu_slots_dir.empty() ? CpuSlots::DefaultDir() : opts_.cpu_slots_dir, opts_.cpus);
+        // The client's machine file: its CPU limit (ENGINE-005), devices
+        // and secrets directory; an invalid one stops the build before it
+        // starts (SANDBOX-006, SANDBOX-007).
+        auto mf = LoadMachineFile(opts_.machine_file.value_or(DefaultMachineFile()));
+        if (auto* e = std::get_if<std::string>(&mf)) return early(2, *e);
+        const MachineFile& machineFile = std::get<MachineFile>(mf);
+        {
+            auto m = std::make_shared<Machine>();
+            char host[256] = {};
+            m->name = ::gethostname(host, sizeof(host) - 1) == 0 && host[0] ? host : "this machine";
+            m->devices = machineFile.devices;
+            m->secrets_dir = machineFile.secrets_dir;
+            m->environment = opts_.environment;
+            m->device_locks_dir = opts_.device_locks_dir;
+            if (opts_.kvm_device) m->kvm = *opts_.kvm_device;
+            machine_ = std::move(m);
+        }
+        cpus_ = std::make_unique<CpuSlots>(opts_.cpu_slots_dir.empty() ? CpuSlots::DefaultDir() : opts_.cpu_slots_dir,
+                                           opts_.cpus ? opts_.cpus : machineFile.cpus);
         // Another process's recorded CPU limit is used instead of this
         // one's, with a warning naming both (ENGINE-005).
         if (cpus_->Warning() && !inspect_ && !list_) notes_.push_back(*cpus_->Warning());
@@ -435,6 +455,7 @@ public:
             if (auto e = openJobserver()) return early(2, *e);
         }
         executor_->SetHttp(opts_.http);                   // DOWNLOAD-001
+        executor_->SetMachine(machine_);                  // SANDBOX-005, SANDBOX-006, SANDBOX-007
         // The build's Nix environment, from the Nix shell jolt.workspace
         // names (DIST-005); jolt list computes no fingerprints and needs
         // none.
@@ -676,6 +697,7 @@ private:
     std::map<ident::Digest, ident::Digest> artifactTrees_;
     std::unique_ptr<CpuSlots> cpus_;
     std::unique_ptr<Executor> executor_;
+    std::shared_ptr<const Machine> machine_;  // the client's (SANDBOX-005, SANDBOX-006, SANDBOX-007)
     fs::path root_;
     dsl::WorkspaceSettings settings_;
     std::map<std::string, dsl::Config> configs_;
@@ -3424,6 +3446,18 @@ private:
             toolRefs.insert_or_assign(t.name, std::pair{t, inst});
         }
         if (auto e = checkToolUses(te, tools, toolRefs)) return e;
+        // A job the client would run whose secret it doesn't have fails the
+        // build before the job runs (SANDBOX-007); with --remote, the jobs
+        // of a task with local = true (DIST-006).
+        if (opts_.run_jobs && !inspect_ && !list_ && machine_ && (!remote_ || local)) {
+            for (const auto& job : te.jobs) {
+                for (const auto& cap : job.caps) {
+                    if (!cap.starts_with("secret.")) continue;
+                    SecretValue v = LookUpSecret(*machine_, cap.substr(7));
+                    if (!v.value) return std::format("{}:{}:{}: {}: caps.{}: {}", job.file, job.pos.line, job.pos.col, name, cap, v.error);
+                }
+            }
+        }
         if (opts_.run_jobs) declareJobs(name, def, params, cfg, te, reads, tools, programs, staged, seenSyslibs, seenModules, seenModuleHeaders, taskToolchain,
                                         seenEnv);
         {

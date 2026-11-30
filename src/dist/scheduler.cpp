@@ -263,6 +263,12 @@ Status Scheduler::submit(Build& b, const pb::SubmitJobs& s, Clock::time_point no
         if (d.NixEnvironment.size() > 0) {
             j.nix = text(d.NixEnvironment);
         }
+        // Placed only on workers that offer its capabilities (SANDBOX-005,
+        // SANDBOX-006, SANDBOX-007).
+        for (std::size_t k = 0; k < d.Influences->Caps.size(); ++k) {
+            std::string c = str(d.Influences->Caps[k]);
+            if (c != "network") j.caps.push_back(std::move(c));
+        }
         // A job whose toolchain is the environment's Nix toolchain says so:
         // it is placed by has_nix, not by the toolchains workers offer, and
         // the worker realises it from the environment. Any other job needs
@@ -436,9 +442,12 @@ Scheduler::Registered Scheduler::registerWorker(const pb::RegisterWorker& r, std
         toolchains += std::format("{}{} {} ({})", toolchains.empty() ? "" : ", ", str(r.Toolchains[k]->Kind), str(r.Toolchains[k]->Version),
                                   str(r.Toolchains[k]->Path));
     }
-    log(std::format("worker {} {}: Jolt {}, {}/{}, {} CPUs, toolchains {}", id, known ? "re-registered" : "registered", str(r.JoltVersion),
+    // The names of the capabilities it offers (DIST-002), never a value.
+    std::string caps;
+    for (std::size_t k = 0; k < r.Caps.size(); ++k) caps += (caps.empty() ? ", capabilities " : ", ") + str(r.Caps[k]);
+    log(std::format("worker {} {}: Jolt {}, {}/{}, {} CPUs, toolchains {}{}", id, known ? "re-registered" : "registered", str(r.JoltVersion),
                     r.Platform ? str(r.Platform->Os) : "", r.Platform ? str(r.Platform->Arch) : "", r.LogicalCpus,
-                    toolchains.empty() ? "none" : toolchains));
+                    toolchains.empty() ? "none" : toolchains, caps));
     w.out.push_back(std::move(reply));
     for (auto& [bid, b] : builds_) chooseToolchains(b, now, false);
     refreshEligibility(now);
@@ -682,6 +691,7 @@ void Scheduler::updateReadiness(Build& b, Job& j, Clock::time_point now) {
         probe.arch = j.arch;
         probe.toolchain = j.toolchain;
         probe.nix = j.nix;
+        probe.caps = j.caps;
         probe.cpus = j.cpus;
         probe.memory = j.memory;
         probe.only_on = onlyOn;
@@ -753,6 +763,9 @@ std::set<std::string> Scheduler::eligible(const Build& b, const Job& j) const {
             for (std::size_t k = 0; k < r.Toolchains.size() && !offers; ++k) offers = r.Toolchains[k] && text(r.Toolchains[k]->Identity) == j.toolchain;
             if (!offers) continue;
         }
+        // Every capability it needs, among those the worker offers
+        // (RegisterWorker.caps; SANDBOX-005, SANDBOX-006, SANDBOX-007).
+        if (!offersCaps(r, j.caps)) continue;
         out.insert(id);
     }
     return out;
@@ -904,6 +917,15 @@ void Scheduler::drop(Build& b, const std::string& why, Clock::time_point now) {
     builds_.erase(b.id);
 }
 
+bool Scheduler::offersCaps(const pb::RegisterWorker& r, const std::vector<std::string>& caps) {
+    for (const auto& c : caps) {
+        bool offered = false;
+        for (std::size_t k = 0; k < r.Caps.size() && !offered; ++k) offered = str(r.Caps[k]) == c;
+        if (!offered) return false;
+    }
+    return true;
+}
+
 std::string Scheduler::noWorkerError(const Build& b, const Job& j) const {
     std::string toolchain;
     if (!j.toolchain.empty()) {
@@ -934,8 +956,22 @@ std::string Scheduler::noWorkerError(const Build& b, const Job& j) const {
             nix += std::format(", which only a worker with Nix can prepare, and no registered {}/{} worker has Nix", j.os, j.arch);
         }
     }
-    return std::format("{}: no registered worker could run it within {} s: it needs {}/{}{}{}{}", j.name,
-                       std::chrono::duration_cast<std::chrono::seconds>(config_.no_worker_wait).count(), j.os, j.arch, toolchain, nix, memory);
+    // The capabilities it needs (SANDBOX-005, SANDBOX-006, SANDBOX-007),
+    // and those no registered worker offers.
+    std::string caps;
+    if (!j.caps.empty()) {
+        std::string all, missing;
+        for (const auto& c : j.caps) {
+            all += (all.empty() ? "" : ", ") + std::string("caps.") + c;
+            bool anyOffers = false;
+            for (const auto& [id, w] : workers_) anyOffers = anyOffers || offersCaps(w.reg, {c});
+            if (!anyOffers) missing += (missing.empty() ? "" : ", ") + std::string("caps.") + c;
+        }
+        caps = std::format(" and the capabilities {}", all);
+        if (!missing.empty()) caps += std::format(", and no registered worker offers {}", missing);
+    }
+    return std::format("{}: no registered worker could run it within {} s: it needs {}/{}{}{}{}{}", j.name,
+                       std::chrono::duration_cast<std::chrono::seconds>(config_.no_worker_wait).count(), j.os, j.arch, toolchain, nix, caps, memory);
 }
 
 void Scheduler::assign(Clock::time_point now) {

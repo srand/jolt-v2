@@ -63,6 +63,13 @@ struct SessionOptions {
     // place if unset (ENGINE-005).
     std::optional<int> cpus;
     std::filesystem::path cpu_slots_dir;
+    // The client's machine file (SANDBOX-006): its CPU limit, which cpus
+    // overrides, its devices and its secrets directory (SANDBOX-007);
+    // DefaultMachineFile if unset. Tests give their own, and where device
+    // locks are shared and the KVM device's path (SANDBOX-005).
+    std::optional<std::filesystem::path> machine_file;
+    std::filesystem::path device_locks_dir;
+    std::optional<std::filesystem::path> kvm_device;
     // jolt build -j <n>: the build's jobs that execute commands on the
     // client's machine together take at most n CPUs, on top of the CPU
     // limit (ENGINE-005); only the CPU limit if unset. At least 1.

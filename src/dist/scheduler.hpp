@@ -135,6 +135,10 @@ private:
         std::string os, arch;
         std::string toolchain;    // the identity it needs, empty for any
         std::string nix;          // the identity of the Nix environment it needs, empty for none (DIST-005)
+        // The capabilities it needs a worker to offer: all of its own but
+        // network, which every worker has (SANDBOX-005, SANDBOX-006,
+        // SANDBOX-007).
+        std::vector<std::string> caps;
         int cpus = 1;
         std::int64_t memory = 0;
         std::vector<std::shared_ptr<const MerkleTree>> trees;
@@ -227,6 +231,9 @@ private:
     void setWorkerCapacity(const Worker& w);
     void assign(Clock::time_point now);
     std::string noWorkerError(const Build& b, const Job& j) const;
+    // Whether a worker offers every one of the capabilities (SANDBOX-005,
+    // SANDBOX-006, SANDBOX-007).
+    static bool offersCaps(const pb::RegisterWorker& r, const std::vector<std::string>& caps);
 };
 
 }  // namespace jolt::dist
