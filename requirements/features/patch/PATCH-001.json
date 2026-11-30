@@ -1,0 +1,39 @@
+{
+  "id": "PATCH-001",
+  "title": "Apply a list of patches to a copy of a directory with rule.patch",
+  "type": "functional",
+  "priority": "medium",
+  "status": "draft",
+  "intent": "Recipe authors fix or adapt third-party sources, such as an archive unpacked with rule.http.get, with patch files kept in the workspace, the same way on every machine and without a patch program installed.",
+  "preconditions": [],
+  "rules": [
+    "rule.patch is a builtin rule shipped with Jolt, like rule.http.get (DOWNLOAD-001), in the family patch (DSL-008). It declares its params by their short names, so that a task sets each one in task scope as patch.<name> (patch.patches): dir (path, no default), the directory to patch, a directory of the workspace or of a dependency's artifact (for example zlib_src.download.dir, DSL-009, DOWNLOAD-001); patches (list<path>, no default), the patch files, applied in the order listed; and strip (int, default 1), the number of leading path parts dropped from each file name in a patch, as patch -p does.",
+    "It declares one job of the primitive job kind patch (DSL-008). Jolt itself performs the job, without a host program: it copies dir into the job's output tree/ (DSL-008), with its files, symbolic links (CACHE-004), empty directories (CACHE-005) and executable flags, and applies each patch to that copy in order. dir itself is never changed. The rule exports the named artifact patched (DSL-009), produced by the patch job: patched { dir = tree/ }.",
+    "A patch file is a unified diff, as diff -u and git diff write it, holding the changes of one or more files. Besides changes to a file's lines, git diff's headers for a new file, a deleted file, a rename (with or without changes) and a change of the executable flag are applied. A git binary patch, or anything else that isn't a unified diff, fails the job with an error naming the job, the patch file and its line.",
+    "Each hunk applies where its context and removed lines match the file exactly. If they don't match at the hunk's stated line, the hunk applies at the nearest line where they do (an offset), and the job prints a note naming the patch file, the file, the hunk and the offset. Context lines never partly match (no fuzz): a hunk that matches nowhere fails the job with an error naming the job, the patch file, the file it patches and the hunk's line in the patch file, and nothing of the task's tree is published.",
+    "A file name in a patch that, after strip, is absolute, has a .. part, or leads through a symbolic link outside tree/, a change to a file that doesn't exist, a new file that already exists, and a rename onto a file that exists fail the job with an error naming the job, the patch file and the file name.",
+    "Each of these is an evaluation error naming the task, the param and its location: dir or patches not set (DSL-004); patches empty; a negative strip; a patch file that doesn't exist.",
+    "The fingerprint of a patch job covers the content of every patch file and its order, strip, and the files of dir, identified as any job input (IDENT-001): changing a patch, reordering patches or changing a file of dir patches again; nothing else does."
+  ],
+  "invariants": [],
+  "scenarios": [
+    "PATCH-001-S01",
+    "PATCH-001-S02",
+    "PATCH-001-S03",
+    "PATCH-001-S04",
+    "PATCH-001-S05",
+    "PATCH-001-S06",
+    "PATCH-001-S07",
+    "PATCH-001-S08"
+  ],
+  "contracts": [],
+  "decisions": [],
+  "verification": {
+    "required": [
+      "acceptance",
+      "unit",
+      "security"
+    ]
+  },
+  "open_questions": []
+}
