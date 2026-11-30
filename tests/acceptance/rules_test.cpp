@@ -23,8 +23,18 @@ const char* protobufRule = R"(rule protobuf {
       run     = ["${protoc}", "--cpp_out=${out}", p]
     }
   }
-  provides cc.sources += outputs(".pb.cc")
-  provides cc.headers += outputs(".pb.h")
+  provides sources += outputs(".pb.cc")
+  provides headers += outputs(".pb.h")
+}
+rule protobuf.count {
+  param sources: list<path> = []
+  param headers: list<path> = []
+  param tag: string = ""
+  job {
+    inputs  = sources + headers
+    outputs = ["count.txt"]
+    run     = ["count"] + sources + headers
+  }
 }
 )";
 
@@ -137,8 +147,8 @@ TEST_F(RulesTest, DSL008_ToolIsADependencyForTheExecutionPlatform) {
     EXPECT_EQ(api->deps, (std::vector<std::string>{"protoc@linux-amd64-gcc"}));
 }
 
-TEST_F(RulesTest, DSL008_S02_ProvidedOutputsFeedTheNextRule) {
-    write("api/jolt.build", "task api {\n  use rule.protobuf\n  use rule.cc.library\n  protobuf.protos = glob(\"proto/*.proto\")\n}\n");
+TEST_F(RulesTest, DSL008_S02_ProvidedOutputsFeedALaterRuleThroughAResult) {
+    write("api/jolt.build", "task api {\n  pb = use rule.protobuf { protos = glob(\"proto/*.proto\") }\n  use rule.cc.library { sources = pb.sources }\n}\n");
     auto r = run({"api"});
     ASSERT_EQ(r.exit_code, 0) << errors(r);
     auto* api = instance(r, "api@linux-amd64-gcc");
@@ -286,7 +296,7 @@ const char* demoRule = R"(rule demo.gen {
 }
 )";
 
-const char* ppRule = R"(rule pp.gen {
+const char* ppRule = R"(rule gen.pp {
   param n: string
   job {
     outputs = ["n.txt"]
@@ -333,7 +343,7 @@ TEST_F(RulesTest, DSL008_AWorkspaceRuleWithABuiltinRulesNameIsDefinedTwice) {
 
 TEST_F(RulesTest, DSL008_S19_AValueAddressedByAnotherFamilyThanTheRulesIsUndeclared) {
     write("build/rules/demo.rules", ppRule);
-    write("t/jolt.build", "task t {\n  use rule.pp.gen\n  demo.n = \"x\"\n}\n");
+    write("t/jolt.build", "task t {\n  use rule.gen.pp\n  demo.n = \"x\"\n}\n");
     auto r = run({"t"});
     EXPECT_EQ(r.exit_code, 1);
     EXPECT_NE(errors(r).find("t/jolt.build:3:"), std::string::npos) << errors(r);
@@ -383,10 +393,7 @@ TEST_F(RulesTest, DSL008_S23_PlusEqualsWithInheritNoneAppendsToTheParamsDefault)
 TEST_F(RulesTest, DSL008_InheritFiltersProvidedValues) {
     write("api/jolt.build", R"(task api {
   use rule.protobuf { protos = glob("proto/*.proto") }
-  use rule.cc.library {
-    inherit [defines]
-    sources += []
-  }
+  use rule.protobuf.count { inherit [tag] }
 }
 )");
     auto r = run({"api"});
@@ -725,6 +732,253 @@ TEST_F(RulesTest, DSL008_S47_TwoInheritStatementsInOneUseBlockAreAnError) {
     std::string e = errors(r);
     EXPECT_NE(e.find("t/jolt.build:4:"), std::string::npos) << e;
     EXPECT_NE(e.find("t/jolt.build:3"), std::string::npos) << e;
+}
+
+// ---- results (DSL-008)
+
+namespace {
+
+// The run arguments of the jobs of a rule in an instance, one string per job.
+std::vector<std::string> ruleArgs(const SessionResult& r, const std::string& inst, const std::string& rule) {
+    std::vector<std::string> out;
+    for (const auto& i : r.instances) {
+        if (i.name != inst) continue;
+        for (const auto& j : i.jobs) {
+            if (j.rule != rule) continue;
+            std::string s;
+            for (const auto& a : j.run) s += (s.empty() ? "" : " ") + a.String();
+            out.push_back(s);
+        }
+    }
+    return out;
+}
+
+// A generator that provides sources, headers, incpaths and docs, and a
+// library that declares the first three, as rule.cxx.library does. The
+// scenarios' rule pp.gen is gen.pp here: a result named like the family of
+// a rule the task uses is an error (DSL-008 rule 19, S35).
+const char* ppRules = R"(rule gen.pp {
+  job {
+    outputs = ["gen/", "gen/a.cc", "gen/a.h", "a.txt"]
+    run     = ["pp"]
+  }
+  provides sources += outputs(".cc")
+  provides headers += outputs(".h")
+  provides incpaths += outputs("gen/")
+  provides docs += outputs(".txt")
+}
+rule gen.docs {
+  job {
+    outputs = ["a.txt"]
+    run     = ["pp"]
+  }
+  provides docs += outputs(".txt")
+}
+rule cc.archive {
+  param sources: list<path>
+  param headers: list<path> = []
+  param incpaths: list<path> = []
+  job {
+    inputs  = sources + headers
+    outputs = ["lib.a"]
+    run     = ["ar"] + sources + headers + incpaths
+  }
+}
+)";
+
+}  // namespace
+
+TEST_F(RulesTest, DSL008_S24_AnAssignedUsesProvidesAreFieldsOfItsResultOnly) {
+    write("api/jolt.build", R"(task api {
+  pb = use rule.protobuf { protos = glob("proto/*.proto") }
+  use rule.protobuf.count
+  use rule.protobuf.count {
+    sources = pb.sources
+    headers = pb.headers
+  }
+}
+)");
+    auto r = run({"api"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    auto counts = ruleArgs(r, "api@linux-amd64-gcc", "protobuf.count");
+    ASSERT_EQ(counts.size(), 2u);
+    // Task scope doesn't change: the unassigned count receives sources [].
+    EXPECT_EQ(counts[0], "\"count\"");
+    EXPECT_EQ(counts[1], "\"count\" \"${path:a.pb.cc}\" \"${path:b.pb.cc}\" \"${path:a.pb.h}\" \"${path:b.pb.h}\"");
+    auto* api = instance(r, "api@linux-amd64-gcc");
+    ASSERT_TRUE(api);
+    ASSERT_EQ(api->jobs.size(), 4u);
+    ASSERT_EQ(api->jobs[3].inputs.size(), 4u);
+    EXPECT_EQ(api->jobs[3].inputs[0].String(), "out:api@linux-amd64-gcc/protobuf#0/a.pb.cc");
+    EXPECT_EQ(api->jobs[3].inputs[3].String(), "out:api@linux-amd64-gcc/protobuf#1/b.pb.h");
+}
+
+TEST_F(RulesTest, DSL008_S25_AnUnassignedUseProvidesIntoItsOwnFamily) {
+    write("api/jolt.build", "task api {\n  use rule.protobuf { protos = glob(\"proto/*.proto\") }\n  use rule.protobuf.count\n}\n");
+    auto r = run({"api"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    auto counts = ruleArgs(r, "api@linux-amd64-gcc", "protobuf.count");
+    ASSERT_EQ(counts.size(), 1u);
+    // Into protobuf.sources and protobuf.headers, both declared by the count.
+    EXPECT_EQ(counts[0], "\"count\" \"${path:a.pb.cc}\" \"${path:b.pb.cc}\" \"${path:a.pb.h}\" \"${path:b.pb.h}\"");
+}
+
+TEST_F(RulesTest, DSL008_S26_ProvidingIntoAnotherFamilyIsAnError) {
+    std::string rule = protobufRule;
+    rule.replace(rule.find("provides sources"), 16, "provides cxx.sources");
+    write("build/rules/protobuf.rules", rule);
+    write("api/jolt.build", "task api {\n  use rule.protobuf { protos = glob(\"proto/*.proto\") }\n}\n");
+    auto r = run({"api"});
+    EXPECT_EQ(r.exit_code, 1);
+    std::string e = errors(r);
+    for (const char* s : {"build/rules/protobuf.rules:11:", "\"protobuf\"", "\"cxx.sources\""}) EXPECT_NE(e.find(s), std::string::npos) << s << "\n" << e;
+}
+
+TEST_F(RulesTest, DSL008_S27_ReadingAFieldTheResultDoesntHaveIsAnError) {
+    write("api/jolt.build", "task api {\n  pb = use rule.protobuf { protos = glob(\"proto/*.proto\") }\n\n  use rule.cc.library { sources = pb.srcs }\n}\n");
+    auto r = run({"api"});
+    EXPECT_EQ(r.exit_code, 1);
+    std::string e = errors(r);
+    for (const char* s : {"api/jolt.build:4:", "\"srcs\"", "sources", "headers"}) EXPECT_NE(e.find(s), std::string::npos) << s << "\n" << e;
+}
+
+TEST_F(RulesTest, DSL008_S28_ReadingAResultBeforeItsUseLineIsAnError) {
+    write("api/jolt.build", "task api {\n  use rule.cc.library { sources = pb.sources }\n  pb = use rule.protobuf { protos = glob(\"proto/*.proto\") }\n}\n");
+    auto r = run({"api"});
+    EXPECT_EQ(r.exit_code, 1);
+    std::string e = errors(r);
+    for (const char* s : {"api/jolt.build:2:", "\"pb\""}) EXPECT_NE(e.find(s), std::string::npos) << s << "\n" << e;
+}
+
+TEST_F(RulesTest, DSL008_S29_AResultNamedLikeADependencyIsAnError) {
+    write("pb/jolt.build", "task pb {\n  use rule.cc.tidy\n}\n");
+    write("api/jolt.build", "task api {\n  requires = [pb]\n\n  pb = use rule.protobuf { protos = glob(\"proto/*.proto\") }\n}\n");
+    auto r = run({"api"});
+    EXPECT_EQ(r.exit_code, 1);
+    std::string e = errors(r);
+    for (const char* s : {"api/jolt.build:4:", "result \"pb\"", "dependency \"pb\""}) EXPECT_NE(e.find(s), std::string::npos) << s << "\n" << e;
+}
+
+// A dependency whose first part is a result's symbol (DSL-008, DSL-009).
+TEST_F(RulesTest, DSL008_AResultNamedLikeADependencysFirstPartIsAnError) {
+    write("pb/jolt.build", "task pb.gen {\n  use rule.cc.tidy\n}\n");
+    write("api/jolt.build", "task api {\n  requires = [pb.gen]\n  pb = use rule.protobuf { protos = glob(\"proto/*.proto\") }\n}\n");
+    auto r = run({"api"});
+    EXPECT_EQ(r.exit_code, 1);
+    std::string e = errors(r);
+    for (const char* s : {"api/jolt.build:3:", "result \"pb\"", "dependency \"pb.gen\""}) EXPECT_NE(e.find(s), std::string::npos) << s << "\n" << e;
+}
+
+TEST_F(RulesTest, DSL008_S30_TheSameRuleUsedTwiceUnassignedSeesTheFirstUsesProvides) {
+    write("build/rules/step.rules", R"(rule demo.step {
+  param names: list<string> = []
+  job {
+    outputs = ["step.txt"]
+    run     = ["step"] + names
+  }
+  provides names += ["step"]
+}
+)");
+    write("t/jolt.build", "task t {\n  use rule.demo.step\n  use rule.demo.step\n}\n");
+    auto r = run({"t"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    EXPECT_EQ(ruleArgs(r, "t@linux-amd64-gcc", "demo.step"), (std::vector<std::string>{"\"step\"", "\"step\" \"step\""}));
+}
+
+TEST_F(RulesTest, DSL008_S34_AResultNamedLikeATaskParamIsAnError) {
+    write("api/jolt.build", "task api {\n  param pb: bool = false\n\n  pb = use rule.protobuf { protos = glob(\"proto/*.proto\") }\n}\n");
+    auto r = run({"api"});
+    EXPECT_EQ(r.exit_code, 1);
+    std::string e = errors(r);
+    for (const char* s : {"api/jolt.build:4:", "result \"pb\"", "param \"pb\""}) EXPECT_NE(e.find(s), std::string::npos) << s << "\n" << e;
+}
+
+// The stand-in family cc plays cxx.
+TEST_F(RulesTest, DSL008_S35_AResultNamedLikeTheFamilyOfAUsedRuleIsAnError) {
+    write("api/jolt.build", "task api {\n  use rule.cc.library { sources = [] }\n\n  cc = use rule.protobuf { protos = glob(\"proto/*.proto\") }\n}\n");
+    auto r = run({"api"});
+    EXPECT_EQ(r.exit_code, 1);
+    std::string e = errors(r);
+    for (const char* s : {"api/jolt.build:4:", "result \"cc\"", "family \"cc\""}) EXPECT_NE(e.find(s), std::string::npos) << s << "\n" << e;
+}
+
+TEST_F(RulesTest, DSL008_S36_TwoResultsWithTheSameSymbolAreAnError) {
+    write("api/jolt.build", "task api {\n  # two results\n  pb = use rule.protobuf { protos = [\"proto/a.proto\"] }\n  pb = use rule.protobuf { protos = [\"proto/b.proto\"] }\n}\n");
+    auto r = run({"api"});
+    EXPECT_EQ(r.exit_code, 1);
+    std::string e = errors(r);
+    for (const char* s : {"api/jolt.build:4:", "result \"pb\"", "api/jolt.build:3"}) EXPECT_NE(e.find(s), std::string::npos) << s << "\n" << e;
+}
+
+TEST_F(RulesTest, DSL008_S37_ReadingAResultInsideItsOwnUseBlockIsAnError) {
+    write("api/jolt.build", "task api {\n  # its own block\n  pb = use rule.protobuf { protos = pb.sources }\n}\n");
+    auto r = run({"api"});
+    EXPECT_EQ(r.exit_code, 1);
+    std::string e = errors(r);
+    for (const char* s : {"api/jolt.build:3:", "\"pb\""}) EXPECT_NE(e.find(s), std::string::npos) << s << "\n" << e;
+}
+
+TEST_F(RulesTest, DSL008_S43_UseResultInAUseBlockAppendsTheResultsMatchingFields) {
+    write("build/rules/pp.rules", ppRules);
+    write("t/jolt.build", "task t {\n  pp = use rule.gen.pp\n  use rule.cc.archive {\n    use pp\n    sources += [\"main.cpp\"]\n  }\n}\n");
+    auto r = run({"t"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    EXPECT_EQ(ruleArgs(r, "t@linux-amd64-gcc", "cc.archive"),
+              (std::vector<std::string>{"\"ar\" \"${path:gen/a.cc}\" \"${path:t/main.cpp}\" \"${path:gen/a.h}\" \"${path:gen/}\""}));
+    auto* t = instance(r, "t@linux-amd64-gcc");
+    ASSERT_TRUE(t);
+    ASSERT_EQ(t->jobs.size(), 2u);
+    ASSERT_EQ(t->jobs[1].inputs.size(), 3u);
+    EXPECT_EQ(t->jobs[1].inputs[0].String(), "out:t@linux-amd64-gcc/gen.pp#0/gen/a.cc");
+    EXPECT_EQ(t->jobs[1].inputs[2].String(), "out:t@linux-amd64-gcc/gen.pp#0/gen/a.h");
+}
+
+// use <result> comes after what the block inherits, and two of them both
+// contribute, in the block's order (DSL-008).
+TEST_F(RulesTest, DSL008_UseResultAppendsAfterTheInheritedValueAndTwoResultsBothContribute) {
+    write("build/rules/pp.rules", ppRules);
+    write("t/jolt.build", "task t {\n  cc.sources = [\"x.cpp\"]\n  pp = use rule.gen.pp\n  qq = use rule.gen.pp\n"
+                          "  use rule.cc.archive {\n    use qq\n    use pp\n  }\n}\n");
+    auto r = run({"t"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    auto* t = instance(r, "t@linux-amd64-gcc");
+    ASSERT_TRUE(t);
+    ASSERT_EQ(t->jobs.size(), 3u);
+    std::vector<std::string> in;
+    for (const auto& v : t->jobs[2].inputs) in.push_back(v.String());
+    ASSERT_GE(in.size(), 3u);
+    EXPECT_EQ(in[0], "path:t/x.cpp");
+    EXPECT_EQ(in[1], "out:t@linux-amd64-gcc/gen.pp#1/gen/a.cc");
+    EXPECT_EQ(in[2], "out:t@linux-amd64-gcc/gen.pp#0/gen/a.cc");
+}
+
+TEST_F(RulesTest, DSL008_S44_FieldsTheReceivingRuleDoesntDeclareAreSkipped) {
+    write("build/rules/pp.rules", ppRules);
+    write("t/jolt.build", "task t {\n  pp = use rule.gen.pp\n  use rule.cc.archive { use pp }\n}\n");
+    auto r = run({"t"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    auto a = ruleArgs(r, "t@linux-amd64-gcc", "cc.archive");
+    ASSERT_EQ(a.size(), 1u);
+    EXPECT_EQ(a[0].find("a.txt"), std::string::npos) << a[0];
+    EXPECT_NE(a[0].find("gen/a.h"), std::string::npos) << a[0];
+}
+
+TEST_F(RulesTest, DSL008_S45_UseResultWithNoMatchingFieldIsAnError) {
+    write("build/rules/pp.rules", ppRules);
+    write("t/jolt.build", "task t {\n  pp = use rule.gen.docs\n\n  use rule.cc.archive { use pp }\n}\n");
+    auto r = run({"t"});
+    EXPECT_EQ(r.exit_code, 1);
+    std::string e = errors(r);
+    for (const char* s : {"t/jolt.build:4:", "\"pp\"", "rule.cc.archive", "docs"}) EXPECT_NE(e.find(s), std::string::npos) << s << "\n" << e;
+}
+
+TEST_F(RulesTest, DSL008_UseOfANameThatIsntAResultInAUseBlockIsAnError) {
+    write("build/rules/pp.rules", ppRules);
+    write("t/jolt.build", "task t {\n  use rule.cc.archive {\n    use qq\n  }\n}\n");
+    auto r = run({"t"});
+    EXPECT_EQ(r.exit_code, 1);
+    std::string e = errors(r);
+    for (const char* s : {"t/jolt.build:3:", "\"qq\""}) EXPECT_NE(e.find(s), std::string::npos) << s << "\n" << e;
 }
 
 TEST_F(RulesTest, DSL015_HostProgramsAreUsedByName) {

@@ -256,6 +256,46 @@ TEST_F(ArtifactsTest, DSL009_S11_ADependencyNamedLikeAParamOfTheTasksRulesIsAnEr
     for (const char* s : {"dependency \"cmake.srcdir\"", "param \"cmake.srcdir\" of rule.cmake", "zlib/jolt.build:3:"}) EXPECT_NE(e.find(s), std::string::npos) << s << "\n" << e;
 }
 
+namespace {
+
+// A generator that provides the directory of what it generates (DSL-008).
+const char* genProtoRule = R"(rule gen.proto {
+  param protos: list<path>
+  use host.sh
+  job {
+    inputs  = protos
+    outputs = ["gen/"]
+    run     = ["${host.sh}", "-c", "mkdir ${out}/gen"]
+  }
+  provides incpaths += outputs("gen/")
+}
+)";
+
+}  // namespace
+
+TEST_F(ArtifactsTest, DSL009_S12_AnExportBlockReadsAResult) {
+    write("build/rules/gen.rules", genProtoRule);
+    write("proto/a.proto", "");
+    write("proto/jolt.build", "task proto {\n  p = use rule.gen.proto { protos = [\"a.proto\"] }\n  use rule.library\n  export headers { incpaths += p.incpaths }\n}\n");
+    write("app/jolt.build", "task app {\n  use rule.executable\n  requires = [proto]\n}\n");
+    auto r = run({"app"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    std::string a = firstJobArgs(r, "app@linux-amd64-gcc");
+    // The generated directory, by its path in its job's output directory;
+    // proto's own directory would be proto/gen/.
+    EXPECT_NE(a.find("\"${path:gen/}\""), std::string::npos) << a;
+}
+
+TEST_F(ArtifactsTest, DSL009_S13_AnExportBlockReadingAResultOfALaterUseLineIsAnError) {
+    write("build/rules/gen.rules", genProtoRule);
+    write("proto/a.proto", "");
+    write("proto/jolt.build", "task proto {\n  use rule.library\n  p = use rule.gen.proto { protos = [\"a.proto\"] }\n  export headers { incpaths += p.incpaths }\n}\n");
+    auto r = run({"proto"});
+    EXPECT_NE(r.exit_code, 0);
+    std::string e = errors(r);
+    for (const char* s : {"proto/jolt.build:4:", "result \"p\"", "export block", "proto/jolt.build:3"}) EXPECT_NE(e.find(s), std::string::npos) << s << "\n" << e;
+}
+
 TEST_F(ArtifactsTest, DSL009_ATaskRequiredTwiceCantBeReadByName) {
     write("build/rules/tree.rules", treeRule);
     write("two/jolt.build", "task two {\n  param v: bool = false\n  use rule.library\n  export headers { incpaths = [\"include\"] }\n}\n");

@@ -187,19 +187,18 @@ TEST_F(PerFileTest, DSL012_S06_OnlyPerFileParamsCanBeSetPerFile) {
     EXPECT_NE(errors(r).find("\"extra.linkflags\" can't vary per file"), std::string::npos) << errors(r);
 }
 
-TEST_F(PerFileTest, DSL012_S07_GeneratedFilesCanBeMatched) {
+TEST_F(PerFileTest, DSL012_S07_GeneratedFilesReceivedThroughAResultCanBeMatched) {
     write("rules/gen.rules", R"(rule gen {
   job {
     outputs = ["a.pb.cc"]
     run     = ["gen"]
   }
-  provides cxx.sources += outputs(".pb.cc")
+  provides sources += outputs(".pb.cc")
 }
 )");
     write("api/jolt.build", R"(task api {
-  use rule.gen
-  use rule.cxx.library
-  cxx.sources = []
+  pb = use rule.gen
+  use rule.cxx.library { sources = pb.sources }
 
   file "*.pb.cc" { cxx.flags += ["-Wno-unused"] }
 }
@@ -208,6 +207,56 @@ TEST_F(PerFileTest, DSL012_S07_GeneratedFilesCanBeMatched) {
     ASSERT_EQ(r.exit_code, 0) << errors(r);
     EXPECT_NE(compileArgs(r, "api@linux-amd64-gcc", "a.pb.cc").find("\"-Wno-unused\""), std::string::npos)
         << compileArgs(r, "api@linux-amd64-gcc", "a.pb.cc");
+}
+
+// A file block reads a result, as a use block after the result's use line
+// does (DSL-008, DSL-012).
+TEST_F(PerFileTest, DSL012_AFileBlockReadsAResult) {
+    write("rules/gen.rules", R"(rule gen {
+  job {
+    outputs = ["gen/", "gen/a.pb.cc"]
+    run     = ["gen"]
+  }
+  provides sources += outputs(".pb.cc")
+  provides incpaths += outputs("gen/")
+}
+)");
+    write("api/jolt.build", R"(task api {
+  pb = use rule.gen
+  use rule.cxx.library { sources = pb.sources }
+
+  file "gen/*.pb.cc" { cxx.incpaths += pb.incpaths }
+}
+)");
+    auto r = run({"api"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    EXPECT_NE(compileArgs(r, "api@linux-amd64-gcc", "a.pb.cc").find("\"-I${path:gen/}\""), std::string::npos)
+        << compileArgs(r, "api@linux-amd64-gcc", "a.pb.cc");
+}
+
+// A file block whose value a rule needs before the result's use line has
+// run reads the result before its use line (DSL-008).
+TEST_F(PerFileTest, DSL012_AFileBlockReadingAResultForARuleBeforeItsUseLineIsAnError) {
+    write("rules/gen.rules", R"(rule gen {
+  job {
+    outputs = ["gen/"]
+    run     = ["gen"]
+  }
+  provides incpaths += outputs("gen/")
+}
+)");
+    write("api/a.cpp", "");
+    write("api/jolt.build", R"(task api {
+  use rule.cxx.library { sources = ["a.cpp"] }
+  pb = use rule.gen
+
+  file "a.cpp" { cxx.incpaths += pb.incpaths }
+}
+)");
+    auto r = run({"api"});
+    EXPECT_EQ(r.exit_code, 1);
+    EXPECT_NE(errors(r).find("api/jolt.build:5:"), std::string::npos) << errors(r);
+    EXPECT_NE(errors(r).find("\"pb\""), std::string::npos) << errors(r);
 }
 
 TEST_F(PerFileTest, DSL012_S10_AShortNameInAFileBlockIsAnError) {

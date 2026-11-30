@@ -192,6 +192,13 @@ namespace {
 // One assignment to a task value: name = value or name += value, written in
 // file at pos. Values keep their file, so that a string becomes a path
 // relative to the file it was written in.
+// A file block's value that reads a result (DSL-008): read when a rule
+// needs it, with the results whose use lines have run.
+struct LaterValue {
+    const Expr* expr;
+    Scope scope;
+};
+
 struct Piece {
     std::string op;
     Value value;
@@ -199,6 +206,7 @@ struct Piece {
     Pos pos;
     bool typed = false;  // already of the parameter's type, as values that provides adds
     ValueOrigin from{};  // for jolt inspect only (ENGINE-009)
+    std::shared_ptr<const LaterValue> later{};  // value isn't read yet
 };
 
 struct TaskValue {
@@ -238,6 +246,17 @@ public:
         auto declared = DeclaredParams(t_);
         if (auto* e = std::get_if<Error>(&declared)) throw Fail{*e};
         holds(t_.guards);  // its reads are the task instance's (DSL-013)
+        // The symbols of its results, which its file blocks read when a rule
+        // needs their values (DSL-008).
+        for (const auto& part : PartsOf(t_)) {
+            std::function<void(const Stmt&)> scan = [&](const Stmt& st) {
+                if (st.kind == Stmt::Kind::use && !st.result.empty()) resultNames_.insert(st.result);
+                for (const auto& c : st.cases) {
+                    for (const auto& inner : c.body.stmts) scan(inner);
+                }
+            };
+            for (const Stmt* st : part.stmts) scan(*st);
+        }
         // Each part of its body, in the file it is written in, with the names
         // it sees: ${name} and its class's params for a generated task (DSL-010),
         // if the cases of switches it is in apply (DSL-013).
@@ -261,6 +280,7 @@ public:
         }
         file_ = t_.file;
         componentFiles_ = false;
+        resultSymbols(std::get<std::vector<ParamDecl>>(declared));
         shadowedDependencies(std::get<std::vector<ParamDecl>>(declared));
         // Preset values first, then the task's own (DSL-020). They aren't the
         // task's own assignments, so a value no rule declares is ignored.
@@ -354,6 +374,15 @@ private:
     const Config* config_;
     std::map<std::string, TaskValue> values_;
     std::vector<Use> uses_;
+    // The task's results (DSL-008): the use line of each symbol, and the
+    // value of each whose use line has run, a map of the names its rule
+    // provides to what its provides lines give them.
+    std::map<std::string, const Use*> resultUses_;
+    std::map<std::string, Value> results_;
+    std::set<std::string> resultNames_;  // the symbols, before the use lines are collected
+    // What the provides lines of the rule running now give each name, in
+    // the order the names are first provided, when its use is assigned.
+    std::vector<std::pair<std::string, TaskValue>> provided_;
     std::vector<ExportRef> exports_;    // the task's export blocks
     std::set<const Stmt*> applied_;     // those applied after the rule export that defines their artifact
     std::string file_;                  // of the part of the task's body being collected
@@ -386,7 +415,13 @@ private:
     struct ParamSource {
         std::vector<Piece> inherited;       // the task-scope pieces its use block inherited
         std::vector<Piece> preset;          // the values of its use block's presets (DSL-020)
-        std::vector<const Stmt*> block;     // its use block's assignments to it
+        // Its use block's assignments to it, and the values use <result>
+        // lines add to it (stmt null), in the block's order (DSL-008).
+        struct BlockEntry {
+            const Stmt* stmt;
+            Piece piece{};
+        };
+        std::vector<BlockEntry> block;
         std::set<std::string> reads;        // the task-scope names their right sides read
         std::optional<Value> fallback;      // its default, when += in the block appends to it
         bool defaulted = false;             // it has its default: the block set nothing for the whole task
@@ -490,7 +525,11 @@ private:
         case Stmt::Kind::inherit:
             fail(file_, s.pos, "\"inherit\" belongs in a use block, as use rule.cxx.library { inherit none }");
         case Stmt::Kind::use:
-            if (!s.result.empty()) fail(file_, s.pos, std::format("\"{} = use ...\" is not supported yet", s.result));
+            // Only a use of a rule has a result (DSL-008).
+            if (!s.result.empty() && (s.target.size() < 2 || s.target[0] != "rule")) {
+                fail(file_, s.pos, std::format("only a use of a rule has a result, as {} = use rule.protobuf, not {} = use {}", s.result, s.result,
+                                               joined(s.target)));
+            }
             if (auto preset = UsedPreset(s)) {
                 std::vector<std::string> chain;
                 applyPreset(*preset, file_, s.pos, chain, presetPieces_);
@@ -603,6 +642,16 @@ private:
                      std::format("\"{}\" is a short name, and a file block sets a param by its task-scope address <family>.<name>, as cxx.{}",
                                  st.target[0], st.target[0]));
             }
+            // A value that reads a result is read when a rule needs it (DSL-008).
+            std::vector<std::pair<std::string, Pos>> names;
+            wholeDottedNames(*st.value, names);
+            bool later = false;
+            for (const auto& [d, pos] : names) later = later || (resultNames_.contains(d.substr(0, d.find('.'))) && !scope.Find(d.substr(0, d.find('.'))));
+            if (later) {
+                b.assignments.emplace_back(joined(st.target), Piece{st.op, Value(), file_, st.value->pos, false, originAt(partOrigin_, file_, st.pos),
+                                                                    std::make_shared<const LaterValue>(LaterValue{st.value.get(), scope})});
+                continue;
+            }
             b.assignments.emplace_back(joined(st.target),
                                        Piece{st.op, eval(*st.value, scope, file_), file_, st.value->pos, false, originAt(partOrigin_, file_, st.pos)});
         }
@@ -681,7 +730,12 @@ private:
             fresh.pieces.insert(fresh.pieces.end(), ps.preset.begin(), ps.preset.end());
             if (ps.fallback) fresh.pieces.insert(fresh.pieces.begin(), Piece{"=", *ps.fallback, def_->file, {}, /*typed=*/true, byDefault});
             earlier_ = &earlier;
-            for (const Stmt* st : ps.block) {
+            for (const auto& entry : ps.block) {
+                if (!entry.stmt) {
+                    fresh.pieces.push_back(entry.piece);
+                    continue;
+                }
+                const Stmt* st = entry.stmt;
                 Scope rs = readScope(*st->value, *use_, name, type, &src);
                 // An unset address that no file block sets for src gives no value.
                 if (std::string a = addressRead(*st->value, use_->scope); !a.empty() && !rs.Find(a)) continue;
@@ -705,7 +759,7 @@ private:
             if (!matches(b.pattern, src) || ps.reads.contains(address)) continue;
             for (const auto& [n, piece] : b.assignments) {
                 if (n != address) continue;
-                tv.pieces.push_back(piece);
+                tv.pieces.push_back(read(piece));
                 any = true;
             }
         }
@@ -834,6 +888,160 @@ private:
         }
     }
 
+    // ---- results (DSL-008)
+
+    // Each result's symbol can't be a name the task body reads (a param of
+    // the task, a value of its class, deps, exports or config), the family
+    // of a rule the task uses, a direct dependency's name or its first part,
+    // or another result's symbol: an error naming both and the use line.
+    void resultSymbols(const std::vector<ParamDecl>& own) {
+        for (const auto& u : uses_) {
+            const std::string& sym = u.stmt->result;
+            if (sym.empty()) continue;
+            auto clash = [&](const std::string& what) {
+                fail(u.file, u.stmt->pos, std::format("the result \"{}\" has the name of {}; rename the result", sym, what));
+            };
+            if (auto it = resultUses_.find(sym); it != resultUses_.end()) {
+                clash(std::format("the result on {}:{}", it->second->file, it->second->stmt->pos.line));
+            }
+            resultUses_.emplace(sym, &u);
+            if (sym == "deps" || sym == "exports" || sym == "config") clash(std::format("the name \"{}\"", sym));
+            for (const auto& p : own) {
+                if (p.name == sym) clash(std::format("the param \"{}\" of the task", sym));
+            }
+            if (partNames_.contains(sym)) clash(std::format("the value \"{}\" of its class", sym));
+            for (const auto& other : uses_) {
+                auto def = rules_(other.rule);
+                if (def && def->family == sym) clash(std::format("the family \"{}\" of rule.{}, which the task uses", sym, def->name));
+            }
+            if (const DirectDeps* dd = ctx_.direct) {
+                for (const auto& [name, where] : dd->entries) {
+                    if (name == sym || name.substr(0, name.find('.')) == sym) clash(std::format("the dependency \"{}\"", name));
+                }
+            }
+        }
+    }
+
+    // The names of a result's fields, for errors: "sources" and "headers".
+    static std::string fieldNames(const Value& result) {
+        if (result.entries.empty()) return "none";
+        std::string out;
+        for (std::size_t k = 0; k < result.entries.size(); ++k) {
+            if (k > 0) out += k + 1 == result.entries.size() ? " and " : ", ";
+            out += "\"" + result.entries[k].first + "\"";
+        }
+        return out;
+    }
+
+    // Reading a result whose use line hasn't run is an error naming it, and
+    // reading a field it doesn't have is an error naming the field and the
+    // fields it has, both where it is read (DSL-008). In a task's export
+    // block (exported), the error names the block, which is applied with
+    // the rule that defines its artifact (DSL-009).
+    void resultReads(const Expr& e, const Scope& scope, const std::string& file, const Stmt* exported = nullptr) const {
+        std::vector<std::pair<std::string, Pos>> names;
+        wholeDottedNames(e, names);
+        for (const auto& [d, pos] : names) {
+            const std::string sym = d.substr(0, d.find('.'));
+            auto use = resultUses_.find(sym);
+            if (use == resultUses_.end() || scope.Find(sym)) continue;
+            auto bound = results_.find(sym);
+            if (bound == results_.end()) readBeforeUse(sym, file, pos, exported);
+            if (d.find('.') == std::string::npos) continue;
+            const std::string field = d.substr(sym.size() + 1, d.find('.', sym.size() + 1) - sym.size() - 1);
+            bool has = false;
+            for (const auto& [n, v] : bound->second.entries) has = has || n == field;
+            if (!has) {
+                fail(file, pos, std::format("the result \"{}\" has no field \"{}\"; its fields are {}", sym, field, fieldNames(bound->second)));
+            }
+        }
+    }
+
+    [[noreturn]] void readBeforeUse(const std::string& sym, const std::string& file, Pos pos, const Stmt* exported = nullptr) const {
+        const Use& at = *resultUses_.at(sym);
+        if (exported) {
+            fail(file, pos,
+                 std::format("the export block at {}:{} reads the result \"{}\" before its use line at {}:{}: a task's export block is applied "
+                             "right after the export block of the rule that defines its artifact, and that rule is used before the result's use line",
+                             file, exported->pos.line, sym, at.file, at.stmt->pos.line));
+        }
+        fail(file, pos,
+             std::format("the result \"{}\" is read before its use line at {}:{} has run: a result is read in the use lines after its own", sym,
+                         at.file, at.stmt->pos.line));
+    }
+
+    // A file block's piece with its value read: one that reads a result is
+    // read now, with the results whose use lines have run (DSL-008).
+    Piece read(const Piece& p) {
+        if (!p.later) return p;
+        Piece out = p;
+        out.later = nullptr;
+        resultReads(*p.later->expr, p.later->scope, p.file);
+        Scope rs(&p.later->scope);
+        addResults(*p.later->expr, p.later->scope, rs);
+        out.value = eval(*p.later->expr, rs, p.file);
+        return out;
+    }
+
+    // Binds into the results an expression reads that have run, unless
+    // base names them.
+    void addResults(const Expr& e, const Scope& base, Scope& into) const {
+        if (results_.empty()) return;
+        std::vector<std::pair<std::string, Pos>> names;
+        wholeDottedNames(e, names);
+        for (const auto& [d, pos] : names) {
+            const std::string sym = d.substr(0, d.find('.'));
+            if (base.Find(sym)) continue;
+            if (auto it = results_.find(sym); it != results_.end() && !into.Find(sym)) into.Set(sym, it->second);
+        }
+    }
+
+    // use <result> in the use block of the rule running now: appends each
+    // field of the result that is a param of the rule to that param, as
+    // <field> += <result>.<field> there would (DSL-008).
+    void useResult(const Stmt& s, const Use& u, const RuleDef& def, const std::set<std::string>& params, std::map<std::string, TaskValue>& local) {
+        const std::string sym = s.target.size() == 1 ? s.target[0] : std::string();
+        if (s.target.size() != 1 || !resultUses_.contains(sym)) {
+            fail(u.file, s.pos,
+                 std::format("\"{}\" isn't a result of the task \"{}\": a use block uses presets, capabilities, host programs and results, as "
+                             "use pb after pb = use rule.protobuf",
+                             joined(s.target), t_.name));
+        }
+        auto bound = results_.find(sym);
+        if (bound == results_.end()) readBeforeUse(sym, u.file, s.pos);
+        bool any = false;
+        for (const auto& [field, v] : bound->second.entries) {
+            if (!params.contains(field)) continue;
+            any = true;
+            Piece piece{"+=", v, u.file, s.pos, false, ValueOrigin{"use_block", {}, u.file, s.pos, false}};
+            local[field].pieces.push_back(piece);
+            sources_[field].block.push_back({nullptr, std::move(piece)});
+            blockPos_.try_emplace(field, u.file, s.pos);
+        }
+        if (!any) {
+            fail(u.file, s.pos,
+                 std::format("use {} adds nothing to rule.{}: the rule declares none of the fields of the result \"{}\", which are {}", sym, def.name,
+                             sym, fieldNames(bound->second)));
+        }
+    }
+
+    // A provides line that names a value by a dotted name, in a rule's
+    // body, also in its loops and switches (DSL-008).
+    static const Stmt* dottedProvides(const std::vector<Stmt>& stmts) {
+        for (const auto& s : stmts) {
+            if (s.kind == Stmt::Kind::provides && s.name.find('.') != std::string::npos) return &s;
+            if (s.kind == Stmt::Kind::for_each && s.body) {
+                if (const Stmt* p = dottedProvides(s.body->stmts)) return p;
+            }
+            if (s.kind == Stmt::Kind::switch_) {
+                for (const auto& c : s.cases) {
+                    if (const Stmt* p = dottedProvides(c.body.stmts)) return p;
+                }
+            }
+        }
+        return nullptr;
+    }
+
     // use preset.<name> (DSL-020): the values of the presets it uses, then
     // its own, each evaluated in the preset's file, added to into by
     // task-scope address; chain holds the presets being applied, for cycles.
@@ -925,6 +1133,7 @@ private:
     // don't name it (DSL-008).
     bool taskScopeName(const std::string& d, const Scope& scope) const {
         if (d.find('.') == std::string::npos || d.starts_with("config.") || scope.Find(d) || scope.Find(d.substr(0, d.find('.')))) return false;
+        if (resultUses_.contains(d.substr(0, d.find('.')))) return false;  // a result (DSL-008)
         if (const DirectDeps* dd = ctx_.direct) {
             for (const auto& [task, arts] : dd->artifacts) {
                 if (d == task || d.starts_with(task + ".")) return false;
@@ -1036,6 +1245,7 @@ private:
     Scope readScope(const Expr& rhs, const Use& u, const std::string& receiver, const std::optional<ValueType>& receiving,
                     const Value* src = nullptr) {
         Scope out(&u.scope);
+        addResults(rhs, u.scope, out);
         const std::string whole = dottedName(rhs);
         std::set<std::string> names = taskScopeReads(rhs, u.scope);
         if (std::string a = addressRead(rhs, u.scope); !a.empty()) names.insert(a);
@@ -1051,7 +1261,7 @@ private:
                 for (const auto& b : fileBlocks_) {
                     if (!matches(b.pattern, *src)) continue;
                     for (const auto& [n, piece] : b.assignments) {
-                        if (n == name) tv.pieces.push_back(piece);
+                        if (n == name) tv.pieces.push_back(read(piece));
                     }
                 }
             }
@@ -1126,6 +1336,21 @@ private:
         auto def = rules_(u.rule);
         if (!def) fail(u.file, u.stmt->pos, std::format("there is no rule named \"rule.{}\"", u.rule));
         out_.rules.push_back(def->name);
+        // A rule provides into its own family only, by short names (DSL-008).
+        if (const Stmt* p = dottedProvides(def->stmt->body->stmts)) {
+            const std::string family = p->name.substr(0, p->name.find('.'));
+            if (family == def->family) {
+                fail(def->file, p->pos,
+                     std::format("the rule \"{}\" provides \"{}\": a rule provides by short names, as provides {}", def->name, p->name,
+                                 p->name.substr(p->name.find('.') + 1)));
+            }
+            fail(def->file, p->pos,
+                 std::format("the rule \"{}\" provides \"{}\", a value of another family: a rule provides into its own family, by short names, "
+                             "and a rule of another family receives what it provides through a result, as pb = use rule.{} and sources = pb.sources "
+                             "in its use block",
+                             def->name, p->name, def->name));
+        }
+        provided_.clear();
 
         paramTypes_.clear();
         perFileHere_.clear();
@@ -1211,15 +1436,21 @@ private:
                     grant(s, u.file, run);
                     continue;
                 }
+                // use <result>: its fields that are params of the rule (DSL-008).
+                if (s.kind == Stmt::Kind::use) {
+                    useResult(s, u, *def, params, local);
+                    continue;
+                }
                 if (s.kind != Stmt::Kind::assign) {
-                    fail(u.file, s.pos, "a use block holds only assignments and use preset, use caps and use host lines, as defines += [\"X\"]");
+                    fail(u.file, s.pos, "a use block holds only assignments and use preset, use caps, use host and use <result> lines, as defines += [\"X\"]");
                 }
                 std::string name = useBlockName(s, u, *def, params);
-                // Its right side reads the task body, task-scope values
-                // of any family included (DSL-008).
+                // Its right side reads the task body: results, and
+                // task-scope values of any family (DSL-008).
+                resultReads(*s.value, u.scope, u.file);
                 undeclaredReads(*s.value, u);
                 auto& src = sources_[name];
-                src.block.push_back(&s);
+                src.block.push_back({&s});
                 for (const auto& n : taskScopeReads(*s.value, u.scope)) src.reads.insert(n);
                 // Also an address a rule declares and the task doesn't set,
                 // read inside an expression, which a file block may set for
@@ -1315,6 +1546,13 @@ private:
         scope.Set("deps", deps_);
         scope.Set("exports", exportsValue());
         ruleBody(def->stmt->body->stmts, scope, run);
+        // An assigned use's provides are the fields of its result (DSL-008).
+        if (!u.stmt->result.empty()) {
+            std::vector<std::pair<std::string, Value>> fields;
+            for (const auto& [n, tv] : provided_) fields.emplace_back(n, combineAs(n, tv, std::nullopt));
+            results_[u.stmt->result] = Value::Map(std::move(fields));
+            provided_.clear();
+        }
         // Every job the rule declares gets its capabilities, sorted, also
         // those declared before its use caps line (SANDBOX-004).
         std::sort(run.caps.begin(), run.caps.end());
@@ -1469,7 +1707,10 @@ private:
             case Stmt::Kind::inherit:
                 fail(file, s.pos, "\"inherit\" belongs in a use block of a task");
             case Stmt::Kind::use: {
-                if (!s.result.empty()) fail(file, s.pos, std::format("\"{} = use ...\" is not supported yet", s.result));
+                if (!s.result.empty()) {
+                    fail(file, s.pos, std::format("a result belongs to a use of a rule in a task, as {} = use rule.protobuf; a rule doesn't use rules",
+                                                  s.result));
+                }
                 if (UsesCapability(s)) {
                     capability(s, file, run);
                     break;
@@ -1636,7 +1877,12 @@ private:
                 if (auto* err = std::get_if<EvalError>(&r)) throw Fail{*err};
                 v = std::get<Value>(r);
             } else {
-                v = eval(*f.value, scope, file);
+                // A task's export block reads the results whose use lines
+                // ran before it is applied (DSL-009, DSL-008).
+                resultReads(*f.value, scope, file, &s);
+                Scope rs(&scope);
+                addResults(*f.value, scope, rs);
+                v = eval(*f.value, rs, file);
             }
             if (std::string param = dottedName(*f.value); !from_task && !param.empty()) {
                 // A field set from a rule's param has the param's type.
@@ -2030,13 +2276,20 @@ private:
         return c;
     }
 
-    // provides <name> += <list> (DSL-008): a short name is the task-scope
-    // value <family>.<name> of the rule's own family.
+    // provides <name> += <list> (DSL-008): the field <name> of the result
+    // of an assigned use, or else the task-scope value <family>.<name> of
+    // the rule's own family, for the use lines after this one.
     void provides(const Stmt& s, const Scope& scope, RuleRun& run) {
         auto r = Evaluate(*s.value, scope, ruleContext(run));
         if (auto* err = std::get_if<EvalError>(&r)) throw Fail{*err};
-        auto& tv = values_[s.name.find('.') == std::string::npos ? Address(run.def, s.name) : s.name];
-        tv.pieces.push_back(Piece{s.op, std::get<Value>(r), run.def.file, s.value->pos, /*typed=*/true, ValueOrigin{"provided", run.def.name, run.def.file, s.pos, false}});
+        Piece piece{s.op, std::get<Value>(r), run.def.file, s.value->pos, /*typed=*/true, ValueOrigin{"provided", run.def.name, run.def.file, s.pos, false}};
+        if (!use_->stmt->result.empty()) {
+            auto it = std::find_if(provided_.begin(), provided_.end(), [&](const auto& f) { return f.first == s.name; });
+            if (it == provided_.end()) it = provided_.insert(provided_.end(), {s.name, TaskValue{}});
+            it->second.pieces.push_back(std::move(piece));
+            return;
+        }
+        values_[run.def.family + "." + s.name].pieces.push_back(std::move(piece));
     }
 };
 
