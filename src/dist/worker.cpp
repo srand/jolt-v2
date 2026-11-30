@@ -198,6 +198,7 @@ private:
     // it was sent, by identity, the store paths last reported, and the Nix
     // toolchains found in environments, by environment and version.
     std::unique_ptr<NixRoots> roots_;
+    std::unique_ptr<NixPathSource> nixPaths_;  // the shared cache's store paths
     std::map<Digest, std::shared_ptr<const ident::NixEnvironment>> envs_;
     std::set<std::string> reportedPaths_;
     std::map<std::pair<Digest, std::string>, std::vector<WorkerToolchain>> nixToolchains_;
@@ -769,7 +770,7 @@ void Worker::runAttempt(ptr<pb::Assign> a, std::string key) {
         releaseEnv.roots = roots_.get();
         releaseEnv.env = env;
         if (!roots_->Holds(*env)) {
-            auto p = roots_->Prepare(*env);
+            auto p = roots_->Prepare(*env, nixPaths_.get());
             if (auto* f = std::get_if<NixStore::Failure>(&p)) {
                 say(std::format("worker {} can't prepare the Nix environment {}: {}{}", o_.id, ident::Hex(env->identity),
                                 f->store_path.empty() ? std::string() : "/nix/store/" + f->store_path + ": ", f->error));
@@ -777,8 +778,11 @@ void Worker::runAttempt(ptr<pb::Assign> a, std::string key) {
             }
             realised = std::get<NixRoots::Realised>(p);
             if (realised->rooted) {
-                say(std::format("worker {} prepared the Nix environment {}: realised {} store paths ({} bytes) of {}", o_.id,
-                                ident::Hex(env->identity), realised->objects, realised->bytes, env->closure.size()));
+                std::string more;
+                if (realised->imported > 0) more += std::format(", imported {} from the shared cache", realised->imported);
+                if (realised->built > 0) more += std::format(", built {} from their derivations", realised->built);
+                say(std::format("worker {} prepared the Nix environment {}: realised {} store paths ({} bytes) of {}{}", o_.id,
+                                ident::Hex(env->identity), realised->objects, realised->bytes, env->closure.size(), more));
             }
             heldChanged();
         }
@@ -1112,6 +1116,14 @@ int Worker::Run() {
     if (o_.has_nix) {
         auto store = o_.nix_store ? o_.nix_store : SystemNixStore(o_.cache_dir / "worker" / "nix-roots", o_.nix_caches);
         roots_ = std::make_unique<NixRoots>(store, o_.cache_dir / "worker" / "nix-roots.state", o_.nix_store_size.value_or(DefaultNixStoreSize()));
+        nixPaths_ = SharedCacheNixPaths(*cache_);
+        // Importing from the shared cache and building from derivations
+        // need a user the Nix daemon trusts (DIST-005).
+        if (store->Trusted() == std::optional<bool>(false)) {
+            say(std::format("worker {}: its user isn't among the Nix daemon's trusted-users, so it can only prepare Nix environments whose store "
+                            "paths all come from its Nix configuration's caches",
+                            o_.id));
+        }
     }
     stager_ = std::make_unique<Stager>(*objects_);
     cpus_ = std::make_unique<engine::CpuSlots>(o_.cpu_slots_dir.empty() ? engine::CpuSlots::DefaultDir() : o_.cpu_slots_dir, o_.cpus);

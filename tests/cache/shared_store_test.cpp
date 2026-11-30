@@ -1,6 +1,7 @@
 // Tests of the shared cache's storage (CACHE-002, CACHE-003, IDENT-002,
 // DIST-001, DIST-003, contracts/cache.proto), on real directories.
 #include "cache/shared_store.hpp"
+#include "ident/nix.hpp"
 
 #include <gopp/runtime.hpp>
 #include <gopp/sync.hpp>
@@ -958,4 +959,115 @@ TEST_F(CACHE003, ExpiredHoldsAreDroppedAtStartup) {
     s->EvictToLimit();
     EXPECT_FALSE(hit(*s, fp(1), build(6)));
     EXPECT_EQ(s->Size(), 0u);
+}
+
+// ------------------------------------------------------------ DIST-005
+
+namespace {
+
+class SharedStoreDIST005 : public SharedStoreTest {
+protected:
+    // A store path's name: 32 characters of Nix's base-32 and a name.
+    static std::string storePath(char c, const std::string& name) { return std::string(32, c) + "-" + name; }
+    static std::string narHash(const std::string& nar) {
+        jolt::ident::NarHasher h;
+        h.Write(nar);
+        return h.Final();
+    }
+    static NixPathRecord record(const std::string& name, const std::string& nar, std::vector<std::string> refs = {}) {
+        return NixPathRecord{name, HashBytes(nar), narHash(nar), nar.size(), std::move(refs)};
+    }
+    static std::vector<NixPathRecord> get(SharedStore& s, const std::vector<std::string>& names) {
+        auto r = s.GetNixPaths(names);
+        if (auto* e = std::get_if<StoreError>(&r)) {
+            ADD_FAILURE() << e->message;
+            return {};
+        }
+        return std::get<std::vector<NixPathRecord>>(r);
+    }
+};
+
+}  // namespace
+
+TEST(DIST005, TheNarHashIsSha256InNixBase32) {
+    jolt::ident::NarHasher empty;
+    EXPECT_EQ(empty.Final(), "sha256:0mdqa9w1p6cmli6976v4wi0sw9r4p5prkj7lzfd1877wk11c9c73");  // nix-hash --to-base32
+    jolt::ident::NarHasher hello;
+    hello.Write("hel");
+    hello.Write("lo");
+    EXPECT_EQ(hello.Final(), "sha256:094qif9n4cq4fdg459qzbhg1c6wywawwaaivx0k0x8xhbyx4vwic");  // nix-hash --flat --base32
+}
+
+TEST_F(SharedStoreDIST005, AStorePathIsKeptWithItsRecordAndFoundByName) {
+    const std::string a = storePath('a', "joltpkgs-host-tools"), b = storePath('b', "zlib-1.3"), absent = storePath('c', "absent");
+    {
+        auto s = open();
+        ASSERT_FALSE(s->PutObjects(build(1), {file("nar of a"), file("nar of b")}));
+        ASSERT_FALSE(s->PutNixPaths({record(b, "nar of b"), record(a, "nar of a", {b, a})}));
+        // Sorted by name, absent ones left out, references sorted.
+        auto got = get(*s, {absent, b, a});
+        ASSERT_EQ(got.size(), 2u);
+        EXPECT_EQ(got[0], record(a, "nar of a", {a, b}));
+        EXPECT_EQ(got[1], record(b, "nar of b"));
+        // Put again: kept as it is.
+        EXPECT_FALSE(s->PutNixPaths({record(a, "nar of a", {a, b})}));
+    }
+    // After a restart, still there (CACHE-003).
+    auto s = open();
+    EXPECT_EQ(get(*s, {a}).size(), 1u);
+}
+
+TEST_F(SharedStoreDIST005, S21_AnUploadWhoseNarDoesntMatchItsRecordIsRefusedWhole) {
+    const std::string a = storePath('a', "joltpkgs-host-tools"), b = storePath('b', "zlib-1.3");
+    auto s = open();
+    ASSERT_FALSE(s->PutObjects(build(1), {file("nar of a"), file("nar of b")}));
+    // Another NAR hash: refused, and the good record with it.
+    auto bad = record(b, "nar of b");
+    bad.nar_hash = narHash("something else");
+    auto st = s->PutNixPaths({record(a, "nar of a"), bad});
+    ASSERT_TRUE(st);
+    EXPECT_EQ(st->code, ErrorCode::invalid_argument);
+    EXPECT_NE(st->message.find("doesn't match the NAR hash of its record"), std::string::npos) << st->message;
+    EXPECT_TRUE(get(*s, {a, b}).empty());
+    // Another size, a NAR object the store doesn't hold, a malformed name or
+    // NAR hash: refused too.
+    auto size = record(b, "nar of b");
+    size.nar_size += 1;
+    EXPECT_EQ(code(s->PutNixPaths({size})), ErrorCode::invalid_argument);
+    EXPECT_EQ(code(s->PutNixPaths({record(b, "nar not uploaded")})), ErrorCode::invalid_argument);
+    EXPECT_EQ(code(s->PutNixPaths({record("not-a-store-path", "nar of b")})), ErrorCode::invalid_argument);
+    auto hash = record(b, "nar of b");
+    hash.nar_hash = "sha256-" + hash.nar_hash.substr(7);
+    EXPECT_EQ(code(s->PutNixPaths({hash})), ErrorCode::invalid_argument);
+    // At most 1024 in one request.
+    std::vector<std::string> names(1025, a);
+    EXPECT_EQ(code(s->GetNixPaths(names)), ErrorCode::invalid_argument);
+    EXPECT_TRUE(get(*s, {a, b}).empty());
+}
+
+TEST_F(SharedStoreDIST005, StorePathsCountTowardTheLimitAndAreEvictedLeastRecentlyUsed) {
+    std::string big(1000, 'n');
+    auto s = open(std::uint64_t{4000});  // three store paths of about 1300 bytes
+    std::vector<std::string> names;
+    for (char c : {'1', '2', '3'}) {
+        names.push_back(storePath(c, "part"));
+        std::string nar = big + c;
+        ASSERT_FALSE(s->PutObjects(build(99), {file(nar)}));
+        ASSERT_FALSE(s->PutNixPaths({record(names.back(), nar)}));
+        advance(1s);
+    }
+    EXPECT_GT(s->Size(), 3000u);  // their NARs and records count
+    ASSERT_FALSE(s->ReleaseHolds(build(99), {}, true));  // the uploads' object protection
+    EXPECT_EQ(get(*s, {names[0]}).size(), 1u);  // found: a use, so 2 is now the least recently used
+    advance(1s);
+    std::string four = storePath('4', "part");
+    ASSERT_FALSE(s->PutObjects(build(99), {file(big + '4')}));
+    ASSERT_FALSE(s->PutNixPaths({record(four, big + '4')}));
+    EXPECT_LE(s->Size(), 4000u);
+    auto left = get(*s, {names[0], names[1], names[2], four});
+    std::vector<std::string> kept;
+    for (const auto& r : left) kept.push_back(r.name);
+    EXPECT_EQ(kept, (std::vector<std::string>{names[0], names[2], four}));
+    // The evicted store path's NAR went with it.
+    EXPECT_EQ(missing(*s, {HashBytes(big + '2')}).size(), 1u);
 }

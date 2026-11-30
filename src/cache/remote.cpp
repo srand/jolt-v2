@@ -254,7 +254,7 @@ void SharedCache::KeepHolds() {
     held_ = true;
 }
 
-bool SharedCache::mayWrite() {
+bool SharedCache::MayWrite() {
     std::lock_guard g(probe_mu_);
     {
         std::lock_guard l(mu_);
@@ -309,7 +309,7 @@ std::optional<std::string> SharedCache::WaitUploaded(const Digest& fingerprint) 
 std::optional<std::string> SharedCache::upload(const std::string& job, const Digest& fingerprint) {
     // While unreachable, artifacts stay in the local cache only (CACHE-002).
     if (!available()) return std::string("it can't be reached");
-    if (!mayWrite()) {
+    if (!MayWrite()) {
         std::lock_guard g(mu_);
         return std::string(may_write_ == std::optional<bool>(false) ? "the token may not write to it" : "it can't be reached");
     }
@@ -364,7 +364,7 @@ void SharedCache::UploadIncludeRecord(const std::string& job, const Digest& base
     }
     uploads_.Add(1);
     gopp::go([this, job, base, headers = std::move(headers)] {
-        if (available() && mayWrite()) {
+        if (available() && MayWrite()) {
             CallError e = client_->AddIncludeRecords({NewIncludeRecord{base, headers}});
             record(e, true);
             if (e) warn(std::format("warning: {}: uploading its include record to the shared cache {} failed: {}", job, options_.url, e.String()));

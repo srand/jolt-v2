@@ -14,7 +14,9 @@
 #include <filesystem>
 #include <format>
 #include <fstream>
+#include <map>
 #include <set>
+#include <sstream>
 
 #include <unistd.h>
 
@@ -178,6 +180,152 @@ TEST(DIST005, S05_AStorePathThatCantBeRealisedIsNamed) {
     EXPECT_TRUE(roots.Names().empty());
 }
 
+// ---- local store paths (DIST-005 rules 18-22): from the shared cache, or
+// built from their derivations
+
+namespace {
+
+std::string narHash(const std::string& nar) {
+    jolt::ident::NarHasher h;
+    h.Write(nar);
+    return h.Final();
+}
+
+// The shared cache, as the test says: records and their NARs, which may
+// not match.
+struct FakeSource : NixPathSource {
+    std::map<std::string, std::pair<jolt::cache::NixPathRecord, std::string>> paths;  // by name: record, NAR
+    std::vector<std::string> fetched;
+    void add(const std::string& name, const std::string& nar, std::vector<std::string> refs = {}) {
+        paths[name] = {jolt::cache::NixPathRecord{name, jolt::ident::HashBytes(nar), narHash(nar), nar.size(), std::move(refs)}, nar};
+    }
+    std::variant<std::vector<jolt::cache::NixPathRecord>, std::string> Records(const std::vector<std::string>& names) override {
+        std::vector<jolt::cache::NixPathRecord> out;
+        for (const auto& n : names) {
+            if (auto it = paths.find(n); it != paths.end()) out.push_back(it->second.first);
+        }
+        return out;
+    }
+    std::optional<std::string> Fetch(const jolt::cache::NixPathRecord& r, const fs::path& file) override {
+        fetched.push_back(r.name);
+        std::ofstream(file, std::ios::binary) << paths.at(r.name).second;
+        return std::nullopt;
+    }
+};
+
+jolt::ident::NixEnvironment::StorePath local(const std::string& name, std::uint64_t size, const std::string& deriver = "") {
+    return {name, size, true, deriver};
+}
+
+}  // namespace
+
+TEST(DIST005, S18_AStorePathTheSharedCacheHoldsIsImportedAfterThoseItReferences) {
+    Dir d;
+    auto store = std::make_shared<FakeStore>();
+    FakeSource cache;
+    // host-tools references zlib (from a Nix binary cache) and its own lib
+    // (also uploaded), and itself.
+    jolt::ident::NixEnvironment e;
+    e.closure = {local("aaaa-host-tools", 100), local("bbbb-host-tools-lib", 50), {"cccc-zlib", 70}};
+    e.identity = jolt::ident::NixEnvironmentIdentity(e);
+    cache.add("aaaa-host-tools", "nar of host-tools", {"aaaa-host-tools", "bbbb-host-tools-lib", "cccc-zlib"});
+    cache.add("bbbb-host-tools-lib", "nar of lib");
+    NixRoots roots(store, d.p / "state", 100 * GiB);
+    auto r = roots.Prepare(e, &cache);
+    ASSERT_TRUE(std::holds_alternative<NixRoots::Realised>(r)) << std::get<NixStore::Failure>(r).error;
+    const auto& got = std::get<NixRoots::Realised>(r);
+    // Imported from the shared cache, not realised from the binary caches,
+    // which realised only zlib (the measured throughput counts only it).
+    EXPECT_EQ(store->realised, std::vector<std::string>{"cccc-zlib"});
+    EXPECT_EQ(got.objects, 1u);
+    EXPECT_EQ(got.bytes, 70u);
+    EXPECT_EQ(got.imported, 2u);
+    EXPECT_EQ(store->imported.at("aaaa-host-tools"), "nar of host-tools");
+    EXPECT_EQ(store->imported.at("bbbb-host-tools-lib"), "nar of lib");
+    EXPECT_TRUE(roots.Holds(e));
+    // Once: a second preparation imports nothing.
+    store->imported.clear();
+    roots.Acquire(e);
+    EXPECT_TRUE(roots.Holds(e));
+    roots.Release(e);
+    EXPECT_TRUE(store->imported.empty());
+}
+
+TEST(DIST005, S21_ANarInTheSharedCacheThatDoesntMatchItsRecordIsntImported) {
+    Dir d;
+    auto store = std::make_shared<FakeStore>();
+    FakeSource cache;
+    jolt::ident::NixEnvironment e;
+    e.closure = {local("aaaa-host-tools", 100), {"cccc-zlib", 70}};
+    e.identity = jolt::ident::NixEnvironmentIdentity(e);
+    cache.add("aaaa-host-tools", "nar of host-tools");
+    cache.paths["aaaa-host-tools"].second = "another NAR";  // what the cache serves isn't what its record says
+    NixRoots roots(store, d.p / "state", 100 * GiB);
+    auto r = roots.Prepare(e, &cache);
+    ASSERT_TRUE(std::holds_alternative<NixStore::Failure>(r));
+    const auto& f = std::get<NixStore::Failure>(r);
+    EXPECT_EQ(f.store_path, "aaaa-host-tools");  // a store path the worker can't realise (rule 12)
+    EXPECT_NE(f.error.find("doesn't match the NAR hash of its record"), std::string::npos) << f.error;
+    EXPECT_TRUE(store->imported.empty());
+    EXPECT_FALSE(store->valid.contains("aaaa-host-tools"));
+    EXPECT_FALSE(roots.Holds(e));
+}
+
+TEST(DIST005, S20_ALocalStorePathTheSharedCacheDoesntHoldIsBuiltFromItsDerivation) {
+    Dir d;
+    auto store = std::make_shared<FakeStore>();
+    FakeSource cache;  // holds nothing
+    jolt::ident::NixEnvironment e;
+    e.closure = {local("aaaa-host-tools", 100, "dddd-host-tools.drv"), {"cccc-zlib", 70}};
+    e.derivations = {{"dddd-host-tools.drv", "Derive([...])"}, {"eeee-host-tools-src.drv", "Derive([...])"}};
+    e.identity = jolt::ident::NixEnvironmentIdentity(e);
+    store->outputs["dddd-host-tools.drv"] = {"aaaa-host-tools"};
+    NixRoots roots(store, d.p / "state", 100 * GiB);
+    auto r = roots.Prepare(e, &cache);
+    ASSERT_TRUE(std::holds_alternative<NixRoots::Realised>(r)) << std::get<NixStore::Failure>(r).error;
+    EXPECT_EQ(std::get<NixRoots::Realised>(r).built, 1u);
+    // Every exported derivation is added; the one that produces it is built.
+    EXPECT_EQ(store->derivations.size(), 2u);
+    EXPECT_EQ(store->built, std::vector<std::string>{"dddd-host-tools.drv"});
+    EXPECT_EQ(store->realised, std::vector<std::string>{"cccc-zlib"});  // not the local one
+    EXPECT_TRUE(roots.Holds(e));
+    // Built once while it stays rooted.
+    EXPECT_TRUE(std::holds_alternative<NixRoots::Realised>(roots.Prepare(e, &cache)));
+    EXPECT_EQ(store->built.size(), 1u);
+}
+
+TEST(DIST005, S20_ADerivationThatDoesntProduceTheStorePathIsAStorePathTheWorkerCantRealise) {
+    Dir d;
+    auto store = std::make_shared<FakeStore>();
+    jolt::ident::NixEnvironment e;
+    e.closure = {local("aaaa-host-tools", 100, "dddd-host-tools.drv")};
+    e.derivations = {{"dddd-host-tools.drv", "Derive([...])"}};
+    e.identity = jolt::ident::NixEnvironmentIdentity(e);
+    NixRoots roots(store, d.p / "state", 100 * GiB);
+    auto r = roots.Prepare(e);
+    ASSERT_TRUE(std::holds_alternative<NixStore::Failure>(r));
+    EXPECT_EQ(std::get<NixStore::Failure>(r).store_path, "aaaa-host-tools");
+    EXPECT_FALSE(roots.Holds(e));
+}
+
+TEST(DIST005, ADerivationsReferencesAreItsInputDerivationsAndSources) {
+    const std::string drv =
+        R"(Derive([("out","/nix/store/aaaa-host-tools","","")],[("/nix/store/cccc-gcc.drv",["out"]),("/nix/store/bbbb-zlib.drv",["dev","out"])],)"
+        R"(["/nix/store/dddd-builder.sh"],"x86_64-linux","/nix/store/eeee-bash/bin/bash",["-e","/nix/store/dddd-builder.sh"],)"
+        R"([("name","a \"quoted\" \\ name"),("out","/nix/store/aaaa-host-tools")]))";
+    auto refs = DerivationReferences(drv);
+    ASSERT_TRUE(refs);
+    EXPECT_EQ(*refs, (std::vector<std::string>{"bbbb-zlib.drv", "cccc-gcc.drv", "dddd-builder.sh"}));
+    EXPECT_FALSE(DerivationReferences("not a derivation"));
+    EXPECT_FALSE(DerivationReferences(R"(Derive([],[("/tmp/x.drv",["out"])],[],"","",[],[]))"));
+}
+
+TEST(DIST005, S22_WhetherTheDaemonTrustsTheUserIsReadFromNixStoreInfo) {
+    EXPECT_EQ(TrustedIn("Store URL: daemon\nVersion: 2.20.5\nTrusted: 1\n"), std::optional<bool>(true));
+    EXPECT_EQ(TrustedIn("Store URL: daemon\nVersion: 2.20.5\nTrusted: 0\n"), std::optional<bool>(false));
+    EXPECT_EQ(TrustedIn("Store URL: local\nVersion: 2.20.5\n"), std::nullopt);
+}
+
 // ---- the system store, against this machine's /nix/store
 
 namespace {
@@ -218,4 +366,37 @@ TEST(DIST005, TheSystemStoreRootsAndRealisesThroughNixStore) {
     EXPECT_TRUE(store->Rooted().empty());
     // Delete isn't tried here: it would delete a store path of this machine
     // that nothing else roots.
+}
+
+TEST(DIST005, S20_TheExportOfADerivationIsWhatNixStoreExportWrites) {
+    // A derivation of this machine's store, exported by nix-store and by
+    // the worker's own export (which it imports exported derivations with).
+    std::error_code ec;
+    if (!fs::is_directory("/nix/store", ec) || !jolt::ident::Output({"nix-store", "--version"})) GTEST_SKIP() << "there is no Nix on this machine";
+    std::optional<std::string> drv;
+    for (auto it = fs::directory_iterator("/nix/store", ec); !ec && it != fs::directory_iterator() && !drv; it.increment(ec)) {
+        std::string n = it->path().filename().string();
+        std::error_code fec;
+        if (n.ends_with(".drv") && fs::is_regular_file(it->path(), fec)) drv = n;
+    }
+    if (!drv) GTEST_SKIP() << "there is no derivation in this machine's store";
+    std::ifstream in("/nix/store/" + *drv, std::ios::binary);
+    std::stringstream ss;
+    ss << in.rdbuf();
+    auto refs = DerivationReferences(ss.str());
+    ASSERT_TRUE(refs) << *drv;
+    jolt::ident::OutputOptions o;
+    o.with_stderr = false;
+    auto real = jolt::ident::Output({"nix-store", "--export", "/nix/store/" + *drv}, o);
+    if (!real) GTEST_SKIP() << "nix-store --export can't read this machine's store";
+    EXPECT_EQ(ExportStart() + RegularFileNar(ss.str()) + ExportClose(*drv, *refs) + ExportEnd(), *real) << *drv;
+    // Its references as Nix records them.
+    auto listed = jolt::ident::Output({"nix-store", "--query", "--references", "/nix/store/" + *drv}, o);
+    ASSERT_TRUE(listed);
+    std::set<std::string> want;
+    std::stringstream ls(*listed);
+    for (std::string l; std::getline(ls, l);) {
+        if (l.starts_with("/nix/store/")) want.insert(l.substr(11));
+    }
+    EXPECT_EQ(std::set<std::string>(refs->begin(), refs->end()), want);
 }

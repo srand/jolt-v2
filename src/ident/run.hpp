@@ -22,11 +22,16 @@ struct OutputOptions {
     int* wait_status = nullptr;
     // If set, and with_stderr is false: what it printed to stderr.
     std::string* stderr_text = nullptr;
+    // If set: its stdin is this file, rather than /dev/null; and its stdout
+    // goes to this file, created or truncated, rather than to the output,
+    // which then holds only what it printed to stderr (with_stderr).
+    std::filesystem::path stdin_file;
+    std::filesystem::path stdout_file;
 };
 
 // The output of argv, with argv[0] found on PATH if it has no "/"; nothing
 // if it can't be started or exits with anything but 0. Its stdin is
-// /dev/null.
+// /dev/null unless stdin_file is set.
 std::optional<std::string> Output(const std::vector<std::string>& argv, const OutputOptions& opts = {});
 
 // The dynamic loader an ELF executable names, and the shared libraries it

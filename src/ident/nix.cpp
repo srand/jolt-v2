@@ -4,6 +4,8 @@
 
 #include "ident/hash.hpp"
 
+#include <gopp/crypto/sha256.hpp>
+
 #include <algorithm>
 #include <atomic>
 #include <cctype>
@@ -497,6 +499,54 @@ std::vector<fs::path> NixLibraryDirs(const NixToolchain& nix) {
         }
     }
     return out;
+}
+
+std::string NixBase32(std::string_view bytes) {
+    static constexpr std::string_view chars = "0123456789abcdfghijklmnpqrsvwxyz";
+    if (bytes.empty()) return {};
+    const std::size_t len = (bytes.size() * 8 - 1) / 5 + 1;
+    std::string out;
+    out.reserve(len);
+    for (std::size_t n = len; n-- > 0;) {
+        std::size_t b = n * 5, i = b / 8, j = b % 8;
+        unsigned c = static_cast<unsigned char>(bytes[i]) >> j;
+        if (i + 1 < bytes.size()) c |= static_cast<unsigned>(static_cast<unsigned char>(bytes[i + 1])) << (8 - j);
+        out += chars[c & 0x1f];
+    }
+    return out;
+}
+
+struct NarHasher::Impl {
+    gopp::ptr<gopp::hash::Hash> h = gopp::sha256::New();
+};
+
+NarHasher::NarHasher() : impl_(std::make_unique<Impl>()) {}
+NarHasher::~NarHasher() = default;
+
+void NarHasher::Write(std::string_view data) {
+    (void)impl_->h->Write(std::span<const gopp::byte>(reinterpret_cast<const gopp::byte*>(data.data()), data.size()));
+}
+
+std::string NarHasher::Final() {
+    auto sum = impl_->h->Sum(gopp::slice<gopp::byte>());
+    return "sha256:" + NixBase32(std::string_view(reinterpret_cast<const char*>(sum.data()), sum.size()));
+}
+
+std::optional<std::pair<std::string, std::uint64_t>> NarHashOfFile(const fs::path& file) {
+    std::ifstream in(file, std::ios::binary);
+    if (!in) return std::nullopt;
+    NarHasher h;
+    std::uint64_t size = 0;
+    std::string buf(std::size_t(1) << 16, '\0');
+    while (in) {
+        in.read(buf.data(), static_cast<std::streamsize>(buf.size()));
+        auto n = static_cast<std::size_t>(in.gcount());
+        if (n == 0) break;
+        h.Write(std::string_view(buf.data(), n));
+        size += n;
+    }
+    if (in.bad()) return std::nullopt;
+    return std::pair{h.Final(), size};
 }
 
 }  // namespace jolt::ident

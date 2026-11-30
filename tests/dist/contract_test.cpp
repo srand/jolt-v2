@@ -1,6 +1,9 @@
 // contracts/scheduler.proto, as generated at build time by protoc and
 // protoc-gen-gopp (ADR-0010): its services exist under the names of the
 // contract, and its messages keep their fields through the wire format.
+#include "dist/wire.hpp"
+#include "ident/nix.hpp"
+
 #include "scheduler.pb.hpp"
 #include "scheduler_grpc.pb.hpp"
 
@@ -144,6 +147,57 @@ TEST(ContractDIST005, TheNixEnvironmentSurvivesTheWireFormat) {
     pb::ClientEvent plain;
     plain.Open = gopp::make_ptr<pb::OpenBuild>();
     EXPECT_FALSE(throughTheWire(plain).Open->NixEnvironment);
+}
+
+TEST(ContractDIST005, S18_S20_LocalStorePathsTheirDeriversAndDerivationsSurviveTheWireFormat) {
+    // StorePath.local = 3, StorePath.deriver = 4, NixEnvironment.derivations
+    // = 5, NixDerivation.name = 1 and content = 2.
+    auto tag = [](const auto& m) {
+        auto [w, err] = gopp::proto::Marshal(m);
+        EXPECT_TRUE(err == nullptr);
+        return w.size() ? static_cast<unsigned>(w[0]) : 0u;
+    };
+    pb::StorePath l;
+    l.Local = true;
+    EXPECT_EQ(tag(l), (3u << 3) | 0u);
+    pb::StorePath d;
+    d.Deriver = "4a8k2-joltpkgs-host-tools.drv";
+    EXPECT_EQ(tag(d), (4u << 3) | 2u);
+    pb::NixEnvironment e;
+    e.Derivations = gopp::append(std::move(e.Derivations), gopp::make_ptr<pb::NixDerivation>());
+    EXPECT_EQ(tag(e), (5u << 3) | 2u);
+    pb::NixDerivation n;
+    n.Name = "x.drv";
+    EXPECT_EQ(tag(n), (1u << 3) | 2u);
+    pb::NixDerivation c;
+    c.Content = bytes("Derive(");
+    EXPECT_EQ(tag(c), (2u << 3) | 2u);
+
+    // The client's environment through the wire and back (dist::ToWire,
+    // FromWire): local marks, derivers and derivations, sorted by name.
+    jolt::ident::NixEnvironment env;
+    env.closure = {{"9w3fk2-cmake-3.30.5", 10, false, ""},
+                   {"abc123-joltpkgs-host-tools", 20, true, "4a8k2-joltpkgs-host-tools.drv"},
+                   {"bcd234-uploaded", 30, true, ""}};
+    env.derivations = {{"5b9l3-source.drv", "Derive(b)"}, {"4a8k2-joltpkgs-host-tools.drv", "Derive(a)"}};
+    env.os = "linux";
+    env.arch = "amd64";
+    env.identity = jolt::ident::NixEnvironmentIdentity(env);
+    auto back = jolt::dist::FromWire(throughTheWire(jolt::dist::ToWire(env)));
+    ASSERT_TRUE(std::holds_alternative<jolt::ident::NixEnvironment>(back));
+    const auto& b = std::get<jolt::ident::NixEnvironment>(back);
+    EXPECT_EQ(b.closure, env.closure);
+    ASSERT_EQ(b.derivations.size(), 2u);
+    EXPECT_EQ(b.derivations[0], (jolt::ident::NixDerivation{"4a8k2-joltpkgs-host-tools.drv", "Derive(a)"}));
+    EXPECT_EQ(b.derivations[1], (jolt::ident::NixDerivation{"5b9l3-source.drv", "Derive(b)"}));
+    // Neither is part of the environment's identity.
+    jolt::ident::NixEnvironment plain = env;
+    for (auto& p : plain.closure) {
+        p.local = false;
+        p.deriver.clear();
+    }
+    plain.derivations.clear();
+    EXPECT_EQ(jolt::ident::NixEnvironmentIdentity(plain), env.identity);
 }
 
 TEST(ContractDIST005, WorkersReportNixAndTheirStorePathsAndWhatTheyCouldntRealise) {

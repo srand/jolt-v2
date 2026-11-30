@@ -8,6 +8,7 @@
 #include "cache/client.hpp"
 #include "cache/testserver.hpp"
 #include "cli/worker.hpp"
+#include "dist/fake_nix_store.hpp"
 #include "dist/push.hpp"
 #include "dist/remote_store.hpp"
 #include "dist/serve.hpp"
@@ -924,6 +925,33 @@ TEST(WorkerDIST005, S14_AFlaggedJobWhoseIdentityIsntTheEnvironmentsNixToolchainN
     auto none = NixToolchainMismatch("j", wanted, env, {});
     EXPECT_NE(none.find("has no Nix toolchain"), std::string::npos) << none;
     EXPECT_NE(none.find(jolt::ident::Hex(wanted)), std::string::npos) << none;
+}
+
+TEST_F(WorkerTest, DIST005_S22_AWorkerWhoseUserNixDoesntTrustSaysSoAtStart) {
+    startScheduler();
+    const std::string says = "can only prepare Nix environments whose store paths all come from its Nix configuration's caches";
+    // A user the Nix daemon doesn't trust (trusted-users).
+    auto untrusted = std::make_shared<jolt::testing::FakeNixStore>();
+    untrusted->trusted = false;
+    jolt::cli::WorkerCliOptions o;
+    o.has_nix = true;
+    o.nix_store = untrusted;
+    auto w1 = startWorker(gccToolchain() + "  id = \"w1\"\n", o);
+    ASSERT_TRUE(eventually([&] { return schedLog.has("worker w1 registered"); })) << schedLog.str() << w1->log->str();
+    EXPECT_TRUE(w1->log->has(says)) << w1->log->str();
+    EXPECT_TRUE(w1->log->has("trusted-users")) << w1->log->str();
+    // It still registers with Nix: environments from its caches it can prepare.
+    EXPECT_TRUE(w1->started->has_nix);
+    // A trusted user's worker, or one whose Nix can't say, doesn't say it.
+    for (std::optional<bool> trusted : {std::optional<bool>(true), std::optional<bool>()}) {
+        auto store = std::make_shared<jolt::testing::FakeNixStore>();
+        store->trusted = trusted;
+        o.nix_store = store;
+        std::string id = trusted ? "w2" : "w3";
+        auto w = startWorker(gccToolchain() + "  id = \"" + id + "\"\n", o);
+        ASSERT_TRUE(eventually([&] { return schedLog.has("worker " + id + " registered"); })) << schedLog.str() << w->log->str();
+        EXPECT_FALSE(w->log->has(says)) << w->log->str();
+    }
 }
 
 TEST_F(WorkerTest, DIST005_S01_AWorkerResolvesHostProgramsThroughTheExportedPathNotItsOwn) {

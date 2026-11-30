@@ -708,7 +708,15 @@ pb::NixEnvironment ToWire(const ident::NixEnvironment& e) {
         pb::StorePath x;
         x.Name = str(sp.name);
         x.NarSize = sp.nar_size;
+        x.Local = sp.local;
+        x.Deriver = str(sp.deriver);
         push(p.Closure, std::move(x));
+    }
+    for (const auto& d : e.derivations) {
+        pb::NixDerivation x;
+        x.Name = str(d.name);
+        x.Content = bytes(d.content);
+        push(p.Derivations, std::move(x));
     }
     p.Platform = make_ptr<pb::Platform>();
     p.Platform->Os = str(e.os);
@@ -724,8 +732,15 @@ std::variant<ident::NixEnvironment, std::string> FromWire(const pb::NixEnvironme
             if (p.Variables[k]) e.variables.emplace_back(str(p.Variables[k]->Name), str(p.Variables[k]->Value));
         }
         for (std::size_t k = 0; k < p.Closure.size(); ++k) {
-            if (p.Closure[k]) e.closure.push_back(ident::NixEnvironment::StorePath{str(p.Closure[k]->Name), p.Closure[k]->NarSize});
+            if (p.Closure[k]) {
+                e.closure.push_back(
+                    ident::NixEnvironment::StorePath{str(p.Closure[k]->Name), p.Closure[k]->NarSize, p.Closure[k]->Local, str(p.Closure[k]->Deriver)});
+            }
         }
+        for (std::size_t k = 0; k < p.Derivations.size(); ++k) {
+            if (p.Derivations[k]) e.derivations.push_back(ident::NixDerivation{str(p.Derivations[k]->Name), text(p.Derivations[k]->Content)});
+        }
+        std::sort(e.derivations.begin(), e.derivations.end(), [](const auto& a, const auto& b) { return a.name < b.name; });
         std::sort(e.variables.begin(), e.variables.end());
         std::sort(e.closure.begin(), e.closure.end(), [](const auto& a, const auto& b) { return a.name < b.name; });
         if (p.Platform) {

@@ -34,8 +34,11 @@ std::optional<std::string> Output(const std::vector<std::string>& argv, const Ou
 
     posix_spawn_file_actions_t fa;
     posix_spawn_file_actions_init(&fa);
-    posix_spawn_file_actions_addopen(&fa, 0, "/dev/null", O_RDONLY, 0);
-    posix_spawn_file_actions_adddup2(&fa, fds[1], 1);
+    std::string in = opts.stdin_file.empty() ? std::string("/dev/null") : opts.stdin_file.string();
+    std::string outFile = opts.stdout_file.string();
+    posix_spawn_file_actions_addopen(&fa, 0, in.c_str(), O_RDONLY, 0);
+    if (!outFile.empty()) posix_spawn_file_actions_addopen(&fa, 1, outFile.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    else posix_spawn_file_actions_adddup2(&fa, fds[1], 1);
     if (opts.with_stderr) posix_spawn_file_actions_adddup2(&fa, fds[1], 2);
     else if (errFile) posix_spawn_file_actions_adddup2(&fa, ::fileno(errFile), 2);
     else posix_spawn_file_actions_addopen(&fa, 2, "/dev/null", O_WRONLY, 0);

@@ -367,6 +367,64 @@ CallError Client::AddIncludeRecords(const std::vector<NewIncludeRecord>& records
     return {};
 }
 
+// Nix store paths (DIST-005): names in batches of 256, well below the
+// contract's 1024, so that the records with their references stay below
+// MaxMessage.
+Client::Result<std::vector<NixPathRecord>> Client::GetNixPaths(const std::vector<std::string>& names) {
+    constexpr std::size_t batch = 256;
+    std::vector<NixPathRecord> out;
+    for (std::size_t off = 0; off < names.size(); off += batch) {
+        pb::GetNixPathsRequest req;
+        std::size_t end = std::min(names.size(), off + batch);
+        for (std::size_t i = off; i < end; ++i) req.Names = append(std::move(req.Names), string(names[i]));
+        auto [res, err] = impl_->unary(req, [c = impl_->cache](ptr<context::Context> ctx, const auto& r) { return c->GetNixPaths(ctx, r); });
+        if (err) return errorOf(err);
+        for (const auto& p : res->Paths) {
+            if (!p) continue;
+            NixPathRecord r;
+            auto d = DigestFromBytes(view(p->NarObject));
+            if (!d) return protocolError("a Nix store path has no valid NAR object digest");
+            r.name = std::string(p->Name.view());
+            r.nar_object = *d;
+            r.nar_hash = std::string(p->NarHash.view());
+            r.nar_size = p->NarSize;
+            for (const auto& ref : p->References) r.references.emplace_back(ref.view());
+            out.push_back(std::move(r));
+        }
+    }
+    std::sort(out.begin(), out.end(), [](const auto& a, const auto& b) { return a.name < b.name; });
+    return out;
+}
+
+CallError Client::PutNixPaths(const std::vector<NixPathRecord>& paths) {
+    std::size_t off = 0;
+    do {
+        // At most MaxNixPaths, in a message below MaxMessage; a record is
+        // sent even if it is alone over it, for the server to refuse.
+        pb::PutNixPathsRequest req;
+        std::size_t end = off;
+        std::size_t size = 0;
+        while (end < paths.size() && end - off < MaxNixPaths) {
+            const auto& p = paths[end];
+            auto m = make_ptr<pb::NixPath>();
+            m->Name = string(p.name);
+            m->NarObject = bytes(p.nar_object);
+            m->NarHash = string(p.nar_hash);
+            m->NarSize = p.nar_size;
+            for (const auto& ref : p.references) m->References = append(std::move(m->References), string(ref));
+            std::size_t n = static_cast<std::size_t>(gopp::proto::Size(*m)) + 6;  // with its tag and length
+            if (end > off && size + n > MaxMessage - MessageReserve) break;
+            req.Paths = append(std::move(req.Paths), m);
+            size += n;
+            ++end;
+        }
+        auto [res, err] = impl_->unary(req, [c = impl_->cache](ptr<context::Context> ctx, const auto& r) { return c->PutNixPaths(ctx, r); });
+        if (err) return errorOf(err);
+        off = end;
+    } while (off < paths.size());
+    return {};
+}
+
 // ---------------------------------------------------------- ObjectStore
 
 Client::Result<std::vector<Digest>> Client::FindMissing(const BuildId& build, const std::vector<Digest>& digests) {

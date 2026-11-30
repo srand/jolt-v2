@@ -7,6 +7,7 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -29,16 +30,33 @@ std::optional<std::string> EnvValue(const EnvVars& env, std::string_view name);
 // value), as found: its symbolic links aren't followed.
 std::optional<std::filesystem::path> FindOnPath(const std::string& name, const std::string& path);
 
+// A derivation file (.drv) the client exports for a local store path, with
+// those it needs (contracts/scheduler.proto NixDerivation, DIST-005).
+struct NixDerivation {
+    std::string name;     // such as 4a8k2-joltpkgs-host-tools.drv
+    std::string content;  // the file
+    bool operator==(const NixDerivation&) const = default;
+};
+
 // The build's Nix environment (DIST-005): the variables a Nix shell sets or
 // changes, and the closure of the store paths they name.
 struct NixEnvironment {
     struct StorePath {
         std::string name;            // such as 9w3fk2-cmake-3.30.5
         std::uint64_t nar_size = 0;  // as nix path-info reports it
+        // Neither the shared cache nor a substituter of the client's Nix
+        // configuration had it (StorePath.local).
+        bool local = false;
+        // For a local store path the client couldn't upload: the name of
+        // its derivation, one of derivations (StorePath.deriver).
+        std::string deriver{};
         bool operator==(const StorePath&) const = default;
     };
     EnvVars variables;               // sorted by name
     std::vector<StorePath> closure;  // sorted by name
+    // The derivations of the local store paths the client couldn't upload,
+    // with the closure of derivations they need, sorted by name.
+    std::vector<NixDerivation> derivations;
     std::string os, arch;            // the platform it was made on, the only one it fits
     Digest identity{};               // NixEnvironmentIdentity
 
@@ -95,6 +113,29 @@ std::string ExitReason(int wait_status, std::string_view output);
 // first line of output (DIST-005).
 std::variant<NixEnvironment, std::string> NixEnvironmentOf(EnvVars variables, const EnvVars& client, const std::string& os,
                                                            const std::string& arch, const std::string& what = "the build's Nix environment");
+
+// Nix's base-32 encoding of a hash, as store paths and NAR hashes write it.
+std::string NixBase32(std::string_view bytes);
+
+// A NAR's hash as Nix writes it, sha256:<nix base32> (nix path-info,
+// contracts/cache.proto NixPath.nar_hash), computed as it is fed.
+class NarHasher {
+public:
+    NarHasher();
+    ~NarHasher();
+    NarHasher(const NarHasher&) = delete;
+    NarHasher& operator=(const NarHasher&) = delete;
+    void Write(std::string_view data);
+    std::string Final();
+
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
+
+// The NAR hash of a file's content and its size; nothing if it can't be
+// read.
+std::optional<std::pair<std::string, std::uint64_t>> NarHashOfFile(const std::filesystem::path& file);
 
 // The Nix shell that jolt.workspace names (DSL-011, DIST-005).
 struct NixShell {

@@ -223,7 +223,7 @@ TEST(DIST005, S03_JobsPreferWorkersThatAlreadyHoldTheEnvironmentsStorePaths) {
     auto closure = std::make_shared<StoreClosure>();
     for (int k = 0; k < 4; ++k) closure->emplace_back(std::format("{:032}-part-{}", k, k), static_cast<std::uint64_t>(GiB));
     auto w1 = worker("w1", 0, all(t));
-    for (const auto& [name, size] : *closure) w1.store_paths.insert(name);
+    for (const auto& p : *closure) w1.store_paths.insert(p.name);
     p.SetWorker(w1);
     // w2 is free, roots none of them, and realises at a measured 200 MiB/s.
     auto w2 = worker("w2", 8, all(t));

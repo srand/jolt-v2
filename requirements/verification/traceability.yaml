@@ -1582,6 +1582,68 @@ requirements:
   # - A worker whose Assign names an environment it wasn't sent (it
   #   restarted between the Assign of the environment and a later one, both
   #   of one registration) returns the job to ready, counted.
+  # Rules 18-22 (S18-S22), local store paths:
+  # - Client (src/dist/nix_paths.cpp, called by Session::openRemote before
+  #   RemoteBuild::Open): GetNixPaths over the closure, then the client's
+  #   substituters (nix config show substituters, with the nix next to the
+  #   nix-store of the client's PATH) for the rest: <hash>.narinfo for
+  #   http(s):// (GET, 200 offered, 404/403 not) and file:// caches,
+  #   nix path-info --store --json in batches of 256 for other URLs; 32
+  #   questions at a time. A store path the shared cache already holds
+  #   isn't local (rule 18), so a later CI build marks and uploads nothing
+  #   for it (S19). A substituter that can't be asked offers nothing.
+  # - ci/worker token (SharedCache::MayWrite, the probe CACHE-002 already
+  #   uses): nix-store --dump into the local cache's tmp/nix-nars, BLAKE3
+  #   and the NAR hash (sha256 in Nix base-32, computed from the dump, which
+  #   is what nix-store --query --hash gives) in one pass, references from
+  #   nix-store --query --references; the NAR via PutObjects (<= 1 MiB) or
+  #   WriteObject, protected for the build id; then one PutNixPaths (batched
+  #   by the client below the 4 MiB message). A failed upload is a warning,
+  #   and that store path gets its derivation as a developer's would (the
+  #   contract's "the client couldn't upload").
+  # - developer token: nix-store --query --deriver, and the .drv files of
+  #   nix-store --query --requisites of it, with their contents. A local
+  #   store path whose deriver isn't in the client's store gets no deriver
+  #   and a warning; workers then can't realise it (rule 12).
+  # - The worker (NixRoots::Prepare with a NixPathSource over its
+  #   cache::Client): of the missing store paths, those GetNixPaths returns
+  #   come from the shared cache; local ones with a deriver are built; the
+  #   rest are realised from the binary caches. The binary caches are asked
+  #   first in time (a local store path may reference store paths only they
+  #   have); "first" in rule 21 is read as the order of sources per store
+  #   path. Imports go in topological order of the records' references;
+  #   each NAR is fetched into <cache_dir>/worker/nix-nars, its NAR hash and
+  #   size checked, and imported with nix-store --import of an export
+  #   stream the worker writes (no deriver, no signature). Derivations are
+  #   imported the same way, as regular-file NARs with their input
+  #   derivations and sources (parsed from the ATerm) as references, after
+  #   the sources they name that the store lacks are realised from the
+  #   caches; then nix-store --realise of the derivers. AttemptRunning.
+  #   realised (the Nix-cache throughput) counts only the binary caches.
+  # - S22: NixStore::Trusted runs nix store info (store ping before 2.14)
+  #   and reads "Trusted: 0|1"; a single-user store that prints no Trusted
+  #   line logs nothing.
+  # - Shared cache: records in nix/<2 hex>/<BLAKE3 of name>, each
+  #   referencing its NAR object (which isn't evicted while referenced);
+  #   records and NARs count toward the limit; a record is evicted least
+  #   recently used, as an artifact, and its NAR once unreferenced. Put
+  #   checks names (32 base-32 characters, a dash, Nix's name characters),
+  #   the hash format, and each new NAR's size, BLAKE3 digest and NAR hash,
+  #   all before any record is stored. A record already held is kept as
+  #   it is (a use). The server logs "published <n> Nix store paths".
+  # - Placement: a local store path without a deriver (uploaded) is
+  #   estimated over the worker's shared-cache throughput, the others over
+  #   its Nix-cache throughput.
+  # Open questions (rules 18-22):
+  # - The contract's "or else in the batches of the open's follow-up events"
+  #   for derivations names no ClientEvent that carries them; derivations
+  #   that don't fit in OpenBuild below 16 MiB fail the build before it
+  #   starts, with an error giving the size. (The workspace's own shell
+  #   exports about 1.6 MB for all of its 2077 derivations.)
+  # - A derivation's input sources that no binary cache has (src = ./dir in
+  #   the shell) aren't exported (rule 20 exports .drv files only): the
+  #   worker can't import the derivation, and the job returns to ready as a
+  #   store path it can't realise.
   - id: DIST-005
     implementation:
       - src/ident/nix.hpp
@@ -1605,6 +1667,8 @@ requirements:
       - src/dist/scheduler.cpp
       - src/dist/nix_store.hpp
       - src/dist/nix_store.cpp
+      - src/dist/nix_paths.hpp
+      - src/dist/nix_paths.cpp
       - src/dist/worker.hpp
       - src/dist/worker.cpp
       - src/cli/worker.hpp
@@ -1615,7 +1679,36 @@ requirements:
       - src/dsl/workspace.cpp
       - src/dsl/config.hpp
       - src/dsl/config.cpp
+      - src/cache/shared_store.hpp
+      - src/cache/shared_store.cpp
+      - src/cache/service.hpp
+      - src/cache/service.cpp
+      - src/cache/client.hpp
+      - src/cache/client.cpp
+      - src/cache/remote.hpp
+      - src/cache/remote.cpp
+      - src/cache/server.cpp
     evidence:
+      - kind: acceptance
+        ref: tests/acceptance/cluster_test.cpp#ClusterTest.DIST005_S18_ACiBuildUploadsTheShellsLocalStorePathsForTheWorkers
+      - kind: acceptance
+        ref: tests/acceptance/cluster_test.cpp#ClusterTest.DIST005_S19_AChangedShellUploadsOnlyWhatChanged
+      - kind: acceptance
+        ref: tests/acceptance/cluster_test.cpp#ClusterTest.DIST005_S20_ADevelopersBuildHasTheWorkerBuildALocalStorePathFromItsDerivation
+      - kind: unit
+        ref: tests/dist/nix_store_test.cpp#DIST005.S21_ANarInTheSharedCacheThatDoesntMatchItsRecordIsntImported
+      - kind: acceptance
+        ref: tests/dist/worker_test.cpp#WorkerTest.DIST005_S22_AWorkerWhoseUserNixDoesntTrustSaysSoAtStart
+      - kind: unit
+        ref: tests/dist/nix_paths_test.cpp#NixPathsTest.DIST005
+      - kind: integration
+        ref: tests/dist/nix_paths_test.cpp#NixPathsTest.DIST005_S18_IntegrationAWorkerImportsAStorePathFromTheSharedCacheIntoItsStore
+      - kind: integration
+        ref: tests/dist/nix_paths_test.cpp#NixPathsTest.DIST005_S20_IntegrationAWorkerBuildsALocalStorePathFromItsExportedDerivation
+      - kind: contract
+        ref: tests/cache/contract_test.cpp#ContractCacheDIST005
+      - kind: unit
+        ref: tests/cache/shared_store_test.cpp#SharedStoreDIST005
       - kind: acceptance
         ref: tests/acceptance/cluster_test.cpp#ClusterTest.DIST005
       - kind: acceptance

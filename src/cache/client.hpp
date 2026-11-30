@@ -98,6 +98,12 @@ public:
     Result<std::vector<SharedIncludeRecord>> GetIncludeRecords(const Digest& base);
     // write.
     CallError AddIncludeRecords(const std::vector<NewIncludeRecord>& records);
+    // The records of those of the named Nix store paths the cache holds,
+    // sorted by name (DIST-005).
+    Result<std::vector<NixPathRecord>> GetNixPaths(const std::vector<std::string>& names);
+    // write. Adds Nix store paths whose NARs are already objects of the
+    // store (DIST-005).
+    CallError PutNixPaths(const std::vector<NixPathRecord>& paths);
 
     // ---- ObjectStore
     Result<std::vector<Digest>> FindMissing(const BuildId& build, const std::vector<Digest>& digests);

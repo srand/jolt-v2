@@ -8,8 +8,13 @@
 
 #include <gopp/sync.hpp>
 
+#include <filesystem>
+#include <fstream>
+#include <map>
 #include <mutex>
+#include <optional>
 #include <set>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -63,6 +68,49 @@ struct FakeNixStore : dist::NixStore {
     int Realisations() {
         std::lock_guard g(mu);
         return realisations;
+    }
+
+    // DIST-005: what it imported (by name, with its NAR's content), the
+    // derivations it was given, those it built and the store paths that
+    // building each produces, and whether its user is trusted.
+    std::map<std::string, std::string> imported;
+    std::map<std::string, std::string> derivations;
+    std::vector<std::string> built;
+    std::map<std::string, std::vector<std::string>> outputs;  // by derivation
+    std::optional<bool> trusted = true;
+
+    std::optional<Failure> Import(const std::string& name, const std::filesystem::path& nar, const std::vector<std::string>& references) override {
+        std::lock_guard g(mu);
+        for (const auto& r : references) {
+            if (r != name && !valid.contains(r)) return Failure{name, "error: cannot add path because it references an invalid path " + r};
+        }
+        std::ifstream in(nar, std::ios::binary);
+        std::stringstream ss;
+        ss << in.rdbuf();
+        imported[name] = ss.str();
+        valid.insert(name);
+        return std::nullopt;
+    }
+    std::optional<Failure> AddDerivations(const std::vector<ident::NixDerivation>& drvs) override {
+        std::lock_guard g(mu);
+        for (const auto& d : drvs) {
+            derivations[d.name] = d.content;
+            valid.insert(d.name);
+        }
+        return std::nullopt;
+    }
+    std::optional<Failure> Build(const std::vector<std::string>& drvs) override {
+        std::lock_guard g(mu);
+        for (const auto& d : drvs) {
+            if (!derivations.contains(d)) return Failure{d, "error: path '/nix/store/" + d + "' is not valid"};
+            built.push_back(d);
+            for (const auto& o : outputs[d]) valid.insert(o);
+        }
+        return std::nullopt;
+    }
+    std::optional<bool> Trusted() override {
+        std::lock_guard g(mu);
+        return trusted;
     }
 };
 

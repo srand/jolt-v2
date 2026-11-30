@@ -250,6 +250,45 @@ std::pair<ptr<v1::AddIncludeRecordsResponse>, gopp::error> CacheServices::AddInc
     return {make_ptr<v1::AddIncludeRecordsResponse>(), nullptr};
 }
 
+// Nix store paths (DIST-005).
+std::pair<ptr<v1::GetNixPathsResponse>, gopp::error> CacheServices::GetNixPaths(Ctx, const v1::GetNixPathsRequest& in) {
+    std::vector<std::string> names;
+    for (const auto& n : in.Names) names.emplace_back(n.view());
+    auto r = store_.GetNixPaths(names);
+    if (auto* e = std::get_if<StoreError>(&r)) return fail<v1::GetNixPathsResponse>(toStatus(*e));
+    auto out = make_ptr<v1::GetNixPathsResponse>();
+    for (const auto& p : std::get<std::vector<NixPathRecord>>(r)) {
+        auto m = make_ptr<v1::NixPath>();
+        m->Name = string(p.name);
+        m->NarObject = bytes(p.nar_object);
+        m->NarHash = string(p.nar_hash);
+        m->NarSize = p.nar_size;
+        for (const auto& ref : p.references) m->References = append(std::move(m->References), string(ref));
+        out->Paths = append(std::move(out->Paths), m);
+    }
+    return {out, nullptr};
+}
+
+std::pair<ptr<v1::PutNixPathsResponse>, gopp::error> CacheServices::PutNixPaths(Ctx, const v1::PutNixPathsRequest& in) {
+    std::vector<NixPathRecord> paths;
+    for (const auto& p : in.Paths) {
+        if (!p) return fail<v1::PutNixPathsResponse>(invalid("a Nix store path is empty"));
+        auto [d, err] = digestOf(p->NarObject, "nar_object");
+        if (err) return fail<v1::PutNixPathsResponse>(err);
+        NixPathRecord r;
+        r.name = std::string(p->Name.view());
+        r.nar_object = d;
+        r.nar_hash = std::string(p->NarHash.view());
+        r.nar_size = p->NarSize;
+        for (const auto& ref : p->References) r.references.emplace_back(ref.view());
+        paths.push_back(std::move(r));
+    }
+    std::size_t n = paths.size();
+    if (auto e = store_.PutNixPaths(std::move(paths))) return fail<v1::PutNixPathsResponse>(toStatus(*e));
+    if (n > 0 && log_) log_(std::format("published {} Nix store paths", n));
+    return {make_ptr<v1::PutNixPathsResponse>(), nullptr};
+}
+
 // ---------------------------------------------------------- ObjectStore
 
 std::pair<ptr<v1::FindMissingResponse>, gopp::error> CacheServices::FindMissing(Ctx, const v1::FindMissingRequest& in) {
@@ -349,7 +388,8 @@ gopp::error CacheServices::ReadObject(const v1::ReadObjectRequest& in, ptr<grpc:
 // ---------------------------------------------------------- Interceptors
 
 bool IsWriteMethod(std::string_view full_method) {
-    return full_method == v1::Cache_PutArtifact_FullMethodName || full_method == v1::Cache_AddIncludeRecords_FullMethodName;
+    return full_method == v1::Cache_PutArtifact_FullMethodName || full_method == v1::Cache_AddIncludeRecords_FullMethodName ||
+           full_method == v1::Cache_PutNixPaths_FullMethodName;
 }
 
 namespace {

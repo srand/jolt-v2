@@ -161,13 +161,15 @@ double Placement::FetchEstimate(const ClusterJob& j, const WorkerState& w) const
     for (const MerkleTree* t : j.trees) walk(*t, t->root, true, t->size, t->objects);
     double estimate = static_cast<double>(bytes) / throughputOf(w) + static_cast<double>(objects) * objectCostOf(w);
     // The store paths of its Nix environment that the worker doesn't root,
-    // realised from its Nix binary caches (DIST-005).
+    // realised from its Nix binary caches, or fetched from the shared cache
+    // for the local store paths a client uploaded (DIST-005).
     if (j.closure) {
-        std::uint64_t missing = 0;
-        for (const auto& [name, size] : *j.closure) {
-            if (!w.store_paths.contains(name)) missing += size;
+        std::uint64_t missing = 0, shared = 0;
+        for (const auto& p : *j.closure) {
+            if (w.store_paths.contains(p.name)) continue;
+            (p.shared ? shared : missing) += p.nar_size;
         }
-        estimate += static_cast<double>(missing) / nixThroughputOf(w);
+        estimate += static_cast<double>(missing) / nixThroughputOf(w) + static_cast<double>(shared) / throughputOf(w);
     }
     return estimate;
 }

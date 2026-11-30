@@ -35,8 +35,15 @@ struct WorkerState {
 };
 
 // The closure of a build's Nix environment: each store path's name and NAR
-// size (DIST-005).
-using StoreClosure = std::vector<std::pair<std::string, std::uint64_t>>;
+// size, and whether a worker that lacks it fetches it from the shared cache,
+// a local store path the client uploaded, rather than from its Nix binary
+// caches (DIST-005).
+struct ClosurePath {
+    std::string name;
+    std::uint64_t nar_size = 0;
+    bool shared = false;
+};
+using StoreClosure = std::vector<ClosurePath>;
 
 // A job that executes commands, as the scheduler sees it.
 struct ClusterJob {

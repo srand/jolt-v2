@@ -6,6 +6,8 @@
 //   objects/<2 hex>/<hex>.t    a tree object (DIST-003)
 //   artifacts/<2 hex>/<hex>    an artifact's manifest, by fingerprint
 //   includes/<2 hex>/<hex>     the include records of a base fingerprint
+//   nix/<2 hex>/<hex>          a Nix store path's record, by the BLAKE3 of its
+//                              name (DIST-005); its NAR is a file object
 //   holds/<hex>                a build's holds and object protection, a log
 //   tmp/                       uploads in progress, removed at startup
 //
@@ -136,9 +138,29 @@ struct NewIncludeRecord {
 // encoding of IDENT-001 (a list of path and hash pairs).
 Digest IncludeRecordId(const std::vector<ident::ReadHeader>& sorted_headers);
 
+// At most this many store paths in GetNixPaths and PutNixPaths
+// (contracts/cache.proto).
+inline constexpr std::size_t MaxNixPaths = 1024;
+
+// A Nix store path in the shared cache (contracts/cache.proto NixPath,
+// DIST-005): its NAR is a file object of the object store.
+struct NixPathRecord {
+    std::string name;      // such as 9w3fk2-cmake-3.30.5
+    Digest nar_object{};   // BLAKE3 digest of the NAR
+    std::string nar_hash;  // as Nix writes it: sha256:<nix base32>
+    std::uint64_t nar_size = 0;
+    std::vector<std::string> references;  // names of the store paths it references, sorted
+    bool operator==(const NixPathRecord&) const = default;
+};
+
+// Whether name is a store path's name: 32 characters of Nix's base-32, a
+// dash, and a name of letters, digits and +-._?=.
+bool ValidStorePathName(std::string_view name);
+
 struct EvictionReport {
     std::size_t artifacts = 0;
     std::size_t include_records = 0;  // base fingerprints whose records were evicted
+    std::size_t nix_paths = 0;        // Nix store paths (DIST-005)
     std::size_t objects = 0;
     std::uint64_t bytes = 0;
 };
@@ -254,6 +276,14 @@ public:
     // Adds records, each first under its base; an equal one moves first,
     // and more than MaxSharedIncludeRecords drops the last.
     Status AddIncludeRecords(const std::vector<NewIncludeRecord>& records);
+    // The records of those of the named Nix store paths it holds, sorted by
+    // name; each is a use (DIST-005).
+    Result<std::vector<NixPathRecord>> GetNixPaths(const std::vector<std::string>& names);
+    // Adds Nix store paths whose NARs are file objects of the store, all or
+    // none: INVALID_ARGUMENT if a record is malformed, or a NAR object is
+    // missing or its digest, size or NAR hash differs from the record.
+    // One it already holds is a use and is kept as it is (DIST-005).
+    Status PutNixPaths(std::vector<NixPathRecord> paths);
 
     // ------------------------------------------------------- ObjectStore
 
@@ -296,8 +326,15 @@ private:
         std::vector<Digest> children;   // a tree object's entries, without duplicates
         std::vector<Digest> parents;    // tree objects that list it
         std::vector<Digest> artifacts;  // artifacts whose root or output it is
+        std::vector<Digest> nix_paths;  // Nix store paths whose NAR it is, by nixKey
         std::map<BuildId, Time> protected_by;
-        std::size_t refs() const { return parents.size() + artifacts.size(); }
+        std::size_t refs() const { return parents.size() + artifacts.size() + nix_paths.size(); }
+    };
+    struct NixInfo {
+        std::string name;
+        Digest nar{};
+        std::uint64_t bytes = 0;  // of the record
+        Time used{};
     };
     struct ArtifactInfo {
         Digest root{};
@@ -324,6 +361,9 @@ private:
     std::filesystem::path objectPath(const Digest& d, ObjectKind kind) const;
     std::filesystem::path artifactPath(const Digest& fp) const;
     std::filesystem::path includePath(const Digest& base) const;
+    static Digest nixKey(std::string_view name);
+    std::filesystem::path nixPath(const Digest& key) const;
+    void removeNixPath(const Digest& key, std::vector<Digest>* orphaned);
     std::filesystem::path holdsPath(const BuildId& b) const;
     std::filesystem::path tmpPath() const;
 
@@ -362,6 +402,7 @@ private:
     std::map<Digest, ObjectInfo> objects_;
     std::map<Digest, ArtifactInfo> artifacts_;
     std::map<Digest, IncludeInfo> includes_;
+    std::map<Digest, NixInfo> nix_;  // by nixKey
     std::map<BuildId, BuildHolds> builds_;
     std::uint64_t size_ = 0;
 };

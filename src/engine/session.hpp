@@ -14,6 +14,7 @@
 #include <functional>
 #include <map>
 #include <optional>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -121,6 +122,10 @@ struct SessionOptions {
     // shell (DIST-005), and whose MAKEFLAGS may name a jobserver
     // (ENGINE-005); this process's if unset. Tests give one.
     std::optional<std::vector<std::pair<std::string, std::string>>> environment;
+    // With --remote and a Nix environment: of its store paths, by name,
+    // those that a substituter of the client's Nix configuration offers
+    // (DIST-005); asked of the substituters if unset. Tests give their own.
+    std::function<std::set<std::string>(const std::vector<std::string>& names)> nix_substituted;
 };
 
 struct InstanceInfo {

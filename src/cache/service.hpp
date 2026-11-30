@@ -38,6 +38,10 @@ public:
                                                                                        const v1::GetIncludeRecordsRequest& in) override;
     std::pair<gopp::ptr<v1::AddIncludeRecordsResponse>, gopp::error> AddIncludeRecords(gopp::ptr<gopp::context::Context> ctx,
                                                                                        const v1::AddIncludeRecordsRequest& in) override;
+    std::pair<gopp::ptr<v1::GetNixPathsResponse>, gopp::error> GetNixPaths(gopp::ptr<gopp::context::Context> ctx,
+                                                                           const v1::GetNixPathsRequest& in) override;
+    std::pair<gopp::ptr<v1::PutNixPathsResponse>, gopp::error> PutNixPaths(gopp::ptr<gopp::context::Context> ctx,
+                                                                           const v1::PutNixPathsRequest& in) override;
 
     // ObjectStore
     std::pair<gopp::ptr<v1::FindMissingResponse>, gopp::error> FindMissing(gopp::ptr<gopp::context::Context> ctx,

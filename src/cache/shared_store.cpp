@@ -1,6 +1,7 @@
 #include "cache/shared_store.hpp"
 
 #include "cache/links.hpp"
+#include "ident/nix.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -293,6 +294,33 @@ std::optional<std::vector<SharedIncludeRecord>> decodeIncludes(std::string_view 
     return out;
 }
 
+// A Nix store path's record (DIST-005).
+std::string encodeNixPath(const NixPathRecord& r) {
+    std::string s = std::format("JNIX1\nname {} {}\nnar {} {}\nhash {} {}\nreferences {}\n", r.name.size(), r.name, ident::Hex(r.nar_object),
+                                r.nar_size, r.nar_hash.size(), r.nar_hash, r.references.size());
+    for (const auto& ref : r.references) s += std::format("{} {}\n", ref.size(), ref);
+    return withCheck(std::move(s));
+}
+
+std::optional<NixPathRecord> decodeNixPath(std::string_view data) {
+    auto body = checked(data);
+    if (!body) return std::nullopt;
+    Parser p{*body};
+    NixPathRecord r;
+    p.expect("JNIX1\nname ");
+    r.name = p.bytes(p.number());
+    p.expect("nar ");
+    r.nar_object = p.digest();
+    r.nar_size = p.number();
+    p.expect("hash ");
+    r.nar_hash = p.bytes(p.number());
+    p.expect("references ");
+    std::uint64_t n = p.number();
+    for (std::uint64_t k = 0; p.ok && k < n; ++k) r.references.push_back(p.bytes(p.number()));
+    if (!p.ok || !p.s.empty()) return std::nullopt;
+    return r;
+}
+
 // A path of an artifact's file is relative, "/"-separated and normalized
 // (contracts/cache.proto, PutArtifactRequest).
 bool validPath(std::string_view path) {
@@ -309,6 +337,19 @@ bool validPath(std::string_view path) {
 std::atomic<std::uint64_t> tmpCounter{0};
 
 }  // namespace
+
+bool ValidStorePathName(std::string_view name) {
+    static constexpr std::string_view base32 = "0123456789abcdfghijklmnpqrsvwxyz";
+    if (name.size() < 34 || name.size() > 211 || name[32] != '-') return false;
+    for (std::size_t k = 0; k < 32; ++k) {
+        if (base32.find(name[k]) == std::string_view::npos) return false;
+    }
+    for (char c : name.substr(33)) {
+        bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || std::string_view("+-._?=").find(c) != std::string_view::npos;
+        if (!ok) return false;
+    }
+    return name.substr(33) != "." && name.substr(33) != "..";
+}
 
 Digest IncludeRecordId(const std::vector<ident::ReadHeader>& sorted_headers) {
     ident::Hasher h;
@@ -433,7 +474,7 @@ Result<std::unique_ptr<SharedStore>> SharedStore::Open(const fs::path& dir, Shar
     // Readable and writable only by the user the server runs as (CACHE-003).
     fs::permissions(dir, fs::perms::owner_all, fs::perm_options::replace, ec);
     if (ec) return fail("can't restrict to its owner");
-    for (const char* sub : {"objects", "artifacts", "includes", "holds", "tmp"}) {
+    for (const char* sub : {"objects", "artifacts", "includes", "nix", "holds", "tmp"}) {
         fs::create_directories(dir / sub, ec);
         if (ec) return fail("can't write");
     }
@@ -462,6 +503,11 @@ fs::path SharedStore::artifactPath(const Digest& fp) const {
 fs::path SharedStore::includePath(const Digest& base) const {
     std::string hex = ident::Hex(base);
     return dir_ / "includes" / hex.substr(0, 2) / hex;
+}
+Digest SharedStore::nixKey(std::string_view name) { return ident::HashBytes(name); }
+fs::path SharedStore::nixPath(const Digest& key) const {
+    std::string hex = ident::Hex(key);
+    return dir_ / "nix" / hex.substr(0, 2) / hex;
 }
 fs::path SharedStore::holdsPath(const BuildId& b) const { return dir_ / "holds" / hexOf(b); }
 fs::path SharedStore::tmpPath() const { return dir_ / "tmp" / std::format("{}-{}", ::getpid(), tmpCounter.fetch_add(1)); }
@@ -614,6 +660,32 @@ Status SharedStore::load() {
             size_ += static_cast<std::uint64_t>(st.st_size);
         }
     }
+
+    // Nix store paths (DIST-005): a record that doesn't check, or whose NAR
+    // object is gone, is removed.
+    for (fs::directory_iterator pre(dir_ / "nix", ec), end; !ec && pre != end; pre.increment(ec)) {
+        std::error_code ec2;
+        for (fs::directory_iterator it(pre->path(), ec2); !ec2 && it != end; it.increment(ec2)) {
+            auto key = parseHex<32>(it->path().filename().string());
+            auto content = key ? readFile(it->path()) : std::nullopt;
+            auto r = content ? decodeNixPath(*content) : std::nullopt;
+            struct stat st;
+            bool ok = r && nixKey(r->name) == *key && ::stat(it->path().c_str(), &st) == 0;
+            if (ok) {
+                auto o = objects_.find(r->nar_object);
+                ok = o != objects_.end() && o->second.kind == ObjectKind::file && o->second.size == r->nar_size;
+            }
+            if (!ok) {
+                std::error_code rec;
+                fs::remove_all(it->path(), rec);
+                continue;
+            }
+            nix_[*key] = NixInfo{r->name, r->nar_object, static_cast<std::uint64_t>(st.st_size), mtimeOf(st)};
+            size_ += static_cast<std::uint64_t>(st.st_size);
+            objects_[r->nar_object].nix_paths.push_back(*key);
+        }
+    }
+    ec.clear();
 
     // Holds: each build's log is replayed, expired entries dropped, and the
     // log rewritten with what is left (CACHE-003).
@@ -770,6 +842,20 @@ void SharedStore::removeArtifact(const Digest& fp, std::vector<Digest>* orphaned
     }
 }
 
+void SharedStore::removeNixPath(const Digest& key, std::vector<Digest>* orphaned) {
+    auto it = nix_.find(key);
+    if (it == nix_.end()) return;
+    NixInfo n = std::move(it->second);
+    nix_.erase(it);
+    std::error_code ec;
+    fs::remove(nixPath(key), ec);
+    size_ -= n.bytes;
+    auto oi = objects_.find(n.nar);
+    if (oi == objects_.end()) return;
+    std::erase(oi->second.nix_paths, key);
+    if (orphaned && oi->second.refs() == 0) orphaned->push_back(n.nar);
+}
+
 void SharedStore::removeIncludes(const Digest& base) {
     auto it = includes_.find(base);
     if (it == includes_.end()) return;
@@ -793,11 +879,13 @@ void SharedStore::dropCorrupt(const Digest& d) {
         if (it == objects_.end() || !gone.insert(x).second) continue;
         for (const auto& p : it->second.parents) todo.push_back(p);
     }
-    std::set<Digest> artifacts;
+    std::set<Digest> artifacts, nixPaths;
     for (const auto& x : gone) {
         for (const auto& fp : objects_[x].artifacts) artifacts.insert(fp);
+        for (const auto& k : objects_[x].nix_paths) nixPaths.insert(k);
     }
     for (const auto& fp : artifacts) removeArtifact(fp, nullptr);
+    for (const auto& k : nixPaths) removeNixPath(k, nullptr);
     for (const auto& x : gone) removeObject(x, nullptr);
 }
 
@@ -838,7 +926,7 @@ bool SharedStore::holdsChild(const Digest& d, ObjectKind kind) const {
 
 EvictionReport SharedStore::evict(std::uint64_t need, const std::set<Digest>& keep) {
     pruneExpired();
-    enum Type { artifact, include, object };
+    enum Type { artifact, include, nixPath, object };
     using Candidate = std::tuple<Time, int, Digest>;
     std::priority_queue<Candidate, std::vector<Candidate>, std::greater<>> heap;
     auto evictable = [&](const Digest& d, const ObjectInfo& o) { return o.refs() == 0 && !keep.contains(d) && !protectedObject(o); };
@@ -846,6 +934,11 @@ EvictionReport SharedStore::evict(std::uint64_t need, const std::set<Digest>& ke
         if (!held(a)) heap.emplace(a.used, artifact, fp);
     }
     for (const auto& [base, i] : includes_) heap.emplace(i.used, include, base);
+    // Nix store paths, least recently used first as artifacts (DIST-005);
+    // their NARs go once nothing else references them.
+    for (const auto& [key, n] : nix_) {
+        if (!keep.contains(n.nar)) heap.emplace(n.used, nixPath, key);
+    }
     for (const auto& [d, o] : objects_) {
         if (evictable(d, o)) heap.emplace(o.used, object, d);
     }
@@ -867,6 +960,12 @@ EvictionReport SharedStore::evict(std::uint64_t need, const std::set<Digest>& ke
             r.bytes += it->second.bytes;
             ++r.include_records;
             removeIncludes(key);
+        } else if (type == nixPath) {
+            auto it = nix_.find(key);
+            if (it == nix_.end()) continue;
+            r.bytes += it->second.bytes;
+            ++r.nix_paths;
+            removeNixPath(key, &orphaned);
         } else {
             auto it = objects_.find(key);
             if (it == objects_.end() || !evictable(key, it->second)) continue;
@@ -879,7 +978,7 @@ EvictionReport SharedStore::evict(std::uint64_t need, const std::set<Digest>& ke
             if (it != objects_.end() && evictable(d, it->second)) heap.emplace(it->second.used, object, d);
         }
     }
-    if ((r.artifacts || r.include_records || r.objects) && options_.on_evict) options_.on_evict(r);
+    if ((r.artifacts || r.include_records || r.nix_paths || r.objects) && options_.on_evict) options_.on_evict(r);
     return r;
 }
 
@@ -1290,6 +1389,150 @@ Status SharedStore::AddIncludeRecords(const std::vector<NewIncludeRecord>& recor
         existing.insert(existing.begin(), std::move(r));
         if (existing.size() > MaxSharedIncludeRecords) existing.resize(MaxSharedIncludeRecords);
         if (auto err = writeIncludes(n.base, existing)) return err;
+    }
+    return std::nullopt;
+}
+
+// ------------------------------------------------------------ Nix store paths (DIST-005)
+
+Result<std::vector<NixPathRecord>> SharedStore::GetNixPaths(const std::vector<std::string>& names) {
+    if (names.size() > MaxNixPaths) return invalid(std::format("{} Nix store paths are over the limit of {}", names.size(), MaxNixPaths));
+    std::lock_guard lock(mu_);
+    std::map<std::string, NixPathRecord> out;
+    for (const auto& name : names) {
+        Digest key = nixKey(name);
+        auto it = nix_.find(key);
+        if (it == nix_.end() || out.contains(name)) continue;
+        auto content = readFile(nixPath(key));
+        auto r = content ? decodeNixPath(*content) : std::nullopt;
+        if (!r || r->name != name || !objects_.contains(r->nar_object)) {
+            removeNixPath(key, nullptr);  // damaged on the server's disk: answered as not held
+            continue;
+        }
+        it->second.used = now();
+        touch(nixPath(key), it->second.used);
+        out[name] = std::move(*r);
+    }
+    std::vector<NixPathRecord> v;
+    for (auto& [n, r] : out) v.push_back(std::move(r));
+    return v;
+}
+
+Status SharedStore::PutNixPaths(std::vector<NixPathRecord> paths) {
+    if (paths.size() > MaxNixPaths) return invalid(std::format("{} Nix store paths are over the limit of {}", paths.size(), MaxNixPaths));
+    // The records first (INVALID_ARGUMENT).
+    std::map<std::string, std::size_t> byName;
+    for (std::size_t k = 0; k < paths.size(); ++k) {
+        auto& r = paths[k];
+        if (!ValidStorePathName(r.name)) return invalid(std::format("\"{}\" isn't the name of a Nix store path", r.name));
+        std::string_view h = r.nar_hash;
+        if (!h.starts_with("sha256:") || h.size() != 7 + 52 || h.substr(7).find_first_not_of("0123456789abcdfghijklmnpqrsvwxyz") != std::string_view::npos) {
+            return invalid(std::format("the NAR hash of the Nix store path {} isn't sha256:<nix base32>: \"{}\"", r.name, r.nar_hash));
+        }
+        for (const auto& ref : r.references) {
+            if (!ValidStorePathName(ref)) return invalid(std::format("the Nix store path {} references \"{}\", which isn't the name of one", r.name, ref));
+        }
+        std::sort(r.references.begin(), r.references.end());
+        r.references.erase(std::unique(r.references.begin(), r.references.end()), r.references.end());
+        auto [it, fresh] = byName.emplace(r.name, k);
+        if (!fresh && !(paths[it->second] == r)) return invalid(std::format("the Nix store path {} is in the request twice, with different records", r.name));
+    }
+    // Each new one's NAR: a file object of its size, whose content matches
+    // its digest and the record's NAR hash; checked outside the lock, in
+    // chunks, never all in memory.
+    auto missing = [](const NixPathRecord& r) {
+        return invalid(std::format("the NAR object {} of the Nix store path {} isn't in the object store", ident::Hex(r.nar_object), r.name));
+    };
+    std::vector<std::pair<std::size_t, int>> check;
+    struct CloseAll {
+        std::vector<std::pair<std::size_t, int>>& fds;
+        ~CloseAll() {
+            for (auto& [k, fd] : fds) ::close(fd);
+        }
+    } closeAll{check};
+    {
+        std::lock_guard lock(mu_);
+        for (const auto& [name, k] : byName) {
+            const auto& r = paths[k];
+            if (nix_.contains(nixKey(name))) continue;
+            auto o = objects_.find(r.nar_object);
+            if (o == objects_.end() || o->second.kind != ObjectKind::file) return missing(r);
+            if (o->second.size != r.nar_size) {
+                return invalid(std::format("the NAR object {} of the Nix store path {} has {} bytes, not its NAR size, {}", ident::Hex(r.nar_object), r.name,
+                                           o->second.size, r.nar_size));
+            }
+            int fd = ::open(objectPath(r.nar_object, ObjectKind::file).c_str(), O_RDONLY | O_CLOEXEC);
+            if (fd < 0) return missing(r);
+            check.emplace_back(k, fd);
+        }
+    }
+    for (const auto& [k, fd] : check) {
+        const auto& r = paths[k];
+        ident::Hasher blake;
+        ident::NarHasher nar;
+        std::string buf(MaxChunk, '\0');
+        bool ok = true;
+        for (std::uint64_t off = 0; ok && off < r.nar_size;) {
+            std::size_t n = static_cast<std::size_t>(std::min<std::uint64_t>(buf.size(), r.nar_size - off));
+            ok = preadAll(fd, buf.data(), n, off);
+            blake.Update(std::string_view(buf.data(), n));
+            nar.Write(std::string_view(buf.data(), n));
+            off += n;
+        }
+        if (!ok || blake.Final() != r.nar_object) return missing(r);
+        std::string got = nar.Final();
+        if (got != r.nar_hash) {
+            return invalid(std::format("the NAR object {} of the Nix store path {} doesn't match the NAR hash of its record: it is {}, not {}",
+                                       ident::Hex(r.nar_object), r.name, got, r.nar_hash));
+        }
+    }
+    // Then all of them, in one step.
+    std::lock_guard lock(mu_);
+    std::set<Digest> keep;
+    std::uint64_t bytes = 0;
+    std::map<std::size_t, std::string> encoded;
+    for (const auto& [name, k] : byName) {
+        if (nix_.contains(nixKey(name))) continue;
+        if (!objects_.contains(paths[k].nar_object)) return missing(paths[k]);
+        keep.insert(paths[k].nar_object);
+        encoded[k] = encodeNixPath(paths[k]);
+        bytes += encoded[k].size();
+    }
+    if (auto err = ensureRoom(bytes, keep)) return *err;
+    for (const auto& [name, k] : byName) {
+        const auto& r = paths[k];
+        Digest key = nixKey(name);
+        if (auto it = nix_.find(key); it != nix_.end()) {
+            it->second.used = now();
+            touch(nixPath(key), it->second.used);
+            continue;
+        }
+        auto o = objects_.find(r.nar_object);
+        if (o == objects_.end()) return missing(r);  // evicted meanwhile
+        const std::string& content = encoded[k];
+        fs::path tmp = tmpPath();
+        std::error_code ec;
+        int fd = ::open(tmp.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+        if (fd < 0 || !writeAll(fd, content)) {
+            int err = errno;
+            if (fd >= 0) ::close(fd);
+            fs::remove(tmp, ec);
+            return writeError(tmp, err);
+        }
+        ::close(fd);
+        fs::path to = nixPath(key);
+        fs::create_directories(to.parent_path(), ec);
+        fs::rename(tmp, to, ec);
+        if (ec) {
+            int err = ec.value();
+            fs::remove(tmp, ec);
+            return writeError(to, err);
+        }
+        nix_[key] = NixInfo{r.name, r.nar_object, content.size(), now()};
+        size_ += content.size();
+        touch(to, now());
+        o->second.nix_paths.push_back(key);
+        useObject(r.nar_object, o->second);
     }
     return std::nullopt;
 }

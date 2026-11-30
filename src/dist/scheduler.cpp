@@ -143,7 +143,9 @@ Scheduler::Connected Scheduler::open(const Caller& who, const pb::OpenBuild& o, 
         b.nix_identity = text(o.NixEnvironment->Identity);
         auto closure = std::make_shared<StoreClosure>();
         for (std::size_t k = 0; k < o.NixEnvironment->Closure.size(); ++k) {
-            if (const auto& p = o.NixEnvironment->Closure[k]) closure->emplace_back(str(p->Name), p->NarSize);
+            // A local store path without a derivation is one the client
+            // uploaded to the shared cache (DIST-005).
+            if (const auto& p = o.NixEnvironment->Closure[k]) closure->push_back(ClosurePath{str(p->Name), p->NarSize, p->Local && p->Deriver.view().empty()});
         }
         b.closure = std::move(closure);
     }

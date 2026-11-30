@@ -86,6 +86,10 @@ public:
     // token, or a problem): for the push of a remote build (DIST-003).
     Client* client() { return client_.get(); }
 
+    // Whether the token may write (CACHE-002), asked once: a ci or worker
+    // token, as the Nix store paths of a remote build need (DIST-005).
+    bool MayWrite();
+
     // Uploads the artifact of a job that ran and succeeded, from the local
     // cache, in the background (CACHE-002), if the token may write and the
     // cache is reachable. A failed upload prints a warning naming the job
@@ -126,8 +130,6 @@ private:
     // warning) or reachable again (with its line). Whether the call failed
     // because the cache is unreachable or refused the token.
     bool record(const CallError& e, bool write);
-    // Whether the token may write (CACHE-002), asked once.
-    bool mayWrite();
     // Uploads an artifact; why it failed, if it did.
     std::optional<std::string> upload(const std::string& job, const Digest& fingerprint);
     void warn(const std::string& text);

@@ -4,12 +4,17 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cctype>
+#include <cstdlib>
 #include <format>
 #include <fstream>
+#include <functional>
+#include <map>
 #include <set>
 #include <sstream>
 
 #include <sys/statvfs.h>
+#include <unistd.h>
 
 namespace jolt::dist {
 
@@ -36,9 +41,188 @@ std::string lastLine(const std::string& text) {
     return ls.empty() ? std::string("nix-store failed") : ls.back();
 }
 
+// Nix's serialisation: a number as 8 bytes, little-endian; a string as its
+// length and its bytes, padded with zeros to a multiple of 8.
+void putNum(std::string& s, std::uint64_t n) {
+    for (int k = 0; k < 8; ++k) s += static_cast<char>((n >> (8 * k)) & 0xff);
+}
+void putStr(std::string& s, std::string_view v) {
+    putNum(s, v.size());
+    s += v;
+    s.append((8 - v.size() % 8) % 8, '\0');
+}
+
+// A term of a derivation's ATerm: a string, or a list, tuple or
+// constructor application of terms.
+struct Term {
+    bool is_string = false;
+    std::string text;  // the string, or the constructor's name
+    std::vector<Term> items;
+};
+
+std::optional<Term> parseTerm(std::string_view& s, int depth = 0) {
+    if (s.empty() || depth > 64) return std::nullopt;
+    Term t;
+    if (s.front() == '"') {
+        s.remove_prefix(1);
+        t.is_string = true;
+        while (!s.empty() && s.front() != '"') {
+            char c = s.front();
+            s.remove_prefix(1);
+            if (c == '\\') {
+                if (s.empty()) return std::nullopt;
+                c = s.front();
+                s.remove_prefix(1);
+                if (c == 'n') c = '\n';
+                else if (c == 'r') c = '\r';
+                else if (c == 't') c = '\t';
+            }
+            t.text += c;
+        }
+        if (s.empty()) return std::nullopt;
+        s.remove_prefix(1);
+        return t;
+    }
+    while (!s.empty() && (std::isalnum(static_cast<unsigned char>(s.front())) || s.front() == '_')) {
+        t.text += s.front();
+        s.remove_prefix(1);
+    }
+    if (s.empty() || (s.front() != '[' && s.front() != '(')) return std::nullopt;
+    char close = s.front() == '[' ? ']' : ')';
+    s.remove_prefix(1);
+    while (!s.empty() && s.front() != close) {
+        auto item = parseTerm(s, depth + 1);
+        if (!item) return std::nullopt;
+        t.items.push_back(std::move(*item));
+        if (!s.empty() && s.front() == ',') s.remove_prefix(1);
+    }
+    if (s.empty()) return std::nullopt;
+    s.remove_prefix(1);
+    return t;
+}
+
+// names in an order where each comes after those of names it references.
+std::vector<std::string> topological(const std::map<std::string, std::vector<std::string>>& refs) {
+    std::vector<std::string> out;
+    std::set<std::string> done, visiting;
+    std::function<void(const std::string&)> visit = [&](const std::string& n) {
+        if (done.contains(n) || visiting.contains(n)) return;
+        visiting.insert(n);
+        for (const auto& r : refs.at(n)) {
+            if (r != n && refs.contains(r)) visit(r);
+        }
+        visiting.erase(n);
+        done.insert(n);
+        out.push_back(n);
+    };
+    for (const auto& [n, rs] : refs) visit(n);
+    return out;
+}
+
 class SystemStore : public NixStore {
 public:
     SystemStore(fs::path dir, std::vector<std::string> caches) : dir_(std::move(dir)), caches_(std::move(caches)) {}
+
+    std::optional<Failure> Import(const std::string& name, const fs::path& nar, const std::vector<std::string>& references) override {
+        fs::path exp = nar;
+        exp += ".export";
+        struct Remove {
+            fs::path p;
+            ~Remove() {
+                std::error_code e;
+                fs::remove(p, e);
+            }
+        } remove{exp};
+        {
+            std::ofstream out(exp, std::ios::binary | std::ios::trunc);
+            std::ifstream in(nar, std::ios::binary);
+            out << ExportStart();
+            out << in.rdbuf();
+            out << ExportClose(name, references) << ExportEnd();
+            if (!in || !out) return Failure{name, "its export for nix-store --import can't be written"};
+        }
+        std::string failed;
+        if (!import(exp, failed)) return Failure{name, "nix-store --import: " + lastLine(failed)};
+        return std::nullopt;
+    }
+
+    std::optional<Failure> AddDerivations(const std::vector<ident::NixDerivation>& drvs) override {
+        if (drvs.empty()) return std::nullopt;
+        std::map<std::string, std::vector<std::string>> refs;
+        std::map<std::string, const ident::NixDerivation*> byName;
+        for (const auto& d : drvs) {
+            auto r = DerivationReferences(d.content);
+            if (!r) return Failure{d.name, "the derivation can't be parsed"};
+            refs[d.name] = *r;
+            byName[d.name] = &d;
+        }
+        // The sources they name, from the caches.
+        std::set<std::string> sources;
+        for (const auto& [n, rs] : refs) {
+            for (const auto& r : rs) {
+                if (!refs.contains(r)) sources.insert(r);
+            }
+        }
+        if (!sources.empty()) {
+            auto missing = Missing({sources.begin(), sources.end()});
+            if (auto* e = std::get_if<std::string>(&missing)) return Failure{"", *e};
+            if (auto f = Realise(std::get<std::vector<std::string>>(missing))) return f;
+        }
+        // Those the store doesn't hold, each after those it references.
+        std::vector<std::string> names;
+        for (const auto& [n, rs] : refs) names.push_back(n);
+        auto missing = Missing(names);
+        if (auto* e = std::get_if<std::string>(&missing)) return Failure{"", *e};
+        std::set<std::string> add(std::get<std::vector<std::string>>(missing).begin(), std::get<std::vector<std::string>>(missing).end());
+        if (add.empty()) return std::nullopt;
+        std::error_code ec;
+        fs::path tmp = dir_.parent_path() / "nix-import";
+        fs::create_directories(tmp, ec);
+        fs::path exp = tmp / std::format("drvs-{}-{}.export", ::getpid(), counter_++);
+        struct Remove {
+            fs::path p;
+            ~Remove() {
+                std::error_code e;
+                fs::remove(p, e);
+            }
+        } remove{exp};
+        {
+            std::ofstream out(exp, std::ios::binary | std::ios::trunc);
+            for (const auto& n : topological(refs)) {
+                if (!add.contains(n)) continue;
+                out << ExportStart() << RegularFileNar(byName.at(n)->content) << ExportClose(n, refs.at(n));
+            }
+            out << ExportEnd();
+            if (!out) return Failure{"", "the derivations' export for nix-store --import can't be written"};
+        }
+        std::string failed;
+        if (!import(exp, failed)) return Failure{"", "nix-store --import of the derivations: " + lastLine(failed)};
+        return std::nullopt;
+    }
+
+    std::optional<Failure> Build(const std::vector<std::string>& drvs) override {
+        if (drvs.empty()) return std::nullopt;
+        std::string failed;
+        if (realise(drvs, failed)) return std::nullopt;
+        for (const auto& n : drvs) {
+            if (failed.find(std::string(storeDir) + n) != std::string::npos) return Failure{n, lastLine(failed)};
+        }
+        return Failure{drvs.front(), lastLine(failed)};
+    }
+
+    std::optional<bool> Trusted() override {
+        auto store = ident::FindOnPath("nix-store", std::getenv("PATH") ? std::getenv("PATH") : "");
+        if (!store) return std::nullopt;
+        std::error_code ec;
+        fs::path nix = fs::canonical(*store, ec).parent_path() / "nix";
+        ident::OutputOptions o;
+        o.with_stderr = false;
+        for (const char* cmd : {"info", "ping"}) {
+            auto out = ident::Output({nix.string(), "--extra-experimental-features", "nix-command", "store", cmd}, o);
+            if (out) return TrustedIn(*out);
+        }
+        return std::nullopt;
+    }
 
     std::variant<std::vector<std::string>, std::string> Missing(const std::vector<std::string>& names) override {
         if (names.empty()) return std::vector<std::string>{};
@@ -130,9 +314,107 @@ private:
         o.failed_output = &failed;
         return ident::Output(argv, o).has_value();
     }
+
+    bool import(const fs::path& exp, std::string& failed) {
+        ident::OutputOptions o;
+        o.failed_output = &failed;
+        o.stdin_file = exp;
+        return ident::Output({"nix-store", "--import"}, o).has_value();
+    }
+};
+
+class CacheSource : public NixPathSource {
+public:
+    explicit CacheSource(cache::Client& c) : c_(c) {}
+
+    std::variant<std::vector<cache::NixPathRecord>, std::string> Records(const std::vector<std::string>& names) override {
+        auto r = c_.GetNixPaths(names);
+        if (auto* e = std::get_if<cache::CallError>(&r)) return e->String();
+        return std::get<std::vector<cache::NixPathRecord>>(std::move(r));
+    }
+
+    std::optional<std::string> Fetch(const cache::NixPathRecord& r, const fs::path& file) override {
+        std::ofstream out(file, std::ios::binary | std::ios::trunc);
+        if (!out) return std::format("can't write {}", file.string());
+        auto err = c_.ReadObject(r.nar_object, [&](std::string_view chunk) { out.write(chunk.data(), static_cast<std::streamsize>(chunk.size())); });
+        if (err) return err.String();
+        out.close();
+        if (!out) return std::format("can't write {}", file.string());
+        return std::nullopt;
+    }
+
+private:
+    cache::Client& c_;
 };
 
 }  // namespace
+
+std::unique_ptr<NixPathSource> SharedCacheNixPaths(cache::Client& c) { return std::make_unique<CacheSource>(c); }
+
+std::string ExportStart() {
+    std::string s;
+    putNum(s, 1);
+    return s;
+}
+
+std::string ExportClose(const std::string& name, const std::vector<std::string>& references) {
+    std::string s;
+    putNum(s, 0x4558494e);  // "NIXE"
+    putStr(s, std::string(storeDir) + name);
+    putNum(s, references.size());
+    for (const auto& r : references) putStr(s, std::string(storeDir) + r);
+    putStr(s, "");  // no deriver
+    putNum(s, 0);   // no signature
+    return s;
+}
+
+std::string ExportEnd() {
+    std::string s;
+    putNum(s, 0);
+    return s;
+}
+
+std::string RegularFileNar(std::string_view content) {
+    std::string s;
+    for (std::string_view v : {"nix-archive-1", "(", "type", "regular", "contents"}) putStr(s, v);
+    putStr(s, content);
+    putStr(s, ")");
+    return s;
+}
+
+std::optional<std::vector<std::string>> DerivationReferences(std::string_view drv) {
+    std::string_view s = drv;
+    auto t = parseTerm(s);
+    if (!t || t->is_string || t->text != "Derive" || t->items.size() < 3) return std::nullopt;
+    std::set<std::string> out;
+    auto name = [](const std::string& path) -> std::optional<std::string> {
+        if (!path.starts_with(storeDir) || path.find('/', storeDir.size()) != std::string::npos) return std::nullopt;
+        return path.substr(storeDir.size());
+    };
+    for (const auto& in : t->items[1].items) {  // input derivations: ("/nix/store/...drv", [outputs])
+        if (in.items.empty() || !in.items[0].is_string) return std::nullopt;
+        auto n = name(in.items[0].text);
+        if (!n) return std::nullopt;
+        out.insert(*n);
+    }
+    for (const auto& src : t->items[2].items) {  // input sources
+        if (!src.is_string) return std::nullopt;
+        auto n = name(src.text);
+        if (!n) return std::nullopt;
+        out.insert(*n);
+    }
+    return std::vector<std::string>(out.begin(), out.end());
+}
+
+std::optional<bool> TrustedIn(std::string_view info) {
+    auto at = info.find("Trusted:");
+    if (at == std::string_view::npos) return std::nullopt;
+    std::string_view rest = info.substr(at + 8);
+    while (!rest.empty() && rest.front() == ' ') rest.remove_prefix(1);
+    if (rest.starts_with("1")) return true;
+    if (rest.starts_with("0")) return false;
+    return std::nullopt;
+}
 
 std::shared_ptr<NixStore> SystemNixStore(fs::path roots_dir, std::vector<std::string> caches) {
     return std::make_shared<SystemStore>(std::move(roots_dir), std::move(caches));
@@ -207,27 +489,99 @@ bool NixRoots::Holds(const ident::NixEnvironment& env) {
     return std::all_of(env.closure.begin(), env.closure.end(), [&](const auto& p) { return rooted_.contains(p.name); });
 }
 
-std::variant<NixRoots::Realised, NixStore::Failure> NixRoots::Prepare(const ident::NixEnvironment& env) {
+std::variant<NixRoots::Realised, NixStore::Failure> NixRoots::Prepare(const ident::NixEnvironment& env, NixPathSource* source) {
     std::lock_guard one(prepare_);
-    const auto start = std::chrono::steady_clock::now();
     std::vector<std::string> unrooted;
-    std::map<std::string, std::uint64_t> sizes;
+    std::map<std::string, const ident::NixEnvironment::StorePath*> paths;
     {
         std::lock_guard g(mu_);
         for (const auto& p : env.closure) {
-            sizes[p.name] = p.nar_size;
+            paths[p.name] = &p;
             if (!rooted_.contains(p.name)) unrooted.push_back(p.name);
         }
     }
     Realised r;
+    const auto start = std::chrono::steady_clock::now();
     if (!unrooted.empty()) {
         auto missing = store_->Missing(unrooted);
         if (auto* e = std::get_if<std::string>(&missing)) return NixStore::Failure{"", *e};
         const auto& m = std::get<std::vector<std::string>>(missing);
-        if (auto f = store_->Realise(m)) return *f;
+        // Where each comes from (DIST-005): the shared cache first, then
+        // the Nix binary caches, and a local store path no cache has is
+        // built from its derivation.
+        std::map<std::string, cache::NixPathRecord> shared;
+        if (source && !m.empty()) {
+            auto got = source->Records(m);
+            if (auto* recs = std::get_if<std::vector<cache::NixPathRecord>>(&got)) {
+                std::set<std::string> wanted(m.begin(), m.end());
+                for (auto& rec : *recs) {
+                    if (wanted.contains(rec.name)) shared[rec.name] = std::move(rec);
+                }
+            }
+        }
+        std::vector<std::string> substitute, build;
+        std::set<std::string> derivers;
+        for (const auto& n : m) {
+            if (shared.contains(n)) continue;
+            const auto* p = paths.at(n);
+            if (p->local && !p->deriver.empty()) {
+                build.push_back(n);
+                derivers.insert(p->deriver);
+            } else {
+                substitute.push_back(n);
+            }
+        }
+        // The Nix binary caches first in time, since a local store path may
+        // reference store paths only they have; what they realise is
+        // measured for the throughput from them.
+        const auto realising = std::chrono::steady_clock::now();
+        if (auto f = store_->Realise(substitute)) return *f;
+        for (const auto& n : substitute) r.bytes += paths.at(n)->nar_size;
+        r.objects = substitute.size();
+        if (!substitute.empty()) {
+            r.ms = static_cast<std::uint64_t>(
+                std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - realising).count());
+        }
+        // From the shared cache, each after the store paths it references,
+        // once its NAR matches its record.
+        if (!shared.empty()) {
+            std::map<std::string, std::vector<std::string>> refs;
+            for (const auto& [n, rec] : shared) refs[n] = rec.references;
+            std::error_code ec;
+            fs::path dir = state_.parent_path() / "nix-nars";
+            fs::create_directories(dir, ec);
+            for (const auto& n : topological(refs)) {
+                const auto& rec = shared.at(n);
+                fs::path nar = dir / (n + ".nar");
+                struct Remove {
+                    fs::path p;
+                    ~Remove() {
+                        std::error_code e;
+                        fs::remove(p, e);
+                    }
+                } remove{nar};
+                if (auto e = source->Fetch(rec, nar)) return NixStore::Failure{n, "its NAR can't be fetched from the shared cache: " + *e};
+                auto got = ident::NarHashOfFile(nar);
+                if (!got || got->first != rec.nar_hash || got->second != rec.nar_size) {
+                    return NixStore::Failure{n, std::format("its NAR in the shared cache doesn't match the NAR hash of its record ({}, {} bytes), so it "
+                                                            "isn't imported",
+                                                            rec.nar_hash, rec.nar_size)};
+                }
+                if (auto f = store_->Import(n, nar, rec.references)) return *f;
+                ++r.imported;
+            }
+        }
+        // Built from the exported derivations.
+        if (!build.empty()) {
+            if (auto f = store_->AddDerivations(env.derivations)) return *f;
+            if (auto f = store_->Build({derivers.begin(), derivers.end()})) return *f;
+            auto still = store_->Missing(build);
+            if (auto* e = std::get_if<std::string>(&still)) return NixStore::Failure{"", *e};
+            const auto& s = std::get<std::vector<std::string>>(still);
+            if (!s.empty()) return NixStore::Failure{s.front(), "building its derivation " + paths.at(s.front())->deriver + " didn't produce it"};
+            r.built = build.size();
+        }
         if (auto e = store_->AddRoots(unrooted)) return NixStore::Failure{"", *e};
-        for (const auto& n : m) r.bytes += sizes[n];
-        r.objects = m.size();
         r.rooted = true;
     }
     std::lock_guard g(mu_);
@@ -235,7 +589,9 @@ std::variant<NixRoots::Realised, NixStore::Failure> NixRoots::Prepare(const iden
     for (const auto& p : env.closure) rooted_[p.name] = Entry{p.nar_size, now};
     evict();
     save();
-    r.ms = static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count());
+    if (r.objects == 0) {
+        r.ms = static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count());
+    }
     return r;
 }
 

@@ -9,10 +9,12 @@
 // cache server in process, written and read by the real client
 // (cache::SharedCache, as builds and workers use it) and by the generated
 // stubs.
+#include "cache/client.hpp"
 #include "cache/local.hpp"
 #include "cache/remote.hpp"
 #include "cache/testserver.hpp"
 #include "ident/hash.hpp"
+#include "ident/nix.hpp"
 #include "sec/client.hpp"
 #include "sec/testcert.hpp"
 
@@ -60,7 +62,7 @@ TEST(ContractCACHE002, TheCacheServicesHaveTheContractsNames) {
     EXPECT_EQ(pb::ObjectStore_FindMissing_FullMethodName, "/jolt.cache.v1.ObjectStore/FindMissing");
     EXPECT_EQ(methodsOf(pb::Cache_ServiceDesc),
               (std::set<std::string>{"Lookup", "RenewHolds", "ReleaseHolds", "GetArtifact", "PutArtifact", "GetIncludeRecords",
-                                     "AddIncludeRecords"}));
+                                     "AddIncludeRecords", "GetNixPaths", "PutNixPaths"}));
     EXPECT_EQ(methodsOf(pb::ObjectStore_ServiceDesc),
               (std::set<std::string>{"FindMissing", "PutObjects", "WriteObject", "GetObjects", "ReadObject"}));
     // Large objects are streamed: WriteObject from the client, ReadObject
@@ -594,4 +596,161 @@ TEST_F(ContractCACHE005, TheServerRefusesTheWholeUploadForAnInvalidEmptyDirector
     pb::GetArtifactRequest get;
     get.Fingerprint = raw(base(22));
     EXPECT_EQ(codeOf(ci.cache->GetArtifact(ci.ctx(), get).second), codes::NotFound);
+}
+
+// ------------------------------------------------------------ DIST-005
+
+namespace {
+
+// The real server in process: Nix store paths, whose NARs the real client
+// puts in the object store, through the generated stubs.
+class ContractCacheDIST005 : public ContractIDENT002 {
+protected:
+    static std::string storePath(char c, const std::string& name) { return std::string(32, c) + "-" + name; }
+    static std::string narHash(const std::string& nar) {
+        jolt::ident::NarHasher h;
+        h.Write(nar);
+        return h.Final();
+    }
+    static gopp::ptr<pb::NixPath> nixPath(const std::string& name, const std::string& nar, const std::vector<std::string>& refs = {}) {
+        auto p = gopp::make_ptr<pb::NixPath>();
+        p->Name = name;
+        p->NarObject = raw(HashBytes(nar));
+        p->NarHash = narHash(nar);
+        p->NarSize = nar.size();
+        for (const auto& r : refs) p->References = gopp::append(std::move(p->References), gopp::string(r));
+        return p;
+    }
+    // Puts NARs in the object store with a ci token.
+    void putNars(const std::vector<std::string>& nars) {
+        auto c = jolt::cache::Client::Dial({server->Url(), std::string(certs::Ca1), server->Token(jolt::sec::Role::ci)});
+        ASSERT_TRUE(std::holds_alternative<std::unique_ptr<jolt::cache::Client>>(c));
+        std::vector<jolt::cache::Object> objects;
+        for (const auto& n : nars) objects.push_back(jolt::cache::Object{HashBytes(n), jolt::cache::ObjectKind::file, n});
+        jolt::cache::BuildId b{};
+        b.fill(7);
+        auto e = std::get<std::unique_ptr<jolt::cache::Client>>(c)->PutObjects(b, objects);
+        ASSERT_FALSE(e) << e.String();
+    }
+    static gopp::error put(Stubs& s, const std::vector<gopp::ptr<pb::NixPath>>& paths) {
+        pb::PutNixPathsRequest r;
+        for (const auto& p : paths) r.Paths = gopp::append(std::move(r.Paths), p);
+        return s.cache->PutNixPaths(s.ctx(), r).second;
+    }
+    static std::vector<std::string> names(Stubs& s, const std::vector<std::string>& want) {
+        pb::GetNixPathsRequest r;
+        for (const auto& n : want) r.Names = gopp::append(std::move(r.Names), gopp::string(n));
+        auto [res, err] = s.cache->GetNixPaths(s.ctx(), r);
+        EXPECT_FALSE(err) << err;
+        std::vector<std::string> out;
+        if (res) {
+            for (const auto& p : res->Paths) out.emplace_back(p->Name.view());
+        }
+        return out;
+    }
+};
+
+}  // namespace
+
+TEST_F(ContractCacheDIST005, TheNixPathMessagesHaveTheContractsFieldNumbers) {
+    auto tag = [](const auto& m) {
+        auto [w, err] = gopp::proto::Marshal(m);
+        EXPECT_TRUE(err == nullptr);
+        return w.size() ? static_cast<unsigned>(w[0]) : 0u;
+    };
+    pb::NixPath n;
+    n.Name = "x";
+    EXPECT_EQ(tag(n), (1u << 3) | 2u);
+    pb::NixPath o;
+    o.NarObject = raw(base(1));
+    EXPECT_EQ(tag(o), (2u << 3) | 2u);
+    pb::NixPath h;
+    h.NarHash = "sha256:x";
+    EXPECT_EQ(tag(h), (3u << 3) | 2u);
+    pb::NixPath s;
+    s.NarSize = 5;
+    EXPECT_EQ(tag(s), (4u << 3) | 0u);
+    pb::NixPath r;
+    r.References = gopp::append(std::move(r.References), gopp::string("y"));
+    EXPECT_EQ(tag(r), (5u << 3) | 2u);
+    pb::GetNixPathsRequest g;
+    g.Names = gopp::append(std::move(g.Names), gopp::string("x"));
+    EXPECT_EQ(tag(g), (1u << 3) | 2u);
+    pb::GetNixPathsResponse gr;
+    gr.Paths = gopp::append(std::move(gr.Paths), gopp::make_ptr<pb::NixPath>());
+    EXPECT_EQ(tag(gr), (1u << 3) | 2u);
+    pb::PutNixPathsRequest p;
+    p.Paths = gopp::append(std::move(p.Paths), gopp::make_ptr<pb::NixPath>());
+    EXPECT_EQ(tag(p), (1u << 3) | 2u);
+    EXPECT_EQ(pb::Cache_GetNixPaths_FullMethodName, "/jolt.cache.v1.Cache/GetNixPaths");
+    EXPECT_EQ(pb::Cache_PutNixPaths_FullMethodName, "/jolt.cache.v1.Cache/PutNixPaths");
+}
+
+TEST_F(ContractCacheDIST005, S18_ANixPathRoundTripsFieldByFieldAndAbsentOnesAreLeftOut) {
+    const std::string a = storePath('a', "joltpkgs-host-tools"), b = storePath('b', "zlib-1.3"), absent = storePath('c', "absent");
+    putNars({"nar of a", "nar of b"});
+    Stubs ci(server->Addr(), server->Token(jolt::sec::Role::ci));
+    ASSERT_FALSE(put(ci, {nixPath(b, "nar of b"), nixPath(a, "nar of a", {b, a})}));
+    // Any role reads them: sorted by name, absent ones left out.
+    Stubs dev(server->Addr(), server->Token(jolt::sec::Role::developer));
+    pb::GetNixPathsRequest r;
+    for (const auto& n : {absent, b, a}) r.Names = gopp::append(std::move(r.Names), gopp::string(n));
+    auto [res, err] = dev.cache->GetNixPaths(dev.ctx(), r);
+    ASSERT_FALSE(err) << err;
+    ASSERT_EQ(res->Paths.size(), 2u);
+    const auto& p = *res->Paths[0];
+    EXPECT_EQ(std::string(p.Name.view()), a);
+    EXPECT_EQ(str(p.NarObject), raw32(HashBytes("nar of a")));
+    EXPECT_EQ(std::string(p.NarHash.view()), narHash("nar of a"));
+    EXPECT_EQ(p.NarSize, std::string("nar of a").size());
+    ASSERT_EQ(p.References.size(), 2u);
+    EXPECT_EQ(std::string(p.References[0].view()), a);  // sorted
+    EXPECT_EQ(std::string(p.References[1].view()), b);
+    EXPECT_EQ(std::string(res->Paths[1]->Name.view()), b);
+    // A worker token writes too.
+    Stubs worker(server->Addr(), server->Token(jolt::sec::Role::worker));
+    EXPECT_FALSE(put(worker, {nixPath(b, "nar of b")}));
+}
+
+TEST_F(ContractCacheDIST005, SecurityADeveloperTokenCantPutNixPaths) {
+    const std::string a = storePath('a', "joltpkgs-host-tools");
+    putNars({"nar of a"});
+    Stubs dev(server->Addr(), server->Token(jolt::sec::Role::developer));
+    auto denied = put(dev, {nixPath(a, "nar of a")});
+    EXPECT_EQ(codeOf(denied), codes::PermissionDenied);
+    EXPECT_NE(messageOf(denied).find("developer"), std::string::npos) << messageOf(denied);
+    EXPECT_NE(messageOf(denied).find("can't write"), std::string::npos) << messageOf(denied);
+    EXPECT_TRUE(names(dev, {a}).empty());
+    // Without a token, neither reads nor writes (UNAUTHENTICATED).
+    Stubs anon(server->Addr(), "");
+    EXPECT_EQ(codeOf(put(anon, {nixPath(a, "nar of a")})), codes::Unauthenticated);
+    pb::GetNixPathsRequest r;
+    r.Names = gopp::append(std::move(r.Names), gopp::string(a));
+    EXPECT_EQ(codeOf(anon.cache->GetNixPaths(anon.ctx(), r).second), codes::Unauthenticated);
+}
+
+TEST_F(ContractCacheDIST005, SecurityAMismatchingNarIsRefusedWithTheWholeRequest) {
+    const std::string a = storePath('a', "joltpkgs-host-tools"), b = storePath('b', "zlib-1.3");
+    putNars({"nar of a", "nar of b"});
+    Stubs ci(server->Addr(), server->Token(jolt::sec::Role::ci));
+    // A NAR hash that isn't the NAR's: INVALID_ARGUMENT, and the good record
+    // of the same request isn't kept either.
+    auto bad = nixPath(b, "nar of b");
+    bad->NarHash = narHash("another NAR");
+    auto e = put(ci, {nixPath(a, "nar of a"), bad});
+    EXPECT_EQ(codeOf(e), codes::InvalidArgument);
+    EXPECT_NE(messageOf(e).find("NAR hash"), std::string::npos) << messageOf(e);
+    EXPECT_TRUE(names(ci, {a, b}).empty());
+    // Another size, a NAR object the store doesn't hold, a digest that isn't
+    // 32 bytes, more than 1024 store paths: INVALID_ARGUMENT.
+    auto size = nixPath(a, "nar of a");
+    size->NarSize += 1;
+    EXPECT_EQ(codeOf(put(ci, {size})), codes::InvalidArgument);
+    EXPECT_EQ(codeOf(put(ci, {nixPath(a, "a NAR never uploaded")})), codes::InvalidArgument);
+    auto digest = nixPath(a, "nar of a");
+    digest->NarObject = bytes(std::string(31, 'x'));
+    EXPECT_EQ(codeOf(put(ci, {digest})), codes::InvalidArgument);
+    std::vector<gopp::ptr<pb::NixPath>> many(1025, nixPath(a, "nar of a"));
+    EXPECT_EQ(codeOf(put(ci, many)), codes::InvalidArgument);
+    EXPECT_TRUE(names(ci, {a, b}).empty());
 }

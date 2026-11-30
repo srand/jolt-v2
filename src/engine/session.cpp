@@ -17,6 +17,7 @@
 #include "engine/discover.hpp"
 #include "engine/execute.hpp"
 #include "dist/client.hpp"
+#include "dist/nix_paths.hpp"
 #include "dist/push.hpp"
 #include "dist/remote_store.hpp"
 #include "dist/tree.hpp"
@@ -1219,6 +1220,28 @@ private:
         o.fingerprint_format_version = ident::FormatVersion;
         o.jolt_version = opts_.jolt_version;
         o.nix_environment = nix_;  // DIST-005
+        if (nix_) {
+            // Its local store paths, uploaded to the shared cache with a ci
+            // or worker token, or else exported with their derivations,
+            // before the build is submitted (DIST-005).
+            dist::NixExportOptions x;
+            x.cache = shared_->client();
+            x.build = shared_->Build();
+            x.may_write = shared_->MayWrite();
+            x.client = opts_.environment ? *opts_.environment : ident::ProcessEnvironment();
+            x.tmp = cache_->Dir() / "tmp" / "nix-nars";
+            x.substituted = opts_.nix_substituted;
+            x.http = opts_.http;
+            x.warn = [this](const std::string& text) { emit(0, "warning: " + text + "\n"); };
+            x.debug = [this](const std::string& line) { emit(2, line + "\n"); };
+            auto exported = dist::ExportNixEnvironment(*nix_, x);
+            if (auto* e = std::get_if<std::string>(&exported)) return *e;
+            auto& ex = std::get<dist::NixExport>(exported);
+            if (!ex.uploaded.empty()) {
+                emit(1, std::format("uploaded {} local Nix store paths of the build's Nix environment to the shared cache\n", ex.uploaded.size()));
+            }
+            o.nix_environment = std::make_shared<const ident::NixEnvironment>(std::move(ex.environment));
+        }
         if (opts_.remote_backoff) o.backoff = *opts_.remote_backoff;
         if (opts_.remote_timeout) o.answer_timeout = *opts_.remote_timeout;
         o.debug = [this](const std::string& line) { emit(2, line + "\n"); };
