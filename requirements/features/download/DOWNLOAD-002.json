@@ -1,0 +1,40 @@
+{
+  "id": "DOWNLOAD-002",
+  "title": "Check out a git repository at a pinned commit with rule.git",
+  "type": "functional",
+  "priority": "medium",
+  "status": "draft",
+  "intent": "Recipe authors build projects whose sources come from git, with submodules, reproducibly: a commit id pins every file, so the checkout is cached and reused like a download, without giving builds network access.",
+  "preconditions": [],
+  "rules": [
+    "rule.git is a builtin rule shipped with Jolt, like rule.http.get (DOWNLOAD-001), in the family git (DSL-008). It declares its params by their short names, so that a task sets each one in task scope as git.<name>: url (string, no default), the repository's https:// URL; rev (string, no default), the commit to check out as its full id, 40 hexadecimal characters for SHA-1 or 64 for SHA-256, lower-case; submodules (bool, default false), whether to check out the repository's submodules, recursively; depth (int, default 1), how much history to fetch, 0 meaning all of it; reference (string, default \"\"), a local repository to borrow objects from, used only if it exists (git's --reference-if-able); lfs (bool, default false), whether to fetch Git LFS objects; sparse (list<string>, default []), directories to check out instead of the whole tree.",
+    "Each of these is an evaluation error naming the task, the param and its location: url or rev not set (DSL-004); a url that isn't an absolute https:// URL, or that holds a user name or password; a rev that isn't a full lower-case commit id, such as a branch, a tag or an abbreviated id; a negative depth; a sparse entry that is empty, absolute or has a .. part.",
+    "It declares one job of the primitive job kind git (DSL-008). Jolt performs it by running the host program git (DSL-015) of the machine that runs the job, with a configuration of its own: no system or user git configuration, no hooks, no credential helper, core.autocrlf off and no filters other than Git LFS's when lfs is true. It fetches rev from url with depth, using reference if it exists, checks it out, and then, with submodules = true, the submodules at the commits rev's tree records, recursively, from the URLs .gitmodules gives, relative ones resolved against url. Submodule URLs that aren't https:// fail the job with an error naming the job and the submodule.",
+    "After the checkout the job checks that the checked-out commit is rev, and with submodules = true that each submodule is at the commit its superproject records; a mismatch, a rev the repository doesn't have, a fetch the server refuses (for example a shallow fetch of a commit that isn't advertised) or any git failure fails the job with an error naming the job, url, rev and git's message.",
+    "The job's output is the checked-out tree in tree/, without .git directories or files, with its files, symbolic links (CACHE-004), empty directories (CACHE-005) and executable flags; with sparse, only the listed directories. rule.git exports the named artifact git (DSL-009): git { dir = tree/ }. Like download, it is not transitive: another task reads it as <task>.git.dir.",
+    "The fingerprint of a git job includes its fingerprint format version, its job kind, url, rev, submodules, lfs and sparse. It doesn't include depth or reference, which change how the commit is fetched but not what is checked out, nor the identity of the host program git: rev pins every file. Like an http job's, it has the same fingerprint in every configuration (DOWNLOAD-001).",
+    "A git job executes no command of the recipe and is, with http jobs, the only kind of job that reaches the network, and only url, its submodules' URLs and their LFS servers (SANDBOX-001). It runs where the task's executing jobs run (DIST-001), through the proxies of the client's or worker's environment as an http job does, and receives no credentials in the first release (principles.md, No secrets in jobs): only repositories that need no authentication can be fetched."
+  ],
+  "invariants": [],
+  "scenarios": [
+    "DOWNLOAD-002-S01",
+    "DOWNLOAD-002-S02",
+    "DOWNLOAD-002-S03",
+    "DOWNLOAD-002-S04",
+    "DOWNLOAD-002-S05",
+    "DOWNLOAD-002-S06",
+    "DOWNLOAD-002-S07",
+    "DOWNLOAD-002-S08"
+  ],
+  "contracts": [],
+  "decisions": [],
+  "verification": {
+    "required": [
+      "acceptance",
+      "unit",
+      "integration",
+      "security"
+    ]
+  },
+  "open_questions": []
+}
