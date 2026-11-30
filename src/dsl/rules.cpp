@@ -393,6 +393,9 @@ private:
     std::map<std::string, ParamSource> sources_;
     const Use* use_ = nullptr;  // the use line of the rule running now
     const RuleDef* def_ = nullptr;  // the rule running now
+    // The rule's params before the one a use block's right side is read
+    // for, which a param's default may read (DSL-008).
+    const Scope* earlier_ = nullptr;
     // The task-scope addresses of the params of the rules the task uses (DSL-008).
     std::set<std::string> declaredAddresses_;
     std::vector<Value> received_;  // the values of the params sources of the rules that ran
@@ -624,12 +627,14 @@ private:
             fresh.pieces = ps.inherited;
             fresh.pieces.insert(fresh.pieces.end(), ps.preset.begin(), ps.preset.end());
             if (ps.fallback) fresh.pieces.insert(fresh.pieces.begin(), Piece{"=", *ps.fallback, use_->file, {}, /*typed=*/true});
+            earlier_ = &scope;
             for (const Stmt* st : ps.block) {
                 Scope rs = readScope(*st->value, *use_, name, type, &src);
                 // An unset address that no file block sets for src gives no value.
                 if (std::string a = addressRead(*st->value, use_->scope); !a.empty() && !rs.Find(a)) continue;
                 fresh.pieces.push_back(Piece{st->op, eval(*st->value, rs, use_->file), use_->file, st->value->pos});
             }
+            earlier_ = nullptr;
             // += of a value only a file block sets appends to the default.
             if (ps.defaulted && !fresh.pieces.empty() && fresh.pieces.front().op == "+=") {
                 fresh.pieces.insert(fresh.pieces.begin(), Piece{"=", *base, use_->file, {}, /*typed=*/true});
@@ -870,7 +875,10 @@ private:
     // where each is read; not their leading parts.
     static void wholeDottedNames(const Expr& e, std::vector<std::pair<std::string, Pos>>& out) {
         if (std::string d = dottedName(e); !d.empty()) {
-            out.emplace_back(d, e.pos);
+            // Where the name starts: its first part.
+            const Expr* first = &e;
+            while (!first->args.empty() && first->args[0]) first = first->args[0].get();
+            out.emplace_back(d, first->pos);
             return;
         }
         for (const auto& a : e.args) {
@@ -914,17 +922,20 @@ private:
     }
 
     // The default of the param name of the rule running now, which an unset
-    // address read inside an expression reads as; without one, the rule
-    // needs a value (DSL-008).
-    Value receivingDefault(const std::string& name) {
+    // address read inside an expression reads as: the value the param gets
+    // without the block, so its default is evaluated with the params before
+    // it in scope. Without a default, the rule needs a value, named where
+    // the address is read (file, pos) (DSL-008).
+    Value receivingDefault(const std::string& name, const std::string& file, Pos pos) {
+        static const Scope none;
         for (const auto& s : def_->stmt->body->stmts) {
             if (s.kind != Stmt::Kind::param || s.name != name) continue;
             if (!s.value) break;
             auto ty = TypeFromAst(s.type, def_->file);
             if (auto* e = std::get_if<EvalError>(&ty)) throw Fail{*e};
-            return eval(*s.value, Scope(), def_->file, std::get<ValueType>(ty));
+            return eval(*s.value, earlier_ ? *earlier_ : none, def_->file, std::get<ValueType>(ty));
         }
-        fail(use_->file, use_->stmt->pos,
+        fail(file, pos,
              std::format("the rule \"{}\" needs a value for \"{}\", which the task \"{}\" doesn't set", def_->name, Address(*def_, name), t_.name));
     }
 
@@ -984,7 +995,16 @@ private:
             }
             if (tv.pieces.empty()) {
                 // A bare read gives no value, which its callers handle.
-                if (name != whole && declaredAddresses_.contains(name)) out.Set(name, receivingDefault(receiver));
+                if (name != whole && declaredAddresses_.contains(name)) {
+                    Pos at = use_->stmt->pos;
+                    for (const auto& [d, pos] : reads) {
+                        if (d == name) {
+                            at = pos;
+                            break;
+                        }
+                    }
+                    out.Set(name, receivingDefault(receiver, u.file, at));
+                }
                 continue;
             }
             std::optional<ValueType> type;
@@ -1006,7 +1026,9 @@ private:
         std::vector<std::pair<const Use*, std::optional<RuleDef>>> defs;
         for (const auto& u : uses_) {
             auto def = rules_(u.rule);
-            if (!def) return;  // reported when the rule runs
+            // Reported here, so that the addresses of the rules after it
+            // are all known before any read is checked (DSL-008).
+            if (!def) fail(u.file, u.stmt->pos, std::format("there is no rule named \"rule.{}\"", u.rule));
             for (const auto& s : def->stmt->body->stmts) {
                 if (s.kind != Stmt::Kind::param) continue;
                 declared.insert(Address(*def, s.name));
@@ -1053,6 +1075,8 @@ private:
         std::map<std::string, ValueType> types;  // of its params, by short name
         RuleRun run{*def, {}, {}, {}, {}};
         RuleParams inspected{def->name, {}};  // for jolt inspect (ENGINE-009)
+        std::map<std::string, std::vector<std::pair<std::size_t, const Stmt*>>> pending;  // block pieces read when filled
+        earlier_ = nullptr;
         for (const auto& s : def->stmt->body->stmts) {
             if (s.kind != Stmt::Kind::param) continue;
             auto ty = TypeFromAst(s.type, def->file);
@@ -1140,8 +1164,10 @@ private:
                     src.reads.insert(address);
                     if (unset(address)) continue;
                 }
-                local[name].pieces.push_back(Piece{s.op, eval(*s.value, readScope(*s.value, u, name, types.at(name)), u.file), u.file, s.value->pos, false,
-                                                 ValueOrigin{"use_block", {}, u.file, s.pos, false}});
+                // Its value is read when the param is filled, with the
+                // params before it in scope for a default it reads (DSL-008).
+                pending[name].emplace_back(local[name].pieces.size(), &s);
+                local[name].pieces.push_back(Piece{s.op, Value(), u.file, s.value->pos, false, ValueOrigin{"use_block", {}, u.file, s.pos, false}});
                 blockPos_.try_emplace(name, u.file, s.pos);
             }
         }
@@ -1164,6 +1190,11 @@ private:
             }
             declared.emplace(address, std::pair{type, def->name});
             paramTypes_[s.name] = type;
+            if (auto pd = pending.find(s.name); pd != pending.end()) {
+                earlier_ = &scope;
+                for (const auto& [k, st] : pd->second) local[s.name].pieces[k].value = eval(*st->value, readScope(*st->value, u, s.name, type), u.file);
+                earlier_ = nullptr;
+            }
             Value v;
             ValueOrigin origin{"default", {}, def->file, s.pos, false};
             auto it = local.find(s.name);

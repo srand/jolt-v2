@@ -653,13 +653,54 @@ TEST_F(RulesTest, DSL008_S48_AnUnsetAddressInsideAnExpressionReadsAsTheReceiving
     EXPECT_EQ(tidyArgs(r, "net@linux-amd64-gcc"), "\"tidy\" \"TIDY\" \"X\"");
 }
 
-// Inside an expression, with no default, the rule needs a value (DSL-008).
+// Inside an expression, with no default, the rule needs a value, named
+// where the address is read (DSL-008 rule 11).
 TEST_F(RulesTest, DSL008_AnUnsetAddressInsideAnExpressionWithoutADefaultNeedsAValue) {
     write("build/rules/tidy.rules", tidyRun);
     write("net/jolt.build", "task net {\n  use rule.tidy.run { sources = cxx.sources + [\"a.cpp\"] }\n  use rule.cxx.library\n}\n");
     auto r = run({"net"});
     EXPECT_EQ(r.exit_code, 1);
     EXPECT_NE(errors(r).find("needs a value for \"tidy.sources\""), std::string::npos) << errors(r);
+    EXPECT_NE(errors(r).find("net/jolt.build:2:33:"), std::string::npos) << errors(r);
+}
+
+// The default an unset address reads as is the value the param gets
+// without the block: a default that reads an earlier param sees that
+// param's value, also one the block sets (DSL-008).
+TEST_F(RulesTest, DSL008_AnUnsetAddressReadsAsADefaultThatReadsAnEarlierParam) {
+    write("build/rules/tidy.rules", R"(rule tidy.run {
+  param a: list<string> = ["A"]
+  param b: list<string> = a
+  job {
+    outputs = ["tidy.txt"]
+    run     = ["tidy"] + b
+  }
+}
+)");
+    write("net/a.cpp", "");
+    write("net/jolt.build", "task net {\n  cxx.sources = [\"a.cpp\"]\n  use rule.cxx.library\n"
+                            "  use rule.tidy.run { b = cxx.defines + [\"X\"] }\n}\n");
+    auto r = run({"net"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    EXPECT_EQ(tidyArgs(r, "net@linux-amd64-gcc"), "\"tidy\" \"A\" \"X\"");
+    write("net/jolt.build", "task net {\n  cxx.sources = [\"a.cpp\"]\n  use rule.cxx.library\n"
+                            "  use rule.tidy.run {\n    b = cxx.defines + [\"X\"]\n    a = [\"Z\"]\n  }\n}\n");
+    r = run({"net"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    EXPECT_EQ(tidyArgs(r, "net@linux-amd64-gcc"), "\"tidy\" \"Z\" \"X\"");
+}
+
+// A rule that doesn't exist is the error, not a read of an address that a
+// rule after it declares (DSL-008).
+TEST_F(RulesTest, DSL008_AMissingRuleIsReportedBeforeTheReadsOfTheRulesAfterIt) {
+    write("build/rules/tidy.rules", tidyDefault);
+    write("net/a.cpp", "");
+    write("net/jolt.build", "task net {\n  cxx.sources = [\"a.cpp\"]\n  use rule.tidy.run { defines = cxx.defines + [\"X\"] }\n"
+                            "  use rule.nosuch\n  use rule.cxx.library\n}\n");
+    auto r = run({"net"});
+    EXPECT_EQ(r.exit_code, 1);
+    EXPECT_NE(errors(r).find("net/jolt.build:4:3: there is no rule named \"rule.nosuch\""), std::string::npos) << errors(r);
+    EXPECT_EQ(errors(r).find("declares"), std::string::npos) << errors(r);
 }
 
 TEST_F(RulesTest, DSL008_S49_ReadingAnAddressNoUsedRuleDeclaresIsAnError) {
