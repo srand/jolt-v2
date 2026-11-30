@@ -72,3 +72,9 @@ Feature: Define named configurations in the workspace
     Given the configuration "linux-amd64" in "jolt.workspace" sets toolchain = ["gcc", "clang"], two C/C++ toolchains
     When the user runs "jolt build app"
     Then the build fails with an error naming the configuration "linux-amd64" and saying it names two C/C++ toolchains
+
+  @DSL-005-S08
+  Scenario: A configuration name that starts with a digit is an error
+    Given line 5 of "jolt.workspace" is "config 64bit-gcc {"
+    When the user runs "jolt build lib"
+    Then the build fails before any job runs, with an error naming "64bit-gcc" and "jolt.workspace" line 5

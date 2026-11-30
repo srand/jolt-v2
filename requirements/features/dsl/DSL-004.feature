@@ -49,3 +49,28 @@ Feature: Define tasks with typed parameters and unique names
     And "lib/jolt.build" defines task jolt.lib
     When the user runs "jolt build jolt.cli"
     Then the task instances "jolt.cli@linux-amd64-gcc" and "jolt.lib@linux-amd64-gcc" are built
+
+  @DSL-004-S07
+  Scenario: A task name may hold letters, digits and underscores
+    Given "gen/jolt.build" defines task gopp.protoc_gen_gopp
+    When the user runs "jolt build gopp.protoc_gen_gopp"
+    Then the task "gopp.protoc_gen_gopp" is built
+
+  @DSL-004-S08
+  Scenario: A hyphen in a task name is an error
+    Given line 1 of "net/jolt.build" is "task net-utils {"
+    When the user runs "jolt build lib"
+    Then evaluation fails with an error naming "net-utils", the part "net-utils" and "net/jolt.build" line 1
+
+  @DSL-004-S09
+  Scenario: A part of a name that starts with a digit is an error
+    Given line 1 of "gfx/jolt.build" is "task gfx.2d {"
+    When the user runs "jolt build lib"
+    Then evaluation fails with an error naming "gfx.2d", the part "2d" and "gfx/jolt.build" line 1
+
+  @DSL-004-S10
+  Scenario: A task name a class generates must follow the rule
+    Given "classes/lib.classes" has class library with the task block "task ${name}.test { ... }" on line 4
+    And line 1 of "net/jolt.build" is "component net-utils {", which uses class.library
+    When the user runs "jolt build lib"
+    Then evaluation fails with an error naming "net-utils.test", "net/jolt.build" line 1 and "classes/lib.classes" line 4
