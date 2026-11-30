@@ -82,6 +82,8 @@ void encodeFile(Encoder& e, const FileId& f) {
     if (f.link_target) {
         e.String("link");
         e.String(*f.link_target);
+    } else if (f.directory) {
+        e.String("directory");  // its path alone (CACHE-005)
     } else {
         e.String("file");
         e.Bytes(f.content);
@@ -637,6 +639,7 @@ std::string valueKey(const dsl::Value& v) {
 
 std::string fileText(const FileId& f) {
     if (f.link_target) return "-> " + *f.link_target;
+    if (f.directory) return "directory";
     return Hex(f.content) + (f.executable ? " executable" : "");
 }
 

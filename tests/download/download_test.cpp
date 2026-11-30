@@ -493,6 +493,33 @@ TEST_F(HttpPrimitiveTest, CACHE004_S08_SymbolicLinksStayLinksAndHardLinksBecomeC
     EXPECT_TRUE(executable(dir / "tree/file-link"));
 }
 
+// An archive's empty directories stay in tree/, empty (CACHE-005), in a
+// tar and a zip; a link may name one.
+TEST_F(HttpPrimitiveTest, CACHE005_S05_UnpackingKeepsAnArchivesEmptyDirectories) {
+    std::string data = tarOf({{"p/bin/busybox", "busybox", 0755},
+                              {"p/proc/", "", 0755, gopp::tar::TypeDir},
+                              {"p/usr/lib/", "", 0755, gopp::tar::TypeDir},
+                              {"p/lib", "", 0777, gopp::tar::TypeSymlink, "usr/lib"}},
+                             true);
+    std::ofstream(dir / "p.tar.gz", std::ios::binary) << data;
+    auto f = getFields("https://files.example/p.tar.gz", hexOf(data));
+    f["strip"] = Value::Int(1);
+    ASSERT_FALSE(download::Unpack(checked(f), dir / "p.tar.gz", dir / "tree"));
+    for (const char* d : {"proc", "usr/lib"}) {
+        EXPECT_TRUE(fs::is_directory(fs::symlink_status(dir / "tree" / d))) << d;
+        EXPECT_TRUE(fs::is_empty(dir / "tree" / d)) << d;
+    }
+    EXPECT_EQ(fs::read_symlink(dir / "tree/lib"), fs::path("usr/lib"));
+
+    std::string z = zipOf({{"p/bin/busybox", "busybox", 0755}, {"p/proc/", "", 0755}});
+    std::ofstream(dir / "p.zip", std::ios::binary) << z;
+    auto zf = getFields("https://files.example/p.zip", hexOf(z));
+    zf["strip"] = Value::Int(1);
+    ASSERT_FALSE(download::Unpack(checked(zf), dir / "p.zip", dir / "ztree"));
+    EXPECT_TRUE(fs::is_directory(dir / "ztree/proc"));
+    EXPECT_TRUE(fs::is_empty(dir / "ztree/proc"));
+}
+
 TEST_F(HttpPrimitiveTest, CACHE004_S08_AZipsSymbolicLinksStayLinks) {
     std::string data = zipOf({{"p/real.txt", "content", 0644}, {"p/link", "", 0777, gopp::tar::TypeSymlink, "real.txt"}});
     std::ofstream(dir / "p.zip", std::ios::binary) << data;

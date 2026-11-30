@@ -465,3 +465,133 @@ TEST_F(ContractIDENT002, TheServerChecksIncludeRecordRequests) {
     EXPECT_EQ(codeOf(addOne(anon, newRecord(base(14), ok))), codes::Unauthenticated);
     EXPECT_EQ(codeOf(anon.cache->GetIncludeRecords(anon.ctx(), get).second), codes::Unauthenticated);
 }
+
+// ------------------------------------------------------------ CACHE-005
+
+namespace {
+
+// The real server in process, called through the generated stubs.
+class ContractCACHE005 : public ContractIDENT002 {
+protected:
+    static gopp::ptr<pb::FileEntry> emptyDir(const std::string& path) {
+        auto f = gopp::make_ptr<pb::FileEntry>();
+        f->Path = path;
+        f->Directory = true;
+        return f;
+    }
+};
+
+}  // namespace
+
+// An empty directory is a FileEntry with directory set (field 6) and size,
+// executable, hash and link_target unset.
+TEST_F(ContractCACHE005, AnEmptyDirectorySurvivesTheWireFormatAsAFileEntryWithDirectorySet) {
+    pb::PutArtifactRequest r;
+    r.Fingerprint = bytes(std::string(32, '\x7e'));
+    auto f = gopp::make_ptr<pb::FileEntry>();
+    f->Path = "bin/busybox";
+    f->Size_ = 7;
+    f->Hash = bytes(std::string(32, '\x01'));
+    r.Files = gopp::append(std::move(r.Files), f);
+    r.Files = gopp::append(std::move(r.Files), emptyDir("tmp"));
+
+    auto [wire, err] = gopp::proto::Marshal(r);
+    ASSERT_TRUE(err == nullptr);
+    pb::PutArtifactRequest back;
+    ASSERT_TRUE(gopp::proto::Unmarshal(std::span<const gopp::byte>(wire.data(), wire.size()), back) == nullptr);
+    ASSERT_EQ(back.Files.size(), 2u);
+    EXPECT_FALSE(back.Files[0]->Directory);
+    EXPECT_EQ(std::string(back.Files[1]->Path), "tmp");
+    EXPECT_TRUE(back.Files[1]->Directory);
+    EXPECT_EQ(back.Files[1]->Size_, 0u);
+    EXPECT_FALSE(back.Files[1]->Executable);
+    EXPECT_EQ(back.Files[1]->Hash.size(), 0u);
+    EXPECT_EQ(std::string(back.Files[1]->LinkTarget), "");
+
+    // Field 6 of FileEntry, as the contract numbers it: a bool, tag
+    // (6 << 3) | 0, value 1.
+    pb::FileEntry only;
+    only.Directory = true;
+    auto [one, err2] = gopp::proto::Marshal(only);
+    ASSERT_TRUE(err2 == nullptr);
+    ASSERT_EQ(one.size(), 2u);
+    EXPECT_EQ(static_cast<unsigned>(one[0]), 6u << 3);
+    EXPECT_EQ(static_cast<unsigned>(one[1]), 1u);
+}
+
+TEST_F(ContractCACHE005, TheServerKeepsAnEmptyDirectoryAndGivesItBackWithItsPathAlone) {
+    Stubs ci(server->Addr(), server->Token(jolt::sec::Role::ci));
+    pb::PutArtifactRequest put;
+    put.Fingerprint = raw(base(21));
+    put.Files = gopp::append(std::move(put.Files), emptyDir("tmp"));
+    put.Files = gopp::append(std::move(put.Files), emptyDir("usr/lib"));
+    auto [res, err] = ci.cache->PutArtifact(ci.ctx(), put);
+    ASSERT_FALSE(err) << err;
+    EXPECT_FALSE(res->AlreadyPresent);
+
+    pb::GetArtifactRequest get;
+    get.Fingerprint = raw(base(21));
+    auto [a, gerr] = ci.cache->GetArtifact(ci.ctx(), get);
+    ASSERT_FALSE(gerr) << gerr;
+    ASSERT_EQ(a->Files.size(), 2u);
+    for (std::size_t k = 0; k < 2; ++k) {
+        EXPECT_EQ(std::string(a->Files[k]->Path), k == 0 ? "tmp" : "usr/lib");
+        EXPECT_TRUE(a->Files[k]->Directory);
+        EXPECT_EQ(a->Files[k]->Size_, 0u);
+        EXPECT_FALSE(a->Files[k]->Executable);
+        EXPECT_EQ(a->Files[k]->Hash.size(), 0u);
+        EXPECT_EQ(std::string(a->Files[k]->LinkTarget), "");
+    }
+    EXPECT_EQ(a->Root.size(), 32u);
+}
+
+// CACHE-005 rule 6 and PutArtifactRequest: an empty directory has a path
+// and nothing else, a unique path, and no entry of the upload below it;
+// one that doesn't makes the whole upload INVALID_ARGUMENT.
+TEST_F(ContractCACHE005, TheServerRefusesTheWholeUploadForAnInvalidEmptyDirectory) {
+    Stubs ci(server->Addr(), server->Token(jolt::sec::Role::ci));
+    auto withFiles = [&](std::uint8_t n, std::vector<gopp::ptr<pb::FileEntry>> files) {
+        pb::PutArtifactRequest put;
+        put.Fingerprint = raw(base(n));
+        for (auto& f : files) put.Files = gopp::append(std::move(put.Files), f);
+        return ci.cache->PutArtifact(ci.ctx(), put).second;
+    };
+    auto file = [](const std::string& path) {
+        auto f = gopp::make_ptr<pb::FileEntry>();
+        f->Path = path;
+        f->Size_ = 1;
+        f->Hash = raw(HashBytes("x"));
+        return f;
+    };
+    auto sized = emptyDir("proc");
+    sized->Size_ = 1;
+    auto executable = emptyDir("proc");
+    executable->Executable = true;
+    auto hashed = emptyDir("proc");
+    hashed->Hash = raw(HashBytes("x"));
+    auto linked = emptyDir("proc");
+    linked->LinkTarget = "tmp";
+    struct Case {
+        std::vector<gopp::ptr<pb::FileEntry>> files;
+        std::string why;
+    };
+    for (const auto& c : std::vector<Case>{
+             {{emptyDir("tmp"), file("tmp/x")}, "\"tmp\""},  // S06
+             {{emptyDir("tmp"), emptyDir("tmp/y")}, "\"tmp\""},
+             {{sized}, "\"proc\""},
+             {{executable}, "\"proc\""},
+             {{hashed}, "\"proc\""},
+             {{linked}, "\"proc\""},
+             {{emptyDir("tmp"), emptyDir("tmp")}, "listed twice"},
+             {{emptyDir("")}, "isn't a valid path"},
+             {{emptyDir("../tmp")}, "isn't a valid path"},
+         }) {
+        auto e = withFiles(22, c.files);
+        ASSERT_EQ(codeOf(e), codes::InvalidArgument) << c.why;
+        EXPECT_NE(messageOf(e).find(c.why), std::string::npos) << messageOf(e);
+    }
+    // None of them was kept.
+    pb::GetArtifactRequest get;
+    get.Fingerprint = raw(base(22));
+    EXPECT_EQ(codeOf(ci.cache->GetArtifact(ci.ctx(), get).second), codes::NotFound);
+}

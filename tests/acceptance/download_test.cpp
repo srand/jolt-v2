@@ -401,6 +401,43 @@ TEST_F(DownloadTest, CACHE004_S08_UnpackingAnArchiveKeepsItsLinks) {
     EXPECT_EQ(readFile(tree / "bin/l299"), "busybox");
 }
 
+TEST_F(DownloadTest, CACHE005_S05_UnpackingAnArchiveKeepsItsEmptyDirectories) {
+    namespace tar = gopp::tar;
+    auto buf = gopp::make_ptr<gopp::bytes::Buffer>();
+    auto zw = gopp::gzip::NewWriter(buf);
+    auto tw = tar::NewWriter(zw);
+    tar::Header f;
+    f.Name = gopp::string("bb/bin/busybox");
+    f.Typeflag = tar::TypeReg;
+    f.Mode = 0755;
+    f.Size = 7;
+    EXPECT_FALSE(tw->WriteHeader(f));
+    EXPECT_FALSE(gopp::io::WriteString(*tw, "busybox").second);
+    tar::Header d;
+    d.Name = gopp::string("bb/proc/");
+    d.Typeflag = tar::TypeDir;
+    d.Mode = 0755;
+    EXPECT_FALSE(tw->WriteHeader(d));
+    EXPECT_FALSE(tw->Close());
+    EXPECT_FALSE(zw->Close());
+    archive = std::string(gopp::asStringView(buf->Bytes()));
+    answers["/protobuf-cpp-3.21.12.tar.gz"] = {Answer{200, archive, ""}};
+    protobufSrc(url("/protobuf-cpp-3.21.12.tar.gz"), {});
+    auto r = run({"protobuf_src"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    fs::path tree = out("protobuf_src/download/tree");
+    EXPECT_TRUE(fs::is_directory(fs::symlink_status(tree / "proc")));
+    EXPECT_TRUE(fs::is_empty(tree / "proc"));
+    EXPECT_EQ(readFile(tree / "bin/busybox"), "busybox");
+    // From the local cache again, once .jolt/out is gone.
+    fs::remove_all(ws / ".jolt/out");
+    auto again = run({"protobuf_src"});
+    ASSERT_EQ(again.exit_code, 0) << errors(again);
+    EXPECT_EQ(executed(again), 0u);
+    EXPECT_TRUE(fs::is_directory(fs::symlink_status(tree / "proc")));
+    EXPECT_TRUE(fs::is_empty(tree / "proc"));
+}
+
 TEST_F(DownloadTest, CACHE004_S11_UnpackingRewritesAnAbsoluteLinkAsRelative) {
     archive = busyboxTarGz(1, "/bin/busybox");
     answers["/protobuf-cpp-3.21.12.tar.gz"] = {Answer{200, archive, ""}};

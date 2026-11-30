@@ -342,6 +342,82 @@ TEST_F(ClientTest, CACHE004_TheServerRefusesAnUploadWhoseLinkBreaksTheTargetRule
     EXPECT_EQ(std::get<std::vector<bool>>(hits), (std::vector<bool>{false}));
 }
 
+TEST_F(ClientTest, CACHE005_S02_EmptyDirectoriesSurviveTheSharedCache) {
+    server->Start();
+    // CI's local cache holds rootfs's artifact: bin/busybox, the empty
+    // directories tmp and usr/lib, a link to one of them, and an empty file
+    // (whose object is the empty tree object's too).
+    auto lc = local("ci");
+    fs::path src = dir / "src";
+    writeFile(src / "bin/busybox", "busybox");
+    writeFile(src / "etc/empty", "");
+    fs::create_directories(src / "tmp");
+    fs::create_directories(src / "usr/lib");
+    fs::create_symlink("usr/lib", src / "lib");
+    ASSERT_FALSE(lc->Store(jolt::ident::Hex(fp(10)), src, {"bin/busybox", "etc/empty", "lib", "tmp", "usr/lib"}, ""));
+    Printed printed;
+    auto ci = SharedCache::Open(options(*lc, server->Token(Role::ci), printed));
+    ci->Upload("rootfs job", fp(10));
+    ci->Finish();
+    EXPECT_EQ(printed.all(), "");
+
+    // The manifest lists them by path, with nothing else.
+    auto c = dial(server->Url(), server->Token(Role::developer));
+    auto m = c->GetArtifact(fp(10));
+    ASSERT_TRUE(std::holds_alternative<jolt::cache::SharedArtifact>(m)) << std::get<CallError>(m).String();
+    std::vector<std::string> dirs;
+    for (const auto& f : std::get<jolt::cache::SharedArtifact>(m).files) {
+        if (!f.IsDirectory()) continue;
+        dirs.push_back(f.path);
+        EXPECT_EQ(f.size, 0u);
+        EXPECT_FALSE(f.executable);
+        EXPECT_EQ(f.hash, jolt::ident::Digest{});
+    }
+    EXPECT_EQ(dirs, (std::vector<std::string>{"tmp", "usr/lib"}));
+
+    // A developer with an empty local cache downloads it, empty
+    // directories and all.
+    auto other = local("dev");
+    Printed p2;
+    auto dev = SharedCache::Open(options(*other, server->Token(Role::developer), p2));
+    EXPECT_TRUE(dev->Fetch(fp(10)));
+    dev->Finish();
+    EXPECT_EQ(p2.all(), "");
+    auto a = std::get<jolt::cache::Artifact>(other->Read(jolt::ident::Hex(fp(10))));
+    ASSERT_EQ(a.files.size(), 5u);
+    ASSERT_FALSE(other->Extract(jolt::ident::Hex(fp(10)), dir / "placed"));
+    for (const char* d : {"tmp", "usr/lib"}) {
+        EXPECT_TRUE(fs::is_directory(dir / "placed" / d)) << d;
+        EXPECT_TRUE(fs::is_empty(dir / "placed" / d)) << d;
+    }
+    EXPECT_EQ(fs::read_symlink(dir / "placed/lib"), fs::path("usr/lib"));
+    EXPECT_TRUE(fs::is_regular_file(dir / "placed/etc/empty"));
+    EXPECT_EQ(readFile(dir / "placed/etc/empty"), "");
+    // The client's download creates them too.
+    auto got = c->DownloadArtifact(fp(10), dir / "down");
+    ASSERT_TRUE(std::holds_alternative<Client::Downloaded>(got)) << std::get<CallError>(got).String();
+    EXPECT_TRUE(fs::is_directory(dir / "down/tmp"));
+    EXPECT_TRUE(fs::is_empty(dir / "down/usr/lib"));
+    EXPECT_TRUE(fs::is_regular_file(dir / "down/etc/empty"));
+}
+
+TEST_F(ClientTest, CACHE005_S06_TheServerRefusesAnUploadWithAnEntryBelowAnEmptyDirectory) {
+    server->Start();
+    auto ci = dial(server->Url(), server->Token(Role::ci));
+    fs::path src = dir / "src";
+    writeFile(src / "tmp/x", "x");
+    jolt::cache::FileEntry tmp;
+    tmp.path = "tmp";
+    tmp.directory = true;
+    std::vector<jolt::cache::FileEntry> files = {tmp, {"tmp/x", 1, HashBytes("x"), false}};
+    CallError up = ci->UploadArtifact(jolt::cache::NewBuildId(), fp(11), src, files, "");
+    EXPECT_EQ(up.code, codes::InvalidArgument) << up.String();
+    EXPECT_NE(up.message.find("\"tmp\""), std::string::npos) << up.message;
+    auto hits = ci->Lookup(jolt::cache::NewBuildId(), {{fp(11), std::nullopt}});
+    ASSERT_TRUE(std::holds_alternative<std::vector<bool>>(hits));
+    EXPECT_EQ(std::get<std::vector<bool>>(hits), (std::vector<bool>{false}));
+}
+
 TEST_F(ClientTest, CACHE002_S02_ADeveloperTokenUploadsNothing) {
     server->Start();
     auto lc = local("local");

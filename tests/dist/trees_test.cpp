@@ -330,6 +330,52 @@ TEST_F(TreesTest, CACHE004_AWorkerStagesAnArtifactsLinksAsLinks) {
     EXPECT_EQ(fs::read_symlink(base / "w1" / "job" / "deps" / "bin/sh"), fs::path("busybox"));
 }
 
+// A worker stages an artifact's empty directories, directory entries whose
+// tree object is empty (CACHE-005); the empty tree object has the digest
+// of an empty file, and the worker tells them apart by their entries.
+TEST_F(TreesTest, CACHE005_AWorkerStagesAnArtifactsEmptyDirectories) {
+    MemoryStore remote;
+    const std::string empty;
+    Tree etc;
+    etc.entries.push_back(TreeEntry{"empty", EntryKind::file, ObjectDigest(empty), 0, 1, {}});
+    std::string etcContent = etc.Encode();
+    Tree usr;
+    usr.entries.push_back(TreeEntry{"lib", EntryKind::directory, ObjectDigest(Tree{}.Encode()), 0, 1, {}});
+    std::string usrContent = usr.Encode();
+    EXPECT_EQ(Tree{}.Encode(), empty) << "an empty tree object is zero bytes";
+    Tree top;
+    top.entries.push_back(TreeEntry{"etc", EntryKind::directory, ObjectDigest(etcContent), 0, 2, {}});
+    top.entries.push_back(TreeEntry{"lib", EntryKind::symlink, {}, 0, 0, "usr/lib"});
+    top.entries.push_back(TreeEntry{"tmp", EntryKind::directory, ObjectDigest(empty), 0, 1, {}});
+    top.entries.push_back(TreeEntry{"usr", EntryKind::directory, ObjectDigest(usrContent), 0, 2, {}});
+    std::string topContent = top.Encode();
+    ASSERT_FALSE(remote.Put({{ObjectDigest(empty), empty}}));
+    ASSERT_FALSE(remote.Put({{ObjectDigest(etcContent), etcContent}, {ObjectDigest(usrContent), usrContent}}));
+    ASSERT_FALSE(remote.Put({{ObjectDigest(topContent), topContent}}));
+
+    DirStore objects(base / "w1" / "objects");
+    Stager w1(objects);
+    ASSERT_FALSE(w1.Fetch(ObjectDigest(topContent), remote).error);
+    fs::path staged = base / "w1" / "dep";
+    ASSERT_FALSE(w1.Place(ObjectDigest(topContent), staged));
+    EXPECT_TRUE(fs::is_directory(staged / "tmp"));
+    EXPECT_TRUE(fs::is_empty(staged / "tmp"));
+    EXPECT_TRUE(fs::is_empty(staged / "usr/lib"));
+    EXPECT_TRUE(fs::is_regular_file(staged / "etc/empty"));
+    EXPECT_EQ(fs::read_symlink(staged / "lib"), fs::path("usr/lib"));
+
+    auto lc = std::get<std::unique_ptr<jolt::cache::LocalCache>>(jolt::cache::LocalCache::Open(base / "w1" / "cache"));
+    const std::string fp(64, 'b');
+    ASSERT_FALSE(lc->Store(fp, staged, {"etc/empty", "lib", "tmp", "usr/lib"}, "", {{"lib", "usr/lib"}}));
+    auto a = std::get<jolt::cache::Artifact>(lc->Read(fp));
+    ASSERT_EQ(a.files.size(), 4u);
+    EXPECT_TRUE(a.files[0].IsFile());
+    EXPECT_TRUE(a.files[2].IsDirectory());
+    EXPECT_TRUE(a.files[3].IsDirectory());
+    ASSERT_FALSE(lc->Extract(fp, base / "w1" / "job" / "deps", jolt::cache::LocalCache::Place::link));
+    EXPECT_TRUE(fs::is_empty(base / "w1" / "job" / "deps" / "tmp"));
+}
+
 TEST_F(TreesTest, DIST003_AWorkerThatHoldsATreeFetchesNothing) {
     MemoryStore remote;
     auto t = compile("net", 0);

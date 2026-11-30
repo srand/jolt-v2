@@ -103,7 +103,7 @@ std::optional<std::string> Stager::Place(const Digest& root, const fs::path& des
     // Where links can't be made (Windows without permission), each link is
     // placed as a copy of what it names once the files are (CACHE-004).
     const bool copies = cache::LinksUnavailable();
-    std::vector<cache::FileEntry> entries;  // with copies: every file and link, by its path below dest
+    std::vector<cache::FileEntry> entries;  // with copies: every file, link and empty directory, by its path below dest
     std::function<std::optional<std::string>(const Digest&, const fs::path&, const std::string&)> place =
         [&](const Digest& d, const fs::path& at, const std::string& rel) -> std::optional<std::string> {
         auto got = local_.Get({d});
@@ -112,6 +112,14 @@ std::optional<std::string> Stager::Place(const Digest& root, const fs::path& des
         std::error_code ec;
         fs::create_directories(at, ec);
         if (ec) return std::format("{}: can't create the directory: {}", at.string(), ec.message());
+        // An empty directory: an empty tree object (CACHE-005), which a
+        // link's copy may name.
+        if (copies && t->entries.empty() && !rel.empty()) {
+            cache::FileEntry f;
+            f.path = rel;
+            f.directory = true;
+            entries.push_back(std::move(f));
+        }
         for (const auto& e : t->entries) {
             fs::path p = at / e.name;
             const std::string path = rel.empty() ? e.name : rel + "/" + e.name;

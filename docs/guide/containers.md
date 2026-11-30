@@ -108,7 +108,8 @@ doesn't need gets no job.
 - `oci.compression = "gz"`: the archive is `<task>.oci.tar.gz`. `bz2` and
   `xz` aren't supported yet.
 - `oci.extract = true`: the artifact holds the image's root file system,
-  `rootfs/`, instead of an archive. Its symbolic links stay links. A
+  `rootfs/`, instead of an archive. Its empty directories stay, empty,
+  and its symbolic links stay links. A
   link with an absolute target is rewritten as the relative target that
   names the same path counted from `rootfs/`: `bin/sh -> /bin/busybox`
   becomes `bin/sh -> busybox`, and `lib -> /usr/lib` becomes

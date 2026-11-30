@@ -73,7 +73,8 @@ std::optional<std::string> Fetch(const Job& j, const std::filesystem::path& file
 // Unpacks file into dir after the format filename's extension names,
 // dropping strip leading path parts. Symbolic links stay links with the
 // archive's targets, which must name a file or directory of the tree
-// (CACHE-004); hard links become copies of what they name. An error names
+// (CACHE-004); hard links become copies of what they name. The archive's
+// directories are created, its empty ones kept empty (CACHE-005). An error names
 // the entry, the link or the format.
 std::optional<std::string> Unpack(const Job& j, const std::filesystem::path& file, const std::filesystem::path& dir);
 

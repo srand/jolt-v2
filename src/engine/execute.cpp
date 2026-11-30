@@ -631,9 +631,12 @@ RunResult Executor::runHttp(const RunRequest& req) {
     if (dj.extract) {
         if (auto e = download::Unpack(dj, file, stage / "out" / "tree")) return failed(std::format("{}: {}", dj.url, *e));
         for (auto it = fs::recursive_directory_iterator(stage / "out" / "tree", ec); !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
-            // Its files and symbolic links, kept as links (CACHE-004).
+            // Its files, symbolic links, kept as links (CACHE-004), and empty
+            // directories (CACHE-005).
             auto type = it->symlink_status(ec).type();
-            if (type == fs::file_type::regular || type == fs::file_type::symlink) files.push_back(it->path().lexically_relative(stage / "out").generic_string());
+            if (type == fs::file_type::regular || type == fs::file_type::symlink || cache::IsEmptyDirectory(it->path())) {
+                files.push_back(it->path().lexically_relative(stage / "out").generic_string());
+            }
         }
         std::sort(files.begin(), files.end());
     } else {
@@ -1482,9 +1485,10 @@ RunResult Executor::run(const RunRequest& req, const fs::path& root) {
                 res.error = std::format("{}: {} isn't in the configure job's artifact", req.name, in.text);
                 return res;
             }
-            // A symbolic link by its target (IDENT-001, CACHE-004).
+            // A symbolic link by its target (IDENT-001, CACHE-004), an empty
+            // directory by its path (CACHE-005).
             inf.inputs.push_back(ident::FileId{in.producer + ":" + in.text, f->hash, f->executable,
-                                               f->IsLink() ? std::optional(f->link_target) : std::nullopt});
+                                               f->IsLink() ? std::optional(f->link_target) : std::nullopt, f->IsDirectory()});
             continue;
         }
         if (job.kind == "cxx.compile" && k > 0) {
@@ -2074,8 +2078,11 @@ RunResult Executor::run(const RunRequest& req, const fs::path& root) {
             fs::create_directories((dir / f.text).parent_path(), ec);
             // A staged dependency's file is linked, as deps are; the job
             // only reads its tools too. A symbolic link stays a link with
-            // its target (CACHE-004).
-            if (!f.producer.empty() && fs::is_symlink(fs::symlink_status(src, ec))) {
+            // its target (CACHE-004), an empty directory an empty directory
+            // (CACHE-005).
+            if (!f.producer.empty() && fs::is_directory(fs::symlink_status(src, ec))) {
+                fs::create_directories(dir / f.text, ec);
+            } else if (!f.producer.empty() && fs::is_symlink(fs::symlink_status(src, ec))) {
                 fs::path target = fs::read_symlink(src, ec);
                 if (!ec) ec = cache::PlaceLink(target.string(), dir / f.text);
             } else {
@@ -2481,7 +2488,9 @@ RunResult Executor::run(const RunRequest& req, const fs::path& root) {
     }
     // The files it stores: its output files, and every file below its
     // output directories (DSL-008). A symbolic link among them is stored as
-    // a link, never followed (CACHE-004).
+    // a link, never followed (CACHE-004). An empty directory below the
+    // output directory is kept: a declared output directory that is empty,
+    // or one below it; never ${out} itself (CACHE-005).
     std::vector<std::string> files;
     auto fileOrLink = [&](const fs::path& p) {
         auto type = fs::symlink_status(p, ec).type();
@@ -2494,8 +2503,17 @@ RunResult Executor::run(const RunRequest& req, const fs::path& root) {
                 print_(report("failed", req.name, took, r.output));
                 return res;
             }
-            for (auto it = fs::recursive_directory_iterator(stage / "out" / o, ec); !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
-                if (fileOrLink(it->path())) files.push_back(it->path().lexically_relative(stage / "out").generic_string());
+            const fs::path top = stage / "out" / o;
+            if (cache::IsEmptyDirectory(top)) {
+                std::string rel = top.lexically_normal().lexically_relative(stage / "out").generic_string();
+                while (rel.ends_with("/")) rel.pop_back();
+                if (!rel.empty() && rel != ".") files.push_back(rel);
+                continue;
+            }
+            for (auto it = fs::recursive_directory_iterator(top, ec); !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
+                if (fileOrLink(it->path()) || cache::IsEmptyDirectory(it->path())) {
+                    files.push_back(it->path().lexically_relative(stage / "out").generic_string());
+                }
             }
             continue;
         }

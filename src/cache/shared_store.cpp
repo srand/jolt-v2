@@ -205,7 +205,9 @@ std::string encodeManifest(const SharedArtifact& a) {
     for (const auto& f : a.files) {
         // A symbolic link (CACHE-004): "l <path length> <path>", then
         // "<target length> <target>".
+        // An empty directory (CACHE-005): "d <path length> <path>".
         if (f.IsLink()) s += std::format("l {} {}\n{} {}\n", f.path.size(), f.path, f.link_target.size(), f.link_target);
+        else if (f.IsDirectory()) s += std::format("d {} {}\n", f.path.size(), f.path);
         else s += std::format("f {} {} {} {} {}\n", f.executable ? 1 : 0, f.size, ident::Hex(f.hash), f.path.size(), f.path);
     }
     return withCheck(std::move(s));
@@ -236,6 +238,13 @@ std::optional<SharedArtifact> decodeManifest(const Digest& fp, std::string_view 
             f.path = p.bytes(p.number());
             f.link_target = p.bytes(p.number());
             if (f.link_target.empty()) p.ok = false;
+            a.files.push_back(std::move(f));
+            continue;
+        }
+        if (p.s.starts_with("d ")) {
+            p.expect("d ");
+            f.path = p.bytes(p.number());
+            f.directory = true;
             a.files.push_back(std::move(f));
             continue;
         }
@@ -1053,6 +1062,15 @@ Result<bool> SharedStore::PutArtifact(const Digest& fingerprint, std::vector<Fil
         for (auto slash = f.path.find('/'); slash != std::string::npos; slash = f.path.find('/', slash + 1)) dirs.insert(f.path.substr(0, slash));
     }
     for (const auto& f : files) {
+        if (f.IsDirectory()) {
+            // An empty directory has its path and nothing else, and nothing
+            // of the upload lies below it (CACHE-005).
+            if (f.size != 0 || f.executable || f.hash != Digest{} || f.IsLink()) {
+                return invalid(std::format("the empty directory \"{}\" has a size, hash, executable flag or link target", f.path));
+            }
+            if (dirs.contains(f.path)) return invalid(std::format("the empty directory \"{}\" has an entry below it", f.path));
+            continue;
+        }
         if (dirs.contains(f.path)) return invalid(std::format("\"{}\" is both a file and a directory", f.path));
         if (f.IsLink() && (f.size != 0 || f.executable || f.hash != Digest{})) {
             return invalid(std::format("the symbolic link \"{}\" has a size, hash or executable flag", f.path));
@@ -1071,7 +1089,7 @@ Result<bool> SharedStore::PutArtifact(const Digest& fingerprint, std::vector<Fil
     }
     std::set<Digest> keep;
     for (const auto& f : files) {
-        if (f.IsLink()) continue;  // no object
+        if (!f.IsFile()) continue;  // a link or an empty directory: no object
         auto it = objects_.find(f.hash);
         if (it == objects_.end()) return precondition(std::format("the file \"{}\" ({}) isn't in the store", f.path, ident::Hex(f.hash)));
         if (it->second.size != f.size) {
@@ -1107,7 +1125,10 @@ Result<bool> SharedStore::PutArtifact(const Digest& fingerprint, std::vector<Fil
             n = &n->dirs[std::string(rest.substr(0, slash))];
             rest.remove_prefix(slash + 1);
         }
-        n->files[std::string(rest)] = &f;
+        // An empty directory is a directory entry whose tree object is
+        // empty (CACHE-005).
+        if (f.IsDirectory()) n->dirs[std::string(rest)];
+        else n->files[std::string(rest)] = &f;
     }
     std::function<dist::TreeEntry(const Node&, const std::string&)> build = [&](const Node& n, const std::string& name) {
         dist::Tree t;

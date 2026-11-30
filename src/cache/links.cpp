@@ -40,7 +40,9 @@ class Index {
 public:
     explicit Index(const std::vector<FileEntry>& entries) {
         for (const auto& e : entries) {
+            // An empty directory is a directory a link may name (CACHE-005).
             if (e.IsLink()) links_.emplace(e.path, e.link_target);
+            else if (e.IsDirectory()) dirs_.insert(e.path);
             else files_.insert(e.path);
             for (auto slash = e.path.find('/'); slash != std::string::npos; slash = e.path.find('/', slash + 1)) dirs_.insert(e.path.substr(0, slash));
         }
@@ -192,7 +194,7 @@ std::optional<std::string> copyNamed(const std::vector<FileEntry>& entries, cons
     std::error_code ec;
     fs::create_directories(to.parent_path(), ec);
     for (const auto& e : entries) {
-        if (e.path != *named) continue;
+        if (e.path != *named || e.IsDirectory()) continue;
         fs::copy_file(source(e), to, fs::copy_options::overwrite_existing, ec);
         if (ec) return std::format("{}: {}", to.string(), ec.message());
         return std::nullopt;
@@ -205,6 +207,11 @@ std::optional<std::string> copyNamed(const std::vector<FileEntry>& entries, cons
         fs::path at = to / e.path.substr(below.size());
         if (e.IsLink()) {
             if (auto err = copyNamed(entries, e.path, at, source, depth + 1)) return err;
+            continue;
+        }
+        if (e.IsDirectory()) {
+            fs::create_directories(at, ec);
+            if (ec) return std::format("{}: {}", at.string(), ec.message());
             continue;
         }
         fs::create_directories(at.parent_path(), ec);
@@ -224,6 +231,9 @@ std::optional<std::string> PlaceLinkCopy(const std::vector<FileEntry>& entries, 
 }
 
 ident::Digest ContentDigest(const FileEntry& e) {
+    // An empty directory by its path alone (IDENT-001, CACHE-005): the same
+    // digest for every one, so that only its path counts.
+    if (e.IsDirectory()) return ident::HashBytes("directory\n");
     if (!e.IsLink()) return e.hash;
     return ident::HashBytes("symlink\n" + e.link_target);
 }

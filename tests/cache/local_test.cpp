@@ -407,3 +407,155 @@ TEST_F(LinksInLocalCacheTest, CACHE004_S10_WhereLinksCantBeMadeALinkIsPlacedAsAC
     ASSERT_TRUE(err);
     EXPECT_NE(err->find("\"d/up\""), std::string::npos) << *err;
 }
+
+// ---- empty directories (CACHE-005)
+
+namespace {
+
+class EmptyDirsInLocalCacheTest : public LocalCacheTest {
+protected:
+    void mkdir(const std::string& rel) { fs::create_directories(out / rel); }
+    static FileEntry file(const std::string& path) { return FileEntry{path, 1, {}, false}; }
+    static FileEntry directory(const std::string& path) {
+        FileEntry e;
+        e.path = path;
+        e.directory = true;
+        return e;
+    }
+    static FileEntry symlink(const std::string& path, const std::string& target) {
+        FileEntry e;
+        e.path = path;
+        e.link_target = target;
+        return e;
+    }
+    static bool emptyDir(const fs::path& p) { return fs::is_directory(fs::symlink_status(p)) && fs::is_empty(p); }
+};
+
+}  // namespace
+
+TEST_F(EmptyDirsInLocalCacheTest, CACHE005_S01_AnEmptyDirectoryIsStoredByItsPathAndPlacedEmpty) {
+    auto c = open();
+    write("bin/busybox", "busybox");
+    mkdir("tmp");
+    mkdir("usr/lib");
+    ASSERT_FALSE(c->Store(fp('a'), out, {"bin/busybox", "tmp", "usr/lib"}, ""));
+    auto a = std::get<Artifact>(c->Read(fp('a')));
+    ASSERT_EQ(a.files.size(), 3u);
+    EXPECT_TRUE(a.files[0].IsFile());
+    EXPECT_EQ(a.files[1].path, "tmp");
+    EXPECT_TRUE(a.files[1].IsDirectory());
+    EXPECT_FALSE(a.files[1].IsFile());
+    EXPECT_EQ(a.files[1].size, 0u);
+    EXPECT_EQ(a.files[1].hash, jolt::ident::Digest{});
+    EXPECT_FALSE(a.files[1].executable);
+    EXPECT_EQ(a.files[2].path, "usr/lib");
+    EXPECT_TRUE(a.files[2].IsDirectory());
+    for (auto place : {LocalCache::Place::copy, LocalCache::Place::link}) {
+        fs::path to = dir / (place == LocalCache::Place::copy ? "copied" : "linked");
+        ASSERT_FALSE(c->Extract(fp('a'), to, place));
+        EXPECT_TRUE(emptyDir(to / "tmp"));
+        EXPECT_TRUE(emptyDir(to / "usr/lib"));
+        EXPECT_EQ(read(to / "bin/busybox"), "busybox");
+    }
+    // One empty directory, and every entry below a directory output.
+    ASSERT_FALSE(c->ExtractFile(fp('a'), "tmp", dir / "one/tmp"));
+    EXPECT_TRUE(emptyDir(dir / "one/tmp"));
+    ASSERT_FALSE(c->ExtractFile(fp('a'), "usr/", dir / "usr"));
+    EXPECT_TRUE(emptyDir(dir / "usr/lib"));
+}
+
+TEST_F(EmptyDirsInLocalCacheTest, CACHE005_TheManifestKeepsEmptyDirectoriesBesideFilesAndLinks) {
+    auto c = open();
+    write("bin/busybox", "busybox");
+    fs::create_symlink("usr/lib", out / "lib");
+    mkdir("usr/lib");
+    mkdir("a dir with spaces");
+    ASSERT_FALSE(c->Store(fp('e'), out, {"a dir with spaces", "bin/busybox", "lib", "usr/lib"}, "out\n"));
+    // Read again from the manifest on disk, by a second cache object.
+    auto again = open();
+    auto a = std::get<Artifact>(again->Read(fp('e')));
+    ASSERT_EQ(a.files.size(), 4u);
+    EXPECT_EQ(a.files[0].path, "a dir with spaces");
+    EXPECT_TRUE(a.files[0].IsDirectory());
+    EXPECT_TRUE(a.files[1].IsFile());
+    EXPECT_EQ(a.files[1].size, 7u);
+    EXPECT_TRUE(a.files[2].IsLink());
+    EXPECT_EQ(a.files[2].link_target, "usr/lib");
+    EXPECT_TRUE(a.files[3].IsDirectory());
+    EXPECT_EQ(a.output, "out\n");
+}
+
+TEST_F(EmptyDirsInLocalCacheTest, CACHE005_AnEmptyDirectoryCountsZeroBytesTowardTheLimit) {
+    auto c = open();
+    std::vector<std::string> files;
+    for (int k = 0; k < 200; ++k) {
+        mkdir("d" + std::to_string(k));
+        files.push_back("d" + std::to_string(k));
+    }
+    ASSERT_FALSE(c->Store(fp('f'), out, files, ""));
+    const fs::path art = cacheDir / "artifacts" / "ff" / fp('f');
+    std::uint64_t meta = fs::file_size(art / "manifest") + fs::file_size(art / "output") + fs::file_size(art / "used");
+    EXPECT_EQ(c->Size(), meta) << "only the manifest counts, not the directories";
+    auto freed = c->Remove(fp('f'));
+    ASSERT_TRUE(freed);
+    EXPECT_EQ(*freed, meta);
+}
+
+TEST_F(EmptyDirsInLocalCacheTest, CACHE005_AnEmptyDirectoryWithAnEntryBelowItFailsTheStore) {
+    auto c = open();
+    write("tmp/x", "x");
+    auto err = c->Store(fp('b'), out, {"tmp", "tmp/x"}, "");
+    ASSERT_TRUE(err);
+    EXPECT_NE(err->find("\"tmp\""), std::string::npos) << *err;
+    EXPECT_FALSE(c->Has(fp('b')));
+}
+
+TEST_F(EmptyDirsInLocalCacheTest, CACHE005_S03_ALinkMayNameAnEmptyDirectory) {
+    EXPECT_FALSE(CheckLinks({directory("usr/lib"), symlink("lib", "usr/lib")}));
+    EXPECT_EQ(ResolveLink({directory("usr/lib"), symlink("lib", "usr/lib")}, "lib"), std::optional<std::string>("usr/lib"));
+    EXPECT_FALSE(CheckLinks({directory("usr/lib"), symlink("usr/l", "lib")}));
+    EXPECT_FALSE(CheckLinks({directory("tmp"), symlink("t", "tmp/.")}));
+    // An empty directory holds nothing for a link to name below it.
+    EXPECT_TRUE(CheckLinks({directory("usr/lib"), symlink("x", "usr/lib/libc.so")}));
+    // Without the empty directory, the link names nothing.
+    EXPECT_TRUE(CheckLinks({file("bin/busybox"), symlink("lib", "usr/lib")}));
+
+    auto c = open();
+    mkdir("usr/lib");
+    fs::create_symlink("usr/lib", out / "lib");
+    ASSERT_FALSE(c->Store(fp('c'), out, {"lib", "usr/lib"}, ""));
+    ASSERT_FALSE(c->Extract(fp('c'), dir / "placed"));
+    EXPECT_EQ(fs::read_symlink(dir / "placed/lib"), fs::path("usr/lib"));
+    EXPECT_TRUE(fs::is_directory(dir / "placed/lib"));
+    EXPECT_TRUE(emptyDir(dir / "placed/usr/lib"));
+}
+
+TEST_F(EmptyDirsInLocalCacheTest, CACHE005_ALinkCopyOfAnEmptyDirectoryIsAnEmptyDirectory) {
+    std::vector<FileEntry> entries{directory("usr/lib"), symlink("lib", "usr/lib"), directory("opt/a/empty"), symlink("o", "opt")};
+    ASSERT_FALSE(PlaceLinkCopy(entries, "lib", dir / "copy/lib", [&](const FileEntry& e) { return out / e.path; }));
+    EXPECT_TRUE(emptyDir(dir / "copy/lib"));
+    ASSERT_FALSE(PlaceLinkCopy(entries, "o", dir / "copy/o", [&](const FileEntry& e) { return out / e.path; }));
+    EXPECT_TRUE(emptyDir(dir / "copy/o/a/empty"));
+}
+
+TEST_F(EmptyDirsInLocalCacheTest, CACHE005_S04_AnEmptyDirectoryIsIdentifiedByItsPathAlone) {
+    // ContentDigest: one digest for every empty directory, unlike a file's
+    // or a link's.
+    auto d1 = ContentDigest(directory("tmp"));
+    EXPECT_EQ(d1, ContentDigest(directory("usr/lib")));
+    EXPECT_NE(d1, ContentDigest(FileEntry{"tmp", 0, jolt::ident::HashBytes(""), false}));
+    EXPECT_NE(d1, ContentDigest(symlink("tmp", "x")));
+}
+
+TEST_F(EmptyDirsInLocalCacheTest, CACHE005_ACorruptEmptyDirectoryIsRemoved) {
+    auto c = open();
+    mkdir("tmp");
+    ASSERT_FALSE(c->Store(fp('d'), out, {"tmp"}, ""));
+    fs::path stored = cacheDir / "artifacts" / "dd" / fp('d') / "files" / "tmp";
+    fs::remove(stored);
+    std::ofstream(stored) << "not a directory";
+    auto err = c->Extract(fp('d'), dir / "placed");
+    ASSERT_TRUE(err);
+    EXPECT_NE(err->find("corrupt"), std::string::npos) << *err;
+    EXPECT_FALSE(c->Has(fp('d')));
+}

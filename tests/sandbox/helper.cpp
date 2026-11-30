@@ -296,6 +296,32 @@ int run(const std::vector<std::string>& a) {
         else o << "file: " << readAll(p) << "\n";
         return 0;
     }
+    if (cmd == "lsdirs") {
+        // lsdirs <out> <dir>...: each dir by its name, and every entry
+        // below it as name/path, sorted; "path/" for a directory,
+        // "path/ (empty)" for an empty one (CACHE-005).
+        need(2);
+        std::vector<std::string> lines;
+        auto dirLine = [](const fs::path& p, std::string line) {
+            std::error_code ec;
+            if (fs::symlink_status(p, ec).type() == fs::file_type::directory) line += fs::is_empty(p, ec) ? "/ (empty)" : "/";
+            return line;
+        };
+        for (std::size_t k = 2; k < a.size(); ++k) {
+            fs::path top = fs::path(a[k]).lexically_normal();
+            if (top.filename().empty()) top = top.parent_path();
+            const std::string name = top.filename().generic_string();
+            lines.push_back(dirLine(top, name));
+            std::error_code ec;
+            for (auto it = fs::recursive_directory_iterator(top, ec); !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
+                lines.push_back(dirLine(it->path(), name + "/" + it->path().lexically_relative(top).generic_string()));
+            }
+        }
+        std::sort(lines.begin(), lines.end());
+        std::ofstream o(a[1], std::ios::binary);
+        for (const auto& l : lines) o << l << "\n";
+        return 0;
+    }
     if (cmd == "sleep") {
         need(2);
         std::this_thread::sleep_for(std::chrono::duration<double>(std::stod(a[1])));

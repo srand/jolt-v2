@@ -376,15 +376,18 @@ private:
     fs::path dir_;
     std::vector<Link> links_;
 
-    // The tree's symbolic links against CACHE-004's target rule.
+    // The tree's symbolic links against CACHE-004's target rule; an empty
+    // directory, which the tree keeps, is one a link may name (CACHE-005).
     std::optional<std::string> checkLinks() const {
         std::vector<cache::FileEntry> entries;
         std::error_code ec;
         for (auto it = fs::recursive_directory_iterator(dir_, ec); !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
             auto st = it->symlink_status(ec);
-            if (st.type() != fs::file_type::regular && st.type() != fs::file_type::symlink) continue;
+            const bool empty = st.type() == fs::file_type::directory && cache::IsEmptyDirectory(it->path());
+            if (st.type() != fs::file_type::regular && st.type() != fs::file_type::symlink && !empty) continue;
             cache::FileEntry e;
             e.path = it->path().lexically_relative(dir_).generic_string();
+            e.directory = empty;
             if (st.type() == fs::file_type::symlink) e.link_target = fs::read_symlink(it->path(), ec).generic_string();
             entries.push_back(std::move(e));
         }

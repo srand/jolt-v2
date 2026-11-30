@@ -59,6 +59,17 @@ std::pair<std::vector<FileEntry>, gopp::error> filesOf(const slice<ptr<v1::FileE
     std::vector<FileEntry> out;
     for (const auto& f : in) {
         if (!f) return {{}, invalid("a file entry is empty")};
+        if (f->Directory) {
+            // An empty directory (CACHE-005): its path and nothing else.
+            if (f->Size_ != 0 || f->Executable || f->Hash.size() != 0 || !f->LinkTarget.view().empty()) {
+                return {{}, invalid(std::format("the empty directory \"{}\" has a size, hash, executable flag or link target", f->Path.view()))};
+            }
+            FileEntry d;
+            d.path = std::string(f->Path.view());
+            d.directory = true;
+            out.push_back(std::move(d));
+            continue;
+        }
         if (!f->LinkTarget.view().empty()) {
             // A symbolic link (CACHE-004): its target, and no content.
             if (f->Size_ != 0 || f->Executable || f->Hash.size() != 0) {
@@ -171,6 +182,8 @@ std::pair<ptr<v1::Artifact>, gopp::error> CacheServices::GetArtifact(Ctx, const 
         e->Path = string(f.path);
         if (f.IsLink()) {
             e->LinkTarget = string(f.link_target);  // CACHE-004
+        } else if (f.IsDirectory()) {
+            e->Directory = true;  // CACHE-005
         } else {
             e->Size_ = f.size;
             e->Executable = f.executable;

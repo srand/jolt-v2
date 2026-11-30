@@ -24,6 +24,9 @@
 //                                  link, "path/" a directory, below dir
 //   readlink <out> <path> [<rel>]  writes "link -> <target>: <content>" or "file: <content>"
 //                                  of path (or path/rel) to out
+//   lsdirs <out> <dir>...          writes each dir, by its name, and every entry below it to
+//                                  out, one per line, sorted; a directory with a trailing "/",
+//                                  and " (empty)" if it is
 //   sleep <seconds>                sleeps
 //   print-sleep <text> <seconds>   prints text, then sleeps
 //   ignore-term <seconds>          sleeps, ignoring SIGTERM

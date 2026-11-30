@@ -875,9 +875,9 @@ TEST_F(OciBuildTest, DOCKER001_S09_AnExtractedRootFileSystemInsteadOfAnArchive) 
     EXPECT_FALSE(fs::exists(archive()));
 }
 
-// An image whose layer holds "bin/busybox" and the link "bin/sh" with
-// target, as makeImage builds one.
-static Image busyboxImage(const std::string& target) {
+// An image whose layer holds "bin/busybox", the link "bin/sh" with
+// target and the empty directories dirs, as makeImage builds one.
+static Image busyboxImage(const std::string& target, const std::vector<std::string>& dirs = {}) {
     namespace tar = gopp::tar;
     auto buf = gopp::make_ptr<gopp::bytes::Buffer>();
     auto zw = gopp::gzip::NewWriter(buf);
@@ -895,6 +895,13 @@ static Image busyboxImage(const std::string& target) {
     l.Linkname = gopp::string(target);
     l.Mode = 0777;
     EXPECT_FALSE(tw->WriteHeader(l));
+    for (const auto& d : dirs) {
+        tar::Header h;
+        h.Name = gopp::string(d);
+        h.Typeflag = tar::TypeDir;
+        h.Mode = 0755;
+        EXPECT_FALSE(tw->WriteHeader(h));
+    }
     EXPECT_FALSE(tw->Close());
     EXPECT_FALSE(zw->Close());
     Image i;
@@ -918,6 +925,22 @@ TEST_F(OciBuildTest, CACHE004_S09_AnExtractedImageRootFileSystemKeepsItsLinks) {
     ASSERT_TRUE(fs::is_symlink(sh)) << sh;
     EXPECT_EQ(fs::read_symlink(sh), fs::path("busybox"));
     EXPECT_EQ(readFile(sh), "busybox");
+}
+
+// The image's empty directories stay in rootfs/, empty (CACHE-005).
+TEST_F(OciBuildTest, CACHE005_AnExtractedImageRootFileSystemKeepsItsEmptyDirectories) {
+    Image bb = busyboxImage("busybox", {"tmp/", "usr/lib/"});
+    addImage("library/busybox", bb);
+    busybox(bb.digest());
+    buildApp("FROM busybox:1.36\n", "    extract = true\n");
+    auto r = run({"app.image"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    for (const char* d : {"tmp", "usr/lib"}) {
+        fs::path p = out(std::string("app.image/image/rootfs/") + d);
+        EXPECT_TRUE(fs::is_directory(fs::symlink_status(p))) << p;
+        EXPECT_TRUE(fs::is_empty(p)) << p;
+    }
+    EXPECT_EQ(readFile(out("app.image/image/rootfs/bin/busybox")), "busybox");
 }
 
 // An absolute target is rewritten as relative (S12), and the rewritten

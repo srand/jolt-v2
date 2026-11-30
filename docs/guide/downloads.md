@@ -18,8 +18,8 @@ task protobuf_src {
 One `http` job sends a GET request, checks the SHA-256 of the response,
 and unpacks it into the `download` artifact's `dir`, `tree/`. With
 `http.strip = 1` the leading `protobuf-3.21.12/` of each entry is dropped,
-so `tree/CMakeLists.txt` is the project's top-level file. Symbolic links
-in the archive stay links. A link with an absolute target is first
+so `tree/CMakeLists.txt` is the project's top-level file. The archive's
+empty directories stay, empty, and its symbolic links stay links. A link with an absolute target is first
 rewritten as the relative target that names the same path counted from
 `tree/`: `bin/sh -> /bin/busybox` becomes `bin/sh -> busybox`, and
 `lib -> /usr/lib` becomes `lib -> usr/lib`. Every link's target must then

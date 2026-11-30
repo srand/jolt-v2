@@ -8,6 +8,7 @@
 #include <fstream>
 #include <functional>
 #include <random>
+#include <set>
 #include <sstream>
 
 #include <fcntl.h>
@@ -35,6 +36,12 @@ fs::path DefaultDirectory() {
 }
 
 std::uint64_t LimitFor(std::uint64_t total) { return std::min(total / 10, std::uint64_t(100) << 30); }
+
+bool IsEmptyDirectory(const fs::path& p) {
+    std::error_code ec;
+    if (!fs::is_directory(fs::symlink_status(p, ec)) || ec) return false;
+    return fs::directory_iterator(p, ec) == fs::directory_iterator() && !ec;
+}
 
 namespace {
 
@@ -135,8 +142,9 @@ std::optional<std::string> LocalCache::Store(const std::string& fp, const fs::pa
         return std::nullopt;  // already there; never replaced (CACHE-INV-003)
     }
 
-    // The files and symbolic links, each link by its target, never followed
-    // (CACHE-004); a link counts zero bytes.
+    // The files, symbolic links, each link by its target, never followed
+    // (CACHE-004), and empty directories, by their path (CACHE-005); a link
+    // and an empty directory count zero bytes.
     std::uint64_t bytes = output.size();
     std::vector<FileEntry> entries;
     for (const auto& f : files) {
@@ -150,11 +158,27 @@ std::optional<std::string> LocalCache::Store(const std::string& fp, const fs::pa
             e.link_target = fs::read_symlink(src / f, ec).generic_string();
             if (ec) return std::format("{}: can't read the symbolic link: {}", f, ec.message());
             if (e.link_target.empty()) return std::format("the symbolic link \"{}\" has an empty target", f);
+        } else if (!ec && fs::is_directory(st)) {
+            e.directory = true;
         } else {
             bytes += fs::file_size(src / f, ec);
             if (ec) return std::format("{}: the output is missing: {}", f, ec.message());
         }
         entries.push_back(std::move(e));
+    }
+    {
+        // An empty directory holds nothing, so no other entry lies below it.
+        std::set<std::string> dirs;
+        for (const auto& e : entries) {
+            if (e.IsDirectory()) dirs.insert(e.path);
+        }
+        for (const auto& e : entries) {
+            for (auto slash = e.path.find('/'); !dirs.empty() && slash != std::string::npos; slash = e.path.find('/', slash + 1)) {
+                if (dirs.contains(e.path.substr(0, slash))) {
+                    return std::format("the empty directory \"{}\" has the entry \"{}\" below it", e.path.substr(0, slash), e.path);
+                }
+            }
+        }
     }
     if (auto e = CheckLinks(entries)) return e;
     // Room first, by evicting unheld artifacts (CACHE-001): within the limit,
@@ -188,6 +212,16 @@ std::optional<std::string> LocalCache::Store(const std::string& fp, const fs::pa
                 return std::format("{}: can't store the symbolic link {}: {}", dir_.string(), f, ec.message());
             }
             manifest += std::format("l {} {} {}\n", entry.link_target.size(), entry.link_target, f);
+            continue;
+        }
+        if (entry.IsDirectory()) {
+            // An empty directory (CACHE-005): "d <path>".
+            fs::create_directories(to, ec);
+            if (ec) {
+                cleanup();
+                return std::format("{}: can't store the empty directory {}: {}", dir_.string(), f, ec.message());
+            }
+            manifest += std::format("d {}\n", f);
             continue;
         }
         fs::copy_file(src / f, to, fs::copy_options::overwrite_existing, ec);
@@ -245,6 +279,17 @@ std::variant<Artifact, std::string> LocalCache::Read(const std::string& fp) {
             a.files.push_back(std::move(e));
             continue;
         }
+        if (in.peek() == 'd') {
+            // An empty directory (CACHE-005): its path alone.
+            FileEntry e;
+            in.get();
+            in.get();
+            std::getline(in, e.path);
+            if (!in || e.path.empty()) return std::format("{}: the artifact's manifest is damaged", fp);
+            e.directory = true;
+            a.files.push_back(std::move(e));
+            continue;
+        }
         if (!std::getline(in, line)) break;
         std::istringstream ls(line);
         int exec = 0;
@@ -282,6 +327,17 @@ void placeFile(const fs::path& from, const fs::path& to, LocalCache::Place place
 std::optional<std::string> LocalCache::placeEntry(const std::string& fp, const Artifact& a, const FileEntry& f, const fs::path& to, Place place) {
     fs::path from = artifactDir(fp) / "files" / f.path;
     std::error_code ec;
+    if (f.IsDirectory()) {
+        // Created, empty (CACHE-005).
+        if (!fs::is_directory(fs::symlink_status(from, ec))) {
+            fs::remove_all(artifactDir(fp), ec);
+            return std::format("the artifact {} in the local cache is corrupt ({} isn't the empty directory its manifest lists); it was removed", fp,
+                               f.path);
+        }
+        fs::create_directories(to, ec);
+        if (ec) return std::format("{}: {}", to.string(), ec.message());
+        return std::nullopt;
+    }
     if (f.IsLink()) {
         // Recreated as a link with the same target (CACHE-004); where links
         // can't be made, which the cache then holds only in its manifest, a

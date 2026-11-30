@@ -1,7 +1,8 @@
 // Symbolic links in artifacts (CACHE-004): an artifact holds files and
 // symbolic links, each link by its path and its target string. A link's
 // target must be relative and, resolved from the link's directory, name a
-// file or directory of the same artifact; a chain of links names what its
+// file or directory of the same artifact, an empty directory among them
+// (CACHE-005); a chain of links names what its
 // last link names, and a cycle names nothing.
 //
 // The local cache, the shared cache's server, http's extract and
@@ -57,7 +58,9 @@ std::optional<std::string> PlaceLinkCopy(const std::vector<FileEntry>& entries, 
 // The digest that stands for an entry's content where a fingerprint
 // identifies a generated file by content (IDENT-002 include records, a
 // configure job's files): a file's hash, and for a link the hash of its
-// target string, so that changing only the target changes it (IDENT-001).
+// target string, so that changing only the target changes it (IDENT-001);
+// for an empty directory one digest for all, so that its path alone counts
+// (CACHE-005).
 ident::Digest ContentDigest(const FileEntry& e);
 
 }  // namespace jolt::cache

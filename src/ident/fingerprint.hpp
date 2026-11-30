@@ -20,12 +20,14 @@ inline constexpr int FormatVersion = 1;
 
 // A file as fingerprints see it: its path relative to the workspace (or an
 // artifact's root), its content and whether it is executable; a symbolic
-// link by its target string, never followed (IDENT-001).
+// link by its target string, never followed (IDENT-001); an empty directory
+// of a dependency's artifact by its path alone (CACHE-005).
 struct FileId {
     std::string path;
     Digest content{};
     bool executable = false;
     std::optional<std::string> link_target;
+    bool directory = false;
 };
 
 // Identifies root/rel; an error if it doesn't exist or can't be read.

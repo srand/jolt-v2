@@ -255,6 +255,17 @@ Client::Result<SharedArtifact> Client::GetArtifact(const Digest& fingerprint) {
     a.fingerprint = fingerprint;
     for (const auto& f : res->Files) {
         if (!f) return protocolError("the artifact's manifest has an empty file entry");
+        if (f->Directory) {
+            // An empty directory: its path alone (CACHE-005).
+            if (f->Size_ != 0 || f->Executable || f->Hash.size() != 0 || !f->LinkTarget.view().empty()) {
+                return protocolError(std::format("the artifact's empty directory {} has a size, hash, executable flag or link target", f->Path.view()));
+            }
+            FileEntry d;
+            d.path = std::string(f->Path.view());
+            d.directory = true;
+            a.files.push_back(std::move(d));
+            continue;
+        }
         if (!f->LinkTarget.view().empty()) {
             // A symbolic link: its target, no content (CACHE-004).
             FileEntry l;
@@ -284,6 +295,8 @@ Client::Result<bool> Client::PutArtifact(const Digest& fingerprint, const std::v
         e->Path = string(f.path);
         if (f.IsLink()) {
             e->LinkTarget = string(f.link_target);  // size, executable and hash unset (CACHE-004)
+        } else if (f.IsDirectory()) {
+            e->Directory = true;  // its path alone (CACHE-005)
         } else {
             e->Size_ = f.size;
             e->Executable = f.executable;
@@ -476,7 +489,8 @@ CallError Client::UploadArtifact(const BuildId& build, const Digest& fingerprint
     // Where each object's content comes from: a file of dir, or the output.
     std::map<Digest, std::pair<std::string, std::uint64_t>> sources;  // digest -> path ("" for the output), size
     for (const auto& f : files) {
-        if (!f.IsLink()) sources.emplace(f.hash, std::pair{f.path, f.size});  // a link has no object (CACHE-004)
+        // A link (CACHE-004) and an empty directory (CACHE-005) have no object.
+        if (f.IsFile()) sources.emplace(f.hash, std::pair{f.path, f.size});
     }
     if (out) sources.emplace(out->digest, std::pair{std::string(), out->size});
 
@@ -553,6 +567,12 @@ Client::Result<Client::Downloaded> Client::DownloadArtifact(const Digest& finger
     std::map<Digest, std::vector<const FileEntry*>> byDigest;
     std::map<Digest, std::uint64_t> sizes;
     for (const auto& f : d.manifest.files) {
+        if (f.IsDirectory()) {
+            // An empty directory, created (CACHE-005).
+            fs::create_directories(dir / f.path, ec);
+            if (ec) return CallError{codes::Canceled, std::format("can't write {}: {}", (dir / f.path).string(), ec.message())};
+            continue;
+        }
         if (f.IsLink()) continue;  // placed below, once the files are
         byDigest[f.hash].push_back(&f);
         sizes[f.hash] = f.size;

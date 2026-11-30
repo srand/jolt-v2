@@ -989,13 +989,17 @@ std::optional<std::string> applyLayer(const Layer& layer, const fs::path& dir, b
     return std::nullopt;
 }
 
-// The files and links below dir, relative to it, sorted.
-std::vector<std::string> listing(const fs::path& dir) {
+// The files and links below dir, relative to it, sorted; with emptyDirs
+// also its empty directories, as an extracted rootfs/ keeps them
+// (CACHE-005).
+std::vector<std::string> listing(const fs::path& dir, bool emptyDirs = false) {
     std::vector<std::string> out;
     std::error_code ec;
     for (auto it = fs::recursive_directory_iterator(dir, ec); !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
         auto st = it->symlink_status(ec);
-        if (st.type() == fs::file_type::regular || st.type() == fs::file_type::symlink) out.push_back(it->path().lexically_relative(dir).generic_string());
+        if (st.type() == fs::file_type::regular || st.type() == fs::file_type::symlink || (emptyDirs && cache::IsEmptyDirectory(it->path()))) {
+            out.push_back(it->path().lexically_relative(dir).generic_string());
+        }
     }
     std::sort(out.begin(), out.end());
     return out;
@@ -1408,11 +1412,11 @@ std::variant<std::vector<std::string>, DockerfileError> Build(const BuildJob& jo
         // The layers applied in order, with whiteouts; symbolic links stay
         // links, an absolute target rewritten as relative, which the local
         // cache checks against CACHE-004's target rule when it stores the
-        // artifact.
+        // artifact; empty directories stay (CACHE-005).
         fs::path dir = in.out / "rootfs";
         image.rootfs.clear();
         if (auto e = materialize(image, dir, true)) return DockerfileError{0, *e};
-        for (const auto& f : listing(dir)) written.push_back("rootfs/" + f);
+        for (const auto& f : listing(dir, true)) written.push_back("rootfs/" + f);
     } else {
         if (auto e = WriteArchive(in.out / outputs[0], doc, digest, job.platform, job.tags, blobs, job.compression == "gz")) return DockerfileError{0, *e};
         written.push_back(outputs[0]);

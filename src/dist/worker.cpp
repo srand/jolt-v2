@@ -802,7 +802,9 @@ void Worker::runAttempt(ptr<pb::Assign> a, std::string key) {
                     return returned(std::format("staging {} failed: the output of {}: {}", d.name, hex, e.String()));
                 }
             }
-            // Its symbolic links as links, by their targets (CACHE-004).
+            // Its symbolic links as links, by their targets (CACHE-004); its
+            // empty directories, which Place created, by their paths
+            // (CACHE-005).
             std::map<std::string, std::string> links;
             for (const auto& f : manifest.files) {
                 files.push_back(f.path);

@@ -216,6 +216,44 @@ rule rootfs {
     EXPECT_TRUE(fs::is_symlink(dev.cache / "artifacts" / fp.substr(0, 2) / fp / "files/bin/sh")) << fp;
 }
 
+TEST_F(SharedCacheTest, CACHE005_S02_EmptyDirectoriesSurviveTheSharedCache) {
+    jolt::testing::HelperOnPath();  // host jolttest
+    server->Start();
+    for (Machine* m : {&ci, &dev}) {
+        workspace(*m, server->Url());
+        write(m->ws / "build/rules/dirs.rules", R"(host jolttest
+
+rule rootfs {
+  use host.jolttest
+  job {
+    outputs = ["bin/", "tmp/", "usr/"]
+    run     = ["${host.jolttest}", "__jolt-test", "tree", "${out}", "bin/busybox=busybox", "tmp/", "usr/lib/"]
+  }
+  export fs { files = outputs("") }
+}
+)");
+        write(m->ws / "rootfs/jolt.build", "task rootfs {\n  use rule.rootfs\n}\n");
+    }
+    auto r1 = build(ci, {"rootfs"}, server->Token(Role::ci));
+    ASSERT_EQ(r1.exit_code, 0) << errors(r1) << ci.printed;
+    EXPECT_EQ(ci.printed.find("warning"), std::string::npos) << ci.printed;
+
+    auto r2 = build(dev, {"rootfs"}, server->Token(Role::developer));
+    ASSERT_EQ(r2.exit_code, 0) << errors(r2) << dev.printed;
+    EXPECT_EQ(dev.printed.find("succeeded"), std::string::npos) << "downloaded, not run:\n" << dev.printed;
+    fs::path fsDir = dev.ws / ".jolt/out/linux-amd64-gcc/rootfs/fs";
+    for (const char* d : {"tmp", "usr/lib"}) {
+        EXPECT_TRUE(fs::is_directory(fs::symlink_status(fsDir / d))) << d;
+        EXPECT_TRUE(fs::is_empty(fsDir / d)) << d;
+    }
+    EXPECT_EQ(read(fsDir / "bin/busybox"), "busybox");
+    // In the developer's local cache, by their paths.
+    std::string fp = fingerprints(r2).back();
+    std::string manifest = read(dev.cache / "artifacts" / fp.substr(0, 2) / fp / "manifest");
+    EXPECT_NE(manifest.find("d tmp\n"), std::string::npos) << manifest;
+    EXPECT_NE(manifest.find("d usr/lib\n"), std::string::npos) << manifest;
+}
+
 TEST_F(SharedCacheTest, CACHE002_S02_ADevelopersBuildIsNeverUploaded) {
     server->Start();
     workspace(dev, server->Url());

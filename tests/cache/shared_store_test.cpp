@@ -605,6 +605,178 @@ TEST_F(CACHE004, TheServerChecksEachListedLinkAndRefusesTheWholeUploadForOne) {
     EXPECT_TRUE(hit(*s, fp(3)));
 }
 
+// ------------------------------------------------------------ CACHE-005
+
+namespace {
+
+class CACHE005 : public SharedStoreTest {
+protected:
+    static FileEntry dir(const std::string& path) {
+        FileEntry e;
+        e.path = path;
+        e.directory = true;
+        return e;
+    }
+    static FileEntry link(const std::string& path, const std::string& target) {
+        FileEntry e;
+        e.path = path;
+        e.link_target = target;
+        return e;
+    }
+    static jolt::dist::Tree treeOf(SharedStore& s, const Digest& d) {
+        auto got = std::get<SharedStore::GetObjectsResult>(s.GetObjects({d}));
+        EXPECT_EQ(got.objects.size(), 1u);
+        if (got.objects.empty()) return {};
+        EXPECT_EQ(got.objects[0].kind, ObjectKind::tree);
+        auto t = jolt::dist::Tree::Decode(got.objects[0].content);
+        EXPECT_TRUE(t);
+        return t.value_or(jolt::dist::Tree{});
+    }
+};
+
+}  // namespace
+
+TEST_F(CACHE005, S02_AnArtifactsEmptyDirectoriesAreKeptInItsManifestAndTree) {
+    auto s = open();
+    ASSERT_FALSE(s->PutObjects(build(1), {file("busybox")}));
+    std::vector<FileEntry> files{entry("bin/busybox", "busybox", true), dir("tmp"), dir("usr/lib"), link("lib", "usr/lib")};
+    ASSERT_FALSE(std::get<bool>(s->PutArtifact(fp(1), files, std::nullopt)));
+    auto a = std::get<SharedArtifact>(s->GetArtifact(fp(1)));
+    ASSERT_EQ(a.files.size(), 4u);
+    EXPECT_EQ(a.files[2].path, "tmp");
+    EXPECT_TRUE(a.files[2].IsDirectory());
+    EXPECT_EQ(a.files[3].path, "usr/lib");
+    EXPECT_TRUE(a.files[3].IsDirectory());
+    // Its tree: each empty directory is a directory entry whose tree object
+    // is empty, zero bytes and one object.
+    auto top = treeOf(*s, a.root);
+    ASSERT_EQ(top.entries.size(), 4u);
+    EXPECT_EQ(top.entries[2].name, "tmp");
+    EXPECT_EQ(top.entries[2].kind, jolt::dist::EntryKind::directory);
+    EXPECT_EQ(top.entries[2].digest, HashBytes(""));
+    EXPECT_EQ(top.entries[2].size, 0u);
+    EXPECT_EQ(top.entries[2].objects, 1u);
+    EXPECT_TRUE(treeOf(*s, top.entries[2].digest).entries.empty());
+    auto usr = treeOf(*s, top.entries[3].digest);
+    ASSERT_EQ(usr.entries.size(), 1u);
+    EXPECT_EQ(usr.entries[0].name, "lib");
+    EXPECT_EQ(usr.entries[0].kind, jolt::dist::EntryKind::directory);
+    EXPECT_EQ(top.entries[3].size + top.entries[0].size, 7u) << "empty directories count zero bytes";
+}
+
+TEST_F(CACHE005, S02_AnEmptyDirectorySurvivesARestart) {
+    {
+        auto s = open();
+        ASSERT_FALSE(std::get<bool>(s->PutArtifact(fp(2), {dir("a dir/with spaces"), dir("proc")}, std::nullopt)));
+    }
+    auto s = open();
+    auto a = std::get<SharedArtifact>(s->GetArtifact(fp(2)));
+    ASSERT_EQ(a.files.size(), 2u);
+    EXPECT_EQ(a.files[0].path, "a dir/with spaces");
+    EXPECT_TRUE(a.files[0].IsDirectory());
+    EXPECT_TRUE(a.files[1].IsDirectory());
+    auto top = treeOf(*s, a.root);
+    ASSERT_EQ(top.entries.size(), 2u);
+    EXPECT_TRUE(treeOf(*s, top.entries[1].digest).entries.empty());
+}
+
+// An empty file and an empty directory have the same digest: the empty
+// tree object is the empty file's object too, and neither breaks the other.
+TEST_F(CACHE005, AnEmptyFileAndAnEmptyDirectoryShareOneObject) {
+    auto s = open();
+    ASSERT_FALSE(s->PutObjects(build(1), {file("")}));
+    ASSERT_FALSE(std::get<bool>(s->PutArtifact(fp(1), {entry("empty", ""), dir("tmp")}, std::nullopt)));
+    ASSERT_FALSE(std::get<bool>(s->PutArtifact(fp(2), {entry("e", "")}, std::nullopt)));
+    ASSERT_FALSE(std::get<bool>(s->PutArtifact(fp(3), {dir("only")}, std::nullopt)));
+    for (int k : {1, 2, 3}) {
+        auto a = std::get<SharedArtifact>(s->GetArtifact(fp(k)));
+        auto top = treeOf(*s, a.root);
+        EXPECT_FALSE(top.entries.empty());
+    }
+    EXPECT_TRUE(missing(*s, {HashBytes("")}).empty());
+    // After a restart too.
+    s.reset();
+    s = open();
+    for (int k : {1, 2, 3}) EXPECT_TRUE(hit(*s, fp(k))) << k;
+    auto a = std::get<SharedArtifact>(s->GetArtifact(fp(1)));
+    auto top = treeOf(*s, a.root);
+    ASSERT_EQ(top.entries.size(), 2u);
+    EXPECT_TRUE(treeOf(*s, top.entries[1].digest).entries.empty());
+}
+
+TEST_F(CACHE005, S06_TheServerRefusesTheWholeUploadForAnEmptyDirectoryWithAnEntryBelowIt) {
+    auto s = open();
+    ASSERT_FALSE(s->PutObjects(build(1), {file("x")}));
+    auto r = s->PutArtifact(fp(1), {dir("tmp"), entry("tmp/x", "x")}, std::nullopt);
+    ASSERT_EQ(code(r), ErrorCode::invalid_argument);
+    EXPECT_NE(std::get<StoreError>(r).message.find("\"tmp\""), std::string::npos) << std::get<StoreError>(r).message;
+    EXPECT_FALSE(hit(*s, fp(1)));
+}
+
+// Each listed empty directory has a path and nothing else, a path unique
+// in the upload, and no other entry below it; one that doesn't refuses the
+// whole upload (CACHE-005 rule 6).
+TEST_F(CACHE005, TheServerChecksEachListedEmptyDirectoryAndRefusesTheWholeUploadForOne) {
+    auto s = open();
+    ASSERT_FALSE(s->PutObjects(build(1), {file("busybox")}));
+    const std::vector<FileEntry> good{entry("bin/busybox", "busybox"), dir("tmp"), dir("usr/lib"), link("lib", "usr/lib")};
+    auto with = [&](FileEntry bad) {
+        auto files = good;
+        files.push_back(std::move(bad));
+        return files;
+    };
+    FileEntry sized = dir("proc");
+    sized.size = 7;
+    FileEntry executable = dir("proc");
+    executable.executable = true;
+    FileEntry hashed = dir("proc");
+    hashed.hash = HashBytes("busybox");
+    FileEntry linked = dir("proc");
+    linked.link_target = "tmp";
+    struct Case {
+        std::vector<FileEntry> files;
+        std::string why;
+    };
+    for (const auto& c : std::vector<Case>{
+             {with(sized), "the empty directory \"proc\" has a size"},
+             {with(executable), "the empty directory \"proc\" has a size"},
+             {with(hashed), "the empty directory \"proc\" has a size"},
+             {with(linked), "the empty directory \"proc\" has a size"},
+             {with(dir("")), "isn't a valid path"},
+             {with(dir("/proc")), "isn't a valid path"},
+             {with(dir("proc/")), "isn't a valid path"},
+             {with(dir("tmp")), "listed twice"},          // two empty directories at one path
+             {with(dir("bin/busybox")), "listed twice"},  // at a file's path
+             {with(dir("lib")), "listed twice"},          // at a link's path
+             {with(dir("bin")), "the empty directory \"bin\" has an entry below it"},
+             {with(entry("tmp/x", "busybox")), "the empty directory \"tmp\" has an entry below it"},
+             {with(link("usr/lib/l", "..")), "the empty directory \"usr/lib\" has an entry below it"},
+             {with(dir("usr/lib/deeper")), "the empty directory \"usr/lib\" has an entry below it"},
+         }) {
+        auto r = s->PutArtifact(fp(3), c.files, std::nullopt);
+        ASSERT_EQ(code(r), ErrorCode::invalid_argument) << c.why;
+        EXPECT_NE(std::get<StoreError>(r).message.find(c.why), std::string::npos) << std::get<StoreError>(r).message;
+        EXPECT_FALSE(hit(*s, fp(3))) << c.why;
+    }
+    ASSERT_FALSE(std::get<bool>(s->PutArtifact(fp(3), good, std::nullopt)));
+    EXPECT_TRUE(hit(*s, fp(3)));
+}
+
+TEST_F(CACHE005, AnEmptyDirectoryCountsZeroBytesTowardTheLimit) {
+    auto s = open();
+    std::vector<FileEntry> files;
+    for (int k = 0; k < 50; ++k) files.push_back(dir("d" + std::to_string(k)));
+    std::uint64_t before = s->Size();
+    ASSERT_FALSE(std::get<bool>(s->PutArtifact(fp(4), files, std::nullopt)));
+    auto a = std::get<SharedArtifact>(s->GetArtifact(fp(4)));
+    const std::uint64_t root = treeOf(*s, a.root).Encode().size();
+    // The manifest and the root tree object; the empty tree objects are
+    // zero bytes.
+    EXPECT_LT(s->Size() - before, root + 50 * 64 + 256);
+    auto top = treeOf(*s, a.root);
+    for (const auto& e : top.entries) EXPECT_EQ(e.size, 0u);
+}
+
 TEST_F(CACHE002, RequestsOverTheContractsLimitsAreInvalid) {
     auto s = open();
     EXPECT_EQ(code(s->Lookup(build(1), std::vector<LookupEntry>(MaxLookupEntries + 1))), ErrorCode::invalid_argument);

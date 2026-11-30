@@ -114,11 +114,15 @@ A `job` block declares one job:
 - An output that ends with `/`, such as `"sdk/"`, is a directory: every
   file the command writes below it is part of the artifact. It must exist
   after the command (it may be empty), and other jobs read it as one path.
+  Empty directories below it, and the directory itself if it is empty,
+  are kept in the artifact as empty directories, and are created empty
+  wherever the artifact is put; a link may name one.
 - A symbolic link among the outputs is kept as a link, never followed:
   the artifact holds its path and target, and every place the artifact is
   put (`.jolt/out`, a dependent job's sandbox, the shared cache) gets the
   same link. Its target must be relative and name a file or directory of
-  the same artifact; a link to a directory is fine. A link whose target is
+  the same artifact, an empty directory included; a link to a directory
+  is fine. A link whose target is
   absolute (`/bin/busybox`), leads outside the artifact (`../../busybox`)
   or names nothing in it, including a cycle of links, fails the job with
   an error naming the job, the link and its target.
