@@ -4,15 +4,33 @@
 // FileEntry.size is Size_: protoc-gen-gopp gives a field that would collide
 // with a method of the messages (Size()) an underscore, as protoc-gen-go
 // does.
+//
+// The include records of IDENT-002 are checked against the real shared
+// cache server in process, written and read by the real client
+// (cache::SharedCache, as builds and workers use it) and by the generated
+// stubs.
+#include "cache/local.hpp"
+#include "cache/remote.hpp"
+#include "cache/testserver.hpp"
+#include "ident/hash.hpp"
+#include "sec/client.hpp"
+#include "sec/testcert.hpp"
+
 #include "cache.pb.hpp"
 #include "cache_grpc.pb.hpp"
 
+#include <gopp/context.hpp>
+#include <gopp/grpc.hpp>
 #include <gopp/proto.hpp>
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
+#include <filesystem>
 #include <set>
 #include <string>
+
+#include <unistd.h>
 
 namespace pb = jolt::cache::v1;
 
@@ -158,4 +176,292 @@ TEST(ContractCACHE002, ATreeEntryKeepsItsKindAndSize) {
     EXPECT_EQ(back.Entries[0]->Kind, pb::TreeEntry_Kind::KIND_DIRECTORY);
     EXPECT_EQ(back.Entries[0]->Size_, 4096u);
     EXPECT_EQ(back.Entries[0]->Objects, 3u);
+}
+
+// ---------------------------------------------------------------------------
+// IDENT-002: include records (Cache.GetIncludeRecords, Cache.AddIncludeRecords
+// and LookupEntry.include_match)
+// ---------------------------------------------------------------------------
+
+namespace {
+
+namespace certs = jolt::testing::certs;
+namespace codes = gopp::grpc::codes;
+using jolt::ident::Digest;
+using jolt::ident::HashBytes;
+using jolt::ident::ReadHeader;
+
+gopp::slice<gopp::byte> raw(const Digest& d) { return bytes(std::string_view(reinterpret_cast<const char*>(d.data()), d.size())); }
+std::string raw32(const Digest& d) { return std::string(reinterpret_cast<const char*>(d.data()), d.size()); }
+
+Digest base(std::uint8_t n) {
+    Digest d{};
+    d.fill(n);
+    return d;
+}
+
+// The generated stubs of contracts/cache.proto over TLS, with token (none
+// if empty), as a client of another implementation would call them.
+struct Stubs {
+    gopp::ptr<gopp::grpc::ClientConn> cc;
+    gopp::ptr<pb::CacheClient> cache;
+    std::vector<gopp::context::CancelFunc> cancels;
+    Stubs(const std::string& addr, const std::string& token) {
+        auto cfg = std::get<gopp::tls::Config>(jolt::sec::ClientTLS(certs::Ca1));
+        auto creds = gopp::grpc::credentials::NewTLS(cfg);
+        auto [c, err] = token.empty() ? gopp::grpc::NewClient(addr, {gopp::grpc::WithTransportCredentials(creds)})
+                                      : gopp::grpc::NewClient(addr, {gopp::grpc::WithTransportCredentials(creds),
+                                                                     gopp::grpc::WithPerRPCCredentials(jolt::sec::BearerCredentials(token))});
+        EXPECT_FALSE(err) << err;
+        cc = c;
+        cache = pb::NewCacheClient(cc);
+    }
+    ~Stubs() {
+        for (auto& c : cancels) c();
+        cc->Close();
+    }
+    gopp::ptr<gopp::context::Context> ctx() {
+        auto [c, cancel] = gopp::context::WithTimeout(gopp::context::Background(), std::chrono::seconds(30));
+        cancels.push_back(cancel);
+        return c;
+    }
+};
+
+codes::Code codeOf(const gopp::error& err) { return gopp::grpc::status::Code(err); }
+std::string messageOf(const gopp::error& err) { return std::string(gopp::grpc::status::Convert(err)->Message().view()); }
+
+gopp::ptr<pb::NewIncludeRecord> newRecord(const Digest& b, const std::vector<ReadHeader>& headers) {
+    auto r = gopp::make_ptr<pb::NewIncludeRecord>();
+    r->BaseFingerprint = raw(b);
+    for (const auto& h : headers) {
+        auto m = gopp::make_ptr<pb::ReadHeader>();
+        m->Path = h.path;
+        m->Hash = raw(h.hash);
+        r->Headers = gopp::append(std::move(r->Headers), m);
+    }
+    return r;
+}
+
+class ContractIDENT002 : public ::testing::Test {
+protected:
+    std::filesystem::path dir;
+    std::unique_ptr<jolt::testing::TestCacheServer> server;
+    void SetUp() override {
+        dir = std::filesystem::temp_directory_path() /
+              ("jolt-contract-" + std::to_string(::getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
+        std::filesystem::remove_all(dir);
+        std::filesystem::create_directories(dir);
+        server = std::make_unique<jolt::testing::TestCacheServer>(dir / "server");
+        server->Start();
+    }
+    void TearDown() override {
+        server.reset();
+        std::error_code ec;
+        std::filesystem::remove_all(dir, ec);
+    }
+};
+
+}  // namespace
+
+TEST_F(ContractIDENT002, TheIncludeRecordMessagesHaveTheContractsFieldNumbers) {
+    // NewIncludeRecord: base_fingerprint = 1, headers = 2; ReadHeader: path
+    // = 1, hash = 2; IncludeRecord: id = 1, headers = 2; IncludeMatch:
+    // base_fingerprint = 1, record_id = 2; LookupEntry.include_match = 2;
+    // GetIncludeRecordsRequest.base_fingerprint = 1. Each is length-delimited.
+    auto tag = [](const auto& m) {
+        auto [w, err] = gopp::proto::Marshal(m);
+        EXPECT_TRUE(err == nullptr);
+        return w.size() ? static_cast<unsigned>(w[0]) : 0u;
+    };
+    pb::NewIncludeRecord n;
+    n.BaseFingerprint = raw(base(1));
+    EXPECT_EQ(tag(n), (1u << 3) | 2u);
+    pb::NewIncludeRecord nh;
+    nh.Headers = gopp::append(std::move(nh.Headers), gopp::make_ptr<pb::ReadHeader>());
+    EXPECT_EQ(tag(nh), (2u << 3) | 2u);
+    pb::ReadHeader hp;
+    hp.Path = "a.h";
+    EXPECT_EQ(tag(hp), (1u << 3) | 2u);
+    pb::ReadHeader hh;
+    hh.Hash = raw(base(2));
+    EXPECT_EQ(tag(hh), (2u << 3) | 2u);
+    pb::IncludeRecord ri;
+    ri.Id = raw(base(3));
+    EXPECT_EQ(tag(ri), (1u << 3) | 2u);
+    pb::IncludeRecord rh;
+    rh.Headers = gopp::append(std::move(rh.Headers), gopp::make_ptr<pb::ReadHeader>());
+    EXPECT_EQ(tag(rh), (2u << 3) | 2u);
+    pb::IncludeMatch mb;
+    mb.BaseFingerprint = raw(base(4));
+    EXPECT_EQ(tag(mb), (1u << 3) | 2u);
+    pb::IncludeMatch mr;
+    mr.RecordId = raw(base(5));
+    EXPECT_EQ(tag(mr), (2u << 3) | 2u);
+    pb::LookupEntry le;
+    le.IncludeMatch = gopp::make_ptr<pb::IncludeMatch>();
+    EXPECT_EQ(tag(le), (2u << 3) | 2u);
+    pb::GetIncludeRecordsRequest g;
+    g.BaseFingerprint = raw(base(6));
+    EXPECT_EQ(tag(g), (1u << 3) | 2u);
+}
+
+TEST_F(ContractIDENT002, AnIncludeRecordRoundTripsFieldByField) {
+    // A worker's compile adds its record through the client, its headers in
+    // the order the compiler reported them; the server keeps them sorted by
+    // path, with the id it computes: the BLAKE3 of the sorted headers.
+    auto opened = jolt::cache::LocalCache::Open(dir / "local");
+    ASSERT_TRUE(std::holds_alternative<std::unique_ptr<jolt::cache::LocalCache>>(opened));
+    auto lc = std::move(std::get<std::unique_ptr<jolt::cache::LocalCache>>(opened));
+    jolt::cache::SharedCacheOptions o;
+    o.url = server->Url();
+    o.ca_pem = std::string(certs::Ca1);
+    o.token = server->Token(jolt::sec::Role::worker);
+    o.local = lc.get();
+    o.print = [](const std::string&) {};
+    const std::vector<ReadHeader> read = {{"inc/z.h", HashBytes("z")}, {"inc/a.h", HashBytes("a")}, {"gen/m.h", HashBytes("m")}};
+    const std::vector<ReadHeader> sorted = {read[2], read[1], read[0]};
+    {
+        auto sc = jolt::cache::SharedCache::Open(o);
+        sc->UploadIncludeRecord("lib cxx.compile lib/a.o", base(7), read);
+        sc->Finish();
+    }
+    const Digest id = jolt::cache::IncludeRecordId(sorted);
+
+    // On the wire, through the generated stub.
+    Stubs s(server->Addr(), server->Token(jolt::sec::Role::developer));
+    pb::GetIncludeRecordsRequest req;
+    req.BaseFingerprint = raw(base(7));
+    auto [res, err] = s.cache->GetIncludeRecords(s.ctx(), req);
+    ASSERT_FALSE(err) << err;
+    ASSERT_EQ(res->Records.size(), 1u);
+    const auto& rec = *res->Records[0];
+    EXPECT_EQ(rec.Id.size(), 32u);
+    EXPECT_EQ(str(rec.Id), raw32(id));
+    ASSERT_EQ(rec.Headers.size(), 3u);
+    for (std::size_t k = 0; k < sorted.size(); ++k) {
+        EXPECT_EQ(std::string(rec.Headers[k]->Path.view()), sorted[k].path) << k;
+        EXPECT_EQ(rec.Headers[k]->Hash.size(), 32u) << k;
+        EXPECT_EQ(str(rec.Headers[k]->Hash), raw32(sorted[k].hash)) << k;
+    }
+
+    // And as a build's lookup reads it, through the client.
+    auto dev = o;
+    dev.token = server->Token(jolt::sec::Role::developer);
+    auto sc = jolt::cache::SharedCache::Open(dev);
+    auto got = sc->IncludeRecords(base(7));
+    ASSERT_EQ(got.size(), 1u);
+    EXPECT_EQ(got[0].id, id);
+    EXPECT_EQ(got[0].headers, sorted);
+    EXPECT_TRUE(sc->IncludeRecords(base(8)).empty());  // another base fingerprint has none
+    sc->Finish();
+}
+
+TEST_F(ContractIDENT002, RecordsComeMostRecentlyAddedOrMatchedFirstAtMostSixteen) {
+    Stubs ci(server->Addr(), server->Token(jolt::sec::Role::ci));
+    auto header = [](int k) { return std::vector<ReadHeader>{{"h.h", HashBytes("v" + std::to_string(k))}}; };
+    auto hashOf = [&](int k) { return raw32(header(k)[0].hash); };
+    auto get = [&] {
+        pb::GetIncludeRecordsRequest r;
+        r.BaseFingerprint = raw(base(9));
+        auto [res, err] = ci.cache->GetIncludeRecords(ci.ctx(), r);
+        EXPECT_FALSE(err) << err;
+        std::vector<std::string> out;  // the hash of each record's one header, in order
+        if (res) {
+            for (const auto& rec : res->Records) out.push_back(str(rec->Headers[0]->Hash));
+        }
+        return out;
+    };
+
+    // 17 records in one batch, each added first: the 17th drops the first.
+    pb::AddIncludeRecordsRequest add;
+    for (int k = 0; k < 17; ++k) add.Records = gopp::append(std::move(add.Records), newRecord(base(9), header(k)));
+    ASSERT_FALSE(ci.cache->AddIncludeRecords(ci.ctx(), add).second);
+    auto order = get();
+    ASSERT_EQ(order.size(), 16u);
+    EXPECT_EQ(order.front(), hashOf(16));
+    EXPECT_EQ(order.back(), hashOf(1));
+    EXPECT_EQ(std::find(order.begin(), order.end(), hashOf(0)), order.end());
+
+    // An equal record moves first instead of being added again.
+    pb::AddIncludeRecordsRequest again;
+    again.Records = gopp::append(std::move(again.Records), newRecord(base(9), header(5)));
+    ASSERT_FALSE(ci.cache->AddIncludeRecords(ci.ctx(), again).second);
+    order = get();
+    ASSERT_EQ(order.size(), 16u);
+    EXPECT_EQ(order.front(), hashOf(5));
+    EXPECT_EQ(std::count(order.begin(), order.end(), hashOf(5)), 1);
+
+    // A lookup that names a record (LookupEntry.include_match) makes it
+    // count as matched: it moves first.
+    pb::LookupRequest look;
+    look.BuildId = bytes(std::string(16, 'b'));
+    auto entry = gopp::make_ptr<pb::LookupEntry>();
+    entry->Fingerprint = raw(base(10));
+    entry->IncludeMatch = gopp::make_ptr<pb::IncludeMatch>();
+    entry->IncludeMatch->BaseFingerprint = raw(base(9));
+    entry->IncludeMatch->RecordId = raw(jolt::cache::IncludeRecordId(header(9)));
+    look.Entries = gopp::append(std::move(look.Entries), entry);
+    auto [lr, le] = ci.cache->Lookup(ci.ctx(), look);
+    ASSERT_FALSE(le) << le;
+    ASSERT_EQ(lr->Hit.size(), 1u);
+    EXPECT_FALSE(lr->Hit[0]);  // no artifact under that fingerprint
+    order = get();
+    ASSERT_EQ(order.size(), 16u);
+    EXPECT_EQ(order.front(), hashOf(9));
+}
+
+TEST_F(ContractIDENT002, TheServerChecksIncludeRecordRequests) {
+    Stubs ci(server->Addr(), server->Token(jolt::sec::Role::ci));
+    auto addOne = [](Stubs& s, gopp::ptr<pb::NewIncludeRecord> r) {
+        pb::AddIncludeRecordsRequest a;
+        a.Records = gopp::append(std::move(a.Records), r);
+        return s.cache->AddIncludeRecords(s.ctx(), a).second;
+    };
+    const std::vector<ReadHeader> ok = {{"a.h", HashBytes("a")}};
+
+    // INVALID_ARGUMENT: a fingerprint or digest that isn't 32 bytes.
+    auto shortBase = newRecord(base(11), ok);
+    shortBase->BaseFingerprint = bytes(std::string(31, 'x'));
+    EXPECT_EQ(codeOf(addOne(ci, shortBase)), codes::InvalidArgument);
+    auto shortHash = newRecord(base(11), ok);
+    shortHash->Headers[0]->Hash = bytes(std::string(31, 'x'));
+    EXPECT_EQ(codeOf(addOne(ci, shortHash)), codes::InvalidArgument);
+    pb::GetIncludeRecordsRequest badGet;
+    badGet.BaseFingerprint = bytes(std::string(33, 'x'));
+    EXPECT_EQ(codeOf(ci.cache->GetIncludeRecords(ci.ctx(), badGet).second), codes::InvalidArgument);
+    pb::LookupRequest look;
+    look.BuildId = bytes(std::string(16, 'b'));
+    auto entry = gopp::make_ptr<pb::LookupEntry>();
+    entry->Fingerprint = raw(base(12));
+    entry->IncludeMatch = gopp::make_ptr<pb::IncludeMatch>();
+    entry->IncludeMatch->BaseFingerprint = raw(base(11));
+    entry->IncludeMatch->RecordId = bytes(std::string(16, 'x'));
+    look.Entries = gopp::append(std::move(look.Entries), entry);
+    EXPECT_EQ(codeOf(ci.cache->Lookup(ci.ctx(), look).second), codes::InvalidArgument);
+    // None of the refused records was stored.
+    pb::GetIncludeRecordsRequest get;
+    get.BaseFingerprint = raw(base(11));
+    auto [none, nerr] = ci.cache->GetIncludeRecords(ci.ctx(), get);
+    ASSERT_FALSE(nerr) << nerr;
+    EXPECT_EQ(none->Records.size(), 0u);
+
+    // A batch is at most 1024 records: 1024 pass, 1025 are INVALID_ARGUMENT.
+    pb::AddIncludeRecordsRequest full;
+    for (int k = 0; k < 1024; ++k) full.Records = gopp::append(std::move(full.Records), newRecord(base(13), ok));
+    EXPECT_FALSE(ci.cache->AddIncludeRecords(ci.ctx(), full).second);
+    full.Records = gopp::append(std::move(full.Records), newRecord(base(13), ok));
+    EXPECT_EQ(codeOf(ci.cache->AddIncludeRecords(ci.ctx(), full).second), codes::InvalidArgument);
+
+    // AddIncludeRecords is a write: a developer token may read records but
+    // not add them (PERMISSION_DENIED, naming the role).
+    Stubs dev(server->Addr(), server->Token(jolt::sec::Role::developer));
+    auto denied = addOne(dev, newRecord(base(14), ok));
+    EXPECT_EQ(codeOf(denied), codes::PermissionDenied);
+    EXPECT_NE(messageOf(denied).find("developer"), std::string::npos) << messageOf(denied);
+    EXPECT_NE(messageOf(denied).find("can't write"), std::string::npos) << messageOf(denied);
+    EXPECT_FALSE(dev.cache->GetIncludeRecords(dev.ctx(), get).second);
+    // Without a token, neither (UNAUTHENTICATED).
+    Stubs anon(server->Addr(), "");
+    EXPECT_EQ(codeOf(addOne(anon, newRecord(base(14), ok))), codes::Unauthenticated);
+    EXPECT_EQ(codeOf(anon.cache->GetIncludeRecords(anon.ctx(), get).second), codes::Unauthenticated);
 }

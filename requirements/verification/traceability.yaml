@@ -143,6 +143,18 @@ requirements:
   # before the upload finishes isn't measured), and the acceptance and
   # performance evidence. The worker's local object copies (DirStore) have
   # no size limit or eviction yet, so heartbeats never report a removal.
+  # Contract: not recorded, because of a contract violation found by
+  # tests/dist/contract_services_test.cpp#ContractDIST003.
+  # DISABLED_ATreeObjectIsTheContractsTreeObjectEncoding: tree objects are
+  # encoded by dist::Tree::Encode (src/dist/tree.cpp, its "JTRE" format) and
+  # decoded so by the shared cache (cache::DistTreeFormat,
+  # src/cache/shared_store.hpp), not as cache.proto's TreeObject ("a tree
+  # object is encoded deterministically ... stored in the ObjectStore under
+  # the BLAKE3 digest of exactly these bytes"; scheduler.proto: "both use the
+  # same encoding (DIST-003)"). The other ContractDIST003 tests pass: held,
+  # added and removed as the scheduler places by them and as the real worker
+  # reports a tree it staged, and the tree digests of a job description.
+  # They become the contract evidence once the encoding is the contract's.
   - id: DIST-003
     implementation:
       - src/dist/tree.hpp
@@ -722,6 +734,8 @@ requirements:
         ref: tests/acceptance/cluster_test.cpp#ClusterTest.IDENT002
       - kind: unit
         ref: tests/dist/wire_test.cpp#WireIDENT002
+      - kind: contract
+        ref: tests/cache/contract_test.cpp#ContractIDENT002
   - id: DSL-012
     implementation:
       - src/dsl/rules.cpp
@@ -1045,8 +1059,12 @@ requirements:
   # with the backoff, draining (S07) and stopping at once (S08, through
   # sandbox::Cancel). Tested with a real scheduler, a real shared cache and
   # real workers in process, driven by a test build client over
-  # scheduler.proto (S01-S11; S13 is the scheduler's, ServerDIST002). Still
-  # to come: Windows (service stop, vswhere, msvc), and the acceptance and contract
+  # scheduler.proto (S01-S11; S13 is the scheduler's, ServerDIST002). The
+  # contract tests (ContractDIST002) check Workers.Work's registration and
+  # heartbeats both ways: the scheduler's answers and refusals, and what the
+  # real worker sends to a recording Workers service. RegisterWorker.caps
+  # isn't sent yet (SANDBOX-005 to SANDBOX-007 aren't implemented). Still
+  # to come: Windows (service stop, vswhere, msvc), and the acceptance
   # evidence. Open questions:
   # - DIST-002 lists what worker.conf holds but not the settings' names. The
   #   worker uses scheduler.conf's pattern: one worker { ... } block with
@@ -1135,6 +1153,8 @@ requirements:
         ref: tests/dist/worker_test.cpp#WorkerTest.DIST002
       - kind: integration
         ref: tests/acceptance/cluster_test.cpp#ClusterTest
+      - kind: contract
+        ref: tests/dist/contract_services_test.cpp#ContractDIST002
   # DIST-004: the core, the gRPC server (src/dist/server.*, TLS 1.3 only,
   # 16 MiB messages, every stream ended as UNAVAILABLE on stop, the codes of
   # calls it ends), scheduler.conf (src/dist/server_config.*), jolt
@@ -1145,6 +1165,17 @@ requirements:
   # container image (S11), and the acceptance, contract and performance
   # evidence. Open question: Jolt's version, which the ready line names, isn't
   # specified; the scheduler says 0.0.0-dev (cli::JoltVersion) until it is.
+  # Contract: not recorded, because of a contract violation found by
+  # tests/dist/contract_services_test.cpp#ContractDIST004.
+  # DISABLED_TheClientResubmitsInMessagesOfAtMostSixteenMiB: the client
+  # batches a resubmit by count (src/dist/client.cpp SubmitBatch = 256 jobs),
+  # not by size, so 256 jobs of 70 KiB go as one SubmitJobs of about
+  # 17.5 MiB, which the scheduler refuses as RESOURCE_EXHAUSTED on every
+  # reconnect ("No message is larger than 16 MiB; senders batch below it").
+  # The other ContractDIST004 tests pass: open or attach first, attached
+  # with seq 0 and the replay after last_event_seq, attach by another token,
+  # NOT_FOUND and the resubmit (also through the real client), and 16 MiB
+  # passing and one byte more refused on both services.
   - id: DIST-004
     implementation:
       - src/dist/scheduler.hpp
