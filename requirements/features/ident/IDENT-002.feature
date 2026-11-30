@@ -70,3 +70,28 @@ Feature: Fingerprint a compile by the headers it actually read
     And the job's fingerprint is known
     When "y.h" is edited
     Then the job's fingerprint changes
+
+  @IDENT-002-S10
+  Scenario: A custom rule's job with a depfile reruns only for a candidate it read
+    Given "rules/proto.rules" has a job with inputs = ["api.proto"], candidates = glob("proto/**/*.proto") and depfile = "gen/deps.d", whose command imports "proto/common.proto" and writes that in gen/deps.d
+    And the task "api" using it has been built
+    When "proto/unused.proto", a candidate the depfile didn't name, is changed and the user runs "jolt build api"
+    Then the job is found in the cache and doesn't run again
+
+  @IDENT-002-S11
+  Scenario: Changing a candidate the depfile named runs the job again
+    Given the task "api" of IDENT-002-S10 has been built
+    When "proto/common.proto" is changed and the user runs "jolt build api"
+    Then the job runs again
+
+  @IDENT-002-S12
+  Scenario: A depfile naming a file outside the candidates fails the job
+    Given the job's command writes "/usr/include/stdio.h" into gen/deps.d, which is neither a candidate nor an input
+    When the user runs "jolt build api"
+    Then the job fails with an error naming the job, "gen/deps.d" and "/usr/include/stdio.h"
+
+  @IDENT-002-S13
+  Scenario: candidates without depfile is an evaluation error
+    Given line 4 of "rules/proto.rules" declares candidates in a job block that has no depfile
+    When the user runs "jolt build api"
+    Then evaluation fails with an error naming the job and "rules/proto.rules" line 4

@@ -9,7 +9,7 @@
     "The job is a cxx.compile job (DSL-008)."
   ],
   "rules": [
-    "This requirement applies only to cxx.compile jobs and to the cmake.edge jobs of rule.cmake whose edges have a depfile (CMAKE-002), which count as compiles in the rules below, with the candidate headers CMAKE-002 names. Every other job's fingerprint covers the contents of all its declared inputs (IDENT-001).",
+    "This requirement applies only to cxx.compile jobs, to the cmake.edge jobs of rule.cmake whose edges have a depfile (CMAKE-002), with the candidate headers CMAKE-002 names, and to any job whose job block declares a depfile (DSL-008), with its candidates as candidate headers; all of them count as compiles in the rules below. Every other job's fingerprint covers the contents of all its declared inputs (IDENT-001).",
     "A compile job's candidate headers are every file in its task's headers list and in the headers artifacts of the dependencies it sees (DSL-009). Headers in the toolchain's default include directories and sysroot are covered by the toolchain identity instead (IDENT-001).",
     "A compile job's base fingerprint is computed as in IDENT-001 from all its influences, except that each candidate header counts only by its path, not by its content.",
     "A compile job's fingerprint, the key its artifact is published and looked up under, is the BLAKE3 hash of its base fingerprint and of the path and content hash of each candidate header it read, sorted by path.",
@@ -20,7 +20,9 @@
     "Adding, removing or renaming a candidate header changes the base fingerprint, so no earlier include record applies. This also covers a new header that shadows another one earlier in the include path.",
     "Changing the content of a candidate header that a compile didn't read leaves that compile's fingerprint unchanged. Changing one it did read changes it.",
     "A worker recomputes the base fingerprint from what it staged and fails the job if it differs from the client's (CACHE-INV-004). It computes the job's fingerprint itself from its compiler's report and the staged headers, and publishes the artifact and the include record only under those.",
-    "The fingerprint of a job that depends on a compile job is computed once the compile job's fingerprint is known: after one of its include records matches, or after it has executed."
+    "The fingerprint of a job that depends on a compile job is computed once the compile job's fingerprint is known: after one of its include records matches, or after it has executed.",
+    "A job block (DSL-008) may declare candidates (list<path>), files the job may read, and depfile (string), the path relative to ${out} of a dependency file its command writes in the Makefile format of gcc -MD (target: dep dep ..., with backslash line continuations and backslash-escaped spaces). The candidates are staged in the job's sandbox and readable like inputs, but count in its base fingerprint only by path; once the job succeeds, the candidates its depfile names are the ones it read, and its fingerprint, include record and lookup follow the rules above. Its declared inputs still count by content. A job that declares candidates without depfile, or depfile without candidates, is an evaluation error naming the job and its location.",
+    "A depfile that is missing after the command succeeds, that can't be parsed, or that names a file that is neither a candidate nor a declared input of the job fails the job with an error naming the job, the depfile and, for a file it shouldn't name, that file. A file that the depfile names and that is a declared input counts as an input, by content, as before. The depfile isn't part of the job's artifact unless the job also declares it as an output."
   ],
   "invariants": [
     "IDENT-INV-001",
@@ -36,7 +38,11 @@
     "IDENT-002-S06",
     "IDENT-002-S07",
     "IDENT-002-S08",
-    "IDENT-002-S09"
+    "IDENT-002-S09",
+    "IDENT-002-S10",
+    "IDENT-002-S11",
+    "IDENT-002-S12",
+    "IDENT-002-S13"
   ],
   "contracts": [
     "contracts/cache.proto"
