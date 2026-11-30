@@ -366,7 +366,8 @@ struct Log : gopp::io::Writer {
 // worker sends: it records every WorkerEvent of every call with when it
 // arrived, answers each registration with WorkerRegistered and the
 // heartbeat interval interval_ms, can assign one job on the first call,
-// and can end the first call as UNAVAILABLE after a given event.
+// can end the first call as UNAVAILABLE after a given event, and can pause
+// before reading on after a given event.
 struct RecordingScheduler final : pb::WorkersServer {
     struct Received {
         std::chrono::steady_clock::time_point at;
@@ -380,6 +381,8 @@ struct RecordingScheduler final : pb::WorkersServer {
     std::uint32_t interval_ms = 300;
     ptr<pb::Assign> assign;
     std::function<bool(const pb::WorkerEvent&)> endFirstCallAfter;
+    std::function<bool(const pb::WorkerEvent&)> pauseAfter;
+    gopp::time::Duration pause = gopp::time::Duration(500ms);
 
     gopp::error Work(ptr<grpc::BidiStreamingServer<pb::WorkerEvent, pb::WorkerCommand>> stream) override {
         int call = 0;
@@ -393,12 +396,14 @@ struct RecordingScheduler final : pb::WorkersServer {
         for (;;) {
             auto [e, err] = stream->Recv();
             if (err) return err == gopp::io::EOF_ ? nullptr : err;
-            bool end = false;
+            bool end = false, wait = false;
             {
                 std::lock_guard g(mu);
                 events.push_back({std::chrono::steady_clock::now(), call, *e});
                 end = call == 1 && endFirstCallAfter && endFirstCallAfter(*e);
+                wait = pauseAfter && pauseAfter(*e);
             }
+            if (wait) gopp::time::Sleep(pause);
             if (!registered && e->Register) {
                 registered = true;
                 pb::WorkerCommand r;
@@ -778,14 +783,8 @@ TEST(ContractDIST002, TheWorkerRegistersWithEveryFieldAndHeartbeatsWithinTheInte
     }
 
     // Asked to stop: Draining, then Deregister once nothing runs, and it
-    // exits with code 0.
+    // exits with code 0, once the scheduler has Deregister.
     EXPECT_EQ(w.stop(), 0) << w.log->str();
-    EXPECT_TRUE(eventually([&] {
-        for (auto& r : sched.service->received()) {
-            if (r.event.Deregister) return true;
-        }
-        return false;
-    }));
     events = sched.service->received();
     std::ptrdiff_t draining = -1, deregister = -1;
     for (std::size_t k = 0; k < events.size(); ++k) {
@@ -796,6 +795,26 @@ TEST(ContractDIST002, TheWorkerRegistersWithEveryFieldAndHeartbeatsWithinTheInte
     ASSERT_GE(deregister, 0);
     EXPECT_LT(draining, deregister);
     EXPECT_EQ(deregister, static_cast<std::ptrdiff_t>(events.size()) - 1) << "Deregister is the worker's last message";
+}
+
+// Deregister is the stopping worker's last message, and it isn't lost:
+// the worker exits only once the scheduler has ended the call, which it
+// does after taking Deregister in. Here the scheduler is slow to read on
+// after Draining; a worker that cancels its call as soon as Deregister is
+// handed to the connection exits before the scheduler has it, and the
+// reset stream can drop it altogether (DIST-002).
+TEST(ContractDIST002, AStoppingWorkerExitsOnlyOnceTheSchedulerHasItsDeregister) {
+    TestDir dir;
+    RecordingServer sched;
+    sched.service->pauseAfter = [](const pb::WorkerEvent& e) { return static_cast<bool>(e.Draining); };
+    BackgroundWorker w;
+    w.start(workerOptions(sched, "https://127.0.0.1:1", dir.path));
+    ASSERT_TRUE(eventually([&] { return contains(w.log->str(), "worker contract-w registered"); })) << w.log->str();
+    EXPECT_EQ(w.stop(), 0) << w.log->str();
+    auto events = sched.service->received();
+    ASSERT_FALSE(events.empty());
+    EXPECT_TRUE(events.back().event.Deregister) << "the scheduler hasn't got Deregister when the worker exits\n" << w.log->str();
+    EXPECT_TRUE(contains(w.log->str(), "worker contract-w deregistered\n")) << w.log->str();
 }
 
 // ===========================================================================

@@ -581,7 +581,8 @@ TEST_F(WorkerTest, DIST002_S09_AWorkerIsNamedByItsHostNameAcrossRestarts) {
     ASSERT_TRUE(eventually([&] { return schedLog.has(std::format("worker {} registered", host)); })) << schedLog.str();
     w->stop();
     EXPECT_EQ(w->wait(), 0);
-    EXPECT_TRUE(eventually([&] { return schedLog.has(std::format("worker {} deregistered", host)); })) << schedLog.str();
+    // It exits once the scheduler has its Deregister (DIST-002).
+    EXPECT_TRUE(schedLog.has(std::format("worker {} deregistered", host))) << schedLog.str();
     auto w2 = startWorker(gccToolchain(), o);
     EXPECT_TRUE(eventually([&] { return schedLog.count(std::format("worker {} ", host)) >= 3 && w2->log->has("registered"); })) << schedLog.str();
     EXPECT_EQ(w2->started->id, host);

@@ -79,6 +79,10 @@ std::string str(const T& s) {
     return std::string(s.view());
 }
 
+// How long a worker that deregistered waits for the scheduler to end the
+// call, which confirms that Deregister arrived (DIST-002).
+constexpr std::chrono::milliseconds DeregisterWait{5000};
+
 std::uint64_t millis(std::chrono::steady_clock::duration d) {
     return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(d).count());
 }
@@ -553,6 +557,7 @@ Outcome Worker::connect(int& code) {
     auto ticker = gopp::time::NewTicker(gopp::time::Duration(std::chrono::milliseconds(interval)));
     Outcome out = Outcome::reconnect;
     bool over = false;
+    bool deregistered = false;  // Deregister was sent and the sending side closed
     auto finishIfDrained = [&] {
         bool d = false;
         {
@@ -569,13 +574,16 @@ Outcome Worker::connect(int& code) {
         }
         pb::WorkerEvent e;
         e.Deregister = make_ptr<pb::Deregister>();
-        send(e);
+        bool sent = send(e);
         {
             std::lock_guard g(sendMu_);
             if (stream_) stream_->CloseSend();
             stream_ = nullptr;
         }
-        say(std::format("worker {} deregistered", o_.id));
+        deregistered = sent;
+        if (!sent) {
+            say(std::format("worker {} stopped without deregistering: the connection to the scheduler {} was lost", o_.id, o_.scheduler));
+        }
         code = 0;
         out = Outcome::done;
         over = true;
@@ -612,6 +620,32 @@ Outcome Worker::connect(int& code) {
     {
         std::lock_guard g(sendMu_);
         stream_ = nullptr;
+    }
+    if (deregistered) {
+        // Send only hands Deregister to the connection: canceling the call
+        // now would reset the stream and could drop it unsent. The
+        // scheduler ends the call once it has taken Deregister in, so wait
+        // for that end, for at most DeregisterWait (DIST-002).
+        auto timer = gopp::time::After(gopp::time::Duration(DeregisterWait));
+        std::optional<gopp::error> end;
+        bool waiting = true;
+        while (waiting) {
+            gopp::select(gopp::recv(cmds, [](ptr<pb::WorkerCommand>) {}),  // draining: nothing more to do
+                         gopp::recv(ended, [&](gopp::error e) {
+                             end = e;
+                             waiting = false;
+                         }),
+                         gopp::recv(timer, [&](gopp::time::Time) { waiting = false; }));
+        }
+        if (!end) {
+            say(std::format("worker {} deregistered, but the scheduler {} didn't end the call within {} s", o_.id, o_.scheduler,
+                            std::chrono::duration_cast<std::chrono::seconds>(DeregisterWait).count()));
+        } else if (*end != gopp::io::EOF_) {
+            say(std::format("worker {} deregistered; the scheduler {} ended the call: {}", o_.id, o_.scheduler,
+                            str(grpc::status::Convert(*end)->Message())));
+        } else {
+            say(std::format("worker {} deregistered", o_.id));
+        }
     }
     cancel();
     return out;
