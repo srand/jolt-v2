@@ -14,7 +14,9 @@
     "A path is relative to the directory of the file it is written in, and is normalized.",
     "A builtin rule file has no directory: a relative path written in it, such as a param default \".\", is relative to the recipe directory of the task that uses the rule.",
     "A path that, once normalized, points outside the workspace is an evaluation error naming the path and its location.",
-    "Path values provide stem, ext, dir and name members."
+    "Path values provide stem, ext, dir and name members.",
+    "p / s is a path below the path p: p followed by the parts of the string s, which is relative and /-separated and may hold several parts, as in x_src.download.dir / \"c\" or dir / \"build/cmake\". If p is a path into a dependency's artifact (DSL-009), so is the result, a directory or file inside that artifact; if p is a workspace path, the result is a workspace path. / applies left to right and binds tighter than + and the comparison and logical operators, so p / \"a\" / \"b\" is p / \"a/b\". The canonical format (DSL-017) writes it with one space on each side. Each of these is an evaluation error naming the location of the operator: s that is absolute, empty, or holds an empty part or a .. part; a right side that isn't a string, a path included; a left side that isn't a path.",
+    "Evaluation doesn't check that p / s exists: it reads no files (DSL-003). A job whose input names a path that doesn't exist, for example a subdirectory a dependency's artifact doesn't have, fails with an error naming the job, the path and, for an artifact path, the dependency and its artifact."
   ],
   "invariants": [],
   "scenarios": [
@@ -22,7 +24,11 @@
     "DSL-002-S02",
     "DSL-002-S03",
     "DSL-002-S04",
-    "DSL-002-S05"
+    "DSL-002-S05",
+    "DSL-002-S06",
+    "DSL-002-S07",
+    "DSL-002-S08",
+    "DSL-002-S09"
   ],
   "contracts": [],
   "decisions": [

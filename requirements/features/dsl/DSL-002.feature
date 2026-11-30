@@ -45,3 +45,28 @@ Feature: Check types during evaluation
     And "third_party/top/CMakeLists.txt" is a CMake project
     When the user runs "jolt build top"
     Then the build succeeds, configuring the project in "third_party/top"
+
+  @DSL-002-S06
+  Scenario: A subdirectory of a dependency's artifact is named with /
+    Given the task "blake3_src" uses rule.http.get with extract = true, and its download.dir holds the directory "c" with a CMakeLists.txt
+    And the task "blake3" requires blake3_src and has use rule.cmake { srcdir = blake3_src.download.dir / "c" }
+    When the user runs "jolt build blake3"
+    Then the cmake configure job of "blake3" reads "c/CMakeLists.txt" of blake3_src's download artifact
+
+  @DSL-002-S07
+  Scenario: A .. part on the right of / is an evaluation error
+    Given line 6 of "blake3/jolt.build" is "  cmake.srcdir = blake3_src.download.dir / \"../c\""
+    When the user runs "jolt build blake3"
+    Then evaluation fails with an error naming ".." and "blake3/jolt.build" line 6
+
+  @DSL-002-S08
+  Scenario: A path on the right of / is an evaluation error
+    Given line 6 of "blake3/jolt.build" has "blake3_src.download.dir / blake3_src.download.dir"
+    When the user runs "jolt build blake3"
+    Then evaluation fails with an error naming the expected type string, the actual type path and "blake3/jolt.build" line 6
+
+  @DSL-002-S09
+  Scenario: A subdirectory the artifact doesn't have fails the job that reads it
+    Given the task "blake3" has cmake.srcdir = blake3_src.download.dir / "cc", and the artifact has no "cc"
+    When the user runs "jolt build blake3"
+    Then the cmake configure job of "blake3" fails with an error naming the job, "cc", blake3_src and its artifact download

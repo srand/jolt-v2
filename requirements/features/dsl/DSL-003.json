@@ -13,7 +13,7 @@
     "Evaluation can't read files except through glob, can't use the network, and can't read the clock or random numbers.",
     "glob returns matching paths sorted, never follows symbolic links, and its result is an influence of every job of the task that called it.",
     "Evaluation can't read environment variables. A task's env list names the variables passed into its jobs; only those are passed, and their values are influences.",
-    "The built-in operations are: list concatenation +, x in list, cond ? a : b, ==, !=, &&, ||, !, string interpolation, indexing xs[i] and m[k], the string functions join, replace, starts_with, ends_with and split, the list comprehension [for x in xs if cond: expr], the map comprehension {for x in xs if cond: key = value}, filter_ext, unique and sorted.",
+    "The built-in operations are: list concatenation +, the path operator / (DSL-002), x in list, cond ? a : b, ==, !=, &&, ||, !, string interpolation, indexing xs[i] and m[k], the string functions join, replace, starts_with, ends_with and split, the list comprehension [for x in xs if cond: expr], the map comprehension {for x in xs if cond: key = value}, filter_ext, unique and sorted.",
     "Evaluating the same recipe with the same parameters, configuration and glob results gives the same result on Linux, macOS and Windows.",
     "xs[i] is the element of the list xs at the int i, counting from 0. An index that is negative, or not less than the list's length, is an evaluation error naming the index, the list's length and the location of the index.",
     "m[k] is the value of the map m at the string k. A key the map doesn't have is an evaluation error naming the key, the keys the map has and the location of the index.",
