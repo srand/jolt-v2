@@ -13,6 +13,7 @@
 #include "cxx/modules.hpp"
 #include "cxx/primitives.hpp"
 #include "oci/oci.hpp"
+#include "engine/client_config.hpp"
 #include "engine/discover.hpp"
 #include "engine/execute.hpp"
 #include "dist/client.hpp"
@@ -401,6 +402,10 @@ public:
         auto settings = dsl::LoadWorkspaceSettings(wsFile);
         if (auto* e = std::get_if<dsl::Error>(&settings)) return early(1, e->String());
         settings_ = std::get<dsl::WorkspaceSettings>(settings);
+        // The user's client.conf replaces jolt.workspace's ca, cache and
+        // scheduler; an invalid one stops the build before it starts
+        // (DSL-026).
+        if (auto e = applyClientConfig()) return early(2, *e);
         // The toolchains its configurations name (DSL-023).
         auto toolchains = loadToolchains(settings_);
         if (auto* e = std::get_if<std::string>(&toolchains)) return early(1, *e);
@@ -480,6 +485,11 @@ public:
             executor_->SetNixEnvironment(nix_, true);
         }
         if (opts_.logs && !inspect_ && !list_) openLog();
+        // At the verbose level, the file that set each of the scheduler,
+        // shared cache and ca the build uses (DSL-026).
+        if (!inspect_ && !list_) {
+            for (const auto& c : cluster_) emit(1, std::format("{} {} from {}\n", c.name, c.value, c.file));
+        }
         if (!inspect_ && !list_ && opts_.run_jobs && settings_.cache_url) openSharedCache();
         if (opts_.remote && !inspect_ && !list_) {
             if (auto e = openRemote()) return early(2, *e);
@@ -896,6 +906,7 @@ private:
         in.line = def.pos.line;
         in.doc = docOf(def.stmt);
         in.salt = opts_.salt;
+        in.cluster = cluster_;  // DSL-026
         auto declared = dsl::DeclaredParams(def);
         if (auto* e = std::get_if<dsl::Error>(&declared)) return e->String();
         for (const auto& p : std::get<std::vector<dsl::ParamDecl>>(declared)) {
@@ -1080,6 +1091,30 @@ private:
         Jobserver::GiveBackOnSignals();
         return std::nullopt;
     }
+
+    // The ca, cache and scheduler of the user's client.conf replace
+    // jolt.workspace's, each one it sets; cluster_ records which file set
+    // each one used (DSL-026). A client.conf ca is absolute, so root_ / ca
+    // is that path.
+    std::optional<std::string> applyClientConfig() {
+        ClientConfig cc;
+        std::string conf;
+        if (opts_.client_config) {
+            auto r = LoadClientConfig(*opts_.client_config);
+            if (auto* e = std::get_if<std::string>(&r)) return *e;
+            cc = std::get<ClientConfig>(r);
+            conf = opts_.client_config->string();
+        }
+        if (cc.scheduler_url) settings_.scheduler_url = cc.scheduler_url;
+        if (cc.cache_url) settings_.cache_url = cc.cache_url;
+        if (cc.ca) settings_.ca = cc.ca->string();
+        const std::string ws = "jolt.workspace";
+        if (settings_.scheduler_url) cluster_.push_back({"scheduler", *settings_.scheduler_url, cc.scheduler_url ? conf : ws});
+        if (settings_.cache_url) cluster_.push_back({"cache", *settings_.cache_url, cc.cache_url ? conf : ws});
+        if (settings_.ca) cluster_.push_back({"ca", *settings_.ca, cc.ca ? conf : ws});
+        return std::nullopt;
+    }
+    std::vector<Inspection::ClusterSetting> cluster_;
 
     // What jolt build --remote needs before the build starts: a scheduler
     // (ENGINE-005) and a shared cache (DIST-001) in jolt.workspace, a token

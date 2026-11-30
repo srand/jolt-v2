@@ -1910,6 +1910,43 @@ requirements:
         ref: tests/acceptance/remote_include_test.cpp#RemoteIncludeTest.DSL024_AHardLinkLeadingOutsideTheTreeIsAnError
       - kind: security
         ref: tests/acceptance/remote_include_test.cpp#RemoteIncludeTest.DSL024_SymbolicLinksStayLinksAndAbsoluteTargetsAreRewritten
+  # DSL-026: the user's client.conf. src/engine/client_config.cpp reads and
+  # checks it (next to the token file, sec::TokenFilePath); session.cpp
+  # applyClientConfig replaces jolt.workspace's ca, cache and scheduler with
+  # its settings and records where each came from, which jolt build -v prints
+  # and jolt inspect -v shows under Cluster (src/cli/inspect.cpp). Only jolt
+  # build and jolt inspect read it (SessionOptions::client_config); the test
+  # program points XDG_CONFIG_HOME at a directory that doesn't exist, so no
+  # test reads the user's own file.
+  - id: DSL-026
+    implementation:
+      - src/engine/client_config.hpp
+      - src/engine/client_config.cpp
+      - src/engine/session.hpp
+      - src/engine/session.cpp
+      - src/cli/build.cpp
+      - src/cli/inspect.cpp
+    evidence:
+      - kind: acceptance
+        ref: tests/acceptance/cluster_test.cpp#ClusterTest.DSL026_S01_ClientConfsSettingsReplaceTheWorkspaces
+      - kind: acceptance
+        ref: tests/acceptance/shared_cache_test.cpp#SharedCacheTest.DSL026_S01_ClientConfsCacheAndCaReplaceTheWorkspaces
+      - kind: acceptance
+        ref: tests/acceptance/shared_cache_test.cpp#SharedCacheTest.DSL026_S02_ASettingClientConfLeavesOutComesFromJoltWorkspace
+      - kind: acceptance
+        ref: tests/acceptance/client_config_test.cpp#ClientConfTest.DSL026_S0
+      - kind: acceptance
+        ref: tests/acceptance/client_config_test.cpp#ClientConfTest.DSL026
+      - kind: unit
+        ref: tests/engine/client_config_test.cpp#DSL026
+      - kind: unit
+        ref: tests/engine/client_config_test.cpp#ClientConfigTest.DSL026
+      - kind: security
+        ref: tests/engine/client_config_test.cpp#ClientConfigTest.DSL026_SEC_AnHttpUrlIsRefused
+      - kind: security
+        ref: tests/engine/client_config_test.cpp#ClientConfigTest.DSL026_SEC_NoTokenIsAcceptedAndTheErrorDoesntShowIt
+      - kind: security
+        ref: tests/acceptance/client_config_test.cpp#ClientConfTest.DSL026_S03_AnHttpUrlInClientConfIsAnError
   - id: PKGCONFIG-001
     implementation:
       - src/pkgconfig/pkgconfig.hpp

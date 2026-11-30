@@ -40,6 +40,18 @@ worker {
 }
 ```
 
+Clients find the same scheduler and shared cache in `jolt.workspace`, or
+each developer's own
+[`client.conf`](reference/workspace.md#clientconf-your-own-cluster), which
+points every checkout at a cluster, such as a test cluster, without editing
+any workspace:
+
+```text
+ca = "certs/jolt-test-ca.pem"                  # relative to ~/.config/jolt
+cache     { url = "https://cache.example:9092" }
+scheduler { url = "https://sched.example:9091" }
+```
+
 Every setting is listed under
 [`jolt worker`](reference/cli.md#jolt-worker); any of them can also be
 given on the command line, such as `jolt worker --cache-dir /scratch/jolt`.

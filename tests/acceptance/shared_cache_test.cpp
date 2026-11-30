@@ -69,6 +69,9 @@ protected:
     fs::path base;
     std::unique_ptr<TestCacheServer> server;
     Machine ci, dev;
+    // The user's client.conf (DSL-026); none if unset.
+    std::optional<fs::path> clientConfig;
+    int verbosity = 0;
 
     void SetUp() override {
         if (auto why = jolt::sandbox::Unavailable()) GTEST_SKIP() << *why;
@@ -125,6 +128,8 @@ protected:
         o.print = [&m](const std::string& s) { m.printed += s; };
         o.token = SessionOptions::TokenSource{token, tokenFile.empty() ? m.ws.parent_path() / "no-token-file" : tokenFile};
         o.shared_timeout = std::chrono::milliseconds(1000);
+        o.client_config = clientConfig;
+        o.verbosity = verbosity;
         return RunSession(o);
     }
     static std::string errors(const SessionResult& r) {
@@ -415,4 +420,39 @@ TEST_F(SharedCacheTest, CACHE002_S01_CompilesHitThroughTheSharedCachesIncludeRec
     ASSERT_EQ(r2.exit_code, 0) << errors(r2) << dev.printed;
     EXPECT_EQ(dev.printed.find("succeeded"), std::string::npos) << "no job executes:\n" << dev.printed;
     EXPECT_EQ(dev.printed.find("warning"), std::string::npos) << dev.printed;
+}
+
+// ---- the user's client.conf (DSL-026)
+
+TEST_F(SharedCacheTest, DSL026_S02_ASettingClientConfLeavesOutComesFromJoltWorkspace) {
+    server->Start();
+    workspace(ci, server->Url());  // its cache and its ca
+    fs::path conf = base / "xdg" / "jolt" / "client.conf";
+    write(conf, "scheduler { url = \"https://10.200.0.100:9191\" }\n");
+    clientConfig = conf;
+    verbosity = 1;
+    auto r = build(ci, {"gen"}, server->Token(Role::ci));
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << ci.printed;
+    // The shared cache of jolt.workspace, verified with its ca: the
+    // artifacts were uploaded, without a warning.
+    EXPECT_EQ(ci.printed.find("warning"), std::string::npos) << ci.printed;
+    for (const auto& f : fingerprints(r)) EXPECT_TRUE(holds(f)) << f;
+    EXPECT_NE(ci.printed.find("cache " + server->Url() + " from jolt.workspace\n"), std::string::npos) << ci.printed;
+    EXPECT_NE(ci.printed.find("ca certs/ca.pem from jolt.workspace\n"), std::string::npos) << ci.printed;
+    EXPECT_NE(ci.printed.find("scheduler https://10.200.0.100:9191 from " + conf.string() + "\n"), std::string::npos) << ci.printed;
+}
+
+TEST_F(SharedCacheTest, DSL026_S01_ClientConfsCacheAndCaReplaceTheWorkspaces) {
+    server->Start();
+    // jolt.workspace names another shared cache and no ca: only client.conf's
+    // cache, verified with client.conf's CA, can be reached.
+    workspace(ci, "https://cache.example:9190", false);
+    fs::path conf = base / "xdg" / "jolt" / "client.conf";
+    write(conf.parent_path() / "certs" / "jolt-test-ca.pem", std::string(jolt::testing::certs::Ca1));
+    write(conf, "ca = \"certs/jolt-test-ca.pem\"\ncache { url = \"" + server->Url() + "\" }\n");
+    clientConfig = conf;
+    auto r = build(ci, {"gen"}, server->Token(Role::ci));
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << ci.printed;
+    EXPECT_EQ(ci.printed.find("warning"), std::string::npos) << ci.printed;
+    for (const auto& f : fingerprints(r)) EXPECT_TRUE(holds(f)) << f;
 }

@@ -59,7 +59,11 @@ What it prints:
   On a terminal, a status line at the bottom counts succeeded, cached,
   running, waiting and failed jobs.
 - **Verbose** (`-v`): also a line for each job that discovers, parses,
-  instantiates, looks up (ending in `: hit` or `: miss`) or fetches.
+  instantiates, looks up (ending in `: hit` or `: miss`) or fetches, and,
+  when the build starts, the scheduler, shared cache and `ca` it uses, each
+  with the file that set it, `jolt.workspace` or your
+  [`client.conf`](workspace.md#clientconf-your-own-cluster), such as
+  `cache https://10.200.0.100:9190 from /home/me/.config/jolt/client.conf`.
 - **Debug** (`-vv`): also each lookup's fingerprint and result, and for
   each job about to run, its complete command, environment, working
   directory and the paths its sandbox allows.
@@ -177,7 +181,7 @@ Parameters
 
 | Option | Meaning |
 | --- | --- |
-| `-v` | Also list each job the task instance declares, by kind and name. |
+| `-v` | Also list each job the task instance declares, by kind and name, and, under `Cluster`, the scheduler, shared cache and `ca` the build uses, each with the file that set it: `jolt.workspace` or your [`client.conf`](workspace.md#clientconf-your-own-cluster). |
 | `-vv` | Also, for each job: inputs, outputs, command with placeholders, fingerprint, whether the local cache holds it, and every influence as fingerprinted. |
 | `-s <text>`, `--salt <text>` | Show fingerprints as `jolt build --salt <text>` would. Implies `-vv`. |
 | `--json` | Print one JSON document with everything `-vv` shows, the rule params with their origins, the per-file values, or the definitions (schema: `requirements/contracts/inspect.schema.json` in the Jolt repository). |
@@ -447,3 +451,4 @@ an error saying to run `chmod 600` on it.
 | `.jolt/log/latest` | The `<id>` of the newest build. The 10 newest are kept. |
 | `~/.cache/jolt` (Linux, or `$XDG_CACHE_HOME/jolt`), `~/Library/Caches/jolt` (macOS), `%LOCALAPPDATA%\jolt` (Windows) | The local cache. |
 | `~/.config/jolt/token` (Linux and macOS, or `$XDG_CONFIG_HOME/jolt/token`), `%APPDATA%\jolt\token` (Windows) | The token `jolt login` stores, mode 0600. |
+| `~/.config/jolt/client.conf` (Linux and macOS, or `$XDG_CONFIG_HOME/jolt/client.conf`), `%APPDATA%\jolt\client.conf` (Windows) | Read, never written: your own scheduler, shared cache and `ca` for every workspace; see [client.conf](workspace.md#clientconf-your-own-cluster). |

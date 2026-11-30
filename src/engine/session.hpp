@@ -69,6 +69,11 @@ struct SessionOptions {
     // DefaultMachineFile if unset. Tests give their own, and where device
     // locks are shared and the KVM device's path (SANDBOX-005).
     std::optional<std::filesystem::path> machine_file;
+    // The user's client.conf (DSL-026), whose ca, cache and scheduler
+    // replace jolt.workspace's; none is read if unset. jolt build and jolt
+    // inspect give DefaultClientConfig(); tests give their own, never the
+    // user's.
+    std::optional<std::filesystem::path> client_config;
     std::filesystem::path device_locks_dir;
     std::optional<std::filesystem::path> kvm_device;
     // jolt build -j <n>: the build's jobs that execute commands on the
@@ -188,6 +193,16 @@ struct Inspection {
     std::map<std::string, dsl::ArtifactFields> artifacts;
     std::vector<dsl::RuleParams> rule_params;  // each rule's params, values and origins
     std::vector<dsl::PerFileValues> per_file;  // per-file values where they differ (DSL-012)
+
+    // The scheduler, shared cache and ca the build uses, each with the file
+    // that set it: the user's client.conf or jolt.workspace (DSL-026). Only
+    // those that are set, in that order.
+    struct ClusterSetting {
+        std::string name;   // scheduler, cache or ca
+        std::string value;  // a url, or the ca's path
+        std::string file;   // the client.conf's path, or jolt.workspace
+    };
+    std::vector<ClusterSetting> cluster;
 
     struct Job {
         std::string kind;

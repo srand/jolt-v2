@@ -1,6 +1,7 @@
 #include "cli/build.hpp"
 
 #include "cli/scheduler.hpp"
+#include "engine/client_config.hpp"
 #include "engine/session.hpp"
 
 #include <gopp/fmt.hpp>
@@ -26,6 +27,7 @@ int Build(const BuildOptions& bo, const std::filesystem::path& cwd, io::Writer& 
     opts.jobs = bo.jobs;
     opts.jobserver = bo.jobserver;
     opts.jolt_version = std::string(JoltVersion);
+    opts.client_config = engine::DefaultClientConfig();  // DSL-026
     // On a terminal, the bottom line is the status line; lines go above it
     // (ENGINE-006). Otherwise no escape codes are written.
     gopp::sync::Mutex mu;

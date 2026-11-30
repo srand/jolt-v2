@@ -181,6 +181,8 @@ protected:
     // The scheduler logs a line per job state change, naming the worker
     // (DIST-004).
     bool schedulerVerbose = false;
+    // The user's client.conf (DSL-026); none if unset.
+    std::optional<fs::path> clientConfig;
 
     void SetUp() override {
         if (auto why = jolt::sandbox::Unavailable()) GTEST_SKIP() << *why;
@@ -320,6 +322,7 @@ protected:
         o.shared_timeout = 5000ms;
         o.remote_backoff = std::vector<std::chrono::milliseconds>{50ms, 100ms, 200ms};
         o.remote_timeout = 5000ms;
+        o.client_config = clientConfig;
         if (server) o.http.transport = server->Client().Transport;
         if (clientEnv) o.environment = *clientEnv;
         else if (nixShell) o.environment = jolt::testing::EnvironmentWithPath(jolt::testing::FakeNixPrograms(base / "fake-nix"));
@@ -1449,4 +1452,35 @@ TEST_F(CapsClusterTest, DIST002_S14_AWorkerWhoseCapabilitiesChangeRegistersAgain
     EXPECT_TRUE(contains(errors(r), "no registered worker offers caps.secret.deploy")) << errors(r) << printed;
     EXPECT_FALSE(contains(schedulerLog.str(), "job again.txt staging on w1")) << schedulerLog.str();
     EXPECT_FALSE(contains(printed + errors(r) + schedulerLog.str(), "deploy-value"));
+}
+
+// DSL-026's Background: jolt.workspace names only a shared cache that isn't
+// the cluster's, and no ca and no scheduler; the user's client.conf names
+// the cluster's scheduler and shared cache and, relative to its directory,
+// the CA that signed their certificates.
+TEST_F(ClusterTest, DSL026_S01_ClientConfsSettingsReplaceTheWorkspaces) {
+    write("build/rules/test.rules", plainRules);
+    write("gen/in.txt", "a\nb\n");
+    write("gen/jolt.build", "task gen {\n  use rule.text.shout { src = \"in.txt\" }\n  use rule.text.count\n}\n");
+    write("jolt.workspace", "workspace {\n  default_config = linux-amd64-gcc\n  rules          = \"build/rules\"\n"
+                            "  cache { url = \"https://cache.example:9190\" }\n}\n"
+                            "config linux-amd64-gcc {\n  os        = \"linux\"\n  arch      = \"amd64\"\n  toolchain = \"gcc\"\n}\n");
+    fs::path conf = base / "xdg" / "jolt" / "client.conf";
+    fs::create_directories(conf.parent_path() / "certs");
+    std::ofstream(conf.parent_path() / "certs" / "jolt-test-ca.pem") << jolt::testing::certs::Ca1;
+    std::ofstream(conf) << std::format("ca = \"certs/jolt-test-ca.pem\"\ncache     {{ url = \"{}\" }}\nscheduler {{ url = \"https://{}\" }}\n",
+                                       cache->Url(), schedulerAddr);
+    clientConfig = conf;
+    startWorker("w1");
+    auto r = run({"gen"}, true, base / "remote-cache");
+    // It reached the scheduler and the shared cache of client.conf, whose
+    // certificates verify only with client.conf's CA: the jobs ran on the
+    // worker and their artifacts are in the shared cache.
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed << workerLogs();
+    EXPECT_EQ(readFile(ws / ".jolt/out/linux-amd64-gcc/gen/out/count.txt"), "2\n");
+    auto fps = fingerprintsOf(r, "gen@linux-amd64-gcc");
+    ASSERT_EQ(fps.size(), 2u);
+    for (const auto& fp : fps) EXPECT_TRUE(cached(base / "w1" / "cache", fp)) << fp << workerLogs();
+    EXPECT_FALSE(contains(printed, "warning")) << printed;
+    EXPECT_FALSE(contains(printed + errors(r), "cache.example")) << printed;
 }

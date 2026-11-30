@@ -1,0 +1,138 @@
+#include "engine/client_config.hpp"
+
+#include "dsl/eval.hpp"
+#include "dsl/parser.hpp"
+#include "sec/client.hpp"
+
+#include <cerrno>
+#include <cstdlib>
+#include <cstring>
+#include <format>
+#include <fstream>
+#include <sstream>
+
+namespace jolt::engine {
+
+namespace fs = std::filesystem;
+
+fs::path DefaultClientConfig() { return sec::TokenFilePath().parent_path() / "client.conf"; }
+
+namespace {
+
+constexpr std::string_view Settings = "ca = \"<path>\", cache { url = \"https://...\" } and scheduler { url = \"https://...\" }";
+
+struct Fail {
+    dsl::Error err;
+};
+
+// What a statement is, for an error naming it: never its value, which may
+// be a token pasted where it doesn't belong (SEC-001).
+std::string statementName(const dsl::Stmt& s) {
+    auto dotted = [](const std::vector<std::string>& parts) {
+        std::string n;
+        for (const auto& p : parts) n += (n.empty() ? "" : ".") + p;
+        return n;
+    };
+    switch (s.kind) {
+    case dsl::Stmt::Kind::assign: return dotted(s.target) + " " + s.op;
+    case dsl::Stmt::Kind::block: return s.keyword + (s.label ? " ... {" : " {");
+    case dsl::Stmt::Kind::param: return "param";
+    case dsl::Stmt::Kind::use: return "use";
+    case dsl::Stmt::Kind::tool: return "tool";
+    case dsl::Stmt::Kind::provides: return "provides";
+    case dsl::Stmt::Kind::for_each: return "for each";
+    case dsl::Stmt::Kind::switch_: return "switch";
+    case dsl::Stmt::Kind::host: return "host";
+    case dsl::Stmt::Kind::inherit: return "inherit";
+    }
+    return "?";
+}
+
+class Loader {
+public:
+    Loader(const dsl::File& f, fs::path dir) : f_(f), dir_(std::move(dir)), ctx_{f.path, {}, nullptr} {}
+
+    ClientConfig Load() {
+        ClientConfig c;
+        for (const auto& s : f_.stmts) {
+            if (s.kind == dsl::Stmt::Kind::assign && s.target.size() == 1 && s.target[0] == "ca" && s.op == "=") {
+                c.ca = ca(s);
+            } else if (s.kind == dsl::Stmt::Kind::block && !s.label && (s.keyword == "cache" || s.keyword == "scheduler")) {
+                (s.keyword == "cache" ? c.cache_url : c.scheduler_url) = url(s);
+            } else {
+                fail(s.pos, std::format("\"{}\" isn't a setting of client.conf, which holds only {}", statementName(s), Settings));
+            }
+        }
+        return c;
+    }
+
+private:
+    const dsl::File& f_;
+    fs::path dir_;
+    dsl::EvalContext ctx_;
+
+    [[noreturn]] void fail(dsl::Pos pos, std::string msg) const { throw Fail{dsl::Error{f_.path, pos, std::move(msg)}}; }
+
+    std::string text(const dsl::Expr& e, const std::string& what) const {
+        auto r = dsl::Evaluate(e, dsl::Scope(), ctx_, dsl::ValueType::Of(dsl::ValueType::Kind::string));
+        if (auto* err = std::get_if<dsl::EvalError>(&r)) throw Fail{*err};
+        const dsl::Value& v = std::get<dsl::Value>(r);
+        if (!v.IsPlainString()) fail(e.pos, std::format("the {} can't contain placeholders", what));
+        return v.Plain();
+    }
+
+    // A relative ca is relative to client.conf's directory (DSL-026); the
+    // file must exist and hold a PEM certificate (SEC-001).
+    fs::path ca(const dsl::Stmt& s) const {
+        std::string written = text(*s.value, "ca");
+        if (written.empty()) fail(s.value->pos, "ca is empty; it names a PEM file, relative to client.conf's directory");
+        fs::path p = written;
+        if (!p.is_absolute()) p = dir_ / p;
+        std::error_code ec;
+        if (!fs::is_regular_file(p, ec)) {
+            fail(s.value->pos, std::format("the ca \"{}\" doesn't exist: no file {}", written, p.string()));
+        }
+        std::ifstream in(p, std::ios::binary);
+        std::stringstream ss;
+        ss << in.rdbuf();
+        if (!in) fail(s.value->pos, std::format("the ca \"{}\" can't be read: {}", written, p.string()));
+        std::string pem = ss.str();
+        bool certificate = !pem.empty() && std::holds_alternative<gopp::tls::Config>(sec::ClientTLS(pem));
+        if (!certificate) fail(s.value->pos, std::format("the ca \"{}\" holds no PEM certificate: {}", written, p.string()));
+        return p.lexically_normal();
+    }
+
+    // cache { url = "https://..." } or scheduler { url = "https://..." }:
+    // https only (SEC-INV-001).
+    std::string url(const dsl::Stmt& block) const {
+        const auto& stmts = block.body->stmts;
+        if (stmts.size() != 1 || stmts[0].kind != dsl::Stmt::Kind::assign || stmts[0].target.size() != 1 || stmts[0].target[0] != "url" ||
+            stmts[0].op != "=") {
+            fail(block.pos, std::format("{} holds only url = \"https://...\"", block.keyword));
+        }
+        std::string u = text(*stmts[0].value, "url");
+        if (!u.starts_with("https://")) fail(stmts[0].value->pos, std::format("the {} url \"{}\" must use https", block.keyword, u));
+        return u;
+    }
+};
+
+}  // namespace
+
+std::variant<ClientConfig, std::string> LoadClientConfig(const fs::path& file) {
+    std::error_code ec;
+    if (!fs::exists(file, ec)) return ClientConfig{};
+    std::ifstream in(file, std::ios::binary);
+    if (!in) return std::format("can't read {}: {}", file.string(), std::strerror(errno));
+    std::stringstream ss;
+    ss << in.rdbuf();
+    dsl::SourceFile src{file.string(), ss.str(), dsl::FileKind::workspace};
+    auto parsed = dsl::Parse(src);
+    if (parsed.error) return parsed.error->String();
+    try {
+        return Loader(*parsed.file, fs::absolute(file).parent_path()).Load();
+    } catch (const Fail& f) {
+        return f.err.String();
+    }
+}
+
+}  // namespace jolt::engine

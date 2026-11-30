@@ -1,5 +1,6 @@
 #include "cli/inspect.hpp"
 
+#include "engine/client_config.hpp"
 #include "engine/session.hpp"
 
 #include <gopp/fmt.hpp>
@@ -183,6 +184,11 @@ std::string render(const Inspection& in, engine::InspectLevel level) {
     }
     // Jobs from the verbose level on, everything about them at the debug level.
     if (level == engine::InspectLevel::instance) return o;
+    // The cluster's settings and the file that set each (DSL-026).
+    if (!in.cluster.empty()) {
+        o += "\nCluster\n";
+        for (const auto& c : in.cluster) o += std::format("  {:<9}  {}  from {}\n", c.name, c.value, c.file);
+    }
     o += "\nJobs\n";
     if (in.jobs.empty()) o += "  none\n";
     for (const auto& j : in.jobs) {
@@ -485,6 +491,7 @@ int Inspect(const InspectOptions& io, const std::filesystem::path& cwd, gopp::io
     engine::SessionOptions opts;
     opts.cwd = cwd;
     opts.salt = io.salt;
+    opts.client_config = engine::DefaultClientConfig();  // DSL-026
     // rule.|preset.|host.|syslib.<name> always names a definition.
     if (engine::IsDefinitionRequest(io.request)) {
         engine::DefinitionsResult d = engine::InspectDefinitions(opts, io.request);
