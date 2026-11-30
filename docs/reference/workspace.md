@@ -1,7 +1,11 @@
 # jolt.workspace
 
 `jolt.workspace` marks the workspace root. It holds exactly one
-`workspace` block and any number of `config` blocks.
+`workspace` block and any number of `config` blocks. A configuration's
+name is one or more parts joined by `.`, each starting with an ASCII
+letter or `_` and holding only ASCII letters, digits, `_` and `-`, as
+`linux-amd64-gcc`; any other name, such as `64bit-gcc`, is an error naming
+it and its `config` line, and no build starts.
 
 ```jolt
 workspace {

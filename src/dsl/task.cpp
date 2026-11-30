@@ -1,5 +1,7 @@
 #include "dsl/task.hpp"
 
+#include "dsl/lexer.hpp"
+
 #include <algorithm>
 #include <format>
 
@@ -253,18 +255,20 @@ std::variant<std::optional<PinnedConfig>, Error> PinnedConfigOf(const TaskDef& t
             if (auto e = inSwitch(inSwitch, *s, part.file)) return *e;
             if (!UsesConfig(*s)) continue;
             if (!part.component.empty()) return MisplacedConfig(part.file, *s);
-            if (s->target.size() != 2) {
+            if (s->target.size() < 2) {
                 return Error{part.file, s->pos,
                              std::format("\"use {}\" names no configuration; a task pins one with use config.<name>", dotted(s->target))};
             }
-            if (s->target[1] == "exec") {
+            // A configuration's name may have parts joined by "." (DSL-005).
+            std::string name = dotted(std::vector<std::string>(s->target.begin() + 1, s->target.end()));
+            if (name == "exec") {
                 return Error{part.file, s->pos, "exec is reserved for the execution platform (@exec) and can't name a configuration"};
             }
             if (pin) {
                 return Error{part.file, s->pos,
                              std::format("the task \"{}\" has more than one use config line; the first is {}", t.name, pin->Where())};
             }
-            pin = PinnedConfig{s->target[1], part.file, s->pos};
+            pin = PinnedConfig{name, part.file, s->pos};
         }
     }
     return pin;
@@ -276,6 +280,7 @@ std::variant<std::vector<PresetDef>, Error> CollectPresets(std::shared_ptr<const
         if (s.kind != Stmt::Kind::block || s.keyword != "preset") continue;
         std::string name = s.label ? dottedName(*s.label) : std::string();
         if (name.empty()) return Error{f->path, s.pos, "a preset needs a name: preset <name> { ... }"};
+        if (auto bad = BadNamePart(name)) return Error{f->path, s.pos, BadNameMessage("preset", name, *bad)};  // DSL-004
         if (s.base) return Error{f->path, s.base->pos, "a preset doesn't inherit; it uses other presets with use preset.<name>"};
         // Only values, and the presets it uses (DSL-020).
         for (const auto& b : s.body->stmts) {
@@ -307,6 +312,7 @@ std::variant<std::vector<TaskDef>, Error> CollectTasks(std::shared_ptr<const Fil
         if (s.kind != Stmt::Kind::block || s.keyword != "task") continue;
         std::string name = s.label ? dottedName(*s.label) : std::string();
         if (name.empty()) return Error{f->path, s.pos, "a task needs a name: task <name> { ... }"};
+        if (auto bad = BadNamePart(name)) return Error{f->path, s.pos, BadNameMessage("task", name, *bad)};  // DSL-004
         TaskDef t;
         t.name = name;
         t.file = f->path;

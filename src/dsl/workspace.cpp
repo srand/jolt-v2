@@ -65,11 +65,17 @@ private:
         const std::string& key = s.target[0];
         const ValueType path = ValueType::Of(ValueType::Kind::path);
         if (key == "default_config") {
-            // A configuration is named by a bare name, as linux-amd64-gcc.
-            if (s.value->kind != Expr::Kind::name || !s.value->parts.empty()) {
-                fail(s.value->pos, "default_config is the name of a configuration, as default_config = linux-amd64-gcc");
-            }
-            out.default_config = s.value->text;
+            // A configuration is named by a bare name, as linux-amd64-gcc,
+            // whose parts may be joined by "." (DSL-005).
+            auto dotted = [](auto& self, const Expr& e) -> std::string {
+                if (e.kind == Expr::Kind::name && e.parts.empty()) return e.text;
+                if (e.kind != Expr::Kind::member) return {};
+                std::string base = self(self, *e.args[0]);
+                return base.empty() ? base : base + "." + e.text;
+            };
+            std::string name = dotted(dotted, *s.value);
+            if (name.empty()) fail(s.value->pos, "default_config is the name of a configuration, as default_config = linux-amd64-gcc");
+            out.default_config = std::move(name);
         } else if (key == "exclude") {
             for (const auto& v : eval(*s.value, ValueType::ListOf(path)).items) out.exclude.push_back(v.text);
         } else if (key == "include") {

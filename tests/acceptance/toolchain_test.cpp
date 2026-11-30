@@ -75,7 +75,7 @@ rule sdk {
 }
 )";
 
-const char* sdkBuild = R"(task poky-sdk {
+const char* sdkBuild = R"(task poky_sdk {
   use rule.sdk
   sdk.src = "fake.c"
 
@@ -111,7 +111,7 @@ protected:
         write("rules/sdk.rules", sdkRules);
         write("sdk/jolt.build", sdkBuild);
         write("sdk/fake.c", fakeDriver);
-        write("app/jolt.build", "task app {\n  use rule.cxx.executable\n  requires    = [poky-sdk]\n  cxx.sources = [\"main.cpp\"]\n}\n");
+        write("app/jolt.build", "task app {\n  use rule.cxx.executable\n  requires    = [poky_sdk]\n  cxx.sources = [\"main.cpp\"]\n}\n");
         write("app/main.cpp", "int main() { return 0; }\n");
     }
     void TearDown() override {
@@ -120,7 +120,7 @@ protected:
     }
 
     // The configuration yocto-arm64 names the toolchain poky, of the given
-    // kind, which the task poky-sdk provides (DSL-023).
+    // kind, which the task poky_sdk provides (DSL-023).
     void workspace(const std::string& kind) {
         write("jolt.workspace", R"(workspace {
   default_config = yocto-arm64
@@ -137,7 +137,7 @@ config yocto-arm64 {
   }
 }
 )");
-        write("rules/toolchains.rules", "toolchain poky : " + kind + " { task = poky-sdk }\n");
+        write("rules/toolchains.rules", "toolchain poky : " + kind + " { task = poky_sdk }\n");
     }
     void write(const std::string& rel, const std::string& text) {
         fs::create_directories((ws / rel).parent_path());
@@ -187,9 +187,9 @@ TEST_F(ToolchainTest, DSL016_S02_TheToolchainTaskIsBuiltForTheExecutionPlatform)
     ASSERT_EQ(r.exit_code, 0) << errors(r);
     bool found = false;
     for (const auto& i : r.instances) {
-        if (i.name == "poky-sdk@yocto-arm64.exec") found = true;
+        if (i.name == "poky_sdk@yocto-arm64.exec") found = true;
     }
-    EXPECT_TRUE(found) << "no instance of poky-sdk in the execution configuration";
+    EXPECT_TRUE(found) << "no instance of poky_sdk in the execution configuration";
 }
 
 TEST_F(ToolchainTest, DSL016_S04_ANewSdkChangesTheToolchainIdentity) {
@@ -204,39 +204,39 @@ TEST_F(ToolchainTest, DSL016_S04_ANewSdkChangesTheToolchainIdentity) {
 }
 
 TEST_F(ToolchainTest, DSL016_S05_ExportedEnvironmentVariablesReachDependentJobsTransitively) {
-    write("lib/jolt.build", "task lib {\n  use rule.cxx.library\n  requires    = [poky-sdk]\n  cxx.sources = [\"lib.cpp\"]\n}\n");
+    write("lib/jolt.build", "task lib {\n  use rule.cxx.library\n  requires    = [poky_sdk]\n  cxx.sources = [\"lib.cpp\"]\n}\n");
     write("lib/lib.cpp", "int lib() { return 0; }\n");
     write("app/jolt.build", "task app {\n  use rule.cxx.executable\n  requires    = [lib]\n  cxx.sources = [\"main.cpp\"]\n}\n");
     auto r = run({"app@yocto-arm64"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
     std::string bin = app();
-    // The link of app: its PATH starts with the staged sdk/bin of poky-sdk.
+    // The link of app: its PATH starts with the staged sdk/bin of poky_sdk.
     auto path = bin.find("\nPATH=");
     ASSERT_NE(path, std::string::npos) << bin;
     std::string line = bin.substr(path + 6, bin.find('\n', path + 1) - path - 6);
     auto colon = line.find(':');
     // The configuration's toolchain task, built for the execution platform,
-    // comes first (DSL-016).
-    EXPECT_TRUE(line.substr(0, colon).ends_with("/poky-sdk/env/sdk/bin")) << line;
+    // comes first (DSL-016). (A deps directory escapes "_" as %5F.)
+    EXPECT_TRUE(line.substr(0, colon).ends_with("/poky%5Fsdk/env/sdk/bin")) << line;
     auto pkg = bin.find("\nPKG_CONFIG_SYSROOT_DIR=");
     ASSERT_NE(pkg, std::string::npos);
     std::string value = bin.substr(pkg + 24, bin.find('\n', pkg + 1) - pkg - 24);
-    EXPECT_TRUE(value.ends_with("/poky-sdk/env/sdk/sysroots/cortexa53-poky-linux")) << value;
+    EXPECT_TRUE(value.ends_with("/poky%5Fsdk/env/sdk/sysroots/cortexa53-poky-linux")) << value;
 }
 
 TEST_F(ToolchainTest, DSL016_S06_ConflictingExportedValuesAreAnError) {
     write("other/jolt.build", "task other {\n  export env { PKG_CONFIG_SYSROOT_DIR = \"/other\" }\n}\n");
-    write("app/jolt.build", "task app {\n  use rule.cxx.executable\n  requires    = [poky-sdk, other]\n  cxx.sources = [\"main.cpp\"]\n}\n");
+    write("app/jolt.build", "task app {\n  use rule.cxx.executable\n  requires    = [poky_sdk, other]\n  cxx.sources = [\"main.cpp\"]\n}\n");
     auto r = run({"app@yocto-arm64"}, false);
     EXPECT_EQ(r.exit_code, 1);
     std::string e = errors(r);
     EXPECT_NE(e.find("PKG_CONFIG_SYSROOT_DIR"), std::string::npos) << e;
-    EXPECT_NE(e.find("\"poky-sdk@yocto-arm64"), std::string::npos) << e;
+    EXPECT_NE(e.find("\"poky_sdk@yocto-arm64"), std::string::npos) << e;
     EXPECT_NE(e.find("\"other@yocto-arm64\""), std::string::npos) << e;
 }
 
 TEST_F(ToolchainTest, DSL016_S07_ExportingAVariableTheSandboxSetsIsAnError) {
-    write("sdk/jolt.build", R"(task poky-sdk {
+    write("sdk/jolt.build", R"(task poky_sdk {
   use rule.sdk
   sdk.src = "fake.c"
 
@@ -252,7 +252,7 @@ TEST_F(ToolchainTest, DSL016_S07_ExportingAVariableTheSandboxSetsIsAnError) {
   }
 }
 )");
-    auto r = run({"poky-sdk@yocto-arm64"}, false);
+    auto r = run({"poky_sdk@yocto-arm64"}, false);
     EXPECT_EQ(r.exit_code, 1);
     std::string e = errors(r);
     EXPECT_NE(e.find("sdk/jolt.build:13:"), std::string::npos) << e;
@@ -265,14 +265,14 @@ TEST_F(ToolchainTest, DSL016_S08_AToolchainOfTheWrongKindIsAnError) {
     EXPECT_EQ(r.exit_code, 1);
     std::string e = errors(r);
     EXPECT_NE(e.find("\"yocto-arm64\""), std::string::npos) << e;
-    EXPECT_NE(e.find("\"poky-sdk\""), std::string::npos) << e;
+    EXPECT_NE(e.find("\"poky_sdk\""), std::string::npos) << e;
     EXPECT_NE(e.find("\"poky\", a clang toolchain"), std::string::npos) << e;
     EXPECT_NE(e.find("gcc toolchain"), std::string::npos) << e;
 }
 
 TEST_F(ToolchainTest, DSL023_S03_AToolchainProvidedByATask) {
-    // The toolchain poky is defined with task = poky-sdk; the compiles of
-    // app run the drivers that poky-sdk exports.
+    // The toolchain poky is defined with task = poky_sdk; the compiles of
+    // app run the drivers that poky_sdk exports.
     auto r = run({"app@yocto-arm64"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
     std::string bin = app();
@@ -292,7 +292,7 @@ TEST_F(ToolchainTest, DSL023_AToolchainTaskThatDoesntExistIsAnErrorNamingTheDefi
 }
 
 TEST_F(ToolchainTest, DSL016_AMissingFieldIsAnErrorNamingItAndTheTask) {
-    write("sdk/jolt.build", R"(task poky-sdk {
+    write("sdk/jolt.build", R"(task poky_sdk {
   use rule.sdk
   sdk.src = "fake.c"
 
@@ -305,7 +305,7 @@ TEST_F(ToolchainTest, DSL016_AMissingFieldIsAnErrorNamingItAndTheTask) {
 )");
     auto r = run({"app@yocto-arm64"}, false);
     EXPECT_EQ(r.exit_code, 1);
-    EXPECT_NE(errors(r).find("the export toolchain of the task \"poky-sdk\" has no ar"), std::string::npos) << errors(r);
+    EXPECT_NE(errors(r).find("the export toolchain of the task \"poky_sdk\" has no ar"), std::string::npos) << errors(r);
 }
 
 TEST_F(ToolchainTest, DSL016_S09_TheConfigurationsToolchainTaskExportsItsEnvironmentToEveryJob) {
@@ -316,13 +316,13 @@ TEST_F(ToolchainTest, DSL016_S09_TheConfigurationsToolchainTaskExportsItsEnviron
     auto path = bin.find("\nPATH=");
     ASSERT_NE(path, std::string::npos) << bin;
     std::string line = bin.substr(path + 6, bin.find('\n', path + 1) - path - 6);
-    EXPECT_TRUE(line.substr(0, line.find(':')).ends_with("/poky-sdk/env/sdk/bin")) << line;
+    EXPECT_TRUE(line.substr(0, line.find(':')).ends_with("/poky%5Fsdk/env/sdk/bin")) << line;
     // Built once, for the execution platform.
     std::vector<std::string> sdks;
     for (const auto& i : r.instances) {
-        if (i.task == "poky-sdk") sdks.push_back(i.name);
+        if (i.task == "poky_sdk") sdks.push_back(i.name);
     }
-    EXPECT_EQ(sdks, std::vector<std::string>{"poky-sdk@yocto-arm64.exec"});
+    EXPECT_EQ(sdks, std::vector<std::string>{"poky_sdk@yocto-arm64.exec"});
 }
 
 TEST_F(ToolchainTest, CXX004_TheSysrootIsInTheDeclaredCommand) {

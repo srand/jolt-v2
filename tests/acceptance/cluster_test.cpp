@@ -569,7 +569,7 @@ int main(int argc, char** argv) {
     FILE* f = fopen(out, "w");
     if (!f) return 1;
     const char* path = getenv("PATH");
-    fprintf(f, "FAKE %s\n", path && strstr(path, "/x-sdk/env/sdk/bin") ? "with sdk/bin on PATH" : "without sdk/bin");
+    fprintf(f, "FAKE %s\n", path && strstr(path, "/x%5Fsdk/env/sdk/bin") ? "with sdk/bin on PATH" : "without sdk/bin");
     fclose(f);
     return 0;
 }
@@ -586,7 +586,7 @@ rule sdk {
   }
 }
 )");
-    write("sdk/jolt.build", R"(task x-sdk {
+    write("sdk/jolt.build", R"(task x_sdk {
   use rule.sdk
   sdk.src = "fake.c"
 
@@ -602,10 +602,10 @@ rule sdk {
   }
 }
 )");
-    write("app/jolt.build", "task app {\n  use rule.cxx.executable\n  requires    = [x-sdk]\n  cxx.sources = [\"main.cpp\"]\n}\n");
+    write("app/jolt.build", "task app {\n  use rule.cxx.executable\n  requires    = [x_sdk]\n  cxx.sources = [\"main.cpp\"]\n}\n");
     write("app/main.cpp", "int main() { return 0; }\n");
-    // A toolchain defined with task = x-sdk (DSL-023).
-    write("build/rules/toolchains.rules", "toolchain x : gcc { task = x-sdk }\n");
+    // A toolchain defined with task = x_sdk (DSL-023).
+    write("build/rules/toolchains.rules", "toolchain x : gcc { task = x_sdk }\n");
     extraConfigs = R"(config yocto-arm64 {
   os        = "linux"
   arch      = "arm64"

@@ -12,7 +12,8 @@ namespace jolt::dsl {
 
 enum class Tok {
     eof,
-    ident,     // a name; may contain '-' and ${...} segments, as in linux-amd64-gcc or ${name}
+    ident,     // a name; may contain '-' and ${...} segments, as in linux-amd64-gcc or ${name},
+               // and may start with digits, as in 2d, which only a definition's name accepts (DSL-004)
     integer,
     string,    // text is the raw content between the quotes, escapes and ${...} unresolved
     lbrace, rbrace, lbracket, rbracket, lparen, rparen,
@@ -62,5 +63,16 @@ struct LexResult {
     std::optional<std::pair<Pos, std::string>> error;
 };
 LexResult Lex(std::string_view text, Pos base = {});
+
+// The naming rule of task, preset, rule, class and component names
+// (DSL-004): parts joined by ".", each starting with an ASCII letter or _
+// and holding only ASCII letters, digits and _. Configuration names
+// (DSL-005) may also hold - (hyphens = true). Returns the first part that
+// breaks the rule, which may be empty, or nothing if the name follows it.
+std::optional<std::string> BadNamePart(std::string_view name, bool hyphens = false);
+
+// The error message for a name that breaks the naming rule at part: what
+// is "task", "preset", "rule", "class", "component" or "configuration".
+std::string BadNameMessage(std::string_view what, std::string_view name, std::string_view part, bool hyphens = false);
 
 }  // namespace jolt::dsl

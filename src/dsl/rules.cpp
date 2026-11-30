@@ -7,6 +7,7 @@
 #include "oci/oci.hpp"
 #include "download/download.hpp"
 #include "dsl/format.hpp"
+#include "dsl/lexer.hpp"
 
 #include <algorithm>
 #include <cstdint>
@@ -57,6 +58,7 @@ std::variant<RuleFile, Error> CollectRules(std::shared_ptr<const File> f) {
         if (s.kind == Stmt::Kind::block && s.keyword == "rule") {
             std::string name = s.label ? dottedName(*s.label) : std::string();
             if (name.empty()) return Error{f->path, s.pos, "a rule needs a name: rule <name> { ... }"};
+            if (auto bad = BadNamePart(name)) return Error{f->path, s.pos, BadNameMessage("rule", name, *bad)};  // DSL-004
             // Its family is the first part of its name (DSL-008).
             RuleDef def{name, f->path, s.pos, &s, f, name.substr(0, name.find('.')), {}};
             for (const auto& st : s.body->stmts) {
@@ -141,7 +143,7 @@ std::variant<RuleFile, Error> CollectRules(std::shared_ptr<const File> f) {
                 if (d.settings.contains(key)) return Error{f->path, st.pos, std::format("the toolchain \"{}\" sets {} twice", d.name, key)};
                 std::string value;
                 if (key == "task" && st.value->kind != Expr::Kind::string) {
-                    // A task name, as task = poky-sdk.
+                    // A task name, as task = poky_sdk.
                     value = dottedName(*st.value);
                     if (value.empty()) return Error{f->path, st.value->pos, std::format("the task of the toolchain \"{}\" is a task name", d.name)};
                 } else {

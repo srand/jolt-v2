@@ -284,3 +284,38 @@ TEST(DSL008Syntax, PresetInAUseBlock) {
     EXPECT_EQ(dump("app/jolt.build", "task app {\n  use rule.cxx.library {\n    use preset.std\n  }\n}\n"),
               "(task app (use rule.cxx.library (use preset.std)))");
 }
+
+// ---- names (DSL-004, DSL-005)
+
+// A definition's name may have parts that start with a digit: evaluation
+// reports them against the naming rule, with the name and the part.
+TEST(DSL004Parser, DefinitionNamesMayHavePartsThatStartWithADigit) {
+    EXPECT_EQ(dump("gfx/jolt.build", "task gfx.2d {\n}\n"), "(task (. gfx 2d))");
+    EXPECT_EQ(dump("gfx/jolt.build", "task gfx.2 {\n}\n"), "(task (. gfx 2))");
+    EXPECT_EQ(dump("x.rules", "rule 3d {\n}\n"), "(rule 3d)");
+    EXPECT_EQ(dump("jolt.workspace", "config 64bit-gcc {\n}\n"), "(config 64bit-gcc)");
+}
+
+// Hyphens are lexed into names; evaluation decides where they are allowed.
+TEST(DSL004Parser, HyphensInDefinitionNamesParse) {
+    EXPECT_EQ(dump("net/jolt.build", "task net-utils {\n}\n"), "(task net-utils)");
+}
+
+// Anywhere else, a name that starts with a digit is a number followed by a
+// letter, as before.
+TEST(DSL004Parser, ANumberFollowedByALetterIsAnErrorElsewhere) {
+    for (std::string text : {"task a {\n  x = 2d\n}\n", "task a {\n  2d = 1\n}\n", "task a {\n  requires = [b@64bit]\n}\n", "task a {\n  x = b.2d\n}\n",
+                             "task a {\n  x = 4GiB\n}\n", "task a : 2d {\n}\n", "syslib 3ssl {\n}\n"}) {
+        SCOPED_TRACE(text);
+        auto e = error(text.starts_with("syslib") ? "x.rules" : "a/jolt.build", text);
+        EXPECT_NE(e.message.find("after a number: expected a space"), std::string::npos) << e.String();
+    }
+    auto e = error("a/jolt.build", "task a {\n  x = 22d\n}\n");
+    EXPECT_EQ(e.pos.line, 2);
+    EXPECT_EQ(e.pos.col, 9);  // the "d"
+}
+
+// A configuration's name after "@" may have parts joined by "." (DSL-005).
+TEST(DSL005Parser, AConfigurationAfterAtMayBeDotted) {
+    EXPECT_EQ(dump("a/jolt.build", "task a {\n  requires = [b@linux.amd64-gcc]\n}\n"), "(task a (= requires (list (at b linux.amd64-gcc))))");
+}

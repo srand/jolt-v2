@@ -46,7 +46,7 @@ std::string err(const std::variant<Toolchains, Error>& r) {
 
 const char* background = R"(toolchain gcc13 : gcc { version = "13" }
 toolchain go123 : go { version = "1.23" }
-toolchain poky : gcc { task = poky-sdk }
+toolchain poky : gcc { task = poky_sdk }
 )";
 
 using ConfigMap = std::map<std::string, Config>;
@@ -93,7 +93,7 @@ TEST(DSL023, BackgroundDefinitionsResolve) {
     EXPECT_EQ(t.at("go123").kind, "go");
     EXPECT_EQ(t.at("go123").version, "1.23");
     EXPECT_EQ(t.at("poky").kind, "gcc");
-    EXPECT_EQ(t.at("poky").task, "poky-sdk");
+    EXPECT_EQ(t.at("poky").task, "poky_sdk");
     EXPECT_TRUE(t.contains("gcc") && t.contains("go"));  // and the builtin ones
 }
 

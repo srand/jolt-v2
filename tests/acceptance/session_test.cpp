@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <atomic>
 #include <filesystem>
+#include <format>
 #include <fstream>
 
 using namespace jolt::engine;
@@ -265,6 +266,66 @@ TEST_F(DSL004Test, S05_SameTaskInstanceReachedTwiceIsBuiltOnce) {
     EXPECT_EQ(std::count_if(n.begin(), n.end(), [](const std::string& s) { return s.starts_with("lib:"); }), 1);
 }
 
+TEST_F(DSL004Test, S07_ATaskNameMayHoldLettersDigitsAndUnderscores) {
+    write("gen/jolt.build", "task gopp.protoc_gen_gopp {\n}\n");
+    auto r = run({"gopp.protoc_gen_gopp"});
+    EXPECT_EQ(r.exit_code, 0) << errors(r);
+    EXPECT_EQ(names(r), (V{"gopp.protoc_gen_gopp@linux-amd64-gcc"}));
+}
+
+TEST_F(DSL004Test, S08_AHyphenInATaskNameIsAnError) {
+    write("net/jolt.build", "task net-utils {\n}\n");
+    auto r = run({"lib:backend=epoll"});
+    EXPECT_EQ(r.exit_code, 1);
+    EXPECT_NE(errors(r).find("net/jolt.build:1:"), std::string::npos) << errors(r);
+    EXPECT_NE(errors(r).find("the task name \"net-utils\" breaks the naming rule in its part \"net-utils\""), std::string::npos) << errors(r);
+}
+
+TEST_F(DSL004Test, S09_APartOfANameThatStartsWithADigitIsAnError) {
+    write("gfx/jolt.build", "task gfx.2d {\n}\n");
+    auto r = run({"lib:backend=epoll"});
+    EXPECT_EQ(r.exit_code, 1);
+    EXPECT_NE(errors(r).find("gfx/jolt.build:1:"), std::string::npos) << errors(r);
+    EXPECT_NE(errors(r).find("the task name \"gfx.2d\" breaks the naming rule in its part \"2d\""), std::string::npos) << errors(r);
+}
+
+TEST_F(DSL004Test, S10_ATaskNameAClassGeneratesMustFollowTheRule) {
+    write("jolt.workspace", std::string(workspace).replace(std::string(workspace).find("\"rules\""), 7, "\"classes\""));
+    write("classes/toolchains.rules", "toolchain gcc14 : gcc { version = \"14\" }\n");
+    write("classes/lib.classes", "class library {\n  # 2\n  # 3\n  task ${name}.test {\n  }\n}\n");
+    write("net/jolt.build", "component net-utils {\n  use class.library\n}\n");
+    auto r = run({"lib:backend=epoll"});
+    EXPECT_EQ(r.exit_code, 1);
+    EXPECT_NE(errors(r).find("net/jolt.build:1:"), std::string::npos) << errors(r);
+    EXPECT_NE(errors(r).find("\"net-utils.test\""), std::string::npos) << errors(r);
+    EXPECT_NE(errors(r).find("classes/lib.classes line 4"), std::string::npos) << errors(r);
+}
+
+// The naming rule holds for preset, rule, class and component names too
+// (DSL-004 rule 3).
+TEST_F(DSL004Test, PresetRuleClassAndComponentNamesFollowTheRule) {
+    struct Case {
+        std::string file, text, what, name;
+    };
+    for (const auto& c : std::vector<Case>{
+             {"p/jolt.build", "preset warn-all {\n}\n", "preset", "warn-all"},
+             {"rules/x.rules", "rule my-lib {\n}\n", "rule", "my-lib"},
+             {"rules/x.classes", "class 3d {\n}\n", "class", "3d"},
+             {"c/jolt.build", "component c.1 {\n}\n", "component", "c.1"},
+         }) {
+        SCOPED_TRACE(c.file);
+        fs::remove_all(ws / "p");
+        fs::remove_all(ws / "c");
+        fs::remove(ws / "rules/x.rules");
+        fs::remove(ws / "rules/x.classes");
+        write(c.file, c.text);
+        auto r = run({"lib:backend=epoll"});
+        EXPECT_EQ(r.exit_code, 1);
+        EXPECT_NE(errors(r).find(c.file + ":1:"), std::string::npos) << errors(r);
+        EXPECT_NE(errors(r).find(std::format("the {} name \"{}\"", c.what, c.name)), std::string::npos) << errors(r);
+    }
+}
+
 TEST_F(DSL004Test, WrongTypeFromTheCommandLineIsAnError) {
     auto r = run({"lib:debug=yes:backend=epoll"});
     EXPECT_EQ(r.exit_code, 1);
@@ -319,6 +380,30 @@ TEST_F(SessionTest, DSL005_S06_UnknownConfigurationIsAnError) {
     auto r = run({"app@solaris-sparc"});
     EXPECT_EQ(r.exit_code, 1);
     EXPECT_NE(errors(r).find("\"solaris-sparc\""), std::string::npos) << errors(r);
+}
+
+TEST_F(SessionTest, DSL005_S08_AConfigurationNameThatStartsWithADigitIsAnError) {
+    write("jolt.workspace", "workspace {\n  default_config = linux-amd64-gcc\n  rules          = \"rules\"\n}\nconfig 64bit-gcc {\n  os        = \"linux\"\n"
+                            "  arch      = \"amd64\"\n  toolchain = \"gcc14\"\n}\nconfig linux-amd64-gcc {\n  os        = \"linux\"\n  arch      = \"amd64\"\n"
+                            "  toolchain = \"gcc14\"\n}\n");
+    write("lib/jolt.build", "task lib {\n}\n");
+    auto r = run({"lib"});
+    EXPECT_EQ(r.exit_code, 1);
+    EXPECT_NE(errors(r).find("jolt.workspace:5:"), std::string::npos) << errors(r);
+    EXPECT_NE(errors(r).find("\"64bit-gcc\""), std::string::npos) << errors(r);
+    EXPECT_TRUE(r.instances.empty());
+    EXPECT_EQ(jobsOf(r, "parse", "lib/jolt.build"), 0u);
+}
+
+// Configuration names may hold -, and parts joined by "." (DSL-005 rule 1).
+TEST_F(SessionTest, DSL005_ConfigurationNamesMayHoldHyphensAndDots) {
+    write("jolt.workspace", "workspace {\n  default_config = linux-amd64.gcc_14\n  rules          = \"rules\"\n}\nconfig linux-amd64.gcc_14 {\n"
+                            "  os        = \"linux\"\n  arch      = \"amd64\"\n  toolchain = \"gcc14\"\n}\n");
+    write("lib/jolt.build", "task lib {\n}\n");
+    write("app/jolt.build", "task app {\n  requires = [lib@linux-amd64.gcc_14]\n}\n");
+    auto r = run({"app"});
+    EXPECT_EQ(r.exit_code, 0) << errors(r);
+    EXPECT_EQ(names(r), (V{"app@linux-amd64.gcc_14", "lib@linux-amd64.gcc_14"}));
 }
 
 TEST_F(SessionTest, DSL005_UnknownValuesOfFixedAttributesAreErrors) {

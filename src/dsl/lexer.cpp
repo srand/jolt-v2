@@ -190,7 +190,23 @@ private:
         if (std::isdigit(static_cast<unsigned char>(c))) {
             while (std::isdigit(static_cast<unsigned char>(peek()))) advance();
             if (isIdentStart(peek())) {
-                return std::pair{pos_, std::format("unexpected \"{}\" after a number: expected a space", peek())};
+                // A name that starts with a digit, as 2d or 64bit-gcc: the
+                // parser reports it as a name that breaks the naming rule
+                // where a definition is named (DSL-004, DSL-005), and as
+                // a number followed by a letter anywhere else.
+                for (;;) {
+                    char d = peek();
+                    if (isIdentChar(d)) {
+                        advance();
+                    } else if (d == '-' && isIdentChar(peek(1))) {
+                        advance();
+                    } else {
+                        break;
+                    }
+                }
+                t.kind = Tok::ident;
+                t.text = std::string(s_.substr(start, i_ - start));
+                return std::nullopt;
             }
             t.kind = Tok::integer;
             t.text = std::string(s_.substr(start, i_ - start));
@@ -249,5 +265,27 @@ private:
 }  // namespace
 
 LexResult Lex(std::string_view text, Pos base) { return Lexer(text, base).Run(); }
+
+std::optional<std::string> BadNamePart(std::string_view name, bool hyphens) {
+    auto letter = [](char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_'; };
+    auto digit = [](char c) { return c >= '0' && c <= '9'; };
+    std::size_t at = 0;
+    for (;;) {
+        std::size_t dot = name.find('.', at);
+        std::string_view part = name.substr(at, dot == std::string_view::npos ? std::string_view::npos : dot - at);
+        bool ok = !part.empty() && letter(part[0]);
+        for (char c : part) ok = ok && (letter(c) || digit(c) || (hyphens && c == '-'));
+        if (!ok) return std::string(part);
+        if (dot == std::string_view::npos) return std::nullopt;
+        at = dot + 1;
+    }
+}
+
+std::string BadNameMessage(std::string_view what, std::string_view name, std::string_view part, bool hyphens) {
+    std::string how = part.empty() ? std::string("has an empty part") : std::format("breaks the naming rule in its part \"{}\"", part);
+    return std::format("the {} name \"{}\" {}: a name is parts joined by \".\", each starting with a letter or _ and holding only letters, "
+                       "digits{}",
+                       what, name, how, hyphens ? ", _ and -" : " and _");
+}
 
 }  // namespace jolt::dsl

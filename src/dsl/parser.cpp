@@ -1,6 +1,7 @@
 #include "dsl/parser.hpp"
 
 #include <array>
+#include <cctype>
 #include <format>
 #include <string_view>
 #include <utility>
@@ -85,6 +86,9 @@ private:
     // Switches and loops add none, so inherit is checked against the
     // block around it (DSL-008).
     std::vector<std::string> ctx_;
+    // Set while a definition's name is parsed: its parts may start with a
+    // digit, which evaluation reports as breaking the naming rule (DSL-004).
+    bool digit_names_ = false;
 
     [[noreturn]] void fail(Pos pos, std::string msg) { throw ParseError{pos, std::move(msg)}; }
 
@@ -94,6 +98,15 @@ private:
     }
     const Token& next() {
         const Token& t = t_[i_];
+        // A name that starts with a digit is accepted only as a part of a
+        // definition's name, which evaluation checks against the naming
+        // rule (DSL-004, DSL-005); anywhere else it is a number followed
+        // by a letter.
+        if (t.kind == Tok::ident && !digit_names_ && !t.text.empty() && std::isdigit(static_cast<unsigned char>(t.text[0]))) {
+            std::size_t k = 0;
+            while (k < t.text.size() && std::isdigit(static_cast<unsigned char>(t.text[k]))) ++k;
+            fail(Pos{t.pos.line, t.pos.col + static_cast<int>(k)}, std::format("unexpected \"{}\" after a number: expected a space", t.text[k]));
+        }
         if (i_ + 1 < t_.size()) ++i_;
         return t;
     }
@@ -223,8 +236,13 @@ private:
         // A block: keyword [label] { body }.
         s.kind = Stmt::Kind::block;
         s.keyword = next().text;
-        if (at(Tok::ident) && !peek().newline_before) {
-            s.label = parseDottedName();
+        // The name of a definition, which evaluation checks against the
+        // naming rule (DSL-004, DSL-005), may have parts that start with a
+        // digit, so that the error names it and the part.
+        const bool definition = s.keyword == "task" || s.keyword == "preset" || s.keyword == "rule" || s.keyword == "class" ||
+                                s.keyword == "component" || s.keyword == "config";
+        if ((at(Tok::ident) || (definition && at(Tok::integer))) && !peek().newline_before) {
+            s.label = parseDottedName(definition);
             // task <name> : <base> { ... } (DSL-019), and
             // toolchain <name> : <base> { ... } (DSL-023).
             if ((s.keyword == "task" || s.keyword == "toolchain") && at(Tok::colon) && !peek().newline_before) {
@@ -243,12 +261,22 @@ private:
     }
 
     // name or a.b.c, where each part may be a pattern such as ${name}.
-    ExprPtr parseDottedName() {
-        const Token& t = expectName("a name");
+    // With definition, a part may also start with a digit, as 2d or 2.
+    ExprPtr parseDottedName(bool definition = false) {
+        digit_names_ = definition;
+        struct Reset {
+            bool& b;
+            ~Reset() { b = false; }
+        } reset{digit_names_};
+        auto part = [&](const char* what) -> const Token& {
+            if (definition && at(Tok::integer)) return next();
+            return expectName(what);
+        };
+        const Token& t = part("a name");
         ExprPtr e = makeName(t);
         while (at(Tok::dot) && !peek().newline_before) {
             Pos p = next().pos;
-            const Token& m = expectName("a name after \".\"");
+            const Token& m = part("a name after \".\"");
             auto mem = makeExpr(Expr::Kind::member, p);
             mem->text = m.text;
             mem->args.push_back(std::move(e));
@@ -583,7 +611,7 @@ private:
                 // A task in a configuration: firmware@cortex-m4-gcc, protoc@exec (DSL-007).
                 Pos p = next().pos;
                 auto cfg = makeExpr(Expr::Kind::at_config, p);
-                cfg->text = expectName("the name of a configuration after \"@\"").text;
+                cfg->text = parseDottedText("the name of a configuration after \"@\"");
                 cfg->args.push_back(std::move(e));
                 e = std::move(cfg);
             } else if (allow_braces && at(Tok::lbrace) && !peek().newline_before &&

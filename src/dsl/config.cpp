@@ -1,6 +1,7 @@
 #include "dsl/config.hpp"
 
 #include "dsl/eval.hpp"
+#include "dsl/lexer.hpp"
 
 #include <algorithm>
 #include <cstdlib>
@@ -174,6 +175,16 @@ std::string joined(const std::vector<std::string>& parts) {
     return s;
 }
 
+// The dotted name of a name or member expression, or "" if it isn't one.
+std::string dottedName(const Expr& e) {
+    if (e.kind == Expr::Kind::name && e.parts.empty()) return e.text;
+    if (e.kind == Expr::Kind::member) {
+        std::string base = dottedName(*e.args[0]);
+        return base.empty() ? base : base + "." + e.text;
+    }
+    return {};
+}
+
 class Loader {
 public:
     Loader(const File& f, const Toolchains& toolchains) : f_(f), toolchains_(toolchains), ctx_{f.path, {}, nullptr} {}
@@ -182,10 +193,10 @@ public:
         std::map<std::string, Config> out;
         for (const auto& s : f_.stmts) {
             if (s.kind != Stmt::Kind::block || s.keyword != "config") continue;
-            if (!s.label || s.label->kind != Expr::Kind::name || !s.label->parts.empty()) {
-                fail(s.pos, "a configuration needs a name: config <name> { ... }");
-            }
-            const std::string& name = s.label->text;
+            const std::string name = s.label ? dottedName(*s.label) : std::string();
+            if (name.empty()) fail(s.pos, "a configuration needs a name: config <name> { ... }");
+            // Parts of letters, digits, _ and - joined by "." (DSL-005).
+            if (auto bad = BadNamePart(name, true)) fail(s.pos, BadNameMessage("configuration", name, *bad, true));
             if (name == "host") fail(s.label->pos, "host is the builtin configuration of the client machine; choose another name");
             if (name == "exec") fail(s.label->pos, "exec is reserved for the execution platform (@exec) and can't name a configuration");  // DSL-007
             if (auto it = out.find(name); it != out.end()) {

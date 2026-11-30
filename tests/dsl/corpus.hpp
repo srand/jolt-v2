@@ -29,7 +29,7 @@ config cortex-m4-gcc {
     {"rules/toolchains.rules", R"(toolchain gcc14 : gcc { version = "14" }
 toolchain gcc13 : gcc { version = "13" }
 toolchain go123 : go { version = "1.23" }
-toolchain poky : gcc { task = poky-sdk }
+toolchain poky : gcc { task = poky_sdk }
 toolchain gcc13x : gcc13 { cxx = "/opt/gcc-13/bin/g++" }
 )"},
     {"jolt.workspace", R"(workspace {
@@ -127,7 +127,7 @@ rule codegen {
   }
 }
 )"},
-    {"sdk/jolt.build", R"(task poky-sdk {
+    {"sdk/jolt.build", R"(task poky_sdk {
   export toolchain {
     kind    = "gcc"
     cc      = "sdk/bin/aarch64-poky-linux-gcc"

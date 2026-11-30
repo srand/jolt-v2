@@ -125,12 +125,21 @@ requirements:
     implementation:
       - src/dsl/task.hpp
       - src/dsl/task.cpp
+      - src/dsl/lexer.hpp
+      - src/dsl/lexer.cpp
+      - src/dsl/parser.cpp
+      - src/dsl/rules.cpp
+      - src/dsl/classes.cpp
       - src/engine/session.cpp
     evidence:
       - kind: acceptance
         ref: tests/acceptance/session_test.cpp#DSL004Test
       - kind: acceptance
         ref: tests/acceptance/cxx_rules_test.cpp#CxxRulesTest.DSL004
+      - kind: unit
+        ref: tests/dsl/lexer_test.cpp#DSL004
+      - kind: unit
+        ref: tests/dsl/parser_test.cpp#DSL004Parser
   # DIST-003: the trees, the push, staging and placement are built and
   # tested without the network (an in-memory store, simulated workers).
   # dist::ObjectStore is backed by the shared cache's ObjectStore service
@@ -192,12 +201,19 @@ requirements:
       - src/dsl/config.hpp
       - src/dsl/config.cpp
       - src/dsl/eval.cpp
+      - src/dsl/lexer.cpp
+      - src/dsl/parser.cpp
+      - src/dsl/task.cpp
       - src/engine/session.cpp
     evidence:
       - kind: acceptance
         ref: tests/acceptance/session_test.cpp#SessionTest.DSL005
       - kind: unit
         ref: tests/dsl/toolchain_test.cpp#DSL005
+      - kind: unit
+        ref: tests/dsl/lexer_test.cpp#DSL005
+      - kind: unit
+        ref: tests/dsl/parser_test.cpp#DSL005Parser
   - id: DSL-006
     implementation:
       - src/dsl/eval.cpp

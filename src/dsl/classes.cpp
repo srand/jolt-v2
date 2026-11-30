@@ -1,6 +1,7 @@
 #include "dsl/classes.hpp"
 
 #include "dsl/eval.hpp"
+#include "dsl/lexer.hpp"
 
 #include <algorithm>
 #include <format>
@@ -117,6 +118,11 @@ public:
                 t.parts.push_back(std::move(p));
             }
         }
+
+        // Its own name follows the naming rule (DSL-004). It is checked
+        // after the names it generates, whose error also names the class's
+        // task block.
+        if (auto bad = BadNamePart(c_.name)) fail(c_.file, c_.pos, BadNameMessage("component", c_.name, *bad));
         return std::move(tasks_);
     }
 
@@ -285,6 +291,14 @@ private:
                         TaskDef t;
                         t.name = std::get<std::string>(n);
                         if (t.name.empty()) fail(def->file, s.pos, "a task needs a name: task ${name}.tidy { ... }");
+                        // A generated name follows the naming rule too; the
+                        // error names the component and the class's task
+                        // block (DSL-004).
+                        if (auto bad = BadNamePart(t.name)) {
+                            fail(c_.file, c_.pos,
+                                 std::format("{}; the component \"{}\" generates it from the task block in {} line {}",
+                                             BadNameMessage("task", t.name, *bad), c_.name, def->file, s.pos.line));
+                        }
                         // Unique also across cases that never both apply (DSL-013).
                         for (const auto& other : tasks_) {
                             if (other.name == t.name) {
@@ -337,6 +351,7 @@ std::variant<std::vector<ClassDef>, Error> CollectClasses(std::shared_ptr<const 
         }
         std::string name = s.label ? dottedName(*s.label) : std::string();
         if (name.empty()) return Error{f->path, s.pos, "a class needs a name: class <name> { ... }"};
+        if (auto bad = BadNamePart(name)) return Error{f->path, s.pos, BadNameMessage("class", name, *bad)};  // DSL-004
         out.push_back(ClassDef{name, f->path, s.pos, &s, f});
     }
     return out;

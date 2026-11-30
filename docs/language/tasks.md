@@ -13,7 +13,13 @@ task net {
 }
 ```
 
-A task name is one or more identifiers joined by `.`, such as `jolt.lib`.
+A task name is one or more parts joined by `.`, such as `jolt.lib` or
+`gopp.protoc_gen_gopp`. Each part starts with an ASCII letter or `_` and
+holds only ASCII letters, digits and `_`: `net-utils` and `gfx.2d` are
+errors that name the task, the part that breaks the rule and where it is
+defined. Preset, rule, class and component names follow the same rule, and
+so does each task name a class generates from `${name}`. Configuration
+names may also hold `-`, as in `linux-amd64-gcc`.
 A dotted name is still one name: you always refer to the task by its full
 name, and the parts don't group tasks or change how names are looked up.
 
