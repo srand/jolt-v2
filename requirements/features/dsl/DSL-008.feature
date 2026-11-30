@@ -335,7 +335,7 @@ Feature: Write rules that declare jobs and compose within a task
 
   @DSL-008-S43
   Scenario: use <result> in a use block appends the result's matching fields
-    Given rule pp.gen provides sources, headers and incpaths, and the task "t" has pp = use rule.pp.gen
+    Given rule gen.pp provides sources, headers and incpaths, and the task "t" has pp = use rule.gen.pp
     And the task "t" has use rule.cxx.library { use pp  sources += ["main.cpp"] }
     When the task "t" is evaluated
     Then rule.cxx.library receives sources pp.sources followed by "main.cpp", and headers and incpaths from pp
@@ -348,7 +348,7 @@ Feature: Write rules that declare jobs and compose within a task
 
   @DSL-008-S45
   Scenario: use <result> with no matching field is an error
-    Given rule pp.gen provides only docs, and line 4 of "t/jolt.build" is "  use rule.cxx.library { use pp }"
+    Given rule gen.pp provides only docs, and line 4 of "t/jolt.build" is "  use rule.cxx.library { use pp }"
     When the task "t" is evaluated
     Then evaluation fails with an error naming pp, rule.cxx.library, the field docs and "t/jolt.build" line 4
 
@@ -379,3 +379,11 @@ Feature: Write rules that declare jobs and compose within a task
     When the task "net" is evaluated
     Then evaluation fails with an error naming "cxx.defins" and "net/jolt.build" line 4
 
+
+  @DSL-008-S50
+  Scenario: A file block's value for an unset address builds on the receiving param's default
+    Given rule r.lib declares param defs: list<string> = [], and rule tidy.run declares param defines: list<string> = ["Z"] per_file
+    And the task "net" uses rule.r.lib and has use rule.tidy.run { defines = r.defs + ["T"] }, and never sets r.defs in task scope
+    And the task "net" has the sources "a.cpp" and "b.cpp" and a file block "b.cpp" with r.defs += ["A"]
+    When the task "net" is evaluated
+    Then rule.tidy.run's job for "a.cpp" receives defines ["Z", "T"] and its job for "b.cpp" receives defines ["Z", "A", "T"]
