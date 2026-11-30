@@ -281,6 +281,13 @@ struct DefinitionsResult {
     std::vector<Definition> definitions;
 };
 
+// What a build does with a second definition of a task name, given whether
+// each is of a remote include (DSL-024) or of the workspace root or a
+// directory include of it (DSL-022): the first is kept, the second replaces
+// it, or the two are an error.
+enum class TaskClash { keep_first, use_second, error };
+TaskClash ResolveTaskClash(bool first_remote, bool second_remote);
+
 // Whether a jolt inspect request names a definition: rule.<name>,
 // preset.<name>, host.<name> or syslib.<name> (ENGINE-009).
 bool IsDefinitionRequest(const std::string& request);

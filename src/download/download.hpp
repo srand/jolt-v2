@@ -78,4 +78,19 @@ std::optional<std::string> Fetch(const Job& j, const std::filesystem::path& file
 // the entry, the link or the format.
 std::optional<std::string> Unpack(const Job& j, const std::filesystem::path& file, const std::filesystem::path& dir);
 
+// An entry of an archive, as Entries lists it.
+struct Entry {
+    std::string name;  // as the archive names it
+    bool directory = false;
+};
+
+// The entries of file, in the format filename's extension names, without
+// unpacking or checking them; an error names the format.
+std::variant<std::vector<Entry>, std::string> Entries(const Job& j, const std::filesystem::path& file);
+
+// The one top-level directory below which every entry lies, as in a source
+// archive of a git hosting service, or nothing: entries' paths are split at
+// "/", without empty and "." parts; ".." is never that directory.
+std::optional<std::string> TopDirectory(const std::vector<Entry>& entries);
+
 }  // namespace jolt::download

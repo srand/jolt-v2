@@ -11,12 +11,21 @@
 
 namespace jolt::dsl {
 
-// An entry of include = [...] (DSL-022): a directory, as written, relative
-// to the workspace root, and where it is written.
+// An entry of include = [...]: a directory, as written, relative to the
+// workspace root (DSL-022), or a remote include { url = "https://...",
+// sha256 = "<hash>" } (DSL-024), and where it is written.
 struct IncludeEntry {
-    std::string dir;
+    std::string dir;     // empty for a remote include
+    std::string url;     // a remote include's https:// URL of a .tar, .tar.gz, .tgz or .zip archive
+    std::string sha256;  // the archive's SHA-256, 64 lower-case hexadecimal characters
     Pos pos;
+
+    bool IsRemote() const { return !url.empty(); }
 };
+
+// The file name a remote include's url names: the last segment of its path,
+// without query or fragment (DSL-024).
+std::string RemoteIncludeFilename(const std::string& url);
 
 struct WorkspaceSettings {
     std::optional<std::string> default_config;  // a configuration's name (DSL-005)

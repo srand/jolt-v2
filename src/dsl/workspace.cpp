@@ -92,14 +92,63 @@ private:
     }
 
     // include = ["<dir>", ...] (DSL-022): directories relative to the
-    // workspace root, each with the position of its entry, for errors.
+    // workspace root, each with the position of its entry, for errors; or
+    // remote includes { url = "...", sha256 = "..." } (DSL-024).
     void include(WorkspaceSettings& out, const Stmt& s) const {
         if (s.value->kind != Expr::Kind::list) fail(s.value->pos, "include is a list of directories, as include = [\"third_party/lib\"]");
         for (const auto& item : s.value->args) {
+            if (item->kind == Expr::Kind::map) {
+                out.include.push_back(remote(*item));
+                continue;
+            }
             Value v = eval(*item, ValueType::Of(ValueType::Kind::string));
             if (!v.IsPlainString()) fail(item->pos, "an include entry can't contain placeholders");
-            out.include.push_back(IncludeEntry{v.Plain(), item->pos});
+            out.include.push_back(IncludeEntry{v.Plain(), "", "", item->pos});
         }
+    }
+
+    // { url = "https://.../<file>.tar.gz", sha256 = "<64 hex>" } (DSL-024):
+    // both required; url an absolute https:// URL of a .tar, .tar.gz, .tgz
+    // or .zip archive, sha256 64 lower-case hexadecimal characters.
+    IncludeEntry remote(const Expr& m) const {
+        IncludeEntry e;
+        e.pos = m.pos;
+        const Entry* url = nullptr;
+        const Entry* sha = nullptr;
+        for (const auto& en : m.entries) {
+            const Entry** slot = en.key == "url" ? &url : en.key == "sha256" ? &sha : nullptr;
+            if (!slot) fail(en.pos, std::format("unknown key \"{}\" in a remote include; it holds url and sha256", en.key));
+            if (*slot) fail(en.pos, std::format("a remote include has {} only once", en.key));
+            *slot = &en;
+        }
+        if (!url) fail(m.pos, "a remote include needs url, the https:// URL of its archive, as { url = \"https://...\", sha256 = \"...\" }");
+        if (!sha) fail(m.pos, "a remote include needs sha256, the SHA-256 of its archive as 64 lower-case hexadecimal characters");
+        auto text = [&](const Entry& en) {
+            Value v = eval(*en.value, ValueType::Of(ValueType::Kind::string));
+            if (!v.IsPlainString()) fail(en.value->pos, std::format("the {} of a remote include can't contain placeholders", en.key));
+            return v.Plain();
+        };
+        e.url = text(*url);
+        e.sha256 = text(*sha);
+        const std::string scheme = "https://";
+        std::string host;
+        if (e.url.starts_with(scheme)) {
+            auto end = e.url.find_first_of("/?#", scheme.size());
+            host = e.url.substr(scheme.size(), end == std::string::npos ? std::string::npos : end - scheme.size());
+        }
+        if (host.empty() || host.find_first_of(" \t\\") != std::string::npos) {
+            fail(url->value->pos, std::format("the url \"{}\" of a remote include isn't an absolute https:// URL", e.url));
+        }
+        std::string file = RemoteIncludeFilename(e.url);
+        bool archive = false;
+        for (std::string ext : {".tar", ".tar.gz", ".tgz", ".zip"}) archive = archive || (file.size() > ext.size() && file.ends_with(ext));
+        if (!archive) {
+            fail(url->value->pos, std::format("the url \"{}\" of a remote include doesn't name a .tar, .tar.gz, .tgz or .zip archive", e.url));
+        }
+        if (e.sha256.size() != 64 || e.sha256.find_first_not_of("0123456789abcdef") != std::string::npos) {
+            fail(sha->value->pos, std::format("the sha256 \"{}\" of a remote include isn't 64 lower-case hexadecimal characters", e.sha256));
+        }
+        return e;
     }
 
     // nix { shell = "<file>" } (DSL-011, DIST-005): a file relative to the
@@ -146,6 +195,14 @@ private:
 };
 
 }  // namespace
+
+std::string RemoteIncludeFilename(const std::string& url) {
+    std::string path = url.substr(0, url.find_first_of("?#"));
+    auto scheme = path.find("://");
+    std::size_t start = scheme == std::string::npos ? 0 : scheme + 3;
+    if (path.find('/', start) == std::string::npos) return {};
+    return path.substr(path.rfind('/') + 1);
+}
 
 std::variant<WorkspaceSettings, Error> LoadWorkspaceSettings(const File& f) {
     try {

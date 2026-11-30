@@ -166,3 +166,76 @@ TEST(DSL011, ANixShellInAnIncludedWorkspaceIsRelativeToTheIncludingRoot) {
     ASSERT_FALSE(out.error);
     EXPECT_TRUE(std::holds_alternative<Error>(LoadWorkspaceSettings(*out.file)));
 }
+
+// ---- remote includes (DSL-024)
+
+namespace {
+
+const std::string pkgsSha = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08";
+
+std::string remoteInclude(const std::string& url, const std::string& sha) {
+    return "workspace {\n  default_config = linux-amd64-gcc\n  include        = [{ url = \"" + url + "\", sha256 = \"" + sha + "\" }]\n}\n";
+}
+
+}  // namespace
+
+TEST(DSL024, ARemoteIncludeIsReadNextToDirectories) {
+    auto r = load("workspace {\n  include = [\"third_party/lib\", { url = \"https://example.com/pkgs/rev1.tar.gz\", sha256 = \"" + pkgsSha + "\" }]\n}\n");
+    ASSERT_TRUE(std::holds_alternative<WorkspaceSettings>(r)) << std::get<Error>(r).String();
+    const auto& inc = std::get<WorkspaceSettings>(r).include;
+    ASSERT_EQ(inc.size(), 2u);
+    EXPECT_FALSE(inc[0].IsRemote());
+    EXPECT_EQ(inc[0].dir, "third_party/lib");
+    EXPECT_TRUE(inc[1].IsRemote());
+    EXPECT_EQ(inc[1].dir, "");
+    EXPECT_EQ(inc[1].url, "https://example.com/pkgs/rev1.tar.gz");
+    EXPECT_EQ(inc[1].sha256, pkgsSha);
+    EXPECT_EQ(inc[1].pos.line, 2);
+    EXPECT_EQ(inc[1].pos.col, 33);
+}
+
+TEST(DSL024, EveryArchiveExtensionIsAccepted) {
+    for (const std::string url : {"https://example.com/a.tar", "https://example.com/a.tar.gz", "https://example.com/a.tgz", "https://example.com/a.zip",
+                                  "https://example.com:8443/x/a.tar.gz?token=1#frag"}) {
+        auto r = load(remoteInclude(url, pkgsSha));
+        EXPECT_TRUE(std::holds_alternative<WorkspaceSettings>(r)) << url << ": " << std::get<Error>(r).String();
+    }
+}
+
+TEST(DSL024, S04_AUrlThatIsntHttpsNamesTheFileAndLine) {
+    auto e = err(remoteInclude("http://example.com/pkgs/rev1.tar.gz", pkgsSha));
+    EXPECT_EQ(e.path, "jolt.workspace");
+    EXPECT_EQ(e.pos.line, 3);
+    EXPECT_NE(e.message.find("\"http://example.com/pkgs/rev1.tar.gz\""), std::string::npos) << e.message;
+    EXPECT_NE(e.message.find("https://"), std::string::npos) << e.message;
+}
+
+TEST(DSL024, MalformedRemoteIncludesAreErrorsOnTheirLine) {
+    struct Case {
+        std::string entry, message;
+    };
+    const std::string url = "url = \"https://example.com/pkgs/rev1.tar.gz\"";
+    for (const auto& c : std::vector<Case>{
+             {"{ " + url + " }", "needs sha256"},
+             {"{ sha256 = \"" + pkgsSha + "\" }", "needs url"},
+             {"{ " + url + ", sha256 = \"" + pkgsSha.substr(1) + "\" }", "isn't 64 lower-case hexadecimal"},
+             {"{ " + url + ", sha256 = \"9F86D081884C7D659A2FEAA0C55AD015A3BF4F1B2B0B822CD15D6C15B0F00A08\" }", "isn't 64 lower-case hexadecimal"},
+             {"{ url = \"https://example.com/pkgs/rev1.tar.xz\", sha256 = \"" + pkgsSha + "\" }", "doesn't name a .tar, .tar.gz, .tgz or .zip archive"},
+             {"{ url = \"https://example.com/\", sha256 = \"" + pkgsSha + "\" }", "doesn't name a .tar"},
+             {"{ url = \"https:///pkgs/rev1.tar.gz\", sha256 = \"" + pkgsSha + "\" }", "isn't an absolute https:// URL"},
+             {"{ url = \"pkgs/rev1.tar.gz\", sha256 = \"" + pkgsSha + "\" }", "isn't an absolute https:// URL"},
+             {"{ " + url + ", sha256 = \"" + pkgsSha + "\", strip = 1 }", "unknown key \"strip\""},
+             {"{ " + url + ", " + url + ", sha256 = \"" + pkgsSha + "\" }", "url only once"},
+         }) {
+        auto e = err("workspace {\n  default_config = linux-amd64-gcc\n  include        = [" + c.entry + "]\n}\n");
+        EXPECT_EQ(e.path, "jolt.workspace") << c.entry;
+        EXPECT_EQ(e.pos.line, 3) << c.entry;
+        EXPECT_NE(e.message.find(c.message), std::string::npos) << c.entry << ": " << e.message;
+    }
+}
+
+TEST(DSL024, TheArchivesFileNameIsTheLastSegmentOfTheUrlsPath) {
+    EXPECT_EQ(RemoteIncludeFilename("https://example.com/pkgs/rev1.tar.gz"), "rev1.tar.gz");
+    EXPECT_EQ(RemoteIncludeFilename("https://example.com/a.zip?x=/b.tar#c"), "a.zip");
+    EXPECT_EQ(RemoteIncludeFilename("https://example.com"), "");
+}

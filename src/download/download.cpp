@@ -598,4 +598,54 @@ std::optional<std::string> Unpack(const Job& j, const fs::path& file, const fs::
     return u.finish();
 }
 
+std::variant<std::vector<Entry>, std::string> Entries(const Job& j, const fs::path& file) {
+    std::vector<Entry> out;
+    Format format = formatOf(j.filename);
+    if (format == Format::none) return std::format("the file \"{}\" can't be unpacked", j.filename);
+    if (format == Format::zip) {
+        namespace zip = gopp::zip;
+        auto [zr, err] = zip::OpenReader(file.string());
+        if (err && err != zip::ErrInsecurePath) return std::format("can't be read as a zip archive: {}", err.Error().str());
+        for (const auto& f : zr->File) {
+            std::string name = f->Name.str();
+            out.push_back(Entry{name, f->Mode().IsDir() || name.ends_with("/")});
+        }
+        zr->Close();
+        return out;
+    }
+    namespace tar = gopp::tar;
+    auto [f, oerr] = gopp::os::Open(file.string());
+    if (oerr) return std::format("{}: {}", file.string(), oerr.Error().str());
+    struct Close {
+        gopp::ptr<gopp::os::File> f;
+        ~Close() { f->Close(); }
+    } close{f};
+    gopp::ptr<gopp::io::Reader> in = f;
+    if (format == Format::tgz) {
+        auto [zr, zerr] = gopp::gzip::NewReader(f);
+        if (zerr) return std::format("can't be read as a gzip-compressed tar archive: {}", zerr.Error().str());
+        in = zr;
+    }
+    auto tr = tar::NewReader(in);
+    for (;;) {
+        auto [hdr, err] = tr->Next();
+        if (err == gopp::io::EOF_) return out;
+        if (err && err != tar::ErrInsecurePath) return std::format("can't be read as a tar archive: {}", err.Error().str());
+        out.push_back(Entry{hdr.Name.str(), hdr.Typeflag == tar::TypeDir});
+    }
+}
+
+std::optional<std::string> TopDirectory(const std::vector<Entry>& entries) {
+    std::optional<std::string> top;
+    for (const auto& e : entries) {
+        if (e.name.starts_with("/")) return std::nullopt;
+        auto parts = stripped(e.name, 0);
+        if (!parts) continue;  // the archive's root itself
+        if ((*parts)[0] == ".." || (parts->size() == 1 && !e.directory)) return std::nullopt;
+        if (top && *top != (*parts)[0]) return std::nullopt;
+        top = (*parts)[0];
+    }
+    return top;
+}
+
 }  // namespace jolt::download

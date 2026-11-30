@@ -20,6 +20,8 @@
 #include "dist/remote_store.hpp"
 #include "dist/tree.hpp"
 #include "dist/wire.hpp"
+#include "download/download.hpp"
+#include "ident/hash.hpp"
 #include "sec/client.hpp"
 
 #include <gopp/sync.hpp>
@@ -406,7 +408,7 @@ public:
         if (auto* e = std::get_if<dsl::Error>(&configs)) return early(1, e->String());
         configs_ = std::get<std::map<std::string, dsl::Config>>(configs);
         // The workspaces it includes (DSL-022).
-        workspaces_.push_back(Workspace{"", settings_});
+        workspaces_.push_back(Workspace{"", settings_, false, "", ""});
         if (auto e = loadIncludes()) return early(1, *e);
 
         // jolt build --remote: what it needs, or an error before the build
@@ -418,9 +420,8 @@ public:
         // The local cache (CACHE-001) and the executor of jobs; diagnostics
         // need neither and must not touch the cache (IDE-001).
         if (!check_) {
-        auto lc = cache::LocalCache::Open(opts_.cache_dir.empty() ? cache::DefaultDirectory() : opts_.cache_dir);
-        if (auto* e = std::get_if<std::string>(&lc)) return early(1, *e);
-        cache_ = std::move(std::get<std::unique_ptr<cache::LocalCache>>(lc));
+        // Opened already if a remote include was fetched (DSL-024).
+        if (auto e = openCache()) return early(1, *e);
         // The client's machine file: its CPU limit (ENGINE-005), devices
         // and secrets directory; an invalid one stops the build before it
         // starts (SANDBOX-006, SANDBOX-007).
@@ -704,11 +705,20 @@ private:
     // The workspace root and the workspaces it includes, at any depth
     // (DSL-022): each by its directory relative to the root, "" for the
     // root, with its settings, whose paths are relative to the root.
+    // A remote include (DSL-024) is unpacked into .jolt/remote/<sha256>,
+    // which is its dir; it and the workspaces it includes are remote, with
+    // the url of that remote include and its dir as remote_root.
     struct Workspace {
         std::string dir;
         dsl::WorkspaceSettings settings;
+        bool remote = false;
+        std::string url;
+        std::string remote_root;
     };
     std::vector<Workspace> workspaces_;
+    // The definitions of tasks of remote workspaces, which a task of the
+    // workspace root or a directory include replaces in tasks_ (DSL-024).
+    std::map<std::string, dsl::TaskDef> remoteTasks_;
 
     gopp::sync::Mutex mu_;
     gopp::sync::Cond changed_{&mu_};
@@ -1517,24 +1527,65 @@ private:
 
     // Where a task is defined, for errors: a file and line, or the component
     // that generates it.
-    static std::string definedAt(const dsl::TaskDef& t) {
-        return t.origin.empty() ? std::format("{} line {}", t.file, t.pos.line) : t.origin;
+    // A file of a remote workspace is named by its path in the archive's
+    // root and the remote include's url (DSL-024).
+    std::string definedAt(const dsl::TaskDef& t) const {
+        if (!t.origin.empty()) return t.origin;
+        if (const Workspace* w = remoteOf(t.file)) {
+            return std::format("{} line {} of {}", t.file.substr(w->remote_root.size() + 1), t.pos.line, w->url);
+        }
+        return std::format("{} line {}", t.file, t.pos.line);
+    }
+
+    // The remote workspace a file belongs to (DSL-024), or null.
+    const Workspace* remoteOf(const std::string& file) const {
+        for (const auto& w : workspaces_) {
+            if (w.remote && w.dir == w.remote_root && file.starts_with(w.dir + "/")) return &w;
+        }
+        return nullptr;
     }
 
     JobError registerTasks(std::vector<dsl::TaskDef> tasks) {
         std::lock_guard lock(mu_);
+        // Task names are unique across the workspace (DSL-004, DSL-010).
+        auto twice = [this](const dsl::TaskDef& x, const dsl::TaskDef& y) {
+            const auto& a = x.file < y.file || (x.file == y.file && x.pos.line < y.pos.line) ? x : y;
+            const auto& b = &a == &x ? y : x;
+            return std::format("{}:{}:{}: the task \"{}\" is defined twice: at {} and {}", b.file, b.pos.line, b.pos.col, b.name, definedAt(a),
+                               definedAt(b));
+        };
         for (auto& t : tasks) {
-            if (auto it = tasks_.find(t.name); it != tasks_.end()) {
-                // Task names are unique across the workspace (DSL-004, DSL-010).
-                const auto& a = it->second.file < t.file || (it->second.file == t.file && it->second.pos.line < t.pos.line) ? it->second : t;
-                const auto& b = &a == &it->second ? t : it->second;
-                return std::format("{}:{}:{}: the task \"{}\" is defined twice: at {} and {}", b.file, b.pos.line, b.pos.col, t.name, definedAt(a),
-                                   definedAt(b));
+            const bool remote = remoteOf(t.file) != nullptr;
+            // Two tasks of remote includes are an error even once a task of
+            // the workspace root replaced the first (DSL-024).
+            if (remote) {
+                if (auto it = remoteTasks_.find(t.name); it != remoteTasks_.end()) return twice(it->second, t);
+                remoteTasks_.emplace(t.name, t);
             }
-            tasks_.emplace(t.name, std::move(t));
+            auto it = tasks_.find(t.name);
+            if (it == tasks_.end()) {
+                tasks_.emplace(t.name, std::move(t));
+                continue;
+            }
+            // A task of the workspace root or a directory include of it
+            // replaces a remote include's, with a note naming both (DSL-024).
+            switch (ResolveTaskClash(remoteOf(it->second.file) != nullptr, remote)) {
+            case TaskClash::error: return twice(it->second, t);
+            case TaskClash::keep_first: notes_.push_back(replaced(it->second, t)); break;
+            case TaskClash::use_second:
+                notes_.push_back(replaced(t, it->second));
+                it->second = std::move(t);
+                break;
+            }
         }
         changed_.Broadcast();
         return std::nullopt;
+    }
+
+    // The note that a task replaces a remote include's (DSL-024).
+    std::string replaced(const dsl::TaskDef& local, const dsl::TaskDef& remote) const {
+        return std::format("note: the task \"{}\" at {} replaces the task \"{}\" of a remote include at {}", local.name, definedAt(local), remote.name,
+                           definedAt(remote));
     }
 
     // Preset names are unique across the workspace (DSL-020), each
@@ -1607,8 +1658,27 @@ private:
             const std::vector<dsl::IncludeEntry> entries = workspaces_[w].settings.include;
             const std::vector<std::string> exclude = workspaces_[w].settings.exclude;
             const fs::path wroot = wdir.empty() ? canonRoot : canonRoot / wdir;
+            const Workspace parent = workspaces_[w];
             for (const auto& inc : entries) {
                 auto fail = [&](const std::string& msg) { return std::format("{}:{}:{}: {}", wfile, inc.pos.line, inc.pos.col, msg); };
+                if (inc.IsRemote()) {
+                    // A remote include (DSL-024): its archive fetched or
+                    // taken from the local cache, unpacked into
+                    // .jolt/remote/<sha256>.
+                    const std::string rel = ".jolt/remote/" + inc.sha256;
+                    if (auto it = included.find(rel); it != included.end()) {
+                        return fail(std::format("the remote include {} is included twice: here and at {} line {}", inc.url, it->second.file,
+                                                it->second.pos.line));
+                    }
+                    included.emplace(rel, Entry{wfile, inc.pos});
+                    auto ready = remoteInclude(inc);
+                    if (auto* e = std::get_if<std::string>(&ready)) return fail(*e);
+                    if (!std::get<bool>(ready)) continue;  // jolt lsp, before any build fetched it (IDE-001)
+                    auto loaded = includedSettings(rel);
+                    if (auto* e = std::get_if<std::string>(&loaded)) return *e;
+                    workspaces_.push_back(Workspace{rel, std::get<dsl::WorkspaceSettings>(loaded), true, inc.url, rel});
+                    continue;
+                }
                 // Where it is, after symbolic links are resolved.
                 fs::path dir = fs::weakly_canonical(wroot / inc.dir, ec);
                 if (ec) return fail(std::format("can't read the included directory \"{}\": {}", inc.dir, ec.message()));
@@ -1641,22 +1711,100 @@ private:
                                             it->second.pos.line));
                 }
                 included.emplace(rel, Entry{wfile, inc.pos});
-                // Its jolt.workspace, parsed and checked like any (DSL-011,
-                // DSL-005); of its settings, only include, exclude and rules
-                // are used, relative to its root.
-                auto f = parseRecipe(root_, rel + "/jolt.workspace", opts_.sources);
-                if (auto* e = std::get_if<std::string>(&f)) return *e;
-                auto settings = dsl::LoadWorkspaceSettings(std::get<dsl::File>(f));
-                if (auto* e = std::get_if<dsl::Error>(&settings)) return e->String();
-                // Its configurations name its own toolchains (DSL-023).
-                auto toolchains = loadToolchains(std::get<dsl::WorkspaceSettings>(settings));
-                if (auto* e = std::get_if<std::string>(&toolchains)) return *e;
-                auto configs = dsl::LoadConfigs(std::get<dsl::File>(f), std::get<dsl::Toolchains>(toolchains));
-                if (auto* e = std::get_if<dsl::Error>(&configs)) return e->String();
-                workspaces_.push_back(Workspace{rel, std::get<dsl::WorkspaceSettings>(settings)});
+                auto loaded = includedSettings(rel);
+                if (auto* e = std::get_if<std::string>(&loaded)) return *e;
+                // A directory of a remote workspace is remote too (DSL-024).
+                workspaces_.push_back(Workspace{rel, std::get<dsl::WorkspaceSettings>(loaded), parent.remote, parent.url, parent.remote_root});
             }
         }
         return std::nullopt;
+    }
+
+    // An included workspace's jolt.workspace, parsed and checked like any
+    // (DSL-011, DSL-005); of its settings, only include, exclude and rules
+    // are used, relative to its root (DSL-022).
+    std::variant<dsl::WorkspaceSettings, std::string> includedSettings(const std::string& rel) {
+        auto f = parseRecipe(root_, rel + "/jolt.workspace", opts_.sources);
+        if (auto* e = std::get_if<std::string>(&f)) return *e;
+        auto settings = dsl::LoadWorkspaceSettings(std::get<dsl::File>(f));
+        if (auto* e = std::get_if<dsl::Error>(&settings)) return e->String();
+        // Its configurations name its own toolchains (DSL-023).
+        auto toolchains = loadToolchains(std::get<dsl::WorkspaceSettings>(settings));
+        if (auto* e = std::get_if<std::string>(&toolchains)) return *e;
+        auto configs = dsl::LoadConfigs(std::get<dsl::File>(f), std::get<dsl::Toolchains>(toolchains));
+        if (auto* e = std::get_if<dsl::Error>(&configs)) return e->String();
+        return std::get<dsl::WorkspaceSettings>(settings);
+    }
+
+    // Opens the local cache (CACHE-001), once.
+    std::optional<std::string> openCache() {
+        if (cache_) return std::nullopt;
+        auto lc = cache::LocalCache::Open(opts_.cache_dir.empty() ? cache::DefaultDirectory() : opts_.cache_dir);
+        if (auto* e = std::get_if<std::string>(&lc)) return *e;
+        cache_ = std::move(std::get<std::unique_ptr<cache::LocalCache>>(lc));
+        return std::nullopt;
+    }
+
+    // Makes a remote include's root .jolt/remote/<sha256> (DSL-024): its
+    // archive from the local cache, which keeps it under a key made of its
+    // sha256, or else fetched over HTTPS as DOWNLOAD-001 fetches a file and
+    // checked against sha256; unpacked with DOWNLOAD-001's checks, without
+    // its one top-level directory if every entry lies below it; with a
+    // jolt.workspace at its root. The archive is kept in the local cache
+    // only once all of that holds. Once there, the unpacked root is used
+    // as it is and nothing is fetched. False if it isn't there and can't be
+    // made: for jolt lsp, which doesn't touch the cache (IDE-001). An error
+    // names the url.
+    std::variant<bool, std::string> remoteInclude(const dsl::IncludeEntry& inc) {
+        std::error_code ec;
+        const fs::path remote = root_ / ".jolt" / "remote";
+        const fs::path dest = remote / inc.sha256;
+        if (fs::is_directory(dest, ec)) return true;
+        if (check_) return false;
+        if (auto e = openCache()) return *e;
+        download::Job j;
+        j.method = "GET";
+        j.url = inc.url;
+        j.redirect = "follow";
+        j.sha256 = inc.sha256;
+        j.filename = dsl::RemoteIncludeFilename(inc.url);
+        std::random_device rd;
+        const fs::path work = remote / std::format(".tmp-{}-{:08x}{:08x}", inc.sha256, rd(), rd());
+        struct Cleanup {
+            fs::path p;
+            ~Cleanup() {
+                std::error_code ec;
+                fs::remove_all(p, ec);
+            }
+        } cleanup{work};
+        fs::remove_all(work, ec);
+        fs::create_directories(work / "archive", ec);
+        if (ec) return std::format("the remote include {}: can't create {}: {}", inc.url, work.string(), ec.message());
+        const fs::path file = work / "archive" / j.filename;
+        const std::string key = ident::Hex(ident::HashBytes("jolt remote include archive\n" + inc.sha256));
+        bool cached = cache_->Has(key) && !cache_->ExtractFile(key, j.filename, file);
+        if (!cached) {
+            if (auto e = download::Fetch(j, file, opts_.http)) return std::format("the remote include can't be fetched: {}", *e);
+        }
+        // Its root: the one top-level directory that holds every entry,
+        // dropped as DOWNLOAD-001's strip drops it, or else the archive's.
+        auto entries = download::Entries(j, file);
+        if (auto* e = std::get_if<std::string>(&entries)) return std::format("the remote include {}: {}", inc.url, *e);
+        if (download::TopDirectory(std::get<std::vector<download::Entry>>(entries))) j.strip = 1;
+        const fs::path tree = work / "tree";
+        if (auto e = download::Unpack(j, file, tree)) return std::format("the remote include {}: {}", inc.url, *e);
+        if (!fs::is_regular_file(fs::symlink_status(tree / "jolt.workspace", ec))) {
+            return std::format("the remote include {} holds no jolt.workspace at its root", inc.url);
+        }
+        if (!cached) {
+            if (auto e = cache_->Store(key, work / "archive", {j.filename}, "")) {
+                return std::format("the remote include {}: can't keep its archive in the local cache: {}", inc.url, *e);
+            }
+        }
+        fs::rename(tree, dest, ec);
+        // Another build of this checkout may have placed it first.
+        if (ec && !fs::is_directory(dest)) return std::format("the remote include {}: can't place it in {}: {}", inc.url, dest.string(), ec.message());
+        return true;
     }
 
     // The toolchains a workspace's configurations can name: the builtin ones
@@ -1833,8 +1981,11 @@ private:
     std::optional<dsl::TaskDef> waitForTask(const std::string& name) {
         std::lock_guard lock(mu_);
         for (;;) {
-            if (auto it = tasks_.find(name); it != tasks_.end()) return it->second;
-            if (parsing_ == 0 && expanding_ == 0) return std::nullopt;
+            bool done = parsing_ == 0 && expanding_ == 0;
+            // A remote include's task, once no recipe that may replace it
+            // is left (DSL-024).
+            if (auto it = tasks_.find(name); it != tasks_.end() && (done || !remoteOf(it->second.file))) return it->second;
+            if (done) return std::nullopt;
             changed_.Wait();
         }
     }
@@ -3546,6 +3697,14 @@ InspectResult InspectTask(const SessionOptions& opts, const std::string& request
     out.errors = r.errors;
     out.inspection = s.TakeInspection();
     return out;
+}
+
+TaskClash ResolveTaskClash(bool first_remote, bool second_remote) {
+    // A task of the workspace root or a directory include of it replaces a
+    // remote include's (DSL-024); two of either kind are an error (DSL-004,
+    // DSL-022, DSL-024).
+    if (first_remote == second_remote) return TaskClash::error;
+    return first_remote ? TaskClash::use_second : TaskClash::keep_first;
 }
 
 bool IsDefinitionRequest(const std::string& request) {

@@ -1801,6 +1801,46 @@ requirements:
         ref: tests/acceptance/toolchain_test.cpp#ToolchainTest.DSL023
       - kind: unit
         ref: tests/dsl/toolchain_test.cpp#DSL023
+  # DSL-024: remote includes. The entry is parsed in src/dsl/workspace.cpp;
+  # session.cpp remoteInclude fetches the archive with download::Fetch
+  # (unless the local cache holds it under a key made of its sha256),
+  # unpacks it with download::Unpack, after download::TopDirectory, into
+  # .jolt/remote/<sha256> of the workspace root, and keeps the archive in
+  # the local cache once it is unpacked and has a jolt.workspace. The
+  # unpacked root is an included workspace (DSL-022) whose directory is
+  # .jolt/remote/<sha256>, so its fingerprints are relative to it and the
+  # url and sha256 aren't in any. registerTasks applies ResolveTaskClash.
+  - id: DSL-024
+    implementation:
+      - src/dsl/workspace.hpp
+      - src/dsl/workspace.cpp
+      - src/download/download.hpp
+      - src/download/download.cpp
+      - src/engine/session.hpp
+      - src/engine/session.cpp
+    evidence:
+      - kind: acceptance
+        ref: tests/acceptance/remote_include_test.cpp#RemoteIncludeTest.DSL024_S0
+      - kind: integration
+        ref: tests/acceptance/remote_include_test.cpp#RemoteIncludeTest.DSL024
+      - kind: unit
+        ref: tests/dsl/workspace_test.cpp#DSL024
+      - kind: unit
+        ref: tests/acceptance/remote_include_test.cpp#DSL024
+      - kind: security
+        ref: tests/acceptance/remote_include_test.cpp#RemoteIncludeTest.DSL024_S03_AnArchiveWhoseHashDiffersIsAnError
+      - kind: security
+        ref: tests/acceptance/remote_include_test.cpp#RemoteIncludeTest.DSL024_S06_AnArchiveEntryThatLeavesTheTreeIsAnError
+      - kind: security
+        ref: tests/acceptance/remote_include_test.cpp#RemoteIncludeTest.DSL024_AnEntryWithAnAbsolutePathIsAnError
+      - kind: security
+        ref: tests/acceptance/remote_include_test.cpp#RemoteIncludeTest.DSL024_AnEntryThatLeavesTheTopLevelDirectoryIsAnError
+      - kind: security
+        ref: tests/acceptance/remote_include_test.cpp#RemoteIncludeTest.DSL024_ASymbolicLinkLeadingOutsideTheTreeIsAnError
+      - kind: security
+        ref: tests/acceptance/remote_include_test.cpp#RemoteIncludeTest.DSL024_AHardLinkLeadingOutsideTheTreeIsAnError
+      - kind: security
+        ref: tests/acceptance/remote_include_test.cpp#RemoteIncludeTest.DSL024_SymbolicLinksStayLinksAndAbsoluteTargetsAreRewritten
   - id: PKGCONFIG-001
     implementation:
       - src/pkgconfig/pkgconfig.hpp
