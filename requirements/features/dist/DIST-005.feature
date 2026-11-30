@@ -155,3 +155,36 @@ Feature: Run remote jobs with the build's host programs, system libraries and Ni
     Given jolt.workspace names the Nix shell "shell.nix", which refers to a package that doesn't exist
     When the user runs "jolt build proj"
     Then the build fails before any job runs, with an error naming "shell.nix", nix-shell's exit status and the first line of its output
+
+  @DIST-005-S18
+  Scenario: A CI build uploads the shell's local store paths for the workers
+    Given the workspace's shell.nix builds "abc123-joltpkgs-host-tools", which no Nix binary cache has
+    And the client uses a ci token
+    When the user runs "jolt build --remote zlib"
+    Then the client uploads "abc123-joltpkgs-host-tools" to the shared cache before it submits the build
+    And a worker with Nix that doesn't hold it imports it from the shared cache and runs the job
+
+  @DIST-005-S19
+  Scenario: A changed shell.nix uploads only what changed
+    Given a CI build has uploaded the shell's local store paths
+    When shell.nix is changed so that one local store path changes, and CI runs "jolt build --remote zlib"
+    Then the client uploads only that store path
+
+  @DIST-005-S20
+  Scenario: A developer's build has the worker build a local store path from its derivation
+    Given the shared cache doesn't hold "abc123-joltpkgs-host-tools" and the client uses a developer token
+    When the user runs "jolt build --remote zlib"
+    Then the client sends the derivation of "abc123-joltpkgs-host-tools" with the build
+    And the worker builds it with nix-store --realise and runs the job
+
+  @DIST-005-S21
+  Scenario: A NAR in the shared cache that doesn't match its record isn't imported
+    Given the shared cache's NAR of "abc123-joltpkgs-host-tools" doesn't match the NAR hash of its record
+    When a worker prepares the environment
+    Then it doesn't import that store path, and the job returns to ready as a store path the worker can't realise
+
+  @DIST-005-S22
+  Scenario: A worker whose user Nix doesn't trust says so at start
+    Given a worker runs as a user that isn't among its Nix daemon's trusted-users
+    When it starts
+    Then it logs that it can only prepare environments whose store paths come from its Nix configuration's caches

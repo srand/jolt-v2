@@ -1,6 +1,6 @@
 // The shared cache's gRPC services (ADR-0010).
 //
-// requirements: [CACHE-002, CACHE-004, CACHE-005, SEC-001, DIST-001, DIST-003, IDENT-002]
+// requirements: [CACHE-002, CACHE-004, CACHE-005, DIST-005, SEC-001, DIST-001, DIST-003, IDENT-002]
 //
 // Two services share one TLS listener:
 //
@@ -112,7 +112,42 @@ service Cache {
   // least recently added or matched (CACHE-002, IDENT-002). Batched.
   // requirements: [IDENT-002, CACHE-002]
   rpc AddIncludeRecords(AddIncludeRecordsRequest) returns (AddIncludeRecordsResponse);
+  // Any role. The records of those of the named Nix store paths the cache
+  // holds; absent ones are left out (DIST-005). Batched.
+  // requirements: [DIST-005]
+  rpc GetNixPaths(GetNixPathsRequest) returns (GetNixPathsResponse);
+  // ci and worker roles; developer tokens get PERMISSION_DENIED, naming the
+  // role and that it can't write. Adds Nix store paths whose NARs are
+  // already objects of the object store (PutObjects or WriteObject first).
+  // The whole request is refused with INVALID_ARGUMENT if a NAR object is
+  // missing or its BLAKE3 digest, size or NAR hash differs from the record
+  // (DIST-005). Batched.
+  // requirements: [DIST-005]
+  rpc PutNixPaths(PutNixPathsRequest) returns (PutNixPathsResponse);
 }
+
+// A Nix store path in the shared cache (DIST-005).
+message NixPath {
+  string name = 1;               // the store path's name, such as 9w3fk2-cmake-3.30.5
+  bytes nar_object = 2;          // BLAKE3 digest of the NAR, an object of the object store
+  string nar_hash = 3;           // as Nix writes it: sha256:<nix base32>
+  uint64 nar_size = 4;
+  repeated string references = 5; // names of the store paths it references, sorted
+}
+
+message GetNixPathsRequest {
+  repeated string names = 1;     // at most 1024
+}
+
+message GetNixPathsResponse {
+  repeated NixPath paths = 1;    // those it holds, sorted by name
+}
+
+message PutNixPathsRequest {
+  repeated NixPath paths = 1;    // at most 1024
+}
+
+message PutNixPathsResponse {}
 
 // A build's id, chosen by the client when the build starts: 16 random bytes.
 // Holds and object protection belong to it. Workers use the build id of the

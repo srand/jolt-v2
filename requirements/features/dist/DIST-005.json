@@ -25,7 +25,12 @@
     "Placement (DIST-003): each worker reports the store paths it roots, in its registration and heartbeats, as it reports trees and artifacts. For a job that needs the environment, a worker's fetch estimate also counts each store path of the closure that it doesn't hold: its NAR size, over the worker's measured throughput from its Nix binary caches, measured and defaulted as DIST-003's throughput from the shared cache is. So jobs that need the same environment tend to go to workers that already hold it. Toolchain artifacts of DSL-016 stay dependency artifacts whose bytes DIST-003 already counts.",
     "Deployments without Nix keep today's behaviour (DIST-001): when jolt.workspace names no Nix shell, and on every Windows client, and for every program or library that resolves outside the environment's closure, the client computes the identities of host programs, system programs and system libraries on its own machine by hashing their files, workers report none of them, and a worker whose files differ computes another fingerprint, so the job fails there with a fingerprint mismatch (CACHE-INV-004). Such remote builds work only on workers that match the client's machine in those files. Identities for these deployments (the scheduler choosing them from what workers report, or version requirements) are not part of this requirement.",
     "Local builds run as DSL-015, DSL-018, CMAKE-001 and CXX-005 say, including the identities inside the environment above, so that a job gets the same fingerprint whether it runs locally or on the cluster.",
-    "A job whose toolchain is a Nix toolchain of the build's environment (CXX-005) says so in its description (JobDescription.nix_toolchain in contracts/scheduler.proto). The scheduler assigns such a job only to workers with Nix, without matching the toolchain identity against those the workers offer, and the worker realises the toolchain with the environment instead of looking it up among its own toolchains. A job without the flag needs a toolchain identity that the scheduler chose for the build (DIST-001); a flagged job whose identity isn't the Nix toolchain of the environment it names fails at staging with an error naming both identities."
+    "A job whose toolchain is a Nix toolchain of the build's environment (CXX-005) says so in its description (JobDescription.nix_toolchain in contracts/scheduler.proto). The scheduler assigns such a job only to workers with Nix, without matching the toolchain identity against those the workers offer, and the worker realises the toolchain with the environment instead of looking it up among its own toolchains. A job without the flag needs a toolchain identity that the scheduler chose for the build (DIST-001); a flagged job whose identity isn't the Nix toolchain of the environment it names fails at staging with an error naming both identities.",
+    "A store path of the environment's closure is local when neither the shared cache (CACHE-002) holds it nor a substituter of the client's own Nix configuration offers it, as nix path-info --store <substituter> reports: typically a derivation of the workspace's Nix shell itself, such as a toolchain built from source or the shell's own runCommand. Before a --remote build is submitted, the client finds the local store paths, and marks them in the exported closure (contracts/scheduler.proto StorePath.local).",
+    "With a token that may write to the shared cache (ci or worker, SEC-001), the client uploads each local store path to the shared cache before it submits the build: its NAR, as nix-store --dump writes it, as an object of the object store, and a record of its name, NAR hash, NAR size and references (contracts/cache.proto PutNixPaths). A store path the shared cache already holds isn't uploaded again, so a changed shell.nix uploads only the store paths it changed. The shared cache checks each NAR against the NAR hash and size of its record and refuses the whole upload if one differs.",
+    "With a token that may not write to the shared cache (developer), the client exports with the build, instead, the derivations that produce the local store paths, with the closure of derivations they need (the .drv files that nix-store --query --deriver and --requisites name), batched below the message limit (DIST-004). A worker that has to prepare such a store path builds it from its derivation with nix-store --realise, using its own Nix's substituters for the derivations' inputs, and builds each such store path once while it keeps it rooted (rule 13).",
+    "A worker realises the store paths of a closure from the shared cache first, then from the Nix binary caches of worker.conf or of its Nix configuration (rule 11), and, for a local store path the shared cache doesn't hold, from its exported derivation. A store path from the shared cache is imported into the worker's Nix store after its NAR hash is checked against the cache's record; one that doesn't match isn't imported and counts as a store path the worker can't realise (rule 12). Importing and building need the worker's user to be trusted by a multi-user Nix daemon (trusted-users), or a single-user Nix; a worker that isn't logs, when it starts, that it can only prepare environments whose store paths all come from its Nix configuration's caches.",
+    "Store paths in the shared cache count toward its size limit and are evicted least recently used, as artifacts are (CACHE-003). A store path is used when a client uploads or finds it, or a worker imports it."
   ],
   "invariants": [
     "CACHE-INV-004",
@@ -48,11 +53,17 @@
     "DIST-005-S14",
     "DIST-005-S15",
     "DIST-005-S16",
-    "DIST-005-S17"
+    "DIST-005-S17",
+    "DIST-005-S18",
+    "DIST-005-S19",
+    "DIST-005-S20",
+    "DIST-005-S21",
+    "DIST-005-S22"
   ],
   "contracts": [
     "contracts/scheduler.proto#Builds.Build",
-    "contracts/scheduler.proto#Workers.Work"
+    "contracts/scheduler.proto#Workers.Work",
+    "contracts/cache.proto"
   ],
   "decisions": [
     "ADR-0006",

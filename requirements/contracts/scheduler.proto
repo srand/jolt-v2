@@ -175,11 +175,30 @@ message NixEnvironment {
   // The closure of every store path the variables name, sorted by name.
   repeated StorePath closure = 3;
   Platform platform = 4;  // the client's, the only one it fits
+  // The derivations of local store paths that the client couldn't upload,
+  // with the closure of derivations they need. Sent in OpenBuild when they
+  // fit below the message limit, or else in the batches of the open's
+  // follow-up events (DIST-004).
+  repeated NixDerivation derivations = 5;
 }
 
 message StorePath {
   string name = 1;        // the store path's name, such as 9w3fk2-cmake-3.30.5
   uint64 nar_size = 2;    // as nix path-info reports it (DIST-003 estimate)
+  // Neither the shared cache nor a substituter of the client's Nix
+  // configuration had it (DIST-005): workers get it from the shared cache
+  // after a ci upload, or build it from its derivation.
+  bool local = 3;
+  // For a local store path the client couldn't upload (developer token):
+  // the name of its derivation, one of NixEnvironment.derivations.
+  string deriver = 4;
+}
+
+// A derivation file (.drv) the client exports for a local store path, with
+// those it needs (DIST-005).
+message NixDerivation {
+  string name = 1;        // such as 4a8k2-joltpkgs-host-tools.drv
+  bytes content = 2;      // the file as nix-store --query --deriver names it
 }
 
 message ToolchainRequest {
