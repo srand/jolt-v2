@@ -18,8 +18,10 @@ workspace {
 ```
 
 A rule `rule proto.cxx { ... }` in `rules/proto.rules` is used by tasks as
-`use rule.proto.cxx`. Rule names may be dotted. A workspace rule may not
-have the name of a builtin rule.
+`use rule.proto.cxx`. Rule names may be dotted; the first part is the
+rule's family (`proto`). A workspace rule may not have the name of a
+builtin rule, nor a builtin rule's family (`cxx`, `cmake`, `meson`,
+`http`, `googletest`, `oci`).
 
 The same files define host programs (`host`, see
 [Tools and host programs](tools-and-hosts.md)), system libraries
@@ -77,19 +79,31 @@ through the parts.
 ## param
 
 ```jolt
-rule example {
+rule example.gen {
   param protos: list<path>
   param mode: string in ["fast", "small"] = "fast"
-  param cxx.defines: list<string> = [] per_file
+  param defines: list<string> from cxx.defines per_file
 }
 ```
 
-A param has a name, a [type](../language/types.md), optionally `in [...]`
-with the allowed values, optionally `= <default>`, and optionally
-`per_file` (see [Per-file values](../language/file-blocks.md)). Names may
-be dotted; the rule's body reads a param by its full name. A rule that
-declares a param of a builtin family, such as `cxx.defines`, receives the
-same task value as the builtin C/C++ rules.
+A param has a short name (a single identifier, no dots), a
+[type](../language/types.md), and then, each optional and in this order,
+`from <address>`, `in [...]` with the allowed values, `= <default>` and
+`per_file` (see [Per-file values](../language/file-blocks.md)).
+The rule's body reads a param by its short name.
+
+A task sets a param in a use block by its short name, and in task scope by
+its address `<family>.<name>`, where the family is the first part of the
+rule's name: `example.protos` and `example.mode` here. Rules of one family
+share their task-scope values; see
+[How values reach rules](../language/data-flow.md).
+
+`from <address>` gives a param another task-scope address, of any family,
+a builtin one included. Here `defines` is filled from the task's
+`cxx.defines`, so the rule gets the same defines as the C/C++ rules
+without the task repeating them. The rule's body, use blocks and
+`inherit` still name it `defines`. An address must have at least two
+parts.
 
 ## job
 
