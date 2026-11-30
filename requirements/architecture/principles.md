@@ -50,6 +50,13 @@
   as go++ `x/` ports of grpc-go and protobuf-go. Services are defined by
   `.proto` files in `contracts/`.
 
+- **Builtin rules compose within one task** (DSL-008 rule on builtin
+  rules). A builtin rule provides what its jobs produce as result fields named
+  like its artifact's fields, and its path params accept a file or directory
+  an earlier use line of the same task produces, so that fetching, patching
+  and building fit in one task. New builtin rules follow this; one that
+  doesn't is a defect.
+
 ## Quality attributes
 
 ### Scale

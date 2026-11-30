@@ -40,7 +40,8 @@
     "The whole bin artifact of the tool task is staged once, read-only, in the sandbox of every job of the rule, so that its programs find the shared libraries beside them. ${<name>} and ${<name>.<program>} are the staged programs' paths on the machine that runs the job.",
     "A job of the rule waits only for the jobs that produce the tool task's bin artifact, and their fingerprints are part of its fingerprint (IDENT-001).",
     "When the task using the rule is evaluated, each of these is an error naming the tool, the tool task and the location of the tool line: the tool task has no bin artifact; a job uses ${<name>} and the bin artifact has no program; a job uses ${<name>.<program>} and the bin artifact has no such named program, in which case the error also lists the named programs it has; a program or named program names no file or more than one.",
-    "Primitives provided by Jolt appear in rules as typed job kinds (for example job cxx.compile { ... }), and their fields are type-checked like params."
+    "Primitives provided by Jolt appear in rules as typed job kinds (for example job cxx.compile { ... }), and their fields are type-checked like params.",
+    "Every builtin rule shipped with Jolt, now and in future, composes within one task: it provides (DSL-008) each file or directory its jobs produce that another rule could take as an input, as a result field named like the field of the artifact it exports (dir, file, archive, install and so on), so that a later use line of the same task reads it as <result>.<field>; and every path param of it that names a file or directory to read (a source directory, an input tree, a base image) accepts, besides a workspace path and a direct dependency's artifact, a file or directory a job of the same task produces, read as the result of an earlier use line, whose job its jobs then wait for and read as an input identified by that job's fingerprint (IDENT-001). A builtin rule that doesn't is a defect."
   ],
   "invariants": [
     "IDENT-INV-001"
@@ -93,7 +94,8 @@
     "DSL-008-S47",
     "DSL-008-S48",
     "DSL-008-S49",
-    "DSL-008-S50"
+    "DSL-008-S50",
+    "DSL-008-S51"
   ],
   "contracts": [],
   "decisions": [

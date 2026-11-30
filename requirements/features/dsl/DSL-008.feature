@@ -387,3 +387,19 @@ Feature: Write rules that declare jobs and compose within a task
     And the task "net" has the sources "a.cpp" and "b.cpp" and a file block "b.cpp" with r.defs += ["A"]
     When the task "net" is evaluated
     Then rule.tidy.run's job for "a.cpp" receives defines ["Z", "T"] and its job for "b.cpp" receives defines ["Z", "A", "T"]
+
+  @DSL-008-S51
+  Scenario Outline: Every builtin rule's outputs feed a later rule of the same task
+    Given the task "pkg" has out = use rule.<producer> with valid params
+    And then a later use line whose path param reads out.<field>
+    When the user runs "jolt build pkg"
+    Then the later rule's job waits for the <producer> job and reads out.<field> as its input
+
+    Examples:
+      | producer   | field   |
+      | http.get   | dir     |
+      | git        | dir     |
+      | patch      | dir     |
+      | cmake      | install |
+      | meson      | install |
+      | oci.pull   | archive |
