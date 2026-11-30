@@ -3,7 +3,7 @@
   "title": "Apply a list of patches to a copy of a directory with rule.patch",
   "type": "functional",
   "priority": "medium",
-  "status": "draft",
+  "status": "approved",
   "intent": "Recipe authors fix or adapt third-party sources, such as an archive unpacked with rule.http.get, with patch files kept in the workspace, the same way on every machine and without a patch program installed.",
   "preconditions": [],
   "rules": [
