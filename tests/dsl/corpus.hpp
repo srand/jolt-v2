@@ -40,7 +40,7 @@ toolchain gcc13x : gcc13 { cxx = "/opt/gcc-13/bin/g++" }
   scheduler { url = "https://sched.example:9091" }
 }
 )"},
-    {"build/rules/protobuf.rules", R"(rule protobuf {
+    {"build/rules/pb.rules", R"(rule pb {
   param protos: list<path>
   tool protoc = task protoc@exec
   for each p in protos {

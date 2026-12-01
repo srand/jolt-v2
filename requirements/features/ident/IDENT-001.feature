@@ -82,3 +82,28 @@ Feature: Compute a job's fingerprint identically on every machine
     Given a fingerprint computed with fingerprint format version 1
     When a Jolt release with fingerprint format version 2 computes the fingerprint of the same job
     Then the fingerprints differ
+
+  @IDENT-001-S11
+  Scenario: A go toolchain is the go on PATH, identified by its GOROOT
+    Given "/usr/local/bin/go" on PATH is a symbolic link to "/usr/local/go/bin/go"
+    And go env GOROOT prints "/usr/local/go" and go env GOVERSION prints "go1.23.4"
+    When the toolchain identity of go is computed
+    Then it is made of the kind go, the version "1.23.4" and the content hash of every file under "/usr/local/go"
+
+  @IDENT-001-S12
+  Scenario: A changed file under GOROOT changes the go toolchain identity
+    Given the toolchain identity of go is known
+    When "/usr/local/go/src/fmt/print.go" changes
+    Then the toolchain identity changes, and the go.build jobs that use it get other fingerprints
+
+  @IDENT-001-S13
+  Scenario: The files under GOROOT are hashed again only when one changes
+    Given the toolchain identity of go is known on this machine
+    When the user runs "jolt build svc" again without changing a file under GOROOT
+    Then no file under GOROOT is hashed again and the identity is the same
+
+  @IDENT-001-S14
+  Scenario: A go from the Nix store is identified by its store paths
+    Given the build has a Nix environment whose PATH has go from "/nix/store/k2b9x-go-1.23.4/bin/go"
+    When the toolchain identity of go is computed
+    Then it is made of the kind go, the version "1.23.4" and the sorted names of its store paths, and no file under its GOROOT is hashed

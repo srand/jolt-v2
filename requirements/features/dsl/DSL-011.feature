@@ -24,10 +24,10 @@ Feature: Configure the workspace in jolt.workspace
 
   @DSL-011-S02
   Scenario: Workspace rules are found in the rules directory
-    Given "build/rules/protobuf.rules" defines rule "protobuf"
-    And the task "api" has use rule.protobuf
+    Given "build/rules/pb.rules" defines rule "pb"
+    And the task "api" has use rule.pb
     When the task "api" is evaluated
-    Then it uses the rule defined in "build/rules/protobuf.rules"
+    Then it uses the rule defined in "build/rules/pb.rules"
 
   @DSL-011-S03
   Scenario: A clear-text address is rejected

@@ -6,7 +6,7 @@ Feature: Fetch Go modules pinned by go.sum
 
   Background:
     Given "svc/go.mod" requires "github.com/google/uuid v1.6.0" and "svc/go.sum" has its h1: hashes
-    And the task "svc" uses rule.go.executable with module = "svc" (GO-001)
+    And "svc/jolt.build" has the task "svc", which uses rule.go.executable (GO-001)
 
   @GO-003-S01
   Scenario: The modules of go.mod are fetched and checked against go.sum
@@ -32,3 +32,22 @@ Feature: Fetch Go modules pinned by go.sum
     Given "svc/go.mod" also requires "golang.org/x/sync v0.10.0", which "svc/go.sum" doesn't list
     When the user runs "jolt build svc"
     Then the go.modules job fails with an error naming golang.org/x/sync v0.10.0 and "svc/go.sum"
+
+  @GO-003-S05
+  Scenario: A worker fetches from the client's GOPROXY
+    Given the client runs with GOPROXY=https://goproxy.example and the worker with GOPROXY=https://other.example
+    When the user runs "jolt build --remote svc"
+    Then the go.modules job runs on the worker and fetches github.com/google/uuid v1.6.0 from "https://goproxy.example"
+    And its fingerprint covers "https://goproxy.example"
+
+  @GO-003-S06
+  Scenario: The first https entry of a GOPROXY list is the proxy
+    Given the client runs with GOPROXY=http://plain.example,https://goproxy.example|direct
+    When the user runs "jolt build svc"
+    Then the go.modules job fetches from "https://goproxy.example" only
+
+  @GO-003-S07
+  Scenario: A GOPROXY without an https entry is an error
+    Given the client runs with GOPROXY=direct
+    When the user runs "jolt build svc"
+    Then the go.modules job fails without fetching anything, with an error naming GOPROXY and "direct"

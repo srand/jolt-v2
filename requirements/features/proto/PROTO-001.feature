@@ -29,9 +29,11 @@ Feature: Generate C++ from .proto files with rule.protobuf.cxx
 
   @PROTO-001-S03
   Scenario: protoc from a task instead of the machine
-    Given the task "protobuf.tools" builds protoc, and the use block sets protoc = task protobuf.tools
+    Given the task "protobuf.tools" builds protoc and exports it as the program of its bin artifact
+    And the use block of the protobuf rule sets protoc = task protobuf.tools@exec
     When the user runs "jolt build api"
-    Then the protobuf.generate job runs the protoc of "protobuf.tools"
+    Then the protobuf.generate job starts after the jobs that produce the bin artifact of "protobuf.tools"
+    And it runs the staged protoc of "protobuf.tools", not the host program protoc
 
   @PROTO-001-S04
   Scenario: A .proto that doesn't compile fails the job
@@ -44,3 +46,12 @@ Feature: Generate C++ from .proto files with rule.protobuf.cxx
     Given "api/api.proto" imports "common/types.proto" of the task "common", which uses rule.protobuf.cxx, and "api" requires "common"
     When the user runs "jolt build api"
     Then protoc runs with -I for the .proto files of "common" and generates only "api.pb.cc" and "api.pb.h"
+
+  @PROTO-001-S06
+  Scenario: The gRPC plugin from a task, set in task scope
+    Given the task "grpc.plugin" exports grpc_cpp_plugin as the program of its bin artifact
+    And the use block of the protobuf rule sets grpc = true
+    And "api/jolt.build" sets protobuf.grpc_cpp_plugin = task grpc.plugin@exec
+    When the user runs "jolt build api"
+    Then the protobuf.generate job runs the host program protoc with the staged grpc_cpp_plugin of "grpc.plugin"
+    And the library compiles "api.grpc.pb.cc"

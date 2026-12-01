@@ -127,6 +127,7 @@ message ClientEvent {
     StopBuild stop = 6;
     Ack ack = 7;
     FinishBuild finish = 8;
+    NixDerivations nix_derivations = 9;
   }
 }
 
@@ -176,10 +177,14 @@ message NixEnvironment {
   repeated StorePath closure = 3;
   Platform platform = 4;  // the client's, the only one it fits
   // The derivations of local store paths that the client couldn't upload,
-  // with the closure of derivations they need. Sent in OpenBuild when they
-  // fit below the message limit, or else in the batches of the open's
-  // follow-up events (DIST-004).
+  // with the closure of derivations they need. Sent here when they and
+  // sources fit in OpenBuild below the message limit; otherwise left empty
+  // here and sent in ClientEvent.nix_derivations batches (DIST-005).
   repeated NixDerivation derivations = 5;
+  // The input sources of those derivations that neither the shared cache
+  // nor a substituter of the client's Nix configuration has (DIST-005),
+  // sorted by name; sent like derivations.
+  repeated NixSource sources = 6;
 }
 
 message StorePath {
@@ -199,6 +204,33 @@ message StorePath {
 message NixDerivation {
   string name = 1;        // such as 4a8k2-joltpkgs-host-tools.drv
   bytes content = 2;      // the file as nix-store --query --deriver names it
+}
+
+// A batch of the build's exported derivations and input sources, sent after
+// OpenBuild when they don't fit in it (DIST-005). The client sends every
+// batch of an open, in order, right after the OpenBuild and before its first
+// SubmitJobs, and again after the OpenBuild of a resubmit; each ClientEvent
+// is below the 16 MiB message limit (DIST-004). The scheduler adds them to
+// the open's NixEnvironment, and has all of them once the first SubmitJobs
+// arrives. A batch before any OpenBuild, or after the first SubmitJobs, ends
+// the call with INVALID_ARGUMENT.
+message NixDerivations {
+  repeated NixDerivation derivations = 1;
+  repeated NixSource sources = 2;
+}
+
+// An input source of an exported derivation, such as the store path of
+// src = ./tools in shell.nix, that no Nix binary cache or the shared cache
+// has (DIST-005). The client pushed its NAR to the object store under the
+// build id (contracts/cache.proto ObjectStore); the worker reads it from
+// there, checks it against nar_hash and nar_size, and imports it before it
+// builds a derivation that needs it.
+message NixSource {
+  string name = 1;                 // the store path's name, such as 7f2kq-tools
+  bytes nar_object = 2;            // BLAKE3 digest of the NAR, an object of the object store
+  string nar_hash = 3;             // as Nix writes it: sha256:<nix base32>
+  uint64 nar_size = 4;
+  repeated string references = 5;  // names of the store paths it references, sorted
 }
 
 message ToolchainRequest {
@@ -585,7 +617,17 @@ message WorkerCommand {
     WorkerRegistered registered = 1;
     Assign assign = 2;
     CancelAttempt cancel = 3;
+    WorkerNixDerivations nix_derivations = 4;
   }
+}
+
+// The build's exported derivations and input sources, for a worker, when
+// they don't fit in the Assign that first carries the environment
+// (DIST-005): sent in batches, each below the 16 MiB message limit, all of
+// them before that Assign, whose nix_environment then leaves them out.
+message WorkerNixDerivations {
+  bytes environment = 1;  // NixEnvironment.identity
+  NixDerivations batch = 2;
 }
 
 message WorkerRegistered {
@@ -607,7 +649,9 @@ message Assign {
   repeated uint64 local_deps = 3;
   // The job's Nix environment (description.nix_environment), sent with the
   // first Assign of a job that needs it since the worker registered; later
-  // ones carry only the identity (DIST-005).
+  // ones carry only the identity (DIST-005). Its derivations and sources
+  // are left out when they don't fit, and sent before it in
+  // WorkerCommand.nix_derivations.
   optional NixEnvironment nix_environment = 4;
 }
 

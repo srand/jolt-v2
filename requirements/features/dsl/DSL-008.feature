@@ -5,9 +5,9 @@ Feature: Write rules that declare jobs and compose within a task
   So that builds are debuggable and cache correctly
 
   Background:
-    Given "build/rules/protobuf.rules" contains:
+    Given "build/rules/pb.rules" contains:
       """
-      rule protobuf {
+      rule pb {
         param protos: list<path>
         tool protoc = task protoc@exec
         for each p in protos {
@@ -25,14 +25,14 @@ Feature: Write rules that declare jobs and compose within a task
 
   @DSL-008-S01
   Scenario: One job per file
-    Given the task "api" has use rule.protobuf { protos = glob("proto/*.proto") }
+    Given the task "api" has use rule.pb { protos = glob("proto/*.proto") }
     When the task "api" is evaluated
-    Then it has a protobuf job for "api/proto/a.proto" and one for "api/proto/b.proto"
+    Then it has a pb job for "api/proto/a.proto" and one for "api/proto/b.proto"
 
   @DSL-008-S02
   Scenario: Provided outputs feed a later rule through a result
-    Given the task "api" has pb = use rule.protobuf { protos = glob("proto/*.proto") }
-    And then has use rule.cxx.library { sources = pb.sources }
+    Given the task "api" has msgs = use rule.pb { protos = glob("proto/*.proto") }
+    And then has use rule.cxx.library { sources = msgs.sources }
     When the task "api" is evaluated
     Then the sources that rule.cxx.library receives include "a.pb.cc" and "b.pb.cc"
 
@@ -61,7 +61,7 @@ Feature: Write rules that declare jobs and compose within a task
 
   @DSL-008-S06
   Scenario: Fingerprints don't depend on machine-specific paths
-    Given a protobuf job of "api" for "api/proto/a.proto"
+    Given a pb job of "api" for "api/proto/a.proto"
     When the job is fingerprinted on a Linux worker and on a Windows worker
     Then both fingerprints are equal
 
@@ -74,26 +74,26 @@ Feature: Write rules that declare jobs and compose within a task
   @DSL-008-S08
   Scenario: A tool runs with the shared libraries beside it
     Given the task "protoc" uses rule.cxx.executable and requires a shared library task "protobuf"
-    And the task "api" has use rule.protobuf { protos = glob("proto/*.proto") }
+    And the task "api" has use rule.pb { protos = glob("proto/*.proto") }
     When the user runs "jolt build api"
-    Then the protobuf jobs of "api" start after the jobs that produce the bin artifact of "protoc"
+    Then the pb jobs of "api" start after the jobs that produce the bin artifact of "protoc"
     And they run the staged "protoc", which loads the staged "libprotobuf.so"
     And "api/proto/a.pb.cc" and "api/proto/a.pb.h" are produced
 
   @DSL-008-S09
   Scenario: A tool task without a bin artifact is an error
     Given the task "protoc" uses rule.cxx.library
-    And line 3 of "build/rules/protobuf.rules" is "  tool protoc = task protoc@exec"
+    And line 3 of "build/rules/pb.rules" is "  tool protoc = task protoc@exec"
     When the user runs "jolt build api"
     Then the build fails before any job of "api" runs
-    And the error names the tool "protoc", the task "protoc" and "build/rules/protobuf.rules" line 3
+    And the error names the tool "protoc", the task "protoc" and "build/rules/pb.rules" line 3
 
   @DSL-008-S10
   Scenario: A bin artifact without a program is an error
     Given the task "protoc" has export bin { files = ["protoc.sh"] } and no program
     When the user runs "jolt build api"
     Then the build fails before any job of "api" runs
-    And the error names the tool "protoc", the task "protoc" and "build/rules/protobuf.rules" line 3
+    And the error names the tool "protoc", the task "protoc" and "build/rules/pb.rules" line 3
 
   @DSL-008-S11
   Scenario: A rule runs one of a tool's named programs
@@ -202,50 +202,50 @@ Feature: Write rules that declare jobs and compose within a task
 
   @DSL-008-S24
   Scenario: An assigned use's provides are fields of its result only
-    Given rule.protobuf.count declares param sources: list<path> = []
-    And the task "api" has pb = use rule.protobuf { protos = glob("proto/*.proto") }
-    And then has use rule.protobuf.count
+    Given rule.pb.count declares param sources: list<path> = []
+    And the task "api" has msgs = use rule.pb { protos = glob("proto/*.proto") }
+    And then has use rule.pb.count
     When the task "api" is evaluated
-    Then pb.sources holds "a.pb.cc" and "b.pb.cc", and pb.headers holds "a.pb.h" and "b.pb.h"
-    And rule.protobuf.count receives sources []
+    Then msgs.sources holds "a.pb.cc" and "b.pb.cc", and msgs.headers holds "a.pb.h" and "b.pb.h"
+    And rule.pb.count receives sources []
 
   @DSL-008-S25
   Scenario: An unassigned use provides into its own family
-    Given rule.protobuf.count declares param sources: list<path> = []
-    And the task "api" has use rule.protobuf { protos = glob("proto/*.proto") }
-    And then has use rule.protobuf.count
+    Given rule.pb.count declares param sources: list<path> = []
+    And the task "api" has use rule.pb { protos = glob("proto/*.proto") }
+    And then has use rule.pb.count
     When the task "api" is evaluated
-    Then rule.protobuf.count receives sources "a.pb.cc" and "b.pb.cc"
+    Then rule.pb.count receives sources "a.pb.cc" and "b.pb.cc"
 
   @DSL-008-S26
   Scenario: Providing into another family is an error
-    Given line 11 of "build/rules/protobuf.rules" is "  provides cxx.sources += outputs(\".pb.cc\")"
-    And the task "api" has use rule.protobuf { protos = glob("proto/*.proto") }
+    Given line 11 of "build/rules/pb.rules" is "  provides cxx.sources += outputs(\".pb.cc\")"
+    And the task "api" has use rule.pb { protos = glob("proto/*.proto") }
     When the user runs "jolt build api"
     Then the build fails before any job of "api" runs
-    And the error names the rule "protobuf", "cxx.sources" and "build/rules/protobuf.rules" line 11
+    And the error names the rule "pb", "cxx.sources" and "build/rules/pb.rules" line 11
 
   @DSL-008-S27
   Scenario: Reading a field the result doesn't have is an error
-    Given the task "api" has pb = use rule.protobuf { protos = glob("proto/*.proto") }
-    And line 4 of "api/jolt.build" is "  use rule.cxx.library { sources = pb.srcs }"
+    Given the task "api" has msgs = use rule.pb { protos = glob("proto/*.proto") }
+    And line 4 of "api/jolt.build" is "  use rule.cxx.library { sources = msgs.srcs }"
     When the task "api" is evaluated
     Then evaluation fails with an error naming "srcs", the fields "sources" and "headers", and "api/jolt.build" line 4
 
   @DSL-008-S28
   Scenario: Reading a result before its use line is an error
-    Given line 2 of "api/jolt.build" is "  use rule.cxx.library { sources = pb.sources }"
-    And line 3 is "  pb = use rule.protobuf { protos = glob(\"proto/*.proto\") }"
+    Given line 2 of "api/jolt.build" is "  use rule.cxx.library { sources = msgs.sources }"
+    And line 3 is "  msgs = use rule.pb { protos = glob(\"proto/*.proto\") }"
     When the task "api" is evaluated
-    Then evaluation fails with an error naming "pb" and "api/jolt.build" line 2
+    Then evaluation fails with an error naming "msgs" and "api/jolt.build" line 2
 
   @DSL-008-S29
   Scenario: A result named like a dependency is an error
-    Given a task "pb" exists
-    And the task "api" has requires = [pb]
-    And line 4 of "api/jolt.build" is "  pb = use rule.protobuf { protos = glob(\"proto/*.proto\") }"
+    Given a task "msgs" exists
+    And the task "api" has requires = [msgs]
+    And line 4 of "api/jolt.build" is "  msgs = use rule.pb { protos = glob(\"proto/*.proto\") }"
     When the task "api" is evaluated
-    Then evaluation fails with an error naming the result "pb", the dependency "pb" and "api/jolt.build" line 4
+    Then evaluation fails with an error naming the result "msgs", the dependency "msgs" and "api/jolt.build" line 4
 
   @DSL-008-S30
   Scenario: The same rule used twice unassigned sees the first use's provides
@@ -273,30 +273,30 @@ Feature: Write rules that declare jobs and compose within a task
 
   @DSL-008-S34
   Scenario: A result named like a task param is an error
-    Given the task "api" declares param pb: bool = false
-    And line 4 of "api/jolt.build" is "  pb = use rule.protobuf { protos = glob(\"proto/*.proto\") }"
+    Given the task "api" declares param msgs: bool = false
+    And line 4 of "api/jolt.build" is "  msgs = use rule.pb { protos = glob(\"proto/*.proto\") }"
     When the task "api" is evaluated
-    Then evaluation fails with an error naming the result "pb", the param "pb" and "api/jolt.build" line 4
+    Then evaluation fails with an error naming the result "msgs", the param "msgs" and "api/jolt.build" line 4
 
   @DSL-008-S35
   Scenario: A result named like the family of a rule the task uses is an error
     Given the task "api" uses rule.cxx.library
-    And line 4 of "api/jolt.build" is "  cxx = use rule.protobuf { protos = glob(\"proto/*.proto\") }"
+    And line 4 of "api/jolt.build" is "  cxx = use rule.pb { protos = glob(\"proto/*.proto\") }"
     When the task "api" is evaluated
     Then evaluation fails with an error naming the result "cxx", the family "cxx" and "api/jolt.build" line 4
 
   @DSL-008-S36
   Scenario: Two results with the same symbol are an error
-    Given line 3 of "api/jolt.build" is "  pb = use rule.protobuf { protos = [\"proto/a.proto\"] }"
-    And line 4 is "  pb = use rule.protobuf { protos = [\"proto/b.proto\"] }"
+    Given line 3 of "api/jolt.build" is "  msgs = use rule.pb { protos = [\"proto/a.proto\"] }"
+    And line 4 is "  msgs = use rule.pb { protos = [\"proto/b.proto\"] }"
     When the task "api" is evaluated
-    Then evaluation fails with an error naming the result "pb", "api/jolt.build" line 4 and the other result on line 3
+    Then evaluation fails with an error naming the result "msgs", "api/jolt.build" line 4 and the other result on line 3
 
   @DSL-008-S37
   Scenario: Reading a result inside its own use block is an error
-    Given line 3 of "api/jolt.build" is "  pb = use rule.protobuf { protos = pb.sources }"
+    Given line 3 of "api/jolt.build" is "  msgs = use rule.pb { protos = msgs.sources }"
     When the task "api" is evaluated
-    Then evaluation fails with an error naming "pb" and "api/jolt.build" line 3
+    Then evaluation fails with an error naming "msgs" and "api/jolt.build" line 3
 
   @DSL-008-S38
   Scenario: A param declared from another family's address receives that task-scope value
@@ -403,3 +403,101 @@ Feature: Write rules that declare jobs and compose within a task
       | cmake      | install |
       | meson      | install |
       | oci.pull   | archive |
+
+  @DSL-008-S52
+  Scenario: A tool param defaults to a host program
+    Given "build/rules/idl.rules" contains:
+      """
+      rule idl.gen {
+        param idlc: tool = host.idlc
+        param idls: list<path>
+        job {
+          inputs  = idls
+          outputs = ["gen/"]
+          run     = ["${idlc}", "--out=${out}/gen"] + idls
+        }
+      }
+      """
+    And "build/rules/hosts.rules" contains "host idlc"
+    And the task "api" has use rule.idl.gen { idls = ["api.idl"] } and doesn't set idl.idlc
+    When the user runs "jolt build api"
+    Then the idl.gen job runs the idlc found on the PATH of the machine that runs it
+    And the job's fingerprint includes the identity of the host program idlc (DSL-015)
+
+  @DSL-008-S53
+  Scenario: A task sets a tool param in task scope to the program of a task
+    Given rule idl.gen of "build/rules/idl.rules" as in DSL-008-S52
+    And the task "idlc" uses rule.cxx.executable
+    And the task "api" has use rule.idl.gen { idls = ["api.idl"] } and idl.idlc = task idlc@exec
+    When the user runs "jolt build api"
+    Then the idl.gen job starts after the jobs that produce the bin artifact of "idlc@exec"
+    And it runs the staged program of "idlc", not a host program
+
+  @DSL-008-S54
+  Scenario: A tool param's task without @config is built in the using task's configuration
+    Given rule idl.gen of "build/rules/idl.rules" as in DSL-008-S52
+    And the task "idlc" uses rule.cxx.executable
+    And the task "api" has use rule.idl.gen { idls = ["api.idl"]  idlc = task idlc }
+    When the user runs "jolt build api@linux-amd64-gcc"
+    Then the idl.gen job runs the program of "idlc@linux-amd64-gcc"
+
+  @DSL-008-S55
+  Scenario: A value of another type for a tool param is an error
+    Given rule idl.gen of "build/rules/idl.rules" as in DSL-008-S52
+    And line 3 of "api/jolt.build" is "  idl.idlc = \"idlc\""
+    When the task "api" is evaluated
+    Then evaluation fails with an error naming "api/jolt.build" line 3, the expected type tool and the actual type string
+
+  @DSL-008-S56
+  Scenario: A tool value where another type is expected is an error
+    Given rule idl.gen of "build/rules/idl.rules" as in DSL-008-S52
+    And line 3 of "api/jolt.build" is "  use rule.idl.gen { idls = host.idlc }"
+    When the task "api" is evaluated
+    Then evaluation fails with an error naming "api/jolt.build" line 3, the expected type list<path> and the actual type tool
+
+  @DSL-008-S57
+  Scenario: A tool param naming an undefined host program is an error
+    Given rule idl.gen of "build/rules/idl.rules" as in DSL-008-S52
+    And line 3 of "api/jolt.build" is "  idl.idlc = host.idlcc", and no host program idlcc is defined
+    When the task "api" is evaluated
+    Then evaluation fails with an error naming "idlcc" and "api/jolt.build" line 3
+
+  @DSL-008-S58
+  Scenario: A tool param's task without a bin artifact is an error
+    Given rule idl.gen of "build/rules/idl.rules" as in DSL-008-S52
+    And the task "idlc" uses rule.cxx.library
+    And line 3 of "api/jolt.build" is "  idl.idlc = task idlc@exec"
+    When the user runs "jolt build api"
+    Then the build fails before any job of "api" runs
+    And the error names the param "idlc", the task "idlc" and "api/jolt.build" line 3
+
+  @DSL-008-S59
+  Scenario: A task's export block reads the result of the use line that applies it
+    Given "build/rules/tree.rules" contains:
+      """
+      rule tree.gen {
+        job {
+          outputs = ["tree/"]
+          run     = ["gen", "${out}/tree"]
+        }
+        provides dir += outputs("tree/")
+        export headers { incpaths: list<path> = [] }
+      }
+      """
+    And "t/jolt.build" contains:
+      """
+      task t {
+        r = use rule.tree.gen
+        export headers { incpaths = [r.dir / "include"] }
+      }
+      """
+    When the task "t" is evaluated
+    Then evaluation succeeds
+    And the headers artifact of "t" has the incpath "tree/include" of the tree.gen job's output
+
+  @DSL-008-S60
+  Scenario: A field the rule provides after its export block can't be read there
+    Given rule tree.gen of DSL-008-S59 also has provides docs += outputs("tree/") after its export block
+    And line 3 of "t/jolt.build" is "  export headers { incpaths = [r.docs] }"
+    When the task "t" is evaluated
+    Then evaluation fails with an error naming "docs", the field "dir" and "t/jolt.build" line 3

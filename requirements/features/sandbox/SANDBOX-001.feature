@@ -115,3 +115,10 @@ Feature: Confine each job to its declared inputs, its output directory and no ne
     When the user runs "jolt build gen@windows-amd64-msvc" in "ws"
     Then the command gets an access-denied error for "ws\gen\secret.txt"
     And the job succeeds
+
+  @SANDBOX-001-S15
+  Scenario: A Go job can read its toolchain's GOROOT
+    Given the go toolchain's GOROOT is "/usr/local/go", outside the workspace
+    And the task "svc" uses rule.go.executable (GO-001)
+    When the user runs "jolt build svc"
+    Then the go.build job reads the standard library below "/usr/local/go/src" without breaking a sandbox rule

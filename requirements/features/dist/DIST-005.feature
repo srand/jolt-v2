@@ -188,3 +188,33 @@ Feature: Run remote jobs with the build's host programs, system libraries and Ni
     Given a worker runs as a user that isn't among its Nix daemon's trusted-users
     When it starts
     Then it logs that it can only prepare environments whose store paths come from its Nix configuration's caches
+
+  @DIST-005-S23
+  Scenario: Derivations over the message limit are sent in batches after the open
+    Given the client uses a developer token and the derivations of the shell's local store paths total 40 MiB
+    When the user runs "jolt build --remote zlib"
+    Then the client sends OpenBuild without them, then ClientEvent.nix_derivations events, each below 16 MiB, holding all of them
+    And it sends its first SubmitJobs only after the last of them
+    And the worker builds "abc123-joltpkgs-host-tools" from its derivation and runs the job
+
+  @DIST-005-S24
+  Scenario: A developer build sends an input source that no cache has
+    Given shell.nix builds "abc123-joltpkgs-host-tools" from src = ./tools, whose store path "7f2kq-tools" neither a Nix binary cache nor the shared cache has
+    And the client uses a developer token
+    When the user runs "jolt build --remote zlib"
+    Then the client pushes the NAR of "7f2kq-tools" to the object store and sends its record with the build
+    And a worker imports "7f2kq-tools", builds "abc123-joltpkgs-host-tools" from its derivation and runs the job
+
+  @DIST-005-S25
+  Scenario: A CI build uploads input sources to the shared cache for later builds
+    Given shell.nix builds "abc123-joltpkgs-host-tools" from src = ./tools, whose store path "7f2kq-tools" no Nix binary cache has
+    And the client uses a ci token
+    When CI runs "jolt build --remote zlib"
+    Then the client uploads "7f2kq-tools" to the shared cache with PutNixPaths
+    And a later developer build of the same commit doesn't push "7f2kq-tools" to the object store
+
+  @DIST-005-S26
+  Scenario: An input source whose NAR doesn't match its record isn't imported
+    Given the NAR that a developer build pushed for "7f2kq-tools" doesn't match the NAR hash it sent
+    When a worker prepares the environment
+    Then it doesn't import "7f2kq-tools", and the job returns to ready as a store path the worker can't realise

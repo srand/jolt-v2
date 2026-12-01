@@ -82,7 +82,7 @@ TEST(CXX004, S03_ObjectsOfSameNamedSourcesDontCollide) {
 }
 
 TEST(CXX004, AGeneratedSourceIsNamedByItsPathInItsProducersOutput) {
-    auto c = translate("cxx.compile", {{"source", Value::Generated("api/protobuf#0", "a.pb.cc")}});
+    auto c = translate("cxx.compile", {{"source", Value::Generated("api/pb#0", "a.pb.cc")}});
     EXPECT_EQ(c.outputs, std::vector<std::string>{"a.pb.cc.o"});
 }
 

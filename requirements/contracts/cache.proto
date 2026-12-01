@@ -282,7 +282,10 @@ message AddIncludeRecordsResponse {}
 // whose id they were found, put or written with keeps renewing its holds
 // (DIST-001: "not while a running build uses them").
 //
-// requirements: [DIST-001, DIST-003, CACHE-002]
+// Developer builds also push here the NARs of the input sources of the Nix
+// derivations they export (DIST-005).
+//
+// requirements: [DIST-001, DIST-003, CACHE-002, DIST-005]
 service ObjectStore {
   // The digests the store doesn't hold, of these, in their order. Batched:
   // the client asks about a tree's root first and descends only into what

@@ -11,7 +11,7 @@
   "rules": [
     "Every job that executes commands runs in a sandbox, on Linux, macOS and Windows. Linux applies every rule of this requirement. macOS and Windows apply them with the platform exceptions below (ADR-0008). A job never runs without a sandbox: if the sandbox can't be set up, the job fails with an error naming the missing facility.",
     "A job can read only: its declared inputs; the dependency artifacts it reads, including the executables of its tools (DSL-008, DSL-009); its toolchain, which for a toolchain from a task is part of its dependency artifacts (DSL-016); its declared host programs (DSL-015); for a link job, the system libraries it links (DSL-018); its own output directory, temp directory and home directory; and the system files and devices that SANDBOX-002 allows.",
-    "A job's toolchain is: the toolchain's installation directory; the default include and library directories that the compiler reports for the job's target; the configuration's sysroot, if it sets one (DSL-005); and, for each binary of the toolchain, the dynamic loader and the shared libraries it links against. For a Nix toolchain, it is its store paths, and its Nix variables are part of the job's environment (CXX-005).",
+    "A job's toolchain is: the toolchain's installation directory; the default include and library directories that the compiler reports for the job's target; the configuration's sysroot, if it sets one (DSL-005); and, for each binary of the toolchain, the dynamic loader and the shared libraries it links against. For a go toolchain, it is its GOROOT, as go env GOROOT prints it (IDENT-001). For a Nix toolchain, it is its store paths, and its Nix variables are part of the job's environment (CXX-005).",
     "A job can write only inside its output directory (${out}), its temp directory, its home directory, and the devices that SANDBOX-002 allows.",
     "Paths outside what a job can read look to the job as if they don't exist.",
     "A job breaks a sandbox rule if it tries to read, list, execute or write a path that exists outside what it can read, or to write anywhere outside what it can write. The job fails even if its command exits with 0, with an error naming the job, each path it attempted and the kind of access (read, list, execute or write).",
@@ -43,7 +43,8 @@
     "SANDBOX-001-S11",
     "SANDBOX-001-S12",
     "SANDBOX-001-S13",
-    "SANDBOX-001-S14"
+    "SANDBOX-001-S14",
+    "SANDBOX-001-S15"
   ],
   "contracts": [],
   "decisions": [

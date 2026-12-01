@@ -13,7 +13,7 @@ namespace fs = std::filesystem;
 
 namespace {
 
-const char* protobufRule = R"(rule protobuf {
+const char* pbRule = R"(rule pb {
   param protos: list<path>
   tool protoc = task protoc@exec
   for each p in protos {
@@ -26,7 +26,7 @@ const char* protobufRule = R"(rule protobuf {
   provides sources += outputs(".pb.cc")
   provides headers += outputs(".pb.h")
 }
-rule protobuf.count {
+rule pb.count {
   param sources: list<path> = []
   param headers: list<path> = []
   param tag: string = ""
@@ -84,7 +84,7 @@ config linux-amd64-gcc {
   toolchain = "gcc"
 }
 )");
-        write("build/rules/protobuf.rules", protobufRule);
+        write("build/rules/pb.rules", pbRule);
         write("build/rules/standins.rules", standIns);
         write("protoc/jolt.build", "task protoc {\n  use rule.executable\n}\n");
         write("api/proto/a.proto", "");
@@ -125,7 +125,7 @@ config linux-amd64-gcc {
 }  // namespace
 
 TEST_F(RulesTest, DSL008_S01_OneJobPerFile) {
-    write("api/jolt.build", "task api {\n  use rule.protobuf { protos = glob(\"proto/*.proto\") }\n}\n");
+    write("api/jolt.build", "task api {\n  use rule.pb { protos = glob(\"proto/*.proto\") }\n}\n");
     auto r = run({"api"});
     ASSERT_EQ(r.exit_code, 0) << errors(r);
     auto* api = instance(r, "api@linux-amd64-gcc");
@@ -139,7 +139,7 @@ TEST_F(RulesTest, DSL008_S01_OneJobPerFile) {
 }
 
 TEST_F(RulesTest, DSL008_ToolIsADependencyForTheExecutionPlatform) {
-    write("api/jolt.build", "task api {\n  use rule.protobuf { protos = glob(\"proto/*.proto\") }\n}\n");
+    write("api/jolt.build", "task api {\n  use rule.pb { protos = glob(\"proto/*.proto\") }\n}\n");
     auto r = run({"api"});
     ASSERT_EQ(r.exit_code, 0) << errors(r);
     auto* api = instance(r, "api@linux-amd64-gcc");
@@ -148,7 +148,7 @@ TEST_F(RulesTest, DSL008_ToolIsADependencyForTheExecutionPlatform) {
 }
 
 TEST_F(RulesTest, DSL008_S02_ProvidedOutputsFeedALaterRuleThroughAResult) {
-    write("api/jolt.build", "task api {\n  pb = use rule.protobuf { protos = glob(\"proto/*.proto\") }\n  use rule.cc.library { sources = pb.sources }\n}\n");
+    write("api/jolt.build", "task api {\n  msgs = use rule.pb { protos = glob(\"proto/*.proto\") }\n  use rule.cc.library { sources = msgs.sources }\n}\n");
     auto r = run({"api"});
     ASSERT_EQ(r.exit_code, 0) << errors(r);
     auto* api = instance(r, "api@linux-amd64-gcc");
@@ -156,8 +156,8 @@ TEST_F(RulesTest, DSL008_S02_ProvidedOutputsFeedALaterRuleThroughAResult) {
     ASSERT_EQ(api->jobs.size(), 3u);
     const auto& lib = api->jobs[2];
     ASSERT_EQ(lib.inputs.size(), 2u);
-    EXPECT_EQ(lib.inputs[0].String(), "out:api@linux-amd64-gcc/protobuf#0/a.pb.cc");
-    EXPECT_EQ(lib.inputs[1].String(), "out:api@linux-amd64-gcc/protobuf#1/b.pb.cc");
+    EXPECT_EQ(lib.inputs[0].String(), "out:api@linux-amd64-gcc/pb#0/a.pb.cc");
+    EXPECT_EQ(lib.inputs[1].String(), "out:api@linux-amd64-gcc/pb#1/b.pb.cc");
 }
 
 TEST_F(RulesTest, DSL008_S03_ValuesInAUseBlockAreSeenOnlyByThatRule) {
@@ -235,20 +235,20 @@ TEST_F(RulesTest, DSL008_AnUnknownDottedNameInARuleIsNamedWhole) {
 
 TEST_F(RulesTest, DSL008_S09_ToolTaskWithoutBinArtifactIsAnError) {
     write("protoc/jolt.build", "task protoc {\n  use rule.cc.tidy\n}\n");
-    write("api/jolt.build", "task api {\n  use rule.protobuf { protos = glob(\"proto/*.proto\") }\n}\n");
+    write("api/jolt.build", "task api {\n  use rule.pb { protos = glob(\"proto/*.proto\") }\n}\n");
     auto r = run({"api"});
     EXPECT_EQ(r.exit_code, 1);
-    EXPECT_NE(errors(r).find("build/rules/protobuf.rules:3:"), std::string::npos) << errors(r);
+    EXPECT_NE(errors(r).find("build/rules/pb.rules:3:"), std::string::npos) << errors(r);
     EXPECT_NE(errors(r).find("the tool \"protoc\" runs the task \"protoc\", which has no bin artifact"), std::string::npos) << errors(r);
     for (const auto& i : r.instances) EXPECT_TRUE(i.fingerprints.empty()) << i.name;  // no job ran
 }
 
 TEST_F(RulesTest, DSL008_S10_BinArtifactWithoutProgramIsAnError) {
     write("protoc/jolt.build", "task protoc {\n  export bin { files = [\"protoc.sh\"] }\n}\n");
-    write("api/jolt.build", "task api {\n  use rule.protobuf { protos = glob(\"proto/*.proto\") }\n}\n");
+    write("api/jolt.build", "task api {\n  use rule.pb { protos = glob(\"proto/*.proto\") }\n}\n");
     auto r = run({"api"});
     EXPECT_EQ(r.exit_code, 1);
-    EXPECT_NE(errors(r).find("build/rules/protobuf.rules:3:"), std::string::npos) << errors(r);
+    EXPECT_NE(errors(r).find("build/rules/pb.rules:3:"), std::string::npos) << errors(r);
     EXPECT_NE(errors(r).find("the tool \"protoc\" runs the task \"protoc\", whose bin artifact has no program"), std::string::npos)
         << errors(r);
 }
@@ -392,8 +392,8 @@ TEST_F(RulesTest, DSL008_S23_PlusEqualsWithInheritNoneAppendsToTheParamsDefault)
 // other (DSL-008).
 TEST_F(RulesTest, DSL008_InheritFiltersProvidedValues) {
     write("api/jolt.build", R"(task api {
-  use rule.protobuf { protos = glob("proto/*.proto") }
-  use rule.protobuf.count { inherit [tag] }
+  use rule.pb { protos = glob("proto/*.proto") }
+  use rule.pb.count { inherit [tag] }
 }
 )");
     auto r = run({"api"});
@@ -789,17 +789,17 @@ rule cc.archive {
 
 TEST_F(RulesTest, DSL008_S24_AnAssignedUsesProvidesAreFieldsOfItsResultOnly) {
     write("api/jolt.build", R"(task api {
-  pb = use rule.protobuf { protos = glob("proto/*.proto") }
-  use rule.protobuf.count
-  use rule.protobuf.count {
-    sources = pb.sources
-    headers = pb.headers
+  msgs = use rule.pb { protos = glob("proto/*.proto") }
+  use rule.pb.count
+  use rule.pb.count {
+    sources = msgs.sources
+    headers = msgs.headers
   }
 }
 )");
     auto r = run({"api"});
     ASSERT_EQ(r.exit_code, 0) << errors(r);
-    auto counts = ruleArgs(r, "api@linux-amd64-gcc", "protobuf.count");
+    auto counts = ruleArgs(r, "api@linux-amd64-gcc", "pb.count");
     ASSERT_EQ(counts.size(), 2u);
     // Task scope doesn't change: the unassigned count receives sources [].
     EXPECT_EQ(counts[0], "\"count\"");
@@ -808,33 +808,33 @@ TEST_F(RulesTest, DSL008_S24_AnAssignedUsesProvidesAreFieldsOfItsResultOnly) {
     ASSERT_TRUE(api);
     ASSERT_EQ(api->jobs.size(), 4u);
     ASSERT_EQ(api->jobs[3].inputs.size(), 4u);
-    EXPECT_EQ(api->jobs[3].inputs[0].String(), "out:api@linux-amd64-gcc/protobuf#0/a.pb.cc");
-    EXPECT_EQ(api->jobs[3].inputs[3].String(), "out:api@linux-amd64-gcc/protobuf#1/b.pb.h");
+    EXPECT_EQ(api->jobs[3].inputs[0].String(), "out:api@linux-amd64-gcc/pb#0/a.pb.cc");
+    EXPECT_EQ(api->jobs[3].inputs[3].String(), "out:api@linux-amd64-gcc/pb#1/b.pb.h");
 }
 
 TEST_F(RulesTest, DSL008_S25_AnUnassignedUseProvidesIntoItsOwnFamily) {
-    write("api/jolt.build", "task api {\n  use rule.protobuf { protos = glob(\"proto/*.proto\") }\n  use rule.protobuf.count\n}\n");
+    write("api/jolt.build", "task api {\n  use rule.pb { protos = glob(\"proto/*.proto\") }\n  use rule.pb.count\n}\n");
     auto r = run({"api"});
     ASSERT_EQ(r.exit_code, 0) << errors(r);
-    auto counts = ruleArgs(r, "api@linux-amd64-gcc", "protobuf.count");
+    auto counts = ruleArgs(r, "api@linux-amd64-gcc", "pb.count");
     ASSERT_EQ(counts.size(), 1u);
-    // Into protobuf.sources and protobuf.headers, both declared by the count.
+    // Into pb.sources and pb.headers, both declared by the count.
     EXPECT_EQ(counts[0], "\"count\" \"${path:a.pb.cc}\" \"${path:b.pb.cc}\" \"${path:a.pb.h}\" \"${path:b.pb.h}\"");
 }
 
 TEST_F(RulesTest, DSL008_S26_ProvidingIntoAnotherFamilyIsAnError) {
-    std::string rule = protobufRule;
+    std::string rule = pbRule;
     rule.replace(rule.find("provides sources"), 16, "provides cxx.sources");
-    write("build/rules/protobuf.rules", rule);
-    write("api/jolt.build", "task api {\n  use rule.protobuf { protos = glob(\"proto/*.proto\") }\n}\n");
+    write("build/rules/pb.rules", rule);
+    write("api/jolt.build", "task api {\n  use rule.pb { protos = glob(\"proto/*.proto\") }\n}\n");
     auto r = run({"api"});
     EXPECT_EQ(r.exit_code, 1);
     std::string e = errors(r);
-    for (const char* s : {"build/rules/protobuf.rules:11:", "\"protobuf\"", "\"cxx.sources\""}) EXPECT_NE(e.find(s), std::string::npos) << s << "\n" << e;
+    for (const char* s : {"build/rules/pb.rules:11:", "\"pb\"", "\"cxx.sources\""}) EXPECT_NE(e.find(s), std::string::npos) << s << "\n" << e;
 }
 
 TEST_F(RulesTest, DSL008_S27_ReadingAFieldTheResultDoesntHaveIsAnError) {
-    write("api/jolt.build", "task api {\n  pb = use rule.protobuf { protos = glob(\"proto/*.proto\") }\n\n  use rule.cc.library { sources = pb.srcs }\n}\n");
+    write("api/jolt.build", "task api {\n  msgs = use rule.pb { protos = glob(\"proto/*.proto\") }\n\n  use rule.cc.library { sources = msgs.srcs }\n}\n");
     auto r = run({"api"});
     EXPECT_EQ(r.exit_code, 1);
     std::string e = errors(r);
@@ -842,33 +842,33 @@ TEST_F(RulesTest, DSL008_S27_ReadingAFieldTheResultDoesntHaveIsAnError) {
 }
 
 TEST_F(RulesTest, DSL008_S28_ReadingAResultBeforeItsUseLineIsAnError) {
-    write("api/jolt.build", "task api {\n  use rule.cc.library { sources = pb.sources }\n  pb = use rule.protobuf { protos = glob(\"proto/*.proto\") }\n}\n");
+    write("api/jolt.build", "task api {\n  use rule.cc.library { sources = msgs.sources }\n  msgs = use rule.pb { protos = glob(\"proto/*.proto\") }\n}\n");
     auto r = run({"api"});
     EXPECT_EQ(r.exit_code, 1);
     std::string e = errors(r);
-    for (const char* s : {"api/jolt.build:2:", "\"pb\""}) EXPECT_NE(e.find(s), std::string::npos) << s << "\n" << e;
+    for (const char* s : {"api/jolt.build:2:", "\"msgs\""}) EXPECT_NE(e.find(s), std::string::npos) << s << "\n" << e;
 }
 
 TEST_F(RulesTest, DSL008_S29_AResultNamedLikeADependencyIsAnError) {
-    write("pb/jolt.build", "task pb {\n  use rule.cc.tidy\n}\n");
-    write("api/jolt.build", "task api {\n  requires = [pb]\n\n  pb = use rule.protobuf { protos = glob(\"proto/*.proto\") }\n}\n");
+    write("msgs/jolt.build", "task msgs {\n  use rule.cc.tidy\n}\n");
+    write("api/jolt.build", "task api {\n  requires = [msgs]\n\n  msgs = use rule.pb { protos = glob(\"proto/*.proto\") }\n}\n");
     auto r = run({"api"});
     EXPECT_EQ(r.exit_code, 1);
     std::string e = errors(r);
     // The use line, and the requires entry (DSL-009 rule 13).
-    for (const char* s : {"api/jolt.build:4:", "result \"pb\"", "dependency \"pb\"", "api/jolt.build:2"}) {
+    for (const char* s : {"api/jolt.build:4:", "result \"msgs\"", "dependency \"msgs\"", "api/jolt.build:2"}) {
         EXPECT_NE(e.find(s), std::string::npos) << s << "\n" << e;
     }
 }
 
 // A dependency whose first part is a result's symbol (DSL-008, DSL-009).
 TEST_F(RulesTest, DSL008_AResultNamedLikeADependencysFirstPartIsAnError) {
-    write("pb/jolt.build", "task pb.gen {\n  use rule.cc.tidy\n}\n");
-    write("api/jolt.build", "task api {\n  requires = [pb.gen]\n  pb = use rule.protobuf { protos = glob(\"proto/*.proto\") }\n}\n");
+    write("msgs/jolt.build", "task msgs.gen {\n  use rule.cc.tidy\n}\n");
+    write("api/jolt.build", "task api {\n  requires = [msgs.gen]\n  msgs = use rule.pb { protos = glob(\"proto/*.proto\") }\n}\n");
     auto r = run({"api"});
     EXPECT_EQ(r.exit_code, 1);
     std::string e = errors(r);
-    for (const char* s : {"api/jolt.build:3:", "result \"pb\"", "dependency \"pb.gen\""}) EXPECT_NE(e.find(s), std::string::npos) << s << "\n" << e;
+    for (const char* s : {"api/jolt.build:3:", "result \"msgs\"", "dependency \"msgs.gen\""}) EXPECT_NE(e.find(s), std::string::npos) << s << "\n" << e;
 }
 
 TEST_F(RulesTest, DSL008_S30_TheSameRuleUsedTwiceUnassignedSeesTheFirstUsesProvides) {
@@ -888,16 +888,16 @@ TEST_F(RulesTest, DSL008_S30_TheSameRuleUsedTwiceUnassignedSeesTheFirstUsesProvi
 }
 
 TEST_F(RulesTest, DSL008_S34_AResultNamedLikeATaskParamIsAnError) {
-    write("api/jolt.build", "task api {\n  param pb: bool = false\n\n  pb = use rule.protobuf { protos = glob(\"proto/*.proto\") }\n}\n");
+    write("api/jolt.build", "task api {\n  param msgs: bool = false\n\n  msgs = use rule.pb { protos = glob(\"proto/*.proto\") }\n}\n");
     auto r = run({"api"});
     EXPECT_EQ(r.exit_code, 1);
     std::string e = errors(r);
-    for (const char* s : {"api/jolt.build:4:", "result \"pb\"", "param \"pb\""}) EXPECT_NE(e.find(s), std::string::npos) << s << "\n" << e;
+    for (const char* s : {"api/jolt.build:4:", "result \"msgs\"", "param \"msgs\""}) EXPECT_NE(e.find(s), std::string::npos) << s << "\n" << e;
 }
 
 // The stand-in family cc plays cxx.
 TEST_F(RulesTest, DSL008_S35_AResultNamedLikeTheFamilyOfAUsedRuleIsAnError) {
-    write("api/jolt.build", "task api {\n  use rule.cc.library { sources = [] }\n\n  cc = use rule.protobuf { protos = glob(\"proto/*.proto\") }\n}\n");
+    write("api/jolt.build", "task api {\n  use rule.cc.library { sources = [] }\n\n  cc = use rule.pb { protos = glob(\"proto/*.proto\") }\n}\n");
     auto r = run({"api"});
     EXPECT_EQ(r.exit_code, 1);
     std::string e = errors(r);
@@ -905,19 +905,19 @@ TEST_F(RulesTest, DSL008_S35_AResultNamedLikeTheFamilyOfAUsedRuleIsAnError) {
 }
 
 TEST_F(RulesTest, DSL008_S36_TwoResultsWithTheSameSymbolAreAnError) {
-    write("api/jolt.build", "task api {\n  # two results\n  pb = use rule.protobuf { protos = [\"proto/a.proto\"] }\n  pb = use rule.protobuf { protos = [\"proto/b.proto\"] }\n}\n");
+    write("api/jolt.build", "task api {\n  # two results\n  msgs = use rule.pb { protos = [\"proto/a.proto\"] }\n  msgs = use rule.pb { protos = [\"proto/b.proto\"] }\n}\n");
     auto r = run({"api"});
     EXPECT_EQ(r.exit_code, 1);
     std::string e = errors(r);
-    for (const char* s : {"api/jolt.build:4:", "result \"pb\"", "api/jolt.build:3"}) EXPECT_NE(e.find(s), std::string::npos) << s << "\n" << e;
+    for (const char* s : {"api/jolt.build:4:", "result \"msgs\"", "api/jolt.build:3"}) EXPECT_NE(e.find(s), std::string::npos) << s << "\n" << e;
 }
 
 TEST_F(RulesTest, DSL008_S37_ReadingAResultInsideItsOwnUseBlockIsAnError) {
-    write("api/jolt.build", "task api {\n  # its own block\n  pb = use rule.protobuf { protos = pb.sources }\n}\n");
+    write("api/jolt.build", "task api {\n  # its own block\n  msgs = use rule.pb { protos = msgs.sources }\n}\n");
     auto r = run({"api"});
     EXPECT_EQ(r.exit_code, 1);
     std::string e = errors(r);
-    for (const char* s : {"api/jolt.build:3:", "\"pb\""}) EXPECT_NE(e.find(s), std::string::npos) << s << "\n" << e;
+    for (const char* s : {"api/jolt.build:3:", "\"msgs\""}) EXPECT_NE(e.find(s), std::string::npos) << s << "\n" << e;
 }
 
 TEST_F(RulesTest, DSL008_S43_UseResultInAUseBlockAppendsTheResultsMatchingFields) {

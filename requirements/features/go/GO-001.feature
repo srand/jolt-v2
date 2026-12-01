@@ -52,3 +52,21 @@ Feature: Build a Go program with rule.go.executable
     Given the use block of "svc" sets tags = ["netgo"] and ldflags = ["-X", "main.version=1.0"]
     When the user runs "jolt build svc"
     Then go build runs with -tags netgo and -ldflags "-X main.version=1.0"
+
+  @GO-001-S07
+  Scenario: The program is named after the package's directory
+    Given "svc/cmd/server/main.go" is package main and the use block of "svc" sets package = "./cmd/server"
+    When the user runs "jolt build svc"
+    Then the bin artifact of "svc" holds the program "server" as its program
+
+  @GO-001-S08
+  Scenario: Editing a file that no package reads doesn't build the program again
+    Given "jolt build svc" succeeded
+    When the user edits "svc/README.md" and runs "jolt build svc"
+    Then the go.build job is found in the cache and go build doesn't run
+
+  @GO-001-S09
+  Scenario: An embedded file counts by its content
+    Given "svc/main.go" embeds "svc/static/index.html" with //go:embed and "jolt build svc" succeeded
+    When the user edits "svc/static/index.html" and runs "jolt build svc"
+    Then the go.build job runs again, since its depfile names "svc/static/index.html"

@@ -20,7 +20,8 @@
     "For a toolchain that a task provides (DSL-016), the identity is its kind and the fingerprints of the jobs that produce the task's toolchain artifact, instead of the rules above.",
     "For a Nix toolchain, the identity is its kind, its version, the sorted names of its store paths and its Nix variables with their values, instead of the file hashes above (CXX-005).",
     "Each machine computes a toolchain's identity once and reuses it until the size or modification time of one of the files it covers changes.",
-    "The fingerprint format version is an integer, 1 in the first release. It is part of every fingerprint, and changes only when a Jolt release changes how fingerprints are computed or what a primitive does with the same influences. Upgrading Jolt without a format change keeps every fingerprint."
+    "The fingerprint format version is an integer, 1 in the first release. It is part of every fingerprint, and changes only when a Jolt release changes how fingerprints are computed or what a primitive does with the same influences. Upgrading Jolt without a format change keeps every fingerprint.",
+    "A go toolchain (GO-001) is the program go found on the PATH of the client or worker process, with its symbolic links followed (in a build that has a Nix environment, on the environment's PATH, DIST-005). Its GOROOT and version are what go env GOROOT and go env GOVERSION print, the version without the prefix \"go\" (go1.23.4 is version 1.23.4, which DSL-023's version matches). Its identity is its kind, go, its version and the content hash of every file under GOROOT, identified as in rule 4 with paths relative to GOROOT, instead of rule 9; rule 13 applies, so a machine hashes those files again only when the size or modification time of one of them changes. A go whose resolved executable lies in a Nix store path is a Nix toolchain: its identity is its kind, its version and the sorted names of its store paths, as rule 12, and its files aren't hashed. A job's sandbox may read its go toolchain's GOROOT (SANDBOX-001 rule 3)."
   ],
   "invariants": [
     "IDENT-INV-001",
@@ -37,7 +38,11 @@
     "IDENT-001-S07",
     "IDENT-001-S08",
     "IDENT-001-S09",
-    "IDENT-001-S10"
+    "IDENT-001-S10",
+    "IDENT-001-S11",
+    "IDENT-001-S12",
+    "IDENT-001-S13",
+    "IDENT-001-S14"
   ],
   "contracts": [],
   "decisions": [

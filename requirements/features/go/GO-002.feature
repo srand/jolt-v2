@@ -11,7 +11,7 @@ Feature: Run Go tests with rule.go.test and publish a JUnit report
       task svc.test {
         param run: string = ""
         param parallel: bool = false
-        use rule.go.test { module = "svc"  run = run  parallel = parallel }
+        use rule.go.test { run = run  parallel = parallel }
       }
       """
 
@@ -50,3 +50,9 @@ Feature: Run Go tests with rule.go.test and publish a JUnit report
     When the user runs "jolt build svc.test"
     Then one go.test job runs go test for "./..." and no go.list job runs
     And "svc.test.xml" holds every test of "example.com/svc/parse" and "example.com/svc/store"
+
+  @GO-002-S07
+  Scenario: Without parallel, a file no package reads doesn't run the tests again
+    Given "jolt build svc.test" succeeded
+    When the user edits "svc/docs/notes.md", which no package of the module embeds or holds, and runs "jolt build svc.test"
+    Then the go.test job is found in the cache and go test doesn't run
