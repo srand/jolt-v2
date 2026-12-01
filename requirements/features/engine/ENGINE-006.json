@@ -30,7 +30,10 @@
     "Every build that starts writes its logs to .jolt/log/<id>/, where <id> is the build's start time in UTC as YYYYMMDDTHHMMSSZ, followed by -2, -3 and so on if that directory already exists.",
     "That directory holds jolt.log, with everything the client prints at the debug level, whatever the build's level, without the status line, and one file per job that executed in the build, at <config>/<task>/<kind>-<output>.log, with the path parts percent-encoded as in ENGINE-004, holding the job's complete stdout and stderr.",
     "The file .jolt/log/latest holds the <id> of the most recently started build.",
-    "When a build starts, log directories other than the 10 most recent, counting the new one, are removed."
+    "When a build starts, log directories other than the 10 most recent, counting the new one, are removed.",
+    "When the client does work that isn't a job's command and that work has run for 1 s, it prints a line at the default level that names it and ends with \"...\": indexing the workspace (DIST-001), preparing the build's Nix environment (DIST-005), discovering a toolchain (IDENT-001), staging a job, which places and checks its dependency artifacts (CACHE-001, SANDBOX-001), looking up or fetching an artifact in the shared cache (ENGINE-004) and uploading one to it (CACHE-002). For example \"staging lib@linux-amd64-gcc cxx.link lib.so...\" or \"indexing the workspace...\". Work that ends within 1 s prints nothing at the default level.",
+    "When work that the client named this way ends, it prints a line with the same name and how long the work took, in the format of job lines, for example \"indexing the workspace: done in 3.2 s\"; work that failed reports its error as before. Both lines are printed above the status line and written to jolt.log.",
+    "At the verbose level and above, the line of a job that executed commands (rule 2) also says how long the job was staging, from when it became staging until its first command started, on the machine that ran it, for example \"succeeded lib@linux-amd64-gcc cxx.compile a.o (1.0 s, staged in 3.2 s)\". At the default level the line is as rule 2 says. jolt.log has the verbose line."
   ],
   "invariants": [],
   "scenarios": [
@@ -54,11 +57,16 @@
     "ENGINE-006-S18",
     "ENGINE-006-S19",
     "ENGINE-006-S20",
-    "ENGINE-006-S21"
+    "ENGINE-006-S21",
+    "ENGINE-006-S22",
+    "ENGINE-006-S23",
+    "ENGINE-006-S24",
+    "ENGINE-006-S25"
   ],
   "contracts": [],
   "decisions": [
-    "ADR-0004"
+    "ADR-0004",
+    "ADR-0020"
   ],
   "verification": {
     "required": [

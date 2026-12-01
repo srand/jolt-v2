@@ -122,3 +122,21 @@ Feature: Confine each job to its declared inputs, its output directory and no ne
     And the task "svc" uses rule.go.executable (GO-001)
     When the user runs "jolt build svc"
     Then the go.build job reads the standard library below "/usr/local/go/src" without breaking a sandbox rule
+
+  @SANDBOX-001-S16
+  Scenario: A job can't change a dependency artifact
+    Given a task "lib" whose artifact holds "lib.a"
+    And "gen" depends on "lib" and its command appends to the staged "lib.a"
+    When the user runs "jolt build gen" in "ws"
+    Then the command gets a read-only file system error for "lib.a"
+    And the job fails with an error naming the path of "lib.a" and the access "write"
+    And the local cache's "lib.a" of "lib" is unchanged
+
+  @SANDBOX-001-S17
+  Scenario: A large dependency artifact is staged without a file per job
+    Given a task "sdk" whose artifact holds 10,000 files
+    And 20 jobs of "gen" read files of the artifact of "sdk"
+    When the user runs "jolt build gen" in "ws" on Linux
+    Then every job sees the artifact's files at the same paths as before
+    And no job's staging directory holds a file or link of the artifact
+    And each file of the artifact in the local cache still has a link count of 1

@@ -155,3 +155,30 @@ Feature: Show build progress and the output of jobs, and keep their logs
       | 42.7    | 42 s       |
       | 80.4    | 1 min 20 s |
       | 3725.0  | 1 h 2 min  |
+
+  @ENGINE-006-S22
+  Scenario: Work of the client that takes longer than a second is named while it runs
+    Given indexing the workspace "ws" takes 3 seconds
+    When the user runs "jolt build lib" in "ws"
+    Then the output has the line "indexing the workspace..." before the first job's line
+    And later the line "indexing the workspace: done in 3.0 s"
+
+  @ENGINE-006-S23
+  Scenario: Work of the client that takes less than a second isn't named
+    Given every step of the client that isn't a job takes less than 1 second
+    When the user runs "jolt build lib" in "ws"
+    Then the output has no line ending with "..."
+
+  @ENGINE-006-S24
+  Scenario: Staging a job for longer than a second is named
+    Given staging "lib@linux-amd64-gcc cxx.compile a.o" takes 3 seconds, for its dependency artifacts
+    When the user runs "jolt build lib" in "ws"
+    Then the output has the line "staging lib@linux-amd64-gcc cxx.compile a.o..."
+    And later the line "staging lib@linux-amd64-gcc cxx.compile a.o: done in 3.0 s"
+
+  @ENGINE-006-S25
+  Scenario: At the verbose level a job's line has its staging time
+    Given staging "lib@linux-amd64-gcc cxx.compile a.o" takes 3.2 seconds and its command 1.0 second
+    When the user runs "jolt build -v lib" in "ws"
+    Then the output has the line "succeeded lib@linux-amd64-gcc cxx.compile a.o (1.0 s, staged in 3.2 s)"
+    And with "jolt build lib" the line is "succeeded lib@linux-amd64-gcc cxx.compile a.o (1.0 s)"

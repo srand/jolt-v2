@@ -83,3 +83,20 @@ Feature: Store artifacts in a local cache shared by every build of the user
     Then "lib/compile" fails with an error naming "~/.cache/jolt" and the space needed
     And no partial file of the artifact remains
     And the command exits with exit code 1
+
+  @CACHE-001-S11
+  Scenario: Staging an unchanged artifact again reads none of its files
+    Given the artifact of "lib/compile" holds 10,000 files in the local cache
+    And a job that reads it has been staged once
+    When a second job that reads it is staged
+    Then the local cache reads no content of the artifact's files
+    And the second job succeeds
+
+  @CACHE-001-S12
+  Scenario: A staged file changed in place is found the next time it is staged
+    Given the artifact of "lib/compile" is in the local cache and not in the shared cache
+    And a job that reads it has been staged once
+    And one of its files has then been overwritten in place with other bytes of the same size
+    When a job that reads it is staged again
+    Then the client prints a warning naming the fingerprint of "lib/compile"
+    And the artifact is no longer in the local cache
