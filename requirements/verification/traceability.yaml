@@ -155,6 +155,8 @@ requirements:
       - kind: unit
         ref: tests/dsl/lexer_test.cpp#DSL004
       - kind: unit
+        ref: tests/dsl/instance_test.cpp#DSL004
+      - kind: unit
         ref: tests/dsl/parser_test.cpp#DSL004Parser
   # DIST-003: the trees, the push, staging and placement are built and
   # tested without the network (an in-memory store, simulated workers).
@@ -264,6 +266,8 @@ requirements:
     evidence:
       - kind: acceptance
         ref: tests/acceptance/session_test.cpp#SessionTest.ENGINE002
+      - kind: unit
+        ref: tests/dsl/instance_test.cpp#ENGINE002
   - id: DSL-008
     implementation:
       - src/dsl/rules.hpp
@@ -321,6 +325,8 @@ requirements:
         ref: tests/acceptance/artifacts_test.cpp#ArtifactsTest.DSL009
       - kind: acceptance
         ref: tests/acceptance/cxx_rules_test.cpp#CxxRulesTest.DSL009
+      - kind: unit
+        ref: tests/dsl/exports_test.cpp#DSL009
   - id: DSL-014
     implementation:
       - src/dsl/rules.hpp
@@ -956,6 +962,8 @@ requirements:
     evidence:
       - kind: acceptance
         ref: tests/acceptance/cxx_rules_test.cpp#CxxRulesTest.DSL018
+      - kind: unit
+        ref: tests/dsl/syslib_test.cpp#DSL018
   - id: IDENT-002
     implementation:
       - src/ident/fingerprint.cpp
@@ -1034,6 +1042,8 @@ requirements:
         ref: tests/acceptance/toolchain_test.cpp#ToolchainTest.DSL016
       - kind: integration
         ref: tests/acceptance/cluster_test.cpp#ClusterTest.DSL016_ATaskProvidedToolchainAndItsExportedEnvironment
+      - kind: unit
+        ref: tests/dsl/exports_test.cpp#DSL016
   - id: ENGINE-007
     implementation:
       - src/cli/main.cpp
@@ -1042,6 +1052,12 @@ requirements:
     evidence:
       - kind: acceptance
         ref: tests/acceptance/needed_test.cpp#NeededTest.ENGINE007
+      - kind: unit
+        ref: tests/ident/ident_test.cpp#ENGINE007
+      - kind: unit
+        ref: tests/ident/ident_test.cpp#FingerprintTest.ENGINE007_TheTaintChangesTheFingerprintAndEachTaintGivesAnother
+      - kind: unit
+        ref: tests/cli/main_test.cpp#CLI.ENGINE007_ForceAndItsShortFormTakeNoValue
   - id: ENGINE-008
     implementation:
       - src/cli/main.cpp
@@ -1161,6 +1177,8 @@ requirements:
         ref: tests/acceptance/cxx_rules_test.cpp#CxxRulesTest.ENGINE010
       - kind: acceptance
         ref: tests/acceptance/needed_test.cpp#NeededTest.ENGINE010
+      - kind: unit
+        ref: tests/engine/request_test.cpp#RequestTest.ENGINE010
   - id: ENGINE-012
     implementation:
       - src/cli/clean.cpp
@@ -1178,6 +1196,8 @@ requirements:
     evidence:
       - kind: acceptance
         ref: tests/acceptance/classes_test.cpp#InheritTest.DSL019
+      - kind: unit
+        ref: tests/dsl/inherit_test.cpp#DSL019
   - id: IDE-001
     implementation:
       - src/lsp/server.cpp

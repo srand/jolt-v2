@@ -109,6 +109,19 @@ TEST(CLI, ENGINE005_S23_AJobserverPathThatIsntAFifoOrCharacterDeviceIsAUsageErro
     EXPECT_NE(run({"build", "--help"}).out.find("--jobserver"), std::string::npos);
 }
 
+TEST(CLI, ENGINE007_ForceAndItsShortFormTakeNoValue) {
+    // The request after the flag isn't taken as its value: the build itself
+    // starts, and fails for want of a workspace.
+    for (const char* flag : {"--force", "-f"}) {
+        auto r = run({"build", flag, "app"});
+        EXPECT_EQ(r.code, 2) << flag;
+        EXPECT_NE(r.err.find("no jolt.workspace"), std::string::npos) << flag << ": " << r.err;
+    }
+    auto r = run({"build", "--force=app"});
+    EXPECT_EQ(r.code, 2);
+    EXPECT_EQ(r.err.find("no jolt.workspace"), std::string::npos) << r.err;
+}
+
 TEST(CLI, BuildHelpShowsForceAndSalt) {
     auto r = run({"build", "--help"});
     EXPECT_NE(r.out.find("-f, --force"), std::string::npos) << r.out;

@@ -503,3 +503,62 @@ TEST(IDENT001, TheToolchainSpecsKeyCoversWhatDiscoveryDependsOn) {
     // A driver by its name is found on the store PATH.
     EXPECT_TRUE(ToolchainSpecKey("gcc", "g++", &env, {}));
 }
+
+// ---- ENGINE-007: a forced job's fingerprint holds the build's taint.
+
+TEST_F(FingerprintTest, ENGINE007_TheTaintChangesTheFingerprintAndEachTaintGivesAnother) {
+    write(dir, "gen/a.txt", "a");
+    write(dir, "gen/b.txt", "b");
+    const std::string base = fp(dir);
+    JobInfluences j = job(dir);
+    j.taint = "0123456789abcdef0123456789abcdef";
+    const std::string one = Hex(Fingerprint(j));
+    EXPECT_NE(one, base);
+    j.taint = "fedcba9876543210fedcba9876543210";
+    EXPECT_NE(Hex(Fingerprint(j)), one);
+    EXPECT_NE(Hex(Fingerprint(j)), base);
+}
+
+TEST(ENGINE007, WithoutATaintAJobKeepsItsFingerprint) {
+    // The golden fingerprint of SANDBOX004's test: no taint adds nothing,
+    // so a build without --force never hits an artifact of a forced job.
+    JobInfluences j;
+    j.kind = "job";
+    j.task = "t";
+    j.taint = "";
+    EXPECT_EQ(Hex(Fingerprint(j)), "752c070b5c1d03dd17e6d6b56f26071fd79ddfbf4c855e1d6e900bd72c9af29e");
+}
+
+TEST(ENGINE007, TheTaintIsNotASaltOfTheSameValue) {
+    JobInfluences salted, tainted;
+    salted.kind = tainted.kind = "job";
+    salted.task = tainted.task = "t";
+    salted.salt = "x";
+    tainted.taint = "x";
+    EXPECT_NE(Hex(Fingerprint(salted)), Hex(Fingerprint(tainted)));
+}
+
+TEST(ENGINE007, AFingerprintMismatchNamesTheTaint) {
+    JobInfluences a, b;
+    a.kind = b.kind = "job";
+    a.task = b.task = "t";
+    b.taint = "0123456789abcdef0123456789abcdef";
+    auto diff = DiffInfluences(a, b);
+    ASSERT_EQ(diff.size(), 1u);
+    EXPECT_EQ(diff[0].name, "taint");
+    EXPECT_EQ(diff[0].a, "(none)");
+    EXPECT_EQ(diff[0].b, b.taint);
+}
+
+TEST(ENGINE007, AForcedCompilesTaintIsInItsBaseFingerprintSoNoEarlierIncludeRecordApplies) {
+    JobInfluences j;
+    j.kind = "cxx.compile";
+    j.task = "lib";
+    j.candidate_headers = {"lib/a.h"};
+    const Digest plain = Fingerprint(j);
+    j.taint = "0123456789abcdef0123456789abcdef";
+    const Digest forced = Fingerprint(j);
+    EXPECT_NE(Hex(forced), Hex(plain));
+    const std::vector<ReadHeader> read = {ReadHeader{"lib/a.h", Digest{}}};
+    EXPECT_NE(Hex(CompileFingerprint(forced, read)), Hex(CompileFingerprint(plain, read)));
+}
