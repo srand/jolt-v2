@@ -90,8 +90,10 @@ several minutes for the legacy build, which rebuilds a whole task). Use a
 jolt binary that understands the recipes of the checkout: the main checkout's
 `artifacts/jolt/bin/jolt`, or, on a branch that changes the recipe language
 or the builtin rules, one built from that branch with the legacy build
-first. Run the legacy build and its tests once at the end, before merging:
-they remain the gates.
+first. On a branch, run only the test suites relevant to the change
+(`--gtest_filter` on the requirement IDs and areas it touches). The legacy
+build and the full suite, which remain the gates, run on the integration
+branch after the branches are merged, inside nix-shell.
 
 `jolt.verify` runs the test program with `rule.googletest.run` (CXX-007)
 in a job's sandbox, and leaves its JUnit report in
