@@ -43,6 +43,7 @@
 #include <random>
 #include <set>
 #include <sstream>
+#include <thread>
 
 #include <unistd.h>
 
@@ -423,6 +424,9 @@ public:
             if (auto e = remoteNeeds()) return early(2, *e);
         }
 
+        // Whether the workspace's discovery started alongside the Nix
+        // environment's, below.
+        bool discovering = false;
         // The local cache (CACHE-001) and the executor of jobs; diagnostics
         // need neither and must not touch the cache (IDE-001).
         if (!check_) {
@@ -475,11 +479,35 @@ public:
             shell.cache_dir = cache_->Dir();
             shell.os = machineOs();
             shell.arch = machineArch();
-            auto nix = ident::DiscoverNixEnvironment(shell);
+            // It is discovered (nix-instantiate first) while the workspace
+            // is walked and its recipes are discovered, which need none of
+            // it. Their output is held until the steps below have run, so
+            // that what the user sees, and its order, is as if discovery
+            // started after them.
+            struct PendingNix {
+                std::variant<ident::NixEnvironment, std::string> result;
+                gopp::sync::WaitGroup done;
+            };
+            auto pending = std::make_shared<PendingNix>();
+            pending->done.Add(1);
+            std::thread([pending, shell] {
+                pending->result = ident::DiscoverNixEnvironment(shell);
+                pending->done.Done();
+            }).detach();
+            holdOutput();
+            auto builtins = registerBuiltinRules();
+            if (!builtins) {
+                setTaint();
+                startDiscovery();
+                discovering = true;
+            }
+            pending->done.Wait();
+            auto& nix = pending->result;
             // Without it the build fails before it starts, local or remote:
             // it never runs without its Nix environment (DIST-005; exit code
             // 2, ENGINE-003).
-            if (auto* e = std::get_if<std::string>(&nix)) return early(2, *e);
+            if (auto* e = std::get_if<std::string>(&nix)) return abandon(discovering, 2, *e);
+            if (builtins) return early(1, *builtins);
             nix_ = std::make_shared<const ident::NixEnvironment>(std::move(std::get<ident::NixEnvironment>(nix)));
             // Host programs, system libraries and the toolchain resolve
             // through its variables, as on a worker (DIST-005).
@@ -493,7 +521,7 @@ public:
         }
         if (!inspect_ && !list_ && opts_.run_jobs && settings_.cache_url) openSharedCache();
         if (opts_.remote && !inspect_ && !list_) {
-            if (auto e = openRemote()) return early(2, *e);
+            if (auto e = openRemote()) return abandon(discovering, 2, *e);
         }
         // .jolt/out holds only the requested artifacts of this build (ENGINE-004).
         if (!inspect_ && !list_) {
@@ -513,25 +541,20 @@ public:
                 if (it == configs_.end()) continue;
                 const dsl::Toolchain* t = it->second.CxxToolchain();
                 if (!t || t->version.empty() || !t->task.empty()) continue;
-                if (auto e = executor_->CheckToolchain(it->second)) return early(2, *e);
+                if (auto e = executor_->CheckToolchain(it->second)) return abandon(discovering, 2, *e);
             }
         }
         }
 
-        // The builtin rules (CXX-002, CXX-003).
-        for (const auto& [name, text] : builtin::RuleFiles()) {
-            dsl::ParseResult pr = dsl::Parse(dsl::SourceFile{name, text, dsl::FileKind::rules});
-            if (pr.error) return early(1, pr.error->String());
-            if (auto e = registerRules(std::make_shared<const dsl::File>(std::move(*pr.file)), builtinScope)) return early(1, *e);
+        if (discovering) {
+            // Started with the Nix environment's discovery above.
+            releaseOutput();
+        } else {
+            // The builtin rules (CXX-002, CXX-003).
+            if (auto e = registerBuiltinRules()) return early(1, *e);
+            setTaint();
+            startDiscovery();
         }
-
-        if (opts_.force) {
-            std::random_device rd;
-            std::uniform_int_distribution<std::uint64_t> bits;
-            taint_ = std::format("{:016x}{:016x}", bits(rd), bits(rd));  // 128 bits (ENGINE-007)
-        }
-
-        startDiscovery();
         if (check_) {
             addCheck();
         } else if (list_) {
@@ -777,6 +800,47 @@ private:
     std::map<JobId, std::string> lookupResults_;  // hit or miss
     std::map<std::string, std::chrono::steady_clock::time_point> started_;  // jobs whose command started, by name
 
+    // While the build's Nix environment is discovered alongside the
+    // workspace's walk and its recipes' discovery, the lines those jobs
+    // emit (jobEmit) are held, and shown and logged only once the steps
+    // that came before discovery have run and emitted theirs, as if it had
+    // started after them; dropped if one of them fails the build before it
+    // starts (DIST-005).
+    gopp::sync::Mutex holdMu_;
+    bool holding_ = false;
+    std::vector<std::pair<int, std::string>> held_;
+    bool stopHeld_ = false;  // the build stopped while lines were held
+
+    void holdOutput() {
+        std::lock_guard lock(holdMu_);
+        holding_ = true;
+    }
+    // Shows and logs the held lines, in order, before any later one.
+    void releaseOutput() {
+        bool stop;
+        {
+            std::lock_guard lock(holdMu_);
+            for (const auto& [level, text] : held_) emit(level, text);
+            held_.clear();
+            holding_ = false;
+            stop = stopHeld_;
+        }
+        // What buildStopped would have done had the remote build been open.
+        if (stop && remote_) remote_->Stop(false);
+    }
+
+    // emit for a job of the build, which may run while lines are held.
+    void jobEmit(int level, const std::string& text) {
+        {
+            std::lock_guard lock(holdMu_);
+            if (holding_) {
+                held_.emplace_back(level, text);
+                return;
+            }
+        }
+        emit(level, text);
+    }
+
     // A line at a level: printed if the build's level includes it, and always
     // written to jolt.log.
     void emit(int level, const std::string& text) {
@@ -840,7 +904,7 @@ private:
             if (auto it = lookupResults_.find(j.id); it != lookupResults_.end()) result = ": " + it->second;
         }
         double s = std::chrono::duration<double>(d).count();
-        emit(1, std::format("{} {} {}{} ({})\n", Name(j.state), j.kind, j.name, result,
+        jobEmit(1, std::format("{} {} {}{} ({})\n", Name(j.state), j.kind, j.name, result,
                             s < 10 ? std::format("{:.1f} s", s) : std::format("{:.0f} s", s)));
     }
 
@@ -1052,6 +1116,14 @@ private:
             std::lock_guard lock(mu_);
             stopped_ = true;
             changed_.Broadcast();
+        }
+        // Before the remote build is open, releaseOutput does this.
+        {
+            std::lock_guard lock(holdMu_);
+            if (holding_) {
+                stopHeld_ = true;
+                return;
+            }
         }
         // The scheduler stops the build's cluster jobs as a first interrupt
         // would (ENGINE-003, StopBuild).
@@ -1510,6 +1582,32 @@ private:
         executor_->SetSharedIncludeRecords(std::move(records));
     }
 
+    // The builtin rules (CXX-002, CXX-003), registered before any of the
+    // workspace's.
+    std::optional<std::string> registerBuiltinRules() {
+        for (const auto& [name, text] : builtin::RuleFiles()) {
+            dsl::ParseResult pr = dsl::Parse(dsl::SourceFile{name, text, dsl::FileKind::rules});
+            if (pr.error) return pr.error->String();
+            if (auto e = registerRules(std::make_shared<const dsl::File>(std::move(*pr.file)), builtinScope)) return *e;
+        }
+        return std::nullopt;
+    }
+
+    void setTaint() {
+        if (!opts_.force) return;
+        std::random_device rd;
+        std::uniform_int_distribution<std::uint64_t> bits;
+        taint_ = std::format("{:016x}{:016x}", bits(rd), bits(rd));  // 128 bits (ENGINE-007)
+    }
+
+    // early, once discovery may have started (discovering): its jobs end
+    // first, as the session must outlive them, and the output they emitted,
+    // held, is dropped, as it would never have been there.
+    SessionResult abandon(bool discovering, int code, std::string err) {
+        if (discovering) build_.Run();
+        return early(code, std::move(err));
+    }
+
     SessionResult early(int code, std::string err) {
         SessionResult r;
         r.exit_code = code;
@@ -1921,7 +2019,9 @@ private:
         const bool indexing = executor_ && !list_ && !check_ && opts_.run_jobs;
         if (indexing) {
             ident::WorkspaceIndex& index = executor_->Index();
-            if (opts_.verbosity >= 2) index.SetHashed([this](const std::string& path) { emit(2, std::format("index: hashed {}\n", path)); });
+            if (opts_.verbosity >= 2) index.SetHashed([this](const std::string& path) { jobEmit(2, std::format("index: hashed {}\n", path)); });
+            // Its summary, as the executor's debug lines, from the walk's last job.
+            index.SetDebug([this](const std::string& line) { jobEmit(2, line + "\n"); });
             index.ExpectWalk();
             walkStarted();
         }

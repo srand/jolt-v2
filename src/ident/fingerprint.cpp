@@ -8,10 +8,14 @@
 #include <cstring>
 #include <format>
 #include <fstream>
+#include <iterator>
 #include <map>
+#include <set>
 #include <thread>
 
 #include <unistd.h>
+
+extern char** environ;
 
 namespace jolt::ident {
 
@@ -477,6 +481,219 @@ std::variant<ToolchainSpec, std::string> DiscoverGnuToolchain(const std::string&
         if (std::find(spec.programs.begin(), spec.programs.end(), p) == spec.programs.end()) spec.runtime_files.push_back(p);
     }
     return spec;
+}
+
+std::string ProgramStamp() {
+    static const std::string stamp = [] {
+        std::error_code ec;
+        fs::path self = fs::read_symlink("/proc/self/exe", ec);
+        if (ec) return std::string();
+        auto size = fs::file_size(self, ec);
+        if (ec) return std::string();
+        auto mtime = fs::last_write_time(self, ec).time_since_epoch().count();
+        if (ec) return std::string();
+        return std::format("{} {} {}", self.string(), size, mtime);
+    }();
+    return stamp;
+}
+
+bool WriteCacheFile(const fs::path& file, std::string_view content) {
+    std::error_code ec;
+    fs::create_directories(file.parent_path(), ec);
+    static std::atomic<unsigned> serial{0};
+    fs::path tmp = file;
+    tmp += std::format(".tmp-{}-{}", ::getpid(), serial++);
+    {
+        std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
+        f.write(content.data(), static_cast<std::streamsize>(content.size()));
+        f.close();
+        if (!f) {
+            fs::remove(tmp, ec);
+            return false;
+        }
+    }
+    fs::rename(tmp, file, ec);
+    if (ec) {
+        fs::remove(tmp, ec);
+        return false;
+    }
+    return true;
+}
+
+namespace {
+
+bool inStore(const fs::path& p) { return p.lexically_normal().string().starts_with("/nix/store/"); }
+
+// Whether the variable of this process's environment may change what a
+// driver, its wrapper or the linker reports.
+bool driverVariable(std::string_view name) {
+    static const std::set<std::string, std::less<>> names = {
+        "PATH", "LANG", "LANGUAGE", "COMPILER_PATH", "LIBRARY_PATH", "CPATH", "C_INCLUDE_PATH", "CPLUS_INCLUDE_PATH",
+        "OBJC_INCLUDE_PATH", "OBJCPLUS_INCLUDE_PATH", "DEPENDENCIES_OUTPUT", "SUNPRO_DEPENDENCIES", "SOURCE_DATE_EPOCH", "SDKROOT",
+        "MACOSX_DEPLOYMENT_TARGET", "TMPDIR"};
+    if (names.contains(name)) return true;
+    for (std::string_view prefix : {"NIX_", "GCC_", "LC_", "LD_", "CCC_", "CLANG_", "COLLECT_", "DYLD_"}) {
+        if (name.starts_with(prefix)) return true;
+    }
+    return false;
+}
+
+// The records of a kept spec: tag and value pairs, each ended by a NUL,
+// the first naming its key by its hash.
+constexpr std::string_view specHeader = "jolt toolchain spec 1";
+
+std::string encodeSpec(const std::string& key, const ToolchainSpec& s) {
+    std::string out;
+    auto put = [&](std::string_view tag, std::string_view value) {
+        out += tag;
+        out += '\0';
+        out += value;
+        out += '\0';
+    };
+    put(specHeader, Hex(HashBytes(key)));  // the key itself may hold NULs
+    put("kind", s.kind);
+    put("version", s.version);
+    for (const auto& p : s.programs) put("program", p.string());
+    for (const auto& p : s.include_dirs) put("include", p.string());
+    if (s.sysroot) put("sysroot", s.sysroot->string());
+    for (const auto& p : s.runtime_files) put("runtime", p.string());
+    put("cc", s.cc.string());
+    put("cxx", s.cxx.string());
+    put("ar", s.ar.string());
+    for (const auto& p : s.program_dirs) put("program_dir", p.string());
+    for (const auto& p : s.library_dirs) put("library_dir", p.string());
+    put("target", s.target);
+    put("scan_deps", s.scan_deps.string());
+    put("end", "");
+    return out;
+}
+
+std::optional<ToolchainSpec> decodeSpec(const std::string& key, std::string_view text) {
+    std::vector<std::string_view> fields;
+    for (std::size_t k = 0; k < text.size();) {
+        std::size_t end = text.find('\0', k);
+        if (end == std::string_view::npos) return std::nullopt;  // cut short
+        fields.push_back(text.substr(k, end - k));
+        k = end + 1;
+    }
+    if (fields.size() < 4 || fields.size() % 2 != 0) return std::nullopt;
+    if (fields[0] != specHeader || fields[1] != Hex(HashBytes(key))) return std::nullopt;
+    if (fields[fields.size() - 2] != "end") return std::nullopt;
+    ToolchainSpec s;
+    for (std::size_t k = 2; k + 2 < fields.size(); k += 2) {
+        std::string_view tag = fields[k];
+        std::string v(fields[k + 1]);
+        if (tag == "kind") s.kind = v;
+        else if (tag == "version") s.version = v;
+        else if (tag == "program") s.programs.emplace_back(v);
+        else if (tag == "include") s.include_dirs.emplace_back(v);
+        else if (tag == "sysroot") s.sysroot = fs::path(v);
+        else if (tag == "runtime") s.runtime_files.emplace_back(v);
+        else if (tag == "cc") s.cc = v;
+        else if (tag == "cxx") s.cxx = v;
+        else if (tag == "ar") s.ar = v;
+        else if (tag == "program_dir") s.program_dirs.emplace_back(v);
+        else if (tag == "library_dir") s.library_dirs.emplace_back(v);
+        else if (tag == "target") s.target = v;
+        else if (tag == "scan_deps") s.scan_deps = v;
+        else return std::nullopt;
+    }
+    if (s.kind.empty() || s.cxx.empty()) return std::nullopt;
+    return s;
+}
+
+}  // namespace
+
+bool StoreOnlyToolchainSpec(const ToolchainSpec& s) {
+    auto ok = [](const fs::path& p) {
+        std::error_code ec;
+        return inStore(p) && fs::exists(p, ec);
+    };
+    std::vector<const std::vector<fs::path>*> lists = {&s.programs, &s.include_dirs, &s.runtime_files};
+    for (const auto* list : lists) {
+        for (const auto& p : *list) {
+            if (!ok(p)) return false;
+        }
+    }
+    for (const auto& p : {s.cc, s.cxx, s.ar}) {
+        if (!ok(p)) return false;
+    }
+    if (s.sysroot && !ok(*s.sysroot)) return false;
+    if (!s.scan_deps.empty() && !ok(s.scan_deps)) return false;
+    // The directories it searches: a file that appears in one outside the
+    // store could change what discovery finds. They needn't exist.
+    for (const auto* list : {&s.program_dirs, &s.library_dirs}) {
+        for (const auto& p : *list) {
+            if (!inStore(p)) return false;
+        }
+    }
+    return true;
+}
+
+std::optional<std::string> ToolchainSpecKey(const std::string& kind, const fs::path& cxx_driver, const EnvOverlay* env, const fs::path& cc_driver) {
+    std::string stamp = ProgramStamp();
+    if (stamp.empty()) return std::nullopt;
+    // A driver given by a path is used as given: it must be in the store.
+    for (const auto& d : {cxx_driver, cc_driver}) {
+        std::error_code ec;
+        if (d.has_parent_path() && !inStore(fs::absolute(d, ec))) return std::nullopt;
+    }
+    std::map<std::string, std::string> vars;  // the variables the drivers run with, of those that count
+    for (char** e = environ; e && *e; ++e) {
+        std::string_view kv = *e;
+        auto eq = kv.find('=');
+        if (eq == std::string_view::npos || !driverVariable(kv.substr(0, eq))) continue;
+        vars[std::string(kv.substr(0, eq))] = std::string(kv.substr(eq + 1));
+    }
+    std::string key = std::format("{}\n{}\n{}\n{}\n", stamp, kind, cxx_driver.string(), cc_driver.string());
+    if (env) {
+        for (const auto& [k, v] : *env) vars.erase(k);
+        // As given, in order: the drivers run with exactly these.
+        key += "env\n";
+        for (const auto& [k, v] : *env) key += k + "=" + v + '\0';
+    }
+    key += "process\n";
+    for (const auto& [k, v] : vars) key += k + "=" + v + '\0';
+    // The PATH programs are found on: every directory of it in the store,
+    // so that no program found, or not found, there can change.
+    std::string path;
+    bool given = false;
+    if (env) {
+        for (const auto& [k, v] : *env) {
+            if (k == "PATH") path = v, given = true;
+        }
+    }
+    if (!given) {
+        const char* p = std::getenv("PATH");
+        path = p ? p : "";
+    }
+    for (std::size_t k = 0; k <= path.size();) {
+        std::size_t colon = path.find(':', k);
+        if (colon == std::string::npos) colon = path.size();
+        if (colon > k && !inStore(path.substr(k, colon - k))) return std::nullopt;
+        k = colon + 1;
+    }
+    return key;
+}
+
+std::variant<ToolchainSpec, std::string> CachedToolchainSpec(const fs::path& dir, const std::string& key,
+                                                             const std::function<std::variant<ToolchainSpec, std::string>()>& discover) {
+    fs::path file = dir / "toolchain-specs" / Hex(HashBytes(key));
+    if (std::ifstream f(file, std::ios::binary); f) {
+        std::string text((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+        if (auto s = decodeSpec(key, text); s && StoreOnlyToolchainSpec(*s)) return *s;
+    }
+    auto found = discover();
+    if (auto* s = std::get_if<ToolchainSpec>(&found); s && StoreOnlyToolchainSpec(*s)) WriteCacheFile(file, encodeSpec(key, *s));
+    return found;
+}
+
+std::variant<ToolchainSpec, std::string> CachedDiscoverGnuToolchain(const std::string& kind, const fs::path& cxx_driver, const EnvOverlay* env,
+                                                                    const fs::path& cc_driver, const fs::path& dir) {
+    auto discover = [&] { return DiscoverGnuToolchain(kind, cxx_driver, env, cc_driver); };
+    auto key = dir.empty() ? std::nullopt : ToolchainSpecKey(kind, cxx_driver, env, cc_driver);
+    if (!key) return discover();
+    return CachedToolchainSpec(dir, *key, discover);
 }
 
 Digest Fingerprint(const JobInfluences& j) {

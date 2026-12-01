@@ -7,8 +7,10 @@
 #include "ident/index.hpp"
 
 #include <filesystem>
+#include <functional>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <variant>
 #include <vector>
 
@@ -73,6 +75,48 @@ using EnvOverlay = std::vector<std::pair<std::string, std::string>>;
 // the one beside the C++ driver.
 std::variant<ToolchainSpec, std::string> DiscoverGnuToolchain(const std::string& kind, const std::filesystem::path& cxx_driver,
                                                               const EnvOverlay* env = nullptr, const std::filesystem::path& cc_driver = {});
+
+// ---- What toolchain discovery finds, kept per machine (IDENT-001, CXX-005)
+
+// The running program, by its path, size and modification time: a cache
+// entry of what this program computed is used only by the same build of
+// it. Empty where it can't be known, and nothing is then cached.
+std::string ProgramStamp();
+
+// Writes file: to a file of its own, then renamed over it, so that a
+// reader never sees half of one. False if it couldn't; a cache that isn't
+// written is only computed again.
+bool WriteCacheFile(const std::filesystem::path& file, std::string_view content);
+
+// Whether every file and directory a spec names lies in /nix/store and
+// still exists: store paths are immutable, so such a spec stays what
+// discovery finds while they exist.
+bool StoreOnlyToolchainSpec(const ToolchainSpec& spec);
+
+// What DiscoverGnuToolchain's result depends on, as a cache key: this
+// program (ProgramStamp), the kind, the drivers as given, env, and the
+// variables of this process's environment that a driver, its wrapper or
+// the linker reads (PATH, LANG, CPATH, LIBRARY_PATH, and those starting
+// with NIX_, GCC_, LC_, LD_, ...) that env doesn't set. Nothing when the
+// result may depend on files outside /nix/store: a driver given by a path
+// outside it, or a directory of the PATH it searches outside it.
+std::optional<std::string> ToolchainSpecKey(const std::string& kind, const std::filesystem::path& cxx_driver, const EnvOverlay* env,
+                                            const std::filesystem::path& cc_driver);
+
+// The spec kept in dir for key, if it is there, intact and
+// StoreOnlyToolchainSpec; or else discover's, kept for key if it is
+// StoreOnlyToolchainSpec. An entry that can't be read or parsed counts as
+// missing, and is replaced.
+std::variant<ToolchainSpec, std::string> CachedToolchainSpec(const std::filesystem::path& dir, const std::string& key,
+                                                             const std::function<std::variant<ToolchainSpec, std::string>()>& discover);
+
+// DiscoverGnuToolchain, kept in dir (the local cache directory) for a
+// toolchain whose files all lie in /nix/store, such as a Nix shell's
+// (ToolchainSpecKey, CachedToolchainSpec); discovered every time for any
+// other.
+std::variant<ToolchainSpec, std::string> CachedDiscoverGnuToolchain(const std::string& kind, const std::filesystem::path& cxx_driver,
+                                                                    const EnvOverlay* env, const std::filesystem::path& cc_driver,
+                                                                    const std::filesystem::path& dir);
 
 // One argument of a command: text, a placeholder (stays symbolic), a
 // workspace path, or a file another job generates.

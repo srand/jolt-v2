@@ -220,6 +220,71 @@ TEST_F(NixShellTest, DIST005_S17_ANixShellThatCantBeBuiltFailsTheBuildBeforeItSt
     EXPECT_FALSE(fs::exists(ws / ".jolt/out/linux-amd64-gcc/t"));
 }
 
+TEST_F(NixShellTest, DIST005_AFailingNixShellHidesWhatTheRecipesDiscoveryFound) {
+    // The shell is discovered while the recipes are, but its error is the
+    // only one, as if the build had stopped before discovering them: not
+    // the syntax error of a recipe, nor a job's line at the verbose level.
+    write("shell.nix", "fail undefined variable 'nonexistent-package' at shell.nix:1:40\n");
+    workspace("  nix { shell = \"shell.nix\" }\n");
+    write("build/rules/test.rules", whichRules);
+    write("t/jolt.build", "task t {\n  use rule.which\n}\n");
+    write("broken/jolt.build", "task broken {\n");
+    printed.clear();
+    SessionOptions o;
+    o.cwd = ws;
+    o.requests = {"t"};
+    o.cache_dir = base / "cache";
+    o.run_jobs = true;
+    o.verbosity = 2;
+    o.print = [this](const std::string& s) { printed += s; };
+    o.environment = client("", fake.string() + ":" + processPath());
+    auto r = RunSession(o);
+    EXPECT_EQ(r.exit_code, 2) << errors(r) << printed;
+    ASSERT_EQ(r.errors.size(), 1u) << errors(r);
+    EXPECT_NE(r.errors[0].find("nix-shell exited with status 1"), std::string::npos) << errors(r);
+    EXPECT_EQ(printed, "");
+    // Nor a log: the build never started.
+    EXPECT_FALSE(fs::exists(ws / ".jolt/log"));
+}
+
+TEST_F(NixShellTest, DIST005_TheRecipesDiscoveryIsShownAndLoggedAfterTheNixShell) {
+    jtprog(base / "shell/bin", "shell");
+    write("shell.nix", "PATH=" + (base / "shell/bin").string() + ":" + processPath() + "\n");
+    workspace("  nix { shell = \"shell.nix\" }\n");
+    write("build/rules/test.rules", whichRules);
+    write("t/jolt.build", "task t {\n  use rule.which\n}\n");
+    printed.clear();
+    SessionOptions o;
+    o.cwd = ws;
+    o.requests = {"t"};
+    o.cache_dir = base / "cache";
+    o.run_jobs = true;
+    o.verbosity = 1;
+    o.print = [this](const std::string& s) { printed += s; };
+    o.environment = client("", fake.string() + ":" + processPath());
+    auto r = RunSession(o);
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    // The discovery's and the parses' lines are printed, and are in
+    // jolt.log, in the same order, as every other line.
+    EXPECT_NE(printed.find("succeeded parse t/jolt.build"), std::string::npos) << printed;
+    EXPECT_NE(printed.find("succeeded discover"), std::string::npos) << printed;
+    std::string latest = readFile(ws / ".jolt/log/latest");
+    while (!latest.empty() && latest.back() == '\n') latest.pop_back();
+    std::string log = readFile(ws / ".jolt/log" / latest / "jolt.log");
+    // The verbose level's lines up to the request's; jolt.log also has the
+    // debug level's.
+    auto upToRequest = [](const std::string& text) {
+        std::string out;
+        std::istringstream in(text.substr(0, text.find("succeeded request t")));
+        for (std::string line; std::getline(in, line);) {
+            if (line.starts_with("succeeded ")) out += line + "\n";
+        }
+        return out;
+    };
+    EXPECT_NE(upToRequest(printed).find("succeeded parse t/jolt.build"), std::string::npos) << printed;
+    EXPECT_EQ(upToRequest(log), upToRequest(printed)) << "printed:\n" << printed << "\nlogged:\n" << log;
+}
+
 TEST_F(NixShellTest, DIST005_AMissingShellFileFailsTheBuildBeforeItStarts) {
     workspace("  nix { shell = \"nix/shell.nix\" }\n");
     write("build/rules/test.rules", whichRules);

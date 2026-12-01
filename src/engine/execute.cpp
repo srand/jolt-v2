@@ -165,9 +165,9 @@ std::variant<Executor::Toolchain, std::string> Executor::discoverToolchain(const
             if (nix_ && nixVariables_) {
                 auto exe = findProgram(drivers[k]);
                 if (!exe) found = std::format("{}: the compiler isn't found", drivers[k]);
-                else found = ident::DiscoverGnuToolchain(kind, fs::absolute(*exe).lexically_normal(), &nix_->variables, cc);
+                else found = ident::CachedDiscoverGnuToolchain(kind, fs::absolute(*exe).lexically_normal(), &nix_->variables, cc, cache_.Dir());
             } else {
-                found = ident::DiscoverGnuToolchain(kind, drivers[k], nullptr, cc);
+                found = ident::CachedDiscoverGnuToolchain(kind, drivers[k], nullptr, cc, cache_.Dir());
             }
             if (auto* s = std::get_if<ident::ToolchainSpec>(&found); s && !dsl::ToolchainVersionMatches(named->version, s->version)) {
                 if (!other) other = std::format("{} is version {}", s->cxx.string(), s->version);
@@ -191,7 +191,8 @@ std::variant<Executor::Toolchain, std::string> Executor::discoverToolchain(const
             std::variant<ident::Digest, std::string> id;
             if (ident::InNixStore(t.spec.cxx)) {
                 // A Nix toolchain: its store paths and variables (CXX-005).
-                auto nix = nix_ && nixVariables_ ? ident::DiscoverNixToolchain(t.spec, nix_->variables) : ident::DiscoverNixToolchain(t.spec);
+                auto nix = nix_ && nixVariables_ ? ident::DiscoverNixToolchain(t.spec, nix_->variables, cache_.Dir())
+                                                 : ident::DiscoverNixToolchain(t.spec, cache_.Dir());
                 if (auto* e = std::get_if<std::string>(&nix)) {
                     id = *e;
                 } else {

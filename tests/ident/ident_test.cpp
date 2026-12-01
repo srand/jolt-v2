@@ -4,8 +4,12 @@
 
 #include <gtest/gtest.h>
 
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <functional>
+#include <iterator>
+#include <optional>
 
 using namespace jolt::ident;
 namespace fs = std::filesystem;
@@ -284,4 +288,218 @@ TEST(IDENT001, RealToolchainIsDiscovered) {
     EXPECT_FALSE(s.include_dirs.empty());
     auto id = ToolchainIdentity(s);
     ASSERT_TRUE(std::holds_alternative<Digest>(id)) << std::get<std::string>(id);
+}
+
+// ---- IDENT-001, CXX-005: what discovery finds of a toolchain in /nix/store is kept
+
+namespace {
+
+// A file and a directory of a store path of this machine, if it has one.
+std::optional<std::pair<fs::path, fs::path>> storeFiles() {
+    std::error_code ec;
+    for (fs::directory_iterator it("/nix/store", ec), end; !ec && it != end; it.increment(ec)) {
+        fs::path bin = it->path() / "bin";
+        if (!fs::is_directory(bin, ec)) continue;
+        for (fs::directory_iterator f(bin, ec), fend; !ec && f != fend; f.increment(ec)) {
+            if (f->is_regular_file(ec)) return std::pair{f->path(), it->path()};
+        }
+        ec.clear();
+    }
+    return std::nullopt;
+}
+
+ToolchainSpec storeSpec(const fs::path& file, const fs::path& dir) {
+    ToolchainSpec s;
+    s.kind = "gcc";
+    s.version = "16.2.0";
+    s.programs = {file};
+    s.include_dirs = {dir};
+    s.runtime_files = {file};
+    s.cc = s.cxx = s.ar = file;
+    s.program_dirs = {dir / "libexec"};
+    s.library_dirs = {dir / "lib"};
+    s.target = "x86_64-unknown-linux-gnu";
+    return s;
+}
+
+struct CountedDiscovery {
+    int calls = 0;
+    ToolchainSpec spec;
+    std::function<std::variant<ToolchainSpec, std::string>()> fn() {
+        return [this]() -> std::variant<ToolchainSpec, std::string> {
+            ++calls;
+            return spec;
+        };
+    }
+};
+
+bool sameSpec(const ToolchainSpec& a, const ToolchainSpec& b) {
+    return a.kind == b.kind && a.version == b.version && a.programs == b.programs && a.include_dirs == b.include_dirs && a.sysroot == b.sysroot &&
+           a.runtime_files == b.runtime_files && a.cc == b.cc && a.cxx == b.cxx && a.ar == b.ar && a.program_dirs == b.program_dirs &&
+           a.library_dirs == b.library_dirs && a.target == b.target && a.scan_deps == b.scan_deps;
+}
+
+std::size_t filesIn(const fs::path& dir) {
+    std::size_t n = 0;
+    std::error_code ec;
+    for (fs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) ++n;
+    return n;
+}
+
+}  // namespace
+
+TEST_F(FingerprintTest, IDENT001_AStoreToolchainsSpecIsKeptAndReused) {
+    auto files = storeFiles();
+    if (!files) GTEST_SKIP() << "no /nix/store on this machine";
+    CountedDiscovery d;
+    d.spec = storeSpec(files->first, files->second);
+    // A key as ToolchainSpecKey makes them: variables, each ended by a NUL.
+    const std::string key = std::string("stamp\ngcc\ng++\n\nenv\nPATH=/nix/store/x\0NIX_LDFLAGS=-L/nix/store/y\0", 64);
+    ASSERT_NE(key.find('\0'), std::string::npos);
+    auto first = CachedToolchainSpec(dir, key, d.fn());
+    ASSERT_TRUE(std::holds_alternative<ToolchainSpec>(first)) << std::get<std::string>(first);
+    EXPECT_EQ(d.calls, 1);
+    EXPECT_EQ(filesIn(dir / "toolchain-specs"), 1u);
+    for (int k = 0; k < 2; ++k) {
+        auto again = CachedToolchainSpec(dir, key, d.fn());
+        ASSERT_TRUE(std::holds_alternative<ToolchainSpec>(again));
+        EXPECT_TRUE(sameSpec(std::get<ToolchainSpec>(again), d.spec));
+    }
+    EXPECT_EQ(d.calls, 1) << "read from the local cache, without running the driver";
+    // With a sysroot and a dependency scanner too.
+    CountedDiscovery full;
+    full.spec = d.spec;
+    full.spec.sysroot = files->second;
+    full.spec.scan_deps = files->first;
+    (void)CachedToolchainSpec(dir, "full", full.fn());
+    auto kept = CachedToolchainSpec(dir, "full", full.fn());
+    ASSERT_TRUE(std::holds_alternative<ToolchainSpec>(kept));
+    EXPECT_TRUE(sameSpec(std::get<ToolchainSpec>(kept), full.spec));
+    EXPECT_EQ(full.calls, 1);
+}
+
+TEST_F(FingerprintTest, IDENT001_AnotherKeyIsAnotherToolchainSpec) {
+    auto files = storeFiles();
+    if (!files) GTEST_SKIP() << "no /nix/store on this machine";
+    CountedDiscovery d;
+    d.spec = storeSpec(files->first, files->second);
+    (void)CachedToolchainSpec(dir, "a", d.fn());
+    (void)CachedToolchainSpec(dir, "b", d.fn());
+    EXPECT_EQ(d.calls, 2);
+    (void)CachedToolchainSpec(dir, "a", d.fn());
+    (void)CachedToolchainSpec(dir, "b", d.fn());
+    EXPECT_EQ(d.calls, 2);
+}
+
+TEST_F(FingerprintTest, IDENT001_ADamagedToolchainSpecEntryIsDiscoveredAgain) {
+    auto files = storeFiles();
+    if (!files) GTEST_SKIP() << "no /nix/store on this machine";
+    CountedDiscovery d;
+    d.spec = storeSpec(files->first, files->second);
+    (void)CachedToolchainSpec(dir, "key", d.fn());
+    std::vector<fs::path> entries;
+    for (const auto& f : fs::directory_iterator(dir / "toolchain-specs")) entries.push_back(f.path());
+    ASSERT_EQ(entries.size(), 1u);
+    std::string kept;
+    {
+        std::ifstream f(entries[0], std::ios::binary);
+        kept.assign(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
+    }
+    std::string unknownTag = kept;
+    unknownTag.replace(unknownTag.find("version"), 7, "versiom");
+    for (const std::string& damaged : {std::string("garbage"), kept.substr(0, kept.size() - 3), unknownTag, std::string()}) {
+        std::ofstream(entries[0], std::ios::binary | std::ios::trunc) << damaged;
+        int before = d.calls;
+        auto got = CachedToolchainSpec(dir, "key", d.fn());
+        ASSERT_TRUE(std::holds_alternative<ToolchainSpec>(got));
+        EXPECT_TRUE(sameSpec(std::get<ToolchainSpec>(got), d.spec));
+        EXPECT_EQ(d.calls, before + 1);
+        (void)CachedToolchainSpec(dir, "key", d.fn());
+        EXPECT_EQ(d.calls, before + 1) << "replaced";
+    }
+    // An entry of another key, in its place, isn't used either.
+    CountedDiscovery other;
+    other.spec = d.spec;
+    other.spec.version = "15.1.0";
+    (void)CachedToolchainSpec(dir, "other", other.fn());
+    fs::path otherFile;
+    for (const auto& f : fs::directory_iterator(dir / "toolchain-specs")) {
+        if (f.path() != entries[0]) otherFile = f.path();
+    }
+    fs::copy_file(otherFile, entries[0], fs::copy_options::overwrite_existing);
+    auto got = CachedToolchainSpec(dir, "key", d.fn());
+    EXPECT_EQ(std::get<ToolchainSpec>(got).version, "16.2.0");
+    // No temporary files are left beside them.
+    EXPECT_EQ(filesIn(dir / "toolchain-specs"), 2u);
+}
+
+TEST_F(FingerprintTest, IDENT001_AToolchainWithFilesOutsideTheStoreIsntKept) {
+    write(dir, "usr/bin/g++", "driver");
+    write(dir, "usr/include/stdio.h", "header");
+    CountedDiscovery d;
+    d.spec = ToolchainSpec{"gcc", "14.2.0", {dir / "usr/bin/g++"}, {dir / "usr/include"}, std::nullopt, {}, dir / "usr/bin/g++",
+                           dir / "usr/bin/g++", dir / "usr/bin/g++"};
+    EXPECT_FALSE(StoreOnlyToolchainSpec(d.spec));
+    (void)CachedToolchainSpec(dir / "cache", "key", d.fn());
+    (void)CachedToolchainSpec(dir / "cache", "key", d.fn());
+    EXPECT_EQ(d.calls, 2) << "discovered every time";
+    EXPECT_EQ(filesIn(dir / "cache" / "toolchain-specs"), 0u);
+    // A store toolchain that searches a directory outside the store isn't
+    // kept either: a file that appears there could change what it finds.
+    auto files = storeFiles();
+    if (!files) return;
+    ToolchainSpec s = storeSpec(files->first, files->second);
+    EXPECT_TRUE(StoreOnlyToolchainSpec(s));
+    s.library_dirs.push_back("/usr/lib");
+    EXPECT_FALSE(StoreOnlyToolchainSpec(s));
+    // Nor one whose store files no longer exist.
+    s = storeSpec(files->first, files->second);
+    s.runtime_files.push_back(files->second / "no-such-file-jolt-test");
+    EXPECT_FALSE(StoreOnlyToolchainSpec(s));
+}
+
+TEST(IDENT001, TheToolchainSpecsKeyCoversWhatDiscoveryDependsOn) {
+    if (ProgramStamp().empty()) GTEST_SKIP() << "this program's own file isn't known here";
+    const std::string store = "/nix/store/0aaaabcdefghijklmnopqrstuvwxyz12-gcc-wrapper-16.2.0";
+    EnvOverlay env = {{"PATH", store + "/bin:/nix/store/1bbbbcdefghijklmnopqrstuvwxyz12-binutils/bin"}, {"NIX_CFLAGS_COMPILE", "-O2"}};
+    auto key = ToolchainSpecKey("gcc", store + "/bin/g++", &env, {});
+    ASSERT_TRUE(key);
+    EXPECT_EQ(ToolchainSpecKey("gcc", store + "/bin/g++", &env, {}), key);
+    // Each of these is another key.
+    EnvOverlay changed = env;
+    changed[1].second = "-O3";
+    std::vector<std::optional<std::string>> others = {
+        ToolchainSpecKey("clang", store + "/bin/g++", &env, {}),
+        ToolchainSpecKey("gcc", store + "/bin/c++", &env, {}),
+        ToolchainSpecKey("gcc", store + "/bin/g++", &env, store + "/bin/gcc"),
+        ToolchainSpecKey("gcc", store + "/bin/g++", &changed, {}),
+    };
+    for (const auto& o : others) {
+        ASSERT_TRUE(o);
+        EXPECT_NE(*o, *key);
+    }
+    // A variable of this process that the driver reads, unless env sets it.
+    ::setenv("CPLUS_INCLUDE_PATH", "/opt/include", 1);
+    auto withVar = ToolchainSpecKey("gcc", store + "/bin/g++", &env, {});
+    EnvOverlay setsIt = env;
+    setsIt.emplace_back("CPLUS_INCLUDE_PATH", "/opt/other");
+    auto overridden = ToolchainSpecKey("gcc", store + "/bin/g++", &setsIt, {});
+    ::unsetenv("CPLUS_INCLUDE_PATH");
+    ASSERT_TRUE(withVar);
+    EXPECT_NE(*withVar, *key);
+    ASSERT_TRUE(overridden);
+    EXPECT_EQ(overridden, ToolchainSpecKey("gcc", store + "/bin/g++", &setsIt, {}));
+    // One it doesn't read isn't part of it.
+    ::setenv("JOLT_TEST_UNRELATED", "1", 1);
+    EXPECT_EQ(ToolchainSpecKey("gcc", store + "/bin/g++", &env, {}), key);
+    ::unsetenv("JOLT_TEST_UNRELATED");
+    // Nothing is kept when discovery may find files outside the store: a
+    // PATH directory outside it, or a driver given by a path outside it.
+    EnvOverlay outside = env;
+    outside[0].second += ":/usr/bin";
+    EXPECT_FALSE(ToolchainSpecKey("gcc", store + "/bin/g++", &outside, {}));
+    EXPECT_FALSE(ToolchainSpecKey("gcc", "/usr/bin/g++", &env, {}));
+    EXPECT_FALSE(ToolchainSpecKey("gcc", store + "/bin/g++", &env, "/usr/bin/gcc"));
+    // A driver by its name is found on the store PATH.
+    EXPECT_TRUE(ToolchainSpecKey("gcc", "g++", &env, {}));
 }

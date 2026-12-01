@@ -9,6 +9,9 @@
 #include <filesystem>
 #include <format>
 #include <fstream>
+#include <functional>
+#include <iterator>
+#include <set>
 
 #include <unistd.h>
 
@@ -413,4 +416,164 @@ TEST(DIST005, TheNixProgramsRunWithTheClientsEnvironmentInTheWorkspaceRoot) {
     // Its PATH is the client's, without the fake programs' directory.
     EXPECT_EQ(e.Variable("PATH"), "");
     for (const auto& [k, v] : e.variables) EXPECT_FALSE(k == "HOME" || k == "TERM" || k == "USER") << k;
+}
+
+// ---- DIST-005, IDENT-001: a store closure is kept per machine, under its roots
+
+namespace {
+
+// A closure query that counts its calls.
+struct CountedQuery {
+    int calls = 0;
+    StoreClosure closure;
+    std::function<std::variant<StoreClosure, std::string>()> fn() {
+        return [this]() -> std::variant<StoreClosure, std::string> {
+            ++calls;
+            return closure;
+        };
+    }
+};
+
+const std::string glibcPath = "/nix/store/0aaaabcdefghijklmnopqrstuvwxyz12-glibc-2.40";
+const std::set<std::string> someRoots = {cmakePath, glibcPath};
+
+StoreClosure someClosure() { return StoreClosure{{glibcPath, cmakePath}, {1000, 2000}}; }
+
+std::vector<fs::path> filesIn(const fs::path& dir) {
+    std::vector<fs::path> out;
+    std::error_code ec;
+    for (fs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) out.push_back(it->path());
+    return out;
+}
+
+}  // namespace
+
+TEST(DIST005, TheClosureOfTheSameRootsIsKeptAndReused) {
+    TempDir dir("dist005-closure-hit");
+    CountedQuery q;
+    q.closure = someClosure();
+    auto first = CachedStoreClosure(dir.path, someRoots, true, q.fn());
+    ASSERT_TRUE(std::holds_alternative<StoreClosure>(first)) << std::get<std::string>(first);
+    EXPECT_EQ(std::get<StoreClosure>(first), someClosure());
+    EXPECT_EQ(q.calls, 1);
+    ASSERT_EQ(filesIn(dir.path / "nix-closures").size(), 1u);
+    // Again: read from the local cache, without asking nix-store.
+    for (int k = 0; k < 2; ++k) {
+        auto again = CachedStoreClosure(dir.path, someRoots, true, q.fn());
+        ASSERT_TRUE(std::holds_alternative<StoreClosure>(again));
+        EXPECT_EQ(std::get<StoreClosure>(again), someClosure());
+    }
+    EXPECT_EQ(q.calls, 1);
+    // A closure without sizes, as a Nix toolchain asks for one.
+    CountedQuery paths;
+    paths.closure = StoreClosure{someClosure().paths, {}};
+    for (int k = 0; k < 2; ++k) {
+        auto got = CachedStoreClosure(dir.path, someRoots, false, paths.fn());
+        ASSERT_TRUE(std::holds_alternative<StoreClosure>(got));
+        EXPECT_EQ(std::get<StoreClosure>(got), paths.closure);
+    }
+    EXPECT_EQ(paths.calls, 1);
+}
+
+TEST(DIST005, OtherRootsOrSizesAreAnotherClosure) {
+    TempDir dir("dist005-closure-miss");
+    CountedQuery q;
+    q.closure = someClosure();
+    (void)CachedStoreClosure(dir.path, someRoots, true, q.fn());
+    // Another root, as when a store path a variable names appears or goes.
+    auto more = someRoots;
+    more.insert("/nix/store/1bbbbcdefghijklmnopqrstuvwxyz12-ninja-1.12");
+    (void)CachedStoreClosure(dir.path, more, true, q.fn());
+    EXPECT_EQ(q.calls, 2);
+    std::set<std::string> fewer = {cmakePath};
+    (void)CachedStoreClosure(dir.path, fewer, true, q.fn());
+    EXPECT_EQ(q.calls, 3);
+    // The same roots without sizes: another entry, not the one with them.
+    CountedQuery paths;
+    paths.closure = StoreClosure{someClosure().paths, {}};
+    (void)CachedStoreClosure(dir.path, someRoots, false, paths.fn());
+    EXPECT_EQ(paths.calls, 1);
+    // Each is kept.
+    (void)CachedStoreClosure(dir.path, more, true, q.fn());
+    (void)CachedStoreClosure(dir.path, fewer, true, q.fn());
+    EXPECT_EQ(q.calls, 3);
+}
+
+TEST(DIST005, ADamagedClosureEntryIsAskedForAgainAndReplaced) {
+    TempDir dir("dist005-closure-corrupt");
+    CountedQuery q;
+    q.closure = someClosure();
+    (void)CachedStoreClosure(dir.path, someRoots, true, q.fn());
+    auto files = filesIn(dir.path / "nix-closures");
+    ASSERT_EQ(files.size(), 1u);
+    std::string kept;
+    {
+        std::ifstream f(files[0], std::ios::binary);
+        kept.assign(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
+    }
+    // Garbage, an entry cut short, a size that isn't a number, an empty file.
+    std::string badSize = kept;
+    ASSERT_NE(badSize.find(" 1000\n"), std::string::npos) << kept;
+    badSize.replace(badSize.find(" 1000\n"), 6, " 1x00\n");
+    for (const std::string& damaged : {std::string("garbage"), kept.substr(0, kept.size() - 5), badSize, std::string()}) {
+        std::ofstream(files[0], std::ios::binary | std::ios::trunc) << damaged;
+        int before = q.calls;
+        auto got = CachedStoreClosure(dir.path, someRoots, true, q.fn());
+        ASSERT_TRUE(std::holds_alternative<StoreClosure>(got));
+        EXPECT_EQ(std::get<StoreClosure>(got), someClosure());
+        EXPECT_EQ(q.calls, before + 1) << "asked for again after " << damaged.size() << " bytes";
+        // Replaced: the next one is read from it.
+        (void)CachedStoreClosure(dir.path, someRoots, true, q.fn());
+        EXPECT_EQ(q.calls, before + 1);
+    }
+    // No temporary files are left beside it.
+    EXPECT_EQ(filesIn(dir.path / "nix-closures").size(), 1u);
+}
+
+TEST(DIST005, AFailedClosureQueryIsntKept) {
+    TempDir dir("dist005-closure-error");
+    int calls = 0;
+    auto failing = [&]() -> std::variant<StoreClosure, std::string> {
+        ++calls;
+        return std::string("the build's Nix environment needs nix-store --query --requisites, which exited with status 1: error");
+    };
+    for (int k = 0; k < 2; ++k) {
+        auto got = CachedStoreClosure(dir.path, someRoots, true, failing);
+        ASSERT_TRUE(std::holds_alternative<std::string>(got));
+        EXPECT_TRUE(has(std::get<std::string>(got), "exited with status 1")) << std::get<std::string>(got);
+    }
+    EXPECT_EQ(calls, 2);
+    EXPECT_TRUE(filesIn(dir.path / "nix-closures").empty());
+    // Without a local cache directory nothing is kept either.
+    CountedQuery q;
+    q.closure = someClosure();
+    (void)CachedStoreClosure(fs::path(), someRoots, true, q.fn());
+    (void)CachedStoreClosure(fs::path(), someRoots, true, q.fn());
+    EXPECT_EQ(q.calls, 2);
+}
+
+TEST(DIST005, AnEnvironmentsClosureIsKeptInTheLocalCache) {
+    // The machine's nix-store, with a store path of this machine.
+    std::error_code ec;
+    const char* path = std::getenv("PATH");
+    auto sh = FindOnPath("sh", path ? path : "");
+    if (!sh || !fs::canonical(*sh, ec).string().starts_with("/nix/store/")) GTEST_SKIP() << "sh isn't in a Nix store on this machine";
+    auto nixStore = FindOnPath("nix-store", path ? path : "");
+    if (!nixStore) GTEST_SKIP() << "nix-store isn't on PATH";
+    std::string real = fs::canonical(*sh, ec).string();
+    std::string top = real.substr(0, real.find('/', 11));
+    TempDir dir("dist005-closure-env");
+    // Variables of their own, so that this process hasn't computed it.
+    EnvVars vars = {{"PATH", top + "/bin"}, {"JOLT_TEST", dir.path.string()}};
+    auto first = NixEnvironmentOf(vars, {{"PATH", nixStore->parent_path().string()}}, "linux", "amd64", "the build's Nix environment", dir.path);
+    ASSERT_TRUE(std::holds_alternative<NixEnvironment>(first)) << std::get<std::string>(first);
+    ASSERT_EQ(filesIn(dir.path / "nix-closures").size(), 1u);
+    // Variables naming the same store path, with a nix-store that fails if
+    // it runs: the closure and its sizes come from the local cache.
+    EnvVars other = {{"PATH", top + "/bin"}, {"JOLT_TEST", dir.path.string() + "-2"}};
+    TempDir failing("dist005-closure-env-failing");
+    fs::create_symlink(jolt::testing::HelperProgram(), failing.path / "nix-store");
+    auto second = NixEnvironmentOf(other, {{"PATH", failing.path.string()}}, "linux", "amd64", "the build's Nix environment", dir.path);
+    ASSERT_TRUE(std::holds_alternative<NixEnvironment>(second)) << std::get<std::string>(second);
+    EXPECT_EQ(std::get<NixEnvironment>(second).closure, std::get<NixEnvironment>(first).closure);
 }

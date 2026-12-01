@@ -361,13 +361,24 @@ requirements:
       - kind: integration
         ref: tests/dist/worker_test.cpp#WorkerTest.DSL015
   - id: IDENT-001
+    # Rule 13, per machine: besides the identity's digest
+    # (CachedToolchainIdentity, by size and modification time), what
+    # discovery finds of a toolchain whose files all lie in /nix/store, such
+    # as a Nix shell's, is kept in the local cache (CachedDiscoverGnuToolchain,
+    # under the drivers, their environment and this jolt binary), as is the
+    # store closure of a Nix toolchain and of the build's Nix environment
+    # (CachedStoreClosure, under its roots; DIST-005). A toolchain outside
+    # the store is discovered every time.
     implementation:
       - third_party/blake3
       - src/ident/hash.hpp
       - src/ident/hash.cpp
       - src/ident/fingerprint.hpp
       - src/ident/fingerprint.cpp
+      - src/ident/nix.hpp
+      - src/ident/nix.cpp
       - src/ident/run.cpp
+      - src/engine/execute.cpp
     evidence:
       - kind: unit
         ref: tests/ident/ident_test.cpp#FingerprintTest
@@ -375,6 +386,18 @@ requirements:
         ref: tests/ident/ident_test.cpp#BLAKE3
       - kind: integration
         ref: tests/ident/ident_test.cpp#IDENT001.RealToolchainIsDiscovered
+      - kind: unit
+        ref: tests/ident/ident_test.cpp#FingerprintTest.IDENT001_AStoreToolchainsSpecIsKeptAndReused
+      - kind: unit
+        ref: tests/ident/ident_test.cpp#FingerprintTest.IDENT001_AnotherKeyIsAnotherToolchainSpec
+      - kind: unit
+        ref: tests/ident/ident_test.cpp#FingerprintTest.IDENT001_ADamagedToolchainSpecEntryIsDiscoveredAgain
+      - kind: unit
+        ref: tests/ident/ident_test.cpp#FingerprintTest.IDENT001_AToolchainWithFilesOutsideTheStoreIsntKept
+      - kind: unit
+        ref: tests/ident/ident_test.cpp#IDENT001.TheToolchainSpecsKeyCoversWhatDiscoveryDependsOn
+      - kind: unit
+        ref: tests/ident/nix_test.cpp#DIST005.TheClosureOfTheSameRootsIsKeptAndReused
   - id: CACHE-001
     implementation:
       - src/cache/local.hpp
@@ -1741,8 +1764,16 @@ requirements:
         ref: tests/dist/wire_test.cpp#WireDIST005
       - kind: unit
         ref: tests/ident/nix_test.cpp#DIST005
+      - kind: unit
+        ref: tests/ident/nix_test.cpp#DIST005.ADamagedClosureEntryIsAskedForAgainAndReplaced
+      - kind: integration
+        ref: tests/ident/nix_test.cpp#DIST005.AnEnvironmentsClosureIsKeptInTheLocalCache
       - kind: acceptance
         ref: tests/acceptance/nix_shell_test.cpp#NixShellTest.DIST005
+      - kind: acceptance
+        ref: tests/acceptance/nix_shell_test.cpp#NixShellTest.DIST005_AFailingNixShellHidesWhatTheRecipesDiscoveryFound
+      - kind: acceptance
+        ref: tests/acceptance/nix_shell_test.cpp#NixShellTest.DIST005_TheRecipesDiscoveryIsShownAndLoggedAfterTheNixShell
       - kind: integration
         ref: tests/acceptance/nix_shell_test.cpp#NixShellTest.DIST005_IntegrationARealNixShellIsDumpedKeptAndItsProgramsRun
   # DIST-006: dsl::EvaluateRequires (src/dsl/task.cpp) finds a task

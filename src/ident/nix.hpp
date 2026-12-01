@@ -7,8 +7,10 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -104,15 +106,36 @@ Digest NixEnvironmentIdentity(const NixEnvironment& e);
 // "was killed by signal 9", and so on (DIST-005).
 std::string ExitReason(int wait_status, std::string_view output);
 
+// A store closure: its store paths (/nix/store/<hash>-<name>), sorted, and
+// if asked for, each one's NAR size.
+struct StoreClosure {
+    std::vector<std::string> paths;
+    std::vector<std::uint64_t> sizes;  // one per path, or none
+    bool operator==(const StoreClosure&) const = default;
+};
+
+// The closure of roots, store paths that exist, with their NAR sizes if
+// sizes, kept in cache_dir (the local cache directory) under
+// nix-closures/: a store path never changes, nor do a valid store path's
+// references, so the closure of the same roots is the same while they
+// exist. query computes it when it isn't kept, and what it gives is kept
+// for this program (ProgramStamp); an entry that can't be read or parsed
+// counts as missing, and is replaced. Without a cache_dir, or roots, query
+// runs every time.
+std::variant<StoreClosure, std::string> CachedStoreClosure(const std::filesystem::path& cache_dir, const std::set<std::string>& roots, bool sizes,
+                                                           const std::function<std::variant<StoreClosure, std::string>()>& query);
+
 // A Nix environment of variables (NixShellVariables): its closure from
 // nix-store --query --requisites and each store path's NAR size from
 // nix-store --query --size, with the nix-store of the client's PATH
-// (client, its environment). Computed once per process for the same
+// (client, its environment), kept in cache_dir if given
+// (CachedStoreClosure). Computed once per process for the same
 // variables. An error names what (such as "the Nix shell \"shell.nix\""),
 // nix-store and the reason: not found on PATH, or its exit status and
 // first line of output (DIST-005).
 std::variant<NixEnvironment, std::string> NixEnvironmentOf(EnvVars variables, const EnvVars& client, const std::string& os,
-                                                           const std::string& arch, const std::string& what = "the build's Nix environment");
+                                                           const std::string& arch, const std::string& what = "the build's Nix environment",
+                                                           const std::filesystem::path& cache_dir = {});
 
 // Nix's base-32 encoding of a hash, as store paths and NAR hashes write it.
 std::string NixBase32(std::string_view bytes);
@@ -183,12 +206,13 @@ std::vector<std::pair<std::string, std::string>> NixVariables(const std::vector<
 std::vector<std::string> StorePathsIn(const std::string& text);
 
 // A Nix toolchain's variables and store paths, from the client's
-// environment, with nix-store --query --requisites; an error naming
-// nix-store if that fails.
-std::variant<NixToolchain, std::string> DiscoverNixToolchain(const ToolchainSpec& spec);
+// environment, with nix-store --query --requisites, kept in cache_dir if
+// given (CachedStoreClosure); an error naming nix-store if that fails.
+std::variant<NixToolchain, std::string> DiscoverNixToolchain(const ToolchainSpec& spec, const std::filesystem::path& cache_dir = {});
 // The same from the variables of env instead of this process's
 // environment: a build's Nix environment (CXX-005, DIST-005).
-std::variant<NixToolchain, std::string> DiscoverNixToolchain(const ToolchainSpec& spec, const EnvVars& env);
+std::variant<NixToolchain, std::string> DiscoverNixToolchain(const ToolchainSpec& spec, const EnvVars& env,
+                                                             const std::filesystem::path& cache_dir = {});
 
 // Its identity: kind, version, the names of its store paths and its
 // variables (CXX-005, IDENT-001).
