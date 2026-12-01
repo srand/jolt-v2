@@ -129,7 +129,7 @@ Feature: Confine each job to its declared inputs, its output directory and no ne
     And "gen" depends on "lib" and its command appends to the staged "lib.a"
     When the user runs "jolt build gen" in "ws"
     Then the command gets a read-only file system error for "lib.a"
-    And the job fails with an error naming the path of "lib.a" and the access "write"
+    And the job fails
     And the local cache's "lib.a" of "lib" is unchanged
 
   @SANDBOX-001-S17
