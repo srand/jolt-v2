@@ -4,6 +4,7 @@
 // fingerprint (IDENT-INV-001), and a worker names the influences that
 // differ from the client's (CACHE-INV-004).
 #include "dist/wire.hpp"
+#include "dist/worker_job.hpp"
 
 #include <gopp/proto.hpp>
 
@@ -481,4 +482,43 @@ TEST(WireDIST004, AHeartbeatOverTheLimitIsSplitBelowIt) {
     auto one = SplitHeartbeat(small);
     ASSERT_EQ(one.size(), 1u);
     EXPECT_EQ(one[0].Heartbeat->Added.size(), 1u);
+}
+
+// A plain job with candidates and a depfile reaches a worker through its
+// influences: the candidates as candidate headers, the depfile as the
+// pseudo-argument after its command (IDENT-002).
+TEST(WireIDENT002, AWorkerRebuildsAPlainJobsCandidatesAndDepfile) {
+    Description desc;
+    desc.name = "api@linux-amd64-gcc job gen/api.txt";
+    desc.is_compile = true;
+    desc.producers = {{"gen#0", d(0x01)}};
+    ident::JobInfluences& inf = desc.influences;
+    inf.kind = "job";
+    inf.target_os = "linux";
+    inf.target_arch = "amd64";
+    ident::FileId api;
+    api.path = "rules/api.proto";
+    api.content = d(0x02);
+    inf.inputs.push_back(api);
+    inf.candidate_headers = {"rules/proto/common.proto", "gen#0:gen/x.proto"};
+    inf.run = {ident::Arg{{ident::ArgPart::Kind::text, "sh", {}}}, ident::Arg{{ident::ArgPart::Kind::text, engine::DepfileMarker + "gen/deps.d", {}}}};
+    inf.outputs = {"gen/api.txt"};
+    auto prepared = PrepareJob(desc, "gcc");
+    ASSERT_TRUE(std::holds_alternative<std::unique_ptr<WorkerJob>>(prepared)) << std::get<std::string>(prepared);
+    const dsl::DeclaredJob& job = std::get<std::unique_ptr<WorkerJob>>(prepared)->job;
+    EXPECT_EQ(job.depfile, "gen/deps.d");
+    ASSERT_EQ(job.run.size(), 1u);
+    ASSERT_EQ(job.inputs.size(), 1u);
+    EXPECT_EQ(job.inputs[0].text, "rules/api.proto");
+    ASSERT_EQ(job.candidates.size(), 2u);
+    EXPECT_EQ(job.candidates[0].text, "rules/proto/common.proto");
+    EXPECT_TRUE(job.candidates[0].producer.empty());
+    EXPECT_EQ(job.candidates[1].producer, "gen#0");
+    EXPECT_EQ(job.candidates[1].text, "gen/x.proto");
+
+    // A candidate whose producer the description doesn't map fails.
+    inf.candidate_headers = {"other#3:gen/y.proto"};
+    auto failed = PrepareJob(desc, "gcc");
+    ASSERT_TRUE(std::holds_alternative<std::string>(failed));
+    EXPECT_NE(std::get<std::string>(failed).find("the candidate \"other#3:gen/y.proto\""), std::string::npos);
 }

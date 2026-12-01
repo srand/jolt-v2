@@ -94,6 +94,12 @@ struct DeclaredJob {
     std::vector<Value> inputs;    // paths: workspace files or outputs of other jobs
     std::vector<std::string> outputs;  // relative to the job's ${out}
     std::vector<Value> run;       // arguments, each a string with placeholders and paths
+    // A plain job's candidates and depfile (IDENT-002): files it may read,
+    // which count in its base fingerprint by path only, and the dependency
+    // file, relative to its ${out}, in which its command names those it
+    // read. A job has both or neither.
+    std::vector<Value> candidates;
+    std::string depfile;
     // A command of several commands, run one after the other (CMAKE-001):
     // each step's name and how many arguments of run are its. Empty for a
     // job of one command.

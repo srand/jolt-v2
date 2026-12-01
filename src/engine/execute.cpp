@@ -602,6 +602,67 @@ std::vector<std::string> DependencyFile(const fs::path& file) {
     return out;
 }
 
+std::variant<std::vector<std::string>, std::string> ParseDependencyFile(std::string_view text) {
+    // Logical lines, each "target...: prereq...", joined over a backslash
+    // at the end of a line; a backslash before a space escapes it.
+    std::vector<std::string> out;
+    std::vector<std::string> tokens;
+    std::string cur;
+    std::size_t line = 1, start = 1;
+    auto endToken = [&] {
+        if (!cur.empty()) tokens.push_back(cur);
+        cur.clear();
+    };
+    auto endLine = [&]() -> std::optional<std::string> {
+        endToken();
+        if (tokens.empty()) return std::nullopt;
+        // The first token that ends with a colon ends the targets.
+        std::size_t colon = tokens.size();
+        for (std::size_t k = 0; k < tokens.size(); ++k) {
+            if (tokens[k].ends_with(':')) {
+                colon = k;
+                break;
+            }
+        }
+        if (colon == tokens.size()) return std::format("line {}: \"{}\" has no \"target:\"", start, tokens.front());
+        if (colon == 0 && tokens[0] == ":") return std::format("line {}: the rule has no target before \":\"", start);
+        for (std::size_t k = colon + 1; k < tokens.size(); ++k) {
+            if (tokens[k].ends_with(':')) return std::format("line {}: \"{}\" after the rule's \":\"", start, tokens[k]);
+            out.push_back(tokens[k]);
+        }
+        tokens.clear();
+        return std::nullopt;
+    };
+    for (std::size_t k = 0; k < text.size(); ++k) {
+        char c = text[k];
+        if (c == '\\' && k + 1 < text.size() && (text[k + 1] == '\n' || text[k + 1] == '\r')) {
+            ++k;
+            if (text[k] == '\r' && k + 1 < text.size() && text[k + 1] == '\n') ++k;
+            ++line;
+            endToken();
+            continue;
+        }
+        if (c == '\\' && k + 1 < text.size() && text[k + 1] == ' ') {
+            cur += ' ';
+            ++k;
+            continue;
+        }
+        if (c == '\n') {
+            if (auto e = endLine()) return *e;
+            ++line;
+            start = line;
+            continue;
+        }
+        if (c == ' ' || c == '\t' || c == '\r') {
+            endToken();
+            continue;
+        }
+        cur += c;
+    }
+    if (auto e = endLine()) return *e;
+    return out;
+}
+
 RunResult Executor::runHttp(const RunRequest& req) {
     RunResult res;
     const dsl::DeclaredJob& job = *req.job;
@@ -1665,6 +1726,7 @@ std::unique_ptr<RelocatedRequest> Relocate(const RunRequest& in) {
     dsl::DeclaredJob& job = out->job;
     RunRequest& req = out->req;
     for (auto& v : job.inputs) relocate(v, ws);
+    for (auto& v : job.candidates) relocate(v, ws);
     for (auto& v : job.run) relocate(v, ws);
     for (auto& [name, lines] : job.files) {
         for (auto& v : lines) relocate(v, ws);
@@ -1782,7 +1844,10 @@ RunResult Executor::run(const RunRequest& req, const fs::path& root) {
     // include record that matches. A cmake.edge job with a depfile counts
     // as a compile, whose candidate headers are the files of srcdir and of
     // the configure job's artifact (CMAKE-002).
-    const bool compile = job.kind == "cxx.compile" || depfileEdge;
+    // So does a plain job that declares candidates and a depfile, whose
+    // candidates are its candidate headers (IDENT-002).
+    const bool depfileJob = job.kind == "job" && !job.depfile.empty();
+    const bool compile = job.kind == "cxx.compile" || depfileEdge || depfileJob;
     std::shared_ptr<const CandidateSet> edgeCandidates;
     if (depfileEdge) {
         if (!srcdir || !configured) {
@@ -1823,6 +1888,48 @@ RunResult Executor::run(const RunRequest& req, const fs::path& root) {
     };
     std::vector<Candidate> candidates;
     std::vector<fs::path> candidateFiles;  // workspace candidates, to mount
+    // A candidate header by its path (IDENT-002): false if the job's
+    // fingerprint can't be computed, with res saying why.
+    auto addCandidate = [&](const dsl::Value& in) -> bool {
+        const char* what = depfileJob ? "candidate" : "header";
+        Candidate c;
+        c.value = in;
+        if (in.producer.empty()) {
+            c.key = in.text;
+            auto h = index_.Hash(root / in.text);
+            if (!h) {
+                res.error = std::format("{}:{}:{}: the {} {} can't be read", job.file, job.pos.line, job.pos.col, what, in.text);
+                return false;
+            }
+            c.hash = *h;
+            candidateFiles.push_back(root / in.text);
+        } else {
+            c.key = in.producer + ":" + in.text;
+            auto a = cache_.Read(ident::Hex(req.producers.at(in.producer)));
+            bool found = false;
+            if (auto* art = std::get_if<cache::Artifact>(&a)) {
+                for (const auto& f : art->files) {
+                    if (f.path == in.text) {
+                        c.hash = cache::ContentDigest(f);
+                        found = true;
+                    }
+                }
+            }
+            if (!found && req.lookup_only) {
+                // Its producer hasn't run yet: the compile's fingerprint
+                // is known once it has run, after its producer (IDENT-002).
+                res.unknown = true;
+                return false;
+            }
+            if (!found) {
+                res.error = std::format("{}: the generated {} {} isn't in the local cache", req.name, what, in.text);
+                return false;
+            }
+        }
+        inf.candidate_headers.push_back(c.key);
+        candidates.push_back(std::move(c));
+        return true;
+    };
     for (std::size_t k = 0; k < job.inputs.size(); ++k) {
         const auto& in = job.inputs[k];
         if (edge && configured && in.producer == configured->producer) {
@@ -1845,42 +1952,7 @@ RunResult Executor::run(const RunRequest& req, const fs::path& root) {
             continue;
         }
         if (job.kind == "cxx.compile" && k > 0) {
-            Candidate c;
-            c.value = in;
-            if (in.producer.empty()) {
-                c.key = in.text;
-                auto h = index_.Hash(root / in.text);
-                if (!h) {
-                    res.error = std::format("{}:{}:{}: the header {} can't be read", job.file, job.pos.line, job.pos.col, in.text);
-                    return res;
-                }
-                c.hash = *h;
-                candidateFiles.push_back(root / in.text);
-            } else {
-                c.key = in.producer + ":" + in.text;
-                auto a = cache_.Read(ident::Hex(req.producers.at(in.producer)));
-                bool found = false;
-                if (auto* art = std::get_if<cache::Artifact>(&a)) {
-                    for (const auto& f : art->files) {
-                        if (f.path == in.text) {
-                            c.hash = cache::ContentDigest(f);
-                            found = true;
-                        }
-                    }
-                }
-                if (!found && req.lookup_only) {
-                    // Its producer hasn't run yet: the compile's fingerprint
-                    // is known once it has run, after its producer (IDENT-002).
-                    res.unknown = true;
-                    return res;
-                }
-                if (!found) {
-                    res.error = std::format("{}: the generated header {} isn't in the local cache", req.name, in.text);
-                    return res;
-                }
-            }
-            inf.candidate_headers.push_back(c.key);
-            candidates.push_back(std::move(c));
+            if (!addCandidate(in)) return res;
             continue;
         }
         if (in.producer.empty()) {
@@ -1892,6 +1964,11 @@ RunResult Executor::run(const RunRequest& req, const fs::path& root) {
             inf.inputs.push_back(std::get<ident::FileId>(id));
         } else {
             inf.generated.push_back(ident::GeneratedInput{req.producers.at(in.producer), in.text});
+        }
+    }
+    if (depfileJob) {
+        for (const auto& c : job.candidates) {
+            if (!addCandidate(c)) return res;
         }
     }
     std::map<std::string, Host> hosts;
@@ -2091,6 +2168,8 @@ RunResult Executor::run(const RunRequest& req, const fs::path& root) {
         inf.run.push_back(ident::Arg{{ident::ArgPart::Kind::text, std::format("\x01file {} {}", name, lines.size()), {}}});
         for (const auto& l : lines) inf.run.push_back(toArg(l));
     }
+    // A plain job's depfile, after them (IDENT-002).
+    if (depfileJob) inf.run.push_back(ident::Arg{{ident::ArgPart::Kind::text, DepfileMarker + job.depfile, {}}});
     inf.outputs = job.outputs;
     inf.caps = job.caps;  // SANDBOX-004
     inf.salt = req.salt;
@@ -2388,6 +2467,12 @@ RunResult Executor::run(const RunRequest& req, const fs::path& root) {
     };
     for (const auto& in : job.inputs) {
         if (auto e = stageDep(in.producer, in.text)) {
+            res.error = *e;
+            return res;
+        }
+    }
+    for (const auto& c : job.candidates) {
+        if (auto e = stageDep(c.producer, c.text)) {
             res.error = *e;
             return res;
         }
@@ -3024,24 +3109,72 @@ RunResult Executor::run(const RunRequest& req, const fs::path& root) {
     } else if (compile) {
         // The candidate headers it read, as its compiler reports them, give
         // its fingerprint and a new include record (IDENT-002).
+        // Where the job sees a file of its own or of another job's
+        // artifact.
+        auto realPath = [&](const dsl::Value& v) {
+            fs::path real;
+            if (auto it = req.staged.find(StagedKey(v.producer, v.text)); it != req.staged.end()) {
+                real = stage / "deps" / it->second;
+            } else if (v.producer.empty()) {
+                real = root / v.text;
+            } else {
+                real = stage / "deps" / ident::Hex(req.producers.at(v.producer)) / v.text;
+            }
+            return real.lexically_normal();
+        };
         std::map<std::string, const Candidate*> byPath;
         for (const auto& c : candidates) {
-            fs::path real;
-            if (auto it = req.staged.find(StagedKey(c.value.producer, c.value.text)); it != req.staged.end()) {
-                real = stage / "deps" / it->second;
-            } else if (c.value.producer.empty()) {
-                real = root / c.value.text;
-            } else {
-                real = stage / "deps" / ident::Hex(req.producers.at(c.value.producer)) / c.value.text;
-            }
-            byPath[real.lexically_normal().string()] = &c;
+            byPath[realPath(c.value).string()] = &c;
             // A workspace header staged by name is also at its workspace
             // path, where the compiler finds it beside a source that
             // includes it with quotes.
             if (c.value.producer.empty()) byPath.emplace((root / c.value.text).lexically_normal().string(), &c);
         }
+        std::vector<std::string> deps;
+        if (depfileJob) {
+            // A plain job's depfile names the candidates it read, and may
+            // name its declared inputs, which count by content already;
+            // anything else fails the job (IDENT-002).
+            fs::path depfile = stage / "out" / job.depfile;
+            auto text = fs::is_regular_file(depfile, ec) ? readWhole(depfile) : std::nullopt;
+            if (!text) {
+                res.error = std::format("{}: its depfile \"{}\" is missing after the command succeeded", req.name, job.depfile);
+                print_(report("failed", req.name, took, r.output));
+                return res;
+            }
+            auto parsed = ParseDependencyFile(*text);
+            if (auto* e = std::get_if<std::string>(&parsed)) {
+                res.error = std::format("{}: its depfile \"{}\" can't be parsed: {}", req.name, job.depfile, *e);
+                print_(report("failed", req.name, took, r.output));
+                return res;
+            }
+            deps = std::get<std::vector<std::string>>(std::move(parsed));
+            std::vector<std::string> inputs;  // where its declared inputs are, files or directories
+            for (const auto& in : job.inputs) inputs.push_back(realPath(in).string());
+            for (const auto& in : job.inputs) {
+                if (in.producer.empty()) inputs.push_back((root / in.text).lexically_normal().string());
+            }
+            for (const auto& dep : deps) {
+                fs::path p = fs::path(dep);
+                if (p.is_relative()) p = spec.cwd / p;
+                std::string at = p.lexically_normal().string();
+                if (byPath.contains(at)) continue;
+                bool input = std::any_of(inputs.begin(), inputs.end(), [&](std::string dir) {
+                    if (at == dir) return true;
+                    if (!dir.ends_with("/")) dir += "/";
+                    return at.starts_with(dir);
+                });
+                if (input) continue;
+                res.error = std::format("{}: its depfile \"{}\" names \"{}\", which is neither a candidate nor an input of the job", req.name,
+                                        job.depfile, dep);
+                print_(report("failed", req.name, took, r.output));
+                return res;
+            }
+        } else {
+            deps = DependencyFile(stage / "tmp" / "deps.d");
+        }
         cache::LocalCache::IncludeRecord record;
-        for (const auto& dep : DependencyFile(stage / "tmp" / "deps.d")) {
+        for (const auto& dep : deps) {
             fs::path p = fs::path(dep);
             if (p.is_relative()) p = spec.cwd / p;
             auto it = byPath.find(p.lexically_normal().string());

@@ -308,3 +308,152 @@ task lib.tests {
     ASSERT_EQ(second.exit_code, 0) << errors(second) << printed;
     EXPECT_TRUE(compiled("lib.tests", "t.cpp.o")) << printed;
 }
+
+// Any job may declare candidates and a depfile (IDENT-002). The job of
+// IDENT-002-S10 reads rules/api.proto, its input, and rules/proto/common.proto,
+// one of its candidates, and names both in its depfile, relative to the
+// directory it runs in, api/.
+namespace {
+
+class DepfileTest : public HeadersTest {
+protected:
+    static constexpr const char* defaultFields =
+        "    inputs     = [\"api.proto\"]\n"
+        "    candidates = glob(\"proto/**/*.proto\")\n"
+        "    depfile    = \"gen/deps.d\"\n";
+    // rules/proto.rules (host sh is declared in rules/plain.rules): its job
+    // block's fields start on line 4, and its command writes depline as its
+    // depfile.
+    void protoRule(const std::string& depline = "gen/api.txt: ../rules/api.proto ../rules/proto/common.proto",
+                   const std::string& fields = defaultFields) {
+        write("rules/proto.rules", "rule proto {\n  use host.sh\n  job {\n" + fields +
+                                       "    outputs    = [\"gen/api.txt\"]\n"
+                                       "    run        = [\"${host.sh}\", \"-c\", \"c() { while read -r l; do echo $l; done < $1; }; { c ../rules/api.proto; c ../rules/proto/common.proto; } > ${out}/gen/api.txt; "
+                                       "echo '" +
+                                       depline + "' > ${out}/gen/deps.d\"]\n  }\n  export out { files = outputs(\".txt\") }\n}\n");
+    }
+    void SetUp() override {
+        HeadersTest::SetUp();
+        if (IsSkipped()) return;
+        protoRule();
+        write("rules/api.proto", "message Api {}\n");
+        write("rules/proto/common.proto", "message Common {}\n");
+        write("rules/proto/unused.proto", "message Unused {}\n");
+        write("api/jolt.build", "task api {\n  use rule.proto\n}\n");
+    }
+    bool ran() const { return printed.find("succeeded api@linux-amd64-gcc job gen/api.txt ") != std::string::npos; }
+};
+
+}  // namespace
+
+TEST(IDENT002, ParseDependencyFileReadsTheMakefileFormatOfGcc) {
+    using V = std::vector<std::string>;
+    auto deps = [](std::string_view text) { return std::get<V>(ParseDependencyFile(text)); };
+    EXPECT_EQ(deps("gen/a.pb.cc gen/a.pb.h: a.proto \\\n proto/common.proto\nproto/common.proto:\n"), (V{"a.proto", "proto/common.proto"}));
+    EXPECT_EQ(deps("out: dir\\ with\\ space/x.proto\r\n"), (V{"dir with space/x.proto"}));
+    EXPECT_EQ(deps(""), V{});
+    EXPECT_EQ(deps("out :\n\n"), V{});
+}
+
+TEST(IDENT002, ParseDependencyFileRejectsWhatIsntOne) {
+    auto error = [](std::string_view text) {
+        auto r = ParseDependencyFile(text);
+        return std::holds_alternative<std::string>(r) ? std::get<std::string>(r) : std::string("(parsed)");
+    };
+    EXPECT_EQ(error("a.proto b.proto\n"), "line 1: \"a.proto\" has no \"target:\"");
+    EXPECT_EQ(error("out: a\n: b\n"), "line 2: the rule has no target before \":\"");
+    EXPECT_EQ(error("out: a \\\n b: c\n"), "line 1: \"b:\" after the rule's \":\"");
+}
+
+TEST_F(DepfileTest, IDENT002_S10_ACustomRulesJobWithADepfileRerunsOnlyForACandidateItRead) {
+    auto first = run({"api"});
+    ASSERT_EQ(first.exit_code, 0) << errors(first) << printed;
+    ASSERT_TRUE(ran()) << printed;
+    EXPECT_EQ(read(ws / ".jolt/out/linux-amd64-gcc/api/out/gen/api.txt"), "message Api {}\nmessage Common {}\n");
+    // The depfile isn't part of the artifact: the job doesn't declare it.
+    EXPECT_FALSE(fs::exists(ws / ".jolt/out/linux-amd64-gcc/api/out/gen/deps.d"));
+    write("rules/proto/unused.proto", "message Unused { int32 x = 1; }\n");
+    auto second = run({"api"});
+    ASSERT_EQ(second.exit_code, 0) << errors(second) << printed;
+    EXPECT_FALSE(ran()) << printed;
+    EXPECT_EQ(fingerprintOf(second, "api@linux-amd64-gcc", "gen/api.txt"), fingerprintOf(first, "api@linux-amd64-gcc", "gen/api.txt"));
+}
+
+TEST_F(DepfileTest, IDENT002_S11_ChangingACandidateTheDepfileNamedRunsTheJobAgain) {
+    ASSERT_EQ(run({"api"}).exit_code, 0) << printed;
+    write("rules/proto/common.proto", "message Common { int32 y = 2; }\n");
+    auto r = run({"api"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_TRUE(ran()) << printed;
+    EXPECT_EQ(read(ws / ".jolt/out/linux-amd64-gcc/api/out/gen/api.txt"), "message Api {}\nmessage Common { int32 y = 2; }\n");
+}
+
+TEST_F(DepfileTest, IDENT002_S12_ADepfileNamingAFileOutsideTheCandidatesFailsTheJob) {
+    protoRule("gen/api.txt: /usr/include/stdio.h");
+    auto r = run({"api"});
+    EXPECT_NE(r.exit_code, 0) << printed;
+    EXPECT_NE(errors(r).find("api@linux-amd64-gcc job gen/api.txt: its depfile \"gen/deps.d\" names \"/usr/include/stdio.h\", which is neither a "
+                             "candidate nor an input of the job"),
+              std::string::npos)
+        << errors(r);
+}
+
+TEST_F(DepfileTest, IDENT002_S13_CandidatesWithoutDepfileIsAnEvaluationError) {
+    protoRule("", "    candidates = glob(\"proto/**/*.proto\")\n");
+    auto r = run({"api"});
+    EXPECT_NE(r.exit_code, 0) << printed;
+    EXPECT_NE(errors(r).find("rules/proto.rules:4:"), std::string::npos) << errors(r);
+    EXPECT_NE(errors(r).find("the job of rule.proto that writes gen/api.txt declares candidates but no depfile"), std::string::npos) << errors(r);
+}
+
+TEST_F(DepfileTest, IDENT002_ADepfileWithoutCandidatesIsAnEvaluationError) {
+    protoRule("", "    depfile = \"gen/deps.d\"\n");
+    // In canonical format: aligned to depfile, the longest field.
+    std::string rules = read(ws / "rules/proto.rules");
+    rules.replace(rules.find("    outputs    ="), 16, "    outputs =");
+    rules.replace(rules.find("    run        ="), 16, "    run     =");
+    write("rules/proto.rules", rules);
+    auto r = run({"api"});
+    EXPECT_NE(r.exit_code, 0) << printed;
+    EXPECT_NE(errors(r).find("rules/proto.rules:4:"), std::string::npos) << errors(r);
+    EXPECT_NE(errors(r).find("the job of rule.proto that writes gen/api.txt declares a depfile but no candidates"), std::string::npos) << errors(r);
+}
+
+TEST_F(DepfileTest, IDENT002_AMissingDepfileFailsTheJob) {
+    protoRule("gen/api.txt: ../rules/api.proto",
+              "    inputs     = [\"api.proto\"]\n    candidates = glob(\"proto/**/*.proto\")\n    depfile    = \"gen/other.d\"\n");
+    auto r = run({"api"});
+    EXPECT_NE(r.exit_code, 0) << printed;
+    EXPECT_NE(errors(r).find("api@linux-amd64-gcc job gen/api.txt: its depfile \"gen/other.d\" is missing after the command succeeded"), std::string::npos)
+        << errors(r);
+}
+
+TEST_F(DepfileTest, IDENT002_ADepfileThatCantBeParsedFailsTheJob) {
+    protoRule("no-target");
+    auto r = run({"api"});
+    EXPECT_NE(r.exit_code, 0) << printed;
+    EXPECT_NE(errors(r).find("api@linux-amd64-gcc job gen/api.txt: its depfile \"gen/deps.d\" can't be parsed: line 1: \"no-target\" has no \"target:\""),
+              std::string::npos)
+        << errors(r);
+}
+
+TEST_F(DepfileTest, IDENT002_ADeclaredInputTheDepfileNamesCountsByContent) {
+    // The depfile names only the input: no candidate was read.
+    protoRule("gen/api.txt: ../rules/api.proto");
+    ASSERT_EQ(run({"api"}).exit_code, 0) << printed;
+    write("rules/proto/common.proto", "message Common { int32 y = 2; }\n");
+    ASSERT_EQ(run({"api"}).exit_code, 0) << printed;
+    EXPECT_FALSE(ran()) << printed;
+    write("rules/api.proto", "message Api { int32 z = 3; }\n");
+    auto r = run({"api"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_TRUE(ran()) << printed;
+}
+
+TEST_F(DepfileTest, IDENT002_AddingACandidateRunsTheJobAgain) {
+    ASSERT_EQ(run({"api"}).exit_code, 0) << printed;
+    write("rules/proto/extra.proto", "message Extra {}\n");
+    auto r = run({"api"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_TRUE(ran()) << printed;
+}

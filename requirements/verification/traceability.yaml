@@ -305,6 +305,10 @@ requirements:
         ref: tests/acceptance/perfile_test.cpp#PerFileTest.DSL008
       - kind: integration
         ref: tests/acceptance/cluster_test.cpp#ClusterTest.DSL008_AToolBuiltByATaskRunsInAnotherTasksJobs
+      - kind: acceptance
+        ref: tests/acceptance/headers_test.cpp#DepfileTest.IDENT002_S13_CandidatesWithoutDepfileIsAnEvaluationError
+      - kind: acceptance
+        ref: tests/acceptance/headers_test.cpp#DepfileTest.IDENT002_ADepfileWithoutCandidatesIsAnEvaluationError
   - id: DSL-009
     implementation:
       - src/dsl/rules.hpp
@@ -936,17 +940,23 @@ requirements:
       - src/cache/shared_store.cpp
       - src/engine/execute.cpp
       - src/engine/session.cpp
+      - src/dsl/rules.cpp
+      - src/dist/worker_job.cpp
     evidence:
       - kind: unit
         ref: tests/acceptance/headers_test.cpp#IDENT002
       - kind: acceptance
         ref: tests/acceptance/headers_test.cpp#HeadersTest.IDENT002
       - kind: acceptance
+        ref: tests/acceptance/headers_test.cpp#DepfileTest.IDENT002
+      - kind: acceptance
         ref: tests/acceptance/cmake_native_test.cpp#CMakeNativeTest.CMAKE002_S04_AHeaderRecompilesOnlyTheSourcesThatReadIt
       - kind: integration
         ref: tests/cache/shared_store_test.cpp#SharedStoreIDENT002
       - kind: acceptance
         ref: tests/acceptance/cluster_test.cpp#ClusterTest.IDENT002
+      - kind: integration
+        ref: tests/acceptance/cluster_test.cpp#ClusterTest.IDENT002_APlainJobWithCandidatesAndADepfile
       - kind: unit
         ref: tests/dist/wire_test.cpp#WireIDENT002
       - kind: contract

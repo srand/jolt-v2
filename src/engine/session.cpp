@@ -1353,6 +1353,7 @@ private:
             if (v.producer.empty() && !v.text.empty() && !fs::is_directory(base / v.text, ec)) paths.insert(v.text);
         };
         for (const auto& in : job.inputs) add(in);
+        for (const auto& c : job.candidates) add(c);  // IDENT-002
         // A native rule.cmake or rule.meson job sees all of a workspace
         // srcdir, whose files are a depfile edge's candidate headers
         // (CMAKE-002, IDENT-002); the configure job declares them all.
@@ -2426,6 +2427,9 @@ private:
             for (const auto& in : job.inputs) {
                 if (!in.producer.empty()) d.producers.insert(in.producer);
             }
+            for (const auto& c : job.candidates) {  // IDENT-002
+                if (!c.producer.empty()) d.producers.insert(c.producer);
+            }
             for (const auto& a : job.run) {
                 for (const auto& seg : a.segments) {
                     if (!seg.producer.empty()) d.producers.insert(seg.producer);
@@ -2536,6 +2540,9 @@ private:
     static void readsOutputsOf(Declared& d, const dsl::DeclaredJob& job) {
         for (const auto& in : job.inputs) {
             if (!in.producer.empty()) d.producers.insert(in.producer);
+        }
+        for (const auto& c : job.candidates) {  // IDENT-002
+            if (!c.producer.empty()) d.producers.insert(c.producer);
         }
         for (const auto& a : job.run) {
             for (const auto& seg : a.segments) {

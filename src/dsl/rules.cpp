@@ -2091,6 +2091,7 @@ private:
             if (std::find(j.hosts.begin(), j.hosts.end(), h) == j.hosts.end()) j.hosts.push_back(h);
         }
         bool hasRun = false;
+        std::optional<Pos> candidatesAt, depfileAt;  // where the job block sets them (IDENT-002)
         for (const auto& f : s.body->stmts) {
             if (ownResources(f, scope, file)) continue;
             if (f.kind != Stmt::Kind::assign || f.op != "=" || f.target.size() != 1) {
@@ -2129,11 +2130,33 @@ private:
                     }
                 }
                 hasRun = true;
+            } else if (field == "candidates") {
+                // Files the job may read, by path in its base fingerprint (IDENT-002).
+                j.candidates = evalField(ValueType::ListOf(ValueType::Of(ValueType::Kind::path))).items;
+                candidatesAt = f.pos;
+            } else if (field == "depfile") {
+                Value v = evalField(ValueType::Of(ValueType::Kind::string));
+                if (!v.IsPlainString()) fail(file, f.value->pos, "depfile is a plain path relative to ${out}, without placeholders");
+                auto norm = ResolvePath("", v.Plain());
+                if (!norm || norm->empty() || v.Plain().ends_with("/")) {
+                    fail(file, f.value->pos, std::format("the depfile \"{}\" must be a file inside the job's ${{out}}", v.Plain()));
+                }
+                j.depfile = *norm;
+                depfileAt = f.pos;
             } else {
-                fail(file, f.pos, std::format("a job has no field \"{}\"; its fields are inputs, outputs and run", field));
+                fail(file, f.pos, std::format("a job has no field \"{}\"; its fields are inputs, outputs, run, candidates and depfile", field));
             }
         }
         if (!hasRun) fail(file, s.pos, "a job needs run, the command it executes");
+        // candidates and depfile go together (IDENT-002).
+        if (candidatesAt.has_value() != depfileAt.has_value()) {
+            std::string job = std::format("the job of rule.{}{}", run.def.name, j.outputs.empty() ? std::string() : " that writes " + j.outputs.front());
+            if (candidatesAt) {
+                fail(file, *candidatesAt,
+                     std::format("{} declares candidates but no depfile: a job with candidates names the ones its command read in a depfile", job));
+            }
+            fail(file, *depfileAt, std::format("{} declares a depfile but no candidates: the depfile names which candidates its command read", job));
+        }
         if (pendingResources_) jobResources_[out_.jobs.size()] = *std::exchange(pendingResources_, std::nullopt);
         run.jobs.push_back(out_.jobs.size());
         out_.jobs.push_back(std::move(j));

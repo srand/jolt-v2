@@ -26,6 +26,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <variant>
 #include <vector>
 
@@ -159,6 +160,17 @@ struct RunResult {
 // The prerequisites a make-style dependency file lists, such as gcc's -MD
 // output (IDENT-002).
 std::vector<std::string> DependencyFile(const std::filesystem::path& file);
+
+// The prerequisites a dependency file in the Makefile format of gcc -MD
+// lists: "target: dep dep ...", with backslash line continuations and
+// backslash-escaped spaces, several rules possible. An error says why text
+// isn't such a file (IDENT-002).
+std::variant<std::vector<std::string>, std::string> ParseDependencyFile(std::string_view text);
+
+// The pseudo-argument that ends a plain job's command in its influences
+// when the job declares a depfile, followed by the depfile's path
+// (IDENT-002), as "\x01step" and "\x01file" mark steps and files.
+inline const std::string DepfileMarker = "\x01" "depfile ";
 
 // A time limit as recipes write it: 30 s, 90 s, 30 min, 1 h (SANDBOX-003).
 std::string TimeLimitText(std::int64_t seconds);

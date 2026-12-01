@@ -31,6 +31,12 @@ bool fileMarker(const ident::Arg& a, std::string& name, std::size_t& lines) {
     }
     return true;
 }
+// A plain job's depfile (IDENT-002).
+bool depfileMarker(const ident::Arg& a, std::string& depfile) {
+    if (a.size() != 1 || a[0].kind != ident::ArgPart::Kind::text || !a[0].text.starts_with(engine::DepfileMarker)) return false;
+    depfile = a[0].text.substr(engine::DepfileMarker.size());
+    return true;
+}
 
 }  // namespace
 
@@ -192,6 +198,21 @@ std::variant<std::unique_ptr<WorkerJob>, std::string> PrepareJob(const Descripti
         for (const auto& g : inf.generated) addGenerated(g);
     }
 
+    // A plain job's candidates, which its depfile names (IDENT-002).
+    std::vector<dsl::Value> candidates;
+    if (inf.kind == "job") {
+        for (const auto& key : inf.candidate_headers) {
+            auto colon = key.find(':');
+            if (colon != std::string::npos && d.producers.contains(key.substr(0, colon))) {
+                candidates.push_back(dsl::Value::Generated(key.substr(0, colon), key.substr(colon + 1)));
+            } else if (colon != std::string::npos) {
+                return std::format("{}: the candidate \"{}\" names a producing job the worker can't map to a fingerprint", d.name, key);
+            } else {
+                candidates.push_back(dsl::Value::Path(key));
+            }
+        }
+    }
+
     // Arguments, then the steps' and files' pseudo-arguments.
     std::size_t k = 0;
     auto toValue = [&](const ident::Arg& a) {
@@ -210,13 +231,17 @@ std::variant<std::unique_ptr<WorkerJob>, std::string> PrepareJob(const Descripti
     for (; k < inf.run.size(); ++k) {
         std::string name;
         std::size_t lines = 0;
-        if (stepMarker(inf.run[k]) || fileMarker(inf.run[k], name, lines)) break;
+        if (stepMarker(inf.run[k]) || fileMarker(inf.run[k], name, lines) || depfileMarker(inf.run[k], name)) break;
         job.run.push_back(toValue(inf.run[k]));
     }
     for (; k < inf.run.size(); ++k) {
         std::string name;
         std::size_t lines = 0;
         if (stepMarker(inf.run[k])) continue;
+        if (inf.kind == "job" && depfileMarker(inf.run[k], job.depfile)) {
+            job.candidates = std::move(candidates);
+            continue;
+        }
         if (!fileMarker(inf.run[k], name, lines)) return std::format("{}: the description's command has an argument after its steps", d.name);
         std::vector<dsl::Value> text;
         for (std::size_t l = 0; l < lines && k + 1 < inf.run.size(); ++l) text.push_back(toValue(inf.run[++k]));

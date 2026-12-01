@@ -545,6 +545,38 @@ rule gen {
     compare({"user"});
 }
 
+TEST_F(ClusterTest, IDENT002_APlainJobWithCandidatesAndADepfile) {
+    // The second job's candidates are workspace files and the first job's
+    // output; it reads one of each, which its depfile names. The worker
+    // computes its fingerprint from its depfile, as the client does.
+    write("build/rules/proto.rules", R"(host sh
+
+rule proto {
+  param src: path
+  param imports: list<path>
+  use host.sh
+  job {
+    outputs = ["gen/x.proto"]
+    run     = ["${host.sh}", "-c", "echo 'message X {}' > ${out}/gen/x.proto"]
+  }
+  job {
+    inputs     = [src]
+    candidates = imports + outputs(".proto")
+    depfile    = "deps.d"
+    outputs    = ["api.txt"]
+    run        = ["${host.sh}", "-c", "c() { while read -r l; do echo $l; done < $1; }; { c $0; c proto/common.proto; c $1; } > ${out}/api.txt; echo api.txt: $0 proto/common.proto $1 > ${out}/deps.d", src] + outputs(".proto")
+  }
+  export out { files = outputs(".txt") }
+}
+)");
+    write("api/jolt.build", "task api {\n  use rule.proto\n  proto.src     = \"api.proto\"\n  proto.imports = glob(\"proto/*.proto\")\n}\n");
+    write("api/api.proto", "message Api {}\n");
+    write("api/proto/common.proto", "message Common {}\n");
+    write("api/proto/unused.proto", "message Unused {}\n");
+    compare({"api"});
+    EXPECT_EQ(readFile(ws / ".jolt/out/linux-amd64-gcc/api/out/api.txt"), "message Api {}\nmessage Common {}\nmessage X {}\n");
+}
+
 TEST_F(ClusterTest, DSL008_AToolBuiltByATaskRunsInAnotherTasksJobs) {
     write("build/rules/test.rules", R"(rule greeting {
   param names: list<path>
