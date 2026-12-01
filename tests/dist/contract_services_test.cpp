@@ -25,6 +25,7 @@
 #include "engine/cpus.hpp"
 #include "ident/fingerprint.hpp"
 #include "ident/hash.hpp"
+#include "sandbox/helper.hpp"
 #include "sec/testcert.hpp"
 
 #include "cache.pb.hpp"
@@ -33,6 +34,7 @@
 #include <gopp/context.hpp>
 #include <gopp/grpc.hpp>
 #include <gopp/net.hpp>
+#include <gopp/os/exec.hpp>
 #include <gopp/proto.hpp>
 #include <gopp/sync.hpp>
 #include <gopp/time.hpp>
@@ -1252,6 +1254,23 @@ bool resubmitReachesARestartedScheduler(int jobs, std::size_t nameSize, std::str
 TEST(ContractDIST004, TheClientResubmitsABuildToARestartedScheduler) {
     std::string debug;
     EXPECT_TRUE(resubmitReachesARestartedScheduler(256, 1 << 10, debug)) << debug;
+}
+
+// The client's connections to a scheduler that restarted end on their own
+// fibers, which may still run when the program exits and free the
+// connection then: the exit doesn't tear OpenSSL down under them (a crash
+// in SSL_free at the exit of the test program, after the test above). The
+// helper returns while 16 fibers open and free TLS connections; without
+// the fix about one run in five crashed, so ten runs catch it nine times
+// in ten.
+TEST(ContractDIST004, AConnectionFreedAtExitFindsOpenSslStillThere) {
+    for (int k = 0; k < 10; ++k) {
+        auto argv = jolt::testing::Helper({"tls-exit", "16"});
+        std::vector<gopp::string> args(argv.begin() + 1, argv.end());
+        auto cmd = gopp::os::exec::Command(argv[0], std::span<const gopp::string>(args));
+        auto [out, err] = cmd->CombinedOutput();
+        ASSERT_FALSE(err) << "run " << k << ": " << err.Error().str() << "\n" << std::string_view(reinterpret_cast<const char*>(out.data()), out.size());
+    }
 }
 
 // "No message is larger than 16 MiB; senders batch below it": a build

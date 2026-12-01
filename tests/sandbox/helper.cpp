@@ -3,11 +3,18 @@
 #include "ident/hash.hpp"
 #include "ident/run.hpp"
 
+#include "dist/testcert.hpp"
+
 #include <gopp/archive/tar.hpp>
 #include <gopp/bytes.hpp>
+#include <gopp/crypto/tls.hpp>
 #include <gopp/io.hpp>
+#include <gopp/net.hpp>
+#include <gopp/runtime.hpp>
+#include <gopp/sync.hpp>
 
 #include <algorithm>
+#include <array>
 #include <cerrno>
 #include <chrono>
 #include <cstdlib>
@@ -45,6 +52,54 @@ std::string readAll(const fs::path& p) {
     std::stringstream ss;
     ss << f.rdbuf();
     return ss.str();
+}
+
+// n fibers that each open TLS connections to a server of this process and
+// free them, one after another, until the process ends; the command returns
+// while they run, as a client's connection fibers may still run when main
+// returns. Freeing a connection frees its SSL, its SSL_CTX and the RSA key
+// of its root certificate: OpenSSL must not be torn down under them while
+// the process exits (a nil pointer in CRYPTO_free_ex_data, via SSL_free).
+int tlsExit(int n) {
+    namespace tls = gopp::tls;
+    auto [cert, cerr] = tls::X509KeyPair(testcert::localhostCert, testcert::localhostKey);
+    if (cerr) return std::cerr << "tls-exit: " << cerr.Error().str() << "\n", 1;
+    tls::Config server;
+    server.Certificates.push_back(cert);
+    auto [ln, lerr] = tls::Listen("tcp", "127.0.0.1:0", server);
+    if (lerr) return std::cerr << "tls-exit: " << lerr.Error().str() << "\n", 1;
+    std::string addr(ln->Addr()->String().view());
+    gopp::go([ln] {
+        for (;;) {
+            auto [c, err] = ln->Accept();
+            if (err) return;
+            gopp::go([c] {
+                std::array<gopp::byte, 64> buf{};
+                while (!c->Read(buf).second) {}
+            });
+        }
+    });
+    auto connected = gopp::make_chan<bool>(n);
+    for (int i = 0; i < n; ++i) {
+        gopp::go([addr, connected] {
+            for (bool first = true;; first = false) {
+                // A configuration of its own: each connection has its own
+                // SSL_CTX, freed with it.
+                tls::Config client;
+                client.RootCAs = gopp::x509::NewCertPool();
+                client.RootCAs->AppendCertsFromPEM(testcert::localhostCert);
+                auto [c, err] = tls::Dial("tcp", addr, client);
+                if (first) connected.send(!err);
+                if (err) return;
+                c->Close();
+            }
+        });
+    }
+    for (int i = 0; i < n; ++i) {
+        if (!connected.recv()) return std::cerr << "tls-exit: can't connect\n", 1;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    return 0;
 }
 
 int untar(const fs::path& tarball, const fs::path& dir) {
@@ -388,6 +443,10 @@ int run(const std::vector<std::string>& a) {
     if (cmd == "untar") {
         need(3);
         return untar(a[1], a[2]);
+    }
+    if (cmd == "tls-exit") {
+        need(2);
+        return tlsExit(std::stoi(a[1]));
     }
     std::cerr << "__jolt-test: unknown command " << cmd << "\n";
     return 2;
