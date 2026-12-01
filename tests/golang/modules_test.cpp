@@ -190,17 +190,36 @@ TEST(GO003, AReplacementDirectoryOutsideTheModuleIsAnError) {
 }
 
 TEST(GO003, TheProxyIsGoproxysFirstHttpsEntryOrTheDefault) {
-    EXPECT_EQ(ProxyURL(std::nullopt), "https://proxy.golang.org");
-    EXPECT_EQ(ProxyURL(std::string("")), "https://proxy.golang.org");
-    EXPECT_EQ(ProxyURL(std::string("https://goproxy.example/")), "https://goproxy.example");
-    EXPECT_EQ(ProxyURL(std::string("https://a.example,direct")), "https://a.example");
-    EXPECT_EQ(ProxyURL(std::string("https://a.example|https://b.example")), "https://a.example");
-    for (const char* v : {"direct", "off", "http://plain.example", "file:///srv/proxy"}) EXPECT_EQ(ProxyURL(std::string(v)), "https://proxy.golang.org") << v;
+    auto url = [](const std::string& v) {
+        auto p = ProxyURL(v);
+        return p.index() == 0 ? std::get<0>(p) : "error: " + std::get<1>(p);
+    };
+    EXPECT_EQ(url(""), "https://proxy.golang.org");
+    EXPECT_EQ(url("https://goproxy.example/"), "https://goproxy.example");
+    EXPECT_EQ(url("https://a.example,direct"), "https://a.example");
+    EXPECT_EQ(url("https://a.example|https://b.example"), "https://a.example");
 }
 
-TEST(GO003, TheFingerprintCoversTheProxyUrl) {
-    EXPECT_EQ(ModulesInfluences("https://a.example"), (std::vector<std::vector<std::string>>{{"proxy", "https://a.example"}}));
-    EXPECT_NE(ModulesInfluences("https://a.example"), ModulesInfluences("https://b.example"));
+TEST(GO003, S06_TheFirstHttpsEntryOfAGoproxyListIsTheProxy) {
+    auto p = ProxyURL("http://plain.example,https://goproxy.example|direct");
+    ASSERT_EQ(p.index(), 0u);
+    EXPECT_EQ(std::get<0>(p), "https://goproxy.example");
+}
+
+TEST(GO003, S07_AGoproxyWithoutAnHttpsEntryIsAnError) {
+    for (const char* v : {"direct", "off", "http://proxy.example", "file:///srv/proxy,direct"}) {
+        auto p = ProxyURL(v);
+        ASSERT_EQ(p.index(), 1u) << v;
+        EXPECT_NE(std::get<1>(p).find("GOPROXY"), std::string::npos) << std::get<1>(p);
+        EXPECT_NE(std::get<1>(p).find(std::string("\"") + v + "\""), std::string::npos) << std::get<1>(p);
+    }
+}
+
+TEST(GO003, TheFingerprintCoversTheJobsProxyUrl) {
+    ModulesJob a{"svc", "https://a.example"}, b{"svc", "https://b.example,direct"}, c{"svc", "https://a.example/"};
+    EXPECT_EQ(ModulesInfluences(a), (std::vector<std::vector<std::string>>{{"proxy", "https://a.example"}}));
+    EXPECT_NE(ModulesInfluences(a), ModulesInfluences(b));
+    EXPECT_EQ(ModulesInfluences(a), ModulesInfluences(c));
 }
 
 TEST(GO003, TheJobReadsGoModAndGoSumOfItsModule) {

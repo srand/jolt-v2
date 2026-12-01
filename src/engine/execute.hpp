@@ -14,6 +14,7 @@
 #include "download/download.hpp"
 #include "download/git.hpp"
 #include "ident/fingerprint.hpp"
+#include "ident/go.hpp"
 #include "ident/nix.hpp"
 #include "pkgconfig/pkgconfig.hpp"
 #include "sandbox/sandbox.hpp"
@@ -222,10 +223,6 @@ public:
     // How git jobs run git (DOWNLOAD-002); tests give the environment that
     // trusts their server.
     void SetGit(git::Options o) { git_ = std::move(o); }
-    // The value of GOPROXY that go.modules jobs take their module proxy
-    // from (GO-003); this process's environment if unset. Tests give their
-    // server's URL.
-    void SetGoProxy(std::optional<std::string> goproxy) { goproxy_ = std::move(goproxy); }
     // What the machine offers jobs with capabilities: /dev/kvm, its named
     // devices and its secrets (SANDBOX-005, SANDBOX-006, SANDBOX-007); a
     // machine with no devices or secrets directory, and this process's
@@ -312,6 +309,12 @@ public:
         if (auto* e = std::get_if<std::string>(&t)) return *e;
         return std::nullopt;
     }
+    // The same for its go toolchain (DSL-023, GO-001).
+    std::optional<std::string> CheckGoToolchain(const dsl::Config& c) {
+        auto t = goToolchain(c);
+        if (auto* e = std::get_if<std::string>(&t)) return *e;
+        return std::nullopt;
+    }
 
 private:
     struct Toolchain {
@@ -347,7 +350,6 @@ private:
     bool save_index_ = true;
     download::Options http_;
     git::Options git_;
-    std::optional<std::optional<std::string>> goproxy_;  // GO-003; unset: the environment's
     std::shared_ptr<const Machine> machine_;  // SANDBOX-005, SANDBOX-006, SANDBOX-007
     SharedIncludeRecords shared_;
     ToolchainLookup toolchainLookup_;
@@ -416,6 +418,11 @@ private:
     // The toolchain of a configuration; with own, this machine's even with
     // --remote (DIST-006).
     std::variant<Toolchain, std::string> toolchain(const dsl::Config& c, bool own = false);
+    // The go toolchain of a configuration, found on this machine's PATH and
+    // identified once per build (IDENT-001 rule 15, GO-001).
+    std::variant<ident::GoToolchain, std::string> goToolchain(const dsl::Config& c);
+    gopp::sync::Mutex goMu_;
+    std::map<std::string, std::variant<ident::GoToolchain, std::string>> goToolchains_;  // by configuration name
     // The installed toolchain of this machine that a configuration names,
     // with discoverMu_ held.
     std::variant<Toolchain, std::string> discoverToolchain(const dsl::Config& c);

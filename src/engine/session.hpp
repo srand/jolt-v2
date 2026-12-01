@@ -96,9 +96,9 @@ struct SessionOptions {
     // How git jobs run git (DOWNLOAD-002); tests give the environment that
     // trusts their server.
     git::Options git;
-    // The value of GOPROXY that go.modules jobs take their module proxy
-    // from (GO-003); this process's environment if unset. Tests give their
-    // server's URL.
+    // The value of GOPROXY that the client sets as the proxy of its
+    // go.modules jobs (GO-003 rule 2); this process's environment's if
+    // unset. Tests give their server's URL.
     std::optional<std::string> goproxy;
     // Where the shared cache's token comes from (SEC-001): JOLT_TOKEN's
     // value, if set, and the token file. From the environment if unset.

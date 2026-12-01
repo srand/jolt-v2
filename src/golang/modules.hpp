@@ -20,7 +20,8 @@
 namespace jolt::golang {
 
 // Its fields, typed like params: module, the directory that holds go.mod
-// and go.sum.
+// and go.sum; and goproxy, the value of GOPROXY of the client's jolt
+// process, which the client sets when it declares the job (GO-003 rule 2).
 const std::vector<cxx::FieldDecl>& ModulesFields();
 
 // A field's value that can't be used, and why.
@@ -31,7 +32,8 @@ struct FieldError {
 
 // A go.modules job's fields, checked.
 struct ModulesJob {
-    std::string module;  // the workspace directory of go.mod, "" for the root
+    std::string module;   // the workspace directory of go.mod, "" for the root
+    std::string goproxy;  // the client's GOPROXY, "" if unset or empty
 };
 
 // The job the fields describe, or the field that can't be used. names gives
@@ -48,16 +50,18 @@ std::vector<std::string> ModulesOutputs();
 // The default module proxy (GO-003).
 inline constexpr const char* DefaultProxy = "https://proxy.golang.org";
 
-// The module proxy a job fetches from, given the value of the environment
-// variable GOPROXY of the machine that runs it (nothing if unset): the
-// first entry of its list (entries are separated by "," or "|") if that is
-// an https:// URL, else the default proxy (GO-003). Without a trailing "/".
-std::string ProxyURL(const std::optional<std::string>& goproxy);
+// The module proxy a job fetches from, given the value of GOPROXY that
+// the client set as its field (GO-003 rule 2): the default proxy when it
+// is empty; otherwise the first entry of its list (entries are separated
+// by "," or "|") that is an https:// URL, without a trailing "/". An error
+// naming GOPROXY and its value when no entry is one.
+std::variant<std::string, std::string> ProxyURL(const std::string& goproxy);
 
 // What the fingerprint of a go.modules job covers besides the contents of
-// go.mod and go.sum, its kind and outputs: the proxy's URL (GO-003). One
-// (name, value) per influence.
-std::vector<std::vector<std::string>> ModulesInfluences(const std::string& proxy);
+// go.mod and go.sum, its kind and outputs: the job's proxy URL (GO-003
+// rule 5), or GOPROXY's value if it names none. One (name, value) per
+// influence.
+std::vector<std::vector<std::string>> ModulesInfluences(const ModulesJob& j);
 
 // ---- go.sum and go.mod
 

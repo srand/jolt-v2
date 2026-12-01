@@ -1,0 +1,326 @@
+// Jolt's Go helper (GO-001, GO-002): this executable started as jolt-go in
+// a go.build, go.test or go.list job's sandbox. It runs the job's go with
+// the environment its options give, and writes the depfile, the report or
+// the listing that Jolt reads.
+//
+//   jolt-go build|test|list [options] -- [go flags]
+//
+// Options: --go=<go> --module=<dir> --module-ws=<workspace path>
+// --modcache=<dir> --tmp=<dir> --goos= --goarch= --cgo=0|1 --cc= --cxx=
+// --cflag=<flag>... --ldflag=<flag>... --tags=<a,b> --overlay=<rel>=<file>...
+// --depfile=<file> --report=<file> --listing=<file> --pkg=<pattern>...
+#include "golang/primitives.hpp"
+#include "golang/report.hpp"
+
+#include "ident/run.hpp"
+
+#include <gopp/encoding/json.hpp>
+
+#include <cstdio>
+#include <filesystem>
+#include <format>
+#include <fstream>
+#include <map>
+#include <set>
+#include <sstream>
+
+#include <sys/wait.h>
+
+namespace jolt::golang {
+
+namespace fs = std::filesystem;
+
+namespace {
+
+struct Options {
+    std::string mode;
+    fs::path go, module, modcache, tmp, depfile, report, listing;
+    std::string module_ws, goos, goarch, tags, cc, cxx;
+    bool cgo = false;
+    std::vector<std::string> cflags, ldflags, pkgs, flags;
+    std::vector<std::pair<std::string, fs::path>> overlays;  // module-relative path, file
+};
+
+std::string jsonString(const std::string& s) {
+    std::string out = "\"";
+    for (char c : s) {
+        if (c == '"' || c == '\\') out += '\\';
+        if (static_cast<unsigned char>(c) < 0x20) {
+            out += std::format("\\u{:04x}", static_cast<unsigned char>(c));
+            continue;
+        }
+        out += c;
+    }
+    return out + "\"";
+}
+
+std::string quoted(const std::string& s) {
+    if (!s.empty() && s.find_first_of(" \t'\"") == std::string::npos) return s;
+    if (s.find('\'') == std::string::npos) return "'" + s + "'";
+    return "\"" + s + "\"";
+}
+
+void print(const std::string& s) {
+    std::fwrite(s.data(), 1, s.size(), stdout);
+    std::fflush(stdout);
+}
+
+int exitCode(int status) {
+    if (status == -1) return 127;
+    if (WIFEXITED(status)) return WEXITSTATUS(status);
+    return 128 + (WIFSIGNALED(status) ? WTERMSIG(status) : 0);
+}
+
+class Helper {
+public:
+    explicit Helper(Options o) : o_(std::move(o)) {}
+
+    int Run() {
+        std::error_code ec;
+        for (const char* d : {"gocache", "gopath"}) fs::create_directories(o_.tmp / d, ec);
+        // Generated sources, as if they were files of their packages (PROTO-002).
+        if (!o_.overlays.empty()) {
+            std::string json = "{\"Replace\":{";
+            for (std::size_t k = 0; k < o_.overlays.size(); ++k) {
+                const auto& [rel, file] = o_.overlays[k];
+                std::string at = (o_.module / rel).lexically_normal().string();
+                overlaid_.insert(at);
+                json += (k ? "," : "") + jsonString(at) + ":" + jsonString(file.string());
+            }
+            json += "}}";
+            overlay_ = o_.tmp / "overlay.json";
+            std::ofstream(overlay_, std::ios::binary) << json;
+        }
+        if (o_.mode == "build") return build();
+        if (o_.mode == "test") return test();
+        if (o_.mode == "list") return list();
+        print(std::format("jolt-go: unknown mode \"{}\"\n", o_.mode));
+        return 2;
+    }
+
+private:
+    Options o_;
+    fs::path overlay_;
+    std::set<std::string> overlaid_;
+
+    std::vector<std::pair<std::string, std::string>> env() const {
+        std::vector<std::pair<std::string, std::string>> e = {
+            {"GOOS", o_.goos},
+            {"GOARCH", o_.goarch},
+            {"CGO_ENABLED", o_.cgo ? "1" : "0"},
+            {"GOCACHE", (o_.tmp / "gocache").string()},
+            {"GOPATH", (o_.tmp / "gopath").string()},
+            {"GOMODCACHE", o_.modcache.string()},
+            {"GOFLAGS", "-mod=mod"},
+            {"GOPROXY", "off"},
+            {"GOSUMDB", "off"},
+            {"GOTOOLCHAIN", "local"},
+            {"GOENV", "off"},
+            {"GOWORK", "off"},
+            {"GOTELEMETRY", "off"},
+        };
+        if (o_.cgo) {
+            std::string cflags = "-O2 -g", ldflags = "-O2 -g";
+            for (const auto& f : o_.cflags) cflags += " " + quoted(f);
+            for (const auto& f : o_.ldflags) ldflags += " " + quoted(f);
+            e.insert(e.end(), {{"CC", o_.cc}, {"CXX", o_.cxx}, {"CGO_CFLAGS", cflags}, {"CGO_CXXFLAGS", cflags}, {"CGO_LDFLAGS", ldflags}});
+        }
+        return e;
+    }
+
+    // go with args in the module directory: its exit code and output.
+    // With stdout_file, its stdout goes there and the output is stderr's.
+    std::pair<int, std::string> go(std::vector<std::string> args, const fs::path& stdout_file = {}) const {
+        args.insert(args.begin(), o_.go.string());
+        ident::OutputOptions opts;
+        opts.dir = o_.module;
+        opts.env = env();
+        opts.stdout_file = stdout_file;
+        int status = -1;
+        std::string failed;
+        opts.wait_status = &status;
+        opts.failed_output = &failed;
+        auto out = ident::Output(args, opts);
+        return {exitCode(status), out ? *out : failed};
+    }
+
+    std::vector<std::string> common() const {
+        std::vector<std::string> a;
+        if (!o_.tags.empty()) a.push_back("-tags=" + o_.tags);
+        if (!overlay_.empty()) a.push_back("-overlay=" + overlay_.string());
+        return a;
+    }
+
+    // The files of the module's packages that go list -deps reports for
+    // pkgs, as absolute paths, without generated sources: an error says why
+    // go list failed.
+    std::variant<std::vector<std::string>, std::string> moduleFiles(const std::vector<std::string>& pkgs, bool tests) const {
+        std::vector<std::string> args = {"list", "-e", "-deps"};
+        if (tests) args.push_back("-test");
+        for (auto& a : common()) args.push_back(a);
+        args.push_back("-json=ImportPath,Dir,GoFiles,CgoFiles,CFiles,HFiles,SFiles,SysoFiles,EmbedFiles,IgnoredGoFiles,IgnoredOtherFiles,TestGoFiles,"
+                       "XTestGoFiles,TestEmbedFiles,XTestEmbedFiles");
+        args.insert(args.end(), pkgs.begin(), pkgs.end());
+        fs::path out = o_.tmp / "golist.json";
+        auto [code, output] = go(args, out);
+        if (code != 0) return std::format("go list -deps failed:\n{}", output);
+        std::ifstream in(out, std::ios::binary);
+        std::stringstream ss;
+        ss << in.rdbuf();
+        auto listed = ParseGoList(ss.str(), tests);
+        if (auto* e = std::get_if<std::string>(&listed)) return *e;
+        const std::string prefix = o_.module.lexically_normal().string() + "/";
+        std::set<std::string> files;
+        for (const auto& p : std::get<std::vector<ListedPackage>>(listed)) {
+            for (const auto& f : p.files) {
+                if (f.starts_with(prefix) && !overlaid_.contains(f)) files.insert(f);
+            }
+        }
+        return std::vector<std::string>(files.begin(), files.end());
+    }
+
+    int writeDepfile(bool tests) const {
+        if (o_.depfile.empty()) return 0;
+        auto files = moduleFiles(o_.pkgs, tests);
+        if (auto* e = std::get_if<std::string>(&files)) {
+            print(*e + "\n");
+            return 1;
+        }
+        std::ofstream(o_.depfile, std::ios::binary) << Depfile(o_.depfile.filename().string(), std::get<std::vector<std::string>>(files));
+        return 0;
+    }
+
+    int build() const {
+        std::vector<std::string> args = {"build"};
+        for (auto& a : common()) args.push_back(a);
+        args.insert(args.end(), o_.flags.begin(), o_.flags.end());
+        args.insert(args.end(), o_.pkgs.begin(), o_.pkgs.end());
+        auto [code, output] = go(args);
+        print(output);
+        if (code != 0) return code;
+        return writeDepfile(false);
+    }
+
+    int test() const {
+        std::vector<std::string> args = {"test", "-json"};
+        for (auto& a : common()) args.push_back(a);
+        args.insert(args.end(), o_.flags.begin(), o_.flags.end());
+        args.insert(args.end(), o_.pkgs.begin(), o_.pkgs.end());
+        fs::path json = o_.tmp / "test.json";
+        auto [code, stderrText] = go(args, json);
+        std::ifstream in(json, std::ios::binary);
+        std::stringstream ss;
+        ss << in.rdbuf();
+        // What go test prints without -json: the output of its events.
+        std::string text;
+        auto events = ParseTestEvents(ss.str());
+        std::vector<PackageResult> packages;
+        if (auto* p = std::get_if<std::vector<PackageResult>>(&events)) packages = *p;
+        std::string line;
+        std::istringstream lines(ss.str());
+        while (std::getline(lines, line)) {
+            gopp::json::Value v;
+            if (line.starts_with("{") && !gopp::json::Unmarshal(std::string_view(line), &v) && v.IsObject() && v["Output"].IsString()) {
+                text += v["Output"].AsString().str();
+            } else if (!line.starts_with("{")) {
+                text += line + "\n";
+            }
+        }
+        print(stderrText + text);
+        if (!o_.report.empty()) {
+            std::error_code ec;
+            fs::create_directories(o_.report.parent_path(), ec);
+            std::ofstream(o_.report, std::ios::binary) << JUnit(packages);
+        }
+        if (code != 0) return code;
+        return writeDepfile(true);
+    }
+
+    int list() const {
+        std::vector<std::string> args = {"list"};
+        for (auto& a : common()) args.push_back(a);
+        args.push_back("-json=ImportPath,Dir,TestGoFiles,XTestGoFiles");
+        args.insert(args.end(), o_.pkgs.begin(), o_.pkgs.end());
+        fs::path json = o_.tmp / "packages.json";
+        auto [code, output] = go(args, json);
+        if (code != 0) {
+            print(output);
+            return code;
+        }
+        std::ifstream in(json, std::ios::binary);
+        std::stringstream ss;
+        ss << in.rdbuf();
+        auto listed = ParseGoList(ss.str(), true);
+        if (auto* e = std::get_if<std::string>(&listed)) {
+            print(*e + "\n");
+            return 1;
+        }
+        // Each package with tests and the files of its test (GO-002 rule 6).
+        std::string listing;
+        const fs::path module = o_.module.lexically_normal();
+        for (const auto& p : std::get<std::vector<ListedPackage>>(listed)) {
+            if (!p.has_tests) continue;
+            auto files = moduleFiles({p.import_path}, true);
+            if (auto* e = std::get_if<std::string>(&files)) {
+                print(*e + "\n");
+                return 1;
+            }
+            listing += "package " + p.import_path + "\n";
+            for (const auto& f : std::get<std::vector<std::string>>(files)) {
+                std::string rel = fs::path(f).lexically_relative(module).generic_string();
+                listing += "file " + (o_.module_ws.empty() ? rel : o_.module_ws + "/" + rel) + "\n";
+            }
+        }
+        std::ofstream(o_.listing, std::ios::binary) << listing;
+        return writeDepfile(true);
+    }
+};
+
+}  // namespace
+
+std::optional<int> ProgramMain(int argc, char** argv) {
+    if (argc < 2 || fs::path(argv[0]).filename() != "jolt-go") return std::nullopt;
+    Options o;
+    o.mode = argv[1];
+    bool flags = false;
+    for (int k = 2; k < argc; ++k) {
+        std::string a = argv[k];
+        if (flags) {
+            o.flags.push_back(a);
+            continue;
+        }
+        if (a == "--") {
+            flags = true;
+            continue;
+        }
+        auto eq = a.find('=');
+        std::string key = a.substr(0, eq), value = eq == std::string::npos ? std::string() : a.substr(eq + 1);
+        if (key == "--go") o.go = value;
+        else if (key == "--module") o.module = value;
+        else if (key == "--module-ws") o.module_ws = value;
+        else if (key == "--modcache") o.modcache = value;
+        else if (key == "--tmp") o.tmp = value;
+        else if (key == "--goos") o.goos = value;
+        else if (key == "--goarch") o.goarch = value;
+        else if (key == "--cgo") o.cgo = value == "1";
+        else if (key == "--cc") o.cc = value;
+        else if (key == "--cxx") o.cxx = value;
+        else if (key == "--cflag") o.cflags.push_back(value);
+        else if (key == "--ldflag") o.ldflags.push_back(value);
+        else if (key == "--tags") o.tags = value;
+        else if (key == "--depfile") o.depfile = value;
+        else if (key == "--report") o.report = value;
+        else if (key == "--listing") o.listing = value;
+        else if (key == "--pkg") o.pkgs.push_back(value);
+        else if (key == "--overlay") {
+            auto at = value.find('=');
+            o.overlays.emplace_back(value.substr(0, at), fs::path(at == std::string::npos ? std::string() : value.substr(at + 1)));
+        } else {
+            std::fprintf(stderr, "jolt-go: unknown option %s\n", a.c_str());
+            return 2;
+        }
+    }
+    return Helper(std::move(o)).Run();
+}
+
+}  // namespace jolt::golang

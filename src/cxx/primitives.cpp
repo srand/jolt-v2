@@ -7,6 +7,7 @@
 #include "oci/oci.hpp"
 #include "download/download.hpp"
 #include "golang/modules.hpp"
+#include "golang/primitives.hpp"
 #include "download/git.hpp"
 #include "meson/meson.hpp"
 #include "patch/patch.hpp"
@@ -367,15 +368,18 @@ std::variant<Command, std::string> link(const FieldValues& f, const Context& ctx
 }  // namespace
 
 bool IsPrimitive(const std::string& kind) {
-    return kind == "cxx.compile" || kind == "cxx.scan" || kind == "cxx.archive" || kind == "cxx.link" || kind == "cmake" || kind == "http" || kind == "patch" || kind == "git" || kind == "go.modules" || cmake::native::IsPrimitive(kind) ||
+    return kind == "cxx.compile" || kind == "cxx.scan" || kind == "cxx.archive" || kind == "cxx.link" || kind == "cmake" || kind == "http" || kind == "patch" || kind == "git" || golang::IsPrimitive(kind) || cmake::native::IsPrimitive(kind) ||
            meson::IsPrimitive(kind) || googletest::IsPrimitive(kind) || oci::IsPrimitive(kind);
 }
 
 bool RunsNoCommand(const std::string& kind) {
-    return kind == "http" || kind == "patch" || kind == "git" || kind == "go.modules" || cmake::native::IsImport(kind) || kind == "googletest.report" || oci::IsPrimitive(kind);
+    return kind == "http" || kind == "patch" || kind == "git" || kind == "go.modules" || kind == "go.report" || cmake::native::IsImport(kind) ||
+           kind == "googletest.report" || oci::IsPrimitive(kind);
 }
 
-bool CreatesJobs(const std::string& kind) { return cmake::native::IsImport(kind) || kind == "cxx.scan" || kind == "googletest.list"; }
+bool CreatesJobs(const std::string& kind) {
+    return cmake::native::IsImport(kind) || kind == "cxx.scan" || kind == "googletest.list" || kind == "go.list";
+}
 
 const std::vector<FieldDecl>& Fields(const std::string& kind) {
     if (kind == "cmake") return cmake::Fields();
@@ -383,6 +387,7 @@ const std::vector<FieldDecl>& Fields(const std::string& kind) {
     if (kind == "patch") return patch::Fields();  // PATCH-001
     if (kind == "git") return git::Fields();  // DOWNLOAD-002
     if (kind == "go.modules") return golang::ModulesFields();  // GO-003
+    if (golang::IsPrimitive(kind)) return golang::Fields(kind);  // GO-001, GO-002
     if (cmake::native::IsPrimitive(kind)) return cmake::native::Fields(kind);  // CMAKE-002
     if (meson::IsPrimitive(kind)) return meson::Fields(kind);                  // MESON-001, MESON-002
     if (googletest::IsPrimitive(kind)) return googletest::Fields(kind);        // CXX-007, CXX-008
@@ -463,6 +468,7 @@ std::variant<Command, std::string> Translate(const std::string& kind, const Fiel
         c.outputs = golang::ModulesOutputs();
         return c;
     }
+    if (golang::IsPrimitive(kind)) return golang::Translate(kind, fields, ctx);  // GO-001, GO-002
     if (kind == "cxx.scan") {
         if (auto e = modulesSupported(fields, ctx)) return *e;  // CXX-006
         return compile(fields, ctx, Mode::scan);

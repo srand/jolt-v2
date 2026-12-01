@@ -32,6 +32,10 @@ constexpr char googletestRules[] = {
 #embed "googletest.rules"
     , '\0'};
 
+constexpr char goRules[] = {
+#embed "go.rules"
+    , '\0'};
+
 constexpr char ociRules[] = {
 #embed "oci.rules"
     , '\0'};
@@ -48,6 +52,7 @@ const std::vector<std::pair<std::string, std::string>>& RuleFiles() {
         {"<builtin>/git.rules", std::string(gitRules)},
         {"<builtin>/googletest.rules", std::string(googletestRules)},
         {"<builtin>/oci.rules", std::string(ociRules)},
+        {"<builtin>/go.rules", std::string(goRules)},
     };
     return files;
 }

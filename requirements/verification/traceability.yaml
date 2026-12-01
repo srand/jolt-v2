@@ -383,9 +383,15 @@ requirements:
       - src/ident/fingerprint.cpp
       - src/ident/nix.hpp
       - src/ident/nix.cpp
+      - src/ident/go.hpp
+      - src/ident/go.cpp
       - src/ident/run.cpp
       - src/engine/execute.cpp
     evidence:
+      - kind: unit
+        ref: tests/ident/go_test.cpp#IDENT001
+      - kind: unit
+        ref: tests/ident/go_test.cpp#GoIdentityTest
       - kind: unit
         ref: tests/ident/ident_test.cpp#FingerprintTest
       - kind: unit
@@ -680,6 +686,8 @@ requirements:
       - src/ident/run.cpp
       - packaging/apparmor/jolt
     evidence:
+      - kind: acceptance
+        ref: tests/acceptance/go_test.cpp#GoTest.SANDBOX001_S15_AGoJobCanReadItsToolchainsGoroot
       - kind: integration
         ref: tests/sandbox/sandbox_test.cpp#SandboxTest
       - kind: unit
@@ -2313,22 +2321,53 @@ requirements:
         ref: tests/acceptance/patch_test.cpp#PatchTest.PATCH001_S05_AFileNameLeadingOutsideTheTreeFailsTheJob
       - kind: security
         ref: tests/acceptance/patch_test.cpp#PatchTest.PATCH001_Security_ALinkLeadingOutsideIsNeverFollowed
-  # GO-002 so far: the go test -json to JUnit conversion and the report
-  # merge of go.report, as library code; rule.go.test, go.list and go.test
-  # wait on decisions D1-D3 (Go toolchain identity, inputs, default name).
+  - id: GO-001
+    implementation:
+      - src/builtin/go.rules
+      - src/builtin/builtin.cpp
+      - src/golang/primitives.hpp
+      - src/golang/primitives.cpp
+      - src/golang/helper.cpp
+      - src/ident/go.hpp
+      - src/ident/go.cpp
+      - src/cxx/primitives.hpp
+      - src/cxx/primitives.cpp
+      - src/dsl/rules.cpp
+      - src/engine/execute.hpp
+      - src/engine/execute.cpp
+      - src/engine/session.cpp
+      - cmd/jolt/main.cpp
+    evidence:
+      - kind: acceptance
+        ref: tests/acceptance/go_test.cpp#GoTest.GO001
+      - kind: unit
+        ref: tests/golang/primitives_test.cpp#GO001
+      - kind: integration
+        ref: tests/acceptance/go_test.cpp#GoTest.GO001_S05_CgoLinksACLibraryOfADependency
   - id: GO-002
     implementation:
+      - src/builtin/go.rules
+      - src/golang/primitives.hpp
+      - src/golang/primitives.cpp
+      - src/golang/helper.cpp
       - src/golang/report.hpp
       - src/golang/report.cpp
       - src/cxx/googletest.hpp
       - src/cxx/googletest.cpp
+      - src/engine/execute.cpp
+      - src/engine/session.cpp
     evidence:
+      - kind: acceptance
+        ref: tests/acceptance/go_test.cpp#GoTest.GO002
       - kind: unit
         ref: tests/golang/report_test.cpp#GO002
-  # GO-003 so far: the primitive go.modules; rule.go.executable and
-  # rule.go.test, which declare it, wait on decisions D1-D3.
+      - kind: unit
+        ref: tests/golang/primitives_test.cpp#GO002
+      - kind: integration
+        ref: tests/acceptance/go_test.cpp#GoTest.GO002_S01_WithParallelOnAListingJobCreatesOneTestJobPerPackage
   - id: GO-003
     implementation:
+      - src/builtin/go.rules
       - src/golang/modules.hpp
       - src/golang/modules.cpp
       - src/cxx/primitives.hpp
@@ -2341,6 +2380,8 @@ requirements:
     evidence:
       - kind: acceptance
         ref: tests/acceptance/go_modules_test.cpp#GoModulesTest.GO003
+      - kind: acceptance
+        ref: tests/acceptance/go_test.cpp#GoTest.GO003_S01_TheGoBuildJobReadsTheModuleCacheWithTheNetworkOff
       - kind: unit
         ref: tests/golang/modules_test.cpp#GO003
       - kind: integration

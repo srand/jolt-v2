@@ -5,6 +5,8 @@
 #include "cxx/googletest.hpp"
 #include "cxx/modules.hpp"
 #include "golang/modules.hpp"
+#include "golang/primitives.hpp"
+#include "ident/go.hpp"
 #include "ident/run.hpp"
 #include "meson/meson.hpp"
 #include "patch/patch.hpp"
@@ -130,6 +132,36 @@ std::variant<Executor::Toolchain, std::string> Executor::toolchain(const dsl::Co
     auto result = discoverToolchain(c);
     std::lock_guard lock(mu_);
     return known.emplace(c.name, std::move(result)).first->second;
+}
+
+std::variant<ident::GoToolchain, std::string> Executor::goToolchain(const dsl::Config& c) {
+    std::lock_guard discovering(goMu_);
+    if (auto it = goToolchains_.find(c.name); it != goToolchains_.end()) return it->second;
+    auto discover = [&]() -> std::variant<ident::GoToolchain, std::string> {
+        const dsl::Toolchain* named = c.GoToolchain();
+        if (!named) return std::format("the configuration \"{}\" names no go toolchain", c.name);
+        // On the PATH of the build's Nix environment, or of this process
+        // (IDENT-001 rule 15, DIST-005).
+        auto exe = findProgram("go");
+        if (!exe) return std::format("the configuration \"{}\" names the toolchain \"{}\", but go isn't on the PATH of {}", c.name, named->name, machineName());
+        ident::EnvOverlay env;
+        std::string nixPath;
+        if (nix_ && nixVariables_) {
+            env = nix_->variables;
+            nixPath = nix_->Variable("PATH").value_or("");
+        }
+        auto found = ident::DiscoverGo(fs::absolute(*exe).lexically_normal(), index_, cache_.Dir(), env, nixPath);
+        if (auto* e = std::get_if<std::string>(&found)) return std::format("the configuration \"{}\" needs go: {}", c.name, *e);
+        auto& g = std::get<ident::GoToolchain>(found);
+        // Of the definition's version (DSL-023).
+        if (!dsl::ToolchainVersionMatches(named->version, g.version)) {
+            return std::format("the configuration \"{}\" names the toolchain \"{}\" of version {}, but this machine has no go of that version: {} is "
+                               "version {}",
+                               c.name, named->name, named->version, g.exe.string(), g.version);
+        }
+        return g;
+    };
+    return goToolchains_.emplace(c.name, discover()).first->second;
 }
 
 std::vector<std::string> CxxDriverCandidates(const dsl::Toolchain& t) {
@@ -1080,7 +1112,8 @@ RunResult Executor::runImport(const RunRequest& req) {
 }
 
 std::variant<std::vector<cmake::native::CreatedJob>, std::string> Executor::Created(const RunRequest& req, const ident::Digest& fp) {
-    const bool list = req.job && req.job->kind == "googletest.list";  // CXX-008
+    const bool goList = req.job && req.job->kind == "go.list";  // GO-002
+    const bool list = req.job && (req.job->kind == "googletest.list" || goList);  // CXX-008
     if (!req.job || (!cmake::native::IsImport(req.job->kind) && !list)) return std::format("{}: creates no jobs", req.name);
     if (list && req.job->outputs.empty()) return std::format("{}: the list job has no listing", req.name);
     fs::path file = cache_.Dir() / "jobs" / std::format("{}-{}.edges", ident::Hex(fp).substr(0, 16), randomSuffix());
@@ -1092,6 +1125,7 @@ std::variant<std::vector<cmake::native::CreatedJob>, std::string> Executor::Crea
     auto text = readWhole(file);
     fs::remove(file, ec);
     if (!text) return std::format("{}: can't read the jobs it created", req.name);
+    if (goList) return golang::CreatedJobs(*req.job, *text);
     if (list) return cxx::googletest::CreatedJobs(*req.job, *text);
     return cmake::native::CreatedJobs(*req.job, *text);
 }
@@ -1165,7 +1199,7 @@ RunResult Executor::runReport(const RunRequest& req) {
         reports.push_back(std::move(*text));
     }
     std::string merged;
-    if (auto e = cxx::googletest::MergeReports(reports, merged)) return failed(*e);
+    if (auto e = cxx::googletest::MergeReports(reports, merged, job.kind == "go.report" ? "go.test job" : "suite job")) return failed(*e);
     std::ofstream(stage / "out" / job.outputs.front(), std::ios::binary) << merged;
     if (auto e = cache_.Store(fp, stage / "out", {job.outputs.front()}, "")) return failed(*e);
     print_(report("succeeded", req.name, seconds(std::chrono::steady_clock::now() - start), ""));
@@ -1434,13 +1468,9 @@ RunResult Executor::runGoModules(const RunRequest& req, const fs::path& root) {
     const auto inputs = golang::ModulesInputs(mj);
     const std::string& goMod = inputs[0];
     const std::string& goSum = inputs[1];
-    std::optional<std::string> env;
-    if (goproxy_) {
-        env = *goproxy_;
-    } else if (const char* v = std::getenv("GOPROXY")) {
-        env = std::string(v);
-    }
-    const std::string proxy = golang::ProxyURL(env);
+    // The job's proxy, from the client's GOPROXY, never this machine's
+    // (GO-003 rule 2).
+    const auto proxied = golang::ProxyURL(mj.goproxy);
 
     // ---- the fingerprint: the contents of go.mod and go.sum and the
     // proxy's URL, not the module sources, which go.sum pins; neither the
@@ -1448,7 +1478,7 @@ RunResult Executor::runGoModules(const RunRequest& req, const fs::path& root) {
     // every configuration (GO-003, IDENT-INV-001).
     ident::JobInfluences inf;
     inf.kind = job.kind;
-    for (const auto& field : golang::ModulesInfluences(proxy)) {
+    for (const auto& field : golang::ModulesInfluences(mj)) {
         ident::Arg arg;
         for (const auto& part : field) arg.push_back({ident::ArgPart::Kind::text, part, {}});
         inf.run.push_back(std::move(arg));
@@ -1498,6 +1528,8 @@ RunResult Executor::runGoModules(const RunRequest& req, const fs::path& root) {
         print_(report("failed", req.name, seconds(std::chrono::steady_clock::now() - start), ""));
         return res;
     };
+    if (auto* e = std::get_if<1>(&proxied)) return failed(*e);
+    const std::string& proxy = std::get<0>(proxied);
     debug(std::format("run {}\nproxy: {}", req.name, proxy));
     auto modText = readWhole(root / goMod);
     if (!modText) return failed(std::format("{} can't be read", goMod));
@@ -1889,7 +1921,7 @@ RunResult Executor::run(const RunRequest& req, const fs::path& root) {
     if (req.job && req.job->kind == "git") return runGit(req);  // DOWNLOAD-002
     if (req.job && req.job->kind == "go.modules") return runGoModules(req, root);  // GO-003
     if (req.job && cmake::native::IsImport(req.job->kind)) return runImport(req);
-    if (req.job && req.job->kind == "googletest.report") return runReport(req);
+    if (req.job && (req.job->kind == "googletest.report" || req.job->kind == "go.report")) return runReport(req);  // CXX-008, GO-002
     if (req.job && req.job->kind == "oci.pull") return runOciPull(req);  // DOCKER-002
     if (req.job && req.job->kind == "oci.push") return runOciPush(req);  // DOCKER-003
     if (req.job && req.job->kind == "oci.build") return runOciBuild(req, root);  // DOCKER-001
@@ -1912,6 +1944,19 @@ RunResult Executor::run(const RunRequest& req, const fs::path& root) {
     const std::string depfile = edge && field("depfile") ? field("depfile")->Plain() : std::string();
     const std::string description = edge && field("description") ? field("description")->Plain() : std::string();
     const bool depfileEdge = !depfile.empty();
+    // A go.build, go.test or go.list job runs the configuration's go
+    // toolchain (GO-001, GO-002), and its C/C++ toolchain only with cgo.
+    const bool goJob = golang::RunsGo(job.kind);
+    const bool cgo = golang::UsesCgo(job);
+    std::optional<ident::GoToolchain> gt;
+    if (goJob) {
+        auto g = goToolchain(*req.config);
+        if (auto* e = std::get_if<std::string>(&g)) {
+            res.error = *e;
+            return res;
+        }
+        gt = std::get<ident::GoToolchain>(g);
+    }
     // The toolchain: a task's (DSL-016), whose identity is its kind and the
     // fingerprints of the jobs that produce it, or the machine's.
     Toolchain t;
@@ -1931,7 +1976,7 @@ RunResult Executor::run(const RunRequest& req, const fs::path& root) {
             e.String(v->text);
         }
         t.identity = h.Final();
-    } else {
+    } else if (!goJob || cgo) {
         auto tc = toolchain(*req.config, req.own_toolchain);
         if (auto* e = std::get_if<std::string>(&tc)) {
             // A toolchain no worker has names the job too (DIST-001).
@@ -1958,6 +2003,20 @@ RunResult Executor::run(const RunRequest& req, const fs::path& root) {
     inf.target_os = req.config->attrs.at("os").Plain();
     inf.target_arch = req.config->attrs.at("arch").Plain();
     inf.toolchain = t.identity;
+    // A go job's: its go toolchain's identity, and with cgo also its C/C++
+    // toolchain's (GO-001 rule 6, IDENT-001 rule 15).
+    if (gt) {
+        if (cgo) {
+            ident::Hasher h;
+            ident::Encoder e(h);
+            e.Field("go-cgo-toolchains");
+            e.Bytes(gt->identity);
+            e.Bytes(t.identity);
+            inf.toolchain = h.Final();
+        } else {
+            inf.toolchain = gt->identity;
+        }
+    }
     // A compile's inputs after its source are its candidate headers, which
     // count only by path (IDENT-002); their contents count through the
     // include record that matches. A cmake.edge job with a depfile counts
@@ -1965,7 +2024,9 @@ RunResult Executor::run(const RunRequest& req, const fs::path& root) {
     // the configure job's artifact (CMAKE-002).
     // So does a plain job that declares candidates and a depfile, whose
     // candidates are its candidate headers (IDENT-002).
-    const bool depfileJob = job.kind == "job" && !job.depfile.empty();
+    // So do a go.build job and a go.test job with parallel = false, whose
+    // candidates are the files below the module (GO-001, GO-002).
+    const bool depfileJob = (job.kind == "job" || goJob) && !job.depfile.empty();
     const bool compile = job.kind == "cxx.compile" || depfileEdge || depfileJob;
     std::shared_ptr<const CandidateSet> edgeCandidates;
     if (depfileEdge) {
@@ -2725,6 +2786,21 @@ RunResult Executor::run(const RunRequest& req, const fs::path& root) {
         mounts.insert(p);
         exes.push_back(p);
     }
+    // A go job's toolchain is its GOROOT, or a Nix go's store paths
+    // (SANDBOX-001 rule 3); Jolt's Go helper runs go in the job (GO-001).
+    if (gt) {
+        for (const auto& d : gt->dirs) mounts.insert(d);
+        for (const auto& p : gt->store_paths) mounts.insert(p);
+        mounts.insert(gt->exe);
+        exes.push_back(gt->exe);
+        fs::path self = fs::read_symlink("/proc/self/exe", ec);
+        if (ec) {
+            res.error = std::format("{}: can't find the jolt executable, which runs go in the job: {}", req.name, ec.message());
+            return res;
+        }
+        fixed.push_back(sandbox::Mount{self, false, golang::HelperPath});
+        exes.push_back(self);
+    }
     for (const auto& p : job.system_programs) {
         mounts.insert(p);
         exes.push_back(p);
@@ -2821,6 +2897,7 @@ RunResult Executor::run(const RunRequest& req, const fs::path& root) {
     // Programs such as /bin/sh are also found by name: Nix's ninja runs sh
     // through PATH (CMAKE-001).
     for (const auto& p : job.system_programs) path += (path.empty() ? "" : ":") + fs::path(p).parent_path().string();
+    if (gt) path += (path.empty() ? "" : ":") + (gt->goroot / "bin").string();
     // Jolt's pkg-config before every other program (PKGCONFIG-001).
     if (pkgconfigJob) path = (fs::path(pkgconfig::JobDir) / "bin").string() + (path.empty() ? "" : ":") + path;
     auto expand = [&](const dsl::Value& a, std::string& arg) -> bool {
@@ -2866,6 +2943,10 @@ RunResult Executor::run(const RunRequest& req, const fs::path& root) {
                     arg += toolExes.at(s.text.substr(5)).string();
                 } else if (s.text == meson::InterpreterPlaceholder && hosts.contains("meson") && hosts.at("meson").interpreter) {
                     arg += hosts.at("meson").interpreter->string();  // MESON-002
+                } else if (s.text == golang::GoPlaceholder && gt) {
+                    arg += gt->exe.string();  // GO-001
+                } else if (s.text == golang::HelperPlaceholder && gt) {
+                    arg += golang::HelperPath;
                 } else if (s.text.starts_with("host.") && hosts.contains(s.text.substr(5))) {
                     arg += hosts.at(s.text.substr(5)).exe.string();
                 } else if (s.text == "toolchain.scan_deps") {
@@ -3111,6 +3192,12 @@ RunResult Executor::run(const RunRequest& req, const fs::path& root) {
                                        : std::format("{}: the {} step exited with code {}", who, failedStep, r.exit_code);
         // A googletest program names the tests that failed in its report,
         // or ended without one (CXX-007, CXX-008).
+        // go test names the packages and tests that failed (GO-002).
+        if (goJob) {
+            std::optional<std::string> written;
+            if (!job.outputs.empty() && fs::is_regular_file(stage / "out" / job.outputs.front(), ec)) written = readWhole(stage / "out" / job.outputs.front());
+            res.error = std::format("{}: {}", who, golang::Failure(job, r.exit_code, written));
+        }
         if (cxx::googletest::IsPrimitive(job.kind)) {
             std::optional<std::string> written;
             if (!job.outputs.empty() && fs::is_regular_file(stage / "out" / job.outputs.front(), ec)) written = readWhole(stage / "out" / job.outputs.front());

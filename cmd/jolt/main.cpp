@@ -1,5 +1,6 @@
 // The jolt client.
 #include "cli/main.hpp"
+#include "golang/primitives.hpp"
 #include "pkgconfig/pkgconfig.hpp"
 #include "sandbox/sandbox.hpp"
 
@@ -15,6 +16,8 @@
 int main(int argc, char** argv) {
     // Started as pkg-config, in a job's sandbox (PKGCONFIG-001).
     if (auto code = jolt::pkgconfig::ProgramMain(argc, argv)) return *code;
+    // Started as jolt-go, Jolt's Go helper, in a Go job's sandbox (GO-001).
+    if (auto code = jolt::golang::ProgramMain(argc, argv)) return *code;
     // The same executable is the sandbox's PID 1 (ADR-0008).
     if (auto code = jolt::sandbox::InitMain(argc, argv)) return *code;
     std::vector<std::string> args(argv + 1, argv + argc);

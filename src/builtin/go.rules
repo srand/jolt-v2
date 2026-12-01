@@ -1,0 +1,131 @@
+# The builtin Go rules (GO-001, GO-002, GO-003), over the primitives
+# go.modules, which Jolt runs itself, fetching the modules go.sum lists from
+# the client's module proxy, and go.build, go.test, go.list and go.report.
+# Their params have short names in the family go, so tasks set them as
+# go.<name> (DSL-008). module is the directory that holds go.mod, the
+# recipe's directory by default. go.build, go.test and go.list run the
+# configuration's go toolchain (DSL-005, DSL-023) with GOOS and GOARCH from
+# its os and arch, the module cache as GOMODCACHE and the network off; with
+# cgo = true, also its C/C++ toolchain, with the headers, archives, shared
+# libraries and libs of the task's dependencies.
+
+rule go.executable {
+  param module: path = "."
+  param package: string = "."
+  param name: string = ""
+  param tags: list<string> = []
+  param ldflags: list<string> = []
+  param sources: list<path> = []
+  param cgo: bool = false
+
+  job go.modules {
+    module = module
+  }
+
+  # The program, named after the package's directory unless name is set.
+  job go.build {
+    module      = module
+    modules     = outputs("modcache/")[0]
+    package     = package
+    name        = name
+    tags        = tags
+    ldflags     = ldflags
+    sources     = sources
+    cgo         = cgo
+    headers     = deps.headers.files
+    incpaths    = deps.headers.incpaths
+    defines     = deps.headers.defines
+    archives    = deps.archive.files
+    shared_libs = deps.shared.files
+    libs        = unique(deps.archive.libs + deps.shared.libs)
+  }
+
+  export modules {
+    dir: path = outputs("modcache/")[0]
+  }
+  export bin {
+    program = outputs("")[1]
+  }
+  # The program, for a later use line of the task (DSL-008).
+  provides program = outputs("")[1]
+}
+
+rule go.test {
+  param module: path = "."
+  param packages: string = "./..."
+  param run: string = ""
+  param count: int = 1
+  param short: bool = false
+  param timeout: string = "10m"
+  param race: bool = false
+  param tags: list<string> = []
+  param parallel: bool = false
+  param sources: list<path> = []
+  param cgo: bool = false
+
+  job go.modules {
+    module = module
+  }
+
+  # With parallel = false, one go.test job for every package; with
+  # parallel = true, a go.list job that creates one go.test job for each
+  # package with tests (ADR-0004). go.report merges their reports.
+  switch parallel {
+    case false {
+      job go.test {
+        module      = module
+        modules     = outputs("modcache/")[0]
+        packages    = packages
+        run         = run
+        count       = count
+        short       = short
+        timeout     = timeout
+        race        = race
+        tags        = tags
+        sources     = sources
+        cgo         = cgo
+        headers     = deps.headers.files
+        incpaths    = deps.headers.incpaths
+        defines     = deps.headers.defines
+        archives    = deps.archive.files
+        shared_libs = deps.shared.files
+        libs        = unique(deps.archive.libs + deps.shared.libs)
+      }
+      job go.report {
+        reports = outputs(".report")
+      }
+    }
+    case true {
+      job go.list {
+        module      = module
+        modules     = outputs("modcache/")[0]
+        packages    = packages
+        run         = run
+        count       = count
+        short       = short
+        timeout     = timeout
+        race        = race
+        tags        = tags
+        sources     = sources
+        cgo         = cgo
+        headers     = deps.headers.files
+        incpaths    = deps.headers.incpaths
+        defines     = deps.headers.defines
+        archives    = deps.archive.files
+        shared_libs = deps.shared.files
+        libs        = unique(deps.archive.libs + deps.shared.libs)
+      }
+      job go.report {
+        reports = outputs(".list")
+      }
+    }
+  }
+
+  export modules {
+    dir: path = outputs("modcache/")[0]
+  }
+  # Requesting the task runs its tests (ENGINE-004).
+  export report {
+    files: list<path> = outputs(".xml")
+  }
+}

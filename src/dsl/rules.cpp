@@ -7,6 +7,7 @@
 #include "oci/oci.hpp"
 #include "download/download.hpp"
 #include "golang/modules.hpp"
+#include "golang/primitives.hpp"
 #include "download/git.hpp"
 #include "dsl/format.hpp"
 #include "patch/patch.hpp"
@@ -2291,8 +2292,24 @@ private:
             if (auto* e = std::get_if<oci::FieldError>(&checked)) failAt(e->field, e->message);
         }
 
+        // The go toolchain the Go rules need, and the C/C++ one of cgo
+        // (GO-001, GO-002).
+        if (golang::RunsGo(kind)) {
+            if (!config_->GoToolchain()) {
+                fail(use_ ? t_.file : file, use_ ? use_->stmt->pos : s.pos,
+                     std::format("the task \"{}\" uses rule.{}, but the configuration \"{}\" names no go toolchain; name one in its toolchain, as "
+                                 "toolchain = [\"gcc\", \"go\"]",
+                                 t_.name, run.def.name, config_->name));
+            }
+            if (auto it = fields.find("cgo"); it != fields.end() && it->second.b && !config_->CxxToolchain()) {
+                failAt("cgo", std::format("the task \"{}\" sets {} for rule.{}, but the configuration \"{}\" names no C/C++ toolchain", t_.name,
+                                          paramOf("cgo"), run.def.name, config_->name));
+            }
+        }
+        if (auto e = golang::Check(kind, fields, paramOf)) failAt(e->field, e->message);  // GO-002
+
         cxx::Context ctx;
-        ctx.toolchain = config_->attrs.at("toolchain").Plain();
+        if (auto tc = config_->attrs.find("toolchain"); tc != config_->attrs.end()) ctx.toolchain = tc->second.Plain();
         ctx.target_os = config_->attrs.at("os").Plain();
         ctx.target_arch = config_->attrs.at("arch").Plain();
         ctx.exec_os = config_->exec_os;
@@ -2414,6 +2431,8 @@ private:
             j.inputs = std::move(c.inputs);
             j.outputs = std::move(c.outputs);
             j.run = std::move(c.run);
+            j.candidates = std::move(c.candidates);  // GO-001, GO-002
+            j.depfile = std::move(c.depfile);
             j.fields = std::move(fields);
             j.language = c.language;
             if (pendingResources_) jobResources_[out_.jobs.size()] = *std::exchange(pendingResources_, std::nullopt);

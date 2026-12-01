@@ -1,0 +1,99 @@
+// The primitives of the Go rules rule.go.executable and rule.go.test
+// (GO-001, GO-002): go.build, go.test, go.list and go.report; go.modules
+// is in modules.hpp (GO-003).
+//
+// go.build, go.test and go.list run the configuration's go toolchain in
+// the job's sandbox through Jolt's Go helper: this executable, at
+// HelperPath, which answers under that name (ProgramMain). The helper sets
+// go's environment from its options (GOOS, GOARCH, cgo's CC and flags, the
+// module cache), runs go, and writes what Jolt reads back: a go.build
+// job's and a go.test job's depfile (IDENT-002), a go.test job's JUnit XML
+// report, and a go.list job's listing of the packages with tests and their
+// files, from which Jolt creates one go.test job per package (ADR-0004).
+#pragma once
+
+#include "cmake/native.hpp"
+#include "cxx/primitives.hpp"
+#include "dsl/rules.hpp"
+
+#include <functional>
+#include <optional>
+#include <string>
+#include <variant>
+#include <vector>
+
+namespace jolt::golang {
+
+// go.build, go.test, go.list, go.report or go.modules.
+bool IsPrimitive(const std::string& kind);
+
+// Whether a job of the kind runs go: go.build, go.test and go.list.
+bool RunsGo(const std::string& kind);
+
+// Whether a job runs go with cgo (its field cgo).
+bool UsesCgo(const dsl::DeclaredJob& job);
+
+// The fields of a kind of IsPrimitive but go.modules.
+const std::vector<cxx::FieldDecl>& Fields(const std::string& kind);
+
+struct CheckError {
+    std::string field;
+    std::string message;
+};
+
+// A job's fields checked where the task sets them (GO-002): count at least
+// 1, a timeout that is a positive Go duration, and race only with cgo.
+// names gives the name messages call a field by, as go.count.
+std::optional<CheckError> Check(const std::string& kind, const cxx::FieldValues& fields,
+                                const std::function<std::string(const std::string&)>& names = {});
+
+// Whether text is a positive Go duration, as time.ParseDuration reads it:
+// "10m", "1h30m", "1.5s", "300ms".
+bool PositiveGoDuration(const std::string& text);
+
+// The command of a job of the kind (not go.modules): for go.build, its
+// program's name, the name of the directory of module/package, unless the
+// field name sets one (GO-001).
+std::variant<cxx::Command, std::string> Translate(const std::string& kind, const cxx::FieldValues& fields, const cxx::Context& ctx);
+
+// Where the helper is in a job's sandbox, and the placeholders of the go
+// executable and of the helper in its command.
+inline constexpr const char* HelperPath = "/jolt/go/bin/jolt-go";
+inline constexpr const char* GoPlaceholder = "go";
+inline constexpr const char* HelperPlaceholder = "go.helper";
+
+// The go.test jobs a go.list job creates from its listing: one per listed
+// package, which tests that package with the listed files as its declared
+// inputs (GO-002). Their ids follow the list job's.
+std::variant<std::vector<cmake::native::CreatedJob>, std::string> CreatedJobs(const dsl::DeclaredJob& list, const std::string& listing);
+
+// Why a go.test job whose go test exited with exit_code failed: the
+// packages and failed tests its report names (GO-002).
+std::string Failure(const dsl::DeclaredJob& job, int exit_code, const std::optional<std::string>& report);
+
+// The helper's main, when this executable is started as jolt-go; nothing
+// otherwise.
+std::optional<int> ProgramMain(int argc, char** argv);
+
+// ---- the helper's parts, for tests
+
+// The files a package of go list -json lists that the depfile names, as
+// absolute paths: its GoFiles, CgoFiles, CFiles, HFiles, SFiles, SysoFiles,
+// EmbedFiles, IgnoredGoFiles and IgnoredOtherFiles, and with tests its
+// TestGoFiles, XTestGoFiles, TestEmbedFiles and XTestEmbedFiles, each
+// relative to its Dir (GO-001 rule 2, GO-002 rule 3).
+struct ListedPackage {
+    std::string import_path;
+    std::string dir;
+    std::vector<std::string> files;  // absolute
+    bool has_tests = false;          // TestGoFiles or XTestGoFiles
+};
+
+// The packages of go list -json's output, a sequence of JSON objects; an
+// error says why it can't be read.
+std::variant<std::vector<ListedPackage>, std::string> ParseGoList(const std::string& text, bool tests);
+
+// A depfile naming files, in the Makefile format of gcc -MD.
+std::string Depfile(const std::string& target, const std::vector<std::string>& files);
+
+}  // namespace jolt::golang

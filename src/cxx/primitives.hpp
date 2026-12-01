@@ -106,6 +106,11 @@ struct Command {
     std::vector<dsl::Value> run;
     std::vector<dsl::Value> inputs;
     std::vector<std::string> outputs;  // relative to ${out}
+    // Files it may read that count in its base fingerprint by path only,
+    // and the depfile, relative to ${out}, that names those it read
+    // (IDENT-002): a go.build job's (GO-001). Both or neither.
+    std::vector<dsl::Value> candidates;
+    std::string depfile;
     std::string language;              // for a compile: c, c++ or asm
     // A command of several steps: each step's name and number of arguments
     // of run (DSL-008's DeclaredJob::steps).

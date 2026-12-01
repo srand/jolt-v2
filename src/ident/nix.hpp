@@ -232,6 +232,14 @@ std::variant<NixToolchain, std::string> DiscoverNixToolchain(const ToolchainSpec
 std::variant<NixToolchain, std::string> DiscoverNixToolchain(const ToolchainSpec& spec, const EnvVars& env,
                                                              const std::filesystem::path& cache_dir = {});
 
+// The store closure of the store path file lies in, sorted, with the
+// nix-store found on nix_store_path (a PATH value; this process's PATH if
+// empty), kept in cache_dir if given (CachedStoreClosure): a go toolchain
+// from Nix (IDENT-001). An error names what, file and nix-store.
+std::variant<std::vector<std::filesystem::path>, std::string> StoreClosureOf(const std::filesystem::path& file, const std::string& what,
+                                                                             const std::filesystem::path& cache_dir = {},
+                                                                             const std::string& nix_store_path = {});
+
 // Its identity: kind, version, the names of its store paths and its
 // variables (CXX-005, IDENT-001).
 Digest NixToolchainIdentity(const ToolchainSpec& spec, const NixToolchain& nix);

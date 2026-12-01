@@ -24,6 +24,7 @@
 #include "dist/wire.hpp"
 #include "download/download.hpp"
 #include "golang/modules.hpp"
+#include "golang/primitives.hpp"
 #include "ident/hash.hpp"
 #include "sec/client.hpp"
 
@@ -466,7 +467,6 @@ public:
             // overrides both (ENGINE-005).
             if (auto e = openJobserver()) return early(2, *e);
         }
-        if (opts_.goproxy) executor_->SetGoProxy(opts_.goproxy);  // GO-003
         executor_->SetHttp(opts_.http);                   // DOWNLOAD-001
         executor_->SetGit(opts_.git);                     // DOWNLOAD-002
         executor_->SetMachine(machine_);                  // SANDBOX-005, SANDBOX-006, SANDBOX-007
@@ -541,6 +541,10 @@ public:
             for (const auto& n : names) {
                 auto it = configs_.find(n);
                 if (it == configs_.end()) continue;
+                // And of its go toolchain's version (GO-001).
+                if (const dsl::Toolchain* g = it->second.GoToolchain(); g && !g->version.empty()) {
+                    if (auto e = executor_->CheckGoToolchain(it->second)) return abandon(discovering, 2, *e);
+                }
                 const dsl::Toolchain* t = it->second.CxxToolchain();
                 if (!t || t->version.empty() || !t->task.empty()) continue;
                 if (auto e = executor_->CheckToolchain(it->second)) return abandon(discovering, 2, *e);
@@ -2581,6 +2585,13 @@ private:
                 auto checked = golang::CheckModules(job.fields, def.name);
                 if (auto* j = std::get_if<golang::ModulesJob>(&checked)) d.req.name = std::format("{} go.modules {}", name, j->module.empty() ? std::string(".") : j->module);
             }
+            // A go.build job by its program, a go.test job with parallel =
+            // false by its packages, a go.list job by its patterns (GO-001,
+            // GO-002).
+            if (job.kind == "go.build" && !job.outputs.empty()) d.req.name = std::format("{} go.build {}", name, job.outputs.front());
+            if ((job.kind == "go.test" || job.kind == "go.list") && job.fields.contains("packages")) {
+                d.req.name = std::format("{} {} {}", name, job.kind, job.fields.at("packages").Plain());
+            }
             // A git job by the repository it checks out, the last part of
             // its url's path (DOWNLOAD-002).
             if (job.kind == "git" && job.fields.contains("url")) {
@@ -2616,7 +2627,7 @@ private:
             d.req.config = &cfg;
             d.req.env = te.env;
             d.req.staged = staged;
-            if (job.kind == "cxx.link") d.req.syslibs = syslibs;  // DSL-018
+            if (job.kind == "cxx.link" || golang::UsesCgo(job)) d.req.syslibs = syslibs;  // DSL-018, GO-001
             // The system libraries described by a pkg-config module: their
             // cflags for compiles (and scans), their libs for links, and
             // both for the jobs of rule.cmake and rule.meson, whose import
@@ -2626,7 +2637,16 @@ private:
             // and the jobs that produce them (DSL-016).
             // A job Jolt runs itself runs no command, so neither reaches it.
             if (!cxx::RunsNoCommand(job.kind)) withToolchainAndEnv(d, cxx::IsPrimitive(job.kind) ? taskToolchain : std::nullopt, env);
-            d.job = std::make_shared<dsl::DeclaredJob>(job);
+            {
+                auto declared = std::make_shared<dsl::DeclaredJob>(job);
+                // A go.modules job's proxy is the client's GOPROXY, which the
+                // machine that runs it uses (GO-003 rule 2).
+                if (job.kind == "go.modules") {
+                    std::string goproxy = opts_.goproxy.value_or(std::getenv("GOPROXY") ? std::getenv("GOPROXY") : "");
+                    declared->fields["goproxy"] = dsl::Value::String(goproxy);
+                }
+                d.job = std::move(declared);
+            }
             d.instance = name;
             d.index = k;
             d.creates = cxx::CreatesJobs(job.kind);

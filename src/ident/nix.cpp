@@ -558,6 +558,27 @@ std::variant<NixToolchain, std::string> DiscoverNixToolchain(const ToolchainSpec
     return nix;
 }
 
+std::variant<std::vector<fs::path>, std::string> StoreClosureOf(const fs::path& file, const std::string& what, const fs::path& cache_dir,
+                                                                 const std::string& nix_store_path) {
+    std::set<std::string> roots;
+    if (auto s = storePathOf(file)) roots.insert(*s);
+    roots = existingRoots(roots);
+    std::string exe = "nix-store";
+    if (!nix_store_path.empty()) {
+        if (auto found = FindOnPath("nix-store", nix_store_path)) exe = found->string();
+    }
+    auto paths = CachedStoreClosure(cache_dir, roots, false, [&]() -> std::variant<StoreClosure, std::string> {
+        auto found = requisites(exe, roots);
+        if (auto* why = std::get_if<std::string>(&found)) {
+            return std::format("{} {} needs nix-store --query --requisites for its store paths, which {}", what, file.string(), *why);
+        }
+        return StoreClosure{std::move(std::get<std::vector<std::string>>(found)), {}};
+    });
+    if (auto* e = std::get_if<std::string>(&paths)) return *e;
+    const auto& got = std::get<StoreClosure>(paths).paths;
+    return std::vector<fs::path>(got.begin(), got.end());
+}
+
 Digest NixToolchainIdentity(const ToolchainSpec& spec, const NixToolchain& nix) {
     Hasher h;
     Encoder e(h);

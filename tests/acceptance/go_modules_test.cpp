@@ -103,6 +103,7 @@ protected:
     gopp::sync::Mutex mu;
     std::vector<std::string> requested;
     std::map<std::string, std::string> served;  // by path; others are 404
+    std::string goproxy;  // the client's GOPROXY; the server's URL if empty
 
     void SetUp() override {
         server = gopp::httptest::NewTLSServer(gopp::make_ptr<gopp::http::HandlerFunc>([this](gopp::http::ResponseWriter& w, gopp::http::Request& r) {
@@ -164,7 +165,7 @@ protected:
         o.cache_dir = cache;
         o.print = [this](const std::string& s) { printed += s; };
         o.http.transport = server->Client().Transport;
-        o.goproxy = server->URL.str() + "/";
+        o.goproxy = goproxy.empty() ? server->URL.str() + "/" : goproxy;
         return RunSession(o);
     }
     std::vector<std::string> requests() {
@@ -276,4 +277,41 @@ TEST_F(GoModulesTest, AVendorDirectoryIsAnError) {
     std::string e = errors(r);
     EXPECT_NE(e.find("svc/go.mod"), std::string::npos) << e;
     EXPECT_NE(e.find("svc/vendor"), std::string::npos) << e;
+}
+
+TEST_F(GoModulesTest, GO003_S05_TheJobFetchesFromTheClientsGoproxyNotTheMachines) {
+    // The machine that runs the job has another GOPROXY in its environment;
+    // the job's proxy is the one the client set (GO-003 rule 2).
+    const char* before = std::getenv("GOPROXY");
+    std::string saved = before ? before : "";
+    ::setenv("GOPROXY", "https://other.example", 1);
+    auto r = run({"svc"});
+    if (before) ::setenv("GOPROXY", saved.c_str(), 1);
+    else ::unsetenv("GOPROXY");
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_EQ(requests().size(), 2u);
+    // Its fingerprint covers the client's proxy: another one fetches again.
+    std::size_t before2 = requests().size();
+    goproxy = server->URL.str() + ",direct";
+    ASSERT_EQ(run({"svc"}).exit_code, 0) << printed;
+    EXPECT_EQ(requests().size(), before2);  // the same proxy URL, so found in the cache
+    goproxy = "http://plain.example," + server->URL.str() + "/x";
+    EXPECT_EQ(run({"svc"}).exit_code, 1);  // another proxy: not found in the cache, and it has nothing
+}
+
+TEST_F(GoModulesTest, GO003_S06_TheFirstHttpsEntryOfAGoproxyListIsTheProxy) {
+    goproxy = "http://plain.example," + server->URL.str() + "|direct";
+    auto r = run({"svc"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_EQ(requests(), (std::vector<std::string>{"/example.com/greet/@v/v1.0.0.zip", "/example.com/greet/@v/v1.0.0.mod"}));
+}
+
+TEST_F(GoModulesTest, GO003_S07_AGoproxyWithoutAnHttpsEntryIsAnError) {
+    goproxy = "direct";
+    auto r = run({"svc"});
+    EXPECT_EQ(r.exit_code, 1);
+    std::string e = errors(r);
+    EXPECT_NE(e.find("GOPROXY"), std::string::npos) << e;
+    EXPECT_NE(e.find("\"direct\""), std::string::npos) << e;
+    EXPECT_TRUE(requests().empty());
 }

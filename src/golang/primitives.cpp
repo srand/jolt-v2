@@ -1,0 +1,479 @@
+#include "golang/primitives.hpp"
+
+#include "cxx/googletest.hpp"
+
+#include <gopp/encoding/json.hpp>
+
+#include <algorithm>
+#include <cctype>
+#include <filesystem>
+#include <format>
+#include <set>
+
+namespace jolt::golang {
+
+namespace fs = std::filesystem;
+using cxx::Command;
+using cxx::Context;
+using cxx::FieldDecl;
+using cxx::FieldValues;
+using dsl::Segment;
+using dsl::Value;
+using dsl::ValueType;
+
+namespace {
+
+ValueType str() { return ValueType::Of(ValueType::Kind::string); }
+ValueType boolean() { return ValueType::Of(ValueType::Kind::boolean); }
+ValueType integer() { return ValueType::Of(ValueType::Kind::integer); }
+ValueType path() { return ValueType::Of(ValueType::Kind::path); }
+ValueType strings() { return ValueType::ListOf(str()); }
+ValueType paths() { return ValueType::ListOf(path()); }
+
+FieldDecl field(std::string name, ValueType type, bool required = false, bool directory = false) {
+    FieldDecl d;
+    d.name = std::move(name);
+    d.type = std::move(type);
+    d.required = required;
+    d.directory = directory;
+    return d;
+}
+
+// The fields of go.build, go.test and go.list: the module, its module
+// cache (GO-003), generated sources (PROTO-002), and cgo's: the headers,
+// incpaths and defines of the dependencies' headers artifacts, and their
+// archives, shared libraries and libs (GO-001 rule 4).
+std::vector<FieldDecl> common() {
+    return {field("module", path(), true, true), field("modules", path(), true), field("tags", strings()),   field("sources", paths()),
+            field("cgo", boolean()),             field("headers", paths()),      field("incpaths", paths()), field("defines", strings()),
+            field("archives", paths()),          field("shared_libs", paths()),  field("libs", strings())};
+}
+
+const std::vector<FieldDecl> buildFields = [] {
+    auto f = common();
+    f.push_back(field("package", str()));
+    f.push_back(field("name", str()));
+    f.push_back(field("ldflags", strings()));
+    return f;
+}();
+
+const std::vector<FieldDecl> testFields = [] {
+    auto f = common();
+    for (const char* s : {"packages", "run", "timeout", "package"}) f.push_back(field(s, str()));
+    f.push_back(field("count", integer()));
+    f.push_back(field("short", boolean()));
+    f.push_back(field("race", boolean()));
+    return f;
+}();
+
+const std::vector<FieldDecl> reportFields = {field("reports", paths(), true)};
+const std::vector<FieldDecl> noFields;
+
+const Value* get(const FieldValues& f, const std::string& name) {
+    auto it = f.find(name);
+    return it == f.end() ? nullptr : &it->second;
+}
+std::string getString(const FieldValues& f, const std::string& name, std::string fallback = {}) {
+    const Value* v = get(f, name);
+    return v ? v->Plain() : fallback;
+}
+bool getBool(const FieldValues& f, const std::string& name) {
+    const Value* v = get(f, name);
+    return v && v->b;
+}
+std::vector<Value> getList(const FieldValues& f, const std::string& name) {
+    const Value* v = get(f, name);
+    return v ? v->items : std::vector<Value>{};
+}
+// A path field: a list of one path, or a path.
+std::optional<Value> getPath(const FieldValues& f, const std::string& name) {
+    const Value* v = get(f, name);
+    if (!v) return std::nullopt;
+    if (v->kind == Value::Kind::list) return v->items.size() == 1 ? std::optional(v->items.front()) : std::nullopt;
+    return *v;
+}
+
+Value text(std::string s) { return Value::String(std::move(s)); }
+Value withPath(std::string prefix, const Value& p) {
+    Value v = Value::String(std::move(prefix));
+    v.segments.push_back(Segment{Segment::Kind::path, p.text, p.producer});
+    return v;
+}
+Value withPlaceholder(std::string prefix, std::string name, std::string suffix = {}) {
+    Value v = Value::String(std::move(prefix));
+    v.segments.push_back(Segment{Segment::Kind::placeholder, std::move(name)});
+    if (!suffix.empty()) v.segments.push_back(Segment{Segment::Kind::text, std::move(suffix)});
+    return v;
+}
+
+// A word of go's flag lists, as go's quoted fields read it.
+std::string quoted(const std::string& s) {
+    if (!s.empty() && s.find_first_of(" \t'\"") == std::string::npos) return s;
+    if (s.find('\'') == std::string::npos) return "'" + s + "'";
+    return "\"" + s + "\"";
+}
+
+// GOOS and GOARCH of the configuration's os and arch (GO-001 rule 2).
+std::variant<std::pair<std::string, std::string>, std::string> platform(const Context& ctx) {
+    using R = std::variant<std::pair<std::string, std::string>, std::string>;
+    std::string goos = ctx.target_os == "macos" ? "darwin" : ctx.target_os;
+    if (goos != "linux" && goos != "darwin" && goos != "windows") {
+        return R(std::in_place_index<1>, std::format("the Go rules build for the os linux, macos or windows, not \"{}\" of the configuration \"{}\"",
+                                                     ctx.target_os, ctx.config_name));
+    }
+    if (ctx.target_arch != "amd64" && ctx.target_arch != "arm64") {
+        return R(std::in_place_index<1>, std::format("the Go rules build for the arch amd64 or arm64, not \"{}\" of the configuration \"{}\"",
+                                                     ctx.target_arch, ctx.config_name));
+    }
+    return std::pair{goos, ctx.target_arch};
+}
+
+// The workspace path of a module directory: "" for the root.
+std::string moduleDir(const Value& v) {
+    std::string m = v.text == "." ? std::string() : v.text;
+    while (m.ends_with("/")) m.pop_back();
+    return m;
+}
+
+std::string joined(const std::string& dir, const std::string& file) { return dir.empty() ? file : dir + "/" + file; }
+
+}  // namespace
+
+bool IsPrimitive(const std::string& kind) { return kind == "go.modules" || kind == "go.report" || RunsGo(kind); }
+
+bool RunsGo(const std::string& kind) { return kind == "go.build" || kind == "go.test" || kind == "go.list"; }
+
+bool UsesCgo(const dsl::DeclaredJob& job) { return RunsGo(job.kind) && getBool(job.fields, "cgo"); }
+
+const std::vector<FieldDecl>& Fields(const std::string& kind) {
+    if (kind == "go.build") return buildFields;
+    if (kind == "go.test" || kind == "go.list") return testFields;
+    if (kind == "go.report") return reportFields;
+    return noFields;
+}
+
+bool PositiveGoDuration(const std::string& s) {
+    // time.ParseDuration: [-+]? ( digits [. digits] unit )+, or "0".
+    std::size_t k = 0;
+    if (s.empty()) return false;
+    if (s[0] == '-') return false;
+    if (s[0] == '+') ++k;
+    if (k == s.size()) return false;
+    bool positive = false;
+    while (k < s.size()) {
+        std::size_t start = k;
+        bool nonzero = false;
+        while (k < s.size() && std::isdigit(static_cast<unsigned char>(s[k]))) nonzero |= s[k++] != '0';
+        bool whole = k > start;
+        bool frac = false;
+        if (k < s.size() && s[k] == '.') {
+            ++k;
+            std::size_t f = k;
+            while (k < s.size() && std::isdigit(static_cast<unsigned char>(s[k]))) nonzero |= s[k++] != '0';
+            frac = k > f;
+        }
+        if (!whole && !frac) return false;
+        std::size_t u = k;
+        while (k < s.size() && !std::isdigit(static_cast<unsigned char>(s[k])) && s[k] != '.') ++k;
+        static const std::set<std::string> units = {"ns", "us", "\xC2\xB5s", "\xCE\xBCs", "ms", "s", "m", "h"};
+        if (!units.contains(s.substr(u, k - u))) return false;
+        positive |= nonzero;
+    }
+    return positive;
+}
+
+std::optional<CheckError> Check(const std::string& kind, const FieldValues& f, const std::function<std::string(const std::string&)>& names) {
+    if (kind != "go.test" && kind != "go.list") return std::nullopt;
+    auto n = [&](const std::string& name) { return names ? names(name) : name; };
+    if (const Value* c = get(f, "count"); c && c->i < 1) {
+        return CheckError{"count", std::format("{} is {}, but it must be at least 1", n("count"), c->i)};
+    }
+    if (const Value* t = get(f, "timeout"); t && !PositiveGoDuration(t->Plain())) {
+        return CheckError{"timeout", std::format("{} is \"{}\", which isn't a positive Go duration, as \"10m\" or \"1h30m\"", n("timeout"), t->Plain())};
+    }
+    if (getBool(f, "race") && !getBool(f, "cgo")) {
+        return CheckError{"race", std::format("{} = true needs {} = true: go test -race needs cgo", n("race"), n("cgo"))};
+    }
+    return std::nullopt;
+}
+
+std::variant<Command, std::string> Translate(const std::string& kind, const FieldValues& f, const Context& ctx) {
+    Command c;
+    if (kind == "go.report") {
+        // The reports of the task's go.test jobs: the listing of its go.list
+        // job, which Jolt replaces with the reports of the jobs it creates
+        // (ADR-0004), or the one go.test job's report.
+        c.inputs = getList(f, "reports");
+        c.outputs.push_back(ctx.task_name + ".xml");
+        return c;
+    }
+    if (!RunsGo(kind)) return std::format("there is no primitive named \"{}\"", kind);
+    auto plat = platform(ctx);
+    if (auto* e = std::get_if<std::string>(&plat)) return *e;
+    const auto& [goos, goarch] = std::get<std::pair<std::string, std::string>>(plat);
+    auto moduleField = getPath(f, "module");
+    if (!moduleField || !moduleField->producer.empty()) return std::string("the module is a directory of the workspace that holds go.mod");
+    const std::string m = moduleDir(*moduleField);
+    auto modules = getPath(f, "modules");
+    if (!modules) return std::string("the job needs the module cache of a go.modules job, in modules");
+
+    // Its declared inputs: go.mod and go.sum, the module cache, generated
+    // sources, and with cgo the dependencies' headers and libraries; every
+    // other file below the module is a candidate (GO-001 rule 2).
+    std::vector<std::string> below = ctx.files_below ? ctx.files_below(m.empty() ? std::string(".") : m) : std::vector<std::string>{};
+    std::set<std::string> belowSet(below.begin(), below.end());
+    const std::string goMod = joined(m, "go.mod"), goSum = joined(m, "go.sum");
+    if (ctx.files_below && !belowSet.contains(goMod)) return std::format("the module directory \"{}\" has no go.mod", m.empty() ? "." : m);
+    c.inputs.push_back(Value::Path(goMod));
+    if (belowSet.contains(goSum)) c.inputs.push_back(Value::Path(goSum));
+    c.inputs.push_back(*modules);
+    const bool cgo = getBool(f, "cgo");
+    std::vector<Value> overlays;
+    for (const auto& s : getList(f, "sources")) {
+        if (s.producer.empty()) {
+            return std::format("the source {} is a file of the workspace; sources lists generated Go files, which go reads through -overlay", s.text);
+        }
+        if (belowSet.contains(joined(m, s.text))) {
+            return std::format("the generated source {} has the path of the workspace file {}", s.text, joined(m, s.text));
+        }
+        c.inputs.push_back(s);
+        overlays.push_back(withPath("--overlay=" + s.text + "=", s));
+    }
+    if (cgo) {
+        for (const char* list : {"headers", "archives", "shared_libs"}) {
+            for (const auto& p : getList(f, list)) c.inputs.push_back(p);
+        }
+    }
+    if (kind != "go.test" || !get(f, "package")) {
+        for (const auto& b : below) {
+            if (b != goMod && b != goSum) c.candidates.push_back(Value::Path(b));
+        }
+        c.depfile = "go.d";
+    }
+
+    c.run.push_back(withPlaceholder("", HelperPlaceholder));
+    c.run.push_back(text(kind.substr(3)));  // build, test or list
+    c.run.push_back(withPlaceholder("--go=", GoPlaceholder));
+    c.run.push_back(withPath("--module=", Value::Path(m)));
+    c.run.push_back(text("--module-ws=" + m));
+    c.run.push_back(withPath("--modcache=", *modules));
+    c.run.push_back(withPlaceholder("--tmp=", "tmp"));
+    c.run.push_back(text("--goos=" + goos));
+    c.run.push_back(text("--goarch=" + goarch));
+    c.run.push_back(text(std::string("--cgo=") + (cgo ? "1" : "0")));
+    if (cgo) {
+        c.run.push_back(withPlaceholder("--cc=", "toolchain.cc"));
+        c.run.push_back(withPlaceholder("--cxx=", "toolchain.cxx"));
+        for (const auto& p : getList(f, "incpaths")) c.run.push_back(withPath("--cflag=-I", p));
+        for (const auto& d : getList(f, "defines")) c.run.push_back(text("--cflag=-D" + d.Plain()));
+        for (const char* list : {"archives", "shared_libs"}) {
+            for (const auto& p : getList(f, list)) c.run.push_back(withPath("--ldflag=", p));
+        }
+        for (const auto& l : getList(f, "libs")) c.run.push_back(text("--ldflag=-l" + l.Plain()));
+    }
+    std::string tags;
+    for (const auto& t : getList(f, "tags")) tags += (tags.empty() ? "" : ",") + t.Plain();
+    if (!tags.empty()) c.run.push_back(text("--tags=" + tags));
+    for (auto& o : overlays) c.run.push_back(std::move(o));
+    if (!c.depfile.empty()) c.run.push_back(withPlaceholder("--depfile=", "out", "/" + c.depfile));
+
+    if (kind == "go.build") {
+        // Its program: the name of the package's directory by default.
+        std::string pkg = getString(f, "package", ".");
+        std::string name = getString(f, "name");
+        if (name.empty()) {
+            std::string dir = fs::path(joined(m, pkg)).lexically_normal().generic_string();
+            while (dir.ends_with("/")) dir.pop_back();
+            name = dir.empty() || dir == "." ? ctx.task_name : fs::path(dir).filename().string();
+        }
+        if (goos == "windows" && !name.ends_with(".exe")) name += ".exe";
+        c.outputs.push_back(name);
+        c.run.push_back(text("--pkg=" + pkg));
+        c.run.push_back(text("--"));
+        for (const char* a : {"-trimpath", "-buildvcs=false", "-o"}) c.run.push_back(text(a));
+        c.run.push_back(withPlaceholder("", "out", "/" + name));
+        std::string ldflags;
+        for (const auto& l : getList(f, "ldflags")) ldflags += (ldflags.empty() ? "" : " ") + quoted(l.Plain());
+        if (!ldflags.empty()) {
+            c.run.push_back(text("-ldflags"));
+            c.run.push_back(text(ldflags));
+        }
+        return c;
+    }
+    if (kind == "go.list") {
+        c.outputs.push_back("go.list");
+        c.run.push_back(withPlaceholder("--listing=", "out", "/go.list"));
+    } else {
+        std::string report = "go.test/" + (get(f, "package") ? getString(f, "package") : std::string("all")) + ".report";
+        c.outputs.push_back(report);
+        c.run.push_back(withPlaceholder("--report=", "out", "/" + report));
+    }
+    c.run.push_back(text("--pkg=" + (get(f, "package") ? getString(f, "package") : getString(f, "packages", "./..."))));
+    c.run.push_back(text("--"));
+    if (std::string r = getString(f, "run"); !r.empty()) {
+        c.run.push_back(text("-run"));
+        c.run.push_back(text(r));
+    }
+    c.run.push_back(text(std::format("-count={}", get(f, "count") ? get(f, "count")->i : 1)));
+    if (getBool(f, "short")) c.run.push_back(text("-short"));
+    c.run.push_back(text("-timeout=" + getString(f, "timeout", "10m")));
+    if (getBool(f, "race")) c.run.push_back(text("-race"));
+    return c;
+}
+
+std::variant<std::vector<cmake::native::CreatedJob>, std::string> CreatedJobs(const dsl::DeclaredJob& list, const std::string& listing) {
+    using R = std::variant<std::vector<cmake::native::CreatedJob>, std::string>;
+    // The listing: "package <import path>" lines, each followed by its
+    // "file <workspace path>" lines.
+    std::vector<std::pair<std::string, std::vector<std::string>>> packages;
+    std::size_t k = 0;
+    while (k < listing.size()) {
+        std::size_t nl = listing.find('\n', k);
+        std::string l = listing.substr(k, nl == std::string::npos ? std::string::npos : nl - k);
+        k = nl == std::string::npos ? listing.size() : nl + 1;
+        if (l.starts_with("package ")) {
+            packages.emplace_back(l.substr(8), std::vector<std::string>{});
+        } else if (l.starts_with("file ") && !packages.empty()) {
+            packages.back().second.push_back(l.substr(5));
+        } else if (!l.empty()) {
+            return R(std::in_place_index<1>, std::format("{}: its listing has the line \"{}\"", list.id, l));
+        }
+    }
+    // The list job's declared inputs that aren't workspace files: the
+    // module cache, generated sources and cgo's libraries; and its go.mod
+    // and go.sum.
+    std::vector<Value> shared;
+    for (const auto& in : list.inputs) {
+        if (!in.producer.empty() || in.text.ends_with("go.mod") || in.text.ends_with("go.sum")) shared.push_back(in);
+    }
+    std::vector<cmake::native::CreatedJob> out;
+    for (const auto& [pkg, files] : packages) {
+        cmake::native::CreatedJob cj;
+        dsl::DeclaredJob& j = cj.job;
+        j.id = std::format("{}.{}", list.id, out.size());
+        j.kind = "go.test";
+        j.rule = list.rule;
+        j.file = list.file;
+        j.pos = list.pos;
+        j.tools = list.tools;
+        j.hosts = list.hosts;
+        j.caps = list.caps;
+        j.fields = list.fields;
+        j.fields["package"] = Value::String(pkg);
+        j.inputs = shared;
+        std::set<std::string> seen;
+        for (const auto& in : shared) seen.insert(in.producer + "\n" + in.text);
+        for (const auto& file : files) {
+            if (seen.insert("\n" + file).second) j.inputs.push_back(Value::Path(file));
+        }
+        const std::string report = "go.test/" + pkg + ".report";
+        j.outputs = {report};
+        // The list job's command, testing the package and writing its report.
+        bool afterDashes = false;
+        for (const auto& a : list.run) {
+            std::string first = a.segments.empty() ? std::string() : a.segments.front().text;
+            if (!afterDashes && a.IsPlainString() && a.Plain() == "list" && j.run.size() == 1) {
+                j.run.push_back(text("test"));
+                continue;
+            }
+            if (!afterDashes && (first.starts_with("--listing=") || first.starts_with("--depfile="))) continue;
+            if (!afterDashes && first.starts_with("--pkg=")) {
+                j.run.push_back(withPlaceholder("--report=", "out", "/" + report));
+                j.run.push_back(text("--pkg=" + pkg));
+                continue;
+            }
+            if (a.IsPlainString() && a.Plain() == "--") afterDashes = true;
+            j.run.push_back(a);
+        }
+        cj.label = pkg;
+        out.push_back(std::move(cj));
+    }
+    return out;
+}
+
+std::string Failure(const dsl::DeclaredJob& job, int exit_code, const std::optional<std::string>& report) {
+    const std::string what = job.kind == "go.list" ? "go list" : job.kind == "go.build" ? "go build" : "go test";
+    if (job.kind != "go.test") return std::format("{} exited with code {}", what, exit_code);
+    if (!report) return std::format("go test exited with code {} and wrote no report", exit_code);
+    auto parsed = cxx::googletest::ParseReport(*report);
+    if (auto* e = std::get_if<std::string>(&parsed)) return std::format("go test exited with code {}, and its report can't be read: {}", exit_code, *e);
+    std::string failed;
+    for (const auto& s : std::get<std::vector<cxx::googletest::Suite>>(parsed)) {
+        std::string tests;
+        bool package = false;
+        for (const auto& c : s.cases) {
+            if (!c.failed) continue;
+            if (c.name == s.name) package = true;
+            else tests += (tests.empty() ? "" : ", ") + c.name;
+        }
+        if (tests.empty() && !package) continue;
+        failed += (failed.empty() ? "" : "; ") + s.name + (tests.empty() ? " failed" : ": " + tests);
+    }
+    if (failed.empty()) return std::format("go test exited with code {}, and its report names no failed test", exit_code);
+    return "go test failed: " + failed;
+}
+
+std::variant<std::vector<ListedPackage>, std::string> ParseGoList(const std::string& text, bool tests) {
+    using R = std::variant<std::vector<ListedPackage>, std::string>;
+    std::vector<ListedPackage> out;
+    std::size_t k = 0;
+    while (k < text.size()) {
+        while (k < text.size() && std::isspace(static_cast<unsigned char>(text[k]))) ++k;
+        if (k >= text.size()) break;
+        if (text[k] != '{') return R(std::in_place_index<1>, std::string("go list printed something other than JSON objects"));
+        // One object: to its matching brace, outside strings.
+        std::size_t start = k;
+        int depth = 0;
+        bool inString = false;
+        for (; k < text.size(); ++k) {
+            char c = text[k];
+            if (inString) {
+                if (c == '\\') ++k;
+                else if (c == '"') inString = false;
+                continue;
+            }
+            if (c == '"') inString = true;
+            else if (c == '{') ++depth;
+            else if (c == '}' && --depth == 0) {
+                ++k;
+                break;
+            }
+        }
+        gopp::json::Value v;
+        if (auto err = gopp::json::Unmarshal(std::string_view(text).substr(start, k - start), &v); err || !v.IsObject()) {
+            return R(std::in_place_index<1>, std::string("go list printed JSON that can't be read"));
+        }
+        ListedPackage p;
+        p.import_path = v["ImportPath"].IsString() ? v["ImportPath"].AsString().str() : std::string();
+        p.dir = v["Dir"].IsString() ? v["Dir"].AsString().str() : std::string();
+        std::vector<const char*> lists = {"GoFiles", "CgoFiles", "CFiles", "HFiles", "SFiles", "SysoFiles", "EmbedFiles", "IgnoredGoFiles", "IgnoredOtherFiles"};
+        if (tests) {
+            for (const char* l : {"TestGoFiles", "XTestGoFiles", "TestEmbedFiles", "XTestEmbedFiles"}) lists.push_back(l);
+        }
+        for (const char* l : lists) {
+            const auto& a = v[l];
+            if (!a.IsArray()) continue;
+            for (const auto& f : a.AsArray()) {
+                if (f.IsString()) p.files.push_back((fs::path(p.dir) / f.AsString().str()).lexically_normal().string());
+            }
+        }
+        p.has_tests = (v["TestGoFiles"].IsArray() && v["TestGoFiles"].size() > 0) || (v["XTestGoFiles"].IsArray() && v["XTestGoFiles"].size() > 0);
+        out.push_back(std::move(p));
+    }
+    return out;
+}
+
+std::string Depfile(const std::string& target, const std::vector<std::string>& files) {
+    std::string out = target + ":";
+    for (const auto& f : files) {
+        std::string e;
+        for (char c : f) {
+            if (c == ' ') e += "\\ ";
+            else e += c;
+        }
+        out += " \\\n  " + e;
+    }
+    return out + "\n";
+}
+
+}  // namespace jolt::golang

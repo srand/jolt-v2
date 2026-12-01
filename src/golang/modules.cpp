@@ -29,7 +29,10 @@ const std::vector<FieldDecl> modulesFields = [] {
     d.type = ValueType::Of(ValueType::Kind::path);
     d.required = true;
     d.directory = true;
-    return std::vector<FieldDecl>{d};
+    FieldDecl p;
+    p.name = "goproxy";
+    p.type = ValueType::Of(ValueType::Kind::string);
+    return std::vector<FieldDecl>{d, p};
 }();
 
 std::string hexOf(std::span<const gopp::byte> b) {
@@ -169,6 +172,7 @@ std::variant<ModulesJob, FieldError> CheckModules(const cxx::FieldValues& f, con
     }
     j.module = v.text == "." ? std::string() : v.text;
     while (j.module.ends_with("/")) j.module.pop_back();
+    if (auto g = f.find("goproxy"); g != f.end()) j.goproxy = g->second.Plain();
     return j;
 }
 
@@ -179,20 +183,31 @@ std::vector<std::string> ModulesInputs(const ModulesJob& j) {
 
 std::vector<std::string> ModulesOutputs() { return {"modcache/"}; }
 
-std::string ProxyURL(const std::optional<std::string>& goproxy) {
-    if (goproxy) {
-        std::string_view v = *goproxy;
-        std::string_view first = trim(v.substr(0, v.find_first_of(",|")));
-        if (first.starts_with("https://") && first.size() > std::string_view("https://").size()) {
-            std::string out(first);
+std::variant<std::string, std::string> ProxyURL(const std::string& goproxy) {
+    using R = std::variant<std::string, std::string>;
+    if (trim(goproxy).empty()) return R(std::in_place_index<0>, DefaultProxy);
+    std::string_view v = goproxy;
+    while (!v.empty()) {
+        std::size_t sep = v.find_first_of(",|");
+        std::string_view entry = trim(v.substr(0, sep));
+        if (entry.starts_with("https://") && entry.size() > std::string_view("https://").size()) {
+            std::string out(entry);
             while (out.ends_with("/")) out.pop_back();
-            return out;
+            return R(std::in_place_index<0>, out);
         }
+        if (sep == std::string_view::npos) break;
+        v.remove_prefix(sep + 1);
     }
-    return DefaultProxy;
+    return R(std::in_place_index<1>, std::format("GOPROXY is \"{}\", which names no https:// module proxy; Jolt fetches modules only from one, as "
+                                                 "GOPROXY=https://proxy.golang.org",
+                                                 goproxy));
 }
 
-std::vector<std::vector<std::string>> ModulesInfluences(const std::string& proxy) { return {{"proxy", proxy}}; }
+std::vector<std::vector<std::string>> ModulesInfluences(const ModulesJob& j) {
+    auto proxy = ProxyURL(j.goproxy);
+    if (auto* url = std::get_if<0>(&proxy)) return {{"proxy", *url}};
+    return {{"goproxy", j.goproxy}};
+}
 
 std::variant<std::vector<SumLine>, ParseError> ParseGoSum(std::string_view text) {
     std::vector<SumLine> out;
