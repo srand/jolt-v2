@@ -715,8 +715,18 @@ pb::NixEnvironment ToWire(const ident::NixEnvironment& e) {
     for (const auto& d : e.derivations) {
         pb::NixDerivation x;
         x.Name = str(d.name);
-        x.Content = bytes(d.content);
+        x.Content = gopp::slice<gopp::byte>::make(d.content.size());
+        if (!d.content.empty()) std::memcpy(x.Content.data(), d.content.data(), d.content.size());
         push(p.Derivations, std::move(x));
+    }
+    for (const auto& src : e.sources) {
+        pb::NixSource x;
+        x.Name = str(src.name);
+        x.NarObject = bytes(src.nar_object);
+        x.NarHash = str(src.nar_hash);
+        x.NarSize = src.nar_size;
+        for (const auto& r : src.references) x.References = gopp::append(std::move(x.References), str(r));
+        push(p.Sources, std::move(x));
     }
     p.Platform = make_ptr<pb::Platform>();
     p.Platform->Os = str(e.os);
@@ -741,6 +751,19 @@ std::variant<ident::NixEnvironment, std::string> FromWire(const pb::NixEnvironme
             if (p.Derivations[k]) e.derivations.push_back(ident::NixDerivation{str(p.Derivations[k]->Name), text(p.Derivations[k]->Content)});
         }
         std::sort(e.derivations.begin(), e.derivations.end(), [](const auto& a, const auto& b) { return a.name < b.name; });
+        for (std::size_t k = 0; k < p.Sources.size(); ++k) {
+            const auto& x = p.Sources[k];
+            if (!x) continue;
+            ident::NixSource src;
+            src.name = str(x->Name);
+            src.nar_object = digest(x->NarObject, "the NAR object of the Nix source " + src.name);
+            src.nar_hash = str(x->NarHash);
+            src.nar_size = x->NarSize;
+            for (std::size_t r = 0; r < x->References.size(); ++r) src.references.push_back(str(x->References[r]));
+            std::sort(src.references.begin(), src.references.end());
+            e.sources.push_back(std::move(src));
+        }
+        std::sort(e.sources.begin(), e.sources.end(), [](const auto& a, const auto& b) { return a.name < b.name; });
         std::sort(e.variables.begin(), e.variables.end());
         std::sort(e.closure.begin(), e.closure.end(), [](const auto& a, const auto& b) { return a.name < b.name; });
         if (p.Platform) {
@@ -751,6 +774,52 @@ std::variant<ident::NixEnvironment, std::string> FromWire(const pb::NixEnvironme
     } catch (const std::string& err) {
         return err;
     }
+}
+
+std::variant<std::vector<pb::NixDerivations>, std::string> SplitNixDerivations(const pb::NixEnvironment& e, std::size_t limit) {
+    std::vector<pb::NixDerivations> out;
+    pb::NixDerivations cur;
+    std::size_t size = 0;
+    auto flush = [&] {
+        if (size == 0) return;
+        out.push_back(std::move(cur));
+        cur = pb::NixDerivations{};
+        size = 0;
+    };
+    auto add = [&](auto field, const auto& item, const std::string& what) -> std::optional<std::string> {
+        std::size_t n = FieldSize(static_cast<std::size_t>(gopp::proto::Size(*item)));
+        if (n > limit) return std::format("{} is {} bytes, more than a message below the limit of {} bytes can carry", what, n, MaxMessageBytes);
+        if (size + n > limit) flush();
+        cur.*field = gopp::append(std::move(cur.*field), item);
+        size += n;
+        return std::nullopt;
+    };
+    for (std::size_t k = 0; k < e.Derivations.size(); ++k) {
+        if (!e.Derivations[k]) continue;
+        if (auto err = add(&pb::NixDerivations::Derivations, e.Derivations[k], "the derivation " + str(e.Derivations[k]->Name))) return *err;
+    }
+    for (std::size_t k = 0; k < e.Sources.size(); ++k) {
+        if (!e.Sources[k]) continue;
+        if (auto err = add(&pb::NixDerivations::Sources, e.Sources[k], "the record of the input source " + str(e.Sources[k]->Name))) return *err;
+    }
+    flush();
+    return out;
+}
+
+void AddNixDerivations(pb::NixEnvironment& e, const pb::NixDerivations& batch) {
+    for (std::size_t k = 0; k < batch.Derivations.size(); ++k) {
+        if (batch.Derivations[k]) e.Derivations = gopp::append(std::move(e.Derivations), batch.Derivations[k]);
+    }
+    for (std::size_t k = 0; k < batch.Sources.size(); ++k) {
+        if (batch.Sources[k]) e.Sources = gopp::append(std::move(e.Sources), batch.Sources[k]);
+    }
+}
+
+gopp::ptr<pb::NixEnvironment> WithoutNixDerivations(const pb::NixEnvironment& e) {
+    auto out = make_ptr<pb::NixEnvironment>(e);
+    out->Derivations = {};
+    out->Sources = {};
+    return out;
 }
 
 std::size_t FieldSize(std::size_t len) {

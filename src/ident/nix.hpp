@@ -40,6 +40,20 @@ struct NixDerivation {
     bool operator==(const NixDerivation&) const = default;
 };
 
+// An input source of an exported derivation that no Nix binary cache or the
+// shared cache has, such as the store path of src = ./tools in shell.nix:
+// the client pushed its NAR to the object store under the build id, and
+// sends this record with the build (contracts/scheduler.proto NixSource,
+// DIST-005).
+struct NixSource {
+    std::string name;            // such as 7f2kq-tools
+    Digest nar_object{};         // BLAKE3 digest of the NAR, an object of the object store
+    std::string nar_hash;        // sha256:<nix base32>
+    std::uint64_t nar_size = 0;
+    std::vector<std::string> references;  // names of the store paths it references, sorted
+    bool operator==(const NixSource&) const = default;
+};
+
 // The build's Nix environment (DIST-005): the variables a Nix shell sets or
 // changes, and the closure of the store paths they name.
 struct NixEnvironment {
@@ -59,6 +73,10 @@ struct NixEnvironment {
     // The derivations of the local store paths the client couldn't upload,
     // with the closure of derivations they need, sorted by name.
     std::vector<NixDerivation> derivations;
+    // The input sources of those derivations that neither the shared cache
+    // nor a substituter of the client's Nix configuration has, and that the
+    // client pushed to the object store, sorted by name.
+    std::vector<NixSource> sources;
     std::string os, arch;            // the platform it was made on, the only one it fits
     Digest identity{};               // NixEnvironmentIdentity
 

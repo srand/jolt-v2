@@ -1687,16 +1687,49 @@ requirements:
   # - Placement: a local store path without a deriver (uploaded) is
   #   estimated over the worker's shared-cache throughput, the others over
   #   its Nix-cache throughput.
-  # Open questions (rules 18-22):
-  # - The contract's "or else in the batches of the open's follow-up events"
-  #   for derivations names no ClientEvent that carries them; derivations
-  #   that don't fit in OpenBuild below 16 MiB fail the build before it
-  #   starts, with an error giving the size. (The workspace's own shell
-  #   exports about 1.6 MB for all of its 2077 derivations.)
-  # - A derivation's input sources that no binary cache has (src = ./dir in
-  #   the shell) aren't exported (rule 20 exports .drv files only): the
-  #   worker can't import the derivation, and the job returns to ready as a
-  #   store path it can't realise.
+  # Rules 23-24 (S23-S26), which settled the two open questions of rules
+  # 18-22 (derivations over 16 MiB, input sources no cache has):
+  # - Rule 23, client (dist::RemoteBuild::Open): the environment goes in
+  #   OpenBuild when the OpenBuild fits below 16 MiB (with 64 KiB of room
+  #   for its other fields); otherwise the open carries it without
+  #   derivations and sources, and dist::SplitNixDerivations cuts them into
+  #   NixDerivations batches of at most 16 MiB - 64 bytes, in order. The
+  #   batches are sent right after the Opened answer, before the jobs of a
+  #   resubmit and before any SubmitJobs (sendMu is held until then), and
+  #   kept for an attach's resend. Only a single derivation or record
+  #   larger than a batch fails the build before it starts.
+  # - Rule 23, scheduler: a nix_derivations event as the first message of
+  #   a call, after the build's first SubmitJobs, or for a build whose open
+  #   has no Nix environment ends the call with INVALID_ARGUMENT; otherwise
+  #   it is added to the build's environment. The Assign that first carries
+  #   the environment to a worker carries it whole when the WorkerCommand
+  #   fits below 16 MiB, and otherwise without derivations and sources,
+  #   preceded by WorkerNixDerivations batches; the worker keeps batches by
+  #   environment identity and adds them to that Assign's environment
+  #   (dropped on re-registration, after which the scheduler sends again).
+  # - Rule 23's "the client exits with code 2 before the build starts" on
+  #   a misplaced batch: the client never sends one (batches go before its
+  #   first SubmitJobs by construction); a scheduler that ended the call
+  #   with INVALID_ARGUMENT anyway would be a refused build (not retried).
+  # - Rule 24, client (ExportNixEnvironment): the input sources of the
+  #   exported derivations' closure (DerivationInputSources) that aren't
+  #   store paths of the closure already decided, asked of the shared cache
+  #   and then the substituters like closure paths, are local. With a ci or
+  #   worker token the derivations of every local store path are read (also
+  #   of those uploaded, S25) and their local input sources uploaded with
+  #   PutNixPaths; those the exported derivations need that weren't
+  #   uploaded (developer token, or a failed upload) are pushed to the
+  #   object store under the build id and sent as NixEnvironment.sources.
+  #   -v prints "uploaded/pushed <n> local input sources ...".
+  # - Rule 24, worker (NixRoots::Prepare): before the derivations are
+  #   added, each input source they name that the store lacks is imported
+  #   from the shared cache (GetNixPaths) or else from its pushed NAR
+  #   (ReadObject of nar_object), after the NAR hash and size are checked;
+  #   a mismatch fails preparation as the store path to build whose
+  #   derivation (or one it needs) names the source, with an error naming
+  #   the source (EnvironmentUnavailable, S26). A local closure path
+  #   without a deriver that is also a pushed source is imported the same
+  #   way.
   - id: DIST-005
     implementation:
       - src/ident/nix.hpp
@@ -1752,6 +1785,24 @@ requirements:
         ref: tests/dist/nix_store_test.cpp#DIST005.S21_ANarInTheSharedCacheThatDoesntMatchItsRecordIsntImported
       - kind: acceptance
         ref: tests/dist/worker_test.cpp#WorkerTest.DIST005_S22_AWorkerWhoseUserNixDoesntTrustSaysSoAtStart
+      - kind: acceptance
+        ref: tests/dist/worker_test.cpp#WorkerTest.DIST005_S23_DerivationsOverTheMessageLimitReachTheWorkerInBatchesAndItBuildsFromThem
+      - kind: contract
+        ref: tests/dist/contract_services_test.cpp#ContractDIST005.S23_TheClientSendsDerivationsOverTheLimitInBatchesAfterTheOpenAndAgainAfterAResubmit
+      - kind: contract
+        ref: tests/dist/contract_services_test.cpp#ContractDIST005.S23_ABatchBeforeTheOpenOrAfterTheFirstSubmitJobsEndsTheCallWithInvalidArgument
+      - kind: contract
+        ref: tests/dist/contract_services_test.cpp#ContractDIST005
+      - kind: acceptance
+        ref: tests/acceptance/cluster_test.cpp#ClusterTest.DIST005_S24_ADeveloperBuildSendsAnInputSourceThatNoCacheHas
+      - kind: integration
+        ref: tests/dist/nix_paths_test.cpp#NixPathsTest.DIST005_S24_ADeveloperBuildPushesAnInputSourceNoCacheHasAndSendsItsRecord
+      - kind: integration
+        ref: tests/dist/nix_paths_test.cpp#NixPathsTest.DIST005_S25_ACiBuildUploadsInputSourcesToTheSharedCacheForLaterBuilds
+      - kind: unit
+        ref: tests/dist/nix_store_test.cpp#DIST005.S24_AWorkerImportsAnInputSourceTheClientPushedBeforeItBuildsTheDerivation
+      - kind: unit
+        ref: tests/dist/nix_store_test.cpp#DIST005.S26_AnInputSourceWhoseNarDoesntMatchItsRecordIsntImported
       - kind: unit
         ref: tests/dist/nix_paths_test.cpp#NixPathsTest.DIST005
       - kind: integration

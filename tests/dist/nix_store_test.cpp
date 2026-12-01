@@ -196,6 +196,9 @@ std::string narHash(const std::string& nar) {
 struct FakeSource : NixPathSource {
     std::map<std::string, std::pair<jolt::cache::NixPathRecord, std::string>> paths;  // by name: record, NAR
     std::vector<std::string> fetched;
+    // NARs the client pushed to the object store under the build id, by
+    // object digest (DIST-005 rule 24): not records of the shared cache.
+    std::map<jolt::ident::Digest, std::string> objects;
     void add(const std::string& name, const std::string& nar, std::vector<std::string> refs = {}) {
         paths[name] = {jolt::cache::NixPathRecord{name, jolt::ident::HashBytes(nar), narHash(nar), nar.size(), std::move(refs)}, nar};
     }
@@ -208,6 +211,11 @@ struct FakeSource : NixPathSource {
     }
     std::optional<std::string> Fetch(const jolt::cache::NixPathRecord& r, const fs::path& file) override {
         fetched.push_back(r.name);
+        if (auto it = objects.find(r.nar_object); it != objects.end()) {
+            std::ofstream(file, std::ios::binary) << it->second;
+            return std::nullopt;
+        }
+        if (!paths.contains(r.name)) return std::string("not found");
         std::ofstream(file, std::ios::binary) << paths.at(r.name).second;
         return std::nullopt;
     }
@@ -306,6 +314,104 @@ TEST(DIST005, S20_ADerivationThatDoesntProduceTheStorePathIsAStorePathTheWorkerC
     ASSERT_TRUE(std::holds_alternative<NixStore::Failure>(r));
     EXPECT_EQ(std::get<NixStore::Failure>(r).store_path, "aaaa-host-tools");
     EXPECT_FALSE(roots.Holds(e));
+}
+
+namespace {
+
+// shell.nix's src = ./tools: "7f2kq-tools", an input source of the
+// derivation of "abc123-joltpkgs-host-tools", which no cache has.
+constexpr std::string_view hostToolsDrv =
+    R"(Derive([("out","/nix/store/abc123-joltpkgs-host-tools","","")],[("/nix/store/eeee-bash.drv",["out"])],)"
+    R"(["/nix/store/7f2kq-tools","/nix/store/dddd-builder.sh"],"x86_64-linux","/nix/store/ffff-bash/bin/bash",["-e","/nix/store/dddd-builder.sh"],)"
+    R"([("out","/nix/store/abc123-joltpkgs-host-tools"),("src","/nix/store/7f2kq-tools")]))";
+
+// The environment of a developer build: the local store path with its
+// derivation, and the input source's record, whose NAR the client pushed
+// (objects of source).
+jolt::ident::NixEnvironment hostToolsEnvironment(FakeSource& source, const std::string& pushed, const std::string& recorded) {
+    jolt::ident::NixEnvironment e;
+    e.closure = {local("abc123-joltpkgs-host-tools", 100, "4a8k2-joltpkgs-host-tools.drv"), {"cccc-zlib", 70}};
+    e.derivations = {{"4a8k2-joltpkgs-host-tools.drv", std::string(hostToolsDrv)},
+                     {"eeee-bash.drv", R"(Derive([("out","/nix/store/ffff-bash","","")],[],["/nix/store/gggg-bash-builder.sh"],"x86_64-linux","/bin/sh",[],[]))"}};
+    jolt::ident::NixSource src{"7f2kq-tools", jolt::ident::HashBytes(recorded), narHash(recorded), recorded.size(), {}};
+    e.sources = {src};
+    source.objects[src.nar_object] = pushed;
+    e.identity = jolt::ident::NixEnvironmentIdentity(e);
+    return e;
+}
+
+}  // namespace
+
+TEST(DIST005, S24_AWorkerImportsAnInputSourceTheClientPushedBeforeItBuildsTheDerivation) {
+    Dir d;
+    auto store = std::make_shared<FakeStore>();
+    FakeSource cache;  // the shared cache holds no store path
+    auto e = hostToolsEnvironment(cache, "nar of tools", "nar of tools");
+    store->valid.insert("dddd-builder.sh");  // the store holds the other input sources
+    store->valid.insert("gggg-bash-builder.sh");
+    store->outputs["4a8k2-joltpkgs-host-tools.drv"] = {"abc123-joltpkgs-host-tools"};
+    NixRoots roots(store, d.p / "state", 100 * GiB);
+    auto r = roots.Prepare(e, &cache);
+    ASSERT_TRUE(std::holds_alternative<NixRoots::Realised>(r)) << std::get<NixStore::Failure>(r).error;
+    // Imported from the NAR the client pushed, then the derivation built.
+    EXPECT_EQ(store->imported.at("7f2kq-tools"), "nar of tools");
+    EXPECT_EQ(std::get<NixRoots::Realised>(r).imported, 1u);
+    EXPECT_EQ(std::get<NixRoots::Realised>(r).built, 1u);
+    EXPECT_EQ(store->built, std::vector<std::string>{"4a8k2-joltpkgs-host-tools.drv"});
+    EXPECT_TRUE(roots.Holds(e));
+}
+
+TEST(DIST005, S24_AnInputSourceTheSharedCacheHoldsIsImportedFromIt) {
+    Dir d;
+    auto store = std::make_shared<FakeStore>();
+    FakeSource cache;
+    auto e = hostToolsEnvironment(cache, "pushed nar", "pushed nar");
+    // A ci build uploaded it: the shared cache comes first.
+    cache.add("7f2kq-tools", "uploaded nar");
+    store->valid.insert("dddd-builder.sh");
+    store->valid.insert("gggg-bash-builder.sh");
+    store->outputs["4a8k2-joltpkgs-host-tools.drv"] = {"abc123-joltpkgs-host-tools"};
+    NixRoots roots(store, d.p / "state", 100 * GiB);
+    auto r = roots.Prepare(e, &cache);
+    ASSERT_TRUE(std::holds_alternative<NixRoots::Realised>(r)) << std::get<NixStore::Failure>(r).error;
+    EXPECT_EQ(store->imported.at("7f2kq-tools"), "uploaded nar");
+    // One the store already holds isn't imported again.
+    auto again = std::make_shared<FakeStore>();
+    again->valid = {"7f2kq-tools", "dddd-builder.sh", "gggg-bash-builder.sh"};
+    again->outputs = store->outputs;
+    NixRoots other(again, d.p / "state2", 100 * GiB);
+    ASSERT_TRUE(std::holds_alternative<NixRoots::Realised>(other.Prepare(e, &cache)));
+    EXPECT_TRUE(again->imported.empty());
+}
+
+TEST(DIST005, S26_AnInputSourceWhoseNarDoesntMatchItsRecordIsntImported) {
+    Dir d;
+    auto store = std::make_shared<FakeStore>();
+    FakeSource cache;
+    auto e = hostToolsEnvironment(cache, "another NAR", "nar of tools");  // the pushed NAR isn't what the record says
+    store->valid.insert("dddd-builder.sh");
+    store->valid.insert("gggg-bash-builder.sh");
+    store->outputs["4a8k2-joltpkgs-host-tools.drv"] = {"abc123-joltpkgs-host-tools"};
+    NixRoots roots(store, d.p / "state", 100 * GiB);
+    auto r = roots.Prepare(e, &cache);
+    ASSERT_TRUE(std::holds_alternative<NixStore::Failure>(r));
+    const auto& f = std::get<NixStore::Failure>(r);
+    // The store path the derivation produces is one the worker can't
+    // realise (rule 12); the error names the input source.
+    EXPECT_EQ(f.store_path, "abc123-joltpkgs-host-tools");
+    EXPECT_NE(f.error.find("/nix/store/7f2kq-tools"), std::string::npos) << f.error;
+    EXPECT_NE(f.error.find("doesn't match the NAR hash of its record"), std::string::npos) << f.error;
+    EXPECT_TRUE(store->imported.empty());
+    EXPECT_FALSE(store->valid.contains("7f2kq-tools"));
+    EXPECT_TRUE(store->built.empty());
+    EXPECT_FALSE(roots.Holds(e));
+}
+
+TEST(DIST005, S24_ADerivationsInputSourcesAreThoseItNamesApartFromItsInputDerivations) {
+    auto srcs = DerivationInputSources(hostToolsDrv);
+    ASSERT_TRUE(srcs);
+    EXPECT_EQ(*srcs, (std::vector<std::string>{"7f2kq-tools", "dddd-builder.sh"}));
+    EXPECT_FALSE(DerivationInputSources("not a derivation"));
 }
 
 TEST(DIST005, ADerivationsReferencesAreItsInputDerivationsAndSources) {

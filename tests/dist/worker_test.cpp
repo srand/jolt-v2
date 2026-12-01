@@ -33,6 +33,7 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cstdlib>
 #include <filesystem>
@@ -1002,6 +1003,70 @@ TEST_F(WorkerTest, DIST005_S01_AWorkerResolvesHostProgramsThroughTheExportedPath
     EXPECT_TRUE(w->log->has("prepared the Nix environment")) << w->log->str();
     // Its registration and heartbeats report the store paths it roots.
     EXPECT_TRUE(eventually([&] { return !w->started->has_nix || fs::exists(base / "worker-cache" / "worker" / "nix-roots"); }));
+}
+
+TEST_F(WorkerTest, DIST005_S23_DerivationsOverTheMessageLimitReachTheWorkerInBatchesAndItBuildsFromThem) {
+    // The environment of this Nix shell's sh, with a local store path
+    // "abc123-joltpkgs-host-tools" whose derivations total 40 MiB and an
+    // input source the client pushed: the client sends the open without
+    // them and then the batches; the scheduler sends the worker batches
+    // before the Assign, and the worker builds the store path from its
+    // derivation (a store the test controls) and runs the job.
+    const char* path = std::getenv("PATH");
+    auto sh = jolt::ident::FindOnPath("sh", path ? path : "");
+    std::error_code ec;
+    if (!sh || !fs::canonical(*sh, ec).string().starts_with("/nix/store/") || !jolt::testing::OnPath("nix-store")) {
+        GTEST_SKIP() << "the test program doesn't run in a Nix shell with sh from it";
+    }
+    fs::path bin = base / "env-bin";
+    fs::create_directories(bin);
+    fs::create_symlink(*sh, bin / "nixsh");
+    jolt::ident::EnvVars client = {{"PATH", path ? path : ""}};
+    auto found = jolt::ident::NixEnvironmentOf({{"PATH", bin.string() + ":" + (path ? path : "")}}, client, "linux", "amd64");
+    ASSERT_TRUE(std::holds_alternative<jolt::ident::NixEnvironment>(found)) << std::get<std::string>(found);
+    auto full = std::get<jolt::ident::NixEnvironment>(found);
+    full.closure.push_back({"abc123-joltpkgs-host-tools", 100, true, "00-joltpkgs-host-tools.drv"});
+    std::sort(full.closure.begin(), full.closure.end(), [](const auto& a, const auto& b) { return a.name < b.name; });
+    for (int k = 0; k < 10; ++k) full.derivations.push_back({std::format("{:02}-joltpkgs-host-tools.drv", k), std::string(4u << 20, 'd')});
+    full.identity = jolt::ident::NixEnvironmentIdentity(full);
+    nix = std::make_shared<const jolt::ident::NixEnvironment>(full);
+    hosts = {"nixsh"};
+    identify();
+    startScheduler();
+    auto store = std::make_shared<jolt::testing::FakeNixStore>();
+    store->outputs["00-joltpkgs-host-tools.drv"] = {"abc123-joltpkgs-host-tools"};
+    jolt::cli::WorkerCliOptions o;
+    o.path = "";
+    o.has_nix = true;
+    o.nix_store = store;
+    auto w = startWorker(gccToolchain() + "  id = \"w1\"\n", o);
+    ASSERT_TRUE(eventually([&] { return schedLog.has("worker w1 registered"); })) << schedLog.str() << w->log->str();
+    BuildClient c(schedAddr, ciToken);
+    jolt::ident::NixEnvironment open = full;
+    open.derivations.clear();
+    c.open(buildId('n'), &open);
+    auto batches = SplitNixDerivations(ToWire(full), NixBatchLimit);
+    ASSERT_TRUE((std::holds_alternative<std::vector<pb::NixDerivations>>(batches)));
+    EXPECT_GE(std::get<std::vector<pb::NixDerivations>>(batches).size(), 3u);
+    for (const auto& b : std::get<std::vector<pb::NixDerivations>>(batches)) {
+        pb::ClientEvent e;
+        e.NixDerivations = make_ptr<pb::NixDerivations>(b);
+        ASSERT_FALSE(c.send(e));
+    }
+    write("lib/in.txt", "hello\n");
+    auto job = describe("lib job out.txt", {"lib/in.txt"}, {txt("nixsh"), txt("-c"), txt("read l < \"$0\"; echo \"$l!\" > \"$1\""), wsPath("lib/in.txt"), outFile("out.txt")},
+                        {"out.txt"});
+    c.submit(1, job.desc);
+    auto f = c.finished(1);
+    ASSERT_TRUE(f) << w->log->str() << schedLog.str();
+    EXPECT_EQ(f->State, pb::JobState::SUCCEEDED) << std::string(f->Error.view()) << w->log->str();
+    // Every derivation reached the worker's store, and it built the one
+    // that produces the store path.
+    std::lock_guard g(store->mu);
+    EXPECT_EQ(store->derivations.size(), 10u);
+    for (const auto& d : full.derivations) EXPECT_EQ(store->derivations[d.name].size(), d.content.size()) << d.name;
+    EXPECT_EQ(store->built, std::vector<std::string>{"00-joltpkgs-host-tools.drv"});
+    EXPECT_TRUE(w->log->has("built 1 from their derivations")) << w->log->str();
 }
 
 TEST_F(WorkerTest, DIST005_S14_AFlaggedJobWhoseIdentityIsntTheEnvironmentsNixToolchainFailsAtStaging) {

@@ -1312,6 +1312,15 @@ private:
             if (!ex.uploaded.empty()) {
                 emit(1, std::format("uploaded {} local Nix store paths of the build's Nix environment to the shared cache\n", ex.uploaded.size()));
             }
+            // Input sources of its derivations that no cache has (rule 24).
+            if (!ex.sources_uploaded.empty()) {
+                emit(1, std::format("uploaded {} local input sources of the build's Nix environment's derivations to the shared cache\n",
+                                    ex.sources_uploaded.size()));
+            }
+            if (!ex.pushed.empty()) {
+                emit(1, std::format("pushed {} local input sources of the build's Nix environment's derivations to the object store\n",
+                                    ex.pushed.size()));
+            }
             o.nix_environment = std::make_shared<const ident::NixEnvironment>(std::move(ex.environment));
         }
         if (opts_.remote_backoff) o.backoff = *opts_.remote_backoff;

@@ -151,4 +151,18 @@ std::size_t FieldSize(std::size_t len);
 // same free CPUs and memory (DIST-003, DIST-004).
 std::vector<pb::WorkerEvent> SplitHeartbeat(const pb::Heartbeat& h, std::size_t limit = MaxMessageBytes);
 
+// The derivations and input sources of a Nix environment as batches of at
+// most limit bytes each (ClientEvent.nix_derivations,
+// WorkerCommand.nix_derivations, DIST-005), in their order; the caller
+// leaves room in limit for what wraps a batch. An error names one that
+// doesn't fit in a batch alone.
+std::variant<std::vector<pb::NixDerivations>, std::string> SplitNixDerivations(const pb::NixEnvironment& e, std::size_t limit);
+// The most a batch holds: room is left for what wraps it in a ClientEvent
+// (seq, tags and lengths) or a WorkerCommand (the environment's identity).
+inline constexpr std::size_t NixBatchLimit = MaxMessageBytes - 64;
+// Adds a batch's derivations and input sources to an environment.
+void AddNixDerivations(pb::NixEnvironment& e, const pb::NixDerivations& batch);
+// A copy of an environment without its derivations and input sources.
+gopp::ptr<pb::NixEnvironment> WithoutNixDerivations(const pb::NixEnvironment& e);
+
 }  // namespace jolt::dist

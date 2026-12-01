@@ -11,6 +11,8 @@
 
 #include <gtest/gtest.h>
 
+#include <format>
+
 namespace pb = jolt::scheduler::v1;
 
 namespace {
@@ -198,6 +200,171 @@ TEST(ContractDIST005, S18_S20_LocalStorePathsTheirDeriversAndDerivationsSurviveT
     }
     plain.derivations.clear();
     EXPECT_EQ(jolt::ident::NixEnvironmentIdentity(plain), env.identity);
+}
+
+TEST(ContractDIST005, S23_S24_TheBatchesOfDerivationsAndTheInputSourcesHaveTheContractsFieldNumbers) {
+    // ClientEvent.nix_derivations = 9, NixEnvironment.sources = 6,
+    // NixDerivations.derivations = 1 and sources = 2, NixSource.name = 1 to
+    // references = 5, WorkerCommand.nix_derivations = 4 and
+    // WorkerNixDerivations.environment = 1 and batch = 2.
+    auto tag = [](const auto& m) {
+        auto [w, err] = gopp::proto::Marshal(m);
+        EXPECT_TRUE(err == nullptr);
+        return w.size() ? static_cast<unsigned>(w[0]) : 0u;
+    };
+    pb::ClientEvent e;
+    e.NixDerivations = gopp::make_ptr<pb::NixDerivations>();
+    EXPECT_EQ(tag(e), (9u << 3) | 2u);
+    pb::NixEnvironment env;
+    env.Sources = gopp::append(std::move(env.Sources), gopp::make_ptr<pb::NixSource>());
+    EXPECT_EQ(tag(env), (6u << 3) | 2u);
+    pb::NixDerivations d;
+    d.Derivations = gopp::append(std::move(d.Derivations), gopp::make_ptr<pb::NixDerivation>());
+    EXPECT_EQ(tag(d), (1u << 3) | 2u);
+    pb::NixDerivations s;
+    s.Sources = gopp::append(std::move(s.Sources), gopp::make_ptr<pb::NixSource>());
+    EXPECT_EQ(tag(s), (2u << 3) | 2u);
+    pb::NixSource n1;
+    n1.Name = "7f2kq-tools";
+    EXPECT_EQ(tag(n1), (1u << 3) | 2u);
+    pb::NixSource n2;
+    n2.NarObject = bytes(std::string(32, 'o'));
+    EXPECT_EQ(tag(n2), (2u << 3) | 2u);
+    pb::NixSource n3;
+    n3.NarHash = "sha256:x";
+    EXPECT_EQ(tag(n3), (3u << 3) | 2u);
+    pb::NixSource n4;
+    n4.NarSize = 8;
+    EXPECT_EQ(tag(n4), (4u << 3) | 0u);
+    pb::NixSource n5;
+    n5.References = gopp::append(std::move(n5.References), gopp::string("7f2kq-tools"));
+    EXPECT_EQ(tag(n5), (5u << 3) | 2u);
+    pb::WorkerCommand c;
+    c.NixDerivations = gopp::make_ptr<pb::WorkerNixDerivations>();
+    EXPECT_EQ(tag(c), (4u << 3) | 2u);
+    pb::WorkerNixDerivations w1;
+    w1.Environment = bytes(std::string(32, 'E'));
+    EXPECT_EQ(tag(w1), (1u << 3) | 2u);
+    pb::WorkerNixDerivations w2;
+    w2.Batch = gopp::make_ptr<pb::NixDerivations>();
+    EXPECT_EQ(tag(w2), (2u << 3) | 2u);
+
+    // A batch of a ClientEvent and of a WorkerCommand through the wire.
+    pb::ClientEvent ce;
+    ce.Seq = 3;
+    ce.NixDerivations = gopp::make_ptr<pb::NixDerivations>();
+    auto drv = gopp::make_ptr<pb::NixDerivation>();
+    drv->Name = "4a8k2-joltpkgs-host-tools.drv";
+    drv->Content = bytes("Derive(a)");
+    ce.NixDerivations->Derivations = gopp::append(std::move(ce.NixDerivations->Derivations), drv);
+    auto src = gopp::make_ptr<pb::NixSource>();
+    src->Name = "7f2kq-tools";
+    src->NarObject = bytes(std::string(32, 'o'));
+    src->NarHash = "sha256:x";
+    src->NarSize = 8;
+    src->References = gopp::append(std::move(src->References), gopp::string("7f2kq-tools"));
+    ce.NixDerivations->Sources = gopp::append(std::move(ce.NixDerivations->Sources), src);
+    auto cb = throughTheWire(ce);
+    ASSERT_TRUE(cb.NixDerivations);
+    ASSERT_EQ(cb.NixDerivations->Derivations.size(), 1u);
+    EXPECT_EQ(std::string(cb.NixDerivations->Derivations[0]->Name), "4a8k2-joltpkgs-host-tools.drv");
+    EXPECT_EQ(str(cb.NixDerivations->Derivations[0]->Content), "Derive(a)");
+    ASSERT_EQ(cb.NixDerivations->Sources.size(), 1u);
+    const auto& bs = *cb.NixDerivations->Sources[0];
+    EXPECT_EQ(std::string(bs.Name), "7f2kq-tools");
+    EXPECT_EQ(str(bs.NarObject), std::string(32, 'o'));
+    EXPECT_EQ(std::string(bs.NarHash), "sha256:x");
+    EXPECT_EQ(bs.NarSize, 8u);
+    ASSERT_EQ(bs.References.size(), 1u);
+    pb::WorkerCommand wc;
+    wc.NixDerivations = gopp::make_ptr<pb::WorkerNixDerivations>();
+    wc.NixDerivations->Environment = bytes(std::string(32, 'E'));
+    wc.NixDerivations->Batch = ce.NixDerivations;
+    auto wb = throughTheWire(wc);
+    ASSERT_TRUE(wb.NixDerivations && wb.NixDerivations->Batch);
+    EXPECT_EQ(str(wb.NixDerivations->Environment), std::string(32, 'E'));
+    EXPECT_EQ(wb.NixDerivations->Batch->Derivations.size(), 1u);
+    EXPECT_EQ(wb.NixDerivations->Batch->Sources.size(), 1u);
+}
+
+TEST(ContractDIST005, S24_InputSourcesSurviveTheWireFormatFieldByField) {
+    // The client's environment through the wire and back (dist::ToWire,
+    // FromWire): each source's name, NAR object, NAR hash, NAR size and
+    // references, sorted by name, and not part of the identity.
+    jolt::ident::NixEnvironment env;
+    env.closure = {{"abc123-joltpkgs-host-tools", 20, true, "4a8k2-joltpkgs-host-tools.drv"}};
+    env.derivations = {{"4a8k2-joltpkgs-host-tools.drv", "Derive(a)"}};
+    jolt::ident::Digest o1{}, o2{};
+    o1.fill(1);
+    o2.fill(2);
+    env.sources = {{"9z-other", o2, "sha256:2", 16, {}}, {"7f2kq-tools", o1, "sha256:1", 8, {"7f2kq-tools", "9z-other"}}};
+    env.os = "linux";
+    env.arch = "amd64";
+    env.identity = jolt::ident::NixEnvironmentIdentity(env);
+    auto wire = throughTheWire(jolt::dist::ToWire(env));
+    ASSERT_EQ(wire.Sources.size(), 2u);
+    auto back = jolt::dist::FromWire(wire);
+    ASSERT_TRUE(std::holds_alternative<jolt::ident::NixEnvironment>(back));
+    const auto& b = std::get<jolt::ident::NixEnvironment>(back);
+    ASSERT_EQ(b.sources.size(), 2u);
+    EXPECT_EQ(b.sources[0], env.sources[1]);
+    EXPECT_EQ(b.sources[1], env.sources[0]);
+    jolt::ident::NixEnvironment plain = env;
+    plain.sources.clear();
+    EXPECT_EQ(jolt::ident::NixEnvironmentIdentity(plain), env.identity);
+    // A NAR object that isn't a digest is refused.
+    wire.Sources[0]->NarObject = bytes("short");
+    EXPECT_TRUE(std::holds_alternative<std::string>(jolt::dist::FromWire(wire)));
+}
+
+TEST(ContractDIST005, S23_DerivationsAreSplitInBatchesBelowTheLimitInTheirOrder) {
+    // 40 MiB of derivations and a source: batches below the message limit
+    // each, as a ClientEvent or a WorkerCommand, which hold all of them in
+    // order; the environment without them.
+    pb::NixEnvironment env;
+    env.Identity = bytes(std::string(32, 'E'));
+    for (int k = 0; k < 10; ++k) {
+        auto d = gopp::make_ptr<pb::NixDerivation>();
+        d->Name = std::format("{:02}-x.drv", k);
+        d->Content = gopp::slice<gopp::byte>::make(4u << 20);
+        env.Derivations = gopp::append(std::move(env.Derivations), d);
+    }
+    auto src = gopp::make_ptr<pb::NixSource>();
+    src->Name = "7f2kq-tools";
+    env.Sources = gopp::append(std::move(env.Sources), src);
+    auto split = jolt::dist::SplitNixDerivations(env, jolt::dist::NixBatchLimit);
+    ASSERT_TRUE((std::holds_alternative<std::vector<pb::NixDerivations>>(split))) << std::get<std::string>(split);
+    const auto& batches = std::get<std::vector<pb::NixDerivations>>(split);
+    EXPECT_GE(batches.size(), 3u);
+    pb::NixEnvironment joined;
+    for (const auto& b : batches) {
+        pb::ClientEvent e;
+        e.Seq = ~0ULL;
+        e.NixDerivations = gopp::make_ptr<pb::NixDerivations>(b);
+        EXPECT_LT(static_cast<std::size_t>(gopp::proto::Size(e)), jolt::dist::MaxMessageBytes);
+        pb::WorkerCommand c;
+        c.NixDerivations = gopp::make_ptr<pb::WorkerNixDerivations>();
+        c.NixDerivations->Environment = env.Identity;
+        c.NixDerivations->Batch = gopp::make_ptr<pb::NixDerivations>(b);
+        EXPECT_LT(static_cast<std::size_t>(gopp::proto::Size(c)), jolt::dist::MaxMessageBytes);
+        jolt::dist::AddNixDerivations(joined, b);
+    }
+    ASSERT_EQ(joined.Derivations.size(), 10u);
+    for (int k = 0; k < 10; ++k) EXPECT_EQ(std::string(joined.Derivations[k]->Name), std::format("{:02}-x.drv", k));
+    ASSERT_EQ(joined.Sources.size(), 1u);
+    auto without = jolt::dist::WithoutNixDerivations(env);
+    EXPECT_EQ(without->Derivations.size(), 0u);
+    EXPECT_EQ(without->Sources.size(), 0u);
+    EXPECT_EQ(str(without->Identity), std::string(32, 'E'));
+    // One derivation larger than a batch can't be sent.
+    auto big = gopp::make_ptr<pb::NixDerivation>();
+    big->Name = "big.drv";
+    big->Content = gopp::slice<gopp::byte>::make(jolt::dist::MaxMessageBytes);
+    pb::NixEnvironment tooBig;
+    tooBig.Derivations = gopp::append(std::move(tooBig.Derivations), big);
+    auto err = jolt::dist::SplitNixDerivations(tooBig, jolt::dist::NixBatchLimit);
+    ASSERT_TRUE(std::holds_alternative<std::string>(err));
+    EXPECT_NE(std::get<std::string>(err).find("big.drv"), std::string::npos);
 }
 
 TEST(ContractDIST005, WorkersReportNixAndTheirStorePathsAndWhatTheyCouldntRealise) {

@@ -1,5 +1,6 @@
 #include "dist/nix_paths.hpp"
 
+#include "dist/nix_store.hpp"
 #include "dist/wire.hpp"
 #include "ident/hash.hpp"
 #include "ident/run.hpp"
@@ -136,97 +137,169 @@ std::optional<std::set<std::string>> pathInfo(const std::string& substituter, co
     return PathInfoOffers(*json, names);
 }
 
-void upload(const NixExportOptions& o, const std::vector<std::string>& local, std::vector<std::string>& uploaded) {
-    std::vector<cache::NixPathRecord> records;
+// Pushes the NAR of a store path, as nix-store --dump writes it, to the
+// object store under the build id, unless it holds it: its record, or why
+// it can't be pushed.
+std::variant<cache::NixPathRecord, std::string> pushNar(const NixExportOptions& o, const std::string& name) {
+    using R = std::variant<cache::NixPathRecord, std::string>;
+    auto fail = [](std::string why) { return R(std::in_place_index<1>, std::move(why)); };
+    if (!o.cache) return fail("the shared cache can't be used");
     std::error_code ec;
     fs::create_directories(o.tmp, ec);
-    for (const auto& name : local) {
-        auto warn = [&](const std::string& why) {
-            if (o.warn) o.warn(std::format("the Nix store path /nix/store/{} can't be uploaded to the shared cache: {}", name, why));
-        };
-        fs::path nar = o.tmp / (name + ".nar");
-        struct Remove {
-            fs::path p;
-            ~Remove() {
-                std::error_code e;
-                fs::remove(p, e);
-            }
-        } remove{nar};
-        std::string failed;
-        if (!runNix(o.client, "nix-store", {"--dump", std::string(storeDir) + name}, &failed, nar)) {
-            warn("nix-store --dump failed: " + failed);
-            continue;
+    fs::path nar = o.tmp / (name + ".nar");
+    struct Remove {
+        fs::path p;
+        ~Remove() {
+            std::error_code e;
+            fs::remove(p, e);
         }
-        auto refs = runNix(o.client, "nix-store", {"--query", "--references", std::string(storeDir) + name}, &failed);
-        if (!refs) {
-            warn("nix-store --query --references failed: " + failed);
-            continue;
-        }
-        cache::NixPathRecord r;
-        r.name = name;
-        for (const auto& l : lines(*refs)) {
-            if (l.starts_with(storeDir)) r.references.push_back(l.substr(storeDir.size()));
-        }
-        std::sort(r.references.begin(), r.references.end());
-        // The NAR's BLAKE3 digest, its NAR hash and size, in one pass.
-        {
-            std::ifstream in(nar, std::ios::binary);
-            ident::Hasher blake;
-            ident::NarHasher sha;
-            std::string buf(std::size_t(1) << 20, '\0');
-            while (in) {
-                in.read(buf.data(), static_cast<std::streamsize>(buf.size()));
-                auto n = static_cast<std::size_t>(in.gcount());
-                if (n == 0) break;
-                blake.Update(std::string_view(buf.data(), n));
-                sha.Write(std::string_view(buf.data(), n));
-                r.nar_size += n;
-            }
-            if (in.bad()) {
-                warn("its NAR can't be read back");
-                continue;
-            }
-            r.nar_object = blake.Final();
-            r.nar_hash = sha.Final();
-        }
-        // The NAR, as an object of the object store, unless it holds it.
-        auto missing = o.cache->FindMissing(o.build, {r.nar_object});
-        if (auto* e = std::get_if<cache::CallError>(&missing)) {
-            warn(e->String());
-            continue;
-        }
-        if (!std::get<std::vector<cache::Digest>>(missing).empty()) {
-            cache::CallError err;
-            if (r.nar_size <= cache::MaxChunk) {
-                std::ifstream in(nar, std::ios::binary);
-                std::stringstream ss;
-                ss << in.rdbuf();
-                err = o.cache->PutObjects(o.build, {cache::Object{r.nar_object, cache::ObjectKind::file, ss.str()}});
-            } else {
-                std::ifstream in(nar, std::ios::binary);
-                auto w = o.cache->WriteObject(o.build, r.nar_object, r.nar_size, [&]() -> std::variant<std::string, std::string> {
-                    std::string chunk(cache::MaxChunk, '\0');
-                    in.read(chunk.data(), static_cast<std::streamsize>(chunk.size()));
-                    chunk.resize(static_cast<std::size_t>(in.gcount()));
-                    if (in.bad()) return std::variant<std::string, std::string>(std::in_place_index<1>, "can't read " + nar.string());
-                    return std::variant<std::string, std::string>(std::in_place_index<0>, std::move(chunk));
-                });
-                if (auto* e = std::get_if<cache::CallError>(&w)) err = *e;
-            }
-            if (err) {
-                warn(err.String());
-                continue;
-            }
-        }
-        if (o.debug) o.debug(std::format("uploaded the NAR of the Nix store path /nix/store/{} ({} bytes)", name, r.nar_size));
-        records.push_back(std::move(r));
+    } remove{nar};
+    std::string failed;
+    if (!runNix(o.client, "nix-store", {"--dump", std::string(storeDir) + name}, &failed, nar)) return fail("nix-store --dump failed: " + failed);
+    auto refs = runNix(o.client, "nix-store", {"--query", "--references", std::string(storeDir) + name}, &failed);
+    if (!refs) return fail("nix-store --query --references failed: " + failed);
+    cache::NixPathRecord r;
+    r.name = name;
+    for (const auto& l : lines(*refs)) {
+        if (l.starts_with(storeDir)) r.references.push_back(l.substr(storeDir.size()));
     }
-    if (records.empty()) return;
+    std::sort(r.references.begin(), r.references.end());
+    // The NAR's BLAKE3 digest, its NAR hash and size, in one pass.
+    {
+        std::ifstream in(nar, std::ios::binary);
+        ident::Hasher blake;
+        ident::NarHasher sha;
+        std::string buf(std::size_t(1) << 20, '\0');
+        while (in) {
+            in.read(buf.data(), static_cast<std::streamsize>(buf.size()));
+            auto n = static_cast<std::size_t>(in.gcount());
+            if (n == 0) break;
+            blake.Update(std::string_view(buf.data(), n));
+            sha.Write(std::string_view(buf.data(), n));
+            r.nar_size += n;
+        }
+        if (in.bad()) return fail("its NAR can't be read back");
+        r.nar_object = blake.Final();
+        r.nar_hash = sha.Final();
+    }
+    // The NAR, as an object of the object store, unless it holds it.
+    auto missing = o.cache->FindMissing(o.build, {r.nar_object});
+    if (auto* e = std::get_if<cache::CallError>(&missing)) return fail(e->String());
+    if (!std::get<std::vector<cache::Digest>>(missing).empty()) {
+        cache::CallError err;
+        if (r.nar_size <= cache::MaxChunk) {
+            std::ifstream in(nar, std::ios::binary);
+            std::stringstream ss;
+            ss << in.rdbuf();
+            err = o.cache->PutObjects(o.build, {cache::Object{r.nar_object, cache::ObjectKind::file, ss.str()}});
+        } else {
+            std::ifstream in(nar, std::ios::binary);
+            auto w = o.cache->WriteObject(o.build, r.nar_object, r.nar_size, [&]() -> std::variant<std::string, std::string> {
+                std::string chunk(cache::MaxChunk, '\0');
+                in.read(chunk.data(), static_cast<std::streamsize>(chunk.size()));
+                chunk.resize(static_cast<std::size_t>(in.gcount()));
+                if (in.bad()) return std::variant<std::string, std::string>(std::in_place_index<1>, "can't read " + nar.string());
+                return std::variant<std::string, std::string>(std::in_place_index<0>, std::move(chunk));
+            });
+            if (auto* e = std::get_if<cache::CallError>(&w)) err = *e;
+        }
+        if (err) return fail(err.String());
+    }
+    if (o.debug) o.debug(std::format("pushed the NAR of the Nix store path /nix/store/{} ({} bytes)", name, r.nar_size));
+    return r;
+}
+
+// Uploads store paths to the shared cache (PutNixPaths): those uploaded.
+std::vector<std::string> upload(const NixExportOptions& o, const std::vector<std::string>& names) {
+    std::vector<std::string> uploaded;
+    std::vector<cache::NixPathRecord> records;
+    for (const auto& name : names) {
+        auto r = pushNar(o, name);
+        if (auto* why = std::get_if<std::string>(&r)) {
+            if (o.warn) o.warn(std::format("the Nix store path /nix/store/{} can't be uploaded to the shared cache: {}", name, *why));
+            continue;
+        }
+        records.push_back(std::get<cache::NixPathRecord>(std::move(r)));
+    }
+    if (records.empty()) return uploaded;
     if (auto err = o.cache->PutNixPaths(records)) {
         if (o.warn) o.warn(std::format("the Nix store paths of the build's Nix environment can't be uploaded to the shared cache: {}", err.String()));
-        return;
+        return uploaded;
     }
     for (const auto& r : records) uploaded.push_back(r.name);
+    return uploaded;
+}
+
+// Of names, those that neither the shared cache holds nor a substituter of
+// the client's Nix configuration offers: the local ones (DIST-005), in
+// their order; held counts those the shared cache holds.
+std::vector<std::string> localOf(const NixExportOptions& o, const std::vector<std::string>& names, std::size_t* heldCount = nullptr) {
+    std::set<std::string> held;
+    if (o.cache && !names.empty()) {
+        auto got = o.cache->GetNixPaths(names);
+        if (auto* e = std::get_if<cache::CallError>(&got)) {
+            if (o.debug) o.debug(std::format("the shared cache can't say which Nix store paths it holds: {}", e->String()));
+        } else {
+            for (const auto& r : std::get<std::vector<cache::NixPathRecord>>(got)) held.insert(r.name);
+        }
+    }
+    if (heldCount) *heldCount = held.size();
+    std::vector<std::string> rest;
+    for (const auto& n : names) {
+        if (!held.contains(n)) rest.push_back(n);
+    }
+    std::set<std::string> offered;
+    if (!rest.empty()) {
+        if (o.substituted) offered = o.substituted(rest);
+        else offered = OfferedBySubstituters(NixSubstitutersOf(o.client), rest, o.client, o.http);
+    }
+    std::vector<std::string> out;
+    for (const auto& n : rest) {
+        if (!offered.contains(n)) out.push_back(n);
+    }
+    return out;
+}
+
+// The derivation of a store path, by name, if this machine's store has it;
+// found is what nix-store --query --deriver printed.
+std::optional<std::string> deriverOf(const NixExportOptions& o, const std::string& name, std::string* found = nullptr) {
+    std::string failed;
+    auto deriver = runNix(o.client, "nix-store", {"--query", "--deriver", std::string(storeDir) + name}, &failed);
+    std::string drv = deriver ? firstLine(*deriver) : std::string();
+    if (found) *found = drv;
+    std::error_code ec;
+    if (!drv.starts_with(storeDir) || !drv.ends_with(".drv") || !fs::is_regular_file(drv, ec)) return std::nullopt;
+    return drv.substr(storeDir.size());
+}
+
+// Adds a derivation, by name, and the closure of derivations it needs to
+// drvs, with their contents; an error.
+std::optional<std::string> addDerivations(const NixExportOptions& o, const std::string& drv, std::map<std::string, std::string>& drvs) {
+    if (drvs.contains(drv)) return std::nullopt;
+    std::string failed;
+    std::string path = std::string(storeDir) + drv;
+    auto reqs = runNix(o.client, "nix-store", {"--query", "--requisites", path}, &failed);
+    if (!reqs) return std::format("nix-store --query --requisites {} failed: {}", path, failed);
+    for (const auto& l : lines(*reqs)) {
+        if (!l.starts_with(storeDir) || !l.ends_with(".drv")) continue;
+        std::string name = l.substr(storeDir.size());
+        if (drvs.contains(name)) continue;
+        std::ifstream in(l, std::ios::binary);
+        std::stringstream ss;
+        ss << in.rdbuf();
+        if (!in) return std::format("the derivation {} can't be read", l);
+        drvs[name] = ss.str();
+    }
+    return std::nullopt;
+}
+
+// The input sources the derivations name, sorted.
+std::vector<std::string> inputSources(const std::map<std::string, std::string>& drvs) {
+    std::set<std::string> out;
+    for (const auto& [n, c] : drvs) {
+        if (auto srcs = DerivationInputSources(c)) out.insert(srcs->begin(), srcs->end());
+    }
+    return {out.begin(), out.end()};
 }
 
 }  // namespace
@@ -309,86 +382,93 @@ std::variant<NixExport, std::string> ExportNixEnvironment(const ident::NixEnviro
     NixExport out;
     out.environment = env;
     out.environment.derivations.clear();
+    out.environment.sources.clear();
     std::vector<std::string> names;
     for (auto& p : out.environment.closure) {
         p.local = false;
         p.deriver.clear();
         names.push_back(p.name);
     }
-    // Those the shared cache holds, from an earlier upload.
-    std::set<std::string> held;
-    if (o.cache) {
-        auto got = o.cache->GetNixPaths(names);
-        if (auto* e = std::get_if<cache::CallError>(&got)) {
-            if (o.debug) o.debug(std::format("the shared cache can't say which Nix store paths it holds: {}", e->String()));
-        } else {
-            for (const auto& r : std::get<std::vector<cache::NixPathRecord>>(got)) held.insert(r.name);
-        }
-    }
-    std::vector<std::string> rest;
-    for (const auto& n : names) {
-        if (!held.contains(n)) rest.push_back(n);
-    }
-    // Those a substituter of the client's Nix configuration offers.
-    std::set<std::string> offered;
-    if (!rest.empty()) {
-        if (o.substituted) offered = o.substituted(rest);
-        else offered = OfferedBySubstituters(NixSubstitutersOf(o.client), rest, o.client, o.http);
-    }
-    for (auto& p : out.environment.closure) {
-        if (held.contains(p.name) || offered.contains(p.name)) continue;
-        p.local = true;
-        out.local.push_back(p.name);
-    }
+    // Those neither the shared cache holds, from an earlier upload, nor a
+    // substituter of the client's Nix configuration offers.
+    std::size_t held = 0;
+    out.local = localOf(o, names, &held);
+    std::set<std::string> local(out.local.begin(), out.local.end());
+    for (auto& p : out.environment.closure) p.local = local.contains(p.name);
     if (o.debug) {
-        o.debug(std::format("the build's Nix environment has {} local store paths of {}; the shared cache holds {}", out.local.size(),
-                            names.size(), held.size()));
+        o.debug(std::format("the build's Nix environment has {} local store paths of {}; the shared cache holds {}", out.local.size(), names.size(),
+                            held));
     }
     if (out.local.empty()) return out;
 
     // A ci or worker token uploads them.
-    if (o.cache && o.may_write) upload(o, out.local, out.uploaded);
+    if (o.cache && o.may_write) out.uploaded = upload(o, out.local);
     std::set<std::string> uploaded(out.uploaded.begin(), out.uploaded.end());
 
-    // The others get their derivations, with those they need.
-    std::map<std::string, std::string> drvs;
+    // The others get their derivations, with those they need. With a ci
+    // or worker token, the derivations of those uploaded are read too, for
+    // their input sources, which it uploads for later builds (rule 24).
+    std::map<std::string, std::string> exported, all;
     for (auto& p : out.environment.closure) {
-        if (!p.local || uploaded.contains(p.name)) continue;
-        std::string failed;
-        auto deriver = runNix(o.client, "nix-store", {"--query", "--deriver", std::string(storeDir) + p.name}, &failed);
-        std::string drv = deriver ? firstLine(*deriver) : std::string();
-        std::error_code ec;
-        if (!drv.starts_with(storeDir) || !drv.ends_with(".drv") || !fs::is_regular_file(drv, ec)) {
-            if (o.warn) {
-                o.warn(std::format("the Nix store path /nix/store/{} is in neither the shared cache nor a substituter, and its derivation{} isn't in "
-                                   "this machine's store, so workers can't build it",
-                                   p.name, drv.starts_with(storeDir) ? " " + drv : std::string()));
+        if (!p.local) continue;
+        std::string found;
+        auto drv = deriverOf(o, p.name, &found);
+        if (uploaded.contains(p.name)) {
+            if (drv) {
+                if (auto e = addDerivations(o, *drv, all)) return *e;
             }
             continue;
         }
-        p.deriver = drv.substr(storeDir.size());
-        if (drvs.contains(p.deriver)) continue;
-        auto reqs = runNix(o.client, "nix-store", {"--query", "--requisites", drv}, &failed);
-        if (!reqs) return std::format("nix-store --query --requisites {} failed: {}", drv, failed);
-        for (const auto& l : lines(*reqs)) {
-            if (!l.starts_with(storeDir) || !l.ends_with(".drv")) continue;
-            std::string name = l.substr(storeDir.size());
-            if (drvs.contains(name)) continue;
-            std::ifstream in(l, std::ios::binary);
-            std::stringstream ss;
-            ss << in.rdbuf();
-            if (!in) return std::format("the derivation {} can't be read", l);
-            drvs[name] = ss.str();
+        if (!drv) {
+            if (o.warn) {
+                o.warn(std::format("the Nix store path /nix/store/{} is in neither the shared cache nor a substituter, and its derivation{} isn't in "
+                                   "this machine's store, so workers can't build it",
+                                   p.name, found.starts_with(storeDir) ? " " + found : std::string()));
+            }
+            continue;
         }
+        p.deriver = *drv;
+        if (auto e = addDerivations(o, *drv, exported)) return *e;
     }
-    for (auto& [n, c] : drvs) out.environment.derivations.push_back(ident::NixDerivation{n, std::move(c)});
-    // In OpenBuild, below DIST-004's limit, with room for its other fields.
-    std::size_t size = ExportedSize(out.environment);
-    if (size + 64 * 1024 > MaxMessageBytes) {
-        return std::format("the derivations of the build's Nix environment ({} of them) make its export {} bytes, over the message limit of {} bytes",
-                           out.environment.derivations.size(), size, MaxMessageBytes);
+    for (const auto& [n, c] : exported) all.emplace(n, c);
+
+    // Their input sources that neither cache has are local too (rule 24):
+    // uploaded with a ci or worker token; those the exported derivations
+    // need and that weren't uploaded are pushed to the object store under
+    // the build id, and their records sent with the build.
+    std::set<std::string> closure(names.begin(), names.end());
+    std::vector<std::string> candidates;
+    for (const auto& n : inputSources(all)) {
+        // One of the closure was found local or not above.
+        if (!closure.contains(n) || (local.contains(n) && !uploaded.contains(n))) candidates.push_back(n);
     }
-    if (o.debug && !drvs.empty()) o.debug(std::format("exported {} derivations of the build's Nix environment ({} bytes)", drvs.size(), size));
+    for (const auto& n : localOf(o, candidates)) {
+        if (!uploaded.contains(n)) out.local_sources.push_back(n);
+    }
+    if (o.cache && o.may_write && !out.local_sources.empty()) out.sources_uploaded = upload(o, out.local_sources);
+    std::set<std::string> sourcesUploaded(out.sources_uploaded.begin(), out.sources_uploaded.end());
+    auto neededList = inputSources(exported);
+    std::set<std::string> needed(neededList.begin(), neededList.end());
+    for (const auto& n : out.local_sources) {
+        if (!needed.contains(n) || sourcesUploaded.contains(n)) continue;
+        auto r = pushNar(o, n);
+        if (auto* why = std::get_if<std::string>(&r)) {
+            if (o.warn) {
+                o.warn(std::format("the Nix store path /nix/store/{}, an input source of the build's exported derivations, can't be pushed to the "
+                                   "object store, so workers can't build what needs it: {}",
+                                   n, *why));
+            }
+            continue;
+        }
+        auto& rec = std::get<cache::NixPathRecord>(r);
+        out.environment.sources.push_back(ident::NixSource{rec.name, rec.nar_object, rec.nar_hash, rec.nar_size, rec.references});
+        out.pushed.push_back(n);
+    }
+    for (auto& [n, c] : exported) out.environment.derivations.push_back(ident::NixDerivation{n, std::move(c)});
+    if (o.debug && !out.environment.derivations.empty()) {
+        o.debug(std::format("exported {} derivations of the build's Nix environment and {} input sources ({} bytes)",
+                            out.environment.derivations.size(), out.environment.sources.size(), ExportedSize(out.environment)));
+    }
     return out;
 }
 

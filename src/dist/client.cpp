@@ -35,6 +35,11 @@ constexpr int MaxMessageSize = static_cast<int>(MaxMessageBytes);
 // A ClientEvent's seq and the tag and length of its SubmitJobs, at most.
 constexpr std::size_t SubmitEnvelope = 11 + 6;
 
+// What an OpenBuild has besides its Nix environment and toolchains, at
+// most: seq, the open's tag and length, the build id, the versions and
+// the other fields.
+constexpr std::size_t NixOpenEnvelope = 64 * 1024;
+
 // The bytes a job adds to a SubmitJobs.
 std::size_t submittedSize(const pb::ClusterJob& j) { return FieldSize(static_cast<std::size_t>(gopp::proto::Size(j))); }
 
@@ -123,6 +128,12 @@ struct RemoteBuild::State : std::enable_shared_from_this<State> {
     std::map<std::uint64_t, Job> jobs;
     std::uint64_t nextJob = 1;
 
+    // The build's Nix environment as OpenBuild sends it, and the batches of
+    // derivations and input sources sent after it when they don't fit in it
+    // (ClientEvent.nix_derivations, DIST-005).
+    ptr<pb::NixEnvironment> nixOpen;
+    std::vector<pb::NixDerivations> nixBatches;
+
     std::optional<std::string> fatal;  // the scheduler is lost for good
     bool finishing = false;
     bool readerDone = true;
@@ -200,7 +211,7 @@ struct RemoteBuild::State : std::enable_shared_from_this<State> {
                 op->Toolchains = gopp::append(std::move(op->Toolchains), r);
             }
             // The build's Nix environment, again with a resubmit (DIST-005).
-            if (o.nix_environment) op->NixEnvironment = make_ptr<pb::NixEnvironment>(ToWire(*o.nix_environment));
+            op->NixEnvironment = nixOpen;
         } else {
             auto& at = first.Attach = make_ptr<pb::AttachBuild>();
             at->BuildId = bytes(std::string_view(reinterpret_cast<const char*>(o.build_id.data()), o.build_id.size()));
@@ -236,6 +247,15 @@ struct RemoteBuild::State : std::enable_shared_from_this<State> {
                 sent.clear();
                 lastEvent = 0;
                 acked = 0;
+                // The derivations and input sources that didn't fit in the
+                // open, before any job (DIST-005).
+                for (const auto& batch : nixBatches) {
+                    pb::ClientEvent e;
+                    e.Seq = ++seq;
+                    e.NixDerivations = make_ptr<pb::NixDerivations>(batch);
+                    sent.push_back(e);
+                    resend.push_back(e);
+                }
                 // In messages of at most 16 MiB (DIST-004); every job
                 // fits alone, or Submit failed it.
                 std::vector<ptr<pb::ClusterJob>> batch;
@@ -485,6 +505,27 @@ std::variant<std::unique_ptr<RemoteBuild>, std::string> RemoteBuild::Open(Remote
     auto tlsConfig = sec::ClientTLS(s->o.ca_pem);
     if (auto* e = std::get_if<std::string>(&tlsConfig)) return std::format("the ca: {}", *e);
     s->tls = std::get<gopp::tls::Config>(tlsConfig);
+    // The Nix environment in OpenBuild when it fits there below the limit,
+    // with room for the open's other fields; otherwise without its
+    // derivations and input sources, which follow in batches (DIST-005).
+    if (s->o.nix_environment) {
+        auto env = make_ptr<pb::NixEnvironment>(ToWire(*s->o.nix_environment));
+        pb::OpenBuild probe;
+        probe.NixEnvironment = env;
+        std::size_t others = 0;
+        for (const auto& t : s->o.toolchains) others += FieldSize(t.configuration.size() + t.os.size() + t.arch.size() + t.kind.size() + t.version.size() + 32);
+        if (NixOpenEnvelope + others + static_cast<std::size_t>(gopp::proto::Size(probe)) <= MaxMessageBytes) {
+            s->nixOpen = env;
+        } else {
+            auto batches = SplitNixDerivations(*env, NixBatchLimit);
+            if (auto* e = std::get_if<std::string>(&batches)) return std::format("the build's Nix environment can't be sent: {}", *e);
+            s->nixBatches = std::get<std::vector<pb::NixDerivations>>(std::move(batches));
+            s->nixOpen = WithoutNixDerivations(*env);
+            s->debug(std::format("the build's Nix environment doesn't fit in the open: its {} derivations and {} input sources follow it in {} "
+                                 "batches",
+                                 env->Derivations.size(), env->Sources.size(), s->nixBatches.size()));
+        }
+    }
 
     std::lock_guard send(s->sendMu);
     std::size_t attempt = 0;

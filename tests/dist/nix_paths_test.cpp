@@ -65,14 +65,6 @@ std::vector<std::string> lines(const std::string& text) {
     return out;
 }
 
-std::set<std::string> allBut(const std::vector<std::string>& names, const std::set<std::string>& but) {
-    std::set<std::string> out;
-    for (const auto& n : names) {
-        if (!but.contains(n)) out.insert(n);
-    }
-    return out;
-}
-
 class NixPathsTest : public ::testing::Test {
 protected:
     fs::path base;
@@ -98,17 +90,18 @@ protected:
         EXPECT_TRUE(std::holds_alternative<std::unique_ptr<jolt::cache::Client>>(c));
         return std::move(std::get<std::unique_ptr<jolt::cache::Client>>(c));
     }
-    NixExportOptions options(jolt::cache::Client* c, bool may_write, std::set<std::string> offered) {
+    // Options whose substituters offer every store path but those of local.
+    NixExportOptions options(jolt::cache::Client* c, bool may_write, std::set<std::string> local) {
         NixExportOptions o;
         o.cache = c;
         o.build.fill(3);
         o.may_write = may_write;
         o.client = {{"PATH", path()}};
         o.tmp = base / "tmp";
-        o.substituted = [offered](const std::vector<std::string>& names) {
+        o.substituted = [local](const std::vector<std::string>& names) {
             std::set<std::string> out;
             for (const auto& n : names) {
-                if (offered.contains(n)) out.insert(n);
+                if (!local.contains(n)) out.insert(n);
             }
             return out;
         };
@@ -215,7 +208,7 @@ TEST_F(NixPathsTest, DIST005_S18_ACiBuildUploadsTheLocalStorePathsToTheSharedCac
     REQUIRE_SHELL_ENVIRONMENT(env);
     auto local = smallest(env, 1).front();
     auto ci = client(Role::ci);
-    auto r = ExportNixEnvironment(env, options(ci.get(), true, allBut(names(env), {local})));
+    auto r = ExportNixEnvironment(env, options(ci.get(), true, {local}));
     ASSERT_TRUE(std::holds_alternative<NixExport>(r)) << std::get<std::string>(r);
     const auto& x = std::get<NixExport>(r);
     EXPECT_EQ(x.local, std::vector<std::string>{local});
@@ -249,17 +242,17 @@ TEST_F(NixPathsTest, DIST005_S19_AChangedShellUploadsOnlyWhatChanged) {
     auto two = smallest(env, 2);
     ASSERT_EQ(two.size(), 2u);
     auto ci = client(Role::ci);
-    auto first = ExportNixEnvironment(env, options(ci.get(), true, allBut(names(env), {two[0]})));
+    auto first = ExportNixEnvironment(env, options(ci.get(), true, {two[0]}));
     ASSERT_TRUE(std::holds_alternative<NixExport>(first));
     ASSERT_EQ(std::get<NixExport>(first).uploaded, std::vector<std::string>{two[0]}) << warnings;
     // The same shell again: the shared cache holds it, so nothing is local
     // and nothing is uploaded.
-    auto again = ExportNixEnvironment(env, options(ci.get(), true, allBut(names(env), {two[0]})));
+    auto again = ExportNixEnvironment(env, options(ci.get(), true, {two[0]}));
     ASSERT_TRUE(std::holds_alternative<NixExport>(again));
     EXPECT_TRUE(std::get<NixExport>(again).local.empty());
     EXPECT_TRUE(std::get<NixExport>(again).uploaded.empty());
     // A shell with one more local store path uploads only that one.
-    auto changed = ExportNixEnvironment(env, options(ci.get(), true, allBut(names(env), {two[0], two[1]})));
+    auto changed = ExportNixEnvironment(env, options(ci.get(), true, {two[0], two[1]}));
     ASSERT_TRUE(std::holds_alternative<NixExport>(changed));
     EXPECT_EQ(std::get<NixExport>(changed).uploaded, std::vector<std::string>{two[1]}) << warnings;
     EXPECT_EQ(held({two[0], two[1]}).size(), 2u);
@@ -284,7 +277,7 @@ TEST_F(NixPathsTest, DIST005_S20_ADevelopersBuildExportsTheDerivationsOfItsLocal
     }
     if (local.empty()) GTEST_SKIP() << "no store path of the shell has its derivation in this machine's store";
     auto dev = client(Role::developer);
-    auto r = ExportNixEnvironment(env, options(dev.get(), false, allBut(names(env), {local})));
+    auto r = ExportNixEnvironment(env, options(dev.get(), false, {local}));
     ASSERT_TRUE(std::holds_alternative<NixExport>(r)) << std::get<std::string>(r);
     const auto& x = std::get<NixExport>(r);
     EXPECT_EQ(x.local, std::vector<std::string>{local});
@@ -363,7 +356,7 @@ TEST_F(NixPathsTest, DIST005_S18_IntegrationAWorkerImportsAStorePathFromTheShare
     ASSERT_TRUE(env);
     ASSERT_EQ(env->closure.size(), 1u);
     auto ci = client(Role::ci);
-    auto r = ExportNixEnvironment(*env, options(ci.get(), true, {}));
+    auto r = ExportNixEnvironment(*env, options(ci.get(), true, {payload.substr(11)}));
     ASSERT_TRUE(std::holds_alternative<NixExport>(r)) << std::get<std::string>(r);
     ASSERT_EQ(std::get<NixExport>(r).uploaded.size(), 1u) << warnings;
     ASSERT_TRUE(nixStore({"--delete", payload}, &failed)) << failed;
@@ -412,12 +405,8 @@ TEST_F(NixPathsTest, DIST005_S20_IntegrationAWorkerBuildsALocalStorePathFromItsE
     DeleteAfter cleanup{base / "roots", {out, drv}};
     auto env = environment({{"JOLT_TOOL", out}});
     ASSERT_TRUE(env);
-    std::set<std::string> offered;
-    for (const auto& p : env->closure) {
-        if ("/nix/store/" + p.name != out) offered.insert(p.name);
-    }
     auto dev = client(Role::developer);
-    auto r = ExportNixEnvironment(*env, options(dev.get(), false, offered));
+    auto r = ExportNixEnvironment(*env, options(dev.get(), false, {out.substr(11)}));
     ASSERT_TRUE(std::holds_alternative<NixExport>(r)) << std::get<std::string>(r);
     const auto& x = std::get<NixExport>(r);
     ASSERT_EQ(x.environment.derivations.size(), 1u);
@@ -439,4 +428,138 @@ TEST_F(NixPathsTest, DIST005_S20_IntegrationAWorkerBuildsALocalStorePathFromItsE
     std::string content;
     std::getline(in, content);
     EXPECT_EQ(content, "built");
+}
+
+// ---- input sources that no cache has (DIST-005 rule 24)
+//
+// shell.nix's src = ./tools, as the test makes it: a file added to the
+// store ("7f2kq-tools"), and a derivation built here whose builder reads it
+// ("abc123-joltpkgs-host-tools"). Neither a substituter nor the shared
+// cache has either. The client only reads the store; the test adds to it
+// and builds, which any user the Nix daemon allows may do.
+
+namespace {
+
+struct HostTools {
+    std::string src, drv, out;  // full store paths
+};
+
+// Adds tools and builds a derivation that copies it, named after tag; a
+// reason to skip if this machine's Nix can't.
+std::variant<HostTools, std::string> hostTools(const fs::path& dir, const std::string& tag, const std::string& content) {
+    std::error_code ec;
+    if (!fs::is_directory("/nix/store", ec) || !nixStore({"--version"})) return std::string("there is no Nix on this machine");
+    auto sh = jolt::testing::OnPath("sh");
+    std::string real = sh ? fs::canonical(*sh, ec).string() : "";
+    if (!real.starts_with("/nix/store/")) return std::string("sh isn't from the Nix store");
+    std::string shStorePath = real.substr(0, real.find('/', 11));
+    std::string shInPath = real.substr(shStorePath.size());
+    fs::create_directories(dir / tag);
+    fs::path file = dir / tag / "tools";
+    std::ofstream(file) << content;
+    std::string failed;
+    auto added = nixStore({"--add", file.string()}, &failed);
+    if (!added) return "nix-store --add failed: " + failed;
+    HostTools h;
+    h.src = lines(*added).at(0);
+    auto store = jolt::testing::OnPath("nix-store");
+    fs::path instantiate = fs::canonical(*store, ec).parent_path() / "nix-instantiate";
+    std::string expr = std::format(
+        "derivation {{ name = \"jolt-dist005-host-tools-{}\"; system = builtins.currentSystem; builder = \"${{builtins.storePath {}}}{}\"; "
+        "args = [ \"-c\" \"while read l; do echo $l; done < ${{builtins.storePath {}}} > $out\" ]; }}",
+        tag, shStorePath, shInPath, h.src);
+    jolt::ident::OutputOptions o;
+    o.failed_output = &failed;
+    o.with_stderr = false;
+    auto inst = jolt::ident::Output({instantiate.string(), "--expr", expr}, o);
+    if (!inst) return "nix-instantiate failed: " + failed;
+    h.drv = lines(*inst).back();
+    auto built = nixStore({"--realise", h.drv}, &failed);
+    if (!built) return "nix-store --realise failed: " + failed;
+    h.out = lines(*built).back();
+    return h;
+}
+
+std::string uniqueTag() { return std::format("{}-{}", ::getpid(), std::chrono::system_clock::now().time_since_epoch().count()); }
+
+}  // namespace
+
+TEST_F(NixPathsTest, DIST005_S24_ADeveloperBuildPushesAnInputSourceNoCacheHasAndSendsItsRecord) {
+    auto made = hostTools(base, uniqueTag(), "tools\n");
+    if (auto* why = std::get_if<std::string>(&made)) GTEST_SKIP() << *why;
+    const auto& h = std::get<HostTools>(made);
+    auto env = environment({{"JOLT_TOOL", h.out}});
+    ASSERT_TRUE(env);
+    const std::string src = h.src.substr(11), out = h.out.substr(11);
+    auto dev = client(Role::developer);
+    auto r = ExportNixEnvironment(*env, options(dev.get(), false, {out, src}));
+    ASSERT_TRUE(std::holds_alternative<NixExport>(r)) << std::get<std::string>(r);
+    const auto& x = std::get<NixExport>(r);
+    EXPECT_EQ(x.local, std::vector<std::string>{out});
+    ASSERT_EQ(x.environment.derivations.size(), 1u);
+    EXPECT_EQ("/nix/store/" + x.environment.derivations[0].name, h.drv);
+    // The input source isn't in the closure, but it is local: its NAR is
+    // pushed to the object store under the build id, and its record goes
+    // with the build.
+    EXPECT_EQ(x.local_sources, std::vector<std::string>{src});
+    EXPECT_EQ(x.pushed, std::vector<std::string>{src});
+    EXPECT_TRUE(x.sources_uploaded.empty());
+    ASSERT_EQ(x.environment.sources.size(), 1u);
+    const auto& rec = x.environment.sources[0];
+    EXPECT_EQ(rec.name, src);
+    EXPECT_EQ(rec.nar_hash, lines(nixStore({"--query", "--hash", h.src}).value_or("")).at(0));
+    EXPECT_EQ(std::to_string(rec.nar_size), lines(nixStore({"--query", "--size", h.src}).value_or("")).at(0));
+    EXPECT_TRUE(rec.references.empty());
+    std::string nar;
+    ASSERT_FALSE(dev->ReadObject(rec.nar_object, [&](std::string_view c) { nar += c; }));
+    EXPECT_EQ(nar, nixStore({"--dump", h.src}).value_or("?"));
+    // Not uploaded: a developer token may not write to the shared cache.
+    EXPECT_TRUE(held({src}).empty());
+    // An input source a substituter has is neither local nor pushed.
+    auto offered = ExportNixEnvironment(*env, options(dev.get(), false, {out}));
+    ASSERT_TRUE(std::holds_alternative<NixExport>(offered));
+    EXPECT_TRUE(std::get<NixExport>(offered).local_sources.empty());
+    EXPECT_TRUE(std::get<NixExport>(offered).environment.sources.empty());
+}
+
+TEST_F(NixPathsTest, DIST005_S25_ACiBuildUploadsInputSourcesToTheSharedCacheForLaterBuilds) {
+    const std::string tag = uniqueTag();
+    auto made = hostTools(base, tag, "tools\n");
+    if (auto* why = std::get_if<std::string>(&made)) GTEST_SKIP() << *why;
+    const auto& h = std::get<HostTools>(made);
+    auto env = environment({{"JOLT_TOOL", h.out}});
+    ASSERT_TRUE(env);
+    const std::string src = h.src.substr(11), out = h.out.substr(11);
+    auto ci = client(Role::ci);
+    auto r = ExportNixEnvironment(*env, options(ci.get(), true, {out, src}));
+    ASSERT_TRUE(std::holds_alternative<NixExport>(r)) << std::get<std::string>(r);
+    const auto& x = std::get<NixExport>(r);
+    EXPECT_EQ(x.uploaded, std::vector<std::string>{out}) << warnings;
+    // Its input source too, with PutNixPaths, though the store path it
+    // builds is uploaded and no derivation is exported.
+    EXPECT_EQ(x.sources_uploaded, std::vector<std::string>{src}) << warnings;
+    EXPECT_TRUE(x.environment.derivations.empty());
+    EXPECT_TRUE(x.environment.sources.empty());
+    auto recs = held({src});
+    ASSERT_EQ(recs.size(), 1u);
+    EXPECT_EQ(recs[0].nar_hash, lines(nixStore({"--query", "--hash", h.src}).value_or("")).at(0));
+
+    // A later developer build of a shell whose other store path is built
+    // from the same source: the shared cache has the source, so it isn't
+    // local and isn't pushed; only the derivation goes with the build.
+    auto other = hostTools(base, tag + "-other", "tools\n");
+    ASSERT_TRUE(std::holds_alternative<HostTools>(other)) << std::get<std::string>(other);
+    const auto& h2 = std::get<HostTools>(other);
+    ASSERT_EQ(h2.src, h.src);  // the same content: the same store path
+    auto env2 = environment({{"JOLT_TOOL", h2.out}});
+    ASSERT_TRUE(env2);
+    auto dev = client(Role::developer);
+    auto later = ExportNixEnvironment(*env2, options(dev.get(), false, {h2.out.substr(11), src}));
+    ASSERT_TRUE(std::holds_alternative<NixExport>(later)) << std::get<std::string>(later);
+    const auto& y = std::get<NixExport>(later);
+    EXPECT_EQ(y.local, std::vector<std::string>{h2.out.substr(11)});
+    EXPECT_EQ(y.environment.derivations.size(), 1u);
+    EXPECT_TRUE(y.local_sources.empty());
+    EXPECT_TRUE(y.pushed.empty());
+    EXPECT_TRUE(y.environment.sources.empty());
 }

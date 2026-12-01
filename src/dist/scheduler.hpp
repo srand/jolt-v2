@@ -117,6 +117,8 @@ public:
     // The worker a job is assigned to, and its current attempt.
     std::optional<std::pair<std::string, std::uint32_t>> AttemptOf(const std::string& build, std::uint64_t job) const;
     const SchedulerConfig& Config() const { return config_; }
+    // The build's Nix environment as the scheduler holds it (DIST-005).
+    std::optional<pb::NixEnvironment> NixEnvironmentOf(const std::string& build) const;
 
 private:
     struct ToolchainWanted {
@@ -168,6 +170,7 @@ private:
         std::string unrealised, unrealised_error, unrealised_worker;
         Clock::time_point opened{};
         std::map<std::uint64_t, Job> jobs;
+        bool submitted = false; // its first SubmitJobs arrived: no more nix_derivations (DIST-005)
         bool stopping = false;  // no longer scheduling (ENGINE-003)
         bool dropped = false;   // forgotten: finished, or past its retention
         bool warned = false;    // logged as exceeding 100,000 jobs

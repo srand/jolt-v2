@@ -406,6 +406,18 @@ std::optional<std::vector<std::string>> DerivationReferences(std::string_view dr
     return std::vector<std::string>(out.begin(), out.end());
 }
 
+std::optional<std::vector<std::string>> DerivationInputSources(std::string_view drv) {
+    std::string_view s = drv;
+    auto t = parseTerm(s);
+    if (!t || t->is_string || t->text != "Derive" || t->items.size() < 3) return std::nullopt;
+    std::set<std::string> out;
+    for (const auto& src : t->items[2].items) {
+        if (!src.is_string || !src.text.starts_with(storeDir) || src.text.find('/', storeDir.size()) != std::string::npos) return std::nullopt;
+        out.insert(src.text.substr(storeDir.size()));
+    }
+    return std::vector<std::string>(out.begin(), out.end());
+}
+
 std::optional<bool> TrustedIn(std::string_view info) {
     auto at = info.find("Trusted:");
     if (at == std::string_view::npos) return std::nullopt;
@@ -519,12 +531,23 @@ std::variant<NixRoots::Realised, NixStore::Failure> NixRoots::Prepare(const iden
                 }
             }
         }
+        // A local store path without a derivation that the client pushed as
+        // an input source (rule 24) comes from the NAR it pushed.
+        auto pushedSource = [&](const std::string& n) -> const ident::NixSource* {
+            auto it = std::find_if(env.sources.begin(), env.sources.end(), [&](const auto& x) { return x.name == n; });
+            return it == env.sources.end() ? nullptr : &*it;
+        };
+        auto recordOf = [](const ident::NixSource& x) { return cache::NixPathRecord{x.name, x.nar_object, x.nar_hash, x.nar_size, x.references}; };
+        std::set<std::string> pushed;
         std::vector<std::string> substitute, build;
         std::set<std::string> derivers;
         for (const auto& n : m) {
             if (shared.contains(n)) continue;
             const auto* p = paths.at(n);
-            if (p->local && !p->deriver.empty()) {
+            if (const auto* x = p->local && p->deriver.empty() ? pushedSource(n) : nullptr) {
+                shared[n] = recordOf(*x);
+                pushed.insert(n);
+            } else if (p->local && !p->deriver.empty()) {
                 build.push_back(n);
                 derivers.insert(p->deriver);
             } else {
@@ -542,16 +565,26 @@ std::variant<NixRoots::Realised, NixStore::Failure> NixRoots::Prepare(const iden
             r.ms = static_cast<std::uint64_t>(
                 std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - realising).count());
         }
-        // From the shared cache, each after the store paths it references,
-        // once its NAR matches its record.
-        if (!shared.empty()) {
+        // Imports store paths, each after those of them it references, once
+        // its NAR matches its record: from the shared cache, or those of
+        // fromBuild from the NAR the client pushed to the object store
+        // under the build id. One that doesn't match isn't imported and is
+        // a store path the worker can't realise; blame, if given, names the
+        // store path that counts as such for it.
+        auto importAll = [&](const std::map<std::string, cache::NixPathRecord>& recs, const std::set<std::string>& fromBuild,
+                             const std::function<std::string(const std::string&)>& blame) -> std::optional<NixStore::Failure> {
+            if (recs.empty()) return std::nullopt;
             std::map<std::string, std::vector<std::string>> refs;
-            for (const auto& [n, rec] : shared) refs[n] = rec.references;
+            for (const auto& [n, rec] : recs) refs[n] = rec.references;
             std::error_code ec;
             fs::path dir = state_.parent_path() / "nix-nars";
             fs::create_directories(dir, ec);
             for (const auto& n : topological(refs)) {
-                const auto& rec = shared.at(n);
+                const auto& rec = recs.at(n);
+                const std::string who = blame ? blame(n) : n;
+                const std::string what = who == n ? std::string() : std::format("its input source /nix/store/{}: ", n);
+                const std::string where = fromBuild.contains(n) ? "the NAR the client pushed" : "its NAR in the shared cache";
+                if (!source) return NixStore::Failure{who, what + "the shared cache can't be used"};
                 fs::path nar = dir / (n + ".nar");
                 struct Remove {
                     fs::path p;
@@ -560,19 +593,76 @@ std::variant<NixRoots::Realised, NixStore::Failure> NixRoots::Prepare(const iden
                         fs::remove(p, e);
                     }
                 } remove{nar};
-                if (auto e = source->Fetch(rec, nar)) return NixStore::Failure{n, "its NAR can't be fetched from the shared cache: " + *e};
+                if (auto e = source->Fetch(rec, nar)) {
+                    return NixStore::Failure{who, std::format("{}{} can't be fetched: {}", what, where, *e)};
+                }
                 auto got = ident::NarHashOfFile(nar);
                 if (!got || got->first != rec.nar_hash || got->second != rec.nar_size) {
-                    return NixStore::Failure{n, std::format("its NAR in the shared cache doesn't match the NAR hash of its record ({}, {} bytes), so it "
-                                                            "isn't imported",
-                                                            rec.nar_hash, rec.nar_size)};
+                    return NixStore::Failure{who, std::format("{}{} doesn't match the NAR hash of its record ({}, {} bytes), so it isn't imported", what,
+                                                              where, rec.nar_hash, rec.nar_size)};
                 }
-                if (auto f = store_->Import(n, nar, rec.references)) return *f;
+                if (auto f = store_->Import(n, nar, rec.references)) {
+                    if (who != n) f->error = what + f->error;
+                    f->store_path = who;
+                    return *f;
+                }
                 ++r.imported;
             }
-        }
-        // Built from the exported derivations.
+            return std::nullopt;
+        };
+        // From the shared cache, or the NARs the client pushed.
+        if (auto f = importAll(shared, pushed, {})) return *f;
+        // Built from the exported derivations, once the input sources they
+        // name that the store doesn't hold are imported, from the shared
+        // cache or else from the NAR the client pushed (rule 24); any other
+        // is realised from the caches as the derivations are added.
         if (!build.empty()) {
+            std::map<std::string, std::vector<std::string>> drvRefs, drvSources;
+            std::set<std::string> sources;
+            for (const auto& d : env.derivations) {
+                drvRefs[d.name] = DerivationReferences(d.content).value_or(std::vector<std::string>{});
+                drvSources[d.name] = DerivationInputSources(d.content).value_or(std::vector<std::string>{});
+                sources.insert(drvSources[d.name].begin(), drvSources[d.name].end());
+            }
+            auto lacking = store_->Missing({sources.begin(), sources.end()});
+            if (auto* e = std::get_if<std::string>(&lacking)) return NixStore::Failure{"", *e};
+            const auto& ls = std::get<std::vector<std::string>>(lacking);
+            std::map<std::string, cache::NixPathRecord> recs;
+            std::set<std::string> fromBuild;
+            if (source && !ls.empty()) {
+                auto got = source->Records(ls);
+                if (auto* rs = std::get_if<std::vector<cache::NixPathRecord>>(&got)) {
+                    std::set<std::string> w(ls.begin(), ls.end());
+                    for (auto& rec : *rs) {
+                        if (w.contains(rec.name)) recs[rec.name] = std::move(rec);
+                    }
+                }
+            }
+            for (const auto& n : ls) {
+                if (recs.contains(n)) continue;
+                if (const auto* x = pushedSource(n)) {
+                    recs[n] = recordOf(*x);
+                    fromBuild.insert(n);
+                }
+            }
+            // The store path to build whose derivation, or one it needs,
+            // names the input source.
+            auto blame = [&](const std::string& src) {
+                for (const auto& out : build) {
+                    std::set<std::string> seen;
+                    std::vector<std::string> todo = {paths.at(out)->deriver};
+                    while (!todo.empty()) {
+                        std::string d = todo.back();
+                        todo.pop_back();
+                        if (!drvRefs.contains(d) || !seen.insert(d).second) continue;
+                        const auto& ss = drvSources.at(d);
+                        if (std::find(ss.begin(), ss.end(), src) != ss.end()) return out;
+                        for (const auto& x : drvRefs.at(d)) todo.push_back(x);
+                    }
+                }
+                return build.front();
+            };
+            if (auto f = importAll(recs, fromBuild, blame)) return *f;
             if (auto f = store_->AddDerivations(env.derivations)) return *f;
             if (auto f = store_->Build({derivers.begin(), derivers.end()})) return *f;
             auto still = store_->Missing(build);

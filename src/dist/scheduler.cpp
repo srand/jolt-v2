@@ -1,6 +1,9 @@
 #include "dist/scheduler.hpp"
 
+#include "dist/wire.hpp"
 #include "dsl/config.hpp"
+
+#include <gopp/proto.hpp>
 
 #include <algorithm>
 #include <cstring>
@@ -93,6 +96,9 @@ void Scheduler::emit(Build& b, pb::BuildEvent e) {
 Scheduler::Connected Scheduler::Connect(const Caller& who, const pb::ClientEvent& first, Clock::time_point now) {
     if (first.Open) return open(who, *first.Open, first.Seq, now);
     if (first.Attach) return attach(who, *first.Attach, first.Seq, now);
+    if (first.NixDerivations) {
+        return {Status{Code::invalid_argument, "nix_derivations before any OpenBuild: a build's derivations follow its open"}, {}, 0};
+    }
     return {Status{Code::invalid_argument, "the first message of a build must open it or attach to it"}, {}, 0};
 }
 
@@ -197,7 +203,18 @@ Status Scheduler::FromClient(const std::string& build, std::uint64_t connection,
         b.last_client_seq = e.Seq;
     }
     if (e.Open || e.Attach) return Status{Code::invalid_argument, "a build is opened or attached only by the first message of its call"};
-    if (e.Jobs) return submit(b, *e.Jobs, now);
+    if (e.NixDerivations) {
+        // After the open and before the first SubmitJobs, which then finds
+        // them all (DIST-005).
+        if (b.submitted) return Status{Code::invalid_argument, "nix_derivations after the build's first SubmitJobs: they come before it"};
+        if (!b.nix) return Status{Code::invalid_argument, "nix_derivations for a build whose open has no Nix environment"};
+        AddNixDerivations(*b.nix, *e.NixDerivations);
+        return Status{};
+    }
+    if (e.Jobs) {
+        b.submitted = true;
+        return submit(b, *e.Jobs, now);
+    }
     if (e.InputsReady) {
         for (std::size_t k = 0; k < e.InputsReady->JobIds.size(); ++k) {
             auto j = b.jobs.find(e.InputsReady->JobIds[k]);
@@ -1002,16 +1019,33 @@ void Scheduler::assign(Clock::time_point now) {
         c.Assign->Attempt->JobId = j.id;
         c.Assign->Attempt->Attempt = j.attempt;
         c.Assign->Description = j.description;
-        // The Nix environment with the worker's first job that needs it
-        // since it registered (DIST-005).
-        if (!j.nix.empty() && b.nix) {
-            auto w = workers_.find(a.worker);
-            if (w != workers_.end() && w->second.envs_sent.insert(j.nix).second) c.Assign->NixEnvironment = b.nix;
-        }
         for (auto d : j.deps) {
             const Job& dep = b.jobs.at(d);
             if (dep.state == pb::JobState::RUNNING && dep.command_done && dep.worker == a.worker) {
                 c.Assign->LocalDeps = gopp::append(std::move(c.Assign->LocalDeps), dep.id);
+            }
+        }
+        // The Nix environment with the worker's first job that needs it
+        // since it registered (DIST-005): its derivations and input sources
+        // with it when they fit below the message limit, or otherwise
+        // before it, in batches.
+        if (!j.nix.empty() && b.nix) {
+            auto w = workers_.find(a.worker);
+            if (w != workers_.end() && w->second.envs_sent.insert(j.nix).second) {
+                c.Assign->NixEnvironment = b.nix;
+                if (static_cast<std::size_t>(gopp::proto::Size(c)) > MaxMessageBytes) {
+                    auto batches = SplitNixDerivations(*b.nix, NixBatchLimit);
+                    if (auto* batch = std::get_if<std::vector<pb::NixDerivations>>(&batches)) {
+                        for (auto& x : *batch) {
+                            pb::WorkerCommand n;
+                            n.NixDerivations = make_ptr<pb::WorkerNixDerivations>();
+                            n.NixDerivations->Environment = b.nix->Identity;
+                            n.NixDerivations->Batch = make_ptr<pb::NixDerivations>(std::move(x));
+                            command(a.worker, std::move(n));
+                        }
+                    }
+                    c.Assign->NixEnvironment = WithoutNixDerivations(*b.nix);
+                }
             }
         }
         command(a.worker, std::move(c));
@@ -1064,6 +1098,12 @@ void Scheduler::Tick(Clock::time_point now) {
 bool Scheduler::HasBuild(const std::string& build) const { return builds_.contains(build); }
 
 bool Scheduler::HasWorker(const std::string& worker) const { return workers_.contains(worker); }
+
+std::optional<pb::NixEnvironment> Scheduler::NixEnvironmentOf(const std::string& build) const {
+    auto b = builds_.find(build);
+    if (b == builds_.end() || !b->second.nix) return std::nullopt;
+    return *b->second.nix;
+}
 
 std::optional<pb::JobState> Scheduler::StateOf(const std::string& build, std::uint64_t job) const {
     auto b = builds_.find(build);

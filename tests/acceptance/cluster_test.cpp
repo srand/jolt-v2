@@ -1268,6 +1268,56 @@ TEST_F(ClusterTest, DIST005_S20_ADevelopersBuildHasTheWorkerBuildALocalStorePath
     EXPECT_TRUE(contains(worker("w1").log->str(), "built 1 from their derivations")) << workerLogs();
 }
 
+TEST_F(ClusterTest, DIST005_S24_ADeveloperBuildSendsAnInputSourceThatNoCacheHas) {
+    REQUIRE_NIX_SHELL();
+    auto store = std::make_shared<jolt::testing::FakeNixStore>();
+    auto local = std::make_shared<std::string>();
+    auto src = std::make_shared<std::string>();
+    auto drvs = std::make_shared<std::map<std::string, std::string>>();
+    // As in S20, the smallest store path of the shell whose derivation this
+    // machine's store has is local; of the input sources of its
+    // derivations, the smallest is one no cache has, as src = ./tools would
+    // be.
+    substituted = [local, src, drvs, store](const std::vector<std::string>& names) {
+        std::set<std::string> out(names.begin(), names.end());
+        if (local->empty()) {
+            auto s = bySize(names, true, drvs.get());
+            if (!s.empty()) {
+                *local = s.front();
+                std::lock_guard g(store->mu);
+                store->outputs[drvs->at(*local)] = {*local};
+            }
+        } else if (src->empty() && !names.empty()) {
+            *src = bySize(names).at(0);
+        }
+        out.erase(*local);
+        out.erase(*src);
+        return out;
+    };
+    startWorker("w1", WorkerSetup{.has_nix = true, .nix_store = store});
+    clientToken = cache->Token(Role::developer);
+    write("build/rules/test.rules", plainRules);
+    write("gen/in.txt", "a\n");
+    write("gen/jolt.build", "task gen {\n  use rule.text.shout { src = \"in.txt\" }\n}\n");
+    workspace(true);
+    verbosity = 1;
+    auto r = run({"gen"}, true, base / "remote-cache");
+    if (local->empty() || src->empty()) GTEST_SKIP() << "no store path of the shell has its derivation, with input sources, in this machine's store";
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed << workerLogs();
+    // The client pushed its NAR to the object store and sent its record
+    // with the build; the shared cache doesn't hold it.
+    EXPECT_TRUE(contains(printed, "pushed 1 local input sources of the build's Nix environment's derivations to the object store")) << printed;
+    auto held = cache->Store().GetNixPaths({*src});
+    ASSERT_TRUE(std::holds_alternative<std::vector<jolt::cache::NixPathRecord>>(held));
+    EXPECT_TRUE(std::get<std::vector<jolt::cache::NixPathRecord>>(held).empty());
+    // The worker, whose store didn't hold it, imported it from that NAR,
+    // built the local store path from its derivation and ran the job.
+    EXPECT_EQ(store->imported.count(*src), 1u) << workerLogs();
+    EXPECT_EQ(store->imported[*src], jolt::ident::Output({"nix-store", "--dump", "/nix/store/" + *src}).value_or("?"));
+    EXPECT_EQ(store->built, std::vector<std::string>{drvs->at(*local)}) << workerLogs();
+    EXPECT_TRUE(contains(worker("w1").log->str(), "built 1 from their derivations")) << workerLogs();
+}
+
 TEST_F(ClusterTest, DIST005_ADeploymentWithoutNixKeepsTodaysBehaviour) {
     REQUIRE_NIX_SHELL();
     // A jolt.workspace that names no Nix shell, though the client runs in

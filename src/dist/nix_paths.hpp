@@ -8,7 +8,10 @@
 // record (contracts/cache.proto PutNixPaths). Otherwise, or for those whose
 // upload failed, it exports the derivations that produce them, with the
 // closure of derivations they need (NixEnvironment.derivations), for the
-// workers to build.
+// workers to build. The input sources of those derivations that no cache
+// has, such as the store path of src = ./tools, are uploaded the same way
+// with a ci or worker token, and otherwise pushed to the object store under
+// the build id and sent as records (NixEnvironment.sources).
 //
 //     dist::NixExportOptions o{.cache = client, .build = id, .may_write = true, .client = env};
 //     auto exported = dist::ExportNixEnvironment(env, o);   // or the error that fails the build
@@ -51,15 +54,22 @@ struct NixExportOptions {
 };
 
 struct NixExport {
-    ident::NixEnvironment environment;  // with its local store paths marked, derivers and derivations
+    ident::NixEnvironment environment;  // with its local store paths marked, derivers, derivations and sources
     std::vector<std::string> local;     // the names of its local store paths
     std::vector<std::string> uploaded;  // those uploaded to the shared cache now
+    // The input sources of the derivations of its local store paths that
+    // neither cache has (rule 24); those of them uploaded to the shared
+    // cache now; and those pushed to the object store under the build id
+    // instead, whose records are environment.sources.
+    std::vector<std::string> local_sources, sources_uploaded, pushed;
 };
 
 // The environment to export: env with its local store paths marked, each
-// uploaded or else given its derivation. An error, which fails the build
-// before it starts, if the derivations don't fit with the environment in
-// one message below DIST-004's limit.
+// uploaded or else given its derivation, and the local input sources of
+// those derivations uploaded or else pushed to the object store (DIST-005
+// rules 18-20 and 24); however large the derivations, they are sent in
+// batches (rule 23). An error, which fails the build before it starts, if
+// the derivations can't be read.
 std::variant<NixExport, std::string> ExportNixEnvironment(const ident::NixEnvironment& env, const NixExportOptions& o);
 
 // The substituters of the client's Nix configuration, as nix config show

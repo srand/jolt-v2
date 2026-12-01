@@ -200,6 +200,9 @@ private:
     std::unique_ptr<NixRoots> roots_;
     std::unique_ptr<NixPathSource> nixPaths_;  // the shared cache's store paths
     std::map<Digest, std::shared_ptr<const ident::NixEnvironment>> envs_;
+    // Derivations and input sources sent before the Assign that carries
+    // their environment, by its identity (WorkerCommand.nix_derivations).
+    std::map<std::string, pb::NixDerivations> nixBatches_;
     std::set<std::string> reportedPaths_;
     std::map<std::pair<Digest, std::string>, std::vector<WorkerToolchain>> nixToolchains_;
     bool draining_ = false;
@@ -410,7 +413,29 @@ void Worker::finish(const std::string& key, std::optional<pb::WorkerEvent> e) {
 }
 
 void Worker::onCommand(const pb::WorkerCommand& c) {
+    if (c.NixDerivations && c.NixDerivations->Batch) {
+        // Kept for the Assign that follows them (DIST-005).
+        std::lock_guard g(mu_);
+        auto& kept = nixBatches_[text(c.NixDerivations->Environment)];
+        for (std::size_t k = 0; k < c.NixDerivations->Batch->Derivations.size(); ++k) {
+            kept.Derivations = gopp::append(std::move(kept.Derivations), c.NixDerivations->Batch->Derivations[k]);
+        }
+        for (std::size_t k = 0; k < c.NixDerivations->Batch->Sources.size(); ++k) {
+            kept.Sources = gopp::append(std::move(kept.Sources), c.NixDerivations->Batch->Sources[k]);
+        }
+        return;
+    }
     if (c.Assign && c.Assign->Attempt) {
+        // The environment it carries gets the derivations and input sources
+        // sent before it.
+        if (c.Assign->NixEnvironment) {
+            std::lock_guard g(mu_);
+            auto it = nixBatches_.find(text(c.Assign->NixEnvironment->Identity));
+            if (it != nixBatches_.end()) {
+                AddNixDerivations(*c.Assign->NixEnvironment, it->second);
+                nixBatches_.erase(it);
+            }
+        }
         std::string key = keyOf(*c.Assign->Attempt);
         bool refuse = false;
         {
@@ -528,6 +553,11 @@ Outcome Worker::connect(int& code) {
         return Outcome::reconnect;
     }
     registered_ = true;
+    {
+        // The scheduler sends environments again after a registration.
+        std::lock_guard g(mu_);
+        nixBatches_.clear();
+    }
     std::uint32_t interval = first->Registered->HeartbeatIntervalMs;
     if (interval == 0) interval = 10000;
     say(std::format("worker {} registered with the scheduler {}", o_.id, o_.scheduler));

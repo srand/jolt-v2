@@ -97,6 +97,8 @@ std::string RegularFileNar(std::string_view content);
 // The store paths a derivation (.drv, in ATerm) references, by name: its
 // input derivations and input sources; nothing if it can't be parsed.
 std::optional<std::vector<std::string>> DerivationReferences(std::string_view drv);
+// Its input sources alone, by name, sorted; nothing if it can't be parsed.
+std::optional<std::vector<std::string>> DerivationInputSources(std::string_view drv);
 
 // Whether nix store info's output says the daemon trusts the user
 // ("Trusted: 1"); nothing if it doesn't say.

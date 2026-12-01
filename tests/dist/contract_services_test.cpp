@@ -1292,3 +1292,253 @@ TEST(ContractDIST004, AJobLargerThanTheLimitFailsWithoutBeingSent) {
     EXPECT_TRUE(c.waitFor([&](Scheduler& s) { return s.StateOf(b, next).has_value(); }));
     EXPECT_TRUE(c.waitFor([&](Scheduler& s) { return !s.StateOf(b, id).has_value(); }));
 }
+
+// ---------------------------------------------------------------------------
+// DIST-005 rule 23: derivations and input sources over the message limit
+// travel in batches after the open, and from the scheduler to a worker in
+// batches before the Assign.
+// ---------------------------------------------------------------------------
+
+namespace {
+
+// A Nix environment whose derivations total mib MiB, in derivations of
+// 4 MiB, with an input source; the local store path abc123-joltpkgs-host-tools
+// is built from the first.
+jolt::ident::NixEnvironment bigEnvironment(int mib) {
+    jolt::ident::NixEnvironment e;
+    e.closure = {{"abc123-joltpkgs-host-tools", 100, true, "00-joltpkgs-host-tools.drv"}, {"cccc-zlib", 70}};
+    for (int k = 0; k < mib / 4; ++k) e.derivations.push_back({std::format("{:02}-joltpkgs-host-tools.drv", k), std::string(4u << 20, 'd')});
+    jolt::ident::Digest o{};
+    o.fill(7);
+    e.sources = {{"7f2kq-tools", o, "sha256:x", 8, {}}};
+    e.os = "linux";
+    e.arch = "amd64";
+    e.identity = jolt::ident::NixEnvironmentIdentity(e);
+    return e;
+}
+
+// A job that needs the environment.
+ptr<pb::ClusterJob> nixJob(std::uint64_t id, const jolt::ident::Digest& env) {
+    auto j = clusterJob(id);
+    j->Description->NixEnvironment = bytes(env);
+    return j;
+}
+
+// The open of a build with an environment, as a raw ClientEvent.
+pb::ClientEvent openWith(const std::string& build, const pb::NixEnvironment& env) {
+    pb::ClientEvent e;
+    e.Open = make_ptr<pb::OpenBuild>();
+    e.Open->BuildId = bytes(build);
+    e.Open->FingerprintFormatVersion = jolt::ident::FormatVersion;
+    e.Open->JoltVersion = "0.1.0";
+    e.Open->NixEnvironment = make_ptr<pb::NixEnvironment>(env);
+    return e;
+}
+
+pb::ClientEvent batchEvent(const pb::NixDerivations& b) {
+    pb::ClientEvent e;
+    e.NixDerivations = make_ptr<pb::NixDerivations>(b);
+    return e;
+}
+
+std::vector<pb::NixDerivations> batchesOf(const pb::NixEnvironment& env) {
+    auto split = SplitNixDerivations(env, NixBatchLimit);
+    EXPECT_TRUE((std::holds_alternative<std::vector<pb::NixDerivations>>(split)));
+    if (auto* b = std::get_if<std::vector<pb::NixDerivations>>(&split)) return *b;
+    return {};
+}
+
+}  // namespace
+
+TEST(ContractDIST005, S23_ABatchBeforeTheOpenOrAfterTheFirstSubmitJobsEndsTheCallWithInvalidArgument) {
+    Cluster c;
+    auto env = ToWire(bigEnvironment(8));
+    auto small = ToWire(bigEnvironment(4));
+    // Before any OpenBuild.
+    {
+        ClientCall cl(c);
+        ASSERT_FALSE(cl.send(batchEvent(batchesOf(small).front())));
+        auto err = endOf(cl.s);
+        EXPECT_EQ(codeOf(err), codes::InvalidArgument) << err;
+        EXPECT_TRUE(contains(messageOf(err), "before any OpenBuild")) << messageOf(err);
+    }
+    // After the first SubmitJobs.
+    {
+        ClientCall cl(c);
+        const std::string b = buildId('a');
+        ASSERT_FALSE(cl.send(openWith(b, *WithoutNixDerivations(env))));
+        ASSERT_TRUE(cl.recv()->Opened);
+        ASSERT_FALSE(cl.submit({nixJob(1, bigEnvironment(8).identity)}));
+        ASSERT_FALSE(cl.send(batchEvent(batchesOf(small).front())));
+        auto err = endOf(cl.s);
+        EXPECT_EQ(codeOf(err), codes::InvalidArgument) << err;
+        EXPECT_TRUE(contains(messageOf(err), "after the build's first SubmitJobs")) << messageOf(err);
+    }
+    // After the open and before the first SubmitJobs: the scheduler adds
+    // them to the build's environment, which has them all once the job
+    // arrives.
+    {
+        ClientCall cl(c);
+        const std::string b = buildId('b');
+        ASSERT_FALSE(cl.send(openWith(b, *WithoutNixDerivations(env))));
+        ASSERT_TRUE(cl.recv()->Opened);
+        auto batches = batchesOf(env);
+        ASSERT_GE(batches.size(), 1u);
+        for (const auto& x : batches) ASSERT_FALSE(cl.send(batchEvent(x)));
+        ASSERT_FALSE(cl.submit({nixJob(1, bigEnvironment(8).identity)}));
+        EXPECT_TRUE(c.waitFor([&](Scheduler& s) { return s.StateOf(b, 1).has_value(); }));
+        c.server->WithCore([&](Scheduler& s) {
+            auto held = s.NixEnvironmentOf(b);
+            ASSERT_TRUE(held);
+            EXPECT_EQ(held->Derivations.size(), 2u);
+            EXPECT_EQ(held->Sources.size(), 1u);
+        });
+    }
+}
+
+TEST(ContractDIST005, S23_TheSchedulerSendsAWorkerTheDerivationsInBatchesBeforeTheAssign) {
+    Cluster c;
+    WorkerCall w(c);
+    auto reg = registration("w1");
+    reg.Register->HasNix = true;
+    w.connect(reg);
+    const auto ident = bigEnvironment(40);
+    auto env = ToWire(ident);
+    ClientCall cl(c);
+    const std::string b = buildId('n');
+    ASSERT_FALSE(cl.send(openWith(b, *WithoutNixDerivations(env))));
+    ASSERT_TRUE(cl.recv()->Opened);
+    for (const auto& x : batchesOf(env)) ASSERT_FALSE(cl.send(batchEvent(x)));
+    ASSERT_FALSE(cl.submit({nixJob(1, ident.identity), nixJob(2, ident.identity)}));
+    // Batches, each below the limit, then the Assign without them.
+    pb::NixEnvironment joined;
+    int batches = 0;
+    std::vector<pb::Assign> assigns;
+    while (assigns.size() < 2) {
+        auto [cmd, err] = w.s->Recv();
+        ASSERT_FALSE(err) << err;
+        EXPECT_LT(static_cast<std::size_t>(gopp::proto::Size(*cmd)), MaxMessageBytes);
+        if (cmd->NixDerivations) {
+            EXPECT_TRUE(assigns.empty()) << "a batch after the Assign";
+            EXPECT_EQ(text(cmd->NixDerivations->Environment), raw(ident.identity));
+            AddNixDerivations(joined, *cmd->NixDerivations->Batch);
+            ++batches;
+        }
+        if (cmd->Assign) assigns.push_back(*cmd->Assign);
+    }
+    EXPECT_GE(batches, 3);
+    ASSERT_EQ(joined.Derivations.size(), 10u);
+    for (std::size_t k = 0; k < 10; ++k) EXPECT_EQ(std::string(joined.Derivations[k]->Name), ident.derivations[k].name);
+    EXPECT_EQ(joined.Sources.size(), 1u);
+    ASSERT_TRUE(assigns[0].NixEnvironment);
+    EXPECT_EQ(assigns[0].NixEnvironment->Derivations.size(), 0u);
+    EXPECT_EQ(assigns[0].NixEnvironment->Sources.size(), 0u);
+    EXPECT_EQ(assigns[0].NixEnvironment->Closure.size(), 2u);
+    // The worker's second job of the environment carries only its identity.
+    EXPECT_FALSE(assigns[1].NixEnvironment);
+
+}
+
+TEST(ContractDIST005, S23_AnEnvironmentThatFitsGoesWithTheAssignWithoutBatches) {
+    Cluster c;
+    WorkerCall w(c);
+    auto reg = registration("w1");
+    reg.Register->HasNix = true;
+    w.connect(reg);
+    const auto ident = bigEnvironment(4);
+    ClientCall cl(c);
+    const std::string b = buildId('s');
+    ASSERT_FALSE(cl.send(openWith(b, ToWire(ident))));
+    ASSERT_TRUE(cl.recv()->Opened);
+    ASSERT_FALSE(cl.submit({nixJob(1, ident.identity)}));
+    for (;;) {
+        auto [cmd, err] = w.s->Recv();
+        ASSERT_FALSE(err) << err;
+        EXPECT_FALSE(cmd->NixDerivations) << "a batch for an environment that fits";
+        if (!cmd->Assign) continue;
+        ASSERT_TRUE(cmd->Assign->NixEnvironment);
+        EXPECT_EQ(cmd->Assign->NixEnvironment->Derivations.size(), 1u);
+        EXPECT_EQ(cmd->Assign->NixEnvironment->Sources.size(), 1u);
+        break;
+    }
+}
+
+namespace {
+
+// The real client (dist::RemoteBuild) opens a build with an environment of
+// mib MiB of derivations against a scheduler, which then restarts on the
+// same address. Whether each scheduler held them all once the job arrived;
+// debug gets the client's debug lines.
+bool derivationsReachEachScheduler(int mib, std::string& debug) {
+    auto first = std::make_unique<Cluster>(SchedulerConfig{}, Scheduler::TreeSource{}, "127.0.0.1:0", true);
+    const std::string addr = first->addr;
+    auto lines = std::make_shared<std::pair<gopp::sync::Mutex, std::string>>();
+    const auto env = bigEnvironment(mib);
+    RemoteOptions o;
+    o.url = "https://" + addr;
+    o.ca_pem = testcert::localhostCert;
+    o.token = std::string(ciToken);
+    o.build_id = jolt::cache::NewBuildId();
+    o.fingerprint_format_version = jolt::ident::FormatVersion;
+    o.jolt_version = "0.1.0";
+    o.nix_environment = std::make_shared<const jolt::ident::NixEnvironment>(env);
+    o.backoff = {50ms, 100ms, 200ms, 400ms, 800ms, 800ms, 800ms, 800ms};
+    o.answer_timeout = 5s;
+    o.debug = [lines](const std::string& l) {
+        std::lock_guard g(lines->first);
+        lines->second += l + "\n";
+    };
+    const std::string b(reinterpret_cast<const char*>(o.build_id.data()), o.build_id.size());
+    // Every derivation and source once the job is there: the job comes
+    // after them.
+    auto complete = [&](Scheduler& s) {
+        if (!s.StateOf(b, 1)) return false;
+        auto held = s.NixEnvironmentOf(b);
+        EXPECT_TRUE(held);
+        if (!held) return false;
+        EXPECT_EQ(held->Derivations.size(), env.derivations.size());
+        EXPECT_EQ(held->Sources.size(), env.sources.size());
+        return held->Derivations.size() == env.derivations.size() && held->Sources.size() == env.sources.size();
+    };
+    bool reached = false;
+    {
+        auto opened = RemoteBuild::Open(o);
+        if (!std::holds_alternative<std::unique_ptr<RemoteBuild>>(opened)) {
+            debug = std::get<std::string>(opened);
+            return false;
+        }
+        auto rb = std::move(std::get<std::unique_ptr<RemoteBuild>>(opened));
+        auto job = nixJob(0, env.identity)->Description;
+        auto id = rb->Submit(job, true);
+        EXPECT_EQ(id, 1u);
+        reached = first->waitFor(complete, 20s);
+        first.reset();  // the scheduler stops; it comes back on the same address
+        auto second = std::make_unique<Cluster>(SchedulerConfig{}, Scheduler::TreeSource{}, addr, true);
+        reached = second->waitFor(complete, 20s) && reached;
+    }
+    std::lock_guard g(lines->first);
+    debug = lines->second;
+    return reached;
+}
+
+}  // namespace
+
+// The client sends 40 MiB of derivations after the OpenBuild, in
+// ClientEvent.nix_derivations batches below 16 MiB (a larger message would
+// end the call with RESOURCE_EXHAUSTED), all before its first SubmitJobs
+// (a batch after it would end the call with INVALID_ARGUMENT), and again
+// after the OpenBuild of a resubmit.
+TEST(ContractDIST005, S23_TheClientSendsDerivationsOverTheLimitInBatchesAfterTheOpenAndAgainAfterAResubmit) {
+    std::string debug;
+    EXPECT_TRUE(derivationsReachEachScheduler(40, debug)) << debug;
+    EXPECT_TRUE(contains(debug, "the build's Nix environment doesn't fit in the open: its 10 derivations and 1 input sources follow it in 4 batches"))
+        << debug;
+    EXPECT_TRUE(contains(debug, "resubmitting")) << debug;
+}
+
+// Derivations that fit go in the open, without batches.
+TEST(ContractDIST005, S23_DerivationsThatFitGoInTheOpen) {
+    std::string debug;
+    EXPECT_TRUE(derivationsReachEachScheduler(4, debug)) << debug;
+    EXPECT_FALSE(contains(debug, "doesn't fit in the open")) << debug;
+}
