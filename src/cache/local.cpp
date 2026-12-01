@@ -93,11 +93,7 @@ bool validFingerprint(const std::string& fp) {
 // What a file's record holds (CACHE-001): its inode number, size,
 // modification time and change time, in nanoseconds, when its content last
 // matched its hash. Any write changes the times; replacing it, the inode.
-struct Stamp {
-    std::uint64_t ino = 0, size = 0;
-    std::int64_t mtime = 0, ctime = 0;
-    bool operator==(const Stamp&) const = default;
-};
+using Stamp = FileStamp;
 
 std::optional<Stamp> stampOf(const fs::path& p) {
     struct ::stat st;
@@ -341,6 +337,54 @@ std::optional<std::string> LocalCache::Store(const std::string& fp, const fs::pa
 }
 
 std::variant<Artifact, std::string> LocalCache::Read(const std::string& fp) {
+    auto r = manifest(fp);
+    if (auto* e = std::get_if<std::string>(&r)) return *e;
+    Artifact a;
+    a.files = *std::get<std::shared_ptr<const Manifest>>(r);
+    a.output = readAll(artifactDir(fp) / outputName).value_or("");
+    touch(fp);
+    return a;
+}
+
+std::variant<std::shared_ptr<const LocalCache::Manifest>, std::string> LocalCache::manifest(const std::string& fp) {
+    // A manifest never changes once stored (CACHE-INV-003): parsed once
+    // per process, while the artifact is there.
+    std::error_code ec;
+    if (!fs::is_regular_file(artifactDir(fp) / manifestName, ec)) return std::format("{}: not in the local cache", fp);
+    {
+        std::lock_guard lock(memMu_);
+        if (auto it = manifests_.find(fp); it != manifests_.end()) return it->second;
+    }
+    auto parsed = parseManifest(fp);
+    if (auto* e = std::get_if<std::string>(&parsed)) return *e;
+    auto m = std::make_shared<const Manifest>(std::move(std::get<std::vector<FileEntry>>(parsed)));
+    std::lock_guard lock(memMu_);
+    remember(fp);
+    manifests_[fp] = m;
+    return m;
+}
+
+void LocalCache::remember(const std::string& fp) {
+    // The most recently parsed artifacts, at most MemoryEntries files of
+    // them, so that a long-lived worker doesn't grow without bound.
+    std::erase(order_, fp);
+    order_.push_back(fp);
+    std::size_t total = 0;
+    for (const auto& f : order_) {
+        if (auto it = manifests_.find(f); it != manifests_.end()) total += it->second->size();
+    }
+    while (order_.size() > 1 && total > MemoryEntries) {
+        const std::string old = order_.front();
+        order_.erase(order_.begin());
+        if (auto it = manifests_.find(old); it != manifests_.end()) {
+            total -= it->second->size();
+            manifests_.erase(it);
+        }
+        stamps_.erase(old);
+    }
+}
+
+std::variant<std::vector<FileEntry>, std::string> LocalCache::parseManifest(const std::string& fp) {
     auto m = readAll(artifactDir(fp) / manifestName);
     if (!m) return std::format("{}: not in the local cache", fp);
     Artifact a;
@@ -383,13 +427,12 @@ std::variant<Artifact, std::string> LocalCache::Read(const std::string& fp) {
         std::getline(ls, e.path);
         if (!e.path.empty() && e.path[0] == ' ') e.path.erase(0, 1);
         if (hex.size() != 64) return std::format("{}: the artifact's manifest is damaged", fp);
-        for (std::size_t k = 0; k < 32; ++k) e.hash[k] = static_cast<std::uint8_t>(std::stoi(hex.substr(2 * k, 2), nullptr, 16));
+        auto nibble = [](char c) { return c >= 'a' ? c - 'a' + 10 : c >= 'A' ? c - 'A' + 10 : c - '0'; };
+        for (std::size_t k = 0; k < 32; ++k) e.hash[k] = static_cast<std::uint8_t>(nibble(hex[2 * k]) * 16 + nibble(hex[2 * k + 1]));
         e.executable = exec != 0;
         a.files.push_back(std::move(e));
     }
-    a.output = readAll(artifactDir(fp) / outputName).value_or("");
-    touch(fp);
-    return a;
+    return std::move(a.files);
 }
 
 namespace {
@@ -462,7 +505,18 @@ bool within(const FileEntry& f, const std::string& path) {
 std::optional<std::string> LocalCache::checkFiles(const std::string& fp, const Artifact& a, const std::function<bool(const FileEntry&)>& want) {
     const fs::path files = artifactDir(fp) / "files";
     const fs::path record = artifactDir(fp) / checkedName;
-    auto stamps = readStamps(record);
+    // The records this process knows, else those on disk; either way a
+    // file is taken as it is only if its metadata is what was recorded.
+    std::map<std::string, Stamp> stamps;
+    bool known = false;
+    {
+        std::lock_guard lock(memMu_);
+        if (auto it = stamps_.find(fp); it != stamps_.end()) {
+            stamps = it->second;
+            known = true;
+        }
+    }
+    if (!known) stamps = readStamps(record);
     bool changed = false;
     for (const auto& f : a.files) {
         if (!f.IsFile() || !want(f)) continue;
@@ -490,6 +544,8 @@ std::optional<std::string> LocalCache::checkFiles(const std::string& fp, const A
         }
     }
     if (changed) writeStamps(record, stamps);
+    std::lock_guard lock(memMu_);
+    if (manifests_.contains(fp)) stamps_[fp] = std::move(stamps);
     return std::nullopt;
 }
 

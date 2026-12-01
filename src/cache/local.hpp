@@ -12,6 +12,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <variant>
@@ -52,6 +53,16 @@ bool IsEmptyDirectory(const std::filesystem::path& p);
 struct Artifact {
     std::vector<FileEntry> files;
     std::string output;  // the job's stdout and stderr (ENGINE-006)
+};
+
+// What the record of an artifact's file holds (CACHE-001): its inode
+// number, size, modification time and change time, in nanoseconds, when
+// its content last matched its hash. Any write changes the times;
+// replacing it, the inode.
+struct FileStamp {
+    std::uint64_t ino = 0, size = 0;
+    std::int64_t mtime = 0, ctime = 0;
+    bool operator==(const FileStamp&) const = default;
 };
 
 // How long a hold lasts without being renewed (domain/README.md).
@@ -163,11 +174,23 @@ private:
     std::uint64_t limit_;
     std::atomic<std::uint64_t> hashed_{0};
 
+    // Manifests parsed and file records known in this process, for the
+    // most recently read artifacts: a large artifact staged into many jobs
+    // is parsed once (ADR-0020). At most MemoryEntries files' worth.
+    using Manifest = std::vector<FileEntry>;
+    static constexpr std::size_t MemoryEntries = 1'000'000;
+    std::mutex memMu_;
+    std::map<std::string, std::shared_ptr<const Manifest>> manifests_;
+    std::map<std::string, std::map<std::string, FileStamp>> stamps_;
+    std::vector<std::string> order_;  // least recently parsed first
+    std::variant<std::shared_ptr<const Manifest>, std::string> manifest(const std::string& fp);
+    std::variant<Manifest, std::string> parseManifest(const std::string& fp);
+    void remember(const std::string& fp);  // with memMu_ held
+
     std::filesystem::path artifactDir(const std::string& fp) const;
-    // Places one entry of the artifact a of fp at to: a file checked
-    // against its hash, a link recreated (CACHE-004), an empty directory
-    // created (CACHE-005).
-    // The file's content checked already (checkFiles).
+    // Places one entry of the artifact a of fp at to, its content checked
+    // already (checkFiles): a file, a link recreated (CACHE-004), an empty
+    // directory created (CACHE-005).
     std::optional<std::string> placeEntry(const std::string& fp, const Artifact& a, const FileEntry& f, const std::filesystem::path& to, Place place);
     // Check, for the files of a for which want is true.
     std::optional<std::string> checkFiles(const std::string& fp, const Artifact& a, const std::function<bool(const FileEntry&)>& want);
