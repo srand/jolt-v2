@@ -82,6 +82,14 @@ std::string seconds(std::chrono::steady_clock::duration d) {
 
 }  // namespace
 
+bool ViewsDependencies() {
+#if defined(__linux__)
+    return true;
+#else
+    return false;
+#endif
+}
+
 std::string TimeLimitText(std::int64_t seconds) {
     if (seconds > 0 && seconds % 3600 == 0) return std::format("{} h", seconds / 3600);
     if (seconds > 0 && seconds % 60 == 0) return std::format("{} min", seconds / 60);
@@ -172,6 +180,7 @@ std::vector<std::string> CxxDriverCandidates(const dsl::Toolchain& t) {
 }
 
 std::variant<Executor::Toolchain, std::string> Executor::discoverToolchain(const dsl::Config& c) {
+    auto discovering = activity(std::format("discovering the toolchain of {}", c.name));  // ENGINE-006
     std::variant<Toolchain, std::string> result;
     const dsl::Toolchain* named = c.CxxToolchain();
     std::string kind = named ? named->kind : std::string();
@@ -305,6 +314,8 @@ std::optional<std::variant<ident::Digest, ident::StorePathFile>> Executor::ident
 }
 
 ident::IndexStats Executor::CompleteIndex() {
+    // Hashing what changed, named if it takes a while (ENGINE-006).
+    auto named = activity("indexing the workspace");
     // One CPU of the machine's limit and of the build's -j per hashing
     // thread, taken without waiting (ENGINE-005 rule 14).
     class Cpus : public ident::IndexCpus {
@@ -1927,6 +1938,11 @@ RunResult Executor::run(const RunRequest& req, const fs::path& root) {
     if (req.job && req.job->kind == "oci.build") return runOciBuild(req, root);  // DOCKER-001
     RunResult res;
     const dsl::DeclaredJob& job = *req.job;
+    // Staging: from here until its CPUs are asked for, named if it takes a
+    // while, and its time on its line at the verbose level (ENGINE-006).
+    const auto stagingStarted = std::chrono::steady_clock::now();
+    std::shared_ptr<void> staging;
+    if (!req.lookup_only && !req.inspect) staging = activity(std::format("staging {}", req.name));
     // The jobs of rule.cmake's and rule.meson's native modes (CMAKE-002,
     // MESON-002): their source and build directories are at fixed paths, and
     // an edge job is fingerprinted by its command and the contents of what
@@ -2608,19 +2624,100 @@ RunResult Executor::run(const RunRequest& req, const fs::path& root) {
         // The dependencies' artifacts it reads, at their fixed path.
         fixed.push_back(sandbox::Mount{stage / "deps", false, native::DepsDir});
     }
+    // The dependency artifacts, shown to the job read-only from the local
+    // cache at the paths where it reads them, without a file per job
+    // (SANDBOX-001, ADR-0020): where the job sees each (an empty directory
+    // or file in its staging directory, the mount point) and the cache's
+    // directory or file shown there. On the host, a staged path is read
+    // where the cache has it (onHost).
+    std::vector<std::pair<fs::path, fs::path>> views;
+    auto view = [&](const fs::path& at, const fs::path& from) -> std::optional<std::string> {
+        std::error_code vec;
+        if (fs::is_directory(fs::symlink_status(from, vec))) {
+            fs::create_directories(at, vec);
+        } else {
+            fs::create_directories(at.parent_path(), vec);
+            std::ofstream(at, std::ios::binary | std::ios::trunc);
+        }
+        if (vec) return std::format("{}: can't stage {}: {}", req.name, from.string(), vec.message());
+        views.emplace_back(at.lexically_normal(), from.lexically_normal());
+        return std::nullopt;
+    };
+    auto onHost = [&](const fs::path& p) -> fs::path {
+        const fs::path n = p.lexically_normal();
+        const std::pair<fs::path, fs::path>* best = nullptr;
+        for (const auto& v : views) {
+            auto rel = n.lexically_relative(v.first);
+            if (rel.empty() || *rel.begin() == "..") continue;
+            if (!best || v.first.string().size() > best->first.string().size()) best = &v;
+        }
+        if (!best) return p;
+        auto rel = n.lexically_relative(best->first);
+        return rel == "." ? best->second : best->second / rel;
+    };
+    // Whether a path lies at or below a view, which shows it already.
+    auto viewed = [&](const fs::path& p) {
+        const fs::path n = p.lexically_normal();
+        return std::any_of(views.begin(), views.end(), [&](const auto& v) {
+            auto rel = n.lexically_relative(v.first);
+            return !rel.empty() && *rel.begin() != "..";
+        });
+    };
     std::set<std::string> staged;
     for (const auto& [id, pfp] : req.producers) {
         // A native rule.cmake job's inputs are staged above.
         if (native && std::any_of(job.inputs.begin(), job.inputs.end(), [&](const dsl::Value& in) { return in.producer == id; })) continue;
         std::string hex = ident::Hex(pfp);
         if (!staged.insert(hex).second) continue;
-        // Links, not copies: the job only reads deps, and a copy of a large
-        // artifact for each of many jobs, such as a test program's for each
-        // of its googletest.test jobs (CXX-008), takes them longer than
-        // running does and fills the disk.
+        if (ViewsDependencies()) {
+            // Checked by its files' records (CACHE-001), then shown as it is.
+            if (auto e = cache_.Check(hex)) {
+                res.error = *e;
+                return res;
+            }
+            if (auto e = view(stage / "deps" / hex, cache_.FilesDir(hex))) {
+                res.error = *e;
+                return res;
+            }
+            continue;
+        }
+        // Links, not copies, where the sandbox can't show the cache's own
+        // files: the job only reads deps, and a copy of a large artifact for
+        // each of many jobs takes them longer than running does.
         if (auto e = cache_.Extract(hex, stage / "deps" / hex, cache::LocalCache::Place::link)) {
             res.error = *e;
             return res;
+        }
+    }
+    // Where an artifact's files are staged by name, the directory they are
+    // all below (CXX-001): <config>/<task>/<artifact>. It is shown whole
+    // when it is one producer's alone, and no other such directory lies
+    // below or above it; otherwise its files are linked one by one.
+    std::map<std::string, std::string> byName;  // directory -> producer, or "" if shared
+    auto nameDir = [](const std::string& where, const std::string& text) -> std::optional<std::string> {
+        std::string w = where, t = text;
+        while (w.ends_with("/")) w.pop_back();
+        while (t.ends_with("/")) t.pop_back();
+        if (t.empty() || !w.ends_with("/" + t)) return std::nullopt;
+        std::string dir = w.substr(0, w.size() - t.size() - 1);
+        if (dir.empty()) return std::nullopt;
+        return dir;
+    };
+    if (ViewsDependencies()) {
+        for (const auto& [key, where] : req.staged) {
+            auto nl = key.find('\n');
+            if (nl == std::string::npos || nl == 0) continue;
+            const std::string producer = key.substr(0, nl);
+            auto dir = nameDir(where, key.substr(nl + 1));
+            if (!dir) continue;
+            auto [it, added] = byName.emplace(*dir, producer);
+            if (!added && it->second != producer) it->second.clear();
+        }
+        for (auto& [dir, producer] : byName) {
+            for (const auto& [other, op] : byName) {
+                if (other == dir) continue;
+                if (other.starts_with(dir + "/") || dir.starts_with(other + "/")) producer.clear();
+            }
         }
     }
     // Its dependencies' artifacts, by name: deps/<config>/<task>/<artifact>/
@@ -2634,6 +2731,14 @@ RunResult Executor::run(const RunRequest& req, const fs::path& root) {
         if (!producer.empty()) {
             const std::string hex = ident::Hex(req.producers.at(producer));
             if (!artifactHas(cache_, hex, text)) return missingPath(req, producer, text);
+            if (auto dir = nameDir(it->second, text)) {
+                auto b = byName.find(*dir);
+                if (b != byName.end() && b->second == producer) {
+                    if (viewed(stage / "deps" / *dir)) return std::nullopt;
+                    return view(stage / "deps" / *dir, cache_.FilesDir(hex));
+                }
+            }
+            if (viewed(to)) return std::nullopt;
             return cache_.ExtractFile(hex, text, to, cache::LocalCache::Place::link);
         }
         if (fs::is_directory(root / text, sec)) {
@@ -2690,7 +2795,7 @@ RunResult Executor::run(const RunRequest& req, const fs::path& root) {
         const std::string project = cmake::native::ProjectFileOf(job.kind);
         auto st = req.staged.find(StagedKey(src.producer, src.text));
         fs::path dir = st != req.staged.end() ? stage / "deps" / st->second : stage / "deps" / ident::Hex(req.producers.at(src.producer)) / src.text;
-        if (!fs::is_regular_file(dir / project, ec)) {
+        if (!fs::is_regular_file(onHost(dir / project), ec)) {
             // The producer's task instance: its job ids are <instance>/<rule>#<n>.
             std::string dep = src.producer.substr(0, src.producer.rfind('/'));
             res.error = std::format("{}: the directory \"{}\" of the dependency \"{}\", staged at {}, has no {}", req.name, src.text, dep,
@@ -2724,9 +2829,20 @@ RunResult Executor::run(const RunRequest& req, const fs::path& root) {
     // The outputs of the tasks that export environment variables, where
     // their ${root} is (DSL-016).
     for (const auto& x : req.exported_env) {
+        // One producer's outputs are its artifact: shown whole where its
+        // ${root} is (ADR-0020).
+        std::set<std::string> producers;
+        for (const auto& f : x.root_files) producers.insert(f.producer);
+        if (ViewsDependencies() && producers.size() == 1 && !viewed(stage / "deps" / x.root)) {
+            if (auto e = view(stage / "deps" / x.root, cache_.FilesDir(ident::Hex(req.producers.at(*producers.begin()))))) {
+                res.error = *e;
+                return res;
+            }
+            continue;
+        }
         for (const auto& f : x.root_files) {
             fs::path to = stage / "deps" / x.root / f.text;
-            if (fs::exists(to, ec)) continue;
+            if (viewed(to) || fs::exists(to, ec)) continue;
             if (auto e = cache_.ExtractFile(ident::Hex(req.producers.at(f.producer)), f.text, to, cache::LocalCache::Place::link)) {
                 res.error = *e;
                 return res;
@@ -2742,7 +2858,7 @@ RunResult Executor::run(const RunRequest& req, const fs::path& root) {
         fs::path dir = stage / "tools" / name;
         std::map<std::string, std::string> from;  // path in dir -> where it comes from
         for (const auto& f : tf.files) {
-            fs::path src = f.producer.empty() ? root / f.text : stage / "deps" / ident::Hex(req.producers.at(f.producer)) / f.text;
+            fs::path src = f.producer.empty() ? root / f.text : onHost(stage / "deps" / ident::Hex(req.producers.at(f.producer)) / f.text);
             auto [it, added] = from.emplace(f.text, src.string());
             if (!added) {
                 if (it->second == src.string()) continue;
@@ -2759,6 +2875,12 @@ RunResult Executor::run(const RunRequest& req, const fs::path& root) {
             } else if (!f.producer.empty() && fs::is_symlink(fs::symlink_status(src, ec))) {
                 fs::path target = fs::read_symlink(src, ec);
                 if (!ec) ec = cache::PlaceLink(target.string(), dir / f.text);
+            } else if (!f.producer.empty() && ViewsDependencies()) {
+                // The cache's file itself, read-only (ADR-0020).
+                if (auto e = view(dir / f.text, src)) {
+                    res.error = *e;
+                    return res;
+                }
             } else {
                 if (!f.producer.empty()) fs::create_hard_link(src, dir / f.text, ec);
                 if (f.producer.empty() || ec) fs::copy_file(src, dir / f.text, fs::copy_options::overwrite_existing, ec);
@@ -2863,7 +2985,12 @@ RunResult Executor::run(const RunRequest& req, const fs::path& root) {
     }
     for (const auto& p : t.spec.runtime_files) mounts.insert(p);
     for (const auto& exe : exes) {
-        for (const auto& lib : sharedLibraries(exe)) mounts.insert(lib);
+        for (const auto& lib : sharedLibraries(onHost(exe))) mounts.insert(lib);
+    }
+    // What a view shows already isn't mounted again: a mount point can't
+    // be made inside the read-only view.
+    for (auto it = mounts.begin(); it != mounts.end();) {
+        it = viewed(*it) ? mounts.erase(it) : std::next(it);
     }
     if (fs::exists("/etc/ld.so.cache", ec)) mounts.insert("/etc/ld.so.cache");
     // The workspace files it reads must be those the build indexed, which
@@ -2883,6 +3010,14 @@ RunResult Executor::run(const RunRequest& req, const fs::path& root) {
         }
     }
     for (const auto& m : mounts) spec.mounts.push_back(sandbox::Mount{m, false});
+    for (const auto& [at, from] : views) {
+        spec.mounts.push_back(sandbox::Mount{from, false, at});
+        // The native modes' jobs see deps at its fixed path (CMAKE-002).
+        if (native) {
+            auto rel = at.lexically_relative(stage / "deps");
+            if (!rel.empty() && *rel.begin() != "..") spec.mounts.push_back(sandbox::Mount{from, false, fs::path(cmake::native::DepsDir) / rel});
+        }
+    }
     spec.mounts.push_back(sandbox::Mount{stage / "out", true});
     for (const auto& m : fixed) spec.mounts.push_back(m);
 
@@ -3091,7 +3226,10 @@ RunResult Executor::run(const RunRequest& req, const fs::path& root) {
 
     // The CPUs it runs on, machine-wide (ENGINE-005): as many as it declares
     // (DSL-014), at most the CPU limit and the build's -j, or the slots it
-    // gets of the jobserver.
+    // gets of the jobserver. Waiting for them isn't staging: the job is
+    // ready until it has them (ENGINE-003).
+    const auto stagedFor = std::chrono::steady_clock::now() - stagingStarted;
+    staging.reset();
     CpuGrant grant = AcquireCpus(cpus_, build_cpus_.get(), req.job ? req.job->resources.cpus : 1, std::chrono::seconds(60),
                                  jobserver_.get());
     // The jobserver, for make and other jobserver clients inside the job:
@@ -3165,17 +3303,23 @@ RunResult Executor::run(const RunRequest& req, const fs::path& root) {
         std::ofstream(*req.log_file, std::ios::binary) << r.output;
     }
     std::string took = seconds(std::chrono::steady_clock::now() - start);
+    // Its line, with its staging time at the verbose level (ENGINE-006).
+    auto jobLine = [&](const char* state, const std::string& output) {
+        std::string line = report(state, req.name, took, output);
+        if (!job_lines_) return print_(line);
+        job_lines_(line, report(state, req.name, std::format("{}, staged in {}", took, seconds(stagedFor)), output));
+    };
     // A cmake.edge job's errors also name its edge's description (CMAKE-002).
     const std::string who = description.empty() ? req.name : req.name + ": " + description;
     // Past its time limit: a job failure, which publishes nothing (SANDBOX-003).
     if (r.timed_out) {
         res.error = std::format("{}: timed out after {}", who, TimeLimitText(req.job ? req.job->resources.timeout : 3600));
-        print_(report("failed", req.name, took, r.output));
+        jobLine("failed", r.output);
         return res;
     }
     if (r.error) {
         res.error = failedStep.empty() ? std::format("{}: {}", who, *r.error) : std::format("{}: the {} step: {}", who, failedStep, *r.error);
-        print_(report("failed", req.name, took, r.output));
+        jobLine("failed", r.output);
         return res;
     }
     // A source that imports a header unit or the std module fails its scan
@@ -3206,11 +3350,11 @@ RunResult Executor::run(const RunRequest& req, const fs::path& root) {
         if (scan && job.fields.contains("source")) {
             const dsl::Value& src = job.fields.at("source");
             fs::path file = src.producer.empty() ? root / src.text : stage / "deps" / ident::Hex(req.producers.at(src.producer)) / src.text;
-            if (auto text = readWhole(file)) {
+            if (auto text = readWhole(onHost(file))) {
                 if (auto import = cxx::modules::HeaderUnitImport(*text)) res.error = unsupported(*import);
             }
         }
-        print_(report("failed", req.name, took, r.output));
+        jobLine("failed", r.output);
         return res;
     }
     if (scan && !job.outputs.empty()) {
@@ -3218,12 +3362,12 @@ RunResult Executor::run(const RunRequest& req, const fs::path& root) {
         auto parsed = text ? cxx::modules::ParseP1689(*text) : std::variant<cxx::modules::ScanResult, std::string>(std::string("it is missing"));
         if (auto* e = std::get_if<std::string>(&parsed)) {
             res.error = std::format("{}: its scan result {} can't be read: {}", who, job.outputs.front(), *e);
-            print_(report("failed", req.name, took, r.output));
+            jobLine("failed", r.output);
             return res;
         }
         if (auto import = cxx::modules::UnsupportedImport(std::get<cxx::modules::ScanResult>(parsed))) {
             res.error = unsupported(*import);
-            print_(report("failed", req.name, took, r.output));
+            jobLine("failed", r.output);
             return res;
         }
     }
@@ -3259,7 +3403,7 @@ RunResult Executor::run(const RunRequest& req, const fs::path& root) {
         if (o.ends_with("/")) {
             if (!fs::is_directory(stage / "out" / o, ec)) {
                 res.error = std::format("{}: the declared output directory \"{}\" is missing", req.name, o);
-                print_(report("failed", req.name, took, r.output));
+                jobLine("failed", r.output);
                 return res;
             }
             const fs::path top = stage / "out" / o;
@@ -3279,7 +3423,7 @@ RunResult Executor::run(const RunRequest& req, const fs::path& root) {
         files.push_back(o);
         if (!fileOrLink(stage / "out" / o)) {
             res.error = std::format("{}: the declared output \"{}\" is missing", req.name, o);
-            print_(report("failed", req.name, took, r.output));
+            jobLine("failed", r.output);
             return res;
         }
     }
@@ -3345,13 +3489,13 @@ RunResult Executor::run(const RunRequest& req, const fs::path& root) {
             auto text = fs::is_regular_file(depfile, ec) ? readWhole(depfile) : std::nullopt;
             if (!text) {
                 res.error = std::format("{}: its depfile \"{}\" is missing after the command succeeded", req.name, job.depfile);
-                print_(report("failed", req.name, took, r.output));
+                jobLine("failed", r.output);
                 return res;
             }
             auto parsed = ParseDependencyFile(*text);
             if (auto* e = std::get_if<std::string>(&parsed)) {
                 res.error = std::format("{}: its depfile \"{}\" can't be parsed: {}", req.name, job.depfile, *e);
-                print_(report("failed", req.name, took, r.output));
+                jobLine("failed", r.output);
                 return res;
             }
             deps = std::get<std::vector<std::string>>(std::move(parsed));
@@ -3373,7 +3517,7 @@ RunResult Executor::run(const RunRequest& req, const fs::path& root) {
                 if (input) continue;
                 res.error = std::format("{}: its depfile \"{}\" names \"{}\", which is neither a candidate nor an input of the job", req.name,
                                         job.depfile, dep);
-                print_(report("failed", req.name, took, r.output));
+                jobLine("failed", r.output);
                 return res;
             }
         } else {
@@ -3398,11 +3542,11 @@ RunResult Executor::run(const RunRequest& req, const fs::path& root) {
         // Such as a symbolic link that breaks CACHE-004's target rule: the
         // job fails, and publishes nothing.
         res.error = std::format("{}: {}", req.name, *e);
-        print_(report("failed", req.name, took, r.output));
+        jobLine("failed", r.output);
         return res;
     }
     if (added && shared_.added && req.taint.empty()) shared_.added(req.name, base, *added);
-    print_(report("succeeded", req.name, took, r.output));
+    jobLine("succeeded", r.output);
     return res;
 }
 

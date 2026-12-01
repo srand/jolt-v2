@@ -1,5 +1,7 @@
 #include "cache/remote.hpp"
 
+#include "cache/links.hpp"
+
 #include <gopp/runtime.hpp>
 #include <gopp/time.hpp>
 
@@ -142,6 +144,7 @@ bool SharedCache::Fetch(const Digest& fingerprint) {
     }
     std::lock_guard fetching(*once);
     if (options_.local->Has(hex)) return true;
+    auto named = activity(std::format("looking up and fetching the artifact {} in the shared cache", hex.substr(0, 16)));
 
     LookupEntry entry{fingerprint, std::nullopt};
     {
@@ -198,6 +201,7 @@ std::optional<Digest> SharedCache::Hold(const Digest& fingerprint) {
         once = m;
     }
     std::lock_guard fetching(*once);
+    auto named = activity(std::format("looking up the artifact {} in the shared cache", hex.substr(0, 16)));
     LookupEntry entry{fingerprint, std::nullopt};
     {
         std::lock_guard g(mu_);
@@ -314,22 +318,27 @@ std::optional<std::string> SharedCache::upload(const std::string& job, const Dig
         return std::string(may_write_ == std::optional<bool>(false) ? "the token may not write to it" : "it can't be reached");
     }
     const std::string hex = ident::Hex(fingerprint);
+    auto named = activity(std::format("uploading {} to the shared cache", job));
     auto manifest = options_.local->Read(hex);
     if (auto* e = std::get_if<std::string>(&manifest)) {
         warn(std::format("warning: {}: uploading to the shared cache {} failed: {}", job, options_.url, *e));
         return *e;
     }
-    fs::path dir = scratch();
-    if (auto e = options_.local->Extract(hex, dir)) {
+    // From the local cache's own files, once they are checked (CACHE-001),
+    // where they are laid out as placed; a copy where links can't be made,
+    // whose copies of what links name the cache holds only in its manifest.
+    const bool copy = LinksUnavailable();
+    fs::path dir = copy ? scratch() : options_.local->FilesDir(hex);
+    if (auto e = copy ? options_.local->Extract(hex, dir) : options_.local->Check(hex)) {
         warn(std::format("warning: {}: uploading to the shared cache {} failed: {}", job, options_.url, *e));
         std::error_code ec;
-        fs::remove_all(dir, ec);
+        if (copy) fs::remove_all(dir, ec);
         return e;
     }
     const auto& a = std::get<Artifact>(manifest);
     CallError e = client_->UploadArtifact(build_, fingerprint, dir, a.files, a.output);
     std::error_code ec;
-    fs::remove_all(dir, ec);
+    if (copy) fs::remove_all(dir, ec);
     record(e, true);
     if (e) {
         warn(std::format("warning: {}: uploading to the shared cache {} failed: {}", job, options_.url, e.String()));

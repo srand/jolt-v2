@@ -23,6 +23,7 @@
 #include <mutex>
 #include <regex>
 #include <sstream>
+#include <thread>
 
 using namespace jolt::engine;
 namespace fs = std::filesystem;
@@ -97,12 +98,14 @@ config linux-amd64-gcc {
         return ss.str();
     }
     int verbosity = 0;
+    std::optional<std::chrono::milliseconds> activityAfter;  // ENGINE-006; 1 s if unset
     std::optional<std::chrono::steady_clock::time_point> started;  // when jolt build started, if not now
     SessionResult run(std::vector<std::string> requests, bool force = false, std::string salt = {}) {
         printed.clear();
         SessionOptions o;
         o.started = started;
         o.verbosity = verbosity;
+        o.activity_after = activityAfter;
         o.force = force;
         o.salt = std::move(salt);
         o.cwd = ws;
@@ -739,4 +742,179 @@ TEST_F(NeededTest, ENGINE006_S20_AFailedBuildInWhichNoJobExecutedHasNoTotalTime)
     auto r = run({"app"});
     ASSERT_EQ(r.exit_code, 1);
     EXPECT_TRUE(std::regex_match(r.summary, std::regex("build failed: [0-9]+ succeeded, [0-9]+ failed, [0-9]+ cancelled"))) << r.summary;
+}
+
+// ---- checking the local cache's files once (CACHE-001), dependency
+// artifacts as read-only views (SANDBOX-001, ADR-0020), and naming the
+// client's work (ENGINE-006)
+
+namespace {
+
+// The bytes this process has read with read system calls (/proc/self/io).
+std::uint64_t bytesRead() {
+    std::ifstream in("/proc/self/io");
+    std::string key;
+    std::uint64_t value = 0;
+    while (in >> key >> value) {
+        if (key == "rchar:") return value;
+    }
+    return 0;
+}
+
+// lib's archive is 16 MiB; app's job reads it as an input without reading
+// its content.
+const char* bigRules = R"(rule big {
+  use host.sh
+  job {
+    outputs = ["big.a"]
+    run     = ["${host.sh}", "-c", "s=0123456789abcdef; i=0; while [ $i -lt 20 ]; do s=$s$s; i=$((i+1)); done; printf %s \"$s\" > ${out}/big.a"]
+  }
+  export archive { files = outputs(".a") }
+}
+
+rule seen {
+  use host.sh
+  job {
+    inputs  = deps.archive.files
+    outputs = ["app"]
+    run     = ["${host.sh}", "-c", "for f in \"$0\" \"$@\"; do [ -f \"$f\" ] || exit 3; done; echo app > ${out}/app"] + deps.archive.files
+  }
+  export bin { files = outputs("app") }
+}
+
+rule tamper {
+  use host.sh
+  job {
+    inputs  = deps.archive.files
+    outputs = ["app"]
+    run     = ["${host.sh}", "-c", "echo x >> \"$0\" && echo app > ${out}/app"] + deps.archive.files
+  }
+  export bin { files = outputs("app") }
+}
+)";
+
+}  // namespace
+
+TEST_F(NeededTest, CACHE001_S11_StagingAnUnchangedArtifactAgainReadsNoneOfItsFiles) {
+    write("build/rules/big.rules", bigRules);
+    write("lib/jolt.build", "task lib {\n  param debug: bool = false\n  param name: string = \"\"\n  use rule.big\n}\n");
+    write("app/jolt.build", "task app {\n  requires = [lib]\n  use rule.seen\n}\n");
+    auto first = run({"app"});
+    ASSERT_EQ(first.exit_code, 0) << errors(first) << printed;
+    // app's job again, staged with lib's unchanged artifact.
+    const std::uint64_t before = bytesRead();
+    auto r = run({"app"}, /*force=*/true);
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_NE(printed.find("succeeded " + appLink), std::string::npos) << printed;
+    EXPECT_LT(bytesRead() - before, std::uint64_t(4) << 20);
+}
+
+TEST_F(NeededTest, CACHE001_S12_AStagedFileChangedInPlaceIsFoundTheNextTimeItIsStaged) {
+    auto first = run({"app"});
+    ASSERT_EQ(first.exit_code, 0) << errors(first) << printed;
+    const std::string fp = fingerprint(first, "lib:debug=false:name=@linux-amd64-gcc");
+    ASSERT_EQ(fp.size(), 64u);
+    const fs::path lib = cache / "artifacts" / fp.substr(0, 2) / fp / "files" / "lib.a";
+    ASSERT_EQ(read(lib), "lib\n");
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    {
+        std::fstream f(lib, std::ios::in | std::ios::out | std::ios::binary);
+        f.seekp(0);
+        f << "LIB";
+    }
+    auto r = run({"app"}, /*force=*/true);
+    EXPECT_EQ(r.exit_code, 1);
+    EXPECT_NE((printed + errors(r)).find(fp), std::string::npos) << printed << errors(r);
+    EXPECT_NE((printed + errors(r)).find("corrupt"), std::string::npos) << printed << errors(r);
+    EXPECT_FALSE(fs::exists(cache / "artifacts" / fp.substr(0, 2) / fp));
+}
+
+TEST_F(NeededTest, SANDBOX001_S15_AJobCantChangeADependencyArtifact) {
+    write("build/rules/big.rules", bigRules);
+    write("app/jolt.build", "task app {\n  requires = [lib]\n  use rule.tamper\n}\n");
+    auto r = run({"app"});
+    EXPECT_EQ(r.exit_code, 1) << printed;
+    EXPECT_NE(printed.find("Read-only file system"), std::string::npos) << printed;
+    std::string fp;
+    for (const auto& i : r.instances) {
+        if (i.name == "lib:debug=false:name=@linux-amd64-gcc" && !i.fingerprints.empty()) fp = i.fingerprints[0];
+    }
+    ASSERT_EQ(fp.size(), 64u);
+    EXPECT_EQ(read(cache / "artifacts" / fp.substr(0, 2) / fp / "files" / "lib.a"), "lib\n");
+}
+
+TEST_F(NeededTest, SANDBOX001_S16_ALargeDependencyArtifactIsStagedWithoutAFilePerJob) {
+    std::string outputs;
+    std::string make = "i=0; while [ $i -lt 2000 ]; do echo $i > ${out}/f$i.a; i=$((i+1)); done";
+    for (int k = 0; k < 2000; ++k) outputs += std::format("{}\"f{}.a\"", k ? ", " : "", k);
+    write("build/rules/big.rules", bigRules);
+    write("build/rules/many.rules", std::format(R"(rule many {{
+  use host.sh
+  job {{
+    outputs = [{}]
+    run     = ["${{host.sh}}", "-c", "{}"]
+  }}
+  export archive {{ files = outputs(".a") }}
+}}
+)",
+                                                 outputs, make));
+    write("lib/jolt.build", "task lib {\n  param debug: bool = false\n  param name: string = \"\"\n  use rule.many\n}\n");
+    write("app/jolt.build", "task app {\n  requires = [lib]\n  use rule.seen\n}\n");
+    verbosity = 2;
+    auto r = run({"app"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed.substr(0, 4000);
+    const std::string fp = fingerprint(r, "lib:debug=false:name=@linux-amd64-gcc");
+    ASSERT_EQ(fp.size(), 64u);
+    const fs::path files = cache / "artifacts" / fp.substr(0, 2) / fp / "files";
+    // The job read the cache's directory of lib's files, shown where it
+    // reads them, rather than links of its own.
+    auto at = printed.find("run " + appLink + "\ncommand: ");
+    ASSERT_NE(at, std::string::npos);
+    std::string block = printed.substr(at, printed.find("succeeded " + appLink) - at);
+    EXPECT_NE(block.find("\n  " + files.string() + "\n"), std::string::npos) << block.substr(0, 4000);
+    EXPECT_EQ(block.find("\n  " + files.string() + "/f"), std::string::npos);
+    for (int k : {0, 999, 1999}) EXPECT_EQ(fs::hard_link_count(files / std::format("f{}.a", k)), 1u);
+}
+
+TEST_F(NeededTest, ENGINE006_S22_WorkOfTheClientThatTakesLongerThanTheThresholdIsNamedWhileItRuns) {
+    activityAfter = std::chrono::milliseconds(0);
+    auto r = run({"app"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    auto named = printed.find("indexing the workspace...\n");
+    ASSERT_NE(named, std::string::npos) << printed;
+    EXPECT_LT(named, printed.find("succeeded " + libCompile)) << printed;
+    EXPECT_TRUE(std::regex_search(printed, std::regex("\nindexing the workspace: done in [0-9.]+ s\n"))) << printed;
+    std::string id = slurp(ws / ".jolt/log/latest");
+    id.erase(id.find_last_not_of('\n') + 1);
+    EXPECT_NE(slurp(ws / ".jolt/log" / id / "jolt.log").find("indexing the workspace..."), std::string::npos);
+}
+
+TEST_F(NeededTest, ENGINE006_S23_WorkOfTheClientThatTakesLessThanASecondIsntNamed) {
+    auto r = run({"app"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    EXPECT_EQ(printed.find("...\n"), std::string::npos) << printed;
+}
+
+TEST_F(NeededTest, ENGINE006_S24_StagingAJobForLongerThanASecondIsNamed) {
+    activityAfter = std::chrono::milliseconds(0);
+    auto r = run({"app"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    auto named = printed.find("staging " + appLink + "...\n");
+    ASSERT_NE(named, std::string::npos) << printed;
+    auto done = printed.find("staging " + appLink + ": done in ");
+    ASSERT_NE(done, std::string::npos) << printed;
+    EXPECT_LT(named, done);
+    EXPECT_LT(done, printed.find("succeeded " + appLink)) << printed;
+}
+
+TEST_F(NeededTest, ENGINE006_S25_AtTheVerboseLevelAJobsLineHasItsStagingTime) {
+    verbosity = 1;
+    auto r = run({"app"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    EXPECT_TRUE(std::regex_search(printed, std::regex("succeeded app@linux-amd64-gcc job app \\([0-9.]+ s, staged in [0-9.]+ s\\)\n"))) << printed;
+    verbosity = 0;
+    r = run({"app"}, /*force=*/true);
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    EXPECT_TRUE(std::regex_search(printed, std::regex("succeeded app@linux-amd64-gcc job app \\([0-9.]+ s\\)\n"))) << printed;
+    EXPECT_EQ(printed.find("staged in"), std::string::npos) << printed;
 }

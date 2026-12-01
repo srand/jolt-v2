@@ -88,6 +88,7 @@ struct RemoteResult {
     std::string output;          // what the attempt that finished printed (ENGINE-006)
     std::string workspace_dir;   // the worker's workspace directory for it (CommandDetail)
     std::uint64_t run_ms = 0;
+    std::uint64_t staging_ms = 0;  // how long it was staging on the worker (ENGINE-006)
 };
 
 class RemoteBuild {

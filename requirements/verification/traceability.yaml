@@ -414,9 +414,15 @@ requirements:
     implementation:
       - src/cache/local.hpp
       - src/cache/local.cpp
+      - src/cache/remote.cpp
+      - src/engine/execute.cpp
     evidence:
       - kind: integration
         ref: tests/cache/local_test.cpp#LocalCacheTest
+      - kind: acceptance
+        ref: tests/acceptance/needed_test.cpp#NeededTest.CACHE001_S11_StagingAnUnchangedArtifactAgainReadsNoneOfItsFiles
+      - kind: acceptance
+        ref: tests/acceptance/needed_test.cpp#NeededTest.CACHE001_S12_AStagedFileChangedInPlaceIsFoundTheNextTimeItIsStaged
       - kind: security
         ref: tests/cache/local_test.cpp#LocalCacheTest.S01_DefaultLocationIsPerUserAndPrivate
       - kind: unit
@@ -685,11 +691,18 @@ requirements:
       - src/ident/run.hpp
       - src/ident/run.cpp
       - packaging/apparmor/jolt
+      - src/engine/execute.cpp
     evidence:
       - kind: acceptance
         ref: tests/acceptance/go_test.cpp#GoTest.SANDBOX001_S15_AGoJobCanReadItsToolchainsGoroot
       - kind: integration
         ref: tests/sandbox/sandbox_test.cpp#SandboxTest
+      - kind: acceptance
+        ref: tests/acceptance/needed_test.cpp#NeededTest.SANDBOX001_S15_AJobCantChangeADependencyArtifact
+      - kind: security
+        ref: tests/acceptance/needed_test.cpp#NeededTest.SANDBOX001_S15_AJobCantChangeADependencyArtifact
+      - kind: acceptance
+        ref: tests/acceptance/needed_test.cpp#NeededTest.SANDBOX001_S16_ALargeDependencyArtifactIsStagedWithoutAFilePerJob
       - kind: unit
         ref: tests/sandbox/probe_test.cpp#SandboxProbe
       - kind: acceptance
@@ -780,6 +793,10 @@ requirements:
       - src/engine/build.cpp
       - src/cli/build.cpp
       - src/cli/main.cpp
+      - src/engine/activity.hpp
+      - src/engine/activity.cpp
+      - src/cache/remote.cpp
+      - src/dist/client.cpp
     evidence:
       - kind: acceptance
         ref: tests/acceptance/execute_test.cpp#ExecuteTest
@@ -787,6 +804,8 @@ requirements:
         ref: tests/acceptance/needed_test.cpp#NeededTest.ENGINE006
       - kind: unit
         ref: tests/cli/main_test.cpp#CLI.ENGINE006
+      - kind: unit
+        ref: tests/engine/activity_test.cpp#ENGINE006
   - id: SANDBOX-002
     implementation:
       - src/sandbox/linux.cpp

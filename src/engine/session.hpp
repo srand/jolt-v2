@@ -48,6 +48,9 @@ struct SessionOptions {
     // Called at least once per second while the build runs, and once at its
     // end, for a terminal's status line (ENGINE-006); not called if empty.
     std::function<void(const BuildStatus&)> status;
+    // How long the client's work that isn't a job runs before it is named
+    // (ENGINE-006): 1 s if unset; tests shorten it.
+    std::optional<std::chrono::milliseconds> activity_after;
     // Called before a recipe is parsed, with its workspace path; for tests.
     std::function<void(const std::string&)> before_parse;
     // Where ENGINE-006's lines and job output go; nowhere if empty. Called

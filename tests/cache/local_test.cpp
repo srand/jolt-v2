@@ -9,6 +9,7 @@
 #include <gtest/gtest.h>
 
 #include <cstdlib>
+#include <format>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
@@ -220,6 +221,78 @@ TEST_F(LocalCacheTest, S08_CorruptArtifactIsRemovedWhenLinked) {
     EXPECT_NE(err->find("corrupt"), std::string::npos) << *err;
     EXPECT_FALSE(c->Has(fp('9')));
     EXPECT_FALSE(fs::exists(dir / "staged/lib.a"));
+}
+
+// ---- each file checked once, by its record (CACHE-001 rules 11-12)
+
+// A file stored is checked as it is stored; checking it again for a
+// staging reads none of its content, in this process or another.
+TEST_F(LocalCacheTest, S11_StagingAnUnchangedArtifactAgainReadsNoneOfItsFiles) {
+    auto c = open();
+    std::vector<std::string> files;
+    for (int k = 0; k < 10000; ++k) {
+        files.push_back(std::format("d{}/f{}", k % 100, k));
+        write(files.back(), std::format("content {}\n", k));
+    }
+    ASSERT_FALSE(c->Store(fp('a'), out, files, ""));
+    EXPECT_EQ(c->BytesHashed(), 0u);
+    ASSERT_FALSE(c->Check(fp('a')));
+    ASSERT_FALSE(c->Check(fp('a')));
+    ASSERT_FALSE(c->ExtractFile(fp('a'), "d7/f7", dir / "one"));
+    EXPECT_EQ(read(dir / "one"), "content 7\n");
+    EXPECT_EQ(c->BytesHashed(), 0u);
+    auto again = open();
+    ASSERT_FALSE(again->Check(fp('a')));
+    EXPECT_EQ(again->BytesHashed(), 0u);
+}
+
+// One changed in place, keeping its size, is hashed again and found.
+TEST_F(LocalCacheTest, S12_AStagedFileChangedInPlaceIsFoundTheNextTimeItIsStaged) {
+    auto c = open();
+    write("lib.a", "archive");
+    write("other.a", "other");
+    ASSERT_FALSE(c->Store(fp('b'), out, {"lib.a", "other.a"}, ""));
+    ASSERT_FALSE(c->Check(fp('b')));
+    // Past a coarse file system clock's tick, as a later write would be.
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    {
+        std::fstream f(cacheDir / "artifacts" / "bb" / fp('b') / "files" / "lib.a", std::ios::in | std::ios::out | std::ios::binary);
+        f.seekp(0);
+        f << "ARCHIVE";
+    }
+    auto err = c->Check(fp('b'));
+    ASSERT_TRUE(err);
+    EXPECT_NE(err->find(fp('b')), std::string::npos) << *err;
+    EXPECT_NE(err->find("corrupt"), std::string::npos) << *err;
+    EXPECT_FALSE(c->Has(fp('b')));
+}
+
+// A file replaced by one with the same content has a new inode: it is
+// hashed again, matches, and is used.
+TEST_F(LocalCacheTest, CACHE001_AReplacedFileIsHashedAgainAndKeptIfItMatches) {
+    auto c = open();
+    write("lib.a", "archive");
+    ASSERT_FALSE(c->Store(fp('c'), out, {"lib.a"}, ""));
+    const fs::path f = cacheDir / "artifacts" / "cc" / fp('c') / "files" / "lib.a";
+    std::ofstream(f.string() + ".new", std::ios::binary) << "archive";
+    fs::rename(f.string() + ".new", f);
+    ASSERT_FALSE(c->Check(fp('c')));
+    EXPECT_EQ(c->BytesHashed(), 7u);
+    EXPECT_TRUE(c->Has(fp('c')));
+}
+
+// A file without a record, as an artifact stored before records, is
+// hashed, and recorded once its times are old enough to be trusted.
+TEST_F(LocalCacheTest, CACHE001_AFileWithoutARecordIsHashedOnceItsTimesAreSettled) {
+    auto c = open();
+    write("lib.a", "archive");
+    ASSERT_FALSE(c->Store(fp('d'), out, {"lib.a"}, ""));
+    fs::remove(cacheDir / "artifacts" / "dd" / fp('d') / "checked");
+    std::this_thread::sleep_for(std::chrono::milliseconds(150));
+    ASSERT_FALSE(c->Check(fp('d')));
+    EXPECT_EQ(c->BytesHashed(), 7u);
+    ASSERT_FALSE(c->Check(fp('d')));
+    EXPECT_EQ(c->BytesHashed(), 7u);
 }
 
 // ---- symbolic links (CACHE-004)

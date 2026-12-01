@@ -7,6 +7,9 @@
 
 #include <gtest/gtest.h>
 
+#include <regex>
+#include <sys/stat.h>
+
 #include <algorithm>
 #include <cstdlib>
 #include <filesystem>
@@ -761,21 +764,41 @@ TEST_F(GoogletestTest, CXX008_ATaskChangesTheResourcesOfTheSuiteJobs) {
 // the staged ones.
 const char* stagingTest = R"(
 #include <cerrno>
+#include <cstdio>
 #include <sys/stat.h>
-TEST(Staging, TheProgramIsALinkToTheCachesFile) {
+TEST(Staging, TheProgramIsTheCachesFile) {
   struct stat st;
   ASSERT_EQ(::stat("/proc/self/exe", &st), 0) << std::strerror(errno);
-  EXPECT_GT(st.st_nlink, 1u) << "the program was copied for the job";
+  std::printf("program inode=%llu links=%llu\n", (unsigned long long)st.st_ino, (unsigned long long)st.st_nlink);
 }
 )";
 
 // Each test job stages the program, however large it is, without copying
 // it: with a copy per job, the test jobs of a large program wrote more than
-// the disk took in time (a 460 MB program, twice per job).
-TEST_F(GoogletestTest, CXX008_ATestJobsProgramIsLinkedFromTheLocalCacheNotCopied) {
+// the disk took in time (a 460 MB program, twice per job). The job runs the
+// local cache's own file, shown read-only in its sandbox (ADR-0020).
+TEST_F(GoogletestTest, CXX008_ATestJobsProgramIsTheLocalCachesFileNotACopy) {
     write("lib/tests.cpp", testsSource() + stagingTest);
     write("tests/jolt.build", unittests8);
     auto r = run({"unittests:parallel=true"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
     EXPECT_EQ(ran(r, " googletest.suite lib.tests Staging").size(), 1u) << printed;
+    // The inode the program ran from is a file of the local cache, with no
+    // link of its own for the job.
+    std::string log;
+    for (const auto& e : fs::recursive_directory_iterator(ws / ".jolt" / "log")) {
+        if (!e.is_regular_file()) continue;
+        std::ifstream in(e.path(), std::ios::binary);
+        std::stringstream ss;
+        ss << in.rdbuf();
+        if (ss.str().find("program inode=") != std::string::npos) log += ss.str();
+    }
+    std::smatch m;
+    ASSERT_TRUE(std::regex_search(log, m, std::regex("program inode=([0-9]+) links=1\n"))) << log;
+    bool inCache = false;
+    for (const auto& e : fs::recursive_directory_iterator(cache / "artifacts")) {
+        struct ::stat st;
+        if (e.is_regular_file() && ::stat(e.path().c_str(), &st) == 0 && std::to_string(st.st_ino) == m[1].str()) inCache = true;
+    }
+    EXPECT_TRUE(inCache) << log;
 }

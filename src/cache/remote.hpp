@@ -43,6 +43,10 @@ struct SharedCacheOptions {
     // One line for the user, ending with "\n": warnings, and that the cache
     // is reachable again (ENGINE-006). Called from any fiber.
     std::function<void(const std::string&)> print;
+    // Starts a lookup, fetch or upload under a name for the user, which
+    // ends when the returned token goes; the client names it once it has
+    // run for a while (ENGINE-006). Nothing if unset.
+    std::function<std::shared_ptr<void>(std::string)> activity;
     // CACHE-002's timeout and retry delay, and domain/README.md's renewal
     // interval of holds; shorter in tests.
     std::chrono::milliseconds timeout{10000};
@@ -134,6 +138,7 @@ private:
     std::optional<std::string> upload(const std::string& job, const Digest& fingerprint);
     void warn(const std::string& text);
     std::filesystem::path scratch();
+    std::shared_ptr<void> activity(std::string what) { return options_.activity ? options_.activity(std::move(what)) : nullptr; }
 
     SharedCacheOptions options_;
     BuildId build_{};

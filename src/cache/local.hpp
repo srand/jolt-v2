@@ -5,9 +5,11 @@
 #include "ident/fingerprint.hpp"
 #include "ident/hash.hpp"
 
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <map>
 #include <memory>
 #include <optional>
@@ -111,6 +113,23 @@ public:
     std::optional<std::string> ExtractFile(const std::string& fp, const std::string& path, const std::filesystem::path& dest,
                                            Place place = Place::copy);
 
+    // Checks the artifact's files as CACHE-001 says before they are read: a
+    // file whose inode number, size, modification time and change time are
+    // those recorded when its hash last matched is taken as it is; any
+    // other is hashed, and gets a new record if it matches. Only the files
+    // at or below path (relative to the artifact's root; a directory output
+    // ends with "/"), or all of them if path is empty. A corrupt artifact is
+    // removed, and the error says so.
+    std::optional<std::string> Check(const std::string& fp, const std::string& path = {});
+    // The directory that holds the artifact's files, by their paths, with
+    // its symbolic links and empty directories: what a job's sandbox shows
+    // read-only (SANDBOX-001, ADR-0020). Nothing writes there.
+    std::filesystem::path FilesDir(const std::string& fp) const;
+
+    // How many bytes of file content the cache has hashed to check files
+    // since it was opened (CACHE-001-S11).
+    std::uint64_t BytesHashed() const { return hashed_.load(); }
+
     // The include records of a compile's base fingerprint (IDENT-002), the
     // most recently added or matched first; at most MaxIncludeRecords.
     using IncludeRecord = std::vector<ident::ReadHeader>;
@@ -142,12 +161,16 @@ private:
     LocalCache(std::filesystem::path dir, std::uint64_t limit) : dir_(std::move(dir)), limit_(limit) {}
     std::filesystem::path dir_;
     std::uint64_t limit_;
+    std::atomic<std::uint64_t> hashed_{0};
 
     std::filesystem::path artifactDir(const std::string& fp) const;
     // Places one entry of the artifact a of fp at to: a file checked
     // against its hash, a link recreated (CACHE-004), an empty directory
     // created (CACHE-005).
+    // The file's content checked already (checkFiles).
     std::optional<std::string> placeEntry(const std::string& fp, const Artifact& a, const FileEntry& f, const std::filesystem::path& to, Place place);
+    // Check, for the files of a for which want is true.
+    std::optional<std::string> checkFiles(const std::string& fp, const Artifact& a, const std::function<bool(const FileEntry&)>& want);
     void touch(const std::string& fp);
     bool held(const std::string& fp) const;
     void evict(std::uint64_t need);

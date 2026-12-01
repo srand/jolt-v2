@@ -470,6 +470,8 @@ public:
         executor_->SetHttp(opts_.http);                   // DOWNLOAD-001
         executor_->SetGit(opts_.git);                     // DOWNLOAD-002
         executor_->SetMachine(machine_);                  // SANDBOX-005, SANDBOX-006, SANDBOX-007
+        executor_->SetActivities(activities_->Starter());  // ENGINE-006
+        executor_->SetJobLines([this](const std::string& line, const std::string& verbose) { emitJobLine(line, verbose); });
         // The build's Nix environment, from the Nix shell jolt.workspace
         // names (DIST-005); jolt list computes no fingerprints and needs
         // none.
@@ -492,6 +494,9 @@ public:
             };
             auto pending = std::make_shared<PendingNix>();
             pending->done.Add(1);
+            // Named while it runs, if it takes a while: not held with the
+            // output of discovery (ENGINE-006).
+            auto preparing = activities_->Start("preparing the Nix environment");
             std::thread([pending, shell] {
                 pending->result = ident::DiscoverNixEnvironment(shell);
                 pending->done.Done();
@@ -504,6 +509,7 @@ public:
                 discovering = true;
             }
             pending->done.Wait();
+            preparing.reset();
             auto& nix = pending->result;
             // Without it the build fails before it starts, local or remote:
             // it never runs without its Nix environment (DIST-005; exit code
@@ -722,6 +728,10 @@ private:
     };
 
     const SessionOptions& opts_;
+    // The client's work that isn't a job, named once it takes a while
+    // (ENGINE-006); before everything that starts it, so that it goes last.
+    std::unique_ptr<Activities> activities_ =
+        std::make_unique<Activities>([this](const std::string& text) { emitActivity(text); }, opts_.activity_after.value_or(std::chrono::seconds(1)));
     Build build_;
     std::unique_ptr<cache::LocalCache> cache_;
     // The shared cache that jolt.workspace names, if any (CACHE-002).
@@ -802,6 +812,7 @@ private:
     gopp::sync::Mutex logMu_;
     gopp::sync::Mutex printMu_;  // opts_.print is called one line at a time
     std::ofstream log_;                         // .jolt/log/<id>/jolt.log
+    std::vector<std::string> preLog_;           // activity lines before log_ opened (ENGINE-006)
     fs::path logDir_;
     std::map<JobId, std::string> lookupResults_;  // hit or miss
     std::map<std::string, std::chrono::steady_clock::time_point> started_;  // jobs whose command started, by name
@@ -858,6 +869,32 @@ private:
             }
         }
         if (level <= opts_.verbosity) print(text);
+    }
+    // A line naming the client's work (ENGINE-006): at the default level,
+    // and in jolt.log even if it comes before the log is opened.
+    void emitActivity(const std::string& text) {
+        {
+            std::lock_guard lock(logMu_);
+            if (log_.is_open()) {
+                log_ << text;
+                log_.flush();
+            } else if (opts_.logs) {
+                preLog_.push_back(text);
+            }
+        }
+        print(text);
+    }
+    // The line of a job that executed commands: with its staging time at
+    // the verbose level and in jolt.log (ENGINE-006).
+    void emitJobLine(const std::string& line, const std::string& verbose) {
+        {
+            std::lock_guard lock(logMu_);
+            if (log_.is_open()) {
+                log_ << verbose;
+                log_.flush();
+            }
+        }
+        print(opts_.verbosity >= 1 ? verbose : line);
     }
     void print(const std::string& text) {
         if (!opts_.print) return;
@@ -931,7 +968,12 @@ private:
             id = std::format("{}-{}", stamp, n);
         }
         logDir_ = base / id;
-        log_.open(logDir_ / "jolt.log", std::ios::binary);
+        {
+            std::lock_guard lock(logMu_);
+            log_.open(logDir_ / "jolt.log", std::ios::binary);
+            for (const auto& line : preLog_) log_ << line;
+            preLog_.clear();
+        }
         std::ofstream(base / "latest", std::ios::trunc) << id << "\n";
         std::vector<std::string> dirs;
         for (fs::directory_iterator it(base, ec), end; !ec && it != end; it.increment(ec)) {
@@ -1528,9 +1570,17 @@ private:
             std::ofstream(*req.log_file, std::ios::binary) << output;
         }
         auto line = [&](const char* state) {
-            std::string text = std::format("{} {} ({})\n", state, req.name, secondsText(static_cast<double>(res.run_ms) / 1000));
-            if (!output.empty()) text += output.ends_with('\n') ? output : output + "\n";
-            emit(0, text);
+            const std::string took = secondsText(static_cast<double>(res.run_ms) / 1000);
+            std::string text = std::format("{} {} ({})\n", state, req.name, took);
+            // At the verbose level, with the time it was staging on the
+            // worker (ENGINE-006).
+            std::string verbose =
+                std::format("{} {} ({}, staged in {})\n", state, req.name, took, secondsText(static_cast<double>(res.staging_ms) / 1000));
+            if (!output.empty()) {
+                text += output.ends_with('\n') ? output : output + "\n";
+                verbose += output.ends_with('\n') ? output : output + "\n";
+            }
+            emitJobLine(text, verbose);
         };
         if (res.state != dist::pb::JobState::SUCCEEDED) {
             if (!output.empty() || res.run_ms) line("failed");
@@ -1577,6 +1627,7 @@ private:
         }
         o.local = cache_.get();
         o.print = [this](const std::string& text) { emit(0, text); };
+        o.activity = activities_->Starter();  // ENGINE-006
         if (opts_.shared_timeout) o.timeout = *opts_.shared_timeout;
         if (opts_.shared_retry) o.retry = *opts_.shared_retry;
         if (opts_.shared_renew) o.renew = *opts_.shared_renew;

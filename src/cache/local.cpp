@@ -14,7 +14,9 @@
 #include <fcntl.h>
 #include <signal.h>
 #include <sys/file.h>
+#include <sys/stat.h>
 #include <sys/statvfs.h>
+#include <time.h>
 #include <unistd.h>
 
 namespace jolt::cache {
@@ -86,6 +88,82 @@ std::optional<std::string> readAll(const fs::path& p) {
 
 bool validFingerprint(const std::string& fp) {
     return fp.size() == 64 && fp.find_first_not_of("0123456789abcdef") == std::string::npos;
+}
+
+// What a file's record holds (CACHE-001): its inode number, size,
+// modification time and change time, in nanoseconds, when its content last
+// matched its hash. Any write changes the times; replacing it, the inode.
+struct Stamp {
+    std::uint64_t ino = 0, size = 0;
+    std::int64_t mtime = 0, ctime = 0;
+    bool operator==(const Stamp&) const = default;
+};
+
+std::optional<Stamp> stampOf(const fs::path& p) {
+    struct ::stat st;
+    if (::lstat(p.c_str(), &st) != 0 || !S_ISREG(st.st_mode)) return std::nullopt;
+    Stamp s;
+    s.ino = static_cast<std::uint64_t>(st.st_ino);
+    s.size = static_cast<std::uint64_t>(st.st_size);
+#if defined(__APPLE__)
+    s.mtime = std::int64_t(st.st_mtimespec.tv_sec) * 1000000000 + st.st_mtimespec.tv_nsec;
+    s.ctime = std::int64_t(st.st_ctimespec.tv_sec) * 1000000000 + st.st_ctimespec.tv_nsec;
+#else
+    s.mtime = std::int64_t(st.st_mtim.tv_sec) * 1000000000 + st.st_mtim.tv_nsec;
+    s.ctime = std::int64_t(st.st_ctim.tv_sec) * 1000000000 + st.st_ctim.tv_nsec;
+#endif
+    return s;
+}
+
+// A file whose times are this close to now may still be written within the
+// same tick of the file system's clock without its times changing, so its
+// record isn't kept and it is hashed again next time (as git's racy index).
+// Files the cache stores itself are exempt: nothing else writes them then.
+constexpr std::int64_t racyNs = 100'000'000;
+
+bool racy(const Stamp& s) {
+    struct timespec now;
+    ::clock_gettime(CLOCK_REALTIME, &now);
+    std::int64_t n = std::int64_t(now.tv_sec) * 1000000000 + now.tv_nsec;
+    return n - std::max(s.mtime, s.ctime) < racyNs;
+}
+
+constexpr const char* checkedName = "checked";
+
+// The records of an artifact's files: "<ino> <size> <mtime> <ctime> <path>".
+std::map<std::string, Stamp> readStamps(const fs::path& file) {
+    std::map<std::string, Stamp> out;
+    std::ifstream in(file, std::ios::binary);
+    std::string line;
+    while (std::getline(in, line)) {
+        std::istringstream ls(line);
+        Stamp s;
+        std::string path;
+        if (!(ls >> s.ino >> s.size >> s.mtime >> s.ctime)) continue;
+        ls.get();
+        std::getline(ls, path);
+        if (!path.empty()) out[path] = s;
+    }
+    return out;
+}
+
+// Written whole and renamed into place, so that a reader never sees half a
+// record; of two writers at once, one's records are kept, and both are true.
+void writeStamps(const fs::path& file, const std::map<std::string, Stamp>& stamps) {
+    std::string text;
+    for (const auto& [path, s] : stamps) text += std::format("{} {} {} {} {}\n", s.ino, s.size, s.mtime, s.ctime, path);
+    fs::path tmp = file.string() + "." + std::to_string(::getpid()) + "." + randomSuffix();
+    std::error_code ec;
+    {
+        std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
+        out << text;
+        if (!out) {
+            fs::remove(tmp, ec);
+            return;
+        }
+    }
+    fs::rename(tmp, file, ec);
+    if (ec) fs::remove(tmp, ec);
 }
 
 }  // namespace
@@ -199,6 +277,9 @@ std::optional<std::string> LocalCache::Store(const std::string& fp, const fs::pa
     fs::create_directories(tmp / "files", ec);
     if (ec) return std::format("{}: can't store in the local cache: {}", dir_.string(), ec.message());
     std::string manifest;
+    // Each file's record, checked as it is stored (CACHE-001): nothing else
+    // writes to tmp.
+    std::map<std::string, Stamp> stamps;
     for (const auto& entry : entries) {
         const std::string& f = entry.path;
         fs::path to = tmp / "files" / f;
@@ -230,16 +311,19 @@ std::optional<std::string> LocalCache::Store(const std::string& fp, const fs::pa
             return std::format("{}: the local cache is out of space or can't be written ({} bytes needed): {}", dir_.string(), bytes,
                                ec.message());
         }
+        auto before = stampOf(to);
         auto h = ident::HashFile(to);
         if (!h) {
             cleanup();
             return std::format("{}: can't read the stored file", to.string());
         }
+        if (auto after = stampOf(to); before && after && *before == *after) stamps[f] = *after;
         bool exec = (fs::status(to, ec).permissions() & fs::perms::owner_exec) != fs::perms::none;
         manifest += std::format("{} {} {} {}\n", exec ? 1 : 0, fs::file_size(to, ec), ident::Hex(*h), f);
     }
     {
         std::ofstream(tmp / outputName, std::ios::binary) << output;
+        writeStamps(tmp / checkedName, stamps);
         std::ofstream m(tmp / manifestName, std::ios::binary);
         m << manifest;
         if (!m) {
@@ -355,22 +439,72 @@ std::optional<std::string> LocalCache::placeEntry(const std::string& fp, const A
         if (auto lec = PlaceLink(f.link_target, to)) return std::format("{}: {}", to.string(), lec.message());
         return std::nullopt;
     }
-    auto h = ident::HashFile(from);
-    if (!h || *h != f.hash) {
-        // Corrupt: removed, so that a later build rebuilds it (CACHE-001).
-        fs::remove_all(artifactDir(fp), ec);
-        return std::format("the artifact {} in the local cache is corrupt ({} doesn't match its hash); it was removed", fp, f.path);
-    }
     fs::create_directories(to.parent_path(), ec);
     placeFile(from, to, place, ec);
     if (ec) return std::format("{}: {}", to.string(), ec.message());
     return std::nullopt;
 }
 
+fs::path LocalCache::FilesDir(const std::string& fp) const { return artifactDir(fp) / "files"; }
+
+namespace {
+
+// Whether f is at or below path (every entry if path is empty), as
+// ExtractFile places them.
+bool within(const FileEntry& f, const std::string& path) {
+    if (path.empty() || f.path == path) return true;
+    if (path.ends_with("/")) return f.path.starts_with(path);
+    return f.path.starts_with(path + "/");
+}
+
+}  // namespace
+
+std::optional<std::string> LocalCache::checkFiles(const std::string& fp, const Artifact& a, const std::function<bool(const FileEntry&)>& want) {
+    const fs::path files = artifactDir(fp) / "files";
+    const fs::path record = artifactDir(fp) / checkedName;
+    auto stamps = readStamps(record);
+    bool changed = false;
+    for (const auto& f : a.files) {
+        if (!f.IsFile() || !want(f)) continue;
+        const fs::path from = files / f.path;
+        auto now = stampOf(from);
+        if (now) {
+            if (auto it = stamps.find(f.path); it != stamps.end() && it->second == *now) continue;
+        }
+        // Changed since its record, or never recorded: its content is
+        // checked (CACHE-001).
+        auto h = now ? ident::HashFile(from) : std::nullopt;
+        if (now) hashed_ += now->size;
+        if (!h || *h != f.hash) {
+            // Corrupt: removed, so that a later build rebuilds it.
+            std::error_code ec;
+            fs::remove_all(artifactDir(fp), ec);
+            return std::format("the artifact {} in the local cache is corrupt ({} doesn't match its hash); it was removed", fp, f.path);
+        }
+        auto after = stampOf(from);
+        if (after && *after == *now && !racy(*after)) {
+            stamps[f.path] = *after;
+            changed = true;
+        } else if (stamps.erase(f.path)) {
+            changed = true;
+        }
+    }
+    if (changed) writeStamps(record, stamps);
+    return std::nullopt;
+}
+
+std::optional<std::string> LocalCache::Check(const std::string& fp, const std::string& path) {
+    auto r = Read(fp);
+    if (auto* e = std::get_if<std::string>(&r)) return *e;
+    const Artifact& a = std::get<Artifact>(r);
+    return checkFiles(fp, a, [&](const FileEntry& f) { return within(f, path); });
+}
+
 std::optional<std::string> LocalCache::Extract(const std::string& fp, const fs::path& dest, Place place) {
     auto r = Read(fp);
     if (auto* e = std::get_if<std::string>(&r)) return *e;
     const Artifact& a = std::get<Artifact>(r);
+    if (auto e = checkFiles(fp, a, [](const FileEntry&) { return true; })) return e;
     for (const auto& f : a.files) {
         if (auto e = placeEntry(fp, a, f, dest / f.path, place)) return e;
     }
@@ -381,6 +515,9 @@ std::optional<std::string> LocalCache::ExtractFile(const std::string& fp, const 
     auto r = Read(fp);
     if (auto* e = std::get_if<std::string>(&r)) return *e;
     const Artifact& a = std::get<Artifact>(r);
+    // Its files are checked first; where links can't be made, all of them,
+    // as a link's copy may name any (CACHE-004).
+    if (auto e = checkFiles(fp, a, [&](const FileEntry& f) { return LinksUnavailable() || within(f, path) || within(f, path + "/"); })) return e;
     if (path.ends_with("/")) {
         std::error_code ec;
         fs::create_directories(dest, ec);

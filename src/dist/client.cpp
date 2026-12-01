@@ -460,6 +460,7 @@ struct RemoteBuild::State : std::enable_shared_from_this<State> {
                     j.result.output = j.output;
                     j.result.workspace_dir = j.workspace_dir;
                     j.result.run_ms = f.RunMs;
+                    j.result.staging_ms = f.StagingMs;
                 }
                 ack = true;
             }
