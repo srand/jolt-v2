@@ -222,6 +222,10 @@ public:
     // How git jobs run git (DOWNLOAD-002); tests give the environment that
     // trusts their server.
     void SetGit(git::Options o) { git_ = std::move(o); }
+    // The value of GOPROXY that go.modules jobs take their module proxy
+    // from (GO-003); this process's environment if unset. Tests give their
+    // server's URL.
+    void SetGoProxy(std::optional<std::string> goproxy) { goproxy_ = std::move(goproxy); }
     // What the machine offers jobs with capabilities: /dev/kvm, its named
     // devices and its secrets (SANDBOX-005, SANDBOX-006, SANDBOX-007); a
     // machine with no devices or secrets directory, and this process's
@@ -343,6 +347,7 @@ private:
     bool save_index_ = true;
     download::Options http_;
     git::Options git_;
+    std::optional<std::optional<std::string>> goproxy_;  // GO-003; unset: the environment's
     std::shared_ptr<const Machine> machine_;  // SANDBOX-005, SANDBOX-006, SANDBOX-007
     SharedIncludeRecords shared_;
     ToolchainLookup toolchainLookup_;
@@ -367,6 +372,9 @@ private:
     // A git job, which runs the machine's git but no command of the recipe
     // (DOWNLOAD-002).
     RunResult runGit(const RunRequest& req);
+    // A go.modules job, which fetches the modules go.sum lists without a
+    // command (GO-003), with the request's paths relative to root.
+    RunResult runGoModules(const RunRequest& req, const std::filesystem::path& root);
     // A cmake.import or meson.import job, which runs no command (CMAKE-002,
     // MESON-002).
     RunResult runImport(const RunRequest& req);

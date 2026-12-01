@@ -9,7 +9,8 @@
 // src/download/git.hpp, which runs no command of the recipe) and googletest.run,
 // googletest.list, googletest.suite and googletest.report (CXX-007, CXX-008,
 // src/cxx/googletest.hpp), and oci.pull and oci.push (DOCKER-002,
-// DOCKER-003, src/oci/oci.hpp, which run no command): their fields,
+// DOCKER-003, src/oci/oci.hpp, which run no command), and go.modules
+// (GO-003, src/golang/modules.hpp, which runs no command): their fields,
 // and the
 // commands they run,
 // which own the differences between toolchains. A primitive job becomes an
@@ -35,7 +36,8 @@ bool IsPrimitive(const std::string& kind);
 // a sandbox or the configuration's toolchain: http (DOWNLOAD-001), patch
 // (PATCH-001), git (DOWNLOAD-002, which runs the machine's git but no command
 // of the recipe), cmake.import (CMAKE-002), meson.import (MESON-002), googletest.report
-// (CXX-008), oci.pull (DOCKER-002) and oci.push (DOCKER-003).
+// (CXX-008), oci.pull (DOCKER-002), oci.push (DOCKER-003) and go.modules
+// (GO-003).
 bool RunsNoCommand(const std::string& kind);
 
 // Whether a job of this primitive kind creates jobs when it runs, which the

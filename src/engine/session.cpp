@@ -23,6 +23,7 @@
 #include "dist/tree.hpp"
 #include "dist/wire.hpp"
 #include "download/download.hpp"
+#include "golang/modules.hpp"
 #include "ident/hash.hpp"
 #include "sec/client.hpp"
 
@@ -465,6 +466,7 @@ public:
             // overrides both (ENGINE-005).
             if (auto e = openJobserver()) return early(2, *e);
         }
+        if (opts_.goproxy) executor_->SetGoProxy(opts_.goproxy);  // GO-003
         executor_->SetHttp(opts_.http);                   // DOWNLOAD-001
         executor_->SetGit(opts_.git);                     // DOWNLOAD-002
         executor_->SetMachine(machine_);                  // SANDBOX-005, SANDBOX-006, SANDBOX-007
@@ -2573,6 +2575,11 @@ private:
             if (job.kind == "http") {
                 auto checked = download::Check(job.fields, def.name);
                 if (auto* j = std::get_if<download::Job>(&checked)) d.req.name = std::format("{} http {}", name, j->filename);
+            }
+            // A go.modules job by its module directory (GO-003).
+            if (job.kind == "go.modules") {
+                auto checked = golang::CheckModules(job.fields, def.name);
+                if (auto* j = std::get_if<golang::ModulesJob>(&checked)) d.req.name = std::format("{} go.modules {}", name, j->module.empty() ? std::string(".") : j->module);
             }
             // A git job by the repository it checks out, the last part of
             // its url's path (DOWNLOAD-002).

@@ -6,6 +6,7 @@
 #include "oci/build.hpp"
 #include "oci/oci.hpp"
 #include "download/download.hpp"
+#include "golang/modules.hpp"
 #include "download/git.hpp"
 #include "dsl/format.hpp"
 #include "patch/patch.hpp"
@@ -2255,6 +2256,10 @@ private:
                 if (!p.producer.empty() || std::filesystem::is_regular_file(ctx_.workspace / p.text, ec)) continue;
                 failAt("patches", std::format("the task \"{}\": {} lists the patch file \"{}\", which doesn't exist", t_.name, paramOf("patches"), p.text));
             }
+        }
+        if (kind == "go.modules") {  // GO-003
+            auto checked = golang::CheckModules(fields, t_.name, paramOf);
+            if (auto* e = std::get_if<golang::FieldError>(&checked)) failAt(e->field, e->message);
         }
         if (kind == "git") {  // DOWNLOAD-002
             auto checked = git::Check(fields, t_.name, paramOf);

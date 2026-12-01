@@ -88,7 +88,9 @@ bool Disabled(const TestCase& c);
 // their order: every test case of each, by suite, with a test count equal
 // to the number of test cases, which is the number of listed test cases
 // (CXX-008); or why one can't be read.
-std::optional<std::string> MergeReports(const std::vector<std::string>& reports, std::string& merged);
+// job names the kind of job whose report can't be read in an error, as
+// "suite job".
+std::optional<std::string> MergeReports(const std::vector<std::string>& reports, std::string& merged, const std::string& job = "suite job");
 
 // The googletest.suite jobs a googletest.list job creates from its listing:
 // one for each test suite with at least one listed test case, which runs

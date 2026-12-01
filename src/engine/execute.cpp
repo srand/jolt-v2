@@ -4,6 +4,7 @@
 #include "cache/links.hpp"
 #include "cxx/googletest.hpp"
 #include "cxx/modules.hpp"
+#include "golang/modules.hpp"
 #include "ident/run.hpp"
 #include "meson/meson.hpp"
 #include "patch/patch.hpp"
@@ -1417,6 +1418,122 @@ RunResult Executor::runPatch(const RunRequest& req, const fs::path& root) {
     return res;
 }
 
+RunResult Executor::runGoModules(const RunRequest& req, const fs::path& root) {
+    RunResult res;
+    const dsl::DeclaredJob& job = *req.job;
+    auto checked = golang::CheckModules(job.fields, req.task);
+    if (auto* e = std::get_if<golang::FieldError>(&checked)) {
+        res.error = e->message;
+        return res;
+    }
+    const golang::ModulesJob& mj = std::get<golang::ModulesJob>(checked);
+    auto failNow = [&](const std::string& why) {
+        res.error = std::format("{}: {}", req.name, why);
+        return res;
+    };
+    const auto inputs = golang::ModulesInputs(mj);
+    const std::string& goMod = inputs[0];
+    const std::string& goSum = inputs[1];
+    std::optional<std::string> env;
+    if (goproxy_) {
+        env = *goproxy_;
+    } else if (const char* v = std::getenv("GOPROXY")) {
+        env = std::string(v);
+    }
+    const std::string proxy = golang::ProxyURL(env);
+
+    // ---- the fingerprint: the contents of go.mod and go.sum and the
+    // proxy's URL, not the module sources, which go.sum pins; neither the
+    // task, its parameters nor the target, so that one module cache serves
+    // every configuration (GO-003, IDENT-INV-001).
+    ident::JobInfluences inf;
+    inf.kind = job.kind;
+    for (const auto& field : golang::ModulesInfluences(proxy)) {
+        ident::Arg arg;
+        for (const auto& part : field) arg.push_back({ident::ArgPart::Kind::text, part, {}});
+        inf.run.push_back(std::move(arg));
+    }
+    for (const auto& p : inputs) {
+        std::error_code ec;
+        if (!fs::is_regular_file(root / p, ec)) return failNow(std::format("{} doesn't exist", p));
+        auto id = ident::IdentifyFile(root, p, &index_);
+        if (auto* e = std::get_if<std::string>(&id)) return failNow(std::format("the input {}", *e));
+        inf.inputs.push_back(std::get<ident::FileId>(id));
+    }
+    inf.outputs = job.outputs;
+    inf.salt = req.salt;
+    inf.taint = req.taint;
+    res.fingerprint = ident::Fingerprint(inf);
+    const std::string fp = ident::Hex(res.fingerprint);
+    if (req.inspect || req.describe) res.influences = inf;
+    if (req.describe) return res;
+    if (req.inspect ? cache_.Contains(fp) : cache_.Has(fp)) {
+        res.hit = true;
+        if (!req.inspect) debug(std::format("lookup {}: fingerprint {}: hit", req.name, fp));
+        return res;
+    }
+    if (!req.inspect && req.lookup_only) debug(std::format("lookup {}: fingerprint {}: miss", req.name, fp));
+    if (req.lookup_only) return res;
+
+    // ---- the fetches, outside any sandbox and without a command or CPUs
+    // (ENGINE-005): no job gets network access.
+    fs::path stage = cache_.Dir() / "jobs" / std::format("{}-{}", fp.substr(0, 16), randomSuffix());
+    std::error_code ec;
+    for (const char* d : {"out", "tmp"}) fs::create_directories(stage / d, ec);
+    if (ec) {
+        res.error = std::format("{}: can't stage the job: {}", stage.string(), ec.message());
+        return res;
+    }
+    struct Cleanup {
+        fs::path p;
+        ~Cleanup() {
+            std::error_code e;
+            fs::remove_all(p, e);
+        }
+    } cleanup{stage};
+    if (req.started) req.started();
+    auto start = std::chrono::steady_clock::now();
+    auto failed = [&](const std::string& why) {
+        res.error = std::format("{}: {}", req.name, why);
+        print_(report("failed", req.name, seconds(std::chrono::steady_clock::now() - start), ""));
+        return res;
+    };
+    debug(std::format("run {}\nproxy: {}", req.name, proxy));
+    auto modText = readWhole(root / goMod);
+    if (!modText) return failed(std::format("{} can't be read", goMod));
+    auto sumText = readWhole(root / goSum);
+    if (!sumText) return failed(std::format("{} can't be read", goSum));
+    auto mod = golang::ParseGoMod(*modText);
+    if (auto* e = std::get_if<golang::ParseError>(&mod)) return failed(std::format("{}:{}: {}", goMod, e->line, e->message));
+    auto sum = golang::ParseGoSum(*sumText);
+    if (auto* e = std::get_if<golang::ParseError>(&sum)) return failed(std::format("{}:{}: {}", goSum, e->line, e->message));
+    // A vendor directory isn't supported (GO-003).
+    const std::string vendor = mj.module.empty() ? std::string("vendor") : mj.module + "/vendor";
+    if (fs::is_directory(root / vendor, ec)) {
+        return failed(std::format("{}: the module has the vendor directory {}, which Jolt doesn't support", goMod, vendor));
+    }
+    auto plan = golang::Plan(std::get<golang::GoMod>(mod), std::get<std::vector<golang::SumLine>>(sum), goMod, goSum);
+    if (auto* e = std::get_if<std::string>(&plan)) return failed(*e);
+    const fs::path modcache = stage / "out" / "modcache";
+    fs::create_directories(modcache, ec);
+    if (auto e = golang::FetchAll(std::get<std::vector<golang::Fetch>>(plan), proxy, modcache, stage / "tmp", http_)) return failed(*e);
+    // Its files, and an empty modcache/ for a module without dependencies
+    // (CACHE-005).
+    std::vector<std::string> files;
+    for (auto it = fs::recursive_directory_iterator(modcache, ec); !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
+        auto type = it->symlink_status(ec).type();
+        if (type == fs::file_type::regular || cache::IsEmptyDirectory(it->path())) {
+            files.push_back(it->path().lexically_relative(stage / "out").generic_string());
+        }
+    }
+    if (ec) return failed(std::format("the module cache can't be read: {}", ec.message()));
+    if (files.empty()) files.push_back("modcache");
+    std::sort(files.begin(), files.end());
+    if (auto e = cache_.Store(fp, stage / "out", files, "")) return failed(*e);
+    print_(report("succeeded", req.name, seconds(std::chrono::steady_clock::now() - start), ""));
+    return res;
+}
+
 RunResult Executor::runOciBuild(const RunRequest& req, const fs::path& root) {
     RunResult res;
     const dsl::DeclaredJob& job = *req.job;
@@ -1770,6 +1887,7 @@ RunResult Executor::run(const RunRequest& req, const fs::path& root) {
     if (req.job && req.job->kind == "http") return runHttp(req);
     if (req.job && req.job->kind == "patch") return runPatch(req, root);  // PATCH-001
     if (req.job && req.job->kind == "git") return runGit(req);  // DOWNLOAD-002
+    if (req.job && req.job->kind == "go.modules") return runGoModules(req, root);  // GO-003
     if (req.job && cmake::native::IsImport(req.job->kind)) return runImport(req);
     if (req.job && req.job->kind == "googletest.report") return runReport(req);
     if (req.job && req.job->kind == "oci.pull") return runOciPull(req);  // DOCKER-002

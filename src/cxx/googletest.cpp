@@ -457,11 +457,11 @@ bool Disabled(const TestCase& c) {
     return disabled(c.suite) || disabled(c.name);
 }
 
-std::optional<std::string> MergeReports(const std::vector<std::string>& reports, std::string& merged) {
+std::optional<std::string> MergeReports(const std::vector<std::string>& reports, std::string& merged, const std::string& job) {
     std::vector<Suite> suites;
     for (std::size_t k = 0; k < reports.size(); ++k) {
         auto parsed = ParseReport(reports[k]);
-        if (auto* e = std::get_if<std::string>(&parsed)) return std::format("the report of the suite job {} can't be read: {}", k + 1, *e);
+        if (auto* e = std::get_if<std::string>(&parsed)) return std::format("the report of the {} {} can't be read: {}", job, k + 1, *e);
         for (auto& s : std::get<std::vector<Suite>>(parsed)) {
             auto it = std::find_if(suites.begin(), suites.end(), [&](const Suite& x) { return x.name == s.name; });
             if (it == suites.end()) {
