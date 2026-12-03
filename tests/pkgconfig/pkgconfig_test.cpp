@@ -5,34 +5,32 @@
 
 #include <gtest/gtest.h>
 
-#include <filesystem>
-#include <fstream>
+#include <gopp/os.hpp>
+#include <gopp/path/filepath.hpp>
+
 #include <string>
 #include <vector>
 
-#include <unistd.h>
-
 using namespace jolt::pkgconfig;
-namespace fs = std::filesystem;
+namespace filepath = gopp::filepath;
+namespace gos = gopp::os;
 
 namespace {
 
 class PcFileTest : public ::testing::Test {
 protected:
-    fs::path base;
+    std::string base;
     void SetUp() override {
-        base = fs::temp_directory_path() / ("jolt-pkgconfig-" + std::to_string(::getpid()) + "-" +
-                                            ::testing::UnitTest::GetInstance()->current_test_info()->name());
-        fs::remove_all(base);
-        fs::create_directories(base);
+        base = filepath::Join(gos::TempDir(), "jolt-pkgconfig-" + std::to_string(gos::Getpid()) + "-" +
+                                                  ::testing::UnitTest::GetInstance()->current_test_info()->name())
+                   .str();
+        (void)gos::RemoveAll(base);
+        (void)gos::MkdirAll(base, 0777);
     }
-    void TearDown() override {
-        std::error_code ec;
-        fs::remove_all(base, ec);
-    }
+    void TearDown() override { (void)gos::RemoveAll(base); }
     void write(const std::string& rel, const std::string& text) {
-        fs::create_directories((base / rel).parent_path());
-        std::ofstream(base / rel, std::ios::binary) << text;
+        (void)gos::MkdirAll(filepath::Dir(filepath::Join(base, rel)), 0777);
+        (void)gos::WriteFile(filepath::Join(base, rel), text, 0666);
     }
     // Runs the command line against the directories (relocated: a
     // dependency's install tree), as a job does.
@@ -42,7 +40,7 @@ protected:
     };
     Run run(const std::vector<std::string>& args, const std::vector<std::string>& dirs, bool relocate = true) {
         std::vector<SearchDir> d;
-        for (const auto& x : dirs) d.push_back(SearchDir{base / x, relocate});
+        for (const auto& x : dirs) d.push_back(SearchDir{filepath::Join(base, x).str(), relocate});
         Run r{};
         r.code = Main(args, d, r.out, r.err);
         return r;
@@ -58,7 +56,7 @@ protected:
                                                      "Name: libpng\nDescription: PNG\nVersion: 1.6.43\nRequires: zlib\n"
                                                      "Requires.private: m-private\nLibs: -L${libdir} -lpng16\nLibs.private: -lm\nCflags: -I${includedir}\n");
     }
-    std::string inc(const std::string& dep) const { return (base / dep / "install").lexically_normal().generic_string(); }
+    std::string inc(const std::string& dep) const { return filepath::Join(base, dep, "install").str(); }
 };
 
 }  // namespace
@@ -105,18 +103,18 @@ TEST(PKGCONFIG001, FlagsAreSplitAndQuotedAsAShellWould) {
 // ---- .pc files
 
 TEST_F(PcFileTest, VariablesAreExpandedInOrderAndUndefinedOnesAreErrors) {
-    auto m = Parse("a=x\nb=${a}/y # a comment\nc=$${a}\nd=1\\\n2\n\nName: t\nVersion: ${d}\nCflags: -I${b}\n", "t", base / "t.pc", false);
+    auto m = Parse("a=x\nb=${a}/y # a comment\nc=$${a}\nd=1\\\n2\n\nName: t\nVersion: ${d}\nCflags: -I${b}\n", "t", filepath::Join(base, "t.pc").str(), false);
     ASSERT_TRUE(std::holds_alternative<Module>(m)) << std::get<std::string>(m);
     const Module& t = std::get<Module>(m);
     EXPECT_EQ(t.Variable("b"), "x/y");
     EXPECT_EQ(t.Variable("c"), "${a}");
     EXPECT_EQ(t.Field("Version"), "12");
     EXPECT_EQ(t.Field("Cflags"), "-Ix/y");
-    EXPECT_EQ(t.Variable("pcfiledir"), base.generic_string());
-    auto bad = Parse("Version: ${nope}\n", "t", base / "t.pc", false);
+    EXPECT_EQ(t.Variable("pcfiledir"), base);
+    auto bad = Parse("Version: ${nope}\n", "t", filepath::Join(base, "t.pc").str(), false);
     ASSERT_TRUE(std::holds_alternative<std::string>(bad));
     EXPECT_NE(std::get<std::string>(bad).find("Variable 'nope' not defined"), std::string::npos);
-    auto twice = Parse("a=1\na=2\nVersion: 1\n", "t", base / "t.pc", false);
+    auto twice = Parse("a=1\na=2\nVersion: 1\n", "t", filepath::Join(base, "t.pc").str(), false);
     ASSERT_TRUE(std::holds_alternative<std::string>(twice));
     EXPECT_NE(std::get<std::string>(twice).find("Duplicate definition of variable 'a'"), std::string::npos);
 }
@@ -245,7 +243,7 @@ TEST_F(PcFileTest, PKGCONFIG002_AModuleIsResolvedAndFlattenedForAJobsPkgConfig) 
                                  "Name: GLib\nVersion: 2.84.0\nRequires.private: pcre2\nLibs: -L${libdir} -lglib-2.0\nLibs.private: -pthread\n"
                                  "Cflags: -I${includedir}/glib-2.0 -I${libdir}/glib-2.0/include\n");
     write("machine/pcre2.pc", "Version: 10\nLibs: -lpcre2-8\n");
-    Resolver r({SearchDir{base / "machine", false}});
+    Resolver r({SearchDir{filepath::Join(base, "machine").str(), false}});
     auto m = Resolve(r, "glib-2.0");
     ASSERT_TRUE(std::holds_alternative<Resolved>(m)) << std::get<std::string>(m);
     const Resolved& g = std::get<Resolved>(m);

@@ -2,18 +2,18 @@
 
 #include <algorithm>
 #include <cctype>
-#include <cstdio>
 #include <cstring>
-#include <filesystem>
 #include <format>
-#include <fstream>
 #include <functional>
 #include <set>
-#include <sstream>
+
+#include <gopp/os.hpp>
+#include <gopp/path/filepath.hpp>
 
 namespace jolt::pkgconfig {
 
-namespace fs = std::filesystem;
+namespace filepath = gopp::filepath;
+namespace gos = gopp::os;
 
 namespace {
 
@@ -29,13 +29,15 @@ std::string trim(std::string_view s) {
     return std::string(s.substr(a, b - a));
 }
 
-std::optional<std::string> readFile(const fs::path& p) {
-    std::ifstream f(p, std::ios::binary);
-    if (!f) return std::nullopt;
-    std::stringstream ss;
-    ss << f.rdbuf();
-    return ss.str();
+std::optional<std::string> readFile(const std::string& p) {
+    auto [data, err] = gos::ReadFile(p);
+    if (err) return std::nullopt;
+    return std::string(reinterpret_cast<const char*>(data.data()), data.size());
 }
+
+// The directory p is in: "" for a name without one ("t.pc"), as
+// std::filesystem's parent_path.
+std::string parentPath(const std::string& p) { return p.find('/') == std::string::npos ? std::string() : filepath::Dir(p).str(); }
 
 }  // namespace
 
@@ -211,7 +213,7 @@ std::optional<std::string> Module::Variable(const std::string& n) const {
     for (const auto& [k, v] : variables) {
         if (k == n) return v;
     }
-    if (n == "pcfiledir") return fs::path(file).parent_path().generic_string();
+    if (n == "pcfiledir") return parentPath(file);
     return std::nullopt;
 }
 
@@ -220,7 +222,7 @@ std::variant<Module, std::string> Parse(const std::string& text, const std::stri
     m.name = name;
     m.file = file;
     const std::string where = file;
-    std::map<std::string, std::string> vars = {{"pcfiledir", fs::path(file).parent_path().generic_string()}, {"pc_sysrootdir", "/"}};
+    std::map<std::string, std::string> vars = {{"pcfiledir", parentPath(file)}, {"pc_sysrootdir", "/"}};
     std::optional<std::string> origPrefix;
     std::string newPrefix;
     // Expands ${name}, and $$ to $.
@@ -283,10 +285,10 @@ std::variant<Module, std::string> Parse(const std::string& text, const std::stri
             if (std::any_of(m.variables.begin(), m.variables.end(), [&](const auto& v) { return v.first == tag; })) {
                 return std::format("Duplicate definition of variable '{}' in '{}'", tag, where);
             }
-            if (relocate && tag == "prefix" && fs::path(file).parent_path().filename() == "pkgconfig") {
+            if (relocate && tag == "prefix" && filepath::Base(parentPath(file)) == "pkgconfig") {
                 origPrefix = value;
-                newPrefix = fs::path(file).parent_path().parent_path().parent_path().lexically_normal().generic_string();
-                while (newPrefix.size() > 1 && newPrefix.ends_with("/")) newPrefix.pop_back();
+                newPrefix = parentPath(parentPath(parentPath(file)));
+                if (!newPrefix.empty()) newPrefix = filepath::Clean(newPrefix).str();
                 vars[tag] = newPrefix;
                 m.variables.emplace_back(tag, newPrefix);
                 continue;
@@ -316,11 +318,10 @@ std::variant<const Module*, std::monostate, std::string> Resolver::Find(const st
     if (auto it = found_.find(name); it != found_.end()) return static_cast<const Module*>(it->second.get());
     if (name.empty() || name.find('/') != std::string::npos) return std::monostate{};
     for (const auto& d : dirs_) {
-        fs::path file = fs::path(d.dir) / (name + ".pc");
-        std::error_code ec;
-        if (!fs::is_regular_file(file, ec)) continue;
+        std::string file = filepath::Join(d.dir, name + ".pc").str();
+        if (auto [fi, err] = gos::Stat(file); err || !fi->Mode().IsRegular()) continue;
         auto text = readFile(file);
-        if (!text) return std::format("{}: can't be read", file.string());
+        if (!text) return std::format("{}: can't be read", file);
         auto m = Parse(*text, name, file, d.relocate);
         if (auto* e = std::get_if<std::string>(&m)) return *e;
         auto [it, added] = found_.emplace(name, std::make_unique<Module>(std::get<Module>(std::move(m))));
@@ -553,23 +554,27 @@ int Main(const std::vector<std::string>& args, const std::vector<SearchDir>& dir
 
 std::vector<SearchDir> JobSearch() {
     std::vector<SearchDir> dirs;
-    std::ifstream in(fs::path(JobDir) / "path");
-    for (std::string line; std::getline(in, line);) {
-        if (!line.empty()) dirs.push_back(SearchDir{fs::path(line).lexically_normal(), true});
+    // One directory a line.
+    const std::string text = readFile(filepath::Join(JobDir, "path").str()).value_or("");
+    for (std::size_t k = 0; k < text.size();) {
+        std::size_t end = std::min(text.find('\n', k), text.size());
+        std::string line = text.substr(k, end - k);
+        if (!line.empty()) dirs.push_back(SearchDir{filepath::Clean(line).str(), true});
+        k = end + 1;
     }
-    dirs.push_back(SearchDir{fs::path(JobDir) / "syslib", false});
+    dirs.push_back(SearchDir{filepath::Join(JobDir, "syslib").str(), false});
     return dirs;
 }
 
 std::optional<int> ProgramMain(int argc, char** argv) {
-    if (argc < 1 || fs::path(argv[0]).filename() != "pkg-config") return std::nullopt;
+    if (argc < 1 || filepath::Base(argv[0]) != "pkg-config") return std::nullopt;
     std::vector<std::string> args(argv + 1, argv + argc);
     std::string out, err;
     int code = Main(args, JobSearch(), out, err);
-    std::fwrite(out.data(), 1, out.size(), stdout);
-    std::fwrite(err.data(), 1, err.size(), stderr);
-    std::fflush(stdout);
-    std::fflush(stderr);
+    // Errors first, then the output, in the order stdio's unbuffered stderr
+    // and buffered stdout wrote them to one pipe or file.
+    (void)gos::Stderr.WriteString(err);
+    (void)gos::Stdout.WriteString(out);
     return code;
 }
 
