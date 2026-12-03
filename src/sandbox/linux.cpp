@@ -1,67 +1,95 @@
-// The Linux sandbox (ADR-0008). The client starts its own executable again
-// as the sandbox's PID 1 ("__jolt-sandbox-init"), in new user, mount, PID,
-// network, UTS, IPC and cgroup namespaces. That fresh process sets up the file
-// system with ordinary code, then forks and execs the command, waits for
-// it, and exits with its exit code; when it exits, the kernel kills every
-// process left in the namespace.
+// The Linux sandbox (ADR-0008), on go++ only (ADR-0021). The client starts
+// its own executable again as the sandbox's PID 1 ("__jolt-sandbox-init"),
+// with SysProcAttr's Cloneflags: new user, mount, PID, network, UTS, IPC and
+// cgroup namespaces. That fresh process sets up the file system with go++'s
+// syscall functions (Mount, PivotRoot, ...), starts the command with
+// ForkExec in a nested user namespace, waits for it, and exits with its exit
+// code; when it exits, the kernel kills every process left in the namespace.
 #include "sandbox/sandbox.hpp"
 
 #include <gopp/bytes.hpp>
+#include <gopp/errors.hpp>
+#include <gopp/os.hpp>
 #include <gopp/os/exec.hpp>
+#include <gopp/path/filepath.hpp>
+#include <gopp/runtime.hpp>
+#include <gopp/sync.hpp>
+#include <gopp/sys/unix.hpp>
 #include <gopp/syscall.hpp>
 
 #include <algorithm>
 #include <cerrno>
+#include <charconv>
 #include <chrono>
 #include <cstdint>
-#include <cstdlib>
 #include <cstring>
-#include <filesystem>
 #include <format>
-#include <fstream>
 #include <map>
 #include <optional>
 #include <set>
-#include <sstream>
-
-#include <fcntl.h>
-#include <net/if.h>
-#include <sched.h>
-#include <signal.h>
-#include <sys/ioctl.h>
-#include <sys/mount.h>
-#include <sys/socket.h>
-#include <sys/stat.h>
-#include <sys/statvfs.h>
-#include <sys/syscall.h>
-#include <sys/wait.h>
-#include <unistd.h>
+#include <string_view>
 
 namespace jolt::sandbox {
 
-namespace fs = std::filesystem;
+using namespace gopp;
+namespace unix = gopp::unix;
 
 namespace {
 
 constexpr const char* initArg = "__jolt-sandbox-init";
+// Probe's child, in the sandbox's namespaces, and the process that child
+// starts in the command's nested user namespace, which only exits.
+constexpr const char* probeArg = "__jolt-sandbox-probe";
+constexpr const char* probeNestedArg = "__jolt-sandbox-probe-nested";
 constexpr int setupFailed = 125;  // the init's exit code when the sandbox couldn't be set up
+
+// The errno an error of go++ holds, as the C library's text: the messages
+// stay those of the C library (strerror) whatever go++ says.
+int errnoOf(const error& err) {
+    if (!err) return 0;
+    if (const auto* e = errors::As<syscall::Errno>(err)) return e->Code;
+    return EIO;
+}
+
+std::string errText(const error& err) { return std::strerror(errnoOf(err)); }
+
+std::string readText(std::string_view path) {
+    auto [b, err] = os::ReadFile(path);
+    if (err) return {};
+    return std::string(asStringView(b));
+}
 
 // ---- the spec, written by the client and read by the init
 
-void put(std::ostream& o, const std::string& s) { o << s.size() << ':' << s << '\n'; }
-
-std::string get(std::istream& in) {
-    std::size_t n = 0;
-    char colon = 0;
-    in >> n >> colon;
-    std::string s(n, '\0');
-    in.read(s.data(), static_cast<std::streamsize>(n));
-    in.get();  // '\n'
-    return s;
+void put(std::string& o, const std::string& s) {
+    o += std::to_string(s.size());
+    o += ':';
+    o += s;
+    o += '\n';
 }
 
-void writeSpec(const fs::path& file, const Spec& s, const std::string& prog) {
-    std::ofstream o(file, std::ios::binary);
+struct specReader {
+    std::string_view in;
+
+    std::string get() {
+        std::size_t n = 0;
+        auto [p, ec] = std::from_chars(in.data(), in.data() + in.size(), n);
+        if (ec != std::errc()) n = 0;
+        in.remove_prefix(std::min(in.size(), static_cast<std::size_t>(p - in.data()) + 1));  // the length and ':'
+        std::string s(in.substr(0, n));
+        in.remove_prefix(std::min(in.size(), n + 1));  // the value and '\n'
+        return s;
+    }
+    long long num() {
+        std::string s = get();
+        long long v = 0;
+        std::from_chars(s.data(), s.data() + s.size(), v);
+        return v;
+    }
+};
+
+std::string encodeSpec(const Spec& s, const std::string& prog) {
+    std::string o;
     put(o, prog);
     put(o, std::to_string(s.argv.size()));
     for (const auto& a : s.argv) put(o, a);
@@ -85,6 +113,7 @@ void writeSpec(const fs::path& file, const Spec& s, const std::string& prog) {
     put(o, std::to_string(s.timeout ? s.timeout->count() : -1));
     put(o, std::to_string(s.grace.count()));
     put(o, s.network ? "1" : "0");
+    return o;
 }
 
 struct ReadSpec {
@@ -92,29 +121,67 @@ struct ReadSpec {
     std::string prog;
 };
 
-ReadSpec readSpec(const fs::path& file) {
-    std::ifstream in(file, std::ios::binary);
+ReadSpec decodeSpec(std::string_view text) {
+    specReader in{text};
     ReadSpec r;
-    r.prog = get(in);
-    for (std::size_t n = std::stoul(get(in)); n; --n) r.spec.argv.push_back(get(in));
-    for (std::size_t n = std::stoul(get(in)); n; --n) {
-        std::string k = get(in);
-        r.spec.env.emplace_back(k, get(in));
+    r.prog = in.get();
+    for (long long n = in.num(); n > 0; --n) r.spec.argv.push_back(in.get());
+    for (long long n = in.num(); n > 0; --n) {
+        std::string k = in.get();
+        r.spec.env.emplace_back(k, in.get());
     }
-    r.spec.cwd = get(in);
-    for (std::size_t n = std::stoul(get(in)); n; --n) {
-        std::string p = get(in);
-        bool writable = get(in) == "1";
-        r.spec.mounts.push_back(Mount{p, writable, get(in)});
+    r.spec.cwd = in.get();
+    for (long long n = in.num(); n > 0; --n) {
+        std::string p = in.get();
+        bool writable = in.get() == "1";
+        r.spec.mounts.push_back(Mount{p, writable, in.get()});
     }
-    r.spec.tmp = get(in);
-    r.spec.home = get(in);
-    r.spec.scratch = get(in);
-    for (std::size_t n = std::stoul(get(in)); n; --n) r.spec.cpus.push_back(std::stoi(get(in)));
-    if (long long t = std::stoll(get(in)); t >= 0) r.spec.timeout = std::chrono::milliseconds(t);
-    r.spec.grace = std::chrono::milliseconds(std::stoll(get(in)));
-    r.spec.network = get(in) == "1";
+    r.spec.tmp = in.get();
+    r.spec.home = in.get();
+    r.spec.scratch = in.get();
+    for (long long n = in.num(); n > 0; --n) r.spec.cpus.push_back(static_cast<int>(in.num()));
+    if (long long t = in.num(); t >= 0) r.spec.timeout = std::chrono::milliseconds(t);
+    r.spec.grace = std::chrono::milliseconds(in.num());
+    r.spec.network = in.get() == "1";
     return r;
+}
+
+// ---- paths, as std::filesystem saw them
+
+// The number of elements of a path, as std::filesystem::path counts them:
+// the root, each name, and an empty name after a trailing separator.
+std::ptrdiff_t depthOf(std::string_view p) {
+    std::ptrdiff_t n = p.starts_with('/') ? 1 : 0;
+    for (std::size_t i = 0; i < p.size();) {
+        std::size_t j = p.find('/', i);
+        if (j == std::string_view::npos) j = p.size();
+        if (j > i) ++n;
+        i = j + 1;
+    }
+    if (p.size() > 1 && p.ends_with('/')) ++n;
+    return n;
+}
+
+// root/p, for an absolute or relative path p.
+std::string under(std::string_view root, std::string_view p) { return filepath::Join(root, p).str(); }
+
+bool isDir(std::string_view p) {
+    auto [fi, err] = os::Stat(p);
+    return !err && fi->IsDir();
+}
+
+bool isSymlink(std::string_view p) {
+    auto [fi, err] = os::Lstat(p);
+    return !err && (fi->Mode() & os::ModeSymlink) != 0;
+}
+
+// The path with every symbolic link resolved, if it exists.
+std::optional<std::string> canonical(std::string_view p) {
+    auto [abs, err] = filepath::Abs(p);
+    if (err) return std::nullopt;
+    auto [real, err2] = filepath::EvalSymlinks(abs);
+    if (err2) return std::nullopt;
+    return real.str();
 }
 
 // ---- the init
@@ -123,76 +190,76 @@ struct SetupError {
     std::string message;
 };
 
-[[noreturn]] void fail(std::string what) { throw SetupError{what + ": " + std::strerror(errno)}; }
+[[noreturn]] void fail(const std::string& what, const error& err) { throw SetupError{what + ": " + errText(err)}; }
 
-void check(int r, std::string what) {
-    if (r != 0) fail(std::move(what));
+void check(const error& err, const std::string& what) {
+    if (err) fail(what, err);
 }
 
 // The flags of the mount that holds path, which an unprivileged bind mount
 // must keep when it is remounted read-only.
-unsigned long lockedFlags(const fs::path& path) {
-    struct statvfs st;
-    if (::statvfs(path.c_str(), &st) != 0) return 0;
-    unsigned long f = 0;
-    if (st.f_flag & ST_NOSUID) f |= MS_NOSUID;
-    if (st.f_flag & ST_NODEV) f |= MS_NODEV;
-    if (st.f_flag & ST_NOEXEC) f |= MS_NOEXEC;
-    if (st.f_flag & ST_NOATIME) f |= MS_NOATIME;
-    if (st.f_flag & ST_NODIRATIME) f |= MS_NODIRATIME;
-    if (st.f_flag & ST_RELATIME) f |= MS_RELATIME;
+uintptr lockedFlags(const std::string& path) {
+    syscall::Statfs_t st;
+    if (syscall::Statfs(path, &st)) return 0;
+    uintptr f = 0;
+    if (st.Flags & unix::ST_NOSUID_) f |= syscall::MS_NOSUID_;
+    if (st.Flags & unix::ST_NODEV_) f |= syscall::MS_NODEV_;
+    if (st.Flags & unix::ST_NOEXEC_) f |= syscall::MS_NOEXEC_;
+    if (st.Flags & unix::ST_NOATIME_) f |= syscall::MS_NOATIME_;
+    if (st.Flags & unix::ST_NODIRATIME_) f |= syscall::MS_NODIRATIME_;
+    if (st.Flags & unix::ST_RELATIME_) f |= syscall::MS_RELATIME_;
     return f;
 }
 
 // The id of the host mount that holds path; nothing if the kernel can't say.
-std::optional<std::uint64_t> mountId(const fs::path& path) {
-    struct statx st;
-    if (::statx(AT_FDCWD, path.c_str(), 0, STATX_MNT_ID, &st) != 0 || !(st.stx_mask & STATX_MNT_ID)) return std::nullopt;
-    return st.stx_mnt_id;
+std::optional<std::uint64_t> mountId(const std::string& path) {
+    unix::Statx_t st;
+    if (unix::Statx(unix::AT_FDCWD_, path, 0, unix::STATX_MNT_ID_, &st) || !(st.Mask & unix::STATX_MNT_ID_)) return std::nullopt;
+    return st.Mnt_id;
 }
 
-void makeDirs(const fs::path& p) {
-    std::error_code ec;
-    fs::create_directories(p, ec);
-    if (ec && !fs::is_directory(p)) {
-        errno = ec.value();
-        fail("can't create the directory " + p.string() + " in the sandbox");
-    }
+void makeDirs(const std::string& p) {
+    if (error err = os::MkdirAll(p, 0777); err && !isDir(p)) fail("can't create the directory " + p + " in the sandbox", err);
+}
+
+// An empty file at path, if there is none.
+error touch(const std::string& path, int flag, os::FileMode perm) {
+    auto [f, err] = os::OpenFile(path, flag | os::O_CREATE_, perm);
+    if (err) return err;
+    f->Close();
+    return nullptr;
 }
 
 // Mounts host path at root/at (root/path if at is empty), read-only unless
 // writable.
-void bind(const fs::path& root, const fs::path& path, bool writable, const fs::path& at = {}) {
-    fs::path target = root / (at.empty() ? path : at).relative_path();
-    std::error_code ec;
-    if (fs::is_directory(path, ec)) {
+void bindMount(const std::string& root, const std::string& path, bool writable, const std::string& at = {}) {
+    std::string target = under(root, at.empty() ? path : at);
+    if (isDir(path)) {
         makeDirs(target);
     } else {
-        makeDirs(target.parent_path());
+        makeDirs(filepath::Dir(target).str());
         // Read-only, so that a mount point that already exists in a
         // read-only mount above it can be used as it is.
-        int fd = ::open(target.c_str(), O_RDONLY | O_CREAT | O_CLOEXEC, 0644);
-        if (fd < 0) fail("can't create the mount point " + path.string() + " in the sandbox");
-        ::close(fd);
+        if (error err = touch(target, os::O_RDONLY_, 0644)) fail("can't create the mount point " + path + " in the sandbox", err);
     }
-    check(::mount(path.c_str(), target.c_str(), nullptr, MS_BIND, nullptr), "can't mount " + path.string() + " into the sandbox");
-    unsigned long flags = MS_REMOUNT | MS_BIND | MS_NOSUID | lockedFlags(path) | (writable ? 0UL : static_cast<unsigned long>(MS_RDONLY));
-    check(::mount(nullptr, target.c_str(), nullptr, flags, nullptr), "can't make the mount of " + path.string() + " read-only");
+    check(syscall::Mount(path, target, "", syscall::MS_BIND_, ""), "can't mount " + path + " into the sandbox");
+    uintptr flags = syscall::MS_REMOUNT_ | syscall::MS_BIND_ | syscall::MS_NOSUID_ | lockedFlags(path) | (writable ? 0 : syscall::MS_RDONLY_);
+    check(syscall::Mount("", target, "", flags, ""), "can't make the mount of " + path + " read-only");
 }
 
 void setUp(const Spec& s) {
-    fs::path root = fs::path(s.scratch) / "root";
+    std::string root = under(s.scratch, "root");
     makeDirs(root);
     // A private mount tree, so nothing propagates to the host.
-    check(::mount(nullptr, "/", nullptr, MS_REC | MS_PRIVATE, nullptr), "can't make the mounts private");
-    check(::mount("tmpfs", root.c_str(), "tmpfs", MS_NOSUID | MS_NODEV, nullptr), "can't mount the sandbox's root");
+    check(syscall::Mount("", "/", "", syscall::MS_REC_ | syscall::MS_PRIVATE_, ""), "can't make the mounts private");
+    check(syscall::Mount("tmpfs", root, "tmpfs", syscall::MS_NOSUID_ | syscall::MS_NODEV_, ""), "can't mount the sandbox's root");
 
     // /tmp and /var/tmp are the private temp directory. They come first, so
     // that allowed paths below /tmp on the host are mounted on top of them.
     for (const char* t : {"/tmp", "/var/tmp"}) {
-        fs::path target = root / fs::path(t).relative_path();
+        std::string target = under(root, t);
         makeDirs(target);
-        check(::mount(s.tmp.c_str(), target.c_str(), nullptr, MS_BIND, nullptr), "can't mount the temp directory");
+        check(syscall::Mount(s.tmp, target, "", syscall::MS_BIND_, ""), "can't mount the temp directory");
     }
     // Then every allowed path, parents before the paths below them.
     std::vector<Mount> all = s.mounts;
@@ -207,40 +274,36 @@ void setUp(const Spec& s) {
     // resolves to, which is mounted instead: programs such as a relocatable
     // compiler find their files through the path they really are at.
     for (auto& m : all) {
-        std::error_code ec;
-        if (!fs::is_symlink(m.path, ec)) continue;
-        fs::path target = fs::canonical(m.path, ec);
-        if (ec) continue;
+        if (!isSymlink(m.path)) continue;
+        auto target = canonical(m.path);
+        if (!target) continue;
         // One shown at a fixed path is the file it resolves to there.
         if (!m.at.empty()) {
-            m.path = target;
+            m.path = *target;
             continue;
         }
-        fs::path link = root / fs::path(m.path).relative_path();
-        makeDirs(link.parent_path());
-        if (!fs::exists(fs::symlink_status(link, ec))) {
-            check(::symlink(target.c_str(), link.c_str()), "can't create the link " + m.path + " in the sandbox");
+        std::string link = under(root, m.path);
+        makeDirs(filepath::Dir(link).str());
+        if (auto [fi, err] = os::Lstat(link); err) {
+            check(os::Symlink(*target, link), "can't create the link " + m.path + " in the sandbox");
         }
-        m.path = target;
+        m.path = *target;
     }
     // By where they appear in the sandbox.
-    auto depth = [](const Mount& m) {
-        fs::path shown = m.at.empty() ? m.path : m.at;
-        return std::distance(shown.begin(), shown.end());
-    };
+    auto depth = [](const Mount& m) { return depthOf(m.at.empty() ? m.path : m.at); };
     std::stable_sort(all.begin(), all.end(), [&](const Mount& a, const Mount& b) { return depth(a) < depth(b); });
     // A path that a directory mounted above it already shows, from the same
     // mount of the host and as writable or not, isn't mounted again: fewer
     // mounts, and none below a directory's mount, which a sandbox started
     // inside this one couldn't bind (the kernel refuses a bind that would
     // uncover what a locked mount hides).
-    std::map<fs::path, std::pair<std::uint64_t, bool>> mounted;  // path -> mount id, writable
+    std::map<std::string, std::pair<std::uint64_t, bool>> mounted;  // path -> mount id, writable
     // Devices below /dev, such as a jobserver (ENGINE-005), go into the
     // sandbox's own /dev, once it is there.
     std::vector<Mount> devices;
     auto inDev = [](const Mount& m) {
-        fs::path rel = fs::path(m.path).lexically_normal().lexically_relative("/dev");
-        return m.at.empty() && fs::path(m.path).is_absolute() && !rel.empty() && *rel.begin() != ".." && rel != ".";
+        std::string p = filepath::Clean(m.path).str();
+        return m.at.empty() && filepath::IsAbs(p) && p.starts_with("/dev/");
     };
     for (const auto& m : all) {
         if (inDev(m)) {
@@ -248,106 +311,102 @@ void setUp(const Spec& s) {
             continue;
         }
         if (!m.at.empty()) {
-            bind(root, fs::path(m.path), m.writable, fs::path(m.at));
+            bindMount(root, m.path, m.writable, m.at);
             continue;
         }
         auto id = mountId(m.path);
         bool shown = false;
-        for (fs::path p = fs::path(m.path).parent_path(); id && !p.empty(); p = p.parent_path()) {
+        for (std::string p = filepath::Dir(m.path).str(); id;) {
             if (auto it = mounted.find(p); it != mounted.end()) {
                 shown = it->second.first == *id && it->second.second == m.writable;
                 break;
             }
-            if (p == p.root_path()) break;
+            std::string up = filepath::Dir(p).str();
+            if (up == p) break;
+            p = up;
         }
         if (shown) continue;
-        bind(root, fs::path(m.path), m.writable);
-        mounted[fs::path(m.path).lexically_normal()] = {id.value_or(0), m.writable};
+        bindMount(root, m.path, m.writable);
+        mounted[filepath::Clean(m.path).str()] = {id.value_or(0), m.writable};
     }
 
     // /proc of the new PID namespace, and a minimal /dev (SANDBOX-002).
-    makeDirs(root / "proc");
-    check(::mount("proc", (root / "proc").c_str(), "proc", MS_NOSUID | MS_NODEV | MS_NOEXEC, nullptr), "can't mount /proc");
-    makeDirs(root / "dev");
+    makeDirs(under(root, "proc"));
+    check(syscall::Mount("proc", under(root, "proc"), "proc", syscall::MS_NOSUID_ | syscall::MS_NODEV_ | syscall::MS_NOEXEC_, ""),
+          "can't mount /proc");
+    makeDirs(under(root, "dev"));
     // Not sticky and world-writable, tmpfs's default, as the host's /dev
     // isn't either: in such a directory the kernel refuses an O_CREAT open,
     // as a shell's > makes, of a device the job doesn't own.
-    check(::mount("tmpfs", (root / "dev").c_str(), "tmpfs", MS_NOSUID | MS_NOEXEC, "mode=755"), "can't mount /dev");
+    check(syscall::Mount("tmpfs", under(root, "dev"), "tmpfs", syscall::MS_NOSUID_ | syscall::MS_NOEXEC_, "mode=755"), "can't mount /dev");
     for (const char* dev : {"/dev/null", "/dev/zero", "/dev/random", "/dev/urandom"}) {
-        fs::path target = root / fs::path(dev).relative_path();
-        std::ofstream(target).close();
-        check(::mount(dev, target.c_str(), nullptr, MS_BIND, nullptr), std::string("can't mount ") + dev + " into the sandbox");
+        std::string target = under(root, dev);
+        touch(target, os::O_WRONLY_ | os::O_TRUNC_, 0666);
+        check(syscall::Mount(dev, target, "", syscall::MS_BIND_, ""), std::string("can't mount ") + dev + " into the sandbox");
     }
     for (auto [link, to] : {std::pair{"/dev/fd", "/proc/self/fd"}, std::pair{"/dev/stdin", "/proc/self/fd/0"},
                             std::pair{"/dev/stdout", "/proc/self/fd/1"}, std::pair{"/dev/stderr", "/proc/self/fd/2"}}) {
-        check(::symlink(to, (root / fs::path(link).relative_path()).c_str()), std::string("can't create ") + link);
+        check(os::Symlink(to, under(root, link)), std::string("can't create ") + link);
     }
-    makeDirs(root / "dev/shm");
-    check(::mount("tmpfs", (root / "dev/shm").c_str(), "tmpfs", MS_NOSUID | MS_NODEV, nullptr), "can't mount /dev/shm");
-    for (const auto& m : devices) bind(root, fs::path(m.path), m.writable);
+    makeDirs(under(root, "dev/shm"));
+    check(syscall::Mount("tmpfs", under(root, "dev/shm"), "tmpfs", syscall::MS_NOSUID_ | syscall::MS_NODEV_, ""), "can't mount /dev/shm");
+    for (const auto& m : devices) bindMount(root, m.path, m.writable);
 
     // /etc/hosts holds only localhost (SANDBOX-002), unless the job has the
     // machine's network, which mounted the machine's (SANDBOX-004).
     if (!s.network) {
-        makeDirs(fs::path(s.scratch) / "etc");
-        std::ofstream(fs::path(s.scratch) / "etc/hosts") << "127.0.0.1 localhost\n::1 localhost\n";
-        makeDirs(root / "etc");
-        std::ofstream(root / "etc/hosts").close();
-        check(::mount((fs::path(s.scratch) / "etc/hosts").c_str(), (root / "etc/hosts").c_str(), nullptr, MS_BIND, nullptr), "can't mount /etc/hosts");
+        makeDirs(under(s.scratch, "etc"));
+        os::WriteFile(under(s.scratch, "etc/hosts"), std::string_view("127.0.0.1 localhost\n::1 localhost\n"), 0666);
+        makeDirs(under(root, "etc"));
+        touch(under(root, "etc/hosts"), os::O_WRONLY_ | os::O_TRUNC_, 0666);
+        check(syscall::Mount(under(s.scratch, "etc/hosts"), under(root, "etc/hosts"), "", syscall::MS_BIND_, ""), "can't mount /etc/hosts");
     }
 
     // The working directory exists even if nothing in it is allowed: an
     // empty directory then (CXX-001).
-    makeDirs(root / fs::path(s.cwd).relative_path());
+    makeDirs(under(root, s.cwd));
 
     // Into the new root, read-only.
-    check(::chdir(root.c_str()), "can't enter the sandbox's root");
-    check(static_cast<int>(::syscall(SYS_pivot_root, ".", ".")), "can't switch to the sandbox's root");
-    check(::umount2(".", MNT_DETACH), "can't detach the host's root");
-    check(::chdir("/"), "can't enter the sandbox's root");
-    check(::mount(nullptr, "/", nullptr, MS_REMOUNT | MS_BIND | MS_RDONLY | MS_NOSUID | MS_NODEV, nullptr),
+    check(syscall::Chdir(root), "can't enter the sandbox's root");
+    check(syscall::PivotRoot(".", "."), "can't switch to the sandbox's root");
+    check(syscall::Unmount(".", syscall::MNT_DETACH_), "can't detach the host's root");
+    check(syscall::Chdir("/"), "can't enter the sandbox's root");
+    check(syscall::Mount("", "/", "", syscall::MS_REMOUNT_ | syscall::MS_BIND_ | syscall::MS_RDONLY_ | syscall::MS_NOSUID_ | syscall::MS_NODEV_, ""),
           "can't make the sandbox's root read-only");
 
     // The private loopback (SANDBOX-001); a job with the machine's network
     // has the machine's interfaces instead (SANDBOX-004).
     if (!s.network) {
-        int sock = ::socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
-        if (sock < 0) fail("can't bring up the sandbox's loopback");
-        struct ifreq ifr;
-        std::memset(&ifr, 0, sizeof(ifr));
-        std::memcpy(ifr.ifr_name, "lo", 3);
-        check(::ioctl(sock, SIOCGIFFLAGS, &ifr), "can't bring up the sandbox's loopback");
-        ifr.ifr_flags = static_cast<short>(ifr.ifr_flags | IFF_UP | IFF_RUNNING);
-        check(::ioctl(sock, SIOCSIFFLAGS, &ifr), "can't bring up the sandbox's loopback");
-        ::close(sock);
+        auto [sock, err] = syscall::Socket(syscall::AF_INET_, syscall::SOCK_DGRAM_ | syscall::SOCK_CLOEXEC_, 0);
+        if (err) fail("can't bring up the sandbox's loopback", err);
+        auto [ifr, err2] = unix::NewIfreq("lo");
+        if (!err2) err2 = unix::IoctlIfreq(sock, unix::SIOCGIFFLAGS_, &ifr);
+        if (!err2) {
+            ifr.SetUint16(static_cast<uint16>(ifr.Uint16() | unix::IFF_UP_ | unix::IFF_RUNNING_));
+            err2 = unix::IoctlIfreq(sock, unix::SIOCSIFFLAGS_, &ifr);
+        }
+        syscall::Close(sock);
+        check(err2, "can't bring up the sandbox's loopback");
     }
 
-    check(::chdir(s.cwd.c_str()), "can't enter the working directory " + s.cwd);
+    check(syscall::Chdir(s.cwd), "can't enter the working directory " + s.cwd);
 }
 
-// Writes text to a file with system calls only, as a forked child may.
-bool writeFile(const char* path, const char* text) {
-    int fd = ::open(path, O_WRONLY | O_CLOEXEC);
-    if (fd < 0) return false;
-    std::size_t n = std::strlen(text);
-    bool ok = ::write(fd, text, n) == static_cast<ssize_t>(n);
-    ::close(fd);
-    return ok;
-}
+// The exit code of a process that ended with status ws.
+int exitCode(syscall::WaitStatus ws) { return ws.Exited() ? ws.ExitStatus() : 128 + ws.Signal().value; }
 
-int init(const fs::path& specFile) {
-    ReadSpec rs = readSpec(specFile);
+int init(std::string_view specFile) {
+    auto [text, rerr] = os::ReadFile(specFile);
+    if (rerr) return setupFailed;
+    ReadSpec rs = decodeSpec(asStringView(text));
     const Spec& s = rs.spec;
     // Setup errors go to a file in the scratch directory, opened before the
     // host's file system disappears.
-    int errFd = ::open((fs::path(s.scratch) / "setup-error").c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+    auto [errFile, eerr] = os::OpenFile(under(s.scratch, "setup-error"), os::O_WRONLY_ | os::O_CREATE_ | os::O_TRUNC_, 0600);
     // Where it says that the command passed its time limit (SANDBOX-003).
-    int timeoutFd = ::open((fs::path(s.scratch) / "timed-out").c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+    auto [timeoutFile, terr] = os::OpenFile(under(s.scratch, "timed-out"), os::O_WRONLY_ | os::O_CREATE_ | os::O_TRUNC_, 0600);
     auto report = [&](const std::string& msg) {
-        if (errFd >= 0) {
-            ssize_t r = ::write(errFd, msg.data(), msg.size());
-            (void)r;
-        }
+        if (!eerr) errFile->Write(as_bytes(msg));
     };
     try {
         setUp(s);
@@ -356,106 +415,87 @@ int init(const fs::path& specFile) {
         return setupFailed;
     }
 
-    // Everything the command needs, prepared before fork: after it, the
-    // child only makes system calls until it execs.
-    std::vector<std::string> argStore = s.argv;
-    argStore[0] = rs.prog;
-    std::vector<char*> argv;
-    for (auto& a : argStore) argv.push_back(a.data());
-    argv.push_back(nullptr);
-    std::vector<std::string> envStore;
-    for (const auto& [k, v] : s.env) envStore.push_back(k + "=" + v);
-    std::vector<char*> envp;
-    for (auto& e : envStore) envp.push_back(e.data());
-    envp.push_back(nullptr);
-    cpu_set_t cpus;
-    CPU_ZERO(&cpus);
-    for (int c : s.cpus) CPU_SET(c, &cpus);
-    std::string execFailed = std::format("can't run {}, which isn't in the sandbox or isn't a program: ", rs.prog);
-
-    // SIGCHLD stays blocked here, so that waiting for it can time out; the
-    // command gets an empty signal mask.
-    sigset_t chld;
-    ::sigemptyset(&chld);
-    ::sigaddset(&chld, SIGCHLD);
-    ::sigprocmask(SIG_BLOCK, &chld, nullptr);
-
-    pid_t cmd = ::fork();
-    if (cmd < 0) {
-        report(std::string("can't start the command: ") + std::strerror(errno));
-        return setupFailed;
+    // The command: as uid and gid 1000, which are the client's outside, in
+    // a user namespace of its own (SANDBOX-002); its stdin is /dev/null,
+    // and stdin, stdout and stderr, and nothing else, reach it.
+    std::vector<string> argv;
+    argv.push_back(string(rs.prog));
+    for (std::size_t i = 1; i < s.argv.size(); ++i) argv.push_back(string(s.argv[i]));
+    syscall::ProcAttr attr;
+    for (const auto& [k, v] : s.env) attr.Env = append(attr.Env, string(k + "=" + v));
+    // A plain descriptor: an os::File on a device would start the netpoller.
+    auto [devnull, derr] = syscall::Open("/dev/null", syscall::O_RDONLY_ | syscall::O_CLOEXEC_, 0);
+    attr.Files = {derr ? uintptr(0) : uintptr(devnull), 1, 2};
+    // Unshareflags, not Cloneflags: the child makes the namespace itself and
+    // writes its maps through /proc/self, as the probe's child must (its
+    // /proc is of another PID namespace, where the child's pid isn't its).
+    syscall::SysProcAttr sys;
+    sys.Unshareflags = syscall::CLONE_NEWUSER_;
+    sys.UidMappings = {syscall::SysProcIDMap{1000, 0, 1}};
+    sys.GidMappings = {syscall::SysProcIDMap{1000, 0, 1}};
+    // The command's pidfd, which the wait below polls.
+    int pidfd = -1;
+    sys.PidFD = &pidfd;
+    attr.Sys = &sys;
+    // Only the CPUs the job was given (ENGINE-005, SANDBOX-002): this
+    // thread's, which the command starts on and inherits. This init runs
+    // its main on this thread, which no fiber of the runtime moves off.
+    if (!s.cpus.empty()) {
+        unix::CPUSet cpus;
+        for (int c : s.cpus) cpus.Set(c);
+        if (unix::SchedSetaffinity(0, &cpus)) return setupFailed;
     }
-    if (cmd == 0) {
-        // Default signal handling and nothing blocked, whatever this
-        // process inherited.
-        for (int sig = 1; sig < NSIG; ++sig) {
-            if (sig != SIGKILL && sig != SIGSTOP) ::signal(sig, SIG_DFL);
-        }
-        sigset_t none;
-        ::sigemptyset(&none);
-        ::sigprocmask(SIG_SETMASK, &none, nullptr);
-        // uid and gid 1000, which are the client's outside (SANDBOX-002).
-        if (::unshare(CLONE_NEWUSER) != 0) ::_exit(setupFailed);
-        if (!writeFile("/proc/self/setgroups", "deny") || !writeFile("/proc/self/uid_map", "1000 0 1") ||
-            !writeFile("/proc/self/gid_map", "1000 0 1")) {
-            ::_exit(setupFailed);
-        }
-        // Only the CPUs the job was given (ENGINE-005, SANDBOX-002).
-        if (!s.cpus.empty() && ::sched_setaffinity(0, sizeof(cpus), &cpus) != 0) ::_exit(setupFailed);
-        int devnull = ::open("/dev/null", O_RDONLY);
-        if (devnull >= 0 && devnull != 0) {
-            ::dup2(devnull, 0);
-            ::close(devnull);
-        }
-        // stdin, stdout and stderr, and nothing else, reach the command.
-        ::syscall(SYS_close_range, 3U, ~0U, 0);
-        ::execve(argv[0], argv.data(), envp.data());
-        int e = errno;
-        ssize_t r = ::write(2, execFailed.data(), execFailed.size());
-        const char* text = std::strerror(e);
-        r = ::write(2, text, std::strlen(text));
-        r = ::write(2, "\n", 1);
-        (void)r;
-        ::_exit(127);
+    auto [cmd, serr] = syscall::ForkExec(rs.prog, argv, &attr);
+    if (!derr) syscall::Close(devnull);
+    if (serr) {
+        std::string msg = std::format("can't run {}, which isn't in the sandbox or isn't a program: {}\n", rs.prog, errText(serr));
+        os::Stderr.Write(as_bytes(msg));
+        return 127;
     }
+
     // PID 1 reaps every process until the command exits. Past its time
     // limit, every process of the job gets SIGTERM, and those still running
     // grace later SIGKILL (SANDBOX-003); kill(-1) from PID 1 reaches each
-    // process of the namespace but itself.
-    using clock = std::chrono::steady_clock;
-    std::optional<clock::time_point> deadline;
-    if (s.timeout) deadline = clock::now() + *s.timeout;
+    // process of the namespace but itself. It waits on this thread with
+    // poll(2) on the command's pidfd, which wakes when the command exits,
+    // and every reapEvery for the processes the command left behind that
+    // exited: no SIGCHLD and no timer, so that go++'s scheduler, which
+    // os/signal and time would start, never runs in this short-lived process.
+    constexpr std::int64_t reapEvery = 100;  // ms
     enum { running, terminating, killing } phase = running;
+    std::optional<std::int64_t> deadline;  // runtime::nanotime() ns
+    if (s.timeout) deadline = runtime::nanotime() + std::chrono::nanoseconds(*s.timeout).count();
     for (;;) {
-        int status = 0;
-        for (pid_t w; (w = ::waitpid(-1, &status, WNOHANG)) != 0;) {
-            if (w < 0) {
-                if (errno == EINTR) continue;
+        for (;;) {
+            syscall::WaitStatus ws;
+            auto [w, werr] = syscall::Wait4(-1, &ws, syscall::WNOHANG_, nullptr);
+            if (werr) {
+                if (errors::Is(werr, syscall::EINTR_)) continue;
                 return setupFailed;
             }
-            if (w == cmd) return WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
+            if (w == 0) break;
+            if (w == cmd) return exitCode(ws);
         }
-        if (deadline && clock::now() >= *deadline) {
-            if (phase == running) {
-                if (timeoutFd >= 0 && ::write(timeoutFd, "1", 1) != 1) {}
-                ::kill(-1, SIGTERM);
-                phase = terminating;
-                deadline = clock::now() + s.grace;
-            } else if (phase == terminating) {
-                ::kill(-1, SIGKILL);
-                phase = killing;
-                deadline.reset();
+        std::int64_t wait = reapEvery;
+        if (deadline) {
+            std::int64_t left = *deadline - runtime::nanotime();
+            if (left <= 0) {
+                if (phase == running) {
+                    if (!terr) timeoutFile->Write(as_bytes(std::string_view("1")));
+                    syscall::Kill(-1, syscall::SIGTERM_);
+                    phase = terminating;
+                    deadline = runtime::nanotime() + std::chrono::nanoseconds(s.grace).count();
+                } else {
+                    syscall::Kill(-1, syscall::SIGKILL_);
+                    phase = killing;
+                    deadline.reset();
+                }
+                continue;
             }
-            continue;
+            wait = std::min(wait, (left + 999999) / 1000000);
         }
-        if (!deadline) {
-            ::sigwaitinfo(&chld, nullptr);
-            continue;
-        }
-        auto left = std::chrono::duration_cast<std::chrono::nanoseconds>(*deadline - clock::now());
-        if (left.count() < 0) left = std::chrono::nanoseconds(0);
-        timespec ts{static_cast<time_t>(left.count() / 1000000000), static_cast<long>(left.count() % 1000000000)};
-        ::sigtimedwait(&chld, nullptr, &ts);
+        unix::PollFd fds[1] = {{.Fd = pidfd, .Events = unix::POLLIN_}};
+        unix::Poll(fds, static_cast<int>(wait));
     }
 }
 
@@ -467,72 +507,120 @@ std::optional<std::string> findOnPath(const std::string& prog, const std::vector
         while (start <= v.size()) {
             std::size_t colon = v.find(':', start);
             if (colon == std::string::npos) colon = v.size();
-            fs::path cand = fs::path(v.substr(start, colon - start)) / prog;
-            std::error_code ec;
-            if (colon > start && fs::is_regular_file(cand, ec)) return cand.string();
+            if (colon > start) {
+                std::string cand = filepath::Join(v.substr(start, colon - start), prog).str();
+                if (auto [fi, err] = os::Stat(cand); !err && fi->Mode().IsRegular()) return cand;
+            }
             start = colon + 1;
         }
     }
     return std::nullopt;
 }
 
+// ---- the probe
+
+// Starts this executable again, as probeNestedArg, which only exits, with
+// sys; the error of starting it, nil once it has exited.
+error tryStart(const syscall::SysProcAttr& sys) {
+    std::vector<string> argv = {string("/proc/self/exe"), string(probeNestedArg)};
+    syscall::ProcAttr attr;
+    attr.Sys = &sys;
+    auto [pid, err] = syscall::ForkExec("/proc/self/exe", argv, &attr);
+    if (err) return err;
+    syscall::WaitStatus ws;
+    while (true) {
+        auto [w, werr] = syscall::Wait4(pid, &ws, 0, nullptr);
+        if (!werr || !errors::Is(werr, syscall::EINTR_)) break;
+    }
+    return nullptr;
+}
+
+// Probe's child, in the namespaces Run's init gets: what init does with
+// them, and the command's nested user namespace. It prints the step that
+// failed and its errno.
+int probeChild(std::string_view tmpfsAt) {
+    using S = ProbeResult::Step;
+    auto failed = [](S step, const error& err) {
+        os::Stdout.Write(as_bytes(std::format("{} {}\n", static_cast<int>(step), errnoOf(err))));
+        return 1;
+    };
+    // As setUp: a private mount tree, and a tmpfs; the namespace goes away
+    // with this process. Not on /: a process whose root a mount covers
+    // counts as chrooted, and may create no user namespace.
+    if (error err = syscall::Mount("", "/", "", syscall::MS_REC_ | syscall::MS_PRIVATE_, "")) return failed(S::PrivateMounts, err);
+    if (error err = syscall::Mount("tmpfs", tmpfsAt, "tmpfs", syscall::MS_NOSUID_ | syscall::MS_NODEV_, "")) return failed(S::Tmpfs, err);
+    // As init's command: uid and gid 1000 in a nested user namespace.
+    syscall::SysProcAttr sys;
+    sys.Unshareflags = syscall::CLONE_NEWUSER_;
+    sys.UidMappings = {syscall::SysProcIDMap{1000, 0, 1}};
+    sys.GidMappings = {syscall::SysProcIDMap{1000, 0, 1}};
+    if (error err = tryStart(sys)) {
+        // Which of the two failed.
+        syscall::SysProcAttr userns;
+        userns.Unshareflags = syscall::CLONE_NEWUSER_;
+        if (error e = tryStart(userns)) return failed(S::NestedUserNamespace, e);
+        return failed(S::NestedIdMaps, err);
+    }
+    return 0;
+}
+
+// The namespaces Run's init is started in; one with the machine's network
+// keeps the machine's network namespace (SANDBOX-004).
+constexpr uintptr initFlags = syscall::CLONE_NEWUSER_ | syscall::CLONE_NEWNS_ | syscall::CLONE_NEWPID_ | syscall::CLONE_NEWUTS_ |
+                              syscall::CLONE_NEWIPC_ | syscall::CLONE_NEWCGROUP_ | syscall::CLONE_NEWNET_;
+
 }  // namespace
 
 std::vector<std::string> NetworkFiles() {
-    std::vector<fs::path> out;
-    std::set<fs::path> seen;
-    auto add = [&](const fs::path& p) {
+    std::vector<std::string> out;
+    std::set<std::string> seen;
+    auto add = [&](const std::string& p) {
         if (seen.insert(p).second) out.push_back(p);
     };
     for (const char* f : {"/etc/resolv.conf", "/etc/hosts", "/etc/nsswitch.conf", "/etc/ssl/certs"}) {
-        std::error_code ec;
-        if (!fs::exists(f, ec)) continue;
+        auto [fi, err] = os::Stat(f);
+        if (err) continue;
         add(f);
-        if (!fs::is_directory(f, ec)) continue;
+        if (!fi->IsDir()) continue;
         // The files the directory's symbolic links name, as the system's
         // CA bundle's certificates, wherever they are.
-        const fs::path dir = fs::canonical(f, ec);
-        if (ec) continue;
-        for (auto it = fs::recursive_directory_iterator(dir, fs::directory_options::skip_permission_denied, ec);
-             !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
-            std::error_code e;
-            if (!it->is_symlink(e)) continue;
-            fs::path target = fs::canonical(it->path(), e);
-            if (e) continue;
-            auto rel = target.lexically_relative(dir);
-            if (!rel.empty() && *rel.begin() != "..") continue;  // inside the directory, mounted with it
-            add(target);
-        }
+        auto dir = canonical(f);
+        if (!dir) continue;
+        filepath::WalkDir(*dir, [&](std::string_view path, const ptr<fs::DirEntry>& d, error werr) -> error {
+            if (werr || !d) return nullptr;  // what can't be read is skipped
+            if ((d->Type() & os::ModeSymlink) == 0) return nullptr;
+            auto target = canonical(path);
+            if (!target) return nullptr;
+            auto [rel, rerr] = filepath::Rel(*dir, *target);
+            if (!rerr && rel != ".." && !rel.str().starts_with("../")) return nullptr;  // inside the directory, mounted with it
+            add(*target);
+            return nullptr;
+        });
     }
-    return {out.begin(), out.end()};
+    return out;
 }
 
 std::optional<int> InitMain(int argc, char** argv) {
-    if (argc < 3 || std::strcmp(argv[1], initArg) != 0) return std::nullopt;
-    return init(argv[2]);
+    if (argc < 2) return std::nullopt;
+    std::string_view arg = argv[1];
+    if (arg == initArg && argc >= 3) return init(argv[2]);
+    if (arg == probeArg && argc >= 3) return probeChild(argv[2]);
+    if (arg == probeNestedArg) return 0;
+    return std::nullopt;
 }
 
 namespace {
 
-// A file below the directory dir, written whole; errno says why not.
-bool writeFileAt(int dir, const char* path, const char* text) {
-    int fd = ::openat(dir, path, O_WRONLY | O_CLOEXEC);
-    if (fd < 0) return false;
-    std::size_t n = std::strlen(text);
-    ssize_t w = ::write(fd, text, n);
-    int e = errno;
-    ::close(fd);
-    if (w == static_cast<ssize_t>(n)) return true;
-    errno = w < 0 ? e : EIO;
-    return false;
-}
-
 template <typename T>
 std::optional<T> readSysctl(const char* path) {
-    std::ifstream f(path);
+    auto [b, err] = os::ReadFile(path);
+    if (err) return std::nullopt;
+    std::string_view s = asStringView(b);
+    while (!s.empty() && (s.front() == ' ' || s.front() == '\t' || s.front() == '\n')) s.remove_prefix(1);
     T v{};
-    if (f >> v) return v;
-    return std::nullopt;
+    auto [p, ec] = std::from_chars(s.data(), s.data() + s.size(), v);
+    if (ec != std::errc() || p == s.data()) return std::nullopt;
+    return v;
 }
 
 const char* describe(ProbeResult::Step s) {
@@ -555,77 +643,43 @@ const char* describe(ProbeResult::Step s) {
 
 ProbeResult Probe() {
     using S = ProbeResult::Step;
-    // Everything the child needs, prepared before fork: after it, the child
-    // only makes system calls, as this process may have other threads.
-    const std::string uidMap = std::format("0 {} 1", ::getuid());
-    const std::string gidMap = std::format("0 {} 1", ::getgid());
+    auto [self, xerr] = os::Readlink("/proc/self/exe");
+    if (xerr) return {S::Fork, errnoOf(xerr)};
     // Where the tmpfs goes: a directory every machine and sandbox has.
-    struct stat st{};
-    const char* tmpfsAt = ::stat("/tmp", &st) == 0 && S_ISDIR(st.st_mode) ? "/tmp" : "/dev";
-    // /proc, opened before anything covers it.
-    int proc = ::open("/proc", O_PATH | O_DIRECTORY | O_CLOEXEC);
-    if (proc < 0) return {S::Fork, errno};
-    int fds[2];
-    if (::pipe2(fds, O_CLOEXEC) != 0) {
-        int e = errno;
-        ::close(proc);
-        return {S::Fork, e};
+    const char* tmpfsAt = isDir("/tmp") ? "/tmp" : "/dev";
+    auto cmd = os::exec::Command(self, string(probeArg), string(tmpfsAt));
+    cmd->Env = {string("JOLT_SANDBOX_INIT=1")};
+    // As Run starts the init: this user as root in a new user namespace
+    // that owns the other namespaces.
+    std::vector<syscall::SysProcIDMap> uidMap = {syscall::SysProcIDMap{0, os::Getuid(), 1}};
+    std::vector<syscall::SysProcIDMap> gidMap = {syscall::SysProcIDMap{0, os::Getgid(), 1}};
+    syscall::SysProcAttr attr;
+    attr.Cloneflags = initFlags;
+    attr.UidMappings = uidMap;
+    attr.GidMappings = gidMap;
+    attr.Pdeathsig = syscall::SIGKILL_;
+    cmd->SysProcAttr = attr;
+    auto [out, err] = cmd->Output();
+    if (!cmd->ProcessState) {
+        // It didn't start: which step failed, tried one at a time.
+        syscall::SysProcAttr plain;
+        if (error e = tryStart(plain)) return {S::Fork, errnoOf(e)};
+        syscall::SysProcAttr sys;
+        sys.Cloneflags = syscall::CLONE_NEWUSER_;
+        if (error e = tryStart(sys)) return {S::UserNamespace, errnoOf(e)};
+        sys.UidMappings = uidMap;
+        sys.GidMappings = gidMap;
+        if (error e = tryStart(sys)) return {S::IdMaps, errnoOf(e)};
+        return {S::Namespaces, errnoOf(err)};
     }
-    pid_t pid = ::fork();
-    if (pid < 0) {
-        int e = errno;
-        ::close(proc);
-        ::close(fds[0]);
-        ::close(fds[1]);
-        return {S::Fork, e};
+    if (cmd->ProcessState->ExitCode() == 0) return {};
+    int step = 0, errnum = 0;
+    std::string_view s = asStringView(out);
+    auto [p, ec] = std::from_chars(s.data(), s.data() + s.size(), step);
+    if (ec == std::errc() && p < s.data() + s.size() && *p == ' ') {
+        auto [p2, ec2] = std::from_chars(p + 1, s.data() + s.size(), errnum);
+        if (ec2 == std::errc() && step > 0 && step <= static_cast<int>(S::NestedIdMaps)) return {static_cast<S>(step), errnum};
     }
-    if (pid == 0) {
-        ::close(fds[0]);
-        auto fail = [&](S step) {
-            int msg[2] = {static_cast<int>(step), errno};
-            ssize_t r = ::write(fds[1], msg, sizeof msg);
-            (void)r;
-            ::_exit(1);
-        };
-        // As Run's clone: this user as root in a new user namespace that
-        // owns the other namespaces.
-        if (::unshare(CLONE_NEWUSER) != 0) fail(S::UserNamespace);
-        if (!writeFileAt(proc, "self/setgroups", "deny") || !writeFileAt(proc, "self/uid_map", uidMap.c_str()) ||
-            !writeFileAt(proc, "self/gid_map", gidMap.c_str())) {
-            fail(S::IdMaps);
-        }
-        if (::unshare(CLONE_NEWNS | CLONE_NEWPID | CLONE_NEWUTS | CLONE_NEWIPC | CLONE_NEWCGROUP | CLONE_NEWNET) != 0) {
-            fail(S::Namespaces);
-        }
-        // As setUp: a private mount tree, and a tmpfs; the namespace goes
-        // away with this process. Not on /: a process whose root a mount
-        // covers counts as chrooted, and may create no user namespace.
-        if (::mount(nullptr, "/", nullptr, MS_REC | MS_PRIVATE, nullptr) != 0) fail(S::PrivateMounts);
-        if (::mount("tmpfs", tmpfsAt, "tmpfs", MS_NOSUID | MS_NODEV, nullptr) != 0) fail(S::Tmpfs);
-        // As init's command: uid and gid 1000 in a nested user namespace.
-        if (::unshare(CLONE_NEWUSER) != 0) fail(S::NestedUserNamespace);
-        if (!writeFileAt(proc, "self/setgroups", "deny") || !writeFileAt(proc, "self/uid_map", "1000 0 1") ||
-            !writeFileAt(proc, "self/gid_map", "1000 0 1")) {
-            fail(S::NestedIdMaps);
-        }
-        ::_exit(0);
-    }
-    ::close(proc);
-    ::close(fds[1]);
-    int msg[2] = {0, 0};
-    ssize_t got = 0;
-    while (got < static_cast<ssize_t>(sizeof msg)) {
-        ssize_t r = ::read(fds[0], reinterpret_cast<char*>(msg) + got, sizeof msg - static_cast<std::size_t>(got));
-        if (r < 0 && errno == EINTR) continue;
-        if (r <= 0) break;
-        got += r;
-    }
-    ::close(fds[0]);
-    int status = 0;
-    while (::waitpid(pid, &status, 0) < 0 && errno == EINTR) {
-    }
-    if (got == static_cast<ssize_t>(sizeof msg)) return {static_cast<S>(msg[0]), msg[1]};
-    if (WIFEXITED(status) && WEXITSTATUS(status) == 0) return {};
     return {S::Fork, ECHILD};  // it ended without saying which step failed
 }
 
@@ -634,8 +688,7 @@ HostFacts ReadHostFacts() {
     h.apparmor_restrict_unprivileged_userns = readSysctl<int>("/proc/sys/kernel/apparmor_restrict_unprivileged_userns");
     h.unprivileged_userns_clone = readSysctl<int>("/proc/sys/kernel/unprivileged_userns_clone");
     h.max_user_namespaces = readSysctl<long>("/proc/sys/user/max_user_namespaces");
-    std::error_code ec;
-    h.exe = fs::read_symlink("/proc/self/exe", ec);
+    if (auto [exe, err] = os::Readlink("/proc/self/exe"); !err) h.exe = exe.str();
     return h;
 }
 
@@ -663,7 +716,10 @@ std::optional<std::string> Diagnose(const ProbeResult& probe, const HostFacts& h
 
 std::optional<std::string> Unavailable() {
     // Once per process: the machine's answer doesn't change while it runs.
-    static const std::optional<std::string> why = Diagnose(Probe(), ReadHostFacts());
+    // Under sync::Once, not a static's initializer: the probe parks.
+    static sync::Once once;
+    static std::optional<std::string> why;
+    once.Do([] { why = Diagnose(Probe(), ReadHostFacts()); });
     return why;
 }
 
@@ -698,7 +754,6 @@ void Cancel::Detach() {
 }
 
 Result Run(const Spec& spec) {
-    using namespace gopp;
     Result res;
     if (auto why = Unavailable()) {
         res.error = *why;
@@ -713,32 +768,30 @@ Result Run(const Spec& spec) {
         res.error = std::format("{}: not found on the job's PATH", spec.argv[0]);
         return res;
     }
-    std::error_code ec;
-    fs::create_directories(spec.scratch, ec);
-    fs::path specFile = fs::path(spec.scratch) / "spec";
-    writeSpec(specFile, spec, *prog);
-    fs::path self = fs::read_symlink("/proc/self/exe", ec);
-    if (ec) {
-        res.error = std::format("can't find the jolt executable to start the sandbox: {}", ec.message());
+    os::MkdirAll(spec.scratch, 0777);
+    std::string specFile = under(spec.scratch, "spec");
+    os::WriteFile(specFile, std::string_view(encodeSpec(spec, *prog)), 0666);
+    auto [self, xerr] = os::Readlink("/proc/self/exe");
+    if (xerr) {
+        res.error = std::format("can't find the jolt executable to start the sandbox: {}", errText(xerr));
         return res;
     }
 
     auto cmd = make_ptr<os::exec::Cmd>();
-    cmd->Path = string(self.string());
-    cmd->Args = {string(self.string()), string(initArg), string(specFile.string())};
+    cmd->Path = self;
+    cmd->Args = {self, string(initArg), string(specFile)};
     cmd->Env = {string("JOLT_SANDBOX_INIT=1")};  // not the client's environment
     syscall::SysProcAttr attr;
-    attr.Cloneflags = syscall::CLONE_NEWUSER_ | syscall::CLONE_NEWNS_ | syscall::CLONE_NEWPID_ | syscall::CLONE_NEWUTS_ |
-                      syscall::CLONE_NEWIPC_ | syscall::CLONE_NEWCGROUP_;
+    attr.Cloneflags = initFlags;
     // A network namespace of its own, with only a loopback, unless it has
     // the machine's network (SANDBOX-001, SANDBOX-004).
-    if (!spec.network) attr.Cloneflags |= syscall::CLONE_NEWNET_;
+    if (spec.network) attr.Cloneflags &= ~syscall::CLONE_NEWNET_;
     // The init is root in its namespace, so that it keeps the capabilities
     // it sets up the sandbox with across execve; the command runs as 1000
     // in a nested namespace (see init).
-    attr.UidMappings = {syscall::SysProcIDMap{0, static_cast<int>(::getuid()), 1}};
-    attr.GidMappings = {syscall::SysProcIDMap{0, static_cast<int>(::getgid()), 1}};
-    attr.Pdeathsig = syscall::Signal(SIGKILL);  // the sandbox dies with its client
+    attr.UidMappings = {syscall::SysProcIDMap{0, os::Getuid(), 1}};
+    attr.GidMappings = {syscall::SysProcIDMap{0, os::Getgid(), 1}};
+    attr.Pdeathsig = syscall::SIGKILL_;  // the sandbox dies with its client
     cmd->SysProcAttr = attr;
 
     // CombinedOutput, with the process killed if the job is cancelled: the
@@ -768,16 +821,11 @@ Result Run(const Spec& spec) {
     res.exit_code = cmd->ProcessState->ExitCode();
     if (res.exit_code < 0) res.exit_code = 128 + static_cast<int>(cmd->ProcessState->Sys().Signal());
     if (res.exit_code == setupFailed) {
-        std::ifstream f(fs::path(spec.scratch) / "setup-error");
-        std::stringstream ss;
-        ss << f.rdbuf();
-        if (!ss.str().empty()) res.error = "the sandbox couldn't be set up: " + ss.str();
+        std::string why = readText(under(spec.scratch, "setup-error"));
+        if (!why.empty()) res.error = "the sandbox couldn't be set up: " + why;
     }
     // Stopped for its time limit (SANDBOX-003).
-    {
-        std::ifstream f(fs::path(spec.scratch) / "timed-out");
-        res.timed_out = f.get() == '1';
-    }
+    res.timed_out = readText(under(spec.scratch, "timed-out")).starts_with('1');
     // A command that couldn't be executed says so on its output.
     if (res.exit_code == 127 && res.output.starts_with("can't run ")) res.error = res.output.substr(0, res.output.find('\n'));
     return res;

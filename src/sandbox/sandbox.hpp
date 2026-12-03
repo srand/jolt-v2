@@ -4,10 +4,11 @@
 // their real paths (CXX-001), so every other path really doesn't exist.
 #pragma once
 
+#include <gopp/sync.hpp>
+
 #include <chrono>
 #include <functional>
 #include <memory>
-#include <mutex>
 #include <optional>
 #include <string>
 #include <utility>
@@ -38,7 +39,7 @@ public:
     void Detach();
 
 private:
-    mutable std::mutex mu_;
+    mutable gopp::sync::Mutex mu_;
     bool stopped_ = false;
     std::function<void()> kill_;
 };
@@ -89,10 +90,11 @@ struct Result {
 // answer; Diagnose turns it into the reason.
 std::optional<std::string> Unavailable();
 
-// What the sandbox needs of the kernel, tried in a forked child of this
-// process: a user namespace with this user mapped to root, the mount, PID,
-// UTS, IPC, cgroup and network namespaces, a private mount tree with a tmpfs
-// mounted on it, and the command's nested user namespace. Reading sysctls
+// What the sandbox needs of the kernel, tried in a child of this process
+// that runs this executable again, started as Run starts the sandbox's PID 1:
+// a user namespace with this user mapped to root, the mount, PID, UTS, IPC,
+// cgroup and network namespaces, a private mount tree with a tmpfs mounted
+// on it, and the command's nested user namespace. Reading sysctls
 // isn't enough: under Ubuntu's AppArmor restriction creating a user
 // namespace succeeds and what is done in it is denied, unless a profile
 // allows user namespaces for this executable.
@@ -129,8 +131,9 @@ std::optional<std::string> Diagnose(const ProbeResult& probe, const HostFacts& h
 Result Run(const Spec& spec);
 
 // The sandbox's PID 1: Run starts the running executable again with the
-// arguments "__jolt-sandbox-init <spec>". Every main() that may run
-// sandboxed jobs calls this first, and returns its exit code if it gives one.
+// arguments "__jolt-sandbox-init <spec>", and Probe with
+// "__jolt-sandbox-probe ...". Every main() that may run sandboxed jobs calls
+// this first, and returns its exit code if it gives one.
 std::optional<int> InitMain(int argc, char** argv);
 
 }  // namespace jolt::sandbox
