@@ -9,11 +9,4 @@
 # the list is empty.
 src/sandbox/linux.cpp
 src/sandbox/sandbox.hpp
-tests/ident/go_test.cpp
-tests/ident/ident_test.cpp
-tests/ident/index_bench_test.cpp
-tests/ident/index_test.cpp
-tests/ident/nix_test.cpp
 tests/sandbox/sandbox_test.cpp
-tests/sec/client_test.cpp
-tests/sec/token_test.cpp

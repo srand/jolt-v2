@@ -7,18 +7,20 @@
 
 #include <gtest/gtest.h>
 
+#include <gopp/os.hpp>
+#include <gopp/path/filepath.hpp>
+#include <gopp/sync.hpp>
+#include <gopp/syscall.hpp>
+#include <gopp/time.hpp>
+
 #include <algorithm>
 #include <atomic>
-#include <chrono>
-#include <filesystem>
-#include <fstream>
+#include <format>
 #include <mutex>
 #include <set>
 
-#include <sys/stat.h>
-#include <unistd.h>
-
-namespace fs = std::filesystem;
+namespace os = gopp::os;
+namespace filepath = gopp::filepath;
 using jolt::ident::Digest;
 using jolt::ident::IndexContents;
 using jolt::ident::IndexEntry;
@@ -29,21 +31,23 @@ namespace {
 
 class IndexTest : public ::testing::Test {
 protected:
-    fs::path base, ws, file;
+    std::string base, ws, file;
     void SetUp() override {
-        base = fs::temp_directory_path() / ("jolt-index-" + std::to_string(::getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
-        fs::remove_all(base);
-        ws = base / "ws";
-        file = base / "cache" / "indexes" / "ws";
-        fs::create_directories(ws);
+        base = filepath::Join(os::TempDir(), "jolt-index-" + std::to_string(os::Getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name()).str();
+        (void)os::RemoveAll(base);
+        ws = base + "/ws";
+        file = base + "/cache/indexes/ws";
+        ASSERT_FALSE(os::MkdirAll(ws, 0777));
     }
-    void TearDown() override { fs::remove_all(base); }
+    void TearDown() override { (void)os::RemoveAll(base); }
     // A file last modified an hour ago, unless recent.
-    fs::path write(const std::string& rel, const std::string& text, bool recent = false) {
-        fs::path p = ws / rel;
-        fs::create_directories(p.parent_path());
-        std::ofstream(p, std::ios::binary) << text;
-        if (!recent) fs::last_write_time(p, fs::file_time_type::clock::now() - std::chrono::hours(1));
+    std::string write(const std::string& rel, const std::string& text, bool recent = false) {
+        const std::string p = ws + "/" + rel;
+        EXPECT_FALSE(os::MkdirAll(filepath::Dir(p), 0777));
+        EXPECT_FALSE(os::WriteFile(p, text, 0666));
+        if (!recent) {
+            EXPECT_FALSE(os::Chtimes(p, gopp::time::Time{}, gopp::time::Now().Add(-gopp::time::Hour)));
+        }
         return p;
     }
     // A walk of the workspace as recipe discovery does, into index, and the
@@ -55,7 +59,7 @@ protected:
     };
     Walked walk(WorkspaceIndex& index, jolt::ident::IndexCpus* cpus = nullptr, std::set<std::string> exclude = {}) {
         Walked w;
-        std::mutex mu;
+        gopp::sync::Mutex mu;
         index.SetHashed([&](const std::string& p) {
             std::lock_guard lock(mu);
             w.hashed.insert(p);
@@ -90,6 +94,13 @@ protected:
     }
 };
 
+// Adds the owner's executable bit to the file's mode.
+void addOwnerExec(const std::string& p) {
+    auto [fi, err] = os::Stat(p);
+    ASSERT_FALSE(err);
+    ASSERT_FALSE(os::Chmod(p, fi->Mode() | 0100));
+}
+
 IndexEntry entry(std::string path, IndexType type, std::uint64_t size, std::int64_t mtime, std::uint8_t fill, std::string target = {}) {
     IndexEntry e = jolt::ident::MakeIndexEntry(std::move(path), type);
     e.size = size;
@@ -115,14 +126,18 @@ IndexContents sample() {
 }
 
 // Every file of the workspace as dist::BuildTree reads them.
-std::vector<jolt::dist::FileInput> filesOf(const fs::path& ws) {
+// (Links are followed to regular files, not into directories.)
+std::vector<jolt::dist::FileInput> filesOf(const std::string& ws) {
     std::vector<jolt::dist::FileInput> out;
-    for (auto it = fs::recursive_directory_iterator(ws); it != fs::recursive_directory_iterator(); ++it) {
-        if (!it->is_regular_file()) continue;
-        auto d = jolt::ident::HashFile(it->path());
-        out.push_back(jolt::dist::FileInput{fs::relative(it->path(), ws).generic_string(), *d, it->file_size(),
-                                            (it->status().permissions() & fs::perms::owner_exec) != fs::perms::none});
-    }
+    (void)filepath::WalkDir(ws, [&](std::string_view path, const gopp::ptr<gopp::fs::DirEntry>& d, gopp::error err) -> gopp::error {
+        if (err) return err;
+        if (d->IsDir()) return nullptr;
+        auto [fi, serr] = os::Stat(path);
+        if (serr || !fi->Mode().IsRegular()) return nullptr;
+        auto h = jolt::ident::HashFile(std::string(path));
+        out.push_back(jolt::dist::FileInput{std::string(path.substr(ws.size() + 1)), *h, static_cast<std::uint64_t>(fi->Size()), (fi->Mode() & 0100) != 0});
+        return nullptr;
+    });
     return out;
 }
 
@@ -152,7 +167,7 @@ public:
     }
 
 private:
-    std::mutex mu_;
+    gopp::sync::Mutex mu_;
     int free_;
     int taken_ = 0;
     int given_back_ = 0;
@@ -223,9 +238,9 @@ TEST(IndexFormat, OrderIsElementByElement) {
 }
 
 TEST(IndexFormat, DIST001_TheFileIsNamedByTheRootsPath) {
-    fs::path a = jolt::ident::IndexFileOf("/c", "/w/a"), b = jolt::ident::IndexFileOf("/c", "/w/b");
+    std::string a = jolt::ident::IndexFileOf("/c", "/w/a"), b = jolt::ident::IndexFileOf("/c", "/w/b");
     EXPECT_NE(a, b);
-    EXPECT_EQ(a.parent_path(), fs::path("/c/indexes"));
+    EXPECT_EQ(filepath::Dir(a), "/c/indexes");
     EXPECT_EQ(a, jolt::ident::IndexFileOf("/c", "/w/x/../a"));
 }
 
@@ -234,15 +249,15 @@ TEST(IndexFormat, DIST001_TheFileIsNamedByTheRootsPath) {
 TEST_F(IndexTest, DIST001_ACorruptIndexFileIsRebuilt) {
     write("a.cpp", "int a;\n");
     write("b.cpp", "int b;\n");
-    fs::create_directories(file.parent_path());
-    std::ofstream(file, std::ios::binary) << "JOLTIDX\ngarbage";
+    ASSERT_FALSE(os::MkdirAll(filepath::Dir(file), 0777));
+    ASSERT_FALSE(os::WriteFile(file, "JOLTIDX\ngarbage", 0666));
     EXPECT_EQ(build().hashed, (std::set<std::string>{"a.cpp", "b.cpp"}));
     EXPECT_EQ(paths(), (std::vector<std::string>{"a.cpp", "b.cpp"}));
     EXPECT_TRUE(build().hashed.empty());
 }
 
 TEST_F(IndexTest, DIST001_AnUnchangedFileIsntHashedAgain) {
-    fs::path a = write("src/a.cpp", "int a;\n");
+    std::string a = write("src/a.cpp", "int a;\n");
     EXPECT_EQ(build().hashed, std::set<std::string>{"src/a.cpp"});
     WorkspaceIndex next(ws, file);
     auto w = walk(next);
@@ -255,18 +270,20 @@ TEST_F(IndexTest, DIST001_AChangedFileIsHashedAgain) {
     write("a.cpp", "int a;\n");
     write("b.cpp", "int b;\n");
     build();
-    fs::path a = write("a.cpp", "int a = 1;\n");
+    std::string a = write("a.cpp", "int a = 1;\n");
     WorkspaceIndex next(ws, file);
     EXPECT_EQ(walk(next).hashed, std::set<std::string>{"a.cpp"});
     EXPECT_EQ(next.Hash(a), jolt::ident::HashFile(a));
 }
 
 TEST_F(IndexTest, DIST001_ASameSizeEditWithANewTimeIsHashedAgain) {
-    fs::path a = write("a.cpp", "int a;\n");
-    auto t = fs::last_write_time(a);
+    std::string a = write("a.cpp", "int a;\n");
+    auto [st, serr] = os::Stat(a);
+    ASSERT_FALSE(serr);
+    auto t = st->ModTime();
     build();
-    std::ofstream(a, std::ios::binary) << "int b;\n";
-    fs::last_write_time(a, t + std::chrono::seconds(1));
+    ASSERT_FALSE(os::WriteFile(a, "int b;\n", 0666));
+    ASSERT_FALSE(os::Chtimes(a, gopp::time::Time{}, t.Add(gopp::time::Second)));
     WorkspaceIndex next(ws, file);
     EXPECT_EQ(walk(next).hashed, std::set<std::string>{"a.cpp"});
     EXPECT_EQ(next.Hash(a), jolt::ident::HashFile(a));
@@ -284,7 +301,7 @@ TEST_F(IndexTest, DIST001_ADeletedFileLeavesTheIndex) {
     write("src/new.cpp", "new\n");
     build();
     EXPECT_EQ(paths(), (std::vector<std::string>{"src", "src/new.cpp", "src/old.cpp"}));
-    fs::remove(ws / "src/old.cpp");
+    ASSERT_FALSE(os::Remove(ws + "/src/old.cpp"));
     build();
     EXPECT_EQ(paths(), (std::vector<std::string>{"src", "src/new.cpp"}));
 }
@@ -292,21 +309,21 @@ TEST_F(IndexTest, DIST001_ADeletedFileLeavesTheIndex) {
 TEST_F(IndexTest, DIST001_TheFileIsntWrittenWhenNothingChanged) {
     write("a.cpp", "int a;\n");
     build();
-    struct stat before, after;
-    ASSERT_EQ(::stat(file.c_str(), &before), 0);
+    gopp::syscall::Stat_t before, after;
+    ASSERT_FALSE(gopp::syscall::Stat(file, &before));
     build();
-    ASSERT_EQ(::stat(file.c_str(), &after), 0);
-    EXPECT_EQ(before.st_ino, after.st_ino);  // replaced by a rename if written
-    EXPECT_EQ(before.st_mtim.tv_nsec, after.st_mtim.tv_nsec);
+    ASSERT_FALSE(gopp::syscall::Stat(file, &after));
+    EXPECT_EQ(before.Ino, after.Ino);  // replaced by a rename if written
+    EXPECT_EQ(before.Mtim.Nsec, after.Mtim.Nsec);
 }
 
 TEST_F(IndexTest, ENGINE001_TheIndexHoldsWhatDiscoveryWalks) {
     write("jolt.workspace", "");
     write("lib/a.cpp", "a\n");
     write("lib/tool.sh", "#!/bin/sh\n");
-    fs::permissions(ws / "lib/tool.sh", fs::perms::owner_exec, fs::perm_options::add);
-    fs::create_directories(ws / "empty");
-    fs::create_symlink("a.cpp", ws / "lib/link");
+    addOwnerExec(ws + "/lib/tool.sh");
+    ASSERT_FALSE(os::MkdirAll(ws + "/empty", 0777));
+    ASSERT_FALSE(os::Symlink("a.cpp", ws + "/lib/link"));
     write(".git/HEAD", "x\n");             // hidden
     write("third_party/x.c", "x\n");       // excluded
     write("vendor/jolt.workspace", "");    // another workspace
@@ -326,15 +343,15 @@ TEST_F(IndexTest, ENGINE001_TheIndexHoldsWhatDiscoveryWalks) {
 }
 
 TEST_F(IndexTest, ENGINE001_AnUnreadableDirectoryKeepsTheWorkspaceSection) {
-    if (::geteuid() == 0) GTEST_SKIP() << "root can read any directory";
+    if (os::Geteuid() == 0) GTEST_SKIP() << "root can read any directory";
     write("a.cpp", "a\n");
     write("secret/b.cpp", "b\n");
     build();
-    fs::permissions(ws / "secret", fs::perms::none);
+    ASSERT_FALSE(os::Chmod(ws + "/secret", 0));
     WorkspaceIndex index(ws, file);
     auto w = walk(index);
     index.Save();
-    fs::permissions(ws / "secret", fs::perms::owner_all);
+    ASSERT_FALSE(os::Chmod(ws + "/secret", 0700));
     EXPECT_FALSE(w.ok);
     // What the file had: the walk didn't list all of the workspace.
     EXPECT_EQ(paths(), (std::vector<std::string>{"a.cpp", "secret", "secret/b.cpp"}));
@@ -348,7 +365,7 @@ TEST_F(IndexTest, DIST001_TheMerkleTreeIsJoltsTreeEncoding) {
     write("lib/deep/c.h", "c\n");
     write("lib-x/d", "d\n");
     write("tool", "#!/bin/sh\n");
-    fs::permissions(ws / "tool", fs::perms::owner_exec, fs::perm_options::add);
+    addOwnerExec(ws + "/tool");
     WorkspaceIndex index(ws, file);
     walk(index);
     auto t = jolt::dist::BuildTree(filesOf(ws), ws);
@@ -362,21 +379,21 @@ TEST_F(IndexTest, DIST001_TheMerkleTreeIsJoltsTreeEncoding) {
 // CACHE-005).
 TEST_F(IndexTest, DIST001_LinksAndEmptyDirectoriesAreTreeEntries) {
     write("a", "a\n");
-    fs::create_symlink("a", ws / "l");
-    fs::create_directories(ws / "e");
+    ASSERT_FALSE(os::Symlink("a", ws + "/l"));
+    ASSERT_FALSE(os::MkdirAll(ws + "/e", 0777));
     WorkspaceIndex index(ws, file);
     walk(index);
     jolt::dist::Tree empty;
     std::string emptyObject = empty.Encode();
     jolt::dist::Tree top;
-    top.entries.push_back(jolt::dist::TreeEntry{"a", jolt::dist::EntryKind::file, *jolt::ident::HashFile(ws / "a"), 2, 1, {}});
+    top.entries.push_back(jolt::dist::TreeEntry{"a", jolt::dist::EntryKind::file, *jolt::ident::HashFile(ws + "/a"), 2, 1, {}});
     top.entries.push_back(jolt::dist::TreeEntry{"e", jolt::dist::EntryKind::directory, jolt::ident::HashBytes(emptyObject), 0, 1, {}});
     top.entries.push_back(jolt::dist::TreeEntry{"l", jolt::dist::EntryKind::symlink, {}, 0, 0, "a"});
     EXPECT_EQ(index.Tree(), jolt::ident::HashBytes(top.Encode()));
 }
 
 TEST_F(IndexTest, DIST001_AFileChangedSinceTheSnapshotIsReported) {
-    fs::path a = write("src/a.cpp", "int a;\n");
+    std::string a = write("src/a.cpp", "int a;\n");
     write("src/b.cpp", "int b;\n");
     WorkspaceIndex index(ws, file);
     walk(index);
@@ -385,7 +402,7 @@ TEST_F(IndexTest, DIST001_AFileChangedSinceTheSnapshotIsReported) {
     auto e = index.Changed(a);
     ASSERT_TRUE(e);
     EXPECT_NE(e->find("src/a.cpp changed during the build"), std::string::npos) << *e;
-    EXPECT_FALSE(index.Changed(ws / "src/b.cpp"));
+    EXPECT_FALSE(index.Changed(ws + "/src/b.cpp"));
     // The snapshot's digest stays the one fingerprints used.
     EXPECT_EQ(index.Hash(a), jolt::ident::HashBytes("int a;\n"));
 }
@@ -393,10 +410,10 @@ TEST_F(IndexTest, DIST001_AFileChangedSinceTheSnapshotIsReported) {
 // ---- files outside the workspace (DIST-001)
 
 TEST_F(IndexTest, DIST001_FilesOutsideTheWorkspaceAreKeptByAbsolutePath) {
-    fs::path outside = base / "toolchain" / "cc1";
-    fs::create_directories(outside.parent_path());
-    std::ofstream(outside, std::ios::binary) << "compiler";
-    fs::last_write_time(outside, fs::file_time_type::clock::now() - std::chrono::hours(1));
+    const std::string outside = base + "/toolchain/cc1";
+    ASSERT_FALSE(os::MkdirAll(filepath::Dir(outside), 0777));
+    ASSERT_FALSE(os::WriteFile(outside, "compiler", 0666));
+    ASSERT_FALSE(os::Chtimes(outside, gopp::time::Time{}, gopp::time::Now().Add(-gopp::time::Hour)));
     write("a.cpp", "a\n");
     {
         WorkspaceIndex index(ws, file);
@@ -408,7 +425,7 @@ TEST_F(IndexTest, DIST001_FilesOutsideTheWorkspaceAreKeptByAbsolutePath) {
     auto c = jolt::ident::ReadIndexFile(file);
     ASSERT_TRUE(c);
     ASSERT_EQ(c->outside.size(), 1u);
-    EXPECT_EQ(c->outside[0].path, outside.string());
+    EXPECT_EQ(c->outside[0].path, outside);
     {
         WorkspaceIndex index(ws, file);
         walk(index);
@@ -416,14 +433,14 @@ TEST_F(IndexTest, DIST001_FilesOutsideTheWorkspaceAreKeptByAbsolutePath) {
         EXPECT_EQ(index.OutsideHashed(), 0u);
     }
     // Changed, it is hashed again; gone, it leaves the index.
-    std::ofstream(outside, std::ios::binary) << "compiler 2";
+    ASSERT_FALSE(os::WriteFile(outside, "compiler 2", 0666));
     {
         WorkspaceIndex index(ws, file);
         EXPECT_EQ(index.Hash(outside), jolt::ident::HashFile(outside));
         EXPECT_EQ(index.OutsideHashed(), 1u);
         index.Save();
     }
-    fs::remove(outside);
+    ASSERT_FALSE(os::Remove(outside));
     write("b.cpp", "b\n");  // something to write
     build();
     c = jolt::ident::ReadIndexFile(file);

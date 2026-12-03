@@ -6,18 +6,15 @@
 #include "sec/testcert.hpp"
 
 #include <gopp/bytes.hpp>
+#include <gopp/os.hpp>
+#include <gopp/path/filepath.hpp>
 
 #include <gtest/gtest.h>
 
-#include <cstdlib>
-#include <filesystem>
-#include <fstream>
 #include <sstream>
 
-#include <sys/stat.h>
-#include <unistd.h>
-
-namespace fs = std::filesystem;
+namespace os = gopp::os;
+namespace filepath = gopp::filepath;
 using jolt::sec::LoadToken;
 using jolt::sec::TokenError;
 using jolt::sec::TokenSource;
@@ -29,20 +26,21 @@ const std::string TokenB = "jolt_BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBA";
 
 class SecClientTest : public ::testing::Test {
 protected:
-    fs::path dir;
+    std::string dir;
     void SetUp() override {
-        dir = fs::temp_directory_path() /
-              ("jolt-secclient-" + std::to_string(::getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
-        fs::remove_all(dir);
-        fs::create_directories(dir);
+        dir = filepath::Join(os::TempDir(), "jolt-secclient-" + std::to_string(os::Getpid()) + "-" +
+                                                ::testing::UnitTest::GetInstance()->current_test_info()->name())
+                  .str();
+        (void)os::RemoveAll(dir);
+        ASSERT_FALSE(os::MkdirAll(dir, 0777));
     }
-    void TearDown() override { fs::remove_all(dir); }
+    void TearDown() override { (void)os::RemoveAll(dir); }
 
-    fs::path tokenFile(const std::string& content, fs::perms mode) {
-        fs::path f = dir / "config" / "jolt" / "token";
-        fs::create_directories(f.parent_path());
-        std::ofstream(f) << content << "\n";
-        fs::permissions(f, mode, fs::perm_options::replace);
+    std::string tokenFile(const std::string& content, os::FileMode mode) {
+        const std::string f = dir + "/config/jolt/token";
+        EXPECT_FALSE(os::MkdirAll(filepath::Dir(f), 0777));
+        EXPECT_FALSE(os::WriteFile(f, content + "\n", 0666));
+        EXPECT_FALSE(os::Chmod(f, mode));
         return f;
     }
     static std::optional<std::string> token(const std::variant<std::optional<std::string>, TokenError>& r) {
@@ -54,54 +52,55 @@ protected:
 }  // namespace
 
 TEST_F(SecClientTest, SEC001_S07_JoltTokenWinsOverTheTokenFile) {
-    fs::path f = tokenFile(TokenA, fs::perms::owner_read | fs::perms::owner_write);
+    std::string f = tokenFile(TokenA, 0600);
     EXPECT_EQ(token(LoadToken(TokenSource{TokenB, f})), TokenB);
     EXPECT_EQ(token(LoadToken(TokenSource{std::nullopt, f})), TokenA);
     // JOLT_TOKEN wins even over a token file that would be refused.
-    fs::permissions(f, fs::perms::owner_read | fs::perms::group_read | fs::perms::others_read, fs::perm_options::replace);
+    ASSERT_FALSE(os::Chmod(f, 0444));
     EXPECT_EQ(token(LoadToken(TokenSource{TokenB, f})), TokenB);
 }
 
 TEST_F(SecClientTest, SEC001_S08_ATokenFileOthersCanReadIsRefused) {
-    if (::geteuid() == 0) GTEST_SKIP() << "permissions don't bind root";
-    for (auto extra : {fs::perms::group_read, fs::perms::others_read, fs::perms::group_write, fs::perms::others_write}) {
-        fs::path f = tokenFile(TokenA, fs::perms::owner_read | fs::perms::owner_write | extra);
+    if (os::Geteuid() == 0) GTEST_SKIP() << "permissions don't bind root";
+    for (os::FileMode extra : {0040, 0004, 0020, 0002}) {
+        std::string f = tokenFile(TokenA, os::FileMode(0600) | extra);
         auto r = LoadToken(TokenSource{std::nullopt, f});
         ASSERT_TRUE(std::holds_alternative<TokenError>(r));
         const std::string& m = std::get<TokenError>(r).message;
-        EXPECT_NE(m.find(f.string()), std::string::npos) << m;
+        EXPECT_NE(m.find(f), std::string::npos) << m;
         EXPECT_NE(m.find("chmod 600"), std::string::npos) << m;
         EXPECT_EQ(m.find(TokenA), std::string::npos) << m;
     }
 }
 
 TEST_F(SecClientTest, SEC001_S10_NoJoltTokenAndNoTokenFileIsNoToken) {
-    EXPECT_EQ(token(LoadToken(TokenSource{std::nullopt, dir / "missing" / "token"})), std::nullopt);
+    EXPECT_EQ(token(LoadToken(TokenSource{std::nullopt, dir + "/missing/token"})), std::nullopt);
 }
 
 TEST_F(SecClientTest, SEC001_TheTokenFileIsInXdgConfigHomeOrTheHomeDirectory) {
-    const char* oldXdg = std::getenv("XDG_CONFIG_HOME");
-    std::string saved = oldXdg ? oldXdg : "";
-    ::setenv("XDG_CONFIG_HOME", (dir / "xdg").c_str(), 1);
-    EXPECT_EQ(jolt::sec::TokenFilePath(), dir / "xdg" / "jolt" / "token");
-    ::unsetenv("XDG_CONFIG_HOME");
-    const char* home = std::getenv("HOME");
-    EXPECT_EQ(jolt::sec::TokenFilePath(), fs::path(home ? home : ".") / ".config" / "jolt" / "token");
-    if (oldXdg) ::setenv("XDG_CONFIG_HOME", saved.c_str(), 1);
+    auto [saved, oldXdg] = os::LookupEnv("XDG_CONFIG_HOME");
+    ASSERT_FALSE(os::Setenv("XDG_CONFIG_HOME", dir + "/xdg"));
+    EXPECT_EQ(jolt::sec::TokenFilePath(), dir + "/xdg/jolt/token");
+    (void)os::Unsetenv("XDG_CONFIG_HOME");
+    auto [home, hasHome] = os::LookupEnv("HOME");
+    EXPECT_EQ(jolt::sec::TokenFilePath(), filepath::Join(hasHome ? home.view() : ".", ".config", "jolt", "token").str());
+    if (oldXdg) (void)os::Setenv("XDG_CONFIG_HOME", saved);
 }
 
 TEST_F(SecClientTest, SEC001_S09_JoltLoginStoresATokenWithoutExposingIt) {
-    fs::path f = dir / "config" / "jolt" / "token";
+    const std::string f = dir + "/config/jolt/token";
     std::istringstream in(TokenA + "\n");
     gopp::bytes::Buffer out, err;
     jolt::cli::LoginOptions o;
     o.in = &in;
     o.file = f;
     EXPECT_EQ(jolt::cli::Login(o, out, err), 0) << err.String().str();
-    struct stat st{};
-    ASSERT_EQ(::stat(f.c_str(), &st), 0);
-    EXPECT_EQ(st.st_mode & 0777, 0600u);
-    std::ifstream file(f);
+    auto [st, serr] = os::Stat(f);
+    ASSERT_FALSE(serr);
+    EXPECT_EQ(st->Mode().Perm(), os::FileMode(0600));
+    auto [data, rerr] = os::ReadFile(f);
+    ASSERT_FALSE(rerr);
+    std::istringstream file{std::string(gopp::asStringView(data))};
     std::string line;
     std::getline(file, line);
     EXPECT_EQ(line, TokenA);
@@ -114,8 +113,9 @@ TEST_F(SecClientTest, SEC001_S09_JoltLoginStoresATokenWithoutExposingIt) {
     std::istringstream in2(TokenB + "\n");
     o.in = &in2;
     EXPECT_EQ(jolt::cli::Login(o, out, err), 0);
-    ASSERT_EQ(::stat(f.c_str(), &st), 0);
-    EXPECT_EQ(st.st_mode & 0777, 0600u);
+    auto [st2, serr2] = os::Stat(f);
+    ASSERT_FALSE(serr2);
+    EXPECT_EQ(st2->Mode().Perm(), os::FileMode(0600));
     EXPECT_EQ(token(LoadToken(TokenSource{std::nullopt, f})), TokenB);
 
     // No token: an error, and the file is unchanged.

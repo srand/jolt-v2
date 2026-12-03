@@ -3,37 +3,41 @@
 
 #include <gtest/gtest.h>
 
-#include <filesystem>
-#include <fstream>
-#include <sstream>
+#include <gopp/os.hpp>
+#include <gopp/path/filepath.hpp>
+
 #include <regex>
 #include <set>
 
-#include <sys/stat.h>
-#include <unistd.h>
-
 using namespace jolt::sec;
-namespace fs = std::filesystem;
+namespace os = gopp::os;
+namespace filepath = gopp::filepath;
 
 namespace {
 
 class TokenTest : public ::testing::Test {
 protected:
-    fs::path dir;
+    std::string dir;
 
     void SetUp() override {
-        dir = fs::temp_directory_path() /
-              ("jolt-token-" + std::to_string(::getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
-        fs::remove_all(dir);
-        fs::create_directories(dir);
+        dir = filepath::Join(os::TempDir(), "jolt-token-" + std::to_string(os::Getpid()) + "-" +
+                                                ::testing::UnitTest::GetInstance()->current_test_info()->name())
+                  .str();
+        (void)os::RemoveAll(dir);
+        ASSERT_FALSE(os::MkdirAll(dir, 0777));
     }
-    void TearDown() override { fs::remove_all(dir); }
+    void TearDown() override { (void)os::RemoveAll(dir); }
 
-    static std::string read(const fs::path& p) {
-        std::ifstream f(p, std::ios::binary);
-        std::stringstream ss;
-        ss << f.rdbuf();
-        return ss.str();
+    static std::string read(const std::string& p) {
+        auto [data, err] = os::ReadFile(p);
+        if (err) return {};
+        return std::string(gopp::asStringView(data));
+    }
+    // The permission bits of the file's mode, or ~0 if it can't be stat'ed.
+    static std::uint32_t perm(const std::string& p) {
+        auto [fi, err] = os::Stat(p);
+        if (err) return ~0u;
+        return static_cast<std::uint32_t>(fi->Mode().Perm());
     }
     template <class T>
     static T ok(Result<T> r) {
@@ -53,8 +57,8 @@ protected:
 }  // namespace
 
 TEST_F(TokenTest, SEC001_S01_TokenIsCreatedOnceStoredAsHashAndImportedOnTheOtherServer) {
-    TokenStore sched(dir / "scheduler" / "tokens");
-    TokenStore cache(dir / "cache" / "token-store");
+    TokenStore sched(dir + "/scheduler/tokens");
+    TokenStore cache(dir + "/cache/token-store");
     auto created = ok(sched.Create(Role::ci));
     // "jolt_" followed by 43 base64url characters.
     EXPECT_TRUE(std::regex_match(created.token, std::regex("jolt_[A-Za-z0-9_-]{43}"))) << created.token;
@@ -71,11 +75,10 @@ TEST_F(TokenTest, SEC001_S01_TokenIsCreatedOnceStoredAsHashAndImportedOnTheOther
     EXPECT_EQ(listed[0].role, Role::ci);
 
     // Store files are readable only by their owner.
-    struct stat st{};
-    ASSERT_EQ(::stat(sched.File().c_str(), &st), 0);
-    EXPECT_EQ(st.st_mode & 0777, 0600u);
-    ASSERT_EQ(::stat(fs::path(sched.File()).parent_path().c_str(), &st), 0);
-    EXPECT_EQ(st.st_mode & 0777, 0700u);
+    ASSERT_FALSE(os::Stat(sched.File()).second);
+    EXPECT_EQ(perm(sched.File()), 0600u);
+    ASSERT_FALSE(os::Stat(filepath::Dir(sched.File())).second);
+    EXPECT_EQ(perm(filepath::Dir(sched.File()).str()), 0700u);
 
     ok(cache.Import(Role::ci, created.token));
     Verifier onSched(sched.File()), onCache(cache.File());
@@ -84,8 +87,8 @@ TEST_F(TokenTest, SEC001_S01_TokenIsCreatedOnceStoredAsHashAndImportedOnTheOther
 }
 
 TEST_F(TokenTest, SEC001_S02_RevokedTokenIsRefusedOnItsNextRequest) {
-    TokenStore sched(dir / "sched-tokens");
-    TokenStore cache(dir / "cache-tokens");
+    TokenStore sched(dir + "/sched-tokens");
+    TokenStore cache(dir + "/cache-tokens");
     auto created = ok(cache.Create(Role::developer));
     ok(sched.Import(Role::developer, created.token));
     Verifier onCache(cache.File()), onSched(sched.File());
@@ -121,7 +124,7 @@ TEST_F(TokenTest, SEC001_TokensAreRandomAndWellFormed) {
 }
 
 TEST_F(TokenTest, SEC001_StoreChangesAndErrors) {
-    TokenStore s(dir / "tokens");
+    TokenStore s(dir + "/tokens");
     auto a = ok(s.Create(Role::worker));
     auto b = ok(s.Create(Role::developer));
     EXPECT_EQ(a.info.id, "t-1");
@@ -142,22 +145,19 @@ TEST_F(TokenTest, SEC001_StoreChangesAndErrors) {
 
     // A store that isn't one is an error naming the file; a server refuses
     // every token while it can't read its store.
-    {
-        std::ofstream f(dir / "bad");
-        f << "something else\n";
-    }
-    auto bad = TokenStore(dir / "bad").List();
+    ASSERT_FALSE(os::WriteFile(dir + "/bad", "something else\n", 0666));
+    auto bad = TokenStore(dir + "/bad").List();
     ASSERT_TRUE(std::holds_alternative<StoreError>(bad));
-    EXPECT_NE(std::get<StoreError>(bad).message.find((dir / "bad").string()), std::string::npos);
+    EXPECT_NE(std::get<StoreError>(bad).message.find((dir + "/bad")), std::string::npos);
     std::vector<std::string> logged;
-    Verifier v(dir / "bad", {.log = [&](const std::string& l) { logged.push_back(l); }, .now = {}});
+    Verifier v(dir + "/bad", {.log = [&](const std::string& l) { logged.push_back(l); }, .now = {}});
     EXPECT_EQ(accepted(v, a.token), "refused");
     ASSERT_EQ(logged.size(), 1u);
     EXPECT_NE(logged[0].find("refusing every token"), std::string::npos);
 }
 
 TEST_F(TokenTest, SEC001_VerifierRereadsTheStoreAndRecordsLastUse) {
-    TokenStore s(dir / "tokens");
+    TokenStore s(dir + "/tokens");
     std::vector<std::string> logged;
     auto now = std::chrono::system_clock::time_point(std::chrono::seconds(1764363600));
     Verifier v(s.File(), {.log = [&](const std::string& l) { logged.push_back(l); }, .now = [&] { return now; }});
@@ -185,7 +185,7 @@ TEST_F(TokenTest, SEC001_VerifierRereadsTheStoreAndRecordsLastUse) {
 
 // The token store details of SEC-001 that the scenarios don't pin down.
 TEST_F(TokenTest, SEC001_LastUseIsRecordedAtMostOnceAMinuteAndImportNamesTheIdItHas) {
-    TokenStore s(dir / "tokens");
+    TokenStore s(dir + "/tokens");
     auto t = ok(s.Create(Role::ci));
     auto now = std::chrono::system_clock::time_point(std::chrono::seconds(1764363600));
     Verifier v(s.File(), {.log = {}, .now = [&] { return now; }});
@@ -207,10 +207,10 @@ TEST_F(TokenTest, SEC001_LastUseIsRecordedAtMostOnceAMinuteAndImportNamesTheIdIt
 }
 
 TEST_F(TokenTest, SEC001_AServerWhoseStoreCantBeReadRefusesEveryTokenUntilItCan) {
-    if (::geteuid() == 0) GTEST_SKIP() << "root reads files whatever their mode";
-    TokenStore s(dir / "tokens");
+    if (os::Geteuid() == 0) GTEST_SKIP() << "root reads files whatever their mode";
+    TokenStore s(dir + "/tokens");
     auto t = ok(s.Create(Role::ci));
-    fs::permissions(s.File(), fs::perms::none);
+    ASSERT_FALSE(os::Chmod(s.File(), 0));
     std::vector<std::string> logged;
     Verifier v(s.File(), {.log = [&](const std::string& l) { logged.push_back(l); }, .now = {}});
     EXPECT_EQ(accepted(v, t.token), "refused");
@@ -219,6 +219,6 @@ TEST_F(TokenTest, SEC001_AServerWhoseStoreCantBeReadRefusesEveryTokenUntilItCan)
     EXPECT_NE(logged[0].find("refusing every token"), std::string::npos) << logged[0];
     EXPECT_NE(logged[0].find(s.File()), std::string::npos) << logged[0];
     // Restoring its mode changes neither its contents nor its time.
-    fs::permissions(s.File(), fs::perms::owner_read | fs::perms::owner_write);
+    ASSERT_FALSE(os::Chmod(s.File(), 0600));
     EXPECT_EQ(accepted(v, t.token), "t-1 ci");
 }

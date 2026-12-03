@@ -5,44 +5,54 @@
 
 #include <gtest/gtest.h>
 
+#include <gopp/os.hpp>
+#include <gopp/path/filepath.hpp>
+#include <gopp/time.hpp>
+
 #include <algorithm>
-#include <chrono>
-#include <cstdlib>
-#include <filesystem>
-#include <fstream>
-#include <unistd.h>
+#include <string>
 
 using namespace jolt::ident;
-namespace fs = std::filesystem;
+namespace os = gopp::os;
+namespace filepath = gopp::filepath;
 
 namespace {
 
+// Adds the owner's executable bit to the file's mode.
+void addOwnerExec(const std::string& p) {
+    auto [fi, err] = os::Stat(p);
+    ASSERT_FALSE(err);
+    ASSERT_FALSE(os::Chmod(p, fi->Mode() | 0100));
+}
+
 class GoIdentityTest : public ::testing::Test {
 protected:
-    fs::path base, goroot;
+    std::string base, goroot;
     void SetUp() override {
-        const char* home = std::getenv("HOME");
-        base = fs::path(home ? home : ".") / ".cache" / "jolt-tests" /
-               ("goid-" + std::to_string(::getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
-        fs::remove_all(base);
-        goroot = base / "go";
+        auto [home, ok] = os::LookupEnv("HOME");
+        base = filepath::Join(ok ? home.view() : ".", ".cache", "jolt-tests",
+                              "goid-" + std::to_string(os::Getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name())
+                   .str();
+        (void)os::RemoveAll(base);
+        goroot = base + "/go";
         write("bin/go", "#!go\n");
-        fs::permissions(goroot / "bin/go", fs::perms::owner_exec, fs::perm_options::add);
+        addOwnerExec(goroot + "/bin/go");
         write("src/fmt/print.go", "package fmt\n");
         write("pkg/tool/linux_amd64/compile", "compile\n");
-        fs::create_directories(base / "ws");
+        ASSERT_FALSE(os::MkdirAll(base + "/ws", 0777));
         // Old enough for the index to keep their hashes (IDENT-001 rule 13).
-        for (auto& e : fs::recursive_directory_iterator(goroot)) {
-            if (e.is_regular_file()) fs::last_write_time(e.path(), fs::file_time_type::clock::now() - std::chrono::hours(1));
-        }
+        const auto old = gopp::time::Now().Add(-gopp::time::Hour);
+        ASSERT_FALSE(filepath::WalkDir(goroot, [&](std::string_view p, const gopp::ptr<gopp::fs::DirEntry>& d, gopp::error err) -> gopp::error {
+            if (err) return err;
+            if (d->Type().IsRegular()) return os::Chtimes(p, gopp::time::Time{}, old);
+            return nullptr;
+        }));
     }
-    void TearDown() override {
-        std::error_code ec;
-        fs::remove_all(base, ec);
-    }
+    void TearDown() override { (void)os::RemoveAll(base); }
     void write(const std::string& rel, const std::string& text) {
-        fs::create_directories((goroot / rel).parent_path());
-        std::ofstream(goroot / rel, std::ios::binary) << text;
+        const std::string p = goroot + "/" + rel;
+        ASSERT_FALSE(os::MkdirAll(filepath::Dir(p), 0777));
+        ASSERT_FALSE(os::WriteFile(p, text, 0666));
     }
     Digest identity(WorkspaceIndex& index, const std::string& version = "1.23.4") {
         auto id = GoIdentity(version, goroot, index);
@@ -59,7 +69,7 @@ TEST(IDENT001, S11_GoVersionIsGoversionWithoutGo) {
 }
 
 TEST_F(GoIdentityTest, S11_TheIdentityIsTheKindTheVersionAndEveryFileUnderGoroot) {
-    WorkspaceIndex index(base / "ws", base / "index");
+    WorkspaceIndex index(base + "/ws", base + "/index");
     Digest a = identity(index);
     EXPECT_EQ(identity(index), a);
     EXPECT_NE(identity(index, "1.23.5"), a);
@@ -68,18 +78,18 @@ TEST_F(GoIdentityTest, S11_TheIdentityIsTheKindTheVersionAndEveryFileUnderGoroot
 }
 
 TEST_F(GoIdentityTest, S12_AChangedFileUnderGorootChangesTheIdentity) {
-    WorkspaceIndex index(base / "ws", base / "index");
+    WorkspaceIndex index(base + "/ws", base + "/index");
     Digest a = identity(index);
     write("src/fmt/print.go", "package fmt // changed\n");
     EXPECT_NE(identity(index), a);
     // So does the executable flag of a file.
     Digest b = identity(index);
-    fs::permissions(goroot / "src/fmt/print.go", fs::perms::owner_exec, fs::perm_options::add);
+    addOwnerExec(goroot + "/src/fmt/print.go");
     EXPECT_NE(identity(index), b);
 }
 
 TEST_F(GoIdentityTest, S13_FilesUnderGorootAreHashedAgainOnlyWhenOneChanges) {
-    WorkspaceIndex index(base / "ws", base / "index");
+    WorkspaceIndex index(base + "/ws", base + "/index");
     Digest a = identity(index);
     std::size_t hashed = index.Hashed();
     EXPECT_EQ(identity(index), a);
@@ -88,16 +98,18 @@ TEST_F(GoIdentityTest, S13_FilesUnderGorootAreHashedAgainOnlyWhenOneChanges) {
 
 TEST_F(GoIdentityTest, S11_FilesBehindALinkOfGorootCountByContent) {
     // A distribution's GOROOT links src elsewhere.
-    fs::path share = base / "share" / "src";
-    fs::create_directories(share / "os");
-    std::ofstream(share / "os" / "file.go", std::ios::binary) << "package os\n";
-    fs::create_directory_symlink(share, goroot / "lib-src");
-    WorkspaceIndex index(base / "ws", base / "index");
+    const std::string share = base + "/share/src";
+    ASSERT_FALSE(os::MkdirAll(share + "/os", 0777));
+    ASSERT_FALSE(os::WriteFile(share + "/os/file.go", "package os\n", 0666));
+    ASSERT_FALSE(os::Symlink(share, goroot + "/lib-src"));
+    WorkspaceIndex index(base + "/ws", base + "/index");
     std::vector<std::string> dirs;
     auto a = GoIdentity("1.23.4", goroot, index, &dirs);
     ASSERT_EQ(a.index(), 0u);
-    EXPECT_NE(std::find(dirs.begin(), dirs.end(), fs::canonical(share).string()), dirs.end());
-    std::ofstream(share / "os" / "file.go", std::ios::binary) << "package os // changed\n";
+    auto [real, rerr] = filepath::EvalSymlinks(share);
+    ASSERT_FALSE(rerr);
+    EXPECT_NE(std::find(dirs.begin(), dirs.end(), real.str()), dirs.end());
+    ASSERT_FALSE(os::WriteFile(share + "/os/file.go", "package os // changed\n", 0666));
     auto b = GoIdentity("1.23.4", goroot, index);
     ASSERT_EQ(b.index(), 0u);
     EXPECT_NE(std::get<Digest>(a), std::get<Digest>(b));
@@ -119,6 +131,7 @@ TEST(IDENT001, S11_AGoOnPathIsFoundWithItsLinksFollowed) {
     std::string path = exe->substr(0, exe->find('\n'));
     auto q = QueryGo(path);
     ASSERT_EQ(q.index(), 0u) << std::get<1>(q);
-    EXPECT_TRUE(fs::is_directory(fs::path(std::get<GoEnv>(q).goroot) / "src"));
+    auto [src, serr] = os::Stat(filepath::Join(std::get<GoEnv>(q).goroot, "src"));
+    EXPECT_TRUE(!serr && src->IsDir());
     EXPECT_EQ(std::get<GoEnv>(q).version, GoVersion(v->substr(0, v->find('\n'))));
 }

@@ -4,17 +4,38 @@
 
 #include <gtest/gtest.h>
 
-#include <cstdlib>
-#include <filesystem>
-#include <fstream>
+#include <gopp/io.hpp>
+#include <gopp/os.hpp>
+#include <gopp/path/filepath.hpp>
+#include <gopp/time.hpp>
+
 #include <functional>
-#include <iterator>
 #include <optional>
 
 using namespace jolt::ident;
-namespace fs = std::filesystem;
+namespace os = gopp::os;
+namespace filepath = gopp::filepath;
 
 namespace {
+
+// The entries of a directory, in the directory's order; none if it can't
+// be read.
+std::vector<std::string> entriesOf(const std::string& dir) {
+    std::vector<std::string> out;
+    auto [f, err] = os::Open(dir);
+    if (err) return out;
+    auto [entries, rerr] = f->ReadDir(0);
+    (void)f->Close();
+    for (const auto& e : entries) out.push_back(dir + "/" + e->Name().str());
+    return out;
+}
+
+// Sets, or clears, the mode bits of the file.
+void setMode(const std::string& p, os::FileMode bits, bool on) {
+    auto [fi, err] = os::Stat(p);
+    ASSERT_FALSE(err);
+    ASSERT_FALSE(os::Chmod(p, on ? fi->Mode() | bits : fi->Mode() & ~bits));
+}
 
 // The input of BLAKE3's published test vectors: bytes 0, 1, ..., 250, repeated.
 std::string vectorInput(std::size_t n) {
@@ -25,22 +46,24 @@ std::string vectorInput(std::size_t n) {
 
 class FingerprintTest : public ::testing::Test {
 protected:
-    fs::path dir;
+    std::string dir;
 
     void SetUp() override {
-        dir = fs::temp_directory_path() / ("jolt-ident-" + std::to_string(::getpid()) + "-" +
-                                           ::testing::UnitTest::GetInstance()->current_test_info()->name());
-        fs::remove_all(dir);
-        fs::create_directories(dir);
+        dir = filepath::Join(os::TempDir(), "jolt-ident-" + std::to_string(os::Getpid()) + "-" +
+                                                ::testing::UnitTest::GetInstance()->current_test_info()->name())
+                  .str();
+        (void)os::RemoveAll(dir);
+        ASSERT_FALSE(os::MkdirAll(dir, 0777));
     }
-    void TearDown() override { fs::remove_all(dir); }
+    void TearDown() override { (void)os::RemoveAll(dir); }
 
-    void write(const fs::path& root, const std::string& rel, const std::string& text) {
-        fs::create_directories((root / rel).parent_path());
-        std::ofstream(root / rel, std::ios::binary) << text;
+    void write(const std::string& root, const std::string& rel, const std::string& text) {
+        const std::string p = root + "/" + rel;
+        ASSERT_FALSE(os::MkdirAll(filepath::Dir(p), 0777));
+        ASSERT_FALSE(os::WriteFile(p, text, 0666));
     }
 
-    FileId id(const fs::path& root, const std::string& rel) {
+    FileId id(const std::string& root, const std::string& rel) {
         auto r = IdentifyFile(root, rel);
         if (auto* e = std::get_if<std::string>(&r)) {
             ADD_FAILURE() << *e;
@@ -50,7 +73,7 @@ protected:
     }
 
     // A job of task "gen" with the inputs gen/a.txt and gen/b.txt under root.
-    JobInfluences job(const fs::path& root) {
+    JobInfluences job(const std::string& root) {
         JobInfluences j;
         j.kind = "job";
         j.task = "gen";
@@ -62,7 +85,7 @@ protected:
         return j;
     }
 
-    std::string fp(const fs::path& root) { return Hex(Fingerprint(job(root))); }
+    std::string fp(const std::string& root) { return Hex(Fingerprint(job(root))); }
 };
 
 }  // namespace
@@ -110,10 +133,10 @@ TEST_F(FingerprintTest, S01_FingerprintIs64HexCharacters) {
 
 TEST_F(FingerprintTest, S02_DifferentCheckoutPathsGiveTheSameFingerprint) {
     for (const auto* root : {"home/alice/ws", "srv/ci/ws"}) {
-        write(dir / root, "gen/a.txt", "a");
-        write(dir / root, "gen/b.txt", "b");
+        write(dir + "/" + root, "gen/a.txt", "a");
+        write(dir + "/" + root, "gen/b.txt", "b");
     }
-    EXPECT_EQ(fp(dir / "home/alice/ws"), fp(dir / "srv/ci/ws"));
+    EXPECT_EQ(fp(dir + "/home/alice/ws"), fp(dir + "/srv/ci/ws"));
 }
 
 TEST_F(FingerprintTest, S04_WhatChangesAFingerprint) {
@@ -126,15 +149,15 @@ TEST_F(FingerprintTest, S04_WhatChangesAFingerprint) {
     write(dir, "gen/a.txt", "a\n");
     EXPECT_EQ(fp(dir), base);
 
-    fs::last_write_time(dir / "gen/a.txt", fs::file_time_type::clock::now() - std::chrono::hours(5));
+    ASSERT_FALSE(os::Chtimes(dir + "/gen/a.txt", gopp::time::Time{}, gopp::time::Now().Add(-5 * gopp::time::Hour)));
     EXPECT_EQ(fp(dir), base) << "touching doesn't";
 
-    fs::permissions(dir / "gen/a.txt", fs::perms::group_write, fs::perm_options::add);
+    setMode(dir + "/gen/a.txt", 0020, true);
     EXPECT_EQ(fp(dir), base) << "group write permission doesn't";
 
-    fs::permissions(dir / "gen/a.txt", fs::perms::owner_exec, fs::perm_options::add);
+    setMode(dir + "/gen/a.txt", 0100, true);
     EXPECT_NE(fp(dir), base) << "the owner execute bit does";
-    fs::permissions(dir / "gen/a.txt", fs::perms::owner_exec, fs::perm_options::remove);
+    setMode(dir + "/gen/a.txt", 0100, false);
 
     write(dir, "gen/a.txt", "a\r\n");
     EXPECT_NE(fp(dir), base) << "CRLF line endings do";
@@ -156,19 +179,19 @@ TEST_F(FingerprintTest, S04_WhatChangesAFingerprint) {
 TEST_F(FingerprintTest, S05_SymbolicLinkInputIsIdentifiedByItsTargetString) {
     write(dir, "gen/real.txt", "1");
     write(dir, "gen/b.txt", "b");
-    fs::create_symlink("real.txt", dir / "gen/a.txt");
+    ASSERT_FALSE(os::Symlink("real.txt", dir + "/gen/a.txt"));
     const std::string base = fp(dir);
     write(dir, "gen/real.txt", "2");
     EXPECT_EQ(fp(dir), base) << "the link's target content doesn't count";
-    fs::remove(dir / "gen/a.txt");
-    fs::create_symlink("other.txt", dir / "gen/a.txt");
+    ASSERT_FALSE(os::Remove(dir + "/gen/a.txt"));
+    ASSERT_FALSE(os::Symlink("other.txt", dir + "/gen/a.txt"));
     EXPECT_NE(fp(dir), base) << "the target string does";
 }
 
 TEST_F(FingerprintTest, S06_ChangedSystemHeaderChangesTheToolchainIdentity) {
     write(dir, "bin/g++", "driver");
     write(dir, "include/stdio.h", "1");
-    ToolchainSpec spec{"gcc", "14.2.0", {dir / "bin/g++"}, {dir / "include"}, std::nullopt, {}, {}, {}, {}};
+    ToolchainSpec spec{"gcc", "14.2.0", {dir + "/bin/g++"}, {dir + "/include"}, std::nullopt, {}, {}, {}, {}};
     auto a = std::get<Digest>(ToolchainIdentity(spec));
     write(dir, "include/stdio.h", "2");
     EXPECT_NE(Hex(std::get<Digest>(ToolchainIdentity(spec))), Hex(a));
@@ -178,7 +201,7 @@ TEST_F(FingerprintTest, S07_UnrelatedLibraryDoesntChangeTheToolchainIdentity) {
     write(dir, "bin/g++", "driver");
     write(dir, "include/stdio.h", "1");
     write(dir, "lib/libstdc++.so", "rt");
-    ToolchainSpec spec{"gcc", "14.2.0", {dir / "bin/g++"}, {dir / "include"}, std::nullopt, {dir / "lib/libstdc++.so"}, {}, {}, {}};
+    ToolchainSpec spec{"gcc", "14.2.0", {dir + "/bin/g++"}, {dir + "/include"}, std::nullopt, {dir + "/lib/libstdc++.so"}, {}, {}, {}};
     auto a = std::get<Digest>(ToolchainIdentity(spec));
     write(dir, "lib/libfoo.so", "unrelated");
     EXPECT_EQ(Hex(std::get<Digest>(ToolchainIdentity(spec))), Hex(a));
@@ -187,7 +210,7 @@ TEST_F(FingerprintTest, S07_UnrelatedLibraryDoesntChangeTheToolchainIdentity) {
 TEST_F(FingerprintTest, S08_ChangedCxxRuntimeChangesTheToolchainIdentity) {
     write(dir, "bin/g++", "driver");
     write(dir, "lib/libstdc++.so", "rt1");
-    ToolchainSpec spec{"gcc", "14.2.0", {dir / "bin/g++"}, {}, std::nullopt, {dir / "lib/libstdc++.so"}, {}, {}, {}};
+    ToolchainSpec spec{"gcc", "14.2.0", {dir + "/bin/g++"}, {}, std::nullopt, {dir + "/lib/libstdc++.so"}, {}, {}, {}};
     auto a = std::get<Digest>(ToolchainIdentity(spec));
     write(dir, "lib/libstdc++.so", "rt2");
     EXPECT_NE(Hex(std::get<Digest>(ToolchainIdentity(spec))), Hex(a));
@@ -295,20 +318,18 @@ TEST(IDENT001, RealToolchainIsDiscovered) {
 namespace {
 
 // A file and a directory of a store path of this machine, if it has one.
-std::optional<std::pair<fs::path, fs::path>> storeFiles() {
-    std::error_code ec;
-    for (fs::directory_iterator it("/nix/store", ec), end; !ec && it != end; it.increment(ec)) {
-        fs::path bin = it->path() / "bin";
-        if (!fs::is_directory(bin, ec)) continue;
-        for (fs::directory_iterator f(bin, ec), fend; !ec && f != fend; f.increment(ec)) {
-            if (f->is_regular_file(ec)) return std::pair{f->path(), it->path()};
+std::optional<std::pair<std::string, std::string>> storeFiles() {
+    for (const auto& path : entriesOf("/nix/store")) {
+        const std::string bin = path + "/bin";
+        if (auto [fi, err] = os::Stat(bin); err || !fi->IsDir()) continue;
+        for (const auto& f : entriesOf(bin)) {
+            if (auto [fi, err] = os::Stat(f); !err && fi->Mode().IsRegular()) return std::pair{f, path};
         }
-        ec.clear();
     }
     return std::nullopt;
 }
 
-ToolchainSpec storeSpec(const fs::path& file, const fs::path& dir) {
+ToolchainSpec storeSpec(const std::string& file, const std::string& dir) {
     ToolchainSpec s;
     s.kind = "gcc";
     s.version = "16.2.0";
@@ -316,8 +337,8 @@ ToolchainSpec storeSpec(const fs::path& file, const fs::path& dir) {
     s.include_dirs = {dir};
     s.runtime_files = {file};
     s.cc = s.cxx = s.ar = file;
-    s.program_dirs = {dir / "libexec"};
-    s.library_dirs = {dir / "lib"};
+    s.program_dirs = {dir + "/libexec"};
+    s.library_dirs = {dir + "/lib"};
     s.target = "x86_64-unknown-linux-gnu";
     return s;
 }
@@ -339,12 +360,7 @@ bool sameSpec(const ToolchainSpec& a, const ToolchainSpec& b) {
            a.library_dirs == b.library_dirs && a.target == b.target && a.scan_deps == b.scan_deps;
 }
 
-std::size_t filesIn(const fs::path& dir) {
-    std::size_t n = 0;
-    std::error_code ec;
-    for (fs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) ++n;
-    return n;
-}
+std::size_t filesIn(const std::string& dir) { return entriesOf(dir).size(); }
 
 }  // namespace
 
@@ -359,7 +375,7 @@ TEST_F(FingerprintTest, IDENT001_AStoreToolchainsSpecIsKeptAndReused) {
     auto first = CachedToolchainSpec(dir, key, d.fn());
     ASSERT_TRUE(std::holds_alternative<ToolchainSpec>(first)) << std::get<std::string>(first);
     EXPECT_EQ(d.calls, 1);
-    EXPECT_EQ(filesIn(dir / "toolchain-specs"), 1u);
+    EXPECT_EQ(filesIn(dir + "/toolchain-specs"), 1u);
     for (int k = 0; k < 2; ++k) {
         auto again = CachedToolchainSpec(dir, key, d.fn());
         ASSERT_TRUE(std::holds_alternative<ToolchainSpec>(again));
@@ -397,18 +413,18 @@ TEST_F(FingerprintTest, IDENT001_ADamagedToolchainSpecEntryIsDiscoveredAgain) {
     CountedDiscovery d;
     d.spec = storeSpec(files->first, files->second);
     (void)CachedToolchainSpec(dir, "key", d.fn());
-    std::vector<fs::path> entries;
-    for (const auto& f : fs::directory_iterator(dir / "toolchain-specs")) entries.push_back(f.path());
+    std::vector<std::string> entries = entriesOf(dir + "/toolchain-specs");
     ASSERT_EQ(entries.size(), 1u);
     std::string kept;
     {
-        std::ifstream f(entries[0], std::ios::binary);
-        kept.assign(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
+        auto [data, err] = os::ReadFile(entries[0]);
+        ASSERT_FALSE(err);
+        kept = std::string(gopp::asStringView(data));
     }
     std::string unknownTag = kept;
     unknownTag.replace(unknownTag.find("version"), 7, "versiom");
     for (const std::string& damaged : {std::string("garbage"), kept.substr(0, kept.size() - 3), unknownTag, std::string()}) {
-        std::ofstream(entries[0], std::ios::binary | std::ios::trunc) << damaged;
+        ASSERT_FALSE(os::WriteFile(entries[0], damaged, 0666));
         int before = d.calls;
         auto got = CachedToolchainSpec(dir, "key", d.fn());
         ASSERT_TRUE(std::holds_alternative<ToolchainSpec>(got));
@@ -422,28 +438,32 @@ TEST_F(FingerprintTest, IDENT001_ADamagedToolchainSpecEntryIsDiscoveredAgain) {
     other.spec = d.spec;
     other.spec.version = "15.1.0";
     (void)CachedToolchainSpec(dir, "other", other.fn());
-    fs::path otherFile;
-    for (const auto& f : fs::directory_iterator(dir / "toolchain-specs")) {
-        if (f.path() != entries[0]) otherFile = f.path();
+    std::string otherFile;
+    for (const auto& f : entriesOf(dir + "/toolchain-specs")) {
+        if (f != entries[0]) otherFile = f;
     }
-    fs::copy_file(otherFile, entries[0], fs::copy_options::overwrite_existing);
+    {
+        auto [data, err] = os::ReadFile(otherFile);
+        ASSERT_FALSE(err);
+        ASSERT_FALSE(os::WriteFile(entries[0], gopp::asStringView(data), 0666));
+    }
     auto got = CachedToolchainSpec(dir, "key", d.fn());
     EXPECT_EQ(std::get<ToolchainSpec>(got).version, "16.2.0");
     // No temporary files are left beside them.
-    EXPECT_EQ(filesIn(dir / "toolchain-specs"), 2u);
+    EXPECT_EQ(filesIn(dir + "/toolchain-specs"), 2u);
 }
 
 TEST_F(FingerprintTest, IDENT001_AToolchainWithFilesOutsideTheStoreIsntKept) {
     write(dir, "usr/bin/g++", "driver");
     write(dir, "usr/include/stdio.h", "header");
     CountedDiscovery d;
-    d.spec = ToolchainSpec{"gcc", "14.2.0", {dir / "usr/bin/g++"}, {dir / "usr/include"}, std::nullopt, {}, dir / "usr/bin/g++",
-                           dir / "usr/bin/g++", dir / "usr/bin/g++"};
+    d.spec = ToolchainSpec{"gcc", "14.2.0", {dir + "/usr/bin/g++"}, {dir + "/usr/include"}, std::nullopt, {}, dir + "/usr/bin/g++",
+                           dir + "/usr/bin/g++", dir + "/usr/bin/g++"};
     EXPECT_FALSE(StoreOnlyToolchainSpec(d.spec));
-    (void)CachedToolchainSpec(dir / "cache", "key", d.fn());
-    (void)CachedToolchainSpec(dir / "cache", "key", d.fn());
+    (void)CachedToolchainSpec(dir + "/cache", "key", d.fn());
+    (void)CachedToolchainSpec(dir + "/cache", "key", d.fn());
     EXPECT_EQ(d.calls, 2) << "discovered every time";
-    EXPECT_EQ(filesIn(dir / "cache" / "toolchain-specs"), 0u);
+    EXPECT_EQ(filesIn(dir + "/cache/toolchain-specs"), 0u);
     // A store toolchain that searches a directory outside the store isn't
     // kept either: a file that appears there could change what it finds.
     auto files = storeFiles();
@@ -454,7 +474,7 @@ TEST_F(FingerprintTest, IDENT001_AToolchainWithFilesOutsideTheStoreIsntKept) {
     EXPECT_FALSE(StoreOnlyToolchainSpec(s));
     // Nor one whose store files no longer exist.
     s = storeSpec(files->first, files->second);
-    s.runtime_files.push_back(files->second / "no-such-file-jolt-test");
+    s.runtime_files.push_back(files->second + "/no-such-file-jolt-test");
     EXPECT_FALSE(StoreOnlyToolchainSpec(s));
 }
 
@@ -479,20 +499,20 @@ TEST(IDENT001, TheToolchainSpecsKeyCoversWhatDiscoveryDependsOn) {
         EXPECT_NE(*o, *key);
     }
     // A variable of this process that the driver reads, unless env sets it.
-    ::setenv("CPLUS_INCLUDE_PATH", "/opt/include", 1);
+    ASSERT_FALSE(os::Setenv("CPLUS_INCLUDE_PATH", "/opt/include"));
     auto withVar = ToolchainSpecKey("gcc", store + "/bin/g++", &env, {});
     EnvOverlay setsIt = env;
     setsIt.emplace_back("CPLUS_INCLUDE_PATH", "/opt/other");
     auto overridden = ToolchainSpecKey("gcc", store + "/bin/g++", &setsIt, {});
-    ::unsetenv("CPLUS_INCLUDE_PATH");
+    (void)os::Unsetenv("CPLUS_INCLUDE_PATH");
     ASSERT_TRUE(withVar);
     EXPECT_NE(*withVar, *key);
     ASSERT_TRUE(overridden);
     EXPECT_EQ(overridden, ToolchainSpecKey("gcc", store + "/bin/g++", &setsIt, {}));
     // One it doesn't read isn't part of it.
-    ::setenv("JOLT_TEST_UNRELATED", "1", 1);
+    ASSERT_FALSE(os::Setenv("JOLT_TEST_UNRELATED", "1"));
     EXPECT_EQ(ToolchainSpecKey("gcc", store + "/bin/g++", &env, {}), key);
-    ::unsetenv("JOLT_TEST_UNRELATED");
+    (void)os::Unsetenv("JOLT_TEST_UNRELATED");
     // Nothing is kept when discovery may find files outside the store: a
     // PATH directory outside it, or a driver given by a path outside it.
     EnvOverlay outside = env;

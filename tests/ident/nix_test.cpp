@@ -4,16 +4,13 @@
 
 #include <gtest/gtest.h>
 
-#include <algorithm>
-#include <cstdlib>
-#include <filesystem>
-#include <format>
-#include <fstream>
-#include <functional>
-#include <iterator>
-#include <set>
+#include <gopp/os.hpp>
+#include <gopp/path/filepath.hpp>
 
-#include <unistd.h>
+#include <algorithm>
+#include <format>
+#include <functional>
+#include <set>
 
 using namespace jolt::ident;
 
@@ -59,48 +56,55 @@ TEST(CXX005, TheIdentityIsTheStorePathNamesAndTheVariables) {
 
 namespace {
 
-namespace fs = std::filesystem;
+namespace os = gopp::os;
+namespace filepath = gopp::filepath;
 
 const std::string cmakePath = "/nix/store/9w3fk2abcdefghijklmnopqrstuvwxyz-cmake-3.30.5";
 
 // A directory of its own for a test, removed when it ends.
 struct TempDir {
-    fs::path path;
+    std::string path;
     explicit TempDir(const std::string& name) {
-        const char* home = std::getenv("HOME");
-        path = fs::path(home ? home : ".") / ".cache" / "jolt-tests" / std::format("{}-{}", name, ::getpid());
-        std::error_code ec;
-        fs::remove_all(path, ec);
-        fs::create_directories(path);
+        auto [home, ok] = os::LookupEnv("HOME");
+        path = filepath::Join(ok ? home.view() : ".", ".cache", "jolt-tests", std::format("{}-{}", name, os::Getpid())).str();
+        (void)os::RemoveAll(path);
+        EXPECT_FALSE(os::MkdirAll(path, 0777));
     }
-    ~TempDir() {
-        std::error_code ec;
-        fs::remove_all(path, ec);
-    }
+    ~TempDir() { (void)os::RemoveAll(path); }
 };
 
-void writeFile(const fs::path& p, const std::string& text) {
-    fs::create_directories(p.parent_path());
-    std::ofstream(p, std::ios::binary) << text;
+void writeFile(const std::string& p, const std::string& text) {
+    EXPECT_FALSE(os::MkdirAll(filepath::Dir(p), 0777));
+    EXPECT_FALSE(os::WriteFile(p, text, 0666));
 }
+
+// The path, absolute with its links resolved; empty if it can't be.
+std::string canonical(const std::string& p) {
+    auto [abs, err] = filepath::Abs(p);
+    if (err) return {};
+    auto [real, rerr] = filepath::EvalSymlinks(abs);
+    return rerr ? std::string() : real.str();
+}
+
+// The process's PATH, empty if it isn't set.
+std::string processPath() { return os::Getenv("PATH").str(); }
 
 // A Nix shell of a workspace in dir/ws, with the fake Nix programs of the
 // test program (tests/sandbox/helper.hpp) in dir/bin, and nix-store if
 // nixStore: the machine's, or else the fake one that fails, which a shell
 // whose variables name no store path never runs.
-NixShell fakeShell(const fs::path& dir, const std::string& text, bool nixStore = true) {
-    jolt::testing::FakeNixPrograms(dir / "bin");
+NixShell fakeShell(const std::string& dir, const std::string& text, bool nixStore = true) {
+    jolt::testing::FakeNixPrograms(dir + "/bin");
     if (nixStore) {
         auto real = jolt::testing::OnPath("nix-store");
-        std::error_code ec;
-        fs::create_symlink(real ? *real : jolt::testing::HelperProgram(), dir / "bin" / "nix-store", ec);
+        (void)os::Symlink(real ? std::string(*real) : std::string(jolt::testing::HelperProgram()), dir + "/bin/nix-store");
     }
-    writeFile(dir / "ws" / "shell.nix", text);
+    writeFile(dir + "/ws/shell.nix", text);
     NixShell s;
-    s.root = dir / "ws";
+    s.root = dir + "/ws";
     s.file = "shell.nix";
-    s.client = {{"PATH", (dir / "bin").string()}, {"HOME", "/home/user"}, {"TERM", "xterm"}, {"USER", "user"}};
-    s.cache_dir = dir / "cache";
+    s.client = {{"PATH", dir + "/bin"}, {"HOME", "/home/user"}, {"TERM", "xterm"}, {"USER", "user"}};
+    s.cache_dir = dir + "/cache";
     s.os = "linux";
     s.arch = "amd64";
     return s;
@@ -110,6 +114,17 @@ std::string errorOf(const std::variant<NixEnvironment, std::string>& got) {
     if (auto* e = std::get_if<std::string>(&got)) return *e;
     ADD_FAILURE() << "expected an error: never a build without its Nix environment";
     return {};
+}
+
+// The files of a directory, in its order; none if it can't be read.
+std::vector<std::string> filesIn(const std::string& dir) {
+    std::vector<std::string> out;
+    auto [f, err] = os::Open(dir);
+    if (err) return out;
+    auto [entries, rerr] = f->ReadDir(0);
+    (void)f->Close();
+    for (const auto& e : entries) out.push_back(dir + "/" + e->Name().str());
+    return out;
 }
 
 bool has(const std::string& s, const std::string& part) { return s.find(part) != std::string::npos; }
@@ -196,20 +211,19 @@ TEST(DIST005, TheIdentityIsTheSortedStorePathNamesAndVariables) {
 }
 
 TEST(DIST005, AFileInsideTheClosureIsIdentifiedByItsStorePathAfterItsLinksAreFollowed) {
-    std::error_code ec;
-    const char* path = std::getenv("PATH");
-    auto sh = FindOnPath("sh", path ? path : "");
-    if (!sh || !fs::canonical(*sh, ec).string().starts_with("/nix/store/")) GTEST_SKIP() << "sh isn't in a Nix store on this machine";
-    std::string real = fs::canonical(*sh, ec).string();
+    const std::string path = processPath();
+    auto sh = FindOnPath("sh", path);
+    if (!sh || !canonical(*sh).starts_with("/nix/store/")) GTEST_SKIP() << "sh isn't in a Nix store on this machine";
+    std::string real = canonical(*sh);
     std::string name = real.substr(11, real.find('/', 11) - 11);
     NixEnvironment e;
     e.closure = {{name, 1}};
     // Through a link outside the store, as /bin/sh or a profile's bin.
-    fs::path link = fs::temp_directory_path() / std::format("jolt-dist005-sh-{}", ::getpid());
-    fs::remove(link, ec);
-    fs::create_symlink(*sh, link);
+    const std::string link = filepath::Join(os::TempDir(), std::format("jolt-dist005-sh-{}", os::Getpid())).str();
+    (void)os::Remove(link);
+    ASSERT_FALSE(os::Symlink(*sh, link));
     auto id = e.Identify(link);
-    fs::remove(link, ec);
+    (void)os::Remove(link);
     ASSERT_TRUE(id);
     EXPECT_EQ(id->store_path, name);
     EXPECT_EQ(id->path, real.substr(11 + name.size() + 1));
@@ -221,21 +235,20 @@ TEST(DIST005, AFileInsideTheClosureIsIdentifiedByItsStorePathAfterItsLinksAreFol
 }
 
 TEST(DIST005, AnEnvironmentHasTheClosureOfTheStorePathsItsVariablesName) {
-    std::error_code ec;
-    const char* path = std::getenv("PATH");
-    auto sh = FindOnPath("sh", path ? path : "");
-    if (!sh || !fs::canonical(*sh, ec).string().starts_with("/nix/store/")) GTEST_SKIP() << "sh isn't in a Nix store on this machine";
-    std::string real = fs::canonical(*sh, ec).string();
+    const std::string path = processPath();
+    auto sh = FindOnPath("sh", path);
+    if (!sh || !canonical(*sh).starts_with("/nix/store/")) GTEST_SKIP() << "sh isn't in a Nix store on this machine";
+    std::string real = canonical(*sh);
     std::string top = real.substr(0, real.find('/', 11));
     // nix-store comes from the client's PATH, not the environment's
     // (DIST-005).
-    auto nixStore = FindOnPath("nix-store", path ? path : "");
+    auto nixStore = FindOnPath("nix-store", path);
     if (!nixStore) GTEST_SKIP() << "nix-store isn't on PATH";
     std::string exported = top + "/bin";
-    auto got = NixEnvironmentOf({{"PATH", exported}}, {{"PATH", fs::path(*nixStore).parent_path().string()}}, "linux", "amd64");
+    auto got = NixEnvironmentOf({{"PATH", exported}}, {{"PATH", filepath::Dir(*nixStore).str()}}, "linux", "amd64");
     ASSERT_TRUE(std::holds_alternative<NixEnvironment>(got)) << std::get<std::string>(got);
     const auto& e = std::get<NixEnvironment>(got);
-    EXPECT_TRUE(e.Holds(fs::path(top).filename().string()));
+    EXPECT_TRUE(e.Holds(filepath::Base(top).str()));
     EXPECT_GT(e.closure.size(), 1u) << "its requisites, such as its C library";
     for (const auto& p : e.closure) EXPECT_GT(p.nar_size, 0u) << p.name;
     EXPECT_TRUE(std::is_sorted(e.closure.begin(), e.closure.end(), [](const auto& a, const auto& b) { return a.name < b.name; }));
@@ -268,15 +281,14 @@ TEST(DIST005, S13_ANixStoreThatFailsIsAnErrorNamingItsExitStatusAndOutput) {
     // A nix-store that fails: the test program, which as "nix-store" prints
     // two lines to stderr and exits with 3 (tests/sandbox/helper.hpp).
     TempDir dir("dist005-s13");
-    fs::create_symlink(jolt::testing::HelperProgram(), dir.path / "nix-store");
+    ASSERT_FALSE(os::Symlink(std::string(jolt::testing::HelperProgram()), dir.path + "/nix-store"));
     // A variable that names a store path, so that there is a closure to ask
     // for: any store path of this machine.
-    std::error_code ec;
-    const char* path = std::getenv("PATH");
-    auto sh = FindOnPath("sh", path ? path : "");
-    std::string real = sh ? fs::canonical(*sh, ec).string() : std::string();
+    const std::string path = processPath();
+    auto sh = FindOnPath("sh", path);
+    std::string real = sh ? canonical(*sh) : std::string();
     if (!real.starts_with("/nix/store/")) GTEST_SKIP() << "sh isn't in a Nix store on this machine";
-    auto got = NixEnvironmentOf({{"SHELL", real}}, {{"PATH", dir.path.string()}}, "linux", "amd64");
+    auto got = NixEnvironmentOf({{"SHELL", real}}, {{"PATH", dir.path}}, "linux", "amd64");
     ASSERT_TRUE(std::holds_alternative<std::string>(got));
     const auto& e = std::get<std::string>(got);
     EXPECT_TRUE(has(e, "nix-store --query --requisites")) << e;
@@ -298,7 +310,7 @@ TEST(DIST005, TheShellsVariablesComeFromNixShellPureWithoutThoseItKeeps) {
     EXPECT_TRUE(e.closure.empty());
     EXPECT_EQ(e.os, "linux");
     EXPECT_EQ(e.identity, NixEnvironmentIdentity(e));
-    EXPECT_EQ(jolt::testing::FakeNixCalls(fs::path(shell.root) / "shell.nix"), (std::vector<std::string>{"nix-instantiate", "nix-shell"}));
+    EXPECT_EQ(jolt::testing::FakeNixCalls(shell.root + "/shell.nix"), (std::vector<std::string>{"nix-instantiate", "nix-shell"}));
 }
 
 TEST(DIST005, AShellHooksOutputIsntPartOfTheVariables) {
@@ -312,13 +324,12 @@ TEST(DIST005, AShellHooksOutputIsntPartOfTheVariables) {
 TEST(DIST005, S16_TheDumpIsKeptInTheLocalCacheUnderTheDerivationPath) {
     TempDir dir("dist005-s16");
     auto shell = fakeShell(dir.path, "import common.nix\nFOO=bar\n");
-    writeFile(fs::path(shell.root) / "common.nix", "COMMON=1\n");
-    fs::path shellFile = fs::path(shell.root) / "shell.nix";
+    writeFile(shell.root + "/common.nix", "COMMON=1\n");
+    const std::string shellFile = shell.root + "/shell.nix";
     auto first = DiscoverNixEnvironment(shell);
     ASSERT_TRUE(std::holds_alternative<NixEnvironment>(first)) << std::get<std::string>(first);
     // One file in <cache>/nix-shells, named by the derivation path.
-    std::vector<fs::path> dumps;
-    for (const auto& f : fs::directory_iterator(fs::path(shell.cache_dir) / "nix-shells")) dumps.push_back(f.path());
+    std::vector<std::string> dumps = filesIn(shell.cache_dir + "/nix-shells");
     ASSERT_EQ(dumps.size(), 1u);
     // While the derivation path is the same, only nix-instantiate runs.
     for (int k = 0; k < 2; ++k) {
@@ -328,17 +339,17 @@ TEST(DIST005, S16_TheDumpIsKeptInTheLocalCacheUnderTheDerivationPath) {
     }
     EXPECT_EQ(jolt::testing::FakeNixCalls(shellFile), (std::vector<std::string>{"nix-instantiate", "nix-shell", "nix-instantiate", "nix-instantiate"}));
     // A file the shell imports changes its derivation path: dumped again.
-    writeFile(fs::path(shell.root) / "common.nix", "COMMON=2\n");
+    writeFile(shell.root + "/common.nix", "COMMON=2\n");
     auto changed = DiscoverNixEnvironment(shell);
     ASSERT_TRUE(std::holds_alternative<NixEnvironment>(changed)) << std::get<std::string>(changed);
     EXPECT_EQ(std::get<NixEnvironment>(changed).Variable("COMMON"), "2");
     EXPECT_EQ(jolt::testing::FakeNixCalls(shellFile).back(), "nix-shell");
     // A damaged dump is dumped again rather than read.
-    fs::remove_all(fs::path(shell.cache_dir) / "nix-shells");
-    writeFile(fs::path(shell.root) / "common.nix", "COMMON=1\n");
+    ASSERT_FALSE(os::RemoveAll(shell.cache_dir + "/nix-shells"));
+    writeFile(shell.root + "/common.nix", "COMMON=1\n");
     auto rewritten = DiscoverNixEnvironment(shell);
     ASSERT_TRUE(std::holds_alternative<NixEnvironment>(rewritten));
-    for (const auto& f : fs::directory_iterator(fs::path(shell.cache_dir) / "nix-shells")) std::ofstream(f.path(), std::ios::trunc) << "garbage";
+    for (const auto& f : filesIn(shell.cache_dir + "/nix-shells")) ASSERT_FALSE(os::WriteFile(f, "garbage", 0666));
     auto calls = jolt::testing::FakeNixCalls(shellFile).size();
     auto reread = DiscoverNixEnvironment(shell);
     ASSERT_TRUE(std::holds_alternative<NixEnvironment>(reread)) << std::get<std::string>(reread);
@@ -348,9 +359,9 @@ TEST(DIST005, S16_TheDumpIsKeptInTheLocalCacheUnderTheDerivationPath) {
               (std::vector<std::string>{"nix-instantiate", "nix-shell"}));
     // No temporary files are left beside the dumps.
     std::size_t files = 0;
-    for (const auto& f : fs::directory_iterator(fs::path(shell.cache_dir) / "nix-shells")) {
+    for (const auto& f : filesIn(shell.cache_dir + "/nix-shells")) {
         ++files;
-        EXPECT_FALSE(has(f.path().filename().string(), ".tmp")) << f.path();
+        EXPECT_FALSE(has(filepath::Base(f).str(), ".tmp")) << f;
     }
     EXPECT_EQ(files, 1u);
 }
@@ -362,19 +373,19 @@ TEST(DIST005, AMissingShellFileIsAnErrorNamingIt) {
     auto e = errorOf(DiscoverNixEnvironment(shell));
     EXPECT_TRUE(has(e, "nix/missing.nix")) << e;
     EXPECT_TRUE(has(e, "doesn't exist")) << e;
-    EXPECT_TRUE(jolt::testing::FakeNixCalls(fs::path(shell.root) / "nix/missing.nix").empty());
+    EXPECT_TRUE(jolt::testing::FakeNixCalls(shell.root + "/nix/missing.nix").empty());
 }
 
 TEST(DIST005, AMissingNixProgramIsAnErrorNamingIt) {
     for (const char* missing : {"nix-instantiate", "nix-shell", "nix-store"}) {
         TempDir dir(std::string("dist005-missing-") + missing);
         auto shell = fakeShell(dir.path, "FOO=bar\n");
-        fs::remove(dir.path / "bin" / missing);
+        ASSERT_FALSE(os::Remove(dir.path + "/bin/" + missing));
         auto e = errorOf(DiscoverNixEnvironment(shell));
         EXPECT_TRUE(has(e, "shell.nix")) << e;
         EXPECT_TRUE(has(e, std::string(missing) + ", which wasn't found on PATH")) << e;
         // None of them runs.
-        EXPECT_TRUE(jolt::testing::FakeNixCalls(fs::path(shell.root) / "shell.nix").empty()) << missing;
+        EXPECT_TRUE(jolt::testing::FakeNixCalls(shell.root + "/shell.nix").empty()) << missing;
     }
 }
 
@@ -385,7 +396,7 @@ TEST(DIST005, AFailingNixInstantiateIsAnErrorNamingItsExitStatusAndFirstLine) {
     EXPECT_TRUE(has(e, "shell.nix")) << e;
     EXPECT_TRUE(has(e, "nix-instantiate exited with status 1: error: undefined variable 'nonexistent'")) << e;
     EXPECT_FALSE(has(e, "second line")) << e;
-    EXPECT_EQ(jolt::testing::FakeNixCalls(fs::path(shell.root) / "shell.nix"), (std::vector<std::string>{"nix-instantiate"}));
+    EXPECT_EQ(jolt::testing::FakeNixCalls(shell.root + "/shell.nix"), (std::vector<std::string>{"nix-instantiate"}));
 }
 
 TEST(DIST005, S17_ANixShellThatCantBeBuiltIsAnErrorNamingItsExitStatusAndFirstLine) {
@@ -396,8 +407,7 @@ TEST(DIST005, S17_ANixShellThatCantBeBuiltIsAnErrorNamingItsExitStatusAndFirstLi
     EXPECT_TRUE(has(e, "nix-shell exited with status 1: error: builder for '/nix/store/x-broken.drv' failed with exit code 2")) << e;
     EXPECT_FALSE(has(e, "second line")) << e;
     // Nothing is kept for the next build.
-    std::error_code ec;
-    EXPECT_FALSE(fs::exists(fs::path(shell.cache_dir) / "nix-shells", ec) && !fs::is_empty(fs::path(shell.cache_dir) / "nix-shells", ec));
+    EXPECT_FALSE(!os::Stat(shell.cache_dir + "/nix-shells").second && !filesIn(shell.cache_dir + "/nix-shells").empty());
 }
 
 TEST(DIST005, TheNixProgramsRunWithTheClientsEnvironmentInTheWorkspaceRoot) {
@@ -406,9 +416,9 @@ TEST(DIST005, TheNixProgramsRunWithTheClientsEnvironmentInTheWorkspaceRoot) {
     // the client's alone, not this process's.
     auto shell = fakeShell(dir.path, "inherit\n");
     shell.client.emplace_back("JOLT_CLIENT_ONLY", "yes");
-    ::setenv("JOLT_PROCESS_ONLY", "yes", 1);
+    ASSERT_FALSE(os::Setenv("JOLT_PROCESS_ONLY", "yes"));
     auto got = DiscoverNixEnvironment(shell);
-    ::unsetenv("JOLT_PROCESS_ONLY");
+    (void)os::Unsetenv("JOLT_PROCESS_ONLY");
     ASSERT_TRUE(std::holds_alternative<NixEnvironment>(got)) << std::get<std::string>(got);
     const auto& e = std::get<NixEnvironment>(got);
     EXPECT_EQ(e.Variable("JOLT_CLIENT_ONLY"), "yes");
@@ -439,12 +449,6 @@ const std::set<std::string> someRoots = {cmakePath, glibcPath};
 
 StoreClosure someClosure() { return StoreClosure{{glibcPath, cmakePath}, {1000, 2000}}; }
 
-std::vector<fs::path> filesIn(const fs::path& dir) {
-    std::vector<fs::path> out;
-    std::error_code ec;
-    for (fs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) out.push_back(it->path());
-    return out;
-}
 
 }  // namespace
 
@@ -456,7 +460,7 @@ TEST(DIST005, TheClosureOfTheSameRootsIsKeptAndReused) {
     ASSERT_TRUE(std::holds_alternative<StoreClosure>(first)) << std::get<std::string>(first);
     EXPECT_EQ(std::get<StoreClosure>(first), someClosure());
     EXPECT_EQ(q.calls, 1);
-    ASSERT_EQ(filesIn(dir.path / "nix-closures").size(), 1u);
+    ASSERT_EQ(filesIn(dir.path + "/nix-closures").size(), 1u);
     // Again: read from the local cache, without asking nix-store.
     for (int k = 0; k < 2; ++k) {
         auto again = CachedStoreClosure(dir.path, someRoots, true, q.fn());
@@ -504,19 +508,20 @@ TEST(DIST005, ADamagedClosureEntryIsAskedForAgainAndReplaced) {
     CountedQuery q;
     q.closure = someClosure();
     (void)CachedStoreClosure(dir.path, someRoots, true, q.fn());
-    auto files = filesIn(dir.path / "nix-closures");
+    auto files = filesIn(dir.path + "/nix-closures");
     ASSERT_EQ(files.size(), 1u);
     std::string kept;
     {
-        std::ifstream f(files[0], std::ios::binary);
-        kept.assign(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
+        auto [data, err] = os::ReadFile(files[0]);
+        ASSERT_FALSE(err);
+        kept = std::string(gopp::asStringView(data));
     }
     // Garbage, an entry cut short, a size that isn't a number, an empty file.
     std::string badSize = kept;
     ASSERT_NE(badSize.find(" 1000\n"), std::string::npos) << kept;
     badSize.replace(badSize.find(" 1000\n"), 6, " 1x00\n");
     for (const std::string& damaged : {std::string("garbage"), kept.substr(0, kept.size() - 5), badSize, std::string()}) {
-        std::ofstream(files[0], std::ios::binary | std::ios::trunc) << damaged;
+        ASSERT_FALSE(os::WriteFile(files[0], damaged, 0666));
         int before = q.calls;
         auto got = CachedStoreClosure(dir.path, someRoots, true, q.fn());
         ASSERT_TRUE(std::holds_alternative<StoreClosure>(got));
@@ -527,7 +532,7 @@ TEST(DIST005, ADamagedClosureEntryIsAskedForAgainAndReplaced) {
         EXPECT_EQ(q.calls, before + 1);
     }
     // No temporary files are left beside it.
-    EXPECT_EQ(filesIn(dir.path / "nix-closures").size(), 1u);
+    EXPECT_EQ(filesIn(dir.path + "/nix-closures").size(), 1u);
 }
 
 TEST(DIST005, AFailedClosureQueryIsntKept) {
@@ -543,37 +548,36 @@ TEST(DIST005, AFailedClosureQueryIsntKept) {
         EXPECT_TRUE(has(std::get<std::string>(got), "exited with status 1")) << std::get<std::string>(got);
     }
     EXPECT_EQ(calls, 2);
-    EXPECT_TRUE(filesIn(dir.path / "nix-closures").empty());
+    EXPECT_TRUE(filesIn(dir.path + "/nix-closures").empty());
     // Without a local cache directory nothing is kept either.
     CountedQuery q;
     q.closure = someClosure();
-    (void)CachedStoreClosure(fs::path(), someRoots, true, q.fn());
-    (void)CachedStoreClosure(fs::path(), someRoots, true, q.fn());
+    (void)CachedStoreClosure(std::string(), someRoots, true, q.fn());
+    (void)CachedStoreClosure(std::string(), someRoots, true, q.fn());
     EXPECT_EQ(q.calls, 2);
 }
 
 TEST(DIST005, AnEnvironmentsClosureIsKeptInTheLocalCache) {
     // The machine's nix-store, with a store path of this machine.
-    std::error_code ec;
-    const char* path = std::getenv("PATH");
-    auto sh = FindOnPath("sh", path ? path : "");
-    if (!sh || !fs::canonical(*sh, ec).string().starts_with("/nix/store/")) GTEST_SKIP() << "sh isn't in a Nix store on this machine";
-    auto nixStore = FindOnPath("nix-store", path ? path : "");
+    const std::string path = processPath();
+    auto sh = FindOnPath("sh", path);
+    if (!sh || !canonical(*sh).starts_with("/nix/store/")) GTEST_SKIP() << "sh isn't in a Nix store on this machine";
+    auto nixStore = FindOnPath("nix-store", path);
     if (!nixStore) GTEST_SKIP() << "nix-store isn't on PATH";
-    std::string real = fs::canonical(*sh, ec).string();
+    std::string real = canonical(*sh);
     std::string top = real.substr(0, real.find('/', 11));
     TempDir dir("dist005-closure-env");
     // Variables of their own, so that this process hasn't computed it.
-    EnvVars vars = {{"PATH", top + "/bin"}, {"JOLT_TEST", dir.path.string()}};
-    auto first = NixEnvironmentOf(vars, {{"PATH", fs::path(*nixStore).parent_path().string()}}, "linux", "amd64", "the build's Nix environment", dir.path);
+    EnvVars vars = {{"PATH", top + "/bin"}, {"JOLT_TEST", dir.path}};
+    auto first = NixEnvironmentOf(vars, {{"PATH", filepath::Dir(*nixStore).str()}}, "linux", "amd64", "the build's Nix environment", dir.path);
     ASSERT_TRUE(std::holds_alternative<NixEnvironment>(first)) << std::get<std::string>(first);
-    ASSERT_EQ(filesIn(dir.path / "nix-closures").size(), 1u);
+    ASSERT_EQ(filesIn(dir.path + "/nix-closures").size(), 1u);
     // Variables naming the same store path, with a nix-store that fails if
     // it runs: the closure and its sizes come from the local cache.
-    EnvVars other = {{"PATH", top + "/bin"}, {"JOLT_TEST", dir.path.string() + "-2"}};
+    EnvVars other = {{"PATH", top + "/bin"}, {"JOLT_TEST", dir.path + "-2"}};
     TempDir failing("dist005-closure-env-failing");
-    fs::create_symlink(jolt::testing::HelperProgram(), failing.path / "nix-store");
-    auto second = NixEnvironmentOf(other, {{"PATH", failing.path.string()}}, "linux", "amd64", "the build's Nix environment", dir.path);
+    ASSERT_FALSE(os::Symlink(std::string(jolt::testing::HelperProgram()), failing.path + "/nix-store"));
+    auto second = NixEnvironmentOf(other, {{"PATH", failing.path}}, "linux", "amd64", "the build's Nix environment", dir.path);
     ASSERT_TRUE(std::holds_alternative<NixEnvironment>(second)) << std::get<std::string>(second);
     EXPECT_EQ(std::get<NixEnvironment>(second).closure, std::get<NixEnvironment>(first).closure);
 }
