@@ -5,33 +5,32 @@
 #include "sandbox/helper.hpp"
 #include "sandbox/sandbox.hpp"
 
+#include <gopp/os.hpp>
+
 #include <gtest/gtest.h>
 
 #include <chrono>
 #include <cstdlib>
-#include <filesystem>
-#include <fstream>
 
 using namespace jolt::engine;
-namespace fs = std::filesystem;
+using namespace jolt::testing;
 
 namespace {
 
 class TimeoutTest : public ::testing::Test {
 protected:
-    fs::path ws, cache;
+    std::string ws, cache;
     std::string printed;
 
     void SetUp() override {
         if (auto why = jolt::sandbox::Unavailable()) GTEST_SKIP() << *why;
         jolt::testing::HelperOnPath();  // host jolttest
-        const char* home = std::getenv("HOME");
-        fs::path base = fs::path(home ? home : ".") / ".cache" / "jolt-tests" /
-                        ("timeout-" + std::to_string(::getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
-        fs::remove_all(base);
-        ws = base / "ws";
-        cache = base / "cache";
-        fs::create_directories(ws);
+        std::string home(gopp::os::Getenv("HOME").view());
+        std::string base = Join(home.empty() ? std::string(".") : home, ".cache", "jolt-tests", "timeout-" + std::to_string(gopp::os::Getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
+        RemoveAll(base);
+        ws = Join(base, "ws");
+        cache = Join(base, "cache");
+        MkdirAll(ws);
         write("jolt.workspace", R"(workspace {
   default_config = linux-amd64-gcc
   rules          = "build/rules"
@@ -45,12 +44,10 @@ config linux-amd64-gcc {
         write("build/rules/hosts.rules", "host jolttest\n");
     }
     void TearDown() override {
-        std::error_code ec;
-        fs::remove_all(ws.parent_path(), ec);
+        RemoveAll(Dir(ws));
     }
     void write(const std::string& rel, const std::string& text) {
-        fs::create_directories((ws / rel).parent_path());
-        std::ofstream(ws / rel, std::ios::binary) << text;
+        WriteFile(Join(ws, rel), text);
     }
     // A task t whose one job runs the helper command, with this timeout.
     void task(const std::string& command, const std::string& timeout, const std::string& name = "t") {
@@ -69,7 +66,7 @@ config linux-amd64-gcc {
         o.print = [this](const std::string& s) { printed += s; };
         if (cpus) {
             o.cpus = cpus;
-            o.cpu_slots_dir = ws.parent_path() / "cpus";
+            o.cpu_slots_dir = Join(Dir(ws), "cpus");
         }
         return RunSession(o);
     }

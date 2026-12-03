@@ -1,15 +1,16 @@
 // End-to-end tests of switch statements (DSL-013), through the build
 // session on real workspaces.
 #include "engine/session.hpp"
+#include "sandbox/helper.hpp"
+
+#include <gopp/os.hpp>
 
 #include <gtest/gtest.h>
 
 #include <algorithm>
-#include <filesystem>
-#include <fstream>
 
 using namespace jolt::engine;
-namespace fs = std::filesystem;
+using namespace jolt::testing;
 
 namespace {
 
@@ -88,30 +89,29 @@ const char* nng = R"(task nng {
 
 class SwitchTest : public ::testing::Test {
 protected:
-    fs::path ws;
+    std::string ws;
 
     void SetUp() override {
-        ws = fs::temp_directory_path() / ("jolt-switch-" + std::to_string(::getpid()) + "-" +
-                                          ::testing::UnitTest::GetInstance()->current_test_info()->name()) / "ws";
-        fs::remove_all(ws.parent_path());
-        fs::create_directories(ws);
+        ws = Join(TempDir(), "jolt-switch-" + std::to_string(gopp::os::Getpid()) + "-" +
+                             ::testing::UnitTest::GetInstance()->current_test_info()->name(), "ws");
+        RemoveAll(Dir(ws));
+        MkdirAll(ws);
         write("jolt.workspace", workspace);
         write("build/rules/standins.rules", rules);
         write("nng/jolt.build", nng);
         write("mbedtls/jolt.build", "task mbedtls {\n  use rule.plain\n}\n");
     }
-    void TearDown() override { fs::remove_all(ws.parent_path()); }
+    void TearDown() override { RemoveAll(Dir(ws)); }
 
     void write(const std::string& rel, const std::string& text) {
-        fs::create_directories((ws / rel).parent_path());
-        std::ofstream(ws / rel, std::ios::binary) << text;
+        WriteFile(Join(ws, rel), text);
     }
     SessionResult run(std::vector<std::string> requests) {
         SessionOptions o;
         o.cwd = ws;
         o.requests = std::move(requests);
         o.run_jobs = false;
-        o.cache_dir = ws.parent_path() / "cache";
+        o.cache_dir = Join(Dir(ws), "cache");
         return RunSession(o);
     }
     static std::string errors(const SessionResult& r) {

@@ -4,14 +4,14 @@
 #include "sandbox/helper.hpp"
 #include "sandbox/sandbox.hpp"
 
+#include <gopp/os.hpp>
+
 #include <gtest/gtest.h>
 
 #include <cstdlib>
-#include <filesystem>
-#include <fstream>
 
 using namespace jolt::engine;
-namespace fs = std::filesystem;
+using namespace jolt::testing;
 
 namespace {
 
@@ -59,18 +59,17 @@ rule executable {
 
 class ArtifactsTest : public ::testing::Test {
 protected:
-    fs::path ws, cache;
+    std::string ws, cache;
     std::string printed;
 
     void SetUp() override {
         jolt::testing::HelperOnPath();  // host jolttest
-        const char* home = std::getenv("HOME");
-        fs::path base = fs::path(home ? home : ".") / ".cache" / "jolt-tests" /
-                        ("artifacts-" + std::to_string(::getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
-        fs::remove_all(base);
-        ws = base / "ws";
-        cache = base / "cache";
-        fs::create_directories(ws);
+        std::string home(gopp::os::Getenv("HOME").view());
+        std::string base = Join(home.empty() ? std::string(".") : home, ".cache", "jolt-tests", "artifacts-" + std::to_string(gopp::os::Getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
+        RemoveAll(base);
+        ws = Join(base, "ws");
+        cache = Join(base, "cache");
+        MkdirAll(ws);
         write("jolt.workspace", R"(workspace {
   default_config = linux-amd64-gcc
   rules          = "build/rules"
@@ -87,13 +86,11 @@ config linux-amd64-gcc {
         write("app/jolt.build", "task app {\n  requires = [lib]\n  use rule.executable\n}\n");
     }
     void TearDown() override {
-        std::error_code ec;
-        fs::remove_all(ws.parent_path(), ec);
+        RemoveAll(Dir(ws));
     }
 
     void write(const std::string& rel, const std::string& text) {
-        fs::create_directories((ws / rel).parent_path());
-        std::ofstream(ws / rel, std::ios::binary) << text;
+        WriteFile(Join(ws, rel), text);
     }
     SessionResult run(std::vector<std::string> requests, bool jobs = false) {
         printed.clear();

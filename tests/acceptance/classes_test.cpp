@@ -1,15 +1,16 @@
 // Classes and components (DSL-010), and a component's file blocks (DSL-012).
 #include "engine/session.hpp"
+#include "sandbox/helper.hpp"
+
+#include <gopp/os.hpp>
 
 #include <gtest/gtest.h>
 
 #include <cstdlib>
-#include <filesystem>
-#include <fstream>
 #include <set>
 
 using namespace jolt::engine;
-namespace fs = std::filesystem;
+using namespace jolt::testing;
 
 namespace {
 
@@ -67,15 +68,14 @@ const char* netBuild = R"(component net {
 
 class ClassesTest : public ::testing::Test {
 protected:
-    fs::path ws;
+    std::string ws;
 
     void SetUp() override {
-        const char* home = std::getenv("HOME");
-        fs::path base = fs::path(home ? home : ".") / ".cache" / "jolt-tests" /
-                        ("classes-" + std::to_string(::getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
-        fs::remove_all(base);
-        ws = base / "ws";
-        fs::create_directories(ws);
+        std::string home(gopp::os::Getenv("HOME").view());
+        std::string base = Join(home.empty() ? std::string(".") : home, ".cache", "jolt-tests", "classes-" + std::to_string(gopp::os::Getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
+        RemoveAll(base);
+        ws = Join(base, "ws");
+        MkdirAll(ws);
         write("jolt.workspace", R"(workspace {
   default_config = linux-amd64-gcc
   rules          = "rules"
@@ -93,19 +93,17 @@ config linux-amd64-gcc {
         write("net/src/fast_path.cpp", "int f() { return 0; }\n");
     }
     void TearDown() override {
-        std::error_code ec;
-        fs::remove_all(ws.parent_path(), ec);
+        RemoveAll(Dir(ws));
     }
 
     void write(const std::string& rel, const std::string& text) {
-        fs::create_directories((ws / rel).parent_path());
-        std::ofstream(ws / rel, std::ios::binary) << text;
+        WriteFile(Join(ws, rel), text);
     }
     SessionResult run(std::vector<std::string> requests) {
         SessionOptions o;
         o.cwd = ws;
         o.requests = std::move(requests);
-        o.cache_dir = ws.parent_path() / "cache";
+        o.cache_dir = Join(Dir(ws), "cache");
         o.run_jobs = false;  // evaluation only
         return RunSession(o);
     }
@@ -339,7 +337,7 @@ TEST_F(ClassesTest, DSL012_S09_AComponentsFileBlockThatMatchesNothingIsAnError) 
 }
 
 TEST_F(ClassesTest, DSL010_S10_AClassUseHasNoResult) {
-    fs::remove(ws / "net" / "jolt.build");
+    Remove(Join(ws, "net", "jolt.build"));
     write("libs/jolt.build", "component net {\n  x = use class.cxx_component\n  sources = glob(\"src/*.cpp\")\n}\n");
     auto r = run({"net"});
     EXPECT_EQ(r.exit_code, 1);
@@ -373,7 +371,7 @@ TEST_F(ClassesTest, DSL010_InheritBelongsInARulesUseBlock) {
     EXPECT_NE(errors(r).find("rules/wrap.classes:3:"), std::string::npos) << errors(r);
     EXPECT_NE(errors(r).find("\"inherit\" belongs in a rule's use block"), std::string::npos) << errors(r);
 
-    fs::remove(ws / "rules" / "wrap.classes");
+    Remove(Join(ws, "rules", "wrap.classes"));
     write("net/jolt.build", "component net {\n  use class.clang_tidy {\n    inherit none\n  }\n  sources = glob(\"src/*.cpp\")\n}\n");
     r = run({"net.tidy"});
     EXPECT_EQ(r.exit_code, 1);
@@ -384,10 +382,10 @@ TEST_F(ClassesTest, DSL010_InheritBelongsInARulesUseBlock) {
 TEST_F(ClassesTest, ENGINE011_S01_S02_EveryTaskSortedIncludingGeneratedOnes) {
     write("lib/jolt.build", "task lib {\n  use rule.cxx.library\n  cxx.sources = []\n}\n\ntask app {\n  use rule.cxx.executable\n  cxx.sources = []\n}\n");
     write("jolt.build", "task default {\n  requires = [app]\n}\n");
-    fs::create_directories(ws / ".jolt/out/keep");
+    MkdirAll(Join(ws, ".jolt/out/keep"));
     SessionOptions o;
     o.cwd = ws;
-    o.cache_dir = ws.parent_path() / "cache";
+    o.cache_dir = Join(Dir(ws), "cache");
     auto r = ListTasks(o);
     ASSERT_EQ(r.exit_code, 0) << [&] {
         std::string s;
@@ -395,14 +393,14 @@ TEST_F(ClassesTest, ENGINE011_S01_S02_EveryTaskSortedIncludingGeneratedOnes) {
         return s;
     }();
     EXPECT_EQ(r.tasks, (std::vector<std::string>{"app", "default", "lib", "net", "net.test", "net.tidy"}));
-    EXPECT_TRUE(fs::exists(ws / ".jolt/out/keep")) << "jolt list changed .jolt";
+    EXPECT_TRUE(Exists(Join(ws, ".jolt/out/keep"))) << "jolt list changed .jolt";
 }
 
 TEST_F(ClassesTest, ENGINE011_S03_ASyntaxErrorIsReported) {
     write("lib/jolt.build", "task lib {\n  use rule.cxx.library\n  cxx.sources = [\n}\n");
     SessionOptions o;
     o.cwd = ws;
-    o.cache_dir = ws.parent_path() / "cache";
+    o.cache_dir = Join(Dir(ws), "cache");
     auto r = ListTasks(o);
     EXPECT_EQ(r.exit_code, 1);
     EXPECT_TRUE(r.tasks.empty());

@@ -1,16 +1,17 @@
 // End-to-end tests of tools: a task's executable that other rules' jobs run
 // (DSL-008).
 #include "engine/session.hpp"
+#include "sandbox/helper.hpp"
+
+#include <gopp/os.hpp>
 
 #include <gtest/gtest.h>
 
 #include <cstdlib>
-#include <filesystem>
-#include <fstream>
 #include <sstream>
 
 using namespace jolt::engine;
-namespace fs = std::filesystem;
+using namespace jolt::testing;
 
 namespace {
 
@@ -90,17 +91,16 @@ rule greeting {
 
 class ToolsTest : public ::testing::Test {
 protected:
-    fs::path ws, cache;
+    std::string ws, cache;
     std::string printed;
 
     void SetUp() override {
-        const char* home = std::getenv("HOME");
-        fs::path base = fs::path(home ? home : ".") / ".cache" / "jolt-tests" /
-                        ("tools-" + std::to_string(::getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
-        fs::remove_all(base);
-        ws = base / "ws";
-        cache = base / "cache";
-        fs::create_directories(ws);
+        std::string home(gopp::os::Getenv("HOME").view());
+        std::string base = Join(home.empty() ? std::string(".") : home, ".cache", "jolt-tests", "tools-" + std::to_string(gopp::os::Getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
+        RemoveAll(base);
+        ws = Join(base, "ws");
+        cache = Join(base, "cache");
+        MkdirAll(ws);
         write("jolt.workspace", R"(workspace {
   default_config = linux-amd64-gcc
   rules          = "build/rules"
@@ -140,19 +140,14 @@ int main(int, char** argv) {
         write("api/names/b.txt", "bob\n");
     }
     void TearDown() override {
-        std::error_code ec;
-        fs::remove_all(ws.parent_path(), ec);
+        RemoveAll(Dir(ws));
     }
 
     void write(const std::string& rel, const std::string& text) {
-        fs::create_directories((ws / rel).parent_path());
-        std::ofstream(ws / rel, std::ios::binary) << text;
+        WriteFile(Join(ws, rel), text);
     }
-    std::string read(const fs::path& p) {
-        std::ifstream f(p, std::ios::binary);
-        std::stringstream ss;
-        ss << f.rdbuf();
-        return ss.str();
+    std::string read(const std::string& p) {
+        return ReadFile(p);
     }
     SessionResult run(std::vector<std::string> requests) {
         SessionOptions o;
@@ -190,9 +185,9 @@ TEST_F(ToolsTest, DSL008_S08_AToolRunsWithTheSharedLibrariesBesideIt) {
     for (const auto* u : uses) EXPECT_GT(u->started, build->finished) << u->name;
 
     // They ran the staged greet, which loaded the staged libgreet.so.
-    fs::path out = ws / ".jolt" / "out" / "linux-amd64-gcc" / "api" / "out";
-    EXPECT_EQ(read(out / "a.txt"), "hello, alice\n");
-    EXPECT_EQ(read(out / "b.txt"), "hello, bob\n");
+    std::string out = Join(ws, ".jolt", "out", "linux-amd64-gcc", "api", "out");
+    EXPECT_EQ(read(Join(out, "a.txt")), "hello, alice\n");
+    EXPECT_EQ(read(Join(out, "b.txt")), "hello, bob\n");
 }
 
 TEST_F(ToolsTest, DSL008_AChangedToolRebuildsTheJobsThatRunIt) {
@@ -200,7 +195,7 @@ TEST_F(ToolsTest, DSL008_AChangedToolRebuildsTheJobsThatRunIt) {
     write("greeter/src/lib.cpp", "const char* greeting() { return \"hi\"; }\n");
     auto r = run({"api"});
     ASSERT_EQ(r.exit_code, 0) << errors(r);
-    EXPECT_EQ(read(ws / ".jolt" / "out" / "linux-amd64-gcc" / "api" / "out" / "a.txt"), "hi, alice\n");
+    EXPECT_EQ(read(Join(ws, ".jolt", "out", "linux-amd64-gcc", "api", "out", "a.txt")), "hi, alice\n");
 }
 
 TEST_F(ToolsTest, DSL008_S11_ARuleRunsOneOfAToolsNamedPrograms) {
@@ -208,7 +203,7 @@ TEST_F(ToolsTest, DSL008_S11_ARuleRunsOneOfAToolsNamedPrograms) {
     auto r = run({"fw"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
     // The staged bye ran, and loaded the staged libgreet.so beside it.
-    EXPECT_EQ(read(ws / ".jolt" / "out" / "linux-amd64-gcc" / "fw" / "out" / "a.txt"), "bye, alice (hello)\n");
+    EXPECT_EQ(read(Join(ws, ".jolt", "out", "linux-amd64-gcc", "fw", "out", "a.txt")), "bye, alice (hello)\n");
 }
 
 TEST_F(ToolsTest, DSL008_S12_AProgramTheToolDoesntHaveIsAnError) {

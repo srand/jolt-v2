@@ -1,15 +1,16 @@
 // Fingerprints count only the configuration attributes a task reads
 // (DSL-006), also through switches (DSL-013).
 #include "engine/session.hpp"
+#include "sandbox/helper.hpp"
+
+#include <gopp/os.hpp>
 
 #include <gtest/gtest.h>
 
 #include <cstdlib>
-#include <filesystem>
-#include <fstream>
 
 using namespace jolt::engine;
-namespace fs = std::filesystem;
+using namespace jolt::testing;
 
 namespace {
 
@@ -30,16 +31,15 @@ rule board {
 
 class ConfigReadsTest : public ::testing::Test {
 protected:
-    fs::path ws, cache;
+    std::string ws, cache;
 
     void SetUp() override {
-        const char* home = std::getenv("HOME");
-        fs::path base = fs::path(home ? home : ".") / ".cache" / "jolt-tests" /
-                        ("config-reads-" + std::to_string(::getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
-        fs::remove_all(base);
-        ws = base / "ws";
-        cache = base / "cache";
-        fs::create_directories(ws);
+        std::string home(gopp::os::Getenv("HOME").view());
+        std::string base = Join(home.empty() ? std::string(".") : home, ".cache", "jolt-tests", "config-reads-" + std::to_string(gopp::os::Getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
+        RemoveAll(base);
+        ws = Join(base, "ws");
+        cache = Join(base, "cache");
+        MkdirAll(ws);
         configure("amd64", "stm32f4");
         write("build/rules/standins.rules", rules);
         // lib reads os only; firmware reads board.
@@ -53,12 +53,10 @@ protected:
         write("firmware/jolt.build", "task firmware {\n  use rule.plain\n  plain.defines = [\"BOARD_${config.board}\"]\n}\n");
     }
     void TearDown() override {
-        std::error_code ec;
-        fs::remove_all(ws.parent_path(), ec);
+        RemoveAll(Dir(ws));
     }
     void write(const std::string& rel, const std::string& text) {
-        fs::create_directories((ws / rel).parent_path());
-        std::ofstream(ws / rel, std::ios::binary) << text;
+        WriteFile(Join(ws, rel), text);
     }
     // The configuration "c" with this arch and board.
     void configure(const std::string& arch, const std::string& board) {

@@ -3,22 +3,23 @@
 #include "engine/session.hpp"
 #include "ident/nix.hpp"
 #include "ident/run.hpp"
+#include "sandbox/helper.hpp"
+
+#include <gopp/os.hpp>
 
 #include <gtest/gtest.h>
 
 #include <algorithm>
 #include <cstdlib>
-#include <filesystem>
-#include <fstream>
 
 using namespace jolt::engine;
-namespace fs = std::filesystem;
+using namespace jolt::testing;
 
 namespace {
 
 class NamedToolchainTest : public ::testing::Test {
 protected:
-    fs::path ws, cache;
+    std::string ws, cache;
     std::string printed;
     std::string version;  // the machine's gcc's, as it reports it
     std::string major;    // and up to its first dot
@@ -29,19 +30,17 @@ protected:
         version = *v;
         while (!version.empty() && (version.back() == '\n' || version.back() == '\r')) version.pop_back();
         major = version.substr(0, version.find('.'));
-        const char* home = std::getenv("HOME");
-        fs::path base = fs::path(home ? home : ".") / ".cache" / "jolt-tests" /
-                        ("named-toolchain-" + std::to_string(::getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
-        fs::remove_all(base);
-        ws = base / "ws";
-        cache = base / "cache";
-        fs::create_directories(ws);
+        std::string home(gopp::os::Getenv("HOME").view());
+        std::string base = Join(home.empty() ? std::string(".") : home, ".cache", "jolt-tests", "named-toolchain-" + std::to_string(gopp::os::Getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
+        RemoveAll(base);
+        ws = Join(base, "ws");
+        cache = Join(base, "cache");
+        MkdirAll(ws);
         write("app/jolt.build", "task app {\n  use rule.cxx.executable\n  cxx.sources = [\"main.cpp\"]\n}\n");
         write("app/main.cpp", "#include <cstdio>\nint main() { std::printf(\"hello\\n\"); }\n");
     }
     void TearDown() override {
-        std::error_code ec;
-        if (!ws.empty()) fs::remove_all(ws.parent_path(), ec);
+        if (!ws.empty()) RemoveAll(Dir(ws));
     }
 
     // A workspace whose configuration linux-amd64 names toolchain, as
@@ -53,8 +52,7 @@ protected:
         write("rules/toolchains.rules", definitions);
     }
     void write(const std::string& rel, const std::string& text) {
-        fs::create_directories((ws / rel).parent_path());
-        std::ofstream(ws / rel, std::ios::binary) << text;
+        WriteFile(Join(ws, rel), text);
     }
     SessionResult run(std::vector<std::string> requests) {
         printed.clear();
@@ -71,7 +69,7 @@ protected:
         for (const auto& e : r.errors) s += e + "\n";
         return s;
     }
-    std::string program() { return jolt::ident::Output({(ws / ".jolt/out/linux-amd64/app/bin/app").string()}).value_or(""); }
+    std::string program() { return jolt::ident::Output({Join(ws, ".jolt/out/linux-amd64/app/bin/app")}).value_or(""); }
 };
 
 }  // namespace
@@ -124,8 +122,8 @@ TEST_F(NamedToolchainTest, DSL023_TheDefinitionsDriverReplacesThePathLookup) {
     EXPECT_NE(errors(r).find("/nonexistent/bin/g++"), std::string::npos) << errors(r) << printed;
 
     // The machine's own g++, by its path.
-    const char* path = std::getenv("PATH");
-    auto gxx = jolt::ident::FindOnPath("g++", path ? path : "");
+    std::string path(gopp::os::Getenv("PATH").view());
+    auto gxx = jolt::ident::FindOnPath("g++", path);
     ASSERT_TRUE(gxx);
     workspace("\"mine\"", "toolchain mine : gcc { cxx = \"" + *gxx + "\" }\n");
     r = run({"app@linux-amd64"});
@@ -136,8 +134,8 @@ TEST_F(NamedToolchainTest, DSL023_TheDefinitionsDriverReplacesThePathLookup) {
 TEST_F(NamedToolchainTest, DSL023_S04_AnInheritedVersionIsCheckedWithTheBasesDriver) {
     // gccx inherits the version 99 of its base, which its own driver, the
     // machine's g++, doesn't have.
-    const char* path = std::getenv("PATH");
-    auto gxx = jolt::ident::FindOnPath("g++", path ? path : "");
+    std::string path(gopp::os::Getenv("PATH").view());
+    auto gxx = jolt::ident::FindOnPath("g++", path);
     ASSERT_TRUE(gxx);
     workspace("\"gccx\"", "toolchain gcc99 : gcc { version = \"99\" }\ntoolchain gccx : gcc99 { cxx = \"" + *gxx + "\" }\n");
     auto r = run({"app@linux-amd64"});

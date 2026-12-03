@@ -1,15 +1,16 @@
 // End-to-end tests of rules and the jobs they declare (DSL-008), through the
 // build session on real workspaces.
 #include "engine/session.hpp"
+#include "sandbox/helper.hpp"
+
+#include <gopp/os.hpp>
 
 #include <gtest/gtest.h>
 
-#include <filesystem>
-#include <fstream>
 #include <set>
 
 using namespace jolt::engine;
-namespace fs = std::filesystem;
+using namespace jolt::testing;
 
 namespace {
 
@@ -67,13 +68,13 @@ rule cc.tidy {
 
 class RulesTest : public ::testing::Test {
 protected:
-    fs::path ws;
+    std::string ws;
 
     void SetUp() override {
-        ws = fs::temp_directory_path() / ("jolt-rules-" + std::to_string(::getpid()) + "-" +
-                                          ::testing::UnitTest::GetInstance()->current_test_info()->name()) / "ws";
-        fs::remove_all(ws.parent_path());
-        fs::create_directories(ws);
+        ws = Join(TempDir(), "jolt-rules-" + std::to_string(gopp::os::Getpid()) + "-" +
+                             ::testing::UnitTest::GetInstance()->current_test_info()->name(), "ws");
+        RemoveAll(Dir(ws));
+        MkdirAll(ws);
         write("jolt.workspace", R"(workspace {
   default_config = linux-amd64-gcc
   rules          = "build/rules"
@@ -90,18 +91,17 @@ config linux-amd64-gcc {
         write("api/proto/a.proto", "");
         write("api/proto/b.proto", "");
     }
-    void TearDown() override { fs::remove_all(ws.parent_path()); }
+    void TearDown() override { RemoveAll(Dir(ws)); }
 
     void write(const std::string& rel, const std::string& text) {
-        fs::create_directories((ws / rel).parent_path());
-        std::ofstream(ws / rel, std::ios::binary) << text;
+        WriteFile(Join(ws, rel), text);
     }
     SessionResult run(std::vector<std::string> requests) {
         SessionOptions o;
         o.cwd = ws;
         o.requests = std::move(requests);
         o.run_jobs = false;
-        o.cache_dir = ws.parent_path() / "cache";
+        o.cache_dir = Join(Dir(ws), "cache");
         return RunSession(o);
     }
     static std::string errors(const SessionResult& r) {
@@ -1073,7 +1073,7 @@ rule codegen {
     write("api/jolt.build", "task api {\n  use rule.codegen\n}\n");
     SessionOptions o;
     o.cwd = ws;
-    o.cache_dir = ws.parent_path() / "cache";
+    o.cache_dir = Join(Dir(ws), "cache");
     auto r = InspectTask(o, "api", InspectLevel::instance);
     ASSERT_TRUE(r.inspection) << (r.errors.empty() ? "" : r.errors[0]);
     std::set<std::string> reads;

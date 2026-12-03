@@ -1,19 +1,19 @@
 // End-to-end tests of instantiating task instances on real workspaces
 // (DSL-004, DSL-005, DSL-007, ENGINE-002), through the build session.
 #include "engine/session.hpp"
+#include "sandbox/helper.hpp"
 
+#include <gopp/os.hpp>
 #include <gopp/time.hpp>
 
 #include <gtest/gtest.h>
 
 #include <algorithm>
 #include <atomic>
-#include <filesystem>
 #include <format>
-#include <fstream>
 
 using namespace jolt::engine;
-namespace fs = std::filesystem;
+using namespace jolt::testing;
 
 namespace {
 
@@ -47,21 +47,20 @@ config cortex-m4-gcc {
 
 class SessionTest : public ::testing::Test {
 protected:
-    fs::path ws;
+    std::string ws;
 
     void SetUp() override {
-        ws = fs::temp_directory_path() / ("jolt-session-" + std::to_string(::getpid()) + "-" +
-                                          ::testing::UnitTest::GetInstance()->current_test_info()->name()) / "ws";
-        fs::remove_all(ws.parent_path());
-        fs::create_directories(ws);
+        ws = Join(TempDir(), "jolt-session-" + std::to_string(gopp::os::Getpid()) + "-" +
+                             ::testing::UnitTest::GetInstance()->current_test_info()->name(), "ws");
+        RemoveAll(Dir(ws));
+        MkdirAll(ws);
         write("jolt.workspace", workspace);
         write("rules/toolchains.rules", "toolchain gcc14 : gcc { version = \"14\" }\n");
     }
-    void TearDown() override { fs::remove_all(ws.parent_path()); }
+    void TearDown() override { RemoveAll(Dir(ws)); }
 
     void write(const std::string& rel, const std::string& text) {
-        fs::create_directories((ws / rel).parent_path());
-        std::ofstream(ws / rel, std::ios::binary) << text;
+        WriteFile(Join(ws, rel), text);
     }
 
     SessionResult run(std::vector<std::string> requests, std::function<void(const std::string&)> before_parse = {}) {
@@ -69,7 +68,7 @@ protected:
         o.cwd = ws;
         o.requests = std::move(requests);
         o.run_jobs = false;
-        o.cache_dir = ws.parent_path() / "cache";
+        o.cache_dir = Join(Dir(ws), "cache");
         o.before_parse = std::move(before_parse);
         return RunSession(o);
     }
@@ -314,10 +313,10 @@ TEST_F(DSL004Test, PresetRuleClassAndComponentNamesFollowTheRule) {
              {"c/jolt.build", "component c.1 {\n}\n", "component", "c.1"},
          }) {
         SCOPED_TRACE(c.file);
-        fs::remove_all(ws / "p");
-        fs::remove_all(ws / "c");
-        fs::remove(ws / "rules/x.rules");
-        fs::remove(ws / "rules/x.classes");
+        RemoveAll(Join(ws, "p"));
+        RemoveAll(Join(ws, "c"));
+        Remove(Join(ws, "rules/x.rules"));
+        Remove(Join(ws, "rules/x.classes"));
         write(c.file, c.text);
         auto r = run({"lib:backend=epoll"});
         EXPECT_EQ(r.exit_code, 1);

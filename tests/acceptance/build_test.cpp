@@ -2,39 +2,38 @@
 // scenarios that jolt build can already carry out.
 #include "cli/main.hpp"
 #include "engine/session.hpp"
+#include "sandbox/helper.hpp"
 
 #include <gopp/bytes.hpp>
+#include <gopp/os.hpp>
 
 #include <gtest/gtest.h>
 
 #include <algorithm>
-#include <filesystem>
-#include <fstream>
 #include <sstream>
 
-namespace fs = std::filesystem;
+using namespace jolt::testing;
 
 namespace {
 
 class BuildTest : public ::testing::Test {
 protected:
-    fs::path ws;
+    std::string ws;
     gopp::bytes::Buffer out, err;
 
     void SetUp() override {
-        ws = fs::temp_directory_path() / ("jolt-build-" + std::to_string(::getpid()) + "-" +
-                                          ::testing::UnitTest::GetInstance()->current_test_info()->name()) / "ws";
-        fs::remove_all(ws.parent_path());
-        fs::create_directories(ws);
+        ws = Join(TempDir(), "jolt-build-" + std::to_string(gopp::os::Getpid()) + "-" +
+                             ::testing::UnitTest::GetInstance()->current_test_info()->name(), "ws");
+        RemoveAll(Dir(ws));
+        MkdirAll(ws);
         write("jolt.workspace", "workspace {\n}\n");
     }
-    void TearDown() override { fs::remove_all(ws.parent_path()); }
+    void TearDown() override { RemoveAll(Dir(ws)); }
 
     void write(const std::string& rel, const std::string& text) {
-        fs::create_directories((ws / rel).parent_path());
-        std::ofstream(ws / rel, std::ios::binary) << text;
+        WriteFile(Join(ws, rel), text);
     }
-    int build(std::vector<std::string> args = {}, fs::path cwd = {}) {
+    int build(std::vector<std::string> args = {}, std::string cwd = {}) {
         out = gopp::bytes::Buffer();
         err = gopp::bytes::Buffer();
         args.insert(args.begin(), "build");
@@ -50,7 +49,7 @@ TEST_F(BuildTest, DSL001_S01_WellFormedRecipeParses) {
     jolt::engine::SessionOptions o;
     o.cwd = ws;
     o.requests = {"app"};
-    o.cache_dir = ws.parent_path() / "cache";
+    o.cache_dir = Join(Dir(ws), "cache");
     auto r = jolt::engine::RunSession(o);
     bool parsed = false;
     for (const auto& j : r.jobs) {
@@ -123,15 +122,15 @@ TEST_F(BuildTest, DSL011_S03_ClearTextAddressIsRejected) {
 }
 
 TEST_F(BuildTest, ENGINE001_S03_RunningOutsideAnyWorkspaceFails) {
-    fs::path elsewhere = ws.parent_path() / "elsewhere";
-    fs::create_directories(elsewhere);
+    std::string elsewhere = Join(Dir(ws), "elsewhere");
+    MkdirAll(elsewhere);
     EXPECT_EQ(build({}, elsewhere), 2);
     EXPECT_NE(errors().find("no jolt.workspace found in"), std::string::npos) << errors();
 }
 
 TEST_F(BuildTest, ENGINE003_S12_ErrorBeforeTheBuildStartsExitsWith2) {
-    fs::path elsewhere = ws.parent_path() / "elsewhere";
-    fs::create_directories(elsewhere);
+    std::string elsewhere = Join(Dir(ws), "elsewhere");
+    MkdirAll(elsewhere);
     EXPECT_EQ(build({}, elsewhere), 2);
 }
 
@@ -141,31 +140,30 @@ namespace {
 
 class BareJoltTest : public ::testing::Test {
 protected:
-    fs::path ws;
+    std::string ws;
     gopp::bytes::Buffer out, err;
 
     void SetUp() override {
-        ws = fs::temp_directory_path() / ("jolt-bare-" + std::to_string(::getpid()) + "-" +
-                                          ::testing::UnitTest::GetInstance()->current_test_info()->name()) / "ws";
-        fs::remove_all(ws.parent_path());
-        fs::create_directories(ws);
+        ws = Join(TempDir(), "jolt-bare-" + std::to_string(gopp::os::Getpid()) + "-" +
+                             ::testing::UnitTest::GetInstance()->current_test_info()->name(), "ws");
+        RemoveAll(Dir(ws));
+        MkdirAll(ws);
         write("jolt.workspace", "workspace {\n}\n");
         write("app/jolt.build", "task app {\n}\n");
     }
-    void TearDown() override { fs::remove_all(ws.parent_path()); }
+    void TearDown() override { RemoveAll(Dir(ws)); }
 
     void write(const std::string& rel, const std::string& text) {
-        fs::create_directories((ws / rel).parent_path());
-        std::ofstream(ws / rel, std::ios::binary) << text;
+        WriteFile(Join(ws, rel), text);
     }
-    int run(std::vector<std::string> args, fs::path cwd = {}) {
+    int run(std::vector<std::string> args, std::string cwd = {}) {
         out = gopp::bytes::Buffer();
         err = gopp::bytes::Buffer();
         return jolt::cli::Main(std::move(args), cwd.empty() ? ws : cwd, out, err);
     }
     std::string help() {
         gopp::bytes::Buffer o, e;
-        EXPECT_EQ(jolt::cli::Main({"--help"}, ws.parent_path(), o, e), 0);
+        EXPECT_EQ(jolt::cli::Main({"--help"}, Dir(ws), o, e), 0);
         return o.String().str();
     }
 };
@@ -175,7 +173,7 @@ protected:
 TEST_F(BareJoltTest, ENGINE013_S01_ABareJoltBuildsTheTaskNamedDefault) {
     write("jolt.build", "task default {\n  requires = [app]\n}\n");
     EXPECT_EQ(run({}), 0) << err.String().str();
-    EXPECT_TRUE(fs::exists(ws / ".jolt/log/latest")) << "no build ran";
+    EXPECT_TRUE(Exists(Join(ws, ".jolt/log/latest"))) << "no build ran";
     EXPECT_EQ(out.String().str().find("Usage:"), std::string::npos) << out.String().str();
 }
 
@@ -211,12 +209,12 @@ TEST_F(BareJoltTest, ENGINE013_S02_GlobalFlagsAloneStillBuildTheTaskNamedDefault
 }
 
 TEST_F(BareJoltTest, ENGINE013_S03_WithoutADefaultTaskABareJoltPrintsTheHelp) {
-    fs::create_directories(ws / ".jolt/out/keep");
+    MkdirAll(Join(ws, ".jolt/out/keep"));
     EXPECT_EQ(run({}), 0);
     EXPECT_EQ(out.String().str(), help());
     EXPECT_EQ(err.String().str(), "");
-    EXPECT_TRUE(fs::exists(ws / ".jolt/out/keep")) << "a bare jolt changed .jolt/out";
-    EXPECT_FALSE(fs::exists(ws / ".jolt/log")) << "a bare jolt wrote a log";
+    EXPECT_TRUE(Exists(Join(ws, ".jolt/out/keep"))) << "a bare jolt changed .jolt/out";
+    EXPECT_FALSE(Exists(Join(ws, ".jolt/log"))) << "a bare jolt wrote a log";
 }
 
 TEST_F(BareJoltTest, ENGINE013_S03_GlobalFlagsAloneWithoutADefaultTaskPrintTheHelp) {
@@ -237,8 +235,8 @@ TEST_F(BareJoltTest, ENGINE013_ATaskNamedDefaultThatAComponentGeneratesIsBuilt) 
 }
 
 TEST_F(BareJoltTest, ENGINE013_S04_OutsideAWorkspaceABareJoltPrintsTheHelp) {
-    fs::path elsewhere = ws.parent_path() / "elsewhere";
-    fs::create_directories(elsewhere);
+    std::string elsewhere = Join(Dir(ws), "elsewhere");
+    MkdirAll(elsewhere);
     EXPECT_EQ(run({}, elsewhere), 0);
     EXPECT_EQ(out.String().str(), help());
     EXPECT_EQ(err.String().str(), "");
@@ -263,7 +261,7 @@ TEST_F(BareJoltTest, ENGINE013_AnyOtherCommandLineIsUnchanged) {
     write("jolt.build", "task default {\n  requires = [app]\n}\n");
     EXPECT_EQ(run({"app"}), 2);
     EXPECT_NE(err.String().str().find("unknown command \"app\""), std::string::npos) << err.String().str();
-    EXPECT_FALSE(fs::exists(ws / ".jolt/log")) << "it built";
+    EXPECT_FALSE(Exists(Join(ws, ".jolt/log"))) << "it built";
     // A flag only jolt build accepts is still unknown to jolt.
     EXPECT_EQ(run({"--force"}), 2);
     EXPECT_NE(err.String().str().find("unknown flag"), std::string::npos) << err.String().str();

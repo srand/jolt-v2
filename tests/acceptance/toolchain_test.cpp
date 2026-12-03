@@ -1,17 +1,18 @@
 // End-to-end tests of a toolchain and environment variables that a task
 // provides (DSL-016).
 #include "engine/session.hpp"
+#include "sandbox/helper.hpp"
 #include "sandbox/sandbox.hpp"
+
+#include <gopp/os.hpp>
 
 #include <gtest/gtest.h>
 
 #include <cstdlib>
-#include <filesystem>
-#include <fstream>
 #include <sstream>
 
 using namespace jolt::engine;
-namespace fs = std::filesystem;
+using namespace jolt::testing;
 
 namespace {
 
@@ -95,18 +96,17 @@ const char* sdkBuild = R"(task poky_sdk {
 
 class ToolchainTest : public ::testing::Test {
 protected:
-    fs::path ws, cache;
+    std::string ws, cache;
     std::string printed;
 
     void SetUp() override {
         if (auto why = jolt::sandbox::Unavailable()) GTEST_SKIP() << *why;
-        const char* home = std::getenv("HOME");
-        fs::path base = fs::path(home ? home : ".") / ".cache" / "jolt-tests" /
-                        ("toolchain-" + std::to_string(::getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
-        fs::remove_all(base);
-        ws = base / "ws";
-        cache = base / "cache";
-        fs::create_directories(ws);
+        std::string home(gopp::os::Getenv("HOME").view());
+        std::string base = Join(home.empty() ? std::string(".") : home, ".cache", "jolt-tests", "toolchain-" + std::to_string(gopp::os::Getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
+        RemoveAll(base);
+        ws = Join(base, "ws");
+        cache = Join(base, "cache");
+        MkdirAll(ws);
         workspace("gcc");
         write("rules/sdk.rules", sdkRules);
         write("sdk/jolt.build", sdkBuild);
@@ -115,8 +115,7 @@ protected:
         write("app/main.cpp", "int main() { return 0; }\n");
     }
     void TearDown() override {
-        std::error_code ec;
-        fs::remove_all(ws.parent_path(), ec);
+        RemoveAll(Dir(ws));
     }
 
     // The configuration yocto-arm64 names the toolchain poky, of the given
@@ -140,14 +139,10 @@ config yocto-arm64 {
         write("rules/toolchains.rules", "toolchain poky : " + kind + " { task = poky_sdk }\n");
     }
     void write(const std::string& rel, const std::string& text) {
-        fs::create_directories((ws / rel).parent_path());
-        std::ofstream(ws / rel, std::ios::binary) << text;
+        WriteFile(Join(ws, rel), text);
     }
-    static std::string read(const fs::path& p) {
-        std::ifstream f(p, std::ios::binary);
-        std::stringstream ss;
-        ss << f.rdbuf();
-        return ss.str();
+    static std::string read(const std::string& p) {
+        return ReadFile(p);
     }
     SessionResult run(std::vector<std::string> requests, bool jobs = true) {
         printed.clear();
@@ -164,7 +159,7 @@ config yocto-arm64 {
         for (const auto& e : r.errors) s += e + "\n";
         return s;
     }
-    std::string app() { return read(ws / ".jolt/out/yocto-arm64/app/bin/app"); }
+    std::string app() { return read(Join(ws, ".jolt/out/yocto-arm64/app/bin/app")); }
 };
 
 }  // namespace
