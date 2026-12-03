@@ -3,26 +3,23 @@
 // with a message on a machine without go.
 #include "engine/session.hpp"
 #include "ident/run.hpp"
+#include "sandbox/helper.hpp"
+
+#include <gopp/os.hpp>
 
 #include <gtest/gtest.h>
 
 #include <algorithm>
 #include <cstdlib>
-#include <filesystem>
-#include <fstream>
 #include <sstream>
-#include <unistd.h>
 
 using namespace jolt::engine;
-namespace fs = std::filesystem;
+using namespace jolt::testing;
 
 namespace {
 
-std::string readFile(const fs::path& p) {
-    std::ifstream f(p, std::ios::binary);
-    std::stringstream ss;
-    ss << f.rdbuf();
-    return ss.str();
+std::string readFile(const std::string& p) {
+    return ReadFile(p);
 }
 
 // An argument as text: its text, ${placeholder} and path segments.
@@ -37,7 +34,7 @@ std::string plain(const jolt::dsl::Value& v) {
 
 class GoTest : public ::testing::Test {
 protected:
-    fs::path base, ws, cache;
+    std::string base, ws, cache;
     std::string printed;
     std::string version;  // the go on PATH's, as 1.26.8
     std::string minor;    // as 1.26
@@ -47,12 +44,11 @@ protected:
         if (!v || !v->starts_with("go")) GTEST_SKIP() << "no go on PATH: the Go rules aren't tested (GO-001)";
         version = v->substr(2, v->find_first_of(" \n") - 2);
         minor = version.substr(0, version.find('.', version.find('.') + 1));
-        const char* home = std::getenv("HOME");
-        base = fs::path(home ? home : ".") / ".cache" / "jolt-tests" /
-               ("go-" + std::to_string(::getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
-        fs::remove_all(base);
-        ws = base / "ws";
-        cache = base / "cache";
+        std::string home(gopp::os::Getenv("HOME").view());
+        base = Join(home.empty() ? std::string(".") : home, ".cache", "jolt-tests", "go-" + std::to_string(gopp::os::Getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
+        RemoveAll(base);
+        ws = Join(base, "ws");
+        cache = Join(base, "cache");
         workspace("[\"gcc\", \"go1\"]", "toolchain go1 : go { version = \"" + minor + "\" }\n");
         write("svc/jolt.build", "task svc {\n  use rule.go.executable\n}\n");
         write("svc/go.mod", "module example.com/svc\n\ngo 1.21\n");
@@ -60,13 +56,10 @@ protected:
         write("svc/main.go", "package main\n\nimport \"fmt\"\n\nvar version = \"dev\"\n\nfunc main() { fmt.Println(\"hello\", version) }\n");
     }
     void TearDown() override {
-        std::error_code ec;
         if (base.empty()) return;
         // go makes its module cache read-only.
-        for (auto it = fs::recursive_directory_iterator(base, ec); !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
-            fs::permissions(it->path(), fs::perms::owner_all, fs::perm_options::add, ec);
-        }
-        fs::remove_all(base, ec);
+        MakeTreeWritable(base);
+        RemoveAll(base);
     }
 
     void workspace(const std::string& toolchain, const std::string& definitions) {
@@ -76,8 +69,7 @@ protected:
         write("rules/toolchains.rules", definitions);
     }
     void write(const std::string& rel, const std::string& text) {
-        fs::create_directories((ws / rel).parent_path());
-        std::ofstream(ws / rel, std::ios::binary) << text;
+        WriteFile(Join(ws, rel), text);
     }
     SessionResult run(std::vector<std::string> requests) {
         printed.clear();
@@ -117,8 +109,8 @@ protected:
         }
         return out;
     }
-    fs::path out(const std::string& rel) const { return ws / ".jolt/out/linux-amd64" / rel; }
-    std::string runProgram(const fs::path& p) { return jolt::ident::Output({p.string()}).value_or("(failed)"); }
+    std::string out(const std::string& rel) const { return Join(ws, ".jolt/out/linux-amd64", rel); }
+    std::string runProgram(const std::string& p) { return jolt::ident::Output({p}).value_or("(failed)"); }
 
     // The module of GO-002: the packages parse and store, with tests.
     void testModule(bool failing = false) {
@@ -128,8 +120,7 @@ protected:
                                              (failing ? "wrong" : "a&lt;b") + "\" {\n    t.Fatal(\"bad escape\")\n  }\n}\n\nfunc TestOther(t *testing.T) {}\n");
         write("svc/store/store.go", "package store\n\nfunc Put(k string) string { return k }\n");
         write("svc/store/store_test.go", "package store\n\nimport \"testing\"\n\nfunc TestPut(t *testing.T) {\n  if Put(\"a\") != \"a\" {\n    t.Fatal(\"bad\")\n  }\n}\n");
-        std::error_code ec;
-        fs::remove(ws / "svc/main.go", ec);
+        Remove(Join(ws, "svc/main.go"));
     }
 };
 
@@ -204,12 +195,11 @@ TEST_F(GoTest, GO001_S06_BuildTagsAndLdflagsReachGoBuild) {
 
 TEST_F(GoTest, GO001_S07_TheProgramIsNamedAfterThePackagesDirectory) {
     write("svc/cmd/server/main.go", "package main\n\nfunc main() { println(\"server\") }\n");
-    std::error_code ec;
-    fs::remove(ws / "svc/main.go", ec);
+    Remove(Join(ws, "svc/main.go"));
     write("svc/jolt.build", "task svc {\n  use rule.go.executable { package = \"./cmd/server\" }\n}\n");
     auto r = run({"svc"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
-    EXPECT_TRUE(fs::is_regular_file(out("svc/bin/server"))) << printed;
+    EXPECT_TRUE(IsRegular(out("svc/bin/server"))) << printed;
 }
 
 TEST_F(GoTest, GO001_S08_EditingAFileNoPackageReadsDoesntBuildAgain) {
@@ -330,5 +320,5 @@ TEST_F(GoTest, GO003_S01_TheGoBuildJobReadsTheModuleCacheWithTheNetworkOff) {
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
     std::string cmd = command(r, "go.build");
     EXPECT_NE(cmd.find("--modcache="), std::string::npos) << cmd;
-    EXPECT_TRUE(fs::is_directory(out("svc/modules/modcache"))) << printed;
+    EXPECT_TRUE(IsDir(out("svc/modules/modcache"))) << printed;
 }

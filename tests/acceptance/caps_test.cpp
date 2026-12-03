@@ -8,24 +8,24 @@
 #include "sandbox/netserver.hpp"
 #include "sandbox/sandbox.hpp"
 
+#include <gopp/os.hpp>
+
 #include <gtest/gtest.h>
 
 #include <cerrno>
 #include <cstdlib>
 #include <cstring>
-#include <filesystem>
-#include <fstream>
 #include <memory>
 #include <sstream>
 
 using namespace jolt::engine;
-namespace fs = std::filesystem;
+using namespace jolt::testing;
 
 namespace {
 
 class CapsTest : public ::testing::Test {
 protected:
-    fs::path base, ws, cache;
+    std::string base, ws, cache;
     std::string printed, ip;
     std::unique_ptr<jolt::testing::TcpServer> server;
 
@@ -39,13 +39,12 @@ protected:
         ASSERT_TRUE(server->Ok()) << "can't listen on " << ip;
         jolt::testing::HelperOnPath();
         // Not under /tmp, which the sandbox mounts over (see SandboxTest).
-        const char* home = std::getenv("HOME");
-        base = fs::path(home ? home : ".") / ".cache" / "jolt-tests" /
-               ("caps-" + std::to_string(::getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
-        fs::remove_all(base);
-        ws = base / "ws";
-        cache = base / "cache";
-        fs::create_directories(ws);
+        std::string home(gopp::os::Getenv("HOME").view());
+        base = Join(home.empty() ? std::string(".") : home, ".cache", "jolt-tests", "caps-" + std::to_string(gopp::os::Getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
+        RemoveAll(base);
+        ws = Join(base, "ws");
+        cache = Join(base, "cache");
+        MkdirAll(ws);
         write("jolt.workspace", R"(workspace {
   default_config = linux-amd64-gcc
   rules          = "rules"
@@ -63,8 +62,7 @@ config linux-amd64-gcc {
     }
     void TearDown() override {
         server.reset();
-        std::error_code ec;
-        if (!base.empty()) fs::remove_all(base, ec);
+        if (!base.empty()) RemoveAll(base);
     }
 
     std::string port() const { return std::to_string(server->Port()); }
@@ -83,14 +81,10 @@ config linux-amd64-gcc {
     }
 
     void write(const std::string& rel, const std::string& text) {
-        fs::create_directories((ws / rel).parent_path());
-        std::ofstream(ws / rel, std::ios::binary) << text;
+        WriteFile(Join(ws, rel), text);
     }
-    static std::string read(const fs::path& p) {
-        std::ifstream f(p, std::ios::binary);
-        std::stringstream ss;
-        ss << f.rdbuf();
-        return ss.str();
+    static std::string read(const std::string& p) {
+        return ReadFile(p);
     }
     SessionResult run(std::vector<std::string> requests) {
         printed.clear();
@@ -114,7 +108,7 @@ TEST_F(CapsTest, SANDBOX004_S01_TheJobsOfARuleThatUsesCapsNetworkReachTheNetwork
     write("web/jolt.build", "task web {\n  use rule.fetch.npm\n}\n");
     auto r = run({"web"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
-    EXPECT_EQ(read(ws / ".jolt/out/linux-amd64-gcc/web/registry/registry.txt"), "hello\n");
+    EXPECT_EQ(read(Join(ws, ".jolt/out/linux-amd64-gcc/web/registry/registry.txt")), "hello\n");
     EXPECT_EQ(server->Connections(), 1);
     EXPECT_EQ(errors(r), "");
 }
@@ -125,9 +119,8 @@ TEST_F(CapsTest, SANDBOX004_S01_TheJobReadsTheFilesNameResolutionNeeds) {
     std::string rules = "rule resolv {\n  use host.jolttest\n  use caps.network\n";
     std::vector<std::string> files;
     for (const char* f : {"/etc/hosts", "/etc/resolv.conf", "/etc/nsswitch.conf"}) {
-        std::error_code ec;
-        if (!fs::is_regular_file(f, ec)) continue;
-        std::string name = fs::path(f).filename().string();
+        if (!IsRegular(f)) continue;
+        std::string name = Base(f);
         files.push_back(f);
         rules += "  job {\n    outputs = [\"" + name + "\"]\n    run     = [\"${host.jolttest}\", \"__jolt-test\", \"copy\", \"" + f +
                  "\", \"${out}/" + name + "\"]\n  }\n";
@@ -139,7 +132,7 @@ TEST_F(CapsTest, SANDBOX004_S01_TheJobReadsTheFilesNameResolutionNeeds) {
     auto r = run({"web"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
     for (const auto& f : files) {
-        EXPECT_EQ(read(ws / ".jolt/out/linux-amd64-gcc/web/etc" / fs::path(f).filename()), read(f)) << f;
+        EXPECT_EQ(read(Join(ws, ".jolt/out/linux-amd64-gcc/web/etc", Base(f))), read(f)) << f;
     }
 }
 
@@ -172,8 +165,8 @@ TEST_F(CapsTest, SANDBOX004_S03_ATaskPassesTheCapabilityToARuleInItsUseBlock) {
     write("app/jolt.build", "task app.image {\n  use rule.image {\n    use caps.network\n  }\n  use rule.probe\n}\n");
     auto r = run({"app.image"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
-    EXPECT_EQ(read(ws / ".jolt/out/linux-amd64-gcc/app.image/image/layer.txt"), "hello\n");
-    EXPECT_EQ(read(ws / ".jolt/out/linux-amd64-gcc/app.image/probe/probe.txt"), "error: " + std::string(std::strerror(ENETUNREACH)) + "\n");
+    EXPECT_EQ(read(Join(ws, ".jolt/out/linux-amd64-gcc/app.image/image/layer.txt")), "hello\n");
+    EXPECT_EQ(read(Join(ws, ".jolt/out/linux-amd64-gcc/app.image/probe/probe.txt")), "error: " + std::string(std::strerror(ENETUNREACH)) + "\n");
     EXPECT_EQ(server->Connections(), 1);
 }
 
@@ -182,7 +175,7 @@ TEST_F(CapsTest, SANDBOX004_S04_GrantingTheCapabilityChangesTheJobsFingerprint) 
     write("app/jolt.build", "task app.image {\n  use rule.image\n}\n");
     auto r = run({"app.image"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
-    EXPECT_EQ(read(ws / ".jolt/out/linux-amd64-gcc/app.image/image/layer.txt"), "error: " + std::string(std::strerror(ENETUNREACH)) + "\n");
+    EXPECT_EQ(read(Join(ws, ".jolt/out/linux-amd64-gcc/app.image/image/layer.txt")), "error: " + std::string(std::strerror(ENETUNREACH)) + "\n");
     ASSERT_EQ(server->Connections(), 0);
     // Unchanged, it is found in the cache.
     ASSERT_EQ(run({"app.image"}).exit_code, 0);
@@ -192,7 +185,7 @@ TEST_F(CapsTest, SANDBOX004_S04_GrantingTheCapabilityChangesTheJobsFingerprint) 
     r = run({"app.image"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
     EXPECT_NE(printed.find("succeeded app.image@linux-amd64-gcc job layer.txt"), std::string::npos) << printed;
-    EXPECT_EQ(read(ws / ".jolt/out/linux-amd64-gcc/app.image/image/layer.txt"), "hello\n");
+    EXPECT_EQ(read(Join(ws, ".jolt/out/linux-amd64-gcc/app.image/image/layer.txt")), "hello\n");
     EXPECT_EQ(server->Connections(), 1);
 }
 
@@ -204,7 +197,7 @@ TEST_F(CapsTest, SANDBOX004_S05_AJobWithNetworkAccessIsCachedLikeAnyOther) {
     ASSERT_EQ(r.exit_code, 0) << errors(r);
     EXPECT_EQ(printed, "") << "a cache hit prints nothing (ENGINE-006)";
     EXPECT_EQ(server->Connections(), 1) << "the cached job doesn't reach the network";
-    EXPECT_EQ(read(ws / ".jolt/out/linux-amd64-gcc/web/registry/registry.txt"), "hello\n");
+    EXPECT_EQ(read(Join(ws, ".jolt/out/linux-amd64-gcc/web/registry/registry.txt")), "hello\n");
 }
 
 TEST_F(CapsTest, SANDBOX004_S06_AnUnknownCapabilityIsAnEvaluationError) {

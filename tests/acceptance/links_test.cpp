@@ -7,15 +7,15 @@
 #include "sandbox/helper.hpp"
 #include "sandbox/sandbox.hpp"
 
+#include <gopp/os.hpp>
+
 #include <gtest/gtest.h>
 
 #include <cstdlib>
-#include <filesystem>
-#include <fstream>
 #include <sstream>
 
 using namespace jolt::engine;
-namespace fs = std::filesystem;
+using namespace jolt::testing;
 
 namespace {
 
@@ -48,7 +48,7 @@ rule image {
 
 class LinksTest : public ::testing::Test {
 protected:
-    fs::path ws, cache;
+    std::string ws, cache;
     std::string printed;
 
     void SetUp() override {
@@ -56,13 +56,12 @@ protected:
         if (!jolt::testing::OnPath("g++")) GTEST_SKIP() << "no g++ for the configuration's toolchain";
         jolt::testing::HelperOnPath();  // host jolttest
         // Not under /tmp, which the sandbox mounts over (see SandboxTest).
-        const char* home = std::getenv("HOME");
-        fs::path base = fs::path(home ? home : ".") / ".cache" / "jolt-tests" /
-                        ("links-" + std::to_string(::getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
-        fs::remove_all(base);
-        ws = base / "ws";
-        cache = base / "cache";
-        fs::create_directories(ws);
+        std::string home(gopp::os::Getenv("HOME").view());
+        std::string base = Join(home.empty() ? std::string(".") : home, ".cache", "jolt-tests", "links-" + std::to_string(gopp::os::Getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
+        RemoveAll(base);
+        ws = Join(base, "ws");
+        cache = Join(base, "cache");
+        MkdirAll(ws);
         write("jolt.workspace", R"(workspace {
   default_config = linux-amd64-gcc
   rules          = "build/rules"
@@ -78,8 +77,7 @@ config linux-amd64-gcc {
         write("image/jolt.build", "task image {\n  requires = [rootfs]\n  use rule.image\n}\n");
     }
     void TearDown() override {
-        std::error_code ec;
-        if (!ws.empty()) fs::remove_all(ws.parent_path(), ec);
+        if (!ws.empty()) RemoveAll(Dir(ws));
     }
 
     // The task rootfs, with these lines in its use block.
@@ -87,14 +85,10 @@ config linux-amd64-gcc {
         write("rootfs/jolt.build", "task rootfs {\n  use rule.rootfs" + (use.empty() ? std::string() : " {\n" + use + "  }") + "\n}\n");
     }
     void write(const std::string& rel, const std::string& text) {
-        fs::create_directories((ws / rel).parent_path());
-        std::ofstream(ws / rel, std::ios::binary) << text;
+        WriteFile(Join(ws, rel), text);
     }
-    static std::string read(const fs::path& p) {
-        std::ifstream f(p, std::ios::binary);
-        std::stringstream ss;
-        ss << f.rdbuf();
-        return ss.str();
+    static std::string read(const std::string& p) {
+        return ReadFile(p);
     }
     SessionResult run(std::vector<std::string> requests) {
         printed.clear();
@@ -110,10 +104,10 @@ config linux-amd64-gcc {
         for (const auto& e : r.errors) s += e + "\n";
         return s;
     }
-    fs::path out(const std::string& task, const std::string& artifact) const { return ws / ".jolt/out/linux-amd64-gcc" / task / artifact; }
+    std::string out(const std::string& task, const std::string& artifact) const { return Join(ws, ".jolt/out/linux-amd64-gcc", task, artifact); }
 
     // The local cache's stored copy of the artifact of fingerprint fp.
-    fs::path stored(const std::string& fp) const { return cache / "artifacts" / fp.substr(0, 2) / fp / "files"; }
+    std::string stored(const std::string& fp) const { return Join(cache, "artifacts", fp.substr(0, 2), fp, "files"); }
     static std::string fingerprintOf(const SessionResult& r, const std::string& instance) {
         for (const auto& i : r.instances) {
             if (i.name != instance) continue;
@@ -130,41 +124,41 @@ config linux-amd64-gcc {
 TEST_F(LinksTest, CACHE004_S01_AJobsOutputLinkIsKeptAsALink) {
     auto r = run({"rootfs"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
-    fs::path sh = out("rootfs", "fs") / "bin/sh";
-    ASSERT_TRUE(fs::is_symlink(sh)) << sh;
-    EXPECT_EQ(fs::read_symlink(sh), fs::path("busybox"));
+    std::string sh = Join(out("rootfs", "fs"), "bin/sh");
+    ASSERT_TRUE(IsSymlink(sh)) << sh;
+    EXPECT_EQ(Readlink(sh), std::string("busybox"));
     EXPECT_EQ(read(sh), "busybox");
     // One copy of busybox's content, in the local cache too: the link holds
     // none.
     std::string fp = fingerprintOf(r, "rootfs@linux-amd64-gcc");
     ASSERT_FALSE(fp.empty());
-    EXPECT_TRUE(fs::is_regular_file(fs::symlink_status(stored(fp) / "bin/busybox")));
-    EXPECT_TRUE(fs::is_symlink(stored(fp) / "bin/sh"));
-    EXPECT_EQ(fs::read_symlink(stored(fp) / "bin/sh"), fs::path("busybox"));
-    std::string manifest = read(stored(fp).parent_path() / "manifest");
+    EXPECT_TRUE(LstatIsRegular(Join(stored(fp), "bin/busybox")));
+    EXPECT_TRUE(IsSymlink(Join(stored(fp), "bin/sh")));
+    EXPECT_EQ(Readlink(Join(stored(fp), "bin/sh")), std::string("busybox"));
+    std::string manifest = read(Join(Dir(stored(fp)), "manifest"));
     EXPECT_NE(manifest.find("l 7 busybox bin/sh\n"), std::string::npos) << manifest;
 }
 
 TEST_F(LinksTest, CACHE004_S01_AFullyCachedBuildPlacesTheLinkAgain) {
     ASSERT_EQ(run({"rootfs"}).exit_code, 0) << printed;
-    fs::remove_all(ws / ".jolt/out");
+    RemoveAll(Join(ws, ".jolt/out"));
     auto r = run({"rootfs"});
     ASSERT_EQ(r.exit_code, 0) << errors(r);
     EXPECT_EQ(printed, "");
-    EXPECT_EQ(fs::read_symlink(out("rootfs", "fs") / "bin/sh"), fs::path("busybox"));
+    EXPECT_EQ(Readlink(Join(out("rootfs", "fs"), "bin/sh")), std::string("busybox"));
 }
 
 TEST_F(LinksTest, CACHE004_S03_ADependentJobSeesTheLinkAndItsTargetCountsInItsFingerprint) {
     auto r1 = run({"image"});
     ASSERT_EQ(r1.exit_code, 0) << errors(r1) << printed;
-    EXPECT_EQ(read(out("image", "out") / "seen.txt"), "link -> busybox: busybox\n");
+    EXPECT_EQ(read(Join(out("image", "out"), "seen.txt")), "link -> busybox: busybox\n");
     std::string before = fingerprintOf(r1, "image@linux-amd64-gcc");
 
     rootfs("    entries = [\"bin/busybox=busybox\", \"bin/busybox.static=static\", \"bin/sh->busybox.static\"]\n");
     auto r2 = run({"image"});
     ASSERT_EQ(r2.exit_code, 0) << errors(r2) << printed;
     EXPECT_NE(printed.find("succeeded image@linux-amd64-gcc"), std::string::npos) << "the job of image runs again:\n" << printed;
-    EXPECT_EQ(read(out("image", "out") / "seen.txt"), "link -> busybox.static: static\n");
+    EXPECT_EQ(read(Join(out("image", "out"), "seen.txt")), "link -> busybox.static: static\n");
     EXPECT_NE(fingerprintOf(r2, "image@linux-amd64-gcc"), before);
 }
 
@@ -176,7 +170,7 @@ TEST_F(LinksTest, CACHE004_S04_ALinkWithAnAbsoluteTargetFailsTheJob) {
     EXPECT_NE(e.find("rootfs@linux-amd64-gcc"), std::string::npos) << e;
     EXPECT_NE(e.find("\"bin/sh\""), std::string::npos) << e;
     EXPECT_NE(e.find("\"/bin/busybox\""), std::string::npos) << e;
-    EXPECT_FALSE(fs::exists(out("rootfs", "fs"))) << "a failed job publishes nothing";
+    EXPECT_FALSE(Exists(out("rootfs", "fs"))) << "a failed job publishes nothing";
 }
 
 TEST_F(LinksTest, CACHE004_S05_ALinkThatLeadsOutsideTheArtifactFailsTheJob) {
@@ -213,8 +207,8 @@ TEST_F(LinksTest, CACHE004_S07_ALinkToADirectoryIsAllowed) {
            "    entries = [\"bin/busybox=busybox\", \"bin/sh->busybox\", \"usr/lib/libc.so=libc\", \"lib->usr/lib\"]\n");
     auto r = run({"rootfs"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
-    fs::path lib = out("rootfs", "fs") / "lib";
-    ASSERT_TRUE(fs::is_symlink(lib)) << lib;
-    EXPECT_EQ(fs::read_symlink(lib), fs::path("usr/lib"));
-    EXPECT_EQ(read(lib / "libc.so"), "libc");
+    std::string lib = Join(out("rootfs", "fs"), "lib");
+    ASSERT_TRUE(IsSymlink(lib)) << lib;
+    EXPECT_EQ(Readlink(lib), std::string("usr/lib"));
+    EXPECT_EQ(read(Join(lib, "libc.so")), "libc");
 }

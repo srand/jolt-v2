@@ -4,45 +4,41 @@
 #include "sandbox/helper.hpp"
 #include "sandbox/sandbox.hpp"
 
+#include <gopp/os.hpp>
+
 #include <gtest/gtest.h>
 
 #include <cstdlib>
-#include <filesystem>
-#include <fstream>
 #include <sstream>
 
 using namespace jolt::engine;
-namespace fs = std::filesystem;
+using namespace jolt::testing;
 
 namespace {
 
 class HostDirsTest : public ::testing::Test {
 protected:
-    fs::path base, ws, cache;
+    std::string base, ws, cache;
     std::string printed, savedPath;
 
     void SetUp() override {
         if (auto why = jolt::sandbox::Unavailable()) GTEST_SKIP() << *why;
-        const char* home = std::getenv("HOME");
-        base = fs::path(home ? home : ".") / ".cache" / "jolt-tests" /
-               ("hosts-" + std::to_string(::getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
-        fs::remove_all(base);
-        ws = base / "ws";
-        cache = base / "cache";
-        fs::create_directories(ws);
+        std::string home(gopp::os::Getenv("HOME").view());
+        base = Join(home.empty() ? std::string(".") : home, ".cache", "jolt-tests", "hosts-" + std::to_string(gopp::os::Getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
+        RemoveAll(base);
+        ws = Join(base, "ws");
+        cache = Join(base, "cache");
+        MkdirAll(ws);
         // pkg/bin/jtprog, the test program, beside pkg/share/data-1; on PATH
         // through the link links/jtprog.
-        fs::create_directories(base / "pkg/bin");
-        std::error_code ec;
-        fs::create_hard_link(jolt::testing::HelperProgram(), base / "pkg/bin/jtprog", ec);
-        if (ec) fs::copy_file(jolt::testing::HelperProgram(), base / "pkg/bin/jtprog");
-        fs::create_directories(base / "pkg/share/data-1");
-        std::ofstream(base / "pkg/share/data-1/marker.txt") << "found\n";
-        fs::create_directories(base / "links");
-        fs::create_symlink(base / "pkg/bin/jtprog", base / "links/jtprog");
-        const char* path = std::getenv("PATH");
-        savedPath = path ? path : "";
-        ::setenv("PATH", ((base / "links").string() + ":" + savedPath).c_str(), 1);
+        MkdirAll(Join(base, "pkg/bin"));
+        if (gopp::os::Link(jolt::testing::HelperProgram(), Join(base, "pkg/bin/jtprog"))) CopyFile(jolt::testing::HelperProgram(), Join(base, "pkg/bin/jtprog"));
+        MkdirAll(Join(base, "pkg/share/data-1"));
+        WriteFile(Join(base, "pkg/share/data-1/marker.txt"), "found\n");
+        MkdirAll(Join(base, "links"));
+        Symlink(Join(base, "pkg/bin/jtprog"), Join(base, "links/jtprog"));
+        savedPath = gopp::os::Getenv("PATH").view();
+        gopp::os::Setenv("PATH", Join(base, "links") + ":" + savedPath);
         write("jolt.workspace", R"(workspace {
   default_config = linux-amd64-gcc
   rules          = "build/rules"
@@ -55,13 +51,11 @@ config linux-amd64-gcc {
 )");
     }
     void TearDown() override {
-        if (!savedPath.empty()) ::setenv("PATH", savedPath.c_str(), 1);
-        std::error_code ec;
-        if (!base.empty()) fs::remove_all(base, ec);
+        if (!savedPath.empty()) gopp::os::Setenv("PATH", savedPath);
+        if (!base.empty()) RemoveAll(base);
     }
     void write(const std::string& rel, const std::string& text) {
-        fs::create_directories((ws / rel).parent_path());
-        std::ofstream(ws / rel, std::ios::binary) << text;
+        WriteFile(Join(ws, rel), text);
     }
     // A task whose job copies a file with the program.
     void copyTask(const std::string& dirs, const std::string& from) {
@@ -90,23 +84,20 @@ config linux-amd64-gcc {
 }  // namespace
 
 TEST_F(HostDirsTest, DSL015_S08_ADirectoryRelativeToTheExecutableIsFoundBesideIt) {
-    copyTask("\"../share/data-*\"", (base / "pkg/share/data-1/marker.txt").string());
+    copyTask("\"../share/data-*\"", Join(base, "pkg/share/data-1/marker.txt"));
     auto r = run();
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
-    std::ifstream f(ws / ".jolt/out/linux-amd64-gcc/t/copy/copy.txt");
-    std::stringstream ss;
-    ss << f.rdbuf();
-    EXPECT_EQ(ss.str(), "found\n");
+    EXPECT_EQ(ReadFile(Join(ws, ".jolt/out/linux-amd64-gcc/t/copy/copy.txt")), "found\n");
 }
 
 TEST_F(HostDirsTest, DSL015_WithoutTheDirectoryTheJobCantReadIt) {
-    copyTask("", (base / "pkg/share/data-1/marker.txt").string());
+    copyTask("", Join(base, "pkg/share/data-1/marker.txt"));
     auto r = run();
     EXPECT_EQ(r.exit_code, 1) << printed;
 }
 
 TEST_F(HostDirsTest, DSL015_APatternThatMatchesNoDirectoryFailsTheJob) {
-    copyTask("\"../share/nothing-*\"", (base / "pkg/share/data-1/marker.txt").string());
+    copyTask("\"../share/nothing-*\"", Join(base, "pkg/share/data-1/marker.txt"));
     auto r = run();
     EXPECT_EQ(r.exit_code, 1);
     EXPECT_NE(errors(r).find("no directory matches"), std::string::npos) << errors(r);

@@ -6,24 +6,25 @@
 // where go is on PATH, go build reads the module cache it writes with the
 // network off, as a go.build job will.
 #include "engine/session.hpp"
+#include "sandbox/helper.hpp"
 
 #include <gopp/archive/zip.hpp>
 #include <gopp/bytes.hpp>
 #include <gopp/io.hpp>
 #include <gopp/net/http/httptest.hpp>
+#include <gopp/os.hpp>
+#include <gopp/os/exec.hpp>
 #include <gopp/sync.hpp>
+#include <gopp/sys/unix.hpp>
 
 #include <gtest/gtest.h>
 
 #include <cstdlib>
-#include <filesystem>
-#include <fstream>
 #include <map>
 #include <sstream>
-#include <unistd.h>
 
 using namespace jolt::engine;
-namespace fs = std::filesystem;
+using namespace jolt::testing;
 
 namespace {
 
@@ -46,23 +47,18 @@ std::string zipOf(const std::vector<std::pair<std::string, std::string>>& files)
     return std::string(gopp::asStringView(buf->Bytes()));
 }
 
-std::string readFile(const fs::path& p) {
-    std::ifstream f(p, std::ios::binary);
-    std::stringstream ss;
-    ss << f.rdbuf();
-    return ss.str();
+std::string readFile(const std::string& p) {
+    return ReadFile(p);
 }
 
 // The go on PATH, if there is one.
-std::optional<fs::path> goOnPath() {
-    const char* path = std::getenv("PATH");
-    std::string p = path ? path : "";
+std::optional<std::string> goOnPath() {
+    std::string p(gopp::os::Getenv("PATH").view());
     std::size_t k = 0;
     while (k <= p.size()) {
         std::size_t c = p.find(':', k);
         std::string dir = p.substr(k, c == std::string::npos ? std::string::npos : c - k);
-        std::error_code ec;
-        if (!dir.empty() && fs::is_regular_file(fs::path(dir) / "go", ec) && ::access((fs::path(dir) / "go").c_str(), X_OK) == 0) return fs::path(dir) / "go";
+        if (!dir.empty() && IsRegular(Join(dir, "go")) && !gopp::unix::Access(Join(dir, "go"), gopp::unix::X_OK_)) return Join(dir, "go");
         if (c == std::string::npos) break;
         k = c + 1;
     }
@@ -97,7 +93,7 @@ const char* rulesText = R"(rule gomods {
 
 class GoModulesTest : public ::testing::Test {
 protected:
-    fs::path base, ws, cache;
+    std::string base, ws, cache;
     std::string printed;
     gopp::ptr<gopp::httptest::Server> server;
     gopp::sync::Mutex mu;
@@ -125,12 +121,11 @@ protected:
             }
             gopp::io::WriteString(w, body);
         }));
-        const char* home = std::getenv("HOME");
-        base = fs::path(home ? home : ".") / ".cache" / "jolt-tests" /
-               ("gomodules-" + std::to_string(::getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
-        fs::remove_all(base);
-        ws = base / "ws";
-        cache = base / "cache";
+        std::string home(gopp::os::Getenv("HOME").view());
+        base = Join(home.empty() ? std::string(".") : home, ".cache", "jolt-tests", "gomodules-" + std::to_string(gopp::os::Getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
+        RemoveAll(base);
+        ws = Join(base, "ws");
+        cache = Join(base, "cache");
         write("jolt.workspace", workspaceText);
         write("build/rules/gomods.rules", rulesText);
         served["/example.com/greet/@v/v1.0.0.zip"] =
@@ -143,19 +138,15 @@ protected:
     }
     void TearDown() override {
         server->Close();
-        std::error_code ec;
         if (!base.empty()) {
             // The module cache is read-only, as go makes it.
-            for (auto it = fs::recursive_directory_iterator(base, ec); !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
-                fs::permissions(it->path(), fs::perms::owner_all, fs::perm_options::add, ec);
-            }
-            fs::remove_all(base, ec);
+            MakeTreeWritable(base);
+            RemoveAll(base);
         }
     }
 
     void write(const std::string& rel, const std::string& text) {
-        fs::create_directories((ws / rel).parent_path());
-        std::ofstream(ws / rel, std::ios::binary) << text;
+        WriteFile(Join(ws, rel), text);
     }
     SessionResult run(std::vector<std::string> requests) {
         printed.clear();
@@ -182,7 +173,7 @@ protected:
         for (const auto& j : r.jobs) n += j.kind == "job";
         return n;
     }
-    fs::path modcache() const { return ws / ".jolt/out/linux-amd64-gcc/svc/modules/modcache"; }
+    std::string modcache() const { return Join(ws, ".jolt/out/linux-amd64-gcc/svc/modules/modcache"); }
 };
 
 }  // namespace
@@ -194,26 +185,31 @@ TEST_F(GoModulesTest, GO003_S01_TheModulesOfGoModAreFetchedAndCheckedAgainstGoSu
     EXPECT_EQ(requests(), (std::vector<std::string>{"/example.com/greet/@v/v1.0.0.zip", "/example.com/greet/@v/v1.0.0.mod"}));
     EXPECT_NE(printed.find("succeeded svc@linux-amd64-gcc go.modules svc"), std::string::npos) << printed;
     // The module cache in the layout of GOMODCACHE.
-    const fs::path dl = modcache() / "cache/download/example.com/greet/@v";
-    EXPECT_EQ(readFile(dl / "v1.0.0.mod"), greetMod);
-    EXPECT_EQ(readFile(dl / "v1.0.0.ziphash"), zipHash);
-    EXPECT_TRUE(fs::exists(dl / "v1.0.0.zip"));
-    EXPECT_EQ(readFile(modcache() / "example.com/greet@v1.0.0/greet.go"), greetGo);
+    const std::string dl = Join(modcache(), "cache/download/example.com/greet/@v");
+    EXPECT_EQ(readFile(Join(dl, "v1.0.0.mod")), greetMod);
+    EXPECT_EQ(readFile(Join(dl, "v1.0.0.ziphash")), zipHash);
+    EXPECT_TRUE(Exists(Join(dl, "v1.0.0.zip")));
+    EXPECT_EQ(readFile(Join(modcache(), "example.com/greet@v1.0.0/greet.go")), greetGo);
 
     // go build reads it with the network off (GO-001's go.build job).
     auto go = goOnPath();
     if (!go) GTEST_SKIP() << "no go on PATH: go build isn't tried on the module cache (GO-001)";
-    const fs::path tmp = base / "gotmp";
-    fs::create_directories(tmp / "home");
-    std::string cmd = std::format(
-        "cd '{}' && HOME='{}' GOCACHE='{}' GOPATH='{}' GOMODCACHE='{}' GOFLAGS=-mod=mod GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local CGO_ENABLED=0 '{}' build -trimpath "
-        "-o '{}' . > '{}' 2>&1",
-        (ws / "svc").string(), (tmp / "home").string(), (tmp / "gocache").string(), (tmp / "gopath").string(), modcache().string(), go->string(),
-        (tmp / "svc").string(), (tmp / "out.txt").string());
-    int status = std::system(cmd.c_str());
-    ASSERT_EQ(status, 0) << readFile(tmp / "out.txt");
-    std::system(std::format("'{}' > '{}' 2>&1", (tmp / "svc").string(), (tmp / "run.txt").string()).c_str());
-    EXPECT_EQ(readFile(tmp / "run.txt"), "hello\n");
+    const std::string tmp = Join(base, "gotmp");
+    MkdirAll(Join(tmp, "home"));
+    // go build -trimpath -o <tmp>/svc ., in svc, with this environment and
+    // these variables.
+    auto build = gopp::os::exec::Command(*go, "build", "-trimpath", "-o", Join(tmp, "svc"), ".");
+    build->Dir = Join(ws, "svc");
+    build->Env = gopp::os::Environ();
+    for (std::string v : {"HOME=" + Join(tmp, "home"), "GOCACHE=" + Join(tmp, "gocache"), "GOPATH=" + Join(tmp, "gopath"), "GOMODCACHE=" + modcache(),
+                          std::string("GOFLAGS=-mod=mod"), std::string("GOPROXY=off"), std::string("GOSUMDB=off"), std::string("GOTOOLCHAIN=local"),
+                          std::string("CGO_ENABLED=0")}) {
+        build->Env = gopp::append(build->Env, gopp::string(v));
+    }
+    auto [out, err] = build->CombinedOutput();
+    ASSERT_FALSE(err) << gopp::asStringView(out);
+    auto [ran, rerr] = gopp::os::exec::Command(Join(tmp, "svc"))->CombinedOutput();
+    EXPECT_EQ(gopp::asStringView(ran), "hello\n");
 }
 
 TEST_F(GoModulesTest, GO003_S02_ModulesAreFoundInTheCacheWhileGoSumIsUnchanged) {
@@ -225,7 +221,7 @@ TEST_F(GoModulesTest, GO003_S02_ModulesAreFoundInTheCacheWhileGoSumIsUnchanged) 
     EXPECT_EQ(executed(r), 0u);
     EXPECT_EQ(requests().size(), before);
     // A change of go.sum fetches again.
-    write("svc/go.sum", readFile(ws / "svc/go.sum") + "\n");
+    write("svc/go.sum", readFile(Join(ws, "svc/go.sum")) + "\n");
     ASSERT_EQ(run({"svc"}).exit_code, 0) << printed;
     EXPECT_GT(requests().size(), before);
 }
@@ -241,7 +237,7 @@ TEST_F(GoModulesTest, GO003_S03_AModuleThatDoesntMatchGoSumFailsTheJob) {
     }
     // The hash of what the proxy served.
     EXPECT_NE(e.find("has the hash h1:"), std::string::npos) << e;
-    EXPECT_FALSE(fs::exists(modcache()));
+    EXPECT_FALSE(Exists(modcache()));
 }
 
 TEST_F(GoModulesTest, GO003_S04_AModuleMissingFromGoSumIsAnError) {
@@ -264,7 +260,7 @@ TEST_F(GoModulesTest, AProxyAnsweringWithAnErrorFailsTheJob) {
 }
 
 TEST_F(GoModulesTest, AMissingGoSumFailsTheJob) {
-    fs::remove(ws / "svc/go.sum");
+    Remove(Join(ws, "svc/go.sum"));
     auto r = run({"svc"});
     EXPECT_EQ(r.exit_code, 1);
     EXPECT_NE(errors(r).find("svc/go.sum doesn't exist"), std::string::npos) << errors(r);
@@ -282,12 +278,11 @@ TEST_F(GoModulesTest, AVendorDirectoryIsAnError) {
 TEST_F(GoModulesTest, GO003_S05_TheJobFetchesFromTheClientsGoproxyNotTheMachines) {
     // The machine that runs the job has another GOPROXY in its environment;
     // the job's proxy is the one the client set (GO-003 rule 2).
-    const char* before = std::getenv("GOPROXY");
-    std::string saved = before ? before : "";
-    ::setenv("GOPROXY", "https://other.example", 1);
+    auto [saved, before] = gopp::os::LookupEnv("GOPROXY");
+    gopp::os::Setenv("GOPROXY", "https://other.example");
     auto r = run({"svc"});
-    if (before) ::setenv("GOPROXY", saved.c_str(), 1);
-    else ::unsetenv("GOPROXY");
+    if (before) gopp::os::Setenv("GOPROXY", saved);
+    else gopp::os::Unsetenv("GOPROXY");
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
     EXPECT_EQ(requests().size(), 2u);
     // Its fingerprint covers the client's proxy: another one fetches again.

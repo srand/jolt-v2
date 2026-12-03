@@ -5,32 +5,31 @@
 #include "sandbox/helper.hpp"
 #include "sandbox/sandbox.hpp"
 
+#include <gopp/os.hpp>
+
 #include <gtest/gtest.h>
 
 #include <cstdlib>
-#include <filesystem>
-#include <fstream>
 #include <sstream>
 
 using namespace jolt::engine;
-namespace fs = std::filesystem;
+using namespace jolt::testing;
 
 namespace {
 
 class HeadersTest : public ::testing::Test {
 protected:
-    fs::path ws, cache;
+    std::string ws, cache;
     std::string printed;
 
     void SetUp() override {
         if (auto why = jolt::sandbox::Unavailable()) GTEST_SKIP() << *why;
-        const char* home = std::getenv("HOME");
-        fs::path base = fs::path(home ? home : ".") / ".cache" / "jolt-tests" /
-                        ("headers-" + std::to_string(::getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
-        fs::remove_all(base);
-        ws = base / "ws";
-        cache = base / "cache";
-        fs::create_directories(ws);
+        std::string home(gopp::os::Getenv("HOME").view());
+        std::string base = Join(home.empty() ? std::string(".") : home, ".cache", "jolt-tests", "headers-" + std::to_string(gopp::os::Getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
+        RemoveAll(base);
+        ws = Join(base, "ws");
+        cache = Join(base, "cache");
+        MkdirAll(ws);
         write("jolt.workspace", R"(workspace {
   default_config = linux-amd64-gcc
   rules          = "rules"
@@ -67,19 +66,14 @@ rule plain {
         write("lib/b.cpp", "#include \"y.h\"\nint b() { return y; }\n");
     }
     void TearDown() override {
-        std::error_code ec;
-        fs::remove_all(ws.parent_path(), ec);
+        RemoveAll(Dir(ws));
     }
 
     void write(const std::string& rel, const std::string& text) {
-        fs::create_directories((ws / rel).parent_path());
-        std::ofstream(ws / rel, std::ios::binary) << text;
+        WriteFile(Join(ws, rel), text);
     }
-    static std::string read(const fs::path& p) {
-        std::ifstream f(p, std::ios::binary);
-        std::stringstream ss;
-        ss << f.rdbuf();
-        return ss.str();
+    static std::string read(const std::string& p) {
+        return ReadFile(p);
     }
     SessionResult run(std::vector<std::string> requests) {
         printed.clear();
@@ -111,11 +105,12 @@ rule plain {
     // The number of include records in each records file of the cache.
     std::vector<std::size_t> recordCounts() {
         std::vector<std::size_t> out;
-        std::error_code ec;
-        for (auto it = fs::recursive_directory_iterator(cache / "includes", ec); !ec && it != fs::recursive_directory_iterator(); ++it) {
-            std::string name = it->path().filename().string();
-            if (!it->is_regular_file() || name.ends_with(".lock") || name.ends_with(".tmp")) continue;
-            std::string text = read(it->path());
+        std::string dir = Join(cache, "includes");
+        for (const auto& rel : WalkTree(dir)) {
+            std::string p = Join(dir, rel);
+            std::string name = Base(p);
+            if (!IsRegular(p) || name.ends_with(".lock") || name.ends_with(".tmp")) continue;
+            std::string text = read(p);
             std::size_t n = 0;
             for (std::size_t at = 0; (at = text.find("--\n", at)) != std::string::npos; at += 3) ++n;
             out.push_back(n);
@@ -128,10 +123,10 @@ rule plain {
 }  // namespace
 
 TEST(IDENT002, ADependencyFileListsItsPrerequisites) {
-    fs::path f = fs::temp_directory_path() / ("jolt-deps-" + std::to_string(::getpid()) + ".d");
-    std::ofstream(f) << "/out/a.o: /ws/a.cpp /ws/x.h \\\n /ws/dir\\ with\\ space/y.h\n/ws/x.h:\n";
+    std::string f = Join(TempDir(), "jolt-deps-" + std::to_string(gopp::os::Getpid()) + ".d");
+    WriteFile(f, "/out/a.o: /ws/a.cpp /ws/x.h \\\n /ws/dir\\ with\\ space/y.h\n/ws/x.h:\n");
     EXPECT_EQ(DependencyFile(f), (std::vector<std::string>{"/ws/a.cpp", "/ws/x.h", "/ws/dir with space/y.h"}));
-    fs::remove(f);
+    Remove(f);
 }
 
 TEST_F(HeadersTest, IDENT002_S01_EditingAHeaderRebuildsOnlyTheCompilesThatReadIt) {
@@ -177,7 +172,7 @@ TEST_F(HeadersTest, IDENT002_S04_ANewHeaderThatShadowsAnotherIsNeverMissed) {
     auto r = run({"lib"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
     EXPECT_TRUE(compiled("lib", "a.cpp.o")) << printed;
-    std::string archive = read(ws / ".jolt/out/linux-amd64-gcc/lib/archive/liblib.a");
+    std::string archive = read(Join(ws, ".jolt/out/linux-amd64-gcc/lib/archive/liblib.a"));
     EXPECT_NE(archive.find("NEWCFG"), std::string::npos);
     EXPECT_EQ(archive.find("OLDCFG"), std::string::npos);
 }
@@ -185,7 +180,7 @@ TEST_F(HeadersTest, IDENT002_S04_ANewHeaderThatShadowsAnotherIsNeverMissed) {
 TEST_F(HeadersTest, IDENT002_S05_SwitchingBackToAnEarlierHeaderVersionIsACacheHit) {
     auto first = run({"lib"});
     ASSERT_EQ(first.exit_code, 0) << printed;
-    std::string original = read(ws / "lib/x.h");
+    std::string original = read(Join(ws, "lib/x.h"));
     write("lib/x.h", "#pragma once\nconstexpr int x = 9;\n");
     ASSERT_EQ(run({"lib"}).exit_code, 0) << printed;
     write("lib/x.h", original);
@@ -268,9 +263,9 @@ TEST_F(HeadersTest, IDENT002_ACompileNoRecordMatchesIsLookedUpOnce) {
     }
     auto r = run({"app1", "app2", "app3"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
-    std::string id = read(ws / ".jolt/log/latest");
+    std::string id = read(Join(ws, ".jolt/log/latest"));
     while (!id.empty() && (id.back() == '\n' || id.back() == '\r')) id.pop_back();
-    std::string log = read(ws / ".jolt/log" / id / "jolt.log");
+    std::string log = read(Join(ws, ".jolt/log", id, "jolt.log"));
     for (const char* object : {"a.cpp.o", "b.cpp.o"}) {
         std::string prefix = std::string("lookup lib@linux-amd64-gcc cxx.compile ") + object + ": base fingerprint ";
         std::size_t n = 0;
@@ -369,9 +364,9 @@ TEST_F(DepfileTest, IDENT002_S10_ACustomRulesJobWithADepfileRerunsOnlyForACandid
     auto first = run({"api"});
     ASSERT_EQ(first.exit_code, 0) << errors(first) << printed;
     ASSERT_TRUE(ran()) << printed;
-    EXPECT_EQ(read(ws / ".jolt/out/linux-amd64-gcc/api/out/gen/api.txt"), "message Api {}\nmessage Common {}\n");
+    EXPECT_EQ(read(Join(ws, ".jolt/out/linux-amd64-gcc/api/out/gen/api.txt")), "message Api {}\nmessage Common {}\n");
     // The depfile isn't part of the artifact: the job doesn't declare it.
-    EXPECT_FALSE(fs::exists(ws / ".jolt/out/linux-amd64-gcc/api/out/gen/deps.d"));
+    EXPECT_FALSE(Exists(Join(ws, ".jolt/out/linux-amd64-gcc/api/out/gen/deps.d")));
     write("rules/proto/unused.proto", "message Unused { int32 x = 1; }\n");
     auto second = run({"api"});
     ASSERT_EQ(second.exit_code, 0) << errors(second) << printed;
@@ -385,7 +380,7 @@ TEST_F(DepfileTest, IDENT002_S11_ChangingACandidateTheDepfileNamedRunsTheJobAgai
     auto r = run({"api"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
     EXPECT_TRUE(ran()) << printed;
-    EXPECT_EQ(read(ws / ".jolt/out/linux-amd64-gcc/api/out/gen/api.txt"), "message Api {}\nmessage Common { int32 y = 2; }\n");
+    EXPECT_EQ(read(Join(ws, ".jolt/out/linux-amd64-gcc/api/out/gen/api.txt")), "message Api {}\nmessage Common { int32 y = 2; }\n");
 }
 
 TEST_F(DepfileTest, IDENT002_S12_ADepfileNamingAFileOutsideTheCandidatesFailsTheJob) {
@@ -409,7 +404,7 @@ TEST_F(DepfileTest, IDENT002_S13_CandidatesWithoutDepfileIsAnEvaluationError) {
 TEST_F(DepfileTest, IDENT002_ADepfileWithoutCandidatesIsAnEvaluationError) {
     protoRule("", "    depfile = \"gen/deps.d\"\n");
     // In canonical format: aligned to depfile, the longest field.
-    std::string rules = read(ws / "rules/proto.rules");
+    std::string rules = read(Join(ws, "rules/proto.rules"));
     rules.replace(rules.find("    outputs    ="), 16, "    outputs =");
     rules.replace(rules.find("    run        ="), 16, "    run     =");
     write("rules/proto.rules", rules);

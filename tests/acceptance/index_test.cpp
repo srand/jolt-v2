@@ -8,22 +8,23 @@
 #include "sandbox/helper.hpp"
 #include "sandbox/sandbox.hpp"
 
+#include <gopp/os.hpp>
+#include <gopp/sync.hpp>
+#include <gopp/time.hpp>
+
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cstdlib>
-#include <filesystem>
 #include <format>
-#include <fstream>
-#include <mutex>
 #include <regex>
 #include <set>
 #include <sstream>
 
-#include <sys/stat.h>
 
 using namespace jolt::engine;
-namespace fs = std::filesystem;
+using namespace jolt::testing;
 
 namespace {
 
@@ -43,37 +44,34 @@ rule text.shout {
 
 class WorkspaceIndexTest : public ::testing::Test {
 protected:
-    fs::path base, ws, cache, slots;
+    std::string base, ws, cache, slots;
     std::string printed;
-    std::mutex printedMu;
+    gopp::sync::Mutex printedMu;
     std::function<void(const std::string&)> onPrint;
 
     void SetUp() override {
         if (auto why = jolt::sandbox::Unavailable()) GTEST_SKIP() << *why;
         if (!jolt::testing::OnPath("g++")) GTEST_SKIP() << "no g++ for the configuration's toolchain";
         // Not under /tmp, which the sandbox mounts over (see SandboxTest).
-        const char* home = std::getenv("HOME");
-        base = fs::path(home ? home : ".") / ".cache" / "jolt-tests" /
-               ("index-" + std::to_string(::getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
-        fs::remove_all(base);
-        ws = base / "a";
-        cache = base / "cache";
-        slots = base / "cpu-slots";
+        std::string home(gopp::os::Getenv("HOME").view());
+        base = Join(home.empty() ? std::string(".") : home, ".cache", "jolt-tests", "index-" + std::to_string(gopp::os::Getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
+        RemoveAll(base);
+        ws = Join(base, "a");
+        cache = Join(base, "cache");
+        slots = Join(base, "cpu-slots");
         makeWorkspace(ws);
     }
     void TearDown() override {
-        std::error_code ec;
-        fs::remove_all(base, ec);
+        RemoveAll(base);
     }
 
     // A file last modified an hour ago, so that the index trusts its time
     // (DIST-001's 2 s rule).
-    static void write(const fs::path& root, const std::string& rel, const std::string& text) {
-        fs::create_directories((root / rel).parent_path());
-        std::ofstream(root / rel, std::ios::binary) << text;
-        fs::last_write_time(root / rel, fs::file_time_type::clock::now() - std::chrono::hours(1));
+    static void write(const std::string& root, const std::string& rel, const std::string& text) {
+        WriteFile(Join(root, rel), text);
+        SetModTime(Join(root, rel), gopp::time::Now().UnixNano() - 3600LL * 1000000000LL);
     }
-    static void makeWorkspace(const fs::path& root) {
+    static void makeWorkspace(const std::string& root) {
         write(root, "jolt.workspace", R"(workspace {
   default_config = linux-amd64-gcc
   rules          = "build/rules"
@@ -90,14 +88,11 @@ config linux-amd64-gcc {
         write(root, "src/x.cpp", "int x;\n");
         write(root, "src/old.cpp", "int old;\n");
     }
-    static std::string read(const fs::path& p) {
-        std::ifstream f(p, std::ios::binary);
-        std::stringstream ss;
-        ss << f.rdbuf();
-        return ss.str();
+    static std::string read(const std::string& p) {
+        return ReadFile(p);
     }
 
-    SessionResult run(const fs::path& root, std::vector<std::string> requests, std::optional<int> jobs = std::nullopt) {
+    SessionResult run(const std::string& root, std::vector<std::string> requests, std::optional<int> jobs = std::nullopt) {
         {
             std::lock_guard lock(printedMu);
             printed.clear();
@@ -154,7 +149,7 @@ config linux-amd64-gcc {
         if (!std::regex_search(printed, m, re)) return std::nullopt;
         return Summary{std::stoul(m[1].str()), std::stoi(m[2].str())};
     }
-    std::vector<std::string> indexed(const fs::path& root) {
+    std::vector<std::string> indexed(const std::string& root) {
         auto c = jolt::ident::ReadIndexFile(jolt::ident::IndexFileOf(cache, root));
         std::vector<std::string> out;
         if (c) {
@@ -164,9 +159,9 @@ config linux-amd64-gcc {
     }
     std::size_t artifactsStored() {
         std::size_t n = 0;
-        std::error_code ec;
-        for (auto it = fs::recursive_directory_iterator(cache / "artifacts", ec); !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
-            if (it.depth() == 1 && it->is_directory()) ++n;
+        std::string dir = Join(cache, "artifacts");
+        for (const auto& rel : WalkTree(dir)) {
+            if (std::count(rel.begin(), rel.end(), '/') == 1 && IsDir(Join(dir, rel))) ++n;
         }
         return n;
     }
@@ -181,32 +176,32 @@ config linux-amd64-gcc {
 TEST_F(WorkspaceIndexTest, DIST001_S22_EachCheckoutKeepsItsOwnIndexOfHashes) {
     // Two worktrees of one repository: the same files in two directories,
     // with one local cache.
-    fs::path b = base / "b";
+    std::string b = Join(base, "b");
     makeWorkspace(b);
     ASSERT_EQ(run(ws, {"lib"}).exit_code, 0) << printed;
     ASSERT_EQ(run(b, {"lib"}).exit_code, 0) << printed;
-    fs::path indexA = jolt::ident::IndexFileOf(cache, ws), indexB = jolt::ident::IndexFileOf(cache, b);
+    std::string indexA = jolt::ident::IndexFileOf(cache, ws), indexB = jolt::ident::IndexFileOf(cache, b);
     EXPECT_NE(indexA, indexB);
-    ASSERT_TRUE(fs::exists(indexA));
-    ASSERT_TRUE(fs::exists(indexB));
-    EXPECT_FALSE(fs::exists(ws / ".jolt" / "index"));  // the workspace holds no index
+    ASSERT_TRUE(Exists(indexA));
+    ASSERT_TRUE(Exists(indexB));
+    EXPECT_FALSE(Exists(Join(ws, ".jolt", "index")));  // the workspace holds no index
 
     write(b, "src/x.cpp", "int x = 2;\n");
     std::string bytesB = read(indexB);
-    auto timeB = fs::last_write_time(indexB);
+    auto timeB = ModTime(indexB);
 
     auto r = run(ws, {"lib"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
     EXPECT_EQ(inWorkspace(hashed()), std::set<std::string>{});  // nothing of a changed
     EXPECT_EQ(read(indexB), bytesB);
-    EXPECT_EQ(fs::last_write_time(indexB), timeB);
+    EXPECT_EQ(ModTime(indexB), timeB);
 }
 
 TEST_F(WorkspaceIndexTest, DIST001_S23_ADeletedFileLeavesTheIndex) {
     ASSERT_EQ(run(ws, {"lib"}).exit_code, 0) << printed;
     auto before = indexed(ws);
     EXPECT_NE(std::find(before.begin(), before.end(), "src/old.cpp"), before.end());
-    fs::remove(ws / "src/old.cpp");
+    Remove(Join(ws, "src/old.cpp"));
     auto r = run(ws, {"lib"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
     auto after = indexed(ws);
@@ -220,7 +215,7 @@ TEST_F(WorkspaceIndexTest, DIST001_S24_AWorkspaceFileChangedDuringTheBuildFailsT
     bool changed = false;
     onPrint = [&](const std::string& s) {
         if (!changed && s.starts_with("index: ") && s.find(" entries, ") != std::string::npos) {
-            std::ofstream(ws / "src/a.cpp", std::ios::binary) << "int a = 42;\n";
+            WriteFile(Join(ws, "src/a.cpp"), "int a = 42;\n");
             changed = true;
         }
     };
@@ -234,7 +229,7 @@ TEST_F(WorkspaceIndexTest, DIST001_S24_AWorkspaceFileChangedDuringTheBuildFailsT
     onPrint = {};
     auto again = run(ws, {"lib"});
     ASSERT_EQ(again.exit_code, 0) << errors(again) << printed;
-    EXPECT_EQ(read(ws / ".jolt/out/linux-amd64-gcc/lib/out/out.txt"), "int a = 42;!\n");
+    EXPECT_EQ(read(Join(ws, ".jolt/out/linux-amd64-gcc/lib/out/out.txt")), "int a = 42;!\n");
 }
 
 TEST_F(WorkspaceIndexTest, DIST001_S25_ToolchainFilesAreHashedAgainOnlyWhenTheyChange) {
@@ -289,5 +284,5 @@ TEST_F(WorkspaceIndexTest, ENGINE009_InspectDoesntWriteTheIndex) {
     o.cpu_slots_dir = slots;
     auto r = InspectTask(o, "lib", InspectLevel::debug);  // computes fingerprints
     ASSERT_EQ(r.exit_code, 0);
-    EXPECT_FALSE(fs::exists(jolt::ident::IndexFileOf(cache, ws)));
+    EXPECT_FALSE(Exists(jolt::ident::IndexFileOf(cache, ws)));
 }

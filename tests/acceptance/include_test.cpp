@@ -5,18 +5,17 @@
 #include "ident/run.hpp"
 #include "sandbox/helper.hpp"
 
+#include <gopp/os.hpp>
+
 #include <gtest/gtest.h>
 
 #include <algorithm>
 #include <cstdlib>
-#include <filesystem>
-#include <fstream>
-#include <unistd.h>
 
 using namespace jolt::engine;
 using jolt::dsl::DeclaredJob;
 using jolt::dsl::Value;
-namespace fs = std::filesystem;
+using namespace jolt::testing;
 
 namespace {
 
@@ -26,17 +25,16 @@ std::string config(const std::string& name, const std::string& arch) {
 
 class IncludeTest : public ::testing::Test {
 protected:
-    fs::path ws, cache;
+    std::string ws, cache;
     std::string printed;
 
     // The Background of DSL-022.feature: app-ws includes third_party/lib.
     void SetUp() override {
-        const char* home = std::getenv("HOME");
-        fs::path base = fs::path(home ? home : ".") / ".cache" / "jolt-tests" /
-                        ("include-" + std::to_string(::getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
-        fs::remove_all(base);
-        ws = base / "app-ws";
-        cache = base / "cache";
+        std::string home(gopp::os::Getenv("HOME").view());
+        std::string base = Join(home.empty() ? std::string(".") : home, ".cache", "jolt-tests", "include-" + std::to_string(gopp::os::Getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
+        RemoveAll(base);
+        ws = Join(base, "app-ws");
+        cache = Join(base, "cache");
         rootWorkspace("[\"third_party/lib\"]");
         write("rules/.keep", "");
         libWorkspace("");
@@ -59,8 +57,7 @@ protected:
         write("app/main.cpp", "#include <cstdio>\n#include \"lib.h\"\nint main() { std::printf(\"%d\\n\", lib()); }\n");
     }
     void TearDown() override {
-        std::error_code ec;
-        fs::remove_all(ws.parent_path(), ec);
+        RemoveAll(Dir(ws));
     }
 
     void rootWorkspace(const std::string& include) {
@@ -73,10 +70,9 @@ protected:
                                                     settings + "}\n" + config("linux-arm64-gcc", "arm64") + blocks);
     }
     void write(const std::string& rel, const std::string& text) {
-        fs::create_directories((ws / rel).parent_path());
-        std::ofstream(ws / rel, std::ios::binary) << text;
+        WriteFile(Join(ws, rel), text);
     }
-    SessionResult session(std::vector<std::string> requests, bool jobs, const fs::path& cwd = {}) {
+    SessionResult session(std::vector<std::string> requests, bool jobs, const std::string& cwd = {}) {
         printed.clear();
         SessionOptions o;
         o.cwd = cwd.empty() ? ws : cwd;
@@ -87,7 +83,7 @@ protected:
         return RunSession(o);
     }
     SessionResult evaluate(std::vector<std::string> requests) { return session(std::move(requests), false); }
-    SessionResult build(std::vector<std::string> requests, const fs::path& cwd = {}) { return session(std::move(requests), true, cwd); }
+    SessionResult build(std::vector<std::string> requests, const std::string& cwd = {}) { return session(std::move(requests), true, cwd); }
     static std::string errors(const SessionResult& r) {
         std::string s;
         for (const auto& e : r.errors) s += e + "\n";
@@ -115,7 +111,7 @@ protected:
         }
         return s;
     }
-    static std::string runProgram(const fs::path& p) { return jolt::ident::Output({p.string()}).value_or(""); }
+    static std::string runProgram(const std::string& p) { return jolt::ident::Output({p}).value_or(""); }
     // The names of the jobs whose commands ran.
     static std::vector<std::string> ran(const SessionResult& r) {
         std::vector<std::string> out;
@@ -149,7 +145,7 @@ TEST_F(IncludeTest, DSL022_S01_ATaskOfTheIncludingWorkspaceBuildsAnIncludedTaskF
     if (!jolt::testing::OnPath("g++")) GTEST_SKIP() << "no g++";
     auto b = build({"app"});
     ASSERT_EQ(b.exit_code, 0) << errors(b) << printed;
-    EXPECT_EQ(runProgram(ws / ".jolt/out/linux-amd64-gcc/app/bin/app"), "42\n");
+    EXPECT_EQ(runProgram(Join(ws, ".jolt/out/linux-amd64-gcc/app/bin/app")), "42\n");
 }
 
 TEST_F(IncludeTest, DSL022_S02_TheCommandLineRequestsAnIncludedTaskByItsOwnName) {
@@ -159,8 +155,8 @@ TEST_F(IncludeTest, DSL022_S02_TheCommandLineRequestsAnIncludedTaskByItsOwnName)
     if (!jolt::testing::OnPath("g++")) GTEST_SKIP() << "no g++";
     auto r = build({"lib"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
-    EXPECT_TRUE(fs::is_regular_file(ws / ".jolt/out/linux-amd64-gcc/lib/archive/liblib.a"));
-    EXPECT_FALSE(fs::exists(ws / "third_party/lib/.jolt"));
+    EXPECT_TRUE(IsRegular(Join(ws, ".jolt/out/linux-amd64-gcc/lib/archive/liblib.a")));
+    EXPECT_FALSE(Exists(Join(ws, "third_party/lib/.jolt")));
 }
 
 TEST_F(IncludeTest, DSL022_S03_ATaskNameDefinedInBothWorkspacesIsAnError) {
@@ -266,7 +262,7 @@ TEST_F(IncludeTest, DSL022_S06_ARuleOnlyTheIncludingWorkspaceDefinesIsntVisibleT
 TEST_F(IncludeTest, DSL022_S07_AnIncludedTasksJobsHitTheCacheEntriesOfTheProjectBuiltOnItsOwn) {
     if (!jolt::testing::OnPath("g++")) GTEST_SKIP() << "no g++";
     libWorkspace("", config("linux-amd64-gcc", "amd64"));
-    auto alone = build({"lib@linux-amd64-gcc"}, ws / "third_party/lib");
+    auto alone = build({"lib@linux-amd64-gcc"}, Join(ws, "third_party/lib"));
     ASSERT_EQ(alone.exit_code, 0) << errors(alone) << printed;
     ASSERT_FALSE(ran(alone).empty());
     const InstanceInfo* before = instance(alone, "lib@linux-amd64-gcc");
@@ -281,7 +277,7 @@ TEST_F(IncludeTest, DSL022_S07_AnIncludedTasksJobsHitTheCacheEntriesOfTheProject
     const InstanceInfo* after = instance(r, "lib@linux-amd64-gcc");
     ASSERT_NE(after, nullptr);
     EXPECT_EQ(after->fingerprints, before->fingerprints);
-    EXPECT_EQ(runProgram(ws / ".jolt/out/linux-amd64-gcc/app/bin/app"), "42\n");
+    EXPECT_EQ(runProgram(Join(ws, ".jolt/out/linux-amd64-gcc/app/bin/app")), "42\n");
 }
 
 TEST_F(IncludeTest, DSL022_S08_AnIncludeEntryThatNamesNoWorkspaceIsAnError) {
@@ -293,8 +289,8 @@ TEST_F(IncludeTest, DSL022_S08_AnIncludeEntryThatNamesNoWorkspaceIsAnError) {
 }
 
 TEST_F(IncludeTest, DSL022_S09_AnIncludeEntryOutsideTheWorkspaceRootIsAnError) {
-    fs::create_directories(ws.parent_path() / "lib");
-    std::ofstream(ws.parent_path() / "lib" / "jolt.workspace") << "workspace {\n}\n";
+    MkdirAll(Join(Dir(ws), "lib"));
+    WriteFile(Join(Dir(ws), "lib", "jolt.workspace"), "workspace {\n}\n");
     rootWorkspace("[\"../lib\"]");
     auto r = evaluate({"app"});
     EXPECT_NE(r.exit_code, 0);
@@ -342,7 +338,7 @@ TEST_F(IncludeTest, DSL022_S11_AWorkspaceIncludedByAnIncludedWorkspaceIsPartOfTh
     if (!jolt::testing::OnPath("g++")) GTEST_SKIP() << "no g++";
     auto r = build({"app"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
-    EXPECT_EQ(runProgram(ws / ".jolt/out/linux-amd64-gcc/app/bin/app"), "42\n");
+    EXPECT_EQ(runProgram(Join(ws, ".jolt/out/linux-amd64-gcc/app/bin/app")), "42\n");
 }
 
 // Rule 2's other errors, each naming the include entry's file and line.
@@ -374,9 +370,9 @@ TEST_F(IncludeTest, DSL022_AnIncludedDirectoryTheExcludeListExcludesIsAnError) {
 }
 
 TEST_F(IncludeTest, DSL022_AnIncludeEntryWhoseSymbolicLinkLeadsOutsideTheRootIsAnError) {
-    fs::create_directories(ws.parent_path() / "elsewhere");
-    std::ofstream(ws.parent_path() / "elsewhere" / "jolt.workspace") << "workspace {\n}\n";
-    fs::create_directory_symlink(ws.parent_path() / "elsewhere", ws / "linked");
+    MkdirAll(Join(Dir(ws), "elsewhere"));
+    WriteFile(Join(Dir(ws), "elsewhere", "jolt.workspace"), "workspace {\n}\n");
+    Symlink(Join(Dir(ws), "elsewhere"), Join(ws, "linked"));
     rootWorkspace("[\"linked\"]");
     auto r = evaluate({"app"});
     EXPECT_NE(r.exit_code, 0);
@@ -433,7 +429,7 @@ TEST_F(IncludeTest, DSL022_ARuleOnlyTheIncludedWorkspaceDefinesIsntVisibleToTheI
 TEST_F(IncludeTest, DSL022_TheLanguageServerKnowsIncludedTasksAndOnlyTheRulesTheRecipeSees) {
     write("third_party/lib/rules/gen.rules", "rule gen {\n  job {\n    outputs = [\"gen.txt\"]\n    run     = [\"true\"]\n  }\n}\n");
     SessionOptions o;
-    o.cwd = ws / "app";
+    o.cwd = Join(ws, "app");
     auto c = CheckRecipe(o, "app/jolt.build");
     EXPECT_TRUE(c.errors.empty()) << c.errors.front();
     auto has = [](const std::vector<Symbol>& list, const std::string& name) {

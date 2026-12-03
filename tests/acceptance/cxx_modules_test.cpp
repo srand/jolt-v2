@@ -6,19 +6,18 @@
 #include "sandbox/helper.hpp"
 #include "sandbox/sandbox.hpp"
 
+#include <gopp/os.hpp>
+
 #include <gtest/gtest.h>
 
 #include <algorithm>
 #include <cstdlib>
-#include <filesystem>
-#include <fstream>
 #include <map>
 #include <sstream>
 
-#include <unistd.h>
 
 using namespace jolt::engine;
-namespace fs = std::filesystem;
+using namespace jolt::testing;
 
 namespace {
 
@@ -60,11 +59,8 @@ const char* appBuild = R"(task app {
 const std::string net = "net@linux-amd64-gcc";
 const std::string app = "app@linux-amd64-gcc";
 
-std::string readFile(const fs::path& p) {
-    std::ifstream f(p, std::ios::binary);
-    std::stringstream ss;
-    ss << f.rdbuf();
-    return ss.str();
+std::string readFile(const std::string& p) {
+    return ReadFile(p);
 }
 
 // Whether g++ on PATH, which the configuration's toolchain is, supports
@@ -81,34 +77,31 @@ bool moduleCapableGcc() {
 
 class CxxModulesTest : public ::testing::Test {
 protected:
-    fs::path base, ws, cache;
+    std::string base, ws, cache;
     std::string printed;
 
     void SetUp() override {
         if (auto why = jolt::sandbox::Unavailable()) GTEST_SKIP() << *why;
         if (!jolt::testing::OnPath("g++") || !moduleCapableGcc()) GTEST_SKIP() << "g++ on PATH doesn't support C++20 modules (gcc 14 or later)";
-        const char* home = std::getenv("HOME");
-        base = fs::path(home ? home : ".") / ".cache" / "jolt-tests" /
-               ("cxxmodules-" + std::to_string(::getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
-        fs::remove_all(base);
-        ws = base / "ws";
-        cache = base / "cache";
-        fs::create_directories(ws);
+        std::string home(gopp::os::Getenv("HOME").view());
+        base = Join(home.empty() ? std::string(".") : home, ".cache", "jolt-tests", "cxxmodules-" + std::to_string(gopp::os::Getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
+        RemoveAll(base);
+        ws = Join(base, "ws");
+        cache = Join(base, "cache");
+        MkdirAll(ws);
         setUpWorkspace(ws);
     }
     void TearDown() override {
-        std::error_code ec;
-        if (!base.empty()) fs::remove_all(base, ec);
+        if (!base.empty()) RemoveAll(base);
     }
 
-    static void writeIn(const fs::path& root, const std::string& rel, const std::string& text) {
-        fs::create_directories((root / rel).parent_path());
-        std::ofstream(root / rel, std::ios::binary) << text;
+    static void writeIn(const std::string& root, const std::string& rel, const std::string& text) {
+        WriteFile(Join(root, rel), text);
     }
     void write(const std::string& rel, const std::string& text) { writeIn(ws, rel, text); }
 
     // The Background of CXX-006, and the app of S02.
-    static void setUpWorkspace(const fs::path& root) {
+    static void setUpWorkspace(const std::string& root) {
         writeIn(root, "jolt.workspace", workspaceText);
         writeIn(root, "net/jolt.build", netBuild);
         writeIn(root, "net/net.cppm", "export module net;\nexport int port() { return 80; }\n");
@@ -118,7 +111,7 @@ protected:
         writeIn(root, "app/main.cpp", "import net;\nint main() { return port() == 80 ? 0 : 1; }\n");
     }
 
-    SessionResult runIn(const fs::path& root, const fs::path& cacheDir, std::vector<std::string> requests, bool jobs = true) {
+    SessionResult runIn(const std::string& root, const std::string& cacheDir, std::vector<std::string> requests, bool jobs = true) {
         printed.clear();
         SessionOptions o;
         o.cwd = root;
@@ -244,8 +237,8 @@ TEST_F(CxxModulesTest, CXX006_S01_SourcesAreScannedAndCompiledInModuleOrder) {
     ASSERT_NE(ifaceJob, nullptr);
     EXPECT_EQ(ifaceJob->outputs, (std::vector<std::string>{"net.cppm.o", "net.gcm"}));
     EXPECT_EQ(lines(*ifaceJob), "net <out>/net.gcm\n");
-    EXPECT_TRUE(fs::is_regular_file(ws / ".jolt/out/linux-amd64-gcc/net/modules/net.cppm.ddi"));
-    EXPECT_TRUE(fs::is_regular_file(ws / ".jolt/out/linux-amd64-gcc/net/archive/libnet.a"));
+    EXPECT_TRUE(IsRegular(Join(ws, ".jolt/out/linux-amd64-gcc/net/modules/net.cppm.ddi")));
+    EXPECT_TRUE(IsRegular(Join(ws, ".jolt/out/linux-amd64-gcc/net/archive/libnet.a")));
     // socket.cpp gets the BMI of net.
     const auto* socketJob = job(i, "cxx.compile", "socket.cpp.o");
     ASSERT_NE(socketJob, nullptr);
@@ -271,7 +264,7 @@ TEST_F(CxxModulesTest, CXX006_S02_ADependentsCompileWaitsOnlyForTheModuleItImpor
     auto links = jobs(instance(r, app), "cxx.link");
     ASSERT_EQ(links.size(), 1u);
     EXPECT_NE(args(*links[0]).find("libnet.a"), std::string::npos) << args(*links[0]);
-    EXPECT_TRUE(jolt::ident::Output({(ws / ".jolt/out/linux-amd64-gcc/app/bin/app").string()}).has_value());
+    EXPECT_TRUE(jolt::ident::Output({Join(ws, ".jolt/out/linux-amd64-gcc/app/bin/app")}).has_value());
 }
 
 TEST_F(CxxModulesTest, CXX006_S03_ModulePartitions) {
@@ -296,7 +289,7 @@ TEST_F(CxxModulesTest, CXX006_S03_ModulePartitions) {
     const auto* mainJob = job(instance(r, app), "cxx.compile", "main.cpp.o");
     ASSERT_NE(mainJob, nullptr);
     EXPECT_NE(lines(*mainJob).find("net:addr "), std::string::npos) << lines(*mainJob);
-    EXPECT_TRUE(jolt::ident::Output({(ws / ".jolt/out/linux-amd64-gcc/app/bin/app").string()}).has_value());
+    EXPECT_TRUE(jolt::ident::Output({Join(ws, ".jolt/out/linux-amd64-gcc/app/bin/app")}).has_value());
 }
 
 TEST_F(CxxModulesTest, CXX006_S03_ImplementationPartitionsAndUnits) {
@@ -314,7 +307,7 @@ TEST_F(CxxModulesTest, CXX006_S03_ImplementationPartitionsAndUnits) {
     const JobInfo* detail = ran(r, net + " cxx.compile detail.cpp.o");
     ASSERT_TRUE(iface && detail) << printed;
     EXPECT_GT(iface->started, detail->finished);
-    EXPECT_TRUE(jolt::ident::Output({(ws / ".jolt/out/linux-amd64-gcc/app/bin/app").string()}).has_value());
+    EXPECT_TRUE(jolt::ident::Output({Join(ws, ".jolt/out/linux-amd64-gcc/app/bin/app")}).has_value());
 }
 
 TEST_F(CxxModulesTest, CXX006_S04_AnUnchangedSourceIsntScannedAgain) {
@@ -323,7 +316,7 @@ TEST_F(CxxModulesTest, CXX006_S04_AnUnchangedSourceIsntScannedAgain) {
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
     EXPECT_EQ(ranOfKind(r, "cxx.scan"), 0u) << printed;
     EXPECT_EQ(ranOfKind(r, "cxx.compile"), 0u) << printed;
-    EXPECT_TRUE(fs::is_regular_file(ws / ".jolt/out/linux-amd64-gcc/net/archive/libnet.a"));
+    EXPECT_TRUE(IsRegular(Join(ws, ".jolt/out/linux-amd64-gcc/net/archive/libnet.a")));
 }
 
 TEST_F(CxxModulesTest, CXX006_S05_AChangedInterfaceRecompilesItsImporters) {
@@ -481,15 +474,15 @@ TEST_F(CxxModulesTest, CXX006_S13_WithoutModulesNothingIsScanned) {
 TEST_F(CxxModulesIntegrationTest, CXX006_OutputsAreByteIdenticalAcrossWorkspaces) {
     auto r = run({"app", "net"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
-    fs::path other = base / "elsewhere" / "ws";
-    fs::create_directories(other);
+    std::string other = Join(base, "elsewhere", "ws");
+    MkdirAll(other);
     setUpWorkspace(other);
-    auto r2 = runIn(other, base / "cache2", {"app", "net"});
+    auto r2 = runIn(other, Join(base, "cache2"), {"app", "net"});
     ASSERT_EQ(r2.exit_code, 0) << errors(r2) << printed;
     for (const char* f : {"net/archive/libnet.a", "app/bin/app"}) {
-        std::string a = readFile(ws / ".jolt/out/linux-amd64-gcc" / f);
+        std::string a = readFile(Join(ws, ".jolt/out/linux-amd64-gcc", f));
         EXPECT_FALSE(a.empty()) << f;
-        EXPECT_EQ(a, readFile(other / ".jolt/out/linux-amd64-gcc" / f)) << f;
+        EXPECT_EQ(a, readFile(Join(other, ".jolt/out/linux-amd64-gcc", f))) << f;
     }
 }
 
@@ -514,7 +507,7 @@ TEST_F(CxxModulesIntegrationTest, CXX006_ModulesArtifactsAreTransitiveExceptThro
 )");
     auto r = run({"app"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
-    EXPECT_TRUE(jolt::ident::Output({(ws / ".jolt/out/linux-amd64-gcc/app/bin/app").string()}).has_value());
+    EXPECT_TRUE(jolt::ident::Output({Join(ws, ".jolt/out/linux-amd64-gcc/app/bin/app")}).has_value());
 
     write("http/jolt.build", R"(task http {
   use rule.cxx.library
@@ -555,5 +548,5 @@ TEST_F(CxxModulesIntegrationTest, CXX006_ClangScansAndCompilesModules) {
     EXPECT_EQ(ifaceJob->outputs, (std::vector<std::string>{"net.cppm.o", "net.pcm"}));
     EXPECT_NE(args(*ifaceJob).find("-x c++-module"), std::string::npos) << args(*ifaceJob);
     EXPECT_NE(args(*ifaceJob).find("-fmodule-output=<out>/net.pcm"), std::string::npos) << args(*ifaceJob);
-    EXPECT_TRUE(fs::is_regular_file(ws / ".jolt/out/linux-amd64-clang/net/archive/libnet.a"));
+    EXPECT_TRUE(IsRegular(Join(ws, ".jolt/out/linux-amd64-clang/net/archive/libnet.a")));
 }

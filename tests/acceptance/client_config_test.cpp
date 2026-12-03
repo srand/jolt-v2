@@ -5,21 +5,20 @@
 // shared_cache_test.cpp.
 #include "cli/main.hpp"
 #include "engine/session.hpp"
+#include "sandbox/helper.hpp"
 #include "sec/testcert.hpp"
 
 #include <gopp/bytes.hpp>
+#include <gopp/os.hpp>
 
 #include <gtest/gtest.h>
 
 #include <cstdlib>
-#include <filesystem>
-#include <fstream>
 #include <string>
 
-#include <unistd.h>
 
 using namespace jolt::engine;
-namespace fs = std::filesystem;
+using namespace jolt::testing;
 
 namespace {
 
@@ -43,34 +42,32 @@ scheduler { url = "https://10.200.0.100:9191" }
 
 class ClientConfTest : public ::testing::Test {
 protected:
-    fs::path base, ws, config;  // config: $XDG_CONFIG_HOME/jolt
+    std::string base, ws, config;  // config: $XDG_CONFIG_HOME/jolt
 
     void SetUp() override {
-        base = fs::temp_directory_path() / ("jolt-client-conf-" + std::to_string(::getpid()) + "-" +
-                                            ::testing::UnitTest::GetInstance()->current_test_info()->name());
-        fs::remove_all(base);
-        ws = base / "ws";
-        config = base / "xdg" / "jolt";
-        write(ws / "jolt.workspace", workspace);
-        write(ws / "lib/jolt.build", "task lib {\n}\n");
-        write(config / "certs/jolt-test-ca.pem", std::string(jolt::testing::certs::Ca1));
+        base = Join(TempDir(), "jolt-client-conf-" + std::to_string(gopp::os::Getpid()) + "-" +
+                               ::testing::UnitTest::GetInstance()->current_test_info()->name());
+        RemoveAll(base);
+        ws = Join(base, "ws");
+        config = Join(base, "xdg", "jolt");
+        write(Join(ws, "jolt.workspace"), workspace);
+        write(Join(ws, "lib/jolt.build"), "task lib {\n}\n");
+        write(Join(config, "certs/jolt-test-ca.pem"), std::string(jolt::testing::certs::Ca1));
     }
     void TearDown() override {
-        std::error_code ec;
-        fs::remove_all(base, ec);
+        RemoveAll(base);
     }
 
-    static void write(const fs::path& p, const std::string& text) {
-        fs::create_directories(p.parent_path());
-        std::ofstream(p, std::ios::binary) << text;
+    static void write(const std::string& p, const std::string& text) {
+        WriteFile(p, text);
     }
-    fs::path conf() const { return config / "client.conf"; }
+    std::string conf() const { return Join(config, "client.conf"); }
 
     SessionResult build(std::vector<std::string> requests, int verbosity, std::string& printed) {
         SessionOptions o;
         o.cwd = ws;
         o.requests = std::move(requests);
-        o.cache_dir = base / "cache";
+        o.cache_dir = Join(base, "cache");
         o.run_jobs = false;
         o.verbosity = verbosity;
         o.client_config = conf();
@@ -93,41 +90,40 @@ TEST_F(ClientConfTest, DSL026_S03_AnHttpUrlInClientConfIsAnError) {
     auto r = build({"lib"}, 0, printed);
     EXPECT_EQ(r.exit_code, 2) << errors(r);
     std::string e = errors(r);
-    EXPECT_TRUE(contains(e, conf().string() + ":2:")) << e;
+    EXPECT_TRUE(contains(e, conf() + ":2:")) << e;
     EXPECT_TRUE(contains(e, "must use https")) << e;
     // Before it starts: no log, no .jolt/out.
-    EXPECT_FALSE(fs::exists(ws / ".jolt" / "log"));
-    EXPECT_FALSE(fs::exists(ws / ".jolt" / "out"));
+    EXPECT_FALSE(Exists(Join(ws, ".jolt", "log")));
+    EXPECT_FALSE(Exists(Join(ws, ".jolt", "out")));
 }
 
 TEST_F(ClientConfTest, DSL026_S04_AMissingCaFileIsAnError) {
     write(conf(), clientConf);
-    fs::remove(config / "certs/jolt-test-ca.pem");
+    Remove(Join(config, "certs/jolt-test-ca.pem"));
     std::string printed;
     auto r = build({"lib"}, 0, printed);
     EXPECT_EQ(r.exit_code, 2) << errors(r);
     std::string e = errors(r);
-    EXPECT_TRUE(contains(e, conf().string())) << e;
+    EXPECT_TRUE(contains(e, conf())) << e;
     EXPECT_TRUE(contains(e, "certs/jolt-test-ca.pem")) << e;
-    EXPECT_FALSE(fs::exists(ws / ".jolt" / "log"));
+    EXPECT_FALSE(Exists(Join(ws, ".jolt", "log")));
 }
 
 TEST_F(ClientConfTest, DSL026_S05_InspectNamesWhereEachSettingCameFrom) {
     write(conf(), clientConf);
     // The CLI reads $XDG_CONFIG_HOME/jolt/client.conf.
-    const char* old = std::getenv("XDG_CONFIG_HOME");
-    std::string saved = old ? old : "";
-    ::setenv("XDG_CONFIG_HOME", config.parent_path().c_str(), 1);
+    auto [saved, old] = gopp::os::LookupEnv("XDG_CONFIG_HOME");
+    gopp::os::Setenv("XDG_CONFIG_HOME", Dir(config));
     gopp::bytes::Buffer out, err;
     int code = jolt::cli::Main({"inspect", "lib", "-v"}, ws, out, err);
-    if (old) ::setenv("XDG_CONFIG_HOME", saved.c_str(), 1);
-    else ::unsetenv("XDG_CONFIG_HOME");
+    if (old) gopp::os::Setenv("XDG_CONFIG_HOME", saved);
+    else gopp::os::Unsetenv("XDG_CONFIG_HOME");
     std::string text = out.String().str();
     ASSERT_EQ(code, 0) << text << err.String().str();
     EXPECT_TRUE(contains(text, "\nCluster\n")) << text;
-    EXPECT_TRUE(contains(text, "scheduler  https://10.200.0.100:9191  from " + conf().string() + "\n")) << text;
-    EXPECT_TRUE(contains(text, "cache      https://10.200.0.100:9190  from " + conf().string() + "\n")) << text;
-    EXPECT_TRUE(contains(text, "ca         " + (config / "certs/jolt-test-ca.pem").string() + "  from " + conf().string() + "\n")) << text;
+    EXPECT_TRUE(contains(text, "scheduler  https://10.200.0.100:9191  from " + conf() + "\n")) << text;
+    EXPECT_TRUE(contains(text, "cache      https://10.200.0.100:9190  from " + conf() + "\n")) << text;
+    EXPECT_TRUE(contains(text, "ca         " + Join(config, "certs/jolt-test-ca.pem") + "  from " + conf() + "\n")) << text;
     EXPECT_FALSE(contains(text, "cache.example")) << text;
 }
 
@@ -135,7 +131,7 @@ TEST_F(ClientConfTest, DSL026_InspectNamesJoltWorkspaceForASettingClientConfLeav
     write(conf(), "scheduler { url = \"https://10.200.0.100:9191\" }\n");
     SessionOptions o;
     o.cwd = ws;
-    o.cache_dir = base / "cache";
+    o.cache_dir = Join(base, "cache");
     o.client_config = conf();
     auto r = InspectTask(o, "lib", InspectLevel::jobs);
     ASSERT_EQ(r.exit_code, 0);
@@ -144,7 +140,7 @@ TEST_F(ClientConfTest, DSL026_InspectNamesJoltWorkspaceForASettingClientConfLeav
     ASSERT_EQ(c.size(), 2u);
     EXPECT_EQ(c[0].name, "scheduler");
     EXPECT_EQ(c[0].value, "https://10.200.0.100:9191");
-    EXPECT_EQ(c[0].file, conf().string());
+    EXPECT_EQ(c[0].file, conf());
     EXPECT_EQ(c[1].name, "cache");
     EXPECT_EQ(c[1].value, "https://cache.example:9190");
     EXPECT_EQ(c[1].file, "jolt.workspace");
@@ -155,9 +151,9 @@ TEST_F(ClientConfTest, DSL026_BuildMinusVNamesWhereEachSettingCameFrom) {
     std::string printed;
     auto r = build({"lib"}, 1, printed);
     ASSERT_EQ(r.exit_code, 0) << errors(r);
-    EXPECT_TRUE(contains(printed, "scheduler https://10.200.0.100:9191 from " + conf().string() + "\n")) << printed;
+    EXPECT_TRUE(contains(printed, "scheduler https://10.200.0.100:9191 from " + conf() + "\n")) << printed;
     EXPECT_TRUE(contains(printed, "cache https://cache.example:9190 from jolt.workspace\n")) << printed;
-    EXPECT_TRUE(contains(printed, "ca " + (config / "certs/jolt-test-ca.pem").string() + " from " + conf().string() + "\n")) << printed;
+    EXPECT_TRUE(contains(printed, "ca " + Join(config, "certs/jolt-test-ca.pem") + " from " + conf() + "\n")) << printed;
     // Not at the default level.
     printed.clear();
     r = build({"lib"}, 0, printed);

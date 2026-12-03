@@ -7,40 +7,37 @@
 #include "acceptance/elf.hpp"
 #include "engine/session.hpp"
 #include "ident/run.hpp"
+#include "sandbox/helper.hpp"
+
+#include <gopp/os.hpp>
 
 #include <gtest/gtest.h>
 
 #include <algorithm>
 #include <cstdlib>
-#include <filesystem>
-#include <fstream>
 #include <sstream>
 
 using namespace jolt::engine;
-namespace fs = std::filesystem;
+using namespace jolt::testing;
 
 namespace {
 
-std::string readFile(const fs::path& p) {
-    std::ifstream f(p, std::ios::binary);
-    std::stringstream ss;
-    ss << f.rdbuf();
-    return ss.str();
+std::string readFile(const std::string& p) {
+    return ReadFile(p);
 }
 
 class CxxRulesTest : public ::testing::Test {
 protected:
-    fs::path ws, cache;
+    std::string ws, cache;
     std::string printed;
 
     void SetUp() override {
-        const char* home = std::getenv("HOME");
-        fs::path base = fs::path(home ? home : ".") / ".cache" / "jolt-tests" /
-                        ("cxxrules-" + std::to_string(::getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
-        fs::remove_all(base);
-        ws = base / "ws";
-        cache = base / "cache";
-        fs::create_directories(ws);
+        std::string home(gopp::os::Getenv("HOME").view());
+        std::string base = Join(home.empty() ? std::string(".") : home, ".cache", "jolt-tests", "cxxrules-" + std::to_string(gopp::os::Getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
+        RemoveAll(base);
+        ws = Join(base, "ws");
+        cache = Join(base, "cache");
+        MkdirAll(ws);
         write("jolt.workspace", R"(workspace {
   default_config = linux-amd64-gcc
 }
@@ -94,20 +91,18 @@ config linux-amd64-gcc {
         write("app/main.cpp", "#include <cstdio>\n#include \"util.h\"\nint main() { std::printf(\"%d\\n\", util()); }\n");
     }
     void TearDown() override {
-        std::error_code ec;
-        fs::remove_all(ws.parent_path(), ec);
+        RemoveAll(Dir(ws));
     }
 
     void write(const std::string& rel, const std::string& text) {
-        fs::create_directories((ws / rel).parent_path());
-        std::ofstream(ws / rel, std::ios::binary) << text;
+        WriteFile(Join(ws, rel), text);
     }
     // Its output, run without LD_LIBRARY_PATH, so that it finds its
     // libraries by itself.
-    static std::string runProgram(const fs::path& p) {
+    static std::string runProgram(const std::string& p) {
         jolt::ident::OutputOptions o;
         o.unset = {"LD_LIBRARY_PATH"};
-        return jolt::ident::Output({p.string()}, o).value_or("");
+        return jolt::ident::Output({p}, o).value_or("");
     }
     static std::string joined(const std::vector<std::string>& v) {
         std::string s;
@@ -169,7 +164,7 @@ TEST_F(CxxRulesTest, CXX002_S01_AStaticLibraryIsBuiltWithGcc) {
     auto r = run({"lib"}, true);
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
     EXPECT_EQ(jobs(instance(r, "lib@linux-amd64-gcc"), "cxx.compile").size(), 2u);
-    EXPECT_TRUE(fs::is_regular_file(ws / ".jolt/out/linux-amd64-gcc/lib/archive/liblib.a"));
+    EXPECT_TRUE(IsRegular(Join(ws, ".jolt/out/linux-amd64-gcc/lib/archive/liblib.a")));
 }
 
 TEST_F(CxxRulesTest, CXX002_S02_ASharedLibraryIsBuiltWhenSharedIsTrue) {
@@ -188,8 +183,8 @@ TEST_F(CxxRulesTest, CXX002_S02_ASharedLibraryIsBuiltWhenSharedIsTrue) {
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
     auto* lib = instance(r, "lib@linux-amd64-gcc");
     for (const auto* c : jobs(lib, "cxx.compile")) EXPECT_NE(args(*c).find(" -fPIC "), std::string::npos) << args(*c);
-    fs::path so = ws / ".jolt/out/linux-amd64-gcc/lib/shared/liblib.so";
-    ASSERT_TRUE(fs::is_regular_file(so));
+    std::string so = Join(ws, ".jolt/out/linux-amd64-gcc/lib/shared/liblib.so");
+    ASSERT_TRUE(IsRegular(so));
     std::string soname = joined(jolt::testing::DynamicStrings(readFile(so), 14));  // DT_SONAME
     EXPECT_EQ(soname, "liblib.so");
 }
@@ -366,7 +361,7 @@ TEST_F(CxxRulesTest, CXX003_S01_StaticLibrariesAreLinkedInDependencyOrder) {
     EXPECT_LT(base, pthread) << a;
     EXPECT_NE(pthread, std::string::npos) << a;
     // The bin artifact's program is the executable, which runs.
-    EXPECT_EQ(runProgram(ws / ".jolt/out/linux-amd64-gcc/app/bin/app"), "42\n");
+    EXPECT_EQ(runProgram(Join(ws, ".jolt/out/linux-amd64-gcc/app/bin/app")), "42\n");
 }
 
 TEST_F(CxxRulesTest, CXX003_TheExecutableIsTheProgramOfItsBinArtifact) {
@@ -466,10 +461,8 @@ void sharedChain(const std::function<void(const std::string&, const std::string&
     write("zip/zip.cpp", "#include \"zip.h\"\nint zip() { return 10; }\n");
 }
 
-std::vector<std::string> filesIn(const fs::path& dir) {
-    std::vector<std::string> out;
-    std::error_code ec;
-    for (fs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) out.push_back(it->path().filename().string());
+std::vector<std::string> filesIn(const std::string& dir) {
+    std::vector<std::string> out = ReadDirNames(dir);
     std::sort(out.begin(), out.end());
     return out;
 }
@@ -480,9 +473,9 @@ TEST_F(CxxRulesTest, CXX003_S02_SharedLibrariesArePlacedBesideTheExecutable) {
     sharedChain([this](const std::string& r, const std::string& t) { write(r, t); });
     auto r = run({"app"}, true);
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
-    fs::path bin = ws / ".jolt/out/linux-amd64-gcc/app/bin";
+    std::string bin = Join(ws, ".jolt/out/linux-amd64-gcc/app/bin");
     EXPECT_EQ(filesIn(bin), (std::vector<std::string>{"app", "libnet.so", "libutil.so", "libzip.so"}));
-    std::string app = readFile(bin / "app");
+    std::string app = readFile(Join(bin, "app"));
     std::string runpath = joined(jolt::testing::DynamicStrings(app, 29)) + joined(jolt::testing::DynamicStrings(app, 15));  // DT_RUNPATH, DT_RPATH
     // $ORIGIN first; a toolchain's linker may add its own directories after it.
     EXPECT_TRUE(runpath == "$ORIGIN" || runpath.starts_with("$ORIGIN:")) << runpath;
@@ -504,9 +497,9 @@ TEST_F(CxxRulesTest, CXX003_S03_TheExecutableRunsFromJoltOutWithoutSettings) {
 )");
     auto r = run({"app"}, true);
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
-    fs::path bin = ws / ".jolt/out/linux-amd64-gcc/app/bin";
-    EXPECT_TRUE(fs::exists(bin / "libutility.so")) << joined(filesIn(bin));
-    EXPECT_EQ(runProgram(bin / "app"), "42\n");
+    std::string bin = Join(ws, ".jolt/out/linux-amd64-gcc/app/bin");
+    EXPECT_TRUE(Exists(Join(bin, "libutility.so"))) << joined(filesIn(bin));
+    EXPECT_EQ(runProgram(Join(bin, "app")), "42\n");
 }
 
 TEST_F(CxxRulesTest, CXX002_S09_ASharedLibraryNamesWhatItNeedsAtRunTime) {
@@ -542,7 +535,7 @@ TEST_F(CxxRulesTest, CXX002_S08_ASharedLibraryHidesItsStaticDependencies) {
     ASSERT_EQ(links.size(), 1u);
     EXPECT_NE(args(*links[0]).find("libutility.so"), std::string::npos) << args(*links[0]);
     EXPECT_EQ(args(*links[0]).find("libbase.a"), std::string::npos) << args(*links[0]);
-    EXPECT_EQ(runProgram(ws / ".jolt/out/linux-amd64-gcc/app/bin/app"), "42\n");
+    EXPECT_EQ(runProgram(Join(ws, ".jolt/out/linux-amd64-gcc/app/bin/app")), "42\n");
 }
 
 namespace {
@@ -559,11 +552,11 @@ TEST_F(CxxRulesTest, CXX001_S01_DebugInfoAndFileUseTheFixedWorkspacePath) {
     fileLib([this](const std::string& r, const std::string& t) { write(r, t); });
     auto r = run({"lib"}, true);
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
-    std::string archive = readFile(ws / ".jolt/out/linux-amd64-gcc/lib/archive/liblib.a");
+    std::string archive = readFile(Join(ws, ".jolt/out/linux-amd64-gcc/lib/archive/liblib.a"));
     EXPECT_NE(archive.find("/jolt/ws/lib/a.cpp"), std::string::npos);
-    EXPECT_EQ(archive.find(ws.string()), std::string::npos) << "the real workspace path is embedded";
-    EXPECT_EQ(archive.find(cache.string()), std::string::npos) << "the real job directories are embedded";
-    std::string info = jolt::testing::DebugSections(readFile(ws / ".jolt/out/linux-amd64-gcc/lib/archive/liblib.a"));
+    EXPECT_EQ(archive.find(ws), std::string::npos) << "the real workspace path is embedded";
+    EXPECT_EQ(archive.find(cache), std::string::npos) << "the real job directories are embedded";
+    std::string info = jolt::testing::DebugSections(readFile(Join(ws, ".jolt/out/linux-amd64-gcc/lib/archive/liblib.a")));
     EXPECT_NE(info.find("/jolt/ws/lib"), std::string::npos) << "DW_AT_comp_dir or DW_AT_name";
 }
 
@@ -571,22 +564,22 @@ TEST_F(CxxRulesTest, CXX001_S02_TwoCheckoutsAtDifferentPathsBuildByteIdenticalAr
     fileLib([this](const std::string& r, const std::string& t) { write(r, t); });
     auto first = run({"lib"}, true);
     ASSERT_EQ(first.exit_code, 0) << errors(first) << printed;
-    std::string a = readFile(ws / ".jolt/out/linux-amd64-gcc/lib/archive/liblib.a");
+    std::string a = readFile(Join(ws, ".jolt/out/linux-amd64-gcc/lib/archive/liblib.a"));
     // The same files at another path, with another, empty cache.
-    fs::path other = ws.parent_path() / "elsewhere" / "checkout";
-    fs::create_directories(other);
+    std::string other = Join(Dir(ws), "elsewhere", "checkout");
+    MkdirAll(other);
     for (const char* f : {"jolt.workspace", "lib/jolt.build", "lib/a.cpp"}) {
-        fs::create_directories((other / f).parent_path());
-        fs::copy_file(ws / f, other / f);
+        MkdirAll(Dir(Join(other, f)));
+        CopyFile(Join(ws, f), Join(other, f));
     }
     SessionOptions o;
     o.cwd = other;
     o.requests = {"lib"};
-    o.cache_dir = ws.parent_path() / "cache2";
+    o.cache_dir = Join(Dir(ws), "cache2");
     o.run_jobs = true;
     auto second = RunSession(o);
     ASSERT_EQ(second.exit_code, 0) << errors(second);
-    EXPECT_EQ(a, readFile(other / ".jolt/out/linux-amd64-gcc/lib/archive/liblib.a"));
+    EXPECT_EQ(a, readFile(Join(other, ".jolt/out/linux-amd64-gcc/lib/archive/liblib.a")));
     ASSERT_FALSE(instance(first, "lib@linux-amd64-gcc")->fingerprints.empty());
     EXPECT_EQ(instance(first, "lib@linux-amd64-gcc")->fingerprints, instance(second, "lib@linux-amd64-gcc")->fingerprints);
 }
@@ -607,7 +600,7 @@ rule where {
     write("deep/down/jolt.build", "task where {\n  use rule.where\n}\n");
     auto r = run({"where"}, true);
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
-    EXPECT_EQ(readFile(ws / ".jolt/out/linux-amd64-gcc/where/out/pwd.txt"), (ws / "deep/down").string() + "\n");
+    EXPECT_EQ(readFile(Join(ws, ".jolt/out/linux-amd64-gcc/where/out/pwd.txt")), Join(ws, "deep/down") + "\n");
 }
 
 TEST_F(CxxRulesTest, CXX001_S03_DependencyPathsAreMappedToo) {
@@ -616,11 +609,11 @@ TEST_F(CxxRulesTest, CXX001_S03_DependencyPathsAreMappedToo) {
     write("app/main.cpp", "#include \"lib/lib.h\"\nint main() { return twice(a()) - 2; }\n");
     auto r = run({"app"}, true);
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
-    std::string info = jolt::testing::DebugSections(readFile(ws / ".jolt/out/linux-amd64-gcc/app/bin/app"));
+    std::string info = jolt::testing::DebugSections(readFile(Join(ws, ".jolt/out/linux-amd64-gcc/app/bin/app")));
     EXPECT_NE(info.find("/jolt/deps/linux-amd64-gcc/lib/headers/include"), std::string::npos) << "in the debug information";
-    std::string bytes = readFile(ws / ".jolt/out/linux-amd64-gcc/app/bin/app");
-    EXPECT_EQ(bytes.find(ws.string()), std::string::npos) << "the real workspace path is embedded";
-    EXPECT_EQ(bytes.find(cache.string()), std::string::npos) << "the real job directories are embedded";
+    std::string bytes = readFile(Join(ws, ".jolt/out/linux-amd64-gcc/app/bin/app"));
+    EXPECT_EQ(bytes.find(ws), std::string::npos) << "the real workspace path is embedded";
+    EXPECT_EQ(bytes.find(cache), std::string::npos) << "the real job directories are embedded";
 }
 
 namespace {
@@ -656,7 +649,7 @@ TEST_F(CxxRulesTest, DSL018_S01_AnExecutableLinksASystemLibraryThroughAStaticLib
     std::string a = args(*links[0]);
     EXPECT_LT(a.find("libnet.a"), a.find("-lz")) << a;
     EXPECT_NE(a.find("-lz"), std::string::npos) << a;
-    EXPECT_EQ(runProgram(ws / ".jolt/out/linux-amd64-gcc/app/bin/app"), "zlib\n");
+    EXPECT_EQ(runProgram(Join(ws, ".jolt/out/linux-amd64-gcc/app/bin/app")), "zlib\n");
 }
 
 TEST_F(CxxRulesTest, DSL018_S02_OnlyTheLinkIsFingerprintedByTheSystemLibrary) {
@@ -711,7 +704,7 @@ TEST_F(CxxRulesTest, CXX003_AnExecutableOfADottedTaskNameIsItsProgram) {
     write("app/jolt.build", "task my.app {\n  use rule.cxx.executable\n  requires    = [util]\n  cxx.sources = [\"main.cpp\"]\n}\n");
     auto r = run({"my.app"}, true);
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
-    EXPECT_EQ(runProgram(ws / ".jolt/out/linux-amd64-gcc/my.app/bin/my.app"), "42\n");
+    EXPECT_EQ(runProgram(Join(ws, ".jolt/out/linux-amd64-gcc/my.app/bin/my.app")), "42\n");
 }
 
 TEST_F(CxxRulesTest, DSL004_S06_ADottedTaskNameIsRequiredAndBuiltByItsFullName) {
@@ -728,28 +721,26 @@ TEST_F(CxxRulesTest, CXX003_S06_AnExecutableCanBeNamedApartFromItsTask) {
     write("app/jolt.build", "task jolt.cli {\n  use rule.cxx.executable\n  requires    = [util]\n  cxx.sources = [\"main.cpp\"]\n  cxx.name    = \"jolt\"\n}\n");
     auto r = run({"jolt.cli"}, true);
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
-    EXPECT_EQ(runProgram(ws / ".jolt/out/linux-amd64-gcc/jolt.cli/bin/jolt"), "42\n");
+    EXPECT_EQ(runProgram(Join(ws, ".jolt/out/linux-amd64-gcc/jolt.cli/bin/jolt")), "42\n");
 }
 
 TEST_F(CxxRulesTest, CXX002_S10_ALibraryCanBeNamedApartFromItsTask) {
     write("lib/jolt.build", "task jolt.lib {\n  use rule.cxx.library\n  cxx.sources  = glob(\"src/*.cpp\")\n  cxx.headers  = glob(\"include/**/*.h\")\n  cxx.incpaths = [\"include\"]\n  cxx.name     = \"jolt\"\n}\n");
     auto r = run({"jolt.lib"}, true);
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
-    EXPECT_TRUE(fs::is_regular_file(ws / ".jolt/out/linux-amd64-gcc/jolt.lib/archive/libjolt.a"));
+    EXPECT_TRUE(IsRegular(Join(ws, ".jolt/out/linux-amd64-gcc/jolt.lib/archive/libjolt.a")));
 }
 
 namespace {
 
 // Whether g++ on PATH is a Nix toolchain, as in nix-shell (CXX-005).
 bool nixToolchain() {
-    const char* path = std::getenv("PATH");
-    std::string p = path ? path : "";
+    std::string p(gopp::os::Getenv("PATH").view());
     for (std::size_t k = 0; k <= p.size();) {
         std::size_t colon = p.find(':', k);
         if (colon == std::string::npos) colon = p.size();
-        fs::path cand = fs::path(p.substr(k, colon - k)) / "g++";
-        std::error_code ec;
-        if (colon > k && fs::exists(cand, ec)) return cand.string().starts_with("/nix/store/");
+        std::string cand = Join(std::string(p.substr(k, colon - k)), "g++");
+        if (colon > k && Exists(cand)) return cand.starts_with("/nix/store/");
         k = colon + 1;
     }
     return false;
@@ -762,7 +753,7 @@ TEST_F(CxxRulesTest, CXX005_S01_CompilesAndLinksUseTheNixToolchainAndLibraries) 
     zlibNet([this](const std::string& r, const std::string& t) { write(r, t); });
     auto r = run({"app"}, true);
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
-    EXPECT_EQ(runProgram(ws / ".jolt/out/linux-amd64-gcc/app/bin/app"), "zlib\n");
+    EXPECT_EQ(runProgram(Join(ws, ".jolt/out/linux-amd64-gcc/app/bin/app")), "zlib\n");
 }
 
 TEST_F(CxxRulesTest, CXX005_S02_JobsCantReadOtherStorePaths) {
@@ -783,7 +774,7 @@ rule peek {
     write("peek/jolt.build", "task peek {\n  use rule.peek\n}\n");
     auto r = run({"peek"}, true);
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
-    EXPECT_EQ(readFile(ws / ".jolt/out/linux-amd64-gcc/peek/out/seen.txt"), "");
+    EXPECT_EQ(readFile(Join(ws, ".jolt/out/linux-amd64-gcc/peek/out/seen.txt")), "");
 }
 
 TEST_F(CxxRulesTest, ENGINE010_S01_OnlyTheNamedCompileRuns) {
@@ -792,7 +783,7 @@ TEST_F(CxxRulesTest, ENGINE010_S01_OnlyTheNamedCompileRuns) {
     EXPECT_NE(printed.find("succeeded lib@linux-amd64-gcc cxx.compile src/a.cpp.o"), std::string::npos) << printed;
     EXPECT_EQ(printed.find("b.cpp.o"), std::string::npos) << printed;
     EXPECT_EQ(printed.find("cxx.archive"), std::string::npos) << printed;
-    EXPECT_FALSE(fs::exists(ws / ".jolt/out/linux-amd64-gcc/lib"));
+    EXPECT_FALSE(Exists(Join(ws, ".jolt/out/linux-amd64-gcc/lib")));
 }
 
 TEST_F(CxxRulesTest, ENGINE010_S04_AnOutputNoJobDeclaresIsAnError) {

@@ -3,16 +3,17 @@
 // sandbox.
 #include "engine/session.hpp"
 #include "ident/run.hpp"
+#include "sandbox/helper.hpp"
+
+#include <gopp/os.hpp>
 
 #include <gtest/gtest.h>
 
 #include <cstdlib>
-#include <filesystem>
-#include <fstream>
 #include <sstream>
 
 using namespace jolt::engine;
-namespace fs = std::filesystem;
+using namespace jolt::testing;
 
 namespace {
 
@@ -62,17 +63,16 @@ rule cexe {
 
 class CxxTest : public ::testing::Test {
 protected:
-    fs::path ws, cache;
+    std::string ws, cache;
     std::string printed;
 
     void SetUp() override {
-        const char* home = std::getenv("HOME");
-        fs::path base = fs::path(home ? home : ".") / ".cache" / "jolt-tests" /
-                        ("cxx-" + std::to_string(::getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
-        fs::remove_all(base);
-        ws = base / "ws";
-        cache = base / "cache";
-        fs::create_directories(ws);
+        std::string home(gopp::os::Getenv("HOME").view());
+        std::string base = Join(home.empty() ? std::string(".") : home, ".cache", "jolt-tests", "cxx-" + std::to_string(gopp::os::Getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
+        RemoveAll(base);
+        ws = Join(base, "ws");
+        cache = Join(base, "cache");
+        MkdirAll(ws);
         write("jolt.workspace", R"(workspace {
   default_config = linux-amd64-gcc
   rules          = "build/rules"
@@ -99,22 +99,17 @@ config linux-amd64-gcc {
         write("app/main.cpp", "#include <cstdio>\n#include \"lib.h\"\nint main() { std::printf(\"%s, %s\\n\", net(), io()); }\n");
     }
     void TearDown() override {
-        std::error_code ec;
-        fs::remove_all(ws.parent_path(), ec);
+        RemoveAll(Dir(ws));
     }
 
     void write(const std::string& rel, const std::string& text) {
-        fs::create_directories((ws / rel).parent_path());
-        std::ofstream(ws / rel, std::ios::binary) << text;
+        WriteFile(Join(ws, rel), text);
     }
-    static std::string read(const fs::path& p) {
-        std::ifstream f(p, std::ios::binary);
-        std::stringstream ss;
-        ss << f.rdbuf();
-        return ss.str();
+    static std::string read(const std::string& p) {
+        return ReadFile(p);
     }
-    static std::string runProgram(const fs::path& p) { return jolt::ident::Output({p.string()}).value_or(""); }
-    SessionResult run(std::vector<std::string> requests, const fs::path& cacheDir = {}) {
+    static std::string runProgram(const std::string& p) { return jolt::ident::Output({p}).value_or(""); }
+    SessionResult run(std::vector<std::string> requests, const std::string& cacheDir = {}) {
         printed.clear();
         SessionOptions o;
         o.cwd = ws;
@@ -136,7 +131,7 @@ config linux-amd64-gcc {
 TEST_F(CxxTest, CXX004_AStaticLibraryAndAnExecutableBuildAndRun) {
     auto r = run({"app"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
-    EXPECT_EQ(runProgram(ws / ".jolt" / "out" / "linux-amd64-gcc" / "app" / "bin" / "app"), "hello, world\n");
+    EXPECT_EQ(runProgram(Join(ws, ".jolt", "out", "linux-amd64-gcc", "app", "bin", "app")), "hello, world\n");
 }
 
 TEST_F(CxxTest, CXX004_S03_ObjectsOfSameNamedSourcesDontCollide) {
@@ -149,15 +144,15 @@ TEST_F(CxxTest, CXX004_S03_ObjectsOfSameNamedSourcesDontCollide) {
         }
     }
     EXPECT_EQ(objects, (std::vector<std::string>{"src/net/util.cpp.o", "src/io/util.cpp.o"}));
-    EXPECT_TRUE(fs::is_regular_file(ws / ".jolt/out/linux-amd64-gcc/lib/archive/liblib.a"));
+    EXPECT_TRUE(IsRegular(Join(ws, ".jolt/out/linux-amd64-gcc/lib/archive/liblib.a")));
 }
 
 TEST_F(CxxTest, CXX004_S06_ArchivesAreDeterministic) {
     ASSERT_EQ(run({"lib"}).exit_code, 0);
-    std::string first = read(ws / ".jolt" / "out" / "linux-amd64-gcc" / "lib" / "archive" / "liblib.a");
+    std::string first = read(Join(ws, ".jolt", "out", "linux-amd64-gcc", "lib", "archive", "liblib.a"));
     // Built again from scratch, with another cache, a second later.
-    ASSERT_EQ(run({"lib"}, ws.parent_path() / "cache2").exit_code, 0) << printed;
-    std::string second = read(ws / ".jolt" / "out" / "linux-amd64-gcc" / "lib" / "archive" / "liblib.a");
+    ASSERT_EQ(run({"lib"}, Join(Dir(ws), "cache2")).exit_code, 0) << printed;
+    std::string second = read(Join(ws, ".jolt", "out", "linux-amd64-gcc", "lib", "archive", "liblib.a"));
     EXPECT_FALSE(first.empty());
     EXPECT_EQ(first, second);
 }

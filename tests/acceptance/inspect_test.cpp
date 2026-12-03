@@ -1,22 +1,22 @@
 // jolt inspect (ENGINE-009).
 #include "cli/main.hpp"
 #include "engine/session.hpp"
+#include "sandbox/helper.hpp"
 #include "sandbox/sandbox.hpp"
 
 #include <gopp/bytes.hpp>
 #include <gopp/encoding/json.hpp>
+#include <gopp/os.hpp>
 
 #include <gtest/gtest.h>
 
 #include <chrono>
 #include <cstdlib>
-#include <filesystem>
-#include <fstream>
 #include <regex>
 #include <sstream>
 
 using namespace jolt::engine;
-namespace fs = std::filesystem;
+using namespace jolt::testing;
 
 namespace {
 
@@ -34,16 +34,15 @@ task lib {
 
 class InspectTest : public ::testing::Test {
 protected:
-    fs::path ws, cache;
+    std::string ws, cache;
 
     void SetUp() override {
-        const char* home = std::getenv("HOME");
-        fs::path base = fs::path(home ? home : ".") / ".cache" / "jolt-tests" /
-                        ("inspect-" + std::to_string(::getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
-        fs::remove_all(base);
-        ws = base / "ws";
-        cache = base / "cache";
-        fs::create_directories(ws);
+        std::string home(gopp::os::Getenv("HOME").view());
+        std::string base = Join(home.empty() ? std::string(".") : home, ".cache", "jolt-tests", "inspect-" + std::to_string(gopp::os::Getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
+        RemoveAll(base);
+        ws = Join(base, "ws");
+        cache = Join(base, "cache");
+        MkdirAll(ws);
         write("jolt.workspace", R"(workspace {
   default_config = linux-amd64-gcc
 }
@@ -60,12 +59,10 @@ config linux-amd64-gcc {
         write("zlib/z.cpp", "int z() { return 0; }\n");
     }
     void TearDown() override {
-        std::error_code ec;
-        fs::remove_all(ws.parent_path(), ec);
+        RemoveAll(Dir(ws));
     }
     void write(const std::string& rel, const std::string& text) {
-        fs::create_directories((ws / rel).parent_path());
-        std::ofstream(ws / rel, std::ios::binary) << text;
+        WriteFile(Join(ws, rel), text);
     }
     InspectResult inspect(const std::string& request, InspectLevel level = InspectLevel::debug, std::string salt = {}) {
         SessionOptions o;
@@ -250,13 +247,11 @@ TEST_F(InspectTest, ENGINE009_S09_InspectingChangesNothing) {
     ASSERT_EQ(build("lib:backend=epoll").exit_code, 0);
     auto snapshot = [&] {
         std::map<std::string, std::string> out;
-        for (const fs::path& root : {ws / ".jolt", cache}) {
-            for (auto it = fs::recursive_directory_iterator(root); it != fs::recursive_directory_iterator(); ++it) {
-                if (!it->is_regular_file()) continue;
-                std::ifstream f(it->path(), std::ios::binary);
-                std::stringstream ss;
-                ss << f.rdbuf();
-                out[it->path().string()] = ss.str() + "@" + std::to_string(fs::last_write_time(it->path()).time_since_epoch().count());
+        for (const std::string& root : {Join(ws, ".jolt"), cache}) {
+            for (const auto& rel : WalkTree(root)) {
+                std::string p = Join(root, rel);
+                if (!IsRegular(p)) continue;
+                out[p] = ReadFile(p) + "@" + std::to_string(ModTime(p));
             }
         }
         return out;
@@ -265,7 +260,7 @@ TEST_F(InspectTest, ENGINE009_S09_InspectingChangesNothing) {
     // Files the build hashed within 2 s of their last change aren't kept in
     // the digest index (DIST-001); now older, inspecting hashes them again
     // and would keep them, which mustn't change the cache's directory.
-    for (const char* f : {"lib/a.cpp", "lib/x.h", "zlib/z.cpp"}) fs::last_write_time(ws / f, fs::last_write_time(ws / f) - std::chrono::hours(1));
+    for (const char* f : {"lib/a.cpp", "lib/x.h", "zlib/z.cpp"}) SetModTime(Join(ws, f), ModTime(Join(ws, f)) - 3600LL * 1000000000LL);
     auto r = inspect("lib:backend=epoll");
     ASSERT_EQ(r.exit_code, 0) << errors(r);
     auto after = snapshot();
