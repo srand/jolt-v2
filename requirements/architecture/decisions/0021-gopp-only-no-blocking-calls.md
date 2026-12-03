@@ -68,11 +68,15 @@ go++, not worked around in Jolt.
 
 | Not allowed | Use instead (go++) |
 | --- | --- |
-| `<filesystem>`: all of `std::filesystem`, including `std::filesystem::path` as a path type | `os`, `io/fs`, `path/filepath`; paths are `gopp::string` |
+| `<filesystem>`: all of `std::filesystem`, including `std::filesystem::path` as a path type | `os`, `io/fs`, `path/filepath`; paths are strings (`std::string`, as Jolt's other strings, note 1) |
 | `<fstream>`, `<cstdio>` file I/O (`fopen`, `fread`, ...), reading or writing files or the terminal through iostreams (`std::cout`, `std::cerr`, `std::getline(std::cin, ...)`) | `os::File`, `os::ReadFile`, `bufio`, `fmt::Fprintf(os::Stdout, ...)` |
 | `std::thread`, `std::jthread`, `std::async`, `std::mutex`, `std::shared_mutex`, `std::condition_variable`, `std::counting_semaphore`, `std::latch`, `std::barrier`, `std::this_thread::sleep_for` | `go`, channels, `select`, `sync`, `time::Sleep`, `context` |
 | `popen`, `system`, `fork`, `exec*`, `waitpid` | `os/exec`, `syscall::StartProcess` with `SysProcAttr` |
 | Direct POSIX and libc calls that touch files, processes, signals, sockets or devices (`open`, `read`, `write`, `stat`, `statx`, `statvfs`, `flock`, `poll`, `ioctl`, `mount`, `unshare`, `pivot_root`, `seccomp`, `getaddrinfo`, ...) | `os`, `syscall`, `net`, `os/signal` |
+
+Note 1 (2026-12-03, at implementation): Jolt's interfaces use `std::string`
+throughout, so a path is a `std::string` like any other string and becomes a
+`gopp::string` at the go++ call (both convert through `std::string_view`).
 
 Allowed: the standard library's computation that neither waits nor touches
 the OS (containers, algorithms, `std::atomic`, `<chrono>` durations, string
