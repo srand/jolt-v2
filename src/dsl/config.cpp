@@ -28,7 +28,7 @@ const std::vector<std::string>& KnownToolchains() {
 const Toolchains& BuiltinToolchains() {
     static const Toolchains v = [] {
         Toolchains t;
-        for (const char* k : {"gcc", "clang", "msvc", "go"}) {
+        for (const char* k : {"gcc", "clang", "msvc", "go", "rust"}) {
             Toolchain b;
             b.name = b.kind = k;
             t.emplace(k, std::move(b));
@@ -59,6 +59,13 @@ const Toolchain* Config::CxxToolchain() const {
 const Toolchain* Config::GoToolchain() const {
     for (const auto& t : toolchains) {
         if (t.Language() == "go") return &t;
+    }
+    return nullptr;
+}
+
+const Toolchain* Config::RustToolchain() const {
+    for (const auto& t : toolchains) {
+        if (t.Language() == "rust") return &t;
     }
     return nullptr;
 }
@@ -143,14 +150,24 @@ private:
         t.file = d.file;
         t.pos = d.pos;
         for (const auto& [key, s] : d.settings) {
-            bool applies = key == "version" || (t.kind != "go" && (key == "task" || (key == "cl" ? t.kind == "msvc" : t.kind != "msvc")));
+            // target only for rust (RUST-001); task and the drivers only for
+            // the C/C++ kinds.
+            const bool cxxKind = t.kind != "go" && t.kind != "rust";
+            bool applies = key == "version" ||
+                           (key == "target" ? t.kind == "rust" : cxxKind && (key == "task" || (key == "cl" ? t.kind == "msvc" : t.kind != "msvc")));
             if (!applies) {
                 fail(d, s.pos, std::format("the toolchain \"{}\" sets {}, which doesn't apply to a {} toolchain; {}", d.name, key, t.kind,
                                            t.kind == "go"      ? std::string("a go toolchain sets only version")
+                                           : t.kind == "rust" ? std::string("a rust toolchain sets version or target")
                                            : t.kind == "msvc" ? std::string("an msvc toolchain sets version, cl or task")
                                                               : std::format("a {} toolchain sets version, cc, cxx or task", t.kind)));
             }
-            std::string* to = key == "version" ? &t.version : key == "cc" ? &t.cc : key == "cxx" ? &t.cxx : key == "cl" ? &t.cl : &t.task;
+            std::string* to = key == "version" ? &t.version
+                              : key == "cc"    ? &t.cc
+                              : key == "cxx"   ? &t.cxx
+                              : key == "cl"    ? &t.cl
+                              : key == "target" ? &t.target
+                                                : &t.task;
             *to = s.value;
         }
         // The task decides the drivers, and their version (DSL-016).

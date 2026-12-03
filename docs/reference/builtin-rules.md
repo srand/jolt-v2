@@ -2,7 +2,7 @@
 
 A builtin rule declares its params by short names, such as `sources`. Its
 family is the first part of its name: `cxx`, `cmake`, `meson`, `http`,
-`patch`, `git`, `googletest` or `oci`. A task sets a param in task scope by its task-scope
+`patch`, `git`, `googletest`, `oci`, `go` or `rust`. A task sets a param in task scope by its task-scope
 address `<family>.<name>` (`cxx.sources`), which every rule of the family
 the task uses receives, and in a `use rule.<name> { ... }` block by its
 short name (`sources`), for that rule only. The tables list both. See
@@ -302,6 +302,22 @@ and `go.report`. Guide, with the params: [Go programs](../guide/go.md).
 | `rule.go.test` | `report` | `files`: `<task>.xml` | no |
 
 `rule.go.executable` also provides `program` as a result for the later
+use lines of the task.
+
+## rule.rust.executable and rule.rust.test
+
+Build a Rust program and run Rust tests with the configuration's rust
+toolchain, over the jobs `rust.crates`, `rust.build`, `rust.test`,
+`rust.list` and `rust.report`. Guide, with the params:
+[Rust programs](../guide/rust.md).
+
+| Rule | Artifact | Fields | Transitive |
+| --- | --- | --- | --- |
+| `rule.rust.executable` | `bin` | `program`: the binary | no |
+| `rule.rust.executable`, `rule.rust.test` | `crates` | `dir = crates/`: the crates of `Cargo.lock`, vendored | no |
+| `rule.rust.test` | `report` | `files`: `<task>.xml` | no |
+
+`rule.rust.executable` also provides `program` as a result for the later
 use lines of the task.
 
 ## rule.oci.pull

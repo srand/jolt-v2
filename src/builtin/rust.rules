@@ -1,0 +1,127 @@
+# The builtin Rust rules (RUST-001, RUST-002, RUST-003), over the primitives
+# rust.crates, which Jolt runs itself, fetching the crates Cargo.lock locks
+# from crates.io and checking them against their checksums, and rust.build,
+# rust.test, rust.list and rust.report. Their params have short names in the
+# family rust, so tasks set them as rust.<name> (DSL-008). workspace is the
+# directory of the Cargo workspace (Cargo.toml and Cargo.lock), the
+# recipe's directory by default. rust.build, rust.test and rust.list run the
+# configuration's rust toolchain (DSL-005, DSL-023) for its target, with
+# the crates as a source replacement for crates.io and the network off;
+# with cc = true, also with the C/C++ toolchain's CC, CXX and AR and the
+# headers, archives, shared libraries and libs of the task's dependencies.
+# generated is a directory of generated sources, named by
+# JOLT_GENERATED_DIR in cargo's environment (PROTO-003): a list of at most
+# one directory, empty by default.
+
+rule rust.executable {
+  param workspace: path = "."
+  param package: string = ""
+  param bin: string = ""
+  param features: list<string> = []
+  param profile: string = "release"
+  param generated: list<path> = []
+  param cc: bool = false
+
+  job rust.crates {
+    workspace = workspace
+  }
+
+  # The binary, bin of package; by default the package's single binary.
+  job rust.build {
+    workspace   = workspace
+    crates      = outputs("crates/")[0]
+    package     = package
+    bin         = bin
+    features    = features
+    profile     = profile
+    generated   = generated
+    cc          = cc
+    headers     = deps.headers.files
+    incpaths    = deps.headers.incpaths
+    defines     = deps.headers.defines
+    archives    = deps.archive.files
+    shared_libs = deps.shared.files
+    libs        = unique(deps.archive.libs + deps.shared.libs)
+  }
+
+  export crates {
+    dir: path = outputs("crates/")[0]
+  }
+  export bin {
+    program = outputs("")[1]
+  }
+  # The program, for a later use line of the task (DSL-008).
+  provides program = outputs("")[1]
+}
+
+rule rust.test {
+  param workspace: path = "."
+  param package: string = ""
+  param filter: string = ""
+  param features: list<string> = []
+  param profile: string = "test"
+  param parallel: bool = false
+  param generated: list<path> = []
+  param cc: bool = false
+
+  job rust.crates {
+    workspace = workspace
+  }
+
+  # With parallel = false, one rust.test job for the workspace, or for
+  # package; with parallel = true, a rust.list job that creates one
+  # rust.test job for each package with tests (ADR-0004). rust.report merges
+  # their reports.
+  switch parallel {
+    case false {
+      job rust.test {
+        workspace   = workspace
+        crates      = outputs("crates/")[0]
+        package     = package
+        filter      = filter
+        features    = features
+        profile     = profile
+        generated   = generated
+        cc          = cc
+        headers     = deps.headers.files
+        incpaths    = deps.headers.incpaths
+        defines     = deps.headers.defines
+        archives    = deps.archive.files
+        shared_libs = deps.shared.files
+        libs        = unique(deps.archive.libs + deps.shared.libs)
+      }
+      job rust.report {
+        reports = outputs(".report")
+      }
+    }
+    case true {
+      job rust.list {
+        workspace   = workspace
+        crates      = outputs("crates/")[0]
+        package     = package
+        filter      = filter
+        features    = features
+        profile     = profile
+        generated   = generated
+        cc          = cc
+        headers     = deps.headers.files
+        incpaths    = deps.headers.incpaths
+        defines     = deps.headers.defines
+        archives    = deps.archive.files
+        shared_libs = deps.shared.files
+        libs        = unique(deps.archive.libs + deps.shared.libs)
+      }
+      job rust.report {
+        reports = outputs(".list")
+      }
+    }
+  }
+
+  export crates {
+    dir: path = outputs("crates/")[0]
+  }
+  # Requesting the task runs its tests (ENGINE-004).
+  export report {
+    files: list<path> = outputs(".xml")
+  }
+}

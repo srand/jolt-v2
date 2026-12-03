@@ -393,9 +393,13 @@ std::variant<std::vector<cmake::native::CreatedJob>, std::string> CreatedJobs(co
 std::string Failure(const dsl::DeclaredJob& job, int exit_code, const std::optional<std::string>& report) {
     const std::string what = job.kind == "go.list" ? "go list" : job.kind == "go.build" ? "go build" : "go test";
     if (job.kind != "go.test") return std::format("{} exited with code {}", what, exit_code);
-    if (!report) return std::format("go test exited with code {} and wrote no report", exit_code);
+    return TestFailure("go test", exit_code, report);
+}
+
+std::string TestFailure(const std::string& tool, int exit_code, const std::optional<std::string>& report) {
+    if (!report) return std::format("{} exited with code {} and wrote no report", tool, exit_code);
     auto parsed = cxx::googletest::ParseReport(*report);
-    if (auto* e = std::get_if<std::string>(&parsed)) return std::format("go test exited with code {}, and its report can't be read: {}", exit_code, *e);
+    if (auto* e = std::get_if<std::string>(&parsed)) return std::format("{} exited with code {}, and its report can't be read: {}", tool, exit_code, *e);
     std::string failed;
     for (const auto& s : std::get<std::vector<cxx::googletest::Suite>>(parsed)) {
         std::string tests;
@@ -408,8 +412,8 @@ std::string Failure(const dsl::DeclaredJob& job, int exit_code, const std::optio
         if (tests.empty() && !package) continue;
         failed += (failed.empty() ? "" : "; ") + s.name + (tests.empty() ? " failed" : ": " + tests);
     }
-    if (failed.empty()) return std::format("go test exited with code {}, and its report names no failed test", exit_code);
-    return "go test failed: " + failed;
+    if (failed.empty()) return std::format("{} exited with code {}, and its report names no failed test", tool, exit_code);
+    return tool + " failed: " + failed;
 }
 
 std::variant<std::vector<ListedPackage>, std::string> ParseGoList(const std::string& text, bool tests) {

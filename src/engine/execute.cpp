@@ -6,7 +6,10 @@
 #include "cxx/modules.hpp"
 #include "golang/modules.hpp"
 #include "golang/primitives.hpp"
+#include "rust/crates.hpp"
+#include "rust/primitives.hpp"
 #include "ident/go.hpp"
+#include "ident/rust.hpp"
 #include "ident/run.hpp"
 #include "meson/meson.hpp"
 #include "patch/patch.hpp"
@@ -368,6 +371,38 @@ std::variant<ident::GoToolchain, std::string> Executor::goToolchain(const dsl::C
         return g;
     };
     return goToolchains_.emplace(c.name, discover()).first->second;
+}
+
+std::variant<ident::RustToolchain, std::string> Executor::rustToolchain(const dsl::Config& c) {
+    std::lock_guard discovering(rustMu_);
+    if (auto it = rustToolchains_.find(c.name); it != rustToolchains_.end()) return it->second;
+    auto discover = [&]() -> std::variant<ident::RustToolchain, std::string> {
+        const dsl::Toolchain* named = c.RustToolchain();
+        if (!named) return std::format("the configuration \"{}\" names no rust toolchain", c.name);
+        // rustc and cargo on the PATH of the build's Nix environment, or of
+        // this process (RUST-001, DIST-005).
+        auto rustc = findProgram("rustc");
+        if (!rustc) return std::format("the configuration \"{}\" names the toolchain \"{}\", but rustc isn't on the PATH of {}", c.name, named->name, machineName());
+        auto cargo = findProgram("cargo");
+        if (!cargo) return std::format("the configuration \"{}\" names the toolchain \"{}\", but cargo isn't on the PATH of {}", c.name, named->name, machineName());
+        ident::EnvOverlay env;
+        std::string nixPath;
+        if (nix_ && nixVariables_) {
+            env = nix_->variables;
+            nixPath = nix_->Variable("PATH").value_or("");
+        }
+        auto found = ident::DiscoverRust(absoluteNormal(*rustc), absoluteNormal(*cargo), index_, cache_.Dir(), env, nixPath);
+        if (auto* e = std::get_if<std::string>(&found)) return std::format("the configuration \"{}\" needs rust: {}", c.name, *e);
+        auto& r = std::get<ident::RustToolchain>(found);
+        // Of the definition's version (DSL-023).
+        if (!dsl::ToolchainVersionMatches(named->version, r.version)) {
+            return std::format("the configuration \"{}\" names the toolchain \"{}\" of version {}, but this machine has no rust of that version: {} is "
+                               "version {}",
+                               c.name, named->name, named->version, r.rustc, r.version);
+        }
+        return r;
+    };
+    return rustToolchains_.emplace(c.name, discover()).first->second;
 }
 
 std::vector<std::string> CxxDriverCandidates(const dsl::Toolchain& t) {
@@ -1302,7 +1337,8 @@ RunResult Executor::runImport(const RunRequest& req) {
 
 std::variant<std::vector<cmake::native::CreatedJob>, std::string> Executor::Created(const RunRequest& req, const ident::Digest& fp) {
     const bool goList = req.job && req.job->kind == "go.list";  // GO-002
-    const bool list = req.job && (req.job->kind == "googletest.list" || goList);  // CXX-008
+    const bool rustList = req.job && req.job->kind == "rust.list";  // RUST-002
+    const bool list = req.job && (req.job->kind == "googletest.list" || goList || rustList);  // CXX-008
     if (!req.job || (!cmake::native::IsImport(req.job->kind) && !list)) return std::format("{}: creates no jobs", req.name);
     if (list && req.job->outputs.empty()) return std::format("{}: the list job has no listing", req.name);
     std::string file = slash(slash(cache_.Dir(), "jobs"), std::format("{}-{}.edges", ident::Hex(fp).substr(0, 16), randomSuffix()));
@@ -1314,6 +1350,7 @@ std::variant<std::vector<cmake::native::CreatedJob>, std::string> Executor::Crea
     os::Remove(file);
     if (!text) return std::format("{}: can't read the jobs it created", req.name);
     if (goList) return golang::CreatedJobs(*req.job, *text);
+    if (rustList) return rust::CreatedJobs(*req.job, *text);
     if (list) return cxx::googletest::CreatedJobs(*req.job, *text);
     return cmake::native::CreatedJobs(*req.job, *text);
 }
@@ -1382,7 +1419,7 @@ RunResult Executor::runReport(const RunRequest& req) {
         reports.push_back(std::move(*text));
     }
     std::string merged;
-    if (auto e = cxx::googletest::MergeReports(reports, merged, job.kind == "go.report" ? "go.test job" : "suite job")) return failed(*e);
+    if (auto e = cxx::googletest::MergeReports(reports, merged, job.kind == "go.report" ? "go.test job" : job.kind == "rust.report" ? "rust.test job" : "suite job")) return failed(*e);
     writeText(slash(slash(stage, "out"), job.outputs.front()), merged);
     if (auto e = cache_.Store(fp, slash(stage, "out"), {job.outputs.front()}, "")) return failed(*e);
     print_(report("succeeded", req.name, seconds(std::chrono::steady_clock::now() - start), ""));
@@ -1633,38 +1670,26 @@ RunResult Executor::runPatch(const RunRequest& req, const std::string& root) {
     return res;
 }
 
-RunResult Executor::runGoModules(const RunRequest& req, const std::string& root) {
+RunResult Executor::runLockfileFetch(const RunRequest& req, const std::string& root, const LockfileFetch& f) {
     RunResult res;
     const dsl::DeclaredJob& job = *req.job;
-    auto checked = golang::CheckModules(job.fields, req.task);
-    if (auto* e = std::get_if<golang::FieldError>(&checked)) {
-        res.error = e->message;
-        return res;
-    }
-    const golang::ModulesJob& mj = std::get<golang::ModulesJob>(checked);
     auto failNow = [&](const std::string& why) {
         res.error = std::format("{}: {}", req.name, why);
         return res;
     };
-    const auto inputs = golang::ModulesInputs(mj);
-    const std::string& goMod = inputs[0];
-    const std::string& goSum = inputs[1];
-    // The job's proxy, from the client's GOPROXY, never this machine's
-    // (GO-003 rule 2).
-    const auto proxied = golang::ProxyURL(mj.goproxy);
 
-    // ---- the fingerprint: the contents of go.mod and go.sum and the
-    // proxy's URL, not the module sources, which go.sum pins; neither the
-    // task, its parameters nor the target, so that one module cache serves
-    // every configuration (GO-003, IDENT-INV-001).
+    // ---- the fingerprint: the contents of the lock files and what else
+    // the job names, not the sources they pin; neither the task, its
+    // parameters nor the target, so that one fetch serves every
+    // configuration (GO-003, RUST-003, IDENT-INV-001).
     ident::JobInfluences inf;
     inf.kind = job.kind;
-    for (const auto& field : golang::ModulesInfluences(mj)) {
+    for (const auto& field : f.influences) {
         ident::Arg arg;
         for (const auto& part : field) arg.push_back({ident::ArgPart::Kind::text, part, {}});
         inf.run.push_back(std::move(arg));
     }
-    for (const auto& p : inputs) {
+    for (const auto& p : f.inputs) {
         if (!isRegular(slash(root, p))) return failNow(std::format("{} doesn't exist", p));
         auto id = ident::IdentifyFile(root, p, &index_);
         if (auto* e = std::get_if<std::string>(&id)) return failNow(std::format("the input {}", *e));
@@ -1703,36 +1728,82 @@ RunResult Executor::runGoModules(const RunRequest& req, const std::string& root)
         print_(report("failed", req.name, seconds(std::chrono::steady_clock::now() - start), ""));
         return res;
     };
-    if (auto* e = std::get_if<1>(&proxied)) return failed(*e);
-    const std::string& proxy = std::get<0>(proxied);
-    debug(std::format("run {}\nproxy: {}", req.name, proxy));
-    auto modText = readWhole(slash(root, goMod));
-    if (!modText) return failed(std::format("{} can't be read", goMod));
-    auto sumText = readWhole(slash(root, goSum));
-    if (!sumText) return failed(std::format("{} can't be read", goSum));
-    auto mod = golang::ParseGoMod(*modText);
-    if (auto* e = std::get_if<golang::ParseError>(&mod)) return failed(std::format("{}:{}: {}", goMod, e->line, e->message));
-    auto sum = golang::ParseGoSum(*sumText);
-    if (auto* e = std::get_if<golang::ParseError>(&sum)) return failed(std::format("{}:{}: {}", goSum, e->line, e->message));
-    // A vendor directory isn't supported (GO-003).
-    const std::string vendor = mj.module.empty() ? std::string("vendor") : mj.module + "/vendor";
-    if (isDirectory(slash(root, vendor))) {
-        return failed(std::format("{}: the module has the vendor directory {}, which Jolt doesn't support", goMod, vendor));
-    }
-    auto plan = golang::Plan(std::get<golang::GoMod>(mod), std::get<std::vector<golang::SumLine>>(sum), goMod, goSum);
-    if (auto* e = std::get_if<std::string>(&plan)) return failed(*e);
-    const std::string modcache = slash(slash(stage, "out"), "modcache");
-    os::MkdirAll(modcache, 0777);
-    if (auto e = golang::FetchAll(std::get<std::vector<golang::Fetch>>(plan), proxy, modcache, slash(stage, "tmp"), http_)) return failed(*e);
-    // Its files, and an empty modcache/ for a module without dependencies
-    // (CACHE-005).
+    debug(std::format("run {}", req.name));
+    const std::string dir = slash(slash(stage, "out"), f.dir);
+    os::MkdirAll(dir, 0777);
+    if (auto e = f.fetch(dir, slash(stage, "tmp"))) return failed(*e);
+    // Its files, and an empty directory for nothing to fetch (CACHE-005).
     std::vector<std::string> files;
-    if (auto err = treeEntries(modcache, slash(stage, "out"), false, files)) return failed(std::format("the module cache can't be read: {}", errText(err)));
-    if (files.empty()) files.push_back("modcache");
+    if (auto err = treeEntries(dir, slash(stage, "out"), false, files)) return failed(std::format("{} can't be read: {}", f.dir, errText(err)));
+    if (files.empty()) files.push_back(f.dir);
     std::sort(files.begin(), files.end());
     if (auto e = cache_.Store(fp, slash(stage, "out"), files, "")) return failed(*e);
     print_(report("succeeded", req.name, seconds(std::chrono::steady_clock::now() - start), ""));
     return res;
+}
+
+RunResult Executor::runGoModules(const RunRequest& req, const std::string& root) {
+    const dsl::DeclaredJob& job = *req.job;
+    auto checked = golang::CheckModules(job.fields, req.task);
+    if (auto* e = std::get_if<golang::FieldError>(&checked)) {
+        RunResult res;
+        res.error = e->message;
+        return res;
+    }
+    const golang::ModulesJob mj = std::get<golang::ModulesJob>(checked);
+    LockfileFetch f;
+    f.inputs = golang::ModulesInputs(mj);
+    // The proxy's URL, from the client's GOPROXY, never this machine's
+    // (GO-003 rule 2).
+    f.influences = golang::ModulesInfluences(mj);
+    f.dir = "modcache";
+    const std::string goMod = f.inputs[0], goSum = f.inputs[1];
+    f.fetch = [&, mj, goMod, goSum](const std::string& modcache, const std::string& tmp) -> std::optional<std::string> {
+        const auto proxied = golang::ProxyURL(mj.goproxy);
+        if (auto* e = std::get_if<1>(&proxied)) return *e;
+        const std::string& proxy = std::get<0>(proxied);
+        debug(std::format("proxy: {}", proxy));
+        auto modText = readWhole(slash(root, goMod));
+        if (!modText) return std::format("{} can't be read", goMod);
+        auto sumText = readWhole(slash(root, goSum));
+        if (!sumText) return std::format("{} can't be read", goSum);
+        auto mod = golang::ParseGoMod(*modText);
+        if (auto* e = std::get_if<golang::ParseError>(&mod)) return std::format("{}:{}: {}", goMod, e->line, e->message);
+        auto sum = golang::ParseGoSum(*sumText);
+        if (auto* e = std::get_if<golang::ParseError>(&sum)) return std::format("{}:{}: {}", goSum, e->line, e->message);
+        // A vendor directory isn't supported (GO-003).
+        const std::string vendor = mj.module.empty() ? std::string("vendor") : mj.module + "/vendor";
+        if (isDirectory(slash(root, vendor))) return std::format("{}: the module has the vendor directory {}, which Jolt doesn't support", goMod, vendor);
+        auto plan = golang::Plan(std::get<golang::GoMod>(mod), std::get<std::vector<golang::SumLine>>(sum), goMod, goSum);
+        if (auto* e = std::get_if<std::string>(&plan)) return *e;
+        return golang::FetchAll(std::get<std::vector<golang::Fetch>>(plan), proxy, modcache, tmp, http_);
+    };
+    return runLockfileFetch(req, root, f);
+}
+
+RunResult Executor::runRustCrates(const RunRequest& req, const std::string& root) {
+    const dsl::DeclaredJob& job = *req.job;
+    auto checked = rust::CheckCrates(job.fields, req.task);
+    if (auto* e = std::get_if<rust::FieldError>(&checked)) {
+        RunResult res;
+        res.error = e->message;
+        return res;
+    }
+    LockfileFetch f;
+    const std::string lock = rust::CratesInput(std::get<rust::CratesJob>(checked));
+    f.inputs = {lock};
+    f.influences = {{"registry", rust::CratesURL}};
+    f.dir = "crates";
+    f.fetch = [&, lock](const std::string& dir, const std::string& tmp) -> std::optional<std::string> {
+        auto text = readWhole(slash(root, lock));
+        if (!text) return std::format("{} can't be read", lock);
+        auto locked = rust::ParseCargoLock(*text);
+        if (auto* e = std::get_if<rust::TomlError>(&locked)) return std::format("{}:{}: {}", lock, e->line, e->message);
+        auto plan = rust::Plan(std::get<std::vector<rust::LockedPackage>>(locked), lock);
+        if (auto* e = std::get_if<std::string>(&plan)) return *e;
+        return rust::FetchCrates(std::get<std::vector<rust::Crate>>(plan), dir, tmp, http_);
+    };
+    return runLockfileFetch(req, root, f);
 }
 
 RunResult Executor::runOciBuild(const RunRequest& req, const std::string& root) {
@@ -2077,8 +2148,9 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     if (req.job && req.job->kind == "patch") return runPatch(req, root);  // PATCH-001
     if (req.job && req.job->kind == "git") return runGit(req);  // DOWNLOAD-002
     if (req.job && req.job->kind == "go.modules") return runGoModules(req, root);  // GO-003
+    if (req.job && req.job->kind == "rust.crates") return runRustCrates(req, root);  // RUST-003
     if (req.job && cmake::native::IsImport(req.job->kind)) return runImport(req);
-    if (req.job && (req.job->kind == "googletest.report" || req.job->kind == "go.report")) return runReport(req);  // CXX-008, GO-002
+    if (req.job && (req.job->kind == "googletest.report" || req.job->kind == "go.report" || req.job->kind == "rust.report")) return runReport(req);  // CXX-008, GO-002, RUST-002
     if (req.job && req.job->kind == "oci.pull") return runOciPull(req);  // DOCKER-002
     if (req.job && req.job->kind == "oci.push") return runOciPush(req);  // DOCKER-003
     if (req.job && req.job->kind == "oci.build") return runOciBuild(req, root);  // DOCKER-001
@@ -2119,6 +2191,24 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         }
         gt = std::get<ident::GoToolchain>(g);
     }
+    // A rust.build, rust.test or rust.list job runs the configuration's
+    // rust toolchain for its target (RUST-001, RUST-002), and links with its
+    // C/C++ toolchain, if it names one.
+    const bool rustJob = rust::RunsCargo(job.kind);
+    const bool rustCxx = rustJob && req.config->CxxToolchain();
+    std::optional<ident::RustToolchain> rt;
+    std::string rustTarget;
+    if (rustJob) {
+        auto r = rustToolchain(*req.config);
+        if (auto* e = std::get_if<std::string>(&r)) {
+            res.error = *e;
+            return res;
+        }
+        rt = std::get<ident::RustToolchain>(r);
+        for (const auto& a : job.run) {
+            if (a.IsPlainString() && a.Plain().starts_with("--target=")) rustTarget = a.Plain().substr(9);
+        }
+    }
     // The toolchain: a task's (DSL-016), whose identity is its kind and the
     // fingerprints of the jobs that produce it, or the machine's.
     Toolchain t;
@@ -2138,7 +2228,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
             e.String(v->text);
         }
         t.identity = h.Final();
-    } else if (!goJob || cgo) {
+    } else if ((!goJob && !rustJob) || cgo || rustCxx) {
         auto tc = toolchain(*req.config, req.own_toolchain);
         if (auto* e = std::get_if<std::string>(&tc)) {
             // A toolchain no worker has names the job too (DIST-001).
@@ -2179,6 +2269,19 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
             inf.toolchain = gt->identity;
         }
     }
+    // A rust job's: its rust toolchain's identity for its target, and its
+    // C/C++ toolchain's, which links it (RUST-001 rule 7, IDENT-001).
+    if (rt) {
+        inf.toolchain = ident::RustTargetIdentity(rt->identity, rustTarget);
+        if (rustCxx) {
+            ident::Hasher h;
+            ident::Encoder e(h);
+            e.Field("rust-cxx-toolchains");
+            e.Bytes(inf.toolchain);
+            e.Bytes(t.identity);
+            inf.toolchain = h.Final();
+        }
+    }
     // A compile's inputs after its source are its candidate headers, which
     // count only by path (IDENT-002); their contents count through the
     // include record that matches. A cmake.edge job with a depfile counts
@@ -2188,7 +2291,9 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     // candidates are its candidate headers (IDENT-002).
     // So do a go.build job and a go.test job with parallel = false, whose
     // candidates are the files below the module (GO-001, GO-002).
-    const bool depfileJob = (job.kind == "job" || goJob) && !job.depfile.empty();
+    // So does a rust.test job that a rust.list job created, whose
+    // candidates are the other packages' files (RUST-002).
+    const bool depfileJob = (job.kind == "job" || goJob || rustJob) && !job.depfile.empty();
     const bool compile = job.kind == "cxx.compile" || depfileEdge || depfileJob;
     std::shared_ptr<const CandidateSet> edgeCandidates;
     if (depfileEdge) {
@@ -3066,6 +3171,31 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         fixed.push_back(sandbox::Mount{self.str(), false, golang::HelperPath});
         exes.push_back(self.str());
     }
+    // A rust job's toolchain is its sysroot and cargo, or a Nix toolchain's
+    // store paths (SANDBOX-001 rule 3); Jolt's Rust helper runs cargo in
+    // the job (RUST-001). The toolchain must have the target's standard
+    // library (RUST-001 rule 1).
+    if (rt) {
+        if (!ident::HasRustTarget(*rt, rustTarget)) {
+            res.error = std::format("{}: the rust toolchain \"{}\" ({}, version {}) has no standard library for the target {}", req.name,
+                                    req.config->RustToolchain() ? req.config->RustToolchain()->name : std::string("rust"), rt->rustc, rt->version,
+                                    rustTarget);
+            return res;
+        }
+        for (const auto& d : rt->dirs) mounts.insert(d);
+        for (const auto& p : rt->store_paths) mounts.insert(p);
+        for (const auto& exe : {rt->rustc, rt->cargo}) {
+            mounts.insert(exe);
+            exes.push_back(exe);
+        }
+        auto [self, serr] = os::Readlink("/proc/self/exe");
+        if (serr) {
+            res.error = std::format("{}: can't find the jolt executable, which runs cargo in the job: {}", req.name, errText(serr));
+            return res;
+        }
+        fixed.push_back(sandbox::Mount{self.str(), false, rust::HelperPath});
+        exes.push_back(self.str());
+    }
     for (const auto& p : job.system_programs) {
         mounts.insert(p);
         exes.push_back(p);
@@ -3176,6 +3306,10 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     // through PATH (CMAKE-001).
     for (const auto& p : job.system_programs) path += (path.empty() ? "" : ":") + parentPath(p);
     if (gt) path += (path.empty() ? "" : ":") + slash(gt->goroot, "bin");
+    if (rt) {
+        path += (path.empty() ? "" : ":") + slash(rt->sysroot, "bin");
+        path += ":" + parentPath(rt->cargo);
+    }
     // Jolt's pkg-config before every other program (PKGCONFIG-001).
     if (pkgconfigJob) path = slash(pkgconfig::JobDir, "bin") + (path.empty() ? "" : ":") + path;
     auto expand = [&](const dsl::Value& a, std::string& arg) -> bool {
@@ -3225,6 +3359,12 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
                     arg += gt->exe;  // GO-001
                 } else if (s.text == golang::HelperPlaceholder && gt) {
                     arg += golang::HelperPath;
+                } else if (s.text == rust::CargoPlaceholder && rt) {
+                    arg += rt->cargo;  // RUST-001
+                } else if (s.text == rust::RustcPlaceholder && rt) {
+                    arg += rt->rustc;
+                } else if (s.text == rust::HelperPlaceholder && rt) {
+                    arg += rust::HelperPath;
                 } else if (s.text.starts_with("host.") && hosts.contains(s.text.substr(5))) {
                     arg += hosts.at(s.text.substr(5)).exe;
                 } else if (s.text == "toolchain.scan_deps") {
@@ -3480,6 +3620,12 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
             std::optional<std::string> written;
             if (!job.outputs.empty() && isRegular(slash(slash(stage, "out"), job.outputs.front()))) written = readWhole(slash(slash(stage, "out"), job.outputs.front()));
             res.error = std::format("{}: {}", who, golang::Failure(job, r.exit_code, written));
+        }
+        // cargo test names the packages and tests that failed (RUST-002).
+        if (rustJob) {
+            std::optional<std::string> written;
+            if (!job.outputs.empty() && isRegular(slash(slash(stage, "out"), job.outputs.front()))) written = readWhole(slash(slash(stage, "out"), job.outputs.front()));
+            res.error = std::format("{}: {}", who, rust::Failure(job, r.exit_code, written));
         }
         if (cxx::googletest::IsPrimitive(job.kind)) {
             std::optional<std::string> written;

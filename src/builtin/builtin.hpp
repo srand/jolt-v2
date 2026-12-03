@@ -4,8 +4,9 @@
 // CMAKE-002), rule.meson with the host program meson (MESON-001,
 // MESON-002), rule.http.get and rule.http.post (DOWNLOAD-001), rule.patch
 // (PATCH-001),
-// rule.googletest.run (CXX-007, CXX-008), and rule.oci.pull and
-// rule.oci.push (DOCKER-002, DOCKER-003).
+// rule.googletest.run (CXX-007, CXX-008), rule.oci.pull and
+// rule.oci.push (DOCKER-002, DOCKER-003), and rule.rust.executable and
+// rule.rust.test (RUST-001, RUST-002).
 #pragma once
 
 #include <string>

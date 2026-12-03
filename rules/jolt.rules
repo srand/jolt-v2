@@ -39,6 +39,24 @@ host git {
 
 host git-lfs
 
+# rustc and cargo, which the tests of rule.rust.executable and rule.rust.test
+# build with (RUST-001, RUST-002), and the glibc gcc that links their
+# programs for x86_64-unknown-linux-gnu (its g++ is beside the program it
+# links to): nix-shell provides them
+# (shell.nix). They run programs of other store paths than their own (a
+# Nix cargo is a script), so the store is readable.
+host rustc {
+  dirs = ["/nix/store"]
+}
+
+host cargo {
+  dirs = ["/nix/store"]
+}
+
+host x86_64-unknown-linux-gnu-gcc {
+  dirs = ["/nix/store"]
+}
+
 # protoc, the protocol buffer compiler, from the machine (DSL-015): nix-shell
 # provides it (shell.nix).
 host protoc

@@ -1,0 +1,402 @@
+// Jolt's Rust helper (RUST-001, RUST-002): this executable started as
+// jolt-rust in a rust.build, rust.test or rust.list job's sandbox. It runs
+// the job's cargo with the environment its options give, and writes the
+// binary, the report or the listing that Jolt reads.
+//
+//   jolt-rust build|test|list [options] -- <cargo arguments>
+//
+// Options: --cargo=<cargo> --rustc=<rustc> --workspace=<dir>
+// --workspace-ws=<workspace path> --crates=<dir> --tmp=<dir> --target=<triple>
+// --linker=<cc> --cc= --cxx= --ar= --cflag=<flag>... --archive=<file>...
+// --shared=<file>... --lib=<name>... --generated=<dir> --bin=<name>
+// --out=<file> --report=<file> --depfile=<file> --listing=<file>
+#include "golang/primitives.hpp"
+#include "golang/report.hpp"
+#include "rust/primitives.hpp"
+#include "rust/report.hpp"
+
+#include "ident/run.hpp"
+
+#include <gopp/encoding/json.hpp>
+#include <gopp/fmt.hpp>
+#include <gopp/os.hpp>
+#include <gopp/path/filepath.hpp>
+
+#include <algorithm>
+#include <cctype>
+#include <format>
+#include <map>
+#include <set>
+
+#include <sys/wait.h>
+
+namespace jolt::rust {
+
+namespace filepath = gopp::filepath;
+namespace gos = gopp::os;
+
+namespace {
+
+struct Options {
+    std::string mode;
+    std::string cargo, rustc, workspace, workspace_ws, crates, tmp, target, linker;
+    std::string cc, cxx, ar, generated, bin, out, report, depfile, listing;
+    std::vector<std::string> cflags, archives, shared, libs, args;
+};
+
+std::string readText(const std::string& p) {
+    auto [data, err] = gos::ReadFile(p);
+    if (err) return {};
+    return std::string(reinterpret_cast<const char*>(data.data()), data.size());
+}
+
+bool writeText(const std::string& p, const std::string& text, gos::FileMode mode = 0666) {
+    (void)gos::MkdirAll(filepath::Dir(p), 0777);
+    return !gos::WriteFile(p, text, mode);
+}
+
+void print(const std::string& s) { (void)gos::Stdout.WriteString(s); }
+
+int exitCode(int status) {
+    if (status == -1) return 127;
+    if (WIFEXITED(status)) return WEXITSTATUS(status);
+    return 128 + (WIFSIGNALED(status) ? WTERMSIG(status) : 0);
+}
+
+// A TOML literal string.
+std::string tomlLiteral(const std::string& s) {
+    if (s.find('\'') == std::string::npos) return "'" + s + "'";
+    std::string out = "\"";
+    for (char c : s) {
+        if (c == '"' || c == '\\') out += '\\';
+        out += c;
+    }
+    return out + "\"";
+}
+
+// The JSON lines of cargo's --message-format=json.
+std::vector<gopp::json::Value> jsonLines(const std::string& text) {
+    std::vector<gopp::json::Value> out;
+    std::size_t k = 0;
+    while (k < text.size()) {
+        std::size_t nl = text.find('\n', k);
+        std::string_view l = std::string_view(text).substr(k, nl == std::string::npos ? std::string::npos : nl - k);
+        k = nl == std::string::npos ? text.size() : nl + 1;
+        if (!l.starts_with("{")) continue;
+        gopp::json::Value v;
+        if (!gopp::json::Unmarshal(l, &v) && v.IsObject()) out.push_back(std::move(v));
+    }
+    return out;
+}
+
+std::string str(const gopp::json::Value& v) { return v.IsString() ? v.AsString().str() : std::string(); }
+
+struct Package {
+    std::string id, name, manifest_dir;
+    std::vector<std::string> path_deps;  // the directories of its path dependencies
+    bool tests = false;
+    std::string lib;  // its library crate's name, "" if none
+};
+
+class Helper {
+public:
+    explicit Helper(Options o) : o_(std::move(o)) {}
+
+    int Run() {
+        for (const char* d : {"cargo-home", "target"}) (void)gos::MkdirAll(filepath::Join(o_.tmp, d), 0777);
+        // The crates of Cargo.lock as a source replacement for crates.io
+        // (RUST-003); the network stays off.
+        std::string config = "[net]\noffline = true\n";
+        if (!o_.crates.empty()) {
+            config += "\n[source.crates-io]\nreplace-with = \"jolt-crates\"\n\n[source.jolt-crates]\ndirectory = " + tomlLiteral(o_.crates) + "\n";
+        }
+        writeText(filepath::Join(o_.tmp, "cargo-home", "config.toml").str(), config);
+        if (o_.mode == "build") return build();
+        if (o_.mode == "test") return test();
+        if (o_.mode == "list") return list();
+        print(std::format("jolt-rust: unknown mode \"{}\"\n", o_.mode));
+        return 2;
+    }
+
+private:
+    Options o_;
+
+    std::vector<std::pair<std::string, std::string>> env() const {
+        // Paths of the stage don't reach the binary (RUST-001 rule 2).
+        std::vector<std::string> flags;
+        auto remap = [&](const std::string& from, const char* to) {
+            if (!from.empty()) flags.push_back(std::format("--remap-path-prefix={}={}", from, to));
+        };
+        remap(o_.workspace, "/jolt/workspace");
+        remap(o_.crates, "/jolt/crates");
+        remap(o_.tmp, "/jolt/tmp");
+        remap(o_.generated, "/jolt/generated");
+        // The dependencies' libraries (RUST-001 rule 5): their directories
+        // with -L, and the libraries as link arguments, which the linker
+        // gets after every crate's own native libraries, so that a library
+        // a build script compiled can use them. (rustc's -l would come
+        // before the build scripts' libraries, which cargo passes after
+        // RUSTFLAGS.)
+        for (const auto& a : o_.archives) {
+            flags.push_back("-L");
+            flags.push_back("native=" + filepath::Dir(a).str());
+        }
+        for (const auto& s : o_.shared) {
+            flags.push_back("-L");
+            flags.push_back("native=" + filepath::Dir(s).str());
+        }
+        for (const auto& a : o_.archives) flags.push_back("-Clink-arg=" + a);
+        for (const auto& s : o_.shared) flags.push_back("-Clink-arg=" + s);
+        for (const auto& l : o_.libs) flags.push_back("-Clink-arg=-l" + l);
+        std::string encoded;
+        for (std::size_t k = 0; k < flags.size(); ++k) encoded += (k ? "\x1f" : "") + flags[k];
+        std::vector<std::pair<std::string, std::string>> e = {
+            {"CARGO_HOME", filepath::Join(o_.tmp, "cargo-home").str()},
+            {"CARGO_TARGET_DIR", filepath::Join(o_.tmp, "target").str()},
+            {"CARGO_ENCODED_RUSTFLAGS", encoded},
+            {"CARGO_TERM_COLOR", "never"},
+            {"CARGO_INCREMENTAL", "0"},
+            {"RUSTC", o_.rustc},
+        };
+        if (!o_.linker.empty()) {
+            std::string var = "CARGO_TARGET_";
+            for (char c : o_.target) var += c == '-' || c == '.' ? '_' : static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+            e.emplace_back(var + "_LINKER", o_.linker);
+        }
+        if (!o_.generated.empty()) e.emplace_back("JOLT_GENERATED_DIR", o_.generated);  // PROTO-003
+        if (!o_.cc.empty()) {
+            std::string cflags;
+            for (const auto& f : o_.cflags) cflags += (cflags.empty() ? "" : " ") + f;
+            e.insert(e.end(), {{"CC", o_.cc}, {"CXX", o_.cxx}, {"AR", o_.ar}, {"CFLAGS", cflags}, {"CXXFLAGS", cflags}});
+        }
+        return e;
+    }
+
+    // cargo with args in the workspace directory: its exit code and output
+    // (stdout and stderr together). With stdout_file, its stdout goes there
+    // and the output is stderr's.
+    std::pair<int, std::string> cargo(std::vector<std::string> args, const std::string& stdout_file = {}) const {
+        args.insert(args.begin(), o_.cargo);
+        ident::OutputOptions opts;
+        opts.dir = o_.workspace;
+        opts.env = env();
+        opts.stdout_file = stdout_file;
+        int status = -1;
+        std::string failed;
+        opts.wait_status = &status;
+        opts.failed_output = &failed;
+        auto out = ident::Output(args, opts);
+        return {exitCode(status), out ? *out : failed};
+    }
+
+    // The cargo arguments with more before the first "--" of them, which
+    // passes the rest to the test binaries.
+    std::vector<std::string> with(const std::vector<std::string>& more) const {
+        std::vector<std::string> a = o_.args;
+        auto dashes = std::find(a.begin(), a.end(), "--");
+        a.insert(dashes, more.begin(), more.end());
+        return a;
+    }
+
+    // The workspace's packages, from cargo metadata --no-deps; an error says why.
+    std::variant<std::vector<Package>, std::string> metadata() const {
+        const std::string file = filepath::Join(o_.tmp, "metadata.json").str();
+        auto [code, output] = cargo({"metadata", "--format-version", "1", "--no-deps", "--offline", "--locked"}, file);
+        if (code != 0) return std::format("cargo metadata failed:\n{}", output);
+        gopp::json::Value v;
+        if (gopp::json::Unmarshal(std::string_view(readText(file)), &v) || !v.IsObject() || !v["packages"].IsArray()) {
+            return std::string("cargo metadata printed JSON that can't be read");
+        }
+        std::vector<Package> out;
+        for (const auto& p : v["packages"].AsArray()) {
+            Package pk;
+            pk.id = str(p["id"]);
+            pk.name = str(p["name"]);
+            pk.manifest_dir = filepath::Dir(str(p["manifest_path"])).str();
+            if (p["dependencies"].IsArray()) {
+                for (const auto& d : p["dependencies"].AsArray()) {
+                    if (d["path"].IsString()) pk.path_deps.push_back(filepath::Clean(str(d["path"])).str());
+                }
+            }
+            if (p["targets"].IsArray()) {
+                for (const auto& t : p["targets"].AsArray()) {
+                    if (t["test"].IsBool() && t["test"].AsBool()) pk.tests = true;
+                    if (t["doctest"].IsBool() && t["doctest"].AsBool()) pk.tests = true;
+                    if (t["kind"].IsArray()) {
+                        for (const auto& k : t["kind"].AsArray()) {
+                            std::string kind = str(k);
+                            if (kind == "lib" || kind == "rlib" || kind == "proc-macro") {
+                                pk.lib = str(t["name"]);
+                                std::replace(pk.lib.begin(), pk.lib.end(), '-', '_');
+                            }
+                        }
+                    }
+                }
+            }
+            out.push_back(std::move(pk));
+        }
+        return out;
+    }
+
+    int build() const {
+        const std::string json = filepath::Join(o_.tmp, "build.json").str();
+        auto [code, output] = cargo(with({"--message-format=json-render-diagnostics"}), json);
+        print(output);
+        if (code != 0) return code;
+        // The binary bin, where cargo reports it.
+        for (const auto& m : jsonLines(readText(json))) {
+            if (str(m["reason"]) != "compiler-artifact" || !m["executable"].IsString() || str(m["target"]["name"]) != o_.bin) continue;
+            bool isBin = false;
+            if (m["target"]["kind"].IsArray()) {
+                for (const auto& k : m["target"]["kind"].AsArray()) isBin |= str(k) == "bin";
+            }
+            if (!isBin) continue;
+            auto [data, err] = gos::ReadFile(str(m["executable"]));
+            if (err || !writeText(o_.out, std::string(reinterpret_cast<const char*>(data.data()), data.size()), 0777)) {
+                print(std::format("jolt-rust: can't copy the binary {} to {}\n", str(m["executable"]), o_.out));
+                return 1;
+            }
+            (void)gos::Chmod(o_.out, 0755);
+            return 0;
+        }
+        print(std::format("jolt-rust: cargo build built no binary \"{}\"\n", o_.bin));
+        return 1;
+    }
+
+    // The package of a run of cargo test that fails before any test runs.
+    std::string selection() const {
+        auto p = std::find(o_.args.begin(), o_.args.end(), "-p");
+        if (p != o_.args.end() && std::next(p) != o_.args.end()) return *std::next(p);
+        return filepath::Base(o_.workspace).str();
+    }
+
+    int writeReport(std::vector<golang::PackageResult> packages, int code, const std::string& output) const {
+        bool failedTest = std::any_of(packages.begin(), packages.end(), [](const golang::PackageResult& p) { return p.action == "fail"; });
+        if (code != 0 && !failedTest) {
+            // cargo test failed without a failed test, as when a package
+            // doesn't build: a failed case named after the package.
+            golang::PackageResult p;
+            p.name = selection();
+            p.action = "fail";
+            p.output = output;
+            packages.push_back(std::move(p));
+        }
+        if (!o_.report.empty()) writeText(o_.report, golang::JUnit(packages));
+        // Its candidates, the workspace's other files, aren't read: only
+        // their paths count (IDENT-002).
+        if (!o_.depfile.empty()) writeText(o_.depfile, golang::Depfile(filepath::Base(o_.depfile).str(), {}));
+        return code;
+    }
+
+    int test() const {
+        auto meta = metadata();
+        if (auto* e = std::get_if<std::string>(&meta)) {
+            print(*e + "\n");
+            return writeReport({}, 1, *e);
+        }
+        TestBinaries binaries;
+        std::map<std::string, std::string> names;  // package id -> name
+        for (const auto& p : std::get<std::vector<Package>>(meta)) {
+            names[p.id] = p.name;
+            if (!p.lib.empty()) binaries.libraries[p.lib] = p.name;
+        }
+        // The test binaries, built, and the packages they belong to.
+        const std::string json = filepath::Join(o_.tmp, "tests.json").str();
+        auto [built, buildOutput] = cargo(with({"--no-run", "--message-format=json-render-diagnostics"}), json);
+        if (built != 0) {
+            print(buildOutput);
+            return writeReport({}, built, buildOutput);
+        }
+        for (const auto& m : jsonLines(readText(json))) {
+            if (str(m["reason"]) != "compiler-artifact" || !m["executable"].IsString()) continue;
+            auto it = names.find(str(m["package_id"]));
+            if (it != names.end()) binaries.executables[filepath::Base(str(m["executable"])).str()] = it->second;
+        }
+        auto [code, output] = cargo(o_.args);
+        print(output);
+        return writeReport(ParseCargoTest(output, binaries), code, output);
+    }
+
+    int list() const {
+        auto meta = metadata();
+        if (auto* e = std::get_if<std::string>(&meta)) {
+            print(*e + "\n");
+            return 1;
+        }
+        const auto& packages = std::get<std::vector<Package>>(meta);
+        const std::string ws = filepath::Clean(o_.workspace).str();
+        auto wsPath = [&](const std::string& dir) {
+            std::string rel = filepath::Rel(ws, dir).first.str();
+            if (rel == ".") return o_.workspace_ws == "." ? std::string() : o_.workspace_ws;
+            return o_.workspace_ws == "." ? rel : o_.workspace_ws + "/" + rel;
+        };
+        std::map<std::string, const Package*> byDir;
+        for (const auto& p : packages) byDir[filepath::Clean(p.manifest_dir).str()] = &p;
+        const std::string only = std::find(o_.args.begin(), o_.args.end(), "-p") != o_.args.end() ? selection() : std::string();
+        std::vector<ListedPackage> listed;
+        for (const auto& p : packages) {
+            ListedPackage l;
+            l.name = p.name;
+            l.dir = wsPath(p.manifest_dir);
+            l.tests = p.tests && (only.empty() || only == p.name);
+            // The workspace packages it depends on, directly or not.
+            std::set<std::string> seen;
+            std::vector<const Package*> pending = {&p};
+            while (!pending.empty()) {
+                const Package* q = pending.back();
+                pending.pop_back();
+                for (const auto& d : q->path_deps) {
+                    auto it = byDir.find(d);
+                    if (it == byDir.end() || !seen.insert(d).second) continue;
+                    l.deps.push_back(wsPath(d));
+                    pending.push_back(it->second);
+                }
+            }
+            listed.push_back(std::move(l));
+        }
+        writeText(o_.listing, EncodeListing(listed));
+        return 0;
+    }
+};
+
+}  // namespace
+
+std::optional<int> ProgramMain(int argc, char** argv) {
+    if (argc < 2 || filepath::Base(argv[0]) != "jolt-rust") return std::nullopt;
+    Options o;
+    o.mode = argv[1];
+    bool rest = false;
+    for (int k = 2; k < argc; ++k) {
+        std::string a = argv[k];
+        if (rest) {
+            o.args.push_back(a);
+            continue;
+        }
+        if (a == "--") {
+            rest = true;
+            continue;
+        }
+        auto eq = a.find('=');
+        std::string key = a.substr(0, eq), value = eq == std::string::npos ? std::string() : a.substr(eq + 1);
+        std::map<std::string, std::string*> single = {
+            {"--cargo", &o.cargo},       {"--rustc", &o.rustc},     {"--workspace", &o.workspace}, {"--workspace-ws", &o.workspace_ws},
+            {"--crates", &o.crates},     {"--tmp", &o.tmp},         {"--target", &o.target},       {"--linker", &o.linker},
+            {"--cc", &o.cc},             {"--cxx", &o.cxx},         {"--ar", &o.ar},               {"--generated", &o.generated},
+            {"--bin", &o.bin},           {"--out", &o.out},         {"--report", &o.report},       {"--depfile", &o.depfile},
+            {"--listing", &o.listing},
+        };
+        std::map<std::string, std::vector<std::string>*> many = {
+            {"--cflag", &o.cflags}, {"--archive", &o.archives}, {"--shared", &o.shared}, {"--lib", &o.libs}};
+        if (auto s = single.find(key); s != single.end()) {
+            *s->second = value;
+        } else if (auto m = many.find(key); m != many.end()) {
+            m->second->push_back(value);
+        } else {
+            (void)gopp::fmt::Print(gos::Stderr, "jolt-rust: unknown option {}\n", a);
+            return 2;
+        }
+    }
+    return Helper(std::move(o)).Run();
+}
+
+}  // namespace jolt::rust

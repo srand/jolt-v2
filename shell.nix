@@ -4,7 +4,8 @@
 # rules/system.rules as static musl libraries (DSL-018), among them mimalloc,
 # which replaces musl's malloc in Jolt's programs (ADR-0016), cmake, ninja and
 # meson, which the tests of rule.cmake and rule.meson run (CMAKE-001,
-# MESON-001), and protoc, which generates C++ from the contracts' .proto
+# MESON-001), rustc, cargo and a glibc gcc for the tests of the Rust rules
+# (RUST-001), and protoc, which generates C++ from the contracts' .proto
 # files (rules/jolt.rules, ADR-0010).
 #
 #   nix-shell
@@ -82,12 +83,23 @@ let
     for c in gcc g++ cc c++; do ln -s ${pkgs.ccache}/bin/ccache $out/bin/$c; done
   '';
 
+  # rustc and cargo, which the tests of rule.rust.executable and
+  # rule.rust.test build with (RUST-001, RUST-002): the binary cache's rustc
+  # that runs on glibc and has the standard libraries of the targets
+  # x86_64-unknown-linux-gnu and x86_64-unknown-linux-musl. A Rust program
+  # links with its configuration's C/C++ toolchain: the shell's gcc for musl,
+  # and the glibc gcc for gnu, on PATH as x86_64-unknown-linux-gnu-gcc (its
+  # g++ is beside the gcc that name links to).
+  rustc = pkgs.pkgsCross.musl64.buildPackages.rustc;
+
   tools = pkgs.runCommand "jolt-host-tools" { } ''
     mkdir -p $out/bin
     for p in ${pkgs.cmake} ${pkgs.ninja} ${meson} ${pkgs.protobuf} ${pkgs.git} ${pkgs.git-lfs}; do
       ln -s $p/bin/* $out/bin/
     done
     ln -s ${pkgs.nix}/bin/nix-store $out/bin/
+    ln -s ${rustc}/bin/rustc ${pkgs.cargo}/bin/cargo $out/bin/
+    ln -s ${pkgs.gcc}/bin/gcc $out/bin/x86_64-unknown-linux-gnu-gcc
   '';
 in
 (musl.mkShell.override { stdenv = musl.gcc16Stdenv; }) {

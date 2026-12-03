@@ -61,8 +61,8 @@ std::variant<ConfigMap, Error> configs(const std::string& text, const Toolchains
 
 TEST(DSL023, TheBuiltinToolchains) {
     const auto& b = BuiltinToolchains();
-    ASSERT_EQ(b.size(), 4u);
-    for (const char* k : {"gcc", "clang", "msvc", "go"}) {
+    ASSERT_EQ(b.size(), 5u);
+    for (const char* k : {"gcc", "clang", "msvc", "go", "rust"}) {
         ASSERT_TRUE(b.contains(k)) << k;
         EXPECT_EQ(b.at(k).kind, k);
         EXPECT_TRUE(b.at(k).version.empty());
@@ -70,6 +70,36 @@ TEST(DSL023, TheBuiltinToolchains) {
     EXPECT_EQ(b.at("gcc").Language(), "C/C++");
     EXPECT_EQ(b.at("msvc").Language(), "C/C++");
     EXPECT_EQ(b.at("go").Language(), "go");
+    EXPECT_EQ(b.at("rust").Language(), "rust");  // RUST-001
+    EXPECT_TRUE(b.at("rust").target.empty());
+}
+
+// A rust toolchain may set target, a Rust target triple, which a toolchain
+// based on it inherits (DSL-023, RUST-001).
+TEST(DSL023, ARustToolchainSetsATargetItsBasesInherit) {
+    auto t = ok(resolve("toolchain rust-musl : rust { target = \"x86_64-unknown-linux-musl\" }\n"
+                        "toolchain rust-musl-199 : rust-musl { version = \"1.99\" }\n"));
+    EXPECT_EQ(t.at("rust-musl").kind, "rust");
+    EXPECT_EQ(t.at("rust-musl").target, "x86_64-unknown-linux-musl");
+    EXPECT_EQ(t.at("rust-musl-199").target, "x86_64-unknown-linux-musl");
+    EXPECT_EQ(t.at("rust-musl-199").version, "1.99");
+    EXPECT_EQ(t.at("rust-musl-199").Language(), "rust");
+}
+
+// A configuration names at most one rust toolchain, beside a C/C++ and a
+// go one (DSL-005).
+TEST(DSL023, AConfigurationNamesOneRustToolchainBesideTheOthers) {
+    Toolchains tc = ok(resolve("toolchain rust-musl : rust { target = \"x86_64-unknown-linux-musl\" }\n"));
+    auto c = configs("config linux-amd64 {\n  os        = \"linux\"\n  arch      = \"amd64\"\n  toolchain = [\"gcc\", \"go\", \"rust-musl\"]\n}\n", tc);
+    ASSERT_TRUE(std::holds_alternative<ConfigMap>(c)) << std::get<Error>(c).String();
+    const Config& cfg = std::get<ConfigMap>(c).at("linux-amd64");
+    ASSERT_TRUE(cfg.RustToolchain());
+    EXPECT_EQ(cfg.RustToolchain()->name, "rust-musl");
+    EXPECT_EQ(cfg.RustToolchain()->target, "x86_64-unknown-linux-musl");
+    EXPECT_EQ(cfg.CxxToolchain()->name, "gcc");
+    auto two = configs("config linux-amd64 {\n  os        = \"linux\"\n  arch      = \"amd64\"\n  toolchain = [\"rust\", \"rust-musl\"]\n}\n", tc);
+    ASSERT_TRUE(std::holds_alternative<Error>(two));
+    EXPECT_NE(std::get<Error>(two).String().find("names two rust toolchains, \"rust\" and \"rust-musl\""), std::string::npos) << std::get<Error>(two).String();
 }
 
 TEST(DSL023, DefinitionsAreParsedFormattedAndDumped) {
@@ -121,7 +151,7 @@ TEST(DSL023, S05_AnUnknownBaseIsAnErrorListingTheToolchains) {
     std::string e = err(resolve("toolchain gcc13 : gcc { version = \"13\" }\n\n# 3\ntoolchain x : gccc { version = \"13\" }\n"));
     EXPECT_NE(e.find("rules/toolchains.rules:4:15: "), std::string::npos) << e;
     EXPECT_NE(e.find("\"x\" is based on \"gccc\""), std::string::npos) << e;
-    EXPECT_NE(e.find("the toolchains are \"clang\", \"gcc\", \"gcc13\", \"go\", \"msvc\" or \"x\""), std::string::npos) << e;
+    EXPECT_NE(e.find("the toolchains are \"clang\", \"gcc\", \"gcc13\", \"go\", \"msvc\", \"rust\" or \"x\""), std::string::npos) << e;
 }
 
 TEST(DSL023, ACycleOfBasesIsAnErrorNamingIt) {
@@ -143,17 +173,27 @@ TEST(DSL023, ADuplicateOrBuiltinNameIsAnErrorNamingBothLocations) {
 
 TEST(DSL023, AnUnknownSettingIsAnError) {
     std::string e = err(resolve("toolchain x : gcc {\n  version = \"13\"\n  ar      = \"/usr/bin/ar\"\n}\n"));
-    EXPECT_NE(e.find("rules/toolchains.rules:3:3: the toolchain \"x\" sets \"ar\"; a toolchain definition sets version, cc, cxx, cl or task"),
+    EXPECT_NE(e.find("rules/toolchains.rules:3:3: the toolchain \"x\" sets \"ar\"; a toolchain definition sets version, cc, cxx, cl, task or target"),
               std::string::npos)
         << e;
     e = err(resolve("toolchain x : gcc {\n  job { run = [] }\n}\n"));
-    EXPECT_NE(e.find("a toolchain definition sets version, cc, cxx, cl or task"), std::string::npos) << e;
+    EXPECT_NE(e.find("a toolchain definition sets version, cc, cxx, cl, task or target"), std::string::npos) << e;
 }
 
 TEST(DSL023, ASettingThatDoesntApplyToTheKindIsAnError) {
     for (const char* s : {"task = sdk", "cc = \"/usr/bin/gcc\"", "cxx = \"/usr/bin/g++\"", "cl = \"cl.exe\""}) {
         std::string e = err(resolve(std::string("toolchain g : go { ") + s + " }\n"));
         EXPECT_NE(e.find("doesn't apply to a go toolchain; a go toolchain sets only version"), std::string::npos) << s << ": " << e;
+    }
+    // task, cc, cxx and cl for rust; target for any kind but rust (RUST-001).
+    for (const char* s : {"task = sdk", "cc = \"/usr/bin/gcc\"", "cxx = \"/usr/bin/g++\"", "cl = \"cl.exe\""}) {
+        std::string e = err(resolve(std::string("toolchain r : rust { ") + s + " }\n"));
+        EXPECT_NE(e.find("doesn't apply to a rust toolchain; a rust toolchain sets version or target"), std::string::npos) << s << ": " << e;
+    }
+    for (const char* base : {"gcc", "clang", "msvc", "go"}) {
+        std::string e = err(resolve(std::string("toolchain t : ") + base + " { target = \"x86_64-unknown-linux-musl\" }\n"));
+        EXPECT_NE(e.find(std::string("the toolchain \"t\" sets target, which doesn't apply to a ") + base + " toolchain"), std::string::npos)
+            << base << ": " << e;
     }
     std::string e = err(resolve("toolchain m : msvc { cxx = \"cl.exe\" }\n"));
     EXPECT_NE(e.find("the toolchain \"m\" sets cxx, which doesn't apply to a msvc toolchain"), std::string::npos) << e;

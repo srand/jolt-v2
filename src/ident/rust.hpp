@@ -1,0 +1,77 @@
+// Rust toolchains (IDENT-001, RUST-001): rustc and cargo found on PATH, or
+// through the build's Nix environment (DIST-005), rustc's version and host
+// triple as rustc -vV prints them, its sysroot, and the identity.
+#pragma once
+
+#include "ident/fingerprint.hpp"
+#include "ident/index.hpp"
+#include "ident/nix.hpp"
+
+#include <string>
+#include <variant>
+#include <vector>
+
+namespace jolt::ident {
+
+struct RustToolchain {
+    std::string rustc;    // rustc found, its links followed; <sysroot>/bin/rustc for rustup's proxy
+    std::string cargo;    // cargo found, its links followed; <sysroot>/bin/cargo for rustup's proxy
+    std::string sysroot;  // as rustc --print sysroot prints it
+    std::string version;  // rustc -vV's release: 1.99.1
+    std::string host;     // rustc -vV's host: x86_64-unknown-linux-gnu
+    // For a rustc in a Nix store path: the store closures of rustc and
+    // cargo, whose names are its identity; its files aren't hashed
+    // (IDENT-001 rule 12).
+    std::vector<std::string> store_paths;
+    // What a job may read of it (SANDBOX-001 rule 3): the sysroot, the
+    // directories outside it that its symbolic links lead to, and cargo's
+    // directory.
+    std::vector<std::string> dirs;
+    Digest identity{};  // without the target, which a job adds (RustTargetIdentity)
+};
+
+// What rustc -vV and rustc --print sysroot print, for exe (rustc, found),
+// run with this process's environment and env over it; an error says why
+// it can't be run or what it printed instead.
+struct RustInfo {
+    std::string version;
+    std::string host;
+    std::string sysroot;
+};
+std::variant<RustInfo, std::string> QueryRust(const std::string& exe, const EnvOverlay& env = {});
+
+// The parts of rustc -vV's output: release and host; nothing for either
+// that is missing.
+RustInfo ParseRustcVersion(const std::string& text);
+
+// The identity of a rust toolchain whose files aren't in the Nix store:
+// its kind rust, its version and host triple and the content hash of every
+// file under the sysroot (as for go, IDENT-001 rules 4 and 15), and the
+// content of cargo when it is outside the sysroot. dirs, if given, gets
+// the directories a job may read.
+std::variant<Digest, std::string> RustIdentity(const std::string& version, const std::string& host, const std::string& sysroot,
+                                               const std::string& cargo, WorkspaceIndex& index, std::vector<std::string>* dirs = nullptr);
+
+// The identity of a rust toolchain from the Nix store: its kind, version,
+// host triple and the sorted names of its store paths (IDENT-001 rule 12).
+Digest RustNixIdentity(const std::string& version, const std::string& host, const std::vector<std::string>& store_paths);
+
+// A toolchain's identity for the target a job builds for (RUST-001 rule 1).
+Digest RustTargetIdentity(const Digest& toolchain, const std::string& target);
+
+// The rust toolchain whose programs are rustc_exe and cargo_exe, as found
+// on PATH: rustc asked for its version, host and sysroot; rustc and cargo
+// with their links followed, or the sysroot's own for a link to rustup's
+// proxy; and its identity. cache_dir keeps a Nix
+// toolchain's store closure; nix_store_path is the PATH that finds
+// nix-store, and env is set over this process's environment when rustc
+// runs (a build's Nix environment, DIST-005).
+std::variant<RustToolchain, std::string> DiscoverRust(const std::string& rustc_exe, const std::string& cargo_exe, WorkspaceIndex& index,
+                                                      const std::string& cache_dir, const EnvOverlay& env = {},
+                                                      const std::string& nix_store_path = {});
+
+// Whether the toolchain has the standard library of target: the directory
+// <sysroot>/lib/rustlib/<target>/lib (RUST-001 rule 1).
+bool HasRustTarget(const RustToolchain& t, const std::string& target);
+
+}  // namespace jolt::ident

@@ -8,6 +8,8 @@
 #include "download/download.hpp"
 #include "golang/modules.hpp"
 #include "golang/primitives.hpp"
+#include "rust/crates.hpp"
+#include "rust/primitives.hpp"
 #include "download/git.hpp"
 #include "meson/meson.hpp"
 #include "patch/patch.hpp"
@@ -369,17 +371,17 @@ std::variant<Command, std::string> link(const FieldValues& f, const Context& ctx
 }  // namespace
 
 bool IsPrimitive(const std::string& kind) {
-    return kind == "cxx.compile" || kind == "cxx.scan" || kind == "cxx.archive" || kind == "cxx.link" || kind == "cmake" || kind == "http" || kind == "patch" || kind == "git" || golang::IsPrimitive(kind) || cmake::native::IsPrimitive(kind) ||
+    return kind == "cxx.compile" || kind == "cxx.scan" || kind == "cxx.archive" || kind == "cxx.link" || kind == "cmake" || kind == "http" || kind == "patch" || kind == "git" || golang::IsPrimitive(kind) || rust::IsPrimitive(kind) || cmake::native::IsPrimitive(kind) ||
            meson::IsPrimitive(kind) || googletest::IsPrimitive(kind) || oci::IsPrimitive(kind);
 }
 
 bool RunsNoCommand(const std::string& kind) {
-    return kind == "http" || kind == "patch" || kind == "git" || kind == "go.modules" || kind == "go.report" || cmake::native::IsImport(kind) ||
+    return kind == "http" || kind == "patch" || kind == "git" || kind == "go.modules" || kind == "go.report" || kind == "rust.crates" || kind == "rust.report" || cmake::native::IsImport(kind) ||
            kind == "googletest.report" || oci::IsPrimitive(kind);
 }
 
 bool CreatesJobs(const std::string& kind) {
-    return cmake::native::IsImport(kind) || kind == "cxx.scan" || kind == "googletest.list" || kind == "go.list";
+    return cmake::native::IsImport(kind) || kind == "cxx.scan" || kind == "googletest.list" || kind == "go.list" || kind == "rust.list";
 }
 
 const std::vector<FieldDecl>& Fields(const std::string& kind) {
@@ -389,6 +391,7 @@ const std::vector<FieldDecl>& Fields(const std::string& kind) {
     if (kind == "git") return git::Fields();  // DOWNLOAD-002
     if (kind == "go.modules") return golang::ModulesFields();  // GO-003
     if (golang::IsPrimitive(kind)) return golang::Fields(kind);  // GO-001, GO-002
+    if (rust::IsPrimitive(kind)) return rust::Fields(kind);      // RUST-001, RUST-002, RUST-003
     if (cmake::native::IsPrimitive(kind)) return cmake::native::Fields(kind);  // CMAKE-002
     if (meson::IsPrimitive(kind)) return meson::Fields(kind);                  // MESON-001, MESON-002
     if (googletest::IsPrimitive(kind)) return googletest::Fields(kind);        // CXX-007, CXX-008
@@ -474,6 +477,17 @@ std::variant<Command, std::string> Translate(const std::string& kind, const Fiel
         return c;
     }
     if (golang::IsPrimitive(kind)) return golang::Translate(kind, fields, ctx);  // GO-001, GO-002
+    if (kind == "rust.crates") {
+        // Executes no command: Jolt fetches the crates Cargo.lock locks
+        // (RUST-003). Its input is Cargo.lock.
+        auto j = rust::CheckCrates(fields, ctx.task_name);
+        if (auto* e = std::get_if<rust::FieldError>(&j)) return e->message;
+        Command c;
+        c.inputs.push_back(Value::Path(rust::CratesInput(std::get<rust::CratesJob>(j))));
+        c.outputs = rust::CratesOutputs();
+        return c;
+    }
+    if (rust::IsPrimitive(kind)) return rust::Translate(kind, fields, ctx);  // RUST-001, RUST-002
     if (kind == "cxx.scan") {
         if (auto e = modulesSupported(fields, ctx)) return *e;  // CXX-006
         return compile(fields, ctx, Mode::scan);

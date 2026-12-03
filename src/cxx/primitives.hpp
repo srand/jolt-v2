@@ -9,8 +9,11 @@
 // src/download/git.hpp, which runs no command of the recipe) and googletest.run,
 // googletest.list, googletest.suite and googletest.report (CXX-007, CXX-008,
 // src/cxx/googletest.hpp), and oci.pull and oci.push (DOCKER-002,
-// DOCKER-003, src/oci/oci.hpp, which run no command), and go.modules
-// (GO-003, src/golang/modules.hpp, which runs no command): their fields,
+// DOCKER-003, src/oci/oci.hpp, which run no command), go.modules
+// (GO-003, src/golang/modules.hpp, which runs no command), the Go rules'
+// primitives (GO-001, GO-002, src/golang/primitives.hpp), and the Rust
+// rules' (RUST-001, RUST-002, src/rust/primitives.hpp; rust.crates, which
+// runs no command, RUST-003, src/rust/crates.hpp): their fields,
 // and the
 // commands they run,
 // which own the differences between toolchains. A primitive job becomes an
@@ -36,8 +39,9 @@ bool IsPrimitive(const std::string& kind);
 // a sandbox or the configuration's toolchain: http (DOWNLOAD-001), patch
 // (PATCH-001), git (DOWNLOAD-002, which runs the machine's git but no command
 // of the recipe), cmake.import (CMAKE-002), meson.import (MESON-002), googletest.report
-// (CXX-008), oci.pull (DOCKER-002), oci.push (DOCKER-003) and go.modules
-// (GO-003).
+// (CXX-008), oci.pull (DOCKER-002), oci.push (DOCKER-003), go.modules
+// and go.report (GO-003, GO-002), and rust.crates and rust.report
+// (RUST-003, RUST-002).
 bool RunsNoCommand(const std::string& kind);
 
 // Whether a job of this primitive kind creates jobs when it runs, which the
@@ -47,7 +51,8 @@ bool RunsNoCommand(const std::string& kind);
 // cxx.scan, whose source's compile is created once the scans of its task
 // and the modules artifacts it sees are known (CXX-006), and
 // googletest.list, whose jobs are a googletest program's test suites
-// (CXX-008).
+// (CXX-008), and go.list and rust.list, whose jobs test one package each
+// (GO-002, RUST-002).
 bool CreatesJobs(const std::string& kind);
 
 // A field of a primitive, typed like a param.
@@ -99,6 +104,9 @@ struct Context {
     // The text of a workspace file, if it can be read: a Dockerfile
     // (DOCKER-001).
     std::function<std::optional<std::string>(const std::string& path)> read_file;
+    // The target its rust toolchain's definition sets, empty for the
+    // configuration's default (RUST-001).
+    std::string rust_target;
 };
 
 // The command of a primitive job: its run arguments, inputs and outputs.

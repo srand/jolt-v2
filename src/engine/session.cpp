@@ -25,6 +25,8 @@
 #include "download/download.hpp"
 #include "golang/modules.hpp"
 #include "golang/primitives.hpp"
+#include "rust/crates.hpp"
+#include "rust/primitives.hpp"
 #include "ident/hash.hpp"
 #include "sec/client.hpp"
 
@@ -612,6 +614,10 @@ public:
                 // And of its go toolchain's version (GO-001).
                 if (const dsl::Toolchain* g = it->second.GoToolchain(); g && !g->version.empty()) {
                     if (auto e = executor_->CheckGoToolchain(it->second)) return abandon(discovering, 2, *e);
+                }
+                // And of its rust toolchain's version (RUST-001).
+                if (const dsl::Toolchain* r = it->second.RustToolchain(); r && !r->version.empty()) {
+                    if (auto e = executor_->CheckRustToolchain(it->second)) return abandon(discovering, 2, *e);
                 }
                 const dsl::Toolchain* t = it->second.CxxToolchain();
                 if (!t || t->version.empty() || !t->task.empty()) continue;
@@ -2705,6 +2711,22 @@ private:
             if ((job.kind == "go.test" || job.kind == "go.list") && job.fields.contains("packages")) {
                 d.req.name = std::format("{} {} {}", name, job.kind, job.fields.at("packages").Plain());
             }
+            // A rust.crates job by its workspace directory, a rust.build job
+            // by its binary, a rust.test or rust.list job by its package, or
+            // the workspace directory (RUST-001, RUST-002, RUST-003).
+            if (job.kind == "rust.crates") {
+                auto checked = rust::CheckCrates(job.fields, def.name);
+                if (auto* j = std::get_if<rust::CratesJob>(&checked)) d.req.name = std::format("{} rust.crates {}", name, j->workspace.empty() ? std::string(".") : j->workspace);
+            }
+            if (job.kind == "rust.build" && !job.outputs.empty()) d.req.name = std::format("{} rust.build {}", name, job.outputs.front());
+            if ((job.kind == "rust.test" || job.kind == "rust.list") && job.fields.contains("workspace")) {
+                std::string what = job.fields.contains("package") ? job.fields.at("package").Plain() : std::string();
+                if (what.empty()) {
+                    const dsl::Value& w = job.fields.at("workspace");
+                    what = w.kind == dsl::Value::Kind::list && !w.items.empty() ? w.items.front().text : w.text;
+                }
+                d.req.name = std::format("{} {} {}", name, job.kind, what);
+            }
             // A git job by the repository it checks out, the last part of
             // its url's path (DOWNLOAD-002).
             if (job.kind == "git" && job.fields.contains("url")) {
@@ -2739,7 +2761,7 @@ private:
             d.req.config = &cfg;
             d.req.env = te.env;
             d.req.staged = staged;
-            if (job.kind == "cxx.link" || golang::UsesCgo(job)) d.req.syslibs = syslibs;  // DSL-018, GO-001
+            if (job.kind == "cxx.link" || golang::UsesCgo(job) || rust::UsesCc(job)) d.req.syslibs = syslibs;  // DSL-018, GO-001, RUST-001
             // The system libraries described by a pkg-config module: their
             // cflags for compiles (and scans), their libs for links, and
             // both for the jobs of rule.cmake and rule.meson, whose import

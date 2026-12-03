@@ -101,6 +101,9 @@ task jolt.verify {
     use host.python3
     use host.git
     use host.git-lfs
+    use host.rustc
+    use host.cargo
+    use host.x86_64-unknown-linux-gnu-gcc
     filter = filter
     brief  = true
   }

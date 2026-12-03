@@ -71,6 +71,12 @@ std::variant<std::vector<cmake::native::CreatedJob>, std::string> CreatedJobs(co
 // packages and failed tests its report names (GO-002).
 std::string Failure(const dsl::DeclaredJob& job, int exit_code, const std::optional<std::string>& report);
 
+// Why a test tool (go test, cargo test) that exited with exit_code failed,
+// from the JUnit report it wrote: "<tool> failed: " and each suite with its
+// failed test cases ("<suite> failed" for a suite whose own case failed),
+// as GO-002 and RUST-002 name them.
+std::string TestFailure(const std::string& tool, int exit_code, const std::optional<std::string>& report);
+
 // The helper's main, when this executable is started as jolt-go; nothing
 // otherwise.
 std::optional<int> ProgramMain(int argc, char** argv);

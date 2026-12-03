@@ -8,6 +8,8 @@
 #include "download/download.hpp"
 #include "golang/modules.hpp"
 #include "golang/primitives.hpp"
+#include "rust/crates.hpp"
+#include "rust/primitives.hpp"
 #include "download/git.hpp"
 #include "dsl/format.hpp"
 #include "patch/patch.hpp"
@@ -196,9 +198,9 @@ std::variant<RuleFile, Error> CollectRules(std::shared_ptr<const File> f) {
             for (const auto& st : s.body->stmts) {
                 bool assign = st.kind == Stmt::Kind::assign && st.op == "=" && st.target.size() == 1;
                 const std::string key = assign ? st.target[0] : std::string();
-                if (key != "version" && key != "cc" && key != "cxx" && key != "cl" && key != "task") {
+                if (key != "version" && key != "cc" && key != "cxx" && key != "cl" && key != "task" && key != "target") {
                     return Error{f->path, st.pos,
-                                 std::format("the toolchain \"{}\" sets {}; a toolchain definition sets version, cc, cxx, cl or task", d.name,
+                                 std::format("the toolchain \"{}\" sets {}; a toolchain definition sets version, cc, cxx, cl, task or target", d.name,
                                              assign ? "\"" + key + "\"" : std::string("something other than a setting"))};
                 }
                 if (d.settings.contains(key)) return Error{f->path, st.pos, std::format("the toolchain \"{}\" sets {} twice", d.name, key)};
@@ -2299,6 +2301,10 @@ private:
             auto checked = golang::CheckModules(fields, t_.name, paramOf);
             if (auto* e = std::get_if<golang::FieldError>(&checked)) failAt(e->field, e->message);
         }
+        if (kind == "rust.crates") {  // RUST-003
+            auto checked = rust::CheckCrates(fields, t_.name, paramOf);
+            if (auto* e = std::get_if<rust::FieldError>(&checked)) failAt(e->field, e->message);
+        }
         if (kind == "git") {  // DOWNLOAD-002
             auto checked = git::Check(fields, t_.name, paramOf);
             if (auto* e = std::get_if<git::FieldError>(&checked)) failAt(e->field, e->message);
@@ -2344,6 +2350,20 @@ private:
             }
         }
         if (auto e = golang::Check(kind, fields, paramOf)) failAt(e->field, e->message);  // GO-002
+        // The rust toolchain the Rust rules need, and the C/C++ one of cc
+        // (RUST-001, RUST-002).
+        if (rust::IsPrimitive(kind) && kind != "rust.report") {
+            if (!config_->RustToolchain()) {
+                fail(use_ ? t_.file : file, use_ ? use_->stmt->pos : s.pos,
+                     std::format("the task \"{}\" uses rule.{}, but the configuration \"{}\" names no rust toolchain; name one in its toolchain, as "
+                                 "toolchain = [\"gcc\", \"rust\"]",
+                                 t_.name, run.def.name, config_->name));
+            }
+            if (auto it = fields.find("cc"); it != fields.end() && it->second.b && !config_->CxxToolchain()) {
+                failAt("cc", std::format("the task \"{}\" sets {} for rule.{}, but the configuration \"{}\" names no C/C++ toolchain", t_.name,
+                                         paramOf("cc"), run.def.name, config_->name));
+            }
+        }
 
         cxx::Context ctx;
         if (auto tc = config_->attrs.find("toolchain"); tc != config_->attrs.end()) ctx.toolchain = tc->second.Plain();
@@ -2377,6 +2397,7 @@ private:
             return std::nullopt;
         };
         ctx.config_name = config_->name;
+        if (const Toolchain* r = config_->RustToolchain()) ctx.rust_target = r->target;  // RUST-001
         ctx.read_file = [this](const std::string& p) -> std::optional<std::string> { return readFile(inWorkspace(ctx_.workspace, p)); };
         // The direct dependency whose bin artifact's program a path is
         // (CXX-007): found among the artifacts of the task's direct

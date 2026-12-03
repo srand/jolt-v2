@@ -2093,7 +2093,10 @@ requirements:
   # on PATH and then with the version as a suffix (g++-13), as before;
   # the requested configurations' versioned toolchains are checked before
   # the build starts (exit 2). Go jobs (S01's second half) come with GO-001:
-  # a configuration may name go, and nothing builds with it yet.
+  # a configuration may name go, and nothing builds with it yet. The builtin
+  # rust toolchain and the setting target (rust only) come with RUST-001;
+  # the requested configurations' rust toolchains with a version are
+  # checked before the build starts too.
   - id: DSL-023
     implementation:
       - src/dsl/config.hpp
@@ -2405,3 +2408,123 @@ requirements:
         ref: tests/golang/modules_test.cpp#GO003
       - kind: integration
         ref: tests/acceptance/go_modules_test.cpp#GoModulesTest.GO003_S01_TheModulesOfGoModAreFetchedAndCheckedAgainstGoSum
+  # RUST-001: rule.rust.executable (src/builtin/rust.rules) over the
+  # primitive rust.build (src/rust/primitives.cpp Translate, which reads the
+  # workspace's Cargo.toml files at evaluation, src/rust/cargo.cpp, for its
+  # packages, input files and default binary), run in the job's sandbox by
+  # Jolt's Rust helper (src/rust/helper.cpp, this executable as jolt-rust):
+  # CARGO_HOME and CARGO_TARGET_DIR in its temp directory, the crates of
+  # RUST-003 as a source replacement for crates.io, --remap-path-prefix in
+  # CARGO_ENCODED_RUSTFLAGS, and the binary that cargo's JSON messages name
+  # copied to ${out}. The rust toolchain (src/ident/rust.cpp: rustc -vV,
+  # the sysroot's rustc and cargo, identity of the sysroot's files or of
+  # the Nix store paths of rustc and cargo, plus the target) is discovered
+  # by the executor like go's (rustToolchain). A program links with the
+  # configuration's C/C++ toolchain, when it names one, as
+  # CARGO_TARGET_<TARGET>_LINKER, whose identity the fingerprint then
+  # covers (open question in the report: the requirement doesn't say what
+  # links a Rust program with cc = false). Workers don't report rust
+  # toolchains yet (DIST-002), as they don't report go ones. The tests use
+  # the Nix shell's rustc (shell.nix: the binary cache's rustc for glibc
+  # with the standard libraries of the gnu and musl targets) and its glibc
+  # gcc for the gnu target; build scripts compile C with a crate named cc,
+  # served by the test registry, that reads CC, CFLAGS and AR as the cc
+  # crate does.
+  - id: RUST-001
+    implementation:
+      - src/builtin/rust.rules
+      - src/builtin/builtin.cpp
+      - src/rust/primitives.hpp
+      - src/rust/primitives.cpp
+      - src/rust/cargo.hpp
+      - src/rust/cargo.cpp
+      - src/rust/helper.cpp
+      - src/ident/rust.hpp
+      - src/ident/rust.cpp
+      - src/ident/tree.hpp
+      - src/ident/tree.cpp
+      - src/dsl/config.hpp
+      - src/dsl/config.cpp
+      - src/dsl/rules.cpp
+      - src/cxx/primitives.hpp
+      - src/cxx/primitives.cpp
+      - src/engine/execute.hpp
+      - src/engine/execute.cpp
+      - src/engine/session.cpp
+      - cmd/jolt/main.cpp
+    evidence:
+      - kind: acceptance
+        ref: tests/acceptance/rust_test.cpp#RustTest.RUST001
+      - kind: unit
+        ref: tests/rust/primitives_test.cpp#RUST001
+      - kind: unit
+        ref: tests/rust/cargo_test.cpp#RUST001
+      - kind: unit
+        ref: tests/ident/rust_test.cpp#RUST001
+      - kind: unit
+        ref: tests/ident/rust_test.cpp#RustIdentityTest.RUST001
+      - kind: unit
+        ref: tests/dsl/toolchain_test.cpp#DSL023.ARustToolchainSetsATargetItsBasesInherit
+      - kind: integration
+        ref: tests/acceptance/rust_test.cpp#RustTest.RUST001_S04_ABuildScriptCompilesCAgainstADependency
+  # RUST-002: rule.rust.test over rust.test, rust.list and rust.report.
+  # rust.test's helper runs cargo metadata (packages and library crates),
+  # cargo test --no-run with JSON messages (each test executable's package)
+  # and cargo test, and converts libtest's output into golang::JUnit's
+  # report (src/rust/report.cpp); a failure is named with
+  # golang::TestFailure, shared with go test. rust.list's listing (each
+  # package's directory, whether it has tests, the workspace packages it
+  # depends on) becomes one rust.test job per package with tests
+  # (rust::CreatedJobs): its package's and dependencies' files and every
+  # Cargo.toml are inputs, the other packages' files candidates with an
+  # empty depfile, so they count by path only (cargo needs them to load the
+  # workspace). rust.report is the executor's runReport, like go.report.
+  - id: RUST-002
+    implementation:
+      - src/builtin/rust.rules
+      - src/rust/primitives.hpp
+      - src/rust/primitives.cpp
+      - src/rust/helper.cpp
+      - src/rust/report.hpp
+      - src/rust/report.cpp
+      - src/golang/primitives.hpp
+      - src/golang/primitives.cpp
+      - src/cxx/primitives.cpp
+      - src/engine/execute.cpp
+      - src/engine/session.cpp
+    evidence:
+      - kind: acceptance
+        ref: tests/acceptance/rust_test.cpp#RustTest.RUST002
+      - kind: unit
+        ref: tests/rust/report_test.cpp#RUST002
+      - kind: unit
+        ref: tests/rust/primitives_test.cpp#RUST002
+      - kind: integration
+        ref: tests/acceptance/rust_test.cpp#RustTest.RUST002_S02_WithParallelOnAListingJobCreatesOneTestJobPerPackage
+  # RUST-003: the primitive rust.crates, which runs no command: the
+  # executor's runRustCrates over runLockfileFetch, which go.modules shares
+  # (GO-003), parses Cargo.lock (src/rust/cargo.cpp, a TOML subset), plans
+  # the crates of crates.io and fetches each with download::Fetch (SHA-256
+  # checked) and download::Unpack (src/rust/crates.cpp), writing
+  # .cargo-checksum.json. Path dependencies outside the workspace directory
+  # are found at evaluation, from Cargo.toml (src/rust/cargo.cpp
+  # ReadWorkspace), since Cargo.lock doesn't name their paths.
+  - id: RUST-003
+    implementation:
+      - src/builtin/rust.rules
+      - src/rust/crates.hpp
+      - src/rust/crates.cpp
+      - src/rust/cargo.hpp
+      - src/rust/cargo.cpp
+      - src/cxx/primitives.cpp
+      - src/dsl/rules.cpp
+      - src/engine/execute.hpp
+      - src/engine/execute.cpp
+      - src/engine/session.cpp
+    evidence:
+      - kind: acceptance
+        ref: tests/acceptance/rust_test.cpp#RustTest.RUST003
+      - kind: unit
+        ref: tests/rust/cargo_test.cpp#RUST003
+      - kind: integration
+        ref: tests/acceptance/rust_test.cpp#RustTest.RUST003_S01_TheCratesOfCargoLockAreFetchedAndChecked

@@ -44,6 +44,7 @@ nav:
       - Container images: guide/containers.md
       - googletest programs: guide/googletest.md
       - Go programs: guide/go.md
+      - Rust programs: guide/rust.md
       - Common recipes: guide/recipes.md
   - Caching and fingerprints: caching.md
   - The shared cache: shared-cache.md

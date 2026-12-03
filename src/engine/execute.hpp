@@ -16,6 +16,7 @@
 #include "download/git.hpp"
 #include "ident/fingerprint.hpp"
 #include "ident/go.hpp"
+#include "ident/rust.hpp"
 #include "ident/nix.hpp"
 #include "pkgconfig/pkgconfig.hpp"
 #include "sandbox/sandbox.hpp"
@@ -328,6 +329,12 @@ public:
         if (auto* e = std::get_if<std::string>(&t)) return *e;
         return std::nullopt;
     }
+    // The same for its rust toolchain (DSL-023, RUST-001).
+    std::optional<std::string> CheckRustToolchain(const dsl::Config& c) {
+        auto t = rustToolchain(c);
+        if (auto* e = std::get_if<std::string>(&t)) return *e;
+        return std::nullopt;
+    }
 
 private:
     struct Toolchain {
@@ -393,6 +400,22 @@ private:
     // A go.modules job, which fetches the modules go.sum lists without a
     // command (GO-003), with the request's paths relative to root.
     RunResult runGoModules(const RunRequest& req, const std::string& root);
+    // A rust.crates job, which fetches the crates Cargo.lock locks without
+    // a command (RUST-003), with the request's paths relative to root.
+    RunResult runRustCrates(const RunRequest& req, const std::string& root);
+    // What a job that fetches by a lock file (go.modules, rust.crates) does:
+    // the workspace files its fingerprint covers by their contents, what
+    // else it covers, the directory below ${out} it writes, and the fetch
+    // into that directory, with a temp directory (GO-003, RUST-003).
+    struct LockfileFetch {
+        std::vector<std::string> inputs;
+        std::vector<std::vector<std::string>> influences;
+        std::string dir;
+        std::function<std::optional<std::string>(const std::string& dir, const std::string& tmp)> fetch;
+    };
+    // Runs one: its fingerprint, its lookup, and the fetch outside any
+    // sandbox and without a command or CPUs (ENGINE-005).
+    RunResult runLockfileFetch(const RunRequest& req, const std::string& root, const LockfileFetch& f);
     // A cmake.import or meson.import job, which runs no command (CMAKE-002,
     // MESON-002).
     RunResult runImport(const RunRequest& req);
@@ -439,6 +462,11 @@ private:
     std::variant<ident::GoToolchain, std::string> goToolchain(const dsl::Config& c);
     gopp::sync::Mutex goMu_;
     std::map<std::string, std::variant<ident::GoToolchain, std::string>> goToolchains_;  // by configuration name
+    // The rust toolchain of a configuration, found on this machine's PATH
+    // and identified once per build (RUST-001).
+    std::variant<ident::RustToolchain, std::string> rustToolchain(const dsl::Config& c);
+    gopp::sync::Mutex rustMu_;
+    std::map<std::string, std::variant<ident::RustToolchain, std::string>> rustToolchains_;  // by configuration name
     // The installed toolchain of this machine that a configuration names,
     // with discoverMu_ held.
     std::variant<Toolchain, std::string> discoverToolchain(const dsl::Config& c);
