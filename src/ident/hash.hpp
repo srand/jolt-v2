@@ -4,7 +4,6 @@
 
 #include <array>
 #include <cstdint>
-#include <filesystem>
 #include <memory>
 #include <optional>
 #include <string>
@@ -36,7 +35,7 @@ private:
 Digest HashBytes(std::string_view bytes);
 
 // The BLAKE3 hash of a file's content, or nothing if it can't be read.
-std::optional<Digest> HashFile(const std::filesystem::path& p);
+std::optional<Digest> HashFile(const std::string& p);
 
 // Writes values into a hasher so that different sequences of values never
 // give the same bytes: each value is a type tag followed by its length and

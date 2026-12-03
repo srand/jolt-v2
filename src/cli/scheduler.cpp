@@ -76,9 +76,9 @@ int Scheduler(const SchedulerOptions& o, io::Writer& err) {
 
     dist::ServeSettings s;
     s.listen = c.listen;
-    s.cert = c.certificate->string();
-    s.key = c.key->string();
-    s.token_store = c.token_store.string();
+    s.cert = *c.certificate;
+    s.key = *c.key;
+    s.token_store = c.token_store;
     s.cluster = c.cluster;
     s.verbose = o.verbose;
     s.version = std::string(JoltVersion);
@@ -103,7 +103,7 @@ int Scheduler(const SchedulerOptions& o, io::Writer& err) {
     return code;
 }
 
-int SchedulerCheck(const std::optional<fs::path>& config, io::Writer& err) {
+int SchedulerCheck(const std::optional<std::string>& config, io::Writer& err) {
     fs::path file;
     auto loaded = load(config, file);
     if (auto* e = std::get_if<std::string>(&loaded)) {

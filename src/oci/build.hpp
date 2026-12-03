@@ -9,7 +9,6 @@
 #include "cxx/primitives.hpp"
 #include "oci/oci.hpp"
 
-#include <filesystem>
 #include <functional>
 #include <map>
 #include <optional>
@@ -126,11 +125,11 @@ std::variant<cxx::Command, std::string> TranslateBuild(const cxx::FieldValues& f
 
 // What a build reads besides the plan.
 struct BuildInput {
-    std::filesystem::path context;  // the context directory
-    std::map<std::string, std::filesystem::path> bases;  // image name -> its archive, for the images the plan uses
-    std::map<std::size_t, std::filesystem::path> stages;  // the results of the stages the job's stage reads
-    std::filesystem::path tmp;       // scratch space
-    std::filesystem::path out;       // where its outputs go
+    std::string context;  // the context directory
+    std::map<std::string, std::string> bases;  // image name -> its archive, for the images the plan uses
+    std::map<std::size_t, std::string> stages;  // the results of the stages the job's stage reads
+    std::string tmp;       // scratch space
+    std::string out;       // where its outputs go
     std::string task;
 };
 

@@ -40,7 +40,7 @@ bool onPath(const std::string& path_env, const std::string& name) {
 }  // namespace
 
 int Worker(const WorkerCliOptions& o, io::Writer& err) {
-    fs::path file = o.config ? *o.config : fs::path(dist::DefaultWorkerConfig);
+    fs::path file = o.config ? fs::path(*o.config) : fs::path(dist::DefaultWorkerConfig);
     auto loaded = dist::LoadWorkerConfig(file);
     if (auto* e = std::get_if<std::string>(&loaded)) {
         fmt::Println(err, "{}", *e);
@@ -99,14 +99,14 @@ int Worker(const WorkerCliOptions& o, io::Writer& err) {
         return 1;
     }
     if (!std::get<std::optional<std::string>>(token)) {
-        fmt::Println(err, "{}: token_file: {} holds no token", file.string(), c.token_file ? c.token_file->string() : std::string("JOLT_TOKEN"));
+        fmt::Println(err, "{}: token_file: {} holds no token", file.string(), c.token_file ? *c.token_file : std::string("JOLT_TOKEN"));
         return 1;
     }
     std::string ca;
     if (c.ca) {
         std::ifstream in(*c.ca, std::ios::binary);
         if (!in) {
-            fmt::Println(err, "{}: ca: can't read {}", file.string(), c.ca->string());
+            fmt::Println(err, "{}: ca: can't read {}", file.string(), *c.ca);
             return 1;
         }
         std::stringstream ss;
@@ -152,10 +152,10 @@ int Worker(const WorkerCliOptions& o, io::Writer& err) {
         auto id = dist::IdentifyToolchain(t, w.cache_dir);
         if (auto* e = std::get_if<std::string>(&id)) {
             if (c.toolchains) {
-                fmt::Println(err, "{}: toolchain {}: {}", file.string(), t.driver.string(), *e);
+                fmt::Println(err, "{}: toolchain {}: {}", file.string(), t.driver, *e);
                 return 1;
             }
-            fmt::Println(err, "skipping the toolchain {}: {}", t.driver.string(), *e);
+            fmt::Println(err, "skipping the toolchain {}: {}", t.driver, *e);
             continue;
         }
         w.toolchains.push_back(std::get<dist::WorkerToolchain>(id));

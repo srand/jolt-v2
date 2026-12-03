@@ -694,7 +694,7 @@ private:
     void walk(const std::string& rel, const std::vector<std::string>& segs, std::size_t k, std::vector<std::string>& out) {
         namespace fs = std::filesystem;
         if (k == segs.size()) return;
-        fs::path dir = rel.empty() ? ctx_.workspace : ctx_.workspace / rel;
+        fs::path dir = rel.empty() ? fs::path(ctx_.workspace) : fs::path(ctx_.workspace) / rel;
         std::error_code ec;
         fs::directory_iterator it(dir, ec), end;
         if (ec) return;

@@ -9,7 +9,6 @@
 #include "cxx/primitives.hpp"
 #include "download/download.hpp"
 
-#include <filesystem>
 #include <functional>
 #include <optional>
 #include <string>
@@ -104,17 +103,17 @@ struct Credentials {
 
 // The Docker config file of this machine: $DOCKER_CONFIG/config.json, else
 // ~/.docker/config.json.
-std::filesystem::path ConfigFile();
+std::string ConfigFile();
 
 // The credentials of registry in file; nothing without an entry or a file;
 // an error if the file can't be read or its entry can't be used. The error
 // never holds a secret.
-std::variant<std::optional<Credentials>, std::string> CredentialsFor(const std::string& registry, const std::filesystem::path& file);
+std::variant<std::optional<Credentials>, std::string> CredentialsFor(const std::string& registry, const std::string& file);
 
 // Fetches the image j names, checking every digest, and writes it to
 // archive as an OCI image archive holding the image of j.platform. Returns
 // the digest of the image manifest, or an error naming the image.
-std::variant<std::string, std::string> Pull(const PullJob& j, const std::filesystem::path& archive, const std::filesystem::path& tmp,
+std::variant<std::string, std::string> Pull(const PullJob& j, const std::string& archive, const std::string& tmp,
                                             const download::Options& o);
 
 // One reference an image was pushed to.
@@ -127,7 +126,7 @@ struct Pushed {
 // Uploads the image of the OCI archive under each reference (its tags if
 // refs is empty): the blobs the registry doesn't have yet, then the
 // manifest. Returns what was pushed, or an error naming the reference.
-std::variant<std::vector<Pushed>, std::string> Push(const std::filesystem::path& archive, const std::vector<Reference>& refs,
-                                                    const std::filesystem::path& tmp, const download::Options& o);
+std::variant<std::vector<Pushed>, std::string> Push(const std::string& archive, const std::vector<Reference>& refs,
+                                                    const std::string& tmp, const download::Options& o);
 
 }  // namespace jolt::oci

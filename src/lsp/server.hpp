@@ -8,7 +8,6 @@
 #include <gopp/encoding/json.hpp>
 #include <gopp/io.hpp>
 
-#include <filesystem>
 #include <map>
 #include <optional>
 #include <string>
@@ -32,7 +31,7 @@ private:
     std::map<std::string, std::string> documents_;  // uri -> text
     // The symbols of each workspace, by its root, from the latest
     // diagnostics of one of its files.
-    std::map<std::filesystem::path, engine::Symbols> symbols_;
+    std::map<std::string, engine::Symbols> symbols_;
     bool shutdown_ = false;
     bool exited_ = false;
 
@@ -44,7 +43,7 @@ private:
 };
 
 // The root of the workspace that contains the file of a file:// URI.
-std::optional<std::filesystem::path> WorkspaceRoot(const std::string& uri);
+std::optional<std::string> WorkspaceRoot(const std::string& uri);
 
 // The workspace path of a file: uri file:///.../ws/lib/jolt.build -> lib/jolt.build,
 // relative to the nearest directory with a jolt.workspace; the file's own

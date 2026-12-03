@@ -70,16 +70,16 @@ void writeSpec(const fs::path& file, const Spec& s, const std::string& prog) {
         put(o, k);
         put(o, v);
     }
-    put(o, s.cwd.string());
+    put(o, s.cwd);
     put(o, std::to_string(s.mounts.size()));
     for (const auto& m : s.mounts) {
-        put(o, m.path.string());
+        put(o, m.path);
         put(o, m.writable ? "1" : "0");
-        put(o, m.at.string());
+        put(o, m.at);
     }
-    put(o, s.tmp.string());
-    put(o, s.home.string());
-    put(o, s.scratch.string());
+    put(o, s.tmp);
+    put(o, s.home);
+    put(o, s.scratch);
     put(o, std::to_string(s.cpus.size()));
     for (int c : s.cpus) put(o, std::to_string(c));
     put(o, std::to_string(s.timeout ? s.timeout->count() : -1));
@@ -181,7 +181,7 @@ void bind(const fs::path& root, const fs::path& path, bool writable, const fs::p
 }
 
 void setUp(const Spec& s) {
-    fs::path root = s.scratch / "root";
+    fs::path root = fs::path(s.scratch) / "root";
     makeDirs(root);
     // A private mount tree, so nothing propagates to the host.
     check(::mount(nullptr, "/", nullptr, MS_REC | MS_PRIVATE, nullptr), "can't make the mounts private");
@@ -216,18 +216,19 @@ void setUp(const Spec& s) {
             m.path = target;
             continue;
         }
-        fs::path link = root / m.path.relative_path();
+        fs::path link = root / fs::path(m.path).relative_path();
         makeDirs(link.parent_path());
         if (!fs::exists(fs::symlink_status(link, ec))) {
-            check(::symlink(target.c_str(), link.c_str()), "can't create the link " + m.path.string() + " in the sandbox");
+            check(::symlink(target.c_str(), link.c_str()), "can't create the link " + m.path + " in the sandbox");
         }
         m.path = target;
     }
     // By where they appear in the sandbox.
-    auto shownAt = [](const Mount& m) -> const fs::path& { return m.at.empty() ? m.path : m.at; };
-    std::stable_sort(all.begin(), all.end(), [&](const Mount& a, const Mount& b) {
-        return std::distance(shownAt(a).begin(), shownAt(a).end()) < std::distance(shownAt(b).begin(), shownAt(b).end());
-    });
+    auto depth = [](const Mount& m) {
+        fs::path shown = m.at.empty() ? m.path : m.at;
+        return std::distance(shown.begin(), shown.end());
+    };
+    std::stable_sort(all.begin(), all.end(), [&](const Mount& a, const Mount& b) { return depth(a) < depth(b); });
     // A path that a directory mounted above it already shows, from the same
     // mount of the host and as writable or not, isn't mounted again: fewer
     // mounts, and none below a directory's mount, which a sandbox started
@@ -238,8 +239,8 @@ void setUp(const Spec& s) {
     // sandbox's own /dev, once it is there.
     std::vector<Mount> devices;
     auto inDev = [](const Mount& m) {
-        fs::path rel = m.path.lexically_normal().lexically_relative("/dev");
-        return m.at.empty() && m.path.is_absolute() && !rel.empty() && *rel.begin() != ".." && rel != ".";
+        fs::path rel = fs::path(m.path).lexically_normal().lexically_relative("/dev");
+        return m.at.empty() && fs::path(m.path).is_absolute() && !rel.empty() && *rel.begin() != ".." && rel != ".";
     };
     for (const auto& m : all) {
         if (inDev(m)) {
@@ -247,12 +248,12 @@ void setUp(const Spec& s) {
             continue;
         }
         if (!m.at.empty()) {
-            bind(root, m.path, m.writable, m.at);
+            bind(root, fs::path(m.path), m.writable, fs::path(m.at));
             continue;
         }
         auto id = mountId(m.path);
         bool shown = false;
-        for (fs::path p = m.path.parent_path(); id && !p.empty(); p = p.parent_path()) {
+        for (fs::path p = fs::path(m.path).parent_path(); id && !p.empty(); p = p.parent_path()) {
             if (auto it = mounted.find(p); it != mounted.end()) {
                 shown = it->second.first == *id && it->second.second == m.writable;
                 break;
@@ -260,8 +261,8 @@ void setUp(const Spec& s) {
             if (p == p.root_path()) break;
         }
         if (shown) continue;
-        bind(root, m.path, m.writable);
-        mounted[m.path.lexically_normal()] = {id.value_or(0), m.writable};
+        bind(root, fs::path(m.path), m.writable);
+        mounted[fs::path(m.path).lexically_normal()] = {id.value_or(0), m.writable};
     }
 
     // /proc of the new PID namespace, and a minimal /dev (SANDBOX-002).
@@ -283,21 +284,21 @@ void setUp(const Spec& s) {
     }
     makeDirs(root / "dev/shm");
     check(::mount("tmpfs", (root / "dev/shm").c_str(), "tmpfs", MS_NOSUID | MS_NODEV, nullptr), "can't mount /dev/shm");
-    for (const auto& m : devices) bind(root, m.path, m.writable);
+    for (const auto& m : devices) bind(root, fs::path(m.path), m.writable);
 
     // /etc/hosts holds only localhost (SANDBOX-002), unless the job has the
     // machine's network, which mounted the machine's (SANDBOX-004).
     if (!s.network) {
-        makeDirs(s.scratch / "etc");
-        std::ofstream(s.scratch / "etc/hosts") << "127.0.0.1 localhost\n::1 localhost\n";
+        makeDirs(fs::path(s.scratch) / "etc");
+        std::ofstream(fs::path(s.scratch) / "etc/hosts") << "127.0.0.1 localhost\n::1 localhost\n";
         makeDirs(root / "etc");
         std::ofstream(root / "etc/hosts").close();
-        check(::mount((s.scratch / "etc/hosts").c_str(), (root / "etc/hosts").c_str(), nullptr, MS_BIND, nullptr), "can't mount /etc/hosts");
+        check(::mount((fs::path(s.scratch) / "etc/hosts").c_str(), (root / "etc/hosts").c_str(), nullptr, MS_BIND, nullptr), "can't mount /etc/hosts");
     }
 
     // The working directory exists even if nothing in it is allowed: an
     // empty directory then (CXX-001).
-    makeDirs(root / s.cwd.relative_path());
+    makeDirs(root / fs::path(s.cwd).relative_path());
 
     // Into the new root, read-only.
     check(::chdir(root.c_str()), "can't enter the sandbox's root");
@@ -321,7 +322,7 @@ void setUp(const Spec& s) {
         ::close(sock);
     }
 
-    check(::chdir(s.cwd.c_str()), "can't enter the working directory " + s.cwd.string());
+    check(::chdir(s.cwd.c_str()), "can't enter the working directory " + s.cwd);
 }
 
 // Writes text to a file with system calls only, as a forked child may.
@@ -339,9 +340,9 @@ int init(const fs::path& specFile) {
     const Spec& s = rs.spec;
     // Setup errors go to a file in the scratch directory, opened before the
     // host's file system disappears.
-    int errFd = ::open((s.scratch / "setup-error").c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+    int errFd = ::open((fs::path(s.scratch) / "setup-error").c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
     // Where it says that the command passed its time limit (SANDBOX-003).
-    int timeoutFd = ::open((s.scratch / "timed-out").c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+    int timeoutFd = ::open((fs::path(s.scratch) / "timed-out").c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
     auto report = [&](const std::string& msg) {
         if (errFd >= 0) {
             ssize_t r = ::write(errFd, msg.data(), msg.size());
@@ -477,7 +478,7 @@ std::optional<std::string> findOnPath(const std::string& prog, const std::vector
 
 }  // namespace
 
-std::vector<fs::path> NetworkFiles() {
+std::vector<std::string> NetworkFiles() {
     std::vector<fs::path> out;
     std::set<fs::path> seen;
     auto add = [&](const fs::path& p) {
@@ -503,7 +504,7 @@ std::vector<fs::path> NetworkFiles() {
             add(target);
         }
     }
-    return out;
+    return {out.begin(), out.end()};
 }
 
 std::optional<int> InitMain(int argc, char** argv) {
@@ -649,7 +650,7 @@ std::optional<std::string> Diagnose(const ProbeResult& probe, const HostFacts& h
         return std::format("unprivileged user namespaces are disabled ({}); set kernel.unprivileged_userns_clone=1", what);
     }
     if (host.apparmor_restrict_unprivileged_userns && *host.apparmor_restrict_unprivileged_userns != 0) {
-        const std::string exe = host.exe.empty() ? std::string("the jolt executable") : host.exe.string();
+        const std::string exe = host.exe.empty() ? std::string("the jolt executable") : host.exe;
         return std::format(
             "unprivileged user namespaces are restricted by AppArmor and no AppArmor profile allows them for {0} ({1}); "
             "install Jolt's AppArmor profile, packaging/apparmor/jolt in Jolt's sources, with the path in it changed to {0}: "
@@ -714,7 +715,7 @@ Result Run(const Spec& spec) {
     }
     std::error_code ec;
     fs::create_directories(spec.scratch, ec);
-    fs::path specFile = spec.scratch / "spec";
+    fs::path specFile = fs::path(spec.scratch) / "spec";
     writeSpec(specFile, spec, *prog);
     fs::path self = fs::read_symlink("/proc/self/exe", ec);
     if (ec) {
@@ -767,14 +768,14 @@ Result Run(const Spec& spec) {
     res.exit_code = cmd->ProcessState->ExitCode();
     if (res.exit_code < 0) res.exit_code = 128 + static_cast<int>(cmd->ProcessState->Sys().Signal());
     if (res.exit_code == setupFailed) {
-        std::ifstream f(spec.scratch / "setup-error");
+        std::ifstream f(fs::path(spec.scratch) / "setup-error");
         std::stringstream ss;
         ss << f.rdbuf();
         if (!ss.str().empty()) res.error = "the sandbox couldn't be set up: " + ss.str();
     }
     // Stopped for its time limit (SANDBOX-003).
     {
-        std::ifstream f(spec.scratch / "timed-out");
+        std::ifstream f(fs::path(spec.scratch) / "timed-out");
         res.timed_out = f.get() == '1';
     }
     // A command that couldn't be executed says so on its output.

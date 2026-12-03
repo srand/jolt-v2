@@ -63,8 +63,8 @@ std::vector<ConfiguredToolchain> DetectToolchains(const std::string& path_env) {
     return out;
 }
 
-fs::path CxxDriver(const ConfiguredToolchain& t) {
-    std::string name = t.driver.filename().string();
+std::string CxxDriver(const ConfiguredToolchain& t) {
+    std::string name = fs::path(t.driver).filename().string();
     if (name.find("++") != std::string::npos) return t.driver;
     for (auto [from, to] : {std::pair{"clang", "clang++"}, std::pair{"gcc", "g++"}}) {
         if (auto at = name.find(from); at != std::string::npos) {
@@ -72,11 +72,11 @@ fs::path CxxDriver(const ConfiguredToolchain& t) {
             break;
         }
     }
-    return t.driver.parent_path() / name;
+    return fs::path(t.driver).parent_path() / name;
 }
 
-std::variant<WorkerToolchain, std::string> IdentifyToolchain(const ConfiguredToolchain& t, const fs::path& cache_dir) {
-    if (t.kind == "msvc") return std::format("{}: msvc toolchains aren't supported on this machine yet", t.driver.string());
+std::variant<WorkerToolchain, std::string> IdentifyToolchain(const ConfiguredToolchain& t, const std::string& cache_dir) {
+    if (t.kind == "msvc") return std::format("{}: msvc toolchains aren't supported on this machine yet", t.driver);
     auto spec = ident::DiscoverGnuToolchain(t.kind, CxxDriver(t));
     if (auto* e = std::get_if<std::string>(&spec)) return *e;
     WorkerToolchain w;

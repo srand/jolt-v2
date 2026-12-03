@@ -21,7 +21,6 @@
 #include "download/download.hpp"
 #include "ident/nix.hpp"
 
-#include <filesystem>
 #include <functional>
 #include <optional>
 #include <set>
@@ -41,7 +40,7 @@ struct NixExportOptions {
     // run with it.
     ident::EnvVars client;
     // Where NARs are dumped before they are uploaded; removed again.
-    std::filesystem::path tmp;
+    std::string tmp;
     // Of names, those that a substituter of the client's Nix configuration
     // offers; NixSubstitutersOf and OfferedBySubstituters if unset. Tests
     // give their own.

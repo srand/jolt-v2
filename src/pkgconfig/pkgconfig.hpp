@@ -9,7 +9,6 @@
 // machine's pkg-config or pkgconf is never run.
 #pragma once
 
-#include <filesystem>
 #include <map>
 #include <memory>
 #include <optional>
@@ -57,7 +56,7 @@ std::string QuoteFlag(const std::string& flag);
 // A parsed .pc file, its variables and fields expanded.
 struct Module {
     std::string name;  // the file's name without .pc
-    std::filesystem::path file;
+    std::string file;
     std::vector<std::pair<std::string, std::string>> variables;  // in order
     std::map<std::string, std::string> fields;                   // Name, Version, Requires, Cflags, Libs, ...
     std::string Field(const std::string& key) const;
@@ -69,12 +68,12 @@ struct Module {
 // the directory two levels above it, whatever the file says, and the value
 // of each later variable that starts with the prefix the file gave starts
 // with that directory instead (PKGCONFIG-001).
-std::variant<Module, std::string> Parse(const std::string& text, const std::string& name, const std::filesystem::path& file, bool relocate);
+std::variant<Module, std::string> Parse(const std::string& text, const std::string& name, const std::string& file, bool relocate);
 
 // A directory of .pc files, and whether the prefix of the files in it is
 // relocated (Parse).
 struct SearchDir {
-    std::filesystem::path dir;
+    std::string dir;
     bool relocate = false;
 };
 

@@ -385,7 +385,7 @@ protected:
         s.listen = listen.empty() ? jolt::testing::FreeAddr() : listen;
         s.cert = (base / "server" / "tls" / "cache.pem").string();
         s.key = (base / "server" / "tls" / "cache.key").string();
-        s.token_store = cache->Config().TokenStore().string();
+        s.token_store = cache->Config().TokenStore();
         s.cluster = cluster;
         s.version = "0.0.0-dev";
         schedulerLog = std::make_unique<gopp::bytes::Buffer>();

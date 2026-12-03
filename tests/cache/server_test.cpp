@@ -352,7 +352,7 @@ TEST_F(ServerTest, CACHE003_S04_StorageDirectoryTheServerCantWriteStopsIt) {
     c.storage = dir / "locked" / "cache";
     auto r = CacheServer::Start(c, [this](const std::string& l) { log.add(l); });
     ASSERT_TRUE(std::holds_alternative<std::string>(r));
-    EXPECT_NE(std::get<std::string>(r).find(c.storage.string()), std::string::npos) << std::get<std::string>(r);
+    EXPECT_NE(std::get<std::string>(r).find(c.storage), std::string::npos) << std::get<std::string>(r);
 }
 
 TEST_F(ServerTest, CACHE003_S05_PartialUploadLeftByACrashIsRemovedAtStartup) {

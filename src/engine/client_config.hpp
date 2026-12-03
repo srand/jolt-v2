@@ -10,7 +10,6 @@
 // and changes no fingerprint.
 #pragma once
 
-#include <filesystem>
 #include <optional>
 #include <string>
 #include <variant>
@@ -18,20 +17,20 @@
 namespace jolt::engine {
 
 struct ClientConfig {
-    std::optional<std::filesystem::path> ca;  // absolute; exists and holds a PEM certificate
+    std::optional<std::string> ca;  // absolute; exists and holds a PEM certificate
     std::optional<std::string> cache_url;      // https only
     std::optional<std::string> scheduler_url;  // https only
 };
 
 // $XDG_CONFIG_HOME/jolt/client.conf, by default ~/.config/jolt/client.conf
 // (%APPDATA%\jolt\client.conf on Windows): in the token file's directory.
-std::filesystem::path DefaultClientConfig();
+std::string DefaultClientConfig();
 
 // client.conf's settings; none if the file doesn't exist. Any statement but
 // ca, cache { url } and scheduler { url } at the top level is an error naming
 // the file, its line and the statement; so is a url that isn't https, and a
 // ca file that doesn't exist or holds no PEM certificate, which names the
 // file and the ca path.
-std::variant<ClientConfig, std::string> LoadClientConfig(const std::filesystem::path& file);
+std::variant<ClientConfig, std::string> LoadClientConfig(const std::string& file);
 
 }  // namespace jolt::engine

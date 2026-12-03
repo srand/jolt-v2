@@ -389,9 +389,9 @@ public:
     SessionResult Run() {
         started_at_ = opts_.started.value_or(std::chrono::steady_clock::now());
         SessionResult res;
-        auto found = FindWorkspace(opts_.cwd, opts_.cwd.string());
-        if (auto* e = std::get_if<std::string>(&found)) return early(2, *e);
-        root_ = std::get<fs::path>(found);
+        auto found = FindWorkspace(opts_.cwd, opts_.cwd);
+        if (auto* e = std::get_if<1>(&found)) return early(2, *e);
+        root_ = std::get<0>(found);
 
         std::vector<Request> requests;
         for (const auto& s : opts_.requests) {
@@ -1225,11 +1225,11 @@ private:
             auto r = LoadClientConfig(*opts_.client_config);
             if (auto* e = std::get_if<std::string>(&r)) return *e;
             cc = std::get<ClientConfig>(r);
-            conf = opts_.client_config->string();
+            conf = *opts_.client_config;
         }
         if (cc.scheduler_url) settings_.scheduler_url = cc.scheduler_url;
         if (cc.cache_url) settings_.cache_url = cc.cache_url;
-        if (cc.ca) settings_.ca = cc.ca->string();
+        if (cc.ca) settings_.ca = *cc.ca;
         const std::string ws = "jolt.workspace";
         if (settings_.scheduler_url) cluster_.push_back({"scheduler", *settings_.scheduler_url, cc.scheduler_url ? conf : ws});
         if (settings_.cache_url) cluster_.push_back({"cache", *settings_.cache_url, cc.cache_url ? conf : ws});
@@ -1350,7 +1350,7 @@ private:
             x.build = shared_->Build();
             x.may_write = shared_->MayWrite();
             x.client = opts_.environment ? *opts_.environment : ident::ProcessEnvironment();
-            x.tmp = cache_->Dir() / "tmp" / "nix-nars";
+            x.tmp = fs::path(cache_->Dir()) / "tmp" / "nix-nars";
             x.substituted = opts_.nix_substituted;
             x.http = opts_.http;
             x.warn = [this](const std::string& text) { emit(0, "warning: " + text + "\n"); };
@@ -1567,7 +1567,7 @@ private:
         }
         if (req.log_file) {
             std::error_code ec;
-            fs::create_directories(req.log_file->parent_path(), ec);
+            fs::create_directories(fs::path(*req.log_file).parent_path(), ec);
             std::ofstream(*req.log_file, std::ios::binary) << output;
         }
         auto line = [&](const char* state) {
@@ -2789,7 +2789,7 @@ private:
             Declared x;
             x.req = d.req;
             x.req.name = std::format("{} {} {}", d.instance, cj.job.kind, cj.label);
-            if (d.req.log_file) x.req.log_file = d.req.log_file->parent_path() / (encode(cj.job.kind + "-" + cj.label) + ".log");
+            if (d.req.log_file) x.req.log_file = fs::path(*d.req.log_file).parent_path() / (encode(cj.job.kind + "-" + cj.label) + ".log");
             withToolchainAndEnv(x, inst.task_toolchain, inst.seen_env);
             readsOutputsOf(x, cj.job);
             // The files of the tools it runs, as the creating job's, such as
@@ -2900,7 +2900,7 @@ private:
     // nothing, with why in error, if it can't be read.
     std::optional<std::string> readOutput(const ident::Digest& fp, const std::string& path, std::string& error) {
         static std::atomic<std::uint64_t> seq{0};
-        fs::path file = cache_->Dir() / "jobs" / std::format("{}-{:x}-{}.read", ident::Hex(fp).substr(0, 16), std::random_device{}(), seq++);
+        fs::path file = fs::path(cache_->Dir()) / "jobs" / std::format("{}-{:x}-{}.read", ident::Hex(fp).substr(0, 16), std::random_device{}(), seq++);
         std::error_code ec;
         fs::create_directories(file.parent_path(), ec);
         if (auto e = cache_->ExtractFile(ident::Hex(fp), path, file)) {
@@ -3031,7 +3031,7 @@ private:
             Declared x;
             x.req = d.req;
             x.req.name = std::format("{} {} {}", d.instance, cj.kind, cj.outputs.front());
-            if (d.req.log_file) x.req.log_file = d.req.log_file->parent_path() / (encode(cj.kind + "-" + cj.outputs.front()) + ".log");
+            if (d.req.log_file) x.req.log_file = fs::path(*d.req.log_file).parent_path() / (encode(cj.kind + "-" + cj.outputs.front()) + ".log");
             withToolchainAndEnv(x, inst.task_toolchain, inst.seen_env);
             readsOutputsOf(x, cj);
             x.instance = d.instance;
@@ -3976,7 +3976,7 @@ ListResult ListTasks(const SessionOptions& opts) {
 }
 
 bool BareJoltBuilds(const SessionOptions& opts) {
-    if (std::holds_alternative<std::string>(FindWorkspace(opts.cwd, opts.cwd.string()))) return false;
+    if (FindWorkspace(opts.cwd, opts.cwd).index() == 1) return false;
     ListResult r = ListTasks(opts);
     // With errors, the build reports them as jolt build does.
     if (r.exit_code != 0) return true;

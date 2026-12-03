@@ -6,7 +6,6 @@
 #include <gopp/io.hpp>
 #include <gopp/os.hpp>
 
-#include <filesystem>
 #include <functional>
 #include <optional>
 #include <string>
@@ -15,7 +14,7 @@ namespace jolt::cli {
 
 struct CacheServeOptions {
     // --config; /etc/jolt/cache.conf without it.
-    std::optional<std::filesystem::path> config;
+    std::optional<std::string> config;
     // Command-line options, which override the file's settings of the same
     // name: --listen, --storage, --certificate, --key, --token-store and
     // --size-limit.
@@ -38,6 +37,6 @@ int CacheServe(const CacheServeOptions& o, gopp::io::Writer& err);
 // configuration's certificate file, sending no token and no request.
 // Returns 0 if it does, and otherwise 1 with an error on err naming the
 // address and the reason.
-int CacheCheck(const std::optional<std::filesystem::path>& config, gopp::io::Writer& err);
+int CacheCheck(const std::optional<std::string>& config, gopp::io::Writer& err);
 
 }  // namespace jolt::cli

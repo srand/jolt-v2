@@ -22,9 +22,9 @@ namespace jolt::ident {
 
 namespace fs = std::filesystem;
 
-std::variant<FileId, std::string> IdentifyFile(const fs::path& root, const std::string& rel, WorkspaceIndex* index) {
+std::variant<FileId, std::string> IdentifyFile(const std::string& root, const std::string& rel, WorkspaceIndex* index) {
     std::error_code ec;
-    fs::path p = root / rel;
+    fs::path p = fs::path(root) / rel;
     fs::file_status st = fs::symlink_status(p, ec);
     if (ec || !fs::exists(st)) return std::format("{}: no such file", rel);
     FileId id;
@@ -143,11 +143,11 @@ std::variant<Digest, std::string> ToolchainIdentity(const ToolchainSpec& spec) {
     e.List(spec.programs.size());
     for (const auto& p : spec.programs) {
         auto d = HashFile(p);
-        if (!d) return std::format("{}: can't read the toolchain program", p.string());
-        e.String(p.filename().string());
+        if (!d) return std::format("{}: can't read the toolchain program", p);
+        e.String(fs::path(p).filename().string());
         e.Bytes(*d);
     }
-    std::vector<fs::path> dirs = spec.include_dirs;
+    std::vector<fs::path> dirs(spec.include_dirs.begin(), spec.include_dirs.end());
     if (spec.sysroot) dirs.push_back(*spec.sysroot);
     e.List(dirs.size());
     for (const auto& dir : dirs) {
@@ -160,8 +160,8 @@ std::variant<Digest, std::string> ToolchainIdentity(const ToolchainSpec& spec) {
     e.List(spec.runtime_files.size());
     for (const auto& p : spec.runtime_files) {
         auto d = HashFile(p);
-        if (!d) return std::format("{}: can't read the runtime file", p.string());
-        e.String(p.filename().string());
+        if (!d) return std::format("{}: can't read the runtime file", p);
+        e.String(fs::path(p).filename().string());
         e.Bytes(*d);
     }
     return h.Final();
@@ -181,7 +181,7 @@ std::string statSignature(const ToolchainSpec& spec) {
     };
     for (const auto& p : spec.programs) add(p);
     for (const auto& p : spec.runtime_files) add(p);
-    std::vector<fs::path> dirs = spec.include_dirs;
+    std::vector<fs::path> dirs(spec.include_dirs.begin(), spec.include_dirs.end());
     if (spec.sysroot) dirs.push_back(*spec.sysroot);
     for (const auto& d : dirs) {
         std::error_code ec;
@@ -202,9 +202,9 @@ std::string statSignature(const ToolchainSpec& spec) {
 
 }  // namespace
 
-std::variant<Digest, std::string> CachedToolchainIdentity(const ToolchainSpec& spec, const fs::path& dir) {
+std::variant<Digest, std::string> CachedToolchainIdentity(const ToolchainSpec& spec, const std::string& dir) {
     std::string sig = statSignature(spec);
-    fs::path file = dir / "toolchains" / Hex(HashBytes(sig));
+    fs::path file = fs::path(dir) / "toolchains" / Hex(HashBytes(sig));
     std::error_code ec;
     if (std::ifstream f(file); f) {
         std::string hex;
@@ -335,23 +335,23 @@ TrialLink trialLink(const fs::path& cxx, const fs::path& cc, const EnvOverlay* e
 
 }  // namespace
 
-std::optional<fs::path> FindLibraryFile(const ToolchainSpec& spec, const std::string& name) {
+std::optional<std::string> FindLibraryFile(const ToolchainSpec& spec, const std::string& name) {
     for (const auto& d : spec.library_dirs) {
         std::error_code ec;
-        fs::path p = d / name;
+        fs::path p = fs::path(d) / name;
         if (fs::is_regular_file(p, ec)) return p.lexically_normal();
     }
     return std::nullopt;
 }
 
-std::variant<ToolchainSpec, std::string> DiscoverGnuToolchain(const std::string& kind, const fs::path& driver, const EnvOverlay* env,
-                                                              const fs::path& cc_driver) {
+std::variant<ToolchainSpec, std::string> DiscoverGnuToolchain(const std::string& kind, const std::string& driver, const EnvOverlay* env,
+                                                              const std::string& cc_driver) {
     // The driver runs with env's variables, and programs are found on its
     // PATH, if it is given (CXX-005, DIST-005).
     OutputOptions with;
     if (env) with.env = *env;
     auto resolved = resolveProgram(driver, env);
-    if (!resolved) return std::format("{}: the compiler isn't found", driver.string());
+    if (!resolved) return std::format("{}: the compiler isn't found", driver);
     const fs::path cxx = *resolved;
     ToolchainSpec spec;
     spec.kind = kind;
@@ -372,8 +372,8 @@ std::variant<ToolchainSpec, std::string> DiscoverGnuToolchain(const std::string&
         }
     }
     // Or the C driver a toolchain definition names (DSL-023).
-    auto cc = resolveProgram(cc_driver.empty() ? cxx.parent_path() / name : cc_driver, env);
-    if (!cc && !cc_driver.empty()) return std::format("{}: the C compiler isn't found", cc_driver.string());
+    auto cc = resolveProgram(cc_driver.empty() ? cxx.parent_path() / name : fs::path(cc_driver), env);
+    if (!cc && !cc_driver.empty()) return std::format("{}: the C compiler isn't found", cc_driver);
     if (!cc) return std::format("{}: the C compiler {} isn't beside it", cxx.string(), name);
     spec.cc = *cc;
     addProgram(spec.cc);
@@ -401,7 +401,7 @@ std::variant<ToolchainSpec, std::string> DiscoverGnuToolchain(const std::string&
         std::size_t nl = dirs->find('\n', k);
         std::string line = dirs->substr(k, nl == std::string::npos ? std::string::npos : nl - k);
         k = nl == std::string::npos ? dirs->size() : nl + 1;
-        std::vector<fs::path>* to = nullptr;
+        std::vector<std::string>* to = nullptr;
         std::string rest;
         if (line.starts_with("programs: ")) to = &spec.program_dirs, rest = line.substr(10);
         if (line.starts_with("libraries: ")) to = &spec.library_dirs, rest = line.substr(11);
@@ -410,7 +410,7 @@ std::variant<ToolchainSpec, std::string> DiscoverGnuToolchain(const std::string&
         for (std::size_t a = 0; a <= rest.size();) {
             std::size_t c = rest.find(':', a);
             if (c == std::string::npos) c = rest.size();
-            if (c > a) to->push_back(fs::path(rest.substr(a, c - a)));
+            if (c > a) to->push_back(rest.substr(a, c - a));
             a = c + 1;
         }
     }
@@ -430,7 +430,7 @@ std::variant<ToolchainSpec, std::string> DiscoverGnuToolchain(const std::string&
         std::optional<fs::path> found;
         for (const auto& d : spec.program_dirs) {
             std::error_code ec;
-            fs::path p = d / prog;
+            fs::path p = fs::path(d) / prog;
             if (fs::is_regular_file(p, ec) && ::access(p.c_str(), X_OK) == 0) {
                 found = p.lexically_normal();
                 break;
@@ -498,9 +498,9 @@ std::string ProgramStamp() {
     return stamp;
 }
 
-bool WriteCacheFile(const fs::path& file, std::string_view content) {
+bool WriteCacheFile(const std::string& file, std::string_view content) {
     std::error_code ec;
-    fs::create_directories(file.parent_path(), ec);
+    fs::create_directories(fs::path(file).parent_path(), ec);
     static std::atomic<unsigned> serial{0};
     fs::path tmp = file;
     tmp += std::format(".tmp-{}-{}", ::getpid(), serial++);
@@ -554,17 +554,17 @@ std::string encodeSpec(const std::string& key, const ToolchainSpec& s) {
     put(specHeader, Hex(HashBytes(key)));  // the key itself may hold NULs
     put("kind", s.kind);
     put("version", s.version);
-    for (const auto& p : s.programs) put("program", p.string());
-    for (const auto& p : s.include_dirs) put("include", p.string());
-    if (s.sysroot) put("sysroot", s.sysroot->string());
-    for (const auto& p : s.runtime_files) put("runtime", p.string());
-    put("cc", s.cc.string());
-    put("cxx", s.cxx.string());
-    put("ar", s.ar.string());
-    for (const auto& p : s.program_dirs) put("program_dir", p.string());
-    for (const auto& p : s.library_dirs) put("library_dir", p.string());
+    for (const auto& p : s.programs) put("program", p);
+    for (const auto& p : s.include_dirs) put("include", p);
+    if (s.sysroot) put("sysroot", *s.sysroot);
+    for (const auto& p : s.runtime_files) put("runtime", p);
+    put("cc", s.cc);
+    put("cxx", s.cxx);
+    put("ar", s.ar);
+    for (const auto& p : s.program_dirs) put("program_dir", p);
+    for (const auto& p : s.library_dirs) put("library_dir", p);
     put("target", s.target);
-    put("scan_deps", s.scan_deps.string());
+    put("scan_deps", s.scan_deps);
     put("end", "");
     return out;
 }
@@ -610,7 +610,7 @@ bool StoreOnlyToolchainSpec(const ToolchainSpec& s) {
         std::error_code ec;
         return inStore(p) && fs::exists(p, ec);
     };
-    std::vector<const std::vector<fs::path>*> lists = {&s.programs, &s.include_dirs, &s.runtime_files};
+    std::vector<const std::vector<std::string>*> lists = {&s.programs, &s.include_dirs, &s.runtime_files};
     for (const auto* list : lists) {
         for (const auto& p : *list) {
             if (!ok(p)) return false;
@@ -631,13 +631,13 @@ bool StoreOnlyToolchainSpec(const ToolchainSpec& s) {
     return true;
 }
 
-std::optional<std::string> ToolchainSpecKey(const std::string& kind, const fs::path& cxx_driver, const EnvOverlay* env, const fs::path& cc_driver) {
+std::optional<std::string> ToolchainSpecKey(const std::string& kind, const std::string& cxx_driver, const EnvOverlay* env, const std::string& cc_driver) {
     std::string stamp = ProgramStamp();
     if (stamp.empty()) return std::nullopt;
     // A driver given by a path is used as given: it must be in the store.
     for (const auto& d : {cxx_driver, cc_driver}) {
         std::error_code ec;
-        if (d.has_parent_path() && !inStore(fs::absolute(d, ec))) return std::nullopt;
+        if (fs::path(d).has_parent_path() && !inStore(fs::absolute(d, ec))) return std::nullopt;
     }
     std::map<std::string, std::string> vars;  // the variables the drivers run with, of those that count
     for (char** e = environ; e && *e; ++e) {
@@ -646,7 +646,7 @@ std::optional<std::string> ToolchainSpecKey(const std::string& kind, const fs::p
         if (eq == std::string_view::npos || !driverVariable(kv.substr(0, eq))) continue;
         vars[std::string(kv.substr(0, eq))] = std::string(kv.substr(eq + 1));
     }
-    std::string key = std::format("{}\n{}\n{}\n{}\n", stamp, kind, cxx_driver.string(), cc_driver.string());
+    std::string key = std::format("{}\n{}\n{}\n{}\n", stamp, kind, cxx_driver, cc_driver);
     if (env) {
         for (const auto& [k, v] : *env) vars.erase(k);
         // As given, in order: the drivers run with exactly these.
@@ -677,9 +677,9 @@ std::optional<std::string> ToolchainSpecKey(const std::string& kind, const fs::p
     return key;
 }
 
-std::variant<ToolchainSpec, std::string> CachedToolchainSpec(const fs::path& dir, const std::string& key,
+std::variant<ToolchainSpec, std::string> CachedToolchainSpec(const std::string& dir, const std::string& key,
                                                              const std::function<std::variant<ToolchainSpec, std::string>()>& discover) {
-    fs::path file = dir / "toolchain-specs" / Hex(HashBytes(key));
+    fs::path file = fs::path(dir) / "toolchain-specs" / Hex(HashBytes(key));
     if (std::ifstream f(file, std::ios::binary); f) {
         std::string text((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
         if (auto s = decodeSpec(key, text); s && StoreOnlyToolchainSpec(*s)) return *s;
@@ -689,8 +689,8 @@ std::variant<ToolchainSpec, std::string> CachedToolchainSpec(const fs::path& dir
     return found;
 }
 
-std::variant<ToolchainSpec, std::string> CachedDiscoverGnuToolchain(const std::string& kind, const fs::path& cxx_driver, const EnvOverlay* env,
-                                                                    const fs::path& cc_driver, const fs::path& dir) {
+std::variant<ToolchainSpec, std::string> CachedDiscoverGnuToolchain(const std::string& kind, const std::string& cxx_driver, const EnvOverlay* env,
+                                                                    const std::string& cc_driver, const std::string& dir) {
     auto discover = [&] { return DiscoverGnuToolchain(kind, cxx_driver, env, cc_driver); };
     auto key = dir.empty() ? std::nullopt : ToolchainSpecKey(kind, cxx_driver, env, cc_driver);
     if (!key) return discover();

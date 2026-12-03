@@ -42,7 +42,7 @@ bool hashChar(char c) { return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z');
 
 }  // namespace
 
-bool InNixStore(const fs::path& p) { return p.lexically_normal().string().starts_with(storeDir); }
+bool InNixStore(const std::string& p) { return fs::path(p).lexically_normal().string().starts_with(storeDir); }
 
 std::vector<std::pair<std::string, std::string>> NixVariables(const std::vector<std::pair<std::string, std::string>>& env) {
     static const std::set<std::string> names = {"NIX_CFLAGS_COMPILE", "NIX_CFLAGS_LINK",       "NIX_LDFLAGS",
@@ -177,7 +177,7 @@ std::optional<std::string> EnvValue(const EnvVars& env, std::string_view name) {
     return std::nullopt;
 }
 
-std::optional<fs::path> FindOnPath(const std::string& name, const std::string& path) {
+std::optional<std::string> FindOnPath(const std::string& name, const std::string& path) {
     for (std::size_t k = 0; k <= path.size();) {
         std::size_t colon = path.find(':', k);
         if (colon == std::string::npos) colon = path.size();
@@ -194,7 +194,7 @@ bool NixEnvironment::Holds(std::string_view name) const {
     return it != closure.end() && it->name == name;
 }
 
-std::optional<StorePathFile> NixEnvironment::Identify(const fs::path& file) const {
+std::optional<StorePathFile> NixEnvironment::Identify(const std::string& file) const {
     std::error_code ec;
     fs::path real = fs::canonical(file, ec);
     if (ec) return std::nullopt;
@@ -353,13 +353,13 @@ std::optional<StoreClosure> parseClosure(std::string_view text, std::string_view
 
 }  // namespace
 
-std::variant<StoreClosure, std::string> CachedStoreClosure(const fs::path& cache_dir, const std::set<std::string>& roots, bool sizes,
+std::variant<StoreClosure, std::string> CachedStoreClosure(const std::string& cache_dir, const std::set<std::string>& roots, bool sizes,
                                                            const std::function<std::variant<StoreClosure, std::string>()>& query) {
     std::string stamp = ProgramStamp();
     if (cache_dir.empty() || roots.empty() || stamp.empty()) return query();
     std::string key = std::string(closureHeader) + stamp + "\n" + (sizes ? "sizes\n" : "paths\n");
     for (const auto& r : roots) key += r + "\n";
-    fs::path file = cache_dir / "nix-closures" / Hex(HashBytes(key));
+    fs::path file = fs::path(cache_dir) / "nix-closures" / Hex(HashBytes(key));
     if (std::ifstream f(file, std::ios::binary); f) {
         std::string text((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
         if (auto c = parseClosure(text, key, sizes)) return *c;
@@ -376,7 +376,7 @@ std::variant<StoreClosure, std::string> CachedStoreClosure(const fs::path& cache
 }
 
 std::variant<NixEnvironment, std::string> NixEnvironmentOf(EnvVars variables, const EnvVars& client, const std::string& os, const std::string& arch,
-                                                           const std::string& what, const fs::path& cache_dir) {
+                                                           const std::string& what, const std::string& cache_dir) {
     NixEnvironment n;
     n.variables = std::move(variables);
     std::sort(n.variables.begin(), n.variables.end());
@@ -389,7 +389,7 @@ std::variant<NixEnvironment, std::string> NixEnvironmentOf(EnvVars variables, co
     if (!exe) return std::format("{} needs nix-store, which wasn't found on PATH", what);
     // Once per process for the same variables: every build of a test
     // program, or of jolt lsp, has the same environment.
-    std::string key = os + "/" + arch + "\n" + exe->string() + "\n";
+    std::string key = os + "/" + arch + "\n" + *exe + "\n";
     for (const auto& [k, v] : n.variables) key += k + "=" + v + '\0';
     static std::mutex mu;
     static std::map<std::string, NixEnvironment> known;
@@ -403,14 +403,14 @@ std::variant<NixEnvironment, std::string> NixEnvironmentOf(EnvVars variables, co
     }
     roots = existingRoots(roots);
     auto got = CachedStoreClosure(cache_dir, roots, true, [&]() -> std::variant<StoreClosure, std::string> {
-        auto found = requisites(exe->string(), roots);
+        auto found = requisites(*exe, roots);
         if (auto* why = std::get_if<std::string>(&found)) return std::format("{} needs nix-store --query --requisites, which {}", what, *why);
         StoreClosure c;
         c.paths = std::move(std::get<std::vector<std::string>>(found));
         if (c.paths.empty()) return c;
         std::vector<std::string> query = {"--query", "--size"};
         query.insert(query.end(), c.paths.begin(), c.paths.end());
-        auto sizes = nixStore(exe->string(), query);
+        auto sizes = nixStore(*exe, query);
         if (!sizes.out) return std::format("{} needs nix-store --query --size, which {}", what, sizes.reason);
         auto ls = lines(*sizes.out);
         if (ls.size() != c.paths.size()) {
@@ -440,7 +440,7 @@ std::variant<NixEnvironment, std::string> NixEnvironmentOf(EnvVars variables, co
     return n;
 }
 
-fs::path NixShellDumpFile(const fs::path& cache_dir, const std::string& derivation) { return cache_dir / "nix-shells" / Hex(HashBytes(derivation)); }
+std::string NixShellDumpFile(const std::string& cache_dir, const std::string& derivation) { return fs::path(cache_dir) / "nix-shells" / Hex(HashBytes(derivation)); }
 
 namespace {
 
@@ -503,7 +503,7 @@ void writeDump(const fs::path& file, const std::string& derivation, const EnvVar
 
 std::variant<NixEnvironment, std::string> DiscoverNixEnvironment(const NixShell& shell) {
     std::string what = std::format("the Nix shell \"{}\" of jolt.workspace", shell.file);
-    fs::path file = (shell.root / shell.file).lexically_normal();
+    fs::path file = (fs::path(shell.root) / shell.file).lexically_normal();
     std::error_code ec;
     if (!fs::is_regular_file(file, ec)) return std::format("{} doesn't exist: there is no file {}", what, file.string());
     // The client's Nix programs, all of them before any runs.
@@ -531,11 +531,11 @@ std::variant<NixEnvironment, std::string> DiscoverNixEnvironment(const NixShell&
     return NixEnvironmentOf(std::move(*vars), shell.client, shell.os, shell.arch, what, shell.cache_dir);
 }
 
-std::variant<NixToolchain, std::string> DiscoverNixToolchain(const ToolchainSpec& spec, const fs::path& cache_dir) {
+std::variant<NixToolchain, std::string> DiscoverNixToolchain(const ToolchainSpec& spec, const std::string& cache_dir) {
     return DiscoverNixToolchain(spec, ProcessEnvironment(), cache_dir);
 }
 
-std::variant<NixToolchain, std::string> DiscoverNixToolchain(const ToolchainSpec& spec, const EnvVars& env, const fs::path& cache_dir) {
+std::variant<NixToolchain, std::string> DiscoverNixToolchain(const ToolchainSpec& spec, const EnvVars& env, const std::string& cache_dir) {
     NixToolchain nix;
     nix.vars = NixVariables(env);
     std::set<std::string> roots;
@@ -549,7 +549,7 @@ std::variant<NixToolchain, std::string> DiscoverNixToolchain(const ToolchainSpec
     auto paths = CachedStoreClosure(cache_dir, roots, false, [&]() -> std::variant<StoreClosure, std::string> {
         auto found = requisites("nix-store", roots);
         if (auto* why = std::get_if<std::string>(&found)) {
-            return std::format("the Nix toolchain {} needs nix-store --query --requisites for its store paths, which {}", spec.cxx.string(), *why);
+            return std::format("the Nix toolchain {} needs nix-store --query --requisites for its store paths, which {}", spec.cxx, *why);
         }
         return StoreClosure{std::move(std::get<std::vector<std::string>>(found)), {}};
     });
@@ -559,25 +559,25 @@ std::variant<NixToolchain, std::string> DiscoverNixToolchain(const ToolchainSpec
     return nix;
 }
 
-std::variant<std::vector<fs::path>, std::string> StoreClosureOf(const fs::path& file, const std::string& what, const fs::path& cache_dir,
+std::variant<std::vector<std::string>, std::string> StoreClosureOf(const std::string& file, const std::string& what, const std::string& cache_dir,
                                                                  const std::string& nix_store_path) {
     std::set<std::string> roots;
     if (auto s = storePathOf(file)) roots.insert(*s);
     roots = existingRoots(roots);
     std::string exe = "nix-store";
     if (!nix_store_path.empty()) {
-        if (auto found = FindOnPath("nix-store", nix_store_path)) exe = found->string();
+        if (auto found = FindOnPath("nix-store", nix_store_path)) exe = *found;
     }
     auto paths = CachedStoreClosure(cache_dir, roots, false, [&]() -> std::variant<StoreClosure, std::string> {
         auto found = requisites(exe, roots);
         if (auto* why = std::get_if<std::string>(&found)) {
-            return std::format("{} {} needs nix-store --query --requisites for its store paths, which {}", what, file.string(), *why);
+            return std::format("{} {} needs nix-store --query --requisites for its store paths, which {}", what, file, *why);
         }
         return StoreClosure{std::move(std::get<std::vector<std::string>>(found)), {}};
     });
     if (auto* e = std::get_if<std::string>(&paths)) return *e;
     const auto& got = std::get<StoreClosure>(paths).paths;
-    return std::vector<fs::path>(got.begin(), got.end());
+    return std::vector<std::string>(got.begin(), got.end());
 }
 
 Digest NixToolchainIdentity(const ToolchainSpec& spec, const NixToolchain& nix) {
@@ -587,7 +587,7 @@ Digest NixToolchainIdentity(const ToolchainSpec& spec, const NixToolchain& nix) 
     e.String(spec.kind);
     e.String(spec.version);
     e.List(nix.store_paths.size());
-    for (const auto& p : nix.store_paths) e.String(p.filename().string());
+    for (const auto& p : nix.store_paths) e.String(fs::path(p).filename().string());
     e.List(nix.vars.size());
     for (const auto& [k, v] : nix.vars) {
         e.String(k);
@@ -596,8 +596,8 @@ Digest NixToolchainIdentity(const ToolchainSpec& spec, const NixToolchain& nix) 
     return h.Final();
 }
 
-std::vector<fs::path> NixLibraryDirs(const NixToolchain& nix) {
-    std::vector<fs::path> out;
+std::vector<std::string> NixLibraryDirs(const NixToolchain& nix) {
+    std::vector<std::string> out;
     for (const auto& [k, v] : nix.vars) {
         if (k != "NIX_LDFLAGS") continue;
         std::size_t at = 0;
@@ -643,7 +643,7 @@ std::string NarHasher::Final() {
     return "sha256:" + NixBase32(std::string_view(reinterpret_cast<const char*>(sum.data()), sum.size()));
 }
 
-std::optional<std::pair<std::string, std::uint64_t>> NarHashOfFile(const fs::path& file) {
+std::optional<std::pair<std::string, std::uint64_t>> NarHashOfFile(const std::string& file) {
     std::ifstream in(file, std::ios::binary);
     if (!in) return std::nullopt;
     NarHasher h;

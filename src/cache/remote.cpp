@@ -125,11 +125,11 @@ bool SharedCache::record(const CallError& e, bool write) {
     return false;
 }
 
-fs::path SharedCache::scratch() {
+std::string SharedCache::scratch() {
     // Under the local cache's tmp, as <pid>-<random>, which opening the
     // local cache removes once the process is gone (CACHE-001).
     static thread_local std::mt19937_64 rng(std::random_device{}());
-    return options_.local->Dir() / "tmp" / std::format("{}-shared-{:016x}", ::getpid(), rng());
+    return fs::path(options_.local->Dir()) / "tmp" / std::format("{}-shared-{:016x}", ::getpid(), rng());
 }
 
 bool SharedCache::Fetch(const Digest& fingerprint) {

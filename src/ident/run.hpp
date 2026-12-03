@@ -3,7 +3,6 @@
 // popen needs /bin/sh, which a sandboxed job doesn't have (SANDBOX-001).
 #pragma once
 
-#include <filesystem>
 #include <optional>
 #include <string>
 #include <utility>
@@ -12,7 +11,7 @@
 namespace jolt::ident {
 
 struct OutputOptions {
-    std::filesystem::path dir;  // its working directory; this process's if empty
+    std::string dir;            // its working directory; this process's if empty
     std::vector<std::pair<std::string, std::string>> env;  // set in addition to this process's environment
     bool only_env = false;      // its environment is env alone, not this process's with env
     bool with_stderr = true;    // stderr goes to the output too; otherwise to /dev/null
@@ -25,8 +24,8 @@ struct OutputOptions {
     // If set: its stdin is this file, rather than /dev/null; and its stdout
     // goes to this file, created or truncated, rather than to the output,
     // which then holds only what it printed to stderr (with_stderr).
-    std::filesystem::path stdin_file;
-    std::filesystem::path stdout_file;
+    std::string stdin_file;
+    std::string stdout_file;
 };
 
 // The output of argv, with argv[0] found on PATH if it has no "/"; nothing
@@ -37,6 +36,6 @@ std::optional<std::string> Output(const std::vector<std::string>& argv, const Ou
 // The dynamic loader an ELF executable names, and the shared libraries it
 // loads, as the loader lists them (<loader> --list <exe>, which is what ldd
 // runs); nothing for a static executable or a file that isn't ELF.
-std::vector<std::filesystem::path> SharedLibraries(const std::filesystem::path& exe);
+std::vector<std::string> SharedLibraries(const std::string& exe);
 
 }  // namespace jolt::ident

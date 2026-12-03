@@ -243,17 +243,17 @@ std::string joinedNames(const std::vector<std::string>& names) {
 
 }  // namespace
 
-std::optional<std::filesystem::path> WorkspaceRoot(const std::string& uri) {
+std::optional<std::string> WorkspaceRoot(const std::string& uri) {
     fs::path p = pathOf(uri);
     auto ws = engine::FindWorkspace(p.parent_path(), p.parent_path().string());
-    if (auto* root = std::get_if<fs::path>(&ws)) return *root;
+    if (ws.index() == 0) return std::get<0>(ws);
     return std::nullopt;
 }
 
 std::string WorkspacePath(const std::string& uri) {
     fs::path p = pathOf(uri);
     auto ws = engine::FindWorkspace(p.parent_path(), p.parent_path().string());
-    if (auto* root = std::get_if<fs::path>(&ws)) return p.lexically_relative(*root).generic_string();
+    if (ws.index() == 0) return p.lexically_relative(std::get<0>(ws)).generic_string();
     return p.string();
 }
 
@@ -469,7 +469,7 @@ Value Server::definition(const std::string& uri, int line, int character) const 
         if (close != std::string::npos && col < close) {
             std::string s = text.substr(open + 1, close - open - 1);
             if (!s.empty() && s.find("${") == std::string::npos) {
-                fs::path p = (*root / WorkspacePath(uri)).parent_path() / s;
+                fs::path p = (fs::path(*root) / WorkspacePath(uri)).parent_path() / s;
                 std::error_code ec;
                 if (fs::is_regular_file(p, ec)) {
                     return Value(Value::object{{"uri", gopp::string(fileUri(p.lexically_normal()))}, {"range", range(1, 1, 1, 1)}});

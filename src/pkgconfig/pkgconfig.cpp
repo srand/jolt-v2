@@ -211,16 +211,16 @@ std::optional<std::string> Module::Variable(const std::string& n) const {
     for (const auto& [k, v] : variables) {
         if (k == n) return v;
     }
-    if (n == "pcfiledir") return file.parent_path().generic_string();
+    if (n == "pcfiledir") return fs::path(file).parent_path().generic_string();
     return std::nullopt;
 }
 
-std::variant<Module, std::string> Parse(const std::string& text, const std::string& name, const fs::path& file, bool relocate) {
+std::variant<Module, std::string> Parse(const std::string& text, const std::string& name, const std::string& file, bool relocate) {
     Module m;
     m.name = name;
     m.file = file;
-    const std::string where = file.string();
-    std::map<std::string, std::string> vars = {{"pcfiledir", file.parent_path().generic_string()}, {"pc_sysrootdir", "/"}};
+    const std::string where = file;
+    std::map<std::string, std::string> vars = {{"pcfiledir", fs::path(file).parent_path().generic_string()}, {"pc_sysrootdir", "/"}};
     std::optional<std::string> origPrefix;
     std::string newPrefix;
     // Expands ${name}, and $$ to $.
@@ -283,9 +283,9 @@ std::variant<Module, std::string> Parse(const std::string& text, const std::stri
             if (std::any_of(m.variables.begin(), m.variables.end(), [&](const auto& v) { return v.first == tag; })) {
                 return std::format("Duplicate definition of variable '{}' in '{}'", tag, where);
             }
-            if (relocate && tag == "prefix" && file.parent_path().filename() == "pkgconfig") {
+            if (relocate && tag == "prefix" && fs::path(file).parent_path().filename() == "pkgconfig") {
                 origPrefix = value;
-                newPrefix = file.parent_path().parent_path().parent_path().lexically_normal().generic_string();
+                newPrefix = fs::path(file).parent_path().parent_path().parent_path().lexically_normal().generic_string();
                 while (newPrefix.size() > 1 && newPrefix.ends_with("/")) newPrefix.pop_back();
                 vars[tag] = newPrefix;
                 m.variables.emplace_back(tag, newPrefix);
@@ -316,7 +316,7 @@ std::variant<const Module*, std::monostate, std::string> Resolver::Find(const st
     if (auto it = found_.find(name); it != found_.end()) return static_cast<const Module*>(it->second.get());
     if (name.empty() || name.find('/') != std::string::npos) return std::monostate{};
     for (const auto& d : dirs_) {
-        fs::path file = d.dir / (name + ".pc");
+        fs::path file = fs::path(d.dir) / (name + ".pc");
         std::error_code ec;
         if (!fs::is_regular_file(file, ec)) continue;
         auto text = readFile(file);
@@ -348,7 +348,7 @@ std::variant<Flags, std::string> Collect(Resolver& r, const std::vector<Constrai
         std::string reqs = m->Field("Requires");
         if (static_) reqs += ", " + m->Field("Requires.private");
         auto cs = ParseConstraints(reqs);
-        if (auto* e = std::get_if<std::string>(&cs)) return std::format("{}: {}", m->file.string(), *e);
+        if (auto* e = std::get_if<std::string>(&cs)) return std::format("{}: {}", m->file, *e);
         for (const auto& c : std::get<std::vector<Constraint>>(cs)) {
             auto f = r.Find(c.name);
             if (auto* e = std::get_if<std::string>(&f)) return *e;

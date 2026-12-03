@@ -137,7 +137,7 @@ private:
     // Uploads an artifact; why it failed, if it did.
     std::optional<std::string> upload(const std::string& job, const Digest& fingerprint);
     void warn(const std::string& text);
-    std::filesystem::path scratch();
+    std::string scratch();
     std::shared_ptr<void> activity(std::string what) { return options_.activity ? options_.activity(std::move(what)) : nullptr; }
 
     SharedCacheOptions options_;

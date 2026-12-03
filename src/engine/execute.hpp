@@ -22,7 +22,6 @@
 
 #include <gopp/sync.hpp>
 
-#include <filesystem>
 #include <functional>
 #include <map>
 #include <memory>
@@ -97,7 +96,7 @@ struct RunRequest {
     // reordering include records, and return the influences.
     bool inspect = false;
     // Where its complete stdout and stderr are logged, if anywhere (ENGINE-006).
-    std::optional<std::filesystem::path> log_file;
+    std::optional<std::string> log_file;
     std::string taint;  // jolt build --force, for a requested task instance's job (ENGINE-007)
     // With --remote, a job of a local task instance (DIST-006): fingerprinted
     // with the client's own toolchain, as in a local build, not with the
@@ -161,7 +160,7 @@ struct RunResult {
 
 // The prerequisites a make-style dependency file lists, such as gcc's -MD
 // output (IDENT-002).
-std::vector<std::string> DependencyFile(const std::filesystem::path& file);
+std::vector<std::string> DependencyFile(const std::string& file);
 
 // The prerequisites a dependency file in the Makefile format of gcc -MD
 // lists: "target: dep dep ...", with backslash line continuations and
@@ -203,7 +202,7 @@ public:
     // defines it (DSL-022; "" for the workspace root's) and its name.
     using HostLookup = std::function<std::optional<dsl::HostDef>(const std::string&, const std::string&)>;
 
-    Executor(std::filesystem::path root, cache::LocalCache& cache, CpuSlots& cpus, HostLookup hosts,
+    Executor(std::string root, cache::LocalCache& cache, CpuSlots& cpus, HostLookup hosts,
              std::function<void(const std::string&)> print, std::function<void(const std::string&)> debug = {})
         : root_(std::move(root)), cache_(cache), cpus_(cpus), hosts_(std::move(hosts)), print_(std::move(print)), debug_(std::move(debug)),
           index_(root_, ident::IndexFileOf(cache.Dir(), root_)) {
@@ -334,25 +333,25 @@ private:
     struct Toolchain {
         ident::ToolchainSpec spec;
         ident::Digest identity{};
-        std::vector<std::filesystem::path> bin_dirs;
+        std::vector<std::string> bin_dirs;
         std::optional<ident::NixToolchain> nix;  // a toolchain from a Nix shell (CXX-005)
     };
     struct Host {
-        std::filesystem::path exe;
+        std::string exe;
         ident::Digest hash{};
         // Inside the build's Nix environment: identified by store path
         // instead of hash (DSL-015, DIST-005).
         std::optional<ident::StorePathFile> store;
-        std::vector<std::filesystem::path> dirs;
+        std::vector<std::string> dirs;
         // For a program run through the interpreter its #! line names, as
         // the builtin meson (MESON-001): what its jobs may read and run, with
         // their hashes (env, if the line runs the interpreter through it,
         // then the interpreter), and the interpreter commands name.
-        std::vector<std::pair<std::filesystem::path, std::variant<ident::Digest, ident::StorePathFile>>> interpreters;
-        std::optional<std::filesystem::path> interpreter;
+        std::vector<std::pair<std::string, std::variant<ident::Digest, ident::StorePathFile>>> interpreters;
+        std::optional<std::string> interpreter;
     };
 
-    std::filesystem::path root_;
+    std::string root_;
     cache::LocalCache& cache_;
     CpuSlots& cpus_;
     std::unique_ptr<BuildCpus> build_cpus_;  // jolt build -j (ENGINE-005)
@@ -375,25 +374,25 @@ private:
     bool nixVariables_ = false;  // resolve through its variables (a worker)
     // A program on the PATH of the build's Nix environment, or of this
     // process without one, as found (DSL-015, DIST-005).
-    std::optional<std::filesystem::path> findProgram(const std::string& name) const;
+    std::optional<std::string> findProgram(const std::string& name) const;
     // The identity of a file the job uses: inside the build's Nix
     // environment by store path, otherwise by content; nothing if it can't
     // be read.
-    std::optional<std::variant<ident::Digest, ident::StorePathFile>> identify(const std::filesystem::path& file);
+    std::optional<std::variant<ident::Digest, ident::StorePathFile>> identify(const std::string& file);
     // Run, with the request's paths relative to root.
-    RunResult run(const RunRequest& req, const std::filesystem::path& root);
+    RunResult run(const RunRequest& req, const std::string& root);
     // An http job, which runs no command (DOWNLOAD-001).
     RunResult runHttp(const RunRequest& req);
     // A patch job, which copies a directory and applies patch files to the
     // copy without a command (PATCH-001), with the request's paths relative
     // to root.
-    RunResult runPatch(const RunRequest& req, const std::filesystem::path& root);
+    RunResult runPatch(const RunRequest& req, const std::string& root);
     // A git job, which runs the machine's git but no command of the recipe
     // (DOWNLOAD-002).
     RunResult runGit(const RunRequest& req);
     // A go.modules job, which fetches the modules go.sum lists without a
     // command (GO-003), with the request's paths relative to root.
-    RunResult runGoModules(const RunRequest& req, const std::filesystem::path& root);
+    RunResult runGoModules(const RunRequest& req, const std::string& root);
     // A cmake.import or meson.import job, which runs no command (CMAKE-002,
     // MESON-002).
     RunResult runImport(const RunRequest& req);
@@ -407,18 +406,18 @@ private:
     RunResult runOciPush(const RunRequest& req);
     // An oci.build job, which assembles an image without a command
     // (DOCKER-001), with the request's paths relative to root.
-    RunResult runOciBuild(const RunRequest& req, const std::filesystem::path& root);
+    RunResult runOciBuild(const RunRequest& req, const std::string& root);
     // The candidate headers of a cmake.edge job with a depfile (CMAKE-002,
     // IDENT-002): the files of srcdir and of the configure job's artifact,
     // by their keys in include records, once per srcdir and configure job.
     struct CandidateSet {
         std::string summary;  // what the base fingerprint covers: their paths
         // A key's content: from an artifact's manifest, or a workspace file's.
-        std::map<std::string, std::variant<ident::Digest, std::filesystem::path>> files;
+        std::map<std::string, std::variant<ident::Digest, std::string>> files;
     };
     std::map<std::string, std::shared_ptr<const CandidateSet>> candidateSets_;
     // The set; nothing if an artifact it lists isn't in the local cache; or an error.
-    std::variant<std::shared_ptr<const CandidateSet>, std::monostate, std::string> candidateSet(const RunRequest& req, const std::filesystem::path& root,
+    std::variant<std::shared_ptr<const CandidateSet>, std::monostate, std::string> candidateSet(const RunRequest& req, const std::string& root,
                                                                                                const dsl::Value& srcdir,
                                                                                                const dsl::Value& configured);
     void debug(const std::string& line) const {
@@ -430,7 +429,7 @@ private:
     std::map<std::string, std::variant<Toolchain, std::string>> toolchains_;  // by configuration name
     // With --remote, this machine's own, for local jobs (DIST-006).
     std::map<std::string, std::variant<Toolchain, std::string>> ownToolchains_;
-    std::map<std::string, std::vector<std::filesystem::path>> libs_;          // shared libraries of an executable
+    std::map<std::string, std::vector<std::string>> libs_;          // shared libraries of an executable
 
     // The toolchain of a configuration; with own, this machine's even with
     // --remote (DIST-006).
@@ -444,23 +443,23 @@ private:
     // with discoverMu_ held.
     std::variant<Toolchain, std::string> discoverToolchain(const dsl::Config& c);
     std::variant<Host, std::string> host(const std::string& workspace, const std::string& name, const dsl::Config& c);
-    std::vector<std::filesystem::path> sharedLibraries(const std::filesystem::path& exe);
-    std::map<std::string, std::optional<std::filesystem::path>> syslibFiles_;  // by driver and name
-    std::optional<std::filesystem::path> syslibFile(const Toolchain& t, const std::string& name);
+    std::vector<std::string> sharedLibraries(const std::string& exe);
+    std::map<std::string, std::optional<std::string>> syslibFiles_;  // by driver and name
+    std::optional<std::string> syslibFile(const Toolchain& t, const std::string& name);
     // A system library's pkg-config module, resolved on this machine by
     // Jolt's pkg-config, once per build (PKGCONFIG-002): what it gives, and
     // the include and library directories its flags name.
     struct SyslibModule {
         pkgconfig::Resolved resolved;
-        std::vector<std::filesystem::path> include_dirs;  // of -I in its cflags
-        std::vector<std::filesystem::path> lib_dirs;      // of -L in its libs
+        std::vector<std::string> include_dirs;  // of -I in its cflags
+        std::vector<std::string> lib_dirs;      // of -L in its libs
     };
     std::map<std::string, std::variant<std::shared_ptr<const SyslibModule>, std::string>> syslibModules_;  // by driver and module
     std::variant<std::shared_ptr<const SyslibModule>, std::string> syslibModule(const Toolchain& t, const std::string& module);
     // The identity of an include directory's files, by their paths in it
     // and their contents, once per build (PKGCONFIG-002, IDENT-001).
     std::map<std::string, ident::Digest> includeDirs_;
-    ident::Digest includeDir(const std::filesystem::path& dir);
+    ident::Digest includeDir(const std::string& dir);
     // The include directories of the toolchain's pkg-config search, and
     // PKG_CONFIG_PATH: the build's Nix environment's, or this process's.
     std::optional<std::string> pkgConfigPath() const;

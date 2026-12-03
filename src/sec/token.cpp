@@ -311,7 +311,7 @@ Result<TokenInfo> TokenStore::Import(Role role, std::string_view token, Time now
     return change<TokenInfo>(file_, [&](StoreData& d) -> Result<TokenInfo> {
         for (const auto& t : d.tokens) {
             if (t.hash == hash) {
-                return StoreError{std::format("{} already holds that token, as {}{}", file_.string(), t.id, t.revoked ? " (revoked)" : "")};
+                return StoreError{std::format("{} already holds that token, as {}{}", file_, t.id, t.revoked ? " (revoked)" : "")};
             }
         }
         StoredToken t{std::format("t-{}", d.next++), role, std::chrono::floor<std::chrono::seconds>(now), hash, std::nullopt};
@@ -337,7 +337,7 @@ Result<std::vector<TokenInfo>> TokenStore::List() const {
 Result<TokenInfo> TokenStore::Revoke(std::string_view id, Time now) {
     return change<TokenInfo>(file_, [&](StoreData& d) -> Result<TokenInfo> {
         auto it = std::find_if(d.tokens.begin(), d.tokens.end(), [&](const StoredToken& t) { return t.id == id; });
-        if (it == d.tokens.end()) return StoreError{std::format("{} has no token {}", file_.string(), id)};
+        if (it == d.tokens.end()) return StoreError{std::format("{} has no token {}", file_, id)};
         if (it->revoked) return StoreError{std::format("{} is already revoked", it->id)};
         it->revoked = std::chrono::floor<std::chrono::seconds>(now);
         return infoOf(*it);
@@ -355,7 +355,7 @@ std::string_view RefusalMessage(Refusal r) {
     return "the token is refused";
 }
 
-Verifier::Verifier(fs::path store, Options options) : store_(std::move(store)), options_(std::move(options)) {
+Verifier::Verifier(std::string store, Options options) : store_(std::move(store)), options_(std::move(options)) {
     if (!options_.now) options_.now = [] { return std::chrono::system_clock::now(); };
     std::lock_guard g(mu_);
     lastUse_ = readLastUse(store_);
@@ -383,7 +383,7 @@ void Verifier::refresh() {
     if (auto* e = std::get_if<std::string>(&loaded)) {
         // Fail closed: a store that can't be read refuses every token.
         if (options_.log && *e != failure_) {
-            options_.log(std::format("token store {} can't be used, refusing every token: {}", store_.string(), *e));
+            options_.log(std::format("token store {} can't be used, refusing every token: {}", store_, *e));
         }
         failure_ = *e;
         return;
@@ -395,7 +395,7 @@ void Verifier::refresh() {
         if (!t.revoked) ++active;
     }
     if (options_.log) {
-        options_.log(std::format("{} token store {}: {} token{}", first ? "loaded" : "reloaded", store_.string(), active,
+        options_.log(std::format("{} token store {}: {} token{}", first ? "loaded" : "reloaded", store_, active,
                                  active == 1 ? "" : "s"));
     }
 }

@@ -29,7 +29,7 @@ std::string human(std::uint64_t bytes) {
 
 }  // namespace
 
-int Clean(const CleanOptions& co, const fs::path& cwd, io::Writer& out, io::Writer& err) {
+int Clean(const CleanOptions& co, const std::string& cwd, io::Writer& out, io::Writer& err) {
     fs::path dir = co.cache_dir.empty() ? cache::DefaultDirectory() : co.cache_dir;
     auto opened = cache::LocalCache::Open(dir);
     if (auto* e = std::get_if<std::string>(&opened)) {
@@ -43,8 +43,8 @@ int Clean(const CleanOptions& co, const fs::path& cwd, io::Writer& out, io::Writ
     if (co.requests.empty()) {
         // Everything: the workspace's .jolt/out and .jolt/log, and the whole
         // local cache, which other workspaces share, so after asking.
-        auto ws = engine::FindWorkspace(cwd, cwd.string());
-        if (auto* e = std::get_if<std::string>(&ws)) {
+        auto ws = engine::FindWorkspace(cwd, cwd);
+        if (auto* e = std::get_if<1>(&ws)) {
             fmt::Println(err, "{}", *e);
             return 2;
         }
@@ -57,7 +57,7 @@ int Clean(const CleanOptions& co, const fs::path& cwd, io::Writer& out, io::Writ
             if (!co.confirm()) return 0;
         }
         std::error_code ec;
-        for (const char* d : {".jolt/out", ".jolt/log"}) fs::remove_all(std::get<fs::path>(ws) / d, ec);
+        for (const char* d : {".jolt/out", ".jolt/log"}) fs::remove_all(fs::path(std::get<0>(ws)) / d, ec);
         auto [n, held] = cache.RemoveAll();
         freed = n;
         kept = held;

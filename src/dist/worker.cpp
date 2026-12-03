@@ -53,7 +53,7 @@ std::string NixToolchainMismatch(const std::string& job, const ident::Digest& wa
                                  const std::vector<WorkerToolchain>& found) {
     std::string has;
     for (const auto& t : found) {
-        has += std::format("{}{} {} ({}) of identity {}", has.empty() ? "" : ", ", t.kind, t.version, t.path.string(), ident::Hex(t.identity));
+        has += std::format("{}{} {} ({}) of identity {}", has.empty() ? "" : ", ", t.kind, t.version, t.path, ident::Hex(t.identity));
     }
     return std::format("{}: its toolchain identity {} isn't the Nix toolchain of the Nix environment {}, {}", job, ident::Hex(wanted),
                        ident::Hex(environment), has.empty() ? std::string("which has no Nix toolchain") : "whose Nix toolchain is " + has);
@@ -301,7 +301,7 @@ pb::WorkerEvent Worker::registration(bool* complete) {
         auto ot = make_ptr<pb::OfferedToolchain>();
         ot->Kind = t.kind;
         ot->Version = t.version;
-        ot->Path = t.path.string();
+        ot->Path = t.path;
         ot->Identity = bytes(t.identity);
         r->Toolchains = gopp::append(std::move(r->Toolchains), ot);
     }
@@ -848,7 +848,7 @@ void Worker::runAttempt(ptr<pb::Assign> a, std::string key) {
         }
         if (!found) return returned(std::format("worker {} has no toolchain of identity {}", o_.id, ident::Hex(d.influences.toolchain)));
         auto now = o_.identify(reported);
-        if (auto* e = std::get_if<std::string>(&now)) return returned(std::format("the toolchain {}: {}", reported.path.string(), *e));
+        if (auto* e = std::get_if<std::string>(&now)) return returned(std::format("the toolchain {}: {}", reported.path, *e));
         const WorkerToolchain& t = std::get<WorkerToolchain>(now);
         if (t.identity != reported.identity) {
             {
@@ -857,10 +857,10 @@ void Worker::runAttempt(ptr<pb::Assign> a, std::string key) {
                     if (x.path == reported.path && x.kind == reported.kind) x = t;
                 }
             }
-            say(std::format("toolchain {} {} {} changed identity: registering again", t.kind, t.version, t.path.string()));
+            say(std::format("toolchain {} {} {} changed identity: registering again", t.kind, t.version, t.path));
             bool all = true;
             if (send(registration(&all)) && !all) sendHeartbeat();
-            return returned(std::format("the toolchain {} {} ({}) of worker {} changed", t.kind, t.version, t.path.string(), o_.id));
+            return returned(std::format("the toolchain {} {} ({}) of worker {} changed", t.kind, t.version, t.path, o_.id));
         }
         tc = t;
     }
@@ -873,7 +873,7 @@ void Worker::runAttempt(ptr<pb::Assign> a, std::string key) {
     // by tree, into the local copies; the inputs placed read-only.
     RemoteStore remote(*cache_, *build);
     pb::FetchStats stats;
-    fs::path jobDir = o_.cache_dir / "worker" / "jobs" / std::format("{}-{}", ident::Hex(d.fingerprint).substr(0, 16), randomSuffix());
+    fs::path jobDir = fs::path(o_.cache_dir) / "worker" / "jobs" / std::format("{}-{}", ident::Hex(d.fingerprint).substr(0, 16), randomSuffix());
     struct Cleanup {
         fs::path p;
         ~Cleanup() {
@@ -1129,10 +1129,10 @@ int Worker::Run() {
         say(std::format("jolt worker: the sandbox can't be set up, so worker {} doesn't register: {}", o_.id, *why));
         return 1;
     }
-    for (const auto& t : toolchains_) say(std::format("toolchain {} {} {}", t.kind, t.version, t.path.string()));
+    for (const auto& t : toolchains_) say(std::format("toolchain {} {} {}", t.kind, t.version, t.path));
     auto lc = cache::LocalCache::Open(o_.cache_dir, o_.cache_size);
     if (auto* e = std::get_if<std::string>(&lc)) {
-        say(std::format("jolt worker: the local cache {}: {}", o_.cache_dir.string(), *e));
+        say(std::format("jolt worker: the local cache {}: {}", o_.cache_dir, *e));
         return 1;
     }
     local_ = std::move(std::get<std::unique_ptr<cache::LocalCache>>(lc));
@@ -1142,11 +1142,11 @@ int Worker::Run() {
         return 1;
     }
     cache_ = std::move(std::get<std::unique_ptr<cache::Client>>(cc));
-    objects_ = std::make_unique<DirStore>(o_.cache_dir / "worker" / "objects");
+    objects_ = std::make_unique<DirStore>(fs::path(o_.cache_dir) / "worker" / "objects");
     // The store paths it keeps rooted for Nix environments (DIST-005).
     if (o_.has_nix) {
-        auto store = o_.nix_store ? o_.nix_store : SystemNixStore(o_.cache_dir / "worker" / "nix-roots", o_.nix_caches);
-        roots_ = std::make_unique<NixRoots>(store, o_.cache_dir / "worker" / "nix-roots.state", o_.nix_store_size.value_or(DefaultNixStoreSize()));
+        auto store = o_.nix_store ? o_.nix_store : SystemNixStore(fs::path(o_.cache_dir) / "worker" / "nix-roots", o_.nix_caches);
+        roots_ = std::make_unique<NixRoots>(store, fs::path(o_.cache_dir) / "worker" / "nix-roots.state", o_.nix_store_size.value_or(DefaultNixStoreSize()));
         nixPaths_ = SharedCacheNixPaths(*cache_);
         // Importing from the shared cache and building from derivations
         // need a user the Nix daemon trusts (DIST-005).

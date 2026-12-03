@@ -71,7 +71,7 @@ private:
 
 }  // namespace
 
-std::variant<TokenStoreLocation, std::string> FindTokenStore(const std::optional<fs::path>& config) {
+std::variant<TokenStoreLocation, std::string> FindTokenStore(const std::optional<std::string>& config) {
     fs::path file;
     if (config) {
         file = *config;
@@ -114,7 +114,7 @@ int TokenCreate(const TokenOptions& o, io::Writer& out, io::Writer& err) {
     const auto& c = std::get<sec::TokenStore::Created>(r);
     fmt::Println(out, "{}", c.token);
     fmt::Println(err, "created token {} with role {} in {}; the token isn't shown again", c.info.id, sec::RoleName(c.info.role),
-                 store->File().string());
+                 store->File());
     return 0;
 }
 
@@ -139,7 +139,7 @@ int TokenImport(const TokenOptions& o, io::Writer& out, io::Writer& err) {
         return 1;
     }
     const auto& info = std::get<sec::TokenInfo>(r);
-    fmt::Println(out, "imported token {} with role {} into {}", info.id, sec::RoleName(info.role), store->File().string());
+    fmt::Println(out, "imported token {} with role {} into {}", info.id, sec::RoleName(info.role), store->File());
     return 0;
 }
 
@@ -189,7 +189,7 @@ int Login(const LoginOptions& o, io::Writer& out, io::Writer& err) {
         fmt::Println(err, "{}", *e);
         return 1;
     }
-    fmt::Println(out, "wrote the token to {}", o.file.string());
+    fmt::Println(out, "wrote the token to {}", o.file);
     return 0;
 }
 

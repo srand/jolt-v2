@@ -100,7 +100,7 @@ FetchResult Stager::Fetch(const Digest& root, ObjectStore& remote, std::size_t b
     return res;
 }
 
-std::optional<std::string> Stager::Place(const Digest& root, const fs::path& dest) {
+std::optional<std::string> Stager::Place(const Digest& root, const std::string& dest) {
     // Where links can't be made (Windows without permission), each link is
     // placed as a copy of what it names once the files are (CACHE-004).
     const bool copies = cache::LinksUnavailable();
@@ -175,8 +175,8 @@ std::optional<std::string> Stager::Place(const Digest& root, const fs::path& des
     if (auto err = place(root, dest, "")) return err;
     for (const auto& f : entries) {
         if (!f.IsLink()) continue;
-        if (auto err = cache::PlaceLinkCopy(entries, f.path, dest / f.path, [&](const cache::FileEntry& e) { return local_.PathOf(e.hash); })) {
-            return std::format("{}: can't place a copy for the link: {}", (dest / f.path).string(), *err);
+        if (auto err = cache::PlaceLinkCopy(entries, f.path, fs::path(dest) / f.path, [&](const cache::FileEntry& e) { return local_.PathOf(e.hash); })) {
+            return std::format("{}: can't place a copy for the link: {}", (fs::path(dest) / f.path).string(), *err);
         }
     }
     return std::nullopt;

@@ -39,7 +39,7 @@ std::string trimmed(std::string s) {
 
 }  // namespace
 
-fs::path TokenFilePath() {
+std::string TokenFilePath() {
 #if defined(_WIN32)
     const char* appdata = std::getenv("APPDATA");
     return fs::path(appdata ? appdata : ".") / "jolt" / "token";
@@ -69,7 +69,7 @@ std::variant<std::optional<std::string>, TokenError> LoadToken(const TokenSource
     // Only its owner may read or write it (SEC-001).
     if ((st.st_mode & 077) != 0) {
         return TokenError{std::format("{}: the token file can be read or written by others than its owner; restrict it with: chmod 600 {}",
-                                      source.file.string(), source.file.string())};
+                                      source.file, source.file)};
     }
 #else
     // TODO(SEC-001): refuse a token file with an ACL entry for another user,
@@ -78,15 +78,15 @@ std::variant<std::optional<std::string>, TokenError> LoadToken(const TokenSource
     if (!fs::exists(source.file, ec)) return std::optional<std::string>{};
 #endif
     auto text = readAll(source.file);
-    if (!text) return TokenError{std::format("{}: can't read the token file", source.file.string())};
+    if (!text) return TokenError{std::format("{}: can't read the token file", source.file)};
     std::string t = trimmed(*text);
     if (t.empty()) return std::optional<std::string>{};
     return std::optional<std::string>(std::move(t));
 }
 
-std::optional<std::string> WriteTokenFile(const fs::path& file, std::string_view token) {
+std::optional<std::string> WriteTokenFile(const std::string& file, std::string_view token) {
     std::error_code ec;
-    fs::path dir = file.parent_path();
+    fs::path dir = fs::path(file).parent_path();
     if (!dir.empty() && !fs::exists(dir, ec)) {
         fs::create_directories(dir, ec);
         if (ec) return std::format("{}: can't create the directory: {}", dir.string(), ec.message());
@@ -97,7 +97,7 @@ std::optional<std::string> WriteTokenFile(const fs::path& file, std::string_view
     fs::path tmp = file;
     tmp += std::format(".{:016x}.tmp", rng());
     int fd = ::open(tmp.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
-    if (fd < 0) return std::format("{}: can't write the token file: {}", file.string(), std::strerror(errno));
+    if (fd < 0) return std::format("{}: can't write the token file: {}", file, std::strerror(errno));
     std::string content = std::string(token) + "\n";
     bool ok = ::fchmod(fd, 0600) == 0;
     for (std::size_t off = 0; ok && off < content.size();) {
@@ -109,13 +109,13 @@ std::optional<std::string> WriteTokenFile(const fs::path& file, std::string_view
     ok = ::close(fd) == 0 && ok;
     if (!ok) {
         fs::remove(tmp, ec);
-        return std::format("{}: can't write the token file", file.string());
+        return std::format("{}: can't write the token file", file);
     }
     fs::rename(tmp, file, ec);
     if (ec) {
         std::error_code rec;
         fs::remove(tmp, rec);
-        return std::format("{}: can't write the token file: {}", file.string(), ec.message());
+        return std::format("{}: can't write the token file: {}", file, ec.message());
     }
     return std::nullopt;
 }

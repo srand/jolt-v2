@@ -4,7 +4,6 @@
 #include "engine/build.hpp"
 #include "ident/index.hpp"
 
-#include <filesystem>
 #include <functional>
 #include <optional>
 #include <set>
@@ -14,13 +13,13 @@
 namespace jolt::engine {
 
 // The nearest directory, starting at start and walking up through its
-// parents, that contains a file named jolt.workspace; or the error
-// "no jolt.workspace found in <start> or any parent directory".
-std::variant<std::filesystem::path, std::string> FindWorkspace(const std::filesystem::path& start,
-                                                               const std::string& shown_start);
+// parents, that contains a file named jolt.workspace (index 0); or the
+// error "no jolt.workspace found in <start> or any parent directory"
+// (index 1).
+std::variant<std::string, std::string> FindWorkspace(const std::string& start, const std::string& shown_start);
 
 struct DiscoverOptions {
-    std::filesystem::path root;       // the workspace root on disk
+    std::string root;       // the workspace root on disk
     // The workspace-relative directory the walk starts at: the workspace
     // root, or an included workspace's root (DSL-022).
     std::string start;

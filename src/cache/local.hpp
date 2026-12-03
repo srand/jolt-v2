@@ -8,7 +8,6 @@
 #include <atomic>
 #include <chrono>
 #include <cstdint>
-#include <filesystem>
 #include <functional>
 #include <map>
 #include <memory>
@@ -22,10 +21,10 @@ namespace jolt::cache {
 
 // The default location: $XDG_CACHE_HOME/jolt or ~/.cache/jolt on Linux,
 // ~/Library/Caches/jolt on macOS, %LOCALAPPDATA%\jolt on Windows.
-std::filesystem::path DefaultDirectory();
+std::string DefaultDirectory();
 
 // 10% of the file system that holds dir, at most 100 GiB.
-std::uint64_t DefaultLimit(const std::filesystem::path& dir);
+std::uint64_t DefaultLimit(const std::string& dir);
 // The same rule for a file system of total bytes.
 std::uint64_t LimitFor(std::uint64_t total);
 
@@ -48,7 +47,7 @@ struct FileEntry {
 
 // Whether p is a directory, not a link to one, that holds nothing: an
 // empty directory as an artifact keeps it (CACHE-005).
-bool IsEmptyDirectory(const std::filesystem::path& p);
+bool IsEmptyDirectory(const std::string& p);
 
 struct Artifact {
     std::vector<FileEntry> files;
@@ -73,10 +72,10 @@ public:
     // Opens (creating it if needed, owner-only) the cache in dir, with a size
     // limit in bytes (DefaultLimit if none), and removes partial data left by
     // processes that no longer run.
-    static std::variant<std::unique_ptr<LocalCache>, std::string> Open(const std::filesystem::path& dir,
+    static std::variant<std::unique_ptr<LocalCache>, std::string> Open(const std::string& dir,
                                                                         std::optional<std::uint64_t> limit = std::nullopt);
 
-    const std::filesystem::path& Dir() const { return dir_; }
+    const std::string& Dir() const { return dir_; }
     std::uint64_t Limit() const { return limit_; }
 
     // Whether the cache holds the complete artifact of fingerprint fp. A hit
@@ -97,7 +96,7 @@ public:
     // links names paths of files that are symbolic links with these
     // targets whatever src holds there: an artifact's links from the shared
     // cache's manifest, placed as copies where links can't be made.
-    std::optional<std::string> Store(const std::string& fp, const std::filesystem::path& src, const std::vector<std::string>& files,
+    std::optional<std::string> Store(const std::string& fp, const std::string& src, const std::vector<std::string>& files,
                                      const std::string& output, const std::map<std::string, std::string>& links = {});
 
     // The artifact's manifest and output; a use.
@@ -116,12 +115,12 @@ public:
     // (CACHE-004; copies of what they name where links can't be made) and
     // its empty directories (CACHE-005). A
     // corrupt artifact is removed, and the error says so (CACHE-001).
-    std::optional<std::string> Extract(const std::string& fp, const std::filesystem::path& dest, Place place = Place::copy);
+    std::optional<std::string> Extract(const std::string& fp, const std::string& dest, Place place = Place::copy);
     // Copies one file of the artifact (path relative to its root) to dest,
     // checking its hash as Extract does. A path that ends with "/" is a
     // directory output (DSL-008): every file, link and empty directory below
     // it is placed below dest.
-    std::optional<std::string> ExtractFile(const std::string& fp, const std::string& path, const std::filesystem::path& dest,
+    std::optional<std::string> ExtractFile(const std::string& fp, const std::string& path, const std::string& dest,
                                            Place place = Place::copy);
 
     // Checks the artifact's files as CACHE-001 says before they are read: a
@@ -135,7 +134,7 @@ public:
     // The directory that holds the artifact's files, by their paths, with
     // its symbolic links and empty directories: what a job's sandbox shows
     // read-only (SANDBOX-001, ADR-0020). Nothing writes there.
-    std::filesystem::path FilesDir(const std::string& fp) const;
+    std::string FilesDir(const std::string& fp) const;
 
     // How many bytes of file content the cache has hashed to check files
     // since it was opened (CACHE-001-S11).
@@ -169,8 +168,8 @@ public:
     void EvictToLimit();
 
 private:
-    LocalCache(std::filesystem::path dir, std::uint64_t limit) : dir_(std::move(dir)), limit_(limit) {}
-    std::filesystem::path dir_;
+    LocalCache(std::string dir, std::uint64_t limit) : dir_(std::move(dir)), limit_(limit) {}
+    std::string dir_;
     std::uint64_t limit_;
     std::atomic<std::uint64_t> hashed_{0};
 
@@ -187,11 +186,11 @@ private:
     std::variant<Manifest, std::string> parseManifest(const std::string& fp);
     void remember(const std::string& fp);  // with memMu_ held
 
-    std::filesystem::path artifactDir(const std::string& fp) const;
+    std::string artifactDir(const std::string& fp) const;
     // Places one entry of the artifact a of fp at to, its content checked
     // already (checkFiles): a file, a link recreated (CACHE-004), an empty
     // directory created (CACHE-005).
-    std::optional<std::string> placeEntry(const std::string& fp, const Artifact& a, const FileEntry& f, const std::filesystem::path& to, Place place);
+    std::optional<std::string> placeEntry(const std::string& fp, const Artifact& a, const FileEntry& f, const std::string& to, Place place);
     // Check, for the entries for which want is true.
     std::optional<std::string> checkFiles(const std::string& fp, const std::vector<FileEntry>& entries,
                                           const std::function<bool(const FileEntry&)>& want);

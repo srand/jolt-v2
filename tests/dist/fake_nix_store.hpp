@@ -79,7 +79,7 @@ struct FakeNixStore : dist::NixStore {
     std::map<std::string, std::vector<std::string>> outputs;  // by derivation
     std::optional<bool> trusted = true;
 
-    std::optional<Failure> Import(const std::string& name, const std::filesystem::path& nar, const std::vector<std::string>& references) override {
+    std::optional<Failure> Import(const std::string& name, const std::string& nar, const std::vector<std::string>& references) override {
         std::lock_guard g(mu);
         for (const auto& r : references) {
             if (r != name && !valid.contains(r)) return Failure{name, "error: cannot add path because it references an invalid path " + r};

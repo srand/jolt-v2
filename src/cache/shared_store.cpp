@@ -45,7 +45,7 @@ std::optional<BuildId> BuildIdFromBytes(std::string_view bytes) {
 
 std::uint64_t SharedLimitFor(std::uint64_t total) { return total / 10 * 8 + total % 10 * 8 / 10; }
 
-std::uint64_t DefaultSharedLimit(const fs::path& dir) {
+std::uint64_t DefaultSharedLimit(const std::string& dir) {
     struct statvfs st;
     fs::path p = dir;
     std::error_code ec;
@@ -366,7 +366,7 @@ Digest IncludeRecordId(const std::vector<ident::ReadHeader>& sorted_headers) {
 
 // ------------------------------------------------------------ ObjectWriter
 
-ObjectWriter::ObjectWriter(SharedStore& store, BuildId build, Digest digest, std::uint64_t size, bool present, int fd, fs::path tmp)
+ObjectWriter::ObjectWriter(SharedStore& store, BuildId build, Digest digest, std::uint64_t size, bool present, int fd, std::string tmp)
     : store_(store), build_(build), digest_(digest), size_(size), present_(present), fd_(fd), tmp_(std::move(tmp)),
       hasher_(std::make_unique<ident::Hasher>()) {}
 
@@ -448,7 +448,7 @@ Result<std::string> ObjectReader::Next(std::size_t max) {
 
 // ------------------------------------------------------------ SharedStore
 
-SharedStore::SharedStore(fs::path dir, SharedStoreOptions options, int lock_fd)
+SharedStore::SharedStore(std::string dir, SharedStoreOptions options, int lock_fd)
     : dir_(std::move(dir)), options_(std::move(options)), lockFd_(lock_fd) {
     now_ = options_.now ? options_.now : [] { return std::chrono::system_clock::now(); };
     limit_ = options_.limit ? *options_.limit : DefaultSharedLimit(dir_);
@@ -465,10 +465,10 @@ SharedStore::~SharedStore() {
     if (lockFd_ >= 0) ::close(lockFd_);
 }
 
-Result<std::unique_ptr<SharedStore>> SharedStore::Open(const fs::path& dir, SharedStoreOptions options) {
+Result<std::unique_ptr<SharedStore>> SharedStore::Open(const std::string& dir, SharedStoreOptions options) {
     std::error_code ec;
     auto fail = [&](std::string_view what) {
-        return internal(std::format("{}: {} the shared cache's storage directory: {}", dir.string(), what, ec.message()));
+        return internal(std::format("{}: {} the shared cache's storage directory: {}", dir, what, ec.message()));
     };
     fs::create_directories(dir, ec);
     if (ec) return fail("can't create");
@@ -476,42 +476,42 @@ Result<std::unique_ptr<SharedStore>> SharedStore::Open(const fs::path& dir, Shar
     fs::permissions(dir, fs::perms::owner_all, fs::perm_options::replace, ec);
     if (ec) return fail("can't restrict to its owner");
     for (const char* sub : {"objects", "artifacts", "includes", "nix", "holds", "tmp"}) {
-        fs::create_directories(dir / sub, ec);
+        fs::create_directories(fs::path(dir) / sub, ec);
         if (ec) return fail("can't write");
     }
-    int lock = ::open((dir / "lock").c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+    int lock = ::open((fs::path(dir) / "lock").c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0600);
     if (lock < 0) {
         ec = std::error_code(errno, std::generic_category());
         return fail("can't write");
     }
     if (::flock(lock, LOCK_EX | LOCK_NB) != 0) {
         ::close(lock);
-        return internal(std::format("{}: another process uses the shared cache's storage directory", dir.string()));
+        return internal(std::format("{}: another process uses the shared cache's storage directory", dir));
     }
     std::unique_ptr<SharedStore> s(new SharedStore(dir, std::move(options), lock));
     if (auto err = s->load()) return *err;
     return s;
 }
 
-fs::path SharedStore::objectPath(const Digest& d, ObjectKind kind) const {
+std::string SharedStore::objectPath(const Digest& d, ObjectKind kind) const {
     std::string hex = ident::Hex(d);
-    return dir_ / "objects" / hex.substr(0, 2) / (kind == ObjectKind::tree ? hex + ".t" : hex);
+    return fs::path(dir_) / "objects" / hex.substr(0, 2) / (kind == ObjectKind::tree ? hex + ".t" : hex);
 }
-fs::path SharedStore::artifactPath(const Digest& fp) const {
+std::string SharedStore::artifactPath(const Digest& fp) const {
     std::string hex = ident::Hex(fp);
-    return dir_ / "artifacts" / hex.substr(0, 2) / hex;
+    return fs::path(dir_) / "artifacts" / hex.substr(0, 2) / hex;
 }
-fs::path SharedStore::includePath(const Digest& base) const {
+std::string SharedStore::includePath(const Digest& base) const {
     std::string hex = ident::Hex(base);
-    return dir_ / "includes" / hex.substr(0, 2) / hex;
+    return fs::path(dir_) / "includes" / hex.substr(0, 2) / hex;
 }
 Digest SharedStore::nixKey(std::string_view name) { return ident::HashBytes(name); }
-fs::path SharedStore::nixPath(const Digest& key) const {
+std::string SharedStore::nixPath(const Digest& key) const {
     std::string hex = ident::Hex(key);
-    return dir_ / "nix" / hex.substr(0, 2) / hex;
+    return fs::path(dir_) / "nix" / hex.substr(0, 2) / hex;
 }
-fs::path SharedStore::holdsPath(const BuildId& b) const { return dir_ / "holds" / hexOf(b); }
-fs::path SharedStore::tmpPath() const { return dir_ / "tmp" / std::format("{}-{}", ::getpid(), tmpCounter.fetch_add(1)); }
+std::string SharedStore::holdsPath(const BuildId& b) const { return fs::path(dir_) / "holds" / hexOf(b); }
+std::string SharedStore::tmpPath() const { return fs::path(dir_) / "tmp" / std::format("{}-{}", ::getpid(), tmpCounter.fetch_add(1)); }
 
 std::uint64_t SharedStore::Size() const {
     std::lock_guard lock(mu_);
@@ -536,11 +536,11 @@ SharedStore::Children SharedStore::childrenOf(const dist::Tree& t) {
 Status SharedStore::load() {
     std::error_code ec;
     // Partial uploads: nothing in tmp/ is ever visible (CACHE-003).
-    for (fs::directory_iterator it(dir_ / "tmp", ec), end; !ec && it != end; it.increment(ec)) {
+    for (fs::directory_iterator it(fs::path(dir_) / "tmp", ec), end; !ec && it != end; it.increment(ec)) {
         std::error_code rec;
         fs::remove_all(it->path(), rec);
     }
-    if (ec) return internal(std::format("{}: can't read the shared cache's storage directory: {}", dir_.string(), ec.message()));
+    if (ec) return internal(std::format("{}: can't read the shared cache's storage directory: {}", dir_, ec.message()));
 
     // Objects.
     struct Scanned {
@@ -550,7 +550,7 @@ Status SharedStore::load() {
         Children children;
     };
     std::map<Digest, Scanned> scanned;
-    for (fs::directory_iterator pre(dir_ / "objects", ec), end; !ec && pre != end; pre.increment(ec)) {
+    for (fs::directory_iterator pre(fs::path(dir_) / "objects", ec), end; !ec && pre != end; pre.increment(ec)) {
         std::error_code ec2;
         for (fs::directory_iterator it(pre->path(), ec2); !ec2 && it != end; it.increment(ec2)) {
             std::string name = it->path().filename().string();
@@ -618,7 +618,7 @@ Status SharedStore::load() {
 
     // Artifacts: a manifest that doesn't check, or whose objects are gone,
     // is removed.
-    for (fs::directory_iterator pre(dir_ / "artifacts", ec), end; !ec && pre != end; pre.increment(ec)) {
+    for (fs::directory_iterator pre(fs::path(dir_) / "artifacts", ec), end; !ec && pre != end; pre.increment(ec)) {
         std::error_code ec2;
         for (fs::directory_iterator it(pre->path(), ec2); !ec2 && it != end; it.increment(ec2)) {
             auto fp = parseHex<32>(it->path().filename().string());
@@ -647,7 +647,7 @@ Status SharedStore::load() {
     }
 
     // Include records.
-    for (fs::directory_iterator pre(dir_ / "includes", ec), end; !ec && pre != end; pre.increment(ec)) {
+    for (fs::directory_iterator pre(fs::path(dir_) / "includes", ec), end; !ec && pre != end; pre.increment(ec)) {
         std::error_code ec2;
         for (fs::directory_iterator it(pre->path(), ec2); !ec2 && it != end; it.increment(ec2)) {
             auto base = parseHex<32>(it->path().filename().string());
@@ -664,7 +664,7 @@ Status SharedStore::load() {
 
     // Nix store paths (DIST-005): a record that doesn't check, or whose NAR
     // object is gone, is removed.
-    for (fs::directory_iterator pre(dir_ / "nix", ec), end; !ec && pre != end; pre.increment(ec)) {
+    for (fs::directory_iterator pre(fs::path(dir_) / "nix", ec), end; !ec && pre != end; pre.increment(ec)) {
         std::error_code ec2;
         for (fs::directory_iterator it(pre->path(), ec2); !ec2 && it != end; it.increment(ec2)) {
             auto key = parseHex<32>(it->path().filename().string());
@@ -691,7 +691,7 @@ Status SharedStore::load() {
     // Holds: each build's log is replayed, expired entries dropped, and the
     // log rewritten with what is left (CACHE-003).
     std::vector<fs::path> logs;
-    for (fs::directory_iterator it(dir_ / "holds", ec), end; !ec && it != end; it.increment(ec)) logs.push_back(it->path());
+    for (fs::directory_iterator it(fs::path(dir_) / "holds", ec), end; !ec && it != end; it.increment(ec)) logs.push_back(it->path());
     for (const auto& path : logs) {
         auto b = parseHex<16>(path.filename().string());
         auto content = b ? readFile(path) : std::nullopt;
@@ -754,7 +754,7 @@ bool SharedStore::protectedObject(const ObjectInfo& o) const {
     return std::ranges::any_of(o.protected_by, [&](const auto& e) { return live(e.second); });
 }
 
-void SharedStore::touch(const fs::path& p, Time t) {
+void SharedStore::touch(const std::string& p, Time t) {
     auto since = t.time_since_epoch();
     auto secs = std::chrono::duration_cast<std::chrono::seconds>(since);
     struct timespec ts[2];
@@ -1008,7 +1008,7 @@ Status SharedStore::ensureRoom(std::uint64_t bytes, const std::set<Digest>& keep
     return std::nullopt;
 }
 
-Result<bool> SharedStore::commitObject(const BuildId* b, const Digest& d, ObjectKind kind, const fs::path& tmp, std::uint64_t size,
+Result<bool> SharedStore::commitObject(const BuildId* b, const Digest& d, ObjectKind kind, const std::string& tmp, std::uint64_t size,
                                        const Children& children) {
     std::error_code ec;
     auto it = objects_.find(d);

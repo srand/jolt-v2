@@ -3,7 +3,6 @@
 
 #include <gopp/io.hpp>
 
-#include <filesystem>
 #include <istream>
 #include <optional>
 #include <string>
@@ -17,7 +16,7 @@ struct TokenOptions {
     // --config: the server configuration file that names the token store.
     // Without it, /etc/jolt/scheduler.conf if that file exists, and
     // /etc/jolt/cache.conf otherwise.
-    std::optional<std::filesystem::path> config;
+    std::optional<std::string> config;
     std::string role;  // --role, for create and import
     std::string id;    // for revoke
     // Where import reads the token; a terminal doesn't echo it.
@@ -29,10 +28,10 @@ struct TokenOptions {
 // naming the file: the scheduler's (DIST-004) or the shared cache's
 // (CACHE-003).
 struct TokenStoreLocation {
-    std::filesystem::path config;
-    std::filesystem::path store;
+    std::string config;
+    std::string store;
 };
-std::variant<TokenStoreLocation, std::string> FindTokenStore(const std::optional<std::filesystem::path>& config);
+std::variant<TokenStoreLocation, std::string> FindTokenStore(const std::optional<std::string>& config);
 
 // Each returns the exit code: 0, or 1 with an error on err naming the file
 // or the token's id, never a token.
@@ -51,7 +50,7 @@ int TokenRevoke(const TokenOptions& o, gopp::io::Writer& out, gopp::io::Writer& 
 struct LoginOptions {
     std::istream* in = nullptr;
     bool in_is_terminal = false;
-    std::filesystem::path file;  // the token file (sec::TokenFilePath)
+    std::string file;  // the token file (sec::TokenFilePath)
 };
 // The exit code: 0, or 1 with an error on err naming the file, never the token.
 int Login(const LoginOptions& o, gopp::io::Writer& out, gopp::io::Writer& err);

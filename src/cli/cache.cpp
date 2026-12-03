@@ -40,7 +40,7 @@ struct LogSink {
 }  // namespace
 
 int CacheServe(const CacheServeOptions& o, io::Writer& err) {
-    fs::path file = o.config ? *o.config : fs::path(cache::DefaultCacheConfig);
+    fs::path file = o.config ? fs::path(*o.config) : fs::path(cache::DefaultCacheConfig);
     auto loaded = cache::LoadServerConfig(file);
     if (auto* e = std::get_if<std::string>(&loaded)) {
         fmt::Println(err, "{}", *e);
@@ -124,8 +124,8 @@ int CacheServe(const CacheServeOptions& o, io::Writer& err) {
     return code;
 }
 
-int CacheCheck(const std::optional<fs::path>& config, io::Writer& err) {
-    fs::path file = config ? *config : fs::path(cache::DefaultCacheConfig);
+int CacheCheck(const std::optional<std::string>& config, io::Writer& err) {
+    fs::path file = config ? fs::path(*config) : fs::path(cache::DefaultCacheConfig);
     auto loaded = cache::LoadServerConfig(file);
     if (auto* e = std::get_if<std::string>(&loaded)) {
         fmt::Println(err, "{}", *e);

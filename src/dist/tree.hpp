@@ -10,7 +10,6 @@
 #include "ident/index.hpp"
 
 #include <cstdint>
-#include <filesystem>
 #include <map>
 #include <optional>
 #include <string>
@@ -69,7 +68,7 @@ struct MerkleTree {
     std::uint64_t objects = 1;  // its tree objects and files
     std::map<Digest, std::string> trees;  // encoded tree objects, by digest
     struct File {
-        std::filesystem::path source;  // where it is read from
+        std::string source;  // where it is read from
         std::uint64_t size = 0;
     };
     std::map<Digest, File> files;
@@ -85,12 +84,12 @@ private:
 // The tree of files at their paths; each file is read from base / its path.
 // An error for a path that is empty, absolute, has "." or ".." elements, or
 // is both a file and a directory.
-std::variant<MerkleTree, std::string> BuildTree(const std::vector<FileInput>& files, const std::filesystem::path& base);
+std::variant<MerkleTree, std::string> BuildTree(const std::vector<FileInput>& files, const std::string& base);
 
 // The input tree of a job: its declared inputs at their workspace paths,
 // hashed through the workspace index (DIST-001); an error for a file that
 // changed since the index was taken.
-std::variant<MerkleTree, std::string> InputTree(const std::vector<std::string>& paths, const std::filesystem::path& workspace,
+std::variant<MerkleTree, std::string> InputTree(const std::vector<std::string>& paths, const std::string& workspace,
                                                 ident::WorkspaceIndex& index);
 
 }  // namespace jolt::dist

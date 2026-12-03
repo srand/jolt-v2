@@ -8,7 +8,6 @@
 
 #include <cstddef>
 #include <cstdint>
-#include <filesystem>
 #include <map>
 #include <mutex>
 #include <optional>
@@ -83,15 +82,15 @@ private:
 // read-only: a worker's local copies of the objects it fetched.
 class DirStore final : public ObjectStore {
 public:
-    explicit DirStore(std::filesystem::path dir);
+    explicit DirStore(std::string dir);
     std::vector<bool> Has(const std::vector<Digest>& digests) override;
     std::optional<std::string> Put(const std::vector<std::pair<Digest, std::string>>& objects) override;
     std::map<Digest, std::string> Get(const std::vector<Digest>& digests) override;
     // Where the object is kept, which jobs' files are linked to.
-    std::filesystem::path PathOf(const Digest& d) const;
+    std::string PathOf(const Digest& d) const;
 
 private:
-    std::filesystem::path dir_;
+    std::string dir_;
 };
 
 }  // namespace jolt::dist

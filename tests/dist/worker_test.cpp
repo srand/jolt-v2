@@ -1141,7 +1141,7 @@ std::optional<std::string> nixRun(const std::string& program, const std::vector<
     auto store = jolt::testing::OnPath("nix-store");
     if (!store) return std::nullopt;
     std::error_code ec;
-    fs::path exe = program == "nix-store" ? *store : fs::canonical(*store, ec).parent_path() / program;
+    fs::path exe = program == "nix-store" ? fs::path(*store) : fs::canonical(*store, ec).parent_path() / program;
     std::vector<std::string> argv = {exe.string()};
     argv.insert(argv.end(), args.begin(), args.end());
     jolt::ident::OutputOptions o;

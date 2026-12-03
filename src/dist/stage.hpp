@@ -7,7 +7,6 @@
 
 #include <cstddef>
 #include <cstdint>
-#include <filesystem>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -36,7 +35,7 @@ public:
     // directories and symbolic links, and its files linked to the local
     // copies, which are read-only; the sandbox mounts them read-only
     // (SANDBOX-001).
-    std::optional<std::string> Place(const Digest& root, const std::filesystem::path& dest);
+    std::optional<std::string> Place(const Digest& root, const std::string& dest);
 
 private:
     DirStore& local_;

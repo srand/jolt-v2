@@ -488,7 +488,7 @@ std::string renderJson(const Inspection& in) {
 
 }  // namespace
 
-int Inspect(const InspectOptions& io, const std::filesystem::path& cwd, gopp::io::Writer& out, gopp::io::Writer& err) {
+int Inspect(const InspectOptions& io, const std::string& cwd, gopp::io::Writer& out, gopp::io::Writer& err) {
     engine::SessionOptions opts;
     opts.cwd = cwd;
     opts.salt = io.salt;

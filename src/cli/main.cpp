@@ -44,7 +44,7 @@ std::vector<std::string> strings(std::span<const string> args) {
 
 }  // namespace
 
-int Main(std::vector<std::string> args, const std::filesystem::path& cwd, io::Writer& out, io::Writer& err, std::size_t terminal_columns) {
+int Main(std::vector<std::string> args, const std::string& cwd, io::Writer& out, io::Writer& err, std::size_t terminal_columns) {
     // A command records its exit code and returns no error, so that cobra
     // reports only mistakes on the command line (ADR-0011).
     int code = 0;

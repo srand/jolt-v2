@@ -24,8 +24,8 @@ namespace {
 // cwd, or an error message.
 std::variant<std::vector<std::string>, std::string> workspaceFiles(const stdfs::path& cwd) {
     auto found = engine::FindWorkspace(cwd, cwd.string());
-    if (auto* e = std::get_if<std::string>(&found)) return *e;
-    const stdfs::path root = std::get<stdfs::path>(found);
+    if (auto* e = std::get_if<1>(&found)) return *e;
+    const stdfs::path root = std::get<0>(found);
     std::vector<std::string> rel{"jolt.workspace"};
 
     // The rules directory and the exclusions come from jolt.workspace; if it
@@ -75,7 +75,7 @@ std::variant<std::vector<std::string>, std::string> workspaceFiles(const stdfs::
 
 }  // namespace
 
-int Fmt(const FmtOptions& fo, const stdfs::path& cwd, io::Writer& out, io::Writer& err) {
+int Fmt(const FmtOptions& fo, const std::string& cwd, io::Writer& out, io::Writer& err) {
     bool check = fo.check;
     std::vector<std::string> paths = fo.paths;
     if (paths.empty()) {
@@ -88,7 +88,7 @@ int Fmt(const FmtOptions& fo, const stdfs::path& cwd, io::Writer& out, io::Write
     }
     int code = 0;
     for (const auto& path : paths) {
-        stdfs::path full = stdfs::path(path).is_absolute() ? stdfs::path(path) : cwd / path;
+        stdfs::path full = stdfs::path(path).is_absolute() ? stdfs::path(path) : std::filesystem::path(cwd) / path;
         auto [data, rerr] = os::ReadFile(full.string());
         if (rerr) {
             fmt::Println(err, "{}: {}", path, rerr.Error().view());

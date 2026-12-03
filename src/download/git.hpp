@@ -7,7 +7,6 @@
 #include "cxx/primitives.hpp"
 
 #include <cstdint>
-#include <filesystem>
 #include <functional>
 #include <optional>
 #include <string>
@@ -80,8 +79,8 @@ struct Options {
 
 // The programs a checkout runs, found on the machine that runs the job.
 struct Programs {
-    std::filesystem::path git;
-    std::optional<std::filesystem::path> lfs;  // git-lfs, when the job fetches LFS objects
+    std::string git;
+    std::optional<std::string> lfs;            // git-lfs, when the job fetches LFS objects
     std::string path;                          // the PATH git and git-lfs get
 };
 
@@ -90,8 +89,8 @@ struct Programs {
 // NAME=value), and
 // PATH, a home directory of its own, no system or user configuration and
 // no prompts.
-std::vector<std::pair<std::string, std::string>> Environment(const Programs& p, const std::filesystem::path& home,
-                                                             const std::filesystem::path& tmp, const std::vector<std::string>& inherited,
+std::vector<std::pair<std::string, std::string>> Environment(const Programs& p, const std::string& home,
+                                                             const std::string& tmp, const std::vector<std::string>& inherited,
                                                              const Options& o);
 
 // The -c options every git command of a checkout runs with: no hooks, no
@@ -103,7 +102,7 @@ std::vector<std::string> ConfigArgs(const Programs& p, bool lfs);
 // its submodules if j.submodules, and without .git directories or files;
 // tmp is an empty directory for its work. An error names the url, the rev
 // and git's message, or the submodule.
-std::optional<std::string> Checkout(const Job& j, const Programs& p, const std::filesystem::path& tmp, const std::filesystem::path& tree,
+std::optional<std::string> Checkout(const Job& j, const Programs& p, const std::string& tmp, const std::string& tree,
                                     const Options& o);
 
 }  // namespace jolt::git

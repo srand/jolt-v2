@@ -16,7 +16,7 @@ namespace jolt::engine {
 
 namespace fs = std::filesystem;
 
-fs::path DefaultClientConfig() { return sec::TokenFilePath().parent_path() / "client.conf"; }
+std::string DefaultClientConfig() { return fs::path(sec::TokenFilePath()).parent_path() / "client.conf"; }
 
 namespace {
 
@@ -119,14 +119,14 @@ private:
 
 }  // namespace
 
-std::variant<ClientConfig, std::string> LoadClientConfig(const fs::path& file) {
+std::variant<ClientConfig, std::string> LoadClientConfig(const std::string& file) {
     std::error_code ec;
     if (!fs::exists(file, ec)) return ClientConfig{};
     std::ifstream in(file, std::ios::binary);
-    if (!in) return std::format("can't read {}: {}", file.string(), std::strerror(errno));
+    if (!in) return std::format("can't read {}: {}", file, std::strerror(errno));
     std::stringstream ss;
     ss << in.rdbuf();
-    dsl::SourceFile src{file.string(), ss.str(), dsl::FileKind::workspace};
+    dsl::SourceFile src{file, ss.str(), dsl::FileKind::workspace};
     auto parsed = dsl::Parse(src);
     if (parsed.error) return parsed.error->String();
     try {

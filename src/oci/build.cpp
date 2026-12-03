@@ -1178,7 +1178,7 @@ std::variant<State, std::string> baseState(const fs::path& archive, const fs::pa
     if (auto* e = std::get_if<std::string>(&img)) return *e;
     const Image& im = std::get<Image>(img);
     State s;
-    std::ifstream in(im.blobs / HexPart(im.parts[0].digest), std::ios::binary);
+    std::ifstream in(fs::path(im.blobs) / HexPart(im.parts[0].digest), std::ios::binary);
     std::stringstream ss;
     ss << in.rdbuf();
     json::Value cfg;
@@ -1190,7 +1190,7 @@ std::variant<State, std::string> baseState(const fs::path& archive, const fs::pa
         l.digest = im.parts[k].digest;
         l.size = im.parts[k].size;
         l.mediaType = mediaTypeOf(im.parts[k].mediaType);
-        l.file = im.blobs / HexPart(l.digest);
+        l.file = fs::path(im.blobs) / HexPart(l.digest);
         l.diffId = diffIds.IsArray() && k - 1 < diffIds.size() && diffIds[k - 1].IsString() ? diffIds[k - 1].AsString().str() : l.digest;
         s.layers.push_back(l);
     }
@@ -1222,7 +1222,7 @@ std::variant<std::vector<std::string>, DockerfileError> Build(const BuildJob& jo
     if (job.stage) {
         todo = {*job.stage};
         for (const auto& [d, archive] : in.stages) {
-            auto b = baseState(archive, in.tmp / std::format("stage-in-{}", d));
+            auto b = baseState(archive, fs::path(in.tmp) / std::format("stage-in-{}", d));
             if (auto* e = std::get_if<std::string>(&b)) return DockerfileError{plan.stages.at(d).line, *e};
             states[d] = std::get<State>(std::move(b));
             states[d].vars.clear();
@@ -1250,7 +1250,7 @@ std::variant<std::vector<std::string>, DockerfileError> Build(const BuildJob& jo
         } else if (lower(from) != "scratch") {
             auto base = in.bases.find(from);
             if (base == in.bases.end()) return DockerfileError{stage.line, std::format("FROM {}: no dependency provides the image \"{}\"", from, from)};
-            auto b = baseState(base->second, in.tmp / std::format("base-{}", k));
+            auto b = baseState(base->second, fs::path(in.tmp) / std::format("base-{}", k));
             if (auto* e = std::get_if<std::string>(&b)) return DockerfileError{stage.line, *e};
             s = std::get<State>(std::move(b));
         }
@@ -1327,13 +1327,13 @@ std::variant<std::vector<std::string>, DockerfileError> Build(const BuildJob& jo
                     auto st = stageNamed(plan.stages, k, cp.from);
                     if (!st || !states.contains(*st)) return DockerfileError{ins.line, std::format("COPY --from={} names no earlier stage", cp.from)};
                     State& other = states.at(*st);
-                    if (auto e = materialize(other, in.tmp / std::format("stage-{}", *st))) return DockerfileError{ins.line, *e};
+                    if (auto e = materialize(other, fs::path(in.tmp) / std::format("stage-{}", *st))) return DockerfileError{ins.line, *e};
                     srcDir = other.rootfs;
                     files = listing(srcDir);
                 }
-                auto entries = copyEntries(kw, cp, srcDir, files, workdir, in.tmp / std::format("layer-{}", layerCount));
+                auto entries = copyEntries(kw, cp, srcDir, files, workdir, fs::path(in.tmp) / std::format("layer-{}", layerCount));
                 if (auto* e = std::get_if<std::string>(&entries)) return DockerfileError{ins.line, *e};
-                auto layer = writeLayer(std::get<std::map<std::string, Entry>>(entries), in.tmp / std::format("layer-{}.tar", layerCount++));
+                auto layer = writeLayer(std::get<std::map<std::string, Entry>>(entries), fs::path(in.tmp) / std::format("layer-{}.tar", layerCount++));
                 if (auto* e = std::get_if<std::string>(&layer)) return DockerfileError{ins.line, *e};
                 s.layers.push_back(std::get<Layer>(layer));
                 history(ins, false);
@@ -1406,7 +1406,7 @@ std::variant<std::vector<std::string>, DockerfileError> Build(const BuildJob& jo
     std::vector<std::string> written;
     if (!target) {
         // A stage the target reads: its result, for the stages that read it.
-        if (auto e = WriteArchive(in.out / outputs[0], doc, digest, job.platform, {}, blobs)) return DockerfileError{0, *e};
+        if (auto e = WriteArchive(fs::path(in.out) / outputs[0], doc, digest, job.platform, {}, blobs)) return DockerfileError{0, *e};
         return std::vector<std::string>{outputs[0]};
     }
     if (job.extract) {
@@ -1414,15 +1414,15 @@ std::variant<std::vector<std::string>, DockerfileError> Build(const BuildJob& jo
         // links, an absolute target rewritten as relative, which the local
         // cache checks against CACHE-004's target rule when it stores the
         // artifact; empty directories stay (CACHE-005).
-        fs::path dir = in.out / "rootfs";
+        fs::path dir = fs::path(in.out) / "rootfs";
         image.rootfs.clear();
         if (auto e = materialize(image, dir, true)) return DockerfileError{0, *e};
         for (const auto& f : listing(dir, true)) written.push_back("rootfs/" + f);
     } else {
-        if (auto e = WriteArchive(in.out / outputs[0], doc, digest, job.platform, job.tags, blobs, job.compression == "gz")) return DockerfileError{0, *e};
+        if (auto e = WriteArchive(fs::path(in.out) / outputs[0], doc, digest, job.platform, job.tags, blobs, job.compression == "gz")) return DockerfileError{0, *e};
         written.push_back(outputs[0]);
     }
-    std::ofstream(in.out / outputs[1], std::ios::binary) << digest << "\n";
+    std::ofstream(fs::path(in.out) / outputs[1], std::ios::binary) << digest << "\n";
     written.push_back(outputs[1]);
     return written;
 }

@@ -549,7 +549,7 @@ std::vector<std::vector<std::string>> Influences(const Job& j) {
     return out;
 }
 
-std::optional<std::string> Fetch(const Job& j, const fs::path& file, const Options& o) {
+std::optional<std::string> Fetch(const Job& j, const std::string& file, const Options& o) {
     gopp::ptr<gopp::http::RoundTripper> rt = o.transport;
     if (!rt) {
         // The bytes as served: no compression asked for, none undone.
@@ -569,7 +569,7 @@ std::optional<std::string> Fetch(const Job& j, const fs::path& file, const Optio
     return std::format("{} attempts failed; the last: {}", attempts, *last.error);
 }
 
-std::optional<std::string> Unpack(const Job& j, const fs::path& file, const fs::path& dir) {
+std::optional<std::string> Unpack(const Job& j, const std::string& file, const std::string& dir) {
     std::error_code ec;
     fs::create_directories(dir, ec);
     Unpacker u(j, dir);
@@ -579,8 +579,8 @@ std::optional<std::string> Unpack(const Job& j, const fs::path& file, const fs::
     case Format::zip: err = unzip(u, file); break;
     case Format::tar:
     case Format::tgz: {
-        auto [f, oerr] = gopp::os::Open(file.string());
-        if (oerr) return std::format("{}: {}", file.string(), oerr.Error().str());
+        auto [f, oerr] = gopp::os::Open(file);
+        if (oerr) return std::format("{}: {}", file, oerr.Error().str());
         struct Close {
             gopp::ptr<gopp::os::File> f;
             ~Close() { f->Close(); }
@@ -599,13 +599,13 @@ std::optional<std::string> Unpack(const Job& j, const fs::path& file, const fs::
     return u.finish();
 }
 
-std::variant<std::vector<Entry>, std::string> Entries(const Job& j, const fs::path& file) {
+std::variant<std::vector<Entry>, std::string> Entries(const Job& j, const std::string& file) {
     std::vector<Entry> out;
     Format format = formatOf(j.filename);
     if (format == Format::none) return std::format("the file \"{}\" can't be unpacked", j.filename);
     if (format == Format::zip) {
         namespace zip = gopp::zip;
-        auto [zr, err] = zip::OpenReader(file.string());
+        auto [zr, err] = zip::OpenReader(file);
         if (err && err != zip::ErrInsecurePath) return std::format("can't be read as a zip archive: {}", err.Error().str());
         for (const auto& f : zr->File) {
             std::string name = f->Name.str();
@@ -615,8 +615,8 @@ std::variant<std::vector<Entry>, std::string> Entries(const Job& j, const fs::pa
         return out;
     }
     namespace tar = gopp::tar;
-    auto [f, oerr] = gopp::os::Open(file.string());
-    if (oerr) return std::format("{}: {}", file.string(), oerr.Error().str());
+    auto [f, oerr] = gopp::os::Open(file);
+    if (oerr) return std::format("{}: {}", file, oerr.Error().str());
     struct Close {
         gopp::ptr<gopp::os::File> f;
         ~Close() { f->Close(); }

@@ -5,7 +5,6 @@
 #pragma once
 
 #include <chrono>
-#include <filesystem>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -17,12 +16,12 @@
 namespace jolt::sandbox {
 
 struct Mount {
-    std::filesystem::path path;  // on the host and in the sandbox: jobs see real paths
+    std::string path;  // on the host and in the sandbox: jobs see real paths
     bool writable = false;
     // Where it appears in the sandbox instead of at path, if set: a fixed
     // path that is the same on every machine, such as a CMake project's
     // source and build directories (CMAKE-002).
-    std::filesystem::path at = {};
+    std::string at = {};
 };
 
 // Stops a job's command at once, such as a worker stopped a second time
@@ -47,13 +46,13 @@ private:
 struct Spec {
     std::vector<std::string> argv;  // argv[0] is found on the sandbox's PATH if it has no directory
     std::vector<std::pair<std::string, std::string>> env;  // the whole environment (SANDBOX-001)
-    std::filesystem::path cwd;
+    std::string cwd;
     std::vector<Mount> mounts;      // files and directories the job may read (or write)
-    std::filesystem::path tmp;      // the private temp directory (also /tmp and /var/tmp)
-    std::filesystem::path home;     // the private home directory
+    std::string tmp;                // the private temp directory (also /tmp and /var/tmp)
+    std::string home;               // the private home directory
     // Where the sandbox keeps its own files while it runs (an empty
     // directory the caller removes afterwards).
-    std::filesystem::path scratch;
+    std::string scratch;
     // The CPUs the command may run on (ENGINE-005); it sees only these
     // (SANDBOX-002). All of the machine's if empty.
     std::vector<int> cpus;
@@ -75,7 +74,7 @@ struct Spec {
 // name resolution and TLS trust (SANDBOX-004): on Linux /etc/resolv.conf,
 // /etc/hosts, /etc/nsswitch.conf and /etc/ssl/certs, those of them that
 // exist on this machine, and the files their symbolic links name.
-std::vector<std::filesystem::path> NetworkFiles();
+std::vector<std::string> NetworkFiles();
 
 struct Result {
     int exit_code = 0;       // the command's, or 128 + signal
@@ -119,7 +118,7 @@ struct HostFacts {
     std::optional<int> apparmor_restrict_unprivileged_userns;  // kernel.apparmor_restrict_unprivileged_userns
     std::optional<int> unprivileged_userns_clone;              // kernel.unprivileged_userns_clone (Debian)
     std::optional<long> max_user_namespaces;                   // user.max_user_namespaces
-    std::filesystem::path exe;                                 // this executable, which a profile must name
+    std::string exe;                                           // this executable, which a profile must name
 };
 HostFacts ReadHostFacts();
 

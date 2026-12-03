@@ -259,7 +259,7 @@ protected:
         s.listen = jolt::testing::FreeAddr();
         s.cert = (base / "server" / "tls" / "cache.pem").string();
         s.key = (base / "server" / "tls" / "cache.key").string();
-        s.token_store = cache->Config().TokenStore().string();
+        s.token_store = cache->Config().TokenStore();
         s.cluster.no_worker_wait = 5s;
         s.cluster.heartbeat_interval = 1s;
         s.cluster.jolt_version = "0.0.0-dev";

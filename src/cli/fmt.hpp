@@ -3,7 +3,6 @@
 
 #include <gopp/io.hpp>
 
-#include <filesystem>
 #include <vector>
 #include <string>
 
@@ -21,6 +20,6 @@ struct FmtOptions {
 // is canonical (or, without --check, has been made canonical); 1 when
 // --check found a file that isn't, or a file has a syntax error; 2 when
 // there is no workspace.
-int Fmt(const FmtOptions& opts, const std::filesystem::path& cwd, gopp::io::Writer& out, gopp::io::Writer& err);
+int Fmt(const FmtOptions& opts, const std::string& cwd, gopp::io::Writer& out, gopp::io::Writer& err);
 
 }  // namespace jolt::cli

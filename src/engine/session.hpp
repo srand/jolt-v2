@@ -10,7 +10,6 @@
 #include "engine/build.hpp"
 
 #include <chrono>
-#include <filesystem>
 #include <functional>
 #include <map>
 #include <optional>
@@ -35,7 +34,7 @@ struct BuildStatus {
 std::string StatusText(const BuildStatus& s, std::size_t width);
 
 struct SessionOptions {
-    std::filesystem::path cwd;
+    std::string cwd;
     std::vector<std::string> requests;  // as on the command line: lib:debug=true@linux-amd64-gcc
     bool keep_going = false;
     bool force = false;  // jolt build --force: the requested task instances' jobs miss the cache (ENGINE-007)
@@ -60,26 +59,26 @@ struct SessionOptions {
     // (ENGINE-006); when RunSession is called if unset.
     std::optional<std::chrono::steady_clock::time_point> started;
     // The local cache; its default location if empty (CACHE-001).
-    std::filesystem::path cache_dir;
+    std::string cache_dir;
     // Whether declared jobs are looked up and run; tests of evaluation turn
     // it off.
     bool run_jobs = true;
     // The CPU limit and where it is shared; the machine's and its default
     // place if unset (ENGINE-005).
     std::optional<int> cpus;
-    std::filesystem::path cpu_slots_dir;
+    std::string cpu_slots_dir;
     // The client's machine file (SANDBOX-006): its CPU limit, which cpus
     // overrides, its devices and its secrets directory (SANDBOX-007);
     // DefaultMachineFile if unset. Tests give their own, and where device
     // locks are shared and the KVM device's path (SANDBOX-005).
-    std::optional<std::filesystem::path> machine_file;
+    std::optional<std::string> machine_file;
     // The user's client.conf (DSL-026), whose ca, cache and scheduler
     // replace jolt.workspace's; none is read if unset. jolt build and jolt
     // inspect give DefaultClientConfig(); tests give their own, never the
     // user's.
-    std::optional<std::filesystem::path> client_config;
-    std::filesystem::path device_locks_dir;
-    std::optional<std::filesystem::path> kvm_device;
+    std::optional<std::string> client_config;
+    std::string device_locks_dir;
+    std::optional<std::string> kvm_device;
     // jolt build -j <n>: the build's jobs that execute commands on the
     // client's machine together take at most n CPUs, on top of the CPU
     // limit (ENGINE-005); only the CPU limit if unset. At least 1.
@@ -88,7 +87,7 @@ struct SessionOptions {
     // character device, that the build's jobs take slots from and pass to
     // make inside them; without it, MAKEFLAGS's --jobserver-auth=fifo:<path>
     // of environment. Neither with -j (ENGINE-005).
-    std::optional<std::filesystem::path> jobserver;
+    std::optional<std::string> jobserver;
     // Recipe texts that replace the files on disk, by workspace path: an
     // editor's unsaved contents (IDE-001).
     std::map<std::string, std::string> sources;
@@ -107,7 +106,7 @@ struct SessionOptions {
     // value, if set, and the token file. From the environment if unset.
     struct TokenSource {
         std::optional<std::string> env;
-        std::filesystem::path file;
+        std::string file;
     };
     std::optional<TokenSource> token;
     // CACHE-002's timeout (10 s) and retry delay (30 s), and the renewal
@@ -191,7 +190,7 @@ struct Inspection {
     std::string instance;
     std::string config;
     std::string salt;
-    std::filesystem::path out_dir;  // its directory in .jolt/out (ENGINE-004)
+    std::string out_dir;  // its directory in .jolt/out (ENGINE-004)
     std::vector<std::pair<std::string, dsl::Value>> config_reads;
     struct Dep {
         std::string instance;

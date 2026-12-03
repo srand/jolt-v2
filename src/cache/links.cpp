@@ -170,7 +170,7 @@ bool LinksUnavailable() {
 #endif
 }
 
-std::error_code PlaceLink(const std::string& target, const fs::path& to) {
+std::error_code PlaceLink(const std::string& target, const std::string& to) {
     std::error_code ec;
     fs::file_status st = fs::symlink_status(to, ec);
     ec.clear();
@@ -224,8 +224,8 @@ std::optional<std::string> copyNamed(const std::vector<FileEntry>& entries, cons
 
 }  // namespace
 
-std::optional<std::string> PlaceLinkCopy(const std::vector<FileEntry>& entries, const std::string& path, const fs::path& to,
-                                         const std::function<fs::path(const FileEntry&)>& source) {
+std::optional<std::string> PlaceLinkCopy(const std::vector<FileEntry>& entries, const std::string& path, const std::string& to,
+                                         const std::function<std::string(const FileEntry&)>& source) {
     std::error_code ec;
     fs::remove_all(to, ec);
     return copyNamed(entries, path, to, source, 0);

@@ -18,7 +18,6 @@
 
 #include <chrono>
 #include <cstdint>
-#include <filesystem>
 #include <functional>
 #include <map>
 #include <memory>
@@ -53,7 +52,7 @@ public:
     virtual std::vector<std::string> Rooted() = 0;
     // Imports a store path from its NAR (a file), with the store paths it
     // references, which the store holds (nix-store --import).
-    virtual std::optional<Failure> Import(const std::string& name, const std::filesystem::path& nar, const std::vector<std::string>& references) = 0;
+    virtual std::optional<Failure> Import(const std::string& name, const std::string& nar, const std::vector<std::string>& references) = 0;
     // Adds derivation files to the store (nix-store --import), after
     // realising from the caches the sources they name that it doesn't hold.
     virtual std::optional<Failure> AddDerivations(const std::vector<ident::NixDerivation>& drvs) = 0;
@@ -73,7 +72,7 @@ public:
     // The records of those of names it holds; an error if it can't be asked.
     virtual std::variant<std::vector<cache::NixPathRecord>, std::string> Records(const std::vector<std::string>& names) = 0;
     // Writes the NAR of a record to file; an error.
-    virtual std::optional<std::string> Fetch(const cache::NixPathRecord& r, const std::filesystem::path& file) = 0;
+    virtual std::optional<std::string> Fetch(const cache::NixPathRecord& r, const std::string& file) = 0;
 };
 
 // The shared cache, through c.
@@ -83,7 +82,7 @@ std::unique_ptr<NixPathSource> SharedCacheNixPaths(cache::Client& c);
 // roots_dir, registered with Nix as indirect roots (nix-store --add-root);
 // store paths are realised from caches, which replace the substituters of
 // Nix's configuration if there are any (DIST-002).
-std::shared_ptr<NixStore> SystemNixStore(std::filesystem::path roots_dir, std::vector<std::string> caches);
+std::shared_ptr<NixStore> SystemNixStore(std::string roots_dir, std::vector<std::string> caches);
 
 // What nix-store --export writes for one store path whose NAR is nar
 // (bytes), and what nix-store --import reads: the stream's opening, the
@@ -113,7 +112,7 @@ public:
     using Now = std::function<std::chrono::system_clock::time_point()>;
     // state keeps each rooted store path's NAR size and when it was last
     // used, across restarts; limit is the most NAR size it roots.
-    NixRoots(std::shared_ptr<NixStore> store, std::filesystem::path state, std::uint64_t limit, Now now = {});
+    NixRoots(std::shared_ptr<NixStore> store, std::string state, std::uint64_t limit, Now now = {});
 
     // What preparing an environment realised (AttemptRunning.realised).
     struct Realised {
@@ -153,7 +152,7 @@ private:
         std::chrono::system_clock::time_point used{};
     };
     std::shared_ptr<NixStore> store_;
-    std::filesystem::path state_;
+    std::string state_;
     std::uint64_t limit_;
     Now now_;
     gopp::sync::Mutex prepare_;  // one preparation at a time

@@ -12,7 +12,6 @@
 
 #include "cache/local.hpp"
 
-#include <filesystem>
 #include <functional>
 #include <optional>
 #include <string>
@@ -44,7 +43,7 @@ std::string RelativeLinkTarget(const std::string& path, const std::string& targe
 bool LinksUnavailable();
 
 // Places the link at to with its target, replacing a file or link there.
-std::error_code PlaceLink(const std::string& target, const std::filesystem::path& to);
+std::error_code PlaceLink(const std::string& target, const std::string& to);
 
 // Where links can't be created (LinksUnavailable): places at to a copy of
 // what the link at path of entries names, a file or, for a directory, a
@@ -52,8 +51,8 @@ std::error_code PlaceLink(const std::string& target, const std::filesystem::path
 // (CACHE-004). source gives where a file entry's content is read. An
 // error if the link breaks the target rule, or its copies nest too deep,
 // as a link to a directory that holds it would make them.
-std::optional<std::string> PlaceLinkCopy(const std::vector<FileEntry>& entries, const std::string& path, const std::filesystem::path& to,
-                                         const std::function<std::filesystem::path(const FileEntry&)>& source);
+std::optional<std::string> PlaceLinkCopy(const std::vector<FileEntry>& entries, const std::string& path, const std::string& to,
+                                         const std::function<std::string(const FileEntry&)>& source);
 
 // The digest that stands for an entry's content where a fingerprint
 // identifies a generated file by content (IDENT-002 include records, a

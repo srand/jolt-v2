@@ -357,7 +357,7 @@ std::optional<IndexContents> DecodeIndex(std::string_view bytes) {
     return c;
 }
 
-std::optional<IndexContents> ReadIndexFile(const fs::path& file) {
+std::optional<IndexContents> ReadIndexFile(const std::string& file) {
     int fd = ::open(file.c_str(), O_RDONLY | O_CLOEXEC);
     if (fd < 0) return std::nullopt;
     struct stat st;
@@ -379,18 +379,18 @@ std::optional<IndexContents> ReadIndexFile(const fs::path& file) {
     return DecodeIndex(bytes);
 }
 
-fs::path IndexFileOf(const fs::path& cache_dir, const fs::path& root) {
+std::string IndexFileOf(const std::string& cache_dir, const std::string& root) {
     std::error_code ec;
     fs::path abs = fs::absolute(root, ec);
     if (ec) abs = root;
-    return cache_dir / "indexes" / Hex(HashBytes(abs.lexically_normal().string()));
+    return fs::path(cache_dir) / "indexes" / Hex(HashBytes(abs.lexically_normal().string()));
 }
 
-WorkspaceIndex::WorkspaceIndex(fs::path root, fs::path file) : file_(std::move(file)) {
+WorkspaceIndex::WorkspaceIndex(std::string root, std::string file) : file_(std::move(file)) {
     std::error_code ec;
     root_ = fs::absolute(root, ec).lexically_normal();
-    if (ec) root_ = root.lexically_normal();
-    std::string r = root_.string();
+    if (ec) root_ = fs::path(root).lexically_normal();
+    std::string r = root_;
     while (r.size() > 1 && r.back() == '/') r.pop_back();
     root_ = r;
     root_prefix_ = r == "/" ? r : r + "/";
@@ -607,10 +607,10 @@ void WorkspaceIndex::waitSnapshot() {
     while (!completed_) done_.Wait();
 }
 
-std::optional<std::string> WorkspaceIndex::relative(const fs::path& p) const {
+std::optional<std::string> WorkspaceIndex::relative(const std::string& p) const {
     std::string s;
-    if (p.is_absolute()) {
-        s = p.lexically_normal().string();
+    if (fs::path(p).is_absolute()) {
+        s = fs::path(p).lexically_normal().string();
     } else {
         std::error_code ec;
         s = fs::absolute(p, ec).lexically_normal().string();
@@ -635,7 +635,7 @@ std::optional<IndexEntry> WorkspaceIndex::Find(std::string_view rel) {
     return *e;
 }
 
-std::optional<Digest> WorkspaceIndex::Hash(const fs::path& p) {
+std::optional<Digest> WorkspaceIndex::Hash(const std::string& p) {
     bool walk;
     {
         std::lock_guard lock(mu_);
@@ -652,11 +652,11 @@ std::optional<Digest> WorkspaceIndex::Hash(const fs::path& p) {
         }
     }
     std::error_code ec;
-    std::string key = (p.is_absolute() ? p : fs::absolute(p, ec)).lexically_normal().string();
+    std::string key = (fs::path(p).is_absolute() ? fs::path(p) : fs::absolute(p, ec)).lexically_normal().string();
     return hashOutside(key, p);
 }
 
-std::optional<Digest> WorkspaceIndex::hashOutside(const std::string& key, const fs::path& p) {
+std::optional<Digest> WorkspaceIndex::hashOutside(const std::string& key, const std::string& p) {
     // A file outside the workspace is followed if it is a link, as the
     // programs that read it do.
     struct stat st;
@@ -675,7 +675,7 @@ std::optional<Digest> WorkspaceIndex::hashOutside(const std::string& key, const 
             if (o.type == IndexType::file && o.size == e.size && o.mtime_ns == e.mtime_ns && !o.unverified && !o.unreadable) return o.digest;
         }
     }
-    hashInto(p.string(), e, /*follow=*/true);
+    hashInto(p, e, /*follow=*/true);
     outside_hashed_.fetch_add(1);
     if (hashed_fn_) hashed_fn_(key);
     if (e.unreadable) return HashFile(p);  // not a file this index can open, as one behind a link
@@ -687,7 +687,7 @@ std::optional<Digest> WorkspaceIndex::hashOutside(const std::string& key, const 
     return d;
 }
 
-std::optional<std::string> WorkspaceIndex::Changed(const fs::path& p) {
+std::optional<std::string> WorkspaceIndex::Changed(const std::string& p) {
     {
         std::lock_guard lock(mu_);
         if (!walk_) return std::nullopt;
@@ -747,7 +747,7 @@ void WorkspaceIndex::Save() {
     else old_.workspace = std::move(c.workspace);
 
     std::error_code ec;
-    fs::create_directories(file_.parent_path(), ec);
+    fs::create_directories(fs::path(file_).parent_path(), ec);
     fs::path tmp = file_;
     tmp += std::format(".{}.tmp", ::getpid());
     int fd = ::open(tmp.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);

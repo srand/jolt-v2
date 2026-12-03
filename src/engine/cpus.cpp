@@ -90,7 +90,7 @@ void BuildCpus::release(int n) {
     held_ -= n;
 }
 
-fs::path CpuSlots::DefaultDir() {
+std::string CpuSlots::DefaultDir() {
     // One place for every process of the machine, which no variable such
     // as TMPDIR changes (ENGINE-005).
 #ifdef _WIN32
@@ -146,7 +146,7 @@ void writeLimit(const fs::path& dir, int limit) {
 
 }  // namespace
 
-CpuSlots::CpuSlots(fs::path dir, std::optional<int> limit) : dir_(std::move(dir)), configured_(limit ? std::max(1, *limit) : LogicalCpus()) {
+CpuSlots::CpuSlots(std::string dir, std::optional<int> limit) : dir_(std::move(dir)), configured_(limit ? std::max(1, *limit) : LogicalCpus()) {
     std::error_code ec;
     fs::create_directories(dir_, ec);
     // Shared by every user's builds on the machine.
@@ -165,12 +165,12 @@ CpuSlots::CpuSlots(fs::path dir, std::optional<int> limit) : dir_(std::move(dir)
     // The gate, taken exclusively, keeps others from taking CPUs while
     // this one looks.
     std::optional<int> recorded = readLimit(dir_);
-    int gate = openLock(dir_ / "gate");
+    int gate = openLock(fs::path(dir_) / "gate");
     if (gate >= 0 && ::flock(gate, LOCK_EX | LOCK_NB) == 0) {
         bool idle = true;
         int upto = std::max(recorded.value_or(0), configured_);
         for (int cpu = 0; idle && cpu < upto; ++cpu) {
-            int fd = ::open((dir_ / std::format("cpu{}", cpu)).c_str(), O_RDWR | O_CLOEXEC);
+            int fd = ::open((fs::path(dir_) / std::format("cpu{}", cpu)).c_str(), O_RDWR | O_CLOEXEC);
             if (fd < 0) continue;  // never taken
             if (::flock(fd, LOCK_EX | LOCK_NB) != 0) idle = false;
             ::close(fd);
@@ -186,7 +186,7 @@ CpuSlots::CpuSlots(fs::path dir, std::optional<int> limit) : dir_(std::move(dir)
         warning_ = std::format(
             "warning: the machine's CPU limit is {}, which another Jolt process recorded in {}, not this process's {}; "
             "{} applies until a Jolt process starts while no job on the machine holds a CPU",
-            *recorded, dir_.string(), configured_, *recorded);
+            *recorded, dir_, configured_, *recorded);
     }
 }
 
@@ -244,7 +244,7 @@ std::optional<BuildCpuGrant> BuildCpus::TryAcquire() {
 std::optional<CpuGrant> CpuSlots::TryAcquire() {
     // A job held back too long holds the gate exclusively: no CPU for
     // anything else until it has its own.
-    int gate = openLock(dir_ / "gate");
+    int gate = openLock(fs::path(dir_) / "gate");
     if (gate >= 0 && ::flock(gate, LOCK_SH | LOCK_NB) != 0) {
         ::close(gate);
         return std::nullopt;
@@ -252,7 +252,7 @@ std::optional<CpuGrant> CpuSlots::TryAcquire() {
     std::optional<CpuGrant> out;
     int limit = Limit();
     for (int cpu = 0; cpu < limit; ++cpu) {
-        int fd = openLock(dir_ / std::format("cpu{}", cpu));
+        int fd = openLock(fs::path(dir_) / std::format("cpu{}", cpu));
         if (fd < 0) continue;
         if (::flock(fd, LOCK_EX | LOCK_NB) == 0) {
             out.emplace(std::vector<int>{allowed_.empty() ? cpu : allowed_[static_cast<std::size_t>(cpu) % allowed_.size()]}, std::vector<int>{fd});
@@ -269,7 +269,7 @@ std::optional<CpuGrant> CpuSlots::TryAcquire() {
 
 CpuGrant CpuSlots::Acquire(int want, std::chrono::seconds starvation) {
     auto start = std::chrono::steady_clock::now();
-    int gate = openLock(dir_ / "gate");
+    int gate = openLock(fs::path(dir_) / "gate");
     bool starving = false;
     for (;;) {
         if (!starving && std::chrono::steady_clock::now() - start > starvation) {
@@ -285,7 +285,7 @@ CpuGrant CpuSlots::Acquire(int want, std::chrono::seconds starvation) {
             int n = std::clamp(want, 1, limit);
             std::vector<int> cpus, fds;
             for (int cpu = 0; cpu < limit && static_cast<int>(cpus.size()) < n; ++cpu) {
-                int fd = openLock(dir_ / std::format("cpu{}", cpu));
+                int fd = openLock(fs::path(dir_) / std::format("cpu{}", cpu));
                 if (fd < 0) continue;
                 if (::flock(fd, LOCK_EX | LOCK_NB) == 0) {
                     cpus.push_back(allowed_.empty() ? cpu : allowed_[static_cast<std::size_t>(cpu) % allowed_.size()]);
@@ -353,10 +353,10 @@ extern "C" void giveBackAndDie(int sig) {
 
 }  // namespace
 
-std::optional<std::string> NotAJobserver(const fs::path& path) {
+std::optional<std::string> NotAJobserver(const std::string& path) {
     struct stat st;
-    if (::stat(path.c_str(), &st) != 0) return std::format("\"{}\" doesn't exist", path.string());
-    if (!S_ISFIFO(st.st_mode) && !S_ISCHR(st.st_mode)) return std::format("\"{}\" isn't a FIFO or character device", path.string());
+    if (::stat(path.c_str(), &st) != 0) return std::format("\"{}\" doesn't exist", path);
+    if (!S_ISFIFO(st.st_mode) && !S_ISCHR(st.st_mode)) return std::format("\"{}\" isn't a FIFO or character device", path);
     return std::nullopt;
 }
 
@@ -396,10 +396,10 @@ MakeflagsJobserver ParseMakeflags(const std::string& makeflags) {
     return out;
 }
 
-std::variant<std::unique_ptr<Jobserver>, std::string> Jobserver::Open(const fs::path& path) {
+std::variant<std::unique_ptr<Jobserver>, std::string> Jobserver::Open(const std::string& path) {
     if (auto why = NotAJobserver(path)) return *why;
     int fd = ::open(path.c_str(), O_RDWR | O_NONBLOCK | O_CLOEXEC);
-    if (fd < 0) return std::format("can't open \"{}\": {}", path.string(), std::strerror(errno));
+    if (fd < 0) return std::format("can't open \"{}\": {}", path, std::strerror(errno));
     return std::unique_ptr<Jobserver>(new Jobserver(path, fd));
 }
 

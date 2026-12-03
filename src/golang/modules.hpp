@@ -9,7 +9,6 @@
 #include "cxx/primitives.hpp"
 #include "download/download.hpp"
 
-#include <filesystem>
 #include <functional>
 #include <optional>
 #include <string>
@@ -135,13 +134,13 @@ std::string HashMod(std::string_view content);
 
 // The h1: hash of a module zip, over the names and contents of its files,
 // or why it can't be read.
-std::variant<std::string, std::string> HashZip(const std::filesystem::path& zip);
+std::variant<std::string, std::string> HashZip(const std::string& zip);
 
 // Unpacks a module zip of path@version into dir: every entry must lie
 // below "<path>@<version>/", which is dropped, and none may leave dir. An
 // error names the entry.
-std::optional<std::string> UnpackZip(const std::filesystem::path& zip, const std::string& path, const std::string& version,
-                                     const std::filesystem::path& dir);
+std::optional<std::string> UnpackZip(const std::string& zip, const std::string& path, const std::string& version,
+                                     const std::string& dir);
 
 // Fetches every module of fetches from proxy into the module cache
 // modcache, checking each against its hash: <modcache>/cache/download/
@@ -150,7 +149,7 @@ std::optional<std::string> UnpackZip(const std::filesystem::path& zip, const std
 // version>/. tmp is for downloads. An error names the module, its version
 // and the reason: both hashes for a mismatch, the status or error for a
 // proxy that can't be reached or answers with an error (GO-003).
-std::optional<std::string> FetchAll(const std::vector<Fetch>& fetches, const std::string& proxy, const std::filesystem::path& modcache,
-                                    const std::filesystem::path& tmp, const download::Options& o);
+std::optional<std::string> FetchAll(const std::vector<Fetch>& fetches, const std::string& proxy, const std::string& modcache,
+                                    const std::string& tmp, const download::Options& o);
 
 }  // namespace jolt::golang

@@ -104,7 +104,7 @@ int RunScheduler(const ServeSettings& s, gopp::io::Writer& logw, gopp::chan<bool
     return code;
 }
 
-int CheckScheduler(std::string_view address, const std::filesystem::path& certificate, gopp::io::Writer& err) {
+int CheckScheduler(std::string_view address, const std::string& certificate, gopp::io::Writer& err) {
     return sec::CheckServer("jolt scheduler check", address, certificate, err);
 }
 

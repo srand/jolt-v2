@@ -17,7 +17,7 @@ std::variant<std::unique_ptr<CacheServer>, std::string> CacheServer::Start(const
 
     // Never a key or a token: the key's path only.
     out(std::format("starting: listen {}, storage {}, certificate {}, key {}, token store {}, size limit {}", config.listen,
-                    config.storage.string(), config.certificate->string(), config.key->string(), config.TokenStore().string(),
+                    config.storage, *config.certificate, *config.key, config.TokenStore(),
                     config.size_limit ? std::format("{} bytes", *config.size_limit) : std::string("80% of the file system")));
 
     SharedStoreOptions so;
@@ -84,7 +84,7 @@ std::string CacheServer::Addr() const { return std::string(listener_->Addr()->St
 
 gopp::error CacheServer::Serve() {
     if (closed_) return nullptr;
-    log_(std::format("ready on {} with storage {}", config_.listen, config_.storage.string()));
+    log_(std::format("ready on {} with storage {}", config_.listen, config_.storage));
     gopp::error err = http_->Serve(tls::NewListener(listener_, sec::ServerTLS(certs_)));
     // Stopping closes the listener first, so that a Serve that starts late
     // returns at once too.

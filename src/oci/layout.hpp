@@ -6,7 +6,6 @@
 #include <gopp/encoding/json.hpp>
 
 #include <cstdint>
-#include <filesystem>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -54,17 +53,17 @@ struct Image {
     Document manifest;
     std::string digest;
     std::vector<std::string> names;  // org.opencontainers.image.ref.name
-    std::filesystem::path blobs;     // blobs/sha256/
+    std::string blobs;               // blobs/sha256/
     std::vector<Blob> parts;         // config first
 };
 
 // Unpacks archive's layout into dir; an error names the archive.
-std::variant<Image, std::string> UnpackImage(const std::filesystem::path& archive, const std::filesystem::path& dir);
+std::variant<Image, std::string> UnpackImage(const std::string& archive, const std::string& dir);
 
 // A blob to write in an archive: a file, or bytes.
 struct ArchiveBlob {
     std::string digest;
-    std::filesystem::path file;
+    std::string file;
     std::optional<std::string> bytes;
 };
 
@@ -72,7 +71,7 @@ struct ArchiveBlob {
 // one entry per name (org.opencontainers.image.ref.name; one entry without
 // it if names is empty), the manifest and the blobs, every time 0;
 // gzip-compressed with gzip.
-std::optional<std::string> WriteArchive(const std::filesystem::path& archive, const Document& manifest, const std::string& digest,
+std::optional<std::string> WriteArchive(const std::string& archive, const Document& manifest, const std::string& digest,
                                         const std::string& platform, const std::vector<std::string>& names, const std::vector<ArchiveBlob>& blobs,
                                         bool gzip = false);
 

@@ -27,7 +27,6 @@
 
 #include <chrono>
 #include <cstdint>
-#include <filesystem>
 #include <functional>
 #include <map>
 #include <optional>
@@ -76,9 +75,9 @@ using Result = std::variant<T, StoreError>;
 // directory are created (mode 0600 and 0700) by the first change.
 class TokenStore {
 public:
-    explicit TokenStore(std::filesystem::path file) : file_(std::move(file)) {}
+    explicit TokenStore(std::string file) : file_(std::move(file)) {}
 
-    const std::filesystem::path& File() const { return file_; }
+    const std::string& File() const { return file_; }
 
     struct Created {
         std::string token;  // shown once, never stored
@@ -96,7 +95,7 @@ public:
     Result<TokenInfo> Revoke(std::string_view id, Time now = std::chrono::system_clock::now());
 
 private:
-    std::filesystem::path file_;
+    std::string file_;
 };
 
 // Who made a request: the token's id and role.
@@ -137,8 +136,8 @@ public:
     };
 
     // A store whose file doesn't exist yet holds no tokens.
-    Verifier(std::filesystem::path store, Options options);
-    explicit Verifier(std::filesystem::path store) : Verifier(std::move(store), Options{}) {}
+    Verifier(std::string store, Options options);
+    explicit Verifier(std::string store) : Verifier(std::move(store), Options{}) {}
     ~Verifier();
     Verifier(const Verifier&) = delete;
     Verifier& operator=(const Verifier&) = delete;
@@ -158,7 +157,7 @@ private:
     void refresh();                         // under mu_
     void recordUse(const std::string& id);  // under mu_
 
-    std::filesystem::path store_;
+    std::string store_;
     Options options_;
     gopp::sync::Mutex mu_;
     bool loaded_ = false;

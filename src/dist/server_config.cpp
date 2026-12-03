@@ -108,12 +108,12 @@ private:
 
 }  // namespace
 
-std::variant<SchedulerFileConfig, std::string> LoadSchedulerConfig(const fs::path& file) {
+std::variant<SchedulerFileConfig, std::string> LoadSchedulerConfig(const std::string& file) {
     std::ifstream in(file, std::ios::binary);
-    if (!in) return std::format("can't read the configuration file {}: {}", file.string(), std::strerror(errno));
+    if (!in) return std::format("can't read the configuration file {}: {}", file, std::strerror(errno));
     std::stringstream ss;
     ss << in.rdbuf();
-    dsl::SourceFile src{file.string(), ss.str(), dsl::FileKind::workspace};
+    dsl::SourceFile src{file, ss.str(), dsl::FileKind::workspace};
     auto parsed = dsl::Parse(src);
     if (parsed.error) return parsed.error->String();
     try {
@@ -123,17 +123,17 @@ std::variant<SchedulerFileConfig, std::string> LoadSchedulerConfig(const fs::pat
     }
 }
 
-std::optional<std::string> CheckSchedulerConfig(const SchedulerFileConfig& c, const fs::path& file) {
+std::optional<std::string> CheckSchedulerConfig(const SchedulerFileConfig& c, const std::string& file) {
     if (!c.certificate && !c.key) {
         return std::format("{}: the certificate and key are missing: set certificate and key to the PEM files of the "
                            "scheduler's certificate chain and private key",
-                           file.string());
+                           file);
     }
     if (!c.certificate) {
         return std::format("{}: the certificate is missing: set certificate to the PEM file of the scheduler's certificate chain",
-                           file.string());
+                           file);
     }
-    if (!c.key) return std::format("{}: the key is missing: set key to the PEM file of the scheduler's private key", file.string());
+    if (!c.key) return std::format("{}: the key is missing: set key to the PEM file of the scheduler's private key", file);
     return std::nullopt;
 }
 

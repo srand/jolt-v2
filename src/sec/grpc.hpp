@@ -25,7 +25,6 @@
 #include <gopp/net/http.hpp>
 #include <gopp/sync.hpp>
 
-#include <filesystem>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -43,7 +42,7 @@ public:
     using Log = std::function<void(const std::string&)>;
 
     // Reads and checks both files; an error names the file and the reason.
-    static std::variant<std::shared_ptr<CertificateFiles>, std::string> Load(std::filesystem::path cert, std::filesystem::path key,
+    static std::variant<std::shared_ptr<CertificateFiles>, std::string> Load(std::string cert, std::string key,
                                                                              Log log = {});
 
     // The certificate for a new connection. If either file changed, they
@@ -52,15 +51,15 @@ public:
     // stays in use.
     gopp::tls::Certificate Current();
 
-    CertificateFiles(std::filesystem::path cert, std::filesystem::path key, Log log) :
+    CertificateFiles(std::string cert, std::string key, Log log) :
         cert_(std::move(cert)), key_(std::move(key)), log_(std::move(log)) {}
 
 private:
     using Stamp = std::optional<std::pair<std::int64_t, std::uint64_t>>;  // mtime ns, inode
-    Stamp stampOf(const std::filesystem::path& p) const;
+    Stamp stampOf(const std::string& p) const;
     std::optional<std::string> load();  // under mu_; an error
 
-    std::filesystem::path cert_, key_;
+    std::string cert_, key_;
     Log log_;
     gopp::sync::Mutex mu_;
     Stamp certStamp_, keyStamp_;
@@ -79,7 +78,7 @@ gopp::tls::Config ServerTLS(std::shared_ptr<CertificateFiles> certs);
 // checked; no token and no request are sent. Returns 0 if it completes, and
 // otherwise 1 with an error on err, after command, naming the address and
 // the reason.
-int CheckServer(std::string_view command, std::string_view address, const std::filesystem::path& certificate, gopp::io::Writer& err);
+int CheckServer(std::string_view command, std::string_view address, const std::string& certificate, gopp::io::Writer& err);
 
 // HTTP/2 over TLS only: no HTTP/1, no clear-text HTTP/2.
 gopp::http::Protocols HTTP2Only();

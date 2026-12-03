@@ -7,7 +7,6 @@
 #include "dsl/source.hpp"
 #include "dsl/value.hpp"
 
-#include <filesystem>
 #include <functional>
 #include <map>
 #include <optional>
@@ -61,11 +60,11 @@ struct DirectDeps {
 // the workspace root, and the workspace root on disk, which glob reads.
 struct EvalContext {
     EvalContext() = default;
-    EvalContext(std::string f, std::filesystem::path ws = {}, std::vector<GlobRecord>* g = nullptr)
+    EvalContext(std::string f, std::string ws = {}, std::vector<GlobRecord>* g = nullptr)
         : file(std::move(f)), workspace(std::move(ws)), globs(g) {}
 
     std::string file;                   // for example lib/jolt.build
-    std::filesystem::path workspace;    // the workspace root on disk
+    std::string workspace;              // the workspace root on disk
     std::vector<GlobRecord>* globs = nullptr;  // where glob calls are recorded, if anywhere
     // The configuration that config.<attribute> reads, if any, and where the
     // attributes read are recorded (DSL-006).

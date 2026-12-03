@@ -40,7 +40,7 @@ Digest HashBytes(std::string_view bytes) {
     return h.Final();
 }
 
-std::optional<Digest> HashFile(const std::filesystem::path& p) {
+std::optional<Digest> HashFile(const std::string& p) {
     std::ifstream f(p, std::ios::binary);
     if (!f) return std::nullopt;
     Hasher h;

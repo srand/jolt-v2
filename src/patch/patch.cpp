@@ -615,7 +615,7 @@ std::variant<std::string, NoMatch> ApplyHunks(std::string_view content, const st
     return join(file);
 }
 
-std::variant<Applied, std::string> Apply(const std::vector<FilePatch>& files, const std::string& name, std::int64_t strip, const fs::path& tree) {
+std::variant<Applied, std::string> Apply(const std::vector<FilePatch>& files, const std::string& name, std::int64_t strip, const std::string& tree) {
     Applied out;
     for (const auto& f : files) {
         auto at = [&](std::size_t line, const std::string& why) { return std::format("{}:{}: {}", name, line, why); };

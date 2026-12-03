@@ -35,15 +35,15 @@ std::optional<std::string> Output(const std::vector<std::string>& argv, const Ou
 
     posix_spawn_file_actions_t fa;
     posix_spawn_file_actions_init(&fa);
-    std::string in = opts.stdin_file.empty() ? std::string("/dev/null") : opts.stdin_file.string();
-    std::string outFile = opts.stdout_file.string();
+    std::string in = opts.stdin_file.empty() ? std::string("/dev/null") : opts.stdin_file;
+    std::string outFile = opts.stdout_file;
     posix_spawn_file_actions_addopen(&fa, 0, in.c_str(), O_RDONLY, 0);
     if (!outFile.empty()) posix_spawn_file_actions_addopen(&fa, 1, outFile.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
     else posix_spawn_file_actions_adddup2(&fa, fds[1], 1);
     if (opts.with_stderr) posix_spawn_file_actions_adddup2(&fa, fds[1], 2);
     else if (errFile) posix_spawn_file_actions_adddup2(&fa, ::fileno(errFile), 2);
     else posix_spawn_file_actions_addopen(&fa, 2, "/dev/null", O_WRONLY, 0);
-    std::string dir = opts.dir.string();
+    std::string dir = opts.dir;
     if (!dir.empty()) posix_spawn_file_actions_addchdir_np(&fa, dir.c_str());
 
     std::vector<std::string> envStore;
@@ -132,14 +132,14 @@ std::optional<std::string> interpreterOf(const std::filesystem::path& exe) {
 
 }  // namespace
 
-std::vector<std::filesystem::path> SharedLibraries(const std::filesystem::path& exe) {
+std::vector<std::string> SharedLibraries(const std::string& exe) {
     std::vector<std::filesystem::path> out;
     auto interp = interpreterOf(exe);
-    if (!interp) return out;  // static, or not ELF: it needs none
+    if (!interp) return {};  // static, or not ELF: it needs none
     OutputOptions quiet;
     quiet.with_stderr = false;
-    auto text = Output({*interp, "--list", exe.string()}, quiet);
-    if (!text) return out;
+    auto text = Output({*interp, "--list", exe}, quiet);
+    if (!text) return {};
     // Lines as ldd prints them: "\tlibc.so.6 => /lib/libc.so.6 (0x...)"
     // or "\t/lib64/ld-linux-x86-64.so.2 (0x...)".
     for (std::size_t k = 0; k < text->size();) {
@@ -152,7 +152,7 @@ std::vector<std::filesystem::path> SharedLibraries(const std::filesystem::path& 
         std::error_code ec;
         if (std::filesystem::is_regular_file(path, ec) && std::find(out.begin(), out.end(), path) == out.end()) out.push_back(path);
     }
-    return out;
+    return {out.begin(), out.end()};
 }
 
 }  // namespace jolt::ident

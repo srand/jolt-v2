@@ -541,7 +541,7 @@ constexpr std::uint64_t SmallObject = MaxChunk;
 
 }  // namespace
 
-CallError Client::UploadArtifact(const BuildId& build, const Digest& fingerprint, const fs::path& dir, const std::vector<FileEntry>& files,
+CallError Client::UploadArtifact(const BuildId& build, const Digest& fingerprint, const std::string& dir, const std::vector<FileEntry>& files,
                                  const std::string& output) {
     std::optional<OutputRef> out;
     if (!output.empty()) out = OutputRef{ident::HashBytes(output), output.size()};
@@ -572,13 +572,13 @@ CallError Client::UploadArtifact(const BuildId& build, const Digest& fingerprint
             if (it == sources.end()) continue;
             const auto& [path, size] = it->second;
             if (size > SmallObject) {
-                std::ifstream in(dir / path, std::ios::binary);
-                if (!in) return CallError{codes::Canceled, std::format("can't read {}", (dir / path).string())};
+                std::ifstream in(fs::path(dir) / path, std::ios::binary);
+                if (!in) return CallError{codes::Canceled, std::format("can't read {}", (fs::path(dir) / path).string())};
                 auto r = WriteObject(build, d, size, [&]() -> std::variant<std::string, std::string> {
                     std::string chunk(MaxChunk, '\0');
                     in.read(chunk.data(), static_cast<std::streamsize>(chunk.size()));
                     chunk.resize(static_cast<std::size_t>(in.gcount()));
-                    if (in.bad()) return std::variant<std::string, std::string>(std::in_place_index<1>, "can't read " + (dir / path).string());
+                    if (in.bad()) return std::variant<std::string, std::string>(std::in_place_index<1>, "can't read " + (fs::path(dir) / path).string());
                     return std::variant<std::string, std::string>(std::in_place_index<0>, std::move(chunk));
                 });
                 if (auto* e = std::get_if<CallError>(&r)) return *e;
@@ -588,8 +588,8 @@ CallError Client::UploadArtifact(const BuildId& build, const Digest& fingerprint
             if (path.empty()) {
                 content = output;
             } else {
-                auto c = readFile(dir / path);
-                if (!c) return CallError{codes::Canceled, std::format("can't read {}", (dir / path).string())};
+                auto c = readFile(fs::path(dir) / path);
+                if (!c) return CallError{codes::Canceled, std::format("can't read {}", (fs::path(dir) / path).string())};
                 content = std::move(*c);
             }
             if (!batch.empty() && !BatchFits(batchBytes + content.size(), batch.size() + 1)) {
@@ -614,7 +614,7 @@ CallError Client::UploadArtifact(const BuildId& build, const Digest& fingerprint
     }
 }
 
-Client::Result<Client::Downloaded> Client::DownloadArtifact(const Digest& fingerprint, const fs::path& dir) {
+Client::Result<Client::Downloaded> Client::DownloadArtifact(const Digest& fingerprint, const std::string& dir) {
     auto got = GetArtifact(fingerprint);
     if (auto* e = std::get_if<CallError>(&got)) return *e;
     Downloaded d;
@@ -628,8 +628,8 @@ Client::Result<Client::Downloaded> Client::DownloadArtifact(const Digest& finger
     for (const auto& f : d.manifest.files) {
         if (f.IsDirectory()) {
             // An empty directory, created (CACHE-005).
-            fs::create_directories(dir / f.path, ec);
-            if (ec) return CallError{codes::Canceled, std::format("can't write {}: {}", (dir / f.path).string(), ec.message())};
+            fs::create_directories(fs::path(dir) / f.path, ec);
+            if (ec) return CallError{codes::Canceled, std::format("can't write {}: {}", (fs::path(dir) / f.path).string(), ec.message())};
             continue;
         }
         if (f.IsLink()) continue;  // placed below, once the files are
@@ -642,7 +642,7 @@ Client::Result<Client::Downloaded> Client::DownloadArtifact(const Digest& finger
         if (ident::HashBytes(content) != digest) return CallError{codes::DataLoss, "a downloaded object doesn't match its hash"};
         if (d.manifest.output && digest == d.manifest.output->digest) d.output = std::string(content);
         for (const FileEntry* f : byDigest[digest]) {
-            fs::path to = dir / f->path;
+            fs::path to = fs::path(dir) / f->path;
             std::error_code dec;
             fs::create_directories(to.parent_path(), dec);
             std::ofstream o(to, std::ios::binary | std::ios::trunc);
@@ -663,7 +663,7 @@ Client::Result<Client::Downloaded> Client::DownloadArtifact(const Digest& finger
             if (auto e = ReadObject(digest, [&](std::string_view chunk) { content.append(chunk); })) return e;
             return place(digest, content);
         }
-        fs::path first = dir / targets.front()->path;
+        fs::path first = fs::path(dir) / targets.front()->path;
         std::error_code dec;
         fs::create_directories(first.parent_path(), dec);
         ident::Hasher h;
@@ -681,7 +681,7 @@ Client::Result<Client::Downloaded> Client::DownloadArtifact(const Digest& finger
         if (h.Final() != digest) return CallError{codes::DataLoss, "a downloaded object doesn't match its hash"};
         if (d.manifest.output && digest == d.manifest.output->digest) d.output = readFile(first).value_or("");
         for (const FileEntry* f : targets) {
-            fs::path to = dir / f->path;
+            fs::path to = fs::path(dir) / f->path;
             if (to != first) {
                 fs::create_directories(to.parent_path(), dec);
                 fs::copy_file(first, to, fs::copy_options::overwrite_existing, dec);
@@ -727,11 +727,11 @@ Client::Result<Client::Downloaded> Client::DownloadArtifact(const Digest& finger
     // copies of what they name where links can't be made.
     for (const auto& f : d.manifest.files) {
         if (!f.IsLink()) continue;
-        fs::path to = dir / f.path;
+        fs::path to = fs::path(dir) / f.path;
         std::error_code dec;
         fs::create_directories(to.parent_path(), dec);
         if (LinksUnavailable()) {
-            if (auto e = PlaceLinkCopy(d.manifest.files, f.path, to, [&](const FileEntry& e) { return dir / e.path; })) return CallError{codes::DataLoss, *e};
+            if (auto e = PlaceLinkCopy(d.manifest.files, f.path, to, [&](const FileEntry& e) { return fs::path(dir) / e.path; })) return CallError{codes::DataLoss, *e};
             continue;
         }
         if (auto lec = PlaceLink(f.link_target, to)) return CallError{codes::Canceled, std::format("can't write {}: {}", to.string(), lec.message())};

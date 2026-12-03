@@ -178,12 +178,12 @@ bool IsHttpsUrl(std::string_view url) {
     return !rest.empty() && rest.find('/') == std::string_view::npos;
 }
 
-std::variant<WorkerFileConfig, std::string> LoadWorkerConfig(const fs::path& file) {
+std::variant<WorkerFileConfig, std::string> LoadWorkerConfig(const std::string& file) {
     std::ifstream in(file, std::ios::binary);
-    if (!in) return std::format("can't read the configuration file {}: {}", file.string(), std::strerror(errno));
+    if (!in) return std::format("can't read the configuration file {}: {}", file, std::strerror(errno));
     std::stringstream ss;
     ss << in.rdbuf();
-    dsl::SourceFile src{file.string(), ss.str(), dsl::FileKind::workspace};
+    dsl::SourceFile src{file, ss.str(), dsl::FileKind::workspace};
     auto parsed = dsl::Parse(src);
     if (parsed.error) return parsed.error->String();
     try {
@@ -193,15 +193,15 @@ std::variant<WorkerFileConfig, std::string> LoadWorkerConfig(const fs::path& fil
     }
 }
 
-std::optional<std::string> CheckWorkerConfig(const WorkerFileConfig& c, const fs::path& file, bool have_env_token) {
+std::optional<std::string> CheckWorkerConfig(const WorkerFileConfig& c, const std::string& file, bool have_env_token) {
     for (const auto& [name, url] : {std::pair<std::string_view, const std::string&>{"scheduler", c.scheduler}, {"cache", c.cache}}) {
-        if (url.empty()) return std::format("{}: {} is missing: set {} to the {}'s https url", file.string(), name, name, name == "cache" ? "shared cache" : "scheduler");
+        if (url.empty()) return std::format("{}: {} is missing: set {} to the {}'s https url", file, name, name, name == "cache" ? "shared cache" : "scheduler");
         if (!IsHttpsUrl(url)) {
-            return std::format("{}: {}: the url \"{}\" isn't https: https is required (https://<host>[:<port>])", file.string(), name, url);
+            return std::format("{}: {}: the url \"{}\" isn't https: https is required (https://<host>[:<port>])", file, name, url);
         }
     }
     if (!have_env_token && !c.token_file) {
-        return std::format("{}: token_file is missing: set token_file to the file that holds the worker token, or set JOLT_TOKEN", file.string());
+        return std::format("{}: token_file is missing: set token_file to the file that holds the worker token, or set JOLT_TOKEN", file);
     }
     return std::nullopt;
 }

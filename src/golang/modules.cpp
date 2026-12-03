@@ -401,13 +401,13 @@ std::variant<std::vector<std::pair<std::string, std::string>>, std::string> zipF
 
 }  // namespace
 
-std::variant<std::string, std::string> HashZip(const fs::path& zip) {
+std::variant<std::string, std::string> HashZip(const std::string& zip) {
     auto files = zipFiles(zip);
     if (auto* e = std::get_if<1>(&files)) return std::variant<std::string, std::string>(std::in_place_index<1>, *e);
     return Hash1(std::move(std::get<0>(files)));
 }
 
-std::optional<std::string> UnpackZip(const fs::path& zip, const std::string& path, const std::string& version, const fs::path& dir) {
+std::optional<std::string> UnpackZip(const std::string& zip, const std::string& path, const std::string& version, const std::string& dir) {
     auto files = zipFiles(zip);
     if (auto* e = std::get_if<1>(&files)) return *e;
     const std::string prefix = path + "@" + version + "/";
@@ -423,7 +423,7 @@ std::optional<std::string> UnpackZip(const fs::path& zip, const std::string& pat
     return std::nullopt;
 }
 
-std::optional<std::string> FetchAll(const std::vector<Fetch>& fetches, const std::string& proxy, const fs::path& modcache, const fs::path& tmp,
+std::optional<std::string> FetchAll(const std::vector<Fetch>& fetches, const std::string& proxy, const std::string& modcache, const std::string& tmp,
                                     const download::Options& o) {
     gopp::ptr<gopp::http::RoundTripper> rt = o.transport;
     if (!rt) {
@@ -436,7 +436,7 @@ std::optional<std::string> FetchAll(const std::vector<Fetch>& fetches, const std
         const std::string what = std::format("the module {} {}", f.path, f.version);
         const std::string ext = f.zip ? ".zip" : ".mod";
         const std::string url = std::format("{}/{}/@v/{}{}", proxy, Escape(f.path), Escape(f.version), ext);
-        const fs::path file = tmp / std::format("fetch-{}{}", n++, ext);
+        const fs::path file = fs::path(tmp) / std::format("fetch-{}{}", n++, ext);
         if (auto e = get(url, file, *rt)) return std::format("{}: {} can't be fetched: {}", what, url, *e);
         std::string hash;
         if (f.zip) {
@@ -451,7 +451,7 @@ std::optional<std::string> FetchAll(const std::vector<Fetch>& fetches, const std
         if (hash != f.hash) {
             return std::format("{}: the {} from {} has the hash {}, but go.sum lists {}", what, f.zip ? "zip" : "go.mod", url, hash, f.hash);
         }
-        const fs::path at = modcache / "cache" / "download" / fs::path(Escape(f.path)) / "@v";
+        const fs::path at = fs::path(modcache) / "cache" / "download" / fs::path(Escape(f.path)) / "@v";
         std::error_code ec;
         fs::create_directories(at, ec);
         fs::rename(file, at / (Escape(f.version) + ext), ec);

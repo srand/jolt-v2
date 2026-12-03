@@ -71,24 +71,24 @@ protected:
 
 TEST_F(DiscoverTest, ENGINE001_S01_FromTheRootFindsEveryRecipe) {
     auto root = FindWorkspace(ws, "ws");
-    ASSERT_TRUE(std::holds_alternative<fs::path>(root));
-    EXPECT_EQ(std::get<fs::path>(root), ws);
+    ASSERT_EQ(root.index(), 0u);
+    EXPECT_EQ(std::get<0>(root), ws);
     EXPECT_EQ(discover().recipes, both);
 }
 
 TEST_F(DiscoverTest, ENGINE001_S02_FromASubdirectoryFindsTheEnclosingWorkspace) {
     fs::create_directories(ws / "lib/src/detail");
     auto root = FindWorkspace(ws / "lib/src/detail", "ws/lib/src/detail");
-    ASSERT_TRUE(std::holds_alternative<fs::path>(root));
-    EXPECT_EQ(std::get<fs::path>(root), ws);
+    ASSERT_EQ(root.index(), 0u);
+    EXPECT_EQ(std::get<0>(root), ws);
 }
 
 TEST_F(DiscoverTest, ENGINE001_S03_OutsideAnyWorkspaceFails) {
     fs::path elsewhere = ws.parent_path() / "elsewhere";
     fs::create_directories(elsewhere);
     auto r = FindWorkspace(elsewhere, "elsewhere");
-    ASSERT_TRUE(std::holds_alternative<std::string>(r));
-    EXPECT_EQ(std::get<std::string>(r), "no jolt.workspace found in elsewhere or any parent directory");
+    ASSERT_EQ(r.index(), 1u);
+    EXPECT_EQ(std::get<1>(r), "no jolt.workspace found in elsewhere or any parent directory");
 }
 
 TEST_F(DiscoverTest, ENGINE001_S04_ExcludedDirectoriesAreNotWalked) {

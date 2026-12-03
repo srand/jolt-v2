@@ -99,7 +99,7 @@ public:
         std::string out;
     };
     Result Run(const fs::path& dir, const std::vector<std::string>& args) const {
-        std::vector<std::string> argv = {p_.git.string()};
+        std::vector<std::string> argv = {p_.git};
         argv.insert(argv.end(), cfg_.begin(), cfg_.end());
         argv.insert(argv.end(), args.begin(), args.end());
         ident::OutputOptions o;
@@ -114,7 +114,7 @@ public:
         o.wait_status = &status;
         auto out = ident::Output(argv, o);
         if (out) return Result{std::nullopt, std::move(*out)};
-        if (status == -1) return Result{std::format("can't run {}", p_.git.string()), {}};
+        if (status == -1) return Result{std::format("can't run {}", p_.git), {}};
         std::string msg = trimmed(err);
         if (msg.empty()) msg = trimmed(failedOut);
         if (msg.empty()) msg = std::format("git {} exited with status {}", args.empty() ? std::string() : args.front(), WIFEXITED(status) ? WEXITSTATUS(status) : -1);
@@ -250,7 +250,7 @@ std::string SparsePattern(const std::string& entry) {
     return out + "/";
 }
 
-std::vector<std::pair<std::string, std::string>> Environment(const Programs& p, const fs::path& home, const fs::path& tmp, const std::vector<std::string>& inherited,
+std::vector<std::pair<std::string, std::string>> Environment(const Programs& p, const std::string& home, const std::string& tmp, const std::vector<std::string>& inherited,
                                                              const Options& o) {
     // The proxies an http job also uses (DOWNLOAD-001) and where TLS finds
     // its trusted certificates; nothing else of this process's environment,
@@ -259,9 +259,9 @@ std::vector<std::pair<std::string, std::string>> Environment(const Programs& p, 
                                                "all_proxy",  "ALL_PROXY",   "SSL_CERT_FILE", "SSL_CERT_DIR", "NIX_SSL_CERT_FILE", "CURL_CA_BUNDLE"};
     std::vector<std::pair<std::string, std::string>> env = {
         {"PATH", p.path},
-        {"HOME", home.string()},
-        {"XDG_CONFIG_HOME", (home / ".config").string()},
-        {"TMPDIR", tmp.string()},
+        {"HOME", home},
+        {"XDG_CONFIG_HOME", (fs::path(home) / ".config").string()},
+        {"TMPDIR", tmp},
         {"LANG", "C"},
         {"LC_ALL", "C"},
         {"GIT_CONFIG_NOSYSTEM", "1"},
@@ -293,7 +293,7 @@ std::vector<std::string> ConfigArgs(const Programs& p, bool lfs) {
         out.push_back(c);
     }
     if (lfs && p.lfs) {
-        std::string exe = shellQuoted(p.lfs->string());
+        std::string exe = shellQuoted(*p.lfs);
         for (const std::string& c : {"filter.lfs.process=" + exe + " filter-process", "filter.lfs.smudge=" + exe + " smudge -- %f",
                                      "filter.lfs.clean=" + exe + " clean -- %f", std::string("filter.lfs.required=true")}) {
             out.push_back("-c");
@@ -432,13 +432,13 @@ struct Checkouter {
 
 }  // namespace
 
-std::optional<std::string> Checkout(const Job& j, const Programs& p, const fs::path& tmp, const fs::path& tree, const Options& o) {
+std::optional<std::string> Checkout(const Job& j, const Programs& p, const std::string& tmp, const std::string& tree, const Options& o) {
     std::vector<std::string> env;
     for (char** e = environ; *e; ++e) env.emplace_back(*e);
     std::error_code ec;
-    const fs::path home = tmp / "home", work = tmp / "tmp", repo = tmp / "repo";
+    const fs::path home = fs::path(tmp) / "home", work = fs::path(tmp) / "tmp", repo = fs::path(tmp) / "repo";
     for (const auto& d : {home, work}) fs::create_directories(d, ec);
-    if (ec) return std::format("can't create {}: {}", tmp.string(), ec.message());
+    if (ec) return std::format("can't create {}: {}", tmp, ec.message());
     if (j.lfs && !p.lfs) return "git-lfs isn't available";
     Git git(p, Environment(p, home, work, env, o), j.lfs);
     Checkouter c{j, git};
@@ -456,7 +456,7 @@ std::optional<std::string> Checkout(const Job& j, const Programs& p, const fs::p
         fs::remove_all(d, ec);
         if (ec) return std::format("can't remove {}: {}", d.string(), ec.message());
     }
-    fs::create_directories(tree.parent_path(), ec);
+    fs::create_directories(fs::path(tree).parent_path(), ec);
     fs::rename(repo, tree, ec);
     if (ec) return std::format("can't keep the checkout: {}", ec.message());
     return std::nullopt;

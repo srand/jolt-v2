@@ -109,7 +109,7 @@ const Tree* MerkleTree::TreeOf(const Digest& digest) const {
     return &decoded_.emplace(digest, std::move(*t)).first->second;
 }
 
-std::variant<MerkleTree, std::string> BuildTree(const std::vector<FileInput>& files, const fs::path& base) {
+std::variant<MerkleTree, std::string> BuildTree(const std::vector<FileInput>& files, const std::string& base) {
     struct Node {
         std::map<std::string, Node> dirs;
         std::map<std::string, const FileInput*> files;
@@ -146,7 +146,7 @@ std::variant<MerkleTree, std::string> BuildTree(const std::vector<FileInput>& fi
             } else {
                 const FileInput& in = *f->second;
                 t.entries.push_back(TreeEntry{f->first, in.executable ? EntryKind::executable : EntryKind::file, in.digest, in.size, 1, {}});
-                out.files.emplace(in.digest, MerkleTree::File{base / in.path, in.size});
+                out.files.emplace(in.digest, MerkleTree::File{fs::path(base) / in.path, in.size});
                 ++f;
             }
         }
@@ -167,10 +167,10 @@ std::variant<MerkleTree, std::string> BuildTree(const std::vector<FileInput>& fi
     return out;
 }
 
-std::variant<MerkleTree, std::string> InputTree(const std::vector<std::string>& paths, const fs::path& workspace, ident::WorkspaceIndex& index) {
+std::variant<MerkleTree, std::string> InputTree(const std::vector<std::string>& paths, const std::string& workspace, ident::WorkspaceIndex& index) {
     std::vector<FileInput> files;
     std::function<std::optional<std::string>(const std::string&)> add = [&](const std::string& rel) -> std::optional<std::string> {
-        fs::path p = workspace / rel;
+        fs::path p = fs::path(workspace) / rel;
         std::error_code ec;
         auto st = fs::status(p, ec);
         if (ec || !fs::exists(st)) return std::format("{}: no such file", rel);

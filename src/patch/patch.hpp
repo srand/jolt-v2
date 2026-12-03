@@ -13,7 +13,6 @@
 #include "cxx/primitives.hpp"
 
 #include <cstdint>
-#include <filesystem>
 #include <functional>
 #include <optional>
 #include <string>
@@ -127,6 +126,6 @@ struct Applied {
 // that doesn't exist, a new file or a rename onto a file that exists, a
 // hunk that matches nowhere. Nothing is ever written outside tree.
 std::variant<Applied, std::string> Apply(const std::vector<FilePatch>& files, const std::string& name, std::int64_t strip,
-                                         const std::filesystem::path& tree);
+                                         const std::string& tree);
 
 }  // namespace jolt::patch

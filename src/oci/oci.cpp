@@ -345,9 +345,9 @@ private:
             }
             if (r.status == 401 || r.status == 403) {
                 r.error = credentials_ ? std::format("the registry {} refused the credentials of the Docker config file {} (status {})", ref_.registry,
-                                                     ConfigFile().string(), r.status)
+                                                     ConfigFile(), r.status)
                                        : std::format("the registry {} requires credentials, and the Docker config file {} has none for it (status {})",
-                                                     ref_.registry, ConfigFile().string(), r.status);
+                                                     ref_.registry, ConfigFile(), r.status);
                 return r;
             }
             return r;
@@ -366,7 +366,7 @@ private:
         }
         if (c.scheme == "basic") {
             if (!credentials_ || credentials_->username.empty()) {
-                return std::format("the registry {} requires credentials, and the Docker config file {} has none for it", ref_.registry, ConfigFile().string());
+                return std::format("the registry {} requires credentials, and the Docker config file {} has none for it", ref_.registry, ConfigFile());
             }
             std::string up = credentials_->username + ":" + credentials_->password;
             authorization_ = "Basic " + gopp::base64::StdEncoding.EncodeToString(gopp::as_bytes(std::string_view(up))).str();
@@ -412,11 +412,11 @@ private:
         auto [b, berr] = gopp::io::ReadAll(*resp->Body);
         if (resp->StatusCode == 401 || resp->StatusCode == 403) {
             if (credentials_) {
-                return std::format("the registry {} refused the credentials of the Docker config file {} (status {})", ref_.registry, ConfigFile().string(),
+                return std::format("the registry {} refused the credentials of the Docker config file {} (status {})", ref_.registry, ConfigFile(),
                                    resp->StatusCode);
             }
             return std::format("the registry {} requires credentials, and the Docker config file {} has none for it (status {})", ref_.registry,
-                               ConfigFile().string(), resp->StatusCode);
+                               ConfigFile(), resp->StatusCode);
         }
         if (berr || resp->StatusCode < 200 || resp->StatusCode > 299) {
             return std::format("the token service {} of the registry {} answered with status {}", realm, ref_.registry, resp->StatusCode);
@@ -493,7 +493,7 @@ std::optional<Blob> descriptor(const json::Value& d) {
 std::string hexPart(const std::string& digest) { return digest.substr(7); }
 
 // A file written in a tar archive: header, then content.
-std::optional<std::string> tarFile(gopp::tar::Writer& tw, const std::string& name, const fs::path* file, const std::string* text) {
+std::optional<std::string> tarFile(gopp::tar::Writer& tw, const std::string& name, const std::string* file, const std::string* text) {
     namespace tar = gopp::tar;
     tar::Header h;
     h.Name = gopp::string(name);
@@ -502,7 +502,7 @@ std::optional<std::string> tarFile(gopp::tar::Writer& tw, const std::string& nam
     h.ModTime = gopp::time::Unix(0, 0);
     std::error_code ec;
     h.Size = file ? static_cast<gopp::int64>(fs::file_size(*file, ec)) : static_cast<gopp::int64>(text->size());
-    if (ec) return std::format("{}: {}", file->string(), ec.message());
+    if (ec) return std::format("{}: {}", *file, ec.message());
     if (auto e = tw.WriteHeader(h)) return std::format("can't write {} in the archive: {}", name, e.Error().str());
     if (text) {
         if (auto [n, e] = tw.Write(gopp::as_bytes(std::string_view(*text))); e) return std::format("can't write {} in the archive: {}", name, e.Error().str());
@@ -553,10 +553,10 @@ std::variant<std::vector<Blob>, std::string> BlobsOf(const Document& m) {
     return out;
 }
 
-std::optional<std::string> WriteArchive(const fs::path& archive, const Document& manifest, const std::string& digest, const std::string& platform,
+std::optional<std::string> WriteArchive(const std::string& archive, const Document& manifest, const std::string& digest, const std::string& platform,
                                         const std::vector<std::string>& names, const std::vector<ArchiveBlob>& blobs, bool gzip) {
-    auto [f, err] = gopp::os::Create(archive.string());
-    if (err) return std::format("{}: {}", archive.string(), err.Error().str());
+    auto [f, err] = gopp::os::Create(archive);
+    if (err) return std::format("{}: {}", archive, err.Error().str());
     gopp::ptr<gopp::gzip::Writer> zw;
     gopp::ptr<gopp::tar::Writer> tw;
     if (gzip) {
@@ -606,11 +606,11 @@ std::optional<std::string> WriteArchive(const fs::path& archive, const Document&
                      : tarFile(*tw, "blobs/sha256/" + hexPart(b->digest), &b->file, nullptr);
     }
     writeManifest();
-    if (auto ce = tw->Close(); ce && !e) e = std::format("can't write {}: {}", archive.string(), ce.Error().str());
+    if (auto ce = tw->Close(); ce && !e) e = std::format("can't write {}: {}", archive, ce.Error().str());
     if (zw) {
-        if (auto ce = zw->Close(); ce && !e) e = std::format("can't write {}: {}", archive.string(), ce.Error().str());
+        if (auto ce = zw->Close(); ce && !e) e = std::format("can't write {}: {}", archive, ce.Error().str());
     }
-    if (auto ce = f->Close(); ce && !e) e = std::format("can't write {}: {}", archive.string(), ce.Error().str());
+    if (auto ce = f->Close(); ce && !e) e = std::format("can't write {}: {}", archive, ce.Error().str());
     return e;
 }
 
@@ -752,21 +752,21 @@ std::variant<cxx::Command, std::string> Translate(const std::string& kind, const
 
 // ---- credentials
 
-fs::path ConfigFile() {
+std::string ConfigFile() {
     if (const char* d = std::getenv("DOCKER_CONFIG"); d && *d) return fs::path(d) / "config.json";
     const char* home = std::getenv("HOME");
     return fs::path(home ? home : "") / ".docker" / "config.json";
 }
 
-std::variant<std::optional<Credentials>, std::string> CredentialsFor(const std::string& registry, const fs::path& file) {
+std::variant<std::optional<Credentials>, std::string> CredentialsFor(const std::string& registry, const std::string& file) {
     std::error_code ec;
     if (!fs::exists(file, ec)) return std::optional<Credentials>{};
     std::ifstream in(file, std::ios::binary);
     std::stringstream ss;
     ss << in.rdbuf();
-    if (!in && !in.eof()) return std::format("the Docker config file {} can't be read", file.string());
+    if (!in && !in.eof()) return std::format("the Docker config file {} can't be read", file);
     json::Value v;
-    if (json::Unmarshal(std::string_view(ss.str()), &v) || !v.IsObject()) return std::format("the Docker config file {} isn't a JSON object", file.string());
+    if (json::Unmarshal(std::string_view(ss.str()), &v) || !v.IsObject()) return std::format("the Docker config file {} isn't a JSON object", file);
     const json::Value& auths = v["auths"];
     if (!auths.IsObject()) return std::optional<Credentials>{};
     // An entry's key may be a URL: https://index.docker.io/v1/ is docker.io's.
@@ -788,7 +788,7 @@ std::variant<std::optional<Credentials>, std::string> CredentialsFor(const std::
             std::string up(gopp::asStringView(b));
             auto colon = up.find(':');
             if (err || colon == std::string::npos) {
-                return std::format("the Docker config file {}: the auth of {} isn't base64 user:password", file.string(), key.str());
+                return std::format("the Docker config file {}: the auth of {} isn't base64 user:password", file, key.str());
             }
             c.username = up.substr(0, colon);
             c.password = up.substr(colon + 1);
@@ -804,7 +804,7 @@ std::variant<std::optional<Credentials>, std::string> CredentialsFor(const std::
 
 // ---- pull
 
-std::variant<std::string, std::string> Pull(const PullJob& j, const fs::path& archive, const fs::path& tmp, const download::Options& o) {
+std::variant<std::string, std::string> Pull(const PullJob& j, const std::string& archive, const std::string& tmp, const download::Options& o) {
     auto fail = [&](const std::string& why) { return std::variant<std::string, std::string>(std::in_place_index<1>, std::format("{}: {}", j.image, why)); };
     Repository repo(j.ref, "pull", o);
 
@@ -851,7 +851,7 @@ std::variant<std::string, std::string> Pull(const PullJob& j, const fs::path& ar
     if (auto* e = std::get_if<std::string>(&blobs)) return fail(std::format("the manifest {}: {}", digest, *e));
 
     // Its config and layers, each checked against its digest.
-    fs::path dir = tmp / "blobs";
+    fs::path dir = fs::path(tmp) / "blobs";
     std::error_code ec;
     fs::create_directories(dir, ec);
     if (ec) return fail(std::format("can't create {}: {}", dir.string(), ec.message()));
@@ -889,10 +889,10 @@ std::variant<std::string, std::string> Pull(const PullJob& j, const fs::path& ar
 
 // ---- push
 
-std::variant<Image, std::string> UnpackImage(const fs::path& archive, const fs::path& dir) {
+std::variant<Image, std::string> UnpackImage(const std::string& archive, const std::string& dir) {
     namespace tar = gopp::tar;
-    auto [f, oerr] = gopp::os::Open(archive.string());
-    if (oerr) return std::format("{}: {}", archive.string(), oerr.Error().str());
+    auto [f, oerr] = gopp::os::Open(archive);
+    if (oerr) return std::format("{}: {}", archive, oerr.Error().str());
     struct Close {
         gopp::ptr<gopp::os::File> f;
         ~Close() { f->Close(); }
@@ -902,14 +902,14 @@ std::variant<Image, std::string> UnpackImage(const fs::path& archive, const fs::
     for (;;) {
         auto [h, err] = tr->Next();
         if (err == gopp::io::EOF_) break;
-        if (err) return std::format("{} isn't a tar archive: {}", archive.string(), err.Error().str());
+        if (err) return std::format("{} isn't a tar archive: {}", archive, err.Error().str());
         std::string name = h.Name.str();
         while (name.starts_with("./")) name = name.substr(2);
         if (h.Typeflag != tar::TypeReg) continue;
         // Only the layout's files: blobs/sha256/<hex>, index.json, oci-layout.
         bool blob = name.starts_with("blobs/sha256/") && name.size() == 13 + 64 && std::all_of(name.begin() + 13, name.end(), isHex);
         if (!blob && name != "index.json" && name != "oci-layout") continue;
-        fs::path to = dir / name;
+        fs::path to = fs::path(dir) / name;
         fs::create_directories(to.parent_path(), ec);
         std::ofstream out(to, std::ios::binary | std::ios::trunc);
         std::array<gopp::byte, 65536> buf;
@@ -917,55 +917,55 @@ std::variant<Image, std::string> UnpackImage(const fs::path& archive, const fs::
             auto [n, e] = tr->Read(std::span<gopp::byte>(buf.data(), buf.size()));
             if (n > 0) out.write(reinterpret_cast<const char*>(buf.data()), n);
             if (e == gopp::io::EOF_) break;
-            if (e) return std::format("{}: {}: {}", archive.string(), name, e.Error().str());
+            if (e) return std::format("{}: {}: {}", archive, name, e.Error().str());
         }
         if (!out) return std::format("can't write {}", to.string());
     }
-    std::ifstream in(dir / "index.json", std::ios::binary);
-    if (!in) return std::format("{} isn't an OCI image archive: it has no index.json", archive.string());
+    std::ifstream in(fs::path(dir) / "index.json", std::ios::binary);
+    if (!in) return std::format("{} isn't an OCI image archive: it has no index.json", archive);
     std::stringstream ss;
     ss << in.rdbuf();
     json::Value index;
     if (json::Unmarshal(std::string_view(ss.str()), &index) || !index.IsObject() || !index["manifests"].IsArray()) {
-        return std::format("{}: its index.json isn't an image index", archive.string());
+        return std::format("{}: its index.json isn't an image index", archive);
     }
     Image img;
-    img.blobs = dir / "blobs" / "sha256";
+    img.blobs = fs::path(dir) / "blobs" / "sha256";
     const json::Value& ms = index["manifests"];
     std::string mediaType;
     for (std::size_t k = 0; k < ms.size(); ++k) {
         auto d = descriptor(ms[k]);
-        if (!d) return std::format("{}: its index.json names a manifest without a digest", archive.string());
-        if (!img.digest.empty() && img.digest != d->digest) return std::format("{} holds more than one image", archive.string());
+        if (!d) return std::format("{}: its index.json names a manifest without a digest", archive);
+        if (!img.digest.empty() && img.digest != d->digest) return std::format("{} holds more than one image", archive);
         img.digest = d->digest;
         if (ms[k]["mediaType"].IsString()) mediaType = ms[k]["mediaType"].AsString().str();
         const json::Value& name = ms[k]["annotations"]["org.opencontainers.image.ref.name"];
         if (name.IsString()) img.names.push_back(name.AsString().str());
     }
-    if (img.digest.empty()) return std::format("{} holds no image", archive.string());
-    std::ifstream m(img.blobs / hexPart(img.digest), std::ios::binary);
-    if (!m) return std::format("{}: the manifest {} isn't in it", archive.string(), img.digest);
+    if (img.digest.empty()) return std::format("{} holds no image", archive);
+    std::ifstream m(fs::path(img.blobs) / hexPart(img.digest), std::ios::binary);
+    if (!m) return std::format("{}: the manifest {} isn't in it", archive, img.digest);
     std::stringstream ms2;
     ms2 << m.rdbuf();
     std::string bytes = ms2.str();
-    if (digestOf(bytes) != img.digest) return std::format("{}: the manifest {} has the digest {}", archive.string(), img.digest, digestOf(bytes));
+    if (digestOf(bytes) != img.digest) return std::format("{}: the manifest {} has the digest {}", archive, img.digest, digestOf(bytes));
     auto doc = ParseDocument(std::move(bytes), mediaType);
-    if (auto* e = std::get_if<std::string>(&doc)) return std::format("{}: the manifest {}: {}", archive.string(), img.digest, *e);
+    if (auto* e = std::get_if<std::string>(&doc)) return std::format("{}: the manifest {}: {}", archive, img.digest, *e);
     img.manifest = std::get<Document>(std::move(doc));
     if (!mediaType.empty()) img.manifest.mediaType = mediaType;
-    if (IsIndex(img.manifest.mediaType)) return std::format("{}: {} is an index, not an image manifest", archive.string(), img.digest);
+    if (IsIndex(img.manifest.mediaType)) return std::format("{}: {} is an index, not an image manifest", archive, img.digest);
     auto parts = BlobsOf(img.manifest);
-    if (auto* e = std::get_if<std::string>(&parts)) return std::format("{}: the manifest {}: {}", archive.string(), img.digest, *e);
+    if (auto* e = std::get_if<std::string>(&parts)) return std::format("{}: the manifest {}: {}", archive, img.digest, *e);
     img.parts = std::get<std::vector<Blob>>(parts);
     for (const auto& b : img.parts) {
-        if (!fs::exists(img.blobs / hexPart(b.digest), ec)) return std::format("{}: the blob {} isn't in it", archive.string(), b.digest);
+        if (!fs::exists(fs::path(img.blobs) / hexPart(b.digest), ec)) return std::format("{}: the blob {} isn't in it", archive, b.digest);
     }
     return img;
 }
 
-std::variant<std::vector<Pushed>, std::string> Push(const fs::path& archive, const std::vector<Reference>& refs, const fs::path& tmp,
+std::variant<std::vector<Pushed>, std::string> Push(const std::string& archive, const std::vector<Reference>& refs, const std::string& tmp,
                                                     const download::Options& o) {
-    auto unpacked = UnpackImage(archive, tmp / "image");
+    auto unpacked = UnpackImage(archive, fs::path(tmp) / "image");
     if (auto* e = std::get_if<std::string>(&unpacked)) return *e;
     const Image& img = std::get<Image>(unpacked);
     std::vector<Reference> to = refs;
@@ -994,7 +994,7 @@ std::variant<std::vector<Pushed>, std::string> Push(const fs::path& archive, con
             if (start.error || start.status != 202 || start.location.empty()) return fail(failure(std::format("starting the upload of the blob {}", b.digest), start));
             std::string loc = resolve(repo.Base(), start.location);
             loc += (loc.find('?') == std::string::npos ? "?" : "&") + std::string("digest=") + gopp::url::QueryEscape(b.digest).str();
-            fs::path file = img.blobs / hexPart(b.digest);
+            fs::path file = fs::path(img.blobs) / hexPart(b.digest);
             std::error_code ec;
             Body body;
             body.length = static_cast<std::int64_t>(fs::file_size(file, ec));

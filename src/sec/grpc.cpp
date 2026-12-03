@@ -16,14 +16,14 @@ namespace jolt::sec {
 namespace fs = std::filesystem;
 using namespace gopp;
 
-std::variant<std::shared_ptr<CertificateFiles>, std::string> CertificateFiles::Load(fs::path cert, fs::path key, Log log) {
+std::variant<std::shared_ptr<CertificateFiles>, std::string> CertificateFiles::Load(std::string cert, std::string key, Log log) {
     auto c = std::make_shared<CertificateFiles>(std::move(cert), std::move(key), std::move(log));
     std::lock_guard g(c->mu_);
     if (auto err = c->load()) return *err;
     return c;
 }
 
-CertificateFiles::Stamp CertificateFiles::stampOf(const fs::path& p) const {
+CertificateFiles::Stamp CertificateFiles::stampOf(const std::string& p) const {
     struct stat st{};
     if (::stat(p.c_str(), &st) != 0) return std::nullopt;
     return std::pair{static_cast<std::int64_t>(st.st_mtim.tv_sec) * 1000000000 + st.st_mtim.tv_nsec, static_cast<std::uint64_t>(st.st_ino)};
@@ -33,10 +33,10 @@ std::optional<std::string> CertificateFiles::load() {
     Stamp cs = stampOf(cert_), ks = stampOf(key_);
     certStamp_ = cs;
     keyStamp_ = ks;
-    if (!cs) return std::format("can't read the certificate {}", cert_.string());
-    if (!ks) return std::format("can't read the key {}", key_.string());
-    auto [pair, err] = tls::LoadX509KeyPair(cert_.string(), key_.string());
-    if (err) return std::format("can't load the certificate {} and key {}: {}", cert_.string(), key_.string(), err.Error().view());
+    if (!cs) return std::format("can't read the certificate {}", cert_);
+    if (!ks) return std::format("can't read the key {}", key_);
+    auto [pair, err] = tls::LoadX509KeyPair(cert_, key_);
+    if (err) return std::format("can't load the certificate {} and key {}: {}", cert_, key_, err.Error().view());
     current_ = pair;
     return std::nullopt;
 }
@@ -47,7 +47,7 @@ tls::Certificate CertificateFiles::Current() {
         if (auto err = load()) {
             if (log_) log_(std::format("certificate reload failed, keeping the current certificate: {}", *err));
         } else if (log_) {
-            log_(std::format("reloaded the certificate {} and key {}", cert_.string(), key_.string()));
+            log_(std::format("reloaded the certificate {} and key {}", cert_, key_));
         }
     }
     return current_;
@@ -93,7 +93,7 @@ Leaf leafOf(const fs::path& file) {
 
 }  // namespace
 
-int CheckServer(std::string_view command, std::string_view address, const fs::path& certificate, io::Writer& err) {
+int CheckServer(std::string_view command, std::string_view address, const std::string& certificate, io::Writer& err) {
     Leaf leaf = leafOf(certificate);
     if (!leaf.err.empty()) {
         fmt::Println(err, "{}: {}: {}", command, address, leaf.err);
@@ -111,7 +111,7 @@ int CheckServer(std::string_view command, std::string_view address, const fs::pa
                                                                 const std::vector<std::vector<slice<byte>>>&) -> gopp::error {
         if (raw.empty()) return errors::New("the server presented no certificate");
         if (std::string_view(reinterpret_cast<const char*>(raw[0].data()), raw[0].size()) != want) {
-            return errors::New(string(std::format("the server's certificate isn't the one in {}", certificate.string())));
+            return errors::New(string(std::format("the server's certificate isn't the one in {}", certificate)));
         }
         return nullptr;
     };

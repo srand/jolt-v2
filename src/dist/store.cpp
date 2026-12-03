@@ -56,14 +56,14 @@ std::size_t MemoryStore::size() const {
     return objects_.size();
 }
 
-DirStore::DirStore(fs::path dir) : dir_(std::move(dir)) {
+DirStore::DirStore(std::string dir) : dir_(std::move(dir)) {
     std::error_code ec;
     fs::create_directories(dir_, ec);
 }
 
-fs::path DirStore::PathOf(const Digest& d) const {
+std::string DirStore::PathOf(const Digest& d) const {
     std::string hex = ident::Hex(d);
-    return dir_ / hex.substr(0, 2) / hex;
+    return fs::path(dir_) / hex.substr(0, 2) / hex;
 }
 
 std::vector<bool> DirStore::Has(const std::vector<Digest>& digests) {

@@ -26,7 +26,6 @@
 #include <array>
 #include <chrono>
 #include <cstdint>
-#include <filesystem>
 #include <functional>
 #include <map>
 #include <memory>
@@ -89,7 +88,7 @@ std::optional<Digest> DigestFromBytes(std::string_view bytes);
 std::optional<BuildId> BuildIdFromBytes(std::string_view bytes);
 
 // The default size limit: 80% of the file system that holds dir (CACHE-002).
-std::uint64_t DefaultSharedLimit(const std::filesystem::path& dir);
+std::uint64_t DefaultSharedLimit(const std::string& dir);
 // The same rule for a file system of total bytes.
 std::uint64_t SharedLimitFor(std::uint64_t total);
 
@@ -203,7 +202,7 @@ public:
 private:
     friend class SharedStore;
     ObjectWriter(SharedStore& store, BuildId build, Digest digest, std::uint64_t size, bool present, int fd,
-                 std::filesystem::path tmp);
+                 std::string tmp);
     void abort();
 
     SharedStore& store_;
@@ -212,7 +211,7 @@ private:
     std::uint64_t size_;
     bool present_;
     int fd_;
-    std::filesystem::path tmp_;
+    std::string tmp_;
     std::uint64_t written_ = 0;
     std::unique_ptr<ident::Hasher> hasher_;
     bool done_ = false;
@@ -243,12 +242,12 @@ public:
     // Opens the storage in dir, creating it (mode 0700) if needed; removes
     // partial uploads left by an earlier run, expired holds, and anything
     // an interrupted run left incomplete (CACHE-003). One process at a time.
-    static Result<std::unique_ptr<SharedStore>> Open(const std::filesystem::path& dir, SharedStoreOptions options = {});
+    static Result<std::unique_ptr<SharedStore>> Open(const std::string& dir, SharedStoreOptions options = {});
     ~SharedStore();
     SharedStore(const SharedStore&) = delete;
     SharedStore& operator=(const SharedStore&) = delete;
 
-    const std::filesystem::path& Dir() const { return dir_; }
+    const std::string& Dir() const { return dir_; }
     std::uint64_t Limit() const { return limit_; }
     std::uint64_t Size() const;  // bytes of objects, manifests and include records
 
@@ -352,25 +351,25 @@ private:
         std::set<Digest> objects;
     };
 
-    SharedStore(std::filesystem::path dir, SharedStoreOptions options, int lock_fd);
+    SharedStore(std::string dir, SharedStoreOptions options, int lock_fd);
 
     Status load();
     Time now() const { return now_(); }
     bool live(Time t) const { return now() - t < options_.hold_expiry; }
 
-    std::filesystem::path objectPath(const Digest& d, ObjectKind kind) const;
-    std::filesystem::path artifactPath(const Digest& fp) const;
-    std::filesystem::path includePath(const Digest& base) const;
+    std::string objectPath(const Digest& d, ObjectKind kind) const;
+    std::string artifactPath(const Digest& fp) const;
+    std::string includePath(const Digest& base) const;
     static Digest nixKey(std::string_view name);
-    std::filesystem::path nixPath(const Digest& key) const;
+    std::string nixPath(const Digest& key) const;
     void removeNixPath(const Digest& key, std::vector<Digest>* orphaned);
-    std::filesystem::path holdsPath(const BuildId& b) const;
-    std::filesystem::path tmpPath() const;
+    std::string holdsPath(const BuildId& b) const;
+    std::string tmpPath() const;
 
     // Under mu_.
     bool held(const ArtifactInfo& a) const;
     bool protectedObject(const ObjectInfo& o) const;
-    void touch(const std::filesystem::path& p, Time t);
+    void touch(const std::string& p, Time t);
     void useObject(const Digest& d, ObjectInfo& o);
     void protect(const BuildId& b, const Digest& d, ObjectInfo& o);
     void appendHolds(const BuildId& b, const std::string& lines);
@@ -387,12 +386,12 @@ private:
     static Children childrenOf(const dist::Tree& t);
     // Moves a written object into place, protected for b if given; whether
     // it was already there.
-    Result<bool> commitObject(const BuildId* b, const Digest& d, ObjectKind kind, const std::filesystem::path& tmp,
+    Result<bool> commitObject(const BuildId* b, const Digest& d, ObjectKind kind, const std::string& tmp,
                               std::uint64_t size, const Children& children);
     std::optional<std::vector<SharedIncludeRecord>> readIncludes(const Digest& base);
     Status writeIncludes(const Digest& base, const std::vector<SharedIncludeRecord>& records);
 
-    std::filesystem::path dir_;
+    std::string dir_;
     SharedStoreOptions options_;
     std::function<Time()> now_;
     std::uint64_t limit_ = 0;

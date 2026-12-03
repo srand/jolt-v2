@@ -18,7 +18,7 @@ std::string GoVersion(const std::string& goversion) {
     return v;
 }
 
-std::variant<GoEnv, std::string> QueryGo(const fs::path& exe, const EnvOverlay& env) {
+std::variant<GoEnv, std::string> QueryGo(const std::string& exe, const EnvOverlay& env) {
     OutputOptions o;
     o.env = env;
     o.with_stderr = true;
@@ -28,10 +28,10 @@ std::variant<GoEnv, std::string> QueryGo(const fs::path& exe, const EnvOverlay& 
     o.env.emplace_back("GOTOOLCHAIN", "local");
     std::string failed;
     o.failed_output = &failed;
-    auto out = Output({exe.string(), "env", "GOROOT", "GOVERSION"}, o);
+    auto out = Output({exe, "env", "GOROOT", "GOVERSION"}, o);
     if (!out) {
         std::string first = failed.substr(0, failed.find('\n'));
-        return std::format("{} env GOROOT GOVERSION failed{}", exe.string(), first.empty() ? std::string() : ": " + first);
+        return std::format("{} env GOROOT GOVERSION failed{}", exe, first.empty() ? std::string() : ": " + first);
     }
     GoEnv g;
     std::vector<std::string> lines;
@@ -43,14 +43,14 @@ std::variant<GoEnv, std::string> QueryGo(const fs::path& exe, const EnvOverlay& 
         lines.push_back(l);
     }
     if (lines.size() < 2 || lines[0].empty() || !lines[1].starts_with("go")) {
-        return std::format("{} env GOROOT GOVERSION printed \"{}\", not a GOROOT and a version", exe.string(), *out);
+        return std::format("{} env GOROOT GOVERSION printed \"{}\", not a GOROOT and a version", exe, *out);
     }
     g.goroot = fs::path(lines[0]);
     g.version = GoVersion(lines[1]);
     return g;
 }
 
-std::variant<Digest, std::string> GoIdentity(const std::string& version, const fs::path& goroot, WorkspaceIndex& index, std::vector<fs::path>* dirs) {
+std::variant<Digest, std::string> GoIdentity(const std::string& version, const std::string& goroot, WorkspaceIndex& index, std::vector<std::string>* dirs) {
     struct File {
         std::string rel;
         Digest hash{};
@@ -107,7 +107,7 @@ std::variant<Digest, std::string> GoIdentity(const std::string& version, const f
             if (!covered) dirs->push_back(d);
         }
     }
-    if (ec) return std::format("the go toolchain's GOROOT {} can't be read: {}", goroot.string(), ec.message());
+    if (ec) return std::format("the go toolchain's GOROOT {} can't be read: {}", goroot, ec.message());
     std::sort(files.begin(), files.end(), [](const File& a, const File& b) { return a.rel < b.rel; });
     Hasher h;
     Encoder e(h);
@@ -128,9 +128,9 @@ std::variant<Digest, std::string> GoIdentity(const std::string& version, const f
     return h.Final();
 }
 
-Digest GoNixIdentity(const std::string& version, const std::vector<fs::path>& store_paths) {
+Digest GoNixIdentity(const std::string& version, const std::vector<std::string>& store_paths) {
     std::vector<std::string> names;
-    for (const auto& p : store_paths) names.push_back(p.filename().string());
+    for (const auto& p : store_paths) names.push_back(fs::path(p).filename().string());
     std::sort(names.begin(), names.end());
     Hasher h;
     Encoder e(h);
@@ -142,12 +142,12 @@ Digest GoNixIdentity(const std::string& version, const std::vector<fs::path>& st
     return h.Final();
 }
 
-std::variant<GoToolchain, std::string> DiscoverGo(const fs::path& exe, WorkspaceIndex& index, const fs::path& cache_dir, const EnvOverlay& env,
+std::variant<GoToolchain, std::string> DiscoverGo(const std::string& exe, WorkspaceIndex& index, const std::string& cache_dir, const EnvOverlay& env,
                                                   const std::string& nix_store_path) {
     GoToolchain t;
     std::error_code ec;
     t.exe = fs::canonical(exe, ec);
-    if (ec) return std::format("{} can't be resolved: {}", exe.string(), ec.message());
+    if (ec) return std::format("{} can't be resolved: {}", exe, ec.message());
     auto q = QueryGo(t.exe, env);
     if (auto* e = std::get_if<std::string>(&q)) return *e;
     t.goroot = std::get<GoEnv>(q).goroot;
@@ -155,7 +155,7 @@ std::variant<GoToolchain, std::string> DiscoverGo(const fs::path& exe, Workspace
     if (InNixStore(t.exe)) {
         auto closure = StoreClosureOf(t.exe, "the go toolchain", cache_dir, nix_store_path);
         if (auto* e = std::get_if<std::string>(&closure)) return *e;
-        t.store_paths = std::get<std::vector<fs::path>>(closure);
+        t.store_paths = std::get<std::vector<std::string>>(closure);
         t.identity = GoNixIdentity(t.version, t.store_paths);
         t.dirs = {t.goroot};
         return t;

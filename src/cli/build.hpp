@@ -3,7 +3,6 @@
 
 #include <gopp/io.hpp>
 
-#include <filesystem>
 #include <optional>
 #include <vector>
 #include <string>
@@ -19,13 +18,13 @@ struct BuildOptions {
     bool remote = false;                // --remote (DIST-001, ENGINE-005)
     int priority = 0;                   // --priority (DIST-001)
     std::optional<int> jobs;            // -j, --jobs (ENGINE-005)
-    std::optional<std::filesystem::path> jobserver;  // --jobserver (ENGINE-005)
+    std::optional<std::string> jobserver;  // --jobserver (ENGINE-005)
     bool terminal = false;              // stdout is a terminal: draw a status line (ENGINE-006)
     std::size_t columns = 80;           // the terminal's width
 };
 
 // Runs jolt build from directory cwd. Returns the exit code (ENGINE-003):
 // 0 succeeded, 1 failed, 2 for an error before the build starts.
-int Build(const BuildOptions& opts, const std::filesystem::path& cwd, gopp::io::Writer& out, gopp::io::Writer& err);
+int Build(const BuildOptions& opts, const std::string& cwd, gopp::io::Writer& out, gopp::io::Writer& err);
 
 }  // namespace jolt::cli

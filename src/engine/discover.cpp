@@ -18,17 +18,17 @@ namespace jolt::engine {
 
 namespace fs = std::filesystem;
 
-std::variant<fs::path, std::string> FindWorkspace(const fs::path& start, const std::string& shown_start) {
+std::variant<std::string, std::string> FindWorkspace(const std::string& start, const std::string& shown_start) {
     std::error_code ec;
     fs::path dir = fs::absolute(start, ec);
     if (ec) dir = start;
     for (;;) {
-        if (fs::is_regular_file(dir / "jolt.workspace", ec)) return dir;
+        if (fs::is_regular_file(dir / "jolt.workspace", ec)) return std::variant<std::string, std::string>(std::in_place_index<0>, dir.string());
         fs::path parent = dir.parent_path();
         if (parent == dir || parent.empty()) break;
         dir = parent;
     }
-    return std::format("no jolt.workspace found in {} or any parent directory", shown_start);
+    return std::variant<std::string, std::string>(std::in_place_index<1>, std::format("no jolt.workspace found in {} or any parent directory", shown_start));
 }
 
 namespace {
@@ -53,7 +53,7 @@ struct Listing {
 // blocking call of the fiber (gopp::runtime::blocking), so that a long
 // listing doesn't hold the fiber's processor; the error if it can't be read.
 std::optional<std::string> readDirectory(const DiscoverOptions& opts, const std::string& rel, Listing& out) {
-    fs::path dir = rel.empty() ? opts.root : opts.root / rel;
+    fs::path dir = rel.empty() ? fs::path(opts.root) : fs::path(opts.root) / rel;
     const std::string shown = rel.empty() ? std::string(".") : rel;
     int fd = ::open(dir.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
     DIR* d = fd < 0 ? nullptr : ::fdopendir(fd);

@@ -11,7 +11,6 @@
 #include <gopp/crypto/tls.hpp>
 #include <gopp/grpc.hpp>
 
-#include <filesystem>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -21,13 +20,13 @@ namespace jolt::sec {
 
 // The token file: $XDG_CONFIG_HOME/jolt/token or ~/.config/jolt/token on
 // Linux and macOS, %APPDATA%\jolt\token on Windows (SEC-001).
-std::filesystem::path TokenFilePath();
+std::string TokenFilePath();
 
 // Where a client's token comes from: JOLT_TOKEN, if it is set, and
 // otherwise the token file.
 struct TokenSource {
     std::optional<std::string> env;  // JOLT_TOKEN's value, if set
-    std::filesystem::path file;      // the token file
+    std::string file;                // the token file
     static TokenSource FromEnvironment();
 };
 
@@ -43,7 +42,7 @@ std::variant<std::optional<std::string>, TokenError> LoadToken(const TokenSource
 // jolt login: writes token to file, creating its directory (owner-only)
 // and the file with mode 0600, replacing what was there. An error names the
 // file, never the token.
-std::optional<std::string> WriteTokenFile(const std::filesystem::path& file, std::string_view token);
+std::optional<std::string> WriteTokenFile(const std::string& file, std::string_view token);
 
 // The TLS configuration of a client of a Jolt server: TLS 1.3 only, with
 // the server's certificate verified against the OS's trusted roots plus the

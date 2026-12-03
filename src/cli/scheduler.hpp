@@ -6,7 +6,6 @@
 #include <gopp/io.hpp>
 #include <gopp/os.hpp>
 
-#include <filesystem>
 #include <functional>
 #include <optional>
 #include <string>
@@ -21,7 +20,7 @@ inline constexpr std::string_view JoltVersion = "0.0.0-dev";
 
 struct SchedulerOptions {
     // --config; /etc/jolt/scheduler.conf without it.
-    std::optional<std::filesystem::path> config;
+    std::optional<std::string> config;
     // Command-line options, which override the file's settings of the same
     // name: --listen, --certificate, --key, --token-store, --retention,
     // --worker-timeout, --no-worker-wait, --max-returns and --heartbeat.
@@ -42,6 +41,6 @@ int Scheduler(const SchedulerOptions& o, gopp::io::Writer& err);
 // jolt scheduler check: the TLS check of the scheduler that the
 // configuration file (o.config, or /etc/jolt/scheduler.conf) names.
 // Returns 0 if it passes, and otherwise 1 with an error on err.
-int SchedulerCheck(const std::optional<std::filesystem::path>& config, gopp::io::Writer& err);
+int SchedulerCheck(const std::optional<std::string>& config, gopp::io::Writer& err);
 
 }  // namespace jolt::cli

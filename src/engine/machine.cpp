@@ -29,7 +29,7 @@ namespace jolt::engine {
 
 namespace fs = std::filesystem;
 
-fs::path DefaultMachineFile() {
+std::string DefaultMachineFile() {
 #if defined(_WIN32)
     const char* appdata = std::getenv("APPDATA");
     return fs::path(appdata ? appdata : ".") / "jolt" / "machine.conf";
@@ -173,14 +173,14 @@ bool secretName(const std::string& n) {
 
 }  // namespace
 
-std::variant<MachineFile, std::string> LoadMachineFile(const fs::path& file) {
+std::variant<MachineFile, std::string> LoadMachineFile(const std::string& file) {
     std::error_code ec;
     if (!fs::exists(file, ec)) return MachineFile{};
     std::ifstream in(file, std::ios::binary);
-    if (!in) return std::format("can't read the machine file {}: {}", file.string(), std::strerror(errno));
+    if (!in) return std::format("can't read the machine file {}: {}", file, std::strerror(errno));
     std::stringstream ss;
     ss << in.rdbuf();
-    dsl::SourceFile src{file.string(), ss.str(), dsl::FileKind::workspace};
+    dsl::SourceFile src{file, ss.str(), dsl::FileKind::workspace};
     auto parsed = dsl::Parse(src);
     if (parsed.error) return parsed.error->String();
     try {
@@ -190,7 +190,7 @@ std::variant<MachineFile, std::string> LoadMachineFile(const fs::path& file) {
     }
 }
 
-fs::path DefaultDeviceLocksDir() {
+std::string DefaultDeviceLocksDir() {
 #ifdef _WIN32
     const char* pd = std::getenv("ProgramData");
     return fs::path(pd ? pd : "C:\\ProgramData") / "jolt" / "device-locks";
@@ -225,7 +225,7 @@ SecretValue LookUpSecret(const Machine& m, const std::string& name) {
             out.error = *e;
             return out;
         }
-        fs::path file = *m.secrets_dir / name;
+        fs::path file = fs::path(*m.secrets_dir) / name;
         std::error_code ec;
         if (fs::is_regular_file(file, ec)) {
             if (auto e = refusedFile(file)) {
@@ -319,7 +319,7 @@ DeviceLock::~DeviceLock() {
     if (fd_ >= 0) ::close(fd_);  // closing releases the lock
 }
 
-std::variant<DeviceLock, std::monostate, std::string> DeviceLock::TryAcquire(const fs::path& dir, const fs::path& path) {
+std::variant<DeviceLock, std::monostate, std::string> DeviceLock::TryAcquire(const std::string& dir, const std::string& path) {
     std::error_code ec;
     fs::create_directories(dir, ec);
     // Shared by every user's builds and workers on the machine.
@@ -327,9 +327,9 @@ std::variant<DeviceLock, std::monostate, std::string> DeviceLock::TryAcquire(con
     // By the device's path, whatever name a build or worker gives it.
     fs::path real = fs::weakly_canonical(path, ec);
     if (ec) real = path;
-    fs::path file = dir / (ident::Hex(ident::HashBytes(real.string())).substr(0, 32) + ".lock");
+    fs::path file = fs::path(dir) / (ident::Hex(ident::HashBytes(real.string())).substr(0, 32) + ".lock");
     int fd = ::open(file.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0666);
-    if (fd < 0) return std::format("can't open the lock of the device {}: {}: {}", path.string(), file.string(), std::strerror(errno));
+    if (fd < 0) return std::format("can't open the lock of the device {}: {}: {}", path, file.string(), std::strerror(errno));
     ::fchmod(fd, 0666);
     if (::flock(fd, LOCK_EX | LOCK_NB) != 0) {
         ::close(fd);
@@ -338,12 +338,12 @@ std::variant<DeviceLock, std::monostate, std::string> DeviceLock::TryAcquire(con
     return DeviceLock(fd);
 }
 
-std::variant<DeviceLock, std::string> DeviceLock::Acquire(const fs::path& dir, const fs::path& path, const std::function<bool()>& stopped) {
+std::variant<DeviceLock, std::string> DeviceLock::Acquire(const std::string& dir, const std::string& path, const std::function<bool()>& stopped) {
     for (;;) {
         auto r = TryAcquire(dir, path);
         if (auto* l = std::get_if<DeviceLock>(&r)) return std::move(*l);
         if (auto* e = std::get_if<std::string>(&r)) return *e;
-        if (stopped && stopped()) return std::string("stopped while waiting for the device ") + path.string();
+        if (stopped && stopped()) return std::string("stopped while waiting for the device ") + path;
         gopp::time::Sleep(gopp::time::Millisecond * 20);
     }
 }

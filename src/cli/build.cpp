@@ -14,7 +14,7 @@ namespace jolt::cli {
 
 using namespace gopp;
 
-int Build(const BuildOptions& bo, const std::filesystem::path& cwd, io::Writer& out, io::Writer& err) {
+int Build(const BuildOptions& bo, const std::string& cwd, io::Writer& out, io::Writer& err) {
     engine::SessionOptions opts;
     opts.started = std::chrono::steady_clock::now();  // the total time counts from here (ENGINE-006)
     opts.cwd = cwd;

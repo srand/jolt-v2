@@ -4,7 +4,6 @@
 
 #include <chrono>
 #include <cstdint>
-#include <filesystem>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -141,12 +140,12 @@ class Jobserver {
 public:
     // Opens path, which must be a FIFO or a character device; the reason if
     // it can't be used.
-    static std::variant<std::unique_ptr<Jobserver>, std::string> Open(const std::filesystem::path& path);
+    static std::variant<std::unique_ptr<Jobserver>, std::string> Open(const std::string& path);
     ~Jobserver();
     Jobserver(const Jobserver&) = delete;
     Jobserver& operator=(const Jobserver&) = delete;
 
-    const std::filesystem::path& Path() const { return path_; }
+    const std::string& Path() const { return path_; }
 
     // Takes n slots (at least 1) for a job: the implicit slot if it is free,
     // and a byte from the jobserver for each other. A job that can't get n
@@ -162,10 +161,10 @@ public:
 
 private:
     friend class JobserverGrant;
-    Jobserver(std::filesystem::path path, int fd) : path_(std::move(path)), fd_(fd) {}
+    Jobserver(std::string path, int fd) : path_(std::move(path)), fd_(fd) {}
     void release(JobserverGrant& g);
 
-    std::filesystem::path path_;
+    std::string path_;
     int fd_;
     std::mutex acquiring_;  // one job takes slots at a time
     std::mutex mu_;
@@ -177,14 +176,14 @@ private:
 // --jobserver-auth=fifo:<path>, if any. Another form, such as <r>,<w>
 // (inherited file descriptors), isn't supported: a warning instead.
 struct MakeflagsJobserver {
-    std::optional<std::filesystem::path> path;
+    std::optional<std::string> path;
     std::optional<std::string> warning;
 };
 MakeflagsJobserver ParseMakeflags(const std::string& makeflags);
 
 // Why path can't be a jobserver: it doesn't exist or isn't a FIFO or a
 // character device (ENGINE-005). Nothing if it can.
-std::optional<std::string> NotAJobserver(const std::filesystem::path& path);
+std::optional<std::string> NotAJobserver(const std::string& path);
 
 // The CPU limit: by default one slot per logical CPU, counted across every
 // process on the machine through lock files in dir, which the kernel
@@ -194,11 +193,11 @@ std::optional<std::string> NotAJobserver(const std::filesystem::path& path);
 // (ENGINE-005).
 class CpuSlots {
 public:
-    explicit CpuSlots(std::filesystem::path dir = DefaultDir(), std::optional<int> limit = std::nullopt);
+    explicit CpuSlots(std::string dir = DefaultDir(), std::optional<int> limit = std::nullopt);
 
     // The one place of the machine, whatever TMPDIR: /tmp/jolt-cpu-slots
     // (%ProgramData%\jolt\cpu-slots on Windows).
-    static std::filesystem::path DefaultDir();
+    static std::string DefaultDir();
     // The limit in use: the recorded one, or this process's if none is.
     int Limit() const;
     // This process's own limit: configured, or the logical CPUs.
@@ -218,7 +217,7 @@ public:
     std::optional<CpuGrant> TryAcquire();
 
 private:
-    std::filesystem::path dir_;
+    std::string dir_;
     int configured_;
     std::vector<int> allowed_;  // the CPUs this process may run on, which jobs are pinned to
     std::optional<std::string> warning_;

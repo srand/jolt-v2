@@ -24,7 +24,7 @@ namespace jolt::cache {
 
 namespace fs = std::filesystem;
 
-fs::path DefaultDirectory() {
+std::string DefaultDirectory() {
 #if defined(__APPLE__)
     const char* home = std::getenv("HOME");
     return fs::path(home ? home : ".") / "Library/Caches/jolt";
@@ -40,7 +40,7 @@ fs::path DefaultDirectory() {
 
 std::uint64_t LimitFor(std::uint64_t total) { return std::min(total / 10, std::uint64_t(100) << 30); }
 
-bool IsEmptyDirectory(const fs::path& p) {
+bool IsEmptyDirectory(const std::string& p) {
     std::error_code ec;
     if (!fs::is_directory(fs::symlink_status(p, ec)) || ec) return false;
     return fs::directory_iterator(p, ec) == fs::directory_iterator() && !ec;
@@ -57,7 +57,7 @@ std::optional<std::uint64_t> freeBytes(const fs::path& p) {
 
 }  // namespace
 
-std::uint64_t DefaultLimit(const fs::path& dir) {
+std::uint64_t DefaultLimit(const std::string& dir) {
     struct statvfs st;
     fs::path p = dir;
     std::error_code ec;
@@ -165,18 +165,18 @@ void writeStamps(const fs::path& file, const std::map<std::string, Stamp>& stamp
 
 }  // namespace
 
-std::variant<std::unique_ptr<LocalCache>, std::string> LocalCache::Open(const fs::path& dir, std::optional<std::uint64_t> limit) {
+std::variant<std::unique_ptr<LocalCache>, std::string> LocalCache::Open(const std::string& dir, std::optional<std::uint64_t> limit) {
     std::error_code ec;
-    fs::create_directories(dir / "artifacts", ec);
-    if (ec) return std::format("{}: can't create the local cache: {}", dir.string(), ec.message());
-    fs::create_directories(dir / "tmp", ec);
-    fs::create_directories(dir / "holds", ec);
+    fs::create_directories(fs::path(dir) / "artifacts", ec);
+    if (ec) return std::format("{}: can't create the local cache: {}", dir, ec.message());
+    fs::create_directories(fs::path(dir) / "tmp", ec);
+    fs::create_directories(fs::path(dir) / "holds", ec);
     // Readable and writable only by its owner (CACHE-001).
     fs::permissions(dir, fs::perms::owner_all, fs::perm_options::replace, ec);
-    if (ec) return std::format("{}: can't restrict the local cache to its owner: {}", dir.string(), ec.message());
+    if (ec) return std::format("{}: can't restrict the local cache to its owner: {}", dir, ec.message());
 
     // Partial data of processes that died while storing (tmp/<pid>-<random>).
-    for (fs::directory_iterator it(dir / "tmp", ec), end; !ec && it != end; it.increment(ec)) {
+    for (fs::directory_iterator it(fs::path(dir) / "tmp", ec), end; !ec && it != end; it.increment(ec)) {
         std::string name = it->path().filename().string();
         long pid = std::strtol(name.c_str(), nullptr, 10);
         if (!processAlive(pid)) {
@@ -187,32 +187,32 @@ std::variant<std::unique_ptr<LocalCache>, std::string> LocalCache::Open(const fs
     return std::unique_ptr<LocalCache>(new LocalCache(dir, limit ? *limit : DefaultLimit(dir)));
 }
 
-fs::path LocalCache::artifactDir(const std::string& fp) const { return dir_ / "artifacts" / fp.substr(0, 2) / fp; }
+std::string LocalCache::artifactDir(const std::string& fp) const { return fs::path(dir_) / "artifacts" / fp.substr(0, 2) / fp; }
 
 void LocalCache::touch(const std::string& fp) {
-    std::ofstream(artifactDir(fp) / usedName, std::ios::trunc) << "";
+    std::ofstream(fs::path(artifactDir(fp)) / usedName, std::ios::trunc) << "";
     std::error_code ec;
-    fs::last_write_time(artifactDir(fp) / usedName, fs::file_time_type::clock::now(), ec);
+    fs::last_write_time(fs::path(artifactDir(fp)) / usedName, fs::file_time_type::clock::now(), ec);
 }
 
 bool LocalCache::Has(const std::string& fp) {
     if (!validFingerprint(fp)) return false;
     std::error_code ec;
-    if (!fs::is_regular_file(artifactDir(fp) / manifestName, ec)) return false;
+    if (!fs::is_regular_file(fs::path(artifactDir(fp)) / manifestName, ec)) return false;
     touch(fp);
     return true;
 }
 
 bool LocalCache::Contains(const std::string& fp) const {
     std::error_code ec;
-    return validFingerprint(fp) && fs::is_regular_file(artifactDir(fp) / manifestName, ec);
+    return validFingerprint(fp) && fs::is_regular_file(fs::path(artifactDir(fp)) / manifestName, ec);
 }
 
-std::optional<std::string> LocalCache::Store(const std::string& fp, const fs::path& src, const std::vector<std::string>& files,
+std::optional<std::string> LocalCache::Store(const std::string& fp, const std::string& src, const std::vector<std::string>& files,
                                              const std::string& output, const std::map<std::string, std::string>& links) {
     if (!validFingerprint(fp)) return std::format("not a fingerprint: {}", fp);
     std::error_code ec;
-    if (fs::is_regular_file(artifactDir(fp) / manifestName, ec)) {
+    if (fs::is_regular_file(fs::path(artifactDir(fp)) / manifestName, ec)) {
         touch(fp);
         return std::nullopt;  // already there; never replaced (CACHE-INV-003)
     }
@@ -226,17 +226,17 @@ std::optional<std::string> LocalCache::Store(const std::string& fp, const fs::pa
         if (f.find('\n') != std::string::npos) return std::format("{}: an output's name can't contain a line break", f);
         FileEntry e;
         e.path = f;
-        fs::file_status st = fs::symlink_status(src / f, ec);
+        fs::file_status st = fs::symlink_status(fs::path(src) / f, ec);
         if (auto l = links.find(f); l != links.end()) {
             e.link_target = l->second;
         } else if (!ec && fs::is_symlink(st)) {
-            e.link_target = fs::read_symlink(src / f, ec).generic_string();
+            e.link_target = fs::read_symlink(fs::path(src) / f, ec).generic_string();
             if (ec) return std::format("{}: can't read the symbolic link: {}", f, ec.message());
             if (e.link_target.empty()) return std::format("the symbolic link \"{}\" has an empty target", f);
         } else if (!ec && fs::is_directory(st)) {
             e.directory = true;
         } else {
-            bytes += fs::file_size(src / f, ec);
+            bytes += fs::file_size(fs::path(src) / f, ec);
             if (ec) return std::format("{}: the output is missing: {}", f, ec.message());
         }
         entries.push_back(std::move(e));
@@ -262,17 +262,17 @@ std::optional<std::string> LocalCache::Store(const std::string& fp, const fs::pa
     if (auto free = freeBytes(dir_); free && *free < bytes) {
         evict(bytes - *free);
         if (auto again = freeBytes(dir_); again && *again < bytes) {
-            return std::format("{}: the local cache is out of space: {} bytes needed, {} free", dir_.string(), bytes, *again);
+            return std::format("{}: the local cache is out of space: {} bytes needed, {} free", dir_, bytes, *again);
         }
     }
 
-    fs::path tmp = dir_ / "tmp" / std::format("{}-{}", ::getpid(), randomSuffix());
+    fs::path tmp = fs::path(dir_) / "tmp" / std::format("{}-{}", ::getpid(), randomSuffix());
     auto cleanup = [&] {
         std::error_code rec;
         fs::remove_all(tmp, rec);
     };
     fs::create_directories(tmp / "files", ec);
-    if (ec) return std::format("{}: can't store in the local cache: {}", dir_.string(), ec.message());
+    if (ec) return std::format("{}: can't store in the local cache: {}", dir_, ec.message());
     std::string manifest;
     // Each file's record, checked as it is stored (CACHE-001): nothing else
     // writes to tmp.
@@ -287,7 +287,7 @@ std::optional<std::string> LocalCache::Store(const std::string& fp, const fs::pa
             if (!LinksUnavailable()) fs::create_symlink(entry.link_target, to, ec);
             if (ec) {
                 cleanup();
-                return std::format("{}: can't store the symbolic link {}: {}", dir_.string(), f, ec.message());
+                return std::format("{}: can't store the symbolic link {}: {}", dir_, f, ec.message());
             }
             manifest += std::format("l {} {} {}\n", entry.link_target.size(), entry.link_target, f);
             continue;
@@ -297,15 +297,15 @@ std::optional<std::string> LocalCache::Store(const std::string& fp, const fs::pa
             fs::create_directories(to, ec);
             if (ec) {
                 cleanup();
-                return std::format("{}: can't store the empty directory {}: {}", dir_.string(), f, ec.message());
+                return std::format("{}: can't store the empty directory {}: {}", dir_, f, ec.message());
             }
             manifest += std::format("d {}\n", f);
             continue;
         }
-        fs::copy_file(src / f, to, fs::copy_options::overwrite_existing, ec);
+        fs::copy_file(fs::path(src) / f, to, fs::copy_options::overwrite_existing, ec);
         if (ec) {
             cleanup();
-            return std::format("{}: the local cache is out of space or can't be written ({} bytes needed): {}", dir_.string(), bytes,
+            return std::format("{}: the local cache is out of space or can't be written ({} bytes needed): {}", dir_, bytes,
                                ec.message());
         }
         auto before = stampOf(to);
@@ -325,12 +325,12 @@ std::optional<std::string> LocalCache::Store(const std::string& fp, const fs::pa
         m << manifest;
         if (!m) {
             cleanup();
-            return std::format("{}: the local cache is out of space ({} bytes needed)", dir_.string(), bytes);
+            return std::format("{}: the local cache is out of space ({} bytes needed)", dir_, bytes);
         }
     }
     // Visible only once complete: one rename. If another build stored the
     // same fingerprint meanwhile, its copy is kept.
-    fs::create_directories(artifactDir(fp).parent_path(), ec);
+    fs::create_directories(fs::path(artifactDir(fp)).parent_path(), ec);
     fs::rename(tmp, artifactDir(fp), ec);
     if (ec) cleanup();
     touch(fp);
@@ -342,7 +342,7 @@ std::variant<Artifact, std::string> LocalCache::Read(const std::string& fp) {
     if (auto* e = std::get_if<std::string>(&r)) return *e;
     Artifact a;
     a.files = *std::get<std::shared_ptr<const Manifest>>(r);
-    a.output = readAll(artifactDir(fp) / outputName).value_or("");
+    a.output = readAll(fs::path(artifactDir(fp)) / outputName).value_or("");
     touch(fp);
     return a;
 }
@@ -351,7 +351,7 @@ std::variant<std::shared_ptr<const LocalCache::Manifest>, std::string> LocalCach
     // A manifest never changes once stored (CACHE-INV-003): parsed once
     // per process, while the artifact is there.
     std::error_code ec;
-    if (!fs::is_regular_file(artifactDir(fp) / manifestName, ec)) return std::format("{}: not in the local cache", fp);
+    if (!fs::is_regular_file(fs::path(artifactDir(fp)) / manifestName, ec)) return std::format("{}: not in the local cache", fp);
     {
         std::lock_guard lock(memMu_);
         if (auto it = manifests_.find(fp); it != manifests_.end()) return it->second;
@@ -386,7 +386,7 @@ void LocalCache::remember(const std::string& fp) {
 }
 
 std::variant<std::vector<FileEntry>, std::string> LocalCache::parseManifest(const std::string& fp) {
-    auto m = readAll(artifactDir(fp) / manifestName);
+    auto m = readAll(fs::path(artifactDir(fp)) / manifestName);
     if (!m) return std::format("{}: not in the local cache", fp);
     Artifact a;
     std::istringstream in(*m);
@@ -452,8 +452,8 @@ void placeFile(const fs::path& from, const fs::path& to, LocalCache::Place place
 
 }  // namespace
 
-std::optional<std::string> LocalCache::placeEntry(const std::string& fp, const Artifact& a, const FileEntry& f, const fs::path& to, Place place) {
-    fs::path from = artifactDir(fp) / "files" / f.path;
+std::optional<std::string> LocalCache::placeEntry(const std::string& fp, const Artifact& a, const FileEntry& f, const std::string& to, Place place) {
+    fs::path from = fs::path(artifactDir(fp)) / "files" / f.path;
     std::error_code ec;
     if (f.IsDirectory()) {
         // Created, empty (CACHE-005).
@@ -463,7 +463,7 @@ std::optional<std::string> LocalCache::placeEntry(const std::string& fp, const A
                                f.path);
         }
         fs::create_directories(to, ec);
-        if (ec) return std::format("{}: {}", to.string(), ec.message());
+        if (ec) return std::format("{}: {}", to, ec.message());
         return std::nullopt;
     }
     if (f.IsLink()) {
@@ -471,7 +471,7 @@ std::optional<std::string> LocalCache::placeEntry(const std::string& fp, const A
         // can't be made, which the cache then holds only in its manifest, a
         // copy of what it names.
         if (LinksUnavailable()) {
-            const fs::path files = artifactDir(fp) / "files";
+            const fs::path files = fs::path(artifactDir(fp)) / "files";
             return PlaceLinkCopy(a.files, f.path, to, [&](const FileEntry& e) { return files / e.path; });
         }
         fs::path stored = fs::read_symlink(from, ec);
@@ -479,17 +479,17 @@ std::optional<std::string> LocalCache::placeEntry(const std::string& fp, const A
             fs::remove_all(artifactDir(fp), ec);
             return std::format("the artifact {} in the local cache is corrupt ({} isn't the symbolic link its manifest lists); it was removed", fp, f.path);
         }
-        fs::create_directories(to.parent_path(), ec);
-        if (auto lec = PlaceLink(f.link_target, to)) return std::format("{}: {}", to.string(), lec.message());
+        fs::create_directories(fs::path(to).parent_path(), ec);
+        if (auto lec = PlaceLink(f.link_target, to)) return std::format("{}: {}", to, lec.message());
         return std::nullopt;
     }
-    fs::create_directories(to.parent_path(), ec);
+    fs::create_directories(fs::path(to).parent_path(), ec);
     placeFile(from, to, place, ec);
-    if (ec) return std::format("{}: {}", to.string(), ec.message());
+    if (ec) return std::format("{}: {}", to, ec.message());
     return std::nullopt;
 }
 
-fs::path LocalCache::FilesDir(const std::string& fp) const { return artifactDir(fp) / "files"; }
+std::string LocalCache::FilesDir(const std::string& fp) const { return fs::path(artifactDir(fp)) / "files"; }
 
 namespace {
 
@@ -505,8 +505,8 @@ bool within(const FileEntry& f, const std::string& path) {
 
 std::optional<std::string> LocalCache::checkFiles(const std::string& fp, const std::vector<FileEntry>& entries,
                                                   const std::function<bool(const FileEntry&)>& want) {
-    const fs::path files = artifactDir(fp) / "files";
-    const fs::path record = artifactDir(fp) / checkedName;
+    const fs::path files = fs::path(artifactDir(fp)) / "files";
+    const fs::path record = fs::path(artifactDir(fp)) / checkedName;
     // The records this process knows, else those on disk; either way a
     // file is taken as it is only if its metadata is what was recorded.
     // Shared while nothing changes, copied once something does.
@@ -560,18 +560,18 @@ std::optional<std::string> LocalCache::Check(const std::string& fp, const std::s
     return checkFiles(fp, *std::get<std::shared_ptr<const Manifest>>(m), [&](const FileEntry& f) { return within(f, path); });
 }
 
-std::optional<std::string> LocalCache::Extract(const std::string& fp, const fs::path& dest, Place place) {
+std::optional<std::string> LocalCache::Extract(const std::string& fp, const std::string& dest, Place place) {
     auto r = Read(fp);
     if (auto* e = std::get_if<std::string>(&r)) return *e;
     const Artifact& a = std::get<Artifact>(r);
     if (auto e = checkFiles(fp, a.files, [](const FileEntry&) { return true; })) return e;
     for (const auto& f : a.files) {
-        if (auto e = placeEntry(fp, a, f, dest / f.path, place)) return e;
+        if (auto e = placeEntry(fp, a, f, fs::path(dest) / f.path, place)) return e;
     }
     return std::nullopt;
 }
 
-std::optional<std::string> LocalCache::ExtractFile(const std::string& fp, const std::string& path, const fs::path& dest, Place place) {
+std::optional<std::string> LocalCache::ExtractFile(const std::string& fp, const std::string& path, const std::string& dest, Place place) {
     auto r = Read(fp);
     if (auto* e = std::get_if<std::string>(&r)) return *e;
     const Artifact& a = std::get<Artifact>(r);
@@ -583,7 +583,7 @@ std::optional<std::string> LocalCache::ExtractFile(const std::string& fp, const 
         fs::create_directories(dest, ec);
         for (const auto& f : a.files) {
             if (!f.path.starts_with(path)) continue;
-            if (auto e = placeEntry(fp, a, f, dest / f.path.substr(path.size()), place)) return e;
+            if (auto e = placeEntry(fp, a, f, fs::path(dest) / f.path.substr(path.size()), place)) return e;
         }
         return std::nullopt;
     }
@@ -631,7 +631,7 @@ std::vector<LocalCache::IncludeRecord> parseRecords(std::istream& in) {
 }  // namespace
 
 std::vector<LocalCache::IncludeRecord> LocalCache::IncludeRecords(const std::string& base) {
-    std::ifstream in(dir_ / "includes" / base.substr(0, 2) / base);
+    std::ifstream in(fs::path(dir_) / "includes" / base.substr(0, 2) / base);
     return parseRecords(in);
 }
 
@@ -661,7 +661,7 @@ static void updateRecords(const fs::path& file, const std::function<void(std::ve
 }
 
 void LocalCache::AddIncludeRecord(const std::string& base, IncludeRecord record) {
-    updateRecords(dir_ / "includes" / base.substr(0, 2) / base, [&](std::vector<IncludeRecord>& rs) {
+    updateRecords(fs::path(dir_) / "includes" / base.substr(0, 2) / base, [&](std::vector<IncludeRecord>& rs) {
         std::erase(rs, record);
         rs.insert(rs.begin(), std::move(record));
         if (rs.size() > MaxIncludeRecords) rs.resize(MaxIncludeRecords);
@@ -669,7 +669,7 @@ void LocalCache::AddIncludeRecord(const std::string& base, IncludeRecord record)
 }
 
 void LocalCache::MatchedIncludeRecord(const std::string& base, const IncludeRecord& record) {
-    updateRecords(dir_ / "includes" / base.substr(0, 2) / base, [&](std::vector<IncludeRecord>& rs) {
+    updateRecords(fs::path(dir_) / "includes" / base.substr(0, 2) / base, [&](std::vector<IncludeRecord>& rs) {
         auto it = std::find(rs.begin(), rs.end(), record);
         if (it == rs.end() || it == rs.begin()) return;
         IncludeRecord r = std::move(*it);
@@ -680,20 +680,20 @@ void LocalCache::MatchedIncludeRecord(const std::string& base, const IncludeReco
 
 void LocalCache::Hold(const std::string& fp, const std::string& build) {
     std::error_code ec;
-    fs::create_directories(dir_ / "holds" / fp, ec);
-    std::ofstream(dir_ / "holds" / fp / build, std::ios::trunc) << "";
+    fs::create_directories(fs::path(dir_) / "holds" / fp, ec);
+    std::ofstream(fs::path(dir_) / "holds" / fp / build, std::ios::trunc) << "";
 }
 
 void LocalCache::Release(const std::string& fp, const std::string& build) {
     std::error_code ec;
-    fs::remove(dir_ / "holds" / fp / build, ec);
-    fs::remove(dir_ / "holds" / fp, ec);  // only if empty
+    fs::remove(fs::path(dir_) / "holds" / fp / build, ec);
+    fs::remove(fs::path(dir_) / "holds" / fp, ec);  // only if empty
 }
 
 bool LocalCache::held(const std::string& fp) const {
     std::error_code ec;
     auto now = fs::file_time_type::clock::now();
-    for (fs::directory_iterator it(dir_ / "holds" / fp, ec), end; !ec && it != end; it.increment(ec)) {
+    for (fs::directory_iterator it(fs::path(dir_) / "holds" / fp, ec), end; !ec && it != end; it.increment(ec)) {
         auto t = fs::last_write_time(it->path(), ec);
         if (!ec && now - t < HoldExpiry) return true;
     }
@@ -714,7 +714,7 @@ std::optional<std::uint64_t> LocalCache::Remove(const std::string& fp) {
 
 void LocalCache::RemoveIncludeRecords(const std::string& base) {
     std::error_code ec;
-    fs::remove(dir_ / "includes" / base.substr(0, 2) / base, ec);
+    fs::remove(fs::path(dir_) / "includes" / base.substr(0, 2) / base, ec);
 }
 
 std::pair<std::uint64_t, std::vector<std::string>> LocalCache::RemoveAll() {
@@ -722,7 +722,7 @@ std::pair<std::uint64_t, std::vector<std::string>> LocalCache::RemoveAll() {
     std::vector<std::string> kept;
     std::error_code ec;
     std::vector<std::string> fps;
-    for (fs::directory_iterator a(dir_ / "artifacts", ec), end; !ec && a != end; a.increment(ec)) {
+    for (fs::directory_iterator a(fs::path(dir_) / "artifacts", ec), end; !ec && a != end; a.increment(ec)) {
         std::error_code ec2;
         for (fs::directory_iterator b(a->path(), ec2), e2; !ec2 && b != e2; b.increment(ec2)) fps.push_back(b->path().filename().string());
     }
@@ -730,14 +730,14 @@ std::pair<std::uint64_t, std::vector<std::string>> LocalCache::RemoveAll() {
         if (auto n = Remove(fp)) freed += *n;
         else kept.push_back(fp);
     }
-    fs::remove_all(dir_ / "includes", ec);
+    fs::remove_all(fs::path(dir_) / "includes", ec);
     return {freed, kept};
 }
 
 std::uint64_t LocalCache::Size() {
     std::uint64_t total = 0;
     std::error_code ec;
-    for (fs::recursive_directory_iterator it(dir_ / "artifacts", ec), end; !ec && it != end; it.increment(ec)) {
+    for (fs::recursive_directory_iterator it(fs::path(dir_) / "artifacts", ec), end; !ec && it != end; it.increment(ec)) {
         if (it->symlink_status(ec).type() == fs::file_type::regular) total += it->file_size(ec);
     }
     return total;
@@ -751,7 +751,7 @@ void LocalCache::evict(std::uint64_t need) {
     };
     std::vector<Entry> all;
     std::error_code ec;
-    for (fs::directory_iterator pre(dir_ / "artifacts", ec), end; !ec && pre != end; pre.increment(ec)) {
+    for (fs::directory_iterator pre(fs::path(dir_) / "artifacts", ec), end; !ec && pre != end; pre.increment(ec)) {
         for (fs::directory_iterator it(pre->path(), ec); !ec && it != end; it.increment(ec)) {
             std::string fp = it->path().filename().string();
             std::uint64_t size = 0;

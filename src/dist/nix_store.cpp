@@ -124,7 +124,7 @@ class SystemStore : public NixStore {
 public:
     SystemStore(fs::path dir, std::vector<std::string> caches) : dir_(std::move(dir)), caches_(std::move(caches)) {}
 
-    std::optional<Failure> Import(const std::string& name, const fs::path& nar, const std::vector<std::string>& references) override {
+    std::optional<Failure> Import(const std::string& name, const std::string& nar, const std::vector<std::string>& references) override {
         fs::path exp = nar;
         exp += ".export";
         struct Remove {
@@ -334,13 +334,13 @@ public:
         return std::get<std::vector<cache::NixPathRecord>>(std::move(r));
     }
 
-    std::optional<std::string> Fetch(const cache::NixPathRecord& r, const fs::path& file) override {
+    std::optional<std::string> Fetch(const cache::NixPathRecord& r, const std::string& file) override {
         std::ofstream out(file, std::ios::binary | std::ios::trunc);
-        if (!out) return std::format("can't write {}", file.string());
+        if (!out) return std::format("can't write {}", file);
         auto err = c_.ReadObject(r.nar_object, [&](std::string_view chunk) { out.write(chunk.data(), static_cast<std::streamsize>(chunk.size())); });
         if (err) return err.String();
         out.close();
-        if (!out) return std::format("can't write {}", file.string());
+        if (!out) return std::format("can't write {}", file);
         return std::nullopt;
     }
 
@@ -429,7 +429,7 @@ std::optional<bool> TrustedIn(std::string_view info) {
     return std::nullopt;
 }
 
-std::shared_ptr<NixStore> SystemNixStore(fs::path roots_dir, std::vector<std::string> caches) {
+std::shared_ptr<NixStore> SystemNixStore(std::string roots_dir, std::vector<std::string> caches) {
     return std::make_shared<SystemStore>(std::move(roots_dir), std::move(caches));
 }
 
@@ -441,7 +441,7 @@ std::uint64_t DefaultNixStoreSize() {
     return std::min(size / 10, most);
 }
 
-NixRoots::NixRoots(std::shared_ptr<NixStore> store, fs::path state, std::uint64_t limit, Now now)
+NixRoots::NixRoots(std::shared_ptr<NixStore> store, std::string state, std::uint64_t limit, Now now)
     : store_(std::move(store)), state_(std::move(state)), limit_(limit), now_(std::move(now)) {
     if (!now_) now_ = [] { return std::chrono::system_clock::now(); };
     // What its roots keep, with the sizes and last uses it kept; a root it
@@ -464,7 +464,7 @@ NixRoots::NixRoots(std::shared_ptr<NixStore> store, fs::path state, std::uint64_
 
 void NixRoots::save() {
     std::error_code ec;
-    fs::create_directories(state_.parent_path(), ec);
+    fs::create_directories(fs::path(state_).parent_path(), ec);
     fs::path tmp = state_;
     tmp += ".tmp";
     {
@@ -578,7 +578,7 @@ std::variant<NixRoots::Realised, NixStore::Failure> NixRoots::Prepare(const iden
             std::map<std::string, std::vector<std::string>> refs;
             for (const auto& [n, rec] : recs) refs[n] = rec.references;
             std::error_code ec;
-            fs::path dir = state_.parent_path() / "nix-nars";
+            fs::path dir = fs::path(state_).parent_path() / "nix-nars";
             fs::create_directories(dir, ec);
             for (const auto& n : topological(refs)) {
                 const auto& rec = recs.at(n);

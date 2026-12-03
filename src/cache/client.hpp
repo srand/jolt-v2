@@ -23,7 +23,6 @@
 
 #include <chrono>
 #include <cstdint>
-#include <filesystem>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -129,7 +128,7 @@ public:
     // streamed. A manifest refused because an object went missing meanwhile
     // (FAILED_PRECONDITION) is published again once, after pushing what is
     // missing then.
-    CallError UploadArtifact(const BuildId& build, const Digest& fingerprint, const std::filesystem::path& dir,
+    CallError UploadArtifact(const BuildId& build, const Digest& fingerprint, const std::string& dir,
                              const std::vector<FileEntry>& files, const std::string& output);
 
     // Downloads an artifact into dir, each file at its path with its
@@ -140,7 +139,7 @@ public:
         SharedArtifact manifest;
         std::string output;
     };
-    Result<Downloaded> DownloadArtifact(const Digest& fingerprint, const std::filesystem::path& dir);
+    Result<Downloaded> DownloadArtifact(const Digest& fingerprint, const std::string& dir);
 
     struct Impl;
 

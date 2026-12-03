@@ -1715,11 +1715,11 @@ private:
         oci::WorkspaceFiles wf;
         wf.is_file = [this](const std::string& p) {
             std::error_code ec;
-            return fs::is_regular_file(ctx_.workspace / p, ec);
+            return fs::is_regular_file(std::filesystem::path(ctx_.workspace) / p, ec);
         };
         wf.is_dir = [this](const std::string& p) {
             std::error_code ec;
-            return fs::is_directory(ctx_.workspace / p, ec);
+            return fs::is_directory(std::filesystem::path(ctx_.workspace) / p, ec);
         };
         const std::string taskDir = fs::path(t_.file).parent_path().generic_string();
         auto checked = oci::CheckBuild(fields, t_.name, taskDir, config_->attrs.at("os").Plain() + "/" + config_->attrs.at("arch").Plain(), tagsGiven, wf, paramOf);
@@ -1727,7 +1727,7 @@ private:
         const oci::BuildJob& j = std::get<oci::BuildJob>(checked);
         std::string text = j.source;
         if (!j.text) {
-            std::ifstream in(ctx_.workspace / j.source, std::ios::binary);
+            std::ifstream in(std::filesystem::path(ctx_.workspace) / j.source, std::ios::binary);
             std::stringstream ss;
             ss << in.rdbuf();
             text = ss.str();
@@ -1744,7 +1744,7 @@ private:
         // Each COPY and ADD source matches files of the context; a symbolic
         // link is listed by its own path, never followed (CACHE-004).
         std::vector<std::string> listing;
-        fs::path base = j.context.empty() ? ctx_.workspace : ctx_.workspace / j.context;
+        fs::path base = j.context.empty() ? std::filesystem::path(ctx_.workspace) : std::filesystem::path(ctx_.workspace) / j.context;
         std::error_code ec;
         for (auto it = fs::recursive_directory_iterator(base, ec); !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
             fs::file_status st = it->symlink_status(ec);
@@ -2254,7 +2254,7 @@ private:
             // job's output is checked when the job runs.
             for (const auto& p : std::get<patch::Job>(checked).patches) {
                 std::error_code ec;
-                if (!p.producer.empty() || std::filesystem::is_regular_file(ctx_.workspace / p.text, ec)) continue;
+                if (!p.producer.empty() || std::filesystem::is_regular_file(std::filesystem::path(ctx_.workspace) / p.text, ec)) continue;
                 failAt("patches", std::format("the task \"{}\": {} lists the patch file \"{}\", which doesn't exist", t_.name, paramOf("patches"), p.text));
             }
         }
@@ -2341,7 +2341,7 @@ private:
         };
         ctx.config_name = config_->name;
         ctx.read_file = [this](const std::string& p) -> std::optional<std::string> {
-            std::ifstream in(ctx_.workspace / p, std::ios::binary);
+            std::ifstream in(std::filesystem::path(ctx_.workspace) / p, std::ios::binary);
             if (!in) return std::nullopt;
             std::stringstream ss;
             ss << in.rdbuf();
@@ -2376,7 +2376,7 @@ private:
         auto below = [this](const std::string& dir, bool links) {
             namespace fs = std::filesystem;
             std::vector<std::string> out;
-            fs::path base = dir.empty() || dir == "." ? ctx_.workspace : ctx_.workspace / dir;
+            fs::path base = dir.empty() || dir == "." ? std::filesystem::path(ctx_.workspace) : std::filesystem::path(ctx_.workspace) / dir;
             std::error_code ec;
             for (auto it = fs::recursive_directory_iterator(base, ec); !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
                 fs::file_status st = it->symlink_status(ec);

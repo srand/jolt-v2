@@ -13,7 +13,6 @@
 #pragma once
 
 #include <chrono>
-#include <filesystem>
 #include <functional>
 #include <map>
 #include <optional>
@@ -27,38 +26,38 @@ namespace jolt::engine {
 // The settings of the client's machine file (SANDBOX-006, SANDBOX-007).
 struct MachineFile {
     std::optional<int> cpus;                            // the logical CPUs if unset (ENGINE-005)
-    std::map<std::string, std::filesystem::path> devices;  // by name
-    std::optional<std::filesystem::path> secrets_dir;
+    std::map<std::string, std::string> devices;  // by name
+    std::optional<std::string> secrets_dir;
 };
 
 // $XDG_CONFIG_HOME/jolt/machine.conf, by default ~/.config/jolt/machine.conf
 // (%APPDATA%\jolt\machine.conf on Windows).
-std::filesystem::path DefaultMachineFile();
+std::string DefaultMachineFile();
 
 // The machine file's settings; none if the file doesn't exist. An error
 // names the file and its line, and the value if one is at fault, such as a
 // cpus that isn't an integer of at least 1 (SANDBOX-006).
-std::variant<MachineFile, std::string> LoadMachineFile(const std::filesystem::path& file);
+std::variant<MachineFile, std::string> LoadMachineFile(const std::string& file);
 
 // A machine's capabilities, as the jobs it runs use them.
 struct Machine {
     std::string name;  // the host name, or the worker's id, for errors
-    std::map<std::string, std::filesystem::path> devices;  // SANDBOX-006
-    std::optional<std::filesystem::path> secrets_dir;      // SANDBOX-007
+    std::map<std::string, std::string> devices;  // SANDBOX-006
+    std::optional<std::string> secrets_dir;      // SANDBOX-007
     // The environment of the Jolt process, whose JOLT_SECRET_<NAME> gives a
     // secret (SANDBOX-007); this process's if unset.
     std::optional<std::vector<std::pair<std::string, std::string>>> environment;
     // Where the locks of devices are shared by every Jolt process of the
     // machine (SANDBOX-006); DefaultDeviceLocksDir if empty. Tests give
     // their own.
-    std::filesystem::path device_locks_dir;
+    std::string device_locks_dir;
     // The KVM device (SANDBOX-005); tests name a path that doesn't exist.
-    std::filesystem::path kvm = "/dev/kvm";
+    std::string kvm = "/dev/kvm";
 };
 
 // The one place of the machine where device locks are, whatever TMPDIR:
 // /tmp/jolt-device-locks (%ProgramData%\jolt\device-locks on Windows).
-std::filesystem::path DefaultDeviceLocksDir();
+std::string DefaultDeviceLocksDir();
 
 // Whether the machine offers kvm: its KVM device exists and this process
 // can read and write it (SANDBOX-005).
@@ -127,10 +126,10 @@ public:
 
     // Takes the device at path if it is free; nothing if another job holds
     // it, or an error if the lock file can't be opened.
-    static std::variant<DeviceLock, std::monostate, std::string> TryAcquire(const std::filesystem::path& dir, const std::filesystem::path& path);
+    static std::variant<DeviceLock, std::monostate, std::string> TryAcquire(const std::string& dir, const std::string& path);
     // Waits until the device is free and takes it, polling; stopped() ends
     // the wait with an error.
-    static std::variant<DeviceLock, std::string> Acquire(const std::filesystem::path& dir, const std::filesystem::path& path,
+    static std::variant<DeviceLock, std::string> Acquire(const std::string& dir, const std::string& path,
                                                          const std::function<bool()>& stopped = {});
     bool Held() const { return fd_ >= 0; }
 

@@ -86,7 +86,7 @@ PushResult Push(const std::vector<const MerkleTree*>& trees, ObjectStore& store,
         }
         std::ifstream f(it->second->source, std::ios::binary);
         if (!f) {
-            res.error = std::format("{}: can't read the file", it->second->source.string());
+            res.error = std::format("{}: can't read the file", it->second->source);
             return res;
         }
         std::stringstream ss;

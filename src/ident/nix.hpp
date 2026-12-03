@@ -6,7 +6,6 @@
 #include "ident/fingerprint.hpp"
 
 #include <cstdint>
-#include <filesystem>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -30,7 +29,7 @@ std::optional<std::string> EnvValue(const EnvVars& env, std::string_view name);
 
 // The first regular file called name in the directories of path (a PATH
 // value), as found: its symbolic links aren't followed.
-std::optional<std::filesystem::path> FindOnPath(const std::string& name, const std::string& path);
+std::optional<std::string> FindOnPath(const std::string& name, const std::string& path);
 
 // A derivation file (.drv) the client exports for a local store path, with
 // those it needs (contracts/scheduler.proto NixDerivation, DIST-005).
@@ -86,7 +85,7 @@ struct NixEnvironment {
     // A file inside the closure, after its symbolic links are followed: the
     // store path it lies in and its path there (DSL-015, DSL-018); nothing
     // for a file outside it.
-    std::optional<StorePathFile> Identify(const std::filesystem::path& file) const;
+    std::optional<StorePathFile> Identify(const std::string& file) const;
 };
 
 // Whether a variable is one the sandbox sets itself (DSL-016's list: HOME,
@@ -140,7 +139,7 @@ struct StoreClosure {
 // for this program (ProgramStamp); an entry that can't be read or parsed
 // counts as missing, and is replaced. Without a cache_dir, or roots, query
 // runs every time.
-std::variant<StoreClosure, std::string> CachedStoreClosure(const std::filesystem::path& cache_dir, const std::set<std::string>& roots, bool sizes,
+std::variant<StoreClosure, std::string> CachedStoreClosure(const std::string& cache_dir, const std::set<std::string>& roots, bool sizes,
                                                            const std::function<std::variant<StoreClosure, std::string>()>& query);
 
 // A Nix environment of variables (NixShellVariables): its closure from
@@ -153,7 +152,7 @@ std::variant<StoreClosure, std::string> CachedStoreClosure(const std::filesystem
 // first line of output (DIST-005).
 std::variant<NixEnvironment, std::string> NixEnvironmentOf(EnvVars variables, const EnvVars& client, const std::string& os,
                                                            const std::string& arch, const std::string& what = "the build's Nix environment",
-                                                           const std::filesystem::path& cache_dir = {});
+                                                           const std::string& cache_dir = {});
 
 // Nix's base-32 encoding of a hash, as store paths and NAR hashes write it.
 std::string NixBase32(std::string_view bytes);
@@ -176,20 +175,20 @@ private:
 
 // The NAR hash of a file's content and its size; nothing if it can't be
 // read.
-std::optional<std::pair<std::string, std::uint64_t>> NarHashOfFile(const std::filesystem::path& file);
+std::optional<std::pair<std::string, std::uint64_t>> NarHashOfFile(const std::string& file);
 
 // The Nix shell that jolt.workspace names (DSL-011, DIST-005).
 struct NixShell {
-    std::filesystem::path root;       // the workspace root
+    std::string root;                 // the workspace root
     std::string file;                 // relative to root, as nix { shell = ... } names it
     EnvVars client;                   // the client's environment: its PATH finds the Nix programs, which run with it
-    std::filesystem::path cache_dir;  // the local cache directory (CACHE-001)
+    std::string cache_dir;            // the local cache directory (CACHE-001)
     std::string os, arch;             // the client's platform
 };
 
 // The file of the local cache directory that keeps the variables dumped
 // for a derivation path: <cache>/nix-shells/<hex BLAKE3 of the path>.
-std::filesystem::path NixShellDumpFile(const std::filesystem::path& cache_dir, const std::string& derivation);
+std::string NixShellDumpFile(const std::string& cache_dir, const std::string& derivation);
 
 // The build's Nix environment, from the Nix shell jolt.workspace names
 // (DIST-005): nix-instantiate <file> gives the shell's derivation path;
@@ -209,11 +208,11 @@ struct NixToolchain {
     std::vector<std::pair<std::string, std::string>> vars;
     // The store closures of its drivers, its archiver and the store paths
     // its variables name, sorted.
-    std::vector<std::filesystem::path> store_paths;
+    std::vector<std::string> store_paths;
 };
 
 // Whether a path is in /nix/store.
-bool InNixStore(const std::filesystem::path& p);
+bool InNixStore(const std::string& p);
 
 // The Nix variables of an environment: NIX_CFLAGS_COMPILE, NIX_CFLAGS_LINK,
 // NIX_LDFLAGS, NIX_HARDENING_ENABLE, NIX_ENFORCE_NO_NATIVE, NIX_STORE, and
@@ -226,18 +225,18 @@ std::vector<std::string> StorePathsIn(const std::string& text);
 // A Nix toolchain's variables and store paths, from the client's
 // environment, with nix-store --query --requisites, kept in cache_dir if
 // given (CachedStoreClosure); an error naming nix-store if that fails.
-std::variant<NixToolchain, std::string> DiscoverNixToolchain(const ToolchainSpec& spec, const std::filesystem::path& cache_dir = {});
+std::variant<NixToolchain, std::string> DiscoverNixToolchain(const ToolchainSpec& spec, const std::string& cache_dir = {});
 // The same from the variables of env instead of this process's
 // environment: a build's Nix environment (CXX-005, DIST-005).
 std::variant<NixToolchain, std::string> DiscoverNixToolchain(const ToolchainSpec& spec, const EnvVars& env,
-                                                             const std::filesystem::path& cache_dir = {});
+                                                             const std::string& cache_dir = {});
 
 // The store closure of the store path file lies in, sorted, with the
 // nix-store found on nix_store_path (a PATH value; this process's PATH if
 // empty), kept in cache_dir if given (CachedStoreClosure): a go toolchain
 // from Nix (IDENT-001). An error names what, file and nix-store.
-std::variant<std::vector<std::filesystem::path>, std::string> StoreClosureOf(const std::filesystem::path& file, const std::string& what,
-                                                                             const std::filesystem::path& cache_dir = {},
+std::variant<std::vector<std::string>, std::string> StoreClosureOf(const std::string& file, const std::string& what,
+                                                                             const std::string& cache_dir = {},
                                                                              const std::string& nix_store_path = {});
 
 // Its identity: kind, version, the names of its store paths and its
@@ -245,6 +244,6 @@ std::variant<std::vector<std::filesystem::path>, std::string> StoreClosureOf(con
 Digest NixToolchainIdentity(const ToolchainSpec& spec, const NixToolchain& nix);
 
 // The -L directories of NIX_LDFLAGS, in order (DSL-018, CXX-005).
-std::vector<std::filesystem::path> NixLibraryDirs(const NixToolchain& nix);
+std::vector<std::string> NixLibraryDirs(const NixToolchain& nix);
 
 }  // namespace jolt::ident

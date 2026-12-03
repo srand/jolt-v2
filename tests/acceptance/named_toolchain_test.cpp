@@ -127,7 +127,7 @@ TEST_F(NamedToolchainTest, DSL023_TheDefinitionsDriverReplacesThePathLookup) {
     const char* path = std::getenv("PATH");
     auto gxx = jolt::ident::FindOnPath("g++", path ? path : "");
     ASSERT_TRUE(gxx);
-    workspace("\"mine\"", "toolchain mine : gcc { cxx = \"" + gxx->string() + "\" }\n");
+    workspace("\"mine\"", "toolchain mine : gcc { cxx = \"" + *gxx + "\" }\n");
     r = run({"app@linux-amd64"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
     EXPECT_EQ(program(), "hello\n");
@@ -139,7 +139,7 @@ TEST_F(NamedToolchainTest, DSL023_S04_AnInheritedVersionIsCheckedWithTheBasesDri
     const char* path = std::getenv("PATH");
     auto gxx = jolt::ident::FindOnPath("g++", path ? path : "");
     ASSERT_TRUE(gxx);
-    workspace("\"gccx\"", "toolchain gcc99 : gcc { version = \"99\" }\ntoolchain gccx : gcc99 { cxx = \"" + gxx->string() + "\" }\n");
+    workspace("\"gccx\"", "toolchain gcc99 : gcc { version = \"99\" }\ntoolchain gccx : gcc99 { cxx = \"" + *gxx + "\" }\n");
     auto r = run({"app@linux-amd64"});
     EXPECT_EQ(r.exit_code, 2) << errors(r);
     EXPECT_NE(errors(r).find("\"gccx\" of version 99"), std::string::npos) << errors(r);

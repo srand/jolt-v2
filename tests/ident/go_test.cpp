@@ -93,10 +93,10 @@ TEST_F(GoIdentityTest, S11_FilesBehindALinkOfGorootCountByContent) {
     std::ofstream(share / "os" / "file.go", std::ios::binary) << "package os\n";
     fs::create_directory_symlink(share, goroot / "lib-src");
     WorkspaceIndex index(base / "ws", base / "index");
-    std::vector<fs::path> dirs;
+    std::vector<std::string> dirs;
     auto a = GoIdentity("1.23.4", goroot, index, &dirs);
     ASSERT_EQ(a.index(), 0u);
-    EXPECT_NE(std::find(dirs.begin(), dirs.end(), fs::canonical(share)), dirs.end());
+    EXPECT_NE(std::find(dirs.begin(), dirs.end(), fs::canonical(share).string()), dirs.end());
     std::ofstream(share / "os" / "file.go", std::ios::binary) << "package os // changed\n";
     auto b = GoIdentity("1.23.4", goroot, index);
     ASSERT_EQ(b.index(), 0u);
@@ -104,8 +104,8 @@ TEST_F(GoIdentityTest, S11_FilesBehindALinkOfGorootCountByContent) {
 }
 
 TEST(IDENT001, S14_ANixGoIsIdentifiedByItsStorePathNames) {
-    std::vector<fs::path> a = {"/nix/store/k2b9x-go-1.23.4", "/nix/store/aaaa-glibc-2.40"};
-    std::vector<fs::path> b = {"/nix/store/aaaa-glibc-2.40", "/nix/store/k2b9x-go-1.23.4"};
+    std::vector<std::string> a = {"/nix/store/k2b9x-go-1.23.4", "/nix/store/aaaa-glibc-2.40"};
+    std::vector<std::string> b = {"/nix/store/aaaa-glibc-2.40", "/nix/store/k2b9x-go-1.23.4"};
     EXPECT_EQ(GoNixIdentity("1.23.4", a), GoNixIdentity("1.23.4", b));
     EXPECT_NE(GoNixIdentity("1.23.4", a), GoNixIdentity("1.23.5", a));
     EXPECT_NE(GoNixIdentity("1.23.4", a), GoNixIdentity("1.23.4", {"/nix/store/zzzz-go-1.23.4"}));
@@ -119,6 +119,6 @@ TEST(IDENT001, S11_AGoOnPathIsFoundWithItsLinksFollowed) {
     std::string path = exe->substr(0, exe->find('\n'));
     auto q = QueryGo(path);
     ASSERT_EQ(q.index(), 0u) << std::get<1>(q);
-    EXPECT_TRUE(fs::is_directory(std::get<GoEnv>(q).goroot / "src"));
+    EXPECT_TRUE(fs::is_directory(fs::path(std::get<GoEnv>(q).goroot) / "src"));
     EXPECT_EQ(std::get<GoEnv>(q).version, GoVersion(v->substr(0, v->find('\n'))));
 }

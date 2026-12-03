@@ -6,7 +6,6 @@
 #include "dsl/value.hpp"
 #include "ident/index.hpp"
 
-#include <filesystem>
 #include <functional>
 #include <optional>
 #include <string>
@@ -33,37 +32,37 @@ struct FileId {
 };
 
 // Identifies root/rel; an error if it doesn't exist or can't be read.
-std::variant<FileId, std::string> IdentifyFile(const std::filesystem::path& root, const std::string& rel, WorkspaceIndex* index = nullptr);
+std::variant<FileId, std::string> IdentifyFile(const std::string& root, const std::string& rel, WorkspaceIndex* index = nullptr);
 
 // What a toolchain's identity covers (IDENT-001).
 struct ToolchainSpec {
     std::string kind;     // gcc, clang or msvc
     std::string version;  // as the driver reports it
-    std::vector<std::filesystem::path> programs;      // the drivers, the archiver and every program they run
-    std::vector<std::filesystem::path> include_dirs;  // its default include directories
-    std::optional<std::filesystem::path> sysroot;
-    std::vector<std::filesystem::path> runtime_files; // C and C++ runtime files it links with
-    std::filesystem::path cc, cxx, ar;                // the C and C++ drivers and the archiver, among programs
+    std::vector<std::string> programs;      // the drivers, the archiver and every program they run
+    std::vector<std::string> include_dirs;  // its default include directories
+    std::optional<std::string> sysroot;
+    std::vector<std::string> runtime_files; // C and C++ runtime files it links with
+    std::string cc, cxx, ar;                // the C and C++ drivers and the archiver, among programs
     // Where the driver looks for the programs it runs and the files it
     // links, in order, as -print-search-dirs reports them, and its target.
-    std::vector<std::filesystem::path> program_dirs = {};
-    std::vector<std::filesystem::path> library_dirs = {};
+    std::vector<std::string> program_dirs = {};
+    std::vector<std::string> library_dirs = {};
     std::string target = {};
     // clang's dependency scanner, clang-scan-deps, beside its driver, among
     // programs if it is there (CXX-006).
-    std::filesystem::path scan_deps = {};
+    std::string scan_deps = {};
 };
 
 // The file the driver's -print-file-name gives for name: the first regular
 // file of that name in its library directories, if any.
-std::optional<std::filesystem::path> FindLibraryFile(const ToolchainSpec& spec, const std::string& name);
+std::optional<std::string> FindLibraryFile(const ToolchainSpec& spec, const std::string& name);
 
 std::variant<Digest, std::string> ToolchainIdentity(const ToolchainSpec& spec);
 
 // ToolchainIdentity, computed once per machine and kept in dir: reused
 // until the size or modification time of a file it covers changes
 // (IDENT-001).
-std::variant<Digest, std::string> CachedToolchainIdentity(const ToolchainSpec& spec, const std::filesystem::path& dir);
+std::variant<Digest, std::string> CachedToolchainIdentity(const ToolchainSpec& spec, const std::string& dir);
 
 // Environment variables, by name and value, set over this process's.
 using EnvOverlay = std::vector<std::pair<std::string, std::string>>;
@@ -73,8 +72,8 @@ using EnvOverlay = std::vector<std::pair<std::string, std::string>>;
 // build's Nix environment (CXX-005, DIST-005). The C driver is cc_driver,
 // if given, as a toolchain definition names it (DSL-023), and otherwise
 // the one beside the C++ driver.
-std::variant<ToolchainSpec, std::string> DiscoverGnuToolchain(const std::string& kind, const std::filesystem::path& cxx_driver,
-                                                              const EnvOverlay* env = nullptr, const std::filesystem::path& cc_driver = {});
+std::variant<ToolchainSpec, std::string> DiscoverGnuToolchain(const std::string& kind, const std::string& cxx_driver,
+                                                              const EnvOverlay* env = nullptr, const std::string& cc_driver = {});
 
 // ---- What toolchain discovery finds, kept per machine (IDENT-001, CXX-005)
 
@@ -86,7 +85,7 @@ std::string ProgramStamp();
 // Writes file: to a file of its own, then renamed over it, so that a
 // reader never sees half of one. False if it couldn't; a cache that isn't
 // written is only computed again.
-bool WriteCacheFile(const std::filesystem::path& file, std::string_view content);
+bool WriteCacheFile(const std::string& file, std::string_view content);
 
 // Whether every file and directory a spec names lies in /nix/store and
 // still exists: store paths are immutable, so such a spec stays what
@@ -100,23 +99,23 @@ bool StoreOnlyToolchainSpec(const ToolchainSpec& spec);
 // with NIX_, GCC_, LC_, LD_, ...) that env doesn't set. Nothing when the
 // result may depend on files outside /nix/store: a driver given by a path
 // outside it, or a directory of the PATH it searches outside it.
-std::optional<std::string> ToolchainSpecKey(const std::string& kind, const std::filesystem::path& cxx_driver, const EnvOverlay* env,
-                                            const std::filesystem::path& cc_driver);
+std::optional<std::string> ToolchainSpecKey(const std::string& kind, const std::string& cxx_driver, const EnvOverlay* env,
+                                            const std::string& cc_driver);
 
 // The spec kept in dir for key, if it is there, intact and
 // StoreOnlyToolchainSpec; or else discover's, kept for key if it is
 // StoreOnlyToolchainSpec. An entry that can't be read or parsed counts as
 // missing, and is replaced.
-std::variant<ToolchainSpec, std::string> CachedToolchainSpec(const std::filesystem::path& dir, const std::string& key,
+std::variant<ToolchainSpec, std::string> CachedToolchainSpec(const std::string& dir, const std::string& key,
                                                              const std::function<std::variant<ToolchainSpec, std::string>()>& discover);
 
 // DiscoverGnuToolchain, kept in dir (the local cache directory) for a
 // toolchain whose files all lie in /nix/store, such as a Nix shell's
 // (ToolchainSpecKey, CachedToolchainSpec); discovered every time for any
 // other.
-std::variant<ToolchainSpec, std::string> CachedDiscoverGnuToolchain(const std::string& kind, const std::filesystem::path& cxx_driver,
-                                                                    const EnvOverlay* env, const std::filesystem::path& cc_driver,
-                                                                    const std::filesystem::path& dir);
+std::variant<ToolchainSpec, std::string> CachedDiscoverGnuToolchain(const std::string& kind, const std::string& cxx_driver,
+                                                                    const EnvOverlay* env, const std::string& cc_driver,
+                                                                    const std::string& dir);
 
 // One argument of a command: text, a placeholder (stays symbolic), a
 // workspace path, or a file another job generates.

@@ -24,7 +24,6 @@
 
 #include <atomic>
 #include <cstdint>
-#include <filesystem>
 #include <functional>
 #include <map>
 #include <mutex>
@@ -91,11 +90,11 @@ std::string EncodeIndex(const IndexContents& c);
 // truncated or corrupt file is an empty index, rebuilt by the next build.
 std::optional<IndexContents> DecodeIndex(std::string_view bytes);
 // The file, decoded; nothing if it doesn't exist or isn't an index.
-std::optional<IndexContents> ReadIndexFile(const std::filesystem::path& file);
+std::optional<IndexContents> ReadIndexFile(const std::string& file);
 
 // The index file of the checkout whose workspace root is root, in the local
 // cache directory: <cache>/indexes/<BLAKE3 of the root's absolute path>.
-std::filesystem::path IndexFileOf(const std::filesystem::path& cache_dir, const std::filesystem::path& root);
+std::string IndexFileOf(const std::string& cache_dir, const std::string& root);
 
 // What hashing threads take their CPUs from (ENGINE-005 rule 14): one CPU of
 // the machine's limit and the build's -j each, taken without waiting.
@@ -121,12 +120,12 @@ public:
     // The index of the workspace at root, kept in file; nothing is read
     // until it is needed. Without a walk (ExpectWalk), the workspace section
     // is empty and every file is looked up as a file outside the workspace.
-    WorkspaceIndex(std::filesystem::path root, std::filesystem::path file);
+    WorkspaceIndex(std::string root, std::string file);
     WorkspaceIndex(const WorkspaceIndex&) = delete;
     WorkspaceIndex& operator=(const WorkspaceIndex&) = delete;
 
-    const std::filesystem::path& Root() const { return root_; }
-    const std::filesystem::path& File() const { return file_; }
+    const std::string& Root() const { return root_; }
+    const std::string& File() const { return file_; }
 
     // A line of the debug level (ENGINE-006) summing up Complete.
     void SetDebug(std::function<void(const std::string&)> debug) { debug_ = std::move(debug); }
@@ -163,14 +162,14 @@ public:
     // current directory): from the snapshot for a workspace file; for any
     // other, from the outside section if its size and modification time
     // still match, or else hashed now. Nothing if it can't be read.
-    std::optional<Digest> Hash(const std::filesystem::path& p);
+    std::optional<Digest> Hash(const std::string& p);
     // The snapshot's entry of a workspace path (relative to the root), if
     // it has one.
     std::optional<IndexEntry> Find(std::string_view rel);
     // An error naming the file, relative to the root, if p is a file of the
     // snapshot whose size or modification time is no longer the snapshot's:
     // it changed during the build (DIST-001).
-    std::optional<std::string> Changed(const std::filesystem::path& p);
+    std::optional<std::string> Changed(const std::string& p);
     // The digest of the workspace's tree object (the Merkle tree's root).
     Digest Tree();
 
@@ -194,16 +193,16 @@ private:
     void load();  // once, under mu_
     void waitSnapshot();
     // The workspace path of p, if it is below the root.
-    std::optional<std::string> relative(const std::filesystem::path& p) const;
+    std::optional<std::string> relative(const std::string& p) const;
     const IndexEntry* findLocked(std::string_view rel) const;
-    std::optional<Digest> hashOutside(const std::string& key, const std::filesystem::path& p);
+    std::optional<Digest> hashOutside(const std::string& key, const std::string& p);
     void debug(const std::string& line) const {
         if (debug_) debug_(line);
     }
 
-    std::filesystem::path root_;
+    std::string root_;
     std::string root_prefix_;  // root_ and a '/'
-    std::filesystem::path file_;
+    std::string file_;
     std::function<void(const std::string&)> debug_;
     std::function<void(const std::string&)> hashed_fn_;
 

@@ -27,7 +27,6 @@
 #pragma once
 
 #include <cstdint>
-#include <filesystem>
 #include <map>
 #include <optional>
 #include <string>
@@ -46,15 +45,15 @@ inline constexpr std::string_view DefaultWorkerConfig = "/etc/jolt/worker.conf";
 // A toolchain the file lists: its kind and driver path (DIST-002).
 struct ConfiguredToolchain {
     std::string kind;  // gcc, clang or msvc
-    std::filesystem::path driver;
+    std::string driver;
 };
 
 struct WorkerFileConfig {
     std::string scheduler;  // https only (SEC-INV-001)
     std::string cache;      // https only
-    std::optional<std::filesystem::path> ca;
-    std::optional<std::filesystem::path> token_file;
-    std::optional<std::filesystem::path> cache_dir;  // the default local cache's if unset (CACHE-001)
+    std::optional<std::string> ca;
+    std::optional<std::string> token_file;
+    std::optional<std::string> cache_dir;            // the default local cache's if unset (CACHE-001)
     std::optional<std::uint64_t> cache_size;         // CACHE-001's default if unset
     std::optional<int> cpus;                         // the logical CPUs if unset (ENGINE-005)
     std::optional<std::uint64_t> memory_threshold;   // 10% of total RAM if unset (ENGINE-005)
@@ -62,20 +61,20 @@ struct WorkerFileConfig {
     std::optional<std::vector<ConfiguredToolchain>> toolchains;  // replaces detection
     std::vector<std::string> nix_caches;             // DIST-005
     std::optional<std::uint64_t> nix_store_size;     // DIST-005
-    std::map<std::string, std::filesystem::path> devices;  // by name (SANDBOX-006)
-    std::optional<std::filesystem::path> secrets_dir;      // SANDBOX-007
+    std::map<std::string, std::string> devices;  // by name (SANDBOX-006)
+    std::optional<std::string> secrets_dir;      // SANDBOX-007
 };
 
 // The settings of the file; an error names the file, and the setting if
 // one is at fault: an unknown setting, a value of the wrong type, or a url
 // that isn't https.
-std::variant<WorkerFileConfig, std::string> LoadWorkerConfig(const std::filesystem::path& file);
+std::variant<WorkerFileConfig, std::string> LoadWorkerConfig(const std::string& file);
 
 // The errors that stop the worker once command-line options are applied:
 // a scheduler or cache url that is missing or isn't https, and no token
 // (neither JOLT_TOKEN nor a token file). Each names the file and the
 // setting.
-std::optional<std::string> CheckWorkerConfig(const WorkerFileConfig& c, const std::filesystem::path& file, bool have_env_token);
+std::optional<std::string> CheckWorkerConfig(const WorkerFileConfig& c, const std::string& file, bool have_env_token);
 
 // Whether a url is https://<host>[:<port>] (SEC-INV-001).
 bool IsHttpsUrl(std::string_view url);

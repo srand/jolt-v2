@@ -10,7 +10,6 @@
 #include <gopp/crypto/tls.hpp>
 #include <gopp/io.hpp>
 
-#include <filesystem>
 #include <functional>
 #include <memory>
 #include <string>
@@ -52,6 +51,6 @@ int RunScheduler(const ServeSettings& settings, gopp::io::Writer& log, gopp::cha
 // certificate of the PEM file certificate (no CA, no host name), sending
 // no token and no request. Returns 0 if it completes, and otherwise 1 with
 // an error on err naming the address and the reason.
-int CheckScheduler(std::string_view address, const std::filesystem::path& certificate, gopp::io::Writer& err);
+int CheckScheduler(std::string_view address, const std::string& certificate, gopp::io::Writer& err);
 
 }  // namespace jolt::dist

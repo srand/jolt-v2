@@ -74,7 +74,7 @@ TEST_F(TokenTest, SEC001_S01_TokenIsCreatedOnceStoredAsHashAndImportedOnTheOther
     struct stat st{};
     ASSERT_EQ(::stat(sched.File().c_str(), &st), 0);
     EXPECT_EQ(st.st_mode & 0777, 0600u);
-    ASSERT_EQ(::stat(sched.File().parent_path().c_str(), &st), 0);
+    ASSERT_EQ(::stat(fs::path(sched.File()).parent_path().c_str(), &st), 0);
     EXPECT_EQ(st.st_mode & 0777, 0700u);
 
     ok(cache.Import(Role::ci, created.token));
@@ -217,7 +217,7 @@ TEST_F(TokenTest, SEC001_AServerWhoseStoreCantBeReadRefusesEveryTokenUntilItCan)
     EXPECT_EQ(accepted(v, t.token), "refused");
     ASSERT_EQ(logged.size(), 1u);  // logged once, not on every request
     EXPECT_NE(logged[0].find("refusing every token"), std::string::npos) << logged[0];
-    EXPECT_NE(logged[0].find(s.File().string()), std::string::npos) << logged[0];
+    EXPECT_NE(logged[0].find(s.File()), std::string::npos) << logged[0];
     // Restoring its mode changes neither its contents nor its time.
     fs::permissions(s.File(), fs::perms::owner_read | fs::perms::owner_write);
     EXPECT_EQ(accepted(v, t.token), "t-1 ci");

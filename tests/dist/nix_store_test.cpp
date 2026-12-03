@@ -209,7 +209,7 @@ struct FakeSource : NixPathSource {
         }
         return out;
     }
-    std::optional<std::string> Fetch(const jolt::cache::NixPathRecord& r, const fs::path& file) override {
+    std::optional<std::string> Fetch(const jolt::cache::NixPathRecord& r, const std::string& file) override {
         fetched.push_back(r.name);
         if (auto it = objects.find(r.nar_object); it != objects.end()) {
             std::ofstream(file, std::ios::binary) << it->second;

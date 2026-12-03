@@ -55,7 +55,7 @@ std::optional<std::string> runNix(const ident::EnvVars& client, const std::strin
         return std::nullopt;
     }
     std::error_code ec;
-    fs::path exe = program == "nix-store" ? *store : fs::canonical(*store, ec).parent_path() / program;
+    fs::path exe = program == "nix-store" ? fs::path(*store) : fs::canonical(*store, ec).parent_path() / program;
     args.insert(args.begin(), exe.string());
     ident::OutputOptions o;
     o.env = client;
@@ -147,7 +147,7 @@ std::variant<cache::NixPathRecord, std::string> pushNar(const NixExportOptions& 
     if (!o.cache) return fail("the shared cache can't be used");
     std::error_code ec;
     fs::create_directories(o.tmp, ec);
-    fs::path nar = o.tmp / (name + ".nar");
+    fs::path nar = fs::path(o.tmp) / (name + ".nar");
     struct Remove {
         fs::path p;
         ~Remove() {

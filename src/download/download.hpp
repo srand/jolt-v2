@@ -9,7 +9,6 @@
 #include <gopp/time.hpp>
 
 #include <cstdint>
-#include <filesystem>
 #include <functional>
 #include <optional>
 #include <string>
@@ -68,7 +67,7 @@ struct Options {
 // Sends the request, following redirects as j.redirect says, retrying
 // transient failures, and writes the response body to file once its
 // SHA-256 matches. An error names the url.
-std::optional<std::string> Fetch(const Job& j, const std::filesystem::path& file, const Options& o);
+std::optional<std::string> Fetch(const Job& j, const std::string& file, const Options& o);
 
 // Unpacks file into dir after the format filename's extension names,
 // dropping strip leading path parts. Symbolic links stay links with the
@@ -76,7 +75,7 @@ std::optional<std::string> Fetch(const Job& j, const std::filesystem::path& file
 // (CACHE-004); hard links become copies of what they name. The archive's
 // directories are created, its empty ones kept empty (CACHE-005). An error names
 // the entry, the link or the format.
-std::optional<std::string> Unpack(const Job& j, const std::filesystem::path& file, const std::filesystem::path& dir);
+std::optional<std::string> Unpack(const Job& j, const std::string& file, const std::string& dir);
 
 // An entry of an archive, as Entries lists it.
 struct Entry {
@@ -86,7 +85,7 @@ struct Entry {
 
 // The entries of file, in the format filename's extension names, without
 // unpacking or checking them; an error names the format.
-std::variant<std::vector<Entry>, std::string> Entries(const Job& j, const std::filesystem::path& file);
+std::variant<std::vector<Entry>, std::string> Entries(const Job& j, const std::string& file);
 
 // The one top-level directory below which every entry lies, as in a source
 // archive of a git hosting service, or nothing: entries' paths are split at
