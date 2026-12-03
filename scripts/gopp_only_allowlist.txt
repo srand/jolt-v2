@@ -7,4 +7,3 @@
 # longer has a violation, the check fails until its line is removed
 # (python3 scripts/check_gopp_only.py --shrink). The migration is done when
 # the list is empty.
-tests/sandbox/sandbox_test.cpp
