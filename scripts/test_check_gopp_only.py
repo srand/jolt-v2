@@ -42,6 +42,10 @@ class Violations(unittest.TestCase):
                 "char q = '\"'; int n = 1'000'000; auto w = u8\"std::cerr\";\n")
         self.assertEqual(whats(text), [])
 
+    def test_include_inside_a_raw_string_doesnt_count(self):
+        text = 'auto src = R"(\n#include <thread>\nint main() {}\n)";\n#include <fstream>\n'
+        self.assertEqual(whats(text), ["#include <fstream>"])
+
     def test_code_after_a_raw_string_and_a_char_literal_counts(self):
         text = "auto r = R\"(\")\"; char c = '\\''; std::thread t;\n"
         self.assertEqual(whats(text), ["std::thread"])

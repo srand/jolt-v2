@@ -267,7 +267,7 @@ def violations(text):
     """ The ADR-0021 violations in a C++ file's text: (line, what, replacement). """
     code = strip(text)
     found = []
-    for m in INCLUDE_RE.finditer(strip(text, keep_strings=True)):
+    for m in include_matches(text, code):
         if m.group(1) == "<" and m.group(2).strip() in INCLUDES:
             found.append((line_of(text, m.start(2)), "#include <%s>" % m.group(2).strip(),
                           INCLUDES[m.group(2).strip()]))
@@ -290,9 +290,22 @@ def violations(text):
     return unique
 
 
+def include_matches(text, code=None):
+    """
+    The #include directives of a file's text, as INCLUDE_RE matches. The
+    directive's path is read with string literals kept, but a directive counts
+    only when its # is code, not text inside a (raw) string literal such as a
+    test's generated source file.
+    """
+    code = strip(text) if code is None else code
+    for m in INCLUDE_RE.finditer(strip(text, keep_strings=True)):
+        if code[m.start() + m.group(0).index("#")] == "#":
+            yield m
+
+
 def includes(text):
     """ The quoted and angle-bracket includes of a file. """
-    return [m.group(2).strip() for m in INCLUDE_RE.finditer(strip(text, keep_strings=True))]
+    return [m.group(2).strip() for m in include_matches(text)]
 
 
 def relpath(path, root):
