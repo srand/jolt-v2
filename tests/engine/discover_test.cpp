@@ -2,42 +2,48 @@
 // on real directories.
 #include "engine/discover.hpp"
 
+#include <gopp/os.hpp>
+#include <gopp/path/filepath.hpp>
+#include <gopp/sync.hpp>
 #include <gopp/time.hpp>
 
 #include <gtest/gtest.h>
 
 #include <algorithm>
 #include <atomic>
-#include <filesystem>
-#include <fstream>
+#include <mutex>
 
 using namespace jolt::engine;
-namespace fs = std::filesystem;
+namespace os = gopp::os;
+namespace filepath = gopp::filepath;
 
 namespace {
 
 class DiscoverTest : public ::testing::Test {
 protected:
-    fs::path ws;
+    std::string ws;
 
     void SetUp() override {
-        ws = fs::temp_directory_path() / ("jolt-discover-" + std::to_string(::getpid()) + "-" +
-                                          ::testing::UnitTest::GetInstance()->current_test_info()->name()) / "ws";
-        fs::remove_all(ws.parent_path());
-        fs::create_directories(ws);
+        ws = filepath::Join(os::TempDir(),
+                            "jolt-discover-" + std::to_string(os::Getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name(),
+                            "ws")
+                 .str();
+        os::RemoveAll(filepath::Dir(ws));
+        os::MkdirAll(ws, 0777);
         file("jolt.workspace");
         file("app/jolt.build");
         file("lib/jolt.build");
     }
     void TearDown() override {
-        std::error_code ec;
-        fs::permissions(ws / "secret", fs::perms::owner_all, ec);
-        fs::remove_all(ws.parent_path());
+        os::Chmod(at("secret"), 0700);
+        os::RemoveAll(filepath::Dir(ws));
     }
 
+    std::string at(std::string_view rel) const { return filepath::Join(ws, rel).str(); }
+
     void file(const std::string& rel) {
-        fs::create_directories((ws / rel).parent_path());
-        std::ofstream(ws / rel) << "";
+        os::MkdirAll(filepath::Dir(at(rel)), 0777);
+        os::WriteFile(at(rel), "", 0666);
     }
 
     struct Result {
@@ -48,7 +54,7 @@ protected:
     Result discover(std::set<std::string> exclude = {}, std::function<void(const std::string&)> before = {}) {
         Build b;
         auto found = std::make_shared<std::vector<std::string>>();
-        auto mu = std::make_shared<std::mutex>();
+        auto mu = std::make_shared<gopp::sync::Mutex>();
         DiscoverOptions o;
         o.root = ws;
         o.exclude = std::move(exclude);
@@ -77,15 +83,15 @@ TEST_F(DiscoverTest, ENGINE001_S01_FromTheRootFindsEveryRecipe) {
 }
 
 TEST_F(DiscoverTest, ENGINE001_S02_FromASubdirectoryFindsTheEnclosingWorkspace) {
-    fs::create_directories(ws / "lib/src/detail");
-    auto root = FindWorkspace(ws / "lib/src/detail", "ws/lib/src/detail");
+    os::MkdirAll(at("lib/src/detail"), 0777);
+    auto root = FindWorkspace(at("lib/src/detail"), "ws/lib/src/detail");
     ASSERT_EQ(root.index(), 0u);
     EXPECT_EQ(std::get<0>(root), ws);
 }
 
 TEST_F(DiscoverTest, ENGINE001_S03_OutsideAnyWorkspaceFails) {
-    fs::path elsewhere = ws.parent_path() / "elsewhere";
-    fs::create_directories(elsewhere);
+    std::string elsewhere = filepath::Join(filepath::Dir(ws), "elsewhere").str();
+    os::MkdirAll(elsewhere, 0777);
     auto r = FindWorkspace(elsewhere, "elsewhere");
     ASSERT_EQ(r.index(), 1u);
     EXPECT_EQ(std::get<1>(r), "no jolt.workspace found in elsewhere or any parent directory");
@@ -104,9 +110,9 @@ TEST_F(DiscoverTest, ENGINE001_S05_NestedWorkspaceIsNotPartOfTheBuild) {
 }
 
 TEST_F(DiscoverTest, ENGINE001_S06_SymbolicLinksAreNotFollowed) {
-    fs::create_directory_symlink(ws / "app", ws / "linked");
-    fs::create_directories(ws / "tool");
-    fs::create_symlink(ws / "app/jolt.build", ws / "tool/jolt.build");
+    os::Symlink(at("app"), at("linked"));
+    os::MkdirAll(at("tool"), 0777);
+    os::Symlink(at("app/jolt.build"), at("tool/jolt.build"));
     EXPECT_EQ(discover().recipes, both);
 }
 
@@ -116,9 +122,9 @@ TEST_F(DiscoverTest, ENGINE001_S07_HiddenDirectoriesAreNotWalked) {
 }
 
 TEST_F(DiscoverTest, ENGINE001_S08_UnreadableDirectoryFailsTheBuild) {
-    if (::geteuid() == 0) GTEST_SKIP() << "root can read any directory";
+    if (os::Geteuid() == 0) GTEST_SKIP() << "root can read any directory";
     file("secret/x/jolt.build");
-    fs::permissions(ws / "secret", fs::perms::none);
+    os::Chmod(at("secret"), 0);
     auto r = discover();
     EXPECT_FALSE(r.report.succeeded);
     ASSERT_EQ(r.report.failed.size(), 1u);
@@ -133,7 +139,7 @@ TEST_F(DiscoverTest, ENGINE001_S09_RecipeAddedSinceTheLastBuildIsFound) {
 }
 
 TEST_F(DiscoverTest, ENGINE001_S10_ParsingStartsBeforeTheWalkFinishes) {
-    fs::create_directories(ws / "huge");
+    os::MkdirAll(at("huge"), 0777);
     std::atomic<bool> huge_done{false};
     std::atomic<bool> app_before_huge{false};
     Build b;
@@ -169,7 +175,7 @@ TEST_F(DiscoverTest, DSL022_AnIncludedWorkspacesWalkStartsAtItsRoot) {
     EXPECT_EQ(discover().recipes, both);
     Build b;
     std::vector<std::string> found;
-    std::mutex mu;
+    gopp::sync::Mutex mu;
     DiscoverOptions o;
     o.root = ws;
     o.start = "third_party/lib";
