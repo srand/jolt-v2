@@ -189,6 +189,15 @@ protected:
     bool schedulerVerbose = false;
     // The user's client.conf (DSL-026); none if unset.
     std::optional<fs::path> clientConfig;
+    // Variables of this process's environment the test set, with their
+    // values before it; TearDown restores them.
+    std::vector<std::pair<std::string, std::optional<std::string>>> savedEnv;
+
+    void setEnv(const std::string& name, const std::string& value) {
+        const char* old = std::getenv(name.c_str());
+        savedEnv.emplace_back(name, old ? std::optional<std::string>(old) : std::nullopt);
+        ::setenv(name.c_str(), value.c_str(), 1);
+    }
 
     void SetUp() override {
         if (auto why = jolt::sandbox::Unavailable()) GTEST_SKIP() << *why;
@@ -196,6 +205,16 @@ protected:
         if (!g) GTEST_SKIP() << "no gcc on PATH";
         gcc = *g;
         jolt::testing::HelperOnPath();
+        // In a sandboxed job, such as jolt.verify's, the Nix daemon can't be
+        // reached and the store's database is read-only (host.nix-store):
+        // the nix-store of the clients and workers of these tests, and their
+        // own, read the database directly, read-only, as ident's queries do
+        // there (DIST-005).
+        if (jolt::testing::NixStoreReadOnly() && !std::getenv("NIX_REMOTE")) {
+            setEnv("NIX_REMOTE", "local?read-only=true");
+            const char* conf = std::getenv("NIX_CONFIG");
+            setEnv("NIX_CONFIG", std::string(conf && *conf ? std::string(conf) + "\n" : "") + "extra-experimental-features = read-only-local-store");
+        }
         const char* home = std::getenv("HOME");
         base = fs::path(home ? home : ".") / ".cache" / "jolt-tests" /
                ("cluster-" + std::to_string(::getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
@@ -227,6 +246,11 @@ protected:
         cache.reset();
         std::error_code ec;
         if (!base.empty()) fs::remove_all(base, ec);
+        for (auto it = savedEnv.rbegin(); it != savedEnv.rend(); ++it) {
+            if (it->second) ::setenv(it->first.c_str(), it->second->c_str(), 1);
+            else ::unsetenv(it->first.c_str());
+        }
+        savedEnv.clear();
     }
 
     // jolt scheduler, with the cache's certificate and token store.
@@ -864,6 +888,8 @@ TEST_F(ClusterTest, DIST005_S01_AJobThatUsesHostProgramsRunsOnAWorkerWithoutAFin
         auto exe = jolt::testing::OnPath(p);
         if (!exe || !fs::canonical(*exe).string().starts_with("/nix/store/")) GTEST_SKIP() << p << " isn't on PATH from the Nix store";
     }
+    if (!fs::exists("/bin/sh")) GTEST_SKIP() << "there is no /bin/sh";
+    startWorker("w1", WorkerSetup{.has_nix = true, .nix_store = std::make_shared<jolt::testing::FakeNixStore>()});
     write("build/rules/.keep", "");
     write("proj/jolt.build", "task proj {\n  use rule.cmake\n  cmake.srcdir = \"src\"\n  cmake.libs   = [\"mini\"]\n}\n");
     write("proj/src/CMakeLists.txt", R"(cmake_minimum_required(VERSION 3.20)
@@ -987,6 +1013,7 @@ TEST_F(ClusterTest, DIST005_S07_TheEnvironmentIsntExportedToAnotherPlatform) {
 
 TEST_F(ClusterTest, DIST005_S09_ALaterBuildReusesTheStorePathsAWorkerKept) {
     REQUIRE_NIX_SHELL();
+    if (jolt::testing::NixStoreReadOnly()) GTEST_SKIP() << "the machine's Nix store is read-only here";
     // The machine's store, through nix-store: the worker roots the shell's
     // store paths in its cache directory.
     startWorker("w1");
@@ -1037,7 +1064,7 @@ TEST_F(ClusterTest, DIST005_S12_ANixToolchainsIdentityComesFromTheExportedEnviro
     if (!fs::canonical(gcc).string().starts_with("/nix/store/")) GTEST_SKIP() << "gcc isn't a Nix toolchain here";
     // The only worker has Nix and offers no toolchain at all: the scheduler
     // could choose no identity for gcc.
-    startWorker("w1", WorkerSetup{.has_nix = true, .nix_store = nullptr, .toolchain = false});
+    startWorker("w1", WorkerSetup{.has_nix = true, .nix_store = std::make_shared<jolt::testing::FakeNixStore>(), .toolchain = false});
     write("build/rules/.keep", "");
     write("lib/jolt.build", "task lib {\n  use rule.cxx.library\n  cxx.sources = [\"a.cpp\"]\n  cxx.headers = [\"a.h\"]\n}\n");
     write("lib/a.h", "#pragma once\nint a();\n");
@@ -1093,7 +1120,7 @@ TEST_F(ClusterTest, DIST005_S14_AJobsDescriptionSaysItsToolchainIsTheEnvironment
     ASSERT_NE(std::get<jolt::dist::WorkerToolchain>(offered).identity,
               jolt::ident::NixToolchainIdentity(std::get<jolt::ident::ToolchainSpec>(spec), std::get<jolt::ident::NixToolchain>(nix)))
         << "w1 must offer no gcc of the Nix toolchain's identity";
-    startWorker("w1", WorkerSetup{.has_nix = true, .nix_store = nullptr, .driver = links / "gcc"});
+    startWorker("w1", WorkerSetup{.has_nix = true, .nix_store = std::make_shared<jolt::testing::FakeNixStore>(), .driver = links / "gcc"});
     write("build/rules/.keep", "");
     write("lib/jolt.build", "task lib {\n  use rule.cxx.library\n  cxx.sources = [\"a.cpp\"]\n  cxx.headers = [\"a.h\"]\n}\n");
     write("lib/a.h", "#pragma once\nint a();\n");

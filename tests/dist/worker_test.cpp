@@ -965,6 +965,8 @@ TEST_F(WorkerTest, DIST005_S01_AWorkerResolvesHostProgramsThroughTheExportedPath
     if (!sh || !fs::canonical(*sh, ec).string().starts_with("/nix/store/") || !jolt::testing::OnPath("nix-store")) {
         GTEST_SKIP() << "the test program doesn't run in a Nix shell with sh from it";
     }
+    // The worker roots the environment's store paths in the machine's store.
+    if (jolt::testing::NixStoreReadOnly()) GTEST_SKIP() << "the machine's Nix store is read-only here";
     fs::path bin = base / "env-bin";
     fs::create_directories(bin);
     fs::create_symlink(*sh, bin / "nixsh");
@@ -1090,6 +1092,9 @@ TEST_F(WorkerTest, DIST005_S14_AFlaggedJobWhoseIdentityIsntTheEnvironmentsNixToo
     jolt::cli::WorkerCliOptions o;
     o.path = "";
     o.has_nix = true;
+    // A store the test controls: it realises the environment wherever the
+    // machine's Nix store can only be read, as in a sandboxed job.
+    o.nix_store = std::make_shared<jolt::testing::FakeNixStore>();
     auto w = startWorker(gccToolchain() + "  id = \"w1\"\n", o);
     ASSERT_TRUE(eventually([&] { return schedLog.has("worker w1 registered"); })) << schedLog.str() << w->log->str();
     BuildClient c(schedAddr, ciToken);

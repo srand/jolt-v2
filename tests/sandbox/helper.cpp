@@ -587,6 +587,12 @@ std::optional<int> HelperMain(int argc, char** argv) {
     return code;
 }
 
+bool NixStoreReadOnly() {
+    std::error_code ec;
+    return ::access("/nix/var/nix/db", R_OK) == 0 && ::access("/nix/var/nix/db", W_OK) != 0 &&
+           !fs::exists("/nix/var/nix/daemon-socket/socket", ec);
+}
+
 std::optional<fs::path> OnPath(const std::string& name) {
     const char* path = std::getenv("PATH");
     std::string p = path ? path : "";

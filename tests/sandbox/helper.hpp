@@ -92,6 +92,13 @@ std::vector<sandbox::Mount> HelperMounts();
 // A program on this process's PATH, as found there.
 std::optional<std::filesystem::path> OnPath(const std::string& name);
 
+// Whether the machine's Nix store can only be read: the Nix daemon can't
+// be reached and the store's database isn't writable, as in a sandboxed
+// job such as jolt.verify's (host.nix-store). nix-store then works only on
+// a read-only local store (NIX_REMOTE=local?read-only=true), and nothing
+// can be realised or rooted in it.
+bool NixStoreReadOnly();
+
 // Puts the test program on PATH as "jolttest", for recipes that declare
 // host jolttest (DSL-015), and returns the directory it is in.
 std::filesystem::path HelperOnPath();
