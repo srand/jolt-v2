@@ -28,53 +28,117 @@
 #include "ident/hash.hpp"
 #include "sec/client.hpp"
 
+#include <gopp/errors.hpp>
+#include <gopp/io.hpp>
+#include <gopp/os.hpp>
+#include <gopp/path/filepath.hpp>
 #include <gopp/sync.hpp>
 #include <gopp/runtime.hpp>
+#include <gopp/syscall.hpp>
 #include <gopp/time.hpp>
 
 #include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cmath>
-#include <ctime>
-#include <filesystem>
+#include <cstring>
 #include <format>
-#include <fstream>
 #include <map>
 #include <memory>
 #include <mutex>
 #include <random>
 #include <set>
-#include <sstream>
-#include <thread>
-
-#include <unistd.h>
 
 namespace jolt::engine {
 
-namespace fs = std::filesystem;
+namespace os = gopp::os;
+namespace filepath = gopp::filepath;
 
 namespace {
 
 // The longest chain of task instances allowed (ENGINE-002).
 constexpr std::size_t maxChain = 1000;
 
-std::optional<std::string> readFile(const fs::path& p) {
-    std::ifstream f(p, std::ios::binary);
-    if (!f) return std::nullopt;
-    std::stringstream ss;
-    ss << f.rdbuf();
-    return ss.str();
+std::optional<std::string> readFile(const std::string& p) {
+    auto [data, err] = os::ReadFile(p);
+    if (err) return std::nullopt;
+    return std::string(gopp::asStringView(data));
+}
+
+// The error's text, as strerror writes its errno.
+std::string errText(const gopp::error& err) {
+    if (const auto* e = gopp::errors::As<gopp::syscall::Errno>(err)) return std::strerror(e->Code);
+    return err ? std::string(err.Error().view()) : std::string();
+}
+
+// p below dir, as std::filesystem's dir / p writes it: p itself if it is
+// absolute, otherwise p after dir and a separator, without cleaning.
+std::string below(const std::string& dir, const std::string& p) {
+    if (!p.empty() && p.front() == '/') return p;
+    if (dir.empty()) return p;
+    return dir.back() == '/' ? dir + p : dir + "/" + p;
+}
+
+// p's directory as std::filesystem's parent_path gives it: "" for a bare
+// name, as a recipe at the workspace root has.
+std::string parentPath(const std::string& p) {
+    auto slash = p.rfind('/');
+    if (slash == std::string::npos) return "";
+    return slash == 0 ? std::string("/") : p.substr(0, slash);
+}
+
+// p's last element as std::filesystem's filename gives it.
+std::string fileName(const std::string& p) { return p.substr(p.rfind('/') + 1); }
+
+// p made absolute, with the symbolic links of the part of it that exists
+// resolved (std::filesystem's weakly_canonical); an error if a part can't
+// be looked at.
+std::pair<std::string, gopp::error> weaklyCanonical(const std::string& p) {
+    auto [abs, err] = filepath::Abs(p);
+    if (err) return {p, err};
+    std::string head = abs.str(), tail;
+    for (;;) {
+        auto [real, rerr] = filepath::EvalSymlinks(head);
+        if (!rerr) return {tail.empty() ? real.str() : filepath::Join(real, tail).str(), nullptr};
+        if (!gopp::errors::Is(rerr, gopp::syscall::ENOENT_) && !gopp::errors::Is(rerr, gopp::syscall::ENOTDIR_)) return {p, rerr};
+        std::string parent = filepath::Dir(head).str();
+        if (parent == head) return {abs.str(), nullptr};
+        tail = tail.empty() ? filepath::Base(head).str() : filepath::Join(filepath::Base(head), tail).str();
+        head = parent;
+    }
+}
+
+// Copies the file from to to, replacing it, with from's permissions
+// (std::filesystem's copy_file with overwrite_existing).
+gopp::error copyFile(const std::string& from, const std::string& to) {
+    auto [in, err] = os::Open(from);
+    if (err) return err;
+    auto [fi, serr] = in->Stat();
+    if (serr) {
+        in->Close();
+        return serr;
+    }
+    const os::FileMode mode = fi->Mode() & (os::ModePerm | os::ModeSetuid | os::ModeSetgid | os::ModeSticky);
+    auto [out, oerr] = os::OpenFile(to, os::O_WRONLY_ | os::O_CREATE_ | os::O_TRUNC_, mode);
+    if (oerr) {
+        in->Close();
+        return oerr;
+    }
+    auto [n, cerr] = gopp::io::Copy(*out, *in);
+    in->Close();
+    if (!cerr) cerr = out->Chmod(mode);
+    if (auto e = out->Close(); !cerr) cerr = e;
+    return cerr;
 }
 
 // Parses one recipe file and checks its format (DSL-001, DSL-017).
-std::variant<dsl::File, std::string> parseRecipe(const fs::path& root, const std::string& rel, const std::map<std::string, std::string>& sources) {
+std::variant<dsl::File, std::string> parseRecipe(const std::string& root, const std::string& rel, const std::map<std::string, std::string>& sources) {
     std::optional<std::string> text;
     auto editor = sources.find(rel);
     if (editor != sources.end()) {
         text = editor->second;
     } else {
-        text = readFile(root / rel);
+        text = readFile(below(root, rel));
     }
     if (!text) return rel + ": can't read the file";
     dsl::SourceFile src{rel, *text, dsl::KindOf(rel)};
@@ -443,8 +507,8 @@ public:
         const MachineFile& machineFile = std::get<MachineFile>(mf);
         {
             auto m = std::make_shared<Machine>();
-            char host[256] = {};
-            m->name = ::gethostname(host, sizeof(host) - 1) == 0 && host[0] ? host : "this machine";
+            auto [host, herr] = os::Hostname();
+            m->name = !herr && !host.empty() ? host.str() : "this machine";
             m->devices = machineFile.devices;
             m->secrets_dir = machineFile.secrets_dir;
             m->environment = opts_.environment;
@@ -498,10 +562,10 @@ public:
             // Named while it runs, if it takes a while: not held with the
             // output of discovery (ENGINE-006).
             auto preparing = activities_->Start("preparing the Nix environment");
-            std::thread([pending, shell] {
+            gopp::go([pending, shell] {
                 pending->result = ident::DiscoverNixEnvironment(shell);
                 pending->done.Done();
-            }).detach();
+            });
             holdOutput();
             auto builtins = registerBuiltinRules();
             if (!builtins) {
@@ -533,10 +597,7 @@ public:
             if (auto e = openRemote()) return abandon(discovering, 2, *e);
         }
         // .jolt/out holds only the requested artifacts of this build (ENGINE-004).
-        if (!inspect_ && !list_) {
-            std::error_code ec;
-            fs::remove_all(root_ / ".jolt" / "out", ec);
-        }
+        if (!inspect_ && !list_) os::RemoveAll(filepath::Join(root_, ".jolt", "out"));
         // The machine toolchain of the version that a requested
         // configuration's toolchain definition sets, or an error before the
         // build starts (DSL-023); with --remote, the scheduler chooses one.
@@ -662,7 +723,7 @@ private:
         enum class State { pending, evaluated, failed } state = State::pending;
         std::map<std::string, dsl::ArtifactFields> exports;  // its own named artifacts
         std::map<std::string, dsl::ArtifactFields> visible;  // what tasks that require it see (DSL-009)
-        fs::path out_dir;      // .jolt/out/<config>/<task> (ENGINE-004)
+        std::string out_dir;   // .jolt/out/<config>/<task> (ENGINE-004)
         std::string task_dir;  // its recipe's directory in the workspace
         bool placed = false;   // its artifacts' placement jobs exist
         bool local = false;    // its task has local = true: with --remote, its jobs run on the client (DIST-006)
@@ -751,7 +812,7 @@ private:
     std::unique_ptr<CpuSlots> cpus_;
     std::unique_ptr<Executor> executor_;
     std::shared_ptr<const Machine> machine_;  // the client's (SANDBOX-005, SANDBOX-006, SANDBOX-007)
-    fs::path root_;
+    std::string root_;
     dsl::WorkspaceSettings settings_;
     std::map<std::string, dsl::Config> configs_;
     // The workspace root and the workspaces it includes, at any depth
@@ -812,9 +873,9 @@ private:
     // ---- output and logs (ENGINE-006)
     gopp::sync::Mutex logMu_;
     gopp::sync::Mutex printMu_;  // opts_.print is called one line at a time
-    std::ofstream log_;                         // .jolt/log/<id>/jolt.log
+    gopp::ptr<os::File> log_;                   // .jolt/log/<id>/jolt.log
     std::vector<std::string> preLog_;           // activity lines before log_ opened (ENGINE-006)
-    fs::path logDir_;
+    std::string logDir_;
     std::map<JobId, std::string> lookupResults_;  // hit or miss
     std::map<std::string, std::chrono::steady_clock::time_point> started_;  // jobs whose command started, by name
 
@@ -864,10 +925,7 @@ private:
     void emit(int level, const std::string& text) {
         {
             std::lock_guard lock(logMu_);
-            if (log_.is_open()) {
-                log_ << text;
-                log_.flush();
-            }
+            if (log_) log_->Write(gopp::as_bytes(text));
         }
         if (level <= opts_.verbosity) print(text);
     }
@@ -876,9 +934,8 @@ private:
     void emitActivity(const std::string& text) {
         {
             std::lock_guard lock(logMu_);
-            if (log_.is_open()) {
-                log_ << text;
-                log_.flush();
+            if (log_) {
+                log_->Write(gopp::as_bytes(text));
             } else if (opts_.logs) {
                 preLog_.push_back(text);
             }
@@ -890,10 +947,7 @@ private:
     void emitJobLine(const std::string& line, const std::string& verbose) {
         {
             std::lock_guard lock(logMu_);
-            if (log_.is_open()) {
-                log_ << verbose;
-                log_.flush();
-            }
+            if (log_) log_->Write(gopp::as_bytes(verbose));
         }
         print(opts_.verbosity >= 1 ? verbose : line);
     }
@@ -904,7 +958,7 @@ private:
     }
     void logOnly(const std::string& text) {
         std::lock_guard lock(logMu_);
-        if (log_.is_open()) log_ << text;
+        if (log_) log_->Write(gopp::as_bytes(text));
     }
 
     BuildStatus status() {
@@ -955,30 +1009,30 @@ private:
     // .jolt/log/<id>/, with <id> the start time in UTC, and latest; only the
     // 10 most recent are kept (ENGINE-006).
     void openLog() {
-        std::error_code ec;
-        fs::path base = root_ / ".jolt" / "log";
-        fs::create_directories(base, ec);
-        std::time_t now = std::time(nullptr);
-        std::tm utc{};
-        ::gmtime_r(&now, &utc);
-        char stamp[32];
-        std::strftime(stamp, sizeof(stamp), "%Y%m%dT%H%M%SZ", &utc);
+        std::string base = filepath::Join(root_, ".jolt", "log").str();
+        os::MkdirAll(base, 0777);
+        const std::string stamp = gopp::time::Now().UTC().Format("20060102T150405Z").str();
         std::string id = stamp;
-        for (int n = 2; !fs::create_directory(base / id, ec); ++n) {
+        for (int n = 2; os::Mkdir(filepath::Join(base, id), 0777); ++n) {
             if (n > 1000) return;
             id = std::format("{}-{}", stamp, n);
         }
-        logDir_ = base / id;
+        logDir_ = filepath::Join(base, id).str();
         {
             std::lock_guard lock(logMu_);
-            log_.open(logDir_ / "jolt.log", std::ios::binary);
-            for (const auto& line : preLog_) log_ << line;
+            auto [f, err] = os::Create(filepath::Join(logDir_, "jolt.log"));
+            if (!err) {
+                log_ = f;
+                for (const auto& line : preLog_) log_->Write(gopp::as_bytes(line));
+            }
             preLog_.clear();
         }
-        std::ofstream(base / "latest", std::ios::trunc) << id << "\n";
+        os::WriteFile(filepath::Join(base, "latest"), id + "\n", 0666);
         std::vector<std::string> dirs;
-        for (fs::directory_iterator it(base, ec), end; !ec && it != end; it.increment(ec)) {
-            if (it->is_directory(ec)) dirs.push_back(it->path().filename().string());
+        auto [entries, rerr] = os::ReadDir(base);
+        for (const auto& e : entries) {
+            // A directory, or a symbolic link to one.
+            if (auto [fi, serr] = os::Stat(filepath::Join(base, e->Name())); !serr && fi->IsDir()) dirs.push_back(e->Name().str());
         }
         // Names are start times, so their order is the order builds started;
         // -2, -3 come after the plain name of the same second.
@@ -990,7 +1044,7 @@ private:
             return key(a) < key(b);
         });
         while (dirs.size() > 10) {
-            fs::remove_all(base / dirs.front(), ec);
+            os::RemoveAll(filepath::Join(base, dirs.front()));
             dirs.erase(dirs.begin());
         }
     }
@@ -1184,15 +1238,15 @@ private:
     // code 2), or else MAKEFLAGS's --jobserver-auth=fifo:<path>, ignored
     // with a warning if it can't be used.
     std::optional<std::string> openJobserver() {
-        std::optional<fs::path> path = opts_.jobserver;
+        std::optional<std::string> path = opts_.jobserver;
         if (!path) {
             std::optional<std::string> makeflags;
             if (opts_.environment) {
                 for (const auto& [k, v] : *opts_.environment) {
                     if (k == "MAKEFLAGS") makeflags = v;
                 }
-            } else if (const char* v = std::getenv("MAKEFLAGS")) {
-                makeflags = v;
+            } else if (auto [v, set] = os::LookupEnv("MAKEFLAGS"); set) {
+                makeflags = v.str();
             }
             if (!makeflags) return std::nullopt;
             MakeflagsJobserver m = ParseMakeflags(*makeflags);
@@ -1258,9 +1312,9 @@ private:
         if (!t) return std::string("jolt build --remote: no token is configured: set JOLT_TOKEN or run jolt login");
         remoteToken_ = *t;
         if (settings_.ca) {
-            fs::path ca = root_ / *settings_.ca;
+            std::string ca = below(root_, *settings_.ca);
             auto text = readFile(ca);
-            if (!text) return std::format("can't read the ca {}", ca.string());
+            if (!text) return std::format("can't read the ca {}", ca);
             remoteCa_ = *text;
         }
         return std::nullopt;
@@ -1302,11 +1356,16 @@ private:
         if (!nix_ || (t.kind != "gcc" && t.kind != "clang")) return false;
         std::string path = nix_->Variable("PATH").value_or("");
         for (const auto& driver : CxxDriverCandidates(t)) {
-            std::error_code ec;
-            std::optional<fs::path> exe;
-            if (driver.find('/') == std::string::npos) exe = ident::FindOnPath(driver, path);
-            else if (fs::is_regular_file(driver, ec)) exe = fs::path(driver);
-            if (exe) return ident::InNixStore(fs::absolute(*exe, ec).lexically_normal());
+            std::optional<std::string> exe;
+            if (driver.find('/') == std::string::npos) {
+                exe = ident::FindOnPath(driver, path);
+            } else if (auto [fi, err] = os::Stat(driver); !err && fi->Mode().IsRegular()) {
+                exe = driver;
+            }
+            if (exe) {
+                auto [abs, err] = filepath::Abs(*exe);
+                return ident::InNixStore(err ? filepath::Clean(*exe).str() : abs.str());
+            }
         }
         return false;
     }
@@ -1350,7 +1409,7 @@ private:
             x.build = shared_->Build();
             x.may_write = shared_->MayWrite();
             x.client = opts_.environment ? *opts_.environment : ident::ProcessEnvironment();
-            x.tmp = fs::path(cache_->Dir()) / "tmp" / "nix-nars";
+            x.tmp = filepath::Join(cache_->Dir(), "tmp", "nix-nars").str();
             x.substituted = opts_.nix_substituted;
             x.http = opts_.http;
             x.warn = [this](const std::string& text) { emit(0, "warning: " + text + "\n"); };
@@ -1476,11 +1535,13 @@ private:
         std::unique_ptr<RelocatedRequest> rel = req.workspace.empty() ? nullptr : Relocate(req);
         const dsl::DeclaredJob& job = rel ? rel->job : *req.job;
         const RunRequest& rr = rel ? rel->req : req;
-        const fs::path base = req.workspace.empty() ? root_ : root_ / req.workspace;
+        const std::string base = req.workspace.empty() ? root_ : below(root_, req.workspace);
         std::set<std::string> paths;
         auto add = [&](const dsl::Value& v) {
-            std::error_code ec;
-            if (v.producer.empty() && !v.text.empty() && !fs::is_directory(base / v.text, ec)) paths.insert(v.text);
+            if (v.producer.empty() && !v.text.empty()) {
+                auto [fi, err] = os::Stat(below(base, v.text));
+                if (err || !fi->IsDir()) paths.insert(v.text);
+            }
         };
         for (const auto& in : job.inputs) add(in);
         for (const auto& c : job.candidates) add(c);  // IDENT-002
@@ -1489,17 +1550,22 @@ private:
         // (CMAKE-002, IDENT-002); the configure job declares them all.
         if (cmake::native::IsNative(job.kind)) {
             if (auto sd = job.fields.find("srcdir"); sd != job.fields.end() && sd->second.producer.empty()) {
-                std::error_code ec;
-                fs::path dir = (base / sd->second.text).lexically_normal();
-                for (auto it = fs::recursive_directory_iterator(dir, ec); !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
-                    fs::file_status st = it->symlink_status(ec);
-                    if (ec) break;
-                    if (st.type() == fs::file_type::directory && it->path().filename() == ".jolt") {
-                        it.disable_recursion_pending();
-                        continue;
+                const std::string dir = filepath::Clean(below(base, sd->second.text)).str();
+                // Its files, not through symbolic links; the walk ends at
+                // the first error.
+                filepath::WalkDir(dir, [&](std::string_view p, const gopp::ptr<gopp::fs::DirEntry>& d, gopp::error err) -> gopp::error {
+                    if (err) return filepath::SkipAll;
+                    if (p == dir) return nullptr;
+                    if (d->IsDir() && d->Name() == ".jolt") return filepath::SkipDir;
+                    if (d->Type().IsRegular()) {
+                        // As std::filesystem's relative: both resolved.
+                        auto [cp, perr] = weaklyCanonical(std::string(p));
+                        auto [cb, berr] = weaklyCanonical(base);
+                        auto [rel, rerr] = filepath::Rel(cb, cp);
+                        paths.insert(perr || berr || rerr ? std::string() : rel.str());
                     }
-                    if (st.type() == fs::file_type::regular) paths.insert(fs::relative(it->path(), base).generic_string());
-                }
+                    return nullptr;
+                });
             }
         }
         for (const auto& [name, tf] : rr.tools) {
@@ -1556,7 +1622,7 @@ private:
 
         dist::RemoteResult res = remote_->Wait(job_id);
         std::string output = res.output;
-        const std::string ws = root_.string();
+        const std::string ws = root_;
         for (const std::string& from : {res.workspace_dir, std::string("/jolt/ws")}) {
             if (from.empty()) continue;
             for (std::size_t at = 0; (at = output.find(from, at)) != std::string::npos; at += ws.size()) output.replace(at, from.size(), ws);
@@ -1566,9 +1632,8 @@ private:
             return std::nullopt;
         }
         if (req.log_file) {
-            std::error_code ec;
-            fs::create_directories(fs::path(*req.log_file).parent_path(), ec);
-            std::ofstream(*req.log_file, std::ios::binary) << output;
+            os::MkdirAll(filepath::Dir(*req.log_file), 0777);
+            os::WriteFile(*req.log_file, output, 0666);
         }
         auto line = [&](const char* state) {
             const std::string took = secondsText(static_cast<double>(res.run_ms) / 1000);
@@ -1606,12 +1671,9 @@ private:
         cache::SharedCacheOptions o;
         o.url = *settings_.cache_url;
         if (settings_.ca) {
-            fs::path ca = root_ / *settings_.ca;
-            std::ifstream in(ca, std::ios::binary);
-            std::stringstream ss;
-            ss << in.rdbuf();
-            if (!in) o.problem = std::format("can't read the ca {}", ca.string());
-            else o.ca_pem = ss.str();
+            std::string ca = below(root_, *settings_.ca);
+            if (auto pem = readFile(ca)) o.ca_pem = *pem;
+            else o.problem = std::format("can't read the ca {}", ca);
         }
         sec::TokenSource src;
         if (opts_.token) {
@@ -1877,8 +1939,7 @@ private:
     // of every workspace it includes, at any depth, and reads their
     // jolt.workspace files (DSL-022).
     std::optional<std::string> loadIncludes() {
-        std::error_code ec;
-        const fs::path canonRoot = fs::weakly_canonical(root_, ec);
+        const std::string canonRoot = weaklyCanonical(root_).first;
         struct Entry {
             std::string file;
             dsl::Pos pos;
@@ -1889,7 +1950,7 @@ private:
             const std::string wfile = wdir.empty() ? std::string("jolt.workspace") : wdir + "/jolt.workspace";
             const std::vector<dsl::IncludeEntry> entries = workspaces_[w].settings.include;
             const std::vector<std::string> exclude = workspaces_[w].settings.exclude;
-            const fs::path wroot = wdir.empty() ? canonRoot : canonRoot / wdir;
+            const std::string wroot = wdir.empty() ? canonRoot : below(canonRoot, wdir);
             const Workspace parent = workspaces_[w];
             for (const auto& inc : entries) {
                 auto fail = [&](const std::string& msg) { return std::format("{}:{}:{}: {}", wfile, inc.pos.line, inc.pos.col, msg); };
@@ -1912,20 +1973,23 @@ private:
                     continue;
                 }
                 // Where it is, after symbolic links are resolved.
-                fs::path dir = fs::weakly_canonical(wroot / inc.dir, ec);
-                if (ec) return fail(std::format("can't read the included directory \"{}\": {}", inc.dir, ec.message()));
-                std::string inW = dir.lexically_relative(wroot).generic_string();
+                auto [dir, cerr] = weaklyCanonical(below(wroot, inc.dir));
+                if (cerr) return fail(std::format("can't read the included directory \"{}\": {}", inc.dir, errText(cerr)));
+                auto [inWRel, inWErr] = filepath::Rel(wroot, dir);
+                std::string inW = inWErr ? std::string() : inWRel.str();
                 if (inW.empty() || inW == ".." || inW.starts_with("../")) {
                     return fail(std::format("the included directory \"{}\" is outside the workspace root {}", inc.dir,
                                             wdir.empty() ? std::string(".") : wdir));
                 }
                 if (inW == ".") return fail(std::format("the included directory \"{}\" is the workspace's own root", inc.dir));
-                if (!fs::exists(dir, ec)) return fail(std::format("the included directory \"{}\" doesn't exist", inc.dir));
-                if (!fs::is_directory(dir, ec)) return fail(std::format("the included \"{}\" isn't a directory", inc.dir));
-                std::string rel = dir.lexically_relative(canonRoot).generic_string();
+                auto [dirInfo, serr] = os::Stat(dir);
+                if (serr) return fail(std::format("the included directory \"{}\" doesn't exist", inc.dir));
+                if (!dirInfo->IsDir()) return fail(std::format("the included \"{}\" isn't a directory", inc.dir));
+                auto [relRel, relErr] = filepath::Rel(canonRoot, dir);
+                std::string rel = relErr ? std::string() : relRel.str();
                 // As written, too: the exclude list names directories as
                 // the walk sees them, not where symbolic links lead.
-                std::string written = (fs::path(wdir) / inc.dir).lexically_normal().generic_string();
+                std::string written = filepath::Clean(wdir.empty() ? inc.dir : below(wdir, inc.dir)).str();
                 while (written.ends_with("/")) written.pop_back();
                 for (const auto& x : exclude) {
                     for (const std::string* d : {&rel, &written}) {
@@ -1935,7 +1999,7 @@ private:
                         }
                     }
                 }
-                if (!fs::is_regular_file(dir / "jolt.workspace", ec)) {
+                if (auto [wsInfo, werr] = os::Stat(filepath::Join(dir, "jolt.workspace")); werr || !wsInfo->Mode().IsRegular()) {
                     return fail(std::format("the included directory \"{}\" holds no jolt.workspace", inc.dir));
                 }
                 if (auto it = included.find(rel); it != included.end()) {
@@ -1988,10 +2052,9 @@ private:
     // made: for jolt lsp, which doesn't touch the cache (IDE-001). An error
     // names the url.
     std::variant<bool, std::string> remoteInclude(const dsl::IncludeEntry& inc) {
-        std::error_code ec;
-        const fs::path remote = root_ / ".jolt" / "remote";
-        const fs::path dest = remote / inc.sha256;
-        if (fs::is_directory(dest, ec)) return true;
+        const std::string remote = filepath::Join(root_, ".jolt", "remote").str();
+        const std::string dest = filepath::Join(remote, inc.sha256).str();
+        if (auto [fi, err] = os::Stat(dest); !err && fi->IsDir()) return true;
         if (check_) return false;
         if (auto e = openCache()) return *e;
         download::Job j;
@@ -2001,18 +2064,16 @@ private:
         j.sha256 = inc.sha256;
         j.filename = dsl::RemoteIncludeFilename(inc.url);
         std::random_device rd;
-        const fs::path work = remote / std::format(".tmp-{}-{:08x}{:08x}", inc.sha256, rd(), rd());
+        const std::string work = filepath::Join(remote, std::format(".tmp-{}-{:08x}{:08x}", inc.sha256, rd(), rd())).str();
         struct Cleanup {
-            fs::path p;
-            ~Cleanup() {
-                std::error_code ec;
-                fs::remove_all(p, ec);
-            }
+            std::string p;
+            ~Cleanup() { os::RemoveAll(p); }
         } cleanup{work};
-        fs::remove_all(work, ec);
-        fs::create_directories(work / "archive", ec);
-        if (ec) return std::format("the remote include {}: can't create {}: {}", inc.url, work.string(), ec.message());
-        const fs::path file = work / "archive" / j.filename;
+        os::RemoveAll(work);
+        if (auto err = os::MkdirAll(filepath::Join(work, "archive"), 0777)) {
+            return std::format("the remote include {}: can't create {}: {}", inc.url, work, errText(err));
+        }
+        const std::string file = below(filepath::Join(work, "archive").str(), j.filename);
         const std::string key = ident::Hex(ident::HashBytes("jolt remote include archive\n" + inc.sha256));
         bool cached = cache_->Has(key) && !cache_->ExtractFile(key, j.filename, file);
         if (!cached) {
@@ -2023,19 +2084,22 @@ private:
         auto entries = download::Entries(j, file);
         if (auto* e = std::get_if<std::string>(&entries)) return std::format("the remote include {}: {}", inc.url, *e);
         if (download::TopDirectory(std::get<std::vector<download::Entry>>(entries))) j.strip = 1;
-        const fs::path tree = work / "tree";
+        const std::string tree = filepath::Join(work, "tree").str();
         if (auto e = download::Unpack(j, file, tree)) return std::format("the remote include {}: {}", inc.url, *e);
-        if (!fs::is_regular_file(fs::symlink_status(tree / "jolt.workspace", ec))) {
+        if (auto [fi, err] = os::Lstat(filepath::Join(tree, "jolt.workspace")); err || !fi->Mode().IsRegular()) {
             return std::format("the remote include {} holds no jolt.workspace at its root", inc.url);
         }
         if (!cached) {
-            if (auto e = cache_->Store(key, work / "archive", {j.filename}, "")) {
+            if (auto e = cache_->Store(key, filepath::Join(work, "archive").str(), {j.filename}, "")) {
                 return std::format("the remote include {}: can't keep its archive in the local cache: {}", inc.url, *e);
             }
         }
-        fs::rename(tree, dest, ec);
         // Another build of this checkout may have placed it first.
-        if (ec && !fs::is_directory(dest)) return std::format("the remote include {}: can't place it in {}: {}", inc.url, dest.string(), ec.message());
+        if (auto err = os::Rename(tree, dest)) {
+            if (auto [fi, serr] = os::Stat(dest); serr || !fi->IsDir()) {
+                return std::format("the remote include {}: can't place it in {}: {}", inc.url, dest, errText(err));
+            }
+        }
         return true;
     }
 
@@ -2047,10 +2111,10 @@ private:
         if (!settings.rules) return dsl::BuiltinToolchains();
         const std::string rules = *settings.rules;
         std::set<std::string> files;
-        std::error_code ec;
-        for (fs::directory_iterator it(root_ / rules, ec), end; !ec && it != end; it.increment(ec)) {
-            std::string name = it->path().filename().string();
-            if (name.ends_with(".rules") && it->symlink_status(ec).type() == fs::file_type::regular) files.insert(rules + "/" + name);
+        auto [entries, rerr] = os::ReadDir(below(root_, rules));
+        for (const auto& e : entries) {
+            std::string name = e->Name().str();
+            if (name.ends_with(".rules") && e->Type().IsRegular()) files.insert(rules + "/" + name);
         }
         // Rules files only an editor has, not yet saved (IDE-001).
         for (const auto& [rel, text] : opts_.sources) {
@@ -2123,8 +2187,7 @@ private:
         if (indexing) walkDone();
         // Recipes only an editor has, not yet saved (IDE-001).
         for (const auto& [rel, text] : opts_.sources) {
-            std::error_code ec;
-            if (dsl::KindOf(rel) == dsl::FileKind::workspace || fs::exists(root_ / rel, ec)) continue;
+            if (dsl::KindOf(rel) == dsl::FileKind::workspace || !os::Stat(below(root_, rel)).second) continue;
             parsingStarted();
             build_.Add(JobSpec{"discover", rel, {}, [this, rel](JobContext& ctx) -> JobError {
                 addParse(ctx, rel);
@@ -2141,15 +2204,13 @@ private:
                     Session* s;
                     ~Done() { s->parsingDone(); }
                 } done{this};
-                std::error_code ec;
-                fs::directory_iterator it(root_ / rules, ec);
-                if (ec) return std::format("{}: can't read the rules directory: {}", rules, ec.message());
-                for (fs::directory_iterator end; it != end; it.increment(ec)) {
-                    if (ec) return std::format("{}: can't read the rules directory: {}", rules, ec.message());
-                    std::string name = it->path().filename().string();
-                    if (it->symlink_status(ec).type() != fs::file_type::regular) continue;
+                auto [entries, err] = os::ReadDir(below(root_, rules));
+                for (const auto& e : entries) {
+                    std::string name = e->Name().str();
+                    if (!e->Type().IsRegular()) continue;
                     if (name.ends_with(".rules") || name.ends_with(".classes")) addParse(ctx, rules + "/" + name);
                 }
+                if (err) return std::format("{}: can't read the rules directory: {}", rules, errText(err));
                 return std::nullopt;
             }, /*runs_after_stop=*/true});
         }
@@ -2663,16 +2724,15 @@ private:
                 d.req.name = std::format("{} oci.build {}", name, label);
             }
             if (job.kind == "oci.push" && job.fields.contains("archive")) {
-                label = fs::path(job.fields.at("archive").text).filename().string();
+                label = fileName(job.fields.at("archive").text);
                 d.req.name = std::format("{} oci.push {}", name, label);
             }
             d.req.task = def.name;
-            d.req.task_dir = fs::path(def.file).parent_path().generic_string();
+            d.req.task_dir = parentPath(def.file);
             d.req.workspace = wsOf(def.file);  // DSL-022
             if (!logDir_.empty()) {
                 // <config>/<task>/<kind>-<output>.log (ENGINE-006).
-                d.req.log_file = logDir_ / encode(cfg.name) / outName(def, params, cfg) /
-                                 (encode(job.kind + "-" + label) + ".log");
+                d.req.log_file = filepath::Join(logDir_, encode(cfg.name), outName(def, params, cfg), encode(job.kind + "-" + label) + ".log").str();
             }
             d.req.params = params;
             d.req.config_reads = configReads;
@@ -2694,7 +2754,7 @@ private:
                 // A go.modules job's proxy is the client's GOPROXY, which the
                 // machine that runs it uses (GO-003 rule 2).
                 if (job.kind == "go.modules") {
-                    std::string goproxy = opts_.goproxy.value_or(std::getenv("GOPROXY") ? std::getenv("GOPROXY") : "");
+                    std::string goproxy = opts_.goproxy.value_or(os::Getenv("GOPROXY").str());
                     declared->fields["goproxy"] = dsl::Value::String(goproxy);
                 }
                 d.job = std::move(declared);
@@ -2789,7 +2849,7 @@ private:
             Declared x;
             x.req = d.req;
             x.req.name = std::format("{} {} {}", d.instance, cj.job.kind, cj.label);
-            if (d.req.log_file) x.req.log_file = fs::path(*d.req.log_file).parent_path() / (encode(cj.job.kind + "-" + cj.label) + ".log");
+            if (d.req.log_file) x.req.log_file = filepath::Join(parentPath(*d.req.log_file), encode(cj.job.kind + "-" + cj.label) + ".log").str();
             withToolchainAndEnv(x, inst.task_toolchain, inst.seen_env);
             readsOutputsOf(x, cj.job);
             // The files of the tools it runs, as the creating job's, such as
@@ -2900,16 +2960,16 @@ private:
     // nothing, with why in error, if it can't be read.
     std::optional<std::string> readOutput(const ident::Digest& fp, const std::string& path, std::string& error) {
         static std::atomic<std::uint64_t> seq{0};
-        fs::path file = fs::path(cache_->Dir()) / "jobs" / std::format("{}-{:x}-{}.read", ident::Hex(fp).substr(0, 16), std::random_device{}(), seq++);
-        std::error_code ec;
-        fs::create_directories(file.parent_path(), ec);
+        std::string file =
+            filepath::Join(cache_->Dir(), "jobs", std::format("{}-{:x}-{}.read", ident::Hex(fp).substr(0, 16), std::random_device{}(), seq++)).str();
+        os::MkdirAll(filepath::Dir(file), 0777);
         if (auto e = cache_->ExtractFile(ident::Hex(fp), path, file)) {
             error = *e;
             return std::nullopt;
         }
         auto text = readFile(file);
-        fs::remove(file, ec);
-        if (!text) error = std::format("can't read {}", file.string());
+        os::Remove(file);
+        if (!text) error = std::format("can't read {}", file);
         return text;
     }
 
@@ -3031,7 +3091,7 @@ private:
             Declared x;
             x.req = d.req;
             x.req.name = std::format("{} {} {}", d.instance, cj.kind, cj.outputs.front());
-            if (d.req.log_file) x.req.log_file = fs::path(*d.req.log_file).parent_path() / (encode(cj.kind + "-" + cj.outputs.front()) + ".log");
+            if (d.req.log_file) x.req.log_file = filepath::Join(parentPath(*d.req.log_file), encode(cj.kind + "-" + cj.outputs.front()) + ".log").str();
             withToolchainAndEnv(x, inst.task_toolchain, inst.seen_env);
             readsOutputsOf(x, cj);
             x.instance = d.instance;
@@ -3287,9 +3347,9 @@ private:
     // path in the task (ENGINE-004, CXX-001).
     static std::string placement(const dsl::Value& p, const std::string& taskDir) {
         if (!p.producer.empty()) return p.text;
-        fs::path rel = fs::path(p.text).lexically_relative(taskDir);
-        if (rel.empty() || *rel.begin() == "..") return p.text;
-        return rel.generic_string();
+        auto [rel, err] = filepath::Rel(taskDir, p.text);
+        if (err || rel.empty() || rel == ".." || rel.starts_with("../")) return p.text;
+        return rel.str();
     }
 
     // The files of an artifact's fields: every path in them.
@@ -3324,7 +3384,7 @@ private:
             for (const auto& f : files) {
                 if (!f.producer.empty()) deps.push_back(need(f.producer));
             }
-            fs::path dir = inst.out_dir / encode(art);
+            std::string dir = filepath::Join(inst.out_dir, encode(art)).str();
             std::string taskDir = inst.task_dir;
             auto fps = fps_;
             auto fpsMu = fpsMu_;
@@ -3338,17 +3398,15 @@ private:
                             std::lock_guard lock(*fpsMu);
                             fp = fps->at(f.producer);
                         }
-                        if (auto e = cache_->ExtractFile(ident::Hex(fp), f.text, dir / f.text)) return e;
+                        if (auto e = cache_->ExtractFile(ident::Hex(fp), f.text, below(dir, f.text))) return e;
                         continue;
                     }
                     // Directories, such as incpaths, describe the artifact; only files are placed.
-                    std::error_code dec;
-                    if (fs::is_directory(root_ / f.text, dec)) continue;
-                    fs::path rel = placement(f, taskDir);
-                    std::error_code ec;
-                    fs::create_directories((dir / rel).parent_path(), ec);
-                    fs::copy_file(root_ / f.text, dir / rel, fs::copy_options::overwrite_existing, ec);
-                    if (ec) return std::format("{}: {}", (dir / rel).string(), ec.message());
+                    const std::string from = below(root_, f.text);
+                    if (auto [fi, err] = os::Stat(from); !err && fi->IsDir()) continue;
+                    const std::string to = below(dir, placement(f, taskDir));
+                    os::MkdirAll(filepath::Dir(to), 0777);
+                    if (auto err = copyFile(from, to)) return std::format("{}: {}", to, errText(err));
                 }
                 return std::nullopt;
             }});
@@ -3821,7 +3879,7 @@ private:
             // Its own artifacts at <config>/<task>/<artifact>/<path>, as in
             // .jolt/out; those it passes up keep theirs.
             std::string base = encode(cfg.name) + "/" + outName(def, params, cfg);
-            std::string taskDir = fs::path(def.file).parent_path().generic_string();
+            std::string taskDir = parentPath(def.file);
             for (const auto& [art, fields] : te.exports) {
                 std::vector<dsl::Value> paths;
                 for (const auto& [f, v] : fields) artifactFiles(v, paths);
@@ -3915,8 +3973,8 @@ private:
             // artifacts can need them.
             std::lock_guard lock(mu_);
             auto& inst = instances_.at(name);
-            inst.out_dir = root_ / ".jolt" / "out" / encode(cfg.name) / outName(def, params, cfg);
-            inst.task_dir = fs::path(def.file).parent_path().generic_string();
+            inst.out_dir = filepath::Join(root_, ".jolt", "out", encode(cfg.name), outName(def, params, cfg)).str();
+            inst.task_dir = parentPath(def.file);
             inst.state = Instance::State::evaluated;
             placeArtifacts(name);
             changed_.Broadcast();

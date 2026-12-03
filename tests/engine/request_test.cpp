@@ -3,27 +3,30 @@
 // the session's API, evaluating without running jobs.
 #include "engine/session.hpp"
 
+#include <gopp/os.hpp>
+#include <gopp/path/filepath.hpp>
 #include <gtest/gtest.h>
 
-#include <filesystem>
-#include <fstream>
 #include <string>
 #include <vector>
 
 using namespace jolt::engine;
-namespace fs = std::filesystem;
+namespace os = gopp::os;
+namespace filepath = gopp::filepath;
 
 namespace {
 
 class RequestTest : public ::testing::Test {
 protected:
-    fs::path ws;
+    std::string ws;
 
     void SetUp() override {
-        ws = fs::temp_directory_path() / ("jolt-request-" + std::to_string(::getpid()) + "-" +
-                                          ::testing::UnitTest::GetInstance()->current_test_info()->name()) / "ws";
-        fs::remove_all(ws.parent_path());
-        fs::create_directories(ws);
+        ws = filepath::Join(os::TempDir(),
+                            "jolt-request-" + std::to_string(os::Getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name(),
+                            "ws")
+                 .str();
+        os::RemoveAll(filepath::Dir(ws));
+        os::MkdirAll(ws, 0777);
         write("jolt.workspace", R"(workspace {
   default_config = linux-amd64-gcc
   rules          = "rules"
@@ -54,11 +57,12 @@ rule objs {
 )");
         write("lib/jolt.build", "task lib {\n  param debug: bool = false\n  use rule.objs\n}\n");
     }
-    void TearDown() override { fs::remove_all(ws.parent_path()); }
+    void TearDown() override { os::RemoveAll(filepath::Dir(ws)); }
 
     void write(const std::string& rel, const std::string& text) {
-        fs::create_directories((ws / rel).parent_path());
-        std::ofstream(ws / rel, std::ios::binary) << text;
+        std::string p = filepath::Join(ws, rel).str();
+        os::MkdirAll(filepath::Dir(p), 0777);
+        os::WriteFile(p, text, 0666);
     }
 
     SessionResult run(std::vector<std::string> requests) {
@@ -67,7 +71,7 @@ rule objs {
         o.requests = std::move(requests);
         o.run_jobs = false;
         o.logs = false;
-        o.cache_dir = ws.parent_path() / "cache";
+        o.cache_dir = filepath::Join(filepath::Dir(ws), "cache").str();
         return RunSession(o);
     }
 
