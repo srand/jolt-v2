@@ -12,6 +12,8 @@
 // and a worker's from worker.conf (DIST-002).
 #pragma once
 
+#include <gopp/os.hpp>
+
 #include <chrono>
 #include <functional>
 #include <map>
@@ -118,7 +120,7 @@ std::string Redact(std::string text, const std::vector<std::string>& secrets);
 class DeviceLock {
 public:
     DeviceLock() = default;
-    DeviceLock(DeviceLock&& o) noexcept : fd_(o.fd_) { o.fd_ = -1; }
+    DeviceLock(DeviceLock&& o) noexcept : f_(std::move(o.f_)) { o.f_ = nullptr; }
     DeviceLock& operator=(DeviceLock&& o) noexcept;
     DeviceLock(const DeviceLock&) = delete;
     DeviceLock& operator=(const DeviceLock&) = delete;
@@ -131,11 +133,11 @@ public:
     // the wait with an error.
     static std::variant<DeviceLock, std::string> Acquire(const std::string& dir, const std::string& path,
                                                          const std::function<bool()>& stopped = {});
-    bool Held() const { return fd_ >= 0; }
+    bool Held() const { return f_ != nullptr; }
 
 private:
-    explicit DeviceLock(int fd) : fd_(fd) {}
-    int fd_ = -1;
+    explicit DeviceLock(gopp::ptr<gopp::os::File> f) : f_(std::move(f)) {}
+    gopp::ptr<gopp::os::File> f_;  // the lock file, locked
 };
 
 }  // namespace jolt::engine

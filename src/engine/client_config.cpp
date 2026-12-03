@@ -4,21 +4,28 @@
 #include "dsl/parser.hpp"
 #include "sec/client.hpp"
 
-#include <cerrno>
-#include <cstdlib>
+#include <gopp/errors.hpp>
+#include <gopp/os.hpp>
+#include <gopp/path/filepath.hpp>
+#include <gopp/syscall.hpp>
+
 #include <cstring>
-#include <filesystem>
 #include <format>
-#include <fstream>
-#include <sstream>
 
 namespace jolt::engine {
 
-namespace fs = std::filesystem;
+namespace os = gopp::os;
+namespace filepath = gopp::filepath;
 
-std::string DefaultClientConfig() { return fs::path(sec::TokenFilePath()).parent_path() / "client.conf"; }
+std::string DefaultClientConfig() { return filepath::Join(filepath::Dir(sec::TokenFilePath()), "client.conf").str(); }
 
 namespace {
+
+// The C library's text for the error's errno, as strerror writes it.
+std::string errnoText(const gopp::error& err) {
+    if (const auto* e = gopp::errors::As<gopp::syscall::Errno>(err)) return std::strerror(e->Code);
+    return err ? std::string(err.Error().view()) : std::string();
+}
 
 constexpr std::string_view Settings = "ca = \"<path>\", cache { url = \"https://...\" } and scheduler { url = \"https://...\" }";
 
@@ -51,7 +58,7 @@ std::string statementName(const dsl::Stmt& s) {
 
 class Loader {
 public:
-    Loader(const dsl::File& f, fs::path dir) : f_(f), dir_(std::move(dir)), ctx_{f.path, {}, nullptr} {}
+    Loader(const dsl::File& f, std::string dir) : f_(f), dir_(std::move(dir)), ctx_{f.path, {}, nullptr} {}
 
     ClientConfig Load() {
         ClientConfig c;
@@ -69,7 +76,7 @@ public:
 
 private:
     const dsl::File& f_;
-    fs::path dir_;
+    std::string dir_;
     dsl::EvalContext ctx_;
 
     [[noreturn]] void fail(dsl::Pos pos, std::string msg) const { throw Fail{dsl::Error{f_.path, pos, std::move(msg)}}; }
@@ -84,23 +91,22 @@ private:
 
     // A relative ca is relative to client.conf's directory (DSL-026); the
     // file must exist and hold a PEM certificate (SEC-001).
-    fs::path ca(const dsl::Stmt& s) const {
+    std::string ca(const dsl::Stmt& s) const {
         std::string written = text(*s.value, "ca");
         if (written.empty()) fail(s.value->pos, "ca is empty; it names a PEM file, relative to client.conf's directory");
-        fs::path p = written;
-        if (!p.is_absolute()) p = dir_ / p;
-        std::error_code ec;
-        if (!fs::is_regular_file(p, ec)) {
-            fail(s.value->pos, std::format("the ca \"{}\" doesn't exist: no file {}", written, p.string()));
+        // The path as written below the directory, uncleaned, for the errors.
+        std::string p = written;
+        if (!filepath::IsAbs(p)) p = dir_.ends_with('/') ? dir_ + p : dir_ + "/" + p;
+        auto [fi, serr] = os::Stat(p);
+        if (serr || !fi->Mode().IsRegular()) {
+            fail(s.value->pos, std::format("the ca \"{}\" doesn't exist: no file {}", written, p));
         }
-        std::ifstream in(p, std::ios::binary);
-        std::stringstream ss;
-        ss << in.rdbuf();
-        if (!in) fail(s.value->pos, std::format("the ca \"{}\" can't be read: {}", written, p.string()));
-        std::string pem = ss.str();
+        auto [data, rerr] = os::ReadFile(p);
+        if (rerr) fail(s.value->pos, std::format("the ca \"{}\" can't be read: {}", written, p));
+        std::string pem(gopp::asStringView(data));
         bool certificate = !pem.empty() && std::holds_alternative<gopp::tls::Config>(sec::ClientTLS(pem));
-        if (!certificate) fail(s.value->pos, std::format("the ca \"{}\" holds no PEM certificate: {}", written, p.string()));
-        return p.lexically_normal();
+        if (!certificate) fail(s.value->pos, std::format("the ca \"{}\" holds no PEM certificate: {}", written, p));
+        return filepath::Clean(p).str();
     }
 
     // cache { url = "https://..." } or scheduler { url = "https://..." }:
@@ -120,17 +126,16 @@ private:
 }  // namespace
 
 std::variant<ClientConfig, std::string> LoadClientConfig(const std::string& file) {
-    std::error_code ec;
-    if (!fs::exists(file, ec)) return ClientConfig{};
-    std::ifstream in(file, std::ios::binary);
-    if (!in) return std::format("can't read {}: {}", file, std::strerror(errno));
-    std::stringstream ss;
-    ss << in.rdbuf();
-    dsl::SourceFile src{file, ss.str(), dsl::FileKind::workspace};
+    if (auto [fi, serr] = os::Stat(file); serr) return ClientConfig{};
+    auto [data, rerr] = os::ReadFile(file);
+    if (rerr) return std::format("can't read {}: {}", file, errnoText(rerr));
+    dsl::SourceFile src{file, std::string(gopp::asStringView(data)), dsl::FileKind::workspace};
     auto parsed = dsl::Parse(src);
     if (parsed.error) return parsed.error->String();
+    auto [abs, aerr] = filepath::Abs(file);
+    if (aerr) return std::format("can't read {}: {}", file, errnoText(aerr));
     try {
-        return Loader(*parsed.file, fs::absolute(file).parent_path()).Load();
+        return Loader(*parsed.file, filepath::Dir(abs).str()).Load();
     } catch (const Fail& f) {
         return f.err.String();
     }
