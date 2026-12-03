@@ -181,7 +181,7 @@ private:
     static constexpr std::size_t MemoryEntries = 1'000'000;
     std::mutex memMu_;
     std::map<std::string, std::shared_ptr<const Manifest>> manifests_;
-    std::map<std::string, std::map<std::string, FileStamp>> stamps_;
+    std::map<std::string, std::shared_ptr<const std::map<std::string, FileStamp>>> stamps_;
     std::vector<std::string> order_;  // least recently parsed first
     std::variant<std::shared_ptr<const Manifest>, std::string> manifest(const std::string& fp);
     std::variant<Manifest, std::string> parseManifest(const std::string& fp);
@@ -192,8 +192,9 @@ private:
     // already (checkFiles): a file, a link recreated (CACHE-004), an empty
     // directory created (CACHE-005).
     std::optional<std::string> placeEntry(const std::string& fp, const Artifact& a, const FileEntry& f, const std::filesystem::path& to, Place place);
-    // Check, for the files of a for which want is true.
-    std::optional<std::string> checkFiles(const std::string& fp, const Artifact& a, const std::function<bool(const FileEntry&)>& want);
+    // Check, for the entries for which want is true.
+    std::optional<std::string> checkFiles(const std::string& fp, const std::vector<FileEntry>& entries,
+                                          const std::function<bool(const FileEntry&)>& want);
     void touch(const std::string& fp);
     bool held(const std::string& fp) const;
     void evict(std::uint64_t need);

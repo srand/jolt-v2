@@ -502,26 +502,25 @@ bool within(const FileEntry& f, const std::string& path) {
 
 }  // namespace
 
-std::optional<std::string> LocalCache::checkFiles(const std::string& fp, const Artifact& a, const std::function<bool(const FileEntry&)>& want) {
+std::optional<std::string> LocalCache::checkFiles(const std::string& fp, const std::vector<FileEntry>& entries,
+                                                  const std::function<bool(const FileEntry&)>& want) {
     const fs::path files = artifactDir(fp) / "files";
     const fs::path record = artifactDir(fp) / checkedName;
     // The records this process knows, else those on disk; either way a
     // file is taken as it is only if its metadata is what was recorded.
-    std::map<std::string, Stamp> stamps;
-    bool known = false;
+    // Shared while nothing changes, copied once something does.
+    std::shared_ptr<const std::map<std::string, Stamp>> known;
     {
         std::lock_guard lock(memMu_);
-        if (auto it = stamps_.find(fp); it != stamps_.end()) {
-            stamps = it->second;
-            known = true;
-        }
+        if (auto it = stamps_.find(fp); it != stamps_.end()) known = it->second;
     }
-    if (!known) stamps = readStamps(record);
-    bool changed = false;
-    for (const auto& f : a.files) {
+    if (!known) known = std::make_shared<const std::map<std::string, Stamp>>(readStamps(record));
+    std::optional<std::map<std::string, Stamp>> changed;
+    for (const auto& f : entries) {
         if (!f.IsFile() || !want(f)) continue;
         const fs::path from = files / f.path;
         auto now = stampOf(from);
+        const auto& stamps = changed ? *changed : *known;
         if (now) {
             if (auto it = stamps.find(f.path); it != stamps.end() && it->second == *now) continue;
         }
@@ -535,32 +534,36 @@ std::optional<std::string> LocalCache::checkFiles(const std::string& fp, const A
             fs::remove_all(artifactDir(fp), ec);
             return std::format("the artifact {} in the local cache is corrupt ({} doesn't match its hash); it was removed", fp, f.path);
         }
+        if (!changed) changed = *known;
         auto after = stampOf(from);
         if (after && *after == *now && !racy(*after)) {
-            stamps[f.path] = *after;
-            changed = true;
-        } else if (stamps.erase(f.path)) {
-            changed = true;
+            (*changed)[f.path] = *after;
+        } else {
+            changed->erase(f.path);
         }
     }
-    if (changed) writeStamps(record, stamps);
+    if (changed) {
+        writeStamps(record, *changed);
+        known = std::make_shared<const std::map<std::string, Stamp>>(std::move(*changed));
+    }
     std::lock_guard lock(memMu_);
-    if (manifests_.contains(fp)) stamps_[fp] = std::move(stamps);
+    if (manifests_.contains(fp)) stamps_[fp] = std::move(known);
     return std::nullopt;
 }
 
 std::optional<std::string> LocalCache::Check(const std::string& fp, const std::string& path) {
-    auto r = Read(fp);
-    if (auto* e = std::get_if<std::string>(&r)) return *e;
-    const Artifact& a = std::get<Artifact>(r);
-    return checkFiles(fp, a, [&](const FileEntry& f) { return within(f, path); });
+    // The parsed manifest itself, without a copy of its entries.
+    auto m = manifest(fp);
+    if (auto* e = std::get_if<std::string>(&m)) return *e;
+    touch(fp);
+    return checkFiles(fp, *std::get<std::shared_ptr<const Manifest>>(m), [&](const FileEntry& f) { return within(f, path); });
 }
 
 std::optional<std::string> LocalCache::Extract(const std::string& fp, const fs::path& dest, Place place) {
     auto r = Read(fp);
     if (auto* e = std::get_if<std::string>(&r)) return *e;
     const Artifact& a = std::get<Artifact>(r);
-    if (auto e = checkFiles(fp, a, [](const FileEntry&) { return true; })) return e;
+    if (auto e = checkFiles(fp, a.files, [](const FileEntry&) { return true; })) return e;
     for (const auto& f : a.files) {
         if (auto e = placeEntry(fp, a, f, dest / f.path, place)) return e;
     }
@@ -573,7 +576,7 @@ std::optional<std::string> LocalCache::ExtractFile(const std::string& fp, const 
     const Artifact& a = std::get<Artifact>(r);
     // Its files are checked first; where links can't be made, all of them,
     // as a link's copy may name any (CACHE-004).
-    if (auto e = checkFiles(fp, a, [&](const FileEntry& f) { return LinksUnavailable() || within(f, path) || within(f, path + "/"); })) return e;
+    if (auto e = checkFiles(fp, a.files, [&](const FileEntry& f) { return LinksUnavailable() || within(f, path) || within(f, path + "/"); })) return e;
     if (path.ends_with("/")) {
         std::error_code ec;
         fs::create_directories(dest, ec);
