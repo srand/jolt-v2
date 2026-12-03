@@ -2,46 +2,126 @@
 
 #include "ident/run.hpp"
 
+#include <gopp/errors.hpp>
+#include <gopp/runtime.hpp>
+#include <gopp/os.hpp>
+#include <gopp/path/filepath.hpp>
+#include <gopp/sync.hpp>
+#include <gopp/sys/unix.hpp>
+#include <gopp/syscall.hpp>
+
 #include <algorithm>
 #include <atomic>
 #include <cstdlib>
 #include <cstring>
-#include <filesystem>
 #include <format>
-#include <fstream>
 #include <iterator>
+#include <limits>
 #include <map>
 #include <set>
-#include <thread>
-
-#include <unistd.h>
-
-extern char** environ;
+#include <sstream>
+#include <system_error>
 
 namespace jolt::ident {
 
-namespace fs = std::filesystem;
+namespace os = gopp::os;
+namespace filepath = gopp::filepath;
+
+namespace {
+
+// strerror's message for a system call's error, as std::error_code gave it.
+std::string message(const gopp::error& err) {
+    if (const auto* e = gopp::errors::As<gopp::syscall::Errno>(err)) return std::generic_category().message(e->Code);
+    return std::string(err->Error().view());
+}
+
+// b relative to a, or b if it is absolute: std::filesystem::path's /, which
+// doesn't clean the result.
+std::string under(const std::string& a, const std::string& b) {
+    if (filepath::IsAbs(b) || a.empty()) return b;
+    return a.ends_with('/') ? a + b : a + "/" + b;
+}
+
+// p without "." and ".." elements and doubled slashes, as
+// std::filesystem::path::lexically_normal gave it: with a trailing slash
+// where p ends with one, or with a "." or ".." that leaves one.
+std::string normal(std::string_view p) {
+    if (p.empty()) return {};
+    std::string s = filepath::Clean(p).str();
+    const bool trailing = p.ends_with('/') || p.ends_with("/.") || (p.ends_with("/..") && !s.ends_with(".."));
+    if (trailing && s != "/" && s != ".") s += '/';
+    return s;
+}
+
+// Absolute and lexically normal (std::filesystem::absolute, then
+// lexically_normal).
+std::string absolute(const std::string& p) {
+    auto [abs, err] = filepath::Abs(p);
+    return err ? normal(p) : normal(p.ends_with('/') ? abs.str() + "/" : abs.str());
+}
+
+// Whether p is a regular file, following links.
+bool isRegularFile(const std::string& p) {
+    auto [fi, err] = os::Stat(p);
+    return !err && fi->Mode().IsRegular();
+}
+
+// As canonical, for the part of p that exists, with the rest joined to it
+// (std::filesystem::weakly_canonical).
+std::string weaklyCanonical(const std::string& p) {
+    auto [abs, err] = filepath::Abs(p);
+    if (err) return p;
+    std::string head = abs.str(), tail;
+    for (;;) {
+        if (auto [real, rerr] = filepath::EvalSymlinks(head); !rerr) return tail.empty() ? real.str() : filepath::Join(real, tail).str();
+        std::string parent = filepath::Dir(head).str();
+        if (parent == head) return abs.str();
+        tail = tail.empty() ? filepath::Base(head).str() : filepath::Join(filepath::Base(head), tail).str();
+        head = std::move(parent);
+    }
+}
+
+// A modification time as std::filesystem::file_time_type counted it, which
+// the kept signatures and stamps hold: nanoseconds since libstdc++'s file
+// clock's epoch, 6437664000 s after the Unix epoch; the least for none.
+constexpr std::int64_t fileClockEpochNs = 6437664000LL * 1000000000LL;
+std::int64_t fileTimeCount(const os::FileInfo& fi) { return fi.ModTime().UnixNano() - fileClockEpochNs; }
+
+// Paths in std::filesystem::path's order: element by element.
+bool pathLess(std::string_view a, std::string_view b) {
+    for (;;) {
+        if (a.empty() || b.empty()) return a.empty() && !b.empty();
+        const std::size_t i = a.find('/'), j = b.find('/');
+        const std::string_view x = a.substr(0, i), y = b.substr(0, j);
+        if (x != y) return x < y;
+        a = i == std::string_view::npos ? std::string_view() : a.substr(i + 1);
+        b = j == std::string_view::npos ? std::string_view() : b.substr(j + 1);
+        if (a.empty() != b.empty()) return a.empty();
+    }
+}
+
+}  // namespace
 
 std::variant<FileId, std::string> IdentifyFile(const std::string& root, const std::string& rel, WorkspaceIndex* index) {
-    std::error_code ec;
-    fs::path p = fs::path(root) / rel;
-    fs::file_status st = fs::symlink_status(p, ec);
-    if (ec || !fs::exists(st)) return std::format("{}: no such file", rel);
+    const std::string p = under(root, rel);
+    auto [st, err] = os::Lstat(p);
+    if (err) return std::format("{}: no such file", rel);
     FileId id;
     id.path = rel;
-    if (fs::is_symlink(st)) {
-        id.link_target = fs::read_symlink(p, ec).generic_string();
-        if (ec) return std::format("{}: can't read the symbolic link: {}", rel, ec.message());
+    if (st->Mode() & os::ModeSymlink) {
+        auto [target, lerr] = os::Readlink(p);
+        if (lerr) return std::format("{}: can't read the symbolic link: {}", rel, message(lerr));
+        id.link_target = target.str();
         return id;
     }
-    if (!fs::is_regular_file(st)) return std::format("{}: not a file", rel);
+    if (!st->Mode().IsRegular()) return std::format("{}: not a file", rel);
     auto h = index ? index->Hash(p) : HashFile(p);
     if (!h) return std::format("{}: can't read the file", rel);
     id.content = *h;
 #if defined(_WIN32)
     id.executable = false;  // Windows has no executable bit (IDENT-001)
 #else
-    id.executable = (st.permissions() & fs::perms::owner_exec) != fs::perms::none;
+    id.executable = (st->Mode() & 0100) != 0;
 #endif
     return id;
 }
@@ -98,34 +178,26 @@ void encodeFile(Encoder& e, const FileId& f) {
 
 // Every file below dir, identified relative to dir, sorted by path.
 // Symbolic links are identified by their target and never followed.
-std::variant<std::vector<FileId>, std::string> filesBelow(const fs::path& dir) {
+std::variant<std::vector<FileId>, std::string> filesBelow(const std::string& dir) {
     std::vector<FileId> out;
-    std::error_code ec;
-    if (!fs::is_directory(dir, ec)) return out;  // a default include directory that doesn't exist counts as empty
+    if (auto [fi, err] = os::Stat(dir); err || !fi->IsDir()) return out;  // a default include directory that doesn't exist counts as empty
     std::vector<std::string> todo{""};
     while (!todo.empty()) {
         std::string rel = todo.back();
         todo.pop_back();
-        fs::path here = rel.empty() ? dir : dir / rel;
-        std::error_code lec;
-        fs::directory_iterator it(here, lec);
-        if (lec) return std::format("{}: {}", here.string(), lec.message());
-        for (fs::directory_iterator end; it != end;) {
-            std::string name = it->path().filename().string();
+        const std::string here = rel.empty() ? dir : under(dir, rel);
+        auto [entries, lerr] = os::ReadDir(here);
+        if (lerr) return std::format("{}: {}", here, message(lerr));
+        for (const auto& entry : entries) {
+            std::string name = entry->Name().str();
             std::string child = rel.empty() ? name : rel + "/" + name;
-            std::error_code sec;
-            fs::file_status st = fs::symlink_status(it->path(), sec);
-            if (sec) return std::format("{}: {}", it->path().string(), sec.message());
-            if (st.type() == fs::file_type::directory) {
+            if (entry->IsDir()) {
                 todo.push_back(child);
             } else {
                 auto id = IdentifyFile(dir, child);
-                if (auto* e = std::get_if<std::string>(&id)) return std::format("{}/{}", dir.string(), *e);
+                if (auto* e = std::get_if<std::string>(&id)) return std::format("{}/{}", dir, *e);
                 out.push_back(std::get<FileId>(id));
             }
-            std::error_code iec;
-            it.increment(iec);
-            if (iec) return std::format("{}: {}", here.string(), iec.message());
         }
     }
     std::sort(out.begin(), out.end(), [](const FileId& a, const FileId& b) { return a.path < b.path; });
@@ -144,10 +216,10 @@ std::variant<Digest, std::string> ToolchainIdentity(const ToolchainSpec& spec) {
     for (const auto& p : spec.programs) {
         auto d = HashFile(p);
         if (!d) return std::format("{}: can't read the toolchain program", p);
-        e.String(fs::path(p).filename().string());
+        e.String(filepath::Base(p).str());
         e.Bytes(*d);
     }
-    std::vector<fs::path> dirs(spec.include_dirs.begin(), spec.include_dirs.end());
+    std::vector<std::string> dirs(spec.include_dirs.begin(), spec.include_dirs.end());
     if (spec.sysroot) dirs.push_back(*spec.sysroot);
     e.List(dirs.size());
     for (const auto& dir : dirs) {
@@ -161,7 +233,7 @@ std::variant<Digest, std::string> ToolchainIdentity(const ToolchainSpec& spec) {
     for (const auto& p : spec.runtime_files) {
         auto d = HashFile(p);
         if (!d) return std::format("{}: can't read the runtime file", p);
-        e.String(fs::path(p).filename().string());
+        e.String(filepath::Base(p).str());
         e.Bytes(*d);
     }
     return h.Final();
@@ -172,29 +244,39 @@ namespace {
 // Every file a toolchain's identity covers, with its size and modification time.
 std::string statSignature(const ToolchainSpec& spec) {
     std::string sig = spec.kind + "\n" + spec.version + "\n";
-    auto add = [&](const fs::path& p) {
-        std::error_code ec;
-        auto st = fs::symlink_status(p, ec);
-        auto size = fs::is_regular_file(st) ? fs::file_size(p, ec) : 0;
-        auto mtime = fs::last_write_time(p, ec).time_since_epoch().count();
-        sig += std::format("{} {} {}\n", p.string(), size, mtime);
+    // A file's size if it is a regular file, and its modification time,
+    // following a link: one lstat, and a stat for a link.
+    auto add = [&](const std::string& p) {
+        std::uint64_t size = 0;
+        std::int64_t mtime = std::numeric_limits<std::int64_t>::min();
+        if (auto [st, err] = os::Lstat(p); !err) {
+            if (st->Mode().IsRegular()) size = static_cast<std::uint64_t>(st->Size());
+            if (!(st->Mode() & os::ModeSymlink)) mtime = fileTimeCount(*st);
+            else if (auto [target, terr] = os::Stat(p); !terr) mtime = fileTimeCount(*target);
+        }
+        sig += std::format("{} {} {}\n", p, size, mtime);
     };
     for (const auto& p : spec.programs) add(p);
     for (const auto& p : spec.runtime_files) add(p);
-    std::vector<fs::path> dirs(spec.include_dirs.begin(), spec.include_dirs.end());
+    std::vector<std::string> dirs(spec.include_dirs.begin(), spec.include_dirs.end());
     if (spec.sysroot) dirs.push_back(*spec.sysroot);
     for (const auto& d : dirs) {
-        std::error_code ec;
-        std::vector<fs::path> todo{d};
+        std::vector<std::string> todo{d};
         while (!todo.empty()) {
-            fs::path cur = todo.back();
+            std::string cur = todo.back();
             todo.pop_back();
-            for (fs::directory_iterator it(cur, ec), end; !ec && it != end; it.increment(ec)) {
-                std::error_code sec;
-                auto st = fs::symlink_status(it->path(), sec);
-                if (st.type() == fs::file_type::directory) todo.push_back(it->path());
-                else add(it->path());
+            // In the directory's own order, as directory_iterator gave it,
+            // which the signature keeps.
+            auto [f, err] = os::Open(cur);
+            if (err) break;
+            auto [entries, rerr] = f->ReadDir(0);
+            (void)f->Close();
+            for (const auto& entry : entries) {
+                const std::string at = under(cur, entry->Name().str());
+                if (entry->IsDir()) todo.push_back(at);
+                else add(at);
             }
+            if (rerr) break;
         }
     }
     return sig;
@@ -204,9 +286,9 @@ std::string statSignature(const ToolchainSpec& spec) {
 
 std::variant<Digest, std::string> CachedToolchainIdentity(const ToolchainSpec& spec, const std::string& dir) {
     std::string sig = statSignature(spec);
-    fs::path file = fs::path(dir) / "toolchains" / Hex(HashBytes(sig));
-    std::error_code ec;
-    if (std::ifstream f(file); f) {
+    const std::string file = filepath::Join(dir, "toolchains", Hex(HashBytes(sig))).str();
+    if (auto [data, err] = os::ReadFile(file); !err) {
+        std::istringstream f{std::string(gopp::asStringView(data))};
         std::string hex;
         f >> hex;
         if (hex.size() == 64) {
@@ -217,8 +299,8 @@ std::variant<Digest, std::string> CachedToolchainIdentity(const ToolchainSpec& s
     }
     auto id = ToolchainIdentity(spec);
     if (auto* d = std::get_if<Digest>(&id)) {
-        fs::create_directories(file.parent_path(), ec);
-        std::ofstream(file) << Hex(*d) << "\n";
+        (void)os::MkdirAll(filepath::Dir(file), 0777);
+        (void)os::WriteFile(file, Hex(*d) + "\n", 0666);
     }
     return id;
 }
@@ -236,11 +318,10 @@ std::string trim(std::string s) {
 // Where a program is: as given if it contains a directory, otherwise found
 // on PATH. Symbolic links are kept, so that the sandbox can have the
 // program under the name its callers use (SANDBOX-001).
-std::optional<fs::path> resolveProgram(const fs::path& prog, const EnvOverlay* env = nullptr) {
-    std::error_code ec;
-    if (prog.has_parent_path()) {
-        if (!fs::is_regular_file(prog, ec)) return std::nullopt;
-        return fs::absolute(prog, ec).lexically_normal();
+std::optional<std::string> resolveProgram(const std::string& prog, const EnvOverlay* env = nullptr) {
+    if (prog.find('/') != std::string::npos) {
+        if (!isRegularFile(prog)) return std::nullopt;
+        return absolute(prog);
     }
     std::string p;
     bool given = false;
@@ -250,15 +331,15 @@ std::optional<fs::path> resolveProgram(const fs::path& prog, const EnvOverlay* e
         }
     }
     if (!given) {
-        const char* path = std::getenv("PATH");
-        if (!path) return std::nullopt;
-        p = path;
+        auto [path, ok] = os::LookupEnv("PATH");
+        if (!ok) return std::nullopt;
+        p = path.str();
     }
     for (std::size_t k = 0; k <= p.size();) {
         std::size_t colon = p.find(':', k);
         if (colon == std::string::npos) colon = p.size();
-        fs::path cand = fs::path(p.substr(k, colon - k)) / prog;
-        if (colon > k && fs::is_regular_file(cand, ec)) return fs::absolute(cand, ec).lexically_normal();
+        std::string cand = under(p.substr(k, colon - k), prog);
+        if (colon > k && isRegularFile(cand)) return absolute(cand);
         k = colon + 1;
     }
     return std::nullopt;
@@ -271,41 +352,55 @@ namespace {
 // runs (the first word of each command line they print), and the runtime
 // files, linker scripts and libraries it reads.
 struct TrialLink {
-    std::vector<fs::path> programs;
-    std::vector<fs::path> files;
+    std::vector<std::string> programs;
+    std::vector<std::string> files;
 };
 
+// The temporary directory, as std::filesystem::temp_directory_path found
+// it: $TMPDIR, $TMP, $TEMP or $TEMPDIR, else /tmp.
+std::string tempDirectory() {
+    for (const char* name : {"TMPDIR", "TMP", "TEMP", "TEMPDIR"}) {
+        if (auto v = os::Getenv(name); !v.empty()) return v.str();
+    }
+    return "/tmp";
+}
+
 // The C++ and the C driver each link with their own runtime files.
-TrialLink trialLink(const fs::path& cxx, const fs::path& cc, const EnvOverlay* env) {
-    std::error_code ec;
+TrialLink trialLink(const std::string& cxx, const std::string& cc, const EnvOverlay* env) {
     static std::atomic<unsigned> counter{0};  // several discoveries may run at once
-    fs::path dir = fs::temp_directory_path(ec) / std::format("jolt-toolchain-{}-{}", ::getpid(), counter++);
-    fs::remove_all(dir, ec);
-    fs::create_directories(dir, ec);
-    std::ofstream(dir / "t.cpp") << "int main() { return 0; }\n";
-    std::ofstream(dir / "t.c") << "int main(void) { return 0; }\n";
+    const std::string dir = filepath::Join(tempDirectory(), std::format("jolt-toolchain-{}-{}", os::Getpid(), counter++)).str();
+    (void)os::RemoveAll(dir);
+    (void)os::MkdirAll(dir, 0777);
+    (void)os::WriteFile(dir + "/t.cpp", "int main() { return 0; }\n", 0666);
+    (void)os::WriteFile(dir + "/t.c", "int main(void) { return 0; }\n", 0666);
     TrialLink out;
-    auto add = [](std::vector<fs::path>& to, const fs::path& p) {
+    auto add = [](std::vector<std::string>& to, const std::string& p) {
         if (std::find(to.begin(), to.end(), p) == to.end()) to.push_back(p);
     };
     OutputOptions inDir;
     inDir.dir = dir;
     if (env) inDir.env = *env;
-    inDir.env.emplace_back("TMPDIR", dir.string());
+    inDir.env.emplace_back("TMPDIR", dir);
     std::vector<std::vector<std::string>> links;
     for (const auto& [driver, src] : {std::pair{cxx, "t.cpp"}, std::pair{cc, "t.c"}}) {
         // Each its own output, as they run at once.
         std::string out = std::string(src) == "t.c" ? "c" : "cpp";
-        links.push_back({driver.string(), "-v", "-Wl,-v", "-Wl,--trace", src, "-o", "t-" + out});
-        links.push_back({driver.string(), "-v", "-Wl,-v", "-Wl,--trace", "-shared", "-fPIC", src, "-o", "t-" + out + ".so"});
+        links.push_back({driver, "-v", "-Wl,-v", "-Wl,--trace", src, "-o", "t-" + out});
+        links.push_back({driver, "-v", "-Wl,-v", "-Wl,--trace", "-shared", "-fPIC", src, "-o", "t-" + out + ".so"});
     }
     // The links run at once; their output is read in this order, so the
     // result doesn't depend on which finishes first.
     std::vector<std::optional<std::string>> texts(links.size());
     {
-        std::vector<std::thread> threads;
-        for (std::size_t k = 0; k < links.size(); ++k) threads.emplace_back([&, k] { texts[k] = Output(links[k], inDir); });
-        for (auto& t : threads) t.join();
+        gopp::sync::WaitGroup wg;
+        for (std::size_t k = 0; k < links.size(); ++k) {
+            wg.Add(1);
+            gopp::go([&, k] {
+                texts[k] = Output(links[k], inDir);
+                wg.Done();
+            });
+        }
+        wg.Wait();
     }
     for (const auto& text : texts) {
         if (!text) continue;
@@ -322,14 +417,13 @@ TrialLink trialLink(const fs::path& cxx, const fs::path& cc, const EnvOverlay* e
             while (!tok.empty() && (tok.front() == '(' || tok.front() == '"' || tok.front() == '\'')) tok.erase(0, 1);
             while (!tok.empty() && (tok.back() == ')' || tok.back() == '"' || tok.back() == '\'' || tok.back() == ':')) tok.pop_back();
             if (!tok.starts_with('/')) continue;
-            fs::path p = fs::path(tok).lexically_normal();
-            auto [a, b] = std::mismatch(dir.begin(), dir.end(), p.begin(), p.end());
-            if (a == dir.end()) continue;  // its own temporary files
-            if (!fs::is_regular_file(p, ec)) continue;
+            const std::string p = normal(tok);
+            if (p == dir || p.starts_with(dir + "/")) continue;  // its own temporary files
+            if (!isRegularFile(p)) continue;
             add(first ? out.programs : out.files, p);
         }
     }
-    fs::remove_all(dir, ec);
+    (void)os::RemoveAll(dir);
     return out;
 }
 
@@ -337,9 +431,8 @@ TrialLink trialLink(const fs::path& cxx, const fs::path& cc, const EnvOverlay* e
 
 std::optional<std::string> FindLibraryFile(const ToolchainSpec& spec, const std::string& name) {
     for (const auto& d : spec.library_dirs) {
-        std::error_code ec;
-        fs::path p = fs::path(d) / name;
-        if (fs::is_regular_file(p, ec)) return p.lexically_normal();
+        const std::string p = under(d, name);
+        if (isRegularFile(p)) return normal(p);
     }
     return std::nullopt;
 }
@@ -352,19 +445,19 @@ std::variant<ToolchainSpec, std::string> DiscoverGnuToolchain(const std::string&
     if (env) with.env = *env;
     auto resolved = resolveProgram(driver, env);
     if (!resolved) return std::format("{}: the compiler isn't found", driver);
-    const fs::path cxx = *resolved;
+    const std::string cxx = *resolved;
     ToolchainSpec spec;
     spec.kind = kind;
-    auto version = Output({cxx.string(), kind == "gcc" ? "-dumpfullversion" : "-dumpversion"}, with);
-    if (!version) return std::format("{}: can't ask the compiler for its version", cxx.string());
+    auto version = Output({cxx, kind == "gcc" ? "-dumpfullversion" : "-dumpversion"}, with);
+    if (!version) return std::format("{}: can't ask the compiler for its version", cxx);
     spec.version = trim(*version);
-    auto addProgram = [&](const fs::path& p) {
+    auto addProgram = [&](const std::string& p) {
         if (std::find(spec.programs.begin(), spec.programs.end(), p) == spec.programs.end()) spec.programs.push_back(p);
     };
     addProgram(cxx);
     spec.cxx = cxx;
     // The C driver beside it: gcc for g++, clang for clang++ (CXX-004).
-    std::string name = cxx.filename().string();
+    std::string name = filepath::Base(cxx).str();
     for (auto [from, to] : {std::pair{"clang++", "clang"}, std::pair{"g++", "gcc"}}) {
         if (auto at = name.find(from); at != std::string::npos) {
             name.replace(at, std::strlen(from), to);
@@ -372,18 +465,18 @@ std::variant<ToolchainSpec, std::string> DiscoverGnuToolchain(const std::string&
         }
     }
     // Or the C driver a toolchain definition names (DSL-023).
-    auto cc = resolveProgram(cc_driver.empty() ? cxx.parent_path() / name : fs::path(cc_driver), env);
+    auto cc = resolveProgram(cc_driver.empty() ? under(filepath::Dir(cxx).str(), name) : cc_driver, env);
     if (!cc && !cc_driver.empty()) return std::format("{}: the C compiler isn't found", cc_driver);
-    if (!cc) return std::format("{}: the C compiler {} isn't beside it", cxx.string(), name);
+    if (!cc) return std::format("{}: the C compiler {} isn't beside it", cxx, name);
     spec.cc = *cc;
     addProgram(spec.cc);
     // clang's dependency scanner beside it, for C++20 modules (CXX-006):
     // clang-scan-deps for clang++, clang-scan-deps-21 for clang++-21.
     if (kind == "clang") {
-        std::string scanner = cxx.filename().string();
+        std::string scanner = filepath::Base(cxx).str();
         if (auto at = scanner.find("clang++"); at != std::string::npos) {
             scanner.replace(at, 7, "clang-scan-deps");
-            if (auto p = resolveProgram(cxx.parent_path() / scanner, env)) {
+            if (auto p = resolveProgram(under(filepath::Dir(cxx).str(), scanner), env)) {
                 spec.scan_deps = *p;
                 addProgram(*p);
             }
@@ -395,8 +488,8 @@ std::variant<ToolchainSpec, std::string> DiscoverGnuToolchain(const std::string&
     addProgram(spec.ar);
     // Its search directories, in one call rather than one -print-prog-name
     // or -print-file-name per file: Jolt searches them as the driver does.
-    auto dirs = Output({cxx.string(), "-print-search-dirs"}, with);
-    if (!dirs) return std::format("{}: can't ask the compiler for its search directories", cxx.string());
+    auto dirs = Output({cxx, "-print-search-dirs"}, with);
+    if (!dirs) return std::format("{}: can't ask the compiler for its search directories", cxx);
     for (std::size_t k = 0; k < dirs->size();) {
         std::size_t nl = dirs->find('\n', k);
         std::string line = dirs->substr(k, nl == std::string::npos ? std::string::npos : nl - k);
@@ -414,8 +507,8 @@ std::variant<ToolchainSpec, std::string> DiscoverGnuToolchain(const std::string&
             a = c + 1;
         }
     }
-    auto v = Output({cxx.string(), "-E", "-v", "-x", "c++", "/dev/null", "-o", "/dev/null"}, with);
-    if (!v) return std::format("{}: can't ask the compiler for its include directories", cxx.string());
+    auto v = Output({cxx, "-E", "-v", "-x", "c++", "/dev/null", "-o", "/dev/null"}, with);
+    if (!v) return std::format("{}: can't ask the compiler for its include directories", cxx);
     for (std::size_t k = 0; k < v->size();) {
         std::size_t nl = v->find('\n', k);
         std::string line = v->substr(k, nl == std::string::npos ? std::string::npos : nl - k);
@@ -427,12 +520,11 @@ std::variant<ToolchainSpec, std::string> DiscoverGnuToolchain(const std::string&
     std::vector<const char*> progs = {"as", "ld"};
     if (kind == "gcc") progs = {"cc1", "cc1plus", "collect2", "as", "ld", "lto-wrapper", "liblto_plugin.so"};
     for (const char* prog : progs) {
-        std::optional<fs::path> found;
+        std::optional<std::string> found;
         for (const auto& d : spec.program_dirs) {
-            std::error_code ec;
-            fs::path p = fs::path(d) / prog;
-            if (fs::is_regular_file(p, ec) && ::access(p.c_str(), X_OK) == 0) {
-                found = p.lexically_normal();
+            const std::string p = under(d, prog);
+            if (isRegularFile(p) && !gopp::unix::Access(p, gopp::unix::X_OK_)) {
+                found = normal(p);
                 break;
             }
         }
@@ -458,12 +550,11 @@ std::variant<ToolchainSpec, std::string> DiscoverGnuToolchain(const std::string&
         } else if (in) {
             std::string dir = trim(line);
             if (dir.ends_with(" (framework directory)")) dir = dir.substr(0, dir.size() - 22);
-            std::error_code ec;
-            spec.include_dirs.push_back(fs::weakly_canonical(dir, ec));
+            spec.include_dirs.push_back(weaklyCanonical(dir));
         }
     }
     // The runtime files, under the names the driver and the linker use.
-    std::vector<fs::path> runtime;
+    std::vector<std::string> runtime;
     // The C library's own libraries (glibc's libpthread, libdl and librt are
     // part of libc) are C runtime files too.
     for (const char* rt : {"libstdc++.so", "libc++.so", "libc.so", "libm.so", "crt1.o", "crti.o", "crtn.o", "libgcc.a", "libgcc_s.so",
@@ -476,7 +567,8 @@ std::variant<ToolchainSpec, std::string> DiscoverGnuToolchain(const std::string&
     TrialLink trial = trialLink(cxx, spec.cc, env);
     for (const auto& p : trial.programs) addProgram(p);
     for (const auto& p : trial.files) runtime.push_back(p);
-    std::sort(runtime.begin(), runtime.end());
+    // In std::filesystem::path's order, which the identity keeps.
+    std::sort(runtime.begin(), runtime.end(), pathLess);
     runtime.erase(std::unique(runtime.begin(), runtime.end()), runtime.end());
     for (const auto& p : runtime) {
         if (std::find(spec.programs.begin(), spec.programs.end(), p) == spec.programs.end()) spec.runtime_files.push_back(p);
@@ -485,37 +577,30 @@ std::variant<ToolchainSpec, std::string> DiscoverGnuToolchain(const std::string&
 }
 
 std::string ProgramStamp() {
-    static const std::string stamp = [] {
-        std::error_code ec;
-        fs::path self = fs::read_symlink("/proc/self/exe", ec);
-        if (ec) return std::string();
-        auto size = fs::file_size(self, ec);
-        if (ec) return std::string();
-        auto mtime = fs::last_write_time(self, ec).time_since_epoch().count();
-        if (ec) return std::string();
-        return std::format("{} {} {}", self.string(), size, mtime);
-    }();
+    // Read once, under sync::Once rather than in a static's initializer:
+    // the file calls park.
+    static gopp::sync::Once once;
+    static std::string stamp;
+    once.Do([] {
+        auto [self, err] = os::Readlink("/proc/self/exe");
+        if (err) return;
+        auto [fi, serr] = os::Stat(self);
+        if (serr) return;
+        stamp = std::format("{} {} {}", self.view(), fi->Size(), fileTimeCount(*fi));
+    });
     return stamp;
 }
 
 bool WriteCacheFile(const std::string& file, std::string_view content) {
-    std::error_code ec;
-    fs::create_directories(fs::path(file).parent_path(), ec);
+    (void)os::MkdirAll(filepath::Dir(file), 0777);
     static std::atomic<unsigned> serial{0};
-    fs::path tmp = file;
-    tmp += std::format(".tmp-{}-{}", ::getpid(), serial++);
-    {
-        std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
-        f.write(content.data(), static_cast<std::streamsize>(content.size()));
-        f.close();
-        if (!f) {
-            fs::remove(tmp, ec);
-            return false;
-        }
+    const std::string tmp = file + std::format(".tmp-{}-{}", os::Getpid(), serial++);
+    if (os::WriteFile(tmp, content, 0666)) {
+        (void)os::Remove(tmp);
+        return false;
     }
-    fs::rename(tmp, file, ec);
-    if (ec) {
-        fs::remove(tmp, ec);
+    if (os::Rename(tmp, file)) {
+        (void)os::Remove(tmp);
         return false;
     }
     return true;
@@ -523,7 +608,7 @@ bool WriteCacheFile(const std::string& file, std::string_view content) {
 
 namespace {
 
-bool inStore(const fs::path& p) { return p.lexically_normal().string().starts_with("/nix/store/"); }
+bool inStore(const std::string& p) { return normal(p).starts_with("/nix/store/"); }
 
 // Whether the variable of this process's environment may change what a
 // driver, its wrapper or the linker reports.
@@ -588,7 +673,7 @@ std::optional<ToolchainSpec> decodeSpec(const std::string& key, std::string_view
         else if (tag == "version") s.version = v;
         else if (tag == "program") s.programs.emplace_back(v);
         else if (tag == "include") s.include_dirs.emplace_back(v);
-        else if (tag == "sysroot") s.sysroot = fs::path(v);
+        else if (tag == "sysroot") s.sysroot = v;
         else if (tag == "runtime") s.runtime_files.emplace_back(v);
         else if (tag == "cc") s.cc = v;
         else if (tag == "cxx") s.cxx = v;
@@ -606,10 +691,7 @@ std::optional<ToolchainSpec> decodeSpec(const std::string& key, std::string_view
 }  // namespace
 
 bool StoreOnlyToolchainSpec(const ToolchainSpec& s) {
-    auto ok = [](const fs::path& p) {
-        std::error_code ec;
-        return inStore(p) && fs::exists(p, ec);
-    };
+    auto ok = [](const std::string& p) { return inStore(p) && !os::Stat(p).second; };
     std::vector<const std::vector<std::string>*> lists = {&s.programs, &s.include_dirs, &s.runtime_files};
     for (const auto* list : lists) {
         for (const auto& p : *list) {
@@ -636,12 +718,11 @@ std::optional<std::string> ToolchainSpecKey(const std::string& kind, const std::
     if (stamp.empty()) return std::nullopt;
     // A driver given by a path is used as given: it must be in the store.
     for (const auto& d : {cxx_driver, cc_driver}) {
-        std::error_code ec;
-        if (fs::path(d).has_parent_path() && !inStore(fs::absolute(d, ec))) return std::nullopt;
+        if (d.find('/') != std::string::npos && !inStore(absolute(d))) return std::nullopt;
     }
     std::map<std::string, std::string> vars;  // the variables the drivers run with, of those that count
-    for (char** e = environ; e && *e; ++e) {
-        std::string_view kv = *e;
+    for (const auto& e : os::Environ()) {
+        std::string_view kv = e.view();
         auto eq = kv.find('=');
         if (eq == std::string_view::npos || !driverVariable(kv.substr(0, eq))) continue;
         vars[std::string(kv.substr(0, eq))] = std::string(kv.substr(eq + 1));
@@ -664,10 +745,7 @@ std::optional<std::string> ToolchainSpecKey(const std::string& kind, const std::
             if (k == "PATH") path = v, given = true;
         }
     }
-    if (!given) {
-        const char* p = std::getenv("PATH");
-        path = p ? p : "";
-    }
+    if (!given) path = os::Getenv("PATH").str();
     for (std::size_t k = 0; k <= path.size();) {
         std::size_t colon = path.find(':', k);
         if (colon == std::string::npos) colon = path.size();
@@ -679,9 +757,9 @@ std::optional<std::string> ToolchainSpecKey(const std::string& kind, const std::
 
 std::variant<ToolchainSpec, std::string> CachedToolchainSpec(const std::string& dir, const std::string& key,
                                                              const std::function<std::variant<ToolchainSpec, std::string>()>& discover) {
-    fs::path file = fs::path(dir) / "toolchain-specs" / Hex(HashBytes(key));
-    if (std::ifstream f(file, std::ios::binary); f) {
-        std::string text((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+    const std::string file = filepath::Join(dir, "toolchain-specs", Hex(HashBytes(key))).str();
+    if (auto [data, err] = os::ReadFile(file); !err) {
+        std::string text(gopp::asStringView(data));
         if (auto s = decodeSpec(key, text); s && StoreOnlyToolchainSpec(*s)) return *s;
     }
     auto found = discover();

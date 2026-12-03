@@ -2,8 +2,9 @@
 
 #include <blake3.h>
 
-#include <filesystem>
-#include <fstream>
+#include <gopp/io.hpp>
+#include <gopp/os.hpp>
+
 #include <vector>
 
 namespace jolt::ident {
@@ -41,16 +42,16 @@ Digest HashBytes(std::string_view bytes) {
 }
 
 std::optional<Digest> HashFile(const std::string& p) {
-    std::ifstream f(p, std::ios::binary);
-    if (!f) return std::nullopt;
+    auto [f, err] = gopp::os::Open(p);
+    if (err) return std::nullopt;
     Hasher h;
-    std::vector<char> buf(1 << 16);
-    while (f) {
-        f.read(buf.data(), static_cast<std::streamsize>(buf.size()));
-        std::streamsize n = f.gcount();
-        if (n > 0) h.Update(std::string_view(buf.data(), static_cast<std::size_t>(n)));
+    std::vector<gopp::byte> buf(1 << 16);
+    for (;;) {
+        auto [n, rerr] = f->Read(buf);
+        if (n > 0) h.Update(std::string_view(reinterpret_cast<const char*>(buf.data()), static_cast<std::size_t>(n)));
+        if (rerr == gopp::io::EOF_) break;
+        if (rerr) return std::nullopt;
     }
-    if (f.bad()) return std::nullopt;
     return h.Final();
 }
 

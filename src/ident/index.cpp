@@ -1,21 +1,22 @@
 #include "ident/index.hpp"
 
+#include <gopp/os.hpp>
+#include <gopp/path/filepath.hpp>
 #include <gopp/runtime.hpp>
+#include <gopp/syscall.hpp>
 
 #include <algorithm>
 #include <chrono>
 #include <cstring>
-#include <filesystem>
 #include <format>
+#include <memory>
 #include <unordered_map>
-
-#include <fcntl.h>
-#include <sys/stat.h>
-#include <unistd.h>
 
 namespace jolt::ident {
 
-namespace fs = std::filesystem;
+namespace os = gopp::os;
+namespace filepath = gopp::filepath;
+namespace syscall = gopp::syscall;
 
 bool IndexOrder(std::string_view a, std::string_view b) {
     std::size_t n = std::min(a.size(), b.size());
@@ -160,12 +161,29 @@ std::int64_t nowNs() {
     return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
 }
 
-std::int64_t mtimeOf(const struct stat& st) {
-#if defined(__APPLE__)
-    return static_cast<std::int64_t>(st.st_mtimespec.tv_sec) * 1000000000 + st.st_mtimespec.tv_nsec;
-#else
-    return static_cast<std::int64_t>(st.st_mtim.tv_sec) * 1000000000 + st.st_mtim.tv_nsec;
-#endif
+std::int64_t mtimeOf(const syscall::Stat_t& st) { return st.Mtim.Nano(); }
+
+bool isRegular(const syscall::Stat_t& st) { return (st.Mode & syscall::S_IFMT_) == syscall::S_IFREG_; }
+
+// p without "." and ".." elements and doubled slashes, as
+// std::filesystem::path::lexically_normal gave it: with a trailing slash
+// where p ends with one, or with a "." or ".." that leaves one. The index
+// file's name and the keys of files outside the workspace are made from it.
+std::string normal(std::string_view p) {
+    if (p.empty()) return {};
+    std::string s = filepath::Clean(p).str();
+    const bool trailing = p.ends_with('/') || p.ends_with("/.") || (p.ends_with("/..") && !s.ends_with(".."));
+    if (trailing && s != "/" && s != ".") s += '/';
+    return s;
+}
+
+// std::filesystem::absolute(p).lexically_normal(): p after the working
+// directory unless it is absolute; p if there is none.
+std::string absoluteNormal(const std::string& p) {
+    if (filepath::IsAbs(p)) return normal(p);
+    auto [wd, err] = os::Getwd();
+    if (err) return normal(p);
+    return normal(wd.str() + "/" + p);
 }
 
 constexpr std::int64_t racyNs = 2'000'000'000;
@@ -179,28 +197,34 @@ void hashInto(const std::string& path, IndexEntry& e, bool follow = false) {
     e.unverified = false;
     e.digest = Digest{};
     std::int64_t before = nowNs();
-    bool ok = gopp::runtime::blocking([&] {
-        int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC | (follow ? 0 : O_NOFOLLOW));
-        if (fd < 0) return false;
+    // go++'s file calls: through io_uring, parking the fiber, where its
+    // processor has other fibers to run, otherwise as blocking calls, which
+    // hand the processor to another thread. The buffer is the call's own,
+    // as another fiber of this thread may hash while this one is parked.
+    auto hash = [&] {
+        auto [fd, err] = syscall::Open(path, syscall::O_RDONLY_ | syscall::O_CLOEXEC_ | (follow ? 0 : syscall::O_NOFOLLOW_), 0);
+        if (err) return false;
         Hasher h;
-        thread_local std::vector<char> buf(1 << 18);
+        const std::size_t size = static_cast<std::size_t>(std::min<std::uint64_t>(e.size + 1, 1 << 18));
+        std::unique_ptr<gopp::byte[]> buf(new gopp::byte[size]);
         bool good = true;
         for (;;) {
-            ssize_t n = ::read(fd, buf.data(), buf.size());
-            if (n < 0 && errno == EINTR) continue;
-            if (n < 0) {
+            auto [n, rerr] = syscall::Read(fd, std::span<gopp::byte>(buf.get(), size));
+            if (rerr == syscall::EINTR_) continue;
+            if (rerr) {
                 good = false;
                 break;
             }
             if (n == 0) break;
-            h.Update(std::string_view(buf.data(), static_cast<std::size_t>(n)));
+            h.Update(std::string_view(reinterpret_cast<const char*>(buf.get()), static_cast<std::size_t>(n)));
         }
-        struct stat st;
-        if (good && (::fstat(fd, &st) != 0 || static_cast<std::uint64_t>(st.st_size) != e.size || mtimeOf(st) != e.mtime_ns)) e.unverified = true;
-        ::close(fd);
+        syscall::Stat_t st;
+        if (good && (syscall::Fstat(fd, &st) || static_cast<std::uint64_t>(st.Size) != e.size || mtimeOf(st) != e.mtime_ns)) e.unverified = true;
+        (void)syscall::Close(fd);
         if (good) e.digest = h.Final();
         return good;
-    });
+    };
+    bool ok = hash();
     if (!ok) {
         e.unreadable = true;
         e.unverified = true;
@@ -358,38 +382,17 @@ std::optional<IndexContents> DecodeIndex(std::string_view bytes) {
 }
 
 std::optional<IndexContents> ReadIndexFile(const std::string& file) {
-    int fd = ::open(file.c_str(), O_RDONLY | O_CLOEXEC);
-    if (fd < 0) return std::nullopt;
-    struct stat st;
-    std::string bytes;
-    bool ok = ::fstat(fd, &st) == 0;
-    if (ok) {
-        bytes.resize(static_cast<std::size_t>(st.st_size));
-        std::size_t got = 0;
-        while (got < bytes.size()) {
-            ssize_t n = ::read(fd, bytes.data() + got, bytes.size() - got);
-            if (n < 0 && errno == EINTR) continue;
-            if (n <= 0) break;
-            got += static_cast<std::size_t>(n);
-        }
-        ok = got == bytes.size();
-    }
-    ::close(fd);
-    if (!ok) return std::nullopt;
-    return DecodeIndex(bytes);
+    auto [bytes, err] = os::ReadFile(file);
+    if (err) return std::nullopt;
+    return DecodeIndex(gopp::asStringView(bytes));
 }
 
 std::string IndexFileOf(const std::string& cache_dir, const std::string& root) {
-    std::error_code ec;
-    fs::path abs = fs::absolute(root, ec);
-    if (ec) abs = root;
-    return fs::path(cache_dir) / "indexes" / Hex(HashBytes(abs.lexically_normal().string()));
+    return filepath::Join(cache_dir, "indexes", Hex(HashBytes(absoluteNormal(root)))).str();
 }
 
 WorkspaceIndex::WorkspaceIndex(std::string root, std::string file) : file_(std::move(file)) {
-    std::error_code ec;
-    root_ = fs::absolute(root, ec).lexically_normal();
-    if (ec) root_ = fs::path(root).lexically_normal();
+    root_ = absoluteNormal(root);
     std::string r = root_;
     while (r.size() > 1 && r.back() == '/') r.pop_back();
     root_ = r;
@@ -399,9 +402,12 @@ WorkspaceIndex::WorkspaceIndex(std::string root, std::string file) : file_(std::
 void WorkspaceIndex::load() {
     if (loaded_) return;
     loaded_ = true;
-    // Decoding a large index is long: as a blocking call, which doesn't hold
-    // the fiber's processor (see Complete).
-    auto c = gopp::runtime::blocking([&] { return ReadIndexFile(file_); });
+    // Read with go++'s file calls; decoding a large index is long: as a
+    // blocking call, which doesn't hold the fiber's processor (see
+    // Complete).
+    auto [bytes, err] = os::ReadFile(file_);
+    if (err) return;
+    auto c = gopp::runtime::blocking([&] { return DecodeIndex(gopp::asStringView(bytes)); });
     if (!c) return;
     old_.workspace = std::move(c->workspace);
     for (auto& e : c->outside) {
@@ -608,13 +614,7 @@ void WorkspaceIndex::waitSnapshot() {
 }
 
 std::optional<std::string> WorkspaceIndex::relative(const std::string& p) const {
-    std::string s;
-    if (fs::path(p).is_absolute()) {
-        s = fs::path(p).lexically_normal().string();
-    } else {
-        std::error_code ec;
-        s = fs::absolute(p, ec).lexically_normal().string();
-    }
+    std::string s = absoluteNormal(p);
     if (!s.starts_with(root_prefix_) || s.size() == root_prefix_.size()) return std::nullopt;
     s.erase(0, root_prefix_.size());
     if (s.ends_with('/')) return std::nullopt;
@@ -651,21 +651,19 @@ std::optional<Digest> WorkspaceIndex::Hash(const std::string& p) {
             }
         }
     }
-    std::error_code ec;
-    std::string key = (fs::path(p).is_absolute() ? fs::path(p) : fs::absolute(p, ec)).lexically_normal().string();
-    return hashOutside(key, p);
+    return hashOutside(absoluteNormal(p), p);
 }
 
 std::optional<Digest> WorkspaceIndex::hashOutside(const std::string& key, const std::string& p) {
     // A file outside the workspace is followed if it is a link, as the
-    // programs that read it do.
-    struct stat st;
-    if (::stat(p.c_str(), &st) != 0 || !S_ISREG(st.st_mode)) return HashFile(p);
+    // programs that read it do. One stat, into a Stat_t on the stack.
+    syscall::Stat_t st;
+    if (syscall::Stat(p, &st) || !isRegular(st)) return HashFile(p);
     IndexEntry e;
     e.path = key;
-    e.size = static_cast<std::uint64_t>(st.st_size);
+    e.size = static_cast<std::uint64_t>(st.Size);
     e.mtime_ns = mtimeOf(st);
-    e.executable = st.st_mode & S_IXUSR;
+    e.executable = st.Mode & syscall::S_IXUSR_;
     {
         std::lock_guard lock(mu_);
         load();
@@ -696,8 +694,8 @@ std::optional<std::string> WorkspaceIndex::Changed(const std::string& p) {
     if (!rel) return std::nullopt;
     auto e = Find(*rel);
     if (!e || e->type != IndexType::file) return std::nullopt;
-    struct stat st;
-    if (::lstat(p.c_str(), &st) != 0 || !S_ISREG(st.st_mode) || static_cast<std::uint64_t>(st.st_size) != e->size || mtimeOf(st) != e->mtime_ns) {
+    syscall::Stat_t st;
+    if (syscall::Lstat(p, &st) || !isRegular(st) || static_cast<std::uint64_t>(st.Size) != e->size || mtimeOf(st) != e->mtime_ns) {
         return std::format("{} changed during the build: its size or modification time isn't what it was when the build indexed the workspace", *rel);
     }
     return std::nullopt;
@@ -730,8 +728,8 @@ void WorkspaceIndex::Save() {
     c.outside.reserve(outside_.size());
     for (auto& [key, o] : outside_) {
         if (!o.used) {
-            struct stat st;
-            if (::stat(key.c_str(), &st) != 0) {
+            syscall::Stat_t st;
+            if (syscall::Stat(key, &st)) {
                 changed = true;
                 continue;
             }
@@ -746,30 +744,16 @@ void WorkspaceIndex::Save() {
     if (snapshot) snapshot_ = std::move(c.workspace);
     else old_.workspace = std::move(c.workspace);
 
-    std::error_code ec;
-    fs::create_directories(fs::path(file_).parent_path(), ec);
-    fs::path tmp = file_;
-    tmp += std::format(".{}.tmp", ::getpid());
-    int fd = ::open(tmp.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
-    if (fd < 0) return;
-    std::size_t put = 0;
-    while (put < bytes.size()) {
-        ssize_t n = ::write(fd, bytes.data() + put, bytes.size() - put);
-        if (n < 0 && errno == EINTR) continue;
-        if (n <= 0) break;
-        put += static_cast<std::size_t>(n);
-    }
-    bool ok = put == bytes.size();
-    if (::close(fd) != 0) ok = false;
-    if (ok) {
-        fs::rename(tmp, file_, ec);
-        if (!ec) {
+    (void)os::MkdirAll(filepath::Dir(file_), 0777);
+    const std::string tmp = file_ + std::format(".{}.tmp", os::Getpid());
+    if (!os::WriteFile(tmp, bytes, 0644)) {
+        if (!os::Rename(tmp, file_)) {
             outside_changed_ = false;
             workspace_changed_ = false;
             return;
         }
     }
-    fs::remove(tmp, ec);
+    (void)os::Remove(tmp);
 }
 
 }  // namespace jolt::ident

@@ -7,12 +7,6 @@
 # longer has a violation, the check fails until its line is removed
 # (python3 scripts/check_gopp_only.py --shrink). The migration is done when
 # the list is empty.
-src/ident/fingerprint.cpp
-src/ident/go.cpp
-src/ident/hash.cpp
-src/ident/index.cpp
-src/ident/nix.cpp
-src/ident/run.cpp
 src/sandbox/linux.cpp
 src/sandbox/sandbox.hpp
 src/sec/client.cpp

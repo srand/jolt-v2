@@ -5,34 +5,53 @@
 #include "ident/hash.hpp"
 
 #include <gopp/crypto/sha256.hpp>
+#include <gopp/io.hpp>
+#include <gopp/os.hpp>
+#include <gopp/path/filepath.hpp>
+#include <gopp/sync.hpp>
+#include <gopp/syscall.hpp>
 
 #include <algorithm>
 #include <atomic>
 #include <cctype>
-#include <filesystem>
-#include <fstream>
 #include <iterator>
 #include <format>
 #include <map>
 #include <mutex>
 #include <set>
 
-#include <sys/wait.h>
-#include <unistd.h>
-
-extern char** environ;
-
 namespace jolt::ident {
 
-namespace fs = std::filesystem;
+namespace os = gopp::os;
+namespace filepath = gopp::filepath;
 
 namespace {
 
 constexpr std::string_view storeDir = "/nix/store/";
 
+// p without "." and ".." elements and doubled slashes, as
+// std::filesystem::path::lexically_normal gave it: with a trailing slash
+// where p ends with one, or with a "." or ".." that leaves one.
+std::string normal(std::string_view p) {
+    if (p.empty()) return {};
+    std::string s = filepath::Clean(p).str();
+    const bool trailing = p.ends_with('/') || p.ends_with("/.") || (p.ends_with("/..") && !s.ends_with(".."));
+    if (trailing && s != "/" && s != ".") s += '/';
+    return s;
+}
+
+// b relative to a, or b if it is absolute (std::filesystem::path's /).
+std::string under(const std::string& a, const std::string& b) {
+    if (filepath::IsAbs(b) || a.empty()) return b;
+    return a.ends_with('/') ? a + b : a + "/" + b;
+}
+
+// Whether the file exists, following links (std::filesystem::exists).
+bool exists(const std::string& p) { return !os::Stat(p).second; }
+
 // The store path a path is in: /nix/store/<hash>-<name>.
-std::optional<std::string> storePathOf(const fs::path& p) {
-    std::string s = p.lexically_normal().string();
+std::optional<std::string> storePathOf(const std::string& p) {
+    std::string s = normal(p);
     if (!s.starts_with(storeDir)) return std::nullopt;
     auto end = s.find('/', storeDir.size());
     return s.substr(0, end);
@@ -42,7 +61,7 @@ bool hashChar(char c) { return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z');
 
 }  // namespace
 
-bool InNixStore(const std::string& p) { return fs::path(p).lexically_normal().string().starts_with(storeDir); }
+bool InNixStore(const std::string& p) { return normal(p).starts_with(storeDir); }
 
 std::vector<std::pair<std::string, std::string>> NixVariables(const std::vector<std::pair<std::string, std::string>>& env) {
     static const std::set<std::string> names = {"NIX_CFLAGS_COMPILE", "NIX_CFLAGS_LINK",       "NIX_LDFLAGS",
@@ -126,8 +145,7 @@ std::vector<std::string> lines(const std::string& text) {
 std::variant<std::vector<std::string>, std::string> requisites(const std::string& exe, const std::set<std::string>& roots) {
     std::vector<std::string> query = {"--query", "--requisites"};
     for (const auto& r : roots) {
-        std::error_code ec;
-        if (fs::exists(r, ec)) query.push_back(r);
+        if (exists(r)) query.push_back(r);
     }
     if (query.size() == 2) return std::vector<std::string>{};
     auto r = nixStore(exe, query);
@@ -154,16 +172,17 @@ std::string ExitReason(int wait_status, std::string_view output) {
         first = std::string(line.substr(a, b - a + 1));
         break;
     }
-    std::string how = WIFEXITED(wait_status)     ? std::format("exited with status {}", WEXITSTATUS(wait_status))
-                      : WIFSIGNALED(wait_status) ? std::format("was killed by signal {}", WTERMSIG(wait_status))
-                                                 : std::string("failed");
+    const gopp::syscall::WaitStatus ws(static_cast<gopp::uint32>(wait_status));
+    std::string how = ws.Exited()     ? std::format("exited with status {}", ws.ExitStatus())
+                      : ws.Signaled() ? std::format("was killed by signal {}", ws.Signal().value)
+                                      : std::string("failed");
     return first.empty() ? how + " without output" : how + ": " + first;
 }
 
 EnvVars ProcessEnvironment() {
     EnvVars env;
-    for (char** e = environ; e && *e; ++e) {
-        std::string kv = *e;
+    for (const auto& e : os::Environ()) {
+        std::string kv = e.str();
         auto eq = kv.find('=');
         if (eq != std::string::npos) env.emplace_back(kv.substr(0, eq), kv.substr(eq + 1));
     }
@@ -181,9 +200,10 @@ std::optional<std::string> FindOnPath(const std::string& name, const std::string
     for (std::size_t k = 0; k <= path.size();) {
         std::size_t colon = path.find(':', k);
         if (colon == std::string::npos) colon = path.size();
-        fs::path cand = fs::path(path.substr(k, colon - k)) / name;
-        std::error_code ec;
-        if (colon > k && fs::is_regular_file(cand, ec)) return cand;
+        std::string cand = under(path.substr(k, colon - k), name);
+        if (colon > k) {
+            if (auto [fi, err] = os::Stat(cand); !err && fi->Mode().IsRegular()) return cand;
+        }
         k = colon + 1;
     }
     return std::nullopt;
@@ -195,10 +215,11 @@ bool NixEnvironment::Holds(std::string_view name) const {
 }
 
 std::optional<StorePathFile> NixEnvironment::Identify(const std::string& file) const {
-    std::error_code ec;
-    fs::path real = fs::canonical(file, ec);
-    if (ec) return std::nullopt;
-    std::string s = real.string();
+    auto [abs, aerr] = filepath::Abs(file);
+    if (aerr) return std::nullopt;
+    auto [real, err] = filepath::EvalSymlinks(abs);
+    if (err) return std::nullopt;
+    std::string s = real.str();
     if (!s.starts_with(storeDir)) return std::nullopt;
     auto slash = s.find('/', storeDir.size());
     std::string name = s.substr(storeDir.size(), slash == std::string::npos ? std::string::npos : slash - storeDir.size());
@@ -311,8 +332,7 @@ constexpr std::string_view closureHeader = "jolt store closure 1\n";
 std::set<std::string> existingRoots(const std::set<std::string>& roots) {
     std::set<std::string> out;
     for (const auto& r : roots) {
-        std::error_code ec;
-        if (fs::exists(r, ec)) out.insert(r);
+        if (exists(r)) out.insert(r);
     }
     return out;
 }
@@ -359,9 +379,9 @@ std::variant<StoreClosure, std::string> CachedStoreClosure(const std::string& ca
     if (cache_dir.empty() || roots.empty() || stamp.empty()) return query();
     std::string key = std::string(closureHeader) + stamp + "\n" + (sizes ? "sizes\n" : "paths\n");
     for (const auto& r : roots) key += r + "\n";
-    fs::path file = fs::path(cache_dir) / "nix-closures" / Hex(HashBytes(key));
-    if (std::ifstream f(file, std::ios::binary); f) {
-        std::string text((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+    const std::string file = filepath::Join(cache_dir, "nix-closures", Hex(HashBytes(key))).str();
+    if (auto [data, err] = os::ReadFile(file); !err) {
+        std::string text(gopp::asStringView(data));
         if (auto c = parseClosure(text, key, sizes)) return *c;
     }
     auto got = query();
@@ -391,7 +411,7 @@ std::variant<NixEnvironment, std::string> NixEnvironmentOf(EnvVars variables, co
     // program, or of jolt lsp, has the same environment.
     std::string key = os + "/" + arch + "\n" + *exe + "\n";
     for (const auto& [k, v] : n.variables) key += k + "=" + v + '\0';
-    static std::mutex mu;
+    static gopp::sync::Mutex mu;
     static std::map<std::string, NixEnvironment> known;
     {
         std::lock_guard g(mu);
@@ -429,7 +449,7 @@ std::variant<NixEnvironment, std::string> NixEnvironmentOf(EnvVars variables, co
     const auto& closure = std::get<StoreClosure>(got);
     for (std::size_t k = 0; k < closure.paths.size() && k < closure.sizes.size(); ++k) {
         NixEnvironment::StorePath p;
-        p.name = fs::path(closure.paths[k]).filename().string();
+        p.name = filepath::Base(closure.paths[k]).str();
         p.nar_size = closure.sizes[k];
         n.closure.push_back(std::move(p));
     }
@@ -440,14 +460,16 @@ std::variant<NixEnvironment, std::string> NixEnvironmentOf(EnvVars variables, co
     return n;
 }
 
-std::string NixShellDumpFile(const std::string& cache_dir, const std::string& derivation) { return fs::path(cache_dir) / "nix-shells" / Hex(HashBytes(derivation)); }
+std::string NixShellDumpFile(const std::string& cache_dir, const std::string& derivation) {
+    return filepath::Join(cache_dir, "nix-shells", Hex(HashBytes(derivation))).str();
+}
 
 namespace {
 
 // A Nix program of the client, run in the workspace root with the client's
 // environment: its stdout, or why it failed (ExitReason, from its stderr,
 // or its stdout if it printed nothing there).
-StoreResult runNix(const fs::path& exe, std::vector<std::string> args, const NixShell& shell) {
+StoreResult runNix(const std::string& exe, std::vector<std::string> args, const NixShell& shell) {
     OutputOptions o;
     o.dir = shell.root;
     o.env = shell.client;
@@ -458,7 +480,7 @@ StoreResult runNix(const fs::path& exe, std::vector<std::string> args, const Nix
     o.stderr_text = &err;
     o.failed_output = &failed;
     o.wait_status = &status;
-    args.insert(args.begin(), exe.string());
+    args.insert(args.begin(), exe);
     StoreResult r;
     r.out = Output(args, o);
     if (!r.out) r.reason = ExitReason(status, err.find_first_not_of(" \t\r\n") != std::string::npos ? err : failed);
@@ -468,62 +490,54 @@ StoreResult runNix(const fs::path& exe, std::vector<std::string> args, const Nix
 constexpr std::string_view dumpHeader = "jolt nix-shell dump 1\n";
 
 // The variables kept for a derivation path, if the file holds them.
-std::optional<EnvVars> readDump(const fs::path& file, const std::string& derivation) {
-    std::ifstream f(file, std::ios::binary);
-    if (!f) return std::nullopt;
-    std::string text((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+std::optional<EnvVars> readDump(const std::string& file, const std::string& derivation) {
+    auto [data, err] = os::ReadFile(file);
+    if (err) return std::nullopt;
+    std::string_view text = gopp::asStringView(data);
     std::string head = std::string(dumpHeader) + derivation + '\0';
     if (!text.starts_with(head)) return std::nullopt;
-    return ParseNulEnvironment(std::string_view(text).substr(head.size()));
+    return ParseNulEnvironment(text.substr(head.size()));
 }
 
 // Keeps the variables for a derivation path: written to a file of its own
 // and renamed, so that a build never reads half of one. A failure to write
 // it only means that the next build dumps the shell again.
-void writeDump(const fs::path& file, const std::string& derivation, const EnvVars& vars) {
-    std::error_code ec;
-    fs::create_directories(file.parent_path(), ec);
+void writeDump(const std::string& file, const std::string& derivation, const EnvVars& vars) {
+    (void)os::MkdirAll(filepath::Dir(file), 0777);
     static std::atomic<unsigned> serial{0};
-    fs::path tmp = file;
-    tmp += std::format(".tmp-{}-{}", ::getpid(), serial++);
-    {
-        std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
-        f << dumpHeader << derivation << '\0' << FormatNulEnvironment(vars);
-        f.close();
-        if (!f) {
-            fs::remove(tmp, ec);
-            return;
-        }
+    const std::string tmp = file + std::format(".tmp-{}-{}", os::Getpid(), serial++);
+    std::string content = std::string(dumpHeader) + derivation + '\0' + FormatNulEnvironment(vars);
+    if (os::WriteFile(tmp, content, 0666)) {
+        (void)os::Remove(tmp);
+        return;
     }
-    fs::rename(tmp, file, ec);
-    if (ec) fs::remove(tmp, ec);
+    if (os::Rename(tmp, file)) (void)os::Remove(tmp);
 }
 
 }  // namespace
 
 std::variant<NixEnvironment, std::string> DiscoverNixEnvironment(const NixShell& shell) {
     std::string what = std::format("the Nix shell \"{}\" of jolt.workspace", shell.file);
-    fs::path file = (fs::path(shell.root) / shell.file).lexically_normal();
-    std::error_code ec;
-    if (!fs::is_regular_file(file, ec)) return std::format("{} doesn't exist: there is no file {}", what, file.string());
+    const std::string file = normal(under(shell.root, shell.file));
+    if (auto [fi, err] = os::Stat(file); err || !fi->Mode().IsRegular()) return std::format("{} doesn't exist: there is no file {}", what, file);
     // The client's Nix programs, all of them before any runs.
     std::string path = EnvValue(shell.client, "PATH").value_or("");
-    std::map<std::string, fs::path> exe;
+    std::map<std::string, std::string> exe;
     for (const char* p : {"nix-instantiate", "nix-shell", "nix-store"}) {
         auto found = FindOnPath(p, path);
         if (!found) return std::format("{} needs {}, which wasn't found on PATH", what, p);
         exe[p] = *found;
     }
     // The shell's derivation path names the dump.
-    auto drv = runNix(exe["nix-instantiate"], {file.string()}, shell);
+    auto drv = runNix(exe["nix-instantiate"], {file}, shell);
     if (!drv.out) return std::format("{}: nix-instantiate {}", what, drv.reason);
     std::string derivation = *drv.out;
     while (!derivation.empty() && (derivation.back() == '\n' || derivation.back() == '\r' || derivation.back() == ' ')) derivation.pop_back();
     if (derivation.empty()) return std::format("{}: nix-instantiate printed no derivation path", what);
-    fs::path dump = NixShellDumpFile(shell.cache_dir, derivation);
+    const std::string dump = NixShellDumpFile(shell.cache_dir, derivation);
     auto vars = readDump(dump, derivation);
     if (!vars) {
-        auto out = runNix(exe["nix-shell"], {"--pure", file.string(), "--run", "env -0"}, shell);
+        auto out = runNix(exe["nix-shell"], {"--pure", file, "--run", "env -0"}, shell);
         if (!out.out) return std::format("{}: nix-shell {}", what, out.reason);
         vars = NixShellVariables(ParseNulEnvironment(*out.out));
         writeDump(dump, derivation, *vars);
@@ -587,7 +601,7 @@ Digest NixToolchainIdentity(const ToolchainSpec& spec, const NixToolchain& nix) 
     e.String(spec.kind);
     e.String(spec.version);
     e.List(nix.store_paths.size());
-    for (const auto& p : nix.store_paths) e.String(fs::path(p).filename().string());
+    for (const auto& p : nix.store_paths) e.String(filepath::Base(p).str());
     e.List(nix.vars.size());
     for (const auto& [k, v] : nix.vars) {
         e.String(k);
@@ -644,19 +658,20 @@ std::string NarHasher::Final() {
 }
 
 std::optional<std::pair<std::string, std::uint64_t>> NarHashOfFile(const std::string& file) {
-    std::ifstream in(file, std::ios::binary);
-    if (!in) return std::nullopt;
+    auto [in, err] = os::Open(file);
+    if (err) return std::nullopt;
     NarHasher h;
     std::uint64_t size = 0;
-    std::string buf(std::size_t(1) << 16, '\0');
-    while (in) {
-        in.read(buf.data(), static_cast<std::streamsize>(buf.size()));
-        auto n = static_cast<std::size_t>(in.gcount());
-        if (n == 0) break;
-        h.Write(std::string_view(buf.data(), n));
-        size += n;
+    std::vector<gopp::byte> buf(std::size_t(1) << 16);
+    for (;;) {
+        auto [n, rerr] = in->Read(buf);
+        if (n > 0) {
+            h.Write(std::string_view(reinterpret_cast<const char*>(buf.data()), static_cast<std::size_t>(n)));
+            size += static_cast<std::uint64_t>(n);
+        }
+        if (rerr == gopp::io::EOF_) break;
+        if (rerr) return std::nullopt;
     }
-    if (in.bad()) return std::nullopt;
     return std::pair{h.Final(), size};
 }
 
