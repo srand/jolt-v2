@@ -829,7 +829,7 @@ TEST_F(NeededTest, CACHE001_S12_AStagedFileChangedInPlaceIsFoundTheNextTimeItIsS
     EXPECT_FALSE(fs::exists(cache / "artifacts" / fp.substr(0, 2) / fp));
 }
 
-TEST_F(NeededTest, SANDBOX001_S15_AJobCantChangeADependencyArtifact) {
+TEST_F(NeededTest, SANDBOX001_S16_AJobCantChangeADependencyArtifact) {
     write("build/rules/big.rules", bigRules);
     write("app/jolt.build", "task app {\n  requires = [lib]\n  use rule.tamper\n}\n");
     auto r = run({"app"});
@@ -843,7 +843,7 @@ TEST_F(NeededTest, SANDBOX001_S15_AJobCantChangeADependencyArtifact) {
     EXPECT_EQ(read(cache / "artifacts" / fp.substr(0, 2) / fp / "files" / "lib.a"), "lib\n");
 }
 
-TEST_F(NeededTest, SANDBOX001_S16_ALargeDependencyArtifactIsStagedWithoutAFilePerJob) {
+TEST_F(NeededTest, SANDBOX001_S17_ALargeDependencyArtifactIsStagedWithoutAFilePerJob) {
     std::string outputs;
     std::string make = "i=0; while [ $i -lt 2000 ]; do echo $i > ${out}/f$i.a; i=$((i+1)); done";
     for (int k = 0; k < 2000; ++k) outputs += std::format("{}\"f{}.a\"", k ? ", " : "", k);

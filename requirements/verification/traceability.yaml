@@ -698,11 +698,11 @@ requirements:
       - kind: integration
         ref: tests/sandbox/sandbox_test.cpp#SandboxTest
       - kind: acceptance
-        ref: tests/acceptance/needed_test.cpp#NeededTest.SANDBOX001_S15_AJobCantChangeADependencyArtifact
+        ref: tests/acceptance/needed_test.cpp#NeededTest.SANDBOX001_S16_AJobCantChangeADependencyArtifact
       - kind: security
-        ref: tests/acceptance/needed_test.cpp#NeededTest.SANDBOX001_S15_AJobCantChangeADependencyArtifact
+        ref: tests/acceptance/needed_test.cpp#NeededTest.SANDBOX001_S16_AJobCantChangeADependencyArtifact
       - kind: acceptance
-        ref: tests/acceptance/needed_test.cpp#NeededTest.SANDBOX001_S16_ALargeDependencyArtifactIsStagedWithoutAFilePerJob
+        ref: tests/acceptance/needed_test.cpp#NeededTest.SANDBOX001_S17_ALargeDependencyArtifactIsStagedWithoutAFilePerJob
       - kind: unit
         ref: tests/sandbox/probe_test.cpp#SandboxProbe
       - kind: acceptance
