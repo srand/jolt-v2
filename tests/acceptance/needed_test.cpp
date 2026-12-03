@@ -12,17 +12,20 @@
 #include <gopp/io.hpp>
 #include <gopp/os.hpp>
 #include <gopp/sync.hpp>
+#include <gopp/sys/unix.hpp>
 #include <gopp/syscall.hpp>
 #include <gopp/time.hpp>
 
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cstdlib>
 #include <cstring>
 #include <format>
 #include <regex>
+#include <set>
 #include <sstream>
 
 using namespace jolt::engine;
@@ -735,6 +738,8 @@ TEST_F(NeededTest, ENGINE006_S20_AFailedBuildInWhichNoJobExecutedHasNoTotalTime)
 namespace {
 
 // The bytes this process has read with read system calls (/proc/self/io).
+// Reads through io_uring, which go++'s file calls use where the fiber's
+// processor has other fibers to run, aren't counted: see Reads.
 std::uint64_t bytesRead() {
     std::istringstream in(ReadFile("/proc/self/io"));
     std::string key;
@@ -777,6 +782,52 @@ rule tamper {
 }
 )";
 
+// The reads of the files of a directory, however they are made: inotify's
+// IN_ACCESS events, which read(2) and io_uring's reads both raise (only
+// for the directory's own files: for a file below a subdirectory, the
+// subdirectory needs a watch of its own).
+class Reads {
+public:
+    explicit Reads(const std::string& dir) {
+        auto [fd, err] = gopp::unix::InotifyInit1(gopp::unix::IN_CLOEXEC_ | gopp::unix::IN_NONBLOCK_);
+        if (err) {
+            ADD_FAILURE() << "inotify: " << err.Error().view();
+            return;
+        }
+        fd_ = fd;
+        if (auto [wd, werr] = gopp::unix::InotifyAddWatch(fd_, dir, gopp::unix::IN_ACCESS_); werr) ADD_FAILURE() << dir << ": " << werr.Error().view();
+    }
+    ~Reads() {
+        if (fd_ >= 0) (void)gopp::unix::Close(fd_);
+    }
+    Reads(const Reads&) = delete;
+    Reads& operator=(const Reads&) = delete;
+
+    // The names of the files read since the last call, each once.
+    std::set<std::string> Since() {
+        std::set<std::string> out;
+        std::array<gopp::byte, 4096> buf;
+        for (;;) {
+            auto [n, err] = gopp::unix::Read(fd_, buf);
+            if (err || n <= 0) return out;
+            for (int k = 0; k + gopp::unix::SizeofInotifyEvent <= n;) {
+                gopp::unix::InotifyEvent e;
+                std::memcpy(&e, buf.data() + k, sizeof e);
+                const char* name = reinterpret_cast<const char*>(buf.data() + k + gopp::unix::SizeofInotifyEvent);
+                // A file of the directory; listing the directory (no name)
+                // or one below it (IN_ISDIR_) reads no file.
+                if ((e.Mask & gopp::unix::IN_ACCESS_) && !(e.Mask & gopp::unix::IN_ISDIR_) && e.Len > 0) {
+                    out.insert(std::string(name, strnlen(name, e.Len)));
+                }
+                k += gopp::unix::SizeofInotifyEvent + static_cast<int>(e.Len);
+            }
+        }
+    }
+
+private:
+    int fd_ = -1;
+};
+
 }  // namespace
 
 TEST_F(NeededTest, CACHE001_S11_StagingAnUnchangedArtifactAgainReadsNoneOfItsFiles) {
@@ -785,12 +836,20 @@ TEST_F(NeededTest, CACHE001_S11_StagingAnUnchangedArtifactAgainReadsNoneOfItsFil
     write("app/jolt.build", "task app {\n  requires = [lib]\n  use rule.seen\n}\n");
     auto first = run({"app"});
     ASSERT_EQ(first.exit_code, 0) << errors(first) << printed;
+    const std::string fp = fingerprint(first, "lib:debug=false:name=@linux-amd64-gcc");
+    ASSERT_EQ(fp.size(), 64u);
+    const std::string files = Join(cache, "artifacts", fp.substr(0, 2), fp, "files");
+    ASSERT_TRUE(Exists(Join(files, "big.a")));
     // app's job again, staged with lib's unchanged artifact.
+    Reads reads(files);
+    reads.Since();
     const std::uint64_t before = bytesRead();
     auto r = run({"app"}, /*force=*/true);
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
     EXPECT_NE(printed.find("succeeded " + appLink), std::string::npos) << printed;
     EXPECT_LT(bytesRead() - before, std::uint64_t(4) << 20);
+    const auto read = reads.Since();
+    EXPECT_TRUE(read.empty()) << "read again: " << *read.begin();
 }
 
 TEST_F(NeededTest, CACHE001_S12_AStagedFileChangedInPlaceIsFoundTheNextTimeItIsStaged) {
