@@ -827,7 +827,7 @@ TEST_F(ClusterTest, PKGCONFIG002_ACompileAndLinkWithAPkgConfigSyslib) {
     std::ofstream(machine / "include" / "greet" / "greet.h") << "#pragma once\nint greet_answer(void);\n";
     std::ofstream(machine / "greet.c") << "int greet_answer(void) { return 42; }\n";
     ASSERT_TRUE(jolt::ident::Output({gcc.string(), "-c", "-o", (machine / "greet.o").string(), (machine / "greet.c").string()}));
-    ASSERT_TRUE(jolt::ident::Output({ar->string(), "rcs", (machine / "lib" / "libgreet.a").string(), (machine / "greet.o").string()}));
+    ASSERT_TRUE(jolt::ident::Output({*ar, "rcs", (machine / "lib" / "libgreet.a").string(), (machine / "greet.o").string()}));
     std::ofstream(machine / "lib" / "pkgconfig" / "greet.pc")
         << "prefix=" << machine.string() << "\nlibdir=${prefix}/lib\nincludedir=${prefix}/include\n\nName: greet\nDescription: greet for tests\n"
         << "Version: 1.2.3\nLibs: -L${libdir} -lgreet\nCflags: -I${includedir}/greet\n";
@@ -1080,7 +1080,7 @@ TEST_F(ClusterTest, DIST005_S13_ANixShellWithoutAWorkingNixStoreFailsTheBuildBef
     nixShell = true;
     auto env = jolt::ident::ProcessEnvironment();
     std::erase_if(env, [](const auto& kv) { return kv.first == "PATH"; });
-    env.emplace_back("PATH", jolt::testing::FakeNixPrograms(base / "no-nix-store").string());
+    env.emplace_back("PATH", jolt::testing::FakeNixPrograms(base / "no-nix-store"));
     clientEnv = env;
     startWorker("w1", WorkerSetup{.has_nix = true, .nix_store = nullptr});
     write("build/rules/test.rules", plainRules);

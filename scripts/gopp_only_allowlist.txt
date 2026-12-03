@@ -97,10 +97,6 @@ tests/ident/ident_test.cpp
 tests/ident/index_bench_test.cpp
 tests/ident/index_test.cpp
 tests/ident/nix_test.cpp
-tests/main.cpp
-tests/sandbox/helper.cpp
-tests/sandbox/helper.hpp
-tests/sandbox/netserver.hpp
 tests/sandbox/sandbox_test.cpp
 tests/sec/client_test.cpp
 tests/sec/token_test.cpp

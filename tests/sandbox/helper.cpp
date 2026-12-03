@@ -8,52 +8,66 @@
 #include <gopp/archive/tar.hpp>
 #include <gopp/bytes.hpp>
 #include <gopp/crypto/tls.hpp>
+#include <gopp/errors.hpp>
 #include <gopp/io.hpp>
+#include <gopp/io/fs.hpp>
 #include <gopp/net.hpp>
+#include <gopp/os.hpp>
+#include <gopp/os/exec.hpp>
+#include <gopp/os/signal.hpp>
+#include <gopp/path/filepath.hpp>
 #include <gopp/runtime.hpp>
 #include <gopp/sync.hpp>
+#include <gopp/sys/unix.hpp>
+#include <gopp/syscall.hpp>
+#include <gopp/time.hpp>
 
 #include <algorithm>
 #include <array>
-#include <cerrno>
-#include <chrono>
 #include <cstdlib>
 #include <cstring>
-#include <filesystem>
-#include <fstream>
-#include <iostream>
-#include <mutex>
-#include <sstream>
-#include <thread>
-
-#include <arpa/inet.h>
-#include <fcntl.h>
-#include <netinet/in.h>
-#include <sched.h>
-#include <signal.h>
-#include <sys/socket.h>
-#include <unistd.h>
-
-extern char** environ;
+#include <format>
 
 namespace jolt::testing {
 
-namespace fs = std::filesystem;
+namespace os = gopp::os;
+namespace filepath = gopp::filepath;
 
 namespace {
 
-int fail(const std::string& what) {
-    std::cout.flush();
-    std::cerr << what << ": " << std::strerror(errno) << "\n";
+void out(std::string_view s) { os::Stdout.WriteString(s); }
+void errOut(std::string_view s) { os::Stderr.WriteString(s); }
+
+// Why a call failed: strerror's text for a system error, as the tests
+// expect it ("No such file or directory"), else the error's own.
+std::string why(const gopp::error& err) {
+    if (auto* e = gopp::errors::As<gopp::syscall::Errno>(err)) return std::strerror(e->Code);
+    return std::string(err.Error().view());
+}
+
+int fail(const std::string& what, const gopp::error& err) {
+    errOut(what + ": " + why(err) + "\n");
     return 1;
 }
 
-std::string readAll(const fs::path& p) {
-    std::ifstream f(p, std::ios::binary);
-    std::stringstream ss;
-    ss << f.rdbuf();
-    return ss.str();
+// Copies a file, replacing to, which gets from's permission bits (as
+// std::filesystem::copy_file): io.Copy, which uses copy_file_range(2).
+gopp::error copyFile(std::string_view from, std::string_view to) {
+    auto [src, err] = os::Open(from);
+    if (err) return err;
+    auto [fi, serr] = src->Stat();
+    if (serr) return src->Close(), serr;
+    auto perm = fi->Mode().Perm();
+    auto [dst, derr] = os::OpenFile(to, os::O_WRONLY_ | os::O_CREATE_ | os::O_TRUNC_, perm);
+    if (derr) return src->Close(), derr;
+    auto [n, cerr] = gopp::io::Copy(*dst, *src);
+    src->Close();
+    if (!cerr) cerr = dst->Chmod(perm);
+    auto closeErr = dst->Close();
+    return cerr ? cerr : closeErr;
 }
+
+gopp::time::Duration seconds(const std::string& s) { return gopp::time::Duration(static_cast<gopp::int64>(std::stod(s) * 1e9)); }
 
 // n fibers that each open TLS connections to a server of this process and
 // free them, one after another, until the process ends; the command returns
@@ -64,11 +78,11 @@ std::string readAll(const fs::path& p) {
 int tlsExit(int n) {
     namespace tls = gopp::tls;
     auto [cert, cerr] = tls::X509KeyPair(testcert::localhostCert, testcert::localhostKey);
-    if (cerr) return std::cerr << "tls-exit: " << cerr.Error().str() << "\n", 1;
+    if (cerr) return errOut("tls-exit: " + cerr.Error().str() + "\n"), 1;
     tls::Config server;
     server.Certificates.push_back(cert);
     auto [ln, lerr] = tls::Listen("tcp", "127.0.0.1:0", server);
-    if (lerr) return std::cerr << "tls-exit: " << lerr.Error().str() << "\n", 1;
+    if (lerr) return errOut("tls-exit: " + lerr.Error().str() + "\n"), 1;
     std::string addr(ln->Addr()->String().view());
     gopp::go([ln] {
         for (;;) {
@@ -97,61 +111,63 @@ int tlsExit(int n) {
         });
     }
     for (int i = 0; i < n; ++i) {
-        if (!connected.recv()) return std::cerr << "tls-exit: can't connect\n", 1;
+        if (!connected.recv()) return errOut("tls-exit: can't connect\n"), 1;
     }
-    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    gopp::time::Sleep(20 * gopp::time::Millisecond);
     return 0;
 }
 
-int untar(const fs::path& tarball, const fs::path& dir) {
+int untar(const std::string& tarball, const std::string& dir) {
     using namespace gopp;
-    std::string data = readAll(tarball);
-    auto tr = tar::NewReader(bytes::NewReader(toBytes(data)));
+    auto [data, ferr] = os::ReadFile(tarball);
+    if (ferr) return fail(tarball, ferr);
+    auto tr = tar::NewReader(bytes::NewReader(data));
     for (;;) {
         auto [hdr, err] = tr->Next();
         if (err == io::EOF_) return 0;
         if (err) {
-            std::cerr << tarball.string() << ": " << err.Error().str() << "\n";
+            errOut(tarball + ": " + err.Error().str() + "\n");
             return 1;
         }
-        fs::path to = dir / std::string(hdr.Name);
-        std::error_code ec;
+        std::string to = Join(dir, std::string_view(hdr.Name));
         if (hdr.Typeflag == tar::TypeDir) {
-            fs::create_directories(to, ec);
+            MkdirAll(to);
             continue;
         }
-        fs::create_directories(to.parent_path(), ec);
         auto [contents, rerr] = io::ReadAll(*tr);
         if (rerr) {
-            std::cerr << tarball.string() << ": " << rerr.Error().str() << "\n";
+            errOut(tarball + ": " + rerr.Error().str() + "\n");
             return 1;
         }
-        std::ofstream(to, std::ios::binary) << asStringView(contents);
+        WriteFile(to, asStringView(contents));
     }
+}
+
+// Dials ip:port over TCP; the connection, or why it failed (strerror's
+// text).
+std::pair<gopp::ptr<gopp::net::Conn>, std::string> dialTcp(const std::string& ip, const std::string& port) {
+    auto [c, err] = gopp::net::Dial("tcp", gopp::net::JoinHostPort(ip, port));
+    if (err) return {nullptr, why(err)};
+    return {c, ""};
 }
 
 int run(const std::vector<std::string>& a) {
     auto need = [&](std::size_t n) {
         if (a.size() < n) {
-            std::cerr << "__jolt-test " << (a.empty() ? "" : a[0]) << ": missing arguments\n";
-            std::exit(2);
+            errOut("__jolt-test " + (a.empty() ? std::string() : a[0]) + ": missing arguments\n");
+            os::Exit(2);
         }
     };
     need(1);
     const std::string& cmd = a[0];
     if (cmd == "copy") {
         need(3);
-        std::error_code ec;
-        if (!fs::copy_file(a[1], a[2], fs::copy_options::overwrite_existing, ec)) {
-            std::cerr << a[1] << ": " << ec.message() << "\n";
-            return 1;
-        }
+        if (auto err = copyFile(a[1], a[2])) return fail(a[1], err);
         return 0;
     }
     if (cmd == "exists") {
         need(2);
-        std::error_code ec;
-        std::cout << (fs::exists(a[1], ec) ? "visible" : "missing") << "\n";
+        out(Exists(a[1]) ? "visible\n" : "missing\n");
         return 0;
     }
     if (cmd == "write") {
@@ -159,43 +175,44 @@ int run(const std::vector<std::string>& a) {
         std::size_t k = 1;
         for (; k < a.size() && a[k].starts_with("--"); ++k) {
             if (a[k] == "--append") append = true;
-            else if (a[k] == "--sleep" && k + 1 < a.size()) std::this_thread::sleep_for(std::chrono::duration<double>(std::stod(a[++k])));
+            else if (a[k] == "--sleep" && k + 1 < a.size()) gopp::time::Sleep(seconds(a[++k]));
         }
         if (k + 2 > a.size()) {
-            std::cerr << "__jolt-test write: missing arguments\n";
+            errOut("__jolt-test write: missing arguments\n");
             return 2;
         }
-        int fd = ::open(a[k].c_str(), O_WRONLY | O_CREAT | O_CLOEXEC | (append ? O_APPEND : O_TRUNC), 0644);
-        if (fd < 0) return fail(a[k]);
-        std::string text = a[k + 1] + "\n";
-        bool ok = ::write(fd, text.data(), text.size()) == static_cast<ssize_t>(text.size());
-        ::close(fd);
-        return ok ? 0 : fail(a[k]);
+        auto [f, err] = os::OpenFile(a[k], os::O_WRONLY_ | os::O_CREATE_ | (append ? os::O_APPEND_ : os::O_TRUNC_), 0644);
+        if (err) return fail(a[k], err);
+        auto [n, werr] = f->WriteString(a[k + 1] + "\n");
+        auto cerr = f->Close();
+        if (werr) return fail(a[k], werr);
+        return cerr ? fail(a[k], cerr) : 0;
     }
     if (cmd == "read") {
         need(2);
-        std::ifstream f(a[1], std::ios::binary);
-        if (!f) return fail(a[1]);
-        std::cout << f.rdbuf();
+        auto [data, err] = os::ReadFile(a[1]);
+        if (err) return fail(a[1], err);
+        out(gopp::asStringView(data));
         return 0;
     }
     if (cmd == "exit") {
         need(4);
-        std::cout << a[1] << "\n";
-        std::cout.flush();
-        std::cerr << a[2] << "\n";
+        out(a[1] + "\n");
+        errOut(a[2] + "\n");
         return std::stoi(a[3]);
     }
     if (cmd == "env") {
-        for (char** e = environ; *e; ++e) std::cout << *e << "\n";
-        if (a.size() > 1) std::ofstream(a[1], std::ios::binary) << "";  // an output to declare
+        std::string text;
+        for (const auto& e : os::Environ()) text += std::string(e.view()) + "\n";
+        out(text);
+        if (a.size() > 1) WriteFile(a[1], "");  // an output to declare
         return 0;
     }
     if (cmd == "getenv") {
         // Writes a variable's value to a file, or "unset" (SANDBOX-007).
         need(3);
-        const char* v = std::getenv(a[1].c_str());
-        std::ofstream(a[2], std::ios::binary) << (v ? v : "unset");
+        auto [v, ok] = os::LookupEnv(a[1]);
+        WriteFile(a[2], ok ? std::string(v.view()) : std::string("unset"));
         return 0;
     }
     if (cmd == "open") {
@@ -203,29 +220,23 @@ int run(const std::vector<std::string>& a) {
         // device does (SANDBOX-005, SANDBOX-006), and writes "opened" or
         // "error: <why>" to a file.
         need(3);
-        int fd = ::open(a[1].c_str(), O_RDWR | O_NOCTTY | O_NONBLOCK | O_CLOEXEC);
-        std::string what = fd >= 0 ? std::string("opened") : "error: " + std::string(std::strerror(errno));
-        if (fd >= 0 && a.size() > 3) {
-            std::string text = a[3] + "\n";
-            if (::write(fd, text.data(), text.size()) != static_cast<ssize_t>(text.size())) what = "error: " + std::string(std::strerror(errno));
+        auto [f, err] = os::OpenFile(a[1], os::O_RDWR_ | gopp::syscall::O_NOCTTY_ | gopp::syscall::O_NONBLOCK_, 0);
+        std::string what = err ? "error: " + why(err) : std::string("opened");
+        if (!err && a.size() > 3) {
+            if (auto [n, werr] = f->WriteString(a[3] + "\n"); werr) what = "error: " + why(werr);
         }
-        if (fd >= 0) ::close(fd);
-        std::ofstream(a[2], std::ios::binary) << what << "\n";
+        if (!err) f->Close();
+        WriteFile(a[2], what + "\n");
         return 0;
     }
     if (cmd == "interval") {
         // Sleeps, and writes when it started and ended, in nanoseconds of
         // the machine's monotonic clock: "<start> <end>".
         need(3);
-        auto now = [] {
-            timespec ts;
-            ::clock_gettime(CLOCK_MONOTONIC, &ts);
-            return static_cast<long long>(ts.tv_sec) * 1000000000LL + ts.tv_nsec;
-        };
-        long long start = now();
-        std::this_thread::sleep_for(std::chrono::duration<double>(std::stod(a[2])));
-        long long end = now();
-        std::ofstream(a[1], std::ios::binary) << start << " " << end << "\n";
+        long long start = gopp::runtime::nanotime();
+        gopp::time::Sleep(seconds(a[2]));
+        long long end = gopp::runtime::nanotime();
+        WriteFile(a[1], std::format("{} {}\n", start, end));
         return 0;
     }
     if (cmd == "jobserver") {
@@ -233,113 +244,97 @@ int run(const std::vector<std::string>& a) {
         // and, if it names a jobserver fifo:<path>, takes a slot from it
         // and gives it back, writing "token" then.
         need(2);
-        const char* mf = std::getenv("MAKEFLAGS");
-        std::string flags = mf ? mf : "";
-        std::ofstream out(a[1], std::ios::binary);
-        out << "MAKEFLAGS=" << flags << "\n";
+        std::string flags(os::Getenv("MAKEFLAGS").view());
+        std::string text = "MAKEFLAGS=" + flags + "\n";
         auto at = flags.find("--jobserver-auth=fifo:");
-        if (at == std::string::npos) return 0;
+        if (at == std::string::npos) return WriteFile(a[1], text), 0;
         std::string path = flags.substr(at + std::strlen("--jobserver-auth=fifo:"));
         path = path.substr(0, path.find(' '));
-        int fd = ::open(path.c_str(), O_RDWR | O_NONBLOCK | O_CLOEXEC);
-        if (fd < 0) return fail(path);
-        unsigned char byte;
-        for (int tries = 0;; ++tries) {
-            if (::read(fd, &byte, 1) == 1) break;
-            if (tries > 1000) return fail("no token from " + path);
-            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        WriteFile(a[1], text);
+        auto [f, err] = os::OpenFile(path, os::O_RDWR_ | gopp::syscall::O_NONBLOCK_, 0);
+        if (err) return fail(path, err);
+        // The FIFO is on the poller: the read parks until a token comes,
+        // for at most 10 s.
+        f->SetReadDeadline(gopp::time::Now().Add(10 * gopp::time::Second));
+        std::array<gopp::byte, 1> byte{};
+        if (auto [n, rerr] = f->Read(byte); n != 1) {
+            f->Close();
+            return fail("no token from " + path, rerr);
         }
-        bool ok = ::write(fd, &byte, 1) == 1;
-        ::close(fd);
-        out << "token\n";
-        return ok ? 0 : fail(path);
+        auto [n, werr] = f->Write(byte);
+        f->Close();
+        AppendFile(a[1], "token\n");
+        return werr ? fail(path, werr) : 0;
     }
     if (cmd == "ids") {
-        std::cout << ::getuid() << "\n" << ::getgid() << "\n";
+        out(std::format("{}\n{}\n", os::Getuid(), os::Getgid()));
         return 0;
     }
     if (cmd == "procs") {
         int n = 0;
-        for (const auto& e : fs::directory_iterator("/proc")) {
-            std::string name = e.path().filename().string();
+        for (const auto& name : ReadDirNames("/proc")) {
             if (!name.empty() && std::all_of(name.begin(), name.end(), [](char c) { return c >= '0' && c <= '9'; })) ++n;
         }
-        std::cout << n << "\n";
+        out(std::format("{}\n", n));
         return 0;
     }
     if (cmd == "nproc") {
-        cpu_set_t set;
-        CPU_ZERO(&set);
-        if (::sched_getaffinity(0, sizeof set, &set) != 0) return fail("sched_getaffinity");
-        std::cout << CPU_COUNT(&set) << "\n";
+        gopp::unix::CPUSet set;
+        if (auto err = gopp::unix::SchedGetaffinity(0, &set)) return fail("sched_getaffinity", err);
+        out(std::format("{}\n", set.Count()));
         return 0;
     }
     if (cmd == "devices") {
         // As a shell's > opens them: with O_CREAT (SANDBOX-002).
         for (const char* dev : {"/dev/null", "/dev/zero"}) {
-            int fd = ::open(dev, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
-            if (fd < 0) return fail(dev);
-            bool ok = ::write(fd, "x\n", 2) == 2;
-            ::close(fd);
-            if (!ok) return fail(dev);
+            auto [f, err] = os::OpenFile(dev, os::O_WRONLY_ | os::O_CREATE_ | os::O_TRUNC_, 0644);
+            if (err) return fail(dev, err);
+            auto [n, werr] = f->WriteString("x\n");
+            f->Close();
+            if (werr) return fail(dev, werr);
         }
-        int fd = ::open("/dev/urandom", O_RDONLY | O_CLOEXEC);
-        if (fd < 0) return fail("/dev/urandom");
-        char buf[16];
-        ssize_t n = ::read(fd, buf, sizeof buf);
-        ::close(fd);
-        std::cout << n << "\n";
+        auto [f, err] = os::Open("/dev/urandom");
+        if (err) return fail("/dev/urandom", err);
+        std::array<gopp::byte, 16> buf{};
+        auto [n, rerr] = f->Read(buf);
+        f->Close();
+        out(std::format("{}\n", rerr ? -1 : n));
         return n == 16 ? 0 : 1;
     }
     if (cmd == "connect") {
         need(3);
-        int s = ::socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
-        if (s < 0) return fail("socket");
-        sockaddr_in addr{};
-        addr.sin_family = AF_INET;
-        addr.sin_port = htons(static_cast<std::uint16_t>(std::stoi(a[2])));
-        ::inet_pton(AF_INET, a[1].c_str(), &addr.sin_addr);
-        int r = ::connect(s, reinterpret_cast<sockaddr*>(&addr), sizeof addr);
-        int e = errno;
-        ::close(s);
-        if (r == 0) {
-            std::cout << "connected\n";
+        auto [c, e] = dialTcp(a[1], a[2]);
+        if (c) {
+            c->Close();
+            out("connected\n");
             return 0;
         }
-        std::cout << std::strerror(e) << "\n";
+        out(e + "\n");
         return 1;
     }
     if (cmd == "fetch" || cmd == "probe") {
         need(4);
         // What the server sends, or why connecting failed (SANDBOX-004).
         std::string got;
-        int s = ::socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
-        if (s < 0) return fail("socket");
-        sockaddr_in addr{};
-        addr.sin_family = AF_INET;
-        addr.sin_port = htons(static_cast<std::uint16_t>(std::stoi(a[2])));
-        ::inet_pton(AF_INET, a[1].c_str(), &addr.sin_addr);
-        bool ok = ::connect(s, reinterpret_cast<sockaddr*>(&addr), sizeof addr) == 0;
-        int e = errno;
-        if (ok) {
-            char buf[256];
-            for (ssize_t n; (n = ::read(s, buf, sizeof buf)) > 0;) got.append(buf, static_cast<std::size_t>(n));
+        auto [c, e] = dialTcp(a[1], a[2]);
+        if (c) {
+            auto [data, rerr] = gopp::io::ReadAll(*c);
+            got = gopp::asStringView(data);
+            c->Close();
         } else {
-            got = std::string("error: ") + std::strerror(e) + "\n";
+            got = "error: " + e + "\n";
         }
-        ::close(s);
-        std::ofstream(a[3], std::ios::binary) << got;
-        if (!ok && cmd == "fetch") {
-            std::cout << "can't connect to " << a[1] << ":" << a[2] << ": " << std::strerror(e) << "\n";
+        WriteFile(a[3], got);
+        if (!c && cmd == "fetch") {
+            out("can't connect to " + a[1] + ":" + a[2] + ": " + e + "\n");
             return 1;
         }
         return 0;
     }
     if (cmd == "link") {
         need(2);
-        std::error_code ec;
-        if (fs::is_symlink(a[1], ec)) std::cout << "link\n";
-        std::cout << fs::canonical(a[1], ec).string() << "\n" << readAll(a[1]);
+        if (IsSymlink(a[1])) out("link\n");
+        out(Canonical(a[1]) + "\n" + ReadFile(a[1]));
         return 0;
     }
     if (cmd == "tree") {
@@ -348,18 +343,14 @@ int run(const std::vector<std::string>& a) {
         need(2);
         for (std::size_t k = 2; k < a.size(); ++k) {
             const std::string& e = a[k];
-            std::error_code ec;
             if (auto arrow = e.find("->"); arrow != std::string::npos) {
-                fs::path to = fs::path(a[1]) / e.substr(0, arrow);
-                fs::create_directories(to.parent_path(), ec);
-                fs::create_symlink(e.substr(arrow + 2), to, ec);
-                if (ec) return fail(to.string());
+                std::string to = Join(a[1], e.substr(0, arrow));
+                MkdirAll(Dir(to));
+                if (auto err = os::Symlink(e.substr(arrow + 2), to)) return fail(to, err);
             } else if (auto eq = e.find('='); eq != std::string::npos) {
-                fs::path to = fs::path(a[1]) / e.substr(0, eq);
-                fs::create_directories(to.parent_path(), ec);
-                std::ofstream(to, std::ios::binary) << e.substr(eq + 1);
+                WriteFile(Join(a[1], e.substr(0, eq)), e.substr(eq + 1));
             } else {
-                fs::create_directories(fs::path(a[1]) / e, ec);
+                MkdirAll(Join(a[1], e));
             }
         }
         return 0;
@@ -368,11 +359,9 @@ int run(const std::vector<std::string>& a) {
         // readlink <out> <path> [<rel>]: writes "link -> <target>: <content>"
         // or "file: <content>" of path (or path/rel) to out.
         need(3);
-        std::error_code ec;
-        fs::path p = a.size() > 3 ? fs::path(a[2]) / a[3] : fs::path(a[2]);
-        std::ofstream o(a[1], std::ios::binary);
-        if (fs::is_symlink(p, ec)) o << "link -> " << fs::read_symlink(p, ec).string() << ": " << readAll(p) << "\n";
-        else o << "file: " << readAll(p) << "\n";
+        std::string p = a.size() > 3 ? Join(a[2], a[3]) : a[2];
+        if (IsSymlink(p)) WriteFile(a[1], "link -> " + Readlink(p) + ": " + ReadFile(p) + "\n");
+        else WriteFile(a[1], "file: " + ReadFile(p) + "\n");
         return 0;
     }
     if (cmd == "lsdirs") {
@@ -381,64 +370,61 @@ int run(const std::vector<std::string>& a) {
         // "path/ (empty)" for an empty one (CACHE-005).
         need(2);
         std::vector<std::string> lines;
-        auto dirLine = [](const fs::path& p, std::string line) {
-            std::error_code ec;
-            if (fs::symlink_status(p, ec).type() == fs::file_type::directory) line += fs::is_empty(p, ec) ? "/ (empty)" : "/";
+        auto dirLine = [](const std::string& p, std::string line) {
+            if (LstatIsDir(p)) line += IsEmptyDir(p) ? "/ (empty)" : "/";
             return line;
         };
         for (std::size_t k = 2; k < a.size(); ++k) {
-            fs::path top = fs::path(a[k]).lexically_normal();
-            if (top.filename().empty()) top = top.parent_path();
-            const std::string name = top.filename().generic_string();
+            std::string top(filepath::Clean(a[k]).view());
+            const std::string name = Base(top);
             lines.push_back(dirLine(top, name));
-            std::error_code ec;
-            for (auto it = fs::recursive_directory_iterator(top, ec); !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
-                lines.push_back(dirLine(it->path(), name + "/" + it->path().lexically_relative(top).generic_string()));
-            }
+            for (const auto& rel : WalkTree(top)) lines.push_back(dirLine(Join(top, rel), name + "/" + rel));
         }
         std::sort(lines.begin(), lines.end());
-        std::ofstream o(a[1], std::ios::binary);
-        for (const auto& l : lines) o << l << "\n";
+        std::string text;
+        for (const auto& l : lines) text += l + "\n";
+        WriteFile(a[1], text);
         return 0;
     }
     if (cmd == "sleep") {
         need(2);
-        std::this_thread::sleep_for(std::chrono::duration<double>(std::stod(a[1])));
+        gopp::time::Sleep(seconds(a[1]));
         return 0;
     }
     if (cmd == "print-sleep") {
         need(3);
-        std::cout << a[1] << std::endl;
-        std::this_thread::sleep_for(std::chrono::duration<double>(std::stod(a[2])));
+        out(a[1] + "\n");
+        gopp::time::Sleep(seconds(a[2]));
         return 0;
     }
     if (cmd == "ignore-term" || cmd == "on-term") {
         need(2);
         if (cmd == "ignore-term") {
-            ::signal(SIGTERM, SIG_IGN);
+            os::signal::Ignore(gopp::syscall::SIGTERM_);
         } else {
-            ::signal(SIGTERM, [](int) {
-                const char msg[] = "terminating\n";
-                if (::write(1, msg, sizeof msg - 1) < 0) {}
-                ::_exit(0);
+            auto c = gopp::make_chan<os::Signal>(1);
+            os::signal::Notify(c, gopp::syscall::SIGTERM_);
+            gopp::go([c] {
+                c.recv();
+                out("terminating\n");
+                os::Exit(0);
             });
         }
-        std::cout << "started" << std::endl;
-        // Sleeps in steps, so that a signal handler runs promptly.
-        auto until = std::chrono::steady_clock::now() + std::chrono::duration<double>(std::stod(a[1]));
-        while (std::chrono::steady_clock::now() < until) ::usleep(10000);
+        out("started\n");
+        gopp::time::Sleep(seconds(a[1]));
         return 0;
     }
     if (cmd == "spawn-sleep") {
+        // Leaves "sleep <seconds>" running, with this process's stdout and
+        // stderr, and returns.
         need(2);
-        pid_t pid = ::fork();
-        if (pid < 0) return fail("fork");
-        if (pid == 0) {
-            std::string self = fs::read_symlink("/proc/self/exe").string();
-            ::execl(self.c_str(), self.c_str(), helperArg, "sleep", a[1].c_str(), static_cast<char*>(nullptr));
-            ::_exit(127);
-        }
-        std::cout << "started\n";
+        auto [self, lerr] = os::Readlink("/proc/self/exe");
+        if (lerr) return fail("/proc/self/exe", lerr);
+        auto c = os::exec::Command(self, helperArg, "sleep", a[1]);
+        c->Stdout = gopp::ptr<os::File>(&os::Stdout);
+        c->Stderr = gopp::ptr<os::File>(&os::Stderr);
+        if (auto err = c->Start()) return fail("fork", err);
+        out("started\n");
         return 0;
     }
     if (cmd == "untar") {
@@ -449,7 +435,7 @@ int run(const std::vector<std::string>& a) {
         need(2);
         return tlsExit(std::stoi(a[1]));
     }
-    std::cerr << "__jolt-test: unknown command " << cmd << "\n";
+    errOut("__jolt-test: unknown command " + cmd + "\n");
     return 2;
 }
 
@@ -459,12 +445,11 @@ namespace {
 
 // The lines of a fake shell file, with those of the files it imports in
 // place of their import lines.
-std::vector<std::string> fakeShellLines(const fs::path& file, int depth = 0) {
+std::vector<std::string> fakeShellLines(const std::string& file, int depth = 0) {
     std::vector<std::string> out;
-    std::ifstream in(file);
-    for (std::string line; std::getline(in, line);) {
+    for (const auto& line : ReadLines(file)) {
         if (line.starts_with("import ") && depth < 8) {
-            auto more = fakeShellLines(file.parent_path() / line.substr(7), depth + 1);
+            auto more = fakeShellLines(Join(Dir(file), line.substr(7)), depth + 1);
             out.insert(out.end(), more.begin(), more.end());
         } else {
             out.push_back(line);
@@ -473,12 +458,12 @@ std::vector<std::string> fakeShellLines(const fs::path& file, int depth = 0) {
     return out;
 }
 
-void logFakeCall(const fs::path& file, const std::string& program) { std::ofstream(file.string() + ".calls", std::ios::app) << program << "\n"; }
+void logFakeCall(const std::string& file, const std::string& program) { AppendFile(file + ".calls", program + "\n"); }
 
 std::vector<std::pair<std::string, std::string>> ownEnvironment() {
     std::vector<std::pair<std::string, std::string>> env;
-    for (char** e = environ; e && *e; ++e) {
-        std::string kv = *e;
+    for (const auto& e : os::Environ()) {
+        std::string kv(e.view());
         auto eq = kv.find('=');
         if (eq != std::string::npos) env.emplace_back(kv.substr(0, eq), kv.substr(eq + 1));
     }
@@ -487,14 +472,19 @@ std::vector<std::pair<std::string, std::string>> ownEnvironment() {
 }
 
 // PATH without the directory the fake programs are in.
-std::string withoutDir(const std::string& path, const fs::path& dir) {
+std::string withoutDir(const std::string& path, const std::string& dir) {
+    auto [dirInfo, derr] = os::Stat(dir);
     std::string out;
     for (std::size_t a = 0; a <= path.size();) {
         std::size_t c = path.find(':', a);
         if (c == std::string::npos) c = path.size();
         std::string part = path.substr(a, c - a);
-        std::error_code ec;
-        if (!part.empty() && !fs::equivalent(part, dir, ec)) out += (out.empty() ? "" : ":") + part;
+        bool same = false;
+        if (!part.empty() && !derr) {
+            auto [fi, err] = os::Stat(part);
+            same = !err && os::SameFile(fi, dirInfo);
+        }
+        if (!part.empty() && !same) out += (out.empty() ? "" : ":") + part;
         a = c + 1;
     }
     return out;
@@ -503,19 +493,19 @@ std::string withoutDir(const std::string& path, const fs::path& dir) {
 // nix-instantiate <file>, faked (helper.hpp).
 int fakeNixInstantiate(int argc, char** argv) {
     if (argc != 2) {
-        std::cerr << "fake nix-instantiate: expected one file\n";
+        errOut("fake nix-instantiate: expected one file\n");
         return 2;
     }
-    fs::path file = argv[1];
+    std::string file = argv[1];
     logFakeCall(file, "nix-instantiate");
-    if (!fs::is_regular_file(file)) {
-        std::cerr << "error: getting status of '" << file.string() << "': No such file or directory\n";
+    if (!IsRegular(file)) {
+        errOut("error: getting status of '" + file + "': No such file or directory\n");
         return 1;
     }
     std::string text;
     for (const auto& line : fakeShellLines(file)) {
         if (line.starts_with("fail-instantiate ")) {
-            std::cerr << "error: " << line.substr(17) << "\nsecond line\n";
+            errOut("error: " + line.substr(17) + "\nsecond line\n");
             return 1;
         }
         if (line == "inherit") {
@@ -525,8 +515,8 @@ int fakeNixInstantiate(int argc, char** argv) {
         }
         text += line + "\n";
     }
-    std::cerr << "warning: you did not specify '--add-root'; the result might be removed by the garbage collector\n";
-    std::cout << "/nix/store/" << ident::Hex(ident::HashBytes(text)).substr(0, 32) << "-fake-shell.drv\n";
+    errOut("warning: you did not specify '--add-root'; the result might be removed by the garbage collector\n");
+    out("/nix/store/" + ident::Hex(ident::HashBytes(text)).substr(0, 32) + "-fake-shell.drv\n");
     return 0;
 }
 
@@ -534,10 +524,10 @@ int fakeNixInstantiate(int argc, char** argv) {
 int fakeNixShell(int argc, char** argv) {
     std::vector<std::string> a(argv + 1, argv + argc);
     if (a.size() != 4 || a[0] != "--pure" || a[2] != "--run" || a[3] != "env -0") {
-        std::cerr << "fake nix-shell: expected --pure <file> --run 'env -0'\n";
+        errOut("fake nix-shell: expected --pure <file> --run 'env -0'\n");
         return 2;
     }
-    fs::path file = a[1];
+    std::string file = a[1];
     logFakeCall(file, "nix-shell");
     std::vector<std::pair<std::string, std::string>> vars;
     // What nix-shell --pure keeps from the environment it is started from.
@@ -551,13 +541,14 @@ int fakeNixShell(int argc, char** argv) {
     std::string before;
     for (const auto& line : fakeShellLines(file)) {
         if (line.starts_with("fail ")) {
-            std::cerr << "error: " << line.substr(5) << "\nsecond line\n";
+            errOut("error: " + line.substr(5) + "\nsecond line\n");
             return 1;
         }
         if (line.starts_with("echo ")) {
             before += line.substr(5) + "\n";  // a shellHook's output
         } else if (line == "inherit") {
-            fs::path self = fs::absolute(argv[0]).parent_path();
+            auto [abs, aerr] = filepath::Abs(argv[0]);
+            std::string self = Dir(abs);
             for (auto [k, v] : ownEnvironment()) {
                 if (k == "PATH") v = withoutDir(v, self);
                 vars.emplace_back(k, v);
@@ -566,8 +557,9 @@ int fakeNixShell(int argc, char** argv) {
             vars.emplace_back(line.substr(0, eq), line.substr(eq + 1));
         }
     }
-    std::cout << before;
-    for (const auto& [k, v] : vars) std::cout << k << "=" << v << '\0';
+    std::string text = before;
+    for (const auto& [k, v] : vars) text += k + "=" + v + '\0';
+    out(text);
     return 0;
 }
 
@@ -575,110 +567,245 @@ int fakeNixShell(int argc, char** argv) {
 
 std::optional<int> HelperMain(int argc, char** argv) {
     // As "nix-store": one that fails, for DIST-005's error (S13).
-    if (argc >= 1 && fs::path(argv[0]).filename() == "nix-store") {
-        std::cerr << "error: fake nix-store failure\nsecond line\n";
+    if (argc >= 1 && Base(argv[0]) == "nix-store") {
+        errOut("error: fake nix-store failure\nsecond line\n");
         return 3;
     }
-    if (argc >= 1 && fs::path(argv[0]).filename() == "nix-instantiate") return fakeNixInstantiate(argc, argv);
-    if (argc >= 1 && fs::path(argv[0]).filename() == "nix-shell") return fakeNixShell(argc, argv);
+    if (argc >= 1 && Base(argv[0]) == "nix-instantiate") return fakeNixInstantiate(argc, argv);
+    if (argc >= 1 && Base(argv[0]) == "nix-shell") return fakeNixShell(argc, argv);
     if (argc < 2 || std::strcmp(argv[1], helperArg) != 0) return std::nullopt;
     std::vector<std::string> a(argv + 2, argv + argc);
-    int code = run(a);
-    std::cout.flush();
-    return code;
+    return run(a);
 }
 
 bool NixStoreReadOnly() {
-    std::error_code ec;
-    return ::access("/nix/var/nix/db", R_OK) == 0 && ::access("/nix/var/nix/db", W_OK) != 0 &&
-           !fs::exists("/nix/var/nix/daemon-socket/socket", ec);
+    using gopp::unix::Access;
+    return !Access("/nix/var/nix/db", gopp::unix::R_OK_) && Access("/nix/var/nix/db", gopp::unix::W_OK_) &&
+           !Exists("/nix/var/nix/daemon-socket/socket");
 }
 
-std::optional<fs::path> OnPath(const std::string& name) {
-    const char* path = std::getenv("PATH");
-    std::string p = path ? path : "";
+std::optional<std::string> OnPath(const std::string& name) {
+    std::string p(os::Getenv("PATH").view());
     for (std::size_t a = 0; a <= p.size();) {
         std::size_t c = p.find(':', a);
         if (c == std::string::npos) c = p.size();
         if (c > a) {
-            fs::path cand = fs::path(p.substr(a, c - a)) / name;
-            std::error_code ec;
-            if (fs::is_regular_file(cand, ec)) return cand;
+            // As std::filesystem::path's /: not cleaned.
+            std::string dir = p.substr(a, c - a);
+            std::string cand = dir + (dir.ends_with('/') ? "" : "/") + name;
+            if (IsRegular(cand)) return cand;
         }
         a = c + 1;
     }
     return std::nullopt;
 }
 
-fs::path HelperProgram() { return fs::canonical("/proc/self/exe"); }
+std::string HelperProgram() { return Canonical("/proc/self/exe"); }
 
 std::vector<std::string> Helper(std::vector<std::string> command) {
-    command.insert(command.begin(), {HelperProgram().string(), helperArg});
+    command.insert(command.begin(), {HelperProgram(), helperArg});
     return command;
 }
 
 std::vector<sandbox::Mount> HelperMounts() {
     std::vector<sandbox::Mount> out = {{HelperProgram(), false}};
     for (const auto& lib : ident::SharedLibraries(HelperProgram())) out.push_back({lib, false});
-    std::error_code ec;
-    if (fs::exists("/etc/ld.so.cache", ec)) out.push_back({"/etc/ld.so.cache", false});
+    if (Exists("/etc/ld.so.cache")) out.push_back({"/etc/ld.so.cache", false});
     return out;
 }
 
-fs::path HelperOnPath() {
-    static std::once_flag once;
-    static fs::path dir;
-    std::call_once(once, [] {
-        const char* home = std::getenv("HOME");
-        dir = fs::path(home ? home : ".") / ".cache/jolt-tests" / ("bin-" + std::to_string(::getpid()));
-        std::error_code ec;
-        fs::remove_all(dir, ec);
-        fs::create_directories(dir, ec);
-        fs::create_symlink(HelperProgram(), dir / "jolttest", ec);
-        const char* path = std::getenv("PATH");
-        std::string p = dir.string() + (path && *path ? std::string(":") + path : std::string());
-        ::setenv("PATH", p.c_str(), 1);
-        std::atexit([] {
-            std::error_code e;
-            fs::remove_all(dir, e);
-        });
+namespace {
+// HelperOnPath's directory, made once, under a sync::Once: making it parks
+// (ADR-0021), which a function-local static's initializer must not.
+gopp::sync::Once helperOnPathOnce;
+std::string helperOnPathDir;
+}  // namespace
+
+std::string HelperOnPath() {
+    helperOnPathOnce.Do([] {
+        std::string home(os::Getenv("HOME").view());
+        helperOnPathDir = Join(home.empty() ? std::string(".") : home, ".cache/jolt-tests", "bin-" + std::to_string(os::Getpid()));
+        RemoveAll(helperOnPathDir);
+        MkdirAll(helperOnPathDir);
+        Symlink(HelperProgram(), Join(helperOnPathDir, "jolttest"));
+        std::string path(os::Getenv("PATH").view());
+        os::Setenv("PATH", helperOnPathDir + (path.empty() ? std::string() : ":" + path));
+        std::atexit([] { RemoveAll(helperOnPathDir); });
     });
-    return dir;
+    return helperOnPathDir;
 }
 
-fs::path FakeNixPrograms(const fs::path& dir) {
-    std::error_code ec;
-    fs::create_directories(dir, ec);
+std::string FakeNixPrograms(const std::string& dir) {
+    MkdirAll(dir);
     for (const char* p : {"nix-instantiate", "nix-shell"}) {
-        fs::remove(dir / p, ec);
-        fs::create_symlink(HelperProgram(), dir / p, ec);
+        Remove(Join(dir, p));
+        Symlink(HelperProgram(), Join(dir, p));
     }
     return dir;
 }
 
-std::vector<std::pair<std::string, std::string>> EnvironmentWithPath(const fs::path& dir) {
+std::vector<std::pair<std::string, std::string>> EnvironmentWithPath(const std::string& dir) {
     std::vector<std::pair<std::string, std::string>> env;
     bool found = false;
-    for (char** e = environ; e && *e; ++e) {
-        std::string kv = *e;
+    for (const auto& e : os::Environ()) {
+        std::string kv(e.view());
         auto eq = kv.find('=');
         if (eq == std::string::npos) continue;
         std::string k = kv.substr(0, eq), v = kv.substr(eq + 1);
         if (k == "PATH") {
-            v = dir.string() + (v.empty() ? "" : ":" + v);
+            v = dir + (v.empty() ? "" : ":" + v);
             found = true;
         }
         env.emplace_back(k, v);
     }
-    if (!found) env.emplace_back("PATH", dir.string());
+    if (!found) env.emplace_back("PATH", dir);
     return env;
 }
 
-std::vector<std::string> FakeNixCalls(const fs::path& file) {
+std::vector<std::string> FakeNixCalls(const std::string& file) { return ReadLines(file + ".calls"); }
+
+// Files and paths (helper.hpp).
+
+std::string Dir(std::string_view path) { return std::string(filepath::Dir(path).view()); }
+std::string Base(std::string_view path) { return std::string(filepath::Base(path).view()); }
+
+std::string TempDir() { return std::string(os::TempDir().view()); }
+
+bool MkdirAll(std::string_view path) { return !os::MkdirAll(path, 0777); }
+
+void RemoveAll(std::string_view path) { os::RemoveAll(path); }
+
+bool Remove(std::string_view path) { return !os::Remove(path); }
+
+std::string ReadFile(std::string_view path) {
+    auto [data, err] = os::ReadFile(path);
+    return err ? std::string() : std::string(gopp::asStringView(data));
+}
+
+bool WriteFile(std::string_view path, std::string_view text, unsigned perm) {
+    MkdirAll(Dir(path));
+    return !os::WriteFile(path, text, perm);
+}
+
+bool AppendFile(std::string_view path, std::string_view text) {
+    MkdirAll(Dir(path));
+    auto [f, err] = os::OpenFile(path, os::O_WRONLY_ | os::O_CREATE_ | os::O_APPEND_, 0666);
+    if (err) return false;
+    auto [n, werr] = f->WriteString(text);
+    auto cerr = f->Close();
+    return !werr && !cerr;
+}
+
+std::vector<std::string> ReadLines(std::string_view path) {
+    std::vector<std::string> lines;
+    std::string text = ReadFile(path);
+    for (std::size_t a = 0; a < text.size();) {
+        std::size_t nl = text.find('\n', a);
+        if (nl == std::string::npos) nl = text.size();
+        lines.push_back(text.substr(a, nl - a));
+        a = nl + 1;
+    }
+    return lines;
+}
+
+bool Exists(std::string_view path) { return !os::Stat(path).second; }
+
+bool IsDir(std::string_view path) {
+    auto [fi, err] = os::Stat(path);
+    return !err && fi->IsDir();
+}
+
+bool IsRegular(std::string_view path) {
+    auto [fi, err] = os::Stat(path);
+    return !err && fi->Mode().IsRegular();
+}
+
+bool IsSymlink(std::string_view path) {
+    auto [fi, err] = os::Lstat(path);
+    return !err && (fi->Mode() & gopp::fs::ModeSymlink);
+}
+
+bool LstatExists(std::string_view path) { return !os::Lstat(path).second; }
+
+bool LstatIsDir(std::string_view path) {
+    auto [fi, err] = os::Lstat(path);
+    return !err && fi->IsDir();
+}
+
+bool LstatIsRegular(std::string_view path) {
+    auto [fi, err] = os::Lstat(path);
+    return !err && fi->Mode().IsRegular();
+}
+
+std::string Readlink(std::string_view path) {
+    auto [target, err] = os::Readlink(path);
+    return err ? std::string() : std::string(target.view());
+}
+
+bool Symlink(std::string_view target, std::string_view link) { return !os::Symlink(target, link); }
+
+std::string Canonical(std::string_view path) {
+    auto [abs, err] = filepath::Abs(path);
+    if (err) return {};
+    auto [real, rerr] = filepath::EvalSymlinks(abs);
+    return rerr ? std::string() : std::string(real.view());
+}
+
+unsigned Perm(std::string_view path) {
+    auto [fi, err] = os::Stat(path);
+    return err ? 0u : static_cast<unsigned>(static_cast<gopp::uint32>(fi->Mode().Perm()));
+}
+
+bool Chmod(std::string_view path, unsigned perm) { return !os::Chmod(path, perm); }
+
+long long ModTime(std::string_view path) {
+    auto [fi, err] = os::Stat(path);
+    return err ? 0 : fi->ModTime().UnixNano();
+}
+
+bool SetModTime(std::string_view path, long long ns) {
+    return !os::Chtimes(path, gopp::time::Time{}, gopp::time::Unix(ns / 1000000000, ns % 1000000000));
+}
+
+bool CopyFile(std::string_view from, std::string_view to) { return !copyFile(from, to); }
+
+std::vector<std::string> ReadDirNames(std::string_view dir) {
+    std::vector<std::string> names;
+    auto [entries, err] = os::ReadDir(dir);
+    for (const auto& e : entries) names.emplace_back(e->Name().view());
+    return names;
+}
+
+std::vector<std::string> WalkTree(std::string_view dir) {
     std::vector<std::string> out;
-    std::ifstream in(file.string() + ".calls");
-    for (std::string line; std::getline(in, line);) out.push_back(line);
+    std::string top(dir);
+    filepath::WalkDir(top, [&](std::string_view path, const gopp::ptr<gopp::fs::DirEntry>&, gopp::error err) -> gopp::error {
+        if (err) return err;
+        if (path == top) return nullptr;
+        auto [rel, rerr] = filepath::Rel(top, path);
+        if (!rerr) out.emplace_back(rel.view());
+        return nullptr;
+    });
     return out;
+}
+
+void MakeTreeWritable(std::string_view dir) {
+    std::string top(dir);
+    filepath::WalkDir(top, [&](std::string_view path, const gopp::ptr<gopp::fs::DirEntry>& d, gopp::error err) -> gopp::error {
+        // A directory is made searchable before WalkDir reads it.
+        if (err || path == top || (d->Type() & gopp::fs::ModeSymlink)) return nullptr;
+        auto [fi, ierr] = d->Info();
+        if (!ierr) os::Chmod(path, fi->Mode().Perm() | 0700);
+        return nullptr;
+    });
+}
+
+bool IsEmptyDir(std::string_view dir) {
+    auto [f, err] = os::Open(dir);
+    if (err) return false;
+    auto [entries, rerr] = f->ReadDir(1);
+    f->Close();
+    return entries.empty();
 }
 
 }  // namespace jolt::testing

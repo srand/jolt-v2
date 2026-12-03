@@ -66,9 +66,12 @@
 
 #include "sandbox/sandbox.hpp"
 
-#include <filesystem>
+#include <gopp/path/filepath.hpp>
+
 #include <optional>
 #include <string>
+#include <string_view>
+#include <utility>
 #include <vector>
 
 namespace jolt::testing {
@@ -80,7 +83,7 @@ inline constexpr const char* helperArg = "__jolt-test";
 std::optional<int> HelperMain(int argc, char** argv);
 
 // The test program, as the file it is.
-std::filesystem::path HelperProgram();
+std::string HelperProgram();
 
 // A command line that runs the helper command.
 std::vector<std::string> Helper(std::vector<std::string> command);
@@ -90,7 +93,7 @@ std::vector<std::string> Helper(std::vector<std::string> command);
 std::vector<sandbox::Mount> HelperMounts();
 
 // A program on this process's PATH, as found there.
-std::optional<std::filesystem::path> OnPath(const std::string& name);
+std::optional<std::string> OnPath(const std::string& name);
 
 // Whether the machine's Nix store can only be read: the Nix daemon can't
 // be reached and the store's database isn't writable, as in a sandboxed
@@ -101,17 +104,102 @@ bool NixStoreReadOnly();
 
 // Puts the test program on PATH as "jolttest", for recipes that declare
 // host jolttest (DSL-015), and returns the directory it is in.
-std::filesystem::path HelperOnPath();
+std::string HelperOnPath();
 
 // Creates dir with the test program in it as nix-instantiate and nix-shell
 // (see above), and returns it.
-std::filesystem::path FakeNixPrograms(const std::filesystem::path& dir);
+std::string FakeNixPrograms(const std::string& dir);
 
 // This process's environment with dir first on its PATH: the environment
 // of a client that finds the fake Nix programs there (DIST-005).
-std::vector<std::pair<std::string, std::string>> EnvironmentWithPath(const std::filesystem::path& dir);
+std::vector<std::pair<std::string, std::string>> EnvironmentWithPath(const std::string& dir);
 
 // The programs <file>.calls names, in order, one per call (see above).
-std::vector<std::string> FakeNixCalls(const std::filesystem::path& file);
+std::vector<std::string> FakeNixCalls(const std::string& file);
+
+// Files and paths for the tests, through go++'s os and path/filepath
+// (ADR-0021). Paths are std::string. Like the std::filesystem calls with an
+// error_code they replace, they ignore the errors a test doesn't check:
+// what the test then asserts about the files catches them.
+
+// filepath.Join as a std::string. It cleans the result, as filepath.Join
+// does: "a/b/../c" is "a/c", and a trailing "/" is dropped.
+template <typename... S>
+std::string Join(const S&... elem) {
+    return std::string(gopp::filepath::Join(std::string_view(elem)...));
+}
+// filepath.Dir (the path without its last element, cleaned) and
+// filepath.Base (the last element), as std::string.
+std::string Dir(std::string_view path);
+std::string Base(std::string_view path);
+
+// os.TempDir: the directory for temporary files ($TMPDIR or /tmp).
+std::string TempDir();
+// os.MkdirAll with mode 0777 (before the umask), as create_directories.
+bool MkdirAll(std::string_view path);
+// os.RemoveAll.
+void RemoveAll(std::string_view path);
+// os.Remove: a file, link or empty directory.
+bool Remove(std::string_view path);
+
+// A file's contents; "" if it can't be read.
+std::string ReadFile(std::string_view path);
+// Writes text to a file, replacing it, after creating its directory; a new
+// file gets perm before the umask (0666, as std::ofstream's). False if it
+// can't.
+bool WriteFile(std::string_view path, std::string_view text, unsigned perm = 0666);
+// Appends text to a file, creating it (and its directory) if needed.
+bool AppendFile(std::string_view path, std::string_view text);
+// A file's lines, without their newlines (std::getline's).
+std::vector<std::string> ReadLines(std::string_view path);
+
+// Whether something is at path, following symbolic links (os.Stat), as
+// std::filesystem::exists: a dangling link doesn't exist.
+bool Exists(std::string_view path);
+// Whether path is a directory or a regular file, following links.
+bool IsDir(std::string_view path);
+bool IsRegular(std::string_view path);
+// Whether path is a symbolic link (os.Lstat).
+bool IsSymlink(std::string_view path);
+// os.Readlink; "" if path isn't a link.
+std::string Readlink(std::string_view path);
+// os.Symlink: a link at link that points to target.
+bool Symlink(std::string_view target, std::string_view link);
+// filepath.EvalSymlinks of filepath.Abs, as std::filesystem::canonical:
+// path absolute, with every link resolved; "" if it can't be.
+std::string Canonical(std::string_view path);
+// Whether something is at path, a directory or a regular file, without
+// following a link there (os.Lstat), as std::filesystem's tests on
+// symlink_status.
+bool LstatExists(std::string_view path);
+bool LstatIsDir(std::string_view path);
+bool LstatIsRegular(std::string_view path);
+// The mode's permission bits (fs.FileMode.Perm), following links; 0 if
+// path can't be read.
+unsigned Perm(std::string_view path);
+// os.Chmod with permission bits.
+bool Chmod(std::string_view path, unsigned perm);
+// The modification time in nanoseconds since the Unix epoch, following
+// links; 0 if path can't be read.
+long long ModTime(std::string_view path);
+// os.Chtimes: sets the modification time (nanoseconds since the Unix
+// epoch), keeping the access time.
+bool SetModTime(std::string_view path, long long ns);
+// Copies a file, replacing to; to gets from's permission bits, as
+// std::filesystem::copy_file.
+bool CopyFile(std::string_view from, std::string_view to);
+
+// The names in a directory, sorted (os.ReadDir); none if it can't be read.
+std::vector<std::string> ReadDirNames(std::string_view dir);
+// Everything below dir, in filepath.WalkDir's order (lexical, depth
+// first), as paths relative to dir with "/" between elements; dir itself
+// isn't among them. Links aren't followed.
+std::vector<std::string> WalkTree(std::string_view dir);
+// Gives the owner read, write and search permission on everything below
+// dir (not following links), so that RemoveAll can remove a tree that a
+// program made read-only, such as Go's module cache.
+void MakeTreeWritable(std::string_view dir);
+// Whether a directory has no entries; false if it can't be read.
+bool IsEmptyDir(std::string_view dir);
 
 }  // namespace jolt::testing
