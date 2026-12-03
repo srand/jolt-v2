@@ -300,6 +300,25 @@ def relpath(path, root):
     return p.replace(os.sep, "/")
 
 
+STAGED_RE = re.compile(r"/((?:src/[^/]+|tests(?:/[^/]+)?)/[^/]+)$")
+
+
+def workspace_name(path, root):
+    """
+    The path of a file relative to the workspace root. The new Jolt passes a
+    file that a dependency exports, such as jolt.lib's headers src/*/*.hpp,
+    as its staged copy in the job's dependency directory
+    (.../deps/<config>/jolt.lib/headers/src/sec/token.hpp), which keeps the
+    file's workspace path at its end.
+    """
+    name = relpath(os.path.join(root, path), root)
+    if name.startswith("../"):
+        m = STAGED_RE.search("/" + os.path.abspath(path).replace(os.sep, "/"))
+        if m:
+            return m.group(1)
+    return name
+
+
 def build_files(root):
     """ The files the builds compile, and the headers next to them. """
     files = []
@@ -358,14 +377,19 @@ def main(argv=None):
     root = os.path.abspath(args.root)
     allowlist = args.allowlist or os.path.join(root, ALLOWLIST)
     allowlist_name = relpath(allowlist, root)
-    files = sorted({relpath(os.path.join(root, f), root) for f in args.files}) if args.files else build_files(root)
-    files = [f for f in files if os.path.splitext(f)[1] in CXX_EXTS]
+    # The workspace name of each file, and where to read it.
+    where = {}
+    for f in args.files or build_files(root):
+        name = workspace_name(f, root)
+        if os.path.splitext(name)[1] in CXX_EXTS:
+            where[name] = os.path.join(root, f)
+    files = sorted(where)
 
     texts = {}
 
     def read(f):
         if f not in texts:
-            with open(os.path.join(root, f), encoding="utf-8", errors="replace") as fh:
+            with open(where[f], encoding="utf-8", errors="replace") as fh:
                 texts[f] = fh.read()
         return texts[f]
 

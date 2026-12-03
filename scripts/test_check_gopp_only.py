@@ -154,6 +154,20 @@ class Main(unittest.TestCase):
         self.assertNotIn("b_test", out)
         self.assertFalse(os.path.exists(os.path.join(self.root, "out.txt")))
 
+    def test_staged_dependency_header_keeps_its_workspace_name(self):
+        # The new Jolt passes jolt.lib's exported headers as their staged
+        # copies in the job's dependency directory.
+        self.write("list.txt", HEADER)
+        self.write("src/a/a.cpp", "#include \"a/a.hpp\"\n")
+        with tempfile.TemporaryDirectory() as jobs:
+            staged = os.path.join(jobs, "deps", "linux-amd64-gcc", "jolt.lib", "headers", "src", "a", "a.hpp")
+            os.makedirs(os.path.dirname(staged))
+            with open(staged, "w") as f:
+                f.write("#pragma once\nstd::mutex m;\n")
+            code, out = self.run_check("src/a/a.cpp", staged)
+        self.assertEqual(code, 1)
+        self.assertIn("src/a/a.hpp:2: std::mutex", out)
+
     def test_summary_written_when_passing(self):
         self.write("list.txt", HEADER)
         self.write("src/a/a.cpp", "void f() {}\n")
