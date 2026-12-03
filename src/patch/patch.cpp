@@ -5,15 +5,18 @@
 #include <charconv>
 #include <cstdlib>
 #include <deque>
-#include <filesystem>
 #include <format>
-#include <fstream>
-#include <sstream>
 #include <system_error>
+
+#include <gopp/errors.hpp>
+#include <gopp/os.hpp>
+#include <gopp/path/filepath.hpp>
+#include <gopp/syscall.hpp>
 
 namespace jolt::patch {
 
-namespace fs = std::filesystem;
+namespace filepath = gopp::filepath;
+namespace gos = gopp::os;
 using cxx::FieldDecl;
 using dsl::Value;
 using dsl::ValueType;
@@ -412,21 +415,23 @@ std::string join(const std::vector<FileLine>& lines) {
     return out;
 }
 
-std::optional<std::string> readFile(const fs::path& p) {
-    std::ifstream in(p, std::ios::binary);
-    if (!in) return std::nullopt;
-    std::stringstream ss;
-    ss << in.rdbuf();
-    if (in.bad()) return std::nullopt;
-    return ss.str();
+// An error's text as std::error_code's message gives it for a system
+// call's errno ("Permission denied"), or as the error gives it.
+std::string errorText(const gopp::error& err) {
+    if (const auto* n = gopp::errors::As<gopp::syscall::Errno>(err)) return std::generic_category().message(n->Code);
+    return err.Error().str();
 }
 
-bool writeFile(const fs::path& p, const std::string& text) {
-    std::ofstream out(p, std::ios::binary | std::ios::trunc);
-    out << text;
-    out.close();
-    return static_cast<bool>(out);
+std::optional<std::string> readFile(const std::string& p) {
+    auto [data, err] = gos::ReadFile(p);
+    if (err) return std::nullopt;
+    return std::string(reinterpret_cast<const char*>(data.data()), data.size());
 }
+
+bool writeFile(const std::string& p, const std::string& text) { return !gos::WriteFile(p, text, 0666); }
+
+// Whether something is at p, not following a symbolic link there.
+bool exists(const std::string& p) { return !gos::Lstat(p).second; }
 
 std::vector<std::string> parts(std::string_view s) {
     std::vector<std::string> out;
@@ -441,21 +446,25 @@ std::vector<std::string> parts(std::string_view s) {
     return out;
 }
 
-void setExecutable(const fs::path& p, bool on) {
+void setExecutable(const std::string& p, bool on) {
 #if !defined(_WIN32)
-    std::error_code ec;
-    constexpr auto x = fs::perms::owner_exec | fs::perms::group_exec | fs::perms::others_exec;
-    fs::permissions(p, x, on ? fs::perm_options::add : fs::perm_options::remove, ec);
+    auto [fi, err] = gos::Stat(p);
+    if (err) return;
+    constexpr gos::FileMode x = 0111;
+    gos::FileMode mode = fi->Mode() & (gos::ModePerm | gos::ModeSetuid | gos::ModeSetgid | gos::ModeSticky);
+    (void)gos::Chmod(p, on ? mode | x : mode & ~x);
 #else
     (void)p;
     (void)on;
 #endif
 }
 
-bool isExecutable(const fs::path& p) {
+bool isExecutable(const std::string& p) {
 #if !defined(_WIN32)
-    std::error_code ec;
-    return (fs::status(p, ec).permissions() & fs::perms::owner_exec) != fs::perms::none;
+    // Permissions that can't be read are unknown, all bits set, as
+    // std::filesystem::status gives them.
+    auto [fi, err] = gos::Stat(p);
+    return err || static_cast<bool>(fi->Mode() & gos::FileMode(0100));
 #else
     (void)p;
     return false;
@@ -466,15 +475,16 @@ bool isExecutable(const fs::path& p) {
 // on the way followed inside the tree, and rel's last part: an error if a
 // link leads outside it (an absolute target or one that climbs above it) or
 // a part on the way isn't a directory.
-std::variant<fs::path, std::string> place(const fs::path& tree, const std::string& rel) {
+std::variant<std::string, std::string> place(const std::string& tree, const std::string& rel) {
+    auto fail = [](std::string why) { return std::variant<std::string, std::string>(std::in_place_index<1>, std::move(why)); };
     std::vector<std::string> ps = parts(rel);
     std::string last = ps.back();
     std::deque<std::string> todo(ps.begin(), ps.end() - 1);
     std::vector<std::string> cur;
     int links = 0;
     auto at = [&](const std::vector<std::string>& v) {
-        fs::path p = tree;
-        for (const auto& x : v) p /= x;
+        std::string p = tree;
+        for (const auto& x : v) p = filepath::Join(p, x).str();
         return p;
     };
     auto shown = [&](const std::vector<std::string>& v, const std::string& next) {
@@ -487,40 +497,40 @@ std::variant<fs::path, std::string> place(const fs::path& tree, const std::strin
         todo.pop_front();
         if (p.empty() || p == ".") continue;
         if (p == "..") {
-            if (cur.empty()) return std::format("\"{}\" leads through a symbolic link outside the tree", rel);
+            if (cur.empty()) return fail(std::format("\"{}\" leads through a symbolic link outside the tree", rel));
             cur.pop_back();
             continue;
         }
-        std::error_code ec;
-        fs::path here = at(cur) / p;
-        fs::file_status st = fs::symlink_status(here, ec);
-        if (fs::is_symlink(st)) {
-            if (++links > 40) return std::format("\"{}\" leads through too many symbolic links", rel);
-            fs::path target = fs::read_symlink(here, ec);
-            if (ec) return std::format("the symbolic link \"{}\" can't be read: {}", shown(cur, p), ec.message());
-            std::string t = target.generic_string();
-            if (target.is_absolute() || target.has_root_name() || target.has_root_directory() || t.starts_with('/') || t.starts_with('\\')) {
-                return std::format("\"{}\" leads through the symbolic link \"{}\" outside the tree", rel, shown(cur, p));
+        std::string here = filepath::Join(at(cur), p).str();
+        auto [fi, serr] = gos::Lstat(here);
+        if (!serr && (fi->Mode() & gos::ModeSymlink)) {
+            if (++links > 40) return fail(std::format("\"{}\" leads through too many symbolic links", rel));
+            auto [target, rerr] = gos::Readlink(here);
+            if (rerr) return fail(std::format("the symbolic link \"{}\" can't be read: {}", shown(cur, p), errorText(rerr)));
+            std::string t = target.str();
+            if (filepath::IsAbs(t) || t.starts_with('/') || t.starts_with('\\')) {
+                return fail(std::format("\"{}\" leads through the symbolic link \"{}\" outside the tree", rel, shown(cur, p)));
             }
             auto tp = parts(t);
             for (auto it = tp.rbegin(); it != tp.rend(); ++it) todo.push_front(*it);
             // A target that climbs above the tree is caught at its "..".
             continue;
         }
-        if (fs::exists(st) && !fs::is_directory(st)) return std::format("\"{}\" isn't a directory", shown(cur, p));
+        if (!serr && !fi->IsDir()) return fail(std::format("\"{}\" isn't a directory", shown(cur, p)));
         cur.push_back(p);
     }
-    return at(cur) / last;
+    return std::variant<std::string, std::string>(std::in_place_index<0>, filepath::Join(at(cur), last).str());
 }
 
 // Removes the directories that removing a file at p left empty, up to tree.
-void removeEmptyParents(const fs::path& tree, fs::path p) {
-    std::error_code ec;
-    const std::size_t root = tree.native().size();
-    for (p = p.parent_path(); p != tree && p.native().size() > root; p = p.parent_path()) {
-        if (!fs::is_directory(fs::symlink_status(p, ec)) || !fs::is_empty(p, ec) || ec) break;
-        fs::remove(p, ec);
-        if (ec) break;
+void removeEmptyParents(const std::string& tree, std::string p) {
+    const std::string top = filepath::Clean(tree).str();
+    for (p = filepath::Dir(p).str(); p != top && p.size() > top.size(); p = filepath::Dir(p).str()) {
+        auto [fi, err] = gos::Lstat(p);
+        if (err || !fi->IsDir()) break;
+        auto [entries, rerr] = gos::ReadDir(p);
+        if (rerr || !entries.empty()) break;
+        if (gos::Remove(p)) break;
     }
 }
 
@@ -628,7 +638,6 @@ std::variant<Applied, std::string> Apply(const std::vector<FilePatch>& files, co
             if (r.index() == 1) return at(f.line, std::get<1>(r));
             *rel = std::get<0>(r);
         }
-        std::error_code ec;
         // The hunks applied to content, with a note for each at an offset.
         auto patched = [&](const std::string& file, const std::string& content) -> std::variant<std::string, std::string> {
             std::vector<Offset> offsets;
@@ -645,17 +654,14 @@ std::variant<Applied, std::string> Apply(const std::vector<FilePatch>& files, co
             }
             return std::variant<std::string, std::string>(std::in_place_index<0>, std::get<std::string>(r));
         };
-        auto exists = [&](const fs::path& p) { return fs::exists(fs::symlink_status(p, ec)); };
-
         if (f.created) {
             auto p = place(tree, newRel);
-            if (auto* e = std::get_if<std::string>(&p)) return at(f.line, *e);
-            const fs::path& to = std::get<fs::path>(p);
+            if (p.index() == 1) return at(f.line, std::get<1>(p));
+            const std::string& to = std::get<0>(p);
             if (exists(to)) return at(f.line, std::format("the new file {} already exists", newRel));
             auto r = patched(newRel, "");
             if (r.index() == 1) return std::get<1>(r);
-            fs::create_directories(to.parent_path(), ec);
-            if (ec || !writeFile(to, std::get<0>(r))) return at(f.line, std::format("{} can't be written", newRel));
+            if (gos::MkdirAll(filepath::Dir(to), 0777) || !writeFile(to, std::get<0>(r))) return at(f.line, std::format("{} can't be written", newRel));
             setExecutable(to, f.executable.value_or(false));
             continue;
         }
@@ -664,21 +670,21 @@ std::variant<Applied, std::string> Apply(const std::vector<FilePatch>& files, co
         // diff's old name; for diff -u, the new name, or else the old one.
         std::vector<std::string> candidates = f.git || f.deleted ? std::vector<std::string>{oldRel} : std::vector<std::string>{newRel, oldRel};
         std::string file;
-        fs::path src;
+        std::string src;
         for (const auto& c : candidates) {
             if (c.empty()) continue;
             auto p = place(tree, c);
-            if (auto* e = std::get_if<std::string>(&p)) return at(f.line, *e);
-            if (exists(std::get<fs::path>(p))) {
-                src = std::get<fs::path>(p);
+            if (p.index() == 1) return at(f.line, std::get<1>(p));
+            if (exists(std::get<0>(p))) {
+                src = std::get<0>(p);
                 file = c;
                 break;
             }
         }
         if (file.empty()) return at(f.line, std::format("{} doesn't exist", candidates.front()));
-        fs::file_status st = fs::symlink_status(src, ec);
-        if (fs::is_symlink(st)) return at(f.line, std::format("{} is a symbolic link, which a patch can't change", file));
-        if (!fs::is_regular_file(st)) return at(f.line, std::format("{} isn't a file", file));
+        auto [st, serr] = gos::Lstat(src);
+        if (!serr && (st->Mode() & gos::ModeSymlink)) return at(f.line, std::format("{} is a symbolic link, which a patch can't change", file));
+        if (serr || !st->Mode().IsRegular()) return at(f.line, std::format("{} isn't a file", file));
         auto content = readFile(src);
         if (!content) return at(f.line, std::format("{} can't be read", file));
         const bool exec = isExecutable(src);
@@ -687,25 +693,22 @@ std::variant<Applied, std::string> Apply(const std::vector<FilePatch>& files, co
 
         if (f.deleted) {
             if (!std::get<0>(r).empty() && !f.hunks.empty()) return at(f.line, std::format("{} keeps lines that the patch doesn't remove, so it isn't deleted", file));
-            fs::remove(src, ec);
-            if (ec) return at(f.line, std::format("{} can't be deleted: {}", file, ec.message()));
+            if (auto err = gos::Remove(src)) return at(f.line, std::format("{} can't be deleted: {}", file, errorText(err)));
             removeEmptyParents(tree, src);
             continue;
         }
-        fs::path dest = src;
+        std::string dest = src;
         if (f.renamed) {
             auto p = place(tree, newRel);
-            if (auto* e = std::get_if<std::string>(&p)) return at(f.line, *e);
-            dest = std::get<fs::path>(p);
+            if (p.index() == 1) return at(f.line, std::get<1>(p));
+            dest = std::get<0>(p);
             if (exists(dest)) return at(f.line, std::format("{} can't be renamed to {}, which exists", file, newRel));
-            fs::create_directories(dest.parent_path(), ec);
-            if (ec) return at(f.line, std::format("{} can't be written", newRel));
+            if (gos::MkdirAll(filepath::Dir(dest), 0777)) return at(f.line, std::format("{} can't be written", newRel));
         }
         if ((!f.hunks.empty() || f.renamed) && !writeFile(dest, std::get<0>(r))) return at(f.line, std::format("{} can't be written", f.renamed ? newRel : file));
         setExecutable(dest, f.executable.value_or(exec));
         if (f.renamed) {
-            fs::remove(src, ec);
-            if (ec) return at(f.line, std::format("{} can't be removed: {}", file, ec.message()));
+            if (auto err = gos::Remove(src)) return at(f.line, std::format("{} can't be removed: {}", file, errorText(err)));
             removeEmptyParents(tree, src);
         }
     }

@@ -6,15 +6,13 @@
 
 #include <gtest/gtest.h>
 
-#include <cstdlib>
-#include <filesystem>
-#include <fstream>
-#include <sstream>
-#include <unistd.h>
+#include <gopp/os.hpp>
+#include <gopp/path/filepath.hpp>
 
 using namespace jolt;
 using dsl::Value;
-namespace fs = std::filesystem;
+namespace filepath = gopp::filepath;
+namespace gos = gopp::os;
 
 namespace {
 
@@ -374,37 +372,47 @@ namespace {
 
 class PatchTreeTest : public ::testing::Test {
 protected:
-    fs::path base, tree, outside;
+    std::string base, tree, outside;
     void SetUp() override {
-        const char* home = std::getenv("HOME");
-        base = fs::path(home ? home : ".") / ".cache" / "jolt-tests" /
-               ("patch-" + std::to_string(::getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
-        fs::remove_all(base);
-        tree = base / "job" / "out" / "tree";
-        outside = base / "outside";
-        fs::create_directories(tree);
-        fs::create_directories(outside);
+        auto [home, set] = gos::LookupEnv("HOME");
+        base = filepath::Join(set ? home.str() : std::string("."), ".cache", "jolt-tests",
+                              "patch-" + std::to_string(gos::Getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name())
+                   .str();
+        (void)gos::RemoveAll(base);
+        tree = filepath::Join(base, "job", "out", "tree").str();
+        outside = filepath::Join(base, "outside").str();
+        ASSERT_FALSE(gos::MkdirAll(tree, 0777));
+        ASSERT_FALSE(gos::MkdirAll(outside, 0777));
         write("zutil.c", zutil);
         write("zlib.h", "#define ZLIB_VERSION \"1.3\"\n");
         write("configure", "#!/bin/sh\n");
-        write(outside / "victim", "keep\n");
+        write(filepath::Join(outside, "victim").str(), "keep\n");
     }
-    void TearDown() override {
-        std::error_code ec;
-        fs::remove_all(base, ec);
+    void TearDown() override { (void)gos::RemoveAll(base); }
+    void write(const std::string& rel, const std::string& text) {
+        std::string p = filepath::IsAbs(rel) ? rel : filepath::Join(tree, rel).str();
+        (void)gos::MkdirAll(filepath::Dir(p), 0777);
+        (void)gos::WriteFile(p, text, 0666);
     }
-    void write(const fs::path& rel, const std::string& text) {
-        fs::path p = rel.is_absolute() ? rel : tree / rel;
-        fs::create_directories(p.parent_path());
-        std::ofstream(p, std::ios::binary) << text;
+    static std::string read(const std::string& p) {
+        auto [data, err] = gos::ReadFile(p);
+        return std::string(gopp::asStringView(data));
     }
-    static std::string read(const fs::path& p) {
-        std::ifstream f(p, std::ios::binary);
-        std::stringstream ss;
-        ss << f.rdbuf();
-        return ss.str();
+    static bool executable(const std::string& p) {
+        auto [fi, err] = gos::Stat(p);
+        return !err && (fi->Mode() & gos::FileMode(0100));
     }
-    static bool executable(const fs::path& p) { return (fs::status(p).permissions() & fs::perms::owner_exec) != fs::perms::none; }
+    // Whether p exists, following a symbolic link there.
+    static bool exists(const std::string& p) { return !gos::Stat(p).second; }
+    static bool isSymlink(const std::string& p) {
+        auto [fi, err] = gos::Lstat(p);
+        return !err && (fi->Mode() & gos::ModeSymlink);
+    }
+    static std::vector<std::string> names(const std::string& dir) {
+        std::vector<std::string> out;
+        for (const auto& e : gos::ReadDir(dir).first) out.push_back(e->Name().str());
+        return out;
+    }
     std::variant<patch::Applied, std::string> apply(const std::string& diff, std::int64_t strip = 1) {
         auto files = parse(diff);
         return patch::Apply(files, "patches/p.patch", strip, tree);
@@ -417,24 +425,32 @@ protected:
     }
     // Nothing below base but the tree and outside/victim changed.
     void nothingWrittenOutside() {
-        EXPECT_EQ(read(outside / "victim"), "keep\n");
+        EXPECT_EQ(read(filepath::Join(outside, "victim").str()), "keep\n");
         std::size_t n = 0;
-        for (auto it = fs::recursive_directory_iterator(outside); it != fs::recursive_directory_iterator(); ++it) ++n;
+        ASSERT_FALSE(filepath::WalkDir(outside, [&](std::string_view path, const gopp::ptr<gopp::fs::DirEntry>&, gopp::error err) -> gopp::error {
+            if (err) return err;
+            if (path != outside) ++n;
+            return nullptr;
+        }));
         EXPECT_EQ(n, 1u);
-        for (const auto& e : fs::directory_iterator(base)) EXPECT_TRUE(e.path().filename() == "job" || e.path().filename() == "outside") << e.path();
-        for (const auto& e : fs::directory_iterator(base / "job")) EXPECT_EQ(e.path().filename(), "out") << e.path();
-        for (const auto& e : fs::directory_iterator(base / "job" / "out")) EXPECT_EQ(e.path().filename(), "tree") << e.path();
+        for (const auto& e : names(base)) EXPECT_TRUE(e == "job" || e == "outside") << filepath::Join(base, e);
+        for (const auto& e : names(filepath::Join(base, "job").str())) EXPECT_EQ(e, "out") << filepath::Join(base, "job", e);
+        for (const auto& e : names(filepath::Join(base, "job", "out").str())) EXPECT_EQ(e, "tree") << filepath::Join(base, "job", "out", e);
     }
 };
 
 }  // namespace
 
 TEST_F(PatchTreeTest, ChangesAFileAndKeepsItsExecutableFlag) {
-    fs::permissions(tree / "zutil.c", fs::perms::owner_exec, fs::perm_options::add);
+    {
+        auto [fi, err] = gos::Stat(filepath::Join(tree, "zutil.c"));
+        ASSERT_FALSE(err);
+        ASSERT_FALSE(gos::Chmod(filepath::Join(tree, "zutil.c"), fi->Mode().Perm() | gos::FileMode(0100)));
+    }
     auto r = apply(fix);
     ASSERT_TRUE(std::holds_alternative<patch::Applied>(r)) << std::get<std::string>(r);
-    EXPECT_EQ(read(tree / "zutil.c"), fixed);
-    EXPECT_TRUE(executable(tree / "zutil.c"));
+    EXPECT_EQ(read(filepath::Join(tree, "zutil.c").str()), fixed);
+    EXPECT_TRUE(executable(filepath::Join(tree, "zutil.c").str()));
     EXPECT_TRUE(std::get<patch::Applied>(r).notes.empty());
 }
 
@@ -461,29 +477,29 @@ TEST_F(PatchTreeTest, CreatesDeletesRenamesAndChangesModes) {
                    "diff --git a/zutil.c b/src/zutil.c\nsimilarity index 80%\nrename from zutil.c\nrename to src/zutil.c\n--- a/zutil.c\n+++ b/src/zutil.c\n"
                    "@@ -8 +8 @@\n-    return 0;\n+    return 1;\n");
     ASSERT_TRUE(std::holds_alternative<patch::Applied>(r)) << std::get<std::string>(r);
-    EXPECT_EQ(read(tree / "extra.c"), "int extra;\n");
-    EXPECT_TRUE(executable(tree / "extra.c"));
-    EXPECT_FALSE(fs::exists(tree / "lib/old.c"));
-    EXPECT_FALSE(fs::exists(tree / "lib"));  // left empty by the deletion
-    EXPECT_FALSE(fs::exists(tree / "zlib.h"));
-    EXPECT_EQ(read(tree / "include/zlib.h"), "#define ZLIB_VERSION \"1.3\"\n");
-    EXPECT_TRUE(executable(tree / "configure"));
-    EXPECT_FALSE(fs::exists(tree / "zutil.c"));
-    EXPECT_EQ(read(tree / "src/zutil.c"), fixed);
+    EXPECT_EQ(read(filepath::Join(tree, "extra.c").str()), "int extra;\n");
+    EXPECT_TRUE(executable(filepath::Join(tree, "extra.c").str()));
+    EXPECT_FALSE(exists(filepath::Join(tree, "lib/old.c").str()));
+    EXPECT_FALSE(exists(filepath::Join(tree, "lib").str()));  // left empty by the deletion
+    EXPECT_FALSE(exists(filepath::Join(tree, "zlib.h").str()));
+    EXPECT_EQ(read(filepath::Join(tree, "include/zlib.h").str()), "#define ZLIB_VERSION \"1.3\"\n");
+    EXPECT_TRUE(executable(filepath::Join(tree, "configure").str()));
+    EXPECT_FALSE(exists(filepath::Join(tree, "zutil.c").str()));
+    EXPECT_EQ(read(filepath::Join(tree, "src/zutil.c").str()), fixed);
 }
 
 TEST_F(PatchTreeTest, ADiffUPatchCreatesWithDevNullOrTheEpoch) {
     auto r = apply("--- /dev/null\n+++ b/a.c\n@@ -0,0 +1 @@\n+a\n"
               "--- x/b.c\t1970-01-01 00:00:00.000000000 +0000\n+++ y/b.c\t2024-01-01 00:00:00.000000000 +0000\n@@ -0,0 +1 @@\n+b\n");
     ASSERT_TRUE(std::holds_alternative<patch::Applied>(r)) << std::get<std::string>(r);
-    EXPECT_EQ(read(tree / "a.c"), "a\n");
-    EXPECT_EQ(read(tree / "b.c"), "b\n");
+    EXPECT_EQ(read(filepath::Join(tree, "a.c").str()), "a\n");
+    EXPECT_EQ(read(filepath::Join(tree, "b.c").str()), "b\n");
 }
 
 TEST_F(PatchTreeTest, SeveralChangesToOneFileApplyInOrder) {
     auto r = apply(fix + "diff --git a/zutil.c b/zutil.c\n--- a/zutil.c\n+++ b/zutil.c\n@@ -8 +8 @@\n-    return 1;\n+    return 2;\n");
     ASSERT_TRUE(std::holds_alternative<patch::Applied>(r)) << std::get<std::string>(r);
-    EXPECT_NE(read(tree / "zutil.c").find("return 2;"), std::string::npos);
+    EXPECT_NE(read(filepath::Join(tree, "zutil.c").str()).find("return 2;"), std::string::npos);
 }
 
 TEST_F(PatchTreeTest, AChangeToAFileThatDoesntExistFails) {
@@ -495,14 +511,14 @@ TEST_F(PatchTreeTest, AChangeToAFileThatDoesntExistFails) {
 TEST_F(PatchTreeTest, ANewFileThatExistsFails) {
     EXPECT_EQ(error("diff --git a/zlib.h b/zlib.h\nnew file mode 100644\n--- /dev/null\n+++ b/zlib.h\n@@ -0,0 +1 @@\n+x\n"),
               "patches/p.patch:1: the new file zlib.h already exists");
-    EXPECT_EQ(read(tree / "zlib.h"), "#define ZLIB_VERSION \"1.3\"\n");
+    EXPECT_EQ(read(filepath::Join(tree, "zlib.h").str()), "#define ZLIB_VERSION \"1.3\"\n");
 }
 
 TEST_F(PatchTreeTest, ARenameOntoAFileThatExistsFails) {
     EXPECT_EQ(error("diff --git a/zlib.h b/configure\nsimilarity index 100%\nrename from zlib.h\nrename to configure\n"),
               "patches/p.patch:1: zlib.h can't be renamed to configure, which exists");
-    EXPECT_TRUE(fs::exists(tree / "zlib.h"));
-    EXPECT_EQ(read(tree / "configure"), "#!/bin/sh\n");
+    EXPECT_TRUE(exists(filepath::Join(tree, "zlib.h").str()));
+    EXPECT_EQ(read(filepath::Join(tree, "configure").str()), "#!/bin/sh\n");
 }
 
 TEST_F(PatchTreeTest, ADeletionThatLeavesLinesFails) {
@@ -519,7 +535,7 @@ TEST_F(PatchTreeTest, Security_ANewFileWithDotDotIsRefused) {
 }
 
 TEST_F(PatchTreeTest, Security_AnAbsoluteNameIsRefused) {
-    std::string target = (outside / "victim").generic_string();
+    std::string target = filepath::Join(outside, "victim").str();
     std::string e = error("--- " + target + "\n+++ " + target + "\n@@ -1 +1 @@\n-keep\n+evil\n", 0);
     EXPECT_NE(e.find("is absolute"), std::string::npos) << e;
     nothingWrittenOutside();
@@ -528,15 +544,15 @@ TEST_F(PatchTreeTest, Security_AnAbsoluteNameIsRefused) {
 TEST_F(PatchTreeTest, Security_ARenameOutOfOrIntoDotDotIsRefused) {
     EXPECT_NE(error("diff --git a/zlib.h b/../outside/zlib.h\nrename from zlib.h\nrename to ../outside/zlib.h\n").find("\"..\""), std::string::npos);
     EXPECT_NE(error("diff --git a/../outside/victim b/stolen\nrename from ../outside/victim\nrename to stolen\n").find("\"..\""), std::string::npos);
-    EXPECT_TRUE(fs::exists(tree / "zlib.h"));
-    EXPECT_FALSE(fs::exists(tree / "stolen"));
+    EXPECT_TRUE(exists(filepath::Join(tree, "zlib.h").str()));
+    EXPECT_FALSE(exists(filepath::Join(tree, "stolen").str()));
     nothingWrittenOutside();
 }
 
 TEST_F(PatchTreeTest, Security_ADirectoryLinkLeadingOutsideIsNotFollowed) {
     // A relative link that climbs out, and an absolute one.
-    fs::create_directory_symlink("../../../outside", tree / "up");
-    fs::create_directory_symlink(outside, tree / "abs");
+    ASSERT_FALSE(gos::Symlink("../../../outside", filepath::Join(tree, "up").str()));
+    ASSERT_FALSE(gos::Symlink(outside, filepath::Join(tree, "abs").str()));
     for (std::string dir : {"up", "abs"}) {
         std::string e = error("diff --git a/" + dir + "/evil b/" + dir + "/evil\nnew file mode 100644\n--- /dev/null\n+++ b/" + dir + "/evil\n@@ -0,0 +1 @@\n+evil\n");
         EXPECT_NE(e.find("symbolic link"), std::string::npos) << e;
@@ -551,18 +567,18 @@ TEST_F(PatchTreeTest, Security_ADirectoryLinkLeadingOutsideIsNotFollowed) {
         EXPECT_NE(e.find("symbolic link"), std::string::npos) << e;
     }
     // A chain of links inside the tree that ends outside.
-    fs::create_directory_symlink("up", tree / "chain");
+    ASSERT_FALSE(gos::Symlink("up", filepath::Join(tree, "chain").str()));
     EXPECT_NE(error("--- a/chain/victim\n+++ b/chain/victim\n@@ -1 +1 @@\n-keep\n+evil\n").find("symbolic link"), std::string::npos);
     // A link inside a subdirectory that climbs above the tree.
-    fs::create_directories(tree / "sub");
-    fs::create_directory_symlink("../..", tree / "sub" / "parent");
+    ASSERT_FALSE(gos::MkdirAll(filepath::Join(tree, "sub").str(), 0777));
+    ASSERT_FALSE(gos::Symlink("../..", filepath::Join(tree, "sub", "parent").str()));
     EXPECT_NE(error("--- a/sub/parent/outside/victim\n+++ b/sub/parent/outside/victim\n@@ -1 +1 @@\n-keep\n+evil\n").find("symbolic link"), std::string::npos);
     nothingWrittenOutside();
 }
 
 TEST_F(PatchTreeTest, Security_AFileLinkIsNeverWrittenThrough) {
-    fs::create_symlink(outside / "victim", tree / "victim");
-    fs::create_symlink("zlib.h", tree / "inside");
+    ASSERT_FALSE(gos::Symlink(filepath::Join(outside, "victim").str(), filepath::Join(tree, "victim").str()));
+    ASSERT_FALSE(gos::Symlink("zlib.h", filepath::Join(tree, "inside").str()));
     EXPECT_NE(error("--- a/victim\n+++ b/victim\n@@ -1 +1 @@\n-keep\n+evil\n").find("is a symbolic link"), std::string::npos);
     EXPECT_NE(error("--- a/inside\n+++ b/inside\n@@ -1 +1 @@\n-#define ZLIB_VERSION \"1.3\"\n+x\n").find("is a symbolic link"), std::string::npos);
     // A new file where a link is: it exists.
@@ -570,19 +586,19 @@ TEST_F(PatchTreeTest, Security_AFileLinkIsNeverWrittenThrough) {
               std::string::npos);
     EXPECT_NE(error("diff --git a/zlib.h b/victim\nrename from zlib.h\nrename to victim\n").find("exists"), std::string::npos);
     // A dangling link that points outside counts as existing too.
-    fs::create_symlink(outside / "new", tree / "dangling");
+    ASSERT_FALSE(gos::Symlink(filepath::Join(outside, "new").str(), filepath::Join(tree, "dangling").str()));
     EXPECT_NE(error("diff --git a/dangling b/dangling\nnew file mode 100644\n--- /dev/null\n+++ b/dangling\n@@ -0,0 +1 @@\n+evil\n").find("already exists"),
               std::string::npos);
-    EXPECT_FALSE(fs::exists(outside / "new"));
+    EXPECT_FALSE(exists(filepath::Join(outside, "new").str()));
     nothingWrittenOutside();
 }
 
 TEST_F(PatchTreeTest, ADirectoryLinkInsideTheTreeIsFollowed) {
-    fs::create_directories(tree / "include");
+    ASSERT_FALSE(gos::MkdirAll(filepath::Join(tree, "include").str(), 0777));
     write("include/zconf.h", "a\n");
-    fs::create_directory_symlink("include", tree / "inc");
+    ASSERT_FALSE(gos::Symlink("include", filepath::Join(tree, "inc").str()));
     auto r = apply("--- a/inc/zconf.h\n+++ b/inc/zconf.h\n@@ -1 +1 @@\n-a\n+b\n");
     ASSERT_TRUE(std::holds_alternative<patch::Applied>(r)) << std::get<std::string>(r);
-    EXPECT_EQ(read(tree / "include/zconf.h"), "b\n");
-    EXPECT_TRUE(fs::is_symlink(tree / "inc"));
+    EXPECT_EQ(read(filepath::Join(tree, "include/zconf.h").str()), "b\n");
+    EXPECT_TRUE(isSymlink(filepath::Join(tree, "inc").str()));
 }
