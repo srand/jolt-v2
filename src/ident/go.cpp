@@ -4,6 +4,7 @@
 #include "ident/run.hpp"
 
 #include <algorithm>
+#include <filesystem>
 #include <set>
 #include <format>
 

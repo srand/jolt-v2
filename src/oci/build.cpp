@@ -15,6 +15,7 @@
 #include <array>
 #include <cctype>
 #include <deque>
+#include <filesystem>
 #include <format>
 #include <fstream>
 #include <sstream>

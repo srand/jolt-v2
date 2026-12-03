@@ -17,6 +17,7 @@
 #include <gopp/fmt.hpp>
 #include <gopp/os.hpp>
 
+#include <filesystem>
 #include <iostream>
 #include <string>
 

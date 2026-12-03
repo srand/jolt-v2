@@ -14,6 +14,7 @@
 #include <charconv>
 #include <climits>
 #include <cstdlib>
+#include <filesystem>
 #include <format>
 #include <fstream>
 #include <sstream>

@@ -10,6 +10,7 @@
 
 #include <charconv>
 #include <climits>
+#include <filesystem>
 #include <format>
 
 namespace jolt::cli {

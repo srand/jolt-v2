@@ -26,6 +26,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <filesystem>
 #include <format>
 #include <fstream>
 #include <map>

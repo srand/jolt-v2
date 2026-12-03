@@ -9,6 +9,7 @@
 #include <gopp/os.hpp>
 
 #include <algorithm>
+#include <filesystem>
 #include <mutex>
 #include <vector>
 

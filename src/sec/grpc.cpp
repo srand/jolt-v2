@@ -4,6 +4,7 @@
 #include <gopp/errors.hpp>
 #include <gopp/fmt.hpp>
 
+#include <filesystem>
 #include <format>
 #include <fstream>
 #include <sstream>

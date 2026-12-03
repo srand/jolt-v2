@@ -1,5 +1,6 @@
 #include "dist/store.hpp"
 
+#include <filesystem>
 #include <format>
 #include <fstream>
 #include <sstream>

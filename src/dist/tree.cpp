@@ -5,6 +5,7 @@
 #include <gopp/proto.hpp>
 
 #include <cstring>
+#include <filesystem>
 #include <format>
 #include <functional>
 

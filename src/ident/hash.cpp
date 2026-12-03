@@ -2,6 +2,7 @@
 
 #include <blake3.h>
 
+#include <filesystem>
 #include <fstream>
 #include <vector>
 

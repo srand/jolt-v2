@@ -3,6 +3,7 @@
 #include <gopp/runtime.hpp>
 
 #include <cerrno>
+#include <filesystem>
 #include <format>
 #include <memory>
 #include <system_error>

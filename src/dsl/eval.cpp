@@ -3,6 +3,7 @@
 #include "dsl/format.hpp"
 
 #include <algorithm>
+#include <filesystem>
 #include <format>
 #include <set>
 

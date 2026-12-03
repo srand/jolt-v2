@@ -3,6 +3,7 @@
 #include "cache/links.hpp"
 
 #include <algorithm>
+#include <filesystem>
 #include <format>
 #include <functional>
 #include <map>

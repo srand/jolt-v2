@@ -5,6 +5,7 @@
 #include <charconv>
 #include <cstdlib>
 #include <deque>
+#include <filesystem>
 #include <format>
 #include <fstream>
 #include <sstream>

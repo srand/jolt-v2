@@ -6,6 +6,7 @@
 
 #include <gopp/fmt.hpp>
 
+#include <filesystem>
 #include <format>
 
 namespace jolt::cli {
