@@ -36,6 +36,10 @@
 //   ignore-term <seconds>          sleeps, ignoring SIGTERM
 //   on-term <seconds>              sleeps; on SIGTERM prints "terminating" and exits with 0
 //   spawn-sleep <seconds>          starts "sleep <seconds>" in the background, prints "started"
+//   hold-device <locks> <device> <seconds>
+//                                  takes the device's lock (SANDBOX-006), prints "held",
+//                                  keeps it for seconds, then prints the monotonic clock's
+//                                  nanoseconds and releases it
 //   untar <tarball> <dir>          unpacks a tarball into dir, with go++'s archive/tar
 //   tls-exit <n>                   returns while n fibers open and free TLS connections
 //                                  to a server of its own (DIST-004)

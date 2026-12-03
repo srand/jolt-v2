@@ -34,8 +34,6 @@ src/sandbox/sandbox.hpp
 src/sec/client.cpp
 src/sec/grpc.cpp
 src/sec/token.cpp
-tests/acceptance/machine_caps_test.cpp
-tests/acceptance/resources_test.cpp
 tests/cache/client_test.cpp
 tests/cache/contract_test.cpp
 tests/cache/local_test.cpp

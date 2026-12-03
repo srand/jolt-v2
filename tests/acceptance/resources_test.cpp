@@ -5,26 +5,25 @@
 #include "sandbox/helper.hpp"
 #include "sandbox/sandbox.hpp"
 
+#include <gopp/chan.hpp>
+#include <gopp/os.hpp>
+#include <gopp/pty.hpp>
+#include <gopp/runtime.hpp>
+#include <gopp/syscall.hpp>
+#include <gopp/term.hpp>
+#include <gopp/time.hpp>
+
 #include <gtest/gtest.h>
 
 #include <algorithm>
-#include <atomic>
+#include <array>
 #include <cstdlib>
-#include <filesystem>
 #include <format>
-#include <fstream>
 #include <sstream>
-#include <thread>
 
-#include <fcntl.h>
-#include <poll.h>
-#include <sys/file.h>
-#include <sys/stat.h>
-#include <termios.h>
-#include <unistd.h>
 
 using namespace jolt::engine;
-namespace fs = std::filesystem;
+using namespace jolt::testing;
 
 namespace {
 
@@ -52,16 +51,15 @@ constexpr std::int64_t GiB = 1LL << 30;
 
 class ResourcesTest : public ::testing::Test {
 protected:
-    fs::path ws, cache;
+    std::string ws, cache;
 
     void SetUp() override {
-        const char* home = std::getenv("HOME");
-        fs::path base = fs::path(home ? home : ".") / ".cache" / "jolt-tests" /
-                        ("resources-" + std::to_string(::getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
-        fs::remove_all(base);
-        ws = base / "ws";
-        cache = base / "cache";
-        fs::create_directories(ws);
+        std::string home(gopp::os::Getenv("HOME").view());
+        std::string base = Join(home.empty() ? std::string(".") : home, ".cache", "jolt-tests", "resources-" + std::to_string(gopp::os::Getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
+        RemoveAll(base);
+        ws = Join(base, "ws");
+        cache = Join(base, "cache");
+        MkdirAll(ws);
         write("jolt.workspace", R"(workspace {
   default_config = linux-amd64-gcc
   rules          = "build/rules"
@@ -77,12 +75,10 @@ config linux-amd64-gcc {
         write("app/main.cpp", "int main() { return 0; }\n");
     }
     void TearDown() override {
-        std::error_code ec;
-        fs::remove_all(ws.parent_path(), ec);
+        RemoveAll(Dir(ws));
     }
     void write(const std::string& rel, const std::string& text) {
-        fs::create_directories((ws / rel).parent_path());
-        std::ofstream(ws / rel, std::ios::binary) << text;
+        WriteFile(Join(ws, rel), text);
     }
     SessionResult run(std::vector<std::string> requests, bool jobs = false) {
         SessionOptions o;
@@ -103,7 +99,7 @@ config linux-amd64-gcc {
     int peakRunning(int n = 10) const {
         std::vector<std::pair<long long, int>> events;  // time, +1 start or -1 end
         for (int k = 0; k < n; ++k) {
-            std::ifstream f(ws / std::format(".jolt/out/linux-amd64-gcc/lib{}/n/n", k), std::ios::binary);
+            std::istringstream f(ReadFile(Join(ws, std::format(".jolt/out/linux-amd64-gcc/lib{}/n/n", k))));
             long long start = 0, end = 0;
             if (f >> start >> end) {
                 events.push_back({start, 1});
@@ -311,10 +307,7 @@ rule two {
     write("app/jolt.build", "task app {\n  use rule.two\n}\n");
     auto r = run({"app"}, /*jobs=*/true);
     ASSERT_EQ(r.exit_code, 0) << errors(r);
-    std::ifstream f(ws / ".jolt/out/linux-amd64-gcc/app/n/n");
-    std::stringstream ss;
-    ss << f.rdbuf();
-    EXPECT_EQ(ss.str(), "2\n");
+    EXPECT_EQ(ReadFile(Join(ws, ".jolt/out/linux-amd64-gcc/app/n/n")), "2\n");
 }
 
 // jolt build -j (ENGINE-005), through the build session.
@@ -344,7 +337,7 @@ rule slow {
     o.requests = requests;
     o.cache_dir = cache;
     o.cpus = LogicalCpus();
-    o.cpu_slots_dir = ws.parent_path() / "cpus";  // this build's alone
+    o.cpu_slots_dir = Join(Dir(ws), "cpus");  // this build's alone
     o.jobs = 4;
     auto r = RunSession(o);
     ASSERT_EQ(r.exit_code, 0) << errors(r);
@@ -379,43 +372,46 @@ rule wide {
     o.jobs = 2;
     auto r = RunSession(o);
     ASSERT_EQ(r.exit_code, 0) << errors(r);
-    std::ifstream f(ws / ".jolt/out/linux-amd64-gcc/app/n/n");
-    std::stringstream ss;
-    ss << f.rdbuf();
-    EXPECT_EQ(ss.str(), "-flto=2\n");
+    EXPECT_EQ(ReadFile(Join(ws, ".jolt/out/linux-amd64-gcc/app/n/n")), "-flto=2\n");
 }
 
 // The external jobserver (ENGINE-005), through the build session.
 namespace {
 
-// A FIFO holding tokens bytes '+', and a descriptor that keeps it open.
+// A FIFO holding tokens bytes '+', and a file that keeps it open.
 struct Fifo {
-    fs::path path;
-    int fd = -1;
-    Fifo(const fs::path& p, int tokens) : path(p) {
-        fs::create_directories(p.parent_path());
-        ::mkfifo(p.c_str(), 0600);
-        fd = ::open(p.c_str(), O_RDWR | O_NONBLOCK | O_CLOEXEC);
-        for (int k = 0; k < tokens; ++k) {
-            if (::write(fd, "+", 1) != 1) break;
+    std::string path;
+    gopp::ptr<gopp::os::File> f;
+    Fifo(const std::string& p, int tokens) : path(p) {
+        MkdirAll(Dir(p));
+        gopp::syscall::Mkfifo(p, 0600);
+        f = gopp::os::OpenFile(p, gopp::os::O_RDWR_ | gopp::syscall::O_NONBLOCK_, 0).first;
+        for (int k = 0; f && k < tokens; ++k) {
+            if (f->WriteString("+").first != 1) break;
         }
     }
-    ~Fifo() { ::close(fd); }
+    ~Fifo() {
+        if (f) f->Close();
+    }
     // The tokens it holds now, read and written back.
     int Tokens() {
+        if (!f) return -1;
         std::string got;
-        char c;
-        while (::read(fd, &c, 1) == 1) got += c;
-        if (!got.empty() && ::write(fd, got.data(), got.size()) != static_cast<ssize_t>(got.size())) return -1;
+        // What it holds, without waiting for more: the descriptor is
+        // non-blocking, so a read of the empty FIFO fails with EAGAIN.
+        auto [rc, err] = f->SyscallConn();
+        if (err) return -1;
+        rc->Control([&](gopp::uintptr fd) {
+            std::array<gopp::byte, 1> c{};
+            while (gopp::syscall::Read(static_cast<int>(fd), c).first == 1) got += static_cast<char>(c[0]);
+        });
+        if (!got.empty() && f->WriteString(got).first != static_cast<gopp::isize>(got.size())) return -1;
         return static_cast<int>(got.size());
     }
 };
 
-std::string slurp(const fs::path& p) {
-    std::ifstream f(p, std::ios::binary);
-    std::stringstream ss;
-    ss << f.rdbuf();
-    return ss.str();
+std::string slurp(const std::string& p) {
+    return ReadFile(p);
 }
 
 }  // namespace
@@ -455,14 +451,14 @@ protected:
 )");
         write("ext/jolt.build", "task ext {\n  use rule.make\n}\n");
     }
-    std::string seen() { return slurp(ws / ".jolt/out/linux-amd64-gcc/ext/seen/seen"); }
+    std::string seen() { return slurp(Join(ws, ".jolt/out/linux-amd64-gcc/ext/seen/seen")); }
     SessionOptions options(std::vector<std::string> requests) {
         SessionOptions o;
         o.cwd = ws;
         o.requests = std::move(requests);
         o.cache_dir = cache;
         o.cpus = LogicalCpus();
-        o.cpu_slots_dir = ws.parent_path() / "cpus";  // this build's alone
+        o.cpu_slots_dir = Join(Dir(ws), "cpus");  // this build's alone
         o.environment = std::vector<std::pair<std::string, std::string>>{};  // no MAKEFLAGS
         return o;
     }
@@ -483,7 +479,7 @@ protected:
 
 TEST_F(JobserverTest, ENGINE005_S18_JobsTakeTheirSlotsFromAnExternalJobserver) {
     if (LogicalCpus() < 5) GTEST_SKIP() << "needs a CPU limit above 4";
-    Fifo fifo(ws.parent_path() / "js", 3);
+    Fifo fifo(Join(Dir(ws), "js"), 3);
     SessionOptions o = options(slowTasks());
     o.jobserver = fifo.path;
     auto [r, peak] = runCounting(o);
@@ -495,9 +491,9 @@ TEST_F(JobserverTest, ENGINE005_S18_JobsTakeTheirSlotsFromAnExternalJobserver) {
 
 TEST_F(JobserverTest, ENGINE005_S19_ABuildStartedByMakeUsesMakesJobserver) {
     if (LogicalCpus() < 3) GTEST_SKIP() << "needs a CPU limit above 2";
-    Fifo fifo(ws.parent_path() / "js", 1);
+    Fifo fifo(Join(Dir(ws), "js"), 1);
     SessionOptions o = options(slowTasks());
-    o.environment = std::vector<std::pair<std::string, std::string>>{{"MAKEFLAGS", "-j2 --jobserver-auth=fifo:" + fifo.path.string()}};
+    o.environment = std::vector<std::pair<std::string, std::string>>{{"MAKEFLAGS", "-j2 --jobserver-auth=fifo:" + fifo.path}};
     auto [r, peak] = runCounting(o);
     ASSERT_EQ(r.exit_code, 0) << errors(r);
     EXPECT_LE(peak, 2);
@@ -524,25 +520,21 @@ TEST_F(JobserverTest, ENGINE005_S20_ACharacterDeviceServesAsTheJobserver) {
     // A pseudo-terminal's slave is a character device; this test writes
     // what comes out of the master back into it, so that it behaves like a
     // FIFO holding 7 tokens, as the jobserver /dev/steve does.
-    int master = ::posix_openpt(O_RDWR | O_NOCTTY | O_CLOEXEC);
-    if (master < 0 || ::grantpt(master) != 0 || ::unlockpt(master) != 0) GTEST_SKIP() << "no pseudo-terminals";
-    fs::path dev = ::ptsname(master);
-    int slave = ::open(dev.c_str(), O_RDWR | O_NOCTTY | O_CLOEXEC);
-    ASSERT_GE(slave, 0);
-    termios t;
-    ::tcgetattr(slave, &t);
-    ::cfmakeraw(&t);
-    ::tcsetattr(slave, TCSANOW, &t);
-    ASSERT_EQ(::write(master, "+++++++", 7), 7);
-    std::atomic<bool> stop{false};
-    std::thread relay([&] {
-        while (!stop) {
-            pollfd p{master, POLLIN, 0};
-            if (::poll(&p, 1, 20) <= 0) continue;
-            char buf[64];
-            ssize_t n = ::read(master, buf, sizeof(buf));
-            if (n > 0 && ::write(master, buf, static_cast<std::size_t>(n)) != n) break;
+    auto [master, slave, perr] = gopp::pty::Open();
+    if (perr) GTEST_SKIP() << "no pseudo-terminals";
+    std::string dev(slave->Name().view());
+    gopp::term::MakeRaw(static_cast<int>(slave->Fd()));
+    ASSERT_EQ(master->WriteString("+++++++").first, 7);
+    // The relay, until the master's read deadline stops it.
+    auto relayed = gopp::make_chan<bool>();
+    gopp::go([master, relayed] {
+        std::array<gopp::byte, 64> buf{};
+        for (;;) {
+            auto [n, err] = master->Read(buf);
+            if (n > 0 && master->Write(std::span<const gopp::byte>(buf.data(), static_cast<std::size_t>(n))).first != n) break;
+            if (err) break;
         }
+        relayed.close();
     });
     makeTask();
     std::vector<std::string> requests = slowTasks();
@@ -550,27 +542,27 @@ TEST_F(JobserverTest, ENGINE005_S20_ACharacterDeviceServesAsTheJobserver) {
     SessionOptions o = options(requests);
     o.jobserver = dev;
     auto [r, peak] = runCounting(o);
-    stop = true;
-    relay.join();
-    ::close(slave);
-    ::close(master);
+    master->SetReadDeadline(gopp::time::Now());
+    relayed.recv();
+    slave->Close();
+    master->Close();
     ASSERT_EQ(r.exit_code, 0) << errors(r);
     if (LogicalCpus() >= 9) {
         EXPECT_LE(peak, 8) << "7 tokens and the implicit slot";
     }
     EXPECT_GE(peak, 2);
     // The job reached the device in its sandbox, through MAKEFLAGS.
-    EXPECT_EQ(seen(), "MAKEFLAGS=--jobserver-auth=fifo:" + dev.string() + "\ntoken\n");
+    EXPECT_EQ(seen(), "MAKEFLAGS=--jobserver-auth=fifo:" + dev + "\ntoken\n");
 }
 
 TEST_F(JobserverTest, ENGINE005_S21_JobsPassTheJobserverToMakeInsideThem) {
-    Fifo fifo(ws.parent_path() / "js", 3);
+    Fifo fifo(Join(Dir(ws), "js"), 3);
     makeTask();
     SessionOptions o = options({"ext"});
     o.jobserver = fifo.path;
     auto r = RunSession(o);
     ASSERT_EQ(r.exit_code, 0) << errors(r);
-    EXPECT_EQ(seen(), "MAKEFLAGS=--jobserver-auth=fifo:" + fifo.path.string() + "\ntoken\n")
+    EXPECT_EQ(seen(), "MAKEFLAGS=--jobserver-auth=fifo:" + fifo.path + "\ntoken\n")
         << "make inside reads a token from the FIFO";
     EXPECT_EQ(fifo.Tokens(), 3);
     ASSERT_EQ(r.instances.size(), 1u);
@@ -581,18 +573,18 @@ TEST_F(JobserverTest, ENGINE005_S21_JobsPassTheJobserverToMakeInsideThem) {
     ASSERT_EQ(again.exit_code, 0) << errors(again);
     ASSERT_EQ(again.instances.size(), 1u);
     EXPECT_EQ(again.instances[0].fingerprints, with);
-    EXPECT_EQ(seen(), "MAKEFLAGS=--jobserver-auth=fifo:" + fifo.path.string() + "\ntoken\n") << "not run again";
+    EXPECT_EQ(seen(), "MAKEFLAGS=--jobserver-auth=fifo:" + fifo.path + "\ntoken\n") << "not run again";
 }
 
 TEST_F(JobserverTest, ENGINE005_S22_MinusJOverridesTheJobserver) {
     if (LogicalCpus() < 3) GTEST_SKIP() << "needs a CPU limit above 2";
     // No tokens: with the jobserver, one job at a time.
-    Fifo fifo(ws.parent_path() / "js", 0);
+    Fifo fifo(Join(Dir(ws), "js"), 0);
     makeTask();
     std::vector<std::string> requests = slowTasks();
     requests.push_back("ext");
     SessionOptions o = options(requests);
-    o.environment = std::vector<std::pair<std::string, std::string>>{{"MAKEFLAGS", "--jobserver-auth=fifo:" + fifo.path.string()}};
+    o.environment = std::vector<std::pair<std::string, std::string>>{{"MAKEFLAGS", "--jobserver-auth=fifo:" + fifo.path}};
     o.jobs = 2;
     auto [r, peak] = runCounting(o);
     ASSERT_EQ(r.exit_code, 0) << errors(r);

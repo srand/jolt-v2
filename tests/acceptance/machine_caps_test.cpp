@@ -11,29 +11,30 @@
 #include "sandbox/sandbox.hpp"
 
 #include <gopp/bytes.hpp>
+#include <gopp/bufio.hpp>
+#include <gopp/os.hpp>
+#include <gopp/os/exec.hpp>
+#include <gopp/pty.hpp>
+#include <gopp/sys/unix.hpp>
+#include <gopp/syscall.hpp>
 
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <array>
 #include <cerrno>
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
-#include <filesystem>
-#include <fstream>
 #include <memory>
 #include <sstream>
 #include <vector>
 
-#include <fcntl.h>
-#include <sys/stat.h>
-#include <sys/wait.h>
-#include <unistd.h>
 
 extern char** environ;
 
 using namespace jolt::engine;
-namespace fs = std::filesystem;
+using namespace jolt::testing;
 
 namespace {
 
@@ -41,7 +42,7 @@ const std::string secretValue = "s3cr3t-key";
 
 class MachineCapsTest : public ::testing::Test {
 protected:
-    fs::path base, ws, cache;
+    std::string base, ws, cache;
     std::string printed;
     std::vector<std::pair<std::string, std::string>> env;  // the client's environment
 
@@ -50,13 +51,12 @@ protected:
         if (!jolt::testing::OnPath("g++")) GTEST_SKIP() << "no g++ for the configuration's toolchain";
         jolt::testing::HelperOnPath();
         // Not under /tmp, which the sandbox mounts over (see SandboxTest).
-        const char* home = std::getenv("HOME");
-        base = fs::path(home ? home : ".") / ".cache" / "jolt-tests" /
-               ("mcaps-" + std::to_string(::getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
-        fs::remove_all(base);
-        ws = base / "ws";
-        cache = base / "cache";
-        fs::create_directories(ws);
+        std::string home(gopp::os::Getenv("HOME").view());
+        base = Join(home.empty() ? std::string(".") : home, ".cache", "jolt-tests", "mcaps-" + std::to_string(gopp::os::Getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
+        RemoveAll(base);
+        ws = Join(base, "ws");
+        cache = Join(base, "cache");
+        MkdirAll(ws);
         write("jolt.workspace", R"(workspace {
   default_config = linux-amd64-gcc
   rules          = "rules"
@@ -78,21 +78,16 @@ config linux-amd64-gcc {
         machine("");
     }
     void TearDown() override {
-        std::error_code ec;
-        if (!base.empty()) fs::remove_all(base, ec);
+        if (!base.empty()) RemoveAll(base);
     }
 
     void write(const std::string& rel, const std::string& text) {
-        fs::create_directories((ws / rel).parent_path());
-        std::ofstream(ws / rel, std::ios::binary) << text;
+        WriteFile(Join(ws, rel), text);
     }
     // The client's machine file.
-    void machine(const std::string& text) { std::ofstream(base / "machine.conf", std::ios::binary) << text; }
-    static std::string read(const fs::path& p) {
-        std::ifstream f(p, std::ios::binary);
-        std::stringstream ss;
-        ss << f.rdbuf();
-        return ss.str();
+    void machine(const std::string& text) { WriteFile(Join(base, "machine.conf"), text); }
+    static std::string read(const std::string& p) {
+        return ReadFile(p);
     }
     // A job that runs the helper command with the arguments, writing its
     // output.
@@ -109,9 +104,9 @@ config linux-amd64-gcc {
         o.cwd = ws;
         o.requests = std::move(requests);
         o.cache_dir = cache;
-        o.machine_file = base / "machine.conf";
-        o.device_locks_dir = base / "locks";
-        o.cpu_slots_dir = base / "cpus";  // not the machine's (ENGINE-005)
+        o.machine_file = Join(base, "machine.conf");
+        o.device_locks_dir = Join(base, "locks");
+        o.cpu_slots_dir = Join(base, "cpus");  // not the machine's (ENGINE-005)
         o.environment = env;
         o.print = [this](const std::string& s) { printed += s; };
         return o;
@@ -125,17 +120,17 @@ config linux-amd64-gcc {
         for (const auto& e : r.errors) s += e + "\n";
         return s;
     }
-    fs::path out(const std::string& task, const std::string& file) const { return ws / ".jolt/out/linux-amd64-gcc" / task / "out" / file; }
+    std::string out(const std::string& task, const std::string& file) const { return Join(ws, ".jolt/out/linux-amd64-gcc", task, "out", file); }
     void secret(const std::string& value) {
         std::erase_if(env, [](const auto& kv) { return kv.first == "JOLT_SECRET_SIGNING_KEY"; });
         if (!value.empty()) env.emplace_back("JOLT_SECRET_SIGNING_KEY", value);
     }
     // Every file below dir that contains text.
-    static std::vector<std::string> filesContaining(const fs::path& dir, const std::string& text) {
+    static std::vector<std::string> filesContaining(const std::string& dir, const std::string& text) {
         std::vector<std::string> found;
-        std::error_code ec;
-        for (auto it = fs::recursive_directory_iterator(dir, ec); !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
-            if (it->is_regular_file(ec) && read(it->path()).find(text) != std::string::npos) found.push_back(it->path().string());
+        for (const auto& rel : WalkTree(dir)) {
+            std::string p = Join(dir, rel);
+            if (IsRegular(p) && read(p).find(text) != std::string::npos) found.push_back(p);
         }
         return found;
     }
@@ -144,29 +139,36 @@ config linux-amd64-gcc {
 // A pseudo-terminal: the job uses its slave as the device, the test its
 // master.
 struct Pty {
-    int master = -1;
+    gopp::ptr<gopp::os::File> master;
     std::string slave;
     Pty() {
-        master = ::posix_openpt(O_RDWR | O_NOCTTY | O_CLOEXEC);
-        if (master < 0 || ::grantpt(master) != 0 || ::unlockpt(master) != 0) return;
-        if (const char* n = ::ptsname(master)) slave = n;
+        auto [m, tty, err] = gopp::pty::Open();
+        if (err) return;
+        master = m;
+        slave = tty->Name().view();
+        tty->Close();  // only the job opens the slave
     }
     ~Pty() {
-        if (master >= 0) ::close(master);
+        if (master) master->Close();
     }
     bool Ok() const { return !slave.empty(); }
+    // What the master holds now, without waiting for more: its descriptor
+    // is non-blocking (it is on the poller).
     std::string Drain() const {
         std::string s;
-        ::fcntl(master, F_SETFL, ::fcntl(master, F_GETFL) | O_NONBLOCK);
-        char buf[256];
-        for (ssize_t n; (n = ::read(master, buf, sizeof buf)) > 0;) s.append(buf, static_cast<std::size_t>(n));
+        auto [rc, err] = master->SyscallConn();
+        if (err) return s;
+        rc->Control([&](gopp::uintptr fd) {
+            std::array<gopp::byte, 256> buf{};
+            for (int n; (n = gopp::syscall::Read(static_cast<int>(fd), buf).first) > 0;) s.append(gopp::asStringView(std::span<const gopp::byte>(buf.data(), static_cast<std::size_t>(n))));
+        });
         return s;
     }
 };
 
 // When an interval job slept: its start and end, in nanoseconds.
-std::pair<long long, long long> interval(const fs::path& p) {
-    std::ifstream f(p);
+std::pair<long long, long long> interval(const std::string& p) {
+    std::istringstream f(ReadFile(p));
     long long a = 0, b = 0;
     f >> a >> b;
     return {a, b};
@@ -177,7 +179,7 @@ std::pair<long long, long long> interval(const fs::path& p) {
 // ---------------------------------------------------------------- SANDBOX-005
 
 TEST_F(MachineCapsTest, SANDBOX005_S01_AJobWithCapsKvmUsesDevKvm) {
-    if (::access("/dev/kvm", R_OK | W_OK) != 0) GTEST_SKIP() << "the machine has no /dev/kvm the user can read and write";
+    if (gopp::unix::Access("/dev/kvm", gopp::unix::R_OK_ | gopp::unix::W_OK_)) GTEST_SKIP() << "the machine has no /dev/kvm the user can read and write";
     write("rules/vm.rules", rule("vm.test", "  use caps.kvm\n", job("kvm.txt", {"open", "/dev/kvm", "${out}/kvm.txt"})) +
                                 rule("plain", "", job("nokvm.txt", {"open", "/dev/kvm", "${out}/nokvm.txt"})));
     write("img/jolt.build", "task img.test {\n  use rule.vm.test\n}\ntask img.plain {\n  use rule.plain\n}\n");
@@ -192,15 +194,15 @@ TEST_F(MachineCapsTest, SANDBOX005_S02_AMachineWithoutKvmCantRunTheJob) {
     write("rules/vm.rules", rule("vm.test", "  use caps.kvm\n", job("kvm.txt", {"open", "/dev/kvm", "${out}/kvm.txt"})));
     write("img/jolt.build", "task img.test {\n  use rule.vm.test\n}\n");
     auto o = options({"img.test"});
-    o.kvm_device = base / "no-kvm";
+    o.kvm_device = Join(base, "no-kvm");
     printed.clear();
     auto r = RunSession(o);
     EXPECT_EQ(r.exit_code, 1) << printed;
     std::string e = errors(r);
     EXPECT_NE(e.find("img.test@linux-amd64-gcc job kvm.txt"), std::string::npos) << e;
     EXPECT_NE(e.find("caps.kvm"), std::string::npos) << e;
-    EXPECT_NE(e.find("has no usable " + (base / "no-kvm").string()), std::string::npos) << e;
-    EXPECT_FALSE(fs::exists(out("img.test", "kvm.txt")));
+    EXPECT_NE(e.find("has no usable " + Join(base, "no-kvm")), std::string::npos) << e;
+    EXPECT_FALSE(Exists(out("img.test", "kvm.txt")));
 }
 
 // ---------------------------------------------------------------- SANDBOX-006
@@ -223,8 +225,8 @@ TEST_F(MachineCapsTest, SANDBOX006_S01_AJobWithCapsDeviceUsesTheDeviceAndNoOther
 }
 
 TEST_F(MachineCapsTest, SANDBOX006_S02_ADeviceIsUsedByOneJobAtATime) {
-    ASSERT_EQ(::mkfifo((base / "board1").c_str(), 0600), 0);
-    machine("machine {\n  cpus = 8\n  devices {\n    board1 = \"" + (base / "board1").string() + "\"\n  }\n}\n");
+    ASSERT_FALSE(gopp::syscall::Mkfifo(Join(base, "board1"), 0600));
+    machine("machine {\n  cpus = 8\n  devices {\n    board1 = \"" + Join(base, "board1") + "\"\n  }\n}\n");
     write("rules/hil.rules", rule("hil.flash", "  use caps.device.board1\n",
                                   job("a.txt", {"interval", "${out}/a.txt", "0.4"}) + job("b.txt", {"interval", "${out}/b.txt", "0.4"})) +
                                  rule("hil.boot", "  use caps.device.board1\n", job("c.txt", {"interval", "${out}/c.txt", "0.4"})));
@@ -242,34 +244,28 @@ TEST_F(MachineCapsTest, SANDBOX006_S02_ADeviceIsUsedByOneJobAtATime) {
 TEST_F(MachineCapsTest, SANDBOX006_S02_AJobWaitsForADeviceAnotherBuildHolds) {
     // Another build or worker of the machine holds board1 for a while: the
     // job starts only once it is free.
-    ASSERT_EQ(::mkfifo((base / "board1").c_str(), 0600), 0);
-    machine("machine { devices { board1 = \"" + (base / "board1").string() + "\" } }\n");
+    ASSERT_FALSE(gopp::syscall::Mkfifo(Join(base, "board1"), 0600));
+    machine("machine { devices { board1 = \"" + Join(base, "board1") + "\" } }\n");
     write("rules/hil.rules", rule("hil.flash", "  use caps.device.board1\n", job("a.txt", {"interval", "${out}/a.txt", "0"})));
     write("fw/jolt.build", "task fw.test {\n  use rule.hil.flash\n}\n");
-    auto held = DeviceLock::TryAcquire(base / "locks", base / "board1");
+    auto held = DeviceLock::TryAcquire(Join(base, "locks"), Join(base, "board1"));
     ASSERT_TRUE(std::holds_alternative<DeviceLock>(held));
-    timespec ts;
-    int fds[2];
-    ASSERT_EQ(::pipe(fds), 0);
-    pid_t child = ::fork();
-    ASSERT_GE(child, 0);
-    if (child == 0) {
-        // Releases it after 1 s, in another process.
-        ::close(fds[0]);
-        ::usleep(1000000);
-        ::clock_gettime(CLOCK_MONOTONIC, &ts);
-        long long t = static_cast<long long>(ts.tv_sec) * 1000000000LL + ts.tv_nsec;
-        (void)!::write(fds[1], &t, sizeof t);
-        ::_exit(0);
-    }
-    held = std::monostate{};  // the child's copy of the lock file still holds it
-    ::close(fds[1]);
+    held = std::monostate{};
+    // Another process takes it, and releases it after 1 s: the test
+    // program's hold-device, which prints "held", then when it released it.
+    auto holder = gopp::os::exec::Command(jolt::testing::HelperProgram(), jolt::testing::helperArg, "hold-device", Join(base, "locks"),
+                                          Join(base, "board1"), "1");
+    auto [pipe, perr] = holder->StdoutPipe();
+    ASSERT_FALSE(perr);
+    ASSERT_FALSE(holder->Start());
+    gopp::bufio::Reader lines(pipe);
+    auto [first, ferr] = lines.ReadString('\n');
+    ASSERT_EQ(first, "held\n") << (ferr ? ferr.Error().view() : "");
     auto r = run({"fw.test"});
-    long long released = 0;
-    ASSERT_EQ(::read(fds[0], &released, sizeof released), static_cast<ssize_t>(sizeof released));
-    ::close(fds[0]);
-    int status = 0;
-    ::waitpid(child, &status, 0);
+    auto [last, lerr] = lines.ReadString('\n');
+    ASSERT_FALSE(lerr) << lerr.Error().view();
+    long long released = std::stoll(std::string(last.view()));
+    holder->Wait();
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
     EXPECT_GE(interval(out("fw.test", "a.txt")).first, released);
 }
@@ -284,21 +280,20 @@ TEST_F(MachineCapsTest, SANDBOX006_S03_ADeviceTheMachineDoesntDeclareCantBeUsed)
     EXPECT_NE(e.find("fw.test@linux-amd64-gcc job flash.txt"), std::string::npos) << e;
     EXPECT_NE(e.find("caps.device.board1"), std::string::npos) << e;
     EXPECT_NE(e.find("declares no device board1"), std::string::npos) << e;
-    EXPECT_FALSE(fs::exists(out("fw.test", "flash.txt")));
+    EXPECT_FALSE(Exists(out("fw.test", "flash.txt")));
 }
 
 TEST_F(MachineCapsTest, SANDBOX006_ADeviceWhosePathDoesntExistFailsTheJobNamingItThePathAndTheMachine) {
-    machine("machine { devices { board1 = \"" + (base / "ttyUSB9").string() + "\" } }\n");
+    machine("machine { devices { board1 = \"" + Join(base, "ttyUSB9") + "\" } }\n");
     write("rules/hil.rules", rule("hil.flash", "  use caps.device.board1\n", job("flash.txt", {"write", "${out}/flash.txt", "x"})));
     write("fw/jolt.build", "task fw.test {\n  use rule.hil.flash\n}\n");
     auto r = run({"fw.test"});
     EXPECT_EQ(r.exit_code, 1) << printed;
     std::string e = errors(r);
-    char host[256] = {};
-    ::gethostname(host, sizeof(host) - 1);
+    auto [host, herr] = gopp::os::Hostname();
     EXPECT_NE(e.find("board1"), std::string::npos) << e;
-    EXPECT_NE(e.find((base / "ttyUSB9").string()), std::string::npos) << e;
-    EXPECT_NE(e.find(std::string("on the machine ") + host), std::string::npos) << e;
+    EXPECT_NE(e.find(Join(base, "ttyUSB9")), std::string::npos) << e;
+    EXPECT_NE(e.find("on the machine " + host.str()), std::string::npos) << e;
 }
 
 TEST_F(MachineCapsTest, SANDBOX006_TheDevicesPathIsntFingerprinted) {
@@ -343,9 +338,9 @@ TEST_F(MachineCapsTest, SANDBOX006_ACpusThatIsntAnIntegerOfAtLeast1StopsTheBuild
     auto r = run({"many"});
     EXPECT_EQ(r.exit_code, 2);
     std::string e = errors(r);
-    EXPECT_NE(e.find((base / "machine.conf").string() + ":2:"), std::string::npos) << e;
+    EXPECT_NE(e.find(Join(base, "machine.conf") + ":2:"), std::string::npos) << e;
     EXPECT_NE(e.find("cpus = 0"), std::string::npos) << e;
-    EXPECT_FALSE(fs::exists(out("many", "i.txt")));
+    EXPECT_FALSE(Exists(out("many", "i.txt")));
 }
 
 // ---------------------------------------------------------------- SANDBOX-007
@@ -375,11 +370,11 @@ TEST_F(MachineCapsTest, SANDBOX007_S01_AJobGetsItsSecretAsAnEnvironmentVariableA
 }
 
 TEST_F(MachineCapsTest, SANDBOX007_S01_ASecretFromTheSecretsDirectory) {
-    fs::create_directories(base / "secrets");
-    ::chmod((base / "secrets").c_str(), 0700);
-    std::ofstream(base / "secrets" / "signing_key") << "from-the-file";
-    ::chmod((base / "secrets" / "signing_key").c_str(), 0600);
-    machine("machine { secrets_dir = \"" + (base / "secrets").string() + "\" }\n");
+    MkdirAll(Join(base, "secrets"));
+    Chmod(Join(base, "secrets"), 0700);
+    WriteFile(Join(base, "secrets", "signing_key"), "from-the-file");
+    Chmod(Join(base, "secrets", "signing_key"), 0600);
+    machine("machine { secrets_dir = \"" + Join(base, "secrets") + "\" }\n");
     write("rules/sign.rules", signRules(job("env.txt", {"getenv", "JOLT_SECRET_SIGNING_KEY", "${out}/env.txt"}) + job("print.txt", {"env", "${out}/print.txt"})));
     write("app/jolt.build", "task app.signed {\n  use rule.sign.binary\n}\n");
     auto r = run({"app.signed"});
@@ -407,23 +402,22 @@ TEST_F(MachineCapsTest, SANDBOX007_S02_TheSecretsValueIsRedactedFromOutputAndLog
     // stored with them, the digest index).
     // The build's jolt.log and its job's log (ENGINE-006).
     std::string logs;
-    std::error_code lec;
-    for (auto it = fs::recursive_directory_iterator(ws / ".jolt/log", lec); !lec && it != fs::recursive_directory_iterator(); it.increment(lec)) {
-        if (it->is_regular_file(lec)) logs += read(it->path());
+    for (const auto& rel : WalkTree(Join(ws, ".jolt/log"))) {
+        if (IsRegular(Join(ws, ".jolt/log", rel))) logs += read(Join(ws, ".jolt/log", rel));
     }
-    EXPECT_GE(filesContaining(ws / ".jolt/log", "JOLT_SECRET_SIGNING_KEY=****").size(), 2u) << "jolt.log and the job's log";
+    EXPECT_GE(filesContaining(Join(ws, ".jolt/log"), "JOLT_SECRET_SIGNING_KEY=****").size(), 2u) << "jolt.log and the job's log";
     EXPECT_NE(logs.find("JOLT_SECRET_SIGNING_KEY=****"), std::string::npos) << logs;
-    EXPECT_EQ(filesContaining(ws / ".jolt", secretValue), std::vector<std::string>{});
+    EXPECT_EQ(filesContaining(Join(ws, ".jolt"), secretValue), std::vector<std::string>{});
     EXPECT_EQ(filesContaining(cache, secretValue), std::vector<std::string>{});
     // Nor in any fingerprint...
     for (const auto& i : r.instances) {
         for (const auto& f : i.fingerprints) EXPECT_EQ(f.find(secretValue), std::string::npos);
     }
     // ...or jolt inspect's output, which names only the capability.
-    ::setenv("JOLT_SECRET_SIGNING_KEY", secretValue.c_str(), 1);
+    gopp::os::Setenv("JOLT_SECRET_SIGNING_KEY", secretValue);
     gopp::bytes::Buffer iout, ierr;
     int code = jolt::cli::Main({"inspect", "app.signed"}, ws, iout, ierr);
-    ::unsetenv("JOLT_SECRET_SIGNING_KEY");
+    gopp::os::Unsetenv("JOLT_SECRET_SIGNING_KEY");
     std::string inspected = iout.String().str() + ierr.String().str();
     EXPECT_EQ(code, 0) << inspected;
     EXPECT_EQ(inspected.find(secretValue), std::string::npos) << inspected;
@@ -442,7 +436,7 @@ TEST_F(MachineCapsTest, SANDBOX007_S03_AMissingSecretFailsTheBuildBeforeItStarts
     // No job ran.
     EXPECT_EQ(printed.find("succeeded"), std::string::npos) << printed;
     EXPECT_EQ(printed.find("failed app.signed"), std::string::npos) << printed;
-    EXPECT_FALSE(fs::exists(out("app.signed", "sig.txt")));
+    EXPECT_FALSE(Exists(out("app.signed", "sig.txt")));
 }
 
 TEST_F(MachineCapsTest, SANDBOX007_S04_ChangingTheSecretsValueDoesntChangeTheFingerprint) {
@@ -460,14 +454,14 @@ TEST_F(MachineCapsTest, SANDBOX007_S04_ChangingTheSecretsValueDoesntChangeTheFin
 }
 
 TEST_F(MachineCapsTest, SANDBOX007_ASecretsDirectoryOthersCanReadIsRefused) {
-    fs::create_directories(base / "secrets");
-    ::chmod((base / "secrets").c_str(), 0755);
-    std::ofstream(base / "secrets" / "signing_key") << "v";
-    machine("machine { secrets_dir = \"" + (base / "secrets").string() + "\" }\n");
+    MkdirAll(Join(base, "secrets"));
+    Chmod(Join(base, "secrets"), 0755);
+    WriteFile(Join(base, "secrets", "signing_key"), "v");
+    machine("machine { secrets_dir = \"" + Join(base, "secrets") + "\" }\n");
     secret("");
     write("rules/sign.rules", signRules(job("sig.txt", {"write", "${out}/sig.txt", "signed"})));
     write("app/jolt.build", "task app.signed {\n  use rule.sign.binary\n}\n");
     auto r = run({"app.signed"});
     EXPECT_NE(r.exit_code, 0);
-    EXPECT_NE(errors(r).find("chmod 700 " + (base / "secrets").string()), std::string::npos) << errors(r);
+    EXPECT_NE(errors(r).find("chmod 700 " + Join(base, "secrets")), std::string::npos) << errors(r);
 }

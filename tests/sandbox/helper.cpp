@@ -1,5 +1,6 @@
 #include "sandbox/helper.hpp"
 
+#include "engine/machine.hpp"
 #include "ident/hash.hpp"
 #include "ident/run.hpp"
 
@@ -27,6 +28,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <format>
+#include <variant>
 
 namespace jolt::testing {
 
@@ -425,6 +427,22 @@ int run(const std::vector<std::string>& a) {
         c->Stderr = gopp::ptr<os::File>(&os::Stderr);
         if (auto err = c->Start()) return fail("fork", err);
         out("started\n");
+        return 0;
+    }
+    if (cmd == "hold-device") {
+        // hold-device <locks> <device> <seconds>: takes the device as a
+        // build does (SANDBOX-006), prints "held", keeps it for seconds,
+        // prints when it gives it back (nanoseconds of the monotonic clock)
+        // and gives it back.
+        need(4);
+        auto held = engine::DeviceLock::TryAcquire(a[1], a[2]);
+        if (!std::holds_alternative<engine::DeviceLock>(held)) {
+            errOut("hold-device: " + a[2] + " isn't free\n");
+            return 1;
+        }
+        out("held\n");
+        gopp::time::Sleep(seconds(a[3]));
+        out(std::format("{}\n", gopp::runtime::nanotime()));
         return 0;
     }
     if (cmd == "untar") {
