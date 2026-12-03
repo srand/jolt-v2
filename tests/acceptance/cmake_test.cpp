@@ -416,8 +416,27 @@ TEST_F(CMakeTest, CMAKE001_S13_AMissingCmakeFailsTheJob) {
     // Nix shell, so the client's own PATH finds host programs, DIST-005).
     std::string bin = Join(base, "bin");
     MkdirAll(bin);
+    // The program itself: not ccache, whose masquerade directory the legacy
+    // build puts first on PATH (ADR-0015). Linked as g++, ccache would look
+    // for the real g++ on this PATH and find only itself.
+    auto program = [](const std::string& name) -> std::optional<std::string> {
+        std::string path(gopp::os::Getenv("PATH").view());
+        for (std::size_t a = 0; a <= path.size();) {
+            std::size_t c = path.find(':', a);
+            if (c == std::string::npos) c = path.size();
+            if (c > a) {
+                std::string cand = Join(path.substr(a, c - a), name);
+                if (IsRegular(cand)) {
+                    std::string real = Canonical(cand);
+                    if (!real.ends_with("/ccache")) return real;
+                }
+            }
+            a = c + 1;
+        }
+        return std::nullopt;
+    };
     for (const char* p : {"gcc", "g++", "ar", "ninja", "make"}) {
-        if (auto f = jolt::testing::OnPath(p)) Symlink(Canonical(*f), Join(bin, p));
+        if (auto f = program(p)) Symlink(*f, Join(bin, p));
     }
     auto [saved, old] = gopp::os::LookupEnv("PATH");
     gopp::os::Setenv("PATH", bin);
