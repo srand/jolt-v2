@@ -2,6 +2,7 @@
 // builds that download from a local HTTPS server, through a transport that
 // trusts its test certificate.
 #include "engine/session.hpp"
+#include "sandbox/helper.hpp"
 
 #include <gopp/archive/tar.hpp>
 #include <gopp/bytes.hpp>
@@ -9,20 +10,18 @@
 #include <gopp/crypto/sha256.hpp>
 #include <gopp/io.hpp>
 #include <gopp/net/http/httptest.hpp>
+#include <gopp/os.hpp>
 #include <gopp/sync.hpp>
 
 #include <gtest/gtest.h>
 
 #include <atomic>
 #include <cstdlib>
-#include <filesystem>
-#include <fstream>
 #include <map>
 #include <sstream>
-#include <unistd.h>
 
 using namespace jolt::engine;
-namespace fs = std::filesystem;
+using namespace jolt::testing;
 
 namespace {
 
@@ -57,11 +56,8 @@ std::string tarGz(const std::vector<std::tuple<std::string, std::string, int>>& 
     return std::string(gopp::asStringView(buf->Bytes()));
 }
 
-std::string readFile(const fs::path& p) {
-    std::ifstream f(p, std::ios::binary);
-    std::stringstream ss;
-    ss << f.rdbuf();
-    return ss.str();
+std::string readFile(const std::string& p) {
+    return ReadFile(p);
 }
 
 const char* workspaceText = R"(workspace {
@@ -87,7 +83,7 @@ struct Received {
 
 class DownloadTest : public ::testing::Test {
 protected:
-    fs::path base, ws, cache;
+    std::string base, ws, cache;
     std::string printed;
     gopp::ptr<gopp::httptest::Server> server;
     gopp::sync::Mutex mu;
@@ -118,12 +114,11 @@ protected:
             w.WriteHeader(a.status);
             gopp::io::WriteString(w, a.body);
         }));
-        const char* home = std::getenv("HOME");
-        base = fs::path(home ? home : ".") / ".cache" / "jolt-tests" /
-               ("download-" + std::to_string(::getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
-        fs::remove_all(base);
-        ws = base / "ws";
-        cache = base / "cache";
+        std::string home(gopp::os::Getenv("HOME").view());
+        base = Join(home.empty() ? std::string(".") : home, ".cache", "jolt-tests", "download-" + std::to_string(gopp::os::Getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
+        RemoveAll(base);
+        ws = Join(base, "ws");
+        cache = Join(base, "cache");
         write("jolt.workspace", workspaceText);
         write("build/rules/.keep", "");
         archive = tarGz({{"protobuf-3.21.12/CMakeLists.txt", "project(protobuf)\n", 0644},
@@ -134,14 +129,12 @@ protected:
     }
     void TearDown() override {
         server->Close();
-        std::error_code ec;
-        if (!base.empty()) fs::remove_all(base, ec);
+        if (!base.empty()) RemoveAll(base);
     }
 
     std::string url(const std::string& path) const { return server->URL.str() + path; }
     void write(const std::string& rel, const std::string& text) {
-        fs::create_directories((ws / rel).parent_path());
-        std::ofstream(ws / rel, std::ios::binary) << text;
+        WriteFile(Join(ws, rel), text);
     }
     // third_party/protobuf/jolt.build: line 3 sets http.url; more holds other
     // params of rule.http.get, as short name and value, each set by its
@@ -192,8 +185,8 @@ protected:
         return {};
     }
     // Where an artifact of a task is placed in .jolt/out (ENGINE-004).
-    fs::path out(const std::string& rel) const {
-        return ws / ".jolt/out/linux-amd64-gcc" / rel;
+    std::string out(const std::string& rel) const {
+        return Join(ws, ".jolt/out/linux-amd64-gcc", rel);
     }
 };
 
@@ -206,9 +199,8 @@ TEST_F(DownloadTest, DOWNLOAD001_S01_AnArchiveIsDownloadedCheckedAndUnpacked) {
     EXPECT_EQ(received[0].method, "GET");
     EXPECT_EQ(received[0].path, "/protobuf-cpp-3.21.12.tar.gz");
     EXPECT_EQ(readFile(out("protobuf_src/download/tree/CMakeLists.txt")), "project(protobuf)\n");
-    std::error_code ec;
-    for (auto it = fs::recursive_directory_iterator(out("protobuf_src"), ec); !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
-        EXPECT_NE(it->path().filename(), "protobuf-cpp-3.21.12.tar.gz");
+    for (const auto& rel : WalkTree(out("protobuf_src"))) {
+        EXPECT_NE(Base(rel), "protobuf-cpp-3.21.12.tar.gz");
     }
     // Shown like a job that executes commands, named by its file (ENGINE-006).
     EXPECT_NE(printed.find("succeeded protobuf_src@linux-amd64-gcc http protobuf-cpp-3.21.12.tar.gz"), std::string::npos) << printed;
@@ -231,7 +223,7 @@ TEST_F(DownloadTest, DOWNLOAD001_S03_AFileWhoseHashDoesntMatchFailsTheJob) {
                                  hexOf(archive), hexOf("different bytes")}) {
         EXPECT_NE(e.find(s), std::string::npos) << s << "\n" << e;
     }
-    EXPECT_FALSE(fs::exists(out("protobuf_src/download")));
+    EXPECT_FALSE(Exists(out("protobuf_src/download")));
     // Nothing published: building again downloads again.
     run({"protobuf_src"});
     EXPECT_EQ(received.size(), 2u);
@@ -261,7 +253,7 @@ TEST_F(DownloadTest, DOWNLOAD001_S06_ARedirectIsFollowed) {
     answers["/mirror/p.tar.gz"] = {Answer{200, archive, ""}};
     auto r = run({"protobuf_src"});
     ASSERT_EQ(r.exit_code, 0) << errors(r);
-    EXPECT_TRUE(fs::exists(out("protobuf_src/download/tree/CMakeLists.txt")));
+    EXPECT_TRUE(Exists(out("protobuf_src/download/tree/CMakeLists.txt")));
 }
 
 TEST_F(DownloadTest, DOWNLOAD001_S07_WithRedirectErrorARedirectFailsTheJob) {
@@ -293,7 +285,7 @@ TEST_F(DownloadTest, DOWNLOAD001_S08_APlainHttpUrlIsFetchedAndItsHashChecked) {
     ASSERT_EQ(r.exit_code, 0) << errors(r);
     ASSERT_EQ(received.size(), 1u);
     EXPECT_EQ(received[0].method, "GET");
-    EXPECT_TRUE(fs::exists(out("protobuf_src/download/tree/CMakeLists.txt")));
+    EXPECT_TRUE(Exists(out("protobuf_src/download/tree/CMakeLists.txt")));
 }
 
 TEST_F(DownloadTest, DOWNLOAD001_S09_AMissingSha256IsAnEvaluationError) {
@@ -361,7 +353,7 @@ TEST_F(DownloadTest, DOWNLOAD001_S12_AnArchiveEntryThatLeavesTheTreeFailsTheJob)
                                  std::string("protobuf-3.21.12/../../etc/passwd")}) {
         EXPECT_NE(e.find(s), std::string::npos) << s << "\n" << e;
     }
-    EXPECT_FALSE(fs::exists(out("protobuf_src/download")));
+    EXPECT_FALSE(Exists(out("protobuf_src/download")));
 }
 
 // A gzip-compressed tar of "bb/bin/busybox" and n symbolic links to it,
@@ -397,20 +389,21 @@ TEST_F(DownloadTest, CACHE004_S08_UnpackingAnArchiveKeepsItsLinks) {
     protobufSrc(url("/protobuf-cpp-3.21.12.tar.gz"), {});
     auto r = run({"protobuf_src"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
-    fs::path tree = out("protobuf_src/download/tree");
-    EXPECT_TRUE(fs::is_regular_file(fs::symlink_status(tree / "bin/busybox")));
+    std::string tree = out("protobuf_src/download/tree");
+    EXPECT_TRUE(LstatIsRegular(Join(tree, "bin/busybox")));
     std::size_t links = 0, files = 0;
-    for (const auto& e : fs::directory_iterator(tree / "bin")) {
-        if (fs::is_symlink(e.symlink_status())) {
+    for (const auto& name : ReadDirNames(Join(tree, "bin"))) {
+        std::string p = Join(tree, "bin", name);
+        if (IsSymlink(p)) {
             ++links;
-            EXPECT_EQ(fs::read_symlink(e.path()), fs::path("busybox")) << e.path();
+            EXPECT_EQ(Readlink(p), std::string("busybox")) << p;
         } else {
             ++files;
         }
     }
     EXPECT_EQ(links, 300u);
     EXPECT_EQ(files, 1u);
-    EXPECT_EQ(readFile(tree / "bin/l299"), "busybox");
+    EXPECT_EQ(readFile(Join(tree, "bin/l299")), "busybox");
 }
 
 TEST_F(DownloadTest, CACHE005_S05_UnpackingAnArchiveKeepsItsEmptyDirectories) {
@@ -437,17 +430,17 @@ TEST_F(DownloadTest, CACHE005_S05_UnpackingAnArchiveKeepsItsEmptyDirectories) {
     protobufSrc(url("/protobuf-cpp-3.21.12.tar.gz"), {});
     auto r = run({"protobuf_src"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
-    fs::path tree = out("protobuf_src/download/tree");
-    EXPECT_TRUE(fs::is_directory(fs::symlink_status(tree / "proc")));
-    EXPECT_TRUE(fs::is_empty(tree / "proc"));
-    EXPECT_EQ(readFile(tree / "bin/busybox"), "busybox");
+    std::string tree = out("protobuf_src/download/tree");
+    EXPECT_TRUE(LstatIsDir(Join(tree, "proc")));
+    EXPECT_TRUE(IsEmptyDir(Join(tree, "proc")));
+    EXPECT_EQ(readFile(Join(tree, "bin/busybox")), "busybox");
     // From the local cache again, once .jolt/out is gone.
-    fs::remove_all(ws / ".jolt/out");
+    RemoveAll(Join(ws, ".jolt/out"));
     auto again = run({"protobuf_src"});
     ASSERT_EQ(again.exit_code, 0) << errors(again);
     EXPECT_EQ(executed(again), 0u);
-    EXPECT_TRUE(fs::is_directory(fs::symlink_status(tree / "proc")));
-    EXPECT_TRUE(fs::is_empty(tree / "proc"));
+    EXPECT_TRUE(LstatIsDir(Join(tree, "proc")));
+    EXPECT_TRUE(IsEmptyDir(Join(tree, "proc")));
 }
 
 TEST_F(DownloadTest, CACHE004_S11_UnpackingRewritesAnAbsoluteLinkAsRelative) {
@@ -456,10 +449,10 @@ TEST_F(DownloadTest, CACHE004_S11_UnpackingRewritesAnAbsoluteLinkAsRelative) {
     protobufSrc(url("/protobuf-cpp-3.21.12.tar.gz"), {});
     auto r = run({"protobuf_src"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
-    fs::path tree = out("protobuf_src/download/tree");
-    ASSERT_TRUE(fs::is_symlink(tree / "bin/l0"));
-    EXPECT_EQ(fs::read_symlink(tree / "bin/l0"), fs::path("busybox"));
-    EXPECT_EQ(readFile(tree / "bin/l0"), "busybox");
+    std::string tree = out("protobuf_src/download/tree");
+    ASSERT_TRUE(IsSymlink(Join(tree, "bin/l0")));
+    EXPECT_EQ(Readlink(Join(tree, "bin/l0")), std::string("busybox"));
+    EXPECT_EQ(readFile(Join(tree, "bin/l0")), "busybox");
 }
 
 TEST_F(DownloadTest, CACHE004_S11_AnAbsoluteLinkThatClimbsAboveTheTreeStillFailsTheJob) {
@@ -548,9 +541,9 @@ TEST_F(DownloadTest, DOWNLOAD001_S15_ANewUrlGivesANewFingerprint) {
 
 TEST_F(DownloadTest, DOWNLOAD001_S16_ExecutableBitsSurviveUnpacking) {
     ASSERT_EQ(run({"protobuf_src"}).exit_code, 0) << printed;
-    auto perms = [&](const char* p) { return fs::status(out(std::string("protobuf_src/download/tree/") + p)).permissions() & fs::perms::owner_exec; };
-    EXPECT_NE(perms("autogen.sh"), fs::perms::none);
-    EXPECT_EQ(perms("README.md"), fs::perms::none);
+    auto perms = [&](const char* p) { return Perm(out(std::string("protobuf_src/download/tree/") + p)) & 0100; };
+    EXPECT_NE(perms("autogen.sh"), 0u);
+    EXPECT_EQ(perms("README.md"), 0u);
 }
 
 TEST_F(DownloadTest, DOWNLOAD001_S17_OneDownloadServesEveryConfiguration) {

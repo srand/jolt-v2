@@ -23,6 +23,7 @@
 #include <gopp/bytes.hpp>
 #include <gopp/context.hpp>
 #include <gopp/grpc.hpp>
+#include <gopp/os.hpp>
 #include <gopp/runtime.hpp>
 #include <gopp/sync.hpp>
 #include <gopp/time.hpp>
@@ -31,15 +32,12 @@
 
 #include <atomic>
 #include <cstring>
-#include <filesystem>
-#include <fstream>
 #include <sstream>
 
 #include <sys/stat.h>
-#include <unistd.h>
 
 using namespace jolt::engine;
-namespace fs = std::filesystem;
+using namespace jolt::testing;
 namespace pb = jolt::scheduler::v1;
 namespace grpc = gopp::grpc;
 namespace context = gopp::context;
@@ -106,15 +104,11 @@ gopp::slice<gopp::byte> bytes(std::string_view s) {
 std::string text(const gopp::slice<gopp::byte>& b) { return std::string(reinterpret_cast<const char*>(b.data()), b.size()); }
 bool contains(std::string_view s, std::string_view part) { return s.find(part) != std::string_view::npos; }
 
-std::string readAll(const fs::path& p) {
-    std::ifstream f(p, std::ios::binary);
-    std::stringstream ss;
-    ss << f.rdbuf();
-    return ss.str();
+std::string readAll(const std::string& p) {
+    return ReadFile(p);
 }
-void write(const fs::path& p, const std::string& t) {
-    fs::create_directories(p.parent_path());
-    std::ofstream(p, std::ios::binary) << t;
+void write(const std::string& p, const std::string& t) {
+    WriteFile(p, t);
 }
 
 // A worker over Workers.Work (DIST-002's protocol), in a fiber of its own,
@@ -129,9 +123,9 @@ public:
         std::uint32_t cpus = 4;
     };
 
-    TestWorker(Options o, std::string schedulerAddr, std::string cacheUrl, std::string token, fs::path dir)
+    TestWorker(Options o, std::string schedulerAddr, std::string cacheUrl, std::string token, std::string dir)
         : o_(std::move(o)), addr_(std::move(schedulerAddr)), cacheUrl_(std::move(cacheUrl)), token_(std::move(token)), dir_(std::move(dir)) {
-        fs::create_directories(dir_ / "objects");
+        MkdirAll(Join(dir_, "objects"));
         gopp::go([this] { loop(); });
     }
     ~TestWorker() {
@@ -173,7 +167,7 @@ public:
 private:
     Options o_;
     std::string addr_, cacheUrl_, token_;
-    fs::path dir_;
+    std::string dir_;
     std::atomic<bool> stop_{false}, done_{false}, registered_{false};
     std::atomic<std::size_t> assigned_{0};
     gopp::sync::Mutex mu_;
@@ -256,23 +250,23 @@ private:
         ASSERT_TRUE(std::holds_alternative<std::unique_ptr<jolt::cache::Client>>(client));
         auto& c = *std::get<std::unique_ptr<jolt::cache::Client>>(client);
         jolt::dist::RemoteStore remote(c, build);
-        jolt::dist::DirStore local(dir_ / "objects");
+        jolt::dist::DirStore local(Join(dir_, "objects"));
         jolt::dist::Stager stager(local);
 
         // Staging: the input tree and each dependency artifact's tree.
-        fs::path job = dir_ / ("job-" + std::to_string(a.Attempt->JobId) + "-" + std::to_string(a.Attempt->Attempt));
-        fs::remove_all(job);
+        std::string job = Join(dir_, "job-" + std::to_string(a.Attempt->JobId) + "-" + std::to_string(a.Attempt->Attempt));
+        RemoveAll(job);
         std::string staged;
-        auto place = [&](const jolt::ident::Digest& root, const fs::path& at) -> bool {
+        auto place = [&](const jolt::ident::Digest& root, const std::string& at) -> bool {
             auto f = stager.Fetch(root, remote);
             if (f.error) return false;
             if (stager.Place(root, at)) return false;
-            std::vector<fs::path> files;
-            for (auto& p : fs::recursive_directory_iterator(at)) {
-                if (p.is_regular_file()) files.push_back(p.path());
+            std::vector<std::string> files;
+            for (const auto& rel : WalkTree(at)) {
+                if (IsRegular(Join(at, rel))) files.push_back(rel);
             }
             std::sort(files.begin(), files.end());
-            for (const auto& p : files) staged += fs::relative(p, at).generic_string() + ":" + readAll(p);
+            for (const auto& rel : files) staged += rel + ":" + readAll(Join(at, rel));
             return true;
         };
         auto returned = [&](const std::string& cause) {
@@ -282,17 +276,17 @@ private:
             r.Returned->Cause = cause;
             s.Send(r);
         };
-        if (!place(desc.execution.input_tree, job / "ws")) return returned("can't fetch the input tree");
+        if (!place(desc.execution.input_tree, Join(job, "ws"))) return returned("can't fetch the input tree");
         for (const auto& dep : desc.execution.dependencies) {
             if (dep.staged_at != jolt::ident::Hex(dep.producer)) continue;
-            if (!place(dep.tree, job / "deps" / dep.staged_at)) return returned("can't fetch a dependency artifact");
+            if (!place(dep.tree, Join(job, "deps", dep.staged_at))) return returned("can't fetch a dependency artifact");
         }
 
         pb::WorkerEvent running;
         running.Running = make_ptr<pb::AttemptRunning>();
         running.Running->Attempt = a.Attempt;
         running.Running->Command = make_ptr<pb::CommandDetail>();
-        running.Running->Command->WorkspaceDir = (job / "ws").string();
+        running.Running->Command->WorkspaceDir = Join(job, "ws");
         s.Send(running);
         if (!output.empty()) {
             pb::WorkerEvent out;
@@ -324,7 +318,7 @@ private:
         std::vector<jolt::cache::FileEntry> files;
         for (const auto& o : desc.influences.outputs) {
             std::string content = desc.name + "\n" + staged;
-            write(job / "out" / o, content);
+            write(Join(job, "out", o), content);
             files.push_back({o, content.size(), jolt::ident::HashBytes(content), false});
         }
         std::sort(files.begin(), files.end(), [](const auto& x, const auto& y) { return x.path < y.path; });
@@ -333,7 +327,7 @@ private:
         cs.CommandSucceeded->Attempt = a.Attempt;
         cs.CommandSucceeded->Fingerprint = bytes(std::string(desc.fingerprint.begin(), desc.fingerprint.end()));
         s.Send(cs);
-        auto up = c.UploadArtifact(build, desc.fingerprint, job / "out", files, output);
+        auto up = c.UploadArtifact(build, desc.fingerprint, Join(job, "out"), files, output);
         if (up) return returned("can't upload: " + up.String());
         result.Result->State = pb::JobState::SUCCEEDED;
         result.Result->Fingerprint = bytes(std::string(desc.fingerprint.begin(), desc.fingerprint.end()));
@@ -343,7 +337,7 @@ private:
 
 class RemoteTest : public ::testing::Test {
 protected:
-    fs::path base, ws, localCache;
+    std::string base, ws, localCache;
     std::unique_ptr<TestCacheServer> cache;
     std::string schedulerAddr;
     std::unique_ptr<gopp::bytes::Buffer> schedulerLog;
@@ -356,13 +350,12 @@ protected:
     std::optional<int> jobs;  // jolt build -j (ENGINE-005)
 
     void SetUp() override {
-        const char* home = std::getenv("HOME");
-        base = fs::path(home ? home : ".") / ".cache" / "jolt-tests" /
-               ("remote-" + std::to_string(::getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
-        fs::remove_all(base);
-        ws = base / "ws";
-        localCache = base / "cache";
-        cache = std::make_unique<TestCacheServer>(base / "server");
+        std::string home(gopp::os::Getenv("HOME").view());
+        base = Join(home.empty() ? std::string(".") : home, ".cache", "jolt-tests", "remote-" + std::to_string(gopp::os::Getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
+        RemoveAll(base);
+        ws = Join(base, "ws");
+        localCache = Join(base, "cache");
+        cache = std::make_unique<TestCacheServer>(Join(base, "server"));
         cache->Start();
         ciToken = cache->Token(Role::ci);
         devToken = cache->Token(Role::developer);
@@ -374,8 +367,7 @@ protected:
         workers.clear();
         stopSchedulerNow();
         cache.reset();
-        std::error_code ec;
-        fs::remove_all(base, ec);
+        RemoveAll(base);
     }
 
     // jolt scheduler, with the cache's certificate and token store, on
@@ -383,8 +375,8 @@ protected:
     void startScheduler(std::string listen = {}) {
         jolt::dist::ServeSettings s;
         s.listen = listen.empty() ? jolt::testing::FreeAddr() : listen;
-        s.cert = (base / "server" / "tls" / "cache.pem").string();
-        s.key = (base / "server" / "tls" / "cache.key").string();
+        s.cert = Join(base, "server", "tls", "cache.pem");
+        s.key = Join(base, "server", "tls", "cache.key");
         s.token_store = cache->Config().TokenStore();
         s.cluster = cluster;
         s.version = "0.0.0-dev";
@@ -406,7 +398,7 @@ protected:
     }
 
     TestWorker& worker(TestWorker::Options o, const std::string& token = {}) {
-        workers.push_back(std::make_unique<TestWorker>(o, schedulerAddr, cache->Url(), token.empty() ? workerToken : token, base / ("worker-" + o.id)));
+        workers.push_back(std::make_unique<TestWorker>(o, schedulerAddr, cache->Url(), token.empty() ? workerToken : token, Join(base, "worker-" + o.id)));
         for (int i = 0; i < 500 && !workers.back()->Registered(); ++i) gopp::time::Sleep(gopp::time::Millisecond * 10);
         EXPECT_TRUE(workers.back()->Registered());
         return *workers.back();
@@ -419,18 +411,18 @@ protected:
         w += "  cache { url = \"" + cache->Url() + "\" }\n";
         if (scheduler) w += "  scheduler { url = \"https://" + schedulerAddr + "\" }\n";
         w += "}\nconfig linux-amd64-gcc {\n  os        = \"linux\"\n  arch      = \"amd64\"\n  toolchain = \"gcc\"\n}\n" + extraConfigs;
-        write(ws / "jolt.workspace", w);
-        write(ws / "certs" / "ca.pem", std::string(jolt::testing::certs::Ca1));
-        write(ws / "build/rules/test.rules", rules);
-        write(ws / "gen/in.txt", "a\nb\n");
-        write(ws / "gen/jolt.build", "task gen {\n  use rule.text.shout { src = \"in.txt\" }\n  use rule.text.count\n}\n");
-        write(ws / "two/a.txt", "first\n");
-        write(ws / "two/b.txt", "second\n");
-        write(ws / "two/other.txt", "not an input\n");
-        write(ws / "two/jolt.build", "task pair {\n  use rule.pair {\n    a = \"a.txt\"\n    b = \"b.txt\"\n  }\n}\n");
-        write(ws / "bad/jolt.build", "task fail {\n  use rule.fail\n}\n");
-        write(ws / "huge/jolt.build", "task huge {\n  use rule.text.shout { src = \"h.txt\" }\n}\n");
-        write(ws / "huge/h.txt", "h\n");
+        write(Join(ws, "jolt.workspace"), w);
+        write(Join(ws, "certs", "ca.pem"), std::string(jolt::testing::certs::Ca1));
+        write(Join(ws, "build/rules/test.rules"), rules);
+        write(Join(ws, "gen/in.txt"), "a\nb\n");
+        write(Join(ws, "gen/jolt.build"), "task gen {\n  use rule.text.shout { src = \"in.txt\" }\n  use rule.text.count\n}\n");
+        write(Join(ws, "two/a.txt"), "first\n");
+        write(Join(ws, "two/b.txt"), "second\n");
+        write(Join(ws, "two/other.txt"), "not an input\n");
+        write(Join(ws, "two/jolt.build"), "task pair {\n  use rule.pair {\n    a = \"a.txt\"\n    b = \"b.txt\"\n  }\n}\n");
+        write(Join(ws, "bad/jolt.build"), "task fail {\n  use rule.fail\n}\n");
+        write(Join(ws, "huge/jolt.build"), "task huge {\n  use rule.text.shout { src = \"h.txt\" }\n}\n");
+        write(Join(ws, "huge/h.txt"), "h\n");
     }
 
     SessionResult build(std::vector<std::string> requests, const std::string& token, bool remote = true, int verbosity = 0,
@@ -446,7 +438,7 @@ protected:
         o.verbosity = verbosity;
         o.print = [this](const std::string& s) { printed += s; };
         o.before_parse = std::move(beforeParse);
-        o.token = SessionOptions::TokenSource{token.empty() ? std::nullopt : std::optional<std::string>(token), base / "no-token-file"};
+        o.token = SessionOptions::TokenSource{token.empty() ? std::nullopt : std::optional<std::string>(token), Join(base, "no-token-file")};
         o.shared_timeout = 2000ms;
         o.remote_backoff = std::vector<std::chrono::milliseconds>{50ms, 100ms, 200ms};
         o.remote_timeout = 2000ms;
@@ -487,7 +479,7 @@ TEST_F(RemoteTest, DIST001_ABuildRunsItsJobsOnWorkersAndPlacesTheirArtifacts) {
     EXPECT_EQ(w.Ran().size(), 2u);
     // The count job read the shout job's artifact, which the worker staged
     // from the shared cache (DIST-003); its artifact is in .jolt/out.
-    std::string count = readAll(ws / ".jolt/out/linux-amd64-gcc/gen/out/count.txt");
+    std::string count = readAll(Join(ws, ".jolt/out/linux-amd64-gcc/gen/out/count.txt"));
     EXPECT_TRUE(contains(count, "count")) << count;
     EXPECT_TRUE(contains(count, "out.txt:")) << count;
     // The shout job's artifact, staged for the count job, has the input
@@ -522,7 +514,7 @@ TEST_F(RemoteTest, DIST001_S02_OnlyChangedWorkspaceFilesArePushed) {
     auto first = build({"pair"}, ciToken, true, 2);
     ASSERT_EQ(first.exit_code, 0) << errors(first) << printed;
     EXPECT_EQ(pushed(), 4u) << printed;  // a.txt, b.txt, two/ and the root, but not other.txt (DIST-003-S01)
-    write(ws / "two/a.txt", "edited\n");
+    write(Join(ws, "two/a.txt"), "edited\n");
     auto second = build({"pair"}, ciToken, true, 2);
     ASSERT_EQ(second.exit_code, 0) << errors(second) << printed;
     EXPECT_EQ(pushed(), 3u) << printed;  // the edited file and the tree objects above it
@@ -701,9 +693,9 @@ TEST_F(RemoteTest, ENGINE005_WithRemoteMinusJDoesntCountJobsSentToTheCluster) {
 TEST_F(RemoteTest, SEC001_S08_ATokenFileOthersCanReadIsRefused) {
     startScheduler();
     workspace();
-    fs::path file = base / "token";
+    std::string file = Join(base, "token");
     write(file, ciToken + "\n");
-    ::chmod(file.c_str(), 0644);
+    Chmod(file, 0644);
     SessionOptions o;
     o.cwd = ws;
     o.requests = {"pair"};
@@ -712,7 +704,7 @@ TEST_F(RemoteTest, SEC001_S08_ATokenFileOthersCanReadIsRefused) {
     o.token = SessionOptions::TokenSource{std::nullopt, file};
     auto r = RunSession(o);
     EXPECT_EQ(r.exit_code, 2);
-    EXPECT_TRUE(contains(errors(r), file.string())) << errors(r);
+    EXPECT_TRUE(contains(errors(r), file)) << errors(r);
     EXPECT_TRUE(contains(errors(r), "chmod 600")) << errors(r);
 }
 

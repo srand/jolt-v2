@@ -6,18 +6,18 @@
 #include "sandbox/helper.hpp"
 #include "sandbox/sandbox.hpp"
 
+#include <gopp/os.hpp>
+
 #include <gtest/gtest.h>
 
 #include <cstdlib>
-#include <filesystem>
-#include <fstream>
 #include <functional>
 #include <map>
 #include <sstream>
 #include <vector>
 
 using namespace jolt::engine;
-namespace fs = std::filesystem;
+using namespace jolt::testing;
 
 namespace {
 
@@ -58,16 +58,13 @@ version_h = custom_target('version', output : 'version.h', input : 'gen.py',
 
 const std::string inst = "pix@linux-amd64-gcc";
 
-std::string readFile(const fs::path& p) {
-    std::ifstream f(p, std::ios::binary);
-    std::stringstream ss;
-    ss << f.rdbuf();
-    return ss.str();
+std::string readFile(const std::string& p) {
+    return ReadFile(p);
 }
 
 class MesonNativeTest : public ::testing::Test {
 protected:
-    fs::path base, ws, cache;
+    std::string base, ws, cache;
     std::string printed;
     std::string stdlib;  // python3's standard library
 
@@ -76,34 +73,31 @@ protected:
         for (const char* p : {"meson", "ninja", "python3"}) {
             if (!jolt::testing::OnPath(p)) GTEST_SKIP() << p << " isn't on PATH";
         }
-        if (!fs::exists("/bin/sh")) GTEST_SKIP() << "there is no /bin/sh";
+        if (!Exists("/bin/sh")) GTEST_SKIP() << "there is no /bin/sh";
         auto lib = jolt::ident::Output({"python3", "-c", "import sysconfig; print(sysconfig.get_paths()['stdlib'])"});
         if (!lib || lib->empty()) GTEST_SKIP() << "python3 has no standard library";
         stdlib = *lib;
         while (!stdlib.empty() && (stdlib.back() == '\n' || stdlib.back() == '\r')) stdlib.pop_back();
-        const char* home = std::getenv("HOME");
-        base = fs::path(home ? home : ".") / ".cache" / "jolt-tests" /
-               ("meson-native-" + std::to_string(::getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
-        fs::remove_all(base);
-        useWorkspace(base / "home/a/ws", base / "cache");
+        std::string home(gopp::os::Getenv("HOME").view());
+        base = Join(home.empty() ? std::string(".") : home, ".cache", "jolt-tests", "meson-native-" + std::to_string(gopp::os::Getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
+        RemoveAll(base);
+        useWorkspace(Join(base, "home/a/ws"), Join(base, "cache"));
         pixProject(ws);
     }
     void TearDown() override {
-        std::error_code ec;
-        if (!base.empty()) fs::remove_all(base, ec);
+        if (!base.empty()) RemoveAll(base);
     }
 
-    void useWorkspace(const fs::path& w, const fs::path& c) {
+    void useWorkspace(const std::string& w, const std::string& c) {
         ws = w;
         cache = c;
-        fs::create_directories(ws);
+        MkdirAll(ws);
     }
     void write(const std::string& rel, const std::string& text) { writeIn(ws, rel, text); }
-    static void writeIn(const fs::path& root, const std::string& rel, const std::string& text) {
-        fs::create_directories((root / rel).parent_path());
-        std::ofstream(root / rel, std::ios::binary) << text;
+    static void writeIn(const std::string& root, const std::string& rel, const std::string& text) {
+        WriteFile(Join(root, rel), text);
     }
-    void pixProject(const fs::path& root) const {
+    void pixProject(const std::string& root) const {
         writeIn(root, "jolt.workspace", workspaceText);
         writeIn(root, "build/rules/hosts.rules", "host python3 {\n  dirs = [\"" + stdlib + "\"]\n}\nhost rm\n");
         writeIn(root, "third_party/pix/jolt.build", pixBuild());
@@ -171,26 +165,25 @@ protected:
         }
         return out;
     }
-    static std::map<std::string, std::string> tree(const fs::path& dir) {
+    static std::map<std::string, std::string> tree(const std::string& dir) {
         std::map<std::string, std::string> out;
-        std::error_code ec;
-        for (auto it = fs::recursive_directory_iterator(dir, ec); !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
-            if (it->is_regular_file()) out[fs::relative(it->path(), dir).generic_string()] = readFile(it->path());
+        for (const auto& rel : WalkTree(dir)) {
+            if (IsRegular(Join(dir, rel))) out[rel] = readFile(Join(dir, rel));
         }
         return out;
     }
-    fs::path out(const std::string& rel) const { return ws / ".jolt/out/linux-amd64-gcc" / rel; }
+    std::string out(const std::string& rel) const { return Join(ws, ".jolt/out/linux-amd64-gcc", rel); }
 
     // Builds pix in the workspace /srv/b/ws, with another cache and home.
-    SessionResult inOtherWorkspace(const std::function<void(const fs::path&)>& more = {}) {
-        useWorkspace(base / "srv/b/ws", base / "other-cache");
+    SessionResult inOtherWorkspace(const std::function<void(const std::string&)>& more = {}) {
+        useWorkspace(Join(base, "srv/b/ws"), Join(base, "other-cache"));
         pixProject(ws);
         if (more) more(ws);
-        const char* home = std::getenv("HOME");
-        std::string savedHome = home ? home : "";
-        ::setenv("HOME", (base / "other-home").c_str(), 1);
+        std::string home(gopp::os::Getenv("HOME").view());
+        std::string savedHome = home;
+        gopp::os::Setenv("HOME", Join(base, "other-home"));
         auto r = run({"pix"});
-        ::setenv("HOME", savedHome.c_str(), 1);
+        gopp::os::Setenv("HOME", savedHome);
         return r;
     }
 };
@@ -208,10 +201,10 @@ TEST_F(MesonNativeTest, MESON002_S01_TheProjectBuildsAsConfigureImportOneJobPerE
     // No job of the primitive meson.
     for (const auto& j : instance(r, inst)->jobs) EXPECT_NE(j.kind, "meson") << j.id;
     // The artifacts of MESON-001.
-    EXPECT_TRUE(fs::exists(out("pix/headers/install/include/pix.h")));
+    EXPECT_TRUE(Exists(out("pix/headers/install/include/pix.h")));
     EXPECT_EQ(tree(out("pix/archive")).size(), 1u);
-    EXPECT_TRUE(fs::exists(out("pix/archive/install/lib/libpix.a")));
-    EXPECT_TRUE(fs::is_directory(out("pix/meson/install")));
+    EXPECT_TRUE(Exists(out("pix/archive/install/lib/libpix.a")));
+    EXPECT_TRUE(IsDir(out("pix/meson/install")));
 }
 
 TEST_F(MesonNativeTest, MESON002_S02_ChangingOneSourceRebuildsOnlyWhatItAffects) {
@@ -251,7 +244,7 @@ TEST_F(MesonNativeTest, MESON002_S04_AnEdgeThatRunsMesonInternalUsesTheMachinesM
     ASSERT_TRUE(sym);
     std::string c = command(*sym);
     EXPECT_NE(c.find("<host.meson> --internal symbolextractor"), std::string::npos) << c;
-    EXPECT_TRUE(fs::exists(out("pix/shared/libpix.so")));
+    EXPECT_TRUE(Exists(out("pix/shared/libpix.so")));
 }
 
 TEST_F(MesonNativeTest, MESON002_S05_ACustomTargetThatRunsAHostProgramTheTaskDoesntGrantFailsItsJob) {
@@ -318,7 +311,7 @@ TEST_F(MesonNativeTest, MESON002_S10_TheSameProjectInTwoWorkspacesHasTheSameFing
 
 TEST_F(MesonNativeTest, MESON002_S11_AnEdgeThatReadsADependencysInstalledHeadersReadsThemFromItsArtifact) {
     if (!jolt::testing::OnPath("cmake")) GTEST_SKIP() << "cmake isn't on PATH";
-    auto withZlib = [](const fs::path& root) {
+    auto withZlib = [](const std::string& root) {
         writeIn(root, "third_party/zlib/jolt.build", "task zlib {\n  use rule.cmake\n  cmake.srcdir = \"src\"\n  cmake.libs   = [\"z\"]\n}\n");
         writeIn(root, "third_party/zlib/src/CMakeLists.txt", R"(cmake_minimum_required(VERSION 3.20)
 project(zlib C)

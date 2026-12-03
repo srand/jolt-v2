@@ -6,16 +6,16 @@
 #include "sandbox/helper.hpp"
 #include "sandbox/sandbox.hpp"
 
+#include <gopp/os.hpp>
+
 #include <gtest/gtest.h>
 
 #include <cstdlib>
-#include <filesystem>
-#include <fstream>
 #include <map>
 #include <sstream>
 
 using namespace jolt::engine;
-namespace fs = std::filesystem;
+using namespace jolt::testing;
 
 namespace {
 
@@ -60,16 +60,13 @@ std::string pixBuild(const std::string& extra = "") {
            "    programs = [\"pixtool\"]\n" + extra + "  }\n}\n";
 }
 
-std::string readFile(const fs::path& p) {
-    std::ifstream f(p, std::ios::binary);
-    std::stringstream ss;
-    ss << f.rdbuf();
-    return ss.str();
+std::string readFile(const std::string& p) {
+    return ReadFile(p);
 }
 
 class MesonTest : public ::testing::Test {
 protected:
-    fs::path base, ws, cache;
+    std::string base, ws, cache;
     std::string printed;
 
     void SetUp() override {
@@ -77,14 +74,13 @@ protected:
         for (const char* p : {"meson", "ninja"}) {
             if (!jolt::testing::OnPath(p)) GTEST_SKIP() << p << " isn't on PATH";
         }
-        if (!fs::exists("/bin/sh")) GTEST_SKIP() << "there is no /bin/sh";
-        const char* home = std::getenv("HOME");
-        base = fs::path(home ? home : ".") / ".cache" / "jolt-tests" /
-               ("meson-" + std::to_string(::getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
-        fs::remove_all(base);
-        ws = base / "ws";
-        cache = base / "cache";
-        fs::create_directories(ws);
+        if (!Exists("/bin/sh")) GTEST_SKIP() << "there is no /bin/sh";
+        std::string home(gopp::os::Getenv("HOME").view());
+        base = Join(home.empty() ? std::string(".") : home, ".cache", "jolt-tests", "meson-" + std::to_string(gopp::os::Getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
+        RemoveAll(base);
+        ws = Join(base, "ws");
+        cache = Join(base, "cache");
+        MkdirAll(ws);
         write("jolt.workspace", workspaceText);
         write("build/rules/hosts.rules", "host rm\n");
         write("third_party/pix/jolt.build", pixBuild());
@@ -102,13 +98,11 @@ protected:
         write("app/main.cpp", "#include <cstdio>\n#include <pix.h>\nint main() { std::printf(\"%d\\n\", pix_answer()); return 0; }\n");
     }
     void TearDown() override {
-        std::error_code ec;
-        if (!base.empty()) fs::remove_all(base, ec);
+        if (!base.empty()) RemoveAll(base);
     }
 
     void write(const std::string& rel, const std::string& text) {
-        fs::create_directories((ws / rel).parent_path());
-        std::ofstream(ws / rel, std::ios::binary) << text;
+        WriteFile(Join(ws, rel), text);
     }
 
     SessionResult run(std::vector<std::string> requests, bool jobs = true) {
@@ -148,15 +142,14 @@ protected:
         }
         return s;
     }
-    static std::map<std::string, std::string> tree(const fs::path& dir) {
+    static std::map<std::string, std::string> tree(const std::string& dir) {
         std::map<std::string, std::string> out;
-        std::error_code ec;
-        for (auto it = fs::recursive_directory_iterator(dir, ec); !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
-            if (it->is_regular_file()) out[fs::relative(it->path(), dir).generic_string()] = readFile(it->path());
+        for (const auto& rel : WalkTree(dir)) {
+            if (IsRegular(Join(dir, rel))) out[rel] = readFile(Join(dir, rel));
         }
         return out;
     }
-    fs::path out(const std::string& rel) const { return ws / ".jolt/out/linux-amd64-gcc" / rel; }
+    std::string out(const std::string& rel) const { return Join(ws, ".jolt/out/linux-amd64-gcc", rel); }
 
     // A CMake project zlib, built with rule.cmake, that installs zlib.h,
     // libz.a and its CMake package ZLIB.
@@ -192,13 +185,13 @@ TEST_F(MesonTest, MESON001_S01_AnExecutableLinksTheStaticLibraryAMesonProjectIns
     EXPECT_EQ(j->steps[0].first, "configure");
     EXPECT_EQ(j->steps[1].first, "build");
     EXPECT_EQ(j->steps[2].first, "install");
-    EXPECT_TRUE(fs::exists(out("pix/headers/install/include/pix.h")));
-    EXPECT_TRUE(fs::exists(out("pix/archive/install/lib/libpix.a")));
+    EXPECT_TRUE(Exists(out("pix/headers/install/include/pix.h")));
+    EXPECT_TRUE(Exists(out("pix/archive/install/lib/libpix.a")));
     // app compiled against install/include and linked install/lib/libpix.a.
     const auto* link = jobOf(r, "app@linux-amd64-gcc", "cxx.link");
     ASSERT_TRUE(link);
     EXPECT_NE(args(*link).find("install/lib/libpix.a"), std::string::npos) << args(*link);
-    EXPECT_EQ(jolt::ident::Output({out("app/bin/app").string()}).value_or(""), "42\n");
+    EXPECT_EQ(jolt::ident::Output({out("app/bin/app")}).value_or(""), "42\n");
 }
 
 TEST_F(MesonTest, MESON001_S03_AProgramTheProjectInstallsIsUsedAsATool) {
@@ -237,7 +230,7 @@ TEST_F(MesonTest, MESON001_S04_OptionsOverrideTheRulesOwnSettings) {
     // In place of the rule's setting, before the rule's others.
     EXPECT_LT(a.find("-Dbuildtype=debug"), a.find("-Dprefix=/install")) << a;
     // A debug build.
-    EXPECT_EQ(jolt::ident::Output({out("pix/bin/install/bin/pixtool").string()}).value_or(""), "42 debug\n");
+    EXPECT_EQ(jolt::ident::Output({out("pix/bin/install/bin/pixtool")}).value_or(""), "42 debug\n");
 }
 
 TEST_F(MesonTest, MESON001_S05_ASubprojectMesonWouldDownloadFailsConfigureWithMesonsMessage) {
@@ -270,7 +263,7 @@ install_headers('pix.h')
     const auto* j = jobOf(r, pix, "meson");
     ASSERT_TRUE(j);
     EXPECT_NE(args(*j).find("-Dcmake_prefix_path=['<install/>']"), std::string::npos) << args(*j);
-    EXPECT_TRUE(fs::exists(out("pix/archive/install/lib/libpix.a")));
+    EXPECT_TRUE(Exists(out("pix/archive/install/lib/libpix.a")));
 }
 
 TEST_F(MesonTest, MESON001_S07_ASrcdirWithoutMesonBuildIsAnEvaluationError) {
@@ -329,7 +322,7 @@ TEST_F(MesonTest, MESON001_S12_AProjectThatWritesIntoSrcdirFailsTheJob) {
     auto r = run({"pix"});
     EXPECT_EQ(r.exit_code, 1);
     EXPECT_NE((errors(r) + printed).find("third_party/pix/src/generated.h"), std::string::npos) << errors(r) << printed;
-    EXPECT_FALSE(fs::exists(ws / "third_party/pix/src/generated.h"));
+    EXPECT_FALSE(Exists(Join(ws, "third_party/pix/src/generated.h")));
 }
 
 TEST_F(MesonTest, MESON001_S13_AnUnchangedProjectIsFoundInTheCache) {
@@ -355,7 +348,7 @@ TEST_F(MesonTest, MESON001_S14_ATaskExportsAnIncludeDirectoryInsideItsInstallTre
     write("app/main.cpp", "#include <Eigen/Dense>\n#include <cstdio>\nint main() { std::printf(\"%d\\n\", eigen_answer()); return 0; }\n");
     auto r = run({"app"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
-    EXPECT_EQ(jolt::ident::Output({out("app/bin/app").string()}).value_or(""), "42\n");
+    EXPECT_EQ(jolt::ident::Output({out("app/bin/app")}).value_or(""), "42\n");
     bool found = false;
     const InstanceInfo* i = instance(r, "app@linux-amd64-gcc");
     ASSERT_TRUE(i);
@@ -373,11 +366,11 @@ TEST_F(MesonIntegrationTest, MESON001_ASharedLibraryIsBesideTheExecutable) {
     write("third_party/pix/jolt.build", pixBuild("    shared   = true\n"));
     auto r = run({"app", "pix"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
-    EXPECT_TRUE(fs::exists(out("pix/shared/libpix.so")));
-    EXPECT_TRUE(fs::exists(out("app/bin/libpix.so")));
+    EXPECT_TRUE(Exists(out("pix/shared/libpix.so")));
+    EXPECT_TRUE(Exists(out("app/bin/libpix.so")));
     jolt::ident::OutputOptions o;
     o.unset = {"LD_LIBRARY_PATH"};
-    EXPECT_EQ(jolt::ident::Output({out("app/bin/app").string()}, o).value_or(""), "42\n");
+    EXPECT_EQ(jolt::ident::Output({out("app/bin/app")}, o).value_or(""), "42\n");
 }
 
 TEST_F(MesonIntegrationTest, MESON001_TheSettingsAndTheNativeFile) {
@@ -397,7 +390,7 @@ TEST_F(MesonIntegrationTest, MESON001_TheSettingsAndTheNativeFile) {
     ASSERT_EQ(j->files.size(), 1u);
     EXPECT_EQ(j->files[0].first, "jolt-native.ini");
     // A srcdir without meson.build in the workspace.
-    fs::remove(ws / "third_party/pix/src/meson.build");
+    Remove(Join(ws, "third_party/pix/src/meson.build"));
     auto e = run({"pix"}, false);
     EXPECT_EQ(e.exit_code, 1);
     EXPECT_NE(errors(e).find("has no meson.build"), std::string::npos) << errors(e);

@@ -9,19 +9,18 @@
 #include "sandbox/helper.hpp"
 #include "sandbox/sandbox.hpp"
 
+#include <gopp/os.hpp>
+
 #include <gtest/gtest.h>
 
 #include <cstdlib>
-#include <filesystem>
-#include <fstream>
 #include <functional>
 #include <map>
 #include <sstream>
 
-#include <unistd.h>
 
 using namespace jolt::engine;
-namespace fs = std::filesystem;
+using namespace jolt::testing;
 
 namespace {
 
@@ -39,11 +38,8 @@ config linux-amd64-gcc {
 const std::string pix = "pix@linux-amd64-gcc";
 const std::string zlibInstall = "/jolt/deps/linux-amd64-gcc/zlib/cmake/install";
 
-std::string readFile(const fs::path& p) {
-    std::ifstream f(p, std::ios::binary);
-    std::stringstream ss;
-    ss << f.rdbuf();
-    return ss.str();
+std::string readFile(const std::string& p) {
+    return ReadFile(p);
 }
 
 // Sets an environment variable for its lifetime.
@@ -51,41 +47,38 @@ struct ScopedEnv {
     std::string name;
     std::optional<std::string> saved;
     ScopedEnv(std::string n, const std::string& value) : name(std::move(n)) {
-        if (const char* v = std::getenv(name.c_str())) saved = v;
-        ::setenv(name.c_str(), value.c_str(), 1);
+        if (auto [v, ok] = gopp::os::LookupEnv(name); ok) saved = std::string(v.view());
+        gopp::os::Setenv(name, value);
     }
     ~ScopedEnv() {
-        if (saved) ::setenv(name.c_str(), saved->c_str(), 1);
-        else ::unsetenv(name.c_str());
+        if (saved) gopp::os::Setenv(name, *saved);
+        else gopp::os::Unsetenv(name);
     }
 };
 
 class PkgConfigBase : public ::testing::Test {
 protected:
-    fs::path base, ws, cache;
+    std::string base, ws, cache;
     std::string printed;
     int verbosity = 0;
 
     void prepare(const std::string& prefix) {
-        const char* home = std::getenv("HOME");
-        base = fs::path(home ? home : ".") / ".cache" / "jolt-tests" /
-               (prefix + std::to_string(::getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
-        fs::remove_all(base);
-        useWorkspace(base / "home/a/ws", base / "cache");
+        std::string home(gopp::os::Getenv("HOME").view());
+        base = Join(home.empty() ? std::string(".") : home, ".cache", "jolt-tests", prefix + std::to_string(gopp::os::Getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
+        RemoveAll(base);
+        useWorkspace(Join(base, "home/a/ws"), Join(base, "cache"));
     }
     void TearDown() override {
-        std::error_code ec;
-        if (!base.empty()) fs::remove_all(base, ec);
+        if (!base.empty()) RemoveAll(base);
     }
-    void useWorkspace(const fs::path& w, const fs::path& c) {
+    void useWorkspace(const std::string& w, const std::string& c) {
         ws = w;
         cache = c;
-        fs::create_directories(ws);
+        MkdirAll(ws);
     }
     void write(const std::string& rel, const std::string& text) { writeIn(ws, rel, text); }
-    static void writeIn(const fs::path& root, const std::string& rel, const std::string& text) {
-        fs::create_directories((root / rel).parent_path());
-        std::ofstream(root / rel, std::ios::binary) << text;
+    static void writeIn(const std::string& root, const std::string& rel, const std::string& text) {
+        WriteFile(Join(root, rel), text);
     }
     SessionResult run(std::vector<std::string> requests) {
         printed.clear();
@@ -114,7 +107,7 @@ protected:
         }
         return false;
     }
-    fs::path out(const std::string& rel) const { return ws / ".jolt/out/linux-amd64-gcc" / rel; }
+    std::string out(const std::string& rel) const { return Join(ws, ".jolt/out/linux-amd64-gcc", rel); }
 };
 
 // PKGCONFIG-001: zlib, a rule.cmake task that installs lib/pkgconfig/zlib.pc
@@ -126,12 +119,12 @@ protected:
         for (const char* p : {"meson", "ninja", "cmake"}) {
             if (!jolt::testing::OnPath(p)) GTEST_SKIP() << p << " isn't on PATH";
         }
-        if (!fs::exists("/bin/sh")) GTEST_SKIP() << "there is no /bin/sh";
+        if (!Exists("/bin/sh")) GTEST_SKIP() << "there is no /bin/sh";
         prepare("pkgconfig-");
         project(ws);
     }
 
-    static void zlibIn(const fs::path& root, const std::string& version = "1.2.13", const std::string& name = "zlib") {
+    static void zlibIn(const std::string& root, const std::string& version = "1.2.13", const std::string& name = "zlib") {
         writeIn(root, "third_party/" + name + "/jolt.build",
                 "task " + name + " {\n  use rule.cmake\n  cmake.srcdir = \"src\"\n  cmake.libs   = [\"z\"]\n}\n");
         writeIn(root, "third_party/" + name + "/src/CMakeLists.txt", R"(cmake_minimum_required(VERSION 3.20)
@@ -157,7 +150,7 @@ install(FILES ${CMAKE_CURRENT_BINARY_DIR}/zlib.pc DESTINATION lib/pkgconfig)
     static std::string pixMeson(const std::string& deps = "zdep = dependency('zlib')", const std::string& extra = "") {
         return "project('pix', 'c')\n" + deps + "\nlibrary('pix', 'pix.c', dependencies : zdep, install : true)\ninstall_headers('pix.h')\n" + extra;
     }
-    static void project(const fs::path& root) {
+    static void project(const std::string& root) {
         writeIn(root, "jolt.workspace", workspaceText);
         writeIn(root, "build/rules/hosts.rules", "host rm\n");
         zlibIn(root);
@@ -209,7 +202,7 @@ TEST_F(PkgConfigTest, PKGCONFIG001_S01_AMesonProjectFindsADependencysModuleReloc
     const auto* c = edgeJob(r, "libpix.a.p/pix.c.o");
     ASSERT_TRUE(c) << printed;
     EXPECT_NE(command(*c).find("-I" + zlibInstall + "/include"), std::string::npos) << command(*c);
-    EXPECT_TRUE(fs::exists(out("pix/archive/install/lib/libpix.a")));
+    EXPECT_TRUE(Exists(out("pix/archive/install/lib/libpix.a")));
 }
 
 TEST_F(PkgConfigTest, PKGCONFIG001_S01_AnOpaqueMesonJobFindsItToo) {
@@ -217,7 +210,7 @@ TEST_F(PkgConfigTest, PKGCONFIG001_S01_AnOpaqueMesonJobFindsItToo) {
     auto r = run({"pix"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
     EXPECT_NE(printed.find("Run-time dependency zlib found: YES 1.2.13"), std::string::npos) << printed;
-    EXPECT_TRUE(fs::exists(out("pix/archive/install/lib/libpix.a")));
+    EXPECT_TRUE(Exists(out("pix/archive/install/lib/libpix.a")));
 }
 
 // The CMake project app records what pkg_check_modules found in
@@ -241,7 +234,7 @@ TEST_F(PkgConfigTest, PKGCONFIG001_S02_ACMakeProjectFindsADependencysModuleWithP
     auto r = run({"app"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
     EXPECT_EQ(readFile(out("app/cmake/install/share/found.txt")), "1|" + zlibInstall + "/include|1.2.13\n");
-    EXPECT_EQ(jolt::ident::Output({out("app/bin/install/bin/app").string()}).value_or(""), "42\n");
+    EXPECT_EQ(jolt::ident::Output({out("app/bin/install/bin/app")}).value_or(""), "42\n");
 }
 
 TEST_F(PkgConfigTest, PKGCONFIG001_S02_AnOpaqueCMakeJobFindsItAtItsStagedDependency) {
@@ -258,7 +251,7 @@ TEST_F(PkgConfigTest, PKGCONFIG001_S02_AnOpaqueCMakeJobFindsItAtItsStagedDepende
 TEST_F(PkgConfigTest, PKGCONFIG001_S03_TheMachinesModulesArentFound) {
     // A png module of the machine, where pkg-config would look for it.
     writeIn(base, "machine/lib/pkgconfig/png.pc", "prefix=/usr\nVersion: 1.6.43\nCflags: -I${prefix}/include/libpng16\nLibs: -lpng16\n");
-    ScopedEnv path("PKG_CONFIG_PATH", (base / "machine/lib/pkgconfig").string());
+    ScopedEnv path("PKG_CONFIG_PATH", Join(base, "machine/lib/pkgconfig"));
     // What pkg-config says about it, in the configure job's output.
     write("third_party/pix/src/meson.build",
           pixMeson("message(run_command(find_program('pkg-config'), '--print-errors', '--exists', 'png', check : false).stderr())\n"
@@ -274,28 +267,25 @@ TEST_F(PkgConfigTest, PKGCONFIG001_S03_TheMachinesModulesArentFound) {
 TEST_F(PkgConfigTest, PKGCONFIG001_S04_TheMachinesPkgConfigIsntNeeded) {
     // PATH with every directory that holds pkg-config or pkgconf replaced by
     // one with the same programs but those.
-    std::string path, original = std::getenv("PATH") ? std::getenv("PATH") : "";
+    std::string path, original(gopp::os::Getenv("PATH").view());
     std::size_t n = 0;
     for (std::size_t k = 0; k <= original.size();) {
         std::size_t colon = original.find(':', k);
         if (colon == std::string::npos) colon = original.size();
-        fs::path dir = original.substr(k, colon - k);
+        std::string dir = original.substr(k, colon - k);
         k = colon + 1;
         if (dir.empty()) continue;
-        std::error_code ec;
-        bool has = fs::exists(dir / "pkg-config", ec) || fs::exists(dir / "pkgconf", ec);
+        bool has = Exists(Join(dir, "pkg-config")) || Exists(Join(dir, "pkgconf"));
         if (has) {
-            fs::path copy = base / ("path-" + std::to_string(n++));
-            fs::create_directories(copy);
-            for (auto it = fs::directory_iterator(dir, ec); !ec && it != fs::directory_iterator(); it.increment(ec)) {
-                std::string name = it->path().filename().string();
+            std::string copy = Join(base, "path-" + std::to_string(n++));
+            MkdirAll(copy);
+            for (const auto& name : ReadDirNames(dir)) {
                 if (name.starts_with("pkg-config") || name.starts_with("pkgconf") || name.ends_with("-pkg-config")) continue;
-                std::error_code lec;
-                fs::create_symlink(it->path(), copy / name, lec);
+                Symlink(Join(dir, name), Join(copy, name));
             }
             dir = copy;
         }
-        path += (path.empty() ? "" : ":") + dir.string();
+        path += (path.empty() ? "" : ":") + dir;
     }
     ScopedEnv env("PATH", path);
     ASSERT_FALSE(jolt::testing::OnPath("pkg-config"));
@@ -369,9 +359,9 @@ TEST_F(PkgConfigTest, PKGCONFIG001_S08_ImportedJobsReadTheDependencysFilesByItsA
     ASSERT_FALSE(firstFps.empty());
 
     // The same files in /srv/b/ws, with another cache and home.
-    useWorkspace(base / "srv/b/ws", base / "other-cache");
+    useWorkspace(Join(base, "srv/b/ws"), Join(base, "other-cache"));
     project(ws);
-    ScopedEnv otherHome("HOME", (base / "other-home").string());
+    ScopedEnv otherHome("HOME", Join(base, "other-home"));
     auto second = run({"pix"});
     ASSERT_EQ(second.exit_code, 0) << errors(second) << printed;
     EXPECT_EQ(edgeFingerprints(second), firstFps);
@@ -386,21 +376,21 @@ namespace {
 // libglib-2.0.a, an empty archive.
 class PkgConfigSyslibTest : public PkgConfigBase {
 protected:
-    fs::path machine;
+    std::string machine;
     std::optional<ScopedEnv> pkgConfigPath;
 
     void SetUp() override {
         if (auto why = jolt::sandbox::Unavailable()) GTEST_SKIP() << *why;
         if (!jolt::testing::OnPath("g++")) GTEST_SKIP() << "g++ isn't on PATH";
         prepare("pkgconfig-syslib-");
-        machine = base / "machine";
+        machine = Join(base, "machine");
         writeIn(machine, "lib/pkgconfig/glib-2.0.pc",
-                "prefix=" + machine.string() + "\nlibdir=${prefix}/lib\nincludedir=${prefix}/include\n\nName: GLib\nDescription: GLib for tests\n"
+                "prefix=" + machine + "\nlibdir=${prefix}/lib\nincludedir=${prefix}/include\n\nName: GLib\nDescription: GLib for tests\n"
                 "Version: 2.84.0\nLibs: -L${libdir} -lglib-2.0\nCflags: -I${includedir}/glib-2.0 -I${libdir}/glib-2.0/include\n");
         writeIn(machine, "include/glib-2.0/glib.h", "#pragma once\n#include <glibconfig.h>\nstatic inline int g_answer(void) { return GLIB_ANSWER; }\n");
         writeIn(machine, "lib/glib-2.0/include/glibconfig.h", "#define GLIB_ANSWER 42\n");
         writeIn(machine, "lib/libglib-2.0.a", "!<arch>\n");
-        pkgConfigPath.emplace("PKG_CONFIG_PATH", (machine / "lib/pkgconfig").string());
+        pkgConfigPath.emplace("PKG_CONFIG_PATH", Join(machine, "lib/pkgconfig"));
         write("jolt.workspace", workspaceText);
         write("build/rules/system.rules", "syslib glib {\n  pkgconfig = \"glib-2.0\"\n}\n");
         write("app/jolt.build", "task app {\n  use rule.cxx.executable\n  requires    = [syslib.glib]\n  cxx.sources = [\"main.cpp\"]\n}\n");
@@ -429,12 +419,12 @@ TEST_F(PkgConfigSyslibTest, PKGCONFIG002_S01_ACxxTaskCompilesAndLinksWithTheModu
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
     std::string compile = commandOf(app + " cxx.compile main.o");
     if (compile.empty()) compile = commandOf(app + " cxx.compile main.cpp.o");
-    EXPECT_NE(compile.find(" -I" + (machine / "include/glib-2.0").string()), std::string::npos) << printed;
-    EXPECT_NE(compile.find(" -I" + (machine / "lib/glib-2.0/include").string()), std::string::npos) << compile;
+    EXPECT_NE(compile.find(" -I" + Join(machine, "include/glib-2.0")), std::string::npos) << printed;
+    EXPECT_NE(compile.find(" -I" + Join(machine, "lib/glib-2.0/include")), std::string::npos) << compile;
     std::string link = commandOf(app + " cxx.link app");
     EXPECT_NE(link.find(" -lglib-2.0"), std::string::npos) << link;
-    EXPECT_NE(link.find(" -L" + (machine / "lib").string()), std::string::npos) << link;
-    EXPECT_EQ(jolt::ident::Output({out("app/bin/app").string()}).value_or(""), "42\n");
+    EXPECT_NE(link.find(" -L" + Join(machine, "lib")), std::string::npos) << link;
+    EXPECT_EQ(jolt::ident::Output({out("app/bin/app")}).value_or(""), "42\n");
 }
 
 TEST_F(PkgConfigSyslibTest, PKGCONFIG002_S02_AnUpdatedHeaderInTheModulesIncludeDirectoryRecompiles) {
@@ -446,14 +436,14 @@ TEST_F(PkgConfigSyslibTest, PKGCONFIG002_S02_AnUpdatedHeaderInTheModulesIncludeD
     auto r = run({"app"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
     EXPECT_NE(printed.find("succeeded " + app + " cxx.compile"), std::string::npos) << printed;
-    EXPECT_EQ(jolt::ident::Output({out("app/bin/app").string()}).value_or(""), "4242\n");
+    EXPECT_EQ(jolt::ident::Output({out("app/bin/app")}).value_or(""), "4242\n");
 }
 
 TEST_F(PkgConfigSyslibTest, PKGCONFIG002_S03_AMesonProjectFindsTheModuleThroughJoltsPkgConfig) {
     for (const char* p : {"meson", "ninja"}) {
         if (!jolt::testing::OnPath(p)) GTEST_SKIP() << p << " isn't on PATH";
     }
-    if (!fs::exists("/bin/sh")) GTEST_SKIP() << "there is no /bin/sh";
+    if (!Exists("/bin/sh")) GTEST_SKIP() << "there is no /bin/sh";
     write("build/rules/hosts.rules", "host rm\n");
     // In one opaque job: see the open question on per-edge builds.
     write("pix/jolt.build", "task pix {\n  requires = [syslib.glib]\n  use rule.meson {\n    use host.rm\n    srcdir = \".\"\n    opaque = true\n    libs   = [\"pix\"]\n  }\n}\n");
@@ -463,20 +453,19 @@ TEST_F(PkgConfigSyslibTest, PKGCONFIG002_S03_AMesonProjectFindsTheModuleThroughJ
     auto r = run({"pix"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
     EXPECT_NE(printed.find("Run-time dependency glib-2.0 found: YES 2.84.0"), std::string::npos) << printed;
-    EXPECT_NE(printed.find("cflags: " + (machine / "include").string()), std::string::npos) << printed;
-    EXPECT_TRUE(fs::exists(out("pix/archive/install/lib/libpix.a")));
+    EXPECT_NE(printed.find("cflags: " + Join(machine, "include")), std::string::npos) << printed;
+    EXPECT_TRUE(Exists(out("pix/archive/install/lib/libpix.a")));
 }
 
 TEST_F(PkgConfigSyslibTest, PKGCONFIG002_S04_AModuleThatIsntInstalledFailsTheJob) {
-    fs::remove(machine / "lib/pkgconfig/glib-2.0.pc");
+    Remove(Join(machine, "lib/pkgconfig/glib-2.0.pc"));
     auto r = run({"app"});
     EXPECT_EQ(r.exit_code, 1);
     std::string e = errors(r);
     EXPECT_NE(e.find(app + " cxx.compile"), std::string::npos) << e;
     EXPECT_NE(e.find("the system library \"glib\" needs the pkg-config module \"glib-2.0\", which isn't installed on "), std::string::npos) << e;
-    char host[256] = {};
-    ::gethostname(host, sizeof(host) - 1);
-    EXPECT_NE(e.find(host), std::string::npos) << e;
+    auto [host, herr] = gopp::os::Hostname();
+    EXPECT_NE(e.find(host.view()), std::string::npos) << e;
 }
 
 TEST_F(PkgConfigSyslibTest, PKGCONFIG002_S05_ASyslibWithBothLibsAndPkgconfigIsAnEvaluationError) {
@@ -504,5 +493,5 @@ TEST_F(PkgConfigSyslibTest, PKGCONFIG002_ItsCflagsPassThroughASharedLibraryAndIt
     std::string link = commandOf(app + " cxx.link app");
     ASSERT_FALSE(link.empty()) << printed;
     EXPECT_EQ(link.find(" -lglib-2.0"), std::string::npos) << link;
-    EXPECT_EQ(jolt::ident::Output({out("app/bin/app").string()}).value_or(""), "42 42\n");
+    EXPECT_EQ(jolt::ident::Output({out("app/bin/app")}).value_or(""), "42 42\n");
 }

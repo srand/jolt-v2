@@ -13,18 +13,17 @@
 #include <gopp/crypto/sha256.hpp>
 #include <gopp/io.hpp>
 #include <gopp/net/http/httptest.hpp>
+#include <gopp/os.hpp>
 
 #include <gtest/gtest.h>
 
 #include <algorithm>
 #include <cstdlib>
-#include <filesystem>
-#include <fstream>
 #include <map>
 #include <sstream>
 
 using namespace jolt::engine;
-namespace fs = std::filesystem;
+using namespace jolt::testing;
 
 namespace {
 
@@ -57,16 +56,13 @@ install(FILES mini.h DESTINATION include)
 install(EXPORT miniTargets FILE miniConfig.cmake DESTINATION lib/cmake/mini)
 )";
 
-std::string readFile(const fs::path& p) {
-    std::ifstream f(p, std::ios::binary);
-    std::stringstream ss;
-    ss << f.rdbuf();
-    return ss.str();
+std::string readFile(const std::string& p) {
+    return ReadFile(p);
 }
 
 class CMakeTest : public ::testing::Test {
 protected:
-    fs::path base, ws, cache;
+    std::string base, ws, cache;
     std::string printed;
     // Serves downloads (DOWNLOAD-001), if a test starts it.
     gopp::ptr<gopp::httptest::Server> server;
@@ -78,31 +74,28 @@ protected:
         }
         // Which ninja and make run commands with, as in jolt.verify's
         // sandbox, which has only the sh that PATH finds.
-        if (!fs::exists("/bin/sh")) GTEST_SKIP() << "there is no /bin/sh";
-        const char* home = std::getenv("HOME");
-        base = fs::path(home ? home : ".") / ".cache" / "jolt-tests" /
-               ("cmake-" + std::to_string(::getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
-        fs::remove_all(base);
-        useWorkspace(base / "ws", base / "cache");
+        if (!Exists("/bin/sh")) GTEST_SKIP() << "there is no /bin/sh";
+        std::string home(gopp::os::Getenv("HOME").view());
+        base = Join(home.empty() ? std::string(".") : home, ".cache", "jolt-tests", "cmake-" + std::to_string(gopp::os::Getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
+        RemoveAll(base);
+        useWorkspace(Join(base, "ws"), Join(base, "cache"));
         miniProject(ws);
     }
     void TearDown() override {
         if (server) server->Close();
-        std::error_code ec;
-        if (!base.empty()) fs::remove_all(base, ec);
+        if (!base.empty()) RemoveAll(base);
     }
 
-    void useWorkspace(const fs::path& w, const fs::path& c) {
+    void useWorkspace(const std::string& w, const std::string& c) {
         ws = w;
         cache = c;
-        fs::create_directories(ws);
+        MkdirAll(ws);
     }
     void write(const std::string& rel, const std::string& text) { writeIn(ws, rel, text); }
-    static void writeIn(const fs::path& root, const std::string& rel, const std::string& text) {
-        fs::create_directories((root / rel).parent_path());
-        std::ofstream(root / rel, std::ios::binary) << text;
+    static void writeIn(const std::string& root, const std::string& rel, const std::string& text) {
+        WriteFile(Join(root, rel), text);
     }
-    static void miniProject(const fs::path& root) {
+    static void miniProject(const std::string& root) {
         writeIn(root, "jolt.workspace", workspaceText);
         writeIn(root, "build/rules/.keep", "");
         writeIn(root, "third_party/mini/jolt.build", R"(task mini {
@@ -153,16 +146,16 @@ protected:
         return {server->URL.str() + "/" + name, hex};
     }
     // A gzip-compressed tar of the files below dir, under top/.
-    static std::string tarGzOf(const fs::path& dir, const std::string& top) {
+    static std::string tarGzOf(const std::string& dir, const std::string& top) {
         namespace tar = gopp::tar;
         auto buf = gopp::make_ptr<gopp::bytes::Buffer>();
         auto zw = gopp::gzip::NewWriter(buf);
         auto tw = tar::NewWriter(zw);
-        for (const auto& entry : fs::recursive_directory_iterator(dir)) {
-            if (!entry.is_regular_file()) continue;
-            std::string text = readFile(entry.path());
+        for (const auto& rel : WalkTree(dir)) {
+            if (!IsRegular(Join(dir, rel))) continue;
+            std::string text = readFile(Join(dir, rel));
             tar::Header h;
-            h.Name = gopp::string(top + "/" + fs::relative(entry.path(), dir).generic_string());
+            h.Name = gopp::string(top + "/" + rel);
             h.Typeflag = tar::TypeReg;
             h.Mode = 0644;
             h.Size = static_cast<gopp::int64>(text.size());
@@ -204,15 +197,14 @@ protected:
         return s;
     }
     // The files below a directory, with their contents.
-    static std::map<std::string, std::string> tree(const fs::path& dir) {
+    static std::map<std::string, std::string> tree(const std::string& dir) {
         std::map<std::string, std::string> out;
-        std::error_code ec;
-        for (auto it = fs::recursive_directory_iterator(dir, ec); !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
-            if (it->is_regular_file()) out[fs::relative(it->path(), dir).generic_string()] = readFile(it->path());
+        for (const auto& rel : WalkTree(dir)) {
+            if (IsRegular(Join(dir, rel))) out[rel] = readFile(Join(dir, rel));
         }
         return out;
     }
-    fs::path out(const std::string& rel) const { return ws / ".jolt/out/linux-amd64-gcc" / rel; }
+    std::string out(const std::string& rel) const { return Join(ws, ".jolt/out/linux-amd64-gcc", rel); }
 };
 
 // Checks of rules that the scenarios don't cover, against the real cmake,
@@ -226,7 +218,7 @@ class CMakeIntegrationTest : public CMakeTest {};
 TEST_F(CMakeTest, DSL002_S05_APathDefaultOfABuiltinRuleIsRelativeToTheTasksRecipeDirectory) {
     write("third_party/top/jolt.build", "task top {\n  use rule.cmake\n  cmake.opaque = true\n  cmake.libs   = [\"mini\"]\n}\n");
     for (const char* f : {"CMakeLists.txt", "mini.h", "mini.c", "tool.c"}) {
-        fs::copy_file(ws / "third_party/mini/src" / f, ws / "third_party/top" / f);
+        CopyFile(Join(ws, "third_party/mini/src", f), Join(ws, "third_party/top", f));
     }
     auto r = run({"top"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
@@ -264,7 +256,7 @@ TEST_F(CMakeTest, CMAKE001_S02_ACxxExecutableCompilesAndLinksAgainstACMakeLibrar
     write("app/main.c", "#include <stdio.h>\n#include <mini.h>\nint main(void) { printf(\"%s\\n\", mini_greeting()); return 0; }\n");
     auto r = run({"app"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
-    EXPECT_EQ(jolt::ident::Output({out("app/bin/app").string()}).value_or(""), "hi\n");
+    EXPECT_EQ(jolt::ident::Output({out("app/bin/app")}).value_or(""), "hi\n");
 }
 
 TEST_F(CMakeTest, CMAKE001_S03_TheProjectIsBuiltWithTheToolchainAndTheGivenSettings) {
@@ -349,7 +341,7 @@ TEST_F(CMakeTest, CMAKE001_S08_ADeclaredLibraryThatIsntInstalledFailsTheJob) {
     EXPECT_EQ(r.exit_code, 1);
     EXPECT_NE(errors(r).find("mini"), std::string::npos) << errors(r);
     EXPECT_NE(errors(r).find("install/lib/libzz.a"), std::string::npos) << errors(r);
-    EXPECT_FALSE(fs::exists(out("mini")));
+    EXPECT_FALSE(Exists(out("mini")));
 }
 
 TEST_F(CMakeTest, CMAKE001_S09_AProjectThatDownloadsDuringConfigureFails) {
@@ -383,7 +375,7 @@ TEST_F(CMakeTest, CMAKE001_S11_TwoWorkspacesInstallByteIdenticalTrees) {
     ASSERT_EQ(first.exit_code, 0) << errors(first) << printed;
     auto firstTree = tree(out("mini"));
     std::string firstFp = fingerprintOf(first, "mini@linux-amd64-gcc");
-    useWorkspace(base / "elsewhere/other-ws", base / "other-cache");
+    useWorkspace(Join(base, "elsewhere/other-ws"), Join(base, "other-cache"));
     miniProject(ws);
     auto second = run({"mini"});
     ASSERT_EQ(second.exit_code, 0) << errors(second) << printed;
@@ -422,16 +414,15 @@ TEST_F(CMakeTest, CMAKE001_S12_AnInstalledProgramIsUsedAsATool) {
 TEST_F(CMakeTest, CMAKE001_S13_AMissingCmakeFailsTheJob) {
     // A PATH with the toolchain but without cmake (jolt.workspace names no
     // Nix shell, so the client's own PATH finds host programs, DIST-005).
-    fs::path bin = base / "bin";
-    fs::create_directories(bin);
+    std::string bin = Join(base, "bin");
+    MkdirAll(bin);
     for (const char* p : {"gcc", "g++", "ar", "ninja", "make"}) {
-        if (auto f = jolt::testing::OnPath(p)) fs::create_symlink(fs::canonical(*f), bin / p);
+        if (auto f = jolt::testing::OnPath(p)) Symlink(Canonical(*f), Join(bin, p));
     }
-    const char* old = std::getenv("PATH");
-    std::string saved = old ? old : "";
-    ::setenv("PATH", bin.c_str(), 1);
+    auto [saved, old] = gopp::os::LookupEnv("PATH");
+    gopp::os::Setenv("PATH", bin);
     auto r = run({"mini"});
-    ::setenv("PATH", saved.c_str(), 1);
+    gopp::os::Setenv("PATH", saved);
     EXPECT_EQ(r.exit_code, 1);
     EXPECT_NE(errors(r).find("\"cmake\""), std::string::npos) << errors(r);
 }
@@ -474,22 +465,22 @@ TEST_F(CMakeIntegrationTest, CMAKE001_ASharedLibraryHasAnUnversionedSoname) {
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
     jolt::ident::OutputOptions o;
     o.unset = {"LD_LIBRARY_PATH"};
-    EXPECT_EQ(jolt::ident::Output({out("app/bin/app").string()}, o).value_or(""), "hello\n");
+    EXPECT_EQ(jolt::ident::Output({out("app/bin/app")}, o).value_or(""), "hello\n");
 }
 
 TEST_F(CMakeIntegrationTest, CMAKE001_ASrcdirWithoutCMakeListsIsAnError) {
-    fs::remove(ws / "third_party/mini/src/CMakeLists.txt");
+    Remove(Join(ws, "third_party/mini/src/CMakeLists.txt"));
     auto r = run({"mini"}, false);
     EXPECT_EQ(r.exit_code, 1);
     EXPECT_NE(errors(r).find("has no CMakeLists.txt"), std::string::npos) << errors(r);
 }
 
 TEST_F(CMakeTest, CMAKE001_S16_ADownloadedSourceTreeIsBuilt) {
-    auto [url, sha] = serve("mini-1.0.tar.gz", tarGzOf(ws / "third_party/mini/src", "mini-1.0"));
+    auto [url, sha] = serve("mini-1.0.tar.gz", tarGzOf(Join(ws, "third_party/mini/src"), "mini-1.0"));
     write("third_party/mini/jolt.build", "task mini_src {\n  use rule.http.get\n  http.url    = \"" + url + "\"\n  http.sha256 = \"" + sha +
                                              "\"\n  http.strip  = 1\n}\n\ntask mini {\n  use rule.cmake\n  cmake.opaque  = true\n  requires      = [mini_src]\n  cmake.srcdir  = mini_src.download.dir\n"
                                              "  cmake.options = [\"MINI_GREETING=hi\"]\n  cmake.libs    = [\"mini\"]\n}\n");
-    fs::remove_all(ws / "third_party/mini/src");
+    RemoveAll(Join(ws, "third_party/mini/src"));
     auto r = run({"mini"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
     const auto* j = cmakeJob(r, "mini@linux-amd64-gcc");
@@ -504,12 +495,12 @@ TEST_F(CMakeTest, CMAKE001_S16_ADownloadedSourceTreeIsBuilt) {
     }
     ASSERT_TRUE(download && cmake) << printed;
     EXPECT_LT(download->finished, cmake->started);
-    EXPECT_TRUE(fs::exists(out("mini/archive/install/lib/libmini.a")));
+    EXPECT_TRUE(Exists(out("mini/archive/install/lib/libmini.a")));
 }
 
 TEST_F(CMakeTest, CMAKE001_S17_ADownloadedTreeWithoutACMakeListsFailsTheJob) {
     write("other/README", "no project here\n");
-    auto [url, sha] = serve("other.tar.gz", tarGzOf(ws / "other", "other"));
+    auto [url, sha] = serve("other.tar.gz", tarGzOf(Join(ws, "other"), "other"));
     write("third_party/mini/jolt.build", "task mini_src {\n  use rule.http.get\n  http.url    = \"" + url + "\"\n  http.sha256 = \"" + sha +
                                              "\"\n  http.strip  = 1\n}\n\ntask mini {\n  use rule.cmake\n  cmake.opaque = true\n  requires     = [mini_src]\n  cmake.srcdir = mini_src.download.dir\n}\n");
     auto r = run({"mini"});
@@ -595,7 +586,7 @@ install(FILES mini.h DESTINATION include)
     const auto* j = cmakeJob(r, "mini@linux-amd64-gcc");
     ASSERT_TRUE(j);
     EXPECT_NE(std::find(j->hosts.begin(), j->hosts.end(), "python3"), j->hosts.end());
-    EXPECT_TRUE(fs::exists(out("mini/archive/install/lib/libmini.a")));
+    EXPECT_TRUE(Exists(out("mini/archive/install/lib/libmini.a")));
     // Without use host.python3, the custom command can't run python3.
     write("third_party/mini/jolt.build", "task mini {\n  use rule.cmake\n  cmake.opaque = true\n  cmake.srcdir = \"src\"\n  cmake.libs   = [\"mini\"]\n}\n");
     EXPECT_EQ(run({"mini"}).exit_code, 1) << printed;
@@ -617,10 +608,10 @@ std::string blake3Recipe(const std::string& url, const std::string& sha, const s
 
 TEST_F(CMakeTest, DSL002_S06_ASubdirectoryOfADependencysArtifactIsNamedWithSlash) {
     // The download's tree holds mini's project in c/.
-    fs::create_directories(ws / "pkg");
-    fs::rename(ws / "third_party/mini/src", ws / "pkg/c");
-    auto [url, sha] = serve("blake3-1.0.tar.gz", tarGzOf(ws / "pkg", "blake3-1.0"));
-    fs::remove_all(ws / "pkg");
+    MkdirAll(Join(ws, "pkg"));
+    gopp::os::Rename(Join(ws, "third_party/mini/src"), Join(ws, "pkg/c"));
+    auto [url, sha] = serve("blake3-1.0.tar.gz", tarGzOf(Join(ws, "pkg"), "blake3-1.0"));
+    RemoveAll(Join(ws, "pkg"));
     write("blake3/jolt.build", blake3Recipe(url, sha, "  cmake.srcdir = blake3_src.download.dir / \"c\""));
     auto r = run({"blake3"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
@@ -636,7 +627,7 @@ TEST_F(CMakeTest, DSL002_S06_ASubdirectoryOfADependencysArtifactIsNamedWithSlash
     EXPECT_TRUE(srcdir.producer.starts_with("blake3_src@linux-amd64-gcc/")) << srcdir.producer;
     EXPECT_EQ(srcdir.text, "tree/c/");
     EXPECT_NE(std::find(configure->inputs.begin(), configure->inputs.end(), srcdir), configure->inputs.end());
-    EXPECT_TRUE(fs::exists(out("blake3/archive/install/lib/libmini.a")));
+    EXPECT_TRUE(Exists(out("blake3/archive/install/lib/libmini.a")));
 }
 
 TEST_F(CMakeTest, DSL002_S07_ADotDotPartOnTheRightOfSlashIsAnEvaluationError) {
@@ -657,9 +648,9 @@ TEST_F(CMakeTest, DSL002_S08_APathOnTheRightOfSlashIsAnEvaluationError) {
 }
 
 TEST_F(CMakeTest, DSL002_S09_ASubdirectoryTheArtifactDoesntHaveFailsTheJobThatReadsIt) {
-    fs::create_directories(ws / "pkg");
-    fs::rename(ws / "third_party/mini/src", ws / "pkg/c");
-    auto [url, sha] = serve("blake3-1.0.tar.gz", tarGzOf(ws / "pkg", "blake3-1.0"));
+    MkdirAll(Join(ws, "pkg"));
+    gopp::os::Rename(Join(ws, "third_party/mini/src"), Join(ws, "pkg/c"));
+    auto [url, sha] = serve("blake3-1.0.tar.gz", tarGzOf(Join(ws, "pkg"), "blake3-1.0"));
     for (bool opaque : {false, true}) {
         write("blake3/jolt.build", blake3Recipe(url, sha, "  cmake.srcdir = blake3_src.download.dir / \"cc\"", opaque));
         auto r = run({"blake3"});
@@ -683,7 +674,7 @@ TEST_F(CMakeTest, CMAKE001_S22_ATaskExportsAnIncludeDirectoryInsideItsInstallTre
     write("app/main.cpp", "#include <Eigen/Dense>\n#include <cstdio>\nint main() { std::printf(\"%d\\n\", eigen_answer()); return 0; }\n");
     auto r = run({"app"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
-    EXPECT_EQ(jolt::ident::Output({out("app/bin/app").string()}).value_or(""), "42\n");
+    EXPECT_EQ(jolt::ident::Output({out("app/bin/app")}).value_or(""), "42\n");
     // The compile names eigen's install/include/eigen3, a path into eigen's artifact.
     const InstanceInfo* i = instance(r, "app@linux-amd64-gcc");
     ASSERT_TRUE(i);

@@ -9,15 +9,15 @@
 #include "sandbox/sandbox.hpp"
 #include "sec/testcert.hpp"
 
+#include <gopp/os.hpp>
+
 #include <gtest/gtest.h>
 
 #include <cstdlib>
-#include <filesystem>
-#include <fstream>
 #include <sstream>
 
 using namespace jolt::engine;
-namespace fs = std::filesystem;
+using namespace jolt::testing;
 using jolt::sec::Role;
 using jolt::testing::TestCacheServer;
 
@@ -60,46 +60,40 @@ rule fail {
 
 // A workspace as on its own machine: its directory and its local cache.
 struct Machine {
-    fs::path ws, cache;
+    std::string ws, cache;
     std::string printed;
 };
 
 class SharedCacheTest : public ::testing::Test {
 protected:
-    fs::path base;
+    std::string base;
     std::unique_ptr<TestCacheServer> server;
     Machine ci, dev;
     // The user's client.conf (DSL-026); none if unset.
-    std::optional<fs::path> clientConfig;
+    std::optional<std::string> clientConfig;
     int verbosity = 0;
 
     void SetUp() override {
         if (auto why = jolt::sandbox::Unavailable()) GTEST_SKIP() << *why;
         if (!jolt::testing::OnPath("g++")) GTEST_SKIP() << "no g++ for the configuration's toolchain";
         // Not under /tmp, which the sandbox mounts over (see SandboxTest).
-        const char* home = std::getenv("HOME");
-        base = fs::path(home ? home : ".") / ".cache" / "jolt-tests" /
-               ("shared-" + std::to_string(::getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
-        fs::remove_all(base);
-        server = std::make_unique<TestCacheServer>(base / "server");
-        ci = Machine{base / "ci" / "ws", base / "ci" / "cache", ""};
-        dev = Machine{base / "dev" / "ws", base / "dev" / "cache", ""};
+        std::string home(gopp::os::Getenv("HOME").view());
+        base = Join(home.empty() ? std::string(".") : home, ".cache", "jolt-tests", "shared-" + std::to_string(gopp::os::Getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
+        RemoveAll(base);
+        server = std::make_unique<TestCacheServer>(Join(base, "server"));
+        ci = Machine{Join(base, "ci", "ws"), Join(base, "ci", "cache"), ""};
+        dev = Machine{Join(base, "dev", "ws"), Join(base, "dev", "cache"), ""};
     }
     void TearDown() override {
         server.reset();
-        std::error_code ec;
-        fs::remove_all(base, ec);
+        RemoveAll(base);
     }
 
-    static void write(const fs::path& p, const std::string& text) {
-        fs::create_directories(p.parent_path());
-        std::ofstream(p, std::ios::binary) << text;
+    static void write(const std::string& p, const std::string& text) {
+        WriteFile(p, text);
     }
-    static std::string read(const fs::path& p) {
-        std::ifstream f(p, std::ios::binary);
-        std::stringstream ss;
-        ss << f.rdbuf();
-        return ss.str();
+    static std::string read(const std::string& p) {
+        return ReadFile(p);
     }
 
     // The same workspace on a machine, naming the shared cache at url and
@@ -109,16 +103,16 @@ protected:
         if (ca) w += "  ca             = \"certs/ca.pem\"\n";
         w += "  cache { url = \"" + url + "\" }\n}\n";
         w += "config linux-amd64-gcc {\n  os        = \"linux\"\n  arch      = \"amd64\"\n  toolchain = \"gcc\"\n}\n";
-        write(m.ws / "jolt.workspace", w);
-        write(m.ws / "certs" / "ca.pem", std::string(jolt::testing::certs::Ca1));
-        write(m.ws / "build/rules/test.rules", rules);
-        write(m.ws / "gen/in.txt", "a\nb\n");
-        write(m.ws / "gen/jolt.build", "task gen {\n  use rule.text.shout { src = \"in.txt\" }\n  use rule.text.count\n}\n");
-        write(m.ws / "bad/jolt.build", "task bad {\n  use rule.fail\n}\n");
+        write(Join(m.ws, "jolt.workspace"), w);
+        write(Join(m.ws, "certs", "ca.pem"), std::string(jolt::testing::certs::Ca1));
+        write(Join(m.ws, "build/rules/test.rules"), rules);
+        write(Join(m.ws, "gen/in.txt"), "a\nb\n");
+        write(Join(m.ws, "gen/jolt.build"), "task gen {\n  use rule.text.shout { src = \"in.txt\" }\n  use rule.text.count\n}\n");
+        write(Join(m.ws, "bad/jolt.build"), "task bad {\n  use rule.fail\n}\n");
     }
 
     SessionResult build(Machine& m, std::vector<std::string> requests, std::optional<std::string> token, bool force = false,
-                        fs::path tokenFile = {}) {
+                        std::string tokenFile = {}) {
         m.printed.clear();
         SessionOptions o;
         o.cwd = m.ws;
@@ -126,7 +120,7 @@ protected:
         o.cache_dir = m.cache;
         o.force = force;
         o.print = [&m](const std::string& s) { m.printed += s; };
-        o.token = SessionOptions::TokenSource{token, tokenFile.empty() ? m.ws.parent_path() / "no-token-file" : tokenFile};
+        o.token = SessionOptions::TokenSource{token, tokenFile.empty() ? Join(Dir(m.ws), "no-token-file") : tokenFile};
         o.shared_timeout = std::chrono::milliseconds(1000);
         o.client_config = clientConfig;
         o.verbosity = verbosity;
@@ -182,9 +176,9 @@ TEST_F(SharedCacheTest, CACHE002_S01_AnArtifactUploadedByCIIsAHitForADeveloper) 
     EXPECT_EQ(dev.printed.find("warning"), std::string::npos) << dev.printed;
     // The requested artifact (count.txt; out.txt isn't needed once its
     // reader hits, ENGINE-004), into the developer's local cache too.
-    EXPECT_EQ(read(dev.ws / ".jolt/out/linux-amd64-gcc/gen/out/count.txt"), "2\n");
+    EXPECT_EQ(read(Join(dev.ws, ".jolt/out/linux-amd64-gcc/gen/out/count.txt")), "2\n");
     std::string countFp = fingerprints(r2).back();
-    EXPECT_TRUE(fs::exists(dev.cache / "artifacts" / countFp.substr(0, 2) / countFp / "manifest")) << countFp;
+    EXPECT_TRUE(Exists(Join(dev.cache, "artifacts", countFp.substr(0, 2), countFp, "manifest"))) << countFp;
 }
 
 TEST_F(SharedCacheTest, CACHE004_S02_ALinkSurvivesTheSharedCache) {
@@ -192,7 +186,7 @@ TEST_F(SharedCacheTest, CACHE004_S02_ALinkSurvivesTheSharedCache) {
     server->Start();
     for (Machine* m : {&ci, &dev}) {
         workspace(*m, server->Url());
-        write(m->ws / "build/rules/links.rules", R"(host jolttest
+        write(Join(m->ws, "build/rules/links.rules"), R"(host jolttest
 
 rule rootfs {
   use host.jolttest
@@ -203,7 +197,7 @@ rule rootfs {
   export fs { files = outputs("") }
 }
 )");
-        write(m->ws / "rootfs/jolt.build", "task rootfs {\n  use rule.rootfs\n}\n");
+        write(Join(m->ws, "rootfs/jolt.build"), "task rootfs {\n  use rule.rootfs\n}\n");
     }
     auto r1 = build(ci, {"rootfs"}, server->Token(Role::ci));
     ASSERT_EQ(r1.exit_code, 0) << errors(r1) << ci.printed;
@@ -212,13 +206,13 @@ rule rootfs {
     auto r2 = build(dev, {"rootfs"}, server->Token(Role::developer));
     ASSERT_EQ(r2.exit_code, 0) << errors(r2) << dev.printed;
     EXPECT_EQ(dev.printed.find("succeeded"), std::string::npos) << "downloaded, not run:\n" << dev.printed;
-    fs::path sh = dev.ws / ".jolt/out/linux-amd64-gcc/rootfs/fs/bin/sh";
-    ASSERT_TRUE(fs::is_symlink(sh)) << sh;
-    EXPECT_EQ(fs::read_symlink(sh), fs::path("busybox"));
+    std::string sh = Join(dev.ws, ".jolt/out/linux-amd64-gcc/rootfs/fs/bin/sh");
+    ASSERT_TRUE(IsSymlink(sh)) << sh;
+    EXPECT_EQ(Readlink(sh), std::string("busybox"));
     EXPECT_EQ(read(sh), "busybox");
     // In the developer's local cache, as a link too.
     std::string fp = fingerprints(r2).back();
-    EXPECT_TRUE(fs::is_symlink(dev.cache / "artifacts" / fp.substr(0, 2) / fp / "files/bin/sh")) << fp;
+    EXPECT_TRUE(IsSymlink(Join(dev.cache, "artifacts", fp.substr(0, 2), fp, "files/bin/sh"))) << fp;
 }
 
 TEST_F(SharedCacheTest, CACHE005_S02_EmptyDirectoriesSurviveTheSharedCache) {
@@ -226,7 +220,7 @@ TEST_F(SharedCacheTest, CACHE005_S02_EmptyDirectoriesSurviveTheSharedCache) {
     server->Start();
     for (Machine* m : {&ci, &dev}) {
         workspace(*m, server->Url());
-        write(m->ws / "build/rules/dirs.rules", R"(host jolttest
+        write(Join(m->ws, "build/rules/dirs.rules"), R"(host jolttest
 
 rule rootfs {
   use host.jolttest
@@ -237,7 +231,7 @@ rule rootfs {
   export fs { files = outputs("") }
 }
 )");
-        write(m->ws / "rootfs/jolt.build", "task rootfs {\n  use rule.rootfs\n}\n");
+        write(Join(m->ws, "rootfs/jolt.build"), "task rootfs {\n  use rule.rootfs\n}\n");
     }
     auto r1 = build(ci, {"rootfs"}, server->Token(Role::ci));
     ASSERT_EQ(r1.exit_code, 0) << errors(r1) << ci.printed;
@@ -246,15 +240,15 @@ rule rootfs {
     auto r2 = build(dev, {"rootfs"}, server->Token(Role::developer));
     ASSERT_EQ(r2.exit_code, 0) << errors(r2) << dev.printed;
     EXPECT_EQ(dev.printed.find("succeeded"), std::string::npos) << "downloaded, not run:\n" << dev.printed;
-    fs::path fsDir = dev.ws / ".jolt/out/linux-amd64-gcc/rootfs/fs";
+    std::string fsDir = Join(dev.ws, ".jolt/out/linux-amd64-gcc/rootfs/fs");
     for (const char* d : {"tmp", "usr/lib"}) {
-        EXPECT_TRUE(fs::is_directory(fs::symlink_status(fsDir / d))) << d;
-        EXPECT_TRUE(fs::is_empty(fsDir / d)) << d;
+        EXPECT_TRUE(LstatIsDir(Join(fsDir, d))) << d;
+        EXPECT_TRUE(IsEmptyDir(Join(fsDir, d))) << d;
     }
-    EXPECT_EQ(read(fsDir / "bin/busybox"), "busybox");
+    EXPECT_EQ(read(Join(fsDir, "bin/busybox")), "busybox");
     // In the developer's local cache, by their paths.
     std::string fp = fingerprints(r2).back();
-    std::string manifest = read(dev.cache / "artifacts" / fp.substr(0, 2) / fp / "manifest");
+    std::string manifest = read(Join(dev.cache, "artifacts", fp.substr(0, 2), fp, "manifest"));
     EXPECT_NE(manifest.find("d tmp\n"), std::string::npos) << manifest;
     EXPECT_NE(manifest.find("d usr/lib\n"), std::string::npos) << manifest;
 }
@@ -267,7 +261,7 @@ TEST_F(SharedCacheTest, CACHE002_S02_ADevelopersBuildIsNeverUploaded) {
     EXPECT_EQ(count(dev.printed, "succeeded gen@linux-amd64-gcc"), 2u) << dev.printed;
     EXPECT_EQ(dev.printed.find("warning"), std::string::npos) << dev.printed;
     for (const auto& f : fingerprints(r)) {
-        EXPECT_TRUE(fs::exists(dev.cache / "artifacts" / f.substr(0, 2) / f / "manifest")) << f;
+        EXPECT_TRUE(Exists(Join(dev.cache, "artifacts", f.substr(0, 2), f, "manifest"))) << f;
         EXPECT_FALSE(holds(f)) << f;
     }
     EXPECT_FALSE(server->Logged("published")) << server->Log();
@@ -313,16 +307,16 @@ TEST_F(SharedCacheTest, CACHE002_S13_AFileCorruptedInTheSharedCachesStorageIsReb
     ASSERT_EQ(r1.exit_code, 0) << errors(r1) << ci.printed;
     // Tamper with the stored object of count.txt on the server's disk.
     std::string hex = jolt::ident::Hex(jolt::ident::HashBytes("2\n"));
-    fs::path obj = base / "server" / "storage" / "objects" / hex.substr(0, 2) / hex;
-    ASSERT_TRUE(fs::exists(obj)) << obj;
-    fs::permissions(obj, fs::perms::owner_read | fs::perms::owner_write);
+    std::string obj = Join(base, "server", "storage", "objects", hex.substr(0, 2), hex);
+    ASSERT_TRUE(Exists(obj)) << obj;
+    Chmod(obj, 0600);
     write(obj, "tampered");
     auto r2 = build(dev, {"gen"}, server->Token(Role::developer));
     ASSERT_EQ(r2.exit_code, 0) << errors(r2) << dev.printed;
     // count.txt is built again, from out.txt, which is intact and a hit.
     EXPECT_NE(dev.printed.find("succeeded gen@linux-amd64-gcc job count.txt"), std::string::npos) << dev.printed;
     EXPECT_EQ(dev.printed.find("job out.txt"), std::string::npos) << dev.printed;
-    EXPECT_EQ(read(dev.ws / ".jolt/out/linux-amd64-gcc/gen/out/count.txt"), "2\n");
+    EXPECT_EQ(read(Join(dev.ws, ".jolt/out/linux-amd64-gcc/gen/out/count.txt")), "2\n");
     EXPECT_EQ(dev.printed.find("warning"), std::string::npos) << dev.printed;
 }
 
@@ -342,9 +336,9 @@ TEST_F(SharedCacheTest, SEC001_S07_JoltTokenWinsOverTheTokenFile) {
     std::string valid = server->Token(Role::ci);
     server->Start();
     workspace(ci, server->Url());
-    fs::path file = base / "ci" / "config" / "jolt" / "token";
+    std::string file = Join(base, "ci", "config", "jolt", "token");
     write(file, revoked + "\n");
-    fs::permissions(file, fs::perms::owner_read | fs::perms::owner_write, fs::perm_options::replace);
+    Chmod(file, 0600);
     auto r = build(ci, {"gen"}, valid, false, file);
     ASSERT_EQ(r.exit_code, 0) << errors(r) << ci.printed;
     EXPECT_EQ(ci.printed.find("warning"), std::string::npos) << ci.printed;
@@ -352,19 +346,18 @@ TEST_F(SharedCacheTest, SEC001_S07_JoltTokenWinsOverTheTokenFile) {
 }
 
 TEST_F(SharedCacheTest, SEC001_S08_ATokenFileOthersCanReadIsRefusedNamingTheFile) {
-    if (::geteuid() == 0) GTEST_SKIP() << "permissions don't bind root";
+    if (gopp::os::Geteuid() == 0) GTEST_SKIP() << "permissions don't bind root";
     server->Start();
     workspace(ci, server->Url());
-    fs::path file = base / "ci" / "config" / "jolt" / "token";
+    std::string file = Join(base, "ci", "config", "jolt", "token");
     write(file, server->Token(Role::ci) + "\n");
-    fs::permissions(file, fs::perms::owner_read | fs::perms::owner_write | fs::perms::group_read | fs::perms::others_read,
-                    fs::perm_options::replace);
+    Chmod(file, 0644);
     auto r = build(ci, {"gen"}, std::nullopt, false, file);
     // Without --remote, only the shared cache goes (open question in
     // traceability.yaml): the build runs without it.
     ASSERT_EQ(r.exit_code, 0) << errors(r) << ci.printed;
     EXPECT_EQ(count(ci.printed, "warning"), 1u) << ci.printed;
-    EXPECT_NE(ci.printed.find(file.string()), std::string::npos) << ci.printed;
+    EXPECT_NE(ci.printed.find(file), std::string::npos) << ci.printed;
     EXPECT_NE(ci.printed.find("chmod 600"), std::string::npos) << ci.printed;
     EXPECT_FALSE(server->Logged("published")) << server->Log();
 }
@@ -393,10 +386,11 @@ TEST_F(SharedCacheTest, SEC001_S11_ATokenNeverLeaks) {
     EXPECT_NE(ci.printed.find("broken"), std::string::npos) << ci.printed;  // the job's output was shown
     EXPECT_EQ(all.find(token), std::string::npos) << all;
     // Nor in any file the build wrote: logs, .jolt/out, the local cache.
-    for (const fs::path& d : {ci.ws / ".jolt", ci.cache}) {
-        for (const auto& e : fs::recursive_directory_iterator(d)) {
-            if (!e.is_regular_file()) continue;
-            EXPECT_EQ(read(e.path()).find(token.substr(5)), std::string::npos) << e.path();
+    for (const std::string& d : {Join(ci.ws, ".jolt"), ci.cache}) {
+        for (const auto& rel : WalkTree(d)) {
+            std::string p = Join(d, rel);
+            if (!IsRegular(p)) continue;
+            EXPECT_EQ(read(p).find(token.substr(5)), std::string::npos) << p;
         }
     }
 }
@@ -407,11 +401,11 @@ TEST_F(SharedCacheTest, CACHE002_S01_CompilesHitThroughTheSharedCachesIncludeRec
     server->Start();
     for (Machine* m : {&ci, &dev}) {
         workspace(*m, server->Url());
-        write(m->ws / "base/jolt.build",
+        write(Join(m->ws, "base/jolt.build"),
               "task base {\n  use rule.cxx.library\n  cxx.sources = [\"base.cpp\"]\n  cxx.headers = [\"base.h\"]\n"
               "  export headers { incpaths = [\".\"] }\n}\n");
-        write(m->ws / "base/base.h", "#pragma once\nint base();\n");
-        write(m->ws / "base/base.cpp", "#include \"base.h\"\nint base() { return 40; }\n");
+        write(Join(m->ws, "base/base.h"), "#pragma once\nint base();\n");
+        write(Join(m->ws, "base/base.cpp"), "#include \"base.h\"\nint base() { return 40; }\n");
     }
     auto r1 = build(ci, {"base"}, server->Token(Role::ci));
     ASSERT_EQ(r1.exit_code, 0) << errors(r1) << ci.printed;
@@ -427,7 +421,7 @@ TEST_F(SharedCacheTest, CACHE002_S01_CompilesHitThroughTheSharedCachesIncludeRec
 TEST_F(SharedCacheTest, DSL026_S02_ASettingClientConfLeavesOutComesFromJoltWorkspace) {
     server->Start();
     workspace(ci, server->Url());  // its cache and its ca
-    fs::path conf = base / "xdg" / "jolt" / "client.conf";
+    std::string conf = Join(base, "xdg", "jolt", "client.conf");
     write(conf, "scheduler { url = \"https://10.200.0.100:9191\" }\n");
     clientConfig = conf;
     verbosity = 1;
@@ -439,7 +433,7 @@ TEST_F(SharedCacheTest, DSL026_S02_ASettingClientConfLeavesOutComesFromJoltWorks
     for (const auto& f : fingerprints(r)) EXPECT_TRUE(holds(f)) << f;
     EXPECT_NE(ci.printed.find("cache " + server->Url() + " from jolt.workspace\n"), std::string::npos) << ci.printed;
     EXPECT_NE(ci.printed.find("ca certs/ca.pem from jolt.workspace\n"), std::string::npos) << ci.printed;
-    EXPECT_NE(ci.printed.find("scheduler https://10.200.0.100:9191 from " + conf.string() + "\n"), std::string::npos) << ci.printed;
+    EXPECT_NE(ci.printed.find("scheduler https://10.200.0.100:9191 from " + conf + "\n"), std::string::npos) << ci.printed;
 }
 
 TEST_F(SharedCacheTest, DSL026_S01_ClientConfsCacheAndCaReplaceTheWorkspaces) {
@@ -447,8 +441,8 @@ TEST_F(SharedCacheTest, DSL026_S01_ClientConfsCacheAndCaReplaceTheWorkspaces) {
     // jolt.workspace names another shared cache and no ca: only client.conf's
     // cache, verified with client.conf's CA, can be reached.
     workspace(ci, "https://cache.example:9190", false);
-    fs::path conf = base / "xdg" / "jolt" / "client.conf";
-    write(conf.parent_path() / "certs" / "jolt-test-ca.pem", std::string(jolt::testing::certs::Ca1));
+    std::string conf = Join(base, "xdg", "jolt", "client.conf");
+    write(Join(Dir(conf), "certs", "jolt-test-ca.pem"), std::string(jolt::testing::certs::Ca1));
     write(conf, "ca = \"certs/jolt-test-ca.pem\"\ncache { url = \"" + server->Url() + "\" }\n");
     clientConfig = conf;
     auto r = build(ci, {"gen"}, server->Token(Role::ci));

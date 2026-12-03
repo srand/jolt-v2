@@ -5,6 +5,7 @@
 // temporary directory with the machine's git; nothing reaches the internet.
 #include "engine/session.hpp"
 #include "ident/run.hpp"
+#include "sandbox/helper.hpp"
 #include "sec/testcert.hpp"
 
 #include <gopp/crypto/sha256.hpp>
@@ -12,28 +13,23 @@
 #include <gopp/io.hpp>
 #include <gopp/net/http/cgi.hpp>
 #include <gopp/net/http/httptest.hpp>
+#include <gopp/os.hpp>
 #include <gopp/sync.hpp>
 
 #include <gtest/gtest.h>
 
 #include <cstdlib>
-#include <filesystem>
-#include <fstream>
 #include <map>
 #include <sstream>
-#include <unistd.h>
 
 using namespace jolt::engine;
-namespace fs = std::filesystem;
+using namespace jolt::testing;
 namespace certs = jolt::testing::certs;
 
 namespace {
 
-std::string readFile(const fs::path& p) {
-    std::ifstream f(p, std::ios::binary);
-    std::stringstream ss;
-    ss << f.rdbuf();
-    return ss.str();
+std::string readFile(const std::string& p) {
+    return ReadFile(p);
 }
 
 std::string trimmed(std::string s) {
@@ -73,7 +69,7 @@ const std::string lfsContent = "the large file's content\n";
 
 class GitTest : public ::testing::Test {
 protected:
-    fs::path base, ws, cache, srv, work;
+    std::string base, ws, cache, srv, work;
     std::string printed;
     gopp::ptr<gopp::httptest::Server> server;
     gopp::sync::Mutex mu;
@@ -81,25 +77,24 @@ protected:
     std::string superRev, c4Rev, c4Later;
 
     void SetUp() override {
-        const char* home = std::getenv("HOME");
-        base = fs::path(home ? home : ".") / ".cache" / "jolt-tests" /
-               ("git-" + std::to_string(::getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
-        fs::remove_all(base);
-        ws = base / "ws";
-        cache = base / "cache";
-        srv = base / "srv";
-        work = base / "work";
-        fs::create_directories(base / "home");
-        fs::create_directories(srv);
-        std::ofstream(base / "ca.pem") << certs::Ca1;
+        std::string home(gopp::os::Getenv("HOME").view());
+        base = Join(home.empty() ? std::string(".") : home, ".cache", "jolt-tests", "git-" + std::to_string(gopp::os::Getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
+        RemoveAll(base);
+        ws = Join(base, "ws");
+        cache = Join(base, "cache");
+        srv = Join(base, "srv");
+        work = Join(base, "work");
+        MkdirAll(Join(base, "home"));
+        MkdirAll(srv);
+        WriteFile(Join(base, "ca.pem"), certs::Ca1);
         write("jolt.workspace", workspaceText);
         write("build/rules/.keep", "");
 
         // git http-backend, as CGI, for every path but the LFS objects'.
         auto backend = gopp::make_ptr<gopp::cgi::Handler>();
-        backend->Path = gopp::string((fs::path(trimmed(gitOut(base, {"--exec-path"}))) / "git-http-backend").string());
-        backend->Env = {gopp::string("GIT_PROJECT_ROOT=" + srv.string()), gopp::string("GIT_HTTP_EXPORT_ALL=1"), gopp::string("GIT_CONFIG_NOSYSTEM=1"),
-                        gopp::string("HOME=" + (base / "home").string())};
+        backend->Path = gopp::string(Join(trimmed(gitOut(base, {"--exec-path"})), "git-http-backend"));
+        backend->Env = {gopp::string("GIT_PROJECT_ROOT=" + srv), gopp::string("GIT_HTTP_EXPORT_ALL=1"), gopp::string("GIT_CONFIG_NOSYSTEM=1"),
+                        gopp::string("HOME=" + Join(base, "home"))};
         backend->InheritEnv = {gopp::string("PATH")};
         backend->AllowChunked = true;
         server = gopp::httptest::NewUnstartedServer(gopp::make_ptr<gopp::http::HandlerFunc>([this, backend](gopp::http::ResponseWriter& w, gopp::http::Request& r) {
@@ -124,11 +119,11 @@ protected:
 
         // c4core, with two commits, of which the superproject records the first.
         repo("c4core", {{"src/c4.hpp", "// c4core 1\n"}, {"tools/run.sh", "#!/bin/sh\n"}});
-        fs::permissions(work / "c4core/tools/run.sh", fs::perms::owner_exec, fs::perm_options::add);
-        git(work / "c4core", {"add", "-A"});
+        Chmod(Join(work, "c4core/tools/run.sh"), Perm(Join(work, "c4core/tools/run.sh")) | 0100);
+        git(Join(work, "c4core"), {"add", "-A"});
         commit("c4core");
         c4Rev = head("c4core");
-        write(work / "c4core/src/c4.hpp", "// c4core 2\n");
+        write(Join(work, "c4core/src/c4.hpp"), "// c4core 2\n");
         commit("c4core", true);
         c4Later = head("c4core");
         serve("c4core");
@@ -137,16 +132,15 @@ protected:
     }
     void TearDown() override {
         server->Close();
-        std::error_code ec;
-        if (!base.empty()) fs::remove_all(base, ec);
+        if (!base.empty()) RemoveAll(base);
     }
 
     // The environment the test's own git commands run with: no
     // configuration of the machine's, a fixed identity.
     std::vector<std::pair<std::string, std::string>> gitEnv() const {
-        const char* path = std::getenv("PATH");
-        return {{"PATH", path ? path : "/usr/bin:/bin"},
-                {"HOME", (base / "home").string()},
+        std::string path(gopp::os::Getenv("PATH").view());
+        return {{"PATH", path.empty() ? std::string("/usr/bin:/bin") : path},
+                {"HOME", Join(base, "home")},
                 {"GIT_CONFIG_NOSYSTEM", "1"},
                 {"GIT_CONFIG_GLOBAL", "/dev/null"},
                 {"GIT_AUTHOR_NAME", "Jolt Test"},
@@ -155,7 +149,7 @@ protected:
                 {"GIT_COMMITTER_EMAIL", "test@jolt.invalid"},
                 {"LC_ALL", "C"}};
     }
-    std::string gitOut(const fs::path& dir, std::vector<std::string> args, const std::string& input = "") {
+    std::string gitOut(const std::string& dir, std::vector<std::string> args, const std::string& input = "") {
         std::vector<std::string> argv = {"git"};
         argv.insert(argv.end(), args.begin(), args.end());
         jolt::ident::OutputOptions o;
@@ -169,39 +163,38 @@ protected:
             out = jolt::ident::Output(argv, o);
         } else {
             // Its standard input from a file, redirected by sh.
-            fs::path in = base / "stdin";
-            std::ofstream(in, std::ios::binary) << input;
-            argv.insert(argv.begin(), {"sh", "-c", "exec \"$0\" \"$@\" < " + in.string()});
+            std::string in = Join(base, "stdin");
+            WriteFile(in, input);
+            argv.insert(argv.begin(), {"sh", "-c", "exec \"$0\" \"$@\" < " + in});
             out = jolt::ident::Output(argv, o);
         }
         if (!out) ADD_FAILURE() << "git " << (args.empty() ? "" : args[0]) << " failed: " << failed;
         return out.value_or("");
     }
-    void git(const fs::path& dir, std::vector<std::string> args) { gitOut(dir, std::move(args)); }
+    void git(const std::string& dir, std::vector<std::string> args) { gitOut(dir, std::move(args)); }
 
-    void write(const fs::path& rel, const std::string& text) {
-        fs::path p = rel.is_absolute() ? rel : ws / rel;
-        fs::create_directories(p.parent_path());
-        std::ofstream(p, std::ios::binary) << text;
+    void write(const std::string& rel, const std::string& text) {
+        std::string p = gopp::filepath::IsAbs(rel) ? rel : Join(ws, rel);
+        WriteFile(p, text);
     }
     // A work repository with files.
     void repo(const std::string& name, const std::vector<std::pair<std::string, std::string>>& files) {
-        fs::remove_all(work / name);
-        fs::create_directories(work / name);
-        git(work / name, {"init", "-q", "-b", "main"});
-        for (const auto& [p, text] : files) write(work / name / p, text);
+        RemoveAll(Join(work, name));
+        MkdirAll(Join(work, name));
+        git(Join(work, name), {"init", "-q", "-b", "main"});
+        for (const auto& [p, text] : files) write(Join(work, name, p), text);
     }
     void commit(const std::string& name, bool all = false) {
-        if (all) git(work / name, {"add", "-A"});
-        git(work / name, {"commit", "-q", "--allow-empty", "-m", "commit"});
+        if (all) git(Join(work, name), {"add", "-A"});
+        git(Join(work, name), {"commit", "-q", "--allow-empty", "-m", "commit"});
     }
-    std::string head(const std::string& name) { return trimmed(gitOut(work / name, {"rev-parse", "HEAD"})); }
+    std::string head(const std::string& name) { return trimmed(gitOut(Join(work, name), {"rev-parse", "HEAD"})); }
     // Served as srv/<name>.git, with every commit fetchable by its id, as
     // git hosting services allow.
     void serve(const std::string& name) {
-        fs::remove_all(srv / (name + ".git"));
-        git(base, {"clone", "-q", "--bare", (work / name).string(), (srv / (name + ".git")).string()});
-        git(srv / (name + ".git"), {"config", "uploadpack.allowReachableSHA1InWant", "true"});
+        RemoveAll(Join(srv, name + ".git"));
+        git(base, {"clone", "-q", "--bare", Join(work, name), Join(srv, name + ".git")});
+        git(Join(srv, name + ".git"), {"config", "uploadpack.allowReachableSHA1InWant", "true"});
     }
     // rapidyaml: files at the top, in src/, docs/ and tools/, an empty-tree
     // free directory, a symbolic link, and the submodule ext/c4core at
@@ -213,10 +206,10 @@ protected:
                            {"docs/guide.md", "guide\n"},
                            {"tools/gen.sh", "#!/bin/sh\n"},
                            {".gitmodules", "[submodule \"c4core\"]\n\tpath = " + linkPath + "\n\turl = " + url + "\n"}});
-        fs::permissions(work / "rapidyaml/tools/gen.sh", fs::perms::owner_exec, fs::perm_options::add);
-        fs::create_symlink("src", work / "rapidyaml/include");
-        git(work / "rapidyaml", {"add", "-A"});
-        git(work / "rapidyaml", {"update-index", "--add", "--cacheinfo", "160000," + c4Rev + "," + linkPath});
+        Chmod(Join(work, "rapidyaml/tools/gen.sh"), Perm(Join(work, "rapidyaml/tools/gen.sh")) | 0100);
+        Symlink("src", Join(work, "rapidyaml/include"));
+        git(Join(work, "rapidyaml"), {"add", "-A"});
+        git(Join(work, "rapidyaml"), {"update-index", "--add", "--cacheinfo", "160000," + c4Rev + "," + linkPath});
         commit("rapidyaml");
         superRev = head("rapidyaml");
         serve("rapidyaml");
@@ -253,7 +246,7 @@ protected:
         o.requests = std::move(req);
         o.cache_dir = cache;
         o.print = [this](const std::string& s) { printed += s; };
-        o.git.env = {{"GIT_SSL_CAINFO", (base / "ca.pem").string()}};
+        o.git.env = {{"GIT_SSL_CAINFO", Join(base, "ca.pem")}};
         return RunSession(o);
     }
     std::size_t requestCount() {
@@ -279,21 +272,17 @@ protected:
         }
         return {};
     }
-    fs::path out(const std::string& rel) const { return ws / ".jolt/out/linux-amd64-gcc" / rel; }
-    fs::path tree() const { return out("ryml_src/git/tree"); }
+    std::string out(const std::string& rel) const { return Join(ws, ".jolt/out/linux-amd64-gcc", rel); }
+    std::string tree() const { return out("ryml_src/git/tree"); }
     // Every path below dir, relative, sorted.
-    static std::vector<std::string> listing(const fs::path& dir) {
-        std::vector<std::string> out;
-        std::error_code ec;
-        for (auto it = fs::recursive_directory_iterator(dir, ec); !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
-            out.push_back(it->path().lexically_relative(dir).generic_string());
-        }
+    static std::vector<std::string> listing(const std::string& dir) {
+        std::vector<std::string> out = WalkTree(dir);
         std::sort(out.begin(), out.end());
         return out;
     }
-    static bool hasDotGit(const fs::path& dir) {
+    static bool hasDotGit(const std::string& dir) {
         for (const auto& p : listing(dir)) {
-            if (fs::path(p).filename() == ".git") return true;
+            if (Base(p) == ".git") return true;
         }
         return false;
     }
@@ -304,17 +293,17 @@ protected:
 TEST_F(GitTest, DOWNLOAD002_S01_ARepositoryIsCheckedOutAtThePinnedCommitWithItsSubmodules) {
     auto r = run({"ryml_src"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
-    EXPECT_EQ(readFile(tree() / "README.md"), "rapidyaml\n");
-    EXPECT_EQ(readFile(tree() / "src/ryml.hpp"), "// ryml\n");
+    EXPECT_EQ(readFile(Join(tree(), "README.md")), "rapidyaml\n");
+    EXPECT_EQ(readFile(Join(tree(), "src/ryml.hpp")), "// ryml\n");
     // The submodule at the commit the superproject records, not its latest.
-    EXPECT_EQ(readFile(tree() / "ext/c4core/src/c4.hpp"), "// c4core 1\n");
+    EXPECT_EQ(readFile(Join(tree(), "ext/c4core/src/c4.hpp")), "// c4core 1\n");
     EXPECT_FALSE(hasDotGit(tree())) << ::testing::PrintToString(listing(tree()));
     // Its links and executable flags (CACHE-004).
-    ASSERT_TRUE(fs::is_symlink(tree() / "include"));
-    EXPECT_EQ(fs::read_symlink(tree() / "include"), fs::path("src"));
-    EXPECT_NE(fs::status(tree() / "tools/gen.sh").permissions() & fs::perms::owner_exec, fs::perms::none);
-    EXPECT_NE(fs::status(tree() / "ext/c4core/tools/run.sh").permissions() & fs::perms::owner_exec, fs::perms::none);
-    EXPECT_EQ(fs::status(tree() / "README.md").permissions() & fs::perms::owner_exec, fs::perms::none);
+    ASSERT_TRUE(IsSymlink(Join(tree(), "include")));
+    EXPECT_EQ(Readlink(Join(tree(), "include")), std::string("src"));
+    EXPECT_NE(Perm(Join(tree(), "tools/gen.sh")) & 0100, 0u);
+    EXPECT_NE(Perm(Join(tree(), "ext/c4core/tools/run.sh")) & 0100, 0u);
+    EXPECT_EQ(Perm(Join(tree(), "README.md")) & 0100, 0u);
     // Shown like a job that executes commands, named by its repository (ENGINE-006).
     EXPECT_NE(printed.find("succeeded ryml_src@linux-amd64-gcc git rapidyaml"), std::string::npos) << printed;
 }
@@ -324,12 +313,12 @@ TEST_F(GitTest, DOWNLOAD002_S02_ACheckoutInTheCacheIsntFetchedAgain) {
     // Without the server: no network.
     server->Close();
     std::size_t before = requestCount();
-    fs::remove_all(ws / ".jolt/out");
+    RemoveAll(Join(ws, ".jolt/out"));
     auto r = run({"ryml_src"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
     EXPECT_EQ(executed(r), 0u);
     EXPECT_EQ(requestCount(), before);
-    EXPECT_EQ(readFile(tree() / "ext/c4core/src/c4.hpp"), "// c4core 1\n");
+    EXPECT_EQ(readFile(Join(tree(), "ext/c4core/src/c4.hpp")), "// c4core 1\n");
 }
 
 TEST_F(GitTest, DOWNLOAD002_S03_ABranchNameAsRevIsAnEvaluationError) {
@@ -351,7 +340,7 @@ TEST_F(GitTest, DOWNLOAD002_S04_ACommitTheRepositoryDoesntHaveFailsTheJob) {
     for (const std::string& s : {std::string("ryml_src@linux-amd64-gcc git rapidyaml"), url("rapidyaml"), missing, std::string("fatal:")}) {
         EXPECT_NE(e.find(s), std::string::npos) << s << "\n" << e;
     }
-    EXPECT_FALSE(fs::exists(tree()));
+    EXPECT_FALSE(Exists(tree()));
 }
 
 TEST_F(GitTest, DOWNLOAD002_S05_DepthAndReferenceDontChangeTheFingerprint) {
@@ -369,7 +358,7 @@ TEST_F(GitTest, DOWNLOAD002_S06_AMissingReferenceRepositoryIsIgnored) {
     ryml({{"reference", "\"/srv/mirrors/none.git\""}});
     auto r = run({"ryml_src"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
-    EXPECT_EQ(readFile(tree() / "src/ryml.hpp"), "// ryml\n");
+    EXPECT_EQ(readFile(Join(tree(), "src/ryml.hpp")), "// ryml\n");
 }
 
 TEST_F(GitTest, DOWNLOAD002_S07_ASparseCheckoutHoldsOnlyTheListedDirectories) {
@@ -377,13 +366,13 @@ TEST_F(GitTest, DOWNLOAD002_S07_ASparseCheckoutHoldsOnlyTheListedDirectories) {
     auto r = run({"ryml_src"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
     std::vector<std::string> top;
-    for (const auto& e : fs::directory_iterator(tree())) top.push_back(e.path().filename().string());
+    for (const auto& name : ReadDirNames(tree())) top.push_back(name);
     std::sort(top.begin(), top.end());
     EXPECT_EQ(top, (std::vector<std::string>{"ext", "src"}));
-    EXPECT_EQ(readFile(tree() / "src/ryml.hpp"), "// ryml\n");
-    EXPECT_EQ(readFile(tree() / "ext/README.md"), "external\n");
+    EXPECT_EQ(readFile(Join(tree(), "src/ryml.hpp")), "// ryml\n");
+    EXPECT_EQ(readFile(Join(tree(), "ext/README.md")), "external\n");
     // A submodule inside a listed directory is checked out.
-    EXPECT_EQ(readFile(tree() / "ext/c4core/src/c4.hpp"), "// c4core 1\n");
+    EXPECT_EQ(readFile(Join(tree(), "ext/c4core/src/c4.hpp")), "// c4core 1\n");
     EXPECT_FALSE(hasDotGit(tree()));
 }
 
@@ -397,7 +386,7 @@ TEST_F(GitTest, DOWNLOAD002_S08_ASubmoduleUrlThatIsntHttpsFailsTheJob) {
                                  std::string("git@git.example:c4core.git")}) {
         EXPECT_NE(e.find(s), std::string::npos) << s << "\n" << e;
     }
-    EXPECT_FALSE(fs::exists(tree()));
+    EXPECT_FALSE(Exists(tree()));
 }
 
 // rule.git provides dir to the later use lines of its task. The later rule
@@ -463,17 +452,17 @@ TEST_F(GitTest, DOWNLOAD002_WithoutSubmodulesTheirDirectoriesStayEmpty) {
     ryml({{"submodules", "false"}});
     auto r = run({"ryml_src"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
-    EXPECT_TRUE(fs::is_directory(tree() / "ext/c4core"));
-    EXPECT_TRUE(fs::is_empty(tree() / "ext/c4core"));  // CACHE-005
+    EXPECT_TRUE(IsDir(Join(tree(), "ext/c4core")));
+    EXPECT_TRUE(IsEmptyDir(Join(tree(), "ext/c4core")));  // CACHE-005
     std::lock_guard lock(mu);
     for (const auto& p : requests) EXPECT_EQ(p.find("c4core"), std::string::npos) << p;
 }
 
 TEST_F(GitTest, DOWNLOAD002_AFullHistoryAndAnExistingReferenceCheckOutTheSameTree) {
-    ryml({{"depth", "0"}, {"reference", "\"" + (srv / "rapidyaml.git").string() + "\""}});
+    ryml({{"depth", "0"}, {"reference", "\"" + Join(srv, "rapidyaml.git") + "\""}});
     auto r = run({"ryml_src"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
-    EXPECT_EQ(readFile(tree() / "ext/c4core/src/c4.hpp"), "// c4core 1\n");
+    EXPECT_EQ(readFile(Join(tree(), "ext/c4core/src/c4.hpp")), "// c4core 1\n");
     EXPECT_FALSE(hasDotGit(tree()));
 }
 
@@ -492,35 +481,35 @@ TEST_F(GitTest, DOWNLOAD002_OneCheckoutServesEveryConfiguration) {
 // user configuration that rewrites URLs or runs hooks, nor GIT_*
 // variables of the environment.
 TEST_F(GitTest, DOWNLOAD002_TheMachinesGitConfigurationIsIgnored) {
-    fs::path hooks = base / "hooks", marker = base / "hooked";
-    write(hooks / "post-checkout", "#!/bin/sh\ntouch " + marker.string() + "\n");
-    fs::permissions(hooks / "post-checkout", fs::perms::owner_all);
-    std::string cfg = "[url \"https://127.0.0.1:1/\"]\n\tinsteadOf = " + server->URL.str() + "/\n[core]\n\thooksPath = " + hooks.string() +
+    std::string hooks = Join(base, "hooks"), marker = Join(base, "hooked");
+    write(Join(hooks, "post-checkout"), "#!/bin/sh\ntouch " + marker + "\n");
+    Chmod(Join(hooks, "post-checkout"), 0700);
+    std::string cfg = "[url \"https://127.0.0.1:1/\"]\n\tinsteadOf = " + server->URL.str() + "/\n[core]\n\thooksPath = " + hooks +
                       "\n[credential]\n\thelper = store\n";
-    write(base / "evil.gitconfig", cfg);
+    write(Join(base, "evil.gitconfig"), cfg);
     struct Env {
         std::vector<std::pair<std::string, std::optional<std::string>>> saved;
         void set(const char* k, const std::string& v) {
-            const char* old = std::getenv(k);
-            saved.emplace_back(k, old ? std::optional<std::string>(old) : std::nullopt);
-            ::setenv(k, v.c_str(), 1);
+            auto [old, ok] = gopp::os::LookupEnv(k);
+            saved.emplace_back(k, ok ? std::optional<std::string>(old.view()) : std::nullopt);
+            gopp::os::Setenv(k, v);
         }
         ~Env() {
             for (auto it = saved.rbegin(); it != saved.rend(); ++it) {
-                if (it->second) ::setenv(it->first.c_str(), it->second->c_str(), 1);
-                else ::unsetenv(it->first.c_str());
+                if (it->second) gopp::os::Setenv(it->first, *it->second);
+                else gopp::os::Unsetenv(it->first);
             }
         }
     } env;
-    env.set("GIT_CONFIG_GLOBAL", (base / "evil.gitconfig").string());
-    env.set("GIT_CONFIG_SYSTEM", (base / "evil.gitconfig").string());
-    env.set("GIT_CONFIG_PARAMETERS", "'core.hookspath'='" + hooks.string() + "'");
-    env.set("GIT_DIR", (base / "nowhere").string());
-    env.set("GIT_ALTERNATE_OBJECT_DIRECTORIES", (base / "nowhere").string());
+    env.set("GIT_CONFIG_GLOBAL", Join(base, "evil.gitconfig"));
+    env.set("GIT_CONFIG_SYSTEM", Join(base, "evil.gitconfig"));
+    env.set("GIT_CONFIG_PARAMETERS", "'core.hookspath'='" + hooks + "'");
+    env.set("GIT_DIR", Join(base, "nowhere"));
+    env.set("GIT_ALTERNATE_OBJECT_DIRECTORIES", Join(base, "nowhere"));
     auto r = run({"ryml_src"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
-    EXPECT_FALSE(fs::exists(marker));
-    EXPECT_EQ(readFile(tree() / "ext/c4core/src/c4.hpp"), "// c4core 1\n");
+    EXPECT_FALSE(Exists(marker));
+    EXPECT_EQ(readFile(Join(tree(), "ext/c4core/src/c4.hpp")), "// c4core 1\n");
 }
 
 // Security: a url that holds a password is an evaluation error that
@@ -550,7 +539,7 @@ TEST_F(GitTest, DOWNLOAD002_AnHttpUrlIsAnEvaluationError) {
 // Security: a submodule URL with credentials, or that isn't https://, as
 // file:// to read the machine's repositories, fails the job.
 TEST_F(GitTest, DOWNLOAD002_ASubmoduleUrlWithCredentialsOrAnotherSchemeFailsTheJob) {
-    for (const std::string& u : std::vector<std::string>{"https://ci:s3cret@127.0.0.1/c4core.git", "file://" + (srv / "c4core.git").string(), (srv / "c4core.git").string()}) {
+    for (const std::string& u : std::vector<std::string>{"https://ci:s3cret@127.0.0.1/c4core.git", "file://" + Join(srv, "c4core.git"), Join(srv, "c4core.git")}) {
         superproject(u);
         ryml({});
         auto r = run({"ryml_src"});
@@ -558,7 +547,7 @@ TEST_F(GitTest, DOWNLOAD002_ASubmoduleUrlWithCredentialsOrAnotherSchemeFailsTheJ
         std::string e = errors(r);
         EXPECT_NE(e.find("\"ext/c4core\""), std::string::npos) << e;
         EXPECT_EQ(e.find("s3cret"), std::string::npos) << e;
-        EXPECT_FALSE(fs::exists(tree()));
+        EXPECT_FALSE(Exists(tree()));
     }
 }
 
@@ -566,40 +555,40 @@ TEST_F(GitTest, DOWNLOAD002_ASubmoduleUrlWithCredentialsOrAnotherSchemeFailsTheJ
 // would check it out beside the checkout, fails the job, and nothing is
 // written outside it.
 TEST_F(GitTest, DOWNLOAD002_ASubmodulePathThatLeavesTheTreeFailsTheJob) {
-    std::string mk = gitOut(work / "rapidyaml", {"mktree"}, "160000 commit " + c4Rev + "\t..\n100644 blob " +
-                                                             trimmed(gitOut(work / "rapidyaml", {"hash-object", "-w", ".gitmodules"})) + "\t.gitmodules\n");
-    std::string evil = trimmed(gitOut(work / "rapidyaml", {"commit-tree", trimmed(mk), "-m", "evil"}));
-    git(work / "rapidyaml", {"update-ref", "refs/heads/evil", evil});
-    fs::remove_all(srv / "rapidyaml.git");
+    std::string mk = gitOut(Join(work, "rapidyaml"), {"mktree"}, "160000 commit " + c4Rev + "\t..\n100644 blob " +
+                                                             trimmed(gitOut(Join(work, "rapidyaml"), {"hash-object", "-w", ".gitmodules"})) + "\t.gitmodules\n");
+    std::string evil = trimmed(gitOut(Join(work, "rapidyaml"), {"commit-tree", trimmed(mk), "-m", "evil"}));
+    git(Join(work, "rapidyaml"), {"update-ref", "refs/heads/evil", evil});
+    RemoveAll(Join(srv, "rapidyaml.git"));
     serve("rapidyaml");
     ryml({}, evil);
-    auto before = listing(base / "cache" / "jobs");
+    auto before = listing(Join(base, "cache", "jobs"));
     auto r = run({"ryml_src"});
     EXPECT_EQ(r.exit_code, 1);
     std::string e = errors(r);
     EXPECT_NE(e.find("ryml_src@linux-amd64-gcc git rapidyaml"), std::string::npos) << e;
     EXPECT_NE(e.find(".."), std::string::npos) << e;
-    EXPECT_FALSE(fs::exists(tree()));
+    EXPECT_FALSE(Exists(tree()));
     // Nothing beside the job's directories in the cache's jobs directory.
-    EXPECT_EQ(listing(base / "cache" / "jobs"), before);
+    EXPECT_EQ(listing(Join(base, "cache", "jobs")), before);
 }
 
 TEST_F(GitTest, DOWNLOAD002_LfsObjectsAreFetchedOnlyWithLfs) {
     if (!jolt::ident::Output({"git-lfs", "version"})) GTEST_SKIP() << "git-lfs isn't on PATH: the LFS checkout can't be tested on this machine";
     std::string pointer = "version https://git-lfs.github.com/spec/v1\noid sha256:" + hexOf(lfsContent) + "\nsize " + std::to_string(lfsContent.size()) + "\n";
     repo("rapidyaml", {{"README.md", "rapidyaml\n"}, {".gitattributes", "*.bin filter=lfs diff=lfs merge=lfs -text\n"}, {"data/big.bin", pointer}});
-    git(work / "rapidyaml", {"add", "-A"});
+    git(Join(work, "rapidyaml"), {"add", "-A"});
     commit("rapidyaml");
     superRev = head("rapidyaml");
     serve("rapidyaml");
     ryml({{"submodules", "false"}});
     auto plain = run({"ryml_src"});
     ASSERT_EQ(plain.exit_code, 0) << errors(plain) << printed;
-    EXPECT_EQ(readFile(tree() / "data/big.bin"), pointer);
+    EXPECT_EQ(readFile(Join(tree(), "data/big.bin")), pointer);
     ryml({{"submodules", "false"}, {"lfs", "true"}});
     auto r = run({"ryml_src"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
-    EXPECT_EQ(readFile(tree() / "data/big.bin"), lfsContent);
+    EXPECT_EQ(readFile(Join(tree(), "data/big.bin")), lfsContent);
     EXPECT_NE(fingerprint(r, "ryml_src@linux-amd64-gcc"), fingerprint(plain, "ryml_src@linux-amd64-gcc"));
     EXPECT_FALSE(hasDotGit(tree()));
 }

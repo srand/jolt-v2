@@ -14,21 +14,19 @@
 #include <gopp/crypto/sha256.hpp>
 #include <gopp/io.hpp>
 #include <gopp/net/http/httptest.hpp>
+#include <gopp/os.hpp>
 #include <gopp/sync.hpp>
 
 #include <gtest/gtest.h>
 
 #include <cstdlib>
-#include <filesystem>
-#include <fstream>
 #include <map>
 #include <set>
 #include <sstream>
-#include <unistd.h>
 
 using namespace jolt::engine;
 using jolt::dsl::DeclaredJob;
-namespace fs = std::filesystem;
+using namespace jolt::testing;
 namespace tar = gopp::tar;
 
 namespace {
@@ -73,11 +71,8 @@ std::string tarGz(const std::vector<Entry>& entries) {
     return std::string(gopp::asStringView(buf->Bytes()));
 }
 
-std::string readFile(const fs::path& p) {
-    std::ifstream f(p, std::ios::binary);
-    std::stringstream ss;
-    ss << f.rdbuf();
-    return ss.str();
+std::string readFile(const std::string& p) {
+    return ReadFile(p);
 }
 
 // The rules of the archive's workspace: pkg.copy copies the task's src into
@@ -124,7 +119,7 @@ rule root.copy {
 
 class RemoteIncludeTest : public ::testing::Test {
 protected:
-    fs::path base, ws, cache;
+    std::string base, ws, cache;
     std::string printed;
     gopp::ptr<gopp::httptest::Server> server;
     gopp::sync::Mutex mu;
@@ -147,13 +142,12 @@ protected:
             w.WriteHeader(body ? 200 : 404);
             if (body) gopp::io::WriteString(w, *body);
         }));
-        const char* home = std::getenv("HOME");
+        std::string home(gopp::os::Getenv("HOME").view());
         // Not under /tmp, which the sandbox mounts over (see SandboxTest).
-        base = fs::path(home ? home : ".") / ".cache" / "jolt-tests" /
-               ("remote-include-" + std::to_string(::getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
-        fs::remove_all(base);
-        ws = base / "ws";
-        cache = base / "cache";
+        base = Join(home.empty() ? std::string(".") : home, ".cache", "jolt-tests", "remote-include-" + std::to_string(gopp::os::Getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
+        RemoveAll(base);
+        ws = Join(base, "ws");
+        cache = Join(base, "cache");
         rev1 = archive("pkgs-rev1", {});
         serve("/pkgs/rev1.tar.gz", rev1);
         rootWorkspace({{url("/pkgs/rev1.tar.gz"), hexOf(rev1)}});
@@ -162,8 +156,7 @@ protected:
     }
     void TearDown() override {
         server->Close();
-        std::error_code ec;
-        if (!base.empty()) fs::remove_all(base, ec);
+        if (!base.empty()) RemoveAll(base);
     }
 
     std::string url(const std::string& path) const { return server->URL.str() + path; }
@@ -213,8 +206,7 @@ protected:
                                     "  toolchain = \"gcc\"\n}\n");
     }
     void write(const std::string& rel, const std::string& text) {
-        fs::create_directories((ws / rel).parent_path());
-        std::ofstream(ws / rel, std::ios::binary) << text;
+        WriteFile(Join(ws, rel), text);
     }
     SessionResult session(std::vector<std::string> request, bool jobs) {
         printed.clear();
@@ -280,14 +272,12 @@ protected:
         }
         return false;
     }
-    fs::path remoteRoot(const std::string& sha) const { return ws / ".jolt/remote" / sha; }
+    std::string remoteRoot(const std::string& sha) const { return Join(ws, ".jolt/remote", sha); }
     // Every path below dir, relative to it, with a link's target.
-    static std::set<std::string> listing(const fs::path& dir) {
+    static std::set<std::string> listing(const std::string& dir) {
         std::set<std::string> out;
-        std::error_code ec;
-        for (auto it = fs::recursive_directory_iterator(dir, ec); !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
-            std::string rel = it->path().lexically_relative(dir).generic_string();
-            if (it->is_symlink()) rel += " -> " + fs::read_symlink(it->path(), ec).generic_string();
+        for (std::string rel : WalkTree(dir)) {
+            if (IsSymlink(Join(dir, rel))) rel += " -> " + Readlink(Join(dir, rel));
             out.insert(rel);
         }
         return out;
@@ -302,18 +292,18 @@ TEST_F(RemoteIncludeTest, DSL024_S01_ATaskRequiresATaskOfARemoteInclude) {
     // zlib's job is that of the archive's recipe, with its paths relative
     // to the archive's root.
     EXPECT_NE(args(instance(e, "zlib@linux-amd64-gcc")).find("copy .jolt/remote/" + hexOf(rev1) + "/zlib/data.txt"), std::string::npos) << args(instance(e, "zlib@linux-amd64-gcc"));
-    EXPECT_TRUE(fs::is_regular_file(remoteRoot(hexOf(rev1)) / "jolt.workspace"));
-    EXPECT_FALSE(fs::exists(remoteRoot(hexOf(rev1)) / "pkgs-rev1"));
+    EXPECT_TRUE(IsRegular(Join(remoteRoot(hexOf(rev1)), "jolt.workspace")));
+    EXPECT_FALSE(Exists(Join(remoteRoot(hexOf(rev1)), "pkgs-rev1")));
     if (auto why = cantBuild()) GTEST_SKIP() << *why;
-    fs::remove_all(ws / ".jolt");
-    fs::remove_all(cache);
+    RemoveAll(Join(ws, ".jolt"));
+    RemoveAll(cache);
     std::size_t before = requestsFor("/pkgs/rev1.tar.gz");
     auto r = build({"app"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
     EXPECT_EQ(requestsFor("/pkgs/rev1.tar.gz"), before + 1);
     EXPECT_TRUE(ranTask(r, "zlib"));
     EXPECT_TRUE(ranTask(r, "app"));
-    EXPECT_EQ(readFile(ws / ".jolt/out/linux-amd64-gcc/app/out/app.txt"), "zlib\n");
+    EXPECT_EQ(readFile(Join(ws, ".jolt/out/linux-amd64-gcc/app/out/app.txt")), "zlib\n");
 }
 
 TEST_F(RemoteIncludeTest, DSL024_S02_ACachedArchiveIsUsedWithoutNetworkAccess) {
@@ -322,11 +312,11 @@ TEST_F(RemoteIncludeTest, DSL024_S02_ACachedArchiveIsUsedWithoutNetworkAccess) {
     // No network: the server is gone, and a fresh checkout has no
     // unpacked archive, so it comes from the local cache.
     server->Close();
-    fs::remove_all(ws / ".jolt");
+    RemoveAll(Join(ws, ".jolt"));
     auto r = evaluate({"app"});
     ASSERT_EQ(r.exit_code, 0) << errors(r);
     EXPECT_EQ(requestsFor("/pkgs/rev1.tar.gz"), 1u);
-    EXPECT_TRUE(fs::is_regular_file(remoteRoot(hexOf(rev1)) / "zlib/jolt.build"));
+    EXPECT_TRUE(IsRegular(Join(remoteRoot(hexOf(rev1)), "zlib/jolt.build")));
     // And once unpacked, it is used as it is.
     auto again = evaluate({"app"});
     ASSERT_EQ(again.exit_code, 0) << errors(again);
@@ -346,8 +336,8 @@ TEST_F(RemoteIncludeTest, DSL024_S03_AnArchiveWhoseHashDiffersIsAnError) {
         EXPECT_NE(errors(r).find(s), std::string::npos) << s << " in " << errors(r);
     }
     // Nothing of it is loaded or kept.
-    EXPECT_FALSE(fs::exists(remoteRoot(hexOf(rev1))));
-    EXPECT_FALSE(fs::exists(remoteRoot(hexOf(other))));
+    EXPECT_FALSE(Exists(remoteRoot(hexOf(rev1))));
+    EXPECT_FALSE(Exists(remoteRoot(hexOf(other))));
     serve("/pkgs/rev1.tar.gz", rev1);
     ASSERT_EQ(evaluate({"app"}).exit_code, 0);
     EXPECT_EQ(requestsFor("/pkgs/rev1.tar.gz"), 2u);  // fetched again: the bad bytes weren't kept
@@ -382,7 +372,7 @@ TEST_F(RemoteIncludeTest, DSL024_S05_AWorkspaceTaskReplacesARemoteIncludesTaskOf
     if (auto why = cantBuild()) GTEST_SKIP() << *why;
     auto b = build({"curl", "app"});
     ASSERT_EQ(b.exit_code, 0) << errors(b) << printed;
-    EXPECT_EQ(readFile(ws / ".jolt/out/linux-amd64-gcc/app/out/app.txt"), "root zlib\n");
+    EXPECT_EQ(readFile(Join(ws, ".jolt/out/linux-amd64-gcc/app/out/app.txt")), "root zlib\n");
 }
 
 TEST_F(RemoteIncludeTest, DSL024_S06_AnArchiveEntryThatLeavesTheTreeIsAnError) {
@@ -395,10 +385,10 @@ TEST_F(RemoteIncludeTest, DSL024_S06_AnArchiveEntryThatLeavesTheTreeIsAnError) {
     for (const std::string& s : {url("/pkgs/evil.tar.gz"), std::string("\"../../etc/evil\"")}) {
         EXPECT_NE(errors(r).find(s), std::string::npos) << s << " in " << errors(r);
     }
-    EXPECT_FALSE(fs::exists(remoteRoot(hexOf(evil))));
-    EXPECT_FALSE(fs::exists(ws / ".jolt/etc"));
-    EXPECT_FALSE(fs::exists(ws / "etc"));
-    EXPECT_FALSE(fs::exists(base / "etc"));
+    EXPECT_FALSE(Exists(remoteRoot(hexOf(evil))));
+    EXPECT_FALSE(Exists(Join(ws, ".jolt/etc")));
+    EXPECT_FALSE(Exists(Join(ws, "etc")));
+    EXPECT_FALSE(Exists(Join(base, "etc")));
 }
 
 TEST_F(RemoteIncludeTest, DSL024_S07_ANewArchiveRebuildsOnlyWhatChanged) {
@@ -447,7 +437,7 @@ TEST_F(RemoteIncludeTest, DSL024_AnArchiveWithoutOneTopLevelDirectoryIsTheRoot) 
     rootWorkspace({{url("/pkgs/flat.tar"), hexOf(plain)}});
     auto r = evaluate({"app"});
     ASSERT_EQ(r.exit_code, 0) << errors(r);
-    EXPECT_TRUE(fs::is_regular_file(remoteRoot(hexOf(plain)) / "README"));
+    EXPECT_TRUE(IsRegular(Join(remoteRoot(hexOf(plain)), "README")));
     EXPECT_NE(instance(r, "zlib@linux-amd64-gcc"), nullptr);
 }
 
@@ -458,7 +448,7 @@ TEST_F(RemoteIncludeTest, DSL024_ARootWithoutAJoltWorkspaceIsAnErrorNamingTheUrl
     auto r = evaluate({"app"});
     EXPECT_NE(r.exit_code, 0);
     EXPECT_NE(errors(r).find(url("/pkgs/bare.tar.gz") + " holds no jolt.workspace"), std::string::npos) << errors(r);
-    EXPECT_FALSE(fs::exists(remoteRoot(hexOf(bare))));
+    EXPECT_FALSE(Exists(remoteRoot(hexOf(bare))));
 }
 
 TEST_F(RemoteIncludeTest, DSL024_AUrlThatCantBeFetchedIsAnErrorNamingTheUrlAndTheReason) {
@@ -537,7 +527,7 @@ TEST_F(RemoteIncludeTest, DSL024_ARemoteIncludeIsReadOnlyToTheBuild) {
     auto r = build({"app", "curl"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
     EXPECT_EQ(listing(remoteRoot(hexOf(rev1))), before);
-    EXPECT_TRUE(fs::is_regular_file(ws / ".jolt/out/linux-amd64-gcc/curl/pkg/pkg.txt"));
+    EXPECT_TRUE(IsRegular(Join(ws, ".jolt/out/linux-amd64-gcc/curl/pkg/pkg.txt")));
 }
 
 // ---- security: DOWNLOAD-001's checks and CACHE-004's links
@@ -549,7 +539,7 @@ TEST_F(RemoteIncludeTest, DSL024_AnEntryWithAnAbsolutePathIsAnError) {
     auto r = evaluate({"app"});
     EXPECT_NE(r.exit_code, 0);
     EXPECT_NE(errors(r).find("\"/etc/evil\" has an absolute path"), std::string::npos) << errors(r);
-    EXPECT_FALSE(fs::exists(remoteRoot(hexOf(evil))));
+    EXPECT_FALSE(Exists(remoteRoot(hexOf(evil))));
 }
 
 TEST_F(RemoteIncludeTest, DSL024_AnEntryThatLeavesTheTopLevelDirectoryIsAnError) {
@@ -570,7 +560,7 @@ TEST_F(RemoteIncludeTest, DSL024_ASymbolicLinkLeadingOutsideTheTreeIsAnError) {
         EXPECT_NE(r.exit_code, 0) << target;
         EXPECT_NE(errors(r).find(url("/pkgs/evil.tar.gz")), std::string::npos) << errors(r);
         EXPECT_NE(errors(r).find("zlib/evil\""), std::string::npos) << errors(r);
-        EXPECT_FALSE(fs::exists(remoteRoot(hexOf(evil))));
+        EXPECT_FALSE(Exists(remoteRoot(hexOf(evil))));
     }
 }
 
@@ -591,12 +581,12 @@ TEST_F(RemoteIncludeTest, DSL024_SymbolicLinksStayLinksAndAbsoluteTargetsAreRewr
     rootWorkspace({{url("/pkgs/linked.tar.gz"), hexOf(linked)}});
     auto r = evaluate({"app"});
     ASSERT_EQ(r.exit_code, 0) << errors(r);
-    fs::path zlib = remoteRoot(hexOf(linked)) / "zlib";
-    ASSERT_TRUE(fs::is_symlink(zlib / "rel"));
-    EXPECT_EQ(fs::read_symlink(zlib / "rel").generic_string(), "data.txt");
-    ASSERT_TRUE(fs::is_symlink(zlib / "abs"));
-    EXPECT_EQ(fs::read_symlink(zlib / "abs").generic_string(), "data.txt");
-    EXPECT_EQ(readFile(zlib / "abs"), "zlib\n");
+    std::string zlib = Join(remoteRoot(hexOf(linked)), "zlib");
+    ASSERT_TRUE(IsSymlink(Join(zlib, "rel")));
+    EXPECT_EQ(Readlink(Join(zlib, "rel")), "data.txt");
+    ASSERT_TRUE(IsSymlink(Join(zlib, "abs")));
+    EXPECT_EQ(Readlink(Join(zlib, "abs")), "data.txt");
+    EXPECT_EQ(readFile(Join(zlib, "abs")), "zlib\n");
 }
 
 // ---- unit tests of the rules a remote include adds

@@ -11,18 +11,16 @@
 #include <gopp/crypto/sha256.hpp>
 #include <gopp/io.hpp>
 #include <gopp/net/http/httptest.hpp>
+#include <gopp/os.hpp>
 
 #include <gtest/gtest.h>
 
 #include <cstdlib>
-#include <filesystem>
 #include <optional>
-#include <fstream>
 #include <sstream>
-#include <unistd.h>
 
 using namespace jolt::engine;
-namespace fs = std::filesystem;
+using namespace jolt::testing;
 
 namespace {
 
@@ -57,14 +55,11 @@ std::string tarGz(const std::vector<std::tuple<std::string, std::string, int>>& 
     return std::string(gopp::asStringView(buf->Bytes()));
 }
 
-std::string readFile(const fs::path& p) {
-    std::ifstream f(p, std::ios::binary);
-    std::stringstream ss;
-    ss << f.rdbuf();
-    return ss.str();
+std::string readFile(const std::string& p) {
+    return ReadFile(p);
 }
 
-bool executable(const fs::path& p) { return (fs::status(p).permissions() & fs::perms::owner_exec) != fs::perms::none; }
+bool executable(const std::string& p) { return (Perm(p) & 0100) != 0; }
 
 const char* workspaceText = R"(workspace {
   default_config = linux-amd64-gcc
@@ -121,7 +116,7 @@ const std::string movePatch =
 
 class PatchTest : public ::testing::Test {
 protected:
-    fs::path base, ws, cache;
+    std::string base, ws, cache;
     std::string printed;
     gopp::ptr<gopp::httptest::Server> server;
     std::string archive;
@@ -135,12 +130,11 @@ protected:
             }
             gopp::io::WriteString(w, archive);
         }));
-        const char* home = std::getenv("HOME");
-        base = fs::path(home ? home : ".") / ".cache" / "jolt-tests" /
-               ("patch-acc-" + std::to_string(::getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
-        fs::remove_all(base);
-        ws = base / "ws";
-        cache = base / "cache";
+        std::string home(gopp::os::Getenv("HOME").view());
+        base = Join(home.empty() ? std::string(".") : home, ".cache", "jolt-tests", "patch-acc-" + std::to_string(gopp::os::Getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
+        RemoveAll(base);
+        ws = Join(base, "ws");
+        cache = Join(base, "cache");
         write("jolt.workspace", workspaceText);
         source(zutil);
         write("zlib/patches/0001-fix.patch", fixPatch);
@@ -150,13 +144,11 @@ protected:
     }
     void TearDown() override {
         server->Close();
-        std::error_code ec;
-        if (!base.empty()) fs::remove_all(base, ec);
+        if (!base.empty()) RemoveAll(base);
     }
 
     void write(const std::string& rel, const std::string& text) {
-        fs::create_directories((ws / rel).parent_path());
-        std::ofstream(ws / rel, std::ios::binary) << text;
+        WriteFile(Join(ws, rel), text);
     }
     // The archive zlib_src downloads, with zutil.c as given, and its task.
     void source(const std::string& zutilText) {
@@ -191,12 +183,12 @@ protected:
         for (const auto& j : r.jobs) n += j.kind == "job";
         return n;
     }
-    fs::path out(const std::string& rel) const { return ws / ".jolt/out/linux-amd64-gcc" / rel; }
+    std::string out(const std::string& rel) const { return Join(ws, ".jolt/out/linux-amd64-gcc", rel); }
     // Every file below base named name, outside the job stages of the cache.
-    std::vector<fs::path> found(const std::string& name) const {
-        std::vector<fs::path> out;
-        for (auto it = fs::recursive_directory_iterator(base); it != fs::recursive_directory_iterator(); ++it) {
-            if (it->path().filename() == name) out.push_back(it->path());
+    std::vector<std::string> found(const std::string& name) const {
+        std::vector<std::string> out;
+        for (const auto& rel : WalkTree(base)) {
+            if (Base(rel) == name) out.push_back(Join(base, rel));
         }
         return out;
     }
@@ -207,14 +199,14 @@ protected:
 TEST_F(PatchTest, PATCH001_S01_PatchesAreAppliedInOrderToACopyOfTheDirectory) {
     auto r = run({"zlib.patched", "zlib_src"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
-    const fs::path tree = out("zlib.patched/patched/tree");
-    EXPECT_EQ(readFile(tree / "zutil.c"), "/* zutil.c */\n#include \"zutil.h\"\nint z_verbose = 0;\nconst char *zlibVersion(void) {\n    return \"1.3\";\n}\n"
+    const std::string tree = out("zlib.patched/patched/tree");
+    EXPECT_EQ(readFile(Join(tree, "zutil.c")), "/* zutil.c */\n#include \"zutil.h\"\nint z_verbose = 0;\nconst char *zlibVersion(void) {\n    return \"1.3\";\n}\n"
                                           "int zlibCompileFlags(void) {\n    return 1;\n}\n");
-    EXPECT_EQ(readFile(tree / "zlib.h"), zlibH);
-    EXPECT_EQ(readFile(tree / "extra.c"), "/* extra.c */\nint extra(void) { return 42; }\n");
+    EXPECT_EQ(readFile(Join(tree, "zlib.h")), zlibH);
+    EXPECT_EQ(readFile(Join(tree, "extra.c")), "/* extra.c */\nint extra(void) { return 42; }\n");
     // download.dir is unchanged.
     EXPECT_EQ(readFile(out("zlib_src/download/tree/zutil.c")), zutil);
-    EXPECT_FALSE(fs::exists(out("zlib_src/download/tree/extra.c")));
+    EXPECT_FALSE(Exists(out("zlib_src/download/tree/extra.c")));
     // Shown like any job, with no note: every hunk applied where it says.
     EXPECT_NE(printed.find("succeeded zlib.patched@linux-amd64-gcc patch tree/"), std::string::npos) << printed;
     EXPECT_EQ(printed.find("note:"), std::string::npos) << printed;
@@ -238,23 +230,23 @@ TEST_F(PatchTest, PATCH001_S03_AHunkThatMatchesNowhereFailsTheJob) {
     for (const std::string& s : {std::string("zlib.patched@linux-amd64-gcc patch tree/"), std::string("zlib/patches/0001-fix.patch:12:"), std::string("zutil.c")}) {
         EXPECT_NE(e.find(s), std::string::npos) << s << "\n" << e;
     }
-    EXPECT_FALSE(fs::exists(out("zlib.patched/patched")));
+    EXPECT_FALSE(Exists(out("zlib.patched/patched")));
     // Nothing published: fixing the patch runs the job again.
     write("zlib/patches/0001-fix.patch", fixPatch);
     r = run({"zlib.patched"});
     ASSERT_EQ(r.exit_code, 0) << errors(r);
-    EXPECT_TRUE(fs::exists(out("zlib.patched/patched/tree/extra.c")));
+    EXPECT_TRUE(Exists(out("zlib.patched/patched/tree/extra.c")));
 }
 
 TEST_F(PatchTest, PATCH001_S04_AGitRenameAndAModeChangeAreApplied) {
     patched({"patches/0001-fix.patch", "patches/0002-add.patch", "patches/0003-move.patch"});
     auto r = run({"zlib.patched"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
-    const fs::path tree = out("zlib.patched/patched/tree");
-    EXPECT_EQ(readFile(tree / "include/zlib.h"), zlibH);
-    EXPECT_FALSE(fs::exists(tree / "zlib.h"));
-    EXPECT_TRUE(executable(tree / "configure"));
-    EXPECT_FALSE(executable(tree / "zutil.c"));
+    const std::string tree = out("zlib.patched/patched/tree");
+    EXPECT_EQ(readFile(Join(tree, "include/zlib.h")), zlibH);
+    EXPECT_FALSE(Exists(Join(tree, "zlib.h")));
+    EXPECT_TRUE(executable(Join(tree, "configure")));
+    EXPECT_FALSE(executable(Join(tree, "zutil.c")));
 }
 
 TEST_F(PatchTest, PATCH001_S05_AFileNameLeadingOutsideTheTreeFailsTheJob) {
@@ -266,9 +258,9 @@ TEST_F(PatchTest, PATCH001_S05_AFileNameLeadingOutsideTheTreeFailsTheJob) {
     for (const std::string& s : {std::string("zlib.patched@linux-amd64-gcc patch tree/"), std::string("zlib/patches/0002-add.patch"), std::string("../../etc/evil")}) {
         EXPECT_NE(e.find(s), std::string::npos) << s << "\n" << e;
     }
-    EXPECT_FALSE(fs::exists(out("zlib.patched/patched")));
+    EXPECT_FALSE(Exists(out("zlib.patched/patched")));
     EXPECT_TRUE(found("evil").empty());
-    EXPECT_FALSE(fs::exists("/etc/evil"));
+    EXPECT_FALSE(Exists("/etc/evil"));
 }
 
 TEST_F(PatchTest, PATCH001_S06_ABinaryPatchFailsTheJob) {
@@ -281,7 +273,7 @@ TEST_F(PatchTest, PATCH001_S06_ABinaryPatchFailsTheJob) {
     for (const std::string& s : {std::string("zlib.patched@linux-amd64-gcc patch tree/"), std::string("zlib/patches/0002-add.patch:7:")}) {
         EXPECT_NE(e.find(s), std::string::npos) << s << "\n" << e;
     }
-    EXPECT_FALSE(fs::exists(out("zlib.patched/patched")));
+    EXPECT_FALSE(Exists(out("zlib.patched/patched")));
 }
 
 TEST_F(PatchTest, PATCH001_S07_ChangingAPatchPatchesAgainNothingElseDoes) {
@@ -316,7 +308,7 @@ TEST_F(PatchTest, PATCH001_ReorderingPatchesOrChangingStripPatchesAgain) {
     r = run({"zlib.patched"});
     EXPECT_EQ(r.exit_code, 0) << errors(r);
     EXPECT_EQ(executed(r), 1u);
-    EXPECT_TRUE(fs::exists(out("zlib.patched/patched/tree/b/extra.c")));
+    EXPECT_TRUE(Exists(out("zlib.patched/patched/tree/b/extra.c")));
 }
 
 TEST_F(PatchTest, PATCH001_S08_AMissingPatchFileIsAnEvaluationError) {
@@ -356,35 +348,35 @@ TEST_F(PatchTest, PATCH001_EmptyPatchesAndAMissingDirAreEvaluationErrors) {
 TEST_F(PatchTest, PATCH001_AWorkspaceDirectoryIsCopiedWithLinksEmptyDirectoriesAndModes) {
     write("vendor/lib/zutil.c", zutil);
     write("vendor/lib/configure", "#!/bin/sh\n");
-    fs::permissions(ws / "vendor/lib/configure", fs::perms::owner_exec, fs::perm_options::add);
-    fs::create_directories(ws / "vendor/lib/empty");
-    fs::create_symlink("zutil.c", ws / "vendor/lib/zutil_link.c");
+    Chmod(Join(ws, "vendor/lib/configure"), Perm(Join(ws, "vendor/lib/configure")) | 0100);
+    MkdirAll(Join(ws, "vendor/lib/empty"));
+    Symlink("zutil.c", Join(ws, "vendor/lib/zutil_link.c"));
     write("vendor/jolt.build", "task vendor.patched {\n  use rule.patch {\n    dir     = \"lib\"\n    patches = [\"../zlib/patches/0001-fix.patch\"]\n  }\n}\n");
     auto r = run({"vendor.patched"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
-    const fs::path tree = out("vendor.patched/patched/tree");
-    EXPECT_NE(readFile(tree / "zutil.c").find("return 1;"), std::string::npos);
-    EXPECT_TRUE(executable(tree / "configure"));
-    EXPECT_TRUE(fs::is_directory(tree / "empty"));
-    EXPECT_TRUE(fs::is_symlink(tree / "zutil_link.c"));
-    EXPECT_EQ(fs::read_symlink(tree / "zutil_link.c"), "zutil.c");
-    EXPECT_EQ(readFile(ws / "vendor/lib/zutil.c"), zutil);
+    const std::string tree = out("vendor.patched/patched/tree");
+    EXPECT_NE(readFile(Join(tree, "zutil.c")).find("return 1;"), std::string::npos);
+    EXPECT_TRUE(executable(Join(tree, "configure")));
+    EXPECT_TRUE(IsDir(Join(tree, "empty")));
+    EXPECT_TRUE(IsSymlink(Join(tree, "zutil_link.c")));
+    EXPECT_EQ(Readlink(Join(tree, "zutil_link.c")), "zutil.c");
+    EXPECT_EQ(readFile(Join(ws, "vendor/lib/zutil.c")), zutil);
     // A change to a file of the directory patches again.
     ASSERT_EQ(run({"vendor.patched"}).exit_code, 0);
     write("vendor/lib/zlib.h", zlibH);
     r = run({"vendor.patched"});
     ASSERT_EQ(r.exit_code, 0) << errors(r);
     EXPECT_EQ(executed(r), 1u);
-    EXPECT_EQ(readFile(tree / "zlib.h"), zlibH);
+    EXPECT_EQ(readFile(Join(tree, "zlib.h")), zlibH);
 }
 
 // Security: a symbolic link of the directory that leads outside it is
 // copied as a link, and never followed by a patch.
 TEST_F(PatchTest, PATCH001_Security_ALinkLeadingOutsideIsNeverFollowed) {
     write("vendor/lib/zutil.c", zutil);
-    fs::create_directories(base / "victim");
-    std::ofstream(base / "victim" / "file", std::ios::binary) << "keep\n";
-    fs::create_directory_symlink(base / "victim", ws / "vendor/lib/out");
+    MkdirAll(Join(base, "victim"));
+    WriteFile(Join(base, "victim", "file"), "keep\n");
+    Symlink(Join(base, "victim"), Join(ws, "vendor/lib/out"));
     write("vendor/patches/evil.patch", "--- a/out/file\n+++ b/out/file\n@@ -1 +1 @@\n-keep\n+evil\n"
                                        "diff --git a/out/new b/out/new\nnew file mode 100644\n--- /dev/null\n+++ b/out/new\n@@ -0,0 +1 @@\n+evil\n");
     write("vendor/jolt.build", "task vendor.patched {\n  use rule.patch {\n    dir     = \"lib\"\n    patches = [\"patches/evil.patch\"]\n  }\n}\n");
@@ -393,8 +385,8 @@ TEST_F(PatchTest, PATCH001_Security_ALinkLeadingOutsideIsNeverFollowed) {
     std::string e = errors(r);
     EXPECT_NE(e.find("vendor/patches/evil.patch:1:"), std::string::npos) << e;
     EXPECT_NE(e.find("symbolic link"), std::string::npos) << e;
-    EXPECT_EQ(readFile(base / "victim" / "file"), "keep\n");
-    EXPECT_FALSE(fs::exists(base / "victim" / "new"));
+    EXPECT_EQ(readFile(Join(base, "victim", "file")), "keep\n");
+    EXPECT_FALSE(Exists(Join(base, "victim", "new")));
 }
 
 // S09 without cmake: a later rule.patch reads p.dir, the tree an earlier
@@ -426,10 +418,10 @@ TEST_F(PatchTest, PATCH001_S09_OneTaskDownloadsAndPatchesTwice) {
     EXPECT_NE(printed.find("succeeded zlib@linux-amd64-gcc patch tree/", first + 1), std::string::npos) << printed;
     EXPECT_LT(http, first);
     // The last tree holds both patches.
-    const fs::path tree = out("zlib/patched/tree");
-    EXPECT_NE(readFile(tree / "zutil.c").find("return 1;"), std::string::npos);
-    EXPECT_TRUE(fs::exists(tree / "extra.c"));
-    EXPECT_EQ(readFile(tree / "zlib.h"), zlibH);
+    const std::string tree = out("zlib/patched/tree");
+    EXPECT_NE(readFile(Join(tree, "zutil.c")).find("return 1;"), std::string::npos);
+    EXPECT_TRUE(Exists(Join(tree, "extra.c")));
+    EXPECT_EQ(readFile(Join(tree, "zlib.h")), zlibH);
     // A rebuild with nothing changed runs no job.
     r = run({"zlib"});
     ASSERT_EQ(r.exit_code, 0) << errors(r);
@@ -442,7 +434,7 @@ TEST_F(PatchTest, PATCH001_S09_OneTaskDownloadsAndPatchesTwice) {
     r = run({"zlib"});
     ASSERT_EQ(r.exit_code, 0) << errors(r);
     EXPECT_EQ(executed(r), 2u);
-    EXPECT_NE(readFile(tree / "zutil.c").find("return 2;"), std::string::npos);
+    EXPECT_NE(readFile(Join(tree, "zutil.c")).find("return 2;"), std::string::npos);
 }
 
 // S09: one task downloads, patches and builds with rule.cmake.
@@ -451,7 +443,7 @@ TEST_F(PatchTest, PATCH001_S09_OneTaskDownloadsPatchesAndBuilds) {
     for (const char* p : {"cmake", "ninja", "make"}) {
         if (!jolt::testing::OnPath(p)) GTEST_SKIP() << p << " isn't on PATH";
     }
-    if (!fs::exists("/bin/sh")) GTEST_SKIP() << "there is no /bin/sh";
+    if (!Exists("/bin/sh")) GTEST_SKIP() << "there is no /bin/sh";
     const std::string lists = "cmake_minimum_required(VERSION 3.20)\nproject(z C)\nadd_library(z STATIC zutil.c)\n"
                               "install(TARGETS z ARCHIVE DESTINATION lib)\ninstall(FILES zutil.c DESTINATION share)\n";
     archive = tarGz({{"zlib-1.3/CMakeLists.txt", lists, 0644}, {"zlib-1.3/zutil.c", "int zlibCompileFlags(void) {\n    return 0;\n}\n", 0644}});
@@ -483,9 +475,9 @@ TEST_F(PatchTest, PATCH001_S09_OneTaskDownloadsPatchesAndBuilds) {
     EXPECT_LT(http, patch);
     EXPECT_LT(patch, cmake);
     // The project was built from the patched tree.
-    std::optional<fs::path> installed;
-    for (auto it = fs::recursive_directory_iterator(out("zlib")); it != fs::recursive_directory_iterator(); ++it) {
-        if (it->path().filename() == "zutil.c" && it->path().parent_path().filename() == "share") installed = it->path();
+    std::optional<std::string> installed;
+    for (const auto& rel : WalkTree(out("zlib"))) {
+        if (Base(rel) == "zutil.c" && Base(Dir(rel)) == "share") installed = Join(out("zlib"), rel);
     }
     ASSERT_TRUE(installed) << printed;
     EXPECT_NE(readFile(*installed).find("return 1;"), std::string::npos);

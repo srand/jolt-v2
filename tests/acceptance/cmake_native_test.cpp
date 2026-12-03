@@ -12,17 +12,16 @@
 #include <gopp/crypto/sha256.hpp>
 #include <gopp/io.hpp>
 #include <gopp/net/http/httptest.hpp>
+#include <gopp/os.hpp>
 
 #include <gtest/gtest.h>
 
 #include <cstdlib>
-#include <filesystem>
-#include <fstream>
 #include <map>
 #include <sstream>
 
 using namespace jolt::engine;
-namespace fs = std::filesystem;
+using namespace jolt::testing;
 
 namespace {
 
@@ -58,16 +57,13 @@ install(FILES mini.h DESTINATION include)
 
 const std::string inst = "mini@linux-amd64-gcc";
 
-std::string readFile(const fs::path& p) {
-    std::ifstream f(p, std::ios::binary);
-    std::stringstream ss;
-    ss << f.rdbuf();
-    return ss.str();
+std::string readFile(const std::string& p) {
+    return ReadFile(p);
 }
 
 class CMakeNativeTest : public ::testing::Test {
 protected:
-    fs::path base, ws, cache;
+    std::string base, ws, cache;
     std::string printed;
     gopp::ptr<gopp::httptest::Server> server;
 
@@ -76,31 +72,28 @@ protected:
         for (const char* p : {"cmake", "ninja"}) {
             if (!jolt::testing::OnPath(p)) GTEST_SKIP() << p << " isn't on PATH";
         }
-        if (!fs::exists("/bin/sh")) GTEST_SKIP() << "there is no /bin/sh";
-        const char* home = std::getenv("HOME");
-        base = fs::path(home ? home : ".") / ".cache" / "jolt-tests" /
-               ("cmake-native-" + std::to_string(::getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
-        fs::remove_all(base);
-        useWorkspace(base / "ws", base / "cache");
+        if (!Exists("/bin/sh")) GTEST_SKIP() << "there is no /bin/sh";
+        std::string home(gopp::os::Getenv("HOME").view());
+        base = Join(home.empty() ? std::string(".") : home, ".cache", "jolt-tests", "cmake-native-" + std::to_string(gopp::os::Getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
+        RemoveAll(base);
+        useWorkspace(Join(base, "ws"), Join(base, "cache"));
         miniProject(ws);
     }
     void TearDown() override {
         if (server) server->Close();
-        std::error_code ec;
-        if (!base.empty()) fs::remove_all(base, ec);
+        if (!base.empty()) RemoveAll(base);
     }
 
-    void useWorkspace(const fs::path& w, const fs::path& c) {
+    void useWorkspace(const std::string& w, const std::string& c) {
         ws = w;
         cache = c;
-        fs::create_directories(ws);
+        MkdirAll(ws);
     }
     void write(const std::string& rel, const std::string& text) { writeIn(ws, rel, text); }
-    static void writeIn(const fs::path& root, const std::string& rel, const std::string& text) {
-        fs::create_directories((root / rel).parent_path());
-        std::ofstream(root / rel, std::ios::binary) << text;
+    static void writeIn(const std::string& root, const std::string& rel, const std::string& text) {
+        WriteFile(Join(root, rel), text);
     }
-    static void miniProject(const fs::path& root) {
+    static void miniProject(const std::string& root) {
         writeIn(root, "jolt.workspace", workspaceText);
         writeIn(root, "build/rules/.keep", "");
         writeIn(root, "third_party/mini/jolt.build", miniBuild);
@@ -156,19 +149,18 @@ protected:
         }
         return out;
     }
-    static std::map<std::string, std::string> tree(const fs::path& dir) {
+    static std::map<std::string, std::string> tree(const std::string& dir) {
         std::map<std::string, std::string> out;
-        std::error_code ec;
-        for (auto it = fs::recursive_directory_iterator(dir, ec); !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
-            if (it->is_regular_file()) out[fs::relative(it->path(), dir).generic_string()] = readFile(it->path());
+        for (const auto& rel : WalkTree(dir)) {
+            if (IsRegular(Join(dir, rel))) out[rel] = readFile(Join(dir, rel));
         }
         return out;
     }
-    fs::path out(const std::string& rel) const { return ws / ".jolt/out/linux-amd64-gcc" / rel; }
+    std::string out(const std::string& rel) const { return Join(ws, ".jolt/out/linux-amd64-gcc", rel); }
     std::string latestLog() const {
-        std::string id = readFile(ws / ".jolt/log/latest");
+        std::string id = readFile(Join(ws, ".jolt/log/latest"));
         while (!id.empty() && (id.back() == '\n' || id.back() == '\r')) id.pop_back();
-        return readFile(ws / ".jolt/log" / id / "jolt.log");
+        return readFile(Join(ws, ".jolt/log", id, "jolt.log"));
     }
 
     // A custom command that runs python3 to generate gen.h, which a.c
@@ -200,16 +192,16 @@ install(FILES mini.h DESTINATION include)
         for (auto c : sum) hex += std::format("{:02x}", c);
         return {server->URL.str() + "/" + name, hex};
     }
-    static std::string tarGzOf(const fs::path& dir, const std::string& top) {
+    static std::string tarGzOf(const std::string& dir, const std::string& top) {
         namespace tar = gopp::tar;
         auto buf = gopp::make_ptr<gopp::bytes::Buffer>();
         auto zw = gopp::gzip::NewWriter(buf);
         auto tw = tar::NewWriter(zw);
-        for (const auto& entry : fs::recursive_directory_iterator(dir)) {
-            if (!entry.is_regular_file()) continue;
-            std::string text = readFile(entry.path());
+        for (const auto& rel : WalkTree(dir)) {
+            if (!IsRegular(Join(dir, rel))) continue;
+            std::string text = readFile(Join(dir, rel));
             tar::Header h;
-            h.Name = gopp::string(top + "/" + fs::relative(entry.path(), dir).generic_string());
+            h.Name = gopp::string(top + "/" + rel);
             h.Typeflag = tar::TypeReg;
             h.Mode = 0644;
             h.Size = static_cast<gopp::int64>(text.size());
@@ -240,9 +232,9 @@ TEST_F(CMakeNativeTest, CMAKE002_S01_TheProjectIsBuiltAsOneJobPerEdge) {
     const InstanceInfo* i = instance(r, inst);
     ASSERT_TRUE(i);
     for (const auto& j : i->jobs) EXPECT_NE(j.kind, "cmake") << j.id;
-    EXPECT_TRUE(fs::exists(out("mini/headers/install/include/mini.h")));
+    EXPECT_TRUE(Exists(out("mini/headers/install/include/mini.h")));
     EXPECT_EQ(tree(out("mini/archive")).size(), 1u);
-    EXPECT_TRUE(fs::exists(out("mini/archive/install/lib/libmini.a")));
+    EXPECT_TRUE(Exists(out("mini/archive/install/lib/libmini.a")));
 }
 
 TEST_F(CMakeNativeTest, CMAKE002_S02_AChangedSourceRecompilesOnlyItself) {
@@ -345,13 +337,13 @@ TEST_F(CMakeNativeTest, CMAKE002_S10_TwoWorkspacesGiveTheSameJobsAndOutputs) {
     ASSERT_EQ(first.exit_code, 0) << errors(first) << printed;
     auto firstTree = tree(out("mini"));
     auto firstFps = edgeFingerprints(first);
-    useWorkspace(base / "elsewhere/other-ws", base / "other-cache");
+    useWorkspace(Join(base, "elsewhere/other-ws"), Join(base, "other-cache"));
     miniProject(ws);
-    const char* home = std::getenv("HOME");
-    std::string savedHome = home ? home : "";
-    ::setenv("HOME", (base / "other-home").c_str(), 1);
+    std::string home(gopp::os::Getenv("HOME").view());
+    std::string savedHome = home;
+    gopp::os::Setenv("HOME", Join(base, "other-home"));
     auto second = run({"mini@linux-amd64-gcc"});
-    ::setenv("HOME", savedHome.c_str(), 1);
+    gopp::os::Setenv("HOME", savedHome);
     ASSERT_EQ(second.exit_code, 0) << errors(second) << printed;
     EXPECT_EQ(firstFps.size(), 3u);
     EXPECT_EQ(edgeFingerprints(second), firstFps);
@@ -364,11 +356,11 @@ TEST_F(CMakeNativeTest, CMAKE002_S10_TwoWorkspacesGiveTheSameJobsAndOutputs) {
 }
 
 TEST_F(CMakeNativeTest, CMAKE002_S11_ADownloadedSourceTreeIsBuiltAsEdges) {
-    auto [url, sha] = serve("mini-1.0.tar.gz", tarGzOf(ws / "third_party/mini/src", "mini-1.0"));
+    auto [url, sha] = serve("mini-1.0.tar.gz", tarGzOf(Join(ws, "third_party/mini/src"), "mini-1.0"));
     write("third_party/mini/jolt.build", "task mini_src {\n  use rule.http.get\n  http.url    = \"" + url + "\"\n  http.sha256 = \"" + sha +
                                              "\"\n  http.strip  = 1\n}\n\ntask mini {\n  use rule.cmake\n  requires     = [mini_src]\n"
                                              "  cmake.srcdir = mini_src.download.dir\n  cmake.libs   = [\"mini\"]\n}\n");
-    fs::remove_all(ws / "third_party/mini/src");
+    RemoveAll(Join(ws, "third_party/mini/src"));
     auto r = run({"mini@linux-amd64-gcc"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
     const InstanceInfo* i = instance(r, inst);
@@ -383,7 +375,7 @@ TEST_F(CMakeNativeTest, CMAKE002_S11_ADownloadedSourceTreeIsBuiltAsEdges) {
     EXPECT_TRUE(configure->inputs[0].producer.starts_with("mini_src@linux-amd64-gcc/")) << configure->inputs[0].producer;
     EXPECT_TRUE(ran(r, edge("CMakeFiles/mini.dir/a.c.o"))) << printed;
     EXPECT_TRUE(ran(r, edge("CMakeFiles/mini.dir/b.c.o"))) << printed;
-    EXPECT_TRUE(fs::exists(out("mini/archive/install/lib/libmini.a")));
+    EXPECT_TRUE(Exists(out("mini/archive/install/lib/libmini.a")));
 }
 
 TEST_F(CMakeNativeTest, CMAKE002_S12_OnlyTheEdgesTheTargetsNeedAreImported) {
@@ -423,7 +415,7 @@ TEST_F(CMakeNativeIntegrationTest, CMAKE002_ASecondBuildRunsNoJob) {
     auto r = run({"mini@linux-amd64-gcc"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
     for (const auto& j : r.jobs) EXPECT_NE(j.kind, "job") << j.name;
-    EXPECT_TRUE(fs::exists(out("mini/archive/install/lib/libmini.a")));
+    EXPECT_TRUE(Exists(out("mini/archive/install/lib/libmini.a")));
 }
 
 TEST_F(CMakeNativeIntegrationTest, CMAKE002_AnExecutableLinksTheInstalledLibrary) {
@@ -431,17 +423,16 @@ TEST_F(CMakeNativeIntegrationTest, CMAKE002_AnExecutableLinksTheInstalledLibrary
     write("app/main.c", "#include <stdio.h>\n#include <mini.h>\nint main(void) { printf(\"%d\\n\", mini_a() + mini_b()); return 0; }\n");
     auto r = run({"app"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
-    EXPECT_EQ(jolt::ident::Output({out("app/bin/app").string()}).value_or(""), "3\n");
+    EXPECT_EQ(jolt::ident::Output({out("app/bin/app")}).value_or(""), "3\n");
 }
 
 namespace {
 
 // A CMake project zlib that installs zlib.h, libz.a and its CMake package
 // ZLIB, and mini, which finds it with find_package and includes zlib.h.
-void zlibAndMini(const fs::path& root) {
+void zlibAndMini(const std::string& root) {
     auto write = [&](const std::string& rel, const std::string& text) {
-        fs::create_directories((root / rel).parent_path());
-        std::ofstream(root / rel, std::ios::binary) << text;
+        WriteFile(Join(root, rel), text);
     };
     write("third_party/zlib/jolt.build", "task zlib {\n  use rule.cmake\n  cmake.srcdir = \"src\"\n  cmake.libs   = [\"z\"]\n}\n");
     write("third_party/zlib/src/CMakeLists.txt", R"(cmake_minimum_required(VERSION 3.20)
@@ -501,14 +492,14 @@ TEST_F(CMakeNativeTest, CMAKE002_S15_AnEdgeThatReadsADependencysInstalledHeaders
     auto firstFps = edgeFingerprints(first);
 
     // The same files in another workspace, with another cache and home.
-    useWorkspace(base / "srv/b/ws", base / "other-cache");
+    useWorkspace(Join(base, "srv/b/ws"), Join(base, "other-cache"));
     miniProject(ws);
     zlibAndMini(ws);
-    const char* home = std::getenv("HOME");
-    std::string savedHome = home ? home : "";
-    ::setenv("HOME", (base / "other-home").c_str(), 1);
+    std::string home(gopp::os::Getenv("HOME").view());
+    std::string savedHome = home;
+    gopp::os::Setenv("HOME", Join(base, "other-home"));
     auto second = run({"mini@linux-amd64-gcc"});
-    ::setenv("HOME", savedHome.c_str(), 1);
+    gopp::os::Setenv("HOME", savedHome);
     ASSERT_EQ(second.exit_code, 0) << errors(second) << printed;
     ASSERT_TRUE(firstFps.contains("build/CMakeFiles/mini.dir/a.c.o"));
     EXPECT_EQ(edgeFingerprints(second), firstFps);
