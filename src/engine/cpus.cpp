@@ -1,35 +1,55 @@
 #include "engine/cpus.hpp"
 
+#include <gopp/errors.hpp>
+#include <gopp/os/signal.hpp>
+#include <gopp/path/filepath.hpp>
+#include <gopp/runtime.hpp>
+#include <gopp/sys/unix.hpp>
+#include <gopp/syscall.hpp>
 #include <gopp/time.hpp>
 
 #include <algorithm>
 #include <atomic>
-#include <cerrno>
 #include <charconv>
-#include <csignal>
-#include <cstring>
-#include <filesystem>
 #include <format>
-#include <fstream>
+#include <map>
+#include <mutex>
 #include <string>
-
-#include <fcntl.h>
-#include <poll.h>
-#include <sched.h>
-#include <sys/file.h>
-#include <sys/stat.h>
-#include <unistd.h>
 
 namespace jolt::engine {
 
-namespace fs = std::filesystem;
+namespace os = gopp::os;
+namespace filepath = gopp::filepath;
+namespace syscall = gopp::syscall;
+namespace unix = gopp::unix;
+
+namespace {
+
+// The whitespace-separated words of text, as >> reads them.
+std::vector<std::string_view> words(std::string_view text) {
+    constexpr std::string_view blanks = " \t\n\r\f\v";
+    std::vector<std::string_view> out;
+    std::size_t at = 0;
+    for (;;) {
+        at = text.find_first_not_of(blanks, at);
+        if (at == std::string_view::npos) break;
+        std::size_t end = text.find_first_of(blanks, at);
+        if (end == std::string_view::npos) end = text.size();
+        out.push_back(text.substr(at, end - at));
+        at = end;
+    }
+    return out;
+}
+
+}  // namespace
 
 int LogicalCpus() {
     // The machine's, not the process's CPU affinity's (ENGINE-005): the
     // online CPUs, as 0-3,8-11, since musl's sysconf counts the affinity.
-    std::ifstream f("/sys/devices/system/cpu/online");
-    std::string list;
-    if (f >> list) {
+    auto [data, err] = os::ReadFile("/sys/devices/system/cpu/online");
+    auto first = words(err ? std::string_view() : gopp::asStringView(data));
+    if (!first.empty()) {
+        std::string list(first[0]);
         int n = 0;
         std::size_t at = 0;
         while (at < list.size()) {
@@ -45,16 +65,18 @@ int LogicalCpus() {
         }
         if (n > 0) return n;
     }
-    long n = ::sysconf(_SC_NPROCESSORS_ONLN);
-    return n > 0 ? static_cast<int>(n) : 1;
+    // Without the list: the CPUs this process may run on, which musl's
+    // sysconf counts too.
+    int n = gopp::runtime::NumCPU();
+    return n > 0 ? n : 1;
 }
 
 CpuGrant& CpuGrant::operator=(CpuGrant&& o) noexcept {
     if (this != &o) {
-        for (int fd : fds_) ::close(fd);
+        for (auto& f : locks_) f->Close();
         cpus_ = std::move(o.cpus_);
-        fds_ = std::move(o.fds_);
-        o.fds_.clear();
+        locks_ = std::move(o.locks_);
+        o.locks_.clear();
         build_ = std::move(o.build_);
         jobserver_ = std::move(o.jobserver_);
     }
@@ -77,7 +99,7 @@ void BuildCpuGrant::Release() {
 }
 
 CpuGrant::~CpuGrant() {
-    for (int fd : fds_) ::close(fd);  // closing releases the lock
+    for (auto& f : locks_) f->Close();  // closing releases the lock
 }
 
 int BuildCpus::Held() {
@@ -94,8 +116,8 @@ std::string CpuSlots::DefaultDir() {
     // One place for every process of the machine, which no variable such
     // as TMPDIR changes (ENGINE-005).
 #ifdef _WIN32
-    const char* pd = std::getenv("ProgramData");
-    return fs::path(pd ? pd : "C:\\ProgramData") / "jolt" / "cpu-slots";
+    auto [pd, ok] = os::LookupEnv("ProgramData");
+    return filepath::Join(ok ? pd.view() : "C:\\ProgramData", "jolt", "cpu-slots").str();
 #else
     return "/tmp/jolt-cpu-slots";
 #endif
@@ -103,23 +125,42 @@ std::string CpuSlots::DefaultDir() {
 
 namespace {
 
-int openLock(const fs::path& p) {
-    int fd = ::open(p.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0666);
-    if (fd >= 0) ::fchmod(fd, 0666);
-    return fd;
+using Lock = gopp::ptr<os::File>;
+
+// dir/name, as the lock files are named.
+std::string under(const std::string& dir, std::string_view name) { return filepath::Join(dir, name).str(); }
+
+// The lock file p, created if it doesn't exist; null if it can't be opened.
+Lock openLock(const std::string& p) {
+    auto [f, err] = os::OpenFile(p, os::O_RDWR_ | os::O_CREATE_, 0666);
+    if (err) return nullptr;
+    f->Chmod(0666);
+    return f;
 }
+
+// The lock file p if it exists; null if it can't be opened.
+Lock openExisting(const std::string& p) {
+    auto [f, err] = os::OpenFile(p, os::O_RDWR_, 0);
+    if (err) return nullptr;
+    return f;
+}
+
+// flock(2) without waiting: whether f is now locked so (LOCK_SH_ or
+// LOCK_EX_).
+bool lockNow(const Lock& f, int how) { return !syscall::Flock(static_cast<int>(f->Fd()), how | syscall::LOCK_NB_); }
+void unlock(const Lock& f) { syscall::Flock(static_cast<int>(f->Fd()), syscall::LOCK_UN_ | syscall::LOCK_NB_); }
 
 void pause() { gopp::time::Sleep(gopp::time::Millisecond * 20); }
 
 // The limit recorded in dir, if one is.
-std::optional<int> readLimit(const fs::path& dir) {
-    int fd = ::open((dir / "limit").c_str(), O_RDONLY | O_CLOEXEC);
-    if (fd < 0) return std::nullopt;
-    char buf[32];
-    ssize_t n = ::pread(fd, buf, sizeof(buf), 0);
-    ::close(fd);
+std::optional<int> readLimit(const std::string& dir) {
+    auto [f, err] = os::Open(under(dir, "limit"));
+    if (err) return std::nullopt;
+    gopp::byte buf[32];
+    auto [n, rerr] = f->ReadAt(buf, 0);
+    f->Close();
     if (n <= 0) return std::nullopt;
-    std::string_view s(buf, static_cast<std::size_t>(n));
+    std::string_view s(reinterpret_cast<const char*>(buf), static_cast<std::size_t>(n));
     while (!s.empty() && s.front() == ' ') s.remove_prefix(1);
     int v = 0;
     auto [end, ec] = std::from_chars(s.data(), s.data() + s.size(), v);
@@ -129,34 +170,33 @@ std::optional<int> readLimit(const fs::path& dir) {
 
 // Records limit in dir: always the same number of bytes, written at once,
 // so that a reader sees the old number or the new one.
-void writeLimit(const fs::path& dir, int limit) {
-    int fd = openLock(dir / "limit");
-    if (fd < 0) return;
+void writeLimit(const std::string& dir, int limit) {
+    Lock f = openLock(under(dir, "limit"));
+    if (!f) return;
     std::string s = std::format("{:>10}\n", limit);
-    if (::pwrite(fd, s.data(), s.size(), 0) == static_cast<ssize_t>(s.size())) {
-        struct stat st;
-        if (::fstat(fd, &st) == 0 && st.st_size != static_cast<off_t>(s.size())) {
-            if (::ftruncate(fd, static_cast<off_t>(s.size())) != 0) {
+    auto size = static_cast<gopp::int64>(s.size());
+    if (auto [n, err] = f->WriteAt(gopp::as_bytes(s), 0); n == static_cast<gopp::isize>(size)) {
+        if (auto [fi, serr] = f->Stat(); !serr && fi->Size() != size) {
+            if (f->Truncate(size)) {
                 // The number is still first; readers stop at the newline.
             }
         }
     }
-    ::close(fd);
+    f->Close();
 }
 
 }  // namespace
 
 CpuSlots::CpuSlots(std::string dir, std::optional<int> limit) : dir_(std::move(dir)), configured_(limit ? std::max(1, *limit) : LogicalCpus()) {
-    std::error_code ec;
-    fs::create_directories(dir_, ec);
+    os::MkdirAll(dir_, 0777);
     // Shared by every user's builds on the machine.
-    ::chmod(dir_.c_str(), 01777);
+    os::Chmod(dir_, os::ModeSticky | 0777);
     // Jobs are pinned to CPUs this process may run on (SANDBOX-002), which
     // its affinity may make fewer than the limit counts.
-    cpu_set_t set;
-    if (::sched_getaffinity(0, sizeof(set), &set) == 0) {
-        for (int c = 0; c < CPU_SETSIZE; ++c) {
-            if (CPU_ISSET(c, &set)) allowed_.push_back(c);
+    unix::CPUSet set;
+    if (!unix::SchedGetaffinity(0, &set)) {
+        for (int c = 0; c < static_cast<int>(set.size() * 64); ++c) {
+            if (set.IsSet(c)) allowed_.push_back(c);
         }
     }
     // The first process records its limit, and so does a process that
@@ -165,23 +205,23 @@ CpuSlots::CpuSlots(std::string dir, std::optional<int> limit) : dir_(std::move(d
     // The gate, taken exclusively, keeps others from taking CPUs while
     // this one looks.
     std::optional<int> recorded = readLimit(dir_);
-    int gate = openLock(fs::path(dir_) / "gate");
-    if (gate >= 0 && ::flock(gate, LOCK_EX | LOCK_NB) == 0) {
+    Lock gate = openLock(under(dir_, "gate"));
+    if (gate && lockNow(gate, syscall::LOCK_EX_)) {
         bool idle = true;
         int upto = std::max(recorded.value_or(0), configured_);
         for (int cpu = 0; idle && cpu < upto; ++cpu) {
-            int fd = ::open((fs::path(dir_) / std::format("cpu{}", cpu)).c_str(), O_RDWR | O_CLOEXEC);
-            if (fd < 0) continue;  // never taken
-            if (::flock(fd, LOCK_EX | LOCK_NB) != 0) idle = false;
-            ::close(fd);
+            Lock f = openExisting(under(dir_, std::format("cpu{}", cpu)));
+            if (!f) continue;  // never taken
+            if (!lockNow(f, syscall::LOCK_EX_)) idle = false;
+            f->Close();
         }
         if (idle || !recorded) {
             writeLimit(dir_, configured_);
             recorded = configured_;
         }
-        ::flock(gate, LOCK_UN);
+        unlock(gate);
     }
-    if (gate >= 0) ::close(gate);
+    if (gate) gate->Close();
     if (recorded && *recorded != configured_) {
         warning_ = std::format(
             "warning: the machine's CPU limit is {}, which another Jolt process recorded in {}, not this process's {}; "
@@ -193,13 +233,16 @@ CpuSlots::CpuSlots(std::string dir, std::optional<int> limit) : dir_(std::move(d
 int CpuSlots::Limit() const { return readLimit(dir_).value_or(configured_); }
 
 bool EnoughMemory() {
-    std::ifstream f("/proc/meminfo");
-    std::string key;
-    long long value = 0, total = -1, avail = -1;
-    std::string unit;
-    while (f >> key >> value >> unit) {
-        if (key == "MemTotal:") total = value;
-        if (key == "MemAvailable:") avail = value;
+    auto [data, err] = os::ReadFile("/proc/meminfo");
+    auto w = words(err ? std::string_view() : gopp::asStringView(data));
+    long long total = -1, avail = -1;
+    // A key, a number and a unit at a time, while they are.
+    for (std::size_t k = 0; k + 2 < w.size(); k += 3) {
+        long long value = 0;
+        const char* end = w[k + 1].data() + w[k + 1].size();
+        if (auto [p, ec] = std::from_chars(w[k + 1].data(), end, value); ec != std::errc{} || p != end) break;
+        if (w[k] == "MemTotal:") total = value;
+        if (w[k] == "MemAvailable:") avail = value;
     }
     if (total <= 0 || avail < 0) return true;
     return avail * 10 >= total;
@@ -244,62 +287,63 @@ std::optional<BuildCpuGrant> BuildCpus::TryAcquire() {
 std::optional<CpuGrant> CpuSlots::TryAcquire() {
     // A job held back too long holds the gate exclusively: no CPU for
     // anything else until it has its own.
-    int gate = openLock(fs::path(dir_) / "gate");
-    if (gate >= 0 && ::flock(gate, LOCK_SH | LOCK_NB) != 0) {
-        ::close(gate);
+    Lock gate = openLock(under(dir_, "gate"));
+    if (gate && !lockNow(gate, syscall::LOCK_SH_)) {
+        gate->Close();
         return std::nullopt;
     }
     std::optional<CpuGrant> out;
     int limit = Limit();
     for (int cpu = 0; cpu < limit; ++cpu) {
-        int fd = openLock(fs::path(dir_) / std::format("cpu{}", cpu));
-        if (fd < 0) continue;
-        if (::flock(fd, LOCK_EX | LOCK_NB) == 0) {
-            out.emplace(std::vector<int>{allowed_.empty() ? cpu : allowed_[static_cast<std::size_t>(cpu) % allowed_.size()]}, std::vector<int>{fd});
+        Lock f = openLock(under(dir_, std::format("cpu{}", cpu)));
+        if (!f) continue;
+        if (lockNow(f, syscall::LOCK_EX_)) {
+            out.emplace(std::vector<int>{allowed_.empty() ? cpu : allowed_[static_cast<std::size_t>(cpu) % allowed_.size()]}, std::vector<Lock>{f});
             break;
         }
-        ::close(fd);
+        f->Close();
     }
-    if (gate >= 0) {
-        ::flock(gate, LOCK_UN);
-        ::close(gate);
+    if (gate) {
+        unlock(gate);
+        gate->Close();
     }
     return out;
 }
 
 CpuGrant CpuSlots::Acquire(int want, std::chrono::seconds starvation) {
     auto start = std::chrono::steady_clock::now();
-    int gate = openLock(fs::path(dir_) / "gate");
+    Lock gate = openLock(under(dir_, "gate"));
     bool starving = false;
     for (;;) {
         if (!starving && std::chrono::steady_clock::now() - start > starvation) {
             // Held back no longer: no other job starts until this one has its CPUs.
-            while (gate >= 0 && ::flock(gate, LOCK_EX | LOCK_NB) != 0) pause();
+            while (gate && !lockNow(gate, syscall::LOCK_EX_)) pause();
             starving = true;
         }
-        bool admitted = starving || gate < 0 || ::flock(gate, LOCK_SH | LOCK_NB) == 0;
+        bool admitted = starving || !gate || lockNow(gate, syscall::LOCK_SH_);
         if (admitted && EnoughMemory()) {
             // The recorded limit, which another process may have replaced
             // while none held a CPU; asking for more gets the whole limit.
             int limit = Limit();
             int n = std::clamp(want, 1, limit);
-            std::vector<int> cpus, fds;
+            std::vector<int> cpus;
+            std::vector<Lock> locks;
             for (int cpu = 0; cpu < limit && static_cast<int>(cpus.size()) < n; ++cpu) {
-                int fd = openLock(fs::path(dir_) / std::format("cpu{}", cpu));
-                if (fd < 0) continue;
-                if (::flock(fd, LOCK_EX | LOCK_NB) == 0) {
+                Lock f = openLock(under(dir_, std::format("cpu{}", cpu)));
+                if (!f) continue;
+                if (lockNow(f, syscall::LOCK_EX_)) {
                     cpus.push_back(allowed_.empty() ? cpu : allowed_[static_cast<std::size_t>(cpu) % allowed_.size()]);
-                    fds.push_back(fd);
+                    locks.push_back(f);
                 } else {
-                    ::close(fd);
+                    f->Close();
                 }
             }
-            if (gate >= 0 && !starving) ::flock(gate, LOCK_UN);
+            if (gate && !starving) unlock(gate);
             if (static_cast<int>(cpus.size()) == n) {
-                if (gate >= 0) ::close(gate);
-                return CpuGrant(std::move(cpus), std::move(fds));
+                if (gate) gate->Close();
+                return CpuGrant(std::move(cpus), std::move(locks));
             }
-            for (int fd : fds) ::close(fd);  // not enough free: give them back and wait
+            for (auto& f : locks) f->Close();  // not enough free: give them back and wait
         }
         pause();
     }
@@ -309,8 +353,8 @@ CpuGrant CpuSlots::Acquire(int want, std::chrono::seconds starvation) {
 
 namespace {
 
-// The bytes that jobservers' grants hold, where a signal handler can find
-// them without a lock: fd << 9 | (byte + 1), or 0 for a free entry.
+// The bytes that jobservers' grants hold, where the signals' fiber finds
+// them: fd << 9 | (byte + 1), or 0 for a free entry.
 constexpr int trackedTokens = 4096;
 std::atomic<std::int64_t> heldTokens[trackedTokens];
 
@@ -323,40 +367,39 @@ int track(int fd, unsigned char byte) {
     return -1;
 }
 
-// Writes byte to fd, waiting while the jobserver is full.
-void writeToken(int fd, unsigned char byte) {
-    for (int tries = 0; tries < 500; ++tries) {
-        ssize_t w = ::write(fd, &byte, 1);
-        if (w == 1) return;
-        if (w < 0 && errno == EINTR) continue;
-        if (w < 0 && errno != EAGAIN) return;
-        pollfd p{fd, POLLOUT, 0};
-        ::poll(&p, 1, 20);
-    }
-}
+// The jobservers of this process by descriptor, where the signals' fiber
+// finds them.
+gopp::sync::Mutex jobserversMu;
+std::map<int, Jobserver*> jobservers;
 
-extern "C" void giveBackAndDie(int sig) {
+// Gives back every byte that a grant holds, to its jobserver (SIGINT or
+// SIGTERM, ENGINE-005).
+void giveBackAll() {
+    std::lock_guard lock(jobserversMu);
     for (auto& t : heldTokens) {
         std::int64_t v = t.exchange(0);
         if (!v) continue;
-        int fd = static_cast<int>(v >> 9);
-        unsigned char byte = static_cast<unsigned char>((v & 511) - 1);
-        while (::write(fd, &byte, 1) < 0 && errno == EINTR) {
-        }
+        auto it = jobservers.find(static_cast<int>(v >> 9));
+        if (it != jobservers.end()) it->second->writeToken(static_cast<unsigned char>((v & 511) - 1));
     }
-    struct sigaction dfl{};
-    dfl.sa_handler = SIG_DFL;
-    ::sigemptyset(&dfl.sa_mask);
-    ::sigaction(sig, &dfl, nullptr);
-    ::raise(sig);  // delivered as the handler returns
+}
+
+gopp::sync::Once giveBackOnSignals;
+
+// The C library's text for the error's errno, as strerror writes it.
+std::string errnoText(const gopp::error& err) {
+    if (const auto* e = gopp::errors::As<syscall::Errno>(err)) return std::strerror(e->Code);
+    return err ? std::string(err.Error().view()) : std::string();
 }
 
 }  // namespace
 
 std::optional<std::string> NotAJobserver(const std::string& path) {
-    struct stat st;
-    if (::stat(path.c_str(), &st) != 0) return std::format("\"{}\" doesn't exist", path);
-    if (!S_ISFIFO(st.st_mode) && !S_ISCHR(st.st_mode)) return std::format("\"{}\" isn't a FIFO or character device", path);
+    auto [fi, err] = os::Stat(path);
+    if (err) return std::format("\"{}\" doesn't exist", path);
+    if (!(fi->Mode() & os::ModeNamedPipe) && !(fi->Mode() & os::ModeCharDevice)) {
+        return std::format("\"{}\" isn't a FIFO or character device", path);
+    }
     return std::nullopt;
 }
 
@@ -389,7 +432,7 @@ MakeflagsJobserver ParseMakeflags(const std::string& makeflags) {
     }
     if (!last) return out;
     if (last->starts_with("fifo:") && last->size() > 5) {
-        out.path = fs::path(last->substr(5));
+        out.path = last->substr(5);
     } else {
         out.warning = std::format("warning: ignoring MAKEFLAGS's jobserver --jobserver-auth={}: only --jobserver-auth=fifo:<path> is supported", *last);
     }
@@ -398,26 +441,55 @@ MakeflagsJobserver ParseMakeflags(const std::string& makeflags) {
 
 std::variant<std::unique_ptr<Jobserver>, std::string> Jobserver::Open(const std::string& path) {
     if (auto why = NotAJobserver(path)) return *why;
-    int fd = ::open(path.c_str(), O_RDWR | O_NONBLOCK | O_CLOEXEC);
-    if (fd < 0) return std::format("can't open \"{}\": {}", path, std::strerror(errno));
-    return std::unique_ptr<Jobserver>(new Jobserver(path, fd));
+    // Non-blocking, on the poller: reads and writes park the fiber.
+    auto [f, err] = os::OpenFile(path, os::O_RDWR_ | syscall::O_NONBLOCK_, 0);
+    if (err) return std::format("can't open \"{}\": {}", path, errnoText(err));
+    int fd = -1;
+    if (auto [rc, rerr] = f->SyscallConn(); !rerr) rc->Control([&](gopp::uintptr d) { fd = static_cast<int>(d); });
+    return std::unique_ptr<Jobserver>(new Jobserver(path, f, fd));
 }
 
-Jobserver::~Jobserver() { ::close(fd_); }
+Jobserver::Jobserver(std::string path, gopp::ptr<os::File> f, int fd) : path_(std::move(path)), f_(std::move(f)), fd_(fd) {
+    std::lock_guard lock(jobserversMu);
+    jobservers[fd_] = this;
+}
+
+Jobserver::~Jobserver() {
+    {
+        std::lock_guard lock(jobserversMu);
+        jobservers.erase(fd_);
+    }
+    f_->Close();
+}
 
 void Jobserver::GiveBackOnSignals() {
-    static std::once_flag once;
-    std::call_once(once, [] {
-        for (int sig : {SIGINT, SIGTERM}) {
-            struct sigaction old{};
-            if (::sigaction(sig, nullptr, &old) != 0) continue;
-            if ((old.sa_flags & SA_SIGINFO) || old.sa_handler != SIG_DFL) continue;
-            struct sigaction sa{};
-            sa.sa_handler = giveBackAndDie;
-            ::sigemptyset(&sa.sa_mask);
-            ::sigaction(sig, &sa, nullptr);
+    giveBackOnSignals.Do([] {
+        // A fiber gives the bytes back, then the signal ends the process as
+        // it would have.
+        auto c = gopp::make_chan<os::Signal>(1);
+        bool any = false;
+        for (const os::Signal& sig : {os::Interrupt, os::Signal(syscall::SIGTERM_)}) {
+            if (os::signal::Ignored(sig)) continue;
+            os::signal::Notify(c, sig);
+            any = true;
         }
+        if (!any) return;
+        gopp::go([c] {
+            os::Signal sig = c.recv();
+            giveBackAll();
+            os::signal::Reset(sig);
+            syscall::Kill(os::Getpid(), sig.asSyscall().first);
+        });
     });
+}
+
+void Jobserver::writeToken(unsigned char byte) {
+    // Waits while the jobserver is full, for 10 s at most.
+    std::lock_guard one(writing_);
+    f_->SetWriteDeadline(gopp::time::Now().Add(gopp::time::Second * 10));
+    gopp::byte b = byte;
+    f_->Write(std::span<const gopp::byte>(&b, 1));
+    f_->SetWriteDeadline(gopp::time::Time{});
 }
 
 JobserverGrant& JobserverGrant::operator=(JobserverGrant&& o) noexcept {
@@ -438,6 +510,19 @@ void JobserverGrant::Release() {
     owner_ = nullptr;
 }
 
+Jobserver::Read Jobserver::readToken(int fd, JobserverGrant& g) {
+    for (;;) {
+        gopp::byte b = 0;
+        auto [n, err] = syscall::Read(fd, std::span<gopp::byte>(&b, 1));
+        if (!err && n == 1) {
+            g.tokens_.push_back({b, track(fd_, b)});
+            return Read::byte;
+        }
+        if (gopp::errors::Is(err, syscall::EINTR_)) continue;
+        return gopp::errors::Is(err, syscall::EAGAIN_) ? Read::none : Read::idle;
+    }
+}
+
 JobserverGrant Jobserver::Acquire(int n) {
     n = std::max(1, n);
     std::lock_guard one(acquiring_);
@@ -445,21 +530,17 @@ JobserverGrant Jobserver::Acquire(int n) {
     for (;;) {
         {
             std::lock_guard lock(mu_);
-            if (!g.implicit_ && implicit_free_) {
+            if (!g.implicit_ && implicit_free_ && g.Count() < n) {
                 implicit_free_ = false;
                 g.implicit_ = true;
             }
         }
-        bool idle = false;  // nothing to wait for with poll
+        bool idle = false;  // nothing to wait for on the poller
         while (g.Count() < n) {
-            unsigned char byte;
-            ssize_t r = ::read(fd_, &byte, 1);
-            if (r == 1) {
-                g.tokens_.push_back({byte, track(fd_, byte)});
-                continue;
-            }
-            if (r < 0 && errno == EINTR) continue;
-            if (r == 0 || errno != EAGAIN) idle = true;
+            Read r = Read::idle;
+            if (auto [rc, err] = f_->SyscallConn(); !err) rc->Control([&](gopp::uintptr fd) { r = readToken(static_cast<int>(fd), g); });
+            if (r == Read::byte) continue;
+            if (r == Read::idle) idle = true;
             break;
         }
         if (g.Count() >= n) break;
@@ -471,8 +552,18 @@ JobserverGrant Jobserver::Acquire(int n) {
         if (idle) {
             pause();
         } else {
-            pollfd p{fd_, POLLIN, 0};
-            ::poll(&p, 1, 20);
+            // Waits up to 20 ms for a byte, and takes it if one comes.
+            Read r = Read::idle;
+            f_->SetReadDeadline(gopp::time::Now().Add(gopp::time::Millisecond * 20));
+            auto [rc, err] = f_->SyscallConn();
+            if (!err) {
+                err = rc->Read([&](gopp::uintptr fd) {
+                    r = readToken(static_cast<int>(fd), g);
+                    return r != Read::none;
+                });
+            }
+            f_->SetReadDeadline(gopp::time::Time{});
+            if (err && !gopp::errors::Is(err, os::ErrDeadlineExceeded)) pause();  // the descriptor isn't on the poller
         }
     }
     std::lock_guard lock(mu_);
@@ -484,8 +575,8 @@ JobserverGrant Jobserver::Acquire(int n) {
 void Jobserver::release(JobserverGrant& g) {
     // The same bytes go back, and never more than were read.
     for (const auto& t : g.tokens_) {
-        if (t.slot >= 0 && heldTokens[t.slot].exchange(0) == 0) continue;  // a signal handler gave it back
-        writeToken(fd_, t.byte);
+        if (t.slot >= 0 && heldTokens[t.slot].exchange(0) == 0) continue;  // the signals' fiber gave it back
+        writeToken(t.byte);
     }
     g.tokens_.clear();
     std::lock_guard lock(mu_);

@@ -2,10 +2,12 @@
 // Jolt build and worker on the machine.
 #pragma once
 
+#include <gopp/os.hpp>
+#include <gopp/sync.hpp>
+
 #include <chrono>
 #include <cstdint>
 #include <memory>
-#include <mutex>
 #include <optional>
 #include <string>
 #include <variant>
@@ -80,10 +82,10 @@ private:
 class CpuGrant {
 public:
     CpuGrant() = default;
-    CpuGrant(std::vector<int> cpus, std::vector<int> fds) : cpus_(std::move(cpus)), fds_(std::move(fds)) {}
+    CpuGrant(std::vector<int> cpus, std::vector<gopp::ptr<gopp::os::File>> locks) : cpus_(std::move(cpus)), locks_(std::move(locks)) {}
     CpuGrant(CpuGrant&& o) noexcept
-        : cpus_(std::move(o.cpus_)), fds_(std::move(o.fds_)), build_(std::move(o.build_)), jobserver_(std::move(o.jobserver_)) {
-        o.fds_.clear();
+        : cpus_(std::move(o.cpus_)), locks_(std::move(o.locks_)), build_(std::move(o.build_)), jobserver_(std::move(o.jobserver_)) {
+        o.locks_.clear();
     }
     CpuGrant& operator=(CpuGrant&& o) noexcept;
     CpuGrant(const CpuGrant&) = delete;
@@ -98,7 +100,7 @@ public:
 
 private:
     std::vector<int> cpus_;
-    std::vector<int> fds_;
+    std::vector<gopp::ptr<gopp::os::File>> locks_;  // the CPUs' lock files, locked
     BuildCpuGrant build_;
     JobserverGrant jobserver_;
 };
@@ -126,7 +128,7 @@ private:
     friend class BuildCpuGrant;
     void release(int n);
 
-    std::mutex mu_;
+    gopp::sync::Mutex mu_;
     int limit_;
     int held_ = 0;
     std::uint64_t next_ = 0;               // the next waiter's number
@@ -156,18 +158,30 @@ public:
 
     // From now on, SIGINT and SIGTERM first give back every slot that a
     // Jobserver of this process holds, then end the process as they would
-    // have. Only for a signal whose handling is the default.
+    // have. Only for a signal that the process doesn't ignore.
     static void GiveBackOnSignals();
 
 private:
     friend class JobserverGrant;
-    Jobserver(std::string path, int fd) : path_(std::move(path)), fd_(fd) {}
+    Jobserver(std::string path, gopp::ptr<gopp::os::File> f, int fd);
     void release(JobserverGrant& g);
+    // A byte read from fd, f_'s descriptor, into g without waiting; none for
+    // now, or none at all (the end of the file or an error).
+    enum class Read { byte, none, idle };
+    Read readToken(int fd, JobserverGrant& g);
+
+public:
+    // Writes byte back, waiting while the jobserver is full.
+    void writeToken(unsigned char byte);
+
+private:
 
     std::string path_;
-    int fd_;
-    std::mutex acquiring_;  // one job takes slots at a time
-    std::mutex mu_;
+    gopp::ptr<gopp::os::File> f_;  // non-blocking, on the poller
+    int fd_;                       // f_'s descriptor, which names it to the signal handling
+    gopp::sync::Mutex acquiring_;  // one job takes slots at a time
+    gopp::sync::Mutex writing_;    // one token is written back at a time
+    gopp::sync::Mutex mu_;
     bool implicit_free_ = true;
     int holders_ = 0;  // jobs that hold slots
 };

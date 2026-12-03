@@ -4,57 +4,59 @@
 #include "sandbox/helper.hpp"
 #include "sandbox/sandbox.hpp"
 
+#include <gopp/chan.hpp>
+#include <gopp/errors.hpp>
+#include <gopp/os.hpp>
+#include <gopp/path/filepath.hpp>
+#include <gopp/pty.hpp>
+#include <gopp/sync.hpp>
+#include <gopp/sys/unix.hpp>
+#include <gopp/syscall.hpp>
+#include <gopp/term.hpp>
+#include <gopp/time.hpp>
 #include <gtest/gtest.h>
 
 #include <atomic>
-#include <condition_variable>
-#include <cstdlib>
 #include <memory>
-#include <mutex>
-#include <filesystem>
 #include <optional>
-#include <thread>
 #include <vector>
 
-#include <fcntl.h>
-#include <poll.h>
-#include <sched.h>
-#include <sys/stat.h>
-#include <termios.h>
-#include <unistd.h>
-
 using namespace jolt::engine;
-namespace fs = std::filesystem;
+namespace os = gopp::os;
+namespace filepath = gopp::filepath;
+namespace unix = gopp::unix;
 
 namespace {
 
 class CpusTest : public ::testing::Test {
 protected:
-    fs::path dir;
+    std::string dir;
     void SetUp() override {
-        dir = fs::temp_directory_path() / ("jolt-cpus-" + std::to_string(::getpid()) + "-" +
-                                           ::testing::UnitTest::GetInstance()->current_test_info()->name());
-        fs::remove_all(dir);
+        dir = filepath::Join(os::TempDir(), "jolt-cpus-" + std::to_string(os::Getpid()) + "-" +
+                                                ::testing::UnitTest::GetInstance()->current_test_info()->name())
+                  .str();
+        os::RemoveAll(dir);
     }
-    void TearDown() override { fs::remove_all(dir); }
+    void TearDown() override { os::RemoveAll(dir); }
+    std::string sub(std::string_view name) const { return filepath::Join(dir, name).str(); }
 };
 
-// Runs jobs on threads, each holding n CPUs for hold, and returns the most
+// Runs jobs on fibers, each holding n CPUs for hold, and returns the most
 // CPUs held at once.
 int maxHeld(std::vector<CpuSlots*> slots, int jobs, int n, std::chrono::milliseconds hold) {
     std::atomic<int> held{0}, peak{0};
-    std::vector<std::thread> ts;
+    gopp::sync::WaitGroup ts;
     for (int k = 0; k < jobs; ++k) {
-        ts.emplace_back([&, k] {
+        ts.Go([&, k] {
             CpuGrant g = slots[k % slots.size()]->Acquire(n);
             int now = held += static_cast<int>(g.Cpus().size());
             for (int p = peak; now > p && !peak.compare_exchange_weak(p, now);) {
             }
-            std::this_thread::sleep_for(hold);
+            gopp::time::Sleep(hold);
             held -= static_cast<int>(g.Cpus().size());
         });
     }
-    for (auto& t : ts) t.join();
+    ts.Wait();
     return peak;
 }
 
@@ -93,24 +95,25 @@ TEST_F(CpusTest, ENGINE005_S14_AJobThatHasWaitedTooLongStartsBeforeNewerJobs) {
     CpuSlots slots(dir, 2);
     std::atomic<bool> stop{false}, bigGot{false};
     // Small jobs that keep one CPU busy each, one after another.
-    std::vector<std::thread> small;
+    gopp::sync::WaitGroup small;
     for (int k = 0; k < 2; ++k) {
-        small.emplace_back([&] {
+        small.Go([&] {
             while (!stop) {
                 CpuGrant g = slots.Acquire(1, std::chrono::seconds(60));
-                std::this_thread::sleep_for(std::chrono::milliseconds(30));
+                gopp::time::Sleep(std::chrono::milliseconds(30));
             }
         });
     }
-    std::this_thread::sleep_for(std::chrono::milliseconds(50));
-    std::thread big([&] {
+    gopp::time::Sleep(std::chrono::milliseconds(50));
+    gopp::sync::WaitGroup big;
+    big.Go([&] {
         CpuGrant g = slots.Acquire(2, std::chrono::seconds(1));  // starving after 1 s
         bigGot = true;
     });
-    for (int k = 0; k < 100 && !bigGot; ++k) std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    for (int k = 0; k < 100 && !bigGot; ++k) gopp::time::Sleep(std::chrono::milliseconds(50));
     stop = true;
-    big.join();
-    for (auto& t : small) t.join();
+    big.Wait();
+    small.Wait();
     EXPECT_TRUE(bigGot) << "the job that needs both CPUs got them within 5 s";
 }
 
@@ -123,25 +126,25 @@ void raise(std::atomic<int>& peak, int now) {
     }
 }
 
-// Runs jobs on threads, job k taking n CPUs of builds[k % size] and of
+// Runs jobs on fibers, job k taking n CPUs of builds[k % size] and of
 // slots for hold; returns the most CPUs held at once, in all and by the
 // first build.
 std::pair<int, int> maxHeldByBuild(CpuSlots& slots, std::vector<BuildCpus*> builds, int jobs, int n, std::chrono::milliseconds hold) {
     std::atomic<int> held{0}, peak{0}, first{0}, firstPeak{0};
-    std::vector<std::thread> ts;
+    gopp::sync::WaitGroup ts;
     for (int k = 0; k < jobs; ++k) {
-        ts.emplace_back([&, k] {
+        ts.Go([&, k] {
             bool isFirst = k % builds.size() == 0;
             CpuGrant g = AcquireCpus(slots, builds[k % builds.size()], n);
             int size = static_cast<int>(g.Cpus().size());
             raise(peak, held += size);
             if (isFirst) raise(firstPeak, first += size);
-            std::this_thread::sleep_for(hold);
+            gopp::time::Sleep(hold);
             held -= size;
             if (isFirst) first -= size;
         });
     }
-    for (auto& t : ts) t.join();
+    ts.Wait();
     return {peak.load(), firstPeak.load()};
 }
 
@@ -149,24 +152,25 @@ std::pair<int, int> maxHeldByBuild(CpuSlots& slots, std::vector<BuildCpus*> buil
 // other jobs keep taking one CPU each, of the build other and slots.
 bool starvingJobStarts(CpuSlots& slots, BuildCpus* other, BuildCpus* mine, int n) {
     std::atomic<bool> stop{false}, bigGot{false};
-    std::vector<std::thread> small;
+    gopp::sync::WaitGroup small;
     for (int k = 0; k < 2; ++k) {
-        small.emplace_back([&] {
+        small.Go([&] {
             while (!stop) {
                 CpuGrant g = AcquireCpus(slots, other, 1, std::chrono::seconds(60));
-                std::this_thread::sleep_for(std::chrono::milliseconds(30));
+                gopp::time::Sleep(std::chrono::milliseconds(30));
             }
         });
     }
-    std::this_thread::sleep_for(std::chrono::milliseconds(50));
-    std::thread big([&] {
+    gopp::time::Sleep(std::chrono::milliseconds(50));
+    gopp::sync::WaitGroup big;
+    big.Go([&] {
         CpuGrant g = AcquireCpus(slots, mine, n, std::chrono::seconds(1));  // starving after 1 s
         bigGot = true;
     });
-    for (int k = 0; k < 100 && !bigGot; ++k) std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    for (int k = 0; k < 100 && !bigGot; ++k) gopp::time::Sleep(std::chrono::milliseconds(50));
     stop = true;
-    big.join();
-    for (auto& t : small) t.join();
+    big.Wait();
+    small.Wait();
     return bigGot;
 }
 
@@ -192,16 +196,16 @@ TEST_F(CpusTest, ENGINE005_TheMachinesLimitStillAppliesAcrossBuildsWithMinusJ) {
     CpuSlots a(dir, 4), b(dir, 4);  // two builds sharing the machine's slots
     BuildCpus ja(3), jb(3);         // each with -j 3
     std::atomic<int> held{0}, peak{0};
-    std::vector<std::thread> ts;
+    gopp::sync::WaitGroup ts;
     for (int k = 0; k < 12; ++k) {
-        ts.emplace_back([&, k] {
+        ts.Go([&, k] {
             CpuGrant g = k % 2 ? AcquireCpus(a, &ja, 1) : AcquireCpus(b, &jb, 1);
             raise(peak, ++held);
-            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+            gopp::time::Sleep(std::chrono::milliseconds(50));
             --held;
         });
     }
-    for (auto& t : ts) t.join();
+    ts.Wait();
     EXPECT_LE(peak.load(), 4);
 }
 
@@ -269,21 +273,21 @@ TEST_F(CpusTest, ENGINE005_S14_TheMachinesHoldBackStillWorksWithMinusJ) {
 TEST(SANDBOX002, S04_AJobSeesTheNumberOfCpusItWasGiven) {
     if (auto why = jolt::sandbox::Unavailable()) GTEST_SKIP() << *why;
     if (LogicalCpus() < 2) GTEST_SKIP() << "needs two CPUs";
-    const char* home = std::getenv("HOME");
-    fs::path dir = fs::path(home ? home : ".") / ".cache/jolt-tests" / ("cpus-" + std::to_string(::getpid()));
-    for (const char* d : {"out", "tmp", "home", "scratch"}) fs::create_directories(dir / d);
+    auto [home, hasHome] = os::LookupEnv("HOME");
+    std::string dir = filepath::Join(hasHome ? home.view() : ".", ".cache/jolt-tests", "cpus-" + std::to_string(os::Getpid())).str();
+    for (const char* d : {"out", "tmp", "home", "scratch"}) os::MkdirAll(filepath::Join(dir, d), 0777);
     jolt::sandbox::Spec s;
     s.argv = jolt::testing::Helper({"nproc"});
     s.env = {{"PATH", "/nonexistent"}};
-    s.cwd = dir / "out";
+    s.cwd = filepath::Join(dir, "out").str();
     s.mounts = jolt::testing::HelperMounts();
-    s.mounts.push_back({dir / "out", true});
-    s.tmp = dir / "tmp";
-    s.home = dir / "home";
-    s.scratch = dir / "scratch";
+    s.mounts.push_back({filepath::Join(dir, "out").str(), true});
+    s.tmp = filepath::Join(dir, "tmp").str();
+    s.home = filepath::Join(dir, "home").str();
+    s.scratch = filepath::Join(dir, "scratch").str();
     s.cpus = {0, 1};
     auto r = jolt::sandbox::Run(s);
-    fs::remove_all(dir);
+    os::RemoveAll(dir);
     ASSERT_FALSE(r.error) << *r.error;
     EXPECT_EQ(r.output, "2\n");
 }
@@ -294,47 +298,48 @@ namespace {
 
 // A FIFO in dir holding tokens bytes '+', and a descriptor that keeps it
 // open, to count them later.
+// Its descriptor is non-blocking: reads and writes never wait.
 struct Fifo {
-    fs::path path;
+    std::string path;
     int fd = -1;
-    Fifo(const fs::path& dir, int tokens) {
-        fs::create_directories(dir);
-        path = dir / "js";
-        ::mkfifo(path.c_str(), 0600);
-        fd = ::open(path.c_str(), O_RDWR | O_NONBLOCK | O_CLOEXEC);
+    Fifo(const std::string& dir, int tokens) {
+        os::MkdirAll(dir, 0777);
+        path = filepath::Join(dir, "js").str();
+        gopp::syscall::Mkfifo(path, 0600);
+        fd = gopp::syscall::Open(path, gopp::syscall::O_RDWR_ | gopp::syscall::O_NONBLOCK_ | gopp::syscall::O_CLOEXEC_, 0).first;
         for (int k = 0; k < tokens; ++k) {
-            if (::write(fd, "+", 1) != 1) break;
+            if (gopp::syscall::Write(fd, gopp::as_bytes("+")).first != 1) break;
         }
     }
-    ~Fifo() { ::close(fd); }
+    ~Fifo() { gopp::syscall::Close(fd); }
     // The tokens it holds, read and written back.
     int Tokens() {
         std::string got;
-        char c;
-        while (::read(fd, &c, 1) == 1) got += c;
-        if (!got.empty() && ::write(fd, got.data(), got.size()) != static_cast<ssize_t>(got.size())) return -1;
+        gopp::byte c;
+        while (gopp::syscall::Read(fd, std::span<gopp::byte>(&c, 1)).first == 1) got += static_cast<char>(c);
+        if (!got.empty() && gopp::syscall::Write(fd, gopp::as_bytes(got)).first != static_cast<int>(got.size())) return -1;
         return static_cast<int>(got.size());
     }
 };
 
-// Runs jobs on threads, each taking n CPUs of slots and the jobserver for
+// Runs jobs on fibers, each taking n CPUs of slots and the jobserver for
 // hold; returns the most jobs running at once.
 int maxRunning(CpuSlots& slots, Jobserver& js, int jobs, int n, std::chrono::milliseconds hold) {
     std::atomic<int> running{0}, peak{0};
-    std::vector<std::thread> ts;
+    gopp::sync::WaitGroup ts;
     for (int k = 0; k < jobs; ++k) {
-        ts.emplace_back([&] {
+        ts.Go([&] {
             CpuGrant g = AcquireCpus(slots, nullptr, n, std::chrono::seconds(60), &js);
             raise(peak, ++running);
-            std::this_thread::sleep_for(hold);
+            gopp::time::Sleep(hold);
             --running;
         });
     }
-    for (auto& t : ts) t.join();
+    ts.Wait();
     return peak;
 }
 
-std::unique_ptr<Jobserver> openJobserver(const fs::path& p) {
+std::unique_ptr<Jobserver> openJobserver(const std::string& p) {
     auto js = Jobserver::Open(p);
     if (auto* e = std::get_if<std::string>(&js)) {
         ADD_FAILURE() << *e;
@@ -346,10 +351,10 @@ std::unique_ptr<Jobserver> openJobserver(const fs::path& p) {
 }  // namespace
 
 TEST_F(CpusTest, ENGINE005_S18_JobsTakeTheirSlotsFromAnExternalJobserver) {
-    Fifo fifo(dir / "fifo", 3);
+    Fifo fifo(sub("fifo"), 3);
     auto js = openJobserver(fifo.path);
     ASSERT_TRUE(js);
-    CpuSlots slots(dir / "slots", 16);
+    CpuSlots slots(sub("slots"), 16);
     int peak = maxRunning(slots, *js, 10, 1, std::chrono::milliseconds(60));
     EXPECT_LE(peak, 4) << "3 tokens and the implicit slot";
     EXPECT_GE(peak, 2);
@@ -357,10 +362,10 @@ TEST_F(CpusTest, ENGINE005_S18_JobsTakeTheirSlotsFromAnExternalJobserver) {
 }
 
 TEST_F(CpusTest, ENGINE005_AJobThatCantGetItsSlotsRunsAloneOnThoseItHolds) {
-    Fifo fifo(dir / "fifo", 1);
+    Fifo fifo(sub("fifo"), 1);
     auto js = openJobserver(fifo.path);
     ASSERT_TRUE(js);
-    CpuSlots slots(dir / "slots", 16);
+    CpuSlots slots(sub("slots"), 16);
     {
         CpuGrant g = AcquireCpus(slots, nullptr, 4, std::chrono::seconds(60), js.get());
         EXPECT_EQ(g.Cpus().size(), 2u) << "the implicit slot and the one token: ${cpus} is 2";
@@ -370,24 +375,25 @@ TEST_F(CpusTest, ENGINE005_AJobThatCantGetItsSlotsRunsAloneOnThoseItHolds) {
     // Another job runs: the wide job waits for it, then runs on what it has.
     std::atomic<bool> wideStarted{false};
     std::optional<CpuGrant> small(AcquireCpus(slots, nullptr, 1, std::chrono::seconds(60), js.get()));
-    std::thread wide([&] {
+    gopp::sync::WaitGroup wide;
+    wide.Go([&] {
         CpuGrant g = AcquireCpus(slots, nullptr, 4, std::chrono::seconds(60), js.get());
         wideStarted = true;
         EXPECT_EQ(g.Cpus().size(), 2u);
     });
-    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    gopp::time::Sleep(std::chrono::milliseconds(200));
     EXPECT_FALSE(wideStarted) << "it can't get 4 slots while another job runs";
     small.reset();
-    wide.join();
+    wide.Wait();
     EXPECT_TRUE(wideStarted);
     EXPECT_EQ(fifo.Tokens(), 1);
 }
 
 TEST_F(CpusTest, ENGINE005_TheMachinesCpuLimitStillAppliesWithAJobserver) {
-    Fifo fifo(dir / "fifo", 7);
+    Fifo fifo(sub("fifo"), 7);
     auto js = openJobserver(fifo.path);
     ASSERT_TRUE(js);
-    CpuSlots slots(dir / "slots", 2);
+    CpuSlots slots(sub("slots"), 2);
     EXPECT_LE(maxRunning(slots, *js, 8, 1, std::chrono::milliseconds(40)), 2);
     EXPECT_EQ(fifo.Tokens(), 7);
 }
@@ -396,46 +402,42 @@ TEST_F(CpusTest, ENGINE005_S20_ACharacterDeviceServesAsTheJobserver) {
     // A pseudo-terminal's slave is a character device; what is written to
     // it comes out of the master, which this test writes back into it, so
     // that it behaves like a FIFO, as /dev/steve does.
-    int master = ::posix_openpt(O_RDWR | O_NOCTTY | O_CLOEXEC);
-    if (master < 0 || ::grantpt(master) != 0 || ::unlockpt(master) != 0) GTEST_SKIP() << "no pseudo-terminals";
-    fs::path dev = ::ptsname(master);
-    int slave = ::open(dev.c_str(), O_RDWR | O_NOCTTY | O_CLOEXEC);
-    ASSERT_GE(slave, 0);
-    termios t;
-    ::tcgetattr(slave, &t);
-    ::cfmakeraw(&t);
-    ::tcsetattr(slave, TCSANOW, &t);
-    ASSERT_EQ(::write(master, "+++++++", 7), 7);
+    auto [master, slave, perr] = gopp::pty::Open();  // the master on the poller
+    if (perr) GTEST_SKIP() << "no pseudo-terminals";
+    std::string dev = slave->Name().str();
+    ASSERT_FALSE(gopp::term::MakeRaw(static_cast<int>(slave->Fd())).second);
+    ASSERT_EQ(master->Write(gopp::as_bytes("+++++++")).first, 7);
     std::atomic<bool> stop{false};
-    std::thread relay([&] {
+    gopp::sync::WaitGroup relay;
+    relay.Go([&] {
         while (!stop) {
-            pollfd p{master, POLLIN, 0};
-            if (::poll(&p, 1, 20) <= 0) continue;
-            char buf[64];
-            ssize_t n = ::read(master, buf, sizeof(buf));
-            if (n > 0 && ::write(master, buf, static_cast<std::size_t>(n)) != n) break;
+            master->SetReadDeadline(gopp::time::Now().Add(gopp::time::Millisecond * 20));
+            gopp::byte buf[64];
+            auto [n, err] = master->Read(buf);
+            if (n <= 0) continue;
+            if (master->Write(std::span<const gopp::byte>(buf, static_cast<std::size_t>(n))).first != n) break;
         }
     });
     EXPECT_FALSE(NotAJobserver(dev)) << dev;
     {
         auto js = openJobserver(dev);
         ASSERT_TRUE(js);
-        CpuSlots slots(dir / "slots", 16);
+        CpuSlots slots(sub("slots"), 16);
         int peak = maxRunning(slots, *js, 12, 1, std::chrono::milliseconds(80));
         EXPECT_LE(peak, 8) << "7 tokens and the implicit slot";
         EXPECT_GE(peak, 2);
     }
-    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    gopp::time::Sleep(std::chrono::milliseconds(100));
     stop = true;
-    relay.join();
+    relay.Wait();
     // The 7 tokens are back, readable from the device.
-    int fd = ::open(dev.c_str(), O_RDWR | O_NOCTTY | O_NONBLOCK | O_CLOEXEC);
-    char buf[64];
-    ssize_t n = ::read(fd, buf, sizeof(buf));
+    auto [fd, oerr] = gopp::syscall::Open(dev, gopp::syscall::O_RDWR_ | gopp::syscall::O_NOCTTY_ | gopp::syscall::O_NONBLOCK_ | gopp::syscall::O_CLOEXEC_, 0);
+    gopp::byte buf[64];
+    auto [n, rerr] = gopp::syscall::Read(fd, buf);
     EXPECT_EQ(n, 7);
-    ::close(fd);
-    ::close(slave);
-    ::close(master);
+    gopp::syscall::Close(fd);
+    slave->Close();
+    master->Close();
 }
 
 TEST(ENGINE005, MakeflagsNamesTheJobserver) {
@@ -463,11 +465,11 @@ TEST_F(CpusTest, ENGINE005_S23_OnlyAFifoOrCharacterDeviceIsAJobserver) {
     auto why = NotAJobserver("/etc/hosts");
     ASSERT_TRUE(why);
     EXPECT_NE(why->find("\"/etc/hosts\""), std::string::npos) << *why;
-    why = NotAJobserver(dir / "missing");
+    why = NotAJobserver(sub("missing"));
     ASSERT_TRUE(why);
     EXPECT_NE(why->find("doesn't exist"), std::string::npos) << *why;
     EXPECT_FALSE(NotAJobserver("/dev/null"));  // a character device
-    Fifo fifo(dir / "fifo", 0);
+    Fifo fifo(sub("fifo"), 0);
     EXPECT_FALSE(NotAJobserver(fifo.path));
     EXPECT_TRUE(std::holds_alternative<std::string>(Jobserver::Open("/etc/hosts")));
 }
@@ -476,42 +478,33 @@ TEST_F(CpusTest, ENGINE005_S23_OnlyAFifoOrCharacterDeviceIsAJobserver) {
 namespace {
 
 // slots.Acquire(n), or a failure and no CPUs if it doesn't return within
-// 10 s; the waiting thread is then left behind.
+// 10 s; the waiting fiber is then left behind.
 std::size_t cpusWithin(CpuSlots& slots, int n, std::shared_ptr<CpuGrant>& keep) {
-    struct State {
-        std::mutex mu;
-        std::condition_variable cv;
-        std::shared_ptr<CpuGrant> grant;
-    };
-    auto st = std::make_shared<State>();
-    std::thread([st, &slots, n] {
-        auto g = std::make_shared<CpuGrant>(slots.Acquire(n));
-        std::lock_guard lock(st->mu);
-        st->grant = std::move(g);
-        st->cv.notify_all();
-    }).detach();
-    std::unique_lock lock(st->mu);
-    if (!st->cv.wait_for(lock, std::chrono::seconds(10), [&] { return st->grant != nullptr; })) {
+    auto got = gopp::make_chan<std::shared_ptr<CpuGrant>>(1);
+    gopp::go([got, &slots, n] { got.send(std::make_shared<CpuGrant>(slots.Acquire(n))); });
+    std::shared_ptr<CpuGrant> grant;
+    auto timeout = gopp::time::After(std::chrono::seconds(10));
+    gopp::select(gopp::recv(got, [&](std::shared_ptr<CpuGrant> g) { grant = std::move(g); }), gopp::recv(timeout, [] {}));
+    if (!grant) {
         ADD_FAILURE() << "Acquire(" << n << ") didn't return within 10 s";
         return 0;
     }
-    keep = st->grant;
+    keep = grant;
     return keep->Cpus().size();
 }
 
 }  // namespace
 
 TEST(ENGINE005, S24_BuildsWithDifferentTempDirectoriesShareTheCpuLimit) {
-    const char* was = std::getenv("TMPDIR");
-    std::string saved = was ? was : "";
-    ::setenv("TMPDIR", "/run/user/1000", 1);
-    fs::path a = CpuSlots::DefaultDir();
-    ::setenv("TMPDIR", "/tmp", 1);
-    fs::path b = CpuSlots::DefaultDir();
-    if (was) ::setenv("TMPDIR", saved.c_str(), 1);
-    else ::unsetenv("TMPDIR");
+    auto [saved, was] = os::LookupEnv("TMPDIR");
+    os::Setenv("TMPDIR", "/run/user/1000");
+    std::string a = CpuSlots::DefaultDir();
+    os::Setenv("TMPDIR", "/tmp");
+    std::string b = CpuSlots::DefaultDir();
+    if (was) os::Setenv("TMPDIR", saved);
+    else os::Unsetenv("TMPDIR");
     EXPECT_EQ(a, b);
-    EXPECT_EQ(a, fs::path("/tmp/jolt-cpu-slots"));
+    EXPECT_EQ(a, "/tmp/jolt-cpu-slots");
 }
 
 TEST_F(CpusTest, ENGINE005_S25_AProcessConfiguredWithAnotherLimitUsesTheRecordedOne) {
@@ -542,13 +535,13 @@ TEST_F(CpusTest, ENGINE005_TheRecordedLimitIsReplacedWhenNoJobHoldsACpu) {
 TEST_F(CpusTest, ENGINE005_S26_TheCpuAffinityDoesntChangeTheMachinesLimit) {
     if (LogicalCpus() < 2) GTEST_SKIP() << "needs two CPUs";
     int machine = LogicalCpus();  // without a narrower affinity
-    cpu_set_t was, one;
-    ASSERT_EQ(::sched_getaffinity(0, sizeof(was), &was), 0);
+    unix::CPUSet was, one;
+    ASSERT_FALSE(unix::SchedGetaffinity(0, &was));
     int first = 0;
-    while (first < CPU_SETSIZE && !CPU_ISSET(first, &was)) ++first;
-    CPU_ZERO(&one);
-    CPU_SET(first, &one);
-    ASSERT_EQ(::sched_setaffinity(0, sizeof(one), &one), 0);  // as taskset -c <first>
+    while (first < static_cast<int>(was.size() * 64) && !was.IsSet(first)) ++first;
+    one.Zero();
+    one.Set(first);
+    ASSERT_FALSE(unix::SchedSetaffinity(0, &one));  // as taskset -c <first>
     int restricted = LogicalCpus();
     std::optional<CpuSlots> slots;
     slots.emplace(dir);
@@ -559,7 +552,7 @@ TEST_F(CpusTest, ENGINE005_S26_TheCpuAffinityDoesntChangeTheMachinesLimit) {
         cpusWithin(*slots, 2, g);
         if (g) pinned = g->Cpus();
     }
-    ::sched_setaffinity(0, sizeof(was), &was);
+    unix::SchedSetaffinity(0, &was);
     EXPECT_EQ(restricted, machine);
     EXPECT_EQ(limit, machine) << "the same limit as a process without an affinity";
     // Its jobs are pinned to CPUs it may run on.
