@@ -23,9 +23,6 @@ src/engine/discover.cpp
 src/engine/execute.cpp
 src/engine/machine.cpp
 src/engine/session.cpp
-src/golang/helper.cpp
-src/golang/modules.cpp
-src/golang/primitives.cpp
 src/ident/fingerprint.cpp
 src/ident/go.cpp
 src/ident/hash.cpp
@@ -99,7 +96,6 @@ tests/engine/cpus_test.cpp
 tests/engine/discover_test.cpp
 tests/engine/machine_test.cpp
 tests/engine/request_test.cpp
-tests/golang/modules_test.cpp
 tests/ident/go_test.cpp
 tests/ident/ident_test.cpp
 tests/ident/index_bench_test.cpp

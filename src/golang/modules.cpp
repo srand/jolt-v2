@@ -4,20 +4,23 @@
 #include <gopp/context.hpp>
 #include <gopp/crypto/sha256.hpp>
 #include <gopp/encoding/base64.hpp>
+#include <gopp/errors.hpp>
 #include <gopp/io.hpp>
 #include <gopp/net/http.hpp>
+#include <gopp/os.hpp>
+#include <gopp/path/filepath.hpp>
+#include <gopp/syscall.hpp>
 
 #include <algorithm>
 #include <array>
-#include <filesystem>
 #include <format>
-#include <fstream>
 #include <set>
-#include <sstream>
+#include <system_error>
 
 namespace jolt::golang {
 
-namespace fs = std::filesystem;
+namespace filepath = gopp::filepath;
+namespace gos = gopp::os;
 using cxx::FieldDecl;
 using dsl::Value;
 using dsl::ValueType;
@@ -108,27 +111,28 @@ bool isDirectory(const std::string& p) {
            p.starts_with("..\\") || (p.size() > 2 && std::isalpha(static_cast<unsigned char>(p[0])) && p[1] == ':' && (p[2] == '\\' || p[2] == '/'));
 }
 
-std::optional<std::string> readAll(const fs::path& p) {
-    std::ifstream f(p, std::ios::binary);
-    if (!f) return std::nullopt;
-    std::stringstream ss;
-    ss << f.rdbuf();
-    return ss.str();
+// An error's text as std::error_code's message gives it for a system
+// call's errno ("No such file or directory"), or as the error gives it.
+std::string errorText(const gopp::error& err) {
+    if (const auto* n = gopp::errors::As<gopp::syscall::Errno>(err)) return std::generic_category().message(n->Code);
+    return err.Error().str();
 }
 
-std::optional<std::string> writeAll(const fs::path& p, std::string_view data) {
-    std::error_code ec;
-    fs::create_directories(p.parent_path(), ec);
-    std::ofstream f(p, std::ios::binary | std::ios::trunc);
-    f.write(data.data(), static_cast<std::streamsize>(data.size()));
-    f.close();
-    if (!f) return std::format("can't write {}", p.string());
+std::optional<std::string> readAll(const std::string& p) {
+    auto [data, err] = gos::ReadFile(p);
+    if (err) return std::nullopt;
+    return std::string(reinterpret_cast<const char*>(data.data()), data.size());
+}
+
+std::optional<std::string> writeAll(const std::string& p, std::string_view data) {
+    (void)gos::MkdirAll(filepath::Dir(p), 0777);
+    if (gos::WriteFile(p, data, 0666)) return std::format("can't write {}", p);
     return std::nullopt;
 }
 
 // GETs url into file. The status for an answer that isn't 200, or the
 // transport's error.
-std::optional<std::string> get(const std::string& url, const fs::path& file, gopp::http::RoundTripper& rt) {
+std::optional<std::string> get(const std::string& url, const std::string& file, gopp::http::RoundTripper& rt) {
     namespace http = gopp::http;
     auto [req, err] = http::NewRequestWithContext(gopp::context::Background(), "GET", url, nullptr);
     if (err) return err.Error().str();
@@ -141,19 +145,20 @@ std::optional<std::string> get(const std::string& url, const fs::path& file, gop
         }
     } close{resp};
     if (resp->StatusCode != 200) return std::format("the proxy answered with status {}", resp->StatusCode);
-    std::error_code ec;
-    fs::create_directories(file.parent_path(), ec);
-    std::ofstream out(file, std::ios::binary | std::ios::trunc);
-    if (!out) return std::format("can't write {}", file.string());
+    (void)gos::MkdirAll(filepath::Dir(file), 0777);
+    auto [out, oerr] = gos::OpenFile(file, gos::O_WRONLY_ | gos::O_CREATE_ | gos::O_TRUNC_, 0666);
+    if (oerr) return std::format("can't write {}", file);
+    // A write that fails is reported once the body is read.
+    bool written = true;
     std::array<gopp::byte, 65536> buf;
     for (;;) {
         auto [n, e] = resp->Body->Read(std::span<gopp::byte>(buf.data(), buf.size()));
-        if (n > 0) out.write(reinterpret_cast<const char*>(buf.data()), static_cast<std::streamsize>(n));
+        if (n > 0 && written) written = !out->Write(std::span<const gopp::byte>(buf.data(), static_cast<std::size_t>(n))).second;
         if (e == gopp::io::EOF_) break;
         if (e) return e.Error().str();
     }
-    out.close();
-    if (!out) return std::format("can't write {}", file.string());
+    if (out->Close()) written = false;
+    if (!written) return std::format("can't write {}", file);
     return std::nullopt;
 }
 
@@ -306,8 +311,8 @@ std::variant<std::vector<Fetch>, std::string> Plan(const GoMod& mod, const std::
         if (!isDirectory(r.new_path)) continue;
         std::string p = r.new_path;
         std::replace(p.begin(), p.end(), '\\', '/');
-        fs::path rel = fs::path(p).lexically_normal();
-        if (rel.is_absolute() || p.starts_with("/") || (p.size() > 1 && p[1] == ':') || rel.generic_string().starts_with("..")) {
+        std::string rel = filepath::Clean(p).str();
+        if (filepath::IsAbs(rel) || p.starts_with("/") || (p.size() > 1 && p[1] == ':') || rel.starts_with("..")) {
             return R(std::in_place_index<1>, std::format("{}:{}: the directive \"{}\" names the directory {}, outside the module directory, which Jolt doesn't support",
                                                          go_mod, r.line, r.text, r.new_path));
         }
@@ -374,10 +379,10 @@ std::string HashMod(std::string_view content) { return std::get<0>(Hash1({{"go.m
 namespace {
 
 // The files of a zip, by name and content, or why it can't be read.
-std::variant<std::vector<std::pair<std::string, std::string>>, std::string> zipFiles(const fs::path& file) {
+std::variant<std::vector<std::pair<std::string, std::string>>, std::string> zipFiles(const std::string& file) {
     namespace zip = gopp::zip;
     using R = std::variant<std::vector<std::pair<std::string, std::string>>, std::string>;
-    auto [zr, err] = zip::OpenReader(file.string());
+    auto [zr, err] = zip::OpenReader(file);
     if (err && err != zip::ErrInsecurePath) return R(std::in_place_index<1>, std::format("it can't be read as a zip archive: {}", err.Error().str()));
     struct Close {
         gopp::ptr<zip::ReadCloser> r;
@@ -414,11 +419,11 @@ std::optional<std::string> UnpackZip(const std::string& zip, const std::string& 
     for (const auto& [name, content] : std::get<0>(files)) {
         if (!name.starts_with(prefix) || name.size() == prefix.size()) return std::format("the entry \"{}\" isn't below {}", name, prefix);
         std::string rel = name.substr(prefix.size());
-        fs::path r = fs::path(rel).lexically_normal();
-        if (rel.starts_with("/") || rel.find('\\') != std::string::npos || r.is_absolute() || r.generic_string().starts_with("..")) {
+        std::string r = filepath::Clean(rel).str();
+        if (rel.starts_with("/") || rel.find('\\') != std::string::npos || filepath::IsAbs(r) || r.starts_with("..")) {
             return std::format("the entry \"{}\" leaves the module's directory", name);
         }
-        if (auto e = writeAll(dir / r, content)) return std::format("the entry \"{}\": {}", name, *e);
+        if (auto e = writeAll(filepath::Join(dir, r).str(), content)) return std::format("the entry \"{}\": {}", name, *e);
     }
     return std::nullopt;
 }
@@ -436,7 +441,7 @@ std::optional<std::string> FetchAll(const std::vector<Fetch>& fetches, const std
         const std::string what = std::format("the module {} {}", f.path, f.version);
         const std::string ext = f.zip ? ".zip" : ".mod";
         const std::string url = std::format("{}/{}/@v/{}{}", proxy, Escape(f.path), Escape(f.version), ext);
-        const fs::path file = fs::path(tmp) / std::format("fetch-{}{}", n++, ext);
+        const std::string file = filepath::Join(tmp, std::format("fetch-{}{}", n++, ext)).str();
         if (auto e = get(url, file, *rt)) return std::format("{}: {} can't be fetched: {}", what, url, *e);
         std::string hash;
         if (f.zip) {
@@ -445,21 +450,19 @@ std::optional<std::string> FetchAll(const std::vector<Fetch>& fetches, const std
             hash = std::get<0>(h);
         } else {
             auto text = readAll(file);
-            if (!text) return std::format("{}: can't read {}", what, file.string());
+            if (!text) return std::format("{}: can't read {}", what, file);
             hash = HashMod(*text);
         }
         if (hash != f.hash) {
             return std::format("{}: the {} from {} has the hash {}, but go.sum lists {}", what, f.zip ? "zip" : "go.mod", url, hash, f.hash);
         }
-        const fs::path at = fs::path(modcache) / "cache" / "download" / fs::path(Escape(f.path)) / "@v";
-        std::error_code ec;
-        fs::create_directories(at, ec);
-        fs::rename(file, at / (Escape(f.version) + ext), ec);
-        if (ec) return std::format("{}: can't keep its {}: {}", what, ext, ec.message());
+        const std::string at = filepath::Join(modcache, "cache", "download", Escape(f.path), "@v").str();
+        (void)gos::MkdirAll(at, 0777);
+        if (auto err = gos::Rename(file, filepath::Join(at, Escape(f.version) + ext))) return std::format("{}: can't keep its {}: {}", what, ext, errorText(err));
         if (f.zip) {
-            if (auto e = writeAll(at / (Escape(f.version) + ".ziphash"), hash)) return std::format("{}: {}", what, *e);
-            fs::path dir = modcache / fs::path(Escape(f.path) + "@" + Escape(f.version));
-            if (auto e = UnpackZip(at / (Escape(f.version) + ".zip"), f.path, f.version, dir)) return std::format("{}: the zip from {}: {}", what, url, *e);
+            if (auto e = writeAll(filepath::Join(at, Escape(f.version) + ".ziphash").str(), hash)) return std::format("{}: {}", what, *e);
+            std::string dir = filepath::Join(modcache, Escape(f.path) + "@" + Escape(f.version)).str();
+            if (auto e = UnpackZip(filepath::Join(at, Escape(f.version) + ".zip").str(), f.path, f.version, dir)) return std::format("{}: the zip from {}: {}", what, url, *e);
         }
     }
     return std::nullopt;

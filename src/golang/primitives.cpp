@@ -3,16 +3,16 @@
 #include "cxx/googletest.hpp"
 
 #include <gopp/encoding/json.hpp>
+#include <gopp/path/filepath.hpp>
 
 #include <algorithm>
 #include <cctype>
-#include <filesystem>
 #include <format>
 #include <set>
 
 namespace jolt::golang {
 
-namespace fs = std::filesystem;
+namespace filepath = gopp::filepath;
 using cxx::Command;
 using cxx::Context;
 using cxx::FieldDecl;
@@ -282,9 +282,8 @@ std::variant<Command, std::string> Translate(const std::string& kind, const Fiel
         std::string pkg = getString(f, "package", ".");
         std::string name = getString(f, "name");
         if (name.empty()) {
-            std::string dir = fs::path(joined(m, pkg)).lexically_normal().generic_string();
-            while (dir.ends_with("/")) dir.pop_back();
-            name = dir.empty() || dir == "." ? ctx.task_name : fs::path(dir).filename().string();
+            std::string dir = filepath::Clean(joined(m, pkg)).str();
+            name = dir == "." || dir == "/" ? ctx.task_name : filepath::Base(dir).str();
         }
         if (goos == "windows" && !name.ends_with(".exe")) name += ".exe";
         c.outputs.push_back(name);
@@ -454,7 +453,10 @@ std::variant<std::vector<ListedPackage>, std::string> ParseGoList(const std::str
             const auto& a = v[l];
             if (!a.IsArray()) continue;
             for (const auto& f : a.AsArray()) {
-                if (f.IsString()) p.files.push_back((fs::path(p.dir) / f.AsString().str()).lexically_normal().string());
+                if (!f.IsString()) continue;
+                // A file go names by an absolute path (a cached one) is that path.
+                std::string_view name = f.AsString().view();
+                p.files.push_back((filepath::IsAbs(name) ? filepath::Clean(name) : filepath::Join(p.dir, name)).str());
             }
         }
         p.has_tests = (v["TestGoFiles"].IsArray() && v["TestGoFiles"].size() > 0) || (v["XTestGoFiles"].IsArray() && v["XTestGoFiles"].size() > 0);

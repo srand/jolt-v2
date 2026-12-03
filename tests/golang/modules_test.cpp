@@ -5,17 +5,14 @@
 #include <gopp/archive/zip.hpp>
 #include <gopp/io.hpp>
 #include <gopp/os.hpp>
+#include <gopp/path/filepath.hpp>
 
 #include <gtest/gtest.h>
 
-#include <cstdlib>
-#include <filesystem>
-#include <fstream>
-#include <sstream>
-#include <unistd.h>
 
 using namespace jolt::golang;
-namespace fs = std::filesystem;
+namespace filepath = gopp::filepath;
+namespace gos = gopp::os;
 
 namespace {
 
@@ -27,8 +24,8 @@ const std::string greetGo = "package greet\n\nfunc Hello() string { return \"hel
 const char* greetZipHash = "h1:Cyzl74wJDK4aATZ9tluRCV2ZXyC/qhACOz5SB42oGQc=";
 const char* greetModHash = "h1:rcTgdhGf2dvXrNywJG0jkV+0342RC7PiKN0YX33Ej6Y=";
 
-void writeZip(const fs::path& file, const std::vector<std::pair<std::string, std::string>>& files) {
-    auto [f, err] = gopp::os::Create(file.string());
+void writeZip(const std::string& file, const std::vector<std::pair<std::string, std::string>>& files) {
+    auto [f, err] = gopp::os::Create(file);
     ASSERT_FALSE(err);
     auto w = gopp::make_ptr<gopp::zip::Writer>(f);
     for (const auto& [name, text] : files) {
@@ -40,18 +37,16 @@ void writeZip(const fs::path& file, const std::vector<std::pair<std::string, std
     f->Close();
 }
 
-std::string readFile(const fs::path& p) {
-    std::ifstream f(p, std::ios::binary);
-    std::stringstream ss;
-    ss << f.rdbuf();
-    return ss.str();
+std::string readFile(const std::string& p) {
+    auto [data, err] = gos::ReadFile(p);
+    return std::string(gopp::asStringView(data));
 }
 
-fs::path tempDir(const std::string& name) {
-    const char* home = std::getenv("HOME");
-    fs::path d = fs::path(home ? home : ".") / ".cache" / "jolt-tests" / ("gomod-" + std::to_string(::getpid()) + "-" + name);
-    fs::remove_all(d);
-    fs::create_directories(d);
+std::string tempDir(const std::string& name) {
+    auto [home, set] = gos::LookupEnv("HOME");
+    std::string d = filepath::Join(set ? home.str() : std::string("."), ".cache", "jolt-tests", "gomod-" + std::to_string(gos::Getpid()) + "-" + name).str();
+    (void)gos::RemoveAll(d);
+    (void)gos::MkdirAll(d, 0777);
     return d;
 }
 
@@ -80,14 +75,14 @@ TEST(GO003, HashesAreGosH1Hashes) {
 }
 
 TEST(GO003, HashZipHashesTheFilesOfTheZip) {
-    fs::path d = tempDir("hashzip");
-    writeZip(d / "m.zip", {{"example.com/greet@v1.0.0/go.mod", greetMod}, {"example.com/greet@v1.0.0/greet.go", greetGo}});
-    auto h = HashZip(d / "m.zip");
+    std::string d = tempDir("hashzip");
+    writeZip(filepath::Join(d, "m.zip").str(), {{"example.com/greet@v1.0.0/go.mod", greetMod}, {"example.com/greet@v1.0.0/greet.go", greetGo}});
+    auto h = HashZip(filepath::Join(d, "m.zip").str());
     ASSERT_EQ(h.index(), 0u) << std::get<1>(h);
     EXPECT_EQ(std::get<0>(h), greetZipHash);
-    std::ofstream(d / "bad.zip") << "not a zip";
-    EXPECT_EQ(HashZip(d / "bad.zip").index(), 1u);
-    fs::remove_all(d);
+    (void)gos::WriteFile(filepath::Join(d, "bad.zip"), "not a zip", 0666);
+    EXPECT_EQ(HashZip(filepath::Join(d, "bad.zip").str()).index(), 1u);
+    (void)gos::RemoveAll(d);
 }
 
 TEST(GO003, PathsAndVersionsAreEscapedForTheProxyAndTheModuleCache) {
@@ -236,16 +231,16 @@ TEST(GO003, TheJobReadsGoModAndGoSumOfItsModule) {
 }
 
 TEST(GO003, UnpackZipKeepsEntriesBelowTheModulesDirectory) {
-    fs::path d = tempDir("unpack");
-    writeZip(d / "m.zip", {{"example.com/greet@v1.0.0/go.mod", greetMod}, {"example.com/greet@v1.0.0/sub/a.go", "package sub\n"}});
-    ASSERT_EQ(UnpackZip(d / "m.zip", "example.com/greet", "v1.0.0", d / "out"), std::nullopt);
-    EXPECT_EQ(readFile(d / "out/go.mod"), greetMod);
-    EXPECT_EQ(readFile(d / "out/sub/a.go"), "package sub\n");
-    writeZip(d / "other.zip", {{"example.com/other@v1.0.0/go.mod", greetMod}});
-    auto e = UnpackZip(d / "other.zip", "example.com/greet", "v1.0.0", d / "out2");
+    std::string d = tempDir("unpack");
+    writeZip(filepath::Join(d, "m.zip").str(), {{"example.com/greet@v1.0.0/go.mod", greetMod}, {"example.com/greet@v1.0.0/sub/a.go", "package sub\n"}});
+    ASSERT_EQ(UnpackZip(filepath::Join(d, "m.zip").str(), "example.com/greet", "v1.0.0", filepath::Join(d, "out").str()), std::nullopt);
+    EXPECT_EQ(readFile(filepath::Join(d, "out/go.mod").str()), greetMod);
+    EXPECT_EQ(readFile(filepath::Join(d, "out/sub/a.go").str()), "package sub\n");
+    writeZip(filepath::Join(d, "other.zip").str(), {{"example.com/other@v1.0.0/go.mod", greetMod}});
+    auto e = UnpackZip(filepath::Join(d, "other.zip").str(), "example.com/greet", "v1.0.0", filepath::Join(d, "out2").str());
     ASSERT_TRUE(e);
     EXPECT_NE(e->find("example.com/other@v1.0.0/go.mod"), std::string::npos) << *e;
-    writeZip(d / "escape.zip", {{"example.com/greet@v1.0.0/../../x", "x"}});
-    EXPECT_TRUE(UnpackZip(d / "escape.zip", "example.com/greet", "v1.0.0", d / "out3"));
-    fs::remove_all(d);
+    writeZip(filepath::Join(d, "escape.zip").str(), {{"example.com/greet@v1.0.0/../../x", "x"}});
+    EXPECT_TRUE(UnpackZip(filepath::Join(d, "escape.zip").str(), "example.com/greet", "v1.0.0", filepath::Join(d, "out3").str()));
+    (void)gos::RemoveAll(d);
 }

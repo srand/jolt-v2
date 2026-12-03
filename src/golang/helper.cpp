@@ -15,11 +15,11 @@
 #include "ident/run.hpp"
 
 #include <gopp/encoding/json.hpp>
+#include <gopp/fmt.hpp>
+#include <gopp/os.hpp>
+#include <gopp/path/filepath.hpp>
 
-#include <cstdio>
-#include <filesystem>
 #include <format>
-#include <fstream>
 #include <map>
 #include <set>
 #include <sstream>
@@ -28,18 +28,29 @@
 
 namespace jolt::golang {
 
-namespace fs = std::filesystem;
+namespace filepath = gopp::filepath;
+namespace gos = gopp::os;
 
 namespace {
 
 struct Options {
     std::string mode;
-    fs::path go, module, modcache, tmp, depfile, report, listing;
+    std::string go, module, modcache, tmp, depfile, report, listing;
     std::string module_ws, goos, goarch, tags, cc, cxx;
     bool cgo = false;
     std::vector<std::string> cflags, ldflags, pkgs, flags;
-    std::vector<std::pair<std::string, fs::path>> overlays;  // module-relative path, file
+    std::vector<std::pair<std::string, std::string>> overlays;  // module-relative path, file
 };
+
+// The contents of the file; "" if it can't be read.
+std::string readText(const std::string& p) {
+    auto [data, err] = gos::ReadFile(p);
+    if (err) return {};
+    return std::string(reinterpret_cast<const char*>(data.data()), data.size());
+}
+
+// Writes the file, as well as it can.
+void writeText(const std::string& p, const std::string& text) { (void)gos::WriteFile(p, text, 0666); }
 
 std::string jsonString(const std::string& s) {
     std::string out = "\"";
@@ -60,10 +71,7 @@ std::string quoted(const std::string& s) {
     return "\"" + s + "\"";
 }
 
-void print(const std::string& s) {
-    std::fwrite(s.data(), 1, s.size(), stdout);
-    std::fflush(stdout);
-}
+void print(const std::string& s) { (void)gos::Stdout.WriteString(s); }
 
 int exitCode(int status) {
     if (status == -1) return 127;
@@ -76,20 +84,19 @@ public:
     explicit Helper(Options o) : o_(std::move(o)) {}
 
     int Run() {
-        std::error_code ec;
-        for (const char* d : {"gocache", "gopath"}) fs::create_directories(o_.tmp / d, ec);
+        for (const char* d : {"gocache", "gopath"}) (void)gos::MkdirAll(filepath::Join(o_.tmp, d), 0777);
         // Generated sources, as if they were files of their packages (PROTO-002).
         if (!o_.overlays.empty()) {
             std::string json = "{\"Replace\":{";
             for (std::size_t k = 0; k < o_.overlays.size(); ++k) {
                 const auto& [rel, file] = o_.overlays[k];
-                std::string at = (o_.module / rel).lexically_normal().string();
+                std::string at = filepath::Join(o_.module, rel).str();
                 overlaid_.insert(at);
-                json += (k ? "," : "") + jsonString(at) + ":" + jsonString(file.string());
+                json += (k ? "," : "") + jsonString(at) + ":" + jsonString(file);
             }
             json += "}}";
-            overlay_ = o_.tmp / "overlay.json";
-            std::ofstream(overlay_, std::ios::binary) << json;
+            overlay_ = filepath::Join(o_.tmp, "overlay.json").str();
+            writeText(overlay_, json);
         }
         if (o_.mode == "build") return build();
         if (o_.mode == "test") return test();
@@ -100,7 +107,7 @@ public:
 
 private:
     Options o_;
-    fs::path overlay_;
+    std::string overlay_;
     std::set<std::string> overlaid_;
 
     std::vector<std::pair<std::string, std::string>> env() const {
@@ -108,9 +115,9 @@ private:
             {"GOOS", o_.goos},
             {"GOARCH", o_.goarch},
             {"CGO_ENABLED", o_.cgo ? "1" : "0"},
-            {"GOCACHE", (o_.tmp / "gocache").string()},
-            {"GOPATH", (o_.tmp / "gopath").string()},
-            {"GOMODCACHE", o_.modcache.string()},
+            {"GOCACHE", filepath::Join(o_.tmp, "gocache").str()},
+            {"GOPATH", filepath::Join(o_.tmp, "gopath").str()},
+            {"GOMODCACHE", o_.modcache},
             {"GOFLAGS", "-mod=mod"},
             {"GOPROXY", "off"},
             {"GOSUMDB", "off"},
@@ -130,8 +137,8 @@ private:
 
     // go with args in the module directory: its exit code and output.
     // With stdout_file, its stdout goes there and the output is stderr's.
-    std::pair<int, std::string> go(std::vector<std::string> args, const fs::path& stdout_file = {}) const {
-        args.insert(args.begin(), o_.go.string());
+    std::pair<int, std::string> go(std::vector<std::string> args, const std::string& stdout_file = {}) const {
+        args.insert(args.begin(), o_.go);
         ident::OutputOptions opts;
         opts.dir = o_.module;
         opts.env = env();
@@ -147,7 +154,7 @@ private:
     std::vector<std::string> common() const {
         std::vector<std::string> a;
         if (!o_.tags.empty()) a.push_back("-tags=" + o_.tags);
-        if (!overlay_.empty()) a.push_back("-overlay=" + overlay_.string());
+        if (!overlay_.empty()) a.push_back("-overlay=" + overlay_);
         return a;
     }
 
@@ -161,15 +168,12 @@ private:
         args.push_back("-json=ImportPath,Dir,GoFiles,CgoFiles,CFiles,HFiles,SFiles,SysoFiles,EmbedFiles,IgnoredGoFiles,IgnoredOtherFiles,TestGoFiles,"
                        "XTestGoFiles,TestEmbedFiles,XTestEmbedFiles");
         args.insert(args.end(), pkgs.begin(), pkgs.end());
-        fs::path out = o_.tmp / "golist.json";
+        std::string out = filepath::Join(o_.tmp, "golist.json").str();
         auto [code, output] = go(args, out);
         if (code != 0) return std::format("go list -deps failed:\n{}", output);
-        std::ifstream in(out, std::ios::binary);
-        std::stringstream ss;
-        ss << in.rdbuf();
-        auto listed = ParseGoList(ss.str(), tests);
+        auto listed = ParseGoList(readText(out), tests);
         if (auto* e = std::get_if<std::string>(&listed)) return *e;
-        const std::string prefix = o_.module.lexically_normal().string() + "/";
+        const std::string prefix = filepath::Clean(o_.module).str() + "/";
         std::set<std::string> files;
         for (const auto& p : std::get<std::vector<ListedPackage>>(listed)) {
             for (const auto& f : p.files) {
@@ -186,7 +190,7 @@ private:
             print(*e + "\n");
             return 1;
         }
-        std::ofstream(o_.depfile, std::ios::binary) << Depfile(o_.depfile.filename().string(), std::get<std::vector<std::string>>(files));
+        writeText(o_.depfile, Depfile(filepath::Base(o_.depfile).str(), std::get<std::vector<std::string>>(files)));
         return 0;
     }
 
@@ -206,18 +210,16 @@ private:
         for (auto& a : common()) args.push_back(a);
         args.insert(args.end(), o_.flags.begin(), o_.flags.end());
         args.insert(args.end(), o_.pkgs.begin(), o_.pkgs.end());
-        fs::path json = o_.tmp / "test.json";
+        std::string json = filepath::Join(o_.tmp, "test.json").str();
         auto [code, stderrText] = go(args, json);
-        std::ifstream in(json, std::ios::binary);
-        std::stringstream ss;
-        ss << in.rdbuf();
+        const std::string eventsJson = readText(json);
         // What go test prints without -json: the output of its events.
         std::string text;
-        auto events = ParseTestEvents(ss.str());
+        auto events = ParseTestEvents(eventsJson);
         std::vector<PackageResult> packages;
         if (auto* p = std::get_if<std::vector<PackageResult>>(&events)) packages = *p;
         std::string line;
-        std::istringstream lines(ss.str());
+        std::istringstream lines(eventsJson);
         while (std::getline(lines, line)) {
             gopp::json::Value v;
             if (line.starts_with("{") && !gopp::json::Unmarshal(std::string_view(line), &v) && v.IsObject() && v["Output"].IsString()) {
@@ -228,9 +230,8 @@ private:
         }
         print(stderrText + text);
         if (!o_.report.empty()) {
-            std::error_code ec;
-            fs::create_directories(o_.report.parent_path(), ec);
-            std::ofstream(o_.report, std::ios::binary) << JUnit(packages);
+            (void)gos::MkdirAll(filepath::Dir(o_.report), 0777);
+            writeText(o_.report, JUnit(packages));
         }
         if (code != 0) return code;
         return writeDepfile(true);
@@ -241,23 +242,20 @@ private:
         for (auto& a : common()) args.push_back(a);
         args.push_back("-json=ImportPath,Dir,TestGoFiles,XTestGoFiles");
         args.insert(args.end(), o_.pkgs.begin(), o_.pkgs.end());
-        fs::path json = o_.tmp / "packages.json";
+        std::string json = filepath::Join(o_.tmp, "packages.json").str();
         auto [code, output] = go(args, json);
         if (code != 0) {
             print(output);
             return code;
         }
-        std::ifstream in(json, std::ios::binary);
-        std::stringstream ss;
-        ss << in.rdbuf();
-        auto listed = ParseGoList(ss.str(), true);
+        auto listed = ParseGoList(readText(json), true);
         if (auto* e = std::get_if<std::string>(&listed)) {
             print(*e + "\n");
             return 1;
         }
         // Each package with tests and the files of its test (GO-002 rule 6).
         std::string listing;
-        const fs::path module = o_.module.lexically_normal();
+        const std::string module = filepath::Clean(o_.module).str();
         for (const auto& p : std::get<std::vector<ListedPackage>>(listed)) {
             if (!p.has_tests) continue;
             auto files = moduleFiles({p.import_path}, true);
@@ -267,11 +265,11 @@ private:
             }
             listing += "package " + p.import_path + "\n";
             for (const auto& f : std::get<std::vector<std::string>>(files)) {
-                std::string rel = fs::path(f).lexically_relative(module).generic_string();
+                std::string rel = filepath::Rel(module, f).first.str();
                 listing += "file " + (o_.module_ws.empty() ? rel : o_.module_ws + "/" + rel) + "\n";
             }
         }
-        std::ofstream(o_.listing, std::ios::binary) << listing;
+        writeText(o_.listing, listing);
         return writeDepfile(true);
     }
 };
@@ -279,7 +277,7 @@ private:
 }  // namespace
 
 std::optional<int> ProgramMain(int argc, char** argv) {
-    if (argc < 2 || fs::path(argv[0]).filename() != "jolt-go") return std::nullopt;
+    if (argc < 2 || filepath::Base(argv[0]) != "jolt-go") return std::nullopt;
     Options o;
     o.mode = argv[1];
     bool flags = false;
@@ -314,9 +312,9 @@ std::optional<int> ProgramMain(int argc, char** argv) {
         else if (key == "--pkg") o.pkgs.push_back(value);
         else if (key == "--overlay") {
             auto at = value.find('=');
-            o.overlays.emplace_back(value.substr(0, at), fs::path(at == std::string::npos ? std::string() : value.substr(at + 1)));
+            o.overlays.emplace_back(value.substr(0, at), at == std::string::npos ? std::string() : value.substr(at + 1));
         } else {
-            std::fprintf(stderr, "jolt-go: unknown option %s\n", a.c_str());
+            (void)gopp::fmt::Print(gos::Stderr, "jolt-go: unknown option {}\n", a);
             return 2;
         }
     }
