@@ -25,27 +25,25 @@
 #include <gopp/crypto/sha256.hpp>
 #include <gopp/io.hpp>
 #include <gopp/net/http/httptest.hpp>
+#include <gopp/os.hpp>
 #include <gopp/runtime.hpp>
 #include <gopp/sync.hpp>
+#include <gopp/syscall.hpp>
 #include <gopp/time.hpp>
 
 #include <gtest/gtest.h>
 
 #include <algorithm>
 #include <cstdlib>
-#include <filesystem>
 #include <format>
-#include <fstream>
 #include <map>
 #include <set>
 #include <sstream>
 
-#include <sys/stat.h>
-#include <unistd.h>
 
 using namespace jolt::engine;
 using namespace std::chrono_literals;
-namespace fs = std::filesystem;
+using namespace jolt::testing;
 using gopp::make_chan;
 using jolt::sec::Role;
 using jolt::testing::TestCacheServer;
@@ -54,11 +52,8 @@ namespace {
 
 bool contains(std::string_view s, std::string_view part) { return s.find(part) != std::string_view::npos; }
 
-std::string readFile(const fs::path& p) {
-    std::ifstream f(p, std::ios::binary);
-    std::stringstream ss;
-    ss << f.rdbuf();
-    return ss.str();
+std::string readFile(const std::string& p) {
+    return ReadFile(p);
 }
 
 // A log written by several fibers.
@@ -91,12 +86,12 @@ struct WorkerSetup {
     std::optional<bool> has_nix;
     std::shared_ptr<jolt::dist::NixStore> nix_store;
     bool toolchain = true;
-    std::optional<fs::path> driver = {};  // the gcc it offers; the machine's if unset
+    std::optional<std::string> driver = {};  // the gcc it offers; the machine's if unset
     // SANDBOX-005, SANDBOX-006, SANDBOX-007: more lines of worker.conf (its
     // devices block, secrets_dir), its KVM device (none if unset), and its
     // environment's JOLT_SECRET_<NAME> (none if unset).
     std::string conf = {};
-    std::optional<fs::path> kvm = {};
+    std::optional<std::string> kvm = {};
     std::vector<std::pair<std::string, std::string>> secrets = {};
 };
 
@@ -149,7 +144,7 @@ rule text.count {
 
 class ClusterTest : public ::testing::Test {
 protected:
-    fs::path base, ws;
+    std::string base, ws;
     std::unique_ptr<TestCacheServer> cache;
     std::string schedulerAddr;
     Log schedulerLog;
@@ -157,7 +152,7 @@ protected:
     gopp::chan<int> schedulerExit;
     bool schedulerRunning = false;
     std::string ciToken, workerToken;
-    fs::path gcc;
+    std::string gcc;
     std::vector<std::shared_ptr<RunningWorker>> workers;
     std::string printed;
     std::string extraConfigs;  // more configurations in jolt.workspace
@@ -188,15 +183,15 @@ protected:
     // (DIST-004).
     bool schedulerVerbose = false;
     // The user's client.conf (DSL-026); none if unset.
-    std::optional<fs::path> clientConfig;
+    std::optional<std::string> clientConfig;
     // Variables of this process's environment the test set, with their
     // values before it; TearDown restores them.
     std::vector<std::pair<std::string, std::optional<std::string>>> savedEnv;
 
     void setEnv(const std::string& name, const std::string& value) {
-        const char* old = std::getenv(name.c_str());
-        savedEnv.emplace_back(name, old ? std::optional<std::string>(old) : std::nullopt);
-        ::setenv(name.c_str(), value.c_str(), 1);
+        auto [old, ok] = gopp::os::LookupEnv(name);
+        savedEnv.emplace_back(name, ok ? std::optional<std::string>(old.view()) : std::nullopt);
+        gopp::os::Setenv(name, value);
     }
 
     void SetUp() override {
@@ -210,24 +205,23 @@ protected:
         // the nix-store of the clients and workers of these tests, and their
         // own, read the database directly, read-only, as ident's queries do
         // there (DIST-005).
-        if (jolt::testing::NixStoreReadOnly() && !std::getenv("NIX_REMOTE")) {
+        if (jolt::testing::NixStoreReadOnly() && !gopp::os::LookupEnv("NIX_REMOTE").second) {
             setEnv("NIX_REMOTE", "local?read-only=true");
-            const char* conf = std::getenv("NIX_CONFIG");
-            setEnv("NIX_CONFIG", std::string(conf && *conf ? std::string(conf) + "\n" : "") + "extra-experimental-features = read-only-local-store");
+            std::string conf(gopp::os::Getenv("NIX_CONFIG").view());
+            setEnv("NIX_CONFIG", (conf.empty() ? std::string() : conf + "\n") + "extra-experimental-features = read-only-local-store");
         }
-        const char* home = std::getenv("HOME");
-        base = fs::path(home ? home : ".") / ".cache" / "jolt-tests" /
-               ("cluster-" + std::to_string(::getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
-        fs::remove_all(base);
-        ws = base / "ws";
-        fs::create_directories(ws);
-        cache = std::make_unique<TestCacheServer>(base / "server");
+        std::string home(gopp::os::Getenv("HOME").view());
+        base = Join(home.empty() ? std::string(".") : home, ".cache", "jolt-tests", "cluster-" + std::to_string(gopp::os::Getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
+        RemoveAll(base);
+        ws = Join(base, "ws");
+        MkdirAll(ws);
+        cache = std::make_unique<TestCacheServer>(Join(base, "server"));
         cache->Start();
         ciToken = cache->Token(Role::ci);
         workerToken = cache->Token(Role::worker);
-        std::ofstream(base / "ca.pem") << jolt::testing::certs::Ca1;
-        std::ofstream(base / "worker-token") << workerToken << "\n";
-        ::chmod((base / "worker-token").c_str(), 0600);
+        WriteFile(Join(base, "ca.pem"), jolt::testing::certs::Ca1);
+        WriteFile(Join(base, "worker-token"), workerToken + "\n");
+        Chmod(Join(base, "worker-token"), 0600);
         startScheduler();
     }
 
@@ -244,11 +238,10 @@ protected:
         }
         if (server) server->Close();
         cache.reset();
-        std::error_code ec;
-        if (!base.empty()) fs::remove_all(base, ec);
+        if (!base.empty()) RemoveAll(base);
         for (auto it = savedEnv.rbegin(); it != savedEnv.rend(); ++it) {
-            if (it->second) ::setenv(it->first.c_str(), it->second->c_str(), 1);
-            else ::unsetenv(it->first.c_str());
+            if (it->second) gopp::os::Setenv(it->first, *it->second);
+            else gopp::os::Unsetenv(it->first);
         }
         savedEnv.clear();
     }
@@ -257,8 +250,8 @@ protected:
     void startScheduler() {
         jolt::dist::ServeSettings s;
         s.listen = jolt::testing::FreeAddr();
-        s.cert = (base / "server" / "tls" / "cache.pem").string();
-        s.key = (base / "server" / "tls" / "cache.key").string();
+        s.cert = Join(base, "server", "tls", "cache.pem");
+        s.key = Join(base, "server", "tls", "cache.key");
         s.token_store = cache->Config().TokenStore();
         s.cluster.no_worker_wait = 5s;
         s.cluster.heartbeat_interval = 1s;
@@ -282,28 +275,28 @@ protected:
     RunningWorker& startWorker(const std::string& id, const WorkerSetup& setup = {}) {
         auto w = std::make_shared<RunningWorker>();
         w->id = id;
-        fs::path dir = base / id;
-        fs::create_directories(dir);
+        std::string dir = Join(base, id);
+        MkdirAll(dir);
         std::string toolchain =
-            setup.toolchain ? std::format("  toolchain {{\n    kind   = \"gcc\"\n    driver = \"{}\"\n  }}\n", setup.driver.value_or(gcc).string()) : "";
-        std::ofstream(dir / "worker.conf") << std::format(
-            "worker {{\n  scheduler  = \"https://{}\"\n  cache      = \"{}\"\n  ca         = \"{}\"\n  token_file = \"{}\"\n"
-            "  cache_dir  = \"cache\"\n  cpus       = 4\n  id         = \"{}\"\n{}{}}}\n",
-            schedulerAddr, cache->Url(), (base / "ca.pem").string(), (base / "worker-token").string(), id, toolchain, setup.conf);
+            setup.toolchain ? std::format("  toolchain {{\n    kind   = \"gcc\"\n    driver = \"{}\"\n  }}\n", setup.driver.value_or(gcc)) : "";
+        WriteFile(Join(dir, "worker.conf"),
+                  std::format("worker {{\n  scheduler  = \"https://{}\"\n  cache      = \"{}\"\n  ca         = \"{}\"\n  token_file = \"{}\"\n"
+                              "  cache_dir  = \"cache\"\n  cpus       = 4\n  id         = \"{}\"\n{}{}}}\n",
+                              schedulerAddr, cache->Url(), Join(base, "ca.pem"), Join(base, "worker-token"), id, toolchain, setup.conf));
         jolt::cli::WorkerCliOptions o;
-        o.config = dir / "worker.conf";
+        o.config = Join(dir, "worker.conf");
         o.has_nix = setup.has_nix;
         o.nix_store = setup.nix_store;
         if (!setup.toolchain) {
             // Nothing to detect: it offers no toolchain.
-            fs::create_directories(dir / "empty");
-            o.path = (dir / "empty").string();
+            MkdirAll(Join(dir, "empty"));
+            o.path = Join(dir, "empty");
         }
         o.signals = w->signals;
         o.env_token = std::optional<std::string>{};
-        o.cpu_slots_dir = base / "cpus";  // not the machine's (ENGINE-005)
-        o.device_locks_dir = base / "locks";
-        o.kvm_device = setup.kvm.value_or(dir / "no-kvm");
+        o.cpu_slots_dir = Join(base, "cpus");  // not the machine's (ENGINE-005)
+        o.device_locks_dir = Join(base, "locks");
+        o.kvm_device = setup.kvm.value_or(Join(dir, "no-kvm"));
         o.environment = setup.secrets;
         o.backoff = {100ms};
         if (server) o.http.transport = server->Client().Transport;
@@ -316,8 +309,7 @@ protected:
     }
 
     void write(const std::string& rel, const std::string& text) {
-        fs::create_directories((ws / rel).parent_path());
-        std::ofstream(ws / rel, std::ios::binary) << text;
+        WriteFile(Join(ws, rel), text);
     }
 
     // jolt.workspace, with the shared cache and the scheduler for a remote
@@ -338,7 +330,7 @@ protected:
         write("jolt.workspace", w);
     }
 
-    SessionResult run(std::vector<std::string> requests, bool remote, const fs::path& localCache) {
+    SessionResult run(std::vector<std::string> requests, bool remote, const std::string& localCache) {
         printed.clear();
         SessionOptions o;
         o.cwd = ws;
@@ -347,16 +339,16 @@ protected:
         o.remote = remote;
         o.run_jobs = true;
         o.verbosity = verbosity;
-        if (std::getenv("JOLT_TEST_DIFF")) o.verbosity = 2;
+        if (gopp::os::LookupEnv("JOLT_TEST_DIFF").second) o.verbosity = 2;
         o.print = [this](const std::string& s) { printed += s; };
-        o.token = SessionOptions::TokenSource{remote ? std::optional<std::string>(clientToken.value_or(ciToken)) : std::nullopt, base / "no-token-file"};
+        o.token = SessionOptions::TokenSource{remote ? std::optional<std::string>(clientToken.value_or(ciToken)) : std::nullopt, Join(base, "no-token-file")};
         o.shared_timeout = 5000ms;
         o.remote_backoff = std::vector<std::chrono::milliseconds>{50ms, 100ms, 200ms};
         o.remote_timeout = 5000ms;
         o.client_config = clientConfig;
         if (server) o.http.transport = server->Client().Transport;
         if (clientEnv) o.environment = *clientEnv;
-        else if (nixShell) o.environment = jolt::testing::EnvironmentWithPath(jolt::testing::FakeNixPrograms(base / "fake-nix"));
+        else if (nixShell) o.environment = jolt::testing::EnvironmentWithPath(jolt::testing::FakeNixPrograms(Join(base, "fake-nix")));
         // No Nix binary cache is asked: unless a test says otherwise, every
         // store path of the environment is offered by one, so none is local
         // (DIST-005).
@@ -364,10 +356,10 @@ protected:
             return std::set<std::string>(names.begin(), names.end());
         };
         auto res = RunSession(o);
-        if (const char* dd = std::getenv("JOLT_TEST_DIFF")) {
-            fs::path d = fs::path(dd) / ::testing::UnitTest::GetInstance()->current_test_info()->name();
-            fs::create_directories(d);
-            std::ofstream(d / (remote ? "remote.log" : "local.log"), std::ios::app) << printed << workerLogs();
+        if (auto [dd, ok] = gopp::os::LookupEnv("JOLT_TEST_DIFF"); ok) {
+            std::string d = Join(dd.view(), ::testing::UnitTest::GetInstance()->current_test_info()->name());
+            MkdirAll(d);
+            AppendFile(Join(d, remote ? "remote.log" : "local.log"), printed + workerLogs());
         }
         return res;
     }
@@ -379,10 +371,9 @@ protected:
 
     Outcome outcome(const SessionResult& r) {
         Outcome o;
-        fs::path out = ws / ".jolt" / "out";
-        std::error_code ec;
-        for (auto it = fs::recursive_directory_iterator(out, ec); !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
-            if (it->is_regular_file()) o.files[fs::relative(it->path(), out).generic_string()] = readFile(it->path());
+        std::string out = Join(ws, ".jolt", "out");
+        for (const auto& rel : WalkTree(out)) {
+            if (IsRegular(Join(out, rel))) o.files[rel] = readFile(Join(out, rel));
         }
         for (const auto& i : r.instances) {
             for (std::size_t k = 0; k < i.jobs.size() && k < i.fingerprints.size(); ++k) {
@@ -411,15 +402,15 @@ protected:
     // differ are written below that directory.
     SessionResult compare(const std::vector<std::string>& requests, std::size_t nworkers = 1, const Gap& gap = {}) {
         workspace(false);
-        auto local = run(requests, false, base / "local-cache");
+        auto local = run(requests, false, Join(base, "local-cache"));
         EXPECT_EQ(local.exit_code, 0) << errors(local) << printed;
         Outcome l = outcome(local);
         EXPECT_FALSE(l.files.empty());
-        fs::remove_all(ws / ".jolt");
+        RemoveAll(Join(ws, ".jolt"));
 
         for (std::size_t k = workers.size(); k < nworkers; ++k) startWorker("w" + std::to_string(k + 1));
         workspace(true);
-        auto remote = run(requests, true, base / "remote-cache");
+        auto remote = run(requests, true, Join(base, "remote-cache"));
         if (remote.exit_code != 0 && !gap.error.empty() && contains(errors(remote), gap.error)) {
             [&] { GTEST_SKIP() << "expected to fail: " << gap.reason << "\n" << errors(remote); }();
             return remote;
@@ -439,13 +430,13 @@ protected:
             if (std::any_of(volatileSuffixes.begin(), volatileSuffixes.end(), [&](const std::string& x) { return path.ends_with(x); })) continue;
             if (std::find(gap.differing.begin(), gap.differing.end(), path) != gap.differing.end()) known.push_back(path);
             else ADD_FAILURE() << path << " differs after the remote build";
-            if (const char* dd = std::getenv("JOLT_TEST_DIFF")) {
-                fs::path d = fs::path(dd) / ::testing::UnitTest::GetInstance()->current_test_info()->name();
-                fs::create_directories(d);
+            if (auto [dd, ok] = gopp::os::LookupEnv("JOLT_TEST_DIFF"); ok) {
+                std::string d = Join(dd.view(), ::testing::UnitTest::GetInstance()->current_test_info()->name());
+                MkdirAll(d);
                 std::string flat = path;
                 std::replace(flat.begin(), flat.end(), '/', '_');
-                std::ofstream(d / (flat + ".local"), std::ios::binary) << content;
-                std::ofstream(d / (flat + ".remote"), std::ios::binary) << it->second;
+                WriteFile(Join(d, flat + ".local"), content);
+                WriteFile(Join(d, flat + ".remote"), it->second);
             }
         }
         for (const auto& [path, _] : r.files) EXPECT_TRUE(l.files.contains(path)) << path << " is only in the remote build";
@@ -518,7 +509,7 @@ TEST_F(ClusterTest, DIST001_APlainJobAndItsDependentRunOnAWorker) {
     write("gen/in.txt", "a\nb\n");
     write("gen/jolt.build", "task gen {\n  use rule.text.shout { src = \"in.txt\" }\n  use rule.text.count\n}\n");
     compare({"gen"});
-    EXPECT_EQ(readFile(ws / ".jolt/out/linux-amd64-gcc/gen/out/count.txt"), "2\n");
+    EXPECT_EQ(readFile(Join(ws, ".jolt/out/linux-amd64-gcc/gen/out/count.txt")), "2\n");
 }
 
 TEST_F(ClusterTest, DIST001_ACxxLibraryAndExecutableWithHeaders) {
@@ -539,7 +530,7 @@ TEST_F(ClusterTest, DIST001_ACxxLibraryAndExecutableWithHeaders) {
     // The library's headers are staged by name on the worker too
     // (JobExecution.staged_by_name): the same -I paths, the same binary.
     compare({"app"}, 2);
-    EXPECT_EQ(jolt::ident::Output({(ws / ".jolt/out/linux-amd64-gcc/app/bin/app").string()}).value_or(""), "42\n");
+    EXPECT_EQ(jolt::ident::Output({Join(ws, ".jolt/out/linux-amd64-gcc/app/bin/app")}).value_or(""), "42\n");
 }
 
 TEST_F(ClusterTest, IDENT002_AGeneratedHeaderOfADependency) {
@@ -598,7 +589,7 @@ rule proto {
     write("api/proto/common.proto", "message Common {}\n");
     write("api/proto/unused.proto", "message Unused {}\n");
     compare({"api"});
-    EXPECT_EQ(readFile(ws / ".jolt/out/linux-amd64-gcc/api/out/api.txt"), "message Api {}\nmessage Common {}\nmessage X {}\n");
+    EXPECT_EQ(readFile(Join(ws, ".jolt/out/linux-amd64-gcc/api/out/api.txt")), "message Api {}\nmessage Common {}\nmessage X {}\n");
 }
 
 TEST_F(ClusterTest, DSL008_AToolBuiltByATaskRunsInAnotherTasksJobs) {
@@ -629,7 +620,7 @@ int main(int, char** argv) {
     write("api/names/a.txt", "alice\n");
     write("api/names/b.txt", "bob\n");
     compare({"api"});
-    EXPECT_EQ(readFile(ws / ".jolt/out/linux-amd64-gcc/api/out/a.txt"), "hello, alice\n");
+    EXPECT_EQ(readFile(Join(ws, ".jolt/out/linux-amd64-gcc/api/out/a.txt")), "hello, alice\n");
 }
 
 TEST_F(ClusterTest, DSL016_ATaskProvidedToolchainAndItsExportedEnvironment) {
@@ -703,14 +694,14 @@ rule sdk {
 )";
     defaultConfig = "yocto-arm64";
     compare({"app"});
-    EXPECT_EQ(readFile(ws / ".jolt/out/yocto-arm64/app/bin/app"), "FAKE with sdk/bin on PATH\n");
+    EXPECT_EQ(readFile(Join(ws, ".jolt/out/yocto-arm64/app/bin/app")), "FAKE with sdk/bin on PATH\n");
 }
 
 TEST_F(ClusterTest, CMAKE001_RuleCmakeInPerEdgeMode) {
     for (const char* p : {"cmake", "ninja"}) {
         if (!jolt::testing::OnPath(p)) GTEST_SKIP() << p << " isn't on PATH";
     }
-    if (!fs::exists("/bin/sh")) GTEST_SKIP() << "there is no /bin/sh";
+    if (!Exists("/bin/sh")) GTEST_SKIP() << "there is no /bin/sh";
     write("build/rules/.keep", "");
     write("mini/jolt.build", "task mini {\n  use rule.cmake\n  cmake.srcdir = \"src\"\n  cmake.libs   = [\"mini\"]\n}\n");
     write("mini/src/CMakeLists.txt", R"(cmake_minimum_required(VERSION 3.20)
@@ -726,7 +717,7 @@ install(EXPORT miniTargets FILE miniConfig.cmake DESTINATION lib/cmake/mini)
     // A depfile edge's candidate summary hashes keys that name the
     // configure job by the client's job id (JobDescription.producers).
     compare({"mini"});
-    EXPECT_TRUE(fs::exists(ws / ".jolt/out/linux-amd64-gcc/mini/archive/install/lib/libmini.a"));
+    EXPECT_TRUE(Exists(Join(ws, ".jolt/out/linux-amd64-gcc/mini/archive/install/lib/libmini.a")));
 }
 
 TEST_F(ClusterTest, CXX007_RuleGoogletestRun) {
@@ -762,7 +753,7 @@ int main(int argc, char** argv) {
     // The report has times in it, which differ from run to run.
     volatileSuffixes = {".xml"};
     compare({"unittests"});
-    EXPECT_TRUE(contains(readFile(ws / ".jolt/out/linux-amd64-gcc/unittests/report/lib.tests.xml"), "tests=\"1\" failures=\"0\""));
+    EXPECT_TRUE(contains(readFile(Join(ws, ".jolt/out/linux-amd64-gcc/unittests/report/lib.tests.xml")), "tests=\"1\" failures=\"0\""));
 }
 
 TEST_F(ClusterTest, DOWNLOAD001_ADownloadRunsOnAWorker) {
@@ -777,18 +768,17 @@ TEST_F(ClusterTest, DSL015_AHostProgramsDirsAreReadableOnTheWorker) {
     // (DSL-015), on the PATH of both the client and the worker. The job
     // reads the data directory beside the program's path (a dirname
     // without ${...}, which the recipe language would read).
-    fs::path tool = base / "tool";
-    fs::create_directories(tool / "bin");
-    fs::create_directories(tool / "share" / "greet");
-    std::ofstream(tool / "bin" / "greet") << "#!/bin/sh\n";
-    ::chmod((tool / "bin" / "greet").c_str(), 0755);
-    std::ofstream(tool / "share" / "greet" / "msg") << "from the data directory\n";
-    const char* path = std::getenv("PATH");
-    std::string saved = path ? path : "";
-    ::setenv("PATH", ((tool / "bin").string() + ":" + saved).c_str(), 1);
+    std::string tool = Join(base, "tool");
+    MkdirAll(Join(tool, "bin"));
+    MkdirAll(Join(tool, "share", "greet"));
+    WriteFile(Join(tool, "bin", "greet"), "#!/bin/sh\n");
+    Chmod(Join(tool, "bin", "greet"), 0755);
+    WriteFile(Join(tool, "share", "greet", "msg"), "from the data directory\n");
+    std::string saved(gopp::os::Getenv("PATH").view());
+    gopp::os::Setenv("PATH", Join(tool, "bin") + ":" + saved);
     struct Restore {
         std::string p;
-        ~Restore() { ::setenv("PATH", p.c_str(), 1); }
+        ~Restore() { gopp::os::Setenv("PATH", p); }
     } restore{saved};
     write("build/rules/greet.rules", R"(host sh
 host greet {
@@ -810,7 +800,7 @@ rule greet {
     // (JobExecution.host_programs), and resolved beside the program the
     // worker finds on its PATH.
     compare({"hello"});
-    EXPECT_EQ(readFile(ws / ".jolt/out/linux-amd64-gcc/hello/out/msg.txt"), "from the data directory\n");
+    EXPECT_EQ(readFile(Join(ws, ".jolt/out/linux-amd64-gcc/hello/out/msg.txt")), "from the data directory\n");
 }
 
 TEST_F(ClusterTest, PKGCONFIG002_ACompileAndLinkWithAPkgConfigSyslib) {
@@ -821,30 +811,30 @@ TEST_F(ClusterTest, PKGCONFIG002_ACompileAndLinkWithAPkgConfigSyslib) {
     // (JobExecution.syslibs with pkgconfig).
     auto ar = jolt::testing::OnPath("ar");
     if (!ar) GTEST_SKIP() << "ar isn't on PATH";
-    fs::path machine = base / "machine";
-    fs::create_directories(machine / "include" / "greet");
-    fs::create_directories(machine / "lib" / "pkgconfig");
-    std::ofstream(machine / "include" / "greet" / "greet.h") << "#pragma once\nint greet_answer(void);\n";
-    std::ofstream(machine / "greet.c") << "int greet_answer(void) { return 42; }\n";
-    ASSERT_TRUE(jolt::ident::Output({gcc.string(), "-c", "-o", (machine / "greet.o").string(), (machine / "greet.c").string()}));
-    ASSERT_TRUE(jolt::ident::Output({*ar, "rcs", (machine / "lib" / "libgreet.a").string(), (machine / "greet.o").string()}));
-    std::ofstream(machine / "lib" / "pkgconfig" / "greet.pc")
-        << "prefix=" << machine.string() << "\nlibdir=${prefix}/lib\nincludedir=${prefix}/include\n\nName: greet\nDescription: greet for tests\n"
-        << "Version: 1.2.3\nLibs: -L${libdir} -lgreet\nCflags: -I${includedir}/greet\n";
-    const char* old = std::getenv("PKG_CONFIG_PATH");
+    std::string machine = Join(base, "machine");
+    MkdirAll(Join(machine, "include", "greet"));
+    MkdirAll(Join(machine, "lib", "pkgconfig"));
+    WriteFile(Join(machine, "include", "greet", "greet.h"), "#pragma once\nint greet_answer(void);\n");
+    WriteFile(Join(machine, "greet.c"), "int greet_answer(void) { return 42; }\n");
+    ASSERT_TRUE(jolt::ident::Output({gcc, "-c", "-o", Join(machine, "greet.o"), Join(machine, "greet.c")}));
+    ASSERT_TRUE(jolt::ident::Output({*ar, "rcs", Join(machine, "lib", "libgreet.a"), Join(machine, "greet.o")}));
+    WriteFile(Join(machine, "lib", "pkgconfig", "greet.pc"),
+              "prefix=" + machine + "\nlibdir=${prefix}/lib\nincludedir=${prefix}/include\n\nName: greet\nDescription: greet for tests\n" +
+                  "Version: 1.2.3\nLibs: -L${libdir} -lgreet\nCflags: -I${includedir}/greet\n");
+    auto [old, oldSet] = gopp::os::LookupEnv("PKG_CONFIG_PATH");
     struct Restore {
         std::optional<std::string> v;
         ~Restore() {
-            if (v) ::setenv("PKG_CONFIG_PATH", v->c_str(), 1);
-            else ::unsetenv("PKG_CONFIG_PATH");
+            if (v) gopp::os::Setenv("PKG_CONFIG_PATH", *v);
+            else gopp::os::Unsetenv("PKG_CONFIG_PATH");
         }
-    } restore{old ? std::optional<std::string>(old) : std::nullopt};
-    ::setenv("PKG_CONFIG_PATH", (machine / "lib" / "pkgconfig").string().c_str(), 1);
+    } restore{oldSet ? std::optional<std::string>(old.view()) : std::nullopt};
+    gopp::os::Setenv("PKG_CONFIG_PATH", Join(machine, "lib", "pkgconfig"));
     write("build/rules/system.rules", "syslib greet {\n  pkgconfig = \"greet\"\n}\n");
     write("app/jolt.build", "task app {\n  use rule.cxx.executable\n  requires    = [syslib.greet]\n  cxx.sources = [\"main.cpp\"]\n}\n");
     write("app/main.cpp", "#include <cstdio>\nextern \"C\" {\n#include <greet.h>\n}\nint main() { std::printf(\"%d\\n\", greet_answer()); }\n");
     compare({"app"});
-    EXPECT_EQ(jolt::ident::Output({(ws / ".jolt/out/linux-amd64-gcc/app/bin/app").string()}).value_or(""), "42\n");
+    EXPECT_EQ(jolt::ident::Output({Join(ws, ".jolt/out/linux-amd64-gcc/app/bin/app")}).value_or(""), "42\n");
 }
 
 // ---- DIST-005: the build's Nix environment
@@ -865,11 +855,10 @@ namespace {
 // The store path, by name, that sh resolves to, if the test program runs
 // in a Nix shell with Nix.
 std::optional<std::string> nixShellSh() {
-    std::error_code ec;
-    if (!fs::is_directory("/nix/store", ec) || !jolt::testing::OnPath("nix-store")) return std::nullopt;
+    if (!IsDir("/nix/store") || !jolt::testing::OnPath("nix-store")) return std::nullopt;
     auto sh = jolt::testing::OnPath("sh");
     if (!sh) return std::nullopt;
-    std::string real = fs::canonical(*sh, ec).string();
+    std::string real = Canonical(*sh);
     if (!real.starts_with("/nix/store/")) return std::nullopt;
     return real.substr(11, real.find('/', 11) - 11);
 }
@@ -886,9 +875,9 @@ TEST_F(ClusterTest, DIST005_S01_AJobThatUsesHostProgramsRunsOnAWorkerWithoutAFin
     REQUIRE_NIX_SHELL();
     for (const char* p : {"cmake", "ninja"}) {
         auto exe = jolt::testing::OnPath(p);
-        if (!exe || !fs::canonical(*exe).string().starts_with("/nix/store/")) GTEST_SKIP() << p << " isn't on PATH from the Nix store";
+        if (!exe || !Canonical(*exe).starts_with("/nix/store/")) GTEST_SKIP() << p << " isn't on PATH from the Nix store";
     }
-    if (!fs::exists("/bin/sh")) GTEST_SKIP() << "there is no /bin/sh";
+    if (!Exists("/bin/sh")) GTEST_SKIP() << "there is no /bin/sh";
     startWorker("w1", WorkerSetup{.has_nix = true, .nix_store = std::make_shared<jolt::testing::FakeNixStore>()});
     write("build/rules/.keep", "");
     write("proj/jolt.build", "task proj {\n  use rule.cmake\n  cmake.srcdir = \"src\"\n  cmake.libs   = [\"mini\"]\n}\n");
@@ -902,7 +891,7 @@ install(TARGETS mini ARCHIVE DESTINATION lib)
     // worker resolves through the exported PATH; the same fingerprints as
     // the local build, and no mismatch.
     compare({"proj"});
-    EXPECT_TRUE(fs::exists(ws / ".jolt/out/linux-amd64-gcc/proj/archive/install/lib/libmini.a"));
+    EXPECT_TRUE(Exists(Join(ws, ".jolt/out/linux-amd64-gcc/proj/archive/install/lib/libmini.a")));
     EXPECT_TRUE(contains(worker("w1").log->str(), "prepared the Nix environment")) << workerLogs();
 }
 
@@ -923,7 +912,7 @@ TEST_F(ClusterTest, DIST005_S02_AnEnvironmentIsPreparedOncePerWorkerNotOncePerJo
     }
     write("big/jolt.build", recipe);
     workspace(true);
-    auto r = run(requests, true, base / "remote-cache");
+    auto r = run(requests, true, Join(base, "remote-cache"));
     ASSERT_EQ(r.exit_code, 0) << errors(r) << workerLogs();
     int total = 0;
     for (std::size_t k = 0; k < stores.size(); ++k) {
@@ -941,7 +930,7 @@ TEST_F(ClusterTest, DIST005_S04_AJobWhoseEnvironmentNoWorkerCanPrepareFailsAfter
     write("gen/in.txt", "a\n");
     write("gen/jolt.build", "task gen {\n  use rule.text.shout { src = \"in.txt\" }\n}\n");
     workspace(true);
-    auto r = run({"gen"}, true, base / "remote-cache");
+    auto r = run({"gen"}, true, Join(base, "remote-cache"));
     EXPECT_EQ(r.exit_code, 1);
     std::string err = errors(r);
     // The scheduler of these tests waits 5 s rather than 60 s.
@@ -966,9 +955,9 @@ TEST_F(ClusterTest, DIST005_S05_AWorkerThatCantRealiseAStorePathDoesntTakeTheJob
     write("gen/in.txt", "a\nb\n");
     write("gen/jolt.build", "task gen {\n  use rule.text.shout { src = \"in.txt\" }\n  use rule.text.count\n}\n");
     workspace(true);
-    auto r = run({"gen"}, true, base / "remote-cache");
+    auto r = run({"gen"}, true, Join(base, "remote-cache"));
     ASSERT_EQ(r.exit_code, 0) << errors(r) << workerLogs();
-    EXPECT_EQ(readFile(ws / ".jolt/out/linux-amd64-gcc/gen/out/count.txt"), "2\n");
+    EXPECT_EQ(readFile(Join(ws, ".jolt/out/linux-amd64-gcc/gen/out/count.txt")), "2\n");
     // w1 was tried once, and got no other job that needs the environment.
     EXPECT_EQ(count(worker("w1").log->str(), "can't prepare the Nix environment"), 1u) << workerLogs();
     EXPECT_TRUE(contains(worker("w1").log->str(), "/nix/store/" + *shStorePath)) << workerLogs();
@@ -984,7 +973,7 @@ TEST_F(ClusterTest, DIST005_S06_AStorePathNoWorkerCanRealiseFailsTheJobNamingIt)
     write("gen/in.txt", "a\n");
     write("gen/jolt.build", "task gen {\n  use rule.text.shout { src = \"in.txt\" }\n}\n");
     workspace(true);
-    auto r = run({"gen"}, true, base / "remote-cache");
+    auto r = run({"gen"}, true, Join(base, "remote-cache"));
     EXPECT_EQ(r.exit_code, 1);
     std::string err = errors(r);
     EXPECT_TRUE(contains(err, "linux/amd64")) << err;
@@ -1001,7 +990,7 @@ TEST_F(ClusterTest, DIST005_S07_TheEnvironmentIsntExportedToAnotherPlatform) {
     write("gen/in.txt", "a\n");
     write("gen/jolt.build", "task gen {\n  use rule.text.shout { src = \"in.txt\" }\n}\n");
     workspace(true);
-    auto r = run({"gen@linux-arm64-gcc"}, true, base / "remote-cache");
+    auto r = run({"gen@linux-arm64-gcc"}, true, Join(base, "remote-cache"));
     EXPECT_EQ(r.exit_code, 1);
     std::string err = errors(r);
     EXPECT_TRUE(contains(err, "the Nix environment can't be exported to linux/arm64")) << err;
@@ -1021,13 +1010,12 @@ TEST_F(ClusterTest, DIST005_S09_ALaterBuildReusesTheStorePathsAWorkerKept) {
     write("gen/in.txt", "a\n");
     write("gen/jolt.build", "task gen {\n  use rule.text.shout { src = \"in.txt\" }\n}\n");
     workspace(true);
-    auto first = run({"gen"}, true, base / "remote-cache");
+    auto first = run({"gen"}, true, Join(base, "remote-cache"));
     ASSERT_EQ(first.exit_code, 0) << errors(first) << workerLogs();
     EXPECT_EQ(count(worker("w1").log->str(), "prepared the Nix environment"), 1u) << workerLogs();
     std::size_t roots = 0;
-    std::error_code ec;
-    for (auto it = fs::directory_iterator(base / "w1" / "cache" / "worker" / "nix-roots", ec); !ec && it != fs::directory_iterator(); it.increment(ec)) {
-        if (fs::read_symlink(it->path(), ec).string() == "/nix/store/" + *shStorePath) ++roots;
+    for (const auto& name : ReadDirNames(Join(base, "w1", "cache", "worker", "nix-roots"))) {
+        if (Readlink(Join(base, "w1", "cache", "worker", "nix-roots", name)) == "/nix/store/" + *shStorePath) ++roots;
     }
     EXPECT_EQ(roots, 1u) << "sh's store path is rooted";
     // The worker restarts, and a later build after an edit needs nothing
@@ -1035,9 +1023,9 @@ TEST_F(ClusterTest, DIST005_S09_ALaterBuildReusesTheStorePathsAWorkerKept) {
     stopWorker("w1");
     startWorker("w1");
     write("gen/in.txt", "a\nb\n");
-    auto later = run({"gen"}, true, base / "remote-cache");
+    auto later = run({"gen"}, true, Join(base, "remote-cache"));
     ASSERT_EQ(later.exit_code, 0) << errors(later) << workerLogs();
-    EXPECT_EQ(readFile(ws / ".jolt/out/linux-amd64-gcc/gen/out/out.txt"), "a!\nb!\n");
+    EXPECT_EQ(readFile(Join(ws, ".jolt/out/linux-amd64-gcc/gen/out/out.txt")), "a!\nb!\n");
     EXPECT_FALSE(contains(worker("w1").log->str(), "prepared the Nix environment")) << workerLogs();
 }
 
@@ -1053,7 +1041,7 @@ TEST_F(ClusterTest, DIST005_S11_AWorkerWithoutNixGetsOnlyJobsThatDontNeedTheEnvi
     write("gen/jolt.build", "task gen {\n  use rule.text.shout { src = \"in.txt\" }\n}\n");
     write("docs/jolt.build", "task docs {\n  use rule.http.get\n  http.url    = \"" + url + "\"\n  http.sha256 = \"" + sha + "\"\n  http.strip  = 1\n}\n");
     workspace(true);
-    auto r = run({"gen", "docs"}, true, base / "remote-cache");
+    auto r = run({"gen", "docs"}, true, Join(base, "remote-cache"));
     ASSERT_EQ(r.exit_code, 0) << errors(r) << workerLogs();
     EXPECT_FALSE(contains(worker("w3").log->str(), "can't prepare the Nix environment")) << "w3 was assigned a job that needs it\n" << workerLogs();
     EXPECT_TRUE(contains(worker("w1").log->str(), "prepared the Nix environment")) << workerLogs();
@@ -1061,7 +1049,7 @@ TEST_F(ClusterTest, DIST005_S11_AWorkerWithoutNixGetsOnlyJobsThatDontNeedTheEnvi
 
 TEST_F(ClusterTest, DIST005_S12_ANixToolchainsIdentityComesFromTheExportedEnvironment) {
     REQUIRE_NIX_SHELL();
-    if (!fs::canonical(gcc).string().starts_with("/nix/store/")) GTEST_SKIP() << "gcc isn't a Nix toolchain here";
+    if (!Canonical(gcc).starts_with("/nix/store/")) GTEST_SKIP() << "gcc isn't a Nix toolchain here";
     // The only worker has Nix and offers no toolchain at all: the scheduler
     // could choose no identity for gcc.
     startWorker("w1", WorkerSetup{.has_nix = true, .nix_store = std::make_shared<jolt::testing::FakeNixStore>(), .toolchain = false});
@@ -1080,7 +1068,7 @@ TEST_F(ClusterTest, DIST005_S13_ANixShellWithoutAWorkingNixStoreFailsTheBuildBef
     nixShell = true;
     auto env = jolt::ident::ProcessEnvironment();
     std::erase_if(env, [](const auto& kv) { return kv.first == "PATH"; });
-    env.emplace_back("PATH", jolt::testing::FakeNixPrograms(base / "no-nix-store"));
+    env.emplace_back("PATH", jolt::testing::FakeNixPrograms(Join(base, "no-nix-store")));
     clientEnv = env;
     startWorker("w1", WorkerSetup{.has_nix = true, .nix_store = nullptr});
     write("build/rules/test.rules", plainRules);
@@ -1088,14 +1076,14 @@ TEST_F(ClusterTest, DIST005_S13_ANixShellWithoutAWorkingNixStoreFailsTheBuildBef
     write("gen/jolt.build", "task gen {\n  use rule.text.shout { src = \"in.txt\" }\n  use rule.text.count\n}\n");
     for (bool remote : {false, true}) {
         workspace(remote);
-        auto r = run({"gen"}, remote, base / (remote ? "remote-cache" : "local-cache"));
+        auto r = run({"gen"}, remote, Join(base, remote ? "remote-cache" : "local-cache"));
         EXPECT_EQ(r.exit_code, 2) << (remote ? "remote: " : "local: ") << errors(r) << printed;
         EXPECT_TRUE(contains(errors(r), "nix-store")) << errors(r);
         EXPECT_TRUE(contains(errors(r), "wasn't found")) << errors(r);
         // No job is looked up or run, and nothing reaches the cluster: never
         // a build without its Nix environment.
         EXPECT_FALSE(contains(printed, "succeeded")) << printed;
-        EXPECT_FALSE(fs::exists(ws / ".jolt/out/linux-amd64-gcc/gen")) << printed;
+        EXPECT_FALSE(Exists(Join(ws, ".jolt/out/linux-amd64-gcc/gen"))) << printed;
     }
     EXPECT_FALSE(contains(schedulerLog.str(), "opened")) << schedulerLog.str();
     EXPECT_FALSE(contains(worker("w1").log->str(), "Nix environment")) << workerLogs();
@@ -1103,24 +1091,24 @@ TEST_F(ClusterTest, DIST005_S13_ANixShellWithoutAWorkingNixStoreFailsTheBuildBef
 
 TEST_F(ClusterTest, DIST005_S14_AJobsDescriptionSaysItsToolchainIsTheEnvironmentsNixToolchain) {
     REQUIRE_NIX_SHELL();
-    if (!fs::canonical(gcc).string().starts_with("/nix/store/")) GTEST_SKIP() << "gcc isn't a Nix toolchain here";
+    if (!Canonical(gcc).starts_with("/nix/store/")) GTEST_SKIP() << "gcc isn't a Nix toolchain here";
     // Worker w1 has Nix and offers a gcc, but not of the Nix toolchain's
     // identity: the same driver through links outside the store, which it
     // identifies by content (IDENT-001).
-    fs::path links = base / "links";
-    fs::create_directories(links);
-    fs::create_symlink(fs::canonical(gcc), links / "gcc");
-    fs::create_symlink(fs::canonical(gcc.parent_path() / "g++"), links / "g++");
-    auto offered = jolt::dist::IdentifyToolchain(jolt::dist::ConfiguredToolchain{"gcc", links / "gcc"}, base / "id-cache");
+    std::string links = Join(base, "links");
+    MkdirAll(links);
+    Symlink(Canonical(gcc), Join(links, "gcc"));
+    Symlink(Canonical(Join(Dir(gcc), "g++")), Join(links, "g++"));
+    auto offered = jolt::dist::IdentifyToolchain(jolt::dist::ConfiguredToolchain{"gcc", Join(links, "gcc")}, Join(base, "id-cache"));
     ASSERT_TRUE(std::holds_alternative<jolt::dist::WorkerToolchain>(offered)) << std::get<std::string>(offered);
-    auto spec = jolt::ident::DiscoverGnuToolchain("gcc", gcc.parent_path() / "g++");
+    auto spec = jolt::ident::DiscoverGnuToolchain("gcc", Join(Dir(gcc), "g++"));
     ASSERT_TRUE(std::holds_alternative<jolt::ident::ToolchainSpec>(spec));
     auto nix = jolt::ident::DiscoverNixToolchain(std::get<jolt::ident::ToolchainSpec>(spec));
     ASSERT_TRUE(std::holds_alternative<jolt::ident::NixToolchain>(nix));
     ASSERT_NE(std::get<jolt::dist::WorkerToolchain>(offered).identity,
               jolt::ident::NixToolchainIdentity(std::get<jolt::ident::ToolchainSpec>(spec), std::get<jolt::ident::NixToolchain>(nix)))
         << "w1 must offer no gcc of the Nix toolchain's identity";
-    startWorker("w1", WorkerSetup{.has_nix = true, .nix_store = std::make_shared<jolt::testing::FakeNixStore>(), .driver = links / "gcc"});
+    startWorker("w1", WorkerSetup{.has_nix = true, .nix_store = std::make_shared<jolt::testing::FakeNixStore>(), .driver = Join(links, "gcc")});
     write("build/rules/.keep", "");
     write("lib/jolt.build", "task lib {\n  use rule.cxx.library\n  cxx.sources = [\"a.cpp\"]\n  cxx.headers = [\"a.h\"]\n}\n");
     write("lib/a.h", "#pragma once\nint a();\n");
@@ -1130,7 +1118,7 @@ TEST_F(ClusterTest, DIST005_S14_AJobsDescriptionSaysItsToolchainIsTheEnvironment
     // described with nix_toolchain set, and w1 realises the toolchain from
     // the environment, with the client's fingerprints.
     compare({"lib"});
-    EXPECT_TRUE(contains(schedulerLog.str(), "toolchains gcc " + std::get<jolt::dist::WorkerToolchain>(offered).version + " (" + (links / "gcc").string() + ")")) << schedulerLog.str();
+    EXPECT_TRUE(contains(schedulerLog.str(), "toolchains gcc " + std::get<jolt::dist::WorkerToolchain>(offered).version + " (" + Join(links, "gcc") + ")")) << schedulerLog.str();
     EXPECT_TRUE(contains(worker("w1").log->str(), "prepared the Nix environment")) << workerLogs();
     EXPECT_FALSE(contains(worker("w1").log->str(), "has no toolchain of identity")) << workerLogs();
 }
@@ -1166,8 +1154,7 @@ std::vector<std::string> bySize(const std::vector<std::string>& names, bool with
         if (withDrv) {
             auto d = jolt::ident::Output({"nix-store", "--query", "--deriver", "/nix/store/" + n});
             std::string drv = d ? d->substr(0, d->find('\n')) : "";
-            std::error_code ec;
-            if (!drv.ends_with(".drv") || !fs::is_regular_file(drv, ec)) continue;
+            if (!drv.ends_with(".drv") || !IsRegular(drv)) continue;
             if (drvs) (*drvs)[n] = drv.substr(11);
             out.push_back(n);
             break;  // the smallest is enough
@@ -1195,7 +1182,7 @@ TEST_F(ClusterTest, DIST005_S18_ACiBuildUploadsTheShellsLocalStorePathsForTheWor
     write("gen/jolt.build", "task gen {\n  use rule.text.shout { src = \"in.txt\" }\n}\n");
     workspace(true);
     verbosity = 1;
-    auto r = run({"gen"}, true, base / "remote-cache");  // with the ci token
+    auto r = run({"gen"}, true, Join(base, "remote-cache"));  // with the ci token
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed << workerLogs();
     ASSERT_FALSE(local->empty());
     // Uploaded before the build was submitted...
@@ -1230,13 +1217,13 @@ TEST_F(ClusterTest, DIST005_S19_AChangedShellUploadsOnlyWhatChanged) {
     write("gen/jolt.build", "task gen {\n  use rule.text.shout { src = \"in.txt\" }\n}\n");
     workspace(true);
     verbosity = 1;
-    auto first = run({"gen"}, true, base / "remote-cache");
+    auto first = run({"gen"}, true, Join(base, "remote-cache"));
     ASSERT_EQ(first.exit_code, 0) << errors(first) << printed << workerLogs();
     EXPECT_TRUE(contains(printed, "uploaded 1 local Nix store paths")) << printed;
     // The shell changes: one more store path is local. Only it is uploaded.
     *count = 2;
     write("gen/in.txt", "b\n");
-    auto second = run({"gen"}, true, base / "remote-cache");
+    auto second = run({"gen"}, true, Join(base, "remote-cache"));
     ASSERT_EQ(second.exit_code, 0) << errors(second) << printed << workerLogs();
     EXPECT_TRUE(contains(printed, "uploaded 1 local Nix store paths")) << printed;
     auto held = cache->Store().GetNixPaths(*locals);
@@ -1244,7 +1231,7 @@ TEST_F(ClusterTest, DIST005_S19_AChangedShellUploadsOnlyWhatChanged) {
     EXPECT_EQ(std::get<std::vector<jolt::cache::NixPathRecord>>(held).size(), 2u);
     // Unchanged again: nothing is uploaded.
     write("gen/in.txt", "c\n");
-    auto third = run({"gen"}, true, base / "remote-cache");
+    auto third = run({"gen"}, true, Join(base, "remote-cache"));
     ASSERT_EQ(third.exit_code, 0) << errors(third) << printed << workerLogs();
     EXPECT_FALSE(contains(printed, "uploaded")) << printed;
 }
@@ -1276,7 +1263,7 @@ TEST_F(ClusterTest, DIST005_S20_ADevelopersBuildHasTheWorkerBuildALocalStorePath
     write("gen/in.txt", "a\n");
     write("gen/jolt.build", "task gen {\n  use rule.text.shout { src = \"in.txt\" }\n}\n");
     workspace(true);
-    auto r = run({"gen"}, true, base / "remote-cache");
+    auto r = run({"gen"}, true, Join(base, "remote-cache"));
     if (local->empty()) GTEST_SKIP() << "no store path of the shell has its derivation in this machine's store";
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed << workerLogs();
     const std::string drv = drvs->at(*local);
@@ -1288,10 +1275,7 @@ TEST_F(ClusterTest, DIST005_S20_ADevelopersBuildHasTheWorkerBuildALocalStorePath
     // needs, and built it with nix-store --realise.
     EXPECT_EQ(store->built, std::vector<std::string>{drv}) << workerLogs();
     EXPECT_TRUE(store->derivations.contains(drv));
-    std::ifstream in("/nix/store/" + drv, std::ios::binary);
-    std::stringstream ss;
-    ss << in.rdbuf();
-    EXPECT_EQ(store->derivations[drv], ss.str());
+    EXPECT_EQ(store->derivations[drv], ReadFile("/nix/store/" + drv));
     EXPECT_TRUE(contains(worker("w1").log->str(), "built 1 from their derivations")) << workerLogs();
 }
 
@@ -1328,7 +1312,7 @@ TEST_F(ClusterTest, DIST005_S24_ADeveloperBuildSendsAnInputSourceThatNoCacheHas)
     write("gen/jolt.build", "task gen {\n  use rule.text.shout { src = \"in.txt\" }\n}\n");
     workspace(true);
     verbosity = 1;
-    auto r = run({"gen"}, true, base / "remote-cache");
+    auto r = run({"gen"}, true, Join(base, "remote-cache"));
     if (local->empty() || src->empty()) GTEST_SKIP() << "no store path of the shell has its derivation, with input sources, in this machine's store";
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed << workerLogs();
     // The client pushed its NAR to the object store and sent its record
@@ -1356,7 +1340,7 @@ TEST_F(ClusterTest, DIST005_ADeploymentWithoutNixKeepsTodaysBehaviour) {
     write("gen/in.txt", "a\nb\n");
     write("gen/jolt.build", "task gen {\n  use rule.text.shout { src = \"in.txt\" }\n  use rule.text.count\n}\n");
     compare({"gen"});
-    EXPECT_EQ(readFile(ws / ".jolt/out/linux-amd64-gcc/gen/out/count.txt"), "2\n");
+    EXPECT_EQ(readFile(Join(ws, ".jolt/out/linux-amd64-gcc/gen/out/count.txt")), "2\n");
     EXPECT_FALSE(contains(worker("w1").log->str(), "Nix environment")) << workerLogs();
 }
 
@@ -1389,9 +1373,8 @@ std::vector<std::string> fingerprintsOf(const SessionResult& r, const std::strin
 }
 
 // Whether the local cache in dir holds the artifact of a fingerprint.
-bool cached(const fs::path& dir, const std::string& fp) {
-    std::error_code ec;
-    return fp.size() > 2 && fs::is_directory(dir / "artifacts" / fp.substr(0, 2) / fp, ec);
+bool cached(const std::string& dir, const std::string& fp) {
+    return fp.size() > 2 && IsDir(Join(dir, "artifacts", fp.substr(0, 2), fp));
 }
 
 // The jobs that executed (their lookups missed), by name.
@@ -1411,9 +1394,9 @@ TEST_F(ClusterTest, DIST006_S01_ALocalTasksJobsRunOnTheClientInARemoteBuild) {
     write("app/jolt.build", pushRecipe("  local    = true\n"));
     startWorker("w1");
     workspace(true);
-    auto r = run({"app.push"}, true, base / "remote-cache");
+    auto r = run({"app.push"}, true, Join(base, "remote-cache"));
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed << workerLogs();
-    EXPECT_EQ(readFile(ws / ".jolt/out/linux-amd64-gcc/app.push/out/pushed.txt"), "a!\n");
+    EXPECT_EQ(readFile(Join(ws, ".jolt/out/linux-amd64-gcc/app.push/out/pushed.txt")), "a!\n");
     auto image = fingerprintsOf(r, "app.image@linux-amd64-gcc");
     auto push = fingerprintsOf(r, "app.push@linux-amd64-gcc");
     ASSERT_EQ(image.size(), 1u);
@@ -1421,9 +1404,9 @@ TEST_F(ClusterTest, DIST006_S01_ALocalTasksJobsRunOnTheClientInARemoteBuild) {
     EXPECT_EQ(executed(r).size(), 2u) << printed;
     // app.image's job ran on the worker, which keeps the artifact it
     // produced; app.push's job ran on the client and was never submitted.
-    EXPECT_TRUE(cached(base / "w1" / "cache", image[0])) << workerLogs();
-    EXPECT_FALSE(cached(base / "w1" / "cache", push[0])) << workerLogs();
-    EXPECT_TRUE(cached(base / "remote-cache", push[0]));
+    EXPECT_TRUE(cached(Join(base, "w1", "cache"), image[0])) << workerLogs();
+    EXPECT_FALSE(cached(Join(base, "w1", "cache"), push[0])) << workerLogs();
+    EXPECT_TRUE(cached(Join(base, "remote-cache"), push[0]));
 }
 
 TEST_F(ClusterTest, DIST006_S02_LocalDoesntChangeFingerprints) {
@@ -1434,33 +1417,33 @@ TEST_F(ClusterTest, DIST006_S02_LocalDoesntChangeFingerprints) {
     // Without --remote, local changes nothing: the same jobs and
     // fingerprints.
     write("app/jolt.build", pushRecipe("  local    = true\n"));
-    auto plain = run({"app.push"}, false, base / "plain-cache");
+    auto plain = run({"app.push"}, false, Join(base, "plain-cache"));
     ASSERT_EQ(plain.exit_code, 0) << errors(plain) << printed;
-    fs::remove_all(ws / ".jolt");
+    RemoveAll(Join(ws, ".jolt"));
     write("app/jolt.build", pushRecipe(""));
-    auto plainNotLocal = run({"app.push"}, false, base / "plain-cache-2");
+    auto plainNotLocal = run({"app.push"}, false, Join(base, "plain-cache-2"));
     ASSERT_EQ(plainNotLocal.exit_code, 0) << errors(plainNotLocal) << printed;
     EXPECT_EQ(executed(plain), executed(plainNotLocal));
     EXPECT_EQ(fingerprintsOf(plain, "app.push@linux-amd64-gcc"), fingerprintsOf(plainNotLocal, "app.push@linux-amd64-gcc"));
     EXPECT_EQ(fingerprintsOf(plain, "app.image@linux-amd64-gcc"), fingerprintsOf(plainNotLocal, "app.image@linux-amd64-gcc"));
-    fs::remove_all(ws / ".jolt");
+    RemoveAll(Join(ws, ".jolt"));
 
     // jolt build --remote app.push with local = true leaves both artifacts
     // in the shared cache.
     write("app/jolt.build", pushRecipe("  local    = true\n"));
-    auto first = run({"app.push"}, true, base / "remote-cache");
+    auto first = run({"app.push"}, true, Join(base, "remote-cache"));
     ASSERT_EQ(first.exit_code, 0) << errors(first) << printed << workerLogs();
     EXPECT_EQ(executed(first).size(), 2u) << printed;
     EXPECT_EQ(fingerprintsOf(first, "app.push@linux-amd64-gcc"), fingerprintsOf(plain, "app.push@linux-amd64-gcc"));
-    fs::remove_all(ws / ".jolt");
+    RemoveAll(Join(ws, ".jolt"));
 
     // With local removed, every job of app.image, and of app.push, is found
     // in the shared cache: none executes.
     write("app/jolt.build", pushRecipe(""));
-    auto image = run({"app.image"}, true, base / "remote-cache-2");
+    auto image = run({"app.image"}, true, Join(base, "remote-cache-2"));
     ASSERT_EQ(image.exit_code, 0) << errors(image) << printed << workerLogs();
     EXPECT_TRUE(executed(image).empty()) << printed;
-    auto push = run({"app.push"}, true, base / "remote-cache-3");
+    auto push = run({"app.push"}, true, Join(base, "remote-cache-3"));
     ASSERT_EQ(push.exit_code, 0) << errors(push) << printed << workerLogs();
     EXPECT_TRUE(executed(push).empty()) << printed;
     EXPECT_EQ(fingerprintsOf(push, "app.push@linux-amd64-gcc"), fingerprintsOf(first, "app.push@linux-amd64-gcc"));
@@ -1473,7 +1456,7 @@ TEST_F(ClusterTest, DIST006_S03_ALocalValueThatIsntABoolIsAnEvaluationError) {
     for (bool remote : {false, true}) {
         if (remote) startWorker("w1");
         workspace(remote);
-        auto r = run({"app.push"}, remote, base / "cache");
+        auto r = run({"app.push"}, remote, Join(base, "cache"));
         EXPECT_EQ(r.exit_code, 1) << printed;
         std::string err = errors(r);
         EXPECT_TRUE(contains(err, "app/jolt.build:6:")) << err;
@@ -1497,17 +1480,17 @@ TEST_F(ClusterTest, DIST006_S04_AClusterJobThatReadsALocalJobsArtifactWaitsForIt
     write("app/jolt.build", reportRecipe());
     startWorker("w1");
     workspace(true);
-    auto r = run({"report"}, true, base / "remote-cache");
+    auto r = run({"report"}, true, Join(base, "remote-cache"));
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed << workerLogs();
-    EXPECT_EQ(readFile(ws / ".jolt/out/linux-amd64-gcc/report/out/pushed.txt"), "a!\n");
+    EXPECT_EQ(readFile(Join(ws, ".jolt/out/linux-amd64-gcc/report/out/pushed.txt")), "a!\n");
     auto push = fingerprintsOf(r, "app.push@linux-amd64-gcc");
     auto report = fingerprintsOf(r, "report@linux-amd64-gcc");
     ASSERT_EQ(push.size(), 1u);
     ASSERT_EQ(report.size(), 1u);
     // app.push ran on the client; report on the worker, which staged
     // app.push's artifact from the shared cache.
-    EXPECT_TRUE(cached(base / "w1" / "cache", report[0])) << workerLogs();
-    EXPECT_TRUE(cached(base / "remote-cache", push[0]));
+    EXPECT_TRUE(cached(Join(base, "w1", "cache"), report[0])) << workerLogs();
+    EXPECT_TRUE(cached(Join(base, "remote-cache"), push[0]));
 }
 
 TEST_F(ClusterTest, DIST006_S04_AFailedUploadFailsTheDependentNamingTheLocalJobTheArtifactAndTheReason) {
@@ -1519,7 +1502,7 @@ TEST_F(ClusterTest, DIST006_S04_AFailedUploadFailsTheDependentNamingTheLocalJobT
     // A developer's token may build on the cluster but not write to the
     // shared cache: app.push's artifact can't be uploaded.
     clientToken = cache->Token(Role::developer);
-    auto r = run({"report"}, true, base / "remote-cache");
+    auto r = run({"report"}, true, Join(base, "remote-cache"));
     EXPECT_EQ(r.exit_code, 1) << printed;
     auto push = fingerprintsOf(r, "app.push@linux-amd64-gcc");
     ASSERT_EQ(push.size(), 1u) << errors(r);
@@ -1530,30 +1513,30 @@ TEST_F(ClusterTest, DIST006_S04_AFailedUploadFailsTheDependentNamingTheLocalJobT
     EXPECT_TRUE(contains(err, "can't be uploaded to the shared cache")) << err;
     EXPECT_TRUE(contains(err, "may not write")) << err;
     // The local job itself succeeded.
-    EXPECT_TRUE(cached(base / "remote-cache", push[0]));
+    EXPECT_TRUE(cached(Join(base, "remote-cache"), push[0]));
 }
 
 TEST_F(ClusterTest, DIST006_S05_ALocalJobIsFingerprintedWithTheClientsOwnToolchain) {
     REQUIRE_NIX_SHELL();
-    if (!fs::canonical(gcc).string().starts_with("/nix/store/")) GTEST_SKIP() << "gcc isn't a Nix toolchain here";
+    if (!Canonical(gcc).starts_with("/nix/store/")) GTEST_SKIP() << "gcc isn't a Nix toolchain here";
     // A client whose build has the Nix environment of the workspace's Nix
     // shell, so its gcc from the store is identified as a Nix toolchain
     // ("C"); w1 offers the same driver through links outside the store,
     // identified by content ("W"), which the scheduler chooses.
-    fs::path links = base / "links";
-    fs::create_directories(links);
-    fs::create_symlink(fs::canonical(gcc), links / "gcc");
-    fs::create_symlink(fs::canonical(gcc.parent_path() / "g++"), links / "g++");
-    auto offered = jolt::dist::IdentifyToolchain(jolt::dist::ConfiguredToolchain{"gcc", links / "gcc"}, base / "id-cache");
+    std::string links = Join(base, "links");
+    MkdirAll(links);
+    Symlink(Canonical(gcc), Join(links, "gcc"));
+    Symlink(Canonical(Join(Dir(gcc), "g++")), Join(links, "g++"));
+    auto offered = jolt::dist::IdentifyToolchain(jolt::dist::ConfiguredToolchain{"gcc", Join(links, "gcc")}, Join(base, "id-cache"));
     ASSERT_TRUE(std::holds_alternative<jolt::dist::WorkerToolchain>(offered)) << std::get<std::string>(offered);
-    auto spec = jolt::ident::DiscoverGnuToolchain("gcc", gcc.parent_path() / "g++");
+    auto spec = jolt::ident::DiscoverGnuToolchain("gcc", Join(Dir(gcc), "g++"));
     ASSERT_TRUE(std::holds_alternative<jolt::ident::ToolchainSpec>(spec));
     auto nix = jolt::ident::DiscoverNixToolchain(std::get<jolt::ident::ToolchainSpec>(spec));
     ASSERT_TRUE(std::holds_alternative<jolt::ident::NixToolchain>(nix));
     ASSERT_NE(std::get<jolt::dist::WorkerToolchain>(offered).identity,
               jolt::ident::NixToolchainIdentity(std::get<jolt::ident::ToolchainSpec>(spec), std::get<jolt::ident::NixToolchain>(nix)))
         << "w1 must offer a gcc of another identity than the client's";
-    startWorker("w1", WorkerSetup{.has_nix = false, .nix_store = nullptr, .driver = links / "gcc"});
+    startWorker("w1", WorkerSetup{.has_nix = false, .nix_store = nullptr, .driver = Join(links, "gcc")});
     write("build/rules/.keep", "");
     write("tool/jolt.build", "task tool.sign {\n  use rule.cxx.library\n  local       = true\n  cxx.sources = [\"a.cpp\"]\n  cxx.headers = [\"a.h\"]\n}\n");
     write("tool/a.h", "#pragma once\nint a();\n");
@@ -1561,19 +1544,19 @@ TEST_F(ClusterTest, DIST006_S05_ALocalJobIsFingerprintedWithTheClientsOwnToolcha
 
     // A local build: the client's own toolchain.
     workspace(false);
-    auto plain = run({"tool.sign"}, false, base / "plain-cache");
+    auto plain = run({"tool.sign"}, false, Join(base, "plain-cache"));
     ASSERT_EQ(plain.exit_code, 0) << errors(plain) << printed;
-    fs::remove_all(ws / ".jolt");
+    RemoveAll(Join(ws, ".jolt"));
 
     // With --remote, the compiles run on the client with the same
     // fingerprints: its own toolchain's identity, not w1's.
     workspace(true);
-    auto r = run({"tool.sign"}, true, base / "remote-cache");
+    auto r = run({"tool.sign"}, true, Join(base, "remote-cache"));
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed << workerLogs();
     auto fps = fingerprintsOf(r, "tool.sign@linux-amd64-gcc");
     EXPECT_FALSE(fps.empty());
     EXPECT_EQ(fps, fingerprintsOf(plain, "tool.sign@linux-amd64-gcc"));
-    for (const auto& fp : fps) EXPECT_FALSE(cached(base / "w1" / "cache", fp)) << workerLogs();
+    for (const auto& fp : fps) EXPECT_FALSE(cached(Join(base, "w1", "cache"), fp)) << workerLogs();
     EXPECT_TRUE(contains(schedulerLog.str(), "toolchains gcc " + std::get<jolt::dist::WorkerToolchain>(offered).version)) << schedulerLog.str();
 }
 
@@ -1606,35 +1589,35 @@ protected:
 }  // namespace
 
 TEST_F(CapsClusterTest, SANDBOX005_S03_ARemoteBuildPlacesTheJobOnAWorkerWithKvm) {
-    fs::create_directories(base / "w1");
-    std::ofstream(base / "w1" / "kvm") << "";
-    ::chmod((base / "w1" / "kvm").c_str(), 0600);
+    MkdirAll(Join(base, "w1"));
+    WriteFile(Join(base, "w1", "kvm"), "");
+    Chmod(Join(base, "w1", "kvm"), 0600);
     startWorker("w2");
-    startWorker("w1", WorkerSetup{.has_nix = std::nullopt, .nix_store = nullptr, .kvm = base / "w1" / "kvm"});
+    startWorker("w1", WorkerSetup{.has_nix = std::nullopt, .nix_store = nullptr, .kvm = Join(base, "w1", "kvm")});
     workspace(true);
     write("build/rules/vm.rules", "host jolttest\nrule vm.test {\n  use host.jolttest\n  use caps.kvm\n" +
                                       helperJob("boot.txt", {"write", "${out}/boot.txt", "booted"}) + "  export out { files = outputs(\"\") }\n}\n");
     write("img/jolt.build", "task img.test {\n  use rule.vm.test\n}\n");
-    auto r = run({"img.test"}, true, base / "client-cache");
+    auto r = run({"img.test"}, true, Join(base, "client-cache"));
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed << workerLogs();
-    EXPECT_EQ(readFile(ws / ".jolt/out/linux-amd64-gcc/img.test/out/boot.txt"), "booted\n");
+    EXPECT_EQ(readFile(Join(ws, ".jolt/out/linux-amd64-gcc/img.test/out/boot.txt")), "booted\n");
     ranOnW1("img.test@linux-amd64-gcc job boot.txt");
 }
 
 TEST_F(CapsClusterTest, SANDBOX006_S04_ARemoteBuildPlacesTheJobOnTheWorkerThatHasTheDevice) {
-    fs::create_directories(base / "w1");
-    ASSERT_EQ(::mkfifo((base / "w1" / "ttyUSB0").c_str(), 0600), 0);
+    MkdirAll(Join(base, "w1"));
+    ASSERT_FALSE(gopp::syscall::Mkfifo(Join(base, "w1", "ttyUSB0"), 0600));
     startWorker("w2");
-    startWorker("w1", WorkerSetup{.has_nix = std::nullopt, .nix_store = nullptr, .conf = "  devices {\n    board1 = \"" + (base / "w1" / "ttyUSB0").string() + "\"\n  }\n"});
+    startWorker("w1", WorkerSetup{.has_nix = std::nullopt, .nix_store = nullptr, .conf = "  devices {\n    board1 = \"" + Join(base, "w1", "ttyUSB0") + "\"\n  }\n"});
     workspace(true);
     write("build/rules/hil.rules", "host jolttest\nrule hil.flash {\n  use host.jolttest\n  use caps.device.board1\n" +
-                                       helperJob("flash.txt", {"open", (base / "w1" / "ttyUSB0").string(), "${out}/flash.txt"}) +
+                                       helperJob("flash.txt", {"open", Join(base, "w1", "ttyUSB0"), "${out}/flash.txt"}) +
                                        "  export out { files = outputs(\"\") }\n}\n");
     write("fw/jolt.build", "task fw.test {\n  use rule.hil.flash\n}\n");
-    auto r = run({"fw.test"}, true, base / "client-cache");
+    auto r = run({"fw.test"}, true, Join(base, "client-cache"));
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed << workerLogs();
     // It opened w1's device (a FIFO, opened without waiting for a reader).
-    EXPECT_EQ(readFile(ws / ".jolt/out/linux-amd64-gcc/fw.test/out/flash.txt"), "opened\n");
+    EXPECT_EQ(readFile(Join(ws, ".jolt/out/linux-amd64-gcc/fw.test/out/flash.txt")), "opened\n");
     ranOnW1("fw.test@linux-amd64-gcc job flash.txt");
 }
 
@@ -1646,10 +1629,10 @@ TEST_F(CapsClusterTest, SANDBOX007_S05_ARemoteBuildPlacesTheJobOnAWorkerThatHasT
                                         helperJob("env.txt", {"env", "${out}/env.txt"}) + "  export out { files = outputs(\"\") }\n}\n");
     write("app/jolt.build", "task app.signed {\n  use rule.sign.binary\n}\n");
     // The client has no such secret: the job runs on a worker.
-    auto env = jolt::testing::EnvironmentWithPath(base / "none");
+    auto env = jolt::testing::EnvironmentWithPath(Join(base, "none"));
     std::erase_if(env, [](const auto& kv) { return kv.first.starts_with("JOLT_SECRET_"); });
     clientEnv = env;
-    auto r = run({"app.signed"}, true, base / "client-cache");
+    auto r = run({"app.signed"}, true, Join(base, "client-cache"));
     std::string log = schedulerLog.str();
     EXPECT_TRUE(contains(log, "app.signed@linux-amd64-gcc job env.txt") && contains(log, "on w1")) << log << errors(r) << printed << workerLogs();
     EXPECT_FALSE(contains(log, "on w2")) << log;
@@ -1657,15 +1640,12 @@ TEST_F(CapsClusterTest, SANDBOX007_S05_ARemoteBuildPlacesTheJobOnAWorkerThatHasT
     // never reached the scheduler or the client, nor the shared cache.
     EXPECT_NE(printed.find("JOLT_SECRET_SIGNING_KEY=****"), std::string::npos) << printed << workerLogs();
     EXPECT_FALSE(contains(printed + errors(r) + log, "s3cr3t-key"));
-    std::error_code ec;
-    for (auto it = fs::recursive_directory_iterator(base / "server", ec); !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
-        if (it->is_regular_file(ec)) {
-            EXPECT_FALSE(contains(readFile(it->path()), "s3cr3t-key")) << it->path();
-        }
-    }
-    for (auto it = fs::recursive_directory_iterator(base / "client-cache", ec); !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
-        if (it->is_regular_file(ec)) {
-            EXPECT_FALSE(contains(readFile(it->path()), "s3cr3t-key")) << it->path();
+    for (const std::string& dir : {Join(base, "server"), Join(base, "client-cache")}) {
+        for (const auto& rel : WalkTree(dir)) {
+            std::string p = Join(dir, rel);
+            if (IsRegular(p)) {
+                EXPECT_FALSE(contains(readFile(p), "s3cr3t-key")) << p;
+            }
         }
     }
 }
@@ -1675,17 +1655,17 @@ TEST_F(CapsClusterTest, SANDBOX007_S05_ARemoteBuildPlacesTheJobOnAWorkerThatHasT
 // and succeeds, and a job that needs caps.secret.deploy is no longer placed
 // on it (DIST-002 rule 13, DIST-002-S14).
 TEST_F(CapsClusterTest, DIST002_S14_AWorkerWhoseCapabilitiesChangeRegistersAgain) {
-    fs::path dir = base / "w1";
-    fs::create_directories(dir / "secrets");
-    ::chmod((dir / "secrets").c_str(), 0700);
-    std::ofstream(dir / "secrets" / "deploy") << "deploy-value";
-    ::chmod((dir / "secrets" / "deploy").c_str(), 0600);
-    std::ofstream(dir / "kvm") << "";
-    ::chmod((dir / "kvm").c_str(), 0600);
+    std::string dir = Join(base, "w1");
+    MkdirAll(Join(dir, "secrets"));
+    Chmod(Join(dir, "secrets"), 0700);
+    WriteFile(Join(dir, "secrets", "deploy"), "deploy-value");
+    Chmod(Join(dir, "secrets", "deploy"), 0600);
+    WriteFile(Join(dir, "kvm"), "");
+    Chmod(Join(dir, "kvm"), 0600);
     startWorker("w1", WorkerSetup{.has_nix = std::nullopt,
                                   .nix_store = nullptr,
-                                  .conf = "  secrets_dir = \"" + (dir / "secrets").string() + "\"\n",
-                                  .kvm = dir / "kvm"});
+                                  .conf = "  secrets_dir = \"" + Join(dir, "secrets") + "\"\n",
+                                  .kvm = Join(dir, "kvm")});
     ASSERT_TRUE(contains(schedulerLog.str(), "capabilities kvm, secret.deploy")) << schedulerLog.str();
     workspace(true);
     // The first job takes 5 s, long enough for the change to be noticed
@@ -1697,18 +1677,18 @@ TEST_F(CapsClusterTest, DIST002_S14_AWorkerWhoseCapabilitiesChangeRegistersAgain
     write("build/rules/deploy.rules", "host jolttest\n" + rule("deploy.run", "deployed.txt") + rule("deploy.again", "again.txt"));
     write("app/jolt.build", "task app.deploy {\n  use rule.deploy.run\n}\ntask app.again {\n  use rule.deploy.again\n}\n");
     // The client has no such secret: the jobs run on a worker.
-    auto env = jolt::testing::EnvironmentWithPath(base / "none");
+    auto env = jolt::testing::EnvironmentWithPath(Join(base, "none"));
     std::erase_if(env, [](const auto& kv) { return kv.first.starts_with("JOLT_SECRET_"); });
     clientEnv = env;
     // The first job runs on w1; meanwhile, its secret is removed.
     auto result = std::make_shared<SessionResult>();
     auto done = make_chan<bool>(1);
     gopp::go([this, result, done] {
-        *result = run({"app.deploy"}, true, base / "client-cache");
+        *result = run({"app.deploy"}, true, Join(base, "client-cache"));
         done.send(true);
     });
     ASSERT_TRUE(eventually([&] { return contains(schedulerLog.str(), "job deployed.txt running on w1"); })) << schedulerLog.str() << workerLogs();
-    fs::remove(dir / "secrets" / "deploy");
+    Remove(Join(dir, "secrets", "deploy"));
     // It registers again with kvm only.
     bool registered = eventually([&] { return contains(schedulerLog.str(), "worker w1 re-registered"); });
     std::string log = schedulerLog.str();
@@ -1722,14 +1702,14 @@ TEST_F(CapsClusterTest, DIST002_S14_AWorkerWhoseCapabilitiesChangeRegistersAgain
     // The job it was running keeps running, and succeeds.
     done.recv();
     ASSERT_EQ(result->exit_code, 0) << errors(*result) << workerLogs();
-    EXPECT_EQ(readFile(ws / ".jolt/out/linux-amd64-gcc/app.deploy/out/deployed.txt"), "done\n");
+    EXPECT_EQ(readFile(Join(ws, ".jolt/out/linux-amd64-gcc/app.deploy/out/deployed.txt")), "done\n");
     log = schedulerLog.str();
     std::size_t succeeded = log.find("job deployed.txt succeeded on w1");
     ASSERT_NE(succeeded, std::string::npos) << log;
     EXPECT_LT(again, succeeded) << log;
     EXPECT_FALSE(contains(log, "ready again")) << log;
     // A job that needs caps.secret.deploy is no longer placed on it.
-    auto r = run({"app.again"}, true, base / "client-cache");
+    auto r = run({"app.again"}, true, Join(base, "client-cache"));
     EXPECT_NE(r.exit_code, 0);
     EXPECT_TRUE(contains(errors(r), "no registered worker offers caps.secret.deploy")) << errors(r) << printed;
     EXPECT_FALSE(contains(schedulerLog.str(), "job again.txt staging on w1")) << schedulerLog.str();
@@ -1747,22 +1727,22 @@ TEST_F(ClusterTest, DSL026_S01_ClientConfsSettingsReplaceTheWorkspaces) {
     write("jolt.workspace", "workspace {\n  default_config = linux-amd64-gcc\n  rules          = \"build/rules\"\n"
                             "  cache { url = \"https://cache.example:9190\" }\n}\n"
                             "config linux-amd64-gcc {\n  os        = \"linux\"\n  arch      = \"amd64\"\n  toolchain = \"gcc\"\n}\n");
-    fs::path conf = base / "xdg" / "jolt" / "client.conf";
-    fs::create_directories(conf.parent_path() / "certs");
-    std::ofstream(conf.parent_path() / "certs" / "jolt-test-ca.pem") << jolt::testing::certs::Ca1;
-    std::ofstream(conf) << std::format("ca = \"certs/jolt-test-ca.pem\"\ncache     {{ url = \"{}\" }}\nscheduler {{ url = \"https://{}\" }}\n",
-                                       cache->Url(), schedulerAddr);
+    std::string conf = Join(base, "xdg", "jolt", "client.conf");
+    MkdirAll(Join(Dir(conf), "certs"));
+    WriteFile(Join(Dir(conf), "certs", "jolt-test-ca.pem"), jolt::testing::certs::Ca1);
+    WriteFile(conf, std::format("ca = \"certs/jolt-test-ca.pem\"\ncache     {{ url = \"{}\" }}\nscheduler {{ url = \"https://{}\" }}\n",
+                                cache->Url(), schedulerAddr));
     clientConfig = conf;
     startWorker("w1");
-    auto r = run({"gen"}, true, base / "remote-cache");
+    auto r = run({"gen"}, true, Join(base, "remote-cache"));
     // It reached the scheduler and the shared cache of client.conf, whose
     // certificates verify only with client.conf's CA: the jobs ran on the
     // worker and their artifacts are in the shared cache.
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed << workerLogs();
-    EXPECT_EQ(readFile(ws / ".jolt/out/linux-amd64-gcc/gen/out/count.txt"), "2\n");
+    EXPECT_EQ(readFile(Join(ws, ".jolt/out/linux-amd64-gcc/gen/out/count.txt")), "2\n");
     auto fps = fingerprintsOf(r, "gen@linux-amd64-gcc");
     ASSERT_EQ(fps.size(), 2u);
-    for (const auto& fp : fps) EXPECT_TRUE(cached(base / "w1" / "cache", fp)) << fp << workerLogs();
+    for (const auto& fp : fps) EXPECT_TRUE(cached(Join(base, "w1", "cache"), fp)) << fp << workerLogs();
     EXPECT_FALSE(contains(printed, "warning")) << printed;
     EXPECT_FALSE(contains(printed + errors(r), "cache.example")) << printed;
 }

@@ -10,23 +10,23 @@
 #include <gopp/archive/tar.hpp>
 #include <gopp/bytes.hpp>
 #include <gopp/io.hpp>
+#include <gopp/os.hpp>
+#include <gopp/sync.hpp>
+#include <gopp/syscall.hpp>
+#include <gopp/time.hpp>
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cstdlib>
 #include <cstring>
-#include <ctime>
 #include <format>
-#include <filesystem>
-#include <fstream>
-#include <mutex>
 #include <regex>
 #include <sstream>
-#include <thread>
 
 using namespace jolt::engine;
-namespace fs = std::filesystem;
+using namespace jolt::testing;
 
 namespace {
 
@@ -56,18 +56,17 @@ rule link {
 
 class NeededTest : public ::testing::Test {
 protected:
-    fs::path ws, cache;
+    std::string ws, cache;
     std::string printed;
 
     void SetUp() override {
         if (auto why = jolt::sandbox::Unavailable()) GTEST_SKIP() << *why;
-        const char* home = std::getenv("HOME");
-        fs::path base = fs::path(home ? home : ".") / ".cache" / "jolt-tests" /
-                        ("needed-" + std::to_string(::getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
-        fs::remove_all(base);
-        ws = base / "ws";
-        cache = base / "cache";
-        fs::create_directories(ws);
+        std::string home(gopp::os::Getenv("HOME").view());
+        std::string base = Join(home.empty() ? std::string(".") : home, ".cache", "jolt-tests", "needed-" + std::to_string(gopp::os::Getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
+        RemoveAll(base);
+        ws = Join(base, "ws");
+        cache = Join(base, "cache");
+        MkdirAll(ws);
         write("jolt.workspace", R"(workspace {
   default_config = linux-amd64-gcc
   rules          = "build/rules"
@@ -83,19 +82,14 @@ config linux-amd64-gcc {
         write("app/jolt.build", "task app {\n  requires = [lib]\n  use rule.link\n}\n");
     }
     void TearDown() override {
-        std::error_code ec;
-        fs::remove_all(ws.parent_path(), ec);
+        RemoveAll(Dir(ws));
     }
 
     void write(const std::string& rel, const std::string& text) {
-        fs::create_directories((ws / rel).parent_path());
-        std::ofstream(ws / rel, std::ios::binary) << text;
+        WriteFile(Join(ws, rel), text);
     }
-    static std::string read(const fs::path& p) {
-        std::ifstream f(p, std::ios::binary);
-        std::stringstream ss;
-        ss << f.rdbuf();
-        return ss.str();
+    static std::string read(const std::string& p) {
+        return ReadFile(p);
     }
     int verbosity = 0;
     std::optional<std::chrono::milliseconds> activityAfter;  // ENGINE-006; 1 s if unset
@@ -134,13 +128,13 @@ config linux-amd64-gcc {
         return "";
     }
     // Removes the artifact with this fingerprint from the local cache.
-    void evict(const std::string& fp) { fs::remove_all(cache / "artifacts" / fp.substr(0, 2) / fp); }
+    void evict(const std::string& fp) { RemoveAll(Join(cache, "artifacts", fp.substr(0, 2), fp)); }
     // The entries of .jolt/out, as paths relative to it, directories only.
     std::vector<std::string> outDirs() {
         std::vector<std::string> out;
-        fs::path base = ws / ".jolt" / "out";
-        for (auto it = fs::recursive_directory_iterator(base); it != fs::recursive_directory_iterator(); ++it) {
-            if (it->is_directory() && it.depth() == 2) out.push_back(fs::relative(it->path(), base).generic_string());
+        std::string base = Join(ws, ".jolt", "out");
+        for (const auto& rel : WalkTree(base)) {
+            if (std::count(rel.begin(), rel.end(), '/') == 2 && IsDir(Join(base, rel))) out.push_back(rel);
         }
         std::sort(out.begin(), out.end());
         return out;
@@ -156,7 +150,7 @@ TEST_F(NeededTest, ENGINE004_S01_EveryNeededJobRunsAndTheRequestedArtifactIsPlac
     auto r = run({"app"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
     EXPECT_EQ(jobsOf(r, "job"), (std::vector<std::string>{appLink, libCompile}));
-    EXPECT_EQ(read(ws / ".jolt/out/linux-amd64-gcc/app/bin/app"), "lib\napp\n");
+    EXPECT_EQ(read(Join(ws, ".jolt/out/linux-amd64-gcc/app/bin/app")), "lib\napp\n");
     EXPECT_EQ(outDirs(), std::vector<std::string>{"linux-amd64-gcc/app/bin"});  // no artifact of lib
 }
 
@@ -170,7 +164,7 @@ TEST_F(NeededTest, ENGINE004_S02_AFullyCachedBuildExecutesNoCommand) {
                     j.kind == "fetch")
             << j.kind << " " << j.name;
     }
-    EXPECT_EQ(read(ws / ".jolt/out/linux-amd64-gcc/app/bin/app"), "lib\napp\n");
+    EXPECT_EQ(read(Join(ws, ".jolt/out/linux-amd64-gcc/app/bin/app")), "lib\napp\n");
 }
 
 TEST_F(NeededTest, ENGINE004_S03_AHitPrunesTheJobsThatOnlyFeedIt) {
@@ -191,16 +185,16 @@ TEST_F(NeededTest, ENGINE004_S04_ADependencyThatHitsIsntRunOrFetched) {
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
     EXPECT_EQ(jobsOf(r, "job"), std::vector<std::string>{appLink});
     EXPECT_EQ(jobsOf(r, "fetch"), std::vector<std::string>{"app@linux-amd64-gcc bin"});
-    EXPECT_EQ(read(ws / ".jolt/out/linux-amd64-gcc/app/bin/app"), "lib\napp\n");
+    EXPECT_EQ(read(Join(ws, ".jolt/out/linux-amd64-gcc/app/bin/app")), "lib\napp\n");
 }
 
 TEST_F(NeededTest, ENGINE004_S08_TheOutputPathIncludesParametersBoundToNonDefaultValues) {
     ASSERT_EQ(run({"lib"}).exit_code, 0);
-    EXPECT_TRUE(fs::is_regular_file(ws / ".jolt/out/linux-amd64-gcc/lib/archive/lib.a"));
+    EXPECT_TRUE(IsRegular(Join(ws, ".jolt/out/linux-amd64-gcc/lib/archive/lib.a")));
     ASSERT_EQ(run({"lib:debug=false"}).exit_code, 0);
-    EXPECT_TRUE(fs::is_regular_file(ws / ".jolt/out/linux-amd64-gcc/lib/archive/lib.a"));
+    EXPECT_TRUE(IsRegular(Join(ws, ".jolt/out/linux-amd64-gcc/lib/archive/lib.a")));
     ASSERT_EQ(run({"lib:debug=true@linux-amd64-gcc"}).exit_code, 0);
-    EXPECT_TRUE(fs::is_regular_file(ws / ".jolt/out/linux-amd64-gcc/lib+debug=true/archive/lib.a"));
+    EXPECT_TRUE(IsRegular(Join(ws, ".jolt/out/linux-amd64-gcc/lib+debug=true/archive/lib.a")));
 }
 
 TEST_F(NeededTest, ENGINE004_S09_JoltOutHoldsOnlyTheRequestedArtifactsOfTheLatestBuild) {
@@ -236,7 +230,7 @@ TEST_F(NeededTest, ENGINE004_ARequestPassesThroughTasksWithoutRules) {
 TEST_F(NeededTest, ENGINE004_S11_AmbiguousCharactersArePercentEncoded) {
     auto r = run({"lib:name=a+b/c_d"});
     ASSERT_EQ(r.exit_code, 0) << errors(r);
-    EXPECT_TRUE(fs::is_regular_file(ws / ".jolt/out/linux-amd64-gcc/lib+name=a%2Bb%2Fc_d/archive/lib.a"));
+    EXPECT_TRUE(IsRegular(Join(ws, ".jolt/out/linux-amd64-gcc/lib+name=a%2Bb%2Fc_d/archive/lib.a")));
 }
 
 TEST_F(NeededTest, ENGINE004_AJobInNoRequestedArtifactNeverRuns) {
@@ -262,7 +256,7 @@ TEST_F(NeededTest, ENGINE007_S01_TheRequestedTasksJobsRunAgainItsDependenciesDon
     auto r = run({"app"}, /*force=*/true);
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
     EXPECT_EQ(jobsOf(r, "job"), std::vector<std::string>{appLink});
-    EXPECT_EQ(read(ws / ".jolt/out/linux-amd64-gcc/app/bin/app"), "lib\napp\n");
+    EXPECT_EQ(read(Join(ws, ".jolt/out/linux-amd64-gcc/app/bin/app")), "lib\napp\n");
 }
 
 TEST_F(NeededTest, ENGINE007_S02_EachForcedBuildRunsTheJobsAgain) {
@@ -311,7 +305,7 @@ TEST_F(NeededTest, ENGINE008_S02_TheSameSaltHitsTheArtifactsOfTheEarlierSaltedBu
     ASSERT_EQ(r.exit_code, 0) << errors(r);
     EXPECT_TRUE(jobsOf(r, "job").empty());
     EXPECT_EQ(fingerprint(r, "app@linux-amd64-gcc"), fingerprint(salted, "app@linux-amd64-gcc"));
-    EXPECT_EQ(read(ws / ".jolt/out/linux-amd64-gcc/app/bin/app"), "lib\napp\n");
+    EXPECT_EQ(read(Join(ws, ".jolt/out/linux-amd64-gcc/app/bin/app")), "lib\napp\n");
 }
 
 TEST_F(NeededTest, ENGINE008_S03_ABuildWithoutTheSaltDoesntUseSaltedArtifacts) {
@@ -349,8 +343,8 @@ TEST_F(NeededTest, DSL008_S13_AJobOutputsAWholeDirectory) {
             ASSERT_FALSE(gopp::io::WriteString(*tw, text).second);
         }
         ASSERT_FALSE(tw->Close());
-        fs::create_directories(ws / "sdk");
-        std::ofstream(ws / "sdk/sdk.tar", std::ios::binary) << gopp::asStringView(buf->Bytes());
+        MkdirAll(Join(ws, "sdk"));
+        WriteFile(Join(ws, "sdk/sdk.tar"), gopp::asStringView(buf->Bytes()));
     }
     jolt::testing::HelperOnPath();  // host jolttest
     write("build/rules/unpack.rules", R"(host sh
@@ -378,13 +372,13 @@ rule unpack {
     write("sdk/jolt.build", "task sdk {\n  use rule.unpack\n  unpack.tarball = \"sdk.tar\"\n}\n");
     auto r = run({"sdk"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
-    EXPECT_EQ(read(ws / ".jolt/out/linux-amd64-gcc/sdk/out/both.txt"), "alpha beta\n");
-    EXPECT_EQ(read(ws / ".jolt/out/linux-amd64-gcc/sdk/sdk/sdk/sub/b.txt"), "beta\n");
+    EXPECT_EQ(read(Join(ws, ".jolt/out/linux-amd64-gcc/sdk/out/both.txt")), "alpha beta\n");
+    EXPECT_EQ(read(Join(ws, ".jolt/out/linux-amd64-gcc/sdk/sdk/sdk/sub/b.txt")), "beta\n");
     // From the cache, the same.
     auto again = run({"sdk"});
     ASSERT_EQ(again.exit_code, 0) << errors(again);
     EXPECT_TRUE(jobsOf(again, "job").empty());
-    EXPECT_EQ(read(ws / ".jolt/out/linux-amd64-gcc/sdk/sdk/sdk/a.txt"), "alpha\n");
+    EXPECT_EQ(read(Join(ws, ".jolt/out/linux-amd64-gcc/sdk/sdk/sdk/a.txt")), "alpha\n");
 }
 
 TEST_F(NeededTest, DSL008_AMissingOutputDirectoryFailsTheJob) {
@@ -414,7 +408,7 @@ TEST_F(NeededTest, ENGINE010_S02_TheJobsItReadsRunFirst) {
     }
     ASSERT_TRUE(lib && app) << printed;
     EXPECT_LT(lib->finished, app->started);
-    EXPECT_FALSE(fs::exists(ws / ".jolt/out/linux-amd64-gcc/app"));
+    EXPECT_FALSE(Exists(Join(ws, ".jolt/out/linux-amd64-gcc/app")));
 }
 
 TEST_F(NeededTest, ENGINE010_S03_ACachedJobSaysSo) {
@@ -441,7 +435,7 @@ struct Cleaned {
     std::string out;
 };
 
-Cleaned clean(const fs::path& ws, const fs::path& cache, std::vector<std::string> requests, bool yes, bool terminal = false,
+Cleaned clean(const std::string& ws, const std::string& cache, std::vector<std::string> requests, bool yes, bool terminal = false,
               bool confirm = false) {
     jolt::cli::CleanOptions o;
     o.requests = std::move(requests);
@@ -454,7 +448,7 @@ Cleaned clean(const fs::path& ws, const fs::path& cache, std::vector<std::string
     return {code, out.String().str() + err.String().str()};
 }
 
-bool cached(const fs::path& cache, const std::string& fp) { return fs::exists(cache / "artifacts" / fp.substr(0, 2) / fp); }
+bool cached(const std::string& cache, const std::string& fp) { return Exists(Join(cache, "artifacts", fp.substr(0, 2), fp)); }
 
 }  // namespace
 
@@ -466,7 +460,7 @@ TEST_F(NeededTest, ENGINE012_S01_OneTasksResultsAreRemoved) {
     ASSERT_EQ(c.code, 0) << c.out;
     EXPECT_FALSE(cached(cache, appFp));
     EXPECT_TRUE(cached(cache, libFp));
-    EXPECT_FALSE(fs::exists(ws / ".jolt/out/linux-amd64-gcc/app"));
+    EXPECT_FALSE(Exists(Join(ws, ".jolt/out/linux-amd64-gcc/app")));
     EXPECT_NE(c.out.find("freed "), std::string::npos) << c.out;
 }
 
@@ -485,7 +479,7 @@ TEST_F(NeededTest, ENGINE012_S03_EverythingIsRemovedAfterConfirmation) {
     ASSERT_EQ(c.code, 0) << c.out;
     EXPECT_FALSE(cached(cache, fingerprint(b, "app@linux-amd64-gcc")));
     EXPECT_FALSE(cached(cache, fingerprint(b, "lib:debug=false:name=@linux-amd64-gcc")));
-    EXPECT_FALSE(fs::exists(ws / ".jolt/out"));
+    EXPECT_FALSE(Exists(Join(ws, ".jolt/out")));
     EXPECT_NE(c.out.find("freed "), std::string::npos) << c.out;
 }
 
@@ -495,7 +489,7 @@ TEST_F(NeededTest, ENGINE012_S04_WithoutATerminalRemovingEverythingNeedsYes) {
     auto c = clean(ws, cache, {}, false, /*terminal=*/false);
     EXPECT_EQ(c.code, 2);
     EXPECT_TRUE(cached(cache, fingerprint(b, "app@linux-amd64-gcc")));
-    EXPECT_TRUE(fs::exists(ws / ".jolt/out"));
+    EXPECT_TRUE(Exists(Join(ws, ".jolt/out")));
 }
 
 TEST_F(NeededTest, ENGINE012_S06_YesRemovesEverythingWithoutAsking) {
@@ -504,7 +498,7 @@ TEST_F(NeededTest, ENGINE012_S06_YesRemovesEverythingWithoutAsking) {
     auto c = clean(ws, cache, {}, /*yes=*/true);
     ASSERT_EQ(c.code, 0) << c.out;
     EXPECT_FALSE(cached(cache, fingerprint(b, "app@linux-amd64-gcc")));
-    EXPECT_FALSE(fs::exists(ws / ".jolt/log"));
+    EXPECT_FALSE(Exists(Join(ws, ".jolt/log")));
 }
 
 TEST_F(NeededTest, ENGINE012_S05_AnArtifactARunningBuildHoldsIsKept) {
@@ -524,21 +518,17 @@ TEST_F(NeededTest, ENGINE012_S05_AnArtifactARunningBuildHoldsIsKept) {
 
 namespace {
 
-std::vector<std::string> logDirs(const fs::path& ws) {
+std::vector<std::string> logDirs(const std::string& ws) {
     std::vector<std::string> out;
-    std::error_code ec;
-    for (fs::directory_iterator it(ws / ".jolt/log", ec), end; !ec && it != end; it.increment(ec)) {
-        if (it->is_directory()) out.push_back(it->path().filename().string());
+    for (const auto& name : ReadDirNames(Join(ws, ".jolt/log"))) {
+        if (IsDir(Join(ws, ".jolt/log", name))) out.push_back(name);
     }
     std::sort(out.begin(), out.end());
     return out;
 }
 
-std::string slurp(const fs::path& p) {
-    std::ifstream f(p, std::ios::binary);
-    std::stringstream ss;
-    ss << f.rdbuf();
-    return ss.str();
+std::string slurp(const std::string& p) {
+    return ReadFile(p);
 }
 
 }  // namespace
@@ -576,7 +566,7 @@ TEST_F(NeededTest, ENGINE006_S15_TheDebugLevelShowsCommandsAndTheirSandbox) {
     ASSERT_NE(at, std::string::npos) << printed;
     EXPECT_LT(at, printed.find("succeeded " + appLink)) << printed;
     std::string block = printed.substr(at, printed.find("succeeded " + appLink) - at);
-    EXPECT_NE(block.find("working directory: " + (ws / "app").string()), std::string::npos) << block;
+    EXPECT_NE(block.find("working directory: " + Join(ws, "app")), std::string::npos) << block;
     EXPECT_NE(block.find("\nenvironment:\n  PATH="), std::string::npos) << block;
     EXPECT_NE(block.find("\nreads:"), std::string::npos) << block;
     EXPECT_NE(block.find("\nwrites:"), std::string::npos) << block;
@@ -586,9 +576,9 @@ TEST_F(NeededTest, ENGINE006_S16_JoltLogAlwaysHasTheDebugLevel) {
     auto r = run({"app"});
     ASSERT_EQ(r.exit_code, 0) << errors(r);
     EXPECT_EQ(printed.find("fingerprint "), std::string::npos) << printed;
-    std::string id = slurp(ws / ".jolt/log/latest");
+    std::string id = slurp(Join(ws, ".jolt/log/latest"));
     id.erase(id.find_last_not_of('\n') + 1);
-    std::string log = slurp(ws / ".jolt/log" / id / "jolt.log");
+    std::string log = slurp(Join(ws, ".jolt/log", id, "jolt.log"));
     EXPECT_NE(log.find("lookup " + appLink + ": fingerprint "), std::string::npos) << log;
     EXPECT_NE(log.find("run " + appLink + "\ncommand: "), std::string::npos) << log;
     EXPECT_NE(log.find("succeeded " + appLink), std::string::npos) << log;
@@ -600,30 +590,26 @@ TEST_F(NeededTest, ENGINE006_S08_ABuildsLogsAreKeptUnderJoltLog) {
     auto dirs = logDirs(ws);
     ASSERT_EQ(dirs.size(), 1u);
     EXPECT_EQ(dirs[0].size(), 16u) << dirs[0];  // YYYYMMDDTHHMMSSZ
-    EXPECT_EQ(slurp(ws / ".jolt/log/latest"), dirs[0] + "\n");
-    EXPECT_TRUE(fs::is_regular_file(ws / ".jolt/log" / dirs[0] / "linux-amd64-gcc/app/job-app.log"));
+    EXPECT_EQ(slurp(Join(ws, ".jolt/log/latest")), dirs[0] + "\n");
+    EXPECT_TRUE(IsRegular(Join(ws, ".jolt/log", dirs[0], "linux-amd64-gcc/app/job-app.log")));
 }
 
 TEST_F(NeededTest, ENGINE006_S09_TwoBuildsInTheSameSecondGetSeparateLogDirectories) {
     // Builds a second apart can't be forced; pre-create every name of the
     // next few seconds, so the build has to take the next free -N.
-    std::time_t now = std::time(nullptr);
+    gopp::int64 now = gopp::time::Now().Unix();
     for (int k = 0; k < 5; ++k) {
-        std::time_t t = now + k;
-        std::tm utc{};
-        ::gmtime_r(&t, &utc);
-        char stamp[32];
-        std::strftime(stamp, sizeof(stamp), "%Y%m%dT%H%M%SZ", &utc);
-        fs::create_directories(ws / ".jolt/log" / stamp);
+        gopp::string stamp = gopp::time::Unix(now + k, 0).UTC().Format("20060102T150405Z");
+        MkdirAll(Join(ws, ".jolt/log", stamp));
     }
     auto r = run({"app"});
     ASSERT_EQ(r.exit_code, 0) << errors(r);
-    std::string id = slurp(ws / ".jolt/log/latest");
+    std::string id = slurp(Join(ws, ".jolt/log/latest"));
     EXPECT_NE(id.find("-2"), std::string::npos) << id;
 }
 
 TEST_F(NeededTest, ENGINE006_S10_OnlyThe10MostRecentBuildsLogsAreKept) {
-    for (int k = 0; k < 10; ++k) fs::create_directories(ws / ".jolt/log" / std::format("20200101T0000{:02}Z", k));
+    for (int k = 0; k < 10; ++k) MkdirAll(Join(ws, ".jolt/log", std::format("20200101T0000{:02}Z", k)));
     auto r = run({"app"});
     ASSERT_EQ(r.exit_code, 0) << errors(r);
     auto dirs = logDirs(ws);
@@ -634,11 +620,11 @@ TEST_F(NeededTest, ENGINE006_S10_OnlyThe10MostRecentBuildsLogsAreKept) {
 
 namespace {
 
-std::string cliBuild(const fs::path& ws, std::size_t columns) {
+std::string cliBuild(const std::string& ws, std::size_t columns) {
     gopp::bytes::Buffer out, err;
     // The command line uses the default local cache: a salt of its own makes
     // the jobs run.
-    std::string salt = std::format("status-{}-{}-{}", ::getpid(), ::testing::UnitTest::GetInstance()->current_test_info()->name(), std::time(nullptr));
+    std::string salt = std::format("status-{}-{}-{}", gopp::os::Getpid(), ::testing::UnitTest::GetInstance()->current_test_info()->name(), gopp::time::Now().Unix());
     jolt::cli::Main({"build", "--salt", salt, "app"}, ws, out, err, columns);
     return out.String().str();
 }
@@ -667,14 +653,14 @@ TEST_F(NeededTest, ENGINE006_AJobWaitingForCpusIsWaitingNotRunning) {
                                         "\nrule slow {\n  use host.sh\n  job {\n    outputs = [\"x\"]\n    run     = [\"${host.sh}\", \"-c\", \"i=0; while [ $i -lt 300000 ]; do i=$((i+1)); done; echo > ${out}/x\"]\n  }\n  export out { files = outputs(\"\") }\n}\n");
     write("s/jolt.build", "task s1 {\n  use rule.slow\n}\n\ntask s2 {\n  use rule.slow\n}\n\ntask s3 {\n  use rule.slow\n}\n");
     std::vector<BuildStatus> seen;
-    std::mutex mu;
+    gopp::sync::Mutex mu;
     SessionOptions o;
     o.cwd = ws;
     o.requests = {"s1", "s2", "s3"};
     o.cache_dir = cache;
-    o.salt = std::format("cpus-{}-{}", ::getpid(), std::time(nullptr));
+    o.salt = std::format("cpus-{}-{}", gopp::os::Getpid(), gopp::time::Now().Unix());
     o.cpus = 1;
-    o.cpu_slots_dir = ws.parent_path() / "slots";
+    o.cpu_slots_dir = Join(Dir(ws), "slots");
     o.status = [&](const BuildStatus& s) {
         std::lock_guard lock(mu);
         seen.push_back(s);
@@ -692,14 +678,12 @@ TEST_F(NeededTest, ENGINE006_AJobWaitingForCpusIsWaitingNotRunning) {
 }
 
 // The last line of the latest build's jolt.log.
-static std::string lastLogLine(const fs::path& ws) {
-    std::ifstream latest(ws / ".jolt/log/latest");
+static std::string lastLogLine(const std::string& ws) {
+    std::istringstream latest(ReadFile(Join(ws, ".jolt/log/latest")));
     std::string id;
     latest >> id;
-    std::ifstream log(ws / ".jolt/log" / id / "jolt.log");
-    std::string line, last;
-    while (std::getline(log, line)) last = line;
-    return last;
+    auto lines = ReadLines(Join(ws, ".jolt/log", id, "jolt.log"));
+    return lines.empty() ? std::string() : lines.back();
 }
 
 TEST_F(NeededTest, ENGINE006_S17_ABuildThatExecutedAJobEndsWithItsTotalTime) {
@@ -752,7 +736,7 @@ namespace {
 
 // The bytes this process has read with read system calls (/proc/self/io).
 std::uint64_t bytesRead() {
-    std::ifstream in("/proc/self/io");
+    std::istringstream in(ReadFile("/proc/self/io"));
     std::string key;
     std::uint64_t value = 0;
     while (in >> key >> value) {
@@ -814,19 +798,21 @@ TEST_F(NeededTest, CACHE001_S12_AStagedFileChangedInPlaceIsFoundTheNextTimeItIsS
     ASSERT_EQ(first.exit_code, 0) << errors(first) << printed;
     const std::string fp = fingerprint(first, "lib:debug=false:name=@linux-amd64-gcc");
     ASSERT_EQ(fp.size(), 64u);
-    const fs::path lib = cache / "artifacts" / fp.substr(0, 2) / fp / "files" / "lib.a";
+    const std::string lib = Join(cache, "artifacts", fp.substr(0, 2), fp, "files", "lib.a");
     ASSERT_EQ(read(lib), "lib\n");
-    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    gopp::time::Sleep(20 * gopp::time::Millisecond);
     {
-        std::fstream f(lib, std::ios::in | std::ios::out | std::ios::binary);
-        f.seekp(0);
-        f << "LIB";
+        // Changed in place: the same inode, its first bytes overwritten.
+        auto [f, err] = gopp::os::OpenFile(lib, gopp::os::O_RDWR_, 0);
+        ASSERT_FALSE(err) << err.Error().view();
+        f->WriteAt(gopp::as_bytes(std::string_view("LIB")), 0);
+        f->Close();
     }
     auto r = run({"app"}, /*force=*/true);
     EXPECT_EQ(r.exit_code, 1);
     EXPECT_NE((printed + errors(r)).find(fp), std::string::npos) << printed << errors(r);
     EXPECT_NE((printed + errors(r)).find("corrupt"), std::string::npos) << printed << errors(r);
-    EXPECT_FALSE(fs::exists(cache / "artifacts" / fp.substr(0, 2) / fp));
+    EXPECT_FALSE(Exists(Join(cache, "artifacts", fp.substr(0, 2), fp)));
 }
 
 TEST_F(NeededTest, SANDBOX001_S16_AJobCantChangeADependencyArtifact) {
@@ -840,7 +826,7 @@ TEST_F(NeededTest, SANDBOX001_S16_AJobCantChangeADependencyArtifact) {
         if (i.name == "lib:debug=false:name=@linux-amd64-gcc" && !i.fingerprints.empty()) fp = i.fingerprints[0];
     }
     ASSERT_EQ(fp.size(), 64u);
-    EXPECT_EQ(read(cache / "artifacts" / fp.substr(0, 2) / fp / "files" / "lib.a"), "lib\n");
+    EXPECT_EQ(read(Join(cache, "artifacts", fp.substr(0, 2), fp, "files", "lib.a")), "lib\n");
 }
 
 TEST_F(NeededTest, SANDBOX001_S17_ALargeDependencyArtifactIsStagedWithoutAFilePerJob) {
@@ -865,15 +851,19 @@ TEST_F(NeededTest, SANDBOX001_S17_ALargeDependencyArtifactIsStagedWithoutAFilePe
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed.substr(0, 4000);
     const std::string fp = fingerprint(r, "lib:debug=false:name=@linux-amd64-gcc");
     ASSERT_EQ(fp.size(), 64u);
-    const fs::path files = cache / "artifacts" / fp.substr(0, 2) / fp / "files";
+    const std::string files = Join(cache, "artifacts", fp.substr(0, 2), fp, "files");
     // The job read the cache's directory of lib's files, shown where it
     // reads them, rather than links of its own.
     auto at = printed.find("run " + appLink + "\ncommand: ");
     ASSERT_NE(at, std::string::npos);
     std::string block = printed.substr(at, printed.find("succeeded " + appLink) - at);
-    EXPECT_NE(block.find("\n  " + files.string() + "\n"), std::string::npos) << block.substr(0, 4000);
-    EXPECT_EQ(block.find("\n  " + files.string() + "/f"), std::string::npos);
-    for (int k : {0, 999, 1999}) EXPECT_EQ(fs::hard_link_count(files / std::format("f{}.a", k)), 1u);
+    EXPECT_NE(block.find("\n  " + files + "\n"), std::string::npos) << block.substr(0, 4000);
+    EXPECT_EQ(block.find("\n  " + files + "/f"), std::string::npos);
+    for (int k : {0, 999, 1999}) {
+        auto [fi, err] = gopp::os::Stat(Join(files, std::format("f{}.a", k)));
+        ASSERT_FALSE(err) << err.Error().view();
+        EXPECT_EQ(static_cast<const gopp::syscall::Stat_t*>(fi->Sys())->Nlink, 1u);
+    }
 }
 
 TEST_F(NeededTest, ENGINE006_S22_WorkOfTheClientThatTakesLongerThanTheThresholdIsNamedWhileItRuns) {
@@ -884,9 +874,9 @@ TEST_F(NeededTest, ENGINE006_S22_WorkOfTheClientThatTakesLongerThanTheThresholdI
     ASSERT_NE(named, std::string::npos) << printed;
     EXPECT_LT(named, printed.find("succeeded " + libCompile)) << printed;
     EXPECT_TRUE(std::regex_search(printed, std::regex("\nindexing the workspace: done in [0-9.]+ s\n"))) << printed;
-    std::string id = slurp(ws / ".jolt/log/latest");
+    std::string id = slurp(Join(ws, ".jolt/log/latest"));
     id.erase(id.find_last_not_of('\n') + 1);
-    EXPECT_NE(slurp(ws / ".jolt/log" / id / "jolt.log").find("indexing the workspace..."), std::string::npos);
+    EXPECT_NE(slurp(Join(ws, ".jolt/log", id, "jolt.log")).find("indexing the workspace..."), std::string::npos);
 }
 
 TEST_F(NeededTest, ENGINE006_S23_WorkOfTheClientThatTakesLessThanASecondIsntNamed) {

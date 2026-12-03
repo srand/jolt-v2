@@ -20,16 +20,13 @@
 #include <gtest/gtest.h>
 
 #include <cstdlib>
-#include <filesystem>
-#include <fstream>
 #include <map>
 #include <set>
 #include <sstream>
-#include <unistd.h>
 #include <utility>
 
 using namespace jolt::engine;
-namespace fs = std::filesystem;
+using namespace jolt::testing;
 namespace json = gopp::json;
 
 namespace {
@@ -45,11 +42,8 @@ std::string digestOf(const std::string& data) {
     return out;
 }
 
-std::string readFile(const fs::path& p) {
-    std::ifstream f(p, std::ios::binary);
-    std::stringstream ss;
-    ss << f.rdbuf();
-    return ss.str();
+std::string readFile(const std::string& p) {
+    return ReadFile(p);
 }
 
 // A gzip-compressed tar of one file: an image layer.
@@ -100,9 +94,9 @@ std::string makeIndex(const std::vector<std::pair<std::string, const Image*>>& i
 }
 
 // The files of a tar archive, by name.
-std::map<std::string, std::string> untar(const fs::path& file) {
+std::map<std::string, std::string> untar(const std::string& file) {
     std::map<std::string, std::string> out;
-    auto [f, err] = gopp::os::Open(file.string());
+    auto [f, err] = gopp::os::Open(file);
     if (err) return out;
     auto tr = gopp::tar::NewReader(f);
     for (;;) {
@@ -187,7 +181,7 @@ struct Received {
 
 class OciTest : public ::testing::Test {
 protected:
-    fs::path base, ws, cache, dockerConfig;
+    std::string base, ws, cache, dockerConfig;
     std::string printed;
     gopp::ptr<gopp::httptest::Server> server;
     gopp::sync::Mutex mu;
@@ -205,20 +199,19 @@ protected:
     // The image of app.image, whose blobs the registry doesn't have.
     Image appImage = makeImage("amd64", "hello app\n");
     std::string index;
-    const char* savedDockerConfig = nullptr;
+    bool savedDockerConfig = false;
     std::string savedDockerConfigValue;
 
     void SetUp() override {
         jolt::testing::HelperOnPath();  // host jolttest
         server = gopp::httptest::NewTLSServer(
             gopp::make_ptr<gopp::http::HandlerFunc>([this](gopp::http::ResponseWriter& w, gopp::http::Request& r) { serve(w, r); }));
-        const char* home = std::getenv("HOME");
-        base = fs::path(home ? home : ".") / ".cache" / "jolt-tests" /
-               ("oci-" + std::to_string(::getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
-        fs::remove_all(base);
-        ws = base / "ws";
-        cache = base / "cache";
-        dockerConfig = base / "docker";
+        std::string home(gopp::os::Getenv("HOME").view());
+        base = Join(home.empty() ? std::string(".") : home, ".cache", "jolt-tests", "oci-" + std::to_string(gopp::os::Getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
+        RemoveAll(base);
+        ws = Join(base, "ws");
+        cache = Join(base, "cache");
+        dockerConfig = Join(base, "docker");
         write("jolt.workspace", workspaceText);
         write("build/rules/test.rules", imageRules);
         index = makeIndex({{"linux/amd64", &amd64}, {"linux/arm64", &arm64}});
@@ -226,31 +219,29 @@ protected:
         for (const Image* i : {&amd64, &arm64}) addImage("library/busybox", *i);
         busybox(digestOf(index));
         // The Docker config file of this machine (DOCKER-003).
-        if (const char* d = std::getenv("DOCKER_CONFIG")) {
-            savedDockerConfig = d;
-            savedDockerConfigValue = d;
+        if (auto [d, ok] = gopp::os::LookupEnv("DOCKER_CONFIG"); ok) {
+            savedDockerConfig = true;
+            savedDockerConfigValue = d.view();
         }
-        ::setenv("DOCKER_CONFIG", dockerConfig.c_str(), 1);
+        gopp::os::Setenv("DOCKER_CONFIG", dockerConfig);
         credentials(password);
     }
     void TearDown() override {
         server->Close();
-        if (savedDockerConfig) ::setenv("DOCKER_CONFIG", savedDockerConfigValue.c_str(), 1);
-        else ::unsetenv("DOCKER_CONFIG");
-        std::error_code ec;
-        if (!base.empty()) fs::remove_all(base, ec);
+        if (savedDockerConfig) gopp::os::Setenv("DOCKER_CONFIG", savedDockerConfigValue);
+        else gopp::os::Unsetenv("DOCKER_CONFIG");
+        if (!base.empty()) RemoveAll(base);
     }
 
     std::string host() const { return server->URL.str().substr(std::string("https://").size()); }
     void write(const std::string& rel, const std::string& text) {
-        fs::create_directories((ws / rel).parent_path());
-        std::ofstream(ws / rel, std::ios::binary) << text;
+        WriteFile(Join(ws, rel), text);
     }
     void credentials(const std::string& pw) {
-        fs::create_directories(dockerConfig);
+        MkdirAll(dockerConfig);
         std::string up = user + ":" + pw;
         std::string auth64 = gopp::base64::StdEncoding.EncodeToString(gopp::as_bytes(std::string_view(up))).str();
-        std::ofstream(dockerConfig / "config.json") << std::format(R"({{"auths":{{"{}":{{"auth":"{}"}}}}}})", host(), auth64);
+        WriteFile(Join(dockerConfig, "config.json"), std::format(R"({{"auths":{{"{}":{{"auth":"{}"}}}}}})", host(), auth64));
     }
     std::string auth64() const {
         std::string up = user + ":" + password;
@@ -369,7 +360,7 @@ protected:
         for (const auto& j : r.jobs) n += j.kind == "job";
         return n;
     }
-    fs::path out(const std::string& rel) const { return ws / ".jolt/out/linux-amd64-gcc" / rel; }
+    std::string out(const std::string& rel) const { return Join(ws, ".jolt/out/linux-amd64-gcc", rel); }
 };
 
 }  // namespace
@@ -424,7 +415,7 @@ TEST_F(OciTest, DOCKER002_S03_ARegistryThatServesAnotherDigestFailsTheJob) {
     EXPECT_EQ(r.exit_code, 1);
     std::string e = errors(r);
     for (const std::string& s : {host() + "/library/busybox", expected, digestOf(index + " ")}) EXPECT_NE(e.find(s), std::string::npos) << s << "\n" << e;
-    EXPECT_FALSE(fs::exists(out("busybox/image")));
+    EXPECT_FALSE(Exists(out("busybox/image")));
     // Nothing published: building again fetches again.
     clearReceived();
     run({"busybox"});
@@ -469,7 +460,7 @@ TEST_F(OciTest, DOCKER002_ALayerWhoseDigestDiffersFailsTheJob) {
     std::string e = errors(r);
     EXPECT_NE(e.find(digestOf(amd64.layer)), std::string::npos) << e;
     EXPECT_NE(e.find(digestOf("tampered")), std::string::npos) << e;
-    EXPECT_FALSE(fs::exists(out("busybox/image")));
+    EXPECT_FALSE(Exists(out("busybox/image")));
 }
 
 TEST_F(OciTest, DOCKER002_TheRegistrysCredentialsAreUsedOnlyWhenItAsks) {
@@ -482,7 +473,7 @@ TEST_F(OciTest, DOCKER002_TheRegistrysCredentialsAreUsedOnlyWhenItAsks) {
     // With auth, the token service gets the Docker config file's credentials.
     auth = true;
     clearReceived();
-    fs::remove_all(cache);
+    RemoveAll(cache);
     auto r = run({"busybox"});
     EXPECT_EQ(r.exit_code, 0) << errors(r);
     std::lock_guard lock(mu);
@@ -536,7 +527,7 @@ TEST_F(OciTest, DOCKER003_S04_CredentialsAreNeverShown) {
     // fingerprint holds the password, the auth entry or the token.
     auth = true;
     app();
-    write("app/jolt.build", readFile(ws / "app/jolt.build") + "\ntask app.all {\n  requires = [app.push, busybox]\n}\n");
+    write("app/jolt.build", readFile(Join(ws, "app/jolt.build")) + "\ntask app.all {\n  requires = [app.push, busybox]\n}\n");
     auto r = run({"app.all"}, 2);
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
     ASSERT_TRUE(manifests.contains("app@1.0"));
@@ -547,22 +538,22 @@ TEST_F(OciTest, DOCKER003_S04_CredentialsAreNeverShown) {
     noSecret("the output", printed);
     noSecret("the errors", errors(r));
     std::size_t files = 0;
-    for (const fs::path& dir : {ws / ".jolt", cache}) {
-        std::error_code ec;
-        for (auto it = fs::recursive_directory_iterator(dir, ec); !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
-            if (!it->is_regular_file(ec)) continue;
+    for (const std::string& dir : {Join(ws, ".jolt"), cache}) {
+        for (const auto& rel : WalkTree(dir)) {
+            std::string p = Join(dir, rel);
+            if (!IsRegular(p)) continue;
             ++files;
-            std::string text = readFile(it->path());
-            noSecret(it->path().string(), text);
+            std::string text = readFile(p);
+            noSecret(p, text);
             // Archives in the cache may be compressed: their entries too.
-            if (it->path().extension() == ".tar") {
-                for (const auto& [name, data] : untar(it->path())) noSecret(it->path().string() + ":" + name, data);
+            if (gopp::filepath::Ext(p) == ".tar") {
+                for (const auto& [name, data] : untar(p)) noSecret(p + ":" + name, data);
             }
         }
     }
     EXPECT_GT(files, 0u);
     // The logs are at the debug level.
-    EXPECT_TRUE(fs::exists(ws / ".jolt/log/latest"));
+    EXPECT_TRUE(Exists(Join(ws, ".jolt/log/latest")));
     // The fingerprints' influences.
     SessionOptions o;
     o.cwd = ws;
@@ -633,27 +624,27 @@ TEST_F(OciTest, DOCKER002_Integration_PullWritesAnArchiveOfOnePlatform) {
     j.ref = *jolt::oci::ParseReference(j.image);
     j.digest = digestOf(index);
     j.platform = "linux/arm64";
-    fs::create_directories(base / "pull");
-    auto got = jolt::oci::Pull(j, base / "pull/image.oci.tar", base / "pull", o);
+    MkdirAll(Join(base, "pull"));
+    auto got = jolt::oci::Pull(j, Join(base, "pull/image.oci.tar"), Join(base, "pull"), o);
     ASSERT_EQ(got.index(), 0u) << std::get<1>(got);
     EXPECT_EQ(std::get<0>(got), arm64.digest());
-    auto files = untar(base / "pull/image.oci.tar");
+    auto files = untar(Join(base, "pull/image.oci.tar"));
     EXPECT_TRUE(files.contains("blobs/sha256/" + digestOf(arm64.layer).substr(7)));
     EXPECT_FALSE(files.contains("blobs/sha256/" + digestOf(amd64.layer).substr(7)));
     // The same image gives the same archive.
-    auto again = jolt::oci::Pull(j, base / "pull/again.oci.tar", base / "pull", o);
+    auto again = jolt::oci::Pull(j, Join(base, "pull/again.oci.tar"), Join(base, "pull"), o);
     ASSERT_EQ(again.index(), 0u);
-    EXPECT_EQ(readFile(base / "pull/image.oci.tar"), readFile(base / "pull/again.oci.tar"));
+    EXPECT_EQ(readFile(Join(base, "pull/image.oci.tar")), readFile(Join(base, "pull/again.oci.tar")));
 }
 
 TEST_F(OciTest, DOCKER003_Integration_PushUploadsOnlyMissingBlobs) {
     jolt::download::Options o;
     o.transport = server->Client().Transport;
     o.waits = {};
-    fs::create_directories(base / "push");
-    std::ofstream(base / "push/app.oci.tar", std::ios::binary) << archiveOf(appImage, {host() + "/app:2.0"});
+    MkdirAll(Join(base, "push"));
+    WriteFile(Join(base, "push/app.oci.tar"), archiveOf(appImage, {host() + "/app:2.0"}));
     blobs[digestOf(appImage.config)] = appImage.config;  // already there
-    auto got = jolt::oci::Push(base / "push/app.oci.tar", {}, base / "push", o);
+    auto got = jolt::oci::Push(Join(base, "push/app.oci.tar"), {}, Join(base, "push"), o);
     ASSERT_EQ(got.index(), 0u) << std::get<1>(got);
     const auto& pushed = std::get<0>(got);
     ASSERT_EQ(pushed.size(), 1u);
@@ -706,7 +697,7 @@ struct Built {
     std::string blob(const std::string& digest) { return files["blobs/sha256/" + digest.substr(7)]; }
 };
 
-Built readImage(const fs::path& archive) {
+Built readImage(const std::string& archive) {
     Built b;
     b.files = untar(archive);
     (void)json::Unmarshal(std::string_view(b.files["index.json"]), &b.index);
@@ -744,7 +735,7 @@ protected:
         for (const auto& [n, v] : lines) block += "    " + n + std::string(width - n.size(), ' ') + " = " + v + "\n";
         write("app/jolt.build", "task app.image {\n  requires = [busybox]\n  use rule.oci.build {\n" + block + "  }\n}\n");
     }
-    fs::path archive() const { return out("app.image/image/app.image.oci.tar"); }
+    std::string archive() const { return out("app.image/image/app.image.oci.tar"); }
     static std::vector<std::string> ran(const SessionResult& r) {
         std::vector<std::string> out;
         for (const auto& j : r.jobs) {
@@ -810,8 +801,8 @@ TEST_F(OciBuildTest, DOCKER001_S04_TheSameInputsGiveTheSameDigest) {
     ASSERT_EQ(run({"app.image"}).exit_code, 0) << printed;
     std::string bytes = readFile(archive());
     std::string before = readImage(archive()).digest;
-    fs::remove_all(cache);
-    fs::remove_all(ws / ".jolt");
+    RemoveAll(cache);
+    RemoveAll(Join(ws, ".jolt"));
     auto r = run({"app.image"});
     ASSERT_EQ(r.exit_code, 0) << errors(r);
     EXPECT_EQ(readImage(archive()).digest, before);
@@ -855,9 +846,9 @@ TEST_F(OciBuildTest, DOCKER001_S08_ACompressedArchive) {
     buildApp("FROM busybox:1.36\nCOPY hello.sh /hello.sh\n", "    compression = \"gz\"\n");
     auto r = run({"app.image"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
-    fs::path gz = out("app.image/image/app.image.oci.tar.gz");
-    ASSERT_TRUE(fs::exists(gz));
-    EXPECT_FALSE(fs::exists(archive()));
+    std::string gz = out("app.image/image/app.image.oci.tar.gz");
+    ASSERT_TRUE(Exists(gz));
+    EXPECT_FALSE(Exists(archive()));
     std::string data = readFile(gz);
     ASSERT_GT(data.size(), 2u);
     EXPECT_EQ(static_cast<unsigned char>(data[0]), 0x1f);
@@ -872,7 +863,7 @@ TEST_F(OciBuildTest, DOCKER001_S09_AnExtractedRootFileSystemInsteadOfAnArchive) 
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
     EXPECT_EQ(readFile(out("app.image/image/rootfs/hello.sh")), "echo hello\n");
     EXPECT_EQ(readFile(out("app.image/image/rootfs/hello.txt")), "hello amd64\n");
-    EXPECT_FALSE(fs::exists(archive()));
+    EXPECT_FALSE(Exists(archive()));
 }
 
 // An image whose layer holds "bin/busybox", the link "bin/sh" with
@@ -921,9 +912,9 @@ TEST_F(OciBuildTest, CACHE004_S09_AnExtractedImageRootFileSystemKeepsItsLinks) {
     buildApp("FROM busybox:1.36\n", "    extract = true\n");
     auto r = run({"app.image"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
-    fs::path sh = out("app.image/image/rootfs/bin/sh");
-    ASSERT_TRUE(fs::is_symlink(sh)) << sh;
-    EXPECT_EQ(fs::read_symlink(sh), fs::path("busybox"));
+    std::string sh = out("app.image/image/rootfs/bin/sh");
+    ASSERT_TRUE(IsSymlink(sh)) << sh;
+    EXPECT_EQ(Readlink(sh), std::string("busybox"));
     EXPECT_EQ(readFile(sh), "busybox");
 }
 
@@ -936,9 +927,9 @@ TEST_F(OciBuildTest, CACHE005_AnExtractedImageRootFileSystemKeepsItsEmptyDirecto
     auto r = run({"app.image"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
     for (const char* d : {"tmp", "usr/lib"}) {
-        fs::path p = out(std::string("app.image/image/rootfs/") + d);
-        EXPECT_TRUE(fs::is_directory(fs::symlink_status(p))) << p;
-        EXPECT_TRUE(fs::is_empty(p)) << p;
+        std::string p = out(std::string("app.image/image/rootfs/") + d);
+        EXPECT_TRUE(LstatIsDir(p)) << p;
+        EXPECT_TRUE(IsEmptyDir(p)) << p;
     }
     EXPECT_EQ(readFile(out("app.image/image/rootfs/bin/busybox")), "busybox");
 }
@@ -977,7 +968,7 @@ TEST_F(OciBuildTest, DOCKER001_S10_AnImageBuiltByAnotherTaskIsABaseImage) {
 
 TEST_F(OciBuildTest, DOCKER001_S11_ADockerfileGivenAsText) {
     buildApp("", "    source = \"FROM busybox:1.36\\nCMD [\\\"true\\\"]\"\n");
-    ASSERT_FALSE(fs::exists(ws / "app/Dockerfile"));
+    ASSERT_FALSE(Exists(Join(ws, "app/Dockerfile")));
     auto r = run({"app.image"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
     Built b = readImage(archive());
@@ -1053,7 +1044,7 @@ TEST_F(OciBuildTest, DOCKER001_S15_OnlyTheStagesWhoseInputsChangedAreBuiltAgain)
 
 TEST_F(OciBuildTest, DOCKER001_InstructionsSetTheConfigurationAndLayers) {
     write("app/bin/tool", "#!/bin/sh\n");
-    fs::permissions(ws / "app/bin/tool", fs::perms::owner_all | fs::perms::group_read | fs::perms::group_exec | fs::perms::others_read | fs::perms::others_exec);
+    Chmod(Join(ws, "app/bin/tool"), 0755);
     // An archive for ADD to unpack.
     write("app/data.tar", archiveOf(arm64, {}));
     buildApp("FROM busybox:1.36\nENV APP=/opt/app PATH=/bin\nWORKDIR $APP\nCOPY --chown=1000:1000 --chmod=750 bin/ bin/\nADD data.tar /data/\n"
@@ -1195,13 +1186,13 @@ std::string tarLayer(const std::vector<TarEntry>& entries) {
 
 class LayerLinkTest : public OciBuildTest {
 protected:
-    fs::path outside;  // a directory outside rootfs/ that no layer may touch
+    std::string outside;  // a directory outside rootfs/ that no layer may touch
     void SetUp() override {
         OciBuildTest::SetUp();
-        outside = base / "outside";
-        fs::create_directories(outside);
-        std::ofstream(outside / "victim") << "victim\n";
-        std::ofstream(outside / "secret") << "secret\n";
+        outside = Join(base, "outside");
+        MkdirAll(outside);
+        WriteFile(Join(outside, "victim"), "victim\n");
+        WriteFile(Join(outside, "secret"), "secret\n");
     }
     // busybox:1.36 as an image of these layers, in order; their digests.
     std::vector<std::string> baseImage(const std::vector<std::vector<TarEntry>>& layers) {
@@ -1227,10 +1218,10 @@ protected:
     // The outside directory holds exactly what SetUp put there.
     void expectOutsideUntouched() {
         std::set<std::string> names;
-        for (const auto& e : fs::directory_iterator(outside)) names.insert(e.path().filename().string());
+        for (const auto& name : ReadDirNames(outside)) names.insert(name);
         EXPECT_EQ(names, (std::set<std::string>{"victim", "secret"}));
-        EXPECT_EQ(readFile(outside / "victim"), "victim\n");
-        EXPECT_EQ(readFile(outside / "secret"), "secret\n");
+        EXPECT_EQ(readFile(Join(outside, "victim")), "victim\n");
+        EXPECT_EQ(readFile(Join(outside, "secret")), "secret\n");
     }
     // The build fails naming the job, the layer, the entry and the link.
     void expectFails(const SessionResult& r, const std::string& layer, const std::string& entry, const std::string& link) {
@@ -1245,7 +1236,7 @@ protected:
     std::string climbing() const {
         std::string t;
         for (int k = 0; k < 64; ++k) t += "../";
-        return t + outside.relative_path().generic_string();
+        return t + outside.substr(outside.find_first_not_of('/'));  // relative to /
     }
 };
 
@@ -1256,11 +1247,11 @@ TEST_F(LayerLinkTest, DOCKER001_S16_ALayerEntryBelowALinkInsideRootfsGoesThrough
     buildApp("FROM busybox:1.36\n", "    extract = true\n");
     auto r = run({"app.image"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
-    fs::path rootfs = out("app.image/image/rootfs");
-    EXPECT_TRUE(fs::is_regular_file(fs::symlink_status(rootfs / "usr/lib/libx.so")));
-    EXPECT_EQ(readFile(rootfs / "usr/lib/libx.so"), "x\n");
-    ASSERT_TRUE(fs::is_symlink(rootfs / "lib"));
-    EXPECT_EQ(fs::read_symlink(rootfs / "lib"), fs::path("usr/lib"));
+    std::string rootfs = out("app.image/image/rootfs");
+    EXPECT_TRUE(LstatIsRegular(Join(rootfs, "usr/lib/libx.so")));
+    EXPECT_EQ(readFile(Join(rootfs, "usr/lib/libx.so")), "x\n");
+    ASSERT_TRUE(IsSymlink(Join(rootfs, "lib")));
+    EXPECT_EQ(Readlink(Join(rootfs, "lib")), std::string("usr/lib"));
     expectOutsideUntouched();
 }
 
@@ -1286,18 +1277,18 @@ TEST_F(LayerLinkTest, DOCKER001_S16_EveryKindOfEntryGoesThroughALinkInsideRootfs
     buildApp("FROM busybox:1.36\n", "    extract = true\n");
     auto r = run({"app.image"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
-    fs::path rootfs = out("app.image/image/rootfs");
-    EXPECT_EQ(readFile(rootfs / "usr/lib/same.so"), "same\n");
-    EXPECT_TRUE(fs::is_directory(fs::symlink_status(rootfs / "usr/lib/sub")));
-    EXPECT_EQ(readFile(rootfs / "usr/lib/sub/deep.so"), "deep\n");
-    EXPECT_FALSE(fs::exists(fs::symlink_status(rootfs / "usr/lib/old.so")));
-    EXPECT_FALSE(fs::is_symlink(rootfs / "hard"));
-    EXPECT_EQ(readFile(rootfs / "hard"), "same\n");
-    EXPECT_FALSE(fs::exists(fs::symlink_status(rootfs / "usr/share/doc/x")));
-    EXPECT_EQ(readFile(rootfs / "usr/share/doc/new"), "new\n");
+    std::string rootfs = out("app.image/image/rootfs");
+    EXPECT_EQ(readFile(Join(rootfs, "usr/lib/same.so")), "same\n");
+    EXPECT_TRUE(LstatIsDir(Join(rootfs, "usr/lib/sub")));
+    EXPECT_EQ(readFile(Join(rootfs, "usr/lib/sub/deep.so")), "deep\n");
+    EXPECT_FALSE(LstatExists(Join(rootfs, "usr/lib/old.so")));
+    EXPECT_FALSE(IsSymlink(Join(rootfs, "hard")));
+    EXPECT_EQ(readFile(Join(rootfs, "hard")), "same\n");
+    EXPECT_FALSE(LstatExists(Join(rootfs, "usr/share/doc/x")));
+    EXPECT_EQ(readFile(Join(rootfs, "usr/share/doc/new")), "new\n");
     for (const auto& [l, target] : std::vector<std::pair<std::string, std::string>>{{"lib", "usr/lib"}, {"lib64", "lib"}, {"abs", "usr/lib"}}) {
-        ASSERT_TRUE(fs::is_symlink(rootfs / l)) << l;
-        EXPECT_EQ(fs::read_symlink(rootfs / l), fs::path(target)) << l;
+        ASSERT_TRUE(IsSymlink(Join(rootfs, l))) << l;
+        EXPECT_EQ(Readlink(Join(rootfs, l)), std::string(target)) << l;
     }
     expectOutsideUntouched();
 }
@@ -1309,8 +1300,8 @@ TEST_F(LayerLinkTest, DOCKER001_S17_ALayerEntryBelowALinkThatLeadsOutsideRootfsF
     buildApp("FROM busybox:1.36\n", "    extract = true\n");
     auto r = run({"app.image"});
     expectFails(r, layers[1], "a/evil", "a");
-    fs::path rootfs = out("app.image/image/rootfs");
-    EXPECT_FALSE(fs::exists(rootfs.parent_path().parent_path() / "outside"));
+    std::string rootfs = out("app.image/image/rootfs");
+    EXPECT_FALSE(Exists(Join(Dir(Dir(rootfs)), "outside")));
     expectOutsideUntouched();
 }
 
@@ -1321,19 +1312,19 @@ TEST_F(LayerLinkTest, DOCKER001_S17_AnEntryBelowARelativeLinkOutOfRootfsFailsAnd
     buildApp("FROM busybox:1.36\n", "    extract = true\n");
     auto r = run({"app.image"});
     expectFails(r, layers[0], "a/evil", "a");
-    EXPECT_FALSE(fs::exists(outside / "evil"));
+    EXPECT_FALSE(Exists(Join(outside, "evil")));
     expectOutsideUntouched();
 }
 
 // An absolute target counts from rootfs/: the host's outside/ is a path
 // that rootfs/ doesn't hold, so the link names nothing.
 TEST_F(LayerLinkTest, DOCKER001_S17_AnAbsoluteLinkCountsFromRootfsNeverFromTheHost) {
-    auto layers = baseImage({{{"a", '2', outside.string()}, {"a/evil", '0', "evil\n"}}});
+    auto layers = baseImage({{{"a", '2', outside}, {"a/evil", '0', "evil\n"}}});
     buildApp("FROM busybox:1.36\n", "    extract = true\n");
     auto r = run({"app.image"});
     expectFails(r, layers[0], "a/evil", "a");
     EXPECT_NE(errors(r).find("names nothing"), std::string::npos) << errors(r);
-    EXPECT_FALSE(fs::exists(outside / "evil"));
+    EXPECT_FALSE(Exists(Join(outside, "evil")));
     expectOutsideUntouched();
 }
 
@@ -1343,20 +1334,20 @@ TEST_F(LayerLinkTest, DOCKER001_S16_AnAbsoluteLinkToTheRootNamesRootfs) {
     buildApp("FROM busybox:1.36\n", "    extract = true\n");
     auto r = run({"app.image"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
-    fs::path rootfs = out("app.image/image/rootfs");
-    EXPECT_EQ(readFile(rootfs / "etc/x"), "x\n");
-    EXPECT_EQ(fs::read_symlink(rootfs / "a"), fs::path("."));
+    std::string rootfs = out("app.image/image/rootfs");
+    EXPECT_EQ(readFile(Join(rootfs, "etc/x")), "x\n");
+    EXPECT_EQ(Readlink(Join(rootfs, "a")), std::string("."));
     expectOutsideUntouched();
 }
 
 // An absolute target with ".." above the root still leads outside rootfs/.
 TEST_F(LayerLinkTest, DOCKER001_S17_AnAbsoluteLinkThatClimbsAboveTheRootFails) {
-    auto layers = baseImage({{{"a", '2', "/../.." + outside.string()}}, {{"a/evil", '0', "evil\n"}}});
+    auto layers = baseImage({{{"a", '2', "/../.." + outside}}, {{"a/evil", '0', "evil\n"}}});
     buildApp("FROM busybox:1.36\n", "    extract = true\n");
     auto r = run({"app.image"});
     expectFails(r, layers[1], "a/evil", "a");
     EXPECT_NE(errors(r).find("leads outside rootfs/"), std::string::npos) << errors(r);
-    EXPECT_FALSE(fs::exists(outside / "evil"));
+    EXPECT_FALSE(Exists(Join(outside, "evil")));
     expectOutsideUntouched();
 }
 
@@ -1367,7 +1358,7 @@ TEST_F(LayerLinkTest, DOCKER001_S17_AChainOfLinksThatLeadsOutFails) {
     buildApp("FROM busybox:1.36\n", "    extract = true\n");
     auto r = run({"app.image"});
     expectFails(r, layers[1], "a/evil", "a");
-    EXPECT_FALSE(fs::exists(outside / "evil"));
+    EXPECT_FALSE(Exists(Join(outside, "evil")));
     expectOutsideUntouched();
 }
 
@@ -1375,12 +1366,12 @@ TEST_F(LayerLinkTest, DOCKER001_S17_AChainOfLinksThatLeadsOutFails) {
 // chain of ".." links climbs out once it passes rootfs/.
 TEST_F(LayerLinkTest, DOCKER001_S17_ADotDotChainThatClimbsOutFails) {
     auto layers = baseImage({{{"d/e/", '5', ""}, {"d/e/u", '2', "../.."}, {"d/e/v", '2', "u/.."}},
-                             {{"d/e/u/ok", '0', "ok\n"}, {"d/e/v/" + outside.filename().string() + "/evil", '0', "evil\n"}}});
+                             {{"d/e/u/ok", '0', "ok\n"}, {"d/e/v/" + Base(outside) + "/evil", '0', "evil\n"}}});
     buildApp("FROM busybox:1.36\n", "    extract = true\n");
     auto r = run({"app.image"});
-    expectFails(r, layers[1], "d/e/v/" + outside.filename().string() + "/evil", "d/e/v");
+    expectFails(r, layers[1], "d/e/v/" + Base(outside) + "/evil", "d/e/v");
     EXPECT_NE(errors(r).find("leads outside rootfs/"), std::string::npos) << errors(r);
-    EXPECT_FALSE(fs::exists(outside / "evil"));
+    EXPECT_FALSE(Exists(Join(outside, "evil")));
     expectOutsideUntouched();
 }
 
@@ -1389,9 +1380,9 @@ TEST_F(LayerLinkTest, DOCKER001_S16_ADotDotChainInsideRootfsGoesThrough) {
     buildApp("FROM busybox:1.36\n", "    extract = true\n");
     auto r = run({"app.image"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
-    fs::path rootfs = out("app.image/image/rootfs");
-    EXPECT_EQ(readFile(rootfs / "ok"), "ok\n");
-    EXPECT_EQ(readFile(rootfs / "d/e/ok2"), "ok2\n");
+    std::string rootfs = out("app.image/image/rootfs");
+    EXPECT_EQ(readFile(Join(rootfs, "ok")), "ok\n");
+    EXPECT_EQ(readFile(Join(rootfs, "d/e/ok2")), "ok2\n");
     expectOutsideUntouched();
 }
 
@@ -1415,7 +1406,7 @@ TEST_F(LayerLinkTest, DOCKER001_S17_AnEntryBelowALinkOfAnEarlierLayerFails) {
     buildApp("FROM busybox:1.36\n", "    extract = true\n");
     auto r = run({"app.image"});
     expectFails(r, layers[1], "a/b/evil", "a");
-    EXPECT_FALSE(fs::exists(outside / "b"));
+    EXPECT_FALSE(Exists(Join(outside, "b")));
     expectOutsideUntouched();
 }
 
@@ -1426,13 +1417,13 @@ TEST_F(LayerLinkTest, DOCKER001_S17_ALaterEntryThatTurnsADirectoryIntoALinkCantR
     buildApp("FROM busybox:1.36\n", "    extract = true\n");
     auto r = run({"app.image"});
     expectFails(r, layers[0], "a/evil", "a");
-    EXPECT_FALSE(fs::exists(outside / "evil"));
-    EXPECT_FALSE(fs::exists(outside / "f"));
+    EXPECT_FALSE(Exists(Join(outside, "evil")));
+    EXPECT_FALSE(Exists(Join(outside, "f")));
     expectOutsideUntouched();
 }
 
 TEST_F(LayerLinkTest, DOCKER001_S17_AWhiteoutBelowALinkThatLeadsOutFailsAndRemovesNothingOutsideRootfs) {
-    for (const std::string& target : {outside.string(), climbing()}) {
+    for (const std::string& target : {outside, climbing()}) {
         for (const std::string& wh : {std::string("a/.wh.victim"), std::string("a/.wh..wh..opq")}) {
             auto layers = baseImage({{{"a", '2', target}}, {{wh, '0', ""}}});
             buildApp("FROM busybox:1.36\n", "    extract = true\n");
@@ -1448,7 +1439,7 @@ TEST_F(LayerLinkTest, DOCKER001_S17_AHardLinkBelowALinkThatLeadsOutFailsAndReads
     buildApp("FROM busybox:1.36\n", "    extract = true\n");
     auto r = run({"app.image"});
     expectFails(r, layers[0], "stolen", "a");
-    EXPECT_FALSE(fs::exists(out("app.image/image/rootfs/stolen")));
+    EXPECT_FALSE(Exists(out("app.image/image/rootfs/stolen")));
     expectOutsideUntouched();
 }
 
@@ -1457,10 +1448,10 @@ TEST_F(LayerLinkTest, DOCKER001_ADirectoryEntryReplacesALinkAndFilesGoBelowIt) {
     buildApp("FROM busybox:1.36\n", "    extract = true\n");
     auto r = run({"app.image"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
-    fs::path a = out("app.image/image/rootfs/a");
-    EXPECT_FALSE(fs::is_symlink(a));
-    EXPECT_EQ(readFile(a / "f"), "f\n");
-    EXPECT_FALSE(fs::exists(outside / "f"));
+    std::string a = out("app.image/image/rootfs/a");
+    EXPECT_FALSE(IsSymlink(a));
+    EXPECT_EQ(readFile(Join(a, "f")), "f\n");
+    EXPECT_FALSE(Exists(Join(outside, "f")));
     expectOutsideUntouched();
 }
 
@@ -1481,7 +1472,7 @@ TEST_F(LayerLinkTest, DOCKER001_S17_COPYFromAStageWhoseLayerWritesThroughALinkTh
     EXPECT_EQ(r.exit_code, 1) << printed;
     std::string e = errors(r);
     for (const std::string& s : {"the layer " + layers[0], std::string("\"a/evil\""), std::string("\"a\"")}) EXPECT_NE(e.find(s), std::string::npos) << s << "\n" << e;
-    EXPECT_FALSE(fs::exists(outside / "evil"));
+    EXPECT_FALSE(Exists(Join(outside, "evil")));
     expectOutsideUntouched();
 }
 
@@ -1498,13 +1489,13 @@ TEST_F(LayerLinkTest, CACHE004_S12_AnExtractedImagesAbsoluteLinksAreRewrittenAsR
     buildApp("FROM busybox:1.36\n", "    extract = true\n");
     auto r = run({"app.image"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
-    fs::path rootfs = out("app.image/image/rootfs");
+    std::string rootfs = out("app.image/image/rootfs");
     for (const auto& [l, target] : std::vector<std::pair<std::string, std::string>>{{"bin/sh", "busybox"}, {"lib", "usr/lib"}, {"usr/sbin/sh", "../../bin/busybox"}}) {
-        ASSERT_TRUE(fs::is_symlink(rootfs / l)) << l;
-        EXPECT_EQ(fs::read_symlink(rootfs / l), fs::path(target)) << l;
+        ASSERT_TRUE(IsSymlink(Join(rootfs, l))) << l;
+        EXPECT_EQ(Readlink(Join(rootfs, l)), std::string(target)) << l;
     }
-    EXPECT_EQ(readFile(rootfs / "bin/sh"), "busybox\n");
-    EXPECT_EQ(readFile(rootfs / "lib/libc.so"), "libc\n");
+    EXPECT_EQ(readFile(Join(rootfs, "bin/sh")), "busybox\n");
+    EXPECT_EQ(readFile(Join(rootfs, "lib/libc.so")), "libc\n");
 }
 
 // Counted from where the link lands: a link written through another link
@@ -1514,10 +1505,10 @@ TEST_F(LayerLinkTest, CACHE004_S12_ALinkWrittenThroughALinkIsRewrittenFromWhereI
     buildApp("FROM busybox:1.36\n", "    extract = true\n");
     auto r = run({"app.image"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
-    fs::path rootfs = out("app.image/image/rootfs");
-    ASSERT_TRUE(fs::is_symlink(rootfs / "usr/lib/f"));
-    EXPECT_EQ(fs::read_symlink(rootfs / "usr/lib/f"), fs::path("../share/f"));
-    EXPECT_EQ(readFile(rootfs / "lib/f"), "f\n");
+    std::string rootfs = out("app.image/image/rootfs");
+    ASSERT_TRUE(IsSymlink(Join(rootfs, "usr/lib/f")));
+    EXPECT_EQ(Readlink(Join(rootfs, "usr/lib/f")), std::string("../share/f"));
+    EXPECT_EQ(readFile(Join(rootfs, "lib/f")), "f\n");
 }
 
 // Only extract rewrites: a stage root that COPY --from reads keeps the
@@ -1541,7 +1532,7 @@ TEST_F(LayerLinkTest, CACHE004_S12_COPYFromCopiesALinkWithTheLayersTarget) {
 
 TEST_F(OciBuildTest, DOCKER001_ALinkInTheContextIsCopiedAsALink) {
     buildApp("FROM busybox:1.36\nCOPY hello.sh sh /\n");
-    fs::create_symlink("hello.sh", ws / "app/sh");
+    Symlink("hello.sh", Join(ws, "app/sh"));
     auto r = run({"app.image"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
     Built b = readImage(archive());
@@ -1557,22 +1548,22 @@ TEST_F(OciBuildTest, DOCKER001_ALinkInTheContextIsCopiedAsALink) {
 
 TEST_F(OciBuildTest, DOCKER001_ALinkInTheContextStaysALinkInAnExtractedRootfs) {
     buildApp("FROM busybox:1.36\nCOPY hello.sh sh /\n", "    extract = true\n");
-    fs::create_symlink("hello.sh", ws / "app/sh");
+    Symlink("hello.sh", Join(ws, "app/sh"));
     auto r = run({"app.image"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
-    fs::path sh = out("app.image/image/rootfs/sh");
-    ASSERT_TRUE(fs::is_symlink(sh)) << sh;
-    EXPECT_EQ(fs::read_symlink(sh), fs::path("hello.sh"));
+    std::string sh = out("app.image/image/rootfs/sh");
+    ASSERT_TRUE(IsSymlink(sh)) << sh;
+    EXPECT_EQ(Readlink(sh), std::string("hello.sh"));
 }
 
 TEST_F(OciBuildTest, DOCKER001_ChangingOnlyAContextLinksTargetBuildsTheImageAgain) {
     buildApp("FROM busybox:1.36\nCOPY sh /\n");
     write("app/other.sh", "echo other\n");
-    fs::create_symlink("hello.sh", ws / "app/sh");
+    Symlink("hello.sh", Join(ws, "app/sh"));
     auto r = run({"app.image"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
-    fs::remove(ws / "app/sh");
-    fs::create_symlink("other.sh", ws / "app/sh");
+    Remove(Join(ws, "app/sh"));
+    Symlink("other.sh", Join(ws, "app/sh"));
     r = run({"app.image"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
     EXPECT_EQ(executed(r), 1u) << printed;
