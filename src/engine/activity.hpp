@@ -4,15 +4,15 @@
 // fetches and uploads.
 #pragma once
 
+#include <gopp/chan.hpp>
+#include <gopp/sync.hpp>
+
 #include <chrono>
-#include <condition_variable>
 #include <cstdint>
 #include <functional>
 #include <map>
 #include <memory>
-#include <mutex>
 #include <string>
-#include <thread>
 
 namespace jolt::engine {
 
@@ -24,7 +24,7 @@ using StartActivity = std::function<std::shared_ptr<void>(std::string)>;
 class Activities {
 public:
     // print gets each line, ending with "\n"; it may be called from a
-    // thread of Activities' own. after is how long work runs before it is
+    // fiber of Activities' own. after is how long work runs before it is
     // named (1 s; shorter in tests).
     explicit Activities(std::function<void(const std::string&)> print, std::chrono::milliseconds after = std::chrono::seconds(1));
     ~Activities();
@@ -49,12 +49,13 @@ private:
 
     std::function<void(const std::string&)> print_;
     std::chrono::milliseconds after_;
-    std::mutex mu_;
-    std::condition_variable cv_;
+    gopp::sync::Mutex mu_;
+    // Wakes loop when work starts or Activities stop (one pending wake-up).
+    gopp::chan<bool> wake_ = gopp::make_chan<bool>(1);
     std::map<std::uint64_t, Work> work_;
     std::uint64_t next_ = 0;
     bool stop_ = false;
-    std::thread thread_;
+    gopp::sync::WaitGroup loop_;
 };
 
 // A duration as job lines write it: 0.4 s, 42 s (ENGINE-006).

@@ -1,12 +1,13 @@
 // Tests of how the client names its work that isn't a job (ENGINE-006).
 #include "engine/activity.hpp"
 
+#include <gopp/sync.hpp>
+#include <gopp/time.hpp>
 #include <gtest/gtest.h>
 
 #include <chrono>
 #include <mutex>
 #include <string>
-#include <thread>
 #include <vector>
 
 using namespace jolt::engine;
@@ -14,7 +15,7 @@ using namespace jolt::engine;
 namespace {
 
 struct Lines {
-    std::mutex mu;
+    gopp::sync::Mutex mu;
     std::vector<std::string> lines;
     void add(const std::string& s) {
         std::lock_guard lock(mu);
@@ -34,7 +35,7 @@ TEST(ENGINE006, S22_WorkThatTakesLongerThanTheThresholdIsNamedWhileItRuns) {
     Lines out;
     Activities a([&](const std::string& s) { out.add(s); }, std::chrono::milliseconds(50));
     auto token = a.Start("indexing the workspace");
-    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    gopp::time::Sleep(std::chrono::milliseconds(300));
     ASSERT_EQ(out.get(), std::vector<std::string>{"indexing the workspace...\n"});
     token.reset();
     auto lines = out.get();
@@ -48,9 +49,9 @@ TEST(ENGINE006, S23_WorkThatEndsWithinTheThresholdIsntNamed) {
     {
         Activities a([&](const std::string& s) { out.add(s); }, std::chrono::milliseconds(1000));
         auto token = a.Start("discovering the toolchain of linux-amd64-gcc");
-        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        gopp::time::Sleep(std::chrono::milliseconds(20));
         token.reset();
-        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        gopp::time::Sleep(std::chrono::milliseconds(20));
     }
     EXPECT_TRUE(out.get().empty());
 }

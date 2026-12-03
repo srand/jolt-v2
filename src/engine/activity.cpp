@@ -1,6 +1,9 @@
 #include "engine/activity.hpp"
 
+#include <gopp/time.hpp>
+
 #include <format>
+#include <mutex>
 
 namespace jolt::engine {
 
@@ -11,7 +14,7 @@ std::string ActivityTime(std::chrono::steady_clock::duration d) {
 
 Activities::Activities(std::function<void(const std::string&)> print, std::chrono::milliseconds after)
     : print_(std::move(print)), after_(after) {
-    thread_ = std::thread([this] { loop(); });
+    loop_.Go([this] { loop(); });
 }
 
 Activities::~Activities() {
@@ -19,8 +22,8 @@ Activities::~Activities() {
         std::lock_guard lock(mu_);
         stop_ = true;
     }
-    cv_.notify_all();
-    thread_.join();
+    wake_.trySend(true);
+    loop_.Wait();
 }
 
 std::shared_ptr<void> Activities::Start(std::string what) {
@@ -36,7 +39,7 @@ std::shared_ptr<void> Activities::Start(std::string what) {
         }
         work_.emplace(id, std::move(w));
     }
-    cv_.notify_all();
+    wake_.trySend(true);
     // The token ends the work when the last copy of it goes.
     return std::shared_ptr<void>(reinterpret_cast<void*>(id + 1), [this, id](void*) { end(id); });
 }
@@ -66,11 +69,16 @@ void Activities::loop() {
                 wake = std::min(wake, w.started + after_);
             }
         }
+        // Waits unlocked for a wake-up, or for the first work to name.
+        lock.unlock();
         if (wake == std::chrono::steady_clock::time_point::max()) {
-            cv_.wait(lock);
+            wake_.recv();
         } else {
-            cv_.wait_until(lock, wake);
+            auto timer = gopp::time::NewTimer(wake - std::chrono::steady_clock::now());
+            gopp::select(gopp::recv(wake_, [] {}), gopp::recv(timer->C, [] {}));
+            timer->Stop();
         }
+        lock.lock();
     }
 }
 
