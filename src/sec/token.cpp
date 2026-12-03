@@ -4,27 +4,30 @@
 
 #include <gopp/crypto/rand.hpp>
 #include <gopp/encoding/base64.hpp>
+#include <gopp/errors.hpp>
+#include <gopp/os.hpp>
+#include <gopp/syscall.hpp>
 
 #include <algorithm>
 #include <cerrno>
 #include <charconv>
-#include <cstring>
-#include <filesystem>
 #include <format>
-#include <fstream>
 #include <set>
 #include <sstream>
-
-#include <fcntl.h>
-#include <sys/file.h>
-#include <sys/stat.h>
-#include <unistd.h>
+#include <system_error>
 
 namespace jolt::sec {
 
-namespace fs = std::filesystem;
+namespace os = gopp::os;
+namespace syscall = gopp::syscall;
 
 namespace {
+
+// The errno of a system call's error, EIO for any other.
+int codeOf(const gopp::error& err) {
+    if (const auto* e = gopp::errors::As<syscall::Errno>(err)) return e->Code;
+    return EIO;
+}
 
 constexpr std::string_view Header = "jolt-token-store 1";
 constexpr std::string_view Base64Url = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
@@ -68,21 +71,22 @@ struct StoreData {
     std::vector<StoredToken> tokens;
 };
 
-std::optional<std::string> readFile(const fs::path& p, bool& missing) {
+// The file's content; or nothing, with missing set if the file doesn't
+// exist, and error the errno of why it can't be read.
+std::optional<std::string> readFile(const std::string& p, bool& missing, int* error = nullptr) {
     missing = false;
-    std::ifstream f(p, std::ios::binary);
-    if (!f) {
-        missing = !fs::exists(p);
+    auto [data, err] = os::ReadFile(p);
+    if (err) {
+        const int code = codeOf(err);
+        missing = code == ENOENT || code == ENOTDIR;
+        if (error) *error = code;
         return std::nullopt;
     }
-    std::stringstream ss;
-    ss << f.rdbuf();
-    if (f.bad()) return std::nullopt;
-    return ss.str();
+    return std::string(gopp::asStringView(data));
 }
 
 // The store's content, or an error naming the file and the line.
-std::variant<StoreData, std::string> parseStore(const fs::path& file, std::string_view text) {
+std::variant<StoreData, std::string> parseStore(const std::string& file, std::string_view text) {
     StoreData d;
     std::size_t lineNo = 0;
     std::set<std::string> ids, hashes;
@@ -92,9 +96,9 @@ std::variant<StoreData, std::string> parseStore(const fs::path& file, std::strin
         std::string_view line = text.substr(0, nl);
         text = nl == std::string_view::npos ? std::string_view() : text.substr(nl + 1);
         ++lineNo;
-        auto bad = [&] { return std::format("{}:{}: not a valid token store line", file.string(), lineNo); };
+        auto bad = [&] { return std::format("{}:{}: not a valid token store line", file, lineNo); };
         if (lineNo == 1) {
-            if (line != Header) return std::format("{} isn't a token store", file.string());
+            if (line != Header) return std::format("{} isn't a token store", file);
             continue;
         }
         if (line.empty()) continue;
@@ -123,7 +127,7 @@ std::variant<StoreData, std::string> parseStore(const fs::path& file, std::strin
         if (!ids.insert(t.id).second || !hashes.insert(t.hash).second) return bad();
         d.tokens.push_back(std::move(t));
     }
-    if (lineNo == 0) return std::format("{} isn't a token store", file.string());
+    if (lineNo == 0) return std::format("{} isn't a token store", file);
     return d;
 }
 
@@ -138,97 +142,93 @@ std::string encodeStore(const StoreData& d) {
     return out;
 }
 
-std::string errnoText(int e) { return std::strerror(e); }
+std::string errnoText(int e) { return std::generic_category().message(e); }
+std::string errnoText(const gopp::error& err) { return errnoText(codeOf(err)); }
 
 // Writes data to p at once: aside, then renamed over it. Mode 0600.
-std::optional<std::string> replaceFile(const fs::path& p, std::string_view data) {
-    fs::path tmp = p;
-    tmp += std::format(".tmp-{}", ::getpid());
-    int fd = ::open(tmp.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
-    if (fd < 0) return std::format("can't write {}: {}", tmp.string(), errnoText(errno));
-    std::size_t done = 0;
-    while (done < data.size()) {
-        ssize_t n = ::write(fd, data.data() + done, data.size() - done);
-        if (n < 0) {
-            if (errno == EINTR) continue;
-            int e = errno;
-            ::close(fd);
-            ::unlink(tmp.c_str());
-            return std::format("can't write {}: {}", tmp.string(), errnoText(e));
-        }
-        done += static_cast<std::size_t>(n);
+std::optional<std::string> replaceFile(const std::string& p, std::string_view data) {
+    const std::string tmp = p + std::format(".tmp-{}", os::Getpid());
+    auto [f, err] = os::OpenFile(tmp, os::O_WRONLY_ | os::O_CREATE_ | os::O_TRUNC_, 0600);
+    if (err) return std::format("can't write {}: {}", tmp, errnoText(err));
+    if (auto [n, werr] = f->WriteString(data); werr) {
+        (void)f->Close();
+        (void)os::Remove(tmp);
+        return std::format("can't write {}: {}", tmp, errnoText(werr));
     }
-    if (::fsync(fd) != 0 || ::close(fd) != 0) {
-        int e = errno;
-        ::unlink(tmp.c_str());
-        return std::format("can't write {}: {}", tmp.string(), errnoText(e));
+    gopp::error serr = f->Sync();
+    gopp::error cerr = f->Close();
+    if (serr || cerr) {
+        (void)os::Remove(tmp);
+        return std::format("can't write {}: {}", tmp, errnoText(serr ? serr : cerr));
     }
-    if (::rename(tmp.c_str(), p.c_str()) != 0) {
-        int e = errno;
-        ::unlink(tmp.c_str());
-        return std::format("can't write {}: {}", p.string(), errnoText(e));
+    if (auto rerr = os::Rename(tmp, p)) {
+        (void)os::Remove(tmp);
+        return std::format("can't write {}: {}", p, errnoText(rerr));
     }
     return std::nullopt;
 }
 
-fs::path sidecar(const fs::path& store, std::string_view suffix) {
-    fs::path p = store;
-    p += suffix;
-    return p;
-}
+std::string sidecar(const std::string& store, std::string_view suffix) { return store + std::string(suffix); }
 
 // An exclusive lock on <store>.lock for one change, which creates the
 // store's directory (mode 0700) if needed.
 class ChangeLock {
 public:
-    explicit ChangeLock(const fs::path& store) {
-        std::error_code ec;
-        fs::path dir = store.parent_path();
-        if (!dir.empty() && !fs::exists(dir, ec)) {
-            fs::create_directories(dir, ec);
-            if (ec) {
-                error_ = std::format("can't create {}: {}", dir.string(), ec.message());
+    explicit ChangeLock(const std::string& store) {
+        // The store's directory, as std::filesystem::path::parent_path
+        // gave it: none for a name without one.
+        const auto slash = store.rfind('/');
+        std::string dir = slash == std::string::npos ? std::string() : slash == 0 ? std::string("/") : store.substr(0, slash);
+        if (!dir.empty() && os::Stat(dir).second) {
+            if (auto err = os::MkdirAll(dir, 0777)) {
+                error_ = std::format("can't create {}: {}", dir, errnoText(err));
                 return;
             }
-            fs::permissions(dir, fs::perms::owner_all, ec);
+            (void)os::Chmod(dir, 0700);
         }
-        fs::path lock = sidecar(store, ".lock");
-        fd_ = ::open(lock.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0600);
-        if (fd_ < 0) {
-            error_ = std::format("can't open {}: {}", lock.string(), errnoText(errno));
+        const std::string lock = sidecar(store, ".lock");
+        auto [f, err] = os::OpenFile(lock, os::O_RDWR_ | os::O_CREATE_, 0600);
+        if (err) {
+            error_ = std::format("can't open {}: {}", lock, errnoText(err));
             return;
         }
-        while (::flock(fd_, LOCK_EX) != 0) {
-            if (errno != EINTR) {
-                error_ = std::format("can't lock {}: {}", lock.string(), errnoText(errno));
+        file_ = f;
+        // Waits as a blocking call, which hands the processor to another
+        // thread meanwhile.
+        for (;;) {
+            auto ferr = syscall::Flock(static_cast<int>(file_->Fd()), syscall::LOCK_EX_);
+            if (!ferr) break;
+            if (ferr != syscall::EINTR_) {
+                error_ = std::format("can't lock {}: {}", lock, errnoText(ferr));
                 return;
             }
         }
     }
     ~ChangeLock() {
-        if (fd_ >= 0) ::close(fd_);
+        if (file_) (void)file_->Close();
     }
     ChangeLock(const ChangeLock&) = delete;
     ChangeLock& operator=(const ChangeLock&) = delete;
     const std::optional<std::string>& Error() const { return error_; }
 
 private:
-    int fd_ = -1;
+    gopp::ptr<os::File> file_;
     std::optional<std::string> error_;
 };
 
 // The store in file, empty if it doesn't exist.
-std::variant<StoreData, std::string> loadStore(const fs::path& file) {
+std::variant<StoreData, std::string> loadStore(const std::string& file) {
     bool missing = false;
-    auto text = readFile(file, missing);
+    int error = 0;
+    auto text = readFile(file, missing, &error);
     if (!text) {
         if (missing) return StoreData{};
-        return std::format("can't read {}: {}", file.string(), errnoText(errno));
+        return std::format("can't read {}: {}", file, errnoText(error));
     }
     return parseStore(file, *text);
 }
 
-std::map<std::string, Time> readLastUse(const fs::path& store) {
+std::map<std::string, Time> readLastUse(const std::string& store) {
     std::map<std::string, Time> out;
     bool missing = false;
     auto text = readFile(sidecar(store, ".last-use"), missing);
@@ -247,7 +247,7 @@ TokenInfo infoOf(const StoredToken& t) { return TokenInfo{t.id, t.role, t.create
 
 // Runs change on the store under its lock and writes the result.
 template <class T, class F>
-Result<T> change(const fs::path& file, F&& fn) {
+Result<T> change(const std::string& file, F&& fn) {
     ChangeLock lock(file);
     if (lock.Error()) return StoreError{*lock.Error()};
     auto loaded = loadStore(file);
@@ -365,12 +365,10 @@ Verifier::Verifier(std::string store, Options options) : store_(std::move(store)
 Verifier::~Verifier() = default;
 
 void Verifier::refresh() {
-    struct stat st{};
+    syscall::Stat_t st;
     std::optional<std::tuple<std::uintmax_t, std::int64_t, std::uint64_t>> stamp;
-    if (::stat(store_.c_str(), &st) == 0) {
-        stamp = std::tuple{static_cast<std::uintmax_t>(st.st_size),
-                           static_cast<std::int64_t>(st.st_mtim.tv_sec) * 1000000000 + st.st_mtim.tv_nsec,
-                           static_cast<std::uint64_t>(st.st_ino)};
+    if (!syscall::Stat(store_, &st)) {
+        stamp = std::tuple{static_cast<std::uintmax_t>(st.Size), st.Mtim.Nano(), static_cast<std::uint64_t>(st.Ino)};
     }
     // A store that couldn't be read is tried again on every request, since
     // what fixes it, such as its permissions, may not change its stamp.

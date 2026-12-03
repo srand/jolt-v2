@@ -3,17 +3,13 @@
 #include <gopp/encoding/base64.hpp>
 #include <gopp/errors.hpp>
 #include <gopp/fmt.hpp>
+#include <gopp/os.hpp>
+#include <gopp/syscall.hpp>
 
-#include <filesystem>
 #include <format>
-#include <fstream>
-#include <sstream>
-
-#include <sys/stat.h>
 
 namespace jolt::sec {
 
-namespace fs = std::filesystem;
 using namespace gopp;
 
 std::variant<std::shared_ptr<CertificateFiles>, std::string> CertificateFiles::Load(std::string cert, std::string key, Log log) {
@@ -24,9 +20,9 @@ std::variant<std::shared_ptr<CertificateFiles>, std::string> CertificateFiles::L
 }
 
 CertificateFiles::Stamp CertificateFiles::stampOf(const std::string& p) const {
-    struct stat st{};
-    if (::stat(p.c_str(), &st) != 0) return std::nullopt;
-    return std::pair{static_cast<std::int64_t>(st.st_mtim.tv_sec) * 1000000000 + st.st_mtim.tv_nsec, static_cast<std::uint64_t>(st.st_ino)};
+    syscall::Stat_t st;
+    if (syscall::Stat(p, &st)) return std::nullopt;
+    return std::pair{st.Mtim.Nano(), static_cast<std::uint64_t>(st.Ino)};
 }
 
 std::optional<std::string> CertificateFiles::load() {
@@ -72,22 +68,20 @@ struct Leaf {
     std::string err;
 };
 
-Leaf leafOf(const fs::path& file) {
-    std::ifstream in(file, std::ios::binary);
-    if (!in) return {{}, std::format("can't read the certificate {}", file.string())};
-    std::stringstream ss;
-    ss << in.rdbuf();
-    std::string pem = ss.str();
+Leaf leafOf(const std::string& file) {
+    auto [data, rerr] = os::ReadFile(file);
+    if (rerr) return {{}, std::format("can't read the certificate {}", file)};
+    std::string pem(asStringView(data));
     constexpr std::string_view begin = "-----BEGIN CERTIFICATE-----", end = "-----END CERTIFICATE-----";
     auto b = pem.find(begin);
     auto e = b == std::string::npos ? std::string::npos : pem.find(end, b);
-    if (e == std::string::npos) return {{}, std::format("{} holds no PEM certificate", file.string())};
+    if (e == std::string::npos) return {{}, std::format("{} holds no PEM certificate", file)};
     std::string body;
     for (char c : std::string_view(pem).substr(b + begin.size(), e - b - begin.size())) {
         if (c != '\n' && c != '\r' && c != ' ' && c != '\t') body += c;
     }
     auto [der, err] = base64::StdEncoding.DecodeString(body);
-    if (err || der.size() == 0) return {{}, std::format("{} holds no PEM certificate", file.string())};
+    if (err || der.size() == 0) return {{}, std::format("{} holds no PEM certificate", file)};
     return {std::string(reinterpret_cast<const char*>(der.data()), der.size()), {}};
 }
 

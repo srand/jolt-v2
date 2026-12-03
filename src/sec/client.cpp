@@ -1,32 +1,37 @@
 #include "sec/client.hpp"
 
+#include <gopp/errors.hpp>
+#include <gopp/os.hpp>
+#include <gopp/path/filepath.hpp>
 #include <gopp/string.hpp>
+#include <gopp/syscall.hpp>
 
-#include <cstdlib>
-#include <cstring>
-#include <filesystem>
 #include <format>
-#include <fstream>
 #include <random>
-#include <sstream>
-
-#include <fcntl.h>
-#include <sys/stat.h>
-#include <unistd.h>
+#include <system_error>
 
 namespace jolt::sec {
 
-namespace fs = std::filesystem;
 using namespace gopp;
 
 namespace {
 
-std::optional<std::string> readAll(const fs::path& p) {
-    std::ifstream f(p, std::ios::binary);
-    if (!f) return std::nullopt;
-    std::stringstream ss;
-    ss << f.rdbuf();
-    return ss.str();
+std::optional<std::string> readAll(const std::string& p) {
+    auto [data, err] = os::ReadFile(p);
+    if (err) return std::nullopt;
+    return std::string(asStringView(data));
+}
+
+// strerror's message for a system call's error, as std::error_code gave it.
+std::string message(const gopp::error& err) {
+    if (const auto* e = errors::As<syscall::Errno>(err)) return std::generic_category().message(e->Code);
+    return std::string(err->Error().view());
+}
+
+// The variable's value, or fallback if it isn't set.
+std::string envOr(std::string_view name, std::string_view fallback) {
+    auto [v, ok] = os::LookupEnv(name);
+    return ok ? v.str() : std::string(fallback);
 }
 
 std::string trimmed(std::string s) {
@@ -41,18 +46,16 @@ std::string trimmed(std::string s) {
 
 std::string TokenFilePath() {
 #if defined(_WIN32)
-    const char* appdata = std::getenv("APPDATA");
-    return fs::path(appdata ? appdata : ".") / "jolt" / "token";
+    return filepath::Join(envOr("APPDATA", "."), "jolt", "token").str();
 #else
-    if (const char* x = std::getenv("XDG_CONFIG_HOME"); x && *x) return fs::path(x) / "jolt" / "token";
-    const char* home = std::getenv("HOME");
-    return fs::path(home ? home : ".") / ".config" / "jolt" / "token";
+    if (auto x = os::Getenv("XDG_CONFIG_HOME"); !x.empty()) return filepath::Join(x, "jolt", "token").str();
+    return filepath::Join(envOr("HOME", "."), ".config", "jolt", "token").str();
 #endif
 }
 
 TokenSource TokenSource::FromEnvironment() {
     TokenSource s;
-    if (const char* t = std::getenv("JOLT_TOKEN")) s.env = std::string(t);
+    if (auto [t, ok] = os::LookupEnv("JOLT_TOKEN"); ok) s.env = t.str();
     s.file = TokenFilePath();
     return s;
 }
@@ -64,18 +67,17 @@ std::variant<std::optional<std::string>, TokenError> LoadToken(const TokenSource
         return std::optional<std::string>(std::move(t));
     }
 #if !defined(_WIN32)
-    struct stat st{};
-    if (::stat(source.file.c_str(), &st) != 0) return std::optional<std::string>{};
+    auto [st, err] = os::Stat(source.file);
+    if (err) return std::optional<std::string>{};
     // Only its owner may read or write it (SEC-001).
-    if ((st.st_mode & 077) != 0) {
+    if ((st->Mode() & 077) != 0) {
         return TokenError{std::format("{}: the token file can be read or written by others than its owner; restrict it with: chmod 600 {}",
                                       source.file, source.file)};
     }
 #else
     // TODO(SEC-001): refuse a token file with an ACL entry for another user,
     // once Jolt builds for Windows.
-    std::error_code ec;
-    if (!fs::exists(source.file, ec)) return std::optional<std::string>{};
+    if (os::Stat(source.file).second) return std::optional<std::string>{};
 #endif
     auto text = readAll(source.file);
     if (!text) return TokenError{std::format("{}: can't read the token file", source.file)};
@@ -85,37 +87,32 @@ std::variant<std::optional<std::string>, TokenError> LoadToken(const TokenSource
 }
 
 std::optional<std::string> WriteTokenFile(const std::string& file, std::string_view token) {
-    std::error_code ec;
-    fs::path dir = fs::path(file).parent_path();
-    if (!dir.empty() && !fs::exists(dir, ec)) {
-        fs::create_directories(dir, ec);
-        if (ec) return std::format("{}: can't create the directory: {}", dir.string(), ec.message());
-        fs::permissions(dir, fs::perms::owner_all, fs::perm_options::replace, ec);
+    // The directory, as std::filesystem::path::parent_path gave it: none
+    // for a file name without one.
+    const auto slash = file.rfind('/');
+    std::string dir = slash == std::string::npos ? std::string() : file.substr(0, slash);
+    if (slash == 0) dir = "/";
+    if (!dir.empty() && os::Stat(dir).second) {
+        if (auto err = os::MkdirAll(dir, 0777)) return std::format("{}: can't create the directory: {}", dir, message(err));
+        (void)os::Chmod(dir, 0700);
     }
     // Written aside with mode 0600 from the start, then renamed over the old one.
     std::mt19937_64 rng(std::random_device{}());
-    fs::path tmp = file;
-    tmp += std::format(".{:016x}.tmp", rng());
-    int fd = ::open(tmp.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
-    if (fd < 0) return std::format("{}: can't write the token file: {}", file, std::strerror(errno));
+    const std::string tmp = file + std::format(".{:016x}.tmp", rng());
+    auto [f, oerr] = os::OpenFile(tmp, os::O_WRONLY_ | os::O_CREATE_ | os::O_EXCL_, 0600);
+    if (oerr) return std::format("{}: can't write the token file: {}", file, message(oerr));
     std::string content = std::string(token) + "\n";
-    bool ok = ::fchmod(fd, 0600) == 0;
-    for (std::size_t off = 0; ok && off < content.size();) {
-        auto n = ::write(fd, content.data() + off, content.size() - off);
-        if (n <= 0) ok = false;
-        else off += static_cast<std::size_t>(n);
-    }
-    ok = ::fsync(fd) == 0 && ok;
-    ok = ::close(fd) == 0 && ok;
+    bool ok = !f->Chmod(0600);
+    if (ok) ok = !f->WriteString(content).second;
+    ok = !f->Sync() && ok;
+    ok = !f->Close() && ok;
     if (!ok) {
-        fs::remove(tmp, ec);
+        (void)os::Remove(tmp);
         return std::format("{}: can't write the token file", file);
     }
-    fs::rename(tmp, file, ec);
-    if (ec) {
-        std::error_code rec;
-        fs::remove(tmp, rec);
-        return std::format("{}: can't write the token file: {}", file, ec.message());
+    if (auto err = os::Rename(tmp, file)) {
+        (void)os::Remove(tmp);
+        return std::format("{}: can't write the token file: {}", file, message(err));
     }
     return std::nullopt;
 }
@@ -124,28 +121,28 @@ std::string SystemRootsPEM() {
     // As Go's crypto/x509 on Linux, and OpenSSL's defaults (SSL_CERT_FILE,
     // SSL_CERT_DIR).
     std::string out;
-    auto addFile = [&](const fs::path& p) -> bool {
+    auto addFile = [&](const std::string& p) -> bool {
         auto t = readAll(p);
         if (!t || t->find("-----BEGIN CERTIFICATE-----") == std::string::npos) return false;
         out += *t;
         if (!out.ends_with("\n")) out += "\n";
         return true;
     };
-    auto addDir = [&](const fs::path& d) -> bool {
+    auto addDir = [&](const std::string& d) -> bool {
         bool any = false;
-        std::error_code ec;
-        for (fs::directory_iterator it(d, ec), end; !ec && it != end; it.increment(ec)) {
-            std::error_code fec;
-            if (fs::is_regular_file(it->path(), fec) && addFile(it->path())) any = true;
+        auto [entries, err] = os::ReadDir(d);
+        for (const auto& e : entries) {
+            const std::string p = filepath::Join(d, e->Name()).str();
+            if (auto [fi, serr] = os::Stat(p); !serr && fi->Mode().IsRegular() && addFile(p)) any = true;
         }
         return any;
     };
-    const char* file = std::getenv("SSL_CERT_FILE");
-    const char* dir = std::getenv("SSL_CERT_DIR");
-    if (file || dir) {
-        if (file) addFile(file);
-        if (dir) {
-            std::string dirs = dir;
+    auto [file, hasFile] = os::LookupEnv("SSL_CERT_FILE");
+    auto [dir, hasDir] = os::LookupEnv("SSL_CERT_DIR");
+    if (hasFile || hasDir) {
+        if (hasFile) addFile(file.str());
+        if (hasDir) {
+            std::string dirs = dir.str();
             for (std::size_t start = 0; start <= dirs.size();) {
                 auto colon = dirs.find(':', start);
                 std::string d = dirs.substr(start, colon == std::string::npos ? std::string::npos : colon - start);

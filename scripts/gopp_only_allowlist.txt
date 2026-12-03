@@ -9,9 +9,6 @@
 # the list is empty.
 src/sandbox/linux.cpp
 src/sandbox/sandbox.hpp
-src/sec/client.cpp
-src/sec/grpc.cpp
-src/sec/token.cpp
 tests/cache/client_test.cpp
 tests/cache/contract_test.cpp
 tests/cache/local_test.cpp
