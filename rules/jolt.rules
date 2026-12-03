@@ -66,3 +66,27 @@ rule jolt.proto {
   provides headers += outputs(".pb.hpp")
   provides incpaths += outputs("gen/")
 }
+
+# The ADR-0021 check, scripts/check_gopp_only.py: Jolt's code in src/ and
+# tests/ reaches the operating system only through go++ and makes no
+# thread-blocking calls. The job reads the script, the list of files not yet
+# migrated and the C++ files of the build, which it gets as arguments (its
+# sandbox lets it read only its inputs), and fails on a violation in a file
+# that isn't on the list, or on a line of the list that names a migrated or
+# missing file. Its artifact gopp_only holds the check's one-line summary; a
+# task that uses the rule runs the check when it is requested (ENGINE-004).
+rule gopp_only.check {
+  param script: path
+  param allowlist: path
+  param files: list<path>
+  use host.python3
+
+  job {
+    inputs  = [script, allowlist] + files
+    outputs = ["gopp_only.txt"]
+    run     = ["${host.python3}", "-I", "-B", script, "--allowlist", allowlist, "--output", "${out}/gopp_only.txt"] + files
+  }
+  export gopp_only {
+    files: list<path> = outputs(".txt")
+  }
+}

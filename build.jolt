@@ -8,6 +8,7 @@ GCC 16 (ADR-0015), which targets musl: the programs link fully statically
 Tasks:
   blake3        the vendored BLAKE3 C library (third_party/blake3, ADR-0009)
   jolt          the jolt client
+  jolt/gopp-only  the ADR-0021 check of src/ and tests/ (scripts/check_gopp_only.py)
   jolt/lib      everything but main(), shared by the client and the tests
   jolt/proto    C++ generated from requirements/contracts/scheduler.proto
   jolt/tests    the unit test program
@@ -17,6 +18,7 @@ Tasks:
 import os
 
 from jolt import include
+from jolt import Task
 from jolt.pkgs import googletest  # noqa: F401
 from jolt.plugins import cxx, googletest
 from jolt.plugins.googletest import GTestRunner
@@ -160,13 +162,31 @@ class Jolt(JoltProject, cxx.Executable):
     sources = ["cmd/jolt/*.cpp"]
 
 
+@influence.files("scripts/check_gopp_only.py")
+@influence.files("scripts/gopp_only_allowlist.txt")
+@influence.files("src")
+@influence.files("tests")
+class GoppOnly(Task):
+    """
+    The ADR-0021 check: Jolt's code in src/ and tests/ reaches the OS only
+    through go++ and makes no thread-blocking calls. Fails on a violation in
+    a file that isn't on scripts/gopp_only_allowlist.txt, or on a line of the
+    list that names a migrated or missing file.
+    """
+    name = "jolt/gopp-only"
+
+    def run(self, deps, tools):
+        tools.run("python3 -B scripts/check_gopp_only.py")
+
+
 # tests/acceptance/inspect_test.cpp embeds the schema it validates jolt
 # inspect --json against with #embed (ENGINE-009).
 @influence.files("requirements/contracts/inspect.schema.json")
 class Tests(JoltProject, cxx.Executable):
     """ Unit tests. """
     name = "jolt/tests"
-    requires = ["jolt/lib", "google/test"]
+    # jolt/gopp-only: the ADR-0021 check fails the test program's build.
+    requires = ["jolt/lib", "google/test", "jolt/gopp-only"]
     sources = ["tests/main.cpp", "tests/*/*.cpp", "tests/*/*.hpp"]
     incpaths = ["tests"]
 

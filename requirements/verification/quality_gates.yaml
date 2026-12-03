@@ -19,7 +19,7 @@ quality_gates:
     command: [aint, check]
     required: true
   - id: BUILD
-    description: The library and the test program build with the Nix shell's GCC 16 through legacy Jolt (ADR-0015); warnings are errors.
+    description: The library and the test program build with the Nix shell's GCC 16 through legacy Jolt (ADR-0015); warnings are errors, and the ADR-0021 check of src/ and tests/ (scripts/check_gopp_only.py, task jolt/gopp-only) passes.
     command: [nix-shell, --run, "python3 -m jolt build jolt/tests"]
     required: true
   - id: UNIT-TESTS

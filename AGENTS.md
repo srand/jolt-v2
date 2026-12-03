@@ -46,7 +46,25 @@ nix-shell --run 'python3 -m jolt build jolt/tests'          # build the library 
 nix-shell --run 'python3 -m jolt build test'                # build and run the unit tests (gate UNIT-TESTS)
 nix-shell --run "python3 -m jolt build test:filter='DSL001*'"  # run a subset (googletest filter)
 # lint: compiler warnings are errors: -Wall -Wextra -pedantic -Werror (part of BUILD)
+python3 scripts/check_gopp_only.py                          # the ADR-0021 check alone (part of BUILD)
 ```
+
+The ADR-0021 check (`scripts/check_gopp_only.py`) fails the build when a
+C++ file of `src/` or `tests/` reaches the OS other than through go++ or
+blocks its thread: `<filesystem>`, `<fstream>`, `<thread>` and the like,
+`std::filesystem`, iostreams on files and the terminal, `std::thread` and
+`std::mutex`, C stdio and direct libc and POSIX calls (`::open(`,
+`::stat(`, `fork(`, ...). Comments and string literals don't count. It
+checks the sources the builds compile and the headers they include, and
+skips the files on `scripts/gopp_only_allowlist.txt`, those not yet
+migrated. That list only shrinks: a new file is never added to it, and the
+check fails when a listed file no longer has a violation, until its line is
+removed (`python3 scripts/check_gopp_only.py --shrink`). `--all` also
+prints the violations of the listed files. The legacy build runs it in the
+task `jolt/gopp-only`, which `jolt/tests` requires; the new Jolt in
+`jolt.check`, `jolt.tests` and `jolt.verify` (`rule.gopp_only.check` in
+`rules/jolt.rules`). Its own tests: `python3 -m unittest discover -s
+scripts -p 'test_*.py'`.
 
 Jolt is also built with the new Jolt, in parallel with the legacy build:
 `jolt.workspace`, `jolt.build` and `third_party/jolt.build` describe the same

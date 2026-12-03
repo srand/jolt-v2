@@ -56,10 +56,25 @@ task jolt.cli {
   cxx.sources = glob("cmd/jolt/*.cpp")
 }
 
+# The ADR-0021 check of src/ and tests/ (scripts/check_gopp_only.py,
+# rule.gopp_only.check in rules/jolt.rules): jolt build jolt.check. jolt.tests
+# and jolt.verify run it too, so that every build of the test program does.
+preset jolt.gopp_only {
+  gopp_only.script    = "scripts/check_gopp_only.py"
+  gopp_only.allowlist = "scripts/gopp_only_allowlist.txt"
+  gopp_only.files     = glob("src/*/*.cpp", "src/*/*.hpp", "tests/*.cpp", "tests/*/*.cpp", "tests/*/*.hpp")
+}
+
+task jolt.check {
+  use rule.gopp_only.check
+  use preset.jolt.gopp_only
+}
+
 # The unit test program.
 task jolt.tests {
   use rule.cxx.executable
   use preset.jolt.program
+  use rule.gopp_only.check { use preset.jolt.gopp_only }
   requires    = [jolt.lib, syslib.googletest, syslib.mimalloc]
   cxx.sources = ["tests/main.cpp"] + glob("tests/*/*.cpp")
   # tests/acceptance/inspect_test.cpp embeds the schema of jolt inspect
@@ -89,6 +104,7 @@ task jolt.verify {
     filter = filter
     brief  = true
   }
+  use rule.gopp_only.check { use preset.jolt.gopp_only }
   # Some tests run jobs side by side.
   resources googletest.run {
     cpus = 4
