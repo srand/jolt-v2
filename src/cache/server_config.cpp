@@ -3,17 +3,16 @@
 #include "dsl/eval.hpp"
 #include "dsl/parser.hpp"
 
-#include <cerrno>
+#include <gopp/errors.hpp>
+#include <gopp/os.hpp>
+#include <gopp/path/filepath.hpp>
+#include <gopp/syscall.hpp>
+
 #include <charconv>
-#include <cstring>
-#include <filesystem>
 #include <format>
-#include <fstream>
-#include <sstream>
+#include <system_error>
 
 namespace jolt::cache {
-
-namespace fs = std::filesystem;
 
 namespace {
 
@@ -25,7 +24,7 @@ struct Fail {
 
 class Loader {
 public:
-    Loader(const dsl::File& f, fs::path dir) : f_(f), dir_(std::move(dir)), ctx_{f.path, {}, nullptr} {}
+    Loader(const dsl::File& f, std::string dir) : f_(f), dir_(std::move(dir)), ctx_{f.path, {}, nullptr} {}
 
     ServerConfig Load() {
         const dsl::Stmt* block = nullptr;
@@ -67,7 +66,7 @@ public:
 
 private:
     const dsl::File& f_;
-    fs::path dir_;
+    std::string dir_;
     dsl::EvalContext ctx_;
 
     [[noreturn]] void fail(dsl::Pos pos, std::string msg) const { throw Fail{dsl::Error{f_.path, pos, std::move(msg)}}; }
@@ -86,26 +85,28 @@ private:
         return out;
     }
 
-    fs::path path(const dsl::Stmt& s) const {
-        fs::path p = string(s);
-        return p.is_absolute() ? p : dir_ / p;
+    std::string path(const dsl::Stmt& s) const {
+        std::string p = string(s);
+        return gopp::filepath::IsAbs(p) ? p : gopp::filepath::Join(dir_, p).str();
     }
 };
 
 }  // namespace
 
-std::string ServerConfig::TokenStore() const { return token_store ? *token_store : (fs::path(storage) / "token-store").string(); }
+std::string ServerConfig::TokenStore() const { return token_store ? *token_store : gopp::filepath::Join(storage, "token-store").str(); }
 
 std::variant<ServerConfig, std::string> LoadServerConfig(const std::string& file) {
-    std::ifstream in(file, std::ios::binary);
-    if (!in) return std::format("can't read the configuration file {}: {}", file, std::strerror(errno));
-    std::stringstream ss;
-    ss << in.rdbuf();
-    dsl::SourceFile src{file, ss.str(), dsl::FileKind::workspace};
+    auto [data, err] = gopp::os::ReadFile(file);
+    if (err) {
+        const auto* e = gopp::errors::As<gopp::syscall::Errno>(err);
+        return std::format("can't read the configuration file {}: {}", file, e ? std::generic_category().message(e->Code) : std::string(err->Error().view()));
+    }
+    dsl::SourceFile src{file, std::string(gopp::asStringView(data)), dsl::FileKind::workspace};
     auto parsed = dsl::Parse(src);
     if (parsed.error) return parsed.error->String();
     try {
-        return Loader(*parsed.file, fs::absolute(file).parent_path()).Load();
+        auto [abs, aerr] = gopp::filepath::Abs(file);
+        return Loader(*parsed.file, gopp::filepath::Dir(abs).str()).Load();
     } catch (const Fail& f) {
         return f.err.String();
     }

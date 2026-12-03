@@ -9,22 +9,22 @@
 #include <gopp/context.hpp>
 #include <gopp/errors.hpp>
 #include <gopp/io.hpp>
+#include <gopp/os.hpp>
+#include <gopp/path/filepath.hpp>
 #include <gopp/proto.hpp>
 #include <gopp/runtime.hpp>
+#include <gopp/syscall.hpp>
 #include <gopp/time.hpp>
 
 #include <algorithm>
 #include <atomic>
 #include <cstring>
-#include <filesystem>
 #include <format>
-#include <fstream>
 #include <random>
 #include <set>
 
 namespace jolt::cache {
 
-namespace fs = std::filesystem;
 namespace pb = jolt::cache::v1;
 namespace codes = gopp::grpc::codes;
 namespace status = gopp::grpc::status;
@@ -68,16 +68,36 @@ std::variant<std::string, std::string> targetOf(const std::string& url) {
     return std::variant<std::string, std::string>(std::in_place_index<0>, rest);
 }
 
-std::optional<std::string> readFile(const fs::path& p) {
-    std::ifstream f(p, std::ios::binary);
-    if (!f) return std::nullopt;
-    return std::string(std::istreambuf_iterator<char>(f), {});
+std::optional<std::string> readFile(const std::string& p) {
+    auto [data, err] = os::ReadFile(p);
+    if (err) return std::nullopt;
+    return std::string(asStringView(data));
 }
 
 // A downloaded file's mode: owner-only, executable if its flag says so.
-void setMode(const fs::path& p, bool executable) {
-    std::error_code ec;
-    fs::permissions(p, executable ? fs::perms::owner_all : fs::perms::owner_read | fs::perms::owner_write, fs::perm_options::replace, ec);
+void setMode(const std::string& p, bool executable) { (void)os::Chmod(p, executable ? 0700 : 0600); }
+
+// strerror's message for a system call's error, as std::error_code gave it.
+std::string message(const gopp::error& err) {
+    if (!err) return {};
+    if (const auto* e = errors::As<syscall::Errno>(err)) return std::generic_category().message(e->Code);
+    return std::string(err->Error().view());
+}
+
+// Copies the file from to to, replacing it, with from's permissions, as
+// std::filesystem::copy_file with overwrite_existing did.
+gopp::error copyFile(const std::string& from, const std::string& to) {
+    auto [in, err] = os::Open(from);
+    if (err) return err;
+    auto [fi, serr] = in->Stat();
+    if (serr) return serr;
+    auto [out, oerr] = os::OpenFile(to, os::O_WRONLY_ | os::O_CREATE_ | os::O_TRUNC_, 0200);
+    if (oerr) return oerr;
+    if (auto e = out->Chmod(fi->Mode() & (os::ModePerm | os::ModeSetuid | os::ModeSetgid | os::ModeSticky))) return e;
+    auto [n, cerr] = io::Copy(*out, *in);
+    (void)n;
+    auto clerr = out->Close();
+    return cerr ? cerr : clerr;
 }
 
 // Cancels a streamed call's context when no message has passed for the
@@ -571,14 +591,17 @@ CallError Client::UploadArtifact(const BuildId& build, const Digest& fingerprint
             auto it = sources.find(d);
             if (it == sources.end()) continue;
             const auto& [path, size] = it->second;
+            const std::string at = filepath::Join(dir, path).str();
             if (size > SmallObject) {
-                std::ifstream in(fs::path(dir) / path, std::ios::binary);
-                if (!in) return CallError{codes::Canceled, std::format("can't read {}", (fs::path(dir) / path).string())};
+                auto [in, oerr] = os::Open(at);
+                if (oerr) return CallError{codes::Canceled, std::format("can't read {}", at)};
                 auto r = WriteObject(build, d, size, [&]() -> std::variant<std::string, std::string> {
                     std::string chunk(MaxChunk, '\0');
-                    in.read(chunk.data(), static_cast<std::streamsize>(chunk.size()));
-                    chunk.resize(static_cast<std::size_t>(in.gcount()));
-                    if (in.bad()) return std::variant<std::string, std::string>(std::in_place_index<1>, "can't read " + (fs::path(dir) / path).string());
+                    auto [n, rerr] = io::ReadFull(*in, std::span<byte>(reinterpret_cast<byte*>(chunk.data()), chunk.size()));
+                    chunk.resize(static_cast<std::size_t>(n));
+                    if (rerr && rerr != io::EOF_ && rerr != io::ErrUnexpectedEOF) {
+                        return std::variant<std::string, std::string>(std::in_place_index<1>, "can't read " + at);
+                    }
                     return std::variant<std::string, std::string>(std::in_place_index<0>, std::move(chunk));
                 });
                 if (auto* e = std::get_if<CallError>(&r)) return *e;
@@ -588,8 +611,8 @@ CallError Client::UploadArtifact(const BuildId& build, const Digest& fingerprint
             if (path.empty()) {
                 content = output;
             } else {
-                auto c = readFile(fs::path(dir) / path);
-                if (!c) return CallError{codes::Canceled, std::format("can't read {}", (fs::path(dir) / path).string())};
+                auto c = readFile(at);
+                if (!c) return CallError{codes::Canceled, std::format("can't read {}", at)};
                 content = std::move(*c);
             }
             if (!batch.empty() && !BatchFits(batchBytes + content.size(), batch.size() + 1)) {
@@ -620,16 +643,15 @@ Client::Result<Client::Downloaded> Client::DownloadArtifact(const Digest& finger
     Downloaded d;
     d.manifest = std::get<SharedArtifact>(got);
 
-    std::error_code ec;
-    fs::create_directories(dir, ec);
+    (void)os::MkdirAll(dir, 0777);
     // The files to write, by digest: one object may be several files.
     std::map<Digest, std::vector<const FileEntry*>> byDigest;
     std::map<Digest, std::uint64_t> sizes;
     for (const auto& f : d.manifest.files) {
         if (f.IsDirectory()) {
             // An empty directory, created (CACHE-005).
-            fs::create_directories(fs::path(dir) / f.path, ec);
-            if (ec) return CallError{codes::Canceled, std::format("can't write {}: {}", (fs::path(dir) / f.path).string(), ec.message())};
+            const std::string at = filepath::Join(dir, f.path).str();
+            if (auto err = os::MkdirAll(at, 0777)) return CallError{codes::Canceled, std::format("can't write {}: {}", at, message(err))};
             continue;
         }
         if (f.IsLink()) continue;  // placed below, once the files are
@@ -642,13 +664,9 @@ Client::Result<Client::Downloaded> Client::DownloadArtifact(const Digest& finger
         if (ident::HashBytes(content) != digest) return CallError{codes::DataLoss, "a downloaded object doesn't match its hash"};
         if (d.manifest.output && digest == d.manifest.output->digest) d.output = std::string(content);
         for (const FileEntry* f : byDigest[digest]) {
-            fs::path to = fs::path(dir) / f->path;
-            std::error_code dec;
-            fs::create_directories(to.parent_path(), dec);
-            std::ofstream o(to, std::ios::binary | std::ios::trunc);
-            o.write(content.data(), static_cast<std::streamsize>(content.size()));
-            o.close();
-            if (!o) return CallError{codes::Canceled, std::format("can't write {}", to.string())};
+            const std::string to = filepath::Join(dir, f->path).str();
+            (void)os::MkdirAll(filepath::Dir(to), 0777);
+            if (os::WriteFile(to, content, 0666)) return CallError{codes::Canceled, std::format("can't write {}", to)};
             setMode(to, f->executable);
         }
         return std::nullopt;
@@ -663,29 +681,32 @@ Client::Result<Client::Downloaded> Client::DownloadArtifact(const Digest& finger
             if (auto e = ReadObject(digest, [&](std::string_view chunk) { content.append(chunk); })) return e;
             return place(digest, content);
         }
-        fs::path first = fs::path(dir) / targets.front()->path;
-        std::error_code dec;
-        fs::create_directories(first.parent_path(), dec);
+        const std::string first = filepath::Join(dir, targets.front()->path).str();
+        (void)os::MkdirAll(filepath::Dir(first), 0777);
         ident::Hasher h;
         {
-            std::ofstream o(first, std::ios::binary | std::ios::trunc);
+            auto [o, oerr] = os::Create(first);
+            gopp::error werr = oerr;
             if (auto e = ReadObject(digest, [&](std::string_view chunk) {
                     h.Update(chunk);
-                    o.write(chunk.data(), static_cast<std::streamsize>(chunk.size()));
+                    if (!werr) werr = o->WriteString(chunk).second;
                 })) {
+                if (o) (void)o->Close();
                 return e;
             }
-            o.close();
-            if (!o) return CallError{codes::Canceled, std::format("can't write {}", first.string())};
+            if (o) {
+                auto cerr = o->Close();
+                if (!werr) werr = cerr;
+            }
+            if (werr) return CallError{codes::Canceled, std::format("can't write {}", first)};
         }
         if (h.Final() != digest) return CallError{codes::DataLoss, "a downloaded object doesn't match its hash"};
         if (d.manifest.output && digest == d.manifest.output->digest) d.output = readFile(first).value_or("");
         for (const FileEntry* f : targets) {
-            fs::path to = fs::path(dir) / f->path;
+            const std::string to = filepath::Join(dir, f->path).str();
             if (to != first) {
-                fs::create_directories(to.parent_path(), dec);
-                fs::copy_file(first, to, fs::copy_options::overwrite_existing, dec);
-                if (dec) return CallError{codes::Canceled, std::format("can't write {}: {}", to.string(), dec.message())};
+                (void)os::MkdirAll(filepath::Dir(to), 0777);
+                if (auto err = copyFile(first, to)) return CallError{codes::Canceled, std::format("can't write {}: {}", to, message(err))};
             }
             setMode(to, f->executable);
         }
@@ -727,14 +748,13 @@ Client::Result<Client::Downloaded> Client::DownloadArtifact(const Digest& finger
     // copies of what they name where links can't be made.
     for (const auto& f : d.manifest.files) {
         if (!f.IsLink()) continue;
-        fs::path to = fs::path(dir) / f.path;
-        std::error_code dec;
-        fs::create_directories(to.parent_path(), dec);
+        const std::string to = filepath::Join(dir, f.path).str();
+        (void)os::MkdirAll(filepath::Dir(to), 0777);
         if (LinksUnavailable()) {
-            if (auto e = PlaceLinkCopy(d.manifest.files, f.path, to, [&](const FileEntry& e) { return fs::path(dir) / e.path; })) return CallError{codes::DataLoss, *e};
+            if (auto e = PlaceLinkCopy(d.manifest.files, f.path, to, [&](const FileEntry& e) { return filepath::Join(dir, e.path).str(); })) return CallError{codes::DataLoss, *e};
             continue;
         }
-        if (auto lec = PlaceLink(f.link_target, to)) return CallError{codes::Canceled, std::format("can't write {}: {}", to.string(), lec.message())};
+        if (auto lec = PlaceLink(f.link_target, to)) return CallError{codes::Canceled, std::format("can't write {}: {}", to, lec.message())};
     }
     return d;
 }

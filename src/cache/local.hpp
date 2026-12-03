@@ -5,6 +5,8 @@
 #include "ident/fingerprint.hpp"
 #include "ident/hash.hpp"
 
+#include <gopp/sync.hpp>
+
 #include <atomic>
 #include <chrono>
 #include <cstdint>
@@ -178,7 +180,7 @@ private:
     // is parsed once (ADR-0020). At most MemoryEntries files' worth.
     using Manifest = std::vector<FileEntry>;
     static constexpr std::size_t MemoryEntries = 1'000'000;
-    std::mutex memMu_;
+    gopp::sync::Mutex memMu_;
     std::map<std::string, std::shared_ptr<const Manifest>> manifests_;
     std::map<std::string, std::shared_ptr<const std::map<std::string, FileStamp>>> stamps_;
     std::vector<std::string> order_;  // least recently parsed first

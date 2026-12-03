@@ -1,7 +1,14 @@
 #include "cache/links.hpp"
 
-#include <filesystem>
+#include <gopp/errors.hpp>
+#include <gopp/io.hpp>
+#include <gopp/os.hpp>
+#include <gopp/path/filepath.hpp>
+#include <gopp/sync.hpp>
+#include <gopp/syscall.hpp>
+
 #include <format>
+#include <system_error>
 #include <map>
 #include <set>
 #include <variant>
@@ -12,9 +19,39 @@
 
 namespace jolt::cache {
 
-namespace fs = std::filesystem;
+using namespace gopp;
 
 namespace {
+
+// A go++ error as the std::error_code std::filesystem gave: an errno's code
+// (strerror's message).
+std::error_code errorCode(const gopp::error& err) {
+    if (!err) return {};
+    if (const auto* e = errors::As<syscall::Errno>(err)) return std::error_code(e->Code, std::generic_category());
+    return std::make_error_code(std::errc::io_error);
+}
+
+std::string message(const gopp::error& err) {
+    if (!err) return {};
+    if (const auto* e = errors::As<syscall::Errno>(err)) return std::generic_category().message(e->Code);
+    return std::string(err->Error().view());
+}
+
+// Copies the file from to to, replacing it, with from's permissions, as
+// std::filesystem::copy_file with overwrite_existing did.
+gopp::error copyFile(const std::string& from, const std::string& to) {
+    auto [in, err] = os::Open(from);
+    if (err) return err;
+    auto [fi, serr] = in->Stat();
+    if (serr) return serr;
+    auto [out, oerr] = os::OpenFile(to, os::O_WRONLY_ | os::O_CREATE_ | os::O_TRUNC_, 0200);
+    if (oerr) return oerr;
+    if (auto e = out->Chmod(fi->Mode() & (os::ModePerm | os::ModeSetuid | os::ModeSetgid | os::ModeSticky))) return e;
+    auto [n, cerr] = io::Copy(*out, *in);
+    (void)n;
+    auto clerr = out->Close();
+    return cerr ? cerr : clerr;
+}
 
 std::vector<std::string> split(const std::string& p) {
     std::vector<std::string> out;
@@ -154,16 +191,16 @@ std::optional<std::string> ResolveLink(const std::vector<FileEntry>& entries, co
 
 bool LinksUnavailable() {
 #if defined(_WIN32)
-    // Asked once, by creating a link in the temporary directory.
-    static const bool unavailable = [] {
-        std::error_code ec;
-        fs::path p = fs::temp_directory_path(ec) / std::format("jolt-link-probe-{}", static_cast<unsigned long>(::GetCurrentProcessId()));
-        fs::remove(p, ec);
-        fs::create_symlink("probe-target", p, ec);
-        bool failed = static_cast<bool>(ec);
-        fs::remove(p, ec);
-        return failed;
-    }();
+    // Asked once, by creating a link in the temporary directory, under
+    // sync::Once: the file calls park.
+    static sync::Once once;
+    static bool unavailable = false;
+    once.Do([] {
+        std::string p = filepath::Join(os::TempDir(), std::format("jolt-link-probe-{}", static_cast<unsigned long>(::GetCurrentProcessId()))).str();
+        (void)os::Remove(p);
+        unavailable = static_cast<bool>(os::Symlink("probe-target", p));
+        (void)os::Remove(p);
+    });
     return unavailable;
 #else
     return false;
@@ -171,15 +208,10 @@ bool LinksUnavailable() {
 }
 
 std::error_code PlaceLink(const std::string& target, const std::string& to) {
-    std::error_code ec;
-    fs::file_status st = fs::symlink_status(to, ec);
-    ec.clear();
-    if (fs::exists(st) || fs::is_symlink(st)) {
-        fs::remove(to, ec);
-        if (ec) return ec;
+    if (auto [fi, err] = os::Lstat(to); !err) {
+        if (auto rerr = os::Remove(to)) return errorCode(rerr);
     }
-    fs::create_symlink(target, to, ec);
-    return ec;
+    return errorCode(os::Symlink(target, to));
 }
 
 namespace {
@@ -187,37 +219,33 @@ namespace {
 // A link's copy nests at most this deep, as the OS follows at most 40 links.
 constexpr int MaxCopyDepth = 40;
 
-std::optional<std::string> copyNamed(const std::vector<FileEntry>& entries, const std::string& path, const fs::path& to,
-                                     const std::function<fs::path(const FileEntry&)>& source, int depth) {
+std::optional<std::string> copyNamed(const std::vector<FileEntry>& entries, const std::string& path, const std::string& to,
+                                     const std::function<std::string(const FileEntry&)>& source, int depth) {
     if (depth > MaxCopyDepth) return std::format("the symbolic link \"{}\" leads to copies nested more than {} deep", path, MaxCopyDepth);
     auto named = ResolveLink(entries, path);
     if (!named) return std::format("the symbolic link \"{}\" names nothing in the artifact", path);
-    std::error_code ec;
-    fs::create_directories(to.parent_path(), ec);
+    (void)os::MkdirAll(filepath::Dir(to), 0777);
     for (const auto& e : entries) {
         if (e.path != *named || e.IsDirectory()) continue;
-        fs::copy_file(source(e), to, fs::copy_options::overwrite_existing, ec);
-        if (ec) return std::format("{}: {}", to.string(), ec.message());
+        if (auto err = copyFile(source(e), to)) return std::format("{}: {}", to, message(err));
         return std::nullopt;
     }
     // A directory: everything below it, its links copied the same way.
-    fs::create_directories(to, ec);
+    (void)os::MkdirAll(to, 0777);
     const std::string below = named->empty() ? std::string() : *named + "/";
     for (const auto& e : entries) {
         if (!e.path.starts_with(below)) continue;
-        fs::path at = to / e.path.substr(below.size());
+        std::string at = to + "/" + e.path.substr(below.size());
         if (e.IsLink()) {
             if (auto err = copyNamed(entries, e.path, at, source, depth + 1)) return err;
             continue;
         }
         if (e.IsDirectory()) {
-            fs::create_directories(at, ec);
-            if (ec) return std::format("{}: {}", at.string(), ec.message());
+            if (auto err = os::MkdirAll(at, 0777)) return std::format("{}: {}", at, message(err));
             continue;
         }
-        fs::create_directories(at.parent_path(), ec);
-        fs::copy_file(source(e), at, fs::copy_options::overwrite_existing, ec);
-        if (ec) return std::format("{}: {}", at.string(), ec.message());
+        (void)os::MkdirAll(filepath::Dir(at), 0777);
+        if (auto err = copyFile(source(e), at)) return std::format("{}: {}", at, message(err));
     }
     return std::nullopt;
 }
@@ -226,8 +254,7 @@ std::optional<std::string> copyNamed(const std::vector<FileEntry>& entries, cons
 
 std::optional<std::string> PlaceLinkCopy(const std::vector<FileEntry>& entries, const std::string& path, const std::string& to,
                                          const std::function<std::string(const FileEntry&)>& source) {
-    std::error_code ec;
-    fs::remove_all(to, ec);
+    (void)os::RemoveAll(to);
     return copyNamed(entries, path, to, source, 0);
 }
 

@@ -3,29 +3,46 @@
 #include "cache/links.hpp"
 #include "ident/nix.hpp"
 
+#include <gopp/errors.hpp>
+#include <gopp/os.hpp>
+#include <gopp/path/filepath.hpp>
+#include <gopp/syscall.hpp>
+#include <gopp/time.hpp>
+
 #include <algorithm>
 #include <atomic>
 #include <cerrno>
 #include <cstring>
-#include <filesystem>
 #include <format>
-#include <fstream>
 #include <functional>
 #include <mutex>
 #include <queue>
 #include <sstream>
+#include <system_error>
 #include <tuple>
-
-#include <fcntl.h>
-#include <sys/file.h>
-#include <sys/stat.h>
-#include <sys/statvfs.h>
-#include <unistd.h>
 
 namespace jolt::cache {
 
-namespace fs = std::filesystem;
+namespace os = gopp::os;
+namespace filepath = gopp::filepath;
+namespace syscall = gopp::syscall;
 using Time = std::chrono::system_clock::time_point;
+
+namespace {
+
+// The errno of a system call's error, EIO for any other error.
+int codeOf(const gopp::error& err) {
+    if (const auto* e = gopp::errors::As<syscall::Errno>(err)) return e->Code;
+    return EIO;
+}
+
+std::string join(std::string_view a, std::string_view b) { return filepath::Join(a, b).str(); }
+
+// The size of the file system's blocks that its counts count, as
+// statvfs(3)'s f_frsize.
+std::uint64_t fragment(const syscall::Statfs_t& st) { return static_cast<std::uint64_t>(st.Frsize > 0 ? st.Frsize : st.Bsize); }
+
+}  // namespace
 
 // ------------------------------------------------------------ helpers
 
@@ -46,12 +63,16 @@ std::optional<BuildId> BuildIdFromBytes(std::string_view bytes) {
 std::uint64_t SharedLimitFor(std::uint64_t total) { return total / 10 * 8 + total % 10 * 8 / 10; }
 
 std::uint64_t DefaultSharedLimit(const std::string& dir) {
-    struct statvfs st;
-    fs::path p = dir;
-    std::error_code ec;
-    while (!fs::exists(p, ec) && p.has_parent_path() && p != p.parent_path()) p = p.parent_path();
-    if (::statvfs(p.c_str(), &st) != 0) return 0;
-    return SharedLimitFor(static_cast<std::uint64_t>(st.f_blocks) * st.f_frsize);
+    // The nearest directory of dir's that exists, up to its first element.
+    std::string p = dir;
+    while (os::Stat(p).second) {
+        std::string parent = filepath::Dir(p).str();
+        if (p.find('/') == std::string::npos || parent == p) break;
+        p = std::move(parent);
+    }
+    syscall::Statfs_t st;
+    if (syscall::Statfs(p, &st)) return 0;
+    return SharedLimitFor(st.Blocks * fragment(st));
 }
 
 namespace {
@@ -62,8 +83,8 @@ StoreError notFound(std::string m) { return StoreError{ErrorCode::not_found, std
 StoreError exhausted(std::string m) { return StoreError{ErrorCode::resource_exhausted, std::move(m)}; }
 StoreError internal(std::string m) { return StoreError{ErrorCode::internal, std::move(m)}; }
 // A failed write: out of space is RESOURCE_EXHAUSTED, anything else INTERNAL.
-StoreError writeError(const fs::path& p, int err) {
-    std::string m = std::format("{}: can't write: {}", p.string(), std::strerror(err));
+StoreError writeError(const std::string& p, int err) {
+    std::string m = std::format("{}: can't write: {}", p, std::generic_category().message(err));
     return err == ENOSPC || err == EDQUOT ? exhausted(std::move(m)) : internal(std::move(m));
 }
 
@@ -95,32 +116,28 @@ std::optional<std::array<std::uint8_t, N>> parseHex(std::string_view s) {
 std::int64_t toMs(Time t) { return std::chrono::duration_cast<std::chrono::milliseconds>(t.time_since_epoch()).count(); }
 Time fromMs(std::int64_t ms) { return Time(std::chrono::duration_cast<Time::duration>(std::chrono::milliseconds(ms))); }
 
-Time mtimeOf(const struct stat& st) {
-    return Time(std::chrono::duration_cast<Time::duration>(std::chrono::seconds(st.st_mtim.tv_sec) +
-                                                           std::chrono::nanoseconds(st.st_mtim.tv_nsec)));
+Time mtimeOf(const os::FileInfo& fi) {
+    return Time(std::chrono::duration_cast<Time::duration>(std::chrono::nanoseconds(fi.ModTime().UnixNano())));
 }
 
-bool writeAll(int fd, std::string_view data) {
+// Writes all of data to fd; the error of the write that failed.
+gopp::error writeAll(int fd, std::string_view data) {
     while (!data.empty()) {
-        ssize_t n = ::write(fd, data.data(), data.size());
-        if (n < 0) {
-            if (errno == EINTR) continue;
-            return false;
-        }
+        auto [n, err] = syscall::Write(fd, gopp::as_bytes(data));
+        if (err == syscall::EINTR_) continue;
+        if (err) return err;
+        if (n <= 0) return syscall::errnoError(EIO);
         data.remove_prefix(static_cast<std::size_t>(n));
     }
-    return true;
+    return nullptr;
 }
 
 // Reads n bytes at offset; false on an error or a short file.
 bool preadAll(int fd, char* buf, std::size_t n, std::uint64_t offset) {
     while (n > 0) {
-        ssize_t r = ::pread(fd, buf, n, static_cast<off_t>(offset));
-        if (r < 0) {
-            if (errno == EINTR) continue;
-            return false;
-        }
-        if (r == 0) return false;
+        auto [r, err] = syscall::Pread(fd, std::span<gopp::byte>(reinterpret_cast<gopp::byte*>(buf), n), static_cast<gopp::int64>(offset));
+        if (err == syscall::EINTR_) continue;
+        if (err || r <= 0) return false;
         buf += r;
         n -= static_cast<std::size_t>(r);
         offset += static_cast<std::uint64_t>(r);
@@ -128,12 +145,40 @@ bool preadAll(int fd, char* buf, std::size_t n, std::uint64_t offset) {
     return true;
 }
 
-std::optional<std::string> readFile(const fs::path& p) {
-    std::ifstream f(p, std::ios::binary);
-    if (!f) return std::nullopt;
-    std::stringstream ss;
-    ss << f.rdbuf();
-    return ss.str();
+// Whether fd's file is longer than size: a byte at that offset.
+bool longerThan(int fd, std::uint64_t size) {
+    char extra;
+    for (;;) {
+        auto [r, err] = syscall::Pread(fd, std::span<gopp::byte>(reinterpret_cast<gopp::byte*>(&extra), 1), static_cast<gopp::int64>(size));
+        if (err == syscall::EINTR_) continue;
+        return err || r != 0;
+    }
+}
+
+// Creates the new file p (O_EXCL) with mode perm and writes content to it:
+// 0, or the errno of what failed, with the file removed.
+int createFile(const std::string& p, std::string_view content, gopp::uint32 perm) {
+    auto [fd, err] = syscall::Open(p, syscall::O_WRONLY_ | syscall::O_CREAT_ | syscall::O_EXCL_ | syscall::O_CLOEXEC_, perm);
+    if (err) return codeOf(err);
+    if (auto werr = writeAll(fd, content)) {
+        (void)syscall::Close(fd);
+        (void)os::Remove(p);
+        return codeOf(werr);
+    }
+    (void)syscall::Close(fd);
+    return 0;
+}
+
+// Opens the file p to read: its descriptor, or -1.
+int openRead(const std::string& p) {
+    auto [fd, err] = syscall::Open(p, syscall::O_RDONLY_ | syscall::O_CLOEXEC_, 0);
+    return err ? -1 : fd;
+}
+
+std::optional<std::string> readFile(const std::string& p) {
+    auto [data, err] = os::ReadFile(p);
+    if (err) return std::nullopt;
+    return std::string(gopp::asStringView(data));
 }
 
 // A parser of the store's own text formats.
@@ -374,12 +419,11 @@ ObjectWriter::~ObjectWriter() { abort(); }
 
 void ObjectWriter::abort() {
     if (fd_ >= 0) {
-        ::close(fd_);
+        (void)syscall::Close(fd_);
         fd_ = -1;
     }
     if (!tmp_.empty()) {
-        std::error_code ec;
-        fs::remove(tmp_, ec);
+        (void)os::Remove(tmp_);
         tmp_.clear();
     }
     done_ = true;
@@ -396,11 +440,10 @@ Status ObjectWriter::Write(std::string_view chunk) {
         abort();
         return invalid(std::format("the object {} is larger than its size, {} bytes", ident::Hex(digest_), size_));
     }
-    if (!writeAll(fd_, chunk)) {
-        int err = errno;
-        fs::path p = tmp_;
+    if (auto werr = writeAll(fd_, chunk)) {
+        std::string p = tmp_;
         abort();
-        return writeError(p, err);
+        return writeError(p, codeOf(werr));
     }
     hasher_->Update(chunk);
     written_ += chunk.size();
@@ -418,8 +461,8 @@ Result<bool> ObjectWriter::Finish() {
         abort();
         return invalid(std::format("the object {} doesn't match its digest", ident::Hex(digest_)));
     }
-    ::fchmod(fd_, S_IRUSR);
-    ::close(fd_);
+    (void)syscall::Fchmod(fd_, syscall::S_IRUSR_);
+    (void)syscall::Close(fd_);
     fd_ = -1;
     Result<bool> r = false;
     {
@@ -435,7 +478,7 @@ Result<bool> ObjectWriter::Finish() {
 // ------------------------------------------------------------ ObjectReader
 
 ObjectReader::~ObjectReader() {
-    if (fd_ >= 0) ::close(fd_);
+    if (fd_ >= 0) (void)syscall::Close(fd_);
 }
 
 Result<std::string> ObjectReader::Next(std::size_t max) {
@@ -454,38 +497,32 @@ SharedStore::SharedStore(std::string dir, SharedStoreOptions options, int lock_f
     limit_ = options_.limit ? *options_.limit : DefaultSharedLimit(dir_);
     if (!options_.free_space) {
         options_.free_space = [d = dir_]() -> std::optional<std::uint64_t> {
-            struct statvfs st;
-            if (::statvfs(d.c_str(), &st) != 0) return std::nullopt;
-            return static_cast<std::uint64_t>(st.f_bavail) * st.f_frsize;
+            syscall::Statfs_t st;
+            if (syscall::Statfs(d, &st)) return std::nullopt;
+            return st.Bavail * fragment(st);
         };
     }
 }
 
 SharedStore::~SharedStore() {
-    if (lockFd_ >= 0) ::close(lockFd_);
+    if (lockFd_ >= 0) (void)syscall::Close(lockFd_);
 }
 
 Result<std::unique_ptr<SharedStore>> SharedStore::Open(const std::string& dir, SharedStoreOptions options) {
-    std::error_code ec;
-    auto fail = [&](std::string_view what) {
-        return internal(std::format("{}: {} the shared cache's storage directory: {}", dir, what, ec.message()));
+    auto fail = [&](std::string_view what, const gopp::error& err) {
+        return internal(std::format("{}: {} the shared cache's storage directory: {}", dir, what, std::generic_category().message(codeOf(err))));
     };
-    fs::create_directories(dir, ec);
-    if (ec) return fail("can't create");
+    if (auto err = os::MkdirAll(dir, 0777)) return fail("can't create", err);
     // Readable and writable only by the user the server runs as (CACHE-003).
-    fs::permissions(dir, fs::perms::owner_all, fs::perm_options::replace, ec);
-    if (ec) return fail("can't restrict to its owner");
+    if (auto err = os::Chmod(dir, 0700)) return fail("can't restrict to its owner", err);
     for (const char* sub : {"objects", "artifacts", "includes", "nix", "holds", "tmp"}) {
-        fs::create_directories(fs::path(dir) / sub, ec);
-        if (ec) return fail("can't write");
+        if (auto err = os::MkdirAll(join(dir, sub), 0777)) return fail("can't write", err);
     }
-    int lock = ::open((fs::path(dir) / "lock").c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0600);
-    if (lock < 0) {
-        ec = std::error_code(errno, std::generic_category());
-        return fail("can't write");
-    }
-    if (::flock(lock, LOCK_EX | LOCK_NB) != 0) {
-        ::close(lock);
+    auto [lock, lerr] = syscall::Open(join(dir, "lock"), syscall::O_RDWR_ | syscall::O_CREAT_ | syscall::O_CLOEXEC_, 0600);
+    if (lerr) return fail("can't write", lerr);
+    // Without waiting: LOCK_NB_.
+    if (syscall::Flock(lock, syscall::LOCK_EX_ | syscall::LOCK_NB_)) {
+        (void)syscall::Close(lock);
         return internal(std::format("{}: another process uses the shared cache's storage directory", dir));
     }
     std::unique_ptr<SharedStore> s(new SharedStore(dir, std::move(options), lock));
@@ -495,23 +532,23 @@ Result<std::unique_ptr<SharedStore>> SharedStore::Open(const std::string& dir, S
 
 std::string SharedStore::objectPath(const Digest& d, ObjectKind kind) const {
     std::string hex = ident::Hex(d);
-    return fs::path(dir_) / "objects" / hex.substr(0, 2) / (kind == ObjectKind::tree ? hex + ".t" : hex);
+    return filepath::Join(dir_, "objects", hex.substr(0, 2), kind == ObjectKind::tree ? hex + ".t" : hex).str();
 }
 std::string SharedStore::artifactPath(const Digest& fp) const {
     std::string hex = ident::Hex(fp);
-    return fs::path(dir_) / "artifacts" / hex.substr(0, 2) / hex;
+    return filepath::Join(dir_, "artifacts", hex.substr(0, 2), hex).str();
 }
 std::string SharedStore::includePath(const Digest& base) const {
     std::string hex = ident::Hex(base);
-    return fs::path(dir_) / "includes" / hex.substr(0, 2) / hex;
+    return filepath::Join(dir_, "includes", hex.substr(0, 2), hex).str();
 }
 Digest SharedStore::nixKey(std::string_view name) { return ident::HashBytes(name); }
 std::string SharedStore::nixPath(const Digest& key) const {
     std::string hex = ident::Hex(key);
-    return fs::path(dir_) / "nix" / hex.substr(0, 2) / hex;
+    return filepath::Join(dir_, "nix", hex.substr(0, 2), hex).str();
 }
-std::string SharedStore::holdsPath(const BuildId& b) const { return fs::path(dir_) / "holds" / hexOf(b); }
-std::string SharedStore::tmpPath() const { return fs::path(dir_) / "tmp" / std::format("{}-{}", ::getpid(), tmpCounter.fetch_add(1)); }
+std::string SharedStore::holdsPath(const BuildId& b) const { return filepath::Join(dir_, "holds", hexOf(b)).str(); }
+std::string SharedStore::tmpPath() const { return filepath::Join(dir_, "tmp", std::format("{}-{}", os::Getpid(), tmpCounter.fetch_add(1))).str(); }
 
 std::uint64_t SharedStore::Size() const {
     std::lock_guard lock(mu_);
@@ -534,13 +571,25 @@ SharedStore::Children SharedStore::childrenOf(const dist::Tree& t) {
 // Loads the index from the storage directory, and removes what an earlier
 // run left partial or incomplete.
 Status SharedStore::load() {
-    std::error_code ec;
+    // The entries of the directories below dir_/sub: (path, name).
+    auto below = [&](const char* sub) {
+        std::vector<std::pair<std::string, std::string>> out;
+        const std::string top = join(dir_, sub);
+        auto [pres, err] = os::ReadDir(top);
+        for (const auto& pre : pres) {
+            const std::string at = join(top, pre->Name());
+            auto [names, err2] = os::ReadDir(at);
+            for (const auto& n : names) out.emplace_back(join(at, n->Name()), n->Name().str());
+        }
+        return out;
+    };
     // Partial uploads: nothing in tmp/ is ever visible (CACHE-003).
-    for (fs::directory_iterator it(fs::path(dir_) / "tmp", ec), end; !ec && it != end; it.increment(ec)) {
-        std::error_code rec;
-        fs::remove_all(it->path(), rec);
+    {
+        const std::string tmp = join(dir_, "tmp");
+        auto [entries, err] = os::ReadDir(tmp);
+        for (const auto& e : entries) (void)os::RemoveAll(join(tmp, e->Name()));
+        if (err) return internal(std::format("{}: can't read the shared cache's storage directory: {}", dir_, std::generic_category().message(codeOf(err))));
     }
-    if (ec) return internal(std::format("{}: can't read the shared cache's storage directory: {}", dir_, ec.message()));
 
     // Objects.
     struct Scanned {
@@ -550,35 +599,30 @@ Status SharedStore::load() {
         Children children;
     };
     std::map<Digest, Scanned> scanned;
-    for (fs::directory_iterator pre(fs::path(dir_) / "objects", ec), end; !ec && pre != end; pre.increment(ec)) {
-        std::error_code ec2;
-        for (fs::directory_iterator it(pre->path(), ec2); !ec2 && it != end; it.increment(ec2)) {
-            std::string name = it->path().filename().string();
-            ObjectKind kind = name.ends_with(".t") ? ObjectKind::tree : ObjectKind::file;
-            auto d = parseHex<32>(kind == ObjectKind::tree ? std::string_view(name).substr(0, name.size() - 2) : std::string_view(name));
-            struct stat st;
-            std::error_code rec;
-            if (!d || ::stat(it->path().c_str(), &st) != 0 || !S_ISREG(st.st_mode)) {
-                fs::remove_all(it->path(), rec);
+    for (const auto& [path, name] : below("objects")) {
+        ObjectKind kind = name.ends_with(".t") ? ObjectKind::tree : ObjectKind::file;
+        auto d = parseHex<32>(kind == ObjectKind::tree ? std::string_view(name).substr(0, name.size() - 2) : std::string_view(name));
+        auto [st, serr] = d ? os::Stat(path) : std::pair<gopp::ptr<os::FileInfo>, gopp::error>{};
+        if (!d || serr || !st->Mode().IsRegular()) {
+            (void)os::RemoveAll(path);
+            continue;
+        }
+        Scanned s{kind, static_cast<std::uint64_t>(st->Size()), mtimeOf(*st), {}};
+        if (kind == ObjectKind::tree) {
+            auto content = readFile(path);
+            auto t = content ? dist::Tree::Decode(*content) : std::nullopt;
+            if (!t) {
+                (void)os::Remove(path);
                 continue;
             }
-            Scanned s{kind, static_cast<std::uint64_t>(st.st_size), mtimeOf(st), {}};
-            if (kind == ObjectKind::tree) {
-                auto content = readFile(it->path());
-                auto t = content ? dist::Tree::Decode(*content) : std::nullopt;
-                if (!t) {
-                    fs::remove(it->path(), rec);
-                    continue;
-                }
-                s.children = childrenOf(*t);
-            }
-            auto [pos, fresh] = scanned.emplace(*d, s);
-            if (!fresh) {
-                // Both a file and a tree object: the tree object is kept.
-                Scanned& old = pos->second;
-                fs::remove(objectPath(*d, ObjectKind::file), rec);
-                if (kind == ObjectKind::tree) old = s;
-            }
+            s.children = childrenOf(*t);
+        }
+        auto [pos, fresh] = scanned.emplace(*d, s);
+        if (!fresh) {
+            // Both a file and a tree object: the tree object is kept.
+            Scanned& old = pos->second;
+            (void)os::Remove(objectPath(*d, ObjectKind::file));
+            if (kind == ObjectKind::tree) old = s;
         }
     }
     // A tree object whose entries aren't all held is removed, and so on up.
@@ -594,8 +638,7 @@ Status SharedStore::load() {
                 ++it;
                 continue;
             }
-            std::error_code rec;
-            fs::remove(objectPath(it->first, it->second.kind), rec);
+            (void)os::Remove(objectPath(it->first, it->second.kind));
             it = scanned.erase(it);
             changed = true;
         }
@@ -618,85 +661,75 @@ Status SharedStore::load() {
 
     // Artifacts: a manifest that doesn't check, or whose objects are gone,
     // is removed.
-    for (fs::directory_iterator pre(fs::path(dir_) / "artifacts", ec), end; !ec && pre != end; pre.increment(ec)) {
-        std::error_code ec2;
-        for (fs::directory_iterator it(pre->path(), ec2); !ec2 && it != end; it.increment(ec2)) {
-            auto fp = parseHex<32>(it->path().filename().string());
-            auto content = fp ? readFile(it->path()) : std::nullopt;
-            auto m = content ? decodeManifest(*fp, *content) : std::nullopt;
-            struct stat st;
-            bool ok = m && ::stat(it->path().c_str(), &st) == 0;
-            if (ok) {
-                auto root = objects_.find(m->root);
-                ok = root != objects_.end() && root->second.kind == ObjectKind::tree && (!m->output || objects_.contains(m->output->digest));
-            }
-            if (!ok) {
-                std::error_code rec;
-                fs::remove_all(it->path(), rec);
-                continue;
-            }
-            ArtifactInfo& a = artifacts_[*fp];
-            a.root = m->root;
-            if (m->output) a.output = m->output->digest;
-            a.bytes = static_cast<std::uint64_t>(st.st_size);
-            a.used = mtimeOf(st);
-            size_ += a.bytes;
-            objects_[a.root].artifacts.push_back(*fp);
-            if (a.output) objects_[*a.output].artifacts.push_back(*fp);
+    for (const auto& [path, name] : below("artifacts")) {
+        auto fp = parseHex<32>(name);
+        auto content = fp ? readFile(path) : std::nullopt;
+        auto m = content ? decodeManifest(*fp, *content) : std::nullopt;
+        auto [st, serr] = m ? os::Stat(path) : std::pair<gopp::ptr<os::FileInfo>, gopp::error>{};
+        bool ok = m && !serr;
+        if (ok) {
+            auto root = objects_.find(m->root);
+            ok = root != objects_.end() && root->second.kind == ObjectKind::tree && (!m->output || objects_.contains(m->output->digest));
         }
+        if (!ok) {
+            (void)os::RemoveAll(path);
+            continue;
+        }
+        ArtifactInfo& a = artifacts_[*fp];
+        a.root = m->root;
+        if (m->output) a.output = m->output->digest;
+        a.bytes = static_cast<std::uint64_t>(st->Size());
+        a.used = mtimeOf(*st);
+        size_ += a.bytes;
+        objects_[a.root].artifacts.push_back(*fp);
+        if (a.output) objects_[*a.output].artifacts.push_back(*fp);
     }
 
     // Include records.
-    for (fs::directory_iterator pre(fs::path(dir_) / "includes", ec), end; !ec && pre != end; pre.increment(ec)) {
-        std::error_code ec2;
-        for (fs::directory_iterator it(pre->path(), ec2); !ec2 && it != end; it.increment(ec2)) {
-            auto base = parseHex<32>(it->path().filename().string());
-            struct stat st;
-            if (!base || ::stat(it->path().c_str(), &st) != 0 || !S_ISREG(st.st_mode)) {
-                std::error_code rec;
-                fs::remove_all(it->path(), rec);
-                continue;
-            }
-            includes_[*base] = IncludeInfo{static_cast<std::uint64_t>(st.st_size), mtimeOf(st)};
-            size_ += static_cast<std::uint64_t>(st.st_size);
+    for (const auto& [path, name] : below("includes")) {
+        auto base = parseHex<32>(name);
+        auto [st, serr] = base ? os::Stat(path) : std::pair<gopp::ptr<os::FileInfo>, gopp::error>{};
+        if (!base || serr || !st->Mode().IsRegular()) {
+            (void)os::RemoveAll(path);
+            continue;
         }
+        includes_[*base] = IncludeInfo{static_cast<std::uint64_t>(st->Size()), mtimeOf(*st)};
+        size_ += static_cast<std::uint64_t>(st->Size());
     }
 
     // Nix store paths (DIST-005): a record that doesn't check, or whose NAR
     // object is gone, is removed.
-    for (fs::directory_iterator pre(fs::path(dir_) / "nix", ec), end; !ec && pre != end; pre.increment(ec)) {
-        std::error_code ec2;
-        for (fs::directory_iterator it(pre->path(), ec2); !ec2 && it != end; it.increment(ec2)) {
-            auto key = parseHex<32>(it->path().filename().string());
-            auto content = key ? readFile(it->path()) : std::nullopt;
-            auto r = content ? decodeNixPath(*content) : std::nullopt;
-            struct stat st;
-            bool ok = r && nixKey(r->name) == *key && ::stat(it->path().c_str(), &st) == 0;
-            if (ok) {
-                auto o = objects_.find(r->nar_object);
-                ok = o != objects_.end() && o->second.kind == ObjectKind::file && o->second.size == r->nar_size;
-            }
-            if (!ok) {
-                std::error_code rec;
-                fs::remove_all(it->path(), rec);
-                continue;
-            }
-            nix_[*key] = NixInfo{r->name, r->nar_object, static_cast<std::uint64_t>(st.st_size), mtimeOf(st)};
-            size_ += static_cast<std::uint64_t>(st.st_size);
-            objects_[r->nar_object].nix_paths.push_back(*key);
+    for (const auto& [path, name] : below("nix")) {
+        auto key = parseHex<32>(name);
+        auto content = key ? readFile(path) : std::nullopt;
+        auto r = content ? decodeNixPath(*content) : std::nullopt;
+        auto [st, serr] = r && nixKey(r->name) == *key ? os::Stat(path) : std::pair<gopp::ptr<os::FileInfo>, gopp::error>{};
+        bool ok = r && nixKey(r->name) == *key && !serr;
+        if (ok) {
+            auto o = objects_.find(r->nar_object);
+            ok = o != objects_.end() && o->second.kind == ObjectKind::file && o->second.size == r->nar_size;
         }
+        if (!ok) {
+            (void)os::RemoveAll(path);
+            continue;
+        }
+        nix_[*key] = NixInfo{r->name, r->nar_object, static_cast<std::uint64_t>(st->Size()), mtimeOf(*st)};
+        size_ += static_cast<std::uint64_t>(st->Size());
+        objects_[r->nar_object].nix_paths.push_back(*key);
     }
-    ec.clear();
 
     // Holds: each build's log is replayed, expired entries dropped, and the
     // log rewritten with what is left (CACHE-003).
-    std::vector<fs::path> logs;
-    for (fs::directory_iterator it(fs::path(dir_) / "holds", ec), end; !ec && it != end; it.increment(ec)) logs.push_back(it->path());
+    std::vector<std::string> logs;
+    {
+        const std::string holds = join(dir_, "holds");
+        auto [entries, err] = os::ReadDir(holds);
+        for (const auto& e : entries) logs.push_back(join(holds, e->Name()));
+    }
     for (const auto& path : logs) {
-        auto b = parseHex<16>(path.filename().string());
+        auto b = parseHex<16>(filepath::Base(path).view());
         auto content = b ? readFile(path) : std::nullopt;
-        std::error_code rec;
-        fs::remove(path, rec);
+        (void)os::Remove(path);
         if (!content) continue;
         std::map<Digest, Time> holds, prot;
         auto prune = [&](Time at) {
@@ -755,14 +788,11 @@ bool SharedStore::protectedObject(const ObjectInfo& o) const {
 }
 
 void SharedStore::touch(const std::string& p, Time t) {
+    // The modification time only: a zero access time keeps it.
     auto since = t.time_since_epoch();
-    auto secs = std::chrono::duration_cast<std::chrono::seconds>(since);
-    struct timespec ts[2];
-    ts[0].tv_sec = 0;
-    ts[0].tv_nsec = UTIME_OMIT;
-    ts[1].tv_sec = static_cast<time_t>(secs.count());
-    ts[1].tv_nsec = static_cast<long>(std::chrono::duration_cast<std::chrono::nanoseconds>(since - secs).count());
-    ::utimensat(AT_FDCWD, p.c_str(), ts, 0);
+    auto secs = std::chrono::floor<std::chrono::seconds>(since);
+    auto nsec = std::chrono::duration_cast<std::chrono::nanoseconds>(since - secs).count();
+    (void)os::Chtimes(p, gopp::time::Time{}, gopp::time::Unix(secs.count(), nsec));
 }
 
 void SharedStore::useObject(const Digest& d, ObjectInfo& o) {
@@ -779,10 +809,10 @@ void SharedStore::protect(const BuildId& b, const Digest& d, ObjectInfo& o) {
 
 void SharedStore::appendHolds(const BuildId& b, const std::string& lines) {
     if (lines.empty()) return;
-    int fd = ::open(holdsPath(b).c_str(), O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0600);
-    if (fd < 0) return;
-    writeAll(fd, lines);  // holds survive a restart only as far as the disk allows
-    ::close(fd);
+    auto [fd, err] = syscall::Open(holdsPath(b), syscall::O_WRONLY_ | syscall::O_CREAT_ | syscall::O_APPEND_ | syscall::O_CLOEXEC_, 0600);
+    if (err) return;
+    (void)writeAll(fd, lines);  // holds survive a restart only as far as the disk allows
+    (void)syscall::Close(fd);
 }
 
 void SharedStore::addObject(const Digest& d, ObjectKind kind, std::uint64_t size, Time used, const Children& children) {
@@ -808,8 +838,7 @@ void SharedStore::removeObject(const Digest& d, std::vector<Digest>* orphaned) {
     if (it == objects_.end()) return;
     ObjectInfo o = std::move(it->second);
     objects_.erase(it);
-    std::error_code ec;
-    fs::remove(objectPath(d, o.kind), ec);
+    (void)os::Remove(objectPath(d, o.kind));
     size_ -= o.size;
     for (const auto& c : o.children) {
         auto ci = objects_.find(c);
@@ -829,8 +858,7 @@ void SharedStore::removeArtifact(const Digest& fp, std::vector<Digest>* orphaned
     if (it == artifacts_.end()) return;
     ArtifactInfo a = std::move(it->second);
     artifacts_.erase(it);
-    std::error_code ec;
-    fs::remove(artifactPath(fp), ec);
+    (void)os::Remove(artifactPath(fp));
     size_ -= a.bytes;
     std::vector<Digest> refs{a.root};
     if (a.output) refs.push_back(*a.output);
@@ -848,8 +876,7 @@ void SharedStore::removeNixPath(const Digest& key, std::vector<Digest>* orphaned
     if (it == nix_.end()) return;
     NixInfo n = std::move(it->second);
     nix_.erase(it);
-    std::error_code ec;
-    fs::remove(nixPath(key), ec);
+    (void)os::Remove(nixPath(key));
     size_ -= n.bytes;
     auto oi = objects_.find(n.nar);
     if (oi == objects_.end()) return;
@@ -862,8 +889,7 @@ void SharedStore::removeIncludes(const Digest& base) {
     if (it == includes_.end()) return;
     size_ -= it->second.bytes;
     includes_.erase(it);
-    std::error_code ec;
-    fs::remove(includePath(base), ec);
+    (void)os::Remove(includePath(base));
 }
 
 // An object whose content no longer matches its digest: it is removed, with
@@ -911,8 +937,7 @@ void SharedStore::pruneExpired() {
             return true;
         });
         if (h.artifacts.empty() && h.objects.empty()) {
-            std::error_code ec;
-            fs::remove(holdsPath(b), ec);
+            (void)os::Remove(holdsPath(b));
             it = builds_.erase(it);
         } else {
             ++it;
@@ -1010,23 +1035,20 @@ Status SharedStore::ensureRoom(std::uint64_t bytes, const std::set<Digest>& keep
 
 Result<bool> SharedStore::commitObject(const BuildId* b, const Digest& d, ObjectKind kind, const std::string& tmp, std::uint64_t size,
                                        const Children& children) {
-    std::error_code ec;
     auto it = objects_.find(d);
     if (it != objects_.end() && (it->second.kind == ObjectKind::tree || kind == ObjectKind::file)) {
-        fs::remove(tmp, ec);
+        (void)os::Remove(tmp);
         useObject(d, it->second);
         if (b) protect(*b, d, it->second);
         return true;
     }
-    fs::path to = objectPath(d, kind);
-    fs::create_directories(to.parent_path(), ec);
-    fs::rename(tmp, to, ec);
-    if (ec) {
-        int err = ec.value();
-        fs::remove(tmp, ec);
-        return writeError(to, err);
+    const std::string to = objectPath(d, kind);
+    (void)os::MkdirAll(filepath::Dir(to), 0777);
+    if (auto rerr = os::Rename(tmp, to)) {
+        (void)os::Remove(tmp);
+        return writeError(to, codeOf(rerr));
     }
-    if (it != objects_.end()) fs::remove(objectPath(d, ObjectKind::file), ec);  // now a tree object
+    if (it != objects_.end()) (void)os::Remove(objectPath(d, ObjectKind::file));  // now a tree object
     addObject(d, kind, size, now(), children);
     touch(to, now());
     if (b) protect(*b, d, objects_[d]);
@@ -1099,8 +1121,7 @@ Status SharedStore::RenewHolds(const BuildId& build) {
         return false;
     });
     if (it->second.artifacts.empty() && it->second.objects.empty()) {
-        std::error_code ec;
-        fs::remove(holdsPath(build), ec);
+        (void)os::Remove(holdsPath(build));
         builds_.erase(it);
         return std::nullopt;
     }
@@ -1120,8 +1141,7 @@ Status SharedStore::ReleaseHolds(const BuildId& build, const std::vector<Digest>
             if (auto o = objects_.find(d); o != objects_.end()) o->second.protected_by.erase(build);
         }
         builds_.erase(it);
-        std::error_code ec;
-        fs::remove(holdsPath(build), ec);
+        (void)os::Remove(holdsPath(build));
         return std::nullopt;
     }
     std::string log;
@@ -1270,43 +1290,26 @@ Result<bool> SharedStore::PutArtifact(const Digest& fingerprint, std::vector<Fil
     }
     if (auto err = ensureRoom(bytes, keep)) return *err;
 
-    std::error_code ec;
     for (const auto& t : trees) {
         if (holdsChild(t.digest, ObjectKind::tree)) {
             useObject(t.digest, objects_[t.digest]);
             continue;
         }
-        fs::path tmp = tmpPath();
-        int fd = ::open(tmp.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0400);
-        if (fd < 0 || !writeAll(fd, t.content)) {
-            int err = errno;
-            if (fd >= 0) ::close(fd);
-            fs::remove(tmp, ec);
-            return writeError(tmp, err);
-        }
-        ::close(fd);
+        const std::string tmp = tmpPath();
+        if (int err = createFile(tmp, t.content, 0400)) return writeError(tmp, err);
         // Not protected by a build: the artifact references it.
         auto r = commitObject(nullptr, t.digest, ObjectKind::tree, tmp, t.content.size(), t.children);
         if (auto* e = std::get_if<StoreError>(&r)) return *e;
     }
 
     // Visible in one step: one rename of the complete manifest.
-    fs::path tmp = tmpPath();
-    int fd = ::open(tmp.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
-    if (fd < 0 || !writeAll(fd, manifest)) {
-        int err = errno;
-        if (fd >= 0) ::close(fd);
-        fs::remove(tmp, ec);
-        return writeError(tmp, err);
-    }
-    ::close(fd);
-    fs::path to = artifactPath(fingerprint);
-    fs::create_directories(to.parent_path(), ec);
-    fs::rename(tmp, to, ec);
-    if (ec) {
-        int err = ec.value();
-        fs::remove(tmp, ec);
-        return writeError(to, err);
+    const std::string tmp = tmpPath();
+    if (int err = createFile(tmp, manifest, 0600)) return writeError(tmp, err);
+    const std::string to = artifactPath(fingerprint);
+    (void)os::MkdirAll(filepath::Dir(to), 0777);
+    if (auto rerr = os::Rename(tmp, to)) {
+        (void)os::Remove(tmp);
+        return writeError(to, codeOf(rerr));
     }
     ArtifactInfo& info = artifacts_[fingerprint];
     info.root = root;
@@ -1333,23 +1336,13 @@ std::optional<std::vector<SharedIncludeRecord>> SharedStore::readIncludes(const 
 
 Status SharedStore::writeIncludes(const Digest& base, const std::vector<SharedIncludeRecord>& records) {
     std::string content = encodeIncludes(records);
-    fs::path tmp = tmpPath();
-    std::error_code ec;
-    int fd = ::open(tmp.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
-    if (fd < 0 || !writeAll(fd, content)) {
-        int err = errno;
-        if (fd >= 0) ::close(fd);
-        fs::remove(tmp, ec);
-        return writeError(tmp, err);
-    }
-    ::close(fd);
-    fs::path to = includePath(base);
-    fs::create_directories(to.parent_path(), ec);
-    fs::rename(tmp, to, ec);
-    if (ec) {
-        int err = ec.value();
-        fs::remove(tmp, ec);
-        return writeError(to, err);
+    const std::string tmp = tmpPath();
+    if (int err = createFile(tmp, content, 0600)) return writeError(tmp, err);
+    const std::string to = includePath(base);
+    (void)os::MkdirAll(filepath::Dir(to), 0777);
+    if (auto rerr = os::Rename(tmp, to)) {
+        (void)os::Remove(tmp);
+        return writeError(to, codeOf(rerr));
     }
     IncludeInfo& info = includes_[base];
     size_ -= info.bytes;
@@ -1448,7 +1441,7 @@ Status SharedStore::PutNixPaths(std::vector<NixPathRecord> paths) {
     struct CloseAll {
         std::vector<std::pair<std::size_t, int>>& fds;
         ~CloseAll() {
-            for (auto& [k, fd] : fds) ::close(fd);
+            for (auto& [k, fd] : fds) (void)syscall::Close(fd);
         }
     } closeAll{check};
     {
@@ -1462,7 +1455,7 @@ Status SharedStore::PutNixPaths(std::vector<NixPathRecord> paths) {
                 return invalid(std::format("the NAR object {} of the Nix store path {} has {} bytes, not its NAR size, {}", ident::Hex(r.nar_object), r.name,
                                            o->second.size, r.nar_size));
             }
-            int fd = ::open(objectPath(r.nar_object, ObjectKind::file).c_str(), O_RDONLY | O_CLOEXEC);
+            int fd = openRead(objectPath(r.nar_object, ObjectKind::file));
             if (fd < 0) return missing(r);
             check.emplace_back(k, fd);
         }
@@ -1511,23 +1504,13 @@ Status SharedStore::PutNixPaths(std::vector<NixPathRecord> paths) {
         auto o = objects_.find(r.nar_object);
         if (o == objects_.end()) return missing(r);  // evicted meanwhile
         const std::string& content = encoded[k];
-        fs::path tmp = tmpPath();
-        std::error_code ec;
-        int fd = ::open(tmp.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
-        if (fd < 0 || !writeAll(fd, content)) {
-            int err = errno;
-            if (fd >= 0) ::close(fd);
-            fs::remove(tmp, ec);
-            return writeError(tmp, err);
-        }
-        ::close(fd);
-        fs::path to = nixPath(key);
-        fs::create_directories(to.parent_path(), ec);
-        fs::rename(tmp, to, ec);
-        if (ec) {
-            int err = ec.value();
-            fs::remove(tmp, ec);
-            return writeError(to, err);
+        const std::string tmp = tmpPath();
+        if (int err = createFile(tmp, content, 0600)) return writeError(tmp, err);
+        const std::string to = nixPath(key);
+        (void)os::MkdirAll(filepath::Dir(to), 0777);
+        if (auto rerr = os::Rename(tmp, to)) {
+            (void)os::Remove(tmp);
+            return writeError(to, codeOf(rerr));
         }
         nix_[key] = NixInfo{r.name, r.nar_object, content.size(), now()};
         size_ += content.size();
@@ -1582,28 +1565,21 @@ Status SharedStore::PutObjects(const BuildId& build, const std::vector<Object>& 
     // Written aside before taking the lock.
     struct Pending {
         const Object* object;
-        fs::path tmp;
+        std::string tmp;
     };
     std::vector<Pending> pending;
     std::set<Digest> seen;
     auto cleanup = [&] {
-        std::error_code ec;
-        for (const auto& p : pending) fs::remove(p.tmp, ec);
+        for (const auto& p : pending) (void)os::Remove(p.tmp);
     };
     for (const auto& o : objects) {
         // A digest twice in the batch is written once, as a tree if it is one.
         if (batch[o.digest] != o.kind || !seen.insert(o.digest).second) continue;
-        fs::path tmp = tmpPath();
-        int fd = ::open(tmp.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0400);
-        if (fd < 0 || !writeAll(fd, o.content)) {
-            int err = errno;
-            if (fd >= 0) ::close(fd);
-            std::error_code ec;
-            fs::remove(tmp, ec);
+        const std::string tmp = tmpPath();
+        if (int err = createFile(tmp, o.content, 0400)) {
             cleanup();
             return writeError(tmp, err);
         }
-        ::close(fd);
         pending.push_back(Pending{&o, tmp});
     }
 
@@ -1658,8 +1634,7 @@ Status SharedStore::PutObjects(const BuildId& build, const std::vector<Object>& 
         auto r = commitObject(&build, o.digest, o.kind, order[k].tmp, o.content.size(),
                               o.kind == ObjectKind::tree ? treeChildren[o.digest] : Children{});
         if (auto* e = std::get_if<StoreError>(&r)) {
-            std::error_code ec;
-            for (std::size_t j = k + 1; j < order.size(); ++j) fs::remove(order[j].tmp, ec);
+            for (std::size_t j = k + 1; j < order.size(); ++j) (void)os::Remove(order[j].tmp);
             return *e;
         }
     }
@@ -1676,9 +1651,9 @@ Result<std::unique_ptr<ObjectWriter>> SharedStore::WriteObject(const BuildId& bu
         }
         if (auto err = ensureRoom(size, {})) return *err;
     }
-    fs::path tmp = tmpPath();
-    int fd = ::open(tmp.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
-    if (fd < 0) return writeError(tmp, errno);
+    const std::string tmp = tmpPath();
+    auto [fd, oerr] = syscall::Open(tmp, syscall::O_WRONLY_ | syscall::O_CREAT_ | syscall::O_EXCL_ | syscall::O_CLOEXEC_, 0600);
+    if (oerr) return writeError(tmp, codeOf(oerr));
     return std::unique_ptr<ObjectWriter>(new ObjectWriter(*this, build, digest, size, false, fd, tmp));
 }
 
@@ -1704,7 +1679,7 @@ Result<SharedStore::GetObjectsResult> SharedStore::GetObjects(const std::vector<
                 out.missing.push_back(d);
                 continue;
             }
-            int fd = ::open(objectPath(d, it->second.kind).c_str(), O_RDONLY | O_CLOEXEC);
+            int fd = openRead(objectPath(d, it->second.kind));
             open.push_back(Opened{d, it->second.kind, it->second.size, fd});
         }
     }
@@ -1714,9 +1689,8 @@ Result<SharedStore::GetObjectsResult> SharedStore::GetObjects(const std::vector<
     for (const auto& o : open) {
         std::string content(static_cast<std::size_t>(o.size), '\0');
         bool ok = o.fd >= 0 && (o.size == 0 || preadAll(o.fd, content.data(), content.size(), 0));
-        char extra;
-        if (ok && ::pread(o.fd, &extra, 1, static_cast<off_t>(o.size)) != 0) ok = false;  // longer than it was
-        if (o.fd >= 0) ::close(o.fd);
+        if (ok && longerThan(o.fd, o.size)) ok = false;  // longer than it was
+        if (o.fd >= 0) (void)syscall::Close(o.fd);
         if (!ok || dist::ObjectDigest(content) != o.digest) {
             corrupt.push_back(o.digest);
             out.missing.push_back(o.digest);
@@ -1739,7 +1713,7 @@ Result<std::unique_ptr<ObjectReader>> SharedStore::ReadObject(const Digest& dige
         std::lock_guard lock(mu_);
         auto it = objects_.find(digest);
         if (it == objects_.end()) return notFound(std::format("the store doesn't hold the object {}", ident::Hex(digest)));
-        fd = ::open(objectPath(digest, it->second.kind).c_str(), O_RDONLY | O_CLOEXEC);
+        fd = openRead(objectPath(digest, it->second.kind));
         size = it->second.size;
     }
     // The whole content is checked before the first chunk is sent
@@ -1754,13 +1728,12 @@ Result<std::unique_ptr<ObjectReader>> SharedStore::ReadObject(const Digest& dige
             h.Update(std::string_view(buf.data(), n));
             off += n;
         }
-        char extra;
-        if (ok && ::pread(fd, &extra, 1, static_cast<off_t>(size)) != 0) ok = false;
+        if (ok && longerThan(fd, size)) ok = false;
         ok = ok && h.Final() == digest;
     }
     std::lock_guard lock(mu_);
     if (!ok) {
-        if (fd >= 0) ::close(fd);
+        if (fd >= 0) (void)syscall::Close(fd);
         dropCorrupt(digest);
         return notFound(std::format("the store doesn't hold the object {}", ident::Hex(digest)));
     }

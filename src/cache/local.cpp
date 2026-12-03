@@ -2,68 +2,94 @@
 
 #include "cache/links.hpp"
 
+#include <gopp/errors.hpp>
+#include <gopp/io.hpp>
+#include <gopp/os.hpp>
+#include <gopp/path/filepath.hpp>
+#include <gopp/syscall.hpp>
+#include <gopp/time.hpp>
+
 #include <algorithm>
+#include <cerrno>
 #include <cstdlib>
-#include <filesystem>
 #include <format>
-#include <fstream>
 #include <functional>
+#include <limits>
 #include <random>
 #include <set>
 #include <sstream>
-
-#include <fcntl.h>
-#include <signal.h>
-#include <sys/file.h>
-#include <sys/stat.h>
-#include <sys/statvfs.h>
-#include <time.h>
-#include <unistd.h>
+#include <system_error>
 
 namespace jolt::cache {
 
-namespace fs = std::filesystem;
+using namespace gopp;
+
+namespace {
+
+// The message of an error, as std::error_code's message gave it for a
+// system call's error (strerror's).
+std::string message(const gopp::error& err) {
+    if (!err) return {};
+    if (const auto* e = errors::As<syscall::Errno>(err)) return std::generic_category().message(e->Code);
+    return std::string(err->Error().view());
+}
+
+std::string join(std::string_view a, std::string_view b) { return filepath::Join(a, b).str(); }
+
+}  // namespace
 
 std::string DefaultDirectory() {
 #if defined(__APPLE__)
-    const char* home = std::getenv("HOME");
-    return fs::path(home ? home : ".") / "Library/Caches/jolt";
+    auto [home, ok] = os::LookupEnv("HOME");
+    return join(ok ? home.view() : ".", "Library/Caches/jolt");
 #elif defined(_WIN32)
-    const char* local = std::getenv("LOCALAPPDATA");
-    return fs::path(local ? local : ".") / "jolt";
+    auto [local, ok] = os::LookupEnv("LOCALAPPDATA");
+    return join(ok ? local.view() : ".", "jolt");
 #else
-    if (const char* x = std::getenv("XDG_CACHE_HOME"); x && *x) return fs::path(x) / "jolt";
-    const char* home = std::getenv("HOME");
-    return fs::path(home ? home : ".") / ".cache/jolt";
+    if (auto x = os::Getenv("XDG_CACHE_HOME"); !x.empty()) return join(x, "jolt");
+    auto [home, ok] = os::LookupEnv("HOME");
+    return join(ok ? home.view() : ".", ".cache/jolt");
 #endif
 }
 
 std::uint64_t LimitFor(std::uint64_t total) { return std::min(total / 10, std::uint64_t(100) << 30); }
 
 bool IsEmptyDirectory(const std::string& p) {
-    std::error_code ec;
-    if (!fs::is_directory(fs::symlink_status(p, ec)) || ec) return false;
-    return fs::directory_iterator(p, ec) == fs::directory_iterator() && !ec;
+    auto [fi, err] = os::Lstat(p);
+    if (err || !fi->IsDir()) return false;
+    auto [d, oerr] = os::Open(p);
+    if (oerr) return false;
+    auto [entries, rerr] = d->ReadDir(1);
+    (void)d->Close();
+    return entries.empty() && rerr == io::EOF_;
 }
 
 namespace {
 
+// The size of the file system's blocks that its counts count, as
+// statvfs(3)'s f_frsize.
+std::uint64_t fragment(const syscall::Statfs_t& st) { return static_cast<std::uint64_t>(st.Frsize > 0 ? st.Frsize : st.Bsize); }
+
 // Free bytes on the file system that holds p.
-std::optional<std::uint64_t> freeBytes(const fs::path& p) {
-    struct statvfs st;
-    if (::statvfs(p.c_str(), &st) != 0) return std::nullopt;
-    return static_cast<std::uint64_t>(st.f_bavail) * st.f_frsize;
+std::optional<std::uint64_t> freeBytes(const std::string& p) {
+    syscall::Statfs_t st;
+    if (syscall::Statfs(p, &st)) return std::nullopt;
+    return st.Bavail * fragment(st);
 }
 
 }  // namespace
 
 std::uint64_t DefaultLimit(const std::string& dir) {
-    struct statvfs st;
-    fs::path p = dir;
-    std::error_code ec;
-    while (!fs::exists(p, ec) && p.has_parent_path() && p != p.parent_path()) p = p.parent_path();
-    if (::statvfs(p.c_str(), &st) != 0) return std::uint64_t(100) << 30;
-    return LimitFor(static_cast<std::uint64_t>(st.f_blocks) * st.f_frsize);
+    // The nearest directory of dir's that exists, up to its first element.
+    std::string p = dir;
+    while (os::Stat(p).second) {
+        std::string parent = filepath::Dir(p).str();
+        if (p.find('/') == std::string::npos || parent == p) break;
+        p = std::move(parent);
+    }
+    syscall::Statfs_t st;
+    if (syscall::Statfs(p, &st)) return std::uint64_t(100) << 30;
+    return LimitFor(st.Blocks * fragment(st));
 }
 
 namespace {
@@ -77,14 +103,33 @@ std::string randomSuffix() {
     return std::format("{:016x}", rng());
 }
 
-bool processAlive(long pid) { return pid > 0 && (::kill(static_cast<pid_t>(pid), 0) == 0 || errno == EPERM); }
+bool processAlive(long pid) {
+    if (pid <= 0 || pid > std::numeric_limits<int>::max()) return false;
+    auto err = syscall::Kill(static_cast<int>(pid), syscall::Signal(0));
+    return !err || err == syscall::EPERM_;
+}
 
-std::optional<std::string> readAll(const fs::path& p) {
-    std::ifstream f(p, std::ios::binary);
-    if (!f) return std::nullopt;
-    std::stringstream ss;
-    ss << f.rdbuf();
-    return ss.str();
+std::optional<std::string> readAll(const std::string& p) {
+    auto [data, err] = os::ReadFile(p);
+    if (err) return std::nullopt;
+    return std::string(asStringView(data));
+}
+
+// Copies the file from to to, replacing it, with from's permissions, as
+// std::filesystem::copy_file with overwrite_existing did.
+gopp::error copyFile(const std::string& from, const std::string& to) {
+    auto [in, err] = os::Open(from);
+    if (err) return err;
+    auto [fi, serr] = in->Stat();
+    if (serr) return serr;
+    if (!fi->Mode().IsRegular()) return syscall::errnoError(fi->IsDir() ? EISDIR : ENOTSUP);
+    auto [out, oerr] = os::OpenFile(to, os::O_WRONLY_ | os::O_CREATE_ | os::O_TRUNC_, 0200);
+    if (oerr) return oerr;
+    if (auto e = out->Chmod(fi->Mode() & (os::ModePerm | os::ModeSetuid | os::ModeSetgid | os::ModeSticky))) return e;
+    auto [n, cerr] = io::Copy(*out, *in);
+    (void)n;
+    auto clerr = out->Close();
+    return cerr ? cerr : clerr;
 }
 
 bool validFingerprint(const std::string& fp) {
@@ -96,19 +141,16 @@ bool validFingerprint(const std::string& fp) {
 // matched its hash. Any write changes the times; replacing it, the inode.
 using Stamp = FileStamp;
 
-std::optional<Stamp> stampOf(const fs::path& p) {
-    struct ::stat st;
-    if (::lstat(p.c_str(), &st) != 0 || !S_ISREG(st.st_mode)) return std::nullopt;
+// One lstat (ADR-0020), into a Stat_t on the stack: syscall::Lstat rather
+// than os::Lstat, which would allocate a FileInfo per file of the check.
+std::optional<Stamp> stampOf(const std::string& p) {
+    syscall::Stat_t st;
+    if (syscall::Lstat(p, &st) || (st.Mode & syscall::S_IFMT_) != syscall::S_IFREG_) return std::nullopt;
     Stamp s;
-    s.ino = static_cast<std::uint64_t>(st.st_ino);
-    s.size = static_cast<std::uint64_t>(st.st_size);
-#if defined(__APPLE__)
-    s.mtime = std::int64_t(st.st_mtimespec.tv_sec) * 1000000000 + st.st_mtimespec.tv_nsec;
-    s.ctime = std::int64_t(st.st_ctimespec.tv_sec) * 1000000000 + st.st_ctimespec.tv_nsec;
-#else
-    s.mtime = std::int64_t(st.st_mtim.tv_sec) * 1000000000 + st.st_mtim.tv_nsec;
-    s.ctime = std::int64_t(st.st_ctim.tv_sec) * 1000000000 + st.st_ctim.tv_nsec;
-#endif
+    s.ino = st.Ino;
+    s.size = static_cast<std::uint64_t>(st.Size);
+    s.mtime = st.Mtim.Nano();
+    s.ctime = st.Ctim.Nano();
     return s;
 }
 
@@ -118,19 +160,14 @@ std::optional<Stamp> stampOf(const fs::path& p) {
 // Files the cache stores itself are exempt: nothing else writes them then.
 constexpr std::int64_t racyNs = 100'000'000;
 
-bool racy(const Stamp& s) {
-    struct timespec now;
-    ::clock_gettime(CLOCK_REALTIME, &now);
-    std::int64_t n = std::int64_t(now.tv_sec) * 1000000000 + now.tv_nsec;
-    return n - std::max(s.mtime, s.ctime) < racyNs;
-}
+bool racy(const Stamp& s) { return time::Now().UnixNano() - std::max(s.mtime, s.ctime) < racyNs; }
 
 constexpr const char* checkedName = "checked";
 
 // The records of an artifact's files: "<ino> <size> <mtime> <ctime> <path>".
-std::map<std::string, Stamp> readStamps(const fs::path& file) {
+std::map<std::string, Stamp> readStamps(const std::string& file) {
     std::map<std::string, Stamp> out;
-    std::ifstream in(file, std::ios::binary);
+    std::istringstream in(readAll(file).value_or(""));
     std::string line;
     while (std::getline(in, line)) {
         std::istringstream ls(line);
@@ -146,73 +183,68 @@ std::map<std::string, Stamp> readStamps(const fs::path& file) {
 
 // Written whole and renamed into place, so that a reader never sees half a
 // record; of two writers at once, one's records are kept, and both are true.
-void writeStamps(const fs::path& file, const std::map<std::string, Stamp>& stamps) {
+void writeStamps(const std::string& file, const std::map<std::string, Stamp>& stamps) {
     std::string text;
     for (const auto& [path, s] : stamps) text += std::format("{} {} {} {} {}\n", s.ino, s.size, s.mtime, s.ctime, path);
-    fs::path tmp = file.string() + "." + std::to_string(::getpid()) + "." + randomSuffix();
-    std::error_code ec;
-    {
-        std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
-        out << text;
-        if (!out) {
-            fs::remove(tmp, ec);
-            return;
-        }
+    std::string tmp = file + "." + std::to_string(os::Getpid()) + "." + randomSuffix();
+    if (os::WriteFile(tmp, text, 0666)) {
+        (void)os::Remove(tmp);
+        return;
     }
-    fs::rename(tmp, file, ec);
-    if (ec) fs::remove(tmp, ec);
+    if (os::Rename(tmp, file)) (void)os::Remove(tmp);
 }
 
 }  // namespace
 
 std::variant<std::unique_ptr<LocalCache>, std::string> LocalCache::Open(const std::string& dir, std::optional<std::uint64_t> limit) {
-    std::error_code ec;
-    fs::create_directories(fs::path(dir) / "artifacts", ec);
-    if (ec) return std::format("{}: can't create the local cache: {}", dir, ec.message());
-    fs::create_directories(fs::path(dir) / "tmp", ec);
-    fs::create_directories(fs::path(dir) / "holds", ec);
+    if (auto err = os::MkdirAll(join(dir, "artifacts"), 0777)) return std::format("{}: can't create the local cache: {}", dir, message(err));
+    (void)os::MkdirAll(join(dir, "tmp"), 0777);
+    (void)os::MkdirAll(join(dir, "holds"), 0777);
     // Readable and writable only by its owner (CACHE-001).
-    fs::permissions(dir, fs::perms::owner_all, fs::perm_options::replace, ec);
-    if (ec) return std::format("{}: can't restrict the local cache to its owner: {}", dir, ec.message());
+    if (auto err = os::Chmod(dir, 0700)) return std::format("{}: can't restrict the local cache to its owner: {}", dir, message(err));
 
     // Partial data of processes that died while storing (tmp/<pid>-<random>).
-    for (fs::directory_iterator it(fs::path(dir) / "tmp", ec), end; !ec && it != end; it.increment(ec)) {
-        std::string name = it->path().filename().string();
+    const std::string tmp = join(dir, "tmp");
+    auto [entries, rerr] = os::ReadDir(tmp);
+    for (const auto& e : entries) {
+        std::string name = e->Name().str();
         long pid = std::strtol(name.c_str(), nullptr, 10);
-        if (!processAlive(pid)) {
-            std::error_code rec;
-            fs::remove_all(it->path(), rec);
-        }
+        if (!processAlive(pid)) (void)os::RemoveAll(join(tmp, name));
     }
     return std::unique_ptr<LocalCache>(new LocalCache(dir, limit ? *limit : DefaultLimit(dir)));
 }
 
-std::string LocalCache::artifactDir(const std::string& fp) const { return fs::path(dir_) / "artifacts" / fp.substr(0, 2) / fp; }
+std::string LocalCache::artifactDir(const std::string& fp) const { return filepath::Join(dir_, "artifacts", fp.substr(0, 2), fp).str(); }
+
+namespace {
+
+// Whether p is a regular file, following links.
+bool isRegularFile(const std::string& p) {
+    auto [fi, err] = os::Stat(p);
+    return !err && fi->Mode().IsRegular();
+}
+
+}  // namespace
 
 void LocalCache::touch(const std::string& fp) {
-    std::ofstream(fs::path(artifactDir(fp)) / usedName, std::ios::trunc) << "";
-    std::error_code ec;
-    fs::last_write_time(fs::path(artifactDir(fp)) / usedName, fs::file_time_type::clock::now(), ec);
+    const std::string used = join(artifactDir(fp), usedName);
+    (void)os::WriteFile(used, "", 0666);
+    (void)os::Chtimes(used, time::Time{}, time::Now());
 }
 
 bool LocalCache::Has(const std::string& fp) {
     if (!validFingerprint(fp)) return false;
-    std::error_code ec;
-    if (!fs::is_regular_file(fs::path(artifactDir(fp)) / manifestName, ec)) return false;
+    if (!isRegularFile(join(artifactDir(fp), manifestName))) return false;
     touch(fp);
     return true;
 }
 
-bool LocalCache::Contains(const std::string& fp) const {
-    std::error_code ec;
-    return validFingerprint(fp) && fs::is_regular_file(fs::path(artifactDir(fp)) / manifestName, ec);
-}
+bool LocalCache::Contains(const std::string& fp) const { return validFingerprint(fp) && isRegularFile(join(artifactDir(fp), manifestName)); }
 
 std::optional<std::string> LocalCache::Store(const std::string& fp, const std::string& src, const std::vector<std::string>& files,
                                              const std::string& output, const std::map<std::string, std::string>& links) {
     if (!validFingerprint(fp)) return std::format("not a fingerprint: {}", fp);
-    std::error_code ec;
-    if (fs::is_regular_file(fs::path(artifactDir(fp)) / manifestName, ec)) {
+    if (isRegularFile(join(artifactDir(fp), manifestName))) {
         touch(fp);
         return std::nullopt;  // already there; never replaced (CACHE-INV-003)
     }
@@ -226,18 +258,26 @@ std::optional<std::string> LocalCache::Store(const std::string& fp, const std::s
         if (f.find('\n') != std::string::npos) return std::format("{}: an output's name can't contain a line break", f);
         FileEntry e;
         e.path = f;
-        fs::file_status st = fs::symlink_status(fs::path(src) / f, ec);
+        const std::string at = join(src, f);
+        auto [st, lerr] = os::Lstat(at);
         if (auto l = links.find(f); l != links.end()) {
             e.link_target = l->second;
-        } else if (!ec && fs::is_symlink(st)) {
-            e.link_target = fs::read_symlink(fs::path(src) / f, ec).generic_string();
-            if (ec) return std::format("{}: can't read the symbolic link: {}", f, ec.message());
+        } else if (!lerr && (st->Mode() & os::ModeSymlink)) {
+            auto [target, rerr] = os::Readlink(at);
+            if (rerr) return std::format("{}: can't read the symbolic link: {}", f, message(rerr));
+            e.link_target = target.str();
             if (e.link_target.empty()) return std::format("the symbolic link \"{}\" has an empty target", f);
-        } else if (!ec && fs::is_directory(st)) {
+        } else if (!lerr && st->IsDir()) {
             e.directory = true;
         } else {
-            bytes += fs::file_size(fs::path(src) / f, ec);
-            if (ec) return std::format("{}: the output is missing: {}", f, ec.message());
+            // Its size, as std::filesystem::file_size gave it: an error
+            // for anything but a regular file.
+            auto [fi, serr] = os::Stat(at);
+            if (serr) return std::format("{}: the output is missing: {}", f, message(serr));
+            if (!fi->Mode().IsRegular()) {
+                return std::format("{}: the output is missing: {}", f, std::make_error_code(fi->IsDir() ? std::errc::is_a_directory : std::errc::not_supported).message());
+            }
+            bytes += static_cast<std::uint64_t>(fi->Size());
         }
         entries.push_back(std::move(e));
     }
@@ -266,73 +306,73 @@ std::optional<std::string> LocalCache::Store(const std::string& fp, const std::s
         }
     }
 
-    fs::path tmp = fs::path(dir_) / "tmp" / std::format("{}-{}", ::getpid(), randomSuffix());
-    auto cleanup = [&] {
-        std::error_code rec;
-        fs::remove_all(tmp, rec);
-    };
-    fs::create_directories(tmp / "files", ec);
-    if (ec) return std::format("{}: can't store in the local cache: {}", dir_, ec.message());
+    const std::string tmp = filepath::Join(dir_, "tmp", std::format("{}-{}", os::Getpid(), randomSuffix())).str();
+    auto cleanup = [&] { (void)os::RemoveAll(tmp); };
+    if (auto err = os::MkdirAll(join(tmp, "files"), 0777)) return std::format("{}: can't store in the local cache: {}", dir_, message(err));
     std::string manifest;
     // Each file's record, checked as it is stored (CACHE-001): nothing else
     // writes to tmp.
     std::map<std::string, Stamp> stamps;
     for (const auto& entry : entries) {
         const std::string& f = entry.path;
-        fs::path to = tmp / "files" / f;
-        fs::create_directories(to.parent_path(), ec);
+        const std::string to = filepath::Join(tmp, "files", f).str();
+        (void)os::MkdirAll(filepath::Dir(to), 0777);
         if (entry.IsLink()) {
             // As a link in the cache too, where links can be made: "l
             // <target length> <target> <path>".
-            if (!LinksUnavailable()) fs::create_symlink(entry.link_target, to, ec);
-            if (ec) {
-                cleanup();
-                return std::format("{}: can't store the symbolic link {}: {}", dir_, f, ec.message());
+            if (!LinksUnavailable()) {
+                if (auto err = os::Symlink(entry.link_target, to)) {
+                    cleanup();
+                    return std::format("{}: can't store the symbolic link {}: {}", dir_, f, message(err));
+                }
             }
             manifest += std::format("l {} {} {}\n", entry.link_target.size(), entry.link_target, f);
             continue;
         }
         if (entry.IsDirectory()) {
             // An empty directory (CACHE-005): "d <path>".
-            fs::create_directories(to, ec);
-            if (ec) {
+            if (auto err = os::MkdirAll(to, 0777)) {
                 cleanup();
-                return std::format("{}: can't store the empty directory {}: {}", dir_, f, ec.message());
+                return std::format("{}: can't store the empty directory {}: {}", dir_, f, message(err));
             }
             manifest += std::format("d {}\n", f);
             continue;
         }
-        fs::copy_file(fs::path(src) / f, to, fs::copy_options::overwrite_existing, ec);
-        if (ec) {
+        if (auto err = copyFile(join(src, f), to)) {
             cleanup();
-            return std::format("{}: the local cache is out of space or can't be written ({} bytes needed): {}", dir_, bytes,
-                               ec.message());
+            return std::format("{}: the local cache is out of space or can't be written ({} bytes needed): {}", dir_, bytes, message(err));
         }
         auto before = stampOf(to);
         auto h = ident::HashFile(to);
         if (!h) {
             cleanup();
-            return std::format("{}: can't read the stored file", to.string());
+            return std::format("{}: can't read the stored file", to);
         }
-        if (auto after = stampOf(to); before && after && *before == *after) stamps[f] = *after;
-        bool exec = (fs::status(to, ec).permissions() & fs::perms::owner_exec) != fs::perms::none;
-        manifest += std::format("{} {} {} {}\n", exec ? 1 : 0, fs::file_size(to, ec), ident::Hex(*h), f);
+        auto after = stampOf(to);
+        if (before && after && *before == *after) stamps[f] = *after;
+        bool exec = false;
+        std::uint64_t size = 0;
+        if (auto [fi, serr] = os::Stat(to); !serr) {
+            exec = (fi->Mode() & 0100) != 0;
+            size = static_cast<std::uint64_t>(fi->Size());
+        } else {
+            // As std::filesystem::file_size's error value.
+            size = static_cast<std::uint64_t>(-1);
+        }
+        manifest += std::format("{} {} {} {}\n", exec ? 1 : 0, size, ident::Hex(*h), f);
     }
     {
-        std::ofstream(tmp / outputName, std::ios::binary) << output;
-        writeStamps(tmp / checkedName, stamps);
-        std::ofstream m(tmp / manifestName, std::ios::binary);
-        m << manifest;
-        if (!m) {
+        (void)os::WriteFile(join(tmp, outputName), output, 0666);
+        writeStamps(join(tmp, checkedName), stamps);
+        if (os::WriteFile(join(tmp, manifestName), manifest, 0666)) {
             cleanup();
             return std::format("{}: the local cache is out of space ({} bytes needed)", dir_, bytes);
         }
     }
     // Visible only once complete: one rename. If another build stored the
     // same fingerprint meanwhile, its copy is kept.
-    fs::create_directories(fs::path(artifactDir(fp)).parent_path(), ec);
-    fs::rename(tmp, artifactDir(fp), ec);
-    if (ec) cleanup();
+    (void)os::MkdirAll(filepath::Dir(artifactDir(fp)), 0777);
+    if (os::Rename(tmp, artifactDir(fp))) cleanup();
     touch(fp);
     return std::nullopt;
 }
@@ -342,7 +382,7 @@ std::variant<Artifact, std::string> LocalCache::Read(const std::string& fp) {
     if (auto* e = std::get_if<std::string>(&r)) return *e;
     Artifact a;
     a.files = *std::get<std::shared_ptr<const Manifest>>(r);
-    a.output = readAll(fs::path(artifactDir(fp)) / outputName).value_or("");
+    a.output = readAll(join(artifactDir(fp), outputName)).value_or("");
     touch(fp);
     return a;
 }
@@ -350,8 +390,7 @@ std::variant<Artifact, std::string> LocalCache::Read(const std::string& fp) {
 std::variant<std::shared_ptr<const LocalCache::Manifest>, std::string> LocalCache::manifest(const std::string& fp) {
     // A manifest never changes once stored (CACHE-INV-003): parsed once
     // per process, while the artifact is there.
-    std::error_code ec;
-    if (!fs::is_regular_file(fs::path(artifactDir(fp)) / manifestName, ec)) return std::format("{}: not in the local cache", fp);
+    if (!isRegularFile(join(artifactDir(fp), manifestName))) return std::format("{}: not in the local cache", fp);
     {
         std::lock_guard lock(memMu_);
         if (auto it = manifests_.find(fp); it != manifests_.end()) return it->second;
@@ -386,7 +425,7 @@ void LocalCache::remember(const std::string& fp) {
 }
 
 std::variant<std::vector<FileEntry>, std::string> LocalCache::parseManifest(const std::string& fp) {
-    auto m = readAll(fs::path(artifactDir(fp)) / manifestName);
+    auto m = readAll(join(artifactDir(fp), manifestName));
     if (!m) return std::format("{}: not in the local cache", fp);
     Artifact a;
     std::istringstream in(*m);
@@ -440,30 +479,26 @@ namespace {
 
 // Puts the cache's file from at to: a hard link if place asks for one and
 // one can be made, else a copy.
-void placeFile(const fs::path& from, const fs::path& to, LocalCache::Place place, std::error_code& ec) {
+gopp::error placeFile(const std::string& from, const std::string& to, LocalCache::Place place) {
     if (place == LocalCache::Place::link) {
-        fs::remove(to, ec);
-        fs::create_hard_link(from, to, ec);
-        if (!ec) return;
+        (void)os::Remove(to);
+        if (!os::Link(from, to)) return nullptr;
     }
-    ec.clear();
-    fs::copy_file(from, to, fs::copy_options::overwrite_existing, ec);
+    return copyFile(from, to);
 }
 
 }  // namespace
 
 std::optional<std::string> LocalCache::placeEntry(const std::string& fp, const Artifact& a, const FileEntry& f, const std::string& to, Place place) {
-    fs::path from = fs::path(artifactDir(fp)) / "files" / f.path;
-    std::error_code ec;
+    const std::string from = filepath::Join(artifactDir(fp), "files", f.path).str();
     if (f.IsDirectory()) {
         // Created, empty (CACHE-005).
-        if (!fs::is_directory(fs::symlink_status(from, ec))) {
-            fs::remove_all(artifactDir(fp), ec);
+        if (auto [fi, err] = os::Lstat(from); err || !fi->IsDir()) {
+            (void)os::RemoveAll(artifactDir(fp));
             return std::format("the artifact {} in the local cache is corrupt ({} isn't the empty directory its manifest lists); it was removed", fp,
                                f.path);
         }
-        fs::create_directories(to, ec);
-        if (ec) return std::format("{}: {}", to, ec.message());
+        if (auto err = os::MkdirAll(to, 0777)) return std::format("{}: {}", to, message(err));
         return std::nullopt;
     }
     if (f.IsLink()) {
@@ -471,25 +506,24 @@ std::optional<std::string> LocalCache::placeEntry(const std::string& fp, const A
         // can't be made, which the cache then holds only in its manifest, a
         // copy of what it names.
         if (LinksUnavailable()) {
-            const fs::path files = fs::path(artifactDir(fp)) / "files";
-            return PlaceLinkCopy(a.files, f.path, to, [&](const FileEntry& e) { return files / e.path; });
+            const std::string files = join(artifactDir(fp), "files");
+            return PlaceLinkCopy(a.files, f.path, to, [&](const FileEntry& e) { return join(files, e.path); });
         }
-        fs::path stored = fs::read_symlink(from, ec);
-        if (ec || stored.generic_string() != f.link_target) {
-            fs::remove_all(artifactDir(fp), ec);
+        auto [stored, rerr] = os::Readlink(from);
+        if (rerr || stored != f.link_target) {
+            (void)os::RemoveAll(artifactDir(fp));
             return std::format("the artifact {} in the local cache is corrupt ({} isn't the symbolic link its manifest lists); it was removed", fp, f.path);
         }
-        fs::create_directories(fs::path(to).parent_path(), ec);
+        (void)os::MkdirAll(filepath::Dir(to), 0777);
         if (auto lec = PlaceLink(f.link_target, to)) return std::format("{}: {}", to, lec.message());
         return std::nullopt;
     }
-    fs::create_directories(fs::path(to).parent_path(), ec);
-    placeFile(from, to, place, ec);
-    if (ec) return std::format("{}: {}", to, ec.message());
+    (void)os::MkdirAll(filepath::Dir(to), 0777);
+    if (auto err = placeFile(from, to, place)) return std::format("{}: {}", to, message(err));
     return std::nullopt;
 }
 
-std::string LocalCache::FilesDir(const std::string& fp) const { return fs::path(artifactDir(fp)) / "files"; }
+std::string LocalCache::FilesDir(const std::string& fp) const { return join(artifactDir(fp), "files"); }
 
 namespace {
 
@@ -505,8 +539,8 @@ bool within(const FileEntry& f, const std::string& path) {
 
 std::optional<std::string> LocalCache::checkFiles(const std::string& fp, const std::vector<FileEntry>& entries,
                                                   const std::function<bool(const FileEntry&)>& want) {
-    const fs::path files = fs::path(artifactDir(fp)) / "files";
-    const fs::path record = fs::path(artifactDir(fp)) / checkedName;
+    const std::string files = join(artifactDir(fp), "files");
+    const std::string record = join(artifactDir(fp), checkedName);
     // The records this process knows, else those on disk; either way a
     // file is taken as it is only if its metadata is what was recorded.
     // Shared while nothing changes, copied once something does.
@@ -519,7 +553,7 @@ std::optional<std::string> LocalCache::checkFiles(const std::string& fp, const s
     std::optional<std::map<std::string, Stamp>> changed;
     for (const auto& f : entries) {
         if (!f.IsFile() || !want(f)) continue;
-        const fs::path from = files / f.path;
+        const std::string from = files + "/" + f.path;
         auto now = stampOf(from);
         const auto& stamps = changed ? *changed : *known;
         if (now) {
@@ -531,8 +565,7 @@ std::optional<std::string> LocalCache::checkFiles(const std::string& fp, const s
         if (now) hashed_ += now->size;
         if (!h || *h != f.hash) {
             // Corrupt: removed, so that a later build rebuilds it.
-            std::error_code ec;
-            fs::remove_all(artifactDir(fp), ec);
+            (void)os::RemoveAll(artifactDir(fp));
             return std::format("the artifact {} in the local cache is corrupt ({} doesn't match its hash); it was removed", fp, f.path);
         }
         if (!changed) changed = *known;
@@ -566,7 +599,7 @@ std::optional<std::string> LocalCache::Extract(const std::string& fp, const std:
     const Artifact& a = std::get<Artifact>(r);
     if (auto e = checkFiles(fp, a.files, [](const FileEntry&) { return true; })) return e;
     for (const auto& f : a.files) {
-        if (auto e = placeEntry(fp, a, f, fs::path(dest) / f.path, place)) return e;
+        if (auto e = placeEntry(fp, a, f, join(dest, f.path), place)) return e;
     }
     return std::nullopt;
 }
@@ -579,11 +612,10 @@ std::optional<std::string> LocalCache::ExtractFile(const std::string& fp, const 
     // as a link's copy may name any (CACHE-004).
     if (auto e = checkFiles(fp, a.files, [&](const FileEntry& f) { return LinksUnavailable() || within(f, path) || within(f, path + "/"); })) return e;
     if (path.ends_with("/")) {
-        std::error_code ec;
-        fs::create_directories(dest, ec);
+        (void)os::MkdirAll(dest, 0777);
         for (const auto& f : a.files) {
             if (!f.path.starts_with(path)) continue;
-            if (auto e = placeEntry(fp, a, f, fs::path(dest) / f.path.substr(path.size()), place)) return e;
+            if (auto e = placeEntry(fp, a, f, join(dest, f.path.substr(path.size())), place)) return e;
         }
         return std::nullopt;
     }
@@ -631,37 +663,39 @@ std::vector<LocalCache::IncludeRecord> parseRecords(std::istream& in) {
 }  // namespace
 
 std::vector<LocalCache::IncludeRecord> LocalCache::IncludeRecords(const std::string& base) {
-    std::ifstream in(fs::path(dir_) / "includes" / base.substr(0, 2) / base);
+    std::istringstream in(readAll(filepath::Join(dir_, "includes", base.substr(0, 2), base).str()).value_or(""));
     return parseRecords(in);
 }
 
 // Rewrites the records of base with f, atomically, holding a lock on the
 // records file so that concurrent builds don't lose each other's records.
-static void updateRecords(const fs::path& file, const std::function<void(std::vector<LocalCache::IncludeRecord>&)>& f) {
-    std::error_code ec;
-    fs::create_directories(file.parent_path(), ec);
-    int lock = ::open((file.string() + ".lock").c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0600);
-    if (lock >= 0) ::flock(lock, LOCK_EX);
+static void updateRecords(const std::string& file, const std::function<void(std::vector<LocalCache::IncludeRecord>&)>& f) {
+    (void)os::MkdirAll(filepath::Dir(file), 0777);
+    // Flock without LOCK_NB_ waits as a blocking call, which hands the P
+    // to another thread meanwhile.
+    auto [lock, lerr] = os::OpenFile(file + ".lock", os::O_RDWR_ | os::O_CREATE_, 0600);
+    if (!lerr) (void)syscall::Flock(static_cast<int>(lock->Fd()), syscall::LOCK_EX_);
     std::vector<LocalCache::IncludeRecord> records;
     {
-        std::ifstream in(file);
+        std::istringstream in(readAll(file).value_or(""));
         records = parseRecords(in);
     }
     f(records);
-    fs::path tmp = file.string() + ".tmp";
+    const std::string tmp = file + ".tmp";
     {
-        std::ofstream out(tmp, std::ios::trunc);
+        std::string out;
         for (const auto& r : records) {
-            for (const auto& h : r) out << ident::Hex(h.hash) << ' ' << h.path << '\n';
-            out << "--\n";
+            for (const auto& h : r) out += ident::Hex(h.hash) + ' ' + h.path + '\n';
+            out += "--\n";
         }
+        (void)os::WriteFile(tmp, out, 0666);
     }
-    fs::rename(tmp, file, ec);
-    if (lock >= 0) ::close(lock);
+    (void)os::Rename(tmp, file);
+    if (!lerr) (void)lock->Close();
 }
 
 void LocalCache::AddIncludeRecord(const std::string& base, IncludeRecord record) {
-    updateRecords(fs::path(dir_) / "includes" / base.substr(0, 2) / base, [&](std::vector<IncludeRecord>& rs) {
+    updateRecords(filepath::Join(dir_, "includes", base.substr(0, 2), base).str(), [&](std::vector<IncludeRecord>& rs) {
         std::erase(rs, record);
         rs.insert(rs.begin(), std::move(record));
         if (rs.size() > MaxIncludeRecords) rs.resize(MaxIncludeRecords);
@@ -669,7 +703,7 @@ void LocalCache::AddIncludeRecord(const std::string& base, IncludeRecord record)
 }
 
 void LocalCache::MatchedIncludeRecord(const std::string& base, const IncludeRecord& record) {
-    updateRecords(fs::path(dir_) / "includes" / base.substr(0, 2) / base, [&](std::vector<IncludeRecord>& rs) {
+    updateRecords(filepath::Join(dir_, "includes", base.substr(0, 2), base).str(), [&](std::vector<IncludeRecord>& rs) {
         auto it = std::find(rs.begin(), rs.end(), record);
         if (it == rs.end() || it == rs.begin()) return;
         IncludeRecord r = std::move(*it);
@@ -679,91 +713,95 @@ void LocalCache::MatchedIncludeRecord(const std::string& base, const IncludeReco
 }
 
 void LocalCache::Hold(const std::string& fp, const std::string& build) {
-    std::error_code ec;
-    fs::create_directories(fs::path(dir_) / "holds" / fp, ec);
-    std::ofstream(fs::path(dir_) / "holds" / fp / build, std::ios::trunc) << "";
+    const std::string holds = filepath::Join(dir_, "holds", fp).str();
+    (void)os::MkdirAll(holds, 0777);
+    (void)os::WriteFile(join(holds, build), "", 0666);
 }
 
 void LocalCache::Release(const std::string& fp, const std::string& build) {
-    std::error_code ec;
-    fs::remove(fs::path(dir_) / "holds" / fp / build, ec);
-    fs::remove(fs::path(dir_) / "holds" / fp, ec);  // only if empty
+    const std::string holds = filepath::Join(dir_, "holds", fp).str();
+    (void)os::Remove(join(holds, build));
+    (void)os::Remove(holds);  // only if empty
 }
 
 bool LocalCache::held(const std::string& fp) const {
-    std::error_code ec;
-    auto now = fs::file_time_type::clock::now();
-    for (fs::directory_iterator it(fs::path(dir_) / "holds" / fp, ec), end; !ec && it != end; it.increment(ec)) {
-        auto t = fs::last_write_time(it->path(), ec);
-        if (!ec && now - t < HoldExpiry) return true;
+    const std::string holds = filepath::Join(dir_, "holds", fp).str();
+    auto [entries, err] = os::ReadDir(holds);
+    if (entries.empty()) return false;
+    const time::Time now = time::Now();
+    const auto expiry = std::chrono::duration_cast<std::chrono::nanoseconds>(HoldExpiry).count();
+    for (const auto& e : entries) {
+        auto [fi, serr] = os::Stat(join(holds, e->Name()));
+        if (!serr && now.Sub(fi->ModTime()).Nanoseconds() < expiry) return true;
     }
     return false;
 }
 
-std::optional<std::uint64_t> LocalCache::Remove(const std::string& fp) {
-    if (!validFingerprint(fp)) return 0;
-    if (held(fp)) return std::nullopt;
+namespace {
+
+// The bytes of the regular files below dir, which aren't followed through
+// links, as a recursive_directory_iterator counted them.
+std::uint64_t regularBytes(const std::string& dir) {
     std::uint64_t size = 0;
-    std::error_code ec;
-    for (fs::recursive_directory_iterator it(artifactDir(fp), ec), end; !ec && it != end; it.increment(ec)) {
-        if (it->symlink_status(ec).type() == fs::file_type::regular) size += it->file_size(ec);
-    }
-    fs::remove_all(artifactDir(fp), ec);
+    (void)filepath::WalkDir(dir, [&](std::string_view, const ptr<fs::DirEntry>& d, gopp::error err) -> gopp::error {
+        if (err) return err;
+        if (!d->Type().IsRegular()) return nullptr;
+        if (auto [fi, ierr] = d->Info(); !ierr) size += static_cast<std::uint64_t>(fi->Size());
+        return nullptr;
+    });
     return size;
 }
 
-void LocalCache::RemoveIncludeRecords(const std::string& base) {
-    std::error_code ec;
-    fs::remove(fs::path(dir_) / "includes" / base.substr(0, 2) / base, ec);
+}  // namespace
+
+std::optional<std::uint64_t> LocalCache::Remove(const std::string& fp) {
+    if (!validFingerprint(fp)) return 0;
+    if (held(fp)) return std::nullopt;
+    const std::uint64_t size = regularBytes(artifactDir(fp));
+    (void)os::RemoveAll(artifactDir(fp));
+    return size;
 }
+
+void LocalCache::RemoveIncludeRecords(const std::string& base) { (void)os::Remove(filepath::Join(dir_, "includes", base.substr(0, 2), base).str()); }
 
 std::pair<std::uint64_t, std::vector<std::string>> LocalCache::RemoveAll() {
     std::uint64_t freed = 0;
     std::vector<std::string> kept;
-    std::error_code ec;
     std::vector<std::string> fps;
-    for (fs::directory_iterator a(fs::path(dir_) / "artifacts", ec), end; !ec && a != end; a.increment(ec)) {
-        std::error_code ec2;
-        for (fs::directory_iterator b(a->path(), ec2), e2; !ec2 && b != e2; b.increment(ec2)) fps.push_back(b->path().filename().string());
+    const std::string artifacts = join(dir_, "artifacts");
+    auto [prefixes, err] = os::ReadDir(artifacts);
+    for (const auto& a : prefixes) {
+        auto [names, err2] = os::ReadDir(join(artifacts, a->Name()));
+        for (const auto& b : names) fps.push_back(b->Name().str());
     }
     for (const auto& fp : fps) {
         if (auto n = Remove(fp)) freed += *n;
         else kept.push_back(fp);
     }
-    fs::remove_all(fs::path(dir_) / "includes", ec);
+    (void)os::RemoveAll(join(dir_, "includes"));
     return {freed, kept};
 }
 
-std::uint64_t LocalCache::Size() {
-    std::uint64_t total = 0;
-    std::error_code ec;
-    for (fs::recursive_directory_iterator it(fs::path(dir_) / "artifacts", ec), end; !ec && it != end; it.increment(ec)) {
-        if (it->symlink_status(ec).type() == fs::file_type::regular) total += it->file_size(ec);
-    }
-    return total;
-}
+std::uint64_t LocalCache::Size() { return regularBytes(join(dir_, "artifacts")); }
 
 void LocalCache::evict(std::uint64_t need) {
     struct Entry {
         std::string fp;
-        fs::file_time_type used;
+        std::int64_t used;  // ns since the epoch; the least for none
         std::uint64_t size;
     };
     std::vector<Entry> all;
-    std::error_code ec;
-    for (fs::directory_iterator pre(fs::path(dir_) / "artifacts", ec), end; !ec && pre != end; pre.increment(ec)) {
-        for (fs::directory_iterator it(pre->path(), ec); !ec && it != end; it.increment(ec)) {
-            std::string fp = it->path().filename().string();
-            std::uint64_t size = 0;
-            for (fs::recursive_directory_iterator f(it->path(), ec), fe; !ec && f != fe; f.increment(ec)) {
-                if (f->symlink_status(ec).type() == fs::file_type::regular) size += f->file_size(ec);
-            }
-            auto used = fs::last_write_time(it->path() / usedName, ec);
-            if (ec) {
-                used = fs::file_time_type::min();
-                ec.clear();
-            }
-            all.push_back(Entry{fp, used, size});
+    const std::string artifacts = join(dir_, "artifacts");
+    auto [prefixes, err] = os::ReadDir(artifacts);
+    for (const auto& pre : prefixes) {
+        const std::string predir = join(artifacts, pre->Name());
+        auto [names, err2] = os::ReadDir(predir);
+        for (const auto& it : names) {
+            std::string fp = it->Name().str();
+            const std::string at = join(predir, fp);
+            std::int64_t used = std::numeric_limits<std::int64_t>::min();
+            if (auto [fi, uerr] = os::Stat(join(at, usedName)); !uerr) used = fi->ModTime().UnixNano();
+            all.push_back(Entry{fp, used, regularBytes(at)});
         }
     }
     std::sort(all.begin(), all.end(), [](const Entry& a, const Entry& b) { return a.used < b.used; });
@@ -771,7 +809,7 @@ void LocalCache::evict(std::uint64_t need) {
     for (const auto& e : all) {
         if (freed >= need) break;
         if (held(e.fp)) continue;  // never evicted while held; the cache stays over its limit instead
-        fs::remove_all(artifactDir(e.fp), ec);
+        (void)os::RemoveAll(artifactDir(e.fp));
         freed += e.size;
     }
 }
