@@ -24,6 +24,16 @@
   only. The macOS and Windows backends (and arm64 support) that the client and
   workers need are built in the go++ project. Do not add platform shims in
   Jolt to work around a missing go++ backend.
+- **OS access only through go++, nothing that blocks a thread** (ADR-0021).
+  Code in `src/` and `tests/` doesn't use `std::filesystem`,
+  `<fstream>`, iostreams or stdio on files, `std::thread` or the standard
+  library's blocking synchronization, or direct POSIX and libc calls on
+  files, processes, signals, sockets or devices; it uses go++'s `os`,
+  `path/filepath`, `os/exec`, `syscall`, `net`, `sync` and `time`. What go++
+  lacks is added to go++ (Go's API where Go has one), never worked around in
+  Jolt. The sandbox's process setup goes through go++ too. Existing code is
+  migrated area by area; a build check enforces the rule against a shrinking
+  list of files not yet migrated.
 - **Built by legacy Jolt** (ADR-0002). Jolt is built from source with legacy Jolt, through
   `build.jolt` at the repository root, which fetches go++'s dependencies;
   it runs in the Nix shell of `shell.nix` and compiles with its GCC 16
