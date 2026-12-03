@@ -3,9 +3,11 @@
 #include "dsl/format.hpp"
 
 #include <algorithm>
-#include <filesystem>
 #include <format>
 #include <set>
+
+#include <gopp/os.hpp>
+#include <gopp/path/filepath.hpp>
 
 namespace jolt::dsl {
 
@@ -692,19 +694,14 @@ private:
 
     // Matches segs[k...] below the workspace directory rel.
     void walk(const std::string& rel, const std::vector<std::string>& segs, std::size_t k, std::vector<std::string>& out) {
-        namespace fs = std::filesystem;
         if (k == segs.size()) return;
-        fs::path dir = rel.empty() ? fs::path(ctx_.workspace) : fs::path(ctx_.workspace) / rel;
-        std::error_code ec;
-        fs::directory_iterator it(dir, ec), end;
-        if (ec) return;
-        std::vector<std::pair<std::string, fs::file_type>> entries;
-        for (; it != end; it.increment(ec)) {
-            if (ec) break;
-            fs::file_status st = it->symlink_status(ec);
-            if (ec) continue;
-            entries.emplace_back(it->path().filename().string(), st.type());
-        }
+        std::string dir = rel.empty() ? ctx_.workspace : gopp::filepath::Join(ctx_.workspace, rel).str();
+        // The entries' own types, not their links' targets'. What was read
+        // before an error still counts.
+        auto [dirents, err] = gopp::os::ReadDir(dir);
+        if (err && dirents.empty()) return;
+        std::vector<std::pair<std::string, gopp::os::FileMode>> entries;
+        for (const auto& d : dirents) entries.emplace_back(d->Name().str(), d->Type());
         const std::string& seg = segs[k];
         bool last = k + 1 == segs.size();
         auto join = [&](const std::string& name) { return rel.empty() ? name : rel + "/" + name; };
@@ -712,11 +709,11 @@ private:
             // Zero directories, or one more.
             walk(rel, segs, k + 1, out);
             for (const auto& [name, type] : entries) {
-                if (type == fs::file_type::directory) walk(join(name), segs, k, out);
+                if (type.IsDir()) walk(join(name), segs, k, out);
             }
             if (last) {
                 for (const auto& [name, type] : entries) {
-                    if (type == fs::file_type::regular) out.push_back(join(name));
+                    if (type.IsRegular()) out.push_back(join(name));
                 }
             }
             return;
@@ -724,8 +721,8 @@ private:
         for (const auto& [name, type] : entries) {
             if (!matchSegment(seg, name)) continue;
             if (last) {
-                if (type == fs::file_type::regular) out.push_back(join(name));
-            } else if (type == fs::file_type::directory) {
+                if (type.IsRegular()) out.push_back(join(name));
+            } else if (type.IsDir()) {
                 walk(join(name), segs, k + 1, out);
             }
         }

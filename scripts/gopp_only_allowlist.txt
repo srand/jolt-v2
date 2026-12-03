@@ -14,13 +14,8 @@ src/cache/local.hpp
 src/cache/remote.cpp
 src/cache/server_config.cpp
 src/cache/shared_store.cpp
-src/cmake/ninja.cpp
-src/cxx/primitives.cpp
 src/download/download.cpp
 src/download/git.cpp
-src/dsl/config.cpp
-src/dsl/eval.cpp
-src/dsl/rules.cpp
 src/engine/activity.cpp
 src/engine/activity.hpp
 src/engine/client_config.cpp
@@ -101,8 +96,6 @@ tests/cache/server_test.cpp
 tests/cache/shared_store_test.cpp
 tests/cache/testserver.hpp
 tests/download/download_test.cpp
-tests/dsl/eval_test.cpp
-tests/dsl/syslib_test.cpp
 tests/engine/activity_test.cpp
 tests/engine/client_config_test.cpp
 tests/engine/cpus_test.cpp

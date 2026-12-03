@@ -15,17 +15,22 @@
 
 #include <algorithm>
 #include <cstdint>
-#include <filesystem>
 #include <format>
-#include <fstream>
 #include <functional>
 #include <map>
 #include <optional>
 #include <set>
-#include <sstream>
 #include <utility>
 
+#include <gopp/errors.hpp>
+#include <gopp/os.hpp>
+#include <gopp/path/filepath.hpp>
+#include <gopp/syscall.hpp>
+
 namespace jolt::dsl {
+
+namespace filepath = gopp::filepath;
+namespace gos = gopp::os;
 
 namespace {
 
@@ -46,6 +51,58 @@ std::string joined(const std::vector<std::string>& parts, std::size_t from = 0) 
     std::string s;
     for (std::size_t k = from; k < parts.size(); ++k) s += (k > from ? "." : "") + parts[k];
     return s;
+}
+
+// The directory of a recipe file: "" for a file name without one.
+std::string fileDir(const std::string& file) { return file.find('/') == std::string::npos ? std::string() : filepath::Dir(file).str(); }
+
+// A path of the workspace ws, or p itself if it's absolute.
+std::string inWorkspace(const std::string& ws, const std::string& p) { return filepath::IsAbs(p) ? p : filepath::Join(ws, p).str(); }
+
+// Whether p is a regular file, or a directory, following symbolic links.
+bool isRegularFile(const std::string& p) {
+    auto [fi, err] = gos::Stat(p);
+    return !err && fi->Mode().IsRegular();
+}
+bool isDirectory(const std::string& p) {
+    auto [fi, err] = gos::Stat(p);
+    return !err && fi->IsDir();
+}
+
+// The contents of the file p; "" for a directory, which opens but can't be
+// read; nothing if it can't be opened.
+std::optional<std::string> readFile(const std::string& p) {
+    auto [data, err] = gos::ReadFile(p);
+    if (err) {
+        if (gopp::errors::Is(err, gopp::syscall::EISDIR_)) return std::string();
+        return std::nullopt;
+    }
+    return std::string(reinterpret_cast<const char*>(data.data()), data.size());
+}
+
+// The regular files below the directory base, and with links the symbolic
+// links too, never followed, by their paths relative to base. base itself
+// is followed if it's a link. The output directories .jolt aren't
+// entered. The walk ends at the first directory it can't read.
+std::vector<std::string> filesBelow(const std::string& base, bool links) {
+    std::vector<std::string> out;
+    bool root = true;
+    // With a trailing slash, the root's Lstat follows a link.
+    filepath::WalkDir(base + "/", [&](std::string_view path, const gopp::ptr<gopp::fs::DirEntry>& d, gopp::error err) -> gopp::error {
+        if (err) return err;
+        if (root) {
+            root = false;
+            return nullptr;
+        }
+        gos::FileMode type = d->Type();
+        if (type.IsDir()) return d->Name() == ".jolt" ? filepath::SkipDir : nullptr;
+        if (type.IsRegular() || (links && (type & gos::ModeSymlink))) {
+            auto [rel, rerr] = filepath::Rel(base, path);
+            if (!rerr) out.push_back(rel.str());
+        }
+        return nullptr;
+    });
+    return out;
 }
 
 }  // namespace
@@ -246,7 +303,7 @@ public:
         ctx_.file = t.file;
         ctx_.config = &config;
         config_ = &config;
-        taskDir_ = std::filesystem::path(t.file).parent_path().generic_string();
+        taskDir_ = fileDir(t.file);
     }
 
     TaskEvaluation Run() {
@@ -500,7 +557,7 @@ private:
         if (file.ends_with(".rules")) c.direct = nullptr;  // a rule reads deps, never a task by name (DSL-009)
         // A builtin rule file has no directory: its relative paths are
         // relative to the task's recipe directory (DSL-002).
-        if (file.starts_with("<builtin>/")) c.path_dir = std::filesystem::path(t_.file).parent_path().generic_string();
+        if (file.starts_with("<builtin>/")) c.path_dir = fileDir(t_.file);
         auto r = Evaluate(e, scope, c, t);
         if (auto* err = std::get_if<EvalError>(&r)) throw Fail{*err};
         return std::get<Value>(r);
@@ -1685,7 +1742,6 @@ private:
     template <typename FailAt, typename ParamOf>
     oci::Plan buildChecks(cxx::FieldValues& fields, const std::map<std::string, Pos>& fieldPos, FailAt& failAt, ParamOf& paramOf, bool tagsGiven,
                           Pos jobPos, const std::string& file) {
-        namespace fs = std::filesystem;
         std::vector<std::pair<std::string, Value>> froms;
         std::set<std::string> seen;
         if (ctx_.direct) {
@@ -1713,24 +1769,15 @@ private:
         }
         fields["froms"] = Value::Map(froms);
         oci::WorkspaceFiles wf;
-        wf.is_file = [this](const std::string& p) {
-            std::error_code ec;
-            return fs::is_regular_file(std::filesystem::path(ctx_.workspace) / p, ec);
-        };
-        wf.is_dir = [this](const std::string& p) {
-            std::error_code ec;
-            return fs::is_directory(std::filesystem::path(ctx_.workspace) / p, ec);
-        };
-        const std::string taskDir = fs::path(t_.file).parent_path().generic_string();
+        wf.is_file = [this](const std::string& p) { return isRegularFile(inWorkspace(ctx_.workspace, p)); };
+        wf.is_dir = [this](const std::string& p) { return isDirectory(inWorkspace(ctx_.workspace, p)); };
+        const std::string taskDir = fileDir(t_.file);
         auto checked = oci::CheckBuild(fields, t_.name, taskDir, config_->attrs.at("os").Plain() + "/" + config_->attrs.at("arch").Plain(), tagsGiven, wf, paramOf);
         if (auto* e = std::get_if<oci::FieldError>(&checked)) failAt(e->field, e->message);
         const oci::BuildJob& j = std::get<oci::BuildJob>(checked);
         std::string text = j.source;
         if (!j.text) {
-            std::ifstream in(std::filesystem::path(ctx_.workspace) / j.source, std::ios::binary);
-            std::stringstream ss;
-            ss << in.rdbuf();
-            text = ss.str();
+            text = readFile(inWorkspace(ctx_.workspace, j.source)).value_or("");
         }
         auto at = [&](const oci::DockerfileError& e) {
             if (j.text) failAt("source", std::format("the Dockerfile of {}{}: {}", paramOf("source"), e.line > 0 ? std::format(", line {}", e.line) : "", e.message));
@@ -1743,17 +1790,8 @@ private:
         if (auto* e = std::get_if<oci::DockerfileError>(&plan)) at(*e);
         // Each COPY and ADD source matches files of the context; a symbolic
         // link is listed by its own path, never followed (CACHE-004).
-        std::vector<std::string> listing;
-        fs::path base = j.context.empty() ? std::filesystem::path(ctx_.workspace) : std::filesystem::path(ctx_.workspace) / j.context;
-        std::error_code ec;
-        for (auto it = fs::recursive_directory_iterator(base, ec); !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
-            fs::file_status st = it->symlink_status(ec);
-            if (st.type() == fs::file_type::directory && it->path().filename() == ".jolt") {
-                it.disable_recursion_pending();
-                continue;
-            }
-            if (st.type() == fs::file_type::regular || st.type() == fs::file_type::symlink) listing.push_back(it->path().lexically_relative(base).generic_string());
-        }
+        std::vector<std::string> listing =
+            filesBelow(j.context.empty() ? ctx_.workspace : inWorkspace(ctx_.workspace, j.context), true);
         std::sort(listing.begin(), listing.end());
         auto files = oci::ContextFiles(std::get<oci::Plan>(plan), listing);
         if (auto* e = std::get_if<oci::DockerfileError>(&files)) at(*e);
@@ -1960,7 +1998,7 @@ private:
                 for (const auto& d : v.items) {
                     // Absolute, or relative to the program's directory (DSL-015).
                     const std::string e = d.Plain();
-                    if (!std::filesystem::path(e).is_absolute() && !e.starts_with("./") && !e.starts_with("../")) {
+                    if (!filepath::IsAbs(e) && !e.starts_with("./") && !e.starts_with("../")) {
                         fail(h.file, s.value->pos, std::format("\"{}\" isn't an absolute directory, or one relative to the program's, as \"../share\"", e));
                     }
                 }
@@ -2253,8 +2291,7 @@ private:
             // Each patch file of the workspace must exist; one of another
             // job's output is checked when the job runs.
             for (const auto& p : std::get<patch::Job>(checked).patches) {
-                std::error_code ec;
-                if (!p.producer.empty() || std::filesystem::is_regular_file(std::filesystem::path(ctx_.workspace) / p.text, ec)) continue;
+                if (!p.producer.empty() || isRegularFile(inWorkspace(ctx_.workspace, p.text))) continue;
                 failAt("patches", std::format("the task \"{}\": {} lists the patch file \"{}\", which doesn't exist", t_.name, paramOf("patches"), p.text));
             }
         }
@@ -2316,7 +2353,7 @@ private:
         ctx.exec_arch = config_->exec_arch;
         ctx.task_name = t_.name;
         ctx.sysroot = ctx_.toolchain_sysroot;
-        ctx.task_dir = std::filesystem::path(t_.file).parent_path().generic_string();
+        ctx.task_dir = fileDir(t_.file);
         auto addHeaders = [&](const Value* v) {
             if (!v || v->kind != Value::Kind::list) return;
             for (const auto& h : v->items) {
@@ -2340,13 +2377,7 @@ private:
             return std::nullopt;
         };
         ctx.config_name = config_->name;
-        ctx.read_file = [this](const std::string& p) -> std::optional<std::string> {
-            std::ifstream in(std::filesystem::path(ctx_.workspace) / p, std::ios::binary);
-            if (!in) return std::nullopt;
-            std::stringstream ss;
-            ss << in.rdbuf();
-            return ss.str();
-        };
+        ctx.read_file = [this](const std::string& p) -> std::optional<std::string> { return readFile(inWorkspace(ctx_.workspace, p)); };
         // The direct dependency whose bin artifact's program a path is
         // (CXX-007): found among the artifacts of the task's direct
         // dependencies, or by the task instance that produces it.
@@ -2374,24 +2405,24 @@ private:
         // With links, the symbolic links too, by their own paths (DOCKER-001,
         // CACHE-004).
         auto below = [this](const std::string& dir, bool links) {
-            namespace fs = std::filesystem;
-            std::vector<std::string> out;
-            fs::path base = dir.empty() || dir == "." ? std::filesystem::path(ctx_.workspace) : std::filesystem::path(ctx_.workspace) / dir;
-            std::error_code ec;
-            for (auto it = fs::recursive_directory_iterator(base, ec); !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
-                fs::file_status st = it->symlink_status(ec);
-                if (ec) break;
-                if (st.type() == fs::file_type::directory && it->path().filename() == ".jolt") {
-                    it.disable_recursion_pending();
-                    continue;
-                }
-                if (st.type() == fs::file_type::regular) out.push_back(fs::relative(it->path(), ctx_.workspace).generic_string());
-                // A link's directory relative to the workspace, and the link's
-                // own name: fs::relative would follow the link itself.
-                if (links && st.type() == fs::file_type::symlink) {
-                    out.push_back((fs::relative(it->path().parent_path(), ctx_.workspace) / it->path().filename()).lexically_normal().generic_string());
-                }
+            std::string base = dir.empty() || dir == "." ? ctx_.workspace : inWorkspace(ctx_.workspace, dir);
+            // The paths are relative to the workspace through the real
+            // directories, with the links in the way to base resolved (a
+            // link below base is listed by its own path).
+            std::string prefix = dir.empty() ? "." : filepath::Clean(dir).str();
+            auto real = [](const std::string& p) -> std::pair<std::string, bool> {
+                auto [abs, err] = filepath::Abs(p);
+                if (err) return {"", false};
+                auto [r, rerr] = filepath::EvalSymlinks(abs);
+                return {r.str(), !rerr};
+            };
+            auto [realWs, wsOk] = real(ctx_.workspace);
+            auto [realBase, baseOk] = real(base);
+            if (wsOk && baseOk) {
+                if (auto [rel, err] = filepath::Rel(realWs, realBase); !err) prefix = rel.str();
             }
+            std::vector<std::string> out;
+            for (const auto& f : filesBelow(base, links)) out.push_back(filepath::Join(prefix, f).str());
             std::sort(out.begin(), out.end());
             return out;
         };

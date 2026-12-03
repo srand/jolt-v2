@@ -6,14 +6,16 @@
 
 #include <gtest/gtest.h>
 
-#include <filesystem>
-#include <fstream>
+#include <gopp/os.hpp>
+#include <gopp/path/filepath.hpp>
+
 #include <memory>
 #include <string>
 #include <variant>
 
 using namespace jolt::dsl;
-namespace fs = std::filesystem;
+namespace filepath = gopp::filepath;
+namespace gos = gopp::os;
 
 namespace {
 
@@ -77,18 +79,18 @@ TEST(DSL018, AnotherFieldIsAnError) {
 }
 
 TEST(DSL018, ALibraryNameResolvesToTheFirstFileOfThatNameInTheLibraryDirectories) {
-    fs::path dir = fs::temp_directory_path() / ("jolt-syslib-" + std::to_string(::getpid()));
-    fs::remove_all(dir);
-    fs::create_directories(dir / "a");
-    fs::create_directories(dir / "b");
-    fs::create_directories(dir / "c" / "libz.so");  // a directory isn't a library file
-    std::ofstream(dir / "a" / "libz.a") << "a";
-    std::ofstream(dir / "b" / "libz.so") << "so";
-    std::ofstream(dir / "b" / "libz.a") << "b";
+    const std::string dir = filepath::Join(gos::TempDir(), "jolt-syslib-" + std::to_string(gos::Getpid())).str();
+    (void)gos::RemoveAll(dir);
+    (void)gos::MkdirAll(filepath::Join(dir, "a"), 0777);
+    (void)gos::MkdirAll(filepath::Join(dir, "b"), 0777);
+    (void)gos::MkdirAll(filepath::Join(dir, "c", "libz.so"), 0777);  // a directory isn't a library file
+    (void)gos::WriteFile(filepath::Join(dir, "a", "libz.a"), "a", 0666);
+    (void)gos::WriteFile(filepath::Join(dir, "b", "libz.so"), "so", 0666);
+    (void)gos::WriteFile(filepath::Join(dir, "b", "libz.a"), "b", 0666);
     jolt::ident::ToolchainSpec spec;
-    spec.library_dirs = {dir / "c", dir / "a", dir / "b"};
-    EXPECT_EQ(jolt::ident::FindLibraryFile(spec, "libz.so"), std::optional<fs::path>((dir / "b" / "libz.so").lexically_normal()));
-    EXPECT_EQ(jolt::ident::FindLibraryFile(spec, "libz.a"), std::optional<fs::path>((dir / "a" / "libz.a").lexically_normal()));
+    spec.library_dirs = {filepath::Join(dir, "c").str(), filepath::Join(dir, "a").str(), filepath::Join(dir, "b").str()};
+    EXPECT_EQ(jolt::ident::FindLibraryFile(spec, "libz.so"), std::optional<std::string>(filepath::Join(dir, "b", "libz.so").str()));
+    EXPECT_EQ(jolt::ident::FindLibraryFile(spec, "libz.a"), std::optional<std::string>(filepath::Join(dir, "a", "libz.a").str()));
     EXPECT_EQ(jolt::ident::FindLibraryFile(spec, "libnone.so"), std::nullopt);
-    fs::remove_all(dir);
+    (void)gos::RemoveAll(dir);
 }

@@ -4,9 +4,10 @@
 #include "dsl/lexer.hpp"
 
 #include <algorithm>
-#include <cstdlib>
-#include <filesystem>
 #include <format>
+
+#include <gopp/os.hpp>
+#include <gopp/path/filepath.hpp>
 
 namespace jolt::dsl {
 
@@ -355,14 +356,15 @@ std::string machineArch() {
 }
 
 // The first executable named name on path, a PATH value.
-std::optional<std::filesystem::path> onPath(const std::string& name, const std::string& p) {
+std::optional<std::string> onPath(const std::string& name, const std::string& p) {
     std::size_t k = 0;
     while (k <= p.size()) {
         std::size_t colon = p.find(':', k);
         if (colon == std::string::npos) colon = p.size();
-        std::filesystem::path cand = std::filesystem::path(p.substr(k, colon - k)) / name;
-        std::error_code ec;
-        if (colon > k && std::filesystem::is_regular_file(cand, ec)) return cand;
+        if (colon > k) {
+            std::string cand = gopp::filepath::Join(std::string_view(p).substr(k, colon - k), name).str();
+            if (auto [fi, err] = gopp::os::Stat(cand); !err && fi->Mode().IsRegular()) return cand;
+        }
         k = colon + 1;
     }
     return std::nullopt;
@@ -387,8 +389,7 @@ std::variant<Toolchains, Error> ResolveToolchains(const std::vector<ToolchainDef
 }
 
 std::variant<Config, std::string> HostConfig() {
-    const char* path = std::getenv("PATH");
-    return HostConfig(path ? path : "");
+    return HostConfig(gopp::os::Getenv("PATH").str());
 }
 
 std::variant<Config, std::string> HostConfig(const std::string& path) {
@@ -402,9 +403,12 @@ std::variant<Config, std::string> HostConfig(const std::string& path) {
     c.exec_arch = arch;
     std::string toolchain;
     if (auto cc = onPath("cc", path)) {
-        std::error_code ec;
-        auto real = std::filesystem::canonical(*cc, ec);
-        std::string name = (ec ? *cc : real).filename().string();
+        // The name of the program cc leads to, through symbolic links.
+        std::string real = *cc;
+        if (auto [abs, err] = gopp::filepath::Abs(*cc); !err) {
+            if (auto [resolved, rerr] = gopp::filepath::EvalSymlinks(abs); !rerr) real = resolved.str();
+        }
+        std::string name = gopp::filepath::Base(real).str();
         toolchain = name.find("clang") != std::string::npos ? "clang" : "gcc";
     } else if (onPath("gcc", path)) {
         toolchain = "gcc";

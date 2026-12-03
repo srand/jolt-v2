@@ -6,13 +6,15 @@
 
 #include <gtest/gtest.h>
 
-#include <filesystem>
-#include <fstream>
+#include <gopp/os.hpp>
+#include <gopp/path/filepath.hpp>
+
 #include <memory>
 #include <string>
 
 using namespace jolt::dsl;
-namespace fs = std::filesystem;
+namespace filepath = gopp::filepath;
+namespace gos = gopp::os;
 
 namespace {
 
@@ -39,7 +41,7 @@ Parsed parseExpr(const std::string& text, const std::string& path = "lib/jolt.bu
 std::variant<Value, EvalError> eval(const std::string& text, const Scope& scope = Scope(),
                                     std::optional<ValueType> expected = std::nullopt,
                                     const std::string& path = "lib/jolt.build", int line_no = 2,
-                                    fs::path workspace = {}, std::vector<GlobRecord>* globs = nullptr) {
+                                    std::string workspace = {}, std::vector<GlobRecord>* globs = nullptr) {
     Parsed p = parseExpr(text, path, line_no);
     if (!p.expr) return EvalError{path, {}, "parse failed"};
     EvalContext ctx{path, workspace, globs};
@@ -67,18 +69,18 @@ const ValueType listOfPaths = ValueType::ListOf(ValueType::Of(ValueType::Kind::p
 class TempWorkspace {
 public:
     TempWorkspace() {
-        root = fs::temp_directory_path() /
-               ("jolt-eval-test-" + std::to_string(::getpid()) + "-" +
-                ::testing::UnitTest::GetInstance()->current_test_info()->name());
-        fs::remove_all(root);
-        fs::create_directories(root);
+        root = filepath::Join(gos::TempDir(), "jolt-eval-test-" + std::to_string(gos::Getpid()) + "-" +
+                                                  ::testing::UnitTest::GetInstance()->current_test_info()->name())
+                   .str();
+        (void)gos::RemoveAll(root);
+        (void)gos::MkdirAll(root, 0777);
     }
-    ~TempWorkspace() { fs::remove_all(root); }
+    ~TempWorkspace() { (void)gos::RemoveAll(root); }
     void file(const std::string& rel) {
-        fs::create_directories((root / rel).parent_path());
-        std::ofstream(root / rel) << "x";
+        (void)gos::MkdirAll(filepath::Dir(filepath::Join(root, rel)), 0777);
+        (void)gos::WriteFile(filepath::Join(root, rel), "x", 0666);
     }
-    fs::path root;
+    std::string root;
 };
 
 }  // namespace
@@ -266,8 +268,8 @@ TEST(DSL003, GlobNeverFollowsSymbolicLinks) {
     TempWorkspace ws;
     ws.file("lib/src/a.cpp");
     ws.file("other/b.cpp");
-    fs::create_directory_symlink(ws.root / "other", ws.root / "lib/src/linked");
-    fs::create_symlink(ws.root / "lib/src/a.cpp", ws.root / "lib/src/alias.cpp");
+    ASSERT_FALSE(gos::Symlink(filepath::Join(ws.root, "other"), filepath::Join(ws.root, "lib/src/linked")));
+    ASSERT_FALSE(gos::Symlink(filepath::Join(ws.root, "lib/src/a.cpp"), filepath::Join(ws.root, "lib/src/alias.cpp")));
     EXPECT_EQ(ok(eval(R"(glob("src/**/*.cpp"))", Scope(), std::nullopt, "lib/jolt.build", 2, ws.root)).String(),
               "[path:lib/src/a.cpp]");
 }

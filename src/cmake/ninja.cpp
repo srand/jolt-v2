@@ -3,14 +3,15 @@
 #include <algorithm>
 #include <cctype>
 #include <cstring>
-#include <filesystem>
 #include <format>
 #include <set>
 #include <sstream>
 
+#include <gopp/path/filepath.hpp>
+
 namespace jolt::cmake::ninja {
 
-namespace fs = std::filesystem;
+namespace filepath = gopp::filepath;
 
 namespace {
 
@@ -68,9 +69,7 @@ std::string shellEscaped(const std::string& p) {
 // Ninja's canonical form of a path: no "." parts, and ".." resolved where it can be.
 std::string canonical(const std::string& p) {
     if (p.empty()) return p;
-    std::string n = fs::path(p).lexically_normal().generic_string();
-    if (n.size() > 1 && n.ends_with("/")) n.pop_back();
-    return n;
+    return filepath::Clean(p).str();
 }
 
 struct PendingEdge {

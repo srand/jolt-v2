@@ -13,12 +13,13 @@
 #include "patch/patch.hpp"
 
 #include <algorithm>
-#include <filesystem>
 #include <format>
+
+#include <gopp/path/filepath.hpp>
 
 namespace jolt::cxx {
 
-namespace fs = std::filesystem;
+namespace filepath = gopp::filepath;
 using dsl::Segment;
 using dsl::Value;
 using dsl::ValueType;
@@ -121,8 +122,8 @@ std::vector<Value> getList(const FieldValues& f, const std::string& name) {
 std::string objectName(const Value& source, const Context& ctx) {
     std::string rel = source.text;
     if (source.producer.empty() && !ctx.task_dir.empty()) {
-        fs::path r = fs::path(source.text).lexically_relative(ctx.task_dir);
-        if (!r.empty() && *r.begin() != "..") rel = r.generic_string();
+        auto [r, err] = filepath::Rel(ctx.task_dir, source.text);
+        if (!err && r != ".." && !r.starts_with("../")) rel = r.str();
     }
     return rel + (ctx.toolchain == "msvc" ? ".obj" : ".o");
 }
@@ -353,8 +354,8 @@ std::variant<Command, std::string> link(const FieldValues& f, const Context& ctx
     std::vector<std::string> dirs;
     for (const auto& p : getList(f, "runtime")) {
         c.inputs.push_back(p);
-        std::string dir = fs::path(p.text).parent_path().generic_string();
-        Value d = p.producer.empty() ? Value::Path(dir.empty() ? "." : dir) : Value::Generated(p.producer, dir.empty() ? "." : dir);
+        std::string dir = filepath::Dir(p.text).str();
+        Value d = p.producer.empty() ? Value::Path(dir) : Value::Generated(p.producer, dir);
         std::string key = d.producer + "|" + d.text;
         if (std::find(dirs.begin(), dirs.end(), key) != dirs.end()) continue;
         dirs.push_back(key);
@@ -411,7 +412,11 @@ std::string ScanResultName(const Value& source, const Context& ctx) {
 }
 
 std::optional<std::string> LanguageOf(const std::string& p) {
-    std::string ext = fs::path(p).extension().string();
+    // The extension of the file name, none for a dotfile (".c"), as
+    // std::filesystem's extension().
+    std::string base = filepath::Base(p).str();
+    std::size_t dot = base.rfind('.');
+    std::string ext = dot == std::string::npos || dot == 0 ? "" : base.substr(dot);
     if (ext == ".c") return "c";
     if (ext == ".cc" || ext == ".cpp" || ext == ".cxx" || ext == ".c++") return "c++";
     if (ext == ".S" || ext == ".s") return "asm";
