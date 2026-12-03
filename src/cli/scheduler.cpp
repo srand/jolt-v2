@@ -4,26 +4,28 @@
 #include "dist/server_config.hpp"
 
 #include <gopp/fmt.hpp>
+#include <gopp/path/filepath.hpp>
 #include <gopp/os/signal.hpp>
 #include <gopp/runtime.hpp>
 #include <gopp/syscall.hpp>
 
 #include <charconv>
 #include <climits>
-#include <filesystem>
 #include <format>
 
 namespace jolt::cli {
 
-namespace fs = std::filesystem;
 using namespace gopp;
 
 namespace {
 
+// The path made absolute against the working directory.
+std::string absolute(const std::string& p) { return filepath::Abs(p).first.str(); }
+
 // The configuration file and the settings it gives, or an error naming the
 // file and the setting.
-std::variant<dist::SchedulerFileConfig, std::string> load(const std::optional<fs::path>& config, fs::path& file) {
-    file = config ? *config : fs::path(dist::DefaultSchedulerConfig);
+std::variant<dist::SchedulerFileConfig, std::string> load(const std::optional<std::string>& config, std::string& file) {
+    file = config ? *config : std::string(dist::DefaultSchedulerConfig);
     return dist::LoadSchedulerConfig(file);
 }
 
@@ -34,7 +36,7 @@ int Scheduler(const SchedulerOptions& o, io::Writer& err) {
     fmt::Println(err, "jolt scheduler: the scheduler runs only on Linux");
     return 2;
 #endif
-    fs::path file;
+    std::string file;
     auto loaded = load(o.config, file);
     if (auto* e = std::get_if<std::string>(&loaded)) {
         fmt::Println(err, "{}", *e);
@@ -42,9 +44,9 @@ int Scheduler(const SchedulerOptions& o, io::Writer& err) {
     }
     dist::SchedulerFileConfig c = std::get<dist::SchedulerFileConfig>(loaded);
     if (o.listen) c.listen = *o.listen;
-    if (o.certificate) c.certificate = fs::absolute(*o.certificate);
-    if (o.key) c.key = fs::absolute(*o.key);
-    if (o.token_store) c.token_store = fs::absolute(*o.token_store);
+    if (o.certificate) c.certificate = absolute(*o.certificate);
+    if (o.key) c.key = absolute(*o.key);
+    if (o.token_store) c.token_store = absolute(*o.token_store);
     auto duration = [&](const std::optional<std::string>& v, std::string_view flag, dist::Clock::duration& out) {
         if (!v) return true;
         auto d = dist::ParseDuration(*v);
@@ -104,7 +106,7 @@ int Scheduler(const SchedulerOptions& o, io::Writer& err) {
 }
 
 int SchedulerCheck(const std::optional<std::string>& config, io::Writer& err) {
-    fs::path file;
+    std::string file;
     auto loaded = load(config, file);
     if (auto* e = std::get_if<std::string>(&loaded)) {
         fmt::Println(err, "{}", *e);
@@ -112,7 +114,7 @@ int SchedulerCheck(const std::optional<std::string>& config, io::Writer& err) {
     }
     const auto& c = std::get<dist::SchedulerFileConfig>(loaded);
     if (!c.certificate) {
-        fmt::Println(err, "{}: the certificate is missing: set certificate to the PEM file of the scheduler's certificate chain", file.string());
+        fmt::Println(err, "{}: the certificate is missing: set certificate to the PEM file of the scheduler's certificate chain", file);
         return 1;
     }
     return dist::CheckScheduler(c.listen, *c.certificate, err);

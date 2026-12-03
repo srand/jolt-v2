@@ -5,10 +5,12 @@
 #include "engine/discover.hpp"
 #include "engine/session.hpp"
 
+#include <gopp/os.hpp>
+#include <gopp/path/filepath.hpp>
+
 #include <algorithm>
 #include <array>
 #include <cctype>
-#include <filesystem>
 #include <optional>
 #include <set>
 #include <format>
@@ -16,7 +18,8 @@
 namespace jolt::lsp {
 
 namespace json = gopp::json;
-namespace fs = std::filesystem;
+namespace filepath = gopp::filepath;
+namespace os = gopp::os;
 using json::Value;
 
 namespace {
@@ -161,10 +164,10 @@ std::string paramsText(const engine::Symbol& y) {
 
 Value markdown(const std::string& text) { return Value(Value::object{{"kind", "markdown"}, {"value", gopp::string(text)}}); }
 
-std::string fileUri(const fs::path& p) { return "file://" + p.generic_string(); }
+std::string fileUri(const std::string& p) { return "file://" + p; }
 
-Value location(const fs::path& root, const engine::Symbol& y) {
-    return Value(Value::object{{"uri", gopp::string(fileUri(root / y.file))}, {"range", range(y.line, y.col, y.line, y.col)}});
+Value location(const std::string& root, const engine::Symbol& y) {
+    return Value(Value::object{{"uri", gopp::string(fileUri(filepath::Join(root, y.file).str()))}, {"range", range(y.line, y.col, y.line, y.col)}});
 }
 
 // The innermost bracket ( [ { still open before a position of a line
@@ -244,17 +247,21 @@ std::string joinedNames(const std::vector<std::string>& names) {
 }  // namespace
 
 std::optional<std::string> WorkspaceRoot(const std::string& uri) {
-    fs::path p = pathOf(uri);
-    auto ws = engine::FindWorkspace(p.parent_path(), p.parent_path().string());
+    std::string dir = filepath::Dir(pathOf(uri)).str();
+    auto ws = engine::FindWorkspace(dir, dir);
     if (ws.index() == 0) return std::get<0>(ws);
     return std::nullopt;
 }
 
 std::string WorkspacePath(const std::string& uri) {
-    fs::path p = pathOf(uri);
-    auto ws = engine::FindWorkspace(p.parent_path(), p.parent_path().string());
-    if (ws.index() == 0) return p.lexically_relative(std::get<0>(ws)).generic_string();
-    return p.string();
+    std::string p = pathOf(uri);
+    std::string dir = filepath::Dir(p).str();
+    auto ws = engine::FindWorkspace(dir, dir);
+    if (ws.index() == 0) {
+        auto [rel, rerr] = filepath::Rel(std::get<0>(ws), p);
+        if (!rerr) return rel.str();
+    }
+    return p;
 }
 
 Value Server::diagnostics(const std::string& uri) {
@@ -270,7 +277,7 @@ Value Server::diagnostics(const std::string& uri) {
         if (auto e = dsl::CheckFormat(src)) list.push_back(diagnostic(*e, 2));
         // Evaluation errors (IDE-001), from the open documents' contents.
         engine::SessionOptions opts;
-        opts.cwd = fs::path(pathOf(uri)).parent_path();
+        opts.cwd = filepath::Dir(pathOf(uri));
         for (const auto& [u, t] : documents_) {
             if (auto r = WorkspaceRoot(u); r && *r == *root) opts.sources[WorkspacePath(u)] = t;
         }
@@ -469,10 +476,9 @@ Value Server::definition(const std::string& uri, int line, int character) const 
         if (close != std::string::npos && col < close) {
             std::string s = text.substr(open + 1, close - open - 1);
             if (!s.empty() && s.find("${") == std::string::npos) {
-                fs::path p = (fs::path(*root) / WorkspacePath(uri)).parent_path() / s;
-                std::error_code ec;
-                if (fs::is_regular_file(p, ec)) {
-                    return Value(Value::object{{"uri", gopp::string(fileUri(p.lexically_normal()))}, {"range", range(1, 1, 1, 1)}});
+                std::string p = filepath::Join(filepath::Dir(filepath::Join(*root, WorkspacePath(uri))), s).str();
+                if (auto [fi, serr] = os::Stat(p); !serr && fi->Mode().IsRegular()) {
+                    return Value(Value::object{{"uri", gopp::string(fileUri(p))}, {"range", range(1, 1, 1, 1)}});
                 }
             }
             return Value();

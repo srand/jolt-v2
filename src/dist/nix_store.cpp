@@ -2,26 +2,49 @@
 
 #include "ident/run.hpp"
 
+#include <gopp/bufio.hpp>
+#include <gopp/io.hpp>
+#include <gopp/os.hpp>
+#include <gopp/path/filepath.hpp>
+#include <gopp/syscall.hpp>
+
 #include <algorithm>
 #include <atomic>
 #include <cctype>
-#include <cstdlib>
-#include <filesystem>
 #include <format>
-#include <fstream>
 #include <functional>
 #include <map>
 #include <set>
 #include <sstream>
 
-#include <sys/statvfs.h>
-#include <unistd.h>
-
 namespace jolt::dist {
 
-namespace fs = std::filesystem;
+namespace os = gopp::os;
+namespace filepath = gopp::filepath;
 
 namespace {
+
+// The program next to the file that the nix-store at store resolves to; the
+// bare name, found on PATH, if it can't be resolved.
+std::string besideNixStore(const std::string& store, const std::string& program) {
+    auto [abs, aerr] = filepath::Abs(store);
+    if (aerr) return program;
+    auto [resolved, rerr] = filepath::EvalSymlinks(abs);
+    if (rerr) return program;
+    return filepath::Join(filepath::Dir(resolved), program).str();
+}
+
+// Writes text to the new file path, truncating it: parts are written in
+// order through a buffer; false if any write fails.
+bool writeParts(const std::string& path, const std::function<bool(gopp::bufio::Writer&)>& parts) {
+    auto [f, err] = os::Create(path);
+    if (err) return false;
+    gopp::bufio::Writer w(f);
+    bool ok = parts(w);
+    ok = !w.Flush() && ok;
+    ok = !f->Close() && ok;
+    return ok;
+}
 
 constexpr std::string_view storeDir = "/nix/store/";
 
@@ -122,26 +145,23 @@ std::vector<std::string> topological(const std::map<std::string, std::vector<std
 
 class SystemStore : public NixStore {
 public:
-    SystemStore(fs::path dir, std::vector<std::string> caches) : dir_(std::move(dir)), caches_(std::move(caches)) {}
+    SystemStore(std::string dir, std::vector<std::string> caches) : dir_(std::move(dir)), caches_(std::move(caches)) {}
 
     std::optional<Failure> Import(const std::string& name, const std::string& nar, const std::vector<std::string>& references) override {
-        fs::path exp = nar;
-        exp += ".export";
+        std::string exp = nar + ".export";
         struct Remove {
-            fs::path p;
-            ~Remove() {
-                std::error_code e;
-                fs::remove(p, e);
-            }
+            std::string p;
+            ~Remove() { os::Remove(p); }
         } remove{exp};
-        {
-            std::ofstream out(exp, std::ios::binary | std::ios::trunc);
-            std::ifstream in(nar, std::ios::binary);
-            out << ExportStart();
-            out << in.rdbuf();
-            out << ExportClose(name, references) << ExportEnd();
-            if (!in || !out) return Failure{name, "its export for nix-store --import can't be written"};
-        }
+        bool written = writeParts(exp, [&](gopp::bufio::Writer& w) {
+            if (w.WriteString(ExportStart()).second) return false;
+            auto [in, oerr] = os::Open(nar);
+            if (oerr) return false;
+            auto [n, cerr] = gopp::io::Copy(w, *in);
+            if (cerr || n == 0) return false;
+            return !w.WriteString(ExportClose(name, references) + ExportEnd()).second;
+        });
+        if (!written) return Failure{name, "its export for nix-store --import can't be written"};
         std::string failed;
         if (!import(exp, failed)) return Failure{name, "nix-store --import: " + lastLine(failed)};
         return std::nullopt;
@@ -176,26 +196,21 @@ public:
         if (auto* e = std::get_if<std::string>(&missing)) return Failure{"", *e};
         std::set<std::string> add(std::get<std::vector<std::string>>(missing).begin(), std::get<std::vector<std::string>>(missing).end());
         if (add.empty()) return std::nullopt;
-        std::error_code ec;
-        fs::path tmp = dir_.parent_path() / "nix-import";
-        fs::create_directories(tmp, ec);
-        fs::path exp = tmp / std::format("drvs-{}-{}.export", ::getpid(), counter_++);
+        std::string tmp = filepath::Join(filepath::Dir(dir_), "nix-import").str();
+        os::MkdirAll(tmp, 0777);
+        std::string exp = filepath::Join(tmp, std::format("drvs-{}-{}.export", os::Getpid(), counter_++)).str();
         struct Remove {
-            fs::path p;
-            ~Remove() {
-                std::error_code e;
-                fs::remove(p, e);
-            }
+            std::string p;
+            ~Remove() { os::Remove(p); }
         } remove{exp};
-        {
-            std::ofstream out(exp, std::ios::binary | std::ios::trunc);
+        bool written = writeParts(exp, [&](gopp::bufio::Writer& w) {
             for (const auto& n : topological(refs)) {
                 if (!add.contains(n)) continue;
-                out << ExportStart() << RegularFileNar(byName.at(n)->content) << ExportClose(n, refs.at(n));
+                if (w.WriteString(ExportStart() + RegularFileNar(byName.at(n)->content) + ExportClose(n, refs.at(n))).second) return false;
             }
-            out << ExportEnd();
-            if (!out) return Failure{"", "the derivations' export for nix-store --import can't be written"};
-        }
+            return !w.WriteString(ExportEnd()).second;
+        });
+        if (!written) return Failure{"", "the derivations' export for nix-store --import can't be written"};
         std::string failed;
         if (!import(exp, failed)) return Failure{"", "nix-store --import of the derivations: " + lastLine(failed)};
         return std::nullopt;
@@ -212,14 +227,13 @@ public:
     }
 
     std::optional<bool> Trusted() override {
-        auto store = ident::FindOnPath("nix-store", std::getenv("PATH") ? std::getenv("PATH") : "");
+        auto store = ident::FindOnPath("nix-store", os::Getenv("PATH").str());
         if (!store) return std::nullopt;
-        std::error_code ec;
-        fs::path nix = fs::canonical(*store, ec).parent_path() / "nix";
+        std::string nix = besideNixStore(*store, "nix");
         ident::OutputOptions o;
         o.with_stderr = false;
         for (const char* cmd : {"info", "ping"}) {
-            auto out = ident::Output({nix.string(), "--extra-experimental-features", "nix-command", "store", cmd}, o);
+            auto out = ident::Output({nix, "--extra-experimental-features", "nix-command", "store", cmd}, o);
             if (out) return TrustedIn(*out);
         }
         return std::nullopt;
@@ -257,12 +271,11 @@ public:
 
     std::optional<std::string> AddRoots(const std::vector<std::string>& names) override {
         if (names.empty()) return std::nullopt;
-        std::error_code ec;
-        fs::create_directories(dir_, ec);
+        os::MkdirAll(dir_, 0777);
         // nix-store names the roots of several store paths <root>, <root>-2,
         // ...; Rooted reads their targets.
-        fs::path root = dir_ / std::format("r{}-{}", std::chrono::system_clock::now().time_since_epoch().count(), counter_++);
-        std::vector<std::string> argv = {"nix-store", "--add-root", root.string(), "--realise"};
+        std::string root = filepath::Join(dir_, std::format("r{}-{}", std::chrono::system_clock::now().time_since_epoch().count(), counter_++)).str();
+        std::vector<std::string> argv = {"nix-store", "--add-root", root, "--realise"};
         for (const auto& n : names) argv.push_back(std::string(storeDir) + n);
         std::string failed;
         ident::OutputOptions o;
@@ -272,10 +285,11 @@ public:
     }
 
     void RemoveRoot(const std::string& name) override {
-        std::error_code ec;
-        for (auto it = fs::directory_iterator(dir_, ec); !ec && it != fs::directory_iterator(); it.increment(ec)) {
-            std::error_code lec;
-            if (fs::read_symlink(it->path(), lec) == fs::path(std::string(storeDir) + name)) fs::remove(it->path(), lec);
+        auto [entries, err] = os::ReadDir(dir_);
+        for (const auto& e : entries) {
+            std::string p = filepath::Join(dir_, e->Name()).str();
+            auto [target, lerr] = os::Readlink(p);
+            if (!lerr && target == std::string(storeDir) + name) os::Remove(p);
         }
     }
 
@@ -287,17 +301,16 @@ public:
 
     std::vector<std::string> Rooted() override {
         std::set<std::string> out;
-        std::error_code ec;
-        for (auto it = fs::directory_iterator(dir_, ec); !ec && it != fs::directory_iterator(); it.increment(ec)) {
-            std::error_code lec;
-            std::string target = fs::read_symlink(it->path(), lec).string();
-            if (!lec && target.starts_with(storeDir)) out.insert(target.substr(storeDir.size()));
+        auto [entries, err] = os::ReadDir(dir_);
+        for (const auto& e : entries) {
+            auto [target, lerr] = os::Readlink(filepath::Join(dir_, e->Name()));
+            if (!lerr && target.starts_with(storeDir)) out.insert(std::string(target.view().substr(storeDir.size())));
         }
         return {out.begin(), out.end()};
     }
 
 private:
-    fs::path dir_;
+    std::string dir_;
     std::vector<std::string> caches_;
     std::atomic<unsigned> counter_{0};
 
@@ -316,7 +329,7 @@ private:
         return ident::Output(argv, o).has_value();
     }
 
-    bool import(const fs::path& exp, std::string& failed) {
+    bool import(const std::string& exp, std::string& failed) {
         ident::OutputOptions o;
         o.failed_output = &failed;
         o.stdin_file = exp;
@@ -335,12 +348,15 @@ public:
     }
 
     std::optional<std::string> Fetch(const cache::NixPathRecord& r, const std::string& file) override {
-        std::ofstream out(file, std::ios::binary | std::ios::trunc);
-        if (!out) return std::format("can't write {}", file);
-        auto err = c_.ReadObject(r.nar_object, [&](std::string_view chunk) { out.write(chunk.data(), static_cast<std::streamsize>(chunk.size())); });
+        auto [f, cerr] = os::Create(file);
+        if (cerr) return std::format("can't write {}", file);
+        gopp::bufio::Writer out(f);
+        bool failed = false;
+        auto err = c_.ReadObject(r.nar_object, [&](std::string_view chunk) { failed = out.WriteString(chunk).second || failed; });
         if (err) return err.String();
-        out.close();
-        if (!out) return std::format("can't write {}", file);
+        failed = out.Flush() || failed;
+        failed = f->Close() || failed;
+        if (failed) return std::format("can't write {}", file);
         return std::nullopt;
     }
 
@@ -435,9 +451,9 @@ std::shared_ptr<NixStore> SystemNixStore(std::string roots_dir, std::vector<std:
 
 std::uint64_t DefaultNixStoreSize() {
     constexpr std::uint64_t most = std::uint64_t(100) << 30;
-    struct statvfs s {};
-    if (::statvfs("/nix/store", &s) != 0) return most;
-    std::uint64_t size = static_cast<std::uint64_t>(s.f_blocks) * s.f_frsize;
+    gopp::syscall::Statfs_t s;
+    if (gopp::syscall::Statfs("/nix/store", &s)) return most;
+    std::uint64_t size = static_cast<std::uint64_t>(s.Blocks) * static_cast<std::uint64_t>(s.Frsize);
     return std::min(size / 10, most);
 }
 
@@ -448,7 +464,8 @@ NixRoots::NixRoots(std::shared_ptr<NixStore> store, std::string state, std::uint
     // has no record of counts as unused since ever, of unknown size until
     // an environment that holds it is prepared again.
     std::map<std::string, Entry> known;
-    std::ifstream in(state_);
+    auto [data, rerr] = os::ReadFile(state_);
+    std::istringstream in{std::string(gopp::asStringView(data))};
     for (std::string line; std::getline(in, line);) {
         std::istringstream ls(line);
         std::string name;
@@ -463,17 +480,14 @@ NixRoots::NixRoots(std::shared_ptr<NixStore> store, std::string state, std::uint
 }
 
 void NixRoots::save() {
-    std::error_code ec;
-    fs::create_directories(fs::path(state_).parent_path(), ec);
-    fs::path tmp = state_;
-    tmp += ".tmp";
-    {
-        std::ofstream out(tmp, std::ios::trunc);
-        for (const auto& [n, e] : rooted_) {
-            out << n << ' ' << e.nar_size << ' ' << std::chrono::duration_cast<std::chrono::seconds>(e.used.time_since_epoch()).count() << '\n';
-        }
+    os::MkdirAll(filepath::Dir(state_), 0777);
+    std::string tmp = state_ + ".tmp";
+    std::string text;
+    for (const auto& [n, e] : rooted_) {
+        text += std::format("{} {} {}\n", n, e.nar_size, std::chrono::duration_cast<std::chrono::seconds>(e.used.time_since_epoch()).count());
     }
-    fs::rename(tmp, state_, ec);
+    os::WriteFile(tmp, std::string_view(text), 0666);
+    os::Rename(tmp, state_);
 }
 
 // Over the limit, the roots of the least recently used store paths go, and
@@ -577,22 +591,18 @@ std::variant<NixRoots::Realised, NixStore::Failure> NixRoots::Prepare(const iden
             if (recs.empty()) return std::nullopt;
             std::map<std::string, std::vector<std::string>> refs;
             for (const auto& [n, rec] : recs) refs[n] = rec.references;
-            std::error_code ec;
-            fs::path dir = fs::path(state_).parent_path() / "nix-nars";
-            fs::create_directories(dir, ec);
+            std::string dir = filepath::Join(filepath::Dir(state_), "nix-nars").str();
+            os::MkdirAll(dir, 0777);
             for (const auto& n : topological(refs)) {
                 const auto& rec = recs.at(n);
                 const std::string who = blame ? blame(n) : n;
                 const std::string what = who == n ? std::string() : std::format("its input source /nix/store/{}: ", n);
                 const std::string where = fromBuild.contains(n) ? "the NAR the client pushed" : "its NAR in the shared cache";
                 if (!source) return NixStore::Failure{who, what + "the shared cache can't be used"};
-                fs::path nar = dir / (n + ".nar");
+                std::string nar = filepath::Join(dir, n + ".nar").str();
                 struct Remove {
-                    fs::path p;
-                    ~Remove() {
-                        std::error_code e;
-                        fs::remove(p, e);
-                    }
+                    std::string p;
+                    ~Remove() { os::Remove(p); }
                 } remove{nar};
                 if (auto e = source->Fetch(rec, nar)) {
                     return NixStore::Failure{who, std::format("{}{} can't be fetched: {}", what, where, *e)};

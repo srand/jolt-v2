@@ -1,15 +1,23 @@
 #include "dist/store.hpp"
 
-#include <filesystem>
-#include <format>
-#include <fstream>
-#include <sstream>
+#include <gopp/os.hpp>
+#include <gopp/path/filepath.hpp>
 
-#include <unistd.h>
+#include <format>
 
 namespace jolt::dist {
 
-namespace fs = std::filesystem;
+using namespace gopp;
+
+namespace {
+
+// Whether path is a regular file, following a symbolic link.
+bool isRegularFile(const std::string& path) {
+    auto [fi, err] = os::Stat(path);
+    return !err && fi->Mode().IsRegular();
+}
+
+}  // namespace
 
 std::optional<std::string> CheckObjects(const std::vector<std::pair<Digest, std::string>>& objects) {
     for (const auto& [d, content] : objects) {
@@ -56,45 +64,32 @@ std::size_t MemoryStore::size() const {
     return objects_.size();
 }
 
-DirStore::DirStore(std::string dir) : dir_(std::move(dir)) {
-    std::error_code ec;
-    fs::create_directories(dir_, ec);
-}
+DirStore::DirStore(std::string dir) : dir_(std::move(dir)) { os::MkdirAll(dir_, 0777); }
 
 std::string DirStore::PathOf(const Digest& d) const {
     std::string hex = ident::Hex(d);
-    return fs::path(dir_) / hex.substr(0, 2) / hex;
+    return filepath::Join(dir_, hex.substr(0, 2), hex).str();
 }
 
 std::vector<bool> DirStore::Has(const std::vector<Digest>& digests) {
     std::vector<bool> out;
-    for (const auto& d : digests) {
-        std::error_code ec;
-        out.push_back(fs::is_regular_file(PathOf(d), ec));
-    }
+    for (const auto& d : digests) out.push_back(isRegularFile(PathOf(d)));
     return out;
 }
 
 std::optional<std::string> DirStore::Put(const std::vector<std::pair<Digest, std::string>>& objects) {
     if (auto e = CheckObjects(objects)) return e;
     for (const auto& [d, content] : objects) {
-        fs::path p = PathOf(d);
-        std::error_code ec;
-        if (fs::is_regular_file(p, ec)) continue;
-        fs::create_directories(p.parent_path(), ec);
+        std::string p = PathOf(d);
+        if (isRegularFile(p)) continue;
+        os::MkdirAll(filepath::Dir(p), 0777);
         // Written aside and renamed, so that a reader never sees part of it.
-        fs::path tmp = p;
-        tmp += std::format(".{}.tmp", ::getpid());
-        {
-            std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
-            out << content;
-            if (!out) return std::format("{}: can't write the object", p.string());
-        }
-        fs::permissions(tmp, fs::perms::owner_read | fs::perms::group_read | fs::perms::others_read, ec);
-        fs::rename(tmp, p, ec);
-        if (ec) {
-            fs::remove(tmp, ec);
-            return std::format("{}: can't store the object", p.string());
+        std::string tmp = p + std::format(".{}.tmp", os::Getpid());
+        if (os::WriteFile(tmp, std::string_view(content), 0666)) return std::format("{}: can't write the object", p);
+        os::Chmod(tmp, 0444);
+        if (os::Rename(tmp, p)) {
+            os::Remove(tmp);
+            return std::format("{}: can't store the object", p);
         }
     }
     return std::nullopt;
@@ -103,11 +98,9 @@ std::optional<std::string> DirStore::Put(const std::vector<std::pair<Digest, std
 std::map<Digest, std::string> DirStore::Get(const std::vector<Digest>& digests) {
     std::map<Digest, std::string> out;
     for (const auto& d : digests) {
-        std::ifstream f(PathOf(d), std::ios::binary);
-        if (!f) continue;
-        std::stringstream ss;
-        ss << f.rdbuf();
-        out.emplace(d, ss.str());
+        auto [data, err] = os::ReadFile(PathOf(d));
+        if (err) continue;
+        out.emplace(d, std::string(asStringView(data)));
     }
     return out;
 }

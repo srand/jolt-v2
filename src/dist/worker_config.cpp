@@ -3,19 +3,29 @@
 #include "dsl/eval.hpp"
 #include "dsl/parser.hpp"
 
-#include <cerrno>
+#include <gopp/errors.hpp>
+#include <gopp/os.hpp>
+#include <gopp/path/filepath.hpp>
+#include <gopp/syscall.hpp>
+
+#include <charconv>
 #include <climits>
 #include <cstring>
-#include <filesystem>
 #include <format>
-#include <fstream>
-#include <sstream>
 
 namespace jolt::dist {
 
-namespace fs = std::filesystem;
+namespace os = gopp::os;
+namespace filepath = gopp::filepath;
 
 namespace {
+
+// The C library's text of the error's errno, as strerror(3) words it; the
+// error's own text if it has none.
+std::string errnoText(const gopp::error& e) {
+    if (auto* en = gopp::errors::As<gopp::syscall::Errno>(e)) return std::strerror(en->Code);
+    return e.Error().str();
+}
 
 constexpr std::string_view Settings =
     "scheduler, cache, ca, token_file, cache_dir, cache_size, cpus, memory_threshold, id, toolchain { kind, driver }, nix_caches, "
@@ -27,7 +37,7 @@ struct Fail {
 
 class Loader {
 public:
-    Loader(const dsl::File& f, fs::path dir) : f_(f), dir_(std::move(dir)), ctx_{f.path, {}, nullptr} {}
+    Loader(const dsl::File& f, std::string dir) : f_(f), dir_(std::move(dir)), ctx_{f.path, {}, nullptr} {}
 
     WorkerFileConfig Load() {
         const dsl::Stmt* block = nullptr;
@@ -108,7 +118,7 @@ public:
 
 private:
     const dsl::File& f_;
-    fs::path dir_;
+    std::string dir_;
     dsl::EvalContext ctx_;
 
     [[noreturn]] void fail(dsl::Pos pos, std::string msg) const { throw Fail{dsl::Error{f_.path, pos, std::move(msg)}}; }
@@ -135,9 +145,9 @@ private:
         return u;
     }
 
-    fs::path path(const dsl::Stmt& s) const {
-        fs::path p = string(s);
-        return p.is_absolute() ? p : dir_ / p;
+    std::string path(const dsl::Stmt& s) const {
+        std::string p = string(s);
+        return filepath::IsAbs(p) ? p : filepath::Join(dir_, p).str();
     }
 
     std::uint64_t size(const dsl::Stmt& s) const {
@@ -179,15 +189,13 @@ bool IsHttpsUrl(std::string_view url) {
 }
 
 std::variant<WorkerFileConfig, std::string> LoadWorkerConfig(const std::string& file) {
-    std::ifstream in(file, std::ios::binary);
-    if (!in) return std::format("can't read the configuration file {}: {}", file, std::strerror(errno));
-    std::stringstream ss;
-    ss << in.rdbuf();
-    dsl::SourceFile src{file, ss.str(), dsl::FileKind::workspace};
+    auto [data, rerr] = os::ReadFile(file);
+    if (rerr) return std::format("can't read the configuration file {}: {}", file, errnoText(rerr));
+    dsl::SourceFile src{file, std::string(gopp::asStringView(data)), dsl::FileKind::workspace};
     auto parsed = dsl::Parse(src);
     if (parsed.error) return parsed.error->String();
     try {
-        return Loader(*parsed.file, fs::absolute(file).parent_path()).Load();
+        return Loader(*parsed.file, filepath::Dir(filepath::Abs(file).first).str()).Load();
     } catch (const Fail& f) {
         return f.err.String();
     }

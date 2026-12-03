@@ -17,8 +17,11 @@
 #include "scheduler_grpc.pb.hpp"
 
 #include <gopp/context.hpp>
+#include <gopp/crypto/rand.hpp>
 #include <gopp/fmt.hpp>
 #include <gopp/grpc.hpp>
+#include <gopp/os.hpp>
+#include <gopp/path/filepath.hpp>
 #include <gopp/proto.hpp>
 #include <gopp/runtime.hpp>
 #include <gopp/sync.hpp>
@@ -26,21 +29,17 @@
 
 #include <algorithm>
 #include <atomic>
-#include <filesystem>
 #include <format>
-#include <fstream>
 #include <map>
 #include <memory>
 #include <mutex>
-#include <random>
 #include <set>
 #include <sstream>
 
-#include <unistd.h>
-
 namespace jolt::dist {
 
-namespace fs = std::filesystem;
+namespace os = gopp::os;
+namespace filepath = gopp::filepath;
 using gopp::chan;
 using gopp::make_chan;
 using gopp::make_ptr;
@@ -90,7 +89,8 @@ std::uint64_t millis(std::chrono::steady_clock::duration d) {
 
 // MemTotal and MemAvailable of /proc/meminfo, in bytes.
 std::pair<std::uint64_t, std::uint64_t> memory() {
-    std::ifstream f("/proc/meminfo");
+    auto [data, err] = os::ReadFile("/proc/meminfo");
+    std::istringstream f(std::string(gopp::asStringView(data)));
     std::string key, unit;
     std::uint64_t v = 0, total = 0, avail = 0;
     while (f >> key >> v >> unit) {
@@ -142,8 +142,9 @@ const dsl::HostDef* BuiltinHost(const std::string& name) {
 std::string keyOf(const pb::AttemptId& a) { return std::format("{}:{}:{}", text(a.BuildId), a.JobId, a.Attempt); }
 
 std::string randomSuffix() {
-    std::random_device rd;
-    return std::format("{:08x}", rd());
+    std::uint32_t v = 0;
+    gopp::rand::Read(std::span<gopp::byte>(reinterpret_cast<gopp::byte*>(&v), sizeof v));
+    return std::format("{:08x}", v);
 }
 
 // An attempt the worker has: staging, running, or finished with a result
@@ -164,7 +165,7 @@ public:
         toolchains_ = o.toolchains;
         if (o_.backoff.empty()) o_.backoff = DefaultBackoff();
         if (!o_.identify) {
-            fs::path dir = o_.cache_dir;
+            std::string dir = o_.cache_dir;
             o_.identify = [dir](const WorkerToolchain& t) { return IdentifyToolchain(ConfiguredToolchain{t.kind, t.path}, dir); };
         }
     }
@@ -873,17 +874,13 @@ void Worker::runAttempt(ptr<pb::Assign> a, std::string key) {
     // by tree, into the local copies; the inputs placed read-only.
     RemoteStore remote(*cache_, *build);
     pb::FetchStats stats;
-    fs::path jobDir = fs::path(o_.cache_dir) / "worker" / "jobs" / std::format("{}-{}", ident::Hex(d.fingerprint).substr(0, 16), randomSuffix());
+    std::string jobDir = filepath::Join(o_.cache_dir, "worker", "jobs", std::format("{}-{}", ident::Hex(d.fingerprint).substr(0, 16), randomSuffix())).str();
     struct Cleanup {
-        fs::path p;
-        ~Cleanup() {
-            std::error_code e;
-            fs::remove_all(p, e);
-        }
+        std::string p;
+        ~Cleanup() { os::RemoveAll(p); }
     } cleanup{jobDir};
-    fs::path ws = jobDir / "ws";
-    std::error_code ec;
-    fs::create_directories(ws, ec);
+    std::string ws = filepath::Join(jobDir, "ws").str();
+    os::MkdirAll(ws, 0777);
     auto fetch = [&](const Digest& root) -> std::optional<std::string> {
         FetchResult r = stager_->Fetch(root, remote);
         stats.Bytes += r.fetched_bytes;
@@ -912,7 +909,7 @@ void Worker::runAttempt(ptr<pb::Assign> a, std::string key) {
             }
             const auto& manifest = std::get<cache::SharedArtifact>(m);
             if (auto e = fetch(manifest.root)) return returned(std::format("staging {} failed: {}", d.name, *e));
-            fs::path tmp = jobDir / "dep" / hex;
+            std::string tmp = filepath::Join(jobDir, "dep", hex).str();
             if (auto e = stager_->Place(manifest.root, tmp)) return returned(std::format("staging {} failed: {}", d.name, *e));
             std::string output;
             if (manifest.output) {
@@ -1005,7 +1002,7 @@ void Worker::runAttempt(ptr<pb::Assign> a, std::string key) {
         e.Running = make_ptr<pb::AttemptRunning>();
         e.Running->Attempt = id;
         e.Running->Command = make_ptr<pb::CommandDetail>();
-        e.Running->Command->WorkspaceDir = ws.string();
+        e.Running->Command->WorkspaceDir = ws;
         e.Running->Fetched = make_ptr<pb::FetchStats>(stats);
         if (realised && realised->objects > 0) {
             e.Running->Realised = make_ptr<pb::FetchStats>();
@@ -1066,7 +1063,7 @@ void Worker::runAttempt(ptr<pb::Assign> a, std::string key) {
     if (auto* e = std::get_if<std::string>(&art)) return returned(std::format("the artifact of {} isn't in the local cache: {}", d.name, *e));
     const cache::Artifact& artifact = std::get<cache::Artifact>(art);
     output(artifact.output);
-    fs::path outDir = jobDir / "publish";
+    std::string outDir = filepath::Join(jobDir, "publish").str();
     if (auto e = local_->Extract(hex, outDir)) return returned(std::format("the artifact of {} can't be read: {}", d.name, *e));
     if (auto e = cache_->UploadArtifact(*build, res.fingerprint, outDir, artifact.files, artifact.output)) {
         return returned(std::format("the upload of the artifact of {} to the shared cache {} failed: {}", d.name, o_.cache, e.String()));
@@ -1102,9 +1099,8 @@ std::vector<WorkerToolchain> Worker::nixToolchains(const Description&, const ide
     for (std::string kind : {"gcc", "clang"}) {
         std::string driver = kind == "gcc" ? "g++" : "clang++";
         auto exe = ident::FindOnPath(driver, env.Variable("PATH").value_or(""));
-        std::error_code ec;
         if (!exe) continue;
-        fs::path cxx = fs::absolute(*exe, ec).lexically_normal();
+        std::string cxx = filepath::Abs(*exe).first.str();
         if (!ident::InNixStore(cxx)) continue;
         auto spec = ident::DiscoverGnuToolchain(kind, cxx, &env.variables);
         if (!std::holds_alternative<ident::ToolchainSpec>(spec)) continue;
@@ -1142,11 +1138,11 @@ int Worker::Run() {
         return 1;
     }
     cache_ = std::move(std::get<std::unique_ptr<cache::Client>>(cc));
-    objects_ = std::make_unique<DirStore>(fs::path(o_.cache_dir) / "worker" / "objects");
+    objects_ = std::make_unique<DirStore>(filepath::Join(o_.cache_dir, "worker", "objects").str());
     // The store paths it keeps rooted for Nix environments (DIST-005).
     if (o_.has_nix) {
-        auto store = o_.nix_store ? o_.nix_store : SystemNixStore(fs::path(o_.cache_dir) / "worker" / "nix-roots", o_.nix_caches);
-        roots_ = std::make_unique<NixRoots>(store, fs::path(o_.cache_dir) / "worker" / "nix-roots.state", o_.nix_store_size.value_or(DefaultNixStoreSize()));
+        auto store = o_.nix_store ? o_.nix_store : SystemNixStore(filepath::Join(o_.cache_dir, "worker", "nix-roots").str(), o_.nix_caches);
+        roots_ = std::make_unique<NixRoots>(store, filepath::Join(o_.cache_dir, "worker", "nix-roots.state").str(), o_.nix_store_size.value_or(DefaultNixStoreSize()));
         nixPaths_ = SharedCacheNixPaths(*cache_);
         // Importing from the shared cache and building from derivations
         // need a user the Nix daemon trusts (DIST-005).

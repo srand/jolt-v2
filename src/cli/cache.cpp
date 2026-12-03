@@ -5,6 +5,7 @@
 #include "sec/grpc.hpp"
 
 #include <gopp/fmt.hpp>
+#include <gopp/path/filepath.hpp>
 #include <gopp/os/signal.hpp>
 #include <gopp/runtime.hpp>
 #include <gopp/sync.hpp>
@@ -12,16 +13,17 @@
 #include <gopp/time.hpp>
 
 #include <chrono>
-#include <filesystem>
 #include <format>
 #include <memory>
 
 namespace jolt::cli {
 
-namespace fs = std::filesystem;
 using namespace gopp;
 
 namespace {
+
+// The path made absolute against the working directory.
+std::string absolute(const std::string& p) { return filepath::Abs(p).first.str(); }
 
 // How long calls in progress may run once the server is asked to stop.
 constexpr time::Duration StopGrace = 30 * time::Second;
@@ -40,7 +42,7 @@ struct LogSink {
 }  // namespace
 
 int CacheServe(const CacheServeOptions& o, io::Writer& err) {
-    fs::path file = o.config ? fs::path(*o.config) : fs::path(cache::DefaultCacheConfig);
+    std::string file = o.config ? *o.config : std::string(cache::DefaultCacheConfig);
     auto loaded = cache::LoadServerConfig(file);
     if (auto* e = std::get_if<std::string>(&loaded)) {
         fmt::Println(err, "{}", *e);
@@ -48,10 +50,10 @@ int CacheServe(const CacheServeOptions& o, io::Writer& err) {
     }
     cache::ServerConfig c = std::get<cache::ServerConfig>(loaded);
     if (o.listen) c.listen = *o.listen;
-    if (o.storage) c.storage = fs::absolute(*o.storage);
-    if (o.certificate) c.certificate = fs::absolute(*o.certificate);
-    if (o.key) c.key = fs::absolute(*o.key);
-    if (o.token_store) c.token_store = fs::absolute(*o.token_store);
+    if (o.storage) c.storage = absolute(*o.storage);
+    if (o.certificate) c.certificate = absolute(*o.certificate);
+    if (o.key) c.key = absolute(*o.key);
+    if (o.token_store) c.token_store = absolute(*o.token_store);
     if (o.size_limit) {
         auto n = cache::ParseSize(*o.size_limit);
         if (!n) {
@@ -125,7 +127,7 @@ int CacheServe(const CacheServeOptions& o, io::Writer& err) {
 }
 
 int CacheCheck(const std::optional<std::string>& config, io::Writer& err) {
-    fs::path file = config ? fs::path(*config) : fs::path(cache::DefaultCacheConfig);
+    std::string file = config ? *config : std::string(cache::DefaultCacheConfig);
     auto loaded = cache::LoadServerConfig(file);
     if (auto* e = std::get_if<std::string>(&loaded)) {
         fmt::Println(err, "{}", *e);
@@ -133,7 +135,7 @@ int CacheCheck(const std::optional<std::string>& config, io::Writer& err) {
     }
     const auto& c = std::get<cache::ServerConfig>(loaded);
     if (!c.certificate) {
-        fmt::Println(err, "{}: the certificate is missing: set certificate to the PEM file of the server's certificate chain", file.string());
+        fmt::Println(err, "{}: the certificate is missing: set certificate to the PEM file of the server's certificate chain", file);
         return 1;
     }
     return sec::CheckServer("jolt cache check", c.listen, *c.certificate, err);

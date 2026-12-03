@@ -7,7 +7,6 @@
 #include <gopp/sync.hpp>
 #include <gopp/time.hpp>
 
-#include <filesystem>
 #include <format>
 #include <memory>
 #include <mutex>

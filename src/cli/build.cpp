@@ -8,7 +8,6 @@
 #include <gopp/sync.hpp>
 
 #include <chrono>
-#include <filesystem>
 
 namespace jolt::cli {
 

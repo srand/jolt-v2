@@ -6,24 +6,22 @@
 #include "dist/worker_config.hpp"
 #include "sec/client.hpp"
 
+#include <gopp/errors.hpp>
 #include <gopp/fmt.hpp>
+#include <gopp/os.hpp>
 #include <gopp/os/signal.hpp>
+#include <gopp/path/filepath.hpp>
 #include <gopp/runtime.hpp>
+#include <gopp/sys/unix.hpp>
 #include <gopp/syscall.hpp>
 
 #include <charconv>
 #include <climits>
-#include <cstdlib>
-#include <filesystem>
 #include <format>
-#include <fstream>
 #include <sstream>
-
-#include <unistd.h>
 
 namespace jolt::cli {
 
-namespace fs = std::filesystem;
 using namespace gopp;
 
 namespace {
@@ -31,16 +29,21 @@ namespace {
 bool onPath(const std::string& path_env, const std::string& name) {
     std::stringstream ss(path_env);
     for (std::string dir; std::getline(ss, dir, ':');) {
-        std::error_code ec;
-        if (!dir.empty() && fs::is_regular_file(fs::path(dir) / name, ec) && ::access((fs::path(dir) / name).c_str(), X_OK) == 0) return true;
+        if (dir.empty()) continue;
+        std::string p = filepath::Join(dir, name).str();
+        auto [fi, serr] = os::Stat(p);
+        if (!serr && fi->Mode().IsRegular() && !unix::Access(p, unix::X_OK_)) return true;
     }
     return false;
 }
 
+// The path made absolute against the working directory.
+std::string absolute(const std::string& p) { return filepath::Abs(p).first.str(); }
+
 }  // namespace
 
 int Worker(const WorkerCliOptions& o, io::Writer& err) {
-    fs::path file = o.config ? fs::path(*o.config) : fs::path(dist::DefaultWorkerConfig);
+    std::string file = o.config ? *o.config : std::string(dist::DefaultWorkerConfig);
     auto loaded = dist::LoadWorkerConfig(file);
     if (auto* e = std::get_if<std::string>(&loaded)) {
         fmt::Println(err, "{}", *e);
@@ -61,9 +64,9 @@ int Worker(const WorkerCliOptions& o, io::Writer& err) {
     };
     if (o.scheduler) c.scheduler = *o.scheduler;
     if (o.cache) c.cache = *o.cache;
-    if (o.ca) c.ca = fs::absolute(*o.ca);
-    if (o.token_file) c.token_file = fs::absolute(*o.token_file);
-    if (o.cache_dir) c.cache_dir = fs::absolute(*o.cache_dir);
+    if (o.ca) c.ca = absolute(*o.ca);
+    if (o.token_file) c.token_file = absolute(*o.token_file);
+    if (o.cache_dir) c.cache_dir = absolute(*o.cache_dir);
     if (o.id) c.id = *o.id;
     if (!size(o.cache_size, "cache-size", c.cache_size) || !size(o.memory_threshold, "memory-threshold", c.memory_threshold) ||
         !size(o.nix_store_size, "nix-store-size", c.nix_store_size)) {
@@ -82,8 +85,8 @@ int Worker(const WorkerCliOptions& o, io::Writer& err) {
     std::optional<std::string> envToken;
     if (o.env_token) {
         envToken = *o.env_token;
-    } else if (const char* t = std::getenv("JOLT_TOKEN")) {
-        envToken = std::string(t);
+    } else if (auto [t, set] = os::LookupEnv("JOLT_TOKEN"); set) {
+        envToken = t.str();
     }
     if (auto e = dist::CheckWorkerConfig(c, file, envToken.has_value())) {
         fmt::Println(err, "{}", *e);
@@ -95,23 +98,21 @@ int Worker(const WorkerCliOptions& o, io::Writer& err) {
     if (c.token_file) src.file = *c.token_file;
     auto token = sec::LoadToken(src);
     if (auto* e = std::get_if<sec::TokenError>(&token)) {
-        fmt::Println(err, "{}: token_file: {}", file.string(), e->message);
+        fmt::Println(err, "{}: token_file: {}", file, e->message);
         return 1;
     }
     if (!std::get<std::optional<std::string>>(token)) {
-        fmt::Println(err, "{}: token_file: {} holds no token", file.string(), c.token_file ? *c.token_file : std::string("JOLT_TOKEN"));
+        fmt::Println(err, "{}: token_file: {} holds no token", file, c.token_file ? *c.token_file : std::string("JOLT_TOKEN"));
         return 1;
     }
     std::string ca;
     if (c.ca) {
-        std::ifstream in(*c.ca, std::ios::binary);
-        if (!in) {
-            fmt::Println(err, "{}: ca: can't read {}", file.string(), *c.ca);
+        auto [data, rerr] = os::ReadFile(*c.ca);
+        if (rerr) {
+            fmt::Println(err, "{}: ca: can't read {}", file, *c.ca);
             return 1;
         }
-        std::stringstream ss;
-        ss << in.rdbuf();
-        ca = ss.str();
+        ca = std::string(asStringView(data));
     }
 
     dist::WorkerOptions w;
@@ -127,9 +128,7 @@ int Worker(const WorkerCliOptions& o, io::Writer& err) {
     if (c.id) {
         w.id = *c.id;
     } else {
-        char host[256] = {};
-        ::gethostname(host, sizeof(host) - 1);
-        w.id = host;
+        w.id = os::Hostname().first.str();
     }
     w.version = std::string(JoltVersion);
     // Its devices and secrets (SANDBOX-006, SANDBOX-007), and /dev/kvm
@@ -146,13 +145,13 @@ int Worker(const WorkerCliOptions& o, io::Writer& err) {
     w.http = o.http;
 
     // Its toolchains: the file's list, or those detected on PATH (DIST-002).
-    std::string path = o.path ? *o.path : std::string(std::getenv("PATH") ? std::getenv("PATH") : "");
+    std::string path = o.path ? *o.path : os::Getenv("PATH").str();
     std::vector<dist::ConfiguredToolchain> listed = c.toolchains ? *c.toolchains : dist::DetectToolchains(path);
     for (const auto& t : listed) {
         auto id = dist::IdentifyToolchain(t, w.cache_dir);
         if (auto* e = std::get_if<std::string>(&id)) {
             if (c.toolchains) {
-                fmt::Println(err, "{}: toolchain {}: {}", file.string(), t.driver, *e);
+                fmt::Println(err, "{}: toolchain {}: {}", file, t.driver, *e);
                 return 1;
             }
             fmt::Println(err, "skipping the toolchain {}: {}", t.driver, *e);
@@ -161,8 +160,11 @@ int Worker(const WorkerCliOptions& o, io::Writer& err) {
         w.toolchains.push_back(std::get<dist::WorkerToolchain>(id));
     }
     // Nix (DIST-002, DIST-005): a store at /nix/store and nix-store on PATH.
-    std::error_code ec;
-    w.has_nix = o.has_nix ? *o.has_nix : fs::is_directory("/nix/store", ec) && onPath(path, "nix-store");
+    auto isDir = [](std::string_view p) {
+        auto [fi, serr] = os::Stat(p);
+        return !serr && fi->IsDir();
+    };
+    w.has_nix = o.has_nix ? *o.has_nix : isDir("/nix/store") && onPath(path, "nix-store");
     // Its Nix binary caches and Nix store size limit (DIST-002).
     w.nix_caches = c.nix_caches;
     w.nix_store_size = c.nix_store_size;

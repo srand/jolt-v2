@@ -6,6 +6,8 @@
 
 #include "dist/tree.hpp"
 
+#include <gopp/sync.hpp>
+
 #include <cstddef>
 #include <cstdint>
 #include <map>
@@ -73,7 +75,7 @@ public:
     std::size_t size() const;
 
 private:
-    mutable std::mutex mu_;
+    mutable gopp::sync::Mutex mu_;
     std::map<Digest, std::string> objects_;
     Calls calls_;
 };

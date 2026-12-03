@@ -2,16 +2,18 @@
 
 #include "cache.pb.hpp"
 
+#include <gopp/os.hpp>
+#include <gopp/path/filepath.hpp>
 #include <gopp/proto.hpp>
 
 #include <cstring>
-#include <filesystem>
 #include <format>
 #include <functional>
 
 namespace jolt::dist {
 
-namespace fs = std::filesystem;
+namespace os = gopp::os;
+namespace filepath = gopp::filepath;
 
 namespace {
 
@@ -146,7 +148,7 @@ std::variant<MerkleTree, std::string> BuildTree(const std::vector<FileInput>& fi
             } else {
                 const FileInput& in = *f->second;
                 t.entries.push_back(TreeEntry{f->first, in.executable ? EntryKind::executable : EntryKind::file, in.digest, in.size, 1, {}});
-                out.files.emplace(in.digest, MerkleTree::File{fs::path(base) / in.path, in.size});
+                out.files.emplace(in.digest, MerkleTree::File{filepath::Join(base, in.path).str(), in.size});
                 ++f;
             }
         }
@@ -170,13 +172,13 @@ std::variant<MerkleTree, std::string> BuildTree(const std::vector<FileInput>& fi
 std::variant<MerkleTree, std::string> InputTree(const std::vector<std::string>& paths, const std::string& workspace, ident::WorkspaceIndex& index) {
     std::vector<FileInput> files;
     std::function<std::optional<std::string>(const std::string&)> add = [&](const std::string& rel) -> std::optional<std::string> {
-        fs::path p = fs::path(workspace) / rel;
-        std::error_code ec;
-        auto st = fs::status(p, ec);
-        if (ec || !fs::exists(st)) return std::format("{}: no such file", rel);
-        if (fs::is_directory(st)) {
-            for (const auto& e : fs::directory_iterator(p, ec)) {
-                if (auto err = add(rel + "/" + e.path().filename().string())) return err;
+        std::string p = filepath::Join(workspace, rel).str();
+        auto [st, serr] = os::Stat(p);
+        if (serr) return std::format("{}: no such file", rel);
+        if (st->IsDir()) {
+            auto [entries, derr] = os::ReadDir(p);
+            for (const auto& e : entries) {
+                if (auto err = add(rel + "/" + e->Name().str())) return err;
             }
             return std::nullopt;
         }
@@ -185,9 +187,10 @@ std::variant<MerkleTree, std::string> InputTree(const std::vector<std::string>& 
         // Its content must be the one the build indexed, which its
         // fingerprint covers (DIST-001).
         if (auto changed = index.Changed(p)) return *changed;
-        auto size = fs::file_size(p, ec);
-        if (ec) return std::format("{}: can't read the file", rel);
-        bool exec = (st.permissions() & fs::perms::owner_exec) != fs::perms::none;
+        auto [now, nerr] = os::Stat(p);
+        if (nerr || !now->Mode().IsRegular()) return std::format("{}: can't read the file", rel);
+        auto size = static_cast<std::uint64_t>(now->Size());
+        bool exec = (st->Mode() & gopp::fs::FileMode(0100)) != gopp::fs::FileMode(0);
         files.push_back(FileInput{rel, *d, size, exec});
         return std::nullopt;
     };

@@ -1,12 +1,12 @@
 #include "dist/push.hpp"
 
+#include <gopp/os.hpp>
+
 #include <algorithm>
 #include <format>
-#include <fstream>
 #include <functional>
 #include <map>
 #include <set>
-#include <sstream>
 
 namespace jolt::dist {
 
@@ -84,14 +84,12 @@ PushResult Push(const std::vector<const MerkleTree*>& trees, ObjectStore& store,
             res.error = std::format("the object {} is in no tree", ident::Hex(d));
             return res;
         }
-        std::ifstream f(it->second->source, std::ios::binary);
-        if (!f) {
+        auto [data, rerr] = gopp::os::ReadFile(it->second->source);
+        if (rerr) {
             res.error = std::format("{}: can't read the file", it->second->source);
             return res;
         }
-        std::stringstream ss;
-        ss << f.rdbuf();
-        if (!add(d, false, ss.str())) return res;
+        if (!add(d, false, std::string(gopp::asStringView(data)))) return res;
     }
     if (!flush()) return res;  // every file before any tree object
     // Each tree object after its subtrees: in order of height, so that

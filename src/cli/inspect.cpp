@@ -5,7 +5,6 @@
 
 #include <gopp/fmt.hpp>
 
-#include <filesystem>
 #include <format>
 #include <map>
 #include <string>

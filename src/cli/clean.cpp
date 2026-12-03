@@ -5,14 +5,14 @@
 #include "engine/session.hpp"
 
 #include <gopp/fmt.hpp>
+#include <gopp/os.hpp>
+#include <gopp/path/filepath.hpp>
 
-#include <filesystem>
 #include <format>
 
 namespace jolt::cli {
 
 using namespace gopp;
-namespace fs = std::filesystem;
 
 namespace {
 
@@ -30,7 +30,7 @@ std::string human(std::uint64_t bytes) {
 }  // namespace
 
 int Clean(const CleanOptions& co, const std::string& cwd, io::Writer& out, io::Writer& err) {
-    fs::path dir = co.cache_dir.empty() ? cache::DefaultDirectory() : co.cache_dir;
+    std::string dir = co.cache_dir.empty() ? cache::DefaultDirectory() : co.cache_dir;
     auto opened = cache::LocalCache::Open(dir);
     if (auto* e = std::get_if<std::string>(&opened)) {
         fmt::Println(err, "{}", *e);
@@ -48,7 +48,7 @@ int Clean(const CleanOptions& co, const std::string& cwd, io::Writer& out, io::W
             fmt::Println(err, "{}", *e);
             return 2;
         }
-        fmt::Println(out, "The local cache in {} holds {}; every workspace of yours shares it.", dir.string(), human(cache.Size()));
+        fmt::Println(out, "The local cache in {} holds {}; every workspace of yours shares it.", dir, human(cache.Size()));
         if (!co.yes) {
             if (!co.terminal || !co.confirm) {
                 fmt::Println(err, "jolt clean removes the whole local cache: pass --yes to confirm");
@@ -56,8 +56,7 @@ int Clean(const CleanOptions& co, const std::string& cwd, io::Writer& out, io::W
             }
             if (!co.confirm()) return 0;
         }
-        std::error_code ec;
-        for (const char* d : {".jolt/out", ".jolt/log"}) fs::remove_all(fs::path(std::get<0>(ws)) / d, ec);
+        for (const char* d : {".jolt/out", ".jolt/log"}) os::RemoveAll(filepath::Join(std::get<0>(ws), d));
         auto [n, held] = cache.RemoveAll();
         freed = n;
         kept = held;
@@ -81,8 +80,7 @@ int Clean(const CleanOptions& co, const std::string& cwd, io::Writer& out, io::W
                 if (auto n = cache.Remove(*j.fingerprint)) freed += *n;
                 else kept.push_back(*j.fingerprint);
             }
-            std::error_code ec;
-            fs::remove_all(r.inspection->out_dir, ec);
+            os::RemoveAll(r.inspection->out_dir);
         }
     }
     for (const auto& fp : kept) fmt::Println(out, "kept {}, which a running build holds", fp);

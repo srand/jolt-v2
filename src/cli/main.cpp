@@ -16,12 +16,11 @@
 #include <gopp/cmd.hpp>
 #include <gopp/fmt.hpp>
 #include <gopp/os.hpp>
+#include <gopp/term.hpp>
 
-#include <filesystem>
-#include <iostream>
+#include <istream>
+#include <streambuf>
 #include <string>
-
-#include <unistd.h>
 
 namespace jolt::cli {
 
@@ -36,6 +35,26 @@ struct Borrowed : io::Writer {
     io::Writer& w;
 };
 
+// A std::istream's buffer that reads from a go++ reader: standard input,
+// for the commands that read a line from it.
+class ReaderBuf : public std::streambuf {
+public:
+    explicit ReaderBuf(io::Reader& r) : r_(r) {}
+
+protected:
+    int_type underflow() override {
+        if (gptr() < egptr()) return traits_type::to_int_type(*gptr());
+        auto [n, rerr] = r_.Read(std::span<byte>(reinterpret_cast<byte*>(buf_), sizeof buf_));
+        if (n <= 0) return traits_type::eof();
+        setg(buf_, buf_, buf_ + n);
+        return traits_type::to_int_type(*gptr());
+    }
+
+private:
+    io::Reader& r_;
+    char buf_[4096];
+};
+
 std::vector<std::string> strings(std::span<const string> args) {
     std::vector<std::string> out;
     for (const auto& a : args) out.push_back(a.str());
@@ -48,6 +67,9 @@ int Main(std::vector<std::string> args, const std::string& cwd, io::Writer& out,
     // A command records its exit code and returns no error, so that cobra
     // reports only mistakes on the command line (ADR-0011).
     int code = 0;
+    // Standard input, for the commands that read a line from it.
+    ReaderBuf inBuf(os::Stdin);
+    std::istream in(&inBuf);
 
     auto root = cmd::New({
         .Use = "jolt",
@@ -88,7 +110,7 @@ int Main(std::vector<std::string> args, const std::string& cwd, io::Writer& out,
         if (jobserver_given) {
             // A FIFO or a character device; a usage error naming the
             // option and the path otherwise (ENGINE-005, ENGINE-003).
-            std::filesystem::path p = std::string(jobserver);
+            std::string p(jobserver);
             if (auto why = engine::NotAJobserver(p)) {
                 gopp::fmt::Println(err, "--jobserver: {}", *why);
                 code = 2;
@@ -140,11 +162,11 @@ int Main(std::vector<std::string> args, const std::string& cwd, io::Writer& out,
         .Args = cmd::ArbitraryArgs,
         .RunE = [&](cmd::Command&, std::span<const string> a) -> error {
             co.requests = strings(a);
-            co.terminal = ::isatty(0) != 0;
+            co.terminal = term::IsTerminal(0);
             co.confirm = [&] {
                 gopp::fmt::Print(out, "Remove it all? [y/N] ");
                 std::string line;
-                std::getline(std::cin, line);
+                std::getline(in, line);
                 return line == "y" || line == "Y" || line == "yes";
             };
             code = Clean(co, cwd, out, err);
@@ -279,8 +301,8 @@ int Main(std::vector<std::string> args, const std::string& cwd, io::Writer& out,
                 "ready and 1 otherwise.",
         .Args = cmd::NoArgs,
         .RunE = [&](cmd::Command& c, std::span<const string>) -> error {
-            std::optional<std::filesystem::path> config;
-            if (c.Flags()->Changed("config")) config = std::filesystem::path(std::string(ccConfig));
+            std::optional<std::string> config;
+            if (c.Flags()->Changed("config")) config = std::string(ccConfig);
             code = CacheCheck(config, err);
             return nullptr;
         },
@@ -339,8 +361,8 @@ int Main(std::vector<std::string> args, const std::string& cwd, io::Writer& out,
                 "if it completes and 1 otherwise.",
         .Args = cmd::NoArgs,
         .RunE = [&](cmd::Command& c, std::span<const string>) -> error {
-            std::optional<std::filesystem::path> config;
-            if (c.Flags()->Changed("config")) config = std::filesystem::path(std::string(schConfig));
+            std::optional<std::string> config;
+            if (c.Flags()->Changed("config")) config = std::string(schConfig);
             code = SchedulerCheck(config, err);
             return nullptr;
         },
@@ -406,7 +428,7 @@ int Main(std::vector<std::string> args, const std::string& cwd, io::Writer& out,
     });
     tokenCmd->PersistentFlags()->StringVar(&tokenConfig, "config", "", "the server configuration file that names the token store");
     auto tokenSetup = [&](cmd::Command& c) {
-        if (c.Flags()->Changed("config")) to.config = std::filesystem::path(std::string(tokenConfig));
+        if (c.Flags()->Changed("config")) to.config = std::string(tokenConfig);
         to.role = std::string(tokenRole);
     };
     auto tokenCreate = cmd::New({
@@ -426,8 +448,8 @@ int Main(std::vector<std::string> args, const std::string& cwd, io::Writer& out,
         .Args = cmd::NoArgs,
         .RunE = [&](cmd::Command& c, std::span<const string>) -> error {
             tokenSetup(c);
-            to.in = &std::cin;
-            to.in_is_terminal = ::isatty(0) != 0;
+            to.in = &in;
+            to.in_is_terminal = term::IsTerminal(0);
             code = TokenImport(to, out, err);
             return nullptr;
         },
@@ -471,8 +493,8 @@ int Main(std::vector<std::string> args, const std::string& cwd, io::Writer& out,
         .Args = cmd::NoArgs,
         .RunE = [&](cmd::Command&, std::span<const string>) -> error {
             LoginOptions lo;
-            lo.in = &std::cin;
-            lo.in_is_terminal = ::isatty(0) != 0;
+            lo.in = &in;
+            lo.in_is_terminal = term::IsTerminal(0);
             lo.file = sec::TokenFilePath();
             code = Login(lo, out, err);
             return nullptr;

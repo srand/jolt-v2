@@ -2,18 +2,19 @@
 
 #include "ident/nix.hpp"
 
+#include <gopp/os.hpp>
+#include <gopp/path/filepath.hpp>
+#include <gopp/sys/unix.hpp>
+
 #include <algorithm>
 #include <cctype>
 #include <cstring>
-#include <filesystem>
 #include <format>
 #include <set>
 
-#include <unistd.h>
-
 namespace jolt::dist {
 
-namespace fs = std::filesystem;
+using namespace gopp;
 
 namespace {
 
@@ -24,39 +25,46 @@ bool versionSuffix(std::string_view s) {
     return std::all_of(s.begin() + 1, s.end(), [](char c) { return std::isdigit(static_cast<unsigned char>(c)) || c == '.'; });
 }
 
-bool executable(const fs::path& p) {
-    std::error_code ec;
-    return fs::is_regular_file(p, ec) && ::access(p.c_str(), X_OK) == 0;
+bool executable(const std::string& p) {
+    auto [fi, err] = os::Stat(p);
+    return !err && fi->Mode().IsRegular() && !unix::Access(p, unix::X_OK_);
 }
+
+// dir/name, as written: a directory of PATH keeps its spelling ("." stays),
+// so that the driver's path is the one PATH names.
+std::string inDir(const std::string& dir, const std::string& name) { return dir.ends_with('/') ? dir + name : dir + "/" + name; }
 
 }  // namespace
 
 std::vector<ConfiguredToolchain> DetectToolchains(const std::string& path_env) {
     std::vector<ConfiguredToolchain> out;
-    std::set<std::pair<std::string, fs::path>> seen;  // name and the file it resolves to
+    std::set<std::pair<std::string, std::string>> seen;  // name and the file it resolves to
     std::size_t start = 0;
     while (start <= path_env.size()) {
         std::size_t colon = path_env.find(':', start);
         if (colon == std::string::npos) colon = path_env.size();
-        fs::path dir = path_env.substr(start, colon - start);
+        std::string dir = path_env.substr(start, colon - start);
         start = colon + 1;
-        std::error_code ec;
-        if (dir.empty() || !fs::is_directory(dir, ec)) continue;
+        if (dir.empty()) continue;
+        if (auto [fi, err] = os::Stat(dir); err || !fi->IsDir()) continue;
         std::vector<std::pair<std::string, std::string>> found;  // kind, name
-        for (auto it = fs::directory_iterator(dir, ec); !ec && it != fs::directory_iterator(); it.increment(ec)) {
-            std::string name = it->path().filename().string();
+        auto [entries, derr] = os::ReadDir(dir);
+        for (const auto& e : entries) {
+            std::string name = e->Name().str();
             for (const char* kind : {"gcc", "clang"}) {
                 if (name.starts_with(kind) && versionSuffix(std::string_view(name).substr(std::strlen(kind)))) found.emplace_back(kind, name);
             }
         }
         std::sort(found.begin(), found.end(), [](const auto& a, const auto& b) { return a.second < b.second; });
         for (const auto& [kind, name] : found) {
-            ConfiguredToolchain t{kind, dir / name};
-            fs::path cxx = CxxDriver(t);
+            ConfiguredToolchain t{kind, inDir(dir, name)};
+            std::string cxx = CxxDriver(t);
             if (!executable(t.driver) || !executable(cxx)) continue;
-            fs::path resolved = fs::canonical(t.driver, ec);
-            if (ec) continue;
-            if (!seen.insert({name, resolved}).second) continue;
+            auto [abs, aerr] = filepath::Abs(t.driver);
+            if (aerr) continue;
+            auto [resolved, rerr] = filepath::EvalSymlinks(abs);
+            if (rerr) continue;
+            if (!seen.insert({name, resolved.str()}).second) continue;
             out.push_back(std::move(t));
         }
     }
@@ -64,7 +72,9 @@ std::vector<ConfiguredToolchain> DetectToolchains(const std::string& path_env) {
 }
 
 std::string CxxDriver(const ConfiguredToolchain& t) {
-    std::string name = fs::path(t.driver).filename().string();
+    // The driver's file name, replaced in its path as written.
+    auto slash = t.driver.rfind('/');
+    std::string name = slash == std::string::npos ? t.driver : t.driver.substr(slash + 1);
     if (name.find("++") != std::string::npos) return t.driver;
     for (auto [from, to] : {std::pair{"clang", "clang++"}, std::pair{"gcc", "g++"}}) {
         if (auto at = name.find(from); at != std::string::npos) {
@@ -72,7 +82,7 @@ std::string CxxDriver(const ConfiguredToolchain& t) {
             break;
         }
     }
-    return fs::path(t.driver).parent_path() / name;
+    return slash == std::string::npos ? name : t.driver.substr(0, slash + 1) + name;
 }
 
 std::variant<WorkerToolchain, std::string> IdentifyToolchain(const ConfiguredToolchain& t, const std::string& cache_dir) {

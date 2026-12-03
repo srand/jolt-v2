@@ -6,25 +6,28 @@
 #include "sec/client.hpp"
 #include "sec/token.hpp"
 
+#include <gopp/errors.hpp>
 #include <gopp/fmt.hpp>
+#include <gopp/os.hpp>
+#include <gopp/sys/unix.hpp>
+#include <gopp/syscall.hpp>
 
-#include <cerrno>
 #include <chrono>
 #include <cstring>
-#include <filesystem>
 #include <format>
-#include <fstream>
-#include <sstream>
-
-#include <termios.h>
-#include <unistd.h>
 
 namespace jolt::cli {
 
-namespace fs = std::filesystem;
 using namespace gopp;
 
 namespace {
+
+// The C library's text of the error's errno, as strerror(3) words it; the
+// error's own text if it has none.
+std::string errnoText(const gopp::error& e) {
+    if (auto* en = errors::As<syscall::Errno>(e)) return std::strerror(en->Code);
+    return e.Error().str();
+}
 
 std::string utc(sec::Time t) {
     return std::format("{:%Y-%m-%dT%H:%M:%SZ}", std::chrono::floor<std::chrono::seconds>(t));
@@ -52,38 +55,38 @@ std::optional<sec::TokenStore> storeOf(const TokenOptions& o, io::Writer& err) {
 class NoEcho {
 public:
     explicit NoEcho(bool on) {
-        if (on && ::tcgetattr(0, &saved_) == 0) {
-            termios t = saved_;
-            t.c_lflag &= ~static_cast<tcflag_t>(ECHO);
-            active_ = ::tcsetattr(0, TCSANOW, &t) == 0;
-        }
+        if (!on) return;
+        auto [saved, gerr] = unix::IoctlGetTermios(0, unix::TCGETS_);
+        if (gerr) return;
+        saved_ = saved;
+        unix::Termios t = saved_;
+        t.Lflag &= ~unix::ECHO_;
+        active_ = !unix::IoctlSetTermios(0, unix::TCSETS_, &t);
     }
     ~NoEcho() {
-        if (active_) ::tcsetattr(0, TCSANOW, &saved_);
+        if (active_) unix::IoctlSetTermios(0, unix::TCSETS_, &saved_);
     }
     NoEcho(const NoEcho&) = delete;
     NoEcho& operator=(const NoEcho&) = delete;
 
 private:
-    termios saved_{};
+    unix::Termios saved_{};
     bool active_ = false;
 };
 
 }  // namespace
 
 std::variant<TokenStoreLocation, std::string> FindTokenStore(const std::optional<std::string>& config) {
-    fs::path file;
+    std::string file;
     if (config) {
         file = *config;
     } else {
-        std::error_code ec;
-        file = fs::exists(DefaultSchedulerConfig, ec) ? fs::path(DefaultSchedulerConfig) : fs::path(cache::DefaultCacheConfig);
+        auto [fi, serr] = os::Stat(DefaultSchedulerConfig);
+        file = !serr ? std::string(DefaultSchedulerConfig) : std::string(cache::DefaultCacheConfig);
     }
-    std::ifstream in(file, std::ios::binary);
-    if (!in) return std::format("can't read the configuration file {}: {}", file.string(), std::strerror(errno));
-    std::stringstream ss;
-    ss << in.rdbuf();
-    auto parsed = dsl::Parse(dsl::SourceFile{file.string(), ss.str(), dsl::FileKind::workspace});
+    auto [data, rerr] = os::ReadFile(file);
+    if (rerr) return std::format("can't read the configuration file {}: {}", file, errnoText(rerr));
+    auto parsed = dsl::Parse(dsl::SourceFile{file, std::string(asStringView(data)), dsl::FileKind::workspace});
     if (parsed.error) return parsed.error->String();
     for (const auto& s : parsed.file->stmts) {
         if (s.kind != dsl::Stmt::Kind::block) continue;
@@ -98,7 +101,7 @@ std::variant<TokenStoreLocation, std::string> FindTokenStore(const std::optional
             return TokenStoreLocation{file, std::get<dist::SchedulerFileConfig>(c).token_store};
         }
     }
-    return std::format("{} names no token store: it isn't a configuration of the shared cache or the scheduler", file.string());
+    return std::format("{} names no token store: it isn't a configuration of the shared cache or the scheduler", file);
 }
 
 int TokenCreate(const TokenOptions& o, io::Writer& out, io::Writer& err) {

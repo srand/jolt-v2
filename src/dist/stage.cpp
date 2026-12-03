@@ -2,8 +2,14 @@
 
 #include "cache/links.hpp"
 
+#include <gopp/errors.hpp>
+#include <gopp/io.hpp>
+#include <gopp/os.hpp>
+#include <gopp/path/filepath.hpp>
+#include <gopp/syscall.hpp>
+
 #include <algorithm>
-#include <filesystem>
+#include <cstring>
 #include <format>
 #include <functional>
 #include <map>
@@ -12,7 +18,39 @@
 
 namespace jolt::dist {
 
-namespace fs = std::filesystem;
+using namespace gopp;
+
+namespace {
+
+// The C library's text of the error's errno, as strerror(3) words it; the
+// error's own text if it has none.
+std::string errnoText(const gopp::error& e) {
+    if (auto* en = errors::As<syscall::Errno>(e)) return std::strerror(en->Code);
+    return e.Error().str();
+}
+
+// Copies the file from to the new file to, with from's permission bits;
+// with overwrite, to may exist and is replaced, otherwise it may not exist.
+gopp::error copyFile(const std::string& from, const std::string& to, bool overwrite) {
+    auto [in, oerr] = os::Open(from);
+    if (oerr) return oerr;
+    auto [fi, serr] = in->Stat();
+    if (serr) return serr;
+    auto [out, cerr] = os::OpenFile(to, os::O_WRONLY_ | os::O_CREATE_ | (overwrite ? os::O_TRUNC_ : os::O_EXCL_), 0200);
+    if (cerr) return cerr;
+    auto [n, werr] = io::Copy(*out, *in);
+    if (!werr) werr = out->Chmod(fi->Mode() & (fs::ModePerm | fs::ModeSetuid | fs::ModeSetgid | fs::ModeSticky));
+    auto closeErr = out->Close();
+    return werr ? werr : closeErr;
+}
+
+// Whether path is a regular file, following a symbolic link.
+bool isRegularFile(const std::string& path) {
+    auto [fi, err] = os::Stat(path);
+    return !err && fi->Mode().IsRegular();
+}
+
+}  // namespace
 
 FetchResult Stager::Fetch(const Digest& root, ObjectStore& remote, std::size_t batch) {
     std::lock_guard lock(mu_);
@@ -105,14 +143,12 @@ std::optional<std::string> Stager::Place(const Digest& root, const std::string& 
     // placed as a copy of what it names once the files are (CACHE-004).
     const bool copies = cache::LinksUnavailable();
     std::vector<cache::FileEntry> entries;  // with copies: every file, link and empty directory, by its path below dest
-    std::function<std::optional<std::string>(const Digest&, const fs::path&, const std::string&)> place =
-        [&](const Digest& d, const fs::path& at, const std::string& rel) -> std::optional<std::string> {
+    std::function<std::optional<std::string>(const Digest&, const std::string&, const std::string&)> place =
+        [&](const Digest& d, const std::string& at, const std::string& rel) -> std::optional<std::string> {
         auto got = local_.Get({d});
         auto t = got.contains(d) ? Tree::Decode(got.at(d)) : std::nullopt;
         if (!t) return std::format("the tree {} isn't held here", ident::Hex(d));
-        std::error_code ec;
-        fs::create_directories(at, ec);
-        if (ec) return std::format("{}: can't create the directory: {}", at.string(), ec.message());
+        if (auto err = os::MkdirAll(at, 0777)) return std::format("{}: can't create the directory: {}", at, errnoText(err));
         // An empty directory: an empty tree object (CACHE-005), which a
         // link's copy may name.
         if (copies && t->entries.empty() && !rel.empty()) {
@@ -122,7 +158,7 @@ std::optional<std::string> Stager::Place(const Digest& root, const std::string& 
             entries.push_back(std::move(f));
         }
         for (const auto& e : t->entries) {
-            fs::path p = at / e.name;
+            std::string p = filepath::Join(at, e.name).str();
             const std::string path = rel.empty() ? e.name : rel + "/" + e.name;
             if (copies && e.kind != EntryKind::directory) {
                 cache::FileEntry f;
@@ -137,34 +173,27 @@ std::optional<std::string> Stager::Place(const Digest& root, const std::string& 
                 break;
             case EntryKind::symlink:
                 if (copies) break;  // below
-                fs::create_symlink(e.target, p, ec);
-                if (ec) return std::format("{}: can't create the link: {}", p.string(), ec.message());
+                if (auto err = os::Symlink(e.target, p)) return std::format("{}: can't create the link: {}", p, errnoText(err));
                 break;
             case EntryKind::file:
             case EntryKind::executable: {
-                fs::path from = local_.PathOf(e.digest);
+                std::string from = local_.PathOf(e.digest);
                 if (e.kind == EntryKind::executable) {
                     // An executable copy beside the object, as links share
                     // their permissions.
-                    fs::path x = from;
-                    x += ".x";
-                    if (!fs::is_regular_file(x, ec)) {
-                        fs::path tmp = x;
-                        tmp += ".tmp";
-                        fs::copy_file(from, tmp, fs::copy_options::overwrite_existing, ec);
-                        fs::permissions(tmp, fs::perms::owner_read | fs::perms::owner_exec | fs::perms::group_read | fs::perms::group_exec |
-                                                 fs::perms::others_read | fs::perms::others_exec, ec);
-                        fs::rename(tmp, x, ec);
+                    std::string x = from + ".x";
+                    if (!isRegularFile(x)) {
+                        std::string tmp = x + ".tmp";
+                        copyFile(from, tmp, true);
+                        os::Chmod(tmp, 0555);
+                        os::Rename(tmp, x);
                     }
                     from = x;
                 }
-                fs::create_hard_link(from, p, ec);
-                if (ec) {
+                if (os::Link(from, p)) {
                     // Another file system: a read-only copy.
-                    ec.clear();
-                    fs::copy_file(from, p, ec);
-                    if (ec) return std::format("{}: can't place the file: {}", p.string(), ec.message());
-                    fs::permissions(p, fs::perms::owner_write | fs::perms::group_write | fs::perms::others_write, fs::perm_options::remove, ec);
+                    if (auto err = copyFile(from, p, false)) return std::format("{}: can't place the file: {}", p, errnoText(err));
+                    if (auto [fi, serr] = os::Stat(p); !serr) os::Chmod(p, fi->Mode() & ~fs::FileMode(0222));
                 }
                 break;
             }
@@ -175,8 +204,8 @@ std::optional<std::string> Stager::Place(const Digest& root, const std::string& 
     if (auto err = place(root, dest, "")) return err;
     for (const auto& f : entries) {
         if (!f.IsLink()) continue;
-        if (auto err = cache::PlaceLinkCopy(entries, f.path, fs::path(dest) / f.path, [&](const cache::FileEntry& e) { return local_.PathOf(e.hash); })) {
-            return std::format("{}: can't place a copy for the link: {}", (fs::path(dest) / f.path).string(), *err);
+        if (auto err = cache::PlaceLinkCopy(entries, f.path, filepath::Join(dest, f.path).str(), [&](const cache::FileEntry& e) { return local_.PathOf(e.hash); })) {
+            return std::format("{}: can't place a copy for the link: {}", filepath::Join(dest, f.path).str(), *err);
         }
     }
     return std::nullopt;

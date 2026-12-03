@@ -7,7 +7,10 @@
 
 #include <gopp/chan.hpp>
 #include <gopp/context.hpp>
+#include <gopp/io.hpp>
 #include <gopp/net/http.hpp>
+#include <gopp/os.hpp>
+#include <gopp/path/filepath.hpp>
 #include <gopp/proto.hpp>
 #include <gopp/runtime.hpp>
 #include <gopp/sync.hpp>
@@ -15,18 +18,23 @@
 #include <algorithm>
 #include <atomic>
 #include <cctype>
-#include <filesystem>
 #include <format>
-#include <fstream>
 #include <map>
 #include <mutex>
 #include <sstream>
 
 namespace jolt::dist {
 
-namespace fs = std::filesystem;
+namespace os = gopp::os;
+namespace filepath = gopp::filepath;
 
 namespace {
+
+// Whether path is a regular file, following a symbolic link.
+bool isRegularFile(const std::string& path) {
+    auto [fi, err] = os::Stat(path);
+    return !err && fi->Mode().IsRegular();
+}
 
 constexpr std::string_view storeDir = "/nix/store/";
 
@@ -48,15 +56,23 @@ std::string firstLine(const std::string& text) {
 // client's environment: its output, or nothing, with what it printed in
 // failed.
 std::optional<std::string> runNix(const ident::EnvVars& client, const std::string& program, std::vector<std::string> args,
-                                  std::string* failed = nullptr, const fs::path& out = {}) {
+                                  std::string* failed = nullptr, const std::string& out = {}) {
     auto store = ident::FindOnPath("nix-store", ident::EnvValue(client, "PATH").value_or(""));
     if (!store) {
         if (failed) *failed = "nix-store wasn't found on PATH";
         return std::nullopt;
     }
-    std::error_code ec;
-    fs::path exe = program == "nix-store" ? fs::path(*store) : fs::canonical(*store, ec).parent_path() / program;
-    args.insert(args.begin(), exe.string());
+    std::string exe;
+    if (program == "nix-store") {
+        exe = *store;
+    } else {
+        // Next to the file nix-store resolves to; on the PATH if it can't
+        // be resolved.
+        auto [abs, aerr] = filepath::Abs(*store);
+        auto [resolved, rerr] = aerr ? std::pair<gopp::string, gopp::error>{} : filepath::EvalSymlinks(abs);
+        exe = rerr || aerr ? program : filepath::Join(filepath::Dir(resolved), program).str();
+    }
+    args.insert(args.begin(), exe);
     ident::OutputOptions o;
     o.env = client;
     o.only_env = !client.empty();
@@ -145,15 +161,11 @@ std::variant<cache::NixPathRecord, std::string> pushNar(const NixExportOptions& 
     using R = std::variant<cache::NixPathRecord, std::string>;
     auto fail = [](std::string why) { return R(std::in_place_index<1>, std::move(why)); };
     if (!o.cache) return fail("the shared cache can't be used");
-    std::error_code ec;
-    fs::create_directories(o.tmp, ec);
-    fs::path nar = fs::path(o.tmp) / (name + ".nar");
+    os::MkdirAll(o.tmp, 0777);
+    std::string nar = filepath::Join(o.tmp, name + ".nar").str();
     struct Remove {
-        fs::path p;
-        ~Remove() {
-            std::error_code e;
-            fs::remove(p, e);
-        }
+        std::string p;
+        ~Remove() { os::Remove(p); }
     } remove{nar};
     std::string failed;
     if (!runNix(o.client, "nix-store", {"--dump", std::string(storeDir) + name}, &failed, nar)) return fail("nix-store --dump failed: " + failed);
@@ -167,19 +179,21 @@ std::variant<cache::NixPathRecord, std::string> pushNar(const NixExportOptions& 
     std::sort(r.references.begin(), r.references.end());
     // The NAR's BLAKE3 digest, its NAR hash and size, in one pass.
     {
-        std::ifstream in(nar, std::ios::binary);
+        auto [in, oerr] = os::Open(nar);
+        if (oerr) return fail("its NAR can't be read back");
         ident::Hasher blake;
         ident::NarHasher sha;
         std::string buf(std::size_t(1) << 20, '\0');
-        while (in) {
-            in.read(buf.data(), static_cast<std::streamsize>(buf.size()));
-            auto n = static_cast<std::size_t>(in.gcount());
-            if (n == 0) break;
-            blake.Update(std::string_view(buf.data(), n));
-            sha.Write(std::string_view(buf.data(), n));
-            r.nar_size += n;
+        for (;;) {
+            auto [n, rerr] = in->Read(std::span<gopp::byte>(reinterpret_cast<gopp::byte*>(buf.data()), buf.size()));
+            if (n > 0) {
+                blake.Update(std::string_view(buf.data(), static_cast<std::size_t>(n)));
+                sha.Write(std::string_view(buf.data(), static_cast<std::size_t>(n)));
+                r.nar_size += static_cast<std::uint64_t>(n);
+            }
+            if (rerr == gopp::io::EOF_) break;
+            if (rerr) return fail("its NAR can't be read back");
         }
-        if (in.bad()) return fail("its NAR can't be read back");
         r.nar_object = blake.Final();
         r.nar_hash = sha.Final();
     }
@@ -189,17 +203,18 @@ std::variant<cache::NixPathRecord, std::string> pushNar(const NixExportOptions& 
     if (!std::get<std::vector<cache::Digest>>(missing).empty()) {
         cache::CallError err;
         if (r.nar_size <= cache::MaxChunk) {
-            std::ifstream in(nar, std::ios::binary);
-            std::stringstream ss;
-            ss << in.rdbuf();
-            err = o.cache->PutObjects(o.build, {cache::Object{r.nar_object, cache::ObjectKind::file, ss.str()}});
+            auto [data, rerr] = os::ReadFile(nar);
+            err = o.cache->PutObjects(o.build, {cache::Object{r.nar_object, cache::ObjectKind::file, std::string(gopp::asStringView(data))}});
         } else {
-            std::ifstream in(nar, std::ios::binary);
+            auto [in, oerr] = os::Open(nar);
             auto w = o.cache->WriteObject(o.build, r.nar_object, r.nar_size, [&]() -> std::variant<std::string, std::string> {
+                if (oerr) return std::variant<std::string, std::string>(std::in_place_index<1>, "can't read " + nar);
                 std::string chunk(cache::MaxChunk, '\0');
-                in.read(chunk.data(), static_cast<std::streamsize>(chunk.size()));
-                chunk.resize(static_cast<std::size_t>(in.gcount()));
-                if (in.bad()) return std::variant<std::string, std::string>(std::in_place_index<1>, "can't read " + nar.string());
+                auto [n, rerr] = gopp::io::ReadFull(*in, std::span<gopp::byte>(reinterpret_cast<gopp::byte*>(chunk.data()), chunk.size()));
+                chunk.resize(static_cast<std::size_t>(n));
+                if (rerr && rerr != gopp::io::EOF_ && rerr != gopp::io::ErrUnexpectedEOF) {
+                    return std::variant<std::string, std::string>(std::in_place_index<1>, "can't read " + nar);
+                }
                 return std::variant<std::string, std::string>(std::in_place_index<0>, std::move(chunk));
             });
             if (auto* e = std::get_if<cache::CallError>(&w)) err = *e;
@@ -268,8 +283,7 @@ std::optional<std::string> deriverOf(const NixExportOptions& o, const std::strin
     auto deriver = runNix(o.client, "nix-store", {"--query", "--deriver", std::string(storeDir) + name}, &failed);
     std::string drv = deriver ? firstLine(*deriver) : std::string();
     if (found) *found = drv;
-    std::error_code ec;
-    if (!drv.starts_with(storeDir) || !drv.ends_with(".drv") || !fs::is_regular_file(drv, ec)) return std::nullopt;
+    if (!drv.starts_with(storeDir) || !drv.ends_with(".drv") || !isRegularFile(drv)) return std::nullopt;
     return drv.substr(storeDir.size());
 }
 
@@ -285,11 +299,9 @@ std::optional<std::string> addDerivations(const NixExportOptions& o, const std::
         if (!l.starts_with(storeDir) || !l.ends_with(".drv")) continue;
         std::string name = l.substr(storeDir.size());
         if (drvs.contains(name)) continue;
-        std::ifstream in(l, std::ios::binary);
-        std::stringstream ss;
-        ss << in.rdbuf();
-        if (!in) return std::format("the derivation {} can't be read", l);
-        drvs[name] = ss.str();
+        auto [data, rerr] = os::ReadFile(l);
+        if (rerr) return std::format("the derivation {} can't be read", l);
+        drvs[name] = std::string(gopp::asStringView(data));
     }
     return std::nullopt;
 }
@@ -339,8 +351,7 @@ std::set<std::string> OfferedBySubstituters(const std::vector<std::string>& subs
         bool has = false;
         if (web) has = httpExists(url, *rt).value_or(false);
         else {
-            std::error_code ec;
-            has = fs::is_regular_file(url.substr(std::string_view("file://").size()), ec);
+            has = isRegularFile(url.substr(std::string_view("file://").size()));
         }
         if (has) add(n);
     };

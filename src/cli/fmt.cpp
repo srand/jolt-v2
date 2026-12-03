@@ -7,32 +7,32 @@
 
 #include <gopp/fmt.hpp>
 #include <gopp/os.hpp>
+#include <gopp/path/filepath.hpp>
+#include <gopp/sync.hpp>
 
 #include <algorithm>
-#include <filesystem>
 #include <mutex>
 #include <vector>
 
 namespace jolt::cli {
 
 using namespace gopp;
-namespace stdfs = std::filesystem;
 
 namespace {
 
 // Every recipe file of the workspace containing cwd, as paths relative to
 // cwd, or an error message.
-std::variant<std::vector<std::string>, std::string> workspaceFiles(const stdfs::path& cwd) {
-    auto found = engine::FindWorkspace(cwd, cwd.string());
+std::variant<std::vector<std::string>, std::string> workspaceFiles(const std::string& cwd) {
+    auto found = engine::FindWorkspace(cwd, cwd);
     if (auto* e = std::get_if<1>(&found)) return *e;
-    const stdfs::path root = std::get<0>(found);
+    const std::string root = std::get<0>(found);
     std::vector<std::string> rel{"jolt.workspace"};
 
     // The rules directory and the exclusions come from jolt.workspace; if it
     // doesn't parse, it is still formatted (and reported) on its own.
     dsl::WorkspaceSettings ws;
     {
-        auto [data, rerr] = os::ReadFile((root / "jolt.workspace").string());
+        auto [data, rerr] = os::ReadFile(filepath::Join(root, "jolt.workspace"));
         if (!rerr) {
             auto r = dsl::Parse(dsl::SourceFile{"jolt.workspace", std::string(asStringView(data)), dsl::FileKind::workspace});
             if (r.file) {
@@ -42,7 +42,7 @@ std::variant<std::vector<std::string>, std::string> workspaceFiles(const stdfs::
         }
     }
     engine::Build b;
-    auto mu = std::make_shared<std::mutex>();
+    auto mu = std::make_shared<sync::Mutex>();
     auto recipes = std::make_shared<std::vector<std::string>>();
     engine::DiscoverOptions o;
     o.root = root;
@@ -57,11 +57,11 @@ std::variant<std::vector<std::string>, std::string> workspaceFiles(const stdfs::
     std::sort(recipes->begin(), recipes->end());
     rel.insert(rel.end(), recipes->begin(), recipes->end());
     if (ws.rules) {
-        std::error_code ec;
         std::vector<std::string> rules;
-        for (stdfs::directory_iterator it(root / *ws.rules, ec), end; !ec && it != end; it.increment(ec)) {
-            std::string name = it->path().filename().string();
-            if (it->symlink_status(ec).type() == stdfs::file_type::regular && (name.ends_with(".rules") || name.ends_with(".classes"))) {
+        auto [entries, derr] = os::ReadDir(filepath::Join(root, *ws.rules));
+        for (const auto& e : entries) {
+            std::string name = e->Name().str();
+            if (e->Type().IsRegular() && (name.ends_with(".rules") || name.ends_with(".classes"))) {
                 rules.push_back(*ws.rules + "/" + name);
             }
         }
@@ -69,7 +69,11 @@ std::variant<std::vector<std::string>, std::string> workspaceFiles(const stdfs::
         rel.insert(rel.end(), rules.begin(), rules.end());
     }
     std::vector<std::string> out;
-    for (const auto& r : rel) out.push_back(stdfs::proximate(root / r, cwd).generic_string());
+    for (const auto& r : rel) {
+        std::string p = filepath::Join(root, r).str();
+        auto [rp, rerr] = filepath::Rel(cwd, p);
+        out.push_back(rerr ? p : rp.str());
+    }
     return out;
 }
 
@@ -88,8 +92,8 @@ int Fmt(const FmtOptions& fo, const std::string& cwd, io::Writer& out, io::Write
     }
     int code = 0;
     for (const auto& path : paths) {
-        stdfs::path full = stdfs::path(path).is_absolute() ? stdfs::path(path) : std::filesystem::path(cwd) / path;
-        auto [data, rerr] = os::ReadFile(full.string());
+        std::string full = filepath::IsAbs(path) ? path : filepath::Join(cwd, path).str();
+        auto [data, rerr] = os::ReadFile(full);
         if (rerr) {
             fmt::Println(err, "{}: {}", path, rerr.Error().view());
             code = 1;
@@ -109,9 +113,9 @@ int Fmt(const FmtOptions& fo, const std::string& cwd, io::Writer& out, io::Write
             code = 1;
             continue;
         }
-        auto [info, serr] = os::Stat(full.string());
+        auto [info, serr] = os::Stat(full);
         auto mode = serr ? fs::FileMode(0644) : info->Mode().Perm();
-        if (auto werr = os::WriteFile(full.string(), std::string_view(formatted), mode)) {
+        if (auto werr = os::WriteFile(full, std::string_view(formatted), mode)) {
             fmt::Println(err, "{}: {}", path, werr.Error().view());
             code = 1;
         }

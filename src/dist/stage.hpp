@@ -5,6 +5,8 @@
 #include "dist/store.hpp"
 #include "dist/tree.hpp"
 
+#include <gopp/sync.hpp>
+
 #include <cstddef>
 #include <cstdint>
 #include <mutex>
@@ -39,7 +41,7 @@ public:
 
 private:
     DirStore& local_;
-    std::mutex mu_;  // one fetch at a time, so that shared subtrees come once
+    gopp::sync::Mutex mu_;  // one fetch at a time, so that shared subtrees come once
 };
 
 }  // namespace jolt::dist
