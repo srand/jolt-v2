@@ -10,18 +10,13 @@
 #include "sec/client.hpp"
 #include "sec/testcert.hpp"
 
+#include <gopp/os.hpp>
+#include <gopp/path/filepath.hpp>
 #include <gopp/sync.hpp>
 #include <gopp/time.hpp>
 
 #include <gtest/gtest.h>
 
-#include <filesystem>
-#include <fstream>
-#include <sstream>
-
-#include <unistd.h>
-
-namespace fs = std::filesystem;
 namespace certs = jolt::testing::certs;
 namespace codes = gopp::grpc::codes;
 using jolt::cache::CallError;
@@ -38,16 +33,48 @@ using jolt::testing::TestCacheServer;
 
 namespace {
 
-std::string readFile(const fs::path& p) {
-    std::ifstream f(p, std::ios::binary);
-    std::stringstream ss;
-    ss << f.rdbuf();
-    return ss.str();
+// Paths are strings (ADR-0021): b below a, as filepath::Join joins them.
+template <typename... S>
+std::string join(const S&... parts) {
+    return gopp::filepath::Join(std::string_view(parts)...).str();
 }
 
-void writeFile(const fs::path& p, std::string_view content) {
-    fs::create_directories(p.parent_path());
-    std::ofstream(p, std::ios::binary) << content;
+[[maybe_unused]] std::string readFile(const std::string& p) {
+    auto [data, err] = gopp::os::ReadFile(p);
+    return err ? std::string() : std::string(gopp::asStringView(data));
+}
+
+[[maybe_unused]] void writeFile(const std::string& p, std::string_view content) {
+    (void)gopp::os::MkdirAll(gopp::filepath::Dir(p), 0777);
+    (void)gopp::os::WriteFile(p, content, 0666);
+}
+
+[[maybe_unused]] void mkdirs(const std::string& p) { (void)gopp::os::MkdirAll(p, 0777); }
+[[maybe_unused]] void removeAll(const std::string& p) { (void)gopp::os::RemoveAll(p); }
+[[maybe_unused]] void createLink(const std::string& target, const std::string& link) { ASSERT_FALSE(gopp::os::Symlink(target, link)) << link; }
+[[maybe_unused]] bool exists(const std::string& p) { return !gopp::os::Stat(p).second; }
+[[maybe_unused]] bool isDir(const std::string& p) {
+    auto [fi, err] = gopp::os::Stat(p);
+    return !err && fi->IsDir();
+}
+[[maybe_unused]] bool isRegular(const std::string& p) {
+    auto [fi, err] = gopp::os::Stat(p);
+    return !err && fi->Mode().IsRegular();
+}
+[[maybe_unused]] bool isSymlink(const std::string& p) {
+    auto [fi, err] = gopp::os::Lstat(p);
+    return !err && (fi->Mode() & gopp::os::ModeSymlink);
+}
+[[maybe_unused]] std::string readLink(const std::string& p) { return gopp::os::Readlink(p).first.str(); }
+// A directory with no entries.
+[[maybe_unused]] bool isEmptyDir(const std::string& p) {
+    auto [entries, err] = gopp::os::ReadDir(p);
+    return !err && entries.empty();
+}
+// The permission bits of the file, following links.
+[[maybe_unused]] gopp::uint32 permOf(const std::string& p) {
+    auto [fi, err] = gopp::os::Stat(p);
+    return err ? 0 : static_cast<gopp::uint32>(fi->Mode().Perm());
 }
 
 Digest fp(std::uint8_t n) {
@@ -91,32 +118,31 @@ struct Printed {
 
 class ClientTest : public ::testing::Test {
 protected:
-    fs::path dir;
+    std::string dir;
     std::unique_ptr<TestCacheServer> server;
 
     void SetUp() override {
-        dir = fs::temp_directory_path() /
-              ("jolt-client-" + std::to_string(::getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
-        fs::remove_all(dir);
-        fs::create_directories(dir);
-        server = std::make_unique<TestCacheServer>(dir / "server");
+        dir = join(gopp::os::TempDir(),
+                   "jolt-client-" + std::to_string(gopp::os::Getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
+        removeAll(dir);
+        mkdirs(dir);
+        server = std::make_unique<TestCacheServer>(join(dir, "server"));
     }
     void TearDown() override {
         server.reset();
-        std::error_code ec;
-        fs::remove_all(dir, ec);
+        removeAll(dir);
     }
 
     // A local cache with the artifact of fingerprint f: files and output.
     std::unique_ptr<jolt::cache::LocalCache> local(const std::string& name) {
-        auto lc = jolt::cache::LocalCache::Open(dir / name);
+        auto lc = jolt::cache::LocalCache::Open(join(dir, name));
         return std::move(std::get<std::unique_ptr<jolt::cache::LocalCache>>(lc));
     }
     void store(jolt::cache::LocalCache& lc, const Digest& f, const std::map<std::string, std::string>& files, const std::string& output) {
-        fs::path src = dir / ("src-" + jolt::ident::Hex(f).substr(0, 8));
+        std::string src = join(dir, ("src-" + jolt::ident::Hex(f).substr(0, 8)));
         std::vector<std::string> names;
         for (const auto& [p, c] : files) {
-            writeFile(src / p, c);
+            writeFile(join(src, p), c);
             names.push_back(p);
         }
         ASSERT_FALSE(lc.Store(jolt::ident::Hex(f), src, names, output));
@@ -145,10 +171,10 @@ TEST_F(ClientTest, CACHE002_AnArtifactUploadedIsAHitAndDownloadsWithItsFilesFlag
     // same content.
     std::string big;
     for (int i = 0; i < (3 << 20) + 17; ++i) big.push_back(static_cast<char>(i * 31 + i / 7));
-    fs::path src = dir / "src";
-    writeFile(src / "a.txt", "alpha\n");
-    writeFile(src / "bin/tool", big);
-    writeFile(src / "copy/a.txt", "alpha\n");
+    std::string src = join(dir, "src");
+    writeFile(join(src, "a.txt"), "alpha\n");
+    writeFile(join(src, "bin/tool"), big);
+    writeFile(join(src, "copy/a.txt"), "alpha\n");
     std::vector<jolt::cache::FileEntry> files = {
         {"a.txt", 6, HashBytes("alpha\n"), false},
         {"bin/tool", big.size(), HashBytes(big), true},
@@ -163,17 +189,17 @@ TEST_F(ClientTest, CACHE002_AnArtifactUploadedIsAHitAndDownloadsWithItsFilesFlag
     ASSERT_TRUE(std::holds_alternative<std::vector<bool>>(hits)) << std::get<CallError>(hits).String();
     EXPECT_EQ(std::get<std::vector<bool>>(hits), (std::vector<bool>{true, false}));
 
-    auto got = dev->DownloadArtifact(fp(1), dir / "down");
+    auto got = dev->DownloadArtifact(fp(1), join(dir, "down"));
     ASSERT_TRUE(std::holds_alternative<Client::Downloaded>(got)) << std::get<CallError>(got).String();
     EXPECT_EQ(std::get<Client::Downloaded>(got).output, "compiled\n");
-    EXPECT_EQ(readFile(dir / "down" / "a.txt"), "alpha\n");
-    EXPECT_EQ(readFile(dir / "down" / "copy" / "a.txt"), "alpha\n");
-    EXPECT_EQ(readFile(dir / "down" / "bin" / "tool"), big);
-    EXPECT_NE(fs::status(dir / "down" / "bin" / "tool").permissions() & fs::perms::owner_exec, fs::perms::none);
-    EXPECT_EQ(fs::status(dir / "down" / "a.txt").permissions() & fs::perms::owner_exec, fs::perms::none);
+    EXPECT_EQ(readFile(join(dir, "down", "a.txt")), "alpha\n");
+    EXPECT_EQ(readFile(join(dir, "down", "copy", "a.txt")), "alpha\n");
+    EXPECT_EQ(readFile(join(dir, "down", "bin", "tool")), big);
+    EXPECT_NE(permOf(join(dir, "down", "bin", "tool")) & 0100, 0u);
+    EXPECT_EQ(permOf(join(dir, "down", "a.txt")) & 0100, 0u);
 
     // A fingerprint it doesn't hold: NOT_FOUND, which leaves it reachable.
-    auto none = dev->DownloadArtifact(fp(2), dir / "none");
+    auto none = dev->DownloadArtifact(fp(2), join(dir, "none"));
     ASSERT_TRUE(std::holds_alternative<CallError>(none));
     EXPECT_EQ(std::get<CallError>(none).code, codes::NotFound);
     EXPECT_EQ(FailureOf(std::get<CallError>(none), false), Failure::failed);
@@ -182,21 +208,21 @@ TEST_F(ClientTest, CACHE002_AnArtifactUploadedIsAHitAndDownloadsWithItsFilesFlag
 TEST_F(ClientTest, CACHE002_S07_SecondUploadOfTheSameFingerprintSucceedsAndChangesNothing) {
     server->Start();
     auto ci = dial(server->Url(), server->Token(Role::ci));
-    writeFile(dir / "one" / "f", "first");
-    writeFile(dir / "two" / "f", "second");
+    writeFile(join(dir, "one", "f"), "first");
+    writeFile(join(dir, "two", "f"), "second");
     auto build = jolt::cache::NewBuildId();
-    ASSERT_FALSE(ci->UploadArtifact(build, fp(3), dir / "one", {{"f", 5, HashBytes("first"), false}}, ""));
-    EXPECT_FALSE(ci->UploadArtifact(build, fp(3), dir / "two", {{"f", 6, HashBytes("second"), false}}, ""));
-    auto got = ci->DownloadArtifact(fp(3), dir / "down");
+    ASSERT_FALSE(ci->UploadArtifact(build, fp(3), join(dir, "one"), {{"f", 5, HashBytes("first"), false}}, ""));
+    EXPECT_FALSE(ci->UploadArtifact(build, fp(3), join(dir, "two"), {{"f", 6, HashBytes("second"), false}}, ""));
+    auto got = ci->DownloadArtifact(fp(3), join(dir, "down"));
     ASSERT_TRUE(std::holds_alternative<Client::Downloaded>(got));
-    EXPECT_EQ(readFile(dir / "down" / "f"), "first");
+    EXPECT_EQ(readFile(join(dir, "down", "f")), "first");
 }
 
 TEST_F(ClientTest, SEC001_S06_AnUploadWithADeveloperTokenIsRefusedAsPermissionDeniedNamingTheRole) {
     server->Start();
     auto dev = dial(server->Url(), server->Token(Role::developer));
-    writeFile(dir / "src" / "f", "x");
-    CallError e = dev->UploadArtifact(jolt::cache::NewBuildId(), fp(4), dir / "src", {{"f", 1, HashBytes("x"), false}}, "");
+    writeFile(join(dir, "src", "f"), "x");
+    CallError e = dev->UploadArtifact(jolt::cache::NewBuildId(), fp(4), join(dir, "src"), {{"f", 1, HashBytes("x"), false}}, "");
     EXPECT_EQ(e.code, codes::PermissionDenied) << e.String();
     EXPECT_NE(e.message.find("developer"), std::string::npos) << e.message;
     EXPECT_EQ(FailureOf(e, true), Failure::failed);
@@ -283,11 +309,11 @@ TEST_F(ClientTest, CACHE004_S02_ALinkSurvivesTheSharedCache) {
     // CI's local cache holds rootfs's artifact: a file, a link to it and a
     // link to a directory.
     auto lc = local("ci");
-    fs::path src = dir / "src";
-    writeFile(src / "bin/busybox", "busybox");
-    writeFile(src / "usr/lib/libc.so", "libc");
-    fs::create_symlink("busybox", src / "bin/sh");
-    fs::create_symlink("usr/lib", src / "lib");
+    std::string src = join(dir, "src");
+    writeFile(join(src, "bin/busybox"), "busybox");
+    writeFile(join(src, "usr/lib/libc.so"), "libc");
+    createLink("busybox", join(src, "bin/sh"));
+    createLink("usr/lib", join(src, "lib"));
     ASSERT_FALSE(lc->Store(jolt::ident::Hex(fp(8)), src, {"bin/busybox", "bin/sh", "usr/lib/libc.so", "lib"}, ""));
     Printed printed;
     auto ci = SharedCache::Open(options(*lc, server->Token(Role::ci), printed));
@@ -312,23 +338,23 @@ TEST_F(ClientTest, CACHE004_S02_ALinkSurvivesTheSharedCache) {
     EXPECT_TRUE(dev->Fetch(fp(8)));
     dev->Finish();
     EXPECT_EQ(p2.all(), "");
-    ASSERT_FALSE(other->Extract(jolt::ident::Hex(fp(8)), dir / "placed"));
-    ASSERT_TRUE(fs::is_symlink(dir / "placed/bin/sh"));
-    EXPECT_EQ(fs::read_symlink(dir / "placed/bin/sh"), fs::path("busybox"));
-    EXPECT_EQ(readFile(dir / "placed/bin/sh"), "busybox");
-    EXPECT_EQ(fs::read_symlink(dir / "placed/lib"), fs::path("usr/lib"));
-    EXPECT_EQ(readFile(dir / "placed/lib/libc.so"), "libc");
+    ASSERT_FALSE(other->Extract(jolt::ident::Hex(fp(8)), join(dir, "placed")));
+    ASSERT_TRUE(isSymlink(join(dir, "placed/bin/sh")));
+    EXPECT_EQ(readLink(join(dir, "placed/bin/sh")), std::string("busybox"));
+    EXPECT_EQ(readFile(join(dir, "placed/bin/sh")), "busybox");
+    EXPECT_EQ(readLink(join(dir, "placed/lib")), std::string("usr/lib"));
+    EXPECT_EQ(readFile(join(dir, "placed/lib/libc.so")), "libc");
     // The client's download writes them as links too.
-    auto got = c->DownloadArtifact(fp(8), dir / "down");
+    auto got = c->DownloadArtifact(fp(8), join(dir, "down"));
     ASSERT_TRUE(std::holds_alternative<Client::Downloaded>(got)) << std::get<CallError>(got).String();
-    EXPECT_EQ(fs::read_symlink(dir / "down/bin/sh"), fs::path("busybox"));
+    EXPECT_EQ(readLink(join(dir, "down/bin/sh")), std::string("busybox"));
 }
 
 TEST_F(ClientTest, CACHE004_TheServerRefusesAnUploadWhoseLinkBreaksTheTargetRule) {
     server->Start();
     auto ci = dial(server->Url(), server->Token(Role::ci));
-    fs::path src = dir / "src";
-    writeFile(src / "bin/busybox", "busybox");
+    std::string src = join(dir, "src");
+    writeFile(join(src, "bin/busybox"), "busybox");
     jolt::cache::FileEntry link;
     link.path = "bin/sh";
     link.link_target = "/bin/busybox";
@@ -348,12 +374,12 @@ TEST_F(ClientTest, CACHE005_S02_EmptyDirectoriesSurviveTheSharedCache) {
     // directories tmp and usr/lib, a link to one of them, and an empty file
     // (whose object is the empty tree object's too).
     auto lc = local("ci");
-    fs::path src = dir / "src";
-    writeFile(src / "bin/busybox", "busybox");
-    writeFile(src / "etc/empty", "");
-    fs::create_directories(src / "tmp");
-    fs::create_directories(src / "usr/lib");
-    fs::create_symlink("usr/lib", src / "lib");
+    std::string src = join(dir, "src");
+    writeFile(join(src, "bin/busybox"), "busybox");
+    writeFile(join(src, "etc/empty"), "");
+    mkdirs(join(src, "tmp"));
+    mkdirs(join(src, "usr/lib"));
+    createLink("usr/lib", join(src, "lib"));
     ASSERT_FALSE(lc->Store(jolt::ident::Hex(fp(10)), src, {"bin/busybox", "etc/empty", "lib", "tmp", "usr/lib"}, ""));
     Printed printed;
     auto ci = SharedCache::Open(options(*lc, server->Token(Role::ci), printed));
@@ -385,27 +411,27 @@ TEST_F(ClientTest, CACHE005_S02_EmptyDirectoriesSurviveTheSharedCache) {
     EXPECT_EQ(p2.all(), "");
     auto a = std::get<jolt::cache::Artifact>(other->Read(jolt::ident::Hex(fp(10))));
     ASSERT_EQ(a.files.size(), 5u);
-    ASSERT_FALSE(other->Extract(jolt::ident::Hex(fp(10)), dir / "placed"));
+    ASSERT_FALSE(other->Extract(jolt::ident::Hex(fp(10)), join(dir, "placed")));
     for (const char* d : {"tmp", "usr/lib"}) {
-        EXPECT_TRUE(fs::is_directory(dir / "placed" / d)) << d;
-        EXPECT_TRUE(fs::is_empty(dir / "placed" / d)) << d;
+        EXPECT_TRUE(isDir(join(dir, "placed", d))) << d;
+        EXPECT_TRUE(isEmptyDir(join(dir, "placed", d))) << d;
     }
-    EXPECT_EQ(fs::read_symlink(dir / "placed/lib"), fs::path("usr/lib"));
-    EXPECT_TRUE(fs::is_regular_file(dir / "placed/etc/empty"));
-    EXPECT_EQ(readFile(dir / "placed/etc/empty"), "");
+    EXPECT_EQ(readLink(join(dir, "placed/lib")), std::string("usr/lib"));
+    EXPECT_TRUE(isRegular(join(dir, "placed/etc/empty")));
+    EXPECT_EQ(readFile(join(dir, "placed/etc/empty")), "");
     // The client's download creates them too.
-    auto got = c->DownloadArtifact(fp(10), dir / "down");
+    auto got = c->DownloadArtifact(fp(10), join(dir, "down"));
     ASSERT_TRUE(std::holds_alternative<Client::Downloaded>(got)) << std::get<CallError>(got).String();
-    EXPECT_TRUE(fs::is_directory(dir / "down/tmp"));
-    EXPECT_TRUE(fs::is_empty(dir / "down/usr/lib"));
-    EXPECT_TRUE(fs::is_regular_file(dir / "down/etc/empty"));
+    EXPECT_TRUE(isDir(join(dir, "down/tmp")));
+    EXPECT_TRUE(isEmptyDir(join(dir, "down/usr/lib")));
+    EXPECT_TRUE(isRegular(join(dir, "down/etc/empty")));
 }
 
 TEST_F(ClientTest, CACHE005_S06_TheServerRefusesAnUploadWithAnEntryBelowAnEmptyDirectory) {
     server->Start();
     auto ci = dial(server->Url(), server->Token(Role::ci));
-    fs::path src = dir / "src";
-    writeFile(src / "tmp/x", "x");
+    std::string src = join(dir, "src");
+    writeFile(join(src, "tmp/x"), "x");
     jolt::cache::FileEntry tmp;
     tmp.path = "tmp";
     tmp.directory = true;
@@ -572,14 +598,14 @@ TEST_F(ClientTest, CACHE002_S09_AHitIsHeldWhileTheBuildNeedsItAndReleasedOnceDow
     server->Config().size_limit = 1;  // everything unheld is evicted
     server->Start();
     auto ci = dial(server->Url(), server->Token(Role::ci));
-    writeFile(dir / "a" / "f", "held");
-    writeFile(dir / "b" / "f", "free");
-    ASSERT_FALSE(ci->UploadArtifact(jolt::cache::NewBuildId(), fp(20), dir / "a", {{"f", 4, HashBytes("held"), false}}, ""));
+    writeFile(join(dir, "a", "f"), "held");
+    writeFile(join(dir, "b", "f"), "free");
+    ASSERT_FALSE(ci->UploadArtifact(jolt::cache::NewBuildId(), fp(20), join(dir, "a"), {{"f", 4, HashBytes("held"), false}}, ""));
     // Another build's lookup holds fp(20): it survives eviction.
     auto other = jolt::cache::NewBuildId();
     auto hits = ci->Lookup(other, {{fp(20), std::nullopt}});
     ASSERT_EQ(std::get<std::vector<bool>>(hits), std::vector<bool>{true});
-    ASSERT_FALSE(ci->UploadArtifact(jolt::cache::NewBuildId(), fp(21), dir / "b", {{"f", 4, HashBytes("free"), false}}, ""));
+    ASSERT_FALSE(ci->UploadArtifact(jolt::cache::NewBuildId(), fp(21), join(dir, "b"), {{"f", 4, HashBytes("free"), false}}, ""));
     auto lc = local("local");
     Printed printed;
     auto shared = SharedCache::Open(options(*lc, server->Token(Role::developer), printed));

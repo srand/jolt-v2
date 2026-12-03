@@ -14,6 +14,8 @@
 
 #include <gopp/crypto/tls.hpp>
 #include <gopp/grpc.hpp>
+#include <gopp/os.hpp>
+#include <gopp/path/filepath.hpp>
 #include <gopp/runtime.hpp>
 #include <gopp/sync.hpp>
 #include <gopp/time.hpp>
@@ -21,15 +23,9 @@
 #include <gtest/gtest.h>
 
 #include <cstring>
-#include <filesystem>
-#include <fstream>
 #include <sstream>
 
-#include <sys/stat.h>
-#include <unistd.h>
-
 using namespace gopp;
-namespace sfs = std::filesystem;
 namespace pb = jolt::cache::v1;
 namespace certs = jolt::testing::certs;
 using jolt::cache::CacheServer;
@@ -48,22 +44,51 @@ slice<byte> bytes(std::string_view s) {
 slice<byte> bytes(const Digest& d) { return bytes(std::string_view(reinterpret_cast<const char*>(d.data()), d.size())); }
 std::string str(const slice<byte>& b) { return std::string(reinterpret_cast<const char*>(b.data()), b.size()); }
 
-void writeFile(const sfs::path& p, std::string_view content) {
-    sfs::create_directories(p.parent_path());
-    sfs::path tmp = p;
-    tmp += ".tmp";
-    {
-        std::ofstream f(tmp, std::ios::binary);
-        f << content;
-    }
-    sfs::rename(tmp, p);
+// Paths are strings (ADR-0021): b below a, as filepath::Join joins them.
+template <typename... S>
+std::string join(const S&... parts) {
+    return gopp::filepath::Join(std::string_view(parts)...).str();
 }
 
-std::string readFile(const sfs::path& p) {
-    std::ifstream f(p, std::ios::binary);
-    std::stringstream ss;
-    ss << f.rdbuf();
-    return ss.str();
+[[maybe_unused]] std::string readFile(const std::string& p) {
+    auto [data, err] = gopp::os::ReadFile(p);
+    return err ? std::string() : std::string(gopp::asStringView(data));
+}
+
+// Written aside and renamed over p: a new file, as a deployment replaces one.
+[[maybe_unused]] void writeFile(const std::string& p, std::string_view content) {
+    (void)gopp::os::MkdirAll(gopp::filepath::Dir(p), 0777);
+    const std::string tmp = p + ".tmp";
+    (void)gopp::os::WriteFile(tmp, content, 0666);
+    (void)gopp::os::Rename(tmp, p);
+}
+
+[[maybe_unused]] void mkdirs(const std::string& p) { (void)gopp::os::MkdirAll(p, 0777); }
+[[maybe_unused]] void removeAll(const std::string& p) { (void)gopp::os::RemoveAll(p); }
+[[maybe_unused]] void createLink(const std::string& target, const std::string& link) { ASSERT_FALSE(gopp::os::Symlink(target, link)) << link; }
+[[maybe_unused]] bool exists(const std::string& p) { return !gopp::os::Stat(p).second; }
+[[maybe_unused]] bool isDir(const std::string& p) {
+    auto [fi, err] = gopp::os::Stat(p);
+    return !err && fi->IsDir();
+}
+[[maybe_unused]] bool isRegular(const std::string& p) {
+    auto [fi, err] = gopp::os::Stat(p);
+    return !err && fi->Mode().IsRegular();
+}
+[[maybe_unused]] bool isSymlink(const std::string& p) {
+    auto [fi, err] = gopp::os::Lstat(p);
+    return !err && (fi->Mode() & gopp::os::ModeSymlink);
+}
+[[maybe_unused]] std::string readLink(const std::string& p) { return gopp::os::Readlink(p).first.str(); }
+// A directory with no entries.
+[[maybe_unused]] bool isEmptyDir(const std::string& p) {
+    auto [entries, err] = gopp::os::ReadDir(p);
+    return !err && entries.empty();
+}
+// The permission bits of the file, following links.
+[[maybe_unused]] gopp::uint32 permOf(const std::string& p) {
+    auto [fi, err] = gopp::os::Stat(p);
+    return err ? 0 : static_cast<gopp::uint32>(fi->Mode().Perm());
 }
 
 // Lines written by fibers, collected safely.
@@ -205,33 +230,36 @@ codes::Code publish(Client& c, const Digest& f, const std::map<std::string, std:
 
 class ServerTest : public ::testing::Test {
 protected:
-    sfs::path dir;
+    std::string dir;
     Lines log;
     std::unique_ptr<CacheServer> server;
     chan<gopp::error> served;
 
     void SetUp() override {
-        dir = sfs::temp_directory_path() /
-              ("jolt-server-" + std::to_string(::getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
-        sfs::remove_all(dir);
-        sfs::create_directories(dir);
-        writeFile(dir / "tls" / "cache.pem", certs::Leaf1);
-        writeFile(dir / "tls" / "cache.key", certs::LeafKey1);
+        dir = join(os::TempDir(), "jolt-server-" + std::to_string(os::Getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
+        removeAll(dir);
+        mkdirs(dir);
+        writeFile(join(dir, "tls", "cache.pem"), certs::Leaf1);
+        writeFile(join(dir, "tls", "cache.key"), certs::LeafKey1);
     }
     void TearDown() override {
         stop();
-        std::error_code ec;
-        for (const auto& e : sfs::recursive_directory_iterator(dir, ec)) sfs::permissions(e.path(), sfs::perms::owner_all, sfs::perm_options::add, ec);
-        sfs::permissions(dir, sfs::perms::owner_all, ec);
-        sfs::remove_all(dir, ec);
+        // Everything made writable by its owner again, then removed.
+        (void)filepath::WalkDir(dir, [](std::string_view p, const ptr<fs::DirEntry>& d, gopp::error err) -> gopp::error {
+            if (err || !d) return nullptr;
+            if (auto [fi, ierr] = d->Info(); !ierr && !(fi->Mode() & os::ModeSymlink)) (void)os::Chmod(p, fi->Mode().Perm() | 0700);
+            return nullptr;
+        });
+        (void)os::Chmod(dir, permOf(dir) | 0700);
+        removeAll(dir);
     }
 
     ServerConfig config() {
         ServerConfig c;
         c.listen = "127.0.0.1:0";
-        c.storage = dir / "storage";
-        c.certificate = dir / "tls" / "cache.pem";
-        c.key = dir / "tls" / "cache.key";
+        c.storage = join(dir, "storage");
+        c.certificate = join(dir, "tls", "cache.pem");
+        c.key = join(dir, "tls", "cache.key");
         return c;
     }
 
@@ -262,9 +290,9 @@ protected:
     std::string token(jolt::sec::Role role) { return token(role, config()); }
 
     std::string writeConfig(std::string_view body) {
-        sfs::path p = dir / "cache.conf";
+        std::string p = join(dir, "cache.conf");
         writeFile(p, body);
-        return p.string();
+        return p;
     }
 };
 
@@ -275,7 +303,7 @@ protected:
 TEST_F(ServerTest, CACHE003_S01_ServerStartsAndSaysWhenReady) {
     std::string t = token(jolt::sec::Role::developer);
     start();
-    EXPECT_TRUE(log.has({"ready on 127.0.0.1:0", "with storage " + (dir / "storage").string()})) << log.all();
+    EXPECT_TRUE(log.has({"ready on 127.0.0.1:0", "with storage " + join(dir, "storage")})) << log.all();
     auto c = dial(server->Addr(), t);
     bool hit = true;
     EXPECT_EQ(lookup(*c, fp(1), &hit), codes::OK);
@@ -297,7 +325,7 @@ TEST_F(ServerTest, CACHE003_S01_ServerStartsAndSaysWhenReady) {
 TEST_F(ServerTest, CACHE003_S02_CommandLineOptionsOverrideTheFile) {
     std::string conf = writeConfig(std::format("cache {{\n  listen = \":9090\"\n  storage = \"{}\"\n  certificate = \"tls/cache.pem\"\n"
                                                "  key = \"tls/cache.key\"\n}}\n",
-                                               (dir / "storage").string()));
+                                               join(dir, "storage")));
     Lines err;
     LinesWriter w(err);
     jolt::cli::CacheServeOptions o;
@@ -334,9 +362,9 @@ TEST_F(ServerTest, CACHE003_S03_UnknownSettingStopsTheServerBeforeItListens) {
     // A missing file, an invalid value and a syntax error, too.
     Lines err2;
     LinesWriter w2(err2);
-    o.config = dir / "missing.conf";
+    o.config = join(dir, "missing.conf");
     EXPECT_NE(jolt::cli::CacheServe(o, w2), 0);
-    EXPECT_TRUE(err2.has({(dir / "missing.conf").string()})) << err2.all();
+    EXPECT_TRUE(err2.has({join(dir, "missing.conf")})) << err2.all();
     Lines err3;
     LinesWriter w3(err3);
     o.config = writeConfig("cache {\n  size_limit = \"big\"\n  certificate = \"a\"\n  key = \"b\"\n}\n");
@@ -345,11 +373,11 @@ TEST_F(ServerTest, CACHE003_S03_UnknownSettingStopsTheServerBeforeItListens) {
 }
 
 TEST_F(ServerTest, CACHE003_S04_StorageDirectoryTheServerCantWriteStopsIt) {
-    if (::geteuid() == 0) GTEST_SKIP() << "root can write anywhere";
-    sfs::create_directories(dir / "locked");
-    sfs::permissions(dir / "locked", sfs::perms::owner_read | sfs::perms::owner_exec);
+    if (gopp::os::Geteuid() == 0) GTEST_SKIP() << "root can write anywhere";
+    mkdirs(join(dir, "locked"));
+    ASSERT_FALSE(os::Chmod(join(dir, "locked"), 0500));
     ServerConfig c = config();
-    c.storage = dir / "locked" / "cache";
+    c.storage = join(dir, "locked", "cache");
     auto r = CacheServer::Start(c, [this](const std::string& l) { log.add(l); });
     ASSERT_TRUE(std::holds_alternative<std::string>(r));
     EXPECT_NE(std::get<std::string>(r).find(c.storage), std::string::npos) << std::get<std::string>(r);
@@ -360,13 +388,13 @@ TEST_F(ServerTest, CACHE003_S05_PartialUploadLeftByACrashIsRemovedAtStartup) {
     start();
     stop();
     // What a killed server leaves of an upload: a file in tmp/.
-    writeFile(dir / "storage" / "tmp" / "upload-123", std::string(1000, 'x'));
+    writeFile(join(dir, "storage", "tmp", "upload-123"), std::string(1000, 'x'));
     start();
     auto c = dial(server->Addr(), t);
     bool hit = true;
     EXPECT_EQ(lookup(*c, fp(7), &hit), codes::OK);
     EXPECT_FALSE(hit);
-    EXPECT_FALSE(sfs::exists(dir / "storage" / "tmp" / "upload-123"));
+    EXPECT_FALSE(exists(join(dir, "storage", "tmp", "upload-123")));
 }
 
 TEST_F(ServerTest, CACHE003_S06_StoppingLetsCallsInProgressFinish) {
@@ -485,7 +513,7 @@ TEST_F(ServerTest, CACHE003_S06_SecondRequestToStopExitsAtOnce) {
     auto [res, err2] = c2->objects->FindMissing(bg(), fm);
     ASSERT_FALSE(err2) << err2;
     EXPECT_EQ(res->Missing.size(), 1u);
-    EXPECT_TRUE(sfs::is_empty(dir / "storage" / "tmp"));
+    EXPECT_TRUE(isEmptyDir(join(dir, "storage", "tmp")));
 }
 
 TEST_F(ServerTest, CACHE003_S07_RestartKeepsPublishedArtifacts) {
@@ -525,9 +553,8 @@ TEST_F(ServerTest, CACHE003_S09_RevokedTokenIsRefusedWithoutRestartAndTheLogName
 TEST_F(ServerTest, CACHE003_Security_NoClearTextListenerAndNothingSecretInTheLog) {
     std::string t = token(jolt::sec::Role::ci);
     start();
-    struct stat st{};
-    ASSERT_EQ(::stat((dir / "storage").c_str(), &st), 0);
-    EXPECT_EQ(st.st_mode & 0777, 0700u);
+    ASSERT_TRUE(exists(join(dir, "storage")));
+    EXPECT_EQ(permOf(join(dir, "storage")), 0700u);
 
     // Clear-text HTTP/2 (h2c) isn't served.
     {
@@ -562,8 +589,8 @@ TEST_F(ServerTest, SEC001_CertificateIsReloadedWhenItsFilesChange) {
         auto c = dial(server->Addr(), t, certs::Ca2);
         EXPECT_NE(lookup(*c, fp(1)), codes::OK);  // the certificate does not verify
     }
-    writeFile(dir / "tls" / "cache.key", certs::LeafKey2);
-    writeFile(dir / "tls" / "cache.pem", certs::Leaf2);
+    writeFile(join(dir, "tls", "cache.key"), certs::LeafKey2);
+    writeFile(join(dir, "tls", "cache.pem"), certs::Leaf2);
     {
         auto c = dial(server->Addr(), t, certs::Ca2);
         EXPECT_EQ(lookup(*c, fp(1)), codes::OK);
@@ -575,14 +602,14 @@ TEST_F(ServerTest, SEC001_AFailedCertificateReloadKeepsTheLastGoodCertificateAnd
     std::string t = token(jolt::sec::Role::developer);
     start();
     // A certificate replaced before its key: the pair doesn't load.
-    writeFile(dir / "tls" / "cache.pem", certs::Leaf2);
+    writeFile(join(dir, "tls", "cache.pem"), certs::Leaf2);
     {
         auto c = dial(server->Addr(), t, certs::Ca1);
         EXPECT_EQ(lookup(*c, fp(1)), codes::OK);  // still the last good certificate
     }
     EXPECT_TRUE(log.has({"certificate reload failed, keeping the current certificate", "private key does not match"})) << log.all();
     // Once the key follows, new connections get the new certificate.
-    writeFile(dir / "tls" / "cache.key", certs::LeafKey2);
+    writeFile(join(dir, "tls", "cache.key"), certs::LeafKey2);
     {
         auto c = dial(server->Addr(), t, certs::Ca2);
         EXPECT_EQ(lookup(*c, fp(1)), codes::OK);
@@ -594,7 +621,7 @@ TEST_F(ServerTest, CACHE003_S08_HealthCheckNeedsNoToken) {
     start();
     std::string conf = writeConfig(std::format("cache {{\n  listen = \"{}\"\n  storage = \"{}\"\n  certificate = \"tls/cache.pem\"\n"
                                                "  key = \"tls/cache.key\"\n}}\n",
-                                               server->Addr(), (dir / "storage").string()));
+                                               server->Addr(), join(dir, "storage")));
     std::string before = log.all();
     Lines err;
     LinesWriter w(err);
@@ -603,12 +630,12 @@ TEST_F(ServerTest, CACHE003_S08_HealthCheckNeedsNoToken) {
     EXPECT_EQ(log.all(), before);  // no request from it
     // The leaf of the configuration's certificate file only: another leaf
     // fails it, though it is a valid certificate of the same names.
-    writeFile(dir / "tls" / "other.pem", certs::Leaf2);
+    writeFile(join(dir, "tls", "other.pem"), certs::Leaf2);
     std::string other = writeConfig(std::format("cache {{\n  listen = \"{}\"\n  certificate = \"tls/other.pem\"\n  key = \"tls/cache.key\"\n}}\n",
                                                 server->Addr()));
     Lines err2;
     LinesWriter w2(err2);
-    EXPECT_EQ(jolt::cli::CacheCheck(sfs::path(other), w2), 1);
+    EXPECT_EQ(jolt::cli::CacheCheck(std::string(other), w2), 1);
     EXPECT_TRUE(err2.has({"jolt cache check", server->Addr(), "isn't the one in"})) << err2.all();
 }
 
@@ -620,13 +647,13 @@ TEST_F(ServerTest, CACHE003_S08_HealthCheckFailsWhenNoServerAnswers) {
     std::string conf = writeConfig(std::format("cache {{\n  listen = \"{}\"\n  certificate = \"tls/cache.pem\"\n  key = \"tls/cache.key\"\n}}\n", addr));
     Lines err;
     LinesWriter w(err);
-    EXPECT_EQ(jolt::cli::CacheCheck(sfs::path(conf), w), 1);
+    EXPECT_EQ(jolt::cli::CacheCheck(std::string(conf), w), 1);
     EXPECT_TRUE(err.has({addr, "refused"})) << err.all();
     // A configuration without a certificate names the file.
     std::string none = writeConfig(std::format("cache {{\n  listen = \"{}\"\n}}\n", addr));
     Lines err2;
     LinesWriter w2(err2);
-    EXPECT_EQ(jolt::cli::CacheCheck(sfs::path(none), w2), 1);
+    EXPECT_EQ(jolt::cli::CacheCheck(std::string(none), w2), 1);
     EXPECT_TRUE(err2.has({none, "certificate is missing"})) << err2.all();
 }
 
@@ -791,9 +818,9 @@ TEST_F(ServerTest, CACHE002_S13_FileCorruptedInTheStorageIsNeverServed) {
     auto c = dial(server->Addr(), t);
     ASSERT_EQ(publish(*c, fp(11), {{"f", "precious"}}), codes::OK);
     std::string hex = jolt::ident::Hex(HashBytes("precious"));
-    sfs::path obj = dir / "storage" / "objects" / hex.substr(0, 2) / hex;
-    ASSERT_TRUE(sfs::exists(obj));
-    sfs::permissions(obj, sfs::perms::owner_read | sfs::perms::owner_write);
+    std::string obj = join(dir, "storage", "objects", hex.substr(0, 2), hex);
+    ASSERT_TRUE(exists(obj));
+    ASSERT_FALSE(os::Chmod(obj, 0600));
     writeFile(obj, "tampered");
     pb::ReadObjectRequest rr;
     rr.Digest = bytes(HashBytes("precious"));
@@ -812,23 +839,23 @@ TEST_F(ServerTest, CACHE002_S13_FileCorruptedInTheStorageIsNeverServed) {
 TEST_F(ServerTest, SEC001_S12_JoltTokenConfigChoosesWhichServersTokenStoreItManages) {
     std::string conf = writeConfig(std::format("cache {{\n  listen = \"127.0.0.1:0\"\n  storage = \"{}\"\n  certificate = \"tls/cache.pem\"\n"
                                                "  key = \"tls/cache.key\"\n  token_store = \"cache-tokens\"\n}}\n",
-                                               (dir / "storage").string()));
+                                               join(dir, "storage")));
     Lines out, err;
     LinesWriter wo(out), we(err);
     EXPECT_EQ(jolt::cli::Main({"token", "create", "--role", "ci", "--config", conf}, dir, wo, we), 0) << err.all();
     ASSERT_EQ(out.lines.size(), 1u);
     std::string t = out.lines[0];
     EXPECT_TRUE(jolt::sec::IsToken(t));
-    EXPECT_TRUE(sfs::exists(dir / "cache-tokens"));
+    EXPECT_TRUE(exists(join(dir, "cache-tokens")));
     EXPECT_TRUE(err.has({"t-1", "ci"})) << err.all();
 
     ServerConfig sc = config();
-    sc.token_store = dir / "cache-tokens";
+    sc.token_store = join(dir, "cache-tokens");
     start(sc);
     auto c = dial(server->Addr(), t);
     EXPECT_EQ(lookup(*c, fp(1)), codes::OK);
     // Another server's store doesn't hold it.
-    jolt::sec::Verifier other(dir / "scheduler-tokens");
+    jolt::sec::Verifier other(join(dir, "scheduler-tokens"));
     EXPECT_TRUE(std::holds_alternative<jolt::sec::Refused>(other.Verify(t)));
 
     // jolt token list shows the id and role, never the token.
@@ -861,6 +888,6 @@ TEST_F(ServerTest, SEC001_S12_JoltTokenConfigChoosesWhichServersTokenStoreItMana
     // A configuration file that is missing makes jolt token fail, naming it.
     Lines out5, err5;
     LinesWriter wo5(out5), we5(err5);
-    EXPECT_NE(jolt::cli::Main({"token", "list", "--config", (dir / "nope.conf").string()}, dir, wo5, we5), 0);
-    EXPECT_TRUE(err5.has({(dir / "nope.conf").string()})) << err5.all();
+    EXPECT_NE(jolt::cli::Main({"token", "list", "--config", join(dir, "nope.conf")}, dir, wo5, we5), 0);
+    EXPECT_TRUE(err5.has({join(dir, "nope.conf")})) << err5.all();
 }

@@ -9,14 +9,14 @@
 #include "sec/token.hpp"
 
 #include <gopp/net.hpp>
+#include <gopp/os.hpp>
+#include <gopp/path/filepath.hpp>
 #include <gopp/runtime.hpp>
 #include <gopp/sync.hpp>
 #include <gopp/time.hpp>
 
 #include <gtest/gtest.h>
 
-#include <filesystem>
-#include <fstream>
 #include <string>
 #include <vector>
 
@@ -25,14 +25,15 @@ namespace jolt::testing {
 class TestCacheServer {
 public:
     // A server whose storage, certificate and token store are under dir.
-    explicit TestCacheServer(std::filesystem::path dir) : dir_(std::move(dir)) {
-        std::filesystem::create_directories(dir_ / "tls");
-        std::ofstream(dir_ / "tls" / "cache.pem") << certs::Leaf1;
-        std::ofstream(dir_ / "tls" / "cache.key") << certs::LeafKey1;
+    explicit TestCacheServer(std::string dir) : dir_(std::move(dir)) {
+        const std::string tls = gopp::filepath::Join(dir_, "tls").str();
+        (void)gopp::os::MkdirAll(tls, 0777);
+        (void)gopp::os::WriteFile(gopp::filepath::Join(tls, "cache.pem").str(), certs::Leaf1, 0666);
+        (void)gopp::os::WriteFile(gopp::filepath::Join(tls, "cache.key").str(), certs::LeafKey1, 0666);
         config_.listen = "127.0.0.1:0";
-        config_.storage = dir_ / "storage";
-        config_.certificate = dir_ / "tls" / "cache.pem";
-        config_.key = dir_ / "tls" / "cache.key";
+        config_.storage = gopp::filepath::Join(dir_, "storage").str();
+        config_.certificate = gopp::filepath::Join(tls, "cache.pem").str();
+        config_.key = gopp::filepath::Join(tls, "cache.key").str();
     }
     ~TestCacheServer() { Stop(); }
 
@@ -91,7 +92,7 @@ public:
     }
 
 private:
-    std::filesystem::path dir_;
+    std::string dir_;
     cache::ServerConfig config_;
     std::unique_ptr<cache::CacheServer> server_;
     gopp::chan<gopp::error> served_;

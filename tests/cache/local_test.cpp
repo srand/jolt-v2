@@ -3,36 +3,91 @@
 
 #include "cache/links.hpp"
 
+#include <gopp/os.hpp>
+#include <gopp/path/filepath.hpp>
 #include <gopp/runtime.hpp>
 #include <gopp/sync.hpp>
+#include <gopp/time.hpp>
 
 #include <gtest/gtest.h>
 
-#include <cstdlib>
 #include <format>
-#include <filesystem>
-#include <fstream>
-#include <sstream>
-#include <thread>
 
 using namespace jolt::cache;
-namespace fs = std::filesystem;
 
 namespace {
 
+// Paths are strings (ADR-0021): b below a, as filepath::Join joins them.
+template <typename... S>
+std::string join(const S&... parts) {
+    return gopp::filepath::Join(std::string_view(parts)...).str();
+}
+
+[[maybe_unused]] std::string readFile(const std::string& p) {
+    auto [data, err] = gopp::os::ReadFile(p);
+    return err ? std::string() : std::string(gopp::asStringView(data));
+}
+
+[[maybe_unused]] void writeFile(const std::string& p, std::string_view content) {
+    (void)gopp::os::MkdirAll(gopp::filepath::Dir(p), 0777);
+    (void)gopp::os::WriteFile(p, content, 0666);
+}
+
+[[maybe_unused]] void mkdirs(const std::string& p) { (void)gopp::os::MkdirAll(p, 0777); }
+[[maybe_unused]] void removeAll(const std::string& p) { (void)gopp::os::RemoveAll(p); }
+[[maybe_unused]] void createLink(const std::string& target, const std::string& link) { ASSERT_FALSE(gopp::os::Symlink(target, link)) << link; }
+[[maybe_unused]] bool exists(const std::string& p) { return !gopp::os::Stat(p).second; }
+[[maybe_unused]] bool isDir(const std::string& p) {
+    auto [fi, err] = gopp::os::Stat(p);
+    return !err && fi->IsDir();
+}
+[[maybe_unused]] bool isRegular(const std::string& p) {
+    auto [fi, err] = gopp::os::Stat(p);
+    return !err && fi->Mode().IsRegular();
+}
+[[maybe_unused]] bool isSymlink(const std::string& p) {
+    auto [fi, err] = gopp::os::Lstat(p);
+    return !err && (fi->Mode() & gopp::os::ModeSymlink);
+}
+[[maybe_unused]] std::string readLink(const std::string& p) { return gopp::os::Readlink(p).first.str(); }
+// A directory with no entries.
+[[maybe_unused]] bool isEmptyDir(const std::string& p) {
+    auto [entries, err] = gopp::os::ReadDir(p);
+    return !err && entries.empty();
+}
+// The permission bits of the file, following links.
+[[maybe_unused]] gopp::uint32 permOf(const std::string& p) {
+    auto [fi, err] = gopp::os::Stat(p);
+    return err ? 0 : static_cast<gopp::uint32>(fi->Mode().Perm());
+}
+// Whether both name the same file (std::filesystem::equivalent).
+[[maybe_unused]] bool sameFile(const std::string& a, const std::string& b) {
+    auto [fa, ea] = gopp::os::Stat(a);
+    auto [fb, eb] = gopp::os::Stat(b);
+    return !ea && !eb && gopp::os::SameFile(fa, fb);
+}
+[[maybe_unused]] void removeFile(const std::string& p) { (void)gopp::os::Remove(p); }
+[[maybe_unused]] std::uint64_t fileSize(const std::string& p) {
+    auto [fi, err] = gopp::os::Stat(p);
+    return err ? static_cast<std::uint64_t>(-1) : static_cast<std::uint64_t>(fi->Size());
+}
+
+// Sleeps the fiber for ms milliseconds.
+void sleepMs(int ms) { gopp::time::Sleep(ms * gopp::time::Millisecond); }
+
 class LocalCacheTest : public ::testing::Test {
 protected:
-    fs::path dir, cacheDir, out;
+    std::string dir, cacheDir, out;
 
     void SetUp() override {
-        dir = fs::temp_directory_path() / ("jolt-cache-" + std::to_string(::getpid()) + "-" +
-                                           ::testing::UnitTest::GetInstance()->current_test_info()->name());
-        fs::remove_all(dir);
-        cacheDir = dir / "cache";
-        out = dir / "out";
-        fs::create_directories(out);
+        dir = join(gopp::os::TempDir(), "jolt-cache-" + std::to_string(gopp::os::Getpid()) + "-" +
+                                             ::testing::UnitTest::GetInstance()->current_test_info()->name());
+        removeAll(dir);
+        cacheDir = join(dir, "cache");
+        out = join(dir, "out");
+        mkdirs(out);
     }
-    void TearDown() override { fs::remove_all(dir); }
+    void TearDown() override { removeAll(dir); }
 
     std::unique_ptr<LocalCache> open(std::optional<std::uint64_t> limit = std::nullopt) {
         auto r = LocalCache::Open(cacheDir, limit);
@@ -43,31 +98,23 @@ protected:
         return std::move(std::get<std::unique_ptr<LocalCache>>(r));
     }
     void write(const std::string& rel, const std::string& text) {
-        fs::create_directories((out / rel).parent_path());
-        std::ofstream(out / rel, std::ios::binary) << text;
+        writeFile(join(out, rel), text);
     }
     static std::string fp(char c) { return std::string(64, c); }
-    static std::string read(const fs::path& p) {
-        std::ifstream f(p, std::ios::binary);
-        std::stringstream ss;
-        ss << f.rdbuf();
-        return ss.str();
-    }
+    static std::string read(const std::string& p) { return readFile(p); }
 };
 
 }  // namespace
 
 TEST_F(LocalCacheTest, S01_DefaultLocationIsPerUserAndPrivate) {
-    const char* old = std::getenv("XDG_CACHE_HOME");
-    std::string saved = old ? old : "";
-    ::setenv("XDG_CACHE_HOME", (dir / "xdg").c_str(), 1);
-    EXPECT_EQ(DefaultDirectory(), dir / "xdg" / "jolt");
-    if (old) ::setenv("XDG_CACHE_HOME", saved.c_str(), 1);
-    else ::unsetenv("XDG_CACHE_HOME");
+    auto [saved, old] = gopp::os::LookupEnv("XDG_CACHE_HOME");
+    (void)gopp::os::Setenv("XDG_CACHE_HOME", join(dir, "xdg"));
+    EXPECT_EQ(DefaultDirectory(), join(dir, "xdg", "jolt"));
+    if (old) (void)gopp::os::Setenv("XDG_CACHE_HOME", saved);
+    else (void)gopp::os::Unsetenv("XDG_CACHE_HOME");
 
     auto c = open();
-    auto perms = fs::status(cacheDir).permissions();
-    EXPECT_EQ(perms & fs::perms::all, fs::perms::owner_all);
+    EXPECT_EQ(permOf(cacheDir), 0700u);
 }
 
 TEST_F(LocalCacheTest, StoreThenExtract) {
@@ -79,8 +126,8 @@ TEST_F(LocalCacheTest, StoreThenExtract) {
     auto a = std::get<Artifact>(c->Read(fp('a')));
     EXPECT_EQ(a.files.size(), 2u);
     EXPECT_EQ(a.output, "warning: x\n");
-    ASSERT_FALSE(c->Extract(fp('a'), dir / "staged"));
-    EXPECT_EQ(read(dir / "staged/include/x.h"), "header");
+    ASSERT_FALSE(c->Extract(fp('a'), join(dir, "staged")));
+    EXPECT_EQ(read(join(dir, "staged/include/x.h")), "header");
 }
 
 TEST_F(LocalCacheTest, S02_ArtifactsAreSharedAcrossBuildsOfTheUser) {
@@ -93,27 +140,34 @@ TEST_F(LocalCacheTest, S02_ArtifactsAreSharedAcrossBuildsOfTheUser) {
 TEST_F(LocalCacheTest, S03_CrashWhileStoringLeavesNoPartialArtifact) {
     auto c = open();
     // A partial store by a process that no longer runs.
-    fs::create_directories(cacheDir / "tmp" / "999999999-dead" / "files");
+    mkdirs(join(cacheDir, "tmp", "999999999-dead", "files"));
     EXPECT_FALSE(c->Has(fp('c')));
     open();
-    EXPECT_FALSE(fs::exists(cacheDir / "tmp" / "999999999-dead"));
+    EXPECT_FALSE(exists(join(cacheDir, "tmp", "999999999-dead")));
 }
 
 TEST_F(LocalCacheTest, S04_TwoStoresOfTheSameArtifactKeepOneCopy) {
     auto c = open();
     write("lib.a", "archive");
     std::optional<std::string> e1, e2;
-    std::thread t1([&] { e1 = c->Store(fp('d'), out, {"lib.a"}, ""); });
-    std::thread t2([&] { e2 = c->Store(fp('d'), out, {"lib.a"}, ""); });
-    t1.join();
-    t2.join();
+    gopp::sync::WaitGroup wg;
+    wg.Add(2);
+    gopp::go([&] {
+        e1 = c->Store(fp('d'), out, {"lib.a"}, "");
+        wg.Done();
+    });
+    gopp::go([&] {
+        e2 = c->Store(fp('d'), out, {"lib.a"}, "");
+        wg.Done();
+    });
+    wg.Wait();
     EXPECT_FALSE(e1);
     EXPECT_FALSE(e2);
     EXPECT_TRUE(c->Has(fp('d')));
     std::size_t copies = 0;
-    for (auto& e : fs::directory_iterator(cacheDir / "artifacts" / "dd")) copies += e.path().filename() == fp('d');
+    for (const auto& e : gopp::os::ReadDir(join(cacheDir, "artifacts", "dd")).first) copies += e->Name() == fp('d');
     EXPECT_EQ(copies, 1u);
-    EXPECT_TRUE(fs::is_empty(cacheDir / "tmp"));
+    EXPECT_TRUE(isEmptyDir(join(cacheDir, "tmp")));
 }
 
 TEST_F(LocalCacheTest, StoredArtifactIsNeverReplaced) {
@@ -122,8 +176,8 @@ TEST_F(LocalCacheTest, StoredArtifactIsNeverReplaced) {
     ASSERT_FALSE(c->Store(fp('e'), out, {"lib.a"}, ""));
     write("lib.a", "second");
     ASSERT_FALSE(c->Store(fp('e'), out, {"lib.a"}, ""));
-    ASSERT_FALSE(c->Extract(fp('e'), dir / "x"));
-    EXPECT_EQ(read(dir / "x/lib.a"), "first");
+    ASSERT_FALSE(c->Extract(fp('e'), join(dir, "x")));
+    EXPECT_EQ(read(join(dir, "x/lib.a")), "first");
 }
 
 TEST_F(LocalCacheTest, S05_DefaultLimitIs10PercentAtMost100GiB) {
@@ -135,11 +189,11 @@ TEST_F(LocalCacheTest, S06_LeastRecentlyUsedArtifactsAreEvictedFirst) {
     auto c = open(10000);
     write("big", std::string(4000, 'x'));
     ASSERT_FALSE(c->Store(fp('1'), out, {"big"}, ""));
-    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    sleepMs(20);
     ASSERT_FALSE(c->Store(fp('2'), out, {"big"}, ""));
-    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    sleepMs(20);
     EXPECT_TRUE(c->Has(fp('1')));  // a use: now 2 is the least recently used
-    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    sleepMs(20);
     ASSERT_FALSE(c->Store(fp('3'), out, {"big"}, ""));
     EXPECT_TRUE(c->Has(fp('1')));
     EXPECT_FALSE(c->Has(fp('2')));
@@ -152,7 +206,7 @@ TEST_F(LocalCacheTest, S07_HeldArtifactIsNeverEvicted) {
     write("big", std::string(4000, 'x'));
     ASSERT_FALSE(c->Store(fp('4'), out, {"big"}, ""));
     c->Hold(fp('4'), "build-1");
-    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    sleepMs(20);
     ASSERT_FALSE(c->Store(fp('5'), out, {"big"}, ""));
     ASSERT_FALSE(c->Store(fp('6'), out, {"big"}, ""));
     EXPECT_TRUE(c->Has(fp('4')));
@@ -163,8 +217,8 @@ TEST_F(LocalCacheTest, S08_CorruptArtifactIsRemoved) {
     auto c = open();
     write("lib.a", "archive");
     ASSERT_FALSE(c->Store(fp('7'), out, {"lib.a"}, ""));
-    std::ofstream(cacheDir / "artifacts" / "77" / fp('7') / "files" / "lib.a", std::ios::trunc) << "tampered";
-    auto err = c->Extract(fp('7'), dir / "staged");
+    writeFile(join(cacheDir, "artifacts", "77", fp('7'), "files", "lib.a"), "tampered");
+    auto err = c->Extract(fp('7'), join(dir, "staged"));
     ASSERT_TRUE(err);
     EXPECT_NE(err->find(fp('7')), std::string::npos) << *err;
     EXPECT_NE(err->find("corrupt"), std::string::npos) << *err;
@@ -185,29 +239,29 @@ TEST_F(LocalCacheTest, ExtractLinksWhereAskedTo) {
     write("bin/program", "program");
     write("lib.a", "archive");
     ASSERT_FALSE(c->Store(fp('1'), out, {"bin/program", "lib.a"}, ""));
-    const fs::path files = cacheDir / "artifacts" / "11" / fp('1') / "files";
+    const std::string files = join(cacheDir, "artifacts", "11", fp('1'), "files");
 
-    ASSERT_FALSE(c->Extract(fp('1'), dir / "linked", LocalCache::Place::link));
-    EXPECT_TRUE(fs::equivalent(dir / "linked/bin/program", files / "bin/program"));
-    EXPECT_TRUE(fs::equivalent(dir / "linked/lib.a", files / "lib.a"));
-    EXPECT_EQ(read(dir / "linked/bin/program"), "program");
+    ASSERT_FALSE(c->Extract(fp('1'), join(dir, "linked"), LocalCache::Place::link));
+    EXPECT_TRUE(sameFile(join(dir, "linked/bin/program"), join(files, "bin/program")));
+    EXPECT_TRUE(sameFile(join(dir, "linked/lib.a"), join(files, "lib.a")));
+    EXPECT_EQ(read(join(dir, "linked/bin/program")), "program");
 
-    ASSERT_FALSE(c->ExtractFile(fp('1'), "lib.a", dir / "one/lib.a", LocalCache::Place::link));
-    EXPECT_TRUE(fs::equivalent(dir / "one/lib.a", files / "lib.a"));
-    ASSERT_FALSE(c->ExtractFile(fp('1'), "bin/", dir / "tree", LocalCache::Place::link));
-    EXPECT_TRUE(fs::equivalent(dir / "tree/program", files / "bin/program"));
+    ASSERT_FALSE(c->ExtractFile(fp('1'), "lib.a", join(dir, "one/lib.a"), LocalCache::Place::link));
+    EXPECT_TRUE(sameFile(join(dir, "one/lib.a"), join(files, "lib.a")));
+    ASSERT_FALSE(c->ExtractFile(fp('1'), "bin/", join(dir, "tree"), LocalCache::Place::link));
+    EXPECT_TRUE(sameFile(join(dir, "tree/program"), join(files, "bin/program")));
     // Placed again where a file is: the file is replaced, not written through.
-    std::ofstream(dir / "again.a") << "old";
-    ASSERT_FALSE(c->ExtractFile(fp('1'), "lib.a", dir / "again.a", LocalCache::Place::link));
-    EXPECT_TRUE(fs::equivalent(dir / "again.a", files / "lib.a"));
+    writeFile(join(dir, "again.a"), "old");
+    ASSERT_FALSE(c->ExtractFile(fp('1'), "lib.a", join(dir, "again.a"), LocalCache::Place::link));
+    EXPECT_TRUE(sameFile(join(dir, "again.a"), join(files, "lib.a")));
 
-    ASSERT_FALSE(c->Extract(fp('1'), dir / "copied"));
-    EXPECT_FALSE(fs::equivalent(dir / "copied/lib.a", files / "lib.a"));
-    EXPECT_EQ(read(dir / "copied/lib.a"), "archive");
+    ASSERT_FALSE(c->Extract(fp('1'), join(dir, "copied")));
+    EXPECT_FALSE(sameFile(join(dir, "copied/lib.a"), join(files, "lib.a")));
+    EXPECT_EQ(read(join(dir, "copied/lib.a")), "archive");
     // Removing the links leaves the artifact as it was.
-    fs::remove_all(dir / "linked");
-    ASSERT_FALSE(c->Extract(fp('1'), dir / "after"));
-    EXPECT_EQ(read(dir / "after/bin/program"), "program");
+    removeAll(join(dir, "linked"));
+    ASSERT_FALSE(c->Extract(fp('1'), join(dir, "after")));
+    EXPECT_EQ(read(join(dir, "after/bin/program")), "program");
 }
 
 // A corrupt artifact is found and removed when it is linked too (CACHE-001).
@@ -215,12 +269,12 @@ TEST_F(LocalCacheTest, S08_CorruptArtifactIsRemovedWhenLinked) {
     auto c = open();
     write("lib.a", "archive");
     ASSERT_FALSE(c->Store(fp('9'), out, {"lib.a"}, ""));
-    std::ofstream(cacheDir / "artifacts" / "99" / fp('9') / "files" / "lib.a", std::ios::trunc) << "tampered";
-    auto err = c->Extract(fp('9'), dir / "staged", LocalCache::Place::link);
+    writeFile(join(cacheDir, "artifacts", "99", fp('9'), "files", "lib.a"), "tampered");
+    auto err = c->Extract(fp('9'), join(dir, "staged"), LocalCache::Place::link);
     ASSERT_TRUE(err);
     EXPECT_NE(err->find("corrupt"), std::string::npos) << *err;
     EXPECT_FALSE(c->Has(fp('9')));
-    EXPECT_FALSE(fs::exists(dir / "staged/lib.a"));
+    EXPECT_FALSE(exists(join(dir, "staged/lib.a")));
 }
 
 // ---- each file checked once, by its record (CACHE-001 rules 11-12)
@@ -238,8 +292,8 @@ TEST_F(LocalCacheTest, S11_StagingAnUnchangedArtifactAgainReadsNoneOfItsFiles) {
     EXPECT_EQ(c->BytesHashed(), 0u);
     ASSERT_FALSE(c->Check(fp('a')));
     ASSERT_FALSE(c->Check(fp('a')));
-    ASSERT_FALSE(c->ExtractFile(fp('a'), "d7/f7", dir / "one"));
-    EXPECT_EQ(read(dir / "one"), "content 7\n");
+    ASSERT_FALSE(c->ExtractFile(fp('a'), "d7/f7", join(dir, "one")));
+    EXPECT_EQ(read(join(dir, "one")), "content 7\n");
     EXPECT_EQ(c->BytesHashed(), 0u);
     auto again = open();
     ASSERT_FALSE(again->Check(fp('a')));
@@ -254,11 +308,12 @@ TEST_F(LocalCacheTest, S12_AStagedFileChangedInPlaceIsFoundTheNextTimeItIsStaged
     ASSERT_FALSE(c->Store(fp('b'), out, {"lib.a", "other.a"}, ""));
     ASSERT_FALSE(c->Check(fp('b')));
     // Past a coarse file system clock's tick, as a later write would be.
-    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    sleepMs(20);
     {
-        std::fstream f(cacheDir / "artifacts" / "bb" / fp('b') / "files" / "lib.a", std::ios::in | std::ios::out | std::ios::binary);
-        f.seekp(0);
-        f << "ARCHIVE";
+        auto [f, err] = gopp::os::OpenFile(join(cacheDir, "artifacts", "bb", fp('b'), "files", "lib.a"), gopp::os::O_RDWR_, 0);
+        ASSERT_FALSE(err) << err;
+        ASSERT_FALSE(f->WriteAt(gopp::as_bytes("ARCHIVE"), 0).second);
+        ASSERT_FALSE(f->Close());
     }
     auto err = c->Check(fp('b'));
     ASSERT_TRUE(err);
@@ -273,9 +328,9 @@ TEST_F(LocalCacheTest, CACHE001_AReplacedFileIsHashedAgainAndKeptIfItMatches) {
     auto c = open();
     write("lib.a", "archive");
     ASSERT_FALSE(c->Store(fp('c'), out, {"lib.a"}, ""));
-    const fs::path f = cacheDir / "artifacts" / "cc" / fp('c') / "files" / "lib.a";
-    std::ofstream(f.string() + ".new", std::ios::binary) << "archive";
-    fs::rename(f.string() + ".new", f);
+    const std::string f = join(cacheDir, "artifacts", "cc", fp('c'), "files", "lib.a");
+    writeFile(f + ".new", "archive");
+    ASSERT_FALSE(gopp::os::Rename(f + ".new", f));
     ASSERT_FALSE(c->Check(fp('c')));
     EXPECT_EQ(c->BytesHashed(), 7u);
     EXPECT_TRUE(c->Has(fp('c')));
@@ -287,8 +342,8 @@ TEST_F(LocalCacheTest, CACHE001_AFileWithoutARecordIsHashedOnceItsTimesAreSettle
     auto c = open();
     write("lib.a", "archive");
     ASSERT_FALSE(c->Store(fp('d'), out, {"lib.a"}, ""));
-    fs::remove(cacheDir / "artifacts" / "dd" / fp('d') / "checked");
-    std::this_thread::sleep_for(std::chrono::milliseconds(150));
+    removeFile(join(cacheDir, "artifacts", "dd", fp('d'), "checked"));
+    sleepMs(150);
     ASSERT_FALSE(c->Check(fp('d')));
     EXPECT_EQ(c->BytesHashed(), 7u);
     ASSERT_FALSE(c->Check(fp('d')));
@@ -302,8 +357,8 @@ namespace {
 class LinksInLocalCacheTest : public LocalCacheTest {
 protected:
     void link(const std::string& rel, const std::string& target) {
-        fs::create_directories((out / rel).parent_path());
-        fs::create_symlink(target, out / rel);
+        mkdirs(gopp::filepath::Dir(join(out, rel)).str());
+        createLink(target, join(out, rel));
     }
     static FileEntry file(const std::string& path) { return FileEntry{path, 1, {}, false}; }
     static FileEntry symlink(const std::string& path, const std::string& target) {
@@ -329,19 +384,19 @@ TEST_F(LinksInLocalCacheTest, CACHE004_S01_ALinkIsStoredAndPlacedAsALinkNeverFol
     EXPECT_EQ(a.files[1].size, 0u);
     // Copied and linked placements both recreate it as a link.
     for (auto place : {LocalCache::Place::copy, LocalCache::Place::link}) {
-        fs::path to = dir / (place == LocalCache::Place::copy ? "copied" : "linked");
+        std::string to = join(dir, (place == LocalCache::Place::copy ? "copied" : "linked"));
         ASSERT_FALSE(c->Extract(fp('a'), to, place));
-        ASSERT_TRUE(fs::is_symlink(to / "bin/sh"));
-        EXPECT_EQ(fs::read_symlink(to / "bin/sh"), fs::path("busybox"));
-        EXPECT_EQ(read(to / "bin/sh"), "busybox");
+        ASSERT_TRUE(isSymlink(join(to, "bin/sh")));
+        EXPECT_EQ(readLink(join(to, "bin/sh")), std::string("busybox"));
+        EXPECT_EQ(read(join(to, "bin/sh")), "busybox");
     }
-    ASSERT_FALSE(c->ExtractFile(fp('a'), "bin/sh", dir / "one/sh"));
-    EXPECT_EQ(fs::read_symlink(dir / "one/sh"), fs::path("busybox"));
-    ASSERT_FALSE(c->ExtractFile(fp('a'), "bin/", dir / "dir"));
-    EXPECT_EQ(fs::read_symlink(dir / "dir/sh"), fs::path("busybox"));
+    ASSERT_FALSE(c->ExtractFile(fp('a'), "bin/sh", join(dir, "one/sh")));
+    EXPECT_EQ(readLink(join(dir, "one/sh")), std::string("busybox"));
+    ASSERT_FALSE(c->ExtractFile(fp('a'), "bin/", join(dir, "dir")));
+    EXPECT_EQ(readLink(join(dir, "dir/sh")), std::string("busybox"));
     // Placed again over an earlier placement: replaced.
-    ASSERT_FALSE(c->ExtractFile(fp('a'), "bin/sh", dir / "one/sh"));
-    EXPECT_EQ(fs::read_symlink(dir / "one/sh"), fs::path("busybox"));
+    ASSERT_FALSE(c->ExtractFile(fp('a'), "bin/sh", join(dir, "one/sh")));
+    EXPECT_EQ(readLink(join(dir, "one/sh")), std::string("busybox"));
 }
 
 TEST_F(LinksInLocalCacheTest, CACHE004_ALinkCountsZeroBytesTowardTheLimit) {
@@ -365,7 +420,7 @@ TEST_F(LinksInLocalCacheTest, CACHE004_S04_S05_S06_ALinkThatBreaksTheTargetRuleF
     };
     int k = 0;
     for (const auto& c : std::vector<Case>{{"/bin/busybox", "isn't relative"}, {"../../busybox", "outside the artifact"}, {"ash", "names nothing"}}) {
-        fs::remove_all(out);
+        removeAll(out);
         write("bin/busybox", "busybox");
         link("bin/sh", c.target);
         auto cache = open();
@@ -375,7 +430,7 @@ TEST_F(LinksInLocalCacheTest, CACHE004_S04_S05_S06_ALinkThatBreaksTheTargetRuleF
         EXPECT_NE(err->find("\"" + c.target + "\""), std::string::npos) << *err;
         EXPECT_NE(err->find(c.why), std::string::npos) << *err;
     }
-    EXPECT_TRUE(fs::is_empty(cacheDir / "tmp"));
+    EXPECT_TRUE(isEmptyDir(join(cacheDir, "tmp")));
 }
 
 TEST_F(LinksInLocalCacheTest, CACHE004_S07_ALinkToADirectoryIsStored) {
@@ -383,9 +438,9 @@ TEST_F(LinksInLocalCacheTest, CACHE004_S07_ALinkToADirectoryIsStored) {
     write("usr/lib/libc.so", "libc");
     link("lib", "usr/lib");
     ASSERT_FALSE(c->Store(fp('c'), out, {"usr/lib/libc.so", "lib"}, ""));
-    ASSERT_FALSE(c->Extract(fp('c'), dir / "staged"));
-    EXPECT_EQ(fs::read_symlink(dir / "staged/lib"), fs::path("usr/lib"));
-    EXPECT_EQ(read(dir / "staged/lib/libc.so"), "libc");
+    ASSERT_FALSE(c->Extract(fp('c'), join(dir, "staged")));
+    EXPECT_EQ(readLink(join(dir, "staged/lib")), std::string("usr/lib"));
+    EXPECT_EQ(read(join(dir, "staged/lib/libc.so")), "libc");
 }
 
 TEST_F(LinksInLocalCacheTest, CACHE004_ALinkWhoseStoredTargetChangedIsCorrupt) {
@@ -393,10 +448,10 @@ TEST_F(LinksInLocalCacheTest, CACHE004_ALinkWhoseStoredTargetChangedIsCorrupt) {
     write("bin/busybox", "busybox");
     link("bin/sh", "busybox");
     ASSERT_FALSE(c->Store(fp('d'), out, {"bin/busybox", "bin/sh"}, ""));
-    fs::path stored = cacheDir / "artifacts" / "dd" / fp('d') / "files" / "bin/sh";
-    fs::remove(stored);
-    fs::create_symlink("elsewhere", stored);
-    auto err = c->Extract(fp('d'), dir / "staged");
+    std::string stored = join(cacheDir, "artifacts", "dd", fp('d'), "files", "bin/sh");
+    removeFile(stored);
+    createLink("elsewhere", stored);
+    auto err = c->Extract(fp('d'), join(dir, "staged"));
     ASSERT_TRUE(err);
     EXPECT_NE(err->find("corrupt"), std::string::npos) << *err;
     EXPECT_FALSE(c->Has(fp('d')));
@@ -463,20 +518,20 @@ TEST_F(LinksInLocalCacheTest, CACHE004_S10_WhereLinksCantBeMadeALinkIsPlacedAsAC
     std::vector<std::string> files{"bin/busybox", "bin/sh", "bin/ash", "usr/lib/libc.so", "usr/lib/libc.so.6", "lib"};
     ASSERT_FALSE(c->Store(fp('e'), out, files, ""));
     auto a = std::get<Artifact>(c->Read(fp('e')));
-    const fs::path stored = cacheDir / "artifacts" / "ee" / fp('e') / "files";
-    auto source = [&](const FileEntry& e) { return stored / e.path; };
-    ASSERT_FALSE(PlaceLinkCopy(a.files, "bin/ash", dir / "w/bin/ash", source));
-    EXPECT_FALSE(fs::is_symlink(dir / "w/bin/ash"));
-    EXPECT_EQ(read(dir / "w/bin/ash"), "busybox");
-    ASSERT_FALSE(PlaceLinkCopy(a.files, "lib", dir / "w/lib", source));
-    EXPECT_FALSE(fs::is_symlink(dir / "w/lib"));
-    EXPECT_EQ(read(dir / "w/lib/libc.so"), "libc");
-    EXPECT_FALSE(fs::is_symlink(dir / "w/lib/libc.so.6"));
-    EXPECT_EQ(read(dir / "w/lib/libc.so.6"), "libc");
+    const std::string stored = join(cacheDir, "artifacts", "ee", fp('e'), "files");
+    auto source = [&](const FileEntry& e) { return join(stored, e.path); };
+    ASSERT_FALSE(PlaceLinkCopy(a.files, "bin/ash", join(dir, "w/bin/ash"), source));
+    EXPECT_FALSE(isSymlink(join(dir, "w/bin/ash")));
+    EXPECT_EQ(read(join(dir, "w/bin/ash")), "busybox");
+    ASSERT_FALSE(PlaceLinkCopy(a.files, "lib", join(dir, "w/lib"), source));
+    EXPECT_FALSE(isSymlink(join(dir, "w/lib")));
+    EXPECT_EQ(read(join(dir, "w/lib/libc.so")), "libc");
+    EXPECT_FALSE(isSymlink(join(dir, "w/lib/libc.so.6")));
+    EXPECT_EQ(read(join(dir, "w/lib/libc.so.6")), "libc");
     // A link to a directory that holds it nests without end: an error.
     write("d/f", "f");
     std::vector<FileEntry> loop{file("d/f"), symlink("d/up", "..")};
-    auto err = PlaceLinkCopy(loop, "d/up", dir / "loop", [&](const FileEntry& e) { return out / e.path; });
+    auto err = PlaceLinkCopy(loop, "d/up", join(dir, "loop"), [&](const FileEntry& e) { return join(out, e.path); });
     ASSERT_TRUE(err);
     EXPECT_NE(err->find("\"d/up\""), std::string::npos) << *err;
 }
@@ -487,7 +542,7 @@ namespace {
 
 class EmptyDirsInLocalCacheTest : public LocalCacheTest {
 protected:
-    void mkdir(const std::string& rel) { fs::create_directories(out / rel); }
+    void mkdir(const std::string& rel) { mkdirs(join(out, rel)); }
     static FileEntry file(const std::string& path) { return FileEntry{path, 1, {}, false}; }
     static FileEntry directory(const std::string& path) {
         FileEntry e;
@@ -501,7 +556,10 @@ protected:
         e.link_target = target;
         return e;
     }
-    static bool emptyDir(const fs::path& p) { return fs::is_directory(fs::symlink_status(p)) && fs::is_empty(p); }
+    static bool emptyDir(const std::string& p) {
+        auto [fi, err] = gopp::os::Lstat(p);
+        return !err && fi->IsDir() && isEmptyDir(p);
+    }
 };
 
 }  // namespace
@@ -524,23 +582,23 @@ TEST_F(EmptyDirsInLocalCacheTest, CACHE005_S01_AnEmptyDirectoryIsStoredByItsPath
     EXPECT_EQ(a.files[2].path, "usr/lib");
     EXPECT_TRUE(a.files[2].IsDirectory());
     for (auto place : {LocalCache::Place::copy, LocalCache::Place::link}) {
-        fs::path to = dir / (place == LocalCache::Place::copy ? "copied" : "linked");
+        std::string to = join(dir, (place == LocalCache::Place::copy ? "copied" : "linked"));
         ASSERT_FALSE(c->Extract(fp('a'), to, place));
-        EXPECT_TRUE(emptyDir(to / "tmp"));
-        EXPECT_TRUE(emptyDir(to / "usr/lib"));
-        EXPECT_EQ(read(to / "bin/busybox"), "busybox");
+        EXPECT_TRUE(emptyDir(join(to, "tmp")));
+        EXPECT_TRUE(emptyDir(join(to, "usr/lib")));
+        EXPECT_EQ(read(join(to, "bin/busybox")), "busybox");
     }
     // One empty directory, and every entry below a directory output.
-    ASSERT_FALSE(c->ExtractFile(fp('a'), "tmp", dir / "one/tmp"));
-    EXPECT_TRUE(emptyDir(dir / "one/tmp"));
-    ASSERT_FALSE(c->ExtractFile(fp('a'), "usr/", dir / "usr"));
-    EXPECT_TRUE(emptyDir(dir / "usr/lib"));
+    ASSERT_FALSE(c->ExtractFile(fp('a'), "tmp", join(dir, "one/tmp")));
+    EXPECT_TRUE(emptyDir(join(dir, "one/tmp")));
+    ASSERT_FALSE(c->ExtractFile(fp('a'), "usr/", join(dir, "usr")));
+    EXPECT_TRUE(emptyDir(join(dir, "usr/lib")));
 }
 
 TEST_F(EmptyDirsInLocalCacheTest, CACHE005_TheManifestKeepsEmptyDirectoriesBesideFilesAndLinks) {
     auto c = open();
     write("bin/busybox", "busybox");
-    fs::create_symlink("usr/lib", out / "lib");
+    createLink("usr/lib", join(out, "lib"));
     mkdir("usr/lib");
     mkdir("a dir with spaces");
     ASSERT_FALSE(c->Store(fp('e'), out, {"a dir with spaces", "bin/busybox", "lib", "usr/lib"}, "out\n"));
@@ -566,8 +624,8 @@ TEST_F(EmptyDirsInLocalCacheTest, CACHE005_AnEmptyDirectoryCountsZeroBytesToward
         files.push_back("d" + std::to_string(k));
     }
     ASSERT_FALSE(c->Store(fp('f'), out, files, ""));
-    const fs::path art = cacheDir / "artifacts" / "ff" / fp('f');
-    std::uint64_t meta = fs::file_size(art / "manifest") + fs::file_size(art / "output") + fs::file_size(art / "used");
+    const std::string art = join(cacheDir, "artifacts", "ff", fp('f'));
+    std::uint64_t meta = fileSize(join(art, "manifest")) + fileSize(join(art, "output")) + fileSize(join(art, "used"));
     EXPECT_EQ(c->Size(), meta) << "only the manifest counts, not the directories";
     auto freed = c->Remove(fp('f'));
     ASSERT_TRUE(freed);
@@ -595,20 +653,20 @@ TEST_F(EmptyDirsInLocalCacheTest, CACHE005_S03_ALinkMayNameAnEmptyDirectory) {
 
     auto c = open();
     mkdir("usr/lib");
-    fs::create_symlink("usr/lib", out / "lib");
+    createLink("usr/lib", join(out, "lib"));
     ASSERT_FALSE(c->Store(fp('c'), out, {"lib", "usr/lib"}, ""));
-    ASSERT_FALSE(c->Extract(fp('c'), dir / "placed"));
-    EXPECT_EQ(fs::read_symlink(dir / "placed/lib"), fs::path("usr/lib"));
-    EXPECT_TRUE(fs::is_directory(dir / "placed/lib"));
-    EXPECT_TRUE(emptyDir(dir / "placed/usr/lib"));
+    ASSERT_FALSE(c->Extract(fp('c'), join(dir, "placed")));
+    EXPECT_EQ(readLink(join(dir, "placed/lib")), std::string("usr/lib"));
+    EXPECT_TRUE(isDir(join(dir, "placed/lib")));
+    EXPECT_TRUE(emptyDir(join(dir, "placed/usr/lib")));
 }
 
 TEST_F(EmptyDirsInLocalCacheTest, CACHE005_ALinkCopyOfAnEmptyDirectoryIsAnEmptyDirectory) {
     std::vector<FileEntry> entries{directory("usr/lib"), symlink("lib", "usr/lib"), directory("opt/a/empty"), symlink("o", "opt")};
-    ASSERT_FALSE(PlaceLinkCopy(entries, "lib", dir / "copy/lib", [&](const FileEntry& e) { return out / e.path; }));
-    EXPECT_TRUE(emptyDir(dir / "copy/lib"));
-    ASSERT_FALSE(PlaceLinkCopy(entries, "o", dir / "copy/o", [&](const FileEntry& e) { return out / e.path; }));
-    EXPECT_TRUE(emptyDir(dir / "copy/o/a/empty"));
+    ASSERT_FALSE(PlaceLinkCopy(entries, "lib", join(dir, "copy/lib"), [&](const FileEntry& e) { return join(out, e.path); }));
+    EXPECT_TRUE(emptyDir(join(dir, "copy/lib")));
+    ASSERT_FALSE(PlaceLinkCopy(entries, "o", join(dir, "copy/o"), [&](const FileEntry& e) { return join(out, e.path); }));
+    EXPECT_TRUE(emptyDir(join(dir, "copy/o/a/empty")));
 }
 
 TEST_F(EmptyDirsInLocalCacheTest, CACHE005_S04_AnEmptyDirectoryIsIdentifiedByItsPathAlone) {
@@ -624,10 +682,10 @@ TEST_F(EmptyDirsInLocalCacheTest, CACHE005_ACorruptEmptyDirectoryIsRemoved) {
     auto c = open();
     mkdir("tmp");
     ASSERT_FALSE(c->Store(fp('d'), out, {"tmp"}, ""));
-    fs::path stored = cacheDir / "artifacts" / "dd" / fp('d') / "files" / "tmp";
-    fs::remove(stored);
-    std::ofstream(stored) << "not a directory";
-    auto err = c->Extract(fp('d'), dir / "placed");
+    std::string stored = join(cacheDir, "artifacts", "dd", fp('d'), "files", "tmp");
+    removeFile(stored);
+    writeFile(stored, "not a directory");
+    auto err = c->Extract(fp('d'), join(dir, "placed"));
     ASSERT_TRUE(err);
     EXPECT_NE(err->find("corrupt"), std::string::npos) << *err;
     EXPECT_FALSE(c->Has(fp('d')));

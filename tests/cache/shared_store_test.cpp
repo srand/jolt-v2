@@ -3,44 +3,82 @@
 #include "cache/shared_store.hpp"
 #include "ident/nix.hpp"
 
+#include <gopp/os.hpp>
+#include <gopp/path/filepath.hpp>
 #include <gopp/runtime.hpp>
 #include <gopp/sync.hpp>
+#include <gopp/syscall.hpp>
 
 #include <gtest/gtest.h>
 
 #include <atomic>
-#include <filesystem>
-#include <fstream>
-#include <sstream>
-
-#include <sys/stat.h>
-#include <sys/statvfs.h>
-#include <unistd.h>
 
 using namespace jolt::cache;
-namespace fs = std::filesystem;
 using jolt::ident::Digest;
 using jolt::ident::HashBytes;
 
 namespace {
 
+// Paths are strings (ADR-0021): b below a, as filepath::Join joins them.
+template <typename... S>
+std::string join(const S&... parts) {
+    return gopp::filepath::Join(std::string_view(parts)...).str();
+}
+
+[[maybe_unused]] std::string readFile(const std::string& p) {
+    auto [data, err] = gopp::os::ReadFile(p);
+    return err ? std::string() : std::string(gopp::asStringView(data));
+}
+
+[[maybe_unused]] void writeFile(const std::string& p, std::string_view content) {
+    (void)gopp::os::MkdirAll(gopp::filepath::Dir(p), 0777);
+    (void)gopp::os::WriteFile(p, content, 0666);
+}
+
+[[maybe_unused]] void mkdirs(const std::string& p) { (void)gopp::os::MkdirAll(p, 0777); }
+[[maybe_unused]] void removeAll(const std::string& p) { (void)gopp::os::RemoveAll(p); }
+[[maybe_unused]] void createLink(const std::string& target, const std::string& link) { ASSERT_FALSE(gopp::os::Symlink(target, link)) << link; }
+[[maybe_unused]] bool exists(const std::string& p) { return !gopp::os::Stat(p).second; }
+[[maybe_unused]] bool isDir(const std::string& p) {
+    auto [fi, err] = gopp::os::Stat(p);
+    return !err && fi->IsDir();
+}
+[[maybe_unused]] bool isRegular(const std::string& p) {
+    auto [fi, err] = gopp::os::Stat(p);
+    return !err && fi->Mode().IsRegular();
+}
+[[maybe_unused]] bool isSymlink(const std::string& p) {
+    auto [fi, err] = gopp::os::Lstat(p);
+    return !err && (fi->Mode() & gopp::os::ModeSymlink);
+}
+[[maybe_unused]] std::string readLink(const std::string& p) { return gopp::os::Readlink(p).first.str(); }
+// A directory with no entries.
+[[maybe_unused]] bool isEmptyDir(const std::string& p) {
+    auto [entries, err] = gopp::os::ReadDir(p);
+    return !err && entries.empty();
+}
+// The permission bits of the file, following links.
+[[maybe_unused]] gopp::uint32 permOf(const std::string& p) {
+    auto [fi, err] = gopp::os::Stat(p);
+    return err ? 0 : static_cast<gopp::uint32>(fi->Mode().Perm());
+}
+
 using namespace std::chrono_literals;
 
 class SharedStoreTest : public ::testing::Test {
 protected:
-    fs::path dir;
+    std::string dir;
     std::shared_ptr<std::chrono::system_clock::time_point> clock =
         std::make_shared<std::chrono::system_clock::time_point>(std::chrono::system_clock::now());
 
     void SetUp() override {
-        dir = fs::temp_directory_path() / ("jolt-shared-" + std::to_string(::getpid()) + "-" +
-                                           ::testing::UnitTest::GetInstance()->current_test_info()->name());
-        fs::remove_all(dir);
+        dir = join(gopp::os::TempDir(), "jolt-shared-" + std::to_string(gopp::os::Getpid()) + "-" +
+                                             ::testing::UnitTest::GetInstance()->current_test_info()->name());
+        removeAll(dir);
     }
     void TearDown() override {
-        std::error_code ec;
-        fs::permissions(dir, fs::perms::owner_all, ec);
-        fs::remove_all(dir, ec);
+        (void)gopp::os::Chmod(dir, 0700);
+        removeAll(dir);
     }
 
     SharedStoreOptions options(std::optional<std::uint64_t> limit = std::nullopt) {
@@ -50,7 +88,7 @@ protected:
         return o;
     }
     std::unique_ptr<SharedStore> open(SharedStoreOptions o) {
-        auto r = SharedStore::Open(dir / "storage", std::move(o));
+        auto r = SharedStore::Open(join(dir, "storage"), std::move(o));
         if (auto* e = std::get_if<StoreError>(&r)) {
             ADD_FAILURE() << e->message;
             return nullptr;
@@ -74,24 +112,20 @@ protected:
     static FileEntry entry(const std::string& path, const std::string& content, bool exec = false) {
         return FileEntry{path, content.size(), HashBytes(content), exec};
     }
-    static std::string read(const fs::path& p) {
-        std::ifstream f(p, std::ios::binary);
-        std::stringstream ss;
-        ss << f.rdbuf();
-        return ss.str();
-    }
-    fs::path objectFile(const Digest& d) const {
+    static std::string read(const std::string& p) { return readFile(p); }
+    std::string objectFile(const Digest& d) const {
         std::string hex = jolt::ident::Hex(d);
-        return dir / "storage" / "objects" / hex.substr(0, 2) / hex;
+        return join(dir, "storage", "objects", hex.substr(0, 2), hex);
     }
-    static void corrupt(const fs::path& p) {
-        fs::permissions(p, fs::perms::owner_read | fs::perms::owner_write);
-        std::fstream f(p, std::ios::binary | std::ios::in | std::ios::out);
-        char c = 0;
-        f.read(&c, 1);
-        f.seekp(0);
-        c = static_cast<char>(c ^ 1);
-        f.write(&c, 1);
+    static void corrupt(const std::string& p) {
+        ASSERT_FALSE(gopp::os::Chmod(p, 0600));
+        auto [f, err] = gopp::os::OpenFile(p, gopp::os::O_RDWR_, 0);
+        ASSERT_FALSE(err) << err;
+        gopp::byte c[1] = {0};
+        (void)f->ReadAt(c, 0);
+        c[0] = static_cast<gopp::byte>(c[0] ^ 1);
+        ASSERT_FALSE(f->WriteAt(c, 0).second);
+        ASSERT_FALSE(f->Close());
     }
 
     // Puts the files and publishes them as fp's artifact; whether it was
@@ -201,7 +235,7 @@ TEST_F(CACHE002, S06_AStreamedObjectThatDoesntMatchIsNotStored) {
         EXPECT_EQ(code(w->Write(content)), ErrorCode::invalid_argument);  // longer than its size
     }
     EXPECT_EQ(missing(*s, {d}).size(), 1u);
-    EXPECT_TRUE(fs::is_empty(dir / "storage" / "tmp"));
+    EXPECT_TRUE(isEmptyDir(join(dir, "storage", "tmp")));
 }
 
 TEST_F(CACHE002, UploadIsVisibleOnlyOncePublished) {
@@ -254,16 +288,20 @@ TEST_F(CACHE002, S07_ConcurrentPublishesOfOneFingerprintKeepOneCopy) {
     EXPECT_EQ(present.load(), n - 1);
     EXPECT_EQ(failed.load(), 0);
     std::size_t manifests = 0;
-    for (const auto& e : fs::recursive_directory_iterator(dir / "storage" / "artifacts")) manifests += e.is_regular_file();
+    (void)gopp::filepath::WalkDir(join(dir, "storage", "artifacts"), [&](std::string_view p, const gopp::ptr<gopp::fs::DirEntry>& d, gopp::error err) -> gopp::error {
+        if (!err && d && p != join(dir, "storage", "artifacts")) manifests += isRegular(std::string(p));
+        return nullptr;
+    });
     EXPECT_EQ(manifests, 1u);
 }
 
 TEST_F(CACHE002, S08_TheDefaultLimitIs80PercentOfTheFileSystem) {
     EXPECT_EQ(SharedLimitFor(10ull << 40), 8ull << 40);  // 10 TiB -> 8 TiB
     auto s = open(SharedStoreOptions{});
-    struct statvfs st;
-    ASSERT_EQ(::statvfs((dir / "storage").c_str(), &st), 0);
-    EXPECT_EQ(s->Limit(), SharedLimitFor(static_cast<std::uint64_t>(st.f_blocks) * st.f_frsize));
+    gopp::syscall::Statfs_t st;
+    ASSERT_FALSE(gopp::syscall::Statfs(join(dir, "storage"), &st));
+    const auto frsize = static_cast<std::uint64_t>(st.Frsize > 0 ? st.Frsize : st.Bsize);  // statvfs(3)'s f_frsize
+    EXPECT_EQ(s->Limit(), SharedLimitFor(st.Blocks * frsize));
 }
 
 TEST_F(CACHE002, S08_EvictsTheLeastRecentlyUsedUnheldArtifacts) {
@@ -420,7 +458,7 @@ TEST_F(CACHE002, S13_ADamagedManifestIsNotFound) {
     auto s = open();
     ASSERT_FALSE(publish(*s, fp(1), {{"a", "a"}}));
     std::string hex = jolt::ident::Hex(fp(1));
-    corrupt(dir / "storage" / "artifacts" / hex.substr(0, 2) / hex);
+    corrupt(join(dir, "storage", "artifacts", hex.substr(0, 2), hex));
     EXPECT_EQ(code(s->GetArtifact(fp(1))), ErrorCode::not_found);
     EXPECT_FALSE(hit(*s, fp(1)));
 }
@@ -885,23 +923,22 @@ TEST_F(SharedStoreIDENT002, AnEqualRecordMovesFirstAndHeadersAreSorted) {
 
 TEST_F(CACHE003, TheStorageDirectoryIsOwnerOnly) {
     auto s = open();
-    struct stat st;
-    ASSERT_EQ(::stat((dir / "storage").c_str(), &st), 0);
-    EXPECT_EQ(st.st_mode & 0777, 0700u);
+    ASSERT_TRUE(exists(join(dir, "storage")));
+    EXPECT_EQ(permOf(join(dir, "storage")), 0700u);
 }
 
 TEST_F(CACHE003, S04_AStorageDirectoryItCantWriteIsRefused) {
-    if (::geteuid() == 0) GTEST_SKIP() << "root writes anywhere";
-    fs::create_directories(dir);
-    fs::permissions(dir, fs::perms::owner_read | fs::perms::owner_exec, fs::perm_options::replace);
-    auto r = SharedStore::Open(dir / "storage", options());
+    if (gopp::os::Geteuid() == 0) GTEST_SKIP() << "root writes anywhere";
+    mkdirs(dir);
+    ASSERT_FALSE(gopp::os::Chmod(dir, 0500));
+    auto r = SharedStore::Open(join(dir, "storage"), options());
     ASSERT_TRUE(std::holds_alternative<StoreError>(r));
-    EXPECT_NE(std::get<StoreError>(r).message.find((dir / "storage").string()), std::string::npos);
+    EXPECT_NE(std::get<StoreError>(r).message.find(join(dir, "storage")), std::string::npos);
 }
 
 TEST_F(CACHE003, OneProcessAtATime) {
     auto s = open();
-    auto r = SharedStore::Open(dir / "storage", options());
+    auto r = SharedStore::Open(join(dir, "storage"), options());
     EXPECT_TRUE(std::holds_alternative<StoreError>(r));
 }
 
@@ -912,11 +949,11 @@ TEST_F(CACHE003, S05_APartialUploadIsRemovedAtStartup) {
         auto w = std::get<std::unique_ptr<ObjectWriter>>(s->WriteObject(build(1), HashBytes(content), content.size()));
         ASSERT_FALSE(w->Write(std::string_view(content).substr(0, MaxChunk)));
         // Killed: the writer's file stays behind, as after a crash.
-        std::ofstream(dir / "storage" / "tmp" / "1-crashed", std::ios::binary) << "partial";
+        writeFile(join(dir, "storage", "tmp", "1-crashed"), "partial");
         (void)w.release();  // never finished nor cleaned up
     }
     auto s = open();
-    EXPECT_TRUE(fs::is_empty(dir / "storage" / "tmp"));
+    EXPECT_TRUE(isEmptyDir(join(dir, "storage", "tmp")));
     EXPECT_EQ(missing(*s, {HashBytes(content)}).size(), 1u);
     EXPECT_FALSE(hit(*s, fp(1)));
 }
@@ -955,7 +992,7 @@ TEST_F(CACHE003, ExpiredHoldsAreDroppedAtStartup) {
     }
     advance(301s);
     auto s = open(std::uint64_t{0});
-    EXPECT_TRUE(fs::is_empty(dir / "storage" / "holds"));
+    EXPECT_TRUE(isEmptyDir(join(dir, "storage", "holds")));
     s->EvictToLimit();
     EXPECT_FALSE(hit(*s, fp(1), build(6)));
     EXPECT_EQ(s->Size(), 0u);

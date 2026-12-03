@@ -23,16 +23,15 @@
 
 #include <gopp/context.hpp>
 #include <gopp/grpc.hpp>
+#include <gopp/os.hpp>
+#include <gopp/path/filepath.hpp>
 #include <gopp/proto.hpp>
 
 #include <gtest/gtest.h>
 
 #include <algorithm>
-#include <filesystem>
 #include <set>
 #include <string>
-
-#include <unistd.h>
 
 namespace pb = jolt::cache::v1;
 
@@ -246,20 +245,20 @@ gopp::ptr<pb::NewIncludeRecord> newRecord(const Digest& b, const std::vector<Rea
 
 class ContractIDENT002 : public ::testing::Test {
 protected:
-    std::filesystem::path dir;
+    std::string dir;
     std::unique_ptr<jolt::testing::TestCacheServer> server;
     void SetUp() override {
-        dir = std::filesystem::temp_directory_path() /
-              ("jolt-contract-" + std::to_string(::getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
-        std::filesystem::remove_all(dir);
-        std::filesystem::create_directories(dir);
-        server = std::make_unique<jolt::testing::TestCacheServer>(dir / "server");
+        dir = gopp::filepath::Join(gopp::os::TempDir(), "jolt-contract-" + std::to_string(gopp::os::Getpid()) + "-" +
+                                                          ::testing::UnitTest::GetInstance()->current_test_info()->name())
+                  .str();
+        (void)gopp::os::RemoveAll(dir);
+        (void)gopp::os::MkdirAll(dir, 0777);
+        server = std::make_unique<jolt::testing::TestCacheServer>(gopp::filepath::Join(dir, "server").str());
         server->Start();
     }
     void TearDown() override {
         server.reset();
-        std::error_code ec;
-        std::filesystem::remove_all(dir, ec);
+        (void)gopp::os::RemoveAll(dir);
     }
 };
 
@@ -311,7 +310,7 @@ TEST_F(ContractIDENT002, AnIncludeRecordRoundTripsFieldByField) {
     // A worker's compile adds its record through the client, its headers in
     // the order the compiler reported them; the server keeps them sorted by
     // path, with the id it computes: the BLAKE3 of the sorted headers.
-    auto opened = jolt::cache::LocalCache::Open(dir / "local");
+    auto opened = jolt::cache::LocalCache::Open(gopp::filepath::Join(dir, "local").str());
     ASSERT_TRUE(std::holds_alternative<std::unique_ptr<jolt::cache::LocalCache>>(opened));
     auto lc = std::move(std::get<std::unique_ptr<jolt::cache::LocalCache>>(opened));
     jolt::cache::SharedCacheOptions o;

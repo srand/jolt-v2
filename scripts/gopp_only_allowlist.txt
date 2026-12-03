@@ -9,12 +9,6 @@
 # the list is empty.
 src/sandbox/linux.cpp
 src/sandbox/sandbox.hpp
-tests/cache/client_test.cpp
-tests/cache/contract_test.cpp
-tests/cache/local_test.cpp
-tests/cache/server_test.cpp
-tests/cache/shared_store_test.cpp
-tests/cache/testserver.hpp
 tests/ident/go_test.cpp
 tests/ident/ident_test.cpp
 tests/ident/index_bench_test.cpp
