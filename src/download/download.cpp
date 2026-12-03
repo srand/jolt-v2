@@ -7,29 +7,40 @@
 #include <gopp/compress/gzip.hpp>
 #include <gopp/context.hpp>
 #include <gopp/crypto/sha256.hpp>
+#include <gopp/errors.hpp>
+#include <gopp/io.hpp>
 #include <gopp/net/url.hpp>
 #include <gopp/os.hpp>
+#include <gopp/path/filepath.hpp>
 #include <gopp/strings.hpp>
+#include <gopp/syscall.hpp>
 
 #include <algorithm>
 #include <array>
 #include <atomic>
 #include <cctype>
-#include <filesystem>
 #include <format>
-#include <fstream>
 #include <map>
 #include <memory>
 #include <set>
+#include <system_error>
 
 namespace jolt::download {
 
-namespace fs = std::filesystem;
+namespace filepath = gopp::filepath;
+namespace gos = gopp::os;
 using cxx::FieldDecl;
 using dsl::Value;
 using dsl::ValueType;
 
 namespace {
+
+// An error's text as std::error_code's message gives it for a system
+// call's errno ("No such file or directory"), or as the error gives it.
+std::string errorText(const gopp::error& err) {
+    if (const auto* n = gopp::errors::As<gopp::syscall::Errno>(err)) return std::generic_category().message(n->Code);
+    return err.Error().str();
+}
 
 FieldDecl field(std::string name, ValueType type, std::vector<std::string> allowed = {}, bool required = false) {
     FieldDecl d;
@@ -138,7 +149,7 @@ struct Attempt {
     bool retry = false;
 };
 
-Attempt once(const Job& j, const fs::path& file, const Options& o, gopp::http::RoundTripper& rt) {
+Attempt once(const Job& j, const std::string& file, const Options& o, gopp::http::RoundTripper& rt) {
     namespace http = gopp::http;
     std::string url = j.url, method = j.method, body = j.body;
     for (int redirects = 0;;) {
@@ -193,8 +204,10 @@ Attempt once(const Job& j, const fs::path& file, const Options& o, gopp::http::R
         if (code < 200 || code > 299) return Attempt{std::format("{}: status {}", url, code), false};
 
         auto h = gopp::sha256::New();
-        std::ofstream out(file, std::ios::binary | std::ios::trunc);
-        if (!out) return Attempt{std::format("{}: can't write {}", url, file.string()), false};
+        auto [out, oerr] = gos::OpenFile(file, gos::O_WRONLY_ | gos::O_CREATE_ | gos::O_TRUNC_, 0666);
+        if (oerr) return Attempt{std::format("{}: can't write {}", url, file), false};
+        // A write that fails is reported once the body is read.
+        bool written = true;
         std::array<gopp::byte, 65536> buf;
         for (;;) {
             auto [n, e] = resp->Body->Read(std::span<gopp::byte>(buf.data(), buf.size()));
@@ -202,13 +215,13 @@ Attempt once(const Job& j, const fs::path& file, const Options& o, gopp::http::R
                 timer->Reset(o.idle);
                 auto got = std::span<const gopp::byte>(buf.data(), static_cast<std::size_t>(n));
                 (void)h->Write(got);
-                out.write(reinterpret_cast<const char*>(got.data()), static_cast<std::streamsize>(got.size()));
+                if (written) written = !out->Write(got).second;
             }
             if (e == gopp::io::EOF_) break;
             if (e) return failed(e);
         }
-        out.close();
-        if (!out) return Attempt{std::format("{}: can't write {}", url, file.string()), false};
+        if (out->Close()) written = false;
+        if (!written) return Attempt{std::format("{}: can't write {}", url, file), false};
         std::string sum = hex(h->Sum(gopp::slice<gopp::byte>()));
         if (sum != j.sha256) return Attempt{std::format("{}: the SHA-256 of the response body is {}, but {} is expected", url, sum, j.sha256), false};
         return Attempt{};
@@ -252,7 +265,7 @@ struct Link {
 
 class Unpacker {
 public:
-    Unpacker(const Job& j, fs::path dir) : j_(j), dir_(std::move(dir)) {}
+    Unpacker(const Job& j, std::string dir) : j_(j), dir_(std::move(dir)) {}
 
     // Where an entry goes in the tree, relative to it; nothing to skip it;
     // an error for a path that leaves the tree.
@@ -267,28 +280,26 @@ public:
     }
 
     std::optional<std::string> file(const std::string& rel, gopp::io::Reader& r, bool exec) {
-        fs::path to = dir_ / rel;
-        std::error_code ec;
-        fs::create_directories(to.parent_path(), ec);
-        fs::remove(to, ec);
-        std::ofstream out(to, std::ios::binary);
+        std::string to = filepath::Join(dir_, rel).str();
+        (void)gos::MkdirAll(filepath::Dir(to), 0777);
+        (void)gos::Remove(to);
+        // A file that can't be written is reported once the entry is read.
+        auto [out, oerr] = gos::OpenFile(to, gos::O_WRONLY_ | gos::O_CREATE_ | gos::O_TRUNC_, 0666);
+        bool written = !oerr;
         std::array<gopp::byte, 65536> buf;
         for (;;) {
             auto [n, e] = r.Read(std::span<gopp::byte>(buf.data(), buf.size()));
-            if (n > 0) out.write(reinterpret_cast<const char*>(buf.data()), static_cast<std::streamsize>(n));
+            if (n > 0 && written) written = !out->Write(std::span<const gopp::byte>(buf.data(), static_cast<std::size_t>(n))).second;
             if (e == gopp::io::EOF_) break;
             if (e) return e.Error().str();
         }
-        out.close();
-        if (!out) return std::format("can't write {}", to.string());
+        if (out && out->Close()) written = false;
+        if (!written) return std::format("can't write {}", to);
         executable(to, exec);
         return std::nullopt;
     }
 
-    void directory(const std::string& rel) {
-        std::error_code ec;
-        fs::create_directories(dir_ / rel, ec);
-    }
+    void directory(const std::string& rel) { (void)gos::MkdirAll(filepath::Join(dir_, rel), 0777); }
 
     // A symbolic link: an absolute target is first rewritten as the
     // relative target that names the same path counted from tree/
@@ -331,10 +342,9 @@ public:
         std::set<std::string> done;
         for (const auto& l : links_) {
             if (l.symbolic.empty()) continue;
-            std::error_code ec;
-            fs::path to = dir_ / l.path;
-            fs::create_directories(to.parent_path(), ec);
-            fs::remove_all(to, ec);
+            std::string to = filepath::Join(dir_, l.path).str();
+            (void)gos::MkdirAll(filepath::Dir(to), 0777);
+            (void)gos::RemoveAll(to);
             if (auto lec = cache::PlaceLink(l.symbolic, to)) return std::format("the link \"{}\": {}", l.entry, lec.message());
             done.insert(l.path);
         }
@@ -352,20 +362,16 @@ public:
                     if (!done.contains(m.path) && &m != &l && (l.target == m.path || l.target.starts_with(m.path + "/"))) pending = true;
                 }
                 if (pending) continue;
-                std::error_code ec;
-                fs::path from = dir_ / l.target, to = dir_ / l.path;
-                if (l.target.empty() || !fs::exists(from, ec)) return std::format("the link \"{}\" points to \"{}\", which isn't in the archive", l.entry, l.target);
-                fs::create_directories(to.parent_path(), ec);
-                fs::remove_all(to, ec);
-                if (fs::is_directory(from, ec)) {
-                    if (to.lexically_normal().string().starts_with(from.lexically_normal().string() + "/")) {
-                        return std::format("the link \"{}\" points to \"{}\", a directory that holds it", l.entry, l.target);
-                    }
-                    fs::copy(from, to, fs::copy_options::recursive, ec);
-                } else {
-                    fs::copy_file(from, to, ec);
+                std::string from = filepath::Join(dir_, l.target).str(), to = filepath::Join(dir_, l.path).str();
+                if (l.target.empty()) return std::format("the link \"{}\" points to \"{}\", which isn't in the archive", l.entry, l.target);
+                if (gos::Stat(from).second) return std::format("the link \"{}\" points to \"{}\", which isn't in the archive", l.entry, l.target);
+                (void)gos::MkdirAll(filepath::Dir(to), 0777);
+                (void)gos::RemoveAll(to);
+                auto [fi, serr] = gos::Stat(from);
+                if (!serr && fi->IsDir() && to.starts_with(from + "/")) {
+                    return std::format("the link \"{}\" points to \"{}\", a directory that holds it", l.entry, l.target);
                 }
-                if (ec) return std::format("the link \"{}\": {}", l.entry, ec.message());
+                if (auto err = copy(from, to)) return std::format("the link \"{}\": {}", l.entry, errorText(err));
                 done.insert(l.path);
             }
         }
@@ -374,31 +380,70 @@ public:
 
 private:
     const Job& j_;
-    fs::path dir_;
+    std::string dir_;
     std::vector<Link> links_;
+
+    // A copy of from at to, which doesn't exist, as std::filesystem::copy
+    // with copy_options::recursive makes it: symbolic links followed, a
+    // directory made with from's mode (before umask), a file with its mode.
+    static gopp::error copy(const std::string& from, const std::string& to) {
+        auto [fi, err] = gos::Stat(from);
+        if (err) return err;
+        gos::FileMode mode = fi->Mode() & (gos::ModePerm | gos::ModeSetuid | gos::ModeSetgid | gos::ModeSticky);
+        if (fi->IsDir()) {
+            if (auto merr = gos::Mkdir(to, mode)) return merr;
+            auto [entries, rerr] = gos::ReadDir(from);
+            if (rerr) return rerr;
+            for (const auto& e : entries) {
+                if (auto cerr = copy(filepath::Join(from, e->Name()).str(), filepath::Join(to, e->Name()).str())) return cerr;
+            }
+            return nullptr;
+        }
+        if (!fi->Mode().IsRegular()) return gopp::syscall::ENOTSUP_;  // as std::filesystem::copy
+        auto [in, oerr] = gos::Open(from);
+        if (oerr) return oerr;
+        auto [out, cerr] = gos::OpenFile(to, gos::O_WRONLY_ | gos::O_CREATE_ | gos::O_EXCL_, mode);
+        if (cerr) {
+            in->Close();
+            return cerr;
+        }
+        auto [n, werr] = gopp::io::Copy(*out, *in);
+        (void)n;
+        in->Close();
+        if (!werr) werr = out->Chmod(mode);
+        if (auto clerr = out->Close(); !werr) werr = clerr;
+        return werr;
+    }
 
     // The tree's symbolic links against CACHE-004's target rule; an empty
     // directory, which the tree keeps, is one a link may name (CACHE-005).
     std::optional<std::string> checkLinks() const {
         std::vector<cache::FileEntry> entries;
-        std::error_code ec;
-        for (auto it = fs::recursive_directory_iterator(dir_, ec); !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
-            auto st = it->symlink_status(ec);
-            const bool empty = st.type() == fs::file_type::directory && cache::IsEmptyDirectory(it->path());
-            if (st.type() != fs::file_type::regular && st.type() != fs::file_type::symlink && !empty) continue;
+        bool root = true;
+        // With a trailing slash, the root's Lstat follows a link, as a
+        // directory iterator does. The walk ends at the first error.
+        filepath::WalkDir(dir_ + "/", [&](std::string_view path, const gopp::ptr<gopp::fs::DirEntry>& d, gopp::error err) -> gopp::error {
+            if (err) return err;
+            if (root) {
+                root = false;
+                return nullptr;
+            }
+            gos::FileMode type = d->Type();
+            const std::string p(path);
+            const bool empty = type.IsDir() && cache::IsEmptyDirectory(p);
+            const bool link = static_cast<bool>(type & gos::ModeSymlink);
+            if (!type.IsRegular() && !link && !empty) return nullptr;
             cache::FileEntry e;
-            e.path = it->path().lexically_relative(dir_).generic_string();
+            e.path = filepath::Rel(dir_, p).first.str();
             e.directory = empty;
-            if (st.type() == fs::file_type::symlink) e.link_target = fs::read_symlink(it->path(), ec).generic_string();
+            if (link) e.link_target = gos::Readlink(p).first.str();
             entries.push_back(std::move(e));
-        }
+            return nullptr;
+        });
         return cache::CheckLinks(entries);
     }
 
-    static void executable(const fs::path& p, bool exec) {
-        std::error_code ec;
-        fs::permissions(p, static_cast<fs::perms>(exec ? 0755 : 0644), fs::perm_options::replace, ec);
-    }
+    static void executable(const std::string& p, bool exec) { (void)gos::Chmod(p, exec ? 0755 : 0644); }
 };
 
 std::optional<std::string> untar(Unpacker& u, gopp::ptr<gopp::io::Reader> in) {
@@ -432,9 +477,9 @@ std::optional<std::string> untar(Unpacker& u, gopp::ptr<gopp::io::Reader> in) {
     }
 }
 
-std::optional<std::string> unzip(Unpacker& u, const fs::path& file) {
+std::optional<std::string> unzip(Unpacker& u, const std::string& file) {
     namespace zip = gopp::zip;
-    auto [zr, err] = zip::OpenReader(file.string());
+    auto [zr, err] = zip::OpenReader(file);
     if (err && err != zip::ErrInsecurePath) return std::format("can't be read as a zip archive: {}", err.Error().str());
     struct Close {
         gopp::ptr<zip::ReadCloser> r;
@@ -570,8 +615,7 @@ std::optional<std::string> Fetch(const Job& j, const std::string& file, const Op
 }
 
 std::optional<std::string> Unpack(const Job& j, const std::string& file, const std::string& dir) {
-    std::error_code ec;
-    fs::create_directories(dir, ec);
+    (void)gos::MkdirAll(dir, 0777);
     Unpacker u(j, dir);
     std::optional<std::string> err;
     switch (formatOf(j.filename)) {

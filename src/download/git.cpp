@@ -4,22 +4,32 @@
 
 #include <algorithm>
 #include <cctype>
-#include <filesystem>
 #include <format>
-#include <fstream>
 #include <map>
 #include <set>
 #include <sys/wait.h>
+#include <system_error>
 
-extern char** environ;
+#include <gopp/errors.hpp>
+#include <gopp/os.hpp>
+#include <gopp/path/filepath.hpp>
+#include <gopp/syscall.hpp>
 
 namespace jolt::git {
 
-namespace fs = std::filesystem;
+namespace filepath = gopp::filepath;
+namespace gos = gopp::os;
 using cxx::FieldDecl;
 using dsl::ValueType;
 
 namespace {
+
+// An error's text as std::error_code's message gives it for a system
+// call's errno ("Permission denied"), or as the error gives it.
+std::string errorText(const gopp::error& err) {
+    if (const auto* n = gopp::errors::As<gopp::syscall::Errno>(err)) return std::generic_category().message(n->Code);
+    return err.Error().str();
+}
 
 FieldDecl field(std::string name, ValueType type, bool required = false) {
     FieldDecl d;
@@ -98,7 +108,7 @@ public:
         std::optional<std::string> error;
         std::string out;
     };
-    Result Run(const fs::path& dir, const std::vector<std::string>& args) const {
+    Result Run(const std::string& dir, const std::vector<std::string>& args) const {
         std::vector<std::string> argv = {p_.git};
         argv.insert(argv.end(), cfg_.begin(), cfg_.end());
         argv.insert(argv.end(), args.begin(), args.end());
@@ -260,7 +270,7 @@ std::vector<std::pair<std::string, std::string>> Environment(const Programs& p, 
     std::vector<std::pair<std::string, std::string>> env = {
         {"PATH", p.path},
         {"HOME", home},
-        {"XDG_CONFIG_HOME", (fs::path(home) / ".config").string()},
+        {"XDG_CONFIG_HOME", filepath::Join(home, ".config").str()},
         {"TMPDIR", tmp},
         {"LANG", "C"},
         {"LC_ALL", "C"},
@@ -311,25 +321,24 @@ struct Checkouter {
     const Git& git;
 
     // label: the submodule's path from the top, or "" for the repository itself.
-    std::optional<std::string> repo(const fs::path& dir, const std::string& url, const std::string& rev, const std::string& label, bool top) {
+    std::optional<std::string> repo(const std::string& dir, const std::string& url, const std::string& rev, const std::string& label, bool top) {
         auto where = [&] { return label.empty() ? std::format("{} at {}", url, rev) : std::format("the submodule \"{}\" ({} at {})", label, url, rev); };
-        std::error_code ec;
-        fs::create_directories(dir, ec);
-        if (ec) return std::format("{}: can't create {}: {}", where(), dir.string(), ec.message());
+        if (auto err = gos::MkdirAll(dir, 0777)) return std::format("{}: can't create {}: {}", where(), dir, errorText(err));
         std::vector<std::string> init = {"init", "-q", "--template="};
         if (rev.size() == 64) init.push_back("--object-format=sha256");
-        init.push_back(dir.string());
-        if (auto e = git.Run(dir.parent_path(), init).error) return std::format("{}: git init failed: {}", where(), *e);
+        init.push_back(dir);
+        if (auto e = git.Run(filepath::Dir(dir).str(), init).error) return std::format("{}: git init failed: {}", where(), *e);
         if (auto e = git.Run(dir, {"remote", "add", "origin", url}).error) return std::format("{}: git remote failed: {}", where(), *e);
         // Objects borrowed from the reference repository, if it is one
         // (git's --reference-if-able); the tree is copied out, so nothing
         // keeps depending on it.
         if (top && !job.reference.empty()) {
-            fs::path ref = job.reference;
-            for (const fs::path& objects : {ref / ".git" / "objects", ref / "objects"}) {
-                if (!fs::is_directory(objects, ec)) continue;
-                fs::create_directories(dir / ".git" / "objects" / "info", ec);
-                std::ofstream(dir / ".git" / "objects" / "info" / "alternates", std::ios::binary) << fs::absolute(objects, ec).string() << "\n";
+            for (const std::string& objects : {filepath::Join(job.reference, ".git", "objects").str(), filepath::Join(job.reference, "objects").str()}) {
+                if (auto [fi, err] = gos::Stat(objects); err || !fi->IsDir()) continue;
+                const std::string info = filepath::Join(dir, ".git", "objects", "info").str();
+                (void)gos::MkdirAll(info, 0777);
+                auto [abs, aerr] = filepath::Abs(objects);
+                (void)gos::WriteFile(filepath::Join(info, "alternates"), (aerr ? std::string() : abs.str()) + "\n", 0666);
                 break;
             }
         }
@@ -341,8 +350,8 @@ struct Checkouter {
         if (top && !job.sparse.empty()) {
             std::string patterns;
             for (const auto& s : job.sparse) patterns += SparsePattern(s) + "\n";
-            fs::create_directories(dir / ".git" / "info", ec);
-            std::ofstream(dir / ".git" / "info" / "sparse-checkout", std::ios::binary) << patterns;
+            (void)gos::MkdirAll(filepath::Join(dir, ".git", "info"), 0777);
+            (void)gos::WriteFile(filepath::Join(dir, ".git", "info", "sparse-checkout"), patterns, 0666);
             for (const auto& [k, v] : {std::pair{"core.sparseCheckout", "true"}, std::pair{"core.sparseCheckoutCone", "false"}}) {
                 if (auto e = git.Run(dir, {"config", k, v}).error) return std::format("{}: git config failed: {}", where(), *e);
             }
@@ -355,7 +364,7 @@ struct Checkouter {
         return std::nullopt;
     }
 
-    std::optional<std::string> submodules(const fs::path& dir, const std::string& url, const std::string& rev, const std::string& label, bool top) {
+    std::optional<std::string> submodules(const std::string& dir, const std::string& url, const std::string& rev, const std::string& label, bool top) {
         auto where = [&] { return label.empty() ? std::format("{} at {}", url, rev) : std::format("the submodule \"{}\" ({} at {})", label, url, rev); };
         // The submodules rev's tree records: its gitlinks, and their commits.
         auto tree = git.Run(dir, {"ls-tree", "-r", "-z", "--full-tree", "HEAD"});
@@ -413,17 +422,15 @@ struct Checkouter {
             if (auto e = UrlProblem(subUrl)) return std::format("{}: the submodule \"{}\" has the URL \"{}\", which {}", where(), sub, Redacted(*given), *e);
             // Checked out where git left its empty directory, never through
             // a symbolic link.
-            fs::path at = dir;
-            std::error_code ec;
+            std::string at = dir;
             for (const auto& part : parts(path)) {
-                at /= part;
-                auto st = fs::symlink_status(at, ec);
-                if (st.type() != fs::file_type::directory) {
+                at = filepath::Join(at, part).str();
+                if (auto [fi, err] = gos::Lstat(at); err || !fi->IsDir()) {
                     return std::format("{}: the submodule \"{}\" can't be checked out: \"{}\" isn't a directory of the checkout", where(), sub,
-                                       at.lexically_relative(dir).generic_string());
+                                       filepath::Rel(dir, at).first.str());
                 }
             }
-            if (!fs::is_empty(at, ec)) return std::format("{}: the submodule \"{}\" can't be checked out: its directory isn't empty", where(), sub);
+            if (auto [entries, err] = gos::ReadDir(at); err || !entries.empty()) return std::format("{}: the submodule \"{}\" can't be checked out: its directory isn't empty", where(), sub);
             if (auto e = repo(at, subUrl, commit, sub, false)) return e;
         }
         return std::nullopt;
@@ -434,31 +441,35 @@ struct Checkouter {
 
 std::optional<std::string> Checkout(const Job& j, const Programs& p, const std::string& tmp, const std::string& tree, const Options& o) {
     std::vector<std::string> env;
-    for (char** e = environ; *e; ++e) env.emplace_back(*e);
-    std::error_code ec;
-    const fs::path home = fs::path(tmp) / "home", work = fs::path(tmp) / "tmp", repo = fs::path(tmp) / "repo";
-    for (const auto& d : {home, work}) fs::create_directories(d, ec);
-    if (ec) return std::format("can't create {}: {}", tmp, ec.message());
+    for (const auto& e : gos::Environ()) env.emplace_back(e.str());
+    const std::string home = filepath::Join(tmp, "home").str(), work = filepath::Join(tmp, "tmp").str(), repo = filepath::Join(tmp, "repo").str();
+    // As before, the last one's error is the one that counts.
+    gopp::error err;
+    for (const auto& d : {home, work}) err = gos::MkdirAll(d, 0777);
+    if (err) return std::format("can't create {}: {}", tmp, errorText(err));
     if (j.lfs && !p.lfs) return "git-lfs isn't available";
     Git git(p, Environment(p, home, work, env, o), j.lfs);
     Checkouter c{j, git};
     if (auto e = c.repo(repo, j.url, j.rev, "", true)) return e;
     // Without .git directories or files, at any depth.
-    std::vector<fs::path> dotGit;
-    for (auto it = fs::recursive_directory_iterator(repo, ec); !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
-        if (it->path().filename() == ".git") {
-            dotGit.push_back(it->path());
-            it.disable_recursion_pending();
+    std::vector<std::string> dotGit;
+    bool root = true;
+    err = filepath::WalkDir(repo, [&](std::string_view path, const gopp::ptr<gopp::fs::DirEntry>& d, gopp::error werr) -> gopp::error {
+        if (werr) return werr;
+        if (root) {
+            root = false;
+            return nullptr;
         }
-    }
-    if (ec) return std::format("can't read the checkout: {}", ec.message());
+        if (d->Name() != ".git") return nullptr;
+        dotGit.emplace_back(path);
+        return d->IsDir() ? filepath::SkipDir : nullptr;
+    });
+    if (err) return std::format("can't read the checkout: {}", errorText(err));
     for (const auto& d : dotGit) {
-        fs::remove_all(d, ec);
-        if (ec) return std::format("can't remove {}: {}", d.string(), ec.message());
+        if (auto rerr = gos::RemoveAll(d)) return std::format("can't remove {}: {}", d, errorText(rerr));
     }
-    fs::create_directories(fs::path(tree).parent_path(), ec);
-    fs::rename(repo, tree, ec);
-    if (ec) return std::format("can't keep the checkout: {}", ec.message());
+    (void)gos::MkdirAll(filepath::Dir(tree), 0777);
+    if (auto rerr = gos::Rename(repo, tree)) return std::format("can't keep the checkout: {}", errorText(rerr));
     return std::nullopt;
 }
 

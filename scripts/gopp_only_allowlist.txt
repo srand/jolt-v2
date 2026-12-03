@@ -14,8 +14,6 @@ src/cache/local.hpp
 src/cache/remote.cpp
 src/cache/server_config.cpp
 src/cache/shared_store.cpp
-src/download/download.cpp
-src/download/git.cpp
 src/engine/activity.cpp
 src/engine/activity.hpp
 src/engine/client_config.cpp
@@ -95,7 +93,6 @@ tests/cache/local_test.cpp
 tests/cache/server_test.cpp
 tests/cache/shared_store_test.cpp
 tests/cache/testserver.hpp
-tests/download/download_test.cpp
 tests/engine/activity_test.cpp
 tests/engine/client_config_test.cpp
 tests/engine/cpus_test.cpp

@@ -9,20 +9,18 @@
 #include <gopp/crypto/sha256.hpp>
 #include <gopp/io.hpp>
 #include <gopp/net/http/httptest.hpp>
+#include <gopp/os.hpp>
+#include <gopp/path/filepath.hpp>
 
 #include <gtest/gtest.h>
 
 #include <atomic>
-#include <cstdlib>
-#include <filesystem>
-#include <fstream>
 #include <map>
-#include <sstream>
-#include <unistd.h>
 
 using namespace jolt;
 using dsl::Value;
-namespace fs = std::filesystem;
+namespace filepath = gopp::filepath;
+namespace gos = gopp::os;
 
 namespace {
 
@@ -95,14 +93,41 @@ std::string zipOf(const std::vector<Entry>& entries) {
     return std::string(gopp::asStringView(buf->Bytes()));
 }
 
-std::string readFile(const fs::path& p) {
-    std::ifstream f(p, std::ios::binary);
-    std::stringstream ss;
-    ss << f.rdbuf();
-    return ss.str();
+std::string readFile(const std::string& p) {
+    auto [data, err] = gos::ReadFile(p);
+    return std::string(gopp::asStringView(data));
 }
 
-bool executable(const fs::path& p) { return (fs::status(p).permissions() & fs::perms::owner_exec) != fs::perms::none; }
+bool executable(const std::string& p) {
+    auto [fi, err] = gos::Stat(p);
+    return !err && (fi->Mode() & gos::FileMode(0100));
+}
+
+// Whether p exists, following a symbolic link there.
+bool exists(const std::string& p) { return !gos::Stat(p).second; }
+
+bool isSymlink(const std::string& p) {
+    auto [fi, err] = gos::Lstat(p);
+    return !err && (fi->Mode() & gos::ModeSymlink);
+}
+
+// Whether p is a directory: following a link there, or not (Lstat).
+bool isDirectory(const std::string& p) {
+    auto [fi, err] = gos::Stat(p);
+    return !err && fi->IsDir();
+}
+bool isOwnDirectory(const std::string& p) {
+    auto [fi, err] = gos::Lstat(p);
+    return !err && fi->IsDir();
+}
+
+// Whether the directory p holds nothing.
+bool isEmpty(const std::string& p) {
+    auto [entries, err] = gos::ReadDir(p);
+    return !err && entries.empty();
+}
+
+std::string readLink(const std::string& p) { return gos::Readlink(p).first.str(); }
 
 // The fields a task gives rule.http.get, for Check.
 cxx::FieldValues getFields(const std::string& url, const std::string& sha256) {
@@ -130,7 +155,7 @@ protected:
     gopp::ptr<gopp::httptest::Server> server;
     std::function<void(gopp::http::ResponseWriter&, gopp::http::Request&)> handler;
     std::atomic<int> requests{0};
-    fs::path dir;
+    std::string dir;
     download::Options options;
 
     void SetUp() override {
@@ -141,16 +166,16 @@ protected:
         options.transport = server->Client().Transport;
         options.waits = {std::chrono::milliseconds(10), std::chrono::milliseconds(10), std::chrono::milliseconds(10)};
         options.idle = std::chrono::milliseconds(500);
-        const char* home = std::getenv("HOME");
-        dir = fs::path(home ? home : ".") / ".cache" / "jolt-tests" /
-              ("download-" + std::to_string(::getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
-        fs::remove_all(dir);
-        fs::create_directories(dir);
+        auto [home, set] = gos::LookupEnv("HOME");
+        dir = filepath::Join(set ? home.str() : std::string("."), ".cache", "jolt-tests",
+                             "download-" + std::to_string(gos::Getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name())
+                  .str();
+        (void)gos::RemoveAll(dir);
+        ASSERT_FALSE(gos::MkdirAll(dir, 0777));
     }
     void TearDown() override {
         server->Close();
-        std::error_code ec;
-        fs::remove_all(dir, ec);
+        (void)gos::RemoveAll(dir);
     }
     std::string url(const std::string& path) const { return server->URL.str() + path; }
     static void serve(gopp::http::ResponseWriter& w, const std::string& body) { gopp::io::WriteString(w, body); }
@@ -277,14 +302,14 @@ TEST_F(HttpPrimitiveTest, S01_TheBodyIsWrittenOnceItsHashMatches) {
         serve(w, "contents");
     };
     auto j = checked(getFields(url("/f.tar"), hexOf("contents")));
-    EXPECT_FALSE(download::Fetch(j, dir / "f.tar", options));
-    EXPECT_EQ(readFile(dir / "f.tar"), "contents");
+    EXPECT_FALSE(download::Fetch(j, filepath::Join(dir, "f.tar").str(), options));
+    EXPECT_EQ(readFile(filepath::Join(dir, "f.tar").str()), "contents");
 }
 
 TEST_F(HttpPrimitiveTest, S03_AHashMismatchNamesTheUrlAndBothHashes) {
     handler = [](auto& w, auto&) { serve(w, "other"); };
     auto j = checked(getFields(url("/f.tar"), hexOf("contents")));
-    auto e = download::Fetch(j, dir / "f.tar", options);
+    auto e = download::Fetch(j, filepath::Join(dir, "f.tar").str(), options);
     ASSERT_TRUE(e);
     EXPECT_NE(e->find(url("/f.tar")), std::string::npos) << *e;
     EXPECT_NE(e->find(hexOf("contents")), std::string::npos) << *e;
@@ -294,7 +319,7 @@ TEST_F(HttpPrimitiveTest, S03_AHashMismatchNamesTheUrlAndBothHashes) {
 
 TEST_F(HttpPrimitiveTest, S04_AStatusThatIsntSuccessFailsWithoutRetrying) {
     handler = [](auto& w, auto&) { w.WriteHeader(404); };
-    auto e = download::Fetch(checked(getFields(url("/f.tar"), hexOf("x"))), dir / "f.tar", options);
+    auto e = download::Fetch(checked(getFields(url("/f.tar"), hexOf("x"))), filepath::Join(dir, "f.tar").str(), options);
     ASSERT_TRUE(e);
     EXPECT_NE(e->find("404"), std::string::npos) << *e;
     EXPECT_NE(e->find(url("/f.tar")), std::string::npos) << *e;
@@ -306,13 +331,13 @@ TEST_F(HttpPrimitiveTest, S05_A503IsRetried) {
         if (requests == 1) w.WriteHeader(503);
         else serve(w, "contents");
     };
-    EXPECT_FALSE(download::Fetch(checked(getFields(url("/f.tar"), hexOf("contents"))), dir / "f.tar", options));
+    EXPECT_FALSE(download::Fetch(checked(getFields(url("/f.tar"), hexOf("contents"))), filepath::Join(dir, "f.tar").str(), options));
     EXPECT_EQ(requests, 2);
 }
 
 TEST_F(HttpPrimitiveTest, TransientFailuresAreRetriedThreeTimesThenNamed) {
     handler = [](auto& w, auto&) { w.WriteHeader(429); };
-    auto e = download::Fetch(checked(getFields(url("/f.tar"), hexOf("x"))), dir / "f.tar", options);
+    auto e = download::Fetch(checked(getFields(url("/f.tar"), hexOf("x"))), filepath::Join(dir, "f.tar").str(), options);
     ASSERT_TRUE(e);
     EXPECT_EQ(requests, 4);
     EXPECT_NE(e->find("4 attempts"), std::string::npos) << *e;
@@ -329,7 +354,7 @@ TEST_F(HttpPrimitiveTest, NoDataForTheIdleTimeFailsTheAttempt) {
         if (auto* f = dynamic_cast<gopp::http::Flusher*>(&w)) f->Flush();
         gopp::time::Sleep(std::chrono::milliseconds(1500));
     };
-    auto e = download::Fetch(checked(getFields(url("/f.tar"), hexOf("x"))), dir / "f.tar", options);
+    auto e = download::Fetch(checked(getFields(url("/f.tar"), hexOf("x"))), filepath::Join(dir, "f.tar").str(), options);
     ASSERT_TRUE(e);
     EXPECT_NE(e->find("no data for"), std::string::npos) << *e;
 }
@@ -347,7 +372,7 @@ TEST_F(HttpPrimitiveTest, S06_RedirectsAreFollowedRelativeOrAbsolute) {
             serve(w, "contents");
         }
     };
-    EXPECT_FALSE(download::Fetch(checked(getFields(url("/a/f.tar"), hexOf("contents"))), dir / "f.tar", options));
+    EXPECT_FALSE(download::Fetch(checked(getFields(url("/a/f.tar"), hexOf("contents"))), filepath::Join(dir, "f.tar").str(), options));
     EXPECT_EQ(requests, 3);
 }
 
@@ -358,7 +383,7 @@ TEST_F(HttpPrimitiveTest, S07_WithRedirectErrorARedirectFails) {
     };
     auto f = getFields(url("/f.tar"), hexOf("x"));
     f["redirect"] = Value::String("error");
-    auto e = download::Fetch(checked(f), dir / "f.tar", options);
+    auto e = download::Fetch(checked(f), filepath::Join(dir, "f.tar").str(), options);
     ASSERT_TRUE(e);
     for (const std::string& s : {url("/f.tar"), std::string("302"), std::string("https://mirror.example/p.tar.gz")}) EXPECT_NE(e->find(s), std::string::npos) << *e;
 }
@@ -368,7 +393,7 @@ TEST_F(HttpPrimitiveTest, ElevenRedirectsAreTooMany) {
         w.Header().Set("Location", "/again");
         w.WriteHeader(302);
     };
-    auto e = download::Fetch(checked(getFields(url("/f.tar"), hexOf("x"))), dir / "f.tar", options);
+    auto e = download::Fetch(checked(getFields(url("/f.tar"), hexOf("x"))), filepath::Join(dir, "f.tar").str(), options);
     ASSERT_TRUE(e);
     EXPECT_NE(e->find("more than 10 redirects"), std::string::npos) << *e;
     EXPECT_EQ(requests, 11);
@@ -379,7 +404,7 @@ TEST_F(HttpPrimitiveTest, ARedirectToAnotherSchemeFails) {
         w.Header().Set("Location", "ftp://files.example/f.tar");
         w.WriteHeader(302);
     };
-    auto e = download::Fetch(checked(getFields(url("/f.tar"), hexOf("x"))), dir / "f.tar", options);
+    auto e = download::Fetch(checked(getFields(url("/f.tar"), hexOf("x"))), filepath::Join(dir, "f.tar").str(), options);
     ASSERT_TRUE(e);
     EXPECT_NE(e->find("ftp://files.example/f.tar"), std::string::npos) << *e;
 }
@@ -397,7 +422,7 @@ TEST_F(HttpPrimitiveTest, S13_PostSendsItsHeadersAndBody) {
     f["method"] = Value::String("POST");
     f["headers"] = Value::Map({{"Accept", Value::String("application/zip")}});
     f["body"] = Value::String("{\"week\": 47}");
-    EXPECT_FALSE(download::Fetch(checked(f), dir / "report.zip", options));
+    EXPECT_FALSE(download::Fetch(checked(f), filepath::Join(dir, "report.zip").str(), options));
     EXPECT_EQ(method, "POST");
     EXPECT_EQ(accept, "application/zip");
     EXPECT_EQ(got, "{\"week\": 47}");
@@ -407,39 +432,39 @@ TEST_F(HttpPrimitiveTest, S13_PostSendsItsHeadersAndBody) {
 
 TEST_F(HttpPrimitiveTest, S01_AGzipTarIsUnpackedWithStrip) {
     std::string data = tarOf({{"p-1/", "", 0755, gopp::tar::TypeDir}, {"p-1/CMakeLists.txt", "project(p)\n"}, {"p-1/src/a.c", "int a;\n"}, {"top", "x"}}, true);
-    std::ofstream(dir / "p.tar.gz", std::ios::binary) << data;
+    (void)gos::WriteFile(filepath::Join(dir, "p.tar.gz").str(), data, 0666);
     auto f = getFields("https://files.example/p.tar.gz", hexOf(data));
     f["strip"] = Value::Int(1);
-    ASSERT_FALSE(download::Unpack(checked(f), dir / "p.tar.gz", dir / "tree"));
-    EXPECT_EQ(readFile(dir / "tree/CMakeLists.txt"), "project(p)\n");
-    EXPECT_EQ(readFile(dir / "tree/src/a.c"), "int a;\n");
-    EXPECT_FALSE(fs::exists(dir / "tree/top"));  // no more than strip parts: skipped
+    ASSERT_FALSE(download::Unpack(checked(f), filepath::Join(dir, "p.tar.gz").str(), filepath::Join(dir, "tree").str()));
+    EXPECT_EQ(readFile(filepath::Join(dir, "tree/CMakeLists.txt").str()), "project(p)\n");
+    EXPECT_EQ(readFile(filepath::Join(dir, "tree/src/a.c").str()), "int a;\n");
+    EXPECT_FALSE(exists(filepath::Join(dir, "tree/top").str()));  // no more than strip parts: skipped
 }
 
 TEST_F(HttpPrimitiveTest, APlainTarAndAZipAreUnpacked) {
     std::string t = tarOf({{"a.txt", "tar"}}, false);
-    std::ofstream(dir / "a.tar", std::ios::binary) << t;
-    ASSERT_FALSE(download::Unpack(checked(getFields("https://files.example/a.tar", hexOf(t))), dir / "a.tar", dir / "t"));
-    EXPECT_EQ(readFile(dir / "t/a.txt"), "tar");
+    (void)gos::WriteFile(filepath::Join(dir, "a.tar").str(), t, 0666);
+    ASSERT_FALSE(download::Unpack(checked(getFields("https://files.example/a.tar", hexOf(t))), filepath::Join(dir, "a.tar").str(), filepath::Join(dir, "t").str()));
+    EXPECT_EQ(readFile(filepath::Join(dir, "t/a.txt").str()), "tar");
     std::string z = zipOf({{"d/", "", 0755 | 0x80000000u}, {"d/b.txt", "zip"}});
-    std::ofstream(dir / "b.zip", std::ios::binary) << z;
-    ASSERT_FALSE(download::Unpack(checked(getFields("https://files.example/b.zip", hexOf(z))), dir / "b.zip", dir / "z"));
-    EXPECT_EQ(readFile(dir / "z/d/b.txt"), "zip");
+    (void)gos::WriteFile(filepath::Join(dir, "b.zip").str(), z, 0666);
+    ASSERT_FALSE(download::Unpack(checked(getFields("https://files.example/b.zip", hexOf(z))), filepath::Join(dir, "b.zip").str(), filepath::Join(dir, "z").str()));
+    EXPECT_EQ(readFile(filepath::Join(dir, "z/d/b.txt").str()), "zip");
 }
 
 TEST_F(HttpPrimitiveTest, S16_ExecutableBitsSurvive) {
     std::string data = tarOf({{"p/autogen.sh", "#!/bin/sh\n", 0755}, {"p/README.md", "hi", 0644}}, true);
-    std::ofstream(dir / "p.tar.gz", std::ios::binary) << data;
+    (void)gos::WriteFile(filepath::Join(dir, "p.tar.gz").str(), data, 0666);
     auto f = getFields("https://files.example/p.tar.gz", hexOf(data));
     f["strip"] = Value::Int(1);
-    ASSERT_FALSE(download::Unpack(checked(f), dir / "p.tar.gz", dir / "tree"));
-    EXPECT_TRUE(executable(dir / "tree/autogen.sh"));
-    EXPECT_FALSE(executable(dir / "tree/README.md"));
+    ASSERT_FALSE(download::Unpack(checked(f), filepath::Join(dir, "p.tar.gz").str(), filepath::Join(dir, "tree").str()));
+    EXPECT_TRUE(executable(filepath::Join(dir, "tree/autogen.sh").str()));
+    EXPECT_FALSE(executable(filepath::Join(dir, "tree/README.md").str()));
     std::string z = zipOf({{"run.sh", "#!/bin/sh\n", 0755}, {"doc.txt", "d", 0644}});
-    std::ofstream(dir / "z.zip", std::ios::binary) << z;
-    ASSERT_FALSE(download::Unpack(checked(getFields("https://files.example/z.zip", hexOf(z))), dir / "z.zip", dir / "z"));
-    EXPECT_TRUE(executable(dir / "z/run.sh"));
-    EXPECT_FALSE(executable(dir / "z/doc.txt"));
+    (void)gos::WriteFile(filepath::Join(dir, "z.zip").str(), z, 0666);
+    ASSERT_FALSE(download::Unpack(checked(getFields("https://files.example/z.zip", hexOf(z))), filepath::Join(dir, "z.zip").str(), filepath::Join(dir, "z").str()));
+    EXPECT_TRUE(executable(filepath::Join(dir, "z/run.sh").str()));
+    EXPECT_FALSE(executable(filepath::Join(dir, "z/doc.txt").str()));
 }
 
 TEST_F(HttpPrimitiveTest, S12_EntriesThatLeaveTheTreeFail) {
@@ -461,11 +486,11 @@ TEST_F(HttpPrimitiveTest, S12_EntriesThatLeaveTheTreeFail) {
     int k = 0;
     for (const auto& c : cases) {
         std::string data = tarOf(c.entries, false);
-        fs::path file = dir / (std::to_string(k) + ".tar");
-        std::ofstream(file, std::ios::binary) << data;
+        std::string file = filepath::Join(dir, std::to_string(k) + ".tar").str();
+        (void)gos::WriteFile(file, data, 0666);
         auto f = getFields("https://files.example/a.tar", hexOf(data));
         f["strip"] = Value::Int(1);
-        auto e = download::Unpack(checked(f), file, dir / ("t" + std::to_string(k++)));
+        auto e = download::Unpack(checked(f), file, filepath::Join(dir, "t" + std::to_string(k++)).str());
         ASSERT_TRUE(e) << c.named;
         EXPECT_NE(e->find(c.named), std::string::npos) << *e;
     }
@@ -480,17 +505,17 @@ TEST_F(HttpPrimitiveTest, CACHE004_S08_SymbolicLinksStayLinksAndHardLinksBecomeC
                               {"p/chain", "", 0777, gopp::tar::TypeSymlink, "file-link"},
                               {"p/hard", "", 0644, gopp::tar::TypeLink, "p/real/f.txt"}},
                              false);
-    std::ofstream(dir / "p.tar", std::ios::binary) << data;
+    (void)gos::WriteFile(filepath::Join(dir, "p.tar").str(), data, 0666);
     auto f = getFields("https://files.example/p.tar", hexOf(data));
     f["strip"] = Value::Int(1);
-    ASSERT_FALSE(download::Unpack(checked(f), dir / "p.tar", dir / "tree"));
+    ASSERT_FALSE(download::Unpack(checked(f), filepath::Join(dir, "p.tar").str(), filepath::Join(dir, "tree").str()));
     for (const auto& [p, target] : std::vector<std::pair<std::string, std::string>>{{"file-link", "real/f.txt"}, {"dir-link", "real"}, {"chain", "file-link"}}) {
-        ASSERT_TRUE(fs::is_symlink(dir / "tree" / p)) << p;
-        EXPECT_EQ(fs::read_symlink(dir / "tree" / p), fs::path(target)) << p;
+        ASSERT_TRUE(isSymlink(filepath::Join(dir, "tree", p).str())) << p;
+        EXPECT_EQ(readLink(filepath::Join(dir, "tree", p).str()), std::string(target)) << p;
     }
-    for (const char* p : {"file-link", "dir-link/f.txt", "chain", "hard"}) EXPECT_EQ(readFile(dir / "tree" / p), "content") << p;
-    EXPECT_FALSE(fs::is_symlink(dir / "tree/hard"));
-    EXPECT_TRUE(executable(dir / "tree/file-link"));
+    for (const char* p : {"file-link", "dir-link/f.txt", "chain", "hard"}) EXPECT_EQ(readFile(filepath::Join(dir, "tree", p).str()), "content") << p;
+    EXPECT_FALSE(isSymlink(filepath::Join(dir, "tree/hard").str()));
+    EXPECT_TRUE(executable(filepath::Join(dir, "tree/file-link").str()));
 }
 
 // An archive's empty directories stay in tree/, empty (CACHE-005), in a
@@ -501,33 +526,33 @@ TEST_F(HttpPrimitiveTest, CACHE005_S05_UnpackingKeepsAnArchivesEmptyDirectories)
                               {"p/usr/lib/", "", 0755, gopp::tar::TypeDir},
                               {"p/lib", "", 0777, gopp::tar::TypeSymlink, "usr/lib"}},
                              true);
-    std::ofstream(dir / "p.tar.gz", std::ios::binary) << data;
+    (void)gos::WriteFile(filepath::Join(dir, "p.tar.gz").str(), data, 0666);
     auto f = getFields("https://files.example/p.tar.gz", hexOf(data));
     f["strip"] = Value::Int(1);
-    ASSERT_FALSE(download::Unpack(checked(f), dir / "p.tar.gz", dir / "tree"));
+    ASSERT_FALSE(download::Unpack(checked(f), filepath::Join(dir, "p.tar.gz").str(), filepath::Join(dir, "tree").str()));
     for (const char* d : {"proc", "usr/lib"}) {
-        EXPECT_TRUE(fs::is_directory(fs::symlink_status(dir / "tree" / d))) << d;
-        EXPECT_TRUE(fs::is_empty(dir / "tree" / d)) << d;
+        EXPECT_TRUE(isOwnDirectory(filepath::Join(dir, "tree", d).str())) << d;
+        EXPECT_TRUE(isEmpty(filepath::Join(dir, "tree", d).str())) << d;
     }
-    EXPECT_EQ(fs::read_symlink(dir / "tree/lib"), fs::path("usr/lib"));
+    EXPECT_EQ(readLink(filepath::Join(dir, "tree/lib").str()), std::string("usr/lib"));
 
     std::string z = zipOf({{"p/bin/busybox", "busybox", 0755}, {"p/proc/", "", 0755}});
-    std::ofstream(dir / "p.zip", std::ios::binary) << z;
+    (void)gos::WriteFile(filepath::Join(dir, "p.zip").str(), z, 0666);
     auto zf = getFields("https://files.example/p.zip", hexOf(z));
     zf["strip"] = Value::Int(1);
-    ASSERT_FALSE(download::Unpack(checked(zf), dir / "p.zip", dir / "ztree"));
-    EXPECT_TRUE(fs::is_directory(dir / "ztree/proc"));
-    EXPECT_TRUE(fs::is_empty(dir / "ztree/proc"));
+    ASSERT_FALSE(download::Unpack(checked(zf), filepath::Join(dir, "p.zip").str(), filepath::Join(dir, "ztree").str()));
+    EXPECT_TRUE(isDirectory(filepath::Join(dir, "ztree/proc").str()));
+    EXPECT_TRUE(isEmpty(filepath::Join(dir, "ztree/proc").str()));
 }
 
 TEST_F(HttpPrimitiveTest, CACHE004_S08_AZipsSymbolicLinksStayLinks) {
     std::string data = zipOf({{"p/real.txt", "content", 0644}, {"p/link", "", 0777, gopp::tar::TypeSymlink, "real.txt"}});
-    std::ofstream(dir / "p.zip", std::ios::binary) << data;
+    (void)gos::WriteFile(filepath::Join(dir, "p.zip").str(), data, 0666);
     auto f = getFields("https://files.example/p.zip", hexOf(data));
     f["strip"] = Value::Int(1);
-    ASSERT_FALSE(download::Unpack(checked(f), dir / "p.zip", dir / "tree"));
-    ASSERT_TRUE(fs::is_symlink(dir / "tree/link"));
-    EXPECT_EQ(fs::read_symlink(dir / "tree/link"), fs::path("real.txt"));
+    ASSERT_FALSE(download::Unpack(checked(f), filepath::Join(dir, "p.zip").str(), filepath::Join(dir, "tree").str()));
+    ASSERT_TRUE(isSymlink(filepath::Join(dir, "tree/link").str()));
+    EXPECT_EQ(readLink(filepath::Join(dir, "tree/link").str()), std::string("real.txt"));
 }
 
 // An absolute target is rewritten as the relative target of the same path
@@ -539,32 +564,32 @@ TEST_F(HttpPrimitiveTest, CACHE004_S11_AnAbsoluteLinkIsRewrittenAsRelative) {
                               {"p/lib", "", 0777, gopp::tar::TypeSymlink, "/usr/lib"},
                               {"p/usr/sbin/sh", "", 0777, gopp::tar::TypeSymlink, "/bin/busybox"}},
                              false);
-    std::ofstream(dir / "p.tar", std::ios::binary) << data;
+    (void)gos::WriteFile(filepath::Join(dir, "p.tar").str(), data, 0666);
     auto f = getFields("https://files.example/p.tar", hexOf(data));
     f["strip"] = Value::Int(1);
-    ASSERT_FALSE(download::Unpack(checked(f), dir / "p.tar", dir / "tree"));
+    ASSERT_FALSE(download::Unpack(checked(f), filepath::Join(dir, "p.tar").str(), filepath::Join(dir, "tree").str()));
     for (const auto& [p, target] : std::vector<std::pair<std::string, std::string>>{{"bin/sh", "busybox"}, {"lib", "usr/lib"}, {"usr/sbin/sh", "../../bin/busybox"}}) {
-        ASSERT_TRUE(fs::is_symlink(dir / "tree" / p)) << p;
-        EXPECT_EQ(fs::read_symlink(dir / "tree" / p), fs::path(target)) << p;
+        ASSERT_TRUE(isSymlink(filepath::Join(dir, "tree", p).str())) << p;
+        EXPECT_EQ(readLink(filepath::Join(dir, "tree", p).str()), std::string(target)) << p;
     }
-    EXPECT_EQ(readFile(dir / "tree/lib/libc.so"), "libc");
+    EXPECT_EQ(readFile(filepath::Join(dir, "tree/lib/libc.so").str()), "libc");
 
     std::string z = zipOf({{"p/bin/busybox", "busybox", 0755}, {"p/bin/sh", "", 0777, gopp::tar::TypeSymlink, "/bin/busybox"}});
-    std::ofstream(dir / "p.zip", std::ios::binary) << z;
+    (void)gos::WriteFile(filepath::Join(dir, "p.zip").str(), z, 0666);
     auto zf = getFields("https://files.example/p.zip", hexOf(z));
     zf["strip"] = Value::Int(1);
-    ASSERT_FALSE(download::Unpack(checked(zf), dir / "p.zip", dir / "ztree"));
-    EXPECT_EQ(fs::read_symlink(dir / "ztree/bin/sh"), fs::path("busybox"));
+    ASSERT_FALSE(download::Unpack(checked(zf), filepath::Join(dir, "p.zip").str(), filepath::Join(dir, "ztree").str()));
+    EXPECT_EQ(readLink(filepath::Join(dir, "ztree/bin/sh").str()), std::string("busybox"));
 }
 
 // Rewritten, an absolute link still meets the target rule: one that names
 // nothing in the tree fails, naming the link; nothing is followed outside.
 TEST_F(HttpPrimitiveTest, CACHE004_S11_ARewrittenLinkThatNamesNothingFails) {
     std::string data = tarOf({{"p/l", "", 0777, gopp::tar::TypeSymlink, "/etc/passwd"}}, false);
-    std::ofstream(dir / "p.tar", std::ios::binary) << data;
+    (void)gos::WriteFile(filepath::Join(dir, "p.tar").str(), data, 0666);
     auto f = getFields("https://files.example/p.tar", hexOf(data));
     f["strip"] = Value::Int(1);
-    auto e = download::Unpack(checked(f), dir / "p.tar", dir / "tree");
+    auto e = download::Unpack(checked(f), filepath::Join(dir, "p.tar").str(), filepath::Join(dir, "tree").str());
     ASSERT_TRUE(e);
     EXPECT_NE(e->find("\"l\""), std::string::npos) << *e;
     EXPECT_NE(e->find("names nothing"), std::string::npos) << *e;
@@ -573,8 +598,8 @@ TEST_F(HttpPrimitiveTest, CACHE004_S11_ARewrittenLinkThatNamesNothingFails) {
 TEST_F(HttpPrimitiveTest, CACHE004_ALinkToALinkThatLeavesTheTreeOrACycleFails) {
     for (const auto& entries : std::vector<std::vector<Entry>>{{{"l", "", 0777, gopp::tar::TypeSymlink, "m"}, {"m", "", 0777, gopp::tar::TypeSymlink, "l"}}}) {
         std::string data = tarOf(entries, false);
-        std::ofstream(dir / "c.tar", std::ios::binary) << data;
-        auto e = download::Unpack(checked(getFields("https://files.example/c.tar", hexOf(data))), dir / "c.tar", dir / "cycle");
+        (void)gos::WriteFile(filepath::Join(dir, "c.tar").str(), data, 0666);
+        auto e = download::Unpack(checked(getFields("https://files.example/c.tar", hexOf(data))), filepath::Join(dir, "c.tar").str(), filepath::Join(dir, "cycle").str());
         ASSERT_TRUE(e);
         EXPECT_NE(e->find("names nothing"), std::string::npos) << *e;
     }
@@ -582,15 +607,15 @@ TEST_F(HttpPrimitiveTest, CACHE004_ALinkToALinkThatLeavesTheTreeOrACycleFails) {
 
 TEST_F(HttpPrimitiveTest, ALinkToNothingInTheArchiveFails) {
     std::string data = tarOf({{"l", "", 0777, gopp::tar::TypeSymlink, "missing"}}, false);
-    std::ofstream(dir / "p.tar", std::ios::binary) << data;
-    auto e = download::Unpack(checked(getFields("https://files.example/p.tar", hexOf(data))), dir / "p.tar", dir / "tree");
+    (void)gos::WriteFile(filepath::Join(dir, "p.tar").str(), data, 0666);
+    auto e = download::Unpack(checked(getFields("https://files.example/p.tar", hexOf(data))), filepath::Join(dir, "p.tar").str(), filepath::Join(dir, "tree").str());
     ASSERT_TRUE(e);
     EXPECT_NE(e->find("\"l\""), std::string::npos) << *e;
 }
 
 TEST_F(HttpPrimitiveTest, AFileThatIsntAnArchiveFails) {
-    std::ofstream(dir / "p.tar.gz", std::ios::binary) << "not gzip";
-    auto e = download::Unpack(checked(getFields("https://files.example/p.tar.gz", hexOf("not gzip"))), dir / "p.tar.gz", dir / "tree");
+    (void)gos::WriteFile(filepath::Join(dir, "p.tar.gz").str(), "not gzip", 0666);
+    auto e = download::Unpack(checked(getFields("https://files.example/p.tar.gz", hexOf("not gzip"))), filepath::Join(dir, "p.tar.gz").str(), filepath::Join(dir, "tree").str());
     ASSERT_TRUE(e);
     EXPECT_NE(e->find("gzip"), std::string::npos) << *e;
 }
