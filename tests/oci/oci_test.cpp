@@ -6,12 +6,12 @@
 
 #include <gtest/gtest.h>
 
-#include <filesystem>
-#include <fstream>
-#include <unistd.h>
+#include <gopp/os.hpp>
+#include <gopp/path/filepath.hpp>
 
 using namespace jolt;
-namespace fs = std::filesystem;
+namespace filepath = gopp::filepath;
+namespace gos = gopp::os;
 
 namespace {
 
@@ -28,16 +28,17 @@ const std::string digest = "sha256:" + std::string(64, 'a');
 
 class ConfigFileTest : public ::testing::Test {
 protected:
-    fs::path dir;
+    std::string dir;
     void SetUp() override {
-        dir = fs::temp_directory_path() / ("jolt-docker-config-" + std::to_string(::getpid()) + "-" +
-                                           ::testing::UnitTest::GetInstance()->current_test_info()->name());
-        fs::create_directories(dir);
+        dir = filepath::Join(gos::TempDir(), "jolt-docker-config-" + std::to_string(gos::Getpid()) + "-" +
+                                                 ::testing::UnitTest::GetInstance()->current_test_info()->name())
+                  .str();
+        (void)gos::MkdirAll(dir, 0777);
     }
-    void TearDown() override { fs::remove_all(dir); }
-    fs::path config(const std::string& text) {
-        std::ofstream(dir / "config.json") << text;
-        return dir / "config.json";
+    void TearDown() override { (void)gos::RemoveAll(dir); }
+    std::string config(const std::string& text) {
+        (void)gos::WriteFile(filepath::Join(dir, "config.json"), text, 0666);
+        return filepath::Join(dir, "config.json").str();
     }
 };
 
@@ -157,7 +158,7 @@ TEST_F(ConfigFileTest, DOCKER003_CredentialHelpersArentRun) {
 }
 
 TEST_F(ConfigFileTest, DOCKER003_NoFileOrNoEntryIsAnonymous) {
-    auto c = oci::CredentialsFor("registry.example", dir / "missing.json");
+    auto c = oci::CredentialsFor("registry.example", filepath::Join(dir, "missing.json").str());
     ASSERT_TRUE(std::get_if<std::optional<oci::Credentials>>(&c));
     EXPECT_FALSE(std::get<std::optional<oci::Credentials>>(c));
     c = oci::CredentialsFor("other.example", config(R"({"auths":{"registry.example":{"auth":"am9sdDpzM2NyZXQ="}}})"));
@@ -176,14 +177,12 @@ TEST_F(ConfigFileTest, DOCKER003_AMalformedEntryIsAnErrorWithoutTheSecret) {
 }
 
 TEST(DOCKER003, TheConfigFileIsDockerConfigsElseHomes) {
-    const char* saved = std::getenv("DOCKER_CONFIG");
-    std::string keep = saved ? saved : "";
-    ::setenv("DOCKER_CONFIG", "/some/dir", 1);
-    EXPECT_EQ(oci::ConfigFile(), fs::path("/some/dir/config.json"));
-    ::unsetenv("DOCKER_CONFIG");
-    const char* home = std::getenv("HOME");
-    EXPECT_EQ(oci::ConfigFile(), fs::path(home ? home : "") / ".docker" / "config.json");
-    if (saved) ::setenv("DOCKER_CONFIG", keep.c_str(), 1);
+    auto [keep, saved] = gos::LookupEnv("DOCKER_CONFIG");
+    (void)gos::Setenv("DOCKER_CONFIG", "/some/dir");
+    EXPECT_EQ(oci::ConfigFile(), std::string("/some/dir/config.json"));
+    (void)gos::Unsetenv("DOCKER_CONFIG");
+    EXPECT_EQ(oci::ConfigFile(), filepath::Join(gos::Getenv("HOME"), ".docker", "config.json").str());
+    if (saved) (void)gos::Setenv("DOCKER_CONFIG", keep);
 }
 
 // ---- DOCKER-001: planning a Dockerfile

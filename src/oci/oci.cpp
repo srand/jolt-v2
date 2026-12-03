@@ -9,33 +9,41 @@
 #include <gopp/crypto/sha256.hpp>
 #include <gopp/encoding/base64.hpp>
 #include <gopp/encoding/json.hpp>
+#include <gopp/errors.hpp>
 #include <gopp/io.hpp>
 #include <gopp/net/url.hpp>
 #include <gopp/os.hpp>
+#include <gopp/path/filepath.hpp>
 #include <gopp/strings.hpp>
+#include <gopp/syscall.hpp>
 
 #include <algorithm>
 #include <array>
 #include <atomic>
 #include <cctype>
-#include <cstdlib>
-#include <filesystem>
 #include <format>
-#include <fstream>
 #include <map>
 #include <memory>
 #include <set>
-#include <sstream>
+#include <system_error>
 
 namespace jolt::oci {
 
-namespace fs = std::filesystem;
+namespace filepath = gopp::filepath;
+namespace gos = gopp::os;
 namespace json = gopp::json;
 using cxx::FieldDecl;
 using dsl::Value;
 using dsl::ValueType;
 
 namespace {
+
+// An error's text as std::error_code's message gives it for a system
+// call's errno ("No such file or directory"), or as the error gives it.
+std::string errorText(const gopp::error& err) {
+    if (const auto* n = gopp::errors::As<gopp::syscall::Errno>(err)) return std::generic_category().message(n->Code);
+    return err.Error().str();
+}
 
 FieldDecl field(std::string name, ValueType type, bool required = false) {
     FieldDecl d;
@@ -500,23 +508,37 @@ std::optional<std::string> tarFile(gopp::tar::Writer& tw, const std::string& nam
     h.Typeflag = tar::TypeReg;
     h.Mode = 0644;
     h.ModTime = gopp::time::Unix(0, 0);
-    std::error_code ec;
-    h.Size = file ? static_cast<gopp::int64>(fs::file_size(*file, ec)) : static_cast<gopp::int64>(text->size());
-    if (ec) return std::format("{}: {}", *file, ec.message());
+    if (file) {
+        auto [fi, err] = gos::Stat(*file);
+        // A size only a regular file has, as std::filesystem::file_size.
+        if (!err && fi->IsDir()) err = gopp::syscall::EISDIR_;
+        else if (!err && !fi->Mode().IsRegular()) err = gopp::syscall::ENOTSUP_;
+        if (err) return std::format("{}: {}", *file, errorText(err));
+        h.Size = fi->Size();
+    } else {
+        h.Size = static_cast<gopp::int64>(text->size());
+    }
     if (auto e = tw.WriteHeader(h)) return std::format("can't write {} in the archive: {}", name, e.Error().str());
     if (text) {
         if (auto [n, e] = tw.Write(gopp::as_bytes(std::string_view(*text))); e) return std::format("can't write {} in the archive: {}", name, e.Error().str());
         return std::nullopt;
     }
-    std::ifstream in(*file, std::ios::binary);
-    std::array<char, 65536> buf;
-    while (in) {
-        in.read(buf.data(), buf.size());
-        std::streamsize n = in.gcount();
-        if (n <= 0) break;
-        auto [w, e] = tw.Write(std::span<const gopp::byte>(reinterpret_cast<const gopp::byte*>(buf.data()), static_cast<std::size_t>(n)));
-        if (e) return std::format("can't write {} in the archive: {}", name, e.Error().str());
+    // What can be read of the file; the archive's writer notices a short one.
+    auto [in, oerr] = gos::Open(*file);
+    if (oerr) return std::nullopt;
+    std::array<gopp::byte, 65536> buf;
+    for (;;) {
+        auto [n, rerr] = in->Read(std::span<gopp::byte>(buf.data(), buf.size()));
+        if (n > 0) {
+            auto [w, e] = tw.Write(std::span<const gopp::byte>(buf.data(), static_cast<std::size_t>(n)));
+            if (e) {
+                in->Close();
+                return std::format("can't write {} in the archive: {}", name, e.Error().str());
+            }
+        }
+        if (rerr) break;
     }
+    in->Close();
     return std::nullopt;
 }
 
@@ -753,20 +775,17 @@ std::variant<cxx::Command, std::string> Translate(const std::string& kind, const
 // ---- credentials
 
 std::string ConfigFile() {
-    if (const char* d = std::getenv("DOCKER_CONFIG"); d && *d) return fs::path(d) / "config.json";
-    const char* home = std::getenv("HOME");
-    return fs::path(home ? home : "") / ".docker" / "config.json";
+    if (gopp::string d = gos::Getenv("DOCKER_CONFIG"); !d.empty()) return filepath::Join(d, "config.json").str();
+    return filepath::Join(gos::Getenv("HOME"), ".docker", "config.json").str();
 }
 
 std::variant<std::optional<Credentials>, std::string> CredentialsFor(const std::string& registry, const std::string& file) {
-    std::error_code ec;
-    if (!fs::exists(file, ec)) return std::optional<Credentials>{};
-    std::ifstream in(file, std::ios::binary);
-    std::stringstream ss;
-    ss << in.rdbuf();
-    if (!in && !in.eof()) return std::format("the Docker config file {} can't be read", file);
+    if (gos::Stat(file).second) return std::optional<Credentials>{};
+    auto [data, rerr] = gos::ReadFile(file);
+    // A directory opens, and reads as nothing.
+    if (rerr && !gopp::errors::Is(rerr, gopp::syscall::EISDIR_)) return std::format("the Docker config file {} can't be read", file);
     json::Value v;
-    if (json::Unmarshal(std::string_view(ss.str()), &v) || !v.IsObject()) return std::format("the Docker config file {} isn't a JSON object", file);
+    if (json::Unmarshal(gopp::asStringView(data), &v) || !v.IsObject()) return std::format("the Docker config file {} isn't a JSON object", file);
     const json::Value& auths = v["auths"];
     if (!auths.IsObject()) return std::optional<Credentials>{};
     // An entry's key may be a URL: https://index.docker.io/v1/ is docker.io's.
@@ -851,39 +870,40 @@ std::variant<std::string, std::string> Pull(const PullJob& j, const std::string&
     if (auto* e = std::get_if<std::string>(&blobs)) return fail(std::format("the manifest {}: {}", digest, *e));
 
     // Its config and layers, each checked against its digest.
-    fs::path dir = fs::path(tmp) / "blobs";
-    std::error_code ec;
-    fs::create_directories(dir, ec);
-    if (ec) return fail(std::format("can't create {}: {}", dir.string(), ec.message()));
+    const std::string dir = filepath::Join(tmp, "blobs").str();
+    if (auto err = gos::MkdirAll(dir, 0777)) return fail(std::format("can't create {}: {}", dir, errorText(err)));
     std::set<std::string> fetched;
     for (const auto& b : std::get<std::vector<Blob>>(blobs)) {
         if (!fetched.insert(b.digest).second) continue;
-        fs::path file = dir / hexPart(b.digest);
-        // Written again from the start by each attempt.
+        const std::string file = filepath::Join(dir, hexPart(b.digest)).str();
+        // Written again from the start by each attempt; once a write fails,
+        // the attempt's other writes fail too.
         gopp::ptr<gopp::hash::Hash> sum;
-        std::ofstream out;
+        gopp::ptr<gos::File> out;
+        bool written = false;
         auto restart = [&] {
             sum = gopp::sha256::New();
-            out.close();
-            out.clear();
-            out.open(file, std::ios::binary | std::ios::trunc);
+            if (out) out->Close();
+            auto [f, err] = gos::OpenFile(file, gos::O_WRONLY_ | gos::O_CREATE_ | gos::O_TRUNC_, 0666);
+            out = err ? nullptr : f;
+            written = !err;
         };
         auto sink = [&](std::span<const gopp::byte> got) -> std::optional<std::string> {
             (void)sum->Write(got);
-            out.write(reinterpret_cast<const char*>(got.data()), static_cast<std::streamsize>(got.size()));
-            if (!out) return std::format("can't write {}", file.string());
+            if (written) written = !out->Write(got).second;
+            if (!written) return std::format("can't write {}", file);
             return std::nullopt;
         };
         Reply r = repo.Do("GET", "blobs/" + b.digest, {}, nullptr, sink, restart);
-        out.close();
+        if (out) out->Close();
         if (r.error || r.status != 200) return fail(failure(std::format("the blob {}", b.digest), r));
         std::string got = "sha256:" + hexOf(sum->Sum(gopp::slice<gopp::byte>()));
         if (got != b.digest) return fail(std::format("the blob {} the manifest {} names has the digest {}", b.digest, digest, got));
     }
     std::vector<ArchiveBlob> parts;
-    for (const auto& b : std::get<std::vector<Blob>>(blobs)) parts.push_back(ArchiveBlob{b.digest, dir / hexPart(b.digest), std::nullopt});
+    for (const auto& b : std::get<std::vector<Blob>>(blobs)) parts.push_back(ArchiveBlob{b.digest, filepath::Join(dir, hexPart(b.digest)).str(), std::nullopt});
     if (auto e = WriteArchive(archive, manifest, digest, j.platform, {}, parts)) return fail(*e);
-    fs::remove_all(dir, ec);
+    (void)gos::RemoveAll(dir);
     return std::variant<std::string, std::string>(std::in_place_index<0>, digest);
 }
 
@@ -898,7 +918,6 @@ std::variant<Image, std::string> UnpackImage(const std::string& archive, const s
         ~Close() { f->Close(); }
     } close{f};
     auto tr = tar::NewReader(f);
-    std::error_code ec;
     for (;;) {
         auto [h, err] = tr->Next();
         if (err == gopp::io::EOF_) break;
@@ -909,28 +928,32 @@ std::variant<Image, std::string> UnpackImage(const std::string& archive, const s
         // Only the layout's files: blobs/sha256/<hex>, index.json, oci-layout.
         bool blob = name.starts_with("blobs/sha256/") && name.size() == 13 + 64 && std::all_of(name.begin() + 13, name.end(), isHex);
         if (!blob && name != "index.json" && name != "oci-layout") continue;
-        fs::path to = fs::path(dir) / name;
-        fs::create_directories(to.parent_path(), ec);
-        std::ofstream out(to, std::ios::binary | std::ios::trunc);
+        const std::string to = filepath::Join(dir, name).str();
+        (void)gos::MkdirAll(filepath::Dir(to), 0777);
+        auto [out, cerr] = gos::OpenFile(to, gos::O_WRONLY_ | gos::O_CREATE_ | gos::O_TRUNC_, 0666);
+        // A file that can't be written is reported once the entry is read.
+        bool written = !cerr;
         std::array<gopp::byte, 65536> buf;
         for (;;) {
             auto [n, e] = tr->Read(std::span<gopp::byte>(buf.data(), buf.size()));
-            if (n > 0) out.write(reinterpret_cast<const char*>(buf.data()), n);
+            if (n > 0 && written) written = !out->Write(std::span<const gopp::byte>(buf.data(), static_cast<std::size_t>(n))).second;
             if (e == gopp::io::EOF_) break;
-            if (e) return std::format("{}: {}: {}", archive, name, e.Error().str());
+            if (e) {
+                if (out) out->Close();
+                return std::format("{}: {}: {}", archive, name, e.Error().str());
+            }
         }
-        if (!out) return std::format("can't write {}", to.string());
+        if (out && out->Close()) written = false;
+        if (!written) return std::format("can't write {}", to);
     }
-    std::ifstream in(fs::path(dir) / "index.json", std::ios::binary);
-    if (!in) return std::format("{} isn't an OCI image archive: it has no index.json", archive);
-    std::stringstream ss;
-    ss << in.rdbuf();
+    auto [indexData, ierr] = gos::ReadFile(filepath::Join(dir, "index.json"));
+    if (ierr) return std::format("{} isn't an OCI image archive: it has no index.json", archive);
     json::Value index;
-    if (json::Unmarshal(std::string_view(ss.str()), &index) || !index.IsObject() || !index["manifests"].IsArray()) {
+    if (json::Unmarshal(gopp::asStringView(indexData), &index) || !index.IsObject() || !index["manifests"].IsArray()) {
         return std::format("{}: its index.json isn't an image index", archive);
     }
     Image img;
-    img.blobs = fs::path(dir) / "blobs" / "sha256";
+    img.blobs = filepath::Join(dir, "blobs", "sha256").str();
     const json::Value& ms = index["manifests"];
     std::string mediaType;
     for (std::size_t k = 0; k < ms.size(); ++k) {
@@ -943,11 +966,9 @@ std::variant<Image, std::string> UnpackImage(const std::string& archive, const s
         if (name.IsString()) img.names.push_back(name.AsString().str());
     }
     if (img.digest.empty()) return std::format("{} holds no image", archive);
-    std::ifstream m(fs::path(img.blobs) / hexPart(img.digest), std::ios::binary);
-    if (!m) return std::format("{}: the manifest {} isn't in it", archive, img.digest);
-    std::stringstream ms2;
-    ms2 << m.rdbuf();
-    std::string bytes = ms2.str();
+    auto [manifestData, merr] = gos::ReadFile(filepath::Join(img.blobs, hexPart(img.digest)));
+    if (merr) return std::format("{}: the manifest {} isn't in it", archive, img.digest);
+    std::string bytes(gopp::asStringView(manifestData));
     if (digestOf(bytes) != img.digest) return std::format("{}: the manifest {} has the digest {}", archive, img.digest, digestOf(bytes));
     auto doc = ParseDocument(std::move(bytes), mediaType);
     if (auto* e = std::get_if<std::string>(&doc)) return std::format("{}: the manifest {}: {}", archive, img.digest, *e);
@@ -958,14 +979,14 @@ std::variant<Image, std::string> UnpackImage(const std::string& archive, const s
     if (auto* e = std::get_if<std::string>(&parts)) return std::format("{}: the manifest {}: {}", archive, img.digest, *e);
     img.parts = std::get<std::vector<Blob>>(parts);
     for (const auto& b : img.parts) {
-        if (!fs::exists(fs::path(img.blobs) / hexPart(b.digest), ec)) return std::format("{}: the blob {} isn't in it", archive, b.digest);
+        if (gos::Stat(filepath::Join(img.blobs, hexPart(b.digest))).second) return std::format("{}: the blob {} isn't in it", archive, b.digest);
     }
     return img;
 }
 
 std::variant<std::vector<Pushed>, std::string> Push(const std::string& archive, const std::vector<Reference>& refs, const std::string& tmp,
                                                     const download::Options& o) {
-    auto unpacked = UnpackImage(archive, fs::path(tmp) / "image");
+    auto unpacked = UnpackImage(archive, filepath::Join(tmp, "image").str());
     if (auto* e = std::get_if<std::string>(&unpacked)) return *e;
     const Image& img = std::get<Image>(unpacked);
     std::vector<Reference> to = refs;
@@ -994,13 +1015,14 @@ std::variant<std::vector<Pushed>, std::string> Push(const std::string& archive, 
             if (start.error || start.status != 202 || start.location.empty()) return fail(failure(std::format("starting the upload of the blob {}", b.digest), start));
             std::string loc = resolve(repo.Base(), start.location);
             loc += (loc.find('?') == std::string::npos ? "?" : "&") + std::string("digest=") + gopp::url::QueryEscape(b.digest).str();
-            fs::path file = fs::path(img.blobs) / hexPart(b.digest);
-            std::error_code ec;
+            const std::string file = filepath::Join(img.blobs, hexPart(b.digest)).str();
             Body body;
-            body.length = static_cast<std::int64_t>(fs::file_size(file, ec));
+            // -1 for a size that can't be had, as std::filesystem::file_size.
+            auto [fi, serr] = gos::Stat(file);
+            body.length = serr || !fi->Mode().IsRegular() ? -1 : static_cast<std::int64_t>(fi->Size());
             body.type = "application/octet-stream";
             body.open = [file]() -> gopp::ptr<gopp::io::Reader> {
-                auto [f, err] = gopp::os::Open(file.string());
+                auto [f, err] = gopp::os::Open(file);
                 if (err) return gopp::strings::NewReader(gopp::string());
                 return f;
             };

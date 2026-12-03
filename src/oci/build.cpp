@@ -8,22 +8,25 @@
 #include <gopp/compress/gzip.hpp>
 #include <gopp/crypto/sha256.hpp>
 #include <gopp/encoding/json.hpp>
+#include <gopp/errors.hpp>
 #include <gopp/io.hpp>
 #include <gopp/os.hpp>
+#include <gopp/path/filepath.hpp>
+#include <gopp/syscall.hpp>
 
 #include <algorithm>
 #include <array>
 #include <cctype>
 #include <deque>
-#include <filesystem>
 #include <format>
-#include <fstream>
+#include <functional>
 #include <sstream>
-#include <sys/stat.h>
+#include <system_error>
 
 namespace jolt::oci {
 
-namespace fs = std::filesystem;
+namespace filepath = gopp::filepath;
+namespace gos = gopp::os;
 namespace json = gopp::json;
 using cxx::FieldDecl;
 using dsl::Value;
@@ -683,7 +686,7 @@ struct Entry {
     char type = 'f';  // f file, d directory, l symbolic link
     int mode = 0644;
     int uid = 0, gid = 0;
-    fs::path file;     // a file's content
+    std::string file;  // a file's content
     std::string link;  // a link's target
 };
 
@@ -691,7 +694,7 @@ struct Entry {
 struct Layer {
     std::string digest, diffId, mediaType;
     std::int64_t size = 0;
-    fs::path file;
+    std::string file;
 };
 
 struct State {
@@ -699,18 +702,84 @@ struct State {
     std::vector<Layer> layers;
     json::Value::array history;
     Vars vars;  // ARG and ENV values its instructions see
-    fs::path rootfs;  // once materialized, for COPY --from
+    std::string rootfs;  // once materialized, for COPY --from
 };
 
-std::string sha256File(const fs::path& p) {
-    auto h = gopp::sha256::New();
-    std::ifstream in(p, std::ios::binary);
-    std::array<char, 65536> buf;
-    while (in) {
-        in.read(buf.data(), buf.size());
-        if (in.gcount() <= 0) break;
-        (void)h->Write(std::span<const gopp::byte>(reinterpret_cast<const gopp::byte*>(buf.data()), static_cast<std::size_t>(in.gcount())));
+// An error's text as std::error_code's message gives it for a system
+// call's errno ("No such file or directory"), or as the error gives it.
+std::string errorText(const gopp::error& err) {
+    if (const auto* n = gopp::errors::As<gopp::syscall::Errno>(err)) return std::generic_category().message(n->Code);
+    return err.Error().str();
+}
+
+// The size of a regular file, or why there is none, as
+// std::filesystem::file_size.
+std::pair<std::int64_t, gopp::error> fileSize(const std::string& p) {
+    auto [fi, err] = gos::Stat(p);
+    if (!err && fi->IsDir()) err = gopp::syscall::EISDIR_;
+    else if (!err && !fi->Mode().IsRegular()) err = gopp::syscall::ENOTSUP_;
+    if (err) return {-1, err};
+    return {fi->Size(), nullptr};
+}
+
+// Reads what can be read of the file p into each, until each returns an
+// error, which is returned.
+gopp::error eachChunk(const std::string& p, const std::function<gopp::error(std::span<const gopp::byte>)>& each) {
+    auto [in, oerr] = gos::Open(p);
+    if (oerr) return nullptr;
+    std::array<gopp::byte, 65536> buf;
+    gopp::error out;
+    for (;;) {
+        auto [n, rerr] = in->Read(std::span<gopp::byte>(buf.data(), buf.size()));
+        if (n > 0) {
+            if ((out = each(std::span<const gopp::byte>(buf.data(), static_cast<std::size_t>(n))))) break;
+        }
+        if (rerr) break;
     }
+    in->Close();
+    return out;
+}
+
+// The mode bits of a tar header or stat as a FileMode: permissions,
+// setuid, setgid and sticky.
+gos::FileMode modeOf(std::int64_t m) {
+    gos::FileMode mode = static_cast<gopp::uint32>(m & 0777);
+    if (m & 04000) mode |= gos::ModeSetuid;
+    if (m & 02000) mode |= gos::ModeSetgid;
+    if (m & 01000) mode |= gos::ModeSticky;
+    return mode;
+}
+
+// A copy of the regular file from at to, which doesn't exist, with from's
+// mode, as std::filesystem::copy_file makes it.
+gopp::error copyFile(const std::string& from, const std::string& to) {
+    auto [in, oerr] = gos::Open(from);
+    if (oerr) return oerr;
+    auto [fi, serr] = in->Stat();
+    if (serr) {
+        in->Close();
+        return serr;
+    }
+    gos::FileMode mode = fi->Mode() & (gos::ModePerm | gos::ModeSetuid | gos::ModeSetgid | gos::ModeSticky);
+    auto [out, cerr] = gos::OpenFile(to, gos::O_WRONLY_ | gos::O_CREATE_ | gos::O_EXCL_, mode);
+    if (cerr) {
+        in->Close();
+        return cerr;
+    }
+    auto [n, err] = gopp::io::Copy(*out, *in);
+    (void)n;
+    in->Close();
+    if (!err) err = out->Chmod(mode);
+    if (auto clerr = out->Close(); !err) err = clerr;
+    return err;
+}
+
+std::string sha256File(const std::string& p) {
+    auto h = gopp::sha256::New();
+    (void)eachChunk(p, [&](std::span<const gopp::byte> got) -> gopp::error {
+        (void)h->Write(got);
+        return nullptr;
+    });
     auto sum = h->Sum(gopp::slice<gopp::byte>());
     static const char digits[] = "0123456789abcdef";
     std::string out = "sha256:";
@@ -723,10 +792,10 @@ std::string sha256File(const fs::path& p) {
 
 // Writes the entries, sorted by path, as an uncompressed tar with every
 // time 0, and returns its layer.
-std::variant<Layer, std::string> writeLayer(const std::map<std::string, Entry>& entries, const fs::path& file) {
+std::variant<Layer, std::string> writeLayer(const std::map<std::string, Entry>& entries, const std::string& file) {
     namespace tar = gopp::tar;
-    auto [f, err] = gopp::os::Create(file.string());
-    if (err) return std::format("{}: {}", file.string(), err.Error().str());
+    auto [f, err] = gopp::os::Create(file);
+    if (err) return std::format("{}: {}", file, err.Error().str());
     auto tw = tar::NewWriter(f);
     for (const auto& [path, e] : entries) {
         tar::Header h;
@@ -736,7 +805,6 @@ std::variant<Layer, std::string> writeLayer(const std::map<std::string, Entry>& 
         h.Gid = e.gid;
         h.ModTime = gopp::time::Unix(0, 0);
         h.Format = tar::FormatPAX;
-        std::error_code ec;
         if (e.type == 'd') {
             h.Typeflag = tar::TypeDir;
         } else if (e.type == 'l') {
@@ -744,45 +812,42 @@ std::variant<Layer, std::string> writeLayer(const std::map<std::string, Entry>& 
             h.Linkname = gopp::string(e.link);
         } else {
             h.Typeflag = tar::TypeReg;
-            h.Size = static_cast<gopp::int64>(fs::file_size(e.file, ec));
-            if (ec) return std::format("{}: {}", e.file.string(), ec.message());
+            auto [size, serr] = fileSize(e.file);
+            if (serr) return std::format("{}: {}", e.file, errorText(serr));
+            h.Size = size;
         }
         if (auto we = tw->WriteHeader(h)) return std::format("can't write {} in a layer: {}", path, we.Error().str());
         if (e.type != 'f') continue;
-        std::ifstream in(e.file, std::ios::binary);
-        std::array<char, 65536> buf;
-        while (in) {
-            in.read(buf.data(), buf.size());
-            if (in.gcount() <= 0) break;
-            auto [w, we] = tw->Write(std::span<const gopp::byte>(reinterpret_cast<const gopp::byte*>(buf.data()), static_cast<std::size_t>(in.gcount())));
-            if (we) return std::format("can't write {} in a layer: {}", path, we.Error().str());
+        if (auto we = eachChunk(e.file, [&](std::span<const gopp::byte> got) { return tw->Write(got).second; })) {
+            return std::format("can't write {} in a layer: {}", path, we.Error().str());
         }
     }
-    if (auto ce = tw->Close()) return std::format("can't write {}: {}", file.string(), ce.Error().str());
-    if (auto ce = f->Close()) return std::format("can't write {}: {}", file.string(), ce.Error().str());
+    if (auto ce = tw->Close()) return std::format("can't write {}: {}", file, ce.Error().str());
+    if (auto ce = f->Close()) return std::format("can't write {}: {}", file, ce.Error().str());
     Layer l;
     l.file = file;
     l.digest = l.diffId = sha256File(file);
     l.mediaType = OciLayer;
-    std::error_code ec;
-    l.size = static_cast<std::int64_t>(fs::file_size(file, ec));
+    l.size = fileSize(file).first;
     return l;
 }
 
 // Whether a file starts with gzip's magic.
-bool gzipped(const fs::path& p) {
-    std::ifstream in(p, std::ios::binary);
-    char m[2] = {0, 0};
-    in.read(m, 2);
-    return in.gcount() == 2 && static_cast<unsigned char>(m[0]) == 0x1f && static_cast<unsigned char>(m[1]) == 0x8b;
+bool gzipped(const std::string& p) {
+    auto [in, err] = gos::Open(p);
+    if (err) return false;
+    std::array<gopp::byte, 2> m{};
+    auto [n, rerr] = gopp::io::ReadFull(*in, std::span<gopp::byte>(m));
+    in->Close();
+    return n == 2 && static_cast<unsigned char>(m[0]) == 0x1f && static_cast<unsigned char>(m[1]) == 0x8b;
 }
 
 // Reads the tar archive in file (gzip-compressed or not), calling each for
 // every entry with a reader of its content; false if it isn't a tar.
 using EntryFn = std::function<std::optional<std::string>(const gopp::tar::Header&, gopp::io::Reader&)>;
-std::variant<bool, std::string> readTar(const fs::path& file, const EntryFn& each) {
-    auto [f, oerr] = gopp::os::Open(file.string());
-    if (oerr) return std::format("{}: {}", file.string(), oerr.Error().str());
+std::variant<bool, std::string> readTar(const std::string& file, const EntryFn& each) {
+    auto [f, oerr] = gopp::os::Open(file);
+    if (oerr) return std::format("{}: {}", file, oerr.Error().str());
     struct Close {
         gopp::ptr<gopp::os::File> f;
         ~Close() { f->Close(); }
@@ -800,7 +865,7 @@ std::variant<bool, std::string> readTar(const fs::path& file, const EntryFn& eac
         if (err == gopp::io::EOF_) break;
         if (err) {
             if (first) return false;
-            return std::format("{}: {}", file.string(), err.Error().str());
+            return std::format("{}: {}", file, err.Error().str());
         }
         first = false;
         if (auto e = each(h, *tr)) return *e;
@@ -808,18 +873,23 @@ std::variant<bool, std::string> readTar(const fs::path& file, const EntryFn& eac
     return !first;
 }
 
-std::optional<std::string> writeStream(gopp::io::Reader& r, const fs::path& to) {
-    std::error_code ec;
-    fs::create_directories(to.parent_path(), ec);
-    std::ofstream out(to, std::ios::binary | std::ios::trunc);
-    if (!out) return std::format("can't write {}", to.string());
+std::optional<std::string> writeStream(gopp::io::Reader& r, const std::string& to) {
+    (void)gos::MkdirAll(filepath::Dir(to), 0777);
+    auto [out, oerr] = gos::OpenFile(to, gos::O_WRONLY_ | gos::O_CREATE_ | gos::O_TRUNC_, 0666);
+    if (oerr) return std::format("can't write {}", to);
+    // As before, a write that fails isn't noticed here.
+    bool written = true;
     std::array<gopp::byte, 65536> buf;
     for (;;) {
         auto [n, e] = r.Read(std::span<gopp::byte>(buf.data(), buf.size()));
-        if (n > 0) out.write(reinterpret_cast<const char*>(buf.data()), n);
+        if (n > 0 && written) written = !out->Write(std::span<const gopp::byte>(buf.data(), static_cast<std::size_t>(n))).second;
         if (e == gopp::io::EOF_) break;
-        if (e) return e.Error().str();
+        if (e) {
+            out->Close();
+            return e.Error().str();
+        }
     }
+    out->Close();
     return std::nullopt;
 }
 
@@ -847,7 +917,7 @@ struct Walk {
 // directory when it looked (symlink_status, never following), or doesn't
 // exist; only this job writes below root, one entry at a time, so what it
 // returns is what the entry's write or removal then uses.
-Walk walkBelow(const fs::path& root, const std::vector<std::string>& parts, std::size_t n) {
+Walk walkBelow(const std::string& root, const std::vector<std::string>& parts, std::size_t n) {
     struct Step {
         std::string name;
         bool own;  // a part of the walked path, not of a link's target
@@ -879,14 +949,14 @@ Walk walkBelow(const fs::path& root, const std::vector<std::string>& parts, std:
             w.parts.push_back(s.name);
             continue;
         }
-        std::error_code ec;
-        fs::path p = root / join(w.parts, w.parts.size()) / s.name;
-        auto st = fs::symlink_status(p, ec);
-        if (st.type() == fs::file_type::symlink) {
+        const std::string p = filepath::Join(root, join(w.parts, w.parts.size()), s.name).str();
+        auto [st, serr] = gos::Lstat(p);
+        if (!serr && (st->Mode() & gos::ModeSymlink)) {
             if (s.own) via = join(parts, own);
             if (++hops > MaxLinkHops) return fail("which names nothing: its links nest too deep or form a cycle");
-            std::string target = fs::read_symlink(p, ec).generic_string();
-            if (ec || target.empty()) return fail("which names nothing");
+            auto [linked, rerr] = gos::Readlink(p);
+            std::string target = linked.str();
+            if (rerr || target.empty()) return fail("which names nothing");
             if (target.starts_with("/")) w.parts.clear();
             std::vector<Step> expanded;
             for (std::size_t k = 0; k <= target.size();) {
@@ -898,11 +968,13 @@ Walk walkBelow(const fs::path& root, const std::vector<std::string>& parts, std:
             todo.insert(todo.begin(), expanded.begin(), expanded.end());
             continue;
         }
-        if (st.type() == fs::file_type::directory) {
+        if (!serr && st->IsDir()) {
             w.parts.push_back(s.name);
             continue;
         }
-        if (!s.own) return fail(st.type() == fs::file_type::not_found ? "which names nothing" : "which names no directory");
+        // Nothing there, as std::filesystem's file_type::not_found: ENOENT or ENOTDIR.
+        const bool notFound = serr && (gopp::errors::Is(serr, gos::ErrNotExist) || gopp::errors::Is(serr, gopp::syscall::ENOTDIR_));
+        if (!s.own) return fail(notFound ? "which names nothing" : "which names no directory");
         // A part of the entry's own path that doesn't exist yet, or that
         // isn't a directory: created below, or failing to be, as before.
         missing = true;
@@ -919,9 +991,8 @@ Walk walkBelow(const fs::path& root, const std::vector<std::string>& parts, std:
 // is written, removed or read outside dir. With relative, a link's
 // absolute target is written as the relative target that names the same
 // path counted from dir (CACHE-004: rule.oci.build's extract).
-std::optional<std::string> applyLayer(const Layer& layer, const fs::path& dir, bool relative) {
+std::optional<std::string> applyLayer(const Layer& layer, const std::string& dir, bool relative) {
     namespace tar = gopp::tar;
-    std::error_code ec;
     auto blocked = [&](const std::string& entry, const Walk& w) {
         return std::format("the layer {}: the entry \"{}\" is below the symbolic link \"{}\", {}", layer.digest, entry, w.link, w.why);
     };
@@ -931,29 +1002,28 @@ std::optional<std::string> applyLayer(const Layer& layer, const fs::path& dir, b
         auto w = walkBelow(dir, parts, parts.size() - 1);
         if (w.failed()) return blocked(h.Name.str(), w);
         std::string base = parts.back();
-        fs::path parent = dir / join(w.parts, w.parts.size());
+        const std::string parent = filepath::Join(dir, join(w.parts, w.parts.size())).str();
         if (base == ".wh..wh..opq") {
-            // remove_all removes a link itself, never what it names.
-            for (auto it = fs::directory_iterator(parent, ec); !ec && it != fs::directory_iterator(); it.increment(ec)) fs::remove_all(it->path(), ec);
-            ec.clear();
+            // RemoveAll removes a link itself, never what it names.
+            auto [entries, rerr] = gos::ReadDir(parent);
+            for (const auto& e : entries) (void)gos::RemoveAll(filepath::Join(parent, e->Name()));
             return std::nullopt;
         }
         if (base.starts_with(".wh.")) {
-            fs::remove_all(parent / base.substr(4), ec);  // a link itself, never what it names
-            ec.clear();
+            // A link itself, never what it names; not joined, so that a
+            // name of "." or ".." is refused rather than cleaned away.
+            (void)gos::RemoveAll(parent + "/" + base.substr(4));
             return std::nullopt;
         }
-        fs::path to = parent / base;
-        fs::create_directories(parent, ec);
+        const std::string to = filepath::Join(parent, base).str();
+        (void)gos::MkdirAll(parent, 0777);
         if (h.Typeflag == tar::TypeDir) {
             // A directory replaces anything else at its path, a link included.
-            if (fs::symlink_status(to, ec).type() != fs::file_type::directory) fs::remove_all(to, ec);
-            fs::create_directories(to, ec);
-            ec.clear();
+            if (auto [fi, err] = gos::Lstat(to); err || !fi->IsDir()) (void)gos::RemoveAll(to);
+            (void)gos::MkdirAll(to, 0777);
             return std::nullopt;
         }
-        fs::remove_all(to, ec);
-        ec.clear();
+        (void)gos::RemoveAll(to);
         if (h.Typeflag == tar::TypeSymlink) {
             std::string target = h.Linkname.str();
             // Counted from where the link lands, which a link on its way
@@ -963,8 +1033,7 @@ std::optional<std::string> applyLayer(const Layer& layer, const fs::path& dir, b
                 at.push_back(base);
                 target = cache::RelativeLinkTarget(join(at, at.size()), target);
             }
-            fs::create_symlink(target, to, ec);
-            ec.clear();
+            (void)gos::Symlink(target, to);
             return std::nullopt;
         }
         if (h.Typeflag == tar::TypeLink) {
@@ -972,18 +1041,18 @@ std::optional<std::string> applyLayer(const Layer& layer, const fs::path& dir, b
             if (target.empty()) return std::nullopt;
             auto tw = walkBelow(dir, target, target.size() - 1);
             if (tw.failed()) return blocked(h.Name.str(), tw);
-            fs::path from = dir / join(tw.parts, tw.parts.size()) / target.back();
+            const std::string from = filepath::Join(dir, join(tw.parts, tw.parts.size()), target.back()).str();
             // A hard link to a symbolic link is that link, never what it names.
-            if (fs::symlink_status(from, ec).type() == fs::file_type::symlink) fs::copy_symlink(from, to, ec);
-            else if (fs::symlink_status(from, ec).type() == fs::file_type::regular) fs::copy_file(from, to, ec);
-            ec.clear();
+            if (auto [fi, err] = gos::Lstat(from); !err && (fi->Mode() & gos::ModeSymlink)) {
+                if (auto [linked, rerr] = gos::Readlink(from); !rerr) (void)gos::Symlink(linked, to);
+            } else if (!err && fi->Mode().IsRegular()) {
+                (void)copyFile(from, to);
+            }
             return std::nullopt;
         }
         if (h.Typeflag != tar::TypeReg && h.Typeflag != '\0') return std::nullopt;  // devices, fifos
         if (auto e = writeStream(body, to)) return std::format("{}: {}", h.Name.str(), *e);
-        fs::permissions(to, static_cast<fs::perms>(h.Mode & 07777), ec);
-        if (ec) fs::permissions(to, static_cast<fs::perms>(h.Mode & 0777), ec);
-        ec.clear();
+        if (gos::Chmod(to, modeOf(h.Mode))) (void)gos::Chmod(to, modeOf(h.Mode & 0777));
         return std::nullopt;
     });
     if (auto* e = std::get_if<std::string>(&r)) return *e;
@@ -993,15 +1062,24 @@ std::optional<std::string> applyLayer(const Layer& layer, const fs::path& dir, b
 // The files and links below dir, relative to it, sorted; with emptyDirs
 // also its empty directories, as an extracted rootfs/ keeps them
 // (CACHE-005).
-std::vector<std::string> listing(const fs::path& dir, bool emptyDirs = false) {
+std::vector<std::string> listing(const std::string& dir, bool emptyDirs = false) {
     std::vector<std::string> out;
-    std::error_code ec;
-    for (auto it = fs::recursive_directory_iterator(dir, ec); !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
-        auto st = it->symlink_status(ec);
-        if (st.type() == fs::file_type::regular || st.type() == fs::file_type::symlink || (emptyDirs && cache::IsEmptyDirectory(it->path()))) {
-            out.push_back(it->path().lexically_relative(dir).generic_string());
+    bool root = true;
+    // With a trailing slash, the root's Lstat follows a link, as a
+    // directory iterator does. The walk ends at the first error.
+    filepath::WalkDir(dir + "/", [&](std::string_view path, const gopp::ptr<gopp::fs::DirEntry>& d, gopp::error err) -> gopp::error {
+        if (err) return err;
+        if (root) {
+            root = false;
+            return nullptr;
         }
-    }
+        gos::FileMode type = d->Type();
+        const std::string p(path);
+        if (type.IsRegular() || (type & gos::ModeSymlink) || (emptyDirs && type.IsDir() && cache::IsEmptyDirectory(p))) {
+            out.push_back(filepath::Rel(dir, p).first.str());
+        }
+        return nullptr;
+    });
     std::sort(out.begin(), out.end());
     return out;
 }
@@ -1010,10 +1088,9 @@ std::vector<std::string> listing(const fs::path& dir, bool emptyDirs = false) {
 // relative, its links' absolute targets rewritten as relative (CACHE-004),
 // which only the published rootfs/ is, never a stage root that COPY --from
 // reads.
-std::optional<std::string> materialize(State& s, const fs::path& dir, bool relative = false) {
+std::optional<std::string> materialize(State& s, const std::string& dir, bool relative = false) {
     if (!s.rootfs.empty()) return std::nullopt;
-    std::error_code ec;
-    fs::create_directories(dir, ec);
+    (void)gos::MkdirAll(dir, 0777);
     for (const auto& l : s.layers) {
         if (auto e = applyLayer(l, dir, relative)) return e;
     }
@@ -1036,18 +1113,17 @@ std::string imagePath(const std::string& p, const std::string& workdir) {
 }
 
 // The entry of a file of the context or of a stage.
-std::optional<Entry> entryOf(const fs::path& file, const Copy& c) {
-    std::error_code ec;
-    auto st = fs::symlink_status(file, ec);
-    if (ec) return std::nullopt;
+std::optional<Entry> entryOf(const std::string& file, const Copy& c) {
+    auto [st, serr] = gos::Lstat(file);
+    if (serr) return std::nullopt;
     Entry e;
-    if (st.type() == fs::file_type::symlink) {
+    if (st->Mode() & gos::ModeSymlink) {
         e.type = 'l';
         e.mode = 0777;
-        e.link = fs::read_symlink(file, ec).string();
+        e.link = gos::Readlink(file).first.str();
     } else {
         e.type = 'f';
-        auto perms = static_cast<int>(st.permissions());
+        auto perms = static_cast<int>(static_cast<gopp::uint32>(st->Mode().Perm()));
         // The mode the fingerprint covers: executable or not.
         e.mode = (perms & 0111) ? 0755 : 0644;
         e.file = file;
@@ -1061,8 +1137,8 @@ std::optional<Entry> entryOf(const fs::path& file, const Copy& c) {
 }
 
 // The layer of a COPY or ADD.
-std::variant<std::map<std::string, Entry>, std::string> copyEntries(const std::string& keyword, const Copy& c, const fs::path& srcDir,
-                                                                     const std::vector<std::string>& files, const std::string& workdir, const fs::path& tmp) {
+std::variant<std::map<std::string, Entry>, std::string> copyEntries(const std::string& keyword, const Copy& c, const std::string& srcDir,
+                                                                     const std::vector<std::string>& files, const std::string& workdir, const std::string& tmp) {
     std::map<std::string, Entry> entries;
     bool destDir = c.dest.ends_with("/") || c.sources.size() > 1 || std::any_of(c.sources.begin(), c.sources.end(), hasWildcard) || c.dest == ".";
     std::string dest = imagePath(c.dest, workdir);
@@ -1071,16 +1147,15 @@ std::variant<std::map<std::string, Entry>, std::string> copyEntries(const std::s
         auto ms = match(src, files);
         if (ms.empty()) return std::format("{} {}: the source matches no file", keyword, src);
         for (const auto& m : ms) {
-            fs::path file = srcDir / m.file;
+            const std::string file = filepath::Join(srcDir, m.file).str();
             std::string to;
             if (m.root == m.file) {
-                std::string name = fs::path(m.file).filename().string();
+                std::string name = filepath::Base(m.file).str();
                 // ADD unpacks a local tar archive into the destination.
                 if (keyword == "ADD") {
-                    std::error_code ec;
-                    if (fs::is_regular_file(file, ec)) {
+                    if (auto [fi, serr] = gos::Stat(file); !serr && fi->Mode().IsRegular()) {
                         std::map<std::string, Entry> unpacked;
-                        fs::path dir = tmp / std::format("add-{}", tarCount++);
+                        const std::string dir = filepath::Join(tmp, std::format("add-{}", tarCount++)).str();
                         auto r = readTar(file, [&](const gopp::tar::Header& h, gopp::io::Reader& body) -> std::optional<std::string> {
                             auto parts = components(h.Name.str());
                             if (parts.empty()) return std::nullopt;
@@ -1100,7 +1175,7 @@ std::variant<std::map<std::string, Entry>, std::string> copyEntries(const std::s
                                 e.link = h.Linkname.str();
                             } else if (h.Typeflag == gopp::tar::TypeReg || h.Typeflag == '\0') {
                                 e.type = 'f';
-                                e.file = dir / rel;
+                                e.file = filepath::Join(dir, rel).str();
                                 if (auto we = writeStream(body, e.file)) return *we;
                             } else {
                                 return std::nullopt;
@@ -1173,16 +1248,16 @@ std::string marshal(const json::Value& v) {
 }
 
 // The state of a base image from its archive.
-std::variant<State, std::string> baseState(const fs::path& archive, const fs::path& dir) {
+std::variant<State, std::string> baseState(const std::string& archive, const std::string& dir) {
     auto img = UnpackImage(archive, dir);
     if (auto* e = std::get_if<std::string>(&img)) return *e;
     const Image& im = std::get<Image>(img);
     State s;
-    std::ifstream in(fs::path(im.blobs) / HexPart(im.parts[0].digest), std::ios::binary);
-    std::stringstream ss;
-    ss << in.rdbuf();
+    // What can't be read isn't JSON.
+    auto [data, rerr] = gos::ReadFile(filepath::Join(im.blobs, HexPart(im.parts[0].digest)));
+    (void)rerr;
     json::Value cfg;
-    if (json::Unmarshal(std::string_view(ss.str()), &cfg) || !cfg.IsObject()) return std::format("{}: its image config isn't JSON", archive.string());
+    if (json::Unmarshal(gopp::asStringView(data), &cfg) || !cfg.IsObject()) return std::format("{}: its image config isn't JSON", archive);
     if (cfg["config"].IsObject()) s.config = cfg["config"];
     const json::Value& diffIds = cfg["rootfs"]["diff_ids"];
     for (std::size_t k = 1; k < im.parts.size(); ++k) {
@@ -1190,7 +1265,7 @@ std::variant<State, std::string> baseState(const fs::path& archive, const fs::pa
         l.digest = im.parts[k].digest;
         l.size = im.parts[k].size;
         l.mediaType = mediaTypeOf(im.parts[k].mediaType);
-        l.file = fs::path(im.blobs) / HexPart(l.digest);
+        l.file = filepath::Join(im.blobs, HexPart(l.digest)).str();
         l.diffId = diffIds.IsArray() && k - 1 < diffIds.size() && diffIds[k - 1].IsString() ? diffIds[k - 1].AsString().str() : l.digest;
         s.layers.push_back(l);
     }
@@ -1222,7 +1297,7 @@ std::variant<std::vector<std::string>, DockerfileError> Build(const BuildJob& jo
     if (job.stage) {
         todo = {*job.stage};
         for (const auto& [d, archive] : in.stages) {
-            auto b = baseState(archive, fs::path(in.tmp) / std::format("stage-in-{}", d));
+            auto b = baseState(archive, filepath::Join(in.tmp, std::format("stage-in-{}", d)).str());
             if (auto* e = std::get_if<std::string>(&b)) return DockerfileError{plan.stages.at(d).line, *e};
             states[d] = std::get<State>(std::move(b));
             states[d].vars.clear();
@@ -1250,7 +1325,7 @@ std::variant<std::vector<std::string>, DockerfileError> Build(const BuildJob& jo
         } else if (lower(from) != "scratch") {
             auto base = in.bases.find(from);
             if (base == in.bases.end()) return DockerfileError{stage.line, std::format("FROM {}: no dependency provides the image \"{}\"", from, from)};
-            auto b = baseState(base->second, fs::path(in.tmp) / std::format("base-{}", k));
+            auto b = baseState(base->second, filepath::Join(in.tmp, std::format("base-{}", k)).str());
             if (auto* e = std::get_if<std::string>(&b)) return DockerfileError{stage.line, *e};
             s = std::get<State>(std::move(b));
         }
@@ -1321,19 +1396,19 @@ std::variant<std::vector<std::string>, DockerfileError> Build(const BuildJob& jo
                 auto c = parseCopy(kw, ins.args, s.vars);
                 if (auto* e = std::get_if<std::string>(&c)) return DockerfileError{ins.line, *e};
                 const Copy& cp = std::get<Copy>(c);
-                fs::path srcDir = in.context;
+                std::string srcDir = in.context;
                 std::vector<std::string> files = contextFiles;
                 if (!cp.from.empty()) {
                     auto st = stageNamed(plan.stages, k, cp.from);
                     if (!st || !states.contains(*st)) return DockerfileError{ins.line, std::format("COPY --from={} names no earlier stage", cp.from)};
                     State& other = states.at(*st);
-                    if (auto e = materialize(other, fs::path(in.tmp) / std::format("stage-{}", *st))) return DockerfileError{ins.line, *e};
+                    if (auto e = materialize(other, filepath::Join(in.tmp, std::format("stage-{}", *st)).str())) return DockerfileError{ins.line, *e};
                     srcDir = other.rootfs;
                     files = listing(srcDir);
                 }
-                auto entries = copyEntries(kw, cp, srcDir, files, workdir, fs::path(in.tmp) / std::format("layer-{}", layerCount));
+                auto entries = copyEntries(kw, cp, srcDir, files, workdir, filepath::Join(in.tmp, std::format("layer-{}", layerCount)).str());
                 if (auto* e = std::get_if<std::string>(&entries)) return DockerfileError{ins.line, *e};
-                auto layer = writeLayer(std::get<std::map<std::string, Entry>>(entries), fs::path(in.tmp) / std::format("layer-{}.tar", layerCount++));
+                auto layer = writeLayer(std::get<std::map<std::string, Entry>>(entries), filepath::Join(in.tmp, std::format("layer-{}.tar", layerCount++)).str());
                 if (auto* e = std::get_if<std::string>(&layer)) return DockerfileError{ins.line, *e};
                 s.layers.push_back(std::get<Layer>(layer));
                 history(ins, false);
@@ -1406,7 +1481,7 @@ std::variant<std::vector<std::string>, DockerfileError> Build(const BuildJob& jo
     std::vector<std::string> written;
     if (!target) {
         // A stage the target reads: its result, for the stages that read it.
-        if (auto e = WriteArchive(fs::path(in.out) / outputs[0], doc, digest, job.platform, {}, blobs)) return DockerfileError{0, *e};
+        if (auto e = WriteArchive(filepath::Join(in.out, outputs[0]).str(), doc, digest, job.platform, {}, blobs)) return DockerfileError{0, *e};
         return std::vector<std::string>{outputs[0]};
     }
     if (job.extract) {
@@ -1414,15 +1489,15 @@ std::variant<std::vector<std::string>, DockerfileError> Build(const BuildJob& jo
         // links, an absolute target rewritten as relative, which the local
         // cache checks against CACHE-004's target rule when it stores the
         // artifact; empty directories stay (CACHE-005).
-        fs::path dir = fs::path(in.out) / "rootfs";
+        const std::string dir = filepath::Join(in.out, "rootfs").str();
         image.rootfs.clear();
         if (auto e = materialize(image, dir, true)) return DockerfileError{0, *e};
         for (const auto& f : listing(dir, true)) written.push_back("rootfs/" + f);
     } else {
-        if (auto e = WriteArchive(fs::path(in.out) / outputs[0], doc, digest, job.platform, job.tags, blobs, job.compression == "gz")) return DockerfileError{0, *e};
+        if (auto e = WriteArchive(filepath::Join(in.out, outputs[0]).str(), doc, digest, job.platform, job.tags, blobs, job.compression == "gz")) return DockerfileError{0, *e};
         written.push_back(outputs[0]);
     }
-    std::ofstream(fs::path(in.out) / outputs[1], std::ios::binary) << digest << "\n";
+    (void)gos::WriteFile(filepath::Join(in.out, outputs[1]), digest + "\n", 0666);
     written.push_back(outputs[1]);
     return written;
 }

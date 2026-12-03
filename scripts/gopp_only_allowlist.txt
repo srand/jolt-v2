@@ -29,8 +29,6 @@ src/ident/hash.cpp
 src/ident/index.cpp
 src/ident/nix.cpp
 src/ident/run.cpp
-src/oci/build.cpp
-src/oci/oci.cpp
 src/patch/patch.cpp
 src/pkgconfig/pkgconfig.cpp
 src/sandbox/linux.cpp
@@ -102,7 +100,6 @@ tests/ident/index_bench_test.cpp
 tests/ident/index_test.cpp
 tests/ident/nix_test.cpp
 tests/main.cpp
-tests/oci/oci_test.cpp
 tests/patch/patch_test.cpp
 tests/pkgconfig/pkgconfig_test.cpp
 tests/sandbox/helper.cpp
