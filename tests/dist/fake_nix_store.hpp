@@ -6,10 +6,9 @@
 
 #include "dist/nix_store.hpp"
 
+#include <gopp/os.hpp>
 #include <gopp/sync.hpp>
 
-#include <filesystem>
-#include <fstream>
 #include <map>
 #include <mutex>
 #include <optional>
@@ -84,10 +83,8 @@ struct FakeNixStore : dist::NixStore {
         for (const auto& r : references) {
             if (r != name && !valid.contains(r)) return Failure{name, "error: cannot add path because it references an invalid path " + r};
         }
-        std::ifstream in(nar, std::ios::binary);
-        std::stringstream ss;
-        ss << in.rdbuf();
-        imported[name] = ss.str();
+        auto [data, err] = gopp::os::ReadFile(nar);
+        imported[name] = std::string(gopp::asStringView(data));
         valid.insert(name);
         return std::nullopt;
     }

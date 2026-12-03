@@ -2,42 +2,44 @@
 #include "cli/main.hpp"
 
 #include <gopp/bytes.hpp>
+#include <gopp/os.hpp>
+#include <gopp/path/filepath.hpp>
 
 #include <gtest/gtest.h>
 
-#include <filesystem>
-#include <fstream>
-#include <sstream>
 #include <string>
 #include <vector>
 
 namespace {
 
-namespace fs = std::filesystem;
+namespace os = gopp::os;
+namespace filepath = gopp::filepath;
 
 class FmtTest : public ::testing::Test {
 protected:
-    fs::path dir;
+    std::string dir;
 
     void SetUp() override {
-        dir = fs::temp_directory_path() / ("jolt-fmt-test-" + std::to_string(::getpid()) + "-" +
-                                           ::testing::UnitTest::GetInstance()->current_test_info()->name());
-        fs::remove_all(dir);
-        fs::create_directories(dir);
+        dir = filepath::Join(os::TempDir(), "jolt-fmt-test-" + std::to_string(os::Getpid()) + "-" +
+                             ::testing::UnitTest::GetInstance()->current_test_info()->name()).str();
+        os::RemoveAll(dir);
+        os::MkdirAll(dir, 0777);
     }
-    void TearDown() override { fs::remove_all(dir); }
+    void TearDown() override { os::RemoveAll(dir); }
 
     std::string write(const std::string& rel, const std::string& text) {
-        fs::path p = dir / rel;
-        fs::create_directories(p.parent_path());
-        std::ofstream(p, std::ios::binary) << text;
-        return p.string();
+        std::string p = filepath::Join(dir, rel).str();
+        os::MkdirAll(filepath::Dir(p), 0777);
+        os::WriteFile(p, std::string_view(text), 0666);
+        return p;
     }
-    static std::string read(const std::string& p) {
-        std::ifstream f(p, std::ios::binary);
-        std::stringstream ss;
-        ss << f.rdbuf();
-        return ss.str();
+    static std::string read(std::string_view p) {
+        auto [data, err] = os::ReadFile(p);
+        return std::string(gopp::asStringView(data));
+    }
+    static gopp::int64 modTime(const std::string& p) {
+        auto [fi, err] = os::Stat(p);
+        return err ? 0 : fi->ModTime().UnixNano();
     }
     int run(std::vector<std::string> args) {
         out = gopp::bytes::Buffer();
@@ -63,10 +65,10 @@ TEST_F(FmtTest, DSL017_S06_FormattingTwiceChangesNothing) {
     auto p = write("app/jolt.build", messy);
     ASSERT_EQ(run({p}), 0);
     auto once = read(p);
-    auto before = fs::last_write_time(p);
+    auto before = modTime(p);
     EXPECT_EQ(run({p}), 0);
     EXPECT_EQ(read(p), once);
-    EXPECT_EQ(fs::last_write_time(p), before);  // not even rewritten
+    EXPECT_EQ(modTime(p), before);  // not even rewritten
 }
 
 TEST_F(FmtTest, DSL017_S07_CheckListsUnformattedFilesWithoutChangingThem) {
@@ -103,7 +105,7 @@ TEST_F(FmtTest, WithoutPathsFormatsTheWholeWorkspace) {
     EXPECT_EQ(run({}), 0) << err.String().str();
     EXPECT_EQ(read(app), canonical);
     EXPECT_EQ(read(rule), "rule x {\n}\n");
-    EXPECT_EQ(read((dir / "jolt.workspace").string()), "workspace {\n  rules   = \"build/rules\"\n  exclude = [\"vendor\"]\n}\n");
+    EXPECT_EQ(read(filepath::Join(dir, "jolt.workspace")), "workspace {\n  rules   = \"build/rules\"\n  exclude = [\"vendor\"]\n}\n");
     EXPECT_EQ(read(vendored), messy);
     EXPECT_EQ(read(hidden), messy);
 }

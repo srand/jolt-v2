@@ -6,47 +6,73 @@
 #include "dist/stage.hpp"
 #include "dist/tree.hpp"
 
+#include <gopp/os.hpp>
+#include <gopp/path/filepath.hpp>
+#include <gopp/time.hpp>
+
 #include <gtest/gtest.h>
 
 #include <algorithm>
-#include <cstdlib>
-#include <filesystem>
 #include <format>
-#include <fstream>
-#include <sstream>
 
 using namespace jolt::dist;
-namespace fs = std::filesystem;
+namespace os = gopp::os;
+namespace filepath = gopp::filepath;
 
 namespace {
+
+void mkdirAll(std::string_view p) { os::MkdirAll(p, 0777); }
+void writeFile(std::string_view p, std::string_view text) { os::WriteFile(p, text, 0666); }
+std::string readFile(std::string_view p) { return std::string(gopp::asStringView(os::ReadFile(p).first)); }
+std::string linkTarget(std::string_view p) { return os::Readlink(p).first.str(); }
+bool isDir(std::string_view p) {
+    auto [fi, err] = os::Stat(p);
+    return !err && fi->IsDir();
+}
+bool isRegular(std::string_view p) {
+    auto [fi, err] = os::Stat(p);
+    return !err && fi->Mode().IsRegular();
+}
+bool isSymlink(std::string_view p) {
+    auto [fi, err] = os::Lstat(p);
+    return !err && (fi->Mode() & gopp::fs::ModeSymlink) != gopp::fs::FileMode(0);
+}
+// An empty directory, or an empty file.
+bool isEmpty(std::string_view p) {
+    auto [fi, err] = os::Stat(p);
+    if (err) return false;
+    if (!fi->IsDir()) return fi->Size() == 0;
+    auto [entries, derr] = os::ReadDir(p);
+    return !derr && entries.empty();
+}
 
 // The workspace of DIST-003's background, smaller: net and ui, each with
 // sources and headers, and app.
 class TreesTest : public ::testing::Test {
 protected:
-    fs::path base, ws;
+    std::string base, ws;
     std::unique_ptr<jolt::ident::WorkspaceIndex> index;
 
     void SetUp() override {
-        const char* home = std::getenv("HOME");
-        base = fs::path(home ? home : ".") / ".cache" / "jolt-tests" /
-               ("trees-" + std::to_string(::getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
-        fs::remove_all(base);
-        ws = base / "ws";
+        auto [home, set] = os::LookupEnv("HOME");
+        base = filepath::Join(set ? home.view() : std::string_view("."), ".cache", "jolt-tests",
+                              "trees-" + std::to_string(os::Getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name())
+                   .str();
+        os::RemoveAll(base);
+        ws = filepath::Join(base, "ws").str();
         for (const char* lib : {"net", "ui"}) {
             for (int k = 0; k < 10; ++k) write(std::format("{}/src/s{}.cpp", lib, k), std::format("// {} source {}\n", lib, k));
             for (int k = 0; k < 20; ++k) write(std::format("{}/include/{}/h{}.h", lib, lib, k), std::format("// {} header {}\n", lib, k));
         }
         write("app/main.cpp", "int main() {}\n");
-        index = std::make_unique<jolt::ident::WorkspaceIndex>(ws, base / "index");
+        index = std::make_unique<jolt::ident::WorkspaceIndex>(ws, filepath::Join(base, "index").str());
     }
     void TearDown() override {
-        std::error_code ec;
-        fs::remove_all(base, ec);
+        os::RemoveAll(base);
     }
     void write(const std::string& rel, const std::string& text) {
-        fs::create_directories((ws / rel).parent_path());
-        std::ofstream(ws / rel, std::ios::binary) << text;
+        mkdirAll(filepath::Dir(filepath::Join(ws, rel)));
+        writeFile(filepath::Join(ws, rel).str(), text);
     }
     std::vector<std::string> headers(const std::string& lib) {
         std::vector<std::string> out;
@@ -86,7 +112,7 @@ protected:
         }
         return d;
     }
-    jolt::ident::Digest fileDigest(const std::string& rel) { return *jolt::ident::HashFile(ws / rel); }
+    jolt::ident::Digest fileDigest(const std::string& rel) { return *jolt::ident::HashFile(filepath::Join(ws, rel).str()); }
 };
 
 }  // namespace
@@ -160,7 +186,7 @@ TEST_F(TreesTest, DIST003_ADirectorysDigestCoversEverythingBelowIt) {
     // A changed header changes every tree above it.
     Digest before = subtree(a, "net/include");
     write("net/include/net/h3.h", "// changed\n");
-    std::filesystem::last_write_time(ws / "net/include/net/h3.h", std::filesystem::file_time_type::clock::now() - std::chrono::hours(1));
+    os::Chtimes(filepath::Join(ws, "net/include/net/h3.h"), gopp::time::Time{}, gopp::time::Now().Add(-gopp::time::Hour));
     auto c = compile("net", 0);
     EXPECT_NE(subtree(c, "net/include"), before);
     EXPECT_NE(c.root, a.root);
@@ -262,7 +288,7 @@ TEST_F(TreesTest, DIST003_S03_CompilesSharingHeadersFetchThemOncePerWorker) {
     for (const auto& t : trees) ptrs.push_back(&t);
     ASSERT_FALSE(Push(ptrs, remote).error);
 
-    DirStore local(base / "w1" / "objects");
+    DirStore local(filepath::Join(base, "w1", "objects").str());
     Stager w1(local);
     Digest include = subtree(trees[0], "net/include");
     std::size_t gotBefore = remote.calls().got_objects;
@@ -272,20 +298,16 @@ TEST_F(TreesTest, DIST003_S03_CompilesSharingHeadersFetchThemOncePerWorker) {
         auto r = w1.Fetch(trees[k].root, remote);
         ASSERT_FALSE(r.error) << *r.error;
         includeFetches += !held && local.Has({include})[0];
-        fs::path sandbox = base / "w1" / std::format("job{}", k);
+        std::string sandbox = filepath::Join(base, "w1", std::format("job{}", k)).str();
         ASSERT_FALSE(w1.Place(trees[k].root, sandbox));
         for (const auto& h : headers("net")) {
-            std::ifstream f(sandbox / h);
-            std::stringstream ss;
-            ss << f.rdbuf();
-            std::ifstream orig(ws / h);
-            std::stringstream want;
-            want << orig.rdbuf();
-            EXPECT_EQ(ss.str(), want.str()) << h;
+            EXPECT_EQ(readFile(filepath::Join(sandbox, h)), readFile(filepath::Join(ws, h))) << h;
             // Read-only, and the worker's one copy.
-            auto perms = fs::status(sandbox / h).permissions();
-            EXPECT_EQ(perms & (fs::perms::owner_write | fs::perms::group_write | fs::perms::others_write), fs::perms::none) << h;
-            EXPECT_TRUE(fs::equivalent(sandbox / h, local.PathOf(fileDigest(h)))) << h;
+            auto [fi, serr] = os::Stat(filepath::Join(sandbox, h));
+            ASSERT_FALSE(serr) << h;
+            EXPECT_EQ(fi->Mode().Perm() & gopp::fs::FileMode(0222), gopp::fs::FileMode(0)) << h;
+            auto [orig, oerr] = os::Stat(local.PathOf(fileDigest(h)));
+            EXPECT_TRUE(!oerr && os::SameFile(fi, orig)) << h;
         }
     }
     EXPECT_EQ(includeFetches, 1u);
@@ -312,22 +334,22 @@ TEST_F(TreesTest, CACHE004_AWorkerStagesAnArtifactsLinksAsLinks) {
     ASSERT_FALSE(remote.Put({{ObjectDigest(binContent), binContent}}));
     ASSERT_FALSE(remote.Put({{ObjectDigest(topContent), topContent}}));
 
-    DirStore objects(base / "w1" / "objects");
+    DirStore objects(filepath::Join(base, "w1", "objects").str());
     Stager w1(objects);
     ASSERT_FALSE(w1.Fetch(ObjectDigest(topContent), remote).error);
-    fs::path staged = base / "w1" / "dep";
+    std::string staged = filepath::Join(base, "w1", "dep").str();
     ASSERT_FALSE(w1.Place(ObjectDigest(topContent), staged));
-    ASSERT_TRUE(fs::is_symlink(staged / "bin/sh"));
-    EXPECT_EQ(fs::read_symlink(staged / "bin/sh"), fs::path("busybox"));
+    ASSERT_TRUE(isSymlink(filepath::Join(staged, "bin/sh").str()));
+    EXPECT_EQ(linkTarget(filepath::Join(staged, "bin/sh").str()), std::string("busybox"));
 
-    auto lc = std::get<std::unique_ptr<jolt::cache::LocalCache>>(jolt::cache::LocalCache::Open(base / "w1" / "cache"));
+    auto lc = std::get<std::unique_ptr<jolt::cache::LocalCache>>(jolt::cache::LocalCache::Open(filepath::Join(base, "w1", "cache").str()));
     const std::string fp(64, 'a');
     ASSERT_FALSE(lc->Store(fp, staged, {"bin/busybox", "bin/sh"}, "", {{"bin/sh", "busybox"}}));
     auto a = std::get<jolt::cache::Artifact>(lc->Read(fp));
     ASSERT_EQ(a.files.size(), 2u);
     EXPECT_EQ(a.files[1].link_target, "busybox");
-    ASSERT_FALSE(lc->Extract(fp, base / "w1" / "job" / "deps", jolt::cache::LocalCache::Place::link));
-    EXPECT_EQ(fs::read_symlink(base / "w1" / "job" / "deps" / "bin/sh"), fs::path("busybox"));
+    ASSERT_FALSE(lc->Extract(fp, filepath::Join(base, "w1", "job", "deps").str(), jolt::cache::LocalCache::Place::link));
+    EXPECT_EQ(linkTarget(filepath::Join(base, "w1", "job", "deps", "bin/sh").str()), std::string("busybox"));
 }
 
 // A worker stages an artifact's empty directories, directory entries whose
@@ -353,18 +375,18 @@ TEST_F(TreesTest, CACHE005_AWorkerStagesAnArtifactsEmptyDirectories) {
     ASSERT_FALSE(remote.Put({{ObjectDigest(etcContent), etcContent}, {ObjectDigest(usrContent), usrContent}}));
     ASSERT_FALSE(remote.Put({{ObjectDigest(topContent), topContent}}));
 
-    DirStore objects(base / "w1" / "objects");
+    DirStore objects(filepath::Join(base, "w1", "objects").str());
     Stager w1(objects);
     ASSERT_FALSE(w1.Fetch(ObjectDigest(topContent), remote).error);
-    fs::path staged = base / "w1" / "dep";
+    std::string staged = filepath::Join(base, "w1", "dep").str();
     ASSERT_FALSE(w1.Place(ObjectDigest(topContent), staged));
-    EXPECT_TRUE(fs::is_directory(staged / "tmp"));
-    EXPECT_TRUE(fs::is_empty(staged / "tmp"));
-    EXPECT_TRUE(fs::is_empty(staged / "usr/lib"));
-    EXPECT_TRUE(fs::is_regular_file(staged / "etc/empty"));
-    EXPECT_EQ(fs::read_symlink(staged / "lib"), fs::path("usr/lib"));
+    EXPECT_TRUE(isDir(filepath::Join(staged, "tmp").str()));
+    EXPECT_TRUE(isEmpty(filepath::Join(staged, "tmp").str()));
+    EXPECT_TRUE(isEmpty(filepath::Join(staged, "usr/lib").str()));
+    EXPECT_TRUE(isRegular(filepath::Join(staged, "etc/empty").str()));
+    EXPECT_EQ(linkTarget(filepath::Join(staged, "lib").str()), std::string("usr/lib"));
 
-    auto lc = std::get<std::unique_ptr<jolt::cache::LocalCache>>(jolt::cache::LocalCache::Open(base / "w1" / "cache"));
+    auto lc = std::get<std::unique_ptr<jolt::cache::LocalCache>>(jolt::cache::LocalCache::Open(filepath::Join(base, "w1", "cache").str()));
     const std::string fp(64, 'b');
     ASSERT_FALSE(lc->Store(fp, staged, {"etc/empty", "lib", "tmp", "usr/lib"}, "", {{"lib", "usr/lib"}}));
     auto a = std::get<jolt::cache::Artifact>(lc->Read(fp));
@@ -372,15 +394,15 @@ TEST_F(TreesTest, CACHE005_AWorkerStagesAnArtifactsEmptyDirectories) {
     EXPECT_TRUE(a.files[0].IsFile());
     EXPECT_TRUE(a.files[2].IsDirectory());
     EXPECT_TRUE(a.files[3].IsDirectory());
-    ASSERT_FALSE(lc->Extract(fp, base / "w1" / "job" / "deps", jolt::cache::LocalCache::Place::link));
-    EXPECT_TRUE(fs::is_empty(base / "w1" / "job" / "deps" / "tmp"));
+    ASSERT_FALSE(lc->Extract(fp, filepath::Join(base, "w1", "job", "deps").str(), jolt::cache::LocalCache::Place::link));
+    EXPECT_TRUE(isEmpty(filepath::Join(base, "w1", "job", "deps", "tmp").str()));
 }
 
 TEST_F(TreesTest, DIST003_AWorkerThatHoldsATreeFetchesNothing) {
     MemoryStore remote;
     auto t = compile("net", 0);
     ASSERT_FALSE(Push({&t}, remote).error);
-    DirStore local(base / "w1" / "objects");
+    DirStore local(filepath::Join(base, "w1", "objects").str());
     Stager w1(local);
     ASSERT_FALSE(w1.Fetch(t.root, remote).error);
     auto again = w1.Fetch(t.root, remote);
@@ -392,7 +414,7 @@ TEST_F(TreesTest, DIST003_AWorkerThatHoldsATreeFetchesNothing) {
 TEST_F(TreesTest, DIST003_AnObjectMissingFromTheStoreIsAnError) {
     MemoryStore remote;
     auto t = compile("net", 0);
-    DirStore local(base / "w1" / "objects");
+    DirStore local(filepath::Join(base, "w1", "objects").str());
     auto r = Stager(local).Fetch(t.root, remote);
     ASSERT_TRUE(r.error);
     EXPECT_NE(r.error->find("isn't in the store"), std::string::npos) << *r.error;

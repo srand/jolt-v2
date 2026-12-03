@@ -21,30 +21,51 @@
 
 #include <gopp/io.hpp>
 #include <gopp/net/http/httptest.hpp>
+#include <gopp/os.hpp>
+#include <gopp/path/filepath.hpp>
 
 #include <gtest/gtest.h>
 
 #include <algorithm>
 #include <chrono>
-#include <cstdlib>
-#include <filesystem>
 #include <format>
-#include <fstream>
 #include <set>
 #include <sstream>
 
-#include <unistd.h>
-
 using namespace jolt::dist;
-namespace fs = std::filesystem;
+namespace os = gopp::os;
+namespace filepath = gopp::filepath;
 namespace certs = jolt::testing::certs;
 using jolt::sec::Role;
 
 namespace {
 
-std::string path() {
-    const char* p = std::getenv("PATH");
-    return p ? p : "";
+std::string path() { return os::Getenv("PATH").str(); }
+
+bool exists(std::string_view p) { return !os::Stat(p).second; }
+void mkdirAll(std::string_view p) { os::MkdirAll(p, 0777); }
+void writeFile(std::string_view p, std::string_view text) { os::WriteFile(p, text, 0666); }
+std::string readFile(std::string_view p) { return std::string(gopp::asStringView(os::ReadFile(p).first)); }
+// The file's first line, without its newline.
+std::string firstLine(std::string_view p) {
+    std::string text = readFile(p);
+    return text.substr(0, text.find('\n'));
+}
+bool isDir(std::string_view p) {
+    auto [fi, err] = os::Stat(p);
+    return !err && fi->IsDir();
+}
+bool isRegular(std::string_view p) {
+    auto [fi, err] = os::Stat(p);
+    return !err && fi->Mode().IsRegular();
+}
+// The absolute path p resolves to, without symbolic links; "" if it can't
+// be resolved.
+std::string realPath(const std::string& p) {
+    auto [abs, aerr] = filepath::Abs(p);
+    if (aerr) return "";
+    auto [resolved, rerr] = filepath::EvalSymlinks(abs);
+    return rerr ? "" : resolved.str();
 }
 
 std::optional<std::string> nixStore(const std::vector<std::string>& args, std::string* failed = nullptr) {
@@ -67,22 +88,22 @@ std::vector<std::string> lines(const std::string& text) {
 
 class NixPathsTest : public ::testing::Test {
 protected:
-    fs::path base;
+    std::string base;
     std::unique_ptr<jolt::testing::TestCacheServer> server;
 
     void SetUp() override {
-        const char* home = std::getenv("HOME");
-        base = fs::path(home ? home : ".") / ".cache" / "jolt-tests" /
-               ("nix-paths-" + std::to_string(::getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
-        fs::remove_all(base);
-        fs::create_directories(base);
-        server = std::make_unique<jolt::testing::TestCacheServer>(base / "server");
+        auto [home, set] = os::LookupEnv("HOME");
+        base = filepath::Join(set ? home.view() : std::string_view("."), ".cache", "jolt-tests",
+                              "nix-paths-" + std::to_string(os::Getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name())
+                   .str();
+        os::RemoveAll(base);
+        mkdirAll(base);
+        server = std::make_unique<jolt::testing::TestCacheServer>(filepath::Join(base, "server").str());
         server->Start();
     }
     void TearDown() override {
         server.reset();
-        std::error_code ec;
-        fs::remove_all(base, ec);
+        os::RemoveAll(base);
     }
 
     std::unique_ptr<jolt::cache::Client> client(Role role) {
@@ -97,7 +118,7 @@ protected:
         o.build.fill(3);
         o.may_write = may_write;
         o.client = {{"PATH", path()}};
-        o.tmp = base / "tmp";
+        o.tmp = filepath::Join(base, "tmp").str();
         o.substituted = [local](const std::vector<std::string>& names) {
             std::set<std::string> out;
             for (const auto& n : names) {
@@ -113,8 +134,7 @@ protected:
     // The environment of variables, with its closure from this machine's
     // store; nothing without Nix.
     static std::optional<jolt::ident::NixEnvironment> environment(const jolt::ident::EnvVars& vars) {
-        std::error_code ec;
-        if (!fs::is_directory("/nix/store", ec) || !nixStore({"--version"})) return std::nullopt;
+        if (!isDir("/nix/store") || !nixStore({"--version"})) return std::nullopt;
         auto e = jolt::ident::NixEnvironmentOf(vars, {{"PATH", path()}}, "linux", "amd64");
         if (!std::holds_alternative<jolt::ident::NixEnvironment>(e)) return std::nullopt;
         return std::get<jolt::ident::NixEnvironment>(e);
@@ -163,10 +183,10 @@ TEST_F(NixPathsTest, DIST005_S18_SubstitutersAreAskedForTheNarinfoOfEachStorePat
         return std::format("StorePath: /nix/store/{}\nURL: nar/{}.nar\nCompression: none\nNarHash: sha256:{}\nNarSize: 8\nReferences: \n", name,
                            name.substr(0, 32), std::string(52, '1'));
     };
-    fs::path dir = base / "file-cache";
-    fs::create_directories(dir);
-    std::ofstream(dir / "nix-cache-info") << "StoreDir: /nix/store\n";
-    std::ofstream(dir / (std::string(32, 'b') + ".narinfo")) << narinfo(b);
+    std::string dir = filepath::Join(base, "file-cache").str();
+    mkdirAll(dir);
+    writeFile(filepath::Join(dir, "nix-cache-info").str(), "StoreDir: /nix/store\n");
+    writeFile(filepath::Join(dir, (std::string(32, 'b') + ".narinfo")).str(), narinfo(b));
     auto http = gopp::httptest::NewServer(gopp::make_ptr<gopp::http::HandlerFunc>([&](gopp::http::ResponseWriter& w, gopp::http::Request& r) {
         std::string p(r.URL.Path.view());
         std::string body;
@@ -180,10 +200,10 @@ TEST_F(NixPathsTest, DIST005_S18_SubstitutersAreAskedForTheNarinfoOfEachStorePat
         gopp::io::WriteString(w, body);
     }));
     std::string url = std::string(http->URL.view());
-    auto got = OfferedBySubstituters({"file://" + dir.string(), url + "/?priority=40"}, {a, b, c}, {{"PATH", path()}});
+    auto got = OfferedBySubstituters({"file://" + dir, url + "/?priority=40"}, {a, b, c}, {{"PATH", path()}});
     EXPECT_EQ(got, (std::set<std::string>{b, c}));
     // Without nix on PATH, the client asks for the narinfos itself.
-    EXPECT_EQ(OfferedBySubstituters({"file://" + dir.string(), url}, {a, b, c}, {{"PATH", (base / "no-nix").string()}}), (std::set<std::string>{b, c}));
+    EXPECT_EQ(OfferedBySubstituters({"file://" + dir, url}, {a, b, c}, {{"PATH", filepath::Join(base, "no-nix").str()}}), (std::set<std::string>{b, c}));
     // A substituter that can't be asked offers nothing; the local store isn't asked.
     EXPECT_TRUE(OfferedBySubstituters({"http://127.0.0.1:1"}, {a}, {{"PATH", path()}}).empty());
     EXPECT_TRUE(OfferedBySubstituters({"daemon", "auto"}, {a}, {{"PATH", path()}}).empty());
@@ -268,8 +288,7 @@ TEST_F(NixPathsTest, DIST005_S20_ADevelopersBuildExportsTheDerivationsOfItsLocal
     for (const auto& p : c) {
         auto d = nixStore({"--query", "--deriver", "/nix/store/" + p.name});
         std::string path = d ? lines(*d).at(0) : "";
-        std::error_code ec;
-        if (path.ends_with(".drv") && fs::is_regular_file(path, ec)) {
+        if (path.ends_with(".drv") && isRegular(path)) {
             local = p.name;
             drv = path.substr(11);
             break;
@@ -296,10 +315,7 @@ TEST_F(NixPathsTest, DIST005_S20_ADevelopersBuildExportsTheDerivationsOfItsLocal
     std::set<std::string> got;
     for (const auto& d : x.environment.derivations) {
         got.insert(d.name);
-        std::ifstream in("/nix/store/" + d.name, std::ios::binary);
-        std::stringstream ss;
-        ss << in.rdbuf();
-        EXPECT_EQ(d.content, ss.str()) << d.name;
+        EXPECT_EQ(d.content, readFile("/nix/store/" + d.name)) << d.name;
     }
     EXPECT_EQ(got, want);
     EXPECT_TRUE(got.contains(drv));
@@ -313,16 +329,15 @@ namespace {
 // Whether this machine's Nix daemon lets the user add, import and build:
 // the tests below write to its store.
 std::optional<std::string> storeNotWritable() {
-    std::error_code ec;
-    if (!fs::is_directory("/nix/store", ec) || !nixStore({"--version"})) return "there is no Nix on this machine";
+    if (!isDir("/nix/store") || !nixStore({"--version"})) return "there is no Nix on this machine";
     auto store = jolt::testing::OnPath("nix-store");
-    fs::path nix = fs::canonical(*store, ec).parent_path() / "nix";
+    std::string nix = filepath::Join(filepath::Dir(realPath(*store)), "nix").str();
     jolt::ident::OutputOptions o;
     std::string failed;
     o.failed_output = &failed;
-    auto info = jolt::ident::Output({nix.string(), "--extra-experimental-features", "nix-command", "store", "info"}, o);
+    auto info = jolt::ident::Output({nix, "--extra-experimental-features", "nix-command", "store", "info"}, o);
     if (!info || TrustedIn(*info) != std::optional<bool>(true)) {
-        return std::format("the Nix daemon doesn't trust this user (trusted-users), or can't be asked: {} store info: {}", nix.string(),
+        return std::format("the Nix daemon doesn't trust this user (trusted-users), or can't be asked: {} store info: {}", nix,
                            info ? *info : failed);
     }
     return std::nullopt;
@@ -330,11 +345,11 @@ std::optional<std::string> storeNotWritable() {
 
 // Removes the worker's roots of a store path and has Nix delete it.
 struct DeleteAfter {
-    fs::path roots;
+    std::string roots;
     std::vector<std::string> paths;
     ~DeleteAfter() {
-        std::error_code e;
-        for (auto it = fs::directory_iterator(roots, e); !e && it != fs::directory_iterator(); it.increment(e)) fs::remove(it->path(), e);
+        auto [entries, err] = os::ReadDir(roots);
+        for (const auto& e : entries) os::Remove(filepath::Join(roots, e->Name()));
         for (const auto& p : paths) nixStore({"--delete", p});
     }
 };
@@ -345,13 +360,13 @@ TEST_F(NixPathsTest, DIST005_S18_IntegrationAWorkerImportsAStorePathFromTheShare
     if (auto why = storeNotWritable()) GTEST_SKIP() << *why;
     // A store path only this test has: added, uploaded by a ci client, and
     // deleted from the store again.
-    fs::path file = base / std::format("jolt-dist005-import-{}-{}.txt", ::getpid(), std::chrono::system_clock::now().time_since_epoch().count());
-    std::ofstream(file) << "imported from the shared cache\n";
+    std::string file = filepath::Join(base, std::format("jolt-dist005-import-{}-{}.txt", os::Getpid(), std::chrono::system_clock::now().time_since_epoch().count())).str();
+    writeFile(file, "imported from the shared cache\n");
     std::string failed;
-    auto added = nixStore({"--add", file.string()}, &failed);
+    auto added = nixStore({"--add", file}, &failed);
     ASSERT_TRUE(added) << failed;
     std::string payload = lines(*added).at(0);
-    DeleteAfter cleanup{base / "roots", {payload}};
+    DeleteAfter cleanup{filepath::Join(base, "roots").str(), {payload}};
     auto env = environment({{"JOLT_PAYLOAD", payload}});
     ASSERT_TRUE(env);
     ASSERT_EQ(env->closure.size(), 1u);
@@ -360,35 +375,31 @@ TEST_F(NixPathsTest, DIST005_S18_IntegrationAWorkerImportsAStorePathFromTheShare
     ASSERT_TRUE(std::holds_alternative<NixExport>(r)) << std::get<std::string>(r);
     ASSERT_EQ(std::get<NixExport>(r).uploaded.size(), 1u) << warnings;
     ASSERT_TRUE(nixStore({"--delete", payload}, &failed)) << failed;
-    ASSERT_FALSE(fs::exists(payload));
+    ASSERT_FALSE(exists(payload));
 
     // A worker's store, with no binary cache that has it.
     auto worker = client(Role::worker);
     auto source = SharedCacheNixPaths(*worker);
-    NixRoots roots(SystemNixStore(base / "roots", {"file://" + (base / "no-cache").string()}), base / "state", 1ULL << 30);
+    NixRoots roots(SystemNixStore(filepath::Join(base, "roots").str(), {"file://" + filepath::Join(base, "no-cache").str()}), filepath::Join(base, "state").str(), 1ULL << 30);
     auto p = roots.Prepare(std::get<NixExport>(r).environment, source.get());
     ASSERT_TRUE(std::holds_alternative<NixRoots::Realised>(p)) << std::get<NixStore::Failure>(p).error;
     EXPECT_EQ(std::get<NixRoots::Realised>(p).imported, 1u);
     EXPECT_TRUE(nixStore({"--check-validity", payload}));
-    std::ifstream in(payload);
-    std::string content;
-    std::getline(in, content);
-    EXPECT_EQ(content, "imported from the shared cache");
+    EXPECT_EQ(firstLine(payload), "imported from the shared cache");
 }
 
 TEST_F(NixPathsTest, DIST005_S20_IntegrationAWorkerBuildsALocalStorePathFromItsExportedDerivation) {
     if (auto why = storeNotWritable()) GTEST_SKIP() << *why;
     auto sh = jolt::testing::OnPath("sh");
-    std::error_code ec;
-    std::string real = sh ? fs::canonical(*sh, ec).string() : "";
+    std::string real = sh ? realPath(*sh) : "";
     if (!real.starts_with("/nix/store/")) GTEST_SKIP() << "sh isn't from the Nix store";
     std::string shStorePath = real.substr(0, real.find('/', 11));
     std::string shInPath = real.substr(shStorePath.size());
     auto store = jolt::testing::OnPath("nix-store");
-    fs::path instantiate = fs::canonical(*store, ec).parent_path() / "nix-instantiate";
+    std::string instantiate = filepath::Join(filepath::Dir(realPath(*store)), "nix-instantiate").str();
     // A derivation only this test has, built here: a developer's local
     // store path.
-    std::string name = std::format("jolt-dist005-build-{}-{}", ::getpid(), std::chrono::system_clock::now().time_since_epoch().count());
+    std::string name = std::format("jolt-dist005-build-{}-{}", os::Getpid(), std::chrono::system_clock::now().time_since_epoch().count());
     std::string expr = std::format(
         "derivation {{ name = \"{}\"; system = builtins.currentSystem; builder = \"${{builtins.storePath {}}}{}\"; args = [ \"-c\" \"echo built > $out\" ]; }}",
         name, shStorePath, shInPath);
@@ -396,13 +407,13 @@ TEST_F(NixPathsTest, DIST005_S20_IntegrationAWorkerBuildsALocalStorePathFromItsE
     std::string failed;
     o.failed_output = &failed;
     o.with_stderr = false;
-    auto inst = jolt::ident::Output({instantiate.string(), "--expr", expr}, o);
+    auto inst = jolt::ident::Output({instantiate, "--expr", expr}, o);
     ASSERT_TRUE(inst) << failed;
     std::string drv = lines(*inst).back();
     auto built = nixStore({"--realise", drv}, &failed);
     ASSERT_TRUE(built) << failed;
     std::string out = lines(*built).back();
-    DeleteAfter cleanup{base / "roots", {out, drv}};
+    DeleteAfter cleanup{filepath::Join(base, "roots").str(), {out, drv}};
     auto env = environment({{"JOLT_TOOL", out}});
     ASSERT_TRUE(env);
     auto dev = client(Role::developer);
@@ -414,20 +425,17 @@ TEST_F(NixPathsTest, DIST005_S20_IntegrationAWorkerBuildsALocalStorePathFromItsE
     // Gone from the store, derivation and all.
     ASSERT_TRUE(nixStore({"--delete", out}, &failed)) << failed;
     ASSERT_TRUE(nixStore({"--delete", drv}, &failed)) << failed;
-    ASSERT_FALSE(fs::exists(out));
-    ASSERT_FALSE(fs::exists(drv));
+    ASSERT_FALSE(exists(out));
+    ASSERT_FALSE(exists(drv));
 
     // The worker adds the derivation and builds it.
     auto worker = client(Role::worker);
     auto source = SharedCacheNixPaths(*worker);
-    NixRoots roots(SystemNixStore(base / "roots", {}), base / "state", 1ULL << 30);
+    NixRoots roots(SystemNixStore(filepath::Join(base, "roots").str(), {}), filepath::Join(base, "state").str(), 1ULL << 30);
     auto p = roots.Prepare(x.environment, source.get());
     ASSERT_TRUE(std::holds_alternative<NixRoots::Realised>(p)) << std::get<NixStore::Failure>(p).error;
     EXPECT_EQ(std::get<NixRoots::Realised>(p).built, 1u);
-    std::ifstream in(out);
-    std::string content;
-    std::getline(in, content);
-    EXPECT_EQ(content, "built");
+    EXPECT_EQ(firstLine(out), "built");
 }
 
 // ---- input sources that no cache has (DIST-005 rule 24)
@@ -446,24 +454,23 @@ struct HostTools {
 
 // Adds tools and builds a derivation that copies it, named after tag; a
 // reason to skip if this machine's Nix can't.
-std::variant<HostTools, std::string> hostTools(const fs::path& dir, const std::string& tag, const std::string& content) {
-    std::error_code ec;
-    if (!fs::is_directory("/nix/store", ec) || !nixStore({"--version"})) return std::string("there is no Nix on this machine");
+std::variant<HostTools, std::string> hostTools(const std::string& dir, const std::string& tag, const std::string& content) {
+    if (!isDir("/nix/store") || !nixStore({"--version"})) return std::string("there is no Nix on this machine");
     auto sh = jolt::testing::OnPath("sh");
-    std::string real = sh ? fs::canonical(*sh, ec).string() : "";
+    std::string real = sh ? realPath(*sh) : "";
     if (!real.starts_with("/nix/store/")) return std::string("sh isn't from the Nix store");
     std::string shStorePath = real.substr(0, real.find('/', 11));
     std::string shInPath = real.substr(shStorePath.size());
-    fs::create_directories(dir / tag);
-    fs::path file = dir / tag / "tools";
-    std::ofstream(file) << content;
+    mkdirAll(filepath::Join(dir, tag).str());
+    std::string file = filepath::Join(dir, tag, "tools").str();
+    writeFile(file, content);
     std::string failed;
-    auto added = nixStore({"--add", file.string()}, &failed);
+    auto added = nixStore({"--add", file}, &failed);
     if (!added) return "nix-store --add failed: " + failed;
     HostTools h;
     h.src = lines(*added).at(0);
     auto store = jolt::testing::OnPath("nix-store");
-    fs::path instantiate = fs::canonical(*store, ec).parent_path() / "nix-instantiate";
+    std::string instantiate = filepath::Join(filepath::Dir(realPath(*store)), "nix-instantiate").str();
     std::string expr = std::format(
         "derivation {{ name = \"jolt-dist005-host-tools-{}\"; system = builtins.currentSystem; builder = \"${{builtins.storePath {}}}{}\"; "
         "args = [ \"-c\" \"while read l; do echo $l; done < ${{builtins.storePath {}}} > $out\" ]; }}",
@@ -471,7 +478,7 @@ std::variant<HostTools, std::string> hostTools(const fs::path& dir, const std::s
     jolt::ident::OutputOptions o;
     o.failed_output = &failed;
     o.with_stderr = false;
-    auto inst = jolt::ident::Output({instantiate.string(), "--expr", expr}, o);
+    auto inst = jolt::ident::Output({instantiate, "--expr", expr}, o);
     if (!inst) return "nix-instantiate failed: " + failed;
     h.drv = lines(*inst).back();
     auto built = nixStore({"--realise", h.drv}, &failed);
@@ -480,7 +487,7 @@ std::variant<HostTools, std::string> hostTools(const fs::path& dir, const std::s
     return h;
 }
 
-std::string uniqueTag() { return std::format("{}-{}", ::getpid(), std::chrono::system_clock::now().time_since_epoch().count()); }
+std::string uniqueTag() { return std::format("{}-{}", os::Getpid(), std::chrono::system_clock::now().time_since_epoch().count()); }
 
 }  // namespace
 

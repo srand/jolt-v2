@@ -9,48 +9,49 @@
 #include "dist/tree.hpp"
 #include "sec/testcert.hpp"
 
+#include <gopp/os.hpp>
+#include <gopp/path/filepath.hpp>
+
 #include <gtest/gtest.h>
 
-#include <cstdlib>
-#include <filesystem>
 #include <format>
-#include <fstream>
-#include <sstream>
-
-#include <unistd.h>
 
 using namespace jolt::dist;
-namespace fs = std::filesystem;
+namespace os = gopp::os;
+namespace filepath = gopp::filepath;
 namespace certs = jolt::testing::certs;
 using jolt::sec::Role;
 using jolt::testing::TestCacheServer;
 
 namespace {
 
+void mkdirAll(std::string_view p) { os::MkdirAll(p, 0777); }
+void writeFile(std::string_view p, std::string_view text) { os::WriteFile(p, text, 0666); }
+
 class RemoteStoreTest : public ::testing::Test {
 protected:
-    fs::path base, ws;
+    std::string base, ws;
     std::unique_ptr<TestCacheServer> server;
     std::unique_ptr<jolt::ident::WorkspaceIndex> index;
 
     void SetUp() override {
-        const char* home = std::getenv("HOME");
-        base = fs::path(home ? home : ".") / ".cache" / "jolt-tests" /
-               ("remote-store-" + std::to_string(::getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
-        fs::remove_all(base);
-        ws = base / "ws";
-        server = std::make_unique<TestCacheServer>(base / "server");
+        auto [home, set] = os::LookupEnv("HOME");
+        base = filepath::Join(set ? home.view() : std::string_view("."), ".cache", "jolt-tests",
+                              "remote-store-" + std::to_string(os::Getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name())
+                   .str();
+        os::RemoveAll(base);
+        ws = filepath::Join(base, "ws").str();
+        server = std::make_unique<TestCacheServer>(filepath::Join(base, "server").str());
         server->Start();
-        index = std::make_unique<jolt::ident::WorkspaceIndex>(ws, base / "index");
+        index = std::make_unique<jolt::ident::WorkspaceIndex>(ws, filepath::Join(base, "index").str());
     }
     void TearDown() override {
         server.reset();
-        std::error_code ec;
-        fs::remove_all(base, ec);
+        os::RemoveAll(base);
     }
     void write(const std::string& rel, const std::string& text) {
-        fs::create_directories((ws / rel).parent_path());
-        std::ofstream(ws / rel, std::ios::binary) << text;
+        mkdirAll(filepath::Dir(filepath::Join(ws, rel)));
+        writeFile(filepath::Join(ws, rel).str(), text);
     }
     std::unique_ptr<jolt::cache::Client> dial(Role role) {
         auto c = jolt::cache::Client::Dial({server->Url(), std::string(certs::Ca1), server->Token(role)});
@@ -65,11 +66,8 @@ protected:
         }
         return std::get<MerkleTree>(t);
     }
-    static std::string read(const fs::path& p) {
-        std::ifstream f(p, std::ios::binary);
-        std::stringstream ss;
-        ss << f.rdbuf();
-        return ss.str();
+    static std::string read(const std::string& p) {
+        return std::string(gopp::asStringView(os::ReadFile(p).first));
     }
 };
 
@@ -107,15 +105,17 @@ TEST_F(RemoteStoreTest, DIST003_ATreePushedByAClientIsStagedByAWorkerThroughTheS
 
     auto worker = dial(Role::worker);
     RemoteStore workerStore(*worker, jolt::cache::NewBuildId());
-    DirStore local(base / "worker" / "objects");
+    DirStore local(filepath::Join(base, "worker", "objects").str());
     Stager stager(local);
     FetchResult fetched = stager.Fetch(t.root, workerStore);
     ASSERT_FALSE(fetched.error) << *fetched.error;
     EXPECT_EQ(fetched.fetched, t.objects);
-    ASSERT_FALSE(stager.Place(t.root, base / "sandbox"));
-    EXPECT_EQ(read(base / "sandbox" / "net/big.bin"), std::string(3 << 20, 'z'));
-    EXPECT_EQ(read(base / "sandbox" / "net/include/h3.h"), "// header 3\n");
-    EXPECT_EQ(fs::status(base / "sandbox" / "net/include/h3.h").permissions() & fs::perms::owner_write, fs::perms::none);
+    ASSERT_FALSE(stager.Place(t.root, filepath::Join(base, "sandbox").str()));
+    EXPECT_EQ(read(filepath::Join(base, "sandbox", "net/big.bin").str()), std::string(3 << 20, 'z'));
+    EXPECT_EQ(read(filepath::Join(base, "sandbox", "net/include/h3.h").str()), "// header 3\n");
+    auto [fi, serr] = os::Stat(filepath::Join(base, "sandbox", "net/include/h3.h"));
+    ASSERT_FALSE(serr);
+    EXPECT_EQ(fi->Mode().Perm() & gopp::fs::FileMode(0200), gopp::fs::FileMode(0));
     // Held now: a second fetch transfers nothing.
     EXPECT_EQ(stager.Fetch(t.root, workerStore).fetched, 0u);
 }

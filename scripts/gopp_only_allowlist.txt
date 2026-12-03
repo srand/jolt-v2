@@ -100,16 +100,6 @@ tests/cache/local_test.cpp
 tests/cache/server_test.cpp
 tests/cache/shared_store_test.cpp
 tests/cache/testserver.hpp
-tests/cli/fmt_test.cpp
-tests/cli/main_test.cpp
-tests/dist/contract_services_test.cpp
-tests/dist/fake_nix_store.hpp
-tests/dist/nix_paths_test.cpp
-tests/dist/nix_store_test.cpp
-tests/dist/remote_store_test.cpp
-tests/dist/server_test.cpp
-tests/dist/trees_test.cpp
-tests/dist/worker_test.cpp
 tests/download/download_test.cpp
 tests/dsl/eval_test.cpp
 tests/dsl/syslib_test.cpp
@@ -125,7 +115,6 @@ tests/ident/ident_test.cpp
 tests/ident/index_bench_test.cpp
 tests/ident/index_test.cpp
 tests/ident/nix_test.cpp
-tests/lsp/server_test.cpp
 tests/main.cpp
 tests/oci/oci_test.cpp
 tests/patch/patch_test.cpp

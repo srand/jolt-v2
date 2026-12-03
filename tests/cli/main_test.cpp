@@ -3,10 +3,9 @@
 #include "engine/session.hpp"
 
 #include <gopp/bytes.hpp>
+#include <gopp/os.hpp>
 
 #include <gtest/gtest.h>
-
-#include <filesystem>
 
 namespace {
 
@@ -17,7 +16,7 @@ struct Run {
 
 Run run(std::vector<std::string> args) {
     gopp::bytes::Buffer out, err;
-    int code = jolt::cli::Main(std::move(args), std::filesystem::temp_directory_path(), out, err);
+    int code = jolt::cli::Main(std::move(args), gopp::os::TempDir().str(), out, err);
     return {code, out.String().str(), err.String().str()};
 }
 

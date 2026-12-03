@@ -8,23 +8,28 @@
 #include "dist/nix_store.hpp"
 #include "ident/run.hpp"
 
+#include <gopp/os.hpp>
+#include <gopp/path/filepath.hpp>
+
 #include <gtest/gtest.h>
 
-#include <cstdlib>
-#include <filesystem>
 #include <format>
-#include <fstream>
 #include <map>
 #include <set>
 #include <sstream>
 
-#include <unistd.h>
-
 using namespace jolt::dist;
 using namespace std::chrono_literals;
-namespace fs = std::filesystem;
+namespace os = gopp::os;
+namespace filepath = gopp::filepath;
 
 namespace {
+
+void writeFile(std::string_view p, std::string_view text) { os::WriteFile(p, text, 0666); }
+bool isDir(std::string_view p) {
+    auto [fi, err] = os::Stat(p);
+    return !err && fi->IsDir();
+}
 
 constexpr std::uint64_t GiB = 1ULL << 30;
 
@@ -39,16 +44,13 @@ jolt::ident::NixEnvironment env(const std::string& prefix, int n, std::uint64_t 
 }
 
 struct Dir {
-    fs::path p;
+    std::string p;
     Dir() {
-        p = fs::temp_directory_path() / std::format("jolt-nix-store-{}-{}", ::getpid(), ::testing::UnitTest::GetInstance()->current_test_info()->name());
-        fs::remove_all(p);
-        fs::create_directories(p);
+        p = filepath::Join(os::TempDir().str(), std::format("jolt-nix-store-{}-{}", os::Getpid(), ::testing::UnitTest::GetInstance()->current_test_info()->name())).str();
+        os::RemoveAll(p);
+        os::MkdirAll(p, 0777);
     }
-    ~Dir() {
-        std::error_code ec;
-        fs::remove_all(p, ec);
-    }
+    ~Dir() { os::RemoveAll(p); }
 };
 
 }  // namespace
@@ -56,7 +58,7 @@ struct Dir {
 TEST(DIST005, S02_AnEnvironmentIsPreparedOncePerWorkerNotOncePerJob) {
     Dir d;
     auto store = std::make_shared<FakeStore>();
-    NixRoots roots(store, d.p / "state", 100 * GiB);
+    NixRoots roots(store, filepath::Join(d.p, "state").str(), 100 * GiB);
     auto e = env("aaaa-cmake-", 3, GiB);
     // 200 jobs that need it: the first prepares it, the others find it held.
     int prepared = 0;
@@ -80,13 +82,13 @@ TEST(DIST005, S09_ALaterBuildReusesTheStorePathsAWorkerKept) {
     auto store = std::make_shared<FakeStore>();
     auto e = env("aaaa-cmake-", 3, GiB);
     {
-        NixRoots roots(store, d.p / "state", 100 * GiB);
+        NixRoots roots(store, filepath::Join(d.p, "state").str(), 100 * GiB);
         roots.Acquire(e);
         ASSERT_TRUE(std::holds_alternative<NixRoots::Realised>(roots.Prepare(e)));
         roots.Release(e);
     }
     // The worker restarts: the roots and their records are still there.
-    NixRoots again(store, d.p / "state", 100 * GiB);
+    NixRoots again(store, filepath::Join(d.p, "state").str(), 100 * GiB);
     EXPECT_TRUE(again.Holds(e));
     EXPECT_EQ(again.Total(), 3 * GiB);
     EXPECT_EQ(store->realisations, 1);
@@ -105,7 +107,7 @@ TEST(DIST005, StorePathsTheStoreAlreadyHoldsAreRootedWithoutBeingRealised) {
     auto store = std::make_shared<FakeStore>();
     auto e = env("aaaa-cmake-", 3, GiB);
     for (const auto& p : e.closure) store->valid.insert(p.name);
-    NixRoots roots(store, d.p / "state", 100 * GiB);
+    NixRoots roots(store, filepath::Join(d.p, "state").str(), 100 * GiB);
     auto r = roots.Prepare(e);
     ASSERT_TRUE(std::holds_alternative<NixRoots::Realised>(r));
     EXPECT_EQ(std::get<NixRoots::Realised>(r).objects, 0u);
@@ -118,7 +120,7 @@ TEST(DIST005, S10_StorePathsOverTheSizeLimitAreEvictedLeastRecentlyUsed) {
     auto store = std::make_shared<FakeStore>();
     auto now = std::chrono::system_clock::now();
     auto clock = now;
-    NixRoots roots(store, d.p / "state", 20 * GiB, [&] { return clock; });
+    NixRoots roots(store, filepath::Join(d.p, "state").str(), 20 * GiB, [&] { return clock; });
     auto a = env("aaaa-a-", 1, 12 * GiB);  // 12 GiB, one store path
     auto b = env("bbbb-b-", 2, 3 * GiB);   // 6 GiB
     auto c = env("cccc-c-", 4, 2 * GiB);   // 8 GiB
@@ -145,7 +147,7 @@ TEST(DIST005, AStorePathAJobOnTheWorkerNeedsIsNeverEvicted) {
     Dir d;
     auto store = std::make_shared<FakeStore>();
     auto clock = std::chrono::system_clock::now() - 48h;
-    NixRoots roots(store, d.p / "state", 10 * GiB, [&] { return clock; });
+    NixRoots roots(store, filepath::Join(d.p, "state").str(), 10 * GiB, [&] { return clock; });
     auto a = env("aaaa-a-", 8, GiB);
     auto b = env("bbbb-b-", 8, GiB);
     roots.Acquire(a);  // a job that needs a is running
@@ -172,7 +174,7 @@ TEST(DIST005, S05_AStorePathThatCantBeRealisedIsNamed) {
     auto store = std::make_shared<FakeStore>();
     auto e = env("aaaa-cmake-", 3, GiB);
     store->unrealisable.insert(e.closure[1].name);
-    NixRoots roots(store, d.p / "state", 100 * GiB);
+    NixRoots roots(store, filepath::Join(d.p, "state").str(), 100 * GiB);
     auto r = roots.Prepare(e);
     ASSERT_TRUE(std::holds_alternative<NixStore::Failure>(r));
     EXPECT_EQ(std::get<NixStore::Failure>(r).store_path, e.closure[1].name);
@@ -212,11 +214,11 @@ struct FakeSource : NixPathSource {
     std::optional<std::string> Fetch(const jolt::cache::NixPathRecord& r, const std::string& file) override {
         fetched.push_back(r.name);
         if (auto it = objects.find(r.nar_object); it != objects.end()) {
-            std::ofstream(file, std::ios::binary) << it->second;
+            writeFile(file, it->second);
             return std::nullopt;
         }
         if (!paths.contains(r.name)) return std::string("not found");
-        std::ofstream(file, std::ios::binary) << paths.at(r.name).second;
+        writeFile(file, paths.at(r.name).second);
         return std::nullopt;
     }
 };
@@ -238,7 +240,7 @@ TEST(DIST005, S18_AStorePathTheSharedCacheHoldsIsImportedAfterThoseItReferences)
     e.identity = jolt::ident::NixEnvironmentIdentity(e);
     cache.add("aaaa-host-tools", "nar of host-tools", {"aaaa-host-tools", "bbbb-host-tools-lib", "cccc-zlib"});
     cache.add("bbbb-host-tools-lib", "nar of lib");
-    NixRoots roots(store, d.p / "state", 100 * GiB);
+    NixRoots roots(store, filepath::Join(d.p, "state").str(), 100 * GiB);
     auto r = roots.Prepare(e, &cache);
     ASSERT_TRUE(std::holds_alternative<NixRoots::Realised>(r)) << std::get<NixStore::Failure>(r).error;
     const auto& got = std::get<NixRoots::Realised>(r);
@@ -268,7 +270,7 @@ TEST(DIST005, S21_ANarInTheSharedCacheThatDoesntMatchItsRecordIsntImported) {
     e.identity = jolt::ident::NixEnvironmentIdentity(e);
     cache.add("aaaa-host-tools", "nar of host-tools");
     cache.paths["aaaa-host-tools"].second = "another NAR";  // what the cache serves isn't what its record says
-    NixRoots roots(store, d.p / "state", 100 * GiB);
+    NixRoots roots(store, filepath::Join(d.p, "state").str(), 100 * GiB);
     auto r = roots.Prepare(e, &cache);
     ASSERT_TRUE(std::holds_alternative<NixStore::Failure>(r));
     const auto& f = std::get<NixStore::Failure>(r);
@@ -288,7 +290,7 @@ TEST(DIST005, S20_ALocalStorePathTheSharedCacheDoesntHoldIsBuiltFromItsDerivatio
     e.derivations = {{"dddd-host-tools.drv", "Derive([...])"}, {"eeee-host-tools-src.drv", "Derive([...])"}};
     e.identity = jolt::ident::NixEnvironmentIdentity(e);
     store->outputs["dddd-host-tools.drv"] = {"aaaa-host-tools"};
-    NixRoots roots(store, d.p / "state", 100 * GiB);
+    NixRoots roots(store, filepath::Join(d.p, "state").str(), 100 * GiB);
     auto r = roots.Prepare(e, &cache);
     ASSERT_TRUE(std::holds_alternative<NixRoots::Realised>(r)) << std::get<NixStore::Failure>(r).error;
     EXPECT_EQ(std::get<NixRoots::Realised>(r).built, 1u);
@@ -309,7 +311,7 @@ TEST(DIST005, S20_ADerivationThatDoesntProduceTheStorePathIsAStorePathTheWorkerC
     e.closure = {local("aaaa-host-tools", 100, "dddd-host-tools.drv")};
     e.derivations = {{"dddd-host-tools.drv", "Derive([...])"}};
     e.identity = jolt::ident::NixEnvironmentIdentity(e);
-    NixRoots roots(store, d.p / "state", 100 * GiB);
+    NixRoots roots(store, filepath::Join(d.p, "state").str(), 100 * GiB);
     auto r = roots.Prepare(e);
     ASSERT_TRUE(std::holds_alternative<NixStore::Failure>(r));
     EXPECT_EQ(std::get<NixStore::Failure>(r).store_path, "aaaa-host-tools");
@@ -350,7 +352,7 @@ TEST(DIST005, S24_AWorkerImportsAnInputSourceTheClientPushedBeforeItBuildsTheDer
     store->valid.insert("dddd-builder.sh");  // the store holds the other input sources
     store->valid.insert("gggg-bash-builder.sh");
     store->outputs["4a8k2-joltpkgs-host-tools.drv"] = {"abc123-joltpkgs-host-tools"};
-    NixRoots roots(store, d.p / "state", 100 * GiB);
+    NixRoots roots(store, filepath::Join(d.p, "state").str(), 100 * GiB);
     auto r = roots.Prepare(e, &cache);
     ASSERT_TRUE(std::holds_alternative<NixRoots::Realised>(r)) << std::get<NixStore::Failure>(r).error;
     // Imported from the NAR the client pushed, then the derivation built.
@@ -371,7 +373,7 @@ TEST(DIST005, S24_AnInputSourceTheSharedCacheHoldsIsImportedFromIt) {
     store->valid.insert("dddd-builder.sh");
     store->valid.insert("gggg-bash-builder.sh");
     store->outputs["4a8k2-joltpkgs-host-tools.drv"] = {"abc123-joltpkgs-host-tools"};
-    NixRoots roots(store, d.p / "state", 100 * GiB);
+    NixRoots roots(store, filepath::Join(d.p, "state").str(), 100 * GiB);
     auto r = roots.Prepare(e, &cache);
     ASSERT_TRUE(std::holds_alternative<NixRoots::Realised>(r)) << std::get<NixStore::Failure>(r).error;
     EXPECT_EQ(store->imported.at("7f2kq-tools"), "uploaded nar");
@@ -379,7 +381,7 @@ TEST(DIST005, S24_AnInputSourceTheSharedCacheHoldsIsImportedFromIt) {
     auto again = std::make_shared<FakeStore>();
     again->valid = {"7f2kq-tools", "dddd-builder.sh", "gggg-bash-builder.sh"};
     again->outputs = store->outputs;
-    NixRoots other(again, d.p / "state2", 100 * GiB);
+    NixRoots other(again, filepath::Join(d.p, "state2").str(), 100 * GiB);
     ASSERT_TRUE(std::holds_alternative<NixRoots::Realised>(other.Prepare(e, &cache)));
     EXPECT_TRUE(again->imported.empty());
 }
@@ -392,7 +394,7 @@ TEST(DIST005, S26_AnInputSourceWhoseNarDoesntMatchItsRecordIsntImported) {
     store->valid.insert("dddd-builder.sh");
     store->valid.insert("gggg-bash-builder.sh");
     store->outputs["4a8k2-joltpkgs-host-tools.drv"] = {"abc123-joltpkgs-host-tools"};
-    NixRoots roots(store, d.p / "state", 100 * GiB);
+    NixRoots roots(store, filepath::Join(d.p, "state").str(), 100 * GiB);
     auto r = roots.Prepare(e, &cache);
     ASSERT_TRUE(std::holds_alternative<NixStore::Failure>(r));
     const auto& f = std::get<NixStore::Failure>(r);
@@ -438,12 +440,12 @@ namespace {
 
 // A store path this machine's store holds: the one sh resolves to.
 std::optional<std::string> heldStorePath() {
-    std::error_code ec;
-    if (!fs::is_directory("/nix/store", ec) || !jolt::ident::Output({"nix-store", "--version"})) return std::nullopt;
-    const char* path = std::getenv("PATH");
-    auto sh = jolt::ident::FindOnPath("sh", path ? path : "");
+    if (!isDir("/nix/store") || !jolt::ident::Output({"nix-store", "--version"})) return std::nullopt;
+    auto sh = jolt::ident::FindOnPath("sh", os::Getenv("PATH").str());
     if (!sh) return std::nullopt;
-    std::string real = fs::canonical(*sh, ec).string();
+    auto [abs, aerr] = gopp::filepath::Abs(*sh);
+    auto [resolved, rerr] = gopp::filepath::EvalSymlinks(abs);
+    std::string real = aerr || rerr ? std::string() : resolved.str();
     if (!real.starts_with("/nix/store/")) return std::nullopt;
     return real.substr(11, real.find('/', 11) - 11);
 }
@@ -454,7 +456,7 @@ TEST(DIST005, TheSystemStoreRootsAndRealisesThroughNixStore) {
     auto held = heldStorePath();
     if (!held) GTEST_SKIP() << "no Nix store with sh in it on this machine";
     Dir d;
-    auto store = SystemNixStore(d.p / "roots", {});
+    auto store = SystemNixStore(filepath::Join(d.p, "roots").str(), {});
     const std::string bogus = "00000000000000000000000000000000-jolt-not-a-store-path";
     auto missing = store->Missing({*held, bogus});
     ASSERT_TRUE(std::holds_alternative<std::vector<std::string>>(missing)) << std::get<std::string>(missing);
@@ -477,25 +479,34 @@ TEST(DIST005, TheSystemStoreRootsAndRealisesThroughNixStore) {
 TEST(DIST005, S20_TheExportOfADerivationIsWhatNixStoreExportWrites) {
     // A derivation of this machine's store, exported by nix-store and by
     // the worker's own export (which it imports exported derivations with).
-    std::error_code ec;
-    if (!fs::is_directory("/nix/store", ec) || !jolt::ident::Output({"nix-store", "--version"})) GTEST_SKIP() << "there is no Nix on this machine";
+    if (!isDir("/nix/store") || !jolt::ident::Output({"nix-store", "--version"})) GTEST_SKIP() << "there is no Nix on this machine";
+    // The first in directory order, without listing the whole store.
     std::optional<std::string> drv;
-    for (auto it = fs::directory_iterator("/nix/store", ec); !ec && it != fs::directory_iterator() && !drv; it.increment(ec)) {
-        std::string n = it->path().filename().string();
-        std::error_code fec;
-        if (n.ends_with(".drv") && fs::is_regular_file(it->path(), fec)) drv = n;
+    if (auto [dir, oerr] = os::Open("/nix/store"); !oerr) {
+        while (!drv) {
+            auto [entries, rerr] = dir->ReadDir(256);
+            for (const auto& e : entries) {
+                std::string n = e->Name().str();
+                if (!n.ends_with(".drv")) continue;
+                auto [fi, serr] = os::Stat("/nix/store/" + n);
+                if (!serr && fi->Mode().IsRegular()) {
+                    drv = n;
+                    break;
+                }
+            }
+            if (rerr) break;
+        }
     }
     if (!drv) GTEST_SKIP() << "there is no derivation in this machine's store";
-    std::ifstream in("/nix/store/" + *drv, std::ios::binary);
-    std::stringstream ss;
-    ss << in.rdbuf();
-    auto refs = DerivationReferences(ss.str());
+    auto [content, cerr] = os::ReadFile("/nix/store/" + *drv);
+    std::string text(gopp::asStringView(content));
+    auto refs = DerivationReferences(text);
     ASSERT_TRUE(refs) << *drv;
     jolt::ident::OutputOptions o;
     o.with_stderr = false;
     auto real = jolt::ident::Output({"nix-store", "--export", "/nix/store/" + *drv}, o);
     if (!real) GTEST_SKIP() << "nix-store --export can't read this machine's store";
-    EXPECT_EQ(ExportStart() + RegularFileNar(ss.str()) + ExportClose(*drv, *refs) + ExportEnd(), *real) << *drv;
+    EXPECT_EQ(ExportStart() + RegularFileNar(text) + ExportClose(*drv, *refs) + ExportEnd(), *real) << *drv;
     // Its references as Nix records them.
     auto listed = jolt::ident::Output({"nix-store", "--query", "--references", "/nix/store/" + *drv}, o);
     ASSERT_TRUE(listed);

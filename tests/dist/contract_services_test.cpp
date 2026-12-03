@@ -34,7 +34,9 @@
 #include <gopp/context.hpp>
 #include <gopp/grpc.hpp>
 #include <gopp/net.hpp>
+#include <gopp/os.hpp>
 #include <gopp/os/exec.hpp>
+#include <gopp/path/filepath.hpp>
 #include <gopp/proto.hpp>
 #include <gopp/sync.hpp>
 #include <gopp/time.hpp>
@@ -43,21 +45,17 @@
 
 #include <atomic>
 #include <chrono>
-#include <cstdlib>
-#include <filesystem>
 #include <format>
-#include <fstream>
 #include <memory>
 #include <mutex>
-
-#include <unistd.h>
 
 using namespace jolt::dist;
 using namespace std::chrono_literals;
 using gopp::make_chan;
 using gopp::make_ptr;
 using gopp::ptr;
-namespace fs = std::filesystem;
+namespace os = gopp::os;
+namespace filepath = gopp::filepath;
 namespace grpc = gopp::grpc;
 namespace codes = gopp::grpc::codes;
 namespace context = gopp::context;
@@ -483,32 +481,35 @@ struct BackgroundWorker {
 
 // A directory for a test's files, under the home directory as the worker
 // tests have theirs (the worker's sandbox runs jobs there).
+void mkdirAll(std::string_view p) { os::MkdirAll(p, 0777); }
+void writeFile(std::string_view p, std::string_view text) { os::WriteFile(p, text, 0666); }
+
 struct TestDir {
-    fs::path path;
+    std::string path;
     TestDir() {
-        const char* home = std::getenv("HOME");
-        path = fs::path(home ? home : ".") / ".cache" / "jolt-tests" /
-               ("contract-" + std::to_string(::getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
-        fs::remove_all(path);
-        fs::create_directories(path);
+        auto [home, set] = os::LookupEnv("HOME");
+        path = filepath::Join(set ? home.view() : std::string_view("."), ".cache", "jolt-tests",
+                              "contract-" + std::to_string(os::Getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name())
+                   .str();
+        os::RemoveAll(path);
+        mkdirAll(path);
     }
     ~TestDir() {
-        std::error_code ec;
-        fs::remove_all(path, ec);
+        os::RemoveAll(path);
     }
 };
 
-WorkerOptions workerOptions(const RecordingServer& sched, const std::string& cacheUrl, const fs::path& dir) {
+WorkerOptions workerOptions(const RecordingServer& sched, const std::string& cacheUrl, const std::string& dir) {
     WorkerOptions o;
     o.scheduler = "https://" + sched.addr;
     o.cache = cacheUrl;
     o.ca_pem = std::string(certs::Ca1);
     o.token = std::string(workerToken);
-    o.cache_dir = dir / "worker-cache";
+    o.cache_dir = filepath::Join(dir, "worker-cache").str();
     // Not the machine's: there another Jolt process's recorded limit
     // applies while it holds a CPU, and the 3 here would be recorded for
     // every other process (ENGINE-005).
-    o.cpu_slots_dir = dir / "cpus";
+    o.cpu_slots_dir = filepath::Join(dir, "cpus").str();
     o.cpus = 3;
     o.memory_threshold = 1ULL << 30;
     o.id = "contract-w";
@@ -874,14 +875,14 @@ TEST(ContractDIST003, HeldInRegistrationsAndHeartbeatsIsWhatPlacementCounts) {
 // in RegisterWorker.held when it registers again.
 TEST(ContractDIST003, TheWorkerReportsATreeItStagedInAHeartbeatAndInItsNextRegistration) {
     TestDir dir;
-    jolt::testing::TestCacheServer cache(dir.path / "cache");
+    jolt::testing::TestCacheServer cache(filepath::Join(dir.path, "cache").str());
     cache.Start();
     // The job's input tree, pushed to the workspace object store as a client
     // does.
-    fs::path ws = dir.path / "ws";
-    fs::create_directories(ws / "src");
-    std::ofstream(ws / "src" / "a.c") << "int a;\n";
-    std::ofstream(ws / "src" / "b.h") << "int b;\n";
+    std::string ws = filepath::Join(dir.path, "ws").str();
+    mkdirAll(filepath::Join(ws, "src").str());
+    writeFile(filepath::Join(ws, "src", "a.c").str(), "int a;\n");
+    writeFile(filepath::Join(ws, "src", "b.h").str(), "int b;\n");
     std::vector<FileInput> files = {{"src/a.c", jolt::ident::HashBytes("int a;\n"), 7, false},
                                     {"src/b.h", jolt::ident::HashBytes("int b;\n"), 7, false}};
     auto built = BuildTree(files, ws);

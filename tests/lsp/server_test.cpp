@@ -5,18 +5,29 @@
 
 #include <gopp/bytes.hpp>
 #include <gopp/encoding/json.hpp>
+#include <gopp/os.hpp>
+#include <gopp/path/filepath.hpp>
 
 #include <gtest/gtest.h>
 
 #include <algorithm>
-#include <filesystem>
-#include <fstream>
 
 namespace {
 
 namespace json = gopp::json;
-namespace fs = std::filesystem;
+namespace os = gopp::os;
+namespace filepath = gopp::filepath;
 using json::Value;
+
+bool exists(std::string_view p) { return !os::Stat(p).second; }
+void mkdirAll(std::string_view p) { os::MkdirAll(p, 0777); }
+void writeFile(std::string_view p, std::string_view text) { os::WriteFile(p, text, 0666); }
+void appendFile(std::string_view p, std::string_view text) {
+    auto [f, err] = os::OpenFile(p, os::O_WRONLY_ | os::O_CREATE_ | os::O_APPEND_, 0666);
+    if (err) return;
+    f->WriteString(text);
+    f->Close();
+}
 
 Value parse(std::string_view text) {
     Value v;
@@ -25,17 +36,17 @@ Value parse(std::string_view text) {
 }
 
 struct Workspace {
-    fs::path root;
+    std::string root;
     Workspace() {
-        root = fs::temp_directory_path() / ("jolt-lsp-" + std::to_string(::getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
-        fs::remove_all(root);
-        fs::create_directories(root / "lib");
-        fs::create_directories(root / "rules");
-        std::ofstream(root / "jolt.workspace") << "workspace {\n  rules          = \"rules\"\n  default_config = linux-amd64-gcc\n}\n\n"
-                                                 "config linux-amd64-gcc {\n  os        = \"linux\"\n  arch      = \"amd64\"\n  toolchain = \"gcc\"\n}\n";
+        root = filepath::Join(os::TempDir(), "jolt-lsp-" + std::to_string(os::Getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name()).str();
+        os::RemoveAll(root);
+        mkdirAll(filepath::Join(root, "lib").str());
+        mkdirAll(filepath::Join(root, "rules").str());
+        writeFile(filepath::Join(root, "jolt.workspace").str(), "workspace {\n  rules          = \"rules\"\n  default_config = linux-amd64-gcc\n}\n\n"
+                                                                "config linux-amd64-gcc {\n  os        = \"linux\"\n  arch      = \"amd64\"\n  toolchain = \"gcc\"\n}\n");
     }
-    ~Workspace() { fs::remove_all(root); }
-    std::string uri(const std::string& rel) const { return "file://" + (root / rel).string(); }
+    ~Workspace() { os::RemoveAll(root); }
+    std::string uri(const std::string& rel) const { return "file://" + filepath::Join(root, rel).str(); }
 };
 
 Value open(const std::string& uri, const std::string& text) {
@@ -144,7 +155,7 @@ TEST(IDE001, S03_ACorrectRecipeHasNoDiagnostics) {
 
 TEST(IDE001, ErrorInAnotherFileIsShownAtTheFirstLine) {
     Workspace ws;
-    std::ofstream(ws.root / "rules" / "broken.rules") << "rule broken {\n  param x: strng\n}\n";
+    writeFile(filepath::Join(ws.root, "rules", "broken.rules").str(), "rule broken {\n  param x: strng\n}\n");
     jolt::lsp::Server s;
     auto out = s.Handle(open(ws.uri("lib/jolt.build"), "task lib {\n  use rule.broken\n}\n"));
     ASSERT_EQ(out.size(), 1u);
@@ -157,15 +168,15 @@ TEST(IDE001, ErrorInAnotherFileIsShownAtTheFirstLine) {
 
 TEST(IDE001, S08_DiagnosticsNeverBuild) {
     Workspace ws;
-    fs::path cache = ws.root / "cache";
+    std::string cache = filepath::Join(ws.root, "cache").str();
     jolt::engine::SessionOptions opts;
-    opts.cwd = ws.root / "lib";
+    opts.cwd = filepath::Join(ws.root, "lib").str();
     opts.cache_dir = cache;
     opts.sources["lib/jolt.build"] = "task lib {\n  use rule.cxx.library\n  cxx.sources = [\"a.cpp\"]\n}\n";
     auto r = jolt::engine::CheckRecipe(opts, "lib/jolt.build");
     EXPECT_TRUE(r.errors.empty()) << r.errors.front();
-    EXPECT_FALSE(fs::exists(ws.root / ".jolt"));
-    EXPECT_FALSE(fs::exists(cache));
+    EXPECT_FALSE(exists(filepath::Join(ws.root, ".jolt").str()));
+    EXPECT_FALSE(exists(cache));
 }
 
 namespace {
@@ -202,7 +213,7 @@ const char* appText = "task app {\n  use rule.cxx.executable\n  requires    = [l
 
 TEST(IDE001, S05_RuleNamesAreCompleted) {
     Workspace ws;
-    std::ofstream(ws.root / "lib" / "jolt.build") << libText;
+    writeFile(filepath::Join(ws.root, "lib", "jolt.build").str(), libText);
     jolt::lsp::Server s;
     std::string uri = ws.uri("lib/jolt.build");
     s.Handle(open(uri, libText));
@@ -217,9 +228,8 @@ TEST(IDE001, S05_RuleNamesAreCompleted) {
 
 TEST(IDE001, S10_ConfigurationNamesAreCompletedAfterUseConfig) {
     Workspace ws;
-    std::ofstream(ws.root / "jolt.workspace", std::ios::app)
-        << "\nconfig cortex-m4-gcc {\n  os        = \"linux\"\n  arch      = \"arm64\"\n  toolchain = \"gcc\"\n}\n";
-    std::ofstream(ws.root / "lib" / "jolt.build") << libText;
+    appendFile(filepath::Join(ws.root, "jolt.workspace").str(), "\nconfig cortex-m4-gcc {\n  os        = \"linux\"\n  arch      = \"arm64\"\n  toolchain = \"gcc\"\n}\n");
+    writeFile(filepath::Join(ws.root, "lib", "jolt.build").str(), libText);
     jolt::lsp::Server s;
     std::string uri = ws.uri("lib/jolt.build");
     s.Handle(open(uri, libText));
@@ -234,8 +244,8 @@ TEST(IDE001, S10_ConfigurationNamesAreCompletedAfterUseConfig) {
 
 TEST(IDE001, TaskNamesAreCompletedInRequires) {
     Workspace ws;
-    fs::create_directories(ws.root / "app");
-    std::ofstream(ws.root / "lib" / "jolt.build") << libText;
+    mkdirAll(filepath::Join(ws.root, "app").str());
+    writeFile(filepath::Join(ws.root, "lib", "jolt.build").str(), libText);
     jolt::lsp::Server s;
     std::string uri = ws.uri("app/jolt.build");
     s.Handle(open(uri, appText));
@@ -258,8 +268,8 @@ TEST(IDE001, RuleParamsAreCompletedInATask) {
 
 TEST(IDE001, S06_HoverShowsTheTasksDocumentation) {
     Workspace ws;
-    fs::create_directories(ws.root / "app");
-    std::ofstream(ws.root / "lib" / "jolt.build") << libText;
+    mkdirAll(filepath::Join(ws.root, "app").str());
+    writeFile(filepath::Join(ws.root, "lib", "jolt.build").str(), libText);
     jolt::lsp::Server s;
     std::string uri = ws.uri("app/jolt.build");
     s.Handle(open(uri, appText));
@@ -282,8 +292,8 @@ TEST(IDE001, HoverShowsAParam) {
 
 TEST(IDE001, S07_GoToTheDefinitionOfATask) {
     Workspace ws;
-    fs::create_directories(ws.root / "app");
-    std::ofstream(ws.root / "lib" / "jolt.build") << libText;
+    mkdirAll(filepath::Join(ws.root, "app").str());
+    writeFile(filepath::Join(ws.root, "lib", "jolt.build").str(), libText);
     jolt::lsp::Server s;
     std::string uri = ws.uri("app/jolt.build");
     s.Handle(open(uri, appText));
@@ -297,7 +307,7 @@ TEST(IDE001, S07_GoToTheDefinitionOfATask) {
 
 TEST(IDE001, GoToTheDefinitionOfAPath) {
     Workspace ws;
-    std::ofstream(ws.root / "lib" / "a.cpp") << "int a;\n";
+    writeFile(filepath::Join(ws.root, "lib", "a.cpp").str(), "int a;\n");
     jolt::lsp::Server s;
     std::string uri = ws.uri("lib/jolt.build");
     s.Handle(open(uri, libText));
@@ -329,7 +339,7 @@ std::string resultText(const std::string& statement) {
 // A server whose symbols come from the recipe with sources = pp.sources,
 // and whose document then has the statement being typed.
 std::vector<std::string> completeAt(const Workspace& ws, const std::string& statement, int character) {
-    std::ofstream(ws.root / "rules" / "gen.rules") << genRules;
+    writeFile(filepath::Join(ws.root, "rules", "gen.rules").str(), genRules);
     jolt::lsp::Server s;
     std::string uri = ws.uri("lib/jolt.build");
     auto opened = s.Handle(open(uri, resultText("    sources = pp.sources")));
@@ -344,7 +354,7 @@ std::vector<std::string> completeAt(const Workspace& ws, const std::string& stat
 bool has(const std::vector<std::string>& ls, const std::string& l) { return std::find(ls.begin(), ls.end(), l) != ls.end(); }
 
 std::string hoverAt(const Workspace& ws, int line, int character) {
-    std::ofstream(ws.root / "rules" / "gen.rules") << genRules;
+    writeFile(filepath::Join(ws.root, "rules", "gen.rules").str(), genRules);
     jolt::lsp::Server s;
     std::string uri = ws.uri("lib/jolt.build");
     s.Handle(open(uri, resultText("    sources = pp.sources\n    defines = [\"X\"]")));
@@ -378,7 +388,7 @@ std::string tidyText(const std::string& statement) {
 }
 
 std::vector<std::string> completeInTidyAt(const Workspace& ws, const std::string& statement, int character) {
-    std::ofstream(ws.root / "rules" / "tidy.rules") << "rule tidy.run {\n  param sources: list<path> = []\n  param defines: list<string> = []\n}\n";
+    writeFile(filepath::Join(ws.root, "rules", "tidy.rules").str(), "rule tidy.run {\n  param sources: list<path> = []\n  param defines: list<string> = []\n}\n");
     jolt::lsp::Server s;
     std::string uri = ws.uri("lib/jolt.build");
     auto opened = s.Handle(open(uri, tidyText("    sources = cxx.sources")));

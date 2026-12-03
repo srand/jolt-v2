@@ -20,20 +20,17 @@
 #include <gopp/grpc.hpp>
 #include <gopp/net.hpp>
 #include <gopp/os.hpp>
+#include <gopp/path/filepath.hpp>
 #include <gopp/sync.hpp>
 #include <gopp/time.hpp>
 
 #include <gtest/gtest.h>
 
 #include <atomic>
-#include <filesystem>
 #include <format>
-#include <fstream>
 #include <map>
 #include <mutex>
 #include <set>
-
-#include <unistd.h>
 
 using namespace jolt::dist;
 using namespace std::chrono_literals;
@@ -45,8 +42,13 @@ namespace context = gopp::context;
 namespace tls = gopp::tls;
 namespace testcert = jolt::testing::testcert;
 namespace certs = jolt::testing::certs;
+namespace os = gopp::os;
+namespace filepath = gopp::filepath;
 
 namespace {
+
+bool exists(std::string_view p) { return !os::Stat(p).second; }
+void writeFile(std::string_view p, std::string_view text) { os::WriteFile(p, text, 0666); }
 
 gopp::slice<gopp::byte> bytes(std::string_view s) {
     gopp::slice<gopp::byte> out;
@@ -475,9 +477,9 @@ TEST(ServerSEC001, S06_AWorkerTokenMayNotSubmitABuild) {
 TEST(ServerSEC001, TheSchedulersTokenStoreDecidesWhoMayCall) {
     // The scheduler checks tokens against a real token store (SEC-001), as
     // jolt token creates and revokes them.
-    auto dir = std::filesystem::temp_directory_path() / ("jolt-scheduler-tokens-" + std::to_string(::getpid()));
-    std::filesystem::remove_all(dir);
-    jolt::sec::TokenStore store(dir / "tokens");
+    auto dir = filepath::Join(os::TempDir().str(), ("jolt-scheduler-tokens-" + std::to_string(os::Getpid()))).str();
+    os::RemoveAll(dir);
+    jolt::sec::TokenStore store(filepath::Join(dir, "tokens").str());
     auto ci = store.Create(jolt::sec::Role::ci);
     auto worker = store.Create(jolt::sec::Role::worker);
     auto dev = store.Create(jolt::sec::Role::developer);
@@ -490,7 +492,7 @@ TEST(ServerSEC001, TheSchedulersTokenStoreDecidesWhoMayCall) {
     ASSERT_TRUE(std::holds_alternative<jolt::sec::TokenInfo>(store.Revoke(revoked.info.id)));
 
     {
-        Cluster c({}, false, TokenStoreAuthentication(std::make_shared<jolt::sec::Verifier>(dir / "tokens")));
+        Cluster c({}, false, TokenStoreAuthentication(std::make_shared<jolt::sec::Verifier>(filepath::Join(dir, "tokens").str())));
         Worker w(c, workerStored);
         w.connect("w1");
         EXPECT_TRUE(c.waitFor([](Scheduler& s) { return s.HasWorker("w1"); }));
@@ -514,7 +516,7 @@ TEST(ServerSEC001, TheSchedulersTokenStoreDecidesWhoMayCall) {
         EXPECT_FALSE(contains(log, revoked.token)) << log;
         EXPECT_FALSE(contains(log, ciStored)) << log;
     }
-    std::filesystem::remove_all(dir);
+    os::RemoveAll(dir);
 }
 
 TEST(ServerSEC001, S06_AWorkerTokenRegistersAWorker) {
@@ -876,17 +878,17 @@ TEST(ServerDIST002, S13_ADisconnectedWorkerGetsNoNewJobsBeforeItIsLost) {
 namespace {
 
 struct Files {
-    std::filesystem::path dir = std::filesystem::temp_directory_path() / ("jolt-sched-" + std::to_string(::getpid()) + "-" +
-                                                                          std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    std::string dir = filepath::Join(os::TempDir().str(), ("jolt-sched-" + std::to_string(os::Getpid()) + "-" +
+                                                                          std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()))).str();
     std::string cert, key;
     Files() {
-        std::filesystem::create_directories(dir);
-        cert = (dir / "sched.pem").string();
-        key = (dir / "sched.key").string();
-        std::ofstream(cert) << testcert::localhostCert;
-        std::ofstream(key) << testcert::localhostKey;
+        os::MkdirAll(dir, 0777);
+        cert = filepath::Join(dir, "sched.pem").str();
+        key = filepath::Join(dir, "sched.key").str();
+        writeFile(cert, testcert::localhostCert);
+        writeFile(key, testcert::localhostKey);
     }
-    ~Files() { std::filesystem::remove_all(dir); }
+    ~Files() { os::RemoveAll(dir); }
 };
 
 // A port nothing listens on.
@@ -1003,9 +1005,9 @@ TEST(ServerDIST004, SchedulerCheckFailsUnlessTheSchedulerPresentsTheFilesLeafCer
     Files f;
     // A certificate the scheduler doesn't present, though the system's roots
     // or a CA would verify neither: only the leaf counts.
-    std::ofstream(f.dir / "other.pem") << certs::Leaf1;
+    writeFile(filepath::Join(f.dir, "other.pem").str(), certs::Leaf1);
     gopp::bytes::Buffer err;
-    EXPECT_EQ(CheckScheduler(c.addr, f.dir / "other.pem", err), 1);
+    EXPECT_EQ(CheckScheduler(c.addr, filepath::Join(f.dir, "other.pem").str(), err), 1);
     std::string out(err.String().view());
     EXPECT_TRUE(contains(out, c.addr)) << out;
     EXPECT_TRUE(contains(out, "isn't the one in")) << out;
@@ -1055,11 +1057,11 @@ TEST(ServerDIST004, AWorkerCallWhoseWorkerWasLostEndsAsUnavailable) {
 
 namespace {
 
-void writeText(const std::filesystem::path& p, std::string_view text) {
-    std::filesystem::path tmp = p;
+void writeText(const std::string& p, std::string_view text) {
+    std::string tmp = p;
     tmp += ".tmp";
-    std::ofstream(tmp) << text;
-    std::filesystem::rename(tmp, p);
+    writeFile(tmp, text);
+    os::Rename(tmp, p);
 }
 
 // Lines of a log written by fibers.
@@ -1114,7 +1116,7 @@ struct RunningScheduler {
     ~RunningScheduler() { stop(); }
 };
 
-std::string tokenFor(const std::filesystem::path& store, jolt::sec::Role role) {
+std::string tokenFor(const std::string& store, jolt::sec::Role role) {
     return std::get<jolt::sec::TokenStore::Created>(jolt::sec::TokenStore(store).Create(role)).token;
 }
 
@@ -1149,24 +1151,24 @@ codes::Code openBuild(const std::string& addr, std::string_view token, std::stri
 
 TEST(ServerDIST004, TheConfigurationFileHoldsEverySettingInDSLSyntax) {
     Files f;
-    writeText(f.dir / "scheduler.conf", "scheduler {\n"
-                                        "  listen = \":9443\"\n"
-                                        "  certificate = \"tls/sched.pem\"\n"
-                                        "  key = \"/etc/jolt/tls/sched.key\"\n"
-                                        "  token_store = \"tokens\"\n"
-                                        "  retention = 5 min\n"
-                                        "  worker_timeout = 90 s\n"
-                                        "  no_worker_wait = 1 h\n"
-                                        "  max_returns = 0\n"
-                                        "  heartbeat = 15 s\n"
-                                        "}\n");
-    auto r = LoadSchedulerConfig(f.dir / "scheduler.conf");
+    writeText(filepath::Join(f.dir, "scheduler.conf").str(), "scheduler {\n"
+                                                             "  listen = \":9443\"\n"
+                                                             "  certificate = \"tls/sched.pem\"\n"
+                                                             "  key = \"/etc/jolt/tls/sched.key\"\n"
+                                                             "  token_store = \"tokens\"\n"
+                                                             "  retention = 5 min\n"
+                                                             "  worker_timeout = 90 s\n"
+                                                             "  no_worker_wait = 1 h\n"
+                                                             "  max_returns = 0\n"
+                                                             "  heartbeat = 15 s\n"
+                                                             "}\n");
+    auto r = LoadSchedulerConfig(filepath::Join(f.dir, "scheduler.conf").str());
     ASSERT_TRUE(std::holds_alternative<SchedulerFileConfig>(r)) << std::get<std::string>(r);
     const auto& c = std::get<SchedulerFileConfig>(r);
     EXPECT_EQ(c.listen, ":9443");
-    EXPECT_EQ(*c.certificate, f.dir / "tls/sched.pem");  // relative to the file's directory
+    EXPECT_EQ(*c.certificate, filepath::Join(f.dir, "tls/sched.pem").str());  // relative to the file's directory
     EXPECT_EQ(*c.key, "/etc/jolt/tls/sched.key");
-    EXPECT_EQ(c.token_store, f.dir / "tokens");
+    EXPECT_EQ(c.token_store, filepath::Join(f.dir, "tokens").str());
     EXPECT_EQ(c.cluster.retention, 300s);
     EXPECT_EQ(c.cluster.worker_timeout, 90s);
     EXPECT_EQ(c.cluster.no_worker_wait, 3600s);
@@ -1174,8 +1176,8 @@ TEST(ServerDIST004, TheConfigurationFileHoldsEverySettingInDSLSyntax) {
     EXPECT_EQ(c.cluster.heartbeat_interval, 15s);
 
     // The defaults.
-    writeText(f.dir / "minimal.conf", "scheduler {\n  certificate = \"a.pem\"\n  key = \"a.key\"\n}\n");
-    auto m = LoadSchedulerConfig(f.dir / "minimal.conf");
+    writeText(filepath::Join(f.dir, "minimal.conf").str(), "scheduler {\n  certificate = \"a.pem\"\n  key = \"a.key\"\n}\n");
+    auto m = LoadSchedulerConfig(filepath::Join(f.dir, "minimal.conf").str());
     ASSERT_TRUE(std::holds_alternative<SchedulerFileConfig>(m)) << std::get<std::string>(m);
     const auto& d = std::get<SchedulerFileConfig>(m);
     EXPECT_EQ(d.listen, ":9091");
@@ -1187,17 +1189,17 @@ TEST(ServerDIST004, TheConfigurationFileHoldsEverySettingInDSLSyntax) {
     EXPECT_EQ(d.cluster.heartbeat_interval, 10s);
 
     // A value of the wrong type names the file and the setting's line.
-    writeText(f.dir / "wrong.conf", "scheduler {\n  certificate = \"a.pem\"\n  retention = \"long\"\n}\n");
-    auto w = LoadSchedulerConfig(f.dir / "wrong.conf");
+    writeText(filepath::Join(f.dir, "wrong.conf").str(), "scheduler {\n  certificate = \"a.pem\"\n  retention = \"long\"\n}\n");
+    auto w = LoadSchedulerConfig(filepath::Join(f.dir, "wrong.conf").str());
     ASSERT_TRUE(std::holds_alternative<std::string>(w));
-    EXPECT_TRUE(contains(std::get<std::string>(w), (f.dir / "wrong.conf").string() + ":3:")) << std::get<std::string>(w);
-    writeText(f.dir / "wrong2.conf", "scheduler {\n  max_returns = 2 s\n}\n");
-    auto w2 = LoadSchedulerConfig(f.dir / "wrong2.conf");
+    EXPECT_TRUE(contains(std::get<std::string>(w), filepath::Join(f.dir, "wrong.conf").str() + ":3:")) << std::get<std::string>(w);
+    writeText(filepath::Join(f.dir, "wrong2.conf").str(), "scheduler {\n  max_returns = 2 s\n}\n");
+    auto w2 = LoadSchedulerConfig(filepath::Join(f.dir, "wrong2.conf").str());
     ASSERT_TRUE(std::holds_alternative<std::string>(w2));
-    EXPECT_TRUE(contains(std::get<std::string>(w2), (f.dir / "wrong2.conf").string() + ":2:")) << std::get<std::string>(w2);
+    EXPECT_TRUE(contains(std::get<std::string>(w2), filepath::Join(f.dir, "wrong2.conf").str() + ":2:")) << std::get<std::string>(w2);
     // A file that isn't one scheduler block.
-    writeText(f.dir / "cache.conf", "cache {\n  listen = \":9090\"\n}\n");
-    auto other = LoadSchedulerConfig(f.dir / "cache.conf");
+    writeText(filepath::Join(f.dir, "cache.conf").str(), "cache {\n  listen = \":9090\"\n}\n");
+    auto other = LoadSchedulerConfig(filepath::Join(f.dir, "cache.conf").str());
     ASSERT_TRUE(std::holds_alternative<std::string>(other));
     EXPECT_TRUE(contains(std::get<std::string>(other), "scheduler { ... }")) << std::get<std::string>(other);
 
@@ -1212,32 +1214,32 @@ TEST(ServerDIST004, TheConfigurationFileHoldsEverySettingInDSLSyntax) {
 
 TEST(ServerDIST004, S02_AnUnknownSettingStopsTheScheduler) {
     Files f;
-    writeText(f.dir / "scheduler.conf",
+    writeText(filepath::Join(f.dir, "scheduler.conf").str(),
               "scheduler {\n  listen_adress = \":9091\"\n  certificate = \"sched.pem\"\n  key = \"sched.key\"\n}\n");
     jolt::cli::SchedulerOptions o;
-    o.config = f.dir / "scheduler.conf";
+    o.config = filepath::Join(f.dir, "scheduler.conf").str();
     o.on_ready = [](const std::string&) { ADD_FAILURE() << "it listened"; };
     gopp::bytes::Buffer err;
     EXPECT_NE(jolt::cli::Scheduler(o, err), 0);
     std::string out(err.String().view());
-    EXPECT_TRUE(contains(out, (f.dir / "scheduler.conf").string())) << out;
+    EXPECT_TRUE(contains(out, filepath::Join(f.dir, "scheduler.conf").str())) << out;
     EXPECT_TRUE(contains(out, "listen_adress")) << out;
 
     // A missing file names it.
-    o.config = f.dir / "missing.conf";
+    o.config = filepath::Join(f.dir, "missing.conf").str();
     gopp::bytes::Buffer err2;
     EXPECT_NE(jolt::cli::Scheduler(o, err2), 0);
-    EXPECT_TRUE(contains(err2.String().view(), (f.dir / "missing.conf").string())) << err2.String();
+    EXPECT_TRUE(contains(err2.String().view(), filepath::Join(f.dir, "missing.conf").str())) << err2.String();
 }
 
 TEST(ServerDIST004, S03_CommandLineOptionsOverrideTheFile) {
     Files f;
     std::string addr = freeAddress();
-    writeText(f.dir / "scheduler.conf", "scheduler {\n  listen = \":9091\"\n  certificate = \"sched.pem\"\n  key = \"sched.key\"\n"
-                                        "  token_store = \"tokens\"\n  worker_timeout = 60 s\n}\n");
-    std::string ci = tokenFor(f.dir / "tokens", jolt::sec::Role::ci);
+    writeText(filepath::Join(f.dir, "scheduler.conf").str(), "scheduler {\n  listen = \":9091\"\n  certificate = \"sched.pem\"\n  key = \"sched.key\"\n"
+                                                             "  token_store = \"tokens\"\n  worker_timeout = 60 s\n}\n");
+    std::string ci = tokenFor(filepath::Join(f.dir, "tokens").str(), jolt::sec::Role::ci);
     jolt::cli::SchedulerOptions o;
-    o.config = f.dir / "scheduler.conf";
+    o.config = filepath::Join(f.dir, "scheduler.conf").str();
     o.listen = addr;
     o.worker_timeout = "90 s";
     RunningScheduler s(o);
@@ -1252,7 +1254,7 @@ TEST(ServerDIST004, S03_CommandLineOptionsOverrideTheFile) {
 
     // An option whose value isn't of its type stops it.
     jolt::cli::SchedulerOptions bad;
-    bad.config = f.dir / "scheduler.conf";
+    bad.config = filepath::Join(f.dir, "scheduler.conf").str();
     bad.retention = "long";
     gopp::bytes::Buffer err;
     EXPECT_NE(jolt::cli::Scheduler(bad, err), 0);
@@ -1261,24 +1263,24 @@ TEST(ServerDIST004, S03_CommandLineOptionsOverrideTheFile) {
 
 TEST(ServerSEC001, S05_ASchedulerConfigurationWithoutACertificateStopsIt) {
     Files f;
-    writeText(f.dir / "scheduler.conf", "scheduler {\n  listen = \"127.0.0.1:0\"\n}\n");
+    writeText(filepath::Join(f.dir, "scheduler.conf").str(), "scheduler {\n  listen = \"127.0.0.1:0\"\n}\n");
     jolt::cli::SchedulerOptions o;
-    o.config = f.dir / "scheduler.conf";
+    o.config = filepath::Join(f.dir, "scheduler.conf").str();
     o.on_ready = [](const std::string&) { ADD_FAILURE() << "it listened"; };
     gopp::bytes::Buffer err;
     EXPECT_NE(jolt::cli::Scheduler(o, err), 0);
     EXPECT_TRUE(contains(err.String().view(), "certificate and key are missing")) << err.String();
-    EXPECT_TRUE(contains(err.String().view(), (f.dir / "scheduler.conf").string())) << err.String();
+    EXPECT_TRUE(contains(err.String().view(), filepath::Join(f.dir, "scheduler.conf").str())) << err.String();
 }
 
 TEST(ServerDIST004, S15_JoltSchedulerCheckUsesTheConfigurationFile) {
     Files f;
     std::string addr = freeAddress();
-    writeText(f.dir / "scheduler.conf", std::format("scheduler {{\n  listen = \"{}\"\n  certificate = \"sched.pem\"\n  key = \"sched.key\"\n"
-                                                    "  token_store = \"tokens\"\n}}\n",
-                                                    addr));
+    writeText(filepath::Join(f.dir, "scheduler.conf").str(), std::format("scheduler {{\n  listen = \"{}\"\n  certificate = \"sched.pem\"\n  key = \"sched.key\"\n"
+                                                                         "  token_store = \"tokens\"\n}}\n",
+                                                                         addr));
     jolt::cli::SchedulerOptions o;
-    o.config = f.dir / "scheduler.conf";
+    o.config = filepath::Join(f.dir, "scheduler.conf").str();
     RunningScheduler s(o);
     ASSERT_TRUE(s.running);
     std::string before = s.log.all();
@@ -1300,12 +1302,12 @@ TEST(ServerSEC001, TheSchedulersCertificateIsReloadedWhenItsFilesChangeAndAFaile
     writeText(f.cert, certs::Leaf1);
     writeText(f.key, certs::LeafKey1);
     std::string addr = freeAddress();
-    writeText(f.dir / "scheduler.conf", std::format("scheduler {{\n  listen = \"{}\"\n  certificate = \"sched.pem\"\n  key = \"sched.key\"\n"
-                                                    "  token_store = \"tokens\"\n}}\n",
-                                                    addr));
-    std::string ci = tokenFor(f.dir / "tokens", jolt::sec::Role::ci);
+    writeText(filepath::Join(f.dir, "scheduler.conf").str(), std::format("scheduler {{\n  listen = \"{}\"\n  certificate = \"sched.pem\"\n  key = \"sched.key\"\n"
+                                                                         "  token_store = \"tokens\"\n}}\n",
+                                                                         addr));
+    std::string ci = tokenFor(filepath::Join(f.dir, "tokens").str(), jolt::sec::Role::ci);
     jolt::cli::SchedulerOptions o;
-    o.config = f.dir / "scheduler.conf";
+    o.config = filepath::Join(f.dir, "scheduler.conf").str();
     RunningScheduler s(o);
     ASSERT_TRUE(s.running);
     EXPECT_EQ(openBuild(addr, ci, certs::Ca1), codes::OK);
@@ -1331,25 +1333,25 @@ TEST(ServerSEC001, TheSchedulersCertificateIsReloadedWhenItsFilesChangeAndAFaile
 TEST(ServerSEC001, S12_JoltTokenConfigWithSchedulerConfManagesTheSchedulersStore) {
     Files f;
     std::string addr = freeAddress();
-    writeText(f.dir / "scheduler.conf", std::format("scheduler {{\n  listen = \"{}\"\n  certificate = \"sched.pem\"\n  key = \"sched.key\"\n"
-                                                    "  token_store = \"sched-tokens\"\n}}\n",
-                                                    addr));
-    writeText(f.dir / "cache.conf", std::format("cache {{\n  storage = \"{}\"\n  certificate = \"sched.pem\"\n  key = \"sched.key\"\n"
-                                                "  token_store = \"cache-tokens\"\n}}\n",
-                                                (f.dir / "storage").string()));
+    writeText(filepath::Join(f.dir, "scheduler.conf").str(), std::format("scheduler {{\n  listen = \"{}\"\n  certificate = \"sched.pem\"\n  key = \"sched.key\"\n"
+                                                                         "  token_store = \"sched-tokens\"\n}}\n",
+                                                                         addr));
+    writeText(filepath::Join(f.dir, "cache.conf").str(), std::format("cache {{\n  storage = \"{}\"\n  certificate = \"sched.pem\"\n  key = \"sched.key\"\n"
+                                                                     "  token_store = \"cache-tokens\"\n}}\n",
+                                                                     filepath::Join(f.dir, "storage").str()));
     LogLines out, err;
-    ASSERT_EQ(jolt::cli::Main({"token", "create", "--role", "ci", "--config", (f.dir / "cache.conf").string()}, f.dir, out, err), 0)
+    ASSERT_EQ(jolt::cli::Main({"token", "create", "--role", "ci", "--config", filepath::Join(f.dir, "cache.conf").str()}, f.dir, out, err), 0)
         << err.all();
     std::string cacheToken = out.all().substr(0, out.all().find('\n'));
     ASSERT_TRUE(jolt::sec::IsToken(cacheToken)) << out.all();
     LogLines out2, err2;
-    ASSERT_EQ(jolt::cli::Main({"token", "create", "--role", "ci", "--config", (f.dir / "scheduler.conf").string()}, f.dir, out2, err2), 0)
+    ASSERT_EQ(jolt::cli::Main({"token", "create", "--role", "ci", "--config", filepath::Join(f.dir, "scheduler.conf").str()}, f.dir, out2, err2), 0)
         << err2.all();
     std::string schedToken = out2.all().substr(0, out2.all().find('\n'));
-    EXPECT_TRUE(std::filesystem::exists(f.dir / "sched-tokens"));
+    EXPECT_TRUE(exists(filepath::Join(f.dir, "sched-tokens").str()));
 
     jolt::cli::SchedulerOptions o;
-    o.config = f.dir / "scheduler.conf";
+    o.config = filepath::Join(f.dir, "scheduler.conf").str();
     RunningScheduler s(o);
     ASSERT_TRUE(s.running);
     EXPECT_EQ(openBuild(addr, schedToken, testcert::localhostCert), codes::OK);
@@ -1358,18 +1360,18 @@ TEST(ServerSEC001, S12_JoltTokenConfigWithSchedulerConfManagesTheSchedulersStore
 
     // jolt token list and revoke on the scheduler's store.
     LogLines out3, err3;
-    EXPECT_EQ(jolt::cli::Main({"token", "list", "--config", (f.dir / "scheduler.conf").string()}, f.dir, out3, err3), 0) << err3.all();
+    EXPECT_EQ(jolt::cli::Main({"token", "list", "--config", filepath::Join(f.dir, "scheduler.conf").str()}, f.dir, out3, err3), 0) << err3.all();
     EXPECT_TRUE(contains(out3.all(), "t-1")) << out3.all();
     EXPECT_FALSE(contains(out3.all(), schedToken)) << out3.all();
     LogLines out4, err4;
-    EXPECT_EQ(jolt::cli::Main({"token", "revoke", "t-1", "--config", (f.dir / "scheduler.conf").string()}, f.dir, out4, err4), 0)
+    EXPECT_EQ(jolt::cli::Main({"token", "revoke", "t-1", "--config", filepath::Join(f.dir, "scheduler.conf").str()}, f.dir, out4, err4), 0)
         << err4.all();
     EXPECT_EQ(openBuild(addr, schedToken, testcert::localhostCert), codes::Unauthenticated);
     EXPECT_EQ(s.stop(), 0);
 
     // A scheduler.conf that doesn't load makes jolt token fail, naming it.
-    writeText(f.dir / "bad.conf", "scheduler {\n  listen_adress = \":9091\"\n}\n");
+    writeText(filepath::Join(f.dir, "bad.conf").str(), "scheduler {\n  listen_adress = \":9091\"\n}\n");
     LogLines out5, err5;
-    EXPECT_NE(jolt::cli::Main({"token", "list", "--config", (f.dir / "bad.conf").string()}, f.dir, out5, err5), 0);
-    EXPECT_TRUE(contains(err5.all(), (f.dir / "bad.conf").string())) << err5.all();
+    EXPECT_NE(jolt::cli::Main({"token", "list", "--config", filepath::Join(f.dir, "bad.conf").str()}, f.dir, out5, err5), 0);
+    EXPECT_TRUE(contains(err5.all(), filepath::Join(f.dir, "bad.conf").str())) << err5.all();
 }
