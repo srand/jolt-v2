@@ -43,7 +43,7 @@ TEST(ENGINE002, AnInstanceIsNamedWithEveryParameterInDeclarationOrder) {
     auto r = bind(t, {{"jobs", "4"}, {"debug", "true"}});
     ASSERT_TRUE(std::holds_alternative<BoundParams>(r)) << std::get<Error>(r).String();
     EXPECT_EQ(InstanceName("lib", std::get<BoundParams>(r), "linux-amd64-gcc"),
-              "lib:debug=true:variant=small:jobs=4@linux-amd64-gcc");
+              "lib:debug=true,variant=small,jobs=4@linux-amd64-gcc");
 }
 
 TEST(ENGINE002, AnInstanceWithoutParametersIsNamedByItsTaskAndConfiguration) {

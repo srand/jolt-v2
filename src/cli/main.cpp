@@ -136,7 +136,8 @@ int Main(std::vector<std::string> args, const std::string& cwd, io::Writer& out,
         .Use = "build [<request>...]",
         .Short = "Build tasks: jolt build lib:debug=true@linux-amd64-gcc",
         .Long = "Builds the requested tasks, or the task named default, and the tasks they require. A request is "
-                "<task>[:<param>=<value>...][@<config>].",
+                "<task>[:<param>=<value>[,<param>=<value>...]][@<config>][:<output>]. A value that holds ',', ':' or "
+                "'@' is quoted inside the request: jolt build \"unittests:filter='A*:B*'\".",
         .Args = cmd::ArbitraryArgs,
         .RunE = [&](cmd::Command& c, std::span<const string> a) -> error {
             runBuild(a, c.Flags()->Changed("salt"), c.Flags()->Changed("jobs"), c.Flags()->Changed("jobserver"));
@@ -216,7 +217,7 @@ int Main(std::vector<std::string> args, const std::string& cwd, io::Writer& out,
         .Long = "Shows how to build a task: its parameters, allowed values, dependencies, rules with their params' values "
                 "and where they came from, per-file values and artifacts. -v also "
                 "shows its jobs by kind and name; -vv also their inputs, outputs, commands, fingerprints and what each "
-                "fingerprint is computed from. A request is <task>[:<param>=<value>...][@<config>]; rule.<name>, "
+                "fingerprint is computed from. A request is <task>[:<param>=<value>[,<param>=<value>...]][@<config>]; rule.<name>, "
                 "preset.<name>, host.<name> or syslib.<name> shows that definition instead. Nothing is built.",
         .Args = cmd::ExactArgs(1),
         .RunE = [&](cmd::Command& c, std::span<const string> a) -> error {

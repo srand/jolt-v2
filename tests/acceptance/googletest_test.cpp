@@ -646,7 +646,7 @@ TEST_F(GoogletestTest, CXX008_S02_TheMergedReportLooksAsItDoesForOneJobPerProgra
 
 TEST_F(GoogletestTest, CXX008_S03_TheFilterSelectsWhichSuitesGetJobs) {
     write("tests/jolt.build", unittests8);
-    auto r = run({"unittests:parallel=true:filter=Parser*"});
+    auto r = run({"unittests:parallel=true,filter=Parser*"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
     auto js = jobs(r, "googletest.suite");
     ASSERT_EQ(suites(js), std::vector<std::string>{"Parser"});
@@ -687,7 +687,7 @@ TEST_F(GoogletestTest, CXX008_S05_RepeatingTheBuildRunsOnlyTheSuiteOfTheTestCase
 
 TEST_F(GoogletestTest, CXX008_S06_AFilterThatMatchesNoTestCaseCreatesNoSuiteJob) {
     write("tests/jolt.build", unittests8);
-    auto r = run({"unittests:parallel=true:filter=Nothing*"});
+    auto r = run({"unittests:parallel=true,filter=Nothing*"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
     EXPECT_TRUE(jobs(r, "googletest.suite").empty());
     std::string xml = readFile(Join(reportDir(r), "lib.tests.xml"));
@@ -743,20 +743,10 @@ TEST_F(GoogletestTest, CXX008_S09_SuiteJobsRunSideBySide) {
         << "the suite jobs \"Parser\" and \"Lexer\" were running at the same time";
 }
 
-// The scenario binds filter = '*.Empty:*.Numbers' on the command line, but a
-// request's ":" separates its params (DSL-004), so the task sets the value.
+// The filter is quoted inside the request, so its ":" is literal (DSL-004).
 TEST_F(GoogletestTest, CXX008_S10_AFilterAcrossSuitesRunsOnlyTheMatchingCasesOfEachSuite) {
-    write("tests/jolt.build", R"(task unittests {
-  param filter: string = "*.Empty:*.Numbers"
-  param parallel: bool = false
-  requires = [lib.tests]
-  use rule.googletest.run {
-    filter   = filter
-    parallel = parallel
-  }
-}
-)");
-    auto r = run({"unittests:parallel=true"});
+    write("tests/jolt.build", unittests8);
+    auto r = run({"unittests:parallel=true,filter='*.Empty:*.Numbers'"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
     auto js = jobs(r, "googletest.suite");
     ASSERT_EQ(suites(js), (std::vector<std::string>{"Parser", "Lexer"}));

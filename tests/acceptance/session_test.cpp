@@ -231,9 +231,9 @@ protected:
 };
 
 TEST_F(DSL004Test, S01_ParametersAreBoundFromTheCommandLine) {
-    auto r = run({"lib:backend=epoll:debug=true"});
+    auto r = run({"lib:backend=epoll,debug=true"});
     EXPECT_EQ(r.exit_code, 0) << errors(r);
-    EXPECT_EQ(names(r), (V{"lib:debug=true:backend=epoll@linux-amd64-gcc"}));
+    EXPECT_EQ(names(r), (V{"lib:debug=true,backend=epoll@linux-amd64-gcc"}));
 }
 
 TEST_F(DSL004Test, S02_UnboundParameterWithoutDefaultIsAnError) {
@@ -326,7 +326,7 @@ TEST_F(DSL004Test, PresetRuleClassAndComponentNamesFollowTheRule) {
 }
 
 TEST_F(DSL004Test, WrongTypeFromTheCommandLineIsAnError) {
-    auto r = run({"lib:debug=yes:backend=epoll"});
+    auto r = run({"lib:debug=yes,backend=epoll"});
     EXPECT_EQ(r.exit_code, 1);
     EXPECT_NE(errors(r).find("is a bool, and \"yes\" isn't one"), std::string::npos) << errors(r);
 }
@@ -335,6 +335,31 @@ TEST_F(DSL004Test, MalformedRequestExitsWith2) {
     // (lib:debug names the job with the output "debug", ENGINE-010.)
     auto r = run({"lib:=true"});
     EXPECT_EQ(r.exit_code, 2);
+}
+
+TEST_F(DSL004Test, S11_AQuotedValueHoldsCommasColonsAndAtSigns) {
+    write("lib/jolt.build",
+          "task lib {\n  param debug: bool = false\n  param backend: string in [\"epoll\", \"iocp\"]\n  param pattern: string = \"*\"\n}\n");
+    auto r = run({"lib:backend=epoll,pattern='A*:B*,C@D'"});
+    EXPECT_EQ(r.exit_code, 0) << errors(r);
+    // The instance's name quotes the value, so that it reads back as the
+    // same request (ENGINE-002).
+    EXPECT_EQ(names(r), (V{"lib:debug=false,backend=epoll,pattern='A*:B*,C@D'@linux-amd64-gcc"}));
+    auto d = run({"lib:pattern=\"A*:B*,C@D\",backend=epoll"});
+    EXPECT_EQ(d.exit_code, 0) << errors(d);
+    EXPECT_EQ(names(d), names(r));
+}
+
+TEST_F(DSL004Test, S12_OneColonPerParameterIsAnErrorWithAHint) {
+    auto r = run({"lib:backend=epoll:debug=true"});
+    EXPECT_EQ(r.exit_code, 2);
+    EXPECT_NE(errors(r).find("params are separated by ',': lib:backend=epoll,debug=true"), std::string::npos) << errors(r);
+}
+
+TEST_F(DSL004Test, S12_ASingleParameterIsTheSameInBothForms) {
+    auto r = run({"lib:backend=epoll"});
+    EXPECT_EQ(r.exit_code, 0) << errors(r);
+    EXPECT_EQ(names(r), (V{"lib:debug=false,backend=epoll@linux-amd64-gcc"}));
 }
 
 // ---- DSL-005

@@ -1,5 +1,5 @@
 // The syntax of a build request that names one job by its output
-// (ENGINE-010): <task>[:<param>=<value>...][@<config>][:<output>], through
+// (ENGINE-010, DSL-004): <task>[:<param>=<value>[,<param>=<value>...]][@<config>][:<output>], through
 // the session's API, evaluating without running jobs.
 #include "engine/session.hpp"
 
@@ -128,4 +128,101 @@ TEST_F(RequestTest, ENGINE010_AnEmptyOutputAfterTheColonIsAnError) {
     auto r = run({"lib:"});
     EXPECT_EQ(r.exit_code, 2);
     EXPECT_NE(errors(r).find("a job's output is missing after \":\""), std::string::npos) << errors(r);
+}
+
+// ---- The syntax itself (DSL-004 rule 8), without a workspace.
+
+namespace {
+
+Request parsed(const std::string& s) {
+    auto r = ParseRequest(s);
+    if (auto* e = std::get_if<std::string>(&r)) {
+        ADD_FAILURE() << s << ": " << *e;
+        return {};
+    }
+    return std::get<Request>(r);
+}
+
+std::string failure(const std::string& s) {
+    auto r = ParseRequest(s);
+    if (auto* e = std::get_if<std::string>(&r)) return *e;
+    ADD_FAILURE() << s << " parsed";
+    return {};
+}
+
+using KV = std::vector<std::pair<std::string, std::string>>;
+
+KV bindings(const Request& r) {
+    KV out;
+    for (const auto& b : r.bindings) out.emplace_back(b.name, std::get<std::string>(b.value));
+    return out;
+}
+
+}  // namespace
+
+TEST(DSL004Request, ParamsConfigAndOutputInOneRequest) {
+    Request r = parsed("lib:debug=true,opt=2@linux-amd64-gcc:src/a.o");
+    EXPECT_EQ(r.task, "lib");
+    EXPECT_EQ(bindings(r), (KV{{"debug", "true"}, {"opt", "2"}}));
+    EXPECT_EQ(r.config, "linux-amd64-gcc");
+    EXPECT_EQ(r.output, "src/a.o");
+}
+
+TEST(DSL004Request, ATaskAloneAndATaskWithAConfiguration) {
+    Request r = parsed("jolt.lib");
+    EXPECT_EQ(r.task, "jolt.lib");
+    EXPECT_TRUE(r.bindings.empty());
+    EXPECT_FALSE(r.config);
+    EXPECT_FALSE(r.output);
+    Request c = parsed("jolt.lib@linux-armv7:src/cli/main.cpp.o");
+    EXPECT_EQ(c.config, "linux-armv7");
+    EXPECT_EQ(c.output, "src/cli/main.cpp.o");
+}
+
+TEST(DSL004Request, S11_QuotedValuesHoldCommasColonsAndAtSigns) {
+    EXPECT_EQ(bindings(parsed("unittests:filter='A*:B*'")), (KV{{"filter", "A*:B*"}}));
+    EXPECT_EQ(bindings(parsed("lib:backend=epoll,pattern='A*:B*,C@D'")), (KV{{"backend", "epoll"}, {"pattern", "A*:B*,C@D"}}));
+    EXPECT_EQ(bindings(parsed("lib:pattern=\"it's:x\",b=1")), (KV{{"pattern", "it's:x"}, {"b", "1"}}));
+    Request r = parsed("lib:a='x@y'@cfg:out");
+    EXPECT_EQ(bindings(r), (KV{{"a", "x@y"}}));
+    EXPECT_EQ(r.config, "cfg");
+    EXPECT_EQ(r.output, "out");
+}
+
+TEST(DSL004Request, AnUnquotedValueEndsAtACommaAnAtSignOrAColon) {
+    Request r = parsed("lib:a=1,b=@cfg");
+    EXPECT_EQ(bindings(r), (KV{{"a", "1"}, {"b", ""}}));
+    EXPECT_EQ(r.config, "cfg");
+    Request o = parsed("lib:a=1:src/a.o");
+    EXPECT_EQ(bindings(o), (KV{{"a", "1"}}));
+    EXPECT_EQ(o.output, "src/a.o");
+}
+
+TEST(DSL004Request, S12_OneColonPerParameterIsAnErrorWithAHint) {
+    EXPECT_EQ(failure("lib:a=1:b=2"), "\"lib:a=1:b=2\": params are separated by ',': lib:a=1,b=2");
+    EXPECT_EQ(failure("lib:a=1:b='x:y'@cfg:out"), "\"lib:a=1:b='x:y'@cfg:out\": params are separated by ',': lib:a=1,b='x:y'@cfg:out");
+    EXPECT_EQ(failure("lib:a=1,b=2:c=3"), "\"lib:a=1,b=2:c=3\": params are separated by ',': lib:a=1,b=2,c=3");
+}
+
+TEST(DSL004Request, MalformedRequestsAreErrorsNamingThem) {
+    EXPECT_NE(failure(":a=1").find("the task's name is missing"), std::string::npos);
+    EXPECT_NE(failure("lib:=1").find("a parameter's name is missing"), std::string::npos);
+    EXPECT_NE(failure("lib:a=1,").find("separated by \",\""), std::string::npos);
+    EXPECT_NE(failure("lib:a=1,b").find("separated by \",\""), std::string::npos);
+    EXPECT_NE(failure("lib:a='x").find("has no closing '"), std::string::npos);
+    EXPECT_NE(failure("lib:a='x'y").find("is followed by \"y\""), std::string::npos);
+    EXPECT_NE(failure("lib@").find("a configuration's name is missing"), std::string::npos);
+    EXPECT_NE(failure("lib@cfg:").find("a job's output is missing"), std::string::npos);
+}
+
+TEST(ENGINE002Request, AnInstanceNameReadsBackAsTheSameRequest) {
+    // A value that holds ",", ":" or "@" or starts with a quote is quoted in
+    // an instance's name.
+    using jolt::dsl::Value;
+    jolt::dsl::BoundParams params{
+        {"a", Value::String("x:y,z@w")}, {"b", Value::String("it's:")}, {"c", Value::String("plain")}, {"d", Value::String("'q")}};
+    std::string name = jolt::dsl::InstanceName("lib", params, "cfg");
+    EXPECT_EQ(name, "lib:a='x:y,z@w',b=\"it's:\",c=plain,d=\"'q\"@cfg");
+    EXPECT_EQ(bindings(parsed(name)), (KV{{"a", "x:y,z@w"}, {"b", "it's:"}, {"c", "plain"}, {"d", "'q"}}));
+    EXPECT_EQ(parsed(name).config, "cfg");
 }

@@ -198,8 +198,13 @@ using BoundParams = std::vector<std::pair<std::string, Value>>;  // in declarati
 std::variant<BoundParams, Error> BindParams(const TaskDef& t, const std::vector<Binding>& bindings, const Config& config,
                                             EvalContext ctx);
 
-// A task instance's name (ENGINE-002): <task>:<param>=<value>...@<config>,
-// with every parameter, in declaration order.
+// A parameter's value as a build request writes it (DSL-004): in single
+// quotes, or in double quotes if it holds a single quote, when it holds ",",
+// ":" or "@" or starts with a quote, so that the request reads it back.
+std::string RequestValue(const std::string& value);
+
+// A task instance's name (ENGINE-002): <task>[:<param>=<value>[,<param>=<value>...]]@<config>,
+// with every parameter, in declaration order, separated by commas.
 std::string InstanceName(const std::string& task, const BoundParams& params, const std::string& config);
 
 // One entry of requires (DSL-007).

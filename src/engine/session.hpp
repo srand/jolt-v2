@@ -15,6 +15,7 @@
 #include <optional>
 #include <set>
 #include <string>
+#include <variant>
 #include <vector>
 
 namespace jolt::engine {
@@ -165,6 +166,22 @@ struct SessionResult {
 std::string TotalTimeText(std::chrono::duration<double> d);
 
 SessionResult RunSession(const SessionOptions& opts);
+
+// A build request from the command line (DSL-004, ENGINE-010):
+// <task>[:<param>=<value>[,<param>=<value>...]][@<config>][:<output>].
+struct Request {
+    std::string text;
+    std::string task;
+    std::vector<dsl::Binding> bindings;  // as text, the quotes of a quoted value removed
+    std::optional<std::string> config;
+    std::optional<std::string> output;  // one job of the task instance, by its output (ENGINE-010)
+};
+
+// Parses a build request, or says what is wrong with it, naming it. A value
+// in single or double quotes holds "," ":" and "@"; an unquoted one ends at
+// the first of them. The form with one colon per parameter is an error whose
+// hint gives the form with commas.
+std::variant<Request, std::string> ParseRequest(const std::string& s);
 
 // What jolt inspect shows of one task (ENGINE-009).
 struct Inspection {

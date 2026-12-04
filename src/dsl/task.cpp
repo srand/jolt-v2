@@ -458,9 +458,18 @@ std::variant<BoundParams, Error> BindParams(const TaskDef& t, const std::vector<
     }
 }
 
+std::string RequestValue(const std::string& v) {
+    bool quote = v.find_first_of(",:@") != std::string::npos || v.starts_with('\'') || v.starts_with('"');
+    if (!quote) return v;
+    const char q = v.find('\'') == std::string::npos ? '\'' : '"';
+    return q + v + q;
+}
+
 std::string InstanceName(const std::string& task, const BoundParams& params, const std::string& config) {
     std::string s = task;
-    for (const auto& [k, v] : params) s += ":" + k + "=" + valueText(v);
+    for (std::size_t k = 0; k < params.size(); ++k) {
+        s += (k ? "," : ":") + params[k].first + "=" + RequestValue(valueText(params[k].second));
+    }
     return s + "@" + config;
 }
 

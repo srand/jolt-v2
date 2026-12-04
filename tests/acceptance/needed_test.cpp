@@ -144,7 +144,7 @@ config linux-amd64-gcc {
     }
 };
 
-const std::string libCompile = "lib:debug=false:name=@linux-amd64-gcc job lib.a";
+const std::string libCompile = "lib:debug=false,name=@linux-amd64-gcc job lib.a";
 const std::string appLink = "app@linux-amd64-gcc job app";
 
 }  // namespace
@@ -173,7 +173,7 @@ TEST_F(NeededTest, ENGINE004_S02_AFullyCachedBuildExecutesNoCommand) {
 TEST_F(NeededTest, ENGINE004_S03_AHitPrunesTheJobsThatOnlyFeedIt) {
     auto first = run({"app"});
     ASSERT_EQ(first.exit_code, 0);
-    evict(fingerprint(first, "lib:debug=false:name=@linux-amd64-gcc"));
+    evict(fingerprint(first, "lib:debug=false,name=@linux-amd64-gcc"));
     auto r = run({"app"});
     ASSERT_EQ(r.exit_code, 0) << errors(r);
     EXPECT_EQ(jobsOf(r, "lookup"), std::vector<std::string>{appLink});  // none for lib/compile
@@ -318,7 +318,7 @@ TEST_F(NeededTest, ENGINE008_S03_ABuildWithoutTheSaltDoesntUseSaltedArtifacts) {
     ASSERT_EQ(r.exit_code, 0) << errors(r);
     EXPECT_TRUE(jobsOf(r, "job").empty());
     EXPECT_EQ(fingerprint(r, "app@linux-amd64-gcc"), fingerprint(before, "app@linux-amd64-gcc"));
-    EXPECT_EQ(fingerprint(r, "lib:debug=false:name=@linux-amd64-gcc"), fingerprint(before, "lib:debug=false:name=@linux-amd64-gcc"));
+    EXPECT_EQ(fingerprint(r, "lib:debug=false,name=@linux-amd64-gcc"), fingerprint(before, "lib:debug=false,name=@linux-amd64-gcc"));
 }
 
 TEST_F(NeededTest, ENGINE008_S05_SaltAndForceTogether) {
@@ -458,7 +458,7 @@ bool cached(const std::string& cache, const std::string& fp) { return Exists(Joi
 TEST_F(NeededTest, ENGINE012_S01_OneTasksResultsAreRemoved) {
     auto b = run({"app"});
     ASSERT_EQ(b.exit_code, 0);
-    std::string appFp = fingerprint(b, "app@linux-amd64-gcc"), libFp = fingerprint(b, "lib:debug=false:name=@linux-amd64-gcc");
+    std::string appFp = fingerprint(b, "app@linux-amd64-gcc"), libFp = fingerprint(b, "lib:debug=false,name=@linux-amd64-gcc");
     auto c = clean(ws, cache, {"app"}, false);
     ASSERT_EQ(c.code, 0) << c.out;
     EXPECT_FALSE(cached(cache, appFp));
@@ -481,7 +481,7 @@ TEST_F(NeededTest, ENGINE012_S03_EverythingIsRemovedAfterConfirmation) {
     auto c = clean(ws, cache, {}, false, /*terminal=*/true, /*confirm=*/true);
     ASSERT_EQ(c.code, 0) << c.out;
     EXPECT_FALSE(cached(cache, fingerprint(b, "app@linux-amd64-gcc")));
-    EXPECT_FALSE(cached(cache, fingerprint(b, "lib:debug=false:name=@linux-amd64-gcc")));
+    EXPECT_FALSE(cached(cache, fingerprint(b, "lib:debug=false,name=@linux-amd64-gcc")));
     EXPECT_FALSE(Exists(Join(ws, ".jolt/out")));
     EXPECT_NE(c.out.find("freed "), std::string::npos) << c.out;
 }
@@ -507,7 +507,7 @@ TEST_F(NeededTest, ENGINE012_S06_YesRemovesEverythingWithoutAsking) {
 TEST_F(NeededTest, ENGINE012_S05_AnArtifactARunningBuildHoldsIsKept) {
     auto b = run({"app"});
     ASSERT_EQ(b.exit_code, 0);
-    std::string libFp = fingerprint(b, "lib:debug=false:name=@linux-amd64-gcc");
+    std::string libFp = fingerprint(b, "lib:debug=false,name=@linux-amd64-gcc");
     {
         auto lc = jolt::cache::LocalCache::Open(cache);
         std::get<std::unique_ptr<jolt::cache::LocalCache>>(lc)->Hold(libFp, "other-build");
@@ -541,7 +541,7 @@ TEST_F(NeededTest, ENGINE006_S12_TheVerboseLevelShowsTheJobsThatDontExecuteComma
     auto r = run({"app"});
     ASSERT_EQ(r.exit_code, 0) << errors(r);
     EXPECT_NE(printed.find("succeeded parse lib/jolt.build ("), std::string::npos) << printed;
-    EXPECT_NE(printed.find("succeeded instantiate lib:debug=false:name=@linux-amd64-gcc ("), std::string::npos) << printed;
+    EXPECT_NE(printed.find("succeeded instantiate lib:debug=false,name=@linux-amd64-gcc ("), std::string::npos) << printed;
     EXPECT_NE(printed.find("succeeded lookup " + appLink + ": miss ("), std::string::npos) << printed;
 }
 
@@ -836,7 +836,7 @@ TEST_F(NeededTest, CACHE001_S11_StagingAnUnchangedArtifactAgainReadsNoneOfItsFil
     write("app/jolt.build", "task app {\n  requires = [lib]\n  use rule.seen\n}\n");
     auto first = run({"app"});
     ASSERT_EQ(first.exit_code, 0) << errors(first) << printed;
-    const std::string fp = fingerprint(first, "lib:debug=false:name=@linux-amd64-gcc");
+    const std::string fp = fingerprint(first, "lib:debug=false,name=@linux-amd64-gcc");
     ASSERT_EQ(fp.size(), 64u);
     const std::string files = Join(cache, "artifacts", fp.substr(0, 2), fp, "files");
     ASSERT_TRUE(Exists(Join(files, "big.a")));
@@ -855,7 +855,7 @@ TEST_F(NeededTest, CACHE001_S11_StagingAnUnchangedArtifactAgainReadsNoneOfItsFil
 TEST_F(NeededTest, CACHE001_S12_AStagedFileChangedInPlaceIsFoundTheNextTimeItIsStaged) {
     auto first = run({"app"});
     ASSERT_EQ(first.exit_code, 0) << errors(first) << printed;
-    const std::string fp = fingerprint(first, "lib:debug=false:name=@linux-amd64-gcc");
+    const std::string fp = fingerprint(first, "lib:debug=false,name=@linux-amd64-gcc");
     ASSERT_EQ(fp.size(), 64u);
     const std::string lib = Join(cache, "artifacts", fp.substr(0, 2), fp, "files", "lib.a");
     ASSERT_EQ(read(lib), "lib\n");
@@ -882,7 +882,7 @@ TEST_F(NeededTest, SANDBOX001_S16_AJobCantChangeADependencyArtifact) {
     EXPECT_NE(printed.find("Read-only file system"), std::string::npos) << printed;
     std::string fp;
     for (const auto& i : r.instances) {
-        if (i.name == "lib:debug=false:name=@linux-amd64-gcc" && !i.fingerprints.empty()) fp = i.fingerprints[0];
+        if (i.name == "lib:debug=false,name=@linux-amd64-gcc" && !i.fingerprints.empty()) fp = i.fingerprints[0];
     }
     ASSERT_EQ(fp.size(), 64u);
     EXPECT_EQ(read(Join(cache, "artifacts", fp.substr(0, 2), fp, "files", "lib.a")), "lib\n");
@@ -908,7 +908,7 @@ TEST_F(NeededTest, SANDBOX001_S17_ALargeDependencyArtifactIsStagedWithoutAFilePe
     verbosity = 2;
     auto r = run({"app"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed.substr(0, 4000);
-    const std::string fp = fingerprint(r, "lib:debug=false:name=@linux-amd64-gcc");
+    const std::string fp = fingerprint(r, "lib:debug=false,name=@linux-amd64-gcc");
     ASSERT_EQ(fp.size(), 64u);
     const std::string files = Join(cache, "artifacts", fp.substr(0, 2), fp, "files");
     // The job read the cache's directory of lib's files, shown where it

@@ -157,46 +157,6 @@ std::variant<dsl::File, std::string> parseRecipe(const std::string& root, const 
     return std::move(*r.file);
 }
 
-// A build request from the command line (DSL-004):
-// <task>[:<param>=<value>...][@<config>].
-struct Request {
-    std::string text;
-    std::string task;
-    std::vector<dsl::Binding> bindings;
-    std::optional<std::string> config;
-    std::optional<std::string> output;  // one job of the task instance, by its output (ENGINE-010)
-};
-
-std::variant<Request, std::string> parseRequest(const std::string& s) {
-    Request r;
-    r.text = s;
-    std::string rest = s;
-    // A last part after ":" that holds no "=" names one job by its output
-    // (ENGINE-010): <task>[:<param>=<value>...][@<config>][:<output>].
-    if (auto last = rest.rfind(':'); last != std::string::npos && rest.find('=', last) == std::string::npos) {
-        r.output = rest.substr(last + 1);
-        rest = rest.substr(0, last);
-        if (r.output->empty()) return std::format("\"{}\": a job's output is missing after \":\"", s);
-    }
-    if (auto at = rest.rfind('@'); at != std::string::npos) {
-        r.config = rest.substr(at + 1);
-        rest = rest.substr(0, at);
-        if (r.config->empty()) return std::format("\"{}\": a configuration's name is missing after \"@\"", s);
-    }
-    std::size_t colon = rest.find(':');
-    r.task = rest.substr(0, colon);
-    if (r.task.empty()) return std::format("\"{}\": the task's name is missing", s);
-    while (colon != std::string::npos) {
-        std::size_t next = rest.find(':', colon + 1);
-        std::string kv = rest.substr(colon + 1, next == std::string::npos ? std::string::npos : next - colon - 1);
-        auto eq = kv.find('=');
-        if (eq == std::string::npos || eq == 0) return std::format("\"{}\": parameters are bound as :<param>=<value>", s);
-        r.bindings.push_back(dsl::Binding{kv.substr(0, eq), kv.substr(eq + 1), "", {}});
-        colon = next;
-    }
-    return r;
-}
-
 // Definitions by the workspace whose rules directory or recipes define
 // them, "" for the workspace root's, and by name (DSL-022).
 template <typename T>
@@ -462,7 +422,7 @@ public:
 
         std::vector<Request> requests;
         for (const auto& s : opts_.requests) {
-            auto r = parseRequest(s);
+            auto r = ParseRequest(s);
             if (auto* e = std::get_if<std::string>(&r)) return early(2, *e);
             requests.push_back(std::get<Request>(r));
         }
@@ -4238,6 +4198,83 @@ private:
 };
 
 }  // namespace
+
+std::variant<Request, std::string> ParseRequest(const std::string& s) {
+    constexpr auto npos = std::string::npos;
+    Request r;
+    r.text = s;
+    auto fail = [&](std::string_view why) { return std::format("\"{}\": {}", s, why); };
+    std::size_t i = s.find_first_of(":@");
+    r.task = s.substr(0, i);
+    if (r.task.empty()) return fail("the task's name is missing");
+    if (i == npos) return r;
+    // Whether the part at p binds a parameter: it holds "=" before the first
+    // ",", "@" or ":". A part after ":" that doesn't names a job by its
+    // output (ENGINE-010).
+    auto binds = [&](std::size_t p) {
+        std::size_t e = s.find_first_of(",@:=", p);
+        return e != npos && s[e] == '=';
+    };
+    // The ":" that separate parameters in the form with one colon per
+    // parameter, an error whose hint gives the form with commas.
+    std::vector<std::size_t> colons;
+    if (s[i] == ':' && binds(i + 1)) {
+        std::size_t p = i + 1;
+        for (;;) {
+            std::size_t eq = s.find('=', p);
+            std::string name = s.substr(p, eq - p);
+            if (name.empty()) return fail("a parameter's name is missing before \"=\"");
+            p = eq + 1;
+            std::string value;
+            if (p < s.size() && (s[p] == '\'' || s[p] == '"')) {
+                // A quoted value, in which ",", ":" and "@" are literal.
+                const char q = s[p];
+                std::size_t close = s.find(q, p + 1);
+                if (close == npos) return fail(std::format("the value of the parameter \"{}\" has no closing {}", name, q));
+                value = s.substr(p + 1, close - p - 1);
+                p = close + 1;
+                if (p < s.size() && s[p] != ',' && s[p] != '@' && s[p] != ':') {
+                    return fail(std::format("the quoted value of the parameter \"{}\" is followed by \"{}\", not by \",\", \"@\" or \":\"", name, s[p]));
+                }
+            } else {
+                // An unquoted value ends at the next ",", "@" or ":".
+                std::size_t e = s.find_first_of(",@:", p);
+                if (e == npos) e = s.size();
+                value = s.substr(p, e - p);
+                p = e;
+            }
+            r.bindings.push_back(dsl::Binding{std::move(name), std::move(value), "", {}});
+            if (p < s.size() && s[p] == ',') {
+                if (!binds(p + 1)) return fail("parameters are bound as <param>=<value>, separated by \",\"");
+                ++p;
+                continue;
+            }
+            if (p < s.size() && s[p] == ':' && binds(p + 1)) {
+                colons.push_back(p++);
+                continue;
+            }
+            i = p;
+            break;
+        }
+    }
+    if (!colons.empty()) {
+        std::string hint = s;
+        for (std::size_t c : colons) hint[c] = ',';
+        return fail(std::format("params are separated by ',': {}", hint));
+    }
+    if (i < s.size() && s[i] == '@') {
+        std::size_t e = s.find(':', i + 1);
+        r.config = s.substr(i + 1, e == npos ? npos : e - i - 1);
+        if (r.config->empty()) return fail("a configuration's name is missing after \"@\"");
+        i = e;
+    }
+    if (i < s.size()) {
+        // What follows the last ":" names one job by its output (ENGINE-010).
+        r.output = s.substr(i + 1);
+        if (r.output->empty()) return fail("a job's output is missing after \":\"");
+    }
+    return r;
+}
 
 std::string StatusText(const BuildStatus& s, std::size_t width) {
     std::string t = std::format("{} succeeded, {} cached, {} running, {} waiting, {} failed", s.succeeded, s.cached, s.running, s.waiting, s.failed);

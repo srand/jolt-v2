@@ -2763,7 +2763,7 @@ private:
                 return std::nullopt;
             }
             // Its job ids are <instance>/<rule>#<n>, and an instance is
-            // <task>[:<param>=<value>...]@<config>.
+            // <task>[:<param>=<value>[,<param>=<value>...]]@<config>.
             if (p.producer.empty()) return std::nullopt;
             std::string inst = p.producer.substr(0, p.producer.rfind('/'));
             return inst.substr(0, inst.find_first_of(":@"));

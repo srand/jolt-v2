@@ -152,11 +152,14 @@ requirements:
       - src/dsl/rules.cpp
       - src/dsl/classes.cpp
       - src/engine/session.cpp
+      - src/engine/session.hpp
     evidence:
       - kind: acceptance
         ref: tests/acceptance/session_test.cpp#DSL004Test
       - kind: acceptance
         ref: tests/acceptance/cxx_rules_test.cpp#CxxRulesTest.DSL004
+      - kind: unit
+        ref: tests/engine/request_test.cpp#DSL004Request
       - kind: unit
         ref: tests/dsl/lexer_test.cpp#DSL004
       - kind: unit
