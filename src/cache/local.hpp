@@ -11,6 +11,7 @@
 #include <chrono>
 #include <cstdint>
 #include <functional>
+#include <initializer_list>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -69,16 +70,46 @@ struct FileStamp {
 // How long a hold lasts without being renewed (domain/README.md).
 inline constexpr std::chrono::seconds HoldExpiry{300};
 
+// A job's staging directory (CACHE-001): held, with a lock on the
+// directory that the system releases if the process dies, from before it
+// appears at its path until the Stage is destroyed, which removes it.
+class Stage {
+public:
+    Stage(std::string path, std::shared_ptr<void> lock) : path_(std::move(path)), lock_(std::move(lock)) {}
+    Stage(const Stage&) = delete;
+    Stage& operator=(const Stage&) = delete;
+    // Removes the directory, then releases it.
+    ~Stage();
+    const std::string& Path() const { return path_; }
+
+private:
+    std::string path_;
+    std::shared_ptr<void> lock_;
+};
+
 class LocalCache {
 public:
     // Opens (creating it if needed, owner-only) the cache in dir, with a size
     // limit in bytes (DefaultLimit if none), and removes partial data left by
-    // processes that no longer run.
+    // processes that no longer run, and the staging directories that no
+    // process holds (NewStage).
     static std::variant<std::unique_ptr<LocalCache>, std::string> Open(const std::string& dir,
                                                                         std::optional<std::uint64_t> limit = std::nullopt);
 
     const std::string& Dir() const { return dir_; }
     std::uint64_t Limit() const { return limit_; }
+    // The bytes of the staging directories that Open removed.
+    std::uint64_t Reclaimed() const { return reclaimed_; }
+
+    // Creates a job's staging directory at path, a new directory in the
+    // cache's jobs/ or worker/jobs/, with the directories dirs below it, held
+    // until the Stage is destroyed (CACHE-001). It is made in the cache's
+    // tmp/ and locked there, then moved to path, so that no process sees it
+    // at path unheld. An error says why it can't be made.
+    std::variant<std::unique_ptr<Stage>, std::string> NewStage(const std::string& path, std::initializer_list<const char*> dirs);
+    // Removes the staging directories in jobs/ and worker/jobs/ that no
+    // process holds, whoever made them; the bytes of their files.
+    std::uint64_t ReclaimStages();
 
     // Whether the cache holds the complete artifact of fingerprint fp. A hit
     // counts as a use.
@@ -178,8 +209,9 @@ public:
     std::optional<std::uint64_t> Remove(const std::string& fp);
     // Removes the include records of a compile's base fingerprint.
     void RemoveIncludeRecords(const std::string& base);
-    // Removes every artifact that no build holds, every include record and
-    // every root that no job uses.
+    // Removes every artifact that no build holds, every include record,
+    // every root that no job uses and every staging directory that no
+    // process holds.
     struct Removed {
         std::uint64_t freed = 0;            // bytes
         std::vector<std::string> held;      // the artifacts a build holds, kept
@@ -196,6 +228,7 @@ private:
     LocalCache(std::string dir, std::uint64_t limit) : dir_(std::move(dir)), limit_(limit) {}
     std::string dir_;
     std::uint64_t limit_;
+    std::uint64_t reclaimed_ = 0;
     std::atomic<std::uint64_t> hashed_{0};
 
     // Manifests parsed and file records known in this process, for the

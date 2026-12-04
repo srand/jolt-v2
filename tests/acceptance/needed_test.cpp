@@ -623,6 +623,26 @@ TEST_F(NeededTest, ENGINE012_S05_AnArtifactARunningBuildHoldsIsKept) {
     EXPECT_NE(c.out.find("kept " + libFp), std::string::npos) << c.out;
 }
 
+TEST_F(NeededTest, ENGINE012_S09_StagingDirectoriesLeftByKilledBuildsAreRemoved) {
+    ASSERT_EQ(run({"app"}).exit_code, 0);
+    // Another build is running a job, whose staging directory it holds.
+    auto lc = jolt::cache::LocalCache::Open(cache);
+    ASSERT_TRUE(std::holds_alternative<std::unique_ptr<jolt::cache::LocalCache>>(lc)) << std::get<std::string>(lc);
+    const std::string running = Join(cache, "jobs", "fedcba9876543210-fedcba9876543210");
+    auto made = std::get<std::unique_ptr<jolt::cache::LocalCache>>(lc)->NewStage(running, {"out", "tmp"});
+    ASSERT_TRUE(std::holds_alternative<std::unique_ptr<jolt::cache::Stage>>(made)) << std::get<std::string>(made);
+    WriteFile(Join(running, "out", "app.o"), "running\n");
+    // A build killed while a job of lib was staged left its staging
+    // directory, held by no process.
+    const std::string left = Join(cache, "jobs", "0123456789abcdef-0123456789abcdef");
+    WriteFile(Join(left, "out", "lib.o"), std::string(3000, 'x'));
+    auto c = clean(ws, cache, {"app"}, false);
+    ASSERT_EQ(c.code, 0) << c.out;
+    EXPECT_FALSE(Exists(left));
+    EXPECT_EQ(ReadFile(Join(running, "out", "app.o")), "running\n");
+    EXPECT_EQ(c.out.find("freed 0 B"), std::string::npos) << c.out;
+}
+
 namespace {
 
 std::vector<std::string> logDirs(const std::string& ws) {

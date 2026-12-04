@@ -9,6 +9,7 @@
 #include <gopp/os.hpp>
 #include <gopp/pty.hpp>
 #include <gopp/runtime.hpp>
+#include <gopp/sync.hpp>
 #include <gopp/syscall.hpp>
 #include <gopp/term.hpp>
 #include <gopp/time.hpp>
@@ -17,8 +18,10 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cstdlib>
 #include <format>
+#include <optional>
 #include <sstream>
 
 
@@ -346,6 +349,114 @@ rule slow {
     int peak = peakRunning();
     EXPECT_LE(peak, 4);
     EXPECT_GE(peak, 2) << "the build's jobs run in parallel up to -j";
+}
+
+TEST_F(ResourcesTest, ENGINE005_S29_OnlyJobsThatHoldTheirCpusHaveAStagingDirectory) {
+    if (auto why = jolt::sandbox::Unavailable()) GTEST_SKIP() << *why;
+    jolt::testing::HelperOnPath();  // host jolttest
+    write("build/rules/slow.rules", R"(host jolttest
+
+rule slow {
+  use host.jolttest
+  job {
+    outputs = ["n"]
+    resources { cpus = 1 }
+    run = ["${host.jolttest}", "__jolt-test", "interval", "${out}/n", "0.2"]
+  }
+  export n { files = outputs("n") }
+}
+)");
+    std::vector<std::string> requests;
+    for (int k = 0; k < 10; ++k) {
+        write(std::format("lib{}/jolt.build", k), std::format("task lib{} {{\n  use rule.slow\n}}\n", k));
+        requests.push_back(std::format("lib{}", k));
+    }
+    SessionOptions o;
+    o.cwd = ws;
+    o.requests = requests;
+    o.cache_dir = cache;
+    o.cpus = 1;
+    o.cpu_slots_dir = Join(Dir(ws), "cpus");  // this build's alone
+    // The most staging directories in the local cache at once, while the
+    // build runs, looked at every millisecond.
+    std::atomic<bool> done{false};
+    std::atomic<int> peak{0};
+    gopp::sync::WaitGroup watching;
+    watching.Go([&] {
+        while (!done.load()) {
+            int stages = 0;
+            for (const auto& name : ReadDirNames(Join(cache, "jobs"))) {
+                if (IsDir(Join(cache, "jobs", name))) ++stages;
+            }
+            if (stages > peak.load()) peak = stages;
+            gopp::time::Sleep(gopp::time::Millisecond);
+        }
+    });
+    auto r = RunSession(o);
+    done = true;
+    watching.Wait();
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    EXPECT_EQ(peakRunning(), 1);
+    EXPECT_EQ(peak.load(), 1) << "a staging directory for each job that holds its CPU, and only for it";
+}
+
+TEST_F(ResourcesTest, CACHE001_S15_TheStagingDirectoryOfAJobThatAnotherBuildRunsIsKept) {
+    if (auto why = jolt::sandbox::Unavailable()) GTEST_SKIP() << *why;
+    jolt::testing::HelperOnPath();  // host jolttest
+    write("build/rules/slow.rules", R"(host jolttest
+
+rule slow {
+  use host.jolttest
+  job {
+    outputs = ["n"]
+    run     = ["${host.jolttest}", "__jolt-test", "interval", "${out}/n", "2"]
+  }
+  export n { files = outputs("n") }
+}
+rule quick {
+  use host.jolttest
+  job {
+    outputs = ["n"]
+    run     = ["${host.jolttest}", "__jolt-test", "interval", "${out}/n", "0"]
+  }
+  export n { files = outputs("n") }
+}
+)");
+    write("lib0/jolt.build", "task lib0 {\n  use rule.slow\n}\n");
+    write("lib1/jolt.build", "task lib1 {\n  use rule.quick\n}\n");
+    auto options = [&](const std::string& request) {
+        SessionOptions o;
+        o.cwd = ws;
+        o.requests = {request};
+        o.cache_dir = cache;
+        o.cpu_slots_dir = Join(Dir(ws), "cpus");  // these builds' alone
+        return o;
+    };
+    // One build runs lib0's job, which takes 2 s.
+    SessionResult first;
+    std::atomic<bool> finished{false};
+    gopp::sync::WaitGroup running;
+    running.Go([&] {
+        first = RunSession(options("lib0"));
+        finished = true;
+    });
+    std::string stage;
+    while (stage.empty() && !finished.load()) {
+        for (const auto& name : ReadDirNames(Join(cache, "jobs"))) {
+            if (IsDir(Join(cache, "jobs", name))) stage = Join(cache, "jobs", name);
+        }
+        if (stage.empty()) gopp::time::Sleep(gopp::time::Millisecond);
+    }
+    // Another build opens the local cache meanwhile.
+    std::optional<SessionResult> second;
+    if (!stage.empty()) second = RunSession(options("lib1"));
+    const bool kept = !stage.empty() && IsDir(Join(stage, "out"));
+    running.Wait();
+    ASSERT_FALSE(stage.empty()) << "lib0's job was never staged: " << errors(first);
+    EXPECT_EQ(second->exit_code, 0) << errors(*second);
+    EXPECT_TRUE(kept) << stage;
+    ASSERT_EQ(first.exit_code, 0) << errors(first);
+    EXPECT_FALSE(ReadFile(Join(ws, ".jolt/out/linux-amd64-gcc/lib0/n/n")).empty());
 }
 
 TEST_F(ResourcesTest, ENGINE005_S16_AJobThatNeedsMoreCpusThanMinusJGetsMinusJ) {

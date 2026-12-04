@@ -211,7 +211,11 @@ std::variant<std::unique_ptr<LocalCache>, std::string> LocalCache::Open(const st
         long pid = std::strtol(name.c_str(), nullptr, 10);
         if (!processAlive(pid)) (void)os::RemoveAll(join(tmp, name));
     }
-    return std::unique_ptr<LocalCache>(new LocalCache(dir, limit ? *limit : DefaultLimit(dir)));
+    auto cache = std::unique_ptr<LocalCache>(new LocalCache(dir, limit ? *limit : DefaultLimit(dir)));
+    // Staging directories that no process holds: left by processes that
+    // were killed, or that never held them (CACHE-001).
+    cache->reclaimed_ = cache->ReclaimStages();
+    return cache;
 }
 
 std::string LocalCache::artifactDir(const std::string& fp) const { return filepath::Join(dir_, "artifacts", fp.substr(0, 2), fp).str(); }
@@ -826,6 +830,83 @@ std::optional<std::uint64_t> LocalCache::removeRoot(const std::string& name) {
     return size;
 }
 
+namespace {
+
+// Removes the tree at p. A directory that a job left without write
+// permission (a Go module cache's, for one) is made writable to its owner
+// first, so that its entries can be removed too.
+void removeTree(const std::string& p) {
+    if (!os::RemoveAll(p)) return;
+    (void)filepath::WalkDir(p, [](std::string_view at, const ptr<fs::DirEntry>& d, gopp::error err) -> gopp::error {
+        if (!err && d->IsDir()) (void)os::Chmod(std::string(at), 0700);
+        return nullptr;
+    });
+    (void)os::RemoveAll(p);
+}
+
+}  // namespace
+
+Stage::~Stage() {
+    // Removed while held; released only then, so that no other process
+    // removes it at the same time.
+    removeTree(path_);
+    lock_.reset();
+}
+
+std::variant<std::unique_ptr<Stage>, std::string> LocalCache::NewStage(const std::string& path, std::initializer_list<const char*> dirs) {
+    // Made and locked as the cache's partial data, which Open leaves while
+    // this process runs, then moved into place held: no process can find
+    // it at path before it is held, and take it for a leftover.
+    const std::string tmp = filepath::Join(dir_, "tmp", std::format("{}-stage-{}", os::Getpid(), randomSuffix())).str();
+    if (auto err = os::MkdirAll(tmp, 0777)) return message(err);
+    auto [d, oerr] = os::Open(tmp);
+    if (oerr) {
+        (void)os::RemoveAll(tmp);
+        return message(oerr);
+    }
+    auto held = std::make_shared<RootUse>();
+    held->dir = d;
+    // Where the file system has no locks it is used without one, and no
+    // process can take one to find it unheld either (ReclaimStages).
+    (void)syscall::Flock(static_cast<int>(d->Fd()), syscall::LOCK_EX_ | syscall::LOCK_NB_);
+    gopp::error err;
+    for (const char* sub : dirs) {
+        if (auto e = os::MkdirAll(join(tmp, sub), 0777)) err = e;
+    }
+    if (!err) err = os::MkdirAll(filepath::Dir(path).str(), 0777);
+    if (!err) err = os::Rename(tmp, path);
+    if (err) {
+        (void)os::RemoveAll(tmp);
+        return message(err);
+    }
+    return std::make_unique<Stage>(path, std::move(held));
+}
+
+std::uint64_t LocalCache::ReclaimStages() {
+    std::uint64_t freed = 0;
+    for (const std::string& where : {join(dir_, "jobs"), filepath::Join(dir_, "worker", "jobs").str()}) {
+        auto [entries, err] = os::ReadDir(where);
+        for (const auto& e : entries) {
+            if (!e->IsDir()) continue;  // a file a job reads through, not a stage
+            const std::string at = join(where, e->Name());
+            auto [d, oerr] = os::Open(at);
+            if (oerr) continue;
+            RootUse locked{d};
+            // A process holds it, or the file system has no locks and
+            // nothing says it isn't held: kept.
+            if (syscall::Flock(static_cast<int>(d->Fd()), syscall::LOCK_EX_ | syscall::LOCK_NB_)) continue;
+            // Still the directory at its path, not one removed meanwhile by
+            // the process that held it.
+            auto [now, serr] = os::Lstat(at);
+            auto [mine, merr] = d->Stat();
+            if (serr || merr || !os::SameFile(now, mine)) continue;
+            freed += regularBytes(at);
+            removeTree(at);
+        }
+    }
+    return freed;
+}
+
 std::optional<std::uint64_t> LocalCache::Remove(const std::string& fp) {
     if (!validFingerprint(fp)) return 0;
     if (held(fp)) return std::nullopt;
@@ -850,6 +931,8 @@ LocalCache::Removed LocalCache::RemoveAll() {
         else out.held.push_back(fp);
     }
     (void)os::RemoveAll(join(dir_, "includes"));
+    // The staging directories that no process holds (CACHE-001).
+    out.freed += ReclaimStages();
     // The roots of images, unless a job uses one (SANDBOX-008).
     auto [roots, rerr] = os::ReadDir(join(dir_, "roots"));
     for (const auto& r : roots) {
@@ -864,6 +947,9 @@ std::uint64_t LocalCache::Size() {
 }
 
 void LocalCache::evict(std::uint64_t need) {
+    // First the staging directories that no process holds, which take disk
+    // space but don't count toward the limit (CACHE-001).
+    (void)ReclaimStages();
     enum class Kind { artifact, includes, root };
     struct Entry {
         std::string fp;     // or a root's name, or the file of a compile's include records

@@ -490,6 +490,8 @@ requirements:
       - src/cache/local.cpp
       - src/cache/remote.cpp
       - src/engine/execute.cpp
+      - src/dist/worker.cpp
+      - src/cli/clean.cpp
     evidence:
       - kind: integration
         ref: tests/cache/local_test.cpp#LocalCacheTest
@@ -517,6 +519,30 @@ requirements:
       # artifacts, least recently used first; a match is a use.
       - kind: unit
         ref: tests/cache/local_test.cpp#LocalCacheTest.CACHE001_S06_TheLeastRecentlyUsedIncludeRecordsAreEvictedWithArtifacts
+      # Staging directories (rule 16): LocalCache::NewStage makes each in
+      # tmp/<pid>-stage-*, takes an exclusive flock on it there and renames
+      # it into jobs/ (worker/jobs/ for a worker), so that none is ever found
+      # there unheld; the Stage removes it, then releases the lock. Open and
+      # evict (and RemoveAll, ENGINE-012) remove every directory in jobs/
+      # and worker/jobs/ whose lock they can take, which includes those of
+      # killed processes and those no process ever locked. The integration
+      # test runs the holder as another process (the test program's stage)
+      # and kills it with SIGKILL (S15, then S14); the acceptance test runs
+      # a second build while the first one's job is staged (S15).
+      - kind: acceptance
+        ref: tests/acceptance/resources_test.cpp#ResourcesTest.CACHE001_S15_TheStagingDirectoryOfAJobThatAnotherBuildRunsIsKept
+      - kind: unit
+        ref: tests/cache/local_test.cpp#LocalCacheTest.CACHE001_S14_ALeftoverStagingDirectoryIsRemovedWhenTheCacheIsOpened
+      - kind: integration
+        ref: tests/cache/local_test.cpp#LocalCacheTest.CACHE001_S15_AStagingDirectoryAnotherProcessHoldsIsKeptUntilItIsKilled
+      - kind: unit
+        ref: tests/cache/local_test.cpp#LocalCacheTest.CACHE001_S15_AStagingDirectoryThisProcessHoldsIsKept
+      - kind: unit
+        ref: tests/cache/local_test.cpp#LocalCacheTest.CACHE001_S16_AWorkersLeftoverStagingDirectoryIsRemovedWhenTheCacheIsOpened
+      - kind: unit
+        ref: tests/cache/local_test.cpp#LocalCacheTest.CACHE001_AStagingDirectoryIsNeverFoundUnheld
+      - kind: unit
+        ref: tests/cache/local_test.cpp#LocalCacheTest.CACHE001_EvictionRemovesLeftoverStagingDirectoriesFirst
   # CACHE-002, CACHE-003: the server side is built: the storage and its
   # checks, the gRPC services of contracts/cache.proto with token and role
   # checks (SEC-001), jolt cache serve and jolt cache check (the pinned leaf
@@ -874,6 +900,14 @@ requirements:
         ref: tests/acceptance/resources_test.cpp#ResourcesTest.ENGINE005_S15
       - kind: acceptance
         ref: tests/acceptance/resources_test.cpp#ResourcesTest.ENGINE005_S16
+      # The last rule (S29): a job that executes commands takes its CPUs
+      # (after any device, SANDBOX-006) before its staging directory is
+      # made; its staging time is the time before it asked for them plus
+      # the time from when it got them until its command started. The jobs
+      # that take no CPUs (http, git, patch, imports, lock-file fetches,
+      # oci.*) are staged as before.
+      - kind: acceptance
+        ref: tests/acceptance/resources_test.cpp#ResourcesTest.ENGINE005_S29_OnlyJobsThatHoldTheirCpusHaveAStagingDirectory
       - kind: acceptance
         ref: tests/cli/main_test.cpp#CLI.ENGINE005_S17
       - kind: unit
@@ -1404,6 +1438,13 @@ requirements:
         ref: tests/acceptance/root_test.cpp#RootTest.ENGINE012_S08_RemovingOneTasksResultsKeepsTheImageRoots
       - kind: unit
         ref: tests/cache/local_test.cpp#LocalCacheTest.ENGINE012_RemoveAllRemovesRootsButNotOneAJobUses
+      # Every jolt clean removes the staging directories that no process
+      # holds, as opening the local cache does (CACHE-001), and counts them
+      # in what it freed (the last rule, S09).
+      - kind: acceptance
+        ref: tests/acceptance/needed_test.cpp#NeededTest.ENGINE012_S09_StagingDirectoriesLeftByKilledBuildsAreRemoved
+      - kind: unit
+        ref: tests/cache/local_test.cpp#LocalCacheTest.ENGINE012_RemoveAllRemovesLeftoverStagingDirectories
   - id: DSL-019
     implementation:
       - src/dsl/parser.cpp

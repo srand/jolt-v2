@@ -37,7 +37,9 @@ int Clean(const CleanOptions& co, const std::string& cwd, io::Writer& out, io::W
         return 1;
     }
     auto& cache = *std::get<std::unique_ptr<cache::LocalCache>>(opened);
-    std::uint64_t freed = 0;
+    // The staging directories that no process held, which opening the
+    // cache removed (ENGINE-012, CACHE-001).
+    std::uint64_t freed = cache.Reclaimed();
     std::vector<std::string> kept;
     std::vector<std::string> inUse;  // the roots of images that running jobs use (SANDBOX-008)
 
@@ -59,7 +61,7 @@ int Clean(const CleanOptions& co, const std::string& cwd, io::Writer& out, io::W
         }
         for (const char* d : {".jolt/out", ".jolt/log"}) os::RemoveAll(filepath::Join(std::get<0>(ws), d));
         auto removed = cache.RemoveAll();
-        freed = removed.freed;
+        freed += removed.freed;
         kept = removed.held;
         inUse = removed.in_use;
     } else {

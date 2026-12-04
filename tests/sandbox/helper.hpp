@@ -40,6 +40,9 @@
 //                                  takes the device's lock (SANDBOX-006), prints "held",
 //                                  keeps it for seconds, then prints the monotonic clock's
 //                                  nanoseconds and releases it
+//   stage <cache> <path> <seconds> makes a job's staging directory at path in the local
+//                                  cache in <cache> (CACHE-001), with the file out/f,
+//                                  prints "staged" and keeps it for seconds
 //   untar <tarball> <dir>          unpacks a tarball into dir, with go++'s archive/tar
 //   tls-exit <n>                   returns while n fibers open and free TLS connections
 //                                  to a server of its own (DIST-004)

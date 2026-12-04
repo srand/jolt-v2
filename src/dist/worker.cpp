@@ -903,12 +903,12 @@ void Worker::runAttempt(ptr<pb::Assign> a, std::string key) {
     RemoteStore remote(*cache_, *build);
     pb::FetchStats stats;
     std::string jobDir = filepath::Join(o_.cache_dir, "worker", "jobs", std::format("{}-{}", ident::Hex(d.fingerprint).substr(0, 16), randomSuffix())).str();
-    struct Cleanup {
-        std::string p;
-        ~Cleanup() { os::RemoveAll(p); }
-    } cleanup{jobDir};
+    // Held while the job runs, and removed when it ends; one a killed worker
+    // left is removed when the local cache is next opened (CACHE-001).
+    auto stageMade = local_->NewStage(jobDir, {"ws"});
+    if (auto* e = std::get_if<std::string>(&stageMade)) return returned(std::format("staging {} failed: {}: {}", d.name, jobDir, *e));
+    const std::unique_ptr<cache::Stage> stageHeld = std::move(std::get<0>(stageMade));
     std::string ws = filepath::Join(jobDir, "ws").str();
-    os::MkdirAll(ws, 0777);
     auto fetch = [&](const Digest& root) -> std::optional<std::string> {
         FetchResult r = stager_->Fetch(root, remote);
         stats.Bytes += r.fetched_bytes;

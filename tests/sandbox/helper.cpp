@@ -1,5 +1,6 @@
 #include "sandbox/helper.hpp"
 
+#include "cache/local.hpp"
 #include "engine/machine.hpp"
 #include "ident/hash.hpp"
 #include "ident/run.hpp"
@@ -525,6 +526,27 @@ int run(const std::vector<std::string>& a) {
         out("held\n");
         gopp::time::Sleep(seconds(a[3]));
         out(std::format("{}\n", gopp::runtime::nanotime()));
+        return 0;
+    }
+    if (cmd == "stage") {
+        // stage <cache> <path> <seconds>: makes a job's staging directory
+        // at path in the local cache in <cache>, as a build does
+        // (CACHE-001), with the file out/f, prints "staged" and keeps it
+        // for seconds.
+        need(4);
+        auto opened = cache::LocalCache::Open(a[1]);
+        if (auto* e = std::get_if<std::string>(&opened)) {
+            errOut("stage: " + *e + "\n");
+            return 1;
+        }
+        auto made = std::get<std::unique_ptr<cache::LocalCache>>(opened)->NewStage(a[2], {"out"});
+        if (auto* e = std::get_if<std::string>(&made)) {
+            errOut("stage: " + a[2] + ": " + *e + "\n");
+            return 1;
+        }
+        WriteFile(Join(a[2], "out", "f"), "staged\n");
+        out("staged\n");
+        gopp::time::Sleep(seconds(a[3]));
         return 0;
     }
     if (cmd == "untar") {

@@ -2,8 +2,11 @@
 #include "cache/local.hpp"
 
 #include "cache/links.hpp"
+#include "sandbox/helper.hpp"
 
+#include <gopp/bufio.hpp>
 #include <gopp/os.hpp>
+#include <gopp/os/exec.hpp>
 #include <gopp/path/filepath.hpp>
 #include <gopp/runtime.hpp>
 #include <gopp/sync.hpp>
@@ -11,6 +14,7 @@
 
 #include <gtest/gtest.h>
 
+#include <atomic>
 #include <format>
 
 using namespace jolt::cache;
@@ -415,6 +419,162 @@ TEST_F(LocalCacheTest, ENGINE012_RemoveAllRemovesRootsButNotOneAJobUses) {
     EXPECT_FALSE(exists(used));
     EXPECT_TRUE(removed.in_use.empty());
     EXPECT_EQ(c->Size(), 0u);
+}
+
+// ---- staging directories (CACHE-001 rule 16, ENGINE-012)
+
+namespace {
+
+// A staging directory as a killed build leaves it: in jobs/, with files,
+// and held by no process.
+std::string leftover(const std::string& cacheDir, const std::string& where, const std::string& name, std::size_t bytes) {
+    const std::string at = join(cacheDir, where, name);
+    writeFile(join(at, "out", "obj.o"), std::string(bytes, 'x'));
+    mkdirs(join(at, "tmp"));
+    return at;
+}
+
+}  // namespace
+
+TEST_F(LocalCacheTest, CACHE001_S14_ALeftoverStagingDirectoryIsRemovedWhenTheCacheIsOpened) {
+    open();
+    const std::string job = leftover(cacheDir, "jobs", "0123456789abcdef-0123456789abcdef", 3000);
+    const std::string root = leftover(cacheDir, "jobs", "root-0123456789abcdef", 1000);
+    // A directory a job left without write permission is removed too.
+    const std::string locked = leftover(cacheDir, "jobs", "fedcba9876543210-fedcba9876543210", 500);
+    writeFile(join(locked, "out", "mod", "go.mod"), "module x\n");
+    ASSERT_FALSE(gopp::os::Chmod(join(locked, "out", "mod"), 0555));
+    // A file a job reads through is no staging directory: left alone.
+    writeFile(join(cacheDir, "jobs", "0123456789abcdef-1-2.read"), "x");
+    auto c = open();
+    EXPECT_FALSE(exists(job));
+    EXPECT_FALSE(exists(root));
+    EXPECT_FALSE(exists(locked));
+    EXPECT_TRUE(exists(join(cacheDir, "jobs", "0123456789abcdef-1-2.read")));
+    EXPECT_GE(c->Reclaimed(), 4500u);
+    EXPECT_LT(c->Reclaimed(), 5000u);
+    // Nothing is left to reclaim.
+    EXPECT_EQ(open()->Reclaimed(), 0u);
+}
+
+TEST_F(LocalCacheTest, CACHE001_S16_AWorkersLeftoverStagingDirectoryIsRemovedWhenTheCacheIsOpened) {
+    open();
+    const std::string job = leftover(cacheDir, join("worker", "jobs"), "0123456789abcdef-0123456789abcdef", 2000);
+    auto c = open();
+    EXPECT_FALSE(exists(job));
+    EXPECT_TRUE(isDir(join(cacheDir, "worker", "jobs")));
+    EXPECT_GE(c->Reclaimed(), 2000u);
+}
+
+TEST_F(LocalCacheTest, CACHE001_S15_AStagingDirectoryThisProcessHoldsIsKept) {
+    auto c = open();
+    const std::string at = join(cacheDir, "jobs", "0123456789abcdef-0123456789abcdef");
+    auto made = c->NewStage(at, {"out", "tmp"});
+    ASSERT_TRUE(std::holds_alternative<std::unique_ptr<Stage>>(made)) << std::get<std::string>(made);
+    auto stage = std::move(std::get<std::unique_ptr<Stage>>(made));
+    EXPECT_EQ(stage->Path(), at);
+    EXPECT_TRUE(isDir(join(at, "out")));
+    EXPECT_TRUE(isDir(join(at, "tmp")));
+    // Made in tmp/ and moved out held: nothing of it is left there.
+    EXPECT_TRUE(isEmptyDir(join(cacheDir, "tmp")));
+    writeFile(join(at, "out", "obj.o"), std::string(4000, 'x'));
+    // Neither opening the cache, nor eviction, nor removing everything
+    // removes it while it is held (another LocalCache has its own lock).
+    auto other = open(100);
+    EXPECT_EQ(other->Reclaimed(), 0u);
+    write("big", std::string(1000, 'y'));
+    ASSERT_FALSE(other->Store(fp('1'), out, {"big"}, ""));
+    other->EvictToLimit();
+    auto removed = other->RemoveAll();
+    EXPECT_LT(removed.freed, 4000u);
+    EXPECT_TRUE(isRegular(join(at, "out", "obj.o")));
+    // Destroying it removes it.
+    stage.reset();
+    EXPECT_FALSE(exists(at));
+}
+
+TEST_F(LocalCacheTest, CACHE001_S15_AStagingDirectoryAnotherProcessHoldsIsKeptUntilItIsKilled) {
+    open();
+    const std::string at = join(cacheDir, "jobs", "0123456789abcdef-0123456789abcdef");
+    // A running job of another build: the test program's stage, which
+    // makes it as a build does and prints "staged".
+    auto holder = gopp::os::exec::Command(jolt::testing::HelperProgram(), jolt::testing::helperArg, "stage", cacheDir, at, "60");
+    auto [pipe, perr] = holder->StdoutPipe();
+    ASSERT_FALSE(perr);
+    ASSERT_FALSE(holder->Start());
+    gopp::bufio::Reader lines(pipe);
+    auto [first, ferr] = lines.ReadString('\n');
+    ASSERT_EQ(first, "staged\n") << (ferr ? ferr.Error().view() : "");
+    {
+        auto c = open();
+        EXPECT_EQ(c->Reclaimed(), 0u);
+        c->RemoveAll();
+        EXPECT_EQ(read(join(at, "out", "f")), "staged\n");
+    }
+    // Killed, as by the out-of-memory killer: the system releases its lock,
+    // and the next open removes what it left (S14).
+    ASSERT_FALSE(holder->Process->Kill());
+    (void)holder->Wait();
+    ASSERT_TRUE(exists(at));
+    auto c = open();
+    EXPECT_FALSE(exists(at));
+    EXPECT_GT(c->Reclaimed(), 0u);
+}
+
+TEST_F(LocalCacheTest, CACHE001_AStagingDirectoryIsNeverFoundUnheld) {
+    // Stages made, used and removed while the cache is reclaimed over and
+    // over: none is removed under its job.
+    auto c = open();
+    std::atomic<bool> done{false};
+    std::atomic<int> lost{0};
+    gopp::sync::WaitGroup reclaiming, jobs;
+    reclaiming.Go([&] {
+        while (!done.load()) {
+            (void)c->ReclaimStages();
+            gopp::runtime::Gosched();
+        }
+    });
+    for (int w = 0; w < 4; ++w) {
+        jobs.Go([&, w] {
+            for (int k = 0; k < 50; ++k) {
+                const std::string at = join(cacheDir, "jobs", std::format("{:016x}-{:016x}", w, k));
+                auto made = c->NewStage(at, {"out"});
+                if (!std::holds_alternative<std::unique_ptr<Stage>>(made)) {
+                    ++lost;
+                    continue;
+                }
+                writeFile(join(at, "out", "f"), "x");
+                gopp::runtime::Gosched();
+                if (!isRegular(join(at, "out", "f"))) ++lost;
+            }
+        });
+    }
+    jobs.Wait();
+    done = true;
+    reclaiming.Wait();
+    EXPECT_EQ(lost.load(), 0);
+    EXPECT_TRUE(isEmptyDir(join(cacheDir, "jobs")));
+    EXPECT_TRUE(isEmptyDir(join(cacheDir, "tmp")));
+}
+
+TEST_F(LocalCacheTest, CACHE001_EvictionRemovesLeftoverStagingDirectoriesFirst) {
+    auto c = open(5000);
+    const std::string job = leftover(cacheDir, "jobs", "0123456789abcdef-0123456789abcdef", 3000);
+    write("big", std::string(3000, 'x'));
+    ASSERT_FALSE(c->Store(fp('1'), out, {"big"}, ""));
+    EXPECT_TRUE(exists(job));  // under the limit: nothing is evicted
+    ASSERT_FALSE(c->Store(fp('2'), out, {"big"}, ""));
+    EXPECT_FALSE(exists(job));
+}
+
+TEST_F(LocalCacheTest, ENGINE012_RemoveAllRemovesLeftoverStagingDirectories) {
+    auto c = open();
+    const std::string job = leftover(cacheDir, "jobs", "0123456789abcdef-0123456789abcdef", 3000);
+    const std::string workerJob = leftover(cacheDir, join("worker", "jobs"), "0123456789abcdef-0123456789abcdef", 1000);
+    auto removed = c->RemoveAll();
+    EXPECT_FALSE(exists(job));
+    EXPECT_FALSE(exists(workerJob));
+    EXPECT_GE(removed.freed, 4000u);
 }
 
 TEST_F(LocalCacheTest, MissingOutputIsAnError) {

@@ -202,14 +202,6 @@ gopp::error copyFile(const std::string& from, const std::string& to, bool overwr
 // ofstream that fails.
 void writeText(const std::string& p, std::string_view text) { os::WriteFile(p, text, 0666); }
 
-// Makes each of dirs below stage; the error of the last one, as
-// create_directories with one error_code reports it.
-gopp::error makeStage(const std::string& stage, std::initializer_list<const char*> dirs) {
-    gopp::error err;
-    for (const char* d : dirs) err = os::MkdirAll(slash(stage, d), 0777);
-    return err;
-}
-
 // The files and symbolic links below top, and the empty directories, by
 // their paths relative to base (CACHE-004, CACHE-005); links are kept only
 // if links is set. The error that ended the walk, if any.
@@ -726,11 +718,10 @@ std::variant<std::string, std::string> Executor::runInRoot(const Root& r, const 
                                                           const std::vector<std::pair<std::string, std::string>>& env) {
     using Out = std::variant<std::string, std::string>;
     const std::string stage = slash(slash(cache_.Dir(), "jobs"), std::format("root-{}", randomSuffix()));
-    if (auto err = makeStage(stage, {"tmp", "home", "scratch"})) return Out(std::in_place_index<1>, std::format("can't create {}: {}", stage, errText(err)));
-    struct Cleanup {
-        std::string p;
-        ~Cleanup() { os::RemoveAll(p); }
-    } cleanup{stage};
+    auto stageMade = cache_.NewStage(stage, {"tmp", "home", "scratch"});
+    if (auto* e = std::get_if<std::string>(&stageMade)) return Out(std::in_place_index<1>, std::format("can't create {}: {}", stage, *e));
+    // Held while the command runs, and removed when it ends (CACHE-001).
+    const std::unique_ptr<cache::Stage> stageHeld = std::move(std::get<0>(stageMade));
     sandbox::Spec spec;
     spec.argv = argv;
     spec.root = r.fs.rootfs;
@@ -1470,14 +1461,13 @@ RunResult Executor::runHttp(const RunRequest& req) {
 
     // ---- the request, outside any sandbox and without CPUs (ENGINE-005).
     const std::string stage = slash(slash(cache_.Dir(), "jobs"), std::format("{}-{}", fp.substr(0, 16), randomSuffix()));
-    if (auto err = makeStage(stage, {"out", "tmp"})) {
-        res.error = std::format("{}: can't stage the job: {}", stage, errText(err));
+    auto stageMade = cache_.NewStage(stage, {"out", "tmp"});
+    if (auto* e = std::get_if<std::string>(&stageMade)) {
+        res.error = std::format("{}: can't stage the job: {}", stage, *e);
         return res;
     }
-    struct Cleanup {
-        std::string p;
-        ~Cleanup() { os::RemoveAll(p); }
-    } cleanup{stage};
+    // Held while the job runs, and removed when it ends (CACHE-001).
+    const std::unique_ptr<cache::Stage> stageHeld = std::move(std::get<0>(stageMade));
     if (req.started) req.started();
     auto start = std::chrono::steady_clock::now();
     auto failed = [&](const std::string& why) {
@@ -1571,14 +1561,13 @@ RunResult Executor::runGit(const RunRequest& req) {
         progs.path = p.str();
     }
     const std::string stage = slash(slash(cache_.Dir(), "jobs"), std::format("{}-{}", fp.substr(0, 16), randomSuffix()));
-    if (auto err = makeStage(stage, {"out", "tmp"})) {
-        res.error = std::format("{}: can't stage the job: {}", stage, errText(err));
+    auto stageMade = cache_.NewStage(stage, {"out", "tmp"});
+    if (auto* e = std::get_if<std::string>(&stageMade)) {
+        res.error = std::format("{}: can't stage the job: {}", stage, *e);
         return res;
     }
-    struct Cleanup {
-        std::string p;
-        ~Cleanup() { os::RemoveAll(p); }
-    } cleanup{stage};
+    // Held while the job runs, and removed when it ends (CACHE-001).
+    const std::unique_ptr<cache::Stage> stageHeld = std::move(std::get<0>(stageMade));
     debug(std::format("run {}\ngit: {} at {}", req.name, gj.url, gj.rev));
     if (auto e = git::Checkout(gj, progs, slash(stage, "tmp"), slash(slash(stage, "out"), "tree"), git_)) return failed(*e);
     // Its files, symbolic links, kept as links (CACHE-004), and empty
@@ -1744,14 +1733,13 @@ RunResult Executor::runImport(const RunRequest& req) {
 
     // ---- the import, outside any sandbox and without CPUs (ENGINE-005).
     const std::string stage = slash(slash(cache_.Dir(), "jobs"), std::format("{}-{}", fp.substr(0, 16), randomSuffix()));
-    if (auto err = makeStage(stage, {"out", "tmp"})) {
-        res.error = std::format("{}: can't stage the job: {}", stage, errText(err));
+    auto stageMade = cache_.NewStage(stage, {"out", "tmp"});
+    if (auto* e = std::get_if<std::string>(&stageMade)) {
+        res.error = std::format("{}: can't stage the job: {}", stage, *e);
         return res;
     }
-    struct Cleanup {
-        std::string p;
-        ~Cleanup() { os::RemoveAll(p); }
-    } cleanup{stage};
+    // Held while the job runs, and removed when it ends (CACHE-001).
+    const std::unique_ptr<cache::Stage> stageHeld = std::move(std::get<0>(stageMade));
     if (req.started) req.started();
     auto start = std::chrono::steady_clock::now();
     auto failed = [&](const std::string& why) {
@@ -1876,17 +1864,17 @@ RunResult Executor::runReport(const RunRequest& req) {
         return res;
     }
 
-    // ---- the merge, outside any sandbox, on the CPUs it declares (DSL-014).
+    // ---- the merge, outside any sandbox, on the CPUs it declares (DSL-014),
+    // taken before it is staged (ENGINE-005).
+    CpuGrant grant = AcquireCpus(cpus_, build_cpus_.get(), job.resources.cpus, std::chrono::seconds(60), jobserver_.get());
     const std::string stage = slash(slash(cache_.Dir(), "jobs"), std::format("{}-{}", fp.substr(0, 16), randomSuffix()));
-    if (auto err = makeStage(stage, {"out", "tmp"})) {
-        res.error = std::format("{}: can't stage the job: {}", stage, errText(err));
+    auto stageMade = cache_.NewStage(stage, {"out", "tmp"});
+    if (auto* e = std::get_if<std::string>(&stageMade)) {
+        res.error = std::format("{}: can't stage the job: {}", stage, *e);
         return res;
     }
-    struct Cleanup {
-        std::string p;
-        ~Cleanup() { os::RemoveAll(p); }
-    } cleanup{stage};
-    CpuGrant grant = AcquireCpus(cpus_, build_cpus_.get(), job.resources.cpus, std::chrono::seconds(60), jobserver_.get());
+    // Held while the job runs, and removed when it ends (CACHE-001).
+    const std::unique_ptr<cache::Stage> stageHeld = std::move(std::get<0>(stageMade));
     if (req.started) req.started();
     auto start = std::chrono::steady_clock::now();
     auto failed = [&](const std::string& why) {
@@ -1955,14 +1943,13 @@ RunResult Executor::runOciPull(const RunRequest& req) {
     // ---- the requests, outside any sandbox and without CPUs (ENGINE-005):
     // no job gets network access.
     const std::string stage = slash(slash(cache_.Dir(), "jobs"), std::format("{}-{}", fp.substr(0, 16), randomSuffix()));
-    if (auto err = makeStage(stage, {"out", "tmp"})) {
-        res.error = std::format("{}: can't stage the job: {}", stage, errText(err));
+    auto stageMade = cache_.NewStage(stage, {"out", "tmp"});
+    if (auto* e = std::get_if<std::string>(&stageMade)) {
+        res.error = std::format("{}: can't stage the job: {}", stage, *e);
         return res;
     }
-    struct Cleanup {
-        std::string p;
-        ~Cleanup() { os::RemoveAll(p); }
-    } cleanup{stage};
+    // Held while the job runs, and removed when it ends (CACHE-001).
+    const std::unique_ptr<cache::Stage> stageHeld = std::move(std::get<0>(stageMade));
     if (req.started) req.started();
     auto start = std::chrono::steady_clock::now();
     auto failed = [&](const std::string& why) {
@@ -2074,14 +2061,13 @@ RunResult Executor::runPatch(const RunRequest& req, const std::string& root) {
     // ---- the copy and the patches, outside any sandbox and without a
     // command or CPUs: everything is written below the job's own stage.
     const std::string stage = slash(slash(cache_.Dir(), "jobs"), std::format("{}-{}", fp.substr(0, 16), randomSuffix()));
-    if (auto err = makeStage(stage, {"out", "tmp"})) {
-        res.error = std::format("{}: can't stage the job: {}", stage, errText(err));
+    auto stageMade = cache_.NewStage(stage, {"out", "tmp"});
+    if (auto* e = std::get_if<std::string>(&stageMade)) {
+        res.error = std::format("{}: can't stage the job: {}", stage, *e);
         return res;
     }
-    struct Cleanup {
-        std::string p;
-        ~Cleanup() { os::RemoveAll(p); }
-    } cleanup{stage};
+    // Held while the job runs, and removed when it ends (CACHE-001).
+    const std::unique_ptr<cache::Stage> stageHeld = std::move(std::get<0>(stageMade));
     if (req.started) req.started();
     auto start = std::chrono::steady_clock::now();
     auto failed = [&](const std::string& why) {
@@ -2199,14 +2185,13 @@ RunResult Executor::runLockfileFetch(const RunRequest& req, const std::string& r
     // ---- the fetches, outside any sandbox and without a command or CPUs
     // (ENGINE-005): no job gets network access.
     const std::string stage = slash(slash(cache_.Dir(), "jobs"), std::format("{}-{}", fp.substr(0, 16), randomSuffix()));
-    if (auto err = makeStage(stage, {"out", "tmp"})) {
-        res.error = std::format("{}: can't stage the job: {}", stage, errText(err));
+    auto stageMade = cache_.NewStage(stage, {"out", "tmp"});
+    if (auto* e = std::get_if<std::string>(&stageMade)) {
+        res.error = std::format("{}: can't stage the job: {}", stage, *e);
         return res;
     }
-    struct Cleanup {
-        std::string p;
-        ~Cleanup() { os::RemoveAll(p); }
-    } cleanup{stage};
+    // Held while the job runs, and removed when it ends (CACHE-001).
+    const std::unique_ptr<cache::Stage> stageHeld = std::move(std::get<0>(stageMade));
     if (req.started) req.started();
     auto start = std::chrono::steady_clock::now();
     auto failed = [&](const std::string& why) {
@@ -2410,14 +2395,13 @@ RunResult Executor::runOciBuild(const RunRequest& req, const std::string& root) 
 
     // ---- the assembly, outside any sandbox and without a command.
     const std::string stage = slash(slash(cache_.Dir(), "jobs"), std::format("{}-{}", fp.substr(0, 16), randomSuffix()));
-    if (auto err = makeStage(stage, {"out", "tmp"})) {
-        res.error = std::format("{}: can't stage the job: {}", stage, errText(err));
+    auto stageMade = cache_.NewStage(stage, {"out", "tmp"});
+    if (auto* e = std::get_if<std::string>(&stageMade)) {
+        res.error = std::format("{}: can't stage the job: {}", stage, *e);
         return res;
     }
-    struct Cleanup {
-        std::string p;
-        ~Cleanup() { os::RemoveAll(p); }
-    } cleanup{stage};
+    // Held while the job runs, and removed when it ends (CACHE-001).
+    const std::unique_ptr<cache::Stage> stageHeld = std::move(std::get<0>(stageMade));
     if (req.started) req.started();
     auto start = std::chrono::steady_clock::now();
     auto failed = [&](const std::string& why) {
@@ -2475,14 +2459,13 @@ RunResult Executor::runOciPush(const RunRequest& req) {
     if (req.describe || req.inspect || req.lookup_only) return res;
 
     const std::string stage = slash(slash(cache_.Dir(), "jobs"), std::format("{}-{}", ident::Hex(res.fingerprint).substr(0, 16), randomSuffix()));
-    if (auto err = makeStage(stage, {"tmp"})) {
-        res.error = std::format("{}: can't stage the job: {}", stage, errText(err));
+    auto stageMade = cache_.NewStage(stage, {"tmp"});
+    if (auto* e = std::get_if<std::string>(&stageMade)) {
+        res.error = std::format("{}: can't stage the job: {}", stage, *e);
         return res;
     }
-    struct Cleanup {
-        std::string p;
-        ~Cleanup() { os::RemoveAll(p); }
-    } cleanup{stage};
+    // Held while the job runs, and removed when it ends (CACHE-001).
+    const std::unique_ptr<cache::Stage> stageHeld = std::move(std::get<0>(stageMade));
     if (req.started) req.started();
     auto start = std::chrono::steady_clock::now();
     auto failed = [&](const std::string& why) {
@@ -2642,8 +2625,9 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     if (req.job && req.job->kind == "oci.build") return runOciBuild(req, root);  // DOCKER-001
     RunResult res;
     const dsl::DeclaredJob& job = *req.job;
-    // Staging: from here until its CPUs are asked for, named if it takes a
-    // while, and its time on its line at the verbose level (ENGINE-006).
+    // Staging: from here until its CPUs are asked for, and from when it has
+    // them until its command starts (ENGINE-005), named if it takes a while,
+    // and its time on its line at the verbose level (ENGINE-006).
     const auto stagingStarted = std::chrono::steady_clock::now();
     std::shared_ptr<void> staging;
     if (!req.lookup_only && !req.inspect) staging = activity(std::format("staging {}", req.name));
@@ -3355,16 +3339,6 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     if (req.lookup_only) return res;
 
     // ---- staging and execution (ENGINE-005, SANDBOX-001)
-    const std::string stage = slash(slash(cache_.Dir(), "jobs"), std::format("{}-{}", fp.substr(0, 16), randomSuffix()));
-    if (auto err = makeStage(stage, {"out", "tmp", "home", "deps", "tools", "scratch"})) {
-        res.error = std::format("{}: can't stage the job: {}", stage, errText(err));
-        return res;
-    }
-    struct Cleanup {
-        std::string p;
-        ~Cleanup() { os::RemoveAll(p); }
-    } cleanup{stage};
-
     sandbox::Spec spec;
     spec.cancel = req.cancel;
     // The machine's network instead of the private loopback (SANDBOX-004).
@@ -3412,6 +3386,41 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     }
     std::vector<std::string> secretValues;
     for (const auto& [name, value] : secrets) secretValues.push_back(value);
+
+    // Its devices, one job at a time on the machine, before its CPUs: a job
+    // waits for a device in use without holding CPUs (SANDBOX-006,
+    // ENGINE-005).
+    std::vector<DeviceLock> held;
+    for (const auto& d : devices) {
+        auto lock = DeviceLock::Acquire(machine.device_locks_dir.empty() ? DefaultDeviceLocksDir() : machine.device_locks_dir, d,
+                                        [&] { return req.cancel && req.cancel->Stopped(); });
+        if (auto* e = std::get_if<std::string>(&lock)) {
+            res.error = std::format("{}: {}", req.name, *e);
+            return res;
+        }
+        held.push_back(std::move(std::get<DeviceLock>(lock)));
+    }
+
+    // The CPUs it runs on, machine-wide (ENGINE-005): as many as it declares
+    // (DSL-014), at most the CPU limit and the build's -j, or the slots it
+    // gets of the jobserver; before its staging directory is made, so that
+    // only the jobs that have their CPUs are staged at once. Waiting for
+    // them isn't staging: the job is ready until it has them (ENGINE-003).
+    const auto stagedBefore = std::chrono::steady_clock::now() - stagingStarted;
+    staging.reset();
+    CpuGrant grant = AcquireCpus(cpus_, build_cpus_.get(), req.job ? req.job->resources.cpus : 1, std::chrono::seconds(60),
+                                 jobserver_.get());
+    const auto cpusGranted = std::chrono::steady_clock::now();
+    if (!req.inspect) staging = activity(std::format("staging {}", req.name));
+
+    const std::string stage = slash(slash(cache_.Dir(), "jobs"), std::format("{}-{}", fp.substr(0, 16), randomSuffix()));
+    auto stageMade = cache_.NewStage(stage, {"out", "tmp", "home", "deps", "tools", "scratch"});
+    if (auto* e = std::get_if<std::string>(&stageMade)) {
+        res.error = std::format("{}: can't stage the job: {}", stage, *e);
+        return res;
+    }
+    // Held while the job runs, and removed when it ends (CACHE-001).
+    const std::unique_ptr<cache::Stage> stageHeld = std::move(std::get<0>(stageMade));
     std::set<std::string, PathLess> mounts;
     std::vector<sandbox::Mount> fixed;  // shown at fixed paths (CMAKE-002)
     if (!native) {
@@ -4272,28 +4281,10 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         }
     }
 
-    // Its devices, one job at a time on the machine, before its CPUs: a job
-    // waits for a device in use without holding CPUs (SANDBOX-006,
-    // ENGINE-005).
-    std::vector<DeviceLock> held;
-    for (const auto& d : devices) {
-        auto lock = DeviceLock::Acquire(machine.device_locks_dir.empty() ? DefaultDeviceLocksDir() : machine.device_locks_dir, d,
-                                        [&] { return req.cancel && req.cancel->Stopped(); });
-        if (auto* e = std::get_if<std::string>(&lock)) {
-            res.error = std::format("{}: {}", req.name, *e);
-            return res;
-        }
-        held.push_back(std::move(std::get<DeviceLock>(lock)));
-    }
-
-    // The CPUs it runs on, machine-wide (ENGINE-005): as many as it declares
-    // (DSL-014), at most the CPU limit and the build's -j, or the slots it
-    // gets of the jobserver. Waiting for them isn't staging: the job is
-    // ready until it has them (ENGINE-003).
-    const auto stagedFor = std::chrono::steady_clock::now() - stagingStarted;
+    // Its staging time: before it asked for its CPUs, and since it got
+    // them (ENGINE-006).
+    const auto stagedFor = stagedBefore + (std::chrono::steady_clock::now() - cpusGranted);
     staging.reset();
-    CpuGrant grant = AcquireCpus(cpus_, build_cpus_.get(), req.job ? req.job->resources.cpus : 1, std::chrono::seconds(60),
-                                 jobserver_.get());
     // The jobserver, for make and other jobserver clients inside the job:
     // in neither fingerprint nor the job's declared environment
     // (ENGINE-005, IDENT-INV-001).
