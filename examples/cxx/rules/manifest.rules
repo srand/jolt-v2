@@ -1,0 +1,18 @@
+# The machine's sh, which the manifest rule runs.
+host sh
+
+# Writes manifest.txt, which names each of files, one per line, and
+# publishes it as the artifact manifest. Only sh's builtins run: a job's
+# sandbox has no other program of the machine.
+rule manifest {
+  param files: list<path>
+  use host.sh
+  job {
+    inputs  = files
+    outputs = ["manifest.txt"]
+    run     = ["${host.sh}", "-c", "out=$1; shift; for f; do IFS=/; for p in $f; do n=$p; done; echo $n; done > \"$out/manifest.txt\"", "sh", "${out}"] + files
+  }
+  export manifest {
+    files: list<path> = outputs(".txt")
+  }
+}

@@ -1,0 +1,13 @@
+# An executable that links libgreet.so. Its bin artifact holds hello and,
+# beside it, libgreet.so.
+task hello {
+  use rule.cxx.executable
+  requires     = [greet]
+  cxx.sources  = ["main.cpp"]
+  cxx.warnings = "all"
+}
+
+# What a bare "jolt build" builds.
+task default {
+  requires = [hello, unittests]
+}

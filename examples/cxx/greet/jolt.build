@@ -1,0 +1,19 @@
+# A shared library, libgreet.so, that exports only the functions marked
+# GREET_API. It links text, a private dependency, into itself: the tasks
+# that require greet see greet's headers and libgreet.so, nothing of text.
+# Its result lib.library, the file libgreet.so, feeds the manifest rule.
+task greet {
+  lib = use rule.cxx.library
+  requires       = [private text]
+  cxx.sources    = glob("src/*.cpp")
+  cxx.headers    = glob("include/**/*.h")
+  cxx.warnings   = "all"
+  cxx.shared     = true
+  cxx.visibility = "hidden"
+  cxx.defines    = ["GREET_BUILD"]
+  export headers {
+    incpaths = ["include"]
+    defines  = ["GREET_SHARED=1"]
+  }
+  use rule.manifest { files = lib.library }
+}

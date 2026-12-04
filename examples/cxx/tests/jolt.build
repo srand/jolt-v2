@@ -1,0 +1,16 @@
+# The googletest program of greet.
+task greet.tests {
+  use rule.cxx.executable
+  requires     = [greet, syslib.googletest]
+  cxx.sources  = glob("*_test.cpp")
+  cxx.warnings = "all"
+}
+
+# Runs greet.tests and keeps its JUnit report. filter is googletest's
+# --gtest_filter, bound on the command line:
+# jolt build "unittests:filter='Hello*:Goodbye*'"
+task unittests {
+  param filter: string = "*"
+  requires = [greet.tests]
+  use rule.googletest.run { filter = filter }
+}
