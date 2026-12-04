@@ -473,6 +473,21 @@ protected:
         return s;
     }
 
+    // Builds the program of the images of SANDBOX-008's tests outside any
+    // image, with the machine's gcc, puts it at image/fake, and removes
+    // what the build left in the workspace.
+    void imageProgram() {
+        workspace(false);
+        write("fake/jolt.build", "task fake {\n  use rule.cxx.executable\n  cxx.sources = [\"fake.c\"]\n  cxx.ldflags = [\"-static\"]\n}\n");
+        write("fake/fake.c", jolt::testing::ImageProgramSource);
+        auto built = run({"fake"}, false, Join(base, "fake-cache"));
+        ASSERT_EQ(built.exit_code, 0) << errors(built) << printed;
+        MkdirAll(Join(ws, "image"));
+        ASSERT_TRUE(CopyFile(Join(ws, ".jolt/out/linux-amd64-gcc/fake/bin/fake"), Join(ws, "image/fake")));
+        RemoveAll(Join(ws, "fake"));
+        RemoveAll(Join(ws, ".jolt"));
+    }
+
     // Serves body at /<name>, and returns its URL and SHA-256.
     std::pair<std::string, std::string> serve(const std::string& name, std::string body) {
         server = gopp::httptest::NewTLSServer(gopp::make_ptr<gopp::http::HandlerFunc>(
@@ -1971,6 +1986,113 @@ TEST_F(ClusterTest, SANDBOX008_ARustJobRunsWithTheImagesRustOnAWorker) {
     EXPECT_TRUE(std::any_of(localFps.begin(), localFps.end(), [&](const std::string& fp) { return cached(Join(base, "w1", "cache"), fp); }))
         << workerLogs();
     EXPECT_EQ(readFile(Join(ws, ".jolt/out/img-rust/tool/bin/tool")), program);
+    EXPECT_FALSE(contains(errors(r) + printed + workerLogs(), "mismatch")) << workerLogs();
+}
+
+namespace {
+
+// The fingerprints of the jobs of these kinds, of every task instance.
+std::vector<std::string> fingerprintsOfKinds(const SessionResult& r, const std::set<std::string>& kinds) {
+    std::vector<std::string> out;
+    for (const auto& i : r.instances) {
+        for (std::size_t k = 0; k < i.jobs.size() && k < i.fingerprints.size(); ++k) {
+            if (kinds.contains(i.jobs[k].kind)) out.push_back(i.fingerprints[k]);
+        }
+    }
+    return out;
+}
+
+}  // namespace
+
+// The go.test job of rule.go.test, and with parallel = true its go.list job
+// and the go.test jobs that creates, run on a worker with the image's go,
+// which lists and tests the packages there, with the local build's
+// fingerprints and reports (SANDBOX-008 rules 3 and 6, GO-002, ADR-0004).
+TEST_F(ClusterTest, SANDBOX008_GoTestAndListJobsRunWithTheImagesGoOnAWorker) {
+    write("build/rules/toolchains.rules", "toolchain go122 : go { version = \"1.22\" }\n");
+    imageProgram();
+    if (HasFatalFailure()) return;
+    write("image/jolt.build", "task go.env {\n  use rule.oci.build\n}\n");
+    write("image/Dockerfile", "FROM scratch\nCOPY --chmod=755 fake /usr/bin/go\nENV PATH=/usr/bin\n");
+    write("svc/jolt.build", "task svc.test {\n  param parallel: bool = false\n  use rule.go.test { parallel = parallel }\n}\n");
+    write("svc/go.mod", "module example.com/svc\n\ngo 1.22\n");
+    write("svc/go.sum", "");
+    write("svc/parse/parse.go", "package parse\n\nfunc Escape(s string) string { return s }\n");
+    write("svc/parse/parse_test.go", "package parse\n\nimport \"testing\"\n\nfunc TestEscape(t *testing.T) {}\n");
+    write("svc/store/store.go", "package store\n\nfunc Put(k string) string { return k }\n");
+    write("svc/store/store_test.go", "package store\n\nimport \"testing\"\n\nfunc TestPut(t *testing.T) {}\n");
+    extraConfigs = "config img-go {\n  os        = \"linux\"\n  arch      = \"amd64\"\n  toolchain = [\"go122\"]\n  root      = task go.env\n}\n";
+    auto r = compare({"svc.test@img-go", "svc.test:parallel=true@img-go"});
+    if (HasFailure() || IsSkipped()) return;
+    // The go.test and go.list jobs ran on the worker, which keeps their
+    // artifacts.
+    const auto fps = fingerprintsOfKinds(r, {"go.test", "go.list"});
+    EXPECT_EQ(fps.size(), 4u);  // go.test ./..., go.list ./... and a go.test per package
+    for (const auto& fp : fps) EXPECT_TRUE(cached(Join(base, "w1", "cache"), fp)) << fp << workerLogs();
+    for (const char* instance : {"svc.test", "svc.test+parallel=true"}) {
+        const std::string xml = readFile(Join(ws, ".jolt/out/img-go", instance, "report/svc.test.xml"));
+        for (const char* s : {"TestEscape", "TestPut", "/usr/bin/go for linux/amd64, CGO_ENABLED=0"}) EXPECT_TRUE(contains(xml, s)) << instance << ": " << s << "\n" << xml;
+    }
+    EXPECT_FALSE(contains(errors(r) + printed + workerLogs(), "mismatch")) << workerLogs();
+}
+
+// A go.build job with cgo runs on a worker with the image's go, and with
+// CC and CXX the drivers that the client found in the image and sent with
+// the job (JobDescription.root_toolchain), with the local build's
+// fingerprint (SANDBOX-008 rules 3 and 6, GO-001 rule 4).
+TEST_F(ClusterTest, SANDBOX008_ACgoJobRunsWithTheImagesGoAndCToolchainOnAWorker) {
+    write("build/rules/toolchains.rules", "toolchain gcc13 : gcc { version = \"13\" }\ntoolchain go122 : go { version = \"1.22\" }\n");
+    imageProgram();
+    if (HasFatalFailure()) return;
+    write("image/jolt.build", "task cgo.env {\n  use rule.oci.build\n}\n");
+    write("image/Dockerfile", "FROM scratch\nCOPY --chmod=755 fake /usr/bin/go\nCOPY --chmod=755 fake /usr/bin/gcc\nCOPY --chmod=755 fake /usr/bin/g++\n"
+                              "COPY --chmod=755 fake /usr/bin/ar\nENV PATH=/usr/bin\n");
+    write("svc/jolt.build", "task svc {\n  use rule.go.executable\n  go.cgo = true\n}\n");
+    write("svc/go.mod", "module example.com/svc\n\ngo 1.22\n");
+    write("svc/go.sum", "");
+    write("svc/main.go", "package main\n\n// int answer(void) { return 42; }\nimport \"C\"\n\nfunc main() { println(C.answer()) }\n");
+    extraConfigs = "config img-cgo {\n  os        = \"linux\"\n  arch      = \"amd64\"\n  toolchain = [\"gcc13\", \"go122\"]\n  root      = task cgo.env\n}\n";
+    auto r = compare({"svc@img-cgo"});
+    if (HasFailure() || IsSkipped()) return;
+    const auto fps = fingerprintsOfKinds(r, {"go.build"});
+    ASSERT_EQ(fps.size(), 1u);
+    EXPECT_TRUE(cached(Join(base, "w1", "cache"), fps[0])) << workerLogs();
+    EXPECT_EQ(readFile(Join(ws, ".jolt/out/img-cgo/svc/bin/svc")), "built by /usr/bin/go 1.22.5 for linux/amd64 with cgo, CC=/usr/bin/gcc 13.2.0, CXX=/usr/bin/g++\n");
+    EXPECT_FALSE(contains(errors(r) + printed + workerLogs(), "mismatch")) << workerLogs();
+}
+
+// The rust.test job of rule.rust.test, and with parallel = true its
+// rust.list job and the rust.test jobs that creates, run on a worker with
+// the image's cargo and rustc and the C/C++ toolchain the client found in
+// the image, with the local build's fingerprints and reports (SANDBOX-008
+// rules 3 and 6, RUST-002, ADR-0004).
+TEST_F(ClusterTest, SANDBOX008_RustTestAndListJobsRunWithTheImagesRustOnAWorker) {
+    write("build/rules/toolchains.rules", "toolchain gcc13 : gcc { version = \"13\" }\n");
+    imageProgram();
+    if (HasFatalFailure()) return;
+    write("image/jolt.build", "task rust.env {\n  use rule.oci.build\n}\n");
+    write("image/marker", "\n");
+    write("image/Dockerfile", "FROM scratch\nCOPY --chmod=755 fake /usr/bin/gcc\nCOPY --chmod=755 fake /usr/bin/g++\nCOPY --chmod=755 fake /usr/bin/ar\n"
+                              "COPY --chmod=755 fake /usr/bin/rustc\nCOPY --chmod=755 fake /usr/bin/cargo\n"
+                              "COPY marker /usr/lib/rustlib/x86_64-unknown-linux-gnu/lib/marker\nENV PATH=/usr/bin\n");
+    write("tool/jolt.build", "task tool.test {\n  param parallel: bool = false\n  use rule.rust.test { parallel = parallel }\n}\n");
+    write("tool/Cargo.toml", "[package]\nname = \"tool\"\nversion = \"0.1.0\"\nedition = \"2021\"\n");
+    write("tool/Cargo.lock", "version = 4\n\n[[package]]\nname = \"tool\"\nversion = \"0.1.0\"\n");
+    write("tool/src/main.rs", "fn main() {}\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn it_works() {}\n}\n");
+    extraConfigs = "config img-rust {\n  os        = \"linux\"\n  arch      = \"amd64\"\n  toolchain = [\"gcc13\", \"rust\"]\n  root      = task rust.env\n}\n";
+    auto r = compare({"tool.test@img-rust", "tool.test:parallel=true@img-rust"});
+    if (HasFailure() || IsSkipped()) return;
+    // The rust.test and rust.list jobs ran on the worker, which keeps their
+    // artifacts.
+    const auto fps = fingerprintsOfKinds(r, {"rust.test", "rust.list"});
+    EXPECT_EQ(fps.size(), 3u);  // rust.test, rust.list and the rust.test of tool
+    for (const auto& fp : fps) EXPECT_TRUE(cached(Join(base, "w1", "cache"), fp)) << fp << workerLogs();
+    for (const char* instance : {"tool.test", "tool.test+parallel=true"}) {
+        const std::string xml = readFile(Join(ws, ".jolt/out/img-rust", instance, "report/tool.test.xml"));
+        for (const char* s : {"tool::tests::it_works", "/usr/bin/cargo 1.80.0 with /usr/bin/rustc, linked by /usr/bin/gcc"}) {
+            EXPECT_TRUE(contains(xml, s)) << instance << ": " << s << "\n" << xml;
+        }
+    }
     EXPECT_FALSE(contains(errors(r) + printed + workerLogs(), "mismatch")) << workerLogs();
 }
 

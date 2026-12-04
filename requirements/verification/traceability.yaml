@@ -1026,6 +1026,12 @@ requirements:
         ref: tests/acceptance/cluster_test.cpp#ClusterTest.SANDBOX008_AGoJobRunsWithTheImagesGoOnAWorker
       - kind: acceptance
         ref: tests/acceptance/cluster_test.cpp#ClusterTest.SANDBOX008_ARustJobRunsWithTheImagesRustOnAWorker
+      - kind: acceptance
+        ref: tests/acceptance/cluster_test.cpp#ClusterTest.SANDBOX008_GoTestAndListJobsRunWithTheImagesGoOnAWorker
+      - kind: acceptance
+        ref: tests/acceptance/cluster_test.cpp#ClusterTest.SANDBOX008_ACgoJobRunsWithTheImagesGoAndCToolchainOnAWorker
+      - kind: acceptance
+        ref: tests/acceptance/cluster_test.cpp#ClusterTest.SANDBOX008_RustTestAndListJobsRunWithTheImagesRustOnAWorker
       - kind: unit
         ref: tests/pkgconfig/pkgconfig_test.cpp#SANDBOX008
       - kind: unit

@@ -17,6 +17,7 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <map>
 
 using namespace jolt::engine;
@@ -616,4 +617,277 @@ TEST_F(RootTest, SANDBOX008_APythonJobRunsTheImagesPython3) {
     ASSERT_TRUE(jobs[0].influences);
     EXPECT_EQ(jobs[0].influences->root, imageDigest());
     EXPECT_EQ(hostOf(jobs[0], "python3"), rootFile(imageDigest(), "/usr/bin/python3"));
+}
+
+namespace {
+
+// The identity of the image's go (SANDBOX-008 rule 3, GO-001).
+jolt::ident::Digest rootGo(const std::string& digest) {
+    jolt::ident::Hasher h;
+    jolt::ident::Encoder e(h);
+    e.Field("root-go-toolchain");
+    e.String(digest);
+    e.String("/usr/bin/go");
+    e.String("/usr/lib/go");
+    e.String("1.22.5");
+    return h.Final();
+}
+
+// The identity of the image's rust for x86_64-unknown-linux-gnu, which
+// links with the image's C/C++ toolchain (SANDBOX-008 rule 3, RUST-001).
+std::string rootRustWithCxx(const std::string& digest) {
+    jolt::ident::Hasher h;
+    jolt::ident::Encoder e(h);
+    e.Field("root-rust-toolchain");
+    e.String(digest);
+    e.String("/usr/bin/rustc");
+    e.String("/usr/bin/cargo");
+    e.String("/usr");
+    e.String("1.80.0");
+    e.String("x86_64-unknown-linux-gnu");
+    jolt::ident::Hasher both;
+    jolt::ident::Encoder be(both);
+    be.Field("rust-cxx-toolchains");
+    be.Bytes(jolt::ident::RustTargetIdentity(h.Final(), "x86_64-unknown-linux-gnu"));
+    be.Bytes(rootCxx(digest, "/usr/bin/g++", "/usr/bin/gcc"));
+    return jolt::ident::Hex(both.Final());
+}
+
+// Whether a job whose name contains part executed (its lookup missed).
+bool ranJob(const SessionResult& r, const std::string& part) {
+    return std::any_of(r.jobs.begin(), r.jobs.end(), [&](const JobInfo& j) { return j.kind == "job" && j.name.find(part) != std::string::npos; });
+}
+
+const char* goConfig = "config img-go {\n  os        = \"linux\"\n  arch      = \"amd64\"\n  toolchain = [\"go122\"]\n  root      = task py.env\n}\n";
+const char* rustConfig = "config img-rust {\n  os        = \"linux\"\n  arch      = \"amd64\"\n  toolchain = [\"gcc13\", \"rust\"]\n  root      = task py.env\n}\n";
+const char* cxxTools = "COPY --chmod=755 fake /usr/bin/gcc\nCOPY --chmod=755 fake /usr/bin/g++\nCOPY --chmod=755 fake /usr/bin/ar\n";
+const char* rustTools = "COPY --chmod=755 fake /usr/bin/rustc\nCOPY --chmod=755 fake /usr/bin/cargo\n"
+                        "COPY marker /usr/lib/rustlib/x86_64-unknown-linux-gnu/lib/marker\n";
+
+// Writes the module of GO-002 below ws, in the configuration img-go, whose
+// image has go: the packages parse and store with their tests, tested by
+// the task svc.test with rule.go.test.
+void goModule(const std::string& ws) {
+    auto write = [&](const std::string& rel, const std::string& text) { WriteFile(Join(ws, rel), text); };
+    write("jolt.workspace", std::string(workspaceText) + goConfig);
+    write("rules/go.rules", "toolchain go122 : go { version = \"1.22\" }\n");
+    write("image/Dockerfile", std::string(imageDockerfile) + "COPY --chmod=755 fake /usr/bin/go\n");
+    write("svc/jolt.build", "task svc.test {\n  use config.img-go\n  param parallel: bool = false\n  use rule.go.test { parallel = parallel }\n}\n");
+    write("svc/go.mod", "module example.com/svc\n\ngo 1.22\n");
+    write("svc/go.sum", "");
+    write("svc/parse/parse.go", "package parse\n\nfunc Escape(s string) string { return s }\n");
+    write("svc/parse/parse_test.go", "package parse\n\nimport \"testing\"\n\nfunc TestEscape(t *testing.T) {}\n\nfunc TestOther(t *testing.T) {}\n");
+    write("svc/store/store.go", "package store\n\nfunc Put(k string) string { return k }\n");
+    write("svc/store/store_test.go", "package store\n\nimport \"testing\"\n\nfunc TestPut(t *testing.T) {}\n");
+}
+
+// Writes the workspace of RUST-002 below ws, in the configuration img-rust,
+// whose image has rustc, cargo and the C/C++ toolchain: the package tool,
+// tested by the task tool.test with rule.rust.test.
+void rustWorkspace(const std::string& ws) {
+    auto write = [&](const std::string& rel, const std::string& text) { WriteFile(Join(ws, rel), text); };
+    write("jolt.workspace", std::string(workspaceText) + rustConfig);
+    write("image/marker", "\n");
+    write("image/Dockerfile", std::string(imageDockerfile) + cxxTools + rustTools);
+    write("tool/jolt.build", "task tool.test {\n  use config.img-rust\n  param parallel: bool = false\n  use rule.rust.test { parallel = parallel }\n}\n");
+    write("tool/Cargo.toml", "[package]\nname = \"tool\"\nversion = \"0.1.0\"\nedition = \"2021\"\n");
+    write("tool/Cargo.lock", "version = 4\n\n[[package]]\nname = \"tool\"\nversion = \"0.1.0\"\n");
+    write("tool/src/main.rs", "fn main() {}\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn it_works() {}\n}\n");
+}
+
+// The report of a task instance's tests in a configuration.
+std::string testReport(const std::string& ws, const std::string& config, const std::string& instance, const std::string& task) {
+    const std::string p = Join(ws, ".jolt/out", config, instance, "report", task + ".xml");
+    return IsRegular(p) ? ReadFile(p) : "(no " + p + ")";
+}
+
+}  // namespace
+
+// Rule 3 for a go.test job (GO-002, parallel = false): it runs the image's
+// go test for every package, whose JSON becomes its report, and writes its
+// depfile from the image's go list -deps -test, so that a file no package
+// reads doesn't test again and a test file does. Its fingerprint covers the
+// image's digest and its go's identity.
+TEST_F(RootTest, SANDBOX008_AGoTestJobRunsTheImagesGo) {
+    goModule(ws);
+    write("svc/README.md", "svc\n");
+    auto r = run({"svc.test"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_TRUE(ranJob(r, "go.test ./...")) << printed;
+    const std::string xml = testReport(ws, "img-go", "svc.test", "svc.test");
+    for (const char* s : {"TestEscape", "TestOther", "TestPut", "example.com/svc/parse", "example.com/svc/store",
+                          "/usr/bin/go for linux/amd64, CGO_ENABLED=0, CC=(unset)"}) {
+        EXPECT_NE(xml.find(s), std::string::npos) << s << "\n" << xml;
+    }
+    bool tested = false;
+    for (const auto& j : inspectJobs("svc.test")) {
+        if (j.kind != "go.test") continue;
+        tested = true;
+        ASSERT_TRUE(j.influences) << j.name;
+        EXPECT_EQ(j.influences->root, imageDigest());
+        EXPECT_EQ(jolt::ident::Hex(j.influences->toolchain), jolt::ident::Hex(rootGo(imageDigest()))) << j.name;
+    }
+    EXPECT_TRUE(tested);
+    // Its depfile names the packages' files that the image's go listed.
+    write("svc/README.md", "svc, edited\n");
+    r = run({"svc.test"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_FALSE(ranJob(r, "go.test")) << printed;
+    write("svc/store/store_test.go", "package store\n\nimport \"testing\"\n\nfunc TestPut(t *testing.T) {}\n\nfunc TestGet(t *testing.T) {}\n");
+    r = run({"svc.test"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_TRUE(ranJob(r, "go.test ./...")) << printed;
+    EXPECT_NE(testReport(ws, "img-go", "svc.test", "svc.test").find("TestGet"), std::string::npos) << testReport(ws, "img-go", "svc.test", "svc.test");
+}
+
+// Rule 3 for a go.list job and the go.test jobs it creates (GO-002,
+// parallel = true): the image's go lists the packages with tests and their
+// files, and each package is tested by the image's go; every one of these
+// jobs is identified by the image's digest and its go, and a package whose
+// files are unchanged is found in the cache.
+TEST_F(RootTest, SANDBOX008_AGoListJobAndTheTestJobsItCreatesRunTheImagesGo) {
+    goModule(ws);
+    auto r = run({"svc.test:parallel=true"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_TRUE(ranJob(r, "go.list ./...")) << printed;
+    EXPECT_TRUE(ranJob(r, "go.test example.com/svc/parse")) << printed;
+    EXPECT_TRUE(ranJob(r, "go.test example.com/svc/store")) << printed;
+    const std::string xml = testReport(ws, "img-go", "svc.test+parallel=true", "svc.test");
+    for (const char* s : {"TestEscape", "TestOther", "TestPut", "/usr/bin/go for linux/amd64, CGO_ENABLED=0"}) {
+        EXPECT_NE(xml.find(s), std::string::npos) << s << "\n" << xml;
+    }
+    // The go.list job, which jolt inspect shows (the jobs it creates aren't
+    // declared jobs, ENGINE-009).
+    int listed = 0;
+    for (const auto& j : inspectJobs("svc.test:parallel=true")) {
+        if (j.kind != "go.list") continue;
+        ++listed;
+        ASSERT_TRUE(j.influences) << j.name;
+        EXPECT_EQ(j.influences->root, imageDigest()) << j.name;
+        EXPECT_EQ(jolt::ident::Hex(j.influences->toolchain), jolt::ident::Hex(rootGo(imageDigest()))) << j.name;
+    }
+    EXPECT_EQ(listed, 1);
+    // The files the image's go listed for store are its test job's inputs.
+    write("svc/store/store.go", "package store\n\nfunc Put(k string) string { return k + \"\" }\n");
+    r = run({"svc.test:parallel=true"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_FALSE(ranJob(r, "go.test example.com/svc/parse")) << printed;
+    EXPECT_TRUE(ranJob(r, "go.test example.com/svc/store")) << printed;
+    // The created go.test jobs' fingerprints cover the image's digest too
+    // (rule 4): another image lists and tests every package again.
+    write("image/Dockerfile", std::string(imageDockerfile) + "COPY --chmod=755 fake /usr/bin/go\nENV IMAGE_VAR=two\n");
+    r = run({"svc.test:parallel=true"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_TRUE(ranJob(r, "go.list ./...")) << printed;
+    EXPECT_TRUE(ranJob(r, "go.test example.com/svc/parse")) << printed;
+    EXPECT_TRUE(ranJob(r, "go.test example.com/svc/store")) << printed;
+}
+
+// Rule 3 for a go job with cgo (GO-001 rule 4): its C/C++ toolchain is the
+// image's too, found inside it as for a compile, and the job runs the
+// image's go with CC and CXX the image's drivers' paths; its identity
+// combines the image's go and C/C++ toolchain. An image without the C/C++
+// toolchain fails the job, naming the image.
+TEST_F(RootTest, SANDBOX008_ACgoJobUsesTheImagesGoAndCToolchain) {
+    goModule(ws);
+    write("jolt.workspace", std::string(workspaceText) + goConfig +
+                                "config img-cgo {\n  os        = \"linux\"\n  arch      = \"amd64\"\n  toolchain = [\"gcc13\", \"go122\"]\n"
+                                "  root      = task py.env\n}\n");
+    write("image/Dockerfile", std::string(imageDockerfile) + "COPY --chmod=755 fake /usr/bin/go\n" + cxxTools);
+    write("cgo/jolt.build", "task cgo.app {\n  use config.img-cgo\n  use rule.go.executable\n  go.cgo = true\n}\n");
+    write("cgo/go.mod", "module example.com/svc\n\ngo 1.22\n");
+    write("cgo/go.sum", "");
+    write("cgo/main.go", "package main\n\n// int answer(void) { return 42; }\nimport \"C\"\n\nfunc main() { println(C.answer()) }\n");
+    auto r = run({"cgo.app"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    const std::string program = Join(ws, ".jolt/out/img-cgo/cgo.app/bin/cgo");
+    ASSERT_TRUE(IsRegular(program)) << printed;
+    // The image's go, and the image's gcc as CC, which it ran inside the image.
+    EXPECT_EQ(ReadFile(program), "built by /usr/bin/go 1.22.5 for linux/amd64 with cgo, CC=/usr/bin/gcc 13.2.0, CXX=/usr/bin/g++\n");
+    const std::string digest = imageDigest();
+    bool built = false;
+    for (const auto& j : inspectJobs("cgo.app")) {
+        if (j.kind != "go.build") continue;
+        built = true;
+        ASSERT_TRUE(j.influences) << j.name;
+        EXPECT_EQ(j.influences->root, digest);
+        jolt::ident::Hasher h;
+        jolt::ident::Encoder e(h);
+        e.Field("go-cgo-toolchains");
+        e.Bytes(rootGo(digest));
+        e.Bytes(rootCxx(digest, "/usr/bin/g++", "/usr/bin/gcc"));
+        EXPECT_EQ(jolt::ident::Hex(j.influences->toolchain), jolt::ident::Hex(h.Final())) << j.name;
+    }
+    EXPECT_TRUE(built);
+    // Without the image's C/C++ toolchain: the job fails naming the image;
+    // the machine's gcc isn't used.
+    write("image/Dockerfile", std::string(imageDockerfile) + "COPY --chmod=755 fake /usr/bin/go\n");
+    RemoveAll(cache);  // so that imageDigest() finds this image only
+    r = run({"cgo.app"});
+    ASSERT_NE(r.exit_code, 0) << printed;
+    const std::string e = errors(r);
+    EXPECT_NE(e.find("the image " + imageDigest() + " of the configuration \"img-cgo\" has no "), std::string::npos) << e;
+}
+
+// Rule 3 for a rust.test job (RUST-002, parallel = false): it runs the
+// image's cargo metadata and cargo test, which builds with the image's rustc
+// and links with the image's C/C++ toolchain, and libtest's output becomes
+// its report. Its fingerprint covers the image's digest and the identities
+// of its rust and C/C++ toolchains.
+TEST_F(RootTest, SANDBOX008_ARustTestJobRunsTheImagesCargo) {
+    rustWorkspace(ws);
+    auto r = run({"tool.test"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_TRUE(ranJob(r, "rust.test")) << printed;
+    const std::string xml = testReport(ws, "img-rust", "tool.test", "tool.test");
+    for (const char* s : {"tool::tests::it_works", "tool::tests::stand_in", "/usr/bin/cargo 1.80.0 with /usr/bin/rustc, linked by /usr/bin/gcc"}) {
+        EXPECT_NE(xml.find(s), std::string::npos) << s << "\n" << xml;
+    }
+    bool tested = false;
+    for (const auto& j : inspectJobs("tool.test")) {
+        if (j.kind != "rust.test") continue;
+        tested = true;
+        ASSERT_TRUE(j.influences) << j.name;
+        EXPECT_EQ(j.influences->root, imageDigest());
+        EXPECT_EQ(jolt::ident::Hex(j.influences->toolchain), rootRustWithCxx(imageDigest())) << j.name;
+    }
+    EXPECT_TRUE(tested);
+}
+
+// Rule 3 for a rust.list job and the rust.test jobs it creates (RUST-002,
+// parallel = true): the image's cargo metadata lists the packages with
+// tests, and each is tested by the image's cargo; every one of these jobs
+// is identified by the image's digest and its toolchains.
+TEST_F(RootTest, SANDBOX008_ARustListJobAndTheTestJobsItCreatesRunTheImagesCargo) {
+    rustWorkspace(ws);
+    auto r = run({"tool.test:parallel=true"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_TRUE(ranJob(r, "rust.list")) << printed;
+    EXPECT_TRUE(ranJob(r, "rust.test tool")) << printed;
+    const std::string xml = testReport(ws, "img-rust", "tool.test+parallel=true", "tool.test");
+    for (const char* s : {"tool::tests::it_works", "/usr/bin/cargo 1.80.0 with /usr/bin/rustc, linked by /usr/bin/gcc"}) {
+        EXPECT_NE(xml.find(s), std::string::npos) << s << "\n" << xml;
+    }
+    // The rust.list job, which jolt inspect shows (the jobs it creates
+    // aren't declared jobs, ENGINE-009).
+    int listed = 0;
+    for (const auto& j : inspectJobs("tool.test:parallel=true")) {
+        if (j.kind != "rust.list") continue;
+        ++listed;
+        ASSERT_TRUE(j.influences) << j.name;
+        EXPECT_EQ(j.influences->root, imageDigest()) << j.name;
+        EXPECT_EQ(jolt::ident::Hex(j.influences->toolchain), rootRustWithCxx(imageDigest())) << j.name;
+    }
+    EXPECT_EQ(listed, 1);
+    // Unchanged, the created rust.test job is found in the cache; its
+    // fingerprint covers the image's digest (rule 4): another image lists
+    // and tests the package again.
+    r = run({"tool.test:parallel=true"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_FALSE(ranJob(r, "rust.test tool")) << printed;
+    write("image/Dockerfile", std::string(imageDockerfile) + cxxTools + rustTools + "ENV IMAGE_VAR=two\n");
+    r = run({"tool.test:parallel=true"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_TRUE(ranJob(r, "rust.list")) << printed;
+    EXPECT_TRUE(ranJob(r, "rust.test tool")) << printed;
 }

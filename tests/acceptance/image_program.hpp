@@ -4,14 +4,18 @@
 // ${out}; gcc, g++ and ar act as a toolchain of version 13.2.0 that writes
 // text for objects, archives and programs; go acts as go 1.22.5 with its
 // GOROOT at /usr/lib/go, and rustc and cargo as rust 1.80.0 with its
-// sysroot at /usr, which write text for programs; app prints "app ran".
+// sysroot at /usr, which write text for programs, list the packages of the
+// module or the workspace in their directory, and report their tests as
+// passing, with one more test skipped (go) or ignored (cargo) whose message
+// names the program and the environment it ran with; app prints "app ran".
 // The tests build it with rule.cxx.executable, linked statically, so that
 // it runs in any image.
 #pragma once
 
 namespace jolt::testing {
 
-inline const char* ImageProgramSource = R"C(#include <errno.h>
+inline const char* ImageProgramSource = R"C(#include <dirent.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -107,17 +111,167 @@ static int python_job(int argc, char** argv) {
     return 0;
 }
 
-/* go env GOROOT GOVERSION; go list ...: the package in the current
-   directory, with main.go; go build ... -o <program>. */
+/* Whether a file name is a Go file, a test file if tests. */
+static int is_go(const char* name, int tests) {
+    size_t n = strlen(name);
+    int test = n > 8 && !strcmp(name + n - 8, "_test.go");
+    return n > 3 && !strcmp(name + n - 3, ".go") && test == tests;
+}
+
+static int has_go(const char* dir) {
+    DIR* d = opendir(dir[0] ? dir : ".");
+    if (!d) return 0;
+    int found = 0;
+    struct dirent* e;
+    while ((e = readdir(d))) found = found || is_go(e->d_name, 0) || is_go(e->d_name, 1);
+    closedir(d);
+    return found;
+}
+
+/* The packages of a pattern in the module of the current directory,
+   example.com/svc, as directories relative to it ("" for its own): ".",
+   "./<dir>", "example.com/svc", "example.com/svc/<dir>", or "./...", the
+   module's directory if it has Go files and each directory below it that
+   has. */
+static int packages(const char* pattern, char dirs[][256], int max) {
+    int n = 0;
+    const char* rel = 0;
+    if (!strcmp(pattern, ".") || !strcmp(pattern, "example.com/svc")) rel = "";
+    else if (!strncmp(pattern, "./", 2) && strcmp(pattern, "./...")) rel = pattern + 2;
+    else if (!strncmp(pattern, "example.com/svc/", 16) && strcmp(pattern, "example.com/svc/...")) rel = pattern + 16;
+    if (rel) {
+        if (max > 0) snprintf(dirs[n++], 256, "%s", rel);
+        return n;
+    }
+    if (max > 0 && has_go("")) dirs[n++][0] = 0;
+    DIR* d = opendir(".");
+    if (!d) return n;
+    struct dirent* e;
+    while (n < max && (e = readdir(d))) {
+        struct stat st;
+        if (e->d_name[0] == '.' || stat(e->d_name, &st) != 0 || !S_ISDIR(st.st_mode) || !has_go(e->d_name)) continue;
+        snprintf(dirs[n++], 256, "%s", e->d_name);
+    }
+    closedir(d);
+    return n;
+}
+
+/* The packages of a go list or go test command line's patterns: its
+   arguments that aren't flags or -run's value. */
+static int patterns(int argc, char** argv, char dirs[][256], int max) {
+    int n = 0;
+    for (int k = 2; k < argc; ++k) {
+        if (!strcmp(argv[k], "-run")) {
+            ++k;
+            continue;
+        }
+        if (argv[k][0] != '-') n += packages(argv[k], dirs + n, max - n);
+    }
+    return n;
+}
+
+static void import_path(const char* rel, char* out, size_t size) {
+    if (rel[0]) snprintf(out, size, "example.com/svc/%s", rel);
+    else snprintf(out, size, "example.com/svc");
+}
+
+/* The Go files of a package's directory, its test files if tests, as a
+   JSON array. */
+static void go_files(const char* rel, int tests) {
+    putchar('[');
+    DIR* d = opendir(rel[0] ? rel : ".");
+    int first = 1;
+    struct dirent* e;
+    while (d && (e = readdir(d))) {
+        if (!is_go(e->d_name, tests)) continue;
+        printf("%s\"%s\"", first ? "" : ",", e->d_name);
+        first = 0;
+    }
+    if (d) closedir(d);
+    putchar(']');
+}
+
+/* go test -json: each func Test<name> of a package's test files passes,
+   and TestStandIn is skipped with the go and the environment it ran with
+   as its message. */
+static int go_test(int argc, char** argv) {
+    char dirs[64][256];
+    int n = patterns(argc, argv, dirs, 64);
+    const char* cc = getenv("CC");
+    for (int p = 0; p < n; ++p) {
+        char pkg[512];
+        import_path(dirs[p], pkg, sizeof pkg);
+        DIR* d = opendir(dirs[p][0] ? dirs[p] : ".");
+        struct dirent* e;
+        while (d && (e = readdir(d))) {
+            if (!is_go(e->d_name, 1)) continue;
+            char file[600];
+            snprintf(file, sizeof file, "%.255s%s%.255s", dirs[p], dirs[p][0] ? "/" : "", e->d_name);
+            FILE* f = fopen(file, "r");
+            char line[1024], name[256];
+            while (f && fgets(line, sizeof line, f)) {
+                if (strncmp(line, "func Test", 9) || sscanf(line + 5, "%255[A-Za-z0-9_]", name) != 1) continue;
+                printf("{\"Action\":\"run\",\"Package\":\"%s\",\"Test\":\"%s\"}\n", pkg, name);
+                printf("{\"Action\":\"pass\",\"Package\":\"%s\",\"Test\":\"%s\",\"Elapsed\":0}\n", pkg, name);
+            }
+            if (f) fclose(f);
+        }
+        if (d) closedir(d);
+        printf("{\"Action\":\"output\",\"Package\":\"%s\",\"Test\":\"TestStandIn\",\"Output\":\"%s for %s/%s, CGO_ENABLED=%s, CC=%s\"}\n", pkg, argv[0],
+               getenv("GOOS"), getenv("GOARCH"), getenv("CGO_ENABLED"), cc ? cc : "(unset)");
+        printf("{\"Action\":\"skip\",\"Package\":\"%s\",\"Test\":\"TestStandIn\",\"Elapsed\":0}\n", pkg);
+        printf("{\"Action\":\"pass\",\"Package\":\"%s\",\"Elapsed\":0}\n", pkg);
+    }
+    return 0;
+}
+
+/* What $CC -dumpfullversion prints, run as cgo runs it. */
+static void cc_version(const char* cc, char* out, size_t size) {
+    snprintf(out, size, "(none)");
+    int p[2];
+    if (!cc || pipe(p) != 0) return;
+    pid_t pid = fork();
+    if (pid == 0) {
+        dup2(p[1], 1);
+        close(p[0]);
+        execl(cc, cc, "-dumpfullversion", (char*)0);
+        _exit(127);
+    }
+    close(p[1]);
+    ssize_t n = read(p[0], out, size - 1);
+    close(p[0]);
+    int ws = 0;
+    waitpid(pid, &ws, 0);
+    if (n <= 0 || !WIFEXITED(ws) || WEXITSTATUS(ws) != 0) {
+        snprintf(out, size, "(failed)");
+        return;
+    }
+    out[n] = 0;
+    out[strcspn(out, "\n")] = 0;
+}
+
+/* go env GOROOT GOVERSION; go list ... <patterns>: their packages in the
+   module of the current directory, example.com/svc; go test -json ...
+   <patterns>; go build ... -o <program>, which with CGO_ENABLED=1 runs
+   $CC. */
 static int go(int argc, char** argv) {
     if (argc < 2) return 2;
     if (!strcmp(argv[1], "env")) return puts("/usr/lib/go\ngo1.22.5") < 0;
     if (!strcmp(argv[1], "list")) {
-        char cwd[4096];
+        char cwd[4096], dirs[64][256], pkg[512];
         if (!getcwd(cwd, sizeof cwd)) return 1;
-        printf("{\"ImportPath\":\"example.com/svc\",\"Dir\":\"%s\",\"GoFiles\":[\"main.go\"]}\n", cwd);
+        int n = patterns(argc, argv, dirs, 64);
+        for (int p = 0; p < n; ++p) {
+            import_path(dirs[p], pkg, sizeof pkg);
+            printf("{\"ImportPath\":\"%s\",\"Dir\":\"%s%s%s\",\"GoFiles\":", pkg, cwd, dirs[p][0] ? "/" : "", dirs[p]);
+            go_files(dirs[p], 0);
+            printf(",\"TestGoFiles\":");
+            go_files(dirs[p], 1);
+            printf("}\n");
+        }
         return 0;
     }
+    if (!strcmp(argv[1], "test")) return go_test(argc, argv);
     for (int k = 2; k + 1 < argc; ++k) {
         if (strcmp(argv[k], "-o")) continue;
         FILE* f = fopen(argv[k + 1], "w");
@@ -125,7 +279,16 @@ static int go(int argc, char** argv) {
             perror(argv[k + 1]);
             return 1;
         }
-        fprintf(f, "built by %s 1.22.5 for %s/%s\n", argv[0], getenv("GOOS"), getenv("GOARCH"));
+        fprintf(f, "built by %s 1.22.5 for %s/%s", argv[0], getenv("GOOS"), getenv("GOARCH"));
+        const char* cgo = getenv("CGO_ENABLED");
+        if (cgo && !strcmp(cgo, "1")) {
+            char version[256];
+            const char* cc = getenv("CC");
+            const char* cxx = getenv("CXX");
+            cc_version(cc, version, sizeof version);
+            fprintf(f, " with cgo, CC=%s %s, CXX=%s", cc ? cc : "(unset)", version, cxx ? cxx : "(unset)");
+        }
+        fprintf(f, "\n");
         fclose(f);
         chmod(argv[k + 1], 0755);
         return 0;
@@ -143,9 +306,56 @@ static int rustc(int argc, char** argv) {
     return 1;
 }
 
-/* cargo build ... --bin <name>: the program in $CARGO_TARGET_DIR, and the
-   message that names it. */
+/* The name of the package of Cargo.toml in the current directory. */
+static void package_name(char* out, size_t size) {
+    snprintf(out, size, "(none)");
+    FILE* f = fopen("Cargo.toml", "r");
+    char line[1024], name[256];
+    while (f && fgets(line, sizeof line, f)) {
+        if (sscanf(line, "name = \"%255[^\"]\"", name) == 1) {
+            snprintf(out, size, "%s", name);
+            break;
+        }
+    }
+    if (f) fclose(f);
+}
+
+/* cargo test --no-run: the package's test binary; cargo test: its tests,
+   it_works passing and stand_in ignored with the cargo, rustc and linker
+   it ran with as the reason. */
+static int cargo_test(int argc, char** argv, const char* name, const char* id) {
+    const char* dir = getenv("CARGO_TARGET_DIR");
+    if (!dir) return 1;
+    for (int k = 2; k < argc; ++k) {
+        if (strcmp(argv[k], "--no-run")) continue;
+        printf("{\"reason\":\"compiler-artifact\",\"package_id\":\"%s\",\"target\":{\"name\":\"%s\",\"kind\":[\"bin\"]},"
+               "\"executable\":\"%s/debug/deps/%s-0123abcd\"}\n",
+               id, name, dir, name);
+        return 0;
+    }
+    const char* linker = getenv("CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER");
+    printf("     Running unittests src/main.rs (target/debug/deps/%s-0123abcd)\n\nrunning 2 tests\n", name);
+    printf("test tests::it_works ... ok\n");
+    printf("test tests::stand_in ... ignored, %s 1.80.0 with %s, linked by %s\n", argv[0], getenv("RUSTC"), linker ? linker : "(none)");
+    printf("\ntest result: ok. 1 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out\n\n");
+    return 0;
+}
+
+/* cargo metadata: the package of Cargo.toml in the current directory, with
+   a binary that has tests; cargo test ...; cargo build ... --bin <name>:
+   the program in $CARGO_TARGET_DIR, and the message that names it. */
 static int cargo(int argc, char** argv) {
+    char cwd[4096], name[256], id[4400];
+    if (!getcwd(cwd, sizeof cwd)) return 1;
+    package_name(name, sizeof name);
+    snprintf(id, sizeof id, "path+file://%s#%s@0.1.0", cwd, name);
+    if (argc >= 2 && !strcmp(argv[1], "metadata")) {
+        printf("{\"packages\":[{\"id\":\"%s\",\"name\":\"%s\",\"manifest_path\":\"%s/Cargo.toml\",\"dependencies\":[],"
+               "\"targets\":[{\"name\":\"%s\",\"kind\":[\"bin\"],\"test\":true,\"doctest\":false}]}],\"version\":1}\n",
+               id, name, cwd, name);
+        return 0;
+    }
+    if (argc >= 2 && !strcmp(argv[1], "test")) return cargo_test(argc, argv, name, id);
     if (argc < 2 || strcmp(argv[1], "build")) {
         fprintf(stderr, "cargo: unsupported\n");
         return 1;
