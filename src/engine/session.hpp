@@ -53,6 +53,10 @@ struct SessionOptions {
     std::optional<std::chrono::milliseconds> activity_after;
     // Called before a recipe is parsed, with its workspace path; for tests.
     std::function<void(const std::string&)> before_parse;
+    // Called before a task is resolved to its task instance, with the
+    // task's name and the requiring task instance, empty for a build
+    // request; for tests, which delay it.
+    std::function<void(const std::string& task, const std::string& parent)> before_resolve;
     // Where ENGINE-006's lines and job output go; nowhere if empty. Called
     // from the build's fibers, one call at a time.
     std::function<void(const std::string&)> print;

@@ -612,13 +612,18 @@ public:
             addCheck();
         } else if (list_) {
             // jolt list: every recipe parsed, nothing instantiated (ENGINE-011).
-        } else if (requests.empty()) {
-            Request def;
-            def.text = "default";
-            def.task = "default";
-            addRequest(def, /*is_default=*/true);
-        }
-        if (!list_ && !check_) {
+        } else {
+            {
+                // Every request is counted before any is resolved (ENGINE-007).
+                std::lock_guard lock(mu_);
+                unsettled_ += requests.empty() ? 1 : requests.size();
+            }
+            if (requests.empty()) {
+                Request def;
+                def.text = "default";
+                def.task = "default";
+                addRequest(def, /*is_default=*/true);
+            }
             for (const auto& r : requests) addRequest(r, false);
         }
 
@@ -699,6 +704,11 @@ private:
         std::string root;  // the request it was first reached from
         bool requested = false;  // its artifacts are requested (ENGINE-004)
         bool on_command_line = false;  // a build request names it, also as <request>:<output> (ENGINE-007)
+        // Whether a request of it passes on to the task instances it
+        // requires directly, which are passes_to (ENGINE-004): default as a
+        // build request, and a task that uses no rule.
+        bool passes_request = false;
+        std::set<std::string> passes_to;
         enum class State { pending, evaluated, failed } state = State::pending;
         std::map<std::string, dsl::ArtifactFields> exports;  // its own named artifacts
         std::map<std::string, dsl::ArtifactFields> visible;  // what tasks that require it see (DSL-009)
@@ -820,6 +830,10 @@ private:
     std::size_t parsing_ = 0;    // discover and parse jobs not yet finished
     std::atomic<std::size_t> walking_{0};  // the walk's jobs not yet finished, and startDiscovery
     std::size_t expanding_ = 0;  // component jobs not yet finished (DSL-010)
+    // Build requests not yet resolved and task instances not yet
+    // instantiated: until none is left, which task instances are requested
+    // or named on the command line may still change (ENGINE-004, ENGINE-007).
+    std::size_t unsettled_ = 0;
     // Classes, presets, rules, host programs and system libraries, by the
     // workspace that defines them and their names: each workspace's recipes
     // see their own and the builtin ones (DSL-022).
@@ -1186,11 +1200,24 @@ private:
 
     // The salt and, for a requested task instance with --force, the taint
     // that its jobs' fingerprints include. Called with mu_ held.
-    void markLocked(RunRequest& req, const std::string& instance) const {
+    //
+    // With --force, it waits until which task instances are requested is
+    // settled: a task instance first reached as a dependency may be named
+    // by a build request resolved later, or reached again from a task
+    // instance a request passes on through (ENGINE-004), and a fingerprint
+    // computed before then would miss its taint (ENGINE-007). Resolving
+    // requests and instantiating task instances never waits for a job:
+    // only for parsing, and for the evaluation of other task instances.
+    void markLocked(RunRequest& req, const std::string& instance) {
         req.salt = opts_.salt;
         req.inspect = inspect_;
+        if (opts_.force) {
+            while (unsettled_ > 0 && !stopped_) changed_.Wait();
+            // A build that stopped before then forces whatever it still runs.
+            const Instance& inst = instances_.at(instance);
+            if (unsettled_ > 0 || inst.requested || inst.on_command_line) req.taint = taint_;
+        }
         const Instance& inst = instances_.at(instance);
-        if (opts_.force && (inst.requested || inst.on_command_line)) req.taint = taint_;
         // With --remote, a local job's toolchain is the client's own (DIST-006).
         req.own_toolchain = remote_ && inst.local;
     }
@@ -2585,8 +2612,14 @@ private:
 
     // ---- instantiation (ENGINE-002)
 
+    // Adds the job that resolves a build request; Run counted it in
+    // unsettled_ already.
     void addRequest(const Request& r, bool is_default) {
         build_.Add(JobSpec{"request", r.text, {}, [this, r, is_default](JobContext& ctx) -> JobError {
+            struct Settled {
+                Session* s;
+                ~Settled() { s->settle(); }
+            } settled{this};
             auto cfg = config(r.config);
             if (auto* e = std::get_if<std::string>(&cfg)) return *e;
             auto def = waitForTask(r.task);
@@ -2693,10 +2726,13 @@ private:
 
     // Binds the task's parameters, names the task instance, and adds the job
     // that instantiates it unless it exists. parent is the requiring
-    // instance, if any.
+    // instance, if any; direct, that parent requires it directly, as a
+    // requires entry or a tool, so that a request of parent may pass on to
+    // it (ENGINE-004).
     Resolved resolve(JobContext& ctx, const dsl::TaskDef& def, const std::vector<dsl::Binding>& bindings,
                                                    const dsl::Config& given, const Instance* parent, const std::string& root,
-                                                   bool requested = false) {
+                                                   bool requested = false, bool direct = false) {
+        if (opts_.before_resolve) opts_.before_resolve(def.name, parent ? parent->info.name : std::string());
         // A task that pins its configuration is built in it, whichever
         // configuration requires it (DSL-007).
         auto pin = pinned(def);
@@ -2716,13 +2752,17 @@ private:
             if (auto cycle = findCycle(name, parent->info.name)) {
                 return Resolved{{}, *cycle};
             }
+            // Under the same lock as requestLocked, so that a request of
+            // parent made before or after reaches it either way.
+            Instance& p = instances_.at(parent->info.name);
+            if (direct && p.passes_request) {
+                p.passes_to.insert(name);
+                if (p.requested) requested = true;
+            }
         }
         if (auto it = instances_.find(name); it != instances_.end()) {
             if (!parent) it->second.on_command_line = true;
-            if (requested && !it->second.requested) {
-                it->second.requested = true;
-                placeArtifacts(name);
-            }
+            if (requested) requestLocked(name);
             return Resolved{name, {}};
         }
         std::size_t depth = parent ? parent->depth + 1 : 1;
@@ -2738,8 +2778,10 @@ private:
         inst.root = root;
         inst.requested = requested;
         inst.on_command_line = !parent;
+        inst.passes_request = (def.name == "default" && depth == 1) || !usesRule(def);
         inst.params = params;
         const dsl::Config* cp = &cfg;
+        ++unsettled_;  // until instantiate ends (ENGINE-007)
         inst.job = ctx.build().Add(JobSpec{"instantiate", name, {}, [this, def, params, cp, name](JobContext& c) -> JobError {
             return instantiate(c, def, params, *cp, name);
         }});
@@ -3658,8 +3700,28 @@ private:
         std::lock_guard lock(mu_);
         auto& inst = instances_.at(name);
         if (err) inst.state = Instance::State::failed;
+        --unsettled_;  // resolve counted it
         changed_.Broadcast();
         return err;
+    }
+
+    // A build request is resolved.
+    void settle() {
+        std::lock_guard lock(mu_);
+        --unsettled_;
+        changed_.Broadcast();
+    }
+
+    // Requests a task instance's artifacts, and passes the request on to
+    // the task instances it requires directly if it passes requests on
+    // (ENGINE-004). Called with mu_ held.
+    void requestLocked(const std::string& name) {
+        Instance& inst = instances_.at(name);
+        if (inst.requested) return;
+        inst.requested = true;
+        placeArtifacts(name);
+        if (!inst.passes_request) return;
+        for (const auto& d : inst.passes_to) requestLocked(d);
     }
 
     // Artifacts that pass through a dependency to the tasks above it (DSL-009).
@@ -3897,15 +3959,14 @@ private:
             }
             if (auto why = absentIn(*depDef, *dc)) return std::format("{}:{}:{}: {}", d.file, d.pos.line, d.pos.col, *why);
             std::string root;
-            bool depRequested;
             {
                 std::lock_guard lock(mu_);
                 root = self->root;
-                // default's direct requires, and those of a task that uses
-                // no rule, such as an alias task (ENGINE-004).
-                depRequested = self->requested && ((self->info.task == "default" && self->depth == 1) || !usesRule(def));
             }
-            auto r = resolve(ctx, *depDef, d.bindings, *dc, self, root, depRequested);
+            // A request of it passes on to default's direct requires, and
+            // to those of a task that uses no rule, such as an alias task
+            // (ENGINE-004).
+            auto r = resolve(ctx, *depDef, d.bindings, *dc, self, root, /*requested=*/false, /*direct=*/true);
             if (!r.error.empty()) return r.error;
             std::lock_guard lock(mu_);
             instances_.at(name).info.deps.push_back(r.name);

@@ -20,10 +20,13 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cstdlib>
 #include <cstring>
 #include <format>
+#include <functional>
+#include <memory>
 #include <regex>
 #include <set>
 #include <sstream>
@@ -109,8 +112,32 @@ config linux-amd64-gcc {
         o.requests = std::move(requests);
         o.cache_dir = cache;
         o.run_jobs = true;
-        o.print = [this](const std::string& s) { printed += s; };
+        o.print = [this](const std::string& s) {
+            std::lock_guard lock(printMu);
+            printed += s;
+        };
+        o.before_resolve = beforeResolve;
         return RunSession(o);
+    }
+    gopp::sync::Mutex printMu;  // printed, while a build runs
+    std::function<void(const std::string&, const std::string&)> beforeResolve;
+    // Delays the resolution of task as reached from parent (empty: as a
+    // build request) until the build has printed line, or for at most 2 s,
+    // which a build that waits for that resolution takes (ENGINE-007).
+    // delayed tells whether it happened.
+    void delay(std::string task, std::string parent, std::string line, std::shared_ptr<std::atomic<bool>> delayed) {
+        beforeResolve = [this, task, parent, line, delayed](const std::string& t, const std::string& p) {
+            if (t != task || p != parent) return;
+            delayed->store(true);
+            auto until = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+            while (std::chrono::steady_clock::now() < until) {
+                {
+                    std::lock_guard lock(printMu);
+                    if (printed.find(line) != std::string::npos) return;
+                }
+                gopp::time::Sleep(gopp::time::Millisecond * 10);
+            }
+        };
     }
     static std::string errors(const SessionResult& r) {
         std::string s;
@@ -292,6 +319,83 @@ TEST_F(NeededTest, ENGINE007_S04_ForcingADependencyRebuildsWhatReadsIt) {
     auto ran = jobsOf(r, "job");
     std::sort(ran.begin(), ran.end());
     EXPECT_EQ(ran, (std::vector<std::string>{appLink, libCompile}));
+}
+
+// The race of S04: app's instantiation reaches lib, as a dependency,
+// before the request lib is resolved. The build waits for that request
+// before it computes any fingerprint, as it would otherwise miss lib's taint
+// and hit lib/compile.
+TEST_F(NeededTest, ENGINE007_S04_ARequestResolvedAfterItsTaskInstanceWasReachedIsForced) {
+    ASSERT_EQ(run({"app"}).exit_code, 0);
+    auto delayed = std::make_shared<std::atomic<bool>>(false);
+    delay("lib", "", "succeeded " + appLink + " (", delayed);
+    auto r = run({"lib", "app"}, true);
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    EXPECT_TRUE(delayed->load());
+    auto ran = jobsOf(r, "job");
+    std::sort(ran.begin(), ran.end());
+    EXPECT_EQ(ran, (std::vector<std::string>{appLink, libCompile}));
+}
+
+// The same with a request of one job by its output (ENGINE-010), which
+// forces its task instance too.
+TEST_F(NeededTest, ENGINE007_AnOutputRequestResolvedAfterItsTaskInstanceWasReachedIsForced) {
+    ASSERT_EQ(run({"app"}).exit_code, 0);
+    auto delayed = std::make_shared<std::atomic<bool>>(false);
+    delay("lib", "", "succeeded " + appLink + " (", delayed);
+    auto r = run({"lib:lib.a", "app"}, true);
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    EXPECT_TRUE(delayed->load());
+    auto ran = jobsOf(r, "job");
+    std::sort(ran.begin(), ran.end());
+    EXPECT_EQ(ran, (std::vector<std::string>{appLink, libCompile}));
+}
+
+// A bare jolt build forces default's direct requires (rule 2), also one
+// that another of them reached first.
+TEST_F(NeededTest, ENGINE007_ABareBuildForcesADirectRequireThatAnotherReachedFirst) {
+    write("default/jolt.build", "task default {\n  requires = [app, lib]\n}\n");
+    ASSERT_EQ(run({}).exit_code, 0);
+    auto delayed = std::make_shared<std::atomic<bool>>(false);
+    delay("lib", "default@linux-amd64-gcc", "succeeded " + appLink + " (", delayed);
+    auto r = run({}, true);
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    EXPECT_TRUE(delayed->load());
+    auto ran = jobsOf(r, "job");
+    std::sort(ran.begin(), ran.end());
+    EXPECT_EQ(ran, (std::vector<std::string>{appLink, libCompile}));
+}
+
+// An alias task on the command line passes the request, and with it the
+// force, on to what it requires (ENGINE-004 rule 1), also when another
+// request reached it, and what it requires, first.
+TEST_F(NeededTest, ENGINE007_AnAliasRequestResolvedLastPassesTheForceOn) {
+    write("group/jolt.build", "task group {\n  requires = [lib]\n}\n");
+    write("app/jolt.build", "task app {\n  requires = [group]\n  use rule.link\n}\n");
+    ASSERT_EQ(run({"app"}).exit_code, 0);
+    auto delayed = std::make_shared<std::atomic<bool>>(false);
+    delay("group", "", "succeeded " + appLink + " (", delayed);
+    auto r = run({"app", "group"}, true);
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    EXPECT_TRUE(delayed->load());
+    auto ran = jobsOf(r, "job");
+    std::sort(ran.begin(), ran.end());
+    EXPECT_EQ(ran, (std::vector<std::string>{appLink, libCompile}));
+    EXPECT_EQ(read(Join(ws, ".jolt/out/linux-amd64-gcc/lib/archive/lib.a")), "lib\n");
+}
+
+// Without --force too: lib's archive is requested through group, though
+// app reached group, and lib, before the request group was resolved.
+TEST_F(NeededTest, ENGINE004_AnAliasRequestResolvedLastPassesTheRequestOn) {
+    write("group/jolt.build", "task group {\n  requires = [lib]\n}\n");
+    write("app/jolt.build", "task app {\n  requires = [group]\n  use rule.link\n}\n");
+    auto delayed = std::make_shared<std::atomic<bool>>(false);
+    delay("group", "", "succeeded " + appLink + " (", delayed);
+    auto r = run({"app", "group"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    EXPECT_TRUE(delayed->load());
+    EXPECT_EQ(outDirs(), (std::vector<std::string>{"linux-amd64-gcc/app/bin", "linux-amd64-gcc/lib/archive"}));
+    EXPECT_EQ(read(Join(ws, ".jolt/out/linux-amd64-gcc/lib/archive/lib.a")), "lib\n");
 }
 
 TEST_F(NeededTest, ENGINE008_S01_ANewSaltRunsEveryJobOfTheBuildAgain) {
