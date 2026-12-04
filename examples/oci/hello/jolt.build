@@ -1,0 +1,17 @@
+# A program linked statically, so that it runs in any image.
+task hello {
+  use rule.cxx.executable
+  cxx.sources = ["main.cpp"]
+  cxx.ldflags = ["-static"]
+}
+
+# Runs hello inside the image of app.image (the configuration in-image):
+# its report artifact holds what hello printed and the image's /etc/motd.
+task hello.in_image {
+  use config.in-image
+  use rule.run.hello
+}
+
+task default {
+  requires = [app.image, hello.in_image]
+}

@@ -1,0 +1,10 @@
+# busybox 1.37 from Docker Hub, pinned by the digest of its image index.
+# The job picks the image of the configuration's platform, linux/amd64.
+# Dockerfiles of the tasks that require busybox name it busybox:1.37.
+task busybox {
+  use rule.oci.pull {
+    image  = "docker.io/library/busybox"
+    digest = "sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec"
+    name   = "busybox:1.37"
+  }
+}

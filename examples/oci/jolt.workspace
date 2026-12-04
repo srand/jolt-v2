@@ -1,0 +1,19 @@
+workspace {
+  default_config = linux-amd64-gcc
+  rules          = "rules"
+}
+
+config linux-amd64-gcc {
+  os        = "linux"
+  arch      = "amd64"
+  toolchain = "gcc"
+}
+
+# Runs its jobs inside the image of app.image, built in linux-amd64-gcc:
+# the image's root file system is /, and its programs are on PATH.
+config in-image {
+  os        = "linux"
+  arch      = "amd64"
+  toolchain = "gcc"
+  root      = task app.image@linux-amd64-gcc
+}

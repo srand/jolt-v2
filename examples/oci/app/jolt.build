@@ -1,0 +1,19 @@
+# An image built from the Dockerfile beside this recipe, on busybox, without
+# a container runtime.
+task app.image {
+  requires = [busybox]
+  use rule.oci.build {
+    tags = ["localhost:5443/jolt-example/app:1.0"]
+  }
+}
+
+# Builds the same image and pushes it, in one task: the push job waits for
+# the build's and pushes the task's own image under its tag. It needs a
+# registry at localhost:5443; see README.md.
+task app.release {
+  requires = [busybox]
+  use rule.oci.build {
+    tags = ["localhost:5443/jolt-example/app:1.0"]
+  }
+  use rule.oci.push
+}

@@ -1,0 +1,16 @@
+# sh, from the image a job runs in, or else from the machine.
+host sh
+
+# Runs the program of the task hello, built outside the image, and writes
+# what it prints to hello.txt, followed by the image's /etc/motd.
+rule run.hello {
+  tool hello = task hello@linux-amd64-gcc
+  use host.sh
+  job {
+    outputs = ["hello.txt"]
+    run     = ["${host.sh}", "-c", "\"$1\" > \"$2/hello.txt\" && cat /etc/motd >> \"$2/hello.txt\"", "sh", "${hello}", "${out}"]
+  }
+  export report {
+    files: list<path> = outputs(".txt")
+  }
+}
