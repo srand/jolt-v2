@@ -331,7 +331,7 @@ std::variant<Executor::Toolchain, std::string> Executor::toolchain(const dsl::Co
             }
             if (const dsl::Toolchain* named = c.CxxToolchain()) t.spec.kind = named->kind;
             t.identity = std::get<ident::Digest>(id);
-            t.nix.reset();  // the scheduler's choice, not this machine's Nix toolchain
+            t.chosen = true;
             result = std::move(t);
         }
         std::lock_guard lock(mu_);
@@ -2850,11 +2850,11 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         auto chosen = [&](const ident::Digest& id) {
             if (id != ident::Digest{} && std::find(res.toolchains.begin(), res.toolchains.end(), id) == res.toolchains.end()) res.toolchains.push_back(id);
         };
-        const bool cxxUsed = ((!goJob && !rustJob) || cgo || rustCxx) && !req.task_toolchain && !t.nix;
-        if (cxxUsed) chosen(t.identity);
+        const bool cxxUsed = ((!goJob && !rustJob) || cgo || rustCxx) && !req.task_toolchain;
+        if (cxxUsed && t.chosen) chosen(t.identity);
         if (gt && gt->store_paths.empty()) chosen(gt->identity);
         if (rt && rt->store_paths.empty()) chosen(rt->identity);
-        if (hostLinker && !hostLinker->nix) chosen(hostLinker->identity);
+        if (hostLinker && hostLinker->chosen) chosen(hostLinker->identity);
     }
     // A compile's inputs after its source are its candidate headers, which
     // count only by path (IDENT-002); their contents count through the

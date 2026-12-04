@@ -410,6 +410,9 @@ private:
         ident::Digest identity{};
         std::vector<std::string> bin_dirs;
         std::optional<ident::NixToolchain> nix;  // a toolchain from a Nix shell (CXX-005)
+        // With --remote, its identity is the one the scheduler chose
+        // (DIST-001), which the job's workers must offer.
+        bool chosen = false;
     };
     struct Host {
         std::string exe;
