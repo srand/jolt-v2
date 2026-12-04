@@ -386,6 +386,10 @@ requirements:
         ref: tests/acceptance/artifacts_test.cpp#ArtifactsTest.DSL009
       - kind: acceptance
         ref: tests/acceptance/cxx_rules_test.cpp#CxxRulesTest.DSL009
+      # Rule 7: the proto artifact is transitive, except through a private
+      # dependency (PROTO-001 S07).
+      - kind: acceptance
+        ref: tests/acceptance/protobuf_test.cpp#ProtobufTest.PROTO001_S07_ImportsThroughADependencysDependency
       - kind: unit
         ref: tests/dsl/exports_test.cpp#DSL009
   - id: DSL-014
@@ -425,6 +429,12 @@ requirements:
         ref: tests/acceptance/hosts_test.cpp#HostDirsTest.DSL015
       - kind: acceptance
         ref: tests/acceptance/cluster_test.cpp#ClusterTest.DSL015
+      # Rule 1: python3 isn't a builtin host program, so a workspace may
+      # define it (DSL-025 S08, S09).
+      - kind: acceptance
+        ref: tests/acceptance/python_test.cpp#PythonTest.DSL025_S08_AWorkspacesHostPython3IsUsedForPythonJobs
+      - kind: acceptance
+        ref: tests/acceptance/python_test.cpp#PythonTest.DSL025_S09_WithoutAWorkspaceDefinitionTheFallbackPython3IsUsed
       - kind: integration
         ref: tests/dist/worker_test.cpp#WorkerTest.DSL015
   - id: IDENT-001
@@ -2139,8 +2149,10 @@ requirements:
         ref: tests/pkgconfig/pkgconfig_test.cpp#TaskLibraries.CMAKE001
       - kind: integration
         ref: tests/acceptance/cmake_test.cpp#CMakeIntegrationTest.CMAKE001
-      # S26 and rule 22: srcdir from rule.http.get of the same task, in
-      # native and opaque mode, also below the tree with the path operator.
+      # S26 and rule 23: srcdir from rule.http.get of the same task, in
+      # native and opaque mode, also below the tree with the path operator;
+      # the download artifact holds the whole tree. S27 and S28 (rule 22)
+      # are CMakePkgConfigTest's.
       - kind: acceptance
         ref: tests/acceptance/cmake_native_test.cpp#CMakeSameTaskTest.CMAKE001_S26_SrcdirIsADirectoryAJobOfTheSameTaskProduces
       - kind: acceptance
@@ -2199,8 +2211,10 @@ requirements:
         ref: tests/meson/meson_test.cpp#MESON001
       - kind: integration
         ref: tests/acceptance/meson_test.cpp#MesonIntegrationTest.MESON001
-      # S18 and rule 20: srcdir from rule.http.get of the same task, in
-      # native and opaque mode, also below the tree with the path operator.
+      # S18 and rule 21: srcdir from rule.http.get of the same task, in
+      # native and opaque mode, also below the tree with the path operator;
+      # the download artifact holds the whole tree. S19 and S20 (rule 20)
+      # are MesonPkgConfigTest's.
       - kind: acceptance
         ref: tests/acceptance/meson_native_test.cpp#MesonSameTaskTest.MESON001_S18_SrcdirIsADirectoryAJobOfTheSameTaskProduces
       - kind: acceptance
@@ -2898,10 +2912,13 @@ requirements:
       - src/builtin/builtin.cpp
       - src/protobuf/primitives.hpp
       - src/protobuf/primitives.cpp
+      - src/protobuf/codegen.hpp
+      - src/protobuf/codegen.cpp
       - src/cxx/primitives.hpp
       - src/cxx/primitives.cpp
       - src/dsl/rules.cpp
       - src/engine/execute.cpp
+      - src/engine/session.cpp
       - shell.nix
       - rules/jolt.rules
     evidence:
@@ -2914,8 +2931,11 @@ requirements:
       - src/builtin/protobuf.rules
       - src/protobuf/primitives.hpp
       - src/protobuf/primitives.cpp
+      - src/protobuf/codegen.hpp
+      - src/protobuf/codegen.cpp
       - src/builtin/go.rules
       - src/golang/primitives.cpp
+      - src/dsl/rules.cpp
       - shell.nix
     evidence:
       - kind: acceptance

@@ -112,10 +112,15 @@ std::variant<std::string, std::string> GoPackage(const FieldValues& f, const std
     if (!p) return R(std::in_place_index<1>, std::format("a {} job for Go needs the field \"package\"", kind));
     if (!p->producer.empty()) return R(std::in_place_index<1>, std::string("the package is a directory of the workspace, not a generated one"));
     std::string pkg = DirText(*p);
-    std::string base = task_dir == "." ? std::string() : task_dir;
+    // The module's directory, with the field module (PROTO-002), else the
+    // task's recipe directory.
+    const Value* m = Get(f, "module");
+    if (m && !m->producer.empty()) return R(std::in_place_index<1>, std::string("the module is a directory of the workspace, not a generated one"));
+    std::string base = m ? DirText(*m) : (task_dir == "." ? std::string() : task_dir);
     if (base.empty()) return R(std::in_place_index<0>, pkg);
     if (pkg == base) return R(std::in_place_index<0>, std::string());
     if (!pkg.starts_with(base + "/")) {
+        if (m) return R(std::in_place_index<1>, std::format("the package \"{}\" isn't the module \"{}\" or a directory below it", pkg.empty() ? "." : pkg, base));
         return R(std::in_place_index<1>, std::format("the package \"{}\" isn't a directory below the task's directory \"{}\"", pkg, base));
     }
     return R(std::in_place_index<0>, pkg.substr(base.size() + 1));

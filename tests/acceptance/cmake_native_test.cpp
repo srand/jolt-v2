@@ -506,7 +506,7 @@ TEST_F(CMakeNativeTest, CMAKE002_S15_AnEdgeThatReadsADependencysInstalledHeaders
     EXPECT_EQ(edgeFingerprints(second), firstFps);
 }
 
-// ---- srcdir from a job of the same task (CMAKE-001 rule 22, DOWNLOAD-001
+// ---- srcdir from a job of the same task (CMAKE-001 rule 23, DOWNLOAD-001
 // rule 14, DSL-008): one task downloads mini's sources with rule.http.get
 // and builds them with rule.cmake.
 
@@ -599,9 +599,10 @@ TEST_F(CMakeSameTaskTest, CMAKE001_S26_SrcdirIsADirectoryAJobOfTheSameTaskProduc
     // Every cmake job ran after the http job.
     EXPECT_TRUE(RanBeforeAll(r, inst + " http mini-1.0.tar.gz", inst + " cmake.")) << printed;
     // rule.cmake doesn't copy the tree into its artifacts: they hold only
-    // what the project installs. The tree is only in rule.http.get's own
-    // artifact download (DOWNLOAD-001).
-    EXPECT_TRUE(IsRegular(out("mini/download/tree/a.c")));
+    // what the project installs. rule.http.get's own artifact download is
+    // unaffected and holds the whole tree as it publishes it (CMAKE-001
+    // rule 23, DOWNLOAD-001).
+    for (const char* f : {"CMakeLists.txt", "mini.h", "a.c", "b.c"}) EXPECT_TRUE(IsRegular(out(std::string("mini/download/tree/") + f))) << f;
     for (const auto& rel : WalkTree(out("mini"))) {
         if (rel.starts_with("download/")) continue;
         EXPECT_FALSE(rel.ends_with(".c")) << rel;
@@ -624,7 +625,7 @@ TEST_F(CMakeSameTaskTest, CMAKE001_S26_SrcdirIsADirectoryAJobOfTheSameTaskProduc
     EXPECT_NE(readFile(out("mini/archive/install/lib/libmini.a")), lib);
 }
 
-// CMAKE-001 rule 22: also the opaque job, with a srcdir below the tree
+// CMAKE-001 rule 23: also the opaque job, with a srcdir below the tree
 // given with the path operator.
 TEST_F(CMakeSameTaskTest, CMAKE001_TheOpaqueJobReadsASrcdirBelowADirectoryOfTheSameTask) {
     task("1.0", version("1.0", 2), 0, "src.dir / \"mini-1.0\"", "    opaque = true\n");

@@ -3703,9 +3703,10 @@ private:
     }
 
     // Artifacts that pass through a dependency to the tasks above it (DSL-009).
-    // modules too, like headers (CXX-006), and rule.meson's meson (MESON-001).
+    // modules too, like headers (CXX-006), rule.meson's meson (MESON-001),
+    // and the protobuf rules' proto (PROTO-001 rule 3).
     static bool transitive(const std::string& artifact) {
-        return artifact == "headers" || artifact == "archive" || artifact == "modules" || artifact == "meson";
+        return artifact == "headers" || artifact == "archive" || artifact == "modules" || artifact == "meson" || artifact == "proto";
     }
 
     // Adds b's fields to a, list fields appended; duplicates are removed

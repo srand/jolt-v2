@@ -20,8 +20,11 @@ host flatc
 # C++: <name>_generated.h for each of schemas, and with grpc = true
 # <name>.grpc.fb.cc and <name>.grpc.fb.h for each that declares an
 # rpc_service, in the directory cpp/ of its job's output. The FlatBuffers
-# headers (and gRPC's) are a dependency the task declares itself, as
-# syslib.flatbuffers (DSL-018).
+# headers (and with grpc = true gRPC and protobuf, which the generated gRPC
+# code uses) are a dependency the task declares itself, as
+# syslib.flatbuffers, syslib.grpc and syslib.protobuf (DSL-018). With
+# grpc = true, its schemas are files of the workspace, whose rpc_service
+# declarations are read when the task is evaluated.
 rule flatbuffers.cxx {
   param schemas: list<path>
   param include_paths: list<path> = unique([for s in schemas: s.dir])
@@ -54,8 +57,11 @@ rule flatbuffers.cxx {
 # the Go module the generated files belong to, written relative to the
 # recipe's directory (which holds go.mod by default, GO-001). Its result's
 # sources go to rule.go.executable or rule.go.test as their sources, which
-# go reads through -overlay as files of that directory. The FlatBuffers
-# runtime github.com/google/flatbuffers comes from go.mod (GO-003).
+# go reads through -overlay as files of that directory. flags can name
+# another package with --go-namespace. With grpc = true, the last element
+# of each schema's namespace must be the package's name, after which flatc
+# names the package of the gRPC code. The FlatBuffers runtime
+# github.com/google/flatbuffers comes from go.mod (GO-003).
 rule flatbuffers.go {
   param schemas: list<path>
   param include_paths: list<path> = unique([for s in schemas: s.dir])

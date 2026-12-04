@@ -24,7 +24,9 @@ bool IsPrimitive(const std::string& kind);
 // dep_protos (the .proto files of the dependencies' proto artifacts, which
 // it reads but generates no code for), grpc, protoc, plugin (the language's
 // plugin, protoc-gen-go, protoc-gen-prost), grpc_plugin (grpc_cpp_plugin,
-// protoc-gen-go-grpc, protoc-gen-tonic) and package (Go).
+// protoc-gen-go-grpc, protoc-gen-tonic), and for Go module (the directory
+// that holds go.mod, the task's recipe directory without it) and package
+// (the Go package's directory, module or below it).
 const std::vector<cxx::FieldDecl>& Fields();
 
 struct FieldError {
@@ -34,7 +36,7 @@ struct FieldError {
 
 // A job's fields checked where the task sets them: protos isn't empty,
 // and each of them is below one of its import paths (PROTO-001); a Go
-// package is a directory below the task's recipe directory (PROTO-002).
+// package is the module or a directory below it (PROTO-002).
 // names gives the name messages call a field by.
 std::optional<FieldError> Check(const cxx::FieldValues& fields, const std::string& task, const std::string& task_dir,
                                 const std::function<std::string(const std::string&)>& names = {});

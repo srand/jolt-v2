@@ -2703,7 +2703,8 @@ private:
             if (auto e = protobuf::Check(fields, t_.name, fileDir(t_.file), paramOf)) failAt(e->field, e->message);
         }
         if (flatbuffers::IsPrimitive(kind)) {  // FLATBUF-001
-            if (auto e = flatbuffers::Check(fields, t_.name, fileDir(t_.file), paramOf)) failAt(e->field, e->message);
+            auto read = [this](const std::string& p) -> std::optional<std::string> { return readFile(inWorkspace(ctx_.workspace, p)); };
+            if (auto e = flatbuffers::Check(fields, t_.name, fileDir(t_.file), paramOf, read)) failAt(e->field, e->message);
         }
 
         cxx::Context ctx;

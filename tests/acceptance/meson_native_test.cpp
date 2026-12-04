@@ -378,7 +378,7 @@ TEST_F(MesonNativeTest, MESON002_ASecondBuildRunsNoJob) {
     for (const auto& j : r.jobs) EXPECT_NE(j.kind, "job") << j.name;
 }
 
-// ---- srcdir from a job of the same task (MESON-001 rule 20, DSL-008): one
+// ---- srcdir from a job of the same task (MESON-001 rule 21, DSL-008): one
 // task downloads pix's sources with rule.http.get and builds them with
 // rule.meson.
 
@@ -453,9 +453,10 @@ TEST_F(MesonSameTaskTest, MESON001_S18_SrcdirIsADirectoryAJobOfTheSameTaskProduc
     // Every meson job ran after the http job.
     EXPECT_TRUE(RanBeforeAll(r, inst + " http pix-1.0.tar.gz", inst + " meson.")) << printed;
     // rule.meson doesn't copy the tree into its artifacts: they hold only
-    // what the project installs. The tree is only in rule.http.get's own
-    // artifact download (DOWNLOAD-001).
-    EXPECT_TRUE(IsRegular(out("pix/download/tree/a.c")));
+    // what the project installs. rule.http.get's own artifact download is
+    // unaffected and holds the whole tree as it publishes it (MESON-001
+    // rule 21, DOWNLOAD-001).
+    for (const char* f : {"meson.build", "gen.py", "pix.h", "a.c", "b.c"}) EXPECT_TRUE(IsRegular(out(std::string("pix/download/tree/") + f))) << f;
     for (const auto& rel : WalkTree(out("pix"))) {
         if (rel.starts_with("download/")) continue;
         EXPECT_FALSE(rel.ends_with(".c")) << rel;
@@ -478,7 +479,7 @@ TEST_F(MesonSameTaskTest, MESON001_S18_SrcdirIsADirectoryAJobOfTheSameTaskProduc
     EXPECT_NE(readFile(out("pix/archive/install/lib/libpix.a")), lib);
 }
 
-// MESON-001 rule 20: also the opaque job, with a srcdir below the tree
+// MESON-001 rule 21: also the opaque job, with a srcdir below the tree
 // given with the path operator.
 TEST_F(MesonSameTaskTest, MESON001_TheOpaqueJobReadsASrcdirBelowADirectoryOfTheSameTask) {
     task("1.0", version("1.0", 2), 0, "src.dir / \"pix-1.0\"", "    opaque = true\n");

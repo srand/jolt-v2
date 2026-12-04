@@ -44,8 +44,10 @@ void AddInputs(std::vector<dsl::Value>& inputs, const std::vector<dsl::Value>& f
                const std::vector<dsl::Value>& dirs, const std::string& ext, const cxx::Context& ctx);
 
 // The Go package's directory below the module: the field package relative
-// to the task's recipe directory, which holds go.mod by default (GO-001),
-// or an error. kind names the job kind in its errors.
+// to the field module, the directory that holds go.mod (PROTO-002), or
+// without it to the task's recipe directory, which holds go.mod by default
+// (GO-001); or an error, for a package that isn't the module or below it.
+// kind names the job kind in its errors.
 std::variant<std::string, std::string> GoPackage(const cxx::FieldValues& f, const std::string& task_dir, const std::string& kind);
 
 }  // namespace jolt::codegen

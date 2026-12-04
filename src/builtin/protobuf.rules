@@ -12,7 +12,10 @@
 # their import paths, so that a task requiring it can import them: the
 # incpaths of the proto artifacts of a task's dependencies are added to its
 # import paths, and their .proto files are readable by its job, which
-# generates code only for its own protos.
+# generates code only for its own protos. The proto artifact is transitive,
+# like headers: a task sees those of its dependencies' dependencies too,
+# except through a private dependency. Imports resolve only against the
+# task's own import paths and those of the proto artifacts it sees.
 
 # protoc, with the well-known types (google/protobuf/*.proto) beside it.
 host protoc {
@@ -62,16 +65,21 @@ rule protobuf.cxx {
 }
 
 # Go: <name>.pb.go for each of protos, and with grpc = true
-# <name>_grpc.pb.go, below package, the directory of the Go module the
-# generated files belong to, written relative to the recipe's directory
-# (which holds go.mod by default, GO-001). Its result's sources go to
+# <name>_grpc.pb.go, in package, the directory of the Go package the
+# generated files belong to: module, the directory that holds go.mod (the
+# task's recipe directory by default, GO-001), or a directory below it.
+# module is filled from go.module, as rule.go.executable's and
+# rule.go.test's, so a task sets the module once for all of them. Its
+# result's sources, with their paths below the module, go to
 # rule.go.executable or rule.go.test as their sources, which go reads
-# through -overlay as files of that directory. The .proto files name their
-# Go import path with option go_package, as protoc-gen-go requires.
+# through -overlay as files of the package's directory. The .proto files
+# name their Go import path with option go_package, as protoc-gen-go
+# requires.
 rule protobuf.go {
   param protos: list<path>
   param import_paths: list<path> = unique([for p in protos: p.dir])
   param grpc: bool = false
+  param module: path from go.module = "."
   param package: path
   param protoc: tool = host.protoc
   param protoc-gen-go: tool = host.protoc-gen-go
@@ -83,6 +91,7 @@ rule protobuf.go {
     import_paths = import_paths + deps.proto.incpaths
     dep_protos   = deps.proto.files
     grpc         = grpc
+    module       = module
     package      = package
     protoc       = "${protoc}"
     plugin       = "${protoc-gen-go}"

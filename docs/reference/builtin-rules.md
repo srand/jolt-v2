@@ -377,7 +377,8 @@ an example: [Protocol buffers](../guide/protobuf.md).
 | `grpc` | `protobuf.grpc` | `bool` | `false` | Also generate gRPC services. |
 | `protoc` | `protobuf.protoc` | `tool` | `host.protoc` | The protoc that runs. |
 | `grpc_cpp_plugin` | `protobuf.grpc_cpp_plugin` | `tool` | `host.grpc_cpp_plugin` | `rule.protobuf.cxx`: the gRPC plugin, run with `grpc = true`. |
-| `package` | `protobuf.package` | `path` | required | `rule.protobuf.go`: the directory of the Go module the generated files belong to, relative to the recipe. |
+| `module` | `go.module` (declared `from go.module`) | `path` | `"."`, the recipe's directory | `rule.protobuf.go`: the directory that holds `go.mod`, as for `rule.go.executable`; a directory of the workspace. |
+| `package` | `protobuf.package` | `path` | required | `rule.protobuf.go`: the directory of the Go package the generated files belong to, relative to the recipe: `module` or a directory below it, else an evaluation error naming the task, the package and the module. |
 | `protoc-gen-go` | `protobuf.protoc-gen-go` | `tool` | `host.protoc-gen-go` | `rule.protobuf.go`: Go's plugin. |
 | `protoc-gen-go-grpc` | `protobuf.protoc-gen-go-grpc` | `tool` | `host.protoc-gen-go-grpc` | `rule.protobuf.go`: Go gRPC's plugin, run with `grpc = true`. |
 | `protoc-gen-prost` | `protobuf.protoc-gen-prost` | `tool` | `host.protoc-gen-prost` | `rule.protobuf.rust`: prost's plugin. |
@@ -391,7 +392,12 @@ an example: [Protocol buffers](../guide/protobuf.md).
 
 | Artifact | Fields | Transitive |
 | --- | --- | --- |
-| `proto` | `files`: `protos`; `incpaths`: `import_paths` | no |
+| `proto` | `files`: `protos`; `incpaths`: `import_paths` | yes, except through a private dependency |
+
+A `.proto` file's imports resolve only against the task's own import paths
+and the `incpaths` of the `proto` artifacts it sees; importing a `.proto`
+file of another task that no such artifact publishes fails the job with
+protoc's error naming the import.
 
 The fingerprint of a `protobuf.generate` job covers its `.proto` files,
 those of its dependencies' `proto` artifacts and those below its import
@@ -409,10 +415,10 @@ of the language. Guide, with an example: [FlatBuffers](../guide/flatbuffers.md).
 | --- | --- | --- | --- | --- |
 | `schemas` | `flatbuffers.schemas` | `list<path>` | required | The `.fbs` files to generate code for; empty is an error naming the task. |
 | `include_paths` | `flatbuffers.include_paths` | `list<path>` | the directories of `schemas` | flatc's `-I` directories, to which the `incpaths` of the dependencies' `flatbuffers` artifacts are added. |
-| `grpc` | `flatbuffers.grpc` | `bool` | `false` | Also generate gRPC services (`--grpc`; flatc writes none for Rust). |
+| `grpc` | `flatbuffers.grpc` | `bool` | `false` | Also generate gRPC services (`--grpc`; flatc writes none for Rust). For C++ and Go, a schema a job produces is then an evaluation error naming the schema and `grpc`; for Go, so is a schema whose namespace's last element isn't the Go package's name. |
 | `flags` | `flatbuffers.flags` | `list<string>` | `[]` | More flatc options, after Jolt's, as `--gen-object-api`. |
 | `flatc` | `flatbuffers.flatc` | `tool` | `host.flatc` | The flatc that runs. |
-| `package` | `flatbuffers.package` | `path` | required | `rule.flatbuffers.go`: the directory of the Go module the generated files belong to, relative to the recipe; the generated Go package is named after its last element. |
+| `package` | `flatbuffers.package` | `path` | required | `rule.flatbuffers.go`: the directory of the Go module the generated files belong to, relative to the recipe; the generated Go, one file per schema (`--gen-onefile`), is in the package named after its last element (`--go-namespace`), which `flags` can override. |
 
 | Rule | Result fields |
 | --- | --- |

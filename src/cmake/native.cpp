@@ -158,8 +158,8 @@ std::optional<FieldError> CheckLibraries(const FieldValues& f, const std::string
                                                    task, name("libs"), name("pkgconfig"))};
     }
     if (auto it = f.find("shared"); it != f.end() && it->second.b) {
-        return FieldError{"pkgconfig", std::format("the task \"{}\" sets {} with {} = true: taking a task's shared libraries from its pkg-config "
-                                                   "modules isn't supported yet; set libs instead",
+        return FieldError{"pkgconfig", std::format("the task \"{}\" sets {} with {} = true: a task's shared libraries can't be taken from its "
+                                                   "pkg-config modules; set libs instead",
                                                    task, name("pkgconfig"), name("shared"))};
     }
     return std::nullopt;

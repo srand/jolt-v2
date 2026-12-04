@@ -5,6 +5,7 @@
 
 #include <gtest/gtest.h>
 
+#include <format>
 #include <string>
 #include <variant>
 #include <vector>
@@ -150,6 +151,42 @@ TEST(PROTO002, APackageOutsideTheTasksDirectoryIsAnError) {
     auto e = protobuf::Check(f, "svc", "svc");
     ASSERT_TRUE(e);
     EXPECT_EQ(e->field, "package");
+}
+
+// The Go module in a subdirectory of the task: package is resolved against
+// module, and the generated files' paths below the module are its path
+// relative to module (PROTO-002 rule 1).
+TEST(PROTO002, S03_ThePackagesPathRelativeToTheModulePlacesTheGeneratedFiles) {
+    cxx::FieldValues f = {{"language", Value::String("go")},
+                          {"protos", paths({"svc/api/api.proto"})},
+                          {"protoc", program("host.protoc")},
+                          {"plugin", program("host.protoc-gen-go")},
+                          {"module", Value::Path("svc/go")},
+                          {"package", Value::Path("svc/go/api")}};
+    cxx::Context ctx = context();
+    ctx.task_dir = "svc";
+    auto c = translate(f, ctx);
+    EXPECT_EQ(command(c), "${host.protoc} -Isvc/api --plugin=protoc-gen-go=${host.protoc-gen-go} --go_out=${out}/api --go_opt=paths=source_relative "
+                          "svc/api/api.proto");
+    EXPECT_EQ(c.outputs, (std::vector<std::string>{"api/api.pb.go"}));
+    // package is the module itself: the files are at the module's top.
+    f["package"] = Value::Path("svc/go");
+    c = translate(f, ctx);
+    EXPECT_EQ(c.outputs, (std::vector<std::string>{"api.pb.go"}));
+    // A package that isn't the module or below it is an error naming the
+    // task, the package and the module; the task's directory, which isn't
+    // the module, doesn't count.
+    for (const char* pkg : {"svc/api", "svc", "other/go/api", "svc/gox"}) {
+        f["package"] = Value::Path(pkg);
+        auto e = protobuf::Check(f, "svc", "svc", [](const std::string& n) { return "protobuf." + n; });
+        ASSERT_TRUE(e) << pkg;
+        EXPECT_EQ(e->field, "package");
+        EXPECT_EQ(e->message, std::format("the task \"svc\": the package \"{}\" isn't the module \"svc/go\" or a directory below it (protobuf.package)", pkg));
+    }
+    // The module at the workspace root holds every package.
+    f["module"] = Value::Path(".");
+    f["package"] = Value::Path("svc/go/api");
+    EXPECT_EQ(translate(f, ctx).outputs, (std::vector<std::string>{"svc/go/api/api.pb.go"}));
 }
 
 namespace {

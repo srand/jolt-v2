@@ -1,6 +1,7 @@
 // End-to-end tests of a job's run written in Python, python [...] and
 // python { ... } (DSL-025), through the build session on real workspaces
 // with the machine's python3.
+#include "acceptance/compose.hpp"
 #include "engine/session.hpp"
 #include "sandbox/helper.hpp"
 #include "sandbox/sandbox.hpp"
@@ -8,6 +9,8 @@
 #include <gopp/os.hpp>
 
 #include <gtest/gtest.h>
+
+#include <format>
 
 using namespace jolt::engine;
 using namespace jolt::testing;
@@ -119,13 +122,15 @@ assert sys.argv[0].endswith("gen_version.py"), sys.argv
 }
 
 TEST_F(PythonTest, DSL025_S03_BracesInsidePythonStringsAndDictsDontEndTheBlock) {
-    // The scenario's code, with the f-string's single "}" doubled: as
-    // written, f"{d['a']}}" is a SyntaxError in Python.
+    // The scenario's code, then a line that writes the job's output,
+    // followed by more of the rule: the job runs that code, which prints
+    // "{ and }", and the rest of the rule is read as the language.
     write("rules/gen.rules", R"(rule gen.version {
   param version: string
 
   job {
-    run     = python { d = {"a": "{"}; print(f"{d['a']}}}"); (out / "gen/version.h").write_text(f"{d['a']}}}" + version) }
+    run     = python { d = {"brace": "{"}; print(f"{d['brace']} and }}")
+      (out / "gen/version.h").write_text(version) }
     outputs = ["gen/version.h"]
   }
   export gen { files = outputs(".h") }
@@ -133,7 +138,8 @@ TEST_F(PythonTest, DSL025_S03_BracesInsidePythonStringsAndDictsDontEndTheBlock) 
 )");
     auto r = run();
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed << logs();
-    EXPECT_EQ(versionH(), "{}1.2");
+    EXPECT_NE(logs().find("{ and }\n"), std::string::npos) << logs();
+    EXPECT_EQ(versionH(), "1.2");
 }
 
 TEST_F(PythonTest, DSL025_S04_DependenciesArtifactsAreAttributesOfDeps) {
@@ -284,4 +290,119 @@ TEST_F(PythonTest, DSL025_TheWorkspacesPython3IsUsedWhenItDefinesIt) {
     auto r = run();
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed << logs();
     EXPECT_EQ(versionH(), "1.2");
+}
+
+// A workspace's host python3 is the one python jobs run, with its dirs,
+// and defining it is no error: python3 isn't a builtin host program
+// (DSL-025 rule 3, DSL-015 rule 1). The scenario's /opt/py/lib is a
+// directory of the test's own.
+TEST_F(PythonTest, DSL025_S08_AWorkspacesHostPython3IsUsedForPythonJobs) {
+    const std::string lib = Join(base, "opt/py/lib");
+    WriteFile(Join(lib, "data.txt"), "from /opt/py/lib");
+    write("rules/hosts.rules", std::format("host python3 {{\n  dirs = [\"../lib/python3*\", \"{}\"]\n}}\n", lib));
+    // The job writes what it reads of data.txt, or "unreadable".
+    auto code = [&](const std::string& comment) {
+        return std::format(R"(python {{
+        # {}
+        import pathlib
+        try:
+            text = pathlib.Path("{}/data.txt").read_text()
+        except OSError:
+            text = "unreadable"
+        (out / "gen/version.h").write_text(text)
+    }})",
+                           comment, lib);
+    };
+    genRule(code("first"));
+    auto r = run();
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed << logs();
+    EXPECT_EQ(versionH(), "from /opt/py/lib");
+    // Without that dir in the workspace's definition, the job can't read it:
+    // it ran the workspace's python3, not the fallback. (A host program's
+    // dirs don't count in the fingerprint, DSL-015: the code changes too, so
+    // that the job runs again.)
+    write("rules/hosts.rules", "host python3 {\n  dirs = [\"../lib/python3*\"]\n}\n");
+    genRule(code("again"));
+    r = run();
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_EQ(versionH(), "unreadable");
+}
+
+// Without a workspace definition, the fallback python3: the one on the PATH
+// of the machine that runs the job, with ../lib/python3* beside it readable
+// (DSL-025 rule 3).
+TEST_F(PythonTest, DSL025_S09_WithoutAWorkspaceDefinitionTheFallbackPython3IsUsed) {
+    genRule(R"(python {
+        import pathlib, sys
+        exe = pathlib.Path(sys.executable).resolve()
+        libs = sorted((exe.parent.parent / "lib").glob("python3*"))
+        assert any((l / "os.py").is_file() for l in libs), libs
+        (out / "gen/version.h").write_text(str(exe))
+    })");
+    auto r = run();
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed << logs();
+    auto python3 = OnPath("python3");
+    ASSERT_TRUE(python3);
+    EXPECT_EQ(versionH(), Canonical(*python3));
+}
+
+// task is the task instance's full name, with its parameters and
+// configuration, and counts in the job's fingerprint (DSL-025 rules 3, 6).
+TEST_F(PythonTest, DSL025_S10_TaskIsTheFullInstanceNameAndCountsInTheFingerprint) {
+    write("app/jolt.build", "task app {\n  param level: int = 1\n  use rule.gen.version { version = \"1.2\" }\n}\n");
+    genRule(R"(python { print(task); (out / "gen/version.h").write_text(task) })");
+    auto instance = [](const SessionResult& r) -> const InstanceInfo* {
+        for (const auto& i : r.instances) {
+            if (i.name.starts_with("app")) return &i;
+        }
+        return nullptr;
+    };
+    auto r = run("app:level=1@linux-amd64-gcc");
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed << logs();
+    ASSERT_TRUE(instance(r));
+    const auto first = instance(r)->fingerprints;
+    r = run("app:level=2@linux-amd64-gcc");
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed << logs();
+    ASSERT_TRUE(instance(r));
+    // The job runs again and prints the instance's full name.
+    EXPECT_NE(instance(r)->fingerprints, first);
+    EXPECT_EQ(RanJobs(r, "app:level=2@linux-amd64-gcc ").size(), 1u) << printed;
+    EXPECT_NE(logs().find("app:level=2@linux-amd64-gcc\n"), std::string::npos) << logs();
+}
+
+// A python job gets the rule's whole view of deps, whichever fields its
+// code reads, so it waits for every job that produces an artifact of a
+// dependency (DSL-025 rules 3, 6).
+TEST_F(PythonTest, DSL025_S11_APythonJobWaitsForAllOfItsDependenciesProducers) {
+    write("rules/deps.rules", R"(rule lib.headers {
+  job {
+    outputs = ["include/"]
+    run     = python { (out / "include").mkdir(exist_ok=True); (out / "include/lib.h").write_text("") }
+  }
+  export headers { incpaths: list<path> = outputs("include/") }
+}
+
+rule docs.html {
+  job {
+    outputs = ["html/index.html"]
+    run     = python {
+        import time
+        time.sleep(1)
+        (out / "html/index.html").write_text("docs")
+    }
+  }
+  export docs { files: list<path> = outputs(".html") }
+}
+)");
+    write("lib/jolt.build", "task lib {\n  use rule.lib.headers\n}\n");
+    write("docs/jolt.build", "task docs {\n  use rule.docs.html\n}\n");
+    write("app/jolt.build", "task app {\n  requires = [lib, docs]\n  use rule.gen.version { version = \"1.2\" }\n}\n");
+    genRule(R"(python { (out / "gen/version.h").write_text(deps.headers.incpaths[0].name) })");
+    auto r = run();
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed << logs();
+    EXPECT_EQ(versionH(), "include");
+    // It started only after the jobs of lib and of docs succeeded, docs's
+    // too, whose artifact it doesn't read.
+    EXPECT_TRUE(RanBefore(r, "lib@linux-amd64-gcc ", "app@linux-amd64-gcc ")) << printed;
+    EXPECT_TRUE(RanBefore(r, "docs@linux-amd64-gcc ", "app@linux-amd64-gcc ")) << printed;
 }

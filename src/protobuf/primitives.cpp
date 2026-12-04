@@ -38,6 +38,7 @@ const std::vector<FieldDecl> fields = [] {
         Field("protoc", str, true),
         Field("plugin", str),
         Field("grpc_plugin", str),
+        Field("module", ValueType::Of(ValueType::Kind::path)),
         Field("package", ValueType::Of(ValueType::Kind::path)),
     };
 }();
@@ -48,8 +49,8 @@ std::string stem(const std::string& virt) { return virt.ends_with(".proto") ? vi
 // of its protos, each once.
 std::vector<Value> importPaths(const FieldValues& f) { return codegen::IncludeDirs(f, "import_paths", "protos"); }
 
-// The Go package's directory below the module: package relative to the
-// task's recipe directory, which holds go.mod by default (GO-001), or an
+// The Go package's directory below the module: package relative to module
+// (PROTO-002), or without that field to the task's recipe directory, or an
 // error.
 std::variant<std::string, std::string> goPackage(const FieldValues& f, const std::string& task_dir) {
     return codegen::GoPackage(f, task_dir, "protobuf.generate");

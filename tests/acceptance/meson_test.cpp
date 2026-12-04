@@ -567,14 +567,48 @@ TEST_F(MesonPkgConfigTest, MESON001_S15_AnOpaqueMesonJobResolvesItsModulesToo) {
     EXPECT_NE(errors(r).find("\"absl_nonesuch\""), std::string::npos) << errors(r);
 }
 
-// Shared libraries from pkg-config modules aren't supported yet: an
-// evaluation error where the task sets pkgconfig (MESON-001, CMAKE-001).
-TEST_F(MesonPkgConfigTest, MESON001_PkgconfigWithSharedIsAnEvaluationError) {
-    write("third_party/abseil/jolt.build", abseilBuild("[\"absl_log\"]", "    shared    = true\n"));
-    auto r = run({"abseil"});
-    EXPECT_EQ(r.exit_code, 1);
-    std::string e = errors(r);
-    EXPECT_NE(e.find("third_party/abseil/jolt.build:"), std::string::npos) << e;
-    EXPECT_NE(e.find("isn't supported yet"), std::string::npos) << e;
-    for (const auto& j : r.jobs) EXPECT_NE(j.kind, "job") << j.name;
+// pkgconfig with shared = true is an evaluation error where the task sets
+// pkgconfig, naming the task and both params (MESON-001 rule 20), whatever
+// opaque is.
+TEST_F(MesonPkgConfigTest, MESON001_S19_PkgconfigWithSharedLibrariesIsAnEvaluationError) {
+    for (const std::string opaque : {"", "    opaque    = true\n"}) {
+        write("third_party/abseil/jolt.build", abseilBuild("[\"absl_log\"]", "    shared    = true\n" + opaque));
+        auto r = run({"abseil"});
+        EXPECT_EQ(r.exit_code, 1) << opaque;
+        std::string e = errors(r);
+        EXPECT_NE(e.find("third_party/abseil/jolt.build:"), std::string::npos) << e;
+        EXPECT_NE(e.find("the task \"abseil\" sets pkgconfig (meson.pkgconfig) with shared (meson.shared) = true"), std::string::npos) << e;
+        EXPECT_NE(e.find("shared libraries can't be taken from its pkg-config modules"), std::string::npos) << e;
+        for (const auto& j : r.jobs) EXPECT_NE(j.kind, "job") << j.name;
+    }
+}
+
+// jolt inspect shows jolt-pkgconfig.libs as the archive artifact's file,
+// and a link that reads the artifact expands it into the libraries it
+// lists (MESON-001 rule 20).
+TEST_F(MesonPkgConfigTest, MESON001_S20_WithPkgconfigTheArchiveArtifactNamesTheFileThatListsTheLibraries) {
+    SessionOptions o;
+    o.cwd = ws;
+    o.cache_dir = cache;
+    auto in = InspectTask(o, "abseil", InspectLevel::instance);
+    ASSERT_TRUE(in.inspection) << (in.errors.empty() ? "" : in.errors[0]);
+    auto archive = in.inspection->artifacts.find("archive");
+    ASSERT_NE(archive, in.inspection->artifacts.end());
+    auto files = archive->second.find("files");
+    ASSERT_NE(files, archive->second.end());
+    ASSERT_EQ(files->second.items.size(), 1u) << files->second.String();
+    EXPECT_EQ(files->second.items[0].text, "jolt-pkgconfig.libs") << files->second.String();
+    EXPECT_FALSE(files->second.items[0].producer.empty());
+    // The link that reads it links the libraries it lists, in their order,
+    // not the file.
+    app("abseil", "absl.h", "absl_log()");
+    verbosity = 2;
+    auto r = run({"app"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    std::string link = commandOf("app@linux-amd64-gcc cxx.link app");
+    ASSERT_FALSE(link.empty()) << printed;
+    for (auto p : positions(link, {"/install/lib/libabsl_log.a", "/install/lib/libabsl_strings.a", "/install/lib/libabsl_base.a"})) {
+        EXPECT_NE(p, std::string::npos) << link;
+    }
+    EXPECT_EQ(link.find("jolt-pkgconfig.libs"), std::string::npos) << link;
 }

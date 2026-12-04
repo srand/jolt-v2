@@ -360,6 +360,93 @@ TEST_F(ProtobufTest, PROTO001_S05_ImportsFromADependencysProtoFiles) {
     EXPECT_EQ(program("app", "app"), "jolt\n");
 }
 
+// The proto artifact is transitive, except through a private dependency,
+// like headers (PROTO-001 rule 3, DSL-009 rule 7).
+TEST_F(ProtobufTest, PROTO001_S07_ImportsThroughADependencysDependency) {
+    if (!needModule("protobuf")) GTEST_SKIP() << "no pkg-config module protobuf on PKG_CONFIG_PATH: the generated code isn't compiled (PROTO-001)";
+    // Each task's library compiles what it generates, so that its
+    // protobuf.generate job runs.
+    auto task = [&](const std::string& name, const std::string& requires_) {
+        write(name + "/jolt.build", std::format("task {} {{\n  pb = use rule.protobuf.cxx {{ protos = [\"{}.proto\"] }}\n  use rule.cxx.library {{ use pb }}\n"
+                                                "  requires = [syslib.protobuf{}]\n  export headers {{ incpaths += pb.incpaths }}\n}}\n",
+                                                name, name, requires_.empty() ? std::string() : ", " + requires_));
+    };
+    task("a", "b");
+    task("b", "c");
+    task("c", "");
+    write("a/a.proto", "syntax = \"proto3\";\npackage a;\nimport \"b.proto\";\nmessage A { b.B b = 1; }\n");
+    write("b/b.proto", "syntax = \"proto3\";\npackage b;\nimport \"c.proto\";\nmessage B { c.C c = 1; }\n");
+    write("c/c.proto", "syntax = \"proto3\";\npackage c;\nmessage C { int64 value = 1; }\n");
+    auto r = run({"a"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    auto gen = jobs(r, "a@linux-amd64-gcc", "protobuf.generate");
+    ASSERT_EQ(gen.size(), 1u);
+    // protoc runs with -I for the .proto files of b and of c, and generates
+    // only a.pb.cc and a.pb.h.
+    const std::string cmd = command(*gen[0]);
+    for (const char* s : {"-Ia\n", "-Ib\n", "-Ic\n"}) EXPECT_NE(cmd.find(s), std::string::npos) << s << "\n" << cmd;
+    EXPECT_EQ(gen[0]->outputs, (std::vector<std::string>{"cpp/", "cpp/a.pb.cc", "cpp/a.pb.h"}));
+    bool readsC = false;
+    for (const auto& in : gen[0]->inputs) readsC |= in.text == "c/c.proto";
+    EXPECT_TRUE(readsC);
+
+    // Through a private dependency, c's proto artifact isn't passed on: a
+    // doesn't see it, and b.proto's import of c.proto isn't found.
+    task("b", "private c");
+    r = run({"a"});
+    EXPECT_EQ(r.exit_code, 1) << printed;
+    gen = jobs(r, "a@linux-amd64-gcc", "protobuf.generate");
+    ASSERT_EQ(gen.size(), 1u) << errors(r);
+    EXPECT_EQ(command(*gen[0]).find("-Ic\n"), std::string::npos) << command(*gen[0]);
+    EXPECT_NE(errors(r).find("c.proto"), std::string::npos) << errors(r);
+}
+
+// A .proto file of another task's directory that no proto artifact of a
+// dependency publishes isn't readable: importing it fails the job with
+// protoc's error naming the import (PROTO-001 rules 3 and 5).
+TEST_F(ProtobufTest, PROTO001_S08_ImportingAProtoFileThatNoDependencyPublishesFailsTheJob) {
+    write("common/jolt.build", "task common {\n}\n");
+    write("common/types.proto", "syntax = \"proto3\";\npackage common;\nmessage Id { int64 value = 1; }\n");
+    // The library compiles what api generates, so that its job runs.
+    write("api/jolt.build", std::string(apiBuild).replace(std::string(apiBuild).find("[syslib.protobuf]"), 17, "[syslib.protobuf, common]"));
+    write("api/api.proto", "syntax = \"proto3\";\npackage api;\nimport \"common/types.proto\";\nmessage Hello { common.Id id = 1; }\n");
+    auto r = run({"api"});
+    EXPECT_EQ(r.exit_code, 1) << printed;
+    auto gen = jobs(r, "api@linux-amd64-gcc", "protobuf.generate");
+    ASSERT_EQ(gen.size(), 1u) << errors(r);
+    for (const auto& in : gen[0]->inputs) EXPECT_NE(in.text, "common/types.proto");
+    const std::string e = errors(r);
+    for (const char* s : {"api@linux-amd64-gcc protobuf.generate", "protoc exited with code 1", "common/types.proto", "not found"}) {
+        EXPECT_NE(e.find(s), std::string::npos) << s << "\n" << e;
+    }
+}
+
+// rule.protobuf.go's module names the root of a Go module and takes
+// workspace paths only: a directory a job of the task produces, given in
+// its use block, or one of a dependency's artifact, given as go.module in
+// task scope, is an evaluation error naming the rule, the param and the
+// location (PROTO-002 rule 1, DSL-008 rule 36).
+TEST_F(ProtobufTest, PROTO002_APathAJobProducesIsAnErrorForModule) {
+    const std::string http = "use rule.http.get {\n    url    = \"https://files.example/svc.tar.gz\"\n    sha256 = \"" + std::string(64, 'a') + "\"\n  }\n";
+    write("srcs/jolt.build", "task srcs {\n  " + http + "}\n");
+    write("svc/api/api.proto", apiProto);
+    const std::string pb = "  pb = use rule.protobuf.go {\n    protos  = [\"api/api.proto\"]\n";
+    const std::vector<std::pair<std::string, std::string>> cases = {
+        {"task svc {\n  src = " + http + pb + "    module  = src.dir\n    package = \"api\"\n  }\n}\n", "svc/jolt.build:8:"},
+        {"task svc {\n  requires  = [srcs]\n  go.module = srcs.download.dir\n" + pb + "    package = \"api\"\n  }\n}\n", "svc/jolt.build:3:"}};
+    for (const auto& [build, line] : cases) {
+        SCOPED_TRACE(build);
+        write("svc/jolt.build", build);
+        auto r = run({"svc"});
+        EXPECT_NE(r.exit_code, 0);
+        const std::string e = errors(r);
+        for (const std::string& s : {std::string("rule.protobuf.go"), std::string("\"module\" (go.module)"), line, std::string("workspace paths only")}) {
+            EXPECT_NE(e.find(s), std::string::npos) << s << "\n" << e;
+        }
+        for (const auto& j : r.jobs) EXPECT_NE(j.kind, "job") << j.name;
+    }
+}
+
 TEST_F(ProtobufTest, PROTO001_S06_TheGrpcPluginFromATaskSetInTaskScope) {
     if (!OnPath("grpc_cpp_plugin")) GTEST_SKIP() << "no grpc_cpp_plugin on PATH: gRPC services aren't tested (PROTO-001)";
     if (!needModule("grpc++")) GTEST_SKIP() << "no pkg-config module grpc++ on PKG_CONFIG_PATH: the generated code isn't compiled (PROTO-001)";
@@ -566,6 +653,48 @@ TEST_F(ProtobufGoTest, PROTO002_S01_GeneratedGoBecomesPartOfTheProgramsPackage) 
     const std::string build = command(r, "go.build");
     EXPECT_NE(build.find("--overlay=api/api.pb.go="), std::string::npos) << build;
     EXPECT_EQ(jolt::ident::Output({Join(ws, ".jolt/out/linux-amd64/svc/bin/svc")}).value_or("(failed)"), "jolt\n");
+}
+
+// The Go module in a subdirectory of the task: rule.protobuf.go's module
+// comes from go.module, as rule.go.executable's does, and package, which
+// is resolved against it, places the generated files below the module
+// (PROTO-002 rule 1).
+TEST_F(ProtobufGoTest, PROTO002_S03_TheGoModuleInASubdirectoryOfTheTask) {
+    for (const char* f : {"svc/go.mod", "svc/go.sum", "svc/main.go"}) {
+        const std::string text = ReadFile(Join(ws, f));
+        Remove(Join(ws, f));
+        write(std::string("svc/go/") + (f + 4), text);
+    }
+    write("svc/jolt.build", "task svc {\n  go.module = \"go\"\n  pb = use rule.protobuf.go {\n    protos  = [\"api/api.proto\"]\n    package = \"go/api\"\n  }\n"
+                            "  use rule.go.executable { sources = pb.sources }\n}\n");
+    auto r = run({"svc"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    // pb.sources holds api/api.pb.go, its path below the module svc/go.
+    const auto* g = job(r, "protobuf.generate");
+    ASSERT_TRUE(g);
+    EXPECT_EQ(g->outputs, (std::vector<std::string>{"api/api.pb.go"}));
+    EXPECT_NE(command(r, "protobuf.generate").find("--go_out=${out}/api\n"), std::string::npos) << command(r, "protobuf.generate");
+    // The go.build job builds the module svc/go, with api/api.pb.go added
+    // to svc/go/api through -overlay.
+    const auto* b = job(r, "go.build");
+    ASSERT_TRUE(b);
+    auto module = b->fields.find("module");
+    ASSERT_NE(module, b->fields.end());
+    EXPECT_EQ(jolt::dsl::Value(module->second).text, "svc/go");
+    EXPECT_NE(command(r, "go.build").find("--overlay=api/api.pb.go="), std::string::npos) << command(r, "go.build");
+    // The program, named after the package's directory svc/go (GO-001).
+    EXPECT_EQ(jolt::ident::Output({Join(ws, ".jolt/out/linux-amd64/svc/bin/go")}).value_or("(failed)"), "jolt\n");
+
+    // A package outside the module is an evaluation error naming the task,
+    // the package and the module.
+    write("svc/jolt.build", "task svc {\n  go.module = \"go\"\n  pb = use rule.protobuf.go {\n    protos  = [\"api/api.proto\"]\n    package = \"api\"\n  }\n"
+                            "  use rule.go.executable { sources = pb.sources }\n}\n");
+    r = run({"svc"});
+    EXPECT_NE(r.exit_code, 0);
+    const std::string e = errors(r);
+    for (const char* s : {"svc/jolt.build:", "the task \"svc\"", "the package \"svc/api\"", "the module \"svc/go\""}) {
+        EXPECT_NE(e.find(s), std::string::npos) << s << "\n" << e;
+    }
 }
 
 TEST_F(ProtobufGoTest, PROTO002_S02_GrpcServicesAreGeneratedWithGrpcTrue) {

@@ -323,6 +323,36 @@ TEST_F(FlatbuffersTest, FLATBUF001_ASchemaWithoutServicesHasNoGrpcFiles) {
     EXPECT_EQ(gen[0]->outputs, (std::vector<std::string>{"cpp/", "cpp/monster_generated.h"}));
 }
 
+// With grpc = true, a schema a job of the same task produces is an
+// evaluation error naming the schema and the param grpc: its rpc_service
+// declarations are read when the task is evaluated (FLATBUF-001 rule 6).
+// The scenario's result is named gen, which DSL-008 forbids for a result
+// of a rule of the family gen: here it is fbs.
+TEST_F(FlatbuffersTest, FLATBUF001_S07_GrpcWithASchemaTheTaskGeneratesIsAnEvaluationError) {
+    write("build/rules/gen.rules", R"(rule gen.fbs {
+  use host.jtcopy
+  job {
+    outputs = ["monster.fbs"]
+    run     = ["${host.jtcopy}", "__jolt-test", "copy", "monster.fbs", "${out}/monster.fbs"]
+  }
+  provides schemas = outputs(".fbs")
+}
+)");
+    write("msg/jolt.build", "task msg {\n  fbs = use rule.gen.fbs\n  fb = use rule.flatbuffers.cxx {\n    schemas = fbs.schemas\n    grpc    = true\n  }\n"
+                            "  use rule.cxx.library { use fb }\n}\n");
+    auto r = run({"msg"});
+    EXPECT_NE(r.exit_code, 0);
+    const std::string e = errors(r);
+    for (const char* s : {"msg/jolt.build:", "the task \"msg\"", "grpc (flatbuffers.grpc) = true", "the schema \"monster.fbs\""}) {
+        EXPECT_NE(e.find(s), std::string::npos) << s << "\n" << e;
+    }
+    EXPECT_FALSE(ranJob(r, "msg@")) << printed;
+    // Without grpc, the generated schema is compiled.
+    write("msg/jolt.build", "task msg {\n  fbs = use rule.gen.fbs\n  fb = use rule.flatbuffers.cxx { schemas = fbs.schemas }\n}\n");
+    r = run({"msg"});
+    EXPECT_EQ(jobsOf(r, "msg@linux-amd64-gcc", "flatbuffers.generate").size(), 1u) << errors(r);
+}
+
 TEST_F(FlatbuffersTest, FLATBUF001_S05_ASchemaThatDoesntCompileFailsTheJob) {
     write("msg/monster.fbs", "namespace msg;\n\ntable Monster { name: string hp: short; }\n");
     auto r = run({"msg"});
@@ -579,6 +609,48 @@ TEST_F(FlatbuffersGoTest, FLATBUF001_GrpcServicesForGo) {
     EXPECT_NE(command(*build[0]).find("--overlay=msg/Greeter_grpc.go="), std::string::npos);
     EXPECT_NE(r.exit_code, 0);
     EXPECT_NE((errors(r) + printed).find("google.golang.org/grpc"), std::string::npos) << errors(r) << printed;
+}
+
+// Go code is one file per schema, in the package named after the last
+// element of package (FLATBUF-001 rule 8).
+TEST_F(FlatbuffersGoTest, FLATBUF001_S08_GoCodeIsOneFilePerSchemaInThePackageNamedAfterPackage) {
+    write("svc/jolt.build", "task svc {\n  fb = use rule.flatbuffers.go {\n    schemas = [\"msg/monster.fbs\"]\n    package = \"internal/msg\"\n  }\n"
+                            "  use rule.go.executable { sources = fb.sources }\n}\n");
+    std::string main = ReadFile(Join(ws, "svc/main.go"));
+    const std::string old = "\"example.com/svc/msg\"";
+    main.replace(main.find(old), old.size(), "\"example.com/svc/internal/msg\"");
+    write("svc/main.go", main);
+    auto r = run({"svc"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    auto gen = jobs(r, "flatbuffers.generate");
+    ASSERT_EQ(gen.size(), 1u);
+    EXPECT_EQ(command(*gen[0]), "${host.flatc}\n--go\n--gen-onefile\n--go-namespace\nmsg\n-o\n${out}/internal/msg\n-I\nsvc/msg\nsvc/msg/monster.fbs\n");
+    EXPECT_EQ(gen[0]->outputs, (std::vector<std::string>{"internal/msg/monster_generated.go"}));
+    auto build = jobs(r, "go.build");
+    ASSERT_EQ(build.size(), 1u);
+    EXPECT_NE(command(*build[0]).find("--overlay=internal/msg/monster_generated.go="), std::string::npos) << command(*build[0]);
+    // The program imports example.com/svc/internal/msg and calls it as the
+    // package msg (msg.MonsterStart), which only builds if the generated
+    // file is in the package msg.
+    EXPECT_EQ(jolt::ident::Output({Join(ws, ".jolt/out/linux-amd64/svc/bin/svc")}).value_or("(failed)"), "jolt 7\n");
+}
+
+// With grpc = true, a schema whose namespace's last element isn't the Go
+// package's name is an evaluation error naming the schema, the namespace
+// and the package (FLATBUF-001 rule 8).
+TEST_F(FlatbuffersGoTest, FLATBUF001_S09_AGrpcSchemaWhoseNamespaceDoesntMatchTheGoPackageIsAnEvaluationError) {
+    write("svc/msg/monster.fbs", "namespace game.data;\n\ntable Monster { name: string; hp: short = 100; }\n\nroot_type Monster;\n\n"
+                                 "rpc_service Greeter { Say(Monster): Monster; }\n");
+    write("svc/jolt.build", "task svc {\n  fb = use rule.flatbuffers.go {\n    schemas = [\"msg/monster.fbs\"]\n    package = \"msg\"\n    grpc    = true\n  }\n"
+                            "  use rule.go.executable { sources = fb.sources }\n}\n");
+    auto r = run({"svc"});
+    EXPECT_NE(r.exit_code, 0);
+    const std::string e = errors(r);
+    for (const char* s : {"svc/jolt.build:", "the task \"svc\"", "the schema \"svc/msg/monster.fbs\"", "the namespace \"game.data\"",
+                          "the package \"msg\""}) {
+        EXPECT_NE(e.find(s), std::string::npos) << s << "\n" << e;
+    }
+    EXPECT_FALSE(ranJob(r, "flatbuffers.generate")) << printed;
 }
 
 // ---- Rust

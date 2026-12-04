@@ -7,6 +7,7 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <format>
 #include <string>
 
 using namespace jolt;
@@ -192,10 +193,15 @@ TEST(CMAKE001, PkgconfigWithLibsOrSharedIsAnError) {
     f["libs"] = Value::List(std::vector<Value>{});
     EXPECT_FALSE(cmake::native::Check("cmake.install", f, "lib"));
     f["shared"] = Value::Bool(true);
+    // CMAKE-001 rule 22, MESON-001 rule 20: naming the task and both params.
     for (const char* kind : {"cmake", "cmake.install", "meson", "meson.install"}) {
-        auto shared = cmake::native::Check(kind, f, "lib");
+        const std::string family = std::string(kind).substr(0, std::string(kind).find('.'));
+        auto shared = cmake::native::Check(kind, f, "lib", [&](const std::string& n) { return family + "." + n; });
         ASSERT_TRUE(shared) << kind;
-        EXPECT_NE(shared->message.find("isn't supported yet"), std::string::npos) << shared->message;
+        EXPECT_EQ(shared->field, "pkgconfig");
+        EXPECT_EQ(shared->message, std::format("the task \"lib\" sets {0}.pkgconfig with {0}.shared = true: a task's shared libraries can't be "
+                                               "taken from its pkg-config modules; set libs instead",
+                                               family));
     }
     EXPECT_FALSE(cmake::native::Check("cmake.configure", f, "lib"));
     auto r = cmake::Translate(f, context());

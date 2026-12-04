@@ -30,11 +30,16 @@ struct FieldError {
     std::string message;
 };
 
-// A job's fields checked where the task sets them: schemas isn't empty, and
-// a Go package is a directory below the task's recipe directory
-// (FLATBUF-001 rules 2, 6). names gives the name messages call a field by.
+// A job's fields checked where the task sets them: schemas isn't empty; a
+// Go package is a directory below the task's recipe directory; with grpc
+// for C++ or Go, no schema is a file a job produces, whose rpc_service
+// declarations can't be read when the task is evaluated; and with grpc for
+// Go, the last element of each schema's namespace, as read_file gives its
+// text, is the name of the Go package (FLATBUF-001 rules 2, 6, 8). names
+// gives the name messages call a field by.
 std::optional<FieldError> Check(const cxx::FieldValues& fields, const std::string& task, const std::string& task_dir,
-                                const std::function<std::string(const std::string&)>& names = {});
+                                const std::function<std::string(const std::string&)>& names = {},
+                                const std::function<std::optional<std::string>(const std::string&)>& read_file = {});
 
 // The command of a flatbuffers.generate job: flatc with the language's
 // option, --grpc with grpc, -o, -I for each include path and the flags, for
@@ -57,5 +62,10 @@ std::string Failure(const cxx::FieldValues& fields, int exit_code, const std::st
 // The names of the rpc_service declarations of a schema's text, in order,
 // without its comments and string literals.
 std::vector<std::string> Services(const std::string& schema);
+
+// The namespace a schema's text declares, as game.data: that of its last
+// namespace declaration, without its comments and string literals; nothing
+// if it declares none.
+std::optional<std::string> Namespace(const std::string& schema);
 
 }  // namespace jolt::flatbuffers
