@@ -2448,6 +2448,16 @@ requirements:
       # of the same task pulls; a later one doesn't count.
       - kind: acceptance
         ref: tests/acceptance/oci_test.cpp#OciSameTaskTest.DOCKER001_AnImagePulledOnALaterUseLineIsntFound
+      # On a worker (DIST-001), as locally: the defaults of platform and tags
+      # (from the configuration and the task's name) are resolved into the
+      # declared job's own fields, and the image's files are named by the
+      # job's declared outputs, so that the worker, which has neither the
+      # configuration nor the task's name, builds the same image under the
+      # same fingerprints.
+      - kind: acceptance
+        ref: tests/acceptance/oci_test.cpp#OciBuildTest.DOCKER001_TheDefaultPlatformAndTagsAreInTheJobsOwnFields
+      - kind: integration
+        ref: tests/acceptance/cluster_test.cpp#ClusterTest.DOCKER001_AnImageWithoutPlatformIsBuiltOnAWorker
   - id: DOCKER-002
     implementation:
       - src/oci/oci.hpp
@@ -2478,6 +2488,10 @@ requirements:
       # type than the param it would reach, are evaluation errors.
       - kind: acceptance
         ref: tests/acceptance/oci_test.cpp#OciSameTaskTest.DOCKER002
+      # The default platform is resolved into the declared job's own
+      # fields, so that a worker pulls the configuration's platform too.
+      - kind: acceptance
+        ref: tests/acceptance/oci_test.cpp#OciTest.DOCKER002_TheDefaultPlatformIsInTheJobsOwnFields
   - id: DOCKER-003
     implementation:
       - src/oci/oci.hpp

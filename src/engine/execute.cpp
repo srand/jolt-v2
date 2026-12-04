@@ -2237,7 +2237,7 @@ RunResult Executor::runOciBuild(const RunRequest& req, const std::string& root) 
         if (auto e = cache_.ExtractFile(ident::Hex(req.producers.at(a.producer)), a.text, file)) return failed(*e);
         stages[d] = file;
     }
-    auto built = oci::Build(bj, plan, oci::BuildInput{contextDir, bases, stages, slash(stage, "tmp"), slash(stage, "out"), req.task});
+    auto built = oci::Build(bj, plan, oci::BuildInput{contextDir, bases, stages, slash(stage, "tmp"), slash(stage, "out"), job.outputs});
     if (auto* e = std::get_if<oci::DockerfileError>(&built)) return failed(where(*e));
     if (auto e = cache_.Store(fp, slash(stage, "out"), std::get<std::vector<std::string>>(built), "")) return failed(*e);
     print_(report("succeeded", req.name, seconds(std::chrono::steady_clock::now() - start), ""));

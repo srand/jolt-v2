@@ -130,7 +130,9 @@ struct BuildInput {
     std::map<std::size_t, std::string> stages;  // the results of the stages the job's stage reads
     std::string tmp;       // scratch space
     std::string out;       // where its outputs go
-    std::string task;
+    // The job's outputs, as BuildOutputs gave them when it was declared:
+    // their names carry the task's, which a worker doesn't know (DIST-001).
+    std::vector<std::string> outputs;
 };
 
 // Assembles the image: writes the archive (or rootfs/) and the digest

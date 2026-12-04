@@ -1918,6 +1918,16 @@ private:
         auto checked = oci::CheckBuild(fields, t_.name, taskDir, config_->attrs.at("os").Plain() + "/" + config_->attrs.at("arch").Plain(), tagsGiven, wf, paramOf);
         if (auto* e = std::get_if<oci::FieldError>(&checked)) failAt(e->field, e->message);
         const oci::BuildJob& j = std::get<oci::BuildJob>(checked);
+        // The platform and tags as their defaults resolve them here, from
+        // the configuration and the task's name, in the job's own fields: a
+        // worker runs the job with neither (DIST-001), and gives it the same
+        // fingerprint as a local build, which covers them either way.
+        fields["platform"] = Value::String(j.platform);
+        {
+            std::vector<Value> tags;
+            for (const auto& t : j.tags) tags.push_back(Value::String(t));
+            fields["tags"] = Value::List(std::move(tags));
+        }
         std::string text = j.source;
         if (!j.text) {
             text = readFile(inWorkspace(ctx_.workspace, j.source)).value_or("");
@@ -2575,6 +2585,9 @@ private:
         if (kind == "oci.pull") {  // DOCKER-002
             auto checked = oci::CheckPull(fields, t_.name, config_->attrs.at("os").Plain() + "/" + config_->attrs.at("arch").Plain(), paramOf);
             if (auto* e = std::get_if<oci::FieldError>(&checked)) failAt(e->field, e->message);
+            // Its platform as the configuration resolves it, in the job's own
+            // fields, as oci.build's (DIST-001).
+            fields["platform"] = Value::String(std::get<oci::PullJob>(checked).platform);
         }
         if (kind == "oci.push") {  // DOCKER-003
             auto checked = oci::CheckPush(fields, t_.name, paramOf);

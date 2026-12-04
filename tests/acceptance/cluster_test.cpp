@@ -1802,10 +1802,9 @@ TEST_F(ClusterTest, SANDBOX008_ARemoteJobRunsInsideTheImageOnAWorker) {
     MkdirAll(Join(ws, "image"));
     ASSERT_TRUE(CopyFile(Join(ws, ".jolt/out/linux-amd64-gcc/fake/bin/fake"), Join(ws, "image/fake")));
     RemoveAll(Join(ws, "fake"));
-    // Built on the client (DIST-006): the worker fetches the image from the
-    // shared cache. (An oci.build job on a worker doesn't get its task and
-    // platform yet, which this test isn't about.)
-    write("image/jolt.build", "task py.env {\n  local = true\n  use rule.oci.build\n}\n");
+    // Built on the worker too, without a platform: the worker fetches the
+    // image from the shared cache.
+    write("image/jolt.build", "task py.env {\n  use rule.oci.build\n}\n");
     write("image/Dockerfile", "FROM scratch\nCOPY --chmod=755 fake /usr/bin/python3\nENV PATH=/usr/bin IMAGE_VAR=one\n");
     write("build/rules/py.rules", R"(host python3
 
@@ -1843,4 +1842,40 @@ rule py.test {
     EXPECT_TRUE(cached(Join(base, "w1", "cache"), fps[0])) << workerLogs();
     // The worker unpacked the image into its own local cache.
     EXPECT_EQ(ReadDirNames(Join(base, "w1", "cache", "roots")).size(), 1u) << workerLogs();
+}
+
+// An oci.build job runs on a worker as on the client (DOCKER-001, DIST-001):
+// the task sets neither oci.platform nor oci.tags, whose defaults come from
+// the configuration and the task's name, which the client resolved when it
+// declared the job. Its stages run there, with the local build's
+// fingerprints, and its artifact holds the same files.
+TEST_F(ClusterTest, DOCKER001_AnImageWithoutPlatformIsBuiltOnAWorker) {
+    write("build/rules/none.rules", "# The builtin rule.oci.build only.\n");
+    write("app/jolt.build", "task app.image {\n  use rule.oci.build\n}\n");
+    write("app/hello.txt", "hello\n");
+    write("app/Dockerfile", "FROM scratch AS builder\nCOPY hello.txt /hello.txt\n\nFROM scratch\nCOPY --from=builder /hello.txt /srv/hello.txt\n");
+    workspace(false);
+    auto local = run({"app.image"}, false, Join(base, "local-cache"));
+    ASSERT_EQ(local.exit_code, 0) << errors(local) << printed;
+    const std::string out = ".jolt/out/linux-amd64-gcc/app.image/image/";
+    const std::string archive = readFile(Join(ws, out + "app.image.oci.tar"));
+    const std::string digest = readFile(Join(ws, out + "app.image.digest"));
+    ASSERT_FALSE(archive.empty());
+    ASSERT_TRUE(digest.starts_with("sha256:")) << digest;
+    const auto localFps = fingerprintsOf(local, "app.image@linux-amd64-gcc");
+    ASSERT_EQ(localFps.size(), 2u);
+    RemoveAll(Join(ws, ".jolt"));
+
+    startWorker("w1");
+    workspace(true);
+    auto r = run({"app.image"}, true, Join(base, "remote-cache"));
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed << workerLogs();
+    EXPECT_EQ(fingerprintsOf(r, "app.image@linux-amd64-gcc"), localFps);
+    // Both stages ran on the worker, which keeps their artifacts.
+    for (const auto& fp : localFps) EXPECT_TRUE(cached(Join(base, "w1", "cache"), fp)) << fp << workerLogs();
+    // The image the worker built, under the task's name: the same bytes,
+    // tagged with the task's name, for the configuration's platform.
+    EXPECT_EQ(readFile(Join(ws, out + "app.image.oci.tar")), archive);
+    EXPECT_EQ(readFile(Join(ws, out + "app.image.digest")), digest);
+    EXPECT_FALSE(contains(errors(r) + printed + workerLogs(), "isn't of the form")) << errors(r) << printed << workerLogs();
 }

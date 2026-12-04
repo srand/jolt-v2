@@ -1476,7 +1476,8 @@ std::variant<std::vector<std::string>, DockerfileError> Build(const BuildJob& jo
     doc.mediaType = OciManifest;
     std::string digest = DigestOf(doc.bytes);
 
-    auto outputs = BuildOutputs(in.task, job, plan);
+    const std::vector<std::string>& outputs = in.outputs;
+    if (outputs.size() != (target ? 2u : 1u)) return DockerfileError{0, "the job's outputs aren't those of its stage"};
     std::vector<std::string> written;
     if (!target) {
         // A stage the target reads: its result, for the stages that read it.

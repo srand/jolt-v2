@@ -412,6 +412,25 @@ TEST_F(OciTest, DOCKER002_S02_APulledImageIsFoundInTheCacheAndNotFetchedAgain) {
     EXPECT_TRUE(received.empty());
 }
 
+// The platform the configuration gives, when the task sets none, is in the
+// declared job's own fields, so that a worker, which has neither the
+// configuration nor the task, pulls the same image (DIST-001).
+TEST_F(OciTest, DOCKER002_TheDefaultPlatformIsInTheJobsOwnFields) {
+    auto r = run({"busybox"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    std::size_t pulls = 0;
+    for (const auto& i : r.instances) {
+        if (i.name != "busybox@linux-amd64-gcc") continue;
+        for (const auto& j : i.jobs) {
+            if (j.kind != "oci.pull") continue;
+            ++pulls;
+            ASSERT_TRUE(j.fields.contains("platform"));
+            EXPECT_EQ(j.fields.at("platform").Plain(), "linux/amd64");
+        }
+    }
+    EXPECT_EQ(pulls, 1u);
+}
+
 TEST_F(OciTest, DOCKER002_S03_ARegistryThatServesAnotherDigestFailsTheJob) {
     // The digest names content the registry serves differently.
     std::string expected = digestOf(index);
@@ -832,6 +851,33 @@ TEST_F(OciBuildTest, DOCKER001_S01_JoltAssemblesTheImageAndPublishesItAsAnOciArc
             }
         }
     }
+}
+
+// The defaults of platform and tags, from the configuration and the task's
+// name, are in each declared job's own fields, so that a worker, which has
+// neither, builds the same image (DIST-001).
+TEST_F(OciBuildTest, DOCKER001_TheDefaultPlatformAndTagsAreInTheJobsOwnFields) {
+    write("app/hello.sh", "echo hello\n");
+    write("app/Dockerfile", "FROM scratch AS files\nCOPY hello.sh /hello.sh\nFROM scratch\nCOPY --from=files /hello.sh /srv/hello.sh\n");
+    write("app/jolt.build", "task app.image {\n  use rule.oci.build\n}\n");
+    auto r = run({"app.image"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    std::size_t builds = 0;
+    for (const auto& i : r.instances) {
+        if (i.name != "app.image@linux-amd64-gcc") continue;
+        for (const auto& j : i.jobs) {
+            if (j.kind != "oci.build") continue;
+            ++builds;
+            ASSERT_TRUE(j.fields.contains("platform"));
+            EXPECT_EQ(j.fields.at("platform").Plain(), "linux/amd64");
+            ASSERT_TRUE(j.fields.contains("tags"));
+            ASSERT_EQ(j.fields.at("tags").items.size(), 1u);
+            EXPECT_EQ(j.fields.at("tags").items[0].Plain(), "app.image");
+        }
+    }
+    EXPECT_EQ(builds, 2u);
+    Built b = readImage(archive());
+    EXPECT_NE(b.files["index.json"].find("\"org.opencontainers.image.ref.name\":\"app.image\""), std::string::npos) << b.files["index.json"];
 }
 
 TEST_F(OciBuildTest, DOCKER001_S02_BuildingAgainWithTheSameInputsFindsTheImageInTheCache) {
