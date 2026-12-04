@@ -94,9 +94,12 @@ task jolt.verify {
   requires = [jolt.tests]
   # The sources and crates of the protobuf and FlatBuffers runtimes, which
   # the tests of their Go and Rust rules build with (PROTO-002, PROTO-003,
+  # FLATBUF-001), and PKG_CONFIG_PATH, where the tests of their C++ rules
+  # find the static protobuf, gRPC and FlatBuffers libraries (PROTO-001,
   # FLATBUF-001): shell.nix sets these variables to paths in /nix/store,
   # which host.git and host.rustc make readable.
   env = [
+    "PKG_CONFIG_PATH",
     "JOLT_TEST_GO_PROTOBUF",
     "JOLT_TEST_GO_PROTOBUF_VERSION",
     "JOLT_TEST_RUST_PROST",

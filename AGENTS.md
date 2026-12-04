@@ -150,11 +150,15 @@ which the tests of the protobuf rules generate code with, and flatc, which
 the tests of the FlatBuffers rules generate code with. Anything else a test runs is the test
 program itself (`tests/sandbox/helper.hpp`), so tests use C++ (and go++)
 rather than external tools. Its `env` passes shell.nix's
-`JOLT_TEST_GO_PROTOBUF`, `JOLT_TEST_RUST_PROST`, `JOLT_TEST_GO_FLATBUFFERS`
-and `JOLT_TEST_RUST_FLATBUFFERS` (and the two `_VERSION`s) from the
-client's environment into the job, so that the end-to-end tests of the
-protobuf and FlatBuffers rules run there: run it inside nix-shell, or they
-skip.
+`PKG_CONFIG_PATH` (the static protobuf, gRPC and FlatBuffers libraries the
+C++ tests of those rules compile and link with), `JOLT_TEST_GO_PROTOBUF`,
+`JOLT_TEST_RUST_PROST`, `JOLT_TEST_GO_FLATBUFFERS` and
+`JOLT_TEST_RUST_FLATBUFFERS` (and the two `_VERSION`s) from the client's
+environment into the job, so that the end-to-end tests of the protobuf and
+FlatBuffers rules run there: run it inside nix-shell, or they skip. Their
+Go tests skip in jolt.verify all the same: shell.nix provides no go, so
+jolt.verify grants no `host.go`; they run when the test program runs
+directly in nix-shell with a go on PATH.
 
 `scripts/servers.sh up|down|status` runs a test scheduler and shared cache
 on another Linux machine over ssh (`JOLT_SERVERS_SSH`, default `mac`): it
