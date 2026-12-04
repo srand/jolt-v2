@@ -66,6 +66,7 @@ class CMakeNativeTest : public ::testing::Test {
 protected:
     std::string base, ws, cache;
     std::string printed;
+    int verbosity = 0;
     gopp::ptr<gopp::httptest::Server> server;
 
     void SetUp() override {
@@ -110,6 +111,7 @@ protected:
         o.cwd = ws;
         o.requests = std::move(requests);
         o.cache_dir = cache;
+        o.verbosity = verbosity;
         o.print = [this](const std::string& s) { printed += s; };
         if (server) o.http.transport = server->Client().Transport;
         return RunSession(o);
@@ -376,6 +378,38 @@ TEST_F(CMakeNativeTest, CMAKE002_S11_ADownloadedSourceTreeIsBuiltAsEdges) {
     EXPECT_TRUE(configure->inputs[0].producer.starts_with("mini_src@linux-amd64-gcc/")) << configure->inputs[0].producer;
     EXPECT_TRUE(ran(r, edge("CMakeFiles/mini.dir/a.c.o"))) << printed;
     EXPECT_TRUE(ran(r, edge("CMakeFiles/mini.dir/b.c.o"))) << printed;
+    EXPECT_TRUE(Exists(out("mini/archive/install/lib/libmini.a")));
+}
+
+// A source tree in a dependency's artifact is shown to the configure job and
+// to each compile that reads all of it from the local cache, without a copy
+// in each job's staging directory (SANDBOX-001 rule 16, ADR-0020): a copy
+// per compile of a large project took tens of GB of ~/.cache/jolt/jobs while
+// its jobs waited to run, and stayed there when the build was killed.
+TEST_F(CMakeNativeTest, SANDBOX001_S17_ADownloadedSourceTreeIsShownToEachJobWithoutACopy) {
+    auto [url, sha] = serve("mini-1.0.tar.gz", tarGzOf(Join(ws, "third_party/mini/src"), "mini-1.0"));
+    write("third_party/mini/jolt.build", "task mini_src {\n  use rule.http.get\n  http.url    = \"" + url + "\"\n  http.sha256 = \"" + sha +
+                                             "\"\n  http.strip  = 1\n}\n\ntask mini {\n  use rule.cmake\n  requires     = [mini_src]\n"
+                                             "  cmake.srcdir = mini_src.download.dir\n  cmake.libs   = [\"mini\"]\n}\n");
+    RemoveAll(Join(ws, "third_party/mini/src"));
+    verbosity = 2;
+    auto r = run({"mini@linux-amd64-gcc"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed.substr(0, 4000);
+    std::string fp;
+    for (const auto& i : r.instances) {
+        if (i.name == "mini_src@linux-amd64-gcc" && !i.fingerprints.empty()) fp = i.fingerprints[0];
+    }
+    ASSERT_EQ(fp.size(), 64u);
+    // What the jobs read: the cache's directory of the tree.
+    const std::string shown = "\n  " + Join(cache, "artifacts", fp.substr(0, 2), fp, "files", "tree") + "\n";
+    std::size_t views = 0;
+    for (auto at = printed.find(shown); at != std::string::npos; at = printed.find(shown, at + 1)) ++views;
+    EXPECT_GE(views, 3u) << printed.substr(0, 4000);  // configure, and the compiles of a.c and b.c
+    // No job's staging directory held a copy of it.
+    std::istringstream lines(printed);
+    for (std::string line; std::getline(lines, line);) {
+        EXPECT_FALSE(line.starts_with("  " + Join(cache, "jobs") + "/") && line.ends_with("/src")) << line;
+    }
     EXPECT_TRUE(Exists(out("mini/archive/install/lib/libmini.a")));
 }
 

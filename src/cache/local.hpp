@@ -187,8 +187,8 @@ public:
     };
     Removed RemoveAll();
 
-    // The bytes the cache's artifacts and roots take, and eviction down to
-    // the limit.
+    // The bytes the cache's artifacts, include records and roots take, and
+    // eviction down to the limit, least recently used first (CACHE-001).
     std::uint64_t Size();
     void EvictToLimit();
 

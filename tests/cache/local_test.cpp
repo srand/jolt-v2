@@ -213,6 +213,62 @@ TEST_F(LocalCacheTest, S07_HeldArtifactIsNeverEvicted) {
     c->Release(fp('4'), "build-1");
 }
 
+// ---- include records (IDENT-002), which are evicted with artifacts, least
+// recently used first (CACHE-001 rule 9)
+
+namespace {
+
+// An include record of about n bytes on disk: one header with a long path.
+LocalCache::IncludeRecord bigRecord(std::size_t n, char c = 'h') {
+    jolt::ident::ReadHeader h;
+    h.path = std::string(n, c) + ".h";
+    return {h};
+}
+
+}  // namespace
+
+TEST_F(LocalCacheTest, CACHE001_IncludeRecordsCountTowardTheSizeLimit) {
+    auto c = open(100000);
+    write("big", std::string(4000, 'x'));
+    ASSERT_FALSE(c->Store(fp('1'), out, {"big"}, ""));
+    const std::uint64_t before = c->Size();
+    c->AddIncludeRecord(fp('b'), bigRecord(3000));
+    EXPECT_GE(c->Size(), before + 3000);
+    EXPECT_LT(c->Size(), before + 3200);
+}
+
+TEST_F(LocalCacheTest, CACHE001_S06_TheLeastRecentlyUsedIncludeRecordsAreEvictedWithArtifacts) {
+    auto c = open(10000);
+    c->AddIncludeRecord(fp('b'), bigRecord(3000));
+    sleepMs(20);
+    write("big", std::string(4000, 'x'));
+    ASSERT_FALSE(c->Store(fp('1'), out, {"big"}, ""));
+    sleepMs(20);
+    // Over the limit with the records, not without them.
+    ASSERT_FALSE(c->Store(fp('2'), out, {"big"}, ""));
+    EXPECT_TRUE(c->IncludeRecords(fp('b')).empty());
+    EXPECT_TRUE(c->Has(fp('1')));
+    EXPECT_TRUE(c->Has(fp('2')));
+    EXPECT_LE(c->Size(), 10000u);
+}
+
+TEST_F(LocalCacheTest, CACHE001_S06_AMatchedIncludeRecordIsUsed) {
+    auto c = open(10000);
+    const auto record = bigRecord(3000);
+    c->AddIncludeRecord(fp('b'), record);
+    sleepMs(20);
+    write("big", std::string(4000, 'x'));
+    ASSERT_FALSE(c->Store(fp('1'), out, {"big"}, ""));
+    sleepMs(20);
+    c->MatchedIncludeRecord(fp('b'), record);  // a use: now 1 is the least recently used
+    sleepMs(20);
+    ASSERT_FALSE(c->Store(fp('2'), out, {"big"}, ""));
+    EXPECT_EQ(c->IncludeRecords(fp('b')), std::vector<LocalCache::IncludeRecord>{record});
+    EXPECT_FALSE(c->Has(fp('1')));
+    EXPECT_TRUE(c->Has(fp('2')));
+    EXPECT_LE(c->Size(), 10000u);
+}
+
 TEST_F(LocalCacheTest, S08_CorruptArtifactIsRemoved) {
     auto c = open();
     write("lib.a", "archive");

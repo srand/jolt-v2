@@ -859,14 +859,17 @@ LocalCache::Removed LocalCache::RemoveAll() {
     return out;
 }
 
-std::uint64_t LocalCache::Size() { return regularBytes(join(dir_, "artifacts")) + regularBytes(join(dir_, "roots")); }
+std::uint64_t LocalCache::Size() {
+    return regularBytes(join(dir_, "artifacts")) + regularBytes(join(dir_, "includes")) + regularBytes(join(dir_, "roots"));
+}
 
 void LocalCache::evict(std::uint64_t need) {
+    enum class Kind { artifact, includes, root };
     struct Entry {
-        std::string fp;     // or a root's name
+        std::string fp;     // or a root's name, or the file of a compile's include records
         std::int64_t used;  // ns since the epoch; the least for none
         std::uint64_t size;
-        bool root = false;
+        Kind kind = Kind::artifact;
     };
     std::vector<Entry> all;
     const std::string artifacts = join(dir_, "artifacts");
@@ -889,15 +892,37 @@ void LocalCache::evict(std::uint64_t need) {
         const std::string at = join(roots, it->Name());
         std::int64_t used = std::numeric_limits<std::int64_t>::min();
         if (auto [fi, uerr] = os::Stat(join(at, usedName)); !uerr) used = fi->ModTime().UnixNano();
-        all.push_back(Entry{it->Name().str(), used, regularBytes(at), true});
+        all.push_back(Entry{it->Name().str(), used, regularBytes(at), Kind::root});
+    }
+    // The include records of each compile's base fingerprint (IDENT-002),
+    // by their last use: their file is rewritten whenever a record is added
+    // or matched.
+    const std::string includes = join(dir_, "includes");
+    auto [ipres, ierr] = os::ReadDir(includes);
+    for (const auto& pre : ipres) {
+        const std::string predir = join(includes, pre->Name());
+        auto [files, ferr] = os::ReadDir(predir);
+        for (const auto& it : files) {
+            const std::string base = it->Name().str();
+            if (!validFingerprint(base)) continue;  // a lock, or a rewrite in progress
+            auto [fi, serr] = os::Lstat(join(predir, base));
+            if (serr || !fi->Mode().IsRegular()) continue;
+            all.push_back(Entry{join(predir, base), fi->ModTime().UnixNano(), static_cast<std::uint64_t>(fi->Size()), Kind::includes});
+        }
     }
     std::sort(all.begin(), all.end(), [](const Entry& a, const Entry& b) { return a.used < b.used; });
     std::uint64_t freed = 0;
     for (const auto& e : all) {
         if (freed >= need) break;
-        if (e.root) {
+        if (e.kind == Kind::root) {
             // Never while a job uses it, as a held artifact.
             if (auto n = removeRoot(e.fp)) freed += *n;
+            continue;
+        }
+        if (e.kind == Kind::includes) {
+            // Its lock file stays, as RemoveIncludeRecords leaves it: another
+            // build may hold it.
+            if (!os::Remove(e.fp)) freed += e.size;
             continue;
         }
         if (held(e.fp)) continue;  // never evicted while held; the cache stays over its limit instead

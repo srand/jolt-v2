@@ -3442,18 +3442,47 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
             }
         } else {
             const std::string hex = ident::Hex(req.producers.at(srcdir->producer));
-            std::string dir = slash(stage, "src");
-            os::MkdirAll(dir, 0777);
             if (!artifactHas(cache_, hex, srcdir->text)) {
                 res.error = missingPath(req, srcdir->producer, srcdir->text);
                 return res;
             }
-            if (whole) {
+            std::string dir = slash(stage, "src");
+            // Where the local cache holds a path of the artifact.
+            auto inCache = [&](std::string sub) {
+                while (sub.ends_with("/")) sub.pop_back();
+                return sub.empty() ? cache_.FilesDir(hex) : slash(cache_.FilesDir(hex), sub);
+            };
+            if (ViewsDependencies()) {
+                // The tree, or the files of it the job reads, as the local
+                // cache holds them, shown read-only without a copy per job
+                // (SANDBOX-001, ADR-0020): a copy for each compile of a large
+                // project takes more time and disk than the compile, and
+                // every job of a build may be staging at once. Their files
+                // are checked first (CACHE-001).
+                if (whole) {
+                    if (auto e = cache_.Check(hex, srcdir->text)) {
+                        res.error = *e;
+                        return res;
+                    }
+                    dir = inCache(srcdir->text);
+                } else {
+                    for (const auto& in : job.inputs) {
+                        if (in.producer != srcdir->producer || in.text.size() <= srcdir->text.size()) continue;
+                        if (auto e = cache_.Check(hex, in.text)) {
+                            res.error = *e;
+                            return res;
+                        }
+                        fixed.push_back(sandbox::Mount{inCache(in.text), false, slash(native::SourceDir, relativeTo(in.text, srcdir->text))});
+                    }
+                }
+            } else if (whole) {
+                os::MkdirAll(dir, 0777);
                 if (auto e = cache_.ExtractFile(hex, srcdir->text, dir)) {
                     res.error = *e;
                     return res;
                 }
             } else {
+                os::MkdirAll(dir, 0777);
                 for (const auto& in : job.inputs) {
                     if (in.producer != srcdir->producer || in.text.size() <= srcdir->text.size()) continue;
                     if (auto e = cache_.ExtractFile(hex, in.text, slash(dir, in.text.substr(srcdir->text.size())))) {
@@ -3471,7 +3500,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
                                         dir, project);
                 return res;
             }
-            fixed.push_back(sandbox::Mount{dir, false, native::SourceDir});
+            if (whole || !ViewsDependencies()) fixed.push_back(sandbox::Mount{dir, false, native::SourceDir});
         }
         // The build directory at its fixed path, assembled from the files it
         // reads: the configure job's, whole for the install job and a job
