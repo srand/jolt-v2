@@ -37,6 +37,17 @@ os.environ["GOPP_TOOLCHAIN"] = "host"
 if os.environ.get("JOLT_CCACHE_BIN"):
     os.environ["PATH"] = os.environ["JOLT_CCACHE_BIN"] + os.pathsep + os.environ["PATH"]
 
+# The Nix shell's search paths, for the test program. Legacy Jolt puts the
+# directories of the requirements' artifacts first in a task's PATH,
+# PKG_CONFIG_PATH, CMAKE_PREFIX_PATH and ACLOCAL_PATH: those of go++'s
+# OpenSSL 4.1.0, zlib, liburing, CMake and the rest, which aren't the
+# shell's. The tests find host programs, pkg-config modules and CMake
+# packages through them, as the shell provides them (shell.nix): gRPC's
+# pkg-config module requires openssl, and found that of OpenSSL 4.1.0,
+# which has no ENGINE functions, ahead of the shell's OpenSSL 3.5, which
+# gRPC is built with.
+SHELL_SEARCH_PATHS = {name: os.environ.get(name) for name in ("PATH", "PKG_CONFIG_PATH", "CMAKE_PREFIX_PATH", "ACLOCAL_PATH")}
+
 # go++, from the submodule third_party/go++.
 include("third_party/go++/build.jolt", joltdir="third_party/go++")
 
@@ -202,5 +213,7 @@ class Test(GTestRunner):
     def run(self, deps, tools):
         # Only the test program: GTestRunner would run every executable among
         # the requirements, and protoc-gen-gopp, which jolt/proto requires,
-        # is one too.
-        super().run({task: artifact for task, artifact in deps.items() if artifact.task.name == "jolt/tests"}, tools)
+        # is one too. It runs with the Nix shell's search paths, not those
+        # of its requirements' artifacts.
+        with tools.environ(**SHELL_SEARCH_PATHS):
+            super().run({task: artifact for task, artifact in deps.items() if artifact.task.name == "jolt/tests"}, tools)

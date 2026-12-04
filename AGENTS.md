@@ -49,6 +49,12 @@ nix-shell --run "python3 -m jolt build test:filter='DSL001*'"  # run a subset (g
 python3 scripts/check_gopp_only.py                          # the ADR-0021 check alone (part of BUILD)
 ```
 
+The legacy `test` task runs the test program with the Nix shell's `PATH`,
+`PKG_CONFIG_PATH`, `CMAKE_PREFIX_PATH` and `ACLOCAL_PATH` (build.jolt),
+not with the directories legacy Jolt adds for the requirements' artifacts
+(go++'s OpenSSL 4.1.0, zlib, CMake...): the tests find host programs,
+pkg-config modules and CMake packages as the shell provides them.
+
 The ADR-0021 check (`scripts/check_gopp_only.py`) fails the build when a
 C++ file of `src/` or `tests/` reaches the OS other than through go++ or
 blocks its thread: `<filesystem>`, `<fstream>`, `<thread>` and the like,
