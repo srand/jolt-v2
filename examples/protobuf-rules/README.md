@@ -1,10 +1,11 @@
-# protobuf-rules: protobuf and gRPC with the builtin rules, in C++ and Go
+# protobuf-rules: protobuf and gRPC with the builtin rules, in C++, Go and Rust
 
 The builtin rules `rule.protobuf.cxx` and `rule.protobuf.go` run protoc
 for a task's `.proto` files and pass what they generate to the C++ and Go
 rules as a result; nothing generated is checked in. (`examples/protobuf`
 builds protobuf from source with CMake and wraps protoc in a rule of its
-own instead.) The configuration names two toolchains, `["gcc", "go"]`.
+own instead.) The configuration names three toolchains, `["gcc", "go",
+"rust-musl"]`.
 
 The two `.proto` files are in `proto/`: `common/types.proto` declares the
 message `Person`; `greeter/greeter.proto` imports `"types.proto"` and
@@ -40,7 +41,7 @@ declares two messages and the service `Greeter`.
 
 ```sh
 cd examples/protobuf-rules
-jolt build                                           # builds default: hello.cxx and hello.go
+jolt build                                           # builds default: hello.cxx, hello.go, hello.rust, hello.rust.grpc
 .jolt/out/linux-amd64/hello.cxx/bin/hello.cxx Jolt
 .jolt/out/linux-amd64/hello.go/bin/hello Jolt
 ```
@@ -94,8 +95,75 @@ proxy for the `go.modules` job.
 
 ## Rust
 
-`rule.protobuf.rust` generates Rust with prost for `rule.rust.executable`
-(PROTO-003). It isn't part of this example yet: in `shell.nix`, the build
-script of the crate `proc-macro2`, which prost needs, fails to link for
-the host with the configuration's gcc for musl (`undefined reference to
-'fstat64'`, ...).
+`rule.protobuf.rust` generates Rust with prost, and with `grpc = true` also
+tonic's service code, for `rule.rust.executable` (PROTO-003), which gets
+the generated directory as `generated` and cargo as `JOLT_GENERATED_DIR`.
+prost writes one file per protobuf package, `greeter.rs`, for both
+`.proto` files, which the program includes.
+
+- `hello.rust` (`rust/`) encodes a `HelloRequest` with prost and decodes
+  it again. Its crates, prost and what it needs, come from `Cargo.lock`
+  (`rust.crates`, RUST-003).
+- `hello.rust.grpc` (`rust-grpc/`) generates with `grpc = true`: prost's
+  `greeter.rs` includes protoc-gen-tonic's `greeter.tonic.rs`. The program
+  implements the service `Greeter` and calls it directly, without a server
+  or an async runtime. tonic's generated client needs its feature
+  `channel`, so `Cargo.lock` locks 61 crates (tokio, hyper, tower, ...).
+
+The configuration's rust toolchain is `rust-musl`
+(`rules/toolchains.rules`): `shell.nix`'s `rustc` runs on glibc, so
+building for musl cross-compiles, and the build scripts and procedural
+macros of the crates (`proc-macro2`'s build script, `prost-derive`) link
+with the toolchain of the builtin configuration `host`, which
+`jolt.workspace` names with `host_toolchain = "gcc-gnu"`, the glibc gcc
+`shell.nix` has as `x86_64-unknown-linux-gnu-gcc`, for `rustc`'s host
+triple (RUST-001 rule 8, DSL-011). The programs link with the
+configuration's gcc for musl.
+
+```sh
+cd examples/protobuf-rules
+jolt build hello.rust hello.rust.grpc
+.jolt/out/linux-amd64/hello.rust/bin/hello Jolt
+.jolt/out/linux-amd64/hello.rust.grpc/bin/hello Jolt
+```
+
+```text
+10 bytes on the wire
+Hello, Jolt! (visit 3)
+```
+
+```text
+greeter.Greeter: Hello, Jolt! (visit 3)
+```
+
+Building them (put together from two runs, the second with
+`hello.rust` found in the cache; the `rust.crates` job of `hello.rust`
+was found in the local cache; the 61 crates of `hello.rust.grpc` take
+most of the time, and its `Compiling` lines are left out):
+
+```text
+succeeded hello.rust.grpc@linux-amd64 protobuf.generate rust/ (0.1 s)
+succeeded hello.rust.grpc@linux-amd64 rust.crates rust-grpc (3.4 s)
+succeeded hello.rust@linux-amd64 rust.build hello (11 s)
+   Compiling proc-macro2 v1.0.107
+   Compiling quote v1.0.47
+   Compiling unicode-ident v1.0.27
+   Compiling anyhow v1.0.105
+   Compiling either v1.19.0
+   Compiling itertools v0.15.0
+   Compiling syn v2.0.119
+   Compiling prost-derive v0.14.6
+   Compiling bytes v1.12.2
+   Compiling prost v0.14.6
+   Compiling hello v0.1.0 (.../examples/protobuf-rules/rust)
+    Finished `release` profile [optimized] target(s) in 11.06s
+succeeded hello.rust.grpc@linux-amd64 rust.build hello (82 s)
+    Finished `release` profile [optimized] target(s) in 1m 22s
+the builtin configuration host uses gcc-gnu for linux/amd64
+build succeeded in 1 min 26 s
+```
+
+They need `rustc` with the standard library of
+`x86_64-unknown-linux-musl`, cargo, protoc-gen-prost and protoc-gen-tonic,
+a glibc gcc as `x86_64-unknown-linux-gnu-gcc` and `-g++` on `PATH`
+(`shell.nix` provides them), and access to `https://static.crates.io`.

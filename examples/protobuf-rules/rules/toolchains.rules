@@ -1,0 +1,12 @@
+# The rustc and cargo on PATH, building for musl: the C/C++ toolchain of
+# the configuration, a gcc for musl, links the programs (DSL-023).
+toolchain rust-musl : rust { target = "x86_64-unknown-linux-musl" }
+
+# The glibc gcc of shell.nix, for rustc's host triple,
+# x86_64-unknown-linux-gnu: the toolchain of the builtin configuration
+# host (host_toolchain in jolt.workspace), which links build scripts and
+# procedural macros, since building for musl cross-compiles (RUST-001).
+toolchain gcc-gnu : gcc {
+  cc  = "x86_64-unknown-linux-gnu-gcc"
+  cxx = "x86_64-unknown-linux-gnu-g++"
+}

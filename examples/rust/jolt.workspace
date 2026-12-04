@@ -1,5 +1,6 @@
 workspace {
   default_config = linux-amd64
+  host_toolchain = "gcc-gnu"
   rules          = "rules"
 }
 

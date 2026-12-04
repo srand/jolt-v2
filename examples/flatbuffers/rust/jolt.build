@@ -1,0 +1,6 @@
+# Rust generated from monster.fbs, and a program that includes it. cargo
+# sees the generated directory as JOLT_GENERATED_DIR.
+task monster.rust {
+  fb = use rule.flatbuffers.rust { schemas = ["../fbs/monster.fbs"] }
+  use rule.rust.executable { generated = [fb.dir] }
+}

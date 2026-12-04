@@ -1,0 +1,11 @@
+[package]
+name = "hello"
+version = "0.1.0"
+edition = "2021"
+
+# prost for the messages, tonic for the service: its generated client needs
+# the feature channel, its server server; tonic-prost is the codec.
+[dependencies]
+prost = "0.14"
+tonic = { version = "0.14", default-features = false, features = ["codegen", "server", "channel"] }
+tonic-prost = "0.14"

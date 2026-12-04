@@ -18,27 +18,54 @@ back.
   with `-overlay`. The Go FlatBuffers runtime,
   `github.com/google/flatbuffers v25.12.19+incompatible`, comes from
   `go.mod` and `go.sum`.
+- `monster.rust` (`rust/`) generates `monster_generated.rs` with
+  `rule.flatbuffers.rust` and passes its directory to
+  `rule.rust.executable` as `generated`; `src/main.rs` includes it from
+  `JOLT_GENERATED_DIR`. The Rust FlatBuffers runtime, the crate
+  `flatbuffers` 25.12.19, and what it needs come from `Cargo.lock`
+  (`rust.crates`, RUST-003). The configuration's rust toolchain is
+  `rust-musl` (`rules/toolchains.rules`): `shell.nix`'s `rustc` runs on
+  glibc, so building for musl cross-compiles, and the build script of
+  `flatbuffers` (which runs `rustc_version`) links with the toolchain of
+  the builtin configuration `host`, which `jolt.workspace` names with
+  `host_toolchain = "gcc-gnu"`, the glibc gcc, for `rustc`'s host triple
+  (RUST-001 rule 8, DSL-011).
 
 ```sh
 cd examples/flatbuffers
-jolt build                                      # builds default: monster.cxx and monster.go
-.jolt/out/linux-amd64/monster.cxx/bin/monster   # 44 bytes: orc hp 80 at (1.5, -2)
-.jolt/out/linux-amd64/monster.go/bin/monster    # 44 bytes: orc hp 80 at (1.5, -2)
+jolt build                                       # builds default: monster.cxx, monster.go and monster.rust
+.jolt/out/linux-amd64/monster.cxx/bin/monster    # 44 bytes: orc hp 80 at (1.5, -2)
+.jolt/out/linux-amd64/monster.go/bin/monster     # 44 bytes: orc hp 80 at (1.5, -2)
+.jolt/out/linux-amd64/monster.rust/bin/monster   # 44 bytes: orc hp 80 at (1.5, -2)
 ```
 
 ```text
 succeeded monster.cxx@linux-amd64 flatbuffers.generate cpp/ (0.0 s)
+succeeded monster.rust@linux-amd64 flatbuffers.generate rust/ (0.0 s)
 succeeded monster.go@linux-amd64 flatbuffers.generate game/monster_generated.go (0.0 s)
-succeeded monster.go@linux-amd64 go.modules go (1.0 s)
-succeeded monster.cxx@linux-amd64 cxx.compile main.cpp.o (0.8 s)
+succeeded monster.cxx@linux-amd64 cxx.compile main.cpp.o (1.1 s)
 succeeded monster.cxx@linux-amd64 cxx.link monster (0.1 s)
+succeeded monster.rust@linux-amd64 rust.build monster (2.7 s)
+   Compiling semver v1.0.28
+   Compiling rustc_version v0.4.1
+   Compiling flatbuffers v25.12.19
+   Compiling bitflags v2.13.2
+   Compiling monster v0.1.0 (.../examples/flatbuffers/rust)
+    Finished `release` profile [optimized] target(s) in 2.64s
 succeeded monster.go@linux-amd64 go.build monster (12 s)
+the builtin configuration host uses gcc-gnu for linux/amd64
 build succeeded in 13 s
 ```
 
-It needs flatc and go on `PATH`, the pkg-config module `flatbuffers` (the
-repository's `shell.nix` provides them) and access to the Go module proxy
-for the `go.modules` job.
+(The `go.modules` and `rust.crates` jobs were found in the local cache
+here; a first build also shows them.)
+
+It needs flatc, go, `rustc` with the standard library of
+`x86_64-unknown-linux-musl`, cargo and a glibc gcc as
+`x86_64-unknown-linux-gnu-gcc` and `-g++` on `PATH`, the pkg-config module
+`flatbuffers` (the repository's `shell.nix` provides them) and access to
+the Go module proxy and `https://static.crates.io` for the `go.modules`
+and `rust.crates` jobs.
 
 ## A Go module in a subdirectory
 
@@ -74,10 +101,3 @@ Rules
     go.module = inventory/go  from the task "inventory.go" at inventory/jolt.build line 6
     ...
 ```
-
-## Rust
-
-`rule.flatbuffers.rust` generates Rust for `rule.rust.executable`. It isn't
-part of this example yet: in `shell.nix`, the build script of the crate
-`flatbuffers` fails to link for the host with the configuration's gcc for
-musl (`undefined reference to 'fstat64'`, ...).

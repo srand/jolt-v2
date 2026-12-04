@@ -26,8 +26,8 @@ in each example, which `.gitignore` ignores.
 | [downloads](downloads/README.md) | `rule.http.get` pinned by SHA-256, `rule.patch` with a diff and a git rename, `rule.git` with a sparse checkout, and CMake building the patched tree. |
 | [cmake-meson](cmake-meson/README.md) | A CMake project (`rule.cmake`) and a Meson project (`rule.meson`), one job per Ninja edge, used from `rule.cxx.executable`, directly and through a task in between. |
 | [go](go/README.md) | `rule.go.executable` and `rule.go.test`: a module with `go.mod` and `go.sum`, modules fetched by Jolt, a JUnit report. |
-| [rust](rust/README.md) | `rule.rust.executable` and `rule.rust.test` with a named rust toolchain for musl, crates fetched by Jolt, a JUnit report. |
+| [rust](rust/README.md) | `rule.rust.executable` and `rule.rust.test` with a named rust toolchain for musl, `host_toolchain` for build scripts, crates fetched by Jolt, a doc test, a JUnit report. |
 | [protobuf](protobuf/README.md) | protobuf built from its release tarball with CMake, and a workspace rule that runs its `protoc`. |
-| [protobuf-rules](protobuf-rules/README.md) | `rule.protobuf.cxx` and `rule.protobuf.go` with gRPC, and a `.proto` import served by a dependency's `proto` artifact. |
-| [flatbuffers](flatbuffers/README.md) | `rule.flatbuffers.cxx` and `rule.flatbuffers.go`. |
+| [protobuf-rules](protobuf-rules/README.md) | `rule.protobuf.cxx`, `rule.protobuf.go` and `rule.protobuf.rust` (prost, and tonic for gRPC) with gRPC, and a `.proto` import served by a dependency's `proto` artifact. |
+| [flatbuffers](flatbuffers/README.md) | `rule.flatbuffers.cxx`, `rule.flatbuffers.go` and `rule.flatbuffers.rust`. |
 | [oci](oci/README.md) | `rule.oci.pull` pinned by digest, `rule.oci.build` from a Dockerfile, `rule.oci.push` after a build in one task, and a program run inside an image (`root = task <image>`). |

@@ -1,11 +1,13 @@
 workspace {
   default_config = linux-amd64
+  host_toolchain = "gcc-gnu"
   rules          = "rules"
 }
 
-# gcc for C/C++ and the go on PATH for Go.
+# gcc for C/C++, which also links the Rust programs, the go on PATH for Go,
+# and rust-musl for Rust (rules/toolchains.rules).
 config linux-amd64 {
   os        = "linux"
   arch      = "amd64"
-  toolchain = ["gcc", "go"]
+  toolchain = ["gcc", "go", "rust-musl"]
 }

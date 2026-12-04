@@ -1,0 +1,8 @@
+# Rust generated from both .proto files with prost, and a program that
+# includes it. cargo sees the generated directory as JOLT_GENERATED_DIR.
+task hello.rust {
+  pb = use rule.protobuf.rust {
+    protos = ["../proto/common/types.proto", "../proto/greeter/greeter.proto"]
+  }
+  use rule.rust.executable { generated = [pb.dir] }
+}

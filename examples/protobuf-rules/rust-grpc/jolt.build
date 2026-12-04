@@ -1,0 +1,10 @@
+# Rust generated from both .proto files with prost and, with grpc, the
+# service Greeter with tonic (protoc-gen-tonic), and a program that
+# implements the service and calls it directly, without a server.
+task hello.rust.grpc {
+  pb = use rule.protobuf.rust {
+    protos = ["../proto/common/types.proto", "../proto/greeter/greeter.proto"]
+    grpc   = true
+  }
+  use rule.rust.executable { generated = [pb.dir] }
+}
