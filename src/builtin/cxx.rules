@@ -106,12 +106,13 @@ rule cxx.library {
         ldflags     = ldflags
         debug_info  = debug_info
       }
+      # On Windows the DLL and its import library, in that order (CXX-002).
       export shared {
-        files   = outputs(".so") + outputs(".dylib")
+        files   = outputs(".so") + outputs(".dylib") + outputs(".dll") + outputs(".lib")
         libs    = libs
         runtime = unique(deps.shared.files + deps.shared.runtime)
       }
-      provides library = outputs(".so") + outputs(".dylib")
+      provides library = outputs(".so") + outputs(".dylib") + outputs(".dll") + outputs(".lib")
     }
   }
 }

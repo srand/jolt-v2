@@ -92,6 +92,25 @@ A param has a short name (a single identifier, no dots), a
 `per_file` (see [Per-file values](../language/file-blocks.md)).
 The rule's body reads a param by its short name.
 
+A default may read `deps`, the artifacts of the task's dependencies (see
+[Named artifacts and dependencies](../language/artifacts.md)):
+
+```jolt
+rule pack.bundle {
+  param files: list<path> = deps.assets.files
+  job {
+    inputs  = files
+    outputs = ["bundle.tar"]
+    run     = ["tar", "cf", "${out}/bundle.tar"] + files
+  }
+}
+```
+
+The default is evaluated for each task instance, once its dependencies are
+known, and only when the param gets no value from its use block or task
+scope: a task that requires two tasks with an `assets` artifact bundles
+the files of both.
+
 A task sets a param in a use block by its short name, and in task scope by
 its address `<family>.<name>`, where the family is the first part of the
 rule's name: `example.protos` and `example.mode` here. Rules of one family

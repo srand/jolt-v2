@@ -1955,10 +1955,13 @@ TEST_F(OciSameTaskTest, DOCKER002_TwoImagesOfOneTaskUnderOneNameAreAnError) {
     EXPECT_EQ(readImage(archive()).layers.at(0), digestOf(amd64.layer));
 }
 
-// DOCKER-002-S07: two unassigned pulls in one task each pull their own
-// image for their own platform: the second doesn't take the digest, name or
-// platform the first provided as oci.digest, oci.name and oci.platform.
-TEST_F(OciSameTaskTest, DOCKER002_S07_TwoUnassignedPullsInOneTaskEachPullTheirOwnPlatform) {
+// DOCKER-002-S07: a second unassigned pull replaces the first as the
+// task's one image artifact: it fetches its own image under its own digest
+// for the configuration's linux/amd64, without the digest, name or platform
+// the first provided as oci.digest, oci.name and oci.platform, and the
+// first pull's job produces no part of a requested artifact, so it isn't
+// needed and doesn't run (ENGINE-004).
+TEST_F(OciSameTaskTest, DOCKER002_S07_ASecondUnassignedPullReplacesTheFirstAsTheTasksImage) {
     // Another image, only for linux/amd64: pulled for linux/arm64 it fails.
     Image other = makeImage("amd64", "hello other\n");
     const std::string otherIndex = makeIndex({{"linux/amd64", &other}});
@@ -1979,15 +1982,22 @@ TEST_F(OciSameTaskTest, DOCKER002_S07_TwoUnassignedPullsInOneTaskEachPullTheirOw
     EXPECT_EQ(field(*pulls[1], "image"), host() + "/library/other");
     // Its name is its own default, the image, not the first's.
     EXPECT_NE(field(*pulls[1], "name"), host() + "/library/busybox");
-    // The second fetched its own image, for linux/amd64, and the task's
-    // image artifact is that image. The first's image is part of no
-    // requested artifact, so its job isn't needed and doesn't run
-    // (ENGINE-004).
+    // The second fetched its own image, by its own digest, for
+    // linux/amd64, and the task's image artifact is that image.
+    EXPECT_EQ(count("GET", "/manifests/" + digestOf(otherIndex)), 1u);
+    EXPECT_EQ(count("GET", "/manifests/" + other.digest()), 1u);
     EXPECT_EQ(count("GET", "/blobs/" + digestOf(other.layer)), 1u);
-    EXPECT_EQ(count("GET", "/blobs/" + digestOf(amd64.layer)), 0u);
     Built b = readImage(out("bases/image/bases.oci.tar"));
     ASSERT_EQ(b.layers.size(), 1u);
     EXPECT_EQ(b.layers[0], digestOf(other.layer));
+    EXPECT_EQ(readFile(out("bases/image/bases.digest")), other.digest() + "\n");
+    // The first pull's job isn't needed and doesn't run: nothing of
+    // busybox is fetched, for either platform, and one job ran.
+    EXPECT_EQ(count("GET", "/manifests/" + digestOf(index)), 0u);
+    EXPECT_EQ(count("GET", "/manifests/" + arm64.digest()), 0u);
+    EXPECT_EQ(count("GET", "/blobs/" + digestOf(arm64.layer)), 0u);
+    EXPECT_EQ(count("GET", "/blobs/" + digestOf(amd64.layer)), 0u);
+    EXPECT_EQ(executed(r), 1u) << printed;
 }
 
 // DOCKER-002-S08: a later rule.oci.build still gets the platform an
@@ -2068,6 +2078,47 @@ TEST_F(OciBuildTest, DOCKER003_S07_ATaskPushesAnImageItBuildsItself) {
     ASSERT_TRUE(manifests.contains("app@2.0")) << printed;
     Built b = readImage(out("app.release/image/app.release.oci.tar"));
     EXPECT_EQ(manifests["app@2.0"].second, b.blob(b.digest));
+}
+
+// DOCKER-003-S08: after an unassigned rule.oci.build, which provides
+// oci.archive, rule.oci.push's archive defaults to the task's own image,
+// not to its dependencies' images, and the provided path is no type error
+// (DOCKER-003 rule 3).
+TEST_F(OciBuildTest, DOCKER003_S08_ATaskBuildsAnImageAndPushesItWithoutAResult) {
+    buildApp();
+    write("app/jolt.build", "task app.release {\n  requires = [busybox]\n  use rule.oci.build { tags = [\"" + host() +
+                                "/app:2.0\"] }\n  use rule.oci.push\n}\n");
+    auto r = run({"app.release"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    const std::string inst = "app.release@linux-amd64-gcc";
+    auto builds = DeclaredJobs(r, inst, "oci.build"), pushes = DeclaredJobs(r, inst, "oci.push");
+    ASSERT_EQ(builds.size(), 1u);
+    ASSERT_EQ(pushes.size(), 1u);
+    EXPECT_TRUE(ReadsOutputOf(*pushes[0], *builds[0]));
+    EXPECT_TRUE(RanBefore(r, inst + " oci.build", inst + " oci.push")) << printed;
+    ASSERT_TRUE(manifests.contains("app@2.0")) << printed;
+    Built b = readImage(out("app.release/image/app.release.oci.tar"));
+    EXPECT_EQ(manifests["app@2.0"].second, b.blob(b.digest));
+    // The image of busybox isn't pushed: one manifest was uploaded.
+    EXPECT_EQ(count("PUT", "/manifests/"), 1u);
+}
+
+// DOCKER-003-S09: after an unassigned rule.oci.pull, rule.oci.push's
+// archive defaults to the pulled image, the task's own image artifact.
+TEST_F(OciTest, DOCKER003_S09_ATaskPullsAnImageAndPushesItToAnotherRegistry) {
+    write("mirror/jolt.build", std::format("task mirror {{\n  use rule.oci.pull {{\n    image  = \"{0}/library/busybox\"\n    digest = \"{1}\"\n"
+                                           "    name   = \"busybox:1.36\"\n  }}\n  use rule.oci.push {{ refs = [\"{0}/mirror/busybox:1.36\"] }}\n}}\n",
+                                           host(), digestOf(index)));
+    auto r = run({"mirror"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    const std::string inst = "mirror@linux-amd64-gcc";
+    auto pulls = DeclaredJobs(r, inst, "oci.pull"), pushes = DeclaredJobs(r, inst, "oci.push");
+    ASSERT_EQ(pulls.size(), 1u);
+    ASSERT_EQ(pushes.size(), 1u);
+    EXPECT_TRUE(ReadsOutputOf(*pushes[0], *pulls[0]));
+    EXPECT_TRUE(RanBefore(r, inst + " oci.pull", inst + " oci.push")) << printed;
+    ASSERT_TRUE(manifests.contains("mirror/busybox@1.36")) << printed;
+    EXPECT_EQ(manifests["mirror/busybox@1.36"].second, amd64.manifest);
 }
 
 // DSL-008 rule 36: context and source of rule.oci.build name the root of

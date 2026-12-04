@@ -158,6 +158,32 @@ TEST(CXX004, ASharedLibraryHasItsSoname) {
     EXPECT_NE(args(translate("cxx.link", f)).find("-shared -Wl,-soname,libutil.so"), std::string::npos);
 }
 
+// CXX-002-S11: on Windows a shared library is <name>.dll and its import
+// library <name>.lib, in that order; with gcc or clang (MinGW) the linker
+// writes the import library, and a DLL has no soname. msvc's link.exe isn't
+// translated yet (CXX-004), so only gcc and clang are checked.
+TEST(CXX002, S11_OnWindowsASharedLibraryIsItsDllAndItsImportLibrary) {
+    for (const char* toolchain : {"gcc", "clang"}) {
+        SCOPED_TRACE(toolchain);
+        auto ctx = context(toolchain);
+        ctx.target_os = "windows";
+        ctx.task_name = "util";
+        cxx::FieldValues f{{"type", Value::String("shared")}, {"objects", Value::List({})}};
+        auto c = translate("cxx.link", f, ctx);
+        EXPECT_EQ(c.outputs, (std::vector<std::string>{"util.dll", "util.lib"}));
+        std::string a = args(c);
+        EXPECT_NE(a.find("-shared -Wl,--out-implib,${out}/util.lib"), std::string::npos) << a;
+        EXPECT_EQ(a.find("-soname"), std::string::npos) << a;
+        EXPECT_NE(a.find("-o ${out}/util.dll"), std::string::npos) << a;
+    }
+    // Named apart from its task, and on Linux still lib<name>.so alone.
+    auto ctx = context();
+    ctx.target_os = "windows";
+    cxx::FieldValues f{{"type", Value::String("shared")}, {"objects", Value::List({})}, {"name", Value::String("jolt")}};
+    EXPECT_EQ(translate("cxx.link", f, ctx).outputs, (std::vector<std::string>{"jolt.dll", "jolt.lib"}));
+    EXPECT_EQ(translate("cxx.link", f).outputs, (std::vector<std::string>{"libjolt.so"}));
+}
+
 TEST(CXX001, CompilesAndLinksMapTheJobsDirectoriesToFixedPaths) {
     for (const char* kind : {"cxx.compile", "cxx.link"}) {
         cxx::FieldValues f = std::string(kind) == "cxx.compile" ? cxx::FieldValues{{"source", Value::Path("lib/a.cpp")}}

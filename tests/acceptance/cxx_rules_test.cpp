@@ -822,6 +822,63 @@ TEST_F(CxxRulesTest, CXX002_S10_ALibraryCanBeNamedApartFromItsTask) {
     EXPECT_TRUE(IsRegular(Join(ws, ".jolt/out/linux-amd64-gcc/jolt.lib/archive/libjolt.a")));
 }
 
+// CXX-002-S11: on Windows, with gcc and clang (MinGW), a shared library's
+// result library is [<name>.dll, <name>.lib], the files of its shared
+// artifact, in that order, as a task that requires it sees them in
+// deps.shared.files. Evaluated only: no Windows toolchain runs here, and
+// msvc's compiles and links aren't translated yet (CXX-004).
+TEST_F(CxxRulesTest, CXX002_S11_OnWindowsASharedLibrarysResultIsItsDllAndItsImportLibrary) {
+    write("jolt.workspace", R"(workspace {
+  default_config = linux-amd64-gcc
+  rules          = "build/rules"
+}
+config linux-amd64-gcc {
+  os        = "linux"
+  arch      = "amd64"
+  toolchain = "gcc"
+}
+config windows-amd64-gcc {
+  os        = "windows"
+  arch      = "amd64"
+  toolchain = "gcc"
+}
+config windows-arm64-clang {
+  os        = "windows"
+  arch      = "arm64"
+  toolchain = "clang"
+}
+)");
+    write("build/rules/list.rules", R"(rule test.list {
+  param files: list<path> = deps.shared.files
+  job {
+    inputs  = files
+    outputs = ["list"]
+    run     = ["list"] + files
+  }
+}
+)");
+    write("lib/jolt.build", "task lib {\n  out = use rule.cxx.library {\n    sources = glob(\"src/*.cpp\")\n    shared  = true\n  }\n"
+                            "  use rule.test.list { files = out.library }\n}\n");
+    write("user/jolt.build", "task user {\n  requires = [lib]\n  use rule.test.list\n}\n");
+    for (const std::string config : {"windows-amd64-gcc", "windows-arm64-clang"}) {
+        SCOPED_TRACE(config);
+        auto r = run({"lib@" + config, "user@" + config}, false);
+        ASSERT_EQ(r.exit_code, 0) << errors(r);
+        const std::vector<std::string> want{"lib.dll", "lib.lib"};
+        auto links = jobs(instance(r, "lib@" + config), "cxx.link");
+        ASSERT_EQ(links.size(), 1u);
+        EXPECT_EQ(links[0]->outputs, want);
+        for (const std::string task : {"lib", "user"}) {
+            auto lists = jobs(instance(r, task + "@" + config), "job");
+            ASSERT_EQ(lists.size(), 1u) << task;
+            std::vector<std::string> got;
+            for (const auto& in : lists[0]->inputs) got.push_back(in.text);
+            EXPECT_EQ(got, want) << task;
+        }
+        EXPECT_TRUE(ReadsOutputOf(*jobs(instance(r, "lib@" + config), "job").at(0), *links[0]));
+    }
+}
+
 namespace {
 
 // Whether g++ on PATH is a Nix toolchain, as in nix-shell (CXX-005).

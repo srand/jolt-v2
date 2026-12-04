@@ -1066,6 +1066,28 @@ private:
         return def.name == "oci.pull" && def.file.starts_with("<builtin>/") && (param == "name" || param == "digest" || param == "platform");
     }
 
+    // rule.oci.push's archive, once an earlier use line of the task, a
+    // rule.oci.pull or rule.oci.build, provided oci.archive: it defaults to
+    // the archive of the task's own image artifact, not to its dependencies'
+    // images, and the provided path never reaches it (DOCKER-003 rule 3).
+    bool ownImageDefault(const RuleDef& def, const std::string& param) const {
+        if (def.name != "oci.push" || !def.file.starts_with("<builtin>/") || param != "archive") return false;
+        auto it = values_.find("oci.archive");
+        return it != values_.end() &&
+               std::any_of(it->second.pieces.begin(), it->second.pieces.end(), [](const Piece& p) { return p.from.kind == "provided"; });
+    }
+    Value ownImageArchive(const ValueType& type, const std::string& file, Pos pos) const {
+        Value v = Value::List({});
+        if (auto img = out_.exports.find("image"); img != out_.exports.end()) {
+            if (auto a = img->second.find("archive"); a != img->second.end()) v = a->second;
+        }
+        EvalContext c = ctx_;
+        c.file = file;
+        auto r = Coerce(std::move(v), type, pos, c);
+        if (auto* e = std::get_if<EvalError>(&r)) throw Fail{*e};
+        return std::get<Value>(r);
+    }
+
     // The params of builtin rules that name the root of a project rather
     // than a file or directory to read take workspace paths only (DSL-008
     // rule 36): a path that a job produces, of the task or of a dependency,
@@ -1680,7 +1702,12 @@ private:
             if (!sources_[p].inherits) continue;
             if (auto it = values_.find(Address(*def, p)); it != values_.end()) {
                 local[p] = it->second;
-                sources_[p].inherited = it->second.pieces;
+                // rule.oci.push's archive never receives the oci.archive an
+                // earlier rule.oci.pull or rule.oci.build provided: it
+                // defaults to the task's own image instead (DOCKER-003).
+                if (ownImageDefault(*def, p)) std::erase_if(local[p].pieces, [](const Piece& piece) { return piece.from.kind == "provided"; });
+                sources_[p].inherited = local[p].pieces;
+                if (local[p].pieces.empty()) local.erase(p);
             }
         }
         // use preset.<name> in the block: the preset's values at the
@@ -1794,7 +1821,7 @@ private:
                 TaskValue tv = it->second;
                 auto& ps = sources_[s.name];
                 if (ps.inherited.empty() && tv.pieces.front().op == "+=" && s.value) {
-                    ps.fallback = eval(*s.value, scope, def->file, type);
+                    ps.fallback = ownImageDefault(*def, s.name) ? ownImageArchive(type, def->file, s.value->pos) : eval(*s.value, scope, def->file, type);
                     tv.pieces.insert(tv.pieces.begin(), Piece{"=", *ps.fallback, def->file, s.value->pos, /*typed=*/true, ValueOrigin{"default", {}, def->file, s.pos, false}});
                 }
                 providedTypes(tv, type, address, s.name, *def, u);
@@ -1805,7 +1832,7 @@ private:
                 }
                 workspaceOnly(tv, v, s.name, address, *def, u);
             } else if (s.value) {
-                v = eval(*s.value, scope, def->file, type);
+                v = ownImageDefault(*def, s.name) ? ownImageArchive(type, def->file, s.value->pos) : eval(*s.value, scope, def->file, type);
                 sources_[s.name].defaulted = true;
             } else if (ownBlockOnly(*def, s.name)) {
                 fail(u.file, u.stmt->pos,

@@ -134,14 +134,19 @@ rule oci.build {
 
 # One oci.push job per image archive of archive, by default those of the
 # image artifacts of the task's requires; a task pushes an image it builds
-# itself with archive = [img.archive] (DOCKER-003). It is never looked up in
+# itself with archive = [img.archive] (DOCKER-003). After an unassigned
+# rule.oci.pull or rule.oci.build of the same task, which provides
+# oci.archive, archive defaults to the task's own image instead, and never
+# receives that oci.archive (DOCKER-003 rule 3). It is never looked up in
 # a cache and publishes nothing: it runs in every build that needs it, and
 # requesting the task needs it (ENGINE-004).
 rule oci.push {
   # The references to push to, as <registry>/<repository>:<tag>; [] is the
   # tags of each image.
   param refs: list<string> = []
-  # The OCI image archives to push.
+  # The OCI image archives to push; after an earlier use line of the task
+  # provided oci.archive, the default is exports.image.archive, the task's
+  # own image (DOCKER-003).
   param archive: list<path> = deps.image.archive
 
   for each a in archive {

@@ -324,10 +324,18 @@ std::variant<Command, std::string> archive(const FieldValues& f, const Context& 
 std::variant<Command, std::string> link(const FieldValues& f, const Context& ctx) {
     Command c;
     bool shared = getString(f, "type", "executable") == "shared";
-    std::string ext = ctx.target_os == "macos" ? ".dylib" : ".so";
+    const bool windows = ctx.target_os == "windows";
+    std::string ext = ctx.target_os == "macos" ? ".dylib" : windows ? ".dll" : ".so";
     std::string base = encoded(nameOf(f, ctx));
-    std::string out = getString(f, "output", shared ? "lib" + base + ext : base);
+    std::string out = getString(f, "output", shared ? (windows ? base : "lib" + base) + ext : base);
     c.outputs.push_back(out);
+    // On Windows a shared library is <name>.dll and its import library
+    // <name>.lib, in that order (CXX-002).
+    std::string implib;
+    if (shared && windows) {
+        implib = (out.ends_with(".dll") ? out.substr(0, out.size() - 4) : out) + ".lib";
+        c.outputs.push_back(implib);
+    }
     // The C++ driver if any of its objects was compiled as C++ (CXX-004).
     bool cxx = false;
     for (const auto& o : getList(f, "objects")) {
@@ -337,7 +345,9 @@ std::variant<Command, std::string> link(const FieldValues& f, const Context& ctx
     if (ctx.sysroot) c.run.push_back(withPlaceholder("--sysroot=", "toolchain.sysroot"));  // CXX-004
     if (shared) {
         c.run.push_back(text("-shared"));
-        c.run.push_back(text("-Wl,-soname," + out));
+        // A DLL has no soname; the linker writes its import library.
+        if (windows) c.run.push_back(withPlaceholder("-Wl,--out-implib,", "out", "/" + implib));
+        else c.run.push_back(text("-Wl,-soname," + out));
     }
     // Shared libraries beside it are found without any setting (CXX-003).
     c.run.push_back(text("-Wl,-rpath,$ORIGIN"));

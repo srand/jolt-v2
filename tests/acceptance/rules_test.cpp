@@ -7,7 +7,10 @@
 
 #include <gtest/gtest.h>
 
+#include <map>
 #include <set>
+#include <string>
+#include <vector>
 
 using namespace jolt::engine;
 using namespace jolt::testing;
@@ -1080,4 +1083,52 @@ rule codegen {
     for (const auto& [k, v] : r.inspection->config_reads) reads.insert(k);
     // Those of the case that applies only (DSL-013).
     EXPECT_EQ(reads, (std::set<std::string>{"board", "fpu"}));
+}
+
+// DSL-008-S62: a workspace rule's param default reads deps, evaluated for
+// each task instance once its dependencies are resolved: an instance that
+// requires another task gets its files too, and a use block's value
+// replaces the default (DSL-008 rule 37).
+TEST_F(RulesTest, DSL008_S62_AWorkspaceRulesParamDefaultReadsDeps) {
+    write("build/rules/bundle.rules", R"(rule pack.bundle {
+  param files: list<path> = deps.assets.files
+  job {
+    inputs  = files
+    outputs = ["bundle.tar"]
+    run     = ["tar", "cf", "${out}/bundle.tar"] + files
+  }
+}
+rule pack.assets {
+  param files: list<path>
+  export assets { files: list<path> = files }
+}
+)");
+    write("icons/logo.png", "");
+    write("icons/jolt.build", "task icons {\n  use rule.pack.assets { files = [\"logo.png\"] }\n}\n");
+    write("logos/mark.png", "");
+    write("logos/jolt.build", "task logos {\n  use rule.pack.assets { files = [\"mark.png\"] }\n}\n");
+    write("pkg/jolt.build", "task pkg {\n  param more: bool = false\n  requires = [icons]\n  use rule.pack.bundle\n"
+                            "  switch more {\n    case true { requires += [logos] }\n    case false {\n    }\n  }\n}\n");
+    auto r = run({"pkg", "pkg:more=true"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    std::map<std::string, std::vector<std::string>> inputs;  // by instance
+    for (const auto& i : r.instances) {
+        if (i.task != "pkg") continue;
+        ASSERT_EQ(i.jobs.size(), 1u) << i.name;
+        for (const auto& in : i.jobs[0].inputs) inputs[i.name].push_back(in.text);
+        EXPECT_NE(args(i.jobs[0]).find("icons/logo.png"), std::string::npos) << args(i.jobs[0]);
+    }
+    ASSERT_EQ(inputs.size(), 2u) << errors(r);
+    EXPECT_EQ(inputs.at("pkg:more=false@linux-amd64-gcc"), (std::vector<std::string>{"icons/logo.png"}));
+    EXPECT_EQ(inputs.at("pkg:more=true@linux-amd64-gcc"), (std::vector<std::string>{"icons/logo.png", "logos/mark.png"}));
+    // A value in the use block: the default isn't read.
+    write("pkg/jolt.build", "task pkg {\n  requires = [icons]\n  use rule.pack.bundle { files = [\"readme.txt\"] }\n}\n");
+    write("pkg/readme.txt", "");
+    r = run({"pkg"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    auto* pkg = instance(r, "pkg@linux-amd64-gcc");
+    ASSERT_TRUE(pkg);
+    ASSERT_EQ(pkg->jobs.size(), 1u);
+    ASSERT_EQ(pkg->jobs[0].inputs.size(), 1u);
+    EXPECT_EQ(pkg->jobs[0].inputs[0].text, "pkg/readme.txt");
 }

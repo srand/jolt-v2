@@ -322,6 +322,10 @@ requirements:
         ref: tests/dsl/format_test.cpp#DSL017.CanonicalParamFromAnAddress
       - kind: acceptance
         ref: tests/acceptance/rules_test.cpp#RulesTest.DSL008
+      # S62 and rule 37: a workspace rule's param default reads deps, per
+      # task instance.
+      - kind: acceptance
+        ref: tests/acceptance/rules_test.cpp#RulesTest.DSL008_S62_AWorkspaceRulesParamDefaultReadsDeps
       - kind: acceptance
         ref: tests/acceptance/cxx_rules_test.cpp#CxxRulesTest.DSL008
       - kind: acceptance
@@ -1172,6 +1176,13 @@ requirements:
         ref: tests/acceptance/cxx_rules_test.cpp#CxxRulesTest.CXX002
       - kind: integration
         ref: tests/acceptance/cxx_rules_test.cpp#CxxRulesTest.CXX002
+      # S11 and rule 12: on Windows a shared library's result library and
+      # shared files are [<name>.dll, <name>.lib], checked by evaluation for
+      # gcc and clang (MinGW) Windows configurations; no Windows toolchain
+      # runs here, and msvc's compiles and links aren't translated yet
+      # (CXX-004), so the msvc path is untested.
+      - kind: unit
+        ref: tests/cxx/primitives_test.cpp#CXX002.S11_OnWindowsASharedLibraryIsItsDllAndItsImportLibrary
   - id: CXX-003
     implementation:
       - src/builtin/cxx.rules
@@ -2682,7 +2693,9 @@ requirements:
       # the same task's build uses the pulled image, and the task's image
       # artifact is the built image's (rule 3, DOCKER-001-S19). A choice
       # where the requirements are silent: two pulls of one task under one
-      # name are an evaluation error naming both use lines.
+      # name are an evaluation error naming both use lines. S07: a second
+      # unassigned pull replaces the task's image, and the first pull's job
+      # isn't needed and doesn't run (ENGINE-004).
       - kind: acceptance
         ref: tests/acceptance/oci_test.cpp#OciSameTaskTest.DOCKER002
       # The default platform is resolved into the declared job's own
@@ -2712,10 +2725,17 @@ requirements:
         ref: tests/acceptance/oci_test.cpp#OciTest.DOCKER003_Integration_PushUploadsOnlyMissingBlobs
       - kind: security
         ref: tests/acceptance/oci_test.cpp#OciTest.DOCKER003_S04_CredentialsAreNeverShown
-      # S07 and rules 1, 2 and 6: archive, by default the dependencies'
+      # S07 and rules 1, 2 and 7: archive, by default the dependencies'
       # images, set to an image the task builds itself.
       - kind: acceptance
         ref: tests/acceptance/oci_test.cpp#OciBuildTest.DOCKER003_S07_ATaskPushesAnImageItBuildsItself
+      # S08, S09 and rule 3: after an unassigned oci.build or oci.pull of
+      # the task, which provides oci.archive, archive defaults to the task's
+      # own image and doesn't receive that path.
+      - kind: acceptance
+        ref: tests/acceptance/oci_test.cpp#OciBuildTest.DOCKER003_S08_ATaskBuildsAnImageAndPushesItWithoutAResult
+      - kind: acceptance
+        ref: tests/acceptance/oci_test.cpp#OciTest.DOCKER003_S09_ATaskPullsAnImageAndPushesItToAnotherRegistry
   - id: PATCH-001
     implementation:
       - src/patch/patch.hpp
