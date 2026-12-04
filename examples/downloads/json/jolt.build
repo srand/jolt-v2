@@ -1,0 +1,9 @@
+# nlohmann/json 3.11.3, checked out from git at the commit of its tag
+# v3.11.3. Only the directory single_include is checked out: the library's
+# single header.
+task json_src {
+  use rule.git
+  git.url    = "https://github.com/nlohmann/json.git"
+  git.rev    = "9cca280a4d0ccf0c08f47a99aa71d1b0e52f8d03"
+  git.sparse = ["single_include"]
+}

@@ -1,0 +1,31 @@
+# zlib 1.3.1's release tarball, pinned by its SHA-256 and unpacked without
+# its leading zlib-1.3.1/.
+task zlib_src {
+  use rule.http.get
+  http.url    = "https://github.com/madler/zlib/releases/download/v1.3.1/zlib-1.3.1.tar.gz"
+  http.sha256 = "9a93b2b7dfdac77ceba5a558a580e74667dd6fede4585b91eefb60f03b72df23"
+  http.strip  = 1
+}
+
+# A copy of the download with our patches applied: 0001 adds a line to
+# zlib.h, 0002 renames zconf.h, which zlib's CMake build would otherwise
+# rename itself in its read-only source tree. The download itself stays as
+# it is.
+task zlib.patched {
+  requires = [zlib_src]
+  use rule.patch {
+    dir     = zlib_src.download.dir
+    patches = ["patches/0001-mark-patched.patch", "patches/0002-rename-zconf-h.patch"]
+  }
+}
+
+# The patched tree built and installed with zlib's own CMake build. Tasks
+# that require zlib compile against its installed headers and link
+# libz.a.
+task zlib {
+  use rule.cmake
+  requires      = [zlib.patched]
+  cmake.srcdir  = zlib.patched.patched.dir
+  cmake.options = ["ZLIB_BUILD_EXAMPLES=OFF"]
+  cmake.libs    = ["z"]
+}

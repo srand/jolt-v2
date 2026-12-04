@@ -1,0 +1,10 @@
+Rename zconf.h as zlib's CMake build does itself in an out-of-tree build.
+
+zlib's CMakeLists.txt renames zconf.h in the source tree when it builds out
+of tree, but a configure job sees its source tree read-only. Without
+zconf.h, CMake generates it in the build directory from zconf.h.cmakein.
+
+diff --git a/zconf.h b/zconf.h.included
+similarity index 100%
+rename from zconf.h
+rename to zconf.h.included

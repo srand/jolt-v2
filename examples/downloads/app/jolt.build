@@ -1,0 +1,11 @@
+# Compresses a JSON document with the patched zlib and prints both.
+task app {
+  use rule.cxx.executable
+  requires     = [zlib, json_src]
+  cxx.sources  = ["main.cpp"]
+  cxx.incpaths = [json_src.git.dir / "single_include"]
+}
+
+task default {
+  requires = [app]
+}

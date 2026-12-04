@@ -1,0 +1,12 @@
+Mark zlib.h as patched, so that the program can show the patch applied.
+
+--- a/zlib.h
++++ b/zlib.h
+@@ -38,6 +38,7 @@
+ #endif
+
+ #define ZLIB_VERSION "1.3.1"
++#define ZLIB_PATCHED "0001-mark-patched.patch"
+ #define ZLIB_VERNUM 0x1310
+ #define ZLIB_VER_MAJOR 1
+ #define ZLIB_VER_MINOR 3
