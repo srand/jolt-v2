@@ -42,6 +42,20 @@ using ReadFile = std::function<std::optional<std::string>(const std::string& pat
 // file, the line and what was expected there.
 std::variant<Graph, std::string> Parse(const std::string& file, const ReadFile& read);
 
+// Whether an edge only makes symbolic links to another edge's output: one of
+// CMake's cmake -E cmake_symlink_executable and cmake_symlink_library edges,
+// which make the links of a target with VERSION or SOVERSION
+// (protoc -> protoc-3.21.12.0).
+bool MakesLinksOnly(const Edge& e);
+
+// The graph with each edge that only makes links to the output of another
+// edge merged into that edge: its outputs follow the edge's, its inputs
+// that the edge doesn't produce are read too, and its command runs after
+// the edge's, so that the links and their target are made in one job and
+// are in one artifact (CMAKE-002, CACHE-004). Paths are compared as
+// absolute paths, relative ones below build_dir.
+Graph MergeLinkEdges(const Graph& g, const std::string& build_dir);
+
 // A file an imported edge reads or writes.
 struct FileRef {
     enum class Kind { source, configured, edge, dependency };
@@ -101,6 +115,8 @@ struct ImportOptions {
 // The edges that the targets and the install step need, directly or
 // through other edges, in an order where an edge comes after those it reads
 // the outputs of; or an error naming the edge and what is wrong with it.
+// An edge that only makes links is part of the edge that produces their
+// target (MergeLinkEdges).
 std::variant<std::vector<Imported>, std::string> Import(const Graph& g, const ImportOptions& o);
 
 }  // namespace jolt::cmake::ninja

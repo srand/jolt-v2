@@ -614,6 +614,47 @@ TEST_F(CMakeNativeTest, CMAKE002_S15_AnEdgeThatReadsADependencysInstalledHeaders
     EXPECT_EQ(edgeFingerprints(second), firstFps);
 }
 
+// CMake makes the links of a target with VERSION or SOVERSION in an edge
+// of its own; it runs in the job that builds the target, so that the links
+// and their target are in one artifact (CACHE-004 rule 3).
+TEST_F(CMakeNativeTest, CMAKE002_S16_ATargetsVersionedLinksAreMadeInTheJobThatBuildsTheTarget) {
+    write("third_party/mini/jolt.build",
+          "task mini {\n  use rule.cmake\n  cmake.srcdir   = \"src\"\n  cmake.libs     = [\"mini\"]\n  cmake.programs = [\"minictl\"]\n"
+          "  cmake.options  = [\"CMAKE_PLATFORM_NO_VERSIONED_SONAME=OFF\"]\n}\n");
+    write("third_party/mini/src/CMakeLists.txt", std::string(miniLists) + R"(add_library(minishared SHARED shared.c)
+set_target_properties(minishared PROPERTIES VERSION 1.2.3 SOVERSION 1)
+add_executable(minictl ctl.c)
+target_link_libraries(minictl minishared)
+set_target_properties(minictl PROPERTIES VERSION 2.0)
+install(TARGETS minishared minictl LIBRARY DESTINATION lib RUNTIME DESTINATION bin)
+)");
+    write("third_party/mini/src/shared.c", "int mini_shared(void) { return 7; }\n");
+    write("third_party/mini/src/ctl.c", "int mini_shared(void);\nint main(void) { return mini_shared() == 7 ? 0 : 1; }\n");
+    auto r = run({"mini@linux-amd64-gcc"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    const InstanceInfo* i = instance(r, inst);
+    ASSERT_TRUE(i);
+    std::map<std::string, std::vector<std::string>> outputs;  // of each cmake.edge job, by its first output
+    for (const auto& j : i->jobs) {
+        if (j.kind == "cmake.edge") outputs[j.outputs.front()] = j.outputs;
+    }
+    ASSERT_TRUE(outputs.contains("build/minictl-2.0")) << printed;
+    EXPECT_EQ(outputs["build/minictl-2.0"], (std::vector<std::string>{"build/minictl-2.0", "build/minictl"}));
+    ASSERT_TRUE(outputs.contains("build/libminishared.so.1.2.3")) << printed;
+    EXPECT_EQ(outputs["build/libminishared.so.1.2.3"],
+              (std::vector<std::string>{"build/libminishared.so.1.2.3", "build/libminishared.so.1", "build/libminishared.so"}));
+    for (const char* link : {"build/minictl", "build/libminishared.so.1", "build/libminishared.so"}) EXPECT_FALSE(outputs.contains(link)) << link;
+    EXPECT_TRUE(ran(r, edge("minictl-2.0"))) << printed;
+    EXPECT_TRUE(ran(r, edge("libminishared.so.1.2.3"))) << printed;
+    for (const char* link : {"minictl", "libminishared.so.1", "libminishared.so"}) EXPECT_FALSE(ran(r, edge(link))) << link;
+    // The installed links and their targets.
+    EXPECT_EQ(Readlink(out("mini/cmake/install/bin/minictl")), "minictl-2.0");
+    EXPECT_TRUE(IsRegular(out("mini/cmake/install/bin/minictl")));
+    EXPECT_EQ(Readlink(out("mini/cmake/install/lib/libminishared.so")), "libminishared.so.1");
+    EXPECT_EQ(Readlink(out("mini/cmake/install/lib/libminishared.so.1")), "libminishared.so.1.2.3");
+    EXPECT_TRUE(IsRegular(out("mini/cmake/install/lib/libminishared.so.1.2.3")));
+}
+
 // ---- srcdir from a job of the same task (CMAKE-001 rule 23, DOWNLOAD-001
 // rule 14, DSL-008): one task downloads mini's sources with rule.http.get
 // and builds them with rule.cmake.

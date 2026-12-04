@@ -296,6 +296,78 @@ TEST(CMAKE002, ACycleOfEdgesFailsTheImport) {
     EXPECT_EQ(importError("rule c\n  command = true\nbuild a: c b\nbuild b: c a\nbuild all: phony a\n"), "a dependency cycle: \"a\" -> \"b\" -> \"a\"");
 }
 
+TEST(CMAKE002, S16_AnEdgeThatOnlyMakesLinksRunsInTheJobThatBuildsTheirTarget) {
+    // As CMake writes a shared library with VERSION and SOVERSION and an
+    // executable with VERSION that links it.
+    const char* graph = R"(rule C_COMPILER
+  command = /usr/bin/gcc -o $out -c $in
+  description = Building C object $out
+rule C_SHARED_LIBRARY_LINKER
+  command = $PRE_LINK && /usr/bin/gcc -shared -Wl,-soname,$SONAME -o $TARGET_FILE $in && $POST_BUILD
+  description = Linking C shared library $TARGET_FILE
+rule C_EXECUTABLE_LINKER
+  command = $PRE_LINK && /usr/bin/gcc $in -o $TARGET_FILE $LINK_LIBRARIES && $POST_BUILD
+  description = Linking C executable $TARGET_FILE
+rule CMAKE_SYMLINK_LIBRARY
+  command = /opt/cmake/bin/cmake -E cmake_symlink_library $in $SONAME $out && $POST_BUILD
+  description = Creating library symlink $out
+rule CMAKE_SYMLINK_EXECUTABLE
+  command = /opt/cmake/bin/cmake -E cmake_symlink_executable $in $out && $POST_BUILD
+  description = Creating executable symlink $out
+build CMakeFiles/foo.dir/foo.c.o: C_COMPILER /jolt/src/foo.c
+build libfoo.so.1.2.3: C_SHARED_LIBRARY_LINKER CMakeFiles/foo.dir/foo.c.o
+  PRE_LINK = :
+  POST_BUILD = :
+  SONAME = libfoo.so.1
+  TARGET_FILE = libfoo.so.1.2.3
+build libfoo.so.1 libfoo.so: CMAKE_SYMLINK_LIBRARY libfoo.so.1.2.3
+  POST_BUILD = :
+  SONAME = libfoo.so.1
+build CMakeFiles/tool.dir/main.c.o: C_COMPILER /jolt/src/main.c
+build tool-2.0: C_EXECUTABLE_LINKER CMakeFiles/tool.dir/main.c.o | libfoo.so.1.2.3 || libfoo.so libfoo.so
+  PRE_LINK = :
+  POST_BUILD = :
+  LINK_LIBRARIES = libfoo.so.1.2.3
+  TARGET_FILE = tool-2.0
+build tool: CMAKE_SYMLINK_EXECUTABLE tool-2.0
+  POST_BUILD = :
+build foo: phony libfoo.so
+build all: phony libfoo.so tool
+)";
+    auto v = imported(graph);
+    std::vector<std::string> labels;
+    for (const auto& e : v) labels.push_back(e.label);
+    // No job of its own for the links.
+    EXPECT_EQ(labels, (std::vector<std::string>{"CMakeFiles/foo.dir/foo.c.o", "libfoo.so.1.2.3", "CMakeFiles/tool.dir/main.c.o", "tool-2.0"}));
+    const auto* lib = find(v, "libfoo.so.1.2.3");
+    ASSERT_TRUE(lib);
+    EXPECT_EQ(lib->description, "Linking C shared library libfoo.so.1.2.3");
+    EXPECT_EQ(lib->outputs, (std::vector<std::string>{"libfoo.so.1.2.3", "libfoo.so.1", "libfoo.so"}));
+    EXPECT_EQ(lib->inputs, (std::vector<ninja::FileRef>{{ninja::FileRef::Kind::edge, "CMakeFiles/foo.dir/foo.c.o", 0}}));
+    EXPECT_EQ(command(*lib), ": && ${toolchain.cc} -shared -Wl,-soname,libfoo.so.1 -o libfoo.so.1.2.3 CMakeFiles/foo.dir/foo.c.o && : && "
+                             "${host.cmake} -E cmake_symlink_library libfoo.so.1.2.3 libfoo.so.1 libfoo.so.1 libfoo.so && :");
+    const auto* tool = find(v, "tool-2.0");
+    ASSERT_TRUE(tool);
+    EXPECT_EQ(tool->outputs, (std::vector<std::string>{"tool-2.0", "tool"}));
+    // A job that reads a link reads it from the job that builds its target.
+    EXPECT_EQ(tool->inputs, (std::vector<ninja::FileRef>{{ninja::FileRef::Kind::edge, "CMakeFiles/tool.dir/main.c.o", 2},
+                                                         {ninja::FileRef::Kind::edge, "libfoo.so.1.2.3", 1},
+                                                         {ninja::FileRef::Kind::edge, "libfoo.so", 1}}));
+    EXPECT_EQ(command(*tool), ": && ${toolchain.cc} CMakeFiles/tool.dir/main.c.o -o tool-2.0 libfoo.so.1.2.3 && : && "
+                              "${host.cmake} -E cmake_symlink_executable tool-2.0 tool && :");
+    // A target named by its link is the job that builds the link's target.
+    auto o = options();
+    o.targets = {"tool"};
+    auto only = imported(graph, o);
+    ASSERT_FALSE(only.empty());
+    EXPECT_EQ(only.back().label, "tool-2.0");
+    // Only the edges that make links are merged.
+    auto g = parse({{"build.ninja", graph}});
+    EXPECT_FALSE(ninja::MakesLinksOnly(*edge(g, "libfoo.so.1.2.3")));
+    EXPECT_TRUE(ninja::MakesLinksOnly(*edge(g, "libfoo.so.1")));
+    EXPECT_TRUE(ninja::MakesLinksOnly(*edge(g, "tool")));
+}
+
 // ---- the import job's result and the jobs it creates
 
 TEST(CMAKE002, TheImportedEdgesBecomeCmakeEdgeJobs) {

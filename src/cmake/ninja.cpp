@@ -412,6 +412,48 @@ bool below(const std::string& p, const std::string& dir) { return p == dir || (p
 
 }  // namespace
 
+bool MakesLinksOnly(const Edge& e) {
+    if (e.phony() || e.generator) return false;
+    return e.command.find(" -E cmake_symlink_executable ") != std::string::npos || e.command.find(" -E cmake_symlink_library ") != std::string::npos;
+}
+
+Graph MergeLinkEdges(const Graph& g, const std::string& build_dir) {
+    auto absolute = [&](const std::string& p) { return p.starts_with("/") ? canonical(p) : canonical(build_dir + "/" + p); };
+    Graph out = g;
+    std::map<std::string, std::size_t> producer;  // absolute output -> edge
+    for (std::size_t k = 0; k < out.edges.size(); ++k) {
+        for (const auto& p : out.edges[k].outputs) producer.emplace(absolute(p), k);
+    }
+    std::vector<bool> merged(out.edges.size(), false);
+    for (std::size_t k = 0; k < out.edges.size(); ++k) {
+        const Edge& links = out.edges[k];
+        if (!MakesLinksOnly(links) || links.explicit_inputs == 0) continue;
+        // The edge that produces the links' target: its explicit input.
+        auto it = producer.find(absolute(links.inputs.front()));
+        if (it == producer.end() || it->second == k || merged[it->second]) continue;
+        Edge& target = out.edges[it->second];
+        if (target.phony() || target.generator || MakesLinksOnly(target)) continue;
+        for (const auto& p : links.outputs) {
+            if (std::find(target.outputs.begin(), target.outputs.end(), p) == target.outputs.end()) target.outputs.push_back(p);
+        }
+        // Its other inputs, after the target edge's.
+        for (const auto& p : links.inputs) {
+            auto from = producer.find(absolute(p));
+            if (from != producer.end() && from->second == it->second) continue;
+            if (std::find(target.inputs.begin(), target.inputs.end(), p) == target.inputs.end()) target.inputs.push_back(p);
+        }
+        target.command += " && " + links.command;
+        for (const auto& p : links.outputs) producer[absolute(p)] = it->second;
+        merged[k] = true;
+    }
+    std::vector<Edge> kept;
+    for (std::size_t k = 0; k < out.edges.size(); ++k) {
+        if (!merged[k]) kept.push_back(std::move(out.edges[k]));
+    }
+    out.edges = std::move(kept);
+    return out;
+}
+
 std::variant<Graph, std::string> Parse(const std::string& file, const ReadFile& read) {
     Graph g;
     try {
@@ -424,10 +466,11 @@ std::variant<Graph, std::string> Parse(const std::string& file, const ReadFile& 
     return g;
 }
 
-std::variant<std::vector<Imported>, std::string> Import(const Graph& g, const ImportOptions& o) {
+std::variant<std::vector<Imported>, std::string> Import(const Graph& graph, const ImportOptions& o) {
     // A path as an absolute path, for comparing paths written either way.
     auto absolute = [&](const std::string& p) { return p.starts_with("/") ? canonical(p) : canonical(o.build_dir + "/" + p); };
     auto inBuild = [&](const std::string& abs) { return abs.size() > o.build_dir.size() && below(abs, o.build_dir) ? abs.substr(o.build_dir.size() + 1) : std::string(); };
+    const Graph g = MergeLinkEdges(graph, o.build_dir);
     std::map<std::string, std::size_t> producer;  // absolute output -> edge
     for (std::size_t k = 0; k < g.edges.size(); ++k) {
         for (const auto& out : g.edges[k].outputs) producer.emplace(absolute(out), k);
