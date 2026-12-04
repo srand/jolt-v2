@@ -3044,6 +3044,7 @@ requirements:
       - src/cxx/primitives.cpp
       - src/dsl/rules.cpp
       - src/engine/execute.cpp
+      - src/engine/session.cpp
       - shell.nix
       - jolt.build
       - rules/jolt.rules

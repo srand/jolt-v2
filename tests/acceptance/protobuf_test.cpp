@@ -423,6 +423,41 @@ TEST_F(ProtobufTest, PROTO001_S08_ImportingAProtoFileThatNoDependencyPublishesFa
     }
 }
 
+// A wide import path doesn't make another task's .proto files readable:
+// of the files below import_paths, only those in the task's directory are,
+// and importing one of another directory fails the job with protoc's error
+// naming the import (PROTO-001 rules 3 and 5).
+TEST_F(ProtobufTest, PROTO001_S09_AWideImportPathDoesntMakeAnotherTasksProtoFilesReadable) {
+    write("common/jolt.build", "task common {\n}\n");
+    write("common/types.proto", "syntax = \"proto3\";\npackage common;\nmessage Id { int64 value = 1; }\n");
+    // The library compiles what api generates, so that its job runs.
+    write("api/jolt.build", R"(task api {
+  pb = use rule.protobuf.cxx {
+    protos       = ["api.proto"]
+    import_paths = [".."]
+  }
+  use rule.cxx.library { use pb }
+  requires = [syslib.protobuf]
+  export headers { incpaths += pb.incpaths }
+}
+)");
+    write("api/api.proto", "syntax = \"proto3\";\npackage api;\nimport \"common/types.proto\";\nmessage Hello { common.Id id = 1; }\n");
+    auto r = run({"api"});
+    EXPECT_EQ(r.exit_code, 1) << printed;
+    auto gen = jobs(r, "api@linux-amd64-gcc", "protobuf.generate");
+    ASSERT_EQ(gen.size(), 1u) << errors(r);
+    bool readsOwn = false;
+    for (const auto& in : gen[0]->inputs) {
+        EXPECT_NE(in.text, "common/types.proto");
+        readsOwn |= in.text == "api/api.proto";
+    }
+    EXPECT_TRUE(readsOwn);
+    const std::string e = errors(r);
+    for (const char* s : {"api@linux-amd64-gcc protobuf.generate", "protoc exited with code 1", "common/types.proto", "not found"}) {
+        EXPECT_NE(e.find(s), std::string::npos) << s << "\n" << e;
+    }
+}
+
 // rule.protobuf.go's module names the root of a Go module and takes
 // workspace paths only: a directory a job of the task produces, given in
 // its use block, or one of a dependency's artifact, given as go.module in

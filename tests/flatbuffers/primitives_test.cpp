@@ -152,13 +152,14 @@ TEST(FLATBUF001, S08_GoCodeIsOneFilePerSchemaInThePackageNamedAfterPackage) {
     EXPECT_EQ(c.outputs, (std::vector<std::string>{"internal/msg/monster_generated.go"}));
 }
 
-// With grpc for Go, the last element of each schema's namespace must be the
-// Go package's name, which flags can override (FLATBUF-001 rule 8).
+// With grpc for Go, the last element of the namespace of each schema that
+// declares an rpc_service must be the Go package's name (FLATBUF-001 rule
+// 8).
 TEST(FLATBUF001, S09_WithGrpcASchemaWhoseNamespaceDoesntMatchTheGoPackageIsAnError) {
     std::map<std::string, std::string> files = {{"svc/msg/monster.fbs", "namespace game.data;\ntable Monster { x: int; }\n"
                                                                          "rpc_service Greeter { Say(Monster): Monster; }\n"},
-                                                {"svc/msg/plain.fbs", "namespace game.msg;\ntable P { x: int; }\n"},
-                                                {"svc/msg/none.fbs", "table N { x: int; }\n"}};
+                                                {"svc/msg/plain.fbs", "namespace game.msg;\ntable P { x: int; }\n"
+                                                                       "rpc_service Greeter { Say(P): P; }\n"}};
     auto read = [&](const std::string& p) -> std::optional<std::string> {
         auto it = files.find(p);
         return it == files.end() ? std::nullopt : std::optional<std::string>(it->second);
@@ -181,23 +182,76 @@ TEST(FLATBUF001, S09_WithGrpcASchemaWhoseNamespaceDoesntMatchTheGoPackageIsAnErr
     // A namespace whose last element is the package's name.
     f["schemas"] = paths({"svc/msg/plain.fbs"});
     EXPECT_FALSE(flatbuffers::Check(f, "svc", "svc", names, read));
-    // A schema without a namespace.
-    f["schemas"] = paths({"svc/msg/none.fbs"});
-    e = flatbuffers::Check(f, "svc", "svc", names, read);
-    ASSERT_TRUE(e);
-    EXPECT_NE(e->message.find("the schema \"svc/msg/none.fbs\" declares no namespace"), std::string::npos) << e->message;
-    // flags names another package: the namespace must end in that name.
-    f["schemas"] = paths({"svc/msg/monster.fbs"});
-    f["flags"] = Value::List({Value::String("--go-namespace"), Value::String("data")});
-    EXPECT_FALSE(flatbuffers::Check(f, "svc", "svc", names, read));
-    f["flags"] = Value::List({Value::String("--go-namespace=other")});
-    e = flatbuffers::Check(f, "svc", "svc", names, read);
-    ASSERT_TRUE(e);
-    EXPECT_NE(e->message.find("in the package \"other\""), std::string::npos) << e->message;
     // C++ has no such rule.
     auto cpp = fields("cpp", {"svc/msg/monster.fbs"});
     cpp["grpc"] = Value::Bool(true);
     EXPECT_FALSE(flatbuffers::Check(cpp, "svc", "svc", names, read));
+}
+
+// With grpc for Go, a schema that declares no rpc_service has no gRPC code,
+// and its namespace isn't checked (FLATBUF-001 rule 8).
+TEST(FLATBUF001, S10_WithGrpcASchemaWithoutAnRpcServiceIsntChecked) {
+    std::map<std::string, std::string> files = {{"svc/msg/types.fbs", "namespace game.data;\ntable T { x: int; }\n"},
+                                                {"svc/msg/bare.fbs", "table B { x: int; }\n"},
+                                                {"svc/msg/monster.fbs", monster}};
+    auto read = [&](const std::string& p) -> std::optional<std::string> {
+        auto it = files.find(p);
+        return it == files.end() ? std::nullopt : std::optional<std::string>(it->second);
+    };
+    auto f = fields("go", {"svc/msg/types.fbs", "svc/msg/bare.fbs", "svc/msg/monster.fbs"});
+    f["package"] = Value::Path("svc/msg");
+    f["grpc"] = Value::Bool(true);
+    EXPECT_FALSE(flatbuffers::Check(f, "svc", "svc", {}, read));
+    cxx::Context ctx = context(files);
+    ctx.task_dir = "svc";
+    auto c = translate(f, ctx);
+    EXPECT_EQ(c.outputs, (std::vector<std::string>{"msg/types_generated.go", "msg/bare_generated.go", "msg/monster_generated.go", "msg/Greeter_grpc.go"}));
+}
+
+// With --go-namespace in flags, a gRPC schema's namespace is checked
+// against that name rather than package's (FLATBUF-001 rule 8).
+TEST(FLATBUF001, S11_WithGoNamespaceInFlagsTheNamespaceIsCheckedAgainstThatName) {
+    std::map<std::string, std::string> files = {{"svc/msg/monster.fbs", "namespace game.data;\ntable Monster { x: int; }\n"
+                                                                         "rpc_service Greeter { Say(Monster): Monster; }\n"}};
+    auto read = [&](const std::string& p) -> std::optional<std::string> {
+        auto it = files.find(p);
+        return it == files.end() ? std::nullopt : std::optional<std::string>(it->second);
+    };
+    auto names = [](const std::string& n) { return "flatbuffers." + n; };
+    auto f = fields("go", {"svc/msg/monster.fbs"});
+    f["package"] = Value::Path("svc/msg");
+    f["grpc"] = Value::Bool(true);
+    f["flags"] = Value::List({Value::String("--go-namespace"), Value::String("data")});
+    EXPECT_FALSE(flatbuffers::Check(f, "svc", "svc", names, read));
+    cxx::Context ctx = context(files);
+    ctx.task_dir = "svc";
+    EXPECT_EQ(command(translate(f, ctx)),
+              "${host.flatc} --go --grpc --gen-onefile --go-namespace msg -o ${out}/msg -I svc/msg --go-namespace data svc/msg/monster.fbs");
+    f["flags"] = Value::List({Value::String("--go-namespace=other")});
+    auto e = flatbuffers::Check(f, "svc", "svc", names, read);
+    ASSERT_TRUE(e);
+    EXPECT_NE(e->message.find("in the package \"other\""), std::string::npos) << e->message;
+    // Without it, the last element of package.
+    f.erase("flags");
+    EXPECT_TRUE(flatbuffers::Check(f, "svc", "svc", names, read));
+}
+
+// With grpc for Go, a schema that declares an rpc_service and no namespace
+// is an error naming the schema (FLATBUF-001 rule 8).
+TEST(FLATBUF001, S12_AGrpcSchemaWithoutANamespaceIsAnError) {
+    std::map<std::string, std::string> files = {{"svc/msg/monster.fbs", "table N { x: int; }\nrpc_service Greeter { Say(N): N; }\n"}};
+    auto read = [&](const std::string& p) -> std::optional<std::string> {
+        auto it = files.find(p);
+        return it == files.end() ? std::nullopt : std::optional<std::string>(it->second);
+    };
+    auto f = fields("go", {"svc/msg/monster.fbs"});
+    f["package"] = Value::Path("svc/msg");
+    f["grpc"] = Value::Bool(true);
+    auto e = flatbuffers::Check(f, "svc", "svc", [](const std::string& n) { return "flatbuffers." + n; }, read);
+    ASSERT_TRUE(e);
+    EXPECT_EQ(e->field, "package");
+    EXPECT_NE(e->message.find("the schema \"svc/msg/monster.fbs\" declares no namespace"), std::string::npos) << e->message;
+    EXPECT_NE(e->message.find("in the package \"msg\""), std::string::npos) << e->message;
 }
 
 TEST(FLATBUF001, TheServicesOfASchemaAreItsRpcServiceDeclarations) {
@@ -244,6 +298,38 @@ TEST(FLATBUF001, S02_FlatcRunsGoIntoThePackageOneFilePerSchema) {
     c = translate(f, ctx);
     EXPECT_EQ(command(c), "${host.flatc} --go --grpc --gen-onefile --go-namespace msg -o ${out}/msg -I svc/msg svc/msg/monster.fbs");
     EXPECT_EQ(c.outputs, (std::vector<std::string>{"msg/monster_generated.go", "msg/Greeter_grpc.go"}));
+}
+
+// rule.flatbuffers.go's module, the directory that holds go.mod, places
+// the generated files: their paths below it are package's path relative to
+// it (FLATBUF-001 rule 2, PROTO-002).
+TEST(FLATBUF001, S14_ThePackagesPathRelativeToTheModulePlacesTheGeneratedFiles) {
+    auto f = fields("go", {"svc/msg/monster.fbs"});
+    f["module"] = Value::Path("svc/go");
+    f["package"] = Value::Path("svc/go/msg");
+    cxx::Context ctx = context({{"svc/msg/monster.fbs", monster}});
+    ctx.task_dir = "svc";
+    auto c = translate(f, ctx);
+    EXPECT_EQ(command(c), "${host.flatc} --go --gen-onefile --go-namespace msg -o ${out}/msg -I svc/msg svc/msg/monster.fbs");
+    EXPECT_EQ(c.outputs, (std::vector<std::string>{"msg/monster_generated.go"}));
+    // A package outside the module is an error naming the task, the
+    // package and the module.
+    f["package"] = Value::Path("svc/msg");
+    auto e = flatbuffers::Check(f, "svc", "svc");
+    ASSERT_TRUE(e);
+    EXPECT_EQ(e->field, "package");
+    EXPECT_NE(e->message.find("the package \"svc/msg\" isn't the module \"svc/go\""), std::string::npos) << e->message;
+}
+
+// Of the files below the include paths, only those in the task's directory
+// are inputs: an include path outside it reaches only the dependencies'
+// schemas (FLATBUF-001 rule 3).
+TEST(FLATBUF001, AWideIncludePathReachesOnlyTheTasksOwnFiles) {
+    auto f = fields("cpp", {"msg/monster.fbs"});
+    f["include_paths"] = paths({""});
+    f["dep_schemas"] = paths({"common/vec.fbs"});
+    auto c = translate(f, context({{"msg/monster.fbs", ""}, {"msg/old.fbs", ""}, {"common/vec.fbs", ""}, {"other/secret.fbs", ""}}));
+    EXPECT_EQ(inputs(c), (std::vector<std::string>{"msg/monster.fbs", "common/vec.fbs", "msg/old.fbs"}));
 }
 
 TEST(FLATBUF001, AGoPackageOutsideTheTasksDirectoryIsAnError) {

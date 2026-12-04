@@ -38,8 +38,10 @@ std::vector<dsl::Value> IncludeDirs(const cxx::FieldValues& f, const std::string
 
 // The inputs of a job that reads sources and the files they include: files,
 // then dep_files, then the files with the extension ext below each of
-// dirs that is a workspace directory (and each generated directory as a
-// whole), each once, after those already in inputs.
+// dirs that is a workspace directory and that are in the task's directory
+// (ctx.task_dir), and each generated directory as a whole, each once,
+// after those already in inputs. A directory outside the task's reaches
+// only the files of dep_files (PROTO-001 rule 3, FLATBUF-001 rule 3).
 void AddInputs(std::vector<dsl::Value>& inputs, const std::vector<dsl::Value>& files, const std::vector<dsl::Value>& dep_files,
                const std::vector<dsl::Value>& dirs, const std::string& ext, const cxx::Context& ctx);
 

@@ -95,6 +95,27 @@ TEST(PROTO001, S05_ImportPathsAndTheDependenciesProtoFilesAreInputs) {
     EXPECT_EQ(inputs, (std::vector<std::string>{"api/api.proto", "common/types.proto", "api/old.proto"}));
 }
 
+// Of the files below the import paths, only those in the task's directory
+// are inputs: a wide import path, as the workspace root of
+// import_paths = [".."] in api/, reaches only the dependencies' .proto
+// files (PROTO-001 rule 3).
+TEST(PROTO001, S09_AWideImportPathReachesOnlyTheTasksOwnFiles) {
+    auto f = cpp({"api/api.proto"});
+    f["import_paths"] = paths({""});
+    f["dep_protos"] = paths({"dep/dep.proto"});
+    auto c = translate(f, context({"api/api.proto", "api/sub/more.proto", "common/types.proto", "dep/dep.proto", "dep/unpublished.proto", "apix/x.proto"}));
+    std::vector<std::string> inputs;
+    for (const auto& in : c.inputs) inputs.push_back(in.text);
+    EXPECT_EQ(inputs, (std::vector<std::string>{"api/api.proto", "dep/dep.proto", "api/sub/more.proto"}));
+    // A task at the workspace root reads every file below its import paths.
+    cxx::Context root = context({"api/api.proto", "common/types.proto"});
+    root.task_dir = ".";
+    c = translate(f, root);
+    inputs.clear();
+    for (const auto& in : c.inputs) inputs.push_back(in.text);
+    EXPECT_EQ(inputs, (std::vector<std::string>{"api/api.proto", "dep/dep.proto", "common/types.proto"}));
+}
+
 TEST(PROTO001, AProtoIsNamedByItsPathBelowTheFirstImportPathThatHoldsIt) {
     std::vector<Value> ips = {Value::Path("api/sub"), Value::Path("")};
     EXPECT_EQ(protobuf::VirtualPath(Value::Path("api/sub/x.proto"), ips), "x.proto");

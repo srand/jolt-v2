@@ -37,6 +37,7 @@ const std::vector<FieldDecl> fields = [] {
         codegen::Field("flags", ValueType::ListOf(str)),
         codegen::Field("flatc", str, true),
         codegen::Field("package", ValueType::Of(ValueType::Kind::path)),
+        codegen::Field("module", ValueType::Of(ValueType::Kind::path)),
     };
 }();
 
@@ -170,13 +171,16 @@ std::optional<FieldError> Check(const FieldValues& f, const std::string& task, c
                                               task, n("grpc"), s.text)};
     }
     // flatc names the Go package of the gRPC code after the last element of
-    // the schema's namespace, which must so be the package's name
-    // (FLATBUF-001 rule 8).
+    // the schema's namespace, which must so be the package's name: the one
+    // --go-namespace in flags gives, else the last element of package. Only
+    // a schema that declares an rpc_service has gRPC code (FLATBUF-001
+    // rule 8).
     if (language != "go" || !read_file) return std::nullopt;
     const std::string name = goPackageName(f);
     for (const auto& s : schemas) {
         auto text = read_file(s.text);
         if (!text) continue;  // a missing schema fails flatc
+        if (Services(*text).empty()) continue;
         const std::string ns = Namespace(*text).value_or("");
         const std::string last = ns.substr(ns.rfind('.') == std::string::npos ? 0 : ns.rfind('.') + 1);
         if (last == name) continue;

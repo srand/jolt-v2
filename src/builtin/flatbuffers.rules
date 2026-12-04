@@ -13,7 +13,11 @@
 # and their include paths, so that a task requiring it can include them:
 # the incpaths of the flatbuffers artifacts of a task's dependencies are
 # added to its include paths, and their .fbs files are readable by its job,
-# which generates code only for its own schemas.
+# which generates code only for its own schemas. The flatbuffers artifact
+# is transitive, like headers: a task sees those of its dependencies'
+# dependencies too, except through a private dependency. Of the files below
+# its include paths, only those in the task's directory are readable; one
+# outside it reaches only the files of the flatbuffers artifacts it sees.
 
 host flatc
 
@@ -53,19 +57,23 @@ rule flatbuffers.cxx {
 
 # Go: <name>_generated.go for each of schemas, one file per schema in the Go
 # package named after the last element of package, and with grpc = true
-# <service>_grpc.go for each rpc_service, below package, the directory of
-# the Go module the generated files belong to, written relative to the
-# recipe's directory (which holds go.mod by default, GO-001). Its result's
-# sources go to rule.go.executable or rule.go.test as their sources, which
-# go reads through -overlay as files of that directory. flags can name
-# another package with --go-namespace. With grpc = true, the last element
-# of each schema's namespace must be the package's name, after which flatc
-# names the package of the gRPC code. The FlatBuffers runtime
-# github.com/google/flatbuffers comes from go.mod (GO-003).
+# <service>_grpc.go for each rpc_service, in package, the directory of the
+# Go package the generated files belong to: module, the directory that holds
+# go.mod (the task's recipe directory by default, GO-001), or a directory
+# below it, as for rule.protobuf.go (PROTO-002). module is filled from
+# go.module, as rule.go.executable's and rule.go.test's. Its result's
+# sources, with their paths below the module, go to rule.go.executable or
+# rule.go.test as their sources, which go reads through -overlay as files
+# of the package's directory. flags can name another package with
+# --go-namespace. With grpc = true, the last element of the namespace of
+# each schema that declares an rpc_service must be the package's name,
+# after which flatc names the package of the gRPC code. The FlatBuffers
+# runtime github.com/google/flatbuffers comes from go.mod (GO-003).
 rule flatbuffers.go {
   param schemas: list<path>
   param include_paths: list<path> = unique([for s in schemas: s.dir])
   param grpc: bool = false
+  param module: path from go.module = "."
   param package: path
   param flags: list<string> = []
   param flatc: tool = host.flatc
@@ -76,6 +84,7 @@ rule flatbuffers.go {
     include_paths = include_paths + deps.flatbuffers.incpaths
     dep_schemas   = deps.flatbuffers.files
     grpc          = grpc
+    module        = module
     package       = package
     flags         = flags
     flatc         = "${flatc}"

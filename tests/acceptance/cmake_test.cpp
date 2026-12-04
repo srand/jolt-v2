@@ -338,6 +338,47 @@ install(TARGETS user ARCHIVE DESTINATION lib)
     EXPECT_NE(args(*j).find("-DCMAKE_PREFIX_PATH=<install/>"), std::string::npos) << args(*j);
 }
 
+// The cmake artifact is transitive, except through a private dependency,
+// like headers and archive (CMAKE-001 rules 11 and 13, DSL-009 rule 7):
+// find_package finds the package of a dependency's dependency.
+TEST_F(CMakeTest, CMAKE001_S29_ACMakeDependencysDependencyIsFoundWithFindPackage) {
+    write("third_party/mid/jolt.build", "task mid {\n  requires = [mini]\n}\n");
+    write("third_party/user/jolt.build", "task user {\n  use rule.cmake\n  cmake.opaque = true\n  cmake.srcdir = \"src\"\n  requires     = [mid]\n  cmake.libs   = [\"user\"]\n}\n");
+    write("third_party/user/src/CMakeLists.txt", R"(cmake_minimum_required(VERSION 3.20)
+project(user C)
+find_package(mini CONFIG REQUIRED)
+add_library(user user.c)
+target_link_libraries(user mini)
+install(TARGETS user ARCHIVE DESTINATION lib)
+)");
+    write("third_party/user/src/user.c", "#include <mini.h>\nconst char* user(void) { return mini_greeting(); }\n");
+    auto r = run({"user"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    const auto* j = cmakeJob(r, "user@linux-amd64-gcc");
+    ASSERT_TRUE(j);
+    EXPECT_NE(args(*j).find("-DCMAKE_PREFIX_PATH=<install/>"), std::string::npos) << args(*j);
+
+    // Through a private dependency, mini's cmake artifact isn't passed on:
+    // no dependency of user has one, and CMAKE_PREFIX_PATH isn't passed.
+    write("third_party/mid/jolt.build", "task mid {\n  requires = [private mini]\n}\n");
+    r = run({"user"}, false);
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    j = cmakeJob(r, "user@linux-amd64-gcc");
+    ASSERT_TRUE(j);
+    EXPECT_EQ(args(*j).find("CMAKE_PREFIX_PATH"), std::string::npos) << args(*j);
+}
+
+// A C/C++ executable compiles and links against a CMake library that a
+// dependency requires (CMAKE-001 rule 11).
+TEST_F(CMakeTest, CMAKE001_S30_ACxxExecutableCompilesAndLinksAgainstACMakeLibraryThroughADependency) {
+    write("third_party/mid/jolt.build", "task mid {\n  requires = [mini]\n}\n");
+    write("app/jolt.build", "task app {\n  use rule.cxx.executable\n  requires    = [mid]\n  cxx.sources = [\"main.c\"]\n}\n");
+    write("app/main.c", "#include <stdio.h>\n#include <mini.h>\nint main(void) { printf(\"%s\\n\", mini_greeting()); return 0; }\n");
+    auto r = run({"app"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_EQ(jolt::ident::Output({out("app/bin/app")}).value_or(""), "hi\n");
+}
+
 TEST_F(CMakeTest, CMAKE001_S07_AFileOutsideSrcdirDoesntRebuildTheProject) {
     ASSERT_EQ(run({"mini"}).exit_code, 0) << printed;
     write("third_party/mini/README.txt", "changed\n");

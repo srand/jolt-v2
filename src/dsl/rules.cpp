@@ -1095,7 +1095,7 @@ private:
     static bool takesWorkspacePathsOnly(const RuleDef& def, const std::string& param) {
         if (!def.file.starts_with("<builtin>/")) return false;
         static const std::set<std::pair<std::string, std::string>> only{
-            {"go.executable", "module"},   {"go.test", "module"},   {"protobuf.go", "module"},
+            {"go.executable", "module"},   {"go.test", "module"},   {"protobuf.go", "module"},   {"flatbuffers.go", "module"},
             {"rust.executable", "workspace"}, {"rust.test", "workspace"}, {"oci.build", "context"}, {"oci.build", "source"}};
         return only.contains({def.name, param});
     }

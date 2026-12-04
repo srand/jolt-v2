@@ -15,7 +15,10 @@
 # generates code only for its own protos. The proto artifact is transitive,
 # like headers: a task sees those of its dependencies' dependencies too,
 # except through a private dependency. Imports resolve only against the
-# task's own import paths and those of the proto artifacts it sees.
+# task's own import paths and those of the proto artifacts it sees, and of
+# the files below its import paths, only those in the task's directory are
+# readable: one outside it, such as "..", reaches only the files of the
+# proto artifacts it sees.
 
 # protoc, with the well-known types (google/protobuf/*.proto) beside it.
 host protoc {

@@ -92,6 +92,13 @@ void AddInputs(std::vector<Value>& inputs, const std::vector<Value>& files, cons
     };
     for (const auto& p : files) input(p);
     for (const auto& p : dep_files) input(p);
+    // Of the files below the directories, only those in the task's
+    // directory: a directory outside it, such as "..", reaches only the
+    // files of the dependencies' artifacts, which dep_files names
+    // (PROTO-001 rule 3, FLATBUF-001 rule 3).
+    std::string own = ctx.task_dir == "." ? std::string() : ctx.task_dir;
+    while (own.ends_with("/")) own.pop_back();
+    auto inTask = [&](const std::string& file) { return own.empty() || file.starts_with(own + "/"); };
     for (const auto& dir : dirs) {
         if (!dir.producer.empty()) {
             Value d = dir;
@@ -101,7 +108,7 @@ void AddInputs(std::vector<Value>& inputs, const std::vector<Value>& files, cons
         }
         if (!ctx.files_below) continue;
         for (const auto& file : ctx.files_below(dir.text.empty() ? std::string(".") : dir.text)) {
-            if (file.ends_with(ext)) input(Value::Path(file));
+            if (file.ends_with(ext) && inTask(file)) input(Value::Path(file));
         }
     }
 }

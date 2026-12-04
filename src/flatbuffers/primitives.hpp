@@ -21,8 +21,8 @@ bool IsPrimitive(const std::string& kind);
 
 // Its fields: language ("cpp", "go" or "rust"), schemas, include_paths,
 // dep_schemas (the .fbs files of the dependencies' flatbuffers artifacts,
-// which it reads but generates no code for), grpc, flags, flatc and package
-// (Go).
+// which it reads but generates no code for), grpc, flags, flatc, and for
+// Go package and module (the directory that holds go.mod, PROTO-002).
 const std::vector<cxx::FieldDecl>& Fields();
 
 struct FieldError {
@@ -32,10 +32,12 @@ struct FieldError {
 
 // A job's fields checked where the task sets them: schemas isn't empty; a
 // Go package is a directory below the task's recipe directory; with grpc
-// for C++ or Go, no schema is a file a job produces, whose rpc_service
-// declarations can't be read when the task is evaluated; and with grpc for
-// Go, the last element of each schema's namespace, as read_file gives its
-// text, is the name of the Go package (FLATBUF-001 rules 2, 6, 8). names
+// for C++ or Go, no schema is a file a job produces (the task's or a
+// dependency's), whose rpc_service declarations can't be read when the task
+// is evaluated; and with grpc for Go, each schema that declares an
+// rpc_service, as read_file gives its text, has a namespace whose last
+// element is the name of the Go package: that of --go-namespace in flags,
+// else the last element of package (FLATBUF-001 rules 2, 6, 8). names
 // gives the name messages call a field by.
 std::optional<FieldError> Check(const cxx::FieldValues& fields, const std::string& task, const std::string& task_dir,
                                 const std::function<std::string(const std::string&)>& names = {},
