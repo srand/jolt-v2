@@ -220,7 +220,10 @@ TEST(DSL024, MalformedRemoteIncludesAreErrorsOnTheirLine) {
              {"{ sha256 = \"" + pkgsSha + "\" }", "needs url"},
              {"{ " + url + ", sha256 = \"" + pkgsSha.substr(1) + "\" }", "isn't 64 lower-case hexadecimal"},
              {"{ " + url + ", sha256 = \"9F86D081884C7D659A2FEAA0C55AD015A3BF4F1B2B0B822CD15D6C15B0F00A08\" }", "isn't 64 lower-case hexadecimal"},
-             {"{ url = \"https://example.com/pkgs/rev1.tar.xz\", sha256 = \"" + pkgsSha + "\" }", "doesn't name a .tar, .tar.gz, .tgz or .zip archive"},
+             // A single compressed file isn't an archive.
+             {"{ url = \"https://example.com/pkgs/rev1.xz\", sha256 = \"" + pkgsSha + "\" }",
+              "doesn't name a .tar, .tar.gz, .tgz, .tar.xz, .txz, .tar.bz2, .tbz2, .tbz, .tar.zst, .tzst, .tar.lz4 or .zip archive"},
+             {"{ url = \"https://example.com/pkgs/rev1.tar.lzma\", sha256 = \"" + pkgsSha + "\" }", "doesn't name a .tar"},
              {"{ url = \"https://example.com/\", sha256 = \"" + pkgsSha + "\" }", "doesn't name a .tar"},
              {"{ url = \"https:///pkgs/rev1.tar.gz\", sha256 = \"" + pkgsSha + "\" }", "isn't an absolute https:// URL"},
              {"{ url = \"pkgs/rev1.tar.gz\", sha256 = \"" + pkgsSha + "\" }", "isn't an absolute https:// URL"},

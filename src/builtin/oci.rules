@@ -66,7 +66,7 @@ rule oci.build {
   param platform: string = ""
   # [] is [<task name>].
   param tags: list<string> = []
-  param compression: string in ["none", "gz", "bz2", "xz"] = "none"
+  param compression: string in ["none", "gz", "bz2", "xz", "zst", "lz4"] = "none"
   param extract: bool = false
 
   job oci.build {
@@ -85,7 +85,7 @@ rule oci.build {
   switch extract {
     case false {
       export image {
-        archive = outputs(".oci.tar") + outputs(".oci.tar.gz")
+        archive = outputs(".oci.tar") + outputs(".oci.tar.gz") + outputs(".oci.tar.bz2") + outputs(".oci.tar.xz") + outputs(".oci.tar.zst") + outputs(".oci.tar.lz4")
         digest  = outputs(".digest")
       }
     }

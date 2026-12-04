@@ -105,8 +105,10 @@ doesn't need gets no job.
   `<os>/<arch>`.
 - `oci.labels` and `oci.annotations`: added to the image's configuration
   and manifest.
-- `oci.compression = "gz"`: the archive is `<task>.oci.tar.gz`. `bz2` and
-  `xz` aren't supported yet.
+- `oci.compression`: `gz`, `bz2`, `xz`, `zst` or `lz4` compresses the
+  whole archive with gzip, bzip2, xz, zstd or lz4 (LZ4 frames); the
+  archive is then `<task>.oci.tar.<compression>`, for example
+  `app.oci.tar.zst`, which the `zstd` tool decompresses.
 - `oci.extract = true`: the artifact holds the image's root file system,
   `rootfs/`, instead of an archive. Its empty directories stay, empty,
   and its symbolic links stay links. A

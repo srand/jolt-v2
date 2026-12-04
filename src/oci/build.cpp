@@ -54,7 +54,7 @@ const std::vector<FieldDecl> buildFields = {
     field("target", str()),
     field("platform", str()),
     field("tags", ValueType::ListOf(str())),
-    field("compression", str(), {"none", "gz", "bz2", "xz"}),
+    field("compression", str(), {"none", "gz", "bz2", "xz", "zst", "lz4"}),
     field("extract", ValueType::Of(ValueType::Kind::boolean)),
 };
 
@@ -477,9 +477,6 @@ std::variant<BuildJob, FieldError> CheckBuild(const cxx::FieldValues& f, const s
         if (!isImageName(t)) return FieldError{"tags", in(std::format("{} has \"{}\", which isn't a valid image reference", n("tags"), t))};
     }
     j.compression = get("compression") ? get("compression")->Plain() : std::string("none");
-    if (j.compression == "bz2" || j.compression == "xz") {
-        return FieldError{"compression", in(std::format("{} = \"{}\" isn't supported yet: Jolt writes archives uncompressed or with gz", n("compression"), j.compression))};
-    }
     if (const Value* e = get("extract")) j.extract = e->b;
     if (const Value* fr = get("froms")) {
         for (const auto& [k, v] : fr->entries) j.froms[k] = v;
@@ -625,7 +622,7 @@ std::variant<std::vector<std::string>, DockerfileError> ContextFiles(const Plan&
 std::vector<std::string> BuildOutputs(const std::string& task, const BuildJob& job, const Plan& plan) {
     if (job.stage && *job.stage != plan.target) return {"stage-" + StageLabel(plan, *job.stage) + ".oci.stage"};
     if (job.extract) return {"rootfs/", task + ".digest"};
-    return {task + (job.compression == "gz" ? ".oci.tar.gz" : ".oci.tar"), task + ".digest"};
+    return {task + (job.compression == "none" || job.compression.empty() ? ".oci.tar" : ".oci.tar." + job.compression), task + ".digest"};
 }
 
 std::variant<cxx::Command, std::string> TranslateBuild(const cxx::FieldValues& fields, const cxx::Context& ctx) {
@@ -1494,7 +1491,7 @@ std::variant<std::vector<std::string>, DockerfileError> Build(const BuildJob& jo
         if (auto e = materialize(image, dir, true)) return DockerfileError{0, *e};
         for (const auto& f : listing(dir, true)) written.push_back("rootfs/" + f);
     } else {
-        if (auto e = WriteArchive(filepath::Join(in.out, outputs[0]).str(), doc, digest, job.platform, job.tags, blobs, job.compression == "gz")) return DockerfileError{0, *e};
+        if (auto e = WriteArchive(filepath::Join(in.out, outputs[0]).str(), doc, digest, job.platform, job.tags, blobs, job.compression)) return DockerfileError{0, *e};
         written.push_back(outputs[0]);
     }
     (void)gos::WriteFile(filepath::Join(in.out, outputs[1]), digest + "\n", 0666);

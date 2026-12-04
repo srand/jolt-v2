@@ -7,15 +7,19 @@
 
 #include <gopp/archive/tar.hpp>
 #include <gopp/bytes.hpp>
+#include <gopp/compress/bzip2.hpp>
 #include <gopp/compress/gzip.hpp>
 #include <gopp/crypto/sha256.hpp>
 #include <gopp/encoding/base64.hpp>
 #include <gopp/encoding/json.hpp>
 #include <gopp/io.hpp>
+#include <gopp/lz4.hpp>
 #include <gopp/net/http/httptest.hpp>
 #include <gopp/os.hpp>
 #include <gopp/strings.hpp>
 #include <gopp/sync.hpp>
+#include <gopp/xz.hpp>
+#include <gopp/zstd.hpp>
 
 #include <gtest/gtest.h>
 
@@ -855,6 +859,53 @@ TEST_F(OciBuildTest, DOCKER001_S08_ACompressedArchive) {
     bool index = false;
     for (const auto& e : layerEntries(data)) index = index || e.name == "index.json";
     EXPECT_TRUE(index);
+}
+
+// S18: the archive, compressed with bzip2, xz, zstd or lz4, decompresses
+// with that format's decoder (go++'s, which the tools' formats are) to the
+// image's OCI archive, whose image is the uncompressed build's.
+TEST_F(OciBuildTest, DOCKER001_S18_TheImageArchiveIsCompressedAsCompressionSays) {
+    buildApp();
+    auto plain = run({"app.image"});
+    ASSERT_EQ(plain.exit_code, 0) << errors(plain) << printed;
+    const std::string uncompressed = readFile(archive());
+    ASSERT_FALSE(uncompressed.empty());
+    for (std::string c : {"bz2", "xz", "zst", "lz4"}) {
+        SCOPED_TRACE(c);
+        buildApp("FROM busybox:1.36\nCOPY hello.sh /hello.sh\n", "    compression = \"" + c + "\"\n");
+        auto r = run({"app.image"});
+        ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+        // The field archive names app.image.oci.tar.<compression>.
+        SessionOptions o;
+        o.cwd = ws;
+        o.cache_dir = cache;
+        auto in = InspectTask(o, "app.image", InspectLevel::debug);
+        ASSERT_TRUE(in.inspection) << (in.errors.empty() ? "" : in.errors[0]);
+        const auto& field = in.inspection->artifacts.at("image").at("archive");
+        ASSERT_EQ(field.items.size(), 1u) << field.String();
+        EXPECT_EQ(Base(field.items[0].text), "app.image.oci.tar." + c) << field.String();
+        const std::string file = out("app.image/image/app.image.oci.tar." + c);
+        ASSERT_TRUE(Exists(file));
+        EXPECT_FALSE(Exists(archive()));
+        gopp::ptr<gopp::io::Reader> data = gopp::strings::NewReader(gopp::string(readFile(file)));
+        gopp::ptr<gopp::io::Reader> zr;
+        if (c == "bz2") {
+            zr = gopp::bzip2::NewReader(data);
+        } else if (c == "xz") {
+            auto [x, err] = gopp::xz::NewReader(data);
+            ASSERT_FALSE(err) << err;
+            zr = x;
+        } else if (c == "zst") {
+            auto [z, err] = gopp::zstd::NewReader(data);
+            ASSERT_FALSE(err) << err;
+            zr = z;
+        } else {
+            zr = gopp::lz4::NewReader(data);
+        }
+        auto [tarData, err] = gopp::io::ReadAll(*zr);
+        ASSERT_FALSE(err) << err;
+        EXPECT_EQ(std::string(gopp::asStringView(tarData)), uncompressed);
+    }
 }
 
 TEST_F(OciBuildTest, DOCKER001_S09_AnExtractedRootFileSystemInsteadOfAnArchive) {

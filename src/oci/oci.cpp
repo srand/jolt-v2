@@ -4,7 +4,11 @@
 #include "oci/layout.hpp"
 
 #include <gopp/archive/tar.hpp>
+#include <gopp/compress/bzip2.hpp>
 #include <gopp/compress/gzip.hpp>
+#include <gopp/lz4.hpp>
+#include <gopp/xz.hpp>
+#include <gopp/zstd.hpp>
 #include <gopp/context.hpp>
 #include <gopp/crypto/sha256.hpp>
 #include <gopp/encoding/base64.hpp>
@@ -26,6 +30,7 @@
 #include <memory>
 #include <set>
 #include <system_error>
+#include <tuple>
 
 namespace jolt::oci {
 
@@ -576,17 +581,28 @@ std::variant<std::vector<Blob>, std::string> BlobsOf(const Document& m) {
 }
 
 std::optional<std::string> WriteArchive(const std::string& archive, const Document& manifest, const std::string& digest, const std::string& platform,
-                                        const std::vector<std::string>& names, const std::vector<ArchiveBlob>& blobs, bool gzip) {
+                                        const std::vector<std::string>& names, const std::vector<ArchiveBlob>& blobs, const std::string& compression) {
     auto [f, err] = gopp::os::Create(archive);
     if (err) return std::format("{}: {}", archive, err.Error().str());
-    gopp::ptr<gopp::gzip::Writer> zw;
-    gopp::ptr<gopp::tar::Writer> tw;
-    if (gzip) {
+    // The compressor, which the tar writer writes through; none for none.
+    gopp::ptr<gopp::io::WriteCloser> zw;
+    gopp::error zerr;
+    if (compression == "gz") {
         zw = gopp::gzip::NewWriter(f);
-        tw = gopp::tar::NewWriter(zw);
-    } else {
-        tw = gopp::tar::NewWriter(f);
+    } else if (compression == "bz2") {
+        zw = gopp::bzip2::NewWriter(f);
+    } else if (compression == "xz") {
+        std::tie(zw, zerr) = gopp::xz::NewWriter(f);
+    } else if (compression == "zst") {
+        std::tie(zw, zerr) = gopp::zstd::NewWriter(f);
+    } else if (compression == "lz4") {
+        zw = gopp::lz4::NewWriter(f);
     }
+    if (zerr) {
+        f->Close();
+        return std::format("can't write {}: {}", archive, zerr.Error().str());
+    }
+    gopp::ptr<gopp::tar::Writer> tw = zw ? gopp::tar::NewWriter(zw) : gopp::tar::NewWriter(f);
     std::string layout = R"({"imageLayoutVersion":"1.0.0"})";
     std::string plat;
     if (!platform.empty()) {

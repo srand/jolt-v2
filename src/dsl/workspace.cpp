@@ -108,8 +108,9 @@ private:
     }
 
     // { url = "https://.../<file>.tar.gz", sha256 = "<64 hex>" } (DSL-024):
-    // both required; url an absolute https:// URL of a .tar, .tar.gz, .tgz
-    // or .zip archive, sha256 64 lower-case hexadecimal characters.
+    // both required; url an absolute https:// URL of a tar or zip archive
+    // with one of DOWNLOAD-001's archive extensions, sha256 64 lower-case
+    // hexadecimal characters.
     IncludeEntry remote(const Expr& m) const {
         IncludeEntry e;
         e.pos = m.pos;
@@ -140,10 +141,14 @@ private:
             fail(url->value->pos, std::format("the url \"{}\" of a remote include isn't an absolute https:// URL", e.url));
         }
         std::string file = RemoteIncludeFilename(e.url);
+        static const std::vector<std::string> extensions = {".tar",     ".tar.gz", ".tgz",  ".tar.xz", ".txz",     ".tar.bz2",
+                                                            ".tbz2",    ".tbz",    ".tar.zst", ".tzst", ".tar.lz4", ".zip"};
         bool archive = false;
-        for (std::string ext : {".tar", ".tar.gz", ".tgz", ".zip"}) archive = archive || (file.size() > ext.size() && file.ends_with(ext));
+        for (const auto& ext : extensions) archive = archive || (file.size() > ext.size() && file.ends_with(ext));
         if (!archive) {
-            fail(url->value->pos, std::format("the url \"{}\" of a remote include doesn't name a .tar, .tar.gz, .tgz or .zip archive", e.url));
+            std::string list;
+            for (std::size_t k = 0; k < extensions.size(); ++k) list += (k == 0 ? "" : k + 1 == extensions.size() ? " or " : ", ") + extensions[k];
+            fail(url->value->pos, std::format("the url \"{}\" of a remote include doesn't name a {} archive", e.url, list));
         }
         if (e.sha256.size() != 64 || e.sha256.find_first_not_of("0123456789abcdef") != std::string::npos) {
             fail(sha->value->pos, std::format("the sha256 \"{}\" of a remote include isn't 64 lower-case hexadecimal characters", e.sha256));

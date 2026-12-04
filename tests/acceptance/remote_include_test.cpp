@@ -3,6 +3,7 @@
 // the archive's workspace are part of the build. The archives are served by
 // a local HTTPS server, through a transport that trusts its test
 // certificate, as the tests of DOWNLOAD-001 serve theirs.
+#include "download/compressed.hpp"
 #include "download/download.hpp"
 #include "engine/session.hpp"
 #include "sandbox/helper.hpp"
@@ -409,6 +410,36 @@ TEST_F(RemoteIncludeTest, DSL024_S07_ANewArchiveRebuildsOnlyWhatChanged) {
 }
 
 // ---- more of the rules of DSL-024
+
+// S08: the same recipes as an xz-compressed tar archive; and, beyond the
+// scenario, as each other compressed tar of DOWNLOAD-001's extensions.
+TEST_F(RemoteIncludeTest, DSL024_S08_ARemoteIncludeMayBeAnXzCompressedTarArchive) {
+    // rev1's tar, without its gzip.
+    auto [zr, zerr] = gopp::gzip::NewReader(gopp::bytes::NewReader(gopp::toBytes(rev1)));
+    ASSERT_FALSE(zerr);
+    auto [tarBytes, rerr] = gopp::io::ReadAll(*zr);
+    ASSERT_FALSE(rerr);
+    const std::string tar(gopp::asStringView(tarBytes));
+    // rev1.tar.xz last: it is also built, which a machine may not be able to.
+    for (std::string file : {"rev1.txz", "rev1.tar.bz2", "rev1.tbz", "rev1.tar.zst", "rev1.tzst", "rev1.tar.lz4", "rev1.tar.xz"}) {
+        SCOPED_TRACE(file);
+        const std::string data = jolt::testing::Compressed(tar, jolt::testing::CompressionOf(file));
+        ASSERT_NE(data, tar);
+        serve("/pkgs/" + file, data);
+        rootWorkspace({{url("/pkgs/" + file), hexOf(data)}});
+        auto e = evaluate({"app"});
+        ASSERT_EQ(e.exit_code, 0) << errors(e);
+        EXPECT_TRUE(IsRegular(Join(remoteRoot(hexOf(data)), "zlib/jolt.build")));
+        EXPECT_NE(instance(e, "zlib@linux-amd64-gcc"), nullptr);
+        if (file != "rev1.tar.xz") continue;
+        if (auto why = cantBuild()) GTEST_SKIP() << *why;
+        auto r = build({"app"});
+        ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+        EXPECT_TRUE(ranTask(r, "zlib"));
+        EXPECT_TRUE(ranTask(r, "app"));
+        EXPECT_EQ(readFile(Join(ws, ".jolt/out/linux-amd64-gcc/app/out/app.txt")), "zlib\n");
+    }
+}
 
 TEST_F(RemoteIncludeTest, DSL024_AnArchiveWithoutOneTopLevelDirectoryIsTheRoot) {
     // A .tar, not compressed, with two top-level entries.

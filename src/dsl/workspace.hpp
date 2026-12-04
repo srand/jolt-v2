@@ -16,7 +16,7 @@ namespace jolt::dsl {
 // sha256 = "<hash>" } (DSL-024), and where it is written.
 struct IncludeEntry {
     std::string dir;     // empty for a remote include
-    std::string url;     // a remote include's https:// URL of a .tar, .tar.gz, .tgz or .zip archive
+    std::string url;     // a remote include's https:// URL of a tar or zip archive (DOWNLOAD-001's extensions)
     std::string sha256;  // the archive's SHA-256, 64 lower-case hexadecimal characters
     Pos pos;
 

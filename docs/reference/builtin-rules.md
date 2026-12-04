@@ -158,7 +158,7 @@ unpack it. Guide: [Downloads](../guide/downloads.md).
 | `headers` | `http.headers` | `map<string, string>` | `{}` | Request headers. No credential headers. |
 | `body` | `http.body` | `string` | `""` | The request body. `rule.http.post` only. |
 | `redirect` | `http.redirect` | `string` in `follow`, `error` | `follow` | Follow up to 10 redirects, or fail on one. |
-| `extract` | `http.extract` | `bool` | `true` | Unpack the file (`.tar`, `.tar.gz`, `.tgz`, `.zip`). |
+| `extract` | `http.extract` | `bool` | `true` | Unpack the file: a tar archive (`.tar`, `.tar.gz`, `.tgz`, `.tar.xz`, `.txz`, `.tar.bz2`, `.tbz2`, `.tbz`, `.tar.zst`, `.tzst`, `.tar.lz4`) or `.zip` into `tree/`; a single `.gz`, `.xz`, `.bz2`, `.zst` or `.lz4` file to `tree/<name without the extension>`. |
 | `strip` | `http.strip` | `int` | `0` | Leading path parts to drop from each archive entry. |
 | `filename` | `http.filename` | `string` | the last segment of the URL's path, without its query | The name the file is stored and recognized under. |
 
@@ -388,12 +388,12 @@ Assembles an image from a Dockerfile, without a container runtime: one
 | `target` | `oci.target` | `string` | `""`, the last stage | The stage to build. |
 | `platform` | `oci.platform` | `string` | `""`, which is the configuration's `<os>/<arch>` | The image's platform. |
 | `tags` | `oci.tags` | `list<string>` | `[]`, which is `[<task name>]` | The image's tags; an empty list set by the task is an error. |
-| `compression` | `oci.compression` | `string` in `none`, `gz`, `bz2`, `xz` | `"none"` | `gz` writes `<task>.oci.tar.gz`; `bz2` and `xz` aren't supported yet. |
+| `compression` | `oci.compression` | `string` in `none`, `gz`, `bz2`, `xz`, `zst`, `lz4` | `"none"` | Compresses the whole archive with gzip, bzip2, xz, zstd or lz4: `<task>.oci.tar.<compression>`. |
 | `extract` | `oci.extract` | `bool` | `false` | Publish the root file system `rootfs/` instead of an archive. |
 
 | Artifact | Fields | Transitive |
 | --- | --- | --- |
-| `image` | `archive`: `[<task>.oci.tar]` (or `.oci.tar.gz`), or with `oci.extract`, `rootfs`: `[rootfs/]`; `digest`: `[<task>.digest]`; `tags`; `platform` | no |
+| `image` | `archive`: `[<task>.oci.tar]` (or `.oci.tar.<compression>`), or with `oci.extract`, `rootfs`: `[rootfs/]`; `digest`: `[<task>.digest]`; `tags`; `platform` | no |
 
 ## rule.oci.push
 

@@ -1,6 +1,7 @@
 // End-to-end tests of rule.http.get and rule.http.post (DOWNLOAD-001):
 // builds that download from a local HTTPS server, through a transport that
 // trusts its test certificate.
+#include "download/compressed.hpp"
 #include "engine/session.hpp"
 #include "sandbox/helper.hpp"
 
@@ -36,12 +37,12 @@ std::string hexOf(const std::string& data) {
     return out;
 }
 
-// A gzip-compressed tar of files, with their modes.
-std::string tarGz(const std::vector<std::tuple<std::string, std::string, int>>& files) {
+// A tar of files, with their modes, gzip-compressed unless gz is false.
+std::string tarGz(const std::vector<std::tuple<std::string, std::string, int>>& files, bool gz = true) {
     namespace tar = gopp::tar;
     auto buf = gopp::make_ptr<gopp::bytes::Buffer>();
-    auto zw = gopp::gzip::NewWriter(buf);
-    auto tw = tar::NewWriter(zw);
+    gopp::ptr<gopp::io::WriteCloser> zw = gz ? gopp::ptr<gopp::io::WriteCloser>(gopp::gzip::NewWriter(buf)) : nullptr;
+    auto tw = zw ? tar::NewWriter(zw) : tar::NewWriter(buf);
     for (const auto& [name, text, mode] : files) {
         tar::Header h;
         h.Name = gopp::string(name);
@@ -52,7 +53,9 @@ std::string tarGz(const std::vector<std::tuple<std::string, std::string, int>>& 
         EXPECT_FALSE(gopp::io::WriteString(*tw, text).second);
     }
     EXPECT_FALSE(tw->Close());
-    EXPECT_FALSE(zw->Close());
+    if (zw) {
+        EXPECT_FALSE(zw->Close());
+    }
     return std::string(gopp::asStringView(buf->Bytes()));
 }
 
@@ -147,6 +150,12 @@ protected:
         std::string text = "task protobuf_src {\n  use rule.http.get\n";
         for (const auto& [k, v] : all) text += "  http." + k + std::string(width - k.size(), ' ') + " = " + v + "\n";
         write("third_party/protobuf/jolt.build", text + "}\n");
+    }
+    // third_party/<task>/jolt.build: the task downloads url, whose body is
+    // data, with extract = true. In canonical format (DSL-017).
+    void downloadTask(const std::string& task, const std::string& u, const std::string& data) {
+        write("third_party/" + task + "/jolt.build", "task " + task + " {\n  use rule.http.get\n  http.url    = \"" + u + "\"\n  http.sha256 = \"" +
+                                                         hexOf(data) + "\"\n}\n");
     }
     SessionResult run(std::vector<std::string> requests) {
         printed.clear();
@@ -564,4 +573,49 @@ TEST_F(DownloadTest, DOWNLOAD001_S18_AMethodOtherThanGetOrPostIsAnEvaluationErro
     EXPECT_TRUE(received.empty());
     std::string e = errors(r);
     for (const char* s : {"\"PUT\"", "\"GET\"", "\"POST\"", "build/rules/upload.rules:3:"}) EXPECT_NE(e.find(s), std::string::npos) << s << "\n" << e;
+}
+
+// S19: each compressed tar archive is unpacked into tree/.
+TEST_F(DownloadTest, DOWNLOAD001_S19_ACompressedTarArchiveIsUnpacked) {
+    const std::string tar = tarGz({{"lib/a.c", "int a;\n", 0644}, {"lib/b.c", "int b;\n", 0644}}, false);
+    for (std::string file : {"lib.tar.xz", "lib.txz", "lib.tar.bz2", "lib.tbz2", "lib.tar.zst", "lib.tar.lz4"}) {
+        SCOPED_TRACE(file);
+        const std::string data = jolt::testing::Compressed(tar, jolt::testing::CompressionOf(file));
+        ASSERT_NE(data, tar);
+        answers["/" + file] = {Answer{200, data, ""}};
+        downloadTask("src", url("/" + file), data);
+        auto r = run({"src"});
+        ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+        EXPECT_EQ(readFile(out("src/download/tree/lib/a.c")), "int a;\n");
+        EXPECT_EQ(readFile(out("src/download/tree/lib/b.c")), "int b;\n");
+        for (const auto& rel : WalkTree(out("src"))) EXPECT_NE(Base(rel), file);
+    }
+}
+
+// S20: a single compressed file is decompressed to tree/<name without the
+// extension>.
+TEST_F(DownloadTest, DOWNLOAD001_S20_ASingleCompressedFileIsDecompressed) {
+    const std::string words = "alpha\nbeta\ngamma\n";
+    const std::string data = jolt::testing::Compressed(words, "xz");
+    answers["/words.txt.xz"] = {Answer{200, data, ""}};
+    downloadTask("data", url("/words.txt.xz"), data);
+    auto r = run({"data"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_EQ(readFile(out("data/download/tree/words.txt")), words);
+    EXPECT_FALSE(Exists(out("data/download/tree/words.txt.xz")));
+}
+
+// S21: a gzip-compressed tar named .tar.xz fails the job, naming the job,
+// the url and the format xz; nothing is published (CACHE-INV-002).
+TEST_F(DownloadTest, DOWNLOAD001_S21_AFileThatIsntInTheFormatOfItsExtensionFailsTheJob) {
+    const std::string data = tarGz({{"lib/a.c", "int a;\n", 0644}});
+    answers["/lib.tar.xz"] = {Answer{200, data, ""}};
+    downloadTask("src", url("/lib.tar.xz"), data);
+    auto r = run({"src"});
+    EXPECT_NE(r.exit_code, 0);
+    const std::string text = errors(r) + printed;
+    EXPECT_NE(text.find("src"), std::string::npos) << text;
+    EXPECT_NE(text.find(url("/lib.tar.xz")), std::string::npos) << text;
+    EXPECT_NE(text.find("xz-compressed"), std::string::npos) << text;
+    EXPECT_FALSE(Exists(out("src/download/tree/lib/a.c")));
 }

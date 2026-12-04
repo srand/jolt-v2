@@ -32,7 +32,7 @@ struct BuildJob {
     std::string target;
     std::string platform;
     std::vector<std::string> tags;  // the task's name if not given
-    std::string compression;        // none or gz
+    std::string compression;        // none, gz, bz2, xz, zst or lz4
     bool extract = false;
     std::map<std::string, dsl::Value> froms;  // image name -> its archive
     // The stage the job builds, and the results of the stages it reads, by

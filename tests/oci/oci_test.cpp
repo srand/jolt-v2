@@ -283,8 +283,20 @@ TEST(DOCKER001, TheDefaultTagIsTheTaskAndBadTagsAreErrors) {
     j = oci::CheckBuild(f, "app.image", "app", "linux/amd64", true, {});
     ASSERT_TRUE(std::get_if<oci::FieldError>(&j));
     f["tags"] = dsl::Value::List({dsl::Value::String("app-base:1")});
-    f["compression"] = dsl::Value::String("xz");
     j = oci::CheckBuild(f, "app.image", "app", "linux/amd64", true, {});
-    ASSERT_TRUE(std::get_if<oci::FieldError>(&j));
-    EXPECT_EQ(std::get<oci::FieldError>(j).field, "compression");
+    ASSERT_TRUE(std::get_if<oci::BuildJob>(&j));
+}
+
+// S18: each compression names the archive after it.
+TEST(DOCKER001, S18_TheArchiveIsNamedAfterItsCompression) {
+    for (std::string c : {"none", "gz", "bz2", "xz", "zst", "lz4"}) {
+        cxx::FieldValues f;
+        f["context"] = dsl::Value::Path("app");
+        f["compression"] = dsl::Value::String(c);
+        auto j = oci::CheckBuild(f, "app.image", "app", "linux/amd64", false, {});
+        ASSERT_TRUE(std::get_if<oci::BuildJob>(&j)) << c;
+        auto outputs = oci::BuildOutputs("app.image", std::get<oci::BuildJob>(j), oci::Plan{});
+        ASSERT_FALSE(outputs.empty());
+        EXPECT_EQ(outputs[0], c == "none" ? "app.image.oci.tar" : "app.image.oci.tar." + c);
+    }
 }

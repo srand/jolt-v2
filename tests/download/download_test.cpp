@@ -1,6 +1,7 @@
 // Unit tests of the primitive http (DOWNLOAD-001): its field checks, its
 // requests against a local HTTPS server, and unpacking.
 #include "download/download.hpp"
+#include "download/compressed.hpp"
 
 #include <gopp/archive/tar.hpp>
 #include <gopp/archive/zip.hpp>
@@ -259,10 +260,25 @@ TEST(DOWNLOAD001, S11_UnpackingAnUnknownExtensionIsAnError) {
     auto e = errorOf(getFields("https://files.example/LICENSE", hexOf("x")));
     ASSERT_TRUE(e);
     EXPECT_EQ(e->field, "filename");
-    for (const char* s : {"LICENSE", ".tar", ".tar.gz", ".tgz", ".zip", "extract = false"}) EXPECT_NE(e->message.find(s), std::string::npos) << s;
+    for (const char* s : {"LICENSE", ".tar", ".tar.gz", ".tgz", ".tar.xz", ".txz", ".tar.bz2", ".tbz2", ".tbz", ".tar.zst", ".tzst", ".tar.lz4", ".zip",
+                          ".gz", ".xz", ".bz2", ".zst", ".lz4", "extract = false"}) {
+        EXPECT_NE(e->message.find(s), std::string::npos) << s;
+    }
     auto f = getFields("https://files.example/LICENSE", hexOf("x"));
     f["extract"] = Value::Bool(false);
     EXPECT_FALSE(errorOf(f));
+}
+
+// Rule 10: every archive and compressed-file extension can be unpacked;
+// others, such as .lzma and .tar.lzma, are an evaluation error.
+TEST(DOWNLOAD001, S19_S20_TheCompressedFormatsCanBeUnpacked) {
+    for (const char* name : {"lib.tar.xz", "lib.txz", "lib.tar.bz2", "lib.tbz2", "lib.tbz", "lib.tar.zst", "lib.tzst", "lib.tar.lz4", "words.txt.gz",
+                             "words.txt.xz", "words.txt.bz2", "words.txt.zst", "words.txt.lz4"}) {
+        EXPECT_FALSE(errorOf(getFields(std::string("https://files.example/") + name, hexOf("x")))) << name;
+    }
+    for (const char* name : {"lib.tar.lzma", "words.lzma", "lib.tlz4", "x.7z"}) {
+        EXPECT_TRUE(errorOf(getFields(std::string("https://files.example/") + name, hexOf("x")))) << name;
+    }
 }
 
 TEST(DOWNLOAD001, OutputsAreTheTreeOrTheFile) {
@@ -450,6 +466,67 @@ TEST_F(HttpPrimitiveTest, APlainTarAndAZipAreUnpacked) {
     (void)gos::WriteFile(filepath::Join(dir, "b.zip").str(), z, 0666);
     ASSERT_FALSE(download::Unpack(checked(getFields("https://files.example/b.zip", hexOf(z))), filepath::Join(dir, "b.zip").str(), filepath::Join(dir, "z").str()));
     EXPECT_EQ(readFile(filepath::Join(dir, "z/d/b.txt").str()), "zip");
+}
+
+// S19: a tar archive compressed with xz, bzip2, zstd or lz4 is unpacked
+// like a gzip-compressed one, with strip and executable bits.
+TEST_F(HttpPrimitiveTest, S19_ACompressedTarIsUnpacked) {
+    const std::string plain = tarOf({{"p-1/lib/a.c", "int a;\n"}, {"p-1/lib/b.c", "int b;\n"}, {"p-1/run.sh", "#!/bin/sh\n", 0755}}, false);
+    for (std::string name : {"p.tar.xz", "p.txz", "p.tar.bz2", "p.tbz2", "p.tbz", "p.tar.zst", "p.tzst", "p.tar.lz4"}) {
+        SCOPED_TRACE(name);
+        const std::string data = jolt::testing::Compressed(plain, jolt::testing::CompressionOf(name));
+        ASSERT_NE(data, plain);
+        (void)gos::WriteFile(filepath::Join(dir, name).str(), data, 0666);
+        auto f = getFields("https://files.example/" + name, hexOf(data));
+        f["strip"] = Value::Int(1);
+        const std::string tree = filepath::Join(dir, "tree-" + name).str();
+        ASSERT_FALSE(download::Unpack(checked(f), filepath::Join(dir, name).str(), tree));
+        EXPECT_EQ(readFile(filepath::Join(tree, "lib/a.c").str()), "int a;\n");
+        EXPECT_EQ(readFile(filepath::Join(tree, "lib/b.c").str()), "int b;\n");
+        EXPECT_TRUE(executable(filepath::Join(tree, "run.sh").str()));
+        // Entries lists them, as DSL-024 reads a remote include.
+        auto entries = download::Entries(checked(f), filepath::Join(dir, name).str());
+        ASSERT_TRUE(std::get_if<std::vector<download::Entry>>(&entries));
+        EXPECT_EQ(std::get<std::vector<download::Entry>>(entries).size(), 3u);
+    }
+}
+
+// S20: a single compressed file is decompressed to tree/<name without the
+// extension>; the longest extension decides, so a .tar.gz stays an archive.
+TEST_F(HttpPrimitiveTest, S20_ASingleCompressedFileIsDecompressed) {
+    const std::string words = "alpha\nbeta\ngamma\n";
+    for (std::string ext : {"gz", "xz", "bz2", "zst", "lz4"}) {
+        SCOPED_TRACE(ext);
+        const std::string name = "words.txt." + ext;
+        const std::string data = jolt::testing::Compressed(words, ext);
+        (void)gos::WriteFile(filepath::Join(dir, name).str(), data, 0666);
+        const std::string tree = filepath::Join(dir, "tree-" + ext).str();
+        ASSERT_FALSE(download::Unpack(checked(getFields("https://files.example/" + name, hexOf(data))), filepath::Join(dir, name).str(), tree));
+        EXPECT_EQ(readFile(filepath::Join(tree, "words.txt").str()), words);
+        EXPECT_FALSE(executable(filepath::Join(tree, "words.txt").str()));
+        EXPECT_FALSE(exists(filepath::Join(tree, name).str()));
+    }
+}
+
+// S21: a file that isn't in the format of its extension fails, naming the
+// format.
+TEST_F(HttpPrimitiveTest, S21_AFileThatIsntInTheFormatOfItsExtensionFails) {
+    const std::string gz = tarOf({{"lib/a.c", "int a;\n"}}, true);
+    for (auto [name, format] : std::vector<std::pair<std::string, std::string>>{
+             {"lib.tar.xz", "xz"}, {"lib.tar.bz2", "bzip2"}, {"lib.tar.zst", "zstd"}, {"lib.tar.lz4", "lz4"}, {"words.txt.xz", "xz"}, {"words.txt.zst", "zstd"}}) {
+        SCOPED_TRACE(name);
+        (void)gos::WriteFile(filepath::Join(dir, name).str(), gz, 0666);
+        auto e = download::Unpack(checked(getFields("https://files.example/" + name, hexOf(gz))), filepath::Join(dir, name).str(), filepath::Join(dir, "t-" + name).str());
+        ASSERT_TRUE(e);
+        EXPECT_NE(e->find(format + "-compressed"), std::string::npos) << *e;
+    }
+    // A truncated stream fails too.
+    const std::string xz = jolt::testing::Compressed(tarOf({{"lib/a.c", std::string(100000, 'a')}}, false), "xz");
+    const std::string cut = xz.substr(0, xz.size() / 2);
+    (void)gos::WriteFile(filepath::Join(dir, "cut.tar.xz").str(), cut, 0666);
+    auto e = download::Unpack(checked(getFields("https://files.example/cut.tar.xz", hexOf(cut))), filepath::Join(dir, "cut.tar.xz").str(), filepath::Join(dir, "cut").str());
+    ASSERT_TRUE(e);
+    EXPECT_NE(e->find("xz"), std::string::npos) << *e;
 }
 
 TEST_F(HttpPrimitiveTest, S16_ExecutableBitsSurvive) {

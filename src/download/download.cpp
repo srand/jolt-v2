@@ -4,16 +4,20 @@
 
 #include <gopp/archive/tar.hpp>
 #include <gopp/archive/zip.hpp>
+#include <gopp/compress/bzip2.hpp>
 #include <gopp/compress/gzip.hpp>
 #include <gopp/context.hpp>
 #include <gopp/crypto/sha256.hpp>
 #include <gopp/errors.hpp>
 #include <gopp/io.hpp>
+#include <gopp/lz4.hpp>
 #include <gopp/net/url.hpp>
 #include <gopp/os.hpp>
 #include <gopp/path/filepath.hpp>
 #include <gopp/strings.hpp>
 #include <gopp/syscall.hpp>
+#include <gopp/xz.hpp>
+#include <gopp/zstd.hpp>
 
 #include <algorithm>
 #include <array>
@@ -70,13 +74,105 @@ std::string lower(std::string s) {
     return s;
 }
 
-// The archive formats Jolt unpacks, by extension (DOWNLOAD-001).
-enum class Format { none, tar, tgz, zip };
-Format formatOf(const std::string& filename) {
-    if (filename.ends_with(".tar")) return Format::tar;
-    if (filename.ends_with(".tar.gz") || filename.ends_with(".tgz")) return Format::tgz;
-    if (filename.ends_with(".zip")) return Format::zip;
-    return Format::none;
+// The formats Jolt unpacks, by extension (DOWNLOAD-001 rule 10): a tar
+// archive, uncompressed or compressed; a zip archive; a single compressed
+// file.
+enum class Format { none, tar, zip, single };
+enum class Compression { none, gzip, xz, bzip2, zstd, lz4 };
+
+struct Kind {
+    Format format = Format::none;
+    Compression compression = Compression::none;
+    std::string extension;  // the one that matched
+};
+
+struct Extension {
+    const char* text;
+    Format format;
+    Compression compression;
+};
+
+// In the order errors list them. The longest match decides: a.tar.gz is a
+// compressed tar archive, not a single file.
+const Extension extensions[] = {
+    {".tar", Format::tar, Compression::none},       {".tar.gz", Format::tar, Compression::gzip},
+    {".tgz", Format::tar, Compression::gzip},       {".tar.xz", Format::tar, Compression::xz},
+    {".txz", Format::tar, Compression::xz},         {".tar.bz2", Format::tar, Compression::bzip2},
+    {".tbz2", Format::tar, Compression::bzip2},     {".tbz", Format::tar, Compression::bzip2},
+    {".tar.zst", Format::tar, Compression::zstd},   {".tzst", Format::tar, Compression::zstd},
+    {".tar.lz4", Format::tar, Compression::lz4},    {".zip", Format::zip, Compression::none},
+    {".gz", Format::single, Compression::gzip},     {".xz", Format::single, Compression::xz},
+    {".bz2", Format::single, Compression::bzip2},   {".zst", Format::single, Compression::zstd},
+    {".lz4", Format::single, Compression::lz4},
+};
+
+Kind kindOf(const std::string& filename) {
+    Kind best;
+    for (const auto& e : extensions) {
+        std::string_view ext(e.text);
+        // A name that is only the extension (".gz") names no file.
+        if (filename.size() > ext.size() && filename.ends_with(ext) && ext.size() > best.extension.size()) {
+            best = Kind{e.format, e.compression, std::string(ext)};
+        }
+    }
+    return best;
+}
+Format formatOf(const std::string& filename) { return kindOf(filename).format; }
+
+// The extensions, as an error lists them.
+std::string extensionList() {
+    std::string out;
+    const std::size_t n = std::size(extensions);
+    for (std::size_t k = 0; k < n; ++k) out += std::string(k == 0 ? "" : k + 1 == n ? " or " : ", ") + extensions[k].text;
+    return out;
+}
+
+// What the compression is called in errors: "the format xz".
+std::string compressionName(Compression c) {
+    switch (c) {
+    case Compression::none: return "";
+    case Compression::gzip: return "gzip";
+    case Compression::xz: return "xz";
+    case Compression::bzip2: return "bzip2";
+    case Compression::zstd: return "zstd";
+    case Compression::lz4: return "lz4";
+    }
+    return "";
+}
+
+// What is read from in, decompressed as c says, or why it can't be:
+// "can't be read as <what>: <the decoder's error>".
+std::variant<gopp::ptr<gopp::io::Reader>, std::string> decompressed(Compression c, gopp::ptr<gopp::io::Reader> in, const std::string& what) {
+    auto failed = [&](const gopp::error& err) { return std::format("can't be read as {}: {}", what, err.Error().str()); };
+    switch (c) {
+    case Compression::none: return in;
+    case Compression::gzip: {
+        auto [zr, err] = gopp::gzip::NewReader(in);
+        if (err) return failed(err);
+        return gopp::ptr<gopp::io::Reader>(zr);
+    }
+    case Compression::xz: {
+        auto [zr, err] = gopp::xz::NewReader(in);
+        if (err) return failed(err);
+        return gopp::ptr<gopp::io::Reader>(zr);
+    }
+    case Compression::bzip2: return gopp::bzip2::NewReader(in);
+    case Compression::zstd: {
+        auto [zr, err] = gopp::zstd::NewReader(in);
+        if (err) return failed(err);
+        return gopp::ptr<gopp::io::Reader>(zr);
+    }
+    case Compression::lz4: return gopp::ptr<gopp::io::Reader>(gopp::lz4::NewReader(in));
+    }
+    return in;
+}
+
+// "an xz-compressed tar archive", "a tar archive", "a zstd-compressed file".
+std::string described(const Kind& k) {
+    std::string thing = k.format == Format::single ? "file" : k.format == Format::zip ? "zip archive" : "tar archive";
+    if (k.compression == Compression::none) return "a " + thing;
+    std::string name = compressionName(k.compression);
+    return std::string(name == "xz" ? "an " : "a ") + name + "-compressed " + thing;
 }
 
 // An absolute http:// or https:// URL, parsed; nothing if it isn't one.
@@ -446,14 +542,14 @@ private:
     static void executable(const std::string& p, bool exec) { (void)gos::Chmod(p, exec ? 0755 : 0644); }
 };
 
-std::optional<std::string> untar(Unpacker& u, gopp::ptr<gopp::io::Reader> in) {
+std::optional<std::string> untar(Unpacker& u, gopp::ptr<gopp::io::Reader> in, const std::string& what) {
     namespace tar = gopp::tar;
     auto tr = tar::NewReader(in);
     for (;;) {
         auto [hdr, err] = tr->Next();
         if (err == gopp::io::EOF_) return std::nullopt;
         // Its path is checked below, after strip.
-        if (err && err != tar::ErrInsecurePath) return std::format("can't be read as a tar archive: {}", err.Error().str());
+        if (err && err != tar::ErrInsecurePath) return std::format("can't be read as {}: {}", what, err.Error().str());
         std::string name = hdr.Name.str();
         auto where = u.place(name);
         if (auto* e = std::get_if<std::string>(&where)) return *e;
@@ -472,7 +568,9 @@ std::optional<std::string> untar(Unpacker& u, gopp::ptr<gopp::io::Reader> in) {
         } else if (hdr.Typeflag == tar::TypeLink) {
             if (auto e = u.hardlink(name, *rel, hdr.Linkname.str())) return e;
         } else if (hdr.Typeflag == tar::TypeReg || hdr.Typeflag == '\0' || hdr.Typeflag == tar::TypeCont) {
-            if (auto e = u.file(*rel, *tr, (hdr.Mode & 0100) != 0)) return std::format("the entry \"{}\": {}", name, *e);
+            if (auto e = u.file(*rel, *tr, (hdr.Mode & 0100) != 0)) {
+                return std::format("the entry \"{}\": {}", name, e->starts_with("can't write") ? *e : std::format("can't be read as {}: {}", what, *e));
+            }
         }
     }
 }
@@ -567,9 +665,9 @@ std::variant<Job, FieldError> Check(const cxx::FieldValues& f, const std::string
         return FieldError{"filename", in(std::format("{} \"{}\" isn't one file name", n("filename"), j.filename))};
     }
     if (j.extract && formatOf(j.filename) == Format::none) {
-        return FieldError{"filename", in(std::format("the file \"{}\" can't be unpacked: it doesn't end with .tar, .tar.gz, .tgz or .zip; "
+        return FieldError{"filename", in(std::format("the file \"{}\" can't be unpacked: it doesn't end with {}; "
                                                      "set {} = false to keep it as it is",
-                                                     j.filename, n("extract")))};
+                                                     j.filename, extensionList(), n("extract")))};
     }
     return j;
 }
@@ -617,27 +715,31 @@ std::optional<std::string> Fetch(const Job& j, const std::string& file, const Op
 std::optional<std::string> Unpack(const Job& j, const std::string& file, const std::string& dir) {
     (void)gos::MkdirAll(dir, 0777);
     Unpacker u(j, dir);
+    const Kind kind = kindOf(j.filename);
+    if (kind.format == Format::none) return std::format("the file \"{}\" can't be unpacked", j.filename);
     std::optional<std::string> err;
-    switch (formatOf(j.filename)) {
-    case Format::none: return std::format("the file \"{}\" can't be unpacked", j.filename);
-    case Format::zip: err = unzip(u, file); break;
-    case Format::tar:
-    case Format::tgz: {
+    if (kind.format == Format::zip) {
+        err = unzip(u, file);
+    } else {
         auto [f, oerr] = gopp::os::Open(file);
         if (oerr) return std::format("{}: {}", file, oerr.Error().str());
         struct Close {
             gopp::ptr<gopp::os::File> f;
             ~Close() { f->Close(); }
         } close{f};
-        if (formatOf(j.filename) == Format::tar) {
-            err = untar(u, f);
-            break;
+        const std::string what = described(kind);
+        auto in = decompressed(kind.compression, f, what);
+        if (auto* e = std::get_if<std::string>(&in)) return *e;
+        auto r = std::get<gopp::ptr<gopp::io::Reader>>(in);
+        if (kind.format == Format::tar) {
+            err = untar(u, r, what);
+        } else {
+            // A single compressed file: tree/<filename without the
+            // extension>, not executable. strip doesn't apply: it isn't an
+            // archive of entries.
+            std::string name = j.filename.substr(0, j.filename.size() - kind.extension.size());
+            if (auto e = u.file(name, *r, false)) return e->starts_with("can't write") ? *e : std::format("can't be read as {}: {}", what, *e);
         }
-        auto [zr, zerr] = gopp::gzip::NewReader(f);
-        if (zerr) return std::format("can't be read as a gzip-compressed tar archive: {}", zerr.Error().str());
-        err = untar(u, zr);
-        break;
-    }
     }
     if (err) return err;
     return u.finish();
@@ -645,9 +747,9 @@ std::optional<std::string> Unpack(const Job& j, const std::string& file, const s
 
 std::variant<std::vector<Entry>, std::string> Entries(const Job& j, const std::string& file) {
     std::vector<Entry> out;
-    Format format = formatOf(j.filename);
-    if (format == Format::none) return std::format("the file \"{}\" can't be unpacked", j.filename);
-    if (format == Format::zip) {
+    const Kind kind = kindOf(j.filename);
+    if (kind.format == Format::none || kind.format == Format::single) return std::format("the file \"{}\" isn't an archive", j.filename);
+    if (kind.format == Format::zip) {
         namespace zip = gopp::zip;
         auto [zr, err] = zip::OpenReader(file);
         if (err && err != zip::ErrInsecurePath) return std::format("can't be read as a zip archive: {}", err.Error().str());
@@ -665,17 +767,14 @@ std::variant<std::vector<Entry>, std::string> Entries(const Job& j, const std::s
         gopp::ptr<gopp::os::File> f;
         ~Close() { f->Close(); }
     } close{f};
-    gopp::ptr<gopp::io::Reader> in = f;
-    if (format == Format::tgz) {
-        auto [zr, zerr] = gopp::gzip::NewReader(f);
-        if (zerr) return std::format("can't be read as a gzip-compressed tar archive: {}", zerr.Error().str());
-        in = zr;
-    }
-    auto tr = tar::NewReader(in);
+    const std::string what = described(kind);
+    auto in = decompressed(kind.compression, f, what);
+    if (auto* e = std::get_if<std::string>(&in)) return *e;
+    auto tr = tar::NewReader(std::get<gopp::ptr<gopp::io::Reader>>(in));
     for (;;) {
         auto [hdr, err] = tr->Next();
         if (err == gopp::io::EOF_) return out;
-        if (err && err != tar::ErrInsecurePath) return std::format("can't be read as a tar archive: {}", err.Error().str());
+        if (err && err != tar::ErrInsecurePath) return std::format("can't be read as {}: {}", what, err.Error().str());
         out.push_back(Entry{hdr.Name.str(), hdr.Typeflag == tar::TypeDir});
     }
 }

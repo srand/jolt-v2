@@ -2028,6 +2028,22 @@ requirements:
         ref: tests/acceptance/download_test.cpp#DownloadTest.DOWNLOAD001_S14_ACredentialHeaderIsAnEvaluationError
       - kind: security
         ref: tests/acceptance/download_test.cpp#DownloadTest.DOWNLOAD001_S03_AFileWhoseHashDoesntMatchFailsTheJob
+      # Rule 10's formats: S19 (xz, bzip2, zstd and lz4 tar archives), S20
+      # (single compressed files), S21 (a file not in the format of its
+      # extension), read with go++'s compress/gzip, compress/bzip2
+      # (libbz2), x/xz (liblzma), x/zstd and x/lz4.
+      - kind: acceptance
+        ref: tests/acceptance/download_test.cpp#DownloadTest.DOWNLOAD001_S19_ACompressedTarArchiveIsUnpacked
+      - kind: acceptance
+        ref: tests/acceptance/download_test.cpp#DownloadTest.DOWNLOAD001_S20_ASingleCompressedFileIsDecompressed
+      - kind: acceptance
+        ref: tests/acceptance/download_test.cpp#DownloadTest.DOWNLOAD001_S21_AFileThatIsntInTheFormatOfItsExtensionFailsTheJob
+      - kind: integration
+        ref: tests/download/download_test.cpp#HttpPrimitiveTest.S19_ACompressedTarIsUnpacked
+      - kind: integration
+        ref: tests/download/download_test.cpp#HttpPrimitiveTest.S20_ASingleCompressedFileIsDecompressed
+      - kind: security
+        ref: tests/download/download_test.cpp#HttpPrimitiveTest.S21_AFileThatIsntInTheFormatOfItsExtensionFails
   - id: DOWNLOAD-002
     implementation:
       - src/download/git.hpp
@@ -2149,6 +2165,9 @@ requirements:
         ref: tests/acceptance/remote_include_test.cpp#RemoteIncludeTest.DSL024_S0
       - kind: integration
         ref: tests/acceptance/remote_include_test.cpp#RemoteIncludeTest.DSL024
+      # S08: xz (and the other compressed tar archives of DOWNLOAD-001).
+      - kind: acceptance
+        ref: tests/acceptance/remote_include_test.cpp#RemoteIncludeTest.DSL024_S08_ARemoteIncludeMayBeAnXzCompressedTarArchive
       - kind: unit
         ref: tests/dsl/workspace_test.cpp#DSL024
       - kind: unit
@@ -2247,8 +2266,8 @@ requirements:
   # required image. A pulled image's archive carries no name, so pushing one
   # needs refs; oci.pull's outputs carry the task name. With --remote,
   # oci.push runs on the client. oci.build writes archives uncompressed or
-  # with gz: compression = "bz2" and "xz" are evaluation errors until go++
-  # has their writers.
+  # with gz, bz2, xz, zst or lz4 (S18, go++'s compress/gzip,
+  # compress/bzip2, x/xz, x/zstd and x/lz4 writers).
   - id: DOCKER-001
     implementation:
       - src/oci/build.hpp
@@ -2276,6 +2295,11 @@ requirements:
       # it, COPY --from stage roots) fails, and nothing outside is touched.
       - kind: acceptance
         ref: tests/acceptance/oci_test.cpp#LayerLinkTest.DOCKER001_S16
+      # S18: the archive compressed with bzip2, xz, zstd or lz4.
+      - kind: acceptance
+        ref: tests/acceptance/oci_test.cpp#OciBuildTest.DOCKER001_S18_TheImageArchiveIsCompressedAsCompressionSays
+      - kind: unit
+        ref: tests/oci/oci_test.cpp#DOCKER001.S18_TheArchiveIsNamedAfterItsCompression
       - kind: security
         ref: tests/acceptance/oci_test.cpp#LayerLinkTest.DOCKER001_S17
   - id: DOCKER-002
