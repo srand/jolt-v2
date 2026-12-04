@@ -1,0 +1,13 @@
+# A C++ library of greeter.proto's messages and its gRPC service.
+# greeter.proto imports types.proto, which the proto artifact of types
+# provides; protoc generates code only for greeter.proto, and the library
+# links the code of types.proto from types.
+task greeter.cxx {
+  pb = use rule.protobuf.cxx {
+    protos = ["greeter.proto"]
+    grpc   = true
+  }
+  use rule.cxx.library { use pb }
+  requires = [types, syslib.protobuf, syslib.grpc]
+  export headers { incpaths += pb.incpaths }
+}

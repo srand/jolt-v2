@@ -1,0 +1,7 @@
+# Implements the Greeter service in C++ and calls it directly, without a
+# server.
+task hello.cxx {
+  use rule.cxx.executable
+  requires    = [greeter.cxx]
+  cxx.sources = ["main.cpp"]
+}

@@ -1,0 +1,11 @@
+syntax = "proto3";
+
+package greeter;
+
+option go_package = "example.com/greeter/pb";
+
+// Someone to greet.
+message Person {
+  string name = 1;
+  int32 visits = 2;
+}

@@ -1,0 +1,6 @@
+# The protobuf and gRPC runtimes for C++, installed on the machine and
+# described by their pkg-config modules (PKGCONFIG-002). Their versions must
+# be those of protoc and grpc_cpp_plugin.
+syslib protobuf { pkgconfig = "protobuf" }
+
+syslib grpc { pkgconfig = "grpc++" }

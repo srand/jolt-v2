@@ -1,0 +1,4 @@
+# What a bare "jolt build" builds: the program in each language.
+task default {
+  requires = [hello.cxx, hello.go]
+}

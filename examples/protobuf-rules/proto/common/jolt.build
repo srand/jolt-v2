@@ -1,0 +1,9 @@
+# A C++ library of the messages of types.proto. Its proto artifact
+# publishes types.proto and its import path, so that the .proto files of
+# the tasks that require it can import "types.proto".
+task types {
+  pb = use rule.protobuf.cxx { protos = ["types.proto"] }
+  use rule.cxx.library { use pb }
+  requires = [syslib.protobuf]
+  export headers { incpaths += pb.incpaths }
+}

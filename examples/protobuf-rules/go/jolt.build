@@ -1,0 +1,23 @@
+# Go generated from the two .proto files into the package pb of the module
+# in this directory, and a program that uses it. Nothing generated is
+# checked in: go build sees pb's files through -overlay.
+#
+# types.proto declares no service, so it is generated without gRPC;
+# greeter.proto with gRPC, and with the directory of types.proto among its
+# import paths.
+task hello.go {
+  types = use rule.protobuf.go {
+    protos  = ["../proto/common/types.proto"]
+    package = "pb"
+  }
+  svc = use rule.protobuf.go {
+    protos       = ["../proto/greeter/greeter.proto"]
+    import_paths = ["../proto/greeter", "../proto/common"]
+    package      = "pb"
+    grpc         = true
+  }
+  use rule.go.executable {
+    sources = types.sources + svc.sources
+    name    = "hello"
+  }
+}
