@@ -1,0 +1,34 @@
+# Prints a greeting. Its parameters are bound on the command line, as in
+# jolt build "greeter:greeting='Hi, there',shout=true", or by a requires
+# entry.
+task greeter {
+  # The greeting's first words.
+  param greeting: string = "Hello"
+  # Print it in upper case.
+  param shout: bool = false
+  use rule.cxx.executable
+  cxx.sources  = ["greeter.cpp"]
+  cxx.defines  = ["GREETING=\"${greeting}\""]
+  cxx.optimize = config.optimize
+  switch shout {
+    case true { cxx.defines += ["SHOUT"] }
+  }
+}
+
+# Prints the numbers 1 to 3.
+task counter {
+  use rule.cxx.executable
+  cxx.sources  = ["counter.cpp"]
+  cxx.optimize = config.optimize
+}
+
+# Runs the programs of its dependencies with the workspace rule smoke,
+# whose param programs defaults to deps.bin.program.
+task smoke {
+  requires = [greeter { shout = true }, counter]
+  use rule.smoke
+}
+
+task default {
+  requires = [smoke]
+}

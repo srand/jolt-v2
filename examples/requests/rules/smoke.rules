@@ -1,0 +1,19 @@
+# The machine's sh, which the smoke rule runs.
+host sh
+
+# Runs each of programs once and keeps what they print in smoke.txt, the
+# artifact smoke. By default, programs are the programs of the bin
+# artifacts of the task's dependencies: a param default may read deps,
+# evaluated once the task's dependencies are known.
+rule smoke {
+  param programs: list<path> = deps.bin.program
+  use host.sh
+  job {
+    inputs  = programs
+    outputs = ["smoke.txt"]
+    run     = ["${host.sh}", "-c", "out=$1; shift; for p; do \"$p\"; done > \"$out/smoke.txt\"", "sh", "${out}"] + programs
+  }
+  export smoke {
+    files: list<path> = outputs(".txt")
+  }
+}
