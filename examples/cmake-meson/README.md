@@ -57,5 +57,32 @@ jolt build shapes
 .jolt/out/linux-amd64-gcc/shapes/bin/install/bin/shapes-info   # shapes: a circle of radius 1 has the area 3.14159
 ```
 
+## Through a task in between
+
+The `cmake` artifact of `rule.cmake`, like its `headers` and `archive`
+artifacts, is transitive (CMAKE-001 rule 11): a task that requires a task
+that requires `shapes` gets them too. In `circle/`, `geometry` is a task
+without a rule that requires `shapes`, and `circle` is an executable that
+requires only `geometry`, yet compiles against `shapes`' installed headers
+and links `libshapes.a` (CMAKE-001 S30). A `rule.cmake` task that
+required `geometry` would get `shapes`' install directory on its
+`CMAKE_PREFIX_PATH` in the same way, for `find_package` (rule 13, S29).
+
+```text
+$ jolt build circle
+succeeded shapes@linux-amd64-gcc cmake.configure build/ (0.2 s)
+succeeded shapes@linux-amd64-gcc cmake.import cmake.edges (0.4 s)
+succeeded shapes@linux-amd64-gcc cmake.edge CMakeFiles/shapes.dir/src/shapes.cpp.o (0.1 s)
+succeeded shapes@linux-amd64-gcc cmake.edge CMakeFiles/shapes-info.dir/src/info.cpp.o (0.5 s)
+succeeded shapes@linux-amd64-gcc cmake.edge libshapes.a (0.0 s)
+succeeded shapes@linux-amd64-gcc cmake.edge shapes-info (0.1 s)
+succeeded shapes@linux-amd64-gcc cmake.install install/ (0.1 s)
+succeeded circle@linux-amd64-gcc cxx.compile main.cpp.o (0.5 s)
+succeeded circle@linux-amd64-gcc cxx.link circle (0.1 s)
+build succeeded in 5.3 s
+$ .jolt/out/linux-amd64-gcc/circle/bin/circle
+circle: a circle of radius 3 has the area 28.2743
+```
+
 It needs cmake, ninja and meson on the machine's `PATH` (the repository's
 `shell.nix` provides them).

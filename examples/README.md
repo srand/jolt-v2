@@ -20,11 +20,11 @@ in each example, which `.gitignore` ignores.
 | Example | What it shows |
 | --- | --- |
 | [hello](hello/README.md) | A static library and an executable (`rule.cxx.library`, `rule.cxx.executable`). |
-| [cxx](cxx/README.md) | A shared library with hidden visibility and its `library` result, a private dependency, headers exports, googletest with `rule.googletest.run`, and a request with a quoted param value. |
+| [cxx](cxx/README.md) | A shared library with hidden visibility and its `library` result, a private dependency, headers exports, googletest with `rule.googletest.run`, each test suite in a job of its own with `jolt inspect -v` of the jobs a list job creates, and a request with a quoted param value. |
 | [configs](configs/README.md) | Two configurations with an attribute of their own, `switch config.<attr>`, a preset, `@<config>` in requests and `-j`. |
 | [requests](requests/README.md) | The request syntax (params, quoted values, `@<config>`, one job by its output), task params, `jolt inspect`, `jolt list`, and a workspace rule whose param default reads `deps`. |
 | [downloads](downloads/README.md) | `rule.http.get` pinned by SHA-256, `rule.patch` with a diff and a git rename, `rule.git` with a sparse checkout, and CMake building the patched tree. |
-| [cmake-meson](cmake-meson/README.md) | A CMake project (`rule.cmake`) and a Meson project (`rule.meson`), one job per Ninja edge, used from `rule.cxx.executable`. |
+| [cmake-meson](cmake-meson/README.md) | A CMake project (`rule.cmake`) and a Meson project (`rule.meson`), one job per Ninja edge, used from `rule.cxx.executable`, directly and through a task in between. |
 | [go](go/README.md) | `rule.go.executable` and `rule.go.test`: a module with `go.mod` and `go.sum`, modules fetched by Jolt, a JUnit report. |
 | [rust](rust/README.md) | `rule.rust.executable` and `rule.rust.test` with a named rust toolchain for musl, crates fetched by Jolt, a JUnit report. |
 | [protobuf](protobuf/README.md) | protobuf built from its release tarball with CMake, and a workspace rule that runs its `protoc`. |

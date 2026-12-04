@@ -1,0 +1,15 @@
+# Go generated from item.fbs into the package item of the Go module in go/,
+# a subdirectory of the recipe's directory: go.module names the module for
+# rule.flatbuffers.go and rule.go.executable alike, and package is go/item,
+# the module's directory item.
+task inventory.go {
+  go.module = "go"
+  fb = use rule.flatbuffers.go {
+    schemas = ["item.fbs"]
+    package = "go/item"
+  }
+  use rule.go.executable {
+    sources = fb.sources
+    name    = "inventory"
+  }
+}

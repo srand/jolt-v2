@@ -1,0 +1,6 @@
+table Item {
+  name: string;
+  count: int = 1;
+}
+
+root_type Item;

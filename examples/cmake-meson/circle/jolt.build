@@ -1,0 +1,14 @@
+# A task without a rule that requires shapes: the tasks that require it
+# get shapes' cmake, headers and archive artifacts through it, as they are
+# transitive.
+task geometry {
+  requires = [shapes]
+}
+
+# Requires only geometry, yet compiles against shapes' installed headers
+# and links libshapes.a.
+task circle {
+  use rule.cxx.executable
+  requires    = [geometry]
+  cxx.sources = ["main.cpp"]
+}

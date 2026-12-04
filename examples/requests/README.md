@@ -77,7 +77,9 @@ and places nothing in `.jolt/out`.
 building anything (ENGINE-009): its documentation, params with their
 bound values, configuration reads, dependencies, the value of each rule
 param and where it comes from, and its artifacts. `-v` adds its jobs,
-`-vv` each job's command and fingerprint.
+`-vv` each job's command and fingerprint. The jobs that a list job creates
+when it runs, such as googletest's suites, are shown once its result is in
+the local cache: see [cxx](../cxx/README.md#each-test-suite-in-a-job-of-its-own-and-jolt-inspect--v).
 
 ```text
 $ jolt inspect "greeter:greeting='Hi, there',shout=true@release"

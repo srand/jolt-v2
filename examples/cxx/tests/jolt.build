@@ -9,8 +9,14 @@ task greet.tests {
 # Runs greet.tests and keeps its JUnit report. filter is googletest's
 # --gtest_filter, bound on the command line:
 # jolt build "unittests:filter='Hello*:Goodbye*'"
+# parallel = true runs each test suite in a job of its own:
+# jolt build unittests:parallel=true
 task unittests {
   param filter: string = "*"
+  param parallel: bool = false
   requires = [greet.tests]
-  use rule.googletest.run { filter = filter }
+  use rule.googletest.run {
+    filter   = filter
+    parallel = parallel
+  }
 }
