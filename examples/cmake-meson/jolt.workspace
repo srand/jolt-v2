@@ -1,0 +1,10 @@
+workspace {
+  default_config = linux-amd64-gcc
+  rules          = "rules"
+}
+
+config linux-amd64-gcc {
+  os        = "linux"
+  arch      = "amd64"
+  toolchain = "gcc"
+}

@@ -1,0 +1,8 @@
+# The CMake project in this directory, built one job per edge of its Ninja
+# graph (rule.cmake's default) and installed. It installs libshapes.a, its
+# header and the program shapes-info.
+task shapes {
+  use rule.cmake
+  cmake.libs     = ["shapes"]
+  cmake.programs = ["shapes-info"]
+}

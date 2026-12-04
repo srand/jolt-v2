@@ -1,0 +1,2 @@
+# rm from the machine's PATH, which Meson's rule for static libraries runs.
+host rm

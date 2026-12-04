@@ -1,0 +1,10 @@
+# The Meson project in this directory, built one job per edge of its Ninja
+# graph (rule.meson's default) and installed. It installs libcolors.a and
+# its header. Meson's rule for static libraries runs rm -f before ar, so
+# the task grants the host program rm (rules/hosts.rules).
+task colors {
+  use rule.meson {
+    use host.rm
+    libs = ["colors"]
+  }
+}

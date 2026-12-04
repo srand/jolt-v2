@@ -1,0 +1,11 @@
+# Links libshapes.a of the CMake project and libcolors.a of the Meson
+# project, and compiles against their installed headers.
+task app {
+  use rule.cxx.executable
+  requires    = [shapes, colors]
+  cxx.sources = ["main.cpp"]
+}
+
+task default {
+  requires = [app]
+}
