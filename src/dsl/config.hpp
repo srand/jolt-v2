@@ -72,6 +72,15 @@ struct Config {
     std::string exec_os;    // the execution platform; the target's own unless an exec block says otherwise
     std::string exec_arch;
     bool host = false;      // the builtin host configuration
+    // root = task <task>[@<config>] (SANDBOX-008): the task whose image's
+    // root file system its jobs run in, and the configuration that task is
+    // built in, "host" unless an @<config> names another.
+    struct Root {
+        std::string task;
+        std::string config;
+        Pos pos;  // of the root line
+    };
+    std::optional<Root> root;
 
     // Its C/C++ toolchain, its go toolchain, or its rust toolchain; null if
     // it names none.

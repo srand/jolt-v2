@@ -228,6 +228,7 @@ public:
             }
             out.emplace(name, config(s, name));
         }
+        checkRoots(out);
         return out;
     }
 
@@ -273,6 +274,33 @@ private:
     }
 
     [[noreturn]] void fail(Pos pos, std::string msg) const { throw Fail{Error{f_.path, pos, std::move(msg)}}; }
+
+    // The configurations that root tasks are built in exist, and none is
+    // built, directly or through other roots, in the configuration whose
+    // root it is (SANDBOX-008).
+    void checkRoots(const std::map<std::string, Config>& configs) const {
+        for (const auto& [name, c] : configs) {
+            if (!c.root || c.root->config == "host" || configs.contains(c.root->config)) continue;
+            fail(c.root->pos, std::format("the configuration \"{}\" has root = task {}@{}, but there is no configuration named \"{}\"", name,
+                                          c.root->task, c.root->config, c.root->config));
+        }
+        for (const auto& [name, c] : configs) {
+            std::vector<std::string> chain{name};
+            for (const Config* at = &c; at->root && at->root->config != "host";) {
+                const std::string next = at->root->config;
+                if (next == name) {
+                    std::string path;
+                    for (const auto& n : chain) path += std::format("\"{}\", whose root task is built in ", n);
+                    fail(c.root->pos, std::format("the root tasks of the configurations form a cycle: {}\"{}\"; a root task is built outside the "
+                                                  "configurations whose jobs run in its image",
+                                                  path, name));
+                }
+                if (std::find(chain.begin(), chain.end(), next) != chain.end()) break;  // a cycle that doesn't include name
+                chain.push_back(next);
+                at = &configs.at(next);
+            }
+        }
+    }
 
     std::string fixed(const Stmt& s, const std::string& cfg, const std::string& attr, const std::vector<std::string>& known) const {
         auto r = Evaluate(*s.value, Scope(), ctx_, ValueType::Of(ValueType::Kind::string));
@@ -331,6 +359,23 @@ private:
                 fail(st.pos, std::format("the configuration \"{}\" sets {}, which a toolchain definition holds now: define a toolchain with {} instead, "
                                          "as toolchain {} in a *.rules file of the rules directory, and name it in toolchain",
                                          name, attr, setting, setting == "version" ? "gcc13 : gcc { version = \"13\" }" : "sdk : gcc { task = sdk-task }"));
+            } else if (attr == "root") {
+                // root = task <task>[@<config>] (SANDBOX-008).
+                auto r = Evaluate(*st.value, Scope(), ctx_);
+                if (auto* e = std::get_if<EvalError>(&r)) throw Fail{*e};
+                const Value v = std::get<Value>(r);
+                if (v.kind != Value::Kind::tool || v.b) {
+                    fail(st.value->pos, std::format("the configuration \"{}\" has root = {}; root names the task whose image its jobs run in: root = task "
+                                                    "<task>[@<config>]",
+                                                    name, v.String()));
+                }
+                if (v.producer == "exec") {
+                    fail(st.value->pos, std::format("the configuration \"{}\" has root = task {}@exec; a root task is built in a configuration that "
+                                                    "@<config> names, or else in host",
+                                                    name, v.text));
+                }
+                c.root = Config::Root{v.text, v.producer.empty() ? std::string("host") : v.producer, st.pos};
+                c.attrs[attr] = v;
             } else {
                 auto r = Evaluate(*st.value, Scope(), ctx_);
                 if (auto* e = std::get_if<EvalError>(&r)) throw Fail{*e};
