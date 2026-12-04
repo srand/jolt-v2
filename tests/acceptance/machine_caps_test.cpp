@@ -101,6 +101,9 @@ config linux-amd64-gcc {
     }
     SessionOptions options(std::vector<std::string> requests) {
         SessionOptions o;
+        // Only jobs print: the client's slower work isn't named however
+        // loaded the machine is (ENGINE-006).
+        o.activity_after = std::chrono::hours(1);
         o.cwd = ws;
         o.requests = std::move(requests);
         o.cache_dir = cache;
