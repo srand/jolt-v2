@@ -43,3 +43,10 @@ Feature: Run Rust tests with rule.rust.test and publish a JUnit report
   Scenario: A filter forwarded from the command line selects tests
     When the user runs "jolt build tool.test:filter=escape"
     Then cargo test runs with escape as its test name filter
+
+  @RUST-002-S06
+  Scenario: Doc tests run with the rustdoc beside rustc, for the target
+    Given the configuration names toolchain rust-musl : rust { target = "x86_64-unknown-linux-musl" }, and the first rustdoc on PATH isn't the one beside rustc and has no standard library for that target
+    And "tool/parse/src/lib.rs" documents escape with an example, a doc test
+    When the user runs "jolt build tool.test"
+    Then cargo test runs the doc test with the rustdoc beside rustc, and it passes

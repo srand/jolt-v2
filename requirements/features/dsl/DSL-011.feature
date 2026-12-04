@@ -48,3 +48,17 @@ Feature: Configure the workspace in jolt.workspace
     Given line 4 of "jolt.workspace" is "  nix { shell = \"../shell.nix\" }"
     When the user runs "jolt build app"
     Then the build fails with an error naming the setting nix.shell and "jolt.workspace" line 4
+
+  @DSL-011-S06
+  Scenario: host_toolchain names the toolchain of the builtin configuration host
+    Given "build/rules/toolchains.rules" defines toolchain gcc-gnu : gcc { cc = "x86_64-unknown-linux-gnu-gcc" }
+    And the workspace block of "jolt.workspace" sets host_toolchain = "gcc-gnu"
+    When the user runs "jolt build lib@host"
+    Then the client prints that the builtin configuration host uses gcc-gnu
+    And the compiles of "lib" run x86_64-unknown-linux-gnu-gcc
+
+  @DSL-011-S07
+  Scenario: host_toolchain naming a rust toolchain is an error
+    Given line 4 of "jolt.workspace" is "  host_toolchain = \"rust\""
+    When the user runs "jolt build lib"
+    Then the build fails before it starts, with an error naming "rust", "jolt.workspace" line 4 and saying that host_toolchain names a C/C++ toolchain

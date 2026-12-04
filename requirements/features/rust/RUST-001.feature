@@ -87,3 +87,27 @@ Feature: Build a Rust binary with rule.rust.executable
     Given rustc and cargo are /usr/bin/rustc and /usr/bin/cargo, rustc --print sysroot prints /usr, and librustc_driver names libLLVM.so.19.1 as needed, packaged separately in /usr/lib/x86_64-linux-gnu
     When the user runs "jolt build tool" twice, and libLLVM.so.19.1 changes in between
     Then the second build runs the rust.build job again
+
+  @RUST-001-S12
+  Scenario: Build scripts are linked with the host_toolchain for rustc's host triple
+    Given rustc's host triple is x86_64-unknown-linux-gnu, and the gcc on PATH targets x86_64-unknown-linux-musl
+    And "rules/toolchains.rules" defines toolchain rust-musl : rust { target = "x86_64-unknown-linux-musl" } and toolchain gcc-gnu : gcc { cc = "x86_64-unknown-linux-gnu-gcc" }
+    And the configuration "linux-amd64" has toolchain = ["gcc", "rust-musl"], and the workspace block of "jolt.workspace" sets host_toolchain = "gcc-gnu"
+    And "tool/build.rs" is a build script
+    When the user runs "jolt build tool"
+    Then the build script is linked with x86_64-unknown-linux-gnu-gcc, the C driver of gcc-gnu, and the program with gcc
+    And the program runs
+
+  @RUST-001-S13
+  Scenario: A host configuration's toolchain for another triple than rustc's host is an error
+    Given rustc's host triple is x86_64-unknown-linux-gnu, and the configuration "linux-amd64" has toolchain = ["gcc", "rust-musl"]
+    And the builtin configuration host has the toolchain gcc, whose target is x86_64-unknown-linux-musl
+    When the user runs "jolt build tool"
+    Then the build fails before the rust.build job of "tool" runs, with an error naming that job, gcc, x86_64-unknown-linux-musl and x86_64-unknown-linux-gnu
+
+  @RUST-001-S14
+  Scenario: cargo runs the rustdoc beside rustc, which counts in the toolchain's identity
+    Given rustc, rustdoc and cargo are /usr/bin/rustc, /usr/bin/rustdoc and /usr/bin/cargo, and rustc --print sysroot prints /usr
+    When the user runs "jolt build tool" twice, and /usr/bin/rustdoc changes in between
+    Then each rust.build job runs cargo with RUSTDOC=/usr/bin/rustdoc
+    And the second build runs the rust.build job again

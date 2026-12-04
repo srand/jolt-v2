@@ -112,3 +112,9 @@ Feature: Start, register and stop a worker
     When the operator runs "jolt worker"
     Then it prints go 1.23.4 and rust 1.83.0 with their paths, besides gcc 13, gcc 14 and clang 18
     And it registers with the scheduler, reporting the kind, version, path and identity of each of the five toolchains
+
+  @DIST-002-S16
+  Scenario: A worker reports the triple of each toolchain
+    Given gcc 13 on the PATH of the machine reports the target x86_64-linux-gnu, and rustc 1.83.0 with cargo the host triple x86_64-unknown-linux-gnu
+    When the operator runs "jolt worker"
+    Then it registers with the scheduler, reporting the triple x86_64-linux-gnu for gcc 13 and x86_64-unknown-linux-gnu for rust 1.83.0

@@ -214,3 +214,20 @@ Feature: Run a build's executing jobs on the cluster with --remote
     When the user runs "jolt build --remote tool@linux-arm64"
     Then the client asks the scheduler for the clang toolchain of the platform linux amd64, not of macos arm64
     And the description of the rust.build job of "tool" lists the chosen identities of gcc-aarch64, rust and that clang, in no particular order, and the job is assigned to "w1"
+
+  @DIST-001-S29
+  Scenario: A rust job whose target is its execution platform's rustc's host triple doesn't cross-compile, whatever the client has
+    Given the client runs on linux amd64 and has no rustc
+    And the configuration "linux-arm64" names the toolchains gcc and rust, with the execution platform linux arm64, so that its target is aarch64-unknown-linux-gnu
+    And worker "w1" of linux arm64 reports gcc and rust, whose rustc's host triple is aarch64-unknown-linux-gnu
+    When the user runs "jolt build --remote tool@linux-arm64"
+    Then the description of the rust.build job of "tool" lists the chosen identities of gcc and rust only, and its fingerprint covers no C/C++ toolchain of the configuration host
+    And the job is assigned to "w1"
+
+  @DIST-001-S30
+  Scenario: A rust job cross-compiles when its execution platform's rustc has another host triple than the client's
+    Given the client's rustc has the host triple x86_64-unknown-linux-gnu
+    And the configuration "amd64-on-arm" has os = "linux", arch = "amd64" and toolchain = ["gcc-amd64", "rust"], with the execution platform linux arm64, so that its target is x86_64-unknown-linux-gnu
+    And worker "w1" of linux arm64 reports gcc-amd64, rust, whose rustc's host triple is aarch64-unknown-linux-gnu, and gcc, the host configuration's kind, whose target is aarch64-linux-gnu
+    When the user runs "jolt build --remote tool@amd64-on-arm"
+    Then the description of the rust.build job of "tool" lists the chosen identities of gcc-amd64, rust and that gcc, and the job is assigned to "w1"

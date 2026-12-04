@@ -13,7 +13,7 @@
     "At startup the worker checks that its sandbox can be set up (ADR-0008). If it can't, it exits with a non-zero code and an error naming the missing facility and how to enable it, without registering.",
     "Without a toolchains list, the worker detects its toolchains: on Linux and macOS each gcc and g++ pair and each clang and clang++ pair on PATH, under those names or with a version suffix such as gcc-13; on Windows each msvc installation that vswhere lists; and on every OS the go on PATH, with its version as go version reports it (GO-001), and rustc and cargo on PATH, with rustc's version (RUST-001). A toolchains list in the configuration names each toolchain's kind and driver path, and replaces detection.",
     "The worker computes each toolchain's identity, C/C++, go and rust alike (IDENT-001, RUST-001), and prints the kind, version and path of each one it will offer.",
-    "The worker registers with the scheduler with its worker token (SEC-001), through Workers.Work of contracts/scheduler.proto, reporting its worker id, Jolt version, OS, architecture, logical CPUs, total memory, CPU limit, fingerprint format version (IDENT-001), toolchains, each with its kind (gcc, clang, msvc, go or rust), version, path and identity, go and rust ones as C/C++ ones (RegisterWorker.toolchains, DIST-001), and whether it has Nix: a store at /nix/store and nix-store on its PATH (DIST-005), with the store paths it keeps rooted. It keeps its worker id across reconnects and restarts.",
+    "The worker registers with the scheduler with its worker token (SEC-001), through Workers.Work of contracts/scheduler.proto, reporting its worker id, Jolt version, OS, architecture, logical CPUs, total memory, CPU limit, fingerprint format version (IDENT-001), toolchains, each with its kind (gcc, clang, msvc, go or rust), version, path, identity and triple, go and rust ones as C/C++ ones (RegisterWorker.toolchains, DIST-001), and whether it has Nix: a store at /nix/store and nix-store on its PATH (DIST-005), with the store paths it keeps rooted. A C/C++ toolchain's triple is its target, as its driver reports it (RUST-001 rule 8), a rust toolchain's is rustc's host triple, and a go toolchain's is empty. It keeps its worker id across reconnects and restarts.",
     "The scheduler refuses a worker whose fingerprint format version differs from its own, or whose Jolt version speaks another version of contracts/scheduler.proto. The worker then exits with a non-zero code and an error naming the scheduler and both versions, without taking jobs.",
     "Before staging a job, the worker checks that the identity of each toolchain the job uses, C/C++, go or rust, is still the one it reported. If it changed, for example after a package upgrade, the worker registers again with the new identities, and the job returns to ready to be assigned elsewhere (ENGINE-003).",
     "When the connection to the scheduler is lost, the worker reconnects with the backoff of principles.md, keeps running its jobs, and reports their results once it has reconnected. While its connection is lost but it isn't yet lost to the scheduler (60 s without a message, principles.md), the scheduler assigns it no new jobs; its staging and running jobs stay assigned to it until it reconnects or is lost.",
@@ -40,7 +40,8 @@
     "DIST-002-S12",
     "DIST-002-S13",
     "DIST-002-S14",
-    "DIST-002-S15"
+    "DIST-002-S15",
+    "DIST-002-S16"
   ],
   "contracts": [
     "contracts/scheduler.proto#Workers.Work"

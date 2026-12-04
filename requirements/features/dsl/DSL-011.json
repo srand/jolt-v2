@@ -16,7 +16,8 @@
     "cache { url = ... } and scheduler { url = ... } give the addresses of the shared cache and the scheduler; a url that isn't https is an error (SEC-INV-001). The user's client.conf may replace them (DSL-026).",
     "ca = \"<path>\" names a PEM file, relative to the workspace root, with certificates that clients trust in addition to the OS's root certificates (SEC-001). The user's client.conf may replace it (DSL-026).",
     "A jolt.workspace with no workspace block, or more than one, is an error naming the file.",
-    "The workspace block may contain nix { shell = \"<file>\" }, which names the Nix shell of the build's Nix environment (DIST-005), relative to the workspace root. A nix block without shell, or with an absolute path or one outside the workspace root, is an error naming the setting and its location."
+    "The workspace block may contain nix { shell = \"<file>\" }, which names the Nix shell of the build's Nix environment (DIST-005), relative to the workspace root. A nix block without shell, or with an absolute path or one outside the workspace root, is an error naming the setting and its location.",
+    "The workspace block may set host_toolchain = \"<name>\", naming the C/C++ toolchain of the builtin configuration host (DSL-005): a toolchain of kind gcc, clang or msvc, builtin or defined in the workspace's rules (DSL-023), such as one whose target is the host triple of rustc, which links Rust build scripts and procedural macros when a rust job cross-compiles (RUST-001 rule 8). A name that isn't a toolchain is an error naming it, its location and the toolchains there are; a toolchain of kind go or rust is an error naming it and its location and saying that host_toolchain names a C/C++ toolchain. Either error stops the build before it starts."
   ],
   "invariants": [
     "SEC-INV-001"
@@ -26,7 +27,9 @@
     "DSL-011-S02",
     "DSL-011-S03",
     "DSL-011-S04",
-    "DSL-011-S05"
+    "DSL-011-S05",
+    "DSL-011-S06",
+    "DSL-011-S07"
   ],
   "contracts": [],
   "decisions": [

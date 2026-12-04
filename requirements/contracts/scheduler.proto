@@ -352,6 +352,11 @@ message ToolchainChoice {
   uint32 request_index = 1;  // into OpenBuild.toolchains
   bytes identity = 2;        // a digest; empty if none is known yet
   bool unavailable = 3;
+  // With the identity: the triple that the workers reporting it report for
+  // it (OfferedToolchain.triple), from which the client decides whether a
+  // rust job cross-compiles and checks the host configuration's C/C++
+  // toolchain (RUST-001 rule 8, DIST-001).
+  string triple = 4;
 }
 
 // The answer to an attach, sent before the replay with BuildEvent.seq 0: it
@@ -528,6 +533,10 @@ message OfferedToolchain {
   string version = 2;  // as the driver reports it
   string path = 3;     // the driver's path, as DIST-002 prints it
   bytes identity = 4;  // IDENT-001
+  // A C/C++ toolchain's target, as its driver reports it (the Target line
+  // of gcc -v or clang -v); a rust toolchain's rustc's host triple; empty
+  // for go (DIST-002, RUST-001 rule 8).
+  string triple = 5;
 }
 
 // Keeps the worker alive for the 60 s rule, and the scheduler informed for
