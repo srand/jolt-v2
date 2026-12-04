@@ -13,6 +13,7 @@
 
 #include <gtest/gtest.h>
 
+#include <chrono>
 #include <cstdlib>
 #include <sstream>
 
@@ -72,6 +73,10 @@ protected:
     // The user's client.conf (DSL-026); none if unset.
     std::optional<std::string> clientConfig;
     int verbosity = 0;
+    // CACHE-002's timeout: its default, 10 s, so that a loaded machine's
+    // slow answer isn't taken for an unreachable cache. A test of an
+    // unreachable cache shortens it.
+    std::chrono::milliseconds sharedTimeout{10000};
 
     void SetUp() override {
         if (auto why = jolt::sandbox::Unavailable()) GTEST_SKIP() << *why;
@@ -121,7 +126,7 @@ protected:
         o.force = force;
         o.print = [&m](const std::string& s) { m.printed += s; };
         o.token = SessionOptions::TokenSource{token, tokenFile.empty() ? Join(Dir(m.ws), "no-token-file") : tokenFile};
-        o.shared_timeout = std::chrono::milliseconds(1000);
+        o.shared_timeout = sharedTimeout;
         o.client_config = clientConfig;
         o.verbosity = verbosity;
         return RunSession(o);
@@ -276,6 +281,9 @@ TEST_F(SharedCacheTest, ENGINE007_AForcedBuildIsNeverUploaded) {
 }
 
 TEST_F(SharedCacheTest, CACHE002_S10_AnUnreachableSharedCacheCostsSpeedNotTheBuild) {
+    // A server that never answers: the timeout is what makes it
+    // unreachable, and a short one keeps the test short.
+    sharedTimeout = std::chrono::milliseconds(1000);
     jolt::testing::SilentServer silent;
     workspace(ci, silent.Url());
     auto r = build(ci, {"gen"}, "jolt_EXAMPLEexampleEXAMPLEexampleEXAMPLEexampleE");

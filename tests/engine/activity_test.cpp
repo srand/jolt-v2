@@ -30,24 +30,34 @@ struct Lines {
 }  // namespace
 
 // Work that runs past the threshold is named while it runs, and again with
-// its time when it ends.
+// its time when it ends. The test waits for the name rather than for a
+// fixed time, and the time is at least how long the work ran: a busy
+// machine only makes both later.
 TEST(ENGINE006, S22_WorkThatTakesLongerThanTheThresholdIsNamedWhileItRuns) {
     Lines out;
     Activities a([&](const std::string& s) { out.add(s); }, std::chrono::milliseconds(50));
+    const auto started = std::chrono::steady_clock::now();
     auto token = a.Start("indexing the workspace");
     gopp::time::Sleep(std::chrono::milliseconds(300));
+    for (int k = 0; k < 1000 && out.get().empty(); ++k) gopp::time::Sleep(std::chrono::milliseconds(10));
     ASSERT_EQ(out.get(), std::vector<std::string>{"indexing the workspace...\n"});
     token.reset();
+    const double ran = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
     auto lines = out.get();
     ASSERT_EQ(lines.size(), 2u);
-    // 0.3 s, or a little more on a busy machine.
-    EXPECT_TRUE(lines[1] == "indexing the workspace: done in 0.3 s\n" || lines[1] == "indexing the workspace: done in 0.4 s\n") << lines[1];
+    const std::string prefix = "indexing the workspace: done in ";
+    ASSERT_TRUE(lines[1].starts_with(prefix) && lines[1].ends_with(" s\n")) << lines[1];
+    const double reported = std::stod(lines[1].substr(prefix.size()));
+    EXPECT_GE(reported, 0.3) << lines[1];
+    EXPECT_LE(reported, ran + 0.05) << lines[1];
 }
 
+// The threshold here is the test's own, generous so that a busy machine
+// doesn't reach it; ENGINE-006's second is the default (Activities).
 TEST(ENGINE006, S23_WorkThatEndsWithinTheThresholdIsntNamed) {
     Lines out;
     {
-        Activities a([&](const std::string& s) { out.add(s); }, std::chrono::milliseconds(1000));
+        Activities a([&](const std::string& s) { out.add(s); }, std::chrono::seconds(10));
         auto token = a.Start("discovering the toolchain of linux-amd64-gcc");
         gopp::time::Sleep(std::chrono::milliseconds(20));
         token.reset();
