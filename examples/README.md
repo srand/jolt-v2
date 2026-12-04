@@ -12,8 +12,8 @@ jolt build
 
 The examples are built and run in the repository's Nix shell
 (`nix-shell`), which provides gcc, cmake, ninja, meson, protoc and its
-plugins, flatc, rustc, cargo, googletest and the protobuf, gRPC and
-FlatBuffers libraries; go comes from the machine's `PATH`. Some fetch from
+plugins, flatc, go, rustc, cargo, googletest and the protobuf, gRPC and
+FlatBuffers libraries. Some fetch from
 the network: their READMEs say what. Jolt writes its output to `.jolt/`
 in each example, which `.gitignore` ignores.
 

@@ -14,7 +14,9 @@
 # protoc-gen-tonic, which the tests of rule.protobuf.cxx, rule.protobuf.go
 # and rule.protobuf.rust run (PROTO-001, PROTO-002, PROTO-003), and the
 # builtin flatc, which the tests of rule.flatbuffers.cxx, rule.flatbuffers.go
-# and rule.flatbuffers.rust run (FLATBUF-001).
+# and rule.flatbuffers.rust run (FLATBUF-001), and go, which the tests of the
+# Go rules, rule.protobuf.go and rule.flatbuffers.go build with (GO-001,
+# PROTO-002, FLATBUF-001).
 host sh
 
 host nix-store {
@@ -60,6 +62,15 @@ host cargo {
 
 host x86_64-unknown-linux-gnu-gcc {
   dirs = ["/nix/store"]
+}
+
+# go, which the tests of rule.go.executable and rule.go.test (GO-001) and the
+# Go end-to-end tests of rule.protobuf.go and rule.flatbuffers.go (PROTO-002,
+# FLATBUF-001) build with: nix-shell provides it (shell.nix). Its GOROOT is
+# the directory above its executable's (bin/go, after links), which the go
+# toolchain's identity hashes and its jobs read.
+host go {
+  dirs = ["../"]
 }
 
 # C++ generated from .proto files with protoc, the builtin host program of

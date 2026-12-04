@@ -8,10 +8,12 @@
 # (RUST-001), protoc, which generates C++ from the contracts' .proto files
 # (rules/jolt.rules, ADR-0010), and protoc's plugins and static protobuf and
 # gRPC libraries, for the tests of rule.protobuf.cxx, rule.protobuf.go and
-# rule.protobuf.rust (PROTO-001, PROTO-002, PROTO-003), and flatc with the
+# rule.protobuf.rust (PROTO-001, PROTO-002, PROTO-003), flatc with the
 # FlatBuffers runtimes for C++, Go and Rust, for the tests of
 # rule.flatbuffers.cxx, rule.flatbuffers.go and rule.flatbuffers.rust
-# (FLATBUF-001).
+# (FLATBUF-001), and go, which the tests of the Go rules and of
+# rule.protobuf.go and rule.flatbuffers.go build with (GO-001, PROTO-002,
+# FLATBUF-001).
 #
 #   nix-shell
 #   artifacts/jolt/bin/jolt build
@@ -168,6 +170,10 @@ let
   # g++ is beside the gcc that name links to).
   rustc = pkgs.pkgsCross.musl64.buildPackages.rustc;
 
+  # go, which the tests of rule.go.executable and rule.go.test (GO-001) and
+  # the Go end-to-end tests of rule.protobuf.go and rule.flatbuffers.go
+  # (PROTO-002, FLATBUF-001) build with: the binary cache's go, with gofmt.
+
   # The Rust protobuf runtime prost, which the code that protoc-gen-prost
   # generates uses, for the tests of rule.protobuf.rust (PROTO-003): the
   # .crate files that tests/protobuf/prost/Cargo.lock locks, fetched from
@@ -204,7 +210,7 @@ let
 
   tools = pkgs.runCommand "jolt-host-tools" { } ''
     mkdir -p $out/bin
-    for p in ${pkgs.cmake} ${pkgs.ninja} ${meson} ${pkgs.protobuf} ${pkgs.git} ${pkgs.git-lfs} ${pkgs.protoc-gen-go} ${pkgs.protoc-gen-go-grpc} ${pkgs.protoc-gen-prost} ${pkgs.protoc-gen-tonic} ${pkgs.flatbuffers}; do
+    for p in ${pkgs.cmake} ${pkgs.ninja} ${meson} ${pkgs.protobuf} ${pkgs.git} ${pkgs.git-lfs} ${pkgs.protoc-gen-go} ${pkgs.protoc-gen-go-grpc} ${pkgs.protoc-gen-prost} ${pkgs.protoc-gen-tonic} ${pkgs.flatbuffers} ${pkgs.go}; do
       ln -s $p/bin/* $out/bin/
     done
     ln -s ${pkgs.grpc}/bin/grpc_cpp_plugin $out/bin/

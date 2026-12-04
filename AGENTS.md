@@ -85,7 +85,9 @@ plus cmake, ninja, make and meson for the tests of rule.cmake and
 rule.meson (CMAKE-001, MESON-001), git and git-lfs for the tests of
 rule.git (DOWNLOAD-002), rustc (with the standard libraries of the gnu and
 musl targets), cargo and a glibc gcc as `x86_64-unknown-linux-gnu-gcc` for
-the tests of the Rust rules (RUST-001), and protoc (the builtin host
+the tests of the Rust rules (RUST-001), go for the tests of the Go rules
+and the Go end-to-end tests of the protobuf and FlatBuffers rules (GO-001,
+PROTO-002, FLATBUF-001), and protoc (the builtin host
 program of rule.protobuf.cxx, which `rules/jolt.rules` uses too),
 grpc_cpp_plugin, protoc-gen-go, protoc-gen-go-grpc, protoc-gen-prost,
 protoc-gen-tonic and flatc (the builtin host program of the FlatBuffers
@@ -144,7 +146,9 @@ the Nix store's database read-only, and cmake, ninja, make, meson and
 python3, which the tests of rule.cmake and rule.meson build projects with,
 and git and git-lfs, which the tests of rule.git check out and serve
 repositories with, and rustc, cargo and x86_64-unknown-linux-gnu-gcc, which
-the tests of the Rust rules build with, and protoc, grpc_cpp_plugin,
+the tests of the Rust rules build with, and go, which the tests of the Go
+rules and the Go tests of the protobuf and FlatBuffers rules build with,
+and protoc, grpc_cpp_plugin,
 protoc-gen-go, protoc-gen-go-grpc, protoc-gen-prost and protoc-gen-tonic,
 which the tests of the protobuf rules generate code with, and flatc, which
 the tests of the FlatBuffers rules generate code with. Anything else a test runs is the test
@@ -155,10 +159,7 @@ C++ tests of those rules compile and link with), `JOLT_TEST_GO_PROTOBUF`,
 `JOLT_TEST_RUST_PROST`, `JOLT_TEST_GO_FLATBUFFERS` and
 `JOLT_TEST_RUST_FLATBUFFERS` (and the two `_VERSION`s) from the client's
 environment into the job, so that the end-to-end tests of the protobuf and
-FlatBuffers rules run there: run it inside nix-shell, or they skip. Their
-Go tests skip in jolt.verify all the same: shell.nix provides no go, so
-jolt.verify grants no `host.go`; they run when the test program runs
-directly in nix-shell with a go on PATH.
+FlatBuffers rules run there: run it inside nix-shell, or they skip.
 
 `scripts/servers.sh up|down|status` runs a test scheduler and shared cache
 on another Linux machine over ssh (`JOLT_SERVERS_SSH`, default `mac`): it

@@ -62,5 +62,6 @@ provide it as the result `cache`), and the report
 first build of each takes a while; their results are cached by Jolt, by
 the files that `go list -deps` says the packages read.
 
-It needs `go` on `PATH` and access to `https://proxy.golang.org` (or the
-first `https://` entry of `GOPROXY`) for the `go.modules` jobs.
+It needs `go` on `PATH` (the repository's `shell.nix` provides it) and
+access to `https://proxy.golang.org` (or the first `https://` entry of
+`GOPROXY`) for the `go.modules` jobs.
