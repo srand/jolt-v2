@@ -514,3 +514,25 @@ Feature: Write rules that declare jobs and compose within a task
     And line 3 is "  use rule.go.executable { module = src.dir }"
     When the task "svc" is evaluated
     Then evaluation fails with an error naming rule.go.executable, the param module and "svc/jolt.build" line 3
+
+  @DSL-008-S62
+  Scenario: A workspace rule's param default reads deps
+    Given "build/rules/bundle.rules" contains:
+      """
+      rule pack.bundle {
+        param files: list<path> = deps.assets.files
+        job {
+          inputs  = files
+          outputs = ["bundle.tar"]
+          run     = ["tar", "cf", "${out}/bundle.tar"] + files
+        }
+      }
+      rule pack.assets {
+        param files: list<path>
+        export assets { files: list<path> = files }
+      }
+      """
+    And the task "icons" has use rule.pack.assets { files = ["logo.png"] }
+    And the task "pkg" requires "icons" and has use rule.pack.bundle, with no value for files
+    When the task "pkg" is evaluated
+    Then the job of rule.pack.bundle in "pkg" gets "icons/logo.png" as its input and in its command

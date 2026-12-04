@@ -63,3 +63,33 @@ Feature: Push a container image to a registry with rule.oci.push
       """
     When the user runs "jolt build app.release"
     Then the oci.push job runs after the oci.build job of "app.release" and uploads its image to "registry.example/app:2.0"
+
+  @DOCKER-003-S08
+  Scenario: A task builds an image and pushes it without a result
+    Given "app/jolt.build" contains:
+      """
+      task app.release {
+        requires = [busybox]
+        use rule.oci.build { tags = ["registry.example/app:2.0"] }
+        use rule.oci.push
+      }
+      """
+    When the user runs "jolt build app.release"
+    Then the oci.push job runs after the oci.build job of "app.release" and uploads its image to "registry.example/app:2.0"
+    And the image of "busybox" isn't pushed
+
+  @DOCKER-003-S09
+  Scenario: A task pulls an image and pushes it to another registry
+    Given "mirror/jolt.build" contains:
+      """
+      task mirror {
+        use rule.oci.pull {
+          image  = "docker.io/library/busybox"
+          digest = "sha256:7b3ccabffc97de872a30dfd234fd972a66d247c8cfc69b0550f276481852627c"
+          name   = "busybox:1.36"
+        }
+        use rule.oci.push { refs = ["registry.example/busybox:1.36"] }
+      }
+      """
+    When the user runs "jolt build mirror"
+    Then the oci.push job runs after the oci.pull job of "mirror" and uploads the pulled image to "registry.example/busybox:1.36"

@@ -88,3 +88,9 @@ Feature: Build a static or shared C/C++ library with rule.cxx.library
     Given the task "jolt.lib" uses rule.cxx.library and sets name = "jolt"
     When the user runs "jolt build jolt.lib@linux-amd64-gcc"
     Then the archive artifact of "jolt.lib" holds "libjolt.a"
+
+  @CXX-002-S11
+  Scenario: On Windows a shared library's result is its DLL and its import library
+    Given the task "lib" sets cxx.shared = true and assigns its use to a result, as out = use rule.cxx.library
+    When the task "lib" is evaluated for windows-amd64-gcc
+    Then out.library is ["lib.dll", "lib.lib"], the files of the shared artifact of "lib", in that order

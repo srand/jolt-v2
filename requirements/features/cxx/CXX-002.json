@@ -20,7 +20,7 @@
     "The archives that a shared library is linked with are not passed further up through it: a task that depends on the shared library sees its shared artifact, not those archives.",
     "On Linux a shared library's soname is lib<name>.so, and on macOS its install name is @rpath/lib<name>.dylib. With cxx.visibility = default it exports every global symbol, on Windows too (as CMake's WINDOWS_EXPORT_ALL_SYMBOLS). With cxx.visibility = hidden it exports only symbols the code marks for export.",
     "In file names, characters of <name> (cxx.name) that a file name can't hold are percent-encoded as in ENGINE-004.",
-    "rule.cxx.library provides (DSL-008) library, the library it builds: the files of its archive artifact, or with cxx.shared = true those of its shared artifact, so that a later use line of the same task reads it as <result>.library, or, without an assigned result, as cxx.library in the family."
+    "rule.cxx.library provides (DSL-008) library, the library it builds: the files of its archive artifact, or with cxx.shared = true those of its shared artifact, so that a later use line of the same task reads it as <result>.library, or, without an assigned result, as cxx.library in the family. On Windows, with every toolchain, the library of a shared library is the DLL and its import library, [<name>.dll, <name>.lib], in that order, as the files of its shared artifact (rule 8)."
   ],
   "invariants": [],
   "scenarios": [
@@ -33,7 +33,8 @@
     "CXX-002-S07",
     "CXX-002-S08",
     "CXX-002-S09",
-    "CXX-002-S10"
+    "CXX-002-S10",
+    "CXX-002-S11"
   ],
   "contracts": [],
   "decisions": [

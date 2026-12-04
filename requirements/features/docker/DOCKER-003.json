@@ -9,12 +9,13 @@
     "A task has use rule.oci.push (DSL-008) and requires a task that publishes an image artifact (DOCKER-001, DOCKER-002)."
   ],
   "rules": [
-    "rule.oci.push is a builtin rule shipped with Jolt, in the family oci (DSL-008). It declares its params by their short names, so that a task sets each one in task scope as oci.<name> (oci.refs): refs (list<string>, default []): the references to push to, as <registry>/<repository>:<tag>; empty means the tags of each image; and archive (list<path>, default the archives of the image artifacts of the task's direct dependencies, DSL-009): the OCI image archives to push.",
-    "It declares, for each archive of archive, by default each image artifact of the task's direct dependencies (DSL-009), one job of the primitive job kind oci.push. A task pushes an image it builds itself by setting archive from the result of an earlier use line, as in img = use rule.oci.build and use rule.oci.push { archive = [img.archive] }: the push job waits for the oci.build job (DSL-008). Jolt itself performs the job: it uploads the image's blobs that the registry doesn't have yet and then its manifest, under each reference, over HTTPS with the OCI distribution API. No command runs and no job gets network access. Its line (ENGINE-006) names each reference and the image's digest.",
+    "rule.oci.push is a builtin rule shipped with Jolt, in the family oci (DSL-008). It declares its params by their short names, so that a task sets each one in task scope as oci.<name> (oci.refs): refs (list<string>, default []): the references to push to, as <registry>/<repository>:<tag>; empty means the tags of each image; and archive (list<path>): the OCI image archives to push, by default the archive of the task's own image when an earlier use line of the task provided oci.archive (rule 3), and otherwise the archives of the image artifacts of the task's direct dependencies (DSL-009).",
+    "It declares, for each archive of archive, one job of the primitive job kind oci.push. A task pushes an image it builds itself by setting archive from the result of an earlier use line, as in img = use rule.oci.build and use rule.oci.push { archive = [img.archive] }: the push job waits for the oci.build job (DSL-008). Jolt itself performs the job: it uploads the image's blobs that the registry doesn't have yet and then its manifest, under each reference, over HTTPS with the OCI distribution API. No command runs and no job gets network access. Its line (ENGINE-006) names each reference and the image's digest.",
+    "When an earlier unassigned use line of the same task, a rule.oci.pull or a rule.oci.build, provided oci.archive (DOCKER-001, DOCKER-002, DSL-008), archive defaults to the archive of the task's own image artifact, the image the task publishes (a task that pulls and builds publishes the built image, DOCKER-001), and not to the archives of its dependencies' images: use rule.oci.build followed by use rule.oci.push in one task pushes the built image, and use rule.oci.pull followed by use rule.oci.push pushes the pulled one. The provided oci.archive, one path, never reaches archive as its value, so it is no type error. A value for archive from the use block, a preset in it or task scope takes precedence over this default, and += in the use block appends to it.",
     "A oci.push job is never looked up in a cache and never publishes an artifact: it runs in every build that needs it, after the job that produced its image, even when that job was found in the cache (ENGINE-004). Nothing a build reads depends on it.",
     "Credentials come from the Docker config file of the machine that runs the job: the file named by DOCKER_CONFIG/config.json, else ~/.docker/config.json; for each registry, its auths entry (auth as base64 user:password, or identitytoken). Credential helpers (credsStore, credHelpers) aren't run. Without an entry the requests are anonymous. Credentials never appear in fingerprints, logs, artifacts or Jolt's output.",
     "In a distributed build oci.push jobs run like other jobs, on the client or a worker, with that machine's Docker config file, unless the task is local (DIST-006).",
-    "A task that uses rule.oci.push with no image to push, because it requires no task with an image artifact and doesn't set archive, is an evaluation error naming the task. A ref that isn't a valid <registry>/<repository>:<tag> is an evaluation error naming it and its location.",
+    "A task that uses rule.oci.push with no image to push, because it requires no task with an image artifact, doesn't set archive and no earlier use line of it provided oci.archive, is an evaluation error naming the task. A ref that isn't a valid <registry>/<repository>:<tag> is an evaluation error naming it and its location.",
     "The job fails, naming the reference and the reason, when the registry can't be reached, refuses the credentials or answers with an error. The build failure policy applies (ENGINE-003)."
   ],
   "invariants": [
@@ -27,7 +28,9 @@
     "DOCKER-003-S04",
     "DOCKER-003-S05",
     "DOCKER-003-S06",
-    "DOCKER-003-S07"
+    "DOCKER-003-S07",
+    "DOCKER-003-S08",
+    "DOCKER-003-S09"
   ],
   "contracts": [],
   "decisions": [
