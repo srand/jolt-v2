@@ -438,6 +438,18 @@ void Worker::onCommand(const pb::WorkerCommand& c) {
                 nixBatches_.erase(it);
             }
         }
+        // Known before any attempt's fiber runs: the scheduler sends the
+        // environment once, with the first of the worker's jobs that needs
+        // it (DIST-005), and the attempts assigned right after that one may
+        // run first. One that isn't valid fails its attempt in runAttempt.
+        if (c.Assign->NixEnvironment) {
+            auto parsed = FromWire(*c.Assign->NixEnvironment);
+            if (auto* e = std::get_if<ident::NixEnvironment>(&parsed)) {
+                auto env = std::make_shared<const ident::NixEnvironment>(std::move(*e));
+                std::lock_guard g(mu_);
+                envs_[env->identity] = std::move(env);
+            }
+        }
         std::string key = keyOf(*c.Assign->Attempt);
         bool refuse = false;
         {
@@ -789,12 +801,10 @@ void Worker::runAttempt(ptr<pb::Assign> a, std::string key) {
             say(std::format("worker {} can't prepare the Nix environment {}: it has no Nix", o_.id, ident::Hex(*d.nix_environment)));
             return unavailable("", std::format("worker {} has no Nix", o_.id));
         }
+        // A valid environment it carries was recorded when it was assigned.
         if (a->NixEnvironment) {
             auto parsed = FromWire(*a->NixEnvironment);
             if (auto* e = std::get_if<std::string>(&parsed)) return failed(std::format("{}: its Nix environment: {}", d.name, *e));
-            auto e = std::make_shared<const ident::NixEnvironment>(std::get<ident::NixEnvironment>(std::move(parsed)));
-            std::lock_guard g(mu_);
-            envs_[e->identity] = e;
         }
         {
             std::lock_guard g(mu_);
