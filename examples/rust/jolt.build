@@ -1,0 +1,19 @@
+# The Cargo package in wordcount/ (rust.workspace). rust.crates fetches the
+# crates Cargo.lock locks, rust.build runs cargo build without network.
+task wordcount {
+  rust.workspace = "wordcount"
+  use rule.rust.executable
+}
+
+# cargo test for the package, with a JUnit report. filter is libtest's
+# test name filter, bound on the command line:
+# jolt build wordcount.test:filter=counts
+task wordcount.test {
+  param filter: string = ""
+  rust.workspace = "wordcount"
+  use rule.rust.test { filter = filter }
+}
+
+task default {
+  requires = [wordcount, wordcount.test]
+}
