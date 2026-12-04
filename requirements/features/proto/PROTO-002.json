@@ -10,7 +10,7 @@
   ],
   "rules": [
     "rule.protobuf.go declares the params of PROTO-001's rule.protobuf.cxx; module (path, default \".\", the task's recipe directory), the directory that holds go.mod, declared from go.module (DSL-008), so that the task-scope value go.module that sets the module of rule.go.executable and rule.go.test (GO-001, GO-002) sets it too; and package (path, no default), the directory of the Go package that the generated files belong to, which is module or a directory below it, and which is resolved relative to module: the generated files' paths below the module are its path relative to module. A package that isn't module or below it is an evaluation error naming the task, the package and the module. Its protobuf.generate job runs protoc --go_out with paths=source_relative through the plugin protoc-gen-go and, with grpc = true, --go-grpc_out through protoc-gen-go-grpc.",
-    "Its result has sources: each generated .go file, with the path below the module where it belongs (<package>/<name>.pb.go, and <name>_grpc.pb.go with grpc).",
+    "Its result has sources: each generated .go file, with the path below the module where it belongs (<package>/<name>.pb.go, and with grpc <package>/<name>_grpc.pb.go for each .proto file of protos that declares a service, which rule.protobuf.go reads when the task is evaluated, as rule.protobuf.cxx does, PROTO-001 rule 4; protoc-gen-go-grpc writes no file for a .proto file without one). With grpc = true, a .proto file of protos that a job produces is an evaluation error naming the file and the param grpc, as for rule.protobuf.cxx (PROTO-001 rule 4).",
     "rule.go.executable and rule.go.test (GO-001, GO-002) declare sources (list<path>, default []): generated Go files with the paths below the module they belong to, passed to go build and go test through -overlay, so they are part of their packages as if they were in the workspace. A source whose path is already a file of the workspace is an error naming both. They count in the job's fingerprint by their contents.",
     "The Go protobuf runtime (google.golang.org/protobuf, and google.golang.org/grpc with grpc) comes from the module's go.mod and the modules of GO-003; the generated code doesn't build without it, with go build's error."
   ],
@@ -20,7 +20,8 @@
   "scenarios": [
     "PROTO-002-S01",
     "PROTO-002-S02",
-    "PROTO-002-S03"
+    "PROTO-002-S03",
+    "PROTO-002-S04"
   ],
   "contracts": [],
   "decisions": [

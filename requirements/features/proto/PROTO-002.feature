@@ -44,3 +44,10 @@ Feature: Generate Go from .proto files with rule.protobuf.go
     When the user runs "jolt build svc"
     Then pb.sources holds "api/api.pb.go", its path below the module "svc/go"
     And the go.build job builds the module "svc/go" with "api/api.pb.go" added to the package directory "svc/go/api" through -overlay
+
+  @PROTO-002-S04
+  Scenario: With grpc, only a .proto file that declares a service has a _grpc.pb.go file
+    Given "svc/api/types.proto" declares no service and "svc/api/api.proto" declares the service Greeter
+    And the use block of the protobuf rule sets protos = ["api/types.proto", "api/api.proto"] and grpc = true
+    When the user runs "jolt build svc"
+    Then the protobuf.generate job succeeds, and pb.sources holds "api/types.pb.go", "api/api.pb.go" and "api/api_grpc.pb.go" and no "api/types_grpc.pb.go"

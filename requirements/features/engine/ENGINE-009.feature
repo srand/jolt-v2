@@ -160,3 +160,34 @@ Feature: Inspect a task's parameters, dependencies, jobs and fingerprints with j
     When the user runs "jolt inspect -v unittests"
     Then the output shows the googletest.list job, followed by "(created when <the googletest.list job's name> runs)" and no googletest.suite job
     And no job runs
+
+  @ENGINE-009-S20
+  Scenario: The edge jobs of rule.cmake's native mode are shown from the cached cmake.import job
+    Given the task "mini" uses rule.cmake in its native mode (CMAKE-002) for a CMake project with the sources "a.c" and "b.c"
+    And "jolt build mini" succeeded
+    When the user runs "jolt inspect -v mini"
+    Then the output shows the cmake.import job of "mini", followed by its cmake.edge jobs, among them the compiles of "a.c" and "b.c", each marked as created by it
+    And no job runs, and the local cache is unchanged
+
+  @ENGINE-009-S21
+  Scenario: Before the meson.import job has run, inspect says when its edge jobs are created
+    Given the task "mini" uses rule.meson in its native mode (MESON-002)
+    And the local cache doesn't hold the artifact of its meson.import job
+    When the user runs "jolt inspect -v mini"
+    Then the output shows the meson.import job, followed by "(created when <the meson.import job's name> runs)" and no meson.edge job
+    And no job runs
+
+  @ENGINE-009-S22
+  Scenario: The compiles that cxx.scan jobs created are shown from their cached results
+    Given the task "app" sets cxx.modules = true (CXX-006), and its sources are "greet.cppm", which exports the module greet, and "main.cpp", which imports it
+    And "jolt build app" succeeded
+    When the user runs "jolt inspect -v app"
+    Then the cxx.scan job of "greet.cppm" is followed by the cxx.compile job of "greet.cppm", marked as created by it, and that of "main.cpp" by the cxx.compile job of "main.cpp"
+    And no job runs, and the local cache is unchanged
+
+  @ENGINE-009-S23
+  Scenario: Before the cxx.scan jobs have run, inspect says when their compiles are created
+    Given the task "app" sets cxx.modules = true (CXX-006), and the local cache doesn't hold the artifacts of its cxx.scan jobs
+    When the user runs "jolt inspect -v app"
+    Then each cxx.scan job is followed by "(created when <that cxx.scan job's name> runs)", and no cxx.compile job of "greet.cppm" or "main.cpp" is shown
+    And no job runs

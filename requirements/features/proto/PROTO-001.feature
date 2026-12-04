@@ -77,3 +77,19 @@ Feature: Generate C++ from .proto files with rule.protobuf.cxx
     And the use block of the protobuf rule of "api" sets import_paths = [".."], and "api/api.proto" has import "common/types.proto"
     When the user runs "jolt build api"
     Then the protobuf.generate job of "api" fails, and its output names the import "common/types.proto" as not found
+
+  @PROTO-001-S10
+  Scenario: With grpc, only a .proto file that declares a service has gRPC files
+    Given "api/types.proto" declares the message Person and no service, and "api/api.proto" declares the service Greeter
+    And the use block of the protobuf rule sets protos = ["types.proto", "api.proto"] and grpc = true
+    When the user runs "jolt build api"
+    Then the protobuf.generate job's outputs are "types.pb.cc", "types.pb.h", "api.pb.cc", "api.pb.h", "api.grpc.pb.cc" and "api.grpc.pb.h"
+    And pb.sources holds "types.pb.cc", "api.pb.cc" and "api.grpc.pb.cc" and no "types.grpc.pb.cc", and the library compiles them
+
+  @PROTO-001-S11
+  Scenario: gRPC with a .proto file a dependency generates is an evaluation error
+    Given the task "protogen" produces "api.proto" with a rule of its own, and has export protos { files = gen.protos }
+    And the task "api" requires "protogen", and its use block of rule.protobuf.cxx sets protos = protogen.protos.files and grpc = true
+    When the user runs "jolt build api"
+    Then the build fails with an evaluation error naming "api.proto" and the param grpc
+    And no job runs
