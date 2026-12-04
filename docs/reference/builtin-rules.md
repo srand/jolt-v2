@@ -429,7 +429,7 @@ of the language. Guide, with an example: [FlatBuffers](../guide/flatbuffers.md).
 
 | Artifact | Fields | Transitive |
 | --- | --- | --- |
-| `flatbuffers` | `files`: `schemas`; `incpaths`: `include_paths` | no |
+| `flatbuffers` | `files`: `schemas`; `incpaths`: `include_paths` | yes, except through a private dependency |
 
 The fingerprint of a `flatbuffers.generate` job covers its schemas, those
 of its dependencies' `flatbuffers` artifacts and the `.fbs` files below
