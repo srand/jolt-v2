@@ -138,6 +138,15 @@ class Main(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("sorted", out)
 
+    def test_the_clients_main_in_cmd_is_checked(self):
+        self.write("list.txt", HEADER)
+        self.write("cmd/jolt/main.cpp", "#include \"cli/main.hpp\"\nint main() { return ::isatty(1); }\n")
+        self.write("src/cli/main.hpp", "#pragma once\n#include <filesystem>\n")
+        code, out = self.run_check()
+        self.assertEqual(code, 1)
+        self.assertIn("cmd/jolt/main.cpp:2: call of ::isatty", out)
+        self.assertIn("src/cli/main.hpp:2: #include <filesystem>", out)
+
     def test_header_no_source_includes_is_not_checked(self):
         # Someone's untracked work in progress, which nothing includes yet.
         self.write("list.txt", HEADER)

@@ -56,7 +56,7 @@ not with the directories legacy Jolt adds for the requirements' artifacts
 pkg-config modules and CMake packages as the shell provides them.
 
 The ADR-0021 check (`scripts/check_gopp_only.py`) fails the build when a
-C++ file of `src/` or `tests/` reaches the OS other than through go++ or
+C++ file of `src/`, `tests/` or `cmd/` reaches the OS other than through go++ or
 blocks its thread: `<filesystem>`, `<fstream>`, `<thread>` and the like,
 `std::filesystem`, iostreams on files and the terminal, `std::thread` and
 `std::mutex`, C stdio and direct libc and POSIX calls (`::open(`,

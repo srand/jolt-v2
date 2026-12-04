@@ -56,13 +56,13 @@ task jolt.cli {
   cxx.sources = glob("cmd/jolt/*.cpp")
 }
 
-# The ADR-0021 check of src/ and tests/ (scripts/check_gopp_only.py,
+# The ADR-0021 check of src/, tests/ and cmd/ (scripts/check_gopp_only.py,
 # rule.gopp_only.check in rules/jolt.rules): jolt build jolt.check. jolt.tests
 # and jolt.verify run it too, so that every build of the test program does.
 preset jolt.gopp_only {
   gopp_only.script    = "scripts/check_gopp_only.py"
   gopp_only.allowlist = "scripts/gopp_only_allowlist.txt"
-  gopp_only.files     = glob("src/*/*.cpp", "src/*/*.hpp", "tests/*.cpp", "tests/*/*.cpp", "tests/*/*.hpp")
+  gopp_only.files     = glob("src/*/*.cpp", "src/*/*.hpp", "tests/*.cpp", "tests/*/*.cpp", "tests/*/*.hpp", "cmd/*/*.cpp")
 }
 
 task jolt.check {

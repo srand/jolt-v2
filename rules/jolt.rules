@@ -87,8 +87,8 @@ rule jolt.proto {
   provides incpaths += outputs("gen/")
 }
 
-# The ADR-0021 check, scripts/check_gopp_only.py: Jolt's code in src/ and
-# tests/ reaches the operating system only through go++ and makes no
+# The ADR-0021 check, scripts/check_gopp_only.py: Jolt's code in src/,
+# tests/ and cmd/ reaches the operating system only through go++ and makes no
 # thread-blocking calls. The job reads the script, the list of files not yet
 # migrated and the C++ files of the build, which it gets as arguments (its
 # sandbox lets it read only its inputs), and fails on a violation in a file

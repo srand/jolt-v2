@@ -1,4 +1,4 @@
-# The files of src/ and tests/ not yet migrated to go++ (ADR-0021,
+# The files of src/, tests/ and cmd/ not yet migrated to go++ (ADR-0021,
 # requirements/architecture/decisions/0021-gopp-only-no-blocking-calls.md),
 # which scripts/check_gopp_only.py skips. One path per line, relative to the
 # workspace root, sorted.

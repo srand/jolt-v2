@@ -8,7 +8,7 @@ GCC 16 (ADR-0015), which targets musl: the programs link fully statically
 Tasks:
   blake3        the vendored BLAKE3 C library (third_party/blake3, ADR-0009)
   jolt          the jolt client
-  jolt/gopp-only  the ADR-0021 check of src/ and tests/ (scripts/check_gopp_only.py)
+  jolt/gopp-only  the ADR-0021 check of src/, tests/ and cmd/ (scripts/check_gopp_only.py)
   jolt/lib      everything but main(), shared by the client and the tests
   jolt/proto    C++ generated from requirements/contracts/scheduler.proto
   jolt/tests    the unit test program
@@ -178,9 +178,10 @@ class Jolt(JoltProject, cxx.Executable):
 @influence.files("scripts/gopp_only_allowlist.txt")
 @influence.files("src")
 @influence.files("tests")
+@influence.files("cmd")
 class GoppOnly(Task):
     """
-    The ADR-0021 check: Jolt's code in src/ and tests/ reaches the OS only
+    The ADR-0021 check: Jolt's code in src/, tests/ and cmd/ reaches the OS only
     through go++ and makes no thread-blocking calls. Fails on a violation in
     a file that isn't on scripts/gopp_only_allowlist.txt, or on a line of the
     list that names a migrated or missing file.

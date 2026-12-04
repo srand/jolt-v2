@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
-Checks that Jolt's code in src/ and tests/ reaches the operating system only
-through go++ and makes no thread-blocking calls (ADR-0021).
+Checks that Jolt's code in src/, tests/ and cmd/ reaches the operating
+system only through go++ and makes no thread-blocking calls (ADR-0021).
 
 It reports each violation as
 
@@ -13,9 +13,9 @@ also fails when a listed file no longer exists or no longer has a violation,
 asking for its line to be removed. A new file is never added to it.
 
 Which files it checks: the C++ files the builds compile, which are the
-sources src/*/*.cpp, tests/*.cpp and tests/*/*.cpp, and the headers
-(src/*/*.hpp, tests/*/*.hpp, ...) that those sources include, directly or
-through other headers. A header that no source includes, such as someone's
+sources src/*/*.cpp, tests/*.cpp, tests/*/*.cpp and cmd/*/*.cpp (the
+client's main), and the headers (src/*/*.hpp, tests/*/*.hpp, ...) that
+those sources include, directly or through other headers. A header that no source includes, such as someone's
 untracked work in progress, isn't checked. By default it finds the files
 itself, relative to --root; the new Jolt's job, whose sandbox lets it read
 only its inputs, passes them as arguments instead.
@@ -40,7 +40,7 @@ import sys
 ALLOWLIST = "scripts/gopp_only_allowlist.txt"
 
 # The patterns of the files the builds compile (build.jolt and jolt.build).
-PATTERNS = ["src/*/*", "tests/*", "tests/*/*"]
+PATTERNS = ["src/*/*", "tests/*", "tests/*/*", "cmd/*/*"]
 SOURCE_EXTS = {".cpp", ".cc", ".cxx", ".c"}
 HEADER_EXTS = {".hpp", ".h", ".hh", ".hxx", ".ipp", ".inl", ".tpp"}
 CXX_EXTS = SOURCE_EXTS | HEADER_EXTS
@@ -313,7 +313,7 @@ def relpath(path, root):
     return p.replace(os.sep, "/")
 
 
-STAGED_RE = re.compile(r"/((?:src/[^/]+|tests(?:/[^/]+)?)/[^/]+)$")
+STAGED_RE = re.compile(r"/((?:src/[^/]+|cmd/[^/]+|tests(?:/[^/]+)?)/[^/]+)$")
 
 
 def workspace_name(path, root):
