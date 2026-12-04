@@ -114,6 +114,7 @@ artifacts/jolt/bin/jolt build jolt.cli jolt.tests  # inside nix-shell or not
 nix-shell --run .jolt/out/linux-amd64-gcc/jolt.tests/bin/jolt.tests
 nix-shell --run 'artifacts/jolt/bin/jolt build jolt.verify'   # the unit tests as a sandboxed job
 nix-shell --run "artifacts/jolt/bin/jolt build jolt.verify:filter='DSL001*'"
+nix-shell --run "artifacts/jolt/bin/jolt build \"jolt.verify:filter='DSL001*:DSL004*'\""  # a value with ':' is quoted inside the request (DSL-004)
 nix-shell --run 'artifacts/jolt/bin/jolt build -j 4 jolt.verify'   # at most 4 CPUs for this build (ENGINE-005)
 ```
 
@@ -148,7 +149,12 @@ protoc-gen-go, protoc-gen-go-grpc, protoc-gen-prost and protoc-gen-tonic,
 which the tests of the protobuf rules generate code with, and flatc, which
 the tests of the FlatBuffers rules generate code with. Anything else a test runs is the test
 program itself (`tests/sandbox/helper.hpp`), so tests use C++ (and go++)
-rather than external tools.
+rather than external tools. Its `env` passes shell.nix's
+`JOLT_TEST_GO_PROTOBUF`, `JOLT_TEST_RUST_PROST`, `JOLT_TEST_GO_FLATBUFFERS`
+and `JOLT_TEST_RUST_FLATBUFFERS` (and the two `_VERSION`s) from the
+client's environment into the job, so that the end-to-end tests of the
+protobuf and FlatBuffers rules run there: run it inside nix-shell, or they
+skip.
 
 `scripts/servers.sh up|down|status` runs a test scheduler and shared cache
 on another Linux machine over ssh (`JOLT_SERVERS_SSH`, default `mac`): it

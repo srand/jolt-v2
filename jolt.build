@@ -85,12 +85,25 @@ task jolt.tests {
 
 # Runs the unit tests in the sandbox of a googletest.run job (CXX-007):
 # jolt build jolt.verify, or a subset with
-# jolt build jolt.verify:filter='DSL001*'. The report is
+# jolt build jolt.verify:filter='DSL001*', or of several with
+# jolt build "jolt.verify:filter='DSL001*:DSL004*'". The report is
 # .jolt/out/<config>/jolt.verify/report/jolt.tests.xml. The tests use the
 # host programs of rules/jolt.rules.
 task jolt.verify {
   param filter: string = "*"
   requires = [jolt.tests]
+  # The sources and crates of the protobuf and FlatBuffers runtimes, which
+  # the tests of their Go and Rust rules build with (PROTO-002, PROTO-003,
+  # FLATBUF-001): shell.nix sets these variables to paths in /nix/store,
+  # which host.git and host.rustc make readable.
+  env = [
+    "JOLT_TEST_GO_PROTOBUF",
+    "JOLT_TEST_GO_PROTOBUF_VERSION",
+    "JOLT_TEST_RUST_PROST",
+    "JOLT_TEST_GO_FLATBUFFERS",
+    "JOLT_TEST_GO_FLATBUFFERS_VERSION",
+    "JOLT_TEST_RUST_FLATBUFFERS",
+  ]
   use rule.googletest.run {
     use host.sh
     use host.nix-store
