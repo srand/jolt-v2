@@ -460,8 +460,11 @@ void Worker::onCommand(const pb::WorkerCommand& c) {
         auto assign = c.Assign;
         gopp::go([this, assign, key] {
             runAttempt(assign, key);
+            // A wake-up, before Done: once Done lets jobs_.Wait return, the
+            // worker may be gone, and this fiber mustn't touch it again.
+            // Without waiting, as every receiver checks what is left anyway.
+            jobDone_.trySend(true);
             jobs_.Done();
-            jobDone_.send(true);
         });
         return;
     }
