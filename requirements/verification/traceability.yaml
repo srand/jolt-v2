@@ -2718,3 +2718,28 @@ requirements:
         ref: tests/protobuf/primitives_test.cpp#PROTO003
       - kind: unit
         ref: tests/rust/primitives_test.cpp#PROTO003
+  - id: FLATBUF-001
+    implementation:
+      - src/builtin/flatbuffers.rules
+      - src/builtin/builtin.cpp
+      - src/flatbuffers/primitives.hpp
+      - src/flatbuffers/primitives.cpp
+      - src/protobuf/codegen.hpp
+      - src/protobuf/codegen.cpp
+      - src/cxx/primitives.cpp
+      - src/dsl/rules.cpp
+      - src/engine/execute.cpp
+      - shell.nix
+      - jolt.build
+      - rules/jolt.rules
+      - tests/flatbuffers/crate/Cargo.toml
+      - tests/flatbuffers/crate/Cargo.lock
+    evidence:
+      - kind: acceptance
+        ref: tests/acceptance/flatbuffers_test.cpp#FlatbuffersTest.FLATBUF001
+      - kind: acceptance
+        ref: tests/acceptance/flatbuffers_test.cpp#FlatbuffersGoTest.FLATBUF001
+      - kind: acceptance
+        ref: tests/acceptance/flatbuffers_test.cpp#FlatbuffersRustTest.FLATBUF001
+      - kind: unit
+        ref: tests/flatbuffers/primitives_test.cpp#FLATBUF001

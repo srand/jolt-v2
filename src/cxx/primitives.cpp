@@ -13,6 +13,7 @@
 #include "download/git.hpp"
 #include "meson/meson.hpp"
 #include "patch/patch.hpp"
+#include "flatbuffers/primitives.hpp"
 #include "protobuf/primitives.hpp"
 
 #include <algorithm>
@@ -373,7 +374,8 @@ std::variant<Command, std::string> link(const FieldValues& f, const Context& ctx
 
 bool IsPrimitive(const std::string& kind) {
     return kind == "cxx.compile" || kind == "cxx.scan" || kind == "cxx.archive" || kind == "cxx.link" || kind == "cmake" || kind == "http" || kind == "patch" || kind == "git" || golang::IsPrimitive(kind) || rust::IsPrimitive(kind) || cmake::native::IsPrimitive(kind) ||
-           meson::IsPrimitive(kind) || googletest::IsPrimitive(kind) || oci::IsPrimitive(kind) || protobuf::IsPrimitive(kind);
+           meson::IsPrimitive(kind) || googletest::IsPrimitive(kind) || oci::IsPrimitive(kind) || protobuf::IsPrimitive(kind) ||
+           flatbuffers::IsPrimitive(kind);
 }
 
 bool RunsNoCommand(const std::string& kind) {
@@ -398,6 +400,7 @@ const std::vector<FieldDecl>& Fields(const std::string& kind) {
     if (googletest::IsPrimitive(kind)) return googletest::Fields(kind);        // CXX-007, CXX-008
     if (oci::IsPrimitive(kind)) return oci::Fields(kind);                // DOCKER-002, DOCKER-003
     if (protobuf::IsPrimitive(kind)) return protobuf::Fields();          // PROTO-001, PROTO-002
+    if (flatbuffers::IsPrimitive(kind)) return flatbuffers::Fields();    // FLATBUF-001
     if (kind == "cxx.compile" || kind == "cxx.scan") return compileFields;  // CXX-006: the settings of its compile
     if (kind == "cxx.archive") return archiveFields;
     if (kind == "cxx.link") return linkFields;
@@ -435,6 +438,7 @@ std::variant<Command, std::string> Translate(const std::string& kind, const Fiel
     if (googletest::IsPrimitive(kind)) return googletest::Translate(kind, fields, ctx);        // CXX-007, CXX-008
     if (oci::IsPrimitive(kind)) return oci::Translate(kind, fields, ctx);                // DOCKER-002, DOCKER-003
     if (protobuf::IsPrimitive(kind)) return protobuf::Translate(fields, ctx);            // PROTO-001, PROTO-002
+    if (flatbuffers::IsPrimitive(kind)) return flatbuffers::Translate(fields, ctx);      // FLATBUF-001
     if (kind == "http") {
         // Executes no command: Jolt sends the request (DOWNLOAD-001).
         auto j = download::Check(fields, ctx.task_name);

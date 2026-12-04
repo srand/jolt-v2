@@ -87,13 +87,17 @@ rule.git (DOWNLOAD-002), rustc (with the standard libraries of the gnu and
 musl targets), cargo and a glibc gcc as `x86_64-unknown-linux-gnu-gcc` for
 the tests of the Rust rules (RUST-001), and protoc (the builtin host
 program of rule.protobuf.cxx, which `rules/jolt.rules` uses too),
-grpc_cpp_plugin, protoc-gen-go, protoc-gen-go-grpc, protoc-gen-prost and
-protoc-gen-tonic, which are glibc programs from the binary cache; for the
+grpc_cpp_plugin, protoc-gen-go, protoc-gen-go-grpc, protoc-gen-prost,
+protoc-gen-tonic and flatc (the builtin host program of the FlatBuffers
+rules), which are glibc programs from the binary cache; for the
 tests of the protobuf rules (PROTO-001, PROTO-002, PROTO-003) also static
 musl protobuf and gRPC, on `PKG_CONFIG_PATH`, the Go protobuf runtime's
 source (`JOLT_TEST_GO_PROTOBUF`) and the crates of the Rust protobuf runtime
 prost that `tests/protobuf/prost/Cargo.lock` locks
-(`JOLT_TEST_RUST_PROST`); the
+(`JOLT_TEST_RUST_PROST`); for the tests of the FlatBuffers rules
+(FLATBUF-001) the FlatBuffers headers (a pkg-config module `flatbuffers`),
+the Go runtime's source (`JOLT_TEST_GO_FLATBUFFERS`) and the crates that
+`tests/flatbuffers/crate/Cargo.lock` locks (`JOLT_TEST_RUST_FLATBUFFERS`); the
 legacy build stays the reference for the gates. `jolt.workspace` names
 `shell.nix` (`nix { shell = "shell.nix" }`, DIST-005), so the new Jolt dumps
 that shell itself (`nix-shell --pure`, kept in the local cache under the
@@ -141,7 +145,8 @@ and git and git-lfs, which the tests of rule.git check out and serve
 repositories with, and rustc, cargo and x86_64-unknown-linux-gnu-gcc, which
 the tests of the Rust rules build with, and protoc, grpc_cpp_plugin,
 protoc-gen-go, protoc-gen-go-grpc, protoc-gen-prost and protoc-gen-tonic,
-which the tests of the protobuf rules generate code with. Anything else a test runs is the test
+which the tests of the protobuf rules generate code with, and flatc, which
+the tests of the FlatBuffers rules generate code with. Anything else a test runs is the test
 program itself (`tests/sandbox/helper.hpp`), so tests use C++ (and go++)
 rather than external tools.
 

@@ -8,6 +8,7 @@
 #include "golang/primitives.hpp"
 #include "rust/crates.hpp"
 #include "rust/primitives.hpp"
+#include "flatbuffers/primitives.hpp"
 #include "protobuf/primitives.hpp"
 #include "ident/go.hpp"
 #include "ident/rust.hpp"
@@ -3521,8 +3522,8 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         os::MkdirAll(parentPath(p), 0777);
         // protoc writes into a directory that exists: rule.protobuf.rust's
         // rust/, where its plugins write a file per protobuf package
-        // (PROTO-003).
-        if (o.ends_with("/") && protobuf::IsPrimitive(job.kind)) os::MkdirAll(p, 0777);
+        // (PROTO-003); and flatc too, into cpp/ and rust/ (FLATBUF-001).
+        if (o.ends_with("/") && (protobuf::IsPrimitive(job.kind) || flatbuffers::IsPrimitive(job.kind))) os::MkdirAll(p, 0777);
     }
     // The directory of the recipe that defines its task (CXX-001); the build
     // directory for the jobs of rule.cmake's native mode (CMAKE-002).
@@ -3692,6 +3693,8 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         }
         // protoc's messages name the .proto files by their workspace paths (PROTO-001).
         if (protobuf::IsPrimitive(job.kind)) res.error = std::format("{}: {}", who, protobuf::Failure(job.fields, r.exit_code, r.output));
+        // flatc's messages name the schemas by their workspace paths (FLATBUF-001).
+        if (flatbuffers::IsPrimitive(job.kind)) res.error = std::format("{}: {}", who, flatbuffers::Failure(job.fields, r.exit_code, r.output, root));
         if (cxx::googletest::IsPrimitive(job.kind)) {
             std::optional<std::string> written;
             if (!job.outputs.empty() && isRegular(slash(slash(stage, "out"), job.outputs.front()))) written = readWhole(slash(slash(stage, "out"), job.outputs.front()));

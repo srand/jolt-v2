@@ -13,6 +13,7 @@
 #include "download/git.hpp"
 #include "dsl/format.hpp"
 #include "patch/patch.hpp"
+#include "flatbuffers/primitives.hpp"
 #include "protobuf/primitives.hpp"
 #include "dsl/lexer.hpp"
 #include "dsl/python.hpp"
@@ -2611,6 +2612,9 @@ private:
         }
         if (protobuf::IsPrimitive(kind)) {  // PROTO-001, PROTO-002
             if (auto e = protobuf::Check(fields, t_.name, fileDir(t_.file), paramOf)) failAt(e->field, e->message);
+        }
+        if (flatbuffers::IsPrimitive(kind)) {  // FLATBUF-001
+            if (auto e = flatbuffers::Check(fields, t_.name, fileDir(t_.file), paramOf)) failAt(e->field, e->message);
         }
 
         cxx::Context ctx;

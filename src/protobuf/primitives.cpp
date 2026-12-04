@@ -1,126 +1,58 @@
 #include "protobuf/primitives.hpp"
 
-#include <gopp/path/filepath.hpp>
+#include "protobuf/codegen.hpp"
 
 #include <format>
-#include <set>
 
 namespace jolt::protobuf {
 
-namespace filepath = gopp::filepath;
 using cxx::Command;
 using cxx::Context;
 using cxx::FieldDecl;
 using cxx::FieldValues;
-using dsl::Segment;
 using dsl::Value;
 using dsl::ValueType;
 
 namespace {
 
-FieldDecl field(std::string name, ValueType type, bool required = false, std::vector<std::string> allowed = {}) {
-    FieldDecl d;
-    d.name = std::move(name);
-    d.type = std::move(type);
-    d.required = required;
-    d.allowed = std::move(allowed);
-    return d;
-}
+using codegen::DirText;
+using codegen::Field;
+
+const Value* get(const FieldValues& f, const std::string& name) { return codegen::Get(f, name); }
+std::vector<Value> getList(const FieldValues& f, const std::string& name) { return codegen::GetList(f, name); }
+bool getBool(const FieldValues& f, const std::string& name) { return codegen::GetBool(f, name); }
+Value text(std::string s) { return codegen::Text(std::move(s)); }
+Value withPath(std::string prefix, const Value& p) { return codegen::WithPath(std::move(prefix), p); }
+Value withProgram(std::string prefix, const Value& program) { return codegen::WithProgram(std::move(prefix), program); }
+Value withOut(std::string prefix, const std::string& dir) { return codegen::WithOut(std::move(prefix), dir); }
 
 const std::vector<FieldDecl> fields = [] {
     auto str = ValueType::Of(ValueType::Kind::string);
     auto paths = ValueType::ListOf(ValueType::Of(ValueType::Kind::path));
     return std::vector<FieldDecl>{
-        field("language", str, true, {"cpp", "go", "rust"}),
-        field("protos", paths, true),
-        field("import_paths", paths),
-        field("dep_protos", paths),
-        field("grpc", ValueType::Of(ValueType::Kind::boolean)),
-        field("protoc", str, true),
-        field("plugin", str),
-        field("grpc_plugin", str),
-        field("package", ValueType::Of(ValueType::Kind::path)),
+        Field("language", str, true, {"cpp", "go", "rust"}),
+        Field("protos", paths, true),
+        Field("import_paths", paths),
+        Field("dep_protos", paths),
+        Field("grpc", ValueType::Of(ValueType::Kind::boolean)),
+        Field("protoc", str, true),
+        Field("plugin", str),
+        Field("grpc_plugin", str),
+        Field("package", ValueType::Of(ValueType::Kind::path)),
     };
 }();
-
-const Value* get(const FieldValues& f, const std::string& name) {
-    auto it = f.find(name);
-    return it == f.end() ? nullptr : &it->second;
-}
-std::vector<Value> getList(const FieldValues& f, const std::string& name) {
-    const Value* v = get(f, name);
-    return v ? v->items : std::vector<Value>{};
-}
-bool getBool(const FieldValues& f, const std::string& name) {
-    const Value* v = get(f, name);
-    return v && v->b;
-}
-
-Value text(std::string s) { return Value::String(std::move(s)); }
-// prefix followed by a path, as -I<dir>.
-Value withPath(std::string prefix, const Value& p) {
-    Value v = Value::String(std::move(prefix));
-    v.segments.push_back(Segment{Segment::Kind::path, p.text, p.producer});
-    return v;
-}
-// prefix followed by a program's placeholder, as --plugin=protoc-gen-go=${...}.
-Value withProgram(std::string prefix, const Value& program) {
-    Value v = Value::String(std::move(prefix));
-    for (const auto& s : program.segments) v.segments.push_back(s);
-    return v;
-}
-Value withOut(std::string prefix, const std::string& dir) {
-    Value v = Value::String(std::move(prefix));
-    v.segments.push_back(Segment{Segment::Kind::placeholder, "out"});
-    if (!dir.empty()) v.segments.push_back(Segment{Segment::Kind::text, "/" + dir});
-    return v;
-}
-
-// A path without its trailing "/": a directory output names its directory.
-std::string dirText(const Value& p) {
-    std::string t = p.text == "." ? std::string() : p.text;
-    while (t.ends_with("/")) t.pop_back();
-    return t;
-}
 
 std::string stem(const std::string& virt) { return virt.ends_with(".proto") ? virt.substr(0, virt.size() - 6) : virt; }
 
 // The import paths a job runs protoc with: its own, else the directories
 // of its protos, each once.
-std::vector<Value> importPaths(const FieldValues& f) {
-    std::vector<Value> out;
-    std::set<std::pair<std::string, std::string>> seen;
-    auto add = [&](Value p) {
-        p.text = dirText(p);
-        if (seen.insert({p.producer, p.text}).second) out.push_back(std::move(p));
-    };
-    for (const auto& p : getList(f, "import_paths")) add(p);
-    if (out.empty()) {
-        for (const auto& p : getList(f, "protos")) {
-            Value d = p;
-            d.text = p.text.find('/') == std::string::npos ? std::string() : filepath::Dir(p.text).str();
-            add(std::move(d));
-        }
-    }
-    return out;
-}
+std::vector<Value> importPaths(const FieldValues& f) { return codegen::IncludeDirs(f, "import_paths", "protos"); }
 
 // The Go package's directory below the module: package relative to the
 // task's recipe directory, which holds go.mod by default (GO-001), or an
 // error.
 std::variant<std::string, std::string> goPackage(const FieldValues& f, const std::string& task_dir) {
-    using R = std::variant<std::string, std::string>;
-    const Value* p = get(f, "package");
-    if (!p) return R(std::in_place_index<1>, std::string("a protobuf.generate job for Go needs the field \"package\""));
-    if (!p->producer.empty()) return R(std::in_place_index<1>, std::string("the package is a directory of the workspace, not a generated one"));
-    std::string pkg = dirText(*p);
-    std::string base = task_dir == "." ? std::string() : task_dir;
-    if (base.empty()) return R(std::in_place_index<0>, pkg);
-    if (pkg == base) return R(std::in_place_index<0>, std::string());
-    if (!pkg.starts_with(base + "/")) {
-        return R(std::in_place_index<1>, std::format("the package \"{}\" isn't a directory below the task's directory \"{}\"", pkg, base));
-    }
-    return R(std::in_place_index<0>, pkg.substr(base.size() + 1));
+    return codegen::GoPackage(f, task_dir, "protobuf.generate");
 }
 
 }  // namespace
@@ -132,7 +64,7 @@ const std::vector<FieldDecl>& Fields() { return fields; }
 std::optional<std::string> VirtualPath(const Value& proto, const std::vector<Value>& import_paths) {
     for (const auto& ip : import_paths) {
         if (ip.producer != proto.producer) continue;
-        std::string dir = dirText(ip);
+        std::string dir = DirText(ip);
         if (dir.empty()) return proto.text;
         if (proto.text.size() > dir.size() + 1 && proto.text.starts_with(dir + "/")) return proto.text.substr(dir.size() + 1);
     }
@@ -202,24 +134,7 @@ std::variant<Command, std::string> Translate(const FieldValues& f, const Context
     // Its inputs: its .proto files, those of its dependencies' proto
     // artifacts, and those below its import paths, which it may import
     // (PROTO-001 rule 3); each once.
-    std::set<std::pair<std::string, std::string>> seen;
-    auto input = [&](const Value& p) {
-        if (seen.insert({p.producer, p.text}).second) c.inputs.push_back(p);
-    };
-    for (const auto& p : protos) input(p);
-    for (const auto& p : getList(f, "dep_protos")) input(p);
-    for (const auto& ip : ips) {
-        if (!ip.producer.empty()) {
-            Value d = ip;
-            d.text += "/";
-            input(d);
-            continue;
-        }
-        if (!ctx.files_below) continue;
-        for (const auto& file : ctx.files_below(ip.text.empty() ? std::string(".") : ip.text)) {
-            if (file.ends_with(".proto")) input(Value::Path(file));
-        }
-    }
+    codegen::AddInputs(c.inputs, protos, getList(f, "dep_protos"), ips, ".proto", ctx);
 
     // Where protoc writes: cpp/ for C++, rust/ for Rust, its package below
     // the module for Go.

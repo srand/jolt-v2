@@ -12,7 +12,9 @@
 # which the tests of rule.git run (DOWNLOAD-002), and the builtin protoc,
 # grpc_cpp_plugin, protoc-gen-go, protoc-gen-go-grpc, protoc-gen-prost and
 # protoc-gen-tonic, which the tests of rule.protobuf.cxx, rule.protobuf.go
-# and rule.protobuf.rust run (PROTO-001, PROTO-002, PROTO-003).
+# and rule.protobuf.rust run (PROTO-001, PROTO-002, PROTO-003), and the
+# builtin flatc, which the tests of rule.flatbuffers.cxx, rule.flatbuffers.go
+# and rule.flatbuffers.rust run (FLATBUF-001).
 host sh
 
 host nix-store {

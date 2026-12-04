@@ -1,0 +1,113 @@
+# The builtin FlatBuffers rules (FLATBUF-001), over the primitive
+# flatbuffers.generate: one job that runs flatc for all of a task's .fbs
+# schemas. Their params have short names in the family flatbuffers, so tasks
+# set them as flatbuffers.<name> (DSL-008). They only generate code: a task
+# assigns the use to a result and passes what it generates to a rule of the
+# language, as fb = use rule.flatbuffers.cxx { schemas = ["monster.fbs"] }
+# and use rule.cxx.library { use fb }. flatc is a tool param (DSL-008), the
+# host program by default, which a task may set to the program of a task, as
+# flatbuffers.flatc = task flatc@exec. flatc runs without --gen-object-api
+# and the other options of its own unless the param flags names them.
+#
+# Each publishes the artifact flatbuffers, with the .fbs files of schemas
+# and their include paths, so that a task requiring it can include them:
+# the incpaths of the flatbuffers artifacts of a task's dependencies are
+# added to its include paths, and their .fbs files are readable by its job,
+# which generates code only for its own schemas.
+
+host flatc
+
+# C++: <name>_generated.h for each of schemas, and with grpc = true
+# <name>.grpc.fb.cc and <name>.grpc.fb.h for each that declares an
+# rpc_service, in the directory cpp/ of its job's output. The FlatBuffers
+# headers (and gRPC's) are a dependency the task declares itself, as
+# syslib.flatbuffers (DSL-018).
+rule flatbuffers.cxx {
+  param schemas: list<path>
+  param include_paths: list<path> = unique([for s in schemas: s.dir])
+  param grpc: bool = false
+  param flags: list<string> = []
+  param flatc: tool = host.flatc
+
+  job flatbuffers.generate {
+    language      = "cpp"
+    schemas       = schemas
+    include_paths = include_paths + deps.flatbuffers.incpaths
+    dep_schemas   = deps.flatbuffers.files
+    grpc          = grpc
+    flags         = flags
+    flatc         = "${flatc}"
+  }
+
+  export flatbuffers {
+    files: list<path>    = schemas
+    incpaths: list<path> = include_paths
+  }
+  provides sources += outputs(".cc")
+  provides headers += outputs(".h")
+  provides incpaths += outputs("cpp/")
+}
+
+# Go: <name>_generated.go for each of schemas, one file per schema in the Go
+# package named after the last element of package, and with grpc = true
+# <service>_grpc.go for each rpc_service, below package, the directory of
+# the Go module the generated files belong to, written relative to the
+# recipe's directory (which holds go.mod by default, GO-001). Its result's
+# sources go to rule.go.executable or rule.go.test as their sources, which
+# go reads through -overlay as files of that directory. The FlatBuffers
+# runtime github.com/google/flatbuffers comes from go.mod (GO-003).
+rule flatbuffers.go {
+  param schemas: list<path>
+  param include_paths: list<path> = unique([for s in schemas: s.dir])
+  param grpc: bool = false
+  param package: path
+  param flags: list<string> = []
+  param flatc: tool = host.flatc
+
+  job flatbuffers.generate {
+    language      = "go"
+    schemas       = schemas
+    include_paths = include_paths + deps.flatbuffers.incpaths
+    dep_schemas   = deps.flatbuffers.files
+    grpc          = grpc
+    package       = package
+    flags         = flags
+    flatc         = "${flatc}"
+  }
+
+  export flatbuffers {
+    files: list<path>    = schemas
+    incpaths: list<path> = include_paths
+  }
+  provides sources += outputs(".go")
+}
+
+# Rust: <name>_generated.rs for each of schemas, in the directory rust/ of
+# its job's output. Its result's dir goes to rule.rust.executable or
+# rule.rust.test as their generated, whose crate includes a file with
+# include!(concat!(env!("JOLT_GENERATED_DIR"), "/monster_generated.rs")).
+# The FlatBuffers runtime, the crate flatbuffers, comes from the crate's
+# Cargo.lock (RUST-003).
+rule flatbuffers.rust {
+  param schemas: list<path>
+  param include_paths: list<path> = unique([for s in schemas: s.dir])
+  param grpc: bool = false
+  param flags: list<string> = []
+  param flatc: tool = host.flatc
+
+  job flatbuffers.generate {
+    language      = "rust"
+    schemas       = schemas
+    include_paths = include_paths + deps.flatbuffers.incpaths
+    dep_schemas   = deps.flatbuffers.files
+    grpc          = grpc
+    flags         = flags
+    flatc         = "${flatc}"
+  }
+
+  export flatbuffers {
+    files: list<path>    = schemas
+    incpaths: list<path> = include_paths
+  }
+  provides dir = outputs("rust/")[0]
+}

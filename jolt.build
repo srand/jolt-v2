@@ -110,6 +110,7 @@ task jolt.verify {
     use host.protoc-gen-go-grpc
     use host.protoc-gen-prost
     use host.protoc-gen-tonic
+    use host.flatc
     filter = filter
     brief  = true
   }

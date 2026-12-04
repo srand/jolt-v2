@@ -48,6 +48,10 @@ constexpr char protobufRules[] = {
 #embed "protobuf.rules"
     , '\0'};
 
+constexpr char flatbuffersRules[] = {
+#embed "flatbuffers.rules"
+    , '\0'};
+
 }  // namespace
 
 const std::vector<std::pair<std::string, std::string>>& RuleFiles() {
@@ -63,6 +67,7 @@ const std::vector<std::pair<std::string, std::string>>& RuleFiles() {
         {"<builtin>/go.rules", std::string(goRules)},
         {"<builtin>/rust.rules", std::string(rustRules)},
         {"<builtin>/protobuf.rules", std::string(protobufRules)},
+        {"<builtin>/flatbuffers.rules", std::string(flatbuffersRules)},
     };
     return files;
 }

@@ -1,0 +1,13 @@
+# The crate of the tests of rule.flatbuffers.rust (FLATBUF-001), whose
+# Cargo.lock locks the FlatBuffers runtime, the crate flatbuffers, at the
+# version of shell.nix's flatc. shell.nix fetches the crates that Cargo.lock
+# locks and gives them to the tests with these two files
+# (JOLT_TEST_RUST_FLATBUFFERS); the tests serve them from their registry.
+# After a change here: cargo generate-lockfile.
+[package]
+name = "tool"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+flatbuffers = "=25.12.19"

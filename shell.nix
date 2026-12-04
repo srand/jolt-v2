@@ -8,7 +8,10 @@
 # (RUST-001), protoc, which generates C++ from the contracts' .proto files
 # (rules/jolt.rules, ADR-0010), and protoc's plugins and static protobuf and
 # gRPC libraries, for the tests of rule.protobuf.cxx, rule.protobuf.go and
-# rule.protobuf.rust (PROTO-001, PROTO-002, PROTO-003).
+# rule.protobuf.rust (PROTO-001, PROTO-002, PROTO-003), and flatc with the
+# FlatBuffers runtimes for C++, Go and Rust, for the tests of
+# rule.flatbuffers.cxx, rule.flatbuffers.go and rule.flatbuffers.rust
+# (FLATBUF-001).
 #
 #   nix-shell
 #   artifacts/jolt/bin/jolt build
@@ -170,22 +173,38 @@ let
   # .crate files that tests/protobuf/prost/Cargo.lock locks, fetched from
   # crates.io by their checksums, with that Cargo.lock and its Cargo.toml.
   # The tests serve the crates from their registry.
-  prostLock = ./tests/protobuf/prost/Cargo.lock;
-  prostCrates = pkgs.runCommand "jolt-test-prost-crates" { } (''
+  testCrates = name: lock: toml: pkgs.runCommand name { } (''
     mkdir -p $out/crates
-    cp ${prostLock} $out/Cargo.lock
-    cp ${./tests/protobuf/prost/Cargo.toml} $out/Cargo.toml
+    cp ${lock} $out/Cargo.lock
+    cp ${toml} $out/Cargo.toml
   '' + builtins.concatStringsSep "" (map (p: ''
     cp ${pkgs.fetchurl {
       name = "${p.name}-${p.version}.crate";
       url = "https://static.crates.io/crates/${p.name}/${p.name}-${p.version}.crate";
       sha256 = p.checksum;
     }} $out/crates/${p.name}-${p.version}.crate
-  '') (builtins.filter (p: p ? checksum) (builtins.fromTOML (builtins.readFile prostLock)).package)));
+  '') (builtins.filter (p: p ? checksum) (builtins.fromTOML (builtins.readFile lock)).package)));
+  prostCrates = testCrates "jolt-test-prost-crates" ./tests/protobuf/prost/Cargo.lock ./tests/protobuf/prost/Cargo.toml;
+
+  # FlatBuffers (FLATBUF-001): the binary cache's flatc (in tools below),
+  # and its runtimes at its version. For C++ the headers only, which the
+  # generated code needs, through a pkg-config module flatbuffers that names
+  # no library (PKGCONFIG-002); for Go the source of
+  # github.com/google/flatbuffers, which the tests of rule.flatbuffers.go
+  # serve from their module proxy; for Rust the crate flatbuffers with what
+  # tests/flatbuffers/crate/Cargo.lock locks, which the tests of
+  # rule.flatbuffers.rust serve from their registry.
+  flatbuffersPkgConfig = pkgs.writeTextDir "flatbuffers.pc" ''
+    Name: flatbuffers
+    Description: FlatBuffers headers
+    Version: ${pkgs.flatbuffers.version}
+    Cflags: -I${pkgs.flatbuffers}/include
+  '';
+  flatbuffersCrates = testCrates "jolt-test-flatbuffers-crates" ./tests/flatbuffers/crate/Cargo.lock ./tests/flatbuffers/crate/Cargo.toml;
 
   tools = pkgs.runCommand "jolt-host-tools" { } ''
     mkdir -p $out/bin
-    for p in ${pkgs.cmake} ${pkgs.ninja} ${meson} ${pkgs.protobuf} ${pkgs.git} ${pkgs.git-lfs} ${pkgs.protoc-gen-go} ${pkgs.protoc-gen-go-grpc} ${pkgs.protoc-gen-prost} ${pkgs.protoc-gen-tonic}; do
+    for p in ${pkgs.cmake} ${pkgs.ninja} ${meson} ${pkgs.protobuf} ${pkgs.git} ${pkgs.git-lfs} ${pkgs.protoc-gen-go} ${pkgs.protoc-gen-go-grpc} ${pkgs.protoc-gen-prost} ${pkgs.protoc-gen-tonic} ${pkgs.flatbuffers}; do
       ln -s $p/bin/* $out/bin/
     done
     ln -s ${pkgs.grpc}/bin/grpc_cpp_plugin $out/bin/
@@ -225,7 +244,7 @@ in
     export CCACHE_BASEDIR="''${CCACHE_BASEDIR:-$PWD}"
     export CCACHE_NOHASHDIR=1 CCACHE_COMPILERCHECK=content
     export CCACHE_MAXSIZE="''${CCACHE_MAXSIZE:-20G}"
-    export PKG_CONFIG_PATH="${protoPkgConfig}''${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
+    export PKG_CONFIG_PATH="${protoPkgConfig}:${flatbuffersPkgConfig}''${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
     # The source of the Go protobuf runtime, the module
     # google.golang.org/protobuf that protoc-gen-go's code imports, which the
     # tests of rule.protobuf.go serve from their module proxy (PROTO-002).
@@ -235,5 +254,12 @@ in
     # which the tests of rule.protobuf.rust serve from their registry
     # (PROTO-003).
     export JOLT_TEST_RUST_PROST=${prostCrates}
+    # The FlatBuffers runtimes of flatc's version, for the tests of
+    # rule.flatbuffers.go and rule.flatbuffers.rust (FLATBUF-001): the source
+    # of github.com/google/flatbuffers, a module without go.mod (hence
+    # +incompatible), and the crate flatbuffers with its Cargo.lock.
+    export JOLT_TEST_GO_FLATBUFFERS=${pkgs.flatbuffers.src}
+    export JOLT_TEST_GO_FLATBUFFERS_VERSION=v${pkgs.flatbuffers.version}+incompatible
+    export JOLT_TEST_RUST_FLATBUFFERS=${flatbuffersCrates}
   '';
 }
