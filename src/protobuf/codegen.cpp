@@ -133,4 +133,46 @@ std::variant<std::string, std::string> GoPackage(const FieldValues& f, const std
     return R(std::in_place_index<0>, pkg.substr(base.size() + 1));
 }
 
+namespace {
+
+bool identChar(char c) { return IdentStart(c) || (c >= '0' && c <= '9'); }
+
+}  // namespace
+
+bool IdentStart(char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_'; }
+
+std::vector<std::string> Words(const std::string& s) {
+    std::vector<std::string> out;
+    std::size_t k = 0;
+    while (k < s.size()) {
+        char c = s[k];
+        if (c == '/' && k + 1 < s.size() && s[k + 1] == '/') {
+            std::size_t nl = s.find('\n', k);
+            k = nl == std::string::npos ? s.size() : nl + 1;
+            continue;
+        }
+        if (c == '/' && k + 1 < s.size() && s[k + 1] == '*') {
+            std::size_t end = s.find("*/", k + 2);
+            k = end == std::string::npos ? s.size() : end + 2;
+            continue;
+        }
+        if (c == '"' || c == '\'') {
+            ++k;
+            while (k < s.size() && s[k] != c) k += s[k] == '\\' ? 2 : 1;
+            ++k;
+            out.emplace_back();
+            continue;
+        }
+        if (IdentStart(c)) {
+            std::size_t start = k;
+            while (k < s.size() && identChar(s[k])) ++k;
+            out.push_back(s.substr(start, k - start));
+            continue;
+        }
+        if (c != ' ' && c != '\t' && c != '\r' && c != '\n') out.emplace_back(1, c);
+        ++k;
+    }
+    return out;
+}
+
 }  // namespace jolt::codegen

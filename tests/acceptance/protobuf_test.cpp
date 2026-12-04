@@ -513,6 +513,89 @@ TEST_F(ProtobufTest, PROTO001_S06_TheGrpcPluginFromATaskSetInTaskScope) {
     EXPECT_TRUE(contains(compiled(r, "api@linux-amd64-gcc"), "cpp/api.grpc.pb.cc"));
 }
 
+// With grpc, only a .proto file that declares a service has gRPC files:
+// types.proto, which declares none, has none among the job's outputs or
+// pb.sources, and the library compiles the rest (PROTO-001 rule 4).
+TEST_F(ProtobufTest, PROTO001_S10_WithGrpcOnlyAProtoThatDeclaresAServiceHasGrpcFiles) {
+    if (!OnPath("grpc_cpp_plugin")) GTEST_SKIP() << "no grpc_cpp_plugin on PATH: gRPC services aren't tested (PROTO-001)";
+    if (!needModule("grpc++")) GTEST_SKIP() << "no pkg-config module grpc++ on PKG_CONFIG_PATH: the generated code isn't linked (PROTO-001)";
+    write("api/jolt.build", R"(task api {
+  pb = use rule.protobuf.cxx {
+    protos = ["types.proto", "api.proto"]
+    grpc   = true
+  }
+  use rule.cxx.library { use pb }
+  requires = [syslib.protobuf, syslib.grpc]
+  export headers { incpaths += pb.incpaths }
+}
+)");
+    write("api/types.proto", "syntax = \"proto3\";\npackage api;\n// A service in a comment isn't one: service Old { }\nmessage Person { string name = 1; }\n");
+    write("api/api.proto", "syntax = \"proto3\";\npackage api;\nimport \"types.proto\";\nmessage Hello { Person person = 1; }\n"
+                           "service Greeter { rpc Say(Hello) returns (Hello); }\n");
+    write("app/main.cpp", R"(#include "api.grpc.pb.h"
+#include <grpcpp/grpcpp.h>
+#include <cstdio>
+int main() {
+    api::Hello h;
+    h.mutable_person()->set_name("jolt");
+    auto channel = grpc::CreateChannel("localhost:1", grpc::InsecureChannelCredentials());
+    auto stub = api::Greeter::NewStub(channel);
+    std::printf("%s %s\n", h.person().name().c_str(), stub ? "stub" : "none");
+}
+)");
+    auto r = run({"app"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    auto gen = jobs(r, "api@linux-amd64-gcc", "protobuf.generate");
+    ASSERT_EQ(gen.size(), 1u);
+    EXPECT_EQ(gen[0]->outputs, (std::vector<std::string>{"cpp/", "cpp/types.pb.cc", "cpp/types.pb.h", "cpp/api.pb.cc", "cpp/api.pb.h", "cpp/api.grpc.pb.cc",
+                                                         "cpp/api.grpc.pb.h"}));
+    const auto sources = compiled(r, "api@linux-amd64-gcc");
+    for (const char* s : {"cpp/types.pb.cc", "cpp/api.pb.cc", "cpp/api.grpc.pb.cc"}) EXPECT_TRUE(contains(sources, s)) << s;
+    EXPECT_FALSE(contains(sources, "cpp/types.grpc.pb.cc"));
+    EXPECT_EQ(program("app", "app"), "jolt stub\n");
+}
+
+// With grpc, a .proto file that a job produces, a dependency's or the
+// task's own, is an evaluation error naming it and the param grpc: its
+// service declarations can't be read when the task is evaluated, which is
+// checked first (PROTO-001 rule 4).
+TEST_F(ProtobufTest, PROTO001_S11_GrpcWithAProtoADependencyGeneratesIsAnEvaluationError) {
+    write("build/rules/gen.rules", R"(rule gen.proto {
+  use host.jtcopy
+  job {
+    inputs  = ["api.proto.in"]
+    outputs = ["api.proto"]
+    run     = ["${host.jtcopy}", "__jolt-test", "copy", "api.proto.in", "${out}/api.proto"]
+  }
+  provides protos = outputs(".proto")
+}
+)");
+    write("protogen/api.proto.in", std::string(apiProto) + "service Greeter { rpc Say(Hello) returns (Hello); }\n");
+    write("protogen/jolt.build", "task protogen {\n  pg = use rule.gen.proto\n  export protos { files = pg.protos }\n}\n");
+    const std::string grpc = "  pb = use rule.protobuf.cxx {\n    protos = protogen.protos.files\n    grpc   = true\n  }\n";
+    write("api/jolt.build", "task api {\n  requires = [protogen]\n" + grpc + "}\n");
+    auto r = run({"api"});
+    EXPECT_NE(r.exit_code, 0);
+    std::string e = errors(r);
+    for (const char* s : {"api/jolt.build:", "the task \"api\"", "grpc (protobuf.grpc) = true", "the .proto file \"api.proto\"", "a file a job produces"}) {
+        EXPECT_NE(e.find(s), std::string::npos) << s << "\n" << e;
+    }
+    EXPECT_FALSE(ranJob(r, "protobuf.generate")) << printed;
+    EXPECT_FALSE(ranJob(r, "protogen@")) << printed;
+    // The task's own generated .proto file too.
+    write("api/api.proto.in", std::string(apiProto) + "service Greeter { rpc Say(Hello) returns (Hello); }\n");
+    write("api/jolt.build", "task api {\n  pg = use rule.gen.proto\n  pb = use rule.protobuf.cxx {\n    protos = pg.protos\n    grpc   = true\n  }\n}\n");
+    r = run({"api"});
+    EXPECT_NE(r.exit_code, 0);
+    e = errors(r);
+    for (const char* s : {"api/jolt.build:", "grpc (protobuf.grpc) = true", "the .proto file \"api.proto\""}) EXPECT_NE(e.find(s), std::string::npos) << s << "\n" << e;
+    EXPECT_FALSE(ranJob(r, "api@")) << printed;
+    // Without grpc, the param grpc isn't what fails it.
+    write("api/jolt.build", "task api {\n  requires = [protogen]\n  pb = use rule.protobuf.cxx { protos = protogen.protos.files }\n}\n");
+    r = run({"api"});
+    EXPECT_EQ(errors(r).find("grpc"), std::string::npos) << errors(r);
+}
+
 // ---- PROTO-002: Go
 
 namespace {
@@ -756,6 +839,30 @@ TEST_F(ProtobufGoTest, PROTO002_S02_GrpcServicesAreGeneratedWithGrpcTrue) {
     // generated code doesn't build, with go build's error (PROTO-002 rule 4).
     EXPECT_NE(r.exit_code, 0);
     EXPECT_NE((errors(r) + printed).find("google.golang.org/grpc"), std::string::npos) << errors(r) << printed;
+}
+
+// With grpc, <name>_grpc.pb.go only for a .proto file that declares a
+// service: protoc-gen-go-grpc writes none for types.proto, and the job,
+// which declares none for it, succeeds (PROTO-002 rule 2).
+TEST_F(ProtobufGoTest, PROTO002_S04_WithGrpcOnlyAProtoThatDeclaresAServiceHasAGrpcPbGo) {
+    if (!OnPath("protoc-gen-go-grpc")) GTEST_SKIP() << "no protoc-gen-go-grpc on PATH: gRPC services aren't tested (PROTO-002)";
+    write("svc/jolt.build", "task svc {\n  pb = use rule.protobuf.go {\n    protos  = [\"api/types.proto\", \"api/api.proto\"]\n    package = \"api\"\n"
+                            "    grpc    = true\n  }\n  use rule.go.executable { sources = pb.sources }\n}\n");
+    write("svc/api/types.proto", "syntax = \"proto3\";\npackage api;\noption go_package = \"example.com/svc/api\";\nmessage Person { string name = 1; }\n");
+    write("svc/api/api.proto", "syntax = \"proto3\";\npackage api;\noption go_package = \"example.com/svc/api\";\nimport \"types.proto\";\n"
+                               "message Hello { Person person = 1; }\nservice Greeter { rpc Say(Hello) returns (Hello); }\n");
+    auto r = run({"svc"});
+    const auto* g = job(r, "protobuf.generate");
+    ASSERT_TRUE(g) << errors(r);
+    EXPECT_EQ(g->outputs, (std::vector<std::string>{"api/types.pb.go", "api/api.pb.go", "api/api_grpc.pb.go"}));
+    const JobInfo* ran = ranJob(r, "protobuf.generate");
+    ASSERT_TRUE(ran) << printed;
+    EXPECT_EQ(ran->state, State::succeeded) << errors(r) << printed;
+    const std::string build = command(r, "go.build");
+    for (const char* s : {"--overlay=api/types.pb.go=", "--overlay=api/api.pb.go=", "--overlay=api/api_grpc.pb.go="}) {
+        EXPECT_NE(build.find(s), std::string::npos) << s << "\n" << build;
+    }
+    EXPECT_EQ(build.find("types_grpc.pb.go"), std::string::npos) << build;
 }
 
 // ---- PROTO-003: Rust

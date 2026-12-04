@@ -53,46 +53,6 @@ std::string stem(const Value& schema) {
 // its schemas, each once.
 std::vector<Value> includePaths(const FieldValues& f) { return codegen::IncludeDirs(f, "include_paths", "schemas"); }
 
-bool identStart(char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_'; }
-bool identChar(char c) { return identStart(c) || (c >= '0' && c <= '9'); }
-
-// The words of a schema's text, in order, without its comments and string
-// literals; a string literal is the empty word, and "." and ";" are words
-// of their own, so that a dotted name is its parts and dots.
-std::vector<std::string> words(const std::string& s) {
-    std::vector<std::string> out;
-    std::size_t k = 0;
-    while (k < s.size()) {
-        char c = s[k];
-        if (c == '/' && k + 1 < s.size() && s[k + 1] == '/') {
-            std::size_t nl = s.find('\n', k);
-            k = nl == std::string::npos ? s.size() : nl + 1;
-            continue;
-        }
-        if (c == '/' && k + 1 < s.size() && s[k + 1] == '*') {
-            std::size_t end = s.find("*/", k + 2);
-            k = end == std::string::npos ? s.size() : end + 2;
-            continue;
-        }
-        if (c == '"') {
-            ++k;
-            while (k < s.size() && s[k] != '"') k += s[k] == '\\' ? 2 : 1;
-            ++k;
-            out.emplace_back();
-            continue;
-        }
-        if (identStart(c)) {
-            std::size_t start = k;
-            while (k < s.size() && identChar(s[k])) ++k;
-            out.push_back(s.substr(start, k - start));
-            continue;
-        }
-        if (c != ' ' && c != '\t' && c != '\r' && c != '\n') out.emplace_back(1, c);
-        ++k;
-    }
-    return out;
-}
-
 // The name of the Go package the code is generated in: the last element of
 // package, or the value of --go-namespace in flags, which overrides it
 // (FLATBUF-001 rule 8).
@@ -122,16 +82,16 @@ const std::vector<FieldDecl>& Fields() { return fields; }
 
 std::vector<std::string> Services(const std::string& s) {
     std::vector<std::string> out;
-    const auto w = words(s);
+    const auto w = codegen::Words(s);
     for (std::size_t k = 0; k + 1 < w.size(); ++k) {
-        if (w[k] == "rpc_service" && !w[k + 1].empty() && identStart(w[k + 1][0])) out.push_back(w[k + 1]);
+        if (w[k] == "rpc_service" && !w[k + 1].empty() && codegen::IdentStart(w[k + 1][0])) out.push_back(w[k + 1]);
     }
     return out;
 }
 
 std::optional<std::string> Namespace(const std::string& s) {
     std::optional<std::string> ns;
-    const auto w = words(s);
+    const auto w = codegen::Words(s);
     for (std::size_t k = 0; k < w.size(); ++k) {
         // namespace a.b.c; at the top level, not a field named namespace
         // (namespace: int), whose next word is ":".

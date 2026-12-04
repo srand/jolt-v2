@@ -38,9 +38,12 @@ host protoc-gen-prost
 host protoc-gen-tonic
 
 # C++: <name>.pb.cc and <name>.pb.h for each of protos, and with
-# grpc = true <name>.grpc.pb.cc and <name>.grpc.pb.h, in the directory cpp/
-# of its job's output. The protobuf runtime (and gRPC's) is a dependency the
-# task declares itself, as syslib.protobuf (DSL-018).
+# grpc = true <name>.grpc.pb.cc and <name>.grpc.pb.h for each of them that
+# declares a service, in the directory cpp/ of its job's output. With grpc,
+# Jolt reads the service declarations of protos when the task is
+# evaluated, so they are files of the workspace, not ones a job produces.
+# The protobuf runtime (and gRPC's) is a dependency the task declares
+# itself, as syslib.protobuf (DSL-018).
 rule protobuf.cxx {
   param protos: list<path>
   param import_paths: list<path> = unique([for p in protos: p.dir])
@@ -68,7 +71,8 @@ rule protobuf.cxx {
 }
 
 # Go: <name>.pb.go for each of protos, and with grpc = true
-# <name>_grpc.pb.go, in package, the directory of the Go package the
+# <name>_grpc.pb.go for each of them that declares a service (files of the
+# workspace, as for C++), in package, the directory of the Go package the
 # generated files belong to: module, the directory that holds go.mod (the
 # task's recipe directory by default, GO-001), or a directory below it.
 # module is filled from go.module, as rule.go.executable's and

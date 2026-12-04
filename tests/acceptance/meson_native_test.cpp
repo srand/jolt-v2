@@ -12,6 +12,7 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cstdlib>
 #include <functional>
 #include <map>
@@ -211,6 +212,53 @@ TEST_F(MesonNativeTest, MESON002_S01_TheProjectBuildsAsConfigureImportOneJobPerE
     EXPECT_EQ(tree(out("pix/archive")).size(), 1u);
     EXPECT_TRUE(Exists(out("pix/archive/install/lib/libpix.a")));
     EXPECT_TRUE(IsDir(out("pix/meson/install")));
+}
+
+// Before the meson.import job has run, jolt inspect -v follows it with
+// "(created when <it> runs)" and shows no meson.edge job; once the build
+// has run it, with the meson.edge jobs it created, from its result in the
+// local cache, each marked as created by it. No job runs (ENGINE-009
+// rules 15, 16).
+TEST_F(MesonNativeTest, ENGINE009_S21_BeforeTheMesonImportJobHasRunInspectSaysWhenItsEdgeJobsAreCreated) {
+    SessionOptions o;
+    o.cwd = ws;
+    o.cache_dir = cache;
+    auto r = InspectTask(o, "pix", InspectLevel::jobs);
+    ASSERT_EQ(r.exit_code, 0) << (r.errors.empty() ? std::string() : r.errors.front());
+    bool import = false;
+    for (const auto& j : r.inspection->jobs) {
+        EXPECT_NE(j.kind, "meson.edge") << j.name;
+        EXPECT_FALSE(j.created_by) << j.name;
+        EXPECT_EQ(j.creates_when_run, j.kind == "meson.import") << j.name;
+        if (j.kind == "meson.import") {
+            import = true;
+            EXPECT_EQ(j.name, inst + " meson.import meson.edges");
+        }
+    }
+    EXPECT_TRUE(import);
+    // Nothing ran: no artifact.
+    for (const auto& rel : WalkTree(Join(cache, "artifacts"))) EXPECT_FALSE(IsRegular(Join(cache, "artifacts", rel))) << rel;
+
+    auto built = run({"pix"});
+    ASSERT_EQ(built.exit_code, 0) << errors(built) << printed;
+    r = InspectTask(o, "pix", InspectLevel::jobs);
+    ASSERT_EQ(r.exit_code, 0) << (r.errors.empty() ? std::string() : r.errors.front());
+    const auto& jobs = r.inspection->jobs;
+    std::size_t at = jobs.size();
+    for (std::size_t k = 0; k < jobs.size(); ++k) {
+        if (jobs[k].kind == "meson.import") at = k;
+    }
+    ASSERT_LT(at, jobs.size());
+    EXPECT_FALSE(jobs[at].creates_when_run);
+    std::vector<std::string> edges;
+    for (std::size_t k = at + 1; k < jobs.size() && jobs[k].kind == "meson.edge"; ++k) {
+        EXPECT_EQ(jobs[k].created_by, std::optional<std::string>(jobs[at].name)) << jobs[k].name;
+        edges.push_back(jobs[k].name);
+    }
+    EXPECT_EQ(edges.size(), 4u);
+    for (const char* label : {"libpix.a.p/a.c.o", "libpix.a.p/b.c.o", "libpix.a", "version.h"}) {
+        EXPECT_NE(std::find(edges.begin(), edges.end(), edge(label)), edges.end()) << label;
+    }
 }
 
 TEST_F(MesonNativeTest, MESON002_S02_ChangingOneSourceRebuildsOnlyWhatItAffects) {

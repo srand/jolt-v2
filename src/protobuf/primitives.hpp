@@ -36,7 +36,10 @@ struct FieldError {
 
 // A job's fields checked where the task sets them: protos isn't empty,
 // and each of them is below one of its import paths (PROTO-001); a Go
-// package is the module or a directory below it (PROTO-002).
+// package is the module or a directory below it (PROTO-002); and with
+// grpc for C++ or Go, no .proto file of protos is a file a job produces
+// (the task's or a dependency's), whose service declarations can't be read
+// when the task is evaluated (PROTO-001 rule 4, PROTO-002 rule 2).
 // names gives the name messages call a field by.
 std::optional<FieldError> Check(const cxx::FieldValues& fields, const std::string& task, const std::string& task_dir,
                                 const std::function<std::string(const std::string&)>& names = {});
@@ -45,10 +48,17 @@ std::optional<FieldError> Check(const cxx::FieldValues& fields, const std::strin
 // path, the language's output options and the plugins it runs, for each of
 // protos. Its inputs are protos, dep_protos and the .proto files below the
 // import paths that are workspace directories, which it may import; its
-// outputs are the files protoc writes for protos (PROTO-001, PROTO-002), or
-// for Rust the directory rust/, where prost writes a file per protobuf
-// package (PROTO-003).
+// outputs are the files protoc writes for protos (PROTO-001, PROTO-002):
+// with grpc, the gRPC files only of the .proto files that declare a
+// service, as their text (ctx.read_file) gives them; or for Rust the
+// directory rust/, where prost writes a file per protobuf package
+// (PROTO-003).
 std::variant<cxx::Command, std::string> Translate(const cxx::FieldValues& fields, const cxx::Context& ctx);
+
+// The names of the service declarations of a .proto file's text, in order:
+// its top-level service <name> { declarations, without its comments and
+// string literals.
+std::vector<std::string> Services(const std::string& proto);
 
 // Why a protobuf.generate job whose protoc exited with exit_code failed:
 // protoc's messages, in which a .proto file it names by its path below an

@@ -1346,6 +1346,23 @@ requirements:
         ref: tests/acceptance/googletest_test.cpp#GoogletestTest.ENGINE009_S18_TheJobsAListJobCreatedAreShownFromItsCachedResult
       - kind: acceptance
         ref: tests/acceptance/googletest_test.cpp#GoogletestTest.ENGINE009_S19_BeforeAListJobHasRunInspectSaysWhenItsJobsAreCreated
+      # Rule 16 (S20 to S23) for every job kind that creates jobs: the
+      # edges of cmake.import and meson.import (createJobs), and the
+      # compiles of cxx.scan, created with the others of the task instance
+      # once its scans' and its module providers' results are in the local
+      # cache (inspectModuleCompiles, readOutput read in place); each created
+      # job names its creating job (Declared::created_by).
+      - kind: acceptance
+        ref: tests/acceptance/cmake_native_test.cpp#CMakeNativeTest.ENGINE009_S20_TheEdgeJobsOfRuleCmakesNativeModeAreShownFromTheCachedImportJob
+      - kind: acceptance
+        ref: tests/acceptance/meson_native_test.cpp#MesonNativeTest.ENGINE009_S21_BeforeTheMesonImportJobHasRunInspectSaysWhenItsEdgeJobsAreCreated
+      - kind: acceptance
+        ref: tests/acceptance/cxx_modules_test.cpp#CxxModulesTest.ENGINE009_S22_TheCompilesThatCxxScanJobsCreatedAreShownFromTheirCachedResults
+      - kind: acceptance
+        ref: tests/acceptance/cxx_modules_test.cpp#CxxModulesTest.ENGINE009_S23_BeforeTheCxxScanJobsHaveRunInspectSaysWhenTheirCompilesAreCreated
+      # Rule 2: documentation lines keep their indentation in the text.
+      - kind: acceptance
+        ref: tests/acceptance/inspect_test.cpp#InspectTest.ENGINE009_DocumentationLinesKeepTheirIndentation
   - id: CXX-005
     implementation:
       - src/ident/nix.hpp
@@ -3035,6 +3052,14 @@ requirements:
         ref: tests/acceptance/protobuf_test.cpp#ProtobufTest.PROTO001
       - kind: unit
         ref: tests/protobuf/primitives_test.cpp#PROTO001
+      # Rule 4 (S10, S11): with grpc, the gRPC outputs of the .proto files
+      # that declare a service, read when the task is evaluated
+      # (protobuf::Services, codegen::Words); a .proto file a job produces
+      # is then an evaluation error.
+      - kind: acceptance
+        ref: tests/acceptance/protobuf_test.cpp#ProtobufTest.PROTO001_S10_WithGrpcOnlyAProtoThatDeclaresAServiceHasGrpcFiles
+      - kind: acceptance
+        ref: tests/acceptance/protobuf_test.cpp#ProtobufTest.PROTO001_S11_GrpcWithAProtoADependencyGeneratesIsAnEvaluationError
   - id: PROTO-002
     implementation:
       - src/builtin/protobuf.rules
@@ -3051,6 +3076,10 @@ requirements:
         ref: tests/acceptance/protobuf_test.cpp#ProtobufGoTest.PROTO002
       - kind: unit
         ref: tests/protobuf/primitives_test.cpp#PROTO002
+      # Rule 2 (S04): _grpc.pb.go only for a .proto file that declares a
+      # service.
+      - kind: acceptance
+        ref: tests/acceptance/protobuf_test.cpp#ProtobufGoTest.PROTO002_S04_WithGrpcOnlyAProtoThatDeclaresAServiceHasAGrpcPbGo
   - id: PROTO-003
     implementation:
       - src/builtin/protobuf.rules

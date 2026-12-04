@@ -137,6 +137,37 @@ TEST_F(InspectTest, ENGINE009_S01_ParametersAllowedValuesAndDocumentation) {
     EXPECT_FALSE(backend->is_default);
 }
 
+// Documentation is the comment lines without the # and one space after it
+// (ENGINE-009 rule 2): a line indented further keeps the rest of its
+// indentation, below the first as on it, for a task, a param and a
+// definition; an empty line stays empty.
+TEST_F(InspectTest, ENGINE009_DocumentationLinesKeepTheirIndentation) {
+    write("doc/jolt.build", R"(# Options:
+#   fast   skips the checks
+#
+# The end.
+task doc {
+  # Which one:
+  #   a or b
+  param which: string = "a"
+}
+)");
+    write("rules/doc.rules", "# Copies:\n#   one file\nrule doc.copy {\n  # The file:\n  #   a path\n  param src: path\n}\n");
+    write("jolt.workspace", "workspace {\n  default_config = linux-amd64-gcc\n  rules          = \"rules\"\n}\n"
+                            "config linux-amd64-gcc {\n  os        = \"linux\"\n  arch      = \"amd64\"\n  toolchain = \"gcc\"\n}\n");
+    auto r = inspect("doc", InspectLevel::instance);
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    EXPECT_EQ(r.inspection->doc, "Options:\n  fast   skips the checks\n\nThe end.");
+    auto [code, text] = cli({"doc"});
+    ASSERT_EQ(code, 0) << text;
+    EXPECT_NE(text.find("doc  (doc/jolt.build line 5)\n  Options:\n    fast   skips the checks\n\n  The end.\n"), std::string::npos) << text;
+    EXPECT_NE(text.find("\n      Which one:\n        a or b\n"), std::string::npos) << text;
+    auto [dcode, dtext] = cli({"rule.doc.copy"});
+    ASSERT_EQ(dcode, 0) << dtext;
+    EXPECT_NE(dtext.find(")\n  Copies:\n    one file\n"), std::string::npos) << dtext;
+    EXPECT_NE(dtext.find("  doc.src: path\n      The file:\n        a path\n"), std::string::npos) << dtext;
+}
+
 TEST_F(InspectTest, ENGINE009_S02_AnUnboundParameterWithoutADefault) {
     auto r = inspect("lib", InspectLevel::instance);
     ASSERT_EQ(r.exit_code, 0) << errors(r);

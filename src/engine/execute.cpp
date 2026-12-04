@@ -593,7 +593,7 @@ std::variant<std::shared_ptr<const Executor::Root>, std::monostate, std::string>
     // A worker's archive is the artifact's .oci.tar file (DIST-001).
     std::string archive = image.archive.text;
     if (archive.empty()) {
-        auto a = cache_.Read(hex);
+        auto a = cache_.Read(hex, !req.inspect);
         if (auto* e = std::get_if<std::string>(&a)) return std::format("{}: the image of its root task: {}", req.name, *e);
         for (const auto& f : std::get<cache::Artifact>(a).files) {
             if (f.IsFile() && (f.path.ends_with(".oci.tar") || f.path.find(".oci.tar.") != std::string::npos)) archive = f.path;
@@ -2519,7 +2519,7 @@ std::variant<std::shared_ptr<const Executor::CandidateSet>, std::monostate, std:
     auto set = std::make_shared<CandidateSet>();
     auto fromArtifact = [&](const std::string& hex, const std::string& producer, const std::string& below) -> bool {
         if (!cache_.Contains(hex)) return false;
-        auto a = cache_.Read(hex);
+        auto a = cache_.Read(hex, !req.inspect);
         if (!std::holds_alternative<cache::Artifact>(a)) return false;
         for (const auto& f : std::get<cache::Artifact>(a).files) {
             if (f.path.starts_with(below)) set->files.emplace(producer + ":" + f.path, cache::ContentDigest(f));
@@ -2892,7 +2892,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     // count by their contents, so that configuring again doesn't change it.
     std::optional<std::map<std::string, cache::FileEntry>> configuredFiles;
     if (edge && configured) {
-        auto a = cache_.Read(ident::Hex(req.producers.at(configured->producer)));
+        auto a = cache_.Read(ident::Hex(req.producers.at(configured->producer)), !req.inspect);
         if (auto* art = std::get_if<cache::Artifact>(&a)) {
             configuredFiles.emplace();
             for (const auto& f : art->files) configuredFiles->emplace(f.path, f);
@@ -2922,7 +2922,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
             candidateFiles.push_back(slash(root, in.text));
         } else {
             c.key = in.producer + ":" + in.text;
-            auto a = cache_.Read(ident::Hex(req.producers.at(in.producer)));
+            auto a = cache_.Read(ident::Hex(req.producers.at(in.producer)), !req.inspect);
             bool found = false;
             if (auto* art = std::get_if<cache::Artifact>(&a)) {
                 for (const auto& f : art->files) {

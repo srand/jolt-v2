@@ -6,6 +6,8 @@
 #include <gtest/gtest.h>
 
 #include <format>
+#include <map>
+#include <optional>
 #include <string>
 #include <variant>
 #include <vector>
@@ -33,11 +35,20 @@ cxx::FieldValues cpp(std::vector<std::string> protos) {
             {"grpc_plugin", program("host.grpc_cpp_plugin")}};
 }
 
-cxx::Context context(std::vector<std::string> files = {}) {
+// A .proto file that declares a service, and one that declares none.
+const char* serviceProto = "syntax = \"proto3\";\npackage api;\nmessage Req {}\nservice Greeter {\n  rpc Hi(Req) returns (Req);\n}\n";
+const char* messageProto = "syntax = \"proto3\";\npackage api;\nmessage Person { string name = 1; }\n";
+
+cxx::Context context(std::vector<std::string> files = {}, std::map<std::string, std::string> texts = {}) {
     cxx::Context ctx;
     ctx.task_name = "api";
     ctx.task_dir = "api";
     ctx.files_below = [files](const std::string&) { return files; };
+    ctx.read_file = [texts](const std::string& p) -> std::optional<std::string> {
+        auto it = texts.find(p);
+        if (it == texts.end()) return std::nullopt;
+        return it->second;
+    };
     return ctx;
 }
 
@@ -73,9 +84,64 @@ TEST(PROTO001, S01_OneJobRunsProtocCppOutForAllProtos) {
 TEST(PROTO001, S02_GrpcRunsGrpcCppPluginWithGrpcOut) {
     auto f = cpp({"api/api.proto"});
     f["grpc"] = Value::Bool(true);
-    auto c = translate(f);
+    auto c = translate(f, context({}, {{"api/api.proto", serviceProto}}));
     EXPECT_EQ(command(c), "${host.protoc} -Iapi --cpp_out=${out}/cpp --plugin=protoc-gen-grpc=${host.grpc_cpp_plugin} --grpc_out=${out}/cpp api/api.proto");
     EXPECT_EQ(c.outputs, (std::vector<std::string>{"cpp/", "cpp/api.pb.cc", "cpp/api.pb.h", "cpp/api.grpc.pb.cc", "cpp/api.grpc.pb.h"}));
+}
+
+// With grpc, the gRPC files only of the .proto files that declare a
+// service, as their text gives them: grpc_cpp_plugin's files for one
+// without are empty, and aren't outputs (PROTO-001 rule 4).
+TEST(PROTO001, S10_WithGrpcOnlyAProtoThatDeclaresAServiceHasGrpcFiles) {
+    auto f = cpp({"api/types.proto", "api/api.proto"});
+    f["grpc"] = Value::Bool(true);
+    auto c = translate(f, context({}, {{"api/types.proto", messageProto}, {"api/api.proto", serviceProto}}));
+    EXPECT_EQ(command(c), "${host.protoc} -Iapi --cpp_out=${out}/cpp --plugin=protoc-gen-grpc=${host.grpc_cpp_plugin} --grpc_out=${out}/cpp "
+                          "api/types.proto api/api.proto");
+    EXPECT_EQ(c.outputs, (std::vector<std::string>{"cpp/", "cpp/types.pb.cc", "cpp/types.pb.h", "cpp/api.pb.cc", "cpp/api.pb.h", "cpp/api.grpc.pb.cc",
+                                                   "cpp/api.grpc.pb.h"}));
+}
+
+// With grpc, a .proto file a job produces, the task's own or a
+// dependency's, is an error naming it and the param grpc: its services
+// can't be read when the task is evaluated. Without grpc, or for Rust,
+// whose output is a directory, it isn't (PROTO-001 rule 4, PROTO-002
+// rule 2).
+TEST(PROTO001, S11_GrpcWithAProtoAJobProducesIsAnError) {
+    for (const char* language : {"cpp", "go"}) {
+        SCOPED_TRACE(language);
+        cxx::FieldValues f = {{"language", Value::String(language)}, {"protos", Value::List({Value::Generated("gen", "api.proto")})},
+                              {"import_paths", Value::List({Value::Generated("gen", "")})}, {"protoc", program("host.protoc")},
+                              {"plugin", program("host.protoc-gen-go")}, {"package", Value::Path("api")}};
+        EXPECT_FALSE(protobuf::Check(f, "api", "api"));
+        f["grpc"] = Value::Bool(true);
+        auto e = protobuf::Check(f, "api", "api", [](const std::string& n) { return n + " (protobuf." + n + ")"; });
+        ASSERT_TRUE(e);
+        EXPECT_EQ(e->field, "grpc");
+        for (const char* s : {"the task \"api\"", "grpc (protobuf.grpc) = true", "the .proto file \"api.proto\"", "a file a job produces"}) {
+            EXPECT_NE(e->message.find(s), std::string::npos) << s << "\n" << e->message;
+        }
+        auto r = protobuf::Translate(f, context());
+        ASSERT_TRUE(std::holds_alternative<std::string>(r));
+        EXPECT_NE(std::get<std::string>(r).find("a file a job produces"), std::string::npos);
+    }
+    cxx::FieldValues rust = {{"language", Value::String("rust")}, {"protos", Value::List({Value::Generated("gen", "api.proto")})},
+                             {"import_paths", Value::List({Value::Generated("gen", "")})}, {"protoc", program("host.protoc")},
+                             {"grpc", Value::Bool(true)}};
+    EXPECT_FALSE(protobuf::Check(rust, "api", "api"));
+}
+
+// A .proto file's services: its top-level service declarations, not a word
+// service in a comment, a string, a field's or an enum value's name, or an
+// option.
+TEST(PROTO001, TheServicesOfAProtoAreItsTopLevelServiceDeclarations) {
+    EXPECT_EQ(protobuf::Services(serviceProto), (std::vector<std::string>{"Greeter"}));
+    EXPECT_TRUE(protobuf::Services(messageProto).empty());
+    EXPECT_EQ(protobuf::Services("service A {}\nmessage M { string service = 1; }\nservice B{ rpc X(M) returns (M) {} }\n"),
+              (std::vector<std::string>{"A", "B"}));
+    EXPECT_TRUE(protobuf::Services("// service A {}\n/* service B {} */\noption (x) = 'service C {';\nmessage M { string s = 1 [json_name = \"service D {\"]; }\n"
+                                   "enum E { service = 0; }\n")
+                    .empty());
 }
 
 TEST(PROTO001, WithoutGrpcThePluginIsntRun) {
@@ -159,11 +225,33 @@ TEST(PROTO002, S01_ProtocRunsGoOutThroughProtocGenGoIntoThePackage) {
                           "svc/api/api.proto");
     EXPECT_EQ(c.outputs, (std::vector<std::string>{"api/api.pb.go"}));
     f["grpc"] = Value::Bool(true);
+    ctx.read_file = [](const std::string& p) -> std::optional<std::string> {
+        if (p == "svc/api/api.proto") return std::string(serviceProto);
+        return std::nullopt;
+    };
     c = translate(f, ctx);
     EXPECT_NE(command(c).find("--plugin=protoc-gen-go-grpc=${host.protoc-gen-go-grpc} --go-grpc_out=${out}/api --go-grpc_opt=paths=source_relative"),
               std::string::npos)
         << command(c);
     EXPECT_EQ(c.outputs, (std::vector<std::string>{"api/api.pb.go", "api/api_grpc.pb.go"}));
+}
+
+// With grpc, <name>_grpc.pb.go only for a .proto file that declares a
+// service: protoc-gen-go-grpc writes none for one without (PROTO-002
+// rule 2).
+TEST(PROTO002, S04_WithGrpcOnlyAProtoThatDeclaresAServiceHasAGrpcPbGo) {
+    cxx::FieldValues f = {{"language", Value::String("go")},
+                          {"protos", paths({"svc/api/types.proto", "svc/api/api.proto"})},
+                          {"protoc", program("host.protoc")},
+                          {"plugin", program("host.protoc-gen-go")},
+                          {"grpc_plugin", program("host.protoc-gen-go-grpc")},
+                          {"grpc", Value::Bool(true)},
+                          {"package", Value::Path("svc/api")}};
+    cxx::Context ctx = context({}, {{"svc/api/types.proto", messageProto}, {"svc/api/api.proto", serviceProto}});
+    ctx.task_dir = "svc";
+    auto c = translate(f, ctx);
+    EXPECT_EQ(c.outputs, (std::vector<std::string>{"api/types.pb.go", "api/api.pb.go", "api/api_grpc.pb.go"}));
+    EXPECT_NE(command(c).find("--go-grpc_out=${out}/api"), std::string::npos) << command(c);
 }
 
 TEST(PROTO002, APackageOutsideTheTasksDirectoryIsAnError) {

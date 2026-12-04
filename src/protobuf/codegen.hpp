@@ -52,4 +52,14 @@ void AddInputs(std::vector<dsl::Value>& inputs, const std::vector<dsl::Value>& f
 // kind names the job kind in its errors.
 std::variant<std::string, std::string> GoPackage(const cxx::FieldValues& f, const std::string& task_dir, const std::string& kind);
 
+// The words of a .proto file's or a schema's text, in order, without its
+// comments (// and /* */) and string literals (in double or single
+// quotes); a string literal is the empty word, and any other character
+// that isn't white space, such as ".", ";" or "{", is a word of its own, so
+// that a dotted name is its parts and dots.
+std::vector<std::string> Words(const std::string& text);
+
+// Whether c may start an identifier.
+bool IdentStart(char c);
+
 }  // namespace jolt::codegen

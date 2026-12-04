@@ -132,8 +132,9 @@ public:
     std::optional<std::string> Store(const std::string& fp, const std::string& src, const std::vector<std::string>& files,
                                      const std::string& output, const std::map<std::string, std::string>& links = {});
 
-    // The artifact's manifest and output; a use.
-    std::variant<Artifact, std::string> Read(const std::string& fp);
+    // The artifact's manifest and output; a use, unless use is false, as
+    // for jolt inspect, which changes nothing in the cache (ENGINE-009).
+    std::variant<Artifact, std::string> Read(const std::string& fp, bool use = true);
 
     // How Extract and ExtractFile place a file. A link is a hard link to the
     // cache's own file, which costs the same however large the file is; it

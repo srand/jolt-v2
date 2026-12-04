@@ -381,13 +381,13 @@ std::optional<std::string> LocalCache::Store(const std::string& fp, const std::s
     return std::nullopt;
 }
 
-std::variant<Artifact, std::string> LocalCache::Read(const std::string& fp) {
+std::variant<Artifact, std::string> LocalCache::Read(const std::string& fp, bool use) {
     auto r = manifest(fp);
     if (auto* e = std::get_if<std::string>(&r)) return *e;
     Artifact a;
     a.files = *std::get<std::shared_ptr<const Manifest>>(r);
     a.output = readAll(join(artifactDir(fp), outputName)).value_or("");
-    touch(fp);
+    if (use) touch(fp);
     return a;
 }
 

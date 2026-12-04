@@ -18,6 +18,21 @@ namespace {
 
 // ---- text
 
+// Documentation, each of its lines after indent, but for an empty one: a
+// line indented in the comment keeps its indentation after it (ENGINE-009
+// rule 2).
+std::string docText(const std::string& doc, const std::string& indent) {
+    std::string o;
+    for (std::size_t at = 0; at <= doc.size();) {
+        auto nl = doc.find('\n', at);
+        if (nl == std::string::npos) nl = doc.size();
+        const std::string line = doc.substr(at, nl - at);
+        o += (line.empty() ? std::string() : indent) + line + "\n";
+        at = nl + 1;
+    }
+    return o;
+}
+
 // A value as recipes write it, with placeholders as ${name}.
 std::string text(const dsl::Value& v) {
     switch (v.kind) {
@@ -118,7 +133,7 @@ std::string originText(const dsl::ValueOrigin& o) {
 std::string render(const Inspection& in, engine::InspectLevel level) {
     std::string o;
     o += std::format("{}  ({} line {})\n", in.task, in.file, in.line);
-    if (!in.doc.empty()) o += "  " + in.doc + "\n";
+    if (!in.doc.empty()) o += docText(in.doc, "  ");
     o += "\nParameters\n";
     if (in.params.empty()) o += "  none\n";
     for (const auto& p : in.params) {
@@ -128,7 +143,7 @@ std::string render(const Inspection& in, engine::InspectLevel level) {
         o += "  " + decl;
         if (p.value) o += std::format("    {}{}", text(*p.value), p.is_default ? " (default)" : "");
         o += "\n";
-        if (!p.doc.empty()) o += "      " + p.doc + "\n";
+        if (!p.doc.empty()) o += docText(p.doc, "      ");
     }
     if (!in.unbound.empty()) {
         std::string names;
@@ -345,14 +360,7 @@ std::string renderDefinitions(const std::vector<engine::Definition>& defs) {
         o += d.kind + "." + d.name;
         if (d.builtin) o += "  (builtin)\n";
         else o += std::format("  ({} line {}{})\n", d.file, d.line, d.workspace.empty() ? "" : ", in the included workspace " + d.workspace);
-        if (!d.doc.empty()) {
-            for (std::size_t at = 0; at <= d.doc.size();) {
-                auto nl = d.doc.find('\n', at);
-                if (nl == std::string::npos) nl = d.doc.size();
-                o += "  " + d.doc.substr(at, nl - at) + "\n";
-                at = nl + 1;
-            }
-        }
+        if (!d.doc.empty()) o += docText(d.doc, "  ");
         if (d.kind == "rule") {
             o += "\nParameters\n";
             if (d.params.empty()) o += "  none\n";
@@ -362,7 +370,7 @@ std::string renderDefinitions(const std::vector<engine::Definition>& defs) {
                 if (p.has_default) decl += " = " + p.default_text;
                 if (p.per_file) decl += " per_file";
                 o += "  " + decl + "\n";
-                if (!p.doc.empty()) o += "      " + p.doc + "\n";
+                if (!p.doc.empty()) o += docText(p.doc, "      ");
             }
             if (!d.provides.empty()) {
                 o += "\nProvides\n";

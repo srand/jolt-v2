@@ -17,6 +17,7 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cstdlib>
 #include <map>
 #include <sstream>
@@ -60,6 +61,19 @@ const std::string inst = "mini@linux-amd64-gcc";
 
 std::string readFile(const std::string& p) {
     return ReadFile(p);
+}
+
+// Every file below the roots, with its content and modification time; the
+// toolchains a lookup discovers aside (ENGINE-009 rule 15).
+std::map<std::string, std::string> snapshot(const std::vector<std::string>& roots) {
+    std::map<std::string, std::string> out;
+    for (const auto& root : roots) {
+        for (const auto& rel : WalkTree(root)) {
+            std::string p = Join(root, rel);
+            if (IsRegular(p) && p.find("/toolchains/") == std::string::npos) out[p] = ReadFile(p) + "@" + std::to_string(ModTime(p));
+        }
+    }
+    return out;
 }
 
 class CMakeNativeTest : public ::testing::Test {
@@ -238,6 +252,66 @@ TEST_F(CMakeNativeTest, CMAKE002_S01_TheProjectIsBuiltAsOneJobPerEdge) {
     EXPECT_TRUE(Exists(out("mini/headers/install/include/mini.h")));
     EXPECT_EQ(tree(out("mini/archive")).size(), 1u);
     EXPECT_TRUE(Exists(out("mini/archive/install/lib/libmini.a")));
+}
+
+// jolt inspect -v follows the cmake.import job with the cmake.edge jobs it
+// created, from its result in the local cache, each marked as created by
+// it; before it has run, with "(created when <it> runs)". At the debug
+// level the cmake.install job, which reads the edges' outputs, has the
+// build's fingerprint. No job runs, and the local cache doesn't change
+// (ENGINE-009 rules 15, 16).
+TEST_F(CMakeNativeTest, ENGINE009_S20_TheEdgeJobsOfRuleCmakesNativeModeAreShownFromTheCachedImportJob) {
+    SessionOptions o;
+    o.cwd = ws;
+    o.cache_dir = cache;
+    auto before = InspectTask(o, "mini", InspectLevel::jobs);
+    ASSERT_EQ(before.exit_code, 0) << (before.errors.empty() ? std::string() : before.errors.front());
+    for (const auto& j : before.inspection->jobs) {
+        EXPECT_NE(j.kind, "cmake.edge") << j.name;
+        EXPECT_EQ(j.creates_when_run, j.kind == "cmake.import") << j.name;
+    }
+    auto built = run({"mini@linux-amd64-gcc"});
+    ASSERT_EQ(built.exit_code, 0) << errors(built) << printed;
+    std::string install;
+    {
+        const InstanceInfo* i = instance(built, inst);
+        ASSERT_TRUE(i);
+        for (std::size_t k = 0; k < i->jobs.size() && k < i->fingerprints.size(); ++k) {
+            if (i->jobs[k].kind == "cmake.install") install = i->fingerprints[k];
+        }
+    }
+    const auto snap = snapshot({cache, Join(ws, ".jolt")});
+    auto r = InspectTask(o, "mini", InspectLevel::jobs);
+    ASSERT_EQ(r.exit_code, 0) << (r.errors.empty() ? std::string() : r.errors.front());
+    const auto& jobs = r.inspection->jobs;
+    std::size_t at = jobs.size();
+    for (std::size_t k = 0; k < jobs.size(); ++k) {
+        if (jobs[k].kind == "cmake.import") at = k;
+    }
+    ASSERT_LT(at, jobs.size());
+    EXPECT_EQ(jobs[at].name, inst + " cmake.import cmake.edges");
+    EXPECT_FALSE(jobs[at].creates_when_run);
+    std::vector<std::string> edges;
+    for (std::size_t k = at + 1; k < jobs.size() && jobs[k].kind == "cmake.edge"; ++k) {
+        EXPECT_EQ(jobs[k].created_by, std::optional<std::string>(jobs[at].name)) << jobs[k].name;
+        edges.push_back(jobs[k].name);
+    }
+    EXPECT_EQ(edges.size(), 3u);
+    for (const char* label : {"CMakeFiles/mini.dir/a.c.o", "CMakeFiles/mini.dir/b.c.o", "libmini.a"}) {
+        EXPECT_NE(std::find(edges.begin(), edges.end(), edge(label)), edges.end()) << label;
+    }
+    auto d = InspectTask(o, "mini", InspectLevel::debug);
+    ASSERT_EQ(d.exit_code, 0);
+    bool seen = false;
+    for (const auto& j : d.inspection->jobs) {
+        if (j.kind != "cmake.install") continue;
+        seen = true;
+        ASSERT_TRUE(j.fingerprint) << j.name;
+        EXPECT_EQ(*j.fingerprint, install);
+        EXPECT_TRUE(j.cached);
+    }
+    EXPECT_TRUE(seen);
+    EXPECT_EQ(snapshot({cache, Join(ws, ".jolt")}), snap);
 }
 
 TEST_F(CMakeNativeTest, CMAKE002_S02_AChangedSourceRecompilesOnlyItself) {

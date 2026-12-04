@@ -108,6 +108,21 @@ std::optional<FieldError> Check(const FieldValues& f, const std::string& task, c
     if (protos.empty()) {
         return FieldError{"protos", std::format("the task \"{}\" sets {} to an empty list: protoc needs at least one .proto file", task, n("protos"))};
     }
+    const Value* l = get(f, "language");
+    const std::string language = l ? l->Plain() : std::string();
+    // With grpc, the service declarations of each .proto file are read when
+    // the task is evaluated, to know the gRPC files the plugin writes for
+    // it: a .proto file a job produces can't be read then (PROTO-001 rule
+    // 4, PROTO-002 rule 2). Rust's are a directory, whatever they are.
+    if (getBool(f, "grpc") && (language == "cpp" || language == "go")) {
+        for (const auto& p : protos) {
+            if (p.producer.empty()) continue;
+            return FieldError{"grpc", std::format("the task \"{}\" sets {} = true, but the .proto file \"{}\" is a file a job produces: with grpc, "
+                                                  "Jolt reads the service declarations of each .proto file when the task is evaluated, to know the "
+                                                  "gRPC files the plugin writes for it; give grpc a .proto file of the workspace",
+                                                  task, n("grpc"), p.text)};
+        }
+    }
     const auto ips = importPaths(f);
     for (const auto& p : protos) {
         if (VirtualPath(p, ips)) continue;
@@ -117,11 +132,27 @@ std::optional<FieldError> Check(const FieldValues& f, const std::string& task, c
                           std::format("the task \"{}\": the .proto file \"{}\" isn't below any of the import paths {} of {}", task, p.text, dirs,
                                       n("import_paths"))};
     }
-    if (const Value* l = get(f, "language"); l && l->Plain() == "go") {
+    if (language == "go") {
         auto pkg = goPackage(f, task_dir);
         if (auto* e = std::get_if<1>(&pkg)) return FieldError{"package", std::format("the task \"{}\": {} ({})", task, *e, n("package"))};
     }
     return std::nullopt;
+}
+
+std::vector<std::string> Services(const std::string& proto) {
+    std::vector<std::string> out;
+    const auto w = codegen::Words(proto);
+    int depth = 0;
+    for (std::size_t k = 0; k < w.size(); ++k) {
+        if (w[k] == "{") ++depth;
+        else if (w[k] == "}" && depth > 0) --depth;
+        // service <name> { at the top level; not a field or an enum value
+        // named service, whose next words aren't a name and "{".
+        else if (depth == 0 && w[k] == "service" && k + 2 < w.size() && !w[k + 1].empty() && codegen::IdentStart(w[k + 1][0]) && w[k + 2] == "{") {
+            out.push_back(w[k + 1]);
+        }
+    }
+    return out;
 }
 
 std::variant<Command, std::string> Translate(const FieldValues& f, const Context& ctx) {
@@ -192,18 +223,28 @@ std::variant<Command, std::string> Translate(const FieldValues& f, const Context
         }
     }
     auto under = [&](const std::string& rel) { return outDir.empty() ? rel : outDir + "/" + rel; };
+    // Whether a .proto file declares a service, which with grpc has gRPC
+    // files of its own for C++ and Go: protoc-gen-go-grpc writes none for
+    // one without, and grpc_cpp_plugin's are then empty and left out of the
+    // outputs (PROTO-001 rule 4, PROTO-002 rule 2). Each is a file of the
+    // workspace (Check).
+    auto hasService = [&](const Value& proto) {
+        auto text = ctx.read_file ? ctx.read_file(proto.text) : std::nullopt;
+        return text && !Services(*text).empty();
+    };
     for (const auto& p : protos) {
         const std::string s = stem(*VirtualPath(p, ips));
+        const bool services = grpc && language != "rust" && hasService(p);
         if (language == "cpp") {
             c.outputs.push_back(under(s + ".pb.cc"));
             c.outputs.push_back(under(s + ".pb.h"));
-            if (grpc) {
+            if (services) {
                 c.outputs.push_back(under(s + ".grpc.pb.cc"));
                 c.outputs.push_back(under(s + ".grpc.pb.h"));
             }
         } else if (language == "go") {
             c.outputs.push_back(under(s + ".pb.go"));
-            if (grpc) c.outputs.push_back(under(s + "_grpc.pb.go"));
+            if (services) c.outputs.push_back(under(s + "_grpc.pb.go"));
         }
         c.run.push_back(withPath("", p));
     }

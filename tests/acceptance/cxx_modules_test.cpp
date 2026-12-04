@@ -75,6 +75,27 @@ bool moduleCapableGcc() {
     }
 }
 
+// Every file below the roots, with its content and modification time; the
+// toolchains a lookup discovers aside (ENGINE-009 rule 15).
+std::map<std::string, std::string> snapshot(const std::vector<std::string>& roots) {
+    std::map<std::string, std::string> out;
+    for (const auto& root : roots) {
+        for (const auto& rel : WalkTree(root)) {
+            std::string p = Join(root, rel);
+            if (IsRegular(p) && p.find("/toolchains/") == std::string::npos) out[p] = ReadFile(p) + "@" + std::to_string(ModTime(p));
+        }
+    }
+    return out;
+}
+
+// ENGINE-009-S22's and S23's task.
+const char* greetBuild = R"(task app {
+  use rule.cxx.executable
+  cxx.modules = true
+  cxx.sources = ["greet.cppm", "main.cpp"]
+}
+)";
+
 class CxxModulesTest : public ::testing::Test {
 protected:
     std::string base, ws, cache;
@@ -244,6 +265,101 @@ TEST_F(CxxModulesTest, CXX006_S01_SourcesAreScannedAndCompiledInModuleOrder) {
     ASSERT_NE(socketJob, nullptr);
     EXPECT_EQ(generated(*socketJob), (std::vector<std::string>{ifaceJob->id + ":net.gcm"}));
     EXPECT_NE(args(*socketJob).find("-fmodules-ts -fmodule-mapper=<tmp>/module.map -gno-record-gcc-switches"), std::string::npos) << args(*socketJob);
+}
+
+// Before its cxx.scan jobs have run, jolt inspect -v follows each of them
+// with "(created when <it> runs)" and shows no compile of their sources.
+// No job runs (ENGINE-009 rules 15, 16).
+TEST_F(CxxModulesTest, ENGINE009_S23_BeforeTheCxxScanJobsHaveRunInspectSaysWhenTheirCompilesAreCreated) {
+    write("app/jolt.build", greetBuild);
+    write("app/greet.cppm", "export module greet;\nexport int greet() { return 0; }\n");
+    write("app/main.cpp", "import greet;\nint main() { return greet(); }\n");
+    SessionOptions o;
+    o.cwd = ws;
+    o.cache_dir = cache;
+    auto r = InspectTask(o, "app", InspectLevel::jobs);
+    ASSERT_EQ(r.exit_code, 0) << (r.errors.empty() ? std::string() : r.errors.front());
+    std::size_t scans = 0;
+    for (const auto& j : r.inspection->jobs) {
+        EXPECT_NE(j.kind, "cxx.compile") << j.name;
+        EXPECT_FALSE(j.created_by) << j.name;
+        EXPECT_EQ(j.creates_when_run, j.kind == "cxx.scan") << j.name;
+        if (j.kind == "cxx.scan") ++scans;
+    }
+    EXPECT_EQ(scans, 2u);
+    for (const auto& rel : WalkTree(Join(cache, "artifacts"))) EXPECT_FALSE(IsRegular(Join(cache, "artifacts", rel))) << rel;
+}
+
+// Once the build has run them, jolt inspect -v follows each cxx.scan job
+// with the compile of its source, created from the scans' results in the
+// local cache and marked as created by it; at the debug level the
+// compiles and the link have the build's fingerprints. A task whose
+// sources import a dependency's module gets its compile once the
+// dependency's are known the same way. No job runs, and the local cache
+// doesn't change (ENGINE-009 rules 15, 16).
+TEST_F(CxxModulesTest, ENGINE009_S22_TheCompilesThatCxxScanJobsCreatedAreShownFromTheirCachedResults) {
+    write("app/jolt.build", greetBuild);
+    write("app/greet.cppm", "export module greet;\nexport int greet() { return 0; }\n");
+    write("app/main.cpp", "import greet;\nint main() { return greet(); }\n");
+    auto built = run({"app"});
+    ASSERT_EQ(built.exit_code, 0) << errors(built) << printed;
+    std::map<std::string, std::string> fingerprints;  // of the compiles and the link, by first output
+    {
+        const auto* i = instance(built, app);
+        ASSERT_TRUE(i);
+        for (std::size_t k = 0; k < i->jobs.size() && k < i->fingerprints.size(); ++k) {
+            const auto& j = i->jobs[k];
+            if (j.kind == "cxx.compile" || j.kind == "cxx.link") fingerprints[j.outputs.front()] = i->fingerprints[k];
+        }
+    }
+    ASSERT_EQ(fingerprints.size(), 3u);
+    const auto snap = snapshot({cache, Join(ws, ".jolt")});
+    SessionOptions o;
+    o.cwd = ws;
+    o.cache_dir = cache;
+    auto r = InspectTask(o, "app", InspectLevel::jobs);
+    ASSERT_EQ(r.exit_code, 0) << (r.errors.empty() ? std::string() : r.errors.front());
+    const auto& jobs = r.inspection->jobs;
+    for (const char* source : {"greet.cppm", "main.cpp"}) {
+        std::size_t at = jobs.size();
+        for (std::size_t k = 0; k < jobs.size(); ++k) {
+            if (jobs[k].kind == "cxx.scan" && jobs[k].name.find(source) != std::string::npos) at = k;
+        }
+        ASSERT_LT(at + 1, jobs.size()) << source;
+        EXPECT_FALSE(jobs[at].creates_when_run);
+        EXPECT_EQ(jobs[at + 1].name, app + " cxx.compile " + source + ".o");
+        EXPECT_EQ(jobs[at + 1].created_by, std::optional<std::string>(jobs[at].name));
+    }
+    auto d = InspectTask(o, "app", InspectLevel::debug);
+    ASSERT_EQ(d.exit_code, 0);
+    std::size_t seen = 0;
+    for (const auto& j : d.inspection->jobs) {
+        if (j.kind != "cxx.compile" && j.kind != "cxx.link") continue;
+        ++seen;
+        ASSERT_TRUE(j.fingerprint) << j.name;
+        EXPECT_EQ(*j.fingerprint, fingerprints[j.outputs.front()]) << j.name;
+        EXPECT_TRUE(j.cached) << j.name;
+    }
+    EXPECT_EQ(seen, 3u);
+    EXPECT_EQ(snapshot({cache, Join(ws, ".jolt")}), snap);
+
+    // A task that imports a dependency's module: net's compiles are made
+    // first, from their scans' results, so that main.cpp's gets net's BMI.
+    write("app/jolt.build", appBuild);
+    write("app/main.cpp", "import net;\nint main() { return port() == 80 ? 0 : 1; }\n");
+    ASSERT_EQ(run({"app"}).exit_code, 0) << printed;
+    r = InspectTask(o, "app", InspectLevel::jobs);
+    ASSERT_EQ(r.exit_code, 0);
+    bool compiled = false;
+    for (const auto& j : r.inspection->jobs) {
+        EXPECT_FALSE(j.creates_when_run) << j.name;
+        if (j.kind == "cxx.compile") {
+            compiled = true;
+            EXPECT_EQ(j.name, app + " cxx.compile main.cpp.o");
+            EXPECT_TRUE(j.created_by && j.created_by->find("cxx.scan") != std::string::npos);
+        }
+    }
+    EXPECT_TRUE(compiled);
 }
 
 TEST_F(CxxModulesTest, CXX006_S02_ADependentsCompileWaitsOnlyForTheModuleItImports) {

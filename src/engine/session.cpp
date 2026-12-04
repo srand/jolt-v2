@@ -777,6 +777,9 @@ private:
         // declared yet: once it has run or hit.
         bool creates = false;
         bool created = false;
+        // For a job that another job created: that job's id, as jolt
+        // inspect shows it (ENGINE-009 rule 16).
+        std::string created_by;
         // Fails it before its command runs: a compile that imports an
         // unknown module, or one built with another cxx.std (CXX-006).
         std::optional<std::string> error;
@@ -1100,6 +1103,33 @@ private:
         return std::nullopt;
     }
 
+    // For jolt inspect, the compiles of a task instance's cxx.scan jobs, as
+    // the build creates them (CXX-006, ENGINE-009 rule 16): once the local
+    // cache holds the results of its scans, and the compiles of the
+    // dependencies whose modules artifacts it sees are known the same way.
+    // Whether they are known; no job runs.
+    bool inspectModuleCompiles(const std::string& name) {
+        std::vector<std::string> scans;
+        std::set<std::string> providers;
+        {
+            std::lock_guard lock(mu_);
+            scans = scansOf(name);
+            if (std::all_of(scans.begin(), scans.end(), [&](const std::string& id) { return declared_.at(id).created; })) return true;
+            for (const auto& v : instances_.at(name).seen_modules) {
+                auto it = declared_.find(v.producer);
+                if (it != declared_.end() && it->second.instance != name) providers.insert(it->second.instance);
+            }
+        }
+        for (const auto& p : providers) {
+            if (!inspectModuleCompiles(p)) return false;
+        }
+        for (const auto& id : scans) {
+            auto fp = fingerprintOf(id);
+            if (!fp.fingerprint || !cache_->Contains(ident::Hex(*fp.fingerprint))) return false;
+        }
+        return !createModuleCompiles(name);
+    }
+
     // Everything else jolt inspect shows, once the request's task instance
     // and what it requires are evaluated (ENGINE-009).
     void gatherInspection() {
@@ -1140,48 +1170,58 @@ private:
         // The default level shows no jobs and computes no fingerprint
         // (ENGINE-009).
         if (inspectLevel_ == InspectLevel::instance) return;
-        // The jobs that a job of kind list creates when it runs (ENGINE-009
-        // rule 16): those it created from its result in the local cache, as
-        // the build creates them, or none yet. Created before any job is
-        // shown, so that the jobs that read the list job's outputs read
-        // theirs, as in the build. No job runs.
+        // The jobs that a job creates when it runs (ENGINE-009 rule 16):
+        // those it created from its result in the local cache, as the build
+        // creates them, or none yet. Created before any job is shown, so
+        // that the jobs that read the creating job's outputs read theirs,
+        // as in the build. No job runs.
         std::size_t declared = 0;
         {
             std::lock_guard lock(mu_);
             declared = inst->info.jobs.size();
         }
-        std::map<std::size_t, std::vector<std::size_t>> createdBy;  // by index into the instance's jobs
-        std::set<std::size_t> pending;
+        std::set<std::size_t> pending;  // creating jobs whose jobs aren't known, by index into the instance's jobs
+        std::vector<std::size_t> scans;
         for (std::size_t k = 0; k < declared; ++k) {
             std::string id;
             {
                 std::lock_guard lock(mu_);
                 const dsl::DeclaredJob& j = inst->info.jobs[k];
-                if (j.kind != "googletest.list" && j.kind != "go.list" && j.kind != "rust.list") continue;
+                if (!cxx::CreatesJobs(j.kind)) continue;
+                // A scan's compile is created with the others of its task
+                // instance, once they are all known (CXX-006).
+                if (j.kind == "cxx.scan") {
+                    scans.push_back(k);
+                    continue;
+                }
                 id = j.id;
                 if (!declared_.contains(id)) continue;
             }
             auto fp = fingerprintOf(id);
-            std::size_t before = 0;
-            {
-                std::lock_guard lock(mu_);
-                before = inst->info.jobs.size();
-            }
-            if (!fp.fingerprint || !cache_->Contains(ident::Hex(*fp.fingerprint)) || createJobs(id)) {
-                pending.insert(k);
-                continue;
-            }
+            if (!fp.fingerprint || !cache_->Contains(ident::Hex(*fp.fingerprint)) || createJobs(id)) pending.insert(k);
+        }
+        if (!scans.empty() && !inspectModuleCompiles(inspectInstance_)) pending.insert(scans.begin(), scans.end());
+        // Each job, followed by those it created, in the order they were
+        // created.
+        std::vector<std::pair<std::size_t, std::optional<std::size_t>>> order;  // a job's index, and its creating job's
+        {
             std::lock_guard lock(mu_);
-            for (std::size_t c = before; c < inst->info.jobs.size(); ++c) createdBy[k].push_back(c);
-        }
-        std::vector<std::pair<std::size_t, std::optional<std::size_t>>> order;  // a job's index, and its list job's
-        for (std::size_t k = 0; k < declared; ++k) {
-            order.emplace_back(k, std::nullopt);
-            if (auto it = createdBy.find(k); it != createdBy.end()) {
-                for (auto c : it->second) order.emplace_back(c, k);
+            std::map<std::string, std::size_t> creators;  // index of each declared job, by id
+            for (std::size_t k = 0; k < declared; ++k) creators[inst->info.jobs[k].id] = k;
+            std::map<std::size_t, std::vector<std::size_t>> createdBy;
+            for (std::size_t c = declared; c < inst->info.jobs.size(); ++c) {
+                auto d = declared_.find(inst->info.jobs[c].id);
+                if (d == declared_.end()) continue;
+                if (auto it = creators.find(d->second.created_by); it != creators.end()) createdBy[it->second].push_back(c);
+            }
+            for (std::size_t k = 0; k < declared; ++k) {
+                order.emplace_back(k, std::nullopt);
+                if (auto it = createdBy.find(k); it != createdBy.end()) {
+                    for (auto c : it->second) order.emplace_back(c, k);
+                }
             }
         }
-        std::map<std::size_t, std::string> names;  // of the list jobs, by index
+        std::map<std::size_t, std::string> names;  // of the creating jobs, by index
         for (const auto& [index, creator] : order) {
             dsl::DeclaredJob job;
             {
@@ -3153,6 +3193,7 @@ private:
             x.instance = d.instance;
             x.index = inst.info.jobs.size();
             x.creates = cxx::CreatesJobs(cj.job.kind);
+            x.created_by = id;
             for (const auto& o : cj.job.outputs) outputs.push_back(dsl::Value::Generated(cj.job.id, o));
             ids.insert(cj.job.id);
             inst.info.jobs.push_back(cj.job);
@@ -3267,6 +3308,18 @@ private:
     // A file of a job's artifact in the local cache, under fingerprint fp;
     // nothing, with why in error, if it can't be read.
     std::optional<std::string> readOutput(const ident::Digest& fp, const std::string& path, std::string& error) {
+        if (inspect_) {
+            // Read where the cache keeps it, neither counted as a use nor
+            // checked: jolt inspect changes nothing in the local cache
+            // (ENGINE-009 rules 15 and 16).
+            if (!cache_->Contains(ident::Hex(fp))) {
+                error = "its artifact isn't in the local cache";
+                return std::nullopt;
+            }
+            auto text = readFile(filepath::Join(cache_->FilesDir(ident::Hex(fp)), path).str());
+            if (!text) error = std::format("can't read {} of its artifact", path);
+            return text;
+        }
         static std::atomic<std::uint64_t> seq{0};
         std::string file =
             filepath::Join(cache_->Dir(), "jobs", std::format("{}-{:x}-{}.read", ident::Hex(fp).substr(0, 16), std::random_device{}(), seq++)).str();
@@ -3406,6 +3459,7 @@ private:
             x.instance = d.instance;
             x.index = inst.info.jobs.size();
             x.error = compiles[k].error;
+            x.created_by = o.id;
             replaced[StagedKey(o.id, scan.outputs.front())] = {cj.id, cj.outputs.front()};
             scans.insert(o.id);
             created.insert(cj.id);
