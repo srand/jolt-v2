@@ -145,6 +145,20 @@ TEST(RUST001, S04_WithCcTheJobGetsTheCToolchainAndTheDependenciesLibraries) {
     EXPECT_TRUE(std::any_of(cmd.inputs.begin(), cmd.inputs.end(), [](const Value& v) { return v.text == "libcrc.a"; }));
 }
 
+// generated (PROTO-003): a directory of generated sources, an input of the
+// job, which the helper names by JOLT_GENERATED_DIR.
+TEST(RUST001, AGeneratedDirectoryIsAnInputGivenToTheHelper) {
+    auto f = fields();
+    f["generated"] = Value::List({Value::Generated("tool@linux-amd64/protobuf.rust#0", "gen/")});
+    auto cmd = command("rust.build", f, context());
+    EXPECT_NE(args(cmd).find("--generated=gen/ "), std::string::npos) << args(cmd);
+    EXPECT_TRUE(std::any_of(cmd.inputs.begin(), cmd.inputs.end(), [](const Value& v) { return v.text == "gen/" && !v.producer.empty(); }));
+    f["generated"] = Value::List({Value::Generated("a/x#0", "a/"), Value::Generated("a/x#0", "b/")});
+    auto c = jolt::rust::Translate("rust.build", f, context());
+    ASSERT_TRUE(std::holds_alternative<std::string>(c));
+    EXPECT_NE(std::get<std::string>(c).find("at most one"), std::string::npos);
+}
+
 TEST(RUST001, ABinaryMustBeChosenAmongSeveral) {
     auto tree = single;
     tree["tool/src/bin/other.rs"] = "";
