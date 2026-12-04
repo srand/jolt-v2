@@ -59,8 +59,10 @@ Configuration
 
 `clang-debug` uses `clang++` on `PATH`, here Ubuntu's clang 21, with the
 libstdc++ of the GCC installation it selects. Its jobs may read the
-include and library directories the compiler reports (SANDBOX-001), where
-clang finds that installation. Build it from a terminal outside
+include directories the compiler reports and its own library directories,
+where clang finds that installation, but of the system library directories
+such as `/usr/lib/x86_64-linux-gnu` only the toolchain's runtime files
+(SANDBOX-001). Build it from a terminal outside
 `nix-shell`, where clang links with the machine's `ld`: inside the shell,
 `ld` on `PATH` is the Nix wrapper script, which a job of a machine
 toolchain can't run.

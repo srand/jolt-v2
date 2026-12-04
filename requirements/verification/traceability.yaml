@@ -77,6 +77,9 @@ requirements:
         ref: tests/acceptance/protobuf_test.cpp#ProtobufTest.PROTO001_S11_GrpcWithAProtoADependencyGeneratesIsAnEvaluationError
       - kind: acceptance
         ref: tests/acceptance/flatbuffers_test.cpp#FlatbuffersTest.FLATBUF001_S13_GrpcWithASchemaADependencyGeneratesIsAnEvaluationError
+      # S11: a trailing / is ignored by name, stem, ext and dir.
+      - kind: unit
+        ref: tests/dsl/eval_test.cpp#DSL002.S11_ATrailingSlashIsIgnoredByThePathMembers
   - id: DSL-003
     implementation:
       - src/dsl/eval.hpp
@@ -866,6 +869,17 @@ requirements:
         ref: tests/acceptance/named_toolchain_test.cpp#NamedToolchainTest.SANDBOX001_AJobReadsTheLibraryDirectoriesItsCompilerReports
       - kind: integration
         ref: tests/acceptance/named_toolchain_test.cpp#NamedToolchainTest.SANDBOX001_TheMachinesClangFindsItsGccInstallation
+      # S18: of the system library directories only the toolchain's runtime
+      # files: the machine's clang and gcc link no undeclared -lz, and link
+      # zlib as a system library; skipped without them or libz.
+      - kind: integration
+        ref: tests/acceptance/named_toolchain_test.cpp#NamedToolchainTest.SANDBOX001_S18_AJobOfTheMachinesClangCantLinkAnUndeclaredSystemLibrary
+      - kind: integration
+        ref: tests/acceptance/named_toolchain_test.cpp#NamedToolchainTest.SANDBOX001_S18_AJobOfTheMachinesGccCantLinkAnUndeclaredSystemLibrary
+      - kind: security
+        ref: tests/acceptance/named_toolchain_test.cpp#NamedToolchainTest.SANDBOX001_S18_AJobOfTheMachinesClangCantLinkAnUndeclaredSystemLibrary
+      - kind: security
+        ref: tests/acceptance/named_toolchain_test.cpp#NamedToolchainTest.SANDBOX001_S18_AJobOfTheMachinesGccCantLinkAnUndeclaredSystemLibrary
       # Rule 16: a dependency artifact's directory that also holds workspace
       # files is staged file by file, not shown as one producer's view.
       - kind: acceptance

@@ -424,6 +424,25 @@ TEST(DSL002, S10_TheDirOfAFileAJobProducesIsADirectoryOfThatJobsOutput) {
     EXPECT_EQ(ok(eval("w.dir", s)), Value::Path("lib/src"));
 }
 
+// A trailing / of a path, as a directory a job produces is named, is
+// ignored by name, stem, ext and dir; the dir of a directory at the top of
+// the job's output is that output (DSL-002 rule 6, S11).
+TEST(DSL002, S11_ATrailingSlashIsIgnoredByThePathMembers) {
+    const std::string job = "gen@linux-amd64-gcc/gen.tree#0";
+    Scope s;
+    s.Set("tree", Value::Generated(job, "tree/"));
+    s.Set("pkg", Value::Generated(job, "out/pkg.d/"));
+    EXPECT_EQ(ok(eval("tree.name", s)), Value::String("tree"));
+    EXPECT_EQ(ok(eval("tree.stem", s)), Value::String("tree"));
+    EXPECT_EQ(ok(eval("tree.ext", s)), Value::String(""));
+    EXPECT_EQ(ok(eval("tree.dir", s)), Value::Generated(job, ""));
+    EXPECT_EQ(ok(eval("pkg.name", s)), Value::String("pkg.d"));
+    EXPECT_EQ(ok(eval("pkg.stem", s)), Value::String("pkg"));
+    EXPECT_EQ(ok(eval("pkg.ext", s)), Value::String(".d"));
+    EXPECT_EQ(ok(eval("pkg.dir", s)), Value::Generated(job, "out"));
+    EXPECT_EQ(ok(eval("pkg.dir.dir", s)), Value::Generated(job, ""));
+}
+
 TEST(DSL002, SlashChecksItsRightSideAtTheOperator) {
     Scope s = downloadScope();
     for (const char* bad : {R"(w / "/etc")", R"(w / "")", R"(w / "a//b")", R"(w / "a/")", R"(w / "a/../b")", R"(w / "..")", R"(w / "\\x")",

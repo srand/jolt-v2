@@ -70,6 +70,43 @@ protected:
         return s;
     }
     std::string program() { return jolt::ident::Output({Join(ws, ".jolt/out/linux-amd64/app/bin/app")}).value_or(""); }
+
+    // SANDBOX-001 rule 3, S18: a job of the machine's toolchain, cxx and cc
+    // in /usr/bin, reads of a system library directory only its
+    // toolchain's runtime files: an <iostream> program builds and runs, a
+    // link with -lz of /usr/lib/x86_64-linux-gnu fails, and one that
+    // requires zlib as a system library (DSL-018 rule 7) succeeds.
+    void machineToolchainLinksNoUndeclaredSystemLibrary(const std::string& kind, const std::string& cxx, const std::string& cc) {
+        if (auto why = jolt::sandbox::Unavailable()) GTEST_SKIP() << *why;
+        if (!IsRegular(cxx) || !IsRegular(cc)) GTEST_SKIP() << "there is no " << cxx;
+        const std::string multiarch = "/usr/lib/x86_64-linux-gnu";
+        if (!IsRegular(multiarch + "/libz.so") && !IsRegular(multiarch + "/libz.a")) GTEST_SKIP() << "there is no libz in " << multiarch;
+        workspace("\"machine\"", "toolchain machine : " + kind + " {\n  cxx = \"" + cxx + "\"\n  cc  = \"" + cc + "\"\n}\n");
+        write("rules/system.rules", "syslib zlib { libs = [\"z\"] }\n");
+        write("app/main.cpp", "#include <iostream>\nint main() { std::cout << \"hello\\n\"; }\n");
+        // With the machine's linker, /usr/bin/ld, which the driver runs
+        // from PATH: not a Nix shell's ld, a script whose interpreter is no
+        // part of a machine toolchain.
+        const std::string path(gopp::os::Getenv("PATH").view());
+        gopp::os::Setenv("PATH", "/usr/bin:/bin:" + path);
+        auto r = run({"app@linux-amd64"});
+        EXPECT_EQ(r.exit_code, 0) << errors(r) << printed;
+        EXPECT_EQ(program(), "hello\n");
+        // -lz, which the link would find in /usr/lib/x86_64-linux-gnu
+        // outside the sandbox.
+        write("app/jolt.build", "task app {\n  use rule.cxx.executable\n  cxx.sources = [\"main.cpp\"]\n  cxx.libs    = [\"z\"]\n}\n");
+        r = run({"app@linux-amd64"});
+        EXPECT_NE(r.exit_code, 0) << printed;
+        // GNU ld's "cannot find -lz", lld's "unable to find library -lz".
+        const std::string said = errors(r) + printed;
+        EXPECT_TRUE(said.find("cannot find -lz") != std::string::npos || said.find("unable to find library -lz") != std::string::npos) << said;
+        // The same library as a system library it links.
+        write("app/jolt.build", "task app {\n  use rule.cxx.executable\n  requires    = [syslib.zlib]\n  cxx.sources = [\"main.cpp\"]\n}\n");
+        r = run({"app@linux-amd64"});
+        gopp::os::Setenv("PATH", path);
+        EXPECT_EQ(r.exit_code, 0) << errors(r) << printed;
+        EXPECT_EQ(program(), "hello\n");
+    }
 };
 
 }  // namespace
@@ -178,4 +215,12 @@ TEST_F(NamedToolchainTest, SANDBOX001_TheMachinesClangFindsItsGccInstallation) {
     gopp::os::Setenv("PATH", path);
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
     EXPECT_EQ(program(), "hello\n");
+}
+
+TEST_F(NamedToolchainTest, SANDBOX001_S18_AJobOfTheMachinesClangCantLinkAnUndeclaredSystemLibrary) {
+    machineToolchainLinksNoUndeclaredSystemLibrary("clang", "/usr/bin/clang++", "/usr/bin/clang");
+}
+
+TEST_F(NamedToolchainTest, SANDBOX001_S18_AJobOfTheMachinesGccCantLinkAnUndeclaredSystemLibrary) {
+    machineToolchainLinksNoUndeclaredSystemLibrary("gcc", "/usr/bin/g++", "/usr/bin/gcc");
 }

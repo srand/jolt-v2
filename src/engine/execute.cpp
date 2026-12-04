@@ -176,6 +176,38 @@ std::string canonical(const std::string& p) {
     return rerr ? std::string() : real.str();
 }
 
+// The system library directories (SANDBOX-001 rule 3), of which a job's
+// toolchain is only its runtime files.
+constexpr std::string_view systemLibraryRoots[] = {"/lib",       "/lib32",      "/lib64",         "/libx32",          "/usr/lib",
+                                                   "/usr/lib32", "/usr/lib64", "/usr/libx32", "/usr/local/lib", "/usr/local/lib64"};
+
+bool systemLibraryRoot(std::string_view p) {
+    for (auto r : systemLibraryRoots) {
+        if (p == r) return true;
+    }
+    return false;
+}
+
+// Whether real, a directory with its links resolved, is a system library
+// directory: one of the roots or a directory directly in one of them, such
+// as the multiarch directory /usr/lib/x86_64-linux-gnu. A directory further
+// below, such as /usr/lib/gcc/x86_64-linux-gnu/16, is the compiler's own.
+bool systemLibraryDir(const std::string& real) {
+    const std::string clean = filepath::Clean(real).str();
+    return systemLibraryRoot(clean) || systemLibraryRoot(filepath::Dir(clean).str());
+}
+
+// Whether real, a directory with its links resolved, is a system library
+// directory or holds one (/, /usr): a link to it can't be shown whole.
+bool holdsSystemLibraryDir(const std::string& real) {
+    const std::string clean = filepath::Clean(real).str();
+    if (systemLibraryDir(clean)) return true;
+    for (auto r : systemLibraryRoots) {
+        if (clean == "/" || std::string_view(r).starts_with(clean + "/")) return true;
+    }
+    return false;
+}
+
 // Copies the file from to to, with from's permissions, replacing to if
 // overwrite (std::filesystem's copy_file).
 gopp::error copyFile(const std::string& from, const std::string& to, bool overwrite) {
@@ -4054,6 +4086,10 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     // before its first ".." are links in the sandbox too, so that it
     // resolves there the same way. Their files are no part of the
     // toolchain's identity, except its runtime files (IDENT-001 rule 10).
+    // Of a system library directory, /usr/lib/x86_64-linux-gnu or /usr/lib,
+    // the job reads only the runtime files, mounted below: a library there
+    // it links only as a system library (DSL-018 rule 7). The compiler's
+    // own directories below them, /usr/lib/gcc/x86_64-linux-gnu/16, whole.
     for (const auto& d : t.spec.library_dirs) {
         if (image || !isDirectory(d) || !filepath::IsAbs(d)) continue;
         // Resolved element by element, not cleaned first as canonical()'s
@@ -4061,6 +4097,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         auto [resolved, rerr] = filepath::EvalSymlinks(d);
         if (rerr) continue;
         const std::string real = resolved.str();
+        if (systemLibraryDir(real)) continue;
         mounts.insert(real);
         if (("/" + d + "/").find("/../") == std::string::npos) {
             mounts.insert(filepath::Clean(d).str());
@@ -4075,7 +4112,11 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
             if (e == "..") break;
             if (e.empty() || e == ".") continue;
             prefix += "/" + e;
-            if (auto type = typeOf(prefix); type && (*type & os::ModeSymlink)) mounts.insert(prefix);
+            // A link shown in the sandbox shows the directory it links to
+            // whole, which a system library directory isn't (/lib to usr/lib).
+            if (auto type = typeOf(prefix); type && (*type & os::ModeSymlink) && !holdsSystemLibraryDir(canonical(prefix))) {
+                mounts.insert(prefix);
+            }
         }
     }
     for (const auto& p : t.spec.runtime_files) mounts.insert(p);
