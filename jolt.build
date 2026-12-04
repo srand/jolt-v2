@@ -108,6 +108,8 @@ task jolt.verify {
     use host.grpc_cpp_plugin
     use host.protoc-gen-go
     use host.protoc-gen-go-grpc
+    use host.protoc-gen-prost
+    use host.protoc-gen-tonic
     filter = filter
     brief  = true
   }

@@ -396,6 +396,9 @@ std::optional<int> ProgramMain(int argc, char** argv) {
             return 2;
         }
     }
+    // The generated directory without a trailing "/", for include!(concat!(
+    // env!("JOLT_GENERATED_DIR"), "/api.rs")) (PROTO-003).
+    while (o.generated.size() > 1 && o.generated.ends_with("/")) o.generated.pop_back();
     return Helper(std::move(o)).Run();
 }
 

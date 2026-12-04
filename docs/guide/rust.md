@@ -96,7 +96,7 @@ without network.
 | `bin` | `rust.bin` | `string` | the package's single binary | The binary target. |
 | `features` | `rust.features` | `list<string>` | `[]` | `cargo build --features`. |
 | `profile` | `rust.profile` | `string` | `"release"` | The cargo profile. |
-| `generated` | `rust.generated` | `list<path>` | `[]` | A directory of generated sources (at most one), named by `JOLT_GENERATED_DIR` in cargo's environment. |
+| `generated` | `rust.generated` | `list<path>` | `[]` | A directory of generated sources (at most one), such as the `dir` of [`rule.protobuf.rust`](protobuf.md#rust) (`generated = [pb.dir]`): read-only to the job, named by `JOLT_GENERATED_DIR` in cargo's environment, its files in the job's fingerprint. |
 | `cc` | `rust.cc` | `bool` | `false` | Build scripts compile C/C++ against the task's dependencies. |
 
 Without `bin`, the package's binaries are its `[[bin]]` targets and, unless

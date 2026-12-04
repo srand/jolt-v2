@@ -1,5 +1,6 @@
-// The primitive protobuf.generate of the builtin rules rule.protobuf.cxx
-// and rule.protobuf.go (PROTO-001, PROTO-002): one job that runs protoc
+// The primitive protobuf.generate of the builtin rules rule.protobuf.cxx,
+// rule.protobuf.go and rule.protobuf.rust (PROTO-001, PROTO-002,
+// PROTO-003): one job that runs protoc
 // for all of a task's .proto files with the language's output options, and
 // the plugins the language needs. Its command names protoc and the plugins
 // by the placeholders of the rule's tool params (DSL-008), which the
@@ -19,11 +20,11 @@ namespace jolt::protobuf {
 // protobuf.generate.
 bool IsPrimitive(const std::string& kind);
 
-// Its fields: language ("cpp" or "go"), protos, import_paths, dep_protos
-// (the .proto files of the dependencies' proto artifacts, which it reads
-// but generates no code for), grpc, protoc, plugin (the language's plugin,
-// protoc-gen-go), grpc_plugin (grpc_cpp_plugin, protoc-gen-go-grpc) and
-// package (Go).
+// Its fields: language ("cpp", "go" or "rust"), protos, import_paths,
+// dep_protos (the .proto files of the dependencies' proto artifacts, which
+// it reads but generates no code for), grpc, protoc, plugin (the language's
+// plugin, protoc-gen-go, protoc-gen-prost), grpc_plugin (grpc_cpp_plugin,
+// protoc-gen-go-grpc, protoc-gen-tonic) and package (Go).
 const std::vector<cxx::FieldDecl>& Fields();
 
 struct FieldError {
@@ -42,7 +43,9 @@ std::optional<FieldError> Check(const cxx::FieldValues& fields, const std::strin
 // path, the language's output options and the plugins it runs, for each of
 // protos. Its inputs are protos, dep_protos and the .proto files below the
 // import paths that are workspace directories, which it may import; its
-// outputs are the files protoc writes for protos (PROTO-001, PROTO-002).
+// outputs are the files protoc writes for protos (PROTO-001, PROTO-002), or
+// for Rust the directory rust/, where prost writes a file per protobuf
+// package (PROTO-003).
 std::variant<cxx::Command, std::string> Translate(const cxx::FieldValues& fields, const cxx::Context& ctx);
 
 // Why a protobuf.generate job whose protoc exited with exit_code failed:

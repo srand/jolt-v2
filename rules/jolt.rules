@@ -10,8 +10,9 @@
 # make and meson, and python3, which the tests of rule.cmake and rule.meson
 # run (CMAKE-001, CMAKE-002, MESON-001, MESON-002), and git and git-lfs,
 # which the tests of rule.git run (DOWNLOAD-002), and the builtin protoc,
-# grpc_cpp_plugin, protoc-gen-go and protoc-gen-go-grpc, which the tests of
-# rule.protobuf.cxx and rule.protobuf.go run (PROTO-001, PROTO-002).
+# grpc_cpp_plugin, protoc-gen-go, protoc-gen-go-grpc, protoc-gen-prost and
+# protoc-gen-tonic, which the tests of rule.protobuf.cxx, rule.protobuf.go
+# and rule.protobuf.rust run (PROTO-001, PROTO-002, PROTO-003).
 host sh
 
 host nix-store {

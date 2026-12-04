@@ -31,7 +31,7 @@ const std::vector<FieldDecl> fields = [] {
     auto str = ValueType::Of(ValueType::Kind::string);
     auto paths = ValueType::ListOf(ValueType::Of(ValueType::Kind::path));
     return std::vector<FieldDecl>{
-        field("language", str, true, {"cpp", "go"}),
+        field("language", str, true, {"cpp", "go", "rust"}),
         field("protos", paths, true),
         field("import_paths", paths),
         field("dep_protos", paths),
@@ -221,10 +221,11 @@ std::variant<Command, std::string> Translate(const FieldValues& f, const Context
         }
     }
 
-    // Where protoc writes: cpp/ for C++, its package below the module for Go.
+    // Where protoc writes: cpp/ for C++, rust/ for Rust, its package below
+    // the module for Go.
     std::string outDir;
-    if (language == "cpp") {
-        outDir = "cpp";
+    if (language == "cpp" || language == "rust") {
+        outDir = language;
     } else {
         auto pkg = goPackage(f, ctx.task_dir);
         if (auto* e = std::get_if<1>(&pkg)) return *e;
@@ -241,6 +242,24 @@ std::variant<Command, std::string> Translate(const FieldValues& f, const Context
             if (!plugin) return std::string("a protobuf.generate job with grpc needs the field \"grpc_plugin\"");
             c.run.push_back(withProgram("--plugin=protoc-gen-grpc=", *plugin));
             c.run.push_back(withOut("--grpc_out=", outDir));
+        }
+    } else if (language == "rust") {
+        // One file per protobuf package, named by prost after the package
+        // (api.rs, foo.bar.rs), all in rust/ (PROTO-003): which ones depends
+        // on the packages the .proto files declare, so the directory is the
+        // output.
+        const Value* plugin = get(f, "plugin");
+        if (!plugin) return std::string("a protobuf.generate job for Rust needs the field \"plugin\"");
+        c.outputs.push_back("rust/");
+        c.run.push_back(withProgram("--plugin=protoc-gen-prost=", *plugin));
+        c.run.push_back(withOut("--prost_out=", outDir));
+        c.run.push_back(text("--prost_opt=flat_output_dir"));
+        if (grpc) {
+            const Value* gp = get(f, "grpc_plugin");
+            if (!gp) return std::string("a protobuf.generate job with grpc needs the field \"grpc_plugin\"");
+            c.run.push_back(withProgram("--plugin=protoc-gen-tonic=", *gp));
+            c.run.push_back(withOut("--tonic_out=", outDir));
+            c.run.push_back(text("--tonic_opt=flat_output_dir"));
         }
     } else {
         const Value* plugin = get(f, "plugin");
@@ -266,7 +285,7 @@ std::variant<Command, std::string> Translate(const FieldValues& f, const Context
                 c.outputs.push_back(under(s + ".grpc.pb.cc"));
                 c.outputs.push_back(under(s + ".grpc.pb.h"));
             }
-        } else {
+        } else if (language == "go") {
             c.outputs.push_back(under(s + ".pb.go"));
             if (grpc) c.outputs.push_back(under(s + "_grpc.pb.go"));
         }

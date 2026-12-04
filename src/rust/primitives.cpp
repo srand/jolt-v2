@@ -183,7 +183,24 @@ std::variant<Command, std::string> Translate(const std::string& kind, const Fiel
     c.inputs.push_back(*crates);
     const std::vector<Value> generated = getList(f, "generated");
     if (generated.size() > 1) return std::format("generated names {} directories, but at most one", generated.size());
-    for (const auto& g : generated) c.inputs.push_back(g);
+    // A directory a job produces is an input as a whole; a directory of the
+    // workspace by the files below it, so that they count in the
+    // fingerprint by their contents (PROTO-003).
+    for (const auto& g : generated) {
+        if (!g.producer.empty() || !ctx.files_below) {
+            c.inputs.push_back(g);
+            continue;
+        }
+        std::set<std::string> have;
+        for (const auto& in : c.inputs) {
+            if (in.producer.empty()) have.insert(in.text);
+        }
+        std::string dir = g.text;
+        while (dir.ends_with("/")) dir.pop_back();
+        for (const auto& file : ctx.files_below(dir.empty() ? std::string(".") : dir)) {
+            if (have.insert(file).second) c.inputs.push_back(Value::Path(file));
+        }
+    }
     const bool cc = getBool(f, "cc");
     if (cc) {
         for (const char* list : {"headers", "archives", "shared_libs"}) {
@@ -350,6 +367,20 @@ std::variant<std::vector<cmake::native::CreatedJob>, std::string> CreatedJobs(co
         }
         return best;
     };
+    // Whether a workspace file is below the generated directory, which every
+    // package may include (PROTO-003).
+    std::vector<std::string> generatedDirs;
+    if (auto it = list.fields.find("generated"); it != list.fields.end()) {
+        for (const auto& g : it->second.items) {
+            if (!g.producer.empty()) continue;
+            std::string dir = g.text;
+            while (dir.ends_with("/")) dir.pop_back();
+            generatedDirs.push_back(dir == "." ? std::string() : dir);
+        }
+    }
+    auto belowGenerated = [&](const std::string& file) {
+        return std::any_of(generatedDirs.begin(), generatedDirs.end(), [&](const std::string& d) { return d.empty() || file.starts_with(d + "/"); });
+    };
     std::vector<cmake::native::CreatedJob> out;
     for (const auto& p : packages) {
         if (!p.tests) continue;
@@ -372,7 +403,7 @@ std::variant<std::vector<cmake::native::CreatedJob>, std::string> CreatedJobs(co
         // depends on. The others are candidates.
         for (const auto& in : list.inputs) {
             const std::string base = filepath::Base(in.text).str();
-            if (!in.producer.empty() || base == "Cargo.toml" || base == "Cargo.lock") {
+            if (!in.producer.empty() || base == "Cargo.toml" || base == "Cargo.lock" || belowGenerated(in.text)) {
                 j.inputs.push_back(in);
                 continue;
             }

@@ -320,9 +320,9 @@ toolchain, over the jobs `rust.crates`, `rust.build`, `rust.test`,
 `rule.rust.executable` also provides `program` as a result for the later
 use lines of the task.
 
-## rule.protobuf.cxx and rule.protobuf.go
+## rule.protobuf.cxx, rule.protobuf.go and rule.protobuf.rust
 
-Generate C++ or Go from `.proto` files with one `protobuf.generate` job
+Generate C++, Go or Rust from `.proto` files with one `protobuf.generate` job
 that runs protoc for all of `protos`; they compile nothing. A task assigns
 the use to a result and passes it to a rule of the language. Guide, with
 an example: [Protocol buffers](../guide/protobuf.md).
@@ -337,11 +337,14 @@ an example: [Protocol buffers](../guide/protobuf.md).
 | `package` | `protobuf.package` | `path` | required | `rule.protobuf.go`: the directory of the Go module the generated files belong to, relative to the recipe. |
 | `protoc-gen-go` | `protobuf.protoc-gen-go` | `tool` | `host.protoc-gen-go` | `rule.protobuf.go`: Go's plugin. |
 | `protoc-gen-go-grpc` | `protobuf.protoc-gen-go-grpc` | `tool` | `host.protoc-gen-go-grpc` | `rule.protobuf.go`: Go gRPC's plugin, run with `grpc = true`. |
+| `protoc-gen-prost` | `protobuf.protoc-gen-prost` | `tool` | `host.protoc-gen-prost` | `rule.protobuf.rust`: prost's plugin. |
+| `protoc-gen-tonic` | `protobuf.protoc-gen-tonic` | `tool` | `host.protoc-gen-tonic` | `rule.protobuf.rust`: tonic's gRPC plugin, run with `grpc = true`. |
 
 | Rule | Result fields |
 | --- | --- |
 | `rule.protobuf.cxx` | `sources`: the `.pb.cc` (and `.grpc.pb.cc`) files; `headers`: the `.pb.h` (and `.grpc.pb.h`) files; `incpaths`: their directory |
 | `rule.protobuf.go` | `sources`: `<package>/<name>.pb.go` (and `<name>_grpc.pb.go`), by their paths below the module |
+| `rule.protobuf.rust` | `dir`: the directory `rust/` of the generated `.rs` files, one per protobuf package (`<package>.rs`, and `<package>.tonic.rs` with gRPC), for `rule.rust.executable`'s and `rule.rust.test`'s `generated` |
 
 | Artifact | Fields | Transitive |
 | --- | --- | --- |

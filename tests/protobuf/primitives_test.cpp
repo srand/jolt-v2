@@ -1,5 +1,5 @@
-// The primitive protobuf.generate of rule.protobuf.cxx and rule.protobuf.go
-// (PROTO-001, PROTO-002): its command, inputs and outputs, its checks, and
+// The primitive protobuf.generate of rule.protobuf.cxx, rule.protobuf.go and
+// rule.protobuf.rust (PROTO-001, PROTO-002, PROTO-003): its command, inputs and outputs, its checks, and
 // its failure's messages.
 #include "protobuf/primitives.hpp"
 
@@ -150,4 +150,61 @@ TEST(PROTO002, APackageOutsideTheTasksDirectoryIsAnError) {
     auto e = protobuf::Check(f, "svc", "svc");
     ASSERT_TRUE(e);
     EXPECT_EQ(e->field, "package");
+}
+
+namespace {
+
+cxx::FieldValues rust(std::vector<std::string> protos) {
+    return {{"language", Value::String("rust")},
+            {"protos", paths(std::move(protos))},
+            {"protoc", program("host.protoc")},
+            {"plugin", program("host.protoc-gen-prost")},
+            {"grpc_plugin", program("host.protoc-gen-tonic")}};
+}
+
+}  // namespace
+
+// protoc --prost_out through protoc-gen-prost into the directory rust/,
+// where prost names a file per protobuf package; that directory is the
+// output, since the packages are in the .proto files (PROTO-003 rules 1, 2).
+TEST(PROTO003, S01_ProtocRunsProstOutThroughProtocGenProstIntoOneDirectory) {
+    auto c = translate(rust({"tool/proto/api.proto"}));
+    EXPECT_EQ(command(c), "${host.protoc} -Itool/proto --plugin=protoc-gen-prost=${host.protoc-gen-prost} --prost_out=${out}/rust "
+                          "--prost_opt=flat_output_dir tool/proto/api.proto");
+    EXPECT_EQ(c.outputs, (std::vector<std::string>{"rust/"}));
+    EXPECT_EQ(command(c).find("tonic"), std::string::npos);
+}
+
+TEST(PROTO003, S02_WithGrpcProtocAlsoRunsProtocGenTonicIntoTheSameDirectory) {
+    auto f = rust({"tool/proto/api.proto", "tool/proto/more.proto"});
+    f["grpc"] = Value::Bool(true);
+    auto c = translate(f);
+    EXPECT_EQ(command(c), "${host.protoc} -Itool/proto --plugin=protoc-gen-prost=${host.protoc-gen-prost} --prost_out=${out}/rust "
+                          "--prost_opt=flat_output_dir --plugin=protoc-gen-tonic=${host.protoc-gen-tonic} --tonic_out=${out}/rust "
+                          "--tonic_opt=flat_output_dir tool/proto/api.proto tool/proto/more.proto");
+    EXPECT_EQ(c.outputs, (std::vector<std::string>{"rust/"}));
+}
+
+TEST(PROTO003, AJobForRustNeedsItsPlugins) {
+    auto f = rust({"api/api.proto"});
+    f.erase("plugin");
+    auto r = protobuf::Translate(f, context());
+    ASSERT_TRUE(std::holds_alternative<std::string>(r));
+    EXPECT_NE(std::get<std::string>(r).find("\"plugin\""), std::string::npos);
+    f = rust({"api/api.proto"});
+    f.erase("grpc_plugin");
+    EXPECT_TRUE(std::holds_alternative<cxx::Command>(protobuf::Translate(f, context())));  // not without grpc
+    f["grpc"] = Value::Bool(true);
+    r = protobuf::Translate(f, context());
+    ASSERT_TRUE(std::holds_alternative<std::string>(r));
+    EXPECT_NE(std::get<std::string>(r).find("\"grpc_plugin\""), std::string::npos);
+}
+
+// The .proto files it may import are its inputs, as for C++ (PROTO-001
+// rule 3, PROTO-003 rule 1).
+TEST(PROTO003, TheProtoFilesBelowTheImportPathsAreInputs) {
+    auto c = translate(rust({"api/api.proto"}), context({"api/api.proto", "api/common.proto", "api/README.md"}));
+    std::vector<std::string> inputs;
+    for (const auto& in : c.inputs) inputs.push_back(in.text);
+    EXPECT_EQ(inputs, (std::vector<std::string>{"api/api.proto", "api/common.proto"}));
 }

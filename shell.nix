@@ -7,8 +7,8 @@
 # MESON-001), rustc, cargo and a glibc gcc for the tests of the Rust rules
 # (RUST-001), protoc, which generates C++ from the contracts' .proto files
 # (rules/jolt.rules, ADR-0010), and protoc's plugins and static protobuf and
-# gRPC libraries, for the tests of rule.protobuf.cxx and rule.protobuf.go
-# (PROTO-001, PROTO-002).
+# gRPC libraries, for the tests of rule.protobuf.cxx, rule.protobuf.go and
+# rule.protobuf.rust (PROTO-001, PROTO-002, PROTO-003).
 #
 #   nix-shell
 #   artifacts/jolt/bin/jolt build
@@ -165,9 +165,27 @@ let
   # g++ is beside the gcc that name links to).
   rustc = pkgs.pkgsCross.musl64.buildPackages.rustc;
 
+  # The Rust protobuf runtime prost, which the code that protoc-gen-prost
+  # generates uses, for the tests of rule.protobuf.rust (PROTO-003): the
+  # .crate files that tests/protobuf/prost/Cargo.lock locks, fetched from
+  # crates.io by their checksums, with that Cargo.lock and its Cargo.toml.
+  # The tests serve the crates from their registry.
+  prostLock = ./tests/protobuf/prost/Cargo.lock;
+  prostCrates = pkgs.runCommand "jolt-test-prost-crates" { } (''
+    mkdir -p $out/crates
+    cp ${prostLock} $out/Cargo.lock
+    cp ${./tests/protobuf/prost/Cargo.toml} $out/Cargo.toml
+  '' + builtins.concatStringsSep "" (map (p: ''
+    cp ${pkgs.fetchurl {
+      name = "${p.name}-${p.version}.crate";
+      url = "https://static.crates.io/crates/${p.name}/${p.name}-${p.version}.crate";
+      sha256 = p.checksum;
+    }} $out/crates/${p.name}-${p.version}.crate
+  '') (builtins.filter (p: p ? checksum) (builtins.fromTOML (builtins.readFile prostLock)).package)));
+
   tools = pkgs.runCommand "jolt-host-tools" { } ''
     mkdir -p $out/bin
-    for p in ${pkgs.cmake} ${pkgs.ninja} ${meson} ${pkgs.protobuf} ${pkgs.git} ${pkgs.git-lfs} ${pkgs.protoc-gen-go} ${pkgs.protoc-gen-go-grpc}; do
+    for p in ${pkgs.cmake} ${pkgs.ninja} ${meson} ${pkgs.protobuf} ${pkgs.git} ${pkgs.git-lfs} ${pkgs.protoc-gen-go} ${pkgs.protoc-gen-go-grpc} ${pkgs.protoc-gen-prost} ${pkgs.protoc-gen-tonic}; do
       ln -s $p/bin/* $out/bin/
     done
     ln -s ${pkgs.grpc}/bin/grpc_cpp_plugin $out/bin/
@@ -213,5 +231,9 @@ in
     # tests of rule.protobuf.go serve from their module proxy (PROTO-002).
     export JOLT_TEST_GO_PROTOBUF=${pkgs.protoc-gen-go.src}
     export JOLT_TEST_GO_PROTOBUF_VERSION=v${pkgs.protoc-gen-go.version}
+    # The crates of the Rust protobuf runtime prost with their Cargo.lock,
+    # which the tests of rule.protobuf.rust serve from their registry
+    # (PROTO-003).
+    export JOLT_TEST_RUST_PROST=${prostCrates}
   '';
 }

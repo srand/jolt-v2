@@ -1,7 +1,7 @@
 # Protocol buffers
 
-The builtin rules `rule.protobuf.cxx` and `rule.protobuf.go` run protoc
-for a task's `.proto` files, with gRPC services if you ask for them. They
+The builtin rules `rule.protobuf.cxx`, `rule.protobuf.go` and
+`rule.protobuf.rust` run protoc for a task's `.proto` files, with gRPC services if you ask for them. They
 only generate code: a task assigns the use to a
 [result](../language/data-flow.md) and passes what it generates to a rule
 of the language, which compiles it. Nothing generated is checked in.
@@ -86,6 +86,42 @@ task svc {
   and `go.sum`, like any module: without it, the generated code doesn't
   build, with go build's error.
 
+## Rust
+
+```jolt
+# tool/jolt.build
+task tool {
+  pb = use rule.protobuf.rust { protos = ["proto/api.proto"] }
+  use rule.rust.executable { generated = [pb.dir] }
+}
+```
+
+```rust
+// tool/src/main.rs
+mod api {
+    include!(concat!(env!("JOLT_GENERATED_DIR"), "/api.rs"));
+}
+```
+
+- The job runs protoc with `--prost_out` through `protoc-gen-prost`, and
+  with `grpc = true` also `--tonic_out` through `protoc-gen-tonic`, into
+  one directory, `rust/` of its output.
+- prost writes one file per protobuf package, named after the package:
+  `package api;` gives `api.rs`, `package foo.bar;` gives `foo.bar.rs`.
+  With gRPC, tonic writes the package's services to `api.tonic.rs`, which
+  `api.rs` includes, so the crate includes `api.rs` alone.
+- The result's `dir` is that directory. `rule.rust.executable` and
+  `rule.rust.test` take it as `generated`, a list of at most one
+  directory: their job sees it read-only, and cargo, build scripts and
+  rustc see it as `JOLT_GENERATED_DIR`. Its files count in the job's
+  fingerprint, so a changed `.proto` file rebuilds the crate. See
+  [Rust programs](rust.md).
+- The Rust protobuf runtime, the crate `prost` (and `tonic` with gRPC),
+  comes from the workspace's `Cargo.lock`, like any crate: without it, the
+  generated code doesn't build, with cargo's error. Its version must be
+  one the plugins generate code for (prost 0.14 for protoc-gen-prost
+  0.5).
+
 ## Imports between tasks
 
 Each protobuf rule publishes the artifact `proto`, with the `.proto` files
@@ -131,7 +167,8 @@ of the tasks it requires directly.
 ## protoc and the plugins
 
 protoc and each plugin are [tool params](../rules/tools-and-hosts.md#tool-params):
-`protoc`, `grpc_cpp_plugin`, `protoc-gen-go` and `protoc-gen-go-grpc`.
+`protoc`, `grpc_cpp_plugin`, `protoc-gen-go`, `protoc-gen-go-grpc`,
+`protoc-gen-prost` and `protoc-gen-tonic`.
 By default each is the builtin host program of that name, found on the
 `PATH` of the machine that runs the job. A task can use a program its
 workspace builds instead, in its use block or in task scope:

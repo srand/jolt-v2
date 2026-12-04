@@ -159,6 +159,59 @@ TEST(RUST001, AGeneratedDirectoryIsAnInputGivenToTheHelper) {
     EXPECT_NE(std::get<std::string>(c).find("at most one"), std::string::npos);
 }
 
+// generated may also be a directory of the workspace: its files are the
+// job's inputs, so that they count in its fingerprint by their contents,
+// once each (PROTO-003 rule 3).
+TEST(PROTO003, AGeneratedWorkspaceDirectoryCountsByItsFiles) {
+    auto tree = single;
+    tree["gen/api.rs"] = "pub struct Hello;\n";
+    tree["gen/sub/more.rs"] = "";
+    tree["tool/src/gen/inner.rs"] = "";
+    auto f = fields();
+    f["generated"] = Value::List({Value::Path("gen")});
+    auto cmd = command("rust.build", f, context(tree));
+    auto has = [&](const std::string& p) { return std::count_if(cmd.inputs.begin(), cmd.inputs.end(), [&](const Value& v) { return v.text == p; }); };
+    EXPECT_EQ(has("gen/api.rs"), 1);
+    EXPECT_EQ(has("gen/sub/more.rs"), 1);
+    EXPECT_EQ(has("gen"), 0);
+    EXPECT_NE(args(cmd).find("--generated=gen "), std::string::npos) << args(cmd);
+    // A directory inside the package's is among its files already.
+    f["generated"] = Value::List({Value::Path("tool/src/gen")});
+    cmd = command("rust.build", f, context(tree));
+    EXPECT_EQ(has("tool/src/gen/inner.rs"), 1);
+}
+
+// Every test job a listing creates reads the generated directory, whichever
+// package includes its files (PROTO-003 rule 3, RUST-002).
+TEST(PROTO003, EveryCreatedTestJobReadsTheGeneratedDirectory) {
+    auto tree = workspace;
+    tree["gen/api.rs"] = "";
+    auto f = fields();
+    f.erase("bin");
+    f["profile"] = Value::String("test");
+    for (const auto& generated : {Value::Path("gen"), Value::Generated("tool.test@linux-amd64/protobuf.rust#0", "rust/")}) {
+        f["generated"] = Value::List({generated});
+        auto cmd = command("rust.list", f, context(tree));
+        jolt::dsl::DeclaredJob list;
+        list.id = "tool.test@linux-amd64/rust.test#1";
+        list.kind = "rust.list";
+        list.fields = f;
+        list.inputs = cmd.inputs;
+        list.run = cmd.run;
+        list.outputs = cmd.outputs;
+        std::vector<ListedPackage> listed = {{"parse", "tool/parse", true, {}}, {"store", "tool/store", true, {"tool/parse"}}};
+        auto created = jolt::rust::CreatedJobs(list, EncodeListing(listed));
+        ASSERT_TRUE(std::holds_alternative<std::vector<jolt::cmake::native::CreatedJob>>(created)) << std::get<std::string>(created);
+        const std::string want = generated.producer.empty() ? "gen/api.rs" : "rust/";
+        for (const auto& j : std::get<std::vector<jolt::cmake::native::CreatedJob>>(created)) {
+            EXPECT_TRUE(std::any_of(j.job.inputs.begin(), j.job.inputs.end(), [&](const Value& v) { return v.text == want; })) << j.label << " " << want;
+            std::string a;
+            for (const auto& v : j.job.run) a += plain(v) + " ";
+            EXPECT_NE(a.find("--generated="), std::string::npos) << a;
+        }
+    }
+}
+
 TEST(RUST001, ABinaryMustBeChosenAmongSeveral) {
     auto tree = single;
     tree["tool/src/bin/other.rs"] = "";

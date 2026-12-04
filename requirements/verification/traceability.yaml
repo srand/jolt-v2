@@ -2614,3 +2614,22 @@ requirements:
         ref: tests/acceptance/protobuf_test.cpp#ProtobufGoTest.PROTO002
       - kind: unit
         ref: tests/protobuf/primitives_test.cpp#PROTO002
+  - id: PROTO-003
+    implementation:
+      - src/builtin/protobuf.rules
+      - src/protobuf/primitives.hpp
+      - src/protobuf/primitives.cpp
+      - src/builtin/rust.rules
+      - src/rust/primitives.cpp
+      - src/rust/helper.cpp
+      - src/engine/execute.cpp
+      - shell.nix
+      - tests/protobuf/prost/Cargo.toml
+      - tests/protobuf/prost/Cargo.lock
+    evidence:
+      - kind: acceptance
+        ref: tests/acceptance/protobuf_test.cpp#ProtobufRustTest.PROTO003
+      - kind: unit
+        ref: tests/protobuf/primitives_test.cpp#PROTO003
+      - kind: unit
+        ref: tests/rust/primitives_test.cpp#PROTO003

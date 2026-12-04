@@ -1,4 +1,4 @@
-# The builtin protobuf rules (PROTO-001, PROTO-002), over the primitive
+# The builtin protobuf rules (PROTO-001, PROTO-002, PROTO-003), over the primitive
 # protobuf.generate: one job that runs protoc for all of a task's .proto
 # files. Their params have short names in the family protobuf, so tasks set
 # them as protobuf.<name> (DSL-008). They only generate code: a task assigns
@@ -19,12 +19,17 @@ host protoc {
   dirs = ["../include"]
 }
 
-# The plugins protoc runs: gRPC's for C++, and Go's and Go gRPC's.
+# The plugins protoc runs: gRPC's for C++, Go's and Go gRPC's, and prost's
+# and tonic's for Rust.
 host grpc_cpp_plugin
 
 host protoc-gen-go
 
 host protoc-gen-go-grpc
+
+host protoc-gen-prost
+
+host protoc-gen-tonic
 
 # C++: <name>.pb.cc and <name>.pb.h for each of protos, and with
 # grpc = true <name>.grpc.pb.cc and <name>.grpc.pb.h, in the directory cpp/
@@ -89,4 +94,38 @@ rule protobuf.go {
     incpaths: list<path> = import_paths
   }
   provides sources += outputs(".go")
+}
+
+# Rust: a file per protobuf package, named by prost after the package
+# (api.rs, foo.bar.rs), and with grpc = true the package's services in
+# <package>.tonic.rs, which its file includes, all in the directory rust/ of
+# its job's output. Its result's dir goes to rule.rust.executable or
+# rule.rust.test as their generated, whose crate includes a file with
+# include!(concat!(env!("JOLT_GENERATED_DIR"), "/api.rs")). The Rust
+# protobuf runtime (prost, and tonic with grpc) comes from the crate's
+# Cargo.lock (RUST-003).
+rule protobuf.rust {
+  param protos: list<path>
+  param import_paths: list<path> = unique([for p in protos: p.dir])
+  param grpc: bool = false
+  param protoc: tool = host.protoc
+  param protoc-gen-prost: tool = host.protoc-gen-prost
+  param protoc-gen-tonic: tool = host.protoc-gen-tonic
+
+  job protobuf.generate {
+    language     = "rust"
+    protos       = protos
+    import_paths = import_paths + deps.proto.incpaths
+    dep_protos   = deps.proto.files
+    grpc         = grpc
+    protoc       = "${protoc}"
+    plugin       = "${protoc-gen-prost}"
+    grpc_plugin  = "${protoc-gen-tonic}"
+  }
+
+  export proto {
+    files: list<path>    = protos
+    incpaths: list<path> = import_paths
+  }
+  provides dir = outputs("rust/")[0]
 }

@@ -1,11 +1,14 @@
-// End-to-end tests of rule.protobuf.cxx and rule.protobuf.go (PROTO-001,
-// PROTO-002): protoc and its plugins generate code that rule.cxx.library
-// compiles and a program links against static protobuf and gRPC
-// libraries, and Go that go build reads through -overlay with the Go
-// protobuf runtime from a module proxy implemented in the test program.
-// nix-shell provides protoc, its plugins, the libraries (through
-// PKG_CONFIG_PATH) and the runtime's source (shell.nix); without one of
-// them, the tests that need it skip with a message naming it.
+// End-to-end tests of rule.protobuf.cxx, rule.protobuf.go and
+// rule.protobuf.rust (PROTO-001, PROTO-002, PROTO-003): protoc and its
+// plugins generate code that rule.cxx.library compiles and a program links
+// against static protobuf and gRPC libraries, Go that go build reads
+// through -overlay with the Go protobuf runtime from a module proxy
+// implemented in the test program, and Rust that a crate includes from
+// JOLT_GENERATED_DIR, built with prost's crates from a registry implemented
+// in the test program. nix-shell provides protoc, its plugins, the
+// libraries (through PKG_CONFIG_PATH), the Go runtime's source and prost's
+// crates (shell.nix); without one of them, the tests that need it skip
+// with a message naming it.
 #include "engine/session.hpp"
 #include "golang/modules.hpp"
 #include "ident/run.hpp"
@@ -587,4 +590,256 @@ TEST_F(ProtobufGoTest, PROTO002_S02_GrpcServicesAreGeneratedWithGrpcTrue) {
     // generated code doesn't build, with go build's error (PROTO-002 rule 4).
     EXPECT_NE(r.exit_code, 0);
     EXPECT_NE((errors(r) + printed).find("google.golang.org/grpc"), std::string::npos) << errors(r) << printed;
+}
+
+// ---- PROTO-003: Rust
+
+namespace {
+
+// Sends static.crates.io's requests to the test's registry (as in
+// rust_test.cpp).
+class ToRegistry : public gopp::http::RoundTripper {
+public:
+    ToRegistry(gopp::ptr<gopp::http::RoundTripper> inner, std::string host) : inner_(std::move(inner)), host_(std::move(host)) {}
+    std::pair<gopp::ptr<gopp::http::Response>, gopp::error> RoundTrip(gopp::http::Request& r) override {
+        if (r.URL.Host == "static.crates.io") {
+            r.URL.Host = gopp::string(host_);
+            r.Host = gopp::string(host_);
+        }
+        return inner_->RoundTrip(r);
+    }
+
+private:
+    gopp::ptr<gopp::http::RoundTripper> inner_;
+    std::string host_;
+};
+
+// The program of PROTO-003's Background: it includes the generated api.rs
+// and round-trips a message through prost. Its build script records what
+// it sees of JOLT_GENERATED_DIR: the directory, and whether a generated
+// file there opens for writing.
+const char* rustMain = R"(mod api {
+    include!(concat!(env!("JOLT_GENERATED_DIR"), "/api.rs"));
+}
+include!(concat!(env!("OUT_DIR"), "/probe.rs"));
+
+use prost::Message;
+
+fn main() {
+    let b = api::Hello { name: "jolt".into() }.encode_to_vec();
+    println!("{}", api::Hello::decode(&b[..]).unwrap().name);
+    println!("{}", GENERATED);
+    println!("{}", WRITABLE);
+}
+)";
+
+const char* rustBuildScript = R"(fn main() {
+    let dir = std::env::var("JOLT_GENERATED_DIR").unwrap();
+    let writable = std::fs::OpenOptions::new().append(true).open(format!("{}/api.rs", dir)).is_ok();
+    let out = std::env::var("OUT_DIR").unwrap();
+    std::fs::write(format!("{}/probe.rs", out), format!("const GENERATED: &str = {:?};\nconst WRITABLE: bool = {};\n", dir, writable)).unwrap();
+}
+)";
+
+class ProtobufRustTest : public ::testing::Test {
+protected:
+    std::string base, ws, cache;
+    std::string printed;
+    gopp::ptr<gopp::httptest::Server> server;
+    std::map<std::string, std::string> served;  // by path; others are 404
+
+    void SetUp() override {
+        if (auto why = jolt::sandbox::Unavailable()) GTEST_SKIP() << *why;
+        for (const char* p : {"protoc", "protoc-gen-prost", "rustc", "cargo"}) {
+            if (!OnPath(p)) GTEST_SKIP() << "no " << p << " on PATH: rule.protobuf.rust isn't tested (PROTO-003)";
+        }
+        const std::string prost(gopp::os::Getenv("JOLT_TEST_RUST_PROST").view());
+        if (prost.empty() || !Exists(Join(prost, "Cargo.lock"))) {
+            GTEST_SKIP() << "no JOLT_TEST_RUST_PROST, the crates of the Rust protobuf runtime prost (shell.nix): rule.protobuf.rust isn't tested "
+                            "(PROTO-003)";
+        }
+        // The registry, which serves the crates that Cargo.lock locks,
+        // <name>-<version>.crate, at /crates/<name>/<name>-<version>.crate.
+        for (const auto& file : ReadDirNames(Join(prost, "crates"))) {
+            std::size_t dash = std::string::npos;
+            for (std::size_t k = 0; k + 1 < file.size(); ++k) {
+                if (file[k] == '-' && file[k + 1] >= '0' && file[k + 1] <= '9') dash = k;
+            }
+            if (dash == std::string::npos) continue;
+            served["/crates/" + file.substr(0, dash) + "/" + file] = ReadFile(Join(prost, "crates", file));
+        }
+        server = gopp::httptest::NewTLSServer(gopp::make_ptr<gopp::http::HandlerFunc>([this](gopp::http::ResponseWriter& w, gopp::http::Request& r) {
+            gopp::io::ReadAll(*r.Body);
+            auto it = served.find(r.URL.Path.str());
+            if (it == served.end()) {
+                w.WriteHeader(404);
+                gopp::io::WriteString(w, "not found");
+                return;
+            }
+            gopp::io::WriteString(w, it->second);
+        }));
+        std::string home(gopp::os::Getenv("HOME").view());
+        base = Join(home.empty() ? std::string(".") : home, ".cache", "jolt-tests",
+                    "protobufrust-" + std::to_string(gopp::os::Getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
+        RemoveAll(base);
+        ws = Join(base, "ws");
+        cache = Join(base, "cache");
+        // A Rust program links with the configuration's C/C++ toolchain: in
+        // the Nix shell the glibc gcc of the gnu target (RUST-001).
+        std::string cxx = "gcc", defs = "# none\n";
+        if (auto gnu = OnPath("x86_64-unknown-linux-gnu-gcc")) {
+            const std::string gcc = Canonical(*gnu);
+            cxx = "gnu";
+            defs = "toolchain gnu : gcc {\n  cc  = \"" + gcc + "\"\n  cxx = \"" + Join(gcc.substr(0, gcc.rfind('/')), "g++") + "\"\n}\n";
+        }
+        write("jolt.workspace", "workspace {\n  default_config = linux-amd64\n  rules          = \"rules\"\n}\n\nconfig linux-amd64 {\n  os        = \"linux\"\n"
+                                "  arch      = \"amd64\"\n  toolchain = [\"" +
+                                    cxx + "\", \"rust\"]\n}\n");
+        write("rules/toolchains.rules", defs);
+        // PROTO-003's Background: tool/Cargo.lock locks prost.
+        write("tool/jolt.build", recipe(false));
+        write("tool/Cargo.toml", ReadFile(Join(prost, "Cargo.toml")));
+        write("tool/Cargo.lock", ReadFile(Join(prost, "Cargo.lock")));
+        write("tool/build.rs", rustBuildScript);
+        write("tool/src/main.rs", rustMain);
+        write("tool/proto/api.proto", "syntax = \"proto3\";\npackage api;\nmessage Hello { string name = 1; }\n");
+    }
+    void TearDown() override {
+        if (server) server->Close();
+        if (base.empty()) return;
+        MakeTreeWritable(base);
+        RemoveAll(base);
+    }
+    // generated is a list of at most one directory (RUST-001).
+    static std::string recipe(bool grpc) {
+        return std::format("task tool {{\n  pb = use rule.protobuf.rust {{\n    protos = [\"proto/api.proto\"]\n{}  }}\n"
+                           "  use rule.rust.executable {{ generated = [pb.dir] }}\n}}\n",
+                           grpc ? "    grpc   = true\n" : "");
+    }
+    void write(const std::string& rel, const std::string& text) { WriteFile(Join(ws, rel), text); }
+    SessionResult run(std::vector<std::string> requests) {
+        printed.clear();
+        SessionOptions o;
+        o.cwd = ws;
+        o.requests = std::move(requests);
+        o.cache_dir = cache;
+        o.run_jobs = true;
+        o.print = [this](const std::string& s) { printed += s; };
+        o.http.transport = gopp::make_ptr<ToRegistry>(server->Client().Transport, server->URL.str().substr(std::string_view("https://").size()));
+        o.http.waits = {};
+        return RunSession(o);
+    }
+    static std::string errors(const SessionResult& r) {
+        std::string s;
+        for (const auto& e : r.errors) s += e + "\n";
+        return s;
+    }
+    static std::vector<const jolt::dsl::DeclaredJob*> jobs(const SessionResult& r, const std::string& kind) {
+        std::vector<const jolt::dsl::DeclaredJob*> out;
+        for (const auto& i : r.instances) {
+            for (const auto& j : i.jobs) {
+                if (j.kind == kind) out.push_back(&j);
+            }
+        }
+        return out;
+    }
+    static std::string command(const jolt::dsl::DeclaredJob& j) {
+        std::string out;
+        for (const auto& a : j.run) out += plain(a) + "\n";
+        return out;
+    }
+    static const JobInfo* ranJob(const SessionResult& r, const std::string& part) {
+        for (const auto& j : r.jobs) {
+            if (j.kind == "job" && j.name.find(part) != std::string::npos) return &j;
+        }
+        return nullptr;
+    }
+    // A file the local cache holds whose path ends in suffix, as text.
+    std::string cached(const std::string& suffix) const {
+        for (const auto& rel : WalkTree(Join(cache, "artifacts"))) {
+            if (rel.ends_with(suffix) && IsRegular(Join(cache, "artifacts", rel))) return ReadFile(Join(cache, "artifacts", rel));
+        }
+        return {};
+    }
+};
+
+}  // namespace
+
+TEST_F(ProtobufRustTest, PROTO003_S01_GeneratedRustIsIncludedByTheCrate) {
+    auto r = run({"tool"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    // One protobuf.generate job runs protoc --prost_out with protoc-gen-prost.
+    auto gen = jobs(r, "protobuf.generate");
+    ASSERT_EQ(gen.size(), 1u);
+    const std::string cmd = command(*gen[0]);
+    for (const char* s : {"${host.protoc}\n", "--plugin=protoc-gen-prost=${host.protoc-gen-prost}\n", "--prost_out=${out}/rust\n"}) {
+        EXPECT_NE(cmd.find(s), std::string::npos) << s << "\n" << cmd;
+    }
+    EXPECT_EQ(cmd.find("tonic"), std::string::npos) << cmd;
+    EXPECT_EQ(gen[0]->outputs, std::vector<std::string>{"rust/"});
+    // The rust.build job reads pb.dir, the generated directory, as an
+    // input produced by the protobuf.generate job, which it names to the
+    // helper for JOLT_GENERATED_DIR.
+    auto build = jobs(r, "rust.build");
+    ASSERT_EQ(build.size(), 1u);
+    EXPECT_TRUE(std::any_of(build[0]->inputs.begin(), build[0]->inputs.end(),
+                            [&](const jolt::dsl::Value& v) { return v.text == "rust/" && v.producer == gen[0]->id; }));
+    EXPECT_NE(command(*build[0]).find("--generated=rust/\n"), std::string::npos) << command(*build[0]);
+    // The binary builds: it included api.rs from JOLT_GENERATED_DIR, the
+    // staged directory, which the job can't write to.
+    const std::string out = jolt::ident::Output({Join(ws, ".jolt/out/linux-amd64/tool/bin/tool")}).value_or("(failed)");
+    ASSERT_TRUE(out.starts_with("jolt\n")) << out;
+    std::string dir = out.substr(5, out.find('\n', 5) - 5);
+    EXPECT_TRUE(dir.ends_with("/rust")) << dir;
+    EXPECT_EQ(dir.find(ws), std::string::npos) << dir;
+    EXPECT_TRUE(out.ends_with("\nfalse\n")) << out;
+    EXPECT_NE(cached("rust/api.rs").find("pub struct Hello"), std::string::npos);
+}
+
+// The generated files count in the rust.build job's fingerprint: built
+// again, nothing runs; with another .proto, both jobs run again and the
+// crate sees the new field (PROTO-003 rule 3, IDENT-INV-001).
+TEST_F(ProtobufRustTest, PROTO003_TheGeneratedFilesCountInTheBuildsFingerprint) {
+    auto r = run({"tool"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    r = run({"tool"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_FALSE(ranJob(r, "protobuf.generate")) << printed;
+    EXPECT_FALSE(ranJob(r, "rust.build")) << printed;
+    write("tool/proto/api.proto", "syntax = \"proto3\";\npackage api;\nmessage Hello { string name = 1; int32 id = 2; }\n");
+    std::string program = rustMain;
+    const std::string field = "name: \"jolt\".into()";
+    program.replace(program.find(field), field.size(), field + ", id: 7");
+    write("tool/src/main.rs", program);
+    r = run({"tool"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_TRUE(ranJob(r, "protobuf.generate")) << printed;
+    EXPECT_TRUE(ranJob(r, "rust.build")) << printed;
+    EXPECT_TRUE(jolt::ident::Output({Join(ws, ".jolt/out/linux-amd64/tool/bin/tool")}).value_or("").starts_with("jolt\n"));
+}
+
+TEST_F(ProtobufRustTest, PROTO003_S02_GrpcServicesAreGeneratedWithGrpcTrue) {
+    if (!OnPath("protoc-gen-tonic")) GTEST_SKIP() << "no protoc-gen-tonic on PATH: gRPC services aren't tested (PROTO-003)";
+    write("tool/jolt.build", recipe(true));
+    write("tool/proto/api.proto", "syntax = \"proto3\";\npackage api;\nmessage Hello { string name = 1; }\nservice Greeter { rpc Say(Hello) returns (Hello); }\n");
+    auto r = run({"tool"});
+    // protoc also runs protoc-gen-tonic, into the same directory.
+    auto gen = jobs(r, "protobuf.generate");
+    ASSERT_EQ(gen.size(), 1u) << errors(r);
+    const std::string cmd = command(*gen[0]);
+    for (const char* s : {"--plugin=protoc-gen-prost=${host.protoc-gen-prost}\n", "--plugin=protoc-gen-tonic=${host.protoc-gen-tonic}\n", "--tonic_out=${out}/rust\n"}) {
+        EXPECT_NE(cmd.find(s), std::string::npos) << s << "\n" << cmd;
+    }
+    const JobInfo* ran = ranJob(r, "protobuf.generate");
+    ASSERT_TRUE(ran) << printed;
+    EXPECT_EQ(ran->state, State::succeeded) << errors(r);
+    // The generated directory holds the service code, which api.rs includes.
+    EXPECT_NE(cached("rust/api.rs").find("include!(\"api.tonic.rs\");"), std::string::npos);
+    const std::string services = cached("rust/api.tonic.rs");
+    EXPECT_NE(services.find("pub mod greeter_client"), std::string::npos) << services;
+    EXPECT_NE(services.find("pub mod greeter_server"), std::string::npos) << services;
+    // Cargo.lock doesn't lock tonic, so the generated code doesn't build,
+    // with cargo's error (PROTO-003 rule 4).
+    EXPECT_NE(r.exit_code, 0);
+    EXPECT_NE((errors(r) + printed).find("tonic"), std::string::npos) << errors(r) << printed;
 }

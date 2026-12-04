@@ -3461,6 +3461,10 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     for (const auto& o : job.outputs) {
         std::string p = slash(slash(stage, "out"), o.ends_with("/") ? o.substr(0, o.size() - 1) : o);
         os::MkdirAll(parentPath(p), 0777);
+        // protoc writes into a directory that exists: rule.protobuf.rust's
+        // rust/, where its plugins write a file per protobuf package
+        // (PROTO-003).
+        if (o.ends_with("/") && protobuf::IsPrimitive(job.kind)) os::MkdirAll(p, 0777);
     }
     // The directory of the recipe that defines its task (CXX-001); the build
     // directory for the jobs of rule.cmake's native mode (CMAKE-002).
