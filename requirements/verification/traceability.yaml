@@ -863,6 +863,10 @@ requirements:
         ref: tests/acceptance/named_toolchain_test.cpp#NamedToolchainTest.SANDBOX001_AJobReadsTheLibraryDirectoriesItsCompilerReports
       - kind: integration
         ref: tests/acceptance/named_toolchain_test.cpp#NamedToolchainTest.SANDBOX001_TheMachinesClangFindsItsGccInstallation
+      # Rule 16: a dependency artifact's directory that also holds workspace
+      # files is staged file by file, not shown as one producer's view.
+      - kind: acceptance
+        ref: tests/acceptance/cxx_rules_test.cpp#CxxRulesTest.SANDBOX001_AHeadersArtifactWithWorkspaceAndGeneratedHeadersIsStagedWhole
   - id: ENGINE-004
     implementation:
       - src/engine/execute.hpp

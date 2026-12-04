@@ -3672,9 +3672,14 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         return dir;
     };
     if (ViewsDependencies()) {
+        std::vector<std::string> workspaceFiles;  // where the workspace files of artifacts are staged
         for (const auto& [key, where] : req.staged) {
             auto nl = key.find('\n');
-            if (nl == std::string::npos || nl == 0) continue;
+            if (nl == std::string::npos) continue;
+            if (nl == 0) {
+                workspaceFiles.push_back(where);
+                continue;
+            }
             const std::string producer = key.substr(0, nl);
             auto dir = nameDir(where, key.substr(nl + 1));
             if (!dir) continue;
@@ -3685,6 +3690,13 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
             for (const auto& [other, op] : byName) {
                 if (other == dir) continue;
                 if (other.starts_with(dir + "/") || dir.starts_with(other + "/")) producer.clear();
+            }
+            // A directory that also holds a workspace file, as a headers
+            // artifact holds the task's headers beside generated ones, is
+            // no producer's alone: a view of the producer's artifact there
+            // would hide that file.
+            for (const auto& w : workspaceFiles) {
+                if (w.starts_with(dir + "/")) producer.clear();
             }
         }
     }

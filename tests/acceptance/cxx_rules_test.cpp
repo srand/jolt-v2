@@ -290,6 +290,58 @@ rule copy.file {
 // its archive artifact, or with cxx.shared = true of its shared artifact
 // (CXX-002); a later use line of the same task reads out.library through a
 // path param, waits for the job that makes the library, and reads it.
+// A dependency's headers artifact that holds the task's own headers beside
+// headers a job of the task generates, as examples/protobuf's greeting:
+// the dependent's compile reads both where the artifact is staged, the
+// workspace headers not hidden by a view of the generating job's artifact
+// (SANDBOX-001 rule 16, CXX-001, CXX-002 rule 6).
+TEST_F(CxxRulesTest, SANDBOX001_AHeadersArtifactWithWorkspaceAndGeneratedHeadersIsStagedWhole) {
+    if (auto why = jolt::sandbox::Unavailable()) GTEST_SKIP() << *why;
+    HelperOnPath();  // host jolttest
+    write("jolt.workspace", R"(workspace {
+  default_config = linux-amd64-gcc
+  rules          = "build/rules"
+}
+config linux-amd64-gcc {
+  os        = "linux"
+  arch      = "amd64"
+  toolchain = "gcc"
+}
+)");
+    write("build/rules/gen.rules", R"(host jolttest
+
+rule gen.header {
+  param file: path
+  use host.jolttest
+  job {
+    inputs  = [file]
+    outputs = ["gen.h"]
+    run     = ["${host.jolttest}", "__jolt-test", "copy", file, "${out}/gen.h"]
+  }
+  provides headers += outputs(".h")
+}
+)");
+    write("mixed/jolt.build", R"(task mixed {
+  g = use rule.gen.header
+  gen.file = "gen.h.in"
+  use rule.cxx.library { use g }
+  cxx.sources = ["mixed.cpp"]
+  cxx.headers = ["include/mixed/mixed.h"]
+  export headers {
+    incpaths = ["include"]
+  }
+}
+)");
+    write("mixed/gen.h.in", "#define MIXED_GEN 1\n");
+    write("mixed/include/mixed/mixed.h", "int mixed();\n");
+    write("mixed/mixed.cpp", "#include \"mixed/mixed.h\"\nint mixed() { return 7; }\n");
+    write("user/jolt.build", "task user {\n  use rule.cxx.executable\n  requires    = [mixed]\n  cxx.sources = [\"main.cpp\"]\n}\n");
+    write("user/main.cpp", "#include <cstdio>\n#include <mixed/mixed.h>\nint main() { std::printf(\"%d\\n\", mixed()); }\n");
+    auto r = run({"user"}, true);
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_EQ(runProgram(Join(ws, ".jolt/out/linux-amd64-gcc/user/bin/user")), "7\n");
+}
+
 TEST_F(CxxRulesTest, DSL008_S51_CxxLibraryFeedsALaterRuleOfTheSameTask) {
     if (auto why = jolt::sandbox::Unavailable()) GTEST_SKIP() << *why;
     HelperOnPath();  // host jolttest
