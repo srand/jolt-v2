@@ -1641,6 +1641,7 @@ private:
             if (!tree) return std::format("{}: the image of its root task \"{}\" isn't in the shared cache {}", req.name, req.root->task, shared_->Url());
             desc.root = dist::DependencyArtifact{pfp, *tree, ident::Hex(pfp), std::nullopt};
             desc.root_digest = desc.influences.root;
+            desc.root_toolchain = r.root_toolchain;
         }
 
         auto wire = gopp::make_ptr<dist::pb::JobDescription>(dist::ToWire(desc));

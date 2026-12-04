@@ -105,6 +105,9 @@ struct Description {
     // the toolchain and host programs inside it.
     std::optional<DependencyArtifact> root;
     std::string root_digest;  // sha256:<hex>
+    // With root, the C/C++ toolchain the client found inside the image, if
+    // the job has one (JobDescription.root_toolchain).
+    std::optional<engine::RootDrivers> root_toolchain;
 };
 
 // The execution part of what the client's executor receives for a job;

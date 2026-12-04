@@ -664,6 +664,13 @@ pb::JobDescription ToWire(const Description& d) {
             sum[k] = static_cast<std::uint8_t>(std::stoi(hex.substr(2 * k, 2), nullptr, 16));
         }
         p.RootDigest = bytes(sum);
+        if (d.root_toolchain) {
+            p.RootToolchain = make_ptr<pb::RootToolchain>();
+            p.RootToolchain->Kind = str(d.root_toolchain->kind);
+            p.RootToolchain->Cc = str(d.root_toolchain->cc);
+            p.RootToolchain->Cxx = str(d.root_toolchain->cxx);
+            p.RootToolchain->Ar = str(d.root_toolchain->ar);
+        }
     }
     return p;
 }
@@ -702,8 +709,14 @@ std::variant<Description, std::string> FromWire(const pb::JobDescription& p) {
             d.root_digest = "sha256:" + ident::Hex(digest(p.RootDigest, "root_digest"));
             // As the client's fingerprint covers it (IDENT-INV-001).
             d.influences.root = d.root_digest;
+            if (p.RootToolchain) {
+                d.root_toolchain = engine::RootDrivers{str(p.RootToolchain->Kind), str(p.RootToolchain->Cc), str(p.RootToolchain->Cxx),
+                                                       str(p.RootToolchain->Ar)};
+            }
         } else if (p.RootDigest.size() > 0) {
             return std::format("{}: the description has a root_digest but no root", d.name);
+        } else if (p.RootToolchain) {
+            return std::format("{}: the description has a root_toolchain but no root", d.name);
         }
         return d;
     } catch (const std::string& err) {

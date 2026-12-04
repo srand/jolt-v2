@@ -78,6 +78,13 @@ struct RootImage {
     std::string known_digest = {};
 };
 
+// The C/C++ toolchain a job in an image uses (SANDBOX-008): its kind, gcc
+// or clang, and its drivers' paths inside the image.
+struct RootDrivers {
+    std::string kind, cc, cxx, ar;
+    bool operator==(const RootDrivers&) const = default;
+};
+
 // The key of a path in RunRequest::staged: its producer and its text.
 inline std::string StagedKey(const std::string& producer, const std::string& text) { return producer + "\n" + text; }
 
@@ -148,6 +155,14 @@ struct RunRequest {
     // read-only; its toolchain, host programs and system libraries are
     // found inside it, and its fingerprint includes the image's digest.
     std::optional<RootImage> root;
+    // On a worker, for a job in an image (SANDBOX-008): the C/C++ toolchain
+    // the client found inside the image (JobDescription.root_toolchain),
+    // whose drivers it uses there as they are, so that it finds the
+    // client's toolchain whatever drivers the configuration's toolchain
+    // definition names (DSL-023); with root_toolchain_given and none, the
+    // job uses none. Otherwise the configuration's is found in the image.
+    std::optional<RootDrivers> root_toolchain;
+    bool root_toolchain_given = false;
 };
 
 // Whether jobs of the kind get the system libraries described by a
@@ -185,6 +200,10 @@ struct RunResult {
     // Its toolchain is a Nix toolchain (CXX-005): with the build's Nix
     // environment, the job needs it on the cluster (DIST-005).
     bool nix_toolchain = false;
+    // With describe, for a job in an image that has the configuration's
+    // C/C++ toolchain: that toolchain, found inside the image
+    // (JobDescription.root_toolchain, SANDBOX-008).
+    std::optional<RootDrivers> root_toolchain;
 };
 
 // The prerequisites a make-style dependency file lists, such as gcc's -MD
@@ -403,22 +422,40 @@ private:
     // A program found on the image's PATH, as the job sees it; nothing if
     // there is none.
     std::optional<std::string> inRoot(const Root& r, const std::string& name) const;
+    // A path inside the image with its symbolic links followed inside it;
+    // nothing if it doesn't exist or leads out of the image.
+    static std::optional<std::string> resolvedInRoot(const Root& r, const std::string& path);
     // A file inside the image, identified by the image's digest and its
     // path there, not its content (SANDBOX-008).
     static ident::Digest rootIdentity(const Root& r, const std::string& path);
     // The configuration's C/C++ toolchain inside the image, its drivers
     // asked in a sandbox with the image as its root, once per configuration
-    // and image (SANDBOX-008, DSL-023).
-    std::variant<Toolchain, std::string> rootToolchain(const dsl::Config& c, const Root& r);
-    std::map<std::string, std::variant<Toolchain, std::string>> rootToolchains_;  // by configuration and digest
+    // and image (SANDBOX-008, DSL-023); with given, the drivers a job's
+    // description names (a worker's).
+    std::variant<Toolchain, std::string> rootToolchain(const dsl::Config& c, const Root& r, const RootDrivers* given = nullptr);
+    std::map<std::string, std::variant<Toolchain, std::string>> rootToolchains_;  // by configuration, digest and given drivers
+    // The go toolchain inside the image: go on its PATH, asked in a sandbox
+    // with the image as its root for its GOROOT and version, and identified
+    // by the image's digest, its path, GOROOT and version, not by hashing
+    // GOROOT (SANDBOX-008, GO-001, DSL-023); once per configuration and image.
+    std::variant<ident::GoToolchain, std::string> rootGoToolchain(const dsl::Config& c, const Root& r);
+    std::map<std::string, std::variant<ident::GoToolchain, std::string>> rootGoToolchains_;  // by configuration and digest
+    // The rust toolchain inside the image: rustc and cargo on its PATH
+    // (the sysroot's for rustup's proxies), rustc asked for its version,
+    // host and sysroot, identified by the image's digest, their paths, the
+    // sysroot, version and host, not by hashing the sysroot (SANDBOX-008,
+    // RUST-001, DSL-023); once per configuration and image.
+    std::variant<ident::RustToolchain, std::string> rootRustToolchain(const dsl::Config& c, const Root& r);
+    std::map<std::string, std::variant<ident::RustToolchain, std::string>> rootRustToolchains_;  // by configuration and digest
     // The environment a job in the image starts from: the image's ENV, its
     // PATH included, with the job's home and temp directories and user
     // (SANDBOX-001, SANDBOX-002), and LANG and TZ as SANDBOX-001 sets them
     // unless the image sets them (SANDBOX-008).
     static std::vector<std::pair<std::string, std::string>> rootEnvironment(const Root& r, const std::string& home, const std::string& tmp);
     // Runs argv in a sandbox whose root is the image's, with its
-    // environment: its output, or why it failed.
-    std::variant<std::string, std::string> runInRoot(const Root& r, const std::vector<std::string>& argv);
+    // environment and env over it: its output, or why it failed.
+    std::variant<std::string, std::string> runInRoot(const Root& r, const std::vector<std::string>& argv,
+                                                     const std::vector<std::pair<std::string, std::string>>& env = {});
 
     std::string root_;
     cache::LocalCache& cache_;
@@ -545,7 +582,11 @@ private:
         std::vector<std::string> lib_dirs;      // of -L in its libs
     };
     std::map<std::string, std::variant<std::shared_ptr<const SyslibModule>, std::string>> syslibModules_;  // by driver and module
-    std::variant<std::shared_ptr<const SyslibModule>, std::string> syslibModule(const Toolchain& t, const std::string& module);
+    // Inside an image (SANDBOX-008), found in the image's PKG_CONFIG_PATH,
+    // the directories of its toolchain and pkg-config's default
+    // directories (pkgconfig::SyslibSearchDirs), with paths inside it.
+    std::variant<std::shared_ptr<const SyslibModule>, std::string> syslibModule(const Toolchain& t, const std::string& module,
+                                                                                const Root* image = nullptr);
     // The identity of an include directory's files, by their paths in it
     // and their contents, once per build (PKGCONFIG-002, IDENT-001).
     std::map<std::string, ident::Digest> includeDirs_;

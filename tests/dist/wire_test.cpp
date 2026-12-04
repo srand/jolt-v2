@@ -435,6 +435,51 @@ TEST(WireSANDBOX008, TheImageOfAJobGoesThroughTheWireToTheWorkersRequest) {
     EXPECT_FALSE(std::get<Description>(plain).root);
 }
 
+// The C/C++ toolchain the client found inside the image goes with the job
+// (JobDescription.root_toolchain) to the worker's run request, which uses
+// those drivers; a job in an image without one says it has none.
+TEST(WireSANDBOX008, TheToolchainFoundInsideTheImageGoesToTheWorkersRequest) {
+    Description desc;
+    desc.name = "ext@py-env cxx.compile ext.o";
+    desc.influences = rich();
+    ident::Digest image{};
+    image.fill(0x1b);
+    desc.root = DependencyArtifact{image, ident::Digest{}, ident::Hex(image), std::nullopt};
+    desc.root_digest = "sha256:" + std::string(64, 'd');
+    desc.influences.root = desc.root_digest;
+    desc.root_toolchain = engine::RootDrivers{"gcc", "/opt/gcc13/bin/gcc", "/opt/gcc13/bin/g++", "/usr/bin/ar"};
+    auto wire = ToWire(desc);
+    ASSERT_TRUE(wire.RootToolchain);
+    auto back = FromWire(wire);
+    ASSERT_TRUE(std::holds_alternative<Description>(back)) << std::get<std::string>(back);
+    const Description& d = std::get<Description>(back);
+    ASSERT_TRUE(d.root_toolchain);
+    EXPECT_EQ(*d.root_toolchain, *desc.root_toolchain);
+    auto prepared = PrepareJob(d, "");
+    ASSERT_TRUE(std::holds_alternative<std::unique_ptr<WorkerJob>>(prepared)) << std::get<std::string>(prepared);
+    const auto& req = std::get<std::unique_ptr<WorkerJob>>(prepared)->req;
+    EXPECT_TRUE(req.root_toolchain_given);
+    ASSERT_TRUE(req.root_toolchain);
+    EXPECT_EQ(*req.root_toolchain, *desc.root_toolchain);
+    // Without one: given, and none.
+    desc.root_toolchain.reset();
+    auto none = FromWire(ToWire(desc));
+    ASSERT_TRUE(std::holds_alternative<Description>(none));
+    EXPECT_FALSE(std::get<Description>(none).root_toolchain);
+    auto preparedNone = PrepareJob(std::get<Description>(none), "");
+    ASSERT_TRUE(std::holds_alternative<std::unique_ptr<WorkerJob>>(preparedNone));
+    EXPECT_TRUE(std::get<std::unique_ptr<WorkerJob>>(preparedNone)->req.root_toolchain_given);
+    EXPECT_FALSE(std::get<std::unique_ptr<WorkerJob>>(preparedNone)->req.root_toolchain);
+    // A root toolchain without a root isn't valid.
+    desc.root.reset();
+    desc.root_digest.clear();
+    auto p = ToWire(desc);
+    p.RootToolchain = gopp::make_ptr<pb::RootToolchain>();
+    auto bad = FromWire(p);
+    ASSERT_TRUE(std::holds_alternative<std::string>(bad));
+    EXPECT_NE(std::get<std::string>(bad).find("root_toolchain but no root"), std::string::npos);
+}
+
 TEST(WireDIST005, S14_TheNixToolchainFlagGoesThroughTheWire) {
     Description desc;
     desc.name = "lib cxx.compile lib/a.o";

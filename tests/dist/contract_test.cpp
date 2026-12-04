@@ -460,6 +460,32 @@ TEST(ContractSANDBOX008, RootAndRootDigestAreFields12And13OfTheJobDescription) {
     EXPECT_EQ(throughTheWire(plain).RootDigest.size(), 0u);
 }
 
+TEST(ContractSANDBOX008, RootToolchainIsField14OfTheJobDescription) {
+    // JobDescription.root_toolchain = 14, an optional RootToolchain of
+    // kind = 1, cc = 2, cxx = 3 and ar = 4, strings (SANDBOX-008, DSL-023).
+    pb::JobDescription d;
+    d.RootToolchain = gopp::make_ptr<pb::RootToolchain>();
+    d.RootToolchain->Kind = "gcc";
+    d.RootToolchain->Cc = "/opt/gcc/bin/gcc";
+    d.RootToolchain->Cxx = "/opt/gcc/bin/g++";
+    d.RootToolchain->Ar = "/usr/bin/ar";
+    auto [wire, err] = gopp::proto::Marshal(d);
+    ASSERT_TRUE(err == nullptr);
+    std::string w(reinterpret_cast<const char*>(wire.data()), wire.size());
+    // Field 14, length-delimited: 2 + 3 + 2 + 16 + 2 + 16 + 2 + 11 = 54 bytes.
+    EXPECT_NE(w.find(std::string("\x72\x36\x0a\x03gcc\x12\x10/opt/gcc/bin/gcc\x1a\x10/opt/gcc/bin/g++\x22\x0b/usr/bin/ar", 56)), std::string::npos)
+        << "field 14 with fields 1 to 4";
+    auto back = throughTheWire(d);
+    ASSERT_TRUE(back.RootToolchain);
+    EXPECT_EQ(std::string(back.RootToolchain->Kind), "gcc");
+    EXPECT_EQ(std::string(back.RootToolchain->Cc), "/opt/gcc/bin/gcc");
+    EXPECT_EQ(std::string(back.RootToolchain->Cxx), "/opt/gcc/bin/g++");
+    EXPECT_EQ(std::string(back.RootToolchain->Ar), "/usr/bin/ar");
+    // Unset, a job in an image has no C/C++ toolchain.
+    pb::JobDescription plain;
+    EXPECT_FALSE(throughTheWire(plain).RootToolchain);
+}
+
 TEST(ContractSANDBOX004, CapsIsField20OfJobInfluences) {
     // JobInfluences.caps = 20, repeated string (SANDBOX-004).
     pb::JobInfluences j;

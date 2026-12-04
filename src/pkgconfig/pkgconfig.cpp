@@ -319,8 +319,10 @@ std::variant<const Module*, std::monostate, std::string> Resolver::Find(const st
     if (name.empty() || name.find('/') != std::string::npos) return std::monostate{};
     for (const auto& d : dirs_) {
         std::string file = filepath::Join(d.dir, name + ".pc").str();
-        if (auto [fi, err] = gos::Stat(file); err || !fi->Mode().IsRegular()) continue;
-        auto text = readFile(file);
+        // Inside a root, read below it (SANDBOX-008).
+        const std::string at = root_.empty() ? file : filepath::Join(root_, file).str();
+        if (auto [fi, err] = gos::Stat(at); err || !fi->Mode().IsRegular()) continue;
+        auto text = readFile(at);
         if (!text) return std::format("{}: can't be read", file);
         auto m = Parse(*text, name, file, d.relocate);
         if (auto* e = std::get_if<std::string>(&m)) return *e;
@@ -328,6 +330,54 @@ std::variant<const Module*, std::monostate, std::string> Resolver::Find(const st
         return static_cast<const Module*>(it->second.get());
     }
     return std::monostate{};
+}
+
+std::vector<std::string> SyslibSearchDirs(const std::string& pkg_config_path, const std::vector<std::string>& library_dirs, bool image,
+                                          const std::string& target) {
+    std::vector<std::string> dirs;
+    auto add = [&](const std::string& d) {
+        if (d.empty()) return;
+        std::string n = filepath::Clean(d).str();
+        if (std::find(dirs.begin(), dirs.end(), n) == dirs.end()) dirs.push_back(n);
+    };
+    for (std::size_t k = 0; k <= pkg_config_path.size();) {
+        std::size_t colon = pkg_config_path.find(':', k);
+        if (colon == std::string::npos) colon = pkg_config_path.size();
+        if (colon > k) add(pkg_config_path.substr(k, colon - k));
+        k = colon + 1;
+    }
+    std::vector<std::string> prefixes;
+    for (const auto& d : library_dirs) {
+        if (d.empty()) continue;
+        const std::string dir = filepath::Clean(d).str();
+        add(filepath::Join(dir, "pkgconfig").str());
+        // The prefix: the directory above its last lib* part.
+        std::vector<std::string> parts;
+        for (std::size_t k = 0; k <= dir.size();) {
+            std::size_t slash = dir.find('/', k);
+            if (slash == std::string::npos) slash = dir.size();
+            if (slash > k) parts.push_back(dir.substr(k, slash - k));
+            k = slash + 1;
+        }
+        for (std::size_t k = parts.size(); k-- > 0;) {
+            if (!parts[k].starts_with("lib")) continue;
+            std::string prefix = dir.starts_with("/") ? "/" : "";
+            for (std::size_t m = 0; m < k; ++m) prefix = filepath::Join(prefix, parts[m]).str();
+            if (std::find(prefixes.begin(), prefixes.end(), prefix) == prefixes.end()) prefixes.push_back(prefix);
+            break;
+        }
+    }
+    for (const auto& p : prefixes) add(filepath::Join(p, "share", "pkgconfig").str());
+    if (image) {
+        if (!target.empty()) add("/usr/local/lib/" + target + "/pkgconfig");
+        add("/usr/local/lib/pkgconfig");
+        add("/usr/local/share/pkgconfig");
+        if (!target.empty()) add("/usr/lib/" + target + "/pkgconfig");
+        add("/usr/lib64/pkgconfig");
+        add("/usr/lib/pkgconfig");
+        add("/usr/share/pkgconfig");
+    }
+    return dirs;
 }
 
 std::variant<Flags, std::string> Collect(Resolver& r, const std::vector<Constraint>& wanted, bool static_) {

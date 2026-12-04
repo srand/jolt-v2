@@ -276,6 +276,58 @@ TEST_F(PcFileTest, PKGCONFIG002_AModuleIsResolvedAndFlattenedForAJobsPkgConfig) 
     EXPECT_EQ(std::get<std::string>(none), NotFound("gtk4"));
 }
 
+// The directories a system library's module is searched in: those of
+// PKG_CONFIG_PATH, then each of the toolchain's library directories'
+// pkgconfig/, then <prefix>/share/pkgconfig for their prefixes, each once.
+TEST(SyslibSearchDirs, PKGCONFIG002_PkgConfigPathThenTheToolchainsLibraryDirectories) {
+    EXPECT_EQ(SyslibSearchDirs("/opt/a/lib/pkgconfig::/opt/b/", {"/usr/lib/gcc/x86_64-linux-gnu/13/", "/usr/lib/x86_64-linux-gnu/", "/usr/lib/", "/lib/"}),
+              (std::vector<std::string>{"/opt/a/lib/pkgconfig", "/opt/b", "/usr/lib/gcc/x86_64-linux-gnu/13/pkgconfig", "/usr/lib/x86_64-linux-gnu/pkgconfig",
+                                        "/usr/lib/pkgconfig", "/lib/pkgconfig", "/usr/share/pkgconfig", "/share/pkgconfig"}));
+    // Outside an image, nothing else.
+    EXPECT_EQ(SyslibSearchDirs("", {}), std::vector<std::string>{});
+}
+
+// Inside an image (SANDBOX-008): the image's PKG_CONFIG_PATH, the
+// toolchain's directories, then pkg-config's default directories for the
+// toolchain's target that aren't listed yet.
+TEST(SyslibSearchDirs, SANDBOX008_InsideAnImageAlsoPkgConfigsDefaultDirectories) {
+    EXPECT_EQ(SyslibSearchDirs("/opt/img/lib/pkgconfig", {"/usr/lib/x86_64-linux-gnu/", "/usr/lib/"}, true, "x86_64-linux-gnu"),
+              (std::vector<std::string>{"/opt/img/lib/pkgconfig", "/usr/lib/x86_64-linux-gnu/pkgconfig", "/usr/lib/pkgconfig", "/usr/share/pkgconfig",
+                                        "/usr/local/lib/x86_64-linux-gnu/pkgconfig", "/usr/local/lib/pkgconfig", "/usr/local/share/pkgconfig",
+                                        "/usr/lib64/pkgconfig"}));
+    // Without a toolchain: the defaults without a target.
+    EXPECT_EQ(SyslibSearchDirs("", {}, true),
+              (std::vector<std::string>{"/usr/local/lib/pkgconfig", "/usr/local/share/pkgconfig", "/usr/lib64/pkgconfig", "/usr/lib/pkgconfig",
+                                        "/usr/share/pkgconfig"}));
+}
+
+// A resolver with a root reads the .pc files below it, and names them, and
+// ${pcfiledir}, by their paths inside it: flags are paths inside the root,
+// as a job that runs with the image as / sees them (SANDBOX-008).
+TEST_F(PcFileTest, SANDBOX008_AModuleIsResolvedInsideAnImagesRoot) {
+    const std::string root = filepath::Join(base, "rootfs").str();
+    write("rootfs/usr/lib/x86_64-linux-gnu/pkgconfig/zlib.pc", "prefix=/usr\nincludedir=${prefix}/include\nName: zlib\nVersion: 1.3\n"
+                                                               "Requires: zdep\nLibs: -L/usr/lib/x86_64-linux-gnu -lz\nCflags: -I${includedir}/zlib\n");
+    write("rootfs/usr/share/pkgconfig/zdep.pc", "prefix=${pcfiledir}/../..\nName: zdep\nVersion: 2\nCflags: -I${prefix}/include/zdep\n");
+    // On the machine, the same paths without the root have no module.
+    std::vector<SearchDir> dirs;
+    for (const auto& d : SyslibSearchDirs("", {"/usr/lib/x86_64-linux-gnu/"}, true, "x86_64-linux-gnu")) dirs.push_back(SearchDir{d, false});
+    Resolver r(dirs, root);
+    auto m = Resolve(r, "zlib");
+    ASSERT_TRUE(std::holds_alternative<Resolved>(m)) << std::get<std::string>(m);
+    const Resolved& z = std::get<Resolved>(m);
+    EXPECT_EQ(z.version, "1.3");
+    EXPECT_EQ(z.cflags, (std::vector<std::string>{"-I/usr/include/zlib", "-I/usr/share/pkgconfig/../../include/zdep"}));
+    EXPECT_EQ(z.libs, (std::vector<std::string>{"-L/usr/lib/x86_64-linux-gnu", "-lz"}));
+    auto f = r.Find("zdep");
+    ASSERT_TRUE(std::holds_alternative<const Module*>(f));
+    EXPECT_EQ(std::get<const Module*>(f)->file, "/usr/share/pkgconfig/zdep.pc");
+    // A module the image doesn't have.
+    auto none = Resolve(r, "gtk4");
+    ASSERT_TRUE(std::holds_alternative<std::string>(none));
+    EXPECT_EQ(std::get<std::string>(none), NotFound("gtk4"));
+}
+
 // ---- a rule.cmake or rule.meson task's libraries (CMAKE-001, MESON-001)
 
 namespace {

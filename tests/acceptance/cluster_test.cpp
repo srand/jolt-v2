@@ -1844,6 +1844,50 @@ rule py.test {
     EXPECT_EQ(ReadDirNames(Join(base, "w1", "cache", "roots")).size(), 1u) << workerLogs();
 }
 
+// A toolchain definition that names other drivers than its kind's
+// (DSL-023): the client finds them inside the image and sends their paths
+// with the job (JobDescription.root_toolchain), so that the worker runs the
+// same drivers inside the image and computes the local build's fingerprints
+// (SANDBOX-008 rules 3 and 6).
+TEST_F(ClusterTest, SANDBOX008_TheDefinitionsDriversInsideTheImageAreTheWorkersToo) {
+    workspace(false);
+    write("build/rules/toolchains.rules", "toolchain gcc13 : gcc {\n  version = \"13\"\n  cc      = \"/opt/gcc13/bin/gcc\"\n"
+                                          "  cxx     = \"/opt/gcc13/bin/g++\"\n}\n");
+    write("fake/jolt.build", "task fake {\n  use rule.cxx.executable\n  cxx.sources = [\"fake.c\"]\n  cxx.ldflags = [\"-static\"]\n}\n");
+    write("fake/fake.c", jolt::testing::ImageProgramSource);
+    auto built = run({"fake"}, false, Join(base, "fake-cache"));
+    ASSERT_EQ(built.exit_code, 0) << errors(built) << printed;
+    MkdirAll(Join(ws, "image"));
+    ASSERT_TRUE(CopyFile(Join(ws, ".jolt/out/linux-amd64-gcc/fake/bin/fake"), Join(ws, "image/fake")));
+    RemoveAll(Join(ws, "fake"));
+    // The drivers aren't on the image's PATH, where the kind's g++ would be.
+    write("image/jolt.build", "task py.env {\n  use rule.oci.build\n}\n");
+    write("image/Dockerfile", "FROM scratch\nCOPY --chmod=755 fake /opt/gcc13/bin/gcc\nCOPY --chmod=755 fake /opt/gcc13/bin/g++\n"
+                              "COPY --chmod=755 fake /usr/bin/ar\nENV PATH=/usr/bin\n");
+    write("ext/jolt.build", "task ext {\n  use rule.cxx.executable\n  cxx.sources = [\"ext.c\"]\n}\n");
+    write("ext/ext.c", "int main(void) { return 0; }\n");
+    extraConfigs = "config py-env {\n  os        = \"linux\"\n  arch      = \"amd64\"\n  toolchain = \"gcc13\"\n  root      = task py.env\n}\n";
+    workspace(false);
+    auto local = run({"ext@py-env"}, false, Join(base, "local-cache"));
+    ASSERT_EQ(local.exit_code, 0) << errors(local) << printed;
+    const std::string program = readFile(Join(ws, ".jolt/out/py-env/ext/bin/ext"));
+    EXPECT_TRUE(program.starts_with("built by /opt/gcc13/bin/gcc 13.2.0 from ")) << program;
+    const auto localFps = fingerprintsOf(local, "ext@py-env");
+    ASSERT_FALSE(localFps.empty());
+    RemoveAll(Join(ws, ".jolt"));
+
+    startWorker("w1");
+    workspace(true);
+    auto r = run({"ext@py-env"}, true, Join(base, "remote-cache"));
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed << workerLogs();
+    // Compiled and linked on the worker by the definition's drivers in the
+    // image, with the local build's fingerprints.
+    EXPECT_EQ(fingerprintsOf(r, "ext@py-env"), localFps);
+    for (const auto& fp : localFps) EXPECT_TRUE(cached(Join(base, "w1", "cache"), fp)) << fp << workerLogs();
+    EXPECT_EQ(readFile(Join(ws, ".jolt/out/py-env/ext/bin/ext")), program);
+    EXPECT_FALSE(contains(errors(r) + printed + workerLogs(), "mismatch")) << workerLogs();
+}
+
 // An oci.build job runs on a worker as on the client (DOCKER-001, DIST-001):
 // the task sets neither oci.platform nor oci.tags, whose defaults come from
 // the configuration and the task's name, which the client resolved when it

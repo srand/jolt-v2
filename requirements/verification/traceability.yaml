@@ -1010,11 +1010,17 @@ requirements:
       - src/cache/local.hpp
       - src/cache/local.cpp
       - src/cli/clean.cpp
+      - src/pkgconfig/pkgconfig.hpp
+      - src/pkgconfig/pkgconfig.cpp
     evidence:
       - kind: acceptance
         ref: tests/acceptance/root_test.cpp#RootTest.SANDBOX008
       - kind: acceptance
         ref: tests/acceptance/cluster_test.cpp#ClusterTest.SANDBOX008_ARemoteJobRunsInsideTheImageOnAWorker
+      - kind: acceptance
+        ref: tests/acceptance/cluster_test.cpp#ClusterTest.SANDBOX008_TheDefinitionsDriversInsideTheImageAreTheWorkersToo
+      - kind: unit
+        ref: tests/pkgconfig/pkgconfig_test.cpp#SANDBOX008
       - kind: unit
         ref: tests/dsl/root_test.cpp#SANDBOX008
       - kind: unit
@@ -2353,6 +2359,8 @@ requirements:
     evidence:
       - kind: acceptance
         ref: tests/acceptance/python_test.cpp#PythonTest.DSL025
+      - kind: acceptance
+        ref: tests/acceptance/root_test.cpp#RootTest.SANDBOX008_APythonJobRunsTheImagesPython3
       - kind: unit
         ref: tests/dsl/python_test.cpp#DSL025
       - kind: unit

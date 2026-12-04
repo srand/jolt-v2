@@ -1,12 +1,14 @@
 // End-to-end tests of a configuration whose jobs run inside an image,
 // root = task <image> (SANDBOX-008): the image is built with rule.oci.build
 // from a small static program the test builds first, which plays python3,
-// gcc, g++ and ar inside it, so that no registry or network is needed.
+// gcc, g++, ar, go, rustc and cargo inside it, so that no registry or
+// network is needed.
 #include "acceptance/image_program.hpp"
 #include "cache/local.hpp"
 #include "cli/clean.hpp"
 #include "engine/session.hpp"
 #include "ident/hash.hpp"
+#include "ident/rust.hpp"
 #include "sandbox/helper.hpp"
 #include "sandbox/sandbox.hpp"
 
@@ -396,4 +398,222 @@ TEST_F(RootTest, SANDBOX008_TheUnpackedRootIsLocalCacheContent) {
     EXPECT_FALSE(Exists(root));
     EXPECT_TRUE(ReadDirNames(Join(cache, "roots")).empty());
     EXPECT_TRUE(ReadDirNames(Join(cache, "tmp")).empty());
+}
+
+namespace {
+
+// The identity of a file inside an image: its digest and path (SANDBOX-008).
+std::string rootFile(const std::string& digest, const std::string& path) {
+    jolt::ident::Hasher h;
+    jolt::ident::Encoder e(h);
+    e.Field("root-file");
+    e.String(digest);
+    e.String(path);
+    return jolt::ident::Hex(h.Final());
+}
+
+// The identity of the image's C/C++ toolchain (SANDBOX-008 S04).
+jolt::ident::Digest rootCxx(const std::string& digest, const std::string& cxx, const std::string& cc) {
+    jolt::ident::Hasher h;
+    jolt::ident::Encoder e(h);
+    e.Field("root-toolchain");
+    e.String(digest);
+    e.String("gcc");
+    e.String(cxx);
+    e.String(cc);
+    e.String("/usr/bin/ar");
+    e.String("13.2.0");
+    return h.Final();
+}
+
+// A job's host identity by name, as hex; "(none)" if it has none.
+std::string hostOf(const Inspection::Job& j, const std::string& name) {
+    for (const auto& [n, d] : j.influences->hosts) {
+        if (n == name) return jolt::ident::Hex(d);
+    }
+    return "(none)";
+}
+
+// What a compile's fingerprint covers of a pkg-config module: its name,
+// version and cflags (PKGCONFIG-002).
+std::string moduleCflags(const std::string& module, const std::string& version, const std::vector<std::string>& cflags) {
+    jolt::ident::Hasher h;
+    jolt::ident::Encoder e(h);
+    e.Field("pkgconfig-cflags");
+    e.String(module);
+    e.String(version);
+    e.List(cflags.size());
+    for (const auto& f : cflags) e.String(f);
+    return jolt::ident::Hex(h.Final());
+}
+
+}  // namespace
+
+// Rule 3 for a go toolchain (DSL-023, GO-001): go is found on the image's
+// PATH and asked inside the image for its GOROOT and version; it is
+// identified by the image's digest with its path, GOROOT and version,
+// without hashing GOROOT, and the go.build job runs it inside the image.
+TEST_F(RootTest, SANDBOX008_AGoToolchainIsFoundInsideTheImage) {
+    write("jolt.workspace", std::string(workspaceText) +
+                                "config img-go {\n  os        = \"linux\"\n  arch      = \"amd64\"\n  toolchain = [\"go122\"]\n  root      = task py.env\n}\n");
+    write("rules/go.rules", "toolchain go122 : go { version = \"1.22\" }\n");
+    write("image/Dockerfile", std::string(imageDockerfile) + "COPY --chmod=755 fake /usr/bin/go\n");
+    write("svc/jolt.build", "task svc {\n  use config.img-go\n  use rule.go.executable\n}\n");
+    write("svc/go.mod", "module example.com/svc\n\ngo 1.22\n");
+    write("svc/go.sum", "");
+    write("svc/main.go", "package main\n\nfunc main() {}\n");
+    auto r = run({"svc"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    // The image's go built it, for the configuration's platform.
+    const std::string program = Join(ws, ".jolt/out/img-go/svc/bin/svc");
+    ASSERT_TRUE(IsRegular(program)) << printed;
+    EXPECT_EQ(ReadFile(program), "built by /usr/bin/go 1.22.5 for linux/amd64\n");
+    bool built = false;
+    for (const auto& j : inspectJobs("svc")) {
+        if (j.kind != "go.build") continue;
+        built = true;
+        ASSERT_TRUE(j.influences) << j.name;
+        EXPECT_EQ(j.influences->root, imageDigest());
+        jolt::ident::Hasher h;
+        jolt::ident::Encoder e(h);
+        e.Field("root-go-toolchain");
+        e.String(imageDigest());
+        e.String("/usr/bin/go");
+        e.String("/usr/lib/go");
+        e.String("1.22.5");
+        EXPECT_EQ(jolt::ident::Hex(j.influences->toolchain), jolt::ident::Hex(h.Final())) << j.name;
+    }
+    EXPECT_TRUE(built);
+    // A definition of another version than the image's go is an error
+    // naming both.
+    write("rules/go.rules", "toolchain go122 : go { version = \"1.23\" }\n");
+    r = run({"svc"});
+    ASSERT_NE(r.exit_code, 0) << printed;
+    const std::string e = errors(r);
+    EXPECT_NE(e.find("of version 1.23"), std::string::npos) << e;
+    EXPECT_NE(e.find("/usr/bin/go of version 1.22.5"), std::string::npos) << e;
+}
+
+// Rule 3 for a rust toolchain (DSL-023, RUST-001): rustc and cargo are found
+// on the image's PATH, rustc asked inside the image for its version, host
+// and sysroot, whose target's standard library must be in the image; it is
+// identified by the image's digest with their paths, the sysroot, version
+// and host, without hashing the sysroot. The rust.build job runs cargo
+// inside the image, and links with the image's C/C++ toolchain.
+TEST_F(RootTest, SANDBOX008_ARustToolchainIsFoundInsideTheImage) {
+    write("jolt.workspace", std::string(workspaceText) + "config img-rust {\n  os        = \"linux\"\n  arch      = \"amd64\"\n  toolchain = [\"gcc13\", "
+                                                         "\"rust\"]\n  root      = task py.env\n}\n");
+    const std::string tools = "COPY --chmod=755 fake /usr/bin/gcc\nCOPY --chmod=755 fake /usr/bin/g++\nCOPY --chmod=755 fake /usr/bin/ar\n"
+                              "COPY --chmod=755 fake /usr/bin/rustc\nCOPY --chmod=755 fake /usr/bin/cargo\n";
+    write("image/Dockerfile", std::string(imageDockerfile) + tools);
+    write("tool/jolt.build", "task tool {\n  use config.img-rust\n  use rule.rust.executable\n}\n");
+    write("tool/Cargo.toml", "[package]\nname = \"tool\"\nversion = \"0.1.0\"\nedition = \"2021\"\n");
+    write("tool/Cargo.lock", "version = 4\n\n[[package]]\nname = \"tool\"\nversion = \"0.1.0\"\n");
+    write("tool/src/main.rs", "fn main() {}\n");
+    // Without the target's standard library in the image: an error naming it.
+    auto r = run({"tool"});
+    ASSERT_NE(r.exit_code, 0) << printed;
+    EXPECT_NE(errors(r).find("has no standard library for the target x86_64-unknown-linux-gnu"), std::string::npos) << errors(r);
+    write("image/marker", "\n");
+    write("image/Dockerfile", std::string(imageDockerfile) + tools + "COPY marker /usr/lib/rustlib/x86_64-unknown-linux-gnu/lib/marker\n");
+    RemoveAll(cache);  // so that imageDigest() finds this image only
+    r = run({"tool"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    const std::string program = Join(ws, ".jolt/out/img-rust/tool/bin/tool");
+    ASSERT_TRUE(IsRegular(program)) << printed;
+    EXPECT_EQ(ReadFile(program), "built by /usr/bin/cargo 1.80.0 with /usr/bin/rustc, linked by /usr/bin/gcc\n");
+    bool built = false;
+    for (const auto& j : inspectJobs("tool")) {
+        if (j.kind != "rust.build") continue;
+        built = true;
+        ASSERT_TRUE(j.influences) << j.name;
+        EXPECT_EQ(j.influences->root, imageDigest());
+        jolt::ident::Hasher h;
+        jolt::ident::Encoder e(h);
+        e.Field("root-rust-toolchain");
+        e.String(imageDigest());
+        e.String("/usr/bin/rustc");
+        e.String("/usr/bin/cargo");
+        e.String("/usr");
+        e.String("1.80.0");
+        e.String("x86_64-unknown-linux-gnu");
+        jolt::ident::Hasher both;
+        jolt::ident::Encoder be(both);
+        be.Field("rust-cxx-toolchains");
+        be.Bytes(jolt::ident::RustTargetIdentity(h.Final(), "x86_64-unknown-linux-gnu"));
+        be.Bytes(rootCxx(imageDigest(), "/usr/bin/g++", "/usr/bin/gcc"));
+        EXPECT_EQ(jolt::ident::Hex(j.influences->toolchain), jolt::ident::Hex(both.Final())) << j.name;
+    }
+    EXPECT_TRUE(built);
+}
+
+// Rule 3 for system libraries described by a pkg-config module
+// (PKGCONFIG-002): Jolt's pkg-config finds the module in the image's
+// PKG_CONFIG_PATH and the image's toolchain's directories, reading the
+// image's .pc files, with paths inside the image; the include directories
+// it names and the libraries its -l name are identified by the image's
+// digest and their paths.
+TEST_F(RootTest, SANDBOX008_APkgConfigSyslibIsFoundInsideTheImage) {
+    write("rules/system.rules", "syslib z {\n  pkgconfig = \"zlib\"\n}\nsyslib y {\n  pkgconfig = \"yy\"\n}\n");
+    write("image/zlib.pc", "prefix=/usr\nincludedir=${prefix}/include/zlib-img\nName: zlib\nVersion: 1.3\nLibs: -L${prefix}/lib -lz\n"
+                           "Cflags: -I${includedir} -DZ_IMG\n");
+    write("image/yy.pc", "Name: yy\nVersion: 2\nLibs: -lyy\nCflags: -I/opt/yy/include\n");
+    write("image/zlib.h", "\n");
+    write("image/libz.a", "!<arch>\n");
+    write("image/libyy.a", "!<arch>\n");
+    write("image/Dockerfile", std::string(imageDockerfile) +
+                                  "COPY --chmod=755 fake /usr/bin/gcc\nCOPY --chmod=755 fake /usr/bin/g++\nCOPY --chmod=755 fake /usr/bin/ar\n"
+                                  "COPY zlib.pc /usr/lib/pkgconfig/zlib.pc\nCOPY zlib.h /usr/include/zlib-img/zlib.h\nCOPY libz.a /usr/lib/libz.a\n"
+                                  "COPY yy.pc /opt/pc/yy.pc\nCOPY zlib.h /opt/yy/include/yy.h\nCOPY libyy.a /usr/lib/libyy.a\nENV PKG_CONFIG_PATH=/opt/pc\n");
+    write("ext/jolt.build", "task ext {\n  use rule.cxx.executable\n  requires    = [syslib.z, syslib.y]\n  cxx.sources = [\"ext.c\"]\n}\n");
+    write("ext/ext.c", "int main(void) { return 0; }\n");
+    auto r = run({"ext@py-env"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    const std::string digest = imageDigest();
+    bool compiled = false, linked = false;
+    for (const auto& j : inspectJobs("ext@py-env")) {
+        ASSERT_TRUE(j.influences) << j.name;
+        if (j.kind == "cxx.compile") {
+            compiled = true;
+            // The modules' cflags, with paths inside the image.
+            EXPECT_EQ(hostOf(j, "syslib.z pkgconfig zlib"), moduleCflags("zlib", "1.3", {"-I/usr/include/zlib-img", "-DZ_IMG"}));
+            EXPECT_EQ(hostOf(j, "syslib.y pkgconfig yy"), moduleCflags("yy", "2", {"-I/opt/yy/include"}));
+            EXPECT_EQ(hostOf(j, "syslib.z include /usr/include/zlib-img"), rootFile(digest, "/usr/include/zlib-img"));
+            EXPECT_EQ(hostOf(j, "syslib.y include /opt/yy/include"), rootFile(digest, "/opt/yy/include"));
+        }
+        if (j.kind == "cxx.link") {
+            linked = true;
+            EXPECT_EQ(hostOf(j, "syslib.z/z"), rootFile(digest, "/usr/lib/libz.a"));
+            EXPECT_EQ(hostOf(j, "syslib.y/yy"), rootFile(digest, "/usr/lib/libyy.a"));
+        }
+    }
+    EXPECT_TRUE(compiled);
+    EXPECT_TRUE(linked);
+    // A module the image doesn't have names the image.
+    write("rules/system.rules", "syslib z {\n  pkgconfig = \"zlib-none\"\n}\nsyslib y {\n  pkgconfig = \"yy\"\n}\n");
+    r = run({"ext@py-env"});
+    ASSERT_NE(r.exit_code, 0) << printed;
+    EXPECT_NE(errors(r).find("needs the pkg-config module \"zlib-none\", which isn't in the image " + digest), std::string::npos) << errors(r);
+}
+
+// A Python job (DSL-025) in a configuration with a root runs the image's
+// python3, found on the image's PATH, with the image's environment, and is
+// identified by the image's digest and that path.
+TEST_F(RootTest, SANDBOX008_APythonJobRunsTheImagesPython3) {
+    write("rules/pyjob.rules", "rule py.job {\n  job {\n    outputs = [\"report.txt\"]\n    run     = python { (out / \"report.txt\").write_text(\"hi\") }\n"
+                               "  }\n  export report { files = outputs(\".txt\") }\n}\n");
+    write("pyjob/jolt.build", "task pyjob {\n  use config.py-env\n  use rule.py.job\n}\n");
+    auto r = run({"pyjob"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    const std::string p = Join(ws, ".jolt/out/py-env/pyjob/report/report.txt");
+    ASSERT_TRUE(IsRegular(p)) << printed;
+    const std::string rep = ReadFile(p);
+    EXPECT_NE(rep.find("python job: /usr/bin/python3 -I -B\n"), std::string::npos) << rep;
+    EXPECT_NE(rep.find("IMAGE_VAR: one\n"), std::string::npos) << rep;
+    EXPECT_NE(rep.find("PATH: /usr/bin\n"), std::string::npos) << rep;
+    auto jobs = inspectJobs("pyjob");
+    ASSERT_EQ(jobs.size(), 1u);
+    ASSERT_TRUE(jobs[0].influences);
+    EXPECT_EQ(jobs[0].influences->root, imageDigest());
+    EXPECT_EQ(hostOf(jobs[0], "python3"), rootFile(imageDigest(), "/usr/bin/python3"));
 }

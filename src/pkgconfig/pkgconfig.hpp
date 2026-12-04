@@ -82,18 +82,38 @@ struct SearchDir {
     bool relocate = false;
 };
 
-// Finds modules in its directories, in order, and nowhere else.
+// Finds modules in its directories, in order, and nowhere else. With a
+// root, the directories are paths inside that directory, an image's root
+// file system (SANDBOX-008): their files are read below it, and a module's
+// file and ${pcfiledir} are its path inside the root, as a job that runs
+// with the root as / sees it.
 class Resolver {
 public:
-    explicit Resolver(std::vector<SearchDir> dirs) : dirs_(std::move(dirs)) {}
+    explicit Resolver(std::vector<SearchDir> dirs, std::string root = {}) : dirs_(std::move(dirs)), root_(std::move(root)) {}
     // The module; nothing if no directory has it; an error if its file
     // can't be read or parsed.
     std::variant<const Module*, std::monostate, std::string> Find(const std::string& name);
 
 private:
     std::vector<SearchDir> dirs_;
+    std::string root_;
     std::map<std::string, std::unique_ptr<Module>> found_;
 };
+
+// The directories a system library's module is searched in, in order
+// (PKGCONFIG-002): those of pkg_config_path (colon-separated), then the
+// pkgconfig/ subdirectory of each of the toolchain's default library
+// directories, then <prefix>/share/pkgconfig for the prefix of each, the
+// directory above its last lib* part. Inside an image (SANDBOX-008), where
+// pkg_config_path is the image's and the directories are paths inside its
+// root, then also pkg-config's default directories that aren't listed yet:
+// /usr/local/lib/<target>/pkgconfig, /usr/local/lib/pkgconfig,
+// /usr/local/share/pkgconfig, /usr/lib/<target>/pkgconfig,
+// /usr/lib64/pkgconfig, /usr/lib/pkgconfig and /usr/share/pkgconfig, for
+// the toolchain's target, as x86_64-linux-gnu (the <target> ones only with
+// a target). Each directory once, cleaned.
+std::vector<std::string> SyslibSearchDirs(const std::string& pkg_config_path, const std::vector<std::string>& library_dirs, bool image = false,
+                                          const std::string& target = {});
 
 // The message pkg-config gives for a module it doesn't find.
 std::string NotFound(const std::string& name);

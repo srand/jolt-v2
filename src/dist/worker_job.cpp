@@ -79,6 +79,10 @@ std::variant<std::unique_ptr<WorkerJob>, std::string> PrepareJob(const Descripti
         root.archive = dsl::Value::Generated(producer(d.root->producer), "");
         root.known_digest = d.root_digest;
         req.root = std::move(root);
+        // Its C/C++ toolchain: the drivers the client found in the image,
+        // or none (JobDescription.root_toolchain).
+        req.root_toolchain = d.root_toolchain;
+        req.root_toolchain_given = true;
     }
 
     // The configuration: its execution platform, its target, the

@@ -778,6 +778,14 @@ message JobDescription {
   // inside the image.
   optional DependencyArtifact root = 12;
   bytes root_digest = 13;
+  // Set with root when the job has the configuration's C/C++ toolchain
+  // (SANDBOX-008, DSL-023): the toolchain the client found inside the
+  // image. The worker uses these drivers inside the image as they are,
+  // without looking them up again, so that it finds the client's toolchain
+  // whatever drivers the toolchain's definition names, and asks them for
+  // their version and directories as the client did. With root and without
+  // it, the job uses no C/C++ toolchain.
+  optional RootToolchain root_toolchain = 14;
 }
 
 // The influences of IDENT-INV-001, as the client computed them.
@@ -896,6 +904,15 @@ message Resources {
   uint32 cpus = 1;
   optional uint64 memory = 2;
   uint64 timeout_s = 3;  // SANDBOX-003
+}
+
+// A C/C++ toolchain inside an image (SANDBOX-008): its kind and its
+// drivers' paths inside the image's root file system.
+message RootToolchain {
+  string kind = 1;  // gcc or clang
+  string cc = 2;
+  string cxx = 3;
+  string ar = 4;
 }
 
 message TaskToolchain {

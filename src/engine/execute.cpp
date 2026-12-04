@@ -34,6 +34,7 @@
 #include <algorithm>
 #include <mutex>
 #include <sstream>
+#include <tuple>
 #include <random>
 #include <set>
 
@@ -627,6 +628,15 @@ std::optional<std::string> Executor::inRoot(const Root& r, const std::string& na
     return std::nullopt;
 }
 
+std::optional<std::string> Executor::resolvedInRoot(const Root& r, const std::string& path) {
+    const std::string base = canonical(r.fs.rootfs);
+    const std::string real = canonical(inside(r.fs, path));
+    if (base.empty() || real.empty()) return std::nullopt;
+    if (real == base) return std::string("/");
+    if (!real.starts_with(base + "/")) return std::nullopt;
+    return real.substr(base.size());
+}
+
 ident::Digest Executor::rootIdentity(const Root& r, const std::string& path) {
     ident::Hasher h;
     ident::Encoder e(h);
@@ -656,7 +666,8 @@ std::vector<std::pair<std::string, std::string>> Executor::rootEnvironment(const
     return env;
 }
 
-std::variant<std::string, std::string> Executor::runInRoot(const Root& r, const std::vector<std::string>& argv) {
+std::variant<std::string, std::string> Executor::runInRoot(const Root& r, const std::vector<std::string>& argv,
+                                                          const std::vector<std::pair<std::string, std::string>>& env) {
     using Out = std::variant<std::string, std::string>;
     const std::string stage = slash(slash(cache_.Dir(), "jobs"), std::format("root-{}", randomSuffix()));
     if (auto err = makeStage(stage, {"tmp", "home", "scratch"})) return Out(std::in_place_index<1>, std::format("can't create {}: {}", stage, errText(err)));
@@ -668,6 +679,10 @@ std::variant<std::string, std::string> Executor::runInRoot(const Root& r, const 
     spec.argv = argv;
     spec.root = r.fs.rootfs;
     spec.env = rootEnvironment(r, slash(stage, "home"), slash(stage, "tmp"));
+    for (const auto& kv : env) {
+        std::erase_if(spec.env, [&](const auto& x) { return x.first == kv.first; });
+        spec.env.push_back(kv);
+    }
     spec.cwd = "/";
     spec.tmp = slash(stage, "tmp");
     spec.home = slash(stage, "home");
@@ -681,8 +696,9 @@ std::variant<std::string, std::string> Executor::runInRoot(const Root& r, const 
     return Out(std::in_place_index<0>, res.output);
 }
 
-std::variant<Executor::Toolchain, std::string> Executor::rootToolchain(const dsl::Config& c, const Root& r) {
-    const std::string key = c.name + "\n" + r.fs.digest;
+std::variant<Executor::Toolchain, std::string> Executor::rootToolchain(const dsl::Config& c, const Root& r, const RootDrivers* given) {
+    std::string key = c.name + "\n" + r.fs.digest;
+    if (given) key += std::format("\n{}\n{}\n{}\n{}", given->kind, given->cxx, given->cc, given->ar);
     {
         std::lock_guard lock(mu_);
         if (auto it = rootToolchains_.find(key); it != rootToolchains_.end()) return it->second;
@@ -694,51 +710,63 @@ std::variant<Executor::Toolchain, std::string> Executor::rootToolchain(const dsl
     }
     auto activityLine = activity(std::format("discovering the toolchain of {} in the image {}", c.name, r.fs.digest));  // ENGINE-006
     auto discover = [&]() -> std::variant<Toolchain, std::string> {
-        const dsl::Toolchain* named = c.CxxToolchain();
-        if (!named) return std::format("the configuration \"{}\" names no C/C++ toolchain", c.name);
-        if (named->kind != "gcc" && named->kind != "clang") {
-            return std::format("the configuration \"{}\" names a {} toolchain, which isn't found inside an image yet", c.name, named->kind);
-        }
         const std::string where = std::format("the image {} of the configuration \"{}\"", r.fs.digest, c.name);
-        // Its drivers: the definition's paths inside the image, or found on
-        // the image's PATH (DSL-023).
-        std::optional<std::string> cxx;
-        std::string tried;
-        for (const auto& d : CxxDriverCandidates(*named)) {
-            tried += (tried.empty() ? "" : " or ") + d;
-            if ((cxx = inRoot(r, d))) break;
-        }
-        if (!cxx) return std::format("{} has no {}", where, tried);
-        std::string ccName = named->cc;
-        if (ccName.empty()) {
-            ccName = slash(parentPath(*cxx), fileName(*cxx));
-            for (auto [from, to] : {std::pair{"clang++", "clang"}, std::pair{"g++", "gcc"}}) {
-                if (auto at = ccName.rfind(from); at != std::string::npos && at > ccName.rfind('/')) {
-                    ccName.replace(at, std::strlen(from), to);
-                    break;
+        Toolchain t;
+        const dsl::Toolchain* named = nullptr;
+        if (given) {
+            // On a worker, the drivers the client found, as they are
+            // (JobDescription.root_toolchain).
+            t.spec.kind = given->kind;
+            for (auto [path, to] : {std::pair{&given->cxx, &t.spec.cxx}, std::pair{&given->cc, &t.spec.cc}, std::pair{&given->ar, &t.spec.ar}}) {
+                if (!path->starts_with("/") || !isRegular(inside(r.fs, *path))) return std::format("{} has no {}", where, *path);
+                *to = *path;
+            }
+        } else {
+            named = c.CxxToolchain();
+            if (!named) return std::format("the configuration \"{}\" names no C/C++ toolchain", c.name);
+            if (named->kind != "gcc" && named->kind != "clang") {
+                return std::format("the configuration \"{}\" names a {} toolchain, which isn't found inside an image", c.name, named->kind);
+            }
+            // Its drivers: the definition's paths inside the image, or found
+            // on the image's PATH (DSL-023).
+            std::optional<std::string> cxx;
+            std::string tried;
+            for (const auto& d : CxxDriverCandidates(*named)) {
+                tried += (tried.empty() ? "" : " or ") + d;
+                if ((cxx = inRoot(r, d))) break;
+            }
+            if (!cxx) return std::format("{} has no {}", where, tried);
+            std::string ccName = named->cc;
+            if (ccName.empty()) {
+                ccName = slash(parentPath(*cxx), fileName(*cxx));
+                for (auto [from, to] : {std::pair{"clang++", "clang"}, std::pair{"g++", "gcc"}}) {
+                    if (auto at = ccName.rfind(from); at != std::string::npos && at > ccName.rfind('/')) {
+                        ccName.replace(at, std::strlen(from), to);
+                        break;
+                    }
                 }
             }
+            auto cc = inRoot(r, ccName);
+            if (!cc) return std::format("{} has no C compiler {}", where, ccName);
+            auto ar = inRoot(r, "ar");
+            if (!ar) return std::format("{} has no archiver ar on its PATH {}", where, r.path);
+            t.spec.kind = named->kind;
+            t.spec.cxx = *cxx;
+            t.spec.cc = *cc;
+            t.spec.ar = *ar;
         }
-        auto cc = inRoot(r, ccName);
-        if (!cc) return std::format("{} has no C compiler {}", where, ccName);
-        auto ar = inRoot(r, "ar");
-        if (!ar) return std::format("{} has no archiver ar on its PATH {}", where, r.path);
-        Toolchain t;
-        t.spec.kind = named->kind;
-        t.spec.cxx = *cxx;
-        t.spec.cc = *cc;
-        t.spec.ar = *ar;
-        auto version = runInRoot(r, {*cxx, named->kind == "gcc" ? "-dumpfullversion" : "-dumpversion"});
-        if (version.index() == 1) return std::format("{}: can't ask {} for its version: {}", where, *cxx, std::get<1>(version));
+        const std::string cxx = t.spec.cxx;
+        auto version = runInRoot(r, {cxx, t.spec.kind == "gcc" ? "-dumpfullversion" : "-dumpversion"});
+        if (version.index() == 1) return std::format("{}: can't ask {} for its version: {}", where, cxx, std::get<1>(version));
         t.spec.version = trimmed(std::get<0>(version));
-        if (!dsl::ToolchainVersionMatches(named->version, t.spec.version)) {
+        if (named && !dsl::ToolchainVersionMatches(named->version, t.spec.version)) {
             return std::format("the configuration \"{}\" names the toolchain \"{}\" of version {}, but {} has {} of version {}", c.name, named->name,
-                               named->version, where, *cxx, t.spec.version);
+                               named->version, where, cxx, t.spec.version);
         }
         // Its search directories and target, which system libraries are
         // found in (DSL-018); its include directories.
-        auto dirs = runInRoot(r, {*cxx, "-print-search-dirs"});
-        if (dirs.index() == 1) return std::format("{}: can't ask {} for its search directories: {}", where, *cxx, std::get<1>(dirs));
+        auto dirs = runInRoot(r, {cxx, "-print-search-dirs"});
+        if (dirs.index() == 1) return std::format("{}: can't ask {} for its search directories: {}", where, cxx, std::get<1>(dirs));
         std::istringstream lines(std::get<0>(dirs));
         for (std::string line; std::getline(lines, line);) {
             std::vector<std::string>* to = nullptr;
@@ -754,8 +782,8 @@ std::variant<Executor::Toolchain, std::string> Executor::rootToolchain(const dsl
                 a = colon + 1;
             }
         }
-        auto v = runInRoot(r, {*cxx, "-E", "-v", "-x", "c++", "/dev/null", "-o", "/dev/null"});
-        if (v.index() == 1) return std::format("{}: can't ask {} for its include directories: {}", where, *cxx, std::get<1>(v));
+        auto v = runInRoot(r, {cxx, "-E", "-v", "-x", "c++", "/dev/null", "-o", "/dev/null"});
+        if (v.index() == 1) return std::format("{}: can't ask {} for its include directories: {}", where, cxx, std::get<1>(v));
         bool in = false;
         std::istringstream vl(std::get<0>(v));
         for (std::string line; std::getline(vl, line);) {
@@ -786,6 +814,121 @@ std::variant<Executor::Toolchain, std::string> Executor::rootToolchain(const dsl
     std::lock_guard lock(mu_);
     rootToolchains_.emplace(key, result);
     return result;
+}
+
+std::variant<ident::GoToolchain, std::string> Executor::rootGoToolchain(const dsl::Config& c, const Root& r) {
+    const std::string key = c.name + "\n" + r.fs.digest;
+    std::lock_guard discovering(goMu_);
+    if (auto it = rootGoToolchains_.find(key); it != rootGoToolchains_.end()) return it->second;
+    auto activityLine = activity(std::format("discovering the go toolchain of {} in the image {}", c.name, r.fs.digest));  // ENGINE-006
+    auto discover = [&]() -> std::variant<ident::GoToolchain, std::string> {
+        // The definition the configuration names; a worker's configuration
+        // names none, and finds the client's go by the image (DIST-001).
+        const dsl::Toolchain* named = c.GoToolchain();
+        const std::string where = std::format("the image {} of the configuration \"{}\"", r.fs.digest, c.name);
+        auto found = inRoot(r, "go");
+        if (!found) return std::format("{} has no go on its PATH {}", where, r.path);
+        auto exe = resolvedInRoot(r, *found);
+        if (!exe) return std::format("{}: {} can't be resolved inside the image", where, *found);
+        // As GO-001 asks it, without the user's go env -w settings.
+        auto out = runInRoot(r, {*exe, "env", "GOROOT", "GOVERSION"}, {{"GOENV", "off"}, {"GOTOOLCHAIN", "local"}});
+        if (out.index() == 1) return std::format("{}: can't ask {} for its GOROOT and version: {}", where, *exe, std::get<1>(out));
+        std::istringstream lines(std::get<0>(out));
+        std::string goroot, goversion;
+        std::getline(lines, goroot);
+        std::getline(lines, goversion);
+        goroot = trimmed(goroot);
+        if (goroot.empty() || !goversion.starts_with("go")) {
+            return std::format("{}: {} env GOROOT GOVERSION printed \"{}\", not a GOROOT and a version", where, *exe, trimmed(std::get<0>(out)));
+        }
+        ident::GoToolchain g;
+        g.exe = *exe;
+        g.goroot = normal(goroot);
+        g.version = ident::GoVersion(goversion);
+        if (named && !dsl::ToolchainVersionMatches(named->version, g.version)) {
+            return std::format("the configuration \"{}\" names the toolchain \"{}\" of version {}, but {} has {} of version {}", c.name, named->name,
+                               named->version, where, g.exe, g.version);
+        }
+        // Its identity: the image's digest with go's path, GOROOT and
+        // version; GOROOT's files aren't hashed (SANDBOX-008).
+        ident::Hasher h;
+        ident::Encoder e(h);
+        e.Field("root-go-toolchain");
+        e.String(r.fs.digest);
+        e.String(g.exe);
+        e.String(g.goroot);
+        e.String(g.version);
+        g.identity = h.Final();
+        return g;
+    };
+    return rootGoToolchains_.emplace(key, discover()).first->second;
+}
+
+std::variant<ident::RustToolchain, std::string> Executor::rootRustToolchain(const dsl::Config& c, const Root& r) {
+    const std::string key = c.name + "\n" + r.fs.digest;
+    std::lock_guard discovering(rustMu_);
+    if (auto it = rootRustToolchains_.find(key); it != rootRustToolchains_.end()) return it->second;
+    auto activityLine = activity(std::format("discovering the rust toolchain of {} in the image {}", c.name, r.fs.digest));  // ENGINE-006
+    auto discover = [&]() -> std::variant<ident::RustToolchain, std::string> {
+        // The definition the configuration names; a worker's configuration
+        // names none, and finds the client's rust by the image (DIST-001).
+        const dsl::Toolchain* named = c.RustToolchain();
+        const std::string where = std::format("the image {} of the configuration \"{}\"", r.fs.digest, c.name);
+        auto rustc = inRoot(r, "rustc");
+        if (!rustc) return std::format("{} has no rustc on its PATH {}", where, r.path);
+        auto cargo = inRoot(r, "cargo");
+        if (!cargo) return std::format("{} has no cargo on its PATH {}", where, r.path);
+        auto vv = runInRoot(r, {*rustc, "-vV"});
+        if (vv.index() == 1) return std::format("{}: can't ask {} for its version: {}", where, *rustc, std::get<1>(vv));
+        ident::RustInfo info = ident::ParseRustcVersion(std::get<0>(vv));
+        if (info.version.empty() || info.host.empty()) {
+            return std::format("{}: {} -vV printed \"{}\", not a release and a host", where, *rustc, trimmed(std::get<0>(vv)));
+        }
+        auto sr = runInRoot(r, {*rustc, "--print", "sysroot"});
+        if (sr.index() == 1) return std::format("{}: can't ask {} for its sysroot: {}", where, *rustc, std::get<1>(sr));
+        // Its last line: a rustup proxy may say more before it.
+        std::string printed = trimmed(std::get<0>(sr));
+        printed = printed.substr(printed.rfind('\n') == std::string::npos ? 0 : printed.rfind('\n') + 1);
+        auto sysroot = printed.starts_with("/") ? resolvedInRoot(r, printed) : std::nullopt;
+        if (!sysroot) return std::format("{}: the sysroot \"{}\" of {} isn't in the image", where, printed, *rustc);
+        ident::RustToolchain t;
+        t.version = info.version;
+        t.host = info.host;
+        t.sysroot = *sysroot;
+        // The programs found, their links followed inside the image; for
+        // rustup's proxies, those of the sysroot (RUST-001).
+        for (auto [name, found, to] : {std::tuple{"rustc", &*rustc, &t.rustc}, std::tuple{"cargo", &*cargo, &t.cargo}}) {
+            auto real = resolvedInRoot(r, *found);
+            if (!real) return std::format("{}: {} can't be resolved inside the image", where, *found);
+            const std::string own = slash(slash(t.sysroot, "bin"), name);
+            const std::string base = fileName(*real);
+            if ((base == "rustup" || base == "rustup-init") && isRegular(inside(r.fs, own))) {
+                auto o = resolvedInRoot(r, own);
+                if (!o) return std::format("{}: {} can't be resolved inside the image", where, own);
+                real = o;
+            }
+            *to = *real;
+        }
+        if (named && !dsl::ToolchainVersionMatches(named->version, t.version)) {
+            return std::format("the configuration \"{}\" names the toolchain \"{}\" of version {}, but {} has {} of version {}", c.name, named->name,
+                               named->version, where, t.rustc, t.version);
+        }
+        // Its identity: the image's digest with its programs' paths, its
+        // sysroot, version and host; the sysroot's files aren't hashed
+        // (SANDBOX-008).
+        ident::Hasher h;
+        ident::Encoder e(h);
+        e.Field("root-rust-toolchain");
+        e.String(r.fs.digest);
+        e.String(t.rustc);
+        e.String(t.cargo);
+        e.String(t.sysroot);
+        e.String(t.version);
+        e.String(t.host);
+        t.identity = h.Final();
+        return t;
+    };
+    return rootRustToolchains_.emplace(key, discover()).first->second;
 }
 
 namespace {
@@ -1056,44 +1199,28 @@ bool ResolvesLibraries(const dsl::DeclaredJob& job) {
 // process's PKG_CONFIG_PATH, then the pkgconfig/ subdirectory of each of
 // the toolchain's default library directories and <prefix>/share/pkgconfig
 // for each one's prefix, the directory above its lib* part (PKGCONFIG-002).
-std::variant<std::shared_ptr<const Executor::SyslibModule>, std::string> Executor::syslibModule(const Toolchain& t, const std::string& module) {
+// Inside an image, in the image's PKG_CONFIG_PATH, its toolchain's
+// directories and pkg-config's default ones, read inside the image, with
+// paths inside it (SANDBOX-008).
+std::variant<std::shared_ptr<const Executor::SyslibModule>, std::string> Executor::syslibModule(const Toolchain& t, const std::string& module,
+                                                                                                const Root* image) {
     std::string key = t.spec.cxx + "\n" + module;
+    if (image) key = image->fs.digest + "\n" + key;
     {
         std::lock_guard lock(mu_);
         if (auto it = syslibModules_.find(key); it != syslibModules_.end()) return it->second;
     }
+    std::string path;
+    if (image) {
+        for (const auto& [k, v] : image->fs.env) {
+            if (k == "PKG_CONFIG_PATH") path = v;
+        }
+    } else {
+        path = pkgConfigPath().value_or("");
+    }
     std::vector<pkgconfig::SearchDir> dirs;
-    auto add = [&](const std::string& d) {
-        std::string n = normal(d);
-        if (std::none_of(dirs.begin(), dirs.end(), [&](const pkgconfig::SearchDir& s) { return s.dir == n; })) dirs.push_back(pkgconfig::SearchDir{n, false});
-    };
-    if (auto p = pkgConfigPath()) {
-        std::string s = *p;
-        for (std::size_t k = 0; k <= s.size();) {
-            std::size_t colon = s.find(':', k);
-            if (colon == std::string::npos) colon = s.size();
-            if (colon > k) add(s.substr(k, colon - k));
-            k = colon + 1;
-        }
-    }
-    std::vector<std::string> prefixes;
-    for (const auto& d : t.spec.library_dirs) {
-        std::string dir = normal(d);
-        add(slash(dir, "pkgconfig"));
-        std::string prefix;
-        bool found = false;
-        std::vector<std::string> parts = elements(dir);
-        for (std::size_t k = parts.size(); k-- > 0;) {
-            if (parts[k].starts_with("lib")) {
-                for (std::size_t m = 0; m < k; ++m) prefix = slash(prefix, parts[m]);
-                found = true;
-                break;
-            }
-        }
-        if (found && std::find(prefixes.begin(), prefixes.end(), prefix) == prefixes.end()) prefixes.push_back(prefix);
-    }
-    for (const auto& p : prefixes) add(slash(slash(p, "share"), "pkgconfig"));
-    pkgconfig::Resolver r(dirs);
+    for (const auto& d : pkgconfig::SyslibSearchDirs(path, t.spec.library_dirs, image != nullptr, t.spec.target)) dirs.push_back(pkgconfig::SearchDir{d, false});
+    pkgconfig::Resolver r(dirs, image ? image->fs.rootfs : std::string());
     std::variant<std::shared_ptr<const SyslibModule>, std::string> result;
     auto resolved = pkgconfig::Resolve(r, module);
     if (auto* e = std::get_if<std::string>(&resolved)) {
@@ -2505,15 +2632,12 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
             return res;
         }
         image = std::get<std::shared_ptr<const Root>>(r);
-        if (goJob || rustJob) {
-            res.error = std::format("{}: the configuration \"{}\" has a root, and {} toolchains aren't found inside an image yet", req.name,
-                                    req.config->name, goJob ? "go" : "rust");
-            return res;
-        }
     }
+    // Inside an image, its go and rust toolchains are the image's
+    // (SANDBOX-008).
     std::optional<ident::GoToolchain> gt;
     if (goJob) {
-        auto g = goToolchain(*req.config);
+        auto g = image ? rootGoToolchain(*req.config, *image) : goToolchain(*req.config);
         if (auto* e = std::get_if<std::string>(&g)) {
             res.error = *e;
             return res;
@@ -2522,12 +2646,13 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     }
     // A rust.build, rust.test or rust.list job runs the configuration's
     // rust toolchain for its target (RUST-001, RUST-002), and links with its
-    // C/C++ toolchain, if it names one.
-    const bool rustCxx = rustJob && req.config->CxxToolchain();
+    // C/C++ toolchain, if it names one; on a worker, inside an image, if the
+    // client found one there (JobDescription.root_toolchain).
+    const bool rustCxx = rustJob && (image && req.root_toolchain_given ? req.root_toolchain.has_value() : req.config->CxxToolchain() != nullptr);
     std::optional<ident::RustToolchain> rt;
     std::string rustTarget;
     if (rustJob) {
-        auto r = rustToolchain(*req.config);
+        auto r = image ? rootRustToolchain(*req.config, *image) : rustToolchain(*req.config);
         if (auto* e = std::get_if<std::string>(&r)) {
             res.error = *e;
             return res;
@@ -2560,9 +2685,14 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         // Inside the image, identified by its digest (SANDBOX-008). A job
         // that uses no toolchain, such as one that runs the image's python3,
         // runs in an image that has none: the digest identifies it.
-        auto tc = rootToolchain(*req.config, *image);
+        // On a worker, the drivers the client found there, or none.
+        std::variant<Toolchain, std::string> tc =
+            req.root_toolchain_given && !req.root_toolchain
+                ? std::variant<Toolchain, std::string>(std::format("the job's description names no C/C++ toolchain in the image {}", image->fs.digest))
+                : rootToolchain(*req.config, *image, req.root_toolchain ? &*req.root_toolchain : nullptr);
         if (auto* e = std::get_if<std::string>(&tc)) {
-            bool uses = cxx::IsPrimitive(job.kind);
+            // A go job uses it with cgo, a rust job when it links with it.
+            bool uses = (cxx::IsPrimitive(job.kind) && !goJob && !rustJob) || cgo || rustCxx;
             auto placeholders = [&](const dsl::Value& a) {
                 for (const auto& s : a.segments) {
                     if (s.kind == dsl::Segment::Kind::placeholder && s.text.starts_with("toolchain.")) uses = true;
@@ -2578,6 +2708,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
             }
         } else {
             t = std::get<Toolchain>(tc);
+            res.root_toolchain = RootDrivers{t.spec.kind, t.spec.cc, t.spec.cxx, t.spec.ar};
         }
     } else if ((!goJob && !rustJob) || cgo || rustCxx) {
         auto tc = toolchain(*req.config, req.own_toolchain);
@@ -2900,13 +3031,17 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     std::vector<std::string> moduleFlags;                      // added to a compile's or a link's command
     for (const auto& [name, module] : req.syslib_modules) {
         if (!moduleCflags && !moduleLibs) break;
-        if (image) {
-            res.error = std::format("{}: the system library \"{}\" is described by the pkg-config module \"{}\", which isn't found inside the image of "
-                                    "its root task \"{}\" yet",
-                                    req.name, name, module, req.root->task);
+        // Inside an image, found there, with paths inside it (SANDBOX-008).
+        auto found = syslibModule(t, module, image.get());
+        if (auto* e = std::get_if<std::string>(&found); e && image) {
+            res.error = *e == pkgconfig::NotFound(module)
+                            ? std::format("{}: the system library \"{}\" needs the pkg-config module \"{}\", which isn't in the image {} of its root task "
+                                          "\"{}\": {}",
+                                          req.name, name, module, image->fs.digest, req.root->task, *e)
+                            : std::format("{}: the pkg-config module \"{}\" of the system library \"{}\" in the image {} of its root task \"{}\": {}",
+                                          req.name, module, name, image->fs.digest, req.root->task, *e);
             return res;
         }
-        auto found = syslibModule(t, module);
         if (auto* e = std::get_if<std::string>(&found)) {
             res.error = *e == pkgconfig::NotFound(module)
                             ? std::format("{}: the system library \"{}\" needs the pkg-config module \"{}\", which isn't installed on {}: {}", req.name, name,
@@ -2932,7 +3067,9 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
                 if (!toolchains) {
                     // Inside the build's Nix environment by store path (DIST-005).
                     std::string iname = "syslib." + name + " include " + d;
-                    if (auto in = nix_ ? nix_->Identify(d) : std::nullopt) inf.store_hosts.emplace_back(iname, *in);
+                    // Inside an image by its digest and the directory's path (SANDBOX-008).
+                    if (image) inf.hosts.emplace_back(iname, rootIdentity(*image, d));
+                    else if (auto in = nix_ ? nix_->Identify(d) : std::nullopt) inf.store_hosts.emplace_back(iname, *in);
                     else inf.hosts.emplace_back(iname, includeDir(d));
                 }
             }
@@ -2952,6 +3089,28 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
                 if (!f.starts_with("-l") || f.size() <= 2) continue;
                 std::string lib = f.substr(2);
                 std::optional<std::string> file;
+                if (image) {
+                    // In the image, in the module's library directories or
+                    // its toolchain's, by the image's digest and the file's
+                    // path (SANDBOX-008).
+                    std::vector<std::string> dirs = m->lib_dirs;
+                    dirs.insert(dirs.end(), t.spec.library_dirs.begin(), t.spec.library_dirs.end());
+                    for (const auto& d : dirs) {
+                        for (const char* ext : {".so", ".a"}) {
+                            const std::string p = normal(filepath::Join(d, "lib" + lib + ext).str());
+                            if (!file && isRegular(inside(image->fs, p))) file = p;
+                        }
+                        if (file) break;
+                    }
+                    if (!file) {
+                        res.error = std::format("{}: the system library \"{}\" needs lib{} of the pkg-config module \"{}\", which isn't in the image {} of "
+                                                "its root task \"{}\"",
+                                                req.name, name, lib, module, image->fs.digest, req.root->task);
+                        return res;
+                    }
+                    inf.hosts.emplace_back("syslib." + name + "/" + lib, rootIdentity(*image, *file));
+                    continue;
+                }
                 for (const auto& d : m->lib_dirs) {
                     for (const char* ext : {".so", ".a"}) {
                         if (!file && isRegular(slash(d, "lib" + lib + ext))) file = slash(d, "lib" + lib + ext);
@@ -3569,11 +3728,14 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     }
     // A go job's toolchain is its GOROOT, or a Nix go's store paths
     // (SANDBOX-001 rule 3); Jolt's Go helper runs go in the job (GO-001).
+    // Inside an image, the image's, which the job sees whole (SANDBOX-008).
     if (gt) {
         for (const auto& d : gt->dirs) mounts.insert(d);
         for (const auto& p : gt->store_paths) mounts.insert(p);
-        mounts.insert(gt->exe);
-        exes.push_back(gt->exe);
+        if (!image) {
+            mounts.insert(gt->exe);
+            exes.push_back(gt->exe);
+        }
         auto [self, serr] = os::Readlink("/proc/self/exe");
         if (serr) {
             res.error = std::format("{}: can't find the jolt executable, which runs go in the job: {}", req.name, errText(serr));
@@ -3587,7 +3749,9 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     // the job (RUST-001). The toolchain must have the target's standard
     // library (RUST-001 rule 1).
     if (rt) {
-        if (!ident::HasRustTarget(*rt, rustTarget)) {
+        const bool hasTarget = image ? isDirectory(inside(image->fs, slash(slash(slash(slash(rt->sysroot, "lib"), "rustlib"), rustTarget), "lib")))
+                                     : ident::HasRustTarget(*rt, rustTarget);
+        if (!hasTarget) {
             res.error = std::format("{}: the rust toolchain \"{}\" ({}, version {}) has no standard library for the target {}", req.name,
                                     req.config->RustToolchain() ? req.config->RustToolchain()->name : std::string("rust"), rt->rustc, rt->version,
                                     rustTarget);
@@ -3596,6 +3760,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         for (const auto& d : rt->dirs) mounts.insert(d);
         for (const auto& p : rt->store_paths) mounts.insert(p);
         for (const auto& exe : {rt->rustc, rt->cargo}) {
+            if (image) break;
             mounts.insert(exe);
             exes.push_back(exe);
         }
@@ -3630,7 +3795,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     // The include and library directories of its system libraries'
     // pkg-config modules (PKGCONFIG-002, SANDBOX-001).
     for (const auto& d : moduleDirs) {
-        if (isDirectory(d)) mounts.insert(d);
+        if (!image && isDirectory(d)) mounts.insert(d);  // inside an image, the image's (SANDBOX-008)
     }
     // Jolt's pkg-config, first on the PATH of a job of rule.cmake or
     // rule.meson that runs the project's commands (PKGCONFIG-001): this
