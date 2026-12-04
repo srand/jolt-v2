@@ -715,10 +715,48 @@ int fakeRust(int argc, char** argv) {
     return 1;
 }
 
+// fake-clang++ and fake-clang, faked for a toolchain's discovery and for
+// compiles and links that need its library directories (helper.hpp).
+int fakeClang(int argc, char** argv) {
+    const std::string root = filepath::Dir(filepath::Dir(argv[0])).str();
+    const std::string gcc = Join(root, "lib/gcc/x86_64-linux-gnu/16");
+    const std::string up = Join(root, "lnk") + "/../lib64";
+    for (int k = 1; k < argc; ++k) {
+        if (!std::strcmp(argv[k], "-dumpversion") || !std::strcmp(argv[k], "-dumpfullversion")) {
+            out("21.1.0\n");
+            return 0;
+        }
+        if (!std::strcmp(argv[k], "-print-search-dirs")) {
+            out("programs: =" + root + "/bin\nlibraries: =" + gcc + ":" + up + "\n");
+            return 0;
+        }
+        if (!std::strcmp(argv[k], "-E")) {
+            errOut("Target: x86_64-unknown-linux-gnu\n#include <...> search starts here:\n " + root + "/include\nEnd of search list.\n");
+            return 0;
+        }
+    }
+    // As clang selects a GCC installation by its crtbegin.o.
+    for (const auto& need : {gcc + "/crtbegin.o", up + "/libfake.a"}) {
+        if (!Exists(need)) {
+            errOut("fake clang: " + need + " isn't found\n");
+            return 1;
+        }
+    }
+    for (int k = 1; k + 1 < argc; ++k) {
+        if (!std::strcmp(argv[k], "-MF")) WriteFile(argv[k + 1], "");
+    }
+    for (int k = 1; k + 1 < argc; ++k) {
+        if (!std::strcmp(argv[k], "-o")) return WriteFile(argv[k + 1], "fake output\n", 0777) ? 0 : 1;
+    }
+    errOut("fake clang: no -o\n");
+    return 1;
+}
+
 }  // namespace
 
 std::optional<int> HelperMain(int argc, char** argv) {
     if (argc >= 1 && (Base(argv[0]) == "rustc" || Base(argv[0]) == "cargo")) return fakeRust(argc, argv);
+    if (argc >= 1 && (Base(argv[0]) == "fake-clang++" || Base(argv[0]) == "fake-clang")) return fakeClang(argc, argv);
     // As "nix-store": one that fails, for DIST-005's error (S13).
     if (argc >= 1 && Base(argv[0]) == "nix-store") {
         errOut("error: fake nix-store failure\nsecond line\n");
@@ -808,6 +846,22 @@ std::string FakeRustToolchain(const std::string& sysroot, const std::vector<std:
         Symlink(HelperProgram(), Join(bin, p));
     }
     for (const auto& t : targets) WriteFile(Join(sysroot, "lib/rustlib/" + t + "/lib/marker"), "\n");
+    return bin;
+}
+
+std::string FakeClangToolchain(const std::string& root) {
+    const std::string bin = Join(root, "bin");
+    MkdirAll(bin);
+    for (const char* p : {"fake-clang++", "fake-clang"}) {
+        Remove(Join(bin, p));
+        Symlink(HelperProgram(), Join(bin, p));
+    }
+    MkdirAll(Join(root, "include"));
+    WriteFile(Join(root, "lib/gcc/x86_64-linux-gnu/16/crtbegin.o"), "crtbegin\n");
+    MkdirAll(Join(root, "sub/dir"));
+    Remove(Join(root, "lnk"));
+    Symlink("sub/dir", Join(root, "lnk"));
+    WriteFile(Join(root, "sub/lib64/libfake.a"), "!<arch>\n");
     return bin;
 }
 

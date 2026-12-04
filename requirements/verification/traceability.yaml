@@ -856,6 +856,13 @@ requirements:
         ref: tests/sandbox/sandbox_test.cpp#SandboxTest.S05_WritesOutsideTheWritableDirectoriesNeverReachTheHost
       - kind: security
         ref: tests/sandbox/sandbox_test.cpp#SandboxTest.S08_OnlyLoopbackIsReachable
+      # Rule 3: the default library directories the compiler reports, which
+      # clang selects its GCC installation in; with a fake clang, and with
+      # the machine's clang where there is one.
+      - kind: acceptance
+        ref: tests/acceptance/named_toolchain_test.cpp#NamedToolchainTest.SANDBOX001_AJobReadsTheLibraryDirectoriesItsCompilerReports
+      - kind: integration
+        ref: tests/acceptance/named_toolchain_test.cpp#NamedToolchainTest.SANDBOX001_TheMachinesClangFindsItsGccInstallation
   - id: ENGINE-004
     implementation:
       - src/engine/execute.hpp

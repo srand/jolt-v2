@@ -4014,6 +4014,41 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     for (const auto& d : t.spec.include_dirs) {
         if (!image && exists(d)) mounts.insert(d);
     }
+    // The default library directories the compiler reports for the job's
+    // target, -print-search-dirs' libraries (SANDBOX-001 rule 3): clang
+    // selects a GCC installation, and with it libstdc++'s include
+    // directories, only when it finds that installation's files there.
+    // The directory it is, and the path the compiler names it by, a link
+    // there being a link in the sandbox too (/lib to usr/lib). A path that
+    // goes up with ".." names the directory it resolves to on the machine,
+    // /lib/../lib64 being /usr/lib64 where /lib links to usr/lib: the links
+    // before its first ".." are links in the sandbox too, so that it
+    // resolves there the same way. Their files are no part of the
+    // toolchain's identity, except its runtime files (IDENT-001 rule 10).
+    for (const auto& d : t.spec.library_dirs) {
+        if (image || !isDirectory(d) || !filepath::IsAbs(d)) continue;
+        // Resolved element by element, not cleaned first as canonical()'s
+        // filepath::Abs would, which would take /lib/.. for /.
+        auto [resolved, rerr] = filepath::EvalSymlinks(d);
+        if (rerr) continue;
+        const std::string real = resolved.str();
+        mounts.insert(real);
+        if (("/" + d + "/").find("/../") == std::string::npos) {
+            mounts.insert(filepath::Clean(d).str());
+            continue;
+        }
+        std::string prefix;
+        for (std::size_t a = 0; a < d.size();) {
+            std::size_t b = d.find('/', a);
+            if (b == std::string::npos) b = d.size();
+            const std::string e = d.substr(a, b - a);
+            a = b + 1;
+            if (e == "..") break;
+            if (e.empty() || e == ".") continue;
+            prefix += "/" + e;
+            if (auto type = typeOf(prefix); type && (*type & os::ModeSymlink)) mounts.insert(prefix);
+        }
+    }
     for (const auto& p : t.spec.runtime_files) mounts.insert(p);
     // The shared libraries of its programs, and the machine's loader cache;
     // inside an image, its own, and programs of tools and dependencies find

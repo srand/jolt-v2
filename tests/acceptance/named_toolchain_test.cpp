@@ -147,3 +147,35 @@ TEST_F(NamedToolchainTest, DSL023_S04_AnInheritedVersionIsCheckedWithTheBasesDri
     EXPECT_EQ(r.exit_code, 2) << errors(r);
     EXPECT_NE(errors(r).find("\"gccx\" of version 99"), std::string::npos) << errors(r);
 }
+
+// SANDBOX-001 rule 3: a job's toolchain includes the default library
+// directories the compiler reports (-print-search-dirs), which a compile
+// reads as clang does to select its GCC installation: a fake clang whose
+// compiles and links fail unless they find its crtbegin.o and a file of a
+// directory it names through a link and "..".
+TEST_F(NamedToolchainTest, SANDBOX001_AJobReadsTheLibraryDirectoriesItsCompilerReports) {
+    if (auto why = jolt::sandbox::Unavailable()) GTEST_SKIP() << *why;
+    const std::string bin = FakeClangToolchain(Join(Dir(ws), "fakeclang"));
+    workspace("\"fake\"", "toolchain fake : clang {\n  cxx = \"" + bin + "/fake-clang++\"\n  cc  = \"" + bin + "/fake-clang\"\n}\n");
+    auto r = run({"app@linux-amd64"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_EQ(ReadFile(Join(ws, ".jolt/out/linux-amd64/app/bin/app")), "fake output\n");
+}
+
+// The machine's clang selects its GCC installation in the sandbox, and so
+// finds libstdc++'s headers and library (SANDBOX-001 rule 3).
+TEST_F(NamedToolchainTest, SANDBOX001_TheMachinesClangFindsItsGccInstallation) {
+    if (auto why = jolt::sandbox::Unavailable()) GTEST_SKIP() << *why;
+    if (!IsRegular("/usr/bin/clang++") || !IsRegular("/usr/bin/clang")) GTEST_SKIP() << "there is no /usr/bin/clang++";
+    workspace("\"machineclang\"", "toolchain machineclang : clang {\n  cxx = \"/usr/bin/clang++\"\n  cc  = \"/usr/bin/clang\"\n}\n");
+    write("app/main.cpp", "#include <iostream>\nint main() { std::cout << \"hello\\n\"; }\n");
+    // With the machine's linker, /usr/bin/ld, which clang runs from PATH:
+    // not a Nix shell's ld, a script whose interpreter is no part of a
+    // machine toolchain.
+    const std::string path(gopp::os::Getenv("PATH").view());
+    gopp::os::Setenv("PATH", "/usr/bin:/bin:" + path);
+    auto r = run({"app@linux-amd64"});
+    gopp::os::Setenv("PATH", path);
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_EQ(program(), "hello\n");
+}

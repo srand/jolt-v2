@@ -54,6 +54,17 @@
 // 1.80.0 and the host x86_64-unknown-linux-gnu, and rustc --print sysroot
 // the directory above the link's; anything else fails with exit code 1.
 //
+// Run through links called fake-clang++ and fake-clang (FakeClangToolchain),
+// it plays a clang driver whose installation is the directory above the
+// link's, <root>: -dumpversion prints 21.1.0; -print-search-dirs reports the
+// library directories <root>/lib/gcc/x86_64-linux-gnu/16 and
+// <root>/lnk/../lib64, where lnk links to sub/dir, so that it is
+// <root>/sub/lib64; -E reports the include directory <root>/include. Any
+// other command fails unless it finds crtbegin.o in the first library
+// directory and libfake.a in the second, as clang selects a GCC
+// installation; it then writes an empty -MF file, if given, and the -o file
+// (SANDBOX-001 rule 3).
+//
 // Run through a link called nix-store, it prints "error: fake nix-store
 // failure" and a second line to stderr and exits with 3 (DIST-005).
 //
@@ -133,6 +144,10 @@ std::string FakeNixPrograms(const std::string& dir);
 // the test program in it as rustc and cargo, and the standard library of
 // each of targets, <sysroot>/lib/rustlib/<target>/lib; returns its bin.
 std::string FakeRustToolchain(const std::string& sysroot, const std::vector<std::string>& targets);
+
+// Creates a fake clang toolchain (see above) below root: <root>/bin with the
+// test program in it as fake-clang++ and fake-clang; returns its bin.
+std::string FakeClangToolchain(const std::string& root);
 
 // This process's environment with dir first on its PATH: the environment
 // of a client that finds the fake Nix programs there (DIST-005).
