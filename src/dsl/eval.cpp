@@ -364,13 +364,25 @@ private:
         Value base = Eval(*e.args[0], scope);
         const std::string& m = e.text;
         if (base.kind == Value::Kind::path) {
-            std::string name = baseName(base.text);
+            // A directory output ends with "/" (DSL-008): it is named by
+            // its own name, and its dir is the directory that holds it.
+            std::string text = base.text;
+            if (!base.producer.empty()) {
+                while (text.ends_with("/")) text.pop_back();
+            }
+            std::string name = baseName(text);
             auto dot = name.rfind('.');
             bool has_ext = dot != std::string::npos && dot > 0;
             if (m == "name") return Value::String(name);
             if (m == "stem") return Value::String(has_ext ? name.substr(0, dot) : name);
             if (m == "ext") return Value::String(has_ext ? name.substr(dot) : std::string());
-            if (m == "dir") return Value::Path(dirOf(base.text));
+            // The dir of a path a job produces is the directory that holds
+            // it in that job's output, still produced by that job; of a file
+            // at the top of the output, the whole output, "" (DSL-002).
+            if (m == "dir") {
+                if (!base.producer.empty()) return Value::Generated(base.producer, dirOf(text));
+                return Value::Path(dirOf(base.text));
+            }
             fail(e.pos, std::format("a path has no member \"{}\"; its members are stem, ext, dir and name", m));
         }
         if (base.kind == Value::Kind::map) {

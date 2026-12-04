@@ -393,6 +393,37 @@ TEST(DSL002, SlashKeepsTheKindOfItsLeftSide) {
     EXPECT_EQ(ok(eval(R"([w / "a"] + [w / "b"])", s)).String(), "[path:lib/src/a, path:lib/src/b]");
 }
 
+// The dir of a path a job produces is the directory that holds it in
+// that job's output, still produced by that job; of a file at the top of
+// the output, the whole output (DSL-002 rule 6, S10). Its other members
+// are strings, as of a workspace path.
+TEST(DSL002, S10_TheDirOfAFileAJobProducesIsADirectoryOfThatJobsOutput) {
+    const std::string job = "api@linux-amd64-gcc/gen.proto#0";
+    Scope s;
+    s.Set("p", Value::Generated(job, "gen/api.proto"));
+    s.Set("top", Value::Generated(job, "api.proto"));
+    s.Set("d", Value::Generated(job, "tree/"));
+    EXPECT_EQ(ok(eval("p.dir", s)), Value::Generated(job, "gen"));
+    EXPECT_EQ(ok(eval("p.dir.dir", s)), Value::Generated(job, ""));
+    EXPECT_EQ(ok(eval("top.dir", s)), Value::Generated(job, ""));
+    EXPECT_EQ(ok(eval("p.name", s)), Value::String("api.proto"));
+    EXPECT_EQ(ok(eval("p.stem", s)), Value::String("api"));
+    EXPECT_EQ(ok(eval("p.ext", s)), Value::String(".proto"));
+    // As a path param takes it, and in the default of import_paths.
+    EXPECT_EQ(ok(eval("p.dir", s, ValueType::Of(ValueType::Kind::path))), Value::Generated(job, "gen"));
+    EXPECT_EQ(ok(eval("unique([for x in [p, top, p]: x.dir])", s)), Value::List({Value::Generated(job, "gen"), Value::Generated(job, "")}));
+    // Below it, still that job's output.
+    EXPECT_EQ(ok(eval(R"(p.dir / "x.proto")", s)), Value::Generated(job, "gen/x.proto"));
+    EXPECT_EQ(ok(eval(R"(top.dir / "x.proto")", s)), Value::Generated(job, "x.proto"));
+    // A directory output is named by its own name, and its dir holds it.
+    EXPECT_EQ(ok(eval("d.name", s)), Value::String("tree"));
+    EXPECT_EQ(ok(eval("d.dir", s)), Value::Generated(job, ""));
+    EXPECT_EQ(ok(eval(R"((d / "c/x.h").dir)", s)), Value::Generated(job, "tree/c"));
+    // A workspace path's dir stays a workspace path.
+    s.Set("w", Value::Path("lib/src/a.cpp"));
+    EXPECT_EQ(ok(eval("w.dir", s)), Value::Path("lib/src"));
+}
+
 TEST(DSL002, SlashChecksItsRightSideAtTheOperator) {
     Scope s = downloadScope();
     for (const char* bad : {R"(w / "/etc")", R"(w / "")", R"(w / "a//b")", R"(w / "a/")", R"(w / "a/../b")", R"(w / "..")", R"(w / "\\x")",

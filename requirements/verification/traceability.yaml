@@ -59,6 +59,8 @@ requirements:
       - src/meson/meson.cpp
       - src/cache/local.cpp
       - src/engine/execute.cpp
+      - src/engine/session.cpp
+      - src/protobuf/codegen.cpp
       - editors/vscode/syntaxes/jolt.tmLanguage.json
     evidence:
       - kind: unit
@@ -69,6 +71,12 @@ requirements:
         ref: tests/dsl/format_test.cpp#DSL002
       - kind: acceptance
         ref: tests/acceptance/cmake_test.cpp#CMakeTest.DSL002
+      - kind: acceptance
+        ref: tests/acceptance/protobuf_test.cpp#ProtobufTest.DSL002_S10_TheDirOfAFileAJobProducesIsADirectoryOfThatJobsOutput
+      - kind: acceptance
+        ref: tests/acceptance/protobuf_test.cpp#ProtobufTest.PROTO001_S11_GrpcWithAProtoADependencyGeneratesIsAnEvaluationError
+      - kind: acceptance
+        ref: tests/acceptance/flatbuffers_test.cpp#FlatbuffersTest.FLATBUF001_S13_GrpcWithASchemaADependencyGeneratesIsAnEvaluationError
   - id: DSL-003
     implementation:
       - src/dsl/eval.hpp

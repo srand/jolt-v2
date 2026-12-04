@@ -1628,7 +1628,8 @@ bool artifactHas(cache::LocalCache& cache, const std::string& fp, const std::str
     auto a = cache.Read(fp);
     auto* art = std::get_if<cache::Artifact>(&a);
     if (!art) return true;  // the error is Extract's to report
-    std::string dir = text.ends_with("/") ? text : text + "/";
+    // "" is the whole output, as the dir of a file at its top (DSL-002).
+    std::string dir = text.empty() || text.ends_with("/") ? text : text + "/";
     // An empty directory is an entry of its own, named without its "/" (CACHE-005).
     return std::any_of(art->files.begin(), art->files.end(),
                        [&](const cache::FileEntry& f) { return f.path == text || f.path + "/" == dir || f.path.starts_with(dir); });

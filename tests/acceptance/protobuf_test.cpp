@@ -560,17 +560,17 @@ int main() {
 // service declarations can't be read when the task is evaluated, which is
 // checked first (PROTO-001 rule 4).
 TEST_F(ProtobufTest, PROTO001_S11_GrpcWithAProtoADependencyGeneratesIsAnEvaluationError) {
+    // The job writes api.proto itself: an input of a workspace rule's job
+    // is relative to the rule file (DSL-002).
     write("build/rules/gen.rules", R"(rule gen.proto {
   use host.jtcopy
   job {
-    inputs  = ["api.proto.in"]
     outputs = ["api.proto"]
-    run     = ["${host.jtcopy}", "__jolt-test", "copy", "api.proto.in", "${out}/api.proto"]
+    run     = ["${host.jtcopy}", "__jolt-test", "tree", "${out}", "api.proto=syntax = 'proto3'; package api; message Hello { string name = 1; } service Greeter { rpc Say(Hello) returns (Hello); }"]
   }
   provides protos = outputs(".proto")
 }
 )");
-    write("protogen/api.proto.in", std::string(apiProto) + "service Greeter { rpc Say(Hello) returns (Hello); }\n");
     write("protogen/jolt.build", "task protogen {\n  pg = use rule.gen.proto\n  export protos { files = pg.protos }\n}\n");
     const std::string grpc = "  pb = use rule.protobuf.cxx {\n    protos = protogen.protos.files\n    grpc   = true\n  }\n";
     write("api/jolt.build", "task api {\n  requires = [protogen]\n" + grpc + "}\n");
@@ -583,17 +583,64 @@ TEST_F(ProtobufTest, PROTO001_S11_GrpcWithAProtoADependencyGeneratesIsAnEvaluati
     EXPECT_FALSE(ranJob(r, "protobuf.generate")) << printed;
     EXPECT_FALSE(ranJob(r, "protogen@")) << printed;
     // The task's own generated .proto file too.
-    write("api/api.proto.in", std::string(apiProto) + "service Greeter { rpc Say(Hello) returns (Hello); }\n");
     write("api/jolt.build", "task api {\n  pg = use rule.gen.proto\n  pb = use rule.protobuf.cxx {\n    protos = pg.protos\n    grpc   = true\n  }\n}\n");
     r = run({"api"});
     EXPECT_NE(r.exit_code, 0);
     e = errors(r);
     for (const char* s : {"api/jolt.build:", "grpc (protobuf.grpc) = true", "the .proto file \"api.proto\""}) EXPECT_NE(e.find(s), std::string::npos) << s << "\n" << e;
     EXPECT_FALSE(ranJob(r, "api@")) << printed;
-    // Without grpc, the param grpc isn't what fails it.
-    write("api/jolt.build", "task api {\n  requires = [protogen]\n  pb = use rule.protobuf.cxx { protos = protogen.protos.files }\n}\n");
+    // Without grpc, it is compiled as any other, with the default
+    // import_paths, the dir of each of protos: the top of protogen's job's
+    // output, still produced by that job (PROTO-001 rule 4, DSL-002 rule 6).
+    write("api/jolt.build", "task api {\n  requires = [protogen]\n  pb = use rule.protobuf.cxx { protos = protogen.protos.files }\n  export headers { incpaths += pb.incpaths }\n}\n");
     r = run({"api"});
     EXPECT_EQ(errors(r).find("grpc"), std::string::npos) << errors(r);
+    EXPECT_EQ(r.exit_code, 0) << errors(r) << printed;
+    auto gen = jobs(r, "api@linux-amd64-gcc", "protobuf.generate");
+    ASSERT_EQ(gen.size(), 1u);
+    EXPECT_EQ(gen[0]->outputs, (std::vector<std::string>{"cpp/", "cpp/api.pb.cc", "cpp/api.pb.h"}));
+    EXPECT_TRUE(ranJob(r, "protogen@")) << printed;
+    EXPECT_TRUE(ranJob(r, "protobuf.generate")) << printed;
+}
+
+// The dir of a .proto file a job of the task produces is the directory
+// that holds it in that job's output, still produced by that job: with the
+// default import_paths, protobuf.generate reads it as that job's output,
+// where api.proto imports types.proto beside it, and is compiled as any
+// other (DSL-002 rule 6, S10; PROTO-001 rules 2 and 4).
+TEST_F(ProtobufTest, DSL002_S10_TheDirOfAFileAJobProducesIsADirectoryOfThatJobsOutput) {
+    write("build/rules/gen.rules", R"(rule gen.proto {
+  use host.jtcopy
+  job {
+    outputs = ["gen/types.proto", "gen/api.proto"]
+    run     = ["${host.jtcopy}", "__jolt-test", "tree", "${out}", "gen/types.proto=syntax = 'proto3'; package api; message Person { string name = 1; }", "gen/api.proto=syntax = 'proto3'; package api; import 'types.proto'; message Hello { Person person = 1; }"]
+  }
+  provides protos = outputs(".proto")
+}
+)");
+    const bool link = needModule("protobuf");
+    write("api/jolt.build", std::string("task api {\n  pg = use rule.gen.proto\n  pb = use rule.protobuf.cxx { protos = pg.protos }\n") +
+                                (link ? "  use rule.cxx.library { use pb }\n  requires = [syslib.protobuf]\n" : "") + "  export headers { incpaths += pb.incpaths }\n" +
+                                "}\n");
+    auto r = run({"api"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    auto gen = jobs(r, "api@linux-amd64-gcc", "protobuf.generate");
+    ASSERT_EQ(gen.size(), 1u);
+    // Its import path is the directory gen of the generating job's output.
+    auto copy = jobs(r, "api@linux-amd64-gcc", "job");
+    ASSERT_EQ(copy.size(), 1u);
+    std::vector<std::pair<std::string, std::string>> includes;  // producer, path
+    for (const auto& a : gen[0]->run) {
+        if (a.segments.size() != 2 || plain(a).rfind("-I", 0) != 0) continue;
+        if (a.segments[1].kind == jolt::dsl::Segment::Kind::path) includes.emplace_back(a.segments[1].producer, a.segments[1].text);
+    }
+    EXPECT_EQ(includes, (std::vector<std::pair<std::string, std::string>>{{copy[0]->id, "gen"}})) << command(*gen[0]);
+    EXPECT_EQ(gen[0]->outputs, (std::vector<std::string>{"cpp/", "cpp/types.pb.cc", "cpp/types.pb.h", "cpp/api.pb.cc", "cpp/api.pb.h"}));
+    EXPECT_TRUE(ranJob(r, "protobuf.generate")) << printed;
+    if (link) {
+        const auto sources = compiled(r, "api@linux-amd64-gcc");
+        for (const char* s : {"cpp/types.pb.cc", "cpp/api.pb.cc"}) EXPECT_TRUE(contains(sources, s)) << s;
+    }
 }
 
 // ---- PROTO-002: Go

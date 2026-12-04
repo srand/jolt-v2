@@ -101,8 +101,10 @@ void AddInputs(std::vector<Value>& inputs, const std::vector<Value>& files, cons
     auto inTask = [&](const std::string& file) { return own.empty() || file.starts_with(own + "/"); };
     for (const auto& dir : dirs) {
         if (!dir.producer.empty()) {
+            // A directory of a job's output; "" is the whole output, as the
+            // dir of a file at its top (DSL-002).
             Value d = dir;
-            d.text += "/";
+            if (!d.text.empty()) d.text += "/";
             input(d);
             continue;
         }

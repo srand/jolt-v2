@@ -3065,6 +3065,7 @@ private:
             d.req.config = &cfg;
             d.req.env = te.env;
             d.req.staged = staged;
+            stageDirectories(job, d.req.staged);  // DSL-002
             if (job.kind == "cxx.link" || golang::UsesCgo(job) || rust::UsesCc(job)) d.req.syslibs = syslibs;  // DSL-018, GO-001, RUST-001
             // The system libraries described by a pkg-config module: their
             // cflags for compiles (and scans), their libs for links, and
@@ -3728,6 +3729,48 @@ private:
         recordFingerprint(id, r.fingerprint);
         out.fingerprint = r.fingerprint;
         return out;
+    }
+
+    // A directory of a job's output that a job names, which no artifact of
+    // its task's dependencies holds itself but which holds files one does,
+    // such as the dir of a .proto file of a dependency's artifact (DSL-002),
+    // is staged where those files are, <config>/<task>/<artifact>/<path>
+    // (CXX-001): the job finds them below it, as protoc finds a .proto file
+    // below its import path.
+    static void stageDirectories(const dsl::DeclaredJob& job, std::map<std::string, std::string>& staged) {
+        std::vector<std::pair<std::string, std::string>> paths;  // producer, path
+        auto add = [&](const dsl::Value& v, auto& self) -> void {
+            if (v.kind == dsl::Value::Kind::path && !v.producer.empty()) paths.emplace_back(v.producer, v.text);
+            for (const auto& s : v.segments) {
+                if (s.kind == dsl::Segment::Kind::path && !s.producer.empty()) paths.emplace_back(s.producer, s.text);
+            }
+            for (const auto& item : v.items) self(item, self);
+            for (const auto& [k, e] : v.entries) self(e, self);
+        };
+        for (const auto& v : job.inputs) add(v, add);
+        for (const auto& v : job.candidates) add(v, add);
+        for (const auto& v : job.run) add(v, add);
+        for (const auto& [name, lines] : job.files) {
+            for (const auto& v : lines) add(v, add);
+        }
+        for (const auto& [name, v] : job.fields) add(v, add);
+        std::vector<std::pair<std::string, std::string>> found;
+        for (const auto& [producer, text] : paths) {
+            if (staged.contains(StagedKey(producer, text))) continue;
+            std::string dir = text;
+            while (dir.ends_with("/")) dir.pop_back();
+            const std::string prefix = producer + "\n";
+            for (auto it = staged.lower_bound(prefix); it != staged.end() && it->first.starts_with(prefix); ++it) {
+                const std::string below = it->first.substr(prefix.size());
+                std::string rest;
+                if (dir.empty()) rest = below;
+                else if (below.starts_with(dir + "/")) rest = below.substr(dir.size() + 1);
+                if (rest.empty() || !it->second.ends_with("/" + rest)) continue;
+                found.emplace_back(StagedKey(producer, text), it->second.substr(0, it->second.size() - rest.size() - 1));
+                break;
+            }
+        }
+        for (auto& [key, where] : found) staged.emplace(std::move(key), std::move(where));
     }
 
     // Where a path of an artifact goes in its directory: a generated file at

@@ -615,7 +615,9 @@ std::optional<std::string> LocalCache::ExtractFile(const std::string& fp, const 
     // Its files are checked first; where links can't be made, all of them,
     // as a link's copy may name any (CACHE-004).
     if (auto e = checkFiles(fp, a.files, [&](const FileEntry& f) { return LinksUnavailable() || within(f, path) || within(f, path + "/"); })) return e;
-    if (path.ends_with("/")) {
+    // A directory output, or "", the whole output, as the dir of a file at
+    // its top (DSL-002).
+    if (path.empty() || path.ends_with("/")) {
         (void)os::MkdirAll(dest, 0777);
         for (const auto& f : a.files) {
             if (!f.path.starts_with(path)) continue;

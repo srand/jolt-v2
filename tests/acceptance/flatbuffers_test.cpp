@@ -331,7 +331,7 @@ TEST_F(FlatbuffersTest, FLATBUF001_S07_GrpcWithASchemaTheTaskGeneratesIsAnEvalua
   use host.jtcopy
   job {
     outputs = ["monster.fbs"]
-    run     = ["${host.jtcopy}", "__jolt-test", "copy", "monster.fbs", "${out}/monster.fbs"]
+    run     = ["${host.jtcopy}", "__jolt-test", "tree", "${out}", "monster.fbs=namespace msg; table Monster { name: string; hp: short = 100; } root_type Monster;"]
   }
   provides schemas = outputs(".fbs")
 }
@@ -345,10 +345,48 @@ TEST_F(FlatbuffersTest, FLATBUF001_S07_GrpcWithASchemaTheTaskGeneratesIsAnEvalua
         EXPECT_NE(e.find(s), std::string::npos) << s << "\n" << e;
     }
     EXPECT_FALSE(ranJob(r, "msg@")) << printed;
-    // Without grpc, the generated schema is compiled.
-    write("msg/jolt.build", "task msg {\n  fbs = use rule.gen.fbs\n  fb = use rule.flatbuffers.cxx { schemas = fbs.schemas }\n}\n");
+    // Without grpc, the generated schema is compiled, with the default
+    // include_paths, the dir of each of schemas: the top of the generating
+    // job's output, still produced by that job (DSL-002 rule 6).
+    write("msg/jolt.build", "task msg {\n  fbs = use rule.gen.fbs\n  fb = use rule.flatbuffers.cxx { schemas = fbs.schemas }\n  export headers { incpaths += fb.incpaths }\n}\n");
     r = run({"msg"});
-    EXPECT_EQ(jobsOf(r, "msg@linux-amd64-gcc", "flatbuffers.generate").size(), 1u) << errors(r);
+    auto gen = jobsOf(r, "msg@linux-amd64-gcc", "flatbuffers.generate");
+    ASSERT_EQ(gen.size(), 1u) << errors(r);
+    EXPECT_EQ(r.exit_code, 0) << errors(r) << printed;
+    auto copy = jobsOf(r, "msg@linux-amd64-gcc", "job");
+    ASSERT_EQ(copy.size(), 1u);
+    std::vector<std::pair<std::string, std::string>> includes;  // producer, path
+    for (std::size_t k = 0; k + 1 < gen[0]->run.size(); ++k) {
+        if (plain(gen[0]->run[k]) != "-I") continue;
+        for (const auto& seg : gen[0]->run[k + 1].segments) {
+            if (seg.kind == jolt::dsl::Segment::Kind::path) includes.emplace_back(seg.producer, seg.text);
+        }
+    }
+    EXPECT_EQ(includes, (std::vector<std::pair<std::string, std::string>>{{copy[0]->id, ""}})) << command(*gen[0]);
+    EXPECT_EQ(gen[0]->outputs, (std::vector<std::string>{"cpp/", "cpp/monster_generated.h"}));
+    EXPECT_TRUE(ranJob(r, "flatbuffers.generate")) << printed;
+}
+
+// A generated schema that includes another one beside it compiles with the
+// default include_paths, the directory that holds them in the generating
+// job's output (DSL-002 rule 6, FLATBUF-001 rule 2).
+TEST_F(FlatbuffersTest, FLATBUF001_AGeneratedSchemaIncludesOneBesideItWithTheDefaultIncludePaths) {
+    write("build/rules/gen.rules", R"(rule gen.fbs {
+  use host.jtcopy
+  job {
+    outputs = ["fbs/vec.fbs", "fbs/monster.fbs"]
+    run     = ["${host.jtcopy}", "__jolt-test", "tree", "${out}", "fbs/vec.fbs=namespace common; struct Vec3 { x: float; y: float; z: float; }", "fbs/monster.fbs=include 'vec.fbs'; namespace msg; table Monster { name: string; pos: common.Vec3; } root_type Monster;"]
+  }
+  provides schemas = outputs(".fbs")
+}
+)");
+    write("msg/jolt.build", "task msg {\n  fbs = use rule.gen.fbs\n  fb = use rule.flatbuffers.cxx { schemas = fbs.schemas }\n  export headers { incpaths += fb.incpaths }\n}\n");
+    auto r = run({"msg"});
+    auto gen = jobsOf(r, "msg@linux-amd64-gcc", "flatbuffers.generate");
+    ASSERT_EQ(gen.size(), 1u) << errors(r);
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed << command(*gen[0]);
+    EXPECT_EQ(gen[0]->outputs, (std::vector<std::string>{"cpp/", "cpp/vec_generated.h", "cpp/monster_generated.h"}));
+    EXPECT_TRUE(ranJob(r, "flatbuffers.generate")) << printed;
 }
 
 // With grpc = true, a schema a job of a dependency produces is an
@@ -358,7 +396,7 @@ TEST_F(FlatbuffersTest, FLATBUF001_S13_GrpcWithASchemaADependencyGeneratesIsAnEv
   use host.jtcopy
   job {
     outputs = ["monster.fbs"]
-    run     = ["${host.jtcopy}", "__jolt-test", "copy", "monster.fbs", "${out}/monster.fbs"]
+    run     = ["${host.jtcopy}", "__jolt-test", "tree", "${out}", "monster.fbs=namespace msg; table Monster { name: string; hp: short = 100; } root_type Monster;"]
   }
   provides schemas = outputs(".fbs")
 }
@@ -373,6 +411,12 @@ TEST_F(FlatbuffersTest, FLATBUF001_S13_GrpcWithASchemaADependencyGeneratesIsAnEv
         EXPECT_NE(e.find(s), std::string::npos) << s << "\n" << e;
     }
     EXPECT_FALSE(ranJob(r, "flatbuffers.generate")) << printed;
+    // Without grpc, it is compiled as any other, with the default
+    // include_paths: the top of fbsgen's job's output (DSL-002 rule 6).
+    write("msg/jolt.build", "task msg {\n  requires = [fbsgen]\n  fb = use rule.flatbuffers.cxx { schemas = fbsgen.schemas.files }\n  export headers { incpaths += fb.incpaths }\n}\n");
+    r = run({"msg"});
+    EXPECT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_TRUE(ranJob(r, "flatbuffers.generate")) << printed;
 }
 
 // rule.flatbuffers.go's module names the root of a Go module and takes
