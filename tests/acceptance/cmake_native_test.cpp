@@ -614,6 +614,43 @@ TEST_F(CMakeNativeTest, CMAKE002_S15_AnEdgeThatReadsADependencysInstalledHeaders
     EXPECT_EQ(edgeFingerprints(second), firstFps);
 }
 
+// jolt inspect -vv of a task whose dependency is built with rule.cmake's
+// native mode: once the dependency's cmake.import job is in the local
+// cache, the jobs that read its install tree have the build's fingerprints,
+// and the task's own edge jobs are shown from its cached import job
+// (ENGINE-009 rules 9, 15 and 16).
+TEST_F(CMakeNativeTest, ENGINE009_ADependencysCachedImportJobGivesTheFingerprintsOfTheJobsThatReadItsInstallTree) {
+    zlibAndMini(ws);
+    auto built = run({"mini@linux-amd64-gcc"});
+    ASSERT_EQ(built.exit_code, 0) << errors(built) << printed;
+    const InstanceInfo* i = instance(built, inst);
+    ASSERT_TRUE(i);
+    ASSERT_EQ(i->jobs.size(), i->fingerprints.size());
+    SessionOptions o;
+    o.cwd = ws;
+    o.cache_dir = cache;
+    const auto snap = snapshot({cache, Join(ws, ".jolt")});
+    auto d = InspectTask(o, "mini", InspectLevel::debug);
+    ASSERT_EQ(d.exit_code, 0) << (d.errors.empty() ? std::string() : d.errors.front());
+    std::size_t edges = 0;
+    for (const auto& j : d.inspection->jobs) {
+        ASSERT_TRUE(j.fingerprint) << j.name << " waits for " << (j.waits_for.empty() ? std::string() : j.waits_for.front());
+        EXPECT_TRUE(j.cached) << j.name;
+        EXPECT_FALSE(j.creates_when_run) << j.name;
+        if (j.kind == "cmake.edge") ++edges;
+    }
+    EXPECT_EQ(edges, 3u);
+    // The build's fingerprints.
+    for (const auto& j : d.inspection->jobs) {
+        for (std::size_t k = 0; k < i->jobs.size(); ++k) {
+            if (i->jobs[k].kind == j.kind && i->jobs[k].outputs == j.outputs) {
+                EXPECT_EQ(i->fingerprints[k], *j.fingerprint) << j.name;
+            }
+        }
+    }
+    EXPECT_EQ(snapshot({cache, Join(ws, ".jolt")}), snap);
+}
+
 // CMake makes the links of a target with VERSION or SOVERSION in an edge
 // of its own; it runs in the job that builds the target, so that the links
 // and their target are in one artifact (CACHE-004 rule 3).

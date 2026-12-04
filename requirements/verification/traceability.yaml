@@ -1393,6 +1393,11 @@ requirements:
       # Rule 2: documentation lines keep their indentation in the text.
       - kind: acceptance
         ref: tests/acceptance/inspect_test.cpp#InspectTest.ENGINE009_DocumentationLinesKeepTheirIndentation
+      # Rules 9 and 16: the jobs that a dependency's creating jobs create
+      # from their cached results, so that the jobs reading a dependency's
+      # install tree have their fingerprints (inspectFingerprintOf).
+      - kind: acceptance
+        ref: tests/acceptance/cmake_native_test.cpp#CMakeNativeTest.ENGINE009_ADependencysCachedImportJobGivesTheFingerprintsOfTheJobsThatReadItsInstallTree
   - id: CXX-005
     implementation:
       - src/ident/nix.hpp

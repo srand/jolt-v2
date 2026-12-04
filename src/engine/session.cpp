@@ -1132,7 +1132,7 @@ private:
             if (!inspectModuleCompiles(p)) return false;
         }
         for (const auto& id : scans) {
-            auto fp = fingerprintOf(id);
+            auto fp = inspectFingerprintOf(id);
             if (!fp.fingerprint || !cache_->Contains(ident::Hex(*fp.fingerprint))) return false;
         }
         return !createModuleCompiles(name);
@@ -1205,7 +1205,7 @@ private:
                 id = j.id;
                 if (!declared_.contains(id)) continue;
             }
-            auto fp = fingerprintOf(id);
+            auto fp = inspectFingerprintOf(id);
             if (!fp.fingerprint || !cache_->Contains(ident::Hex(*fp.fingerprint)) || createJobs(id)) pending.insert(k);
         }
         if (!scans.empty() && !inspectModuleCompiles(inspectInstance_)) pending.insert(scans.begin(), scans.end());
@@ -1266,7 +1266,18 @@ private:
                 in.jobs.push_back(std::move(ij));
                 continue;
             }
-            auto fp = fingerprintOf(job.id);
+            auto fp = inspectFingerprintOf(job.id);
+            // As declared now that the jobs it depends on were created: a
+            // job that read a creating job's outputs reads those of the
+            // jobs it created (createJobs).
+            {
+                std::lock_guard lock(mu_);
+                if (auto it = declared_.find(job.id); it != declared_.end()) {
+                    if (it->second.job) job = *it->second.job;
+                    producers = it->second.producers;
+                }
+            }
+            ij.inputs = job.inputs;
             if (fp.error) {
                 ij.waits_for.push_back("(" + *fp.error + ")");
             } else if (!fp.unknown.empty()) {
@@ -3771,6 +3782,40 @@ private:
             }
         }
         for (auto& [key, where] : found) staged.emplace(std::move(key), std::move(where));
+    }
+
+    // For jolt inspect, a job's fingerprint, once the jobs that the jobs it
+    // depends on create, of any task instance, are created from their
+    // results in the local cache, as the build creates them (ENGINE-009
+    // rules 9 and 16): a job that reads the install tree of a dependency
+    // built with rule.cmake's native mode has its fingerprint once that
+    // dependency's cmake.import job is in the local cache. No job runs.
+    Fingerprinted inspectFingerprintOf(const std::string& id) {
+        std::set<std::string> tried;  // each creating job once
+        for (;;) {
+            Fingerprinted fp = fingerprintOf(id);
+            if (fp.fingerprint || fp.error) return fp;
+            bool progress = false;
+            for (const auto& w : fp.unknown) {
+                if (!tried.insert(w).second) continue;
+                std::string kind, instance;
+                {
+                    std::lock_guard lock(mu_);
+                    const Declared& d = declared_.at(w);
+                    if (!d.creates || d.created || !d.job) continue;
+                    kind = d.job->kind;
+                    instance = d.instance;
+                }
+                // A scan's compile, with the others of its task instance (CXX-006).
+                if (kind == "cxx.scan") {
+                    if (inspectModuleCompiles(instance)) progress = true;
+                    continue;
+                }
+                auto creator = fingerprintOf(w);
+                if (creator.fingerprint && cache_->Contains(ident::Hex(*creator.fingerprint)) && !createJobs(w)) progress = true;
+            }
+            if (!progress) return fp;
+        }
     }
 
     // Where a path of an artifact goes in its directory: a generated file at
