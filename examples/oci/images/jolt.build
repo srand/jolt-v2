@@ -8,3 +8,33 @@ task busybox {
     name   = "busybox:1.37"
   }
 }
+
+# Two unassigned pulls of the same index. A task has one image artifact:
+# the second pull replaces the first's. It takes no platform from the
+# first, so it picks the configuration's linux/amd64, and the first pull's
+# job, for linux/arm64, isn't needed and doesn't run.
+task busybox.amd64 {
+  use rule.oci.pull {
+    image    = "docker.io/library/busybox"
+    digest   = "sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec"
+    name     = "busybox:arm64"
+    platform = "linux/arm64"
+  }
+  use rule.oci.pull {
+    image  = "docker.io/library/busybox"
+    digest = "sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec"
+    name   = "busybox:1.37"
+  }
+}
+
+# Pulls busybox and pushes it to the registry of README.md's "Pushing", in
+# one task: after an unassigned pull, the push pushes the task's own image,
+# the pulled one.
+task busybox.mirror {
+  use rule.oci.pull {
+    image  = "docker.io/library/busybox"
+    digest = "sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec"
+    name   = "busybox:1.37"
+  }
+  use rule.oci.push { refs = ["localhost:5443/jolt-example/busybox:1.37"] }
+}

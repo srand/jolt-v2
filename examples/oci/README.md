@@ -52,6 +52,32 @@ This image was assembled by Jolt from app/Dockerfile.
 The pull needs outbound HTTPS to Docker Hub (`registry-1.docker.io`); it
 is cached by the image and digest, so later builds send no request.
 
+## Two pulls in one task
+
+A task has one `image` artifact. `busybox.amd64` (`images/`) has two
+unassigned `rule.oci.pull` use lines: the first for `linux/arm64` under
+the name `busybox:arm64`, the second with no platform under
+`busybox:1.37`. The second replaces the first as the task's image, and
+takes neither the platform nor the name the first set: it pulls the
+configuration's `linux/amd64` (DOCKER-002 rule 9, S07). `jolt inspect -v`
+lists both pull jobs, but the image artifact is the second's; the first
+pull's job is not needed, so the build runs only one:
+
+```text
+$ jolt inspect -v busybox.amd64
+...
+Artifacts
+  image
+    archive = [busybox.amd64.oci.tar (from busybox.amd64@linux-amd64-gcc/oci.pull#1)]
+    digest = [busybox.amd64.digest (from busybox.amd64@linux-amd64-gcc/oci.pull#1)]
+    name = busybox:1.37
+    platform = linux/amd64
+...
+$ jolt build busybox.amd64
+succeeded busybox.amd64@linux-amd64-gcc oci.pull busybox.amd64.oci.tar (1.7 s)
+build succeeded in 1.6 s
+```
+
 ## Pushing
 
 `jolt build app.release` needs a registry at `localhost:5443` that speaks
@@ -82,3 +108,18 @@ registry's `auths` entry in `$DOCKER_CONFIG/config.json`, or else
 `~/.docker/config.json`, as `docker login` writes it without a credential
 helper. To push elsewhere, change the tag in `app/jolt.build`, or set
 `refs` in the push's use block.
+
+A pull followed by a push pushes the pulled image in the same way
+(DOCKER-003 rule 3): `busybox.mirror` (`images/`) copies busybox to the
+test registry, under the reference its `refs` names. The push runs again
+in every build, while the pull is found in the cache:
+
+```text
+$ SSL_CERT_FILE=$PWD/bundle.pem jolt build busybox.mirror
+succeeded busybox.mirror@linux-amd64-gcc oci.pull busybox.mirror.oci.tar (1.7 s)
+succeeded busybox.mirror@linux-amd64-gcc oci.push busybox.mirror.oci.tar localhost:5443/jolt-example/busybox:1.37@sha256:66a6306db78bf2dbf3487f293aa8d6990d8e506fdffab9cc43fe422becf886e4 (0.2 s)
+build succeeded in 1.8 s
+$ SSL_CERT_FILE=$PWD/bundle.pem jolt build busybox.mirror
+succeeded busybox.mirror@linux-amd64-gcc oci.push busybox.mirror.oci.tar localhost:5443/jolt-example/busybox:1.37@sha256:66a6306db78bf2dbf3487f293aa8d6990d8e506fdffab9cc43fe422becf886e4 (0.1 s)
+build succeeded in 0.0 s
+```

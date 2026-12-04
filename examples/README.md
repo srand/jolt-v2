@@ -24,10 +24,10 @@ in each example, which `.gitignore` ignores.
 | [configs](configs/README.md) | Two configurations with an attribute of their own, `switch config.<attr>`, a preset, `@<config>` in requests and `-j`. |
 | [requests](requests/README.md) | The request syntax (params, quoted values, `@<config>`, one job by its output), task params, `jolt inspect`, `jolt list`, and a workspace rule whose param default reads `deps`. |
 | [downloads](downloads/README.md) | `rule.http.get` pinned by SHA-256, `rule.patch` with a diff and a git rename, `rule.git` with a sparse checkout, and CMake building the patched tree. |
-| [cmake-meson](cmake-meson/README.md) | A CMake project (`rule.cmake`) and a Meson project (`rule.meson`), one job per Ninja edge, used from `rule.cxx.executable`, directly and through a task in between. |
+| [cmake-meson](cmake-meson/README.md) | A CMake project (`rule.cmake`) and a Meson project (`rule.meson`), one job per Ninja edge, used from `rule.cxx.executable`, directly and through a task in between, `find_package` of a dependency's dependency, and `jolt inspect -v` of the edge jobs. |
 | [go](go/README.md) | `rule.go.executable` and `rule.go.test`: a module with `go.mod` and `go.sum`, modules fetched by Jolt, a JUnit report. |
 | [rust](rust/README.md) | `rule.rust.executable` and `rule.rust.test` with a named rust toolchain for musl, `host_toolchain` for build scripts, crates fetched by Jolt, a doc test, a JUnit report. |
 | [protobuf](protobuf/README.md) | protobuf built from its release tarball with CMake, and a workspace rule that runs its `protoc`. |
-| [protobuf-rules](protobuf-rules/README.md) | `rule.protobuf.cxx`, `rule.protobuf.go` and `rule.protobuf.rust` (prost, and tonic for gRPC) with gRPC, and a `.proto` import served by a dependency's `proto` artifact. |
-| [flatbuffers](flatbuffers/README.md) | `rule.flatbuffers.cxx`, `rule.flatbuffers.go` and `rule.flatbuffers.rust`. |
-| [oci](oci/README.md) | `rule.oci.pull` pinned by digest, `rule.oci.build` from a Dockerfile, `rule.oci.push` after a build in one task, and a program run inside an image (`root = task <image>`). |
+| [protobuf-rules](protobuf-rules/README.md) | `rule.protobuf.cxx`, `rule.protobuf.go` and `rule.protobuf.rust` (prost, and tonic for gRPC) with gRPC, generated only for the `.proto` files with a service, and a `.proto` import served by a dependency's `proto` artifact. |
+| [flatbuffers](flatbuffers/README.md) | `rule.flatbuffers.cxx`, `rule.flatbuffers.go` and `rule.flatbuffers.rust`, a Go module in a subdirectory, and C++ schemas that include a schema of a dependency's dependency. |
+| [oci](oci/README.md) | `rule.oci.pull` pinned by digest, `rule.oci.build` from a Dockerfile, `rule.oci.push` after a build or a pull in one task, two pulls in one task, and a program run inside an image (`root = task <image>`). |
