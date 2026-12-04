@@ -140,3 +140,13 @@ Feature: Confine each job to its declared inputs, its output directory and no ne
     Then every job sees the artifact's files at the same paths as before
     And no job's staging directory holds a file or link of the artifact
     And each file of the artifact in the local cache still has a link count of 1
+
+  @SANDBOX-001-S18
+  Scenario: A job of a machine toolchain can't link an undeclared system library
+    Given the configuration's toolchain is the machine's clang, /usr/bin/clang++, which reports the library directories /usr/lib/gcc/x86_64-linux-gnu/16 and /usr/lib/x86_64-linux-gnu
+    And /usr/lib/x86_64-linux-gnu holds libz.so and libz.a
+    And the task "app" uses rule.cxx.executable with cxx.libs = ["z"] and requires no system library
+    When the user runs "jolt build app"
+    Then its cxx.compile job finds <iostream> of the GCC installation in /usr/lib/gcc/x86_64-linux-gnu/16
+    And its cxx.link job fails: libz.so and libz.a of /usr/lib/x86_64-linux-gnu aren't in its sandbox
+    And without cxx.libs = ["z"] the build succeeds, linking with the runtime files Scrt1.o, crti.o, crtn.o, libc.so, libm.so and libgcc_s.so.1 of /usr/lib/x86_64-linux-gnu

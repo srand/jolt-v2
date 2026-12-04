@@ -78,3 +78,20 @@ Feature: Check types during evaluation
     When the user runs "jolt build api"
     Then the protobuf.generate job of "api" runs after the job of rule.gen.proto, with the directory "gen" of that job's output as its import path
     And the build succeeds
+
+  @DSL-002-S11
+  Scenario Outline: A trailing / is ignored by the path members
+    Given a rule whose job produces the directory "<output>" and provides it as d
+    When a recipe reads its member "<member>"
+    Then the value is <value>
+
+    Examples:
+      | output       | member | value                        |
+      | tree/        | name   | "tree"                       |
+      | tree/        | stem   | "tree"                       |
+      | tree/        | ext    | ""                           |
+      | tree/        | dir    | the job's whole output       |
+      | out/pkg.d/   | name   | "pkg.d"                      |
+      | out/pkg.d/   | stem   | "pkg"                        |
+      | out/pkg.d/   | ext    | ".d"                         |
+      | out/pkg.d/   | dir    | "out" of the job's output    |

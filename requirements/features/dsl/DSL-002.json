@@ -14,7 +14,7 @@
     "A path is relative to the directory of the file it is written in, and is normalized.",
     "A builtin rule file has no directory: a relative path written in it, such as a param default \".\", is relative to the recipe directory of the task that uses the rule.",
     "A path that, once normalized, points outside the workspace is an evaluation error naming the path and its location.",
-    "Path values provide stem, ext, dir and name members: stem, ext and name are strings, and dir is a path of the same kind as the path it is read from. The dir of a workspace path is a workspace path. The dir of a path that a job produces, a file or directory of a dependency's artifact (DSL-009) or of the output of a job of the same task read as a result (DSL-008), is the directory that holds it in that job's output, still produced by that job, not a workspace path: a job that reads it, as an import path or an include path, waits for that job and reads it as that job's output, identified by that job's fingerprint (IDENT-001). The dir of a file at the top of a job's output is that job's whole output.",
+    "Path values provide stem, ext, dir and name members: stem, ext and name are strings, and dir is a path of the same kind as the path it is read from. The dir of a workspace path is a workspace path. The dir of a path that a job produces, a file or directory of a dependency's artifact (DSL-009) or of the output of a job of the same task read as a result (DSL-008), is the directory that holds it in that job's output, still produced by that job, not a workspace path: a job that reads it, as an import path or an include path, waits for that job and reads it as that job's output, identified by that job's fingerprint (IDENT-001). The dir of a file at the top of a job's output is that job's whole output. A trailing / of a path, as a directory a job produces is named (DSL-008), is ignored by these members: for tree/, name and stem are tree and ext is empty, for pkg.d/ they are pkg.d, pkg and .d, and its dir is the directory that holds it, for out/tree/ out, and for tree/ at the top of a job's output that job's whole output.",
     "p / s is a path below the path p: p followed by the parts of the string s, which is relative and /-separated and may hold several parts, as in x_src.download.dir / \"c\" or dir / \"build/cmake\". If p is a path into a dependency's artifact (DSL-009), so is the result, a directory or file inside that artifact; if p is a workspace path, the result is a workspace path. / applies left to right and binds tighter than + and the comparison and logical operators, so p / \"a\" / \"b\" is p / \"a/b\". The canonical format (DSL-017) writes it with one space on each side. Each of these is an evaluation error naming the location of the operator: s that is absolute, empty, or holds an empty part or a .. part; a right side that isn't a string, a path included; a left side that isn't a path.",
     "Evaluation doesn't check that p / s exists: it reads no files (DSL-003). A job whose input names a path that doesn't exist, for example a subdirectory a dependency's artifact doesn't have, fails with an error naming the job, the path and, for an artifact path, the dependency and its artifact."
   ],
@@ -29,7 +29,8 @@
     "DSL-002-S07",
     "DSL-002-S08",
     "DSL-002-S09",
-    "DSL-002-S10"
+    "DSL-002-S10",
+    "DSL-002-S11"
   ],
   "contracts": [],
   "decisions": [
