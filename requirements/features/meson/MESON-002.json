@@ -25,7 +25,8 @@
     "An imported job whose command exits with an error fails, with an error naming the job and the edge's description as Ninja shows it, and its output is shown and logged as in ENGINE-006.",
     "A build.ninja that can't be parsed fails the import job with an error naming the file, the line and what was expected there. An edge with an output outside the build directory fails the import job with an error naming the edge and the output.",
     "The same job in two workspaces whose paths differ has the same fingerprint and produces byte-identical outputs, given a deterministic compiler (CXX-001).",
-    "rule.meson with meson.opaque = false in a configuration whose toolchain is msvc, or that cross-compiles, is the evaluation error MESON-001 describes, as with meson.opaque = true."
+    "rule.meson with meson.opaque = false in a configuration whose toolchain is msvc, or that cross-compiles, is the evaluation error MESON-001 describes, as with meson.opaque = true.",
+    "A symbolic link that meson setup writes in the build directory and that names, directly or through other such links, an output of an edge of build.ninja, as Meson writes the versioned names of a shared library with version or soversion (libfoo.so -> libfoo.so.1 -> libfoo.so.1.2.3, where the edge that links the library outputs libfoo.so.1.2.3), isn't part of the configure job's artifact, which records the link's path and target instead. The link is made with the same target in the job of the edge that outputs what it names, after that edge's command, and is an output of that job, so that each link and what it names are in one artifact (CACHE-004), as CMAKE-002 rule 9 does for CMake's link edges. That job keeps its edge's name (rule 4); a job that reads one of the links reads it from that job, and the install job reads the links with that job's other outputs."
   ],
   "invariants": [
     "IDENT-INV-001",
@@ -42,7 +43,8 @@
     "MESON-002-S08",
     "MESON-002-S09",
     "MESON-002-S10",
-    "MESON-002-S11"
+    "MESON-002-S11",
+    "MESON-002-S12"
   ],
   "contracts": [],
   "decisions": [

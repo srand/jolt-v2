@@ -87,3 +87,12 @@ Feature: Build a Meson project as one job per edge of its Ninja graph, rule.meso
     When the user runs "jolt build pix" in the workspaces "/home/a/ws" and "/srv/b/ws", which hold the same files
     Then the import job succeeds, and the meson.edge job for "a.c.o" waits for the job of "zlib" that installs "zlib.h"
     And that job has the same fingerprint in both workspaces
+
+  @MESON-002-S12
+  Scenario: A shared library's versioned links are made in the job that links the library
+    Given "third_party/foo/src" holds a Meson project with shared_library('foo', 'foo.c', version : '1.2.3', soversion : '1', install : true) and an executable "app" that links it, and "third_party/foo/jolt.build" uses rule.meson with srcdir = "src"
+    When the user runs "jolt build foo"
+    Then the build succeeds
+    And the configure job's artifact holds neither "libfoo.so" nor "libfoo.so.1"
+    And the meson.edge job of "libfoo.so.1.2.3" also outputs the link "libfoo.so.1" with target "libfoo.so.1.2.3" and the link "libfoo.so" with target "libfoo.so.1"
+    And the install tree holds "lib/libfoo.so" and "lib/libfoo.so.1" as links that lead to "lib/libfoo.so.1.2.3"

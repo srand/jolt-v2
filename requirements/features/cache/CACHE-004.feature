@@ -85,3 +85,18 @@ Feature: Keep symbolic links in artifacts as links
     And "base" uses rule.oci.build with extract = true on a Dockerfile "FROM" that image
     When the user runs "jolt build base"
     Then rootfs/ holds "bin/sh" as a symbolic link with target "busybox" and "lib" as a symbolic link with target "usr/lib"
+
+  @CACHE-004-S13
+  Scenario: A tool whose program is a link gets what the link names
+    Given a task "protoc" whose job writes the file "install/bin/protoc-3.21.12.0" and the symbolic link "install/bin/protoc" with target "protoc-3.21.12.0", and whose bin artifact names only "install/bin/protoc", as its program
+    And a task "gen" whose rule has the tool line tool protoc = task protoc and whose job runs "${protoc}"
+    When the user runs "jolt build gen"
+    Then in the job of "gen" "${protoc}" is a symbolic link with target "protoc-3.21.12.0", beside the file "protoc-3.21.12.0" that it names, and the job succeeds
+
+  @CACHE-004-S14
+  Scenario: A dependency's link and the links it leads through are placed with what they name
+    Given a task "lib" whose job writes the file "lib/libfoo.so.1.2.3", the symbolic link "lib/libfoo.so.1" with target "libfoo.so.1.2.3" and the symbolic link "lib/libfoo.so" with target "libfoo.so.1", and whose artifact "shared" names only "lib/libfoo.so"
+    And a task "app" that requires "lib" and whose job reads deps.shared.files
+    When the user runs "jolt build app lib"
+    Then in the job of "app" "lib/libfoo.so" of the staged artifact is a symbolic link with target "libfoo.so.1", beside "libfoo.so.1", a symbolic link with target "libfoo.so.1.2.3", and the file "libfoo.so.1.2.3"
+    And in .jolt/out the artifact "shared" of "lib" holds the same two links and the file "lib/libfoo.so.1.2.3"

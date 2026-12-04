@@ -14,7 +14,8 @@
     "An upload to the shared cache lists each link with its path and target alongside the files (CACHE-002, contracts/cache.proto). The server checks each listed link: it has a path and a target and nothing else (no size, content hash or executable flag), its path is unique in the upload and isn't also a file or directory, and it meets the target rule above. If any link fails these checks the server refuses the whole upload.",
     "On Windows, where the client or worker isn't allowed to create symbolic links, a link is placed as a copy of what it names (for a directory, a copy of the directory). Its identity stays its path and target, so fingerprints are the same on every OS.",
     "Unpacking keeps symbolic links as links: http with extract = true (DOWNLOAD-001) and rule.oci.build with extract = true (DOCKER-001) write the archive's or layers' links as links in tree/ or rootfs/. A link with an absolute target is first rewritten as the relative target that names the same path counted from tree/ or rootfs/ (bin/sh with target /bin/busybox becomes busybox; lib with target /usr/lib becomes usr/lib). Each link is then subject to the target rule above and to DOWNLOAD-001's existing checks. Only unpacking rewrites: an absolute link that a job writes to its output directory fails the job as above.",
-    "A symbolic link counts zero bytes toward the local and shared cache size limits."
+    "A symbolic link counts zero bytes toward the local and shared cache size limits.",
+    "A named artifact (DSL-009) may name a file of its producing job's artifact that is a symbolic link, as rule.cmake's bin artifact names install/bin/protoc, a link to protoc-3.21.12.0 (CMAKE-001 rule 9). Wherever such a link is placed by name, staged for a job (a tool's bin artifact, DSL-008; a dependency's artifact, CXX-001; the outputs of a task that exports environment variables, DSL-016) or placed in .jolt/out (ENGINE-004), what it names in that job's artifact is placed too, from the same artifact, at the path where the link's target finds it: a file, or a directory with everything below it. For a chain of links, each link of the chain is placed as well, and what the last one names; a link placed this way, or below a directory placed this way, places what it names in turn."
   ],
   "invariants": [],
   "scenarios": [
@@ -29,7 +30,9 @@
     "CACHE-004-S09",
     "CACHE-004-S10",
     "CACHE-004-S11",
-    "CACHE-004-S12"
+    "CACHE-004-S12",
+    "CACHE-004-S13",
+    "CACHE-004-S14"
   ],
   "contracts": [
     "contracts/cache.proto"
