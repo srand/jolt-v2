@@ -317,4 +317,6 @@ Every job runs in the sandbox like any job:
 | Resources | One command per edge job | `resources cmake { cpus = ... }`, 4 CPUs by default |
 | Good for | Most projects, and large projects you work on | Projects whose Ninja graph doesn't import |
 
+Example: `examples/cmake-meson` in the Jolt repository builds a small CMake project and uses it from a C++ program.
+
 Next: [Meson projects](meson.md).

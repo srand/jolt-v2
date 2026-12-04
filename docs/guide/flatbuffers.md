@@ -7,6 +7,8 @@ only generate code: a task assigns the use to a
 [result](../language/data-flow.md) and passes what it generates to a rule
 of the language, which compiles it. Nothing generated is checked in.
 
+Example: `examples/flatbuffers` in the Jolt repository generates C++ and Go from one schema.
+
 ## C++
 
 ```jolt

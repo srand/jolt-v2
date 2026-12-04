@@ -5,6 +5,8 @@ rust toolchain. The crates of `Cargo.lock` are fetched by Jolt itself and
 checked against their checksums, so `cargo build` and `cargo test` run in
 the job's sandbox with the network off, and are cached like any other job.
 
+Example: `examples/rust` in the Jolt repository builds a Rust program for musl and runs its tests.
+
 ## A rust toolchain in the configuration
 
 A configuration names a rust toolchain next to its C/C++ one, either the

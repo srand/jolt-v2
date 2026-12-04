@@ -1,0 +1,33 @@
+# Examples
+
+Each directory is a workspace of its own, with a `jolt.workspace`, recipes,
+sources and a `README.md` that says what each task shows, which
+requirements it illustrates, the commands to run and their output. Build
+one from inside its directory:
+
+```sh
+cd examples/cxx
+jolt build
+```
+
+The examples are built and run in the repository's Nix shell
+(`nix-shell`), which provides gcc, cmake, ninja, meson, protoc and its
+plugins, flatc, rustc, cargo, googletest and the protobuf, gRPC and
+FlatBuffers libraries; go comes from the machine's `PATH`. Some fetch from
+the network: their READMEs say what. Jolt writes its output to `.jolt/`
+in each example, which `.gitignore` ignores.
+
+| Example | What it shows |
+| --- | --- |
+| [hello](hello/README.md) | A static library and an executable (`rule.cxx.library`, `rule.cxx.executable`). |
+| [cxx](cxx/README.md) | A shared library with hidden visibility and its `library` result, a private dependency, headers exports, googletest with `rule.googletest.run`, and a request with a quoted param value. |
+| [configs](configs/README.md) | Two configurations with an attribute of their own, `switch config.<attr>`, a preset, `@<config>` in requests and `-j`. |
+| [requests](requests/README.md) | The request syntax (params, quoted values, `@<config>`, one job by its output), task params, `jolt inspect`, `jolt list`, and a workspace rule whose param default reads `deps`. |
+| [downloads](downloads/README.md) | `rule.http.get` pinned by SHA-256, `rule.patch` with a diff and a git rename, `rule.git` with a sparse checkout, and CMake building the patched tree. |
+| [cmake-meson](cmake-meson/README.md) | A CMake project (`rule.cmake`) and a Meson project (`rule.meson`), one job per Ninja edge, used from `rule.cxx.executable`. |
+| [go](go/README.md) | `rule.go.executable` and `rule.go.test`: a module with `go.mod` and `go.sum`, modules fetched by Jolt, a JUnit report. |
+| [rust](rust/README.md) | `rule.rust.executable` and `rule.rust.test` with a named rust toolchain for musl, crates fetched by Jolt, a JUnit report. |
+| [protobuf](protobuf/README.md) | protobuf built from its release tarball with CMake, and a workspace rule that runs its `protoc`. |
+| [protobuf-rules](protobuf-rules/README.md) | `rule.protobuf.cxx` and `rule.protobuf.go` with gRPC, and a `.proto` import served by a dependency's `proto` artifact. |
+| [flatbuffers](flatbuffers/README.md) | `rule.flatbuffers.cxx` and `rule.flatbuffers.go`. |
+| [oci](oci/README.md) | `rule.oci.pull` pinned by digest, `rule.oci.build` from a Dockerfile, `rule.oci.push` after a build in one task, and a program run inside an image (`root = task <image>`). |

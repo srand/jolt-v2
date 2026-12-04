@@ -12,6 +12,8 @@ container runtime, in three builtin rules:
 Jolt talks to registries with the OCI distribution API over HTTPS; no job
 gets network access.
 
+Example: `examples/oci` in the Jolt repository pulls, builds and pushes an image, and runs a program inside it.
+
 ## Pulling an image
 
 ```jolt

@@ -29,6 +29,8 @@ with 0.
 | `@<config>` | The configuration; defaults to `default_config`. | `lib@linux-arm64-gcc` |
 | `:<output>` | (`jolt build` only) Only the job that declares this output. A part after `:` without `=` is an output. | `jolt.lib@linux-amd64-gcc:src/cli/main.cpp.o` |
 
+Example: `examples/requests` in the Jolt repository shows each part of a request, and `jolt inspect`.
+
 ## jolt build
 
 ```text

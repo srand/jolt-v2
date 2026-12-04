@@ -5,6 +5,8 @@ declares the **jobs** that do the work. The builtin C/C++, CMake and
 download rules are rules like any other. Write your own when you need a
 kind of job they don't cover: a code generator, a test run, an archive.
 
+Example: `examples/requests` in the Jolt repository has a workspace rule whose param default reads `deps`; `examples/cxx` one that takes a result.
+
 ## Where rules live
 
 Rules are defined in `*.rules` files in the workspace's rules directory,
