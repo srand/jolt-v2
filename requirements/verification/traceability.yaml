@@ -137,6 +137,8 @@ requirements:
         ref: tests/acceptance/build_test.cpp#BuildTest.ENGINE003_S12_ErrorBeforeTheBuildStartsExitsWith2
       - kind: acceptance
         ref: tests/acceptance/execute_test.cpp#ExecuteTest.ENGINE003_FailingCommandFailsTheBuildAndShowsItsOutput
+      - kind: unit
+        ref: tests/cli/exit_test.cpp#ProcessExit.ENGINE003_FibersUsingGoppsErrorsAtExitDontCrashIt
   - id: DSL-004
     implementation:
       - src/dsl/task.hpp

@@ -43,6 +43,8 @@
 //   untar <tarball> <dir>          unpacks a tarball into dir, with go++'s archive/tar
 //   tls-exit <n>                   returns while n fibers open and free TLS connections
 //                                  to a server of its own (DIST-004)
+//   errors-exit <n>                returns while n fibers get go++'s net::ErrClosed from
+//                                  a closed listener (ENGINE-003)
 //
 // Run through a link called nix-store, it prints "error: fake nix-store
 // failure" and a second line to stderr and exits with 3 (DIST-005).

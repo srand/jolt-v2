@@ -25,6 +25,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cstdlib>
 #include <cstring>
 #include <format>
@@ -114,6 +115,57 @@ int tlsExit(int n) {
     }
     for (int i = 0; i < n; ++i) {
         if (!connected.recv()) return errOut("tls-exit: can't connect\n"), 1;
+    }
+    gopp::time::Sleep(20 * gopp::time::Millisecond);
+    return 0;
+}
+
+// Set by errors-exit: the process's last destructors take 200 ms, as
+// mimalloc's may when it gives its memory back, after the destructors of
+// static objects. A fiber that crashes under the exit then reports it, and
+// the process exits with 2, before the main thread ends it with main's
+// code, which would hide the crash.
+std::atomic<bool> slowExit{false};
+
+[[gnu::destructor]] void exitSlowly() {
+    if (!slowExit.load()) return;
+    auto end = gopp::runtime::nanotime() + 200'000'000;
+    while (gopp::runtime::nanotime() < end) {
+    }
+}
+
+// n fibers that use go++'s package-level errors until the process ends: each
+// accepts on a closed listener, which fails with an OpError that wraps
+// net::ErrClosed, and checks it and its message. The command returns while
+// they run, as the client's connection fibers may still close their
+// connections when main returns: the process exits and runs the destructors
+// of static objects, net::ErrClosed's among them, under them (a use after
+// free in the destructor of a closed connection's TCPConn, which got
+// ErrClosed from its descriptor's Close, at the exit of the test program).
+int errorsExit(int n) {
+    slowExit = true;
+    auto [ln, lerr] = gopp::net::Listen("tcp", "127.0.0.1:0");
+    if (lerr) return errOut("errors-exit: " + lerr.Error().str() + "\n"), 1;
+    ln->Close();
+    auto started = gopp::make_chan<bool>(n);
+    for (int i = 0; i < n; ++i) {
+        gopp::go([ln, started] {
+            for (bool first = true;; first = false) {
+                auto [c, err] = ln->Accept();
+                // Error() calls into ErrClosed's object: a pure virtual
+                // call once it's destroyed.
+                bool closed = gopp::errors::Is(err, gopp::net::ErrClosed) &&
+                              err.Error().view().ends_with("use of closed network connection");
+                if (first) started.send(closed);
+                if (!closed) {
+                    errOut("errors-exit: Accept on a closed listener: " + err.Error().str() + "\n");
+                    os::Exit(1);
+                }
+            }
+        });
+    }
+    for (int i = 0; i < n; ++i) {
+        if (!started.recv()) return 1;
     }
     gopp::time::Sleep(20 * gopp::time::Millisecond);
     return 0;
@@ -452,6 +504,10 @@ int run(const std::vector<std::string>& a) {
     if (cmd == "tls-exit") {
         need(2);
         return tlsExit(std::stoi(a[1]));
+    }
+    if (cmd == "errors-exit") {
+        need(2);
+        return errorsExit(std::stoi(a[1]));
     }
     errOut("__jolt-test: unknown command " + cmd + "\n");
     return 2;
