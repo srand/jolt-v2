@@ -9,7 +9,9 @@
 # (tests/sandbox/helper.hpp), and the builtin host programs cmake, ninja,
 # make and meson, and python3, which the tests of rule.cmake and rule.meson
 # run (CMAKE-001, CMAKE-002, MESON-001, MESON-002), and git and git-lfs,
-# which the tests of rule.git run (DOWNLOAD-002).
+# which the tests of rule.git run (DOWNLOAD-002), and the builtin protoc,
+# grpc_cpp_plugin, protoc-gen-go and protoc-gen-go-grpc, which the tests of
+# rule.protobuf.cxx and rule.protobuf.go run (PROTO-001, PROTO-002).
 host sh
 
 host nix-store {
@@ -57,12 +59,9 @@ host x86_64-unknown-linux-gnu-gcc {
   dirs = ["/nix/store"]
 }
 
-# protoc, the protocol buffer compiler, from the machine (DSL-015): nix-shell
-# provides it (shell.nix).
-host protoc
-
-# C++ generated from .proto files with protoc and go++'s protoc-gen-gopp
-# (ADR-0010); the generated code isn't checked in. For foo.proto it writes
+# C++ generated from .proto files with protoc, the builtin host program of
+# rule.protobuf.cxx (PROTO-001), which nix-shell provides (shell.nix), and
+# go++'s protoc-gen-gopp (ADR-0010); the generated code isn't checked in. For foo.proto it writes
 # foo.pb.cpp and foo.pb.hpp, and foo_grpc.pb.cpp and foo_grpc.pb.hpp for its
 # services. It provides the generated sources, headers and their directory,
 # gen/, as sources, headers and incpaths: a task assigns the use to a result

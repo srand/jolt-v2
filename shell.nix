@@ -5,8 +5,10 @@
 # which replaces musl's malloc in Jolt's programs (ADR-0016), cmake, ninja and
 # meson, which the tests of rule.cmake and rule.meson run (CMAKE-001,
 # MESON-001), rustc, cargo and a glibc gcc for the tests of the Rust rules
-# (RUST-001), and protoc, which generates C++ from the contracts' .proto
-# files (rules/jolt.rules, ADR-0010).
+# (RUST-001), protoc, which generates C++ from the contracts' .proto files
+# (rules/jolt.rules, ADR-0010), and protoc's plugins and static protobuf and
+# gRPC libraries, for the tests of rule.protobuf.cxx and rule.protobuf.go
+# (PROTO-001, PROTO-002).
 #
 #   nix-shell
 #   artifacts/jolt/bin/jolt build
@@ -41,6 +43,61 @@ let
     nativeBuildInputs = [ pkgs.cmake pkgs.ninja ];
     cmakeFlags = old.cmakeFlags ++ [ "-DMI_BUILD_SHARED=OFF" ];
   });
+
+  # protobuf and gRPC for C++ as static musl libraries, with the abseil, re2
+  # and c-ares they link, so that the tests of rule.protobuf.cxx compile the
+  # generated code and link it end to end (PROTO-001): the versions of the
+  # binary cache's protoc and grpc_cpp_plugin below, built for C++20, the
+  # default std of rule.cxx.library (CXX-002), as abseil's ABI depends on it.
+  # Their pkg-config files are on PKG_CONFIG_PATH (shellHook), for
+  # syslib <name> { pkgconfig = "<module>" } (PKGCONFIG-002).
+  static = drv: extraFlags: drv.overrideAttrs (old: {
+    nativeBuildInputs = [ pkgs.cmake pkgs.ninja ];
+    cmakeFlags = (old.cmakeFlags or [ ]) ++ [ "-DCMAKE_CXX_STANDARD=20" ] ++ extraFlags;
+    doCheck = false;
+    doInstallCheck = false;
+  });
+  abseil = static (musl.abseil-cpp_202608.override { static = true; inherit gtest; }) [ ];
+  protobuf = static (musl.protobuf.override {
+    enableShared = false;
+    abseil-cpp = abseil;
+    inherit gtest zlib;
+  }) [ "-Dprotobuf_BUILD_TESTS=OFF" ];
+  re2 = (static (musl.re2.override { abseil-cpp = abseil; }) [ ]).overrideAttrs (old: {
+    buildInputs = [ ];
+    propagatedBuildInputs = [ abseil ];
+    cmakeFlags = [ "-DRE2_BUILD_TESTING=OFF" "-DBUILD_SHARED_LIBS=OFF" "-DCMAKE_CXX_STANDARD=20" ];
+  });
+  cares = static musl.c-ares [ "-DCARES_SHARED=OFF" "-DCARES_STATIC=ON" ];
+  grpc = (static (musl.grpc.override {
+    abseil-cpp = abseil;
+    c-ares = cares;
+    inherit protobuf re2 openssl zlib;
+  }) [ ]).overrideAttrs (old: {
+    nativeBuildInputs = [ pkgs.cmake pkgs.ninja musl.pkg-config ];
+    cmakeFlags = (builtins.filter (f: f != "-DBUILD_SHARED_LIBS=ON") old.cmakeFlags) ++ [ "-DBUILD_SHARED_LIBS=OFF" ];
+  });
+  # gRPC's .pc files name the libraries a static link also needs (upb's,
+  # address_sorting, c-ares, re2) only in Libs.private and Requires.private,
+  # which --libs leaves out (PKGCONFIG-002): copies of them that name them
+  # in Libs and Requires, as gRPC is static only here.
+  grpcPkgConfig = pkgs.runCommand "grpc-static-pkgconfig" { } ''
+    mkdir -p $out
+    for pc in ${grpc.dev}/lib/pkgconfig/*.pc; do
+      libs=$(sed -n 's/^Libs.private: *//p' $pc)
+      reqs=$(sed -n 's/^Requires.private: *//p' $pc)
+      sed -e '/^Libs.private:/d' -e '/^Requires.private:/d' \
+          -e "s|^Libs: \(.*\)|Libs: \1 $libs|" \
+          -e "s|^Requires: \(.*\)|Requires: \1 $reqs|" $pc > $out/$(basename $pc)
+    done
+  '';
+  protoPkgConfig = builtins.concatStringsSep ":" ((map (p: "${p}/lib/pkgconfig") [
+    abseil.dev or abseil
+    protobuf.dev
+    re2.dev
+    cares.dev
+    openssl.dev
+  ]) ++ [ "${grpcPkgConfig}" "${zlib.dev}/share/pkgconfig" ]);
 
   # meson on the minimal Python with zlib linked in statically, so that its
   # modules link nothing but glibc and libgcc. A job's sandbox lets meson's
@@ -94,9 +151,10 @@ let
 
   tools = pkgs.runCommand "jolt-host-tools" { } ''
     mkdir -p $out/bin
-    for p in ${pkgs.cmake} ${pkgs.ninja} ${meson} ${pkgs.protobuf} ${pkgs.git} ${pkgs.git-lfs}; do
+    for p in ${pkgs.cmake} ${pkgs.ninja} ${meson} ${pkgs.protobuf} ${pkgs.git} ${pkgs.git-lfs} ${pkgs.protoc-gen-go} ${pkgs.protoc-gen-go-grpc}; do
       ln -s $p/bin/* $out/bin/
     done
+    ln -s ${pkgs.grpc}/bin/grpc_cpp_plugin $out/bin/
     ln -s ${pkgs.nix}/bin/nix-store $out/bin/
     ln -s ${rustc}/bin/rustc ${pkgs.cargo}/bin/cargo $out/bin/
     ln -s ${pkgs.gcc}/bin/gcc $out/bin/x86_64-unknown-linux-gnu-gcc
@@ -129,5 +187,11 @@ in
     export CCACHE_BASEDIR="''${CCACHE_BASEDIR:-$PWD}"
     export CCACHE_NOHASHDIR=1 CCACHE_COMPILERCHECK=content
     export CCACHE_MAXSIZE="''${CCACHE_MAXSIZE:-20G}"
+    export PKG_CONFIG_PATH="${protoPkgConfig}''${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
+    # The source of the Go protobuf runtime, the module
+    # google.golang.org/protobuf that protoc-gen-go's code imports, which the
+    # tests of rule.protobuf.go serve from their module proxy (PROTO-002).
+    export JOLT_TEST_GO_PROTOBUF=${pkgs.protoc-gen-go.src}
+    export JOLT_TEST_GO_PROTOBUF_VERSION=v${pkgs.protoc-gen-go.version}
   '';
 }

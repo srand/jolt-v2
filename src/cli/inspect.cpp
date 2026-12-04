@@ -32,6 +32,7 @@ std::string text(const dsl::Value& v) {
     }
     case dsl::Value::Kind::path: return v.producer.empty() ? v.text : v.text + " (from " + v.producer + ")";
     case dsl::Value::Kind::placeholder: return "${" + v.text + "}";
+    case dsl::Value::Kind::tool: return v.String();  // host.protoc, task protoc@exec (DSL-008)
     case dsl::Value::Kind::list: {
         std::string s = "[";
         for (std::size_t k = 0; k < v.items.size(); ++k) s += (k ? ", " : "") + text(v.items[k]);

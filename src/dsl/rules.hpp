@@ -125,10 +125,13 @@ struct DeclaredJob {
     Resources resources;
 };
 
-// A tool declaration (DSL-008): tool <name> = task <dependency>.
+// A tool declaration (DSL-008): tool <name> = task <dependency>, or a tool
+// param whose value is task <task>[@<config>], param; name is then the key
+// its jobs' ${tool:<key>} placeholders use.
 struct ToolRef {
     std::string name;
     DepRef dep;
+    std::string param{};
 };
 
 // A named artifact's fields (DSL-009), such as headers { files, incpaths, defines }.

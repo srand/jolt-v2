@@ -226,7 +226,7 @@ private:
         std::set<std::string> names;
         for (const auto& s : def->stmt->body->stmts) {
             if (s.kind != Stmt::Kind::param) continue;
-            auto ty = TypeFromAst(s.type, def->file);
+            auto ty = TypeFromAst(s.type, def->file, s.name);
             if (auto* e = std::get_if<EvalError>(&ty)) throw Fail{*e};
             std::string type = std::get<ValueType>(ty).String();
             if (auto it = declared_.find(s.name); it != declared_.end() && it->second.first != type) {

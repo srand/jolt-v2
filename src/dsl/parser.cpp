@@ -678,6 +678,14 @@ private:
                 e->args.push_back(parsePostfix(allow_braces));
                 return e;
             }
+            // task <task>[@<config>]: the program of a task, as a tool
+            // param's value (DSL-008).
+            if (t.text == "task" && peek(1).kind == Tok::ident && !peek(1).newline_before) {
+                next();
+                auto e = makeExpr(Expr::Kind::task_ref, t.pos);
+                e->args.push_back(parsePostfix(false));
+                return e;
+            }
             next();
             return makeName(t);
         }

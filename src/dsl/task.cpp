@@ -115,7 +115,7 @@ std::variant<std::vector<std::pair<std::string, Value>>, Error> PartValues(const
     try {
         Scope earlier;  // a default may read the params before it
         for (const auto& p : part.params) {
-            auto ty = TypeFromAst(*p.type, p.class_file);
+            auto ty = TypeFromAst(*p.type, p.class_file, p.name);
             if (auto* e = std::get_if<EvalError>(&ty)) return *e;
             const ValueType& type = std::get<ValueType>(ty);
             std::optional<Value> v;
@@ -355,7 +355,7 @@ std::variant<std::vector<ParamDecl>, Error> DeclaredParams(const TaskDef& t) {
         for (const auto& p : out) {
             if (p.name == s.name) return Error{part.file, s.pos, std::format("the parameter \"{}\" is declared twice", s.name)};
         }
-        auto ty = TypeFromAst(s.type, part.file);
+        auto ty = TypeFromAst(s.type, part.file, s.name);
         if (auto* e = std::get_if<EvalError>(&ty)) return *e;
         ParamDecl d{s.name, std::get<ValueType>(ty), std::nullopt, s.value.get(), s.pos};
         if (s.allowed) {

@@ -1,0 +1,59 @@
+// The primitive protobuf.generate of the builtin rules rule.protobuf.cxx
+// and rule.protobuf.go (PROTO-001, PROTO-002): one job that runs protoc
+// for all of a task's .proto files with the language's output options, and
+// the plugins the language needs. Its command names protoc and the plugins
+// by the placeholders of the rule's tool params (DSL-008), which the
+// machine that runs the job substitutes.
+#pragma once
+
+#include "cxx/primitives.hpp"
+
+#include <functional>
+#include <optional>
+#include <string>
+#include <variant>
+#include <vector>
+
+namespace jolt::protobuf {
+
+// protobuf.generate.
+bool IsPrimitive(const std::string& kind);
+
+// Its fields: language ("cpp" or "go"), protos, import_paths, dep_protos
+// (the .proto files of the dependencies' proto artifacts, which it reads
+// but generates no code for), grpc, protoc, plugin (the language's plugin,
+// protoc-gen-go), grpc_plugin (grpc_cpp_plugin, protoc-gen-go-grpc) and
+// package (Go).
+const std::vector<cxx::FieldDecl>& Fields();
+
+struct FieldError {
+    std::string field;
+    std::string message;
+};
+
+// A job's fields checked where the task sets them: protos isn't empty,
+// and each of them is below one of its import paths (PROTO-001); a Go
+// package is a directory below the task's recipe directory (PROTO-002).
+// names gives the name messages call a field by.
+std::optional<FieldError> Check(const cxx::FieldValues& fields, const std::string& task, const std::string& task_dir,
+                                const std::function<std::string(const std::string&)>& names = {});
+
+// The command of a protobuf.generate job: protoc with -I for each import
+// path, the language's output options and the plugins it runs, for each of
+// protos. Its inputs are protos, dep_protos and the .proto files below the
+// import paths that are workspace directories, which it may import; its
+// outputs are the files protoc writes for protos (PROTO-001, PROTO-002).
+std::variant<cxx::Command, std::string> Translate(const cxx::FieldValues& fields, const cxx::Context& ctx);
+
+// Why a protobuf.generate job whose protoc exited with exit_code failed:
+// protoc's messages, in which a .proto file it names by its path below an
+// import path is named by its workspace path, as api/api.proto:3:13
+// (PROTO-001 rule 5, ENGINE-006).
+std::string Failure(const cxx::FieldValues& fields, int exit_code, const std::string& output);
+
+// The path of a .proto file below the first of the import paths that holds
+// it, as protoc names it, or nothing if none does. Paths are workspace
+// paths, or a job's outputs when producer is set.
+std::optional<std::string> VirtualPath(const dsl::Value& proto, const std::vector<dsl::Value>& import_paths);
+
+}  // namespace jolt::protobuf

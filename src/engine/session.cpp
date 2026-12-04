@@ -376,7 +376,7 @@ public:
                     p.type = dsl::FormatType(st.type);
                     p.per_file = st.per_file;
                     p.doc = docOf(&st);
-                    auto ty = dsl::TypeFromAst(st.type, r.file);
+                    auto ty = dsl::TypeFromAst(st.type, r.file, st.name, true);
                     auto* type = std::get_if<dsl::ValueType>(&ty);
                     if (st.allowed) {
                         p.allowed_text = dsl::FormatExpr(*st.allowed);
@@ -3632,6 +3632,11 @@ private:
     }
 
     static std::string toolWhere(const dsl::ToolRef& t) {
+        // A tool param's value names the task (DSL-008).
+        if (!t.param.empty()) {
+            return std::format("{}:{}:{}: the param \"{}\" names the task \"{}\" as its program", t.dep.file, t.dep.pos.line, t.dep.pos.col, t.param,
+                               t.dep.task);
+        }
         return std::format("{}:{}:{}: the tool \"{}\" runs the task \"{}\"", t.dep.file, t.dep.pos.line, t.dep.pos.col, t.name, t.dep.task);
     }
 

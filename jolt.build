@@ -104,6 +104,10 @@ task jolt.verify {
     use host.rustc
     use host.cargo
     use host.x86_64-unknown-linux-gnu-gcc
+    use host.protoc
+    use host.grpc_cpp_plugin
+    use host.protoc-gen-go
+    use host.protoc-gen-go-grpc
     filter = filter
     brief  = true
   }

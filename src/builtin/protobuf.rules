@@ -1,0 +1,92 @@
+# The builtin protobuf rules (PROTO-001, PROTO-002), over the primitive
+# protobuf.generate: one job that runs protoc for all of a task's .proto
+# files. Their params have short names in the family protobuf, so tasks set
+# them as protobuf.<name> (DSL-008). They only generate code: a task assigns
+# the use to a result and passes what it generates to a rule of the
+# language, as pb = use rule.protobuf.cxx { protos = ["api.proto"] } and
+# use rule.cxx.library { use pb }. protoc and each plugin are tool params
+# (DSL-008), host programs by default, which a task may set to the program
+# of a task, as protobuf.protoc = task protoc@exec.
+#
+# Each publishes the artifact proto, with the .proto files of protos and
+# their import paths, so that a task requiring it can import them: the
+# incpaths of the proto artifacts of a task's dependencies are added to its
+# import paths, and their .proto files are readable by its job, which
+# generates code only for its own protos.
+
+# protoc, with the well-known types (google/protobuf/*.proto) beside it.
+host protoc {
+  dirs = ["../include"]
+}
+
+# The plugins protoc runs: gRPC's for C++, and Go's and Go gRPC's.
+host grpc_cpp_plugin
+
+host protoc-gen-go
+
+host protoc-gen-go-grpc
+
+# C++: <name>.pb.cc and <name>.pb.h for each of protos, and with
+# grpc = true <name>.grpc.pb.cc and <name>.grpc.pb.h, in the directory cpp/
+# of its job's output. The protobuf runtime (and gRPC's) is a dependency the
+# task declares itself, as syslib.protobuf (DSL-018).
+rule protobuf.cxx {
+  param protos: list<path>
+  param import_paths: list<path> = unique([for p in protos: p.dir])
+  param grpc: bool = false
+  param protoc: tool = host.protoc
+  param grpc_cpp_plugin: tool = host.grpc_cpp_plugin
+
+  job protobuf.generate {
+    language     = "cpp"
+    protos       = protos
+    import_paths = import_paths + deps.proto.incpaths
+    dep_protos   = deps.proto.files
+    grpc         = grpc
+    protoc       = "${protoc}"
+    grpc_plugin  = "${grpc_cpp_plugin}"
+  }
+
+  export proto {
+    files: list<path>    = protos
+    incpaths: list<path> = import_paths
+  }
+  provides sources += outputs(".pb.cc")
+  provides headers += outputs(".pb.h")
+  provides incpaths += outputs("cpp/")
+}
+
+# Go: <name>.pb.go for each of protos, and with grpc = true
+# <name>_grpc.pb.go, below package, the directory of the Go module the
+# generated files belong to, written relative to the recipe's directory
+# (which holds go.mod by default, GO-001). Its result's sources go to
+# rule.go.executable or rule.go.test as their sources, which go reads
+# through -overlay as files of that directory. The .proto files name their
+# Go import path with option go_package, as protoc-gen-go requires.
+rule protobuf.go {
+  param protos: list<path>
+  param import_paths: list<path> = unique([for p in protos: p.dir])
+  param grpc: bool = false
+  param package: path
+  param protoc: tool = host.protoc
+  param protoc-gen-go: tool = host.protoc-gen-go
+  param protoc-gen-go-grpc: tool = host.protoc-gen-go-grpc
+
+  job protobuf.generate {
+    language     = "go"
+    protos       = protos
+    import_paths = import_paths + deps.proto.incpaths
+    dep_protos   = deps.proto.files
+    grpc         = grpc
+    package      = package
+    protoc       = "${protoc}"
+    plugin       = "${protoc-gen-go}"
+    grpc_plugin  = "${protoc-gen-go-grpc}"
+  }
+
+  export proto {
+    files: list<path>    = protos
+    incpaths: list<path> = import_paths
+  }
+  provides sources += outputs(".go")
+}

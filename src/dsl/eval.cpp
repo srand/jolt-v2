@@ -140,6 +140,18 @@ public:
             }
             return Value::Map(std::move(entries));
         }
+        case Expr::Kind::task_ref: {
+            // task <task>[@<config>]: a tool param's value (DSL-008).
+            const Expr* t = e.args[0].get();
+            std::string config;
+            if (t->kind == Expr::Kind::at_config) {
+                config = t->text;
+                t = t->args[0].get();
+            }
+            std::string task = dotted(*t);
+            if (task.empty() || !t->parts.empty()) fail(t->pos, "task names a task, as task protoc@exec");
+            return Value::TaskTool(std::move(task), std::move(config));
+        }
         case Expr::Kind::binding:
         case Expr::Kind::at_config:
         case Expr::Kind::private_:
@@ -191,6 +203,7 @@ public:
         case K::integer: if (v.kind == Value::Kind::integer) return v; return mismatch();
         case K::size: if (v.kind == Value::Kind::size) return v; return mismatch();
         case K::duration: if (v.kind == Value::Kind::duration) return v; return mismatch();
+        case K::tool: if (v.kind == Value::Kind::tool) return v; return mismatch();
         }
         return mismatch();
     }
@@ -329,6 +342,11 @@ private:
             if (const Value* v = scope.Find(d)) return *v;
         }
         if (std::string d = dotted(e); d.starts_with("config.") && !scope.Find("config")) return configRead(d.substr(7), e.pos);
+        // host.<name>: a host program as a tool param's value (DSL-008,
+        // DSL-015), where host names nothing else.
+        if (std::string d = dotted(e); d.starts_with("host.") && d.find('.', 5) == std::string::npos && !scope.Find("host")) {
+            return Value::HostTool(d.substr(5));
+        }
         if (auto v = directRead(e, scope)) return *v;
         // A dotted name none of whose leading parts is a name is unknown as a whole.
         if (const Expr* root = &e; !ctx_.direct) {
@@ -369,6 +387,14 @@ private:
         // symbolic like the tool itself.
         if (base.kind == Value::Kind::placeholder && base.text.starts_with("tool:") && base.text.find('.') == std::string::npos) {
             return Value::Placeholder(base.text + "." + m);
+        }
+        // A tool param whose value is a host program has no named
+        // programs (DSL-008).
+        if (base.kind == Value::Kind::placeholder && base.text.starts_with("host.")) {
+            fail(e.pos, std::format("{} is the host program \"{}\", which has no named programs; ${{{}.<program>}} names a program of a "
+                                    "tool task's bin artifact",
+                                    dotted(*e.args[0]).empty() ? std::string("the value") : dotted(*e.args[0]), base.text,
+                                    dotted(*e.args[0]).empty() ? std::string("tool") : dotted(*e.args[0])));
         }
         fail(e.pos, std::format("a {} has no members", base.TypeName()));
     }
@@ -731,8 +757,21 @@ private:
 
 }  // namespace
 
-std::variant<ValueType, EvalError> TypeFromAst(const Type& t, const std::string& file) {
+std::variant<ValueType, EvalError> TypeFromAst(const Type& t, const std::string& file, const std::string& param, bool rule_param) {
     using K = ValueType::Kind;
+    // tool is the type of a rule's params only (DSL-008).
+    if (t.name == "tool") {
+        if (!t.args.empty()) return EvalError{file, t.pos, "tool takes no type arguments"};
+        if (!rule_param) {
+            return EvalError{file, t.pos,
+                             param.empty() ? std::string("tool is the type of a rule's params only, as param protoc: tool = host.protoc; it isn't the "
+                                                         "element type of a list or a map")
+                                           : std::format("the param \"{}\" has the type tool, which only a rule's params have, as param protoc: "
+                                                         "tool = host.protoc",
+                                                         param)};
+        }
+        return ValueType::Of(K::tool);
+    }
     auto none = [&](K k) -> std::variant<ValueType, EvalError> {
         if (!t.args.empty()) return EvalError{file, t.pos, std::format("{} takes no type arguments", t.name)};
         return ValueType::Of(k);

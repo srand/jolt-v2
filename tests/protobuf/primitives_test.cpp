@@ -1,0 +1,153 @@
+// The primitive protobuf.generate of rule.protobuf.cxx and rule.protobuf.go
+// (PROTO-001, PROTO-002): its command, inputs and outputs, its checks, and
+// its failure's messages.
+#include "protobuf/primitives.hpp"
+
+#include <gtest/gtest.h>
+
+#include <string>
+#include <variant>
+#include <vector>
+
+using namespace jolt;
+using dsl::Segment;
+using dsl::Value;
+
+namespace {
+
+Value program(const std::string& placeholder) {
+    Value v = Value::String("");
+    v.segments.push_back(Segment{Segment::Kind::placeholder, placeholder});
+    return v;
+}
+
+Value paths(std::vector<std::string> ps) {
+    std::vector<Value> items;
+    for (auto& p : ps) items.push_back(Value::Path(std::move(p)));
+    return Value::List(std::move(items));
+}
+
+cxx::FieldValues cpp(std::vector<std::string> protos) {
+    return {{"language", Value::String("cpp")}, {"protos", paths(std::move(protos))}, {"protoc", program("host.protoc")},
+            {"grpc_plugin", program("host.grpc_cpp_plugin")}};
+}
+
+cxx::Context context(std::vector<std::string> files = {}) {
+    cxx::Context ctx;
+    ctx.task_name = "api";
+    ctx.task_dir = "api";
+    ctx.files_below = [files](const std::string&) { return files; };
+    return ctx;
+}
+
+std::string text(const Value& v) {
+    std::string s;
+    for (const auto& seg : v.segments) s += seg.kind == Segment::Kind::placeholder ? "${" + seg.text + "}" : seg.text;
+    return s;
+}
+
+std::string command(const cxx::Command& c) {
+    std::string s;
+    for (const auto& a : c.run) s += (s.empty() ? "" : " ") + text(a);
+    return s;
+}
+
+cxx::Command translate(const cxx::FieldValues& f, const cxx::Context& ctx = context()) {
+    auto r = protobuf::Translate(f, ctx);
+    if (auto* e = std::get_if<std::string>(&r)) {
+        ADD_FAILURE() << *e;
+        return {};
+    }
+    return std::get<cxx::Command>(r);
+}
+
+}  // namespace
+
+TEST(PROTO001, S01_OneJobRunsProtocCppOutForAllProtos) {
+    auto c = translate(cpp({"api/api.proto", "api/b/more.proto"}));
+    EXPECT_EQ(command(c), "${host.protoc} -Iapi -Iapi/b --cpp_out=${out}/cpp api/api.proto api/b/more.proto");
+    EXPECT_EQ(c.outputs, (std::vector<std::string>{"cpp/", "cpp/api.pb.cc", "cpp/api.pb.h", "cpp/b/more.pb.cc", "cpp/b/more.pb.h"}));
+}
+
+TEST(PROTO001, S02_GrpcRunsGrpcCppPluginWithGrpcOut) {
+    auto f = cpp({"api/api.proto"});
+    f["grpc"] = Value::Bool(true);
+    auto c = translate(f);
+    EXPECT_EQ(command(c), "${host.protoc} -Iapi --cpp_out=${out}/cpp --plugin=protoc-gen-grpc=${host.grpc_cpp_plugin} --grpc_out=${out}/cpp api/api.proto");
+    EXPECT_EQ(c.outputs, (std::vector<std::string>{"cpp/", "cpp/api.pb.cc", "cpp/api.pb.h", "cpp/api.grpc.pb.cc", "cpp/api.grpc.pb.h"}));
+}
+
+TEST(PROTO001, WithoutGrpcThePluginIsntRun) {
+    EXPECT_EQ(command(translate(cpp({"api/api.proto"}))).find("grpc"), std::string::npos);
+}
+
+TEST(PROTO001, S05_ImportPathsAndTheDependenciesProtoFilesAreInputs) {
+    auto f = cpp({"api/api.proto"});
+    f["import_paths"] = paths({"api", ""});
+    f["dep_protos"] = paths({"common/types.proto"});
+    // The .proto files below its import paths, which it may import.
+    auto c = translate(f, context({"api/api.proto", "api/old.proto", "api/notes.txt"}));
+    EXPECT_EQ(command(c), "${host.protoc} -Iapi -I --cpp_out=${out}/cpp api/api.proto");
+    EXPECT_EQ(c.outputs, (std::vector<std::string>{"cpp/", "cpp/api.pb.cc", "cpp/api.pb.h"}));
+    std::vector<std::string> inputs;
+    for (const auto& in : c.inputs) inputs.push_back(in.text);
+    EXPECT_EQ(inputs, (std::vector<std::string>{"api/api.proto", "common/types.proto", "api/old.proto"}));
+}
+
+TEST(PROTO001, AProtoIsNamedByItsPathBelowTheFirstImportPathThatHoldsIt) {
+    std::vector<Value> ips = {Value::Path("api/sub"), Value::Path("")};
+    EXPECT_EQ(protobuf::VirtualPath(Value::Path("api/sub/x.proto"), ips), "x.proto");
+    EXPECT_EQ(protobuf::VirtualPath(Value::Path("api/y.proto"), ips), "api/y.proto");
+    EXPECT_EQ(protobuf::VirtualPath(Value::Path("api/y.proto"), {Value::Path("lib")}), std::nullopt);
+}
+
+TEST(PROTO001, EmptyProtosIsAnErrorNamingTheTask) {
+    auto e = protobuf::Check(cpp({}), "api", "api");
+    ASSERT_TRUE(e);
+    EXPECT_EQ(e->field, "protos");
+    EXPECT_NE(e->message.find("the task \"api\""), std::string::npos) << e->message;
+}
+
+TEST(PROTO001, AProtoBelowNoImportPathIsAnError) {
+    auto f = cpp({"api/api.proto"});
+    f["import_paths"] = paths({"lib"});
+    auto e = protobuf::Check(f, "api", "api");
+    ASSERT_TRUE(e);
+    EXPECT_EQ(e->field, "import_paths");
+    EXPECT_NE(e->message.find("\"api/api.proto\" isn't below any of the import paths \"lib\""), std::string::npos) << e->message;
+}
+
+TEST(PROTO001, S04_ProtocsMessagesNameTheProtoByItsWorkspacePath) {
+    std::string e = protobuf::Failure(cpp({"api/api.proto"}), 1, "api.proto:3:31: Expected field number.\n");
+    EXPECT_EQ(e, "protoc exited with code 1:\napi/api.proto:3:31: Expected field number.");
+    EXPECT_EQ(protobuf::Failure(cpp({"api/api.proto"}), 2, ""), "protoc exited with code 2");
+}
+
+TEST(PROTO002, S01_ProtocRunsGoOutThroughProtocGenGoIntoThePackage) {
+    cxx::FieldValues f = {{"language", Value::String("go")},
+                          {"protos", paths({"svc/api/api.proto"})},
+                          {"protoc", program("host.protoc")},
+                          {"plugin", program("host.protoc-gen-go")},
+                          {"grpc_plugin", program("host.protoc-gen-go-grpc")},
+                          {"package", Value::Path("svc/api")}};
+    cxx::Context ctx = context();
+    ctx.task_dir = "svc";
+    auto c = translate(f, ctx);
+    EXPECT_EQ(command(c), "${host.protoc} -Isvc/api --plugin=protoc-gen-go=${host.protoc-gen-go} --go_out=${out}/api --go_opt=paths=source_relative "
+                          "svc/api/api.proto");
+    EXPECT_EQ(c.outputs, (std::vector<std::string>{"api/api.pb.go"}));
+    f["grpc"] = Value::Bool(true);
+    c = translate(f, ctx);
+    EXPECT_NE(command(c).find("--plugin=protoc-gen-go-grpc=${host.protoc-gen-go-grpc} --go-grpc_out=${out}/api --go-grpc_opt=paths=source_relative"),
+              std::string::npos)
+        << command(c);
+    EXPECT_EQ(c.outputs, (std::vector<std::string>{"api/api.pb.go", "api/api_grpc.pb.go"}));
+}
+
+TEST(PROTO002, APackageOutsideTheTasksDirectoryIsAnError) {
+    cxx::FieldValues f = {{"language", Value::String("go")}, {"protos", paths({"svc/api/api.proto"})}, {"protoc", program("host.protoc")},
+                          {"plugin", program("host.protoc-gen-go")}, {"package", Value::Path("other/api")}};
+    auto e = protobuf::Check(f, "svc", "svc");
+    ASSERT_TRUE(e);
+    EXPECT_EQ(e->field, "package");
+}

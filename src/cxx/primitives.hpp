@@ -11,7 +11,8 @@
 // src/cxx/googletest.hpp), and oci.pull and oci.push (DOCKER-002,
 // DOCKER-003, src/oci/oci.hpp, which run no command), go.modules
 // (GO-003, src/golang/modules.hpp, which runs no command), the Go rules'
-// primitives (GO-001, GO-002, src/golang/primitives.hpp), and the Rust
+// primitives (GO-001, GO-002, src/golang/primitives.hpp), protobuf.generate
+// (PROTO-001, PROTO-002, src/protobuf/primitives.hpp), and the Rust
 // rules' (RUST-001, RUST-002, src/rust/primitives.hpp; rust.crates, which
 // runs no command, RUST-003, src/rust/crates.hpp): their fields,
 // and the

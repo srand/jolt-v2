@@ -219,6 +219,8 @@ private:
             return expr(*e.args[0], level) + "@" + e.text;
         case Expr::Kind::private_:
             return "private " + expr(*e.args[0], level);
+        case Expr::Kind::task_ref:
+            return "task " + expr(*e.args[0], level);
         case Expr::Kind::not_:
             return "!" + expr(*e.args[0], level);
         case Expr::Kind::binary:

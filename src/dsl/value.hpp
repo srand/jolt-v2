@@ -10,9 +10,10 @@
 namespace jolt::dsl {
 
 // string, bool, int, size, duration, path, list<T> and map<string, T>.
-// There is no null.
+// There is no null. tool is the type of a rule's params whose value is a
+// program for its jobs' commands (DSL-008), and of nothing else.
 struct ValueType {
-    enum class Kind { string, boolean, integer, size, duration, path, list, map };
+    enum class Kind { string, boolean, integer, size, duration, path, list, map, tool };
     Kind kind = Kind::string;
     std::shared_ptr<const ValueType> elem;  // for list and map
 
@@ -40,7 +41,11 @@ struct Segment {
 };
 
 struct Value {
-    enum class Kind { string, boolean, integer, size, duration, path, list, map, placeholder };
+    // tool: a program for a rule's tool param (DSL-008), host.<name> or
+    // task <task>[@<config>]: text is the host program's or the task's
+    // name, b is true for a host program, and producer holds the task's
+    // configuration, "exec" for @exec, or "" for none.
+    enum class Kind { string, boolean, integer, size, duration, path, list, map, placeholder, tool };
     Kind kind = Kind::string;
     std::vector<Segment> segments;  // string: plain text is one text segment (or none, for "")
     std::string text;               // path: the workspace path; placeholder: its name
@@ -62,6 +67,8 @@ struct Value {
     static Value List(std::vector<Value> items);
     static Value Map(std::vector<std::pair<std::string, Value>> entries);
     static Value Placeholder(std::string name);
+    static Value HostTool(std::string host);
+    static Value TaskTool(std::string task, std::string config);
 
     // A string without placeholders or paths.
     bool IsPlainString() const;

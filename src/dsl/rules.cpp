@@ -13,6 +13,7 @@
 #include "download/git.hpp"
 #include "dsl/format.hpp"
 #include "patch/patch.hpp"
+#include "protobuf/primitives.hpp"
 #include "dsl/lexer.hpp"
 
 #include <algorithm>
@@ -139,6 +140,30 @@ std::variant<RuleFile, Error> CollectRules(std::shared_ptr<const File> f) {
                                              st.name, *st.address, *st.address)};
                 }
                 if (st.kind == Stmt::Kind::param && st.address) def.addresses.emplace(st.name, *st.address);
+            }
+            // A tool line and a param of one name: ${<name>} would name
+            // both (DSL-008).
+            std::function<const Stmt*(const std::vector<Stmt>&, const std::string&)> toolLine = [&](const std::vector<Stmt>& stmts,
+                                                                                                     const std::string& n) -> const Stmt* {
+                for (const auto& st : stmts) {
+                    if (st.kind == Stmt::Kind::tool && st.name == n) return &st;
+                    if (st.body) {
+                        if (const Stmt* t = toolLine(st.body->stmts, n)) return t;
+                    }
+                    for (const auto& c : st.cases) {
+                        if (const Stmt* t = toolLine(c.body.stmts, n)) return t;
+                    }
+                }
+                return nullptr;
+            };
+            for (const auto& st : s.body->stmts) {
+                if (st.kind != Stmt::Kind::param) continue;
+                if (const Stmt* t = toolLine(s.body->stmts, st.name)) {
+                    return Error{f->path, t->pos,
+                                 std::format("the rule \"{}\" has a tool line \"{}\" and, at {}:{}, a param \"{}\": a tool and a param can't share a "
+                                             "name",
+                                             name, st.name, f->path, st.pos.line, st.name)};
+                }
             }
             out.rules.push_back(std::move(def));
         } else if (s.kind == Stmt::Kind::host) {
@@ -611,7 +636,7 @@ private:
         case Stmt::Kind::use:
             // Only a use of a rule has a result (DSL-008).
             if (!s.result.empty() && (s.target.size() < 2 || s.target[0] != "rule")) {
-                fail(file_, s.pos, std::format("only a use of a rule has a result, as {} = use rule.protobuf, not {} = use {}", s.result, s.result,
+                fail(file_, s.pos, std::format("only a use of a rule has a result, as {} = use rule.pb, not {} = use {}", s.result, s.result,
                                                joined(s.target)));
             }
             if (auto preset = UsedPreset(s)) {
@@ -1137,7 +1162,7 @@ private:
         if (s.target.size() != 1 || !resultUses_.contains(sym)) {
             fail(u.file, s.pos,
                  std::format("\"{}\" isn't a result of the task \"{}\": a use block uses presets, capabilities, host programs and results, as "
-                             "use pb after pb = use rule.protobuf",
+                             "use pb after pb = use rule.pb",
                              joined(s.target), t_.name));
         }
         auto bound = results_.find(sym);
@@ -1226,8 +1251,10 @@ private:
         fail(u.file, s.pos, std::format("the rule \"{}\" used by the task \"{}\" declares no param \"{}\"", def.name, t_.name, name));
     }
 
-    // The dotted names an expression reads, with their leading parts.
+    // The dotted names an expression reads, with their leading parts. A
+    // task <task> value names a task, and reads nothing (DSL-008).
     static void dottedNames(const Expr& e, std::set<std::string>& out) {
+        if (e.kind == Expr::Kind::task_ref) return;
         if (std::string d = dottedName(e); !d.empty()) out.insert(d);
         for (const auto& a : e.args) {
             if (a) dottedNames(*a, out);
@@ -1266,6 +1293,8 @@ private:
     // don't name it (DSL-008).
     bool taskScopeName(const std::string& d, const Scope& scope) const {
         if (d.find('.') == std::string::npos || d.starts_with("config.") || scope.Find(d) || scope.Find(d.substr(0, d.find('.')))) return false;
+        // host.<name>: a host program as a tool param's value (DSL-008).
+        if (d.starts_with("host.") && d.find('.', 5) == std::string::npos) return false;
         if (resultUses_.contains(d.substr(0, d.find('.')))) return false;  // a result (DSL-008)
         if (const DirectDeps* dd = ctx_.direct) {
             for (const auto& [task, arts] : dd->artifacts) {
@@ -1278,6 +1307,7 @@ private:
     // The whole dotted names an expression reads, as cxx.defines, with
     // where each is read; not their leading parts.
     static void wholeDottedNames(const Expr& e, std::vector<std::pair<std::string, Pos>>& out) {
+        if (e.kind == Expr::Kind::task_ref) return;  // names a task (DSL-008)
         if (std::string d = dottedName(e); !d.empty()) {
             // Where the name starts: its first part.
             const Expr* first = &e;
@@ -1335,7 +1365,7 @@ private:
         for (const auto& s : def_->stmt->body->stmts) {
             if (s.kind != Stmt::Kind::param || s.name != name) continue;
             if (!s.value) break;
-            auto ty = TypeFromAst(s.type, def_->file);
+            auto ty = TypeFromAst(s.type, def_->file, s.name, true);
             if (auto* e = std::get_if<EvalError>(&ty)) throw Fail{*e};
             return eval(*s.value, earlier_ ? *earlier_ : none, def_->file, std::get<ValueType>(ty));
         }
@@ -1455,7 +1485,7 @@ private:
                 if (s.kind != Stmt::Kind::param) continue;
                 declared.insert(Address(*def, s.name));
                 declaredAddresses_.insert(Address(*def, s.name));
-                auto ty = TypeFromAst(s.type, def->file);  // an error is reported when the rule runs
+                auto ty = TypeFromAst(s.type, def->file, s.name, true);  // an error is reported when the rule runs
                 if (auto* t = std::get_if<ValueType>(&ty)) addressTypes_.try_emplace(Address(*def, s.name), *t);
             }
             defs.emplace_back(&u, std::move(def));
@@ -1518,7 +1548,7 @@ private:
         earlier_ = nullptr;
         for (const auto& s : def->stmt->body->stmts) {
             if (s.kind != Stmt::Kind::param) continue;
-            auto ty = TypeFromAst(s.type, def->file);
+            auto ty = TypeFromAst(s.type, def->file, s.name, true);
             if (auto* e = std::get_if<EvalError>(&ty)) throw Fail{*e};
             types.emplace(s.name, std::get<ValueType>(ty));
         }
@@ -1656,6 +1686,8 @@ private:
             }
             Value v;
             ValueOrigin origin{"default", {}, def->file, s.pos, false};
+            // Where the value is written, for a tool param's errors (DSL-008).
+            std::pair<std::string, Pos> written{def->file, s.value ? s.value->pos : s.pos};
             auto it = local.find(s.name);
             if (it != local.end() && !it->second.pieces.empty()) {
                 // += in the use block with nothing inherited appends to the
@@ -1668,6 +1700,9 @@ private:
                 }
                 v = combine(address, tv, type);
                 origin = originOf(tv);
+                for (const auto& p : tv.pieces) {
+                    if (p.op == "=") written = {p.file, p.pos};
+                }
             } else if (s.value) {
                 v = eval(*s.value, scope, def->file, type);
                 sources_[s.name].defaulted = true;
@@ -1681,6 +1716,9 @@ private:
             // By its task-scope address (ENGINE-009, DSL-008).
             paramOrigins_[s.name] = origin;
             inspected.params.push_back(RuleParamValue{address, v, std::move(origin)});
+            // A tool param: its program, ${<name>}, for the rule's jobs
+            // (DSL-008).
+            if (type.kind == ValueType::Kind::tool) v = toolParam(s.name, v, written.first, written.second, run);
             scope.Set(s.name, std::move(v));
             if (s.allowed) scope.SetAllowed(s.name, eval(*s.allowed, Scope(), def->file, ValueType::ListOf(type)).items);
             if (s.per_file) {
@@ -1810,7 +1848,72 @@ private:
         std::vector<std::string> hosts;
         std::vector<std::string> caps;  // its capabilities (SANDBOX-004)
         std::vector<std::string> granted{};  // host programs its use block grants (DSL-015)
+        // Its tool params' programs (DSL-008): the host programs and tools
+        // their placeholders, ${host.<name>} and ${tool:<key>}, name. A job
+        // gets those its command uses.
+        std::set<std::string> param_hosts{};
+        std::set<std::string> param_tools{};
     };
+
+    // A tool param's value (DSL-008), written in file at pos: as if the rule
+    // had use host.<name>, or a tool line naming the task. Returns the
+    // placeholder of its program, which ${<name>} reads in the rule's body.
+    Value toolParam(const std::string& name, const Value& v, const std::string& file, Pos pos, RuleRun& run) {
+        if (v.b) {
+            auto hostDef = hosts_(v.text);
+            if (!hostDef) {
+                fail(file, pos, std::format("the param \"{}\" of rule.{} names the host program \"host.{}\", which isn't defined", name, run.def.name, v.text));
+            }
+            hostDirs(*hostDef);
+            run.param_hosts.insert(v.text);
+            return Value::Placeholder("host." + v.text);
+        }
+        DepRef d;
+        d.task = v.text;
+        if (v.producer == "exec") d.exec = true;
+        else if (!v.producer.empty()) d.config = v.producer;
+        d.file = file;
+        d.pos = pos;
+        // Its key among the task's tools: the param's name, unless another
+        // rule's tool of that name runs another program.
+        auto same = [&](const ToolRef& t) { return t.dep.task == d.task && t.dep.exec == d.exec && t.dep.config == d.config && t.dep.bindings.empty(); };
+        std::string key = name;
+        for (int n = 2;; ++n) {
+            auto it = std::find_if(out_.tools.begin(), out_.tools.end(), [&](const ToolRef& t) { return t.name == key; });
+            if (it == out_.tools.end()) {
+                out_.tools.push_back(ToolRef{key, d, name});
+                break;
+            }
+            if (same(*it)) break;
+            key = std::format("{}#{}", name, n);
+        }
+        run.param_tools.insert(key);
+        return Value::Placeholder("tool:" + key);
+    }
+
+    // The host programs and tools of the rule's tool params that a job's
+    // command uses get to the job (DSL-008).
+    static void toolParamsUsed(DeclaredJob& j, const RuleRun& run) {
+        if (run.param_hosts.empty() && run.param_tools.empty()) return;
+        auto add = [](std::vector<std::string>& to, const std::string& n) {
+            if (std::find(to.begin(), to.end(), n) == to.end()) to.push_back(n);
+        };
+        auto scan = [&](const Value& a) {
+            for (const auto& seg : a.segments) {
+                if (seg.kind != Segment::Kind::placeholder) continue;
+                if (seg.text.starts_with("host.") && run.param_hosts.contains(seg.text.substr(5))) add(j.hosts, seg.text.substr(5));
+                if (seg.text.starts_with("tool:")) {
+                    std::size_t dot = seg.text.find('.');
+                    std::string key = seg.text.substr(5, dot == std::string::npos ? std::string::npos : dot - 5);
+                    if (run.param_tools.contains(key)) add(j.tools, key);
+                }
+            }
+        };
+        for (const auto& a : j.run) scan(a);
+        for (const auto& [f, lines] : j.files) {
+            for (const auto& l : lines) scan(l);
+        }
+    }
 
     // use host.<name> in a task's use block (DSL-015).
     void grant(const Stmt& s, const std::string& file, RuleRun& run) {
@@ -1845,7 +1948,7 @@ private:
                 fail(file, s.pos, "\"inherit\" belongs in a use block of a task");
             case Stmt::Kind::use: {
                 if (!s.result.empty()) {
-                    fail(file, s.pos, std::format("a result belongs to a use of a rule in a task, as {} = use rule.protobuf; a rule doesn't use rules",
+                    fail(file, s.pos, std::format("a result belongs to a use of a rule in a task, as {} = use rule.pb; a rule doesn't use rules",
                                                   s.result));
                 }
                 if (UsesCapability(s)) {
@@ -2199,6 +2302,7 @@ private:
             }
             fail(file, *depfileAt, std::format("{} declares a depfile but no candidates: the depfile names which candidates its command read", job));
         }
+        toolParamsUsed(j, run);
         if (pendingResources_) jobResources_[out_.jobs.size()] = *std::exchange(pendingResources_, std::nullopt);
         run.jobs.push_back(out_.jobs.size());
         out_.jobs.push_back(std::move(j));
@@ -2364,6 +2468,9 @@ private:
                                          paramOf("cc"), run.def.name, config_->name));
             }
         }
+        if (protobuf::IsPrimitive(kind)) {  // PROTO-001, PROTO-002
+            if (auto e = protobuf::Check(fields, t_.name, fileDir(t_.file), paramOf)) failAt(e->field, e->message);
+        }
 
         cxx::Context ctx;
         if (auto tc = config_->attrs.find("toolchain"); tc != config_->attrs.end()) ctx.toolchain = tc->second.Plain();
@@ -2487,6 +2594,7 @@ private:
             j.depfile = std::move(c.depfile);
             j.fields = std::move(fields);
             j.language = c.language;
+            toolParamsUsed(j, run);
             if (pendingResources_) jobResources_[out_.jobs.size()] = *std::exchange(pendingResources_, std::nullopt);
             run.jobs.push_back(out_.jobs.size());
             out_.jobs.push_back(std::move(j));

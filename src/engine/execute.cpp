@@ -8,6 +8,7 @@
 #include "golang/primitives.hpp"
 #include "rust/crates.hpp"
 #include "rust/primitives.hpp"
+#include "protobuf/primitives.hpp"
 #include "ident/go.hpp"
 #include "ident/rust.hpp"
 #include "ident/run.hpp"
@@ -3627,6 +3628,8 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
             if (!job.outputs.empty() && isRegular(slash(slash(stage, "out"), job.outputs.front()))) written = readWhole(slash(slash(stage, "out"), job.outputs.front()));
             res.error = std::format("{}: {}", who, rust::Failure(job, r.exit_code, written));
         }
+        // protoc's messages name the .proto files by their workspace paths (PROTO-001).
+        if (protobuf::IsPrimitive(job.kind)) res.error = std::format("{}: {}", who, protobuf::Failure(job.fields, r.exit_code, r.output));
         if (cxx::googletest::IsPrimitive(job.kind)) {
             std::optional<std::string> written;
             if (!job.outputs.empty() && isRegular(slash(slash(stage, "out"), job.outputs.front()))) written = readWhole(slash(slash(stage, "out"), job.outputs.front()));

@@ -110,6 +110,8 @@ std::string Dump(const Expr& e) {
         return "(at " + arg(0) + " " + e.text + ")";
     case Expr::Kind::private_:
         return "(private " + arg(0) + ")";
+    case Expr::Kind::task_ref:
+        return "(task " + arg(0) + ")";
     case Expr::Kind::not_:
         return "(! " + arg(0) + ")";
     case Expr::Kind::binary:

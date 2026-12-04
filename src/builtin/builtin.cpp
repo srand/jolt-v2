@@ -44,6 +44,10 @@ constexpr char ociRules[] = {
 #embed "oci.rules"
     , '\0'};
 
+constexpr char protobufRules[] = {
+#embed "protobuf.rules"
+    , '\0'};
+
 }  // namespace
 
 const std::vector<std::pair<std::string, std::string>>& RuleFiles() {
@@ -58,6 +62,7 @@ const std::vector<std::pair<std::string, std::string>>& RuleFiles() {
         {"<builtin>/oci.rules", std::string(ociRules)},
         {"<builtin>/go.rules", std::string(goRules)},
         {"<builtin>/rust.rules", std::string(rustRules)},
+        {"<builtin>/protobuf.rules", std::string(protobufRules)},
     };
     return files;
 }

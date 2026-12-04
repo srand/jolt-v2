@@ -86,7 +86,9 @@ struct EvalContext {
 };
 
 // The type a param declares (DSL-002), or an error naming an unknown type.
-std::variant<ValueType, EvalError> TypeFromAst(const Type& t, const std::string& file);
+// tool is a type of a rule's params only (rule_param), never an element
+// type; elsewhere it is an error naming the param, if given (DSL-008).
+std::variant<ValueType, EvalError> TypeFromAst(const Type& t, const std::string& file, const std::string& param = {}, bool rule_param = false);
 
 // Evaluates e. With expected, the value is checked against that type, and a
 // string where a path is expected becomes a path relative to the file's

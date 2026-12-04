@@ -144,6 +144,8 @@ void EncodeValue(Encoder& e, const dsl::Value& v) {
     case K::duration: e.String("duration"); e.Int(v.i); return;
     case K::path: e.String("path"); e.String(v.text); e.String(v.producer); return;
     case K::placeholder: e.String("placeholder"); e.String(v.text); return;
+    // A tool param's value (DSL-008); jobs get its program as a placeholder.
+    case K::tool: e.String("tool"); e.Bool(v.b); e.String(v.text); e.String(v.producer); return;
     case K::list:
         e.String("list");
         e.List(v.items.size());

@@ -51,6 +51,7 @@ struct Expr {
         binding,        // args[0] { entries }: a task with bound parameters
         at_config,      // args[0]@text: firmware@cortex-m4-gcc, protoc@exec (DSL-007)
         private_,       // private args[0]
+        task_ref,       // task args[0]: a tool param's value, as task protoc@exec (DSL-008)
         not_,           // !args[0]
         binary,         // args[0] op args[1]; op_pos is where op is
         conditional,    // args[0] ? args[1] : args[2]

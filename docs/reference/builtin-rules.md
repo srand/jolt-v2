@@ -2,7 +2,7 @@
 
 A builtin rule declares its params by short names, such as `sources`. Its
 family is the first part of its name: `cxx`, `cmake`, `meson`, `http`,
-`patch`, `git`, `googletest`, `oci`, `go` or `rust`. A task sets a param in task scope by its task-scope
+`patch`, `git`, `googletest`, `oci`, `go`, `rust` or `protobuf`. A task sets a param in task scope by its task-scope
 address `<family>.<name>` (`cxx.sources`), which every rule of the family
 the task uses receives, and in a `use rule.<name> { ... }` block by its
 short name (`sources`), for that rule only. The tables list both. See
@@ -320,6 +320,38 @@ toolchain, over the jobs `rust.crates`, `rust.build`, `rust.test`,
 `rule.rust.executable` also provides `program` as a result for the later
 use lines of the task.
 
+## rule.protobuf.cxx and rule.protobuf.go
+
+Generate C++ or Go from `.proto` files with one `protobuf.generate` job
+that runs protoc for all of `protos`; they compile nothing. A task assigns
+the use to a result and passes it to a rule of the language. Guide, with
+an example: [Protocol buffers](../guide/protobuf.md).
+
+| Param | Task-scope address | Type | Default | Meaning |
+| --- | --- | --- | --- | --- |
+| `protos` | `protobuf.protos` | `list<path>` | required | The `.proto` files to generate code for; empty is an error naming the task. |
+| `import_paths` | `protobuf.import_paths` | `list<path>` | the directories of `protos` | protoc's `-I` directories, to which the `incpaths` of the dependencies' `proto` artifacts are added. |
+| `grpc` | `protobuf.grpc` | `bool` | `false` | Also generate gRPC services. |
+| `protoc` | `protobuf.protoc` | `tool` | `host.protoc` | The protoc that runs. |
+| `grpc_cpp_plugin` | `protobuf.grpc_cpp_plugin` | `tool` | `host.grpc_cpp_plugin` | `rule.protobuf.cxx`: the gRPC plugin, run with `grpc = true`. |
+| `package` | `protobuf.package` | `path` | required | `rule.protobuf.go`: the directory of the Go module the generated files belong to, relative to the recipe. |
+| `protoc-gen-go` | `protobuf.protoc-gen-go` | `tool` | `host.protoc-gen-go` | `rule.protobuf.go`: Go's plugin. |
+| `protoc-gen-go-grpc` | `protobuf.protoc-gen-go-grpc` | `tool` | `host.protoc-gen-go-grpc` | `rule.protobuf.go`: Go gRPC's plugin, run with `grpc = true`. |
+
+| Rule | Result fields |
+| --- | --- |
+| `rule.protobuf.cxx` | `sources`: the `.pb.cc` (and `.grpc.pb.cc`) files; `headers`: the `.pb.h` (and `.grpc.pb.h`) files; `incpaths`: their directory |
+| `rule.protobuf.go` | `sources`: `<package>/<name>.pb.go` (and `<name>_grpc.pb.go`), by their paths below the module |
+
+| Artifact | Fields | Transitive |
+| --- | --- | --- |
+| `proto` | `files`: `protos`; `incpaths`: `import_paths` | no |
+
+The fingerprint of a `protobuf.generate` job covers its `.proto` files,
+those of its dependencies' `proto` artifacts and those below its import
+paths, which it may import, the params, and the identities of protoc and
+of the plugins it runs.
+
 ## rule.oci.pull
 
 Fetches an image pinned by its digest with one `oci.pull` job, which
@@ -388,6 +420,10 @@ artifact.
 | `ninja` | `host ninja` |
 | `make` | `host make` |
 | `meson` | `host meson { dirs = ["../lib/python*"] }`; its jobs may also read and run the interpreter its `#!` line names, with that interpreter's `lib/<name>*` directories |
+| `protoc` | `host protoc { dirs = ["../include"] }`, with the well-known types |
+| `grpc_cpp_plugin` | `host grpc_cpp_plugin` |
+| `protoc-gen-go` | `host protoc-gen-go` |
+| `protoc-gen-go-grpc` | `host protoc-gen-go-grpc` |
 
 ## Artifacts any task can export
 

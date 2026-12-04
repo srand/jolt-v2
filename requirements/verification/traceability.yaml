@@ -288,6 +288,8 @@ requirements:
       - src/builtin/oci.rules
       - src/engine/session.cpp
       - src/engine/execute.cpp
+      - src/dsl/value.hpp
+      - src/dsl/value.cpp
     evidence:
       - kind: unit
         ref: tests/dsl/parser_test.cpp#DSL008
@@ -313,6 +315,10 @@ requirements:
         ref: tests/acceptance/headers_test.cpp#DepfileTest.IDENT002_S13_CandidatesWithoutDepfileIsAnEvaluationError
       - kind: acceptance
         ref: tests/acceptance/headers_test.cpp#DepfileTest.IDENT002_ADepfileWithoutCandidatesIsAnEvaluationError
+      - kind: unit
+        ref: tests/dsl/tool_params_test.cpp#DSL008
+      - kind: acceptance
+        ref: tests/acceptance/tool_params_test.cpp#ToolParamsTest.DSL008
   - id: DSL-009
     implementation:
       - src/dsl/rules.hpp
@@ -2528,3 +2534,33 @@ requirements:
         ref: tests/rust/cargo_test.cpp#RUST003
       - kind: integration
         ref: tests/acceptance/rust_test.cpp#RustTest.RUST003_S01_TheCratesOfCargoLockAreFetchedAndChecked
+  - id: PROTO-001
+    implementation:
+      - src/builtin/protobuf.rules
+      - src/builtin/builtin.cpp
+      - src/protobuf/primitives.hpp
+      - src/protobuf/primitives.cpp
+      - src/cxx/primitives.hpp
+      - src/cxx/primitives.cpp
+      - src/dsl/rules.cpp
+      - src/engine/execute.cpp
+      - shell.nix
+      - rules/jolt.rules
+    evidence:
+      - kind: acceptance
+        ref: tests/acceptance/protobuf_test.cpp#ProtobufTest.PROTO001
+      - kind: unit
+        ref: tests/protobuf/primitives_test.cpp#PROTO001
+  - id: PROTO-002
+    implementation:
+      - src/builtin/protobuf.rules
+      - src/protobuf/primitives.hpp
+      - src/protobuf/primitives.cpp
+      - src/builtin/go.rules
+      - src/golang/primitives.cpp
+      - shell.nix
+    evidence:
+      - kind: acceptance
+        ref: tests/acceptance/protobuf_test.cpp#ProtobufGoTest.PROTO002
+      - kind: unit
+        ref: tests/protobuf/primitives_test.cpp#PROTO002

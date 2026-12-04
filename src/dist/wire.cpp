@@ -163,6 +163,9 @@ pb::Value ToWire(const dsl::Value& v) {
     case K::list: p.Kind = pb::Value_Kind::LIST; break;
     case K::map: p.Kind = pb::Value_Kind::MAP; break;
     case K::placeholder: p.Kind = pb::Value_Kind::PLACEHOLDER; break;
+    // A tool param's value (DSL-008) isn't part of a job, whose command
+    // gets its program as a placeholder; it is sent as that placeholder.
+    case K::tool: return ToWire(dsl::Value::Placeholder(v.b ? "host." + v.text : "tool:" + v.text));
     }
     for (const auto& s : v.segments) {
         pb::Value_Segment seg;
