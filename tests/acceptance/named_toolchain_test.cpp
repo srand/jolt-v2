@@ -75,11 +75,16 @@ protected:
 }  // namespace
 
 TEST_F(NamedToolchainTest, DSL023_S01_AConfigurationNamesADefinedToolchain) {
-    // The machine's gcc, by the major version it is a prefix of, and a go
-    // toolchain, which the configuration names beside it (DSL-005); the
-    // build has no Go jobs (GO-001).
-    workspace("[\"gcc" + major + "\", \"go123\"]",
-              "toolchain gcc" + major + " : gcc { version = \"" + major + "\" }\ntoolchain go123 : go { version = \"1.23\" }\n");
+    // The machine's gcc, by the major version it is a prefix of, and its
+    // go, by major.minor, which the configuration names beside it
+    // (DSL-005); the build has no Go jobs (GO-001).
+    auto goVersion = jolt::ident::Output({"go", "env", "GOVERSION"});  // go1.26.8
+    if (!goVersion || !goVersion->starts_with("go")) GTEST_SKIP() << "no go on PATH";
+    std::string go = goVersion->substr(2);
+    go = go.substr(0, go.find('.', go.find('.') + 1));  // 1.26
+    while (!go.empty() && (go.back() == '\n' || go.back() == '\r')) go.pop_back();
+    workspace("[\"gcc" + major + "\", \"golang\"]",
+              "toolchain gcc" + major + " : gcc { version = \"" + major + "\" }\ntoolchain golang : go { version = \"" + go + "\" }\n");
     auto r = run({"app@linux-amd64"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
     EXPECT_EQ(program(), "hello\n");
