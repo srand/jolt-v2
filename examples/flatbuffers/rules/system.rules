@@ -1,0 +1,3 @@
+# The FlatBuffers headers for C++, installed on the machine and described
+# by a pkg-config module (PKGCONFIG-002). Their version must be flatc's.
+syslib flatbuffers { pkgconfig = "flatbuffers" }

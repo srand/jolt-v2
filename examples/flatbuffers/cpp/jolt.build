@@ -1,0 +1,12 @@
+# C++ generated from monster.fbs, a header only, and a program that builds a
+# Monster and reads it back.
+task monster.cxx {
+  fb = use rule.flatbuffers.cxx { schemas = ["../fbs/monster.fbs"] }
+  use rule.cxx.executable {
+    headers  = fb.headers
+    incpaths = fb.incpaths
+  }
+  requires    = [syslib.flatbuffers]
+  cxx.sources = ["main.cpp"]
+  cxx.name    = "monster"
+}

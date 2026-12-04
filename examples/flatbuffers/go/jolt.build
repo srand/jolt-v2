@@ -1,0 +1,12 @@
+# Go generated from monster.fbs into the package game of the module in this
+# directory, and a program that uses it.
+task monster.go {
+  fb = use rule.flatbuffers.go {
+    schemas = ["../fbs/monster.fbs"]
+    package = "game"
+  }
+  use rule.go.executable {
+    sources = fb.sources
+    name    = "monster"
+  }
+}

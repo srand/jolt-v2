@@ -1,0 +1,14 @@
+namespace game;
+
+struct Vec2 {
+  x: float;
+  y: float;
+}
+
+table Monster {
+  name: string;
+  hp: short = 100;
+  pos: Vec2;
+}
+
+root_type Monster;
