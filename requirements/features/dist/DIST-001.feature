@@ -205,3 +205,12 @@ Feature: Run a build's executing jobs on the cluster with --remote
     And worker "w1" reports the chosen gcc and rust identities, and worker "w2" only the chosen rust identity
     When the user runs "jolt build --remote tool"
     Then the description of the rust.build job of "tool" names the chosen rust and gcc identities, and the job is assigned to "w1" only
+
+  @DIST-001-S28
+  Scenario: A cross-compiling rust job gets the host configuration's C/C++ toolchain of its execution platform
+    Given the client runs on macos arm64, where the builtin configuration host has the toolchain clang
+    And the configuration "linux-arm64" names the toolchains gcc-aarch64 and rust, with the execution platform linux amd64, so that its rust.build job cross-compiles
+    And worker "w1" of linux amd64 reports gcc-aarch64, rust and clang
+    When the user runs "jolt build --remote tool@linux-arm64"
+    Then the client asks the scheduler for the clang toolchain of the platform linux amd64, not of macos arm64
+    And the description of the rust.build job of "tool" lists the chosen identities of gcc-aarch64, rust and that clang, in no particular order, and the job is assigned to "w1"

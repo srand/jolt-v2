@@ -73,3 +73,17 @@ Feature: Build a Rust binary with rule.rust.executable
     Given rustc and cargo are /usr/bin/rustc and /usr/bin/cargo, and rustc --print sysroot prints /usr
     When the user runs "jolt build tool" twice, and a file of /usr/share that rustc doesn't load changes in between
     Then the second build finds the rust.build job in the cache
+
+  @RUST-001-S10
+  Scenario: Inside an image, build scripts are linked with the image's cc when cross-compiling
+    Given the configuration "img-arm64" has toolchain = ["gcc", "rust"], the execution platform linux amd64 and root = task py.env, whose image has gcc, cc, rustc and cargo
+    And "tool/build.rs" is a build script
+    When the user runs "jolt build tool@img-arm64"
+    Then the build script is linked with cc on the image's PATH, cargo's default linker, and the program with the image's gcc
+    And the job's fingerprint covers the image's digest and not the identity of the host configuration's C/C++ toolchain
+
+  @RUST-001-S11
+  Scenario: A distribution's rustc is identified with the libraries it needs
+    Given rustc and cargo are /usr/bin/rustc and /usr/bin/cargo, rustc --print sysroot prints /usr, and librustc_driver names libLLVM.so.19.1 as needed, packaged separately in /usr/lib/x86_64-linux-gnu
+    When the user runs "jolt build tool" twice, and libLLVM.so.19.1 changes in between
+    Then the second build runs the rust.build job again

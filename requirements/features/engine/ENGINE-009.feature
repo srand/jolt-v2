@@ -144,3 +144,19 @@ Feature: Inspect a task's parameters, dependencies, jobs and fingerprints with j
     When the user runs "jolt inspect rule.cxx.libary"
     Then the command fails with an error naming "rule.cxx.libary"
     And the command exits with exit code 2
+
+  @ENGINE-009-S18
+  Scenario: The jobs a list job created are shown from its cached result
+    Given the task "unittests" runs the googletest program of "lib.tests" with parallel = true (CXX-008), whose test suites are Parser and Lexer
+    And "jolt build unittests" succeeded
+    When the user runs "jolt inspect -v unittests"
+    Then the output shows the googletest.list job of "unittests", followed by its googletest.suite jobs of the suites Parser and Lexer, marked as created by it
+    And no job runs, and the local cache is unchanged
+
+  @ENGINE-009-S19
+  Scenario: Before a list job has run, inspect says when its jobs are created
+    Given the task "unittests" runs the googletest program of "lib.tests" with parallel = true (CXX-008)
+    And the local cache doesn't hold the artifact of its googletest.list job
+    When the user runs "jolt inspect -v unittests"
+    Then the output shows the googletest.list job, followed by "(created when <the googletest.list job's name> runs)" and no googletest.suite job
+    And no job runs

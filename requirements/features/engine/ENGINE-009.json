@@ -23,7 +23,8 @@
     "jolt inspect has no --influence or -i option; giving one is a usage error, as for any unknown option (ADR-0011).",
     "jolt inspect rule.<name>, preset.<name>, host.<name> or syslib.<name> shows that definition instead of a task instance, without evaluating any task: where it is defined (file and line, or that it is builtin), and its documentation (the # comment lines directly above it). For a rule: each param with its type, allowed values, default, per_file marking and documentation, and the names it provides (DSL-008). For a preset: its values in order and the presets it uses (DSL-020). For a host program: its dirs as written (DSL-015). For a system library: its libs or its pkg-config module (DSL-018, PKGCONFIG-002). A request with one of these prefixes always names a definition, never a task.",
     "When the workspace and its included workspaces (DSL-022) define the named rule, preset, host program or system library more than once, each definition is shown, with the included workspace's directory relative to the workspace root. A name that nothing defines, builtin or in any workspace, is an error naming it, with exit code 2.",
-    "jolt inspect never runs a job's command, never changes .jolt/out, and doesn't add, remove or reorder anything in the local cache or its include records."
+    "jolt inspect never runs a job's command, never changes .jolt/out, and doesn't add, remove or reorder anything in the local cache or its include records.",
+    "From the verbose level on, the jobs that a job of kind list (googletest.list, CXX-008; go.list, GO-002; rust.list, RUST-002) creates when it runs (ADR-0004) are shown after it. When the local cache holds the list job's artifact, they are the jobs the build would create from that cached result, each shown as the level shows any job, named as the build shows it (ENGINE-006), and marked as created by the list job; the jobs that read the list job's outputs, such as its report job, then read theirs, as in the build. Otherwise, in their place, it shows (created when <list job> runs), naming the list job as the build shows it. Either way inspect never runs the list job, or any other job (rule 15)."
   ],
   "invariants": [
     "IDENT-INV-001"
@@ -45,13 +46,16 @@
     "ENGINE-009-S14",
     "ENGINE-009-S15",
     "ENGINE-009-S16",
-    "ENGINE-009-S17"
+    "ENGINE-009-S17",
+    "ENGINE-009-S18",
+    "ENGINE-009-S19"
   ],
   "contracts": [
     "contracts/inspect.schema.json"
   ],
   "decisions": [
-    "ADR-0011"
+    "ADR-0011",
+    "ADR-0004"
   ],
   "verification": {
     "required": [

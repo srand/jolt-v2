@@ -218,7 +218,9 @@
         "fingerprint": { "type": "string", "pattern": "^[0-9a-f]{64}$", "description": "Absent when it is known only once a compile has run." },
         "waits_for": { "type": "array", "items": { "type": "string" }, "description": "The compiles that must run before its fingerprint is known (IDENT-002)." },
         "cached": { "type": "boolean", "description": "Whether the local cache holds its artifact." },
-        "influences": { "$ref": "#/$defs/influences", "description": "Always present with --json (ENGINE-009); absent only when its fingerprint is known only once a compile has run." }
+        "influences": { "$ref": "#/$defs/influences", "description": "Always present with --json (ENGINE-009); absent only when its fingerprint is known only once a compile has run." },
+        "created_by": { "type": "string", "description": "For a job that a job of kind list created from its result in the local cache: that list job's name (ENGINE-009 rule 16). Such jobs follow the list job in jobs." },
+        "creates_when_run": { "type": "boolean", "description": "For a job of kind list whose artifact the local cache doesn't hold: true, the jobs it creates are known only once it runs, and none follows it (ENGINE-009 rule 16)." }
       }
     },
     "influences": {

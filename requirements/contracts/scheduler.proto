@@ -141,7 +141,12 @@ message OpenBuild {
   // Every installed toolchain the build's configurations name, for which
   // the scheduler chooses one identity (DIST-001): of each configuration,
   // its C/C++ toolchain, its go toolchain (GO-001) and its rust toolchain
-  // (RUST-001), one request per kind. Toolchains that a task
+  // (RUST-001), one request per kind; and, for each execution platform of
+  // the configurations that name a rust toolchain, the C/C++ toolchain of
+  // the kind and version of the builtin configuration host's (DSL-005),
+  // with configuration "host" and that execution platform, which links
+  // the build scripts of rust jobs that cross-compile (RUST-001 rule 8).
+  // Toolchains that a task
   // provides (DSL-016) aren't listed: the client computes their identity.
   // A Nix toolchain (CXX-005) of a build that exports a Nix environment
   // isn't listed either: the client computes its identity from the
@@ -793,13 +798,16 @@ message JobDescription {
   // workers of different Jolt versions aren't supported together
   // (SANDBOX-008).
   optional RootToolchain root_toolchain = 14;
-  // The identities the scheduler chose (ToolchainChoice.identity) of the
-  // toolchains the job uses, one per toolchain: its C/C++ toolchain's, its
-  // go toolchain's (GO-001) or its rust toolchain's (RUST-001); a go job
-  // with cgo and a rust job that links with the configuration's C/C++
-  // toolchain name both theirs. The scheduler assigns the job only to
-  // workers that offer each of them (OfferedToolchain.identity, DIST-001,
-  // DIST-002). influences.toolchain may combine several identities, or a
+  // The identities the scheduler chose (ToolchainChoice.identity) of every
+  // toolchain the job needs, each once, in no particular order: its C/C++
+  // toolchain's, its go toolchain's (GO-001) or its rust toolchain's
+  // (RUST-001); a go job with cgo and a rust job that links with the
+  // configuration's C/C++ toolchain name both theirs, and a rust job that
+  // cross-compiles also that of the host configuration's C/C++ toolchain
+  // chosen for the job's execution platform (RUST-001 rule 8), which links
+  // its build scripts. The scheduler assigns the job only to workers that
+  // offer all of them (OfferedToolchain.identity, DIST-001, DIST-002), and
+  // a worker doesn't rely on their order. influences.toolchain may combine several identities, or a
   // rust toolchain's with its target (IDENT-001), and isn't compared with
   // what workers offer. A toolchain the scheduler didn't choose isn't
   // listed: one a task provides (DSL-016), the Nix toolchain of
