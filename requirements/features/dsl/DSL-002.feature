@@ -70,3 +70,11 @@ Feature: Check types during evaluation
     Given the task "blake3" has cmake.srcdir = blake3_src.download.dir / "cc", and the artifact has no "cc"
     When the user runs "jolt build blake3"
     Then the cmake configure job of "blake3" fails with an error naming the job, "cc", blake3_src and its artifact download
+
+  @DSL-002-S10
+  Scenario: The dir of a file a job produces is a directory of that job's output
+    Given the task "api" has pg = use rule.gen.proto, a rule of its own whose job produces "gen/api.proto" and which provides protos = outputs(".proto")
+    And its use block of rule.protobuf.cxx sets protos = pg.protos and no import_paths, whose default is the dir of each of protos
+    When the user runs "jolt build api"
+    Then the protobuf.generate job of "api" runs after the job of rule.gen.proto, with the directory "gen" of that job's output as its import path
+    And the build succeeds
