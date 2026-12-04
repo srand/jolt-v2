@@ -29,6 +29,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <format>
+#include <stdexcept>
 #include <variant>
 
 namespace jolt::testing {
@@ -120,9 +121,9 @@ int tlsExit(int n) {
     return 0;
 }
 
-// Set by errors-exit: the process's last destructors take 200 ms, as
-// mimalloc's may when it gives its memory back, after the destructors of
-// static objects. A fiber that crashes under the exit then reports it, and
+// Set by errors-exit and throws-exit: the process's last destructors take
+// 200 ms, as mimalloc's may when it gives its memory back, after the
+// destructors of static objects, should main's return run them. A fiber that crashes under the exit then reports it, and
 // the process exits with 2, before the main thread ends it with main's
 // code, which would hide the crash.
 std::atomic<bool> slowExit{false};
@@ -168,6 +169,35 @@ int errorsExit(int n) {
         if (!started.recv()) return 1;
     }
     gopp::time::Sleep(20 * gopp::time::Millisecond);
+    return 0;
+}
+
+// A static object whose destructor marks it destroyed: what a fiber finds
+// of a static object once the process has destroyed it.
+struct exitState {
+    std::atomic<bool> alive{true};
+    ~exitState() { alive = false; }
+};
+exitState exitStateObject;
+
+// n fibers that use a static object of the program until the process ends,
+// and throw when they find it destroyed, as a fiber that touches the state
+// of a destroyed static object may. The command returns while they run:
+// the process must end with main's code, as a Go program ends when main
+// returns, without destroying static objects under its fibers.
+int throwsExit(int n) {
+    slowExit = true;
+    auto started = gopp::make_chan<bool>(n);
+    for (int i = 0; i < n; ++i) {
+        gopp::go([started] {
+            started.send(true);
+            for (;;) {
+                if (!exitStateObject.alive.load()) throw std::logic_error("throws-exit: a static object was destroyed under a running fiber");
+                gopp::runtime::Gosched();
+            }
+        });
+    }
+    for (int i = 0; i < n; ++i) started.recv();
     return 0;
 }
 
@@ -509,6 +539,10 @@ int run(const std::vector<std::string>& a) {
         need(2);
         return errorsExit(std::stoi(a[1]));
     }
+    if (cmd == "throws-exit") {
+        need(2);
+        return throwsExit(std::stoi(a[1]));
+    }
     errOut("__jolt-test: unknown command " + cmd + "\n");
     return 2;
 }
@@ -704,9 +738,12 @@ std::string HelperOnPath() {
         Symlink(HelperProgram(), Join(helperOnPathDir, "jolttest"));
         std::string path(os::Getenv("PATH").view());
         os::Setenv("PATH", helperOnPathDir + (path.empty() ? std::string() : ":" + path));
-        std::atexit([] { RemoveAll(helperOnPathDir); });
     });
     return helperOnPathDir;
+}
+
+void RemoveHelperOnPath() {
+    if (!helperOnPathDir.empty()) RemoveAll(helperOnPathDir);
 }
 
 std::string FakeNixPrograms(const std::string& dir) {

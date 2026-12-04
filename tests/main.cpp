@@ -13,7 +13,9 @@
 
 #include <string>
 
-int main(int argc, char** argv) {
+namespace {
+
+int run(int argc, char** argv) {
     if (auto code = jolt::pkgconfig::ProgramMain(argc, argv)) return *code;
     // Started as jolt-go, Jolt's Go helper, in a Go job's sandbox (GO-001).
     if (auto code = jolt::golang::ProgramMain(argc, argv)) return *code;
@@ -28,5 +30,14 @@ int main(int argc, char** argv) {
     std::string xdg = jolt::testing::Join(jolt::testing::TempDir(), "jolt-tests-no-config-" + std::to_string(gopp::os::Getpid()));
     gopp::os::Setenv("XDG_CONFIG_HOME", xdg);
     ::testing::InitGoogleTest(&argc, argv);
-    return RUN_ALL_TESTS();
+    int code = RUN_ALL_TESTS();
+    jolt::testing::RemoveHelperOnPath();
+    return code;
 }
+
+}  // namespace
+
+// Ends the process as a Go program's return from main does: with os::Exit,
+// which flushes C stdio (googletest's output) and doesn't destroy static
+// objects under fibers that still run (ENGINE-003).
+int main(int argc, char** argv) { gopp::os::Exit(run(argc, argv)); }

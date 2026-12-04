@@ -112,6 +112,11 @@ bool NixStoreReadOnly();
 // host jolttest (DSL-015), and returns the directory it is in.
 std::string HelperOnPath();
 
+// Removes HelperOnPath's directory, if it made one: the test program's main
+// does when the tests have run, since it ends with os::Exit, which runs no
+// atexit handlers.
+void RemoveHelperOnPath();
+
 // Creates dir with the test program in it as nix-instantiate and nix-shell
 // (see above), and returns it.
 std::string FakeNixPrograms(const std::string& dir);

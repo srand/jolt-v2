@@ -128,6 +128,7 @@ requirements:
       - src/engine/build.cpp
       - src/dist/scheduler.hpp
       - src/dist/scheduler.cpp
+      - cmd/jolt/main.cpp
     evidence:
       - kind: unit
         ref: tests/engine/build_test.cpp#ENGINE003
@@ -139,6 +140,8 @@ requirements:
         ref: tests/acceptance/execute_test.cpp#ExecuteTest.ENGINE003_FailingCommandFailsTheBuildAndShowsItsOutput
       - kind: unit
         ref: tests/cli/exit_test.cpp#ProcessExit.ENGINE003_FibersUsingGoppsErrorsAtExitDontCrashIt
+      - kind: unit
+        ref: tests/cli/exit_test.cpp#ProcessExit.ENGINE003_FiberThrowingWhileMainReturnsDoesntAbortTheProcess
   - id: DSL-004
     implementation:
       - src/dsl/task.hpp

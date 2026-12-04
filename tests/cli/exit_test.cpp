@@ -1,8 +1,10 @@
 // The exit of a program that returns from main while fibers still run, as
 // the jolt client's connection fibers may after a build: it exits with the
 // code main returned (ENGINE-003: 0 for a build that succeeded), and
-// doesn't crash. The process runs the destructors of static objects while
-// it exits, under fibers that still run on other threads.
+// doesn't crash. Returning from C++'s main would run the destructors of
+// static objects under fibers that still run on other threads; the jolt
+// client's main and the test program's end with os::Exit, as a Go program
+// ends when main returns, so none run.
 #include "sandbox/helper.hpp"
 
 #include <gopp/os/exec.hpp>
@@ -40,5 +42,16 @@ std::string runReturnsZero(std::vector<std::string> command, int runs) {
 // run crashed.
 TEST(ProcessExit, ENGINE003_FibersUsingGoppsErrorsAtExitDontCrashIt) {
     std::string failure = runReturnsZero({"errors-exit", "2"}, 10);
+    EXPECT_EQ(failure, "");
+}
+
+// A fiber that throws when it finds a static object destroyed, as one that
+// touches destroyed state while the process exits may: the program's main
+// ends the process as a Go program's does when main returns, without
+// destroying static objects under fibers that still run, and exits with
+// main's code. Without the fix every run aborted: the fiber's exception
+// escaped it once the static object's destructor had run.
+TEST(ProcessExit, ENGINE003_FiberThrowingWhileMainReturnsDoesntAbortTheProcess) {
+    std::string failure = runReturnsZero({"throws-exit", "2"}, 5);
     EXPECT_EQ(failure, "");
 }

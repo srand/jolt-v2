@@ -14,7 +14,9 @@
 #include <sys/ioctl.h>
 #include <unistd.h>
 
-int main(int argc, char** argv) {
+namespace {
+
+int run(int argc, char** argv) {
     // Started as pkg-config, in a job's sandbox (PKGCONFIG-001).
     if (auto code = jolt::pkgconfig::ProgramMain(argc, argv)) return *code;
     // Started as jolt-go, Jolt's Go helper, in a Go job's sandbox (GO-001).
@@ -30,3 +32,10 @@ int main(int argc, char** argv) {
     if (::isatty(1) && ::ioctl(1, TIOCGWINSZ, &ws) == 0) columns = ws.ws_col > 0 ? ws.ws_col : 80;
     return jolt::cli::Main(std::move(args), std::filesystem::current_path(), gopp::os::Stdout, gopp::os::Stderr, columns);
 }
+
+}  // namespace
+
+// Ends the process as a Go program's return from main does: with os::Exit,
+// which flushes C stdio and doesn't destroy static objects under fibers
+// that still run, such as connection fibers after a build (ENGINE-003).
+int main(int argc, char** argv) { gopp::os::Exit(run(argc, argv)); }
