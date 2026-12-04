@@ -48,6 +48,13 @@ std::variant<std::vector<std::string>, std::string> InstallOutputs(const cxx::Fi
 // jobs use it too (MESON-001).
 std::vector<std::pair<std::string, std::vector<dsl::Value>>> PkgConfigFiles(const std::vector<dsl::Value>& prefixes);
 
+// With pkgconfig (CMAKE-001, MESON-001): the job file that lists its
+// modules (pkgconfig::ModulesFile), so that they count in the fingerprint of
+// the job that installs the tree, after, with paths, the directories of
+// prefixes that Jolt's pkg-config searches (PkgConfigFiles). None without.
+std::vector<std::pair<std::string, std::vector<dsl::Value>>> LibrariesFiles(const cxx::FieldValues& fields, const std::vector<dsl::Value>& prefixes,
+                                                                            bool paths);
+
 // The commands of the install step, each with its step name, installing the
 // build directory build_dir below ${out}.
 std::vector<std::pair<std::vector<dsl::Value>, std::string>> InstallSteps(const cxx::FieldValues& fields, const cxx::Context& ctx,

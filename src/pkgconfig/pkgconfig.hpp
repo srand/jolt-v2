@@ -28,6 +28,11 @@ inline constexpr const char* JobDir = "/jolt/pkgconfig";
 // The name, among a job's files (dsl::DeclaredJob::files), of the list of
 // directories its pkg-config searches: Jolt writes it as JobDir/path.
 inline constexpr const char* PathFile = "jolt-pkgconfig-path";
+// The name, among the files of the job of rule.cmake or rule.meson that
+// installs a task's tree, of the list of the modules that name its
+// libraries, which Jolt resolves after the install step (TaskLibraries,
+// CMAKE-001, MESON-001).
+inline constexpr const char* ModulesFile = "jolt-pkgconfig-modules";
 // The pkg-config version it reports to --version and
 // --atleast-pkgconfig-version.
 inline constexpr const char* Version = "0.29.2";
@@ -118,6 +123,43 @@ std::variant<Resolved, std::string> Resolve(Resolver& r, const std::string& modu
 // A .pc file that gives the resolved module's flags without requiring
 // other modules, for the syslib directory of a job's pkg-config.
 std::string Flattened(const Resolved& m);
+
+// The libraries of a rule.cmake or rule.meson task that sets pkgconfig
+// (CMAKE-001, MESON-001), from its installed modules: the job that installs
+// its tree writes them to LibsFile at the top of its ${out}, which its
+// archive artifact names; a job that links reads that file where the
+// artifact is staged, in place of the archives (ExpandLibraries in the
+// executor).
+inline constexpr const char* LibsFile = "jolt-pkgconfig.libs";
+struct Libraries {
+    // Its own libraries, relative to the job's ${out}
+    // (install/lib/lib<name>.a), in pkg-config's order.
+    std::vector<std::string> files;
+    // The -L directories of its own install, relative to ${out}.
+    std::vector<std::string> libdirs;
+    // The other -l names, such as pthread, in order.
+    std::vector<std::string> libs;
+    // Its other link flags, in order.
+    std::vector<std::string> flags;
+};
+// Resolves modules, as pkg-config --static --libs gives them together,
+// after the install step: searching out/install/lib/pkgconfig and
+// out/install/share/pkgconfig, relocated, then dirs, so that Requires and
+// Requires.private are followed across dependencies too. out is the job's
+// ${out} on this machine, and installs the directories where its
+// dependencies' install trees are, there. Each -l name is found in the -L
+// directories given, in order, then in out/install/lib, as lib<name><ext>:
+// one in out is one of the task's files; one in an install of installs is
+// left to that dependency's artifact; any other goes to libs. -L
+// directories in out go to libdirs, those of installs are left out, and
+// every other flag goes to flags. Of a file or name given twice, the last
+// is kept, the order static libraries link in. An error names the module
+// that isn't found.
+std::variant<Libraries, std::string> TaskLibraries(const std::vector<std::string>& modules, const std::string& out, const std::vector<SearchDir>& dirs,
+                                                   const std::vector<std::string>& installs, const std::string& ext);
+// LibsFile's text, and back.
+std::string EncodeLibraries(const Libraries& l);
+std::variant<Libraries, std::string> DecodeLibraries(std::string_view text);
 
 // pkg-config's command line: args without the program name. Writes what
 // pkg-config prints to out and err, and returns its exit status.

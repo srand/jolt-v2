@@ -1,6 +1,8 @@
 // Unit tests of the primitive cmake (CMAKE-001): the command, inputs and
 // outputs it makes from its fields.
 #include "cmake/cmake.hpp"
+#include "cmake/native.hpp"
+#include "pkgconfig/pkgconfig.hpp"
 
 #include <gtest/gtest.h>
 
@@ -159,4 +161,43 @@ TEST(CMAKE001, S16_ASrcdirInADependencysArtifactIsTheJobsInput) {
     EXPECT_EQ(c.inputs[0], f["srcdir"]);
     // Configured with the staged directory as its source.
     EXPECT_NE(steps(c)[0].second.find("-S <tree/>"), std::string::npos) << steps(c)[0].second;
+}
+
+// With pkgconfig, the job writes the list of the task's libraries after the
+// install step, and its modules count in its fingerprint (CMAKE-001
+// S23-S25).
+TEST(CMAKE001, WithPkgconfigTheJobWritesItsListOfLibraries) {
+    auto f = fields({}, {"tool"});
+    f["pkgconfig"] = Value::List(strings({"absl_log", "absl_strings"}));
+    auto c = translate(f);
+    EXPECT_EQ(c.outputs, (std::vector<std::string>{"install/", "install/include/", pkgconfig::LibsFile, "install/bin/tool"}));
+    ASSERT_EQ(c.files.size(), 1u);
+    EXPECT_EQ(c.files[0].first, pkgconfig::ModulesFile);
+    EXPECT_EQ(c.files[0].second, strings({"absl_log", "absl_strings"}));
+    // An install job also lists where Jolt's pkg-config searches.
+    auto files = cmake::LibrariesFiles(f, {Value::Generated("dep#0", "install/")}, true);
+    ASSERT_EQ(files.size(), 2u);
+    EXPECT_EQ(files[0].first, pkgconfig::PathFile);
+    EXPECT_EQ(files[1].first, pkgconfig::ModulesFile);
+    EXPECT_TRUE(cmake::LibrariesFiles(fields(), {Value::Generated("dep#0", "install/")}, true).empty());
+}
+
+TEST(CMAKE001, PkgconfigWithLibsOrSharedIsAnError) {
+    auto f = fields({"z"});
+    f["pkgconfig"] = Value::List(strings({"zlib"}));
+    auto both = cmake::native::Check("cmake", f, "lib", [](const std::string& n) { return "cmake." + n; });
+    ASSERT_TRUE(both);
+    EXPECT_EQ(both->field, "pkgconfig");
+    EXPECT_EQ(both->message, "the task \"lib\" sets both cmake.libs and cmake.pkgconfig: its libraries come from its pkg-config modules or from libs, not both");
+    f["libs"] = Value::List(std::vector<Value>{});
+    EXPECT_FALSE(cmake::native::Check("cmake.install", f, "lib"));
+    f["shared"] = Value::Bool(true);
+    for (const char* kind : {"cmake", "cmake.install", "meson", "meson.install"}) {
+        auto shared = cmake::native::Check(kind, f, "lib");
+        ASSERT_TRUE(shared) << kind;
+        EXPECT_NE(shared->message.find("isn't supported yet"), std::string::npos) << shared->message;
+    }
+    EXPECT_FALSE(cmake::native::Check("cmake.configure", f, "lib"));
+    auto r = cmake::Translate(f, context());
+    ASSERT_TRUE(std::holds_alternative<std::string>(r));
 }

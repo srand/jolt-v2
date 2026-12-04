@@ -1951,14 +1951,24 @@ requirements:
       - src/cxx/primitives.cpp
       - src/dsl/rules.hpp
       - src/dsl/rules.cpp
+      - src/engine/execute.hpp
       - src/engine/execute.cpp
+      - src/engine/session.cpp
+      - src/pkgconfig/pkgconfig.hpp
+      - src/pkgconfig/pkgconfig.cpp
     evidence:
       - kind: acceptance
         ref: tests/acceptance/cmake_test.cpp#CMakeTest.CMAKE001
+      - kind: acceptance
+        ref: tests/acceptance/cmake_test.cpp#CMakePkgConfigTest.CMAKE001
       - kind: unit
         ref: tests/cmake/primitive_test.cpp#CMAKE001
       - kind: unit
         ref: tests/cmake/native_test.cpp#CMAKE001
+      - kind: unit
+        ref: tests/pkgconfig/pkgconfig_test.cpp#TaskLibrariesTest.CMAKE001
+      - kind: unit
+        ref: tests/pkgconfig/pkgconfig_test.cpp#TaskLibraries.CMAKE001
       - kind: integration
         ref: tests/acceptance/cmake_test.cpp#CMakeIntegrationTest.CMAKE001
   - id: CMAKE-002
@@ -1999,12 +2009,18 @@ requirements:
       - src/cxx/primitives.hpp
       - src/cxx/primitives.cpp
       - src/dsl/rules.cpp
+      - src/cmake/native.hpp
+      - src/cmake/native.cpp
       - src/engine/execute.hpp
       - src/engine/execute.cpp
       - src/engine/session.cpp
+      - src/pkgconfig/pkgconfig.hpp
+      - src/pkgconfig/pkgconfig.cpp
     evidence:
       - kind: acceptance
         ref: tests/acceptance/meson_test.cpp#MesonTest.MESON001
+      - kind: acceptance
+        ref: tests/acceptance/meson_test.cpp#MesonPkgConfigTest.MESON001
       - kind: unit
         ref: tests/meson/meson_test.cpp#MESON001
       - kind: integration

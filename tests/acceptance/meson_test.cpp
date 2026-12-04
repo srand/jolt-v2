@@ -113,8 +113,17 @@ protected:
         o.requests = std::move(requests);
         o.cache_dir = cache;
         o.run_jobs = jobs;
+        o.verbosity = verbosity;
         o.print = [this](const std::string& s) { printed += s; };
         return RunSession(o);
+    }
+    int verbosity = 0;
+    // The command of a job, as the debug level shows it (ENGINE-006).
+    std::string commandOf(const std::string& job) const {
+        std::size_t at = printed.find("run " + job + "\ncommand: ");
+        if (at == std::string::npos) return {};
+        at = printed.find("command: ", at);
+        return printed.substr(at, printed.find('\n', at) - at);
     }
     static std::string errors(const SessionResult& r) {
         std::string s;
@@ -434,4 +443,138 @@ TEST_F(MesonIntegrationTest, MESON001_TheSettingsAndTheNativeFile) {
     auto e = run({"pix"}, false);
     EXPECT_EQ(e.exit_code, 1);
     EXPECT_NE(errors(e).find("has no meson.build"), std::string::npos) << errors(e);
+}
+
+// ---- pkgconfig: a task's libraries from its installed pkg-config modules
+// (MESON-001 S15-S17), with a small abseil whose modules require each
+// other, absl_log -> absl_strings -> absl_base -> pthread, and a protobuf
+// whose module requires absl_log privately.
+
+namespace {
+
+// A module installed as the project writes it, with the prefix /install.
+std::string pc(const std::string& name, const std::string& fields) {
+    return "prefix=/install\nlibdir=${prefix}/lib\nincludedir=${prefix}/include\n\nName: " + name + "\nDescription: " + name + "\nVersion: 1\n" + fields +
+           "Cflags: -I${includedir}\n";
+}
+
+// The positions of the needles in the haystack, in order; npos for one not
+// found after the one before it.
+std::vector<std::size_t> positions(const std::string& haystack, const std::vector<std::string>& needles) {
+    std::vector<std::size_t> out;
+    std::size_t at = 0;
+    for (const auto& n : needles) {
+        std::size_t p = at == std::string::npos ? std::string::npos : haystack.find(n, at);
+        out.push_back(p);
+        at = p == std::string::npos ? p : p + n.size();
+    }
+    return out;
+}
+
+class MesonPkgConfigTest : public MesonTest {
+protected:
+    void SetUp() override {
+        MesonTest::SetUp();
+        if (IsSkipped()) return;
+        write("third_party/abseil/jolt.build", abseilBuild("[\"absl_log\", \"absl_strings\"]"));
+        write("third_party/abseil/meson.build", R"(project('absl', 'c')
+base = library('absl_base', 'base.c', install : true)
+strings = library('absl_strings', 'strings.c', install : true)
+log = library('absl_log', 'log.c', install : true)
+install_headers('absl.h')
+install_data('absl_base.pc', 'absl_strings.pc', 'absl_log.pc', install_dir : get_option('libdir') / 'pkgconfig')
+)");
+        write("third_party/abseil/absl_log.pc", pc("absl_log", "Requires: absl_strings\nLibs: -L${libdir} -labsl_log\n"));
+        write("third_party/abseil/absl_strings.pc", pc("absl_strings", "Requires: absl_base\nLibs: -L${libdir} -labsl_strings\n"));
+        write("third_party/abseil/absl_base.pc", pc("absl_base", "Libs: -L${libdir} -labsl_base -lpthread\n"));
+        write("third_party/abseil/absl.h", "#pragma once\nint absl_base(void);\nint absl_strings(void);\nint absl_log(void);\n");
+        write("third_party/abseil/base.c", "#include \"absl.h\"\nint absl_base(void) { return 1; }\n");
+        write("third_party/abseil/strings.c", "#include \"absl.h\"\nint absl_strings(void) { return absl_base() + 1; }\n");
+        write("third_party/abseil/log.c", "#include \"absl.h\"\nint absl_log(void) { return absl_strings() + 1; }\n");
+        write("third_party/protobuf/jolt.build",
+              "task protobuf.lib {\n  requires = [abseil]\n  use rule.meson {\n    use host.rm\n    pkgconfig = [\"protobuf\"]\n  }\n}\n");
+        write("third_party/protobuf/meson.build", R"(project('protobuf', 'c')
+library('protobuf', 'protobuf.c', install : true)
+install_headers('protobuf.h')
+install_data('protobuf.pc', install_dir : get_option('libdir') / 'pkgconfig')
+)");
+        write("third_party/protobuf/protobuf.pc", pc("protobuf", "Requires.private: absl_log\nLibs: -L${libdir} -lprotobuf\n"));
+        write("third_party/protobuf/protobuf.h", "#pragma once\nint protobuf_answer(void);\n");
+        write("third_party/protobuf/protobuf.c", "#include \"protobuf.h\"\nint absl_log(void);\nint protobuf_answer(void) { return absl_log() * 10; }\n");
+    }
+    static std::string abseilBuild(const std::string& modules, const std::string& extra = "") {
+        return "task abseil {\n  use rule.meson {\n    use host.rm\n    pkgconfig = " + modules + "\n" + extra + "  }\n}\n";
+    }
+    // app, which links statically against the task it requires.
+    void app(const std::string& dep, const std::string& header, const std::string& call) {
+        write("app/jolt.build", "task app {\n  use rule.cxx.executable\n  requires    = [" + dep + "]\n  cxx.sources = [\"main.c\"]\n}\n");
+        write("app/main.c", "#include <stdio.h>\n#include <" + header + ">\nint main(void) { printf(\"%d\\n\", " + call + "); return 0; }\n");
+    }
+};
+
+}  // namespace
+
+TEST_F(MesonPkgConfigTest, MESON001_S15_ATasksLibrariesAndTheirLinkOrderComeFromItsInstalledModules) {
+    app("abseil", "absl.h", "absl_log()");
+    verbosity = 2;
+    auto r = run({"app"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    std::string link = commandOf("app@linux-amd64-gcc cxx.link app");
+    ASSERT_FALSE(link.empty()) << printed;
+    for (auto p : positions(link, {"/install/lib/libabsl_log.a", "/install/lib/libabsl_strings.a", "/install/lib/libabsl_base.a", " -lpthread"})) {
+        EXPECT_NE(p, std::string::npos) << link;
+    }
+    EXPECT_EQ(jolt::ident::Output({out("app/bin/app")}).value_or(""), "3\n");
+}
+
+TEST_F(MesonPkgConfigTest, MESON001_S16_AModulesRequirementsAreFoundInADependencysInstall) {
+    app("protobuf.lib", "protobuf.h", "protobuf_answer()");
+    verbosity = 2;
+    auto r = run({"app"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    std::string link = commandOf("app@linux-amd64-gcc cxx.link app");
+    ASSERT_FALSE(link.empty()) << printed;
+    for (auto p : positions(link, {"/install/lib/libprotobuf.a", "/install/lib/libabsl_log.a", "/install/lib/libabsl_strings.a",
+                                   "/install/lib/libabsl_base.a"})) {
+        EXPECT_NE(p, std::string::npos) << link;
+    }
+    auto first = link.find("libabsl_log.a");
+    EXPECT_EQ(link.find("libabsl_log.a", first + 1), std::string::npos) << link;
+    EXPECT_EQ(jolt::ident::Output({out("app/bin/app")}).value_or(""), "30\n");
+}
+
+TEST_F(MesonPkgConfigTest, MESON001_S17_AModuleTheProjectDoesntInstallFailsTheJob) {
+    write("third_party/abseil/jolt.build", abseilBuild("[\"absl_nonesuch\"]"));
+    auto r = run({"abseil"});
+    EXPECT_EQ(r.exit_code, 1);
+    std::string e = errors(r);
+    EXPECT_NE(e.find("abseil@linux-amd64-gcc meson.install"), std::string::npos) << e;
+    EXPECT_NE(e.find("\"absl_nonesuch\""), std::string::npos) << e;
+    EXPECT_NE(e.find("Package absl_nonesuch was not found in the pkg-config search path"), std::string::npos) << e;
+}
+
+// The same in one opaque meson job.
+TEST_F(MesonPkgConfigTest, MESON001_S15_AnOpaqueMesonJobResolvesItsModulesToo) {
+    write("third_party/abseil/jolt.build", abseilBuild("[\"absl_log\", \"absl_strings\"]", "    opaque    = true\n"));
+    app("abseil", "absl.h", "absl_log()");
+    auto r = run({"app"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_EQ(jolt::ident::Output({out("app/bin/app")}).value_or(""), "3\n");
+    write("third_party/abseil/jolt.build", abseilBuild("[\"absl_nonesuch\"]", "    opaque    = true\n"));
+    r = run({"abseil"});
+    EXPECT_EQ(r.exit_code, 1);
+    EXPECT_NE(errors(r).find("abseil@linux-amd64-gcc meson install/"), std::string::npos) << errors(r);
+    EXPECT_NE(errors(r).find("\"absl_nonesuch\""), std::string::npos) << errors(r);
+}
+
+// Shared libraries from pkg-config modules aren't supported yet: an
+// evaluation error where the task sets pkgconfig (MESON-001, CMAKE-001).
+TEST_F(MesonPkgConfigTest, MESON001_PkgconfigWithSharedIsAnEvaluationError) {
+    write("third_party/abseil/jolt.build", abseilBuild("[\"absl_log\"]", "    shared    = true\n"));
+    auto r = run({"abseil"});
+    EXPECT_EQ(r.exit_code, 1);
+    std::string e = errors(r);
+    EXPECT_NE(e.find("third_party/abseil/jolt.build:"), std::string::npos) << e;
+    EXPECT_NE(e.find("isn't supported yet"), std::string::npos) << e;
+    for (const auto& j : r.jobs) EXPECT_NE(j.kind, "job") << j.name;
 }

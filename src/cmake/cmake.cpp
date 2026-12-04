@@ -1,5 +1,6 @@
 #include "cmake/cmake.hpp"
 
+#include "cmake/native.hpp"
 #include "pkgconfig/pkgconfig.hpp"
 
 #include <algorithm>
@@ -43,6 +44,8 @@ const std::vector<FieldDecl> fields = {
     field("targets", ValueType::ListOf(str())),
     field("shared", ValueType::Of(ValueType::Kind::boolean)),
     field("libs", ValueType::ListOf(str())),
+    // The pkg-config modules that name its libraries (CMAKE-001).
+    field("pkgconfig", ValueType::ListOf(str())),
     field("programs", ValueType::ListOf(str())),
     // The install trees of its dependencies, for find_package.
     field("prefix_path", ValueType::ListOf(ValueType::Of(ValueType::Kind::path))),
@@ -165,6 +168,15 @@ std::vector<Value> CacheEntries(const FieldValues& f, const Context& ctx, const 
 std::variant<std::vector<std::string>, std::string> InstallOutputs(const FieldValues& f, const Context& ctx) {
     bool shared = f.contains("shared") && f.at("shared").b;
     std::vector<std::string> outputs = {"install/", "install/include/"};
+    // With pkgconfig, its libraries as its installed modules give them
+    // (CMAKE-001, MESON-001), which the install job writes.
+    if (auto modules = getList(f, "pkgconfig"); !modules.empty()) {
+        if (auto e = native::CheckLibraries(f, ctx.task_name)) return e->message;
+        for (const auto& m : modules) {
+            if (m.Plain().empty()) return std::string("pkgconfig lists an empty module name");
+        }
+        outputs.push_back(pkgconfig::LibsFile);
+    }
     std::string ext = !shared ? ".a" : ctx.target_os == "macos" ? ".dylib" : ".so";
     for (const auto& l : getList(f, "libs")) {
         if (!plainName(l.Plain())) return std::format("\"{}\" in libs isn't a library name, as the linker's -l takes it", l.Plain());
@@ -187,6 +199,17 @@ std::vector<std::pair<std::string, std::vector<Value>>> PkgConfigFiles(const std
         for (const char* sub : {"/lib/pkgconfig", "/share/pkgconfig"}) lines.push_back(arg().path(p).text(sub).v);
     }
     return {{pkgconfig::PathFile, std::move(lines)}};
+}
+
+std::vector<std::pair<std::string, std::vector<Value>>> LibrariesFiles(const FieldValues& f, const std::vector<Value>& prefixes, bool paths) {
+    auto modules = getList(f, "pkgconfig");
+    if (modules.empty()) return {};
+    std::vector<std::pair<std::string, std::vector<Value>>> files;
+    if (paths) files = PkgConfigFiles(prefixes);
+    std::vector<Value> lines;
+    for (const auto& m : modules) lines.push_back(Value::String(m.Plain()));
+    files.emplace_back(pkgconfig::ModulesFile, std::move(lines));
+    return files;
 }
 
 std::vector<std::pair<std::vector<Value>, std::string>> InstallSteps(const FieldValues& f, const Context& ctx, const Value& build_dir) {
@@ -229,6 +252,8 @@ std::variant<Command, std::string> Translate(const FieldValues& f, const Context
     // Ninja and make run the project's commands with /bin/sh.
     c.system_programs = {"/bin/sh"};
     c.files = PkgConfigFiles(getList(f, "pkgconfig_path"));
+    // Its pkg-config modules, which name its libraries (CMAKE-001).
+    for (auto& lf : LibrariesFiles(f, {}, /*paths=*/false)) c.files.push_back(std::move(lf));
     auto cmake = [] { return arg().placeholder("host.cmake").v; };
     auto text = [](std::string s) { return Value::String(std::move(s)); };
     auto step = [&](const std::string& name, std::size_t before) { c.steps.emplace_back(name, c.run.size() - before); };

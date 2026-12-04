@@ -275,3 +275,91 @@ TEST_F(PcFileTest, PKGCONFIG002_AModuleIsResolvedAndFlattenedForAJobsPkgConfig) 
     ASSERT_TRUE(std::holds_alternative<std::string>(none));
     EXPECT_EQ(std::get<std::string>(none), NotFound("gtk4"));
 }
+
+// ---- a rule.cmake or rule.meson task's libraries (CMAKE-001, MESON-001)
+
+namespace {
+
+// A task's install tree in its ${out}, out/, and a dependency's, dep/: absl
+// modules in out that require each other and one in dep, which requires a
+// system library's module.
+class TaskLibrariesTest : public PcFileTest {
+protected:
+    void SetUp() override {
+        PcFileTest::SetUp();
+        auto pc = [&](const std::string& at, const std::string& name, const std::string& fields) {
+            write(at + "/install/lib/pkgconfig/" + name + ".pc", "prefix=/install\nlibdir=${prefix}/lib\n\nName: " + name + "\nVersion: 1\n" + fields);
+        };
+        pc("out", "absl_log", "Requires: absl_strings\nLibs: -L${libdir} -labsl_log -pthread\n");
+        pc("out", "absl_strings", "Requires: absl_base\nLibs: -L${libdir} -labsl_strings\n");
+        pc("out", "absl_base", "Requires.private: dep_base\nLibs: -L${libdir} -labsl_base\nLibs.private: -lpthread\n");
+        for (const char* a : {"absl_log", "absl_strings", "absl_base"}) write(std::string("out/install/lib/lib") + a + ".a", "!<arch>\n");
+        pc("dep", "dep_base", "Requires: zz\nLibs: -L${libdir} -ldep_base -ldep_extra\n");
+        write("dep/install/lib/libdep_base.a", "!<arch>\n");
+        write("dep/install/lib/libdep_extra.a", "!<arch>\n");
+        write("machine/zz.pc", "Name: zz\nVersion: 1\nLibs: -L/opt/zz/lib -lzz -Wl,--as-needed\n");
+    }
+    std::variant<Libraries, std::string> libraries(const std::vector<std::string>& modules) {
+        std::vector<SearchDir> dirs = {SearchDir{filepath::Join(base, "dep/install/lib/pkgconfig").str(), true},
+                                       SearchDir{filepath::Join(base, "machine").str(), false}};
+        return TaskLibraries(modules, filepath::Join(base, "out").str(), dirs, {filepath::Join(base, "dep/install").str()}, ".a");
+    }
+};
+
+}  // namespace
+
+TEST_F(TaskLibrariesTest, CMAKE001_S23_ItsLibrariesComeInPkgConfigsOrderFollowedByTheOthers) {
+    auto l = libraries({"absl_log", "absl_strings"});
+    ASSERT_TRUE(std::holds_alternative<Libraries>(l)) << std::get<std::string>(l);
+    const Libraries& x = std::get<Libraries>(l);
+    EXPECT_EQ(x.files, (std::vector<std::string>{"install/lib/libabsl_log.a", "install/lib/libabsl_strings.a", "install/lib/libabsl_base.a"}));
+    EXPECT_EQ(x.libdirs, (std::vector<std::string>{"install/lib"}));
+    EXPECT_EQ(x.libs, (std::vector<std::string>{"pthread", "zz"}));
+    EXPECT_EQ(x.flags, (std::vector<std::string>{"-pthread", "-L/opt/zz/lib", "-Wl,--as-needed"}));
+}
+
+TEST_F(TaskLibrariesTest, CMAKE001_S24_ADependencysLibrariesAreLeftToItsArtifact) {
+    auto l = libraries({"absl_base"});
+    ASSERT_TRUE(std::holds_alternative<Libraries>(l)) << std::get<std::string>(l);
+    const Libraries& x = std::get<Libraries>(l);
+    EXPECT_EQ(x.files, (std::vector<std::string>{"install/lib/libabsl_base.a"}));
+    // dep_base and dep_extra are in dep's install, and its -L isn't kept.
+    EXPECT_EQ(x.libs, (std::vector<std::string>{"pthread", "zz"}));
+    for (const auto& f : x.flags) EXPECT_EQ(f.find(base), std::string::npos) << f;
+}
+
+TEST_F(TaskLibrariesTest, CMAKE001_S25_AModuleThatIsntInstalledIsNamed) {
+    auto l = libraries({"absl_nonesuch"});
+    ASSERT_TRUE(std::holds_alternative<std::string>(l));
+    EXPECT_NE(std::get<std::string>(l).find("the pkg-config module \"absl_nonesuch\""), std::string::npos) << std::get<std::string>(l);
+    EXPECT_NE(std::get<std::string>(l).find(NotFound("absl_nonesuch")), std::string::npos) << std::get<std::string>(l);
+    // One a module requires is named with the module that requires it.
+    write("out/install/lib/pkgconfig/absl_bad.pc", "Name: absl_bad\nVersion: 1\nRequires: absl_gone\nLibs: -labsl_bad\n");
+    auto bad = libraries({"absl_bad"});
+    ASSERT_TRUE(std::holds_alternative<std::string>(bad));
+    EXPECT_NE(std::get<std::string>(bad).find("Package 'absl_gone', required by 'absl_bad', not found"), std::string::npos) << std::get<std::string>(bad);
+}
+
+TEST_F(TaskLibrariesTest, CMAKE001_TheLastOfALibraryGivenTwiceIsKept) {
+    write("out/install/lib/pkgconfig/absl_two.pc", "prefix=/install\nlibdir=${prefix}/lib\nName: absl_two\nVersion: 1\nRequires: absl_strings\n"
+                                                   "Libs: -L${libdir} -labsl_base -labsl_log\n");
+    auto l = libraries({"absl_two"});
+    ASSERT_TRUE(std::holds_alternative<Libraries>(l)) << std::get<std::string>(l);
+    EXPECT_EQ(std::get<Libraries>(l).files,
+              (std::vector<std::string>{"install/lib/libabsl_log.a", "install/lib/libabsl_strings.a", "install/lib/libabsl_base.a"}));
+}
+
+TEST(TaskLibraries, CMAKE001_TheListOfLibrariesIsReadBack) {
+    Libraries l{{"install/lib/liba.a", "install/lib/libb.a"}, {"install/lib"}, {"pthread"}, {"-pthread", "-Wl,--as-needed"}};
+    auto back = DecodeLibraries(EncodeLibraries(l));
+    ASSERT_TRUE(std::holds_alternative<Libraries>(back)) << std::get<std::string>(back);
+    const Libraries& b = std::get<Libraries>(back);
+    EXPECT_EQ(b.files, l.files);
+    EXPECT_EQ(b.libdirs, l.libdirs);
+    EXPECT_EQ(b.libs, l.libs);
+    EXPECT_EQ(b.flags, l.flags);
+    EXPECT_TRUE(std::holds_alternative<Libraries>(DecodeLibraries(EncodeLibraries(Libraries{}))));
+    EXPECT_TRUE(std::holds_alternative<std::string>(DecodeLibraries("")));
+    EXPECT_TRUE(std::holds_alternative<std::string>(DecodeLibraries("something else\n")));
+    EXPECT_TRUE(std::holds_alternative<std::string>(DecodeLibraries(EncodeLibraries(l) + "what install/lib/libc.a\n")));
+}

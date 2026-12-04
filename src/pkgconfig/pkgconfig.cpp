@@ -434,6 +434,141 @@ std::string Flattened(const Resolved& m) {
     return out;
 }
 
+// ---- a rule.cmake or rule.meson task's libraries (CMAKE-001, MESON-001)
+
+namespace {
+
+// p, cleaned, relative to root if it is root or below it.
+std::optional<std::string> below(const std::string& p, const std::string& root) {
+    std::string a = filepath::Clean(p).str(), r = filepath::Clean(root).str();
+    if (a == r) return std::string(".");
+    if (r == "/" && a.starts_with("/")) return a.substr(1);
+    if (a.size() > r.size() && a.starts_with(r) && a[r.size()] == '/') return a.substr(r.size() + 1);
+    return std::nullopt;
+}
+
+bool regularFile(const std::string& p) {
+    auto [fi, err] = gos::Stat(p);
+    return !err && fi->Mode().IsRegular();
+}
+
+// Appends v, removing an earlier copy: the last is kept.
+void keepLast(std::vector<std::string>& list, const std::string& v) {
+    std::erase(list, v);
+    list.push_back(v);
+}
+
+const char* librariesHeader = "jolt pkgconfig libraries 1";
+
+}  // namespace
+
+std::variant<Libraries, std::string> TaskLibraries(const std::vector<std::string>& modules, const std::string& out, const std::vector<SearchDir>& dirs,
+                                                   const std::vector<std::string>& installs, const std::string& ext) {
+    const std::string own = filepath::Join(out, "install").str();
+    std::vector<SearchDir> search = {SearchDir{filepath::Join(own, "lib", "pkgconfig").str(), true},
+                                     SearchDir{filepath::Join(own, "share", "pkgconfig").str(), true}};
+    search.insert(search.end(), dirs.begin(), dirs.end());
+    std::vector<Constraint> wanted;
+    for (const auto& m : modules) {
+        auto cs = ParseConstraints(m);
+        if (auto* e = std::get_if<std::string>(&cs)) return std::format("the pkg-config module \"{}\": {}", m, *e);
+        for (auto& c : std::get<std::vector<Constraint>>(cs)) wanted.push_back(std::move(c));
+    }
+    Resolver r(search);
+    for (const auto& c : wanted) {
+        auto f = r.Find(c.name);
+        if (auto* e = std::get_if<std::string>(&f)) return std::format("the pkg-config module \"{}\": {}", c.name, *e);
+        if (std::holds_alternative<std::monostate>(f)) {
+            return std::format("the pkg-config module \"{}\" isn't in its install tree or its dependencies': {}", c.name, NotFound(c.name));
+        }
+    }
+    auto flags = Collect(r, wanted, true);
+    if (auto* e = std::get_if<std::string>(&flags)) {
+        std::string names;
+        for (const auto& m : modules) names += " " + m;
+        return std::format("pkg-config --static --libs{}: {}", names, *e);
+    }
+    auto inInstalls = [&](const std::string& p) {
+        return std::any_of(installs.begin(), installs.end(), [&](const std::string& i) { return below(p, i).has_value(); });
+    };
+    const std::vector<std::string>& libs = std::get<Flags>(flags).libs;
+    std::vector<std::string> searched;  // the -L directories, in order
+    for (const auto& f : libs) {
+        if (f.starts_with("-L") && f.size() > 2) searched.push_back(f.substr(2));
+    }
+    searched.push_back(filepath::Join(own, "lib").str());
+    Libraries out_;
+    for (const auto& f : libs) {
+        if (f.starts_with("-L") && f.size() > 2) {
+            const std::string dir = f.substr(2);
+            if (auto rel = below(dir, out)) {
+                if (std::find(out_.libdirs.begin(), out_.libdirs.end(), *rel) == out_.libdirs.end()) out_.libdirs.push_back(*rel);
+            } else if (!inInstalls(dir)) {
+                if (std::find(out_.flags.begin(), out_.flags.end(), f) == out_.flags.end()) out_.flags.push_back(f);
+            }
+            continue;
+        }
+        if (f.starts_with("-l") && f.size() > 2) {
+            const std::string name = f.substr(2);
+            // -l:<file> names the file itself.
+            const std::string file = name.starts_with(":") ? name.substr(1) : "lib" + name + ext;
+            std::optional<std::string> found;
+            for (const auto& d : searched) {
+                if (regularFile(filepath::Join(d, file).str())) {
+                    found = filepath::Join(d, file).str();
+                    break;
+                }
+            }
+            if (found) {
+                if (auto rel = below(*found, out)) {
+                    keepLast(out_.files, *rel);
+                    continue;
+                }
+                if (inInstalls(*found)) continue;  // the dependency's artifact links it
+            }
+            keepLast(out_.libs, name);
+            continue;
+        }
+        if (std::find(out_.flags.begin(), out_.flags.end(), f) == out_.flags.end()) out_.flags.push_back(f);
+    }
+    return out_;
+}
+
+std::string EncodeLibraries(const Libraries& l) {
+    std::string s = std::string(librariesHeader) + "\n";
+    for (const auto& [kind, list] : {std::pair{"file", &l.files}, std::pair{"libdir", &l.libdirs}, std::pair{"lib", &l.libs}, std::pair{"flag", &l.flags}}) {
+        for (const auto& v : *list) s += std::string(kind) + " " + v + "\n";
+    }
+    return s;
+}
+
+std::variant<Libraries, std::string> DecodeLibraries(std::string_view text) {
+    Libraries l;
+    bool first = true;
+    for (std::size_t k = 0; k < text.size();) {
+        std::size_t end = std::min(text.find('\n', k), text.size());
+        std::string_view line = text.substr(k, end - k);
+        k = end + 1;
+        if (first) {
+            if (line != librariesHeader) return std::string("it isn't a list of libraries");
+            first = false;
+            continue;
+        }
+        if (line.empty()) continue;
+        std::size_t space = line.find(' ');
+        if (space == std::string_view::npos || space + 1 >= line.size()) return std::format("its line \"{}\" is damaged", line);
+        std::string_view kind = line.substr(0, space);
+        std::string value(line.substr(space + 1));
+        if (kind == "file") l.files.push_back(std::move(value));
+        else if (kind == "libdir") l.libdirs.push_back(std::move(value));
+        else if (kind == "lib") l.libs.push_back(std::move(value));
+        else if (kind == "flag") l.flags.push_back(std::move(value));
+        else return std::format("its line \"{}\" is damaged", line);
+    }
+    if (first) return std::string("it is empty");
+    return l;
+}
+
 // ---- the program
 
 int Main(const std::vector<std::string>& args, const std::vector<SearchDir>& dirs, std::string& out, std::string& err) {

@@ -24,6 +24,10 @@ rule cmake {
   param targets: list<string> = []
   param shared: bool = false
   param libs: list<string> = []
+  # pkg-config modules the project installs that name its libraries, in
+  # place of libs: Jolt's pkg-config resolves them after the install step
+  # (CMAKE-001).
+  param pkgconfig: list<string> = []
   param programs: list<string> = []
 
   switch opaque {
@@ -56,7 +60,10 @@ rule cmake {
         srcdir     = srcdir
         shared     = shared
         libs       = libs
-        programs   = programs
+        pkgconfig  = pkgconfig
+        # Where the modules' requirements are found (PKGCONFIG-001).
+        pkgconfig_path = pkgconfig == [] ? [] : deps.cmake.prefix + deps.meson.prefix
+        programs       = programs
       }
     }
     # One job that configures, builds and installs (CMAKE-001).
@@ -72,6 +79,7 @@ rule cmake {
         targets        = targets
         shared         = shared
         libs           = libs
+        pkgconfig      = pkgconfig
         programs       = programs
         prefix_path    = deps.cmake.prefix
         pkgconfig_path = deps.cmake.prefix + deps.meson.prefix
@@ -96,8 +104,10 @@ rule cmake {
 
   switch shared {
     case false {
+      # With pkgconfig, the file that lists its libraries, which a link
+      # reads in their place (CMAKE-001).
       export archive {
-        files = outputs(".a")
+        files = outputs(".a") + outputs("jolt-pkgconfig.libs")
         libs  = []
       }
     }

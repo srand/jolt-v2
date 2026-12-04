@@ -2765,8 +2765,10 @@ private:
             // The system libraries described by a pkg-config module: their
             // cflags for compiles (and scans), their libs for links, and
             // both for the jobs of rule.cmake and rule.meson, whose import
-            // jobs pass them to the jobs they create (PKGCONFIG-002).
-            if (UsesSyslibModules(job.kind)) d.req.syslib_modules = job.kind == "cxx.link" ? syslibModules : syslibModuleHeaders;
+            // jobs pass them to the jobs they create (PKGCONFIG-002), and
+            // to the job that resolves a task's libraries from its
+            // installed modules (CMAKE-001, MESON-001).
+            if (UsesSyslibModules(job.kind) || ResolvesLibraries(job)) d.req.syslib_modules = job.kind == "cxx.link" ? syslibModules : syslibModuleHeaders;
             // The toolchain's files and the exported environment's outputs,
             // and the jobs that produce them (DSL-016).
             // A job Jolt runs itself runs no command, so neither reaches it.

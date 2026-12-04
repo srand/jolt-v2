@@ -750,6 +750,12 @@ bool RunsPkgConfig(const std::string& kind) {
     return kind == "cmake" || kind == "cmake.configure" || kind == "meson" || kind == "meson.configure" || cmake::native::IsEdge(kind);
 }
 
+bool ResolvesLibraries(const dsl::DeclaredJob& job) {
+    if (job.kind != "cmake" && job.kind != "cmake.install" && job.kind != "meson" && job.kind != "meson.install") return false;
+    auto it = job.fields.find("pkgconfig");
+    return it != job.fields.end() && !it->second.items.empty();
+}
+
 // The module, found by Jolt's pkg-config in the directories of this
 // process's PKG_CONFIG_PATH, then the pkgconfig/ subdirectory of each of
 // the toolchain's default library directories and <prefix>/share/pkgconfig
@@ -2493,8 +2499,12 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     // and the files its -l names resolve to; the jobs of rule.cmake and
     // rule.meson both.
     const bool pkgconfigJob = RunsPkgConfig(job.kind);
-    const bool moduleCflags = job.kind == "cxx.compile" || job.kind == "cxx.scan" || pkgconfigJob;
-    const bool moduleLibs = job.kind == "cxx.link" || pkgconfigJob;
+    // A job that resolves its task's libraries from its installed modules
+    // searches the modules of its system libraries too (CMAKE-001,
+    // MESON-001), like a job that runs Jolt's pkg-config.
+    const bool resolvesLibraries = ResolvesLibraries(job);
+    const bool moduleCflags = job.kind == "cxx.compile" || job.kind == "cxx.scan" || pkgconfigJob || resolvesLibraries;
+    const bool moduleLibs = job.kind == "cxx.link" || pkgconfigJob || resolvesLibraries;
     std::vector<std::shared_ptr<const SyslibModule>> modules;  // for the job's pkg-config
     std::vector<std::string> moduleDirs;                       // the directories they name, which the job may read
     std::vector<std::string> moduleFlags;                      // added to a compile's or a link's command
@@ -2530,7 +2540,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
                     else inf.hosts.emplace_back(iname, includeDir(d));
                 }
             }
-            if (!pkgconfigJob) moduleFlags.insert(moduleFlags.end(), m->resolved.cflags.begin(), m->resolved.cflags.end());
+            if (!pkgconfigJob && !resolvesLibraries) moduleFlags.insert(moduleFlags.end(), m->resolved.cflags.begin(), m->resolved.cflags.end());
         }
         if (moduleLibs) {
             ident::Hasher h;
@@ -2567,7 +2577,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
                 else inf.store_hosts.emplace_back("syslib." + name + "/" + lib, std::get<ident::StorePathFile>(*id));
                 syslibPaths.push_back(*file);
             }
-            if (!pkgconfigJob) moduleFlags.insert(moduleFlags.end(), m->resolved.libs.begin(), m->resolved.libs.end());
+            if (!pkgconfigJob && !resolvesLibraries) moduleFlags.insert(moduleFlags.end(), m->resolved.libs.begin(), m->resolved.libs.end());
         }
     }
     for (const auto& [name, tf] : req.tools) {
@@ -3381,7 +3391,55 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         }
         return true;
     };
+    // An argument that names the list of libraries of a rule.cmake or
+    // rule.meson task with pkgconfig, as its archive artifact does, after
+    // the text before it (such as --ldflag=): its files, its own -L
+    // directories, its other -l names and its other flags, in place of the
+    // list (CMAKE-001, MESON-001). They are the producing job's, whose
+    // fingerprint the job's covers.
+    auto libraries = [&](const dsl::Value& a) -> std::optional<std::vector<std::string>> {
+        if (a.segments.empty()) return std::nullopt;
+        const dsl::Segment& last = a.segments.back();
+        if (last.kind != dsl::Segment::Kind::path || last.producer.empty() || filepath::Base(last.text).str() != pkgconfig::LibsFile) return std::nullopt;
+        std::string prefix;
+        for (std::size_t k = 0; k + 1 < a.segments.size(); ++k) {
+            if (a.segments[k].kind != dsl::Segment::Kind::text) return std::nullopt;
+            prefix += a.segments[k].text;
+        }
+        dsl::Value list = dsl::Value::String("");
+        list.segments.push_back(last);
+        std::string file;
+        if (!expand(list, file)) return std::nullopt;
+        // Where the sandbox shows it, on this machine: the native modes'
+        // jobs see their dependencies at a fixed path.
+        if (native && file.starts_with(std::string(cmake::native::DepsDir) + "/")) file = slash(slash(stage, "deps"), file.substr(std::strlen(cmake::native::DepsDir) + 1));
+        auto text = readWhole(onHost(file));
+        auto decoded = text ? pkgconfig::DecodeLibraries(*text) : std::variant<pkgconfig::Libraries, std::string>(std::string("it can't be read"));
+        if (auto* e = std::get_if<std::string>(&decoded)) {
+            res.error = std::format("{}: the list of libraries {} of {}: {}", req.name, last.text, last.producer, *e);
+            return std::nullopt;
+        }
+        const auto& l = std::get<pkgconfig::Libraries>(decoded);
+        auto path = [&](const std::string& p) {
+            dsl::Value v = dsl::Value::String("");
+            v.segments.push_back(dsl::Segment{dsl::Segment::Kind::path, p, last.producer});
+            std::string s;
+            expand(v, s);
+            return s;
+        };
+        std::vector<std::string> out;
+        for (const auto& f : l.files) out.push_back(prefix + path(f));
+        for (const auto& d : l.libdirs) out.push_back(prefix + "-L" + path(d));
+        for (const auto& n : l.libs) out.push_back(prefix + "-l" + n);
+        for (const auto& f : l.flags) out.push_back(prefix + f);
+        return out;
+    };
     for (const auto& a : job.run) {
+        if (auto list = libraries(a)) {
+            for (auto& x : *list) spec.argv.push_back(std::move(x));
+            continue;
+        }
+        if (res.error) return res;
         std::string arg;
         if (!expand(a, arg)) return res;
         spec.argv.push_back(std::move(arg));
@@ -3678,6 +3736,52 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
                 if (exists(lib)) copyFile(lib, slash(slash(stage, "out"), file), true);
             }
         }
+    }
+    // With pkgconfig, the task's libraries from its installed modules,
+    // after the install step (CMAKE-001, MESON-001): searched in its own
+    // install tree, then where its pkg-config searches, its dependencies'
+    // install trees and the modules of its system libraries
+    // (PKGCONFIG-001, PKGCONFIG-002).
+    if (resolvesLibraries) {
+        std::vector<pkgconfig::SearchDir> dirs;
+        std::vector<std::string> installs;
+        // A path of the job's files where it is on this machine.
+        auto hostOf = [&](const dsl::Segment& s) {
+            std::string at;
+            if (auto it = req.staged.find(StagedKey(s.producer, s.text)); it != req.staged.end()) at = slash(slash(stage, "deps"), it->second);
+            else at = s.producer.empty() ? slash(root, s.text) : slash(slash(slash(stage, "deps"), ident::Hex(req.producers.at(s.producer))), s.text);
+            return normal(onHost(at));
+        };
+        for (const auto& [name, lines] : job.files) {
+            if (name != pkgconfig::PathFile) continue;
+            for (const auto& l : lines) {
+                std::string dir;
+                for (const auto& s : l.segments) {
+                    if (s.kind != dsl::Segment::Kind::path) {
+                        dir += s.text;
+                        continue;
+                    }
+                    std::string install = hostOf(s);
+                    if (std::find(installs.begin(), installs.end(), install) == installs.end()) installs.push_back(install);
+                    dir += install;
+                }
+                dirs.push_back(pkgconfig::SearchDir{normal(dir), true});
+            }
+        }
+        const std::string syslibDir = slash(slash(stage, "pkgconfig-libraries"), "syslib");
+        os::MkdirAll(syslibDir, 0777);
+        for (const auto& m : modules) writeText(slash(syslibDir, m->resolved.module + ".pc"), pkgconfig::Flattened(m->resolved));
+        dirs.push_back(pkgconfig::SearchDir{syslibDir, false});
+        std::vector<std::string> wanted;
+        for (const auto& m : job.fields.at("pkgconfig").items) wanted.push_back(m.Plain());
+        const std::string out = slash(stage, "out");
+        auto resolved = pkgconfig::TaskLibraries(wanted, out, dirs, installs, ".a");
+        if (auto* e = std::get_if<std::string>(&resolved)) {
+            res.error = std::format("{}: {}", req.name, *e);
+            jobLine("failed", r.output);
+            return res;
+        }
+        writeText(slash(out, pkgconfig::LibsFile), pkgconfig::EncodeLibraries(std::get<pkgconfig::Libraries>(resolved)));
     }
     // The files it stores: its output files, and every file below its
     // output directories (DSL-008). A symbolic link among them is stored as

@@ -79,6 +79,7 @@ Builds and installs a CMake project. Guide:
 | `targets` | `cmake.targets` | `list<string>` | `[]` (the default target) | The targets to build. |
 | `shared` | `cmake.shared` | `bool` | `false` | `BUILD_SHARED_LIBS`, and whether `cmake.libs` are shared libraries. |
 | `libs` | `cmake.libs` | `list<string>` | `[]` | The libraries the project installs, by `-l` name. |
+| `pkgconfig` | `cmake.pkgconfig` | `list<string>` | `[]` | pkg-config modules the project installs that name its libraries, in place of `cmake.libs` (see below). Not with `cmake.libs` or `cmake.shared = true`. |
 | `programs` | `cmake.programs` | `list<string>` | `[]` | The programs the project installs in `bin`. |
 
 With `cmake.opaque = true`, the `cmake` job asks for 4 CPUs
@@ -95,7 +96,7 @@ the `cmake.install` job:
 | --- | --- | --- |
 | `cmake` | `prefix`: `install/` | always; transitive |
 | `headers` | `incpaths = [install/include]`, `defines = []`; a task's `export headers` adds to them | always; transitive |
-| `archive` | `files`: `install/lib/lib<name>.a` for each of `cmake.libs`, in order; `libs = []` | `cmake.shared = false`; transitive |
+| `archive` | `files`: `install/lib/lib<name>.a` for each of `cmake.libs`, in order, or, with `cmake.pkgconfig`, `jolt-pkgconfig.libs` (below); `libs = []` | `cmake.shared = false`; transitive |
 | `shared` | `files`: `lib<name>.so` for each of `cmake.libs`, copied to the top of the artifact; `runtime`: those of its shared dependencies | `cmake.shared = true` |
 | `bin` | `program`: `install/bin/<first of cmake.programs>`; `programs`: a map from each name to `install/bin/<name>`; `files`: each `install/bin/<name>` | `cmake.programs` isn't empty |
 
@@ -104,6 +105,22 @@ with `r = use rule.cmake`, `r.install / "include/eigen3"` names a directory
 of the installed tree ([path operator](../language/types.md#the-path-operator)).
 Without an assigned result, it is `cmake.install` for the task's later use
 lines.
+
+With `cmake.pkgconfig`, the task's libraries and their link order come
+from the pkg-config modules the project installs. After the install step,
+the `cmake` or `cmake.install` job resolves them together as
+`pkg-config --static --libs` would, with Jolt's own pkg-config: in its own
+`install/lib/pkgconfig` and `install/share/pkgconfig` first, then in those
+of its `rule.cmake` and `rule.meson` dependencies and the modules of its
+system libraries, so that `Requires` and `Requires.private` are followed
+across dependencies. Of the `-l` names it gives, in its order, a library in
+the task's own `install/` is one of the task's libraries; one in a
+dependency's install tree is left to that dependency's artifact; any other,
+such as `pthread`, is linked by its `-l` name after them, with the task's
+other link flags. The job writes the list to `jolt-pkgconfig.libs`, which
+the `archive` artifact names, and a link that reads it links those
+libraries in its place. A module it doesn't find fails the job, naming the
+module.
 
 ## rule.meson
 
@@ -124,6 +141,7 @@ Builds and installs a Meson project. Guide:
 | `targets` | `meson.targets` | `list<string>` | `[]` (the default targets) | The targets to build. |
 | `shared` | `meson.shared` | `bool` | `false` | `default_library=shared` or `static`, and whether `meson.libs` are shared libraries. |
 | `libs` | `meson.libs` | `list<string>` | `[]` | The libraries the project installs, by `-l` name. |
+| `pkgconfig` | `meson.pkgconfig` | `list<string>` | `[]` | pkg-config modules the project installs that name its libraries, in place of `meson.libs`, as for [rule.cmake](#rulecmake). Not with `meson.libs` or `meson.shared = true`. |
 | `programs` | `meson.programs` | `list<string>` | `[]` | The programs the project installs in `bin`. |
 
 With `meson.opaque = true`, the `meson` job asks for 4 CPUs
@@ -136,7 +154,7 @@ that the task grants with `use host.<name>` in its use block, as
 | --- | --- | --- |
 | `meson` | `prefix`: `install/` | always; transitive |
 | `headers` | `incpaths`: `install/include/`; `defines = []` | always; transitive |
-| `archive` | `files`: `install/lib/lib<name>.a` for each of `meson.libs`, in order; `libs = []` | `meson.shared = false`; transitive |
+| `archive` | `files`: `install/lib/lib<name>.a` for each of `meson.libs`, in order, or, with `meson.pkgconfig`, `jolt-pkgconfig.libs`, as for rule.cmake; `libs = []` | `meson.shared = false`; transitive |
 | `shared` | `files`: `lib<name>.so` for each of `meson.libs`, copied to the top of the artifact; `runtime`: those of its shared dependencies | `meson.shared = true` |
 | `bin` | `program`: `install/bin/<first of meson.programs>`; `programs`: a map from each name to `install/bin/<name>`; `files`: each `install/bin/<name>` | `meson.programs` isn't empty |
 

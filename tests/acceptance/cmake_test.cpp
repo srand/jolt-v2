@@ -5,6 +5,7 @@
 #include "acceptance/compose.hpp"
 #include "engine/session.hpp"
 #include "ident/run.hpp"
+#include "pkgconfig/pkgconfig.hpp"
 #include "sandbox/helper.hpp"
 #include "sandbox/sandbox.hpp"
 
@@ -128,9 +129,18 @@ protected:
         o.requests = std::move(requests);
         o.cache_dir = cache;
         o.run_jobs = jobs;
+        o.verbosity = verbosity;
         o.print = [this](const std::string& s) { printed += s; };
         if (server) o.http.transport = server->Client().Transport;
         return RunSession(o);
+    }
+    int verbosity = 0;
+    // The command of a job, as the debug level shows it (ENGINE-006).
+    std::string commandOf(const std::string& job) const {
+        std::size_t at = printed.find("run " + job + "\ncommand: ");
+        if (at == std::string::npos) return {};
+        at = printed.find("command: ", at);
+        return printed.substr(at, printed.find('\n', at) - at);
     }
     static std::string errors(const SessionResult& r) {
         std::string s;
@@ -775,4 +785,159 @@ TEST_F(CMakeTest, CMAKE001_WithoutAResultInstallIsCmakeInstall) {
     EXPECT_EQ(probe->inputs[0], jolt::dsl::Value::Generated(install->id, "install/include/mini.h"));
     ASSERT_EQ(probe->run[1].segments.size(), 1u);
     EXPECT_EQ(probe->run[1].segments[0], (jolt::dsl::Segment{jolt::dsl::Segment::Kind::path, "install/include", install->id}));
+}
+
+// ---- pkgconfig: a task's libraries from its installed pkg-config modules
+// (CMAKE-001 S23-S25), with a small abseil whose modules require each
+// other, absl_log -> absl_strings -> absl_base -> pthread, and a protobuf
+// whose module requires absl_log privately.
+
+namespace {
+
+const char* abslLists = R"(cmake_minimum_required(VERSION 3.20)
+project(absl C)
+add_library(absl_base base.c)
+add_library(absl_strings strings.c)
+add_library(absl_log log.c)
+install(TARGETS absl_base absl_strings absl_log ARCHIVE DESTINATION lib)
+install(FILES absl.h DESTINATION include)
+foreach(m absl_base absl_strings absl_log)
+  configure_file(${m}.pc.in ${m}.pc @ONLY)
+  install(FILES ${CMAKE_CURRENT_BINARY_DIR}/${m}.pc DESTINATION lib/pkgconfig)
+endforeach()
+)";
+
+const char* protobufLists = R"(cmake_minimum_required(VERSION 3.20)
+project(protobuf C)
+add_library(protobuf protobuf.c)
+install(TARGETS protobuf ARCHIVE DESTINATION lib)
+install(FILES protobuf.h DESTINATION include)
+configure_file(protobuf.pc.in protobuf.pc @ONLY)
+install(FILES ${CMAKE_CURRENT_BINARY_DIR}/protobuf.pc DESTINATION lib/pkgconfig)
+)";
+
+// A module's .pc.in, as configure_file fills it in.
+std::string pcIn(const std::string& name, const std::string& fields) {
+    return "prefix=@CMAKE_INSTALL_PREFIX@\nlibdir=${prefix}/lib\nincludedir=${prefix}/include\n\nName: " + name + "\nDescription: " + name +
+           "\nVersion: 1\n" + fields + "Cflags: -I${includedir}\n";
+}
+
+// The positions of the needles in the haystack, in order; npos for one not
+// found after the one before it.
+std::vector<std::size_t> positions(const std::string& haystack, const std::vector<std::string>& needles) {
+    std::vector<std::size_t> out;
+    std::size_t at = 0;
+    for (const auto& n : needles) {
+        std::size_t p = at == std::string::npos ? std::string::npos : haystack.find(n, at);
+        out.push_back(p);
+        at = p == std::string::npos ? p : p + n.size();
+    }
+    return out;
+}
+
+class CMakePkgConfigTest : public CMakeTest {
+protected:
+    void SetUp() override {
+        CMakeTest::SetUp();
+        if (IsSkipped()) return;
+        write("third_party/abseil/jolt.build", abseilBuild("[\"absl_log\", \"absl_strings\"]"));
+        write("third_party/abseil/CMakeLists.txt", abslLists);
+        write("third_party/abseil/absl_log.pc.in", pcIn("absl_log", "Requires: absl_strings\nLibs: -L${libdir} -labsl_log\n"));
+        write("third_party/abseil/absl_strings.pc.in", pcIn("absl_strings", "Requires: absl_base\nLibs: -L${libdir} -labsl_strings\n"));
+        write("third_party/abseil/absl_base.pc.in", pcIn("absl_base", "Libs: -L${libdir} -labsl_base -lpthread\n"));
+        write("third_party/abseil/absl.h", "#pragma once\nint absl_base(void);\nint absl_strings(void);\nint absl_log(void);\n");
+        write("third_party/abseil/base.c", "#include \"absl.h\"\nint absl_base(void) { return 1; }\n");
+        write("third_party/abseil/strings.c", "#include \"absl.h\"\nint absl_strings(void) { return absl_base() + 1; }\n");
+        write("third_party/abseil/log.c", "#include \"absl.h\"\nint absl_log(void) { return absl_strings() + 1; }\n");
+        write("third_party/protobuf/jolt.build",
+              "task protobuf.lib {\n  requires = [abseil]\n  use rule.cmake {\n    pkgconfig = [\"protobuf\"]\n  }\n}\n");
+        write("third_party/protobuf/CMakeLists.txt", protobufLists);
+        write("third_party/protobuf/protobuf.pc.in", pcIn("protobuf", "Requires.private: absl_log\nLibs: -L${libdir} -lprotobuf\n"));
+        write("third_party/protobuf/protobuf.h", "#pragma once\nint protobuf_answer(void);\n");
+        write("third_party/protobuf/protobuf.c", "#include \"protobuf.h\"\nint absl_log(void);\nint protobuf_answer(void) { return absl_log() * 10; }\n");
+    }
+    static std::string abseilBuild(const std::string& modules, const std::string& extra = "") {
+        return "task abseil {\n  use rule.cmake {\n    pkgconfig = " + modules + "\n" + extra + "  }\n}\n";
+    }
+    // app, which links statically against the task it requires.
+    void app(const std::string& dep, const std::string& header, const std::string& call) {
+        write("app/jolt.build", "task app {\n  use rule.cxx.executable\n  requires    = [" + dep + "]\n  cxx.sources = [\"main.c\"]\n}\n");
+        write("app/main.c", "#include <stdio.h>\n#include <" + header + ">\nint main(void) { printf(\"%d\\n\", " + call + "); return 0; }\n");
+    }
+};
+
+}  // namespace
+
+TEST_F(CMakePkgConfigTest, CMAKE001_S23_ATasksLibrariesAndTheirLinkOrderComeFromItsInstalledModules) {
+    app("abseil", "absl.h", "absl_log()");
+    verbosity = 2;
+    auto r = run({"app"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    std::string link = commandOf("app@linux-amd64-gcc cxx.link app");
+    ASSERT_FALSE(link.empty()) << printed;
+    // Every absl library the modules need, in pkg-config's order
+    // (absl_log, absl_strings, absl_base), then pthread.
+    for (auto p : positions(link, {"/install/lib/libabsl_log.a", "/install/lib/libabsl_strings.a", "/install/lib/libabsl_base.a", " -lpthread"})) {
+        EXPECT_NE(p, std::string::npos) << link;
+    }
+    // The list of libraries isn't on the command line itself.
+    EXPECT_EQ(link.find(jolt::pkgconfig::LibsFile), std::string::npos) << link;
+    // A static link that only links in this order.
+    EXPECT_EQ(jolt::ident::Output({out("app/bin/app")}).value_or(""), "3\n");
+}
+
+TEST_F(CMakePkgConfigTest, CMAKE001_S24_AModulesRequirementsAreFoundInADependencysInstall) {
+    app("protobuf.lib", "protobuf.h", "protobuf_answer()");
+    verbosity = 2;
+    auto r = run({"app"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    std::string link = commandOf("app@linux-amd64-gcc cxx.link app");
+    ASSERT_FALSE(link.empty()) << printed;
+    // libprotobuf, then the absl libraries from abseil's artifact, in
+    // pkg-config's order.
+    for (auto p : positions(link, {"/install/lib/libprotobuf.a", "/install/lib/libabsl_log.a", "/install/lib/libabsl_strings.a",
+                                   "/install/lib/libabsl_base.a"})) {
+        EXPECT_NE(p, std::string::npos) << link;
+    }
+    // Each absl library once: protobuf's list leaves them to abseil's artifact.
+    auto first = link.find("libabsl_log.a");
+    EXPECT_EQ(link.find("libabsl_log.a", first + 1), std::string::npos) << link;
+    EXPECT_EQ(jolt::ident::Output({out("app/bin/app")}).value_or(""), "30\n");
+}
+
+TEST_F(CMakePkgConfigTest, CMAKE001_S25_AModuleTheProjectDoesntInstallFailsTheJob) {
+    write("third_party/abseil/jolt.build", abseilBuild("[\"absl_nonesuch\"]"));
+    auto r = run({"abseil"});
+    EXPECT_EQ(r.exit_code, 1);
+    std::string e = errors(r);
+    EXPECT_NE(e.find("abseil@linux-amd64-gcc cmake.install"), std::string::npos) << e;
+    EXPECT_NE(e.find("\"absl_nonesuch\""), std::string::npos) << e;
+    EXPECT_NE(e.find("Package absl_nonesuch was not found in the pkg-config search path"), std::string::npos) << e;
+}
+
+// The same in one opaque cmake job: its archive artifact lists the
+// libraries the modules give.
+TEST_F(CMakePkgConfigTest, CMAKE001_S23_AnOpaqueCmakeJobResolvesItsModulesToo) {
+    write("third_party/abseil/jolt.build", abseilBuild("[\"absl_log\", \"absl_strings\"]", "    opaque    = true\n"));
+    app("abseil", "absl.h", "absl_log()");
+    auto r = run({"app"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_EQ(jolt::ident::Output({out("app/bin/app")}).value_or(""), "3\n");
+    write("third_party/abseil/jolt.build", abseilBuild("[\"absl_nonesuch\"]", "    opaque    = true\n"));
+    r = run({"abseil"});
+    EXPECT_EQ(r.exit_code, 1);
+    EXPECT_NE(errors(r).find("abseil@linux-amd64-gcc cmake install/"), std::string::npos) << errors(r);
+    EXPECT_NE(errors(r).find("\"absl_nonesuch\""), std::string::npos) << errors(r);
+}
+
+// Setting both libs and pkgconfig is an evaluation error naming the task and
+// where it sets them (CMAKE-001).
+TEST_F(CMakePkgConfigTest, CMAKE001_LibsAndPkgconfigTogetherAreAnEvaluationError) {
+    write("third_party/abseil/jolt.build", abseilBuild("[\"absl_log\"]", "    libs      = [\"absl_log\"]\n"));
+    auto r = run({"abseil"});
+    EXPECT_EQ(r.exit_code, 1);
+    std::string e = errors(r);
+    EXPECT_NE(e.find("third_party/abseil/jolt.build:"), std::string::npos) << e;
+    EXPECT_NE(e.find("the task \"abseil\" sets both libs (cmake.libs) and pkgconfig (cmake.pkgconfig)"), std::string::npos) << e;
+    for (const auto& j : r.jobs) EXPECT_NE(j.kind, "job") << j.name;
 }

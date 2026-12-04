@@ -208,6 +208,35 @@ TEST(MESON001, TheSharedLibrariesAndProgramsAreDeclaredOutputs) {
               (std::vector<std::string>{"install/", "install/include/", "install/lib/libpix.so", "libpix.so", "install/bin/pixtool"}));
 }
 
+// With pkgconfig, the job that installs the tree writes the list of the
+// task's libraries, and its modules, and for the install job where their
+// requirements are found, are among its files (MESON-001 S15-S17).
+TEST(MESON001, WithPkgconfigTheInstallingJobWritesItsListOfLibraries) {
+    auto f = pix();
+    f["libs"] = Value::List(std::vector<Value>{});
+    f.emplace("pkgconfig", Value::List({Value::String("absl_log")}));
+    auto r = meson::Translate("meson", f, context());
+    ASSERT_TRUE(std::holds_alternative<cxx::Command>(r)) << std::get<std::string>(r);
+    const auto& c = std::get<cxx::Command>(r);
+    EXPECT_EQ(c.outputs, (std::vector<std::string>{"install/", "install/include/", "jolt-pkgconfig.libs"}));
+    ASSERT_EQ(c.files.size(), 2u);
+    EXPECT_EQ(c.files[1].first, "jolt-pkgconfig-modules");
+
+    f.emplace("configured", Value::List({Value::Generated("c", "build/")}));
+    f.emplace("imported", Value::List({Value::Generated("i", "meson.edges")}));
+    f.emplace("pkgconfig_path", Value::List({Value::Generated("absl#0", "install/")}));
+    auto in = meson::Translate("meson.install", f, context());
+    ASSERT_TRUE(std::holds_alternative<cxx::Command>(in)) << std::get<std::string>(in);
+    const auto& i = std::get<cxx::Command>(in);
+    EXPECT_EQ(i.outputs, (std::vector<std::string>{"install/", "install/include/", "jolt-pkgconfig.libs"}));
+    ASSERT_EQ(i.files.size(), 2u);
+    EXPECT_EQ(i.files[0].first, "jolt-pkgconfig-path");
+    EXPECT_EQ(i.files[1].first, "jolt-pkgconfig-modules");
+    // With libs too, an error.
+    f["libs"] = Value::List({Value::String("pix")});
+    EXPECT_TRUE(std::holds_alternative<std::string>(meson::Translate("meson.install", f, context())));
+}
+
 // ---- the native mode (MESON-002)
 
 TEST(MESON002, TheConfigureJobWritesTheNinjaGraphAtFixedPaths) {

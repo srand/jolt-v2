@@ -54,8 +54,16 @@ struct FieldError {
 // generator is Ninja (CMAKE-001). names gives the name messages call a field
 // by: the rule param that sets it, as cmake.generator; by default the
 // field's own.
+// Also, for the job of rule.cmake or rule.meson that installs the tree
+// (cmake, cmake.install, meson, meson.install), CheckLibraries.
 std::optional<FieldError> Check(const std::string& kind, const cxx::FieldValues& fields, const std::string& task,
                                 const std::function<std::string(const std::string&)>& names = {});
+
+// With pkgconfig set, the task's libraries come from its modules
+// (CMAKE-001, MESON-001): libs mustn't be set too, and shared libraries
+// aren't supported yet. The error is the field pkgconfig's.
+std::optional<FieldError> CheckLibraries(const cxx::FieldValues& fields, const std::string& task,
+                                         const std::function<std::string(const std::string&)>& names = {});
 
 std::variant<cxx::Command, std::string> Translate(const std::string& kind, const cxx::FieldValues& fields, const cxx::Context& ctx);
 

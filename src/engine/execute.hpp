@@ -142,6 +142,14 @@ bool UsesSyslibModules(const std::string& kind);
 // jobs.
 bool RunsPkgConfig(const std::string& kind);
 
+// Whether the job installs the tree of a rule.cmake or rule.meson task that
+// sets pkgconfig (cmake, cmake.install, meson or meson.install): after its
+// command, Jolt's pkg-config resolves the task's libraries from its
+// installed modules, with its dependencies' and the modules of its system
+// libraries (PKGCONFIG-002), into pkgconfig::LibsFile (CMAKE-001,
+// MESON-001).
+bool ResolvesLibraries(const dsl::DeclaredJob& job);
+
 struct RunResult {
     ident::Digest fingerprint{};
     bool hit = false;

@@ -48,6 +48,8 @@ const std::vector<FieldDecl> mesonFields = {
     field("targets", ValueType::ListOf(str())),
     field("shared", boolean()),
     field("libs", ValueType::ListOf(str())),
+    // The pkg-config modules that name its libraries (MESON-001).
+    field("pkgconfig", ValueType::ListOf(str())),
     field("programs", ValueType::ListOf(str())),
     // The install trees of its dependencies, for dependency(..., method : 'cmake').
     field("prefix_path", ValueType::ListOf(path())),
@@ -74,6 +76,11 @@ const std::vector<FieldDecl> installFields = {
     srcdirField(),
     field("shared", boolean()),
     field("libs", ValueType::ListOf(str())),
+    // The pkg-config modules that name its libraries, and the install
+    // trees of the dependencies where their requirements are found
+    // (MESON-001).
+    field("pkgconfig", ValueType::ListOf(str())),
+    field("pkgconfig_path", ValueType::ListOf(path())),
     field("programs", ValueType::ListOf(str())),
 };
 
@@ -262,6 +269,8 @@ std::variant<Command, std::string> Translate(const std::string& kind, const Fiel
         c.files = {{NativeFile, NativeFileLines(ctx)}};
         // The pkg-config files its dependencies installed (PKGCONFIG-001).
         for (auto& pc : cmake::PkgConfigFiles(getList(f, "prefix_path"))) c.files.push_back(std::move(pc));
+        // Its pkg-config modules, which name its libraries (MESON-001).
+        for (auto& lf : cmake::LibrariesFiles(f, {}, /*paths=*/false)) c.files.push_back(std::move(lf));
         auto build = [] { return arg().placeholder("tmp").text("/build").v; };
         auto step = [&](const std::string& name, std::vector<Value> args) {
             c.steps.emplace_back(name, args.size());
@@ -317,6 +326,9 @@ std::variant<Command, std::string> Translate(const std::string& kind, const Fiel
         if (auto* e = std::get_if<std::string>(&outputs)) return *e;
         c.outputs = std::get<std::vector<std::string>>(outputs);
         c.hosts = {"meson"};
+        // With pkgconfig, its modules and where their requirements are
+        // found (MESON-001).
+        c.files = cmake::LibrariesFiles(f, getList(f, "pkgconfig_path"), /*paths=*/true);
         c.run = installStep(text(native::BuildDir));
         c.steps.emplace_back("install", c.run.size());
         return c;

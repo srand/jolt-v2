@@ -64,6 +64,11 @@ const std::vector<FieldDecl> installFields = {
     srcdirField(),
     field("shared", ValueType::Of(ValueType::Kind::boolean)),
     field("libs", ValueType::ListOf(str())),
+    // The pkg-config modules that name its libraries, and the install
+    // trees of the dependencies where their requirements are found
+    // (CMAKE-001).
+    field("pkgconfig", ValueType::ListOf(str())),
+    field("pkgconfig_path", ValueType::ListOf(path())),
     field("programs", ValueType::ListOf(str())),
 };
 
@@ -144,8 +149,25 @@ const std::vector<FieldDecl>& Fields(const std::string& kind) {
     return noFields;
 }
 
+std::optional<FieldError> CheckLibraries(const FieldValues& f, const std::string& task, const std::function<std::string(const std::string&)>& names) {
+    if (getList(f, "pkgconfig").empty()) return std::nullopt;
+    auto name = [&](const std::string& field) { return names ? names(field) : field; };
+    if (!getList(f, "libs").empty()) {
+        return FieldError{"pkgconfig", std::format("the task \"{}\" sets both {} and {}: its libraries come from its pkg-config modules or from libs, "
+                                                   "not both",
+                                                   task, name("libs"), name("pkgconfig"))};
+    }
+    if (auto it = f.find("shared"); it != f.end() && it->second.b) {
+        return FieldError{"pkgconfig", std::format("the task \"{}\" sets {} with {} = true: taking a task's shared libraries from its pkg-config "
+                                                   "modules isn't supported yet; set libs instead",
+                                                   task, name("pkgconfig"), name("shared"))};
+    }
+    return std::nullopt;
+}
+
 std::optional<FieldError> Check(const std::string& kind, const FieldValues& f, const std::string& task,
                                 const std::function<std::string(const std::string&)>& names) {
+    if (kind == "cmake" || kind == "cmake.install" || kind == "meson" || kind == "meson.install") return CheckLibraries(f, task, names);
     if (kind != "cmake.configure") return std::nullopt;
     auto it = f.find("generator");
     if (it == f.end() || it->second.Plain() == "Ninja") return std::nullopt;
@@ -195,6 +217,9 @@ std::variant<Command, std::string> Translate(const std::string& kind, const Fiel
         if (auto* e = std::get_if<std::string>(&outputs)) return *e;
         c.outputs = std::get<std::vector<std::string>>(outputs);
         c.hosts = {"cmake"};
+        // With pkgconfig, its modules and where their requirements are
+        // found (CMAKE-001).
+        c.files = LibrariesFiles(f, getList(f, "pkgconfig_path"), /*paths=*/true);
         for (auto& [args, name] : InstallSteps(f, ctx, Value::String(BuildDir))) {
             c.steps.emplace_back(name, args.size());
             for (auto& v : args) c.run.push_back(std::move(v));
