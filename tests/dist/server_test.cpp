@@ -237,6 +237,7 @@ struct Client {
             d->Influences->Kind = "cxx.compile";
             d->Influences->Task = "lib";
             d->Influences->Toolchain = bytes(identity('A'));
+            d->Toolchains = gopp::append(std::move(d->Toolchains), bytes(identity('A')));  // DIST-001
             d->Execution = make_ptr<pb::JobExecution>();
             d->Execution->Resources = make_ptr<pb::Resources>();
             d->Execution->Resources->Cpus = 1;

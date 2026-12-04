@@ -14,6 +14,7 @@
 #include "dist/serve.hpp"
 #include "dist/worker_toolchains.hpp"
 #include "engine/session.hpp"
+#include "ident/go.hpp"
 #include "ident/nix.hpp"
 #include "ident/run.hpp"
 #include "sandbox/helper.hpp"
@@ -84,8 +85,8 @@ bool eventually(const std::function<bool()>& pred, std::chrono::milliseconds lim
 // How a test's worker differs from the default (DIST-005): whether it has
 // Nix, its Nix store, and whether it offers the machine's gcc.
 struct WorkerSetup {
-    std::optional<bool> has_nix;
-    std::shared_ptr<jolt::dist::NixStore> nix_store;
+    std::optional<bool> has_nix = {};
+    std::shared_ptr<jolt::dist::NixStore> nix_store = {};
     bool toolchain = true;
     std::optional<std::string> driver = {};  // the gcc it offers; the machine's if unset
     // SANDBOX-005, SANDBOX-006, SANDBOX-007: more lines of worker.conf (its
@@ -94,6 +95,9 @@ struct WorkerSetup {
     std::string conf = {};
     std::optional<std::string> kvm = {};
     std::vector<std::pair<std::string, std::string>> secrets = {};
+    // The PATH it detects its toolchains on, without a toolchain list
+    // (DIST-002 rule 5); with toolchain false and none, an empty directory.
+    std::optional<std::string> path = {};
 };
 
 std::size_t count(std::string_view s, std::string_view part) {
@@ -278,8 +282,9 @@ protected:
         w->id = id;
         std::string dir = Join(base, id);
         MkdirAll(dir);
-        std::string toolchain =
-            setup.toolchain ? std::format("  toolchain {{\n    kind   = \"gcc\"\n    driver = \"{}\"\n  }}\n", setup.driver.value_or(gcc)) : "";
+        std::string toolchain = setup.toolchain && !setup.path
+                                    ? std::format("  toolchain {{\n    kind   = \"gcc\"\n    driver = \"{}\"\n  }}\n", setup.driver.value_or(gcc))
+                                    : "";
         WriteFile(Join(dir, "worker.conf"),
                   std::format("worker {{\n  scheduler  = \"https://{}\"\n  cache      = \"{}\"\n  ca         = \"{}\"\n  token_file = \"{}\"\n"
                               "  cache_dir  = \"cache\"\n  cpus       = 4\n  id         = \"{}\"\n{}{}}}\n",
@@ -288,7 +293,9 @@ protected:
         o.config = Join(dir, "worker.conf");
         o.has_nix = setup.has_nix;
         o.nix_store = setup.nix_store;
-        if (!setup.toolchain) {
+        if (setup.path) {
+            o.path = *setup.path;
+        } else if (!setup.toolchain) {
             // Nothing to detect: it offers no toolchain.
             MkdirAll(Join(dir, "empty"));
             o.path = Join(dir, "empty");
@@ -486,6 +493,32 @@ protected:
         ASSERT_TRUE(CopyFile(Join(ws, ".jolt/out/linux-amd64-gcc/fake/bin/fake"), Join(ws, "image/fake")));
         RemoveAll(Join(ws, "fake"));
         RemoveAll(Join(ws, ".jolt"));
+    }
+
+    // The program of the images (imageProgram) as a go and a rust
+    // toolchain outside any image: <base>/fake-go/bin/go, whose GOROOT is
+    // <base>/fake-go, and <base>/fake-rust/bin/rustc and cargo, whose
+    // sysroot is <base>/fake-rust and has the standard library of
+    // x86_64-unknown-linux-gnu; first on this process's PATH, where the
+    // client finds them (GO-001, RUST-001).
+    void fakeGoAndRust() {
+        write("build/rules/none.rules", "# The builtin rules only.\n");
+        imageProgram();
+        const std::string fake = Join(ws, "image/fake");
+        ASSERT_TRUE(IsRegular(fake));
+        for (auto [dir, name] : {std::pair{"fake-go/bin", "go"}, std::pair{"fake-rust/bin", "rustc"}, std::pair{"fake-rust/bin", "cargo"}}) {
+            MkdirAll(Join(base, dir));
+            ASSERT_TRUE(CopyFile(fake, Join(base, dir, name)));
+            ASSERT_TRUE(Chmod(Join(base, dir, name), 0755));
+        }
+        WriteFile(Join(base, "fake-rust/lib/rustlib/x86_64-unknown-linux-gnu/lib/marker"), "\n");
+        RemoveAll(Join(ws, "image"));
+        std::string path(gopp::os::Getenv("PATH").view());
+        setEnv("PATH", Join(base, "fake-go/bin") + ":" + Join(base, "fake-rust/bin") + ":" + path);
+    }
+    // worker.conf's toolchain block of a kind and driver (DIST-002).
+    static std::string toolchainBlock(const std::string& kind, const std::string& driver) {
+        return std::format("  toolchain {{\n    kind   = \"{}\"\n    driver = \"{}\"\n  }}\n", kind, driver);
     }
 
     // Serves body at /<name>, and returns its URL and SHA-256.
@@ -1864,7 +1897,7 @@ rule py.test {
 // with the job (JobDescription.root_toolchain), so that the worker runs the
 // same drivers inside the image and computes the local build's fingerprints
 // (SANDBOX-008 rules 3 and 6).
-TEST_F(ClusterTest, SANDBOX008_TheDefinitionsDriversInsideTheImageAreTheWorkersToo) {
+TEST_F(ClusterTest, SANDBOX008_S11_AWorkerUsesTheDriversTheClientFoundInsideTheImage) {
     workspace(false);
     write("build/rules/toolchains.rules", "toolchain gcc13 : gcc {\n  version = \"13\"\n  cc      = \"/opt/gcc13/bin/gcc\"\n"
                                           "  cxx     = \"/opt/gcc13/bin/g++\"\n}\n");
@@ -2130,4 +2163,127 @@ TEST_F(ClusterTest, DOCKER001_AnImageWithoutPlatformIsBuiltOnAWorker) {
     EXPECT_EQ(readFile(Join(ws, out + "app.image.oci.tar")), archive);
     EXPECT_EQ(readFile(Join(ws, out + "app.image.digest")), digest);
     EXPECT_FALSE(contains(errors(r) + printed + workerLogs(), "isn't of the form")) << errors(r) << printed << workerLogs();
+}
+
+// ---- go and rust toolchains of workers (DIST-001 rule 10, DIST-002)
+
+// DIST-002 rules 5 to 7: without a toolchain list, a worker detects the go
+// on its PATH, and rustc with cargo, besides gcc; it identifies them as the
+// client does, prints each one's kind, version and path, and registers
+// with them.
+TEST_F(ClusterTest, DIST002_S15_AWorkerReportsItsGoAndRustToolchains) {
+    fakeGoAndRust();
+    const std::string bin = Join(base, "s15-bin");
+    MkdirAll(bin);
+    auto gxx = OnPath("g++");
+    ASSERT_TRUE(gxx);
+    ASSERT_TRUE(Symlink(gcc, Join(bin, "gcc")));
+    ASSERT_TRUE(Symlink(*gxx, Join(bin, "g++")));
+    const std::string path = bin + ":" + Join(base, "fake-go/bin") + ":" + Join(base, "fake-rust/bin");
+    const std::string go = Join(base, "fake-go/bin/go"), rustc = Join(base, "fake-rust/bin/rustc");
+    auto found = jolt::dist::DetectToolchains(path);
+    ASSERT_EQ(found.size(), 3u);
+    EXPECT_EQ(found[0].kind, "gcc");
+    EXPECT_EQ(found[1].kind, "go");
+    EXPECT_EQ(found[1].driver, go);
+    EXPECT_EQ(found[2].kind, "rust");
+    EXPECT_EQ(found[2].driver, rustc);
+    // Identified as the client's executor identifies them (IDENT-001,
+    // RUST-001): GOROOT's files, and the sysroot's.
+    auto g = jolt::dist::IdentifyToolchain(found[1], Join(base, "identify-cache"), path);
+    ASSERT_TRUE(std::holds_alternative<jolt::dist::WorkerToolchain>(g)) << std::get<std::string>(g);
+    const auto& gt = std::get<jolt::dist::WorkerToolchain>(g);
+    EXPECT_EQ(gt.version, "1.22.5");
+    ASSERT_TRUE(gt.go);
+    EXPECT_EQ(gt.go->goroot, Join(base, "fake-go"));
+    jolt::ident::WorkspaceIndex index(Join(base, "index-ws"), Join(base, "index"));
+    auto goId = jolt::ident::GoIdentity("1.22.5", Join(base, "fake-go"), index);
+    ASSERT_TRUE(std::holds_alternative<jolt::ident::Digest>(goId));
+    EXPECT_EQ(gt.identity, std::get<jolt::ident::Digest>(goId));
+    auto r = jolt::dist::IdentifyToolchain(found[2], Join(base, "identify-cache"), path);
+    ASSERT_TRUE(std::holds_alternative<jolt::dist::WorkerToolchain>(r)) << std::get<std::string>(r);
+    const auto& rt = std::get<jolt::dist::WorkerToolchain>(r);
+    EXPECT_EQ(rt.version, "1.80.0");
+    ASSERT_TRUE(rt.rust);
+    EXPECT_EQ(rt.rust->cargo, Join(base, "fake-rust/bin/cargo"));
+    auto rustId = jolt::ident::RustIdentity("1.80.0", "x86_64-unknown-linux-gnu", Join(base, "fake-rust"), Join(base, "fake-rust/bin/cargo"), index);
+    ASSERT_TRUE(std::holds_alternative<jolt::ident::Digest>(rustId));
+    EXPECT_EQ(rt.identity, std::get<jolt::ident::Digest>(rustId));
+
+    auto& w = startWorker("w1", {.path = path});
+    const std::string log = w.log->str();
+    EXPECT_TRUE(contains(log, "toolchain gcc ")) << log;
+    EXPECT_TRUE(contains(log, "toolchain go 1.22.5 " + go)) << log;
+    EXPECT_TRUE(contains(log, "toolchain rust 1.80.0 " + rustc)) << log;
+    // The scheduler has them, with their kinds, versions and paths.
+    EXPECT_TRUE(eventually([&] { return contains(schedulerLog.str(), "go 1.22.5 (" + go + ")"); })) << schedulerLog.str();
+    EXPECT_TRUE(contains(schedulerLog.str(), "rust 1.80.0 (" + rustc + ")")) << schedulerLog.str();
+}
+
+// DIST-001 rule 10 and S26: the scheduler chooses the go identity that a
+// worker reports, and the go.build job goes only to a worker that reports
+// it, where it runs with that go, with the local build's fingerprints.
+TEST_F(ClusterTest, DIST001_S26_AGoJobGoesOnlyToWorkersWithTheChosenGoToolchain) {
+    fakeGoAndRust();
+    write("svc/jolt.build", "task svc {\n  use rule.go.executable\n}\n");
+    write("svc/go.mod", "module example.com/svc\n\ngo 1.22\n");
+    write("svc/go.sum", "");
+    write("svc/main.go", "package main\n\nfunc main() {}\n");
+    extraConfigs = "config linux-amd64-go {\n  os        = \"linux\"\n  arch      = \"amd64\"\n  toolchain = [\"gcc\", \"go\"]\n}\n";
+    workspace(false);
+    auto local = run({"svc@linux-amd64-go"}, false, Join(base, "local-cache"));
+    ASSERT_EQ(local.exit_code, 0) << errors(local) << printed;
+    const std::string program = readFile(Join(ws, ".jolt/out/linux-amd64-go/svc/bin/svc"));
+    EXPECT_EQ(program, "built by " + Join(base, "fake-go/bin/go") + " 1.22.5 for linux/amd64\n");
+    const auto builds = fingerprintsOfKinds(local, {"go.build"});
+    ASSERT_EQ(builds.size(), 1u);
+    RemoveAll(Join(ws, ".jolt"));
+
+    // w2 has gcc and no go; w1 has gcc and the go.
+    startWorker("w2");
+    startWorker("w1", {.conf = toolchainBlock("go", Join(base, "fake-go/bin/go"))});
+    workspace(true);
+    auto r = run({"svc@linux-amd64-go"}, true, Join(base, "remote-cache"));
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed << workerLogs();
+    EXPECT_EQ(fingerprintsOfKinds(r, {"go.build"}), builds);
+    EXPECT_TRUE(cached(Join(base, "w1", "cache"), builds[0])) << workerLogs();
+    EXPECT_FALSE(cached(Join(base, "w2", "cache"), builds[0])) << workerLogs();
+    EXPECT_EQ(readFile(Join(ws, ".jolt/out/linux-amd64-go/svc/bin/svc")), program);
+    EXPECT_FALSE(contains(errors(r) + printed + workerLogs(), "mismatch")) << workerLogs();
+}
+
+// DIST-001 rule 10 and S27: a rust job that links with the configuration's
+// C/C++ toolchain needs a worker that reports the chosen identities of
+// both, its rust toolchain's and its C/C++ toolchain's; a worker with the
+// rust toolchain only doesn't get it.
+TEST_F(ClusterTest, DIST001_S27_ARustJobThatLinksWithTheCToolchainNeedsBothIdentities) {
+    fakeGoAndRust();
+    write("tool/jolt.build", "task tool {\n  use rule.rust.executable\n}\n");
+    write("tool/Cargo.toml", "[package]\nname = \"tool\"\nversion = \"0.1.0\"\nedition = \"2021\"\n");
+    write("tool/Cargo.lock", "version = 4\n\n[[package]]\nname = \"tool\"\nversion = \"0.1.0\"\n");
+    write("tool/src/main.rs", "fn main() {}\n");
+    extraConfigs = "config linux-amd64-rust {\n  os        = \"linux\"\n  arch      = \"amd64\"\n  toolchain = [\"gcc\", \"rust\"]\n}\n";
+    workspace(false);
+    auto local = run({"tool@linux-amd64-rust"}, false, Join(base, "local-cache"));
+    ASSERT_EQ(local.exit_code, 0) << errors(local) << printed;
+    const std::string program = readFile(Join(ws, ".jolt/out/linux-amd64-rust/tool/bin/tool"));
+    EXPECT_TRUE(program.starts_with("built by " + Join(base, "fake-rust/bin/cargo") + " 1.80.0 with " + Join(base, "fake-rust/bin/rustc") +
+                                    ", linked by "))
+        << program;
+    const auto builds = fingerprintsOfKinds(local, {"rust.build"});
+    ASSERT_EQ(builds.size(), 1u);
+    RemoveAll(Join(ws, ".jolt"));
+
+    // w2 has the rust toolchain only; w1 has gcc and the rust toolchain.
+    const std::string rust = toolchainBlock("rust", Join(base, "fake-rust/bin/rustc"));
+    startWorker("w2", {.toolchain = false, .conf = rust});
+    startWorker("w1", {.conf = rust});
+    workspace(true);
+    auto r = run({"tool@linux-amd64-rust"}, true, Join(base, "remote-cache"));
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed << workerLogs();
+    EXPECT_EQ(fingerprintsOfKinds(r, {"rust.build"}), builds);
+    EXPECT_TRUE(cached(Join(base, "w1", "cache"), builds[0])) << workerLogs();
+    EXPECT_FALSE(cached(Join(base, "w2", "cache"), builds[0])) << workerLogs();
+    EXPECT_EQ(readFile(Join(ws, ".jolt/out/linux-amd64-rust/tool/bin/tool")), program);
+    EXPECT_FALSE(contains(errors(r) + printed + workerLogs(), "mismatch")) << workerLogs();
 }

@@ -148,7 +148,7 @@ int Worker(const WorkerCliOptions& o, io::Writer& err) {
     std::string path = o.path ? *o.path : os::Getenv("PATH").str();
     std::vector<dist::ConfiguredToolchain> listed = c.toolchains ? *c.toolchains : dist::DetectToolchains(path);
     for (const auto& t : listed) {
-        auto id = dist::IdentifyToolchain(t, w.cache_dir);
+        auto id = dist::IdentifyToolchain(t, w.cache_dir, path);
         if (auto* e = std::get_if<std::string>(&id)) {
             if (c.toolchains) {
                 fmt::Println(err, "{}: toolchain {}: {}", file, t.driver, *e);

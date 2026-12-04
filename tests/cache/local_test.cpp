@@ -313,6 +313,31 @@ TEST_F(LocalCacheTest, CACHE001_ARootAJobUsesIsNeverEvicted) {
     EXPECT_EQ(other->Size(), 0u);
 }
 
+// Rule 15 and S13: an image root that no job has used for longest is
+// evicted before the artifacts used after it, when a new artifact needs
+// the space; a root that a running job uses is kept, however long ago it
+// was unpacked.
+TEST_F(LocalCacheTest, CACHE001_S13_AnUnusedImageRootIsEvictedLikeAnArtifact) {
+    auto c = open(12500);
+    write("big", std::string(3000, 'x'));
+    const std::string unused = placeRoot(*c, fp('a'), 3000);
+    const std::string running = placeRoot(*c, fp('b'), 3000);
+    auto use = c->UseRoot(fp('b'));  // a job of a running build is staged in it
+    ASSERT_TRUE(use);
+    sleepMs(20);
+    ASSERT_FALSE(c->Store(fp('1'), out, {"big"}, ""));
+    sleepMs(20);
+    ASSERT_FALSE(c->Store(fp('2'), out, {"big"}, ""));
+    sleepMs(20);
+    // Over the limit: the unused root goes, the artifacts used after it
+    // and the root in use stay.
+    ASSERT_FALSE(c->Store(fp('3'), out, {"big"}, ""));
+    EXPECT_FALSE(exists(unused));
+    EXPECT_TRUE(isRegular(join(running, "rootfs", "usr", "bin", "tool")));
+    for (char k : {'1', '2', '3'}) EXPECT_TRUE(c->Has(fp(k))) << k;
+    EXPECT_LE(c->Size(), 12500u);
+}
+
 TEST_F(LocalCacheTest, ENGINE012_RemoveAllRemovesRootsButNotOneAJobUses) {
     auto c = open();
     write("big", std::string(4000, 'x'));

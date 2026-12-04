@@ -486,6 +486,58 @@ TEST(ContractSANDBOX008, RootToolchainIsField14OfTheJobDescription) {
     EXPECT_FALSE(throughTheWire(plain).RootToolchain);
 }
 
+TEST(ContractDIST001, ToolchainsIsField15OfTheJobDescription) {
+    // JobDescription.toolchains = 15, repeated bytes: the identities the
+    // scheduler chose of the toolchains the job uses, one per toolchain
+    // (DIST-001 rule 10, GO-001, RUST-001).
+    pb::JobDescription d;
+    d.Toolchains = gopp::append(std::move(d.Toolchains), bytes(std::string(32, 'R')));
+    d.Toolchains = gopp::append(std::move(d.Toolchains), bytes(std::string(32, 'G')));
+    auto [wire, err] = gopp::proto::Marshal(d);
+    ASSERT_TRUE(err == nullptr);
+    std::string w(reinterpret_cast<const char*>(wire.data()), wire.size());
+    // Field 15, length-delimited, once per identity, in order.
+    EXPECT_EQ(w, std::string("\x7a\x20", 2) + std::string(32, 'R') + std::string("\x7a\x20", 2) + std::string(32, 'G'));
+    auto back = throughTheWire(d);
+    ASSERT_EQ(back.Toolchains.size(), 2u);
+    EXPECT_EQ(str(back.Toolchains[0]), std::string(32, 'R'));
+    EXPECT_EQ(str(back.Toolchains[1]), std::string(32, 'G'));
+    // Unset, a job needs no toolchain a worker offers.
+    pb::JobDescription plain;
+    EXPECT_EQ(throughTheWire(plain).Toolchains.size(), 0u);
+}
+
+TEST(ContractDIST002, AWorkerReportsGoAndRustToolchainsAsCToolchains) {
+    // RegisterWorker.toolchains = 7, OfferedToolchain of kind = 1, version
+    // = 2, path = 3 and identity = 4: go and rust ones as C/C++ ones
+    // (DIST-002 rule 7).
+    pb::RegisterWorker r;
+    for (auto [kind, version, path, id] : {std::tuple{"gcc", "13.2.0", "/usr/bin/gcc", 'A'}, std::tuple{"go", "1.23.4", "/usr/local/go/bin/go", 'G'},
+                                           std::tuple{"rust", "1.83.0", "/usr/bin/rustc", 'R'}}) {
+        auto t = gopp::make_ptr<pb::OfferedToolchain>();
+        t->Kind = kind;
+        t->Version = version;
+        t->Path = path;
+        t->Identity = bytes(std::string(32, id));
+        r.Toolchains = gopp::append(std::move(r.Toolchains), t);
+    }
+    auto [wire, err] = gopp::proto::Marshal(r);
+    ASSERT_TRUE(err == nullptr);
+    std::string w(reinterpret_cast<const char*>(wire.data()), wire.size());
+    // Field 7 holding kind "go" (field 1) and version "1.23.4" (field 2).
+    EXPECT_NE(w.find(std::string("\x0a\x02go\x12\x06" "1.23.4")), std::string::npos) << "a go toolchain";
+    EXPECT_NE(w.find(std::string("\x0a\x04rust\x12\x06" "1.83.0")), std::string::npos) << "a rust toolchain";
+    pb::RegisterWorker back;
+    ASSERT_TRUE(gopp::proto::Unmarshal(std::span<const gopp::byte>(wire.data(), wire.size()), back) == nullptr);
+    ASSERT_EQ(back.Toolchains.size(), 3u);
+    EXPECT_EQ(std::string(back.Toolchains[1]->Kind), "go");
+    EXPECT_EQ(std::string(back.Toolchains[1]->Path), "/usr/local/go/bin/go");
+    EXPECT_EQ(str(back.Toolchains[1]->Identity), std::string(32, 'G'));
+    EXPECT_EQ(std::string(back.Toolchains[2]->Kind), "rust");
+    EXPECT_EQ(std::string(back.Toolchains[2]->Version), "1.83.0");
+    EXPECT_EQ(str(back.Toolchains[2]->Identity), std::string(32, 'R'));
+}
+
 TEST(ContractSANDBOX004, CapsIsField20OfJobInfluences) {
     // JobInfluences.caps = 20, repeated string (SANDBOX-004).
     pb::JobInfluences j;

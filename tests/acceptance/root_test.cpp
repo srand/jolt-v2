@@ -6,6 +6,8 @@
 #include "acceptance/image_program.hpp"
 #include "cache/local.hpp"
 #include "cli/clean.hpp"
+#include "engine/cpus.hpp"
+#include "engine/execute.hpp"
 #include "engine/session.hpp"
 #include "ident/hash.hpp"
 #include "ident/rust.hpp"
@@ -13,6 +15,9 @@
 #include "sandbox/sandbox.hpp"
 
 #include <gopp/bytes.hpp>
+#include <gopp/crypto/sha256.hpp>
+#include <gopp/io.hpp>
+#include <gopp/net/http/httptest.hpp>
 #include <gopp/os.hpp>
 
 #include <gtest/gtest.h>
@@ -69,6 +74,8 @@ class RootTest : public ::testing::Test {
 protected:
     std::string base, ws, cache;
     std::string printed;
+    // Serves downloads (DOWNLOAD-001), if a test starts it.
+    gopp::ptr<gopp::httptest::Server> server;
     static std::string fake;  // the image's program, built once
 
     static void SetUpTestSuite() {
@@ -140,6 +147,7 @@ config linux-amd64-gcc {
         WriteFile(Join(base, "secret.txt"), "the machine's\n");
     }
     void TearDown() override {
+        if (server) server->Close();
         if (!base.empty()) RemoveAll(base);
     }
     void write(const std::string& rel, const std::string& text) { WriteFile(Join(ws, rel), text); }
@@ -151,6 +159,7 @@ config linux-amd64-gcc {
         o.requests = requests;
         o.cache_dir = cache;
         o.print = [this](const std::string& s) { printed += s; };
+        if (server) o.http.transport = server->Client().Transport;
         return RunSession(o);
     }
     static std::string errors(const SessionResult& r) {
@@ -890,4 +899,339 @@ TEST_F(RootTest, SANDBOX008_ARustListJobAndTheTestJobsItCreatesRunTheImagesCargo
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
     EXPECT_TRUE(ranJob(r, "rust.list")) << printed;
     EXPECT_TRUE(ranJob(r, "rust.test tool")) << printed;
+}
+
+// ---- SANDBOX-008 S07 to S12, ENGINE-012 S07 and S08
+
+// Rule 1 and S07: an image built with extract = true is published as
+// rootfs/, without an archive, so it can't be a root; the error names the
+// configuration and the task and says how to make it one.
+TEST_F(RootTest, SANDBOX008_S07_AnExtractedImageCantBeARoot) {
+    write("image/jolt.build", "task py.env {\n  use rule.oci.build\n  oci.extract = true\n}\n");
+    auto r = run({"test"});
+    ASSERT_NE(r.exit_code, 0) << printed;
+    const std::string e = errors(r);
+    EXPECT_NE(e.find("the configuration \"py-env\""), std::string::npos) << e;
+    EXPECT_NE(e.find("the task \"py.env\" has no archive"), std::string::npos) << e;
+    EXPECT_NE(e.find("as an OCI image archive"), std::string::npos) << e;
+    EXPECT_NE(e.find("not as rootfs/ (rule.oci.build with oci.extract = true)"), std::string::npos) << e;
+    // Without extract, the same image is a root.
+    write("image/jolt.build", "task py.env {\n  use rule.oci.build\n}\n");
+    r = run({"test"});
+    EXPECT_EQ(r.exit_code, 0) << errors(r) << printed;
+}
+
+// Rule 2 and S08: a job that Jolt performs itself, such as an http
+// download, runs as Jolt on the machine, as in any configuration, not in
+// the image; its fingerprint covers no image.
+TEST_F(RootTest, SANDBOX008_S08_AJobJoltPerformsItselfRunsAsJoltNotInTheImage) {
+    const std::string body = "the data\n";
+    server = gopp::httptest::NewTLSServer(
+        gopp::make_ptr<gopp::http::HandlerFunc>([body](gopp::http::ResponseWriter& w, gopp::http::Request&) { gopp::io::WriteString(w, body); }));
+    auto sum = gopp::sha256::Sum256(body);
+    std::string sha;
+    for (auto c : sum) sha += std::format("{:02x}", static_cast<unsigned>(c));
+    write("data/jolt.build", std::format("task data {{\n  use config.py-env\n  use rule.http.get {{\n    url     = \"{}/data.txt\"\n"
+                                         "    sha256  = \"{}\"\n    extract = false\n  }}\n}}\n",
+                                         server->URL.str(), sha));
+    auto r = run({"data"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    bool found = false;
+    for (const auto& rel : WalkTree(Join(ws, ".jolt/out/py-env/data"))) {
+        if (rel.ends_with("data.txt")) found = ReadFile(Join(ws, ".jolt/out/py-env/data", rel)) == body;
+    }
+    EXPECT_TRUE(found) << printed;
+    auto jobs = inspectJobs("data");
+    ASSERT_FALSE(jobs.empty());
+    for (const auto& j : jobs) {
+        ASSERT_TRUE(j.influences) << j.name;
+        EXPECT_EQ(j.influences->root, "") << j.name;
+    }
+}
+
+// Rule 3 and S09: LANG and TZ come from the image's ENV; the sandbox's
+// LANG=C.UTF-8 and TZ=UTC apply only when the image sets none.
+TEST_F(RootTest, SANDBOX008_S09_LangAndTzComeFromTheImage) {
+    auto r = run({"test"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_NE(report().find("LANG: C.UTF-8\nTZ: UTC\n"), std::string::npos) << report();
+    write("image/Dockerfile", std::string(imageDockerfile) + "ENV LANG=en_US.UTF-8\n");
+    r = run({"test"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_NE(report().find("LANG: en_US.UTF-8\nTZ: UTC\n"), std::string::npos) << report();
+    write("image/Dockerfile", std::string(imageDockerfile) + "ENV LANG=en_US.UTF-8 TZ=Europe/Stockholm\n");
+    r = run({"test"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_NE(report().find("LANG: en_US.UTF-8\nTZ: Europe/Stockholm\n"), std::string::npos) << report();
+}
+
+// Rule 2 and S10: a job in an image reads the image's own /etc/passwd and
+// /etc/group, not files that list only the user jolt.
+TEST_F(RootTest, SANDBOX008_S10_AJobInAnImageSeesTheImagesUsersAndGroups) {
+    write("image/passwd", "root:x:0:0:root:/root:/bin/sh\napp:x:1000:1000:app:/home/app:/bin/sh\n");
+    write("image/group", "root:x:0:\napp:x:1000:\n");
+    write("image/Dockerfile", std::string(imageDockerfile) + "COPY passwd /etc/passwd\nCOPY group /etc/group\n");
+    auto r = run({"test"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_NE(report().find("users: root app\n"), std::string::npos) << report();
+    // An image without them has none.
+    write("image/Dockerfile", imageDockerfile);
+    r = run({"test"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_NE(report().find("users: (no /etc/passwd)\n"), std::string::npos) << report();
+}
+
+// Rule 6 and S12: a worker given a job in an image whose description names
+// no C/C++ toolchain (JobDescription.root_toolchain), as a client of
+// another Jolt version sends it, fails the job if it uses one, naming the
+// job and the image's digest, and doesn't look the drivers up itself. The
+// worker's run request says so with root_toolchain_given and none
+// (dist::PrepareJob, tests/dist/wire_test.cpp); this is the executor the
+// worker runs it with.
+TEST_F(RootTest, SANDBOX008_S12_AJobInAnImageWithoutItsCToolchainFailsOnAWorker) {
+    write("image/Dockerfile", std::string(imageDockerfile) +
+                                  "COPY --chmod=755 fake /usr/bin/gcc\nCOPY --chmod=755 fake /usr/bin/g++\nCOPY --chmod=755 fake /usr/bin/ar\n");
+    auto r = run({"test"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    const std::string digest = imageDigest();
+    // The image's artifact, by the fingerprint of the job that built it.
+    std::string imageFp;
+    for (const auto& rel : WalkTree(Join(cache, "artifacts"))) {
+        if (rel.ends_with("/py.env.digest")) imageFp = rel.substr(3, 64);
+    }
+    ASSERT_EQ(imageFp.size(), 64u);
+    jolt::ident::Digest fp{};
+    for (std::size_t k = 0; k < fp.size(); ++k) fp[k] = static_cast<std::uint8_t>(std::stoi(imageFp.substr(2 * k, 2), nullptr, 16));
+    auto opened = jolt::cache::LocalCache::Open(cache);
+    ASSERT_TRUE(std::holds_alternative<std::unique_ptr<jolt::cache::LocalCache>>(opened));
+    auto& lc = *std::get<std::unique_ptr<jolt::cache::LocalCache>>(opened);
+    CpuSlots cpus(Join(base, "cpus"));
+    Executor exec(ws, lc, cpus, [](const std::string&, const std::string&) -> std::optional<jolt::dsl::HostDef> { return std::nullopt; },
+                  [](const std::string&) {});
+    exec.KeepIndexUnchanged();
+    // A job that runs the configuration's C driver, ${toolchain.cc}.
+    jolt::dsl::DeclaredJob job;
+    job.id = "worker#1";
+    job.kind = "job";
+    job.file = "ext@py-env";
+    job.inputs.push_back(jolt::dsl::Value::Path("ext/ext.c"));
+    job.outputs = {"ext.o"};
+    jolt::dsl::Value cc = jolt::dsl::Value::String("");
+    cc.segments.clear();
+    cc.segments.emplace_back(jolt::dsl::Segment::Kind::placeholder, "toolchain.cc");
+    job.run = {cc, jolt::dsl::Value::String("-c"), jolt::dsl::Value::Path("ext/ext.c")};
+    job.resources.cpus = 1;
+    job.resources.timeout = 120;
+    write("ext/ext.c", "int main(void) { return 0; }\n");
+    jolt::dsl::Config cfg;
+    cfg.name = "py-env";
+    cfg.attrs["os"] = jolt::dsl::Value::String("linux");
+    cfg.attrs["arch"] = jolt::dsl::Value::String("amd64");
+    cfg.attrs["toolchain"] = jolt::dsl::Value::String("gcc");
+    cfg.exec_os = "linux";
+    cfg.exec_arch = "amd64";
+    RunRequest req;
+    req.job = &job;
+    req.config = &cfg;
+    req.name = "ext@py-env job ext.o";
+    req.task = "ext";
+    req.task_dir = "ext";
+    req.producers[imageFp] = fp;
+    RootImage root;
+    root.archive = jolt::dsl::Value::Generated(imageFp, "");
+    root.known_digest = digest;
+    req.root = root;
+    req.root_toolchain_given = true;  // and none
+    req.inspect = true;
+    req.lookup_only = true;
+    auto res = exec.Run(req);
+    ASSERT_TRUE(res.error) << "the compile ran without a C/C++ toolchain";
+    EXPECT_NE(res.error->find("ext@py-env job ext.o"), std::string::npos) << *res.error;
+    EXPECT_NE(res.error->find(digest), std::string::npos) << *res.error;
+    EXPECT_NE(res.error->find("names no C/C++ toolchain"), std::string::npos) << *res.error;
+    // With the drivers the client found, the same request computes its
+    // fingerprint (S11).
+    req.root_toolchain = RootDrivers{"gcc", "/usr/bin/gcc", "/usr/bin/g++", "/usr/bin/ar"};
+    res = exec.Run(req);
+    EXPECT_FALSE(res.error) << *res.error;
+}
+
+// ENGINE-012 rule 1 and S07: jolt clean --yes removes the roots of images
+// that no job uses, and keeps one that a running job uses, naming its
+// directory.
+TEST_F(RootTest, ENGINE012_S07_RemovingEverythingKeepsTheImageRootARunningJobUses) {
+    auto r = run({"test"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    const std::string first = imageDigest().substr(7);
+    write("image/Dockerfile", std::string(imageDockerfile) + "ENV IMAGE_VAR=two\n");
+    r = run({"test"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    auto roots = ReadDirNames(Join(cache, "roots"));
+    ASSERT_EQ(roots.size(), 2u);
+    const std::string second = roots[0] == first ? roots[1] : roots[0];
+    // A running build's job staged in the second.
+    auto opened = jolt::cache::LocalCache::Open(cache);
+    auto& lc = *std::get<std::unique_ptr<jolt::cache::LocalCache>>(opened);
+    auto use = lc.UseRoot(second);
+    ASSERT_TRUE(use);
+    jolt::cli::CleanOptions o;
+    o.yes = true;
+    o.cache_dir = cache;
+    gopp::bytes::Buffer out, err;
+    ASSERT_EQ(jolt::cli::Clean(o, ws, out, err), 0) << out.String().str() << err.String().str();
+    EXPECT_FALSE(Exists(Join(cache, "roots", first)));
+    EXPECT_TRUE(IsRegular(Join(cache, "roots", second, "rootfs/usr/bin/python3")));
+    const std::string said = out.String().str();
+    EXPECT_NE(said.find("kept the image root " + Join(cache, "roots", second) + ", which a running job uses"), std::string::npos) << said;
+    use.reset();
+}
+
+// ENGINE-012 rule 3 and S08: jolt clean <request> removes the artifacts of
+// the task's jobs, and no image root, which serves every job of an image
+// whatever its task.
+TEST_F(RootTest, ENGINE012_S08_RemovingOneTasksResultsKeepsTheImageRoots) {
+    auto r = run({"test"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    const auto fps = instance(r, "test@py-env")->fingerprints;
+    ASSERT_FALSE(fps.empty());
+    const std::string root = Join(cache, "roots", imageDigest().substr(7));
+    ASSERT_TRUE(IsRegular(Join(root, "rootfs/usr/bin/python3")));
+    jolt::cli::CleanOptions o;
+    o.cache_dir = cache;
+    o.requests = {"test"};
+    gopp::bytes::Buffer out, err;
+    ASSERT_EQ(jolt::cli::Clean(o, ws, out, err), 0) << out.String().str() << err.String().str();
+    for (const auto& fp : fps) EXPECT_FALSE(IsDir(Join(cache, "artifacts", fp.substr(0, 2), fp))) << fp;
+    EXPECT_TRUE(IsRegular(Join(root, "rootfs/usr/bin/python3")));
+    // The next build runs the job again in the same root, without
+    // unpacking it again.
+    const long long unpacked = ModTime(Join(root, "config.json"));
+    r = run({"test"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_EQ(executed(r, "test@py-env ").size(), 1u) << printed;
+    EXPECT_EQ(ModTime(Join(root, "config.json")), unpacked);
+}
+
+// ---- RUST-001 S07 and S08, with the program of the images as rustc and
+// cargo outside any image
+
+namespace {
+
+// Sets PATH for a test, and restores it.
+struct PathFirst {
+    std::string old;
+    explicit PathFirst(const std::string& dir) : old(gopp::os::Getenv("PATH").view()) { gopp::os::Setenv("PATH", dir + ":" + old); }
+    ~PathFirst() { gopp::os::Setenv("PATH", old); }
+};
+
+}  // namespace
+
+class RustLinkTest : public RootTest {
+protected:
+    std::string rustc, cargo, sysroot;
+    std::unique_ptr<PathFirst> path;
+
+    void SetUp() override {
+        RootTest::SetUp();
+        if (IsSkipped() || HasFatalFailure()) return;
+        // rustc and cargo at <base>/rust/bin, its sysroot <base>/rust with
+        // the standard libraries of both targets, first on PATH.
+        sysroot = Join(base, "rust");
+        rustc = Join(sysroot, "bin/rustc");
+        cargo = Join(sysroot, "bin/cargo");
+        MkdirAll(Join(sysroot, "bin"));
+        for (const auto& p : {rustc, cargo}) {
+            ASSERT_TRUE(CopyFile(fake, p));
+            ASSERT_TRUE(Chmod(p, 0755));
+        }
+        for (const char* t : {"x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu"}) {
+            WriteFile(Join(sysroot, std::string("lib/rustlib/") + t + "/lib/marker"), "\n");
+        }
+        path = std::make_unique<PathFirst>(Join(sysroot, "bin"));
+        write("jolt.workspace", std::string(workspaceText) + "config linux-amd64 {\n  os        = \"linux\"\n  arch      = \"amd64\"\n"
+                                                             "  toolchain = [\"gcc\", \"rust\"]\n}\n"
+                                                             "config linux-arm64 {\n  os        = \"linux\"\n  arch      = \"arm64\"\n"
+                                                             "  toolchain = [\"gcc\", \"rust\"]\n  exec {\n    os   = \"linux\"\n"
+                                                             "    arch = \"amd64\"\n  }\n}\n");
+        write("tool/jolt.build", "task tool {\n  use rule.rust.executable\n}\n");
+        write("tool/Cargo.toml", "[package]\nname = \"tool\"\nversion = \"0.1.0\"\nedition = \"2021\"\n");
+        write("tool/Cargo.lock", "version = 4\n\n[[package]]\nname = \"tool\"\nversion = \"0.1.0\"\n");
+        write("tool/build.rs", "fn main() {}\n");
+        write("tool/src/main.rs", "fn main() {}\n");
+    }
+    void TearDown() override {
+        path.reset();
+        RootTest::TearDown();
+    }
+    // The identity of the rust toolchain, as Jolt computes it (RUST-001).
+    jolt::ident::Digest rustIdentity() {
+        jolt::ident::WorkspaceIndex index(Join(base, "index-ws"), Join(base, "index"));
+        auto t = jolt::ident::DiscoverRust(rustc, cargo, index, Join(base, "rust-cache"));
+        EXPECT_TRUE(std::holds_alternative<jolt::ident::RustToolchain>(t)) << std::get<std::string>(t);
+        return t.index() ? jolt::ident::Digest{} : std::get<jolt::ident::RustToolchain>(t).identity;
+    }
+    // The identity of gcc, the toolchain of linux-amd64-gcc, of linux-amd64
+    // and linux-arm64, and of the builtin configuration host: that of app's
+    // compile.
+    jolt::ident::Digest gccIdentity() {
+        auto r = run({"app"});
+        EXPECT_EQ(r.exit_code, 0) << errors(r) << printed;
+        for (const auto& j : inspectJobs("app")) {
+            if (j.kind == "cxx.compile" && j.influences) return j.influences->toolchain;
+        }
+        ADD_FAILURE() << "no compile of app";
+        return {};
+    }
+    // The rust.build job's toolchain identity, as jolt inspect gives it.
+    jolt::ident::Digest buildIdentity(const std::string& request) {
+        for (const auto& j : inspectJobs(request)) {
+            if (j.kind == "rust.build" && j.influences) return j.influences->toolchain;
+        }
+        ADD_FAILURE() << "no rust.build job of " << request;
+        return {};
+    }
+    static jolt::ident::Digest withCxx(const jolt::ident::Digest& rust, const std::string& target, const jolt::ident::Digest& cxx) {
+        jolt::ident::Hasher h;
+        jolt::ident::Encoder e(h);
+        e.Field("rust-cxx-toolchains");
+        e.Bytes(jolt::ident::RustTargetIdentity(rust, target));
+        e.Bytes(cxx);
+        return h.Final();
+    }
+};
+
+// Rules 5 and 7 and S07: without cc, the configuration's C/C++ toolchain
+// still links the program, as cargo's linker (its C driver), without CC,
+// CXX or AR, and its identity counts in the job's fingerprint.
+TEST_F(RustLinkTest, RUST001_S07_WithoutCcTheCToolchainStillLinksTheProgram) {
+    const jolt::ident::Digest gcc = gccIdentity();
+    auto r = run({"tool@linux-amd64"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    const std::string program = ReadFile(Join(ws, ".jolt/out/linux-amd64/tool/bin/tool"));
+    const std::string prefix = "built by " + cargo + " 1.80.0 with " + rustc + ", linked by /";
+    EXPECT_TRUE(program.starts_with(prefix)) << program;
+    EXPECT_EQ(program.find("(none)"), std::string::npos) << program;
+    // Not cross-compiling: one linker, the configuration's.
+    EXPECT_EQ(program.find("for aarch64"), std::string::npos) << program;
+    EXPECT_EQ(jolt::ident::Hex(buildIdentity("tool@linux-amd64")), jolt::ident::Hex(withCxx(rustIdentity(), "x86_64-unknown-linux-gnu", gcc)));
+}
+
+// Rules 7 and 8 and S08: cross-compiling for aarch64 on an amd64 machine,
+// the build scripts are linked with the C driver of the toolchain of the
+// builtin configuration host, as cargo's linker for the host triple, and
+// the program with the configuration's; the fingerprint covers both C/C++
+// toolchains' identities.
+TEST_F(RustLinkTest, RUST001_S08_BuildScriptsAreLinkedWithTheHostConfigurationsToolchainWhenCrossCompiling) {
+    const jolt::ident::Digest gcc = gccIdentity();
+    auto r = run({"tool@linux-arm64"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    const std::string program = ReadFile(Join(ws, ".jolt/out/linux-arm64/tool/bin/tool"));
+    // The host triple's linker, then the target's.
+    const std::string prefix = "built by " + cargo + " 1.80.0 with " + rustc + ", linked by ";
+    ASSERT_TRUE(program.starts_with(prefix)) << program;
+    const std::string hostLinker = program.substr(prefix.size(), program.find('\n') - prefix.size());
+    EXPECT_TRUE(hostLinker.starts_with("/")) << program;
+    EXPECT_NE(program.find("\nfor aarch64-unknown-linux-gnu linked by /"), std::string::npos) << program;
+    const jolt::ident::Digest expected = jolt::ident::RustHostLinkerIdentity(withCxx(rustIdentity(), "aarch64-unknown-linux-gnu", gcc), gcc);
+    EXPECT_EQ(jolt::ident::Hex(buildIdentity("tool@linux-arm64")), jolt::ident::Hex(expected));
 }

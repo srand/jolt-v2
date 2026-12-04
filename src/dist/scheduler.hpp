@@ -135,7 +135,7 @@ private:
         gopp::ptr<pb::JobDescription> description;
         std::string name;
         std::string os, arch;
-        std::string toolchain;    // the identity it needs, empty for any
+        std::vector<std::string> toolchains;  // the identities it needs, each of them (JobDescription.toolchains); none for any
         std::string nix;          // the identity of the Nix environment it needs, empty for none (DIST-005)
         // The capabilities it needs a worker to offer: all of its own but
         // network, which every worker has (SANDBOX-005, SANDBOX-006,

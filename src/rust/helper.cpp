@@ -7,7 +7,8 @@
 //
 // Options: --cargo=<cargo> --rustc=<rustc> --workspace=<dir>
 // --workspace-ws=<workspace path> --crates=<dir> --tmp=<dir> --target=<triple>
-// --linker=<cc> --cc= --cxx= --ar= --cflag=<flag>... --archive=<file>...
+// --linker=<cc> --host=<triple> --host-linker=<cc> --cc= --cxx= --ar=
+// --cflag=<flag>... --archive=<file>...
 // --shared=<file>... --lib=<name>... --generated=<dir> --bin=<name>
 // --out=<file> --report=<file> --depfile=<file> --listing=<file>
 #include "golang/primitives.hpp"
@@ -39,7 +40,7 @@ namespace {
 
 struct Options {
     std::string mode;
-    std::string cargo, rustc, workspace, workspace_ws, crates, tmp, target, linker;
+    std::string cargo, rustc, workspace, workspace_ws, crates, tmp, target, linker, host, host_linker;
     std::string cc, cxx, ar, generated, bin, out, report, depfile, listing;
     std::vector<std::string> cflags, archives, shared, libs, args;
 };
@@ -158,11 +159,17 @@ private:
             {"CARGO_INCREMENTAL", "0"},
             {"RUSTC", o_.rustc},
         };
-        if (!o_.linker.empty()) {
+        // cargo's linker for a triple: CARGO_TARGET_<TRIPLE>_LINKER.
+        auto linkerOf = [&](const std::string& triple, const std::string& cc) {
             std::string var = "CARGO_TARGET_";
-            for (char c : o_.target) var += c == '-' || c == '.' ? '_' : static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
-            e.emplace_back(var + "_LINKER", o_.linker);
-        }
+            for (char c : triple) var += c == '-' || c == '.' ? '_' : static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+            e.emplace_back(var + "_LINKER", cc);
+        };
+        if (!o_.linker.empty()) linkerOf(o_.target, o_.linker);
+        // Cross-compiling, the build scripts and procedural macros, built for
+        // the host, link with the host configuration's toolchain (RUST-001
+        // rule 8).
+        if (!o_.host_linker.empty() && !o_.host.empty() && o_.host != o_.target) linkerOf(o_.host, o_.host_linker);
         if (!o_.generated.empty()) e.emplace_back("JOLT_GENERATED_DIR", o_.generated);  // PROTO-003
         if (!o_.cc.empty()) {
             std::string cflags;
@@ -381,6 +388,7 @@ std::optional<int> ProgramMain(int argc, char** argv) {
         std::map<std::string, std::string*> single = {
             {"--cargo", &o.cargo},       {"--rustc", &o.rustc},     {"--workspace", &o.workspace}, {"--workspace-ws", &o.workspace_ws},
             {"--crates", &o.crates},     {"--tmp", &o.tmp},         {"--target", &o.target},       {"--linker", &o.linker},
+            {"--host", &o.host},         {"--host-linker", &o.host_linker},
             {"--cc", &o.cc},             {"--cxx", &o.cxx},         {"--ar", &o.ar},               {"--generated", &o.generated},
             {"--bin", &o.bin},           {"--out", &o.out},         {"--report", &o.report},       {"--depfile", &o.depfile},
             {"--listing", &o.listing},

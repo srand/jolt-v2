@@ -834,13 +834,18 @@ void Worker::runAttempt(ptr<pb::Assign> a, std::string key) {
         if (stopped(key)) return finish(key, std::nullopt);
     }
 
-    // The toolchain whose identity the job needs. A job whose description
-    // says its toolchain is the environment's Nix toolchain gets it from the
-    // environment, never from the worker's own toolchains (CXX-005,
-    // DIST-005); any other gets the installed toolchain of that identity,
-    // still the one reported (DIST-001, DIST-002). A job that uses no
-    // toolchain, such as a download (DOWNLOAD-001), has no identity to check.
-    std::optional<WorkerToolchain> tc;
+    // The toolchains whose identities the job needs. A job whose
+    // description says its toolchain is the environment's Nix toolchain
+    // gets it from the environment, never from the worker's own toolchains
+    // (CXX-005, DIST-005). Each identity the description lists
+    // (JobDescription.toolchains), C/C++, go or rust, is one of the
+    // installed toolchains the worker reported, still the same (DIST-001,
+    // DIST-002): the configuration's C/C++ toolchain, its go and rust
+    // toolchains, and a further C/C++ toolchain, the host configuration's,
+    // which links a cross-compiling rust job's build scripts (RUST-001 rule
+    // 8). A job that uses no toolchain, such as a download (DOWNLOAD-001),
+    // or the toolchains inside its image (SANDBOX-008), lists none.
+    std::optional<WorkerToolchain> tc, hostTc, goTc, rustTc;
     if (d.nix_toolchain && !d.execution.task_toolchain) {
         if (!env) return failed(std::format("{}: its toolchain is a Nix toolchain, but it names no Nix environment", d.name));
         auto found = nixToolchains(d, *env);
@@ -848,19 +853,21 @@ void Worker::runAttempt(ptr<pb::Assign> a, std::string key) {
             if (t.identity == d.influences.toolchain) tc = t;
         }
         if (!tc) return failed(NixToolchainMismatch(d.name, d.influences.toolchain, env->identity, found));
-    } else if (!d.execution.task_toolchain && !d.root && d.influences.toolchain != Digest{}) {  // in an image, the image's (SANDBOX-008)
+    }
+    for (const auto& wanted : d.toolchains) {
+        if (d.root) break;  // in an image, the image's (SANDBOX-008)
         WorkerToolchain reported;
         bool found = false;
         {
             std::lock_guard g(mu_);
             for (const auto& t : toolchains_) {
-                if (t.identity == d.influences.toolchain) {
+                if (t.identity == wanted) {
                     reported = t;
                     found = true;
                 }
             }
         }
-        if (!found) return returned(std::format("worker {} has no toolchain of identity {}", o_.id, ident::Hex(d.influences.toolchain)));
+        if (!found) return returned(std::format("worker {} has no toolchain of identity {}", o_.id, ident::Hex(wanted)));
         auto now = o_.identify(reported);
         if (auto* e = std::get_if<std::string>(&now)) return returned(std::format("the toolchain {}: {}", reported.path, *e));
         const WorkerToolchain& t = std::get<WorkerToolchain>(now);
@@ -876,10 +883,18 @@ void Worker::runAttempt(ptr<pb::Assign> a, std::string key) {
             if (send(registration(&all)) && !all) sendHeartbeat();
             return returned(std::format("the toolchain {} {} ({}) of worker {} changed", t.kind, t.version, t.path, o_.id));
         }
-        tc = t;
+        if (t.go) goTc = t;
+        else if (t.rust) rustTc = t;
+        else if (!tc && !d.execution.task_toolchain) tc = t;
+        else if (!hostTc) hostTc = t;
     }
 
-    auto prepared = PrepareJob(d, tc ? tc->kind : std::string());
+    // A go or rust job whose configuration's C/C++ toolchain the worker
+    // isn't asked for: its configuration names none of the worker's, and
+    // the job links with none (GO-001, RUST-001).
+    std::string kind = tc ? tc->kind : std::string();
+    if (!tc && !d.execution.task_toolchain && !d.nix_toolchain && (goTc || rustTc)) kind = goTc ? "go" : "rust";
+    auto prepared = PrepareJob(d, kind);
     if (auto* e = std::get_if<std::string>(&prepared)) return failed(*e);
     std::unique_ptr<WorkerJob> wj = std::move(std::get<std::unique_ptr<WorkerJob>>(prepared));
 
@@ -978,9 +993,45 @@ void Worker::runAttempt(ptr<pb::Assign> a, std::string key) {
     exec.SetHttp(o_.http);
     exec.SetMachine(machine_);  // SANDBOX-005, SANDBOX-006, SANDBOX-007
     if (env) exec.SetNixEnvironment(env, true);  // its variables, not the worker's (DIST-005)
-    if (tc) {
-        ident::ToolchainSpec spec = tc->spec;
-        exec.SetToolchainLookup([spec](const dsl::Config&) -> std::optional<std::variant<ident::ToolchainSpec, std::string>> { return spec; });
+    // The C/C++ toolchains: the configuration's, and the host
+    // configuration's, which is the configuration's when the description
+    // lists one C/C++ identity for both (RUST-001 rule 8).
+    std::optional<ident::ToolchainSpec> spec, hostSpec;
+    if (tc) spec = tc->spec;
+    if (hostTc) hostSpec = hostTc->spec;
+    else if (tc && !d.nix_toolchain) hostSpec = tc->spec;
+    if (spec || hostSpec) {
+        exec.SetToolchainLookup([spec, hostSpec](const dsl::Config& c) -> std::optional<std::variant<ident::ToolchainSpec, std::string>> {
+            const auto& s = c.host ? hostSpec : spec;
+            if (!s) return std::nullopt;
+            return *s;
+        });
+    }
+    dsl::Config hostConfig;
+    if (hostSpec) {
+        hostConfig.name = "host";
+        hostConfig.host = true;
+        hostConfig.attrs["os"] = dsl::Value::String(d.os);
+        hostConfig.attrs["arch"] = dsl::Value::String(d.arch);
+        hostConfig.exec_os = d.os;
+        hostConfig.exec_arch = d.arch;
+        const std::string hk = hostTc ? hostTc->kind : tc->kind;
+        hostConfig.attrs["toolchain"] = dsl::Value::String(hk);
+        if (auto b = dsl::BuiltinToolchains().find(hk); b != dsl::BuiltinToolchains().end()) hostConfig.toolchains.push_back(b->second);
+    }
+    exec.SetHostConfig([&hostConfig, has = hostSpec.has_value(), &d]() -> std::variant<const dsl::Config*, std::string> {
+        if (!has) return std::format("the description of {} names no C/C++ toolchain for the configuration host", d.name);
+        return &hostConfig;
+    });
+    // The go and rust toolchains of the identities the job needs (GO-001,
+    // RUST-001), not those on the worker's PATH.
+    if (goTc) {
+        ident::GoToolchain g = *goTc->go;
+        exec.SetGoLookup([g](const dsl::Config&) -> std::optional<ident::GoToolchain> { return g; });
+    }
+    if (rustTc) {
+        ident::RustToolchain r = *rustTc->rust;
+        exec.SetRustLookup([r](const dsl::Config&) -> std::optional<ident::RustToolchain> { return r; });
     }
     cache::Client* client = cache_.get();
     std::vector<cache::NewIncludeRecord> records;

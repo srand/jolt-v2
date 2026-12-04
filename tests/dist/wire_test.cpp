@@ -606,3 +606,25 @@ TEST(WireIDENT002, AWorkerRebuildsAPlainJobsCandidatesAndDepfile) {
     ASSERT_TRUE(std::holds_alternative<std::string>(failed));
     EXPECT_NE(std::get<std::string>(failed).find("the candidate \"other#3:gen/y.proto\""), std::string::npos);
 }
+
+// The identities the scheduler chose of the toolchains a job uses go with
+// its description, in order (JobDescription.toolchains, DIST-001 rule 10);
+// one that isn't a digest isn't valid.
+TEST(WireDIST001, TheChosenToolchainIdentitiesGoWithTheDescription) {
+    Description desc;
+    desc.name = "tool rust.build tool";
+    desc.influences = rich();
+    ident::Digest cxx{}, rust{};
+    cxx.fill(0xa1);
+    rust.fill(0xb2);
+    desc.toolchains = {cxx, rust};
+    auto wire = ToWire(desc);
+    ASSERT_EQ(wire.Toolchains.size(), 2u);
+    auto back = FromWire(wire);
+    ASSERT_TRUE(std::holds_alternative<Description>(back)) << std::get<std::string>(back);
+    EXPECT_EQ(std::get<Description>(back).toolchains, (std::vector<ident::Digest>{cxx, rust}));
+    wire.Toolchains[1] = wire.Toolchains[1].Sub(0, 31);
+    auto bad = FromWire(wire);
+    ASSERT_TRUE(std::holds_alternative<std::string>(bad));
+    EXPECT_NE(std::get<std::string>(bad).find("toolchains"), std::string::npos) << std::get<std::string>(bad);
+}

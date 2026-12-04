@@ -50,6 +50,10 @@ struct JobSpec {
     bool nix_toolchain = false;  // its toolchain is the environment's Nix toolchain (DIST-005)
     std::vector<std::string> caps = {};  // its capabilities (SANDBOX-004 to SANDBOX-007)
     bool root = false;  // runs in an image (SANDBOX-008)
+    // More identities of toolchains it uses, besides toolchain's: a go
+    // job's go and a rust job's rust toolchain (JobDescription.toolchains,
+    // DIST-001).
+    std::vector<char> more = {};
 };
 
 // The identity of a build's Nix environment (DIST-005).
@@ -245,9 +249,13 @@ struct Sim {
         for (const auto& c : j.caps) d->Influences->Caps = gopp::append(std::move(d->Influences->Caps), gopp::string(c));
         if (j.toolchain) {
             d->Influences->Toolchain = bytes(identity(j.toolchain));
+            // As the client lists it: not the environment's Nix toolchain,
+            // nor one inside an image (DIST-001).
+            if (!j.nix_toolchain && !j.root) d->Toolchains = gopp::append(std::move(d->Toolchains), bytes(identity(j.toolchain)));
         } else {
             d->Execution->TaskToolchain = gopp::make_ptr<pb::TaskToolchain>();
         }
+        for (char m : j.more) d->Toolchains = gopp::append(std::move(d->Toolchains), bytes(identity(m)));
         c.Description = d;
         return c;
     }
@@ -294,6 +302,103 @@ TEST(SchedulerDIST001, S06_JobsGoOnlyToWorkersWithTheBuildsToolchainIdentity) {
     sim.tick();
     EXPECT_TRUE(sim.assigned("b1").empty());
     EXPECT_EQ(sim.assigned("a1").size() + sim.assigned("a2").size() + sim.assigned("a3").size(), 24u);  // 8 CPUs each
+}
+
+// A request of a configuration's go or rust toolchain (GO-001, RUST-001).
+static gopp::ptr<pb::ToolchainRequest> requestOf(const std::string& kind) {
+    auto t = gopp::make_ptr<pb::ToolchainRequest>();
+    t->Configuration = "linux-amd64-gcc";
+    t->Platform = gopp::make_ptr<pb::Platform>();
+    t->Platform->Os = "linux";
+    t->Platform->Arch = "amd64";
+    t->Kind = kind;
+    return t;
+}
+
+// Rule 10: the scheduler chooses an identity of a configuration's go
+// toolchain as of its C/C++ toolchain, and a go job goes only to workers
+// that report the chosen go identity (JobDescription.toolchains).
+TEST(SchedulerDIST001, S26_AGoJobGoesOnlyToWorkersWithTheChosenGoToolchain) {
+    Sim sim;
+    sim.worker("w1", {{"gcc", "13.2.0", 'A'}, {"go", "1.23.4", 'G'}});
+    sim.worker("w2", {{"gcc", "13.2.0", 'A'}});
+    const auto b = buildId('1');
+    auto o = sim.openMsg(b);
+    o.Toolchains = gopp::append(std::move(o.Toolchains), requestOf("go"));
+    ASSERT_TRUE(sim.open(ci, std::move(o)).status.ok());
+    auto ev = sim.events(b);
+    ASSERT_FALSE(ev.empty());
+    ASSERT_TRUE(ev[0].Opened);
+    ASSERT_EQ(ev[0].Opened->Toolchains.size(), 2u);
+    EXPECT_EQ(text(ev[0].Opened->Toolchains[0]->Identity), identity('A'));
+    EXPECT_EQ(text(ev[0].Opened->Toolchains[1]->Identity), identity('G'));  // the go that w1 reports
+    // Go build jobs without cgo: only the go toolchain's identity.
+    std::vector<JobSpec> jobs;
+    for (std::uint64_t k = 1; k <= 4; ++k) jobs.push_back({.id = k, .toolchain = 0, .more = {'G'}});
+    ASSERT_TRUE(sim.submit(b, jobs).ok());
+    sim.tick();
+    EXPECT_TRUE(sim.assigned("w2").empty());
+    EXPECT_EQ(sim.assigned("w1").size(), 4u);
+}
+
+// Rule 10: a rust job that links with the configuration's C/C++ toolchain
+// needs a worker that reports both chosen identities, its rust toolchain's
+// and its C/C++ toolchain's; a combination of them (influences.toolchain)
+// isn't compared with what workers offer.
+TEST(SchedulerDIST001, S27_ARustJobThatLinksWithTheCToolchainNeedsBothIdentities) {
+    Sim sim;
+    sim.worker("w1", {{"gcc", "13.2.0", 'A'}, {"rust", "1.83.0", 'R'}});
+    sim.worker("w2", {{"rust", "1.83.0", 'R'}});
+    sim.worker("w3", {{"gcc", "13.2.0", 'A'}});
+    const auto b = buildId('1');
+    auto o = sim.openMsg(b);
+    o.Toolchains = gopp::append(std::move(o.Toolchains), requestOf("rust"));
+    ASSERT_TRUE(sim.open(ci, std::move(o)).status.ok());
+    auto ev = sim.events(b);
+    ASSERT_FALSE(ev.empty());
+    ASSERT_TRUE(ev[0].Opened);
+    ASSERT_EQ(ev[0].Opened->Toolchains.size(), 2u);
+    EXPECT_EQ(text(ev[0].Opened->Toolchains[1]->Identity), identity('R'));
+    // Its influences.toolchain combines them: 'C' is no worker's identity.
+    JobSpec j{.id = 1, .toolchain = 'A', .more = {'R'}};
+    auto cj = sim.job(j);
+    cj.Description->Influences->Toolchain = bytes(identity('C'));
+    pb::ClientEvent e;
+    e.Jobs = gopp::make_ptr<pb::SubmitJobs>();
+    e.Jobs->Jobs = gopp::append(std::move(e.Jobs->Jobs), gopp::make_ptr<pb::ClusterJob>(cj));
+    ASSERT_TRUE(sim.client(b, e).ok());
+    sim.tick();
+    EXPECT_TRUE(sim.assigned("w2").empty());
+    EXPECT_TRUE(sim.assigned("w3").empty());
+    EXPECT_EQ(sim.assigned("w1").size(), 1u);
+}
+
+// Rule 10: a job whose toolchain identity no registered worker reports
+// fails after the no-worker wait, naming each identity it needs with its kind.
+TEST(SchedulerDIST001, AGoJobThatNoWorkerCanRunNamesItsToolchains) {
+    Sim sim;
+    sim.worker("w1", {{"gcc", "13.2.0", 'A'}});
+    sim.worker("w2", {{"go", "1.23.4", 'G'}});
+    const auto b = buildId('1');
+    auto o = sim.openMsg(b);
+    o.Toolchains = gopp::append(std::move(o.Toolchains), requestOf("go"));
+    ASSERT_TRUE(sim.open(ci, std::move(o)).status.ok());
+    sim.events(b);
+    // A go job with cgo: both identities, which no worker has together.
+    ASSERT_TRUE(sim.submit(b, {{.id = 1, .toolchain = 'A', .more = {'G'}}}).ok());
+    sim.tick();
+    EXPECT_TRUE(sim.assigned("w1").empty());
+    EXPECT_TRUE(sim.assigned("w2").empty());
+    sim.tick(30s);
+    sim.heartbeat("w1");
+    sim.heartbeat("w2");
+    sim.tick(30s);
+    auto f = finished(sim.events(b));
+    ASSERT_EQ(f.size(), 1u);
+    EXPECT_EQ(f[0].State, pb::JobState::FAILED);
+    std::string err = str(f[0].Error);
+    EXPECT_TRUE(contains(err, "gcc toolchain identity 4141414141414141")) << err;
+    EXPECT_TRUE(contains(err, "go toolchain identity 4747474747474747")) << err;
 }
 
 TEST(SchedulerDIST001, S19_AToolchainVersionMatchesTheWorkerVersionsItIsAPrefixOf) {

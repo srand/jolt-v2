@@ -276,9 +276,6 @@ Status Scheduler::submit(Build& b, const pb::SubmitJobs& s, Clock::time_point no
             j.os = str(d.Platform->Os);
             j.arch = str(d.Platform->Arch);
         }
-        // A toolchain a task provides isn't reported by workers (DIST-001).
-        const bool taskToolchain = d.Execution && d.Execution->TaskToolchain;
-        std::string toolchain = text(d.Influences->Toolchain);
         if (d.NixEnvironment.size() > 0) {
             j.nix = text(d.NixEnvironment);
         }
@@ -288,14 +285,20 @@ Status Scheduler::submit(Build& b, const pb::SubmitJobs& s, Clock::time_point no
             std::string c = str(d.Influences->Caps[k]);
             if (c != "network") j.caps.push_back(std::move(c));
         }
-        // A job whose toolchain is the environment's Nix toolchain says so:
-        // it is placed by has_nix, not by the toolchains workers offer, and
-        // the worker realises it from the environment. Any other job needs
-        // a worker that reports its identity, which the scheduler chose
-        // (DIST-001, DIST-005).
-        // A job in an image is placed by its execution platform only: its
-        // toolchain is inside the image (SANDBOX-008).
-        if (!taskToolchain && !d.NixToolchain && !d.Root && !toolchain.empty() && !allZero(toolchain)) j.toolchain = toolchain;
+        // A worker that reports each identity the scheduler chose of the
+        // toolchains the job uses: its C/C++, go and rust toolchains', as
+        // the description lists them (JobDescription.toolchains, DIST-001).
+        // Not influences.toolchain, which may combine several identities.
+        // A toolchain a task provides, the Nix toolchain of the environment
+        // (placed by has_nix, DIST-005) and one inside an image (placed by
+        // its execution platform only, SANDBOX-008) aren't listed.
+        if (!d.Root) {
+            for (std::size_t t = 0; t < d.Toolchains.size(); ++t) {
+                std::string id = text(d.Toolchains[t]);
+                if (id.empty() || allZero(id) || std::find(j.toolchains.begin(), j.toolchains.end(), id) != j.toolchains.end()) continue;
+                j.toolchains.push_back(std::move(id));
+            }
+        }
         if (d.Execution && d.Execution->Resources) {
             j.cpus = std::max<int>(1, static_cast<int>(d.Execution->Resources->Cpus));
             if (d.Execution->Resources->Memory) j.memory = static_cast<std::int64_t>(*d.Execution->Resources->Memory);
@@ -710,7 +713,7 @@ void Scheduler::updateReadiness(Build& b, Job& j, Clock::time_point now) {
         Job probe;
         probe.os = j.os;
         probe.arch = j.arch;
-        probe.toolchain = j.toolchain;
+        probe.toolchains = j.toolchains;
         probe.nix = j.nix;
         probe.caps = j.caps;
         probe.cpus = j.cpus;
@@ -779,11 +782,15 @@ std::set<std::string> Scheduler::eligible(const Build& b, const Job& j) const {
         // A job that needs a Nix environment: only workers with Nix that
         // haven't failed to prepare it since they registered (DIST-005).
         if (!j.nix.empty() && (!r.HasNix || w.envs_unavailable.contains(j.nix))) continue;
-        if (!j.toolchain.empty()) {
+        // Each toolchain identity it needs, among those the worker reports
+        // (RegisterWorker.toolchains): C/C++, go and rust alike (DIST-001).
+        bool offersAll = true;
+        for (const auto& t : j.toolchains) {
             bool offers = false;
-            for (std::size_t k = 0; k < r.Toolchains.size() && !offers; ++k) offers = r.Toolchains[k] && text(r.Toolchains[k]->Identity) == j.toolchain;
-            if (!offers) continue;
+            for (std::size_t k = 0; k < r.Toolchains.size() && !offers; ++k) offers = r.Toolchains[k] && text(r.Toolchains[k]->Identity) == t;
+            offersAll = offersAll && offers;
         }
+        if (!offersAll) continue;
         // Every capability it needs, among those the worker offers
         // (RegisterWorker.caps; SANDBOX-005, SANDBOX-006, SANDBOX-007).
         if (!offersCaps(r, j.caps)) continue;
@@ -949,12 +956,17 @@ bool Scheduler::offersCaps(const pb::RegisterWorker& r, const std::vector<std::s
 
 std::string Scheduler::noWorkerError(const Build& b, const Job& j) const {
     std::string toolchain;
-    if (!j.toolchain.empty()) {
+    for (const auto& t : j.toolchains) {
+        // Its kind, as the request the scheduler chose it for names it, or
+        // else a request of the job's configuration without a choice.
         std::string kind;
         for (const auto& w : b.toolchains) {
-            if (str(w.request.Configuration) == str(j.description->Configuration)) kind = str(w.request.Kind) + " ";
+            if (w.identity == t) kind = str(w.request.Kind) + " ";
         }
-        toolchain = std::format(" and the {}toolchain identity {}", kind, hex(j.toolchain));
+        for (const auto& w : b.toolchains) {
+            if (kind.empty() && w.identity.empty() && str(w.request.Configuration) == str(j.description->Configuration)) kind = str(w.request.Kind) + " ";
+        }
+        toolchain += std::format(" and the {}toolchain identity {}", kind, hex(t));
     }
     std::string memory;
     bool anyHasIt = false;

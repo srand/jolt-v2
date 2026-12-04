@@ -140,3 +140,21 @@ TEST_F(SandboxRootTest, SANDBOX008_ProgramsAreFoundOnPathInsideTheImage) {
     ASSERT_TRUE(r.error);
     EXPECT_NE(r.error->find("not found on the job's PATH"), std::string::npos) << *r.error;
 }
+
+// SANDBOX-008 rule 2 and S10: a job in an image sees the image's own
+// /etc/passwd and /etc/group, as the image has them, not files that list
+// only the user and group jolt (SANDBOX-002).
+TEST_F(SandboxRootTest, SANDBOX008_S10_AJobInAnImageSeesTheImagesUsersAndGroups) {
+    WriteFile(Join(dir, "image/etc/passwd"), "root:x:0:0:root:/root:/bin/sh\napp:x:1000:1000:app:/home/app:/bin/sh\n");
+    WriteFile(Join(dir, "image/etc/group"), "root:x:0:\napp:x:1000:\n");
+    auto r = run({"read", "/etc/passwd"});
+    EXPECT_EQ(r.exit_code, 0) << r.output;
+    EXPECT_EQ(r.output, "root:x:0:0:root:/root:/bin/sh\napp:x:1000:1000:app:/home/app:/bin/sh\n");
+    r = run({"read", "/etc/group"});
+    EXPECT_EQ(r.exit_code, 0) << r.output;
+    EXPECT_EQ(r.output, "root:x:0:\napp:x:1000:\n");
+    // Read-only, as the rest of the image.
+    r = run({"write", "/etc/passwd", "jolt:x:1000:1000::/home:/bin/sh"});
+    EXPECT_NE(r.exit_code, 0) << r.output;
+    EXPECT_EQ(ReadFile(Join(dir, "image/etc/passwd")), "root:x:0:0:root:/root:/bin/sh\napp:x:1000:1000:app:/home/app:/bin/sh\n");
+}

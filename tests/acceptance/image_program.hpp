@@ -4,7 +4,8 @@
 // ${out}; gcc, g++ and ar act as a toolchain of version 13.2.0 that writes
 // text for objects, archives and programs; go acts as go 1.22.5 with its
 // GOROOT at /usr/lib/go, and rustc and cargo as rust 1.80.0 with its
-// sysroot at /usr, which write text for programs, list the packages of the
+// sysroot at /usr (run as <dir>/bin/go or <dir>/bin/rustc outside /usr, as
+// outside an image, GOROOT and the sysroot are <dir>), which write text for programs, list the packages of the
 // module or the workspace in their directory, and report their tests as
 // passing, with one more test skipped (go) or ignored (cargo) whose message
 // names the program and the environment it ran with; app prints "app ran".
@@ -29,6 +30,19 @@ static const char* base(const char* p) {
     return s ? s + 1 : p;
 }
 
+/* For a program run as <dir>/bin/<name> outside /usr, as outside an image:
+   <dir>, and 1; otherwise 0. */
+static int installed_at(const char* argv0, char* out, size_t size) {
+    if (argv0[0] != '/' || !strncmp(argv0, "/usr/", 5)) return 0;
+    snprintf(out, size, "%s", argv0);
+    for (int k = 0; k < 2; ++k) {
+        char* s = strrchr(out, '/');
+        if (!s || s == out) return 0;
+        *s = 0;
+    }
+    return 1;
+}
+
 /* python3 -m pytest <program> <report> <host path> */
 static int python(int argc, char** argv) {
     if (argc != 6) {
@@ -49,6 +63,26 @@ static int python(int argc, char** argv) {
     fprintf(r, "IMAGE_VAR: %s\n", v ? v : "(unset)");
     fprintf(r, "PATH: %s\n", getenv("PATH"));
     fprintf(r, "USER: %s\n", getenv("USER"));
+    const char* lang = getenv("LANG");
+    const char* tz = getenv("TZ");
+    fprintf(r, "LANG: %s\nTZ: %s\n", lang ? lang : "(unset)", tz ? tz : "(unset)");
+    /* The users /etc/passwd lists (SANDBOX-008 S10). */
+    FILE* pw = fopen("/etc/passwd", "r");
+    fprintf(r, "users:");
+    if (pw) {
+        char l[1024];
+        while (fgets(l, sizeof l, pw)) {
+            char* c = strchr(l, ':');
+            if (c) {
+                *c = 0;
+                fprintf(r, " %s", l);
+            }
+        }
+        fclose(pw);
+    } else {
+        fprintf(r, " (no /etc/passwd)");
+    }
+    fprintf(r, "\n");
     int p[2];
     if (pipe(p) != 0) return 1;
     pid_t pid = fork();
@@ -256,7 +290,12 @@ static void cc_version(const char* cc, char* out, size_t size) {
    $CC. */
 static int go(int argc, char** argv) {
     if (argc < 2) return 2;
-    if (!strcmp(argv[1], "env")) return puts("/usr/lib/go\ngo1.22.5") < 0;
+    if (!strcmp(argv[1], "env")) {
+        /* GOROOT: /usr/lib/go, or the directory above bin outside /usr. */
+        char goroot[4096];
+        if (!installed_at(argv[0], goroot, sizeof goroot)) snprintf(goroot, sizeof goroot, "/usr/lib/go");
+        return printf("%s\ngo1.22.5\n", goroot) < 0;
+    }
     if (!strcmp(argv[1], "list")) {
         char cwd[4096], dirs[64][256], pkg[512];
         if (!getcwd(cwd, sizeof cwd)) return 1;
@@ -300,7 +339,12 @@ static int go(int argc, char** argv) {
 static int rustc(int argc, char** argv) {
     for (int k = 1; k < argc; ++k) {
         if (!strcmp(argv[k], "-vV")) return puts("rustc 1.80.0 (image)\nbinary: rustc\nhost: x86_64-unknown-linux-gnu\nrelease: 1.80.0") < 0;
-        if (!strcmp(argv[k], "--print") && k + 1 < argc && !strcmp(argv[k + 1], "sysroot")) return puts("/usr") < 0;
+        if (!strcmp(argv[k], "--print") && k + 1 < argc && !strcmp(argv[k + 1], "sysroot")) {
+            /* /usr, or the directory above bin outside /usr. */
+            char sysroot[4096];
+            if (!installed_at(argv[0], sysroot, sizeof sysroot)) snprintf(sysroot, sizeof sysroot, "/usr");
+            return puts(sysroot) < 0;
+        }
     }
     fprintf(stderr, "rustc: unsupported\n");
     return 1;
@@ -375,6 +419,9 @@ static int cargo(int argc, char** argv) {
     }
     const char* linker = getenv("CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER");
     fprintf(f, "built by %s 1.80.0 with %s, linked by %s\n", argv[0], getenv("RUSTC"), linker ? linker : "(none)");
+    /* Cross-compiling for aarch64: the program's linker (RUST-001 S08). */
+    const char* target = getenv("CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER");
+    if (target) fprintf(f, "for aarch64-unknown-linux-gnu linked by %s\n", target);
     fclose(f);
     chmod(path, 0755);
     printf("{\"reason\":\"compiler-artifact\",\"target\":{\"name\":\"%s\",\"kind\":[\"bin\"]},\"executable\":\"%s\"}\n", bin, path);

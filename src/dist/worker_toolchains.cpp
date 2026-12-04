@@ -1,9 +1,11 @@
 #include "dist/worker_toolchains.hpp"
 
+#include "ident/index.hpp"
 #include "ident/nix.hpp"
 
 #include <gopp/os.hpp>
 #include <gopp/path/filepath.hpp>
+#include <gopp/sync.hpp>
 #include <gopp/sys/unix.hpp>
 
 #include <algorithm>
@@ -68,7 +70,23 @@ std::vector<ConfiguredToolchain> DetectToolchains(const std::string& path_env) {
             out.push_back(std::move(t));
         }
     }
+    // The go on PATH (GO-001), and rustc with cargo (RUST-001).
+    if (auto go = ident::FindOnPath("go", path_env); go && executable(*go)) out.push_back(ConfiguredToolchain{"go", *go});
+    if (auto rustc = ident::FindOnPath("rustc", path_env); rustc && executable(*rustc) && CargoOf(*rustc, path_env)) {
+        out.push_back(ConfiguredToolchain{"rust", *rustc});
+    }
     return out;
+}
+
+std::optional<std::string> CargoOf(const std::string& rustc, const std::string& path_env) {
+    auto slash = rustc.rfind('/');
+    if (slash != std::string::npos) {
+        std::string beside = rustc.substr(0, slash + 1) + "cargo";
+        if (executable(beside)) return beside;
+    }
+    auto found = ident::FindOnPath("cargo", path_env);
+    if (found && executable(*found)) return found;
+    return std::nullopt;
 }
 
 std::string CxxDriver(const ConfiguredToolchain& t) {
@@ -85,8 +103,49 @@ std::string CxxDriver(const ConfiguredToolchain& t) {
     return slash == std::string::npos ? name : t.driver.substr(0, slash + 1) + name;
 }
 
-std::variant<WorkerToolchain, std::string> IdentifyToolchain(const ConfiguredToolchain& t, const std::string& cache_dir) {
+namespace {
+
+// A go or rust toolchain of a worker, identified as the client's executor
+// identifies one (GO-001, RUST-001), the hashes of its files kept in an
+// index of the worker's own, so that only files whose size or modification
+// time changed are hashed again (IDENT-001 rule 13); one at a time.
+std::variant<WorkerToolchain, std::string> identifyGoOrRust(const ConfiguredToolchain& t, const std::string& cache_dir, const std::string& path_env) {
+    static gopp::sync::Mutex mu;
+    std::lock_guard g(mu);
+    auto [abs, aerr] = filepath::Abs(t.driver);
+    if (aerr) return std::format("{}: can't be found", t.driver);
+    const std::string exe = filepath::Clean(abs).str();
+    const std::string root = filepath::Join(cache_dir, "worker", "toolchains").str();
+    ident::WorkspaceIndex index(root, ident::IndexFileOf(cache_dir, root));
+    WorkerToolchain w;
+    w.kind = t.kind;
+    w.path = t.driver;
+    if (t.kind == "go") {
+        auto found = ident::DiscoverGo(exe, index, cache_dir);
+        if (auto* e = std::get_if<std::string>(&found)) return std::format("{}: {}", t.driver, *e);
+        w.go = std::get<ident::GoToolchain>(std::move(found));
+        w.version = w.go->version;
+        w.identity = w.go->identity;
+    } else {
+        auto cargo = CargoOf(t.driver, path_env.empty() ? std::string(gopp::os::Getenv("PATH").view()) : path_env);
+        if (!cargo) return std::format("{}: there is no cargo beside it or on PATH", t.driver);
+        auto [cabs, cerr] = filepath::Abs(*cargo);
+        if (cerr) return std::format("{}: its cargo {} can't be found", t.driver, *cargo);
+        auto found = ident::DiscoverRust(exe, filepath::Clean(cabs).str(), index, cache_dir);
+        if (auto* e = std::get_if<std::string>(&found)) return std::format("{}: {}", t.driver, *e);
+        w.rust = std::get<ident::RustToolchain>(std::move(found));
+        w.version = w.rust->version;
+        w.identity = w.rust->identity;
+    }
+    index.Save();
+    return w;
+}
+
+}  // namespace
+
+std::variant<WorkerToolchain, std::string> IdentifyToolchain(const ConfiguredToolchain& t, const std::string& cache_dir, const std::string& path_env) {
     if (t.kind == "msvc") return std::format("{}: msvc toolchains aren't supported on this machine yet", t.driver);
+    if (t.kind == "go" || t.kind == "rust") return identifyGoOrRust(t, cache_dir, path_env);
     auto spec = ident::DiscoverGnuToolchain(t.kind, CxxDriver(t));
     if (auto* e = std::get_if<std::string>(&spec)) return *e;
     WorkerToolchain w;

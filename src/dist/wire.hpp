@@ -108,6 +108,12 @@ struct Description {
     // With root, the C/C++ toolchain the client found inside the image, if
     // the job has one (JobDescription.root_toolchain).
     std::optional<engine::RootDrivers> root_toolchain;
+    // The identities the scheduler chose of the toolchains the job uses,
+    // each of which the worker it is assigned to offers
+    // (JobDescription.toolchains, DIST-001), as RunResult.toolchains lists
+    // them: its C/C++, go and rust toolchains', and a cross-compiling rust
+    // job's host configuration's C/C++ toolchain's last.
+    std::vector<ident::Digest> toolchains;
 };
 
 // The execution part of what the client's executor receives for a job;

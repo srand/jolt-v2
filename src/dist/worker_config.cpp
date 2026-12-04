@@ -164,8 +164,8 @@ private:
             }
             if (s.target[0] == "kind") {
                 t.kind = string(s);
-                if (t.kind != "gcc" && t.kind != "clang" && t.kind != "msvc") {
-                    fail(s.value->pos, std::format("toolchain kind \"{}\" isn't gcc, clang or msvc", t.kind));
+                if (t.kind != "gcc" && t.kind != "clang" && t.kind != "msvc" && t.kind != "go" && t.kind != "rust") {
+                    fail(s.value->pos, std::format("toolchain kind \"{}\" isn't gcc, clang, msvc, go or rust", t.kind));
                 }
             } else if (s.target[0] == "driver") {
                 t.driver = path(s);

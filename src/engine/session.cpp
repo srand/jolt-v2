@@ -546,6 +546,9 @@ public:
         executor_->SetMachine(machine_);                  // SANDBOX-005, SANDBOX-006, SANDBOX-007
         executor_->SetActivities(activities_->Starter());  // ENGINE-006
         executor_->SetJobLines([this](const std::string& line, const std::string& verbose) { emitJobLine(line, verbose); });
+        // The builtin configuration host, whose C/C++ toolchain links the
+        // build scripts of a rust job that cross-compiles (RUST-001 rule 8).
+        executor_->SetHostConfig([this]() -> std::variant<const dsl::Config*, std::string> { return config(std::string("host")); });
         // The build's Nix environment, from the Nix shell jolt.workspace
         // names (DIST-005); jolt list computes no fingerprints and needs
         // none.
@@ -1390,27 +1393,62 @@ private:
         return false;
     }
 
+    // Whether a program found on the PATH of the build's Nix environment is
+    // in the Nix store: a go or rust toolchain whose identity the client
+    // computes from the environment, as for a Nix C/C++ toolchain (CXX-005,
+    // DIST-005).
+    bool nixProgram(const std::string& name) const {
+        if (!nix_) return false;
+        auto exe = ident::FindOnPath(name, nix_->Variable("PATH").value_or(""));
+        if (!exe) return false;
+        auto [abs, err] = filepath::Abs(*exe);
+        return ident::InNixStore(err ? filepath::Clean(*exe).str() : abs.str());
+    }
+
+    // The request of a configuration's toolchain of a kind (DIST-001).
+    static dist::RemoteToolchainRequest toolchainRequest(const std::string& name, const dsl::Config& c, const dsl::Toolchain& t) {
+        dist::RemoteToolchainRequest r;
+        r.configuration = name;
+        std::tie(r.os, r.arch) = platformOf(c);
+        r.kind = t.kind;
+        r.version = t.version;  // the definition's (DSL-023)
+        return r;
+    }
+
     // Opens the build on the scheduler (DIST-001), under the shared cache's
     // build id, asking for an identity of every installed toolchain that
     // jolt.workspace's configurations name. An error exits with 2.
     std::optional<std::string> openRemote() {
         if (!shared_ || !shared_->client()) return std::string("--remote needs the shared cache of jolt.workspace");
+        bool rust = false;
         for (const auto& [name, c] : configs_) {
-            // Its C/C++ toolchain, unless a task provides it (DSL-016, DSL-023).
-            const dsl::Toolchain* tc = c.CxxToolchain();
-            if (!tc || !tc->task.empty()) continue;
             // A configuration with a root needs no toolchain of the workers:
             // its jobs find it inside the image (SANDBOX-008).
             if (c.root) continue;
-            dist::RemoteToolchainRequest r;
-            r.configuration = name;
-            std::tie(r.os, r.arch) = platformOf(c);
-            r.kind = tc->kind;
-            r.version = tc->version;  // the definition's (DSL-023)
-            // A Nix toolchain's identity comes from the build's Nix
-            // environment: the scheduler isn't asked for one (CXX-005, DIST-005).
-            if (nixToolchain(*tc)) continue;
-            toolchainRequests_.push_back(std::move(r));
+            // Its C/C++ toolchain, unless a task provides it (DSL-016,
+            // DSL-023), its go toolchain (GO-001) and its rust toolchain
+            // (RUST-001), one request per kind (DIST-001).
+            const dsl::Toolchain* tc = c.CxxToolchain();
+            if (tc && tc->task.empty() && !nixToolchain(*tc)) {
+                // A Nix toolchain's identity comes from the build's Nix
+                // environment: the scheduler isn't asked for one (CXX-005, DIST-005).
+                toolchainRequests_.push_back(toolchainRequest(name, c, *tc));
+            }
+            if (const dsl::Toolchain* g = c.GoToolchain(); g && !nixProgram("go")) toolchainRequests_.push_back(toolchainRequest(name, c, *g));
+            if (const dsl::Toolchain* r = c.RustToolchain(); r && !nixProgram("rustc")) {
+                toolchainRequests_.push_back(toolchainRequest(name, c, *r));
+                rust = true;
+            }
+        }
+        // The C/C++ toolchain of the builtin configuration host, which links
+        // the build scripts of rust jobs that cross-compile (RUST-001 rule
+        // 8), when a configuration names rust and host has one.
+        if (rust) {
+            auto h = config(std::string("host"));
+            if (auto* hc = std::get_if<const dsl::Config*>(&h)) {
+                const dsl::Toolchain* tc = (*hc)->CxxToolchain();
+                if (tc && tc->task.empty() && !nixToolchain(*tc)) toolchainRequests_.push_back(toolchainRequest("host", **hc, *tc));
+            }
         }
         dist::RemoteOptions o;
         o.url = *settings_.scheduler_url;
@@ -1464,17 +1502,20 @@ private:
         shared_->KeepHolds();
         dist::RemoteBuild* r = remote_.get();
         auto requests = toolchainRequests_;
-        executor_->SetRemoteToolchain([this, r, requests](const dsl::Config& c) -> std::optional<std::variant<ident::Digest, std::string>> {
+        executor_->SetRemoteToolchain([this, r, requests](const dsl::Config& c,
+                                                          const std::string& which) -> std::optional<std::variant<ident::Digest, std::string>> {
             auto [os, arch] = platformOf(c);
-            const dsl::Toolchain* tc = c.CxxToolchain();
-            if (!tc) return std::format("the configuration \"{}\" names no C/C++ toolchain", c.name);
+            const dsl::Toolchain* tc = which == "go" ? c.GoToolchain() : which == "rust" ? c.RustToolchain() : c.CxxToolchain();
+            if (!tc) return std::format("the configuration \"{}\" names no {} toolchain", c.name, which == "cxx" ? std::string("C/C++") : which);
             const std::string kind = tc->kind, version = tc->version;
             // A Nix toolchain's identity, computed here from the build's Nix
             // environment (CXX-005, DIST-005).
-            if (nixToolchain(*tc)) return std::nullopt;
+            if (which == "cxx" && nixToolchain(*tc)) return std::nullopt;
+            if (which == "go" && nixProgram("go")) return std::nullopt;
+            if (which == "rust" && nixProgram("rustc")) return std::nullopt;
             std::optional<std::size_t> found;
             for (std::size_t i = 0; i < requests.size() && !found; ++i) {
-                if (requests[i].configuration == c.name) found = i;
+                if (requests[i].configuration == c.name && requests[i].kind == kind) found = i;
             }
             // A configuration made for @exec: the request of the
             // same toolchain and platform.
@@ -1543,6 +1584,9 @@ private:
             // scheduler didn't choose (JobDescription.nix_toolchain).
             desc.nix_toolchain = r.nix_toolchain;
         }
+        // The identities the scheduler chose of the toolchains it uses, which
+        // its worker must offer (JobDescription.toolchains, DIST-001).
+        desc.toolchains = r.toolchains;
         desc.execution = dist::ExecutionOf(req);
         // Its host programs' dirs, as their definitions give them (DSL-015).
         for (auto& h : desc.execution.host_programs) {

@@ -313,7 +313,7 @@ std::variant<Executor::Toolchain, std::string> Executor::toolchain(const dsl::Co
     // take a while to be known: waited for outside discoverMu_, so that
     // other configurations' jobs don't wait for it.
     std::optional<std::variant<ident::Digest, std::string>> remote;
-    if (remoteToolchain_ && !own) remote = remoteToolchain_(c);
+    if (remoteToolchain_ && !own) remote = remoteToolchain_(c, "cxx");
     if (remote) {
         auto& id = *remote;
         std::variant<Toolchain, std::string> result;
@@ -331,6 +331,7 @@ std::variant<Executor::Toolchain, std::string> Executor::toolchain(const dsl::Co
             }
             if (const dsl::Toolchain* named = c.CxxToolchain()) t.spec.kind = named->kind;
             t.identity = std::get<ident::Digest>(id);
+            t.nix.reset();  // the scheduler's choice, not this machine's Nix toolchain
             result = std::move(t);
         }
         std::lock_guard lock(mu_);
@@ -347,66 +348,121 @@ std::variant<Executor::Toolchain, std::string> Executor::toolchain(const dsl::Co
     return known.emplace(c.name, std::move(result)).first->second;
 }
 
-std::variant<ident::GoToolchain, std::string> Executor::goToolchain(const dsl::Config& c) {
-    std::lock_guard discovering(goMu_);
-    if (auto it = goToolchains_.find(c.name); it != goToolchains_.end()) return it->second;
-    auto discover = [&]() -> std::variant<ident::GoToolchain, std::string> {
-        const dsl::Toolchain* named = c.GoToolchain();
-        if (!named) return std::format("the configuration \"{}\" names no go toolchain", c.name);
-        // On the PATH of the build's Nix environment, or of this process
-        // (IDENT-001 rule 15, DIST-005).
-        auto exe = findProgram("go");
-        if (!exe) return std::format("the configuration \"{}\" names the toolchain \"{}\", but go isn't on the PATH of {}", c.name, named->name, machineName());
-        ident::EnvOverlay env;
-        std::string nixPath;
-        if (nix_ && nixVariables_) {
-            env = nix_->variables;
-            nixPath = nix_->Variable("PATH").value_or("");
-        }
-        auto found = ident::DiscoverGo(absoluteNormal(*exe), index_, cache_.Dir(), env, nixPath);
-        if (auto* e = std::get_if<std::string>(&found)) return std::format("the configuration \"{}\" needs go: {}", c.name, *e);
-        auto& g = std::get<ident::GoToolchain>(found);
-        // Of the definition's version (DSL-023).
-        if (!dsl::ToolchainVersionMatches(named->version, g.version)) {
-            return std::format("the configuration \"{}\" names the toolchain \"{}\" of version {}, but this machine has no go of that version: {} is "
-                               "version {}",
-                               c.name, named->name, named->version, g.exe, g.version);
-        }
-        return g;
-    };
-    return goToolchains_.emplace(c.name, discover()).first->second;
+namespace {
+
+// A configuration's go or rust toolchain of this machine, or with --remote
+// the scheduler's choice (DIST-001): this machine's of the same kind, if it
+// has one, for what the client resolves itself, with the chosen identity.
+template <class T>
+std::variant<T, std::string> withRemoteIdentity(const std::optional<std::variant<ident::Digest, std::string>>& remote,
+                                                const std::function<std::variant<T, std::string>()>& discover) {
+    if (!remote) return discover();
+    if (auto* e = std::get_if<std::string>(&*remote)) return *e;
+    T t;
+    if (auto local = discover(); std::holds_alternative<T>(local)) t = std::get<T>(std::move(local));
+    t.identity = std::get<ident::Digest>(*remote);
+    t.store_paths.clear();  // the scheduler's choice, not this machine's Nix toolchain
+    return t;
 }
 
-std::variant<ident::RustToolchain, std::string> Executor::rustToolchain(const dsl::Config& c) {
+}  // namespace
+
+std::variant<ident::GoToolchain, std::string> Executor::goToolchain(const dsl::Config& c, bool own) {
+    // A local job's, with --remote, is this machine's own (DIST-006).
+    own = own && remoteToolchain_;
+    auto& known = own ? ownGoToolchains_ : goToolchains_;
+    {
+        std::lock_guard discovering(goMu_);
+        if (auto it = known.find(c.name); it != known.end()) return it->second;
+    }
+    // With --remote, the identity the scheduler chose, waited for outside
+    // goMu_ (DIST-001).
+    std::optional<std::variant<ident::Digest, std::string>> remote;
+    if (remoteToolchain_ && !own) remote = remoteToolchain_(c, "go");
+    std::lock_guard discovering(goMu_);
+    if (auto it = known.find(c.name); it != known.end()) return it->second;
+    auto found = withRemoteIdentity<ident::GoToolchain>(remote, [&] { return discoverGo(c); });
+    return known.emplace(c.name, std::move(found)).first->second;
+}
+
+std::variant<ident::GoToolchain, std::string> Executor::discoverGo(const dsl::Config& c) {
+    // On a worker, the toolchain of the identity the job needs, whose
+    // configuration names no definition (DIST-001, DIST-002).
+    if (goLookup_) {
+        if (auto g = goLookup_(c)) return *g;
+    }
+    const dsl::Toolchain* named = c.GoToolchain();
+    if (!named) return std::format("the configuration \"{}\" names no go toolchain", c.name);
+    // On the PATH of the build's Nix environment, or of this process
+    // (IDENT-001 rule 15, DIST-005).
+    auto exe = findProgram("go");
+    if (!exe) return std::format("the configuration \"{}\" names the toolchain \"{}\", but go isn't on the PATH of {}", c.name, named->name, machineName());
+    ident::EnvOverlay env;
+    std::string nixPath;
+    if (nix_ && nixVariables_) {
+        env = nix_->variables;
+        nixPath = nix_->Variable("PATH").value_or("");
+    }
+    auto found = ident::DiscoverGo(absoluteNormal(*exe), index_, cache_.Dir(), env, nixPath);
+    if (auto* e = std::get_if<std::string>(&found)) return std::format("the configuration \"{}\" needs go: {}", c.name, *e);
+    auto& g = std::get<ident::GoToolchain>(found);
+    // Of the definition's version (DSL-023).
+    if (!dsl::ToolchainVersionMatches(named->version, g.version)) {
+        return std::format("the configuration \"{}\" names the toolchain \"{}\" of version {}, but this machine has no go of that version: {} is "
+                           "version {}",
+                           c.name, named->name, named->version, g.exe, g.version);
+    }
+    return g;
+}
+
+std::variant<ident::RustToolchain, std::string> Executor::rustToolchain(const dsl::Config& c, bool own) {
+    // A local job's, with --remote, is this machine's own (DIST-006).
+    own = own && remoteToolchain_;
+    auto& known = own ? ownRustToolchains_ : rustToolchains_;
+    {
+        std::lock_guard discovering(rustMu_);
+        if (auto it = known.find(c.name); it != known.end()) return it->second;
+    }
+    // With --remote, the identity the scheduler chose, waited for outside
+    // rustMu_ (DIST-001).
+    std::optional<std::variant<ident::Digest, std::string>> remote;
+    if (remoteToolchain_ && !own) remote = remoteToolchain_(c, "rust");
     std::lock_guard discovering(rustMu_);
-    if (auto it = rustToolchains_.find(c.name); it != rustToolchains_.end()) return it->second;
-    auto discover = [&]() -> std::variant<ident::RustToolchain, std::string> {
-        const dsl::Toolchain* named = c.RustToolchain();
-        if (!named) return std::format("the configuration \"{}\" names no rust toolchain", c.name);
-        // rustc and cargo on the PATH of the build's Nix environment, or of
-        // this process (RUST-001, DIST-005).
-        auto rustc = findProgram("rustc");
-        if (!rustc) return std::format("the configuration \"{}\" names the toolchain \"{}\", but rustc isn't on the PATH of {}", c.name, named->name, machineName());
-        auto cargo = findProgram("cargo");
-        if (!cargo) return std::format("the configuration \"{}\" names the toolchain \"{}\", but cargo isn't on the PATH of {}", c.name, named->name, machineName());
-        ident::EnvOverlay env;
-        std::string nixPath;
-        if (nix_ && nixVariables_) {
-            env = nix_->variables;
-            nixPath = nix_->Variable("PATH").value_or("");
-        }
-        auto found = ident::DiscoverRust(absoluteNormal(*rustc), absoluteNormal(*cargo), index_, cache_.Dir(), env, nixPath);
-        if (auto* e = std::get_if<std::string>(&found)) return std::format("the configuration \"{}\" needs rust: {}", c.name, *e);
-        auto& r = std::get<ident::RustToolchain>(found);
-        // Of the definition's version (DSL-023).
-        if (!dsl::ToolchainVersionMatches(named->version, r.version)) {
-            return std::format("the configuration \"{}\" names the toolchain \"{}\" of version {}, but this machine has no rust of that version: {} is "
-                               "version {}",
-                               c.name, named->name, named->version, r.rustc, r.version);
-        }
-        return r;
-    };
-    return rustToolchains_.emplace(c.name, discover()).first->second;
+    if (auto it = known.find(c.name); it != known.end()) return it->second;
+    auto found = withRemoteIdentity<ident::RustToolchain>(remote, [&] { return discoverRust(c); });
+    return known.emplace(c.name, std::move(found)).first->second;
+}
+
+std::variant<ident::RustToolchain, std::string> Executor::discoverRust(const dsl::Config& c) {
+    // On a worker, the toolchain of the identity the job needs, whose
+    // configuration names no definition (DIST-001, DIST-002).
+    if (rustLookup_) {
+        if (auto r = rustLookup_(c)) return *r;
+    }
+    const dsl::Toolchain* named = c.RustToolchain();
+    if (!named) return std::format("the configuration \"{}\" names no rust toolchain", c.name);
+    // rustc and cargo on the PATH of the build's Nix environment, or of
+    // this process (RUST-001, DIST-005).
+    auto rustc = findProgram("rustc");
+    if (!rustc) return std::format("the configuration \"{}\" names the toolchain \"{}\", but rustc isn't on the PATH of {}", c.name, named->name, machineName());
+    auto cargo = findProgram("cargo");
+    if (!cargo) return std::format("the configuration \"{}\" names the toolchain \"{}\", but cargo isn't on the PATH of {}", c.name, named->name, machineName());
+    ident::EnvOverlay env;
+    std::string nixPath;
+    if (nix_ && nixVariables_) {
+        env = nix_->variables;
+        nixPath = nix_->Variable("PATH").value_or("");
+    }
+    auto found = ident::DiscoverRust(absoluteNormal(*rustc), absoluteNormal(*cargo), index_, cache_.Dir(), env, nixPath);
+    if (auto* e = std::get_if<std::string>(&found)) return std::format("the configuration \"{}\" needs rust: {}", c.name, *e);
+    auto& r = std::get<ident::RustToolchain>(found);
+    // Of the definition's version (DSL-023).
+    if (!dsl::ToolchainVersionMatches(named->version, r.version)) {
+        return std::format("the configuration \"{}\" names the toolchain \"{}\" of version {}, but this machine has no rust of that version: {} is "
+                           "version {}",
+                           c.name, named->name, named->version, r.rustc, r.version);
+    }
+    return r;
 }
 
 std::vector<std::string> CxxDriverCandidates(const dsl::Toolchain& t) {
@@ -2637,7 +2693,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     // (SANDBOX-008).
     std::optional<ident::GoToolchain> gt;
     if (goJob) {
-        auto g = image ? rootGoToolchain(*req.config, *image) : goToolchain(*req.config);
+        auto g = image ? rootGoToolchain(*req.config, *image) : goToolchain(*req.config, req.own_toolchain);
         if (auto* e = std::get_if<std::string>(&g)) {
             res.error = *e;
             return res;
@@ -2652,7 +2708,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     std::optional<ident::RustToolchain> rt;
     std::string rustTarget;
     if (rustJob) {
-        auto r = image ? rootRustToolchain(*req.config, *image) : rustToolchain(*req.config);
+        auto r = image ? rootRustToolchain(*req.config, *image) : rustToolchain(*req.config, req.own_toolchain);
         if (auto* e = std::get_if<std::string>(&r)) {
             res.error = *e;
             return res;
@@ -2661,6 +2717,24 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         for (const auto& a : job.run) {
             if (a.IsPlainString() && a.Plain().starts_with("--target=")) rustTarget = a.Plain().substr(9);
         }
+    }
+    // A rust job that cross-compiles, whose target isn't rustc's host
+    // triple: its build scripts and procedural macros, host code, are
+    // linked with the C/C++ toolchain of the builtin configuration host
+    // (RUST-001 rule 8). Inside an image, the image's toolchain links
+    // everything (SANDBOX-008).
+    std::optional<Toolchain> hostLinker;
+    if (rt && !image && !rt->host.empty() && !rustTarget.empty() && rt->host != rustTarget) {
+        std::variant<const dsl::Config*, std::string> hc =
+            hostConfig_ ? hostConfig_() : std::variant<const dsl::Config*, std::string>(std::string("there is no builtin configuration host"));
+        std::variant<Toolchain, std::string> ht = std::holds_alternative<std::string>(hc) ? std::variant<Toolchain, std::string>(std::get<std::string>(hc))
+                                                                                          : toolchain(*std::get<const dsl::Config*>(hc), req.own_toolchain);
+        if (auto* e = std::get_if<std::string>(&ht)) {
+            res.error = std::format("{}: it cross-compiles for {} on {}, so the C/C++ toolchain of the configuration host links its build scripts: {}",
+                                    req.name, rustTarget, rt->host, *e);
+            return res;
+        }
+        hostLinker = std::get<Toolchain>(std::move(ht));
     }
     // The toolchain: a task's (DSL-016), whose identity is its kind and the
     // fingerprints of the jobs that produce it, or the machine's.
@@ -2753,7 +2827,9 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         }
     }
     // A rust job's: its rust toolchain's identity for its target, and its
-    // C/C++ toolchain's, which links it (RUST-001 rule 7, IDENT-001).
+    // C/C++ toolchain's, which links it (RUST-001 rule 7, IDENT-001); when
+    // it cross-compiles, also the host configuration's, which links its
+    // build scripts (rule 8).
     if (rt) {
         inf.toolchain = ident::RustTargetIdentity(rt->identity, rustTarget);
         if (rustCxx) {
@@ -2764,6 +2840,21 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
             e.Bytes(t.identity);
             inf.toolchain = h.Final();
         }
+        if (hostLinker) inf.toolchain = ident::RustHostLinkerIdentity(inf.toolchain, hostLinker->identity);
+    }
+    // With --remote, the identities the scheduler chose of the toolchains
+    // it uses, which the workers it is assigned to must offer
+    // (JobDescription.toolchains, DIST-001): not a task's, a Nix toolchain
+    // of the build's environment or one inside an image.
+    if (remoteToolchain_ && !req.own_toolchain && !image) {
+        auto chosen = [&](const ident::Digest& id) {
+            if (id != ident::Digest{} && std::find(res.toolchains.begin(), res.toolchains.end(), id) == res.toolchains.end()) res.toolchains.push_back(id);
+        };
+        const bool cxxUsed = ((!goJob && !rustJob) || cgo || rustCxx) && !req.task_toolchain && !t.nix;
+        if (cxxUsed) chosen(t.identity);
+        if (gt && gt->store_paths.empty()) chosen(gt->identity);
+        if (rt && rt->store_paths.empty()) chosen(rt->identity);
+        if (hostLinker && !hostLinker->nix) chosen(hostLinker->identity);
     }
     // A compile's inputs after its source are its candidate headers, which
     // count only by path (IDENT-002); their contents count through the
@@ -3726,6 +3817,18 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         mounts.insert(p);
         exes.push_back(p);
     }
+    // The host configuration's C/C++ toolchain, which links the build
+    // scripts of a rust job that cross-compiles (RUST-001 rule 8).
+    if (hostLinker) {
+        for (const auto& p : hostLinker->spec.programs) {
+            mounts.insert(p);
+            exes.push_back(p);
+        }
+        for (const auto& p : hostLinker->spec.runtime_files) mounts.insert(p);
+        if (hostLinker->nix) {
+            for (const auto& p : hostLinker->nix->store_paths) mounts.insert(p);
+        }
+    }
     // A go job's toolchain is its GOROOT, or a Nix go's store paths
     // (SANDBOX-001 rule 3); Jolt's Go helper runs go in the job (GO-001).
     // Inside an image, the image's, which the job sees whole (SANDBOX-008).
@@ -4019,6 +4122,13 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     // A compile's cflags and a link's libs of its system libraries'
     // pkg-config modules, after the rest (PKGCONFIG-002).
     for (const auto& f : moduleFlags) spec.argv.push_back(f);
+    // A rust job that cross-compiles: the host triple and the C driver of
+    // the host configuration's toolchain, cargo's linker for it (RUST-001
+    // rule 8), among the helper's options, before its "--".
+    if (hostLinker) {
+        auto dashes = std::find(spec.argv.begin(), spec.argv.end(), std::string("--"));
+        spec.argv.insert(dashes, {"--host=" + rt->host, "--host-linker=" + hostLinker->spec.cc});
+    }
     // The files it reads that Jolt writes, in its temp directory (CXX-006);
     // a meson.configure job's native file in its build directory, so that
     // its import job reads it (MESON-002).

@@ -496,6 +496,8 @@ requirements:
       # unpacked again by the next job that needs one.
       - kind: unit
         ref: tests/cache/local_test.cpp#LocalCacheTest.CACHE001_ARootAJobUsesIsNeverEvicted
+      - kind: unit
+        ref: tests/cache/local_test.cpp#LocalCacheTest.CACHE001_S13_AnUnusedImageRootIsEvictedLikeAnArtifact
       - kind: acceptance
         ref: tests/acceptance/root_test.cpp#RootTest.SANDBOX008_TheUnpackedRootIsLocalCacheContent
   # CACHE-002, CACHE-003: the server side is built: the storage and its
@@ -1040,7 +1042,7 @@ requirements:
       - kind: acceptance
         ref: tests/acceptance/cluster_test.cpp#ClusterTest.SANDBOX008_ARemoteJobRunsInsideTheImageOnAWorker
       - kind: acceptance
-        ref: tests/acceptance/cluster_test.cpp#ClusterTest.SANDBOX008_TheDefinitionsDriversInsideTheImageAreTheWorkersToo
+        ref: tests/acceptance/cluster_test.cpp#ClusterTest.SANDBOX008_S11_AWorkerUsesTheDriversTheClientFoundInsideTheImage
       - kind: acceptance
         ref: tests/acceptance/cluster_test.cpp#ClusterTest.SANDBOX008_AGoJobRunsWithTheImagesGoOnAWorker
       - kind: acceptance
@@ -1069,6 +1071,25 @@ requirements:
         ref: tests/sandbox/root_test.cpp#SandboxRootTest.SANDBOX008_NothingElseOfTheMachineIsVisible
       - kind: security
         ref: tests/oci/root_test.cpp#RootFsTest.SANDBOX008_ALayerWhoseDigestDiffersIsAnError
+      # S07 to S12 (decisions of 2026-12-04): an extracted image isn't a
+      # root; jobs Jolt performs itself run outside the image; LANG and TZ
+      # come from the image's ENV; the image's own /etc/passwd and
+      # /etc/group are visible (the sandbox writes none of its own over
+      # them, showImage shows the image's /etc entry by entry); a worker
+      # fails a job in an image without root_toolchain if it uses a C/C++
+      # toolchain (src/engine/execute.cpp).
+      - kind: acceptance
+        ref: tests/acceptance/root_test.cpp#RootTest.SANDBOX008_S07_AnExtractedImageCantBeARoot
+      - kind: acceptance
+        ref: tests/acceptance/root_test.cpp#RootTest.SANDBOX008_S08_AJobJoltPerformsItselfRunsAsJoltNotInTheImage
+      - kind: acceptance
+        ref: tests/acceptance/root_test.cpp#RootTest.SANDBOX008_S09_LangAndTzComeFromTheImage
+      - kind: acceptance
+        ref: tests/acceptance/root_test.cpp#RootTest.SANDBOX008_S10_AJobInAnImageSeesTheImagesUsersAndGroups
+      - kind: security
+        ref: tests/sandbox/root_test.cpp#SandboxRootTest.SANDBOX008_S10_AJobInAnImageSeesTheImagesUsersAndGroups
+      - kind: acceptance
+        ref: tests/acceptance/root_test.cpp#RootTest.SANDBOX008_S12_AJobInAnImageWithoutItsCToolchainFailsOnAWorker
   - id: CXX-004
     implementation:
       - src/cxx/primitives.hpp
@@ -1352,12 +1373,14 @@ requirements:
         ref: tests/acceptance/needed_test.cpp#NeededTest.ENGINE012
       # jolt clean without a request also removes the roots of images
       # (SANDBOX-008), except one a running job uses, which it names as
-      # kept. jolt clean <request> leaves them: the rule names only artifacts
-      # and include records, and a root serves every artifact of its image's
-      # digest (an open question: remove the root of a requested image task
-      # too?).
+      # kept (rule 1, S07). jolt clean <request> removes no root (rule 3,
+      # S08): a root serves every job of its image's digest.
       - kind: acceptance
         ref: tests/acceptance/root_test.cpp#RootTest.SANDBOX008_TheUnpackedRootIsLocalCacheContent
+      - kind: acceptance
+        ref: tests/acceptance/root_test.cpp#RootTest.ENGINE012_S07_RemovingEverythingKeepsTheImageRootARunningJobUses
+      - kind: acceptance
+        ref: tests/acceptance/root_test.cpp#RootTest.ENGINE012_S08_RemovingOneTasksResultsKeepsTheImageRoots
       - kind: unit
         ref: tests/cache/local_test.cpp#LocalCacheTest.ENGINE012_RemoveAllRemovesRootsButNotOneAJobUses
   - id: DSL-019
@@ -1474,6 +1497,25 @@ requirements:
         ref: tests/acceptance/remote_test.cpp#RemoteTest.DIST001
       - kind: acceptance
         ref: tests/acceptance/cluster_test.cpp#ClusterTest.DIST001
+      # Rule 10 (S26, S27): the client asks for a configuration's go and
+      # rust toolchains as for its C/C++ toolchain, and, when one names
+      # rust, for the builtin configuration host's C/C++ toolchain, which
+      # links a cross-compiling rust job's build scripts (RUST-001 rule 8).
+      # A job's description lists the chosen identities it uses
+      # (JobDescription.toolchains, engine::RunResult.toolchains); the
+      # scheduler places it on workers that report each of them, not by
+      # influences.toolchain. The worker takes a go and a rust identity by
+      # kind, and of two C/C++ identities the first as the configuration's
+      # and the second as host's (an open question: the contract gives no
+      # order).
+      - kind: acceptance
+        ref: tests/acceptance/cluster_test.cpp#ClusterTest.DIST001_S26_AGoJobGoesOnlyToWorkersWithTheChosenGoToolchain
+      - kind: unit
+        ref: tests/dist/scheduler_test.cpp#SchedulerDIST001.S26_AGoJobGoesOnlyToWorkersWithTheChosenGoToolchain
+      - kind: unit
+        ref: tests/dist/scheduler_test.cpp#SchedulerDIST001.S27_ARustJobThatLinksWithTheCToolchainNeedsBothIdentities
+      - kind: contract
+        ref: tests/dist/contract_test.cpp#ContractDIST001.ToolchainsIsField15OfTheJobDescription
       - kind: acceptance
         ref: tests/acceptance/index_test.cpp#WorkspaceIndexTest.DIST001_S22_EachCheckoutKeepsItsOwnIndexOfHashes
       - kind: acceptance
@@ -1616,6 +1658,17 @@ requirements:
         ref: tests/engine/machine_test.cpp#MachineTest.DIST002
       - kind: unit
         ref: tests/dist/scheduler_test.cpp#SchedulerDIST002.TheRegistrationLogNamesTheCapabilitiesOffered
+      # Rules 5 to 7 and 9 for go and rust (S15): detected on PATH (go, and
+      # rustc with cargo beside it or on PATH) or listed in worker.conf
+      # (kind go or rust; a rust toolchain's driver is its rustc),
+      # identified as the client's executor identifies them, with an index
+      # of the worker's own (cache_dir/worker/toolchains), reported with
+      # kind, version, path and identity, and checked again before each job
+      # that uses them (JobDescription.toolchains).
+      - kind: acceptance
+        ref: tests/acceptance/cluster_test.cpp#ClusterTest.DIST002_S15_AWorkerReportsItsGoAndRustToolchains
+      - kind: contract
+        ref: tests/dist/contract_test.cpp#ContractDIST002.AWorkerReportsGoAndRustToolchainsAsCToolchains
       - kind: acceptance
         ref: tests/dist/worker_test.cpp#WorkerTest.DIST002_AWorkerRegistersWithTheNamesOfItsCapabilities
       - kind: unit
@@ -2753,6 +2806,25 @@ requirements:
         ref: tests/dsl/toolchain_test.cpp#DSL023.ARustToolchainSetsATargetItsBasesInherit
       - kind: integration
         ref: tests/acceptance/rust_test.cpp#RustTest.RUST001_S04_ABuildScriptCompilesCAgainstADependency
+      # S07 to S09 (decisions of 2026-12-04), with the program of the images
+      # of SANDBOX-008's tests as rustc and cargo outside any image: without
+      # cc the configuration's C/C++ toolchain still links and is
+      # fingerprinted; cross-compiling, the builtin configuration host's
+      # C/C++ toolchain links build scripts (CARGO_TARGET_<HOST>_LINKER,
+      # rust::helper --host and --host-linker) and its identity counts
+      # (ident::RustHostLinkerIdentity); a sysroot /usr is identified by
+      # rustc, cargo, lib/rustlib/ and librustc_driver and libstd .so files
+      # (ident::RustDistroIdentity).
+      - kind: acceptance
+        ref: tests/acceptance/root_test.cpp#RustLinkTest.RUST001_S07_WithoutCcTheCToolchainStillLinksTheProgram
+      - kind: acceptance
+        ref: tests/acceptance/root_test.cpp#RustLinkTest.RUST001_S08_BuildScriptsAreLinkedWithTheHostConfigurationsToolchainWhenCrossCompiling
+      - kind: unit
+        ref: tests/rust/primitives_test.cpp#RUST001.S07_WithoutCcTheCToolchainStillLinksTheProgram
+      - kind: unit
+        ref: tests/ident/rust_test.cpp#RustIdentityTest.RUST001_S09_ADistributionsRustcIsIdentifiedWithoutAllOfUsr
+      - kind: acceptance
+        ref: tests/acceptance/cluster_test.cpp#ClusterTest.DIST001_S27_ARustJobThatLinksWithTheCToolchainNeedsBothIdentities
   # RUST-002: rule.rust.test over rust.test, rust.list and rust.report.
   # rust.test's helper runs cargo metadata (packages and library crates),
   # cargo test --no-run with JSON messages (each test executable's package)

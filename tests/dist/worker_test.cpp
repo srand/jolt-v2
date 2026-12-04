@@ -485,6 +485,10 @@ protected:
             d.nix_environment = nix->identity;
             d.nix_toolchain = r.nix_toolchain;
         }
+        // The toolchain identity the scheduler chose, which the worker
+        // offers (JobDescription.toolchains, DIST-001); not the
+        // environment's Nix toolchain.
+        if (!d.nix_toolchain) d.toolchains.push_back(d.influences.toolchain);
         out.desc = ToWire(d);
         out.fingerprint = r.fingerprint;
         return out;

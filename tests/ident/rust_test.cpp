@@ -91,3 +91,52 @@ TEST(RUST001, ANixRustIsIdentifiedByItsStorePathNames) {
     EXPECT_NE(RustNixIdentity("1.99.1", host, a), RustNixIdentity("1.99.2", host, a));
     EXPECT_NE(RustNixIdentity("1.99.1", host, a), RustNixIdentity("1.99.1", "aarch64-unknown-linux-gnu", a));
 }
+
+// RUST-001 rule 1 and S09: a distribution's rustc, whose sysroot is /usr,
+// is identified by rustc, cargo, <sysroot>/lib/rustlib/ and the libraries
+// of the toolchain that rustc loads, not by the rest of /usr. The sysroot
+// here is a directory laid out as /usr.
+TEST_F(RustIdentityTest, RUST001_S09_ADistributionsRustcIsIdentifiedWithoutAllOfUsr) {
+    EXPECT_TRUE(IsDistroSysroot("/usr"));
+    EXPECT_TRUE(IsDistroSysroot("/usr/"));
+    EXPECT_FALSE(IsDistroSysroot(sysroot));
+    write(sysroot + "/lib/librustc_driver-1a2b.so", "driver\n");
+    write(sysroot + "/lib/libstd-3c4d.so", "std so\n");
+    write(sysroot + "/lib/libc.so.6", "libc\n");
+    write(sysroot + "/share/doc/rustc/README", "readme\n");
+    WorkspaceIndex index(base + "/ws", base + "/index");
+    const std::vector<std::string> loaded = {sysroot + "/lib/librustc_driver-1a2b.so", sysroot + "/lib/libstd-3c4d.so", sysroot + "/lib/libc.so.6",
+                                             "/lib64/ld-linux-x86-64.so.2"};
+    const std::vector<std::string> libs = RustToolchainLibraries(loaded);
+    EXPECT_EQ(libs, (std::vector<std::string>{sysroot + "/lib/librustc_driver-1a2b.so", sysroot + "/lib/libstd-3c4d.so"}));
+    auto id = [&] {
+        std::vector<std::string> dirs;
+        auto d = RustDistroIdentity("1.99.1", "x86_64-unknown-linux-gnu", sysroot, sysroot + "/bin/rustc", sysroot + "/bin/cargo", libs, index, &dirs);
+        EXPECT_EQ(d.index(), 0u) << (d.index() ? std::get<1>(d) : "");
+        EXPECT_EQ(dirs, std::vector<std::string>{sysroot + "/lib/rustlib"});
+        return d.index() ? Digest{} : std::get<Digest>(d);
+    };
+    const Digest a = id();
+    // A file of /usr/share that rustc doesn't load, and a library of the
+    // system, don't count.
+    write(sysroot + "/share/doc/rustc/README", "readme changed\n");
+    write(sysroot + "/lib/libc.so.6", "libc changed\n");
+    EXPECT_EQ(id(), a);
+    // rustc, cargo, lib/rustlib/ and the toolchain's libraries do.
+    write(sysroot + "/lib/rustlib/x86_64-unknown-linux-gnu/lib/libstd.rlib", "std changed\n");
+    const Digest b = id();
+    EXPECT_NE(b, a);
+    write(sysroot + "/lib/librustc_driver-1a2b.so", "driver changed\n");
+    const Digest c = id();
+    EXPECT_NE(c, b);
+    write(sysroot + "/lib/libstd-3c4d.so", "std so changed\n");
+    const Digest d = id();
+    EXPECT_NE(d, c);
+    write(sysroot + "/bin/rustc", "rustc changed\n");
+    const Digest e = id();
+    EXPECT_NE(e, d);
+    write(sysroot + "/bin/cargo", "cargo changed\n");
+    EXPECT_NE(id(), e);
+    // Not the identity of the whole sysroot.
+    EXPECT_NE(id(), identity(index));
+}

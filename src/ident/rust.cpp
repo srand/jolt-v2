@@ -94,6 +94,56 @@ std::variant<Digest, std::string> RustIdentity(const std::string& version, const
     return h.Final();
 }
 
+bool IsDistroSysroot(const std::string& sysroot) { return filepath::Clean(sysroot).str() == "/usr"; }
+
+std::vector<std::string> RustToolchainLibraries(const std::vector<std::string>& loaded) {
+    std::vector<std::string> out;
+    for (const auto& p : loaded) {
+        const std::string name = filepath::Base(p).str();
+        if (name.starts_with("librustc_driver") || (name.starts_with("libstd-") && name.find(".so") != std::string::npos)) out.push_back(p);
+    }
+    return out;
+}
+
+std::variant<Digest, std::string> RustDistroIdentity(const std::string& version, const std::string& host, const std::string& sysroot,
+                                                     const std::string& rustc, const std::string& cargo, const std::vector<std::string>& libraries,
+                                                     WorkspaceIndex& index, std::vector<std::string>* dirs) {
+    Hasher h;
+    Encoder e(h);
+    e.Field("rust-toolchain-distro");
+    e.String("rust");
+    e.String(version);
+    e.String(host);
+    for (const auto& [what, p] : {std::pair{"rustc", &rustc}, std::pair{"cargo", &cargo}}) {
+        auto hp = index.Hash(*p);
+        if (!hp) return std::format("the rust toolchain's {} {} can't be read", what, *p);
+        e.Bytes(*hp);
+    }
+    // <sysroot>/lib/rustlib/, as a sysroot is hashed.
+    const std::string rustlib = filepath::Join(sysroot, "lib", "rustlib").str();
+    const bool has = isDirectory(rustlib);
+    e.Bool(has);
+    if (has) {
+        auto tree = TreeIdentity(rustlib, index, dirs, "the rust toolchain", "lib/rustlib", [&](Encoder& te) { te.Field("rust-toolchain-rustlib"); });
+        if (auto* err = std::get_if<std::string>(&tree)) return *err;
+        e.Bytes(std::get<Digest>(tree));
+    } else if (dirs) {
+        dirs->clear();
+    }
+    // The toolchain's shared libraries, by file name.
+    std::vector<std::pair<std::string, std::string>> libs;
+    for (const auto& p : libraries) libs.emplace_back(filepath::Base(p).str(), p);
+    std::sort(libs.begin(), libs.end());
+    e.List(libs.size());
+    for (const auto& [name, p] : libs) {
+        auto hl = index.Hash(p);
+        if (!hl) return std::format("the rust toolchain's library {} can't be read", p);
+        e.String(name);
+        e.Bytes(*hl);
+    }
+    return h.Final();
+}
+
 Digest RustNixIdentity(const std::string& version, const std::string& host, const std::vector<std::string>& store_paths) {
     std::vector<std::string> names;
     for (const auto& p : store_paths) names.push_back(filepath::Base(p).str());
@@ -115,6 +165,15 @@ Digest RustTargetIdentity(const Digest& toolchain, const std::string& target) {
     e.Field("rust-toolchain-target");
     e.Bytes(toolchain);
     e.String(target);
+    return h.Final();
+}
+
+Digest RustHostLinkerIdentity(const Digest& toolchains, const Digest& host) {
+    Hasher h;
+    Encoder e(h);
+    e.Field("rust-host-linker");
+    e.Bytes(toolchains);
+    e.Bytes(host);
     return h.Final();
 }
 
@@ -158,7 +217,11 @@ std::variant<RustToolchain, std::string> DiscoverRust(const std::string& rustc_e
         t.dirs = {t.sysroot};
         return t;
     }
-    auto id = RustIdentity(t.version, t.host, t.sysroot, t.cargo, index, &t.dirs);
+    // A distribution's rustc, whose sysroot is /usr: its own files, not all
+    // of /usr (RUST-001 rule 1).
+    auto id = IsDistroSysroot(t.sysroot)
+                  ? RustDistroIdentity(t.version, t.host, t.sysroot, t.rustc, t.cargo, RustToolchainLibraries(SharedLibraries(t.rustc)), index, &t.dirs)
+                  : RustIdentity(t.version, t.host, t.sysroot, t.cargo, index, &t.dirs);
     if (auto* e = std::get_if<std::string>(&id)) return *e;
     t.identity = std::get<Digest>(id);
     return t;

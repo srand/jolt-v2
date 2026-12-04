@@ -204,6 +204,14 @@ struct RunResult {
     // C/C++ toolchain: that toolchain, found inside the image
     // (JobDescription.root_toolchain, SANDBOX-008).
     std::optional<RootDrivers> root_toolchain;
+    // With --remote, the identities the scheduler chose of the toolchains
+    // the job uses (JobDescription.toolchains, DIST-001): its C/C++
+    // toolchain's, its go toolchain's, its rust toolchain's, and, for a
+    // rust job that cross-compiles, the host configuration's C/C++
+    // toolchain's (RUST-001 rule 8), in that order and each once. Not a
+    // toolchain a task provides, a Nix toolchain of the build's Nix
+    // environment, or one inside an image.
+    std::vector<ident::Digest> toolchains;
 };
 
 // The prerequisites a make-style dependency file lists, such as gcc's -MD
@@ -308,14 +316,27 @@ public:
     // toolchain definition, as on the client (DSL-023).
     using ToolchainLookup = std::function<std::optional<std::variant<ident::ToolchainSpec, std::string>>(const dsl::Config&)>;
     void SetToolchainLookup(ToolchainLookup l) { toolchainLookup_ = std::move(l); }
+    // The same for a configuration's go and rust toolchains: a worker gives
+    // the installed toolchain of the identity the job needs, as it reported
+    // it (DIST-002), instead of the one on its PATH.
+    using GoLookup = std::function<std::optional<ident::GoToolchain>(const dsl::Config&)>;
+    void SetGoLookup(GoLookup l) { goLookup_ = std::move(l); }
+    using RustLookup = std::function<std::optional<ident::RustToolchain>(const dsl::Config&)>;
+    void SetRustLookup(RustLookup l) { rustLookup_ = std::move(l); }
 
-    // With --remote (DIST-001): a configuration's toolchain identity is the
-    // one the scheduler chose, or an error if none is available; it may
-    // block until it is known. The machine's toolchain isn't discovered.
-    // Nothing for a toolchain whose identity the client computes on this
-    // machine: a Nix toolchain in a build that has a Nix environment
-    // (CXX-005, DIST-005).
-    using RemoteToolchain = std::function<std::optional<std::variant<ident::Digest, std::string>>(const dsl::Config&)>;
+    // The builtin configuration host (DSL-005), whose C/C++ toolchain links
+    // the build scripts and procedural macros of a rust job that
+    // cross-compiles (RUST-001 rule 8); an error if there is none.
+    using HostConfig = std::function<std::variant<const dsl::Config*, std::string>()>;
+    void SetHostConfig(HostConfig h) { hostConfig_ = std::move(h); }
+
+    // With --remote (DIST-001): the identity of a configuration's toolchain
+    // of a kind, "cxx" (its C/C++ toolchain), "go" or "rust" (GO-001,
+    // RUST-001), is the one the scheduler chose, or an error if none is
+    // available; it may block until it is known. Nothing for a toolchain
+    // whose identity the client computes on this machine: a Nix toolchain
+    // in a build that has a Nix environment (CXX-005, DIST-005).
+    using RemoteToolchain = std::function<std::optional<std::variant<ident::Digest, std::string>>(const dsl::Config&, const std::string& kind)>;
     void SetRemoteToolchain(RemoteToolchain f) { remoteToolchain_ = std::move(f); }
 
     // The build's Nix environment (DIST-005), if it has one: host programs,
@@ -475,6 +496,9 @@ private:
     std::shared_ptr<const Machine> machine_;  // SANDBOX-005, SANDBOX-006, SANDBOX-007
     SharedIncludeRecords shared_;
     ToolchainLookup toolchainLookup_;
+    GoLookup goLookup_;
+    RustLookup rustLookup_;
+    HostConfig hostConfig_;
     RemoteToolchain remoteToolchain_;
     std::shared_ptr<const ident::NixEnvironment> nix_;
     bool nixVariables_ = false;  // resolve through its variables (a worker)
@@ -557,15 +581,20 @@ private:
     // --remote (DIST-006).
     std::variant<Toolchain, std::string> toolchain(const dsl::Config& c, bool own = false);
     // The go toolchain of a configuration, found on this machine's PATH and
-    // identified once per build (IDENT-001 rule 15, GO-001).
-    std::variant<ident::GoToolchain, std::string> goToolchain(const dsl::Config& c);
+    // identified once per build (IDENT-001 rule 15, GO-001); with --remote,
+    // with the identity the scheduler chose (DIST-001), unless own.
+    std::variant<ident::GoToolchain, std::string> goToolchain(const dsl::Config& c, bool own = false);
+    std::variant<ident::GoToolchain, std::string> discoverGo(const dsl::Config& c);
     gopp::sync::Mutex goMu_;
-    std::map<std::string, std::variant<ident::GoToolchain, std::string>> goToolchains_;  // by configuration name
+    std::map<std::string, std::variant<ident::GoToolchain, std::string>> goToolchains_;     // by configuration name
+    std::map<std::string, std::variant<ident::GoToolchain, std::string>> ownGoToolchains_;  // with --remote, this machine's (DIST-006)
     // The rust toolchain of a configuration, found on this machine's PATH
-    // and identified once per build (RUST-001).
-    std::variant<ident::RustToolchain, std::string> rustToolchain(const dsl::Config& c);
+    // and identified once per build (RUST-001); with --remote, as for go.
+    std::variant<ident::RustToolchain, std::string> rustToolchain(const dsl::Config& c, bool own = false);
+    std::variant<ident::RustToolchain, std::string> discoverRust(const dsl::Config& c);
     gopp::sync::Mutex rustMu_;
-    std::map<std::string, std::variant<ident::RustToolchain, std::string>> rustToolchains_;  // by configuration name
+    std::map<std::string, std::variant<ident::RustToolchain, std::string>> rustToolchains_;     // by configuration name
+    std::map<std::string, std::variant<ident::RustToolchain, std::string>> ownRustToolchains_;  // with --remote, this machine's (DIST-006)
     // The installed toolchain of this machine that a configuration names,
     // with discoverMu_ held.
     std::variant<Toolchain, std::string> discoverToolchain(const dsl::Config& c);

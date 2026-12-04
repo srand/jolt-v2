@@ -52,6 +52,27 @@ RustInfo ParseRustcVersion(const std::string& text);
 std::variant<Digest, std::string> RustIdentity(const std::string& version, const std::string& host, const std::string& sysroot,
                                                const std::string& cargo, WorkspaceIndex& index, std::vector<std::string>* dirs = nullptr);
 
+// Whether a sysroot is a distribution's, /usr, whose toolchain is
+// identified by its own files only (RustDistroIdentity, RUST-001 rule 1).
+bool IsDistroSysroot(const std::string& sysroot);
+
+// Of the shared libraries rustc loads (SharedLibraries), those of the
+// toolchain: librustc_driver and the standard library's .so files
+// (libstd-<hash>.so), not the system's (RUST-001 rule 1).
+std::vector<std::string> RustToolchainLibraries(const std::vector<std::string>& loaded);
+
+// The identity of a distribution's rust toolchain, whose sysroot is /usr
+// (RUST-001 rule 1, S09): its kind rust, its version and host triple, the
+// content hashes of rustc and cargo, every file below
+// <sysroot>/lib/rustlib/ (as RustIdentity hashes a sysroot), and the
+// content hash of each of libraries (RustToolchainLibraries), by file
+// name; nothing else of the sysroot. dirs, if given, gets
+// <sysroot>/lib/rustlib and the directories outside it that its links lead
+// to, which a job may read besides rustc, cargo and their libraries.
+std::variant<Digest, std::string> RustDistroIdentity(const std::string& version, const std::string& host, const std::string& sysroot,
+                                                     const std::string& rustc, const std::string& cargo, const std::vector<std::string>& libraries,
+                                                     WorkspaceIndex& index, std::vector<std::string>* dirs = nullptr);
+
 // The identity of a rust toolchain from the Nix store: its kind, version,
 // host triple and the sorted names of its store paths (IDENT-001 rule 12).
 Digest RustNixIdentity(const std::string& version, const std::string& host, const std::vector<std::string>& store_paths);
@@ -59,10 +80,18 @@ Digest RustNixIdentity(const std::string& version, const std::string& host, cons
 // A toolchain's identity for the target a job builds for (RUST-001 rule 1).
 Digest RustTargetIdentity(const Digest& toolchain, const std::string& target);
 
+// The toolchain identity of a rust job that cross-compiles: toolchains,
+// what it covers otherwise (the rust toolchain's for its target, with the
+// C/C++ toolchain's that links the program), with host, the identity of
+// the host configuration's C/C++ toolchain, which links its build scripts
+// and procedural macros (RUST-001 rules 7 and 8).
+Digest RustHostLinkerIdentity(const Digest& toolchains, const Digest& host);
+
 // The rust toolchain whose programs are rustc_exe and cargo_exe, as found
 // on PATH: rustc asked for its version, host and sysroot; rustc and cargo
 // with their links followed, or the sysroot's own for a link to rustup's
-// proxy; and its identity. cache_dir keeps a Nix
+// proxy; and its identity, a distribution's (sysroot /usr) by
+// RustDistroIdentity. cache_dir keeps a Nix
 // toolchain's store closure; nix_store_path is the PATH that finds
 // nix-store, and env is set over this process's environment when rustc
 // runs (a build's Nix environment, DIST-005).

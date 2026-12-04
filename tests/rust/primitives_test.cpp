@@ -311,3 +311,23 @@ TEST(RUST002, S03_AFailedTestJobNamesItsFailedTests) {
     j.kind = "rust.build";
     EXPECT_EQ(jolt::rust::Failure(j, 101, std::nullopt), "cargo build exited with code 101");
 }
+
+// S07: without cc, no C/C++ library is linked in and the job gets no CC,
+// CXX or AR, even when its dependencies publish archives; the
+// configuration's C/C++ toolchain still links the program, as cargo's
+// linker (rule 5).
+TEST(RUST001, S07_WithoutCcTheCToolchainStillLinksTheProgram) {
+    auto f = fields();
+    f["incpaths"] = Value::List({Value::Generated("crc@linux-amd64/cxx.library#0", "include")});
+    f["archives"] = Value::List({Value::Generated("crc@linux-amd64/cxx.library#1", "libcrc.a")});
+    f["libs"] = Value::List({Value::String("m")});
+    auto cmd = command("rust.build", f, context());
+    std::string a = args(cmd);
+    EXPECT_NE(a.find("--linker=${toolchain.cc}"), std::string::npos) << a;
+    for (const char* s : {"--cc=", "--cxx=", "--ar=", "--cflag=", "--archive=", "--lib="}) EXPECT_EQ(a.find(s), std::string::npos) << s << "\n" << a;
+    EXPECT_FALSE(std::any_of(cmd.inputs.begin(), cmd.inputs.end(), [](const Value& v) { return v.text == "libcrc.a"; }));
+    // A configuration without a C/C++ toolchain: cargo's own linker.
+    auto ctx = context();
+    ctx.toolchain.clear();
+    EXPECT_EQ(args(command("rust.build", f, ctx)).find("--linker="), std::string::npos);
+}
