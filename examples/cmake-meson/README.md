@@ -64,9 +64,7 @@ artifacts, is transitive (CMAKE-001 rule 11): a task that requires a task
 that requires `shapes` gets them too. In `circle/`, `geometry` is a task
 without a rule that requires `shapes`, and `circle` is an executable that
 requires only `geometry`, yet compiles against `shapes`' installed headers
-and links `libshapes.a` (CMAKE-001 S30). A `rule.cmake` task that
-required `geometry` would get `shapes`' install directory on its
-`CMAKE_PREFIX_PATH` in the same way, for `find_package` (rule 13, S29).
+and links `libshapes.a` (CMAKE-001 S30).
 
 ```text
 $ jolt build circle
@@ -82,6 +80,28 @@ succeeded circle@linux-amd64-gcc cxx.link circle (0.1 s)
 build succeeded in 5.3 s
 $ .jolt/out/linux-amd64-gcc/circle/bin/circle
 circle: a circle of radius 3 has the area 28.2743
+```
+
+A CMake project finds `shapes` in the same way. `shapes/CMakeLists.txt`
+installs a CMake package, `lib/cmake/shapes/shapesConfig.cmake`, with the
+imported target `shapes::shapes`. `ring` (`ring/`) is a `rule.cmake` task
+that requires only `geometry`; its `CMakeLists.txt` calls
+`find_package(shapes CONFIG REQUIRED)` and links `shapes::shapes`. cmake
+configures it with `shapes`' staged install directory on
+`CMAKE_PREFIX_PATH` (CMAKE-001 rule 13, S29), which `jolt inspect -vv ring`
+shows in the `cmake.configure` command as `-DCMAKE_PREFIX_PATH=install/`.
+After the build above, `shapes` is in the cache:
+
+```text
+$ jolt build ring
+succeeded ring@linux-amd64-gcc cmake.configure build/ (0.2 s)
+succeeded ring@linux-amd64-gcc cmake.import cmake.edges (0.5 s)
+succeeded ring@linux-amd64-gcc cmake.edge CMakeFiles/ring.dir/main.cpp.o (0.6 s)
+succeeded ring@linux-amd64-gcc cmake.edge ring (0.1 s)
+succeeded ring@linux-amd64-gcc cmake.install install/ (0.1 s)
+build succeeded in 3.5 s
+$ .jolt/out/linux-amd64-gcc/ring/bin/install/bin/ring
+ring: between the radii 2 and 3 the area is 15.708
 ```
 
 It needs cmake, ninja and meson on the machine's `PATH` (the repository's

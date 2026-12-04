@@ -1,0 +1,9 @@
+# A CMake project that finds shapes' CMake package with find_package. It
+# requires only geometry (circle/), which requires shapes: the cmake
+# artifact is transitive, so cmake configures ring with shapes' install
+# directory on CMAKE_PREFIX_PATH.
+task ring {
+  use rule.cmake
+  requires       = [geometry]
+  cmake.programs = ["ring"]
+}
