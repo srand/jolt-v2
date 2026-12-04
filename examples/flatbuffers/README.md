@@ -101,3 +101,43 @@ Rules
     go.module = inventory/go  from the task "inventory.go" at inventory/jolt.build line 6
     ...
 ```
+
+## Includes through a task in between
+
+The `flatbuffers` artifact is transitive, like `headers` (FLATBUF-001
+rule 3, S15). In `army/`, three tasks each generate C++ for one schema:
+`squad.fbs` includes `unit.fbs` of the task `unit`, which includes
+`geo.fbs` of the task `geo`. `geo` and `unit` are libraries without
+sources, `use rule.cxx.library { use fb }`, whose `export headers` passes
+on the directory of their generated header. `squad` is the program; it
+requires only `unit`, yet flatc finds `geo.fbs`, and its compile
+`geo_generated.h`, through `unit`. Code is generated only for each task's
+own schema.
+
+```text
+$ jolt build squad
+succeeded squad@linux-amd64 flatbuffers.generate cpp/ (0.0 s)
+succeeded unit@linux-amd64 flatbuffers.generate cpp/ (0.0 s)
+succeeded geo@linux-amd64 flatbuffers.generate cpp/ (0.0 s)
+succeeded squad@linux-amd64 cxx.compile main.cpp.o (0.7 s)
+succeeded unit@linux-amd64 cxx.archive libunit.a (0.0 s)
+succeeded geo@linux-amd64 cxx.archive libgeo.a (0.0 s)
+succeeded squad@linux-amd64 cxx.link squad (0.1 s)
+build succeeded in 4.9 s
+$ .jolt/out/linux-amd64/squad/bin/squad
+squad red: 2 units
+  archer at (3, 4)
+  knight at (5, -1)
+```
+
+`jolt inspect -vv squad` shows flatc's `-I` for the schemas of both
+`unit` and `geo`, and that the job reads all three schemas:
+
+```text
+  squad@linux-amd64 flatbuffers.generate cpp/
+      ...
+      inputs       army/squad/squad.fbs, army/unit/unit.fbs, army/geo/geo.fbs
+      outputs      cpp/, cpp/squad_generated.h
+      command      ${host.flatc} --cpp -o ${out}/cpp -I army/squad -I army/unit -I army/geo army/squad/squad.fbs
+```
+

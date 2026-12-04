@@ -1,0 +1,7 @@
+# The header generated from unit.fbs, which includes geo.fbs of geo.
+task unit {
+  fb = use rule.flatbuffers.cxx { schemas = ["unit.fbs"] }
+  use rule.cxx.library { use fb }
+  requires = [geo, syslib.flatbuffers]
+  export headers { incpaths += fb.incpaths }
+}

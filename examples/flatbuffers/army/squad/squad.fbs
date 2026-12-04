@@ -1,0 +1,12 @@
+// unit.fbs is a schema of the task unit, which squad requires; unit.fbs
+// includes geo.fbs of the task geo, which squad doesn't require itself.
+include "unit.fbs";
+
+namespace army;
+
+table Squad {
+  name: string;
+  units: [Unit];
+}
+
+root_type Squad;

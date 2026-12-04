@@ -1,0 +1,6 @@
+namespace army;
+
+struct Point {
+  x: short;
+  y: short;
+}

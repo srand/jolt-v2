@@ -1,0 +1,9 @@
+# The header generated from geo.fbs, in a library without sources: its
+# headers artifact passes the header's directory on, and its flatbuffers
+# artifact geo.fbs and its include path.
+task geo {
+  fb = use rule.flatbuffers.cxx { schemas = ["geo.fbs"] }
+  use rule.cxx.library { use fb }
+  requires = [syslib.flatbuffers]
+  export headers { incpaths += fb.incpaths }
+}

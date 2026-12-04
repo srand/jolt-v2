@@ -1,0 +1,9 @@
+// geo.fbs is a schema of the task geo, which unit requires.
+include "geo.fbs";
+
+namespace army;
+
+table Unit {
+  name: string;
+  at: Point;
+}

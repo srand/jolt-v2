@@ -1,0 +1,12 @@
+# squad.fbs includes unit.fbs, which includes geo.fbs. The task requires
+# only unit: geo's flatbuffers and headers artifacts reach it through unit,
+# as they are transitive.
+task squad {
+  fb = use rule.flatbuffers.cxx { schemas = ["squad.fbs"] }
+  use rule.cxx.executable {
+    headers  = fb.headers
+    incpaths = fb.incpaths
+  }
+  requires    = [unit]
+  cxx.sources = ["main.cpp"]
+}
