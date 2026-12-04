@@ -375,3 +375,134 @@ TEST(MESON002, S04_ALinkReadsTheSharedLibraryItsCommandNames) {
     ASSERT_TRUE(std::holds_alternative<std::vector<cmake::ninja::Imported>>(c));
     EXPECT_EQ(std::get<std::vector<cmake::ninja::Imported>>(c)[2].inputs.size(), 2u);
 }
+
+namespace {
+
+// As Meson writes a shared library with version and soversion and an
+// executable that links it: the library's versioned names are links that
+// meson setup writes, which no edge outputs.
+const char* versionedNinja = R"(rule c_COMPILER
+ command = /usr/bin/gcc $ARGS -o $out -c $in
+rule c_LINKER
+ command = /usr/bin/gcc $ARGS -o $out $in $LINK_ARGS
+build libfoo.so.1.2.3.p/foo.c.o: c_COMPILER ../src/foo.c
+build libfoo.so.1.2.3: c_LINKER libfoo.so.1.2.3.p/foo.c.o
+ LINK_ARGS = -shared -Wl,-soname,libfoo.so.1
+build app.p/app.c.o: c_COMPILER ../src/app.c
+build app: c_LINKER app.p/app.c.o | libfoo.so
+ LINK_ARGS = libfoo.so.1.2.3
+build all: phony libfoo.so.1.2.3 app
+build meson-implicit-outs: phony libfoo.so.1 libfoo.so
+default all
+)";
+
+}  // namespace
+
+TEST(MESON002, S12_TheSetupLinksThatNameAnEdgesOutputAreLeftOutOfTheConfigureJobsArtifact) {
+    auto g = parse(versionedNinja);
+    const std::vector<meson::Link> links = {{"libfoo.so", "libfoo.so.1"},
+                                            {"libfoo.so.1", "libfoo.so.1.2.3"},
+                                            // A link to a file configure wrote stays, as does one that
+                                            // names nothing an edge outputs, which then breaks
+                                            // CACHE-004's target rule as before.
+                                            {"meson-info/latest", "intro.json"},
+                                            {"dangling", "nothing"},
+                                            {"absolute", "/jolt/build/libfoo.so.1.2.3"},
+                                            {"sub/up", "../libfoo.so.1.2.3"}};
+    auto written = [](const std::string& p) { return p == "meson-info/intro.json"; };
+    auto left = meson::SetupLinks(links, written, g, cmake::native::BuildDir);
+    EXPECT_EQ(left, (std::vector<meson::Link>{{"libfoo.so", "libfoo.so.1"}, {"libfoo.so.1", "libfoo.so.1.2.3"}, {"sub/up", "../libfoo.so.1.2.3"}}));
+    // A cycle names nothing.
+    EXPECT_TRUE(meson::SetupLinks({{"x", "y"}, {"y", "x"}}, written, g, cmake::native::BuildDir).empty());
+    // Recorded and read back.
+    EXPECT_EQ(meson::EncodeLinks(left), "libfoo.so\tlibfoo.so.1\nlibfoo.so.1\tlibfoo.so.1.2.3\nsub/up\t../libfoo.so.1.2.3\n");
+    EXPECT_EQ(meson::ParseLinks(meson::EncodeLinks(left)), left);
+    EXPECT_TRUE(meson::ParseLinks("").empty());
+}
+
+TEST(MESON002, S12_ASetupLinkIsMadeByTheJobOfTheEdgeThatOutputsWhatItNames) {
+    auto g = parse(versionedNinja);
+    auto o = options(g);
+    o.command_outputs = true;
+    o.links = {{"libfoo.so", "libfoo.so.1"}, {"libfoo.so.1", "libfoo.so.1.2.3"}};
+    auto r = cmake::ninja::Import(g, o);
+    ASSERT_TRUE(std::holds_alternative<std::vector<cmake::ninja::Imported>>(r)) << std::get<std::string>(r);
+    const auto& v = std::get<std::vector<cmake::ninja::Imported>>(r);
+    std::vector<std::string> labels;
+    for (const auto& e : v) labels.push_back(e.label);
+    EXPECT_EQ(labels, (std::vector<std::string>{"libfoo.so.1.2.3.p/foo.c.o", "libfoo.so.1.2.3", "app.p/app.c.o", "app"}));
+    const auto& lib = v[1];
+    EXPECT_EQ(lib.outputs, (std::vector<std::string>{"libfoo.so.1.2.3", "libfoo.so", "libfoo.so.1"}));
+    EXPECT_EQ(lib.links, (std::vector<std::pair<std::string, std::string>>{{"libfoo.so", "libfoo.so.1"}, {"libfoo.so.1", "libfoo.so.1.2.3"}}));
+    // A job that reads a link reads it from that job.
+    using K = cmake::ninja::FileRef::Kind;
+    EXPECT_EQ(v[3].inputs, (std::vector<cmake::ninja::FileRef>{{K::edge, "app.p/app.c.o", 2}, {K::edge, "libfoo.so", 1}, {K::edge, "libfoo.so.1.2.3", 1}}));
+    EXPECT_TRUE(v[0].links.empty());
+    // Without them, reading a link fails the import as a file neither an
+    // edge nor configure wrote.
+    o.links.clear();
+    auto without = cmake::ninja::Import(g, o);
+    ASSERT_TRUE(std::holds_alternative<std::string>(without));
+    EXPECT_NE(std::get<std::string>(without).find("\"libfoo.so\""), std::string::npos) << std::get<std::string>(without);
+
+    // The meson.edge job makes them after its command, as its field links
+    // says, path and target in turn.
+    dsl::DeclaredJob imp;
+    imp.id = "foo@linux-amd64-gcc/meson#1";
+    imp.kind = "meson.import";
+    imp.rule = "meson";
+    imp.fields["srcdir"] = Value::Path("third_party/foo/src");
+    imp.fields["configured"] = Value::List({Value::Generated("foo@linux-amd64-gcc/meson#0", "build/")});
+    const std::string encoded = cmake::native::EncodeEdges("meson.import", v);
+    auto created = cmake::native::CreatedJobs(imp, encoded);
+    ASSERT_TRUE(std::holds_alternative<std::vector<cmake::native::CreatedJob>>(created)) << std::get<std::string>(created);
+    const auto& jobs = std::get<std::vector<cmake::native::CreatedJob>>(created);
+    ASSERT_EQ(jobs.size(), 4u);
+    EXPECT_EQ(jobs[1].job.outputs, (std::vector<std::string>{"build/libfoo.so.1.2.3", "build/libfoo.so", "build/libfoo.so.1"}));
+    EXPECT_EQ(jobs[1].job.fields.at("links"), Value::List({Value::String("libfoo.so"), Value::String("libfoo.so.1"), Value::String("libfoo.so.1"),
+                                                         Value::String("libfoo.so.1.2.3")}));
+    EXPECT_FALSE(jobs[0].job.fields.contains("links"));
+    EXPECT_EQ(jobs[3].job.inputs[1], Value::Generated("foo@linux-amd64-gcc/meson#1.1", "build/libfoo.so"));
+    // A result from before links, of version 1, still reads, without them.
+    std::vector<cmake::ninja::Imported> plain = v;
+    for (auto& e : plain) e.links.clear();
+    std::string v1 = cmake::native::EncodeEdges("meson.import", plain);
+    ASSERT_TRUE(v1.find("meson.edges 2") != std::string::npos) << v1;
+    v1.replace(v1.find("meson.edges 2"), 13, "meson.edges 1");
+    // Version 1 has no count of links after each command: drop them.
+    std::string old;
+    {
+        // Re-encode without the trailing "0" counts: rebuild from the parts.
+        std::vector<std::string> parts;
+        std::size_t i = 0;
+        while (i < v1.size()) {
+            std::size_t space = v1.find(' ', i);
+            std::size_t n = std::stoul(v1.substr(i, space - i));
+            parts.push_back(v1.substr(space + 1, n));
+            i = space + 1 + n + 1;
+        }
+        // header, count, then per edge: label, description, depfile, outputs, inputs, command, links.
+        std::vector<std::string> kept{parts[0], parts[1]};
+        std::size_t k = 2;
+        for (std::size_t e = 0; e < std::stoul(parts[1]); ++e) {
+            for (int m = 0; m < 3; ++m) kept.push_back(parts[k++]);
+            std::size_t outs = std::stoul(parts[k]);
+            for (std::size_t m = 0; m <= outs; ++m) kept.push_back(parts[k++]);
+            std::size_t ins = std::stoul(parts[k]);
+            kept.push_back(parts[k++]);
+            for (std::size_t m = 0; m < ins; ++m) {
+                const std::string kind = parts[k];
+                kept.push_back(parts[k++]);
+                if (kind == "e" || kind == "d") kept.push_back(parts[k++]);
+                kept.push_back(parts[k++]);
+            }
+            std::size_t cmd = std::stoul(parts[k]);
+            for (std::size_t m = 0; m <= 2 * cmd; ++m) kept.push_back(parts[k++]);
+            ++k;  // the links' count, 0
+        }
+        for (const auto& p : kept) old += std::to_string(p.size()) + " " + p + "\n";
+    }
+    auto fromV1 = cmake::native::CreatedJobs(imp, old);
+    ASSERT_TRUE(std::holds_alternative<std::vector<cmake::native::CreatedJob>>(fromV1)) << std::get<std::string>(fromV1);
+    EXPECT_EQ(std::get<std::vector<cmake::native::CreatedJob>>(fromV1).size(), 4u);
+}

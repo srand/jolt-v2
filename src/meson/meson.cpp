@@ -5,6 +5,8 @@
 
 #include <algorithm>
 #include <format>
+#include <map>
+#include <set>
 #include <sstream>
 
 namespace jolt::meson {
@@ -334,6 +336,86 @@ std::variant<Command, std::string> Translate(const std::string& kind, const Fiel
         return c;
     }
     return std::format("there is no primitive named \"{}\"", kind);
+}
+
+namespace {
+
+// A path relative to the build directory with its "." and ".." parts
+// resolved; nothing if it leads outside the build directory.
+std::optional<std::string> clean(const std::string& p) {
+    std::vector<std::string> at;
+    std::size_t k = 0;
+    while (k <= p.size()) {
+        std::size_t slash = p.find('/', k);
+        if (slash == std::string::npos) slash = p.size();
+        std::string part = p.substr(k, slash - k);
+        k = slash + 1;
+        if (part.empty() || part == ".") continue;
+        if (part != "..") {
+            at.push_back(std::move(part));
+        } else if (at.empty()) {
+            return std::nullopt;
+        } else {
+            at.pop_back();
+        }
+    }
+    std::string out;
+    for (const auto& part : at) out += (out.empty() ? "" : "/") + part;
+    return out;
+}
+
+// What the target of the link at path names, relative to the build
+// directory; nothing if the target is absolute or leads outside it.
+std::optional<std::string> named(const std::string& path, const std::string& target) {
+    if (target.empty() || target.starts_with("/")) return std::nullopt;
+    auto slash = path.rfind('/');
+    return clean(slash == std::string::npos ? target : path.substr(0, slash) + "/" + target);
+}
+
+}  // namespace
+
+std::vector<Link> SetupLinks(const std::vector<Link>& links, const std::function<bool(const std::string&)>& written, const cmake::ninja::Graph& g,
+                             const std::string& build_dir) {
+    // The outputs of the edges that run commands, relative to the build
+    // directory.
+    std::set<std::string> outputs;
+    for (const auto& e : g.edges) {
+        if (e.phony() || e.generator) continue;
+        for (const auto& o : e.outputs) {
+            if (o.starts_with("/") && !o.starts_with(build_dir + "/")) continue;
+            if (auto rel = clean(o.starts_with("/") ? o.substr(build_dir.size() + 1) : o)) outputs.insert(*rel);
+        }
+    }
+    std::map<std::string, std::string> byPath;
+    for (const auto& [path, target] : links) byPath.emplace(path, target);
+    std::vector<Link> out;
+    for (const auto& [path, target] : links) {
+        // LinksFile can't hold a tab or a line break.
+        if (path.find_first_of("\t\n") != std::string::npos || target.find_first_of("\t\n") != std::string::npos) continue;
+        // Followed through the other links, at most once each.
+        std::optional<std::string> at = named(path, target);
+        for (std::size_t n = 0; at && byPath.contains(*at) && n <= links.size(); ++n) at = named(*at, byPath.at(*at));
+        if (!at || byPath.contains(*at) || written(*at) || !outputs.contains(*at)) continue;
+        out.emplace_back(path, target);
+    }
+    return out;
+}
+
+std::string EncodeLinks(const std::vector<Link>& links) {
+    std::string out;
+    for (const auto& [path, target] : links) out += path + "\t" + target + "\n";
+    return out;
+}
+
+std::vector<Link> ParseLinks(const std::string& text) {
+    std::vector<Link> out;
+    std::istringstream in(text);
+    for (std::string line; std::getline(in, line);) {
+        auto tab = line.find('\t');
+        if (tab == std::string::npos || tab == 0 || tab + 1 == line.size()) continue;
+        out.emplace_back(line.substr(0, tab), line.substr(tab + 1));
+    }
+    return out;
 }
 
 }  // namespace jolt::meson

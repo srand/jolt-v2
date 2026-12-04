@@ -215,3 +215,81 @@ TEST_F(LinksTest, CACHE004_S07_ALinkToADirectoryIsAllowed) {
     EXPECT_EQ(Readlink(lib), std::string("usr/lib"));
     EXPECT_EQ(read(Join(lib, "libc.so")), "libc");
 }
+
+namespace {
+
+// A named artifact that names a link of its job's artifact: wherever the
+// link is placed by name, what it names is placed too (CACHE-004 rule 9).
+// "protoc" writes a program and its versioned name as CMake installs it,
+// and its bin artifact names only the link, as rule.cmake's does
+// (CMAKE-001 rule 9); "lib" writes a shared library with its two versioned
+// links, and its artifact so names only the first link of the chain.
+const char* namedLinkRules = R"(rule protoc {
+  use host.jolttest
+  job {
+    outputs = ["install/bin/protoc-3.21.12.0", "install/bin/protoc"]
+    run     = ["${host.jolttest}", "__jolt-test", "tree", "${out}", "install/bin/protoc-3.21.12.0=protoc", "install/bin/protoc->protoc-3.21.12.0"]
+  }
+  export bin { program = outputs("/protoc") }
+}
+
+rule gen {
+  tool protoc = task protoc
+  use host.jolttest
+  job {
+    outputs = ["seen.txt"]
+    run     = ["${host.jolttest}", "__jolt-test", "readlink", "${out}/seen.txt", "${protoc}"]
+  }
+  export out { files = outputs(".txt") }
+}
+
+rule lib {
+  use host.jolttest
+  job {
+    outputs = ["lib/libfoo.so.1.2.3", "lib/libfoo.so.1", "lib/libfoo.so"]
+    run     = ["${host.jolttest}", "__jolt-test", "tree", "${out}", "lib/libfoo.so.1.2.3=foo", "lib/libfoo.so.1->libfoo.so.1.2.3", "lib/libfoo.so->libfoo.so.1"]
+  }
+  export so { files = outputs("/libfoo.so") }
+}
+
+rule app {
+  use host.jolttest
+  job {
+    inputs  = deps.so.files
+    outputs = ["seen.txt"]
+    run     = ["${host.jolttest}", "__jolt-test", "readlink", "${out}/seen.txt"] + deps.so.files
+  }
+  export out { files = outputs(".txt") }
+}
+)";
+
+}  // namespace
+
+TEST_F(LinksTest, CACHE004_S13_AToolWhoseProgramIsALinkGetsWhatTheLinkNames) {
+    write("build/rules/named.rules", namedLinkRules);
+    write("protoc/jolt.build", "task protoc {\n  use rule.protoc\n}\n");
+    write("gen/jolt.build", "task gen {\n  use rule.gen\n}\n");
+    auto r = run({"gen"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    // The job read the program through its link.
+    EXPECT_EQ(read(Join(out("gen", "out"), "seen.txt")), "link -> protoc-3.21.12.0: protoc\n");
+    // And in .jolt/out, the bin artifact holds the link and what it names.
+    auto p = run({"protoc"});
+    ASSERT_EQ(p.exit_code, 0) << errors(p) << printed;
+    EXPECT_EQ(Readlink(Join(out("protoc", "bin"), "install/bin/protoc")), std::string("protoc-3.21.12.0"));
+    EXPECT_TRUE(LstatIsRegular(Join(out("protoc", "bin"), "install/bin/protoc-3.21.12.0")));
+}
+
+TEST_F(LinksTest, CACHE004_S14_ADependencysLinkAndTheLinksItLeadsThroughArePlacedWithWhatTheyName) {
+    write("build/rules/named.rules", namedLinkRules);
+    write("lib/jolt.build", "task lib {\n  use rule.lib\n}\n");
+    write("app/jolt.build", "task app {\n  requires = [lib]\n  use rule.app\n}\n");
+    auto r = run({"app", "lib"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_EQ(read(Join(out("app", "out"), "seen.txt")), "link -> libfoo.so.1: foo\n");
+    const std::string so = Join(out("lib", "so"), "lib");
+    EXPECT_EQ(Readlink(Join(so, "libfoo.so")), std::string("libfoo.so.1"));
+    EXPECT_EQ(Readlink(Join(so, "libfoo.so.1")), std::string("libfoo.so.1.2.3"));
+    EXPECT_TRUE(LstatIsRegular(Join(so, "libfoo.so.1.2.3")));
+    EXPECT_EQ(read(Join(so, "libfoo.so")), "foo");
+}

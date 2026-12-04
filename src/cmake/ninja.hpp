@@ -86,6 +86,11 @@ struct Imported {
     std::vector<std::string> outputs;  // relative to the build directory
     std::vector<FileRef> inputs;
     std::vector<CommandPart> command;
+    // Symbolic links the job makes after its command, each by its path
+    // relative to the build directory and its target: links the configure
+    // job wrote that name one of its outputs (MESON-002 rule 17). Their
+    // paths are among outputs.
+    std::vector<std::pair<std::string, std::string>> links;
 };
 
 struct ImportOptions {
@@ -110,13 +115,19 @@ struct ImportOptions {
     // Whether a file below the build directory is in the configure job's
     // artifact.
     std::function<bool(const std::string& path)> configured;
+    // Symbolic links the configure job wrote but left out of its artifact,
+    // by their paths relative to the build directory and their targets: each
+    // is made by the job of the edge that outputs what it names, directly or
+    // through the others, and is one of that job's outputs (MESON-002 rule
+    // 17).
+    std::vector<std::pair<std::string, std::string>> links;
 };
 
 // The edges that the targets and the install step need, directly or
 // through other edges, in an order where an edge comes after those it reads
 // the outputs of; or an error naming the edge and what is wrong with it.
 // An edge that only makes links is part of the edge that produces their
-// target (MergeLinkEdges).
+// target (MergeLinkEdges), and so is each of o.links.
 std::variant<std::vector<Imported>, std::string> Import(const Graph& g, const ImportOptions& o);
 
 }  // namespace jolt::cmake::ninja

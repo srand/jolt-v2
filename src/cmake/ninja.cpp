@@ -470,10 +470,36 @@ std::variant<std::vector<Imported>, std::string> Import(const Graph& graph, cons
     // A path as an absolute path, for comparing paths written either way.
     auto absolute = [&](const std::string& p) { return p.starts_with("/") ? canonical(p) : canonical(o.build_dir + "/" + p); };
     auto inBuild = [&](const std::string& abs) { return abs.size() > o.build_dir.size() && below(abs, o.build_dir) ? abs.substr(o.build_dir.size() + 1) : std::string(); };
-    const Graph g = MergeLinkEdges(graph, o.build_dir);
+    Graph g = MergeLinkEdges(graph, o.build_dir);
     std::map<std::string, std::size_t> producer;  // absolute output -> edge
     for (std::size_t k = 0; k < g.edges.size(); ++k) {
         for (const auto& out : g.edges[k].outputs) producer.emplace(absolute(out), k);
+    }
+    // The links the configure job left out of its artifact, each an output
+    // of the edge that outputs what it names, through the others
+    // (MESON-002 rule 17).
+    std::map<std::size_t, std::vector<std::pair<std::string, std::string>>> linksOf;  // edge -> its links
+    if (!o.links.empty()) {
+        auto named = [&](const std::string& path, const std::string& target) {
+            auto slash = path.rfind('/');
+            return absolute(slash == std::string::npos ? target : path.substr(0, slash) + "/" + target);
+        };
+        std::map<std::string, const std::pair<std::string, std::string>*> byPath;  // absolute path -> link
+        for (const auto& l : o.links) byPath.emplace(absolute(l.first), &l);
+        for (const auto& l : o.links) {
+            if (l.second.starts_with("/")) continue;
+            std::string at = named(l.first, l.second);
+            for (std::size_t n = 0; byPath.contains(at) && n <= o.links.size(); ++n) at = named(byPath.at(at)->first, byPath.at(at)->second);
+            auto it = producer.find(at);
+            if (it == producer.end()) continue;
+            Edge& e = g.edges[it->second];
+            if (e.phony() || e.generator) continue;
+            if (std::find(e.outputs.begin(), e.outputs.end(), l.first) == e.outputs.end()) e.outputs.push_back(l.first);
+            linksOf[it->second].push_back(l);
+        }
+        for (const auto& [k, links] : linksOf) {
+            for (const auto& l : links) producer.emplace(absolute(l.first), k);
+        }
     }
     auto label = [&](const Edge& e) {
         std::string abs = absolute(e.outputs.front());
@@ -576,6 +602,9 @@ std::variant<std::vector<Imported>, std::string> Import(const Graph& graph, cons
             if (std::find(im.outputs.begin(), im.outputs.end(), rel) == im.outputs.end()) im.outputs.push_back(rel);
         }
         if (e.deps == "gcc" && !e.depfile.empty()) im.depfile = inBuild(absolute(e.depfile));
+        if (auto it = linksOf.find(k); it != linksOf.end()) {
+            for (const auto& [path, target] : it->second) im.links.emplace_back(inBuild(absolute(path)), target);
+        }
         // Its inputs; a phony input stands for its inputs.
         std::set<std::string> seen;
         // A file or directory of a dependency's staged artifact, read from

@@ -649,7 +649,10 @@ requirements:
   # caches. S10 (Windows without permission to create links: a copy of what
   # the link names, cache::PlaceLinkCopy behind cache::LinksUnavailable) is
   # built but only its copy function is tested, on Linux, as Jolt doesn't
-  # build on Windows yet.
+  # build on Windows yet. Rule 9 (S13, S14): cache::LinkNeeds gives what a
+  # link placed by name needs beside it; LocalCache::ExtractFile places it
+  # (dependencies staged by name, exported environments' outputs,
+  # .jolt/out), and the engine's staging of a tool's bin artifact does too.
   - id: CACHE-004
     implementation:
       - src/cache/links.hpp
@@ -2365,6 +2368,12 @@ requirements:
         ref: tests/acceptance/meson_native_test.cpp#MesonSameTaskTest.MESON001_S18_SrcdirIsADirectoryAJobOfTheSameTaskProduces
       - kind: acceptance
         ref: tests/acceptance/meson_native_test.cpp#MesonSameTaskTest.MESON001_TheOpaqueJobReadsASrcdirBelowADirectoryOfTheSameTask
+  # MESON-002 rule 17 (S12): the configure job leaves meson setup's links to
+  # an edge's output out of its artifact and records them in
+  # meson::LinksFile (meson::SetupLinks, engine/execute.cpp); the import
+  # makes each an output of that edge (ninja::ImportOptions::links, the
+  # edges' result version 2), whose meson.edge job makes it after its
+  # command, by its field links, which its fingerprint covers.
   - id: MESON-002
     implementation:
       - src/meson/meson.hpp

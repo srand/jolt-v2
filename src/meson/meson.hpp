@@ -10,6 +10,7 @@
 #include "cmake/ninja.hpp"
 #include "cxx/primitives.hpp"
 
+#include <functional>
 #include <optional>
 #include <string>
 #include <utility>
@@ -50,5 +51,27 @@ std::vector<dsl::Value> NativeFileLines(const cxx::Context& ctx);
 // NativeFile names them, and meson and its interpreter, as Meson's
 // regenerate edge runs them.
 std::vector<std::pair<std::string, std::string>> ConfiguredPrograms(const std::string& native_file, const cmake::ninja::Graph& g);
+
+// A symbolic link in the build directory: its path relative to it, and its
+// target.
+using Link = std::pair<std::string, std::string>;
+
+// Where a configure job records the links it leaves out of its artifact
+// (MESON-002 rule 17), in its build directory: a line "<path>\t<target>"
+// per link.
+inline constexpr const char* LinksFile = "jolt-links";
+
+// Of the symbolic links that meson setup wrote in the build directory, those
+// that name, directly or through other links of links, an output of an edge
+// of g that isn't a file configure wrote (written, by its path relative to
+// the build directory): the versioned names of a shared library,
+// libfoo.so -> libfoo.so.1 -> libfoo.so.1.2.3, which Meson writes at setup
+// and the edge that links the library doesn't (MESON-002 rule 17).
+// build.ninja's absolute paths name the build directory as build_dir.
+std::vector<Link> SetupLinks(const std::vector<Link>& links, const std::function<bool(const std::string&)>& written, const cmake::ninja::Graph& g,
+                             const std::string& build_dir);
+
+std::string EncodeLinks(const std::vector<Link>& links);
+std::vector<Link> ParseLinks(const std::string& text);
 
 }  // namespace jolt::meson

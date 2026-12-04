@@ -130,6 +130,63 @@ public:
         return at;
     }
 
+    // Where the target of the link at path leads, as Resolve finds it, and
+    // the links it passes through on the way, each with where it is: from
+    // is the position of the link's directory, counted from the directory
+    // of the link the trace started at (CACHE-004 rule 9). Nothing if the
+    // link breaks the target rule.
+    struct Traced {
+        std::string path;
+        std::vector<std::string> at;
+    };
+    std::optional<Traced> Trace(const std::string& path, const std::string& target, std::vector<std::string> from, std::vector<LinkNeed>& through,
+                                std::size_t depth = 0) const {
+        if (target.empty() || target.starts_with("/")) return std::nullopt;
+        if (depth > links_.size()) return std::nullopt;
+        std::vector<std::string> cur = split(path);
+        cur.pop_back();
+        std::vector<std::string> at = std::move(from);
+        auto up = [&] {
+            if (!at.empty() && at.back() != "..") at.pop_back();
+            else at.push_back("..");
+        };
+        std::vector<std::string> parts = split(target);
+        for (std::size_t k = 0; k < parts.size(); ++k) {
+            const std::string& p = parts[k];
+            if (p.empty() || p == ".") continue;
+            if (p == "..") {
+                if (cur.empty()) return std::nullopt;
+                cur.pop_back();
+                up();
+                continue;
+            }
+            cur.push_back(p);
+            at.push_back(p);
+            std::string here = join(cur);
+            if (auto l = links_.find(here); l != links_.end()) {
+                through.push_back(LinkNeed{here, join(at)});
+                std::vector<std::string> dir = at;
+                dir.pop_back();
+                auto r = Trace(here, l->second, std::move(dir), through, depth + 1);
+                if (!r) return std::nullopt;
+                cur = r->path.empty() ? std::vector<std::string>{} : split(r->path);
+                at = std::move(r->at);
+                here = r->path;
+            }
+            bool last = true;
+            for (std::size_t m = k + 1; m < parts.size(); ++m) {
+                if (!parts[m].empty() && parts[m] != ".") last = false;
+            }
+            const bool dir = here.empty() ? !empty_ : dirs_.contains(here);
+            if (!dir && !(last && files_.contains(here))) return std::nullopt;
+        }
+        std::string here = join(cur);
+        if (here.empty() ? empty_ : !dirs_.contains(here) && !files_.contains(here)) return std::nullopt;
+        return Traced{here, at};
+    }
+
+    bool IsDir(const std::string& path) const { return path.empty() ? !empty_ : dirs_.contains(path); }
+
 private:
     std::set<std::string> files_, dirs_;
     std::map<std::string, std::string> links_;
@@ -187,6 +244,27 @@ std::optional<std::string> ResolveLink(const std::vector<FileEntry>& entries, co
     auto r = idx.Resolve(path, l->second);
     if (auto* s = std::get_if<std::string>(&r)) return *s;
     return std::nullopt;
+}
+
+std::vector<LinkNeed> LinkNeeds(const std::vector<FileEntry>& entries, const std::string& path) {
+    Index idx(entries);
+    auto l = idx.Links().find(path);
+    if (l == idx.Links().end()) return {};
+    std::vector<LinkNeed> out;
+    auto traced = idx.Trace(path, l->second, {}, out);
+    if (!traced) return {};
+    const std::string at = join(traced->at);
+    if (!traced->path.empty()) out.push_back(LinkNeed{traced->path, at});
+    if (idx.IsDir(traced->path)) {
+        // A directory: everything below it.
+        const std::string below = traced->path.empty() ? std::string() : traced->path + "/";
+        for (const auto& e : entries) {
+            if (e.path.empty() || !e.path.starts_with(below) || e.path == traced->path) continue;
+            const std::string rest = e.path.substr(below.size());
+            out.push_back(LinkNeed{e.path, at.empty() ? rest : at + "/" + rest});
+        }
+    }
+    return out;
 }
 
 bool LinksUnavailable() {

@@ -15,6 +15,7 @@
 #include <format>
 #include <functional>
 #include <limits>
+#include <map>
 #include <random>
 #include <set>
 #include <sstream>
@@ -608,33 +609,98 @@ std::optional<std::string> LocalCache::Extract(const std::string& fp, const std:
     return std::nullopt;
 }
 
+namespace {
+
+std::vector<std::string> pathParts(const std::string& p) {
+    std::vector<std::string> out;
+    std::size_t k = 0;
+    while (k <= p.size()) {
+        std::size_t slash = p.find('/', k);
+        if (slash == std::string::npos) slash = p.size();
+        if (slash > k) out.push_back(p.substr(k, slash - k));
+        k = slash + 1;
+    }
+    return out;
+}
+
+// Where what a placed link names may be placed (CACHE-004 rule 9): below
+// the directory that stands for the artifact's root, if dest ends with
+// path, as where an artifact's files are placed by name it does; else
+// below dest, for a directory, or beside it, for a file.
+std::string fenceOf(const std::string& dest, const std::string& path, bool directory) {
+    const std::string d = filepath::Clean(dest).str();
+    std::vector<std::string> dp = pathParts(d), pp = pathParts(path);
+    if (pp.size() <= dp.size() && std::equal(pp.rbegin(), pp.rend(), dp.rbegin())) {
+        std::string root = d.starts_with("/") ? "/" : "";
+        for (std::size_t k = 0; k + pp.size() < dp.size(); ++k) root = root.empty() || root == "/" ? root + dp[k] : root + "/" + dp[k];
+        return root.empty() ? std::string(".") : root;
+    }
+    return directory ? d : filepath::Dir(d).str();
+}
+
+bool inside(const std::string& p, const std::string& dir) {
+    if (dir == "." && !p.starts_with("/") && p != ".." && !p.starts_with("../")) return true;
+    return p == dir || p.starts_with(dir == "/" ? dir : dir + "/");
+}
+
+}  // namespace
+
 std::optional<std::string> LocalCache::ExtractFile(const std::string& fp, const std::string& path, const std::string& dest, Place place) {
     auto r = Read(fp);
     if (auto* e = std::get_if<std::string>(&r)) return *e;
     const Artifact& a = std::get<Artifact>(r);
-    // Its files are checked first; where links can't be made, all of them,
-    // as a link's copy may name any (CACHE-004).
-    if (auto e = checkFiles(fp, a.files, [&](const FileEntry& f) { return LinksUnavailable() || within(f, path) || within(f, path + "/"); })) return e;
-    // A directory output, or "", the whole output, as the dir of a file at
-    // its top (DSL-002).
-    if (path.empty() || path.ends_with("/")) {
+    // What it places: the entry at path, or every entry below a directory
+    // output, or below "", the whole output, as the dir of a file at its
+    // top (DSL-002).
+    std::vector<std::pair<const FileEntry*, std::string>> placed;
+    const bool directory = path.empty() || path.ends_with("/");
+    if (directory) {
         (void)os::MkdirAll(dest, 0777);
         for (const auto& f : a.files) {
-            if (!f.path.starts_with(path)) continue;
-            if (auto e = placeEntry(fp, a, f, join(dest, f.path.substr(path.size())), place)) return e;
+            if (f.path.starts_with(path)) placed.emplace_back(&f, join(dest, f.path.substr(path.size())));
         }
-        return std::nullopt;
+    } else {
+        for (const auto& f : a.files) {
+            if (f.path == path) placed.emplace_back(&f, dest);
+        }
+        // A directory inside a directory output, named without its trailing
+        // "/", as the path operator gives it: install/ / "include/eigen3"
+        // (DSL-002).
+        if (placed.empty() && !path.empty() && std::any_of(a.files.begin(), a.files.end(), [&](const auto& f) { return f.path.starts_with(path + "/"); })) {
+            return ExtractFile(fp, path + "/", dest, place);
+        }
+        if (placed.empty()) return std::format("the artifact {} has no file {}", fp, path);
     }
-    for (const auto& f : a.files) {
-        if (f.path == path) return placeEntry(fp, a, f, dest, place);
+    // And what each link among them names, from the same artifact, where
+    // its target finds it, with the links it leads through, and so on for
+    // the links placed so (CACHE-004 rule 9).
+    if (std::any_of(placed.begin(), placed.end(), [](const auto& p) { return p.first->IsLink(); })) {
+        std::map<std::string, const FileEntry*> byPath;
+        for (const auto& f : a.files) byPath.emplace(f.path, &f);
+        std::set<std::string> where;
+        for (const auto& [f, to] : placed) where.insert(filepath::Clean(to).str());
+        const std::string fence = fenceOf(dest, path, directory);
+        for (std::size_t k = 0; k < placed.size(); ++k) {
+            if (!placed[k].first->IsLink()) continue;
+            const std::string dir = filepath::Dir(placed[k].second).str();
+            for (const auto& need : LinkNeeds(a.files, placed[k].first->path)) {
+                auto e = byPath.find(need.path);
+                if (e == byPath.end()) continue;  // a directory no entry lists, made for what is below it
+                std::string to = filepath::Clean(filepath::Join(dir, need.at)).str();
+                if (!inside(to, fence) || !where.insert(to).second) continue;
+                placed.emplace_back(e->second, to);
+            }
+        }
     }
-    // A directory inside a directory output, named without its trailing
-    // "/", as the path operator gives it: install/ / "include/eigen3"
-    // (DSL-002).
-    if (!path.empty() && std::any_of(a.files.begin(), a.files.end(), [&](const auto& f) { return f.path.starts_with(path + "/"); })) {
-        return ExtractFile(fp, path + "/", dest, place);
+    // Its files are checked first; where links can't be made, all of them,
+    // as a link's copy may name any (CACHE-004).
+    std::set<std::string> paths;
+    for (const auto& [f, to] : placed) paths.insert(f->path);
+    if (auto e = checkFiles(fp, a.files, [&](const FileEntry& f) { return LinksUnavailable() || paths.contains(f.path); })) return e;
+    for (const auto& [f, to] : placed) {
+        if (auto e = placeEntry(fp, a, *f, to, place)) return e;
     }
-    return std::format("the artifact {} has no file {}", fp, path);
+    return std::nullopt;
 }
 
 namespace {

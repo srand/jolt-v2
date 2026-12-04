@@ -30,6 +30,20 @@ std::optional<std::string> CheckLinks(const std::vector<FileEntry>& entries);
 // of entries or breaks the target rule.
 std::optional<std::string> ResolveLink(const std::vector<FileEntry>& entries, const std::string& path);
 
+// What placing the link at path of entries by name also places, so that it
+// names what it names where it is placed (CACHE-004 rule 9): each link its
+// target leads through, and what the last one names, a file or a directory
+// with every entry below it. Each by its path in the artifact and where it
+// is counted from the link's directory, "/"-separated and perhaps starting
+// with "..", as the OS resolves the target there. Nothing if path isn't a
+// link of entries or breaks the target rule. A link among them places what
+// it names in turn: callers ask again for each link they place.
+struct LinkNeed {
+    std::string path;  // in the artifact
+    std::string at;    // from the link's directory
+};
+std::vector<LinkNeed> LinkNeeds(const std::vector<FileEntry>& entries, const std::string& path);
+
 // Unpacking (CACHE-004): the relative target that names the same path as
 // the absolute target, counted from the root that holds the link at path
 // (relative to that root, with "/"). bin/sh with target /bin/busybox gives

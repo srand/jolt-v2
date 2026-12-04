@@ -4,6 +4,7 @@
 #include "acceptance/compose.hpp"
 #include "engine/session.hpp"
 #include "ident/run.hpp"
+#include "meson/meson.hpp"
 #include "sandbox/helper.hpp"
 #include "sandbox/sandbox.hpp"
 
@@ -424,6 +425,59 @@ TEST_F(MesonNativeTest, MESON002_ASecondBuildRunsNoJob) {
     auto r = run({"pix"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
     for (const auto& j : r.jobs) EXPECT_NE(j.kind, "job") << j.name;
+}
+
+// meson setup writes a shared library's versioned names as links in the
+// build directory; the edge that links the library outputs only
+// libfoo.so.1.2.3. The links are made in that edge's job instead of being
+// part of the configure job's artifact (MESON-002 rule 17).
+TEST_F(MesonNativeTest, MESON002_S12_ASharedLibrarysVersionedLinksAreMadeInTheJobThatLinksTheLibrary) {
+    write("third_party/foo/jolt.build", "task foo {\n  use rule.meson {\n    srcdir = \"src\"\n  }\n}\n");
+    write("third_party/foo/src/meson.build", "project('foo', 'c')\n"
+                                             "foo = shared_library('foo', 'foo.c', version : '1.2.3', soversion : '1', install : true)\n"
+                                             "executable('app', 'app.c', link_with : foo, install : true)\n");
+    write("third_party/foo/src/foo.c", "int foo(void) { return 1; }\n");
+    write("third_party/foo/src/app.c", "int foo(void);\nint main(void) { return foo() - 1; }\n");
+    auto r = run({"foo"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    const InstanceInfo* i = instance(r, "foo@linux-amd64-gcc");
+    ASSERT_TRUE(i);
+    // The configure job's artifact holds neither link, and records both.
+    std::string configureFp;
+    const jolt::dsl::DeclaredJob* lib = nullptr;
+    for (std::size_t k = 0; k < i->jobs.size(); ++k) {
+        if (i->jobs[k].kind == "meson.configure" && k < i->fingerprints.size()) configureFp = i->fingerprints[k];
+        if (i->jobs[k].kind == "meson.edge" && i->jobs[k].outputs.front() == "build/libfoo.so.1.2.3") lib = &i->jobs[k];
+        // No job is named after a link.
+        if (i->jobs[k].kind == "meson.edge") {
+            EXPECT_NE(i->jobs[k].outputs.front(), "build/libfoo.so") << i->jobs[k].id;
+            EXPECT_NE(i->jobs[k].outputs.front(), "build/libfoo.so.1") << i->jobs[k].id;
+        }
+    }
+    ASSERT_FALSE(configureFp.empty());
+    const std::string stored = Join(cache, "artifacts", configureFp.substr(0, 2), configureFp, "files", "build");
+    EXPECT_FALSE(Exists(Join(stored, "libfoo.so")) || IsSymlink(Join(stored, "libfoo.so")));
+    EXPECT_FALSE(Exists(Join(stored, "libfoo.so.1")) || IsSymlink(Join(stored, "libfoo.so.1")));
+    EXPECT_EQ(readFile(Join(stored, jolt::meson::LinksFile)), "libfoo.so\tlibfoo.so.1\nlibfoo.so.1\tlibfoo.so.1.2.3\n");
+    // The job that links the library also outputs them.
+    ASSERT_TRUE(lib) << printed;
+    EXPECT_NE(std::find(lib->outputs.begin(), lib->outputs.end(), "build/libfoo.so"), lib->outputs.end());
+    EXPECT_NE(std::find(lib->outputs.begin(), lib->outputs.end(), "build/libfoo.so.1"), lib->outputs.end());
+    std::string libFp;
+    for (std::size_t k = 0; k < i->jobs.size() && k < i->fingerprints.size(); ++k) {
+        if (&i->jobs[k] == lib) libFp = i->fingerprints[k];
+    }
+    ASSERT_FALSE(libFp.empty());
+    const std::string built = Join(cache, "artifacts", libFp.substr(0, 2), libFp, "files", "build");
+    EXPECT_EQ(Readlink(Join(built, "libfoo.so")), std::string("libfoo.so.1"));
+    EXPECT_EQ(Readlink(Join(built, "libfoo.so.1")), std::string("libfoo.so.1.2.3"));
+    EXPECT_TRUE(LstatIsRegular(Join(built, "libfoo.so.1.2.3")));
+    // The install tree holds the links, which lead to the library.
+    const std::string installed = out("foo/meson/install/lib");
+    ASSERT_TRUE(IsSymlink(Join(installed, "libfoo.so"))) << printed;
+    ASSERT_TRUE(IsSymlink(Join(installed, "libfoo.so.1")));
+    EXPECT_TRUE(LstatIsRegular(Join(installed, "libfoo.so.1.2.3")));
+    EXPECT_TRUE(IsRegular(Join(installed, "libfoo.so")));
 }
 
 // ---- srcdir from a job of the same task (MESON-001 rule 21, DSL-008): one

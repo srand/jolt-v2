@@ -128,7 +128,9 @@ struct Reader {
 // The tool a primitive of a native mode belongs to: cmake or meson.
 std::string toolOf(const std::string& kind) { return kind.substr(0, kind.find('.')); }
 
-std::string header(const std::string& tool) { return "jolt " + tool + ".edges 1"; }
+// Version 2 adds each edge's links (MESON-002 rule 17); a result of version
+// 1, from before, has none.
+std::string header(const std::string& tool, int version = 2) { return std::format("jolt {}.edges {}", tool, version); }
 
 }  // namespace
 
@@ -251,6 +253,11 @@ std::string EncodeEdges(const std::string& kind, const std::vector<ninja::Import
             put(o, part.placeholder ? "p" : "t");
             put(o, part.text);
         }
+        put(o, std::to_string(e.links.size()));
+        for (const auto& [path, target] : e.links) {
+            put(o, path);
+            put(o, target);
+        }
     }
     return o.str();
 }
@@ -269,7 +276,9 @@ std::variant<std::vector<CreatedJob>, std::string> CreatedJobs(const dsl::Declar
     const std::string tool = toolOf(import.kind);
     auto id = [&](std::size_t k) { return std::format("{}.{}", import.id, k); };
     Reader r{encoded};
-    if (r.get() != header(tool)) return std::format("{}: its result isn't a list of {}.edge jobs", import.id, tool);
+    const std::string head = r.get();
+    const bool links = head == header(tool);
+    if (!links && head != header(tool, 1)) return std::format("{}: its result isn't a list of {}.edge jobs", import.id, tool);
     std::size_t n = r.count();
     std::vector<CreatedJob> out;
     for (std::size_t k = 0; k < n && !r.bad; ++k) {
@@ -326,6 +335,15 @@ std::variant<std::vector<CreatedJob>, std::string> CreatedJobs(const dsl::Declar
             cmd.segments.push_back(Segment{kind == "p" ? Segment::Kind::placeholder : Segment::Kind::text, r.get()});
         }
         j.run = {Value::String("/bin/sh"), Value::String("-c"), std::move(cmd)};
+        // The links it makes after its command, as path and target in turn
+        // (MESON-002 rule 17).
+        std::vector<Value> made;
+        for (std::size_t m = links ? r.count() : 0; m > 0 && !r.bad; --m) {
+            std::string path = r.get();
+            made.push_back(Value::String(path));
+            made.push_back(Value::String(r.get()));
+        }
+        if (!made.empty()) j.fields["links"] = Value::List(std::move(made));
         j.fields["srcdir"] = srcdir;
         j.fields["configured"] = configured;
         j.fields["description"] = Value::String(description);

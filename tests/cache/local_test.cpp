@@ -836,6 +836,81 @@ TEST_F(LinksInLocalCacheTest, CACHE004_TargetRule) {
     EXPECT_NE(broken({file("a"), symlink("m", "/x"), symlink("l", "/y")}).find("\"l\""), std::string::npos);
 }
 
+TEST_F(LinksInLocalCacheTest, CACHE004_S13_S14_WhatALinkNeedsBesideItWhereItIsPlaced) {
+    auto needs = [](std::vector<FileEntry> entries, const std::string& path) {
+        std::vector<std::pair<std::string, std::string>> out;
+        for (const auto& n : LinkNeeds(entries, path)) out.emplace_back(n.path, n.at);
+        return out;
+    };
+    using Needs = std::vector<std::pair<std::string, std::string>>;
+    // A file beside the link.
+    EXPECT_EQ(needs({file("install/bin/protoc-3.21.12.0"), symlink("install/bin/protoc", "protoc-3.21.12.0")}, "install/bin/protoc"),
+              (Needs{{"install/bin/protoc-3.21.12.0", "protoc-3.21.12.0"}}));
+    // A chain: each link of it, and what the last names.
+    EXPECT_EQ(needs({file("lib/libfoo.so.1.2.3"), symlink("lib/libfoo.so.1", "libfoo.so.1.2.3"), symlink("lib/libfoo.so", "libfoo.so.1")}, "lib/libfoo.so"),
+              (Needs{{"lib/libfoo.so.1", "libfoo.so.1"}, {"lib/libfoo.so.1.2.3", "libfoo.so.1.2.3"}}));
+    // Up and across.
+    EXPECT_EQ(needs({file("bin/busybox"), symlink("sbin/sh", "../bin/busybox")}, "sbin/sh"), (Needs{{"bin/busybox", "../bin/busybox"}}));
+    // Through a link to a directory: the link, then the file where the OS
+    // finds it, below what that link names.
+    EXPECT_EQ(needs({file("usr/lib/libc.so"), symlink("lib", "usr/lib"), symlink("libc", "lib/libc.so")}, "libc"),
+              (Needs{{"lib", "lib"}, {"usr/lib/libc.so", "usr/lib/libc.so"}}));
+    // A directory: everything below it.
+    EXPECT_EQ(needs({file("usr/lib/a"), file("usr/lib/b/c"), file("usr/x"), symlink("lib", "usr/lib")}, "lib"),
+              (Needs{{"usr/lib", "usr/lib"}, {"usr/lib/a", "usr/lib/a"}, {"usr/lib/b/c", "usr/lib/b/c"}}));
+    // Not a link, or one that breaks the target rule: nothing.
+    EXPECT_TRUE(needs({file("bin/busybox"), symlink("bin/sh", "busybox")}, "bin/busybox").empty());
+    EXPECT_TRUE(needs({file("bin/busybox"), symlink("bin/sh", "ash")}, "bin/sh").empty());
+    EXPECT_TRUE(needs({file("bin/busybox"), symlink("bin/sh", "/bin/busybox")}, "bin/sh").empty());
+    EXPECT_TRUE(needs({file("a"), symlink("x", "y"), symlink("y", "x")}, "x").empty());
+}
+
+TEST_F(LinksInLocalCacheTest, CACHE004_S13_S14_PlacingALinkByNamePlacesWhatItNames) {
+    auto c = open();
+    write("install/bin/protoc-3.21.12.0", "protoc");
+    link("install/bin/protoc", "protoc-3.21.12.0");
+    write("lib/libfoo.so.1.2.3", "foo");
+    link("lib/libfoo.so.1", "libfoo.so.1.2.3");
+    link("lib/libfoo.so", "libfoo.so.1");
+    write("bin/busybox", "busybox");
+    link("sbin/sh", "../bin/busybox");
+    write("other", "not placed");
+    ASSERT_FALSE(c->Store(fp('e'), out,
+                          {"install/bin/protoc-3.21.12.0", "install/bin/protoc", "lib/libfoo.so.1.2.3", "lib/libfoo.so.1", "lib/libfoo.so", "bin/busybox",
+                           "sbin/sh", "other"},
+                          ""));
+    for (auto place : {LocalCache::Place::copy, LocalCache::Place::link}) {
+        const std::string at = join(dir, place == LocalCache::Place::copy ? "copied" : "linked");
+        // At its path, as a tool's or a dependency's files are placed, and
+        // in .jolt/out.
+        ASSERT_FALSE(c->ExtractFile(fp('e'), "install/bin/protoc", join(at, "install/bin/protoc"), place));
+        EXPECT_EQ(readLink(join(at, "install/bin/protoc")), std::string("protoc-3.21.12.0"));
+        EXPECT_TRUE(isRegular(join(at, "install/bin/protoc-3.21.12.0")));
+        EXPECT_EQ(read(join(at, "install/bin/protoc")), "protoc");
+        // A chain: each link, and the file.
+        ASSERT_FALSE(c->ExtractFile(fp('e'), "lib/libfoo.so", join(at, "lib/libfoo.so"), place));
+        EXPECT_EQ(readLink(join(at, "lib/libfoo.so")), std::string("libfoo.so.1"));
+        EXPECT_EQ(readLink(join(at, "lib/libfoo.so.1")), std::string("libfoo.so.1.2.3"));
+        EXPECT_TRUE(isRegular(join(at, "lib/libfoo.so.1.2.3")));
+        EXPECT_EQ(read(join(at, "lib/libfoo.so")), "foo");
+        // Up and across, below where the artifact's root is placed.
+        ASSERT_FALSE(c->ExtractFile(fp('e'), "sbin/sh", join(at, "sbin/sh"), place));
+        EXPECT_EQ(read(join(at, "sbin/sh")), "busybox");
+        // Nothing else.
+        EXPECT_FALSE(exists(join(at, "other")));
+    }
+    // Placed under another name: what it names goes no further than beside
+    // it.
+    ASSERT_FALSE(c->ExtractFile(fp('e'), "install/bin/protoc", join(dir, "renamed/protoc")));
+    EXPECT_EQ(read(join(dir, "renamed/protoc")), "protoc");
+    ASSERT_FALSE(c->ExtractFile(fp('e'), "sbin/sh", join(dir, "elsewhere/sh")));
+    EXPECT_TRUE(isSymlink(join(dir, "elsewhere/sh")));
+    EXPECT_FALSE(exists(join(dir, "bin/busybox")));
+    // A directory output places what its links name too.
+    ASSERT_FALSE(c->ExtractFile(fp('e'), "sbin/", join(dir, "tree/sbin")));
+    EXPECT_EQ(read(join(dir, "tree/sbin/sh")), "busybox");
+}
+
 TEST_F(LinksInLocalCacheTest, CACHE004_S11_S12_UnpackingRewritesAnAbsoluteTargetAsTheRelativeTargetOfTheSamePath) {
     EXPECT_EQ(RelativeLinkTarget("bin/sh", "/bin/busybox"), "busybox");
     EXPECT_EQ(RelativeLinkTarget("lib", "/usr/lib"), "usr/lib");

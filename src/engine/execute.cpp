@@ -1801,6 +1801,9 @@ RunResult Executor::runImport(const RunRequest& req) {
         // Meson's default targets.
         if (!g.defaults.empty()) o.default_targets = g.defaults;
         o.command_outputs = true;
+        // The links the configure job left out of its artifact, which the
+        // edges that output what they name make (MESON-002 rule 17).
+        o.links = meson::ParseLinks(readWhole(slash(build, meson::LinksFile)).value_or(""));
     } else {
         // The toolchain, cmake and ninja, as the configure job ran them,
         // become their placeholders.
@@ -3290,6 +3293,11 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     }
     // A plain job's depfile, after them (IDENT-002).
     if (depfileJob) inf.run.push_back(ident::Arg{{ident::ArgPart::Kind::text, DepfileMarker + job.depfile, {}}});
+    // The links an edge job makes after its command, by path and target
+    // (MESON-002 rule 17).
+    if (auto it = job.fields.find("links"); edge && it != job.fields.end()) {
+        for (const auto& v : it->second.items) inf.run.push_back(ident::Arg{{ident::ArgPart::Kind::text, "\x01link " + v.Plain(), {}}});
+    }
     inf.outputs = job.outputs;
     inf.caps = job.caps;  // SANDBOX-004
     inf.salt = req.salt;
@@ -3836,7 +3844,11 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     for (const auto& [name, tf] : req.tools) {
         std::string dir = slash(slash(stage, "tools"), name);
         std::map<std::string, std::string> from;  // path in dir -> where it comes from
-        for (const auto& f : tf.files) {
+        // Its files, and what a link among them names in the same job's
+        // artifact, with the links it leads through (CACHE-004 rule 9).
+        std::vector<dsl::Value> files(tf.files.begin(), tf.files.end());
+        for (std::size_t k = 0; k < files.size(); ++k) {
+            const dsl::Value f = files[k];
             std::string src = f.producer.empty() ? slash(root, f.text)
                                                  : onHost(slash(slash(slash(stage, "deps"), ident::Hex(req.producers.at(f.producer))), f.text));
             auto [it, added] = from.emplace(f.text, src);
@@ -3860,6 +3872,11 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
                 serr = lerr;
                 if (!lerr) {
                     if (auto lec = cache::PlaceLink(target.str(), to)) why = lec.message();
+                }
+                // The tool's files are at their paths in the artifact, so
+                // what the link names is at its own path too.
+                if (auto a = cache_.Read(ident::Hex(req.producers.at(f.producer))); auto* art = std::get_if<cache::Artifact>(&a)) {
+                    for (const auto& need : cache::LinkNeeds(art->files, f.text)) files.push_back(dsl::Value::Generated(f.producer, need.path));
                 }
             } else if (!f.producer.empty() && ViewsDependencies()) {
                 // The cache's file itself, read-only (ADR-0020).
@@ -4581,6 +4598,53 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
             return res;
         }
         writeText(slash(out, pkgconfig::LibsFile), pkgconfig::EncodeLibraries(std::get<pkgconfig::Libraries>(resolved)));
+    }
+    // A meson.configure job leaves out of its artifact the links meson setup
+    // wrote that name, through each other, what an edge outputs, as a shared
+    // library's versioned names, and records them for its import job; the
+    // job of that edge makes them after its command (MESON-002 rule 17).
+    if (job.kind == "meson.configure") {
+        namespace native = cmake::native;
+        const std::string build = slash(slash(stage, "out"), "build");
+        std::vector<std::string> entries;
+        (void)treeEntries(build, build, true, entries);
+        std::vector<meson::Link> links;
+        for (const auto& rel : entries) {
+            auto t = typeOf(slash(build, rel));
+            if (!t || !(*t & os::ModeSymlink)) continue;
+            auto [target, lerr] = os::Readlink(slash(build, rel));
+            if (!lerr) links.emplace_back(rel, target.str());
+        }
+        auto graph = links.empty() ? std::variant<cmake::ninja::Graph, std::string>(std::string())
+                                   : cmake::ninja::Parse("build.ninja", [&](const std::string& rel) -> std::optional<std::string> {
+                                         if (!filepath::IsAbs(rel)) return readWhole(slash(build, rel));
+                                         std::string p = normal(rel);
+                                         if (!p.starts_with(std::string(native::BuildDir) + "/")) return std::nullopt;
+                                         return readWhole(slash(build, p.substr(std::string(native::BuildDir).size() + 1)));
+                                     });
+        // A graph that can't be parsed fails the import job (MESON-002).
+        if (auto* g = std::get_if<cmake::ninja::Graph>(&graph)) {
+            auto written = [&](const std::string& rel) {
+                auto t = typeOf(slash(build, rel));
+                return t && !(*t & os::ModeSymlink);
+            };
+            auto left = meson::SetupLinks(links, written, *g, native::BuildDir);
+            for (const auto& [path, target] : left) (void)os::Remove(slash(build, path));
+            if (!left.empty()) writeText(slash(build, meson::LinksFile), meson::EncodeLinks(left));
+        }
+    }
+    // An edge job's links, after its command (MESON-002 rule 17).
+    if (auto it = job.fields.find("links"); edge && it != job.fields.end()) {
+        const auto& items = it->second.items;
+        for (std::size_t k = 0; k + 1 < items.size(); k += 2) {
+            const std::string to = slash(slash(slash(stage, "out"), "build"), items[k].Plain());
+            os::MkdirAll(parentPath(to), 0777);
+            if (auto lec = cache::PlaceLink(items[k + 1].Plain(), to)) {
+                res.error = std::format("{}: can't make the symbolic link \"{}\": {}", req.name, items[k].Plain(), lec.message());
+                jobLine("failed", r.output);
+                return res;
+            }
+        }
     }
     // The files it stores: its output files, and every file below its
     // output directories (DSL-008). A symbolic link among them is stored as
