@@ -1,0 +1,10 @@
+workspace {
+  default_config = linux-amd64
+}
+
+# gcc for C/C++ and the go on PATH for Go.
+config linux-amd64 {
+  os        = "linux"
+  arch      = "amd64"
+  toolchain = ["gcc", "go"]
+}

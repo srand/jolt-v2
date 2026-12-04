@@ -1,0 +1,26 @@
+# The Go module in greeter/ (go.module), with its main package in
+# greeter/cmd/greeter. go.modules fetches the modules go.sum pins, go.build
+# builds the program without network.
+task greeter {
+  go.module = "greeter"
+  use rule.go.executable {
+    package = "./cmd/greeter"
+    ldflags = ["-X", "main.version=1.0"]
+  }
+}
+
+# go test for every package of the module, with a JUnit report. run is
+# go test -run, bound on the command line: jolt build greeter.test:run=Hello
+task greeter.test {
+  param run: string = ""
+  param parallel: bool = false
+  go.module = "greeter"
+  use rule.go.test {
+    run      = run
+    parallel = parallel
+  }
+}
+
+task default {
+  requires = [greeter, greeter.test]
+}
