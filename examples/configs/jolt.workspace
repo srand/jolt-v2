@@ -16,3 +16,13 @@ config gcc-release {
   toolchain = "gcc"
   mode      = "release"
 }
+
+# The machine's clang (clang++ on PATH) instead of gcc, in debug mode. Its
+# jobs may read the include and library directories clang reports, where
+# it finds the GCC installation whose libstdc++ it uses (SANDBOX-001).
+config clang-debug {
+  os        = "linux"
+  arch      = "amd64"
+  toolchain = "clang"
+  mode      = "debug"
+}

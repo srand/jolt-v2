@@ -1,7 +1,8 @@
-# configs: two configurations, a preset and -j
+# configs: three configurations, a preset and -j
 
-`jolt.workspace` defines two configurations that differ only in an
-attribute of their own, `mode` (DSL-005). `app` reads it as `config.mode`
+`jolt.workspace` defines two gcc configurations that differ only in an
+attribute of their own, `mode` (DSL-005), and `clang-debug`, which builds
+the same tasks with the machine's clang (`toolchain = "clang"`). `app` reads it as `config.mode`
 in a `switch` (DSL-013): `debug` compiles without optimization, `release`
 with `-O2`, without debug information and with `NDEBUG`. Both tasks take
 the C++ standard and the warning level from the preset `example.cxx`
@@ -27,14 +28,14 @@ The build prints one line per job that ran (the order varies):
 
 ```text
 succeeded app@gcc-release cxx.compile main.cpp.o (0.3 s)
-succeeded app@gcc-debug cxx.compile main.cpp.o (0.3 s)
+succeeded banner@gcc-release cxx.compile banner.cpp.o (0.3 s)
 succeeded app@gcc-release cxx.link app (0.1 s)
-succeeded app@gcc-debug cxx.link app (0.1 s)
-succeeded banner@gcc-debug cxx.compile banner.cpp.o (0.5 s)
-succeeded banner@gcc-release cxx.compile banner.cpp.o (0.5 s)
-succeeded banner@gcc-debug cxx.link banner (0.1 s)
 succeeded banner@gcc-release cxx.link banner (0.1 s)
-build succeeded in 2.9 s
+succeeded banner@gcc-debug cxx.compile banner.cpp.o (0.6 s)
+succeeded banner@gcc-debug cxx.link banner (0.1 s)
+succeeded app@gcc-debug cxx.compile main.cpp.o (0.5 s)
+succeeded app@gcc-debug cxx.link app (0.0 s)
+build succeeded in 3.3 s
 ```
 
 The gcc version is that of the toolchain on `PATH` (here the GCC 16 of the
@@ -43,7 +44,7 @@ repository's `shell.nix`).
 `banner`'s two instances started together, before either was in the
 cache, so both ran. `jolt inspect -vv banner@gcc-debug` and
 `jolt inspect -vv banner@gcc-release` show the same fingerprint for each of
-its jobs (`859c2534...` for the compile here), while those of `app` differ:
+its jobs (`27d533af...` for the compile here), while those of `app` differ:
 built one after the other, the second configuration runs nothing for
 `banner`. `jolt inspect app@gcc-release` shows what the instance reads of
 its configuration:
@@ -52,4 +53,27 @@ its configuration:
 Configuration
   gcc-release
   reads mode = release
+```
+
+## clang
+
+`clang-debug` uses `clang++` on `PATH`, here Ubuntu's clang 21, with the
+libstdc++ of the GCC installation it selects. Its jobs may read the
+include and library directories the compiler reports (SANDBOX-001), where
+clang finds that installation. Build it from a terminal outside
+`nix-shell`, where clang links with the machine's `ld`: inside the shell,
+`ld` on `PATH` is the Nix wrapper script, which a job of a machine
+toolchain can't run.
+
+```text
+$ jolt build app@clang-debug banner@clang-debug
+discovering the toolchain of clang-debug...
+discovering the toolchain of clang-debug: done in 2.1 s
+succeeded app@clang-debug cxx.compile main.cpp.o (0.3 s)
+succeeded banner@clang-debug cxx.compile banner.cpp.o (0.3 s)
+succeeded app@clang-debug cxx.link app (0.1 s)
+succeeded banner@clang-debug cxx.link banner (0.1 s)
+build succeeded in 3.3 s
+$ .jolt/out/clang-debug/app/bin/app
+debug build by clang 21.1.8 (6ubuntu1), not optimized
 ```

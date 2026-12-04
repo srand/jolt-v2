@@ -6,6 +6,11 @@ int main() {
 #else
     const char* optimized = "not optimized";
 #endif
-    std::cout << APP_MODE << " build by gcc " << __VERSION__ << ", " << optimized << "\n";
+#if defined(__clang__)
+    const char* compiler = "clang " __clang_version__;
+#else
+    const char* compiler = "gcc " __VERSION__;
+#endif
+    std::cout << APP_MODE << " build by " << compiler << ", " << optimized << "\n";
     return 0;
 }
