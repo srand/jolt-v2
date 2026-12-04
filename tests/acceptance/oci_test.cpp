@@ -1721,3 +1721,189 @@ TEST_F(OciBuildTest, DOCKER001_ChangingOnlyAContextLinksTargetBuildsTheImageAgai
     ASSERT_EQ(entries.size(), 1u);
     EXPECT_EQ(entries[0].link, "other.sh");
 }
+
+// ---- one task pulls an image and builds on it (DOCKER-002 rule 8,
+// DOCKER-001 rule 5, DSL-008)
+
+namespace {
+
+class OciSameTaskTest : public OciBuildTest {
+protected:
+    // app/: the Dockerfile, which builds on busybox:1.36, and app.image,
+    // whose body is given.
+    void task(const std::string& body, const std::string& dockerfile = "FROM busybox:1.36\nCOPY hello.sh /hello.sh\n") {
+        write("app/hello.sh", "echo hello\n");
+        write("app/Dockerfile", dockerfile);
+        write("app/jolt.build", "task app.image {\n" + body + "}\n");
+    }
+    // A use of rule.oci.pull on busybox, pulled by the digest of its index,
+    // named busybox:1.36, with a platform if one is given; its block in
+    // canonical format (DSL-017).
+    std::string pull(const std::string& result = "base = ", const std::string& platform = "") {
+        const char* pad = platform.empty() ? "" : "  ";
+        std::string block = std::format("    image{0}  = \"{1}/library/busybox\"\n    digest{0} = \"{2}\"\n    name{0}   = \"busybox:1.36\"\n", pad,
+                                        host(), digestOf(index));
+        if (!platform.empty()) block += "    platform = \"" + platform + "\"\n";
+        return "  " + result + "use rule.oci.pull {\n" + block + "  }\n";
+    }
+    static constexpr const char* inst = "app.image@linux-amd64-gcc";
+};
+
+}  // namespace
+
+// DOCKER-002-S06: the pull job runs first, and the build uses the pulled
+// image without pulling anything.
+TEST_F(OciSameTaskTest, DOCKER002_S06_TheSameTaskPullsAnImageAndBuildsOnIt) {
+    task(pull() + "  use rule.oci.build {\n    tags = [\"registry.example/app:1.0\"]\n  }\n");
+    auto r = run({"app.image"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    auto pulls = DeclaredJobs(r, inst, "oci.pull"), builds = DeclaredJobs(r, inst, "oci.build");
+    ASSERT_EQ(pulls.size(), 1u);
+    ASSERT_EQ(builds.size(), 1u);
+    EXPECT_TRUE(ReadsOutputOf(*builds[0], *pulls[0]));
+    EXPECT_TRUE(RanBefore(r, std::string(inst) + " oci.pull", std::string(inst) + " oci.build")) << printed;
+    // Built on the pulled busybox: its layer, then the one holding /hello.sh.
+    Built b = readImage(archive());
+    ASSERT_EQ(b.layers.size(), 2u) << printed;
+    EXPECT_EQ(b.layers[0], digestOf(amd64.layer));
+    EXPECT_EQ(layerEntries(b.blob(b.layers[1])).at(0).name, "hello.sh");
+    // Building again after a change to the context: the build runs, the
+    // pull is found in the cache, and the registry isn't asked anything.
+    write("app/hello.sh", "echo changed\n");
+    clearReceived();
+    r = run({"app.image"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_EQ(ran(r), std::vector<std::string>{std::string(inst) + " oci.build 0"}) << printed;
+    EXPECT_EQ(count("GET", "/v2/"), 0u);
+    EXPECT_EQ(count("HEAD", "/v2/"), 0u);
+    EXPECT_EQ(readImage(archive()).layers.at(0), digestOf(amd64.layer));
+}
+
+// DOCKER-002 rule 8: the result's fields archive, name, digest and
+// platform: the image archive, its name, the file holding the digest of its
+// image manifest, and its platform.
+TEST_F(OciSameTaskTest, DOCKER002_TheResultHoldsArchiveNameDigestAndPlatform) {
+    write("build/rules/copy.rules", copyRules);
+    task(pull("base = ", "linux/arm64") +
+         "  use rule.test.copy { file = base.digest }\n"
+         "  use rule.oci.build {\n    labels   = { name = base.name, platform = base.platform }\n    platform = \"linux/arm64\"\n  }\n");
+    auto r = run({"app.image"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    Built b = readImage(archive());
+    EXPECT_EQ(b.config["config"]["Labels"]["name"].AsString().str(), "busybox:1.36");
+    EXPECT_EQ(b.config["config"]["Labels"]["platform"].AsString().str(), "linux/arm64");
+    EXPECT_EQ(readFile(out("app.image/copied/copy.tar")), arm64.digest() + "\n");
+    ASSERT_EQ(b.layers.size(), 2u);
+    EXPECT_EQ(b.layers[0], digestOf(arm64.layer));
+}
+
+// DOCKER-002 rule 8: without an assigned result, the fields are provided
+// into the family as oci.archive, oci.name, oci.digest and oci.platform,
+// and a rule.oci.build of a later use line still finds the image by its
+// name. It inherits oci.platform, the pulled image's platform, as any later
+// rule of the family receives a provided value (DSL-008). oci.digest, the
+// address of rule.oci.pull's string param digest, can't be declared as a
+// path by another rule (DSL-008 rule 14), so a use block reads it.
+TEST_F(OciSameTaskTest, DOCKER002_WithoutAResultTheFieldsAreProvidedIntoTheFamily) {
+    write("build/rules/copy.rules", copyRules);
+    write("build/rules/probe.rules", R"(rule test.probe {
+  param archive: path from oci.archive
+  use host.jolttest
+  job {
+    inputs  = [archive]
+    outputs = ["archive.tar"]
+    run     = ["${host.jolttest}", "__jolt-test", "copy", archive, "${out}/archive.tar"]
+  }
+  export probed {
+    archive: path = outputs("archive.tar")[0]
+  }
+}
+)");
+    task(pull("", "linux/arm64") + "  use rule.test.probe\n  use rule.test.copy { file = oci.digest }\n" +
+         "  use rule.oci.build {\n    labels = { name = oci.name, platform = oci.platform }\n  }\n");
+    auto r = run({"app.image"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    Built b = readImage(archive());
+    EXPECT_EQ(b.config["config"]["Labels"]["name"].AsString().str(), "busybox:1.36");
+    EXPECT_EQ(b.config["config"]["Labels"]["platform"].AsString().str(), "linux/arm64");
+    // The pulled image's platform: the build is for linux/arm64 too.
+    EXPECT_EQ(b.config["architecture"].AsString().str(), "arm64");
+    EXPECT_EQ(b.layers.at(0), digestOf(arm64.layer));
+    EXPECT_EQ(readFile(out("app.image/copied/copy.tar")), arm64.digest() + "\n");
+    EXPECT_FALSE(readFile(out("app.image/probed/archive.tar")).empty());
+}
+
+// A task that pulls an image and builds another publishes the built image:
+// its image artifact has the build's archive and tags, not the pulled
+// image's name, so a task that requires it can't name the built image as
+// busybox:1.36.
+TEST_F(OciSameTaskTest, DOCKER002_ATaskThatPullsAndBuildsPublishesTheBuiltImage) {
+    task(pull() + "  use rule.oci.build {\n    tags = [\"registry.example/app:1.0\"]\n  }\n");
+    write("app2/Dockerfile", "FROM busybox:1.36\n");
+    write("app2/jolt.build", "task app2 {\n  requires = [app.image]\n  use rule.oci.build\n}\n");
+    auto r = run({"app2"});
+    EXPECT_NE(r.exit_code, 0);
+    std::string e = errors(r);
+    for (const std::string& s : {std::string("busybox:1.36"), std::string("app2/Dockerfile:1:"), std::string("no dependency provides")}) {
+        EXPECT_NE(e.find(s), std::string::npos) << s << "\n" << e;
+    }
+    write("app2/Dockerfile", "FROM registry.example/app:1.0\n");
+    r = run({"app2", "app.image"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    Built built = readImage(archive());
+    Built b = readImage(out("app2/image/app2.oci.tar"));
+    EXPECT_EQ(b.layers, built.layers);
+    EXPECT_EQ(readFile(out("app.image/image/app.image.digest")), built.digest + "\n");
+}
+
+// DOCKER-001 rule 5: a FROM that names neither a dependency's image nor
+// one the task pulls on an earlier use line is an error saying so; a pull
+// on a later use line doesn't count.
+TEST_F(OciSameTaskTest, DOCKER001_AnImagePulledOnALaterUseLineIsntFound) {
+    task("  use rule.oci.build\n" + pull());
+    auto r = run({"app.image"});
+    EXPECT_NE(r.exit_code, 0);
+    std::string e = errors(r);
+    for (const std::string& s : {std::string("busybox:1.36"), std::string("app/Dockerfile:1:"), std::string("no dependency provides"),
+                                 std::string("rule.oci.pull on an earlier use line")}) {
+        EXPECT_NE(e.find(s), std::string::npos) << s << "\n" << e;
+    }
+    EXPECT_EQ(executed(r), 0u);
+}
+
+// DSL-008, DOCKER-002: a second unassigned rule.oci.pull would receive the
+// first's oci.digest, the path of a file, as its digest, a string: an
+// error naming the param, both types and the use line that provided it,
+// not a silent conversion.
+TEST_F(OciSameTaskTest, DSL008_AProvidedValueOfAnotherTypeThanTheParamIsAnError) {
+    task(pull("") + "  use rule.oci.pull {\n    image = \"" + host() + "/library/other\"\n    name  = \"other:1\"\n  }\n");
+    auto r = run({"app.image"});
+    EXPECT_NE(r.exit_code, 0);
+    std::string e = errors(r);
+    for (const std::string& s : {std::string("app/jolt.build:7:"), std::string("\"digest\" (oci.digest)"), std::string("is a string"),
+                                 std::string("a path that rule.oci.pull provides on app/jolt.build:2")}) {
+        EXPECT_NE(e.find(s), std::string::npos) << s << "\n" << e;
+    }
+    EXPECT_EQ(executed(r), 0u);
+}
+
+// A second unassigned rule.oci.pull that sets its digest but not its name
+// would receive the first's oci.name (DSL-008): two images of the task
+// under one name are an error naming both use lines. Assigning the first
+// to a result keeps its name out of oci.name.
+TEST_F(OciSameTaskTest, DOCKER002_TwoImagesOfOneTaskUnderOneNameAreAnError) {
+    const std::string second = "  use rule.oci.pull {\n    image  = \"" + host() + "/library/busybox\"\n    digest = \"" + amd64.digest() + "\"\n  }\n";
+    task(pull("") + second);
+    auto r = run({"app.image"});
+    EXPECT_NE(r.exit_code, 0);
+    std::string e = errors(r);
+    for (const std::string& s : {std::string("app/jolt.build:7:"), std::string("\"busybox:1.36\""), std::string("app/jolt.build:2")}) {
+        EXPECT_NE(e.find(s), std::string::npos) << s << "\n" << e;
+    }
+    EXPECT_EQ(executed(r), 0u);
+    // With a result, the second pull keeps its default name, the image.
+    task(pull() + second + "  use rule.oci.build\n");
+    r = run({"app.image"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_EQ(readImage(archive()).layers.at(0), digestOf(amd64.layer));
+}

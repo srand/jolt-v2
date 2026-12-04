@@ -1,11 +1,13 @@
 // End-to-end tests of rule.meson's native mode, its default (MESON-002): a
 // small Meson project, pix, built as one job per edge of its Ninja graph.
 // They need meson, ninja and python3 on the machine.
+#include "acceptance/compose.hpp"
 #include "engine/session.hpp"
 #include "ident/run.hpp"
 #include "sandbox/helper.hpp"
 #include "sandbox/sandbox.hpp"
 
+#include <gopp/net/http/httptest.hpp>
 #include <gopp/os.hpp>
 
 #include <gtest/gtest.h>
@@ -67,6 +69,8 @@ protected:
     std::string base, ws, cache;
     std::string printed;
     std::string stdlib;  // python3's standard library
+    // Serves downloads (DOWNLOAD-001), if a test starts it.
+    gopp::ptr<gopp::httptest::Server> server;
 
     void SetUp() override {
         if (auto why = jolt::sandbox::Unavailable()) GTEST_SKIP() << *why;
@@ -85,6 +89,7 @@ protected:
         pixProject(ws);
     }
     void TearDown() override {
+        if (server) server->Close();
         if (!base.empty()) RemoveAll(base);
     }
 
@@ -115,6 +120,7 @@ protected:
         o.requests = std::move(requests);
         o.cache_dir = cache;
         o.print = [this](const std::string& s) { printed += s; };
+        if (server) o.http.transport = server->Client().Transport;
         return RunSession(o);
     }
     static std::string errors(const SessionResult& r) {
@@ -370,4 +376,118 @@ TEST_F(MesonNativeTest, MESON002_ASecondBuildRunsNoJob) {
     auto r = run({"pix"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
     for (const auto& j : r.jobs) EXPECT_NE(j.kind, "job") << j.name;
+}
+
+// ---- srcdir from a job of the same task (MESON-001 rule 20, DSL-008): one
+// task downloads pix's sources with rule.http.get and builds them with
+// rule.meson.
+
+namespace {
+
+class MesonSameTaskTest : public MesonNativeTest {
+protected:
+    std::map<std::string, std::string> files;  // what the server serves, by URL path
+
+    void SetUp() override {
+        MesonNativeTest::SetUp();
+        if (IsSkipped()) return;
+        server = gopp::httptest::NewTLSServer(gopp::make_ptr<gopp::http::HandlerFunc>([this](gopp::http::ResponseWriter& w, gopp::http::Request& r) {
+            gopp::io::ReadAll(*r.Body);
+            auto it = files.find(r.URL.Path.str());
+            if (it == files.end()) {
+                w.WriteHeader(404);
+                return;
+            }
+            gopp::io::WriteString(w, it->second);
+        }));
+        // The sources come only from the download.
+        RemoveAll(Join(ws, "third_party/pix/src"));
+    }
+    // Serves pix's sources as /pix-<version>.tar.gz, below pix-<version>/,
+    // with pix_b returning b; returns the archive.
+    std::string version(const std::string& v, int b) {
+        const std::string top = "pix-" + v + "/";
+        std::string data = TarGz({{top + "meson.build", pixMeson()},
+                                  {top + "gen.py", "import sys\nopen(sys.argv[1], 'w').write('#define PIX_VERSION 1\\n')\n"},
+                                  {top + "pix.h", "#pragma once\nint pix_a(void);\nint pix_b(void);\n"},
+                                  {top + "a.c", "#include \"pix.h\"\n#include \"version.h\"\nint pix_a(void) { return PIX_VERSION; }\n"},
+                                  {top + "b.c", std::format("#include \"pix.h\"\nint pix_b(void) {{ return {}; }}\n", b)}});
+        files["/pix-" + v + ".tar.gz"] = data;
+        return data;
+    }
+    // third_party/pix/jolt.build: src = use rule.http.get on that version,
+    // then use rule.meson with srcdir and more of its use block.
+    void task(const std::string& v, const std::string& archive, int strip = 1, const std::string& srcdir = "src.dir", const std::string& more = "") {
+        write("third_party/pix/jolt.build", std::format("task pix {{\n  src = use rule.http.get {{\n    url     = \"{}/pix-{}.tar.gz\"\n"
+                                                        "    sha256  = \"{}\"\n    extract = true\n    strip   = {}\n  }}\n"
+                                                        "  use rule.meson {{\n    use host.python3\n    use host.rm\n{}    srcdir = {}\n"
+                                                        "    libs   = [\"pix\"]\n  }}\n}}\n",
+                                                        server->URL.str(), v, Sha256Hex(archive), strip, more, srcdir));
+    }
+    static const jolt::dsl::DeclaredJob* only(const std::vector<const jolt::dsl::DeclaredJob*>& jobs) { return jobs.size() == 1 ? jobs[0] : nullptr; }
+};
+
+}  // namespace
+
+// MESON-001-S18: every meson job that reads the project's sources waits for
+// the http job and reads its tree; the tree isn't copied into the task's
+// artifacts; another version of the archive builds the project again.
+TEST_F(MesonSameTaskTest, MESON001_S18_SrcdirIsADirectoryAJobOfTheSameTaskProduces) {
+    task("1.0", version("1.0", 2));
+    auto r = run({"pix"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    const auto* http = only(DeclaredJobs(r, inst, "http"));
+    ASSERT_TRUE(http);
+    const auto* configure = only(DeclaredJobs(r, inst, "meson.configure"));
+    const auto* install = only(DeclaredJobs(r, inst, "meson.install"));
+    ASSERT_TRUE(configure && install);
+    EXPECT_TRUE(ReadsOutputOf(*configure, *http));
+    EXPECT_TRUE(ReadsOutputOf(*install, *http));
+    std::size_t compiles = 0;
+    for (const auto* e : DeclaredJobs(r, inst, "meson.edge")) {
+        if (!e->outputs.front().ends_with(".c.o")) continue;
+        ++compiles;
+        EXPECT_TRUE(ReadsOutputOf(*e, *http)) << e->outputs.front();
+    }
+    EXPECT_EQ(compiles, 2u);
+    // Every meson job ran after the http job.
+    EXPECT_TRUE(RanBeforeAll(r, inst + " http pix-1.0.tar.gz", inst + " meson.")) << printed;
+    // rule.meson doesn't copy the tree into its artifacts: they hold only
+    // what the project installs. The tree is only in rule.http.get's own
+    // artifact download (DOWNLOAD-001).
+    EXPECT_TRUE(IsRegular(out("pix/download/tree/a.c")));
+    for (const auto& rel : WalkTree(out("pix"))) {
+        if (rel.starts_with("download/")) continue;
+        EXPECT_FALSE(rel.ends_with(".c")) << rel;
+        EXPECT_EQ(rel.find("tree"), std::string::npos) << rel;
+    }
+    const std::string lib = readFile(out("pix/archive/install/lib/libpix.a"));
+    ASSERT_FALSE(lib.empty());
+    r = run({"pix"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    EXPECT_TRUE(RanJobs(r, inst).empty()) << printed;
+
+    // Only the archive's url and sha256 change: the project is built again
+    // from the new tree.
+    task("1.1", version("1.1", 3));
+    r = run({"pix"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_TRUE(ran(r, inst + " http pix-1.1.tar.gz")) << printed;
+    EXPECT_TRUE(ran(r, edge("libpix.a.p/b.c.o"))) << printed;
+    EXPECT_TRUE(RanBeforeAll(r, inst + " http pix-1.1.tar.gz", inst + " meson.")) << printed;
+    EXPECT_NE(readFile(out("pix/archive/install/lib/libpix.a")), lib);
+}
+
+// MESON-001 rule 20: also the opaque job, with a srcdir below the tree
+// given with the path operator.
+TEST_F(MesonSameTaskTest, MESON001_TheOpaqueJobReadsASrcdirBelowADirectoryOfTheSameTask) {
+    task("1.0", version("1.0", 2), 0, "src.dir / \"pix-1.0\"", "    opaque = true\n");
+    auto r = run({"pix"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    const auto* http = only(DeclaredJobs(r, inst, "http"));
+    const auto* meson = only(DeclaredJobs(r, inst, "meson"));
+    ASSERT_TRUE(http && meson);
+    EXPECT_TRUE(ReadsOutputOf(*meson, *http));
+    EXPECT_TRUE(RanBefore(r, inst + " http pix-1.0.tar.gz", inst + " meson")) << printed;
+    EXPECT_TRUE(Exists(out("pix/archive/install/lib/libpix.a")));
 }

@@ -557,7 +557,9 @@ std::variant<Plan, DockerfileError> PlanBuild(const std::string& text, const Bui
         if (auto st = stageNamed(plan.stages, k, from)) deps.push_back(*st);
         if (lower(from) != "scratch" && !stageNamed(plan.stages, k, from)) {
             if (!images.contains(from)) {
-                return DockerfileError{s.line, std::format("FROM {}: no dependency provides the image \"{}\"; require a task that pulls or builds it",
+                return DockerfileError{s.line, std::format("FROM {}: no dependency provides the image \"{}\", and the task doesn't pull it with "
+                                                           "rule.oci.pull on an earlier use line; require a task that pulls or builds it, or "
+                                                           "pull it in the task",
                                                            from, from)};
             }
             if (std::find(plan.images.begin(), plan.images.end(), from) == plan.images.end()) plan.images.push_back(from);

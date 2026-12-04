@@ -237,11 +237,12 @@ exports.
 | `rule.http.get`, `rule.http.post` | `dir`, and with `extract = false` also `file` |
 | `rule.git`, `rule.patch` | `dir` |
 | `rule.cmake`, `rule.meson` | `install` |
-| `rule.oci.pull` | `archive`, `digest` |
+| `rule.oci.pull` | `archive`, `name`, `digest`, `platform` |
 | `rule.oci.build` | `archive` (or `rootfs` with `extract = true`), `digest` |
 | `rule.cxx.executable`, `rule.go.executable`, `rule.rust.executable` | `program` |
 | `rule.protobuf.cxx` | `sources`, `headers`, `incpaths` |
 | `rule.protobuf.go` | `sources` |
+| `rule.protobuf.rust` | `dir` |
 
 A later use line passes such a field to a path param, and its jobs wait for
 the job that produces it:
@@ -264,6 +265,32 @@ task zlib {
   }
 }
 ```
+
+Without a result, a builtin rule's fields go into its family's task scope
+like any provided value, and a later rule of the family whose param has
+the same name receives them: after an unassigned `use rule.oci.pull`, a
+`rule.oci.build` gets `oci.platform`, the pulled image's platform. A
+provided value that isn't of the type of the param it would reach is an
+error naming the param and the use line that provided it, as
+`oci.digest`, the path of a file, would be for the `digest` string of a
+second `rule.oci.pull`. Assign the use to a result to keep its fields out
+of task scope:
+
+```jolt
+task app.image {
+  base = use rule.oci.pull {
+    image  = "docker.io/library/busybox"
+    digest = "sha256:7b3ccabffc97de872a30dfd234fd972a66d247c8cfc69b0550f276481852627c"
+    name   = "busybox:1.36"
+  }
+  use rule.oci.build {
+    tags = ["registry.example/app:1.0"]
+  }
+}
+```
+
+There, a `FROM busybox:1.36` of the Dockerfile names the pulled image, and
+the build's job waits for the pull's.
 
 ## What comes out
 

@@ -298,6 +298,9 @@ struct Piece {
     bool typed = false;  // already of the parameter's type, as values that provides adds
     ValueOrigin from{};  // for jolt inspect only (ENGINE-009)
     std::shared_ptr<const LaterValue> later{};  // value isn't read yet
+    // For a value a rule provides: the use line that provided it (DSL-008).
+    std::string use_file{};
+    Pos use_pos{};
 };
 
 struct TaskValue {
@@ -538,6 +541,17 @@ private:
     std::map<std::string, ValueOrigin> paramOrigins_;  // where the task-wide values of its params came from, by short name
     const Use* use_ = nullptr;  // the use line of the rule running now
     const RuleDef* def_ = nullptr;  // the rule running now
+    // The images the rule.oci.pull of the task's use lines so far pull, by
+    // the name a Dockerfile's FROM names them by, with the archive its job
+    // produces and its use line (DOCKER-001, DOCKER-002).
+    struct PulledImage {
+        std::string name;
+        Value archive;
+        std::string file;
+        Pos pos;
+    };
+    std::vector<PulledImage> pulled_;
+    bool built_ = false;  // a rule.oci.build of the task's use lines so far ran
     // The rule's params before the one a use block's right side is read
     // for, which a param's default may read (DSL-008).
     const Scope* earlier_ = nullptr;
@@ -1013,6 +1027,32 @@ private:
             }
         }
         return *v;
+    }
+
+    // A value an earlier use line provided into task scope reaches a param
+    // of a later rule of the family by its address (DSL-008), and must be
+    // of the param's type like any value (DSL-002): oci.digest, the path of
+    // the file rule.oci.pull writes the digest in, never becomes the digest
+    // string of a later rule.oci.pull (DOCKER-002). Only a provided value
+    // that the param's value keeps counts, not one the use block replaces.
+    void providedTypes(const TaskValue& tv, const ValueType& t, const std::string& address, const std::string& param, const RuleDef& def,
+                       const Use& u) {
+        for (std::size_t k = 0; k < tv.pieces.size(); ++k) {
+            const Piece& p = tv.pieces[k];
+            if (p.from.kind != "provided") continue;
+            bool replaced = false;
+            for (std::size_t n = k + 1; n < tv.pieces.size(); ++n) replaced = replaced || tv.pieces[n].op == "=";
+            if (replaced) continue;
+            Value v = p.value;
+            if (p.op == "+=" && t.kind == ValueType::Kind::list && v.kind != Value::Kind::list) v = Value::List({v});
+            EvalContext c = ctx_;
+            c.file = p.file;
+            if (std::holds_alternative<Value>(Coerce(std::move(v), t, p.pos, c))) continue;
+            fail(u.file, u.stmt->pos,
+                 std::format("the param \"{}\" ({}) of rule.{} is a {}, and would receive {}, a {} that rule.{} provides on {}:{}; set {} in "
+                             "this use block, leave it out with inherit, or assign the earlier use to a result",
+                             param, address, def.name, t.String(), address, p.value.TypeName(), p.from.name, p.use_file, p.use_pos.line, param));
+        }
     }
 
     // A direct dependency read as <task>.<artifact>.<field> can't share its
@@ -1699,6 +1739,7 @@ private:
                     ps.fallback = eval(*s.value, scope, def->file, type);
                     tv.pieces.insert(tv.pieces.begin(), Piece{"=", *ps.fallback, def->file, s.value->pos, /*typed=*/true, ValueOrigin{"default", {}, def->file, s.pos, false}});
                 }
+                providedTypes(tv, type, address, s.name, *def, u);
                 v = combine(address, tv, type);
                 origin = originOf(tv);
                 for (const auto& p : tv.pieces) {
@@ -1765,6 +1806,51 @@ private:
                              "bin artifact with a program",
                              t_.name));
         }
+        // rule.oci.pull: a rule.oci.build of a later use line of the task
+        // finds the image it pulls under its name (DOCKER-001, DOCKER-002).
+        // Two images of the task under one name would leave a FROM naming
+        // it ambiguous, as when a second unassigned rule.oci.pull inherits
+        // the first's oci.name (DSL-008): an error naming both use lines.
+        if (def->name == "oci.pull" && def->file.starts_with("<builtin>/")) {
+            for (std::size_t k : run.jobs) {
+                const DeclaredJob& j = out_.jobs[k];
+                if (j.kind != "oci.pull") continue;
+                auto field = [&](const char* n) {
+                    auto it = j.fields.find(n);
+                    return it == j.fields.end() ? std::string() : it->second.Plain();
+                };
+                std::string name = field("name");
+                if (name.empty()) name = field("image");
+                auto archive = std::find_if(j.outputs.begin(), j.outputs.end(), [](const std::string& o) { return o.ends_with(".oci.tar"); });
+                if (archive == j.outputs.end()) continue;
+                for (const auto& p : pulled_) {
+                    if (p.name != name) continue;
+                    fail(u.file, u.stmt->pos,
+                         std::format("the task \"{}\" pulls a second image named \"{}\", as rule.oci.pull on {}:{} does, so a FROM naming it "
+                                     "would be ambiguous; give this use another name (name = \"...\"), or assign the earlier use to a result so "
+                                     "that its name stays out of oci.name",
+                                     t_.name, name, p.file, p.pos.line));
+                }
+                pulled_.push_back(PulledImage{name, Value::Generated(j.id, *archive), u.file, u.stmt->pos});
+            }
+        }
+        // A task that pulls an image and builds another (DOCKER-002-S06)
+        // publishes one image artifact: that of the rule that ran last,
+        // without the fields only the other rule publishes, so that the
+        // built image isn't found under the pulled image's name.
+        if ((def->name == "oci.pull" || def->name == "oci.build") && def->file.starts_with("<builtin>/")) {
+            if (auto img = out_.exports.find("image"); img != out_.exports.end()) {
+                if (def->name == "oci.build" && !pulled_.empty()) {
+                    img->second.erase("name");
+                    if (img->second.contains("rootfs")) img->second.erase("archive");
+                }
+                if (def->name == "oci.pull" && built_) {
+                    img->second.erase("tags");
+                    img->second.erase("rootfs");
+                }
+            }
+            if (def->name == "oci.build") built_ = true;
+        }
         // rule.oci.push pushes the images of the tasks the task requires,
         // and needs one (DOCKER-003).
         if (def->name == "oci.push" && def->file.starts_with("<builtin>/") && run.jobs.empty()) {
@@ -1785,6 +1871,11 @@ private:
                           Pos jobPos, const std::string& file) {
         std::vector<std::pair<std::string, Value>> froms;
         std::set<std::string> seen;
+        // The images rule.oci.pull of the task's earlier use lines pull,
+        // whose jobs the build waits for (DOCKER-001).
+        for (const auto& p : pulled_) {
+            if (seen.insert(p.name).second) froms.emplace_back(p.name, p.archive);
+        }
         if (ctx_.direct) {
             for (const auto& [task, arts] : ctx_.direct->artifacts) {
                 for (const auto& [art, fieldsOf] : arts.entries) {
@@ -1803,6 +1894,16 @@ private:
                     }
                     if (!archive) continue;
                     for (const auto& n : names) {
+                        // An image the task pulls under the name of a
+                        // dependency's image: a FROM naming it would be
+                        // ambiguous.
+                        for (const auto& p : pulled_) {
+                            if (p.name != n) continue;
+                            fail(p.file, p.pos,
+                                 std::format("rule.oci.pull pulls the image \"{}\" under the name of an image the dependency \"{}\" provides, so a "
+                                             "FROM naming it would be ambiguous; give the pull another name (name = \"...\")",
+                                             n, task));
+                        }
                         if (seen.insert(n).second) froms.emplace_back(n, *archive);
                     }
                 }
@@ -2687,6 +2788,8 @@ private:
         auto r = Evaluate(*s.value, scope, ruleContext(run));
         if (auto* err = std::get_if<EvalError>(&r)) throw Fail{*err};
         Piece piece{s.op, std::get<Value>(r), run.def.file, s.value->pos, /*typed=*/true, ValueOrigin{"provided", run.def.name, run.def.file, s.pos, false}};
+        piece.use_file = use_->file;
+        piece.use_pos = use_->stmt->pos;
         if (!use_->stmt->result.empty()) {
             auto it = std::find_if(provided_.begin(), provided_.end(), [&](const auto& f) { return f.first == s.name; });
             if (it == provided_.end()) it = provided_.insert(provided_.end(), {s.name, TaskValue{}});

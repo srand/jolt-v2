@@ -345,6 +345,11 @@ requirements:
         ref: tests/acceptance/oci_test.cpp#OciTest.DSL008_S51
       - kind: acceptance
         ref: tests/acceptance/oci_test.cpp#OciBuildTest.DSL008
+      # A value provided into task scope that reaches a later rule's param
+      # of another type is a type error naming the param and the providing
+      # use line (DSL-002), not a silent value.
+      - kind: acceptance
+        ref: tests/acceptance/oci_test.cpp#OciSameTaskTest.DSL008_AProvidedValueOfAnotherTypeThanTheParamIsAnError
   - id: DSL-009
     implementation:
       - src/dsl/rules.hpp
@@ -1971,6 +1976,12 @@ requirements:
         ref: tests/pkgconfig/pkgconfig_test.cpp#TaskLibraries.CMAKE001
       - kind: integration
         ref: tests/acceptance/cmake_test.cpp#CMakeIntegrationTest.CMAKE001
+      # S26 and rule 22: srcdir from rule.http.get of the same task, in
+      # native and opaque mode, also below the tree with the path operator.
+      - kind: acceptance
+        ref: tests/acceptance/cmake_native_test.cpp#CMakeSameTaskTest.CMAKE001_S26_SrcdirIsADirectoryAJobOfTheSameTaskProduces
+      - kind: acceptance
+        ref: tests/acceptance/cmake_native_test.cpp#CMakeSameTaskTest.CMAKE001_TheOpaqueJobReadsASrcdirBelowADirectoryOfTheSameTask
   - id: CMAKE-002
     implementation:
       - src/cmake/native.hpp
@@ -2025,6 +2036,12 @@ requirements:
         ref: tests/meson/meson_test.cpp#MESON001
       - kind: integration
         ref: tests/acceptance/meson_test.cpp#MesonIntegrationTest.MESON001
+      # S18 and rule 20: srcdir from rule.http.get of the same task, in
+      # native and opaque mode, also below the tree with the path operator.
+      - kind: acceptance
+        ref: tests/acceptance/meson_native_test.cpp#MesonSameTaskTest.MESON001_S18_SrcdirIsADirectoryAJobOfTheSameTaskProduces
+      - kind: acceptance
+        ref: tests/acceptance/meson_native_test.cpp#MesonSameTaskTest.MESON001_TheOpaqueJobReadsASrcdirBelowADirectoryOfTheSameTask
   - id: MESON-002
     implementation:
       - src/meson/meson.hpp
@@ -2084,6 +2101,9 @@ requirements:
         ref: tests/download/download_test.cpp#HttpPrimitiveTest.S19_ACompressedTarIsUnpacked
       - kind: integration
         ref: tests/download/download_test.cpp#HttpPrimitiveTest.S20_ASingleCompressedFileIsDecompressed
+      # S22 and rule 14: rule.cmake of the same task reads src.dir.
+      - kind: acceptance
+        ref: tests/acceptance/cmake_native_test.cpp#CMakeSameTaskTest.DOWNLOAD001_S22_ALaterRuleOfTheSameTaskReadsTheDownloadAsAResult
       - kind: security
         ref: tests/download/download_test.cpp#HttpPrimitiveTest.S21_AFileThatIsntInTheFormatOfItsExtensionFails
   - id: DOWNLOAD-002
@@ -2381,6 +2401,10 @@ requirements:
         ref: tests/oci/oci_test.cpp#DOCKER001.S18_TheArchiveIsNamedAfterItsCompression
       - kind: security
         ref: tests/acceptance/oci_test.cpp#LayerLinkTest.DOCKER001_S17
+      # Rule 5: a FROM names an image a rule.oci.pull of an earlier use line
+      # of the same task pulls; a later one doesn't count.
+      - kind: acceptance
+        ref: tests/acceptance/oci_test.cpp#OciSameTaskTest.DOCKER001_AnImagePulledOnALaterUseLineIsntFound
   - id: DOCKER-002
     implementation:
       - src/oci/oci.hpp
@@ -2403,6 +2427,14 @@ requirements:
         ref: tests/acceptance/oci_test.cpp#OciTest.DOCKER003_S04_CredentialsAreNeverShown
       - kind: security
         ref: tests/acceptance/oci_test.cpp#OciTest.DOCKER002_S03_ARegistryThatServesAnotherDigestFailsTheJob
+      # S06 and rule 8: the pull provides archive, name, digest and
+      # platform, as a result or into the family oci; the same task's build
+      # uses the pulled image. Choices where the requirements are silent:
+      # the task's image artifact is the built image's (no name); two
+      # images of one task under one name, and a provided value of another
+      # type than the param it would reach, are evaluation errors.
+      - kind: acceptance
+        ref: tests/acceptance/oci_test.cpp#OciSameTaskTest.DOCKER002
   - id: DOCKER-003
     implementation:
       - src/oci/oci.hpp

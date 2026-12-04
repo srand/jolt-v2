@@ -393,6 +393,20 @@ image archive. Guide: [Container images](../guide/containers.md).
 The fingerprint covers `oci.image`, `oci.digest` and
 `oci.platform`, not `oci.name`.
 
+It also provides the image's fields as a result for the later use lines
+of its task: `archive` (the path of `<task>.oci.tar`), `name`, `digest`
+(the path of `<task>.digest`) and `platform`. Without an assigned result
+they are `oci.archive`, `oci.name`, `oci.digest` and `oci.platform`, which
+the later rules of the family `oci` receive: a later `rule.oci.build`
+gets the pulled image's platform. A later `rule.oci.build` of the task
+finds the pulled image under its name in `FROM` either way, and its job
+waits for the pull's. A provided value of another type than the param
+that would receive it, such as `oci.digest`, a path, for a second
+`rule.oci.pull`'s `digest`, is an error, and two pulls of one task under
+one name are an error naming both use lines: assign the earlier pull to a
+result (`base = use rule.oci.pull { ... }`) to keep its fields out of task
+scope.
+
 ## rule.oci.build
 
 Assembles an image from a Dockerfile, without a container runtime: one
@@ -415,6 +429,12 @@ Assembles an image from a Dockerfile, without a container runtime: one
 | Artifact | Fields | Transitive |
 | --- | --- | --- |
 | `image` | `archive`: `[<task>.oci.tar]` (or `.oci.tar.<compression>`), or with `oci.extract`, `rootfs`: `[rootfs/]`; `digest`: `[<task>.digest]`; `tags`; `platform` | no |
+
+`FROM` names `scratch`, an earlier stage, an image of a direct
+dependency (the `name` of a pulled image or a tag of a built one), or the
+name of an image a `rule.oci.pull` on an earlier use line of the same
+task pulls. In a task that pulls an image and builds on it, the image
+artifact is the built image's: it has no `name`.
 
 ## rule.oci.push
 

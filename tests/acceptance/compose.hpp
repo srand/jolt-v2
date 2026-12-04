@@ -6,6 +6,14 @@
 
 #include "engine/session.hpp"
 
+#include <gopp/archive/tar.hpp>
+#include <gopp/bytes.hpp>
+#include <gopp/compress/gzip.hpp>
+#include <gopp/crypto/sha256.hpp>
+#include <gopp/io.hpp>
+
+#include <format>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -68,6 +76,46 @@ inline bool RanBefore(const engine::SessionResult& r, const std::string& first, 
     auto a = RanJobs(r, first), b = RanJobs(r, then);
     if (a.size() != 1 || b.size() != 1) return false;
     return a[0]->finished != 0 && a[0]->finished < b[0]->started;
+}
+
+// Whether the job that ran under the name first finished before every job
+// whose name starts with prefix started, and there is at least one.
+inline bool RanBeforeAll(const engine::SessionResult& r, const std::string& first, const std::string& prefix) {
+    auto a = RanJobs(r, first), b = RanJobs(r, prefix);
+    if (a.size() != 1 || b.empty() || a[0]->finished == 0) return false;
+    for (const auto* j : b) {
+        if (a[0]->finished >= j->started) return false;
+    }
+    return true;
+}
+
+// The SHA-256 of data, in lower-case hexadecimal, as http.sha256 takes it.
+inline std::string Sha256Hex(const std::string& data) {
+    auto sum = gopp::sha256::Sum256(data);
+    std::string hex;
+    for (auto c : sum) hex += std::format("{:02x}", c);
+    return hex;
+}
+
+// A gzip-compressed tar of files, each by its path in the archive, with
+// mode 0644.
+inline std::string TarGz(const std::map<std::string, std::string>& files) {
+    namespace tar = gopp::tar;
+    auto buf = gopp::make_ptr<gopp::bytes::Buffer>();
+    auto zw = gopp::gzip::NewWriter(buf);
+    auto tw = tar::NewWriter(zw);
+    for (const auto& [name, text] : files) {
+        tar::Header h;
+        h.Name = gopp::string(name);
+        h.Typeflag = tar::TypeReg;
+        h.Mode = 0644;
+        h.Size = static_cast<gopp::int64>(text.size());
+        (void)tw->WriteHeader(h);
+        (void)gopp::io::WriteString(*tw, text);
+    }
+    (void)tw->Close();
+    (void)zw->Close();
+    return std::string(gopp::asStringView(buf->Bytes()));
 }
 
 }  // namespace jolt::testing

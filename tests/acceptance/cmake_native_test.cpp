@@ -1,6 +1,7 @@
 // End-to-end tests of rule.cmake's native mode, its default (CMAKE-002): a
 // small CMake project, mini, built as one job per edge of its Ninja graph.
 // They need cmake and ninja on the machine.
+#include "acceptance/compose.hpp"
 #include "engine/session.hpp"
 #include "ident/run.hpp"
 #include "sandbox/helper.hpp"
@@ -503,4 +504,136 @@ TEST_F(CMakeNativeTest, CMAKE002_S15_AnEdgeThatReadsADependencysInstalledHeaders
     ASSERT_EQ(second.exit_code, 0) << errors(second) << printed;
     ASSERT_TRUE(firstFps.contains("build/CMakeFiles/mini.dir/a.c.o"));
     EXPECT_EQ(edgeFingerprints(second), firstFps);
+}
+
+// ---- srcdir from a job of the same task (CMAKE-001 rule 22, DOWNLOAD-001
+// rule 14, DSL-008): one task downloads mini's sources with rule.http.get
+// and builds them with rule.cmake.
+
+namespace {
+
+class CMakeSameTaskTest : public CMakeNativeTest {
+protected:
+    std::map<std::string, std::string> files;  // what the server serves, by URL path
+
+    void SetUp() override {
+        CMakeNativeTest::SetUp();
+        if (IsSkipped()) return;
+        server = gopp::httptest::NewTLSServer(gopp::make_ptr<gopp::http::HandlerFunc>([this](gopp::http::ResponseWriter& w, gopp::http::Request& r) {
+            gopp::io::ReadAll(*r.Body);
+            auto it = files.find(r.URL.Path.str());
+            if (it == files.end()) {
+                w.WriteHeader(404);
+                return;
+            }
+            gopp::io::WriteString(w, it->second);
+        }));
+        // The sources come only from the download.
+        RemoveAll(Join(ws, "third_party/mini/src"));
+    }
+    // Serves mini's sources as /mini-<version>.tar.gz, below mini-<version>/,
+    // with mini_b returning b; returns the archive.
+    std::string version(const std::string& v, int b) {
+        const std::string top = "mini-" + v + "/";
+        std::string data = TarGz({{top + "CMakeLists.txt", miniLists},
+                                  {top + "mini.h", "#pragma once\nint mini_a(void);\nint mini_b(void);\n"},
+                                  {top + "a.c", "#include \"mini.h\"\nint mini_a(void) { return 1; }\n"},
+                                  {top + "b.c", std::format("#include \"mini.h\"\nint mini_b(void) {{ return {}; }}\n", b)}});
+        files["/mini-" + v + ".tar.gz"] = data;
+        return data;
+    }
+    // third_party/mini/jolt.build: src = use rule.http.get on that version,
+    // then use rule.cmake with srcdir and more of its use block.
+    void task(const std::string& v, const std::string& archive, int strip = 1, const std::string& srcdir = "src.dir", const std::string& more = "") {
+        write("third_party/mini/jolt.build", std::format("task mini {{\n  src = use rule.http.get {{\n    url     = \"{}/mini-{}.tar.gz\"\n"
+                                                         "    sha256  = \"{}\"\n    extract = true\n    strip   = {}\n  }}\n"
+                                                         "  use rule.cmake {{\n{}    srcdir = {}\n    libs   = [\"mini\"]\n  }}\n}}\n",
+                                                         server->URL.str(), v, Sha256Hex(archive), strip, more, srcdir));
+    }
+    static const jolt::dsl::DeclaredJob* only(const std::vector<const jolt::dsl::DeclaredJob*>& jobs) { return jobs.size() == 1 ? jobs[0] : nullptr; }
+};
+
+}  // namespace
+
+// DOWNLOAD-001-S22: the http job runs first, and the cmake job configures
+// the project from the unpacked tree.
+TEST_F(CMakeSameTaskTest, DOWNLOAD001_S22_ALaterRuleOfTheSameTaskReadsTheDownloadAsAResult) {
+    task("1.0", version("1.0", 2));
+    auto r = run({"mini"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    const auto* http = only(DeclaredJobs(r, inst, "http"));
+    const auto* configure = only(DeclaredJobs(r, inst, "cmake.configure"));
+    ASSERT_TRUE(http && configure);
+    // The configure job's source directory is the http job's unpacked tree.
+    ASSERT_TRUE(ReadsOutputOf(*configure, *http));
+    bool tree = false;
+    for (const auto& in : configure->inputs) tree = tree || (in.producer == http->id && in.text == "tree/");
+    EXPECT_TRUE(tree);
+    EXPECT_TRUE(RanBefore(r, inst + " http mini-1.0.tar.gz", inst + " cmake.configure")) << printed;
+    EXPECT_TRUE(ran(r, edge("CMakeFiles/mini.dir/a.c.o"))) << printed;
+    EXPECT_TRUE(Exists(out("mini/archive/install/lib/libmini.a")));
+    EXPECT_TRUE(Exists(out("mini/headers/install/include/mini.h")));
+}
+
+// CMAKE-001-S26: every cmake job that reads the project's sources waits for
+// the http job and reads its tree; the tree isn't copied into the task's
+// artifacts; another version of the archive builds the project again.
+TEST_F(CMakeSameTaskTest, CMAKE001_S26_SrcdirIsADirectoryAJobOfTheSameTaskProduces) {
+    task("1.0", version("1.0", 2));
+    auto r = run({"mini"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    const auto* http = only(DeclaredJobs(r, inst, "http"));
+    ASSERT_TRUE(http);
+    const auto* configure = only(DeclaredJobs(r, inst, "cmake.configure"));
+    const auto* install = only(DeclaredJobs(r, inst, "cmake.install"));
+    ASSERT_TRUE(configure && install);
+    EXPECT_TRUE(ReadsOutputOf(*configure, *http));
+    EXPECT_TRUE(ReadsOutputOf(*install, *http));
+    std::size_t compiles = 0;
+    for (const auto* e : DeclaredJobs(r, inst, "cmake.edge")) {
+        if (!e->outputs.front().ends_with(".c.o")) continue;
+        ++compiles;
+        EXPECT_TRUE(ReadsOutputOf(*e, *http)) << e->outputs.front();
+    }
+    EXPECT_EQ(compiles, 2u);
+    // Every cmake job ran after the http job.
+    EXPECT_TRUE(RanBeforeAll(r, inst + " http mini-1.0.tar.gz", inst + " cmake.")) << printed;
+    // rule.cmake doesn't copy the tree into its artifacts: they hold only
+    // what the project installs. The tree is only in rule.http.get's own
+    // artifact download (DOWNLOAD-001).
+    EXPECT_TRUE(IsRegular(out("mini/download/tree/a.c")));
+    for (const auto& rel : WalkTree(out("mini"))) {
+        if (rel.starts_with("download/")) continue;
+        EXPECT_FALSE(rel.ends_with(".c")) << rel;
+        EXPECT_EQ(rel.find("tree"), std::string::npos) << rel;
+    }
+    const std::string lib = readFile(out("mini/archive/install/lib/libmini.a"));
+    ASSERT_FALSE(lib.empty());
+    r = run({"mini"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    EXPECT_TRUE(RanJobs(r, inst).empty()) << printed;
+
+    // Only the archive's url and sha256 change: the project is built again
+    // from the new tree.
+    task("1.1", version("1.1", 3));
+    r = run({"mini"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_TRUE(ran(r, inst + " http mini-1.1.tar.gz")) << printed;
+    EXPECT_TRUE(ran(r, edge("CMakeFiles/mini.dir/b.c.o"))) << printed;
+    EXPECT_TRUE(RanBeforeAll(r, inst + " http mini-1.1.tar.gz", inst + " cmake.")) << printed;
+    EXPECT_NE(readFile(out("mini/archive/install/lib/libmini.a")), lib);
+}
+
+// CMAKE-001 rule 22: also the opaque job, with a srcdir below the tree
+// given with the path operator.
+TEST_F(CMakeSameTaskTest, CMAKE001_TheOpaqueJobReadsASrcdirBelowADirectoryOfTheSameTask) {
+    task("1.0", version("1.0", 2), 0, "src.dir / \"mini-1.0\"", "    opaque = true\n");
+    auto r = run({"mini"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    const auto* http = only(DeclaredJobs(r, inst, "http"));
+    const auto* cmake = only(DeclaredJobs(r, inst, "cmake"));
+    ASSERT_TRUE(http && cmake);
+    EXPECT_TRUE(ReadsOutputOf(*cmake, *http));
+    EXPECT_TRUE(RanBefore(r, inst + " http mini-1.0.tar.gz", inst + " cmake")) << printed;
+    EXPECT_TRUE(Exists(out("mini/archive/install/lib/libmini.a")));
 }
