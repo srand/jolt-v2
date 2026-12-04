@@ -2,22 +2,19 @@
 # in this directory, and a program that uses it. Nothing generated is
 # checked in: go build sees pb's files through -overlay.
 #
-# types.proto declares no service, so it is generated without gRPC;
-# greeter.proto with gRPC, and with the directory of types.proto among its
-# import paths.
+# One use of the rule with grpc = true for both: Jolt reads the service
+# declarations of each .proto file, so greeter.proto, which declares the
+# service Greeter, gets greeter_grpc.pb.go, and types.proto, which declares
+# none, doesn't. The import paths are the directories of protos, so
+# greeter.proto's import "types.proto" resolves.
 task hello.go {
-  types = use rule.protobuf.go {
-    protos  = ["../proto/common/types.proto"]
+  pb = use rule.protobuf.go {
+    protos  = ["../proto/common/types.proto", "../proto/greeter/greeter.proto"]
     package = "pb"
-  }
-  svc = use rule.protobuf.go {
-    protos       = ["../proto/greeter/greeter.proto"]
-    import_paths = ["../proto/greeter", "../proto/common"]
-    package      = "pb"
-    grpc         = true
+    grpc    = true
   }
   use rule.go.executable {
-    sources = types.sources + svc.sources
+    sources = pb.sources
     name    = "hello"
   }
 }

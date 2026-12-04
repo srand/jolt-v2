@@ -29,11 +29,14 @@ declares two messages and the service `Greeter`.
 - `hello.go` (`go/`) generates Go for both files into the package `pb`
   of the module in `go/` (`rule.protobuf.go`, PROTO-002) and passes the
   generated files to `rule.go.executable` as `sources`, which `go build`
-  adds to the package with `-overlay`. `types.proto` declares no service,
-  so it is generated without gRPC and `greeter.proto` with it, in two uses
-  of the rule: protoc-gen-go-grpc writes no file for a `.proto` file
-  without services. The Go protobuf and gRPC runtimes come from `go.mod`
-  and `go.sum`.
+  adds to the package with `-overlay`. One use of the rule with
+  `grpc = true` covers both files: Jolt reads each `.proto` file's
+  `service` declarations when it evaluates the task, so `greeter.proto`
+  gets `greeter_grpc.pb.go` and `types.proto`, which declares none, gets
+  only `types.pb.go` (protoc-gen-go-grpc writes no file for it). The
+  import paths are the directories of the two files, so
+  `import "types.proto"` resolves. The Go protobuf and gRPC runtimes come
+  from `go.mod` and `go.sum`.
 
 ```sh
 cd examples/protobuf-rules
@@ -56,7 +59,6 @@ warnings of the gRPC and Abseil headers, left out here):
 succeeded types@linux-amd64 protobuf.generate cpp/ (0.1 s)
 succeeded greeter.cxx@linux-amd64 protobuf.generate cpp/ (0.1 s)
 succeeded hello.go@linux-amd64 protobuf.generate pb/types.pb.go (0.1 s)
-succeeded hello.go@linux-amd64 protobuf.generate pb/greeter.pb.go (0.1 s)
 succeeded hello.go@linux-amd64 go.modules go (4.9 s)
 succeeded greeter.cxx@linux-amd64 cxx.compile cpp/greeter.pb.cc.o (4.2 s)
 succeeded types@linux-amd64 cxx.compile cpp/types.pb.cc.o (4.2 s)
@@ -67,6 +69,17 @@ succeeded greeter.cxx@linux-amd64 cxx.archive libgreeter.cxx.a (0.1 s)
 succeeded hello.cxx@linux-amd64 cxx.link hello.cxx (1.4 s)
 succeeded hello.go@linux-amd64 go.build hello (49 s)
 build succeeded in 50 s
+```
+
+`hello.go`'s one protobuf.generate job writes `pb/types.pb.go`,
+`pb/greeter.pb.go` and `pb/greeter_grpc.pb.go`, as
+`jolt inspect -vv hello.go` shows:
+
+```text
+  hello.go@linux-amd64 protobuf.generate pb/types.pb.go
+      fingerprint  003451d34a0e02085a3e34dbc8f8aa3fbf5c9ae8cfb39c58ad79509cc37113a2 (in the local cache)
+      inputs       proto/common/types.proto, proto/greeter/greeter.proto
+      outputs      pb/types.pb.go, pb/greeter.pb.go, pb/greeter_grpc.pb.go
 ```
 
 Editing `proto/common/types.proto` reruns the generate jobs of `types`,
