@@ -1888,6 +1888,92 @@ TEST_F(ClusterTest, SANDBOX008_TheDefinitionsDriversInsideTheImageAreTheWorkersT
     EXPECT_FALSE(contains(errors(r) + printed + workerLogs(), "mismatch")) << workerLogs();
 }
 
+// A go job of a configuration with a root runs on a worker with the image's
+// go, which the worker finds on the image's PATH as the client does, with
+// the local build's fingerprints; the worker has no go toolchain of its
+// own to offer (SANDBOX-008 rules 3 and 6, GO-001).
+TEST_F(ClusterTest, SANDBOX008_AGoJobRunsWithTheImagesGoOnAWorker) {
+    workspace(false);
+    write("build/rules/toolchains.rules", "toolchain go122 : go { version = \"1.22\" }\n");
+    write("fake/jolt.build", "task fake {\n  use rule.cxx.executable\n  cxx.sources = [\"fake.c\"]\n  cxx.ldflags = [\"-static\"]\n}\n");
+    write("fake/fake.c", jolt::testing::ImageProgramSource);
+    auto built = run({"fake"}, false, Join(base, "fake-cache"));
+    ASSERT_EQ(built.exit_code, 0) << errors(built) << printed;
+    MkdirAll(Join(ws, "image"));
+    ASSERT_TRUE(CopyFile(Join(ws, ".jolt/out/linux-amd64-gcc/fake/bin/fake"), Join(ws, "image/fake")));
+    RemoveAll(Join(ws, "fake"));
+    write("image/jolt.build", "task go.env {\n  use rule.oci.build\n}\n");
+    write("image/Dockerfile", "FROM scratch\nCOPY --chmod=755 fake /usr/bin/go\nENV PATH=/usr/bin\n");
+    write("svc/jolt.build", "task svc {\n  use rule.go.executable\n}\n");
+    write("svc/go.mod", "module example.com/svc\n\ngo 1.22\n");
+    write("svc/go.sum", "");
+    write("svc/main.go", "package main\n\nfunc main() {}\n");
+    extraConfigs = "config img-go {\n  os        = \"linux\"\n  arch      = \"amd64\"\n  toolchain = [\"go122\"]\n  root      = task go.env\n}\n";
+    workspace(false);
+    auto local = run({"svc@img-go"}, false, Join(base, "local-cache"));
+    ASSERT_EQ(local.exit_code, 0) << errors(local) << printed;
+    const std::string program = readFile(Join(ws, ".jolt/out/img-go/svc/bin/svc"));
+    EXPECT_EQ(program, "built by /usr/bin/go 1.22.5 for linux/amd64\n");
+    const auto localFps = fingerprintsOf(local, "svc@img-go");
+    ASSERT_FALSE(localFps.empty());
+    RemoveAll(Join(ws, ".jolt"));
+
+    startWorker("w1");
+    workspace(true);
+    auto r = run({"svc@img-go"}, true, Join(base, "remote-cache"));
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed << workerLogs();
+    EXPECT_EQ(fingerprintsOf(r, "svc@img-go"), localFps);
+    // Its go.build job ran on the worker, which keeps its artifact.
+    EXPECT_TRUE(std::any_of(localFps.begin(), localFps.end(), [&](const std::string& fp) { return cached(Join(base, "w1", "cache"), fp); }))
+        << workerLogs();
+    EXPECT_EQ(readFile(Join(ws, ".jolt/out/img-go/svc/bin/svc")), program);
+    EXPECT_FALSE(contains(errors(r) + printed + workerLogs(), "mismatch")) << workerLogs();
+}
+
+// A rust job of a configuration with a root runs on a worker with the
+// image's rustc and cargo, and links with the image's C/C++ toolchain that
+// the client found there, with the local build's fingerprints (SANDBOX-008
+// rules 3 and 6, RUST-001).
+TEST_F(ClusterTest, SANDBOX008_ARustJobRunsWithTheImagesRustOnAWorker) {
+    workspace(false);
+    write("build/rules/toolchains.rules", "toolchain gcc13 : gcc { version = \"13\" }\n");
+    write("fake/jolt.build", "task fake {\n  use rule.cxx.executable\n  cxx.sources = [\"fake.c\"]\n  cxx.ldflags = [\"-static\"]\n}\n");
+    write("fake/fake.c", jolt::testing::ImageProgramSource);
+    auto built = run({"fake"}, false, Join(base, "fake-cache"));
+    ASSERT_EQ(built.exit_code, 0) << errors(built) << printed;
+    MkdirAll(Join(ws, "image"));
+    ASSERT_TRUE(CopyFile(Join(ws, ".jolt/out/linux-amd64-gcc/fake/bin/fake"), Join(ws, "image/fake")));
+    RemoveAll(Join(ws, "fake"));
+    write("image/jolt.build", "task rust.env {\n  use rule.oci.build\n}\n");
+    write("image/marker", "\n");
+    write("image/Dockerfile", "FROM scratch\nCOPY --chmod=755 fake /usr/bin/gcc\nCOPY --chmod=755 fake /usr/bin/g++\nCOPY --chmod=755 fake /usr/bin/ar\n"
+                              "COPY --chmod=755 fake /usr/bin/rustc\nCOPY --chmod=755 fake /usr/bin/cargo\n"
+                              "COPY marker /usr/lib/rustlib/x86_64-unknown-linux-gnu/lib/marker\nENV PATH=/usr/bin\n");
+    write("tool/jolt.build", "task tool {\n  use rule.rust.executable\n}\n");
+    write("tool/Cargo.toml", "[package]\nname = \"tool\"\nversion = \"0.1.0\"\nedition = \"2021\"\n");
+    write("tool/Cargo.lock", "version = 4\n\n[[package]]\nname = \"tool\"\nversion = \"0.1.0\"\n");
+    write("tool/src/main.rs", "fn main() {}\n");
+    extraConfigs = "config img-rust {\n  os        = \"linux\"\n  arch      = \"amd64\"\n  toolchain = [\"gcc13\", \"rust\"]\n  root      = task rust.env\n}\n";
+    workspace(false);
+    auto local = run({"tool@img-rust"}, false, Join(base, "local-cache"));
+    ASSERT_EQ(local.exit_code, 0) << errors(local) << printed;
+    const std::string program = readFile(Join(ws, ".jolt/out/img-rust/tool/bin/tool"));
+    EXPECT_EQ(program, "built by /usr/bin/cargo 1.80.0 with /usr/bin/rustc, linked by /usr/bin/gcc\n");
+    const auto localFps = fingerprintsOf(local, "tool@img-rust");
+    ASSERT_FALSE(localFps.empty());
+    RemoveAll(Join(ws, ".jolt"));
+
+    startWorker("w1");
+    workspace(true);
+    auto r = run({"tool@img-rust"}, true, Join(base, "remote-cache"));
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed << workerLogs();
+    EXPECT_EQ(fingerprintsOf(r, "tool@img-rust"), localFps);
+    EXPECT_TRUE(std::any_of(localFps.begin(), localFps.end(), [&](const std::string& fp) { return cached(Join(base, "w1", "cache"), fp); }))
+        << workerLogs();
+    EXPECT_EQ(readFile(Join(ws, ".jolt/out/img-rust/tool/bin/tool")), program);
+    EXPECT_FALSE(contains(errors(r) + printed + workerLogs(), "mismatch")) << workerLogs();
+}
+
 // An oci.build job runs on a worker as on the client (DOCKER-001, DIST-001):
 // the task sets neither oci.platform nor oci.tags, whose defaults come from
 // the configuration and the task's name, which the client resolved when it

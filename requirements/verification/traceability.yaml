@@ -1019,6 +1019,10 @@ requirements:
         ref: tests/acceptance/cluster_test.cpp#ClusterTest.SANDBOX008_ARemoteJobRunsInsideTheImageOnAWorker
       - kind: acceptance
         ref: tests/acceptance/cluster_test.cpp#ClusterTest.SANDBOX008_TheDefinitionsDriversInsideTheImageAreTheWorkersToo
+      - kind: acceptance
+        ref: tests/acceptance/cluster_test.cpp#ClusterTest.SANDBOX008_AGoJobRunsWithTheImagesGoOnAWorker
+      - kind: acceptance
+        ref: tests/acceptance/cluster_test.cpp#ClusterTest.SANDBOX008_ARustJobRunsWithTheImagesRustOnAWorker
       - kind: unit
         ref: tests/pkgconfig/pkgconfig_test.cpp#SANDBOX008
       - kind: unit

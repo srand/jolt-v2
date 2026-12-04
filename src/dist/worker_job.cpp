@@ -1,5 +1,8 @@
 #include "dist/worker_job.hpp"
 
+#include "golang/primitives.hpp"
+#include "rust/primitives.hpp"
+
 #include <format>
 #include <functional>
 #include <map>
@@ -34,6 +37,12 @@ bool fileMarker(const ident::Arg& a, std::string& name, std::size_t& lines) {
     }
     return true;
 }
+// Whether a job of the kind may declare a depfile and its candidates
+// (IDENT-002): a plain job, and a go.build, go.test or go.list job or a
+// rust.build, rust.test or rust.list job, which the executor
+// fingerprints the same way (GO-001, GO-002, RUST-002).
+bool depfileKind(const std::string& kind) { return kind == "job" || golang::RunsGo(kind) || rust::RunsCargo(kind); }
+
 // A plain job's depfile (IDENT-002).
 bool depfileMarker(const ident::Arg& a, std::string& depfile) {
     if (a.size() != 1 || a[0].kind != ident::ArgPart::Kind::text || !a[0].text.starts_with(engine::DepfileMarker)) return false;
@@ -217,9 +226,10 @@ std::variant<std::unique_ptr<WorkerJob>, std::string> PrepareJob(const Descripti
         for (const auto& g : inf.generated) addGenerated(g);
     }
 
-    // A plain job's candidates, which its depfile names (IDENT-002).
+    // A plain job's candidates, which its depfile names (IDENT-002); a go
+    // or rust job's too.
     std::vector<dsl::Value> candidates;
-    if (inf.kind == "job") {
+    if (depfileKind(inf.kind)) {
         for (const auto& key : inf.candidate_headers) {
             auto colon = key.find(':');
             if (colon != std::string::npos && d.producers.contains(key.substr(0, colon))) {
@@ -257,7 +267,7 @@ std::variant<std::unique_ptr<WorkerJob>, std::string> PrepareJob(const Descripti
         std::string name;
         std::size_t lines = 0;
         if (stepMarker(inf.run[k])) continue;
-        if (inf.kind == "job" && depfileMarker(inf.run[k], job.depfile)) {
+        if (depfileKind(inf.kind) && depfileMarker(inf.run[k], job.depfile)) {
             job.candidates = std::move(candidates);
             continue;
         }
