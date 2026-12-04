@@ -1,0 +1,37 @@
+# The C++ settings that every task of this workspace shares.
+preset example.cxx {
+  cxx.std      = "c++20"
+  cxx.warnings = "error"
+}
+
+# A program that prints how it was built. The configuration's mode decides
+# the optimization and a define; the preset gives the standard and the
+# warning level.
+task app {
+  use rule.cxx.executable
+  use preset.example.cxx
+  cxx.sources = ["main.cpp"]
+  switch config.mode {
+    case "debug" {
+      cxx.optimize = "none"
+      cxx.defines  = ["APP_MODE=\"debug\""]
+    }
+    case "release" {
+      cxx.optimize   = "speed"
+      cxx.debug_info = false
+      cxx.defines    = ["APP_MODE=\"release\"", "NDEBUG"]
+    }
+  }
+}
+
+# Doesn't read config.mode: gcc-debug and gcc-release build it with the
+# same fingerprints, so the second configuration finds it in the cache.
+task banner {
+  use rule.cxx.executable
+  use preset.example.cxx
+  cxx.sources = ["banner.cpp"]
+}
+
+task default {
+  requires = [app, banner]
+}

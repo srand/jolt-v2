@@ -1,0 +1,18 @@
+workspace {
+  default_config = gcc-debug
+}
+
+# mode is an attribute of our own; tasks read it as config.mode.
+config gcc-debug {
+  os        = "linux"
+  arch      = "amd64"
+  toolchain = "gcc"
+  mode      = "debug"
+}
+
+config gcc-release {
+  os        = "linux"
+  arch      = "amd64"
+  toolchain = "gcc"
+  mode      = "release"
+}
