@@ -70,3 +70,10 @@ Feature: Generate C++ from .proto files with rule.protobuf.cxx
     And "api" requires "common", and "api/api.proto" has import "common/types.proto"
     When the user runs "jolt build api"
     Then the protobuf.generate job of "api" fails, and its output names the import "common/types.proto" as not found
+
+  @PROTO-001-S09
+  Scenario: A wide import path doesn't make another task's .proto files readable
+    Given "common/types.proto" is a file of the directory of the task "common", which publishes no proto artifact
+    And the use block of the protobuf rule of "api" sets import_paths = [".."], and "api/api.proto" has import "common/types.proto"
+    When the user runs "jolt build api"
+    Then the protobuf.generate job of "api" fails, and its output names the import "common/types.proto" as not found

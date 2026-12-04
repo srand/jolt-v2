@@ -223,3 +223,19 @@ Feature: Build and install a CMake project with rule.cmake and use it from C/C++
     Given the task "abseil" has use rule.cmake { pkgconfig = ["absl_log", "absl_strings"] }
     When the user runs "jolt inspect abseil"
     Then the archive artifact of "abseil" shows the file "jolt-pkgconfig.libs", which a link expands into the libraries it lists when it runs
+
+  @CMAKE-001-S29
+  Scenario: A CMake dependency's dependency is found with find_package
+    Given "third_party/mid/jolt.build" has a task "mid" with requires = [zlib] and no rule
+    And the task "png" of CMAKE-001-S06 has requires = [mid] instead of [zlib]
+    When the user runs "jolt build png@linux-amd64-gcc"
+    Then cmake configures "png" with CMAKE_PREFIX_PATH set to the staged "install" directory of "zlib"
+    And find_package finds the CMake package that "zlib" installed
+
+  @CMAKE-001-S30
+  Scenario: A C/C++ executable compiles and links against a CMake library through a dependency
+    Given the task "mid" of CMAKE-001-S29
+    And the task "app" of CMAKE-001-S02 has requires = [mid] instead of [zlib]
+    When the user runs "jolt build app@linux-amd64-gcc"
+    Then the compile of "main.c" gets -I with the staged "install/include" of "zlib"
+    And the link of "app" uses "main.o" and then the staged "install/lib/libz.a"

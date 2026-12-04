@@ -52,8 +52,8 @@ Feature: Generate code from FlatBuffers schemas with rule.flatbuffers.cxx, go an
 
   @FLATBUF-001-S07
   Scenario: gRPC with a schema the task generates is an evaluation error
-    Given the task "msg" has gen = use rule.gen.fbs, which produces "monster.fbs"
-    And its use block of rule.flatbuffers.cxx sets schemas = gen.schemas and grpc = true
+    Given the task "msg" has fbs = use rule.gen.fbs, which produces "monster.fbs"
+    And its use block of rule.flatbuffers.cxx sets schemas = fbs.schemas and grpc = true
     When the user runs "jolt build msg"
     Then the build fails with an evaluation error naming the schema "monster.fbs" and the param grpc
 
@@ -69,3 +69,56 @@ Feature: Generate code from FlatBuffers schemas with rule.flatbuffers.cxx, go an
     And the task "svc" has fb = use rule.flatbuffers.go { schemas = ["msg/monster.fbs"]  package = "msg"  grpc = true }
     When the user runs "jolt build svc"
     Then the build fails with an evaluation error naming "msg/monster.fbs", the namespace "game.data" and the package "msg"
+
+  @FLATBUF-001-S10
+  Scenario: With grpc, a schema that declares no rpc_service isn't checked against the Go package
+    Given "msg/types.fbs" has namespace game.data and no rpc_service, and "msg/monster.fbs" has namespace game.msg and the rpc_service Greeter
+    And the task "svc" has fb = use rule.flatbuffers.go { schemas = ["msg/types.fbs", "msg/monster.fbs"]  package = "msg"  grpc = true }
+    When the user runs "jolt build svc"
+    Then flatc runs with --go --grpc, and fb.sources holds "msg/types_generated.go", "msg/monster_generated.go" and "msg/Greeter_grpc.go"
+
+  @FLATBUF-001-S11
+  Scenario: With --go-namespace in flags, a gRPC schema's namespace is checked against that name
+    Given "msg/monster.fbs" has namespace game.data and an rpc_service
+    And the task "svc" has fb = use rule.flatbuffers.go { schemas = ["msg/monster.fbs"]  package = "msg"  grpc = true  flags = ["--go-namespace", "data"] }
+    When the user runs "jolt build svc"
+    Then flatc runs with --go-namespace data after --go-namespace msg, and the generated Go is in the package data
+
+  @FLATBUF-001-S12
+  Scenario: A gRPC schema without a namespace is an evaluation error
+    Given "msg/monster.fbs" declares no namespace and has an rpc_service
+    And the task "svc" has fb = use rule.flatbuffers.go { schemas = ["msg/monster.fbs"]  package = "msg"  grpc = true }
+    When the user runs "jolt build svc"
+    Then the build fails with an evaluation error naming "msg/monster.fbs", saying that it declares no namespace, and naming the package "msg"
+
+  @FLATBUF-001-S13
+  Scenario: gRPC with a schema a dependency generates is an evaluation error
+    Given the task "fbsgen" has fbs = use rule.gen.fbs, which produces "monster.fbs", and export schemas { files = fbs.schemas }
+    And the task "msg" requires "fbsgen", and its use block of rule.flatbuffers.cxx sets schemas = fbsgen.schemas.files and grpc = true
+    When the user runs "jolt build msg"
+    Then the build fails with an evaluation error naming the schema "monster.fbs" and the param grpc
+
+  @FLATBUF-001-S14
+  Scenario: The Go module in a subdirectory of the task
+    Given "svc/go/go.mod" requires github.com/google/flatbuffers, and "svc/jolt.build" contains:
+      """
+      task svc {
+        go.module = "go"
+        fb = use rule.flatbuffers.go {
+          schemas = ["msg/monster.fbs"]
+          package = "go/msg"
+        }
+        use rule.go.executable { sources = fb.sources }
+      }
+      """
+    When the user runs "jolt build svc"
+    Then fb.sources holds "msg/monster_generated.go", its path below the module "svc/go"
+    And the go.build job builds the module "svc/go" with it added to "svc/go/msg" through -overlay
+
+  @FLATBUF-001-S15
+  Scenario: Includes through a dependency's dependency
+    Given the tasks "a", "b" and "c" each use rule.flatbuffers.cxx for "a/a.fbs", "b/b.fbs" and "c/c.fbs"
+    And "a/a.fbs" has include "b.fbs", and "b/b.fbs" has include "c.fbs"
+    And "a" requires only "b", and "b" requires "c"
+    When the user runs "jolt build a"
+    Then the flatbuffers.generate job of "a" runs flatc with -I for the schemas of "b" and of "c", and generates only "a_generated.h"

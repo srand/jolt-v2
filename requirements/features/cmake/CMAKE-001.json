@@ -65,7 +65,9 @@
     "CMAKE-001-S25",
     "CMAKE-001-S26",
     "CMAKE-001-S27",
-    "CMAKE-001-S28"
+    "CMAKE-001-S28",
+    "CMAKE-001-S29",
+    "CMAKE-001-S30"
   ],
   "contracts": [],
   "decisions": [
