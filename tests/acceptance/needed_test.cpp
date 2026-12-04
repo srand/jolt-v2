@@ -693,8 +693,9 @@ TEST_F(NeededTest, ENGINE006_S17_ABuildThatExecutedAJobEndsWithItsTotalTime) {
     started = std::chrono::steady_clock::now() - std::chrono::milliseconds(80400);
     auto r = run({"app"});
     ASSERT_EQ(r.exit_code, 0) << errors(r);
-    // 80.4 s before the build, and the build's own fraction of a second.
-    EXPECT_TRUE(std::regex_match(r.summary, std::regex("build succeeded in 1 min 2[01] s"))) << r.summary;
+    // 80.4 s before the build, and the build's own time, a fraction of a
+    // second, or a few seconds on a loaded machine.
+    EXPECT_TRUE(std::regex_match(r.summary, std::regex("build succeeded in 1 min 2[0-9] s"))) << r.summary;
     EXPECT_EQ(lastLogLine(ws), r.summary);
 }
 

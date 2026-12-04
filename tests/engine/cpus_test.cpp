@@ -86,9 +86,15 @@ TEST_F(CpusTest, ENGINE005_S11_MoreThanTheLimitGetsTheWholeLimit) {
 
 TEST_F(CpusTest, ReleasedCpusCanBeTakenAgain) {
     CpuSlots slots(dir, 1);
-    { CpuGrant g = slots.Acquire(1); }
+    std::vector<int> first;
+    {
+        CpuGrant g = slots.Acquire(1);
+        first = g.Cpus();
+    }
+    // The same CPU, whichever the process may run on (a job's sandbox may
+    // be pinned away from CPU 0).
     CpuGrant again = slots.Acquire(1);
-    EXPECT_EQ(again.Cpus(), std::vector<int>{0});
+    EXPECT_EQ(again.Cpus(), first);
 }
 
 TEST_F(CpusTest, ENGINE005_S14_AJobThatHasWaitedTooLongStartsBeforeNewerJobs) {

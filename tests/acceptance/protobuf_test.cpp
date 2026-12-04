@@ -273,6 +273,7 @@ int main() {
 }
 
 TEST_F(ProtobufTest, PROTO001_WithoutGrpcThePluginIsntNeeded) {
+    if (!needModule("protobuf")) GTEST_SKIP() << "no pkg-config module protobuf on PKG_CONFIG_PATH: the generated code isn't compiled (PROTO-001)";
     auto r = run({"api"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
     auto gen = jobs(r, "api@linux-amd64-gcc", "protobuf.generate");
@@ -283,6 +284,7 @@ TEST_F(ProtobufTest, PROTO001_WithoutGrpcThePluginIsntNeeded) {
 }
 
 TEST_F(ProtobufTest, PROTO001_S03_ProtocFromATaskInsteadOfTheMachine) {
+    if (!needModule("protobuf")) GTEST_SKIP() << "no pkg-config module protobuf on PKG_CONFIG_PATH: the generated code isn't compiled (PROTO-001)";
     copyProgram("protoc", "protobuf.tools");
     write("api/jolt.build", R"(task api {
   pb = use rule.protobuf.cxx {
