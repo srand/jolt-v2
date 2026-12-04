@@ -96,11 +96,30 @@ std::variant<Digest, std::string> RustIdentity(const std::string& version, const
 
 bool IsDistroSysroot(const std::string& sysroot) { return filepath::Clean(sysroot).str() == "/usr"; }
 
-std::vector<std::string> RustToolchainLibraries(const std::vector<std::string>& loaded) {
+std::vector<std::string> RustToolchainLibraries(const std::string& rustc, const std::vector<std::string>& loaded) {
     std::vector<std::string> out;
+    auto add = [&](const std::string& p) {
+        if (std::find(out.begin(), out.end(), p) == out.end()) out.push_back(p);
+    };
+    std::vector<std::string> needing = {rustc};
     for (const auto& p : loaded) {
         const std::string name = filepath::Base(p).str();
-        if (name.starts_with("librustc_driver") || (name.starts_with("libstd-") && name.find(".so") != std::string::npos)) out.push_back(p);
+        if (name.starts_with("librustc_driver")) {
+            add(p);
+            needing.push_back(p);
+        } else if (name.starts_with("libstd-") && name.find(".so") != std::string::npos) {
+            add(p);
+        }
+    }
+    // What rustc and librustc_driver name as needed (DT_NEEDED), such as a
+    // separately packaged libLLVM, at the paths the loader resolved them
+    // to.
+    for (const auto& f : needing) {
+        for (const auto& n : NeededLibraries(f)) {
+            for (const auto& p : loaded) {
+                if (filepath::Base(p).str() == n) add(p);
+            }
+        }
     }
     return out;
 }
@@ -177,6 +196,20 @@ Digest RustHostLinkerIdentity(const Digest& toolchains, const Digest& host) {
     return h.Final();
 }
 
+Digest RustJobIdentity(const Digest& rust, const std::string& target, const std::optional<Digest>& cxx, const std::optional<Digest>& host) {
+    Digest id = RustTargetIdentity(rust, target);
+    if (cxx) {
+        Hasher h;
+        Encoder e(h);
+        e.Field("rust-cxx-toolchains");
+        e.Bytes(id);
+        e.Bytes(*cxx);
+        id = h.Final();
+    }
+    if (host) id = RustHostLinkerIdentity(id, *host);
+    return id;
+}
+
 std::variant<RustToolchain, std::string> DiscoverRust(const std::string& rustc_exe, const std::string& cargo_exe, WorkspaceIndex& index,
                                                       const std::string& cache_dir, const EnvOverlay& env, const std::string& nix_store_path) {
     RustToolchain t;
@@ -220,7 +253,7 @@ std::variant<RustToolchain, std::string> DiscoverRust(const std::string& rustc_e
     // A distribution's rustc, whose sysroot is /usr: its own files, not all
     // of /usr (RUST-001 rule 1).
     auto id = IsDistroSysroot(t.sysroot)
-                  ? RustDistroIdentity(t.version, t.host, t.sysroot, t.rustc, t.cargo, RustToolchainLibraries(SharedLibraries(t.rustc)), index, &t.dirs)
+                  ? RustDistroIdentity(t.version, t.host, t.sysroot, t.rustc, t.cargo, RustToolchainLibraries(t.rustc, SharedLibraries(t.rustc)), index, &t.dirs)
                   : RustIdentity(t.version, t.host, t.sysroot, t.cargo, index, &t.dirs);
     if (auto* e = std::get_if<std::string>(&id)) return *e;
     t.identity = std::get<Digest>(id);

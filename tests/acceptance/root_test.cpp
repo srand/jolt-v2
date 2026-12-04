@@ -1112,6 +1112,51 @@ TEST_F(RootTest, ENGINE012_S08_RemovingOneTasksResultsKeepsTheImageRoots) {
     EXPECT_EQ(ModTime(Join(root, "config.json")), unpacked);
 }
 
+// RUST-001 rule 8 and S10: inside an image, a rust job that cross-compiles
+// links its build scripts with cc on the image's PATH, cargo's default (no
+// linker set for the host triple), not with the host configuration's
+// toolchain, whose identity doesn't count in its fingerprint; it links the
+// program with the image's gcc.
+TEST_F(RootTest, RUST001_S10_InsideAnImageBuildScriptsAreLinkedWithTheImagesCcWhenCrossCompiling) {
+    write("jolt.workspace", std::string(workspaceText) + "config img-arm64 {\n  os        = \"linux\"\n  arch      = \"arm64\"\n"
+                                                         "  toolchain = [\"gcc13\", \"rust\"]\n  root      = task py.env\n"
+                                                         "  exec {\n    os   = \"linux\"\n    arch = \"amd64\"\n  }\n}\n");
+    write("image/marker", "\n");
+    write("image/Dockerfile", std::string(imageDockerfile) + cxxTools + "COPY --chmod=755 fake /usr/bin/cc\n" + rustTools +
+                                  "COPY marker /usr/lib/rustlib/aarch64-unknown-linux-gnu/lib/marker\n");
+    write("tool/jolt.build", "task tool {\n  use config.img-arm64\n  use rule.rust.executable\n}\n");
+    write("tool/Cargo.toml", "[package]\nname = \"tool\"\nversion = \"0.1.0\"\nedition = \"2021\"\n");
+    write("tool/Cargo.lock", "version = 4\n\n[[package]]\nname = \"tool\"\nversion = \"0.1.0\"\n");
+    write("tool/build.rs", "fn main() {}\n");
+    write("tool/src/main.rs", "fn main() {}\n");
+    auto r = run({"tool"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    const std::string program = Join(ws, ".jolt/out/img-arm64/tool/bin/tool");
+    ASSERT_TRUE(IsRegular(program)) << printed;
+    EXPECT_EQ(ReadFile(program), "built by /usr/bin/cargo 1.80.0 with /usr/bin/rustc, linked by (none)\n"
+                                 "for aarch64-unknown-linux-gnu linked by /usr/bin/gcc\n");
+    bool built = false;
+    for (const auto& j : inspectJobs("tool")) {
+        if (j.kind != "rust.build") continue;
+        built = true;
+        ASSERT_TRUE(j.influences) << j.name;
+        EXPECT_EQ(j.influences->root, imageDigest());
+        jolt::ident::Hasher h;
+        jolt::ident::Encoder e(h);
+        e.Field("root-rust-toolchain");
+        e.String(imageDigest());
+        e.String("/usr/bin/rustc");
+        e.String("/usr/bin/cargo");
+        e.String("/usr");
+        e.String("1.80.0");
+        e.String("x86_64-unknown-linux-gnu");
+        const auto want = jolt::ident::RustJobIdentity(h.Final(), "aarch64-unknown-linux-gnu", rootCxx(imageDigest(), "/usr/bin/g++", "/usr/bin/gcc"),
+                                                       std::nullopt);
+        EXPECT_EQ(jolt::ident::Hex(j.influences->toolchain), jolt::ident::Hex(want)) << j.name;
+    }
+    EXPECT_TRUE(built);
+}
+
 // ---- RUST-001 S07 and S08, with the program of the images as rustc and
 // cargo outside any image
 

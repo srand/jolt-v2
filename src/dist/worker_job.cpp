@@ -1,6 +1,7 @@
 #include "dist/worker_job.hpp"
 
 #include "golang/primitives.hpp"
+#include "ident/rust.hpp"
 #include "rust/primitives.hpp"
 
 #include <format>
@@ -51,6 +52,40 @@ bool depfileMarker(const ident::Arg& a, std::string& depfile) {
 }
 
 }  // namespace
+
+CxxRoles CxxToolchainRoles(const Description& d, const std::vector<ident::Digest>& cxx, const std::optional<ident::Digest>& rust,
+                           bool config_listed) {
+    CxxRoles r;
+    if (cxx.empty()) return r;
+    if (!config_listed) {
+        r.host = 0;
+        return r;
+    }
+    // The rust job's target, as its command names it.
+    std::string target;
+    for (const auto& a : d.influences.run) {
+        std::string text;
+        bool plain = true;
+        for (const auto& p : a) {
+            plain = plain && p.kind == ident::ArgPart::Kind::text;
+            text += p.text;
+        }
+        if (plain && text.starts_with("--target=")) target = text.substr(9);
+    }
+    if (rust && !target.empty()) {
+        using Role = std::optional<std::size_t>;
+        std::vector<std::pair<Role, Role>> candidates;
+        if (cxx.size() >= 2) candidates = {{0, 1}, {1, 0}};
+        else candidates = {{0, std::nullopt}, {0, 0}, {std::nullopt, 0}};
+        for (const auto& [config, host] : candidates) {
+            auto id = [&](const Role& k) { return k ? std::optional<ident::Digest>(cxx[*k]) : std::nullopt; };
+            if (ident::RustJobIdentity(*rust, target, id(config), id(host)) == d.influences.toolchain) return CxxRoles{config, host};
+        }
+    }
+    r.config = 0;
+    if (cxx.size() >= 2) r.host = 1;
+    return r;
+}
 
 std::variant<std::unique_ptr<WorkerJob>, std::string> PrepareJob(const Description& d, const std::string& toolchain_kind) {
     auto w = std::make_unique<WorkerJob>();

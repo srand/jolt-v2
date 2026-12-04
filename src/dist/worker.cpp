@@ -843,9 +843,11 @@ void Worker::runAttempt(ptr<pb::Assign> a, std::string key) {
     // DIST-002): the configuration's C/C++ toolchain, its go and rust
     // toolchains, and a further C/C++ toolchain, the host configuration's,
     // which links a cross-compiling rust job's build scripts (RUST-001 rule
-    // 8). A job that uses no toolchain, such as a download (DOWNLOAD-001),
-    // or the toolchains inside its image (SANDBOX-008), lists none.
+    // 8), listed in no particular order (CxxToolchainRoles). A job that
+    // uses no toolchain, such as a download (DOWNLOAD-001), or the
+    // toolchains inside its image (SANDBOX-008), lists none.
     std::optional<WorkerToolchain> tc, hostTc, goTc, rustTc;
+    std::vector<WorkerToolchain> cxxTcs;
     if (d.nix_toolchain && !d.execution.task_toolchain) {
         if (!env) return failed(std::format("{}: its toolchain is a Nix toolchain, but it names no Nix environment", d.name));
         auto found = nixToolchains(d, *env);
@@ -885,8 +887,15 @@ void Worker::runAttempt(ptr<pb::Assign> a, std::string key) {
         }
         if (t.go) goTc = t;
         else if (t.rust) rustTc = t;
-        else if (!tc && !d.execution.task_toolchain) tc = t;
-        else if (!hostTc) hostTc = t;
+        else cxxTcs.push_back(t);
+    }
+    {
+        std::vector<Digest> ids;
+        for (const auto& t : cxxTcs) ids.push_back(t.identity);
+        const CxxRoles roles = CxxToolchainRoles(d, ids, rustTc ? std::optional<Digest>(rustTc->identity) : std::nullopt,
+                                                 !tc && !d.execution.task_toolchain);
+        if (roles.config) tc = cxxTcs[*roles.config];
+        if (roles.host) hostTc = cxxTcs[*roles.host];
     }
 
     // A go or rust job whose configuration's C/C++ toolchain the worker
@@ -1019,7 +1028,10 @@ void Worker::runAttempt(ptr<pb::Assign> a, std::string key) {
         hostConfig.attrs["toolchain"] = dsl::Value::String(hk);
         if (auto b = dsl::BuiltinToolchains().find(hk); b != dsl::BuiltinToolchains().end()) hostConfig.toolchains.push_back(b->second);
     }
-    exec.SetHostConfig([&hostConfig, has = hostSpec.has_value(), &d]() -> std::variant<const dsl::Config*, std::string> {
+    // The job's execution platform is the worker's: the host configuration
+    // of the description, for any platform the executor asks for.
+    exec.SetHostConfig([&hostConfig, has = hostSpec.has_value(),
+                        &d](const std::string&, const std::string&) -> std::variant<const dsl::Config*, std::string> {
         if (!has) return std::format("the description of {} names no C/C++ toolchain for the configuration host", d.name);
         return &hostConfig;
     });

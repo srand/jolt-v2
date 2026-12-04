@@ -12,7 +12,9 @@
 #include "dist/serve.hpp"
 #include "dist/stage.hpp"
 #include "dist/wire.hpp"
+#include "dsl/config.hpp"
 #include "engine/session.hpp"
+#include "ident/rust.hpp"
 #include "sandbox/helper.hpp"
 #include "sandbox/sandbox.hpp"
 #include "sec/client.hpp"
@@ -121,6 +123,9 @@ public:
         std::string kind = "gcc", version = "13.2.0";
         char identity = 'A';
         std::uint32_t cpus = 4;
+        // More toolchains it reports, by kind, each with an identity of
+        // 32 times its character.
+        std::vector<std::pair<std::string, char>> more = {};
     };
 
     TestWorker(Options o, std::string schedulerAddr, std::string cacheUrl, std::string token, std::string dir)
@@ -148,6 +153,11 @@ public:
         std::lock_guard g(mu_);
         return toolchains_;
     }
+    // The descriptions of the jobs it ran, in order.
+    std::vector<jolt::dist::Description> Descriptions() {
+        std::lock_guard g(mu_);
+        return descriptions_;
+    }
     std::size_t Assigned() const { return assigned_.load(); }
     bool Registered() const { return registered_.load(); }
 
@@ -173,6 +183,7 @@ private:
     gopp::sync::Mutex mu_;
     context::CancelFunc cancel_;
     std::vector<std::string> ran_, toolchains_;
+    std::vector<jolt::dist::Description> descriptions_;
     std::string hold_;
 
     void loop() {
@@ -219,6 +230,14 @@ private:
         t->Path = "/usr/bin/g++";
         t->Identity = bytes(Identity());
         r->Toolchains = gopp::append(std::move(r->Toolchains), t);
+        for (const auto& [kind, c] : o_.more) {
+            auto m = make_ptr<pb::OfferedToolchain>();
+            m->Kind = kind;
+            m->Version = kind == "rust" ? "1.80.0" : o_.version;
+            m->Path = "/usr/bin/" + kind;
+            m->Identity = bytes(std::string(32, c));
+            r->Toolchains = gopp::append(std::move(r->Toolchains), m);
+        }
         if (!s->Send(e)) {
             for (;;) {
                 auto [c, rerr] = s->Recv();
@@ -242,6 +261,7 @@ private:
             std::lock_guard g(mu_);
             ran_.push_back(desc.name);
             toolchains_.push_back(std::string(desc.influences.toolchain.begin(), desc.influences.toolchain.end()));
+            descriptions_.push_back(desc);
         }
         jolt::cache::BuildId build{};
         std::string b = text(a.Attempt->BuildId);
@@ -318,8 +338,11 @@ private:
         std::vector<jolt::cache::FileEntry> files;
         for (const auto& o : desc.influences.outputs) {
             std::string content = desc.name + "\n" + staged;
-            write(Join(job, "out", o), content);
-            files.push_back({o, content.size(), jolt::ident::HashBytes(content), false});
+            // A directory output (DSL-008), such as rust.crates' crates/:
+            // one file in it.
+            const std::string file = o.ends_with("/") ? o + "file" : o;
+            write(Join(job, "out", file), content);
+            files.push_back({file, content.size(), jolt::ident::HashBytes(content), false});
         }
         std::sort(files.begin(), files.end(), [](const auto& x, const auto& y) { return x.path < y.path; });
         pb::WorkerEvent cs;
@@ -547,6 +570,60 @@ TEST_F(RemoteTest, DIST001_S06_JobsGoOnlyToWorkersWithTheBuildsToolchainIdentity
     }
     EXPECT_EQ(ran, 3u);
     EXPECT_TRUE(b.Ran().empty());
+}
+
+// DIST-001 rule 10 and S28, RUST-001 rule 8: a rust job that
+// cross-compiles (a rustc of host triple x86_64-unknown-linux-gnu, the
+// target aarch64-unknown-linux-gnu), whose execution platform, linux arm64,
+// isn't the client's, linux amd64, gets the C/C++ toolchain of the builtin
+// configuration host of its kind chosen among the workers of its execution
+// platform, not of the client's. Its description lists the identities of
+// its three toolchains, in no particular order, and the worker of that
+// platform that reports them all runs it.
+TEST_F(RemoteTest, DIST001_S28_ACrossCompilingRustJobGetsTheHostToolchainOfItsExecutionPlatform) {
+    auto host = jolt::dsl::HostConfig();
+    if (auto* e = std::get_if<std::string>(&host)) GTEST_SKIP() << *e;
+    // The configuration's C/C++ toolchain is of another kind than host's,
+    // so that the two have different identities.
+    const std::string hostKind = std::get<jolt::dsl::Config>(host).attrs.at("toolchain").Plain();
+    const std::string other = hostKind == "gcc" ? "clang" : "gcc";
+    const std::string bin = FakeRustToolchain(Join(base, "rust"), {"x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu"});
+    struct PathFirst {
+        std::string old;
+        explicit PathFirst(const std::string& dir) : old(gopp::os::Getenv("PATH").view()) { gopp::os::Setenv("PATH", dir + ":" + old); }
+        ~PathFirst() { gopp::os::Setenv("PATH", old); }
+    } path(bin);
+    startScheduler();
+    workspace(true, "config linux-arm64 {\n  os        = \"linux\"\n  arch      = \"arm64\"\n  toolchain = [\"" + other + "\", \"rust\"]\n}\n");
+    write(Join(ws, "tool/jolt.build"), "task tool {\n  use rule.rust.executable\n}\n");
+    write(Join(ws, "tool/Cargo.toml"), "[package]\nname = \"tool\"\nversion = \"0.1.0\"\nedition = \"2021\"\n");
+    write(Join(ws, "tool/Cargo.lock"), "version = 4\n\n[[package]]\nname = \"tool\"\nversion = \"0.1.0\"\n");
+    write(Join(ws, "tool/build.rs"), "fn main() {}\n");
+    write(Join(ws, "tool/src/main.rs"), "fn main() {}\n");
+    // x1, of the client's platform, has the host's kind and the rust
+    // toolchain; a1, of linux arm64, the configuration's C/C++ toolchain
+    // (C), the rust toolchain (R) and one of the host's kind (H).
+    auto& x1 = worker({.id = "x1", .kind = hostKind, .identity = 'A', .more = {{"rust", 'R'}}});
+    auto& a1 = worker({.id = "a1", .arch = "arm64", .kind = other, .identity = 'C', .more = {{"rust", 'R'}, {hostKind, 'H'}}});
+    auto r = build({"tool@linux-arm64"}, ciToken);
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_TRUE(x1.Ran().empty());
+    auto id = [](char c) {
+        jolt::ident::Digest d;
+        d.fill(static_cast<std::uint8_t>(c));
+        return d;
+    };
+    bool built = false;
+    for (const auto& d : a1.Descriptions()) {
+        if (d.influences.kind != "rust.build") continue;
+        built = true;
+        std::vector<jolt::ident::Digest> listed = d.toolchains, want = {id('C'), id('R'), id('H')};
+        std::sort(listed.begin(), listed.end());
+        std::sort(want.begin(), want.end());
+        EXPECT_EQ(listed, want) << d.name;
+        EXPECT_EQ(d.influences.toolchain, jolt::ident::RustJobIdentity(id('R'), "aarch64-unknown-linux-gnu", id('C'), id('H'))) << d.name;
+    }
+    EXPECT_TRUE(built) << printed;
 }
 
 TEST_F(RemoteTest, DIST001_S07_AJobNoWorkerCanRunFailsAfterTheNoWorkerWait) {

@@ -81,39 +81,114 @@ std::optional<std::string> Output(const std::vector<std::string>& argv, const Ou
 
 namespace {
 
-// The PT_INTERP of an ELF executable: the dynamic loader it names.
-std::optional<std::string> interpreterOf(const std::string& exe) {
-    auto [f, err] = os::Open(exe);
-    if (err) return std::nullopt;
-    // Reads n bytes at off into p; false on an error or a short file.
-    auto read = [&](void* p, std::uint64_t n, std::uint64_t off) {
-        return !f->ReadAt(std::span<byte>(static_cast<byte*>(p), static_cast<std::size_t>(n)), static_cast<int64>(off)).second;
-    };
-    unsigned char h[64] = {};
-    if (!read(h, sizeof h, 0) || std::memcmp(h, "\x7f" "ELF", 4) != 0 || h[5] != 1) return std::nullopt;
-    bool is64 = h[4] == 2;
-    if (!is64 && h[4] != 1) return std::nullopt;
-    auto u16 = [](const unsigned char* p) { return std::uint64_t(p[0]) | std::uint64_t(p[1]) << 8; };
-    auto u32 = [&](const unsigned char* p) { return u16(p) | u16(p + 2) << 16; };
-    auto u64 = [&](const unsigned char* p) { return u32(p) | u32(p + 4) << 32; };
-    std::uint64_t phoff = is64 ? u64(h + 0x20) : u32(h + 0x1c);
-    std::uint64_t phentsize = is64 ? u16(h + 0x36) : u16(h + 0x2a);
-    std::uint64_t phnum = is64 ? u16(h + 0x38) : u16(h + 0x2c);
-    if (phentsize < (is64 ? 56u : 32u) || phnum > 4096) return std::nullopt;
-    std::vector<unsigned char> ph(phentsize);
-    for (std::uint64_t k = 0; k < phnum; ++k) {
-        if (!read(ph.data(), phentsize, phoff + k * phentsize)) return std::nullopt;
-        if (u32(ph.data()) != 3) continue;  // PT_INTERP
-        std::uint64_t off = is64 ? u64(ph.data() + 8) : u32(ph.data() + 4);
-        std::uint64_t size = is64 ? u64(ph.data() + 32) : u32(ph.data() + 16);
-        if (size == 0 || size > 4096) return std::nullopt;
-        std::string interp(size, '\0');
-        if (!read(interp.data(), size, off)) return std::nullopt;
-        interp.resize(std::strlen(interp.c_str()));
-        return interp;
+// An ELF file's header and program headers, little-endian, 32 or 64 bit,
+// read with go++'s os::File (ADR-0021).
+class ElfReader {
+public:
+    explicit ElfReader(const std::string& path) {
+        auto [f, err] = os::Open(path);
+        if (err) return;
+        f_ = f;
+        unsigned char h[64] = {};
+        if (!read(h, sizeof h, 0) || std::memcmp(h, "\x7f" "ELF", 4) != 0 || h[5] != 1) return;
+        is64_ = h[4] == 2;
+        if (!is64_ && h[4] != 1) return;
+        const std::uint64_t phoff = is64_ ? u64(h + 0x20) : u32(h + 0x1c);
+        const std::uint64_t phentsize = is64_ ? u16(h + 0x36) : u16(h + 0x2a);
+        const std::uint64_t phnum = is64_ ? u16(h + 0x38) : u16(h + 0x2c);
+        if (phentsize < (is64_ ? 56u : 32u) || phnum > 4096) return;
+        std::vector<unsigned char> ph(phentsize);
+        for (std::uint64_t k = 0; k < phnum; ++k) {
+            if (!read(ph.data(), phentsize, phoff + k * phentsize)) return;
+            Segment s;
+            s.type = static_cast<std::uint32_t>(u32(ph.data()));
+            s.offset = is64_ ? u64(ph.data() + 8) : u32(ph.data() + 4);
+            s.vaddr = is64_ ? u64(ph.data() + 16) : u32(ph.data() + 8);
+            s.filesz = is64_ ? u64(ph.data() + 32) : u32(ph.data() + 16);
+            segments_.push_back(s);
+        }
+        ok_ = true;
     }
-    return std::nullopt;
-}
+    ~ElfReader() {
+        if (f_) (void)f_->Close();
+    }
+
+    // The dynamic loader PT_INTERP names.
+    std::optional<std::string> Interpreter() {
+        if (!ok_) return std::nullopt;
+        for (const auto& s : segments_) {
+            if (s.type != 3) continue;  // PT_INTERP
+            if (s.filesz == 0 || s.filesz > 4096) return std::nullopt;
+            std::string interp(s.filesz, '\0');
+            if (!read(interp.data(), s.filesz, s.offset)) return std::nullopt;
+            interp.resize(std::strlen(interp.c_str()));
+            return interp;
+        }
+        return std::nullopt;
+    }
+
+    // The names of PT_DYNAMIC's DT_NEEDED entries, in order, from the
+    // string table DT_STRTAB locates in a PT_LOAD segment.
+    std::vector<std::string> Needed() {
+        std::vector<std::string> out;
+        if (!ok_) return out;
+        for (const auto& s : segments_) {
+            if (s.type != 2) continue;  // PT_DYNAMIC
+            const std::uint64_t entsize = is64_ ? 16 : 8;
+            if (s.filesz > (1u << 20)) return out;
+            std::vector<unsigned char> dyn(static_cast<std::size_t>(s.filesz));
+            if (!read(dyn.data(), s.filesz, s.offset)) return out;
+            std::vector<std::uint64_t> needed;
+            std::optional<std::uint64_t> strtab;
+            std::uint64_t strsz = 0;
+            for (std::uint64_t at = 0; at + entsize <= dyn.size(); at += entsize) {
+                const std::uint64_t tag = is64_ ? u64(dyn.data() + at) : u32(dyn.data() + at);
+                const std::uint64_t val = is64_ ? u64(dyn.data() + at + 8) : u32(dyn.data() + at + 4);
+                if (tag == 0) break;  // DT_NULL
+                if (tag == 1) needed.push_back(val);  // DT_NEEDED
+                if (tag == 5) strtab = val;           // DT_STRTAB, an address
+                if (tag == 10) strsz = val;           // DT_STRSZ
+            }
+            if (!strtab || strsz == 0 || strsz > (64u << 20)) return out;
+            // The string table's file offset, from the PT_LOAD segment that
+            // holds its address.
+            std::optional<std::uint64_t> off;
+            for (const auto& l : segments_) {
+                if (l.type == 1 && *strtab >= l.vaddr && *strtab - l.vaddr < l.filesz) off = l.offset + (*strtab - l.vaddr);
+            }
+            if (!off) return out;
+            std::string strings(static_cast<std::size_t>(strsz), '\0');
+            if (!read(strings.data(), strsz, *off)) return out;
+            for (auto n : needed) {
+                if (n >= strings.size()) continue;
+                std::string name(strings.c_str() + n);
+                if (!name.empty()) out.push_back(std::move(name));
+            }
+            return out;
+        }
+        return out;
+    }
+
+private:
+    struct Segment {
+        std::uint32_t type = 0;
+        std::uint64_t offset = 0, vaddr = 0, filesz = 0;
+    };
+    ptr<os::File> f_;
+    bool ok_ = false, is64_ = false;
+    std::vector<Segment> segments_;
+
+    // Reads n bytes at off into p; false on an error or a short file.
+    bool read(void* p, std::uint64_t n, std::uint64_t off) {
+        return f_ && !f_->ReadAt(std::span<byte>(static_cast<byte*>(p), static_cast<std::size_t>(n)), static_cast<int64>(off)).second;
+    }
+    static std::uint64_t u16(const unsigned char* p) { return std::uint64_t(p[0]) | std::uint64_t(p[1]) << 8; }
+    static std::uint64_t u32(const unsigned char* p) { return u16(p) | u16(p + 2) << 16; }
+    static std::uint64_t u64(const unsigned char* p) { return u32(p) | u32(p + 4) << 32; }
+};
+
+// The PT_INTERP of an ELF executable: the dynamic loader it names.
+std::optional<std::string> interpreterOf(const std::string& exe) { return ElfReader(exe).Interpreter(); }
 
 }  // namespace
 
@@ -139,5 +214,7 @@ std::vector<std::string> SharedLibraries(const std::string& exe) {
     }
     return out;
 }
+
+std::vector<std::string> NeededLibraries(const std::string& file) { return ElfReader(file).Needed(); }
 
 }  // namespace jolt::ident

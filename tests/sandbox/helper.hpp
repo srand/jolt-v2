@@ -49,6 +49,11 @@
 //   errors-exit <n>                returns while n fibers get go++'s net::ErrClosed from
 //                                  a closed listener (ENGINE-003)
 //
+// Run through links called rustc and cargo (FakeRustToolchain), it plays a
+// rust toolchain for its discovery (RUST-001): rustc -vV prints the release
+// 1.80.0 and the host x86_64-unknown-linux-gnu, and rustc --print sysroot
+// the directory above the link's; anything else fails with exit code 1.
+//
 // Run through a link called nix-store, it prints "error: fake nix-store
 // failure" and a second line to stderr and exits with 3 (DIST-005).
 //
@@ -123,6 +128,11 @@ void RemoveHelperOnPath();
 // Creates dir with the test program in it as nix-instantiate and nix-shell
 // (see above), and returns it.
 std::string FakeNixPrograms(const std::string& dir);
+
+// Creates a fake rust toolchain's sysroot (see above): <sysroot>/bin with
+// the test program in it as rustc and cargo, and the standard library of
+// each of targets, <sysroot>/lib/rustlib/<target>/lib; returns its bin.
+std::string FakeRustToolchain(const std::string& sysroot, const std::vector<std::string>& targets);
 
 // This process's environment with dir first on its PATH: the environment
 // of a client that finds the fake Nix programs there (DIST-005).

@@ -38,4 +38,9 @@ std::optional<std::string> Output(const std::vector<std::string>& argv, const Ou
 // runs); nothing for a static executable or a file that isn't ELF.
 std::vector<std::string> SharedLibraries(const std::string& exe);
 
+// The shared libraries an ELF executable or library names as needed: its
+// DT_NEEDED entries, in order, as written (sonames such as libc.so.6);
+// nothing for a static executable or a file that isn't ELF.
+std::vector<std::string> NeededLibraries(const std::string& file);
+
 }  // namespace jolt::ident

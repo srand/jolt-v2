@@ -3,10 +3,12 @@
 // rule.cxx.executable against googletest as a system library (DSL-018) and
 // the shared library lib, run by the task unittests.
 #include "acceptance/compose.hpp"
+#include "cli/main.hpp"
 #include "engine/session.hpp"
 #include "sandbox/helper.hpp"
 #include "sandbox/sandbox.hpp"
 
+#include <gopp/bytes.hpp>
 #include <gopp/os.hpp>
 #include <gopp/syscall.hpp>
 
@@ -865,4 +867,122 @@ TEST_F(GoogletestTest, CXX008_ATestJobsProgramIsTheLocalCachesFileNotACopy) {
         if (!err && fi->Mode().IsRegular() && std::to_string(static_cast<const gopp::syscall::Stat_t*>(fi->Sys())->Ino) == m[1].str()) inCache = true;
     }
     EXPECT_TRUE(inCache) << log;
+}
+
+// ---- ENGINE-009 rule 16: jolt inspect shows the jobs a job of kind list
+// creates
+
+namespace {
+
+// jolt inspect -v <request> as text, with the cache below xdg
+// ($XDG_CACHE_HOME/jolt), as the command line runs it.
+std::pair<int, std::string> inspectText(const std::string& ws, const std::string& xdg, const std::string& request) {
+    auto [old, had] = gopp::os::LookupEnv("XDG_CACHE_HOME");
+    gopp::os::Setenv("XDG_CACHE_HOME", xdg);
+    gopp::bytes::Buffer out, err;
+    int code = jolt::cli::Main({"inspect", "-v", request}, ws, out, err);
+    if (had) gopp::os::Setenv("XDG_CACHE_HOME", old.view());
+    else gopp::os::Unsetenv("XDG_CACHE_HOME");
+    return {code, out.String().str() + err.String().str()};
+}
+
+// Every file of the local cache and .jolt/out, with its content and
+// modification time.
+std::map<std::string, std::string> snapshot(const std::vector<std::string>& roots) {
+    std::map<std::string, std::string> out;
+    for (const auto& root : roots) {
+        for (const auto& rel : WalkTree(root)) {
+            std::string p = Join(root, rel);
+            if (IsRegular(p) && p.find("/toolchains/") == std::string::npos) out[p] = ReadFile(p) + "@" + std::to_string(ModTime(p));
+        }
+    }
+    return out;
+}
+
+}  // namespace
+
+// S19: before the googletest.list job has run, inspect shows it followed by
+// "(created when <it> runs)" and no googletest.suite job, and runs nothing.
+TEST_F(GoogletestTest, ENGINE009_S19_BeforeAListJobHasRunInspectSaysWhenItsJobsAreCreated) {
+    write("tests/jolt.build", unittests8);
+    cache = Join(base, "xdg", "jolt");
+    SessionOptions o;
+    o.cwd = ws;
+    o.cache_dir = cache;
+    auto r = InspectTask(o, "unittests:parallel=true", InspectLevel::jobs);
+    ASSERT_EQ(r.exit_code, 0) << (r.errors.empty() ? std::string() : r.errors.front());
+    ASSERT_TRUE(r.inspection);
+    std::string list;
+    for (const auto& j : r.inspection->jobs) {
+        EXPECT_NE(j.kind, "googletest.suite") << j.name;
+        EXPECT_FALSE(j.created_by) << j.name;
+        if (j.kind == "googletest.list") {
+            list = j.name;
+            EXPECT_TRUE(j.creates_when_run) << j.name;
+        }
+    }
+    ASSERT_FALSE(list.empty());
+    auto [code, text] = inspectText(ws, Join(base, "xdg"), "unittests:parallel=true");
+    EXPECT_EQ(code, 0) << text;
+    EXPECT_NE(text.find("  " + list + "\n  (created when " + list + " runs)\n"), std::string::npos) << text;
+    EXPECT_EQ(text.find("googletest.suite"), std::string::npos) << text;
+    // Nothing ran: no artifact.
+    for (const auto& rel : WalkTree(Join(cache, "artifacts"))) EXPECT_FALSE(IsRegular(Join(cache, "artifacts", rel))) << rel;
+}
+
+// S18: once the build has run the googletest.list job, inspect shows the
+// googletest.suite jobs it created from its cached result, after it and
+// marked as created by it; at the debug level with their fingerprints, as
+// the build computed them, and the report job's. No job runs, and the
+// local cache doesn't change.
+TEST_F(GoogletestTest, ENGINE009_S18_TheJobsAListJobCreatedAreShownFromItsCachedResult) {
+    write("tests/jolt.build", unittests8);
+    cache = Join(base, "xdg", "jolt");
+    auto built = run({"unittests:parallel=true"});
+    ASSERT_EQ(built.exit_code, 0) << errors(built) << printed;
+    std::map<std::string, std::string> fingerprints;  // of the suite and report jobs, by name
+    for (const auto& i : built.instances) {
+        if (i.task != "unittests") continue;
+        for (std::size_t k = 0; k < i.jobs.size() && k < i.fingerprints.size(); ++k) {
+            const auto& j = i.jobs[k];
+            if (j.kind == "googletest.suite" || j.kind == "googletest.report") fingerprints[j.kind + " " + j.outputs.front()] = i.fingerprints[k];
+        }
+    }
+    const auto before = snapshot({cache, Join(ws, ".jolt")});
+    SessionOptions o;
+    o.cwd = ws;
+    o.cache_dir = cache;
+    auto r = InspectTask(o, "unittests:parallel=true", InspectLevel::jobs);
+    ASSERT_EQ(r.exit_code, 0) << (r.errors.empty() ? std::string() : r.errors.front());
+    ASSERT_TRUE(r.inspection);
+    const auto& jobs = r.inspection->jobs;
+    std::size_t at = jobs.size();
+    for (std::size_t k = 0; k < jobs.size(); ++k) {
+        if (jobs[k].kind == "googletest.list") at = k;
+    }
+    ASSERT_LT(at + 2, jobs.size());
+    EXPECT_FALSE(jobs[at].creates_when_run);
+    for (std::size_t k : {at + 1, at + 2}) {
+        EXPECT_EQ(jobs[k].kind, "googletest.suite") << jobs[k].name;
+        EXPECT_EQ(jobs[k].created_by, std::optional<std::string>(jobs[at].name)) << jobs[k].name;
+    }
+    EXPECT_TRUE(jobs[at + 1].name.ends_with(" googletest.suite lib.tests Parser")) << jobs[at + 1].name;
+    EXPECT_TRUE(jobs[at + 2].name.ends_with(" googletest.suite lib.tests Lexer")) << jobs[at + 2].name;
+    auto [code, text] = inspectText(ws, Join(base, "xdg"), "unittests:parallel=true");
+    EXPECT_EQ(code, 0) << text;
+    EXPECT_NE(text.find("  " + jobs[at].name + "\n  " + jobs[at + 1].name + "  (created by " + jobs[at].name + ")\n"), std::string::npos) << text;
+    EXPECT_EQ(text.find("(created when"), std::string::npos) << text;
+    // The debug level: the fingerprints the build computed, in the cache.
+    auto d = InspectTask(o, "unittests:parallel=true", InspectLevel::debug);
+    ASSERT_EQ(d.exit_code, 0);
+    std::size_t seen = 0;
+    for (const auto& j : d.inspection->jobs) {
+        if (j.kind != "googletest.suite" && j.kind != "googletest.report") continue;
+        ++seen;
+        ASSERT_TRUE(j.fingerprint) << j.name;
+        EXPECT_EQ(*j.fingerprint, fingerprints[j.kind + " " + j.outputs.front()]) << j.name;
+        EXPECT_TRUE(j.cached) << j.name;
+    }
+    EXPECT_EQ(seen, 3u);
+    EXPECT_EQ(snapshot({cache, Join(ws, ".jolt")}), before);
 }

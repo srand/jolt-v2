@@ -293,13 +293,23 @@ std::string TimeLimitText(std::int64_t seconds) {
     return std::format("{} s", seconds);
 }
 
+namespace {
+
+// A configuration's key among the toolchains found: its name and execution
+// platform, since the builtin configuration host stands for one per
+// execution platform (RUST-001 rule 8).
+std::string toolchainKey(const dsl::Config& c) { return c.name + "\n" + c.exec_os + "/" + c.exec_arch; }
+
+}  // namespace
+
 std::variant<Executor::Toolchain, std::string> Executor::toolchain(const dsl::Config& c, bool own) {
     // A local job's, with --remote, is this machine's own (DIST-006).
     own = own && remoteToolchain_;
     auto& known = own ? ownToolchains_ : toolchains_;
+    const std::string key = toolchainKey(c);
     {
         std::lock_guard lock(mu_);
-        if (auto it = known.find(c.name); it != known.end()) return it->second;
+        if (auto it = known.find(key); it != known.end()) return it->second;
     }
     // With --remote, the identity the scheduler chose (DIST-001), which may
     // take a while to be known: waited for outside discoverMu_, so that
@@ -327,17 +337,17 @@ std::variant<Executor::Toolchain, std::string> Executor::toolchain(const dsl::Co
             result = std::move(t);
         }
         std::lock_guard lock(mu_);
-        return known.emplace(c.name, std::move(result)).first->second;
+        return known.emplace(key, std::move(result)).first->second;
     }
     // One discovery at a time: the jobs that start together wait for it.
     std::lock_guard discovering(discoverMu_);
     {
         std::lock_guard lock(mu_);
-        if (auto it = known.find(c.name); it != known.end()) return it->second;
+        if (auto it = known.find(key); it != known.end()) return it->second;
     }
     auto result = discoverToolchain(c);
     std::lock_guard lock(mu_);
-    return known.emplace(c.name, std::move(result)).first->second;
+    return known.emplace(key, std::move(result)).first->second;
 }
 
 namespace {
@@ -1815,13 +1825,21 @@ std::variant<std::vector<cmake::native::CreatedJob>, std::string> Executor::Crea
     const bool list = req.job && (req.job->kind == "googletest.list" || goList || rustList);  // CXX-008
     if (!req.job || (!cmake::native::IsImport(req.job->kind) && !list)) return std::format("{}: creates no jobs", req.name);
     if (list && req.job->outputs.empty()) return std::format("{}: the list job has no listing", req.name);
-    std::string file = slash(slash(cache_.Dir(), "jobs"), std::format("{}-{}.edges", ident::Hex(fp).substr(0, 16), randomSuffix()));
-    os::MkdirAll(parentPath(file), 0777);
-    if (auto e = cache_.ExtractFile(ident::Hex(fp), list ? req.job->outputs.front() : cmake::native::EdgesFileOf(req.job->kind), file)) {
-        return std::format("{}: {}", req.name, *e);
+    const std::string listing = list ? req.job->outputs.front() : cmake::native::EdgesFileOf(req.job->kind);
+    std::optional<std::string> text;
+    if (req.inspect) {
+        // Read where the cache keeps it, neither counted as a use nor
+        // checked: jolt inspect changes nothing in the local cache
+        // (ENGINE-009 rules 15 and 16).
+        if (!cache_.Contains(ident::Hex(fp))) return std::format("{}: its artifact isn't in the local cache", req.name);
+        text = readWhole(slash(cache_.FilesDir(ident::Hex(fp)), listing));
+    } else {
+        std::string file = slash(slash(cache_.Dir(), "jobs"), std::format("{}-{}.edges", ident::Hex(fp).substr(0, 16), randomSuffix()));
+        os::MkdirAll(parentPath(file), 0777);
+        if (auto e = cache_.ExtractFile(ident::Hex(fp), listing, file)) return std::format("{}: {}", req.name, *e);
+        text = readWhole(file);
+        os::Remove(file);
     }
-    auto text = readWhole(file);
-    os::Remove(file);
     if (!text) return std::format("{}: can't read the jobs it created", req.name);
     if (goList) return golang::CreatedJobs(*req.job, *text);
     if (rustList) return rust::CreatedJobs(*req.job, *text);
@@ -2705,12 +2723,14 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     // A rust job that cross-compiles, whose target isn't rustc's host
     // triple: its build scripts and procedural macros, host code, are
     // linked with the C/C++ toolchain of the builtin configuration host
-    // (RUST-001 rule 8). Inside an image, the image's toolchain links
-    // everything (SANDBOX-008).
+    // for the job's execution platform (RUST-001 rule 8, DIST-001). Inside
+    // an image, the image's toolchain links the program and cc on the
+    // image's PATH its build scripts (RUST-001 rule 8, SANDBOX-008).
     std::optional<Toolchain> hostLinker;
     if (rt && !image && !rt->host.empty() && !rustTarget.empty() && rt->host != rustTarget) {
         std::variant<const dsl::Config*, std::string> hc =
-            hostConfig_ ? hostConfig_() : std::variant<const dsl::Config*, std::string>(std::string("there is no builtin configuration host"));
+            hostConfig_ ? hostConfig_(req.config->exec_os, req.config->exec_arch)
+                        : std::variant<const dsl::Config*, std::string>(std::string("there is no builtin configuration host"));
         std::variant<Toolchain, std::string> ht = std::holds_alternative<std::string>(hc) ? std::variant<Toolchain, std::string>(std::get<std::string>(hc))
                                                                                           : toolchain(*std::get<const dsl::Config*>(hc), req.own_toolchain);
         if (auto* e = std::get_if<std::string>(&ht)) {
@@ -2815,16 +2835,8 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     // it cross-compiles, also the host configuration's, which links its
     // build scripts (rule 8).
     if (rt) {
-        inf.toolchain = ident::RustTargetIdentity(rt->identity, rustTarget);
-        if (rustCxx) {
-            ident::Hasher h;
-            ident::Encoder e(h);
-            e.Field("rust-cxx-toolchains");
-            e.Bytes(inf.toolchain);
-            e.Bytes(t.identity);
-            inf.toolchain = h.Final();
-        }
-        if (hostLinker) inf.toolchain = ident::RustHostLinkerIdentity(inf.toolchain, hostLinker->identity);
+        inf.toolchain = ident::RustJobIdentity(rt->identity, rustTarget, rustCxx ? std::optional<ident::Digest>(t.identity) : std::nullopt,
+                                               hostLinker ? std::optional<ident::Digest>(hostLinker->identity) : std::nullopt);
     }
     // With --remote, the identities the scheduler chose of the toolchains
     // it uses, which the workers it is assigned to must offer

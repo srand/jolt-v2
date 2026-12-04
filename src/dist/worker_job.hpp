@@ -24,6 +24,7 @@
 
 #include <map>
 #include <memory>
+#include <optional>
 #include <string>
 #include <variant>
 
@@ -53,5 +54,25 @@ std::variant<std::unique_ptr<WorkerJob>, std::string> PrepareJob(const Descripti
 // (deps/<config>/<task>/<artifact>, CXX-001), at which each of its files
 // is staged, by StagedKey of the producer and the file's path.
 void StageDependency(WorkerJob& w, const DependencyArtifact& dep, const std::vector<std::string>& files);
+
+// Which of the C/C++ toolchains a description lists (cxx, their
+// identities, from JobDescription.toolchains, in no particular order,
+// DIST-001) is the configuration's, which links the program, and which the
+// host configuration's, which links the build scripts of a rust job that
+// cross-compiles (RUST-001 rule 8); indexes into cxx. For a rust job, rust
+// its rust toolchain's identity, the assignment whose combination with the
+// rust toolchain for the job's target (its --target= argument) is the
+// job's toolchain identity (influences.toolchain, ident::RustJobIdentity):
+// with two listed, either may be either; with one, it is the
+// configuration's, both, or the host configuration's alone. Otherwise, or
+// if none matches, the first is the configuration's and a second the host
+// configuration's. Without config_listed (the configuration's C/C++
+// toolchain is a task's, DSL-016, or the build's Nix toolchain, DIST-005,
+// neither listed) the one listed is the host configuration's.
+struct CxxRoles {
+    std::optional<std::size_t> config, host;
+};
+CxxRoles CxxToolchainRoles(const Description& d, const std::vector<ident::Digest>& cxx, const std::optional<ident::Digest>& rust,
+                           bool config_listed);
 
 }  // namespace jolt::dist

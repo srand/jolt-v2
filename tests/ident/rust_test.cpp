@@ -1,5 +1,6 @@
 // Unit tests of rust toolchain identities (RUST-001 rule 1, IDENT-001).
 #include "ident/rust.hpp"
+#include "ident/run.hpp"
 
 #include <gtest/gtest.h>
 
@@ -49,7 +50,67 @@ protected:
     }
 };
 
+// A little-endian ELF64 shared object with one PT_LOAD segment that maps
+// the whole file at address 0 and a PT_DYNAMIC segment whose DT_NEEDED
+// entries name needed, then tail, so that files that need the same
+// libraries differ.
+std::string elfNeeding(const std::vector<std::string>& needed, const std::string& tail) {
+    auto put = [](std::string& b, std::size_t at, std::uint64_t v, int n) {
+        for (int k = 0; k < n; ++k) b[at + k] = static_cast<char>(v >> (8 * k) & 0xff);
+    };
+    std::string strtab(1, '\0');
+    std::vector<std::uint64_t> names;
+    for (const auto& n : needed) {
+        names.push_back(strtab.size());
+        strtab += n + '\0';
+    }
+    const std::size_t dynOff = 64 + 2 * 56, dynSize = (names.size() + 3) * 16, strOff = dynOff + dynSize;
+    std::string b(strOff + strtab.size(), '\0');
+    b.replace(0, 4, "\x7f" "ELF");
+    b[4] = 2;  // ELFCLASS64
+    b[5] = 1;  // little-endian
+    b[6] = 1;
+    put(b, 0x10, 3, 2);   // ET_DYN
+    put(b, 0x12, 62, 2);  // x86-64
+    put(b, 0x14, 1, 4);
+    put(b, 0x20, 64, 8);  // e_phoff
+    put(b, 0x34, 64, 2);
+    put(b, 0x36, 56, 2);  // e_phentsize
+    put(b, 0x38, 2, 2);   // e_phnum
+    put(b, 64, 1, 4);     // PT_LOAD
+    put(b, 64 + 32, b.size(), 8);
+    put(b, 64 + 40, b.size(), 8);
+    put(b, 120, 2, 4);  // PT_DYNAMIC
+    put(b, 120 + 8, dynOff, 8);
+    put(b, 120 + 16, dynOff, 8);
+    put(b, 120 + 32, dynSize, 8);
+    put(b, 120 + 40, dynSize, 8);
+    std::size_t at = dynOff;
+    for (auto n : names) {
+        put(b, at, 1, 8);  // DT_NEEDED
+        put(b, at + 8, n, 8);
+        at += 16;
+    }
+    put(b, at, 5, 8);  // DT_STRTAB
+    put(b, at + 8, strOff, 8);
+    put(b, at + 16, 10, 8);  // DT_STRSZ
+    put(b, at + 24, strtab.size(), 8);
+    b.replace(strOff, strtab.size(), strtab);
+    return b + tail;
+}
+
 }  // namespace
+
+// RUST-001 rule 1: the libraries an ELF file needs are its DT_NEEDED
+// entries, in order; a file that isn't ELF needs none.
+TEST_F(RustIdentityTest, RUST001_TheLibrariesAFileNeedsAreItsDtNeededEntries) {
+    write(base + "/elf", elfNeeding({"libLLVM.so.19.1", "libc.so.6"}, "x"));
+    EXPECT_EQ(NeededLibraries(base + "/elf"), (std::vector<std::string>{"libLLVM.so.19.1", "libc.so.6"}));
+    write(base + "/none", elfNeeding({}, "x"));
+    EXPECT_TRUE(NeededLibraries(base + "/none").empty());
+    EXPECT_TRUE(NeededLibraries(sysroot + "/bin/cargo").empty());
+    EXPECT_TRUE(NeededLibraries(base + "/missing").empty());
+}
 
 TEST(RUST001, RustcVersionsReleaseAndHost) {
     auto r = ParseRustcVersion("rustc 1.99.1 (58cf8f9c3 2026-10-13)\nbinary: rustc\ncommit-hash: 58cf\nhost: x86_64-unknown-linux-gnu\nrelease: 1.99.1\n");
@@ -107,7 +168,7 @@ TEST_F(RustIdentityTest, RUST001_S09_ADistributionsRustcIsIdentifiedWithoutAllOf
     WorkspaceIndex index(base + "/ws", base + "/index");
     const std::vector<std::string> loaded = {sysroot + "/lib/librustc_driver-1a2b.so", sysroot + "/lib/libstd-3c4d.so", sysroot + "/lib/libc.so.6",
                                              "/lib64/ld-linux-x86-64.so.2"};
-    const std::vector<std::string> libs = RustToolchainLibraries(loaded);
+    const std::vector<std::string> libs = RustToolchainLibraries(sysroot + "/bin/rustc", loaded);
     EXPECT_EQ(libs, (std::vector<std::string>{sysroot + "/lib/librustc_driver-1a2b.so", sysroot + "/lib/libstd-3c4d.so"}));
     auto id = [&] {
         std::vector<std::string> dirs;
@@ -139,4 +200,42 @@ TEST_F(RustIdentityTest, RUST001_S09_ADistributionsRustcIsIdentifiedWithoutAllOf
     EXPECT_NE(id(), e);
     // Not the identity of the whole sysroot.
     EXPECT_NE(id(), identity(index));
+}
+
+// RUST-001 rule 1 and S11: a distribution's rustc is also identified by the
+// shared libraries that rustc and librustc_driver name as needed
+// (DT_NEEDED), at the paths the loader resolved them to, such as Debian's
+// separately packaged libLLVM; not by what those libraries need in turn.
+TEST_F(RustIdentityTest, RUST001_S11_ADistributionsRustcIsIdentifiedWithTheLibrariesItNeeds) {
+    const std::string rustc = sysroot + "/bin/rustc", driver = sysroot + "/lib/librustc_driver-1a2b.so";
+    const std::string system = base + "/lib/x86_64-linux-gnu";
+    write(rustc, elfNeeding({"librustc_driver-1a2b.so", "libc.so.6"}, "rustc"));
+    write(driver, elfNeeding({"libLLVM.so.19.1", "libc.so.6"}, "driver"));
+    write(system + "/libLLVM.so.19.1", elfNeeding({"libffi.so.8"}, "llvm"));
+    write(system + "/libffi.so.8", "ffi\n");
+    write(system + "/libc.so.6", "libc\n");
+    write(system + "/libunrelated.so.1", "unrelated\n");
+    // As the loader lists them (SharedLibraries): with what libLLVM needs.
+    const std::vector<std::string> loaded = {driver, system + "/libLLVM.so.19.1", system + "/libffi.so.8", system + "/libc.so.6",
+                                             "/lib64/ld-linux-x86-64.so.2"};
+    EXPECT_EQ(RustToolchainLibraries(rustc, loaded), (std::vector<std::string>{driver, system + "/libc.so.6", system + "/libLLVM.so.19.1"}));
+    WorkspaceIndex index(base + "/ws", base + "/index");
+    auto id = [&] {
+        auto d = RustDistroIdentity("1.99.1", "x86_64-unknown-linux-gnu", sysroot, rustc, sysroot + "/bin/cargo", RustToolchainLibraries(rustc, loaded),
+                                    index);
+        EXPECT_EQ(d.index(), 0u) << (d.index() ? std::get<1>(d) : "");
+        return d.index() ? Digest{} : std::get<Digest>(d);
+    };
+    const Digest a = id();
+    // What libLLVM needs, and a library nothing of it needs, don't count.
+    write(system + "/libffi.so.8", "ffi changed\n");
+    write(system + "/libunrelated.so.1", "unrelated changed\n");
+    EXPECT_EQ(id(), a);
+    // libLLVM, which librustc_driver needs, does.
+    write(system + "/libLLVM.so.19.1", elfNeeding({"libffi.so.8"}, "llvm changed"));
+    const Digest b = id();
+    EXPECT_NE(b, a);
+    // So does libc, which rustc and librustc_driver need.
+    write(system + "/libc.so.6", "libc changed\n");
+    EXPECT_NE(id(), b);
 }

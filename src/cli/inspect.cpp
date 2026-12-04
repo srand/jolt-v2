@@ -194,8 +194,14 @@ std::string render(const Inspection& in, engine::InspectLevel level) {
     o += "\nJobs\n";
     if (in.jobs.empty()) o += "  none\n";
     for (const auto& j : in.jobs) {
-        o += "  " + j.name + "\n";
-        if (level == engine::InspectLevel::jobs) continue;
+        o += "  " + j.name + (j.created_by ? "  (created by " + *j.created_by + ")" : std::string()) + "\n";
+        // A job of kind list whose result isn't in the local cache: the jobs
+        // it creates are known once it runs (ENGINE-009 rule 16).
+        const std::string later = j.creates_when_run ? "  (created when " + j.name + " runs)\n" : std::string();
+        if (level == engine::InspectLevel::jobs) {
+            o += later;
+            continue;
+        }
         if (j.fingerprint) {
             o += std::format("      fingerprint  {} ({})\n", *j.fingerprint, j.cached ? "in the local cache" : "not in the local cache");
         } else {
@@ -213,6 +219,7 @@ std::string render(const Inspection& in, engine::InspectLevel level) {
         o += "      outputs      " + os + "\n";
         o += "      command      " + command(j.command) + "\n";
         if (j.influences) influencesText(o, j);
+        o += later;
     }
     return o;
 }
@@ -469,6 +476,8 @@ std::string renderJson(const Inspection& in) {
             else s += ",\"waits_for\":" + array(j.waits_for, [](const std::string& x) { return quote(x); });
             s += std::string(",\"cached\":") + (j.cached ? "true" : "false");
             if (j.influences) s += ",\"influences\":" + influencesJson(j);
+            if (j.created_by) s += ",\"created_by\":" + quote(*j.created_by);  // ENGINE-009 rule 16
+            if (j.creates_when_run) s += ",\"creates_when_run\":true";
             return s + "}";
         });
         o += ",\"rule_params\":" + array(in.rule_params, [](const dsl::RuleParams& r) {

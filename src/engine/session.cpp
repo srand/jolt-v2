@@ -506,9 +506,10 @@ public:
         executor_->SetMachine(machine_);                  // SANDBOX-005, SANDBOX-006, SANDBOX-007
         executor_->SetActivities(activities_->Starter());  // ENGINE-006
         executor_->SetJobLines([this](const std::string& line, const std::string& verbose) { emitJobLine(line, verbose); });
-        // The builtin configuration host, whose C/C++ toolchain links the
-        // build scripts of a rust job that cross-compiles (RUST-001 rule 8).
-        executor_->SetHostConfig([this]() -> std::variant<const dsl::Config*, std::string> { return config(std::string("host")); });
+        // The builtin configuration host for a job's execution platform,
+        // whose C/C++ toolchain links the build scripts of a rust job that
+        // cross-compiles (RUST-001 rule 8, DIST-001).
+        executor_->SetHostConfig([this](const std::string& os, const std::string& arch) { return hostConfigFor(os, arch); });
         // The build's Nix environment, from the Nix shell jolt.workspace
         // names (DIST-005); jolt list computes no fingerprints and needs
         // none.
@@ -847,6 +848,9 @@ private:
     std::map<std::string, std::set<std::string>> edges_;  // instance -> instances it requires
     std::map<std::string, dsl::Config> derived_;          // configurations made for @exec
     std::optional<dsl::Config> host_;
+    // The builtin configuration host for other execution platforms than
+    // the client's, by "<os>/<arch>" (hostConfigFor).
+    std::map<std::string, dsl::Config> hostFor_;
     std::map<std::string, Declared> declared_;  // declared jobs, by their build-wide id
     std::map<std::string, JobId> rootJobs_;     // rootJob, by the image's producing job (SANDBOX-008)
     std::shared_ptr<std::map<std::string, ident::Digest>> fps_ = std::make_shared<std::map<std::string, ident::Digest>>();
@@ -1136,8 +1140,60 @@ private:
         // The default level shows no jobs and computes no fingerprint
         // (ENGINE-009).
         if (inspectLevel_ == InspectLevel::instance) return;
-        for (const auto& job : inst->info.jobs) {
+        // The jobs that a job of kind list creates when it runs (ENGINE-009
+        // rule 16): those it created from its result in the local cache, as
+        // the build creates them, or none yet. Created before any job is
+        // shown, so that the jobs that read the list job's outputs read
+        // theirs, as in the build. No job runs.
+        std::size_t declared = 0;
+        {
+            std::lock_guard lock(mu_);
+            declared = inst->info.jobs.size();
+        }
+        std::map<std::size_t, std::vector<std::size_t>> createdBy;  // by index into the instance's jobs
+        std::set<std::size_t> pending;
+        for (std::size_t k = 0; k < declared; ++k) {
+            std::string id;
+            {
+                std::lock_guard lock(mu_);
+                const dsl::DeclaredJob& j = inst->info.jobs[k];
+                if (j.kind != "googletest.list" && j.kind != "go.list" && j.kind != "rust.list") continue;
+                id = j.id;
+                if (!declared_.contains(id)) continue;
+            }
+            auto fp = fingerprintOf(id);
+            std::size_t before = 0;
+            {
+                std::lock_guard lock(mu_);
+                before = inst->info.jobs.size();
+            }
+            if (!fp.fingerprint || !cache_->Contains(ident::Hex(*fp.fingerprint)) || createJobs(id)) {
+                pending.insert(k);
+                continue;
+            }
+            std::lock_guard lock(mu_);
+            for (std::size_t c = before; c < inst->info.jobs.size(); ++c) createdBy[k].push_back(c);
+        }
+        std::vector<std::pair<std::size_t, std::optional<std::size_t>>> order;  // a job's index, and its list job's
+        for (std::size_t k = 0; k < declared; ++k) {
+            order.emplace_back(k, std::nullopt);
+            if (auto it = createdBy.find(k); it != createdBy.end()) {
+                for (auto c : it->second) order.emplace_back(c, k);
+            }
+        }
+        std::map<std::size_t, std::string> names;  // of the list jobs, by index
+        for (const auto& [index, creator] : order) {
+            dsl::DeclaredJob job;
+            {
+                std::lock_guard lock(mu_);
+                job = inst->info.jobs[index];
+                // As declared now: a job that read the outputs of a list job
+                // reads those of the jobs it created (createJobs).
+                if (auto it = declared_.find(job.id); it != declared_.end() && it->second.job) job = *it->second.job;
+            }
             Inspection::Job ij;
+            if (creator) ij.created_by = names[*creator];
+            ij.creates_when_run = pending.contains(index);
             ij.kind = job.kind;
             ij.inputs = job.inputs;
             ij.outputs = job.outputs;
@@ -1153,6 +1209,7 @@ private:
                 markLocked(req, it->second.instance);
             }
             ij.name = req.name;
+            names[index] = req.name;
             // The verbose level: its kind and name, and nothing else.
             if (inspectLevel_ == InspectLevel::jobs) {
                 ij.inputs.clear();
@@ -1407,7 +1464,8 @@ private:
     // jolt.workspace's configurations name. An error exits with 2.
     std::optional<std::string> openRemote() {
         if (!shared_ || !shared_->client()) return std::string("--remote needs the shared cache of jolt.workspace");
-        bool rust = false;
+        // The execution platforms of the configurations that name rust.
+        std::set<std::pair<std::string, std::string>> rustPlatforms;
         for (const auto& [name, c] : configs_) {
             // A configuration with a root needs no toolchain of the workers:
             // its jobs find it inside the image (SANDBOX-008).
@@ -1422,19 +1480,28 @@ private:
                 toolchainRequests_.push_back(toolchainRequest(name, c, *tc));
             }
             if (const dsl::Toolchain* g = c.GoToolchain(); g && !nixProgram("go")) toolchainRequests_.push_back(toolchainRequest(name, c, *g));
-            if (const dsl::Toolchain* r = c.RustToolchain(); r && !nixProgram("rustc")) {
-                toolchainRequests_.push_back(toolchainRequest(name, c, *r));
-                rust = true;
+            if (const dsl::Toolchain* r = c.RustToolchain()) {
+                if (!nixProgram("rustc")) toolchainRequests_.push_back(toolchainRequest(name, c, *r));
+                rustPlatforms.insert(platformOf(c));
             }
         }
         // The C/C++ toolchain of the builtin configuration host, which links
         // the build scripts of rust jobs that cross-compile (RUST-001 rule
-        // 8), when a configuration names rust and host has one.
-        if (rust) {
+        // 8), when host has one: of its kind and version, for each execution
+        // platform of the configurations that name rust, not for the
+        // client's (DIST-001).
+        if (!rustPlatforms.empty()) {
             auto h = config(std::string("host"));
             if (auto* hc = std::get_if<const dsl::Config*>(&h)) {
                 const dsl::Toolchain* tc = (*hc)->CxxToolchain();
-                if (tc && tc->task.empty() && !nixToolchain(*tc)) toolchainRequests_.push_back(toolchainRequest("host", **hc, *tc));
+                if (tc && tc->task.empty() && !nixToolchain(*tc)) {
+                    for (const auto& [os, arch] : rustPlatforms) {
+                        dist::RemoteToolchainRequest r = toolchainRequest("host", **hc, *tc);
+                        r.os = os;
+                        r.arch = arch;
+                        toolchainRequests_.push_back(std::move(r));
+                    }
+                }
             }
         }
         dist::RemoteOptions o;
@@ -1500,9 +1567,13 @@ private:
             if (which == "cxx" && nixToolchain(*tc)) return std::nullopt;
             if (which == "go" && nixProgram("go")) return std::nullopt;
             if (which == "rust" && nixProgram("rustc")) return std::nullopt;
+            // The configuration's request of its execution platform: the
+            // builtin configuration host has one per platform (RUST-001
+            // rule 8).
             std::optional<std::size_t> found;
             for (std::size_t i = 0; i < requests.size() && !found; ++i) {
-                if (requests[i].configuration == c.name && requests[i].kind == kind) found = i;
+                const auto& q = requests[i];
+                if (q.configuration == c.name && q.kind == kind && q.os == os && q.arch == arch) found = i;
             }
             // A configuration made for @exec: the request of the
             // same toolchain and platform.
@@ -2400,6 +2471,30 @@ private:
         return std::format("there is no configuration named \"{}\" in jolt.workspace", n);
     }
 
+    // The builtin configuration host for an execution platform (RUST-001
+    // rule 8, DIST-001): host itself on its own, the client's; on another,
+    // host with that platform as its target and execution platform, and
+    // the same toolchains, of the same kinds and versions, found for that
+    // platform: with --remote, the identities the scheduler chose among
+    // its workers.
+    std::variant<const dsl::Config*, std::string> hostConfigFor(const std::string& os, const std::string& arch) {
+        auto h = config(std::string("host"));
+        if (auto* e = std::get_if<std::string>(&h)) return *e;
+        const dsl::Config* host = std::get<const dsl::Config*>(h);
+        if (os.empty() || arch.empty() || (host->exec_os == os && host->exec_arch == arch)) return host;
+        std::lock_guard lock(mu_);
+        auto it = hostFor_.find(os + "/" + arch);
+        if (it == hostFor_.end()) {
+            dsl::Config c = *host;
+            c.attrs["os"] = dsl::Value::String(os);
+            c.attrs["arch"] = dsl::Value::String(arch);
+            c.exec_os = os;
+            c.exec_arch = arch;
+            it = hostFor_.emplace(os + "/" + arch, std::move(c)).first;
+        }
+        return &it->second;
+    }
+
     // The configuration a task pins with use config.<name> (DSL-007): the
     // pin and its configuration, or none if it pins none.
     struct Pinned {
@@ -3020,6 +3115,9 @@ private:
             req = d.req;
             job = d.job;
         }
+        // jolt inspect reads the artifact without changing the local cache
+        // (ENGINE-009).
+        req.inspect = inspect_;
         ident::Digest fp;
         {
             std::lock_guard lock(*fpsMu_);

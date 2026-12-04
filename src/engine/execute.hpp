@@ -324,10 +324,12 @@ public:
     using RustLookup = std::function<std::optional<ident::RustToolchain>(const dsl::Config&)>;
     void SetRustLookup(RustLookup l) { rustLookup_ = std::move(l); }
 
-    // The builtin configuration host (DSL-005), whose C/C++ toolchain links
-    // the build scripts and procedural macros of a rust job that
-    // cross-compiles (RUST-001 rule 8); an error if there is none.
-    using HostConfig = std::function<std::variant<const dsl::Config*, std::string>()>;
+    // The builtin configuration host (DSL-005) for an execution platform,
+    // its os and arch, whose C/C++ toolchain links the build scripts and
+    // procedural macros of a rust job of that execution platform that
+    // cross-compiles (RUST-001 rule 8, DIST-001); an error if there is
+    // none.
+    using HostConfig = std::function<std::variant<const dsl::Config*, std::string>(const std::string& os, const std::string& arch)>;
     void SetHostConfig(HostConfig h) { hostConfig_ = std::move(h); }
 
     // With --remote (DIST-001): the identity of a configuration's toolchain
@@ -575,7 +577,10 @@ private:
 
     gopp::sync::Mutex mu_;
     gopp::sync::Mutex discoverMu_;  // held while a toolchain is discovered
-    std::map<std::string, std::variant<Toolchain, std::string>> toolchains_;  // by configuration name
+    // By configuration name and execution platform (toolchainKey): the
+    // builtin configuration host has one for each execution platform
+    // (RUST-001 rule 8).
+    std::map<std::string, std::variant<Toolchain, std::string>> toolchains_;
     // With --remote, this machine's own, for local jobs (DIST-006).
     std::map<std::string, std::variant<Toolchain, std::string>> ownToolchains_;
     std::map<std::string, std::vector<std::string>> libs_;          // shared libraries of an executable

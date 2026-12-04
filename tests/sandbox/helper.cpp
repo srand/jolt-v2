@@ -695,7 +695,30 @@ int fakeNixShell(int argc, char** argv) {
 
 }  // namespace
 
+namespace {
+
+// rustc and cargo, faked for a toolchain's discovery (helper.hpp).
+int fakeRust(int argc, char** argv) {
+    if (Base(argv[0]) == "rustc") {
+        for (int k = 1; k < argc; ++k) {
+            if (!std::strcmp(argv[k], "-vV")) {
+                out("rustc 1.80.0 (fake)\nbinary: rustc\nhost: x86_64-unknown-linux-gnu\nrelease: 1.80.0\n");
+                return 0;
+            }
+            if (!std::strcmp(argv[k], "--print") && k + 1 < argc && !std::strcmp(argv[k + 1], "sysroot")) {
+                out(filepath::Dir(filepath::Dir(argv[0])).str() + "\n");
+                return 0;
+            }
+        }
+    }
+    errOut(std::string("fake ") + Base(argv[0]) + ": unsupported\n");
+    return 1;
+}
+
+}  // namespace
+
 std::optional<int> HelperMain(int argc, char** argv) {
+    if (argc >= 1 && (Base(argv[0]) == "rustc" || Base(argv[0]) == "cargo")) return fakeRust(argc, argv);
     // As "nix-store": one that fails, for DIST-005's error (S13).
     if (argc >= 1 && Base(argv[0]) == "nix-store") {
         errOut("error: fake nix-store failure\nsecond line\n");
@@ -775,6 +798,17 @@ std::string FakeNixPrograms(const std::string& dir) {
         Symlink(HelperProgram(), Join(dir, p));
     }
     return dir;
+}
+
+std::string FakeRustToolchain(const std::string& sysroot, const std::vector<std::string>& targets) {
+    const std::string bin = Join(sysroot, "bin");
+    MkdirAll(bin);
+    for (const char* p : {"rustc", "cargo"}) {
+        Remove(Join(bin, p));
+        Symlink(HelperProgram(), Join(bin, p));
+    }
+    for (const auto& t : targets) WriteFile(Join(sysroot, "lib/rustlib/" + t + "/lib/marker"), "\n");
+    return bin;
 }
 
 std::vector<std::pair<std::string, std::string>> EnvironmentWithPath(const std::string& dir) {

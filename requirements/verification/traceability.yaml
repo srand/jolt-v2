@@ -1338,6 +1338,14 @@ requirements:
         ref: tests/dsl/origin_test.cpp#ENGINE009
       - kind: contract
         ref: tests/acceptance/inspect_test.cpp#InspectTest.ENGINE009_Contract
+      # Rule 16 (S18, S19): the jobs a job of kind list creates, from its
+      # result in the local cache, read in place without counting a use
+      # (engine::Executor::Created with inspect); otherwise "(created when
+      # <list job> runs)" (Inspection::Job created_by, creates_when_run).
+      - kind: acceptance
+        ref: tests/acceptance/googletest_test.cpp#GoogletestTest.ENGINE009_S18_TheJobsAListJobCreatedAreShownFromItsCachedResult
+      - kind: acceptance
+        ref: tests/acceptance/googletest_test.cpp#GoogletestTest.ENGINE009_S19_BeforeAListJobHasRunInspectSaysWhenItsJobsAreCreated
   - id: CXX-005
     implementation:
       - src/ident/nix.hpp
@@ -1537,6 +1545,9 @@ requirements:
   # are in none of its influences.
   - id: DIST-001
     implementation:
+      - src/dist/worker_job.hpp
+      - src/dist/worker_job.cpp
+      - src/dist/worker.cpp
       - src/ident/index.hpp
       - src/ident/index.cpp
       - src/engine/discover.hpp
@@ -1570,17 +1581,24 @@ requirements:
         ref: tests/acceptance/remote_test.cpp#RemoteTest.DIST001
       - kind: acceptance
         ref: tests/acceptance/cluster_test.cpp#ClusterTest.DIST001
-      # Rule 10 (S26, S27): the client asks for a configuration's go and
-      # rust toolchains as for its C/C++ toolchain, and, when one names
-      # rust, for the builtin configuration host's C/C++ toolchain, which
-      # links a cross-compiling rust job's build scripts (RUST-001 rule 8).
-      # A job's description lists the chosen identities it uses
+      # Rule 10 (S26 to S28): the client asks for a configuration's go and
+      # rust toolchains as for its C/C++ toolchain, and, for each execution
+      # platform of the configurations that name rust, for a C/C++
+      # toolchain of the builtin configuration host's kind and version on
+      # that platform (session hostConfigFor, toolchain requests keyed by
+      # configuration and platform), which links a cross-compiling rust
+      # job's build scripts (RUST-001 rule 8). A job's description lists
+      # the chosen identities it uses, in no particular order
       # (JobDescription.toolchains, engine::RunResult.toolchains); the
-      # scheduler places it on workers that report each of them, not by
+      # scheduler places it on workers that report all of them, not by
       # influences.toolchain. The worker takes a go and a rust identity by
-      # kind, and of two C/C++ identities the first as the configuration's
-      # and the second as host's (an open question: the contract gives no
-      # order).
+      # kind, and tells a rust job's C/C++ identities apart by the job's
+      # toolchain identity (dist::CxxToolchainRoles,
+      # ident::RustJobIdentity), whatever their order.
+      - kind: acceptance
+        ref: tests/acceptance/remote_test.cpp#RemoteTest.DIST001_S28_ACrossCompilingRustJobGetsTheHostToolchainOfItsExecutionPlatform
+      - kind: unit
+        ref: tests/dist/worker_test.cpp#WorkerDIST001.AWorkerTellsTheConfigurationsCToolchainFromTheHostConfigurationsWhateverTheirOrder
       - kind: acceptance
         ref: tests/acceptance/cluster_test.cpp#ClusterTest.DIST001_S26_AGoJobGoesOnlyToWorkersWithTheChosenGoToolchain
       - kind: unit
@@ -2866,6 +2884,8 @@ requirements:
       - src/rust/helper.cpp
       - src/ident/rust.hpp
       - src/ident/rust.cpp
+      - src/ident/run.hpp
+      - src/ident/run.cpp
       - src/ident/tree.hpp
       - src/ident/tree.cpp
       - src/dsl/config.hpp
@@ -2911,6 +2931,23 @@ requirements:
         ref: tests/ident/rust_test.cpp#RustIdentityTest.RUST001_S09_ADistributionsRustcIsIdentifiedWithoutAllOfUsr
       - kind: acceptance
         ref: tests/acceptance/cluster_test.cpp#ClusterTest.DIST001_S27_ARustJobThatLinksWithTheCToolchainNeedsBothIdentities
+      # Rule 8 with --remote: the host configuration's C/C++ toolchain for
+      # the job's execution platform (DIST-001 S28). S10: inside an image,
+      # no host linker (cargo's default cc on the image's PATH) and no host
+      # identity in the fingerprint. S11 (rule 1): a /usr sysroot is also
+      # identified by what rustc and librustc_driver name as needed
+      # (ident::NeededLibraries, their ELF DT_NEEDED entries), at the paths
+      # the loader resolved them to (ident::RustToolchainLibraries).
+      - kind: acceptance
+        ref: tests/acceptance/remote_test.cpp#RemoteTest.DIST001_S28_ACrossCompilingRustJobGetsTheHostToolchainOfItsExecutionPlatform
+      - kind: acceptance
+        ref: tests/acceptance/root_test.cpp#RootTest.RUST001_S10_InsideAnImageBuildScriptsAreLinkedWithTheImagesCcWhenCrossCompiling
+      - kind: integration
+        ref: tests/acceptance/root_test.cpp#RootTest.RUST001_S10_InsideAnImageBuildScriptsAreLinkedWithTheImagesCcWhenCrossCompiling
+      - kind: unit
+        ref: tests/ident/rust_test.cpp#RustIdentityTest.RUST001_S11_ADistributionsRustcIsIdentifiedWithTheLibrariesItNeeds
+      - kind: unit
+        ref: tests/ident/rust_test.cpp#RustIdentityTest.RUST001_TheLibrariesAFileNeedsAreItsDtNeededEntries
   # RUST-002: rule.rust.test over rust.test, rust.list and rust.report.
   # rust.test's helper runs cargo metadata (packages and library crates),
   # cargo test --no-run with JSON messages (each test executable's package)

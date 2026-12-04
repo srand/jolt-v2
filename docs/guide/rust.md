@@ -55,9 +55,13 @@ its sysroot in the sandbox.
 A distribution's `rustc`, whose sysroot is `/usr` (`/usr/bin/rustc`
 installed by the system's package manager), isn't identified by all of
 `/usr`: its identity covers `rustc`, `cargo`, every file under
-`/usr/lib/rustlib/`, and the toolchain's shared libraries that `rustc`
+`/usr/lib/rustlib/`, the toolchain's shared libraries that `rustc`
 loads (`librustc_driver-*.so` and the standard library's `libstd-*.so`),
-so that an unrelated package upgrade doesn't build every Rust job again.
+and the shared libraries that `rustc` and `librustc_driver` name as
+needed in their ELF headers (`DT_NEEDED`), where the dynamic loader finds
+them, such as Debian's separately packaged `libLLVM`, so that an
+unrelated package upgrade doesn't build every Rust job again, while an
+upgrade of what `rustc` runs with does.
 A Rust job then reads `/usr/lib/rustlib/` and those programs and
 libraries in the sandbox, not the rest of `/usr`.
 
@@ -88,9 +92,17 @@ config linux-arm64 {
 }
 ```
 
+That toolchain is `host`'s for the job's execution platform: with
+`--remote`, a toolchain of the same kind and version as `host`'s that the
+workers of the job's execution platform report, not your machine's.
+
 When the target is the host triple, the configuration's toolchain links
 everything. Inside an image (a configuration with `root`), the image's
-toolchain links everything.
+own toolchain links: the configuration's C/C++ toolchain found in the
+image links the program, and when cross-compiling, `cc` on the image's
+`PATH`, cargo's default, links the build scripts. The toolchain of
+`host` doesn't apply there, and the image's digest, which the job's
+fingerprint covers, stands for its `cc`.
 
 ## Building a program
 

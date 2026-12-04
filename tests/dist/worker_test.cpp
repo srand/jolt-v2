@@ -15,8 +15,10 @@
 #include "dist/tree.hpp"
 #include "dist/wire.hpp"
 #include "dist/worker_config.hpp"
+#include "dist/worker_job.hpp"
 #include "dist/worker_toolchains.hpp"
 #include "engine/execute.hpp"
+#include "ident/rust.hpp"
 #include "ident/run.hpp"
 #include "sandbox/helper.hpp"
 #include "sec/client.hpp"
@@ -1369,4 +1371,53 @@ TEST_F(WorkerTest, SANDBOX007_AWorkerWhoseSecretsDirectoryOthersCanReadDoesntReg
     EXPECT_EQ(w->wait(), 1);
     EXPECT_TRUE(w->log->has("chmod 700 " + filepath::Join(base, "secrets").str())) << w->log->str();
     EXPECT_FALSE(schedLog.has("registered")) << schedLog.str();
+}
+
+// DIST-001 rule 10, RUST-001 rule 8: a description lists the toolchains a
+// job needs in no particular order; of a rust job's C/C++ toolchains, the
+// worker tells the configuration's, which links the program, from the host
+// configuration's, which links the build scripts when it cross-compiles,
+// by the job's toolchain identity.
+TEST(WorkerDIST001, AWorkerTellsTheConfigurationsCToolchainFromTheHostConfigurationsWhateverTheirOrder) {
+    auto id = [](char c) {
+        jolt::ident::Digest d;
+        d.fill(static_cast<std::uint8_t>(c));
+        return d;
+    };
+    const jolt::ident::Digest rust = id('R'), config = id('C'), host = id('H');
+    const std::string target = "aarch64-unknown-linux-gnu";
+    jolt::dist::Description d;
+    d.influences.kind = "rust.build";
+    d.influences.run = {{jolt::ident::ArgPart{jolt::ident::ArgPart::Kind::text, "--target=" + target}}};
+    d.influences.toolchain = jolt::ident::RustJobIdentity(rust, target, config, host);
+    for (const auto& [listed, c, h] : {std::tuple{std::vector{config, host}, 0u, 1u}, std::tuple{std::vector{host, config}, 1u, 0u}}) {
+        auto r = jolt::dist::CxxToolchainRoles(d, listed, rust, true);
+        EXPECT_EQ(r.config, std::optional<std::size_t>(c));
+        EXPECT_EQ(r.host, std::optional<std::size_t>(h));
+    }
+    // One listed: the configuration's alone, the same toolchain for both,
+    // or the host configuration's alone (the configuration names none).
+    d.influences.toolchain = jolt::ident::RustJobIdentity(rust, target, config, std::nullopt);
+    auto r = jolt::dist::CxxToolchainRoles(d, {config}, rust, true);
+    EXPECT_EQ(r.config, std::optional<std::size_t>(0));
+    EXPECT_FALSE(r.host);
+    d.influences.toolchain = jolt::ident::RustJobIdentity(rust, target, config, config);
+    r = jolt::dist::CxxToolchainRoles(d, {config}, rust, true);
+    EXPECT_EQ(r.config, std::optional<std::size_t>(0));
+    EXPECT_EQ(r.host, std::optional<std::size_t>(0));
+    d.influences.toolchain = jolt::ident::RustJobIdentity(rust, target, std::nullopt, host);
+    r = jolt::dist::CxxToolchainRoles(d, {host}, rust, true);
+    EXPECT_FALSE(r.config);
+    EXPECT_EQ(r.host, std::optional<std::size_t>(0));
+    // A job whose configuration's C/C++ toolchain isn't listed (a task's or
+    // the Nix environment's): the one listed is the host configuration's.
+    r = jolt::dist::CxxToolchainRoles(d, {host}, rust, false);
+    EXPECT_FALSE(r.config);
+    EXPECT_EQ(r.host, std::optional<std::size_t>(0));
+    // A C/C++ job: its one toolchain is the configuration's.
+    jolt::dist::Description c;
+    c.influences.kind = "cxx.compile";
+    r = jolt::dist::CxxToolchainRoles(c, {config}, std::nullopt, true);
+    EXPECT_EQ(r.config, std::optional<std::size_t>(0));
+    EXPECT_FALSE(r.host);
 }

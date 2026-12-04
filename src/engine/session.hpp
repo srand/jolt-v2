@@ -249,6 +249,13 @@ struct Inspection {
         std::optional<std::string> base;  // a compile's base fingerprint
         std::vector<ident::ReadHeader> include_record;
         std::map<std::string, std::string> producer_jobs;  // producer fingerprint (hex) -> job name
+        // A job that a job of kind list created from its result in the
+        // local cache: that list job's name; such jobs follow it (ENGINE-009
+        // rule 16).
+        std::optional<std::string> created_by;
+        // A job of kind list whose result the local cache doesn't hold: the
+        // jobs it creates are known only once it runs.
+        bool creates_when_run = false;
     };
     std::vector<Job> jobs;
 };

@@ -112,7 +112,7 @@ struct Description {
     // each of which the worker it is assigned to offers
     // (JobDescription.toolchains, DIST-001), as RunResult.toolchains lists
     // them: its C/C++, go and rust toolchains', and a cross-compiling rust
-    // job's host configuration's C/C++ toolchain's last.
+    // job's host configuration's C/C++ toolchain's, in no particular order.
     std::vector<ident::Digest> toolchains;
 };
 

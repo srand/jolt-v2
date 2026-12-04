@@ -7,6 +7,7 @@
 #include "ident/index.hpp"
 #include "ident/nix.hpp"
 
+#include <optional>
 #include <string>
 #include <variant>
 #include <vector>
@@ -56,10 +57,13 @@ std::variant<Digest, std::string> RustIdentity(const std::string& version, const
 // identified by its own files only (RustDistroIdentity, RUST-001 rule 1).
 bool IsDistroSysroot(const std::string& sysroot);
 
-// Of the shared libraries rustc loads (SharedLibraries), those of the
-// toolchain: librustc_driver and the standard library's .so files
-// (libstd-<hash>.so), not the system's (RUST-001 rule 1).
-std::vector<std::string> RustToolchainLibraries(const std::vector<std::string>& loaded);
+// Of the shared libraries rustc loads (loaded, SharedLibraries), those
+// that identify a distribution's toolchain (RUST-001 rule 1): the
+// toolchain's own, librustc_driver and the standard library's .so files
+// (libstd-<hash>.so), and those that rustc and librustc_driver name as
+// needed (NeededLibraries), such as a separately packaged libLLVM, at the
+// paths the loader resolved them to; not the others it loads.
+std::vector<std::string> RustToolchainLibraries(const std::string& rustc, const std::vector<std::string>& loaded);
 
 // The identity of a distribution's rust toolchain, whose sysroot is /usr
 // (RUST-001 rule 1, S09): its kind rust, its version and host triple, the
@@ -86,6 +90,14 @@ Digest RustTargetIdentity(const Digest& toolchain, const std::string& target);
 // the host configuration's C/C++ toolchain, which links its build scripts
 // and procedural macros (RUST-001 rules 7 and 8).
 Digest RustHostLinkerIdentity(const Digest& toolchains, const Digest& host);
+
+// The toolchain identity of a rust job (RUST-001 rule 7, IDENT-001): its
+// rust toolchain's for its target (RustTargetIdentity); with cxx, combined
+// with the identity of the C/C++ toolchain that links the program, if one
+// does; and with host, that of the host configuration's C/C++ toolchain,
+// which links its build scripts when it cross-compiles
+// (RustHostLinkerIdentity, rule 8).
+Digest RustJobIdentity(const Digest& rust, const std::string& target, const std::optional<Digest>& cxx, const std::optional<Digest>& host);
 
 // The rust toolchain whose programs are rustc_exe and cargo_exe, as found
 // on PATH: rustc asked for its version, host and sysroot; rustc and cargo
