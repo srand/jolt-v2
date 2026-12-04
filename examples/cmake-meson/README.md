@@ -104,5 +104,41 @@ $ .jolt/out/linux-amd64-gcc/ring/bin/install/bin/ring
 ring: between the radii 2 and 3 the area is 15.708
 ```
 
+## The edge jobs in jolt inspect -v
+
+`jolt inspect -v` shows a task's jobs without running any (ENGINE-009).
+Before `shapes`' `cmake.import` job has run, the edges aren't known yet,
+so it says where they come from:
+
+```text
+$ jolt inspect -v shapes
+...
+Jobs
+  shapes@linux-amd64-gcc cmake.configure build/
+  shapes@linux-amd64-gcc cmake.import cmake.edges
+  (created when shapes@linux-amd64-gcc cmake.import cmake.edges runs)
+  shapes@linux-amd64-gcc cmake.install install/
+```
+
+Once its artifact is in the local cache, after `jolt build shapes`, it
+shows the edge jobs the build would create from it, each marked as created
+by the import job (ENGINE-009 rule 16):
+
+```text
+$ jolt inspect -v shapes
+...
+Jobs
+  shapes@linux-amd64-gcc cmake.configure build/
+  shapes@linux-amd64-gcc cmake.import cmake.edges
+  shapes@linux-amd64-gcc cmake.edge CMakeFiles/shapes.dir/src/shapes.cpp.o  (created by shapes@linux-amd64-gcc cmake.import cmake.edges)
+  shapes@linux-amd64-gcc cmake.edge libshapes.a  (created by shapes@linux-amd64-gcc cmake.import cmake.edges)
+  shapes@linux-amd64-gcc cmake.edge CMakeFiles/shapes-info.dir/src/info.cpp.o  (created by shapes@linux-amd64-gcc cmake.import cmake.edges)
+  shapes@linux-amd64-gcc cmake.edge shapes-info  (created by shapes@linux-amd64-gcc cmake.import cmake.edges)
+  shapes@linux-amd64-gcc cmake.install install/
+```
+
+`jolt inspect -v colors` shows the `meson.edge` jobs of the Meson project
+in the same way.
+
 It needs cmake, ninja and meson on the machine's `PATH` (the repository's
 `shell.nix` provides them).
