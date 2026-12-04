@@ -88,7 +88,7 @@ Feature: Generate C++ from .proto files with rule.protobuf.cxx
 
   @PROTO-001-S11
   Scenario: gRPC with a .proto file a dependency generates is an evaluation error
-    Given the task "protogen" produces "api.proto" with a rule of its own, and has export protos { files = gen.protos }
+    Given the task "protogen" has pg = use rule.gen.proto, a rule of its own that produces "api.proto", and export protos { files = pg.protos }
     And the task "api" requires "protogen", and its use block of rule.protobuf.cxx sets protos = protogen.protos.files and grpc = true
     When the user runs "jolt build api"
     Then the build fails with an evaluation error naming "api.proto" and the param grpc
