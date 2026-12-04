@@ -176,4 +176,7 @@ rule cxx.executable {
     program = [for o in outputs("") if o.ext != ".o" && o.ext != ".obj": o]
     files   = unique(deps.shared.files + deps.shared.runtime)
   }
+  # The program, for a later use line of the task (DSL-008), as
+  # rule.go.executable and rule.rust.executable provide theirs.
+  provides program = [for o in outputs("") if o.ext != ".o" && o.ext != ".obj" && o.ext != ".ddi": o][0]
 }

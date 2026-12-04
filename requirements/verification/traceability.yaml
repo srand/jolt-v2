@@ -268,6 +268,18 @@ requirements:
         ref: tests/acceptance/session_test.cpp#SessionTest.ENGINE002
       - kind: unit
         ref: tests/dsl/instance_test.cpp#ENGINE002
+  # DSL-008, rule on builtin rules (S51), audited 2026-12-04: http.get,
+  # http.post, git, patch, cmake and meson provide their trees (dir, file,
+  # install); oci.pull now provides archive and digest, oci.build archive or
+  # rootfs and digest, and cxx.executable program. Their path params that
+  # read a tree or file (patch.dir and patches, cmake and meson srcdir, the
+  # sources, headers and incpaths of the cxx rules, protobuf protos and
+  # import_paths, go and rust generated sources) take an earlier use line's
+  # result. Not yet: go.module, rust.workspace and oci.build's context and
+  # source take only workspace directories and files, as GO-001, RUST-001 and
+  # DOCKER-001 state; oci.push and googletest.run read only dependencies'
+  # artifacts; and the files of cxx.library and the reports of the test rules
+  # aren't provided (open questions of the S51 report).
   - id: DSL-008
     implementation:
       - src/dsl/rules.hpp
@@ -286,6 +298,8 @@ requirements:
       - src/builtin/meson.rules
       - src/builtin/googletest.rules
       - src/builtin/oci.rules
+      - src/builtin/patch.rules
+      - src/builtin/git.rules
       - src/engine/session.cpp
       - src/engine/execute.cpp
       - src/dsl/value.hpp
@@ -319,6 +333,18 @@ requirements:
         ref: tests/dsl/tool_params_test.cpp#DSL008
       - kind: acceptance
         ref: tests/acceptance/tool_params_test.cpp#ToolParamsTest.DSL008
+      - kind: acceptance
+        ref: tests/acceptance/patch_test.cpp#PatchTest.DSL008_S51
+      - kind: acceptance
+        ref: tests/acceptance/git_test.cpp#GitTest.DSL008_S51
+      - kind: acceptance
+        ref: tests/acceptance/cmake_test.cpp#CMakeTest.DSL008_S51
+      - kind: acceptance
+        ref: tests/acceptance/meson_test.cpp#MesonTest.DSL008_S51
+      - kind: acceptance
+        ref: tests/acceptance/oci_test.cpp#OciTest.DSL008_S51
+      - kind: acceptance
+        ref: tests/acceptance/oci_test.cpp#OciBuildTest.DSL008
   - id: DSL-009
     implementation:
       - src/dsl/rules.hpp

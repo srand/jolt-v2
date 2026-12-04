@@ -4,6 +4,7 @@
 #include "builtin/builtin.hpp"
 #include "dsl/format.hpp"
 #include "dsl/parser.hpp"
+#include "acceptance/compose.hpp"
 #include "acceptance/elf.hpp"
 #include "engine/session.hpp"
 #include "ident/run.hpp"
@@ -231,6 +232,57 @@ TEST_F(CxxRulesTest, CXX002_CSourcesGetCStdAndCflags) {
         EXPECT_NE(args(*c).find(isC ? "-x c -std=c17" : "-x c++ -std=c++20"), std::string::npos) << args(*c);
         EXPECT_NE(args(*c).find(isC ? "-DIS_C" : "-DIS_CXX"), std::string::npos) << args(*c);
     }
+}
+
+// DSL-008 (rule on builtin rules): rule.cxx.executable provides its program,
+// so that a later use line of the same task reads it through a path param:
+// that job waits for the link and reads the program.
+TEST_F(CxxRulesTest, DSL008_CxxExecutableProvidesItsProgramToALaterRule) {
+    if (auto why = jolt::sandbox::Unavailable()) GTEST_SKIP() << *why;
+    HelperOnPath();  // host jolttest
+    write("jolt.workspace", R"(workspace {
+  default_config = linux-amd64-gcc
+  rules          = "build/rules"
+}
+config linux-amd64-gcc {
+  os        = "linux"
+  arch      = "amd64"
+  toolchain = "gcc"
+}
+)");
+    write("build/rules/copy.rules", R"(host jolttest
+
+rule copy.file {
+  param file: path
+  use host.jolttest
+  job {
+    inputs  = [file]
+    outputs = ["copy"]
+    run     = ["${host.jolttest}", "__jolt-test", "copy", file, "${out}/copy"]
+  }
+  export copied {
+    file: path = outputs("copy")[0]
+  }
+}
+)");
+    write("app/jolt.build", R"(task app {
+  requires = [util]
+  exe = use rule.cxx.executable {
+    sources = ["main.cpp"]
+  }
+  use rule.copy.file { file = exe.program }
+}
+)");
+    auto r = run({"app"}, true);
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    auto link = DeclaredJobs(r, "app@linux-amd64-gcc", "cxx.link"), copy = DeclaredJobs(r, "app@linux-amd64-gcc", "job");
+    ASSERT_EQ(link.size(), 1u);
+    ASSERT_EQ(copy.size(), 1u);
+    EXPECT_TRUE(ReadsOutputOf(*copy[0], *link[0]));
+    EXPECT_TRUE(RanBefore(r, "app@linux-amd64-gcc cxx.link", "app@linux-amd64-gcc job")) << printed;
+    const std::string program = readFile(Join(ws, ".jolt/out/linux-amd64-gcc/app/bin/app"));
+    ASSERT_FALSE(program.empty()) << printed;
+    EXPECT_EQ(readFile(Join(ws, ".jolt/out/linux-amd64-gcc/app/copied/copy")), program);
 }
 
 TEST_F(CxxRulesTest, DSL008_S14_AUseBlockSetsARulesPrefixedParamsByTheirShortNames) {

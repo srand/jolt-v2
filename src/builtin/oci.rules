@@ -35,6 +35,12 @@ rule oci.pull {
     archive = outputs(".oci.tar")
     digest  = outputs(".digest")
   }
+  # The image's files, for the later use lines of the same task (DSL-008):
+  # the fields archive and digest of an assigned result, as base.archive of
+  # base = use rule.oci.pull, or else oci.archive and oci.digest in task
+  # scope. Each is one path.
+  provides archive = outputs(".oci.tar")[0]
+  provides digest = outputs(".digest")[0]
   switch name == "" {
     case true {
       export image { name: string = image }
@@ -88,12 +94,18 @@ rule oci.build {
         archive = outputs(".oci.tar") + outputs(".oci.tar.gz") + outputs(".oci.tar.bz2") + outputs(".oci.tar.xz") + outputs(".oci.tar.zst") + outputs(".oci.tar.lz4")
         digest  = outputs(".digest")
       }
+      # The image's files, for the later use lines of the same task
+      # (DSL-008), as rule.oci.pull provides them.
+      provides archive = (outputs(".oci.tar") + outputs(".oci.tar.gz"))[0]
+      provides digest = outputs(".digest")[0]
     }
     case true {
       export image {
         rootfs = outputs("rootfs/")
         digest = outputs(".digest")
       }
+      provides rootfs = outputs("rootfs/")[0]
+      provides digest = outputs(".digest")[0]
     }
   }
   switch tags == [] {

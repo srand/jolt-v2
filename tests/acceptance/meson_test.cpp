@@ -1,6 +1,7 @@
 // End-to-end tests of rule.meson (MESON-001): a small Meson project, pix,
 // built and installed in one job (meson.opaque = true) and used from C/C++
 // tasks and rules. They need meson and ninja on the machine.
+#include "acceptance/compose.hpp"
 #include "engine/session.hpp"
 #include "ident/run.hpp"
 #include "sandbox/helper.hpp"
@@ -360,6 +361,45 @@ TEST_F(MesonTest, MESON001_S14_ATaskExportsAnIncludeDirectoryInsideItsInstallTre
         }
     }
     EXPECT_TRUE(found) << printed;
+}
+
+// DSL-008-S51, meson: rule.cxx.library, a later use line of the same task,
+// compiles against r.install, the install tree of rule.meson: its compile
+// waits for the meson.install job, reads the installed header, and runs
+// again when the install tree changes.
+TEST_F(MesonTest, DSL008_S51_MesonInstallFeedsALaterRuleOfTheSameTask) {
+    write("third_party/pix/jolt.build", R"(task pix {
+  r = use rule.meson {
+    use host.rm
+    srcdir = "src"
+    libs   = ["pix"]
+  }
+  use rule.cxx.library {
+    sources  = ["use.c"]
+    incpaths = [r.install / "include"]
+  }
+}
+)");
+    // Without pix.h, pix_answer is undeclared, which GCC 14 and later
+    // reject in C.
+    write("third_party/pix/use.c", "#include <pix.h>\nint use_answer(void) { return pix_answer(); }\n");
+    auto r = run({"pix"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    const std::string inst = "pix@linux-amd64-gcc";
+    auto install = DeclaredJobs(r, inst, "meson.install"), compile = DeclaredJobs(r, inst, "cxx.compile");
+    ASSERT_EQ(install.size(), 1u);
+    ASSERT_EQ(compile.size(), 1u);
+    EXPECT_TRUE(ReadsOutputOf(*compile[0], *install[0]));
+    EXPECT_TRUE(RanBefore(r, inst + " meson.install", inst + " cxx.compile")) << printed;
+    r = run({"pix"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    EXPECT_TRUE(RanJobs(r, inst).empty()) << printed;
+    // Another installed header: the compile runs again.
+    write("third_party/pix/src/pix.h", "#pragma once\nint pix_answer(void);\n#define PIX_TWO 2\n");
+    r = run({"pix"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_EQ(RanJobs(r, inst + " meson.install").size(), 1u) << printed;
+    EXPECT_EQ(RanJobs(r, inst + " cxx.compile").size(), 1u) << printed;
 }
 
 TEST_F(MesonIntegrationTest, MESON001_ASharedLibraryIsBesideTheExecutable) {

@@ -1,0 +1,73 @@
+// Checks of builtin rules composing within one task (DSL-008, rule 35;
+// DSL-008-S51): a later use line's job reads, as its input, a file or
+// directory that a job of an earlier use line of the same task produces,
+// and waits for that job.
+#pragma once
+
+#include "engine/session.hpp"
+
+#include <string>
+#include <vector>
+
+namespace jolt::testing {
+
+// The jobs of a kind that the task instance declares, in the order its
+// rules declare them.
+inline std::vector<const dsl::DeclaredJob*> DeclaredJobs(const engine::SessionResult& r, const std::string& instance, const std::string& kind) {
+    std::vector<const dsl::DeclaredJob*> out;
+    for (const auto& i : r.instances) {
+        if (i.name != instance) continue;
+        for (const auto& j : i.jobs) {
+            if (j.kind == kind) out.push_back(&j);
+        }
+    }
+    return out;
+}
+
+// Whether a value names an output of the job with the id producer: a path
+// it produces, a string with such a path, or a list holding one.
+inline bool NamesOutputOf(const dsl::Value& v, const std::string& producer) {
+    if (v.kind == dsl::Value::Kind::path && v.producer == producer) return true;
+    for (const auto& seg : v.segments) {
+        if (seg.kind == dsl::Segment::Kind::path && seg.producer == producer) return true;
+    }
+    for (const auto& item : v.items) {
+        if (NamesOutputOf(item, producer)) return true;
+    }
+    return false;
+}
+
+// Whether consumer reads a file or directory that producer produces: as one
+// of its inputs, in its command, or in a field of its primitive.
+inline bool ReadsOutputOf(const dsl::DeclaredJob& consumer, const dsl::DeclaredJob& producer) {
+    for (const auto& v : consumer.inputs) {
+        if (NamesOutputOf(v, producer.id)) return true;
+    }
+    for (const auto& v : consumer.run) {
+        if (NamesOutputOf(v, producer.id)) return true;
+    }
+    for (const auto& [name, v] : consumer.fields) {
+        if (NamesOutputOf(v, producer.id)) return true;
+    }
+    return false;
+}
+
+// The jobs that ran in the build (not found in a cache) whose names, as
+// the build prints them ("<instance> <kind> <output>"), start with prefix.
+inline std::vector<const engine::JobInfo*> RanJobs(const engine::SessionResult& r, const std::string& prefix) {
+    std::vector<const engine::JobInfo*> out;
+    for (const auto& j : r.jobs) {
+        if (j.kind == "job" && j.name.starts_with(prefix)) out.push_back(&j);
+    }
+    return out;
+}
+
+// Whether the job that ran under the name prefix first finished before the
+// one under then started: then waited for first.
+inline bool RanBefore(const engine::SessionResult& r, const std::string& first, const std::string& then) {
+    auto a = RanJobs(r, first), b = RanJobs(r, then);
+    if (a.size() != 1 || b.size() != 1) return false;
+    return a[0]->finished != 0 && a[0]->finished < b[0]->started;
+}
+
+}  // namespace jolt::testing

@@ -3,6 +3,7 @@
 // with the test certificate of 127.0.0.1, which git trusts through the
 // environment the session gives it. The test repositories are made in a
 // temporary directory with the machine's git; nothing reaches the internet.
+#include "acceptance/compose.hpp"
 #include "engine/session.hpp"
 #include "ident/run.hpp"
 #include "sandbox/helper.hpp"
@@ -446,6 +447,43 @@ rule after {
     auto r = run({"ryml"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
     EXPECT_EQ(readFile(out("ryml/seen/seen.txt")), "// ryml\n");
+}
+
+// DSL-008-S51, git: rule.patch, a later use line of the same task, reads
+// src.dir, the checkout of rule.git, as its input: its job waits for the
+// git job, and runs again when the checkout changes.
+TEST_F(GitTest, DSL008_S51_GitDirFeedsALaterRuleOfTheSameTask) {
+    write("ryml/patches/ryml.patch", "--- a/src/ryml.hpp\n+++ b/src/ryml.hpp\n@@ -1 +1 @@\n-// ryml\n+// ryml patched\n");
+    auto task = [this](const std::string& rev) {
+        write("ryml/jolt.build", "task ryml {\n  src = use rule.git {\n    url = \"" + url("rapidyaml") + "\"\n    rev = \"" + rev +
+                                     "\"\n  }\n  use rule.patch {\n    dir     = src.dir\n    patches = [\"patches/ryml.patch\"]\n  }\n}\n");
+    };
+    task(superRev);
+    auto r = run({"ryml"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    const std::string inst = "ryml@linux-amd64-gcc";
+    auto git = DeclaredJobs(r, inst, "git"), patch = DeclaredJobs(r, inst, "patch");
+    ASSERT_EQ(git.size(), 1u);
+    ASSERT_EQ(patch.size(), 1u);
+    EXPECT_TRUE(ReadsOutputOf(*patch[0], *git[0]));
+    EXPECT_TRUE(RanBefore(r, inst + " git", inst + " patch")) << printed;
+    const std::string patched = out("ryml/patched/tree");
+    EXPECT_EQ(readFile(Join(patched, "src/ryml.hpp")), "// ryml patched\n");
+    EXPECT_EQ(readFile(Join(patched, "README.md")), "rapidyaml\n");
+    ASSERT_TRUE(IsSymlink(Join(patched, "include")));
+    r = run({"ryml"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    EXPECT_EQ(executed(r), 0u);
+    // Another commit: both jobs run again, and the patch reads its checkout.
+    write(Join(work, "rapidyaml/README.md"), "rapidyaml 2\n");
+    commit("rapidyaml", true);
+    serve("rapidyaml");
+    task(head("rapidyaml"));
+    r = run({"ryml"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_EQ(executed(r), 2u);
+    EXPECT_EQ(readFile(Join(patched, "README.md")), "rapidyaml 2\n");
+    EXPECT_EQ(readFile(Join(patched, "src/ryml.hpp")), "// ryml patched\n");
 }
 
 TEST_F(GitTest, DOWNLOAD002_WithoutSubmodulesTheirDirectoriesStayEmpty) {

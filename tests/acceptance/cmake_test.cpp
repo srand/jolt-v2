@@ -2,6 +2,7 @@
 // built and installed in one job (cmake.opaque = true) and used from C/C++
 // tasks, other CMake projects and rules. They need cmake, ninja and make on
 // the machine.
+#include "acceptance/compose.hpp"
 #include "engine/session.hpp"
 #include "ident/run.hpp"
 #include "sandbox/helper.hpp"
@@ -706,6 +707,44 @@ TEST_F(CMakeTest, CMAKE001_S22_ATaskExportsAnIncludeDirectoryInsideItsInstallTre
         }
     }
     EXPECT_TRUE(found) << printed;
+}
+
+// DSL-008-S51, cmake: rule.cxx.library, a later use line of the same task,
+// compiles against r.install, the install tree of rule.cmake: its compile
+// waits for the cmake.install job, reads the installed header, and runs
+// again when the install tree changes.
+TEST_F(CMakeTest, DSL008_S51_CMakeInstallFeedsALaterRuleOfTheSameTask) {
+    write("third_party/mini/jolt.build", R"(task mini {
+  r = use rule.cmake {
+    srcdir = "src"
+    libs   = ["mini"]
+  }
+  use rule.cxx.library {
+    sources  = ["use.c"]
+    incpaths = [r.install / "include"]
+  }
+}
+)");
+    // Without mini.h, mini_greeting is undeclared, which GCC 14 and later
+    // reject in C.
+    write("third_party/mini/use.c", "#include <mini.h>\nconst char* use_greeting(void) { return mini_greeting(); }\n");
+    auto r = run({"mini"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    const std::string inst = "mini@linux-amd64-gcc";
+    auto install = DeclaredJobs(r, inst, "cmake.install"), compile = DeclaredJobs(r, inst, "cxx.compile");
+    ASSERT_EQ(install.size(), 1u);
+    ASSERT_EQ(compile.size(), 1u);
+    EXPECT_TRUE(ReadsOutputOf(*compile[0], *install[0]));
+    EXPECT_TRUE(RanBefore(r, inst + " cmake.install", inst + " cxx.compile")) << printed;
+    r = run({"mini"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    EXPECT_TRUE(RanJobs(r, inst).empty()) << printed;
+    // Another installed header: the compile runs again.
+    write("third_party/mini/src/mini.h", "#pragma once\nconst char* mini_greeting(void);\n#define MINI_TWO 2\n");
+    r = run({"mini"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_EQ(RanJobs(r, inst + " cmake.install").size(), 1u) << printed;
+    EXPECT_EQ(RanJobs(r, inst + " cxx.compile").size(), 1u) << printed;
 }
 
 // Without an assigned result, install is provided into the family as

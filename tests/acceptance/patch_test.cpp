@@ -1,6 +1,7 @@
 // End-to-end tests of rule.patch (PATCH-001): builds that download zlib's
 // sources with rule.http.get from a local HTTPS server and patch a copy of
 // them with patch files of the workspace.
+#include "acceptance/compose.hpp"
 #include "engine/session.hpp"
 #include "sandbox/helper.hpp"
 #include "sandbox/sandbox.hpp"
@@ -481,4 +482,101 @@ TEST_F(PatchTest, PATCH001_S09_OneTaskDownloadsPatchesAndBuilds) {
     }
     ASSERT_TRUE(installed) << printed;
     EXPECT_NE(readFile(*installed).find("return 1;"), std::string::npos);
+}
+
+// DSL-008-S51, http.get: rule.patch, a later use line of the same task,
+// reads src.dir, the tree of rule.http.get, as its input: its job waits
+// for the http job, and runs again when the download changes.
+TEST_F(PatchTest, DSL008_S51_HttpGetDirFeedsALaterRuleOfTheSameTask) {
+    auto task = [this] {
+        write("zlib/jolt.build", "task zlib {\n"
+                                 "  src = use rule.http.get {\n"
+                                 "    url    = \"" + server->URL.str() + "/zlib-1.3.tar.gz\"\n"
+                                 "    sha256 = \"" + hexOf(archive) + "\"\n"
+                                 "    strip  = 1\n"
+                                 "  }\n"
+                                 "  use rule.patch {\n"
+                                 "    dir     = src.dir\n"
+                                 "    patches = [\"patches/0001-fix.patch\"]\n"
+                                 "  }\n"
+                                 "}\n");
+    };
+    task();
+    auto r = run({"zlib"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    const std::string inst = "zlib@linux-amd64-gcc";
+    auto http = DeclaredJobs(r, inst, "http"), patch = DeclaredJobs(r, inst, "patch");
+    ASSERT_EQ(http.size(), 1u);
+    ASSERT_EQ(patch.size(), 1u);
+    EXPECT_TRUE(ReadsOutputOf(*patch[0], *http[0]));
+    EXPECT_TRUE(RanBefore(r, inst + " http", inst + " patch")) << printed;
+    const std::string tree = out("zlib/patched/tree");
+    EXPECT_NE(readFile(Join(tree, "zutil.c")).find("return 1;"), std::string::npos);
+    EXPECT_EQ(readFile(Join(tree, "zlib.h")), zlibH);
+    r = run({"zlib"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    EXPECT_EQ(executed(r), 0u);
+    // Another download: both jobs run again, and the patch reads the new tree.
+    source(zutil + "/* 1.3.1 */\n");
+    task();
+    r = run({"zlib"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_EQ(executed(r), 2u);
+    EXPECT_NE(readFile(Join(tree, "zutil.c")).find("/* 1.3.1 */"), std::string::npos);
+    EXPECT_NE(readFile(Join(tree, "zutil.c")).find("return 1;"), std::string::npos);
+}
+
+// DSL-008-S51, patch: a later rule.patch of the same task reads p.dir, the
+// tree of an earlier one, which patches a workspace directory: it waits for
+// the first, and only it runs again when only its own patch changes.
+TEST_F(PatchTest, DSL008_S51_PatchDirFeedsALaterRuleOfTheSameTask) {
+    write("vendor/lib/zutil.c", zutil);
+    write("vendor/lib/zlib.h", zlibH);
+    write("vendor/patches/0001-fix.patch", fixPatch);
+    write("vendor/patches/0002-add.patch", addPatch);
+    write("vendor/jolt.build", "task vendor {\n"
+                               "  p = use rule.patch {\n"
+                               "    dir     = \"lib\"\n"
+                               "    patches = [\"patches/0001-fix.patch\"]\n"
+                               "  }\n"
+                               "  use rule.patch {\n"
+                               "    dir     = p.dir\n"
+                               "    patches = [\"patches/0002-add.patch\"]\n"
+                               "  }\n"
+                               "}\n");
+    auto r = run({"vendor"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    const std::string inst = "vendor@linux-amd64-gcc";
+    auto patch = DeclaredJobs(r, inst, "patch");
+    ASSERT_EQ(patch.size(), 2u);
+    EXPECT_TRUE(ReadsOutputOf(*patch[1], *patch[0]));
+    EXPECT_FALSE(ReadsOutputOf(*patch[0], *patch[1]));
+    // The two jobs have the same name: the one that started first finished
+    // before the other started.
+    auto ran = RanJobs(r, inst + " patch");
+    ASSERT_EQ(ran.size(), 2u) << printed;
+    const auto* first = ran[0]->started < ran[1]->started ? ran[0] : ran[1];
+    const auto* then = first == ran[0] ? ran[1] : ran[0];
+    EXPECT_LT(first->finished, then->started);
+    const std::string tree = out("vendor/patched/tree");
+    EXPECT_NE(readFile(Join(tree, "zutil.c")).find("return 1;"), std::string::npos);
+    EXPECT_TRUE(Exists(Join(tree, "extra.c")));
+    r = run({"vendor"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    EXPECT_EQ(executed(r), 0u);
+    // A change to the second patch runs only the second job.
+    write("vendor/patches/0002-add.patch",
+          "diff --git a/extra.c b/extra.c\nnew file mode 100644\n--- /dev/null\n+++ b/extra.c\n@@ -0,0 +1 @@\n+int extra2;\n");
+    r = run({"vendor"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_EQ(executed(r), 1u);
+    EXPECT_EQ(readFile(Join(tree, "extra.c")), "int extra2;\n");
+    // A change to the first runs both: the second reads the first's output.
+    std::string changed = fixPatch;
+    changed.replace(changed.find("+    return 1;"), 14, "+    return 2;");
+    write("vendor/patches/0001-fix.patch", changed);
+    r = run({"vendor"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_EQ(executed(r), 2u);
+    EXPECT_NE(readFile(Join(tree, "zutil.c")).find("return 2;"), std::string::npos);
 }

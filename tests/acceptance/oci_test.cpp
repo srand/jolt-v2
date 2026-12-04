@@ -2,6 +2,7 @@
 // (DOCKER-003): builds that pull from and push to an OCI registry served by
 // the test program over HTTPS with a test certificate, never the internet.
 #include "oci/oci.hpp"
+#include "acceptance/compose.hpp"
 #include "engine/session.hpp"
 #include "sandbox/helper.hpp"
 
@@ -617,6 +618,58 @@ TEST_F(OciTest, DOCKER003_APulledImageIsPushedToTheRefsItIsGiven) {
     EXPECT_EQ(manifests["mirror/busybox@1.36"].second, amd64.manifest);
 }
 
+// A workspace rule whose param file is a path: its job copies the file
+// (DSL-008-S51).
+const char* const copyRules = R"(rule test.copy {
+  param file: path
+  use host.jolttest
+  job {
+    inputs  = [file]
+    outputs = ["copy.tar"]
+    run     = ["${host.jolttest}", "__jolt-test", "copy", file, "${out}/copy.tar"]
+  }
+  export copied {
+    file: path = outputs("copy.tar")[0]
+  }
+}
+)";
+
+// DSL-008-S51, oci.pull: a later use line of the same task reads
+// base.archive, the image archive rule.oci.pull provides, through a path
+// param: its job waits for the oci.pull job and reads the archive, and runs
+// again when the pull does.
+TEST_F(OciTest, DSL008_S51_OciPullArchiveFeedsALaterRuleOfTheSameTask) {
+    if (auto why = jolt::sandbox::Unavailable()) GTEST_SKIP() << *why;
+    write("build/rules/copy.rules", copyRules);
+    auto task = [this](const std::string& digest) {
+        write("app/jolt.build", std::format("task app {{\n  base = use rule.oci.pull {{\n    image  = \"{}/library/busybox\"\n    digest = \"{}\"\n"
+                                            "    name   = \"busybox:1.36\"\n  }}\n  use rule.test.copy {{ file = base.archive }}\n}}\n",
+                                            host(), digest));
+    };
+    task(digestOf(index));
+    auto r = run({"app"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    const std::string inst = "app@linux-amd64-gcc";
+    auto pull = DeclaredJobs(r, inst, "oci.pull"), copy = DeclaredJobs(r, inst, "job");
+    ASSERT_EQ(pull.size(), 1u);
+    ASSERT_EQ(copy.size(), 1u);
+    EXPECT_TRUE(ReadsOutputOf(*copy[0], *pull[0]));
+    EXPECT_TRUE(RanBefore(r, inst + " oci.pull", inst + " job")) << printed;
+    const std::string pulled = readFile(out("app/image/app.oci.tar"));
+    ASSERT_FALSE(pulled.empty()) << printed;
+    EXPECT_EQ(readFile(out("app/copied/copy.tar")), pulled);
+    r = run({"app"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    EXPECT_EQ(executed(r), 0u);
+    // Pulled by the digest of its image manifest instead of the index's:
+    // both jobs run again.
+    task(amd64.digest());
+    r = run({"app"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_EQ(executed(r), 2u);
+    EXPECT_EQ(readFile(out("app/copied/copy.tar")), readFile(out("app/image/app.oci.tar")));
+}
+
 // ---- the registry client on its own, against the test registry
 
 TEST_F(OciTest, DOCKER002_Integration_PullWritesAnArchiveOfOnePlatform) {
@@ -1015,6 +1068,39 @@ TEST_F(OciBuildTest, DOCKER001_S10_AnImageBuiltByAnotherTaskIsABaseImage) {
     ASSERT_EQ(b.layers.size(), 3u);
     EXPECT_EQ(b.layers[0], base.layers[0]);
     EXPECT_EQ(b.layers[1], base.layers[1]);
+}
+
+// DSL-008 (rule on builtin rules): rule.oci.build provides its image's
+// files, archive or rootfs, and digest, so that a later use line of the same
+// task reads them through a path param.
+TEST_F(OciBuildTest, DSL008_OciBuildProvidesItsArchiveAndRootfsToALaterRule) {
+    if (auto why = jolt::sandbox::Unavailable()) GTEST_SKIP() << *why;
+    buildApp();
+    write("build/rules/copy.rules", copyRules);
+    write("app/add.patch", "--- /dev/null\n+++ b/extra.txt\n@@ -0,0 +1 @@\n+extra\n");
+    write("app/jolt.build", "task app.image {\n  requires = [busybox]\n  img = use rule.oci.build {\n    tags = [\"registry.example/app:1.0\"]\n  }\n"
+                            "  use rule.test.copy { file = img.archive }\n}\n\n"
+                            "task app.rootfs {\n  requires = [busybox]\n  img = use rule.oci.build {\n    tags    = [\"registry.example/app:1.0\"]\n"
+                            "    extract = true\n  }\n  use rule.patch {\n    dir     = img.rootfs\n    patches = [\"add.patch\"]\n    strip   = 1\n  }\n}\n");
+    auto r = run({"app.image", "app.rootfs"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    // The archive, copied by a job that waited for the build.
+    auto build = DeclaredJobs(r, "app.image@linux-amd64-gcc", "oci.build"), copy = DeclaredJobs(r, "app.image@linux-amd64-gcc", "job");
+    ASSERT_EQ(build.size(), 1u);
+    ASSERT_EQ(copy.size(), 1u);
+    EXPECT_TRUE(ReadsOutputOf(*copy[0], *build[0]));
+    EXPECT_TRUE(RanBefore(r, "app.image@linux-amd64-gcc oci.build", "app.image@linux-amd64-gcc job")) << printed;
+    EXPECT_EQ(readFile(out("app.image/copied/copy.tar")), readFile(archive()));
+    // The root file system, patched by a job that waited for the build.
+    build = DeclaredJobs(r, "app.rootfs@linux-amd64-gcc", "oci.build");
+    auto patch = DeclaredJobs(r, "app.rootfs@linux-amd64-gcc", "patch");
+    ASSERT_EQ(build.size(), 1u);
+    ASSERT_EQ(patch.size(), 1u);
+    EXPECT_TRUE(ReadsOutputOf(*patch[0], *build[0]));
+    EXPECT_TRUE(RanBefore(r, "app.rootfs@linux-amd64-gcc oci.build", "app.rootfs@linux-amd64-gcc patch")) << printed;
+    const std::string tree = out("app.rootfs/patched/tree");
+    EXPECT_EQ(readFile(Join(tree, "hello.sh")), "echo hello\n");
+    EXPECT_EQ(readFile(Join(tree, "extra.txt")), "extra\n");
 }
 
 TEST_F(OciBuildTest, DOCKER001_S11_ADockerfileGivenAsText) {
