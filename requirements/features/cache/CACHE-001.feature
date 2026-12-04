@@ -107,3 +107,22 @@ Feature: Store artifacts in a local cache shared by every build of the user
     And it is over its size limit
     When a build stores a new artifact
     Then the image root is evicted before the artifacts used after it, and a root that a running job uses is kept
+
+  @CACHE-001-S14
+  Scenario: A staging directory left by a killed build is removed when the cache is opened
+    Given a build was killed with SIGKILL while "lib/compile" was staged, so its staging directory is left in "~/.cache/jolt/jobs"
+    When alice runs "jolt build lib" again
+    Then that staging directory no longer exists
+
+  @CACHE-001-S15
+  Scenario: The staging directory of a job that another build runs is kept
+    Given another build is running "lib/compile", whose staging directory is in "~/.cache/jolt/jobs"
+    When alice runs "jolt build app" at the same time
+    Then the staging directory of "lib/compile" still exists
+    And "lib/compile" succeeds in the other build
+
+  @CACHE-001-S16
+  Scenario: A worker's staging directory left by a killed worker is removed when the cache is opened
+    Given a worker whose cache directory is "/var/cache/jolt" was killed while it staged a job, leaving its staging directory in "/var/cache/jolt/worker/jobs"
+    When the worker starts again
+    Then that staging directory no longer exists

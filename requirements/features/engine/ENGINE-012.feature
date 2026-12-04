@@ -58,3 +58,11 @@ Feature: Remove build results with jolt clean
     Given "app" is built in a configuration with a root (SANDBOX-008), so the local cache holds the root of its image
     When the user runs "jolt clean app"
     Then the artifacts of the jobs of "app" are removed, and the image root is kept
+
+  @ENGINE-012-S09
+  Scenario: Staging directories left by killed builds are removed
+    Given a build was killed while a job of "lib" was staged, so its staging directory is left in the local cache
+    And another build is running a job, whose staging directory is in the local cache
+    When the user runs "jolt clean app"
+    Then the killed build's staging directory is removed
+    And the running job's staging directory is kept

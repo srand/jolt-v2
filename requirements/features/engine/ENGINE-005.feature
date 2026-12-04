@@ -205,3 +205,10 @@ Feature: Run jobs on the client's machine unless the build is sent to the cluste
     And 1000 files of the workspace changed since the last build
     When the user runs "jolt build lib"
     Then the index is completed by hashing one file at a time, without waiting for a CPU
+
+  @ENGINE-005-S29
+  Scenario: Only jobs that hold their CPUs have a staging directory
+    Given the machine's CPU limit is 1 and the task "lib" has 10 independent compile jobs with cpus = 1
+    When the user runs "jolt build lib" in "ws"
+    Then at no time does the local cache hold more than 1 staging directory of the build's jobs
+    And the build succeeds
