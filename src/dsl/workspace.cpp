@@ -42,7 +42,7 @@ public:
                 if (out.nix_shell) fail(s.pos, "the workspace block has more than one nix block");
                 out.nix_shell = nixShell(s);
             } else {
-                fail(s.pos, "the workspace block holds default_config, exclude, include, rules, ca, cache { url = ... }, "
+                fail(s.pos, "the workspace block holds default_config, host_toolchain, exclude, include, rules, ca, cache { url = ... }, "
                             "scheduler { url = ... } and nix { shell = ... }");
             }
         }
@@ -76,6 +76,15 @@ private:
             std::string name = dotted(dotted, *s.value);
             if (name.empty()) fail(s.value->pos, "default_config is the name of a configuration, as default_config = linux-amd64-gcc");
             out.default_config = std::move(name);
+        } else if (key == "host_toolchain") {
+            // The name of a toolchain, checked once the workspace's
+            // toolchains are known (DSL-011, DSL-023).
+            Value v = eval(*s.value, ValueType::Of(ValueType::Kind::string));
+            if (!v.IsPlainString() || v.Plain().empty()) {
+                fail(s.value->pos, "host_toolchain is the name of a C/C++ toolchain, as host_toolchain = \"gcc\"");
+            }
+            out.host_toolchain = v.Plain();
+            out.host_toolchain_pos = s.value->pos;
         } else if (key == "exclude") {
             for (const auto& v : eval(*s.value, ValueType::ListOf(path)).items) out.exclude.push_back(v.text);
         } else if (key == "include") {
@@ -85,7 +94,7 @@ private:
         } else if (key == "ca") {
             out.ca = eval(*s.value, path).text;
         } else {
-            fail(s.pos, std::format("unknown setting \"{}\"; the workspace block holds default_config, exclude, include, rules, "
+            fail(s.pos, std::format("unknown setting \"{}\"; the workspace block holds default_config, host_toolchain, exclude, include, rules, "
                                     "ca, cache, scheduler and nix",
                                     key));
         }

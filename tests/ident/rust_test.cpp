@@ -239,3 +239,65 @@ TEST_F(RustIdentityTest, RUST001_S11_ADistributionsRustcIsIdentifiedWithTheLibra
     write(system + "/libc.so.6", "libc changed\n");
     EXPECT_NE(id(), b);
 }
+
+// RUST-001 rule 1 and S14: rustdoc, beside rustc, counts in a
+// distribution's toolchain identity, and its absence too.
+TEST_F(RustIdentityTest, RUST001_S14_ADistributionsRustdocCountsInItsIdentity) {
+    WorkspaceIndex index(base + "/ws", base + "/index");
+    auto id = [&](const std::string& rustdoc) {
+        auto d = RustDistroIdentity("1.99.1", "x86_64-unknown-linux-gnu", sysroot, sysroot + "/bin/rustc", sysroot + "/bin/cargo", {}, index, nullptr,
+                                    rustdoc);
+        EXPECT_EQ(d.index(), 0u) << (d.index() ? std::get<1>(d) : "");
+        return d.index() ? Digest{} : std::get<Digest>(d);
+    };
+    const Digest none = id("");
+    write(sysroot + "/bin/rustdoc", "rustdoc\n");
+    const Digest a = id(sysroot + "/bin/rustdoc");
+    EXPECT_NE(a, none);
+    write(sysroot + "/bin/rustdoc", "rustdoc changed\n");
+    EXPECT_NE(id(sysroot + "/bin/rustdoc"), a);
+}
+
+// RUST-001 rule 1: a rustdoc outside the sysroot counts by its contents;
+// one inside it counts with the sysroot's files.
+TEST_F(RustIdentityTest, RUST001_ARustdocOutsideTheSysrootCountsInTheIdentity) {
+    WorkspaceIndex index(base + "/ws", base + "/index");
+    auto id = [&](const std::string& rustdoc) {
+        auto d = RustIdentity("1.99.1", "x86_64-unknown-linux-gnu", sysroot, sysroot + "/bin/cargo", index, nullptr, rustdoc);
+        EXPECT_EQ(d.index(), 0u) << (d.index() ? std::get<1>(d) : "");
+        return d.index() ? Digest{} : std::get<Digest>(d);
+    };
+    const Digest plain = identity(index);
+    write(sysroot + "/bin/rustdoc", "rustdoc\n");
+    const Digest inside = id(sysroot + "/bin/rustdoc");
+    EXPECT_EQ(inside, identity(index));  // the sysroot's files, rustdoc among them
+    EXPECT_NE(inside, plain);
+    write(base + "/other/rustdoc", "rustdoc\n");
+    const Digest outside = id(base + "/other/rustdoc");
+    EXPECT_NE(outside, inside);
+    write(base + "/other/rustdoc", "rustdoc changed\n");
+    EXPECT_NE(id(base + "/other/rustdoc"), outside);
+}
+
+// RUST-001 rule 8: a C/C++ toolchain's target matches rustc's host triple
+// when their architectures, operating systems and environments are equal,
+// whatever their vendors.
+TEST(RustTriples, RUST001_TriplesMatchWhateverTheirVendors) {
+    EXPECT_TRUE(TriplesMatch("x86_64-linux-gnu", "x86_64-unknown-linux-gnu"));
+    EXPECT_TRUE(TriplesMatch("x86_64-unknown-linux-gnu", "x86_64-unknown-linux-gnu"));
+    EXPECT_TRUE(TriplesMatch("x86_64-pc-linux-gnu", "x86_64-unknown-linux-gnu"));
+    EXPECT_TRUE(TriplesMatch("x86_64-redhat-linux", "x86_64-unknown-linux-gnu"));
+    EXPECT_TRUE(TriplesMatch("x86_64-alpine-linux-musl", "x86_64-unknown-linux-musl"));
+    EXPECT_TRUE(TriplesMatch("aarch64-linux-gnu", "aarch64-unknown-linux-gnu"));
+    EXPECT_TRUE(TriplesMatch("arm64-apple-darwin24.1.0", "aarch64-apple-darwin"));
+    EXPECT_TRUE(TriplesMatch("x86_64-apple-darwin23.6.0", "x86_64-apple-darwin"));
+    EXPECT_TRUE(TriplesMatch("x86_64-w64-mingw32", "x86_64-pc-windows-gnu"));
+    EXPECT_TRUE(TriplesMatch("x86_64-pc-windows-msvc", "x86_64-pc-windows-msvc"));
+    EXPECT_TRUE(TriplesMatch("arm-linux-gnueabihf", "arm-unknown-linux-gnueabihf"));
+    EXPECT_FALSE(TriplesMatch("x86_64-unknown-linux-musl", "x86_64-unknown-linux-gnu"));
+    EXPECT_FALSE(TriplesMatch("aarch64-linux-gnu", "x86_64-unknown-linux-gnu"));
+    EXPECT_FALSE(TriplesMatch("x86_64-w64-mingw32", "x86_64-pc-windows-msvc"));
+    EXPECT_FALSE(TriplesMatch("x86_64-apple-darwin", "x86_64-unknown-linux-gnu"));
+    EXPECT_FALSE(TriplesMatch("", "x86_64-unknown-linux-gnu"));
+    EXPECT_FALSE(TriplesMatch("x86_64-unknown-linux-gnu", ""));
+}

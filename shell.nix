@@ -161,13 +161,18 @@ let
     for c in gcc g++ cc c++; do ln -s ${pkgs.ccache}/bin/ccache $out/bin/$c; done
   '';
 
-  # rustc and cargo, which the tests of rule.rust.executable and
+  # rustc, its rustdoc and cargo, which the tests of rule.rust.executable and
   # rule.rust.test build with (RUST-001, RUST-002): the binary cache's rustc
   # that runs on glibc and has the standard libraries of the targets
   # x86_64-unknown-linux-gnu and x86_64-unknown-linux-musl. A Rust program
   # links with its configuration's C/C++ toolchain: the shell's gcc for musl,
-  # and the glibc gcc for gnu, on PATH as x86_64-unknown-linux-gnu-gcc (its
-  # g++ is beside the gcc that name links to).
+  # and the glibc gcc for gnu, on PATH as x86_64-unknown-linux-gnu-gcc and
+  # x86_64-unknown-linux-gnu-g++ (its g++ is also beside the gcc that name
+  # links to). Build scripts and procedural
+  # macros, which run on the machine, link with a toolchain for rustc's host
+  # triple, x86_64-unknown-linux-gnu: that glibc gcc, which a workspace names
+  # with host_toolchain when the musl target cross-compiles (RUST-001 rule 8,
+  # DSL-011). Jolt runs the rustdoc beside rustc for doc tests (RUSTDOC).
   rustc = pkgs.pkgsCross.musl64.buildPackages.rustc;
 
   # go, which the tests of rule.go.executable and rule.go.test (GO-001) and
@@ -215,8 +220,9 @@ let
     done
     ln -s ${pkgs.grpc}/bin/grpc_cpp_plugin $out/bin/
     ln -s ${pkgs.nix}/bin/nix-store $out/bin/
-    ln -s ${rustc}/bin/rustc ${pkgs.cargo}/bin/cargo $out/bin/
+    ln -s ${rustc}/bin/rustc ${rustc}/bin/rustdoc ${pkgs.cargo}/bin/cargo $out/bin/
     ln -s ${pkgs.gcc}/bin/gcc $out/bin/x86_64-unknown-linux-gnu-gcc
+    ln -s ${pkgs.gcc}/bin/g++ $out/bin/x86_64-unknown-linux-gnu-g++
   '';
 in
 (musl.mkShell.override { stdenv = musl.gcc16Stdenv; }) {

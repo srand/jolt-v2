@@ -17,6 +17,9 @@ namespace jolt::ident {
 struct RustToolchain {
     std::string rustc;    // rustc found, its links followed; <sysroot>/bin/rustc for rustup's proxy
     std::string cargo;    // cargo found, its links followed; <sysroot>/bin/cargo for rustup's proxy
+    // The rustdoc beside rustc, in rustc's directory, if there is one: the
+    // job's RUSTDOC (RUST-001 rules 1 and 3).
+    std::string rustdoc;
     std::string sysroot;  // as rustc --print sysroot prints it
     std::string version;  // rustc -vV's release: 1.99.1
     std::string host;     // rustc -vV's host: x86_64-unknown-linux-gnu
@@ -48,10 +51,12 @@ RustInfo ParseRustcVersion(const std::string& text);
 // The identity of a rust toolchain whose files aren't in the Nix store:
 // its kind rust, its version and host triple and the content hash of every
 // file under the sysroot (as for go, IDENT-001 rules 4 and 15), and the
-// content of cargo when it is outside the sysroot. dirs, if given, gets
-// the directories a job may read.
+// content of cargo, and of rustdoc if given, when it is outside the
+// sysroot (RUST-001 rule 1). dirs, if given, gets the directories a job
+// may read.
 std::variant<Digest, std::string> RustIdentity(const std::string& version, const std::string& host, const std::string& sysroot,
-                                               const std::string& cargo, WorkspaceIndex& index, std::vector<std::string>* dirs = nullptr);
+                                               const std::string& cargo, WorkspaceIndex& index, std::vector<std::string>* dirs = nullptr,
+                                               const std::string& rustdoc = {});
 
 // Whether a sysroot is a distribution's, /usr, whose toolchain is
 // identified by its own files only (RustDistroIdentity, RUST-001 rule 1).
@@ -66,8 +71,9 @@ bool IsDistroSysroot(const std::string& sysroot);
 std::vector<std::string> RustToolchainLibraries(const std::string& rustc, const std::vector<std::string>& loaded);
 
 // The identity of a distribution's rust toolchain, whose sysroot is /usr
-// (RUST-001 rule 1, S09): its kind rust, its version and host triple, the
-// content hashes of rustc and cargo, every file below
+// (RUST-001 rule 1, S09, S14): its kind rust, its version and host triple,
+// the content hashes of rustc and cargo, and of rustdoc if given (or that
+// there is none), every file below
 // <sysroot>/lib/rustlib/ (as RustIdentity hashes a sysroot), and the
 // content hash of each of libraries (RustToolchainLibraries), by file
 // name; nothing else of the sysroot. dirs, if given, gets
@@ -75,7 +81,7 @@ std::vector<std::string> RustToolchainLibraries(const std::string& rustc, const 
 // to, which a job may read besides rustc, cargo and their libraries.
 std::variant<Digest, std::string> RustDistroIdentity(const std::string& version, const std::string& host, const std::string& sysroot,
                                                      const std::string& rustc, const std::string& cargo, const std::vector<std::string>& libraries,
-                                                     WorkspaceIndex& index, std::vector<std::string>* dirs = nullptr);
+                                                     WorkspaceIndex& index, std::vector<std::string>* dirs = nullptr, const std::string& rustdoc = {});
 
 // The identity of a rust toolchain from the Nix store: its kind, version,
 // host triple and the sorted names of its store paths (IDENT-001 rule 12).
@@ -102,14 +108,25 @@ Digest RustJobIdentity(const Digest& rust, const std::string& target, const std:
 // The rust toolchain whose programs are rustc_exe and cargo_exe, as found
 // on PATH: rustc asked for its version, host and sysroot; rustc and cargo
 // with their links followed, or the sysroot's own for a link to rustup's
-// proxy; and its identity, a distribution's (sysroot /usr) by
-// RustDistroIdentity. cache_dir keeps a Nix
+// proxy; the rustdoc beside rustc, if there is one (RUST-001 rule 1); and
+// its identity, a distribution's (sysroot /usr) by RustDistroIdentity. cache_dir keeps a Nix
 // toolchain's store closure; nix_store_path is the PATH that finds
 // nix-store, and env is set over this process's environment when rustc
 // runs (a build's Nix environment, DIST-005).
 std::variant<RustToolchain, std::string> DiscoverRust(const std::string& rustc_exe, const std::string& cargo_exe, WorkspaceIndex& index,
                                                       const std::string& cache_dir, const EnvOverlay& env = {},
                                                       const std::string& nix_store_path = {});
+
+// Whether two target triples match (RUST-001 rule 8): a C/C++ toolchain's
+// target, as its driver reports it, and rustc's host triple. They match
+// when their architectures, operating systems and environments are equal,
+// whatever their vendors: the architecture is the first part (arm64 is
+// aarch64); the operating system the first later part that names one,
+// without darwin's version, mingw32 meaning windows with the environment
+// gnu; the environment what follows it, gnu for a Linux triple without
+// one. So x86_64-linux-gnu matches x86_64-unknown-linux-gnu, and
+// x86_64-unknown-linux-musl doesn't. An empty triple matches none.
+bool TriplesMatch(const std::string& a, const std::string& b);
 
 // Whether the toolchain has the standard library of target: the directory
 // <sysroot>/lib/rustlib/<target>/lib (RUST-001 rule 1).

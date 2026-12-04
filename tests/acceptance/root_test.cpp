@@ -10,6 +10,7 @@
 #include "engine/execute.hpp"
 #include "engine/session.hpp"
 #include "ident/hash.hpp"
+#include "ident/run.hpp"
 #include "ident/rust.hpp"
 #include "sandbox/helper.hpp"
 #include "sandbox/sandbox.hpp"
@@ -1198,6 +1199,27 @@ protected:
                                                              "config linux-arm64 {\n  os        = \"linux\"\n  arch      = \"arm64\"\n"
                                                              "  toolchain = [\"gcc\", \"rust\"]\n  exec {\n    os   = \"linux\"\n"
                                                              "    arch = \"amd64\"\n  }\n}\n");
+        // The builtin configuration host links the build scripts when
+        // cross-compiling, with a toolchain that targets rustc's host
+        // triple, x86_64-unknown-linux-gnu (RUST-001 rule 8): gcc, unless
+        // it targets another triple, as the Nix shell's gcc for musl does;
+        // then the glibc gcc the shell has as x86_64-unknown-linux-gnu-gcc,
+        // named with host_toolchain (DSL-011), and its configuration
+        // linux-amd64-gnu.
+        auto machine = jolt::ident::Output({"gcc", "-dumpmachine"});
+        std::string target = machine ? *machine : std::string();
+        while (!target.empty() && (target.back() == '\n' || target.back() == ' ')) target.pop_back();
+        if (!jolt::ident::TriplesMatch(target, "x86_64-unknown-linux-gnu")) {
+            auto gnu = OnPath("x86_64-unknown-linux-gnu-gcc");
+            if (!gnu) GTEST_SKIP() << "gcc targets " << target << ", and there is no x86_64-unknown-linux-gnu-gcc for the configuration host";
+            const std::string gcc = Canonical(*gnu);
+            write("rules/host.rules", "toolchain gnu : gcc {\n  cc  = \"" + gcc + "\"\n  cxx = \"" + Join(Dir(gcc), "g++") + "\"\n}\n");
+            std::string text = ReadFile(Join(ws, "jolt.workspace"));
+            text.replace(text.find("  rules          = \"rules\"\n"), 0, "  host_toolchain = \"gnu\"\n");
+            text += "config linux-amd64-gnu {\n  os        = \"linux\"\n  arch      = \"amd64\"\n  toolchain = \"gnu\"\n}\n";
+            write("jolt.workspace", text);
+            hostConfig = "linux-amd64-gnu";
+        }
         write("tool/jolt.build", "task tool {\n  use rule.rust.executable\n}\n");
         write("tool/Cargo.toml", "[package]\nname = \"tool\"\nversion = \"0.1.0\"\nedition = \"2021\"\n");
         write("tool/Cargo.lock", "version = 4\n\n[[package]]\nname = \"tool\"\nversion = \"0.1.0\"\n");
@@ -1207,6 +1229,21 @@ protected:
     void TearDown() override {
         path.reset();
         RootTest::TearDown();
+    }
+    // The configuration whose C/C++ toolchain is the builtin configuration
+    // host's.
+    std::string hostConfig = "linux-amd64-gcc";
+    // The identity of the toolchain of the builtin configuration host: that
+    // of app's compile in hostConfig.
+    jolt::ident::Digest hostIdentity() {
+        if (hostConfig == "linux-amd64-gcc") return gccIdentity();
+        // Inspected, not built: app links statically, which the glibc gcc
+        // can't.
+        for (const auto& j : inspectJobs("app@" + hostConfig)) {
+            if (j.kind == "cxx.compile" && j.influences) return j.influences->toolchain;
+        }
+        ADD_FAILURE() << "no compile of app@" << hostConfig;
+        return {};
     }
     // The identity of the rust toolchain, as Jolt computes it (RUST-001).
     jolt::ident::Digest rustIdentity() {
@@ -1268,6 +1305,7 @@ TEST_F(RustLinkTest, RUST001_S07_WithoutCcTheCToolchainStillLinksTheProgram) {
 // toolchains' identities.
 TEST_F(RustLinkTest, RUST001_S08_BuildScriptsAreLinkedWithTheHostConfigurationsToolchainWhenCrossCompiling) {
     const jolt::ident::Digest gcc = gccIdentity();
+    const jolt::ident::Digest host = hostIdentity();
     auto r = run({"tool@linux-arm64"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
     const std::string program = ReadFile(Join(ws, ".jolt/out/linux-arm64/tool/bin/tool"));
@@ -1276,7 +1314,30 @@ TEST_F(RustLinkTest, RUST001_S08_BuildScriptsAreLinkedWithTheHostConfigurationsT
     ASSERT_TRUE(program.starts_with(prefix)) << program;
     const std::string hostLinker = program.substr(prefix.size(), program.find('\n') - prefix.size());
     EXPECT_TRUE(hostLinker.starts_with("/")) << program;
+    // With host_toolchain, its C driver (RUST-001 S12, DSL-011).
+    if (hostConfig != "linux-amd64-gcc") {
+        EXPECT_EQ(hostLinker, Canonical(*OnPath("x86_64-unknown-linux-gnu-gcc"))) << program;
+    }
     EXPECT_NE(program.find("\nfor aarch64-unknown-linux-gnu linked by /"), std::string::npos) << program;
-    const jolt::ident::Digest expected = jolt::ident::RustHostLinkerIdentity(withCxx(rustIdentity(), "aarch64-unknown-linux-gnu", gcc), gcc);
+    const jolt::ident::Digest expected = jolt::ident::RustHostLinkerIdentity(withCxx(rustIdentity(), "aarch64-unknown-linux-gnu", gcc), host);
     EXPECT_EQ(jolt::ident::Hex(buildIdentity("tool@linux-arm64")), jolt::ident::Hex(expected));
+}
+
+// Rule 8 and S13: the toolchain of the configuration host must target
+// rustc's host triple. Here rustc's host triple is
+// riscv64gc-unknown-linux-gnu, so building for x86_64-unknown-linux-gnu
+// cross-compiles, and the host's toolchain, which targets x86_64, can't link
+// the build scripts: the build fails before the job runs, naming the job,
+// the toolchain and both triples.
+TEST_F(RustLinkTest, RUST001_S13_AHostToolchainForAnotherTripleThanRustcsHostIsAnError) {
+    WriteFile(Join(sysroot, "host-triple"), "riscv64gc-unknown-linux-gnu\n");
+    auto r = run({"tool@linux-amd64"});
+    ASSERT_NE(r.exit_code, 0) << printed;
+    const std::string e = errors(r);
+    const std::string toolchain = hostConfig == "linux-amd64-gcc" ? "\"gcc\"" : "\"gnu\"";
+    for (const std::string& s : {std::string("rust.build tool"), toolchain, std::string("riscv64gc-unknown-linux-gnu"), std::string("targets x86_64-"),
+                                 std::string("host_toolchain")}) {
+        EXPECT_NE(e.find(s), std::string::npos) << s << "\n" << e;
+    }
+    EXPECT_FALSE(IsRegular(Join(ws, ".jolt/out/linux-amd64/tool/bin/tool")));
 }

@@ -84,10 +84,13 @@ mimalloc, which Jolt's programs link in place of musl's malloc (ADR-0016),
 plus cmake, ninja, make and meson for the tests of rule.cmake and
 rule.meson (CMAKE-001, MESON-001), git and git-lfs for the tests of
 rule.git (DOWNLOAD-002), rustc (with the standard libraries of the gnu and
-musl targets), cargo and a glibc gcc as `x86_64-unknown-linux-gnu-gcc` for
-the tests of the Rust rules (RUST-001), go for the tests of the Go rules
-and the Go end-to-end tests of the protobuf and FlatBuffers rules (GO-001,
-PROTO-002, FLATBUF-001), and protoc (the builtin host
+musl targets) with its rustdoc, cargo and a glibc gcc as
+`x86_64-unknown-linux-gnu-gcc` and `x86_64-unknown-linux-gnu-g++` for
+the tests of the Rust rules (RUST-001; a workspace that builds for musl
+names that gcc with `host_toolchain`, as rustc's host triple is gnu's, so
+that it links build scripts and procedural macros, DSL-011), go for the
+tests of the Go rules and the Go end-to-end tests of the protobuf and
+FlatBuffers rules (GO-001, PROTO-002, FLATBUF-001), and protoc (the builtin host
 program of rule.protobuf.cxx, which `rules/jolt.rules` uses too),
 grpc_cpp_plugin, protoc-gen-go, protoc-gen-go-grpc, protoc-gen-prost,
 protoc-gen-tonic and flatc (the builtin host program of the FlatBuffers

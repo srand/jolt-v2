@@ -304,6 +304,9 @@ pb::WorkerEvent Worker::registration(bool* complete) {
         ot->Version = t.version;
         ot->Path = t.path;
         ot->Identity = bytes(t.identity);
+        // A C/C++ toolchain's target, rustc's host triple, nothing for go
+        // (DIST-002, RUST-001 rule 8).
+        ot->Triple = t.rust ? t.rust->host : t.go ? std::string() : t.spec.target;
         r->Toolchains = gopp::append(std::move(r->Toolchains), ot);
     }
     for (const auto& [key, a] : attempts_) {

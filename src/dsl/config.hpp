@@ -106,4 +106,15 @@ std::variant<std::map<std::string, Config>, Error> LoadConfigs(const File& works
 std::variant<Config, std::string> HostConfig();
 std::variant<Config, std::string> HostConfig(const std::string& path);
 
+// The builtin configuration host with the toolchain jolt.workspace names
+// with host_toolchain (DSL-011, DSL-005), instead of the one found on PATH.
+Config HostConfig(const Toolchain& named);
+
+// The toolchain that host_toolchain names (DSL-011), of the toolchains of
+// the workspace (DSL-023): none if the setting is absent; an error naming
+// the name and its location in file if it names no toolchain, or one that
+// isn't C/C++.
+std::variant<std::optional<Toolchain>, Error> HostToolchain(const std::optional<std::string>& name, const Pos& pos, const std::string& file,
+                                                            const Toolchains& toolchains);
+
 }  // namespace jolt::dsl

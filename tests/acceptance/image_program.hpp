@@ -338,7 +338,20 @@ static int go(int argc, char** argv) {
 
 static int rustc(int argc, char** argv) {
     for (int k = 1; k < argc; ++k) {
-        if (!strcmp(argv[k], "-vV")) return puts("rustc 1.80.0 (image)\nbinary: rustc\nhost: x86_64-unknown-linux-gnu\nrelease: 1.80.0") < 0;
+        if (!strcmp(argv[k], "-vV")) {
+            /* The host triple: x86_64-unknown-linux-gnu, or outside /usr the
+               line of <dir>/host-triple, if there is one (RUST-001 S13). */
+            char host[256] = "x86_64-unknown-linux-gnu", dir[4096], file[4200];
+            if (installed_at(argv[0], dir, sizeof dir)) {
+                snprintf(file, sizeof file, "%s/host-triple", dir);
+                FILE* f = fopen(file, "r");
+                if (f) {
+                    if (fscanf(f, "%255s", host) != 1) snprintf(host, sizeof host, "x86_64-unknown-linux-gnu");
+                    fclose(f);
+                }
+            }
+            return printf("rustc 1.80.0 (image)\nbinary: rustc\nhost: %s\nrelease: 1.80.0\n", host) < 0;
+        }
         if (!strcmp(argv[k], "--print") && k + 1 < argc && !strcmp(argv[k + 1], "sysroot")) {
             /* /usr, or the directory above bin outside /usr. */
             char sysroot[4096];

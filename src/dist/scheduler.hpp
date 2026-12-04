@@ -124,6 +124,9 @@ private:
     struct ToolchainWanted {
         pb::ToolchainRequest request;
         std::string identity;  // chosen, empty while none is known
+        // The triple the workers reporting identity report for it
+        // (ToolchainChoice.triple, DIST-001).
+        std::string triple;
         bool unavailable = false;
     };
     struct Job {

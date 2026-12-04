@@ -162,6 +162,7 @@ Scheduler::Connected Scheduler::open(const Caller& who, const pb::OpenBuild& o, 
         pb::ToolchainChoice c;
         c.RequestIndex = static_cast<gopp::uint32>(k);
         c.Identity = bytes(b.toolchains[k].identity);
+        c.Triple = b.toolchains[k].triple;
         e.Opened->Toolchains = gopp::append(std::move(e.Opened->Toolchains), make_ptr<pb::ToolchainChoice>(std::move(c)));
     }
     emit(b, std::move(e));
@@ -370,6 +371,7 @@ void Scheduler::chooseToolchains(Build& b, Clock::time_point now, bool atOpen) {
         ToolchainWanted& w = b.toolchains[k];
         if (!w.identity.empty() || w.unavailable) continue;
         std::map<std::string, int> counts;
+        std::map<std::string, std::string> triples;  // by identity: the first reported
         for (const auto& [id, worker] : workers_) {
             const auto& r = worker.reg;
             if (!r.Platform || !w.request.Platform) continue;
@@ -379,17 +381,20 @@ void Scheduler::chooseToolchains(Build& b, Clock::time_point now, bool atOpen) {
                 const auto& o = r.Toolchains[t];
                 if (!o || str(o->Kind) != str(w.request.Kind) || !versionMatches(str(w.request.Version), str(o->Version))) continue;
                 offered.insert(text(o->Identity));
+                triples.emplace(text(o->Identity), str(o->Triple));
             }
             for (const auto& i : offered) ++counts[i];
         }
         if (counts.empty()) continue;
         auto best = std::max_element(counts.begin(), counts.end(), [](const auto& a, const auto& c) { return a.second < c.second; });
         w.identity = best->first;
+        w.triple = triples[w.identity];
         if (!atOpen) {
             pb::BuildEvent e;
             e.Toolchain = make_ptr<pb::ToolchainChoice>();
             e.Toolchain->RequestIndex = static_cast<gopp::uint32>(k);
             e.Toolchain->Identity = bytes(w.identity);
+            e.Toolchain->Triple = w.triple;
             emit(b, std::move(e));
         }
     }
@@ -465,6 +470,8 @@ Scheduler::Registered Scheduler::registerWorker(const pb::RegisterWorker& r, std
         if (!r.Toolchains[k]) continue;
         toolchains += std::format("{}{} {} ({})", toolchains.empty() ? "" : ", ", str(r.Toolchains[k]->Kind), str(r.Toolchains[k]->Version),
                                   str(r.Toolchains[k]->Path));
+        // Its triple (DIST-002).
+        if (!str(r.Toolchains[k]->Triple).empty()) toolchains += " for " + str(r.Toolchains[k]->Triple);
     }
     // The names of the capabilities it offers (DIST-002), never a value.
     std::string caps;

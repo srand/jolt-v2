@@ -485,4 +485,35 @@ std::variant<Config, std::string> HostConfig(const std::string& path) {
     return c;
 }
 
+Config HostConfig(const Toolchain& named) {
+    Config c;
+    c.name = "host";
+    c.host = true;
+    std::string os = machineOs(), arch = machineArch();
+    c.attrs["os"] = Value::String(os);
+    c.attrs["arch"] = Value::String(arch);
+    c.exec_os = os;
+    c.exec_arch = arch;
+    // config.toolchain is the kind of its C/C++ toolchain (DSL-013).
+    c.attrs["toolchain"] = Value::String(named.kind);
+    c.toolchains.push_back(named);
+    return c;
+}
+
+std::variant<std::optional<Toolchain>, Error> HostToolchain(const std::optional<std::string>& name, const Pos& pos, const std::string& file,
+                                                            const Toolchains& toolchains) {
+    if (!name) return std::optional<Toolchain>();
+    auto it = toolchains.find(*name);
+    if (it == toolchains.end()) {
+        return Error{file, pos, std::format("host_toolchain = \"{}\", but there is no toolchain named \"{}\"; the toolchains are {}", *name, *name,
+                                            toolchainNames(toolchains))};
+    }
+    if (it->second.Language() != "C/C++") {
+        return Error{file, pos, std::format("host_toolchain = \"{}\" names a {} toolchain; host_toolchain names a C/C++ toolchain, of kind gcc, "
+                                            "clang or msvc, for the builtin configuration host",
+                                            *name, it->second.kind)};
+    }
+    return std::optional<Toolchain>(it->second);
+}
+
 }  // namespace jolt::dsl

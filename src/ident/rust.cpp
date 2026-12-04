@@ -8,6 +8,7 @@
 #include <gopp/path/filepath.hpp>
 
 #include <algorithm>
+#include <cctype>
 #include <format>
 #include <set>
 
@@ -69,7 +70,8 @@ std::variant<RustInfo, std::string> QueryRust(const std::string& exe, const EnvO
 }
 
 std::variant<Digest, std::string> RustIdentity(const std::string& version, const std::string& host, const std::string& sysroot,
-                                               const std::string& cargo, WorkspaceIndex& index, std::vector<std::string>* dirs) {
+                                               const std::string& cargo, WorkspaceIndex& index, std::vector<std::string>* dirs,
+                                               const std::string& rustdoc) {
     auto tree = TreeIdentity(sysroot, index, dirs, "the rust toolchain", "sysroot", [&](Encoder& e) {
         e.Field("rust-toolchain");
         e.String("rust");
@@ -90,6 +92,17 @@ std::variant<Digest, std::string> RustIdentity(const std::string& version, const
         if (!hc) return std::format("the rust toolchain's cargo {} can't be read", cargo);
         e.Bytes(*hc);
         if (dirs) dirs->push_back(filepath::Dir(cargo).str());
+    }
+    // rustdoc, when the sysroot doesn't hold it (RUST-001 rule 1).
+    if (!rustdoc.empty()) {
+        auto [drel, derr] = filepath::Rel(sysroot, rustdoc);
+        if (derr || drel.str() == ".." || drel.str().starts_with("../")) {
+            auto hd = index.Hash(rustdoc);
+            if (!hd) return std::format("the rust toolchain's rustdoc {} can't be read", rustdoc);
+            e.Field("rustdoc");
+            e.Bytes(*hd);
+            if (dirs) dirs->push_back(filepath::Dir(rustdoc).str());
+        }
     }
     return h.Final();
 }
@@ -126,7 +139,7 @@ std::vector<std::string> RustToolchainLibraries(const std::string& rustc, const 
 
 std::variant<Digest, std::string> RustDistroIdentity(const std::string& version, const std::string& host, const std::string& sysroot,
                                                      const std::string& rustc, const std::string& cargo, const std::vector<std::string>& libraries,
-                                                     WorkspaceIndex& index, std::vector<std::string>* dirs) {
+                                                     WorkspaceIndex& index, std::vector<std::string>* dirs, const std::string& rustdoc) {
     Hasher h;
     Encoder e(h);
     e.Field("rust-toolchain-distro");
@@ -137,6 +150,13 @@ std::variant<Digest, std::string> RustDistroIdentity(const std::string& version,
         auto hp = index.Hash(*p);
         if (!hp) return std::format("the rust toolchain's {} {} can't be read", what, *p);
         e.Bytes(*hp);
+    }
+    // rustdoc beside rustc, or that there is none (RUST-001 rule 1, S14).
+    e.Bool(!rustdoc.empty());
+    if (!rustdoc.empty()) {
+        auto hd = index.Hash(rustdoc);
+        if (!hd) return std::format("the rust toolchain's rustdoc {} can't be read", rustdoc);
+        e.Bytes(*hd);
     }
     // <sysroot>/lib/rustlib/, as a sysroot is hashed.
     const std::string rustlib = filepath::Join(sysroot, "lib", "rustlib").str();
@@ -237,9 +257,14 @@ std::variant<RustToolchain, std::string> DiscoverRust(const std::string& rustc_e
         }
         *to = real;
     }
+    // The rustdoc beside rustc, which cargo's doc tests run (RUST-001
+    // rules 1 and 3).
+    if (const std::string doc = filepath::Join(filepath::Dir(t.rustc), "rustdoc").str(); isRegular(doc)) t.rustdoc = doc;
     if (InNixStore(t.rustc)) {
         std::set<std::string> paths;
-        for (const auto& exe : {t.rustc, t.cargo}) {
+        std::vector<std::string> exes = {t.rustc, t.cargo};
+        if (!t.rustdoc.empty() && InNixStore(t.rustdoc)) exes.push_back(t.rustdoc);
+        for (const auto& exe : exes) {
             if (!InNixStore(exe)) return std::format("the rust toolchain's rustc {} is in the Nix store, but its cargo {} isn't", t.rustc, exe);
             auto closure = StoreClosureOf(exe, "the rust toolchain", cache_dir, nix_store_path);
             if (auto* e = std::get_if<std::string>(&closure)) return *e;
@@ -253,11 +278,68 @@ std::variant<RustToolchain, std::string> DiscoverRust(const std::string& rustc_e
     // A distribution's rustc, whose sysroot is /usr: its own files, not all
     // of /usr (RUST-001 rule 1).
     auto id = IsDistroSysroot(t.sysroot)
-                  ? RustDistroIdentity(t.version, t.host, t.sysroot, t.rustc, t.cargo, RustToolchainLibraries(t.rustc, SharedLibraries(t.rustc)), index, &t.dirs)
-                  : RustIdentity(t.version, t.host, t.sysroot, t.cargo, index, &t.dirs);
+                  ? RustDistroIdentity(t.version, t.host, t.sysroot, t.rustc, t.cargo, RustToolchainLibraries(t.rustc, SharedLibraries(t.rustc)), index, &t.dirs,
+                                       t.rustdoc)
+                  : RustIdentity(t.version, t.host, t.sysroot, t.cargo, index, &t.dirs, t.rustdoc);
     if (auto* e = std::get_if<std::string>(&id)) return *e;
     t.identity = std::get<Digest>(id);
     return t;
+}
+
+namespace {
+
+// A triple's architecture, operating system and environment, without its
+// vendor (TriplesMatch).
+struct TripleParts {
+    std::string arch, os, env;
+};
+
+TripleParts tripleParts(const std::string& triple) {
+    std::vector<std::string> parts;
+    std::size_t k = 0;
+    for (;;) {
+        std::size_t dash = triple.find('-', k);
+        parts.push_back(triple.substr(k, dash == std::string::npos ? std::string::npos : dash - k));
+        if (dash == std::string::npos) break;
+        k = dash + 1;
+    }
+    TripleParts t;
+    t.arch = parts[0] == "arm64" ? std::string("aarch64") : parts[0];
+    // The operating system: the first part after the architecture that
+    // names one; the parts before it are the vendor's.
+    auto osOf = [](const std::string& p) -> std::string {
+        if (p.starts_with("darwin")) return "darwin";  // darwin24.1.0
+        if (p == "mingw32") return "windows";
+        for (const char* os : {"linux", "windows", "freebsd", "netbsd", "openbsd", "dragonfly", "solaris", "illumos", "android", "ios", "none",
+                               "wasi", "fuchsia", "redox", "haiku", "hurd", "uefi", "cuda", "macos"}) {
+            if (p == os || (p.starts_with(os) && std::isdigit(static_cast<unsigned char>(p[std::string_view(os).size()])))) {
+                return std::string(os) == "macos" ? std::string("darwin") : std::string(os);
+            }
+        }
+        return {};
+    };
+    std::size_t at = 1;
+    while (at < parts.size() && osOf(parts[at]).empty()) ++at;
+    if (at == parts.size()) {
+        // No part names one: <arch>-<vendor>-<os>[-<env>] as written.
+        t.os = parts.size() > 2 ? parts[2] : parts.size() > 1 ? parts[1] : std::string();
+        for (std::size_t j = 3; j < parts.size(); ++j) t.env += (t.env.empty() ? "" : "-") + parts[j];
+        return t;
+    }
+    t.os = osOf(parts[at]);
+    if (parts[at] == "mingw32") t.env = "gnu";
+    for (std::size_t j = at + 1; j < parts.size(); ++j) t.env += (t.env.empty() ? "" : "-") + parts[j];
+    // A Linux triple without an environment is gnu's (x86_64-redhat-linux).
+    if (t.os == "linux" && t.env.empty()) t.env = "gnu";
+    return t;
+}
+
+}  // namespace
+
+bool TriplesMatch(const std::string& a, const std::string& b) {
+    if (a.empty() || b.empty()) return false;
+    const TripleParts x = tripleParts(a), y = tripleParts(b);
+    return x.arch == y.arch && x.os == y.os && x.env == y.env;
 }
 
 bool HasRustTarget(const RustToolchain& t, const std::string& target) {

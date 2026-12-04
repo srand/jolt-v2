@@ -110,6 +110,7 @@ struct RemoteBuild::State : std::enable_shared_from_this<State> {
 
     struct Choice {
         std::string identity;
+        std::string triple;  // ToolchainChoice.triple (DIST-001)
         bool unavailable = false;
     };
     std::vector<Choice> choices;
@@ -239,6 +240,7 @@ struct RemoteBuild::State : std::enable_shared_from_this<State> {
                 for (std::size_t i = 0; i < ts.size() && i < choices.size(); ++i) {
                     if (!ts[i]) continue;
                     choices[i].identity = text(ts[i]->Identity);
+                    choices[i].triple = str(ts[i]->Triple);
                     choices[i].unavailable = ts[i]->Unavailable;
                 }
                 // A resubmit (DIST-004): every job that isn't final, with
@@ -412,6 +414,7 @@ struct RemoteBuild::State : std::enable_shared_from_this<State> {
                 std::size_t i = e.Toolchain->RequestIndex;
                 if (i < choices.size()) {
                     choices[i].identity = text(e.Toolchain->Identity);
+                    choices[i].triple = str(e.Toolchain->Triple);
                     choices[i].unavailable = e.Toolchain->Unavailable;
                 }
             } else if (e.JobState) {
@@ -558,7 +561,7 @@ RemoteBuild::~RemoteBuild() {
     s_->closeStream();
 }
 
-std::variant<ident::Digest, std::string> RemoteBuild::Toolchain(std::size_t i) {
+std::variant<RemoteToolchainChoice, std::string> RemoteBuild::Toolchain(std::size_t i) {
     std::lock_guard g(s_->mu);
     if (i >= s_->o.toolchains.size()) return std::string("no such toolchain request");
     const RemoteToolchainRequest& t = s_->o.toolchains[i];
@@ -566,9 +569,10 @@ std::variant<ident::Digest, std::string> RemoteBuild::Toolchain(std::size_t i) {
         if (i < s_->choices.size()) {
             const auto& c = s_->choices[i];
             if (c.identity.size() == ident::Digest{}.size()) {
-                ident::Digest d{};
-                std::memcpy(d.data(), c.identity.data(), d.size());
-                return d;
+                RemoteToolchainChoice r;
+                std::memcpy(r.identity.data(), c.identity.data(), r.identity.size());
+                r.triple = c.triple;
+                return r;
             }
             if (c.unavailable) {
                 return std::format("no registered worker of {} reports a {} toolchain{} for the configuration \"{}\"", platformText(t), t.kind,

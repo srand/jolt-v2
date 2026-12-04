@@ -444,6 +444,11 @@ public:
         auto configs = dsl::LoadConfigs(wsFile, std::get<dsl::Toolchains>(toolchains));
         if (auto* e = std::get_if<dsl::Error>(&configs)) return early(1, e->String());
         configs_ = std::get<std::map<std::string, dsl::Config>>(configs);
+        // The toolchain of the builtin configuration host, if it names one
+        // (DSL-011).
+        auto hostTc = dsl::HostToolchain(settings_.host_toolchain, settings_.host_toolchain_pos, wsFile.path, std::get<dsl::Toolchains>(toolchains));
+        if (auto* e = std::get_if<dsl::Error>(&hostTc)) return early(1, e->String());
+        hostToolchain_ = std::get<std::optional<dsl::Toolchain>>(hostTc);
         // The workspaces it includes (DSL-022).
         workspaces_.push_back(Workspace{"", settings_, false, "", ""});
         if (auto e = loadIncludes()) return early(1, *e);
@@ -851,6 +856,9 @@ private:
     std::map<std::string, std::set<std::string>> edges_;  // instance -> instances it requires
     std::map<std::string, dsl::Config> derived_;          // configurations made for @exec
     std::optional<dsl::Config> host_;
+    // The toolchain jolt.workspace names with host_toolchain for host_
+    // (DSL-011), if it names one.
+    std::optional<dsl::Toolchain> hostToolchain_;
     // The builtin configuration host for other execution platforms than
     // the client's, by "<os>/<arch>" (hostConfigFor).
     std::map<std::string, dsl::Config> hostFor_;
@@ -1597,7 +1605,7 @@ private:
         dist::RemoteBuild* r = remote_.get();
         auto requests = toolchainRequests_;
         executor_->SetRemoteToolchain([this, r, requests](const dsl::Config& c,
-                                                          const std::string& which) -> std::optional<std::variant<ident::Digest, std::string>> {
+                                                          const std::string& which) -> std::optional<std::variant<Executor::ChosenToolchain, std::string>> {
             auto [os, arch] = platformOf(c);
             const dsl::Toolchain* tc = which == "go" ? c.GoToolchain() : which == "rust" ? c.RustToolchain() : c.CxxToolchain();
             if (!tc) return std::format("the configuration \"{}\" names no {} toolchain", c.name, which == "cxx" ? std::string("C/C++") : which);
@@ -1622,7 +1630,10 @@ private:
                 if (q.kind == kind && q.version == version && q.os == os && q.arch == arch) found = i;
             }
             if (!found) return std::format("the configuration \"{}\" names no toolchain the scheduler was asked for", c.name);
-            return r->Toolchain(*found);
+            auto chosen = r->Toolchain(*found);
+            if (auto* e = std::get_if<std::string>(&chosen)) return *e;
+            const auto& ch = std::get<dist::RemoteToolchainChoice>(chosen);
+            return Executor::ChosenToolchain{ch.identity, ch.triple};
         });
         return std::nullopt;
     }
@@ -2205,6 +2216,10 @@ private:
         if (auto* e = std::get_if<std::string>(&toolchains)) return *e;
         auto configs = dsl::LoadConfigs(std::get<dsl::File>(f), std::get<dsl::Toolchains>(toolchains));
         if (auto* e = std::get_if<dsl::Error>(&configs)) return e->String();
+        // Its host_toolchain is checked, and not used (DSL-022).
+        const auto& s = std::get<dsl::WorkspaceSettings>(settings);
+        auto hostTc = dsl::HostToolchain(s.host_toolchain, s.host_toolchain_pos, std::get<dsl::File>(f).path, std::get<dsl::Toolchains>(toolchains));
+        if (auto* e = std::get_if<dsl::Error>(&hostTc)) return e->String();
         return std::get<dsl::WorkspaceSettings>(settings);
     }
 
@@ -2498,12 +2513,17 @@ private:
         if (auto it = derived_.find(n); it != derived_.end()) return &it->second;
         if (n == "host") {
             if (!host_) {
-                // In a build that has a Nix environment, its PATH finds the
-                // toolchain (DIST-005).
-                auto h = nix_ ? dsl::HostConfig(nix_->Variable("PATH").value_or("")) : dsl::HostConfig();
-                if (auto* e = std::get_if<std::string>(&h)) return *e;
-                host_ = std::get<dsl::Config>(h);
-                notes_.push_back(std::format("the builtin configuration host uses {} for {}/{}", host_->attrs["toolchain"].Plain(),
+                // The toolchain host_toolchain names (DSL-011); otherwise
+                // the one found on PATH: in a build that has a Nix
+                // environment, its PATH (DIST-005).
+                if (hostToolchain_) {
+                    host_ = dsl::HostConfig(*hostToolchain_);
+                } else {
+                    auto h = nix_ ? dsl::HostConfig(nix_->Variable("PATH").value_or("")) : dsl::HostConfig();
+                    if (auto* e = std::get_if<std::string>(&h)) return *e;
+                    host_ = std::get<dsl::Config>(h);
+                }
+                notes_.push_back(std::format("the builtin configuration host uses {} for {}/{}", host_->CxxToolchain()->name,
                                              host_->attrs["os"].Plain(), host_->attrs["arch"].Plain()));
             }
             return &*host_;

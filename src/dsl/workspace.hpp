@@ -38,6 +38,12 @@ struct WorkspaceSettings {
     // nix { shell = "<file>" }: the workspace-relative Nix shell of the
     // build's Nix environment (DSL-011, DIST-005).
     std::optional<std::string> nix_shell;
+    // host_toolchain = "<name>": the C/C++ toolchain of the builtin
+    // configuration host (DSL-011, DSL-005), checked against the
+    // workspace's toolchains by HostToolchain (config.hpp); and where it is
+    // written.
+    std::optional<std::string> host_toolchain;
+    Pos host_toolchain_pos;
 };
 
 // Reads the settings of the single workspace block of a parsed

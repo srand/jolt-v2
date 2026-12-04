@@ -121,6 +121,67 @@ TEST_F(BuildTest, DSL011_S03_ClearTextAddressIsRejected) {
     EXPECT_NE(errors().find("http://cache.example:9090"), std::string::npos) << errors();
 }
 
+// DSL-011 last rule and S06, DSL-005: host_toolchain names the toolchain of
+// the builtin configuration host, here a definition of the glibc gcc (or of
+// the gcc on PATH, without one): the client says host uses it, and lib's
+// compile in host has the identity of its compile in a configuration that
+// names that toolchain.
+TEST_F(BuildTest, DSL011_S06_HostToolchainNamesTheToolchainOfTheBuiltinConfigurationHost) {
+    auto cc = OnPath("x86_64-unknown-linux-gnu-gcc");
+    if (!cc) cc = OnPath("gcc");
+    if (!cc) GTEST_SKIP() << "no gcc on PATH";
+    const std::string gcc = Canonical(*cc);
+    write("jolt.workspace", "workspace {\n  host_toolchain = \"gcc-gnu\"\n  rules          = \"build/rules\"\n}\n\nconfig linux-amd64-gnu {\n"
+                            "  os        = \"linux\"\n  arch      = \"amd64\"\n  toolchain = \"gcc-gnu\"\n}\n");
+    write("build/rules/toolchains.rules", "toolchain gcc-gnu : gcc {\n  cc  = \"" + gcc + "\"\n  cxx = \"" + Join(Dir(gcc), "g++") + "\"\n}\n");
+    write("lib/jolt.build", "task lib {\n  use rule.cxx.library\n  cxx.sources = [\"lib.c\"]\n}\n");
+    write("lib/lib.c", "int lib(void) { return 1; }\n");
+    std::string printed;
+    auto compile = [&](const std::string& request) -> std::optional<jolt::ident::Digest> {
+        jolt::engine::SessionOptions o;
+        o.cwd = ws;
+        o.cache_dir = Join(Dir(ws), "cache");
+        o.print = [&](const std::string& s) { printed += s; };
+        auto r = jolt::engine::InspectTask(o, request, jolt::engine::InspectLevel::debug);
+        if (!r.inspection) {
+            for (const auto& e : r.errors) ADD_FAILURE() << e;
+            return std::nullopt;
+        }
+        for (const auto& j : r.inspection->jobs) {
+            if (j.kind == "cxx.compile" && j.influences) return j.influences->toolchain;
+        }
+        return std::nullopt;
+    };
+    auto host = compile("lib@host");
+    ASSERT_TRUE(host) << printed;
+    EXPECT_EQ(host, compile("lib@linux-amd64-gnu"));
+    // The client says which toolchain host uses.
+    jolt::engine::SessionOptions o;
+    o.cwd = ws;
+    o.requests = {"lib@host"};
+    o.cache_dir = Join(Dir(ws), "cache");
+    auto r = jolt::engine::RunSession(o);
+    std::string notes;
+    for (const auto& n : r.notes) notes += n + "\n";
+    EXPECT_NE(notes.find("the builtin configuration host uses gcc-gnu for linux/amd64"), std::string::npos) << notes;
+}
+
+// DSL-011 last rule and S07: host_toolchain names a C/C++ toolchain; a rust
+// toolchain, or a name that isn't a toolchain, is an error naming it and
+// its location, and the build doesn't start.
+TEST_F(BuildTest, DSL011_S07_HostToolchainNamingARustToolchainIsAnError) {
+    write("jolt.workspace", "workspace {\n  host_toolchain = \"rust\"\n}\n");
+    write("lib/jolt.build", "task lib {\n}\n");
+    EXPECT_EQ(build({"lib"}), 1);
+    EXPECT_NE(errors().find("jolt.workspace:2:"), std::string::npos) << errors();
+    EXPECT_NE(errors().find("\"rust\""), std::string::npos) << errors();
+    EXPECT_NE(errors().find("host_toolchain names a C/C++ toolchain"), std::string::npos) << errors();
+    write("jolt.workspace", "workspace {\n  host_toolchain = \"gcc14\"\n}\n");
+    EXPECT_EQ(build({"lib"}), 1);
+    EXPECT_NE(errors().find("jolt.workspace:2:"), std::string::npos) << errors();
+    EXPECT_NE(errors().find("no toolchain named \"gcc14\""), std::string::npos) << errors();
+}
+
 TEST_F(BuildTest, ENGINE001_S03_RunningOutsideAnyWorkspaceFails) {
     std::string elsewhere = Join(Dir(ws), "elsewhere");
     MkdirAll(elsewhere);

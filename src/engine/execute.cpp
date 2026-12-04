@@ -37,6 +37,7 @@
 #include <tuple>
 #include <random>
 #include <set>
+#include <type_traits>
 
 namespace jolt::engine {
 
@@ -314,7 +315,7 @@ std::variant<Executor::Toolchain, std::string> Executor::toolchain(const dsl::Co
     // With --remote, the identity the scheduler chose (DIST-001), which may
     // take a while to be known: waited for outside discoverMu_, so that
     // other configurations' jobs don't wait for it.
-    std::optional<std::variant<ident::Digest, std::string>> remote;
+    std::optional<std::variant<ChosenToolchain, std::string>> remote;
     if (remoteToolchain_ && !own) remote = remoteToolchain_(c, "cxx");
     if (remote) {
         auto& id = *remote;
@@ -332,7 +333,10 @@ std::variant<Executor::Toolchain, std::string> Executor::toolchain(const dsl::Co
                 if (auto* lt = std::get_if<Toolchain>(&local)) t = std::move(*lt);
             }
             if (const dsl::Toolchain* named = c.CxxToolchain()) t.spec.kind = named->kind;
-            t.identity = std::get<ident::Digest>(id);
+            // Its identity and target are the workers' (DIST-001, RUST-001
+            // rule 8).
+            t.identity = std::get<ChosenToolchain>(id).identity;
+            t.spec.target = std::get<ChosenToolchain>(id).triple;
             t.chosen = true;
             result = std::move(t);
         }
@@ -356,14 +360,18 @@ namespace {
 // the scheduler's choice (DIST-001): this machine's of the same kind, if it
 // has one, for what the client resolves itself, with the chosen identity.
 template <class T>
-std::variant<T, std::string> withRemoteIdentity(const std::optional<std::variant<ident::Digest, std::string>>& remote,
+std::variant<T, std::string> withRemoteIdentity(const std::optional<std::variant<Executor::ChosenToolchain, std::string>>& remote,
                                                 const std::function<std::variant<T, std::string>()>& discover) {
     if (!remote) return discover();
     if (auto* e = std::get_if<std::string>(&*remote)) return *e;
     T t;
     if (auto local = discover(); std::holds_alternative<T>(local)) t = std::get<T>(std::move(local));
-    t.identity = std::get<ident::Digest>(*remote);
+    const auto& chosen = std::get<Executor::ChosenToolchain>(*remote);
+    t.identity = chosen.identity;
     t.store_paths.clear();  // the scheduler's choice, not this machine's Nix toolchain
+    // A rust toolchain's host triple is that of the workers' rustc, not of
+    // this machine's, if it has one (RUST-001 rule 8, DIST-001).
+    if constexpr (std::is_same_v<T, ident::RustToolchain>) t.host = chosen.triple;
     return t;
 }
 
@@ -379,7 +387,7 @@ std::variant<ident::GoToolchain, std::string> Executor::goToolchain(const dsl::C
     }
     // With --remote, the identity the scheduler chose, waited for outside
     // goMu_ (DIST-001).
-    std::optional<std::variant<ident::Digest, std::string>> remote;
+    std::optional<std::variant<ChosenToolchain, std::string>> remote;
     if (remoteToolchain_ && !own) remote = remoteToolchain_(c, "go");
     std::lock_guard discovering(goMu_);
     if (auto it = known.find(c.name); it != known.end()) return it->second;
@@ -427,7 +435,7 @@ std::variant<ident::RustToolchain, std::string> Executor::rustToolchain(const ds
     }
     // With --remote, the identity the scheduler chose, waited for outside
     // rustMu_ (DIST-001).
-    std::optional<std::variant<ident::Digest, std::string>> remote;
+    std::optional<std::variant<ChosenToolchain, std::string>> remote;
     if (remoteToolchain_ && !own) remote = remoteToolchain_(c, "rust");
     std::lock_guard discovering(rustMu_);
     if (auto it = known.find(c.name); it != known.end()) return it->second;
@@ -2739,6 +2747,18 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
             return res;
         }
         hostLinker = std::get<Toolchain>(std::move(ht));
+        // It must build for rustc's host triple: its target, as its driver
+        // reports it, or with --remote as the workers of the job's
+        // execution platform report it (RUST-001 rule 8, DIST-001).
+        if (!ident::TriplesMatch(hostLinker->spec.target, rt->host)) {
+            const dsl::Toolchain* named = std::get<const dsl::Config*>(hc)->CxxToolchain();
+            res.error = std::format("{}: it cross-compiles for {} on rustc's host triple {}, so the C/C++ toolchain \"{}\" of the configuration host "
+                                    "links its build scripts and procedural macros, but that toolchain targets {}, not {}; name a C/C++ toolchain "
+                                    "for {} with host_toolchain in jolt.workspace (DSL-011)",
+                                    req.name, rustTarget, rt->host, named ? named->name : hostLinker->spec.kind,
+                                    hostLinker->spec.target.empty() ? std::string("no known triple") : hostLinker->spec.target, rt->host, rt->host);
+            return res;
+        }
     }
     // The toolchain: a task's (DSL-016), whose identity is its kind and the
     // fingerprints of the jobs that produce it, or the machine's.
@@ -3916,6 +3936,13 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
             if (image) break;
             mounts.insert(exe);
             exes.push_back(exe);
+        }
+        // The rustdoc beside rustc, cargo's RUSTDOC (RUST-001 rules 1 and 3),
+        // under its path and the file it leads to.
+        if (!image && !rt->rustdoc.empty()) {
+            mounts.insert(rt->rustdoc);
+            mounts.insert(canonical(rt->rustdoc));
+            exes.push_back(rt->rustdoc);
         }
         auto [self, serr] = os::Readlink("/proc/self/exe");
         if (serr) {

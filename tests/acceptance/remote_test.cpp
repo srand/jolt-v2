@@ -126,6 +126,9 @@ public:
         // More toolchains it reports, by kind, each with an identity of
         // 32 times its character.
         std::vector<std::pair<std::string, char>> more = {};
+        // The triples of its toolchains, by their identities' characters
+        // (OfferedToolchain.triple, DIST-002); empty for the others.
+        std::map<char, std::string> triples = {};
     };
 
     TestWorker(Options o, std::string schedulerAddr, std::string cacheUrl, std::string token, std::string dir)
@@ -229,6 +232,7 @@ private:
         t->Version = o_.version;
         t->Path = "/usr/bin/g++";
         t->Identity = bytes(Identity());
+        if (auto tr = o_.triples.find(o_.identity); tr != o_.triples.end()) t->Triple = tr->second;
         r->Toolchains = gopp::append(std::move(r->Toolchains), t);
         for (const auto& [kind, c] : o_.more) {
             auto m = make_ptr<pb::OfferedToolchain>();
@@ -236,6 +240,7 @@ private:
             m->Version = kind == "rust" ? "1.80.0" : o_.version;
             m->Path = "/usr/bin/" + kind;
             m->Identity = bytes(std::string(32, c));
+            if (auto tr = o_.triples.find(c); tr != o_.triples.end()) m->Triple = tr->second;
             r->Toolchains = gopp::append(std::move(r->Toolchains), m);
         }
         if (!s->Send(e)) {
@@ -572,14 +577,53 @@ TEST_F(RemoteTest, DIST001_S06_JobsGoOnlyToWorkersWithTheBuildsToolchainIdentity
     EXPECT_TRUE(b.Ran().empty());
 }
 
+// The rust tests of DIST-001 (S28 to S30): PATH with dir first, or without
+// the directories that hold a rustc, and the package tool, whose build
+// script makes it a rust job that needs the host's toolchain when it
+// cross-compiles (RUST-001 rule 8).
+namespace {
+
+struct RustPath {
+    std::string old;
+    explicit RustPath(const std::string& dir) : old(gopp::os::Getenv("PATH").view()) {
+        std::string path = dir;
+        std::size_t k = 0;
+        while (k <= old.size()) {
+            std::size_t c = old.find(':', k);
+            std::string d = old.substr(k, c == std::string::npos ? std::string::npos : c - k);
+            if (!d.empty() && (!dir.empty() || !IsRegular(Join(d, "rustc")))) path += (path.empty() ? "" : ":") + d;
+            if (c == std::string::npos) break;
+            k = c + 1;
+        }
+        gopp::os::Setenv("PATH", path);
+    }
+    ~RustPath() { gopp::os::Setenv("PATH", old); }
+};
+
+jolt::ident::Digest identityOf(char c) {
+    jolt::ident::Digest d;
+    d.fill(static_cast<std::uint8_t>(c));
+    return d;
+}
+
+void rustPackage(const std::string& ws) {
+    write(Join(ws, "tool/jolt.build"), "task tool {\n  use rule.rust.executable\n}\n");
+    write(Join(ws, "tool/Cargo.toml"), "[package]\nname = \"tool\"\nversion = \"0.1.0\"\nedition = \"2021\"\n");
+    write(Join(ws, "tool/Cargo.lock"), "version = 4\n\n[[package]]\nname = \"tool\"\nversion = \"0.1.0\"\n");
+    write(Join(ws, "tool/build.rs"), "fn main() {}\n");
+    write(Join(ws, "tool/src/main.rs"), "fn main() {}\n");
+}
+
+}  // namespace
+
 // DIST-001 rule 10 and S28, RUST-001 rule 8: a rust job that
-// cross-compiles (a rustc of host triple x86_64-unknown-linux-gnu, the
-// target aarch64-unknown-linux-gnu), whose execution platform, linux arm64,
-// isn't the client's, linux amd64, gets the C/C++ toolchain of the builtin
-// configuration host of its kind chosen among the workers of its execution
-// platform, not of the client's. Its description lists the identities of
-// its three toolchains, in no particular order, and the worker of that
-// platform that reports them all runs it.
+// cross-compiles (the target riscv64gc-unknown-linux-gnu, on workers whose
+// rustc's host triple is aarch64-unknown-linux-gnu), whose execution
+// platform, linux arm64, isn't the client's, linux amd64, gets the C/C++
+// toolchain of the builtin configuration host of its kind chosen among the
+// workers of its execution platform, not of the client's. Its description
+// lists the identities of its three toolchains, in no particular order,
+// and the worker of that platform that reports them all runs it.
 TEST_F(RemoteTest, DIST001_S28_ACrossCompilingRustJobGetsTheHostToolchainOfItsExecutionPlatform) {
     auto host = jolt::dsl::HostConfig();
     if (auto* e = std::get_if<std::string>(&host)) GTEST_SKIP() << *e;
@@ -587,41 +631,97 @@ TEST_F(RemoteTest, DIST001_S28_ACrossCompilingRustJobGetsTheHostToolchainOfItsEx
     // so that the two have different identities.
     const std::string hostKind = std::get<jolt::dsl::Config>(host).attrs.at("toolchain").Plain();
     const std::string other = hostKind == "gcc" ? "clang" : "gcc";
-    const std::string bin = FakeRustToolchain(Join(base, "rust"), {"x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu"});
-    struct PathFirst {
-        std::string old;
-        explicit PathFirst(const std::string& dir) : old(gopp::os::Getenv("PATH").view()) { gopp::os::Setenv("PATH", dir + ":" + old); }
-        ~PathFirst() { gopp::os::Setenv("PATH", old); }
-    } path(bin);
+    RustPath path(FakeRustToolchain(Join(base, "rust"), {"x86_64-unknown-linux-gnu", "riscv64gc-unknown-linux-gnu"}));
     startScheduler();
-    workspace(true, "config linux-arm64 {\n  os        = \"linux\"\n  arch      = \"arm64\"\n  toolchain = [\"" + other + "\", \"rust\"]\n}\n");
-    write(Join(ws, "tool/jolt.build"), "task tool {\n  use rule.rust.executable\n}\n");
-    write(Join(ws, "tool/Cargo.toml"), "[package]\nname = \"tool\"\nversion = \"0.1.0\"\nedition = \"2021\"\n");
-    write(Join(ws, "tool/Cargo.lock"), "version = 4\n\n[[package]]\nname = \"tool\"\nversion = \"0.1.0\"\n");
-    write(Join(ws, "tool/build.rs"), "fn main() {}\n");
-    write(Join(ws, "tool/src/main.rs"), "fn main() {}\n");
+    workspace(true, "config linux-arm64 {\n  os        = \"linux\"\n  arch      = \"arm64\"\n  toolchain = [\"" + other + "\", \"rust-riscv\"]\n}\n");
+    write(Join(ws, "build/rules/rust.rules"), "toolchain rust-riscv : rust { target = \"riscv64gc-unknown-linux-gnu\" }\n");
+    rustPackage(ws);
     // x1, of the client's platform, has the host's kind and the rust
     // toolchain; a1, of linux arm64, the configuration's C/C++ toolchain
     // (C), the rust toolchain (R) and one of the host's kind (H).
-    auto& x1 = worker({.id = "x1", .kind = hostKind, .identity = 'A', .more = {{"rust", 'R'}}});
-    auto& a1 = worker({.id = "a1", .arch = "arm64", .kind = other, .identity = 'C', .more = {{"rust", 'R'}, {hostKind, 'H'}}});
+    auto& x1 = worker({.id = "x1", .kind = hostKind, .identity = 'A', .more = {{"rust", 'R'}},
+                       .triples = {{'A', "x86_64-linux-gnu"}, {'R', "aarch64-unknown-linux-gnu"}}});
+    auto& a1 = worker({.id = "a1", .arch = "arm64", .kind = other, .identity = 'C', .more = {{"rust", 'R'}, {hostKind, 'H'}},
+                       .triples = {{'C', "riscv64-linux-gnu"}, {'R', "aarch64-unknown-linux-gnu"}, {'H', "aarch64-linux-gnu"}}});
     auto r = build({"tool@linux-arm64"}, ciToken);
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
     EXPECT_TRUE(x1.Ran().empty());
-    auto id = [](char c) {
-        jolt::ident::Digest d;
-        d.fill(static_cast<std::uint8_t>(c));
-        return d;
-    };
     bool built = false;
     for (const auto& d : a1.Descriptions()) {
         if (d.influences.kind != "rust.build") continue;
         built = true;
-        std::vector<jolt::ident::Digest> listed = d.toolchains, want = {id('C'), id('R'), id('H')};
+        std::vector<jolt::ident::Digest> listed = d.toolchains, want = {identityOf('C'), identityOf('R'), identityOf('H')};
         std::sort(listed.begin(), listed.end());
         std::sort(want.begin(), want.end());
         EXPECT_EQ(listed, want) << d.name;
-        EXPECT_EQ(d.influences.toolchain, jolt::ident::RustJobIdentity(id('R'), "aarch64-unknown-linux-gnu", id('C'), id('H'))) << d.name;
+        EXPECT_EQ(d.influences.toolchain,
+                  jolt::ident::RustJobIdentity(identityOf('R'), "riscv64gc-unknown-linux-gnu", identityOf('C'), identityOf('H')))
+            << d.name;
+    }
+    EXPECT_TRUE(built) << printed;
+}
+
+// DIST-001 rule 10 and S29, RUST-001 rule 8: a client without rustc builds
+// for aarch64-unknown-linux-gnu on workers whose rustc has that host
+// triple: the job doesn't cross-compile, so it needs no toolchain of the
+// configuration host.
+TEST_F(RemoteTest, DIST001_S29_ARustJobForItsExecutionPlatformsHostTripleDoesntCrossCompileWhateverTheClientHas) {
+    auto host = jolt::dsl::HostConfig();
+    if (auto* e = std::get_if<std::string>(&host)) GTEST_SKIP() << *e;
+    const std::string hostKind = std::get<jolt::dsl::Config>(host).attrs.at("toolchain").Plain();
+    const std::string other = hostKind == "gcc" ? "clang" : "gcc";
+    RustPath path("");  // no rustc
+    startScheduler();
+    workspace(true, "config linux-arm64 {\n  os        = \"linux\"\n  arch      = \"arm64\"\n  toolchain = [\"" + other + "\", \"rust\"]\n}\n");
+    rustPackage(ws);
+    auto& a1 = worker({.id = "a1", .arch = "arm64", .kind = other, .identity = 'C', .more = {{"rust", 'R'}, {hostKind, 'H'}},
+                       .triples = {{'C', "aarch64-linux-gnu"}, {'R', "aarch64-unknown-linux-gnu"}, {'H', "aarch64-linux-gnu"}}});
+    auto r = build({"tool@linux-arm64"}, ciToken);
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    bool built = false;
+    for (const auto& d : a1.Descriptions()) {
+        if (d.influences.kind != "rust.build") continue;
+        built = true;
+        std::vector<jolt::ident::Digest> listed = d.toolchains, want = {identityOf('C'), identityOf('R')};
+        std::sort(listed.begin(), listed.end());
+        std::sort(want.begin(), want.end());
+        EXPECT_EQ(listed, want) << d.name;
+        EXPECT_EQ(d.influences.toolchain, jolt::ident::RustJobIdentity(identityOf('R'), "aarch64-unknown-linux-gnu", identityOf('C'), std::nullopt))
+            << d.name;
+    }
+    EXPECT_TRUE(built) << printed;
+}
+
+// DIST-001 rule 10 and S30, RUST-001 rule 8: the client's rustc has the
+// host triple x86_64-unknown-linux-gnu, the job's target, but the workers
+// of its execution platform, linux arm64, have a rustc of host triple
+// aarch64-unknown-linux-gnu: the job cross-compiles, and needs the
+// configuration host's toolchain of that platform.
+TEST_F(RemoteTest, DIST001_S30_ARustJobCrossCompilesWhenItsExecutionPlatformsRustcHasAnotherHostTriple) {
+    auto host = jolt::dsl::HostConfig();
+    if (auto* e = std::get_if<std::string>(&host)) GTEST_SKIP() << *e;
+    const std::string hostKind = std::get<jolt::dsl::Config>(host).attrs.at("toolchain").Plain();
+    const std::string other = hostKind == "gcc" ? "clang" : "gcc";
+    RustPath path(FakeRustToolchain(Join(base, "rust"), {"x86_64-unknown-linux-gnu"}));
+    startScheduler();
+    workspace(true, "config amd64-on-arm {\n  os        = \"linux\"\n  arch      = \"amd64\"\n  toolchain = [\"" + other +
+                        "\", \"rust\"]\n  exec {\n    os   = \"linux\"\n    arch = \"arm64\"\n  }\n}\n");
+    rustPackage(ws);
+    auto& a1 = worker({.id = "a1", .arch = "arm64", .kind = other, .identity = 'C', .more = {{"rust", 'R'}, {hostKind, 'H'}},
+                       .triples = {{'C', "x86_64-linux-gnu"}, {'R', "aarch64-unknown-linux-gnu"}, {'H', "aarch64-linux-gnu"}}});
+    auto r = build({"tool@amd64-on-arm"}, ciToken);
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    bool built = false;
+    for (const auto& d : a1.Descriptions()) {
+        if (d.influences.kind != "rust.build") continue;
+        built = true;
+        std::vector<jolt::ident::Digest> listed = d.toolchains, want = {identityOf('C'), identityOf('R'), identityOf('H')};
+        std::sort(listed.begin(), listed.end());
+        std::sort(want.begin(), want.end());
+        EXPECT_EQ(listed, want) << d.name;
+        EXPECT_EQ(d.influences.toolchain,
+                  jolt::ident::RustJobIdentity(identityOf('R'), "x86_64-unknown-linux-gnu", identityOf('C'), identityOf('H')))
+            << d.name;
     }
     EXPECT_TRUE(built) << printed;
 }

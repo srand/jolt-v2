@@ -337,8 +337,15 @@ public:
     // RUST-001), is the one the scheduler chose, or an error if none is
     // available; it may block until it is known. Nothing for a toolchain
     // whose identity the client computes on this machine: a Nix toolchain
-    // in a build that has a Nix environment (CXX-005, DIST-005).
-    using RemoteToolchain = std::function<std::optional<std::variant<ident::Digest, std::string>>(const dsl::Config&, const std::string& kind)>;
+    // in a build that has a Nix environment (CXX-005, DIST-005). With the
+    // identity, the triple its workers report for it (DIST-001, DIST-002):
+    // a C/C++ toolchain's target, a rust toolchain's rustc host triple,
+    // from which a rust job's cross-compiling is decided (RUST-001 rule 8).
+    struct ChosenToolchain {
+        ident::Digest identity{};
+        std::string triple;
+    };
+    using RemoteToolchain = std::function<std::optional<std::variant<ChosenToolchain, std::string>>(const dsl::Config&, const std::string& kind)>;
     void SetRemoteToolchain(RemoteToolchain f) { remoteToolchain_ = std::move(f); }
 
     // The build's Nix environment (DIST-005), if it has one: host programs,

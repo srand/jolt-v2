@@ -49,6 +49,14 @@ struct RemoteToolchainRequest {
     std::string version;   // the version of the configuration's toolchain definition, empty if unset (DSL-023)
 };
 
+// The scheduler's choice for a toolchain request (ToolchainChoice,
+// DIST-001): the identity, and the triple its workers report for it: a
+// C/C++ toolchain's target, rustc's host triple for rust (RUST-001 rule 8).
+struct RemoteToolchainChoice {
+    ident::Digest identity{};
+    std::string triple;
+};
+
 struct RemoteOptions {
     std::string url;     // https://<host>[:<port>], jolt.workspace's scheduler (DSL-011)
     std::string ca_pem;  // the workspace's ca, if any (SEC-001)
@@ -102,11 +110,11 @@ public:
     RemoteBuild(const RemoteBuild&) = delete;
     RemoteBuild& operator=(const RemoteBuild&) = delete;
 
-    // The identity the scheduler chose for toolchain request i, waiting
-    // until it is known; an error naming the configuration, the execution
-    // platform and the toolchain if no worker reports one within the
-    // scheduler's no-worker wait (DIST-001).
-    std::variant<ident::Digest, std::string> Toolchain(std::size_t i);
+    // The identity the scheduler chose for toolchain request i, with its
+    // triple, waiting until it is known; an error naming the configuration,
+    // the execution platform and the toolchain if no worker reports one
+    // within the scheduler's no-worker wait (DIST-001).
+    std::variant<RemoteToolchainChoice, std::string> Toolchain(std::size_t i);
 
     // Submits a cluster job; its job id. running is called once, when it
     // first runs on a worker (ENGINE-006's job line counts from then).

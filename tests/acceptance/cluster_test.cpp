@@ -2220,6 +2220,30 @@ TEST_F(ClusterTest, DIST002_S15_AWorkerReportsItsGoAndRustToolchains) {
     EXPECT_TRUE(contains(schedulerLog.str(), "rust 1.80.0 (" + rustc + ")")) << schedulerLog.str();
 }
 
+// DIST-002 rule 7 and S16: a worker reports each toolchain's triple: gcc's
+// target, as gcc -v reports it, and rustc's host triple; go's is empty.
+TEST_F(ClusterTest, DIST002_S16_AWorkerReportsTheTripleOfEachToolchain) {
+    fakeGoAndRust();
+    const std::string bin = Join(base, "s16-bin");
+    MkdirAll(bin);
+    auto gxx = OnPath("g++");
+    ASSERT_TRUE(gxx);
+    ASSERT_TRUE(Symlink(gcc, Join(bin, "gcc")));
+    ASSERT_TRUE(Symlink(*gxx, Join(bin, "g++")));
+    auto machine = jolt::ident::Output({gcc, "-dumpmachine"});
+    ASSERT_TRUE(machine);
+    std::string target = *machine;
+    while (!target.empty() && (target.back() == '\n' || target.back() == ' ')) target.pop_back();
+    const std::string path = bin + ":" + Join(base, "fake-go/bin") + ":" + Join(base, "fake-rust/bin");
+    const std::string go = Join(base, "fake-go/bin/go"), rustc = Join(base, "fake-rust/bin/rustc");
+    startWorker("w1", {.path = path});
+    EXPECT_TRUE(eventually([&] { return contains(schedulerLog.str(), "rust 1.80.0 (" + rustc + ") for x86_64-unknown-linux-gnu"); }))
+        << schedulerLog.str();
+    EXPECT_TRUE(contains(schedulerLog.str(), ") for " + target)) << schedulerLog.str();
+    EXPECT_TRUE(contains(schedulerLog.str(), "go 1.22.5 (" + go + ")")) << schedulerLog.str();
+    EXPECT_FALSE(contains(schedulerLog.str(), "go 1.22.5 (" + go + ") for")) << schedulerLog.str();
+}
+
 // DIST-001 rule 10 and S26: the scheduler chooses the go identity that a
 // worker reports, and the go.build job goes only to a worker that reports
 // it, where it runs with that go, with the local build's fingerprints.

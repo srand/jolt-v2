@@ -86,6 +86,8 @@ requirements:
     implementation:
       - src/dsl/workspace.hpp
       - src/dsl/workspace.cpp
+      - src/dsl/config.hpp
+      - src/dsl/config.cpp
       - src/cli/build.cpp
       - src/engine/session.cpp
     evidence:
@@ -93,6 +95,13 @@ requirements:
         ref: tests/dsl/workspace_test.cpp#DSL011
       - kind: acceptance
         ref: tests/acceptance/nix_shell_test.cpp#NixShellTest.DSL011_S05_ANixShellOutsideTheWorkspaceIsAnError
+      # host_toolchain (last rule, S06, S07): read by LoadWorkspaceSettings,
+      # checked against the workspace's toolchains by dsl::HostToolchain,
+      # and the builtin configuration host made with it (dsl::HostConfig).
+      - kind: acceptance
+        ref: tests/acceptance/build_test.cpp#BuildTest.DSL011_S06_HostToolchainNamesTheToolchainOfTheBuiltinConfigurationHost
+      - kind: acceptance
+        ref: tests/acceptance/build_test.cpp#BuildTest.DSL011_S07_HostToolchainNamingARustToolchainIsAnError
       - kind: security
         ref: tests/acceptance/shared_cache_test.cpp#SharedCacheTest.SEC001_S04_AServerCertificateOutsideTheOsRootsAndTheWorkspaceCaIsRefused
   - id: DSL-017
@@ -240,6 +249,8 @@ requirements:
         ref: tests/dsl/lexer_test.cpp#DSL005
       - kind: unit
         ref: tests/dsl/parser_test.cpp#DSL005Parser
+      - kind: acceptance
+        ref: tests/acceptance/build_test.cpp#BuildTest.DSL011_S06_HostToolchainNamesTheToolchainOfTheBuiltinConfigurationHost
   - id: DSL-006
     implementation:
       - src/dsl/eval.cpp
@@ -1616,6 +1627,15 @@ requirements:
         ref: tests/acceptance/remote_test.cpp#RemoteTest.DIST001_S28_ACrossCompilingRustJobGetsTheHostToolchainOfItsExecutionPlatform
       - kind: unit
         ref: tests/dist/worker_test.cpp#WorkerDIST001.AWorkerTellsTheConfigurationsCToolchainFromTheHostConfigurationsWhateverTheirOrder
+      # S29, S30 (decision 52): the scheduler returns the triple its workers
+      # report for a chosen identity (ToolchainChoice.triple); the client
+      # takes a rust toolchain's host triple from it, not from its own
+      # rustc, to decide whether a rust job cross-compiles, and a C/C++
+      # toolchain's target to check the host's (RUST-001 rule 8).
+      - kind: acceptance
+        ref: tests/acceptance/remote_test.cpp#RemoteTest.DIST001_S29_ARustJobForItsExecutionPlatformsHostTripleDoesntCrossCompileWhateverTheClientHas
+      - kind: acceptance
+        ref: tests/acceptance/remote_test.cpp#RemoteTest.DIST001_S30_ARustJobCrossCompilesWhenItsExecutionPlatformsRustcHasAnotherHostTriple
       - kind: acceptance
         ref: tests/acceptance/cluster_test.cpp#ClusterTest.DIST001_S26_AGoJobGoesOnlyToWorkersWithTheChosenGoToolchain
       - kind: unit
@@ -1775,6 +1795,10 @@ requirements:
       # that uses them (JobDescription.toolchains).
       - kind: acceptance
         ref: tests/acceptance/cluster_test.cpp#ClusterTest.DIST002_S15_AWorkerReportsItsGoAndRustToolchains
+      # S16: each toolchain's triple (OfferedToolchain.triple): a C/C++
+      # toolchain's target, rustc's host triple; the scheduler logs it.
+      - kind: acceptance
+        ref: tests/acceptance/cluster_test.cpp#ClusterTest.DIST002_S16_AWorkerReportsTheTripleOfEachToolchain
       - kind: contract
         ref: tests/dist/contract_test.cpp#ContractDIST002.AWorkerReportsGoAndRustToolchainsAsCToolchains
       - kind: acceptance
@@ -2965,6 +2989,32 @@ requirements:
         ref: tests/ident/rust_test.cpp#RustIdentityTest.RUST001_S11_ADistributionsRustcIsIdentifiedWithTheLibrariesItNeeds
       - kind: unit
         ref: tests/ident/rust_test.cpp#RustIdentityTest.RUST001_TheLibrariesAFileNeedsAreItsDtNeededEntries
+      # Rule 8 (decisions 49 and 52): the host configuration's C/C++
+      # toolchain must target rustc's host triple (ident::TriplesMatch,
+      # against ToolchainSpec.target, gcc -v's Target), or the job fails
+      # before it runs (S13); host_toolchain names one (S12, DSL-011). With
+      # --remote, rustc's host triple is the chosen rust identity's, as its
+      # workers report it (ToolchainChoice.triple, DIST-001 S29, S30).
+      # Rules 1 and 3 (decision 50): the rustdoc beside rustc counts in the
+      # identity (ident::RustIdentity outside the sysroot,
+      # ident::RustDistroIdentity, a Nix rustdoc's closure) and is mounted
+      # in the job, and rust::helper sets RUSTDOC to it (S14, RUST-002 S06).
+      - kind: acceptance
+        ref: tests/acceptance/rust_test.cpp#RustTest.RUST001_S12_BuildScriptsAreLinkedWithTheHostToolchainForRustcsHostTriple
+      - kind: integration
+        ref: tests/acceptance/rust_test.cpp#RustTest.RUST001_S12_BuildScriptsAreLinkedWithTheHostToolchainForRustcsHostTriple
+      - kind: acceptance
+        ref: tests/acceptance/root_test.cpp#RustLinkTest.RUST001_S13_AHostToolchainForAnotherTripleThanRustcsHostIsAnError
+      - kind: unit
+        ref: tests/ident/rust_test.cpp#RustTriples.RUST001_TriplesMatchWhateverTheirVendors
+      - kind: unit
+        ref: tests/ident/rust_test.cpp#RustIdentityTest.RUST001_S14_ADistributionsRustdocCountsInItsIdentity
+      - kind: unit
+        ref: tests/ident/rust_test.cpp#RustIdentityTest.RUST001_ARustdocOutsideTheSysrootCountsInTheIdentity
+      - kind: acceptance
+        ref: tests/acceptance/remote_test.cpp#RemoteTest.DIST001_S29_ARustJobForItsExecutionPlatformsHostTripleDoesntCrossCompileWhateverTheClientHas
+      - kind: acceptance
+        ref: tests/acceptance/remote_test.cpp#RemoteTest.DIST001_S30_ARustJobCrossCompilesWhenItsExecutionPlatformsRustcHasAnotherHostTriple
   # RUST-002: rule.rust.test over rust.test, rust.list and rust.report.
   # rust.test's helper runs cargo metadata (packages and library crates),
   # cargo test --no-run with JSON messages (each test executable's package)
@@ -3002,6 +3052,12 @@ requirements:
       # Rule 4: the result report.
       - kind: acceptance
         ref: tests/acceptance/rust_test.cpp#RustTest.DSL008_S51_RustTestReportFeedsALaterRuleOfTheSameTask
+      # Rule 3 and S06: doc tests run with RUSTDOC, the rustdoc beside
+      # rustc, for the musl target.
+      - kind: acceptance
+        ref: tests/acceptance/rust_test.cpp#RustTest.RUST002_S06_DocTestsRunWithTheRustdocBesideRustcForTheTarget
+      - kind: integration
+        ref: tests/acceptance/rust_test.cpp#RustTest.RUST002_S06_DocTestsRunWithTheRustdocBesideRustcForTheTarget
   # RUST-003: the primitive rust.crates, which runs no command: the
   # executor's runRustCrates over runLockfileFetch, which go.modules shares
   # (GO-003), parses Cargo.lock (src/rust/cargo.cpp, a TOML subset), plans

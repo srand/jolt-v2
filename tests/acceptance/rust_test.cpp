@@ -171,6 +171,12 @@ protected:
     std::string base, ws, cache;
     std::string printed;
     std::string cxx;  // the C/C++ toolchain of the gnu target's configuration
+    // The definition of the glibc gcc, if the machine has one as
+    // x86_64-unknown-linux-gnu-gcc: the toolchain gnu, also the builtin
+    // configuration host's (host_toolchain), which links build scripts and
+    // procedural macros for rustc's host triple when the target is musl
+    // (RUST-001 rule 8, DSL-011).
+    std::string gnuDef;
     gopp::ptr<gopp::httptest::Server> server;
     gopp::sync::Mutex mu;
     std::vector<std::string> requested;
@@ -209,15 +215,14 @@ protected:
         served["/crates/serde/serde-1.0.210.crate"] = serdeCrate;
         served["/crates/cc/cc-1.1.0.crate"] = ccCrate;
         // The gnu target links with a glibc gcc.
-        std::string defs;
         cxx = "gcc";
         if (auto gnu = onPath("x86_64-unknown-linux-gnu-gcc")) {
             // Its g++ is beside the gcc the name links to (shell.nix).
             const std::string gcc = Canonical(*gnu);
             cxx = "gnu";
-            defs = "toolchain gnu : gcc {\n  cc  = \"" + gcc + "\"\n  cxx = \"" + Join(gcc.substr(0, gcc.rfind('/')), "g++") + "\"\n}\n";
+            gnuDef = "toolchain gnu : gcc {\n  cc  = \"" + gcc + "\"\n  cxx = \"" + Join(gcc.substr(0, gcc.rfind('/')), "g++") + "\"\n}\n";
         }
-        workspace("[\"" + cxx + "\", \"rust\"]", defs);
+        workspace("[\"" + cxx + "\", \"rust\"]", "");
         write("tool/jolt.build", "task tool {\n  use rule.rust.executable\n}\n");
         write("tool/Cargo.toml", "[package]\nname = \"tool\"\nversion = \"0.1.0\"\nedition = \"2021\"\n");
         write("tool/Cargo.lock", cargoLock({{"tool", "0.1.0", "", {}}}));
@@ -230,11 +235,23 @@ protected:
         RemoveAll(base);
     }
 
+    // jolt.workspace with the configuration linux-amd64 of toolchain, and
+    // the definitions, with gnu's, the host's toolchain, if there is one.
     void workspace(const std::string& toolchain, const std::string& definitions) {
-        write("jolt.workspace", "workspace {\n  default_config = linux-amd64\n  rules          = \"rules\"\n}\n\nconfig linux-amd64 {\n  os        = \"linux\"\n"
-                                "  arch      = \"amd64\"\n  toolchain = " +
+        write("jolt.workspace", "workspace {\n  default_config = linux-amd64\n" +
+                                    std::string(gnuDef.empty() ? "" : "  host_toolchain = \"gnu\"\n") +
+                                    "  rules          = \"rules\"\n}\n\nconfig linux-amd64 {\n  os        = \"linux\"\n"
+                                    "  arch      = \"amd64\"\n  toolchain = " +
                                     toolchain + "\n}\n");
-        write("rules/toolchains.rules", definitions.empty() ? std::string("# none\n") : definitions);
+        const std::string all = gnuDef + definitions;
+        write("rules/toolchains.rules", all.empty() ? std::string("# none\n") : all);
+    }
+    // Whether the rustc on PATH has the standard library of target.
+    static bool hasTarget(const std::string& target) {
+        auto sysroot = jolt::ident::Output({"rustc", "--print", "sysroot"});
+        if (!sysroot) return false;
+        sysroot->erase(sysroot->find_last_not_of("\n") + 1);
+        return IsDir(Join(*sysroot, "lib/rustlib/" + target + "/lib"));
     }
     void write(const std::string& rel, const std::string& text) { WriteFile(Join(ws, rel), text); }
     SessionResult run(std::vector<std::string> requests) {
@@ -393,7 +410,45 @@ TEST_F(RustTest, RUST001_S06_AConfigurationWithoutARustToolchainCantBuildRust) {
     for (const char* s : {"\"tool\"", "rule.rust.executable", "\"linux-amd64\"", "names no rust toolchain"}) EXPECT_NE(e.find(s), std::string::npos) << s << "\n" << e;
 }
 
+// Rule 8 and S12: for the musl target, rustc's host triple
+// x86_64-unknown-linux-gnu, the build script, host code, is linked with the
+// glibc gcc that host_toolchain names, and the program with the
+// configuration's gcc for musl. Linked with the gcc for musl, against the
+// gnu standard library, the build script wouldn't link.
+TEST_F(RustTest, RUST001_S12_BuildScriptsAreLinkedWithTheHostToolchainForRustcsHostTriple) {
+    if (gnuDef.empty()) GTEST_SKIP() << "no x86_64-unknown-linux-gnu-gcc for the configuration host";
+    if (!hasTarget("x86_64-unknown-linux-musl")) GTEST_SKIP() << "the rustc on PATH has no standard library for x86_64-unknown-linux-musl";
+    workspace("[\"gcc\", \"rust-musl\"]", "toolchain rust-musl : rust { target = \"x86_64-unknown-linux-musl\" }\n");
+    write("tool/build.rs", "use std::io::Write;\n\nfn main() {\n    let out = std::env::var(\"OUT_DIR\").unwrap();\n"
+                           "    let mut f = std::fs::File::create(std::path::Path::new(&out).join(\"greeting.rs\")).unwrap();\n"
+                           "    writeln!(f, \"const GREETING: &str = \\\"hello from build.rs\\\";\").unwrap();\n}\n");
+    write("tool/src/main.rs", "include!(concat!(env!(\"OUT_DIR\"), \"/greeting.rs\"));\n\nfn main() {\n    println!(\"{}\", GREETING);\n}\n");
+    auto r = run({"tool"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    std::string notes;
+    for (const auto& n : r.notes) notes += n + "\n";
+    EXPECT_NE(notes.find("the builtin configuration host uses gnu"), std::string::npos) << notes;
+    EXPECT_EQ(runProgram(out("tool/bin/tool")), "hello from build.rs\n");
+}
+
 // ---- RUST-002
+
+// Rule 3 and S06: cargo test runs the doc tests with the rustdoc beside
+// rustc (RUSTDOC), which has the standard library of the musl target.
+TEST_F(RustTest, RUST002_S06_DocTestsRunWithTheRustdocBesideRustcForTheTarget) {
+    if (!hasTarget("x86_64-unknown-linux-musl")) GTEST_SKIP() << "the rustc on PATH has no standard library for x86_64-unknown-linux-musl";
+    auto rustc = onPath("rustc");
+    if (!IsRegular(Join(Dir(Canonical(*rustc)), "rustdoc"))) GTEST_SKIP() << "no rustdoc beside " << Canonical(*rustc);
+    testWorkspace();
+    workspace("[\"gcc\", \"rust-musl\"]", "toolchain rust-musl : rust { target = \"x86_64-unknown-linux-musl\" }\n");
+    write("tool/parse/src/lib.rs", "/// Escapes `<`.\n///\n/// ```\n/// assert_eq!(parse::escape(\"a<b\"), \"a&lt;b\");\n/// ```\n"
+                                   "pub fn escape(s: &str) -> String {\n    s.replace('<', \"&lt;\")\n}\n");
+    auto r = run({"tool.test"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_NE(printed.find("Doc-tests parse"), std::string::npos) << printed;
+    const std::string xml = ReadFile(out("tool.test/report/tool.test.xml"));
+    EXPECT_NE(xml.find("escape (line 3)"), std::string::npos) << xml;
+}
 
 TEST_F(RustTest, RUST002_S01_WithoutParallelOneJobTestsTheWholeWorkspace) {
     testWorkspace();
