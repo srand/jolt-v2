@@ -22,9 +22,9 @@ Feature: Write a job's command as a Python script that gets the rule's values as
 
   @DSL-025-S03
   Scenario: Braces inside Python strings and dicts don't end the block
-    Given the job's run is python { d = {"a": "{"}; print(f"{d['a']}}") } followed by more of the rule
+    Given the job's run is python { d = {"brace": "{"}; print(f"{d['brace']} and }}") } followed by more of the rule
     When the user runs "jolt build app"
-    Then the job runs that code, and the rest of the rule is read as the language
+    Then the job runs that code, which prints "{ and }", and the rest of the rule is read as the language
 
   @DSL-025-S04
   Scenario: Dependencies' artifacts are attributes of deps
@@ -51,3 +51,27 @@ Feature: Write a job's command as a Python script that gets the rule's values as
     Given line 7 of "rules/gen.rules" starts python { and the block is never closed
     When the user runs "jolt build app"
     Then evaluation fails with an error naming "rules/gen.rules" line 7
+
+  @DSL-025-S08
+  Scenario: A workspace's host python3 is used for python jobs
+    Given "rules/hosts.rules" has host python3 { dirs = ["/opt/py/lib"] }
+    When the user runs "jolt build app"
+    Then the python job runs the workspace's python3, may read "/opt/py/lib", and gets no error for defining python3
+
+  @DSL-025-S09
+  Scenario: Without a workspace definition, the fallback python3 is used
+    Given no rules file of the workspace defines host python3
+    When the user runs "jolt build app"
+    Then the python job runs the python3 found on the PATH of the machine that runs it, and may read the directories ../lib/python3* beside it
+
+  @DSL-025-S10
+  Scenario: task is the full instance name and counts in the fingerprint
+    Given the task "app" has param level: int = 1 and its python job prints task
+    When the user runs "jolt build app:level=2@linux-amd64-gcc" after "jolt build app:level=1@linux-amd64-gcc" succeeded
+    Then the job runs again and prints "app:level=2@linux-amd64-gcc"
+
+  @DSL-025-S11
+  Scenario: A python job waits for all of its dependencies' producers
+    Given the task "app" requires "lib" and "docs", and its python job reads only deps.headers.incpaths
+    When the user runs "jolt build app"
+    Then the python job starts only after every job that produces an artifact of "lib" and of "docs" has succeeded

@@ -50,3 +50,16 @@ Feature: Push a container image to a registry with rule.oci.push
     Given "app.push" requires no task with an image artifact
     When the user runs "jolt build app.push"
     Then the build fails with an evaluation error naming "app.push" and saying it requires no task with an image to push
+
+  @DOCKER-003-S07
+  Scenario: A task pushes an image it builds itself
+    Given "app/jolt.build" contains:
+      """
+      task app.release {
+        requires = [busybox]
+        img = use rule.oci.build { tags = ["registry.example/app:2.0"] }
+        use rule.oci.push { archive = [img.archive] }
+      }
+      """
+    When the user runs "jolt build app.release"
+    Then the oci.push job runs after the oci.build job of "app.release" and uploads its image to "registry.example/app:2.0"

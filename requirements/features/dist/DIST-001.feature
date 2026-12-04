@@ -191,3 +191,17 @@ Feature: Run a build's executing jobs on the cluster with --remote
     Given "lib" has been built once with the toolchain's compiler unchanged since
     When the user runs "jolt build lib" again after a change to "src/a.cpp"
     Then the compiler's files are not hashed again, and only "src/a.cpp" is
+
+  @DIST-001-S26
+  Scenario: A Go job goes only to workers with the chosen go toolchain
+    Given the configuration "linux-amd64-gcc" also names the toolchain go, and the task "svc" uses rule.go.executable (GO-001)
+    And worker "w1" reports go 1.23.4 and worker "w2" reports no go toolchain
+    When the user runs "jolt build --remote svc"
+    Then the scheduler chooses the go identity that "w1" reports, and the go.build job of "svc" is assigned to "w1" only
+
+  @DIST-001-S27
+  Scenario: A rust job that links with the C/C++ toolchain needs both identities
+    Given the configuration "linux-amd64-gcc" also names the toolchain rust, and the task "tool" uses rule.rust.executable (RUST-001)
+    And worker "w1" reports the chosen gcc and rust identities, and worker "w2" only the chosen rust identity
+    When the user runs "jolt build --remote tool"
+    Then the description of the rust.build job of "tool" names the chosen rust and gcc identities, and the job is assigned to "w1" only

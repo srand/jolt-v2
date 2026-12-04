@@ -119,8 +119,11 @@ dependency's install tree is left to that dependency's artifact; any other,
 such as `pthread`, is linked by its `-l` name after them, with the task's
 other link flags. The job writes the list to `jolt-pkgconfig.libs`, which
 the `archive` artifact names, and a link that reads it links those
-libraries in its place. A module it doesn't find fails the job, naming the
-module.
+libraries in its place, expanding the file when it runs; so `jolt inspect`
+shows `jolt-pkgconfig.libs` as the archive's file, not the libraries it
+lists. A module it doesn't find fails the job, naming the module.
+`cmake.pkgconfig` with `cmake.shared = true` is an evaluation error: set
+`cmake.libs` for shared libraries.
 
 ## rule.meson
 

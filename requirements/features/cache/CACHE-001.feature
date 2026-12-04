@@ -100,3 +100,10 @@ Feature: Store artifacts in a local cache shared by every build of the user
     When a job that reads it is staged again
     Then the client prints a warning naming the fingerprint of "lib/compile"
     And the artifact is no longer in the local cache
+
+  @CACHE-001-S13
+  Scenario: An unused image root is evicted like an artifact
+    Given the local cache holds the root of an image that no job has used for a week, and artifacts used since
+    And it is over its size limit
+    When a build stores a new artifact
+    Then the image root is evicted before the artifacts used after it, and a root that a running job uses is kept

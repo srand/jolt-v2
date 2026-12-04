@@ -16,7 +16,7 @@
     "A parameter is declared as param <name>: <type> with an optional list of allowed values (in [...]) and an optional default (= expression).",
     "A parameter without a default must be bound; building a task with an unbound parameter is an error naming the task and the parameter.",
     "Binding a parameter to a value outside its allowed values is an error naming the parameter, the value and the allowed values.",
-    "The command line binds parameters as jolt build <task>:<param>=<value>, and selects a configuration with @<config>, for example jolt build lib:debug=true@linux-amd64-gcc.",
+    "A build request on the command line is <task>[:<param>=<value>[,<param>=<value>...]][@<config>][:<job>]: the parameters follow one colon after the task name, separated by commas, @<config> selects a configuration, and :<job> names one job (ENGINE-010), for example jolt build lib:debug=true,opt=2@linux-amd64-gcc:src/a.o. A value may be quoted with single or double quotes inside the request; the quotes aren't part of the value, and inside them \",\", \":\" and \"@\" are literal, as in jolt build \"unittests:filter='A*:B*'\", which binds filter to A*:B*. An unquoted value ends at the first \",\", \"@\" or \":\". The form with one colon per parameter, lib:a=1:b=2, is an error with the hint \"params are separated by ',': lib:a=1,b=2\"; a request that binds a single parameter is the same in both forms.",
     "A task instance is a task with all parameters bound, in a configuration. Two requests for the same task with the same parameter values, in configurations that agree on every attribute the task reads, are one task instance, built once."
   ],
   "invariants": [],
@@ -30,7 +30,9 @@
     "DSL-004-S07",
     "DSL-004-S08",
     "DSL-004-S09",
-    "DSL-004-S10"
+    "DSL-004-S10",
+    "DSL-004-S11",
+    "DSL-004-S12"
   ],
   "contracts": [],
   "decisions": [

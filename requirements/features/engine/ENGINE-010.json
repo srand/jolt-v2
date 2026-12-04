@@ -9,7 +9,7 @@
     "The workspace contains a jolt.workspace file at its root."
   ],
   "rules": [
-    "A request may name one job of its task instance by appending :<output>, after its parameters and its configuration: <task>[:<param>=<value>...][@<config>][:<output>], for example jolt build jolt.lib@linux-armv7:src/cli/main.cpp.o. A part after : that holds no = is the output.",
+    "A request may name one job of its task instance by appending :<output>, after its parameters and its configuration: <task>[:<param>=<value>[,<param>=<value>...]][@<config>][:<output>], for example jolt build jolt.lib@linux-armv7:src/cli/main.cpp.o or jolt build lib:debug=true,opt=2@linux-amd64-gcc:src/a.o (DSL-004). A part after : that holds no = is the output.",
     "<output> is a declared output of a job of that task instance (DSL-008), and names that job. An output that no job of the task instance declares is an error before any job runs, naming the output and the task instance (exit code 1).",
     "Such a request makes that job needed (ENGINE-004) instead of the task instance's artifacts. The job and the jobs whose outputs it reads are looked up and, if they miss, run, as any needed job.",
     "The job's line and output are shown as for any executed job (ENGINE-006). A cache hit of the job itself prints a line saying so, naming the job, so that the user knows nothing ran.",

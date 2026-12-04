@@ -80,3 +80,17 @@ Feature: Run googletest programs with rule.googletest.run and publish their JUni
     When the user runs "jolt build unittests"
     Then "Shell.Runs" passes
     And without use host.sh the googletest.run job fails with the sandbox's error naming the path of sh
+
+  @CXX-007-S11
+  Scenario: A task runs a googletest program it builds itself
+    Given "tests/jolt.build" contains:
+      """
+      task selftest {
+        exe = use rule.cxx.executable { sources = ["test.cpp"] }
+        use rule.googletest.run { program = [exe.program] }
+        requires = [syslib.googletest]
+      }
+      """
+    When the user runs "jolt build selftest"
+    Then one googletest.run job runs the program that the link job of "selftest" produces, after that job
+    And the report artifact of "selftest" holds "selftest.xml"

@@ -28,7 +28,7 @@ Feature: Generate code from FlatBuffers schemas with rule.flatbuffers.cxx, go an
 
   @FLATBUF-001-S03
   Scenario: Generated Rust is included by the crate
-    Given the task "tool" has fb = use rule.flatbuffers.rust { schemas = ["msg/monster.fbs"] } and use rule.rust.executable { generated = fb.dir }
+    Given the task "tool" has fb = use rule.flatbuffers.rust { schemas = ["msg/monster.fbs"] } and use rule.rust.executable { generated = [fb.dir] }
     When the user runs "jolt build tool"
     Then flatc runs with --rust and the rust.build job runs with JOLT_GENERATED_DIR naming the directory of "monster_generated.rs"
 
@@ -49,3 +49,23 @@ Feature: Generate code from FlatBuffers schemas with rule.flatbuffers.cxx, go an
     Given "msg/monster.fbs" includes "common/vec.fbs" of the task "common", which uses rule.flatbuffers.cxx, and "msg" requires "common"
     When the user runs "jolt build msg"
     Then flatc runs with -I for the schemas of "common" and generates only "monster_generated.h"
+
+  @FLATBUF-001-S07
+  Scenario: gRPC with a schema the task generates is an evaluation error
+    Given the task "msg" has gen = use rule.gen.fbs, which produces "monster.fbs"
+    And its use block of rule.flatbuffers.cxx sets schemas = gen.schemas and grpc = true
+    When the user runs "jolt build msg"
+    Then the build fails with an evaluation error naming the schema "monster.fbs" and the param grpc
+
+  @FLATBUF-001-S08
+  Scenario: Go code is one file per schema, in the package named after package
+    Given the task "svc" has fb = use rule.flatbuffers.go { schemas = ["msg/monster.fbs"]  package = "internal/msg" }
+    When the user runs "jolt build svc"
+    Then flatc runs with --go --gen-onefile --go-namespace msg, and fb.sources holds "internal/msg/monster_generated.go" in the package msg
+
+  @FLATBUF-001-S09
+  Scenario: A gRPC schema whose namespace doesn't match the Go package is an evaluation error
+    Given "msg/monster.fbs" has namespace game.data and an rpc_service
+    And the task "svc" has fb = use rule.flatbuffers.go { schemas = ["msg/monster.fbs"]  package = "msg"  grpc = true }
+    When the user runs "jolt build svc"
+    Then the build fails with an evaluation error naming "msg/monster.fbs", the namespace "game.data" and the package "msg"

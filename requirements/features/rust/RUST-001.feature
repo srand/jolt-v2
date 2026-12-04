@@ -52,3 +52,24 @@ Feature: Build a Rust binary with rule.rust.executable
     Given the configuration "linux-amd64" has toolchain = "gcc"
     When the user runs "jolt build tool"
     Then the build fails with an evaluation error naming "tool", rule.rust.executable and the configuration "linux-amd64", saying it names no rust toolchain
+
+  @RUST-001-S07
+  Scenario: Without cc, the C/C++ toolchain still links the program
+    Given "tool" requires "crc" and doesn't set rust.cc
+    When the user runs "jolt build tool"
+    Then the rust.build job links the program with gcc's C driver as cargo's linker, without CC, CXX or AR and without the archive of "crc"
+    And its fingerprint covers the gcc toolchain's identity
+
+  @RUST-001-S08
+  Scenario: Build scripts are linked with the host configuration's toolchain when cross-compiling
+    Given the configuration "linux-arm64" has toolchain = ["gcc-aarch64", "rust"] and the builtin configuration host has the toolchain gcc
+    And "tool/build.rs" is a build script
+    When the user runs "jolt build tool@linux-arm64" on a linux amd64 machine
+    Then the build script is linked with the C driver of gcc, the toolchain of the configuration host, and the program with that of gcc-aarch64
+    And the job's fingerprint covers the identities of both C/C++ toolchains
+
+  @RUST-001-S09
+  Scenario: A distribution's rustc is identified without all of /usr
+    Given rustc and cargo are /usr/bin/rustc and /usr/bin/cargo, and rustc --print sysroot prints /usr
+    When the user runs "jolt build tool" twice, and a file of /usr/share that rustc doesn't load changes in between
+    Then the second build finds the rust.build job in the cache

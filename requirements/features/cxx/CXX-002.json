@@ -19,7 +19,8 @@
     "A shared library is built by one cxx.link job into the shared artifact, with the fields files (lib<name>.so on Linux, lib<name>.dylib on macOS, <name>.dll and its import library <name>.lib on Windows), libs, and runtime: the shared libraries it needs at run time, which are the files and runtime of its deps.shared. It is linked with the archives and shared libraries of its dependencies (deps.archive and deps.shared), its cxx.libs and its cxx.ldflags. Every compile of a shared library is position-independent.",
     "The archives that a shared library is linked with are not passed further up through it: a task that depends on the shared library sees its shared artifact, not those archives.",
     "On Linux a shared library's soname is lib<name>.so, and on macOS its install name is @rpath/lib<name>.dylib. With cxx.visibility = default it exports every global symbol, on Windows too (as CMake's WINDOWS_EXPORT_ALL_SYMBOLS). With cxx.visibility = hidden it exports only symbols the code marks for export.",
-    "In file names, characters of <name> (cxx.name) that a file name can't hold are percent-encoded as in ENGINE-004."
+    "In file names, characters of <name> (cxx.name) that a file name can't hold are percent-encoded as in ENGINE-004.",
+    "rule.cxx.library provides (DSL-008) library, the library it builds: the files of its archive artifact, or with cxx.shared = true those of its shared artifact, so that a later use line of the same task reads it as <result>.library, or, without an assigned result, as cxx.library in the family."
   ],
   "invariants": [],
   "scenarios": [

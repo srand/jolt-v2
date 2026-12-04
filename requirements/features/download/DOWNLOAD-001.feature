@@ -182,3 +182,9 @@ Feature: Download a file pinned by its SHA-256 with rule.http.get or rule.http.p
     And then use rule.cmake { srcdir = src.dir }
     When the user runs "jolt build zlib"
     Then the http job runs first, and the cmake job configures the project from the unpacked tree
+
+  @DOWNLOAD-001-S23
+  Scenario: strip doesn't apply to a single compressed file
+    Given a task "data" with use rule.http.get, http.url = "https://files.example/words.txt.xz", its sha256, http.extract = true and http.strip = 1
+    When the user runs "jolt build data"
+    Then tree/ of "data" holds the decompressed file "words.txt", not executable

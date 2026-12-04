@@ -9,7 +9,7 @@
     "The workspace contains a jolt.workspace file at its root."
   ],
   "rules": [
-    "jolt inspect <request> takes one request with the syntax of jolt build: <task>[:<param>=<value>...][@<config>] (DSL-004). A task that doesn't exist, a value outside a parameter's allowed values, or an unknown configuration is reported as jolt build reports it, with the same exit code (ENGINE-003).",
+    "jolt inspect <request> takes one request with the syntax of jolt build: <task>[:<param>=<value>[,<param>=<value>...]][@<config>] (DSL-004). A task that doesn't exist, a value outside a parameter's allowed values, or an unknown configuration is reported as jolt build reports it, with the same exit code (ENGINE-003).",
     "It shows the task's name; its documentation, which is the # comment lines directly above its task line, without the # and one space after it; and the file and line that define it.",
     "It shows each parameter: name, type, allowed values if it has any, default if it has one, its documentation (the # comment lines directly above its param line), and the value the request binds, marked when it is the default.",
     "If a parameter without a default isn't bound, it shows the above, then names the parameters that must be set to show the rest, and exits with code 0.",

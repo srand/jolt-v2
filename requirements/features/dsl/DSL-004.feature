@@ -15,7 +15,7 @@ Feature: Define tasks with typed parameters and unique names
 
   @DSL-004-S01
   Scenario: Parameters are bound from the command line
-    When the user runs "jolt build lib:backend=epoll:debug=true"
+    When the user runs "jolt build lib:backend=epoll,debug=true"
     Then the build has a task instance of "lib" with debug = true and backend = "epoll"
 
   @DSL-004-S02
@@ -74,3 +74,14 @@ Feature: Define tasks with typed parameters and unique names
     And line 1 of "net/jolt.build" is "component net-utils {", which uses class.library
     When the user runs "jolt build lib"
     Then evaluation fails with an error naming "net-utils.test", "net/jolt.build" line 1 and "classes/lib.classes" line 4
+
+  @DSL-004-S11
+  Scenario: A quoted value holds commas, colons and at signs
+    Given the task "lib" also has param pattern: string = "*"
+    When the user runs "jolt build \"lib:backend=epoll,pattern='A*:B*,C@D'\""
+    Then the build has a task instance of "lib" with backend = "epoll" and pattern = "A*:B*,C@D"
+
+  @DSL-004-S12
+  Scenario: One colon per parameter is an error with a hint
+    When the user runs "jolt build lib:backend=epoll:debug=true"
+    Then the build fails with an error saying "params are separated by ',': lib:backend=epoll,debug=true"

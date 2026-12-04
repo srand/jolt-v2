@@ -55,3 +55,18 @@ Feature: Generate C++ from .proto files with rule.protobuf.cxx
     When the user runs "jolt build api"
     Then the protobuf.generate job runs the host program protoc with the staged grpc_cpp_plugin of "grpc.plugin"
     And the library compiles "api.grpc.pb.cc"
+
+  @PROTO-001-S07
+  Scenario: Imports through a dependency's dependency
+    Given the tasks "a", "b" and "c" each use rule.protobuf.cxx for "a/a.proto", "b/b.proto" and "c/c.proto"
+    And "a/a.proto" has import "b.proto", and "b/b.proto" has import "c.proto"
+    And "a" requires only "b", and "b" requires "c"
+    When the user runs "jolt build a"
+    Then the protobuf.generate job of "a" runs protoc with -I for the .proto files of "b" and of "c", and generates only "a.pb.cc" and "a.pb.h"
+
+  @PROTO-001-S08
+  Scenario: Importing a .proto file that no dependency publishes fails the job
+    Given "common/types.proto" is a file of the directory of the task "common", which uses no protobuf rule and publishes no proto artifact
+    And "api" requires "common", and "api/api.proto" has import "common/types.proto"
+    When the user runs "jolt build api"
+    Then the protobuf.generate job of "api" fails, and its output names the import "common/types.proto" as not found

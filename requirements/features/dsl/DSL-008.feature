@@ -396,13 +396,19 @@ Feature: Write rules that declare jobs and compose within a task
     Then the later rule's job waits for the <producer> job and reads out.<field> as its input
 
     Examples:
-      | producer   | field   |
-      | http.get   | dir     |
-      | git        | dir     |
-      | patch      | dir     |
-      | cmake      | install |
-      | meson      | install |
-      | oci.pull   | archive |
+      | producer        | field   |
+      | http.get        | dir     |
+      | git             | dir     |
+      | patch           | dir     |
+      | cmake           | install |
+      | meson           | install |
+      | oci.pull        | archive |
+      | cxx.library     | library |
+      | googletest.run  | report  |
+      | go.test         | report  |
+      | rust.test       | report  |
+      | go.executable   | cache   |
+      | rust.executable | cache   |
 
   @DSL-008-S52
   Scenario: A tool param defaults to a host program
@@ -480,7 +486,7 @@ Feature: Write rules that declare jobs and compose within a task
           outputs = ["tree/"]
           run     = ["gen", "${out}/tree"]
         }
-        provides dir += outputs("tree/")
+        provides dir = outputs("tree/")[0]
         export headers { incpaths: list<path> = [] }
       }
       """
@@ -497,7 +503,14 @@ Feature: Write rules that declare jobs and compose within a task
 
   @DSL-008-S60
   Scenario: A field the rule provides after its export block can't be read there
-    Given rule tree.gen of DSL-008-S59 also has provides docs += outputs("tree/") after its export block
+    Given rule tree.gen of DSL-008-S59 also has provides docs = outputs("tree/")[0] after its export block
     And line 3 of "t/jolt.build" is "  export headers { incpaths = [r.docs] }"
     When the task "t" is evaluated
     Then evaluation fails with an error naming "docs", the field "dir" and "t/jolt.build" line 3
+
+  @DSL-008-S61
+  Scenario: A path a job produces is an error for a param that takes workspace paths only
+    Given line 2 of "svc/jolt.build" is "  src = use rule.http.get" with a valid url and sha256
+    And line 3 is "  use rule.go.executable { module = src.dir }"
+    When the task "svc" is evaluated
+    Then evaluation fails with an error naming rule.go.executable, the param module and "svc/jolt.build" line 3

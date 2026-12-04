@@ -20,7 +20,8 @@
     "The content hash of each file of an artifact in the local cache is checked once, and the result is recorded with the file's inode number, size, modification time and change time, to the nanosecond. A file is checked as it is stored, whether a job produced it or it was fetched from the shared cache, whose objects are also checked against their hashes as they arrive (CACHE-002). Whenever an artifact's file is read again (staged into a sandbox, copied to .jolt/out or uploaded), its inode number, size, modification time and change time are compared with the record, and its content hash is checked again only if any of them differs or it has no record; a file whose hash matches gets a new record. A file whose hash doesn't match makes the whole artifact corrupt: it is removed from the local cache, and the client prints a warning naming the fingerprint.",
     "Any write to a file changes its modification and change times, and replacing it changes its inode number, so a file changed in place or replaced, by a job, a user or any other program, is detected the next time it is read. Not detected: a change of a file's content that leaves its inode number, size, modification time and change time as recorded, such as silent corruption of the storage medium or a write to the block device that bypasses the file system. Such a file is used as it is; jolt clean removes it (ENGINE-012).",
     "A corrupt artifact found during a lookup counts as a miss. A corrupt artifact found while staging a job is an infrastructure failure: the job returns to ready (ENGINE-003) and is staged again from the shared cache if it holds an intact copy. If no cache holds one, the job fails after the requeue limit, with an error naming the corrupt artifact, and the next build rebuilds it.",
-    "If storing a succeeded job's artifact needs more space than is free, the cache first evicts unheld artifacts as above. If there still isn't enough free space, partial files are removed and the job fails with an error naming the cache directory and the space needed; the build failure policy applies (ENGINE-003)."
+    "If storing a succeeded job's artifact needs more space than is free, the cache first evicts unheld artifacts as above. If there still isn't enough free space, partial files are removed and the job fails with an error naming the cache directory and the space needed; the build failure policy applies (ENGINE-003).",
+    "The roots of images that jobs run in (SANDBOX-008), each unpacked once per machine into the local cache's directory roots/, named after the digest of the image's manifest, are local cache content like artifacts: they count toward its size (rule 8), are evicted together with artifacts, least recently used first, a root being used when it is unpacked and whenever a job is staged into it (rule 9), and are never evicted while a job uses one, in this process or another, as a held artifact isn't (rule 10)."
   ],
   "invariants": [
     "CACHE-INV-001",
@@ -39,7 +40,8 @@
     "CACHE-001-S09",
     "CACHE-001-S10",
     "CACHE-001-S11",
-    "CACHE-001-S12"
+    "CACHE-001-S12",
+    "CACHE-001-S13"
   ],
   "contracts": [],
   "decisions": [

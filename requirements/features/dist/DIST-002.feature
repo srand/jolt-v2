@@ -105,3 +105,10 @@ Feature: Start, register and stop a worker
     Then the worker registers again with the capability kvm only
     And the job it was running keeps running
     And a job that needs caps.secret.deploy is no longer placed on it
+
+  @DIST-002-S15
+  Scenario: A worker reports its go and rust toolchains
+    Given go 1.23.4 and rustc 1.83.0 with cargo are also on the PATH of the machine
+    When the operator runs "jolt worker"
+    Then it prints go 1.23.4 and rust 1.83.0 with their paths, besides gcc 13, gcc 14 and clang 18
+    And it registers with the scheduler, reporting the kind, version, path and identity of each of the five toolchains

@@ -60,3 +60,41 @@ Feature: Run a configuration's jobs inside an OCI image with root
     Given the image of "py.env" is for linux/arm64 and the configuration "py-env" is for linux/amd64
     When the user runs "jolt build test"
     Then the build fails with an error naming the configuration, the image's platform and the configuration's
+
+  @SANDBOX-008-S07
+  Scenario: An extracted image can't be a root
+    Given the task "py.env" builds its image with rule.oci.build and extract = true
+    When the user runs "jolt build test"
+    Then the build fails with an error naming the configuration "py-env" and the task "py.env", saying its image has no archive and is published as rootfs/ (rule.oci.build with extract = true)
+
+  @SANDBOX-008-S08
+  Scenario: A job Jolt performs itself runs as Jolt, not in the image
+    Given the task "data" in the configuration "py-env" downloads a file with rule.http.get (DOWNLOAD-001)
+    When the user runs "jolt build data@py-env"
+    Then the http job is performed by Jolt on the client's machine, outside the image of "py.env", as in any configuration
+
+  @SANDBOX-008-S09
+  Scenario: LANG and TZ come from the image
+    Given the image of "py.env" sets LANG=en_US.UTF-8 in its ENV and doesn't set TZ
+    When the user runs "jolt build test"
+    Then the job of "test" runs with LANG=en_US.UTF-8 and TZ=UTC
+
+  @SANDBOX-008-S10
+  Scenario: A job in an image sees the image's users and groups
+    Given the image of "py.env" has an /etc/passwd that lists the users root and app
+    And the job of "test" reads /etc/passwd
+    When the user runs "jolt build test"
+    Then it reads the image's /etc/passwd with root and app, not one that lists only jolt
+
+  @SANDBOX-008-S11
+  Scenario: A worker uses the drivers the client found inside the image
+    Given the image of "py.env" has gcc 13 at /opt/gcc/bin/gcc and the task "ext" compiles C in the configuration "py-env"
+    When the user runs "jolt build --remote ext@py-env"
+    Then each compile's description names the C/C++ toolchain gcc with the drivers "/opt/gcc/bin/gcc", "/opt/gcc/bin/g++" and its archiver, as the client found them
+    And the worker runs those drivers inside the image, without looking them up itself
+
+  @SANDBOX-008-S12
+  Scenario: A job in an image without its C/C++ toolchain fails on a worker
+    Given a worker is given a compile of "ext" in the image of "py.env" whose description names no C/C++ toolchain, as a client of another Jolt version sends it
+    When the worker stages the job
+    Then the job fails with an error naming the job and the image's digest

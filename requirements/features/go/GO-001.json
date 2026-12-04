@@ -32,7 +32,9 @@
     "GO-001-S08",
     "GO-001-S09"
   ],
-  "contracts": [],
+  "contracts": [
+    "contracts/scheduler.proto#Workers.Work"
+  ],
   "decisions": [
     "ADR-0004"
   ],

@@ -211,3 +211,15 @@ Feature: Build and install a CMake project with rule.cmake and use it from C/C++
     When the user runs "jolt build zlib"
     Then the cmake job waits for the http job and builds the project from its tree
     And changing only the archive's sha256 and url to another version builds the project again
+
+  @CMAKE-001-S27
+  Scenario: pkgconfig with shared libraries is an evaluation error
+    Given the task "abseil" has use rule.cmake { pkgconfig = ["absl_log"]  shared = true }
+    When the user runs "jolt build abseil"
+    Then the build fails with an evaluation error naming "abseil", cmake.pkgconfig and cmake.shared
+
+  @CMAKE-001-S28
+  Scenario: With pkgconfig, the archive artifact names the file that lists the libraries
+    Given the task "abseil" has use rule.cmake { pkgconfig = ["absl_log", "absl_strings"] }
+    When the user runs "jolt inspect abseil"
+    Then the archive artifact of "abseil" shows the file "jolt-pkgconfig.libs", which a link expands into the libraries it lists when it runs

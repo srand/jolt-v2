@@ -124,3 +124,15 @@ Feature: Build a container image from a Dockerfile with rule.oci.build
       | xz          | xz    |
       | zst         | zstd  |
       | lz4         | lz4   |
+
+  @DOCKER-001-S19
+  Scenario: A task that pulls and builds publishes the built image
+    Given the task "app.image" has base = use rule.oci.pull for "busybox:1.36" and then use rule.oci.build on a Dockerfile "FROM busybox:1.36"
+    When the user runs "jolt build app.image"
+    Then the image artifact of "app.image" holds the archive and digest of the built image, not of the pulled one
+
+  @DOCKER-001-S20
+  Scenario: Two dependencies with images of the same name are an error
+    Given the task "busybox.old" also pulls an image with name "busybox:1.36", and "app.image" requires both "busybox" and "busybox.old"
+    When the user runs "jolt build app.image"
+    Then the build fails with an evaluation error naming "busybox:1.36" and the tasks "busybox" and "busybox.old"

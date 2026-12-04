@@ -1,7 +1,7 @@
 // The scheduler's gRPC services (ADR-0010): between the client and the
 // scheduler (Builds), and between a worker and the scheduler (Workers).
 //
-// requirements: [CMAKE-002, CXX-001, DIST-001, DIST-002, DIST-003, DIST-004, DIST-005, DSL-015, DSL-018, ENGINE-003, ENGINE-004, ENGINE-006, ENGINE-007, IDENT-002, PKGCONFIG-002, SANDBOX-004, SANDBOX-005, SANDBOX-006, SANDBOX-007, SANDBOX-008, SEC-001]
+// requirements: [CMAKE-002, CXX-001, DIST-001, DIST-002, DIST-003, DIST-004, DIST-005, DSL-015, DSL-018, DSL-023, ENGINE-003, ENGINE-004, ENGINE-006, ENGINE-007, GO-001, IDENT-002, PKGCONFIG-002, RUST-001, SANDBOX-004, SANDBOX-005, SANDBOX-006, SANDBOX-007, SANDBOX-008, SEC-001]
 // invariants:   [CACHE-INV-002, CACHE-INV-004, IDENT-INV-001, SEC-INV-001]
 //
 // The build's Nix environment (DIST-005): a client that runs in a Nix shell
@@ -139,7 +139,9 @@ message OpenBuild {
   // BuildEvent.job_finished.
   bool keep_going = 2;
   // Every installed toolchain the build's configurations name, for which
-  // the scheduler chooses one identity (DIST-001). Toolchains that a task
+  // the scheduler chooses one identity (DIST-001): of each configuration,
+  // its C/C++ toolchain, its go toolchain (GO-001) and its rust toolchain
+  // (RUST-001), one request per kind. Toolchains that a task
   // provides (DSL-016) aren't listed: the client computes their identity.
   // A Nix toolchain (CXX-005) of a build that exports a Nix environment
   // isn't listed either: the client computes its identity from the
@@ -485,7 +487,8 @@ message RegisterWorker {
   uint64 total_memory = 4;
   uint32 cpu_limit = 5;           // ENGINE-005
   uint64 memory_threshold = 6;    // ENGINE-005, in bytes
-  // Its toolchains. It reports no host programs, system programs or system
+  // Its toolchains: C/C++, go and rust alike, each with its identity
+  // (DIST-002). It reports no host programs, system programs or system
   // libraries: inside a Nix environment they come from the environment, and
   // outside it the client's own identities apply (DIST-005).
   repeated OfferedToolchain toolchains = 7;
@@ -555,8 +558,8 @@ message AttemptRunning {
 }
 
 // The attempt goes back to ready, without failing the job (ENGINE-003):
-// staging failed because of infrastructure, the job's toolchain identity
-// changed (DIST-002, after a new register), the worker was stopped a
+// staging failed because of infrastructure, the identity of a toolchain the
+// job uses changed (DIST-002, after a new register), the worker was stopped a
 // second time (DIST-002), or the command succeeded but the worker couldn't
 // upload its artifact to the shared cache, for example while the cache is
 // unreachable (DIST-001). Each counts toward ENGINE-003's limit on returns
@@ -784,8 +787,24 @@ message JobDescription {
   // without looking them up again, so that it finds the client's toolchain
   // whatever drivers the toolchain's definition names, and asks them for
   // their version and directories as the client did. With root and without
-  // it, the job uses no C/C++ toolchain.
+  // it, the job uses no C/C++ toolchain: a worker given a job with root
+  // and without root_toolchain fails the job if it uses one, naming the job
+  // and the image, and never looks the drivers up itself. Clients and
+  // workers of different Jolt versions aren't supported together
+  // (SANDBOX-008).
   optional RootToolchain root_toolchain = 14;
+  // The identities the scheduler chose (ToolchainChoice.identity) of the
+  // toolchains the job uses, one per toolchain: its C/C++ toolchain's, its
+  // go toolchain's (GO-001) or its rust toolchain's (RUST-001); a go job
+  // with cgo and a rust job that links with the configuration's C/C++
+  // toolchain name both theirs. The scheduler assigns the job only to
+  // workers that offer each of them (OfferedToolchain.identity, DIST-001,
+  // DIST-002). influences.toolchain may combine several identities, or a
+  // rust toolchain's with its target (IDENT-001), and isn't compared with
+  // what workers offer. A toolchain the scheduler didn't choose isn't
+  // listed: one a task provides (DSL-016), the Nix toolchain of
+  // nix_toolchain, or one inside the image of root (SANDBOX-008).
+  repeated bytes toolchains = 15;
 }
 
 // The influences of IDENT-INV-001, as the client computed them.

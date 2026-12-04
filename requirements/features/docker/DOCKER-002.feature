@@ -53,3 +53,20 @@ Feature: Pull a container image pinned by its digest with rule.oci.pull
     And then use rule.oci.build on a Dockerfile "FROM busybox:1.36"
     When the user runs "jolt build app.image"
     Then the pull job runs first, and the build uses the pulled image without pulling anything
+
+  @DOCKER-002-S07
+  Scenario: Two unassigned pulls in one task each pull their own platform
+    Given the configuration of the task "bases" is for linux/amd64
+    And "bases" has an unassigned use rule.oci.pull that sets image, digest and platform = "linux/arm64"
+    And then a second unassigned use rule.oci.pull that sets image and digest of another image and no platform
+    When the user runs "jolt build bases"
+    Then the first pull job fetches its image for linux/arm64 and the second fetches its own image, under its own digest, for linux/amd64
+    And the second doesn't take the digest, name or platform that the first provided as oci.digest, oci.name and oci.platform
+
+  @DOCKER-002-S08
+  Scenario: A later image build gets the platform a pull provided
+    Given the configuration of the task "app.image" is for linux/amd64
+    And "app.image" has an unassigned use rule.oci.pull with platform = "linux/arm64" and name = "busybox:1.36"
+    And then use rule.oci.build on a Dockerfile "FROM busybox:1.36", without platform
+    When the user runs "jolt build app.image"
+    Then the image of "app.image" is built for linux/arm64

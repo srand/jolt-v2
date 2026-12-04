@@ -10,7 +10,7 @@
 | output directory | `.jolt` at the workspace root, where Jolt writes its output; never part of recipe discovery | |
 | recipe | A file named exactly `jolt.build`, at most one per directory | not: `*.jolt` (legacy Jolt's Python recipes) |
 | task | Named, parameterizable unit of work defined in a recipe | not: target, rule |
-| build request | A task to build, with parameter bindings and an optional configuration, as given to `jolt build` (for example `lib:debug=true@linux-amd64-gcc`); a bare `jolt build` requests the task named `default` | not: target |
+| build request | A task to build, with parameter bindings and an optional configuration, as given to `jolt build`: `<task>[:<param>=<value>[,<param>=<value>...]][@<config>][:<job>]`, the parameters after one colon and separated by commas (for example `lib:debug=true,opt=2@linux-amd64-gcc`, DSL-004); a bare `jolt build` requests the task named `default` | not: target |
 | task instance | A task with all of its parameters bound | not: variant, configuration |
 | job | Unit of scheduling and execution; may produce an artifact, create jobs, or both | not: action, step, executor |
 | rule | Reusable recipe logic (for example the builtin C/C++ rules) that tasks use; never runs by itself | not: task |
@@ -25,19 +25,19 @@
 | artifact | Cached output of a job, keyed by its fingerprint | not: output, package, result |
 | build | One `jolt build` invocation: its root jobs and every job they created | |
 | staging | Job state: assigned to a worker that is preparing its sandbox and fetching its inputs | not: running |
-| local cache | Cache on the machine that runs the client or a worker | not: client cache |
+| local cache | Cache on the machine that runs the client or a worker: artifacts, include records and the unpacked roots of images that jobs run in (CACHE-001, SANDBOX-008) | not: client cache |
 | shared cache | The cache all builds share over the network | not: remote cache, cache server |
 | hold | A build's protection of an artifact from eviction | not: lease, lock, pin (reserved for a later feature) |
 | worker | Process that runs jobs, with an OS, an architecture and toolchains | not: executor, agent, node |
 | scheduler | Assigns ready jobs to workers | not: coordinator, master |
 | client | The `jolt` process that a developer or CI runs | not: CLI (as a component name) |
-| toolchain | Compiler suite (gcc, clang or msvc), installed on the machine or provided by a task (DSL-016), identified by its kind, version, the hashes of its programs and runtime files, and the contents of its default include directories and sysroot (IDENT-001) | |
+| toolchain | Compiler suite (gcc, clang or msvc), or a go or rust toolchain (GO-001, RUST-001), installed on the machine, provided by a task (DSL-016) or found inside a configuration's image (SANDBOX-008), identified by its kind, version and files: for C/C++ the hashes of its programs and runtime files and the contents of its default include directories and sysroot, for go its GOROOT, for rust its sysroot, or for a distribution's rustc under /usr only rustc, cargo, lib/rustlib/ and the libraries rustc loads (IDENT-001, RUST-001) | |
 | configuration | Named set of attributes in `jolt.workspace`: target OS, architecture, toolchain, optional toolchain version and sysroot, any other attributes, and an execution platform | not: platform, profile, variant |
 | execution platform | The OS and architecture a configuration's jobs must run on (`exec`); defaults to the target's own | not: target, host |
 | resources | The CPUs, memory and time limit a job declares; used for scheduling and stopping hung jobs, never part of its fingerprint | not: requirements, limits, quota |
 | job kind | The primitive a job uses (for example `cxx.compile`), or `job` for a plain job block | not: job type |
 | sandbox | The confinement every executing job runs in: it reads only declared inputs, dependency artifacts, its toolchain and declared host programs, writes only its own directories, and has only a private loopback network, unless its rule grants it caps.network (SANDBOX-004) | not: container, jail |
-| host program | A program installed on the machine that runs a job (for example `python3`), defined once with `host` in a `*.rules` file (or built into Jolt), used in rules with `use host.<name>`, and fingerprinted by its executable's hash | not: tool (built by a task), toolchain |
+| host program | A program installed on the machine that runs a job (for example `python3`), defined once with `host` in a `*.rules` file (or built into Jolt), used in rules with `use host.<name>`, and fingerprinted by its executable's hash; python3 is a fallback that python jobs use when the workspace doesn't define it (DSL-025) | not: tool (built by a task), toolchain |
 | primitive | A job kind implemented in C++ inside Jolt (sandboxed command, C/C++ compile, link, archive) that rules use | not: rule |
 | named artifact | One of several artifacts a task publishes, such as `headers` or `archive` | |
 | class | Reusable set of task definitions in a `*.classes` file | not: rule, template |

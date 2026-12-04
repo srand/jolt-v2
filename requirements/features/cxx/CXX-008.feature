@@ -37,7 +37,7 @@ Feature: Run each googletest test suite as its own job, from a job that lists th
 
   @CXX-008-S03
   Scenario: The filter selects which suites get jobs
-    When the user runs "jolt build unittests:parallel=true:filter='Parser*'"
+    When the user runs "jolt build unittests:parallel=true,filter='Parser*'"
     Then only the googletest.suite job "Parser" is created, and it runs "Parser.Empty" and "Parser.Nested"
 
   @CXX-008-S04
@@ -57,7 +57,7 @@ Feature: Run each googletest test suite as its own job, from a job that lists th
 
   @CXX-008-S06
   Scenario: A filter that matches no test case creates no test job
-    When the user runs "jolt build unittests:parallel=true:filter='Nothing*'"
+    When the user runs "jolt build unittests:parallel=true,filter='Nothing*'"
     Then no googletest.suite job is created
     And "lib.tests.xml" holds no test case
     And the build succeeds
@@ -82,7 +82,7 @@ Feature: Run each googletest test suite as its own job, from a job that lists th
 
   @CXX-008-S10
   Scenario: A filter across suites runs only the matching cases of each suite
-    When the user runs "jolt build unittests:parallel=true:filter='*.Empty:*.Numbers'"
+    When the user runs "jolt build \"unittests:parallel=true,filter='*.Empty:*.Numbers'\""
     Then the googletest.suite job "Parser" runs the program with --gtest_filter=Parser.Empty
     And the googletest.suite job "Lexer" runs the program with --gtest_filter=Lexer.Numbers
     And "lib.tests.xml" holds the 2 test cases "Parser.Empty" and "Lexer.Numbers"

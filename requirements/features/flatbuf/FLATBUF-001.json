@@ -13,9 +13,10 @@
     "Each declares schemas (list<path>, no default), the .fbs files to compile; include_paths (list<path>, default the directories of schemas), flatc's -I directories, to which the include paths of the task's dependencies' flatbuffers artifacts are added; grpc (bool, default false); and flatc (tool, DSL-008, default host.flatc, the builtin host program flatc, DSL-015), which a task sets to another program as any tool param: flatbuffers.flatc = task <task>[@<config>] in task scope or flatc = task <task>[@<config>] in the use block. rule.flatbuffers.go also declares package (path, no default), as rule.protobuf.go does (PROTO-002).",
     "Each declares one job of the primitive job kind flatbuffers.generate, which runs flatc with the include paths, --gen-object-api off unless set in a flags param (list<string>, default []), and the language's option for all of schemas: --cpp, --go or --rust, and --grpc with grpc = true. It publishes the artifact flatbuffers (DSL-009) with the fields files (the .fbs files of schemas) and incpaths (their include paths), so that a task requiring it can include them; code is generated only for the task's own schemas.",
     "The result of rule.flatbuffers.cxx has sources (the generated .cc files, such as <name>.grpc.fb.cc with grpc; none without it), headers (<name>_generated.h, and the gRPC headers with grpc) and incpaths (their directory); that of rule.flatbuffers.go has sources, the generated .go files with the paths below the Go module they belong to, for rule.go.executable and rule.go.test (PROTO-002); that of rule.flatbuffers.rust has dir, the directory of the generated .rs files, for rule.rust.executable and rule.rust.test (PROTO-003).",
-    "The FlatBuffers runtime is a dependency the task declares itself: the flatbuffers headers (such as syslib.flatbuffers, DSL-018) for C++, and grpc++ with grpc; github.com/google/flatbuffers in go.mod for Go (GO-003); the flatbuffers crate in Cargo.lock for Rust (RUST-003).",
-    "flatc exiting with an error fails the job with its output (ENGINE-006). An empty schemas is an evaluation error naming the task. A flatc whose tool param is a host program that isn't found on the machine that runs the job fails the job with the error of DSL-015; one whose tool param names a task gets the errors of DSL-008's tool params.",
-    "The fingerprint of a flatbuffers.generate job covers the contents of its schemas and those they include, the params, and the identity of flatc (DSL-015, IDENT-INV-001)."
+    "The FlatBuffers runtime is a dependency the task declares itself: for C++ the flatbuffers headers (such as syslib.flatbuffers, DSL-018), and with grpc = true also grpc++ and protobuf (such as syslib.grpc and syslib.protobuf), which the generated gRPC code uses; github.com/google/flatbuffers in go.mod for Go (GO-003); the flatbuffers crate in Cargo.lock for Rust (RUST-003).",
+    "flatc exiting with an error fails the job with its output (ENGINE-006). An empty schemas is an evaluation error naming the task. A flatc whose tool param is a host program that isn't found on the machine that runs the job fails the job with the error of DSL-015; one whose tool param names a task gets the errors of DSL-008's tool params. With grpc = true, rule.flatbuffers.cxx and rule.flatbuffers.go read the rpc_service declarations of each schema when the task is evaluated, to know the files flatc writes for it: a schema that a job of the same task produces is then an evaluation error naming the schema and the param grpc.",
+    "The fingerprint of a flatbuffers.generate job covers the contents of its schemas and those they include, the params, and the identity of flatc (DSL-015, IDENT-INV-001).",
+    "rule.flatbuffers.go writes one file per schema, <name>_generated.go (flatc --gen-onefile), in the Go package named after the last element of package (flatc --go-namespace <name>), which flags can override, and with grpc = true also <service>_grpc.go for each rpc_service of the schema. With grpc = true, the last element of each schema's namespace must equal that package name, since flatc names the package of the gRPC code after the namespace: a schema whose namespace's last element differs is an evaluation error naming the schema, the namespace and the package."
   ],
   "invariants": [
     "IDENT-INV-001",
@@ -27,7 +28,10 @@
     "FLATBUF-001-S03",
     "FLATBUF-001-S04",
     "FLATBUF-001-S05",
-    "FLATBUF-001-S06"
+    "FLATBUF-001-S06",
+    "FLATBUF-001-S07",
+    "FLATBUF-001-S08",
+    "FLATBUF-001-S09"
   ],
   "contracts": [],
   "decisions": [

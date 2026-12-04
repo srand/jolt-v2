@@ -9,7 +9,7 @@ Feature: Generate Rust from .proto files with rule.protobuf.rust
       """
       task tool {
         pb = use rule.protobuf.rust { protos = ["proto/api.proto"] }
-        use rule.rust.executable { generated = pb.dir }
+        use rule.rust.executable { generated = [pb.dir] }
       }
       """
     And "tool/src/main.rs" has include!(concat!(env!("JOLT_GENERATED_DIR"), "/api.rs"))

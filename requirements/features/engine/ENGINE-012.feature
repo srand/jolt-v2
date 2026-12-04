@@ -46,3 +46,15 @@ Feature: Remove build results with jolt clean
     When the user runs "jolt clean --yes"
     Then that artifact is still in the local cache
     And the output names it as skipped
+
+  @ENGINE-012-S07
+  Scenario: Removing everything removes the image roots that no job uses
+    Given the local cache holds the roots of two images, and a running build has a job staged in one of them
+    When the user runs "jolt clean --yes"
+    Then the other root is removed, and the root in use is kept with a line naming its directory and saying a running job uses it
+
+  @ENGINE-012-S08
+  Scenario: Removing one task's results keeps the image roots
+    Given "app" is built in a configuration with a root (SANDBOX-008), so the local cache holds the root of its image
+    When the user runs "jolt clean app"
+    Then the artifacts of the jobs of "app" are removed, and the image root is kept

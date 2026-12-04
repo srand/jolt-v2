@@ -8,7 +8,10 @@ Feature: Generate Go from .proto files with rule.protobuf.go
     Given "svc/go.mod" requires google.golang.org/protobuf and "svc/jolt.build" contains:
       """
       task svc {
-        pb = use rule.protobuf.go { protos = ["api/api.proto"]  package = "api" }
+        pb = use rule.protobuf.go {
+          protos  = ["api/api.proto"]
+          package = "api"
+        }
         use rule.go.executable { sources = pb.sources }
       }
       """
@@ -24,3 +27,20 @@ Feature: Generate Go from .proto files with rule.protobuf.go
     Given the use block of the protobuf rule also sets grpc = true
     When the user runs "jolt build svc"
     Then protoc also runs protoc-gen-go-grpc and pb.sources holds "api/api_grpc.pb.go"
+
+  @PROTO-002-S03
+  Scenario: The Go module in a subdirectory of the task
+    Given "svc/go/go.mod" requires google.golang.org/protobuf and "svc/jolt.build" contains:
+      """
+      task svc {
+        go.module = "go"
+        pb = use rule.protobuf.go {
+          protos  = ["api/api.proto"]
+          package = "go/api"
+        }
+        use rule.go.executable { sources = pb.sources }
+      }
+      """
+    When the user runs "jolt build svc"
+    Then pb.sources holds "api/api.pb.go", its path below the module "svc/go"
+    And the go.build job builds the module "svc/go" with "api/api.pb.go" added to the package directory "svc/go/api" through -overlay
