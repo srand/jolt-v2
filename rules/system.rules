@@ -1,5 +1,6 @@
 # Libraries installed on the machine (DSL-018). go++ defines those it links
-# (liburing, openssl, zlib, stdcxxexp) in its own rules (DSL-022).
+# (liburing, openssl, zlib, stdcxxexp, and the codecs zstd, lz4, lzma and
+# bzip2) in its own rules (DSL-022).
 
 syslib googletest { libs = ["gtest"] }
 

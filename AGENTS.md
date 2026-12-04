@@ -69,8 +69,9 @@ scripts -p 'test_*.py'`.
 Jolt is also built with the new Jolt, in parallel with the legacy build:
 `jolt.workspace`, `jolt.build` and `third_party/jolt.build` describe the same
 build. go++ is an included workspace (DSL-022) with its own `jolt.workspace`
-and `jolt.build`, and its system libraries OpenSSL, zlib, liburing and
-libstdc++exp in its `rules/system.rules`; googletest and mimalloc are
+and `jolt.build`, and its system libraries OpenSSL, zlib, liburing,
+libstdc++exp and the codecs libzstd, liblz4, liblzma and libbz2 in its
+`rules/system.rules`; googletest and mimalloc are
 Jolt's (`rules/system.rules`, DSL-018). `shell.nix` provides GCC 16 for
 musl and those libraries as static musl libraries (CXX-005), among them
 mimalloc, which Jolt's programs link in place of musl's malloc (ADR-0016),

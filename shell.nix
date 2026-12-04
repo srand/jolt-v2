@@ -99,6 +99,22 @@ let
     openssl.dev
   ]) ++ [ "${grpcPkgConfig}" "${zlib.dev}/share/pkgconfig" ]);
 
+  # The codecs of the archives Jolt unpacks and writes (DOWNLOAD-001,
+  # DOCKER-001), through go++'s x/zstd, x/lz4, x/xz and compress/bzip2:
+  # static libraries only, the cmake ones configured with the binary
+  # cache's glibc cmake, as gtest is.
+  zstd = (musl.zstd.override { static = true; doCheck = false; buildContrib = false; }).overrideAttrs (old: {
+    nativeBuildInputs = [ pkgs.cmake ];
+  });
+  lz4 = musl.lz4.overrideAttrs (old: {
+    nativeBuildInputs = [ pkgs.cmake ];
+    cmakeFlags = (old.cmakeFlags or [ ]) ++ [ "-DBUILD_SHARED_LIBS=OFF" "-DBUILD_STATIC_LIBS=ON" ];
+  });
+  xz = musl.xz.override { enableStatic = true; };
+  bzip2 = (musl.bzip2.override { enableStatic = true; enableShared = false; }).overrideAttrs (old: {
+    postInstall = "";
+  });
+
   # meson on the minimal Python with zlib linked in statically, so that its
   # modules link nothing but glibc and libgcc. A job's sandbox lets meson's
   # interpreter read its own libraries, but not those that the full Python's
@@ -167,6 +183,10 @@ in
     zlib
     gtest
     mimalloc
+    zstd
+    lz4
+    xz
+    bzip2
     tools
   ];
   # python3 for the projects the tests of rule.cmake and rule.meson build
