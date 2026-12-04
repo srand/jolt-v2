@@ -5,6 +5,8 @@
 
 #include <gtest/gtest.h>
 
+#include <format>
+
 #include <map>
 
 using namespace jolt::rust;
@@ -81,6 +83,25 @@ TEST(RUST003, TomlErrorsNameTheLine) {
     r = ParseToml("a = 1\na = 2\n");
     ASSERT_TRUE(std::holds_alternative<TomlError>(r));
     EXPECT_NE(std::get<TomlError>(r).message.find("defined twice"), std::string::npos);
+}
+
+TEST(RUST003, ATableIsDefinedOnceWhereverTheDocumentPutsIt) {
+    // Many tables, so that the document's tables move as it grows: each is
+    // still told from the others.
+    std::string text;
+    for (int i = 0; i < 300; ++i) text += std::format("[t{}]\nk = {}\n[t{}.sub]\nk = 1\n[a.t{}]\nk = 1\n", i, i, i, i);
+    // Each table of an array of tables has its own subtables.
+    text += "[[bin]]\nname = \"a\"\n[bin.meta]\nk = 1\n[[bin]]\nname = \"b\"\n[bin.meta]\nk = 2\n";
+    auto r = ParseToml(text);
+    ASSERT_TRUE(std::holds_alternative<Toml>(r)) << std::get<TomlError>(r).line << ": " << std::get<TomlError>(r).message;
+    const Toml& t = std::get<Toml>(r);
+    EXPECT_EQ(t.Path({"t299", "k"})->text, "299");
+    ASSERT_EQ(t.Find("bin")->items.size(), 2u);
+    EXPECT_EQ(t.Find("bin")->items[1].Path({"meta", "k"})->text, "2");
+    // The same table twice is an error, also after many others.
+    r = ParseToml(text + "[t7.sub]\nk = 2\n");
+    ASSERT_TRUE(std::holds_alternative<TomlError>(r));
+    EXPECT_NE(std::get<TomlError>(r).message.find("the table [sub] is defined twice"), std::string::npos) << std::get<TomlError>(r).message;
 }
 
 TEST(RUST003, S01_CargoLockListsTheCratesOfCratesIoWithTheirChecksums) {

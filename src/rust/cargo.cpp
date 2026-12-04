@@ -75,7 +75,7 @@ private:
     std::string_view s_;
     std::size_t k_ = 0;
     // The tables a header defined, which another header mustn't define again.
-    std::set<const Toml*> defined_;
+    std::set<std::string> defined_;  // their tableId
 
     [[noreturn]] void fail(const std::string& message) const {
         int line = 1 + static_cast<int>(std::count(s_.begin(), s_.begin() + static_cast<std::ptrdiff_t>(std::min(k_, s_.size())), '\n'));
@@ -348,8 +348,32 @@ private:
             return &arr->items.back();
         }
         Toml* t = child(*at, last, true);
-        if (!defined_.insert(t).second) fail(std::format("the table [{}] is defined twice", last));
+        if (!defined_.insert(tableId(root, keys)).second) fail(std::format("the table [{}] is defined twice", last));
         return t;
+    }
+
+    // A table's identity: its keys, with the index of the element of each
+    // array of tables on the way, as tables move when the document grows,
+    // and so pointers to them don't name them.
+    static std::string tableId(const Toml& root, const std::vector<std::string>& keys) {
+        std::string id;
+        const Toml* at = &root;
+        for (const auto& key : keys) {
+            id += key;
+            id += '\0';
+            const Toml* next = nullptr;
+            for (const auto& [k, v] : at->keys) {
+                if (k == key) next = &v;
+            }
+            if (!next) break;
+            if (next->kind == Toml::Kind::array && !next->items.empty()) {
+                id += std::to_string(next->items.size() - 1);
+                id += '\0';
+                next = &next->items.back();
+            }
+            at = next;
+        }
+        return id;
     }
 };
 
