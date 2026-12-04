@@ -85,8 +85,8 @@ the local cache: see [cxx](../cxx/README.md#each-test-suite-in-a-job-of-its-own-
 $ jolt inspect "greeter:greeting='Hi, there',shout=true@release"
 greeter  (jolt.build line 4)
   Prints a greeting. Its parameters are bound on the command line, as in
-jolt build "greeter:greeting='Hi, there',shout=true", or by a requires
-entry.
+  jolt build "greeter:greeting='Hi, there',shout=true", or by a requires
+  entry.
 
 Parameters
   greeting: string = Hello    Hi, there

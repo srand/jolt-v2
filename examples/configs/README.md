@@ -43,7 +43,7 @@ repository's `shell.nix`).
 `banner`'s two instances started together, before either was in the
 cache, so both ran. `jolt inspect -vv banner@gcc-debug` and
 `jolt inspect -vv banner@gcc-release` show the same fingerprint for each of
-its jobs (`0640813f...` for the compile here), while those of `app` differ:
+its jobs (`859c2534...` for the compile here), while those of `app` differ:
 built one after the other, the second configuration runs nothing for
 `banner`. `jolt inspect app@gcc-release` shows what the instance reads of
 its configuration:
