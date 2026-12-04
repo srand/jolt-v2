@@ -39,6 +39,7 @@ int Clean(const CleanOptions& co, const std::string& cwd, io::Writer& out, io::W
     auto& cache = *std::get<std::unique_ptr<cache::LocalCache>>(opened);
     std::uint64_t freed = 0;
     std::vector<std::string> kept;
+    std::vector<std::string> inUse;  // the roots of images that running jobs use (SANDBOX-008)
 
     if (co.requests.empty()) {
         // Everything: the workspace's .jolt/out and .jolt/log, and the whole
@@ -57,9 +58,10 @@ int Clean(const CleanOptions& co, const std::string& cwd, io::Writer& out, io::W
             if (!co.confirm()) return 0;
         }
         for (const char* d : {".jolt/out", ".jolt/log"}) os::RemoveAll(filepath::Join(std::get<0>(ws), d));
-        auto [n, held] = cache.RemoveAll();
-        freed = n;
-        kept = held;
+        auto removed = cache.RemoveAll();
+        freed = removed.freed;
+        kept = removed.held;
+        inUse = removed.in_use;
     } else {
         // The artifacts of the requested task instances' jobs, their
         // compiles' include records, and their directories in .jolt/out.
@@ -84,6 +86,7 @@ int Clean(const CleanOptions& co, const std::string& cwd, io::Writer& out, io::W
         }
     }
     for (const auto& fp : kept) fmt::Println(out, "kept {}, which a running build holds", fp);
+    for (const auto& root : inUse) fmt::Println(out, "kept the image root {}, which a running job uses", root);
     fmt::Println(out, "freed {}", human(freed));
     return 0;
 }

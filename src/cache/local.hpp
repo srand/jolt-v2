@@ -156,16 +156,39 @@ public:
     void Hold(const std::string& fp, const std::string& build);
     void Release(const std::string& fp, const std::string& build);
 
+    // The roots of images that jobs run in (SANDBOX-008): an image unpacked
+    // once per machine into roots/<name>, named after the hex of its
+    // manifest's digest. They are local cache content as artifacts are
+    // (CACHE-001): they count toward the size limit, are evicted least
+    // recently used first, and RemoveAll removes them; but never while a
+    // job uses one (UseRoot), in this process or another.
+    std::string RootDir(const std::string& name) const;
+    // Moves the directory from, a root unpacked in the cache's tmp/, into
+    // place as roots/<name>, as just used. If another job placed it first,
+    // that one is kept. An error if it isn't there afterwards.
+    std::optional<std::string> PlaceRoot(const std::string& name, const std::string& from);
+    // Marks the root as in use until the returned handle is destroyed (a
+    // shared lock on its directory, which the system releases if the
+    // process dies), and as used now; nothing if it isn't there, or was
+    // removed while this waited.
+    std::shared_ptr<void> UseRoot(const std::string& name);
+
     // jolt clean (ENGINE-012). Removes an artifact unless a build holds it;
     // the bytes freed, or nothing if it is held. A missing artifact frees 0.
     std::optional<std::uint64_t> Remove(const std::string& fp);
     // Removes the include records of a compile's base fingerprint.
     void RemoveIncludeRecords(const std::string& base);
-    // Removes every artifact that no build holds and every include record;
-    // the bytes freed and the held artifacts it kept.
-    std::pair<std::uint64_t, std::vector<std::string>> RemoveAll();
+    // Removes every artifact that no build holds, every include record and
+    // every root that no job uses.
+    struct Removed {
+        std::uint64_t freed = 0;            // bytes
+        std::vector<std::string> held;      // the artifacts a build holds, kept
+        std::vector<std::string> in_use;    // the directories of the roots a job uses, kept
+    };
+    Removed RemoveAll();
 
-    // The bytes the cache's artifacts take, and eviction down to the limit.
+    // The bytes the cache's artifacts and roots take, and eviction down to
+    // the limit.
     std::uint64_t Size();
     void EvictToLimit();
 
@@ -199,6 +222,9 @@ private:
     void touch(const std::string& fp);
     bool held(const std::string& fp) const;
     void evict(std::uint64_t need);
+    // Removes a root unless a job uses it: the bytes freed, or nothing if
+    // it is in use. A missing root frees 0.
+    std::optional<std::uint64_t> removeRoot(const std::string& name);
 };
 
 }  // namespace jolt::cache

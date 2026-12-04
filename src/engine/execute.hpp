@@ -392,8 +392,10 @@ private:
         oci::RootFs fs;
         std::string path;
     };
-    // The image of a request's root, unpacked once per digest; nothing, if
-    // the image's artifact isn't in the local cache yet; or an error.
+    // The image of a request's root, unpacked once per digest, and in use
+    // while the returned pointer lives (LocalCache::UseRoot), so that
+    // nothing removes it from the local cache meanwhile; nothing, if the
+    // image's artifact isn't in the local cache yet; or an error.
     std::variant<std::shared_ptr<const Root>, std::monostate, std::string> rootOf(const RunRequest& req);
     gopp::sync::Mutex rootMu_;
     std::map<std::string, std::shared_ptr<gopp::sync::Mutex>> unpacking_;  // by digest

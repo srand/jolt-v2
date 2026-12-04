@@ -3,11 +3,14 @@
 // from a small static program the test builds first, which plays python3,
 // gcc, g++ and ar inside it, so that no registry or network is needed.
 #include "acceptance/image_program.hpp"
+#include "cache/local.hpp"
+#include "cli/clean.hpp"
 #include "engine/session.hpp"
 #include "ident/hash.hpp"
 #include "sandbox/helper.hpp"
 #include "sandbox/sandbox.hpp"
 
+#include <gopp/bytes.hpp>
 #include <gopp/os.hpp>
 
 #include <gtest/gtest.h>
@@ -348,4 +351,49 @@ TEST_F(RootTest, SANDBOX008_ARootTaskPinnedToItsOwnConfigurationIsAnError) {
     const std::string e = errors(r);
     EXPECT_NE(e.find("py-env"), std::string::npos) << e;
     EXPECT_NE(e.find("py.env"), std::string::npos) << e;
+}
+
+// The unpacked root is local cache content as artifacts are (CACHE-001,
+// ENGINE-012): it counts toward the size limit, is evicted when the cache is
+// over it and no job uses it, and is unpacked again by the next job that
+// needs it; jolt clean removes it.
+TEST_F(RootTest, SANDBOX008_TheUnpackedRootIsLocalCacheContent) {
+    auto r = run({"test"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    const std::string root = Join(cache, "roots", imageDigest().substr(7));
+    const std::string python3 = Join(root, "rootfs/usr/bin/python3");
+    ASSERT_TRUE(IsRegular(python3));
+    {
+        auto opened = jolt::cache::LocalCache::Open(cache);
+        auto& lc = *std::get<std::unique_ptr<jolt::cache::LocalCache>>(opened);
+        // Counted: the artifacts alone are less than the whole by the root.
+        std::uint64_t artifacts = 0;
+        for (const auto& rel : WalkTree(Join(cache, "artifacts"))) {
+            if (IsRegular(Join(cache, "artifacts", rel))) artifacts += ReadFile(Join(cache, "artifacts", rel)).size();
+        }
+        EXPECT_GE(lc.Size(), artifacts + ReadFile(python3).size());
+    }
+    {
+        // Over a limit of one byte, with no job running: evicted.
+        auto opened = jolt::cache::LocalCache::Open(cache, 1);
+        std::get<std::unique_ptr<jolt::cache::LocalCache>>(opened)->EvictToLimit();
+        EXPECT_FALSE(Exists(root));
+    }
+    // The next job that needs it unpacks it again.
+    std::string text = ReadFile(Join(ws, "tests/jolt.build"));
+    text.replace(text.find("secret.txt"), 10, "other.txt");
+    write("tests/jolt.build", text);
+    r = run({"test"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_NE(report().find("root: read-only\n"), std::string::npos) << report();
+    EXPECT_TRUE(IsRegular(python3));
+    // jolt clean --yes removes it with the artifacts.
+    jolt::cli::CleanOptions o;
+    o.yes = true;
+    o.cache_dir = cache;
+    gopp::bytes::Buffer out, err;
+    ASSERT_EQ(jolt::cli::Clean(o, ws, out, err), 0) << out.String().str() << err.String().str();
+    EXPECT_FALSE(Exists(root));
+    EXPECT_TRUE(ReadDirNames(Join(cache, "roots")).empty());
+    EXPECT_TRUE(ReadDirNames(Join(cache, "tmp")).empty());
 }

@@ -225,6 +225,117 @@ TEST_F(LocalCacheTest, S08_CorruptArtifactIsRemoved) {
     EXPECT_FALSE(c->Has(fp('7')));
 }
 
+// ---- the roots of images (SANDBOX-008), which are local cache content as
+// artifacts are (CACHE-001, ENGINE-012)
+
+namespace {
+
+// Places a root named after c, with a file of n bytes, as a job's unpacking
+// does; the root's directory.
+std::string placeRoot(LocalCache& c, const std::string& name, std::size_t n) {
+    const std::string from = join(c.Dir(), "tmp", "unpacked-" + name.substr(0, 4));
+    writeFile(join(from, "rootfs", "usr", "bin", "tool"), std::string(n, 'r'));
+    writeFile(join(from, "config.json"), "{}");
+    EXPECT_FALSE(c.PlaceRoot(name, from));
+    return c.RootDir(name);
+}
+
+}  // namespace
+
+TEST_F(LocalCacheTest, CACHE001_ARootCountsTowardTheSizeLimit) {
+    auto c = open(100000);
+    write("big", std::string(4000, 'x'));
+    ASSERT_FALSE(c->Store(fp('1'), out, {"big"}, ""));
+    const std::uint64_t before = c->Size();
+    const std::string root = placeRoot(*c, fp('a'), 3000);
+    EXPECT_EQ(root, join(cacheDir, "roots", fp('a')));
+    EXPECT_TRUE(isRegular(join(root, "rootfs", "usr", "bin", "tool")));
+    EXPECT_GE(c->Size(), before + 3000);
+    EXPECT_LT(c->Size(), before + 3100);
+}
+
+TEST_F(LocalCacheTest, CACHE001_TheLeastRecentlyUsedRootIsEvictedAsAnArtifact) {
+    auto c = open(10000);
+    write("big", std::string(4000, 'x'));
+    const std::string root = placeRoot(*c, fp('a'), 4000);
+    sleepMs(20);
+    ASSERT_FALSE(c->Store(fp('1'), out, {"big"}, ""));
+    sleepMs(20);
+    // A third 4000 bytes: the root, the least recently used, goes.
+    ASSERT_FALSE(c->Store(fp('2'), out, {"big"}, ""));
+    EXPECT_FALSE(exists(root));
+    EXPECT_TRUE(c->Has(fp('1')));
+    EXPECT_TRUE(c->Has(fp('2')));
+    EXPECT_LE(c->Size(), 10000u);
+    // Nothing of it is left behind.
+    EXPECT_TRUE(isEmptyDir(join(cacheDir, "tmp")));
+    EXPECT_FALSE(c->UseRoot(fp('a')));
+}
+
+TEST_F(LocalCacheTest, CACHE001_AUsedRootIsntTheLeastRecentlyUsed) {
+    auto c = open(10000);
+    write("big", std::string(4000, 'x'));
+    const std::string root = placeRoot(*c, fp('a'), 4000);
+    sleepMs(20);
+    ASSERT_FALSE(c->Store(fp('1'), out, {"big"}, ""));
+    sleepMs(20);
+    ASSERT_TRUE(c->UseRoot(fp('a')));  // a use, released at once: now 1 is the least recently used
+    sleepMs(20);
+    ASSERT_FALSE(c->Store(fp('2'), out, {"big"}, ""));
+    EXPECT_TRUE(exists(root));
+    EXPECT_FALSE(c->Has(fp('1')));
+}
+
+TEST_F(LocalCacheTest, CACHE001_ARootAJobUsesIsNeverEvicted) {
+    auto c = open(10000);
+    write("big", std::string(4000, 'x'));
+    const std::string root = placeRoot(*c, fp('a'), 4000);
+    auto use = c->UseRoot(fp('a'));
+    ASSERT_TRUE(use);
+    sleepMs(20);
+    ASSERT_FALSE(c->Store(fp('1'), out, {"big"}, ""));
+    ASSERT_FALSE(c->Store(fp('2'), out, {"big"}, ""));
+    ASSERT_FALSE(c->Store(fp('3'), out, {"big"}, ""));
+    EXPECT_TRUE(isRegular(join(root, "rootfs", "usr", "bin", "tool")));
+    EXPECT_FALSE(c->Has(fp('1')));
+    // With a lower limit, as another build's, only the root would be left:
+    // it stays over the limit while a job uses it (the lock is on the
+    // directory, whoever opens it).
+    auto other = open(3000);
+    other->EvictToLimit();
+    EXPECT_TRUE(exists(root));
+    EXPECT_FALSE(other->Has(fp('3')));
+    EXPECT_GT(other->Size(), 3000u);
+    // Once no job uses it, it is evicted as any other content.
+    use.reset();
+    other->EvictToLimit();
+    EXPECT_FALSE(exists(root));
+    EXPECT_EQ(other->Size(), 0u);
+}
+
+TEST_F(LocalCacheTest, ENGINE012_RemoveAllRemovesRootsButNotOneAJobUses) {
+    auto c = open();
+    write("big", std::string(4000, 'x'));
+    ASSERT_FALSE(c->Store(fp('1'), out, {"big"}, ""));
+    const std::string unused = placeRoot(*c, fp('a'), 3000);
+    const std::string used = placeRoot(*c, fp('b'), 2000);
+    auto use = c->UseRoot(fp('b'));
+    ASSERT_TRUE(use);
+    auto removed = c->RemoveAll();
+    EXPECT_FALSE(c->Has(fp('1')));
+    EXPECT_FALSE(exists(unused));
+    EXPECT_TRUE(isRegular(join(used, "rootfs", "usr", "bin", "tool")));
+    EXPECT_EQ(removed.in_use, std::vector<std::string>{used});
+    EXPECT_TRUE(removed.held.empty());
+    EXPECT_GE(removed.freed, 7000u);
+    EXPECT_LT(removed.freed, 9000u);
+    use.reset();
+    removed = c->RemoveAll();
+    EXPECT_FALSE(exists(used));
+    EXPECT_TRUE(removed.in_use.empty());
+    EXPECT_EQ(c->Size(), 0u);
+}
+
 TEST_F(LocalCacheTest, MissingOutputIsAnError) {
     auto c = open();
     auto err = c->Store(fp('8'), out, {"nothing"}, "");

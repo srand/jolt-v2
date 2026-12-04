@@ -547,21 +547,51 @@ std::variant<std::shared_ptr<const Executor::Root>, std::monostate, std::string>
     std::shared_ptr<gopp::sync::Mutex> once;
     {
         std::lock_guard lock(rootMu_);
-        if (auto it = roots_.find(digest); it != roots_.end()) return it->second;
         auto& m = unpacking_[digest];
         if (!m) m = std::make_shared<gopp::sync::Mutex>();
         once = m;
     }
-    // One unpacking per image in this process; another process's is in
-    // place once its directory is renamed into place.
-    std::lock_guard unpacking(*once);
-    {
-        std::lock_guard lock(rootMu_);
-        if (auto it = roots_.find(digest); it != roots_.end()) return it->second;
-    }
-    const std::string dir = slash(slash(cache_.Dir(), "roots"), oci::HexPart(digest));
-    auto fs = oci::ReadRootFs(dir, digest);
-    if (std::holds_alternative<std::string>(fs)) {
+    const std::string name = oci::HexPart(digest);
+    const std::string dir = cache_.RootDir(name);
+    // The root is in use while the returned pointer lives, so that neither
+    // eviction nor jolt clean removes it meanwhile (CACHE-001, ENGINE-012);
+    // one removed before is unpacked again.
+    bool placed = false;
+    for (int attempt = 0;; ++attempt) {
+        if (auto use = cache_.UseRoot(name)) {
+            std::shared_ptr<const Root> known;
+            {
+                std::lock_guard lock(rootMu_);
+                if (auto it = roots_.find(digest); it != roots_.end()) known = it->second;
+            }
+            if (!known) {
+                auto fs = oci::ReadRootFs(dir, digest);
+                if (auto* e = std::get_if<std::string>(&fs)) return std::format("{}: the image of its root task \"{}\": {}", req.name, image.task, *e);
+                auto r = std::make_shared<Root>();
+                r->fs = std::get<oci::RootFs>(std::move(fs));
+                r->path = DefaultImagePath;
+                for (const auto& [k, v] : r->fs.env) {
+                    if (k == "PATH") r->path = v;
+                }
+                std::lock_guard lock(rootMu_);
+                roots_[digest] = r;
+                known = r;
+            }
+            // A root unpacked here makes room for itself, as a stored
+            // artifact does (CACHE-001); this one is in use.
+            if (placed) cache_.EvictToLimit();
+            struct InUse {
+                std::shared_ptr<const Root> root;
+                std::shared_ptr<void> use;
+            };
+            auto u = std::make_shared<InUse>(InUse{known, std::move(use)});
+            return std::shared_ptr<const Root>(u, u->root.get());
+        }
+        if (attempt == 2) return std::format("{}: can't place the image of its root task \"{}\" at {}", req.name, image.task, dir);
+        // One unpacking per image in this process; another process's is in
+        // place once its directory is renamed into place.
+        std::lock_guard one(*once);
+        if (isDirectory(dir)) continue;
         auto unpacking = activity(std::format("unpacking the image {} of {}", digest, image.task));  // ENGINE-006
         if (auto e = cache_.Check(hex, archive)) return std::format("{}: the image of its root task \"{}\": {}", req.name, image.task, *e);
         // Unpacked beside the cache's other partial data, which is removed
@@ -573,22 +603,11 @@ std::variant<std::shared_ptr<const Executor::Root>, std::monostate, std::string>
         } cleanup{tmp};
         auto unpacked = oci::UnpackRootFs(slash(cache_.FilesDir(hex), archive), digest, slash(tmp, "root"), slash(tmp, "scratch"));
         if (auto* e = std::get_if<std::string>(&unpacked)) return std::format("{}: the image of its root task \"{}\": {}", req.name, image.task, *e);
-        os::MkdirAll(parentPath(dir), 0777);
-        if (os::Rename(slash(tmp, "root"), dir) && !isDirectory(dir)) {
+        if (auto e = cache_.PlaceRoot(name, slash(tmp, "root"))) {
             return std::format("{}: can't place the image of its root task \"{}\" at {}", req.name, image.task, dir);
         }
-        fs = oci::ReadRootFs(dir, digest);
-        if (auto* e = std::get_if<std::string>(&fs)) return std::format("{}: the image of its root task \"{}\": {}", req.name, image.task, *e);
+        placed = true;
     }
-    auto r = std::make_shared<Root>();
-    r->fs = std::get<oci::RootFs>(std::move(fs));
-    r->path = DefaultImagePath;
-    for (const auto& [k, v] : r->fs.env) {
-        if (k == "PATH") r->path = v;
-    }
-    std::lock_guard lock(rootMu_);
-    roots_[digest] = r;
-    return std::shared_ptr<const Root>(r);
 }
 
 std::optional<std::string> Executor::inRoot(const Root& r, const std::string& name) const {

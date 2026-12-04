@@ -282,7 +282,10 @@ Every job of a task instance in the configuration that runs a command then
 runs inside the image:
 
 - The image is `/`, read-only. Jolt unpacks its layers itself, once per
-  image digest, into the local cache, checking each layer's digest.
+  image digest, into the local cache, checking each layer's digest. The
+  unpacked image counts toward the cache's size limit and is evicted, least
+  recently used first, like an artifact, but never while a job runs in it;
+  `jolt clean` removes it. A job that needs it again unpacks it again.
 - The job's inputs, the dependency artifacts it reads, `${out}` and its
   temp and home directories are mounted on top at their usual paths; the
   temp directory is `/tmp`. Nothing else of the machine is visible.

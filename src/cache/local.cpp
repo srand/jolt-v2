@@ -754,6 +754,78 @@ std::uint64_t regularBytes(const std::string& dir) {
 
 }  // namespace
 
+std::string LocalCache::RootDir(const std::string& name) const { return filepath::Join(dir_, "roots", name).str(); }
+
+namespace {
+
+// A root in use: its directory open with a shared lock, until destroyed.
+struct RootUse {
+    ptr<os::File> dir;
+    ~RootUse() {
+        if (dir) (void)dir->Close();
+    }
+};
+
+bool isDirectory(const std::string& p) {
+    auto [fi, err] = os::Stat(p);
+    return !err && fi->IsDir();
+}
+
+// Marks a root directory as used now, as touch marks an artifact.
+void touchRoot(const std::string& at) {
+    const std::string used = join(at, usedName);
+    (void)os::WriteFile(used, "", 0666);
+    (void)os::Chtimes(used, time::Time{}, time::Now());
+}
+
+}  // namespace
+
+std::optional<std::string> LocalCache::PlaceRoot(const std::string& name, const std::string& from) {
+    if (!validFingerprint(name)) return std::format("not an image digest: {}", name);
+    const std::string at = RootDir(name);
+    // Used now, before it is visible: eviction doesn't take it for the
+    // least recently used.
+    touchRoot(from);
+    (void)os::MkdirAll(filepath::Dir(at), 0777);
+    if (os::Rename(from, at) && !isDirectory(at)) return std::format("can't place the root {}", at);
+    return std::nullopt;
+}
+
+std::shared_ptr<void> LocalCache::UseRoot(const std::string& name) {
+    if (!validFingerprint(name)) return nullptr;
+    const std::string at = RootDir(name);
+    auto [d, err] = os::Open(at);
+    if (err) return nullptr;
+    auto use = std::make_shared<RootUse>();
+    use->dir = d;
+    // Waits while removeRoot moves it away. Where the file system has no
+    // locks, it is used without one.
+    (void)syscall::Flock(static_cast<int>(d->Fd()), syscall::LOCK_SH_);
+    // Still the directory at its path, not one moved away meanwhile.
+    auto [now, serr] = os::Stat(at);
+    auto [mine, merr] = d->Stat();
+    if (serr || merr || !os::SameFile(now, mine)) return nullptr;
+    touchRoot(at);
+    return use;
+}
+
+std::optional<std::uint64_t> LocalCache::removeRoot(const std::string& name) {
+    const std::string at = RootDir(name);
+    auto [d, err] = os::Open(at);
+    if (err) return 0;
+    RootUse locked{d};
+    // A job that uses it holds a shared lock: kept.
+    if (syscall::Flock(static_cast<int>(d->Fd()), syscall::LOCK_EX_ | syscall::LOCK_NB_) == syscall::EWOULDBLOCK_) return std::nullopt;
+    const std::uint64_t size = regularBytes(at);
+    // Out of its path while locked, so that a job that waits for it finds
+    // it gone and unpacks it again; then removed, beside the cache's partial
+    // data, which Open removes if this process dies meanwhile.
+    const std::string gone = filepath::Join(dir_, "tmp", std::format("{}-root-{}", os::Getpid(), randomSuffix())).str();
+    if (os::Rename(at, gone)) return 0;
+    (void)os::RemoveAll(gone);
+    return size;
+}
+
 std::optional<std::uint64_t> LocalCache::Remove(const std::string& fp) {
     if (!validFingerprint(fp)) return 0;
     if (held(fp)) return std::nullopt;
@@ -764,9 +836,8 @@ std::optional<std::uint64_t> LocalCache::Remove(const std::string& fp) {
 
 void LocalCache::RemoveIncludeRecords(const std::string& base) { (void)os::Remove(filepath::Join(dir_, "includes", base.substr(0, 2), base).str()); }
 
-std::pair<std::uint64_t, std::vector<std::string>> LocalCache::RemoveAll() {
-    std::uint64_t freed = 0;
-    std::vector<std::string> kept;
+LocalCache::Removed LocalCache::RemoveAll() {
+    Removed out;
     std::vector<std::string> fps;
     const std::string artifacts = join(dir_, "artifacts");
     auto [prefixes, err] = os::ReadDir(artifacts);
@@ -775,20 +846,27 @@ std::pair<std::uint64_t, std::vector<std::string>> LocalCache::RemoveAll() {
         for (const auto& b : names) fps.push_back(b->Name().str());
     }
     for (const auto& fp : fps) {
-        if (auto n = Remove(fp)) freed += *n;
-        else kept.push_back(fp);
+        if (auto n = Remove(fp)) out.freed += *n;
+        else out.held.push_back(fp);
     }
     (void)os::RemoveAll(join(dir_, "includes"));
-    return {freed, kept};
+    // The roots of images, unless a job uses one (SANDBOX-008).
+    auto [roots, rerr] = os::ReadDir(join(dir_, "roots"));
+    for (const auto& r : roots) {
+        if (auto n = removeRoot(r->Name().str())) out.freed += *n;
+        else out.in_use.push_back(RootDir(r->Name().str()));
+    }
+    return out;
 }
 
-std::uint64_t LocalCache::Size() { return regularBytes(join(dir_, "artifacts")); }
+std::uint64_t LocalCache::Size() { return regularBytes(join(dir_, "artifacts")) + regularBytes(join(dir_, "roots")); }
 
 void LocalCache::evict(std::uint64_t need) {
     struct Entry {
-        std::string fp;
+        std::string fp;     // or a root's name
         std::int64_t used;  // ns since the epoch; the least for none
         std::uint64_t size;
+        bool root = false;
     };
     std::vector<Entry> all;
     const std::string artifacts = join(dir_, "artifacts");
@@ -804,10 +882,24 @@ void LocalCache::evict(std::uint64_t need) {
             all.push_back(Entry{fp, used, regularBytes(at)});
         }
     }
+    // The roots of images (SANDBOX-008), by their last use, as artifacts.
+    const std::string roots = join(dir_, "roots");
+    auto [names, rerr] = os::ReadDir(roots);
+    for (const auto& it : names) {
+        const std::string at = join(roots, it->Name());
+        std::int64_t used = std::numeric_limits<std::int64_t>::min();
+        if (auto [fi, uerr] = os::Stat(join(at, usedName)); !uerr) used = fi->ModTime().UnixNano();
+        all.push_back(Entry{it->Name().str(), used, regularBytes(at), true});
+    }
     std::sort(all.begin(), all.end(), [](const Entry& a, const Entry& b) { return a.used < b.used; });
     std::uint64_t freed = 0;
     for (const auto& e : all) {
         if (freed >= need) break;
+        if (e.root) {
+            // Never while a job uses it, as a held artifact.
+            if (auto n = removeRoot(e.fp)) freed += *n;
+            continue;
+        }
         if (held(e.fp)) continue;  // never evicted while held; the cache stays over its limit instead
         (void)os::RemoveAll(artifactDir(e.fp));
         freed += e.size;

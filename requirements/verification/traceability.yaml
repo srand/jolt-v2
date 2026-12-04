@@ -466,6 +466,16 @@ requirements:
         ref: tests/cache/local_test.cpp#LocalCacheTest.S01_DefaultLocationIsPerUserAndPrivate
       - kind: unit
         ref: tests/cache/local_test.cpp#LocalCacheTest
+      # The roots of images that SANDBOX-008 unpacks into roots/<digest> are
+      # local cache content as artifacts are: counted in its size, evicted
+      # least recently used first (a use is a job that runs in one), never
+      # while a job uses one (a shared lock on the root's directory, which
+      # the system releases if the process dies, standing for a hold), and
+      # unpacked again by the next job that needs one.
+      - kind: unit
+        ref: tests/cache/local_test.cpp#LocalCacheTest.CACHE001_ARootAJobUsesIsNeverEvicted
+      - kind: acceptance
+        ref: tests/acceptance/root_test.cpp#RootTest.SANDBOX008_TheUnpackedRootIsLocalCacheContent
   # CACHE-002, CACHE-003: the server side is built: the storage and its
   # checks, the gRPC services of contracts/cache.proto with token and role
   # checks (SEC-001), jolt cache serve and jolt cache check (the pinned leaf
@@ -997,6 +1007,9 @@ requirements:
       - src/dist/worker_job.cpp
       - src/dist/worker.cpp
       - src/dist/scheduler.cpp
+      - src/cache/local.hpp
+      - src/cache/local.cpp
+      - src/cli/clean.cpp
     evidence:
       - kind: acceptance
         ref: tests/acceptance/root_test.cpp#RootTest.SANDBOX008
@@ -1293,6 +1306,16 @@ requirements:
     evidence:
       - kind: acceptance
         ref: tests/acceptance/needed_test.cpp#NeededTest.ENGINE012
+      # jolt clean without a request also removes the roots of images
+      # (SANDBOX-008), except one a running job uses, which it names as
+      # kept. jolt clean <request> leaves them: the rule names only artifacts
+      # and include records, and a root serves every artifact of its image's
+      # digest (an open question: remove the root of a requested image task
+      # too?).
+      - kind: acceptance
+        ref: tests/acceptance/root_test.cpp#RootTest.SANDBOX008_TheUnpackedRootIsLocalCacheContent
+      - kind: unit
+        ref: tests/cache/local_test.cpp#LocalCacheTest.ENGINE012_RemoveAllRemovesRootsButNotOneAJobUses
   - id: DSL-019
     implementation:
       - src/dsl/parser.cpp
