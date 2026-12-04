@@ -350,7 +350,12 @@ std::variant<Flags, std::string> Collect(Resolver& r, const std::vector<Constrai
         if (static_) reqs += ", " + m->Field("Requires.private");
         auto cs = ParseConstraints(reqs);
         if (auto* e = std::get_if<std::string>(&cs)) return std::format("{}: {}", m->file, *e);
-        for (const auto& c : std::get<std::vector<Constraint>>(cs)) {
+        // In reverse, as order is built back to front: the modules a
+        // Requires line lists come out in its order, as pkg-config gives
+        // openssl's Requires: libssl libcrypto as -lssl -lcrypto.
+        const auto& constraints = std::get<std::vector<Constraint>>(cs);
+        for (auto ci = constraints.rbegin(); ci != constraints.rend(); ++ci) {
+            const Constraint& c = *ci;
             auto f = r.Find(c.name);
             if (auto* e = std::get_if<std::string>(&f)) return *e;
             if (std::holds_alternative<std::monostate>(f)) return std::format("Package '{}', required by '{}', not found", c.name, m->name);

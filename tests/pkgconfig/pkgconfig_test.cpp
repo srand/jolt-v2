@@ -165,6 +165,14 @@ TEST_F(PcFileTest, PKGCONFIG001_S05_RequiredModulesAreResolvedThroughTheSamePath
     EXPECT_NE(missing.err.find("Package 'zlib', required by 'libpng', not found"), std::string::npos) << missing.err;
 }
 
+TEST_F(PcFileTest, PKGCONFIG001_TheModulesOfARequiresLineComeInItsOrder) {
+    write("o/install/lib/pkgconfig/openssl.pc", "prefix=/install\nVersion: 3\nRequires: libssl libcrypto\n");
+    write("o/install/lib/pkgconfig/libssl.pc", "prefix=/install\nVersion: 3\nRequires.private: libcrypto\nLibs: -lssl\n");
+    write("o/install/lib/pkgconfig/libcrypto.pc", "prefix=/install\nVersion: 3\nLibs: -lcrypto\n");
+    // libssl needs libcrypto after it in a static link.
+    EXPECT_EQ(run({"--libs", "openssl"}, {"o/install/lib/pkgconfig"}).out, "-lssl -lcrypto\n");
+}
+
 TEST_F(PcFileTest, PKGCONFIG001_StaticAddsRequiresPrivateAndLibsPrivate) {
     zlib();
     png();
@@ -176,7 +184,8 @@ TEST_F(PcFileTest, PKGCONFIG001_StaticAddsRequiresPrivateAndLibsPrivate) {
     EXPECT_EQ(shared.out.find("-lm"), std::string::npos) << shared.out;
     auto st = run({"--static", "--libs", "libpng"}, dirs);
     EXPECT_EQ(st.code, 0) << st.err;
-    EXPECT_EQ(st.out, "-L" + inc("png") + "/lib -lpng16 -lm -lmprivate -L" + inc("zlib") + "/lib -lz\n");
+    // Requires before Requires.private, each in its order, as pkg-config gives them.
+    EXPECT_EQ(st.out, "-L" + inc("png") + "/lib -lpng16 -lm -L" + inc("zlib") + "/lib -lz -lmprivate\n");
     auto missing = run({"--static", "--libs", "libpng"}, {"png/install/lib/pkgconfig", "zlib/install/lib/pkgconfig"});
     EXPECT_EQ(missing.code, 1);
     EXPECT_NE(missing.err.find("Package 'm-private', required by 'libpng', not found"), std::string::npos) << missing.err;
