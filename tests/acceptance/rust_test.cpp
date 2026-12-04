@@ -9,9 +9,11 @@
 // Nix shell (shell.nix) gcc targets musl, so the tests of the gnu target
 // define a toolchain of the glibc gcc that the shell has as
 // x86_64-unknown-linux-gnu-gcc, and its g++; elsewhere they use gcc.
+#include "acceptance/compose.hpp"
 #include "engine/session.hpp"
 #include "ident/run.hpp"
 #include "sandbox/helper.hpp"
+#include "sandbox/sandbox.hpp"
 
 #include <gopp/archive/tar.hpp>
 #include <gopp/bytes.hpp>
@@ -503,4 +505,70 @@ TEST_F(RustTest, RUST003_S04_AGitDependencyIsAnError) {
     const std::string e = errors(r);
     for (const char* s : {"util 0.3.0", "tool/Cargo.lock", "git dependencies aren't supported"}) EXPECT_NE(e.find(s), std::string::npos) << s << "\n" << e;
     EXPECT_TRUE(requests().empty());
+}
+
+// ---- DSL-008: results of the Rust rules (RUST-002 rule 4, RUST-003 rule 3)
+// and params that take workspace paths only (rule 36)
+
+// DSL-008-S51, rust.executable: rule.rust.executable provides cache, the
+// directory of the crates; a later use line reads out.cache through a path
+// param, after the rust.crates job.
+TEST_F(RustTest, DSL008_S51_RustExecutableCacheFeedsALaterRuleOfTheSameTask) {
+    if (auto why = jolt::sandbox::Unavailable()) GTEST_SKIP() << *why;
+    HelperOnPath();  // host jolttest
+    write("rules/read.rules", std::string("host jolttest\n\n") + readRules);
+    withSerde();
+    write("tool/jolt.build", "task tool {\n  out = use rule.rust.executable\n  use rule.test.read { input = out.cache }\n}\n");
+    auto r = run({"tool"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    const std::string inst = "tool@linux-amd64";
+    auto crates = DeclaredJobs(r, inst, "rust.crates"), read = DeclaredJobs(r, inst, "job");
+    ASSERT_EQ(crates.size(), 1u);
+    ASSERT_EQ(read.size(), 1u);
+    EXPECT_TRUE(ReadsOutputOf(*read[0], *crates[0]));
+    EXPECT_TRUE(RanBefore(r, inst + " rust.crates", inst + " job")) << printed;
+    EXPECT_EQ(ReadFile(out("tool/seen/seen")), "seen\n");
+}
+
+// DSL-008-S51, rust.test: rule.rust.test provides report, the merged JUnit
+// report, and cache; a later use line reads out.report, after the
+// rust.report job.
+TEST_F(RustTest, DSL008_S51_RustTestReportFeedsALaterRuleOfTheSameTask) {
+    if (auto why = jolt::sandbox::Unavailable()) GTEST_SKIP() << *why;
+    HelperOnPath();  // host jolttest
+    write("rules/read.rules", std::string("host jolttest\n\n") + readRules);
+    testWorkspace();
+    write("jolt.build", "task tool.test {\n  out = use rule.rust.test { workspace = \"tool\" }\n  use rule.test.copy { file = out.report }\n"
+                        "  use rule.test.read { input = out.cache }\n}\n");
+    auto r = run({"tool.test"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    const std::string inst = "tool.test@linux-amd64";
+    auto report = DeclaredJobs(r, inst, "rust.report"), crates = DeclaredJobs(r, inst, "rust.crates"), jobs = DeclaredJobs(r, inst, "job");
+    ASSERT_EQ(report.size(), 1u);
+    ASSERT_EQ(crates.size(), 1u);
+    ASSERT_EQ(jobs.size(), 2u);
+    EXPECT_TRUE(ReadsOutputOf(*jobs[0], *report[0]));
+    EXPECT_TRUE(ReadsOutputOf(*jobs[1], *crates[0]));
+    EXPECT_TRUE(RanBefore(r, inst + " rust.report", inst + " job copy")) << printed;
+    const std::string xml = ReadFile(out("tool.test/report/tool.test.xml"));
+    ASSERT_NE(xml.find("store::tests::put"), std::string::npos) << printed;
+    EXPECT_EQ(ReadFile(out("tool.test/copied/copy")), xml);
+}
+
+// DSL-008 rule 36 (S61 for rust): workspace names the root of a Cargo
+// workspace and takes workspace paths only.
+TEST_F(RustTest, DSL008_S61_APathAJobProducesIsAnErrorForWorkspace) {
+    for (const std::string rule : {"rust.executable", "rust.test"}) {
+        SCOPED_TRACE(rule);
+        write("tool/jolt.build", "task tool {\n  src = use rule.http.get\n  use rule." + rule + " { workspace = src.dir }\n  http.url    = \"https://files.example/tool.tar.gz\"\n" +
+                                     "  http.sha256 = \"" + std::string(64, 'a') + "\"\n}\n");
+        auto r = run({"tool"});
+        EXPECT_NE(r.exit_code, 0);
+        std::string e = errors(r);
+        for (const std::string& s : {"rule." + rule, std::string("\"workspace\" (rust.workspace)"), std::string("tool/jolt.build:3:"),
+                                     std::string("workspace paths only")}) {
+            EXPECT_NE(e.find(s), std::string::npos) << s << "\n" << e;
+        }
+        EXPECT_TRUE(ran(r).empty()) << printed;
+    }
 }

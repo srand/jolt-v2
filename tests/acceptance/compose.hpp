@@ -89,6 +89,37 @@ inline bool RanBeforeAll(const engine::SessionResult& r, const std::string& firs
     return true;
 }
 
+// Workspace rules that read what an earlier use line provides, through a
+// path param (DSL-008-S51), with the test program as host jolttest (which a
+// workspace defines once, with "host jolttest"): test.copy copies a file,
+// and test.read reads a file or directory as its input and writes "seen".
+inline const char* const readRules = R"(rule test.copy {
+  param file: path
+  use host.jolttest
+  job {
+    inputs  = [file]
+    outputs = ["copy"]
+    run     = ["${host.jolttest}", "__jolt-test", "copy", file, "${out}/copy"]
+  }
+  export copied {
+    file: path = outputs("copy")[0]
+  }
+}
+
+rule test.read {
+  param input: path
+  use host.jolttest
+  job {
+    inputs  = [input]
+    outputs = ["seen"]
+    run     = ["${host.jolttest}", "__jolt-test", "write", "${out}/seen", "seen"]
+  }
+  export seen {
+    file: path = outputs("seen")[0]
+  }
+}
+)";
+
 // The SHA-256 of data, in lower-case hexadecimal, as http.sha256 takes it.
 inline std::string Sha256Hex(const std::string& data) {
     auto sum = gopp::sha256::Sum256(data);

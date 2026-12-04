@@ -91,7 +91,7 @@ without network.
 
 | Param | Task-scope address | Type | Default | Meaning |
 | --- | --- | --- | --- | --- |
-| `workspace` | `rust.workspace` | `path` | `"."` | The directory of the Cargo workspace: `Cargo.toml` and `Cargo.lock`. |
+| `workspace` | `rust.workspace` | `path` | `"."` | The directory of the Cargo workspace: `Cargo.toml` and `Cargo.lock`; a directory of the workspace, not one a job produces. |
 | `package` | `rust.package` | `string` | `""` | The package to build when the workspace has several. |
 | `bin` | `rust.bin` | `string` | the package's single binary | The binary target. |
 | `features` | `rust.features` | `list<string>` | `[]` | `cargo build --features`. |
@@ -173,6 +173,10 @@ tool.test@linux-amd64 rust.test parse: cargo test failed: parse: parse::tests::e
 | `parallel` | `rust.parallel` | `bool` | `false` | One job per package. |
 | `generated` | `rust.generated` | `list<path>` | `[]` | As for `rule.rust.executable`. |
 | `cc` | `rust.cc` | `bool` | `false` | As for `rule.rust.executable`. |
+
+Both rules provide, as a result for the task's later use lines, `cache`,
+the directory of the crates; `rule.rust.executable` also `program`, and
+`rule.rust.test` `report`, the path of `<task>.xml`.
 
 ## Crates
 

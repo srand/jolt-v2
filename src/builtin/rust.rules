@@ -50,8 +50,10 @@ rule rust.executable {
   export bin {
     program = outputs("")[1]
   }
-  # The program, for a later use line of the task (DSL-008).
+  # The program and the crates, for a later use line of the task (DSL-008,
+  # RUST-003).
   provides program = outputs("")[1]
+  provides cache = outputs("crates/")[0]
 }
 
 rule rust.test {
@@ -124,4 +126,8 @@ rule rust.test {
   export report {
     files: list<path> = outputs(".xml")
   }
+  # The crates and the merged report, for a later use line of the task
+  # (DSL-008, RUST-002, RUST-003).
+  provides cache = outputs("crates/")[0]
+  provides report = outputs(".xml")[0]
 }

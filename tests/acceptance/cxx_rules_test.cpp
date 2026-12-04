@@ -17,6 +17,7 @@
 #include <algorithm>
 #include <cstdlib>
 #include <sstream>
+#include <tuple>
 
 using namespace jolt::engine;
 using namespace jolt::testing;
@@ -283,6 +284,44 @@ rule copy.file {
     const std::string program = readFile(Join(ws, ".jolt/out/linux-amd64-gcc/app/bin/app"));
     ASSERT_FALSE(program.empty()) << printed;
     EXPECT_EQ(readFile(Join(ws, ".jolt/out/linux-amd64-gcc/app/copied/copy")), program);
+}
+
+// DSL-008-S51, cxx.library: rule.cxx.library provides library, the files of
+// its archive artifact, or with cxx.shared = true of its shared artifact
+// (CXX-002); a later use line of the same task reads out.library through a
+// path param, waits for the job that makes the library, and reads it.
+TEST_F(CxxRulesTest, DSL008_S51_CxxLibraryFeedsALaterRuleOfTheSameTask) {
+    if (auto why = jolt::sandbox::Unavailable()) GTEST_SKIP() << *why;
+    HelperOnPath();  // host jolttest
+    write("jolt.workspace", R"(workspace {
+  default_config = linux-amd64-gcc
+  rules          = "build/rules"
+}
+config linux-amd64-gcc {
+  os        = "linux"
+  arch      = "amd64"
+  toolchain = "gcc"
+}
+)");
+    write("build/rules/read.rules", std::string("host jolttest\n\n") + readRules);
+    write("pkg/a.cpp", "int a() { return 1; }\n");
+    const std::string inst = "pkg@linux-amd64-gcc";
+    for (const auto& [shared, kind, file] : std::vector<std::tuple<std::string, std::string, std::string>>{
+             {"false", "cxx.archive", "libpkg.a"}, {"true", "cxx.link", "libpkg.so"}}) {
+        SCOPED_TRACE(shared);
+        write("pkg/jolt.build", "task pkg {\n  out = use rule.cxx.library {\n    sources = [\"a.cpp\"]\n    shared  = " + shared +
+                                    "\n  }\n  use rule.test.copy { file = out.library[0] }\n}\n");
+        auto r = run({"pkg"}, true);
+        ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+        auto make = DeclaredJobs(r, inst, kind), copy = DeclaredJobs(r, inst, "job");
+        ASSERT_EQ(make.size(), 1u);
+        ASSERT_EQ(copy.size(), 1u);
+        EXPECT_TRUE(ReadsOutputOf(*copy[0], *make[0]));
+        EXPECT_TRUE(RanBefore(r, inst + " " + kind, inst + " job")) << printed;
+        const std::string library = readFile(Join(ws, ".jolt/out/linux-amd64-gcc/pkg", shared == "true" ? "shared" : "archive", file));
+        ASSERT_FALSE(library.empty()) << printed;
+        EXPECT_EQ(readFile(Join(ws, ".jolt/out/linux-amd64-gcc/pkg/copied/copy")), library);
+    }
 }
 
 TEST_F(CxxRulesTest, DSL008_S14_AUseBlockSetsARulesPrefixedParamsByTheirShortNames) {

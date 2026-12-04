@@ -605,6 +605,22 @@ TEST_F(DownloadTest, DOWNLOAD001_S20_ASingleCompressedFileIsDecompressed) {
     EXPECT_FALSE(Exists(out("data/download/tree/words.txt.xz")));
 }
 
+// S23: strip applies to the entries of an archive only: a single compressed
+// file is decompressed to tree/<name without the extension>, not
+// executable, whatever strip is.
+TEST_F(DownloadTest, DOWNLOAD001_S23_StripDoesntApplyToASingleCompressedFile) {
+    const std::string words = "alpha\nbeta\ngamma\n";
+    const std::string data = jolt::testing::Compressed(words, "xz");
+    answers["/words.txt.xz"] = {Answer{200, data, ""}};
+    write("third_party/data/jolt.build", "task data {\n  use rule.http.get\n  http.url     = \"" + url("/words.txt.xz") + "\"\n  http.sha256  = \"" +
+                                             hexOf(data) + "\"\n  http.extract = true\n  http.strip   = 1\n}\n");
+    auto r = run({"data"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_EQ(readFile(out("data/download/tree/words.txt")), words);
+    EXPECT_EQ(Perm(out("data/download/tree/words.txt")) & 0100, 0u);
+    EXPECT_FALSE(Exists(out("data/download/tree/words.txt.xz")));
+}
+
 // S21: a gzip-compressed tar named .tar.xz fails the job, naming the job,
 // the url and the format xz; nothing is published (CACHE-INV-002).
 TEST_F(DownloadTest, DOWNLOAD001_S21_AFileThatIsntInTheFormatOfItsExtensionFailsTheJob) {

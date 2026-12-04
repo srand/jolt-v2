@@ -876,6 +876,7 @@ private:
             auto cached = earlierCache_.find(name);
             if (cached == earlierCache_.end()) {
                 Scope e;
+                e.Set("deps", deps_);
                 for (const auto& s : def_->stmt->body->stmts) {
                     if (s.kind != Stmt::Kind::param) continue;
                     if (s.name == name) break;
@@ -1054,6 +1055,58 @@ private:
                              "this use block, leave it out with inherit, or assign the earlier use to a result",
                              param, address, def.name, t.String(), address, p.value.TypeName(), p.from.name, p.use_file, p.use_pos.line, param));
         }
+    }
+
+    // rule.oci.pull's name, digest and platform identify the image it pulls:
+    // they come only from its use block and their defaults, never from
+    // task scope, so neither a task-scope oci.name nor what an earlier
+    // unassigned rule.oci.pull provided reaches them (DSL-008 rules 8 and
+    // 21, DOCKER-002 rule 9).
+    static bool ownBlockOnly(const RuleDef& def, const std::string& param) {
+        return def.name == "oci.pull" && def.file.starts_with("<builtin>/") && (param == "name" || param == "digest" || param == "platform");
+    }
+
+    // The params of builtin rules that name the root of a project rather
+    // than a file or directory to read take workspace paths only (DSL-008
+    // rule 36): a path that a job produces, of the task or of a dependency,
+    // is an error naming the rule, the param and where it is given.
+    static bool takesWorkspacePathsOnly(const RuleDef& def, const std::string& param) {
+        if (!def.file.starts_with("<builtin>/")) return false;
+        static const std::set<std::pair<std::string, std::string>> only{
+            {"go.executable", "module"},   {"go.test", "module"},   {"protobuf.go", "module"},
+            {"rust.executable", "workspace"}, {"rust.test", "workspace"}, {"oci.build", "context"}, {"oci.build", "source"}};
+        return only.contains({def.name, param});
+    }
+
+    // A path in v that a job produces, if there is one.
+    static const Value* producedPath(const Value& v) {
+        if (v.kind == Value::Kind::path && !v.producer.empty()) return &v;
+        for (const auto& seg : v.segments) {
+            if (seg.kind == Segment::Kind::path && !seg.producer.empty()) return &v;
+        }
+        for (const auto& item : v.items) {
+            if (const Value* p = producedPath(item)) return p;
+        }
+        for (const auto& [k, item] : v.entries) {
+            if (const Value* p = producedPath(item)) return p;
+        }
+        return nullptr;
+    }
+
+    void workspaceOnly(const TaskValue& tv, const Value& v, const std::string& param, const std::string& address, const RuleDef& def, const Use& u) {
+        if (!takesWorkspacePathsOnly(def, param) || !producedPath(v)) return;
+        // Where the produced path is given: the last piece that holds one.
+        std::string file = u.file;
+        Pos pos = u.stmt->pos;
+        for (const auto& p : tv.pieces) {
+            if (!producedPath(p.value)) continue;
+            file = p.file;
+            pos = p.pos;
+        }
+        fail(file, pos,
+             std::format("the param \"{}\" ({}) of rule.{} names the root of a project and takes workspace paths only, and receives {}, a "
+                         "path that a job produces; give it a directory of the workspace",
+                         param, address, def.name, producedPath(v)->String()));
     }
 
     // A direct dependency read as <task>.<artifact>.<field> can't share its
@@ -1403,7 +1456,8 @@ private:
     // it in scope. Without a default, the rule needs a value, named where
     // the address is read (file, pos) (DSL-008).
     Value receivingDefault(const std::string& name, const std::string& file, Pos pos) {
-        static const Scope none;
+        Scope none;
+        none.Set("deps", deps_);
         for (const auto& s : def_->stmt->body->stmts) {
             if (s.kind != Stmt::Kind::param || s.name != name) continue;
             if (!s.value) break;
@@ -1622,7 +1676,7 @@ private:
         for (const auto& p : params) {
             // Also its file blocks' values, which are task-scope values for
             // the files they match (DSL-012).
-            sources_[p].inherits = !inherits || inherits->contains(p);
+            sources_[p].inherits = (!inherits || inherits->contains(p)) && !ownBlockOnly(*def, p);
             if (!sources_[p].inherits) continue;
             if (auto it = values_.find(Address(*def, p)); it != values_.end()) {
                 local[p] = it->second;
@@ -1707,8 +1761,11 @@ private:
         }
 
         // The rule's params, filled by short name; their task-scope address
-        // is <family>.<name> (DSL-008).
+        // is <family>.<name> (DSL-008). A default may read deps, the
+        // artifacts of the task's dependencies, as googletest.run's program
+        // does (CXX-007).
         Scope scope;
+        scope.Set("deps", deps_);
         std::vector<Value> receivedHere;  // its param sources
         for (const auto& s : def->stmt->body->stmts) {
             if (s.kind != Stmt::Kind::param) continue;
@@ -1746,9 +1803,15 @@ private:
                 for (const auto& p : tv.pieces) {
                     if (p.op == "=") written = {p.file, p.pos};
                 }
+                workspaceOnly(tv, v, s.name, address, *def, u);
             } else if (s.value) {
                 v = eval(*s.value, scope, def->file, type);
                 sources_[s.name].defaulted = true;
+            } else if (ownBlockOnly(*def, s.name)) {
+                fail(u.file, u.stmt->pos,
+                     std::format("the rule \"{}\" needs a value for \"{}\" in its use block: rule.oci.pull takes name, digest and platform only "
+                                 "from its own use block, never from task scope ({}), as use rule.oci.pull {{ {} = ... }}",
+                                 def->name, s.name, address, s.name));
             } else {
                 fail(u.file, u.stmt->pos, std::format("the rule \"{}\" needs a value for \"{}\", which the task \"{}\" doesn't set", def->name, address, t_.name));
             }
@@ -1786,7 +1849,16 @@ private:
                 ~Reset() { p = nullptr; }
             } reset{ruleScope_};
             ruleScope_ = &scope;
+            // A task that builds an image and pulls one publishes the built
+            // image, whichever use line comes first (DOCKER-001 rule 6,
+            // DOCKER-002 rule 3): a pull after the build leaves its image
+            // artifact as the build made it.
+            std::optional<ArtifactFields> builtImage;
+            if (def->name == "oci.pull" && def->file.starts_with("<builtin>/") && built_) {
+                if (auto img = out_.exports.find("image"); img != out_.exports.end()) builtImage = img->second;
+            }
             ruleBody(def->stmt->body->stmts, scope, run);
+            if (builtImage) out_.exports["image"] = std::move(*builtImage);
         }
         // An assigned use's provides are the fields of its result (DSL-008).
         if (!u.stmt->result.empty()) {
@@ -1804,7 +1876,7 @@ private:
         if (def->name == "googletest.run" && def->file.starts_with("<builtin>/") && run.jobs.empty()) {
             fail(u.file, u.stmt->pos,
                  std::format("the task \"{}\" uses rule.googletest.run but requires no task with a program to run: none of its requires has a "
-                             "bin artifact with a program",
+                             "bin artifact with a program, and it doesn't set program to a program it builds itself (program = [exe.program])",
                              t_.name));
         }
         // rule.oci.pull: a rule.oci.build of a later use line of the task
@@ -1835,29 +1907,23 @@ private:
                 pulled_.push_back(PulledImage{name, Value::Generated(j.id, *archive), u.file, u.stmt->pos});
             }
         }
-        // A task that pulls an image and builds another (DOCKER-002-S06)
-        // publishes one image artifact: that of the rule that ran last,
-        // without the fields only the other rule publishes, so that the
-        // built image isn't found under the pulled image's name.
-        if ((def->name == "oci.pull" || def->name == "oci.build") && def->file.starts_with("<builtin>/")) {
-            if (auto img = out_.exports.find("image"); img != out_.exports.end()) {
-                if (def->name == "oci.build" && !pulled_.empty()) {
-                    img->second.erase("name");
-                    if (img->second.contains("rootfs")) img->second.erase("archive");
-                }
-                if (def->name == "oci.pull" && built_) {
-                    img->second.erase("tags");
-                    img->second.erase("rootfs");
-                }
+        // A task that pulls an image and builds one publishes one image
+        // artifact, the built image's (DOCKER-001 rule 6, DOCKER-002 rule
+        // 3): without the fields only the pull publishes, so that the built
+        // image isn't found under the pulled image's name.
+        if (def->name == "oci.build" && def->file.starts_with("<builtin>/")) {
+            if (auto img = out_.exports.find("image"); img != out_.exports.end() && !pulled_.empty()) {
+                img->second.erase("name");
+                if (img->second.contains("rootfs")) img->second.erase("archive");
             }
-            if (def->name == "oci.build") built_ = true;
+            built_ = true;
         }
         // rule.oci.push pushes the images of the tasks the task requires,
         // and needs one (DOCKER-003).
         if (def->name == "oci.push" && def->file.starts_with("<builtin>/") && run.jobs.empty()) {
             fail(u.file, u.stmt->pos,
                  std::format("the task \"{}\" uses rule.oci.push but requires no task with an image to push: none of its requires has an "
-                             "image artifact",
+                             "image artifact, and it doesn't set archive to an image it builds itself (archive = [img.archive])",
                              t_.name));
         }
     }
@@ -1877,6 +1943,10 @@ private:
         for (const auto& p : pulled_) {
             if (seen.insert(p.name).second) froms.emplace_back(p.name, p.archive);
         }
+        // The direct dependency that publishes each image name: two that
+        // publish the same name are an error naming the image and both
+        // (DOCKER-001 rule 5).
+        std::map<std::string, std::string> publishedBy;
         if (ctx_.direct) {
             for (const auto& [task, arts] : ctx_.direct->artifacts) {
                 for (const auto& [art, fieldsOf] : arts.entries) {
@@ -1895,6 +1965,12 @@ private:
                     }
                     if (!archive) continue;
                     for (const auto& n : names) {
+                        if (auto [other, fresh] = publishedBy.emplace(n, task); !fresh && other->second != task) {
+                            fail(use_->file, use_->stmt->pos,
+                                 std::format("the task \"{}\" requires both \"{}\" and \"{}\", which both publish an image named \"{}\", so a "
+                                             "FROM naming it would be ambiguous; give one of them another name or tag",
+                                             t_.name, other->second, task, n));
+                        }
                         // An image the task pulls under the name of a
                         // dependency's image: a FROM naming it would be
                         // ambiguous.
@@ -2668,6 +2744,11 @@ private:
         // (CXX-007): found among the artifacts of the task's direct
         // dependencies, or by the task instance that produces it.
         ctx.program_task = [this](const Value& p) -> std::optional<std::string> {
+            // A program a job of the task itself links, read as the result
+            // of an earlier use line (CXX-007).
+            if (!p.producer.empty() && std::any_of(out_.jobs.begin(), out_.jobs.end(), [&](const DeclaredJob& j) { return j.id == p.producer; })) {
+                return t_.name;
+            }
             if (ctx_.direct) {
                 for (const auto& [task, arts] : ctx_.direct->artifacts) {
                     for (const auto& [art, fieldsOf] : arts.entries) {

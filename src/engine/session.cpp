@@ -4114,6 +4114,11 @@ private:
                 programs.emplace(job.id, std::move(*tf));
                 break;
             }
+            // A program the task links itself, with the rest of its own
+            // bin artifact (CXX-007).
+            if (!programs.contains(job.id)) {
+                if (auto tf = programFiles(te.exports, p->second)) programs.emplace(job.id, std::move(*tf));
+            }
             if (!programs.contains(job.id)) {
                 return std::format("{}:{}:{}: {} isn't the program of the bin artifact of a task that \"{}\" requires", job.file, job.pos.line,
                                    job.pos.col, p->second.String(), name);

@@ -91,6 +91,8 @@ rule cxx.library {
         files = outputs(".a")
         libs  = libs
       }
+      # The library, for a later use line of the task (DSL-008, CXX-002).
+      provides library = outputs(".a")
     }
     case true {
       job cxx.link {
@@ -109,6 +111,7 @@ rule cxx.library {
         libs    = libs
         runtime = unique(deps.shared.files + deps.shared.runtime)
       }
+      provides library = outputs(".so") + outputs(".dylib")
     }
   }
 }

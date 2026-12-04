@@ -60,7 +60,7 @@ rule tree.gen {
   }
   provides dir = outputs("tree/")[0]
   export headers { incpaths: list<path> = [] }
-  provides docs += outputs("tree/")
+  provides docs = outputs("tree/")[0]
 }
 )";
 
@@ -264,4 +264,36 @@ TEST(DSL008, S60_AFieldTheRuleProvidesAfterItsExportBlockCantBeReadThere) {
     EXPECT_EQ(er.pos.line, 3);
     EXPECT_NE(er.message.find("docs"), std::string::npos) << er.String();
     EXPECT_NE(er.message.find("\"dir\""), std::string::npos) << er.String();
+}
+
+// ---- DSL-008 rule 21: a value an unassigned use provides reaches the later
+// rules of the family like any task-scope value, and one that isn't of the
+// type of the param it would reach is an error naming the param, both types
+// and the use line that provided it, not a silent conversion.
+
+TEST(DSL008, AProvidedValueOfAnotherTypeThanTheParamIsAnError) {
+    const std::string rules = R"(rule gen.files {
+  job {
+    outputs = ["tree/"]
+    run     = ["gen", "${out}/tree"]
+  }
+  provides dir = outputs("tree/")[0]
+}
+
+rule gen.label {
+  param dir: string = ""
+  job {
+    outputs = ["label"]
+    run     = ["label", dir, "${out}/label"]
+  }
+}
+)";
+    const auto er = err(evaluateWith(rules, "task t {\n  use rule.gen.files\n  use rule.gen.label\n}\n"));
+    EXPECT_EQ(er.path, "api/jolt.build");
+    EXPECT_EQ(er.pos.line, 3);
+    for (const std::string s : {"\"dir\" (gen.dir)", "is a string", "a path that rule.gen.files provides on api/jolt.build:2"}) {
+        EXPECT_NE(er.message.find(s), std::string::npos) << s << "\n" << er.String();
+    }
+    // Assigned to a result, the use provides nothing into task scope.
+    ok(evaluateWith(rules, "task t {\n  r = use rule.gen.files\n  use rule.gen.label\n}\n"));
 }

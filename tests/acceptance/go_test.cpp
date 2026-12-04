@@ -1,9 +1,11 @@
 // End-to-end tests of rule.go.executable and rule.go.test (GO-001, GO-002),
 // with the go on PATH (IDENT-001 rule 15, SANDBOX-001 rule 3). They skip
 // with a message on a machine without go.
+#include "acceptance/compose.hpp"
 #include "engine/session.hpp"
 #include "ident/run.hpp"
 #include "sandbox/helper.hpp"
+#include "sandbox/sandbox.hpp"
 
 #include <gopp/os.hpp>
 
@@ -321,4 +323,69 @@ TEST_F(GoTest, GO003_S01_TheGoBuildJobReadsTheModuleCacheWithTheNetworkOff) {
     std::string cmd = command(r, "go.build");
     EXPECT_NE(cmd.find("--modcache="), std::string::npos) << cmd;
     EXPECT_TRUE(IsDir(out("svc/modules/modcache"))) << printed;
+}
+
+// ---- DSL-008: results of the Go rules (GO-002 rule 4, GO-003 rule 4) and
+// params that take workspace paths only (rule 36)
+
+// DSL-008-S51, go.executable: rule.go.executable provides cache, the
+// directory of the module cache; a later use line reads out.cache through a
+// path param, after the go.modules job.
+TEST_F(GoTest, DSL008_S51_GoExecutableCacheFeedsALaterRuleOfTheSameTask) {
+    if (auto why = jolt::sandbox::Unavailable()) GTEST_SKIP() << *why;
+    HelperOnPath();  // host jolttest
+    write("rules/read.rules", std::string("host jolttest\n\n") + readRules);
+    write("svc/jolt.build", "task svc {\n  out = use rule.go.executable\n  use rule.test.read { input = out.cache }\n}\n");
+    auto r = run({"svc"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    const std::string inst = "svc@linux-amd64";
+    auto modules = DeclaredJobs(r, inst, "go.modules"), read = DeclaredJobs(r, inst, "job");
+    ASSERT_EQ(modules.size(), 1u);
+    ASSERT_EQ(read.size(), 1u);
+    EXPECT_TRUE(ReadsOutputOf(*read[0], *modules[0]));
+    EXPECT_TRUE(RanBefore(r, inst + " go.modules", inst + " job")) << printed;
+    EXPECT_EQ(readFile(out("svc/seen/seen")), "seen\n");
+}
+
+// DSL-008-S51, go.test: rule.go.test provides report, the merged JUnit
+// report, and cache; a later use line reads out.report, after the
+// go.report job.
+TEST_F(GoTest, DSL008_S51_GoTestReportFeedsALaterRuleOfTheSameTask) {
+    if (auto why = jolt::sandbox::Unavailable()) GTEST_SKIP() << *why;
+    HelperOnPath();  // host jolttest
+    write("rules/read.rules", std::string("host jolttest\n\n") + readRules);
+    testModule();
+    write("svc/jolt.build", "task svc.test {\n  out = use rule.go.test\n  use rule.test.copy { file = out.report }\n  use rule.test.read { input = out.cache }\n}\n");
+    auto r = run({"svc.test"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    const std::string inst = "svc.test@linux-amd64";
+    auto report = DeclaredJobs(r, inst, "go.report"), modules = DeclaredJobs(r, inst, "go.modules"), jobs = DeclaredJobs(r, inst, "job");
+    ASSERT_EQ(report.size(), 1u);
+    ASSERT_EQ(modules.size(), 1u);
+    ASSERT_EQ(jobs.size(), 2u);
+    EXPECT_TRUE(ReadsOutputOf(*jobs[0], *report[0]));
+    EXPECT_TRUE(ReadsOutputOf(*jobs[1], *modules[0]));
+    EXPECT_TRUE(RanBeforeAll(r, inst + " go.report", inst + " job copy")) << printed;
+    const std::string xml = readFile(out("svc.test/report/svc.test.xml"));
+    ASSERT_NE(xml.find("TestEscape"), std::string::npos) << printed;
+    EXPECT_EQ(readFile(out("svc.test/copied/copy")), xml);
+}
+
+// DSL-008-S61: module names the root of a Go module and takes workspace
+// paths only: a directory that a job of the task produces is an evaluation
+// error naming the rule, the param and the line.
+TEST_F(GoTest, DSL008_S61_APathAJobProducesIsAnErrorForModule) {
+    for (const std::string rule : {"go.executable", "go.test"}) {
+        SCOPED_TRACE(rule);
+        write("svc/jolt.build", "task svc {\n  src = use rule.http.get\n  use rule." + rule + " { module = src.dir }\n  http.url    = \"https://files.example/svc.tar.gz\"\n" +
+                                    "  http.sha256 = \"" + std::string(64, 'a') + "\"\n}\n");
+        auto r = run({"svc"});
+        EXPECT_NE(r.exit_code, 0);
+        std::string e = errors(r);
+        for (const std::string& s : {"rule." + rule, std::string("\"module\" (go.module)"), std::string("svc/jolt.build:3:"),
+                                     std::string("workspace paths only")}) {
+            EXPECT_NE(e.find(s), std::string::npos) << s << "\n" << e;
+        }
+        EXPECT_TRUE(ran(r).empty()) << printed;
+    }
 }

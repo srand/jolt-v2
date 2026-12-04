@@ -2,6 +2,7 @@
 // mode (CXX-008): a real googletest program, lib.tests, built with
 // rule.cxx.executable against googletest as a system library (DSL-018) and
 // the shared library lib, run by the task unittests.
+#include "acceptance/compose.hpp"
 #include "engine/session.hpp"
 #include "sandbox/helper.hpp"
 #include "sandbox/sandbox.hpp"
@@ -368,6 +369,82 @@ TEST_F(GoogletestTest, CXX007_S09_ARunnerThatRequiresNoProgramIsAnEvaluationErro
     std::string e = errors(r);
     EXPECT_NE(e.find("tests/jolt.build:4:"), std::string::npos) << e;
     EXPECT_NE(e.find("the task \"unittests\" uses rule.googletest.run but requires no task with a program to run"), std::string::npos) << e;
+}
+
+// CXX-007-S11: a task runs a googletest program it builds itself, setting
+// program from the result of an earlier use line: one googletest.run job
+// runs the program the task's link job produces, after that job, and the
+// report artifact holds <task>.xml.
+TEST_F(GoogletestTest, CXX007_S11_ATaskRunsAGoogletestProgramItBuildsItself) {
+    write("tests/jolt.build", R"(task selftest {
+  exe = use rule.cxx.executable { sources = ["test.cpp"] }
+  use rule.googletest.run { program = [exe.program] }
+  requires = [syslib.googletest]
+}
+)");
+    write("tests/test.cpp", "#include <gtest/gtest.h>\nTEST(Self, Works) { EXPECT_EQ(1, 1); }\nint main(int argc, char** argv) {\n"
+                            "  ::testing::InitGoogleTest(&argc, argv);\n  return RUN_ALL_TESTS();\n}\n");
+    auto r = run({"selftest"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    const std::string inst = "selftest@linux-amd64-gcc";
+    const InstanceInfo* self = nullptr;
+    for (const auto& i : r.instances) {
+        if (i.name == inst) self = &i;
+    }
+    ASSERT_NE(self, nullptr);
+    const jolt::dsl::DeclaredJob *link = nullptr, *test = nullptr;
+    std::size_t tests = 0;
+    for (const auto& j : self->jobs) {
+        if (j.kind == "cxx.link") link = &j;
+        if (j.kind == "googletest.run") {
+            test = &j;
+            ++tests;
+        }
+    }
+    ASSERT_NE(link, nullptr);
+    ASSERT_EQ(tests, 1u);
+    EXPECT_EQ(test->fields.at("program").producer, link->id) << test->fields.at("program").String();
+    auto linked = ran(r, "cxx.link selftest"), runs = ran(r, "googletest.run selftest.xml");
+    ASSERT_EQ(linked.size(), 1u) << printed;
+    ASSERT_EQ(runs.size(), 1u) << printed;
+    EXPECT_LT(linked[0]->finished, runs[0]->started) << printed;
+    const std::string report = Join(ws, ".jolt/out/linux-amd64-gcc/selftest/report");
+    EXPECT_EQ(files(report), std::vector<std::string>{"selftest.xml"});
+    EXPECT_EQ(testCases(readFile(Join(report, "selftest.xml"))), std::vector<std::string>{"Self.Works"});
+    // Built and run again with nothing changed: found in the cache.
+    r = run({"selftest"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_EQ(ranOfKind(r, "cxx.link"), 0u) << printed;
+    EXPECT_EQ(ranOfKind(r, "googletest.run"), 0u) << printed;
+}
+
+// DSL-008-S51, googletest.run: rule.googletest.run provides report, its
+// report files; a later use line reads one through a path param, after the
+// googletest.run job.
+TEST_F(GoogletestTest, DSL008_S51_GoogletestReportFeedsALaterRuleOfTheSameTask) {
+    HelperOnPath();  // host jolttest
+    write("build/rules/read.rules", std::string("host jolttest\n\n") + readRules);
+    write("tests/jolt.build", R"(task unittests {
+  requires = [lib.tests]
+  out = use rule.googletest.run
+  use rule.test.copy { file = out.report[0] }
+}
+)");
+    auto r = run({"unittests"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    auto runs = jobs(r, "googletest.run"), copies = jobs(r, "job");
+    ASSERT_EQ(runs.size(), 1u);
+    ASSERT_EQ(copies.size(), 1u);
+    bool reads = false;
+    for (const auto& in : copies[0]->inputs) reads = reads || in.producer == runs[0]->id;
+    EXPECT_TRUE(reads);
+    auto run1 = ran(r, "googletest.run lib.tests.xml"), copy = ran(r, "job copy");
+    ASSERT_EQ(run1.size(), 1u) << printed;
+    ASSERT_EQ(copy.size(), 1u) << printed;
+    EXPECT_LT(run1[0]->finished, copy[0]->started) << printed;
+    const std::string report = readFile(Join(reportDir(r), "lib.tests.xml"));
+    ASSERT_FALSE(report.empty());
+    EXPECT_EQ(readFile(Join(ws, ".jolt/out/linux-amd64-gcc/unittests/copied/copy")), report);
 }
 
 // The test Shell.Runs of lib.tests runs sh, found on its PATH, and checks

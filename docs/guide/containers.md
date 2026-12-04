@@ -114,12 +114,20 @@ image's `name`.
 `rule.oci.pull` provides the image's `archive`, `name`, `digest` and
 `platform` as the fields of its result, `base.name` and so on, for the
 task's later use lines. Without a result they go into task scope as
-`oci.archive`, `oci.name`, `oci.digest` and `oci.platform`, where the
-later rules of the family `oci` receive them: a later `rule.oci.build`
-then builds for the pulled image's platform, and a second
-`rule.oci.pull` would receive the first's `name` and `digest`. That is an
-error (two images of one task under one name, or `oci.digest`, a path,
-for the `digest` string), so give each pull but the last a result.
+`oci.archive`, `oci.name`, `oci.digest` and `oci.platform`, where a later
+`rule.oci.build` receives them: it then builds for the pulled image's
+platform. A pull's own `name`, `digest` and `platform` come only from its
+use block, never from task scope, so two unassigned pulls in one task each
+pull the image their own block names, for their own platform.
+
+A task that pulls an image and builds one publishes the built image,
+whichever use line comes first. Two pulls of one task under one name, or
+two dependencies that publish images under the same name, are errors
+naming both: a `FROM` naming it would be ambiguous.
+
+`oci.context` and `oci.source` take workspace paths only: a directory
+that a job of the task produces, such as the `dir` of a
+`rule.http.get`, is an error naming the param and its line.
 
 ### Stages
 
@@ -203,9 +211,21 @@ image's digest:
 succeeded app.push@linux-amd64-gcc oci.push app.oci.tar registry.example/app:1.0@sha256:3f1c... (0.4 s)
 ```
 
-A pulled image has no tags, so pushing one needs `refs`. A task that uses
-`rule.oci.push` and requires no task with an image artifact is an
-error, as is a ref that isn't `<registry>/<repository>:<tag>`.
+A pulled image has no tags, so pushing one needs `refs`. A task pushes
+an image it builds itself by giving `archive` the result of its build:
+
+```jolt
+task app.release {
+  requires = [busybox]
+  img = use rule.oci.build { tags = ["registry.example/app:2.0"] }
+  use rule.oci.push { archive = [img.archive] }
+}
+```
+
+The push job waits for the build's. A task that uses `rule.oci.push`
+with no image to push, because it requires no task with an image artifact
+and doesn't set `archive`, is an error, as is a ref that isn't
+`<registry>/<repository>:<tag>`.
 
 With `--remote`, push jobs run on the client.
 
