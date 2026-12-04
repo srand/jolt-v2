@@ -15,6 +15,7 @@
 #include "patch/patch.hpp"
 #include "protobuf/primitives.hpp"
 #include "dsl/lexer.hpp"
+#include "dsl/python.hpp"
 
 #include <algorithm>
 #include <cstdint>
@@ -2215,6 +2216,49 @@ private:
         return true;
     }
 
+    // An argument of a command: a string, or a path or placeholder as a
+    // string of it (DSL-008).
+    Value argument(Value a, const std::string& file, Pos pos) const {
+        if (a.kind == Value::Kind::string) return a;
+        if (a.kind == Value::Kind::path || a.kind == Value::Kind::placeholder) {
+            Value str = Value::String("");
+            str.segments.push_back(a.kind == Value::Kind::path ? Segment{Segment::Kind::path, a.text, a.producer}
+                                                               : Segment{Segment::Kind::placeholder, a.text});
+            return str;
+        }
+        fail(file, pos, std::format("an argument is a string or a path, found {}", a.TypeName()));
+    }
+
+    // A job's run written in Python (DSL-025): its script and arguments, or
+    // its code, with the rule's values as the globals it gets.
+    void pythonRun(DeclaredJob& j, const Expr& e, const Scope& scope, RuleRun& run) {
+        const std::string& file = run.def.file;
+        auto eval = [&](const Expr& x, std::optional<ValueType> t) {
+            auto r = Evaluate(x, scope, ruleContext(run), t);
+            if (auto* err = std::get_if<EvalError>(&r)) throw Fail{*err};
+            return std::get<Value>(r);
+        };
+        PythonRun p;
+        if (e.kind == Expr::Kind::python_script) {
+            const Expr& list = *e.args[0];
+            // The script, relative to the rule file like any path written
+            // there (DSL-002), then its arguments, one per element.
+            p.script = eval(*list.args[0], ValueType::Of(ValueType::Kind::path));
+            for (std::size_t k = 1; k < list.args.size(); ++k) p.args.push_back(argument(eval(*list.args[k], std::nullopt), file, list.args[k]->pos));
+        } else {
+            p.code = DedentPython(e.raw);
+            p.label = std::format("<python block of rule.{}>", run.def.name);
+        }
+        // Each param by its short name, with its value for this job.
+        for (const auto& s : run.def.stmt->body->stmts) {
+            if (s.kind != Stmt::Kind::param) continue;
+            if (const Value* v = scope.Find(s.name)) p.params.emplace_back(s.name, *v);
+        }
+        if (const Value* d = scope.Find("deps")) p.deps = *d;
+        p.task = prefix_.empty() ? t_.name : prefix_.substr(0, prefix_.size() - 1);
+        MakePythonJob(j, p);
+    }
+
     // A job block (DSL-008).
     void job(const Stmt& s, const Scope& scope, RuleRun& run) {
         const std::string& file = run.def.file;
@@ -2236,6 +2280,7 @@ private:
             if (std::find(j.hosts.begin(), j.hosts.end(), h) == j.hosts.end()) j.hosts.push_back(h);
         }
         bool hasRun = false;
+        const Expr* python = nullptr;  // run = python [...] or python { ... } (DSL-025)
         std::optional<Pos> candidatesAt, depfileAt;  // where the job block sets them (IDENT-002)
         for (const auto& f : s.body->stmts) {
             if (ownResources(f, scope, file)) continue;
@@ -2259,21 +2304,15 @@ private:
                     // A trailing "/" makes it a directory output (DSL-008).
                     j.outputs.push_back(o.Plain().ends_with("/") ? *norm + "/" : *norm);
                 }
+            } else if (field == "run" && (f.value->kind == Expr::Kind::python_script || f.value->kind == Expr::Kind::python_code)) {
+                // python [...] or python { ... } (DSL-025): made once the
+                // job's inputs and outputs are known.
+                python = &*f.value;
+                hasRun = true;
             } else if (field == "run") {
                 Value v = evalField(std::nullopt);
                 if (v.kind != Value::Kind::list || v.items.empty()) fail(file, f.value->pos, "run is a non-empty list of arguments, as run = [\"${protoc}\", p]");
-                for (auto& a : v.items) {
-                    if (a.kind == Value::Kind::string) {
-                        j.run.push_back(std::move(a));
-                    } else if (a.kind == Value::Kind::path || a.kind == Value::Kind::placeholder) {
-                        Value str = Value::String("");
-                        str.segments.push_back(a.kind == Value::Kind::path ? Segment{Segment::Kind::path, a.text, a.producer}
-                                                                           : Segment{Segment::Kind::placeholder, a.text});
-                        j.run.push_back(std::move(str));
-                    } else {
-                        fail(file, f.value->pos, std::format("an argument is a string or a path, found {}", a.TypeName()));
-                    }
-                }
+                for (auto& a : v.items) j.run.push_back(argument(std::move(a), file, f.value->pos));
                 hasRun = true;
             } else if (field == "candidates") {
                 // Files the job may read, by path in its base fingerprint (IDENT-002).
@@ -2293,6 +2332,7 @@ private:
             }
         }
         if (!hasRun) fail(file, s.pos, "a job needs run, the command it executes");
+        if (python) pythonRun(j, *python, scope, run);
         // candidates and depfile go together (IDENT-002).
         if (candidatesAt.has_value() != depfileAt.has_value()) {
             std::string job = std::format("the job of rule.{}{}", run.def.name, j.outputs.empty() ? std::string() : " that writes " + j.outputs.front());

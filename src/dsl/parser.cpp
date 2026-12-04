@@ -210,6 +210,26 @@ private:
                 s.target.push_back(next().text);
             }
             s.op = next().kind == Tok::assign ? "=" : "+=";
+            // run = python [...] or run = python { ... } (DSL-025).
+            if (s.target.size() == 1 && s.target[0] == "run" && s.op == "=" && atWord("python")) {
+                if (peek(1).kind == Tok::python_code) {
+                    Pos p = next().pos;
+                    const Token& code = next();
+                    s.value = makeExpr(Expr::Kind::python_code, p);
+                    s.value->raw = code.text;
+                    s.value->op_pos = code.pos;
+                    return s;
+                }
+                if (peek(1).kind == Tok::lbracket && !peek(1).newline_before) {
+                    Pos p = next().pos;
+                    s.value = makeExpr(Expr::Kind::python_script, p);
+                    s.value->args.push_back(parseList());
+                    if (s.value->args[0]->kind != Expr::Kind::list || s.value->args[0]->args.empty()) {
+                        fail(s.value->args[0]->pos, "python [...] lists the script and its arguments, as python [\"gen.py\", \"--upper\"]");
+                    }
+                    return s;
+                }
+            }
             s.value = parseExpr(true);
             return s;
         }

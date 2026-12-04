@@ -245,6 +245,11 @@ private:
         }
         case Expr::Kind::paren:
             return "(" + expr(*e.args[0], level) + ")";
+        case Expr::Kind::python_script:
+            return "python " + expr(*e.args[0], level);
+        case Expr::Kind::python_code:
+            // Python code as written: the canonical format leaves it as it is (DSL-025).
+            return "python {" + e.raw + "}";
         }
         return {};
     }

@@ -19,8 +19,11 @@ bool stepMarker(const ident::Arg& a) {
     return a.size() == 1 && a[0].kind == ident::ArgPart::Kind::text && a[0].text.starts_with("\x01step ");
 }
 bool fileMarker(const ident::Arg& a, std::string& name, std::size_t& lines) {
-    if (a.size() != 1 || a[0].kind != ident::ArgPart::Kind::text || !a[0].text.starts_with("\x01file ")) return false;
-    std::string rest = a[0].text.substr(6);
+    // As the executor writes it: "\x01f" is one character, 0x1f, so the
+    // marker is 5 characters long.
+    constexpr std::string_view marker = "\x01file ";
+    if (a.size() != 1 || a[0].kind != ident::ArgPart::Kind::text || !a[0].text.starts_with(marker)) return false;
+    std::string rest = a[0].text.substr(marker.size());
     auto space = rest.rfind(' ');
     if (space == std::string::npos) return false;
     name = rest.substr(0, space);

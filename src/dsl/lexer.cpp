@@ -33,6 +33,7 @@ std::string Describe(Tok kind) {
     case Tok::not_: return "\"!\"";
     case Tok::lt: return "\"<\"";
     case Tok::gt: return "\">\"";
+    case Tok::python_code: return "Python code";
     }
     return "a token";
 }
@@ -105,6 +106,14 @@ public:
             }
             t.end = pos_;
             r.tokens.push_back(std::move(t));
+            if (auto err = pythonBlock(r.tokens)) {
+                r.error = std::move(err);
+                Token e;
+                e.kind = Tok::eof;
+                e.pos = e.end = pos_;
+                r.tokens.push_back(std::move(e));
+                return r;
+            }
         }
     }
 
@@ -124,6 +133,34 @@ private:
     }
 
     char peek(std::size_t ahead = 0) const { return i_ + ahead < s_.size() ? s_[i_ + ahead] : '\0'; }
+
+    // After run = python, a "{" on the same line starts Python code, which
+    // ends at the "}" that closes it (DSL-025): it becomes one token of
+    // kind python_code instead of tokens of the language.
+    std::optional<std::pair<Pos, std::string>> pythonBlock(std::vector<Token>& tokens) {
+        const std::size_t n = tokens.size();
+        if (n < 3 || tokens[n - 1].kind != Tok::ident || tokens[n - 1].text != "python" || tokens[n - 2].kind != Tok::assign ||
+            tokens[n - 3].kind != Tok::ident || tokens[n - 3].text != "run") {
+            return std::nullopt;
+        }
+        std::size_t k = i_;
+        while (k < s_.size() && (s_[k] == ' ' || s_[k] == '\t')) ++k;
+        if (k >= s_.size() || s_[k] != '{') return std::nullopt;
+        while (i_ < k) advance();
+        Token t;
+        t.kind = Tok::python_code;
+        t.pos = pos_;
+        advance();  // {
+        auto close = ScanPython(s_, i_);
+        if (!close) {
+            return std::pair{t.pos, std::string("the python block that starts here isn't closed: expected the \"}\" that ends its Python code")};
+        }
+        t.text = std::string(s_.substr(i_, *close - i_));
+        while (i_ <= *close) advance();
+        t.end = pos_;
+        tokens.push_back(std::move(t));
+        return std::nullopt;
+    }
 
     // Scans a ${...} segment, with i_ at its '$'. Braces and strings inside
     // are balanced, so "${f("}")}" is one segment.
@@ -267,6 +304,203 @@ private:
 }  // namespace
 
 LexResult Lex(std::string_view text, Pos base) { return Lexer(text, base).Run(); }
+
+namespace {
+
+// Python's lexical structure, as far as finding the end of a python { ... }
+// block needs it (DSL-025).
+class PythonScanner {
+public:
+    PythonScanner(std::string_view s, std::size_t i) : s_(s), i_(i) {}
+
+    // The offset of the "}" that closes the block, outside strings and
+    // comments; nothing at the end of the text.
+    std::optional<std::size_t> Block() {
+        int depth = 1;
+        while (i_ < s_.size()) {
+            char c = s_[i_];
+            if (c == '#') {
+                while (i_ < s_.size() && s_[i_] != '\n') ++i_;
+            } else if (identChar(c)) {
+                if (!word()) return std::nullopt;
+            } else if (c == '"' || c == '\'') {
+                if (!string({})) return std::nullopt;
+            } else if (c == '\\') {
+                i_ += 2;  // a line continuation, or a stray backslash
+            } else if (c == '{') {
+                ++depth;
+                ++i_;
+            } else if (c == '}') {
+                if (--depth == 0) return i_;
+                ++i_;
+            } else {
+                ++i_;
+            }
+        }
+        return std::nullopt;
+    }
+
+private:
+    std::string_view s_;
+    std::size_t i_;
+
+    static bool identChar(char c) { return std::isalnum(static_cast<unsigned char>(c)) || c == '_' || static_cast<unsigned char>(c) >= 0x80; }
+
+    // A string's prefix, in any case: r, u, f, b, t (PEP 750) and the
+    // combinations Python accepts.
+    static bool prefix(std::string_view w) {
+        if (w.empty() || w.size() > 2) return false;
+        std::string l;
+        for (char c : w) l += static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        for (const char* p : {"r", "u", "f", "b", "t", "br", "rb", "fr", "rf", "tr", "rt"}) {
+            if (l == p) return true;
+        }
+        return false;
+    }
+
+    // A name or a number, and the string that follows it if it is a
+    // string's prefix. False at the end of the text inside a string.
+    bool word() {
+        std::size_t start = i_;
+        while (i_ < s_.size() && identChar(s_[i_])) ++i_;
+        if (i_ < s_.size() && (s_[i_] == '"' || s_[i_] == '\'') && prefix(s_.substr(start, i_ - start))) return string(s_.substr(start, i_ - start));
+        return true;
+    }
+
+    // A string literal, with i_ at its opening quote, to just past its
+    // closing quote. A string that isn't triple quoted ends at the end of
+    // its line, as Python's error would. In an f-string or a t-string,
+    // a replacement field is Python code, which may hold strings of its own
+    // (PEP 701). False at the end of the text.
+    bool string(std::string_view pre) {
+        const char q = s_[i_];
+        const bool triple = i_ + 2 < s_.size() && s_[i_ + 1] == q && s_[i_ + 2] == q;
+        bool fields = false;
+        for (char c : pre) fields = fields || c == 'f' || c == 'F' || c == 't' || c == 'T';
+        i_ += triple ? 3 : 1;
+        while (i_ < s_.size()) {
+            char c = s_[i_];
+            if (c == '\\') {
+                i_ += 2;
+            } else if (!triple && c == '\n') {
+                return true;
+            } else if (c == q && (!triple || (i_ + 2 < s_.size() && s_[i_ + 1] == q && s_[i_ + 2] == q))) {
+                i_ += triple ? 3 : 1;
+                return true;
+            } else if (fields && c == '{') {
+                if (i_ + 1 < s_.size() && s_[i_ + 1] == '{') {
+                    i_ += 2;
+                } else {
+                    ++i_;
+                    if (!field()) return false;
+                }
+            } else {
+                ++i_;
+            }
+        }
+        return false;
+    }
+
+    // A replacement field of an f-string, with i_ just after its "{", to
+    // just past its "}": an expression, then perhaps a format spec, which
+    // may hold replacement fields of its own. False at the end of the text.
+    bool field() {
+        int depth = 0;
+        while (i_ < s_.size()) {
+            char c = s_[i_];
+            if (identChar(c)) {
+                if (!word()) return false;
+            } else if (c == '"' || c == '\'') {
+                if (!string({})) return false;
+            } else if (c == '(' || c == '[' || c == '{') {
+                ++depth;
+                ++i_;
+            } else if (c == ')' || c == ']') {
+                --depth;
+                ++i_;
+            } else if (c == '}') {
+                ++i_;
+                if (depth-- == 0) return true;
+            } else if (c == ':' && depth == 0) {
+                ++i_;
+                return spec();
+            } else {
+                ++i_;
+            }
+        }
+        return false;
+    }
+
+    // A format spec, with i_ just after its ":", to just past the "}" that
+    // ends its replacement field.
+    bool spec() {
+        while (i_ < s_.size()) {
+            char c = s_[i_];
+            if (c == '{') {
+                ++i_;
+                if (!field()) return false;
+            } else if (c == '}') {
+                ++i_;
+                return true;
+            } else {
+                ++i_;
+            }
+        }
+        return false;
+    }
+};
+
+bool blank(std::string_view line) { return line.find_first_not_of(" \t\r\f") == std::string_view::npos; }
+
+}  // namespace
+
+std::optional<std::size_t> ScanPython(std::string_view text, std::size_t start) { return PythonScanner(text, start).Block(); }
+
+std::vector<std::string> DedentPython(std::string_view raw) {
+    std::vector<std::string> lines;
+    for (std::size_t at = 0;;) {
+        std::size_t nl = raw.find('\n', at);
+        std::string line(raw.substr(at, nl == std::string_view::npos ? std::string_view::npos : nl - at));
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        lines.push_back(std::move(line));
+        if (nl == std::string_view::npos) break;
+        at = nl + 1;
+    }
+    // The "{" line: left out if blank, else its code from its first character.
+    bool first = !blank(lines.front());
+    if (first) {
+        lines.front().erase(0, lines.front().find_first_not_of(" \t\f"));
+    } else {
+        lines.erase(lines.begin());
+    }
+    // The "}" line, if it is another line: left out if blank.
+    if (!lines.empty() && (lines.size() > 1 || !first) && blank(lines.back())) lines.pop_back();
+    // The white space that the lines after the "{" line all begin with.
+    std::optional<std::string> common;
+    for (std::size_t k = first ? 1 : 0; k < lines.size(); ++k) {
+        if (blank(lines[k])) continue;
+        std::string lead = lines[k].substr(0, lines[k].find_first_not_of(" \t\f"));
+        if (!common) {
+            common = lead;
+            continue;
+        }
+        std::size_t n = 0;
+        while (n < common->size() && n < lead.size() && (*common)[n] == lead[n]) ++n;
+        common->resize(n);
+    }
+    for (std::size_t k = 0; k < lines.size(); ++k) {
+        if (blank(lines[k])) {
+            lines[k].clear();
+        } else if (common && (k > 0 || !first)) {
+            lines[k].erase(0, common->size());
+        }
+    }
+    // A one-line block's code ends before the white space before its "}".
+    if (lines.size() == 1 && first) {
+        while (!lines[0].empty() && (lines[0].back() == ' ' || lines[0].back() == '\t')) lines[0].pop_back();
+    }
+    return lines;
+}
 
 std::optional<std::string> BadNamePart(std::string_view name, bool hyphens) {
     auto letter = [](char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_'; };

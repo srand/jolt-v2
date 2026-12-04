@@ -803,6 +803,43 @@ rule greet {
     EXPECT_EQ(readFile(Join(ws, ".jolt/out/linux-amd64-gcc/hello/out/msg.txt")), "from the data directory\n");
 }
 
+TEST_F(ClusterTest, DSL025_APythonJobGetsThePathsOfTheMachineThatRunsIt) {
+    // A job written in Python (DSL-025), run by the worker with its python3:
+    // its globals' paths are those of the worker's staging, where it reads
+    // its input and a dependency's file and writes its output; the same
+    // fingerprint and the same artifact as the local build (ADR-0006).
+    if (!jolt::testing::OnPath("python3")) GTEST_SKIP() << "no python3 on PATH";
+    write("build/rules/gen.rules", R"(rule gen.text {
+  param words: list<string>
+  param tpl: path
+
+  job {
+    inputs  = [tpl] + deps.data.files
+    outputs = ["gen/text.txt"]
+    run     = python {
+        import jolt
+        text = tpl.read_text().format(" ".join(words), deps.data.files[0].read_text().strip())
+        (out / "gen/text.txt").write_text(text + str(out.is_absolute()))
+    }
+  }
+  export out { files = outputs(".txt") }
+}
+rule gen.data {
+  job {
+    outputs = ["data.txt"]
+    run     = python ["data.py", "from the dependency"]
+  }
+  export data { files = outputs(".txt") }
+}
+)");
+    write("build/rules/data.py", "import sys\n(out / 'data.txt').write_text(sys.argv[1] + '\\n')\n");
+    write("data/jolt.build", "task data {\n  use rule.gen.data\n}\n");
+    write("app/tpl.txt", "{0}, {1}: ");
+    write("app/jolt.build", "task app {\n  requires = [data]\n  use rule.gen.text {\n    words = [\"hello\", \"world\"]\n    tpl   = \"tpl.txt\"\n  }\n}\n");
+    compare({"app"});
+    EXPECT_EQ(readFile(Join(ws, ".jolt/out/linux-amd64-gcc/app/out/gen/text.txt")), "hello world, from the dependency: True");
+}
+
 TEST_F(ClusterTest, PKGCONFIG002_ACompileAndLinkWithAPkgConfigSyslib) {
     // A library of the machine described by a pkg-config module, found
     // through PKG_CONFIG_PATH by the client and by the worker (which share

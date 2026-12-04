@@ -61,6 +61,12 @@ struct Expr {
         index,          // args[0][args[1]] (DSL-003)
         map_comprehension,  // {for text in args[0] if args[1]: args[2] = args[3]}; args[1] may be null
         paren,          // (args[0])
+        // A job's run as Python (DSL-025): python [args[0]...], whose
+        // args[0] is the list of the script and its arguments, and
+        // python { raw }, whose raw is the code between the braces as
+        // written and op_pos where its "{" is.
+        python_script,
+        python_code,
     };
     Kind kind;
     Pos pos;

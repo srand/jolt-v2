@@ -133,6 +133,13 @@ std::string Dump(const Expr& e) {
         return std::format("(mapfor {} {} {} {} {})", e.text, arg(0), arg(1), arg(2), arg(3));
     case Expr::Kind::paren:
         return "(paren " + arg(0) + ")";
+    case Expr::Kind::python_script:
+        return "(python " + arg(0) + ")";
+    case Expr::Kind::python_code: {
+        std::string code;
+        for (const auto& l : DedentPython(e.raw)) code += (code.empty() ? "" : "\\n") + l;
+        return "(python-code \"" + code + "\")";
+    }
     }
     return "?";
 }

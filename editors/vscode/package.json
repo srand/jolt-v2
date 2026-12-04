@@ -36,7 +36,10 @@
       {
         "language": "jolt",
         "scopeName": "source.jolt",
-        "path": "./syntaxes/jolt.tmLanguage.json"
+        "path": "./syntaxes/jolt.tmLanguage.json",
+        "embeddedLanguages": {
+          "meta.embedded.block.python": "python"
+        }
       }
     ],
     "configurationDefaults": {

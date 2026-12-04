@@ -156,6 +156,9 @@ public:
         case Expr::Kind::at_config:
         case Expr::Kind::private_:
             fail(e.pos, "a dependency can only be written in requires");
+        case Expr::Kind::python_script:
+        case Expr::Kind::python_code:
+            fail(e.pos, "python [...] and python { ... } are the run of a job block in a rule (DSL-025)");
         }
         fail(e.pos, "unexpected expression");
     }

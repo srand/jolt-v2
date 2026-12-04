@@ -4,6 +4,7 @@
   "scopeName": "source.jolt",
   "patterns": [
     { "include": "#comment" },
+    { "include": "#python" },
     { "include": "#block" },
     { "include": "#string" },
     { "include": "#result" },
@@ -22,6 +23,37 @@
     "comment": {
       "match": "#.*$",
       "name": "comment.line.number-sign.jolt"
+    },
+    "python": {
+      "comment": "run = python { <code> } and run = python [<script>, ...] (DSL-025): the code is Python, embedded; braces nest outside its strings, which source.python reads",
+      "patterns": [
+        {
+          "begin": "\\b(python)\\s*(\\{)",
+          "beginCaptures": {
+            "1": { "name": "keyword.other.python.jolt" },
+            "2": { "name": "punctuation.section.embedded.begin.jolt" }
+          },
+          "end": "\\}",
+          "endCaptures": { "0": { "name": "punctuation.section.embedded.end.jolt" } },
+          "contentName": "meta.embedded.block.python source.python",
+          "patterns": [
+            { "include": "#python-braces" },
+            { "include": "source.python" }
+          ]
+        },
+        {
+          "match": "\\b(python)\\s*(?=\\[)",
+          "captures": { "1": { "name": "keyword.other.python.jolt" } }
+        }
+      ]
+    },
+    "python-braces": {
+      "begin": "\\{",
+      "end": "\\}",
+      "patterns": [
+        { "include": "#python-braces" },
+        { "include": "source.python" }
+      ]
     },
     "block": {
       "patterns": [

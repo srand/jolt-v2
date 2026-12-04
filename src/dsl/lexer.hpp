@@ -27,6 +27,10 @@ enum class Tok {
     not_,         // !
     lt, gt,       // < > (only in types: list<path>)
     at,           // @, before a configuration: firmware@cortex-m4-gcc (DSL-007)
+    // The Python code of run = python { ... } (DSL-025): text is the code
+    // between the braces as written, pos is where its "{" is and end just
+    // after its "}".
+    python_code,
 };
 
 // A short description of a token kind for error messages, as "\"]\"".
@@ -64,6 +68,23 @@ struct LexResult {
     std::optional<std::pair<Pos, std::string>> error;
 };
 LexResult Lex(std::string_view text, Pos base = {});
+
+// Scans the Python code of a python { ... } block (DSL-025) that starts at
+// text[start], just after its "{", to the "}" that closes it: braces count
+// outside Python's string literals (single, double and triple quoted, with
+// any prefix such as f, r, b or rb, and the replacement fields of f-strings)
+// and comments. Returns the offset of that "}", or nothing if the block
+// isn't closed.
+std::optional<std::size_t> ScanPython(std::string_view text, std::size_t start = 0);
+
+// The lines of a python { ... } block's code, raw as written between its
+// braces, without their common leading indentation (DSL-025): a first line
+// that is blank after the "{" and a last line that is blank before the "}"
+// are left out, code on the "{" line starts at its first character that
+// isn't white space, and the other lines lose the white space that all of
+// them that aren't blank begin with. Blank lines are empty, and no line
+// ends with "\r".
+std::vector<std::string> DedentPython(std::string_view raw);
 
 // The naming rule of task, preset, rule, class and component names
 // (DSL-004): parts joined by ".", each starting with an ASCII letter or _

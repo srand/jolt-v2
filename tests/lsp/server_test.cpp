@@ -153,6 +153,29 @@ TEST(IDE001, S03_ACorrectRecipeHasNoDiagnostics) {
     EXPECT_TRUE(diags.empty()) << (diags.empty() ? "" : std::string(diags[0]["message"].AsString()));
 }
 
+TEST(IDE001, DSL025_APythonBlockIsPythonNotTheLanguage) {
+    // Its code isn't read as the language, nor formatted (DSL-025).
+    Workspace ws;
+    jolt::lsp::Server s;
+    const std::string text = "rule gen.version {\n  param version: string\n\n  job {\n    outputs = [\"gen/version.h\"]\n    run     = python {\n"
+                             "        d = {'a': \"{\"};  x  = f\"{d['a']}}}\"  # }\n        (out / \"gen/version.h\").write_text(version)\n    }\n  }\n}\n";
+    std::string uri = ws.uri("rules/gen.rules");
+    auto out = s.Handle(open(uri, text));
+    ASSERT_EQ(out.size(), 1u);
+    const auto& diags = out[0]["params"]["diagnostics"].AsArray();
+    EXPECT_TRUE(diags.empty()) << (diags.empty() ? "" : std::string(diags[0]["message"].AsString()));
+    auto f = s.Handle(parse(std::format(R"({{"jsonrpc":"2.0","id":2,"method":"textDocument/formatting","params":{{"textDocument":{{"uri":"{}"}}}}}})", uri)));
+    ASSERT_EQ(f.size(), 1u);
+    EXPECT_TRUE(f[0]["result"].IsArray());
+    EXPECT_TRUE(f[0]["result"].AsArray().empty());
+    // An unclosed block is a syntax error at the line where it starts.
+    auto bad = s.Handle(open(uri, "rule gen {\n  job {\n    run = python {\n      x = {}\n"));
+    ASSERT_EQ(bad.size(), 1u);
+    const auto& errs = bad[0]["params"]["diagnostics"].AsArray();
+    ASSERT_EQ(errs.size(), 1u);
+    EXPECT_EQ(errs[0]["range"]["start"]["line"].AsNumber(), 2);
+}
+
 TEST(IDE001, ErrorInAnotherFileIsShownAtTheFirstLine) {
     Workspace ws;
     writeFile(filepath::Join(ws.root, "rules", "broken.rules").str(), "rule broken {\n  param x: strng\n}\n");

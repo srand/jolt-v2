@@ -5,6 +5,7 @@
 #include "dsl/config.hpp"
 #include "dsl/format.hpp"
 #include "dsl/parser.hpp"
+#include "dsl/python.hpp"
 #include "dsl/task.hpp"
 #include "dsl/workspace.hpp"
 #include "cache/local.hpp"
@@ -524,7 +525,13 @@ public:
         // one's, with a warning naming both (ENGINE-005).
         if (cpus_->Warning() && !inspect_ && !list_) notes_.push_back(*cpus_->Warning());
         executor_ = std::make_unique<Executor>(
-            root_, *cache_, *cpus_, [this](const std::string& ws, const std::string& n) { return waitFor(hosts_, ws, n); },
+            root_, *cache_, *cpus_,
+            [this](const std::string& ws, const std::string& n) {
+                // A Python job's python3, if the workspace doesn't define it (DSL-025).
+                auto h = waitFor(hosts_, ws, n);
+                if (!h) h = dsl::DefaultHost(n);
+                return h;
+            },
             [this](const std::string& text) { emit(0, text); }, [this](const std::string& line) { emit(2, line + "\n"); });
         if (inspect_) executor_->KeepIndexUnchanged();  // ENGINE-009
         if (opts_.jobs) {
@@ -2775,6 +2782,9 @@ private:
             if (!cxx::RunsNoCommand(job.kind)) withToolchainAndEnv(d, cxx::IsPrimitive(job.kind) ? taskToolchain : std::nullopt, env);
             {
                 auto declared = std::make_shared<dsl::DeclaredJob>(job);
+                // A Python job's global config: the attributes its task
+                // instance reads (DSL-025, DSL-006).
+                if (dsl::RunsPython(*declared)) dsl::AddPythonConfig(*declared, configReads);
                 // A go.modules job's proxy is the client's GOPROXY, which the
                 // machine that runs it uses (GO-003 rule 2).
                 if (job.kind == "go.modules") {

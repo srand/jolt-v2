@@ -2236,6 +2236,43 @@ requirements:
   # build and jolt inspect read it (SessionOptions::client_config); the test
   # program points XDG_CONFIG_HOME at a directory that doesn't exist, so no
   # test reads the user's own file.
+  # DSL-025: the lexer makes the code of run = python { ... } one token,
+  # ending at the brace that closes it outside Python's strings and comments
+  # (ScanPython, DedentPython); the parser makes python [...] and python
+  # { ... } expressions, which jolt fmt writes back as written. A job block
+  # whose run is Python becomes a plain job (src/dsl/python.cpp) that runs
+  # ${host.python3} with a bootstrap written into its ${tmp}: the rule's
+  # values are a file of its job's files, line by line with placeholders and
+  # paths symbolic, so that they count in its fingerprint and are
+  # substituted on the machine that runs it, locally or on a worker; the
+  # configuration attributes the task reads are added when the session
+  # declares the job. python3 is the workspace's host python3, or else
+  # dsl::DefaultHost (dirs ../lib/python3*). The editor grammar embeds
+  # source.python (editors/vscode).
+  - id: DSL-025
+    implementation:
+      - src/dsl/lexer.hpp
+      - src/dsl/lexer.cpp
+      - src/dsl/ast.hpp
+      - src/dsl/ast.cpp
+      - src/dsl/parser.cpp
+      - src/dsl/format.cpp
+      - src/dsl/eval.cpp
+      - src/dsl/python.hpp
+      - src/dsl/python.cpp
+      - src/dsl/rules.cpp
+      - src/engine/session.cpp
+      - editors/vscode/syntaxes/jolt.tmLanguage.json
+      - editors/vscode/package.json
+    evidence:
+      - kind: acceptance
+        ref: tests/acceptance/python_test.cpp#PythonTest.DSL025
+      - kind: unit
+        ref: tests/dsl/python_test.cpp#DSL025
+      - kind: unit
+        ref: tests/lsp/server_test.cpp#IDE001.DSL025_APythonBlockIsPythonNotTheLanguage
+      - kind: integration
+        ref: tests/acceptance/cluster_test.cpp#ClusterTest.DSL025_APythonJobGetsThePathsOfTheMachineThatRunsIt
   - id: DSL-026
     implementation:
       - src/engine/client_config.hpp
