@@ -933,7 +933,26 @@ std::variant<Image, std::string> UnpackImage(const std::string& archive, const s
         gopp::ptr<gopp::os::File> f;
         ~Close() { f->Close(); }
     } close{f};
-    auto tr = tar::NewReader(f);
+    // An archive rule.oci.build compressed is read through its
+    // decompressor, by its name's extension (DOCKER-001).
+    gopp::ptr<gopp::io::Reader> in = f;
+    gopp::error zerr;
+    if (archive.ends_with(".gz")) {
+        auto [zr, e] = gopp::gzip::NewReader(f);
+        in = gopp::ptr<gopp::io::Reader>(zr), zerr = e;
+    } else if (archive.ends_with(".bz2")) {
+        in = gopp::bzip2::NewReader(f);
+    } else if (archive.ends_with(".xz")) {
+        auto [zr, e] = gopp::xz::NewReader(f);
+        in = gopp::ptr<gopp::io::Reader>(zr), zerr = e;
+    } else if (archive.ends_with(".zst")) {
+        auto [zr, e] = gopp::zstd::NewReader(f);
+        in = gopp::ptr<gopp::io::Reader>(zr), zerr = e;
+    } else if (archive.ends_with(".lz4")) {
+        in = gopp::ptr<gopp::io::Reader>(gopp::lz4::NewReader(f));
+    }
+    if (zerr) return std::format("{} can't be decompressed: {}", archive, zerr.Error().str());
+    auto tr = tar::NewReader(in);
     for (;;) {
         auto [h, err] = tr->Next();
         if (err == gopp::io::EOF_) break;

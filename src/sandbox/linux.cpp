@@ -113,6 +113,7 @@ std::string encodeSpec(const Spec& s, const std::string& prog) {
     put(o, std::to_string(s.timeout ? s.timeout->count() : -1));
     put(o, std::to_string(s.grace.count()));
     put(o, s.network ? "1" : "0");
+    put(o, s.root);
     return o;
 }
 
@@ -143,6 +144,7 @@ ReadSpec decodeSpec(std::string_view text) {
     if (long long t = in.num(); t >= 0) r.spec.timeout = std::chrono::milliseconds(t);
     r.spec.grace = std::chrono::milliseconds(in.num());
     r.spec.network = in.get() == "1";
+    r.spec.root = in.get();
     return r;
 }
 
@@ -247,12 +249,80 @@ void bindMount(const std::string& root, const std::string& path, bool writable, 
     check(syscall::Mount("", target, "", flags, ""), "can't make the mount of " + path + " read-only");
 }
 
+// The paths of the sandbox that setUp mounts or creates: those its mounts
+// appear at, a link's and the file it resolves to, and the system paths it
+// makes itself (SANDBOX-001, SANDBOX-002), cleaned.
+std::vector<std::string> madePaths(const Spec& s, const std::vector<Mount>& all) {
+    std::vector<std::string> out = {"/tmp", "/var/tmp", "/proc", "/dev", filepath::Clean(s.cwd).str()};
+    if (!s.network) out.push_back("/etc/hosts");
+    for (const auto& m : all) {
+        out.push_back(filepath::Clean(m.at.empty() ? m.path : m.at).str());
+        if (m.at.empty() && isSymlink(m.path)) {
+            if (auto target = canonical(m.path)) out.push_back(*target);
+        }
+    }
+    return out;
+}
+
+// Shows an image's root file system (SANDBOX-008) in the sandbox's empty
+// root: each entry of the image's directory at the sandbox path `at` is
+// mounted read-only at its path, a symbolic link recreated with its target,
+// except the paths that setUp mounts or creates itself (made), which it
+// leaves to them, and the directories on the way to them, which are created
+// in the root and shown the same way, entry by entry. So the mounts of the
+// job find their mount points, and everything else is the image's,
+// read-only. Devices, FIFOs and sockets of the image aren't shown.
+void showImage(const std::string& root, const std::string& image, const std::string& at, const std::vector<std::string>& made) {
+    const std::string dir = under(image, at);
+    auto [entries, err] = os::ReadDir(dir);
+    if (err) fail("can't read the image's directory " + at, err);
+    for (const auto& e : entries) {
+        const std::string p = filepath::Join(at, e->Name()).str();
+        bool exact = false, below = false;
+        for (const auto& m : made) {
+            if (m == p) exact = true;
+            else if (m.starts_with(p + "/")) below = true;
+        }
+        if (exact) continue;
+        const std::string src = under(image, p);
+        auto [fi, lerr] = os::Lstat(src);
+        if (lerr) continue;
+        if (below) {
+            // A link or a file on the way is replaced by the directories the
+            // mounts need.
+            if (fi->IsDir()) {
+                makeDirs(under(root, p));
+                showImage(root, image, p, made);
+            }
+            continue;
+        }
+        if (fi->Mode() & os::ModeSymlink) {
+            auto [target, rerr] = os::Readlink(src);
+            if (rerr) fail("can't read the image's link " + p, rerr);
+            check(os::Symlink(target, under(root, p)), "can't create the image's link " + p + " in the sandbox");
+            continue;
+        }
+        if (fi->IsDir() || fi->Mode().IsRegular()) bindMount(root, src, false, p);
+    }
+}
+
 void setUp(const Spec& s) {
     std::string root = under(s.scratch, "root");
     makeDirs(root);
     // A private mount tree, so nothing propagates to the host.
     check(syscall::Mount("", "/", "", syscall::MS_REC_ | syscall::MS_PRIVATE_, ""), "can't make the mounts private");
     check(syscall::Mount("tmpfs", root, "tmpfs", syscall::MS_NOSUID_ | syscall::MS_NODEV_, ""), "can't mount the sandbox's root");
+    // With an image's root file system, its files first, read-only, around
+    // the paths of the mounts below (SANDBOX-008).
+    if (!s.root.empty()) {
+        std::vector<Mount> all = s.mounts;
+        all.push_back(Mount{s.tmp, true});
+        all.push_back(Mount{s.home, true});
+        if (s.network) {
+            for (const auto& f : NetworkFiles()) all.push_back(Mount{f, false});
+        }
+        showImage(root, s.root, "/", madePaths(s, all));
+    }
 
     // /tmp and /var/tmp are the private temp directory. They come first, so
     // that allowed paths below /tmp on the host are mounted on top of them.
@@ -499,7 +569,10 @@ int init(std::string_view specFile) {
     }
 }
 
-std::optional<std::string> findOnPath(const std::string& prog, const std::vector<std::pair<std::string, std::string>>& env) {
+// prog as the sandbox finds it on PATH; inside root, an image's root file
+// system on this machine, if given (SANDBOX-008).
+std::optional<std::string> findOnPath(const std::string& prog, const std::vector<std::pair<std::string, std::string>>& env,
+                                      const std::string& root) {
     if (prog.find('/') != std::string::npos) return prog;
     for (const auto& [k, v] : env) {
         if (k != "PATH") continue;
@@ -509,7 +582,7 @@ std::optional<std::string> findOnPath(const std::string& prog, const std::vector
             if (colon == std::string::npos) colon = v.size();
             if (colon > start) {
                 std::string cand = filepath::Join(v.substr(start, colon - start), prog).str();
-                if (auto [fi, err] = os::Stat(cand); !err && fi->Mode().IsRegular()) return cand;
+                if (auto [fi, err] = os::Stat(root.empty() ? cand : under(root, cand)); !err && fi->Mode().IsRegular()) return cand;
             }
             start = colon + 1;
         }
@@ -763,7 +836,7 @@ Result Run(const Spec& spec) {
         res.error = "no command";
         return res;
     }
-    auto prog = findOnPath(spec.argv[0], spec.env);
+    auto prog = findOnPath(spec.argv[0], spec.env, spec.root);
     if (!prog) {
         res.error = std::format("{}: not found on the job's PATH", spec.argv[0]);
         return res;

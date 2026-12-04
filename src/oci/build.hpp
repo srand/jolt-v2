@@ -138,4 +138,27 @@ struct BuildInput {
 // an error naming the Dockerfile's line.
 std::variant<std::vector<std::string>, DockerfileError> Build(const BuildJob& job, const Plan& plan, const BuildInput& in);
 
+// An image unpacked as the root file system that a configuration's jobs
+// run in (SANDBOX-008).
+struct RootFs {
+    std::string digest;               // of its image manifest
+    std::string os, arch, variant;    // its config's platform
+    std::vector<std::pair<std::string, std::string>> env;  // its config's Env, in order
+    std::string rootfs;               // the directory its layers are applied in
+};
+
+// Unpacks the image of an OCI image archive into dir, which doesn't exist
+// yet: its layers applied in order in dir/rootfs, with whiteouts, as
+// rule.oci.build's extract applies them (DOCKER-001), and its config in
+// dir/config.json. The manifest's digest must be digest, and the config's
+// and every layer's digest the manifest's; links' absolute targets are
+// rewritten as relative (CACHE-004), so that the root is read through them
+// on the machine as in the job. tmp is scratch space. An error names the
+// archive, or the layer and what is wrong.
+std::variant<RootFs, std::string> UnpackRootFs(const std::string& archive, const std::string& digest, const std::string& dir,
+                                               const std::string& tmp);
+
+// The root file system UnpackRootFs left in dir, from its config.
+std::variant<RootFs, std::string> ReadRootFs(const std::string& dir, const std::string& digest);
+
 }  // namespace jolt::oci

@@ -69,6 +69,12 @@ struct Spec {
     // name resolution and TLS trust need, read-only: a job whose rule
     // grants it caps.network (SANDBOX-004). Everything else stays as it is.
     bool network = false;
+    // An image's root file system (SANDBOX-008): a directory of the machine
+    // that the job sees as /, read-only, instead of an empty root, with the
+    // mounts on top at their paths. argv[0] is then found on PATH inside
+    // it, and nothing of the machine's root is shown but the mounts (no
+    // system files of the machine, such as /etc/ld.so.cache).
+    std::string root = {};
 };
 
 // The files a job with network access may read besides its mounts, for

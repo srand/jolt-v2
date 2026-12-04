@@ -618,6 +618,9 @@ public:
             for (const auto& n : names) {
                 auto it = configs_.find(n);
                 if (it == configs_.end()) continue;
+                // A configuration with a root finds its toolchain inside its
+                // image, once the image is there (SANDBOX-008).
+                if (it->second.root) continue;
                 // And of its go toolchain's version (GO-001).
                 if (const dsl::Toolchain* g = it->second.GoToolchain(); g && !g->version.empty()) {
                     if (auto e = executor_->CheckGoToolchain(it->second)) return abandon(discovering, 2, *e);
@@ -767,6 +770,9 @@ private:
         // Its toolchain from a task and the environment its dependencies
         // export (DSL-016), for the jobs its jobs create (ADR-0004).
         std::optional<TaskToolchain> task_toolchain;
+        // In a configuration with a root, the image its jobs run in
+        // (SANDBOX-008).
+        std::optional<RootImage> image_root;
         // The resources of the jobs its jobs create, by kind (DSL-014).
         std::map<std::string, dsl::Resources> created_resources;
         std::vector<ExportedEnv> seen_env;
@@ -865,6 +871,7 @@ private:
     std::map<std::string, dsl::Config> derived_;          // configurations made for @exec
     std::optional<dsl::Config> host_;
     std::map<std::string, Declared> declared_;  // declared jobs, by their build-wide id
+    std::map<std::string, JobId> rootJobs_;     // rootJob, by the image's producing job (SANDBOX-008)
     std::shared_ptr<std::map<std::string, ident::Digest>> fps_ = std::make_shared<std::map<std::string, ident::Digest>>();
     std::shared_ptr<gopp::sync::Mutex> fpsMu_ = std::make_shared<gopp::sync::Mutex>();
     // The compiles whose lookup no include record matched (IDENT-002): so
@@ -1392,6 +1399,9 @@ private:
             // Its C/C++ toolchain, unless a task provides it (DSL-016, DSL-023).
             const dsl::Toolchain* tc = c.CxxToolchain();
             if (!tc || !tc->task.empty()) continue;
+            // A configuration with a root needs no toolchain of the workers:
+            // its jobs find it inside the image (SANDBOX-008).
+            if (c.root) continue;
             dist::RemoteToolchainRequest r;
             r.configuration = name;
             std::tie(r.os, r.arch) = platformOf(c);
@@ -1621,6 +1631,16 @@ private:
                 if (where.ends_with("/" + text)) at.insert(where.substr(0, where.size() - text.size() - 1));
             }
             for (const auto& a : at) desc.execution.dependencies.push_back(dist::DependencyArtifact{pfp, *root, a, std::nullopt});
+        }
+        // The image it runs in and its digest (SANDBOX-008): the scheduler
+        // places it by its execution platform only, and the worker unpacks
+        // the image from the artifact it stages.
+        if (req.root) {
+            const ident::Digest pfp = req.producers.at(req.root->archive.producer);
+            auto tree = sharedTree(pfp);
+            if (!tree) return std::format("{}: the image of its root task \"{}\" isn't in the shared cache {}", req.name, req.root->task, shared_->Url());
+            desc.root = dist::DependencyArtifact{pfp, *tree, ident::Hex(pfp), std::nullopt};
+            desc.root_digest = desc.influences.root;
         }
 
         auto wire = gopp::make_ptr<dist::pb::JobDescription>(dist::ToWire(desc));
@@ -2488,6 +2508,76 @@ private:
         return tt;
     }
 
+    // The image a configuration's root names (SANDBOX-008): the image
+    // artifact of its root task, built in the configuration @<config>
+    // names or in host, once the task's instance is evaluated. An error
+    // names the configuration, the task and the reason; an empty one, that
+    // the build stopped for another job's error.
+    std::variant<RootImage, std::string> rootImage(JobContext& ctx, const dsl::Config& cfg, const Instance* self) {
+        const dsl::Config::Root& root = *cfg.root;
+        auto def = waitForTask(root.task);
+        if (!def) {
+            return std::format("jolt.workspace:{}:{}: the configuration \"{}\" has root = task {}, but there is no task named \"{}\"", root.pos.line,
+                               root.pos.col, cfg.name, root.task, root.task);
+        }
+        auto in = config(root.config);
+        if (auto* e = std::get_if<std::string>(&in)) return std::format("the root task \"{}\" of the configuration \"{}\": {}", root.task, cfg.name, *e);
+        std::string requestRoot;
+        {
+            std::lock_guard lock(mu_);
+            requestRoot = self->root;
+        }
+        auto r = resolve(ctx, *def, {}, *std::get<const dsl::Config*>(in), self, requestRoot);
+        if (!r.error.empty()) return r.error;
+        std::lock_guard lock(mu_);
+        // A task that pins its configuration (DSL-007) may pin this one:
+        // its image can't be built inside itself.
+        if (instances_.at(r.name).info.config == cfg.name) {
+            return std::format("the configuration \"{}\" has root = task {}, which is built in \"{}\" itself; a root task is built outside the "
+                               "configurations whose jobs run in its image",
+                               cfg.name, root.task, cfg.name);
+        }
+        for (;;) {
+            auto st = instances_.at(r.name).state;
+            if (st == Instance::State::failed) return std::format("the root task \"{}\" of the configuration \"{}\" failed", r.name, cfg.name);
+            if (st == Instance::State::evaluated) break;
+            if (stopped_) return std::string();
+            changed_.Wait();
+        }
+        const Instance& inst = instances_.at(r.name);
+        auto exp = inst.exports.find("image");
+        if (exp == inst.exports.end()) {
+            return std::format("the configuration \"{}\" has root = task {}, but the task \"{}\" publishes no image: a root task publishes an image "
+                               "artifact, as rule.oci.pull and rule.oci.build do",
+                               cfg.name, root.task, root.task);
+        }
+        const auto& f = exp->second;
+        // One path of a field, an output of the task's jobs.
+        auto path = [&](const char* n) -> std::optional<dsl::Value> {
+            auto it = f.find(n);
+            if (it == f.end()) return std::nullopt;
+            const dsl::Value& v = it->second.kind == dsl::Value::Kind::list && it->second.items.size() == 1 ? it->second.items.front() : it->second;
+            if (v.kind != dsl::Value::Kind::path || v.producer.empty()) return std::nullopt;
+            return v;
+        };
+        auto archive = path("archive"), digest = path("digest");
+        if (!archive || !digest) {
+            return std::format("the configuration \"{}\" has root = task {}, but the image of the task \"{}\" has no {}: a root task publishes its "
+                               "image as an OCI image archive and its digest{}",
+                               cfg.name, root.task, root.task, archive ? "digest" : "archive",
+                               f.contains("rootfs") ? ", not as rootfs/ (rule.oci.build with oci.extract = true)" : "");
+        }
+        // Its platform is the configuration's execution platform (rule 1).
+        auto pl = f.find("platform");
+        std::string platform = pl != f.end() && pl->second.IsPlainString() ? pl->second.Plain() : std::string();
+        const std::string want = cfg.exec_os + "/" + cfg.exec_arch;
+        if (platform != want && !platform.starts_with(want + "/")) {
+            return std::format("the configuration \"{}\" runs its jobs on {}, but the image of its root task \"{}\" is for {}", cfg.name, want,
+                               root.task, platform.empty() ? std::string("no platform") : platform);
+        }
+        return RootImage{r.name, platform, *archive, *digest};
+    }
+
     // ---- instantiation (ENGINE-002)
 
     void addRequest(const Request& r, bool is_default) {
@@ -2662,6 +2752,11 @@ private:
                      const std::optional<TaskToolchain>& taskToolchain, const std::vector<ExportedEnv>& env) {
         std::vector<std::pair<std::string, dsl::Value>> configReads;
         for (const auto& r : reads) configReads.emplace_back(r, cfg.attrs.at(r));
+        std::optional<RootImage> imageRoot;
+        {
+            std::lock_guard lock(mu_);
+            imageRoot = instances_.at(name).image_root;
+        }
         for (std::size_t k = 0; k < te.jobs.size(); ++k) {
             const auto& job = te.jobs[k];
             Declared d;
@@ -2780,6 +2875,9 @@ private:
             // and the jobs that produce them (DSL-016).
             // A job Jolt runs itself runs no command, so neither reaches it.
             if (!cxx::RunsNoCommand(job.kind)) withToolchainAndEnv(d, cxx::IsPrimitive(job.kind) ? taskToolchain : std::nullopt, env);
+            // In a configuration with a root, a job that runs a command runs
+            // in its image, and reads the image's artifact (SANDBOX-008).
+            if (!cxx::RunsNoCommand(job.kind)) withRoot(d, imageRoot);
             {
                 auto declared = std::make_shared<dsl::DeclaredJob>(job);
                 // A Python job's global config: the attributes its task
@@ -2814,6 +2912,16 @@ private:
         for (const auto& x : env) {
             for (const auto& f : x.root_files) d.producers.insert(f.producer);
         }
+    }
+
+    // A job of a configuration with a root runs in its image, and reads the
+    // image's artifact, whose job must have run before its fingerprint is
+    // known (SANDBOX-008).
+    static void withRoot(Declared& d, const std::optional<RootImage>& root) {
+        d.req.root = root;
+        if (!root) return;
+        d.producers.insert(root->archive.producer);
+        d.producers.insert(root->digest.producer);
     }
 
     // The jobs whose outputs a created job reads: the generated paths of its
@@ -2885,6 +2993,7 @@ private:
             x.req.name = std::format("{} {} {}", d.instance, cj.job.kind, cj.label);
             if (d.req.log_file) x.req.log_file = filepath::Join(parentPath(*d.req.log_file), encode(cj.job.kind + "-" + cj.label) + ".log").str();
             withToolchainAndEnv(x, inst.task_toolchain, inst.seen_env);
+            withRoot(x, cxx::RunsNoCommand(cj.job.kind) ? std::nullopt : inst.image_root);  // SANDBOX-008
             readsOutputsOf(x, cj.job);
             // The files of the tools it runs, as the creating job's, such as
             // a googletest program's bin artifact (CXX-008).
@@ -2974,6 +3083,26 @@ private:
         for (const auto& p : providers) deps.push_back(modulesJob(p));
         JobId j = build_.Add(JobSpec{"modules", name, std::move(deps), [this, name](JobContext&) -> JobError { return createModuleCompiles(name); }});
         instances_.at(name).modules_job = j;
+        return j;
+    }
+
+    // What the jobs of a configuration with a root wait for before their
+    // lookups (SANDBOX-008): the job of the root task's image, and its
+    // artifact in the local cache, from the shared cache if only that has
+    // it (with --remote), so that the image's digest, which their
+    // fingerprints cover, can be read and the image unpacked. Called with
+    // mu_ held.
+    JobId rootJob(const std::string& producer) {
+        if (auto it = rootJobs_.find(producer); it != rootJobs_.end()) return it->second;
+        JobId j = build_.Add(JobSpec{"root", declared_.at(producer).req.name, {need(producer)}, [this, producer](JobContext&) -> JobError {
+            auto fp = fingerprintOf(producer);
+            if (fp.error) return fp.error;
+            if (!fp.fingerprint) return std::nullopt;  // known once it has run: the jobs in the image wait for it then
+            if (cache_->Contains(ident::Hex(*fp.fingerprint)) || (shared_ && shared_->Fetch(*fp.fingerprint))) return std::nullopt;
+            std::lock_guard lock(mu_);
+            return std::format("{}: its image isn't in the local cache or the shared cache", declared_.at(producer).req.name);
+        }});
+        rootJobs_.emplace(producer, j);
         return j;
     }
 
@@ -3127,6 +3256,7 @@ private:
             x.req.name = std::format("{} {} {}", d.instance, cj.kind, cj.outputs.front());
             if (d.req.log_file) x.req.log_file = filepath::Join(parentPath(*d.req.log_file), encode(cj.kind + "-" + cj.outputs.front()) + ".log").str();
             withToolchainAndEnv(x, inst.task_toolchain, inst.seen_env);
+            withRoot(x, inst.image_root);  // SANDBOX-008
             readsOutputsOf(x, cj);
             x.instance = d.instance;
             x.index = inst.info.jobs.size();
@@ -3181,6 +3311,11 @@ private:
     // after those. Called with mu_ held.
     JobId addLookup(const std::string& id, std::vector<JobId> deps) {
         const std::string name = declared_.at(id).req.name;
+        // A job in an image waits for the image (SANDBOX-008).
+        if (const auto& root = declared_.at(id).req.root) {
+            deps.push_back(rootJob(root->archive.producer));
+            if (root->digest.producer != root->archive.producer) deps.push_back(rootJob(root->digest.producer));
+        }
         return build_.Add(JobSpec{"lookup", name, std::move(deps), [this, id](JobContext& ctx) -> JobError {
             {
                 std::lock_guard lock(mu_);
@@ -3862,6 +3997,17 @@ private:
                 if (std::none_of(first.begin(), first.end(), same)) first.push_back(x);
             }
             seenEnv = std::move(first);
+        }
+        // The image its jobs run in, in a configuration with a root
+        // (SANDBOX-008).
+        if (cfg.root) {
+            auto ri = rootImage(ctx, cfg, self);
+            if (auto* e = std::get_if<std::string>(&ri)) {
+                if (e->empty()) return std::nullopt;  // the build stopped, for another job's error
+                return std::format("{}: {}", name, *e);
+            }
+            std::lock_guard lock(mu_);
+            instances_.at(name).image_root = std::get<RootImage>(ri);
         }
         ectx.toolchain_sysroot = (taskToolchain && taskToolchain->sysroot) || cfg.attrs.contains("sysroot");
         // Two dependencies that set a variable to different values (DSL-016).

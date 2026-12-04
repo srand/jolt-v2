@@ -63,6 +63,21 @@ struct TaskToolchain {
     std::vector<ExportedEnv> env;  // what the toolchain task exports, for every job of the configuration
 };
 
+// The image a configuration's root names (SANDBOX-008): the image artifact
+// of its root task, whose archive and digest file are outputs of the job
+// that publishes it.
+struct RootImage {
+    std::string task;      // the root task's instance
+    std::string platform;  // as its image artifact gives it: <os>/<arch>[/<variant>]
+    dsl::Value archive;    // the OCI image archive
+    dsl::Value digest;     // the file that holds the digest of its manifest
+    // On a worker (DIST-001): the digest as the job's description gives it
+    // (JobDescription.root_digest), instead of a digest file, and an
+    // archive without a path, which is the artifact's file of a name that
+    // ends in .oci.tar or .oci.tar.<compression>.
+    std::string known_digest = {};
+};
+
 // The key of a path in RunRequest::staged: its producer and its text.
 inline std::string StagedKey(const std::string& producer, const std::string& text) { return producer + "\n" + text; }
 
@@ -128,6 +143,11 @@ struct RunRequest {
     // of a kind that UsesSyslibModules: for a link, those it sees as
     // archive artifacts; for the others, as headers artifacts.
     std::map<std::string, std::string> syslib_modules;
+    // For a job that runs a command in a configuration with a root
+    // (SANDBOX-008): the image whose root file system it runs in, as /,
+    // read-only; its toolchain, host programs and system libraries are
+    // found inside it, and its fingerprint includes the image's digest.
+    std::optional<RootImage> root;
 };
 
 // Whether jobs of the kind get the system libraries described by a
@@ -365,6 +385,38 @@ private:
         std::vector<std::pair<std::string, std::variant<ident::Digest, ident::StorePathFile>>> interpreters;
         std::optional<std::string> interpreter;
     };
+
+    // An image a job runs in, unpacked in the local cache (SANDBOX-008),
+    // with its PATH: its config's, or the one container runtimes use.
+    struct Root {
+        oci::RootFs fs;
+        std::string path;
+    };
+    // The image of a request's root, unpacked once per digest; nothing, if
+    // the image's artifact isn't in the local cache yet; or an error.
+    std::variant<std::shared_ptr<const Root>, std::monostate, std::string> rootOf(const RunRequest& req);
+    gopp::sync::Mutex rootMu_;
+    std::map<std::string, std::shared_ptr<gopp::sync::Mutex>> unpacking_;  // by digest
+    std::map<std::string, std::shared_ptr<const Root>> roots_;              // by digest
+    // A program found on the image's PATH, as the job sees it; nothing if
+    // there is none.
+    std::optional<std::string> inRoot(const Root& r, const std::string& name) const;
+    // A file inside the image, identified by the image's digest and its
+    // path there, not its content (SANDBOX-008).
+    static ident::Digest rootIdentity(const Root& r, const std::string& path);
+    // The configuration's C/C++ toolchain inside the image, its drivers
+    // asked in a sandbox with the image as its root, once per configuration
+    // and image (SANDBOX-008, DSL-023).
+    std::variant<Toolchain, std::string> rootToolchain(const dsl::Config& c, const Root& r);
+    std::map<std::string, std::variant<Toolchain, std::string>> rootToolchains_;  // by configuration and digest
+    // The environment a job in the image starts from: the image's ENV, its
+    // PATH included, with the job's home and temp directories and user
+    // (SANDBOX-001, SANDBOX-002), and LANG and TZ as SANDBOX-001 sets them
+    // unless the image sets them (SANDBOX-008).
+    static std::vector<std::pair<std::string, std::string>> rootEnvironment(const Root& r, const std::string& home, const std::string& tmp);
+    // Runs argv in a sandbox whose root is the image's, with its
+    // environment: its output, or why it failed.
+    std::variant<std::string, std::string> runInRoot(const Root& r, const std::vector<std::string>& argv);
 
     std::string root_;
     cache::LocalCache& cache_;

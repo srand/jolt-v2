@@ -98,6 +98,13 @@ struct Description {
     // (CXX-005), which the client computed, not one the scheduler chose
     // (JobDescription.nix_toolchain, DIST-005).
     bool nix_toolchain = false;
+    // For a job of a configuration with a root (SANDBOX-008): the image
+    // artifact it runs in, among its dependencies too, and the digest of
+    // the image's manifest (JobDescription.root and root_digest). Placed by
+    // its execution platform only; the worker unpacks the image and finds
+    // the toolchain and host programs inside it.
+    std::optional<DependencyArtifact> root;
+    std::string root_digest;  // sha256:<hex>
 };
 
 // The execution part of what the client's executor receives for a job;

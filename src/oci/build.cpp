@@ -1501,4 +1501,73 @@ std::variant<std::vector<std::string>, DockerfileError> Build(const BuildJob& jo
     return written;
 }
 
+namespace {
+
+// The platform and environment of an image config's bytes.
+std::variant<RootFs, std::string> rootFsOf(const std::string& configBytes) {
+    json::Value cfg;
+    if (json::Unmarshal(configBytes, &cfg) || !cfg.IsObject()) return std::string("its image config isn't JSON");
+    RootFs r;
+    auto str = [&](const json::Value& v) { return v.IsString() ? v.AsString().str() : std::string(); };
+    r.os = str(cfg["os"]);
+    r.arch = str(cfg["architecture"]);
+    r.variant = str(cfg["variant"]);
+    const json::Value& env = cfg["config"]["Env"];
+    if (env.IsArray()) {
+        for (const auto& e : env.AsArray()) {
+            if (!e.IsString()) continue;
+            std::string kv = e.AsString().str();
+            auto eq = kv.find('=');
+            if (eq == std::string::npos || eq == 0) continue;
+            r.env.emplace_back(kv.substr(0, eq), kv.substr(eq + 1));
+        }
+    }
+    return r;
+}
+
+}  // namespace
+
+std::variant<RootFs, std::string> UnpackRootFs(const std::string& archive, const std::string& digest, const std::string& dir,
+                                               const std::string& tmp) {
+    auto img = UnpackImage(archive, filepath::Join(tmp, "image").str());
+    if (auto* e = std::get_if<std::string>(&img)) return *e;
+    const Image& im = std::get<Image>(img);
+    if (im.digest != digest) return std::format("{}: it holds the image {}, not {}", archive, im.digest, digest);
+    // The config's and each layer's digest, as the manifest names them.
+    for (const auto& b : im.parts) {
+        const std::string file = filepath::Join(im.blobs, HexPart(b.digest)).str();
+        if (std::string got = sha256File(file); got != b.digest) {
+            return std::format("{}: the {} {} has the digest {}", archive, &b == &im.parts.front() ? "config" : "layer", b.digest, got);
+        }
+    }
+    auto [configData, cerr] = gos::ReadFile(filepath::Join(im.blobs, HexPart(im.parts[0].digest)));
+    if (cerr) return std::format("{}: its config can't be read", archive);
+    const std::string configBytes(gopp::asStringView(configData));
+    auto parsed = rootFsOf(configBytes);
+    if (auto* e = std::get_if<std::string>(&parsed)) return std::format("{}: {}", archive, *e);
+    RootFs r = std::get<RootFs>(std::move(parsed));
+    r.digest = digest;
+    r.rootfs = filepath::Join(dir, "rootfs").str();
+    if (auto err = gos::MkdirAll(r.rootfs, 0777)) return std::format("can't create {}: {}", r.rootfs, errorText(err));
+    for (std::size_t k = 1; k < im.parts.size(); ++k) {
+        Layer l;
+        l.digest = im.parts[k].digest;
+        l.file = filepath::Join(im.blobs, HexPart(l.digest)).str();
+        if (auto e = applyLayer(l, r.rootfs, true)) return std::format("{}: {}", archive, *e);
+    }
+    if (auto err = gos::WriteFile(filepath::Join(dir, "config.json"), configBytes, 0666)) return std::format("can't write {}: {}", dir, errorText(err));
+    return r;
+}
+
+std::variant<RootFs, std::string> ReadRootFs(const std::string& dir, const std::string& digest) {
+    auto [data, err] = gos::ReadFile(filepath::Join(dir, "config.json"));
+    if (err) return std::format("{}: the unpacked image has no config.json", dir);
+    auto parsed = rootFsOf(std::string(gopp::asStringView(data)));
+    if (auto* e = std::get_if<std::string>(&parsed)) return std::format("{}: {}", dir, *e);
+    RootFs r = std::get<RootFs>(std::move(parsed));
+    r.digest = digest;
+    r.rootfs = filepath::Join(dir, "rootfs").str();
+    return r;
+}
+
 }  // namespace jolt::oci

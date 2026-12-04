@@ -180,6 +180,10 @@ struct JobInfluences {
     // The names of the capabilities its rule grants it, such as "network"
     // (SANDBOX-004), any order.
     std::vector<std::string> caps;
+    // For a job of a configuration with a root (SANDBOX-008): the digest of
+    // the image whose root file system it runs in, which identifies the
+    // toolchain, host programs and system libraries found inside it.
+    std::string root;
     std::string salt;   // the build's --salt (ENGINE-008), if any
     std::string taint;  // the build's --force taint (ENGINE-007), for a job of a requested task instance
 };
