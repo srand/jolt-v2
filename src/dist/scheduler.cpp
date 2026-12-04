@@ -293,7 +293,9 @@ Status Scheduler::submit(Build& b, const pb::SubmitJobs& s, Clock::time_point no
         // the worker realises it from the environment. Any other job needs
         // a worker that reports its identity, which the scheduler chose
         // (DIST-001, DIST-005).
-        if (!taskToolchain && !d.NixToolchain && !toolchain.empty() && !allZero(toolchain)) j.toolchain = toolchain;
+        // A job in an image is placed by its execution platform only: its
+        // toolchain is inside the image (SANDBOX-008).
+        if (!taskToolchain && !d.NixToolchain && !d.Root && !toolchain.empty() && !allZero(toolchain)) j.toolchain = toolchain;
         if (d.Execution && d.Execution->Resources) {
             j.cpus = std::max<int>(1, static_cast<int>(d.Execution->Resources->Cpus));
             if (d.Execution->Resources->Memory) j.memory = static_cast<std::int64_t>(*d.Execution->Resources->Memory);

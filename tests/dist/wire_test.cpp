@@ -396,6 +396,45 @@ TEST(WireDIST005, TheNixEnvironmentAndTheJobsNeedForItGoThroughTheWire) {
     EXPECT_EQ(ToWire(desc).NixEnvironment.size(), 0u);
 }
 
+// A job in an image names it and its digest (SANDBOX-008): through the
+// wire, and to the worker's run request, whose fingerprint covers the
+// digest as the client's did.
+TEST(WireSANDBOX008, TheImageOfAJobGoesThroughTheWireToTheWorkersRequest) {
+    Description desc;
+    desc.name = "test@py-env job report.txt";
+    desc.influences = rich();
+    ident::Digest image{};
+    image.fill(0x1a);
+    DependencyArtifact root{image, ident::Digest{}, ident::Hex(image), std::nullopt};
+    desc.execution.dependencies.push_back(root);
+    desc.root = root;
+    desc.root_digest = "sha256:" + std::string(64, 'c');
+    desc.influences.root = desc.root_digest;
+    auto wire = ToWire(desc);
+    ASSERT_TRUE(wire.Root);
+    EXPECT_EQ(wire.RootDigest.size(), 32u);
+    auto back = FromWire(wire);
+    ASSERT_TRUE(std::holds_alternative<Description>(back)) << std::get<std::string>(back);
+    const Description& d = std::get<Description>(back);
+    ASSERT_TRUE(d.root);
+    EXPECT_EQ(d.root->producer, image);
+    EXPECT_EQ(d.root_digest, desc.root_digest);
+    EXPECT_EQ(d.influences.root, desc.root_digest);
+    EXPECT_EQ(ident::Fingerprint(d.influences), ident::Fingerprint(desc.influences));
+    auto prepared = PrepareJob(d, "");
+    ASSERT_TRUE(std::holds_alternative<std::unique_ptr<WorkerJob>>(prepared)) << std::get<std::string>(prepared);
+    const auto& req = std::get<std::unique_ptr<WorkerJob>>(prepared)->req;
+    ASSERT_TRUE(req.root);
+    EXPECT_EQ(req.root->known_digest, desc.root_digest);
+    EXPECT_EQ(req.producers.at(req.root->archive.producer), image);
+    // A job without one has none.
+    desc.root.reset();
+    desc.root_digest.clear();
+    auto plain = FromWire(ToWire(desc));
+    ASSERT_TRUE(std::holds_alternative<Description>(plain));
+    EXPECT_FALSE(std::get<Description>(plain).root);
+}
+
 TEST(WireDIST005, S14_TheNixToolchainFlagGoesThroughTheWire) {
     Description desc;
     desc.name = "lib cxx.compile lib/a.o";

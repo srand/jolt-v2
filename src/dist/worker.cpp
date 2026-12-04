@@ -835,7 +835,7 @@ void Worker::runAttempt(ptr<pb::Assign> a, std::string key) {
             if (t.identity == d.influences.toolchain) tc = t;
         }
         if (!tc) return failed(NixToolchainMismatch(d.name, d.influences.toolchain, env->identity, found));
-    } else if (!d.execution.task_toolchain && d.influences.toolchain != Digest{}) {
+    } else if (!d.execution.task_toolchain && !d.root && d.influences.toolchain != Digest{}) {  // in an image, the image's (SANDBOX-008)
         WorkerToolchain reported;
         bool found = false;
         {

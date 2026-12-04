@@ -434,6 +434,32 @@ TEST(ContractDIST005, S14_NixToolchainIsField11OfTheJobDescription) {
     EXPECT_FALSE(throughTheWire(plain).NixToolchain);
 }
 
+TEST(ContractSANDBOX008, RootAndRootDigestAreFields12And13OfTheJobDescription) {
+    // JobDescription.root = 12, an optional DependencyArtifact, and
+    // root_digest = 13, bytes (SANDBOX-008).
+    pb::JobDescription d;
+    d.Root = gopp::make_ptr<pb::DependencyArtifact>();
+    d.Root->Producer = bytes(std::string(32, 'P'));
+    d.Root->Tree = bytes(std::string(32, 'T'));
+    d.Root->StagedAt = "host/py.env/image";
+    d.RootDigest = bytes(std::string(32, 'D'));
+    auto [wire, err] = gopp::proto::Marshal(d);
+    ASSERT_TRUE(err == nullptr);
+    std::string w(reinterpret_cast<const char*>(wire.data()), wire.size());
+    EXPECT_NE(w.find(std::string("\x62", 1)), std::string::npos) << "field 12, length-delimited";
+    EXPECT_NE(w.find(std::string("\x6a\x20", 2) + std::string(32, 'D')), std::string::npos) << "field 13, 32 bytes";
+    auto back = throughTheWire(d);
+    ASSERT_TRUE(back.Root);
+    EXPECT_EQ(str(back.Root->Producer), std::string(32, 'P'));
+    EXPECT_EQ(str(back.Root->Tree), std::string(32, 'T'));
+    EXPECT_EQ(std::string(back.Root->StagedAt), "host/py.env/image");
+    EXPECT_EQ(str(back.RootDigest), std::string(32, 'D'));
+    // Unset, a job has no root.
+    pb::JobDescription plain;
+    EXPECT_FALSE(throughTheWire(plain).Root);
+    EXPECT_EQ(throughTheWire(plain).RootDigest.size(), 0u);
+}
+
 TEST(ContractSANDBOX004, CapsIsField20OfJobInfluences) {
     // JobInfluences.caps = 20, repeated string (SANDBOX-004).
     pb::JobInfluences j;

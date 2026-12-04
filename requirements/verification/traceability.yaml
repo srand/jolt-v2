@@ -975,6 +975,47 @@ requirements:
         ref: tests/acceptance/cluster_test.cpp#CapsClusterTest.SANDBOX007_S05_ARemoteBuildPlacesTheJobOnAWorkerThatHasTheSecret
       - kind: security
         ref: tests/dist/worker_test.cpp#WorkerTest.SANDBOX007_AWorkerWhoseSecretsDirectoryOthersCanReadDoesntRegister
+  - id: SANDBOX-008
+    implementation:
+      - src/dsl/config.hpp
+      - src/dsl/config.cpp
+      - src/oci/build.hpp
+      - src/oci/build.cpp
+      - src/oci/oci.cpp
+      - src/sandbox/sandbox.hpp
+      - src/sandbox/linux.cpp
+      - src/ident/fingerprint.hpp
+      - src/ident/fingerprint.cpp
+      - src/engine/execute.hpp
+      - src/engine/execute.cpp
+      - src/engine/session.cpp
+      - src/cli/inspect.cpp
+      - src/dist/wire.hpp
+      - src/dist/wire.cpp
+      - src/dist/worker_job.cpp
+      - src/dist/worker.cpp
+      - src/dist/scheduler.cpp
+    evidence:
+      - kind: acceptance
+        ref: tests/acceptance/root_test.cpp#RootTest.SANDBOX008
+      - kind: acceptance
+        ref: tests/acceptance/cluster_test.cpp#ClusterTest.SANDBOX008_ARemoteJobRunsInsideTheImageOnAWorker
+      - kind: unit
+        ref: tests/dsl/root_test.cpp#SANDBOX008
+      - kind: unit
+        ref: tests/oci/root_test.cpp#RootFsTest.SANDBOX008
+      - kind: unit
+        ref: tests/dist/wire_test.cpp#WireSANDBOX008
+      - kind: unit
+        ref: tests/dist/scheduler_test.cpp#SchedulerSANDBOX008
+      - kind: contract
+        ref: tests/dist/contract_test.cpp#ContractSANDBOX008
+      - kind: security
+        ref: tests/sandbox/root_test.cpp#SandboxRootTest.SANDBOX008_TheRootIsReadOnly
+      - kind: security
+        ref: tests/sandbox/root_test.cpp#SandboxRootTest.SANDBOX008_NothingElseOfTheMachineIsVisible
+      - kind: security
+        ref: tests/oci/root_test.cpp#RootFsTest.SANDBOX008_ALayerWhoseDigestDiffersIsAnError
   - id: CXX-004
     implementation:
       - src/cxx/primitives.hpp

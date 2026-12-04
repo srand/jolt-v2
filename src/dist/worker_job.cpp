@@ -72,6 +72,14 @@ std::variant<std::unique_ptr<WorkerJob>, std::string> PrepareJob(const Descripti
         for (const auto& g : t.generated) producer(g.producer);
     }
     for (const auto& dep : d.execution.dependencies) producer(dep.producer);
+    // The image it runs in (SANDBOX-008): its artifact, staged as a
+    // dependency, and the digest the description gives.
+    if (d.root) {
+        engine::RootImage root;
+        root.archive = dsl::Value::Generated(producer(d.root->producer), "");
+        root.known_digest = d.root_digest;
+        req.root = std::move(root);
+    }
 
     // The configuration: its execution platform, its target, the
     // toolchain's kind and the attributes the job read (DSL-005).
@@ -81,7 +89,11 @@ std::variant<std::unique_ptr<WorkerJob>, std::string> PrepareJob(const Descripti
     for (const auto& [name, v] : inf.config_reads) w->config.attrs[name] = v;
     w->config.attrs["os"] = dsl::Value::String(inf.target_os);
     w->config.attrs["arch"] = dsl::Value::String(inf.target_arch);
-    w->config.attrs["toolchain"] = dsl::Value::String(toolchain_kind.empty() ? std::string("gcc") : toolchain_kind);
+    // In an image, the kind the job read, if it did (SANDBOX-008): its
+    // toolchain is found inside the image, not among the worker's.
+    if (!d.root || !w->config.attrs.contains("toolchain")) {
+        w->config.attrs["toolchain"] = dsl::Value::String(toolchain_kind.empty() ? std::string("gcc") : toolchain_kind);
+    }
 
     job.id = "worker#1";
     job.kind = inf.kind;

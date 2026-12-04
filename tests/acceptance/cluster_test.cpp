@@ -7,6 +7,7 @@
 // the output directory and every job's fingerprint must be the same, as the
 // worker recomputes each fingerprint from what it staged and runs a job only
 // if it equals the client's (ADR-0006, CACHE-INV-004).
+#include "acceptance/image_program.hpp"
 #include "cache/testserver.hpp"
 #include "cli/worker.hpp"
 #include "dist/fake_nix_store.hpp"
@@ -1782,4 +1783,64 @@ TEST_F(ClusterTest, DSL026_S01_ClientConfsSettingsReplaceTheWorkspaces) {
     for (const auto& fp : fps) EXPECT_TRUE(cached(Join(base, "w1", "cache"), fp)) << fp << workerLogs();
     EXPECT_FALSE(contains(printed, "warning")) << printed;
     EXPECT_FALSE(contains(printed + errors(r), "cache.example")) << printed;
+}
+
+// ---------------------------------------------------------------- images
+// A job of a configuration with a root runs on a worker inside the image,
+// which the worker fetches from the shared cache and unpacks; the scheduler
+// places it by its execution platform only, and its fingerprint is the
+// local build's (SANDBOX-008 rule 6).
+TEST_F(ClusterTest, SANDBOX008_ARemoteJobRunsInsideTheImageOnAWorker) {
+    // The image's program, built first, outside any image.
+    workspace(false);
+    // Its configuration names a toolchain no worker offers.
+    write("build/rules/toolchains.rules", "toolchain gcc13 : gcc { version = \"13\" }\n");
+    write("fake/jolt.build", "task fake {\n  use rule.cxx.executable\n  cxx.sources = [\"fake.c\"]\n  cxx.ldflags = [\"-static\"]\n}\n");
+    write("fake/fake.c", jolt::testing::ImageProgramSource);
+    auto built = run({"fake"}, false, Join(base, "fake-cache"));
+    ASSERT_EQ(built.exit_code, 0) << errors(built) << printed;
+    MkdirAll(Join(ws, "image"));
+    ASSERT_TRUE(CopyFile(Join(ws, ".jolt/out/linux-amd64-gcc/fake/bin/fake"), Join(ws, "image/fake")));
+    RemoveAll(Join(ws, "fake"));
+    // Built on the client (DIST-006): the worker fetches the image from the
+    // shared cache. (An oci.build job on a worker doesn't get its task and
+    // platform yet, which this test isn't about.)
+    write("image/jolt.build", "task py.env {\n  local = true\n  use rule.oci.build\n}\n");
+    write("image/Dockerfile", "FROM scratch\nCOPY --chmod=755 fake /usr/bin/python3\nENV PATH=/usr/bin IMAGE_VAR=one\n");
+    write("build/rules/py.rules", R"(host python3
+
+rule py.test {
+  use host.python3
+  job {
+    outputs = ["report.txt"]
+    run     = ["${host.python3}", "-m", "pytest", "/usr/bin/python3", "${out}/report.txt", "/nonexistent"]
+  }
+  export report { files = outputs(".txt") }
+}
+)");
+    write("tests/jolt.build", "task test {\n  use config.py-env\n  use rule.py.test\n}\n");
+    extraConfigs = "config py-env {\n  os        = \"linux\"\n  arch      = \"amd64\"\n  toolchain = \"gcc13\"\n  root      = task py.env\n}\n";
+    workspace(false);
+    auto local = run({"test"}, false, Join(base, "local-cache"));
+    ASSERT_EQ(local.exit_code, 0) << errors(local) << printed;
+    const std::string report = readFile(Join(ws, ".jolt/out/py-env/test/report/report.txt"));
+    const auto localFps = fingerprintsOf(local, "test@py-env");
+
+    startWorker("w1");
+    workspace(true);
+    auto r = run({"test"}, true, Join(base, "remote-cache"));
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed << workerLogs();
+    // It ran on the worker, in the image: the image's python3, with the
+    // image's environment, and the same fingerprint as locally.
+    const std::string remote = readFile(Join(ws, ".jolt/out/py-env/test/report/report.txt"));
+    EXPECT_NE(remote.find("run: /usr/bin/python3 -m pytest /usr/bin/python3"), std::string::npos) << remote;
+    EXPECT_NE(remote.find("root: read-only\n"), std::string::npos) << remote;
+    EXPECT_NE(remote.find("IMAGE_VAR: one\n"), std::string::npos) << remote;
+    EXPECT_EQ(remote, report);
+    EXPECT_EQ(fingerprintsOf(r, "test@py-env"), localFps);
+    auto fps = fingerprintsOf(r, "test@py-env");
+    ASSERT_EQ(fps.size(), 1u);
+    EXPECT_TRUE(cached(Join(base, "w1", "cache"), fps[0])) << workerLogs();
+    // The worker unpacked the image into its own local cache.
+    EXPECT_EQ(ReadDirNames(Join(base, "w1", "cache", "roots")).size(), 1u) << workerLogs();
 }

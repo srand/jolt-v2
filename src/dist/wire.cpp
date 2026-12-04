@@ -650,6 +650,21 @@ pb::JobDescription ToWire(const Description& d) {
     for (const auto& [id, fp] : d.producers) p.Producers[str(id)] = bytes(fp);
     if (d.nix_environment) p.NixEnvironment = bytes(*d.nix_environment);
     p.NixToolchain = d.nix_toolchain;
+    // The image it runs in, and its manifest's digest as the 32 bytes of
+    // its sha256 (SANDBOX-008).
+    if (d.root) {
+        p.Root = make_ptr<pb::DependencyArtifact>();
+        p.Root->Producer = bytes(d.root->producer);
+        p.Root->Tree = bytes(d.root->tree);
+        p.Root->StagedAt = str(d.root->staged_at);
+        if (d.root->job_id) p.Root->JobId = *d.root->job_id;
+        ident::Digest sum{};
+        const std::string hex = d.root_digest.starts_with("sha256:") ? d.root_digest.substr(7) : std::string();
+        for (std::size_t k = 0; k < sum.size() && 2 * k + 1 < hex.size(); ++k) {
+            sum[k] = static_cast<std::uint8_t>(std::stoi(hex.substr(2 * k, 2), nullptr, 16));
+        }
+        p.RootDigest = bytes(sum);
+    }
     return p;
 }
 
@@ -676,6 +691,20 @@ std::variant<Description, std::string> FromWire(const pb::JobDescription& p) {
         for (const auto& [id, fp] : p.Producers) d.producers.emplace(str(id), digest(fp, "producer " + str(id)));
         if (p.NixEnvironment.size() > 0) d.nix_environment = digest(p.NixEnvironment, "nix_environment");
         d.nix_toolchain = p.NixToolchain;
+        // SANDBOX-008: an image needs its digest, which identifies it.
+        if (p.Root) {
+            DependencyArtifact a;
+            a.staged_at = str(p.Root->StagedAt);
+            a.producer = digest(p.Root->Producer, "root");
+            a.tree = digest(p.Root->Tree, "root");
+            a.job_id = p.Root->JobId;
+            d.root = a;
+            d.root_digest = "sha256:" + ident::Hex(digest(p.RootDigest, "root_digest"));
+            // As the client's fingerprint covers it (IDENT-INV-001).
+            d.influences.root = d.root_digest;
+        } else if (p.RootDigest.size() > 0) {
+            return std::format("{}: the description has a root_digest but no root", d.name);
+        }
         return d;
     } catch (const std::string& err) {
         return err;

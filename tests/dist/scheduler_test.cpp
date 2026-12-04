@@ -49,6 +49,7 @@ struct JobSpec {
     bool nix = false;  // needs the build's Nix environment (DIST-005)
     bool nix_toolchain = false;  // its toolchain is the environment's Nix toolchain (DIST-005)
     std::vector<std::string> caps = {};  // its capabilities (SANDBOX-004 to SANDBOX-007)
+    bool root = false;  // runs in an image (SANDBOX-008)
 };
 
 // The identity of a build's Nix environment (DIST-005).
@@ -236,6 +237,11 @@ struct Sim {
         d->Execution->Resources->Memory = j.memory;
         if (j.nix) d->NixEnvironment = bytes(nixEnv);
         d->NixToolchain = j.nix_toolchain;
+        if (j.root) {
+            d->Root = gopp::make_ptr<pb::DependencyArtifact>();
+            d->Root->Producer = bytes(std::string(32, 'I'));
+            d->RootDigest = bytes(std::string(32, 'D'));
+        }
         for (const auto& c : j.caps) d->Influences->Caps = gopp::append(std::move(d->Influences->Caps), gopp::string(c));
         if (j.toolchain) {
             d->Influences->Toolchain = bytes(identity(j.toolchain));
@@ -1486,6 +1492,28 @@ TEST(SchedulerDIST002, S14_AWorkerWhoseCapabilitiesChangeRegistersAgainAndKeepsI
     EXPECT_EQ(sim.state(b, 2), pb::JobState::READY);
     sim.succeed("w1", b, 1);
     EXPECT_EQ(sim.state(b, 1), pb::JobState::SUCCEEDED);
+    sim.tick();
+    EXPECT_TRUE(sim.assigned("w1").empty());
+    EXPECT_EQ(sim.state(b, 2), pb::JobState::READY);
+}
+
+// A job in an image needs no toolchain the worker offers: it is placed by
+// its execution platform only, as a Nix toolchain's job by has_nix
+// (SANDBOX-008 rule 6, DIST-005).
+TEST(SchedulerSANDBOX008, AJobInAnImageIsPlacedByItsExecutionPlatformOnly) {
+    Sim sim;
+    sim.worker("w1", {});                                    // no toolchain at all
+    sim.worker("w2", {{"gcc", "16.2.0", 'A'}}, "windows");  // another platform
+    const auto b = buildId('1');
+    sim.open(b);
+    sim.events(b);
+    // Its toolchain identity is the image's, which no worker reports.
+    ASSERT_TRUE(sim.submit(b, {{.id = 1, .toolchain = 'R', .root = true}}).ok());
+    sim.tick();
+    EXPECT_EQ(sim.assigned("w1").size(), 1u);
+    EXPECT_TRUE(sim.assigned("w2").empty());
+    // Without the image, the same identity needs a worker that reports it.
+    ASSERT_TRUE(sim.submit(b, {{.id = 2, .toolchain = 'R'}}).ok());
     sim.tick();
     EXPECT_TRUE(sim.assigned("w1").empty());
     EXPECT_EQ(sim.state(b, 2), pb::JobState::READY);
