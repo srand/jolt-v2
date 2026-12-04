@@ -1,0 +1,13 @@
+# Both .proto files in one C++ library, with gRPC. Jolt reads each file's
+# service declarations when it evaluates the task: greeter.proto, which
+# declares the service Greeter, gets greeter.grpc.pb.cc and .h; types.proto,
+# which declares none, gets only types.pb.cc and .h.
+task greeter.all {
+  pb = use rule.protobuf.cxx {
+    protos = ["common/types.proto", "greeter/greeter.proto"]
+    grpc   = true
+  }
+  use rule.cxx.library { use pb }
+  requires = [syslib.protobuf, syslib.grpc]
+  export headers { incpaths += pb.incpaths }
+}

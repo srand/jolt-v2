@@ -78,7 +78,7 @@ build succeeded in 50 s
 
 ```text
   hello.go@linux-amd64 protobuf.generate pb/types.pb.go
-      fingerprint  003451d34a0e02085a3e34dbc8f8aa3fbf5c9ae8cfb39c58ad79509cc37113a2 (in the local cache)
+      fingerprint  171176f1f4e96ff2f8ffa7186e43e14caa3e8d47eae94af07e18f54684bfa0a8 (in the local cache)
       inputs       proto/common/types.proto, proto/greeter/greeter.proto
       outputs      pb/types.pb.go, pb/greeter.pb.go, pb/greeter_grpc.pb.go
 ```
@@ -92,6 +92,43 @@ protoc-gen-go-grpc and go; the pkg-config modules `protobuf` and `grpc++`
 of protoc's version, as static libraries for musl with the repository's
 `shell.nix`, which provides all of them; and access to the Go module
 proxy for the `go.modules` job.
+
+## gRPC for some of the .proto files, in C++
+
+`greeter.all` (`proto/`) generates C++ for both `.proto` files with one
+use of `rule.protobuf.cxx` and `grpc = true`, and compiles them into one
+library. As for Go, Jolt reads each file's `service` declarations when it
+evaluates the task (PROTO-001 rule 4, S10): `greeter.proto` gets
+`greeter.grpc.pb.cc` and `greeter.grpc.pb.h`, and `types.proto`, which
+declares no service, only `types.pb.cc` and `types.pb.h`, so no empty
+`types.grpc.pb.cc` is compiled. `hello.all` (`cpp/`) is the program of
+`hello.cxx`, built on `greeter.all`.
+
+```text
+$ jolt build hello.all
+succeeded greeter.all@linux-amd64 protobuf.generate cpp/ (0.1 s)
+succeeded greeter.all@linux-amd64 cxx.compile cpp/types.pb.cc.o (4.2 s)
+succeeded greeter.all@linux-amd64 cxx.compile cpp/greeter.pb.cc.o (4.3 s)
+succeeded hello.all@linux-amd64 cxx.compile main.cpp.o (6.2 s)
+succeeded greeter.all@linux-amd64 cxx.compile cpp/greeter.grpc.pb.cc.o (7.4 s)
+succeeded greeter.all@linux-amd64 cxx.archive libgreeter.all.a (0.0 s)
+succeeded hello.all@linux-amd64 cxx.link hello.all (1.1 s)
+build succeeded in 10 s
+$ .jolt/out/linux-amd64/hello.all/bin/hello.all Jolt
+greeter.Greeter: 10 bytes on the wire
+Hello, Jolt! (visit 3)
+```
+
+`jolt inspect -vv greeter.all` shows the generate job's outputs, `.grpc.pb`
+files for `greeter.proto` only, also before the job has run:
+
+```text
+  greeter.all@linux-amd64 protobuf.generate cpp/
+      fingerprint  3be45a83acc4aea749199958802082cf140332fd5930abf3ae684bd8dedb284a (in the local cache)
+      inputs       proto/common/types.proto, proto/greeter/greeter.proto
+      outputs      cpp/, cpp/types.pb.cc, cpp/types.pb.h, cpp/greeter.pb.cc, cpp/greeter.pb.h, cpp/greeter.grpc.pb.cc, cpp/greeter.grpc.pb.h
+      command      ${host.protoc} -Iproto/common -Iproto/greeter --cpp_out=${out}/cpp --plugin=protoc-gen-grpc=${host.grpc_cpp_plugin} --grpc_out=${out}/cpp proto/common/types.proto proto/greeter/greeter.proto
+```
 
 ## Rust
 

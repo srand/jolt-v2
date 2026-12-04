@@ -5,3 +5,10 @@ task hello.cxx {
   requires    = [greeter.cxx]
   cxx.sources = ["main.cpp"]
 }
+
+# The same program on greeter.all, which generates both .proto files.
+task hello.all {
+  use rule.cxx.executable
+  requires    = [greeter.all]
+  cxx.sources = ["main.cpp"]
+}
