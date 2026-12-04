@@ -96,7 +96,7 @@ rule oci.build {
       }
       # The image's files, for the later use lines of the same task
       # (DSL-008), as rule.oci.pull provides them.
-      provides archive = (outputs(".oci.tar") + outputs(".oci.tar.gz"))[0]
+      provides archive = (outputs(".oci.tar") + outputs(".oci.tar.gz") + outputs(".oci.tar.bz2") + outputs(".oci.tar.xz") + outputs(".oci.tar.zst") + outputs(".oci.tar.lz4"))[0]
       provides digest = outputs(".digest")[0]
     }
     case true {

@@ -1103,6 +1103,18 @@ TEST_F(OciBuildTest, DSL008_OciBuildProvidesItsArchiveAndRootfsToALaterRule) {
     EXPECT_EQ(readFile(Join(tree, "extra.txt")), "extra\n");
 }
 
+TEST_F(OciBuildTest, DSL008_OciBuildProvidesItsCompressedArchiveToALaterRule) {
+    if (auto why = jolt::sandbox::Unavailable()) GTEST_SKIP() << *why;
+    buildApp();
+    write("build/rules/copy.rules", copyRules);
+    write("app/jolt.build", "task app.image {\n  requires = [busybox]\n  img = use rule.oci.build {\n    tags        = [\"registry.example/app:1.0\"]\n"
+                            "    compression = \"xz\"\n  }\n  use rule.test.copy { file = img.archive }\n}\n");
+    auto r = run({"app.image"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    // archive names the xz-compressed archive, which the later rule copies.
+    EXPECT_EQ(readFile(out("app.image/copied/copy.tar")), readFile(archive() + ".xz"));
+}
+
 TEST_F(OciBuildTest, DOCKER001_S11_ADockerfileGivenAsText) {
     buildApp("", "    source = \"FROM busybox:1.36\\nCMD [\\\"true\\\"]\"\n");
     ASSERT_FALSE(Exists(Join(ws, "app/Dockerfile")));
