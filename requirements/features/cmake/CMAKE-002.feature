@@ -128,3 +128,15 @@ Feature: Build a CMake project as one job per edge of its Ninja graph, rule.cmak
     When the user runs "jolt build mini" in the workspaces "/home/a/ws" and "/srv/b/ws", which hold the same files
     Then the import job succeeds, and the cmake.edge job for "a.c" waits for the job of "zlib" that installs "zlib.h"
     And that job has the same fingerprint in both workspaces
+
+  @CMAKE-002-S16
+  Scenario: A target's versioned links are made in the job that builds the target
+    Given the project also builds and installs the executable "minictl" with set_target_properties(minictl PROPERTIES VERSION 2.0)
+    And the shared library "minishared" with set_target_properties(minishared PROPERTIES VERSION 1.2.3 SOVERSION 1)
+    And "mini" sets cmake.options = ["CMAKE_PLATFORM_NO_VERSIONED_SONAME=OFF"], so that the library has versioned names (CMAKE-001)
+    When the user runs "jolt build mini@linux-amd64-gcc"
+    Then the build succeeds
+    And the cmake.edge job of "minictl-2.0" also outputs the link "minictl" to "minictl-2.0"
+    And the cmake.edge job of "libminishared.so.1.2.3" also outputs the links "libminishared.so.1" and "libminishared.so"
+    And no cmake.edge job is named after "minictl", "libminishared.so.1" or "libminishared.so"
+    And the install tree holds "bin/minictl" as a link to "minictl-2.0"

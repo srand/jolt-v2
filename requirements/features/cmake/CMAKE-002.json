@@ -18,6 +18,7 @@
     "In imported jobs, a path into a dependency's staged artifact, such as an -I or -L that find_package or pkg-config (PKGCONFIG-001) gave at configure, is a file of that dependency's artifact: the imported job reads it from the staged artifact, waits for the job that produces it, and its fingerprint covers that job's fingerprint, not the path at which the machine staged it, so that the same job has the same fingerprint on every machine. The configure job stages its dependencies' cmake artifacts at fixed paths that are the same on every machine.",
     "An edge whose command or files name an absolute path that isn't below the source or build directory or a dependency's staged artifact, the toolchain, a host program the task may use, or /bin/sh fails the import job with an error naming the edge's first output and the path.",
     "phony edges are not jobs: a phony output stands for its inputs. Edges with generator = 1, such as CMake's rerun rule, are not imported. restat and pool are ignored. An edge with dyndep fails the import job with an error naming the edge's first output and saying dyndep isn't supported yet.",
+    "An edge that only makes symbolic links to the output of another imported edge, as CMake's cmake -E cmake_symlink_executable and cmake -E cmake_symlink_library edges do for a target with the VERSION or SOVERSION property (protoc -> protoc-3.21.12.0, libz.so -> libz.so.1 -> libz.so.1.3.1), isn't a job of its own: it runs in the job of the edge that produces the links' target, after that edge's command, and its outputs are outputs of that job, so that each link and its target are in one artifact (CACHE-004). That job keeps its edge's name (rule 4) and description, and reads the inputs of both edges; a job that reads one of the links reads it from that job.",
     "An imported job whose edge has deps = gcc and a depfile is fingerprinted as IDENT-002 fingerprints a compile: its candidate headers are the files of srcdir and of the configure job's artifact, by path, and those its depfile lists count by content.",
     "Every other imported job's fingerprint covers its command and the contents of its inputs, as for any job (IDENT-INV-001). Unchanged edges keep their fingerprints when the project is configured again, so they hit the cache.",
     "Its install job runs cmake --install on the build directory assembled from the configure job's artifact and the outputs of every imported job, into ${out}/install/. rule.cmake's artifacts and their fields are those CMAKE-001 describes, produced by the install job instead of the cmake job.",
@@ -46,7 +47,8 @@
     "CMAKE-002-S12",
     "CMAKE-002-S13",
     "CMAKE-002-S14",
-    "CMAKE-002-S15"
+    "CMAKE-002-S15",
+    "CMAKE-002-S16"
   ],
   "contracts": [],
   "decisions": [
