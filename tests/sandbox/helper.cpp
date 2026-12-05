@@ -1151,8 +1151,8 @@ int fakeSh(int argc, char** argv) {
 
 std::optional<int> HelperMain(int argc, char** argv) {
     // As /bin/sh of the images the tests of Dockerfile RUN steps build on
-    // (DOCKER-004).
-    if (argc >= 1 && Base(argv[0]) == "sh") return fakeSh(argc, argv);
+    // (DOCKER-004), with -c; as sh without it, the helper (SANDBOX-001 S28).
+    if (argc >= 3 && Base(argv[0]) == "sh" && std::string(argv[1]).starts_with("-") && std::string(argv[1]).find('c') != std::string::npos) return fakeSh(argc, argv);
     if (argc >= 1 && (Base(argv[0]) == "rustc" || Base(argv[0]) == "cargo")) return fakeRust(argc, argv);
     if (argc >= 1 && (Base(argv[0]) == "fake-clang++" || Base(argv[0]) == "fake-clang" || Base(argv[0]) == "fake-cross-clang++" ||
                       Base(argv[0]) == "fake-cross-clang" || Base(argv[0]) == "logged-clang++" || Base(argv[0]) == "logged-clang")) {
