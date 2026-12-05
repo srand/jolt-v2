@@ -51,6 +51,15 @@ struct Spec {
     std::vector<Mount> mounts;      // files and directories the job may read (or write)
     std::string tmp;                // the private temp directory (also /tmp and /var/tmp)
     std::string home;               // the private home directory
+    // Where the job sees them, if set: fixed paths, the same on every
+    // machine (SANDBOX-001 rule 18); at tmp and home if not.
+    std::string tmp_at = {};
+    std::string home_at = {};
+    // Below these directories of the machine, a path the job can't read
+    // that exists is a violation to read, list or check (SANDBOX-001 rules
+    // 6 and 7): the workspace root, the local cache's directory and the
+    // user's home directory. Elsewhere only executing it is one.
+    std::vector<std::string> watched = {};
     // Where the sandbox keeps its own files while it runs (an empty
     // directory the caller removes afterwards).
     std::string scratch;
@@ -84,9 +93,9 @@ struct Spec {
 std::vector<std::string> NetworkFiles();
 
 // Something a job tried that breaks a sandbox rule (SANDBOX-001 rules 6
-// and 8): the access "read", "list", "execute" or "write" of a path that
-// exists outside what the job may read, or anywhere outside what it may
-// write; "connect" to an address other than its loopback, ip:port; or
+// and 8): the access "read", "list" or "execute" of a path that exists
+// outside what the job may read, below a watched directory of its Spec
+// ("execute" anywhere), or "write" anywhere outside what it may write; "connect" to an address other than its loopback, ip:port; or
 // "lookup" of a host name.
 struct Violation {
     std::string access;

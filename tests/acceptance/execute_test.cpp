@@ -78,6 +78,15 @@ rule scribble {
   export out { files = outputs(".txt") }
 }
 
+rule whereami {
+  use host.sh
+  job {
+    outputs = ["where.txt"]
+    run     = ["${host.sh}", "-c", "echo \"${out} $HOME $TMPDIR $TMP\" > ${out}/where.txt; for d in /jolt/*; do echo $d; done >> ${out}/where.txt"]
+  }
+  export out { files = outputs(".txt") }
+}
+
 rule undeclared {
   use host.sh
   job {
@@ -224,6 +233,27 @@ TEST_F(ExecuteTest, SANDBOX001_S02_ReadingAnExistingUndeclaredFileFailsTheJob) {
     r = run({"peek"});
     EXPECT_EQ(r.exit_code, 1);
     EXPECT_NE(printed.find("failed peek@linux-amd64-gcc job out.txt ("), std::string::npos) << printed;
+}
+
+TEST_F(ExecuteTest, SANDBOX001_S26_AJobSeesItsOwnDirectoriesAtFixedPaths) {
+    write("where/jolt.build", "task where {\n  use rule.whereami\n}\n");
+    auto r = run({"where"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    const std::string w = ReadFile(Join(ws, ".jolt/out/linux-amd64-gcc/where/out/where.txt"));
+    EXPECT_EQ(w.substr(0, w.find('\n')), "/jolt/out /jolt/home /jolt/tmp /jolt/tmp") << w;
+    // Under /jolt only the job's own directories, and nothing of the local
+    // cache or the user's name.
+    std::string rest = w.substr(w.find('\n') + 1);
+    for (std::size_t at = 0; at < rest.size();) {
+        std::size_t nl = rest.find('\n', at);
+        std::string d = rest.substr(at, nl - at);
+        EXPECT_TRUE(d == "/jolt/out" || d == "/jolt/tmp" || d == "/jolt/home" || d == "/jolt/deps" || d == "/jolt/tools") << d;
+        at = nl == std::string::npos ? rest.size() : nl + 1;
+    }
+    const std::string user(gopp::os::Getenv("USER").view());
+    if (!user.empty() && user != "jolt") {
+        EXPECT_EQ(w.find(user), std::string::npos) << w;
+    }
 }
 
 TEST_F(ExecuteTest, SANDBOX001_S05_WritingOutsideTheOutputDirectoryFailsTheJob) {

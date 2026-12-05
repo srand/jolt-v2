@@ -54,6 +54,26 @@ std::string slash(const std::string& a, const std::string& b) {
     return a.back() == '/' ? a + b : a + "/" + b;
 }
 
+// Where a job sees its staging directory's out, tmp, home, deps and tools
+// (SANDBOX-001 rule 18).
+constexpr const char* JobDir = "/jolt";
+
+// s with each occurrence of the directory dir, alone or followed by a
+// separator, replaced with to.
+std::string ReplacePrefixPaths(std::string s, const std::string& dir, const std::string& to) {
+    if (dir.empty()) return s;
+    for (std::size_t at = 0; (at = s.find(dir, at)) != std::string::npos;) {
+        const std::size_t end = at + dir.size();
+        if (end < s.size() && s[end] != '/' && (std::isalnum(static_cast<unsigned char>(s[end])) || s[end] == '-' || s[end] == '_' || s[end] == '.')) {
+            at = end;
+            continue;
+        }
+        s.replace(at, dir.size(), to);
+        at += to.size();
+    }
+    return s;
+}
+
 // p, lexically normal as std::filesystem's lexically_normal makes it: as
 // filepath::Clean does, but keeping a trailing separator.
 std::string normal(const std::string& p) {
@@ -792,7 +812,8 @@ std::variant<std::string, std::string> Executor::runInRoot(const Root& r, const 
     sandbox::Spec spec;
     spec.argv = argv;
     spec.root = r.fs.rootfs;
-    spec.env = rootEnvironment(r, slash(stage, "home"), slash(stage, "tmp"));
+    // Its home and temp directories at their fixed paths (SANDBOX-001 rule 18).
+    spec.env = rootEnvironment(r, "/jolt/home", "/jolt/tmp");
     for (const auto& kv : env) {
         std::erase_if(spec.env, [&](const auto& x) { return x.first == kv.first; });
         spec.env.push_back(kv);
@@ -800,6 +821,8 @@ std::variant<std::string, std::string> Executor::runInRoot(const Root& r, const 
     spec.cwd = "/";
     spec.tmp = slash(stage, "tmp");
     spec.home = slash(stage, "home");
+    spec.tmp_at = "/jolt/tmp";
+    spec.home_at = "/jolt/home";
     spec.scratch = slash(stage, "scratch");
     spec.timeout = std::chrono::seconds(60);
     sandbox::Result res = sandbox::Run(spec);
@@ -3512,6 +3535,21 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     }
     // Held while the job runs, and removed when it ends (CACHE-001).
     const std::unique_ptr<cache::Stage> stageHeld = std::move(std::get<0>(stageMade));
+    // The job sees its staging directory's out, tmp, home, deps and tools
+    // at /jolt/<name>, fixed paths that are the same on every machine and
+    // name neither the user nor the local cache (SANDBOX-001 rule 18):
+    // inJob gives the paths in a text as the job sees them, fromJob a path
+    // the job names as it is on this machine.
+    auto inJob = [&](std::string s) { return ReplacePrefixPaths(std::move(s), stage, JobDir); };
+    auto fromJob = [&](const std::string& p) {
+        if (p == JobDir || p.starts_with(std::string(JobDir) + "/")) {
+            const std::string rest = p.substr(std::strlen(JobDir));
+            for (const char* d : {"/out", "/tmp", "/home", "/deps", "/tools"}) {
+                if (rest == d || rest.starts_with(std::string(d) + "/")) return stage + rest;
+            }
+        }
+        return p;
+    };
     std::set<std::string, PathLess> mounts;
     std::vector<sandbox::Mount> fixed;  // shown at fixed paths (CMAKE-002)
     if (!native) {
@@ -4341,6 +4379,9 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
             if (!expand(l, line)) return res;
             text += line + "\n";
         }
+        // The staging directory's paths as the job sees them (SANDBOX-001
+        // rule 18).
+        text = inJob(text);
         // The directories Jolt's pkg-config searches (PKGCONFIG-001).
         if (name == pkgconfig::PathFile && pkgconfigJob) {
             writeText(slash(slash(stage, "pkgconfig"), "path"), text);
@@ -4463,6 +4504,25 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         }
     }
 
+    // What the job sees of its staging directory, at fixed paths
+    // (SANDBOX-001 rule 18).
+    for (auto& a : spec.argv) a = inJob(a);
+    for (auto& kv : spec.env) kv.second = inJob(kv.second);
+    spec.cwd = inJob(spec.cwd);
+    for (auto& m : spec.mounts) {
+        if (!m.at.empty()) m.at = inJob(m.at);
+        else if (std::string at = inJob(m.path); at != m.path) m.at = at;
+    }
+    {
+        std::set<std::pair<std::string, std::string>> shown;
+        std::erase_if(spec.mounts, [&](const sandbox::Mount& m) { return !shown.insert({m.path, m.at.empty() ? m.path : m.at}).second; });
+    }
+    spec.tmp_at = inJob(spec.tmp);
+    spec.home_at = inJob(spec.home);
+    // Reading what it can't of the workspace, the local cache or the
+    // user's home is a violation (SANDBOX-001 rules 6 and 7).
+    spec.watched = {root_, cache_.Dir()};
+    if (auto [home, herr] = os::UserHomeDir(); !herr && !home.empty()) spec.watched.push_back(home.str());
     if (debug_) {
         std::string cmd, env, ro, rw;
         for (const auto& a : spec.argv) cmd += (cmd.empty() ? "" : " ") + a;
@@ -4529,9 +4589,27 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     // What it tried that its sandbox forbids fails it, whatever its
     // command's exit code, and it publishes nothing (SANDBOX-001 rules 6,
     // 8 and 13).
+    // A source that imports a header unit or the std module fails its scan
+    // job, naming the import (CXX-006): from the scan result, or, as gcc's
+    // scanner fails on a header unit, from the source's text.
+    const bool scan = job.kind == "cxx.scan";
+    auto unsupported = [&](const std::string& import) {
+        const dsl::Value& src = job.fields.at("source");
+        return std::format("{}: {} imports {}, which isn't supported yet: header units and the modules std and std.compat are a later addition", who,
+                           src.text, import);
+    };
+    auto headerUnit = [&]() -> std::optional<std::string> {
+        if (!scan || !job.fields.contains("source")) return std::nullopt;
+        const dsl::Value& src = job.fields.at("source");
+        std::string file = src.producer.empty() ? slash(root, src.text) : slash(slash(slash(stage, "deps"), ident::Hex(req.producers.at(src.producer))), src.text);
+        auto text = readWhole(onHost(file));
+        return text ? cxx::modules::HeaderUnitImport(*text) : std::nullopt;
+    };
     if (!r.violations.empty()) {
         const std::string what = sandbox::ViolationsText(r.violations);
         res.error = failedStep.empty() ? std::format("{}: {}", who, what) : std::format("{}: the {} step: {}", who, failedStep, what);
+        // A scan job that read a header unit also names the import (CXX-006).
+        if (auto import = headerUnit()) res.error = std::format("{}; {}", unsupported(*import), what);
         jobLine("failed", r.output);
         return res;
     }
@@ -4546,15 +4624,6 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         jobLine("failed", r.output);
         return res;
     }
-    // A source that imports a header unit or the std module fails its scan
-    // job, naming the import (CXX-006): from the scan result, or, as gcc's
-    // scanner fails on a header unit, from the source's text.
-    const bool scan = job.kind == "cxx.scan";
-    auto unsupported = [&](const std::string& import) {
-        const dsl::Value& src = job.fields.at("source");
-        return std::format("{}: {} imports {}, which isn't supported yet: header units and the modules std and std.compat are a later addition", who,
-                           src.text, import);
-    };
     if (r.exit_code != 0) {
         res.error = failedStep.empty() ? std::format("{}: the command exited with code {}", who, r.exit_code)
                                        : std::format("{}: the {} step exited with code {}", who, failedStep, r.exit_code);
@@ -4581,13 +4650,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
             if (!job.outputs.empty() && isRegular(slash(slash(stage, "out"), job.outputs.front()))) written = readWhole(slash(slash(stage, "out"), job.outputs.front()));
             res.error = std::format("{}: {}", who, cxx::googletest::Failure(job, r.exit_code, written));
         }
-        if (scan && job.fields.contains("source")) {
-            const dsl::Value& src = job.fields.at("source");
-            std::string file = src.producer.empty() ? slash(root, src.text) : slash(slash(slash(stage, "deps"), ident::Hex(req.producers.at(src.producer))), src.text);
-            if (auto text = readWhole(onHost(file))) {
-                if (auto import = cxx::modules::HeaderUnitImport(*text)) res.error = unsupported(*import);
-            }
-        }
+        if (auto import = headerUnit()) res.error = unsupported(*import);
         jobLine("failed", r.output);
         return res;
     }
@@ -4825,7 +4888,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
             for (const auto& dep : deps) {
                 std::string p = dep;
                 if (!filepath::IsAbs(p)) p = slash(spec.cwd, p);
-                std::string at = normal(p);
+                std::string at = normal(fromJob(normal(p)));
                 if (byPath.contains(at)) continue;
                 bool input = std::any_of(inputs.begin(), inputs.end(), [&](std::string dir) {
                     if (at == dir) return true;
@@ -4845,7 +4908,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         for (const auto& dep : deps) {
             std::string p = dep;
             if (!filepath::IsAbs(p)) p = slash(spec.cwd, p);
-            auto it = byPath.find(normal(p));
+            auto it = byPath.find(normal(fromJob(normal(p))));
             if (it == byPath.end()) continue;
             ident::ReadHeader h{it->second->key, it->second->hash};
             if (std::find(record.begin(), record.end(), h) == record.end()) record.push_back(h);

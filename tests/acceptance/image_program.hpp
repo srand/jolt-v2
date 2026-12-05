@@ -22,6 +22,7 @@ inline const char* ImageProgramSource = R"C(#include <dirent.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/statvfs.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -55,8 +56,10 @@ static int python(int argc, char** argv) {
         return 1;
     }
     fprintf(r, "run: %s %s %s %s\n", argv[0], argv[1], argv[2], argv[3]);
-    int fd = open("/jolt-root-probe", O_WRONLY | O_CREAT, 0644);
-    fprintf(r, "root: %s\n", fd < 0 && errno == EROFS ? "read-only" : "writable");
+    /* Whether / is read-only, without trying to write it, which would
+       break a sandbox rule (SANDBOX-001 rule 6). */
+    struct statvfs vfs;
+    fprintf(r, "root: %s\n", statvfs("/", &vfs) == 0 && (vfs.f_flag & ST_RDONLY) ? "read-only" : "writable");
     struct stat st;
     fprintf(r, "host: %s\n", stat(argv[5], &st) == 0 ? "visible" : "missing");
     const char* v = getenv("IMAGE_VAR");
@@ -104,14 +107,14 @@ static int python(int argc, char** argv) {
     return 0;
 }
 
-/* python3 -I -B <bootstrap> <values> <cpus> code <code> <label>: a Python
+/* python3 -I -S -B <bootstrap> <values> <cpus> code <code> <label>: a Python
    job (DSL-025), which writes report.txt to its ${out}, as the values file
    gives it: "Gout", "P1", "r<path>". */
 static int python_job(int argc, char** argv) {
-    if (argc < 6) return 2;
-    FILE* v = fopen(argv[4], "r");
+    if (argc < 7) return 2;
+    FILE* v = fopen(argv[5], "r");
     if (!v) {
-        perror(argv[4]);
+        perror(argv[5]);
         return 1;
     }
     char line[4096], out[4096] = "";
@@ -127,7 +130,7 @@ static int python_job(int argc, char** argv) {
     }
     fclose(v);
     if (!out[0]) {
-        fprintf(stderr, "python3: no out in %s\n", argv[4]);
+        fprintf(stderr, "python3: no out in %s\n", argv[5]);
         return 1;
     }
     char file[4200];
@@ -137,7 +140,7 @@ static int python_job(int argc, char** argv) {
         perror(file);
         return 1;
     }
-    fprintf(r, "python job: %s %s %s\n", argv[0], argv[1], argv[2]);
+    fprintf(r, "python job: %s %s %s %s\n", argv[0], argv[1], argv[2], argv[3]);
     const char* iv = getenv("IMAGE_VAR");
     fprintf(r, "IMAGE_VAR: %s\n", iv ? iv : "(unset)");
     fprintf(r, "PATH: %s\n", getenv("PATH"));
@@ -398,11 +401,19 @@ static int cargo_test(int argc, char** argv, const char* name, const char* id) {
     return 0;
 }
 
-/* cargo metadata: the package of Cargo.toml in the current directory, with
-   a binary that has tests; cargo test ...; cargo build ... --bin <name>:
-   the program in $CARGO_TARGET_DIR, and the message that names it. */
+/* cargo metadata: the package of Cargo.toml in the directory of
+   --manifest-path=<file> (the current directory without it), with a binary
+   that has tests; cargo test ...; cargo build ... --bin <name>: the program
+   in $CARGO_TARGET_DIR, and the message that names it. */
 static int cargo(int argc, char** argv) {
     char cwd[4096], name[256], id[4400];
+    for (int k = 1; k < argc; ++k) {
+        if (strncmp(argv[k], "--manifest-path=", 16)) continue;
+        snprintf(cwd, sizeof cwd, "%s", argv[k] + 16);
+        char* slash = strrchr(cwd, '/');
+        if (slash && slash != cwd) *slash = 0;
+        if (chdir(cwd)) return 1;
+    }
     if (!getcwd(cwd, sizeof cwd)) return 1;
     package_name(name, sizeof name);
     snprintf(id, sizeof id, "path+file://%s#%s@0.1.0", cwd, name);

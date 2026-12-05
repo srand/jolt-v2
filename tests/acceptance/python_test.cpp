@@ -321,11 +321,13 @@ TEST_F(PythonTest, DSL025_S08_AWorkspacesHostPython3IsUsedForPythonJobs) {
     // it ran the workspace's python3, not the fallback. (A host program's
     // dirs don't count in the fingerprint, DSL-015: the code changes too, so
     // that the job runs again.)
+    // Here the directory is below the user's home, as the test's files
+    // are, so trying to read it also fails the job (SANDBOX-001 rule 6).
     write("rules/hosts.rules", "host python3 {\n  dirs = [\"../lib/python3*\"]\n}\n");
     genRule(code("again"));
     r = run();
-    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
-    EXPECT_EQ(versionH(), "unreadable");
+    EXPECT_EQ(r.exit_code, 1) << printed;
+    EXPECT_NE(errors(r).find("read " + Join(lib, "data.txt")), std::string::npos) << errors(r);
 }
 
 // Without a workspace definition, the fallback python3: the one on the PATH

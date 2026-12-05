@@ -227,7 +227,7 @@ TEST(DSL025Job, InlineCode) {
     std::string run;
     for (const auto& a : j.run) run += a.String() + " ";
     EXPECT_EQ(run,
-              "\"${host.python3}\" \"-I\" \"-B\" \"${tmp}/jolt-python.py\" \"${tmp}/jolt-python-values\" \"${cpus}\" \"code\" "
+              "\"${host.python3}\" \"-I\" \"-S\" \"-B\" \"${tmp}/jolt-python.py\" \"${tmp}/jolt-python-values\" \"${cpus}\" \"code\" "
               "\"${tmp}/jolt-python-code.py\" \"<python block of rule.gen>\" ");
     EXPECT_EQ(j.hosts, (std::vector<std::string>{"python3"}));
     EXPECT_TRUE(RunsPython(j));
@@ -275,7 +275,7 @@ TEST(DSL025Job, AScriptIsAnInputAndGetsItsArguments) {
     p.args = {Value::String("--upper")};
     MakePythonJob(j, p);
     std::string run;
-    for (std::size_t k = 6; k < j.run.size(); ++k) run += j.run[k].String() + " ";
+    for (std::size_t k = 7; k < j.run.size(); ++k) run += j.run[k].String() + " ";
     EXPECT_EQ(run, "\"script\" \"${path:rules/gen_version.py}\" \"--upper\" ");
     EXPECT_EQ(j.inputs, (std::vector<Value>{Value::Path("rules/gen_version.py")}));
     EXPECT_EQ(j.files.size(), 2u);

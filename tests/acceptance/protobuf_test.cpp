@@ -417,9 +417,14 @@ TEST_F(ProtobufTest, PROTO001_S08_ImportingAProtoFileThatNoDependencyPublishesFa
     auto gen = jobs(r, "api@linux-amd64-gcc", "protobuf.generate");
     ASSERT_EQ(gen.size(), 1u) << errors(r);
     for (const auto& in : gen[0]->inputs) EXPECT_NE(in.text, "common/types.proto");
+    // protoc tried to read the file, which exists in the workspace: a
+    // sandbox violation that fails the job (SANDBOX-001 rule 6), and its
+    // output names the import as not found.
     const std::string e = errors(r);
-    for (const char* s : {"api@linux-amd64-gcc protobuf.generate", "protoc exited with code 1", "common/types.proto", "not found"}) {
-        EXPECT_NE(e.find(s), std::string::npos) << s << "\n" << e;
+    EXPECT_NE(e.find("api@linux-amd64-gcc protobuf.generate"), std::string::npos) << e;
+    EXPECT_NE(e.find("read " + Join(ws, "common/types.proto")), std::string::npos) << e;
+    for (const char* s : {"common/types.proto", "not found"}) {
+        EXPECT_NE(printed.find(s), std::string::npos) << s << "\n" << printed;
     }
 }
 
@@ -452,9 +457,14 @@ TEST_F(ProtobufTest, PROTO001_S09_AWideImportPathDoesntMakeAnotherTasksProtoFile
         readsOwn |= in.text == "api/api.proto";
     }
     EXPECT_TRUE(readsOwn);
+    // protoc tried to read the file, which exists in the workspace: a
+    // sandbox violation that fails the job (SANDBOX-001 rule 6), and its
+    // output names the import as not found.
     const std::string e = errors(r);
-    for (const char* s : {"api@linux-amd64-gcc protobuf.generate", "protoc exited with code 1", "common/types.proto", "not found"}) {
-        EXPECT_NE(e.find(s), std::string::npos) << s << "\n" << e;
+    EXPECT_NE(e.find("api@linux-amd64-gcc protobuf.generate"), std::string::npos) << e;
+    EXPECT_NE(e.find("read " + Join(ws, "common/types.proto")), std::string::npos) << e;
+    for (const char* s : {"common/types.proto", "not found"}) {
+        EXPECT_NE(printed.find(s), std::string::npos) << s << "\n" << printed;
     }
 }
 
@@ -953,9 +963,17 @@ fn main() {
 }
 )";
 
-const char* rustBuildScript = R"(fn main() {
+// Whether the generated file is writable, asked with access(2) rather than
+// by opening it for writing, which would break a sandbox rule (SANDBOX-001
+// rules 6 and 17).
+const char* rustBuildScript = R"(extern "C" {
+    fn access(path: *const std::os::raw::c_char, mode: std::os::raw::c_int) -> std::os::raw::c_int;
+}
+
+fn main() {
     let dir = std::env::var("JOLT_GENERATED_DIR").unwrap();
-    let writable = std::fs::OpenOptions::new().append(true).open(format!("{}/api.rs", dir)).is_ok();
+    let path = std::ffi::CString::new(format!("{}/api.rs", dir)).unwrap();
+    let writable = unsafe { access(path.as_ptr(), 2) } == 0;
     let out = std::env::var("OUT_DIR").unwrap();
     std::fs::write(format!("{}/probe.rs", out), format!("const GENERATED: &str = {:?};\nconst WRITABLE: bool = {};\n", dir, writable)).unwrap();
 }

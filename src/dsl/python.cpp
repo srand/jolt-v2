@@ -280,7 +280,7 @@ void MakePythonJob(DeclaredJob& j, const PythonRun& p) {
     e.Global("out", Value::Placeholder("out"));
     e.Global("deps", p.deps, 2);
 
-    j.run = {placeholder("host.python3"), text("-I"), text("-B"), placeholder("tmp", std::string("/") + PythonBootstrapFile),
+    j.run = {placeholder("host.python3"), text("-I"), text("-S"), text("-B"), placeholder("tmp", std::string("/") + PythonBootstrapFile),
              placeholder("tmp", std::string("/") + PythonValuesFile), placeholder("cpus")};
     j.files.emplace_back(PythonBootstrapFile, linesOf(bootstrap));
     j.files.emplace_back(PythonValuesFile, std::move(e.lines));

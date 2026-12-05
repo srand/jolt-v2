@@ -37,6 +37,11 @@ std::vector<Violation> Decode(std::string_view report);
 // one of these, cleaned and absolute; /proc, the job's own, among them.
 std::vector<std::string> WritablePaths(const Spec& s);
 
+// The directories below which reading, listing or checking a path the job
+// can't see that exists is a violation (SANDBOX-001 rules 6 and 7): the
+// spec's watched ones, cleaned, each also as it resolves on the machine.
+std::vector<std::string> WatchedPaths(const Spec& s);
+
 // The supervisor, in the sandbox's PID 1, whose root is the job's: it
 // answers each notification of the listener, recording the violations it
 // shows (record is called once per distinct violation).
@@ -46,7 +51,10 @@ public:
     // the client sees it (an image's root, for a job in one), which is
     // where a path the job can't see is looked up to tell whether it
     // exists outside the sandbox.
-    Supervisor(int listener, int hostRoot, std::vector<std::string> writable, std::function<void(const Violation&)> record);
+    // watched: where reading, listing or checking a path that exists
+    // outside the sandbox is a violation; elsewhere only executing it is.
+    Supervisor(int listener, int hostRoot, std::vector<std::string> writable, std::vector<std::string> watched,
+               std::function<void(const Violation&)> record);
 
     int Listener() const { return listener_; }
     // Receives one notification and answers it; false once the listener
@@ -60,12 +68,14 @@ private:
     void check(int pid, const Use& u);
     void report(std::string access, std::string target);
     bool writable(const std::string& path) const;
+    bool watched(const std::string& path) const;
     void checkAddress(int pid, gopp::uint64 addr, gopp::uint64 len);
     void checkMsghdr(int pid, gopp::uint64 msg);
 
     int listener_;
     int hostRoot_;
     std::vector<std::string> writable_;
+    std::vector<std::string> watched_;
     std::function<void(const Violation&)> record_;
     std::set<std::pair<std::string, std::string>> seen_;
     long count_ = 0;

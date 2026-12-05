@@ -317,12 +317,26 @@ std::vector<std::string> WritablePaths(const Spec& s) {
         auto [real, err] = filepath::EvalSymlinks(c);
         if (!err && real.str() != c) out.push_back(real.str());
     };
-    add(s.tmp);
-    add(s.home);
+    if (s.tmp_at.empty()) add(s.tmp);
+    else out.push_back(filepath::Clean(s.tmp_at).str());
+    if (s.home_at.empty()) add(s.home);
+    else out.push_back(filepath::Clean(s.home_at).str());
     for (const auto& m : s.mounts) {
         if (!m.writable) continue;
         if (m.at.empty()) add(m.path);
         else out.push_back(filepath::Clean(m.at).str());
+    }
+    return out;
+}
+
+std::vector<std::string> WatchedPaths(const Spec& s) {
+    std::vector<std::string> out;
+    for (const auto& w : s.watched) {
+        if (w.empty() || !filepath::IsAbs(w)) continue;
+        std::string c = filepath::Clean(w).str();
+        out.push_back(c);
+        auto [real, err] = filepath::EvalSymlinks(c);
+        if (!err && real.str() != c) out.push_back(real.str());
     }
     return out;
 }
@@ -337,8 +351,13 @@ struct Supervisor::Use {
     uint64 flags = 0;  // open(2)'s
 };
 
-Supervisor::Supervisor(int listener, int hostRoot, std::vector<std::string> writable, std::function<void(const Violation&)> record)
-    : listener_(listener), hostRoot_(hostRoot), writable_(std::move(writable)), record_(std::move(record)) {}
+Supervisor::Supervisor(int listener, int hostRoot, std::vector<std::string> writable, std::vector<std::string> watched,
+                       std::function<void(const Violation&)> record)
+    : listener_(listener), hostRoot_(hostRoot), writable_(std::move(writable)), watched_(std::move(watched)), record_(std::move(record)) {}
+
+bool Supervisor::watched(const std::string& path) const {
+    return std::any_of(watched_.begin(), watched_.end(), [&](const std::string& w) { return under(path, w); });
+}
 
 void Supervisor::report(std::string access, std::string target) {
     if (!seen_.insert({access, target}).second) return;
@@ -387,6 +406,10 @@ void Supervisor::check(int pid, const Use& u) {
         const uint64 f = u.flags;
         follow = (f & oNofollow) == 0;
         if (f & oPath) kind = Kind::read;
+        // Opening for writing what the job can't see, without creating
+        // it, writes nothing: reading it (SANDBOX-001 rule 6), as bash's
+        // open of /dev/tty.
+        else if (((f & oAccmode) != 0 || (f & oTrunc)) && !(f & oCreat) && !inSandbox(path, follow)) kind = Kind::read;
         else if ((f & oAccmode) != 0 || (f & oTrunc)) kind = Kind::write;
         else if (f & oCreat) kind = inSandbox(path, follow) ? Kind::read : Kind::write;
         else if (f & oDirectory) kind = Kind::list;
@@ -403,6 +426,10 @@ void Supervisor::check(int pid, const Use& u) {
     for (const auto& w : writable_) {
         if (under(path, w)) return;
     }
+    // Reading, listing or checking a path is a violation only below the
+    // workspace, the local cache or the user's home; running one is
+    // anywhere (SANDBOX-001 rules 6 and 7).
+    if (kind != Kind::execute && !watched(path)) return;
     if (inSandbox(path, follow)) return;
     // Not in the sandbox: a violation if it exists outside it (SANDBOX-001
     // rule 7). The machine's root, where symbolic links resolve as the

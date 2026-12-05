@@ -619,7 +619,7 @@ TEST_F(RootTest, SANDBOX008_APythonJobRunsTheImagesPython3) {
     const std::string p = Join(ws, ".jolt/out/py-env/pyjob/report/report.txt");
     ASSERT_TRUE(IsRegular(p)) << printed;
     const std::string rep = ReadFile(p);
-    EXPECT_NE(rep.find("python job: /usr/bin/python3 -I -B\n"), std::string::npos) << rep;
+    EXPECT_NE(rep.find("python job: /usr/bin/python3 -I -S -B\n"), std::string::npos) << rep;
     EXPECT_NE(rep.find("IMAGE_VAR: one\n"), std::string::npos) << rep;
     EXPECT_NE(rep.find("PATH: /usr/bin\n"), std::string::npos) << rep;
     auto jobs = inspectJobs("pyjob");

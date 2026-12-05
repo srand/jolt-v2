@@ -186,13 +186,17 @@ private:
         return e;
     }
 
-    // cargo with args in the workspace directory: its exit code and output
-    // (stdout and stderr together). With stdout_file, its stdout goes there
-    // and the output is stderr's.
+    // cargo with args for the workspace's Cargo.toml: its exit code and
+    // output (stdout and stderr together). With stdout_file, its stdout goes
+    // there and the output is stderr's. It runs in the job's temp
+    // directory: cargo looks for configuration in each directory above
+    // where it runs, which below the workspace would reach the user's home
+    // (SANDBOX-001 rules 6 and 18).
     std::pair<int, std::string> cargo(std::vector<std::string> args, const std::string& stdout_file = {}) const {
+        args.insert(args.begin() + (args.empty() ? 0 : 1), "--manifest-path=" + filepath::Join(o_.workspace, "Cargo.toml").str());
         args.insert(args.begin(), o_.cargo);
         ident::OutputOptions opts;
-        opts.dir = o_.workspace;
+        opts.dir = o_.tmp;
         opts.env = env();
         opts.stdout_file = stdout_file;
         int status = -1;

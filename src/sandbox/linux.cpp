@@ -117,6 +117,10 @@ std::string encodeSpec(const Spec& s, const std::string& prog) {
     }
     put(o, s.tmp);
     put(o, s.home);
+    put(o, s.tmp_at);
+    put(o, s.home_at);
+    put(o, std::to_string(s.watched.size()));
+    for (const auto& w : s.watched) put(o, w);
     put(o, s.scratch);
     put(o, std::to_string(s.cpus.size()));
     for (int c : s.cpus) put(o, std::to_string(c));
@@ -149,6 +153,9 @@ ReadSpec decodeSpec(std::string_view text) {
     }
     r.spec.tmp = in.get();
     r.spec.home = in.get();
+    r.spec.tmp_at = in.get();
+    r.spec.home_at = in.get();
+    for (long long n = in.num(); n > 0; --n) r.spec.watched.push_back(in.get());
     r.spec.scratch = in.get();
     for (long long n = in.num(); n > 0; --n) r.spec.cpus.push_back(static_cast<int>(in.num()));
     if (long long t = in.num(); t >= 0) r.spec.timeout = std::chrono::milliseconds(t);
@@ -326,8 +333,8 @@ void setUp(const Spec& s) {
     // the paths of the mounts below (SANDBOX-008).
     if (!s.root.empty()) {
         std::vector<Mount> all = s.mounts;
-        all.push_back(Mount{s.tmp, true});
-        all.push_back(Mount{s.home, true});
+        all.push_back(Mount{s.tmp, true, s.tmp_at});
+        all.push_back(Mount{s.home, true, s.home_at});
         if (s.network) {
             for (const auto& f : NetworkFiles()) all.push_back(Mount{f, false});
         }
@@ -343,8 +350,8 @@ void setUp(const Spec& s) {
     }
     // Then every allowed path, parents before the paths below them.
     std::vector<Mount> all = s.mounts;
-    all.push_back(Mount{s.tmp, true});
-    all.push_back(Mount{s.home, true});
+    all.push_back(Mount{s.tmp, true, s.tmp_at});
+    all.push_back(Mount{s.home, true, s.home_at});
     // With the machine's network, what name resolution and TLS trust read
     // (SANDBOX-004).
     if (s.network) {
@@ -472,7 +479,7 @@ void setUp(const Spec& s) {
     if (s.root.empty()) {
         makeDirs(under(s.scratch, "etc"));
         makeDirs(under(root, "etc"));
-        for (auto [name, text] : {std::pair<std::string, std::string>{"passwd", std::format("jolt:x:1000:1000:jolt:{}:/bin/sh\n", s.home)},
+        for (auto [name, text] : {std::pair<std::string, std::string>{"passwd", std::format("jolt:x:1000:1000:jolt:{}:/bin/sh\n", s.home_at.empty() ? s.home : s.home_at)},
                                   std::pair<std::string, std::string>{"group", "jolt:x:1000:\n"}}) {
             const std::string at = "etc/" + name;
             os::WriteFile(under(s.scratch, at), std::string_view(text), 0644);
@@ -536,6 +543,7 @@ int init(std::string_view specFile) {
     // looks up whether a path the job can't see exists: both before the
     // machine's file system is out of reach.
     const std::vector<std::string> writable = seccomp::WritablePaths(s);
+    const std::vector<std::string> watched = seccomp::WatchedPaths(s);
     auto [hostRoot, herr] = syscall::Open(s.root.empty() ? std::string("/") : s.root,
                                           unix::O_PATH_ | syscall::O_DIRECTORY_ | syscall::O_CLOEXEC_, 0);
     if (herr) {
@@ -633,12 +641,14 @@ int init(std::string_view specFile) {
             return setupFailed;
         }
         listener = fd;
+    } else if (said.starts_with("nested")) {
+        // Inside another sandbox's job: its supervisor checks the calls.
     } else {
         // The command's first process says why and exits; its exit code
         // tells the client to read the reason (setupFailed).
         report(said.empty() ? std::string("the command's first process ended before it installed the seccomp filter") : said);
     }
-    seccomp::Supervisor supervisor(listener, hostRoot, writable, record);
+    seccomp::Supervisor supervisor(listener, hostRoot, writable, watched, record);
 
     // PID 1 reaps every process until the command exits. Past its time
     // limit, every process of the job gets SIGTERM, and those still running
@@ -726,12 +736,19 @@ int execMain(int argc, char** argv) {
     std::vector<unix::SockFilter> program = seccomp::Program(network);
     unix::SockFprog prog{.Len = static_cast<uint16>(program.size()), .Filter = program.data()};
     auto [listener, err] = unix::SeccompSetModeFilter(unix::SECCOMP_FILTER_FLAG_NEW_LISTENER_, &prog);
-    if (err) {
+    if (err && errors::Is(err, syscall::EBUSY_)) {
+        // A filter with a listener is installed already: this sandbox runs
+        // inside a job of another Jolt's, whose supervisor gets this one's
+        // calls and checks them against what its own job may use. The
+        // kernel allows one listener per chain of filters.
+        say("nested\n");
+    } else if (err) {
         say("can't install the seccomp filter that detects violations, which needs Linux 5.5 or newer with seccomp user notification: " +
             errText(err));
         return setupFailed;
+    } else {
+        say(std::format("ok {}\n", listener));
     }
-    say(std::format("ok {}\n", listener));
     std::vector<string> args;
     for (int i = 4; i < argc; ++i) args.push_back(string(argv[i]));
     std::vector<string> env;

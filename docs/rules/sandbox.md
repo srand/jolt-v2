@@ -27,12 +27,21 @@ turn it off; a job whose sandbox can't be set up fails.
 - its own output, temp and home directories;
 - the system files and devices that ordinary programs need (below).
 
-Everything else looks to the job as if it doesn't exist. Trying to read,
-list, run or write a path that exists outside what the job may access
-fails the job, even if its command exits with 0, with an error naming the
-job, each path and the kind of access (read, list, execute or write).
-Probing a path that doesn't exist at all is fine: the job just sees that
-it doesn't exist.
+Everything else looks to the job as if it doesn't exist. Some attempts to
+reach it fail the job, even if its command exits with 0, with an error
+naming the job, each path and the kind of access (read, list, execute or
+write):
+
+- reading, listing or checking a path that exists below the workspace
+  root, the local cache's directory or your home directory, where the job
+  would see your files;
+- running a program that exists anywhere on the machine, such as
+  `/usr/bin/git` when the rule doesn't use `host.git`;
+- writing anywhere outside what the job may write (below).
+
+Anything else is fine: a program that looks for `/etc/ssl`, `/dev/tty`,
+locale files or a name in each directory of `PATH` just sees that they
+don't exist.
 
 ### System library directories
 
@@ -82,7 +91,10 @@ as `libz.so` of `/usr/lib/x86_64-linux-gnu` or of
 ## What a job can write
 
 Only its output directory (`${out}`), its temp directory and its home
-directory, plus devices such as `/dev/null`. The home and temp directories
+directory, plus devices such as `/dev/null`. On Linux the job sees them at
+`/jolt/out`, `/jolt/tmp` and `/jolt/home`, and the dependency artifacts it
+reads below `/jolt/deps`, the same paths on every machine, whatever the
+local cache's path and your user name. The home and temp directories
 are empty when the command starts and removed when the job ends. After the
 command ends, every process it started is killed.
 
@@ -199,8 +211,9 @@ file system can.
 
 ## Paths in the artifacts
 
-Jobs see the real paths of the machine that runs them, but the C/C++
-compiles and links write fixed paths into what they produce: the workspace
+Jobs see the real paths of the workspace, the toolchain and host
+programs, and on Linux their own directories at fixed paths (above). The
+C/C++ compiles and links write fixed paths into what they produce: the workspace
 root is `/jolt/ws`, the job's output directory `/jolt/out`, a staged
 dependency artifact `/jolt/deps/<config>/<task>/<artifact>`, the temp
 directory `/jolt/tmp` and the home directory `/jolt/home` (`J:\ws` and so

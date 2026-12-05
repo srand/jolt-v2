@@ -58,6 +58,9 @@ protected:
         s.tmp = Join(dir, "tmp");
         s.home = Join(dir, "home");
         s.scratch = Join(dir, "scratch");
+        // Its workspace, where reading what it can't is a violation
+        // (SANDBOX-001 rule 6).
+        s.watched = {Join(dir, "ws")};
         return s;
     }
 
@@ -415,6 +418,74 @@ TEST_F(SandboxTest, SANDBOX001_S06_RunningAnUndeclaredHostProgramIsAViolation) {
     r = run({"try-exec", *sh, "-c", "true"});
     EXPECT_EQ(r.exit_code, 0) << r.output;
     EXPECT_TRUE(has(r, "execute", *sh)) << listed(r);
+}
+
+TEST_F(SandboxTest, SANDBOX001_S24_LookingForHiddenSystemFilesIsntAViolation) {
+    // Outside the workspace, the local cache and the user's home, a path the
+    // job can't see that exists only looks missing (SANDBOX-001 rule 7).
+    for (const char* p : {"/etc/ssl", "/sys/kernel/mm/transparent_hugepage/enabled", "/usr/share/zoneinfo/UTC", "/etc/os-release"}) {
+        if (!Exists(p)) continue;
+        auto r = run({"exists", p});
+        EXPECT_EQ(r.output, "missing\n") << p;
+        EXPECT_TRUE(r.violations.empty()) << p << ": " << listed(r);
+        r = run({"try-read", p});
+        EXPECT_TRUE(r.violations.empty()) << p << ": " << listed(r);
+    }
+    // Opening /dev/tty for reading and writing, as bash does: nothing can
+    // be written to what isn't there.
+    if (Exists("/dev/tty")) {
+        auto r = run({"open", "/dev/tty", Join(dir, "out/tty.txt")});
+        EXPECT_EQ(ReadFile(Join(dir, "out/tty.txt")).rfind("error: ", 0), 0u) << ReadFile(Join(dir, "out/tty.txt"));
+        EXPECT_TRUE(r.violations.empty()) << listed(r);
+    }
+    // A PATH search that checks each directory for git.
+    if (auto git = jolt::testing::OnPath("git")) {
+        auto r = run({"exists", *git});
+        EXPECT_EQ(r.output, "missing\n");
+        EXPECT_TRUE(r.violations.empty()) << listed(r);
+    }
+}
+
+TEST_F(SandboxTest, SANDBOX001_S25_RunningAHiddenProgramIsAViolationWhereverItIs) {
+    auto sh = jolt::testing::OnPath("sh");
+    if (!sh) GTEST_SKIP() << "no sh on PATH";
+    // Outside the workspace, the local cache and the user's home.
+    auto r = run({"try-exec", *sh, "-c", "true"});
+    EXPECT_EQ(r.exit_code, 0) << r.output;
+    EXPECT_TRUE(r.output.starts_with("error: ")) << r.output;
+    EXPECT_TRUE(has(r, "execute", *sh)) << listed(r);
+    // Checking whether it is there isn't one.
+    r = run({"exists", *sh});
+    EXPECT_FALSE(has(r, "read", *sh)) << listed(r);
+}
+
+TEST_F(SandboxTest, SANDBOX001_S26_TheTempAndHomeDirectoriesAreAtFixedPaths) {
+    Spec s = spec({"write", "/jolt/tmp/t", "x"});
+    s.tmp_at = "/jolt/tmp";
+    s.home_at = "/jolt/home";
+    Result r = jolt::sandbox::Run(s);
+    ASSERT_FALSE(r.error) << *r.error;
+    EXPECT_EQ(r.exit_code, 0) << r.output;
+    EXPECT_TRUE(r.violations.empty()) << listed(r);
+    EXPECT_EQ(ReadFile(Join(dir, "tmp/t")), "x\n");
+    s = spec({"write", "/jolt/home/h", "x"});
+    s.tmp_at = "/jolt/tmp";
+    s.home_at = "/jolt/home";
+    r = jolt::sandbox::Run(s);
+    EXPECT_EQ(r.exit_code, 0) << r.output;
+    EXPECT_TRUE(r.violations.empty()) << listed(r);
+    EXPECT_EQ(ReadFile(Join(dir, "home/h")), "x\n");
+    // Neither is at its real path, and /etc/passwd names the fixed home.
+    s = spec({"exists", Join(dir, "tmp")});
+    s.tmp_at = "/jolt/tmp";
+    s.home_at = "/jolt/home";
+    r = jolt::sandbox::Run(s);
+    EXPECT_EQ(r.output, "missing\n");
+    s = spec({"read", "/etc/passwd"});
+    s.tmp_at = "/jolt/tmp";
+    s.home_at = "/jolt/home";
+    r = jolt::sandbox::Run(s);
+    EXPECT_EQ(r.output, "jolt:x:1000:1000:jolt:/jolt/home:/bin/sh\n");
 }
 
 TEST_F(SandboxTest, SANDBOX001_S07_ThePrivateLoopbackIsntAViolation) {

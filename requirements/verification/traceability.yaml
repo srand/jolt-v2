@@ -918,6 +918,27 @@ requirements:
         ref: tests/sandbox/sandbox_test.cpp#SandboxTest.S05_WritesOutsideTheWritableDirectoriesNeverReachTheHost
       - kind: security
         ref: tests/sandbox/sandbox_test.cpp#SandboxTest.S08_OnlyLoopbackIsReachable
+      # Rules 6 to 8 and 18: violations detected by the seccomp supervisor
+      # and the DNS trap (ADR-0008), and the job's own directories at
+      # fixed paths.
+      - kind: security
+        ref: tests/sandbox/sandbox_test.cpp#SandboxTest.SANDBOX001_S02_ReadingAnExistingUndeclaredFileIsAViolation
+      - kind: security
+        ref: tests/sandbox/sandbox_test.cpp#SandboxTest.SANDBOX001_S05_WritingOutsideTheOutputDirectoryIsAViolation
+      - kind: security
+        ref: tests/sandbox/sandbox_test.cpp#SandboxTest.SANDBOX001_S06_RunningAnUndeclaredHostProgramIsAViolation
+      - kind: security
+        ref: tests/sandbox/sandbox_test.cpp#SandboxTest.SANDBOX001_S08_ConnectingBeyondLoopbackIsAViolation
+      - kind: security
+        ref: tests/sandbox/sandbox_test.cpp#SandboxTest.SANDBOX001_S08_LookingUpAHostNameIsAViolation
+      - kind: integration
+        ref: tests/sandbox/sandbox_test.cpp#SandboxTest.SANDBOX001_S24_LookingForHiddenSystemFilesIsntAViolation
+      - kind: security
+        ref: tests/sandbox/sandbox_test.cpp#SandboxTest.SANDBOX001_S25_RunningAHiddenProgramIsAViolationWhereverItIs
+      - kind: integration
+        ref: tests/sandbox/sandbox_test.cpp#SandboxTest.SANDBOX001_S26_TheTempAndHomeDirectoriesAreAtFixedPaths
+      - kind: acceptance
+        ref: tests/acceptance/execute_test.cpp#ExecuteTest.SANDBOX001_S26_AJobSeesItsOwnDirectoriesAtFixedPaths
       # Rule 3: the default library directories the compiler reports, which
       # clang selects its GCC installation in; with a fake clang, and with
       # the machine's clang where there is one.
