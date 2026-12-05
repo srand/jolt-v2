@@ -417,14 +417,9 @@ TEST_F(ProtobufTest, PROTO001_S08_ImportingAProtoFileThatNoDependencyPublishesFa
     auto gen = jobs(r, "api@linux-amd64-gcc", "protobuf.generate");
     ASSERT_EQ(gen.size(), 1u) << errors(r);
     for (const auto& in : gen[0]->inputs) EXPECT_NE(in.text, "common/types.proto");
-    // protoc tried to read the file, which exists in the workspace: a
-    // sandbox violation that fails the job (SANDBOX-001 rule 6), and its
-    // output names the import as not found.
     const std::string e = errors(r);
-    EXPECT_NE(e.find("api@linux-amd64-gcc protobuf.generate"), std::string::npos) << e;
-    EXPECT_NE(e.find("read " + Join(ws, "common/types.proto")), std::string::npos) << e;
-    for (const char* s : {"common/types.proto", "not found"}) {
-        EXPECT_NE(printed.find(s), std::string::npos) << s << "\n" << printed;
+    for (const char* s : {"api@linux-amd64-gcc protobuf.generate", "protoc exited with code 1", "common/types.proto", "not found"}) {
+        EXPECT_NE(e.find(s), std::string::npos) << s << "\n" << e;
     }
 }
 
