@@ -96,6 +96,11 @@ public:
     static std::variant<std::unique_ptr<LocalCache>, std::string> Open(const std::string& dir,
                                                                         std::optional<std::uint64_t> limit = std::nullopt);
 
+    // Gives back the size it reserved and didn't use (RemovePlaced).
+    ~LocalCache();
+    LocalCache(const LocalCache&) = delete;
+    LocalCache& operator=(const LocalCache&) = delete;
+
     const std::string& Dir() const { return dir_; }
     std::uint64_t Limit() const { return limit_; }
     // The bytes of the staging directories that Open removed.
@@ -271,14 +276,37 @@ private:
     std::variant<Manifest, std::string> parseManifest(const std::string& fp);
     void remember(const std::string& fp);  // with memMu_ held
 
+    // The include records files this process read (IncludeRecords), by
+    // base fingerprint: the file's stamp then, and a digest of its first
+    // record, so that matching that record again only marks it used.
+    struct RecordsSeen {
+        FileStamp stamp;
+        std::uint64_t first = 0;
+    };
+    static constexpr std::size_t MaxRecordsSeen = 1'000'000;
+    gopp::sync::Mutex recMu_;
+    std::map<std::string, RecordsSeen> recordsSeen_;
+
     std::string artifactDir(const std::string& fp) const;
-    // Places one entry of the artifact a of fp at to, its content checked
-    // already (checkFiles): a file, a link recreated (CACHE-004), an empty
-    // directory created (CACHE-005).
+
+    // The records of the files of the artifact whose links RemovePlaced
+    // removes, read once for all of them; and the bytes of the cache's size
+    // reserved for the records it appends, and those it used, the rest
+    // given back when the cache is closed.
+    struct Unlinked {
+        std::string fp;
+        std::map<std::string, FileStamp> stamps;
+    };
+    gopp::sync::Mutex unlinkedMu_;
+    std::optional<Unlinked> unlinked_;
+    std::uint64_t unlinkedReserved_ = 0, unlinkedUsed_ = 0;
+    // Places one entry f of the artifact of fp, whose entries are entries,
+    // at to, its content checked already (checkFiles): a file, a link
+    // recreated (CACHE-004), an empty directory created (CACHE-005).
     // With Place::out, *linked tells whether a file was placed by hard
     // link, and *clone whether to try a clone first (false once one
     // couldn't be made).
-    std::optional<std::string> placeEntry(const std::string& fp, const Artifact& a, const FileEntry& f, const std::string& to, Place place,
+    std::optional<std::string> placeEntry(const std::string& fp, const std::vector<FileEntry>& entries, const FileEntry& f, const std::string& to, Place place,
                                           bool* linked = nullptr, bool* clone = nullptr);
     // The records of the artifact's files (CACHE-001), this process's or
     // those on disk; and an update of them by f, written if f returns true.
@@ -289,7 +317,35 @@ private:
                                           const std::function<bool(const FileEntry&)>& want);
     void touch(const std::string& fp);
     bool held(const std::string& fp) const;
-    void evict(std::uint64_t need);
+    // Evicts at least need bytes of unheld artifacts, include records and
+    // unused roots, least recently used first, if there are; the bytes
+    // freed.
+    std::uint64_t evict(std::uint64_t need);
+    // Removes an artifact, held or not, and its bytes from the counted
+    // size; the bytes.
+    std::uint64_t removeArtifact(const std::string& fp);
+    // Removes an artifact found corrupt.
+    void dropCorrupt(const std::string& fp);
+
+    // The cache's size, kept in the file size beside artifacts/ (CACHE-001
+    // rule 8), under a lock on size.lock and this process's sizeMu_: every
+    // change of this process to the content that counts, a store, a removal,
+    // an eviction, a rewrite of records, adds its bytes there as it makes
+    // it, so that a store needn't walk the cache. The bytes counted are
+    // those Size() counts. A walk of the cache replaces the number when it
+    // is missing, older than SizeWalkInterval, or says that the cache may
+    // go over its limit, and before every eviction, which therefore sees
+    // what Size() would. A crash between a change and its count leaves the
+    // number above the cache's size, never below: a store counts its bytes
+    // before it makes them visible, a removal after.
+    static constexpr std::chrono::seconds SizeWalkInterval{3600};
+    gopp::sync::Mutex sizeMu_;
+    class SizeLock;
+    // Adds delta to the counted size, if one is counted.
+    void adjustSize(std::int64_t delta);
+    // Makes room for incoming bytes: walks the cache unless the counted size
+    // is recent and leaves room, then evicts what goes over the limit.
+    void makeRoom(std::uint64_t incoming);
     // Removes a root unless a job uses it: the bytes freed, or nothing if
     // it is in use. A missing root frees 0.
     std::optional<std::uint64_t> removeRoot(const std::string& name);

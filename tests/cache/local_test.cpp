@@ -225,6 +225,158 @@ TEST_F(LocalCacheTest, S07_HeldArtifactIsNeverEvicted) {
     c->Release(fp('4'), "build-1");
 }
 
+// ---- the counted size (CACHE-001 rules 8 and 9): kept in the file size
+// beside artifacts/, so that a store doesn't walk the cache; a walk replaces
+// it when it is missing, old, or says that the limit may be crossed.
+
+namespace {
+
+struct Counted {
+    std::uint64_t bytes = 0;
+    std::int64_t walked = 0;
+};
+
+// The cache's counted size, if it has one.
+std::optional<Counted> counted(const std::string& cacheDir) {
+    std::string text = readFile(join(cacheDir, "size"));
+    if (text.size() != 42) return std::nullopt;
+    return Counted{std::stoull(text.substr(0, 20)), std::stoll(text.substr(21, 20))};
+}
+
+void setCounted(const std::string& cacheDir, Counted c) {
+    writeFile(join(cacheDir, "size"), std::format("{:>20} {:>20}\n", c.bytes, c.walked));
+}
+
+std::string fpOf(int k) { return std::format("{:064x}", k); }
+
+}  // namespace
+
+TEST_F(LocalCacheTest, CACHE001_TheCountedSizeIsTheCachesSize) {
+    auto c = open(1'000'000);
+    write("big", std::string(4000, 'x'));
+    write("small", "s");
+    ASSERT_FALSE(c->Store(fp('1'), out, {"big", "small"}, "output"));
+    ASSERT_TRUE(counted(cacheDir));
+    EXPECT_EQ(counted(cacheDir)->bytes, c->Size());
+    ASSERT_FALSE(c->Store(fp('1'), out, {"big"}, ""));  // already there: unchanged
+    EXPECT_EQ(counted(cacheDir)->bytes, c->Size());
+    c->AddIncludeRecord(fp('b'), {{"a.h", {}}, {"b.h", {}}});
+    c->AddIncludeRecord(fp('b'), {{"c.h", {}}});
+    c->MatchedIncludeRecord(fp('b'), {{"a.h", {}}, {"b.h", {}}});
+    EXPECT_EQ(counted(cacheDir)->bytes, c->Size());
+    ASSERT_FALSE(c->Extract(fp('1'), join(dir, "staged")));
+    EXPECT_EQ(counted(cacheDir)->bytes, c->Size());
+    c->RemoveIncludeRecords(fp('b'));
+    EXPECT_EQ(counted(cacheDir)->bytes, c->Size());
+    const std::uint64_t before = c->Size();
+    EXPECT_EQ(c->Remove(fp('1')), std::optional<std::uint64_t>(before));
+    EXPECT_EQ(counted(cacheDir)->bytes, c->Size());
+    EXPECT_EQ(c->Size(), 0u);
+}
+
+TEST_F(LocalCacheTest, CACHE001_AStoreUnderTheLimitDoesntWalkTheCache) {
+    auto c = open(1'000'000);
+    write("big", std::string(4000, 'x'));
+    ASSERT_FALSE(c->Store(fp('1'), out, {"big"}, ""));
+    auto first = counted(cacheDir);
+    ASSERT_TRUE(first);
+    sleepMs(5);
+    ASSERT_FALSE(c->Store(fp('2'), out, {"big"}, ""));
+    auto second = counted(cacheDir);
+    ASSERT_TRUE(second);
+    EXPECT_EQ(second->walked, first->walked) << "counted, not walked";
+    EXPECT_GT(second->bytes, first->bytes + 4000);
+    EXPECT_EQ(second->bytes, c->Size());
+}
+
+TEST_F(LocalCacheTest, CACHE001_ConcurrentStoresOfTwoProcessesKeepTheCountExact) {
+    // Two caches on one directory, as two processes have: each its own
+    // descriptors and locks.
+    auto a = open(100'000'000);
+    auto b = open(100'000'000);
+    write("f", std::string(1000, 'x'));
+    gopp::sync::WaitGroup wg;
+    for (int k = 0; k < 64; ++k) {
+        wg.Go([&, k] {
+            // Some fingerprints both store: one copy is kept and counted.
+            LocalCache& c = k % 2 ? *a : *b;
+            ASSERT_FALSE(c.Store(fpOf(k / 2 * 2 + (k % 3 == 0)), out, {"f"}, std::string(static_cast<std::size_t>(k), 'o')));
+            c.AddIncludeRecord(fpOf(1000 + k % 8), {{std::format("h{}.h", k), {}}});
+        });
+    }
+    wg.Wait();
+    ASSERT_TRUE(counted(cacheDir));
+    EXPECT_EQ(counted(cacheDir)->bytes, a->Size());
+}
+
+TEST_F(LocalCacheTest, CACHE001_ACountAboveTheSizeIsCorrectedBeforeAnythingIsEvicted) {
+    // As a process that died between counting a store and making it
+    // visible leaves it.
+    auto c = open(10000);
+    write("big", std::string(4000, 'x'));
+    ASSERT_FALSE(c->Store(fp('1'), out, {"big"}, ""));
+    auto was = counted(cacheDir);
+    ASSERT_TRUE(was);
+    setCounted(cacheDir, {was->bytes + 5000, was->walked});
+    ASSERT_FALSE(c->Store(fp('2'), out, {"big"}, ""));
+    EXPECT_TRUE(c->Has(fp('1'))) << "the walk found room for both";
+    EXPECT_TRUE(c->Has(fp('2')));
+    EXPECT_EQ(counted(cacheDir)->bytes, c->Size());
+}
+
+TEST_F(LocalCacheTest, CACHE001_AMissingOrDamagedCountIsCountedAgain) {
+    auto c = open(10000);
+    write("big", std::string(4000, 'x'));
+    ASSERT_FALSE(c->Store(fp('1'), out, {"big"}, ""));
+    sleepMs(20);
+    ASSERT_FALSE(c->Store(fp('2'), out, {"big"}, ""));
+    writeFile(join(cacheDir, "size"), "damaged");
+    sleepMs(20);
+    ASSERT_FALSE(c->Store(fp('3'), out, {"big"}, ""));  // over the limit: 1 goes
+    EXPECT_FALSE(c->Contains(fp('1')));
+    EXPECT_TRUE(c->Contains(fp('2')));
+    EXPECT_EQ(counted(cacheDir)->bytes, c->Size());
+    removeFile(join(cacheDir, "size"));
+    sleepMs(20);
+    ASSERT_FALSE(c->Store(fp('4'), out, {"big"}, ""));  // 2 goes
+    EXPECT_FALSE(c->Contains(fp('2')));
+    EXPECT_TRUE(c->Contains(fp('3')));
+    EXPECT_LE(c->Size(), 10000u);
+    EXPECT_EQ(counted(cacheDir)->bytes, c->Size());
+}
+
+TEST_F(LocalCacheTest, CACHE001_AnOldCountIsCountedAgain) {
+    // A count below the cache's size, as content that no count saw leaves
+    // it (another program's files, an older Jolt), walked more than an hour
+    // ago: walked again before the next store.
+    auto c = open(10000);
+    write("big", std::string(4000, 'x'));
+    ASSERT_FALSE(c->Store(fp('1'), out, {"big"}, ""));
+    sleepMs(20);
+    ASSERT_FALSE(c->Store(fp('2'), out, {"big"}, ""));
+    const std::int64_t twoHoursAgo = gopp::time::Now().UnixNano() - 7'200'000'000'000LL;
+    setCounted(cacheDir, {0, twoHoursAgo});
+    sleepMs(20);
+    ASSERT_FALSE(c->Store(fp('3'), out, {"big"}, ""));
+    EXPECT_FALSE(c->Has(fp('1')));
+    EXPECT_LE(c->Size(), 10000u);
+    EXPECT_GT(counted(cacheDir)->walked, twoHoursAgo);
+    EXPECT_EQ(counted(cacheDir)->bytes, c->Size());
+}
+
+TEST_F(LocalCacheTest, CACHE001_TheCountFollowsRootsAndCleaning) {
+    auto c = open(1'000'000);
+    const std::string from = join(cacheDir, "tmp", std::format("{}-root", gopp::os::Getpid()));
+    writeFile(join(from, "rootfs", "bin", "tool"), std::string(3000, 'r'));
+    ASSERT_FALSE(c->PlaceRoot(fp('a'), from));
+    write("big", std::string(4000, 'x'));
+    ASSERT_FALSE(c->Store(fp('1'), out, {"big"}, ""));
+    EXPECT_EQ(counted(cacheDir)->bytes, c->Size());
+    c->RemoveAll();
+    EXPECT_EQ(counted(cacheDir)->bytes, 0u);
+    EXPECT_EQ(c->Size(), 0u);
+}
+
 // ---- include records (IDENT-002), which are evicted with artifacts, least
 // recently used first (CACHE-001 rule 9)
 
@@ -279,6 +431,39 @@ TEST_F(LocalCacheTest, CACHE001_S06_AMatchedIncludeRecordIsUsed) {
     EXPECT_FALSE(c->Has(fp('1')));
     EXPECT_TRUE(c->Has(fp('2')));
     EXPECT_LE(c->Size(), 10000u);
+}
+
+// A match of the record that is already first (IDENT-002: most recently
+// matched first) changes nothing in the file but its time, a use (CACHE-001
+// rule 9): the file isn't written again. A match of another moves it first,
+// which writes the file; and so does a match after another process changed
+// the file, which this process then reads again.
+TEST_F(LocalCacheTest, CACHE001_MatchingTheFirstIncludeRecordOnlyMarksItUsed) {
+    auto c = open();
+    const auto a = bigRecord(10, 'a'), b = bigRecord(10, 'b');
+    c->AddIncludeRecord(fp('b'), a);
+    c->AddIncludeRecord(fp('b'), b);  // b first
+    const std::string file = join(cacheDir, "includes", fp('b').substr(0, 2), fp('b'));
+    auto statOf = [&] {
+        gopp::syscall::Stat_t st{};
+        EXPECT_FALSE(gopp::syscall::Stat(file, &st));
+        return st;
+    };
+    ASSERT_EQ(c->IncludeRecords(fp('b')), (std::vector<LocalCache::IncludeRecord>{b, a}));
+    const auto before = statOf();
+    sleepMs(20);
+    c->MatchedIncludeRecord(fp('b'), b);
+    const auto used = statOf();
+    EXPECT_EQ(used.Ino, before.Ino) << "written again";
+    EXPECT_GT(used.Mtim.Nano(), before.Mtim.Nano()) << "not marked used";
+    EXPECT_EQ(c->IncludeRecords(fp('b')), (std::vector<LocalCache::IncludeRecord>{b, a}));
+    c->MatchedIncludeRecord(fp('b'), a);
+    EXPECT_NE(statOf().Ino, before.Ino);
+    EXPECT_EQ(c->IncludeRecords(fp('b')), (std::vector<LocalCache::IncludeRecord>{a, b}));
+    // Another process puts b first; a match of a here reads that.
+    open()->MatchedIncludeRecord(fp('b'), b);
+    c->MatchedIncludeRecord(fp('b'), a);
+    EXPECT_EQ(open()->IncludeRecords(fp('b')), (std::vector<LocalCache::IncludeRecord>{a, b}));
 }
 
 TEST_F(LocalCacheTest, S08_CorruptArtifactIsRemoved) {
@@ -787,6 +972,36 @@ TEST_F(LocalCacheTest, ENGINE004_AFilePlacedInJoltOutIsAHardLinkWhoseChangeTimeI
     ASSERT_FALSE(again->Check(fp('f')));
     EXPECT_EQ(c->BytesHashed(), 0u);
     EXPECT_EQ(again->BytesHashed(), 0u);
+}
+
+// Many files of one artifact, placed and removed as a build's .jolt/out is
+// emptied, one link at a time: every new change time is recorded at once,
+// for another process too, and the records still count toward the size.
+TEST_F(LocalCacheTest, ENGINE004_RemovingManyPlacedLinksRecordsEachChangeTime) {
+    std::vector<std::string> files;
+    for (int k = 0; k < 400; ++k) {
+        files.push_back(std::format("install/include/h{}.h", k));
+        write(files.back(), std::format("// {}\n", k));
+    }
+    {
+        auto c = open();
+        ASSERT_FALSE(c->Store(fp('e'), out, files, ""));
+        const std::string placed = join(dir, "jolt-out/install");
+        std::vector<LocalCache::Linked> linked;
+        ASSERT_FALSE(c->ExtractFile(fp('e'), "install/", placed, LocalCache::Place::out, &linked));
+        if (linked.empty()) GTEST_SKIP() << dir << "'s file system clones files";
+        ASSERT_EQ(linked.size(), files.size());
+        sleepMs(20);
+        for (const auto& l : linked) c->RemovePlaced(fp('e'), l);
+        for (const auto& l : linked) EXPECT_FALSE(exists(l.at));
+        auto other = open();
+        ASSERT_FALSE(other->Check(fp('e')));
+        EXPECT_EQ(other->BytesHashed(), 0u) << "the records of the other cache were on disk";
+        ASSERT_FALSE(c->Check(fp('e')));
+        EXPECT_EQ(c->BytesHashed(), 0u);
+    }
+    // Both caches closed: what they reserved and didn't use is given back.
+    EXPECT_EQ(counted(cacheDir)->bytes, open()->Size());
 }
 
 // A placed hard link written to, after it is given write permission,

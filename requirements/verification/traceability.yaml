@@ -649,6 +649,41 @@ requirements:
         ref: tests/cache/local_test.cpp#LocalCacheTest.CACHE001_AStagingDirectoryIsNeverFoundUnheld
       - kind: unit
         ref: tests/cache/local_test.cpp#LocalCacheTest.CACHE001_EvictionRemovesLeftoverStagingDirectoriesFirst
+      # Rule 8's size, counted (WP3): the file size beside artifacts/ holds
+      # the cache's counted size and when a walk last set it, locked by
+      # size.lock (a flock the system releases if the process dies). Every
+      # change of the cache's content adds or subtracts its bytes, counted
+      # before what it adds is visible and after what it removes is gone,
+      # so that a process that dies leaves the count above the size, never
+      # below. A store walks the cache only when the count is missing,
+      # damaged or older than an hour, or says that the new artifact would
+      # cross the limit; the walk's exact size then decides what is evicted
+      # (rules 8 to 10 as before).
+      - kind: unit
+        ref: tests/cache/local_test.cpp#LocalCacheTest.CACHE001_TheCountedSizeIsTheCachesSize
+      - kind: unit
+        ref: tests/cache/local_test.cpp#LocalCacheTest.CACHE001_AStoreUnderTheLimitDoesntWalkTheCache
+      - kind: integration
+        ref: tests/cache/local_test.cpp#LocalCacheTest.CACHE001_ConcurrentStoresOfTwoProcessesKeepTheCountExact
+      - kind: unit
+        ref: tests/cache/local_test.cpp#LocalCacheTest.CACHE001_ACountAboveTheSizeIsCorrectedBeforeAnythingIsEvicted
+      - kind: unit
+        ref: tests/cache/local_test.cpp#LocalCacheTest.CACHE001_AMissingOrDamagedCountIsCountedAgain
+      - kind: unit
+        ref: tests/cache/local_test.cpp#LocalCacheTest.CACHE001_AnOldCountIsCountedAgain
+      - kind: unit
+        ref: tests/cache/local_test.cpp#LocalCacheTest.CACHE001_TheCountFollowsRootsAndCleaning
+      # Rule 9's use of include records: a match of the record that is
+      # already first only marks the file used (its modification time), it
+      # isn't written again (IDENT-002's order is unchanged).
+      - kind: unit
+        ref: tests/cache/local_test.cpp#LocalCacheTest.CACHE001_MatchingTheFirstIncludeRecordOnlyMarksItUsed
+      # Rule 11 when .jolt/out is emptied: RemovePlaced reads an artifact's
+      # records once for its links, and appends each new change time to
+      # them (a later line for a path replaces an earlier one) instead of
+      # writing every record again for each file.
+      - kind: unit
+        ref: tests/cache/local_test.cpp#LocalCacheTest.ENGINE004_RemovingManyPlacedLinksRecordsEachChangeTime
   # CACHE-002, CACHE-003: the server side is built: the storage and its
   # checks, the gRPC services of contracts/cache.proto with token and role
   # checks (SEC-001), jolt cache serve and jolt cache check (the pinned leaf
@@ -924,6 +959,17 @@ requirements:
         ref: tests/acceptance/go_test.cpp#GoTest.SANDBOX001_S15_AGoJobCanReadItsToolchainsGoroot
       - kind: integration
         ref: tests/sandbox/sandbox_test.cpp#SandboxTest
+      # The client starts a job's init in new namespaces through go++'s
+      # ForkExec, which (go++ wp3-cheap-clone) clones it with CLONE_VM,
+      # sharing the client's memory until it executes init instead of
+      # copying the client's page tables (ADR-0008, ADR-0021); init starts
+      # the command, which unshares its own user namespace, as a CLONE_VFORK
+      # child. go++'s own tests check the flags, a failed exec, maps that
+      # can't be written and many starts at once.
+      - kind: integration
+        ref: third_party/go++/tests/syscall_sandbox_linux_test.cpp#SyscallSandbox.ANewUserNamespaceSharesTheParentsMemory
+      - kind: integration
+        ref: third_party/go++/tests/syscall_sandbox_linux_test.cpp#SyscallSandbox.ManyChildrenInNewUserNamespacesAtOnce
       - kind: acceptance
         ref: tests/acceptance/needed_test.cpp#NeededTest.SANDBOX001_S16_AJobCantChangeADependencyArtifact
       - kind: security
@@ -1133,6 +1179,18 @@ requirements:
         ref: tests/cli/main_test.cpp#CLI.ENGINE005
       - kind: integration
         ref: tests/engine/cpus_test.cpp#CpusTest
+      # The slots of one process (WP3): its lock files stay open, and one of
+      # its waiting jobs polls for all of them; a slot this process gives
+      # back goes to its waiting jobs at once, other processes' are looked
+      # at every 20 ms. The oldest job held back too long takes the gate
+      # exclusively, as before (rule 16); otherwise each job that its CPUs
+      # are free for starts, oldest first.
+      - kind: integration
+        ref: tests/engine/cpus_test.cpp#CpusTest.ENGINE005_SlotsAnotherProcessGivesBackGoToTheJobsWaitingHere
+      - kind: unit
+        ref: tests/engine/cpus_test.cpp#CpusTest.ENGINE005_AJobOfOneCpuStartsWhileAnEarlierJobWaitsForMore
+      - kind: unit
+        ref: tests/engine/cpus_test.cpp#CpusTest.ENGINE005_ManyJobsWaitingInOneProcessAllGetTheirCpus
   - id: ENGINE-006
     implementation:
       - src/engine/execute.cpp
