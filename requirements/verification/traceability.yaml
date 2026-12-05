@@ -941,6 +941,10 @@ requirements:
         ref: tests/acceptance/execute_test.cpp#ExecuteTest.SANDBOX001_S26_AJobSeesItsOwnDirectoriesAtFixedPaths
       - kind: acceptance
         ref: tests/acceptance/execute_test.cpp#ExecuteTest.SANDBOX001_S27_AJobsEnvironmentKeepsPythonFromWritingBytecode
+      - kind: security
+        ref: tests/sandbox/sandbox_test.cpp#SandboxTest.SANDBOX001_S28_APathSearchThatRunsAProgramItCanIsNoViolation
+      - kind: security
+        ref: tests/sandbox/sandbox_test.cpp#SandboxTest.SANDBOX001_S29_APathSearchThatRunsNothingReportsWhatExistsOnTheMachine
       # Rule 3: the default library directories the compiler reports, which
       # clang selects its GCC installation in; with a fake clang, and with
       # the machine's clang where there is one.

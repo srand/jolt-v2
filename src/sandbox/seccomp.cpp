@@ -360,6 +360,14 @@ bool Supervisor::watched(const std::string& path) const {
     return std::any_of(watched_.begin(), watched_.end(), [&](const std::string& w) { return under(path, w); });
 }
 
+Supervisor::~Supervisor() { Flush(); }
+
+void Supervisor::Flush() {
+    auto held = std::move(held_);
+    held_.clear();
+    for (auto& [pid, path] : held) report("execute", std::move(path));
+}
+
 void Supervisor::report(std::string access, std::string target) {
     if (!seen_.insert({access, target}).second) return;
     record_(Violation{std::move(access), std::move(target)});
@@ -424,14 +432,24 @@ void Supervisor::check(int pid, const Use& u) {
         report("write", path);
         return;
     }
+    // Running a program the job may run, and that is there, settles the
+    // tries of its process to run one of that name that it can't (a search
+    // of PATH, as execvp does): they aren't violations (SANDBOX-001 rule 6).
+    auto ran = [&] {
+        if (kind != Kind::execute) return;
+        const std::string name = filepath::Base(path).str();
+        std::erase_if(held_, [&](const auto& h) { return h.first == pid && filepath::Base(h.second).str() == name; });
+    };
     for (const auto& w : writable_) {
-        if (under(path, w)) return;
+        if (!under(path, w)) continue;
+        if (kind == Kind::execute && inSandbox(path, follow)) ran();
+        return;
     }
     // Reading, listing or checking a path is a violation only below the
     // workspace, the local cache or the user's home; running one is
     // anywhere (SANDBOX-001 rules 6 and 7).
     if (kind != Kind::execute && !watched(path)) return;
-    if (inSandbox(path, follow)) return;
+    if (inSandbox(path, follow)) return ran();
     // Not in the sandbox: a violation if it exists outside it (SANDBOX-001
     // rule 7). The machine's root, where symbolic links resolve as the
     // client's do.
@@ -443,7 +461,11 @@ void Supervisor::check(int pid, const Use& u) {
     bool dir = !syscall::Fstat(fd, &st) && (st.Mode & syscall::S_IFMT_) == syscall::S_IFDIR_;
     syscall::Close(fd);
     switch (kind) {
-    case Kind::execute: report("execute", path); break;
+    // Held until its process runs a program of that name or the command
+    // ends (Flush).
+    case Kind::execute:
+        if (std::find(held_.begin(), held_.end(), std::pair{pid, path}) == held_.end()) held_.emplace_back(pid, path);
+        break;
     case Kind::list: report("list", path); break;
     default: report(u.kind == Kind::open && dir ? "list" : "read", path); break;
     }

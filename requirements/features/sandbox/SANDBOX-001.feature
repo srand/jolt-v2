@@ -222,3 +222,17 @@ Feature: Confine each job to its declared inputs, its output directory and no ne
     When the user runs "jolt build gen" in "ws"
     Then the job succeeds and reports no violation
     And its environment holds PYTHONDONTWRITEBYTECODE=1
+
+  @SANDBOX-001-S28
+  Scenario: A search of PATH that tries a program the job can't run before one it can is no violation
+    Given the job's PATH is "/usr/bin:/bin", where the job can run "/bin/sh" but not "/usr/bin/sh", which exists on the machine
+    And the job's command runs "sh -c true" through execvp
+    When the user runs "jolt build gen" in "ws"
+    Then the job succeeds and reports no violation
+
+  @SANDBOX-001-S29
+  Scenario: A search of PATH that finds no program the job can run reports what exists on the machine
+    Given the job's PATH is "/usr/bin", where the job can't run "/usr/bin/sh", which exists on the machine
+    And the job's command runs "sh -c true" through execvp
+    When the user runs "jolt build gen" in "ws"
+    Then the job fails with an error saying the sandbox forbids "execute /usr/bin/sh"

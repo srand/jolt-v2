@@ -56,6 +56,10 @@ public:
     // outside the sandbox is a violation; elsewhere only executing it is.
     Supervisor(int listener, int hostRoot, std::vector<std::string> writable, std::vector<std::string> watched,
                std::function<void(const Violation&)> record);
+    // Reports the executes still held (Flush).
+    ~Supervisor();
+    Supervisor(const Supervisor&) = delete;
+    Supervisor& operator=(const Supervisor&) = delete;
 
     int Listener() const { return listener_; }
     // Receives one notification and answers it; false once the listener
@@ -63,6 +67,11 @@ public:
     bool Handle();
     // The number of notifications answered.
     long Count() const { return count_; }
+    // Reports each execute still held: a try to run a path that exists
+    // outside the sandbox that its process didn't follow by running a
+    // program of the same name that the job may run, as a search of PATH
+    // does (SANDBOX-001 rule 6). Called when the command has ended.
+    void Flush();
 
 private:
     struct Use;
@@ -79,6 +88,8 @@ private:
     std::vector<std::string> watched_;
     std::function<void(const Violation&)> record_;
     std::set<std::pair<std::string, std::string>> seen_;
+    // The executes held: the process and the path, in the order tried.
+    std::vector<std::pair<int, std::string>> held_;
     long count_ = 0;
 };
 

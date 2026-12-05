@@ -3611,6 +3611,7 @@ private:
         std::vector<Own> own;
         std::vector<mod::Unit> units;
         std::vector<std::pair<std::string, std::string>> theirs;  // compile and BMI of each unit of a dependency
+        std::vector<dsl::Value> theirSources;                     // the source of each unit of a dependency
         {
             std::lock_guard lock(mu_);
             for (const auto& id : scansOf(name)) {
@@ -3628,6 +3629,7 @@ private:
                 x.own = false;
                 units.push_back(std::move(x));
                 theirs.emplace_back(u->second.compile, u->second.bmi);
+                theirSources.push_back(it->second.job->inputs.empty() ? dsl::Value() : it->second.job->inputs.front());
             }
         }
         {
@@ -3698,6 +3700,20 @@ private:
             cj.file = scan.file;
             cj.pos = scan.pos;
             cj.inputs = std::move(c.inputs);
+            // The sources of the units it imports, at their paths in the
+            // workspace: with debug information clang checks that each
+            // exists, though its BMI embeds it. Their BMIs change with them,
+            // so they never make it miss more often (CXX-006 rule 5). A
+            // generated one is at a path of its producer's sandbox, which
+            // isn't checked.
+            for (std::size_t i : compiles[k].imports) {
+                const dsl::Value& src = i < own.size() ? (own[i].job->inputs.empty() ? dsl::Value() : own[i].job->inputs.front())
+                                                       : theirSources[i - own.size()];
+                if (src.kind != dsl::Value::Kind::path || !src.producer.empty()) continue;
+                bool there = false;
+                for (const auto& in : cj.inputs) there = there || (in.kind == src.kind && in.text == src.text && in.producer.empty());
+                if (!there) cj.inputs.push_back(src);
+            }
             cj.outputs = std::move(c.outputs);
             cj.run = std::move(c.run);
             cj.files = std::move(c.files);

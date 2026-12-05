@@ -304,6 +304,23 @@ int run(const std::vector<std::string>& a) {
         out(err ? "error: " + err.Error().str() + "\n" : std::string("ran\n"));
         return 0;
     }
+    if (cmd == "exec-each") {
+        // exec-each <path>... -- <arg>...: runs each path in turn in this
+        // process, with the args, as execvp tries each directory of PATH;
+        // the first that runs replaces it (SANDBOX-001 rule 6).
+        need(3);
+        std::size_t dash = 1;
+        while (dash < a.size() && a[dash] != "--") ++dash;
+        std::vector<gopp::string> env;
+        for (const auto& e : os::Environ()) env.push_back(e);
+        for (std::size_t k = 1; k < dash; ++k) {
+            std::vector<gopp::string> args = {gopp::string(a[k])};
+            for (std::size_t j = dash + 1; j < a.size(); ++j) args.push_back(gopp::string(a[j]));
+            (void)gopp::syscall::Exec(a[k], args, env);
+        }
+        out("error: none ran\n");
+        return 0;
+    }
     if (cmd == "uring-setup") {
         // io_uring_setup(2) with one entry and no flags.
         std::array<gopp::byte, 120> params{};

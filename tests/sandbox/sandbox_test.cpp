@@ -446,6 +446,31 @@ TEST_F(SandboxTest, SANDBOX001_S24_LookingForHiddenSystemFilesIsntAViolation) {
     }
 }
 
+TEST_F(SandboxTest, SANDBOX001_S28_APathSearchThatRunsAProgramItCanIsNoViolation) {
+    auto sh = jolt::testing::OnPath("sh");
+    if (!sh) GTEST_SKIP() << "no sh on PATH";
+    // A program named sh that the job can run: the helper, through a
+    // symbolic link in its output directory.
+    jolt::testing::MkdirAll(Join(dir, "out/bin"));
+    ASSERT_TRUE(jolt::testing::Symlink(jolt::testing::HelperProgram(), Join(dir, "out/bin/sh")));
+    std::vector<std::string> rest = {"--", jolt::testing::helperArg, "exists", "/"};
+    std::vector<std::string> cmd = {"exec-each", *sh, Join(dir, "out/bin/sh")};
+    cmd.insert(cmd.end(), rest.begin(), rest.end());
+    auto r = run(cmd);
+    EXPECT_EQ(r.exit_code, 0) << r.output;
+    EXPECT_EQ(r.output, "visible\n");
+    EXPECT_TRUE(r.violations.empty()) << listed(r);
+}
+
+TEST_F(SandboxTest, SANDBOX001_S29_APathSearchThatRunsNothingReportsWhatExistsOnTheMachine) {
+    auto sh = jolt::testing::OnPath("sh");
+    if (!sh) GTEST_SKIP() << "no sh on PATH";
+    auto r = run({"exec-each", *sh, Join(dir, "out/bin/sh"), "--", "-c", "true"});
+    EXPECT_EQ(r.output, "error: none ran\n");
+    EXPECT_TRUE(has(r, "execute", *sh)) << listed(r);
+    EXPECT_FALSE(has(r, "execute", Join(dir, "out/bin/sh"))) << listed(r);
+}
+
 TEST_F(SandboxTest, SANDBOX001_S25_RunningAHiddenProgramIsAViolationWhereverItIs) {
     auto sh = jolt::testing::OnPath("sh");
     if (!sh) GTEST_SKIP() << "no sh on PATH";

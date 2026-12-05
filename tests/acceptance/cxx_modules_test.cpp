@@ -639,7 +639,7 @@ TEST_F(CxxModulesIntegrationTest, CXX006_ModulesArtifactsAreTransitiveExceptThro
 }
 
 // With clang, if it and its scanner are on the machine (CXX-006).
-TEST_F(CxxModulesIntegrationTest, CXX006_ClangScansAndCompilesModules) {
+TEST_F(CxxModulesIntegrationTest, CXX006_S14_ClangScansAndCompilesModules) {
     if (!jolt::testing::OnPath("clang++") || !jolt::testing::OnPath("clang-scan-deps")) GTEST_SKIP() << "clang++ or clang-scan-deps isn't on PATH";
     write("net/net.cppm", "export module net;\nexport import :addr;\nexport int port() { return 80 + addr(); }\n");
     write("net/addr.cppm", "export module net:addr;\nexport int addr() { return 0; }\n");
@@ -665,4 +665,9 @@ TEST_F(CxxModulesIntegrationTest, CXX006_ClangScansAndCompilesModules) {
     EXPECT_NE(args(*ifaceJob).find("-x c++-module"), std::string::npos) << args(*ifaceJob);
     EXPECT_NE(args(*ifaceJob).find("-fmodule-output=<out>/net.pcm"), std::string::npos) << args(*ifaceJob);
     EXPECT_TRUE(IsRegular(Join(ws, ".jolt/out/linux-amd64-clang/net/archive/libnet.a")));
+    // With -g, clang checks that the partition's source exists: an input
+    // of the compile that imports it, and no violation (CXX-006 rule 5, S14).
+    std::vector<std::string> inputs;
+    for (const auto& v : ifaceJob->inputs) inputs.push_back(v.text);
+    EXPECT_NE(std::find(inputs.begin(), inputs.end(), "net/addr.cppm"), inputs.end()) << ::testing::PrintToString(inputs);
 }

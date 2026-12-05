@@ -115,3 +115,11 @@ Feature: Build C++20 named modules, ordering compiles by what a scan of each sou
     Given "lib/jolt.build" has a task "lib" with use rule.cxx.library and cxx.sources = ["a.cpp"], without modules
     When the user runs "jolt build lib@linux-amd64-gcc"
     Then no cxx.scan job is part of the build
+
+  @CXX-006-S14
+  Scenario: With clang and debug information, a compile that imports a partition may check the partition's source
+    Given "net/net.cppm" is "export module net; export import :addr; ..." and "net/addr.cppm" provides the partition net:addr
+    And the configuration's toolchain is clang, with clang-scan-deps, and compiles with -g
+    When the user runs "jolt build net@linux-amd64-clang"
+    Then "net cxx.compile net.cppm.o" succeeds and reports no violation
+    And its inputs hold "net/addr.cppm"
