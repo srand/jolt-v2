@@ -52,6 +52,22 @@ std::string dottedName(const Expr& e) {
     return {};
 }
 
+// The dotted names an expression reads, with their leading parts. A
+// task <task> value names a task, and reads nothing (DSL-008).
+void dottedNames(const Expr& e, std::set<std::string>& out) {
+    if (e.kind == Expr::Kind::task_ref) return;
+    if (std::string d = dottedName(e); !d.empty()) out.insert(d);
+    for (const auto& a : e.args) {
+        if (a) dottedNames(*a, out);
+    }
+    for (const auto& p : e.parts) {
+        if (p.expr) dottedNames(*p.expr, out);
+    }
+    for (const auto& en : e.entries) {
+        if (en.value) dottedNames(*en.value, out);
+    }
+}
+
 std::string joined(const std::vector<std::string>& parts, std::size_t from = 0) {
     std::string s;
     for (std::size_t k = from; k < parts.size(); ++k) s += (k > from ? "." : "") + parts[k];
@@ -1357,25 +1373,15 @@ private:
 
     // The values of the presets of the configuration's use preset lines, in
     // their order, by task-scope address (DSL-027). A preset that doesn't
-    // exist, or a value at an address no rule declares, is an error naming
-    // the configuration.
+    // exist, or a value at an address no rule declares and no use block
+    // reads, is the error CheckConfigPresets gives, naming the
+    // configuration.
     std::map<std::string, std::vector<Piece>> configPresetPieces() {
         std::map<std::string, std::vector<Piece>> out;
+        if (auto e = CheckConfigPresets(config_->name, config_->presets, configPresets_)) throw Fail{*e};
         for (const auto& u : config_->presets) {
-            if (!configPresets_.lookup || !configPresets_.lookup(u.name)) {
-                fail(u.file, u.pos, std::format("the configuration \"{}\" uses the preset \"{}\", but there is no preset named \"preset.{}\" in the "
-                                                "workspace's jolt.build files",
-                                                config_->name, u.name, u.name));
-            }
             std::vector<std::string> chain;
             applyPreset(u.name, u.file, u.pos, chain, out, &configPresets_.lookup);
-        }
-        if (!configPresets_.declared) return out;
-        for (const auto& [address, pieces] : out) {
-            if (configPresets_.declared(address)) continue;
-            const Piece& p = pieces.front();
-            fail(p.from.file, p.from.pos, std::format("no rule declares \"{}\", which the preset \"{}\" sets for the tasks of the configuration \"{}\"",
-                                                      address, p.from.name, config_->name));
         }
         return out;
     }
@@ -1401,22 +1407,6 @@ private:
                  std::format("a use block names the params of rule.{} by their short names: {}, not {}", def.name, s.target[1], name));
         }
         fail(u.file, s.pos, std::format("the rule \"{}\" used by the task \"{}\" declares no param \"{}\"", def.name, t_.name, name));
-    }
-
-    // The dotted names an expression reads, with their leading parts. A
-    // task <task> value names a task, and reads nothing (DSL-008).
-    static void dottedNames(const Expr& e, std::set<std::string>& out) {
-        if (e.kind == Expr::Kind::task_ref) return;
-        if (std::string d = dottedName(e); !d.empty()) out.insert(d);
-        for (const auto& a : e.args) {
-            if (a) dottedNames(*a, out);
-        }
-        for (const auto& p : e.parts) {
-            if (p.expr) dottedNames(*p.expr, out);
-        }
-        for (const auto& en : e.entries) {
-            if (en.value) dottedNames(*en.value, out);
-        }
     }
 
     // The task-scope values the right side of a use block's assignment reads
@@ -2962,6 +2952,87 @@ private:
 };
 
 }  // namespace
+
+std::set<std::string> UseBlockReads(const TaskDef& t) {
+    std::set<std::string> names, results;
+    std::function<void(const Stmt&, bool)> visit = [&](const Stmt& s, bool inUse) {
+        if (s.kind == Stmt::Kind::use) {
+            if (!s.result.empty()) results.insert(s.result);
+            if (s.body && !s.target.empty() && s.target[0] == "rule") {
+                for (const auto& b : s.body->stmts) visit(b, true);
+            }
+            return;
+        }
+        if (inUse && s.kind == Stmt::Kind::assign && s.value) dottedNames(*s.value, names);
+        if (s.kind == Stmt::Kind::switch_) {
+            for (const auto& c : s.cases) {
+                for (const auto& b : c.body.stmts) visit(b, inUse);
+            }
+        } else if (inUse && s.body) {
+            for (const auto& b : s.body->stmts) visit(b, inUse);
+        }
+    };
+    for (const auto& part : PartsOf(t)) {
+        for (const Stmt* s : part.stmts) visit(*s, false);
+    }
+    std::set<std::string> out;
+    for (const auto& n : names) {
+        const auto dot = n.find('.');
+        if (dot == std::string::npos || n.starts_with("config.") || results.contains(n.substr(0, dot))) continue;
+        out.insert(n);
+    }
+    return out;
+}
+
+std::optional<Error> CheckConfigPresets(const std::string& config, const std::vector<Config::PresetUse>& uses, const ConfigPresets& presets) {
+    // The statement that first sets each address, in the order the presets
+    // apply, and the preset it is in.
+    struct First {
+        std::string file;
+        Pos pos;
+        std::string preset;
+    };
+    std::map<std::string, First> set;
+    std::vector<std::string> chain;  // the presets being walked, for cycles (DSL-020 rule 6)
+    std::function<std::optional<Error>(const std::string&, const std::string&, Pos)> walk = [&](const std::string& name, const std::string& file,
+                                                                                              Pos pos) -> std::optional<Error> {
+        if (std::find(chain.begin(), chain.end(), name) != chain.end()) {
+            std::string cycle;
+            for (const auto& n : chain) cycle += std::format("\"{}\" -> ", n);
+            return Error{file, pos, std::format("a cycle of presets using each other: {}\"{}\"", cycle, name)};
+        }
+        std::optional<PresetDef> p = presets.lookup ? presets.lookup(name) : std::nullopt;
+        if (!p) return Error{file, pos, std::format("there is no preset named \"preset.{}\"", name)};
+        chain.push_back(name);
+        for (const auto& s : p->stmt->body->stmts) {
+            if (auto inner = UsedPreset(s)) {
+                if (auto e = walk(*inner, p->file, s.pos)) return e;
+                continue;
+            }
+            set.try_emplace(joined(s.target), First{p->file, s.pos, name});
+        }
+        chain.pop_back();
+        return std::nullopt;
+    };
+    for (const auto& u : uses) {
+        if (!presets.lookup || !presets.lookup(u.name)) {
+            return Error{u.file, u.pos,
+                         std::format("the configuration \"{}\" uses the preset \"{}\", but there is no preset named \"preset.{}\" in the workspace's "
+                                     "jolt.build files",
+                                     config, u.name, u.name)};
+        }
+        if (auto e = walk(u.name, u.file, u.pos)) return e;
+    }
+    if (!presets.declared) return std::nullopt;
+    for (const auto& [address, first] : set) {
+        if (presets.declared(address)) continue;
+        return Error{first.file, first.pos,
+                     std::format("no rule declares \"{}\" and no use block of a task reads it, but the preset \"{}\" sets it for the tasks of the "
+                                 "configuration \"{}\"",
+                                 address, first.preset, config)};
+    }
+    return std::nullopt;
+}
 
 std::variant<TaskEvaluation, Error> EvaluateTask(const TaskDef& t, const BoundParams& params, const Config& config,
                                                  const RuleLookup& rules, const HostLookup& hosts, EvalContext ctx,

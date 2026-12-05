@@ -2771,6 +2771,14 @@ requirements:
     evidence:
       - kind: acceptance
         ref: tests/acceptance/config_preset_test.cpp#ConfigPresetTest.DSL027
+      - kind: acceptance
+        ref: tests/acceptance/config_preset_test.cpp#ConfigPresetTest.DSL027_S09_AConfigurationTheBuildDoesntUseHasItsPresetsCheckedToo
+      - kind: acceptance
+        ref: tests/acceptance/config_preset_test.cpp#ConfigPresetTest.DSL027_S10_AConfigurationsPresetMaySetAnAddressThatAUseBlockReads
+      - kind: acceptance
+        ref: tests/acceptance/config_preset_test.cpp#ConfigPresetTest.DSL027_ASamePlatformExecutionPlatformIsAConfigurationOfItsOwn
+      - kind: acceptance
+        ref: tests/lsp/server_test.cpp#IDE001.DSL027_S09_AConfigurationsUnknownPresetIsShownAtItsUseLine
       - kind: unit
         ref: tests/dsl/config_preset_test.cpp#DSL027
   - id: PKGCONFIG-001

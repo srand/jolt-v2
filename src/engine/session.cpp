@@ -622,6 +622,8 @@ public:
             setTaint();
             startDiscovery();
         }
+        // Also for jolt list and diagnostics, as an unknown toolchain (DSL-027).
+        addConfigPresetsCheck();
         if (check_) {
             addCheck();
         } else if (list_) {
@@ -679,7 +681,11 @@ public:
             }
         }
         res.jobs = build_.Jobs();
-        for (const auto& j : res.report.failed) res.errors.push_back(j.error);
+        for (const auto& j : res.report.failed) {
+            // An error once, as that of a configuration's presets, which each
+            // task instance built in it gets too (DSL-027).
+            if (std::find(res.errors.begin(), res.errors.end(), j.error) == res.errors.end()) res.errors.push_back(j.error);
+        }
         {
             std::lock_guard lock(mu_);
             for (const auto& [name, inst] : instances_) res.instances.push_back(inst.info);
@@ -858,8 +864,8 @@ private:
     std::map<std::string, dsl::TaskDef> tasks_;  // across every workspace (DSL-004, DSL-022)
     Scoped<dsl::PresetDef> presets_;  // DSL-020
     Scoped<dsl::RuleDef> rules_;
-    // The task-scope addresses that any rule declares, once every rules
-    // file has been parsed (declaredAnywhere).
+    // The task-scope addresses that any rule declares or any task's use
+    // blocks read, once every recipe has been parsed (declaredAnywhere).
     std::optional<std::set<std::string>> ruleAddresses_;
     Scoped<dsl::HostDef> hosts_;
     Scoped<dsl::SysLibDef> syslibs_;  // system libraries (DSL-018)
@@ -2503,11 +2509,12 @@ private:
     }
 
     // Whether a rule, builtin or of any workspace's rules directory,
-    // declares the task-scope address, once every rules file has been
-    // parsed (DSL-027, DSL-008).
+    // declares the task-scope address, or a use block of any task of the
+    // build reads it, once every recipe has been parsed and every component
+    // expanded (DSL-027 rule 5, DSL-008 rule 11, DSL-020 rule 8).
     bool declaredAnywhere(const std::string& address) {
         std::lock_guard lock(mu_);
-        while (parsing_ > 0) changed_.Wait();
+        while (parsing_ > 0 || expanding_ > 0) changed_.Wait();
         if (!ruleAddresses_) {
             ruleAddresses_.emplace();
             for (const auto& [scope, defs] : rules_) {
@@ -2517,8 +2524,36 @@ private:
                     }
                 }
             }
+            for (const auto& [name, def] : tasks_) ruleAddresses_->merge(dsl::UseBlockReads(def));
         }
         return ruleAddresses_->contains(address);
+    }
+
+    // Checks the use preset lines of every config block and exec block of
+    // jolt.workspace once the build's recipes are discovered, whether or not
+    // the build uses the configuration: a preset that doesn't exist, or an
+    // address no rule declares and no use block reads, fails the build
+    // (DSL-027 rule 9). An exec block's presets are those of <name>.exec.
+    void addConfigPresetsCheck() {
+        const bool any = std::any_of(configs_.begin(), configs_.end(),
+                                     [](const auto& c) { return !c.second.presets.empty() || !c.second.exec_presets.empty(); });
+        if (!any) return;
+        build_.Add(JobSpec{"check", "presets of the configurations", {}, [this](JobContext&) -> JobError {
+            const dsl::ConfigPresets presets{[this](const std::string& n) { return waitFor(presets_, std::string(), n); },
+                                             [this](const std::string& a) { return declaredAnywhere(a); }};
+            {
+                std::lock_guard lock(mu_);
+                while (parsing_ > 0 || expanding_ > 0) changed_.Wait();
+                // A preset may be missing only because its recipe failed to
+                // parse, which is the error to report.
+                if (stopped_) return std::nullopt;
+            }
+            for (const auto& [name, c] : configs_) {
+                if (auto e = dsl::CheckConfigPresets(name, c.presets, presets)) return e->String();
+                if (auto e = dsl::CheckConfigPresets(name + ".exec", c.exec_presets, presets)) return e->String();
+            }
+            return std::nullopt;
+        }, /*runs_after_stop=*/true});
     }
 
     // An inheriting task with its base's statements first, through the

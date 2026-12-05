@@ -129,8 +129,15 @@ of [included workspaces](../reference/workspace.md#including-another-workspace).
   that task: `cxx.optimize` doesn't concern a task built only with
   `rule.go.executable`. An address that no rule declares at all, builtin
   or of the rules directories of the workspace and the workspaces it
-  includes, is an error naming the address, the preset's line and the
-  configuration: it catches a typo such as `cxx.optimise`.
+  includes, and that no use block of a task reads (as `${app.level}` in
+  `use rule.cxx.executable { defines += ["LEVEL=${app.level}"] }`), is an
+  error naming the address, the preset's line and the configuration: it
+  catches a typo such as `cxx.optimise`.
+- The `use preset` lines of every config block and `exec` block are
+  checked once the recipes are discovered, whichever configuration the
+  build uses: a typo in the release configuration's presets fails a debug
+  build too, and `jolt list`, `jolt inspect` and the editor's diagnostics
+  report it, as for an unknown toolchain.
 - A `use preset` line isn't an attribute: it defines no `config.<name>`.
   The presets' values reach fingerprints only through the rules that read
   them, so a job whose rules read none of them, such as the job of a rule
@@ -155,7 +162,11 @@ of [included workspaces](../reference/workspace.md#including-another-workspace).
   ```
 
   Here a code generator required with `@exec` is built optimized, while
-  the program is built for debugging.
+  the program is built for debugging. When the execution platform has the
+  configuration's own OS and architecture and either block has `use
+  preset` lines, `<name>.exec` is a configuration of its own: the tools
+  built in it get only the `exec` block's presets, and the builtin
+  toolchain of the kind of a toolchain that a task provides.
 
 ### Choosing a configuration
 

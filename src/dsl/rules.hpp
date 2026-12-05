@@ -13,6 +13,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
 #include <string_view>
 #include <variant>
@@ -227,6 +228,22 @@ struct ConfigPresets {
     PresetLookup lookup;
     std::function<bool(const std::string&)> declared;
 };
+
+// Checks the presets of a configuration's use preset lines, uses, for the
+// configuration named config (DSL-027): an error naming the preset, the
+// configuration and the use line for a preset that doesn't exist; for a
+// preset it uses that doesn't exist or a cycle of presets, the error a
+// task's use preset line gets (DSL-020); and for a value at an address that
+// presets.declared says no rule declares and no use block reads, an error
+// naming the address, the value's file and line and the configuration.
+std::optional<Error> CheckConfigPresets(const std::string& config, const std::vector<Config::PresetUse>& uses, const ConfigPresets& presets);
+
+// The task-scope addresses that the use blocks of a task's body read on the
+// right sides of their assignments, as cxx.defines, also in the cases of
+// switches; a dotted name read there counts as declared (DSL-008 rule 11).
+// Dotted names that name a result of the task's use lines, or config.<name>,
+// aren't addresses.
+std::set<std::string> UseBlockReads(const TaskDef& t);
 
 // Evaluates a task instance's body and the rules it uses, in the order of
 // its use lines (DSL-008).

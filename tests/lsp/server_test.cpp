@@ -482,3 +482,32 @@ TEST(IDE001, HoverShowsAShortParamInAUseBlock) {
     std::string md = hoverAt(ws, 4, 6);
     EXPECT_NE(md.find("param defines: list<string> = [] per_file"), std::string::npos) << md;
 }
+
+// A configuration's use preset line naming a preset that doesn't exist is
+// an error of jolt.workspace at that line (DSL-027 rule 9), also when the
+// default configuration isn't the one that has it.
+TEST(IDE001, DSL027_S09_AConfigurationsUnknownPresetIsShownAtItsUseLine) {
+    Workspace ws;
+    writeFile(filepath::Join(ws.root, "lib", "jolt.build").str(), "preset release {\n  cxx.optimize = \"speed\"\n}\n");
+    const std::string text = "workspace {\n  rules          = \"rules\"\n  default_config = linux-amd64-gcc\n}\n\n"
+                             "config linux-amd64-gcc {\n  os        = \"linux\"\n  arch      = \"amd64\"\n  toolchain = \"gcc\"\n}\n\n"
+                             "config linux-amd64-gcc-release {\n  os        = \"linux\"\n  arch      = \"amd64\"\n  toolchain = \"gcc\"\n"
+                             "  use preset.relase\n}\n";
+    jolt::lsp::Server s;
+    auto out = s.Handle(open(ws.uri("jolt.workspace"), text));
+    ASSERT_EQ(out.size(), 1u);
+    const auto& diags = out[0]["params"]["diagnostics"].AsArray();
+    ASSERT_EQ(diags.size(), 1u);
+    std::string message(diags[0]["message"].AsString());
+    EXPECT_EQ(diags[0]["severity"].AsNumber(), 1) << message;
+    EXPECT_EQ(diags[0]["range"]["start"]["line"].AsNumber(), 15) << message;  // line 16
+    EXPECT_NE(message.find("\"relase\""), std::string::npos) << message;
+    EXPECT_NE(message.find("\"linux-amd64-gcc-release\""), std::string::npos) << message;
+    // Fixed in the editor: none.
+    std::string fixed = text;
+    fixed.replace(fixed.find("relase"), 6, "release");
+    auto ok = s.Handle(open(ws.uri("jolt.workspace"), fixed));
+    ASSERT_EQ(ok.size(), 1u);
+    const auto& none = ok[0]["params"]["diagnostics"].AsArray();
+    EXPECT_TRUE(none.empty()) << (none.empty() ? "" : std::string(none[0]["message"].AsString()));
+}

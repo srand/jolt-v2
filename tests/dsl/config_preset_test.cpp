@@ -3,10 +3,14 @@
 #include "dsl/config.hpp"
 #include "dsl/format.hpp"
 #include "dsl/parser.hpp"
+#include "dsl/rules.hpp"
+#include "dsl/task.hpp"
 
 #include <gtest/gtest.h>
 
 #include <map>
+#include <memory>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -130,4 +134,105 @@ TEST(DSL027, FmtKeepsUsePresetLinesInAConfigBlock) {
     auto again = Format(SourceFile{"jolt.workspace", out, FileKind::workspace});
     ASSERT_TRUE(std::holds_alternative<std::string>(again));
     EXPECT_EQ(std::get<std::string>(again), out);
+}
+
+namespace {
+
+std::shared_ptr<const File> buildFile(const std::string& text) {
+    auto r = Parse(SourceFile{"jolt.build", text, FileKind::build});
+    EXPECT_FALSE(r.error) << (r.error ? r.error->String() : "");
+    return std::make_shared<const File>(std::move(*r.file));
+}
+
+// The presets of a jolt.build, found by name, and an address declared if it
+// is in declared.
+ConfigPresets presetsOf(std::shared_ptr<const File> f, std::set<std::string> declared) {
+    auto ps = CollectPresets(f);
+    EXPECT_TRUE(std::holds_alternative<std::vector<PresetDef>>(ps));
+    auto defs = std::make_shared<std::map<std::string, PresetDef>>();
+    for (auto& p : std::get<std::vector<PresetDef>>(ps)) defs->emplace(p.name, p);
+    return ConfigPresets{[defs](const std::string& n) -> std::optional<PresetDef> {
+                             auto it = defs->find(n);
+                             if (it == defs->end()) return std::nullopt;
+                             return it->second;
+                         },
+                         [declared](const std::string& a) { return declared.contains(a); }};
+}
+
+std::vector<Config::PresetUse> uses(std::vector<std::string> names) {
+    std::vector<Config::PresetUse> out;
+    int line = 10;
+    for (auto& n : names) out.push_back(Config::PresetUse{n, "jolt.workspace", Pos{line++, 3}});
+    return out;
+}
+
+}  // namespace
+
+// Rules 2, 5 and 9: the check of a configuration's presets names the
+// configuration and the use line for an unknown preset; a preset it uses
+// that doesn't exist, or a cycle, gets the errors of DSL-020; an address
+// no rule declares and no use block reads, the first line that sets it.
+TEST(DSL027, CheckConfigPresetsNamesTheConfigurationAndTheLine) {
+    auto f = buildFile("preset release {\n  use preset.base\n  cxx.optimize = \"speed\"\n  app.level = \"3\"\n}\n\n"
+                       "preset base {\n  app.level = \"1\"\n}\n\n"
+                       "preset broken {\n  use preset.missing\n}\n\n"
+                       "preset a {\n  use preset.b\n}\n\npreset b {\n  use preset.a\n}\n");
+    auto declared = presetsOf(f, {"cxx.optimize", "app.level"});
+    EXPECT_FALSE(CheckConfigPresets("rel", uses({"release"}), declared));
+    EXPECT_FALSE(CheckConfigPresets("none", {}, declared));
+
+    auto unknown = CheckConfigPresets("rel", uses({"release", "relase"}), declared);
+    ASSERT_TRUE(unknown);
+    EXPECT_EQ(unknown->path, "jolt.workspace");
+    EXPECT_EQ(unknown->pos.line, 11);
+    EXPECT_NE(unknown->message.find("\"rel\""), std::string::npos) << unknown->message;
+    EXPECT_NE(unknown->message.find("\"relase\""), std::string::npos) << unknown->message;
+
+    auto inner = CheckConfigPresets("rel", uses({"broken"}), declared);
+    ASSERT_TRUE(inner);
+    EXPECT_EQ(inner->path, "jolt.build");
+    EXPECT_EQ(inner->pos.line, 12);
+    EXPECT_NE(inner->message.find("\"preset.missing\""), std::string::npos) << inner->message;
+
+    auto cycle = CheckConfigPresets("rel", uses({"a"}), declared);
+    ASSERT_TRUE(cycle);
+    EXPECT_NE(cycle->message.find("cycle"), std::string::npos) << cycle->message;
+
+    // app.level is first set in base, which release uses first.
+    auto undeclared = CheckConfigPresets("rel", uses({"release"}), presetsOf(f, {"cxx.optimize"}));
+    ASSERT_TRUE(undeclared);
+    EXPECT_EQ(undeclared->path, "jolt.build");
+    EXPECT_EQ(undeclared->pos.line, 8);
+    EXPECT_NE(undeclared->message.find("\"app.level\""), std::string::npos) << undeclared->message;
+    EXPECT_NE(undeclared->message.find("\"base\""), std::string::npos) << undeclared->message;
+    EXPECT_NE(undeclared->message.find("\"rel\""), std::string::npos) << undeclared->message;
+}
+
+// Rule 5: the addresses a task's use blocks read count as declared
+// (DSL-008 rule 11): on right sides, in strings and in the cases of
+// switches; not a result's fields, config.<name>, nor the task's own
+// assignments.
+TEST(DSL027, UseBlockReadsAreTheAddressesUseBlocksRead) {
+    auto f = buildFile(R"(task app {
+  pb = use rule.gen.pb
+  use rule.cxx.executable {
+    defines += ["LEVEL=${app.level}"]
+    sources  = pb.sources + cxx.sources
+  }
+  switch config.os {
+    case "linux" {
+      use rule.tidy.run {
+        defines = tidy.extra
+        std     = config.std
+      }
+    }
+  }
+  own.value = "x"
+}
+)");
+    auto tasks = CollectTasks(f);
+    ASSERT_TRUE(std::holds_alternative<std::vector<TaskDef>>(tasks));
+    const auto& ts = std::get<std::vector<TaskDef>>(tasks);
+    ASSERT_EQ(ts.size(), 1u);
+    EXPECT_EQ(UseBlockReads(ts[0]), (std::set<std::string>{"app.level", "cxx.sources", "tidy.extra"}));
 }

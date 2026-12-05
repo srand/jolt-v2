@@ -81,9 +81,9 @@ protected:
     void TearDown() override { RemoveAll(Dir(ws)); }
 
     void write(const std::string& rel, const std::string& text) { WriteFile(Join(ws, rel), text); }
-    // jolt.build with text in place of from.
+    // The file as it is, with text in place of from.
     void replace(const std::string& file, const std::string& from, const std::string& text) {
-        std::string s = file == "jolt.build" ? std::string(build) : std::string(workspace);
+        std::string s = ReadFile(Join(ws, file));
         auto at = s.find(from);
         ASSERT_NE(at, std::string::npos) << from;
         s.replace(at, from.size(), text);
@@ -260,6 +260,8 @@ TEST_F(ConfigPresetTest, DSL027_S06_APresetThatDoesntExistIsAnError) {
     EXPECT_NE(e.find("\"relase\""), std::string::npos) << e;
     EXPECT_NE(e.find("\"linux-amd64-gcc-release\""), std::string::npos) << e;
     EXPECT_NE(e.find("jolt.workspace:17:"), std::string::npos) << e;
+    // Once, though the task instance built in the configuration gets it too.
+    EXPECT_EQ(r.errors.size(), 1u) << e;
 }
 
 TEST_F(ConfigPresetTest, DSL027_S07_AnAddressNoRuleDeclaresIsAnError) {
@@ -270,9 +272,79 @@ TEST_F(ConfigPresetTest, DSL027_S07_AnAddressNoRuleDeclaresIsAnError) {
     EXPECT_NE(e.find("\"cxx.optimise\""), std::string::npos) << e;
     EXPECT_NE(e.find("jolt.build:7:"), std::string::npos) << e;
     EXPECT_NE(e.find("\"linux-amd64-gcc-release\""), std::string::npos) << e;
-    // The debug configuration doesn't use the preset.
-    auto d = evaluate({"app@linux-amd64-gcc-debug"});
-    EXPECT_EQ(d.exit_code, 0) << errors(d);
+    EXPECT_EQ(r.errors.size(), 1u) << e;
+}
+
+TEST_F(ConfigPresetTest, DSL027_S09_AConfigurationTheBuildDoesntUseHasItsPresetsCheckedToo) {
+    replace("jolt.workspace", "  use preset.release\n", "  use preset.relase\n");
+    auto r = evaluate({"app@linux-amd64-gcc-debug"});
+    EXPECT_NE(r.exit_code, 0);
+    std::string e = errors(r);
+    EXPECT_NE(e.find("\"relase\""), std::string::npos) << e;
+    EXPECT_NE(e.find("\"linux-amd64-gcc-release\""), std::string::npos) << e;
+    EXPECT_NE(e.find("jolt.workspace:17:"), std::string::npos) << e;
+    EXPECT_EQ(r.errors.size(), 1u) << e;
+}
+
+// Rule 9: an address no rule declares, in a preset of a configuration the
+// build doesn't use, fails the build too.
+TEST_F(ConfigPresetTest, DSL027_S09_AnAddressNoRuleDeclaresInAConfigurationTheBuildDoesntUseIsAnError) {
+    replace("jolt.build", "  cxx.optimize   = \"speed\"\n", "  cxx.optimise   = \"speed\"\n");
+    auto r = evaluate({"app@linux-amd64-gcc-debug"});
+    EXPECT_NE(r.exit_code, 0);
+    std::string e = errors(r);
+    EXPECT_NE(e.find("\"cxx.optimise\""), std::string::npos) << e;
+    EXPECT_NE(e.find("jolt.build:7:"), std::string::npos) << e;
+    EXPECT_NE(e.find("\"linux-amd64-gcc-release\""), std::string::npos) << e;
+}
+
+// Rule 9: an exec block's presets are checked too, as those of <name>.exec.
+TEST_F(ConfigPresetTest, DSL027_S09_AnExecBlocksPresetsAreCheckedToo) {
+    replace("jolt.workspace", "  use preset.release\n",
+            "  use preset.release\n  exec {\n    os   = \"linux\"\n    arch = \"amd64\"\n    use preset.fast\n  }\n");
+    auto r = evaluate({"app@linux-amd64-gcc-debug"});
+    EXPECT_NE(r.exit_code, 0);
+    std::string e = errors(r);
+    EXPECT_NE(e.find("\"fast\""), std::string::npos) << e;
+    EXPECT_NE(e.find("\"linux-amd64-gcc-release.exec\""), std::string::npos) << e;
+    EXPECT_NE(e.find("jolt.workspace:21:"), std::string::npos) << e;
+}
+
+// Rule 9: jolt list, jolt inspect and the editor's diagnostics (IDE-001)
+// report it as a build does; the diagnostics of jolt.workspace at the use
+// line.
+TEST_F(ConfigPresetTest, DSL027_S09_ListInspectAndDiagnosticsReportIt) {
+    replace("jolt.workspace", "  use preset.release\n", "  use preset.relase\n");
+    SessionOptions o;
+    o.cwd = ws;
+    o.cache_dir = cache;
+    auto l = ListTasks(o);
+    EXPECT_NE(l.exit_code, 0);
+    ASSERT_EQ(l.errors.size(), 1u) << ::testing::PrintToString(l.errors);
+    EXPECT_TRUE(l.errors[0].starts_with("jolt.workspace:17:3: ")) << l.errors[0];
+    EXPECT_NE(l.errors[0].find("\"relase\""), std::string::npos) << l.errors[0];
+    auto in = InspectTask(o, "app@linux-amd64-gcc-debug", InspectLevel::instance);
+    EXPECT_NE(in.exit_code, 0);
+    ASSERT_EQ(in.errors.size(), 1u) << ::testing::PrintToString(in.errors);
+    EXPECT_TRUE(in.errors[0].starts_with("jolt.workspace:17:3: ")) << in.errors[0];
+    auto c = CheckRecipe(o, "jolt.workspace");
+    ASSERT_EQ(c.errors.size(), 1u) << ::testing::PrintToString(c.errors);
+    EXPECT_TRUE(c.errors[0].starts_with("jolt.workspace:17:3: ")) << c.errors[0];
+    // The recipe's tasks are evaluated in the default configuration, whose
+    // presets are fine; the error is the workspace's.
+    auto b = CheckRecipe(o, "jolt.build");
+    ASSERT_EQ(b.errors.size(), 1u) << ::testing::PrintToString(b.errors);
+    EXPECT_TRUE(b.errors[0].starts_with("jolt.workspace:17:3: ")) << b.errors[0];
+}
+
+TEST_F(ConfigPresetTest, DSL027_S10_AConfigurationsPresetMaySetAnAddressThatAUseBlockReads) {
+    replace("jolt.build", "  cxx.defines   += [\"NDEBUG\"]\n", "  cxx.defines   += [\"NDEBUG\"]\n  app.level      = \"3\"\n");
+    replace("jolt.build", "  use rule.cxx.executable\n", "  use rule.cxx.executable {\n    defines += [\"LEVEL=${app.level}\"]\n  }\n");
+    auto r = evaluate({"app@linux-amd64-gcc-release"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    std::string c = compile(r, "app@linux-amd64-gcc-release", "main.cpp");
+    EXPECT_TRUE(has(c, "-DLEVEL=3")) << c;
+    EXPECT_TRUE(has(c, "-DNDEBUG")) << c;
 }
 
 TEST_F(ConfigPresetTest, DSL027_S08_TheExecutionPlatformGetsItsExecBlocksPresetsNotTheConfigurations) {
@@ -312,6 +384,62 @@ TEST_F(ConfigPresetTest, DSL027_TheExecutionPlatformDoesntGetTheConfigurationsPr
     EXPECT_TRUE(has(gen, "-Og")) << gen;  // the rule's default
     EXPECT_FALSE(has(gen, "-DNDEBUG")) << gen;
     EXPECT_TRUE(has(compile(r, "app@linux-amd64-gcc-release", "main.cpp"), "-O2"));
+}
+
+// Rule 10: without an exec block, the execution platform has the
+// configuration's own OS and architecture, and is a configuration of its
+// own, without the configuration's presets; a toolchain the configuration
+// takes from a task (DSL-016) is the builtin one of its kind there.
+TEST_F(ConfigPresetTest, DSL027_ASamePlatformExecutionPlatformIsAConfigurationOfItsOwn) {
+    write("jolt.workspace", std::string(workspace) + R"(
+config linux-amd64-sdk {
+  os        = "linux"
+  arch      = "amd64"
+  toolchain = "x"
+  use preset.release
+}
+)");
+    write("rules/toolchains.rules", "toolchain x : gcc { task = x_sdk }\n");
+    write("rules/sdk.rules", R"(host sh
+
+rule sdk {
+  use host.sh
+  job {
+    outputs = ["sdk/bin/x-gcc", "sdk/bin/x-g++", "sdk/bin/x-ar"]
+    run     = ["${host.sh}", "-c", "true"]
+  }
+}
+)");
+    write("sdk/jolt.build", R"(task x_sdk {
+  use rule.sdk
+
+  export toolchain {
+    kind = "gcc"
+    cc   = "sdk/bin/x-gcc"
+    cxx  = "sdk/bin/x-g++"
+    ar   = "sdk/bin/x-ar"
+  }
+}
+)");
+    write("rules/codegen.rules", "rule codegen {\n  tool gen = task gen@exec\n  job {\n    outputs = [\"gen.txt\"]\n    run     = [\"${gen}\", \"${out}/gen.txt\"]\n  }\n}\n");
+    replace("jolt.build", "  use rule.cxx.executable\n", "  use rule.cxx.executable\n  use rule.codegen\n");
+    write("gen/jolt.build", "task gen {\n  use rule.cxx.executable\n  cxx.sources = [\"gen.cpp\"]\n}\n");
+    write("gen/gen.cpp", "int main() { return 0; }\n");
+    auto r = evaluate({"app@linux-amd64-sdk"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    std::string gen = compile(r, "gen@linux-amd64-sdk.exec", "gen.cpp");
+    EXPECT_TRUE(has(gen, "-Og")) << gen;  // the rule's default
+    EXPECT_FALSE(has(gen, "-DNDEBUG")) << gen;
+    std::string app = compile(r, "app@linux-amd64-sdk", "main.cpp");
+    EXPECT_TRUE(has(app, "-O2")) << app;
+    EXPECT_TRUE(has(app, "-DNDEBUG")) << app;
+    // The toolchain task is built once, in linux-amd64-sdk.exec, whose
+    // toolchain is the builtin gcc: gen there needs no toolchain task.
+    std::vector<std::string> sdks;
+    for (const auto& i : r.instances) {
+        if (i.task == "x_sdk") sdks.push_back(i.name);
+    }
+    EXPECT_EQ(sdks, std::vector<std::string>{"x_sdk@linux-amd64-sdk.exec"});
 }
 
 // Rule 4: a base task's values (DSL-019) and the task's own presets

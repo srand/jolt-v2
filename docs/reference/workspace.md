@@ -274,7 +274,9 @@ lines, any number. They aren't attributes: every task instance built in
 the configuration gets the presets' values, before everything else it
 gets, and the execution platform `<name>.exec` gets those of the `exec`
 block instead. The presets are those of the workspace's own `jolt.build`
-files. See
+files. The `use preset` lines of every configuration are checked in every
+build, whichever configuration it uses: an unknown preset, or an address
+no rule declares and no use block reads, fails the build. See
 [Build variants](../guide/configurations.md#build-variants-presets-for-a-configuration).
 
 A toolchain's version, its drivers and the task that provides it are set
