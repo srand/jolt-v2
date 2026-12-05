@@ -3542,10 +3542,19 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     // at /jolt/<name>, fixed paths that are the same on every machine and
     // name neither the user nor the local cache (SANDBOX-001 rule 18):
     // inJob gives the paths in a text as the job sees them, fromJob a path
-    // the job names as it is on this machine.
-    auto inJob = [&](std::string s) { return ReplacePrefixPaths(std::move(s), stage, JobDir); };
+    // the job names as it is on this machine. Not when this Jolt runs in a
+    // job of another Jolt's, whose own directories are below /jolt, with
+    // the workspace or the local cache there, as Jolt's own tests do in
+    // jolt.verify (SANDBOX-009): the job's /jolt would hide them, so it
+    // sees its directories at their real paths.
+    auto belowJobDir = [](const std::string& p) {
+        const std::string c = filepath::Clean(p).str();
+        return c == JobDir || c.starts_with(std::string(JobDir) + "/");
+    };
+    const bool atFixed = !belowJobDir(root_) && !belowJobDir(cache_.Dir()) && !belowJobDir(stage);
+    auto inJob = [&](std::string s) { return atFixed ? ReplacePrefixPaths(std::move(s), stage, JobDir) : s; };
     auto fromJob = [&](const std::string& p) {
-        if (p == JobDir || p.starts_with(std::string(JobDir) + "/")) {
+        if (atFixed && (p == JobDir || p.starts_with(std::string(JobDir) + "/"))) {
             const std::string rest = p.substr(std::strlen(JobDir));
             for (const char* d : {"/out", "/tmp", "/home", "/deps", "/tools"}) {
                 if (rest == d || rest.starts_with(std::string(d) + "/")) return stage + rest;
@@ -4520,8 +4529,8 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         std::set<std::pair<std::string, std::string>> shown;
         std::erase_if(spec.mounts, [&](const sandbox::Mount& m) { return !shown.insert({m.path, m.at.empty() ? m.path : m.at}).second; });
     }
-    spec.tmp_at = inJob(spec.tmp);
-    spec.home_at = inJob(spec.home);
+    spec.tmp_at = atFixed ? inJob(spec.tmp) : std::string();
+    spec.home_at = atFixed ? inJob(spec.home) : std::string();
     // Reading what it can't of the workspace, the local cache or the
     // user's home is a violation (SANDBOX-001 rules 6 and 7).
     spec.watched = {root_, cache_.Dir()};

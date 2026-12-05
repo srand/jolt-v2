@@ -188,11 +188,12 @@ private:
 
     // cargo with args for the workspace's Cargo.toml: its exit code and
     // output (stdout and stderr together). With stdout_file, its stdout goes
-    // there and the output is stderr's. It runs in the job's temp
-    // directory: cargo looks for configuration in each directory above
-    // where it runs, which below the workspace would reach the user's home
-    // (SANDBOX-001 rules 6 and 18). The workspace's .cargo/config.toml, a
-    // declared input, comes with --config instead (RUST-001 rule 3).
+    // there and the output is stderr's. It runs in /: cargo looks for
+    // configuration in each directory above where it runs, which below the
+    // workspace, or the temp directory at its real path in a nested Jolt,
+    // would reach the user's home (SANDBOX-001 rules 6 and 18). The
+    // workspace's .cargo/config.toml, a declared input, comes with --config
+    // instead, and CARGO_HOME is in the temp directory (RUST-001 rule 3).
     std::pair<int, std::string> cargo(std::vector<std::string> args, const std::string& stdout_file = {}) const {
         std::vector<std::string> global = {"--manifest-path=" + filepath::Join(o_.workspace, "Cargo.toml").str()};
         if (!o_.cargo_config.empty()) {
@@ -202,7 +203,7 @@ private:
         args.insert(args.begin() + (args.empty() ? 0 : 1), global.begin(), global.end());
         args.insert(args.begin(), o_.cargo);
         ident::OutputOptions opts;
-        opts.dir = o_.tmp;
+        opts.dir = "/";
         opts.env = env();
         opts.stdout_file = stdout_file;
         int status = -1;

@@ -236,6 +236,9 @@ TEST_F(ExecuteTest, SANDBOX001_S02_ReadingAnExistingUndeclaredFileFailsTheJob) {
 }
 
 TEST_F(ExecuteTest, SANDBOX001_S26_AJobSeesItsOwnDirectoriesAtFixedPaths) {
+    // Inside a Jolt job (jolt.verify), whose own directories are at /jolt,
+    // a job sees its directories at their real paths.
+    if (ws.starts_with("/jolt/")) GTEST_SKIP() << "the workspace " << ws << " is below /jolt, inside another Jolt's job";
     write("where/jolt.build", "task where {\n  use rule.whereami\n}\n");
     auto r = run({"where"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
