@@ -1,0 +1,46 @@
+{
+  "id": "DSL-027",
+  "title": "Apply presets to every task built in a configuration with use preset in its config block",
+  "type": "functional",
+  "priority": "medium",
+  "status": "approved",
+  "intent": "Developers can define build variants such as debug and release as configurations that set rule params for every task, for example cxx.optimize and cxx.debug_info, without each task naming the variant, while a task can still override what it needs.",
+  "preconditions": [
+    "The workspace contains a jolt.workspace file at its root.",
+    "The presets a configuration names are defined in jolt.build files of the workspace (DSL-020)."
+  ],
+  "rules": [
+    "A config block (DSL-005) may contain use preset.<name> lines, any number, among its attributes. They aren't attributes: they don't define config.<name>, and recipes and rules can't read them as configuration attributes.",
+    "<name> names a preset defined in a jolt.build file of the workspace whose jolt.workspace holds the config block (DSL-020). A preset that doesn't exist is an evaluation error naming it, the configuration and the file and line of the use line.",
+    "Every task instance built in the configuration gets the values of its presets, those of the workspace's own tasks and of the tasks of included workspaces (DSL-022) alike. The presets apply in the order of the config block's use preset lines, each with the presets it uses first (DSL-020 rule 6).",
+    "A configuration's preset values apply to a task as if written before everything else the task gets: before the values it inherits from a base task (DSL-019), the presets of its own use preset lines and its own assignments. So in each of these, name = value replaces a configuration's value and name += [...] appends to it. Values inside a task's use rule.<name> { ... } blocks (DSL-008) apply as they do without the configuration.",
+    "A value at an address that no rule used by the task declares is ignored for that task, as a preset's value is (DSL-020 rule 8). A value at an address that no rule declares at all, of the builtin rules and those of the workspace's and its included workspaces' rules directories (DSL-011, DSL-022), is an evaluation error naming the address, the preset's file and line and the configuration.",
+    "The execution platform <name>.exec of a configuration (DSL-005 rule 5) doesn't get the configuration's presets. Its exec block may contain use preset.<name> lines of its own, which apply to the task instances built in <name>.exec as this requirement describes.",
+    "Preset values reach fingerprints only through the rules that read them, like a task's own values (IDENT-INV-001); they aren't configuration attributes (DSL-006). A job whose rules don't read a value has the same fingerprint in configurations that differ only in that value, and shares its cache entries between them.",
+    "Values keep the file they were written in: a relative path in a preset stays relative to the preset's recipe directory (DSL-002, DSL-020 rule 9)."
+  ],
+  "invariants": [
+    "IDENT-INV-001"
+  ],
+  "scenarios": [
+    "DSL-027-S01",
+    "DSL-027-S02",
+    "DSL-027-S03",
+    "DSL-027-S04",
+    "DSL-027-S05",
+    "DSL-027-S06",
+    "DSL-027-S07",
+    "DSL-027-S08"
+  ],
+  "contracts": [],
+  "decisions": [
+    "ADR-0007"
+  ],
+  "verification": {
+    "required": [
+      "acceptance",
+      "unit"
+    ]
+  },
+  "open_questions": []
+}
