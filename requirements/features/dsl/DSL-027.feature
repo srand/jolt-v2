@@ -98,3 +98,17 @@ Feature: Apply presets to every task built in a configuration with use preset in
     When the user runs "jolt build app@linux-amd64-gcc-debug"
     Then the compiles of "gen" run g++ with -O2 and without -g
     And the compile of "main.cpp" runs g++ with -Og and -g
+
+  @DSL-027-S09
+  Scenario: A configuration the build doesn't use has its presets checked too
+    Given line 17 of "jolt.workspace" is "  use preset.relase"
+    When the user runs "jolt build app@linux-amd64-gcc-debug"
+    Then the build fails
+    And the error names the preset "relase", the configuration "linux-amd64-gcc-release" and "jolt.workspace" line 17
+
+  @DSL-027-S10
+  Scenario: A configuration's preset may set an address that a use block reads
+    Given the preset "release" also sets app.level = "3"
+    And the task "app" has use rule.cxx.executable { defines += ["LEVEL=${app.level}"] }
+    When the user runs "jolt build app@linux-amd64-gcc-release"
+    Then the compile of "main.cpp" runs g++ with -DLEVEL=3
