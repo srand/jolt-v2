@@ -440,6 +440,42 @@ TEST_F(IncludeTest, DSL022_TheLanguageServerKnowsIncludedTasksAndOnlyTheRulesThe
     EXPECT_FALSE(has(c.symbols.rules, "gen"));
 }
 
+// An included workspace lists its own rules directories, relative to its
+// root; its recipes see the rules of each of them, the including
+// workspace's recipes none of them (DSL-022, DSL-011 rule 3).
+TEST_F(IncludeTest, DSL011_AnIncludedWorkspacesRecipesSeeTheRulesOfEachOfItsRulesDirectories) {
+    write("third_party/lib/jolt.workspace", "workspace {\n  default_config = linux-arm64-gcc\n  rules          = [\"rules\", \"tools/rules\"]\n}\n" +
+                                                config("linux-arm64-gcc", "arm64"));
+    write("third_party/lib/rules/gen.rules", "rule gen {\n  job {\n    outputs = [\"gen.txt\"]\n    run     = [\"gen\"]\n  }\n}\n");
+    write("third_party/lib/tools/rules/lint.rules", "rule lint {\n  job {\n    outputs = [\"lint.txt\"]\n    run     = [\"lint\"]\n  }\n}\n");
+    write("third_party/lib/jolt.build", "task lib {\n  use rule.gen\n  use rule.lint\n}\n");
+    write("app/jolt.build", "task app {\n  requires = [lib]\n}\n");
+    auto r = evaluate({"app"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    auto lib = jobs(instance(r, "lib@linux-amd64-gcc"), "job");
+    ASSERT_EQ(lib.size(), 2u);
+    EXPECT_EQ(args(*lib[0]), "gen");
+    EXPECT_EQ(args(*lib[1]), "lint");
+    EXPECT_EQ(lib[1]->file, "third_party/lib/tools/rules/lint.rules");
+
+    write("app/jolt.build", "task app {\n  use rule.lint\n  requires = [lib]\n}\n");
+    r = evaluate({"app"});
+    EXPECT_NE(r.exit_code, 0);
+    EXPECT_NE(errors(r).find("app/jolt.build:2:"), std::string::npos) << errors(r);
+    EXPECT_NE(errors(r).find("rule.lint"), std::string::npos) << errors(r);
+}
+
+// Its rules directory that doesn't exist is an error naming its entry in
+// its own jolt.workspace (DSL-011 rule 3).
+TEST_F(IncludeTest, DSL011_AnIncludedWorkspacesRulesDirectoryThatDoesntExistIsAnError) {
+    write("third_party/lib/jolt.workspace", "workspace {\n  default_config = linux-arm64-gcc\n  rules          = [\"rules\", \"tools/rulez\"]\n}\n" +
+                                                config("linux-arm64-gcc", "arm64"));
+    auto r = evaluate({"app"});
+    EXPECT_EQ(r.exit_code, 1);
+    EXPECT_NE(errors(r).find("third_party/lib/jolt.workspace:3:"), std::string::npos) << errors(r);
+    EXPECT_NE(errors(r).find("the rules directory \"tools/rulez\" doesn't exist"), std::string::npos) << errors(r);
+}
+
 TEST_F(IncludeTest, DSL022_ASystemLibraryOfAnIncludedWorkspaceIsNamedWithItsDirectory) {
     // Each workspace's system libraries are its own, so one defined in an
     // included workspace is named with that workspace's directory.

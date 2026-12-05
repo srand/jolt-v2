@@ -56,13 +56,14 @@ std::variant<std::vector<std::string>, std::string> workspaceFiles(const std::st
     if (!report.succeeded && !report.failed.empty()) return report.failed.front().error;
     std::sort(recipes->begin(), recipes->end());
     rel.insert(rel.end(), recipes->begin(), recipes->end());
-    if (ws.rules) {
+    // The files directly in each rules directory (DSL-011).
+    for (const auto& r : ws.rules) {
         std::vector<std::string> rules;
-        auto [entries, derr] = os::ReadDir(filepath::Join(root, *ws.rules));
+        auto [entries, derr] = os::ReadDir(filepath::Join(root, r.dir));
         for (const auto& e : entries) {
             std::string name = e->Name().str();
             if (e->Type().IsRegular() && (name.ends_with(".rules") || name.ends_with(".classes"))) {
-                rules.push_back(*ws.rules + "/" + name);
+                rules.push_back(r.dir.empty() ? name : r.dir + "/" + name);
             }
         }
         std::sort(rules.begin(), rules.end());

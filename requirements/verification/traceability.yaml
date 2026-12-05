@@ -100,12 +100,46 @@ requirements:
       - src/dsl/config.hpp
       - src/dsl/config.cpp
       - src/cli/build.cpp
+      - src/cli/fmt.cpp
       - src/engine/session.cpp
     evidence:
       - kind: unit
         ref: tests/dsl/workspace_test.cpp#DSL011
       - kind: acceptance
         ref: tests/acceptance/nix_shell_test.cpp#NixShellTest.DSL011_S05_ANixShellOutsideTheWorkspaceIsAnError
+      # Rule 3 (S08–S11): rules is one directory or a list of them
+      # (dsl::RulesEntry, each with its entry's position; one listed twice
+      # in any spelling is an error of LoadWorkspaceSettings); the session
+      # checks each exists and is a directory (checkRulesDirs), reads the
+      # toolchains of each (loadToolchains), discovers each (a discover job
+      # per directory) and maps each to its workspace (wsOf), so a name
+      # defined in two of them is the existing "defined twice" error; jolt
+      # fmt formats each; included workspaces have their own lists
+      # (DSL-022); the language server sees each, unsaved files too.
+      - kind: acceptance
+        ref: tests/acceptance/rules_test.cpp#RulesTest.DSL011_S08_RulesAreFoundInEachOfTheListedRulesDirectories
+      - kind: acceptance
+        ref: tests/acceptance/rules_test.cpp#RulesTest.DSL011_S09_ARuleDefinedInTwoRulesDirectoriesIsAnError
+      - kind: acceptance
+        ref: tests/acceptance/rules_test.cpp#RulesTest.DSL011_AnyNameDefinedInTwoRulesDirectoriesIsAnError
+      - kind: acceptance
+        ref: tests/acceptance/rules_test.cpp#RulesTest.DSL011_TheStringFormNamesOneRulesDirectory
+      - kind: acceptance
+        ref: tests/acceptance/rules_test.cpp#RulesTest.DSL011_AnEmptyRulesListGivesTheWorkspaceNoRulesDirectory
+      - kind: acceptance
+        ref: tests/acceptance/build_test.cpp#BuildTest.DSL011_S10_ARulesDirectoryThatDoesntExistIsAnErrorNamingItsEntry
+      - kind: acceptance
+        ref: tests/acceptance/build_test.cpp#BuildTest.DSL011_ARulesDirectoryThatIsntADirectoryIsAnErrorNamingItsEntry
+      - kind: acceptance
+        ref: tests/acceptance/build_test.cpp#BuildTest.DSL011_S11_ARulesDirectoryListedTwiceIsAnError
+      - kind: acceptance
+        ref: tests/acceptance/include_test.cpp#IncludeTest.DSL011_AnIncludedWorkspacesRecipesSeeTheRulesOfEachOfItsRulesDirectories
+      - kind: acceptance
+        ref: tests/acceptance/include_test.cpp#IncludeTest.DSL011_AnIncludedWorkspacesRulesDirectoryThatDoesntExistIsAnError
+      - kind: acceptance
+        ref: tests/cli/fmt_test.cpp#FmtTest.DSL017_WithoutPathsFormatsEachRulesDirectory
+      - kind: acceptance
+        ref: tests/lsp/server_test.cpp#IDE001.TheRulesOfEachRulesDirectoryAreKnownAlsoUnsaved
       # host_toolchain (last rule, S06, S07): read by LoadWorkspaceSettings,
       # checked against the workspace's toolchains by dsl::HostToolchain,
       # and the builtin configuration host made with it (dsl::HostConfig).

@@ -206,7 +206,8 @@ jolt fmt [--check] [<file>...]
 ```
 
 Rewrites recipe files in the canonical format: the given files, or every
-`jolt.build` of the workspace and every file of its rules directory.
+`jolt.build` of the workspace and every file of each of its rules
+directories.
 
 | Option | Meaning |
 | --- | --- |

@@ -19,6 +19,11 @@ workspace {
 }
 ```
 
+`rules` may list several directories, as `rules = ["rules", "tools/rules"]`;
+the rules of each are the workspace's, and a name defined in two of them
+is an error (see
+[Rules directories](../reference/workspace.md#rules-directories)).
+
 A rule `rule proto.cxx { ... }` in `rules/proto.rules` is used by tasks as
 `use rule.proto.cxx`. Rule names may be dotted; the first part is the
 rule's family (`proto`). A workspace rule may not have the name of a

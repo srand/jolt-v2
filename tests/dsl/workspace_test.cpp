@@ -41,7 +41,8 @@ TEST(DSL011, SettingsAreRead) {
     const auto& s = std::get<WorkspaceSettings>(r);
     EXPECT_EQ(s.default_config, "linux-amd64-gcc");
     EXPECT_EQ(s.exclude, std::vector<std::string>{"third_party"});
-    EXPECT_EQ(s.rules, "build/rules");
+    ASSERT_EQ(s.rules.size(), 1u);
+    EXPECT_EQ(s.rules[0].dir, "build/rules");
     EXPECT_EQ(s.cache_url, "https://cache.example:9090");
     EXPECT_EQ(s.scheduler_url, "https://sched.example:9091");
 }
@@ -79,6 +80,75 @@ TEST(DSL011, UnknownSettingIsAnError) {
     EXPECT_NE(e.message.find("unknown setting \"exlcude\""), std::string::npos) << e.message;
 }
 
+// ---- rules: one directory or a list of them (DSL-011 rule 3)
+
+TEST(DSL011, RulesIsOneDirectoryOrAListOfThemWithTheirPositions) {
+    auto one = load("workspace {\n  rules = \"./build/rules/\"\n}\n");
+    ASSERT_TRUE(std::holds_alternative<WorkspaceSettings>(one)) << std::get<Error>(one).String();
+    const auto& r1 = std::get<WorkspaceSettings>(one).rules;
+    ASSERT_EQ(r1.size(), 1u);
+    EXPECT_EQ(r1[0].dir, "build/rules");
+    EXPECT_EQ(r1[0].written, "./build/rules/");
+    EXPECT_EQ(r1[0].pos.line, 2);
+    EXPECT_EQ(r1[0].pos.col, 11);
+
+    auto list = load("workspace {\n  rules = [\n    \"build/rules\",\n    \"tools/rules\",\n  ]\n}\n");
+    ASSERT_TRUE(std::holds_alternative<WorkspaceSettings>(list)) << std::get<Error>(list).String();
+    const auto& r2 = std::get<WorkspaceSettings>(list).rules;
+    ASSERT_EQ(r2.size(), 2u);
+    EXPECT_EQ(r2[0].dir, "build/rules");
+    EXPECT_EQ(r2[0].pos.line, 3);
+    EXPECT_EQ(r2[1].dir, "tools/rules");
+    EXPECT_EQ(r2[1].pos.line, 4);
+}
+
+TEST(DSL011, AnEmptyRulesListIsTheSameAsNoRules) {
+    auto r = load("workspace {\n  rules = []\n}\n");
+    ASSERT_TRUE(std::holds_alternative<WorkspaceSettings>(r)) << std::get<Error>(r).String();
+    EXPECT_TRUE(std::get<WorkspaceSettings>(r).rules.empty());
+    auto none = load("workspace {\n}\n");
+    ASSERT_TRUE(std::holds_alternative<WorkspaceSettings>(none));
+    EXPECT_TRUE(std::get<WorkspaceSettings>(none).rules.empty());
+}
+
+TEST(DSL011, S11_ARulesDirectoryListedTwiceIsAnErrorNamingItAndBothLines) {
+    auto e = err("workspace {\n  default_config = linux-amd64-gcc\n  exclude        = []\n  include        = []\n  rules = [\n    \"build/rules\",\n"
+                 "    \"./build/rules/\",\n  ]\n}\n");
+    EXPECT_EQ(e.path, "jolt.workspace");
+    EXPECT_EQ(e.pos.line, 7);
+    EXPECT_NE(e.message.find("\"build/rules\""), std::string::npos) << e.message;
+    EXPECT_NE(e.message.find("lines 6 and 7"), std::string::npos) << e.message;
+    EXPECT_NE(e.message.find("listed twice"), std::string::npos) << e.message;
+}
+
+TEST(DSL011, ARulesDirectoryOutsideTheWorkspaceIsAnError) {
+    auto e = err("workspace {\n  rules = [\"rules\", \"../elsewhere\"]\n}\n");
+    EXPECT_EQ(e.pos.line, 2);
+    EXPECT_NE(e.message.find("outside the workspace"), std::string::npos) << e.message;
+}
+
+// An included jolt.workspace's rules directories are relative to the
+// including workspace's root; one listed twice is named as in its own
+// workspace (DSL-022).
+TEST(DSL022, TheRulesDirectoriesOfAnIncludedJoltWorkspaceAreRelativeToItsRoot) {
+    auto p = Parse(SourceFile{"third_party/lib/jolt.workspace", "workspace {\n  rules = [\"rules\", \"build/rules\"]\n}\n", FileKind::workspace});
+    ASSERT_FALSE(p.error);
+    auto r = LoadWorkspaceSettings(*p.file);
+    ASSERT_TRUE(std::holds_alternative<WorkspaceSettings>(r)) << std::get<Error>(r).String();
+    const auto& rules = std::get<WorkspaceSettings>(r).rules;
+    ASSERT_EQ(rules.size(), 2u);
+    EXPECT_EQ(rules[0].dir, "third_party/lib/rules");
+    EXPECT_EQ(rules[1].dir, "third_party/lib/build/rules");
+    auto twice = Parse(SourceFile{"third_party/lib/jolt.workspace", "workspace {\n  rules = [\n    \"rules\",\n    \"rules/\",\n  ]\n}\n",
+                                  FileKind::workspace});
+    ASSERT_FALSE(twice.error);
+    auto t = LoadWorkspaceSettings(*twice.file);
+    ASSERT_TRUE(std::holds_alternative<Error>(t));
+    const auto& e = std::get<Error>(t);
+    EXPECT_EQ(e.path, "third_party/lib/jolt.workspace");
+    EXPECT_NE(e.message.find("\"rules\" is listed twice, on lines 3 and 4"), std::string::npos) << e.message;
+}
+
 TEST(DSL022, IncludeEntriesAreReadAsWrittenWithTheirPositions) {
     auto r = load("workspace {\n  include = [\"third_party/lib\", \"../x\"]\n}\n");
     ASSERT_TRUE(std::holds_alternative<WorkspaceSettings>(r)) << std::get<Error>(r).String();
@@ -105,7 +175,8 @@ TEST(DSL022, PathsOfAnIncludedJoltWorkspaceAreRelativeToItsRoot) {
     auto r = LoadWorkspaceSettings(*p.file);
     ASSERT_TRUE(std::holds_alternative<WorkspaceSettings>(r)) << std::get<Error>(r).String();
     EXPECT_EQ(std::get<WorkspaceSettings>(r).exclude, std::vector<std::string>{"third_party/lib/tests"});
-    EXPECT_EQ(std::get<WorkspaceSettings>(r).rules, "third_party/lib/rules");
+    ASSERT_EQ(std::get<WorkspaceSettings>(r).rules.size(), 1u);
+    EXPECT_EQ(std::get<WorkspaceSettings>(r).rules[0].dir, "third_party/lib/rules");
 }
 
 // ---- nix { shell = "<file>" } (DSL-011, DIST-005)

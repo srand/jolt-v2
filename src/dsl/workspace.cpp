@@ -90,13 +90,40 @@ private:
         } else if (key == "include") {
             include(out, s);
         } else if (key == "rules") {
-            out.rules = eval(*s.value, path).text;
+            rules(out, s);
         } else if (key == "ca") {
             out.ca = eval(*s.value, path).text;
         } else {
             fail(s.pos, std::format("unknown setting \"{}\"; the workspace block holds default_config, host_toolchain, exclude, include, rules, "
                                     "ca, cache, scheduler and nix",
                                     key));
+        }
+    }
+
+    // rules = "<dir>" or rules = ["<dir>", ...] (DSL-011): directories
+    // relative to the workspace root, each with the position of its entry,
+    // for errors. A directory listed twice, in whatever spelling, is an
+    // error naming it and the lines of both entries.
+    void rules(WorkspaceSettings& out, const Stmt& s) const {
+        std::vector<const Expr*> items;
+        if (s.value->kind == Expr::Kind::list) {
+            for (const auto& item : s.value->args) items.push_back(item.get());
+        } else {
+            items.push_back(s.value.get());
+        }
+        out.rules.clear();
+        for (const Expr* item : items) {
+            Value v = eval(*item, ValueType::Of(ValueType::Kind::path));
+            Value written = eval(*item, ValueType::Of(ValueType::Kind::string));
+            RulesEntry e{v.text, written.IsPlainString() ? written.Plain() : v.text, item->pos};
+            for (const auto& other : out.rules) {
+                if (other.dir != e.dir) continue;
+                // Named as in its own workspace (DSL-022).
+                std::string name = ResolvePath("", e.written).value_or(e.dir);
+                fail(item->pos, std::format("the rules directory \"{}\" is listed twice, on lines {} and {}", name.empty() ? "." : name,
+                                            other.pos.line, item->pos.line));
+            }
+            out.rules.push_back(std::move(e));
         }
     }
 

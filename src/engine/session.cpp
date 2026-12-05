@@ -82,6 +82,13 @@ std::string below(const std::string& dir, const std::string& p) {
     return dir.back() == '/' ? dir + p : dir + "/" + p;
 }
 
+// Whether the workspace path p names a file directly in the workspace
+// directory dir, not in one of its subdirectories ("" is the root).
+bool directlyIn(const std::string& p, const std::string& dir) {
+    if (dir.empty()) return p.find('/') == std::string::npos;
+    return p.starts_with(dir + "/") && p.find('/', dir.size() + 1) == std::string::npos;
+}
+
 // p's directory as std::filesystem's parent_path gives it: "" for a bare
 // name, as a recipe at the workspace root has.
 std::string parentPath(const std::string& p) {
@@ -434,6 +441,7 @@ public:
         auto settings = dsl::LoadWorkspaceSettings(wsFile);
         if (auto* e = std::get_if<dsl::Error>(&settings)) return early(1, e->String());
         settings_ = std::get<dsl::WorkspaceSettings>(settings);
+        if (auto e = checkRulesDirs(wsFile, settings_)) return early(1, *e);
         // The user's client.conf replaces jolt.workspace's ca, cache and
         // scheduler; an invalid one stops the build before it starts
         // (DSL-026).
@@ -2117,13 +2125,16 @@ private:
 
     // The workspace a file belongs to (DSL-022): the directory of the
     // workspace whose root or rules directory holds it most closely, "" for
-    // the workspace root.
+    // the workspace root. A workspace has any number of rules directories
+    // (DSL-011).
     std::string wsOf(const std::string& file) const {
         std::string best;
         std::size_t len = 0;
         for (const auto& w : workspaces_) {
-            for (const std::string* dir : {&w.dir, w.settings.rules ? &*w.settings.rules : nullptr}) {
-                if (!dir || dir->empty() || dir->size() < len) continue;
+            std::vector<const std::string*> dirs{&w.dir};
+            for (const auto& r : w.settings.rules) dirs.push_back(&r.dir);
+            for (const std::string* dir : dirs) {
+                if (dir->empty() || dir->size() < len) continue;
                 if (file.starts_with(*dir + "/")) {
                     best = w.dir;
                     len = dir->size();
@@ -2131,6 +2142,17 @@ private:
             }
         }
         return best;
+    }
+
+    // Checks that each rules directory of a jolt.workspace exists and is a
+    // directory; an error names it and its entry's file and line (DSL-011).
+    std::optional<std::string> checkRulesDirs(const dsl::File& wsFile, const dsl::WorkspaceSettings& settings) const {
+        for (const auto& r : settings.rules) {
+            auto [info, err] = os::Stat(below(root_, r.dir));
+            if (err) return dsl::Error{wsFile.path, r.pos, std::format("the rules directory \"{}\" doesn't exist", r.written)}.String();
+            if (!info->IsDir()) return dsl::Error{wsFile.path, r.pos, std::format("the rules directory \"{}\" isn't a directory", r.written)}.String();
+        }
+        return std::nullopt;
     }
 
     // Checks the include entries of the workspace root's jolt.workspace and
@@ -2222,6 +2244,7 @@ private:
         if (auto* e = std::get_if<std::string>(&f)) return *e;
         auto settings = dsl::LoadWorkspaceSettings(std::get<dsl::File>(f));
         if (auto* e = std::get_if<dsl::Error>(&settings)) return e->String();
+        if (auto e = checkRulesDirs(std::get<dsl::File>(f), std::get<dsl::WorkspaceSettings>(settings))) return *e;
         // Its configurations name its own toolchains (DSL-023).
         auto toolchains = loadToolchains(std::get<dsl::WorkspaceSettings>(settings));
         if (auto* e = std::get_if<std::string>(&toolchains)) return *e;
@@ -2306,21 +2329,23 @@ private:
     }
 
     // The toolchains a workspace's configurations can name: the builtin ones
-    // and the definitions of the *.rules files of its rules directory
-    // (DSL-023), read before the build starts, since configurations need
-    // them. Discovery parses these files again for their rules.
+    // and the definitions of the *.rules files of its rules directories
+    // (DSL-023, DSL-011), read before the build starts, since
+    // configurations need them. Discovery parses these files again for
+    // their rules.
     std::variant<dsl::Toolchains, std::string> loadToolchains(const dsl::WorkspaceSettings& settings) {
-        if (!settings.rules) return dsl::BuiltinToolchains();
-        const std::string rules = *settings.rules;
+        if (settings.rules.empty()) return dsl::BuiltinToolchains();
         std::set<std::string> files;
-        auto [entries, rerr] = os::ReadDir(below(root_, rules));
-        for (const auto& e : entries) {
-            std::string name = e->Name().str();
-            if (name.ends_with(".rules") && e->Type().IsRegular()) files.insert(rules + "/" + name);
-        }
-        // Rules files only an editor has, not yet saved (IDE-001).
-        for (const auto& [rel, text] : opts_.sources) {
-            if (rel.starts_with(rules + "/") && rel.ends_with(".rules") && rel.find('/', rules.size() + 1) == std::string::npos) files.insert(rel);
+        for (const auto& r : settings.rules) {
+            auto [entries, rerr] = os::ReadDir(below(root_, r.dir));
+            for (const auto& e : entries) {
+                std::string name = e->Name().str();
+                if (name.ends_with(".rules") && e->Type().IsRegular()) files.insert(below(r.dir, name));
+            }
+            // Rules files only an editor has, not yet saved (IDE-001).
+            for (const auto& [rel, text] : opts_.sources) {
+                if (rel.ends_with(".rules") && directlyIn(rel, r.dir)) files.insert(rel);
+            }
         }
         std::vector<dsl::ToolchainDef> defs;
         for (const auto& rel : files) {
@@ -2397,24 +2422,26 @@ private:
                 return std::nullopt;
             }, /*runs_after_stop=*/true});
         }
+        // Each rules directory of each workspace (DSL-011, DSL-022).
         for (const auto& w : workspaces_) {
-            if (!w.settings.rules) continue;
-            std::string rules = *w.settings.rules;
-            parsingStarted();
-            build_.Add(JobSpec{"discover", rules, {}, [this, rules](JobContext& ctx) -> JobError {
-                struct Done {
-                    Session* s;
-                    ~Done() { s->parsingDone(); }
-                } done{this};
-                auto [entries, err] = os::ReadDir(below(root_, rules));
-                for (const auto& e : entries) {
-                    std::string name = e->Name().str();
-                    if (!e->Type().IsRegular()) continue;
-                    if (name.ends_with(".rules") || name.ends_with(".classes")) addParse(ctx, rules + "/" + name);
-                }
-                if (err) return std::format("{}: can't read the rules directory: {}", rules, errText(err));
-                return std::nullopt;
-            }, /*runs_after_stop=*/true});
+            for (const auto& r : w.settings.rules) {
+                std::string rules = r.dir;
+                parsingStarted();
+                build_.Add(JobSpec{"discover", rules.empty() ? std::string(".") : rules, {}, [this, rules](JobContext& ctx) -> JobError {
+                    struct Done {
+                        Session* s;
+                        ~Done() { s->parsingDone(); }
+                    } done{this};
+                    auto [entries, err] = os::ReadDir(below(root_, rules));
+                    for (const auto& e : entries) {
+                        std::string name = e->Name().str();
+                        if (!e->Type().IsRegular()) continue;
+                        if (name.ends_with(".rules") || name.ends_with(".classes")) addParse(ctx, below(rules, name));
+                    }
+                    if (err) return std::format("{}: can't read the rules directory: {}", rules.empty() ? std::string(".") : rules, errText(err));
+                    return std::nullopt;
+                }, /*runs_after_stop=*/true});
+            }
         }
     }
 

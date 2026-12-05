@@ -27,10 +27,22 @@ struct IncludeEntry {
 // without query or fragment (DSL-024).
 std::string RemoteIncludeFilename(const std::string& url);
 
+// A rules directory of rules = "<dir>" or rules = ["<dir>", ...] (DSL-011):
+// relative to the workspace root (the including workspace's root, for an
+// included jolt.workspace, DSL-022), as written, and where its entry is
+// written.
+struct RulesEntry {
+    std::string dir;      // cleaned: "build/rules" for "./build/rules/"
+    std::string written;  // as written
+    Pos pos;
+};
+
 struct WorkspaceSettings {
     std::optional<std::string> default_config;  // a configuration's name (DSL-005)
     std::vector<std::string> exclude;           // workspace-relative directories discovery doesn't walk
-    std::optional<std::string> rules;           // workspace-relative directory of *.rules and *.classes
+    // The rules directories, of *.rules and *.classes files, each listed
+    // once; none for rules = [] or without rules (DSL-011).
+    std::vector<RulesEntry> rules;
     std::optional<std::string> ca;              // workspace-relative PEM file (SEC-001)
     std::optional<std::string> cache_url;       // https only
     std::optional<std::string> scheduler_url;   // https only

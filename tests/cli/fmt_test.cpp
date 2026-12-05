@@ -110,6 +110,26 @@ TEST_F(FmtTest, WithoutPathsFormatsTheWholeWorkspace) {
     EXPECT_EQ(read(hidden), messy);
 }
 
+// The files directly in each listed rules directory (DSL-011 rule 3).
+TEST_F(FmtTest, DSL017_WithoutPathsFormatsEachRulesDirectory) {
+    write("jolt.workspace", "workspace {\n  rules = [\"build/rules\", \"tools/rules\"]\n}\n");
+    auto rule = write("build/rules/x.rules", "rule  x {\n}\n");
+    auto classes = write("tools/rules/y.classes", "class  y {\n}\n");
+    auto nested = write("tools/rules/old/z.rules", "rule  z {\n}\n");
+    auto unlisted = write("rules/w.rules", "rule  w {\n}\n");
+    EXPECT_EQ(run({"--check"}), 1);
+    std::string listed = out.String().str();
+    EXPECT_NE(listed.find("build/rules/x.rules"), std::string::npos) << listed;
+    EXPECT_NE(listed.find("tools/rules/y.classes"), std::string::npos) << listed;
+    EXPECT_EQ(listed.find("z.rules"), std::string::npos) << listed;
+    EXPECT_EQ(listed.find("w.rules"), std::string::npos) << listed;
+    EXPECT_EQ(run({}), 0) << err.String().str();
+    EXPECT_EQ(read(rule), "rule x {\n}\n");
+    EXPECT_EQ(read(classes), "class y {\n}\n");
+    EXPECT_EQ(read(nested), "rule  z {\n}\n");
+    EXPECT_EQ(read(unlisted), "rule  w {\n}\n");
+}
+
 TEST_F(FmtTest, CheckWithoutPathsListsUnformattedFilesRelativeToCwd) {
     write("jolt.workspace", "workspace {\n}\n");
     write("a/jolt.build", canonical);

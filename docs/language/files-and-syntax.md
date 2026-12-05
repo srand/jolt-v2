@@ -18,6 +18,13 @@ workspace {
 }
 ```
 
+`rules` may also list several directories, as
+`rules = ["build/rules", "tools/rules"]`; each holds rules of the
+workspace (see
+[Rules directories](../reference/workspace.md#rules-directories)). Only
+the files directly in a rules directory are read, not those of its
+subdirectories.
+
 A rule defined in `build/rules/pb.rules` is then used as
 `rule.pb`, a class in `build/rules/cxx.classes` as `class.<name>`, and
 a host program as `host.<name>`. Builtin rules shipped with Jolt, such as

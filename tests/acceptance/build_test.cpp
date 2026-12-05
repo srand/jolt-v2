@@ -115,6 +115,42 @@ TEST_F(BuildTest, DSL011_S01_ExcludedDirectoriesAreNotDiscovered) {
     EXPECT_EQ(errors().find("third_party"), std::string::npos) << errors();
 }
 
+TEST_F(BuildTest, DSL011_S10_ARulesDirectoryThatDoesntExistIsAnErrorNamingItsEntry) {
+    write("jolt.workspace", "workspace {\n  default_config = host\n  exclude        = []\n  include        = []\n"
+                            "  rules          = [\"build/rules\", \"tools/rulez\"]\n}\n");
+    write("build/rules/x.rules", "host fmtr\n");
+    write("jolt.build", "task default {\n}\n");
+    EXPECT_EQ(build(), 1);
+    EXPECT_NE(errors().find("jolt.workspace:5:"), std::string::npos) << errors();
+    EXPECT_NE(errors().find("the rules directory \"tools/rulez\" doesn't exist"), std::string::npos) << errors();
+    EXPECT_FALSE(Exists(Join(ws, ".jolt/log"))) << "it built";
+}
+
+// The single directory of rules = "<dir>" the same (DSL-011 rule 3), and a
+// rules directory that isn't a directory.
+TEST_F(BuildTest, DSL011_ARulesDirectoryThatIsntADirectoryIsAnErrorNamingItsEntry) {
+    write("jolt.build", "task default {\n}\n");
+    write("jolt.workspace", "workspace {\n  rules = \"rulez\"\n}\n");
+    EXPECT_EQ(build(), 1);
+    EXPECT_NE(errors().find("jolt.workspace:2:"), std::string::npos) << errors();
+    EXPECT_NE(errors().find("the rules directory \"rulez\" doesn't exist"), std::string::npos) << errors();
+    write("rulez", "");
+    EXPECT_EQ(build(), 1);
+    EXPECT_NE(errors().find("jolt.workspace:2:"), std::string::npos) << errors();
+    EXPECT_NE(errors().find("the rules directory \"rulez\" isn't a directory"), std::string::npos) << errors();
+}
+
+TEST_F(BuildTest, DSL011_S11_ARulesDirectoryListedTwiceIsAnError) {
+    write("jolt.workspace", "workspace {\n  default_config = host\n  exclude        = []\n  include        = []\n"
+                            "  rules          = [\n    \"build/rules\",\n    \"./build/rules/\",\n  ]\n}\n");
+    write("build/rules/x.rules", "host fmtr\n");
+    write("jolt.build", "task default {\n}\n");
+    EXPECT_EQ(build(), 1);
+    EXPECT_NE(errors().find("jolt.workspace:7:"), std::string::npos) << errors();
+    EXPECT_NE(errors().find("the rules directory \"build/rules\" is listed twice, on lines 6 and 7"), std::string::npos) << errors();
+    EXPECT_FALSE(Exists(Join(ws, ".jolt/log"))) << "it built";
+}
+
 TEST_F(BuildTest, DSL011_S03_ClearTextAddressIsRejected) {
     write("jolt.workspace", "workspace {\n  cache { url = \"http://cache.example:9090\" }\n}\n");
     EXPECT_EQ(build(), 1);

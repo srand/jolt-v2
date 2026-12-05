@@ -7,6 +7,7 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <map>
 #include <set>
 #include <string>
@@ -1131,4 +1132,113 @@ rule pack.assets {
     ASSERT_EQ(pkg->jobs.size(), 1u);
     ASSERT_EQ(pkg->jobs[0].inputs.size(), 1u);
     EXPECT_EQ(pkg->jobs[0].inputs[0].text, "pkg/readme.txt");
+}
+
+// ---- DSL-011 rule 3: one rules directory or a list of them
+
+namespace {
+
+std::string listedWorkspace(const std::string& rules) {
+    return "workspace {\n  default_config = linux-amd64-gcc\n  rules          = " + rules +
+           "\n}\nconfig linux-amd64-gcc {\n  os        = \"linux\"\n  arch      = \"amd64\"\n  toolchain = \"gcc\"\n}\n";
+}
+
+const std::string lintRule = "rule lint {\n  job {\n    outputs = [\"lint.txt\"]\n    run     = [\"lint\"]\n  }\n}\n";
+
+bool parsed(const SessionResult& r, const std::string& file) {
+    return std::any_of(r.jobs.begin(), r.jobs.end(), [&](const JobInfo& j) { return j.kind == "parse" && j.name == file; });
+}
+
+}  // namespace
+
+TEST_F(RulesTest, DSL011_S08_RulesAreFoundInEachOfTheListedRulesDirectories) {
+    write("jolt.workspace", listedWorkspace("[\"build/rules\", \"tools/rules\"]"));
+    write("tools/rules/lint.rules", lintRule);
+    // Only the files directly in a rules directory are read.
+    write("tools/rules/old/broken.rules", "this is not a rules file\n");
+    write("build/rules/old/broken.classes", "this is not a classes file\n");
+    write("api/jolt.build", "task api {\n  use rule.pb { protos = glob(\"proto/*.proto\") }\n  use rule.lint\n}\n");
+    auto r = run({"api"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    auto* api = instance(r, "api@linux-amd64-gcc");
+    ASSERT_TRUE(api);
+    ASSERT_EQ(api->jobs.size(), 3u);
+    EXPECT_EQ(api->jobs[0].rule, "pb");
+    EXPECT_EQ(api->jobs[0].file, "build/rules/pb.rules");
+    EXPECT_EQ(api->jobs[2].rule, "lint");
+    EXPECT_EQ(api->jobs[2].file, "tools/rules/lint.rules");
+    EXPECT_TRUE(parsed(r, "tools/rules/lint.rules"));
+    EXPECT_FALSE(parsed(r, "tools/rules/old/broken.rules"));
+}
+
+TEST_F(RulesTest, DSL011_TheStringFormNamesOneRulesDirectory) {
+    write("jolt.workspace", listedWorkspace("\"tools/rules\""));
+    write("tools/rules/lint.rules", lintRule);
+    write("protoc/jolt.build", "task protoc {\n}\n");
+    write("api/jolt.build", "task api {\n  use rule.lint\n}\n");
+    auto r = run({"api"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    auto* api = instance(r, "api@linux-amd64-gcc");
+    ASSERT_TRUE(api);
+    ASSERT_EQ(api->jobs.size(), 1u);
+    EXPECT_EQ(api->jobs[0].file, "tools/rules/lint.rules");
+    // build/rules isn't listed: its rules aren't the workspace's.
+    EXPECT_FALSE(parsed(r, "build/rules/pb.rules"));
+    write("api/jolt.build", "task api {\n  use rule.pb\n}\n");
+    r = run({"api"});
+    EXPECT_EQ(r.exit_code, 1);
+    EXPECT_NE(errors(r).find("rule.pb"), std::string::npos) << errors(r);
+}
+
+TEST_F(RulesTest, DSL011_AnEmptyRulesListGivesTheWorkspaceNoRulesDirectory) {
+    write("jolt.workspace", listedWorkspace("[]"));
+    write("build/rules/broken.rules", "this is not a rules file\n");
+    write("protoc/jolt.build", "task protoc {\n}\n");
+    write("api/jolt.build", "task api {\n}\n");
+    auto r = run({"api"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    EXPECT_FALSE(parsed(r, "build/rules/broken.rules"));
+}
+
+TEST_F(RulesTest, DSL011_S09_ARuleDefinedInTwoRulesDirectoriesIsAnError) {
+    write("jolt.workspace", listedWorkspace("[\"build/rules\", \"tools/rules\"]"));
+    write("build/rules/pb.rules", "# Protocol buffers:\n# their C++ code.\nrule pb {\n  job {\n    outputs = [\"pb.txt\"]\n    run     = [\"pb\"]\n  }\n}\n");
+    write("tools/rules/more.rules", lintRule + "rule pb {\n  job {\n    outputs = [\"pb.txt\"]\n    run     = [\"pb\"]\n  }\n}\n");
+    write("api/jolt.build", "task api {\n  use rule.lint\n}\n");
+    auto r = run({"api"});
+    EXPECT_EQ(r.exit_code, 1);
+    std::string e = errors(r);
+    EXPECT_NE(e.find("the rule \"pb\" is defined twice"), std::string::npos) << e;
+    EXPECT_NE(e.find("build/rules/pb.rules line 3"), std::string::npos) << e;
+    EXPECT_NE(e.find("tools/rules/more.rules line 7"), std::string::npos) << e;
+}
+
+// The same for a class, a host program, a system library and a toolchain:
+// defined in two rules directories, each is an error naming it and both
+// files and lines.
+TEST_F(RulesTest, DSL011_AnyNameDefinedInTwoRulesDirectoriesIsAnError) {
+    write("jolt.workspace", listedWorkspace("[\"build/rules\", \"tools/rules\"]"));
+    write("api/jolt.build", "task api {\n}\n");
+    struct Case {
+        std::string file, text, message;
+    };
+    const std::vector<Case> cases = {
+        {"x.classes", "class gen {\n  task ${name} {\n  }\n}\n", "the class \"gen\" is defined twice"},
+        {"x.rules", "host fmtr\n", "the host program \"fmtr\" is defined twice"},
+        {"x.rules", "syslib z { libs = [\"z\"] }\n", "the system library \"z\" is defined twice"},
+        {"x.rules", "toolchain gcc99 : gcc { version = \"99\" }\n", "the toolchain \"gcc99\" is defined twice"},
+    };
+    for (const auto& c : cases) {
+        RemoveAll(Join(ws, "tools"));
+        RemoveAll(Join(ws, "build/rules/x.rules"));
+        RemoveAll(Join(ws, "build/rules/x.classes"));
+        write("build/rules/" + c.file, c.text);
+        write("tools/rules/" + c.file, "# Again.\n" + c.text);
+        auto r = run({"api"});
+        EXPECT_EQ(r.exit_code, 1) << c.message;
+        std::string e = errors(r);
+        EXPECT_NE(e.find(c.message), std::string::npos) << e;
+        EXPECT_NE(e.find("build/rules/" + c.file + " line 1"), std::string::npos) << e;
+        EXPECT_NE(e.find("tools/rules/" + c.file + " line 2"), std::string::npos) << e;
+    }
 }
