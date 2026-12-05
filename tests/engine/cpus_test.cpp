@@ -4,11 +4,14 @@
 #include "sandbox/helper.hpp"
 #include "sandbox/sandbox.hpp"
 
+#include <gopp/bufio.hpp>
 #include <gopp/chan.hpp>
 #include <gopp/errors.hpp>
 #include <gopp/os.hpp>
+#include <gopp/os/exec.hpp>
 #include <gopp/path/filepath.hpp>
 #include <gopp/pty.hpp>
+#include <gopp/runtime.hpp>
 #include <gopp/sync.hpp>
 #include <gopp/sys/unix.hpp>
 #include <gopp/syscall.hpp>
@@ -563,4 +566,73 @@ TEST_F(CpusTest, ENGINE005_S26_TheCpuAffinityDoesntChangeTheMachinesLimit) {
     EXPECT_EQ(limit, machine) << "the same limit as a process without an affinity";
     // Its jobs are pinned to CPUs it may run on.
     EXPECT_EQ(pinned, (std::vector<int>{first, first}));
+}
+
+// The jobs of a process that wait for CPUs don't each poll the slots: one
+// of them takes free slots for all, and the slot files stay open
+// (ENGINE-005 rules 5 and 6 still hold across processes).
+TEST_F(CpusTest, ENGINE005_SlotsAnotherProcessGivesBackGoToTheJobsWaitingHere) {
+    // Another process holds both CPUs of the limit 2 for 1 s, gives them
+    // back, and keeps running for 20 s: the test program's hold-cpus.
+    auto holder = gopp::os::exec::Command(jolt::testing::HelperProgram(), jolt::testing::helperArg, "hold-cpus", dir, "2", "2", "1", "20");
+    auto [pipe, perr] = holder->StdoutPipe();
+    ASSERT_FALSE(perr);
+    ASSERT_FALSE(holder->Start());
+    gopp::bufio::Reader lines(pipe);
+    auto [first, ferr] = lines.ReadString('\n');
+    ASSERT_EQ(first, "held\n") << (ferr ? ferr.Error().view() : "");
+    CpuSlots slots(dir, 2);
+    EXPECT_FALSE(slots.TryAcquire()) << "the other process holds the whole limit";
+    // Four jobs wait here, each for one CPU; two at a time run.
+    std::atomic<int> held{0}, peak{0};
+    std::vector<long long> started(4, 0);
+    gopp::sync::WaitGroup jobs;
+    for (int k = 0; k < 4; ++k) {
+        jobs.Go([&, k] {
+            CpuGrant g = slots.Acquire(1);
+            started[k] = gopp::runtime::nanotime();
+            raise(peak, ++held);
+            gopp::time::Sleep(std::chrono::milliseconds(200));
+            --held;
+        });
+    }
+    auto [last, lerr] = lines.ReadString('\n');
+    ASSERT_FALSE(lerr) << lerr.Error().view();
+    long long released = std::stoll(std::string(last.view()));
+    jobs.Wait();
+    long long done = gopp::runtime::nanotime();
+    // Given back by the other process while it runs, not by its end.
+    EXPECT_FALSE(holder->ProcessState);
+    holder->Process->Kill();
+    holder->Wait();
+    EXPECT_LE(peak.load(), 2);
+    for (long long t : started) EXPECT_GE(t, released);
+    EXPECT_LT(done - released, 5'000'000'000LL) << "the waiting jobs got the CPUs within seconds of their release";
+}
+
+TEST_F(CpusTest, ENGINE005_AJobOfOneCpuStartsWhileAnEarlierJobWaitsForMore) {
+    CpuSlots slots(dir, 2);
+    CpuGrant one = slots.Acquire(1);  // one of the two CPUs busy
+    std::atomic<bool> bigGot{false};
+    gopp::sync::WaitGroup big;
+    big.Go([&] {
+        CpuGrant g = slots.Acquire(2);  // waits for both, not held back yet
+        bigGot = true;
+    });
+    gopp::time::Sleep(std::chrono::milliseconds(50));
+    std::shared_ptr<CpuGrant> small;
+    EXPECT_EQ(cpusWithin(slots, 1, small), 1u) << "the free CPU goes to the job it is enough for";
+    EXPECT_FALSE(bigGot);
+    small.reset();
+    one = CpuGrant();
+    big.Wait();
+    EXPECT_TRUE(bigGot);
+}
+
+TEST_F(CpusTest, ENGINE005_ManyJobsWaitingInOneProcessAllGetTheirCpus) {
+    CpuSlots slots(dir, 3);
+    EXPECT_LE(maxHeld({&slots}, 300, 1, std::chrono::milliseconds(2)), 3);
+    // Every slot given back: all three can be taken again at once.
+    std::shared_ptr<CpuGrant> g;
+    EXPECT_EQ(cpusWithin(slots, 3, g), 3u);
 }

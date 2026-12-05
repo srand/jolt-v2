@@ -75,6 +75,10 @@ private:
     std::vector<Token> tokens_;
 };
 
+namespace detail {
+struct CpuSlotsState;
+}
+
 // CPUs held by one job: released when it goes out of scope. Each is a CPU
 // number, which the sandbox pins the job's command to (SANDBOX-002). It
 // also holds the job's CPUs of its build's -j limit, or its slots of the
@@ -82,10 +86,14 @@ private:
 class CpuGrant {
 public:
     CpuGrant() = default;
-    CpuGrant(std::vector<int> cpus, std::vector<gopp::ptr<gopp::os::File>> locks) : cpus_(std::move(cpus)), locks_(std::move(locks)) {}
+    // The CPUs of the machine's slots held, which go back to owner.
+    CpuGrant(std::vector<int> cpus, std::shared_ptr<detail::CpuSlotsState> owner, std::vector<int> slots)
+        : cpus_(std::move(cpus)), owner_(std::move(owner)), slots_(std::move(slots)) {}
     CpuGrant(CpuGrant&& o) noexcept
-        : cpus_(std::move(o.cpus_)), locks_(std::move(o.locks_)), build_(std::move(o.build_)), jobserver_(std::move(o.jobserver_)) {
-        o.locks_.clear();
+        : cpus_(std::move(o.cpus_)), owner_(std::move(o.owner_)), slots_(std::move(o.slots_)), build_(std::move(o.build_)),
+          jobserver_(std::move(o.jobserver_)) {
+        o.owner_.reset();
+        o.slots_.clear();
     }
     CpuGrant& operator=(CpuGrant&& o) noexcept;
     CpuGrant(const CpuGrant&) = delete;
@@ -99,8 +107,11 @@ public:
     void Hold(JobserverGrant slots) { jobserver_ = std::move(slots); }
 
 private:
+    void release();
+
     std::vector<int> cpus_;
-    std::vector<gopp::ptr<gopp::os::File>> locks_;  // the CPUs' lock files, locked
+    std::shared_ptr<detail::CpuSlotsState> owner_;  // where the slots go back
+    std::vector<int> slots_;                         // the machine's slots held, locked
     BuildCpuGrant build_;
     JobserverGrant jobserver_;
 };
@@ -205,6 +216,12 @@ std::optional<std::string> NotAJobserver(const std::string& path);
 // limit there, and every process uses the recorded limit; a process
 // replaces it with its own if no job holds a CPU when it starts
 // (ENGINE-005).
+//
+// The slot files stay open, one descriptor per slot for the process, and
+// the jobs of a process that wait for CPUs don't each poll them: one of
+// them at a time takes free slots for all of them, in the order they began
+// to wait, whenever a slot of the process is given back or a job begins to
+// wait, and every 20 ms for the slots of other processes.
 class CpuSlots {
 public:
     explicit CpuSlots(std::string dir = DefaultDir(), std::optional<int> limit = std::nullopt);
@@ -233,8 +250,8 @@ public:
 private:
     std::string dir_;
     int configured_;
-    std::vector<int> allowed_;  // the CPUs this process may run on, which jobs are pinned to
     std::optional<std::string> warning_;
+    std::shared_ptr<detail::CpuSlotsState> state_;  // the open slots and the waiting jobs
 };
 
 // The CPUs of a job that executes commands and declares cpus (DSL-014):

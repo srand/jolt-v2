@@ -47,6 +47,11 @@
 //                                  takes the device's lock (SANDBOX-006), prints "held",
 //                                  keeps it for seconds, then prints the monotonic clock's
 //                                  nanoseconds and releases it
+//   hold-cpus <dir> <limit> <n> <seconds> <after>
+//                                  takes n CPUs of the machine's slots in dir (ENGINE-005),
+//                                  prints "held", keeps them for seconds, prints the
+//                                  monotonic clock's nanoseconds, gives them back and exits
+//                                  after another after seconds
 //   stage <cache> <path> <seconds> makes a job's staging directory at path in the local
 //                                  cache in <cache> (CACHE-001), with the file out/f,
 //                                  prints "staged" and keeps it for seconds

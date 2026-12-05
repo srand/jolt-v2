@@ -1,6 +1,7 @@
 #include "sandbox/helper.hpp"
 
 #include "cache/local.hpp"
+#include "engine/cpus.hpp"
 #include "engine/machine.hpp"
 #include "engine/session.hpp"
 #include "ident/hash.hpp"
@@ -582,6 +583,23 @@ int run(const std::vector<std::string>& a) {
         out("held\n");
         gopp::time::Sleep(seconds(a[3]));
         out(std::format("{}\n", gopp::runtime::nanotime()));
+        return 0;
+    }
+    if (cmd == "hold-cpus") {
+        // hold-cpus <dir> <limit> <n> <seconds> <after>: takes n CPUs of
+        // the machine's slots in dir, with the limit limit, as a build
+        // does (ENGINE-005), prints "held", keeps them for seconds, prints
+        // when it gives them back (nanoseconds of the monotonic clock),
+        // gives them back, and exits after another after seconds.
+        need(6);
+        {
+            engine::CpuSlots slots(a[1], std::stoi(a[2]));
+            engine::CpuGrant grant = slots.Acquire(std::stoi(a[3]));
+            out("held\n");
+            gopp::time::Sleep(seconds(a[4]));
+            out(std::format("{}\n", gopp::runtime::nanotime()));
+        }
+        gopp::time::Sleep(seconds(a[5]));
         return 0;
     }
     if (cmd == "stage") {

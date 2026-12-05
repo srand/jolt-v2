@@ -1,5 +1,6 @@
 #include "engine/cpus.hpp"
 
+#include <gopp/chan.hpp>
 #include <gopp/errors.hpp>
 #include <gopp/os/signal.hpp>
 #include <gopp/path/filepath.hpp>
@@ -73,10 +74,12 @@ int LogicalCpus() {
 
 CpuGrant& CpuGrant::operator=(CpuGrant&& o) noexcept {
     if (this != &o) {
-        for (auto& f : locks_) f->Close();
+        release();
         cpus_ = std::move(o.cpus_);
-        locks_ = std::move(o.locks_);
-        o.locks_.clear();
+        owner_ = std::move(o.owner_);
+        slots_ = std::move(o.slots_);
+        o.owner_.reset();
+        o.slots_.clear();
         build_ = std::move(o.build_);
         jobserver_ = std::move(o.jobserver_);
     }
@@ -98,9 +101,7 @@ void BuildCpuGrant::Release() {
     owner_ = nullptr;
 }
 
-CpuGrant::~CpuGrant() {
-    for (auto& f : locks_) f->Close();  // closing releases the lock
-}
+CpuGrant::~CpuGrant() { release(); }
 
 int BuildCpus::Held() {
     std::lock_guard lock(mu_);
@@ -187,16 +188,165 @@ void writeLimit(const std::string& dir, int limit) {
 
 }  // namespace
 
-CpuSlots::CpuSlots(std::string dir, std::optional<int> limit) : dir_(std::move(dir)), configured_(limit ? std::max(1, *limit) : LogicalCpus()) {
+namespace detail {
+
+// The machine's slots as this process uses them (ENGINE-005): each slot's
+// lock file, opened once and kept open, the slots its grants hold, and the
+// jobs waiting for CPUs. One waiting job at a time, the poller, takes free
+// slots for every waiting job, in the order they began to wait: when a
+// grant of the process gives slots back, when a job begins to wait, and
+// every 20 ms for the slots other processes give back. The others sleep
+// until they have their CPUs or become the poller.
+struct CpuSlotsState {
+    struct Waiter {
+        int want = 1;
+        std::chrono::steady_clock::time_point start;
+        std::chrono::seconds starvation{60};
+        bool starving = false;          // waited too long: holds back the others
+        bool granted = false;           // slots holds its slots
+        bool poll = false;              // it is the poller
+        std::vector<int> slots;
+        gopp::chan<int> wake = gopp::make_chan<int>(1);
+    };
+
+    std::string dir;
+    std::vector<int> allowed;  // the CPUs this process may run on, which jobs are pinned to
+    Lock gate;                 // this process's descriptor of the gate
+
+    gopp::sync::Mutex mu;
+    std::vector<Lock> files;        // slot k's lock file; null until it could be opened
+    std::vector<char> mine;         // slot k is held by a grant of this process
+    bool gateExclusive = false;     // the gate is held exclusively for a job held back too long
+    std::vector<Waiter*> waiters;   // in the order they began to wait
+    bool polling = false;           // a waiter is the poller
+    gopp::chan<int> kick = gopp::make_chan<int>(1);  // something changed: the poller looks again
+
+    // The CPU a job given slot k is pinned to.
+    int cpuOf(int k) const { return allowed.empty() ? k : allowed[static_cast<std::size_t>(k) % allowed.size()]; }
+    std::vector<int> cpusOf(const std::vector<int>& slots) const {
+        std::vector<int> out;
+        for (int k : slots) out.push_back(cpuOf(k));
+        return out;
+    }
+
+    // The next slot from *cursor on, below limit, that no grant of this
+    // process holds and that no other process holds either, now locked and
+    // marked as this process's; -1 if none is free. With mu held.
+    int nextFree(int limit, int* cursor) {
+        if (static_cast<int>(files.size()) < limit) {
+            files.resize(static_cast<std::size_t>(limit));
+            mine.resize(static_cast<std::size_t>(limit), 0);
+        }
+        for (; *cursor < limit; ++*cursor) {
+            int k = *cursor;
+            if (mine[k]) continue;
+            // Created, and made writable by every user, once per process.
+            if (!files[k]) files[k] = openLock(under(dir, std::format("cpu{}", k)));
+            if (!files[k] || !lockNow(files[k], syscall::LOCK_EX_)) continue;
+            mine[k] = 1;
+            ++*cursor;
+            return k;
+        }
+        return -1;
+    }
+
+    // Gives slots back, to every process. With mu held.
+    void giveBack(const std::vector<int>& slots) {
+        for (int k : slots) {
+            if (k < 0 || k >= static_cast<int>(files.size()) || !mine[k]) continue;
+            unlock(files[k]);
+            mine[k] = 0;
+        }
+    }
+
+    void grant(Waiter* w, std::vector<int> slots) {
+        w->slots = std::move(slots);
+        w->granted = true;
+        std::erase(waiters, w);
+        w->wake.trySend(1);
+    }
+
+    // Takes free slots for the waiting jobs, under the limit recorded now,
+    // as the machine's rules say (ENGINE-005): a job held back too long
+    // first, holding the gate exclusively until it has its CPUs, and no
+    // other job of any process meanwhile; otherwise, while no process holds
+    // a job back and memory is available, each job that its CPUs are free
+    // for, oldest first. With mu held.
+    void pass(int limit, bool memory) {
+        auto now = std::chrono::steady_clock::now();
+        for (Waiter* w : waiters) {
+            if (!w->starving && now - w->start > w->starvation) w->starving = true;
+        }
+        std::vector<int> pool;  // free slots taken, not yet given to a job
+        int cursor = 0;
+        // Slots for w, from pool and then the free ones; whether it got
+        // as many as it needs (at most the limit).
+        auto fill = [&](Waiter* w) {
+            const auto n = static_cast<std::size_t>(std::clamp(w->want, 1, limit));
+            while (pool.size() < n) {
+                int k = nextFree(limit, &cursor);
+                if (k < 0) break;
+                pool.push_back(k);
+            }
+            if (pool.size() < n) return false;
+            std::vector<int> mineNow(pool.begin(), pool.begin() + static_cast<std::ptrdiff_t>(n));
+            pool.erase(pool.begin(), pool.begin() + static_cast<std::ptrdiff_t>(n));
+            grant(w, std::move(mineNow));
+            return true;
+        };
+        for (;;) {
+            auto held = std::find_if(waiters.begin(), waiters.end(), [](Waiter* w) { return w->starving; });
+            if (held == waiters.end()) break;
+            // Held back no longer: no other job starts until this one has
+            // its CPUs, on the machine (the gate) or in this process.
+            if (!gateExclusive) {
+                if (gate && !lockNow(gate, syscall::LOCK_EX_)) return;  // another process's job first
+                gateExclusive = true;
+            }
+            if (!memory || !fill(*held)) {
+                giveBack(pool);
+                return;
+            }
+            if (gate) unlock(gate);
+            gateExclusive = false;
+        }
+        if (!memory || waiters.empty()) return;
+        // While a job of another process is held back, it holds the gate.
+        if (gate && !lockNow(gate, syscall::LOCK_SH_)) return;
+        for (std::size_t k = 0; k < waiters.size();) {
+            if (!fill(waiters[k])) ++k;  // granted ones leave waiters
+            if (cursor >= limit && pool.empty()) break;  // nothing free for anyone after it
+        }
+        if (gate) unlock(gate);
+        giveBack(pool);
+    }
+};
+
+}  // namespace detail
+
+void CpuGrant::release() {
+    if (owner_) {
+        std::lock_guard lock(owner_->mu);
+        owner_->giveBack(slots_);
+        // The poller looks again: a job of this process may start now.
+        owner_->kick.trySend(1);
+    }
+    owner_.reset();
+    slots_.clear();
+}
+
+CpuSlots::CpuSlots(std::string dir, std::optional<int> limit)
+    : dir_(std::move(dir)), configured_(limit ? std::max(1, *limit) : LogicalCpus()), state_(std::make_shared<detail::CpuSlotsState>()) {
     os::MkdirAll(dir_, 0777);
     // Shared by every user's builds on the machine.
     os::Chmod(dir_, os::ModeSticky | 0777);
+    state_->dir = dir_;
     // Jobs are pinned to CPUs this process may run on (SANDBOX-002), which
     // its affinity may make fewer than the limit counts.
     unix::CPUSet set;
     if (!unix::SchedGetaffinity(0, &set)) {
         for (int c = 0; c < static_cast<int>(set.size() * 64); ++c) {
-            if (set.IsSet(c)) allowed_.push_back(c);
+            if (set.IsSet(c)) state_->allowed.push_back(c);
         }
     }
     // The first process records its limit, and so does a process that
@@ -221,7 +371,8 @@ CpuSlots::CpuSlots(std::string dir, std::optional<int> limit) : dir_(std::move(d
         }
         unlock(gate);
     }
-    if (gate) gate->Close();
+    // Kept open, for the process's waiting jobs (CpuSlotsState).
+    state_->gate = gate;
     if (recorded && *recorded != configured_) {
         warning_ = std::format(
             "warning: the machine's CPU limit is {}, which another Jolt process recorded in {}, not this process's {}; "
@@ -285,68 +436,68 @@ std::optional<BuildCpuGrant> BuildCpus::TryAcquire() {
 }
 
 std::optional<CpuGrant> CpuSlots::TryAcquire() {
-    // A job held back too long holds the gate exclusively: no CPU for
-    // anything else until it has its own.
-    Lock gate = openLock(under(dir_, "gate"));
-    if (gate && !lockNow(gate, syscall::LOCK_SH_)) {
-        gate->Close();
-        return std::nullopt;
-    }
-    std::optional<CpuGrant> out;
     int limit = Limit();
-    for (int cpu = 0; cpu < limit; ++cpu) {
-        Lock f = openLock(under(dir_, std::format("cpu{}", cpu)));
-        if (!f) continue;
-        if (lockNow(f, syscall::LOCK_EX_)) {
-            out.emplace(std::vector<int>{allowed_.empty() ? cpu : allowed_[static_cast<std::size_t>(cpu) % allowed_.size()]}, std::vector<Lock>{f});
-            break;
-        }
-        f->Close();
-    }
-    if (gate) {
-        unlock(gate);
-        gate->Close();
-    }
-    return out;
+    auto& st = *state_;
+    std::lock_guard lock(st.mu);
+    // A job held back too long, of this process or another (which holds
+    // the gate exclusively): no CPU for anything else until it has its own.
+    if (st.gateExclusive || std::any_of(st.waiters.begin(), st.waiters.end(), [](auto* w) { return w->starving; })) return std::nullopt;
+    if (st.gate && !lockNow(st.gate, syscall::LOCK_SH_)) return std::nullopt;
+    int cursor = 0;
+    int k = st.nextFree(limit, &cursor);
+    if (st.gate) unlock(st.gate);
+    if (k < 0) return std::nullopt;
+    return CpuGrant({st.cpuOf(k)}, state_, {k});
 }
 
 CpuGrant CpuSlots::Acquire(int want, std::chrono::seconds starvation) {
-    auto start = std::chrono::steady_clock::now();
-    Lock gate = openLock(under(dir_, "gate"));
-    bool starving = false;
-    for (;;) {
-        if (!starving && std::chrono::steady_clock::now() - start > starvation) {
-            // Held back no longer: no other job starts until this one has its CPUs.
-            while (gate && !lockNow(gate, syscall::LOCK_EX_)) pause();
-            starving = true;
-        }
-        bool admitted = starving || !gate || lockNow(gate, syscall::LOCK_SH_);
-        if (admitted && EnoughMemory()) {
-            // The recorded limit, which another process may have replaced
-            // while none held a CPU; asking for more gets the whole limit.
-            int limit = Limit();
-            int n = std::clamp(want, 1, limit);
-            std::vector<int> cpus;
-            std::vector<Lock> locks;
-            for (int cpu = 0; cpu < limit && static_cast<int>(cpus.size()) < n; ++cpu) {
-                Lock f = openLock(under(dir_, std::format("cpu{}", cpu)));
-                if (!f) continue;
-                if (lockNow(f, syscall::LOCK_EX_)) {
-                    cpus.push_back(allowed_.empty() ? cpu : allowed_[static_cast<std::size_t>(cpu) % allowed_.size()]);
-                    locks.push_back(f);
-                } else {
-                    f->Close();
-                }
-            }
-            if (gate && !starving) unlock(gate);
-            if (static_cast<int>(cpus.size()) == n) {
-                if (gate) gate->Close();
-                return CpuGrant(std::move(cpus), std::move(locks));
-            }
-            for (auto& f : locks) f->Close();  // not enough free: give them back and wait
-        }
-        pause();
+    auto st = state_;
+    detail::CpuSlotsState::Waiter w;
+    w.want = want;
+    w.start = std::chrono::steady_clock::now();
+    w.starvation = starvation;
+    {
+        std::lock_guard lock(st->mu);
+        st->waiters.push_back(&w);
+        if (!st->polling) st->polling = w.poll = true;
     }
+    // A new job to look at: the poller looks at once.
+    if (!w.poll) st->kick.trySend(1);
+    for (;;) {
+        bool poll;
+        {
+            std::lock_guard lock(st->mu);
+            if (w.granted) break;
+            poll = w.poll;
+        }
+        if (!poll) {
+            w.wake.recv();  // granted, or the poller now
+            continue;
+        }
+        // The recorded limit, which another process may have replaced
+        // while none held a CPU; asking for more gets the whole limit.
+        int limit = Limit();
+        bool memory = EnoughMemory();
+        {
+            std::lock_guard lock(st->mu);
+            st->pass(limit, memory);
+            if (w.granted) {
+                // Another waiting job polls from now on.
+                w.poll = false;
+                if (st->waiters.empty()) {
+                    st->polling = false;
+                } else {
+                    st->waiters.front()->poll = true;
+                    st->waiters.front()->wake.trySend(1);
+                }
+                break;
+            }
+        }
+        // Until a slot of this process is given back or a job begins to
+        // wait; other processes' slots are looked at every 20 ms.
+        gopp::select(gopp::recv(st->kick, [](int) {}), gopp::recv(gopp::time::After(gopp::time::Millisecond * 20), [](gopp::time::Time) {}));
+    }
+    return CpuGrant(st->cpusOf(w.slots), st, w.slots);
 }
 
 // ---- the jobserver
