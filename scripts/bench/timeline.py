@@ -4,7 +4,7 @@ Phase timeline of a perf.data recorded with call graphs (bench.py profile):
 samples per time bucket, classified by the first matching frame of their
 call chain, so that CPU time can be told apart by phase of the build.
 
-    perf script -i perf.data -F time,sym --no-inline | scripts/bench/timeline.py [--bucket 0.25]
+    perf script -i perf.data --comm jolt -F time,ip,sym --no-inline | scripts/bench/timeline.py [--bucket 0.25]
 
 Phases (first match from the leaf up wins its innermost named phase):
 discover/parse, instantiate (task evaluation), fingerprint (lookups),

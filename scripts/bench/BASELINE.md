@@ -1,0 +1,492 @@
+# Performance baseline: large workspaces (vision.md O1)
+
+Measured on 2026-12-05 with the harness of this directory and the generator of
+`scripts/refws/`. This is the measurement phase: nothing in `src/` was changed.
+Every number below comes from a run whose JSON (hyperfine), perf data and logs
+were kept under `/var/tmp/refws-claude/<scale>/` while the work went on (and
+deleted afterwards; "Reproducing" below regenerates them); the tables are
+copied from them.
+
+## Setup
+
+| | |
+| --- | --- |
+| Machine | Intel Core Ultra 9 285H: 16 CPUs, 6 P-cores (CPUs 0-5, 5.4 GHz), 8 E-cores (6-13, 4.5 GHz), 2 LP E-cores (14-15, 2.5 GHz); 30 GB RAM; NVMe, ext4 (no reflink), `/var/tmp` on it; governor powersave, EPP balance_performance |
+| OS | Linux 7.0.0-44-generic; perf 7.0.14, hyperfine 1.19.0, strace 6.19, Python 3.14.4 |
+| New Jolt | master 5a21e84, go++ a06173d, built with the legacy build (`artifacts/jolt/bin/jolt`, static musl, mimalloc, `-fno-omit-frame-pointer`), sha256 `96716194e52b12284099803ce18decaa81ff46fd32939f12a1bed4d840cfe243` |
+| Legacy Jolt | `python3 -m jolt` 0.10.101 (`~/git/jolt`), ninja plugin, CXXLibrary/CXXExecutable |
+| Toolchain | host gcc 15 (`/usr/bin/g++`, not from the Nix store), config `linux-amd64-gcc` |
+| CPUs | `taskset -c 0-7` (6 P + 2 E) unless the table says "all 16" |
+| Caches | `XDG_CACHE_HOME=<ws>/cache` (new Jolt), `JOLT_CONFIG_PATH=<ws>/legacy-config` (legacy cachedir `<ws>/legacy-cache`) |
+
+Every run went through `flock .git/jolt-build.lock systemd-run --user --scope
+-p MemoryMax=8G -p MemorySwapMax=0` (other agents shared the machine; the
+lock kept runs from overlapping theirs). Only the text reports of recorded
+profiles (`bench.py report`, `perf script`) ran outside the lock, in a 4 GB
+scope.
+
+### Workspaces
+
+`scripts/refws/gen.py` writes, from one seed, the same module graph four ways:
+a new-Jolt workspace (one `jolt.build` per library, `use rule.cxx.library` /
+`rule.cxx.executable`), the equivalent legacy workspace (`build.jolt` +
+`lib.jolt` per library), and a CMake and a Meson project that `rule.cmake` /
+`rule.meson` import (CMAKE-002, MESON-002). Libraries sit on `--depth` levels;
+each requires one library of the level below and others from up to 3 levels
+below, within a window of its position; headers include headers of their own
+library and of dependencies; sources include their own headers and two of their
+dependencies'. `--scale` multiplies recipes, sources and headers.
+
+| Scale | Recipes | Sources | Headers | Transitive deps (median / p90 / max) | Candidate headers per compile (median / p90) | Candidate headers, all compiles | Headers a source reads (mean) |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| tiny | 12 | 12 | 36 | 6 / 10 / 11 | 21 / 33 | 234 | 11 |
+| s05 (0.05) | 100 | 1,000 | 3,000 | 17 / 46 / 70 | 540 / 1,410 | 628,500 | 93 |
+| s10 (0.1) | 200 | 2,000 | 6,000 | 17 / 54 / 109 | ~710 mean | 1,419,600 | 92 |
+| s25 (0.25) | 500 | 5,000 | 15,000 | 25 / 73 / 111 | 780 / 2,220 | 4,939,800 | 108 |
+| full (O1) | 2,000 | 20,000 | 60,000 | 50 / 188 / 299 | 1,530 / 5,670 | 44,904,600 | 139 |
+| CMake/Meson s10 | 40 targets | 400 | 1,200 | 9 / 16 / 20 | (one candidate set per srcdir) | | 59 |
+| CMake/Meson full | 400 targets | 4,000 | 12,000 | 15 / 49 / 82 | | | 68 |
+
+"Candidate headers" are IDENT-002's: every header of the task and of the
+headers artifacts of its transitive dependencies. The full workspace's 44.9
+million (compile, candidate) pairs are what everything below scales with.
+
+## Results
+
+### Scenario timings, s10, CPUs 0-7
+
+From `s10/results/20261205T192722Z-cpus0-7` (hyperfine, mean ± σ; "Runs"
+after warmups).
+
+| Scenario | Mean ± σ (s) | User (s) | System (s) | Runs | What |
+| --- | --- | --- | --- | --- | --- |
+| cached | 6.423 ± 0.379 | 21.0 | 2.4 | 10 | O1: `jolt build` (task `default`), everything in the local cache, index up to date |
+| cached-top | 6.237 ± 0.505 | 21.2 | 2.7 | 5 | the 20 top-level executables named: also places their bin artifacts in .jolt/out |
+| cached-one | 1.870 ± 0.288 | 2.6 | 0.5 | 10 | one top-level executable (and what it requires) |
+| cold-index | 6.633 ± 0.816 | 20.5 | 2.8 | 3 | cached, after deleting the workspace index |
+| touch-hot | 7.114 ± 0.708 | 21.3 | 2.9 | 10 | mtime of the most widely read header (558 readers) changed, content the same |
+| edit-leaf | 8.047 ± 0.555 | 21.6 | 4.1 | 10 | content of a header one source reads changed: one compile, one link |
+| edit-hot | 106.7 ± 13.3 | 248.7 | 403.3 | 2 | content of the most widely read header changed: 558 compiles |
+| list | 0.036 ± 0.009 | 0.06 | 0.06 | 10 | `jolt list`: parse every recipe |
+| inspect | 1.975 ± 0.110 | 2.7 | 0.5 | 10 | `jolt inspect -vv` of one top-level executable |
+| cmake-cached | 0.570 ± 0.018 | 0.43 | 0.41 | 10 | Ninja import (CMAKE-002), all cached |
+| cmake-touch-hot | 0.568 ± 0.024 | 0.44 | 0.40 | 5 | |
+| cmake-edit-leaf | 2.357 ± 0.029 | 1.20 | 1.53 | 5 | configure, import, one compile, install rerun |
+| meson-cached | 0.600 ± 0.044 | 0.44 | 0.43 | 10 | Ninja import (MESON-002), all cached |
+| meson-touch-hot | 0.573 ± 0.028 | 0.43 | 0.41 | 5 | |
+| meson-edit-leaf | 2.905 ± 0.085 | 1.66 | 1.72 | 5 | |
+| legacy-cached | 2.502 ± 0.025 | 0.77 | 0.21 | 3 | legacy Jolt, `build default`, all in its cache |
+| legacy-edit-leaf | 3.244 ± 0.081 | 0.96 | 0.34 | 3 | legacy Jolt, the same edit as edit-leaf |
+| legacy-edit-hot | 26.841 ± 2.595 | 20.3 | 11.8 | 2 | legacy Jolt, the same edit as edit-hot |
+
+All 16 CPUs (`s10/results/20261205T193422Z-all`): cached 8.402 ± 0.406 s
+(user 29.0 s, system 4.8 s), cached-one 2.044 ± 0.182 s, legacy-cached 2.833 ±
+0.069 s. More CPUs make the new Jolt slower: the extra CPUs are E and LP
+E-cores, and more threads spin longer on the workspace index's mutex (hotspot
+2).
+
+### Scaling
+
+| Scale | new cached (s) | legacy cached (s) | legacy / new | new cached-one (s) | inspect (s) | peak RSS, cached (MiB) |
+| --- | --- | --- | --- | --- | --- | --- |
+| tiny | 0.184 ± 0.017 | 0.554 ± 0.037 | 3.0 | | | |
+| s05 | 1.914 ± 0.131 | 1.456 ± 0.027 | 0.76 | 1.378 ± 0.137 | 1.313 ± 0.118 | 1,043 |
+| s10 | 6.423 ± 0.379 | 2.502 ± 0.025 | 0.39 | 1.870 ± 0.288 | 1.975 ± 0.110 | 1,949 (16 CPUs) |
+| s25 | not measurable: the cold build needs more than 8 GB | 6.420 ± 0.127 | | | | > 8,192 (cold build) |
+| full | not measurable (see "Broken at scale") | 16.732 ± 2.087 | | | | est. tens of GB (legacy: 279) |
+| CMake full | 5.780 ± 0.200 | | | | | 229 |
+| Meson full | 5.750 ± 0.374 | | | | | 202 |
+
+s05 to s10 doubles the recipes and the sources and multiplies the candidate
+pairs by 2.26; the cached build's time goes up 3.4x and its user time 3.0x.
+Legacy Jolt grows about linearly (1.46, 2.50, 6.42, 16.7 s for 1x, 2x, 5x,
+20x).
+
+Full-scale CMake and Meson (4,400 jobs each), CPUs 0-7, from
+`full/results/*-cmake-meson`:
+
+| Scenario | Mean ± σ (s) | User (s) | System (s) | Runs |
+| --- | --- | --- | --- | --- |
+| cmake-cached | 5.780 ± 0.200 | 4.49 | 3.22 | 10 |
+| cmake-touch-hot | 5.957 ± 0.052 | 4.57 | 3.24 | 5 |
+| cmake-edit-leaf | 17.592 ± 1.198 | 10.89 | 10.57 | 5 |
+| meson-cached | 5.750 ± 0.374 | 4.33 | 3.51 | 10 |
+| meson-touch-hot | 5.912 ± 0.157 | 4.32 | 3.47 | 5 |
+| meson-edit-leaf | 19.184 ± 0.243 | 12.52 | 10.85 | 5 |
+
+Cold builds (priming, mostly `-j 6`; not benchmarks): s05 new 69 s / legacy 24 s;
+s10 new 398 s / legacy 45 s (legacy `-j 8`); s10 CMake 89 s, Meson 107 s;
+full CMake 451 s (peak RSS 1,579 MiB), full Meson 375 s (1,208 MiB); s25
+legacy 106 s (188 MB); full legacy 490 s (431 MB).
+
+### O1
+
+O1 asks for a fully cached build of the reference workspace in under 5 s and
+at least 10x faster than legacy Jolt. Today:
+
+- **Full scale: fails, and can't be measured.** The new Jolt can't build s25
+  within 8 GB, and the full workspace has 9x s25's candidate pairs, so it
+  can't be built on this 30 GB machine (below) and no cached time exists.
+  Legacy Jolt takes 16.7 ± 2.1 s (user 5.6 s; peak RSS 279 MiB), so O1's
+  ratio asks for 1.7 s or less, a stricter bound than its 5 s.
+- **s10: 6.42 s against legacy's 2.50 s, a ratio of 0.39** (the new Jolt is
+  2.6x slower; 3.0x on all 16 CPUs). O1 needs a ratio of 10 or more.
+- s05: 0.76. tiny: 3.0 (the only scale where the new Jolt is faster).
+- The ratio falls as the workspace grows because the new Jolt's cached cost
+  is superlinear in the candidate pairs (hotspots 1 and 3) while legacy's is
+  linear. s05 to s10 gives time ∝ pairs^1.49; extrapolated with it from s10
+  (31.6x the pairs), the full workspace would take on the order of 15-20
+  minutes cached, even if memory allowed it. A rough figure, but the order
+  of magnitude is the point.
+
+## Broken at scale
+
+**Memory: the instantiation of a large workspace needs more memory than the
+machine has.** Peak RSS of a cached build: s05 1.0 GB, s10 1.9 GB. The s25
+cold build reached 4.3 GB before its first job ran, grew by about 100 MB/s
+while jobs ran, and was killed by its 8 GB scope after 62 s
+(`s25/prime-jolt.log.rss`). Memory follows the candidate pairs: every compile
+job's input list holds a copy of every candidate header as a `dsl::Value`
+(about 150 bytes plus the path, `src/dsl/value.hpp:43`), and every task
+instance's merged dependency artifacts hold the transitive headers lists. At
+44.9 million pairs that is tens of GB for the compile inputs alone.
+
+Reproduction:
+
+```sh
+python3 scripts/refws/gen.py --out /var/tmp/refws --scale 0.25 --kinds jolt
+cd /var/tmp/refws/jolt
+XDG_CACHE_HOME=/var/tmp/refws/cache systemd-run --user --scope -p MemoryMax=8G -p MemorySwapMax=0 \
+  /usr/bin/time -f '%M KB' jolt build -j 6       # killed by the scope at 8 GB
+python3 scripts/refws/gen.py --out /tmp/x --scale 0.25 --stats-only   # pair counts, writes nothing
+```
+
+**Cold builds: the local cache's size check is quadratic.** `LocalCache::Store`
+(`src/cache/local.cpp:306`) calls `Size()` (`:1013`), which walks every file of
+`artifacts/`, `includes/` and `roots/`, for every artifact stored; a cold
+build of N jobs walks O(N²) files. In the s10 cold build's profile,
+`Mutex::lockSlow` is 21% of samples, 13.4% under `Store → Size → WalkDir`. To
+prime the full CMake/Meson projects in reasonable time, they were primed with
+a binary built with that one check disabled (`jolt-prime`: the
+`if (Size() + bytes > limit_) evict(...)` line removed; the cache stayed far
+below its limit; the s05 and tiny workspaces were primed with it too).
+Every benchmarked or profiled run used the unmodified binary.
+
+**Edits that run many jobs are 4x slower than legacy.** s10 edit-hot (558
+compiles) takes 106.7 s against legacy's 26.8 s, with 403 s of system time
+against legacy's 11.8 s. Its profile (`profiles/edit-hot`, perf -F 499, the
+jolt process only): `LocalCache::Size` 37% (the cache walk per `Store`,
+above), `CpuSlots::Acquire` 15-16% (polling the machine-wide CPU slots,
+hotspot 6), the fork of the client for each sandboxed job 7-8.5%
+(`copy_process` and `exit_mmap`: go++'s `ForkExec` uses
+`CLONE_VM|CLONE_VFORK` only when the child doesn't enter a user namespace,
+`third_party/go++/src/syscall/exec_linux.cpp:574-578`, and a sandboxed job
+does, SANDBOX-001, so each job copies the page tables of a 2 GB client),
+`sandbox::Run` 3.5-4%, instantiation 2.7%.
+
+## Profiles
+
+`bench.py profile` (perf record -F 2999, frame-pointer call graphs, then
+`bench.py report`, which filters on comm `jolt`; `timeline.py` classifies
+samples by the outermost phase frame). The P-core (`cpu_core`) section of each
+report is quoted; the E-core section ranks the same symbols.
+
+### s10 cached (6.4 s wall, 21 CPU-s)
+
+Phases (timeline.py): instantiate 52.4%, fingerprint (lookups) 35.1%,
+teardown (~Session) 3.3%, include records 2.7%, exec 0.8%, discover/parse
+0.2%, index 0.1%, place 0.0%. Instantiation runs alone for the first 2.5 s,
+then lookups.
+
+| Self | Symbol | Main callers |
+| --- | --- | --- |
+| 35.7% | memcmp | `std::find` over `vector<dsl::Value>`: in `cxx::compile` 19.9%, in `Session::dedupe` 10.6% |
+| 21.2% | `dsl::Value::operator==` | the same two `std::find`s (`cxx::Translate` 5.3%) |
+| 6.5% (14.4% on E-cores) | `gopp::sync::Mutex::lockSlow` | `WorkspaceIndex::Hash` and `waitSnapshot`, from the candidate lambda of `Executor::run` |
+| 4.9% | memcpy | `dsl::Value` copies |
+
+Inclusive: `Session::instantiateOrFail` 67.0%, `cxx::Translate` 38.4%,
+`cxx::compile` 33.0%, `Session::fingerprintOf` 25.4%, `Executor::run` 22.4%,
+`Session::dedupe` 17.4%, `WorkspaceIndex::Hash` 11.4%,
+`WorkspaceIndex::waitSnapshot` 3.4%, `ident::Fingerprint` 2.5%,
+`Session::~Session` 2.9%, `LocalCache::MatchedIncludeRecord` 1.4%.
+
+### Other s10 scenarios
+
+| Scenario | Phases | Top self symbols |
+| --- | --- | --- |
+| touch-hot | as cached | memcmp 34.2%, `Value::operator==` 20.4%, lockSlow 7.0%, memcpy 5.1% |
+| edit-leaf | instantiate 56.2%, fingerprint 29.9%, exec 3.0% | memcmp 32.5%, `Value::operator==` 18.8%, lockSlow 6.4% |
+| inspect | instantiate 59.3%, fingerprint 21.1% | memcmp 29.8%, `Value::operator==` 14.1%, memcpy 12.2%, `IndexOrder` 4.1% |
+| cached-one | instantiate 55.5%, fingerprint 20.3% | memcmp 31.1%, `Value::operator==` 15.8%, memcpy 9.7%, `IndexOrder` 3.4% |
+| cmake-cached | fingerprint 46.9%, place 8.5%, exec 6.4%, include records 3.9% | memcpy 10.2%, `os::ReadDir` 9.0%, `__d_lookup_rcu` 5.4% (kernel), memcmp 2.6%, `parseRecords` 1.7% |
+
+### Full-scale CMake (4,400 jobs; Meson ranks the same symbols)
+
+cmake-cached (5.8 s wall, 7.7 CPU-s): inclusive `Session::fingerprintOf`
+80.5%, `Executor::host` **41.2%** (of it `os::Stat`/`isDirectory` 20.9%,
+`os::ReadDir` 14.5%; meson-cached: 50.7%), `Session::placeArtifacts` → `LocalCache::ExtractFile`
+8.9% (`copyFile` 6.2%), `LocalCache::MatchedIncludeRecord` 6.1%,
+`Executor::candidateSet` 3.4%, `WorkspaceIndex::Hash` 2.9%. Self: memcpy
+9.9%, `os::ReadDir` 7.1%, memcmp 6.9%, `__d_lookup_rcu` 3.3%. System calls
+(strace -f -c): 4.35 million futex, 1.75 million stat, 330,000 lstat,
+42,810 copy_file_range, 26,299 getdents64, 22,869 unlinkat, 21,409 fchmod,
+4,051 renames. Only 1.3 CPUs are busy on average (7.7 CPU-s in 5.8 s); why
+the lookups don't spread over more CPUs wasn't investigated.
+
+cmake-edit-leaf (17.6 s): `LocalCache::Store` 33.8%, of it **`LocalCache::Size`
+31.6%** (the walk of the whole cache, for each of the few artifacts the edit
+stores: hotspot 4), `Session::fingerprintOf` 28.3%, `Executor::host` 14.8%,
+`LocalCache::ExtractFile` 11.0%, `Executor::runImport` 9.7%.
+
+### System calls, s10 cached (strace -f -c)
+
+282,742 calls (legacy: 83,663). Most frequent: futex 89,096, lstat 33,701,
+lseek 33,105, read 27,319, fstat 18,295, close 14,759, openat 14,081, write
+13,255, getdents64 5,677, stat 5,656, utimensat 2,232, flock 2,018, rename
+2,000, execve 35. The 2,000 renames, 2,018 flocks and most of the
+opens/reads/writes are `LocalCache::MatchedIncludeRecord` rewriting each
+compile's include-record file, the 2,232 utimensat `LocalCache::touch`.
+
+### Toolchain discovery (IDENT-003) and artifact placement (ENGINE-004 rule 15)
+
+- **IDENT-003.** The host gcc isn't in the Nix store, so `ToolchainSpecKey`
+  (`src/ident/fingerprint.cpp:819`) returns nullopt and every run discovers
+  the toolchain again: 43 executions (`g++ -dumpfullversion`,
+  `-print-search-dirs`, `-E -v` and six test links with their `cc1`/`cc1plus`,
+  `as`, `collect2` and `ld`; strace of the tiny workspace), mostly in
+  parallel. Its cost is bounded by
+  the tiny workspace's whole cached build, discovery included: 0.184 ±
+  0.017 s wall, 0.41 CPU-s with the children; `jolt build l0010` (archives
+  only) against `jolt build l0011` (also the link): 184.7 ± 11.7 ms against
+  192.4 ± 26.1 ms (20 runs each, `tiny/ident003.json`), no measurable
+  difference. So IDENT-003 can save at most about 0.15 s of wall time per
+  build on this machine.
+  At s10 the discovery overlaps instantiation, which takes 2.5 s, so it is off
+  the critical path; its share of the cached build is below the noise (the
+  link lookups' 0.7-3 s in jolt.log are waits behind the CPU-bound
+  fingerprinting, not discovery).
+- **Placement.** cached-top (which places the 20 executables in .jolt/out) is
+  6.24 ± 0.51 s against cached's 6.42 ± 0.38 s: no measurable cost; the
+  timeline's "place" phase is 0.0% of cached and every `fetch ... bin` line
+  says 0.0 s. Hard links or reflinks (ENGINE-004 rule 15, CACHE-001 rules 11
+  and 17) would not change O1 for C++ workspaces. For Ninja imports placement
+  is 8.9% of cmake-cached's samples and 11.0% of cmake-edit-leaf's: every
+  build copies the install tree's ~21,000 files into .jolt/out again
+  (42,810 copy_file_range, 22,869 unlinkat, 21,409 fchmod per cached build),
+  even when they are already there. Hard links would replace each copy with a
+  link; skipping files whose placed copy is current would remove most of the
+  work whatever the placement method (hotspot 8).
+
+## Hotspots, ranked
+
+Ranked by what they cost O1 first (the cached build of a large C++
+workspace), then edits and Ninja imports. Gains are estimates from the
+profiles; "s10 cached" is 6.4 s wall and 21 CPU-s on 8 CPUs. The quadratic
+ones grow far more at full scale.
+
+1. **Quadratic dedupe of each compile's candidate headers.**
+   `src/cxx/primitives.cpp:182-184` appends each candidate header to the
+   compile's inputs after a `std::find` over the inputs so far: O(c²) per
+   compile, c = 710 on average at s10, 1,530 median and 5,670 p90 at full
+   scale. `cxx::compile` is 33% of s10 cached's CPU and the bulk of every
+   C++ scenario's (memcmp and `Value::operator==` under `std::find`). Fix:
+   the candidate list is already unique per task, so check only the job's
+   own few inputs against it, with a hash set; better, keep one shared,
+   immutable candidate list per task (every compile of a task has the same
+   one) and reference it from each compile instead of copying it into each
+   job's inputs, which also removes most of the memory growth (hotspot 11).
+   Gain: about 30% of s10 cached's CPU (≈2 s); the dominant term at full
+   scale. Governing: IDENT-002 (candidate headers), CXX-002/CXX-003 (the
+   compile jobs), DSL-009 (headers artifacts), ENGINE-002 (instances).
+2. **Per-candidate, per-compile hashing under one mutex in lookups.**
+   `Executor::run`'s `addCandidate` (`src/engine/execute.cpp:3011`) calls
+   `WorkspaceIndex::Hash` (`src/ident/index.cpp:638`) for every candidate of
+   every compile (1.42 million calls at s10, 44.9 million at full), and each
+   call takes the index's mutex up to three times (`walk_`, `waitSnapshot`,
+   `findLocked`) and normalizes the path again (`absoluteNormal`,
+   `relative`); then `:3397` builds a `std::map` of all candidates per
+   compile, though matching an include record needs only the ~100 headers
+   the record lists (IDENT-002: "every listed header has the same content
+   hash as the job's candidate header now"). `Mutex::lockSlow` is 6.5% of
+   P-core and 14.4% of E-core samples (spinning: the reason 16 CPUs are
+   slower than 8), `WorkspaceIndex::Hash` 11.4% inclusive, `Executor::run`
+   22.4%. Fix: once complete, the snapshot is immutable: read it without the
+   mutex (a completion latch); hash candidates lazily, only the paths an
+   include record names, memoized for the build (one header is a candidate
+   of thousands of compiles); keep the candidates' sorted path list once per
+   task for the base fingerprint and the record match. Gain: ≈20% of s10
+   cached's CPU and the contention; at full scale, 44.9 million lookups
+   become about 20,000 × 139. Governing: IDENT-002, IDENT-001, ADR-0019
+   (workspace index), ENGINE-004.
+3. **Quadratic dedupe of merged dependency artifacts.**
+   `Session::dedupe` (`src/engine/session.cpp:4242-4253`) removes duplicates
+   from every list field of every instance's merged artifacts (headers,
+   archives, ...) with `std::find` on `dsl::Value`s, keeping the last; the
+   lists come from `merge` (`:4226`), which appends every dependency's
+   transitive lists, so diamonds make them long. 17.4% of s10 cached's CPU.
+   Fix: one pass from the end with a hash set keyed by (kind, text,
+   producer); share a dependency's transitive lists instead of copying
+   them. Gain: ≈15% of s10 cached's CPU. Governing: DSL-009 (artifacts; link
+   order of static libraries), ENGINE-002.
+4. **The local cache's size is computed by walking it on every Store.**
+   `LocalCache::Store` (`src/cache/local.cpp:306`) calls `Size()` (`:1013`),
+   which stats every file of `artifacts/`, `includes/` and `roots/`. Its cost
+   grows with the cache, not the build: 37% of s10 edit-hot's jolt samples,
+   31.6% of full cmake-edit-leaf's, 13-21% of the s10 cold build's, where it
+   is quadratic (see "Broken at scale"). Fix: a running size kept in memory
+   or in a small file under the cache lock, adjusted by `Store`, `evict` and
+   the reclaimers; a full walk only when the limit may be crossed or once
+   per build. Gain: cmake-edit-leaf 17.6 s to about 12 s; edit-hot about a
+   third of the client's CPU. Governing: CACHE-001 (size limit, eviction).
+5. **Host programs resolved again for every job.** `Executor::host`
+   (`src/engine/execute.cpp:1180`), called for each host program of each
+   job's fingerprint (`:3111`) and run (`:1778`), searches PATH, identifies
+   the executable, and expands its `dirs` globs with `os::ReadDir` and a
+   stat per entry, every time. 41.2% of full cmake-cached's CPU, 50.7% of
+   meson-cached's, 14.8% of cmake-edit-leaf's (1.75 million stat calls per
+   cmake-cached build). Fix: memoize `host()` per (workspace, name,
+   configuration) for the build. Gain: full CMake/Meson cached from 5.8 s
+   to about 3.5 s. Governing: DSL-015 (host programs), CMAKE-002, MESON-002.
+6. **Waiting jobs poll the machine-wide CPU slots with file opens.**
+   `CpuSlots::Acquire` (`src/engine/cpus.cpp:290-330`) retries every 20 ms
+   for each waiting job, and each try opens (and chmods) the gate and up to
+   `limit` slot lock files (`openLock`, `:134`), flocks and closes them, and
+   checks `EnoughMemory()`. With hundreds of ready compiles waiting for 8
+   CPUs that is 15-16% of s10 edit-hot's jolt samples. Fix: one waiter per
+   process polls the machine-wide slots and hands grants to the others
+   through an in-process queue; keep the slot files open; chmod only when
+   creating. Gain: ≈15% of the client's CPU in job-heavy builds. Governing:
+   ENGINE-005 (machine-wide CPU limit, -j).
+7. **Fork of the client for each sandboxed job.** See "Broken at scale":
+   `third_party/go++/src/syscall/exec_linux.cpp:425, 574-578`, through
+   `src/sandbox`. 7-8.5% of s10 edit-hot's jolt samples, 15% of the s10 cold
+   build's, growing with the client's RSS. Fix: create the user namespace
+   from a small helper process (or `clone3` with `CLONE_VM` and its own
+   stack, the child then unsharing and writing its maps), so that the
+   client's page tables aren't copied; or start jobs from a long-lived
+   helper forked while the client is small. Governing: SANDBOX-001,
+   ADR-0008, ADR-0021 (go++ only).
+8. **Artifacts placed again on every build.** `LocalCache::ExtractFile` and
+   `placeEntry` (`src/cache/local.cpp:648`, `:497`), called from
+   `Session::placeArtifacts` (`src/engine/session.cpp:4072`), unlink and copy
+   every placed file each time, even when .jolt/out already holds it: about
+   21,000 files per full CMake/Meson build (8.9% of cmake-cached's samples,
+   11.0% of cmake-edit-leaf's; negligible for the C++ workspace, which places
+   20 executables). Fix: skip files whose placed copy is current (size and
+   mtime recorded at placement, or the artifact's fingerprint recorded per
+   placed directory); ENGINE-004 rule 15's hard links would make the rest
+   cheap. Governing: ENGINE-004 (.jolt/out), CACHE-001.
+9. **Include-record bookkeeping rewrites a file per compile.**
+   `LocalCache::MatchedIncludeRecord` (`src/cache/local.cpp:777`) runs
+   `updateRecords` (`:744`): open and flock a lock file, read and parse the
+   records, write a temporary file and rename it, even when the matched
+   record is already first and nothing changes; `IncludeRecords` (`:737`)
+   has just read and parsed the same file through an `istringstream`. 2,000
+   renames and 2,018 flocks per cached s10 build; 1.4% of s10 cached's CPU,
+   6.1% of full cmake-cached's, 6.7% of meson-cached's. Fix: when the record
+   is already first, only mark it used (a Chtimes, as `touch` does for
+   artifacts) and skip the rewrite; parse with string views. Governing:
+   IDENT-002 (most recently added or matched first), CACHE-001 (a record is
+   used when matched; LRU eviction).
+10. **Debug log volume.** Every compile lookup writes
+   `lookup ...: include record matched:` with every header of the record and
+   its hash (`src/engine/execute.cpp:3441`) to jolt.log, through
+   `Session::emit` under one log mutex (`src/engine/session.cpp:963-1010`):
+   19 MB per cached s10 build (200-265 KB per task), on the order of 0.5 GB
+   per build at full scale. ENGINE-006 requires this line in jolt.log. Fix
+   within the requirement: build the line without `std::format` per header
+   and write the log through a buffered writer; shortening it is a
+   requirement question (below). Gain: a few % of CPU; disk.
+11. **Memory per compile and per instance.** See "Broken at scale":
+   `dsl::Value` (`src/dsl/value.hpp:43`) copies of every candidate header
+   per compile and of every transitive list per instance; `~Session` is 3%
+   of s10 cached's samples. Fixes 1 and 3 (shared lists) address most of it.
+
+Measured and not hotspots: toolchain discovery (IDENT-003, at most about
+0.15 s per build) and, for C++ workspaces, placement (ENGINE-004 rule 15);
+the workspace index (0.07 s for 9,015 entries at s10; cold-index is within
+noise of cached: 6.63 ± 0.82 s against 6.42 ± 0.38 s); parsing (`jolt list`: 0.036 s at s10, 0.69 s at full
+scale).
+
+## Work packages
+
+Three packages with disjoint source files. Each can be tested with the
+existing suites (`--gtest_filter` on its requirement IDs) and measured with
+`bench.py run`.
+
+**WP1: instantiation (hotspots 1, 3, 11).** Files: `src/cxx/primitives.cpp`
+(and `src/cxx/*.hpp` if the candidate list becomes a shared reference),
+`src/engine/session.cpp` (`merge`, `dedupe`, `instantiateOrFail`,
+`declareJobs`), `src/dsl/value.hpp`/`value.cpp` (a hash for `dsl::Value`).
+Target: nothing quadratic in a task's candidates or merged lists; one
+candidate list per task; memory proportional to tasks × dependencies, not
+compiles × candidates. Expected: s10 cached from 6.4 s to about 3.5 s; s25
+and the full workspace buildable within 8 GB. Measure: `--only
+cached,cached-one,inspect,touch-hot,edit-leaf` and `mem` at s05, s10, s25.
+Requirements: IDENT-002, CXX-002, CXX-003, DSL-009, ENGINE-002.
+
+**WP2: lookups (hotspots 2, 5, 10).** Files: `src/engine/execute.cpp` and
+`execute.hpp` (`Executor::run`: candidates hashed lazily and memoized, no
+per-compile map, the debug line; `Executor::host` memoized per build),
+`src/ident/index.cpp`/`index.hpp` (lock-free reads of the completed
+snapshot), `src/ident/fingerprint.cpp` (a task's sorted candidate paths
+encoded once). Target: work per compile lookup proportional to the headers
+in its include records; no mutex in the hot path; host programs resolved
+once per build. Expected: s10 cached a further 1.5-2 s, touch-hot and
+edit-leaf likewise; full CMake/Meson cached from 5.8 s to about 3.5 s.
+Measure: `--only cached,touch-hot,edit-leaf` at s10 and `--only
+cmake-cached,meson-cached` at full scale. Requirements: IDENT-002,
+IDENT-001, ADR-0019, ENGINE-004, ENGINE-006, DSL-015, CMAKE-002, MESON-002.
+
+**WP3: the local cache and jobs (hotspots 4, 6, 7, 8, 9).** Files:
+`src/cache/local.cpp`/`local.hpp` (a running cache size instead of a walk
+per `Store`; placement that skips current files; include records not
+rewritten when unchanged), `src/engine/cpus.cpp`/`cpus.hpp` (one poller per
+process, slot files kept open), `third_party/go++/src/syscall/exec_linux.cpp`
+or `src/sandbox/*` (no copy of the client's address space per job). Target:
+a store's cost independent of the cache's size; placement proportional to
+what changed; waiting jobs cost nothing; job start independent of the
+client's RSS. Expected: s10 edit-hot from 107 s towards legacy's 27 s
+(about half of the client's CPU there is hotspots 4, 6 and 7);
+cmake-edit-leaf from 17.6 s to about 10 s; cold builds no longer quadratic.
+Measure: `--only edit-leaf,edit-hot,cmake-edit-leaf,meson-edit-leaf` and a
+cold prime. Requirements: CACHE-001, ENGINE-005, ENGINE-004 (placement),
+IDENT-002 (include records), SANDBOX-001, ADR-0008, ADR-0021.
+
+WP1 and WP2 both speed up the cached scenarios, and their gains add up
+(instantiation runs before the lookups). After both, s10 cached should be
+around 1.5-2 s, still far from O1's ratio (legacy's 2.5 s / 10 = 0.25 s at
+s10, 1.7 s at full scale): O1 will need a further step, for example not
+instantiating or looking up what an up-to-date index and a cached result of
+the requested tasks prove unchanged. That is a design question for after
+these packages, and it may need a requirement or ADR.
+
+IDENT-003 (toolchain discovery kept between runs) and ENGINE-004 rule 15
+(placement by reflink or hard link) are left out: the first costs at most
+about 0.15 s per build here; the second matters only for Ninja imports, and
+skipping current files (hotspot 8) comes first.
+
+## Open questions (for the user)
+
+- ENGINE-006 requires jolt.log to hold "the include record that matched" for
+  every compile lookup; at full scale that is hundreds of MB of jolt.log per
+  cached build. Writing it more cheaply is in WP2; shortening it (e.g. the
+  record's digest, with the full record at `-vv` only) would need the
+  requirement to change.
+
+## Reproducing
+
+```sh
+python3 scripts/refws/gen.py --out /var/tmp/refws/s10 --scale 0.1        # all four trees
+python3 scripts/bench/bench.py setup --ws /var/tmp/refws/s10 --jolt artifacts/jolt/bin/jolt --legacy
+python3 scripts/bench/bench.py run --ws /var/tmp/refws/s10 --cpus 0-7    # every scenario
+python3 scripts/bench/bench.py profile --ws /var/tmp/refws/s10 --scenario cached --comm jolt
+python3 scripts/bench/bench.py report --ws /var/tmp/refws/s10 --scenario cached   # outside the build lock
+perf script -i /var/tmp/refws/s10/profiles/cached/perf.data --comm jolt -F time,ip,sym --no-inline \
+  | scripts/bench/timeline.py --bucket 0.5
+python3 scripts/bench/bench.py mem --ws /var/tmp/refws/s10 --only cached,inspect
+python3 scripts/bench/bench.py syscalls --ws /var/tmp/refws/s10 --scenario cached
+```
+
+Wrap each in the build lock and a memory-capped scope on a shared machine.
