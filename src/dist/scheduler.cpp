@@ -281,10 +281,11 @@ Status Scheduler::submit(Build& b, const pb::SubmitJobs& s, Clock::time_point no
             j.nix = text(d.NixEnvironment);
         }
         // Placed only on workers that offer its capabilities (SANDBOX-005,
-        // SANDBOX-006, SANDBOX-007).
+        // SANDBOX-006, SANDBOX-007); every worker offers network and
+        // sandbox (SANDBOX-004, SANDBOX-009).
         for (std::size_t k = 0; k < d.Influences->Caps.size(); ++k) {
             std::string c = str(d.Influences->Caps[k]);
-            if (c != "network") j.caps.push_back(std::move(c));
+            if (c != "network" && c != "sandbox") j.caps.push_back(std::move(c));
         }
         // A worker that reports each identity the scheduler chose of the
         // toolchains the job uses: its C/C++, go and rust toolchains', as

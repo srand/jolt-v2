@@ -1307,6 +1307,35 @@ requirements:
         ref: tests/sandbox/root_test.cpp#SandboxRootTest.SANDBOX008_S10_AJobInAnImageSeesTheImagesUsersAndGroups
       - kind: acceptance
         ref: tests/acceptance/root_test.cpp#RootTest.SANDBOX008_S12_AJobInAnImageWithoutItsCToolchainFailsOnAWorker
+  # SANDBOX-009: caps.sandbox sets Spec::detect to false (execute.cpp); the
+  # sandbox's first process then installs a filter without a listener
+  # (seccomp::Program(network, false)), init opens no DNS trap, and a
+  # program found only on the machine's PATH isn't reported. jolt.build
+  # grants it to jolt.verify.
+  - id: SANDBOX-009
+    implementation:
+      - src/dsl/task.hpp
+      - src/dsl/task.cpp
+      - src/sandbox/sandbox.hpp
+      - src/sandbox/linux.cpp
+      - src/sandbox/seccomp.hpp
+      - src/sandbox/seccomp.cpp
+      - src/engine/execute.cpp
+      - src/dist/scheduler.cpp
+      - jolt.build
+    evidence:
+      - kind: security
+        ref: tests/sandbox/sandbox_test.cpp#SandboxTest.SANDBOX009_S01_ASandboxTheJobStartsDetectsItsOwnViolations
+      - kind: security
+        ref: tests/sandbox/sandbox_test.cpp#SandboxTest.SANDBOX009_S02_WithoutDetectionHiddenPathsStayHiddenWithoutAViolation
+      - kind: acceptance
+        ref: tests/acceptance/caps_test.cpp#CapsTest.SANDBOX009_S02_WhatTheJobCantSeeStaysHiddenWithoutAViolation
+      - kind: acceptance
+        ref: tests/acceptance/caps_test.cpp#CapsTest.SANDBOX009_S03_GrantingCapsSandboxChangesTheJobsFingerprint
+      - kind: unit
+        ref: tests/dsl/caps_test.cpp#SANDBOX009
+      - kind: unit
+        ref: tests/dist/scheduler_test.cpp#SchedulerSANDBOX009
   - id: CXX-004
     implementation:
       - src/cxx/primitives.hpp
@@ -3224,6 +3253,8 @@ requirements:
         ref: tests/acceptance/remote_test.cpp#RemoteTest.DIST001_S29_ARustJobForItsExecutionPlatformsHostTripleDoesntCrossCompileWhateverTheClientHas
       - kind: acceptance
         ref: tests/acceptance/remote_test.cpp#RemoteTest.DIST001_S30_ARustJobCrossCompilesWhenItsExecutionPlatformsRustcHasAnotherHostTriple
+      - kind: acceptance
+        ref: tests/acceptance/rust_test.cpp#RustTest.RUST001_S15_TheWorkspacesCargoConfigAppliesAndNoOtherDoes
   # RUST-002: rule.rust.test over rust.test, rust.list and rust.report.
   # rust.test's helper runs cargo metadata (packages and library crates),
   # cargo test --no-run with JSON messages (each test executable's package)

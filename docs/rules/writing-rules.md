@@ -242,6 +242,7 @@ jobs:
 | `caps.network` | The network of the machine that runs it instead of the sandbox's private loopback. |
 | `caps.kvm` | `/dev/kvm`, read and write, on a machine that has it. |
 | `caps.device.<name>` | The device the machine declares as `<name>`, one job at a time. |
+| `caps.sandbox` | No violation detection, so that the Jolt sandboxes the job starts detect their own; it stays confined ([Sandbox](sandbox.md#capabilities)). |
 | `caps.secret.<name>` | The secret `<name>`, as `$JOLT_SECRET_<NAME>` and the file `secrets/<name>` of its temp directory. |
 
 A rule grants one with `use caps.<name>` in its body, like

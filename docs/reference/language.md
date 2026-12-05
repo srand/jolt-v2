@@ -56,7 +56,7 @@ explains each part with examples.
 | `use class.<name> [{ ... }]` | component, class | Applies a class. |
 | `use config.<name>` | task (at most one, not in a switch) | Pins the task's configuration: its instances are always built in `<name>`. |
 | `use host.<name>` | rule, use block of `use rule.<name>` | Makes a host program available to the rule's jobs ([host programs](../rules/tools-and-hosts.md#host-programs)). |
-| `use caps.<name>` | rule, use block of `use rule.<name>` | Grants the rule's jobs a [capability](../rules/writing-rules.md#capabilities): `caps.network`, `caps.kvm`, `caps.device.<name>` or `caps.secret.<name>`. |
+| `use caps.<name>` | rule, use block of `use rule.<name>` | Grants the rule's jobs a [capability](../rules/writing-rules.md#capabilities): `caps.network`, `caps.kvm`, `caps.device.<name>`, `caps.secret.<name>` or `caps.sandbox`. |
 | `requires = [...]`, `requires += [...]` | task (not a preset) | Declares dependencies. Entries: `t`, `t { p = v }`, `t@c`, `t@c { p = v }`, `t@exec`, `private t`, `syslib.<name>`. |
 | `local = true` | task, class task block, component task block | With `--remote`, the task's jobs run on the client, never on the cluster. A bool, `false` by default; inherited from a base task; not part of any fingerprint. |
 | `env = [...]` | task | Environment variables passed into the task's jobs. |

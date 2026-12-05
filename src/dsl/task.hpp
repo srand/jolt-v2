@@ -140,8 +140,9 @@ Error MisplacedCapability(const std::string& file, const Stmt& s);
 
 // The error for a use caps.<name> line that names no capability, or nothing
 // if it names one; name is set to the capability's name (SANDBOX-004):
-// network, kvm (SANDBOX-005), device.<name> (SANDBOX-006) or
-// secret.<name>, a name in lower case (SANDBOX-007).
+// network, kvm (SANDBOX-005), device.<name> (SANDBOX-006),
+// secret.<name>, a name in lower case (SANDBOX-007), or sandbox
+// (SANDBOX-009).
 std::optional<Error> UnknownCapability(const std::string& file, const Stmt& s, std::string& name);
 
 // Whether s is a use host.<name> line (DSL-015).

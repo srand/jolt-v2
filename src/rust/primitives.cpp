@@ -111,6 +111,10 @@ std::string workspaceDir(const Value& v) {
     return m;
 }
 
+// The path of a Cargo workspace's .cargo/config.toml in the workspace,
+// for the Cargo workspace directory ws ("" for the root).
+std::string CargoConfig(const std::string& ws) { return ws.empty() ? std::string(".cargo/config.toml") : ws + "/.cargo/config.toml"; }
+
 // The first part of an argument, as text.
 std::string first(const Value& a) { return a.segments.empty() ? std::string() : a.segments.front().text; }
 
@@ -180,6 +184,13 @@ std::variant<Command, std::string> Translate(const std::string& kind, const Fiel
         return std::format("the Cargo workspace directory \"{}\" has no Cargo.lock, which locks the crates its jobs build with", ws.empty() ? "." : ws);
     }
     for (const auto& p : InputFiles(w, below)) c.inputs.push_back(Value::Path(p));
+    // The workspace's .cargo/config.toml, if there is one: a declared
+    // input, passed with --config (RUST-001 rule 3).
+    const std::string cargoConfig = CargoConfig(ws);
+    const bool hasConfig = std::find(below.begin(), below.end(), cargoConfig) != below.end();
+    if (hasConfig && std::none_of(c.inputs.begin(), c.inputs.end(), [&](const Value& v) { return v.producer.empty() && v.text == cargoConfig; })) {
+        c.inputs.push_back(Value::Path(cargoConfig));
+    }
     c.inputs.push_back(*crates);
     const std::vector<Value> generated = getList(f, "generated");
     if (generated.size() > 1) return std::format("generated names {} directories, but at most one", generated.size());
@@ -240,6 +251,7 @@ std::variant<Command, std::string> Translate(const std::string& kind, const Fiel
     c.run.push_back(withPlaceholder("--rustc=", RustcPlaceholder));
     c.run.push_back(withPath("--workspace=", Value::Path(ws)));
     c.run.push_back(text("--workspace-ws=" + (ws.empty() ? std::string(".") : ws)));
+    if (hasConfig) c.run.push_back(withPath("--cargo-config=", Value::Path(cargoConfig)));
     c.run.push_back(withPath("--crates=", *crates));
     c.run.push_back(withPlaceholder("--tmp=", "tmp"));
     c.run.push_back(text("--target=" + target));
@@ -367,6 +379,8 @@ std::variant<std::vector<cmake::native::CreatedJob>, std::string> CreatedJobs(co
         }
         return best;
     };
+    std::string cargoConfig;
+    if (auto it = list.fields.find("workspace"); it != list.fields.end()) cargoConfig = CargoConfig(workspaceDir(it->second));
     // Whether a workspace file is below the generated directory, which every
     // package may include (PROTO-003).
     std::vector<std::string> generatedDirs;
@@ -399,11 +413,12 @@ std::variant<std::vector<cmake::native::CreatedJob>, std::string> CreatedJobs(co
         std::set<std::string> mine(p.deps.begin(), p.deps.end());
         mine.insert(p.dir);
         // The crates, generated sources and cc's libraries; every
-        // Cargo.toml and Cargo.lock; the files of the package and of those it
+        // Cargo.toml and Cargo.lock, and the workspace's .cargo/config.toml
+        // (RUST-001 rule 3); the files of the package and of those it
         // depends on. The others are candidates.
         for (const auto& in : list.inputs) {
             const std::string base = filepath::Base(in.text).str();
-            if (!in.producer.empty() || base == "Cargo.toml" || base == "Cargo.lock" || belowGenerated(in.text)) {
+            if (!in.producer.empty() || base == "Cargo.toml" || base == "Cargo.lock" || in.text == cargoConfig || belowGenerated(in.text)) {
                 j.inputs.push_back(in);
                 continue;
             }

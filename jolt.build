@@ -107,7 +107,10 @@ task jolt.verify {
     "JOLT_TEST_GO_FLATBUFFERS_VERSION",
     "JOLT_TEST_RUST_FLATBUFFERS",
   ]
+  # The tests start Jolt sandboxes of their own, which detect their own
+  # violations (SANDBOX-009).
   use rule.googletest.run {
+    use caps.sandbox
     use host.sh
     use host.nix-store
     use host.cmake

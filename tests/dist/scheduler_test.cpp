@@ -1515,6 +1515,12 @@ TEST(SchedulerSANDBOX004, NetworkNeedsNoOfferedCapability) {
     EXPECT_EQ(placedOn(sim, {"network"}, {"w1"}), std::vector<std::string>{"w1"});
 }
 
+TEST(SchedulerSANDBOX009, SandboxNeedsNoOfferedCapability) {
+    Sim sim;
+    offeringWorker(sim, "w1", {});
+    EXPECT_EQ(placedOn(sim, {"network", "sandbox"}, {"w1"}), std::vector<std::string>{"w1"});
+}
+
 TEST(SchedulerSANDBOX006, AJobNeedsEveryOneOfItsCapabilities) {
     Sim sim;
     offeringWorker(sim, "w1", {"kvm"});

@@ -86,9 +86,10 @@ config linux-amd64-gcc {
     static std::string read(const std::string& p) {
         return ReadFile(p);
     }
-    SessionResult run(std::vector<std::string> requests) {
+    SessionResult run(std::vector<std::string> requests, bool keep_going = false) {
         printed.clear();
         SessionOptions o;
+        o.keep_going = keep_going;
         // Only jobs print: the client's slower work isn't named however
         // loaded the machine is (ENGINE-006).
         o.activity_after = std::chrono::hours(1);
@@ -166,20 +167,27 @@ TEST_F(CapsTest, SANDBOX004_S03_ATaskPassesTheCapabilityToARuleInItsUseBlock) {
                                    "  export image { files = outputs(\".txt\") }\n}\n\nrule probe {\n  use host.jolttest\n" +
                                    jobBlock("probe", "probe.txt") + "  export probe { files = outputs(\".txt\") }\n}\n");
     write("app/jolt.build", "task app.image {\n  use rule.image {\n    use caps.network\n  }\n  use rule.probe\n}\n");
-    auto r = run({"app.image"});
-    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
-    EXPECT_EQ(read(Join(ws, ".jolt/out/linux-amd64-gcc/app.image/image/layer.txt")), "hello\n");
-    EXPECT_EQ(read(Join(ws, ".jolt/out/linux-amd64-gcc/app.image/probe/probe.txt")), "error: " + std::string(std::strerror(ENETUNREACH)) + "\n");
+    // The probe's connection fails, and fails its job (SANDBOX-001 rule 8);
+    // the image's job runs all the same.
+    auto r = run({"app.image"}, true);
+    EXPECT_NE(r.exit_code, 0) << printed;
+    EXPECT_NE((errors(r) + printed).find("app.image@linux-amd64-gcc job probe.txt: the sandbox forbids what it tried: connect to " + ip + ":" + port()),
+              std::string::npos)
+        << errors(r) << printed;
+    EXPECT_NE(printed.find("succeeded app.image@linux-amd64-gcc job layer.txt"), std::string::npos) << printed;
     EXPECT_EQ(server->Connections(), 1);
 }
 
 TEST_F(CapsTest, SANDBOX004_S04_GrantingTheCapabilityChangesTheJobsFingerprint) {
-    write("rules/image.rules", "rule image {\n  use host.jolttest\n" + jobBlock("probe", "layer.txt") + "  export image { files = outputs(\".txt\") }\n}\n");
+    // A job that succeeds without the network: one that tried to connect
+    // would fail (SANDBOX-001 rule 8).
+    write("rules/image.rules", "rule image {\n  use host.jolttest\n  job {\n    outputs = [\"layer.txt\"]\n"
+                               "    run     = [\"${host.jolttest}\", \"__jolt-test\", \"tree\", \"${out}\", \"layer.txt=layer\"]\n  }\n"
+                               "  export image { files = outputs(\".txt\") }\n}\n");
     write("app/jolt.build", "task app.image {\n  use rule.image\n}\n");
     auto r = run({"app.image"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
-    EXPECT_EQ(read(Join(ws, ".jolt/out/linux-amd64-gcc/app.image/image/layer.txt")), "error: " + std::string(std::strerror(ENETUNREACH)) + "\n");
-    ASSERT_EQ(server->Connections(), 0);
+    EXPECT_EQ(read(Join(ws, ".jolt/out/linux-amd64-gcc/app.image/image/layer.txt")), "layer");
     // Unchanged, it is found in the cache.
     ASSERT_EQ(run({"app.image"}).exit_code, 0);
     EXPECT_EQ(printed, "");
@@ -188,8 +196,47 @@ TEST_F(CapsTest, SANDBOX004_S04_GrantingTheCapabilityChangesTheJobsFingerprint) 
     r = run({"app.image"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
     EXPECT_NE(printed.find("succeeded app.image@linux-amd64-gcc job layer.txt"), std::string::npos) << printed;
-    EXPECT_EQ(read(Join(ws, ".jolt/out/linux-amd64-gcc/app.image/image/layer.txt")), "hello\n");
-    EXPECT_EQ(server->Connections(), 1);
+}
+
+// ---- caps.sandbox (SANDBOX-009)
+
+// A job with caps.sandbox that reads a file of the workspace it doesn't
+// declare: the file looks as if it doesn't exist, and the job fails as its
+// command does, without a sandbox violation; without the capability the
+// same read is one.
+TEST_F(CapsTest, SANDBOX009_S02_WhatTheJobCantSeeStaysHiddenWithoutAViolation) {
+    write("secret.txt", "secret\n");
+    auto rules = [&](const std::string& caps) {
+        write("rules/peek.rules", "rule peek {\n  use host.jolttest\n" + caps + "  job {\n    outputs = [\"seen.txt\"]\n"
+                                  "    run     = [\"${host.jolttest}\", \"__jolt-test\", \"copy\", \"" + Join(ws, "secret.txt") +
+                                      "\", \"${out}/seen.txt\"]\n  }\n  export seen { files = outputs(\".txt\") }\n}\n");
+    };
+    write("peek/jolt.build", "task peek {\n  use rule.peek\n}\n");
+    rules("  use caps.sandbox\n");
+    auto r = run({"peek"});
+    EXPECT_NE(r.exit_code, 0) << printed;
+    std::string all = errors(r) + printed;
+    EXPECT_NE(all.find(std::strerror(ENOENT)), std::string::npos) << all;
+    EXPECT_EQ(all.find("read " + Join(ws, "secret.txt")), std::string::npos) << all;
+    rules("");
+    r = run({"peek"});
+    EXPECT_NE(r.exit_code, 0) << printed;
+    all = errors(r) + printed;
+    EXPECT_NE(all.find("read " + Join(ws, "secret.txt")), std::string::npos) << all;
+}
+
+TEST_F(CapsTest, SANDBOX009_S03_GrantingCapsSandboxChangesTheJobsFingerprint) {
+    write("rules/selftest.rules", "rule selftest.run {\n  use host.jolttest\n  job {\n    outputs = [\"ok.txt\"]\n"
+                                  "    run     = [\"${host.jolttest}\", \"__jolt-test\", \"tree\", \"${out}\", \"ok.txt=ok\"]\n  }\n"
+                                  "  export ok { files = outputs(\".txt\") }\n}\n");
+    write("verify/jolt.build", "task verify {\n  use rule.selftest.run\n}\n");
+    ASSERT_EQ(run({"verify"}).exit_code, 0) << printed;
+    ASSERT_EQ(run({"verify"}).exit_code, 0);
+    EXPECT_EQ(printed, "");
+    write("verify/jolt.build", "task verify {\n  use rule.selftest.run { use caps.sandbox }\n}\n");
+    auto r = run({"verify"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_NE(printed.find("succeeded verify@linux-amd64-gcc job ok.txt"), std::string::npos) << printed;
 }
 
 TEST_F(CapsTest, SANDBOX004_S05_AJobWithNetworkAccessIsCachedLikeAnyOther) {

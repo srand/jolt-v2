@@ -244,10 +244,11 @@ uint16 be16(const std::string& b, std::size_t at) {
 
 }  // namespace
 
-std::vector<unix::SockFilter> Program(bool network) {
+std::vector<unix::SockFilter> Program(bool network, bool detect) {
     using unix::SockFilter;
-    std::vector<long> notify = pathCalls();
-    if (!network) {
+    std::vector<long> notify;
+    if (detect) notify = pathCalls();
+    if (detect && !network) {
         auto n = networkCalls();
         notify.insert(notify.end(), n.begin(), n.end());
     }

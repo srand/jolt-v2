@@ -3457,6 +3457,9 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     spec.cancel = req.cancel;
     // The machine's network instead of the private loopback (SANDBOX-004).
     spec.network = std::find(job.caps.begin(), job.caps.end(), "network") != job.caps.end();
+    // No violation listener, so that the sandboxes it starts detect their
+    // own violations (SANDBOX-009).
+    spec.detect = std::find(job.caps.begin(), job.caps.end(), "sandbox") == job.caps.end();
     // The machine's /dev/kvm, devices and secrets the job's other
     // capabilities grant it, or an error before its command runs
     // (SANDBOX-005, SANDBOX-006, SANDBOX-007).

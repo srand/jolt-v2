@@ -127,6 +127,7 @@ std::string encodeSpec(const Spec& s, const std::string& prog) {
     put(o, std::to_string(s.timeout ? s.timeout->count() : -1));
     put(o, std::to_string(s.grace.count()));
     put(o, s.network ? "1" : "0");
+    put(o, s.detect ? "1" : "0");
     put(o, s.root);
     return o;
 }
@@ -161,6 +162,7 @@ ReadSpec decodeSpec(std::string_view text) {
     if (long long t = in.num(); t >= 0) r.spec.timeout = std::chrono::milliseconds(t);
     r.spec.grace = std::chrono::milliseconds(in.num());
     r.spec.network = in.get() == "1";
+    r.spec.detect = in.get() == "1";
     r.spec.root = in.get();
     return r;
 }
@@ -557,9 +559,10 @@ int init(std::string_view specFile) {
         return setupFailed;
     }
     // Every DNS query of a job without the machine's network comes here
-    // (ADR-0008): it has no /etc/resolv.conf.
+    // (ADR-0008): it has no /etc/resolv.conf. Not for a job with
+    // caps.sandbox, whose lookups just fail (SANDBOX-009).
     seccomp::DnsTrap dns(record);
-    if (!s.network) {
+    if (!s.network && s.detect) {
         if (auto why = dns.Open()) {
             report(*why);
             return setupFailed;
@@ -576,6 +579,7 @@ int init(std::string_view specFile) {
     argv.push_back(string("/proc/self/exe"));
     argv.push_back(string(execArg));
     argv.push_back(string(s.network ? "1" : "0"));
+    argv.push_back(string(s.detect ? "1" : "0"));
     argv.push_back(string(rs.prog));
     argv.push_back(string(rs.prog));
     for (std::size_t i = 1; i < s.argv.size(); ++i) argv.push_back(string(s.argv[i]));
@@ -643,6 +647,9 @@ int init(std::string_view specFile) {
         listener = fd;
     } else if (said.starts_with("nested")) {
         // Inside another sandbox's job: its supervisor checks the calls.
+    } else if (said.starts_with("none")) {
+        // A job with caps.sandbox: no listener, so that the sandboxes it
+        // starts install their own (SANDBOX-009).
     } else {
         // The command's first process says why and exits; its exit code
         // tells the client to read the reason (setupFailed).
@@ -721,10 +728,13 @@ int init(std::string_view specFile) {
 // The command's first process, in the sandbox (see init): installs the
 // seccomp filter (without the network calls for a job with the machine's
 // network), says "ok <listener>" on listenerPipe, and executes the command,
-// whose execve the init already answers.
+// whose execve the init already answers. For a job with caps.sandbox
+// (SANDBOX-009) the filter only refuses calls and has no listener, and it
+// says "none".
 int execMain(int argc, char** argv) {
-    if (argc < 5) return setupFailed;
+    if (argc < 6) return setupFailed;
     const bool network = std::string_view(argv[2]) == "1";
+    const bool detect = std::string_view(argv[3]) == "1";
     auto say = [](std::string_view msg) {
         syscall::Write(listenerPipe, as_bytes(msg));
         syscall::Close(listenerPipe);
@@ -733,10 +743,12 @@ int execMain(int argc, char** argv) {
         say("can't set no_new_privs for the seccomp filter that detects violations: " + errText(err));
         return setupFailed;
     }
-    std::vector<unix::SockFilter> program = seccomp::Program(network);
+    std::vector<unix::SockFilter> program = seccomp::Program(network, detect);
     unix::SockFprog prog{.Len = static_cast<uint16>(program.size()), .Filter = program.data()};
-    auto [listener, err] = unix::SeccompSetModeFilter(unix::SECCOMP_FILTER_FLAG_NEW_LISTENER_, &prog);
-    if (err && errors::Is(err, syscall::EBUSY_)) {
+    auto [listener, err] = unix::SeccompSetModeFilter(detect ? unix::SECCOMP_FILTER_FLAG_NEW_LISTENER_ : 0, &prog);
+    if (!err && !detect) {
+        say("none\n");
+    } else if (err && errors::Is(err, syscall::EBUSY_)) {
         // A filter with a listener is installed already: this sandbox runs
         // inside a job of another Jolt's, whose supervisor gets this one's
         // calls and checks them against what its own job may use. The
@@ -750,11 +762,11 @@ int execMain(int argc, char** argv) {
         say(std::format("ok {}\n", listener));
     }
     std::vector<string> args;
-    for (int i = 4; i < argc; ++i) args.push_back(string(argv[i]));
+    for (int i = 5; i < argc; ++i) args.push_back(string(argv[i]));
     std::vector<string> env;
     for (const auto& e : os::Environ()) env.push_back(e);
-    error xerr = syscall::Exec(argv[3], args, env);
-    std::string msg = std::format("can't run {}, which isn't in the sandbox or isn't a program: {}\n", argv[3], errText(xerr));
+    error xerr = syscall::Exec(argv[4], args, env);
+    std::string msg = std::format("can't run {}, which isn't in the sandbox or isn't a program: {}\n", argv[4], errText(xerr));
     os::Stderr.Write(as_bytes(msg));
     return 127;
 }
@@ -1042,8 +1054,9 @@ Result Run(const Spec& spec) {
     if (!prog) {
         res.error = std::format("{}: not found on the job's PATH", spec.argv[0]);
         // A program of the machine that the job may not run, such as a
-        // host program its rule doesn't use (SANDBOX-001 S06).
-        if (spec.root.empty()) {
+        // host program its rule doesn't use (SANDBOX-001 S06); not
+        // reported for a job with caps.sandbox (SANDBOX-009).
+        if (spec.root.empty() && spec.detect) {
             const std::vector<std::pair<std::string, std::string>> machine = {{"PATH", os::Getenv("PATH").str()}};
             if (auto found = findOnPath(spec.argv[0], machine, "")) res.violations.push_back({"execute", filepath::Clean(*found).str()});
         }

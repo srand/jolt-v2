@@ -203,6 +203,14 @@ TEST(SANDBOX005, ARuleThatUsesCapsKvmGrantsIt) {
     EXPECT_EQ(capsOf(std::get<TaskEvaluation>(r), "a"), std::vector<std::string>{"kvm"});
 }
 
+TEST(SANDBOX009, AUseBlockGrantsCapsSandbox) {
+    auto r = evaluate("task t {\n  use rule.plain { use caps.sandbox }\n  use rule.other\n}\n");
+    ASSERT_TRUE(std::holds_alternative<TaskEvaluation>(r)) << std::get<Error>(r).String();
+    const auto& e = std::get<TaskEvaluation>(r);
+    EXPECT_EQ(capsOf(e, "c"), std::vector<std::string>{"sandbox"});
+    EXPECT_TRUE(capsOf(e, "d").empty());
+}
+
 TEST(SANDBOX006, AUseBlockGrantsANamedDevice) {
     auto r = evaluate("task t {\n  use rule.plain { use caps.device.board1 }\n  use rule.other\n}\n");
     ASSERT_TRUE(std::holds_alternative<TaskEvaluation>(r)) << std::get<Error>(r).String();
@@ -231,7 +239,7 @@ TEST(SANDBOX006, CapsDeviceWithoutANameIsAnErrorListingTheCapabilities) {
         auto r = evaluate("task t {\n  use rule.plain {\n    use " + cap + "\n  }\n}\n");
         ASSERT_TRUE(std::holds_alternative<Error>(r)) << cap;
         const Error& e = std::get<Error>(r);
-        EXPECT_NE(e.message.find("the capabilities there are: network, kvm, device.<name> and secret.<name>"), std::string::npos) << e.message;
+        EXPECT_NE(e.message.find("the capabilities there are: network, kvm, sandbox, device.<name> and secret.<name>"), std::string::npos) << e.message;
     }
 }
 

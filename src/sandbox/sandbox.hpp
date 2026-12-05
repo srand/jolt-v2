@@ -78,6 +78,12 @@ struct Spec {
     // name resolution and TLS trust need, read-only: a job whose rule
     // grants it caps.network (SANDBOX-004). Everything else stays as it is.
     bool network = false;
+    // Whether violations are detected (SANDBOX-001 rules 6 and 8): not
+    // for a job whose rule grants it caps.sandbox, which runs without the
+    // seccomp listener and the DNS trap, so that the Jolt sandboxes it
+    // starts install their own (SANDBOX-009, ADR-0008). Its attempts still
+    // fail; they just aren't reported.
+    bool detect = true;
     // An image's root file system (SANDBOX-008): a directory of the machine
     // that the job sees as /, read-only, instead of an empty root, with the
     // mounts on top at their paths. argv[0] is then found on PATH inside

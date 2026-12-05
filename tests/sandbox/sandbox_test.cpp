@@ -526,6 +526,88 @@ TEST_F(SandboxTest, SANDBOX001_IoUringIsRefused) {
     EXPECT_EQ(r.output, "ENOSYS\n");
 }
 
+// ---- caps.sandbox (SANDBOX-009): no listener, the namespaces as before.
+
+TEST_F(SandboxTest, SANDBOX009_S02_WithoutDetectionHiddenPathsStayHiddenWithoutAViolation) {
+    const std::string secret = Join(dir, "ws/gen/secret.txt");
+    Spec s = spec({"try-read", secret});
+    s.detect = false;
+    Result r = jolt::sandbox::Run(s);
+    ASSERT_FALSE(r.error) << *r.error;
+    EXPECT_EQ(r.exit_code, 0) << r.output;
+    EXPECT_TRUE(r.output.starts_with("error: ")) << r.output;
+    EXPECT_TRUE(r.violations.empty()) << listed(r);
+    // Nor a write outside its directories, a hidden program, a connection
+    // or a lookup: each fails, unreported.
+    for (std::vector<std::string> cmd : {std::vector<std::string>{"write", Join(dir, "ws/gen/new.txt"), "x"},
+                                         std::vector<std::string>{"connect", "192.0.2.1", "9"},
+                                         std::vector<std::string>{"lookup", "example.com"}}) {
+        s = spec(cmd);
+        s.detect = false;
+        s.timeout = std::chrono::seconds(30);
+        r = jolt::sandbox::Run(s);
+        ASSERT_FALSE(r.error) << *r.error;
+        EXPECT_TRUE(r.violations.empty()) << cmd[0] << ": " << listed(r);
+        EXPECT_FALSE(Exists(Join(dir, "ws/gen/new.txt")));
+    }
+    if (auto sh = jolt::testing::OnPath("sh")) {
+        s = spec({"try-exec", *sh, "-c", "true"});
+        s.detect = false;
+        r = jolt::sandbox::Run(s);
+        EXPECT_TRUE(r.output.starts_with("error: ")) << r.output;
+        EXPECT_TRUE(r.violations.empty()) << listed(r);
+    }
+    // io_uring stays refused.
+    s = spec({"uring-setup"});
+    s.detect = false;
+    r = jolt::sandbox::Run(s);
+    EXPECT_EQ(r.output, "ENOSYS\n");
+}
+
+// A Jolt build inside a sandbox without detection: the sandbox of its job
+// installs its own listener and reports the job's read of a file of its
+// workspace that the job doesn't declare.
+TEST_F(SandboxTest, SANDBOX009_S01_ASandboxTheJobStartsDetectsItsOwnViolations) {
+    const std::string bin = jolt::testing::HelperOnPath();
+    const std::string inner = Join(dir, "inner"), cache = Join(dir, "inner-cache");
+    // The configuration's toolchain, which the job doesn't use: a fake
+    // clang of the test's.
+    const std::string fake = Join(dir, "fakeclang");
+    const std::string fakeBin = jolt::testing::FakeClangToolchain(fake);
+    WriteFile(Join(inner, "jolt.workspace"), "workspace {\n  default_config = linux-amd64\n  rules          = \"rules\"\n}\n"
+                                             "config linux-amd64 {\n  os        = \"linux\"\n  arch      = \"amd64\"\n  toolchain = \"fake\"\n}\n");
+    WriteFile(Join(inner, "rules/toolchains.rules"), "toolchain fake : clang {\n  cxx = \"" + fakeBin + "/fake-clang++\"\n  cc  = \"" + fakeBin +
+                                                         "/fake-clang\"\n}\n");
+    WriteFile(Join(inner, "secret.txt"), "secret\n");
+    WriteFile(Join(inner, "rules/peek.rules"), "host jolttest\n\nrule peek {\n  use host.jolttest\n  job {\n    outputs = [\"seen.txt\"]\n"
+                                               "    run     = [\"${host.jolttest}\", \"__jolt-test\", \"copy\", \"" +
+                                                   Join(inner, "secret.txt") + "\", \"${out}/seen.txt\"]\n  }\n  export seen { files = outputs(\".txt\") }\n}\n");
+    WriteFile(Join(inner, "peek/jolt.build"), "task peek {\n  use rule.peek\n}\n");
+    jolt::testing::MkdirAll(cache);
+    auto build = [&](bool detect) {
+        Spec s;
+        s.argv = jolt::testing::Helper({"session", inner, cache, "peek"});
+        s.env = {{"PATH", bin + ":" + fakeBin}, {"HOME", Join(dir, "home")}, {"TMPDIR", Join(dir, "tmp")}, {"LANG", "C.UTF-8"}, {"TZ", "UTC"}};
+        s.cwd = inner;
+        s.mounts = jolt::testing::HelperMounts();
+        s.mounts.push_back(Mount{bin, false});
+        s.mounts.push_back(Mount{fake, false});
+        s.mounts.push_back(Mount{inner, true});
+        s.mounts.push_back(Mount{cache, true});
+        s.tmp = Join(dir, "tmp");
+        s.home = Join(dir, "home");
+        s.scratch = Join(dir, "scratch");
+        s.watched = {dir};
+        s.detect = detect;
+        return jolt::sandbox::Run(s);
+    };
+    Result r = build(false);
+    ASSERT_FALSE(r.error) << *r.error;
+    EXPECT_NE(r.exit_code, 0) << r.output;
+    EXPECT_NE(r.output.find("read " + Join(inner, "secret.txt")), std::string::npos) << r.output;
+    EXPECT_TRUE(r.violations.empty()) << listed(r);
+}
+
 TEST(SANDBOX001, ViolationsAreNamedWithTheirAccess) {
     EXPECT_EQ(ViolationsText({{"read", "/ws/gen/secret.txt"},
                               {"write", "/ws/gen/generated.h"},

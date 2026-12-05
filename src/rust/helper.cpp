@@ -6,7 +6,7 @@
 //   jolt-rust build|test|list [options] -- <cargo arguments>
 //
 // Options: --cargo=<cargo> --rustc=<rustc> --workspace=<dir>
-// --workspace-ws=<workspace path> --crates=<dir> --tmp=<dir> --target=<triple>
+// --workspace-ws=<workspace path> --cargo-config=<file> --crates=<dir> --tmp=<dir> --target=<triple>
 // --linker=<cc> --host=<triple> --host-linker=<cc> --cc= --cxx= --ar=
 // --cflag=<flag>... --archive=<file>...
 // --shared=<file>... --lib=<name>... --generated=<dir> --bin=<name>
@@ -40,7 +40,7 @@ namespace {
 
 struct Options {
     std::string mode;
-    std::string cargo, rustc, workspace, workspace_ws, crates, tmp, target, linker, host, host_linker;
+    std::string cargo, rustc, workspace, workspace_ws, cargo_config, crates, tmp, target, linker, host, host_linker;
     std::string cc, cxx, ar, generated, bin, out, report, depfile, listing;
     std::vector<std::string> cflags, archives, shared, libs, args;
 };
@@ -191,9 +191,15 @@ private:
     // there and the output is stderr's. It runs in the job's temp
     // directory: cargo looks for configuration in each directory above
     // where it runs, which below the workspace would reach the user's home
-    // (SANDBOX-001 rules 6 and 18).
+    // (SANDBOX-001 rules 6 and 18). The workspace's .cargo/config.toml, a
+    // declared input, comes with --config instead (RUST-001 rule 3).
     std::pair<int, std::string> cargo(std::vector<std::string> args, const std::string& stdout_file = {}) const {
-        args.insert(args.begin() + (args.empty() ? 0 : 1), "--manifest-path=" + filepath::Join(o_.workspace, "Cargo.toml").str());
+        std::vector<std::string> global = {"--manifest-path=" + filepath::Join(o_.workspace, "Cargo.toml").str()};
+        if (!o_.cargo_config.empty()) {
+            global.push_back("--config");
+            global.push_back(o_.cargo_config);
+        }
+        args.insert(args.begin() + (args.empty() ? 0 : 1), global.begin(), global.end());
         args.insert(args.begin(), o_.cargo);
         ident::OutputOptions opts;
         opts.dir = o_.tmp;
@@ -402,7 +408,7 @@ std::optional<int> ProgramMain(int argc, char** argv) {
             {"--host", &o.host},         {"--host-linker", &o.host_linker},
             {"--cc", &o.cc},             {"--cxx", &o.cxx},         {"--ar", &o.ar},               {"--generated", &o.generated},
             {"--bin", &o.bin},           {"--out", &o.out},         {"--report", &o.report},       {"--depfile", &o.depfile},
-            {"--listing", &o.listing},
+            {"--listing", &o.listing},   {"--cargo-config", &o.cargo_config},
         };
         std::map<std::string, std::vector<std::string>*> many = {
             {"--cflag", &o.cflags}, {"--archive", &o.archives}, {"--shared", &o.shared}, {"--lib", &o.libs}};

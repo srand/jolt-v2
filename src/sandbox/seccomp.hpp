@@ -26,8 +26,9 @@ namespace jolt::sandbox::seccomp {
 // machine's network, connect, sendto, sendmsg and sendmmsg go to the
 // listener; io_uring_setup and open_by_handle_at, which would get past the
 // filter, fail with ENOSYS, as does every call of another architecture's
-// ABI; the rest are allowed.
-std::vector<gopp::unix::SockFilter> Program(bool network);
+// ABI; the rest are allowed. Without detect, for a job with caps.sandbox
+// (SANDBOX-009), no call goes to a listener.
+std::vector<gopp::unix::SockFilter> Program(bool network, bool detect = true);
 
 // One line of the report per violation, and back.
 std::string Encode(const Violation& v);

@@ -410,6 +410,30 @@ TEST_F(RustTest, RUST001_S06_AConfigurationWithoutARustToolchainCantBuildRust) {
     for (const char* s : {"\"tool\"", "rule.rust.executable", "\"linux-amd64\"", "names no rust toolchain"}) EXPECT_NE(e.find(s), std::string::npos) << s << "\n" << e;
 }
 
+// Rule 3 and S15: the Cargo workspace's .cargo/config.toml is a declared
+// input, passed with --config; the configuration of the directories above
+// it, the Jolt workspace's and its parent's, isn't read, and would fail
+// every compile.
+TEST_F(RustTest, RUST001_S15_TheWorkspacesCargoConfigAppliesAndNoOtherDoes) {
+    write("tool/.cargo/config.toml", "[env]\nGREETING = \"hello from config\"\n");
+    write("tool/src/main.rs", "#[cfg(from_parent)]\ncompile_error!(\"a parent's .cargo/config.toml was read\");\n\n"
+                              "fn main() {\n    println!(\"{}\", env!(\"GREETING\"));\n}\n");
+    const std::string parent = "[build]\nrustflags = [\"--cfg\", \"from_parent\"]\n";
+    write(".cargo/config.toml", parent);
+    WriteFile(Join(base, ".cargo/config.toml"), parent);
+    auto r = run({"tool"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    const std::string cmd = command(r, "rust.build");
+    EXPECT_NE(cmd.find("--cargo-config=tool/.cargo/config.toml\n"), std::string::npos) << cmd;
+    EXPECT_EQ(runProgram(out("tool/bin/tool")), "hello from config\n");
+    // A declared input: changing it builds the binary again.
+    write("tool/.cargo/config.toml", "[env]\nGREETING = \"hello again\"\n");
+    r = run({"tool"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_TRUE(ranOne(r, "rust.build tool")) << printed;
+    EXPECT_EQ(runProgram(out("tool/bin/tool")), "hello again\n");
+}
+
 // Rule 8 and S12: for the musl target, rustc's host triple
 // x86_64-unknown-linux-gnu, the build script, host code, is linked with the
 // glibc gcc that host_toolchain names, and the program with the

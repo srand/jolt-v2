@@ -160,6 +160,15 @@ its line and the value, and no build starts.
   `****`, and the value never appears in Jolt's output, logs,
   fingerprints, `jolt inspect` or anything sent to the scheduler or the
   shared cache. Changing it doesn't run the job again.
+- **`caps.sandbox`**: for jobs that start Jolt sandboxes of their own, such
+  as Jolt's own tests. On Linux the job runs without violation detection:
+  Linux allows one seccomp listener per process, so the job gets none and
+  the sandboxes it starts install theirs and detect their own jobs'
+  violations. The job itself is confined as any other: what it can't see
+  still looks as if it doesn't exist, its writes outside its directories
+  are refused and its connections fail, but none of that is reported or
+  fails the job; it fails only when its command does. Any machine offers
+  it. On macOS and Windows it changes nothing but the fingerprint.
 
 ## Environment
 
