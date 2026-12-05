@@ -342,3 +342,29 @@ TEST_F(OverrideTest, DSL028_AStatementAnOverrideCantHoldIsAnError) {
         failsNaming(r, {"jolt.build:6:3:", "the override of the task \"zlib\" can't hold"});
     }
 }
+
+// With a configuration's presets (DSL-027): they apply before everything
+// the task gets, the task's own body after them, and its overrides last.
+TEST_F(OverrideTest, DSL028_DSL027_AnOverrideAppliesAfterTheConfigurationsPresetsAndTheTasksBody) {
+    write("jolt.workspace", "workspace {\n  default_config = linux-amd64-gcc\n  include        = [\"third_party/joltpkgs\"]\n}\n"
+                            "config linux-amd64-gcc {\n  os        = \"linux\"\n  arch      = \"amd64\"\n  toolchain = \"gcc\"\n  use preset.deep\n}\n");
+    const std::string preset = "\npreset deep {\n  http.strip = 7\n}\n";
+    auto strip = [this]() -> std::int64_t {
+        auto r = evaluate({"zlib.src"});
+        EXPECT_EQ(r.exit_code, 0) << errors(r);
+        const DeclaredJob* j = job(instance(r, "zlib.src@linux-amd64-gcc"), "http");
+        return j ? j->fields.at("strip").i : -1;
+    };
+    // The task's own http.strip = 1 replaces the preset's.
+    app(preset);
+    EXPECT_EQ(strip(), 1);
+    // The override's replaces both.
+    app(preset + "\noverride task zlib.src { http.strip = 3 }\n");
+    EXPECT_EQ(strip(), 3);
+    // Without the task's own value, the preset's applies.
+    write("third_party/joltpkgs/pkgs/zlib/jolt.build", std::string("task zlib.src {\n  use rule.http.get\n  http.url    = \"https://example.org/zlib-1.3.2.tar.gz\"\n"
+                                                                   "  http.sha256 = \"") +
+                                                           sha132 + "\"\n}\n");
+    app(preset);
+    EXPECT_EQ(strip(), 7);
+}
