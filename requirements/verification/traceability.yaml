@@ -548,14 +548,20 @@ requirements:
         ref: tests/ident/ident_test.cpp#IDENT001.TheToolchainSpecsKeyCoversWhatDiscoveryDependsOn
       - kind: unit
         ref: tests/ident/nix_test.cpp#DIST005.TheClosureOfTheSameRootsIsKeptAndReused
-      # Rule 9: as and ld of the toolchain's own directories, never of the
-      # client's PATH, with a directory of failing as and ld first on it;
-      # the static link's and libc++'s files and include directory. With
+      # Rule 9: as, ld and ar of the toolchain's own directories, never of
+      # the client's PATH, with a directory of failing as, ld and ar first
+      # on it (gcc's ar is /usr/bin/<target>-ar where there is one); the
+      # static link's and libc++'s files and include directory; the files
+      # the linker's --trace names are runtime files, not programs. With
       # the machine's gcc and clang, skipped without them, libc.a or libc++.
       - kind: integration
-        ref: tests/ident/ident_test.cpp#IDENT001.S15_TheClientsPathDoesntChooseAGccToolchainsAsAndLd
+        ref: tests/ident/ident_test.cpp#IDENT001.S15_TheClientsPathDoesntChooseAGccToolchainsAsLdAndAr
       - kind: integration
-        ref: tests/ident/ident_test.cpp#IDENT001.S15_TheClientsPathDoesntChooseAClangToolchainsAsAndLd
+        ref: tests/ident/ident_test.cpp#IDENT001.S15_TheClientsPathDoesntChooseAClangToolchainsAsLdAndAr
+      - kind: integration
+        ref: tests/ident/ident_test.cpp#IDENT001.TheLinkersTraceFilesAreAGccToolchainsRuntimeFilesNotPrograms
+      - kind: integration
+        ref: tests/ident/ident_test.cpp#IDENT001.TheLinkersTraceFilesAreAClangToolchainsRuntimeFilesNotPrograms
       - kind: integration
         ref: tests/ident/ident_test.cpp#IDENT001.S16_AStaticLinksAndLibcxxsFilesArePartOfAClangToolchainsIdentity
   - id: CACHE-001
@@ -947,12 +953,21 @@ requirements:
         ref: tests/acceptance/named_toolchain_test.cpp#NamedToolchainTest.SANDBOX001_S22_ACrossToolchainsJobCantLinkAnUndeclaredLibraryOfUsrTripleLib
       - kind: security
         ref: tests/acceptance/named_toolchain_test.cpp#NamedToolchainTest.SANDBOX001_S22_ACrossToolchainsJobCantLinkAnUndeclaredLibraryOfUsrTripleLib
-      # S23: the machine's clang and gcc link with /usr/bin/ld while a
-      # directory of failing as and ld is first on PATH, as in a Nix shell.
+      # S23: the machine's clang and gcc link with /usr/bin/ld, and archive
+      # a library with their own ar (IDENT-001 rule 9), while a directory
+      # of failing as, ld and ar is first on PATH, as in a Nix shell.
       - kind: integration
         ref: tests/acceptance/named_toolchain_test.cpp#NamedToolchainTest.SANDBOX001_S23_AMachineClangToolchainLinksWithTheMachinesLdInsideANixShell
       - kind: integration
         ref: tests/acceptance/named_toolchain_test.cpp#NamedToolchainTest.SANDBOX001_S23_AMachineGccToolchainLinksWithTheMachinesLdInsideANixShell
+      # Rule 9: the PATH of a job of the machine's gcc and clang, which a
+      # job of the test program prints, holds no library directory (none of
+      # those -print-search-dirs reports that isn't a program directory,
+      # /usr/lib/x86_64-linux-gnu, /lib64...).
+      - kind: integration
+        ref: tests/acceptance/named_toolchain_test.cpp#NamedToolchainTest.SANDBOX001_AMachineGccToolchainsJobPathHoldsNoLibraryDirectory
+      - kind: integration
+        ref: tests/acceptance/named_toolchain_test.cpp#NamedToolchainTest.SANDBOX001_AMachineClangToolchainsJobPathHoldsNoLibraryDirectory
       # Rule 16: a dependency artifact's directory that also holds workspace
       # files is staged file by file, not shown as one producer's view.
       - kind: acceptance

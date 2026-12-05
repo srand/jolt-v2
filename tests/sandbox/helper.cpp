@@ -811,9 +811,9 @@ std::optional<int> HelperMain(int argc, char** argv) {
                       Base(argv[0]) == "fake-cross-clang")) {
         return fakeClang(argc, argv);
     }
-    // As "ld" or "as": another assembler or linker than the toolchain's, on
-    // the client's PATH (IDENT-001 rule 9).
-    if (argc >= 1 && (Base(argv[0]) == "ld" || Base(argv[0]) == "as")) {
+    // As "ld", "as" or "ar": another assembler, linker or archiver than the
+    // toolchain's, on the client's PATH (IDENT-001 rule 9).
+    if (argc >= 1 && (Base(argv[0]) == "ld" || Base(argv[0]) == "as" || Base(argv[0]) == "ar")) {
         errOut("fake " + Base(argv[0]) + ": not the toolchain's\n");
         return 1;
     }
@@ -916,6 +916,9 @@ std::string FakeClangToolchain(const std::string& root) {
         Remove(Join(bin, p));
         Symlink(HelperProgram(), Join(bin, p));
     }
+    // Its archiver beside its drivers, where a toolchain outside the Nix
+    // store finds it (IDENT-001 rule 9).
+    WriteFile(Join(bin, "ar"), "", 0777);
     MkdirAll(Join(root, "include"));
     WriteFile(Join(root, "lib/gcc/x86_64-linux-gnu/16/crtbegin.o"), "crtbegin\n");
     MkdirAll(Join(root, "sub/dir"));
@@ -942,9 +945,9 @@ std::string FakeCrossClangToolchain(const std::string& root, const std::string& 
     return bin;
 }
 
-std::string FakeAssemblerAndLinker(const std::string& dir) {
+std::string FakeBinutils(const std::string& dir) {
     MkdirAll(dir);
-    for (const char* p : {"as", "ld"}) {
+    for (const char* p : {"as", "ld", "ar"}) {
         Remove(Join(dir, p));
         Symlink(HelperProgram(), Join(dir, p));
     }

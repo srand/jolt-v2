@@ -353,7 +353,7 @@ namespace {
 // collect2's -v output and the linker's --trace name them: the programs it
 // runs (the first word of each command line they print), and the runtime
 // files, linker scripts and libraries it reads, those a linker script names
-// included, which --trace names too.
+// included, which --trace names too, each alone on its line.
 struct TrialLink {
     std::vector<std::string> programs;
     std::vector<std::string> files;
@@ -418,23 +418,32 @@ TrialLink trialLink(const std::string& cxx, const std::string& cc, const EnvOver
     out.libcxx = libcxx && texts[libcxxLink].has_value();
     for (const auto& text : texts) {
         if (!text) continue;
-        bool lineStart = true;
-        std::size_t k = 0;
-        while (k < text->size()) {
-            std::size_t end = text->find_first_of(" \t\n\r", k);
-            if (end == std::string::npos) end = text->size();
-            std::string tok = text->substr(k, end - k);
-            bool first = lineStart && !tok.empty();
-            if (!tok.empty()) lineStart = false;
-            if (end < text->size() && (*text)[end] == '\n') lineStart = true;
-            k = end + 1;
-            while (!tok.empty() && (tok.front() == '(' || tok.front() == '"' || tok.front() == '\'')) tok.erase(0, 1);
-            while (!tok.empty() && (tok.back() == ')' || tok.back() == '"' || tok.back() == '\'' || tok.back() == ':')) tok.pop_back();
-            if (!tok.starts_with('/')) continue;
-            const std::string p = normal(tok);
-            if (p == dir || p.starts_with(dir + "/")) continue;  // its own temporary files
-            if (!isRegularFile(p)) continue;
-            add(first ? out.programs : out.files, p);
+        for (std::size_t k = 0; k < text->size();) {
+            std::size_t nl = text->find('\n', k);
+            if (nl == std::string::npos) nl = text->size();
+            const std::string line = text->substr(k, nl - k);
+            k = nl + 1;
+            std::vector<std::string> toks;
+            for (std::size_t a = 0; a < line.size();) {
+                std::size_t end = line.find_first_of(" \t\r", a);
+                if (end == std::string::npos) end = line.size();
+                if (end > a) toks.push_back(line.substr(a, end - a));
+                a = end + 1;
+            }
+            for (std::size_t t = 0; t < toks.size(); ++t) {
+                std::string tok = toks[t];
+                while (!tok.empty() && (tok.front() == '(' || tok.front() == '"' || tok.front() == '\'')) tok.erase(0, 1);
+                while (!tok.empty() && (tok.back() == ')' || tok.back() == '"' || tok.back() == '\'' || tok.back() == ':')) tok.pop_back();
+                if (!tok.starts_with('/')) continue;
+                const std::string p = normal(tok);
+                if (p == dir || p.starts_with(dir + "/")) continue;  // its own temporary files
+                if (!isRegularFile(p)) continue;
+                // A program is the first word of a command line; a line of
+                // one path alone is a file the linker's --trace names, a
+                // runtime file, whose directory isn't one of the toolchain's
+                // programs (SANDBOX-001 rule 9).
+                add(t == 0 && toks.size() > 1 ? out.programs : out.files, p);
+            }
         }
     }
     (void)os::RemoveAll(dir);
@@ -520,10 +529,11 @@ std::variant<ToolchainSpec, std::string> DiscoverGnuToolchain(const std::string&
         }
     }
     // A toolchain outside the Nix store finds the programs its drivers run
-    // by name, as and ld, in its program directories and its drivers'
-    // directories, by the path each is named or found by and the one it
-    // resolves to, never on the client's PATH (IDENT-001 rule 9): a Nix
-    // shell's ld is a wrapper script that the toolchain's jobs can't run.
+    // by name, as and ld, and its archiver ar, in its program directories
+    // and its drivers' directories, by the path each is named or found by
+    // and the one it resolves to, never on the client's PATH (IDENT-001
+    // rule 9): a Nix shell's ld is a wrapper script that the toolchain's
+    // jobs can't run.
     // A Nix toolchain finds them on the PATH its driver is found on
     // (CXX-005, DIST-005).
     const bool nixToolchain = normal(cxx).starts_with("/nix/store/");
@@ -533,10 +543,6 @@ std::variant<ToolchainSpec, std::string> DiscoverGnuToolchain(const std::string&
             if (std::find(driverDirs.begin(), driverDirs.end(), dir) == driverDirs.end()) driverDirs.push_back(dir);
         }
     }
-    auto ar = resolveProgram("ar", env);
-    if (!ar) return std::string("the archiver ar isn't found on PATH");
-    spec.ar = *ar;
-    addProgram(spec.ar);
     // Its search directories, in one call rather than one -print-prog-name
     // or -print-file-name per file: Jolt searches them as the driver does.
     auto dirs = Output({cxx, "-print-search-dirs"}, with);
@@ -581,12 +587,31 @@ std::variant<ToolchainSpec, std::string> DiscoverGnuToolchain(const std::string&
     // <prog> where the driver runs a program it doesn't find there from.
     std::vector<const char*> progs = {"as", "ld"};
     if (kind == "gcc") progs = {"cc1", "cc1plus", "collect2", "as", "ld", "lto-wrapper", "liblto_plugin.so"};
-    for (const char* prog : progs) {
+    auto lookUp = [&](const std::string& prog) {
         std::optional<std::string> found = findIn(spec.program_dirs, prog);
         if (!found && !spec.target.empty()) found = byName(spec.target + "-" + prog);
         if (!found) found = byName(prog);
-        if (found) addProgram(*found);
+        return found;
+    };
+    for (const char* prog : progs) {
+        if (auto found = lookUp(prog)) addProgram(*found);
     }
+    // The archiver that cxx.archive runs and the rules pass to a build
+    // system (CXX-004): for a toolchain outside the store, found as as and
+    // ld are, never on the client's PATH, whose ar in a Nix shell is Nix's
+    // (IDENT-001 rule 9); for a Nix toolchain, ar on its driver's PATH.
+    auto ar = nixToolchain ? resolveProgram("ar", env) : lookUp("ar");
+    if (!ar && nixToolchain) return std::string("the archiver ar isn't found on PATH");
+    if (!ar) {
+        std::string where;
+        for (const auto* list : {&spec.program_dirs, &driverDirs}) {
+            for (const auto& d : *list) where += (where.empty() ? "" : ", ") + d;
+        }
+        return std::format("{}: the archiver {}ar isn't found in the toolchain's program directories or its drivers' directories ({})", cxx,
+                           spec.target.empty() ? "" : spec.target + "-ar or ", where);
+    }
+    spec.ar = *ar;
+    addProgram(spec.ar);
     // The driver may run the assembler, and collect2 the linker, by their
     // plain names, whatever -print-prog-name reports: from PATH, which for
     // a toolchain outside the store is its program and drivers' directories,

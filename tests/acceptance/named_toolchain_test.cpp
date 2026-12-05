@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <cstdlib>
 #include <optional>
+#include <set>
 
 using namespace jolt::engine;
 using namespace jolt::testing;
@@ -132,11 +133,18 @@ protected:
     // SANDBOX-001 rule 9, S23: in a Nix shell, whose PATH has first a
     // directory with an ld and as that a machine toolchain's job can't run
     // (here programs that fail), the machine's toolchain links with its
-    // own ld, of its driver's directory /usr/bin.
+    // own ld, of its driver's directory /usr/bin; and, its ar first on that
+    // PATH too, archives a library with its own ar (IDENT-001 rule 9, S15).
     void machineToolchainLinksWithItsOwnLd(const std::string& kind, const std::string& cxx, const std::string& cc) {
         if (auto why = machineToolchain(kind, cxx, cc)) GTEST_SKIP() << *why;
         if (!IsRegular("/usr/bin/ld")) GTEST_SKIP() << "there is no /usr/bin/ld";
-        const std::string fake = FakeAssemblerAndLinker(Join(Dir(ws), "nixshell"));
+        write("lib/jolt.build", "task lib {\n  use rule.cxx.library\n  cxx.sources = [\"a.cpp\"]\n  cxx.headers = [\"a.h\"]\n"
+                                "  export headers { incpaths = [\".\"] }\n}\n");
+        write("lib/a.h", "#pragma once\nconst char* greeting();\n");
+        write("lib/a.cpp", "#include \"a.h\"\nconst char* greeting() { return \"hello\"; }\n");
+        write("app/jolt.build", "task app {\n  use rule.cxx.executable\n  requires    = [lib]\n  cxx.sources = [\"main.cpp\"]\n}\n");
+        write("app/main.cpp", "#include <iostream>\n#include \"a.h\"\nint main() { std::cout << greeting() << \"\\n\"; }\n");
+        const std::string fake = FakeBinutils(Join(Dir(ws), "nixshell"));
         const std::string path(gopp::os::Getenv("PATH").view());
         gopp::os::Setenv("PATH", fake + ":" + path);
         auto r = run({"app@linux-amd64"});
@@ -144,6 +152,62 @@ protected:
         ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
         EXPECT_EQ(program(), "hello\n");
         EXPECT_EQ(printed.find("not the toolchain's"), std::string::npos) << printed;
+        EXPECT_NE(printed.find("cxx.archive liblib.a"), std::string::npos) << printed;
+    }
+
+    // SANDBOX-001 rule 9: the PATH of a job of the machine's toolchain
+    // lists the directories of its programs and no library directory, as
+    // those of the runtime files its linker's --trace names
+    // (/usr/lib/x86_64-linux-gnu, /lib64, gcc's /usr/lib/gcc/<triple>/<n>).
+    void machineToolchainsJobPathHoldsNoLibraryDirectory(const std::string& kind, const std::string& cxx, const std::string& cc) {
+        if (auto why = machineToolchain(kind, cxx, cc)) GTEST_SKIP() << *why;
+        HelperOnPath();  // host jolttest
+        write("rules/hosts.rules", "host jolttest\n");
+        write("rules/path.rules", "rule path {\n  use host.jolttest\n  job {\n    outputs = [\"path.txt\"]\n"
+                                  "    run     = [\"${host.jolttest}\", \"__jolt-test\", \"getenv\", \"PATH\", \"${out}/path.txt\"]\n  }\n"
+                                  "  export out { files = outputs(\"\") }\n}\n");
+        write("app/jolt.build", "task app {\n  use rule.path\n}\n");
+        auto r = run({"app@linux-amd64"});
+        ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+        const std::string jobPath = ReadFile(Join(ws, ".jolt/out/linux-amd64/app/out/path.txt"));
+        // The library directories the driver reports that aren't also
+        // program directories, and the system library directories.
+        std::set<std::string> programDirs, libraryDirs;
+        auto dirsOf = [](const std::string& list, std::set<std::string>& to, const std::set<std::string>* except) {
+            std::string rest = list;
+            if (rest.starts_with("=")) rest.erase(0, 1);
+            for (std::size_t a = 0; a <= rest.size();) {
+                std::size_t c = rest.find(':', a);
+                if (c == std::string::npos) c = rest.size();
+                if (auto d = Canonical(rest.substr(a, c - a)); c > a && !d.empty() && !(except && except->contains(d))) to.insert(d);
+                a = c + 1;
+            }
+        };
+        auto dirs = jolt::ident::Output({cxx, "-print-search-dirs"}).value_or("");
+        for (int pass = 0; pass < 2; ++pass) {
+            for (std::size_t k = 0; k < dirs.size();) {
+                std::size_t nl = dirs.find('\n', k);
+                if (nl == std::string::npos) nl = dirs.size();
+                const std::string line = dirs.substr(k, nl - k);
+                k = nl + 1;
+                if (pass == 0 && line.starts_with("programs: ")) dirsOf(line.substr(10), programDirs, nullptr);
+                if (pass == 1 && line.starts_with("libraries: ")) dirsOf(line.substr(11), libraryDirs, &programDirs);
+            }
+        }
+        ASSERT_FALSE(libraryDirs.empty()) << dirs;
+        for (const char* d : {"/lib", "/lib64", "/usr/lib", "/usr/lib64", "/usr/lib/x86_64-linux-gnu"}) {
+            if (auto c = Canonical(d); !c.empty()) libraryDirs.insert(c);
+        }
+        ASSERT_FALSE(jobPath.empty());
+        for (std::size_t a = 0; a <= jobPath.size();) {
+            std::size_t c = jobPath.find(':', a);
+            if (c == std::string::npos) c = jobPath.size();
+            const std::string entry = jobPath.substr(a, c - a);
+            a = c + 1;
+            EXPECT_FALSE(libraryDirs.contains(Canonical(entry))) << entry << " on the job's PATH " << jobPath;
+        }
+        // The driver's directory is on it.
+        EXPECT_NE((":" + jobPath + ":").find(":" + Dir(cxx) + ":"), std::string::npos) << jobPath;
     }
 };
 
@@ -353,4 +417,12 @@ TEST_F(NamedToolchainTest, SANDBOX001_S23_AMachineClangToolchainLinksWithTheMach
 
 TEST_F(NamedToolchainTest, SANDBOX001_S23_AMachineGccToolchainLinksWithTheMachinesLdInsideANixShell) {
     machineToolchainLinksWithItsOwnLd("gcc", "/usr/bin/g++", "/usr/bin/gcc");
+}
+
+TEST_F(NamedToolchainTest, SANDBOX001_AMachineGccToolchainsJobPathHoldsNoLibraryDirectory) {
+    machineToolchainsJobPathHoldsNoLibraryDirectory("gcc", "/usr/bin/g++", "/usr/bin/gcc");
+}
+
+TEST_F(NamedToolchainTest, SANDBOX001_AMachineClangToolchainsJobPathHoldsNoLibraryDirectory) {
+    machineToolchainsJobPathHoldsNoLibraryDirectory("clang", "/usr/bin/clang++", "/usr/bin/clang");
 }

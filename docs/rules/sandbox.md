@@ -155,7 +155,7 @@ A job's environment holds only:
 
 | Variable | Value |
 | --- | --- |
-| `PATH` | The directories of its toolchain's programs and of its host programs. A gcc or clang of the machine finds `as` and `ld` there in its own directories, never in those of your shell's `PATH` ([Configurations and toolchains](../guide/configurations.md#toolchains-installed-on-the-machine)). |
+| `PATH` | The directories of its toolchain's programs, not of its runtime files or libraries, and of its host programs. A gcc or clang of the machine finds `as`, `ld` and `ar` there in its own directories, never in those of your shell's `PATH` ([Configurations and toolchains](../guide/configurations.md#toolchains-installed-on-the-machine)). |
 | `HOME` | Its private home directory. |
 | `TMPDIR`, `TEMP`, `TMP` | Its private temp directory. |
 | `LANG` | `C.UTF-8` |

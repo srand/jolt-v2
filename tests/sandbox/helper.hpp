@@ -75,8 +75,8 @@
 // as lib<name>.so or lib<name>.a in one of them ("cannot find -l<name>"
 // otherwise); with -Wl,--trace a link prints what it reads.
 //
-// Run through links called as and ld (FakeAssemblerAndLinker), it fails,
-// printing "fake as: not the toolchain's" or "fake ld: ...".
+// Run through links called as, ld and ar (FakeBinutils), it fails,
+// printing "fake as: not the toolchain's" or "fake ld: ..." or "fake ar: ...".
 //
 // Run through a link called nix-store, it prints "error: fake nix-store
 // failure" and a second line to stderr and exits with 3 (DIST-005).
@@ -172,9 +172,9 @@ inline constexpr const char* FakeCrossLibDir = "/usr/aarch64-linux-gnu/lib";
 // shows at FakeCrossLibDir, crt1.o, libc.so and libz.so. Returns its bin.
 std::string FakeCrossClangToolchain(const std::string& root, const std::string& sysdir);
 
-// Creates dir with the test program in it as as and ld, which fail
-// printing "fake as: not the toolchain's" (or ld), and returns it.
-std::string FakeAssemblerAndLinker(const std::string& dir);
+// Creates dir with the test program in it as as, ld and ar, which fail
+// printing "fake as: not the toolchain's" (or ld, ar), and returns it.
+std::string FakeBinutils(const std::string& dir);
 
 // This process's environment with dir first on its PATH: the environment
 // of a client that finds the fake Nix programs there (DIST-005).

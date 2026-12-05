@@ -263,14 +263,17 @@ libc++'s include directories and runtime files, whatever `-stdlib` a task
 uses. Upgrading the compiler therefore rebuilds what it compiled; your
 checkout path or user name never does.
 
-The `as` and `ld` that a gcc or clang of the machine runs by name are
-those of its program directories (`-print-search-dirs`) and of its
-drivers' directories, both as named or found on `PATH` (`/usr/bin` for
+The `as` and `ld` that a gcc or clang of the machine runs by name, and
+the archiver `ar` that `cxx.archive` runs (and CMake and Meson are given),
+each also with the target as a prefix (`x86_64-linux-gnu-ar`), are those
+of its program directories (`-print-search-dirs`) and of its drivers'
+directories, both as named or found on `PATH` (`/usr/bin` for
 `/usr/bin/clang++`) and as their links resolve (`/usr/lib/llvm-21/bin`),
 never those of your shell's `PATH`: in a `nix-shell`, where `ld` on `PATH`
-is Nix's wrapper script, the machine's clang still links with
-`/usr/bin/ld`, and the toolchain's identity is the same as outside it, as
-long as the archiver `ar`, which is found on `PATH`, is the same.
+is Nix's wrapper script and `ar` Nix's, the machine's clang still links
+with `/usr/bin/ld` and archives with `/usr/bin/ar`, and the toolchain's
+identity is the same as outside it. Ubuntu's gcc, whose target is
+`x86_64-linux-gnu`, archives with `/usr/bin/x86_64-linux-gnu-ar`.
 
 ### Nix toolchains
 

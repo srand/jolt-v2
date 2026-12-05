@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <functional>
 #include <optional>
+#include <set>
 
 using namespace jolt::ident;
 namespace os = gopp::os;
@@ -325,13 +326,17 @@ std::variant<ToolchainSpec, std::string> discoverWithPathFirst(const std::string
     return DiscoverGnuToolchain(kind, driver, &env);
 }
 
-void clientsPathDoesntChooseAsAndLd(const std::string& kind, const std::string& driver) {
+bool hasFile(const std::vector<std::string>& files, const std::string& name) {
+    return std::any_of(files.begin(), files.end(), [&](const std::string& f) { return filepath::Base(f).str() == name; });
+}
+
+void clientsPathDoesntChooseAsLdAndAr(const std::string& kind, const std::string& driver) {
     if (!jolt::testing::IsRegular(driver)) GTEST_SKIP() << "there is no " << driver;
     if (!jolt::testing::IsRegular("/usr/bin/ld")) GTEST_SKIP() << "there is no /usr/bin/ld";
     const std::string home(os::Getenv("HOME").view());
     const std::string fake = jolt::testing::Join(home.empty() ? std::string(".") : home, ".cache", "jolt-tests",
-                                                 "as-ld-" + std::to_string(os::Getpid()) + "-" + kind);
-    jolt::testing::FakeAssemblerAndLinker(fake);
+                                                 "as-ld-ar-" + std::to_string(os::Getpid()) + "-" + kind);
+    jolt::testing::FakeBinutils(fake);
     auto with = discoverWithPathFirst(kind, driver, fake);
     auto without = discoverWithPathFirst(kind, driver, "");
     jolt::testing::RemoveAll(fake);
@@ -344,6 +349,19 @@ void clientsPathDoesntChooseAsAndLd(const std::string& kind, const std::string& 
     if (jolt::testing::IsRegular("/usr/bin/as")) {
         EXPECT_NE(std::find(s.programs.begin(), s.programs.end(), "/usr/bin/as"), s.programs.end());
     }
+    // Its archiver, which cxx.archive runs: <target>-ar or ar of its program
+    // directories or its drivers' directories, never the client's PATH's.
+    EXPECT_FALSE(s.ar.starts_with(fake + "/")) << s.ar;
+    EXPECT_EQ(s.ar, std::get<ToolchainSpec>(without).ar);
+    std::vector<std::string> dirs = {filepath::Dir(driver).str(), filepath::Dir(jolt::testing::Canonical(driver)).str()};
+    for (const auto& d : s.program_dirs) dirs.push_back(filepath::Clean(d).str());
+    EXPECT_NE(std::find(dirs.begin(), dirs.end(), filepath::Dir(s.ar).str()), dirs.end()) << s.ar;
+    const std::string arName = filepath::Base(s.ar).str();
+    EXPECT_TRUE(arName == "ar" || arName == s.target + "-ar") << s.ar;
+    if (!s.target.empty() && jolt::testing::IsRegular("/usr/bin/" + s.target + "-ar")) {
+        EXPECT_EQ(s.ar, "/usr/bin/" + s.target + "-ar");  // Ubuntu's gcc: /usr/bin/x86_64-linux-gnu-ar
+    }
+    EXPECT_NE(std::find(s.programs.begin(), s.programs.end(), s.ar), s.programs.end());
     EXPECT_EQ(s.programs, std::get<ToolchainSpec>(without).programs);
     auto a = ToolchainIdentity(s), b = ToolchainIdentity(std::get<ToolchainSpec>(without));
     ASSERT_TRUE(std::holds_alternative<Digest>(a)) << std::get<std::string>(a);
@@ -351,18 +369,51 @@ void clientsPathDoesntChooseAsAndLd(const std::string& kind, const std::string& 
     EXPECT_EQ(Hex(std::get<Digest>(a)), Hex(std::get<Digest>(b)));
 }
 
-bool hasFile(const std::vector<std::string>& files, const std::string& name) {
-    return std::any_of(files.begin(), files.end(), [&](const std::string& f) { return filepath::Base(f).str() == name; });
+// SANDBOX-001 rule 9: the files the trial links' --trace names, each alone
+// on its line, are runtime files, not programs; so no program of the
+// machine's toolchain lies in a library directory that isn't also one of
+// its program directories (the job's PATH lists the programs' directories).
+void traceFilesAreRuntimeFiles(const std::string& kind, const std::string& driver) {
+    if (!jolt::testing::IsRegular(driver)) GTEST_SKIP() << "there is no " << driver;
+    auto found = DiscoverGnuToolchain(kind, driver);
+    ASSERT_TRUE(std::holds_alternative<ToolchainSpec>(found)) << std::get<std::string>(found);
+    const auto& s = std::get<ToolchainSpec>(found);
+    std::set<std::string> programDirs, libraryDirs;
+    for (const auto& d : s.program_dirs) {
+        if (auto c = jolt::testing::Canonical(d); !c.empty()) programDirs.insert(c);
+    }
+    for (const auto& d : s.library_dirs) {
+        if (auto c = jolt::testing::Canonical(d); !c.empty() && !programDirs.contains(c)) libraryDirs.insert(c);
+    }
+    // The system library directories a default link reads from.
+    for (const char* d : {"/lib", "/lib64", "/usr/lib", "/usr/lib64", "/usr/lib/x86_64-linux-gnu"}) {
+        if (auto c = jolt::testing::Canonical(d); !c.empty()) libraryDirs.insert(c);
+    }
+    for (const auto& p : s.programs) {
+        const std::string dir = jolt::testing::Canonical(filepath::Dir(p).str());
+        EXPECT_FALSE(libraryDirs.contains(dir)) << p << " is filed as a program, in the library directory " << dir;
+        EXPECT_FALSE(p.ends_with(".o") || p.ends_with(".a") || p.find(".so.") != std::string::npos) << p << " is filed as a program";
+    }
+    // What a default link reads, which --trace names, among the runtime files.
+    EXPECT_TRUE(hasFile(s.runtime_files, "crti.o"));
+    EXPECT_TRUE(hasFile(s.runtime_files, "crtbeginS.o"));
+    EXPECT_TRUE(std::any_of(s.runtime_files.begin(), s.runtime_files.end(), [](const std::string& f) {
+        return filepath::Base(f).str().starts_with("libc.so.");
+    }));
 }
 
 }  // namespace
 
-// IDENT-001 rule 9: a toolchain finds as and ld in its own directories,
-// never on the client's PATH, where a directory with other as and ld comes
-// first: its identity is the same as without it.
-TEST(IDENT001, S15_TheClientsPathDoesntChooseAGccToolchainsAsAndLd) { clientsPathDoesntChooseAsAndLd("gcc", "/usr/bin/g++"); }
+// IDENT-001 rule 9: a toolchain finds as, ld and ar in its own
+// directories, never on the client's PATH, where a directory with other
+// as, ld and ar comes first: its identity is the same as without it.
+TEST(IDENT001, S15_TheClientsPathDoesntChooseAGccToolchainsAsLdAndAr) { clientsPathDoesntChooseAsLdAndAr("gcc", "/usr/bin/g++"); }
 
-TEST(IDENT001, S15_TheClientsPathDoesntChooseAClangToolchainsAsAndLd) { clientsPathDoesntChooseAsAndLd("clang", "/usr/bin/clang++"); }
+TEST(IDENT001, S15_TheClientsPathDoesntChooseAClangToolchainsAsLdAndAr) { clientsPathDoesntChooseAsLdAndAr("clang", "/usr/bin/clang++"); }
+
+TEST(IDENT001, TheLinkersTraceFilesAreAGccToolchainsRuntimeFilesNotPrograms) { traceFilesAreRuntimeFiles("gcc", "/usr/bin/g++"); }
+
+TEST(IDENT001, TheLinkersTraceFilesAreAClangToolchainsRuntimeFilesNotPrograms) { traceFilesAreRuntimeFiles("clang", "/usr/bin/clang++"); }
 
 // IDENT-001 rule 9, SANDBOX-001 rule 3: the files of the machine's clang's
 // static link and libc++ link, and libc++'s include directory, are part of
