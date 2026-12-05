@@ -11,6 +11,7 @@
 #include <gopp/sync.hpp>
 
 #include <algorithm>
+#include <format>
 #include <mutex>
 #include <vector>
 
@@ -21,8 +22,10 @@ using namespace gopp;
 namespace {
 
 // Every recipe file of the workspace containing cwd, as paths relative to
-// cwd, or an error message.
-std::variant<std::vector<std::string>, std::string> workspaceFiles(const std::string& cwd) {
+// cwd, or an error message. Each listed rules directory that doesn't exist
+// or isn't a directory adds an error to problems (DSL-011 rule 3); the
+// other files are still formatted.
+std::variant<std::vector<std::string>, std::string> workspaceFiles(const std::string& cwd, std::vector<std::string>& problems) {
     auto found = engine::FindWorkspace(cwd, cwd);
     if (auto* e = std::get_if<1>(&found)) return *e;
     const std::string root = std::get<0>(found);
@@ -58,6 +61,15 @@ std::variant<std::vector<std::string>, std::string> workspaceFiles(const std::st
     rel.insert(rel.end(), recipes->begin(), recipes->end());
     // The files directly in each rules directory (DSL-011).
     for (const auto& r : ws.rules) {
+        auto [info, serr] = os::Stat(filepath::Join(root, r.dir));
+        if (serr || !info->IsDir()) {
+            auto [wsRel, wrerr] = filepath::Rel(cwd, filepath::Join(root, "jolt.workspace"));
+            const std::string wsPath = wrerr ? filepath::Join(root, "jolt.workspace").str() : wsRel.str();
+            problems.push_back(dsl::Error{wsPath, r.pos,
+                                          std::format("the rules directory \"{}\" {}", r.written, serr ? "doesn't exist" : "isn't a directory")}
+                                   .String());
+            continue;
+        }
         std::vector<std::string> rules;
         auto [entries, derr] = os::ReadDir(filepath::Join(root, r.dir));
         for (const auto& e : entries) {
@@ -83,15 +95,20 @@ std::variant<std::vector<std::string>, std::string> workspaceFiles(const std::st
 int Fmt(const FmtOptions& fo, const std::string& cwd, io::Writer& out, io::Writer& err) {
     bool check = fo.check;
     std::vector<std::string> paths = fo.paths;
+    int code = 0;
     if (paths.empty()) {
-        auto files = workspaceFiles(cwd);
+        std::vector<std::string> problems;
+        auto files = workspaceFiles(cwd, problems);
         if (auto* e = std::get_if<std::string>(&files)) {
             fmt::Println(err, "jolt fmt: {}", *e);
             return 2;
         }
         paths = std::get<std::vector<std::string>>(files);
+        for (const auto& p : problems) {
+            fmt::Println(err, "{}", p);
+            code = 1;
+        }
     }
-    int code = 0;
     for (const auto& path : paths) {
         std::string full = filepath::IsAbs(path) ? path : filepath::Join(cwd, path).str();
         auto [data, rerr] = os::ReadFile(full);

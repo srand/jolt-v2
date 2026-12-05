@@ -130,6 +130,34 @@ TEST_F(FmtTest, DSL017_WithoutPathsFormatsEachRulesDirectory) {
     EXPECT_EQ(read(unlisted), "rule  w {\n}\n");
 }
 
+// DSL-011 rule 3: a listed rules directory that doesn't exist is an error
+// naming it and its line; the other files are still formatted.
+TEST_F(FmtTest, DSL011_ARulesDirectoryThatDoesntExistIsReportedAndTheRestFormatted) {
+    write("jolt.workspace", "workspace {\n  rules = [\n    \"build/rules\",\n    \"tools/rulez\",\n  ]\n}\n");
+    auto rule = write("build/rules/x.rules", "rule  x {\n}\n");
+    auto recipe = write("a/jolt.build", messy);
+    EXPECT_EQ(run({}), 1);
+    const std::string e = err.String().str();
+    EXPECT_NE(e.find("jolt.workspace:4:"), std::string::npos) << e;
+    EXPECT_NE(e.find("the rules directory \"tools/rulez\" doesn't exist"), std::string::npos) << e;
+    EXPECT_EQ(read(rule), "rule x {\n}\n");
+    EXPECT_EQ(read(recipe), canonical);
+}
+
+// DSL-017 rule 11: jolt fmt formats the workspace root's files, not those
+// of the workspaces it includes (DSL-022).
+TEST_F(FmtTest, DSL017_WithoutPathsLeavesIncludedWorkspacesAlone) {
+    write("jolt.workspace", "workspace {\n  include = [\"third_party/lib\"]\n}\n");
+    write("third_party/lib/jolt.workspace", "workspace {\n  rules = \"rules\"\n}\n");
+    auto included = write("third_party/lib/jolt.build", messy);
+    auto includedRule = write("third_party/lib/rules/r.rules", "rule  r {\n}\n");
+    auto own = write("app/jolt.build", messy);
+    EXPECT_EQ(run({}), 0) << err.String().str();
+    EXPECT_EQ(read(own), canonical);
+    EXPECT_EQ(read(included), messy);
+    EXPECT_EQ(read(includedRule), "rule  r {\n}\n");
+}
+
 TEST_F(FmtTest, CheckWithoutPathsListsUnformattedFilesRelativeToCwd) {
     write("jolt.workspace", "workspace {\n}\n");
     write("a/jolt.build", canonical);

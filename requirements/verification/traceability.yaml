@@ -139,6 +139,10 @@ requirements:
       - kind: acceptance
         ref: tests/cli/fmt_test.cpp#FmtTest.DSL017_WithoutPathsFormatsEachRulesDirectory
       - kind: acceptance
+        ref: tests/cli/fmt_test.cpp#FmtTest.DSL017_WithoutPathsLeavesIncludedWorkspacesAlone
+      - kind: acceptance
+        ref: tests/cli/fmt_test.cpp#FmtTest.DSL011_ARulesDirectoryThatDoesntExistIsReportedAndTheRestFormatted
+      - kind: acceptance
         ref: tests/lsp/server_test.cpp#IDE001.TheRulesOfEachRulesDirectoryAreKnownAlsoUnsaved
       # host_toolchain (last rule, S06, S07): read by LoadWorkspaceSettings,
       # checked against the workspace's toolchains by dsl::HostToolchain,
