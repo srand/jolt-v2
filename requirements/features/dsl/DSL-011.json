@@ -4,14 +4,14 @@
   "type": "functional",
   "priority": "high",
   "status": "approved",
-  "intent": "Developers and operators keep a workspace's shared settings (exclusions, rule location, cache and scheduler addresses, default configuration) in one file, checked like any recipe.",
+  "intent": "Developers and operators keep a workspace's shared settings (exclusions, rule locations, cache and scheduler addresses, default configuration) in one file, checked like any recipe.",
   "preconditions": [
     "The workspace contains a jolt.workspace file at its root."
   ],
   "rules": [
     "jolt.workspace contains exactly one workspace { ... } block, and any number of config blocks (DSL-005).",
     "exclude lists directories, relative to the workspace root, that recipe discovery doesn't walk (ENGINE-001).",
-    "rules names the directory, relative to the workspace root, that holds the workspace's *.rules and *.classes files.",
+    "rules names the workspace's rules directories, relative to the workspace root, that hold its *.rules and *.classes files: one directory, as rules = \"rules\", or a list of them, as rules = [\"rules\", \"build/rules\"]. Of each directory, the files directly in it are read, not those of its subdirectories. rules = [] and a workspace block without rules give the workspace no rules directory. Where a requirement says the workspace's rules directory, it means each of its rules directories. The order of the list doesn't matter: a rule, class, host program, system library or toolchain defined in two files, of one rules directory or of two, is an error naming the name and both files and lines. A listed directory that doesn't exist, or isn't a directory, is an error naming it and the file and line of its entry in jolt.workspace. A directory listed twice, also as another spelling of the same path (rules and ./rules/), is an error naming the directory and the lines of both entries.",
     "A rule, class or host program (DSL-015) in <rules>/<file>.rules or <file>.classes is referenced by its name, prefixed with rule., class. or host.; builtin rules, classes and host programs shipped with Jolt are referenced the same way, and a workspace one with the same name as a builtin one is an error naming both.",
     "cache { url = ... } and scheduler { url = ... } give the addresses of the shared cache and the scheduler; a url that isn't https is an error (SEC-INV-001). The user's client.conf may replace them (DSL-026).",
     "ca = \"<path>\" names a PEM file, relative to the workspace root, with certificates that clients trust in addition to the OS's root certificates (SEC-001). The user's client.conf may replace it (DSL-026).",
@@ -29,7 +29,11 @@
     "DSL-011-S04",
     "DSL-011-S05",
     "DSL-011-S06",
-    "DSL-011-S07"
+    "DSL-011-S07",
+    "DSL-011-S08",
+    "DSL-011-S09",
+    "DSL-011-S10",
+    "DSL-011-S11"
   ],
   "contracts": [],
   "decisions": [

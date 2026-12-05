@@ -62,3 +62,42 @@ Feature: Configure the workspace in jolt.workspace
     Given line 4 of "jolt.workspace" is "  host_toolchain = \"rust\""
     When the user runs "jolt build lib"
     Then the build fails before it starts, with an error naming "rust", "jolt.workspace" line 4 and saying that host_toolchain names a C/C++ toolchain
+
+  @DSL-011-S08
+  Scenario: Rules are found in each of the listed rules directories
+    Given the workspace block of "jolt.workspace" sets rules = ["build/rules", "tools/rules"]
+    And "build/rules/pb.rules" defines rule "pb"
+    And "tools/rules/lint.rules" defines rule "lint"
+    And the task "api" has use rule.pb and use rule.lint
+    When the task "api" is evaluated
+    Then it uses the rule defined in "build/rules/pb.rules" and the rule defined in "tools/rules/lint.rules"
+
+  @DSL-011-S09
+  Scenario: A rule defined in two rules directories is an error
+    Given the workspace block of "jolt.workspace" sets rules = ["build/rules", "tools/rules"]
+    And line 3 of "build/rules/pb.rules" defines rule "pb"
+    And line 7 of "tools/rules/more.rules" defines rule "pb"
+    When the user runs "jolt build"
+    Then the build fails
+    And the error names the rule "pb", "build/rules/pb.rules" line 3 and "tools/rules/more.rules" line 7
+
+  @DSL-011-S10
+  Scenario: A rules directory that doesn't exist is an error naming its entry
+    Given line 5 of "jolt.workspace" is "  rules = [\"build/rules\", \"tools/rulez\"]"
+    And "tools/rulez" doesn't exist
+    When the user runs "jolt build"
+    Then the build fails
+    And the error names "tools/rulez" and "jolt.workspace" line 5
+
+  @DSL-011-S11
+  Scenario: A rules directory listed twice is an error
+    Given lines 5 to 8 of "jolt.workspace" are:
+      """
+        rules = [
+          "build/rules",
+          "./build/rules/",
+        ]
+      """
+    When the user runs "jolt build"
+    Then the build fails
+    And the error names "build/rules" and "jolt.workspace" lines 6 and 7
