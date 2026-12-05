@@ -2638,7 +2638,8 @@ private:
                     }
                 }
             }
-            for (const auto& [name, def] : tasks_) ruleAddresses_->merge(dsl::UseBlockReads(def));
+            // Also the use blocks of the overrides that amend it (DSL-028).
+            for (const auto& [name, def] : tasks_) ruleAddresses_->merge(dsl::UseBlockReads(amended(def)));
         }
         return ruleAddresses_->contains(address);
     }
