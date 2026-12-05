@@ -281,6 +281,10 @@ public:
     // (DOWNLOAD-001, DOCKER-002, DOCKER-003); tests give a transport that
     // trusts their server.
     void SetHttp(download::Options o) { http_ = std::move(o); }
+    // Whether it discovers the toolchains again, ignoring the discoveries
+    // the local cache keeps, and keeps the new ones: jolt build
+    // --probe-toolchains (IDENT-003).
+    void SetProbeToolchains(bool probe) { probe_toolchains_ = probe; }
     // How git jobs run git (DOWNLOAD-002); tests give the environment that
     // trusts their server.
     void SetGit(git::Options o) { git_ = std::move(o); }
@@ -504,6 +508,7 @@ private:
     ident::WorkspaceIndex index_;  // the hashes of input, header, host program and library files
     bool save_index_ = true;
     download::Options http_;
+    bool probe_toolchains_ = false;  // IDENT-003
     git::Options git_;
     std::shared_ptr<const Machine> machine_;  // SANDBOX-005, SANDBOX-006, SANDBOX-007
     SharedIncludeRecords shared_;

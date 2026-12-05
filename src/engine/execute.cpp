@@ -482,7 +482,7 @@ std::variant<ident::GoToolchain, std::string> Executor::discoverGo(const dsl::Co
         env = nix_->variables;
         nixPath = nix_->Variable("PATH").value_or("");
     }
-    auto found = ident::DiscoverGo(absoluteNormal(*exe), index_, cache_.Dir(), env, nixPath);
+    auto found = ident::DiscoverGo(absoluteNormal(*exe), index_, cache_.Dir(), env, nixPath, probe_toolchains_);
     if (auto* e = std::get_if<std::string>(&found)) return std::format("the configuration \"{}\" needs go: {}", c.name, *e);
     auto& g = std::get<ident::GoToolchain>(found);
     // Of the definition's version (DSL-023).
@@ -579,9 +579,9 @@ std::variant<Executor::Toolchain, std::string> Executor::discoverToolchain(const
             if (nix_ && nixVariables_) {
                 auto exe = findProgram(drivers[k]);
                 if (!exe) found = std::format("{}: the compiler isn't found", drivers[k]);
-                else found = ident::CachedDiscoverGnuToolchain(kind, absoluteNormal(*exe), &nix_->variables, cc, cache_.Dir());
+                else found = ident::CachedDiscoverGnuToolchain(kind, absoluteNormal(*exe), &nix_->variables, cc, cache_.Dir(), probe_toolchains_);
             } else {
-                found = ident::CachedDiscoverGnuToolchain(kind, drivers[k], nullptr, cc, cache_.Dir());
+                found = ident::CachedDiscoverGnuToolchain(kind, drivers[k], nullptr, cc, cache_.Dir(), probe_toolchains_);
             }
             if (auto* s = std::get_if<ident::ToolchainSpec>(&found); s && !dsl::ToolchainVersionMatches(named->version, s->version)) {
                 if (!other) other = std::format("{} is version {}", s->cxx, s->version);

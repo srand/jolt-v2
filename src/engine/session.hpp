@@ -40,6 +40,9 @@ struct SessionOptions {
     bool keep_going = false;
     bool force = false;  // jolt build --force: the requested task instances' jobs miss the cache (ENGINE-007)
     std::string salt;    // jolt build --salt: in every job's fingerprint (ENGINE-008)
+    // jolt build --probe-toolchains: discover every toolchain the build
+    // uses again, ignoring the discoveries the local cache keeps (IDENT-003).
+    bool probe_toolchains = false;
     // -v: 0 the default level, 1 verbose, 2 debug (ENGINE-006). The build's
     // jolt.log always has the debug level.
     int verbosity = 0;

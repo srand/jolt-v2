@@ -4,6 +4,7 @@
 #include "ident/run.hpp"
 #include "ident/tree.hpp"
 
+#include <gopp/os.hpp>
 #include <gopp/path/filepath.hpp>
 
 #include <algorithm>
@@ -12,6 +13,7 @@
 namespace jolt::ident {
 
 namespace filepath = gopp::filepath;
+namespace os = gopp::os;
 
 std::string GoVersion(const std::string& goversion) {
     std::string v = goversion.substr(0, goversion.find_first_of(" \t\r\n"));
@@ -20,6 +22,7 @@ std::string GoVersion(const std::string& goversion) {
 }
 
 std::variant<GoEnv, std::string> QueryGo(const std::string& exe, const EnvOverlay& env) {
+    CountToolchainDiscovery();
     OutputOptions o;
     o.env = env;
     o.with_stderr = true;
@@ -73,13 +76,63 @@ Digest GoNixIdentity(const std::string& version, const std::vector<std::string>&
     return h.Final();
 }
 
+namespace {
+
+constexpr std::string_view goHeader = "jolt go toolchain 1";
+
+// QueryGo, kept in dir between runs (IDENT-003): under this program, exe
+// and the variables go and the drivers read (rule 2); for a go outside the
+// Nix store, or found on a PATH outside it, with exe's DiscoveryFileStamp
+// (rule 4), and for one in it while exe exists (rule 3).
+std::variant<GoEnv, std::string> cachedQueryGo(const std::string& exe, const EnvOverlay& env, const std::string& dir, bool probe) {
+    const std::string program = ProgramStamp();
+    if (dir.empty() || program.empty()) return QueryGo(exe, env);
+    const std::string key = std::format("{}\ngo\n{}\n", program, exe) +
+                            DiscoveryEnvironmentKey(&env, [](std::string_view n) { return n.starts_with("GO") || n.starts_with("CGO_"); });
+    const std::string file = filepath::Join(dir, "toolchain-specs", Hex(HashBytes(key))).str();
+    std::optional<std::string> stamps;
+    if (!InNixStore(exe) || !PathInStore(DiscoveryPath(&env))) stamps = DiscoveryFileStamp(exe);
+    auto encode = [&](const GoEnv& g) {
+        std::string out;
+        for (std::string_view f : {goHeader, std::string_view(Hex(HashBytes(key))), std::string_view(g.goroot), std::string_view(g.version)}) {
+            out += f;
+            out += '\0';
+        }
+        if (stamps) out += *stamps + '\0';
+        return out;
+    };
+    if (!probe) {
+        if (auto [data, err] = os::ReadFile(file); !err) {
+            std::string_view text = gopp::asStringView(data);
+            std::vector<std::string_view> fields;
+            for (std::size_t k = 0; k < text.size();) {
+                std::size_t end = text.find('\0', k);
+                if (end == std::string_view::npos) break;
+                fields.push_back(text.substr(k, end - k));
+                k = end + 1;
+            }
+            GoEnv g;
+            if (fields.size() >= 4) g = GoEnv{std::string(fields[2]), std::string(fields[3])};
+            if (fields.size() >= 4 && !g.goroot.empty() && !g.version.empty() && encode(g) == text &&
+                (stamps || !os::Stat(exe).second)) {
+                return g;
+            }
+        }
+    }
+    auto q = QueryGo(exe, env);
+    if (auto* g = std::get_if<GoEnv>(&q)) WriteCacheFile(file, encode(*g));
+    return q;
+}
+
+}  // namespace
+
 std::variant<GoToolchain, std::string> DiscoverGo(const std::string& exe, WorkspaceIndex& index, const std::string& cache_dir, const EnvOverlay& env,
-                                                  const std::string& nix_store_path) {
+                                                  const std::string& nix_store_path, bool probe) {
     GoToolchain t;
     auto [real, err] = CanonicalPath(exe);
     if (err) return std::format("{} can't be resolved: {}", exe, ErrorMessage(err));
     t.exe = real;
-    auto q = QueryGo(t.exe, env);
+    auto q = cachedQueryGo(t.exe, env, cache_dir, probe);
     if (auto* e = std::get_if<std::string>(&q)) return *e;
     t.goroot = std::get<GoEnv>(q).goroot;
     t.version = std::get<GoEnv>(q).version;

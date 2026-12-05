@@ -507,12 +507,12 @@ requirements:
   - id: IDENT-001
     # Rule 13, per machine: besides the identity's digest
     # (CachedToolchainIdentity, by size and modification time), what
-    # discovery finds of a toolchain whose files all lie in /nix/store, such
-    # as a Nix shell's, is kept in the local cache (CachedDiscoverGnuToolchain,
-    # under the drivers, their environment and this jolt binary), as is the
-    # store closure of a Nix toolchain and of the build's Nix environment
-    # (CachedStoreClosure, under its roots; DIST-005). A toolchain outside
-    # the store is discovered every time.
+    # discovery finds of a toolchain is kept in the local cache
+    # (CachedDiscoverGnuToolchain; IDENT-003, which also covers toolchains
+    # outside the store), as is the store closure of a Nix toolchain and of
+    # the build's Nix environment (CachedStoreClosure, under its roots;
+    # DIST-005). CachedToolchainSpec without a stamps function keeps only
+    # store toolchains (IDENT001_AToolchainWithFilesOutsideTheStoreIsntKept).
     implementation:
       - third_party/blake3
       - src/ident/hash.hpp
@@ -579,6 +579,24 @@ requirements:
         ref: tests/acceptance/needed_test.cpp#NeededTest.CACHE001_S11_StagingAnUnchangedArtifactAgainReadsNoneOfItsFiles
       - kind: acceptance
         ref: tests/acceptance/needed_test.cpp#NeededTest.CACHE001_S12_AStagedFileChangedInPlaceIsFoundTheNextTimeItIsStaged
+      # Rule 17: Store copies each file without write permission, keeping
+      # its executable flag; copies placed from the cache get the owner's
+      # write permission back. Rule 11's amendment: placing a file in
+      # .jolt/out by hard link (ENGINE-004 rule 15) records the cache file's
+      # new change time, and so does removing the link when the next build
+      # empties .jolt/out (.jolt/out.links lists the links, and
+      # LocalCache::RemovePlaced records the change time only if the file
+      # was as its record says): S17 watches the artifact's files with
+      # inotify while the second build places them. A requested artifact's
+      # lookup checks its files (rule 13: a corrupt one is a miss, with a
+      # warning), so that a write to a hard-linked file rebuilds it
+      # (ENGINE-004 S17).
+      - kind: acceptance
+        ref: tests/acceptance/needed_test.cpp#NeededTest.CACHE001_S17_AnArtifactsFilesHaveNoWritePermissionAndPlacingThemByHardLinkDoesntHashThemAgain
+      - kind: unit
+        ref: tests/cache/local_test.cpp#LocalCacheTest.CACHE001_AStoredFileHasNoWritePermissionAndKeepsItsExecutableFlag
+      - kind: unit
+        ref: tests/cache/local_test.cpp#LocalCacheTest.ENGINE004_AFilePlacedInJoltOutIsAHardLinkWhoseChangeTimeIsRecorded
       - kind: security
         ref: tests/cache/local_test.cpp#LocalCacheTest.S01_DefaultLocationIsPerUserAndPrivate
       - kind: unit
@@ -1002,12 +1020,23 @@ requirements:
       - kind: acceptance
         ref: tests/acceptance/cxx_rules_test.cpp#CxxRulesTest.SANDBOX001_AHeadersArtifactWithWorkspaceAndGeneratedHeadersIsStagedWhole
   - id: ENGINE-004
+    # Rule 15: LocalCache::ExtractFile with Place::out tries FICLONE (go++'s
+    # unix::IoctlFileClone), then a hard link to the cache's read-only file,
+    # then a copy; a clone or a copy keeps the executable flag and gets the
+    # owner's write permission. clonefile (macOS) and ReFS block cloning
+    # (Windows) are TODOs until go++ runs there: those fall back to a hard
+    # link or a copy. S15 needs a file system that clones (Btrfs, XFS):
+    # JOLT_TEST_REFLINK_DIR names one, else it is skipped where the tests'
+    # own can't (ext4 and tmpfs here). S16 puts the cache on $TMPDIR, and is
+    # skipped where that is the workspace's file system.
     implementation:
       - src/engine/execute.hpp
       - src/engine/execute.cpp
       - src/engine/session.cpp
       - src/engine/build.cpp
+      - src/cache/local.hpp
       - src/cache/local.cpp
+      - third_party/go++/x/sys/src/unix_linux.cpp
     evidence:
       - kind: acceptance
         ref: tests/acceptance/execute_test.cpp#ExecuteTest.ENGINE004
@@ -1015,6 +1044,20 @@ requirements:
         ref: tests/acceptance/needed_test.cpp#NeededTest.ENGINE004
       - kind: unit
         ref: tests/engine/build_test.cpp#ENGINE004
+      - kind: acceptance
+        ref: tests/acceptance/needed_test.cpp#PlaceTest.ENGINE004_S14_ARequestedArtifactsFilesAreHardLinksWhereTheFileSystemCantCloneThem
+      - kind: acceptance
+        ref: tests/acceptance/needed_test.cpp#PlaceTest.ENGINE004_S15_ARequestedArtifactsFilesAreClonesWhereTheFileSystemSupportsReflinks
+      - kind: acceptance
+        ref: tests/acceptance/needed_test.cpp#PlaceTest.ENGINE004_S16_ARequestedArtifactsFilesAreCopiesWhereTheLocalCacheIsOnAnotherFileSystem
+      - kind: acceptance
+        ref: tests/acceptance/needed_test.cpp#PlaceTest.ENGINE004_S17_WritingToAHardLinkedFileOfJoltOutMakesTheNextBuildBuildItAgain
+      - kind: unit
+        ref: tests/cache/local_test.cpp#LocalCacheTest.ENGINE004_AFilePlacedInJoltOutIsAHardLinkWhoseChangeTimeIsRecorded
+      - kind: unit
+        ref: tests/cache/local_test.cpp#LocalCacheTest.ENGINE004_AWriteToAPlacedHardLinkIsFoundCorrupt
+      - kind: unit
+        ref: tests/cache/local_test.cpp#LocalCacheTest.ENGINE004_AFilePlacedOnAnotherFileSystemIsACopy
   - id: ENGINE-005
     implementation:
       - src/engine/execute.cpp
@@ -1435,6 +1478,69 @@ requirements:
         ref: tests/dist/wire_test.cpp#WireIDENT002
       - kind: contract
         ref: tests/cache/contract_test.cpp#ContractIDENT002
+  - id: IDENT-003
+    # A C or C++ toolchain's discovery (DiscoverGnuToolchain) is kept in the
+    # local cache's toolchain-specs/, or a worker's cache directory, under
+    # ToolchainSpecKey (rule 2: this jolt binary by path, size and
+    # modification time, the kind, the drivers as named, and the variables
+    # the drivers read, PATH included, from the Nix environment or this
+    # process). ToolchainStamps (rules 3 and 4) is nothing for a toolchain
+    # whose drivers, PATH and files all lie in /nix/store, kept while its
+    # store paths exist; for any other it is the path each driver resolves
+    # to and the inode number, size and modification time (ns) of the file
+    # there and of each program discovery found (the as, ld and ar among
+    # them), and the inode number and modification time of each directory
+    # searched for as, ld and ar (program directories, drivers' directories,
+    # and a Nix toolchain's PATH): compared before the kept result is used,
+    # any difference discovers again and replaces it (rule 5). go env's
+    # GOROOT and version are kept the same way (DiscoverGo, with go's
+    # DiscoveryFileStamp). jolt build --probe-toolchains ignores what is
+    # kept and keeps the new result (rule 6). Identities, and so
+    # fingerprints, are computed from the spec either way (rule 7): the
+    # acceptance tests find every job in the cache under its first
+    # fingerprint after a kept and after a new discovery. The acceptance
+    # tests use a fake clang whose drivers log each run (logged-clang++,
+    # tests/sandbox/helper.hpp); S07 needs a Nix shell's g++ on PATH and
+    # counts discoveries (ToolchainDiscoveries).
+    implementation:
+      - src/ident/fingerprint.hpp
+      - src/ident/fingerprint.cpp
+      - src/ident/go.hpp
+      - src/ident/go.cpp
+      - src/engine/execute.hpp
+      - src/engine/execute.cpp
+      - src/engine/session.hpp
+      - src/engine/session.cpp
+      - src/cli/build.hpp
+      - src/cli/build.cpp
+      - src/cli/main.cpp
+      - src/dist/worker_toolchains.cpp
+      - src/dist/worker.cpp
+    evidence:
+      - kind: acceptance
+        ref: tests/acceptance/named_toolchain_test.cpp#KeptDiscoveryTest.IDENT003_S01_ASecondBuildWithAnUnchangedToolchainRunsNoneOfItsDrivers
+      - kind: acceptance
+        ref: tests/acceptance/named_toolchain_test.cpp#KeptDiscoveryTest.IDENT003_S02_AReplacedDriverIsDiscoveredAgain
+      - kind: acceptance
+        ref: tests/acceptance/named_toolchain_test.cpp#KeptDiscoveryTest.IDENT003_S03_AReplacedAssemblerIsDiscoveredAgain
+      - kind: acceptance
+        ref: tests/acceptance/named_toolchain_test.cpp#KeptDiscoveryTest.IDENT003_S04_AProgramAddedToADirectoryDiscoverySearchedIsNoticed
+      - kind: acceptance
+        ref: tests/acceptance/named_toolchain_test.cpp#KeptDiscoveryTest.IDENT003_S05_AChangedPathIsDiscoveredAgain
+      - kind: acceptance
+        ref: tests/acceptance/named_toolchain_test.cpp#KeptDiscoveryTest.IDENT003_S06_ProbeToolchainsDiscoversAgainThoughNothingChanged
+      - kind: acceptance
+        ref: tests/acceptance/named_toolchain_test.cpp#NamedToolchainTest.IDENT003_S07_ANixToolchainIsReusedWhileItsStorePathsExist
+      - kind: unit
+        ref: tests/ident/ident_test.cpp#FingerprintTest.IDENT003_AToolchainOutsideTheStoreIsKeptWhileItIsAsItWas
+      - kind: unit
+        ref: tests/ident/ident_test.cpp#FingerprintTest.IDENT003_AStoreToolchainHasNoStampsUnlessItsPathOrDriversLeaveTheStore
+      - kind: unit
+        ref: tests/ident/ident_test.cpp#FingerprintTest.IDENT003_AnEntryWithStampsIsntUsedWithoutThem
+      - kind: unit
+        ref: tests/ident/ident_test.cpp#IDENT001.TheToolchainSpecsKeyCoversWhatDiscoveryDependsOn
+      - kind: unit
+        ref: tests/ident/go_test.cpp#IDENT003
   - id: DSL-012
     implementation:
       - src/dsl/rules.cpp

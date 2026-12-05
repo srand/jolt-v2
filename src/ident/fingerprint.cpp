@@ -26,6 +26,7 @@ namespace jolt::ident {
 
 namespace os = gopp::os;
 namespace filepath = gopp::filepath;
+namespace syscall = gopp::syscall;
 
 namespace {
 
@@ -483,6 +484,16 @@ std::optional<std::string> FindLibraryFile(const ToolchainSpec& spec, const std:
     return std::nullopt;
 }
 
+namespace {
+
+std::atomic<std::uint64_t> discoveries{0};
+
+}  // namespace
+
+std::uint64_t ToolchainDiscoveries() { return discoveries.load(); }
+
+void CountToolchainDiscovery() { ++discoveries; }
+
 std::variant<ToolchainSpec, std::string> DiscoverGnuToolchain(const std::string& kind, const std::string& driver, const EnvOverlay* env,
                                                               const std::string& cc_driver) {
     // The driver runs with env's variables, and programs are found on its
@@ -492,6 +503,7 @@ std::variant<ToolchainSpec, std::string> DiscoverGnuToolchain(const std::string&
     auto resolved = resolveProgram(driver, env);
     if (!resolved) return std::format("{}: the compiler isn't found", driver);
     const std::string cxx = *resolved;
+    ++discoveries;
     ToolchainSpec spec;
     spec.kind = kind;
     auto version = Output({cxx, kind == "gcc" ? "-dumpfullversion" : "-dumpversion"}, with);
@@ -731,7 +743,7 @@ bool driverVariable(std::string_view name) {
 // the first naming its key by its hash.
 constexpr std::string_view specHeader = "jolt toolchain spec 1";
 
-std::string encodeSpec(const std::string& key, const ToolchainSpec& s) {
+std::string encodeSpec(const std::string& key, const ToolchainSpec& s, const std::optional<std::string>& stamps) {
     std::string out;
     auto put = [&](std::string_view tag, std::string_view value) {
         out += tag;
@@ -753,11 +765,15 @@ std::string encodeSpec(const std::string& key, const ToolchainSpec& s) {
     for (const auto& p : s.library_dirs) put("library_dir", p);
     put("target", s.target);
     put("scan_deps", s.scan_deps);
+    // What it is compared with before it is used: none for a toolchain
+    // whose files all lie in /nix/store (IDENT-003 rules 3 and 4).
+    if (stamps) put("stamps", *stamps);
     put("end", "");
     return out;
 }
 
-std::optional<ToolchainSpec> decodeSpec(const std::string& key, std::string_view text) {
+std::optional<ToolchainSpec> decodeSpec(const std::string& key, std::string_view text, std::optional<std::string>& stamps) {
+    stamps.reset();
     std::vector<std::string_view> fields;
     for (std::size_t k = 0; k < text.size();) {
         std::size_t end = text.find('\0', k);
@@ -785,6 +801,7 @@ std::optional<ToolchainSpec> decodeSpec(const std::string& key, std::string_view
         else if (tag == "library_dir") s.library_dirs.emplace_back(v);
         else if (tag == "target") s.target = v;
         else if (tag == "scan_deps") s.scan_deps = v;
+        else if (tag == "stamps") stamps = v;
         else return std::nullopt;
     }
     if (s.kind.empty() || s.cxx.empty()) return std::nullopt;
@@ -816,21 +833,17 @@ bool StoreOnlyToolchainSpec(const ToolchainSpec& s) {
     return true;
 }
 
-std::optional<std::string> ToolchainSpecKey(const std::string& kind, const std::string& cxx_driver, const EnvOverlay* env, const std::string& cc_driver) {
-    std::string stamp = ProgramStamp();
-    if (stamp.empty()) return std::nullopt;
-    // A driver given by a path is used as given: it must be in the store.
-    for (const auto& d : {cxx_driver, cc_driver}) {
-        if (d.find('/') != std::string::npos && !inStore(absolute(d))) return std::nullopt;
-    }
+std::string DiscoveryEnvironmentKey(const EnvOverlay* env, const std::function<bool(std::string_view)>& also) {
     std::map<std::string, std::string> vars;  // the variables the drivers run with, of those that count
     for (const auto& e : os::Environ()) {
         std::string_view kv = e.view();
         auto eq = kv.find('=');
-        if (eq == std::string_view::npos || !driverVariable(kv.substr(0, eq))) continue;
-        vars[std::string(kv.substr(0, eq))] = std::string(kv.substr(eq + 1));
+        if (eq == std::string_view::npos) continue;
+        const std::string_view name = kv.substr(0, eq);
+        if (!driverVariable(name) && !(also && also(name))) continue;
+        vars[std::string(name)] = std::string(kv.substr(eq + 1));
     }
-    std::string key = std::format("{}\n{}\n{}\n{}\n", stamp, kind, cxx_driver, cc_driver);
+    std::string key;
     if (env) {
         for (const auto& [k, v] : *env) vars.erase(k);
         // As given, in order: the drivers run with exactly these.
@@ -839,43 +852,121 @@ std::optional<std::string> ToolchainSpecKey(const std::string& kind, const std::
     }
     key += "process\n";
     for (const auto& [k, v] : vars) key += k + "=" + v + '\0';
-    // The PATH programs are found on: every directory of it in the store,
-    // so that no program found, or not found, there can change.
-    std::string path;
-    bool given = false;
-    if (env) {
-        for (const auto& [k, v] : *env) {
-            if (k == "PATH") path = v, given = true;
-        }
-    }
-    if (!given) path = os::Getenv("PATH").str();
-    for (std::size_t k = 0; k <= path.size();) {
-        std::size_t colon = path.find(':', k);
-        if (colon == std::string::npos) colon = path.size();
-        if (colon > k && !inStore(path.substr(k, colon - k))) return std::nullopt;
-        k = colon + 1;
-    }
     return key;
 }
 
+std::string DiscoveryPath(const EnvOverlay* env) {
+    if (env) {
+        for (const auto& [k, v] : *env) {
+            if (k == "PATH") return v;
+        }
+    }
+    return os::Getenv("PATH").str();
+}
+
+bool PathInStore(const std::string& path) {
+    for (std::size_t k = 0; k <= path.size();) {
+        std::size_t colon = path.find(':', k);
+        if (colon == std::string::npos) colon = path.size();
+        if (colon > k && !inStore(path.substr(k, colon - k))) return false;
+        k = colon + 1;
+    }
+    return true;
+}
+
+std::string DiscoveryFileStamp(const std::string& path) {
+    // The file at path, a link not followed, and what it resolves to.
+    auto stampOf = [](const std::string& p, bool follow) {
+        syscall::Stat_t st;
+        if (follow ? syscall::Stat(p, &st) : syscall::Lstat(p, &st)) return std::string("-");
+        return std::format("{} {} {} {}", st.Ino, st.Size, st.Mtim.Nano(), st.Mode);
+    };
+    return std::format("{}\n {}\n {}\n {}\n", path, stampOf(path, false), weaklyCanonical(path), stampOf(path, true));
+}
+
+std::optional<std::string> ToolchainSpecKey(const std::string& kind, const std::string& cxx_driver, const EnvOverlay* env, const std::string& cc_driver) {
+    std::string stamp = ProgramStamp();
+    if (stamp.empty()) return std::nullopt;
+    return std::format("{}\n{}\n{}\n{}\n", stamp, kind, cxx_driver, cc_driver) + DiscoveryEnvironmentKey(env);
+}
+
+std::optional<std::string> ToolchainStamps(const ToolchainSpec& spec, const std::string& cxx_driver, const std::string& cc_driver, const EnvOverlay* env) {
+    const std::string path = DiscoveryPath(env);
+    // Rule 3: drivers given by a path in the store, or by name on a PATH
+    // all in the store, and every file the discovery found in the store.
+    bool store = PathInStore(path) && StoreOnlyToolchainSpec(spec);
+    for (const auto& d : {cxx_driver, cc_driver}) {
+        if (d.find('/') != std::string::npos && !inStore(absolute(d))) store = false;
+    }
+    if (store) return std::nullopt;
+    // Rule 4: where each driver as named resolves, and what it is; the as,
+    // ld and ar it runs, among the programs it runs, and what each is; the
+    // directories in which discovery searched for them.
+    std::string out;
+    std::vector<std::string> drivers = {cxx_driver, cc_driver.empty() ? spec.cc : cc_driver};
+    for (const auto& d : drivers) {
+        auto r = resolveProgram(d, env);
+        out += "driver " + d + "\n" + (r ? DiscoveryFileStamp(*r) : std::string("-\n"));
+    }
+    std::vector<std::string> programs = spec.programs;
+    for (const auto& p : {spec.cc, spec.cxx, spec.ar}) {
+        if (std::find(programs.begin(), programs.end(), p) == programs.end()) programs.push_back(p);
+    }
+    for (const auto& p : programs) out += "program " + DiscoveryFileStamp(p);
+    std::vector<std::string> dirs = spec.program_dirs;
+    for (const auto& d : {spec.cxx, spec.cc}) {
+        dirs.push_back(filepath::Dir(d).str());
+        dirs.push_back(filepath::Dir(weaklyCanonical(d)).str());
+    }
+    // A Nix toolchain finds them on its PATH (CXX-005).
+    if (inStore(spec.cxx) || weaklyCanonical(spec.cxx).starts_with("/nix/store/")) {
+        for (std::size_t k = 0; k <= path.size();) {
+            std::size_t colon = path.find(':', k);
+            if (colon == std::string::npos) colon = path.size();
+            if (colon > k) dirs.push_back(path.substr(k, colon - k));
+            k = colon + 1;
+        }
+    }
+    std::set<std::string> seen;
+    for (const auto& d : dirs) {
+        if (!seen.insert(d).second) continue;
+        syscall::Stat_t st;
+        out += "dir " + d + " " + (syscall::Stat(d, &st) ? std::string("-") : std::format("{} {}", st.Ino, st.Mtim.Nano())) + "\n";
+    }
+    return out;
+}
+
 std::variant<ToolchainSpec, std::string> CachedToolchainSpec(const std::string& dir, const std::string& key,
-                                                             const std::function<std::variant<ToolchainSpec, std::string>()>& discover) {
+                                                             const std::function<std::variant<ToolchainSpec, std::string>()>& discover,
+                                                             const std::function<std::optional<std::string>(const ToolchainSpec&)>& stamps, bool probe) {
     const std::string file = filepath::Join(dir, "toolchain-specs", Hex(HashBytes(key))).str();
-    if (auto [data, err] = os::ReadFile(file); !err) {
-        std::string text(gopp::asStringView(data));
-        if (auto s = decodeSpec(key, text); s && StoreOnlyToolchainSpec(*s)) return *s;
+    // --probe-toolchains discovers again whatever is kept (IDENT-003 rule 6).
+    if (!probe) {
+        if (auto [data, err] = os::ReadFile(file); !err) {
+            std::string text(gopp::asStringView(data));
+            std::optional<std::string> kept;
+            if (auto s = decodeSpec(key, text, kept)) {
+                // A store toolchain's while its store paths exist (IDENT-003
+                // rule 3); any other's while it is as it was (rule 4).
+                if (!kept && StoreOnlyToolchainSpec(*s)) return *s;
+                if (kept && stamps && stamps(*s) == kept) return *s;
+            }
+        }
     }
     auto found = discover();
-    if (auto* s = std::get_if<ToolchainSpec>(&found); s && StoreOnlyToolchainSpec(*s)) WriteCacheFile(file, encodeSpec(key, *s));
+    if (auto* s = std::get_if<ToolchainSpec>(&found)) {
+        std::optional<std::string> st = stamps ? stamps(*s) : std::nullopt;
+        if (st || StoreOnlyToolchainSpec(*s)) WriteCacheFile(file, encodeSpec(key, *s, st));
+    }
     return found;
 }
 
 std::variant<ToolchainSpec, std::string> CachedDiscoverGnuToolchain(const std::string& kind, const std::string& cxx_driver, const EnvOverlay* env,
-                                                                    const std::string& cc_driver, const std::string& dir) {
+                                                                    const std::string& cc_driver, const std::string& dir, bool probe) {
     auto discover = [&] { return DiscoverGnuToolchain(kind, cxx_driver, env, cc_driver); };
     auto key = dir.empty() ? std::nullopt : ToolchainSpecKey(kind, cxx_driver, env, cc_driver);
     if (!key) return discover();
-    return CachedToolchainSpec(dir, *key, discover);
+    return CachedToolchainSpec(dir, *key, discover, [&](const ToolchainSpec& s) { return ToolchainStamps(s, cxx_driver, cc_driver, env); }, probe);
 }
 
 Digest Fingerprint(const JobInfluences& j) {

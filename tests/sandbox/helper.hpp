@@ -73,6 +73,12 @@
 // (SANDBOX-001 rule 3). With -static it fails, as "cannot find -lc", unless
 // a library directory holds libc.a.
 //
+// Run through links called logged-clang++ and logged-clang
+// (FakeLoggedClangToolchain), it plays fake-clang++ and fake-clang, and
+// first appends its name and arguments, as one line, to <root>/drivers.log,
+// where it can write it (not in a job's sandbox); -print-search-dirs
+// reports the program directories <root>/bin and <root>/libexec (IDENT-003).
+//
 // Run through links called fake-cross-clang++ and fake-cross-clang
 // (FakeCrossClangToolchain), it plays a cross clang for aarch64 the same
 // way, with the library directories <root>/lib/gcc-cross/aarch64-linux-gnu/14
@@ -168,6 +174,12 @@ std::string FakeRustToolchain(const std::string& sysroot, const std::vector<std:
 // Creates a fake clang toolchain (see above) below root: <root>/bin with the
 // test program in it as fake-clang++ and fake-clang; returns its bin.
 std::string FakeClangToolchain(const std::string& root);
+
+// Creates a fake logged clang toolchain (see above) below root, as
+// FakeClangToolchain does, with the test program in <root>/bin as
+// logged-clang++ and logged-clang too, and an as and an ld in
+// <root>/libexec; returns its bin.
+std::string FakeLoggedClangToolchain(const std::string& root);
 
 // The target library directory of the fake cross toolchain.
 inline constexpr const char* FakeCrossLibDir = "/usr/aarch64-linux-gnu/lib";

@@ -10,6 +10,7 @@
 #include <gopp/time.hpp>
 
 #include <algorithm>
+#include <cstdint>
 #include <string>
 
 using namespace jolt::ident;
@@ -134,4 +135,38 @@ TEST(IDENT001, S11_AGoOnPathIsFoundWithItsLinksFollowed) {
     auto [src, serr] = os::Stat(filepath::Join(std::get<GoEnv>(q).goroot, "src"));
     EXPECT_TRUE(!serr && src->IsDir());
     EXPECT_EQ(std::get<GoEnv>(q).version, GoVersion(v->substr(0, v->find('\n'))));
+}
+
+// ---- IDENT-003: what go env reports is kept between runs, with the go on
+// PATH (skipped without one).
+
+TEST(IDENT003, AGoToolchainsDiscoveryIsKeptUntilProbed) {
+    auto exe = Output({"sh", "-c", "command -v go"});
+    if (!exe || exe->empty()) GTEST_SKIP() << "no go on PATH";
+    auto [home, ok] = os::LookupEnv("HOME");
+    const std::string base = filepath::Join(ok ? home.view() : ".", ".cache", "jolt-tests", "gokept-" + std::to_string(os::Getpid())).str();
+    (void)os::RemoveAll(base);
+    ASSERT_FALSE(os::MkdirAll(base + "/ws", 0777));
+    WorkspaceIndex index(base + "/ws", base + "/index");
+    const std::string go = exe->substr(0, exe->find('\n'));
+    const std::string cache = base + "/cache";
+    const std::uint64_t before = ToolchainDiscoveries();
+    auto first = DiscoverGo(go, index, cache);
+    ASSERT_EQ(first.index(), 0u) << std::get<1>(first);
+    EXPECT_EQ(ToolchainDiscoveries(), before + 1);
+    auto again = DiscoverGo(go, index, cache);
+    ASSERT_EQ(again.index(), 0u) << std::get<1>(again);
+    EXPECT_EQ(ToolchainDiscoveries(), before + 1) << "go env ran again";
+    EXPECT_EQ(std::get<GoToolchain>(again).goroot, std::get<GoToolchain>(first).goroot);
+    EXPECT_EQ(std::get<GoToolchain>(again).version, std::get<GoToolchain>(first).version);
+    EXPECT_EQ(std::get<GoToolchain>(again).identity, std::get<GoToolchain>(first).identity);
+    // --probe-toolchains runs it again, and keeps what it found.
+    (void)DiscoverGo(go, index, cache, {}, {}, /*probe=*/true);
+    EXPECT_EQ(ToolchainDiscoveries(), before + 2);
+    (void)DiscoverGo(go, index, cache);
+    EXPECT_EQ(ToolchainDiscoveries(), before + 2);
+    // Another environment for go is another key.
+    (void)DiscoverGo(go, index, cache, {{"GOFLAGS", "-mod=mod"}});
+    EXPECT_EQ(ToolchainDiscoveries(), before + 3);
+    (void)os::RemoveAll(base);
 }

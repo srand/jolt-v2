@@ -787,6 +787,19 @@ int fakeRust(int argc, char** argv) {
 int fakeClang(int argc, char** argv) {
     const std::string root = filepath::Dir(filepath::Dir(argv[0])).str();
     const bool cross = Base(argv[0]).starts_with("fake-cross-");
+    // logged-clang++ and logged-clang append their command line to
+    // <root>/drivers.log, where they can (IDENT-003), and search
+    // <root>/libexec for programs after <root>/bin.
+    const bool logged = Base(argv[0]).starts_with("logged-");
+    if (logged) {
+        std::string line = Base(argv[0]);
+        for (int k = 1; k < argc; ++k) line += std::string(" ") + argv[k];
+        auto [f, err] = os::OpenFile(Join(root, "drivers.log"), os::O_WRONLY_ | os::O_APPEND_ | os::O_CREATE_, 0666);
+        if (!err) {
+            (void)f->WriteString(line + "\n");
+            (void)f->Close();
+        }
+    }
     const std::string gcc = Join(root, cross ? "lib/gcc-cross/aarch64-linux-gnu/14" : "lib/gcc/x86_64-linux-gnu/16");
     const std::string up = cross ? std::string(FakeCrossLibDir) : Join(root, "lnk") + "/../lib64";
     bool compileOnly = false, trace = false;
@@ -796,7 +809,7 @@ int fakeClang(int argc, char** argv) {
             return 0;
         }
         if (!std::strcmp(argv[k], "-print-search-dirs")) {
-            out("programs: =" + root + "/bin\nlibraries: =" + gcc + ":" + up + "\n");
+            out("programs: =" + root + "/bin" + (logged ? ":" + root + "/libexec" : std::string()) + "\nlibraries: =" + gcc + ":" + up + "\n");
             return 0;
         }
         if (!std::strcmp(argv[k], "-E")) {
@@ -862,7 +875,7 @@ int fakeClang(int argc, char** argv) {
 std::optional<int> HelperMain(int argc, char** argv) {
     if (argc >= 1 && (Base(argv[0]) == "rustc" || Base(argv[0]) == "cargo")) return fakeRust(argc, argv);
     if (argc >= 1 && (Base(argv[0]) == "fake-clang++" || Base(argv[0]) == "fake-clang" || Base(argv[0]) == "fake-cross-clang++" ||
-                      Base(argv[0]) == "fake-cross-clang")) {
+                      Base(argv[0]) == "fake-cross-clang" || Base(argv[0]) == "logged-clang++" || Base(argv[0]) == "logged-clang")) {
         return fakeClang(argc, argv);
     }
     // As "ld", "as" or "ar": another assembler, linker or archiver than the
@@ -979,6 +992,18 @@ std::string FakeClangToolchain(const std::string& root) {
     Remove(Join(root, "lnk"));
     Symlink("sub/dir", Join(root, "lnk"));
     WriteFile(Join(root, "sub/lib64/libfake.a"), "!<arch>\n");
+    return bin;
+}
+
+std::string FakeLoggedClangToolchain(const std::string& root) {
+    const std::string bin = FakeClangToolchain(root);
+    for (const char* p : {"logged-clang++", "logged-clang"}) {
+        Remove(Join(bin, p));
+        Symlink(HelperProgram(), Join(bin, p));
+    }
+    // Its as and ld, in its second program directory.
+    WriteFile(Join(root, "libexec/as"), "as\n", 0777);
+    WriteFile(Join(root, "libexec/ld"), "ld\n", 0777);
     return bin;
 }
 

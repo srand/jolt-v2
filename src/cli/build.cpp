@@ -20,6 +20,7 @@ int Build(const BuildOptions& bo, const std::string& cwd, io::Writer& out, io::W
     opts.keep_going = bo.keep_going;
     opts.force = bo.force;
     opts.salt = bo.salt;
+    opts.probe_toolchains = bo.probe_toolchains;
     opts.verbosity = bo.verbosity;
     opts.requests = bo.requests;
     opts.remote = bo.remote;

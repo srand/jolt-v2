@@ -986,7 +986,10 @@ TEST_F(NeededTest, CACHE001_S12_AStagedFileChangedInPlaceIsFoundTheNextTimeItIsS
     ASSERT_EQ(read(lib), "lib\n");
     gopp::time::Sleep(20 * gopp::time::Millisecond);
     {
-        // Changed in place: the same inode, its first bytes overwritten.
+        // Changed in place: the same inode, its first bytes overwritten,
+        // once it is given the write permission it hasn't (CACHE-001 rule 17).
+        EXPECT_EQ(Perm(lib) & 0222, 0u);
+        ASSERT_TRUE(Chmod(lib, 0644));
         auto [f, err] = gopp::os::OpenFile(lib, gopp::os::O_RDWR_, 0);
         ASSERT_FALSE(err) << err.Error().view();
         f->WriteAt(gopp::as_bytes(std::string_view("LIB")), 0);
@@ -997,6 +1000,184 @@ TEST_F(NeededTest, CACHE001_S12_AStagedFileChangedInPlaceIsFoundTheNextTimeItIsS
     EXPECT_NE((printed + errors(r)).find(fp), std::string::npos) << printed << errors(r);
     EXPECT_NE((printed + errors(r)).find("corrupt"), std::string::npos) << printed << errors(r);
     EXPECT_FALSE(Exists(Join(cache, "artifacts", fp.substr(0, 2), fp)));
+}
+
+// ---- how a requested artifact's files are placed in .jolt/out: a clone, a
+// read-only hard link to the local cache's file, or a copy (ENGINE-004
+// rule 15, CACHE-001 rules 11 and 17)
+
+namespace {
+
+// app's job copies its executable tool.sh to its bin artifact's app.
+const char* exeRules = R"(host jolttest
+
+rule exe {
+  use host.jolttest
+  job {
+    inputs  = ["tool.sh"]
+    outputs = ["app"]
+    run     = ["${host.jolttest}", "__jolt-test", "copy", "tool.sh", "${out}/app"]
+  }
+  export bin { files = outputs("app") }
+}
+)";
+
+struct Inode {
+    std::uint64_t dev = 0, ino = 0, nlink = 0;
+    unsigned perm = 0;
+};
+
+std::optional<Inode> inodeOf(const std::string& p) {
+    gopp::syscall::Stat_t st;
+    if (gopp::syscall::Stat(p, &st)) return std::nullopt;
+    return Inode{static_cast<std::uint64_t>(st.Dev), static_cast<std::uint64_t>(st.Ino), static_cast<std::uint64_t>(st.Nlink), st.Mode & 07777u};
+}
+
+// Whether dir's file system clones files (FICLONE): a reflink of a file of
+// its own.
+bool clones(const std::string& dir) {
+    MkdirAll(dir);
+    const std::string a = Join(dir, ".clone-a"), b = Join(dir, ".clone-b");
+    WriteFile(a, "x");
+    bool ok = false;
+    {
+        auto [in, err] = gopp::os::Open(a);
+        auto [out, cerr] = gopp::os::Create(b);
+        if (!err && !cerr) ok = !gopp::unix::IoctlFileClone(static_cast<int>(out->Fd()), static_cast<int>(in->Fd()));
+        if (!err) (void)in->Close();
+        if (!cerr) (void)out->Close();
+    }
+    Remove(a);
+    Remove(b);
+    return ok;
+}
+
+class PlaceTest : public NeededTest {
+protected:
+    const std::string placed = ".jolt/out/linux-amd64-gcc/app/bin/app";
+
+    void SetUp() override {
+        NeededTest::SetUp();
+        if (IsSkipped()) return;
+        HelperOnPath();  // host jolttest
+        write("build/rules/test.rules", exeRules);
+        write("app/jolt.build", "task app {\n  use rule.exe\n}\n");
+        ASSERT_TRUE(WriteFile(Join(ws, "app/tool.sh"), "#!/bin/sh\necho tool\n", 0755));
+    }
+    // The file of app's bin artifact in the local cache, after a build r.
+    std::string cached(const SessionResult& r) {
+        const std::string fp = fingerprint(r, "app@linux-amd64-gcc");
+        return fp.size() == 64 ? Join(cache, "artifacts", fp.substr(0, 2), fp, "files", "app") : std::string();
+    }
+};
+
+}  // namespace
+
+TEST_F(PlaceTest, ENGINE004_S14_ARequestedArtifactsFilesAreHardLinksWhereTheFileSystemCantCloneThem) {
+    if (clones(Dir(ws))) GTEST_SKIP() << Dir(ws) << "'s file system clones files";
+    ASSERT_EQ(run({"app"}).exit_code, 0) << printed;
+    auto r = run({"app"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_TRUE(jobsOf(r, "job").empty());
+    auto out = inodeOf(Join(ws, placed));
+    auto in = inodeOf(cached(r));
+    ASSERT_TRUE(out && in);
+    if (out->dev != in->dev) GTEST_SKIP() << "the workspace and the local cache are on two file systems";
+    EXPECT_EQ(out->ino, in->ino);
+    EXPECT_EQ(out->perm & 0222, 0u) << std::oct << out->perm;
+    EXPECT_NE(out->perm & 0100, 0u) << std::oct << out->perm;
+    EXPECT_EQ(read(Join(ws, placed)), "#!/bin/sh\necho tool\n");
+}
+
+TEST_F(PlaceTest, ENGINE004_S15_ARequestedArtifactsFilesAreClonesWhereTheFileSystemSupportsReflinks) {
+    // A file system that clones files: JOLT_TEST_REFLINK_DIR's, or the
+    // tests' own if it does (Btrfs, XFS).
+    std::string base(gopp::os::Getenv("JOLT_TEST_REFLINK_DIR").view());
+    if (base.empty()) base = Dir(ws);
+    else base = Join(base, "jolt-place-" + std::to_string(gopp::os::Getpid()));
+    if (!clones(base)) GTEST_SKIP() << "no file system that clones files (FICLONE): " << base << "'s can't; set JOLT_TEST_REFLINK_DIR to a directory on Btrfs or XFS";
+    if (base != Dir(ws)) {
+        RemoveAll(Join(base, "ws"));
+        ASSERT_EQ(gopp::os::Rename(ws, Join(base, "ws")), nullptr);
+        ws = Join(base, "ws");
+        cache = Join(base, "cache");
+    }
+    ASSERT_EQ(run({"app"}).exit_code, 0) << printed;
+    auto r = run({"app"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    auto out = inodeOf(Join(ws, placed));
+    auto in = inodeOf(cached(r));
+    ASSERT_TRUE(out && in);
+    EXPECT_NE(out->ino, in->ino);
+    EXPECT_EQ(in->nlink, 1u);
+    EXPECT_NE(out->perm & 0100, 0u) << std::oct << out->perm;
+    EXPECT_EQ(read(Join(ws, placed)), "#!/bin/sh\necho tool\n");
+}
+
+TEST_F(PlaceTest, ENGINE004_S16_ARequestedArtifactsFilesAreCopiesWhereTheLocalCacheIsOnAnotherFileSystem) {
+    // The local cache in the temporary directory (a tmpfs here), the
+    // workspace in the home directory.
+    cache = Join(TempDir(), "jolt-place-cache-" + std::to_string(gopp::os::Getpid()));
+    RemoveAll(cache);
+    ASSERT_EQ(run({"app"}).exit_code, 0) << printed;
+    auto r = run({"app"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    auto out = inodeOf(Join(ws, placed));
+    auto in = inodeOf(cached(r));
+    RemoveAll(cache);
+    ASSERT_TRUE(out && in);
+    if (out->dev == in->dev) GTEST_SKIP() << TempDir() << " and " << ws << " are on one file system";
+    EXPECT_NE(out->ino, in->ino);
+    EXPECT_NE(out->perm & 0100, 0u) << std::oct << out->perm;
+    EXPECT_EQ(read(Join(ws, placed)), "#!/bin/sh\necho tool\n");
+}
+
+TEST_F(PlaceTest, ENGINE004_S17_WritingToAHardLinkedFileOfJoltOutMakesTheNextBuildBuildItAgain) {
+    if (clones(Dir(ws))) GTEST_SKIP() << Dir(ws) << "'s file system clones files";
+    auto first = run({"app"});
+    ASSERT_EQ(first.exit_code, 0) << errors(first) << printed;
+    const std::string fp = fingerprint(first, "app@linux-amd64-gcc");
+    ASSERT_EQ(fp.size(), 64u);
+    auto out = inodeOf(Join(ws, placed));
+    auto in = inodeOf(cached(first));
+    ASSERT_TRUE(out && in);
+    if (out->dev != in->dev) GTEST_SKIP() << "the workspace and the local cache are on two file systems";
+    ASSERT_EQ(out->ino, in->ino);
+    // The user gives the file write permission and appends a byte to it.
+    gopp::time::Sleep(20 * gopp::time::Millisecond);
+    ASSERT_TRUE(Chmod(Join(ws, placed), 0755));
+    ASSERT_TRUE(AppendFile(Join(ws, placed), "x"));
+    auto r = run({"app"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_NE(printed.find("warning: "), std::string::npos) << printed;
+    EXPECT_NE(printed.find(fp), std::string::npos) << printed;
+    EXPECT_NE(printed.find("corrupt"), std::string::npos) << printed;
+    EXPECT_EQ(jobsOf(r, "job"), std::vector<std::string>{"app@linux-amd64-gcc job app"});
+    EXPECT_EQ(read(Join(ws, placed)), "#!/bin/sh\necho tool\n");
+}
+
+TEST_F(NeededTest, CACHE001_S17_AnArtifactsFilesHaveNoWritePermissionAndPlacingThemByHardLinkDoesntHashThemAgain) {
+    if (clones(Dir(ws))) GTEST_SKIP() << Dir(ws) << "'s file system clones files";
+    auto first = run({"lib"});
+    ASSERT_EQ(first.exit_code, 0) << errors(first) << printed;
+    const std::string fp = fingerprint(first, "lib:debug=false,name=@linux-amd64-gcc");
+    ASSERT_EQ(fp.size(), 64u);
+    const std::string files = Join(cache, "artifacts", fp.substr(0, 2), fp, "files");
+    auto out = inodeOf(Join(ws, ".jolt/out/linux-amd64-gcc/lib/archive/lib.a"));
+    auto in = inodeOf(Join(files, "lib.a"));
+    ASSERT_TRUE(out && in);
+    if (out->dev != in->dev) GTEST_SKIP() << "the workspace and the local cache are on two file systems";
+    Reads reads(files);
+    reads.Since();
+    auto r = run({"lib"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_TRUE(jobsOf(r, "job").empty());
+    const auto read = reads.Since();
+    EXPECT_TRUE(read.empty()) << "read again: " << *read.begin();
+    for (const auto& f : WalkTree(files)) {
+        EXPECT_EQ(Perm(Join(files, f)) & 0222, 0u) << f << " " << std::oct << Perm(Join(files, f));
+    }
+    EXPECT_EQ(inodeOf(Join(ws, ".jolt/out/linux-amd64-gcc/lib/archive/lib.a"))->ino, in->ino);
 }
 
 TEST_F(NeededTest, SANDBOX001_S16_AJobCantChangeADependencyArtifact) {

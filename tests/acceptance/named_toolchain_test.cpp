@@ -1,11 +1,13 @@
 // End-to-end tests of toolchains defined in the rules directory and named
 // by configurations (DSL-023), built with the machine's gcc.
 #include "engine/session.hpp"
+#include "ident/fingerprint.hpp"
 #include "ident/nix.hpp"
 #include "ident/run.hpp"
 #include "sandbox/helper.hpp"
 
 #include <gopp/os.hpp>
+#include <gopp/time.hpp>
 
 #include <gtest/gtest.h>
 
@@ -63,9 +65,11 @@ protected:
         o.requests = std::move(requests);
         o.cache_dir = cache;
         o.run_jobs = true;
+        o.probe_toolchains = probeToolchains;
         o.print = [this](const std::string& s) { printed += s; };
         return RunSession(o);
     }
+    bool probeToolchains = false;  // jolt build --probe-toolchains (IDENT-003)
     static std::string errors(const SessionResult& r) {
         std::string s;
         for (const auto& e : r.errors) s += e + "\n";
@@ -425,4 +429,151 @@ TEST_F(NamedToolchainTest, SANDBOX001_AMachineGccToolchainsJobPathHoldsNoLibrary
 
 TEST_F(NamedToolchainTest, SANDBOX001_AMachineClangToolchainsJobPathHoldsNoLibraryDirectory) {
     machineToolchainsJobPathHoldsNoLibraryDirectory("clang", "/usr/bin/clang++", "/usr/bin/clang");
+}
+
+// ---- IDENT-003: a toolchain's discovery kept between runs, with a fake
+// clang whose drivers log each run (sandbox/helper.hpp): its as and ld in
+// <root>/libexec, its second program directory.
+
+namespace {
+
+class KeptDiscoveryTest : public NamedToolchainTest {
+protected:
+    std::string root, bin, log;
+    SessionResult first;
+
+    void SetUp() override {
+        NamedToolchainTest::SetUp();
+        if (IsSkipped()) return;
+        if (auto why = jolt::sandbox::Unavailable()) GTEST_SKIP() << *why;
+        root = Join(Dir(ws), "tc");
+        bin = FakeLoggedClangToolchain(root);
+        log = Join(root, "drivers.log");
+        workspace("\"logged\"", "toolchain logged : clang {\n  cxx = \"" + bin + "/logged-clang++\"\n  cc  = \"" + bin + "/logged-clang\"\n}\n");
+        first = run({"app@linux-amd64"});
+        ASSERT_EQ(first.exit_code, 0) << errors(first) << printed;
+        ASSERT_TRUE(discovered()) << ReadFile(log);
+        WriteFile(log, "");
+    }
+    // Whether the drivers ran to discover the toolchain since the log was
+    // emptied: its version is asked first.
+    bool discovered() { return ReadFile(log).find("-dumpversion") != std::string::npos; }
+    static std::vector<std::string> fingerprints(const SessionResult& r) {
+        std::vector<std::string> out;
+        for (const auto& i : r.instances) out.insert(out.end(), i.fingerprints.begin(), i.fingerprints.end());
+        return out;
+    }
+    // Every job of the build found in the cache under the fingerprint it had
+    // in the first build: none executed (ENGINE-004).
+    void foundInCache(const SessionResult& r) {
+        ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+        for (const auto& j : r.jobs) {
+            EXPECT_TRUE(j.kind == "parse" || j.kind == "discover" || j.kind == "request" || j.kind == "instantiate" || j.kind == "lookup" ||
+                        j.kind == "fetch")
+                << j.kind << " " << j.name;
+        }
+        EXPECT_FALSE(fingerprints(first).empty());
+        EXPECT_EQ(fingerprints(r), fingerprints(first));
+    }
+    // What the local cache keeps of the toolchains it discovered.
+    std::string kept() {
+        std::string all;
+        for (const auto& e : ReadDirNames(Join(cache, "toolchain-specs"))) all += ReadFile(Join(cache, "toolchain-specs", e));
+        return all;
+    }
+};
+
+}  // namespace
+
+TEST_F(KeptDiscoveryTest, IDENT003_S01_ASecondBuildWithAnUnchangedToolchainRunsNoneOfItsDrivers) {
+    auto r = run({"app@linux-amd64"});
+    EXPECT_EQ(ReadFile(log), "");
+    foundInCache(r);
+}
+
+TEST_F(KeptDiscoveryTest, IDENT003_S02_AReplacedDriverIsDiscoveredAgain) {
+    // The driver, a symbolic link, made again with the same target: its
+    // content is the same, its modification time isn't.
+    gopp::time::Sleep(20 * gopp::time::Millisecond);
+    const std::string driver = Join(bin, "logged-clang++");
+    const std::string target = Readlink(driver);
+    ASSERT_FALSE(target.empty());
+    Remove(driver);
+    Symlink(target, driver);
+    auto r = run({"app@linux-amd64"});
+    EXPECT_TRUE(discovered()) << ReadFile(log);
+    foundInCache(r);
+}
+
+TEST_F(KeptDiscoveryTest, IDENT003_S03_AReplacedAssemblerIsDiscoveredAgain) {
+    gopp::time::Sleep(20 * gopp::time::Millisecond);
+    const std::string as = Join(root, "libexec", "as");
+    Remove(as);
+    WriteFile(as, "another as\n", 0777);
+    auto r = run({"app@linux-amd64"});
+    EXPECT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_TRUE(discovered()) << ReadFile(log);
+}
+
+TEST_F(KeptDiscoveryTest, IDENT003_S04_AProgramAddedToADirectoryDiscoverySearchedIsNoticed) {
+    ASSERT_EQ(kept().find(Join(bin, "ld")), std::string::npos);
+    gopp::time::Sleep(20 * gopp::time::Millisecond);
+    // In <root>/bin, which the driver's program directories hold before
+    // <root>/libexec, where the ld it ran is.
+    WriteFile(Join(bin, "ld"), "ld\n", 0777);
+    auto r = run({"app@linux-amd64"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_TRUE(discovered()) << ReadFile(log);
+    // The toolchain's identity covers it: the kept discovery names it, and
+    // the jobs' fingerprints changed.
+    EXPECT_NE(kept().find(Join(bin, "ld")), std::string::npos);
+    EXPECT_NE(fingerprints(r), fingerprints(first));
+}
+
+TEST_F(KeptDiscoveryTest, IDENT003_S05_AChangedPathIsDiscoveredAgain) {
+    const std::string path(gopp::os::Getenv("PATH").view());
+    gopp::os::Setenv("PATH", "/usr/local/bin:" + path);
+    auto r = run({"app@linux-amd64"});
+    gopp::os::Setenv("PATH", path);
+    EXPECT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_TRUE(discovered()) << ReadFile(log);
+}
+
+TEST_F(KeptDiscoveryTest, IDENT003_S06_ProbeToolchainsDiscoversAgainThoughNothingChanged) {
+    probeToolchains = true;
+    auto r = run({"app@linux-amd64"});
+    probeToolchains = false;
+    EXPECT_TRUE(discovered()) << ReadFile(log);
+    foundInCache(r);
+    // And keeps what it found: the next build runs no driver.
+    WriteFile(log, "");
+    foundInCache(run({"app@linux-amd64"}));
+    EXPECT_EQ(ReadFile(log), "");
+}
+
+// A Nix shell's g++, with only store directories on PATH: its discovery is
+// kept and used while its store paths exist (IDENT-003 rule 3).
+TEST_F(NamedToolchainTest, IDENT003_S07_ANixToolchainIsReusedWhileItsStorePathsExist) {
+    if (auto why = jolt::sandbox::Unavailable()) GTEST_SKIP() << *why;
+    auto gxx = OnPath("g++");
+    if (!gxx || !Canonical(*gxx).starts_with("/nix/store/")) GTEST_SKIP() << "the g++ on PATH isn't a Nix shell's";
+    const std::string path(gopp::os::Getenv("PATH").view());
+    std::string store;
+    for (std::size_t a = 0; a <= path.size();) {
+        std::size_t c = path.find(':', a);
+        if (c == std::string::npos) c = path.size();
+        if (const std::string d = path.substr(a, c - a); d.starts_with("/nix/store/")) store += (store.empty() ? "" : ":") + d;
+        a = c + 1;
+    }
+    gopp::os::Setenv("PATH", store);
+    workspace("\"nixgcc\"", "toolchain nixgcc : gcc {}\n");
+    auto r = run({"app@linux-amd64"});
+    const std::uint64_t before = jolt::ident::ToolchainDiscoveries();
+    auto again = run({"app@linux-amd64"});
+    const std::uint64_t after = jolt::ident::ToolchainDiscoveries();
+    gopp::os::Setenv("PATH", path);
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    ASSERT_EQ(again.exit_code, 0) << errors(again) << printed;
+    EXPECT_EQ(after, before) << "the toolchain's drivers ran again";
+    EXPECT_EQ(program(), "hello\n");
 }

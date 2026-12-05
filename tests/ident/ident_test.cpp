@@ -647,15 +647,122 @@ TEST(IDENT001, TheToolchainSpecsKeyCoversWhatDiscoveryDependsOn) {
     ASSERT_FALSE(os::Setenv("JOLT_TEST_UNRELATED", "1"));
     EXPECT_EQ(ToolchainSpecKey("gcc", store + "/bin/g++", &env, {}), key);
     (void)os::Unsetenv("JOLT_TEST_UNRELATED");
-    // Nothing is kept when discovery may find files outside the store: a
-    // PATH directory outside it, or a driver given by a path outside it.
+    // A toolchain outside the store has a key too, which its PATH is part
+    // of (IDENT-003 rule 2): ToolchainStamps adds what discovery found.
     EnvOverlay outside = env;
     outside[0].second += ":/usr/bin";
-    EXPECT_FALSE(ToolchainSpecKey("gcc", store + "/bin/g++", &outside, {}));
-    EXPECT_FALSE(ToolchainSpecKey("gcc", "/usr/bin/g++", &env, {}));
-    EXPECT_FALSE(ToolchainSpecKey("gcc", store + "/bin/g++", &env, "/usr/bin/gcc"));
-    // A driver by its name is found on the store PATH.
+    auto withUsr = ToolchainSpecKey("gcc", store + "/bin/g++", &outside, {});
+    ASSERT_TRUE(withUsr);
+    EXPECT_NE(*withUsr, *key);
+    EXPECT_TRUE(ToolchainSpecKey("gcc", "/usr/bin/g++", &env, {}));
+    EXPECT_TRUE(ToolchainSpecKey("gcc", store + "/bin/g++", &env, "/usr/bin/gcc"));
     EXPECT_TRUE(ToolchainSpecKey("gcc", "g++", &env, {}));
+}
+
+// ---- IDENT-003: a toolchain's discovery kept between runs, checked
+// against the toolchain as it is now before it is used.
+
+namespace {
+
+// A toolchain outside the store, in dir: its drivers in bin, which is also
+// its first program directory, and its as, ld and ar in libexec, its
+// second.
+struct OutsideToolchain {
+    std::string dir, bin, libexec;
+    EnvOverlay env;
+    ToolchainSpec spec;
+    explicit OutsideToolchain(const std::string& d) : dir(d), bin(d + "/bin"), libexec(d + "/libexec") {
+        for (const char* p : {"bin/g++", "bin/gcc", "libexec/as", "libexec/ld", "libexec/ar"}) {
+            ASSERT_FALSE(os::MkdirAll(gopp::filepath::Dir(d + "/" + p), 0777));
+            ASSERT_FALSE(os::WriteFile(d + "/" + p, std::string(p) + "\n", 0777));
+        }
+        env = {{"PATH", bin + ":/nix/store/0aaaabcdefghijklmnopqrstuvwxyz12-x/bin"}};
+        spec.kind = "gcc";
+        spec.version = "14.2.0";
+        spec.cxx = bin + "/g++";
+        spec.cc = bin + "/gcc";
+        spec.ar = libexec + "/ar";
+        spec.programs = {spec.cxx, spec.cc, libexec + "/as", libexec + "/ld", spec.ar};
+        spec.program_dirs = {bin, libexec};
+        spec.library_dirs = {d + "/lib"};
+    }
+    std::optional<std::string> stamps(const ToolchainSpec& s) const { return ToolchainStamps(s, "g++", {}, &env); }
+    std::function<std::optional<std::string>(const ToolchainSpec&)> fn() const {
+        return [this](const ToolchainSpec& s) { return stamps(s); };
+    }
+};
+
+}  // namespace
+
+TEST_F(FingerprintTest, IDENT003_AToolchainOutsideTheStoreIsKeptWhileItIsAsItWas) {
+    OutsideToolchain tc(dir + "/tc");
+    CountedDiscovery d;
+    d.spec = tc.spec;
+    const std::string cache = dir + "/cache";
+    auto kept = [&] { return CachedToolchainSpec(cache, "key", d.fn(), tc.fn()); };
+    ASSERT_TRUE(tc.stamps(tc.spec));
+    (void)kept();
+    auto again = kept();
+    ASSERT_TRUE(std::holds_alternative<ToolchainSpec>(again));
+    EXPECT_TRUE(sameSpec(std::get<ToolchainSpec>(again), d.spec));
+    EXPECT_EQ(d.calls, 1) << "kept";
+    auto changes = [&](const std::string& what, const std::function<void()>& change) {
+        gopp::time::Sleep(20 * gopp::time::Millisecond);
+        change();
+        const int before = d.calls;
+        (void)kept();
+        EXPECT_EQ(d.calls, before + 1) << what << " is noticed";
+        (void)kept();
+        EXPECT_EQ(d.calls, before + 1) << what << ": the new discovery is kept";
+    };
+    // The driver rewritten with the same content (rule 4).
+    changes("a rewritten driver", [&] { ASSERT_FALSE(os::WriteFile(tc.bin + "/g++", "bin/g++\n", 0777)); });
+    // Another as in its place.
+    changes("a replaced as", [&] {
+        ASSERT_FALSE(os::Remove(tc.libexec + "/as"));
+        ASSERT_FALSE(os::WriteFile(tc.libexec + "/as", "another as\n", 0777));
+    });
+    // An ld added to a directory searched before the one of the ld it ran.
+    changes("an added ld", [&] { ASSERT_FALSE(os::WriteFile(tc.bin + "/ld", "ld\n", 0777)); });
+    // The ar removed from it.
+    changes("a removed ar", [&] { ASSERT_FALSE(os::Remove(tc.libexec + "/ar")); });
+    // A driver named g++ found elsewhere on PATH.
+    changes("another g++ first on PATH", [&] {
+        ASSERT_FALSE(os::MkdirAll(dir + "/first", 0777));
+        ASSERT_FALSE(os::WriteFile(dir + "/first/g++", "g++\n", 0777));
+        tc.env[0].second = dir + "/first:" + tc.env[0].second;
+    });
+    // --probe-toolchains discovers again though nothing changed (rule 6).
+    const int before = d.calls;
+    (void)CachedToolchainSpec(cache, "key", d.fn(), tc.fn(), /*probe=*/true);
+    EXPECT_EQ(d.calls, before + 1);
+    (void)kept();
+    EXPECT_EQ(d.calls, before + 1);
+}
+
+TEST_F(FingerprintTest, IDENT003_AStoreToolchainHasNoStampsUnlessItsPathOrDriversLeaveTheStore) {
+    auto files = storeFiles();
+    if (!files) GTEST_SKIP() << "no /nix/store on this machine";
+    ToolchainSpec s = storeSpec(files->first, files->second);
+    EnvOverlay env = {{"PATH", files->second + "/bin"}};
+    EXPECT_FALSE(ToolchainStamps(s, s.cxx, {}, &env)) << "rule 3";
+    EXPECT_FALSE(ToolchainStamps(s, "g++", {}, &env)) << "a driver by name on a store PATH";
+    EnvOverlay outside = {{"PATH", files->second + "/bin:/usr/bin"}};
+    EXPECT_TRUE(ToolchainStamps(s, s.cxx, {}, &outside)) << "a PATH directory outside the store";
+    EXPECT_TRUE(ToolchainStamps(s, "/usr/bin/g++", {}, &env)) << "a driver outside the store";
+    s.library_dirs.push_back("/usr/lib");
+    EXPECT_TRUE(ToolchainStamps(s, s.cxx, {}, &env)) << "a directory it searches outside the store";
+}
+
+TEST_F(FingerprintTest, IDENT003_AnEntryWithStampsIsntUsedWithoutThem) {
+    OutsideToolchain tc(dir + "/tc");
+    CountedDiscovery d;
+    d.spec = tc.spec;
+    const std::string cache = dir + "/cache";
+    (void)CachedToolchainSpec(cache, "key", d.fn(), tc.fn());
+    // A caller that can't check stamps only uses store entries.
+    (void)CachedToolchainSpec(cache, "key", d.fn());
+    EXPECT_EQ(d.calls, 2);
 }
 
 // ---- ENGINE-007: a forced job's fingerprint holds the build's taint.

@@ -6,6 +6,7 @@
 #include "dsl/value.hpp"
 #include "ident/index.hpp"
 
+#include <cstdint>
 #include <functional>
 #include <optional>
 #include <string>
@@ -92,30 +93,67 @@ bool WriteCacheFile(const std::string& file, std::string_view content);
 // discovery finds while they exist.
 bool StoreOnlyToolchainSpec(const ToolchainSpec& spec);
 
-// What DiscoverGnuToolchain's result depends on, as a cache key: this
-// program (ProgramStamp), the kind, the drivers as given, env, and the
-// variables of this process's environment that a driver, its wrapper or
-// the linker reads (PATH, LANG, CPATH, LIBRARY_PATH, and those starting
-// with NIX_, GCC_, LC_, LD_, ...) that env doesn't set. Nothing when the
-// result may depend on files outside /nix/store: a driver given by a path
-// outside it, or a directory of the PATH it searches outside it.
+// ---- Toolchain discovery kept between runs (IDENT-003)
+
+// How many times this process ran a toolchain's drivers to discover it
+// (DiscoverGnuToolchain, and go env for a go toolchain); for tests.
+std::uint64_t ToolchainDiscoveries();
+// Counts one: for discovery outside this file, as a go toolchain's.
+void CountToolchainDiscovery();
+
+// The variables a driver, its wrapper or the linker reads (PATH, LANG,
+// CPATH, LIBRARY_PATH, and those starting with NIX_, GCC_, LC_, LD_, ...),
+// and those also names, as a cache key: env, as given, and those of this
+// process's environment that env doesn't set.
+std::string DiscoveryEnvironmentKey(const EnvOverlay* env, const std::function<bool(std::string_view)>& also = {});
+// The PATH a discovery finds programs on: env's, or this process's.
+std::string DiscoveryPath(const EnvOverlay* env);
+// Whether every directory of a PATH lies in /nix/store.
+bool PathInStore(const std::string& path);
+// The file at path as a kept discovery's key holds it (IDENT-003 rule 4):
+// its inode number, size and modification time to the nanosecond, a
+// symbolic link not followed, and the path it resolves to with what is
+// there.
+std::string DiscoveryFileStamp(const std::string& path);
+
+// What DiscoverGnuToolchain's result depends on, as a cache key (IDENT-003
+// rule 2): this program (ProgramStamp), the kind, the drivers as given,
+// and DiscoveryEnvironmentKey. Nothing when this program's own file isn't
+// known.
 std::optional<std::string> ToolchainSpecKey(const std::string& kind, const std::string& cxx_driver, const EnvOverlay* env,
                                             const std::string& cc_driver);
 
-// The spec kept in dir for key, if it is there, intact and
-// StoreOnlyToolchainSpec; or else discover's, kept for key if it is
-// StoreOnlyToolchainSpec. An entry that can't be read or parsed counts as
-// missing, and is replaced.
-std::variant<ToolchainSpec, std::string> CachedToolchainSpec(const std::string& dir, const std::string& key,
-                                                             const std::function<std::variant<ToolchainSpec, std::string>()>& discover);
+// What a kept discovery of spec is compared with before it is used: for
+// a toolchain whose drivers, PATH directories and discovered files all lie
+// in /nix/store, nothing (rule 3); for any other, where each driver as
+// named resolves, and DiscoveryFileStamp of it, of each program it runs
+// (the as, ld and ar among them) and of its archiver, and the inode number
+// and modification time of each directory in which discovery searched for
+// as, ld and ar (its program directories, its drivers' directories and,
+// for a Nix toolchain, its PATH's), so that a program added to or removed
+// from one is noticed (rule 4).
+std::optional<std::string> ToolchainStamps(const ToolchainSpec& spec, const std::string& cxx_driver, const std::string& cc_driver,
+                                           const EnvOverlay* env);
 
-// DiscoverGnuToolchain, kept in dir (the local cache directory) for a
-// toolchain whose files all lie in /nix/store, such as a Nix shell's
-// (ToolchainSpecKey, CachedToolchainSpec); discovered every time for any
-// other.
+// The spec kept in dir for key, if it is there and intact, and either has
+// no stamps and is StoreOnlyToolchainSpec, or has stamps equal to what
+// stamps gives for it now; or else discover's, kept for key with its
+// stamps, or without if stamps gives none (or isn't given) and it is
+// StoreOnlyToolchainSpec. An entry that can't be read or parsed counts as
+// missing, and is replaced. With probe, a kept entry isn't used, and is
+// replaced (jolt build --probe-toolchains, IDENT-003 rule 6).
+std::variant<ToolchainSpec, std::string> CachedToolchainSpec(const std::string& dir, const std::string& key,
+                                                             const std::function<std::variant<ToolchainSpec, std::string>()>& discover,
+                                                             const std::function<std::optional<std::string>(const ToolchainSpec&)>& stamps = {},
+                                                             bool probe = false);
+
+// DiscoverGnuToolchain, kept in dir (the local cache directory, or a
+// worker's cache directory) under ToolchainSpecKey and checked with
+// ToolchainStamps before it is used (IDENT-003); discovered every time if
+// dir is empty.
 std::variant<ToolchainSpec, std::string> CachedDiscoverGnuToolchain(const std::string& kind, const std::string& cxx_driver,
                                                                     const EnvOverlay* env, const std::string& cc_driver,
-                                                                    const std::string& dir);
+                                                                    const std::string& dir, bool probe = false);
 
 // One argument of a command: text, a placeholder (stays symbolic), a
 // workspace path, or a file another job generates.

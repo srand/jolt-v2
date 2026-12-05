@@ -1181,7 +1181,7 @@ std::vector<WorkerToolchain> Worker::nixToolchains(const Description&, const ide
         if (!exe) continue;
         std::string cxx = filepath::Abs(*exe).first.str();
         if (!ident::InNixStore(cxx)) continue;
-        auto spec = ident::DiscoverGnuToolchain(kind, cxx, &env.variables);
+        auto spec = ident::CachedDiscoverGnuToolchain(kind, cxx, &env.variables, {}, local_->Dir());  // IDENT-003
         if (!std::holds_alternative<ident::ToolchainSpec>(spec)) continue;
         auto nix = ident::DiscoverNixToolchain(std::get<ident::ToolchainSpec>(spec), env.variables);
         if (!std::holds_alternative<ident::NixToolchain>(nix)) continue;

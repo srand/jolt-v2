@@ -530,6 +530,7 @@ public:
             if (auto e = openJobserver()) return early(2, *e);
         }
         executor_->SetHttp(opts_.http);                   // DOWNLOAD-001
+        executor_->SetProbeToolchains(opts_.probe_toolchains);  // IDENT-003
         executor_->SetGit(opts_.git);                     // DOWNLOAD-002
         executor_->SetMachine(machine_);                  // SANDBOX-005, SANDBOX-006, SANDBOX-007
         executor_->SetActivities(activities_->Starter());  // ENGINE-006
@@ -598,7 +599,7 @@ public:
             if (auto e = openRemote()) return abandon(discovering, 2, *e);
         }
         // .jolt/out holds only the requested artifacts of this build (ENGINE-004).
-        if (!inspect_ && !list_) os::RemoveAll(filepath::Join(root_, ".jolt", "out"));
+        if (!inspect_ && !list_) emptyOut();
         // The machine toolchain of the version that a requested
         // configuration's toolchain definition sets, or an error before the
         // build starts (DSL-023); with --remote, the scheduler chooses one.
@@ -1100,6 +1101,50 @@ private:
         }
     }
     std::set<std::string> announced_;  // jobs a request names, whose cache hits are shown (ENGINE-010)
+    // The declared jobs that produce a requested artifact's files, which
+    // their lookups check as reading them would (CACHE-001 rule 13).
+    // Called with mu_ held.
+    std::set<std::string> placing_;
+
+    // The files of .jolt/out placed by hard link to the local cache's
+    // files (ENGINE-004 rule 15), by build: "<fingerprint>\0<path in the
+    // artifact>\0<file>\0" each.
+    std::string outLinksFile() const { return filepath::Join(root_, ".jolt", "out.links").str(); }
+    gopp::sync::Mutex outLinksMu_;
+    void addOutLinks(const std::string& fp, const std::vector<cache::LocalCache::Linked>& linked) {
+        if (linked.empty()) return;
+        std::string text;
+        for (const auto& l : linked) text += fp + '\0' + l.path + '\0' + l.at + '\0';
+        std::lock_guard lock(outLinksMu_);
+        auto [f, err] = os::OpenFile(outLinksFile(), os::O_WRONLY_ | os::O_CREATE_ | os::O_APPEND_, 0666);
+        if (err) return;
+        (void)f->WriteString(text);
+        (void)f->Close();
+    }
+    // Empties .jolt/out (ENGINE-004). Its files that the last build placed
+    // by hard link are removed one by one first, so that the local cache
+    // records the change time that removing each gives its file, and
+    // doesn't hash it again (CACHE-001 rule 11).
+    void emptyOut() {
+        if (auto [data, err] = os::ReadFile(outLinksFile()); !err && cache_) {
+            std::string_view text = gopp::asStringView(data);
+            std::vector<std::string_view> fields;
+            for (std::size_t k = 0; k < text.size();) {
+                std::size_t end = text.find('\0', k);
+                if (end == std::string_view::npos) break;
+                fields.push_back(text.substr(k, end - k));
+                k = end + 1;
+            }
+            const std::string out = filepath::Join(root_, ".jolt", "out").str();
+            for (std::size_t k = 0; k + 3 <= fields.size(); k += 3) {
+                cache::LocalCache::Linked l{std::string(fields[k + 1]), std::string(fields[k + 2])};
+                if (!l.at.starts_with(out + "/")) continue;
+                cache_->RemovePlaced(std::string(fields[k]), l);
+            }
+        }
+        os::Remove(outLinksFile());
+        os::RemoveAll(filepath::Join(root_, ".jolt", "out"));
+    }
     InspectLevel inspectLevel_ = InspectLevel::instance;
     bool inspectFound_ = false;
     std::string inspectInstance_;
@@ -3804,8 +3849,25 @@ private:
             // downloaded into the local cache (ENGINE-004, CACHE-002).
             // With --remote, only the shared cache (DIST-001): an artifact
             // only the local cache holds is a miss, and a hit is held.
-            bool hit = fp.fingerprint && (remote_ ? sharedTree(*fp.fingerprint).has_value()
-                                                  : (cache_->Contains(ident::Hex(*fp.fingerprint)) || (shared_ && shared_->Fetch(*fp.fingerprint))));
+            // The local cache's artifact of a job whose files are placed
+            // in .jolt/out is checked as reading it would check it: a
+            // corrupt one, removed, is a miss, with a warning (CACHE-001
+            // rules 11 to 13), so that the job runs again (ENGINE-004).
+            bool local = fp.fingerprint && !remote_ && cache_->Contains(ident::Hex(*fp.fingerprint));
+            if (local) {
+                bool placing;
+                {
+                    std::lock_guard lock(mu_);
+                    placing = placing_.contains(id);
+                }
+                if (placing) {
+                    if (auto e = cache_->Check(ident::Hex(*fp.fingerprint))) {
+                        emit(0, "warning: " + *e + "\n");
+                        local = false;
+                    }
+                }
+            }
+            bool hit = fp.fingerprint && (remote_ ? sharedTree(*fp.fingerprint).has_value() : (local || (shared_ && shared_->Fetch(*fp.fingerprint))));
             result(hit ? "hit" : "miss");
             if (!fp.unknown.empty() && !fp.unknown.contains(id)) {
                 std::lock_guard lock(mu_);
@@ -4100,7 +4162,9 @@ private:
             if (files.empty()) continue;
             std::vector<JobId> deps;
             for (const auto& f : files) {
-                if (!f.producer.empty()) deps.push_back(need(f.producer));
+                if (f.producer.empty()) continue;
+                placing_.insert(f.producer);
+                deps.push_back(need(f.producer));
             }
             std::string dir = filepath::Join(inst.out_dir, encode(art)).str();
             std::string taskDir = inst.task_dir;
@@ -4116,7 +4180,12 @@ private:
                             std::lock_guard lock(*fpsMu);
                             fp = fps->at(f.producer);
                         }
-                        if (auto e = cache_->ExtractFile(ident::Hex(fp), f.text, below(dir, f.text))) return e;
+                        // A clone, a hard link or a copy of the local
+                        // cache's file (ENGINE-004 rule 15).
+                        std::vector<cache::LocalCache::Linked> linked;
+                        auto e = cache_->ExtractFile(ident::Hex(fp), f.text, below(dir, f.text), cache::LocalCache::Place::out, &linked);
+                        addOutLinks(ident::Hex(fp), linked);
+                        if (e) return e;
                         continue;
                     }
                     // Directories, such as incpaths, describe the artifact; only files are placed.

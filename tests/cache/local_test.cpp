@@ -10,6 +10,7 @@
 #include <gopp/path/filepath.hpp>
 #include <gopp/runtime.hpp>
 #include <gopp/sync.hpp>
+#include <gopp/syscall.hpp>
 #include <gopp/time.hpp>
 
 #include <gtest/gtest.h>
@@ -35,6 +36,13 @@ std::string join(const S&... parts) {
 [[maybe_unused]] void writeFile(const std::string& p, std::string_view content) {
     (void)gopp::os::MkdirAll(gopp::filepath::Dir(p), 0777);
     (void)gopp::os::WriteFile(p, content, 0666);
+}
+
+// Changes a file of an artifact in the cache, which first needs the write
+// permission it hasn't (CACHE-001 rule 17).
+[[maybe_unused]] void tamper(const std::string& p) {
+    (void)gopp::os::Chmod(p, 0644);
+    writeFile(p, "tampered");
 }
 
 [[maybe_unused]] void mkdirs(const std::string& p) { (void)gopp::os::MkdirAll(p, 0777); }
@@ -277,7 +285,7 @@ TEST_F(LocalCacheTest, S08_CorruptArtifactIsRemoved) {
     auto c = open();
     write("lib.a", "archive");
     ASSERT_FALSE(c->Store(fp('7'), out, {"lib.a"}, ""));
-    writeFile(join(cacheDir, "artifacts", "77", fp('7'), "files", "lib.a"), "tampered");
+    tamper(join(cacheDir, "artifacts", "77", fp('7'), "files", "lib.a"));
     auto err = c->Extract(fp('7'), join(dir, "staged"));
     ASSERT_TRUE(err);
     EXPECT_NE(err->find(fp('7')), std::string::npos) << *err;
@@ -621,7 +629,7 @@ TEST_F(LocalCacheTest, S08_CorruptArtifactIsRemovedWhenLinked) {
     auto c = open();
     write("lib.a", "archive");
     ASSERT_FALSE(c->Store(fp('9'), out, {"lib.a"}, ""));
-    writeFile(join(cacheDir, "artifacts", "99", fp('9'), "files", "lib.a"), "tampered");
+    tamper(join(cacheDir, "artifacts", "99", fp('9'), "files", "lib.a"));
     auto err = c->Extract(fp('9'), join(dir, "staged"), LocalCache::Place::link);
     ASSERT_TRUE(err);
     EXPECT_NE(err->find("corrupt"), std::string::npos) << *err;
@@ -662,7 +670,11 @@ TEST_F(LocalCacheTest, S12_AStagedFileChangedInPlaceIsFoundTheNextTimeItIsStaged
     // Past a coarse file system clock's tick, as a later write would be.
     sleepMs(20);
     {
-        auto [f, err] = gopp::os::OpenFile(join(cacheDir, "artifacts", "bb", fp('b'), "files", "lib.a"), gopp::os::O_RDWR_, 0);
+        // Given the write permission it hasn't (CACHE-001 rule 17) first.
+        const std::string lib = join(cacheDir, "artifacts", "bb", fp('b'), "files", "lib.a");
+        EXPECT_EQ(permOf(lib) & 0222, 0u);
+        ASSERT_FALSE(gopp::os::Chmod(lib, 0644));
+        auto [f, err] = gopp::os::OpenFile(lib, gopp::os::O_RDWR_, 0);
         ASSERT_FALSE(err) << err;
         ASSERT_FALSE(f->WriteAt(gopp::as_bytes("ARCHIVE"), 0).second);
         ASSERT_FALSE(f->Close());
@@ -700,6 +712,132 @@ TEST_F(LocalCacheTest, CACHE001_AFileWithoutARecordIsHashedOnceItsTimesAreSettle
     EXPECT_EQ(c->BytesHashed(), 7u);
     ASSERT_FALSE(c->Check(fp('d')));
     EXPECT_EQ(c->BytesHashed(), 7u);
+}
+
+// ---- read-only files, placed in .jolt/out as clones, hard links or
+// copies (CACHE-001 rules 11 and 17, ENGINE-004 rule 15)
+
+namespace {
+
+struct Ino {
+    std::uint64_t dev = 0, ino = 0;
+    bool operator==(const Ino&) const = default;
+};
+
+Ino inoOf(const std::string& p) {
+    gopp::syscall::Stat_t st;
+    if (gopp::syscall::Stat(p, &st)) return {};
+    return {static_cast<std::uint64_t>(st.Dev), static_cast<std::uint64_t>(st.Ino)};
+}
+
+}  // namespace
+
+TEST_F(LocalCacheTest, CACHE001_AStoredFileHasNoWritePermissionAndKeepsItsExecutableFlag) {
+    auto c = open();
+    write("tool", "#!/bin/sh\n");
+    write("data.txt", "data\n");
+    ASSERT_FALSE(gopp::os::Chmod(join(out, "tool"), 0775));
+    ASSERT_FALSE(gopp::os::Chmod(join(out, "data.txt"), 0664));
+    ASSERT_FALSE(c->Store(fp('e'), out, {"tool", "data.txt"}, ""));
+    const std::string files = join(cacheDir, "artifacts", "ee", fp('e'), "files");
+    EXPECT_EQ(permOf(join(files, "tool")), 0555u);
+    EXPECT_EQ(permOf(join(files, "data.txt")), 0444u);
+    auto a = c->Read(fp('e'));
+    ASSERT_TRUE(std::holds_alternative<Artifact>(a));
+    for (const auto& f : std::get<Artifact>(a).files) EXPECT_EQ(f.executable, f.path == "tool") << f.path;
+    // A copy is a file of its own, which its owner may write.
+    ASSERT_FALSE(c->ExtractFile(fp('e'), "tool", join(dir, "copy/tool")));
+    EXPECT_EQ(permOf(join(dir, "copy/tool")), 0755u);
+    ASSERT_FALSE(c->ExtractFile(fp('e'), "data.txt", join(dir, "copy/data.txt")));
+    EXPECT_EQ(permOf(join(dir, "copy/data.txt")), 0644u);
+}
+
+// On one file system that can't clone files (the tests' tmpfs), a file
+// placed in .jolt/out is a hard link to the cache's read-only file; the
+// change times that linking and unlinking give the cache's file are
+// recorded, so that neither makes the next read hash it again.
+TEST_F(LocalCacheTest, ENGINE004_AFilePlacedInJoltOutIsAHardLinkWhoseChangeTimeIsRecorded) {
+    auto c = open();
+    write("tool", "#!/bin/sh\n");
+    ASSERT_FALSE(gopp::os::Chmod(join(out, "tool"), 0755));
+    ASSERT_FALSE(c->Store(fp('f'), out, {"tool"}, ""));
+    const std::string cached = join(cacheDir, "artifacts", "ff", fp('f'), "files", "tool");
+    const std::string placed = join(dir, "jolt-out/bin/tool");
+    std::vector<LocalCache::Linked> linked;
+    ASSERT_FALSE(c->ExtractFile(fp('f'), "tool", placed, LocalCache::Place::out, &linked));
+    if (linked.empty()) {
+        EXPECT_NE(inoOf(placed), inoOf(cached));
+        GTEST_SKIP() << dir << "'s file system clones files";
+    }
+    ASSERT_EQ(linked.size(), 1u);
+    EXPECT_EQ(linked[0].path, "tool");
+    EXPECT_EQ(linked[0].at, placed);
+    EXPECT_EQ(inoOf(placed), inoOf(cached));
+    EXPECT_EQ(permOf(placed), 0555u);
+    EXPECT_EQ(read(placed), "#!/bin/sh\n");
+    // In this process and another, linking again and removing the links.
+    sleepMs(20);
+    ASSERT_FALSE(c->ExtractFile(fp('f'), "tool", placed + "2", LocalCache::Place::out, &linked));
+    ASSERT_FALSE(c->Check(fp('f')));
+    c->RemovePlaced(fp('f'), linked[0]);
+    EXPECT_FALSE(exists(placed));
+    auto again = open();
+    ASSERT_FALSE(again->Check(fp('f')));
+    again->RemovePlaced(fp('f'), linked[1]);
+    ASSERT_FALSE(again->Check(fp('f')));
+    EXPECT_EQ(c->BytesHashed(), 0u);
+    EXPECT_EQ(again->BytesHashed(), 0u);
+}
+
+// A placed hard link written to, after it is given write permission,
+// corrupts the cache's file: removing the link doesn't record that, and the
+// next read finds the artifact corrupt (CACHE-001 rules 11 to 13).
+TEST_F(LocalCacheTest, ENGINE004_AWriteToAPlacedHardLinkIsFoundCorrupt) {
+    auto c = open();
+    write("app", "app\n");
+    ASSERT_FALSE(c->Store(fp('g'), out, {"app"}, ""));
+    const std::string placed = join(dir, "jolt-out/app");
+    std::vector<LocalCache::Linked> linked;
+    ASSERT_FALSE(c->ExtractFile(fp('g'), "app", placed, LocalCache::Place::out, &linked));
+    if (linked.empty()) GTEST_SKIP() << dir << "'s file system clones files";
+    sleepMs(20);
+    ASSERT_FALSE(gopp::os::Chmod(placed, 0644));
+    {
+        auto [f, err] = gopp::os::OpenFile(placed, gopp::os::O_WRONLY_ | gopp::os::O_APPEND_, 0);
+        ASSERT_FALSE(err) << err;
+        ASSERT_FALSE(f->WriteString("x").second);
+        ASSERT_FALSE(f->Close());
+    }
+    c->RemovePlaced(fp('g'), linked[0]);
+    auto err = c->Check(fp('g'));
+    ASSERT_TRUE(err);
+    EXPECT_NE(err->find("corrupt"), std::string::npos) << *err;
+    EXPECT_FALSE(c->Has(fp('g')));
+}
+
+// Where the cache's file system isn't the destination's, a copy, which
+// keeps the executable flag.
+TEST_F(LocalCacheTest, ENGINE004_AFilePlacedOnAnotherFileSystemIsACopy) {
+    auto c = open();
+    write("tool", "#!/bin/sh\n");
+    ASSERT_FALSE(gopp::os::Chmod(join(out, "tool"), 0755));
+    ASSERT_FALSE(c->Store(fp('h'), out, {"tool"}, ""));
+    const std::string home(gopp::os::Getenv("HOME").view());
+    if (home.empty()) GTEST_SKIP() << "no HOME";
+    const std::string other = join(home, ".cache", "jolt-tests", "place-" + std::to_string(gopp::os::Getpid()));
+    mkdirs(other);
+    const std::string cached = join(cacheDir, "artifacts", "hh", fp('h'), "files", "tool");
+    if (inoOf(other).dev == inoOf(cached).dev) {
+        removeAll(other);
+        GTEST_SKIP() << other << " is on the cache's file system";
+    }
+    std::vector<LocalCache::Linked> linked;
+    ASSERT_FALSE(c->ExtractFile(fp('h'), "tool", join(other, "tool"), LocalCache::Place::out, &linked));
+    EXPECT_TRUE(linked.empty());
+    EXPECT_NE(inoOf(join(other, "tool")), inoOf(cached));
+    EXPECT_EQ(read(join(other, "tool")), "#!/bin/sh\n");
+    EXPECT_EQ(permOf(join(other, "tool")), 0755u);
+    removeAll(other);
 }
 
 // ---- symbolic links (CACHE-004)

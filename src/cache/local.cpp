@@ -6,6 +6,7 @@
 #include <gopp/io.hpp>
 #include <gopp/os.hpp>
 #include <gopp/path/filepath.hpp>
+#include <gopp/sys/unix.hpp>
 #include <gopp/syscall.hpp>
 #include <gopp/time.hpp>
 
@@ -117,8 +118,9 @@ std::optional<std::string> readAll(const std::string& p) {
 }
 
 // Copies the file from to to, replacing it, with from's permissions, as
-// std::filesystem::copy_file with overwrite_existing did.
-gopp::error copyFile(const std::string& from, const std::string& to) {
+// std::filesystem::copy_file with overwrite_existing did, less those of
+// drop and with those of add.
+gopp::error copyFile(const std::string& from, const std::string& to, os::FileMode drop = 0, os::FileMode add = 0) {
     auto [in, err] = os::Open(from);
     if (err) return err;
     auto [fi, serr] = in->Stat();
@@ -126,7 +128,7 @@ gopp::error copyFile(const std::string& from, const std::string& to) {
     if (!fi->Mode().IsRegular()) return syscall::errnoError(fi->IsDir() ? EISDIR : ENOTSUP);
     auto [out, oerr] = os::OpenFile(to, os::O_WRONLY_ | os::O_CREATE_ | os::O_TRUNC_, 0200);
     if (oerr) return oerr;
-    if (auto e = out->Chmod(fi->Mode() & (os::ModePerm | os::ModeSetuid | os::ModeSetgid | os::ModeSticky))) return e;
+    if (auto e = out->Chmod(((fi->Mode() & (os::ModePerm | os::ModeSetuid | os::ModeSetgid | os::ModeSticky)) & ~drop) | add)) return e;
     auto [n, cerr] = io::Copy(*out, *in);
     (void)n;
     auto clerr = out->Close();
@@ -343,7 +345,9 @@ std::optional<std::string> LocalCache::Store(const std::string& fp, const std::s
             manifest += std::format("d {}\n", f);
             continue;
         }
-        if (auto err = copyFile(join(src, f), to)) {
+        // No write permission for anyone (CACHE-001 rule 17): a file placed
+        // in .jolt/out by hard link is the cache's file (ENGINE-004).
+        if (auto err = copyFile(join(src, f), to, 0222)) {
             cleanup();
             return std::format("{}: the local cache is out of space or can't be written ({} bytes needed): {}", dir_, bytes, message(err));
         }
@@ -482,19 +486,67 @@ std::variant<std::vector<FileEntry>, std::string> LocalCache::parseManifest(cons
 
 namespace {
 
+// A clone of the file from at to, sharing its blocks until either is
+// written (a reflink), with mode; an error where the file system holding
+// both can't make one, and then nothing is left at to.
+gopp::error cloneFile(const std::string& from, const std::string& to, os::FileMode mode) {
+#if defined(__linux__)
+    // FICLONE, which Btrfs and XFS can do (ENGINE-004 rule 15).
+    auto [in, err] = os::Open(from);
+    if (err) return err;
+    auto [out, oerr] = os::OpenFile(to, os::O_WRONLY_ | os::O_CREATE_ | os::O_EXCL_, 0200);
+    if (oerr) {
+        (void)in->Close();
+        return oerr;
+    }
+    gopp::error e = unix::IoctlFileClone(static_cast<int>(out->Fd()), static_cast<int>(in->Fd()));
+    if (!e) e = out->Chmod(mode);
+    (void)in->Close();
+    if (auto cerr = out->Close(); !e) e = cerr;
+    if (e) (void)os::Remove(to);
+    return e;
+#else
+    // TODO: clonefile(2) on APFS and block cloning on ReFS
+    // (FSCTL_DUPLICATE_EXTENTS_TO_FILE), once go++ has them for macOS and
+    // Windows; until then a hard link or a copy (ENGINE-004 rule 15).
+    (void)from, (void)to, (void)mode;
+    return syscall::errnoError(ENOTSUP);
+#endif
+}
+
 // Puts the cache's file from at to: a hard link if place asks for one and
-// one can be made, else a copy.
-gopp::error placeFile(const std::string& from, const std::string& to, LocalCache::Place place) {
+// one can be made, else a copy, which its owner may write. For .jolt/out
+// (Place::out), first a clone where *clone says to try one, which it
+// clears if the file system can't make one; *linked tells whether it
+// placed a hard link, after taking the write permission from the cache's
+// file if it had any, as an artifact stored before CACHE-001 rule 17 may.
+gopp::error placeFile(const std::string& from, const std::string& to, LocalCache::Place place, bool* linked, bool* clone) {
     if (place == LocalCache::Place::link) {
         (void)os::Remove(to);
         if (!os::Link(from, to)) return nullptr;
     }
-    return copyFile(from, to);
+    if (place == LocalCache::Place::out) {
+        (void)os::Remove(to);
+        auto [fi, err] = os::Stat(from);
+        if (err) return err;
+        const os::FileMode perm = fi->Mode().Perm();
+        if (clone && *clone) {
+            if (!cloneFile(from, to, perm | 0200)) return nullptr;
+            *clone = false;
+        }
+        if (perm & 0222) (void)os::Chmod(from, perm & ~os::FileMode(0222));
+        if (!os::Link(from, to)) {
+            if (linked) *linked = true;
+            return nullptr;
+        }
+    }
+    return copyFile(from, to, 0, 0200);
 }
 
 }  // namespace
 
-std::optional<std::string> LocalCache::placeEntry(const std::string& fp, const Artifact& a, const FileEntry& f, const std::string& to, Place place) {
+std::optional<std::string> LocalCache::placeEntry(const std::string& fp, const Artifact& a, const FileEntry& f, const std::string& to, Place place,
+                                                  bool* linked, bool* clone) {
     const std::string from = filepath::Join(artifactDir(fp), "files", f.path).str();
     if (f.IsDirectory()) {
         // Created, empty (CACHE-005).
@@ -524,7 +576,7 @@ std::optional<std::string> LocalCache::placeEntry(const std::string& fp, const A
         return std::nullopt;
     }
     (void)os::MkdirAll(filepath::Dir(to), 0777);
-    if (auto err = placeFile(from, to, place)) return std::format("{}: {}", to, message(err));
+    if (auto err = placeFile(from, to, place, linked, clone)) return std::format("{}: {}", to, message(err));
     return std::nullopt;
 }
 
@@ -645,7 +697,8 @@ bool inside(const std::string& p, const std::string& dir) {
 
 }  // namespace
 
-std::optional<std::string> LocalCache::ExtractFile(const std::string& fp, const std::string& path, const std::string& dest, Place place) {
+std::optional<std::string> LocalCache::ExtractFile(const std::string& fp, const std::string& path, const std::string& dest, Place place,
+                                                   std::vector<Linked>* linked) {
     auto r = Read(fp);
     if (auto* e = std::get_if<std::string>(&r)) return *e;
     const Artifact& a = std::get<Artifact>(r);
@@ -697,10 +750,74 @@ std::optional<std::string> LocalCache::ExtractFile(const std::string& fp, const 
     std::set<std::string> paths;
     for (const auto& [f, to] : placed) paths.insert(f->path);
     if (auto e = checkFiles(fp, a.files, [&](const FileEntry& f) { return LinksUnavailable() || paths.contains(f.path); })) return e;
+    bool clone = place == Place::out;
+    std::vector<std::string> links;  // the files placed by hard link
+    std::optional<std::string> failed;
     for (const auto& [f, to] : placed) {
-        if (auto e = placeEntry(fp, a, *f, to, place)) return e;
+        bool link = false;
+        failed = placeEntry(fp, a, *f, to, place, &link, &clone);
+        if (failed) break;
+        if (!link) continue;
+        links.push_back(f->path);
+        if (linked) linked->push_back(Linked{f->path, to});
     }
-    return std::nullopt;
+    // A hard link changes the cache's file's change time, and taking away
+    // its write permission too: the record gets the new one, as nothing
+    // else changed the file since checkFiles found it as its record says
+    // (CACHE-001 rule 11).
+    if (!links.empty()) {
+        const std::string files = FilesDir(fp);
+        updateStamps(fp, [&](std::map<std::string, Stamp>& stamps) {
+            bool changed = false;
+            for (const auto& p : links) {
+                auto it = stamps.find(p);
+                auto now = stampOf(join(files, p));
+                if (it == stamps.end() || !now || now->ino != it->second.ino || now->size != it->second.size || now->mtime != it->second.mtime) continue;
+                if (it->second.ctime != now->ctime) it->second.ctime = now->ctime, changed = true;
+            }
+            return changed;
+        });
+    }
+    return failed;
+}
+
+std::shared_ptr<const std::map<std::string, FileStamp>> LocalCache::knownStamps(const std::string& fp) {
+    {
+        std::lock_guard lock(memMu_);
+        if (auto it = stamps_.find(fp); it != stamps_.end()) return it->second;
+    }
+    return std::make_shared<const std::map<std::string, Stamp>>(readStamps(join(artifactDir(fp), checkedName)));
+}
+
+void LocalCache::updateStamps(const std::string& fp, const std::function<bool(std::map<std::string, FileStamp>&)>& f) {
+    std::map<std::string, Stamp> stamps = *knownStamps(fp);
+    if (!f(stamps)) return;
+    writeStamps(join(artifactDir(fp), checkedName), stamps);
+    std::lock_guard lock(memMu_);
+    if (manifests_.contains(fp)) stamps_[fp] = std::make_shared<const std::map<std::string, Stamp>>(std::move(stamps));
+}
+
+void LocalCache::RemovePlaced(const std::string& fp, const Linked& l) {
+    if (!validFingerprint(fp) || l.path.empty() || l.path.find("..") != std::string::npos) {
+        (void)os::Remove(l.at);
+        return;
+    }
+    // Only a file that is the cache's file, as its record says: any other
+    // change since is found when the file is read again.
+    auto at = stampOf(l.at);
+    auto known = knownStamps(fp);
+    auto rec = known->find(l.path);
+    (void)os::Remove(l.at);
+    if (!at || rec == known->end() || *at != rec->second) return;
+    const Stamp was = rec->second;
+    const std::string file = join(FilesDir(fp), l.path);
+    updateStamps(fp, [&](std::map<std::string, Stamp>& stamps) {
+        auto it = stamps.find(l.path);
+        auto now = stampOf(file);
+        if (it == stamps.end() || it->second != was || !now || now->ino != was.ino || now->size != was.size || now->mtime != was.mtime) return false;
+        it->second.ctime = now->ctime;
+        return true;
+    });
 }
 
 namespace {

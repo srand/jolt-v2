@@ -14,6 +14,7 @@ struct BuildOptions {
     bool keep_going = false;            // --keep-going (ENGINE-003)
     bool force = false;                 // --force (ENGINE-007)
     std::string salt;                   // --salt (ENGINE-008)
+    bool probe_toolchains = false;      // --probe-toolchains (IDENT-003)
     int verbosity = 0;                  // -v (ENGINE-006)
     bool remote = false;                // --remote (DIST-001, ENGINE-005)
     int priority = 0;                   // --priority (DIST-001)

@@ -62,7 +62,12 @@ Digest GoNixIdentity(const std::string& version, const std::vector<std::string>&
 // cache_dir keeps a Nix go's store closure; nix_store_path is the PATH
 // that finds nix-store, and env is set over this process's environment
 // when go runs (a build's Nix environment, DIST-005).
+// What go env reports is kept in cache_dir between runs, as a C or C++
+// toolchain's discovery is (IDENT-003): under this program, exe and the
+// variables go and the drivers read, with exe's inode number, size and
+// modification time for a go outside the Nix store; probe ignores what is
+// kept (jolt build --probe-toolchains).
 std::variant<GoToolchain, std::string> DiscoverGo(const std::string& exe, WorkspaceIndex& index, const std::string& cache_dir,
-                                                  const EnvOverlay& env = {}, const std::string& nix_store_path = {});
+                                                  const EnvOverlay& env = {}, const std::string& nix_store_path = {}, bool probe = false);
 
 }  // namespace jolt::ident

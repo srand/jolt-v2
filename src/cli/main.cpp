@@ -147,6 +147,8 @@ int Main(std::vector<std::string> args, const std::string& cwd, io::Writer& out,
     build->Flags()->BoolVarP(&bo.keep_going, "keep-going", "k", false, "keep building what doesn't depend on a failed job");
     build->Flags()->BoolVarP(&bo.force, "force", "f", false, "run the jobs of the requested tasks again, whatever the cache holds");
     build->Flags()->StringVarP(&salt, "salt", "s", "", "include this text in every job's fingerprint");
+    build->Flags()->BoolVar(&bo.probe_toolchains, "probe-toolchains", false,
+                            "discover every toolchain the build uses again, rather than use what the local cache keeps of it");
     build->Flags()->BoolVar(&bo.remote, "remote", false, "run the jobs that execute on the cluster of jolt.workspace's scheduler");
     build->Flags()->IntVar(&priority, "priority", 0, "the priority of a --remote build, from -10 to 10");
     build->Flags()->IntVarP(&jobs, "jobs", "j", 0, "use at most this many CPUs for the jobs that run on this machine");

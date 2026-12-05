@@ -128,7 +128,9 @@ public:
     // cache would go over its limit, and fails if the disk can't take it.
     // links names paths of files that are symbolic links with these
     // targets whatever src holds there: an artifact's links from the shared
-    // cache's manifest, placed as copies where links can't be made.
+    // cache's manifest, placed as copies where links can't be made. The
+    // stored files have no write permission for anyone, and keep their
+    // executable flag (CACHE-001 rule 17).
     std::optional<std::string> Store(const std::string& fp, const std::string& src, const std::vector<std::string>& files,
                                      const std::string& output, const std::map<std::string, std::string>& links = {});
 
@@ -136,13 +138,27 @@ public:
     // for jolt inspect, which changes nothing in the cache (ENGINE-009).
     std::variant<Artifact, std::string> Read(const std::string& fp, bool use = true);
 
-    // How Extract and ExtractFile place a file. A link is a hard link to the
-    // cache's own file, which costs the same however large the file is; it
-    // is a copy where a link can't be made (another file system, too many
-    // links). Only for a destination that nothing writes to, such as the
+    // How Extract and ExtractFile place a file. A copy is a file of its own,
+    // which its owner may write. A link is a hard link to the cache's own
+    // file, which costs the same however large the file is; it is a copy
+    // where a link can't be made (another file system, too many links).
+    // Only for a destination that nothing writes to, such as the
     // dependencies staged for a job, which its sandbox shows read-only:
-    // writing through a link would change the cache's file.
-    enum class Place { copy, link };
+    // writing through a link would change the cache's file. out places a
+    // requested artifact's file in .jolt/out (ENGINE-004 rule 15): a clone
+    // of the cache's file, sharing its blocks (a reflink), where the file
+    // system holding both can make one; else a hard link to it, which has
+    // no write permission (rule 17), where both are on one file system;
+    // else a copy. A clone, as a copy, is a file of its own that its owner
+    // may write. Each keeps the cache file's executable flag.
+    enum class Place { copy, link, out };
+
+    // A file of an artifact that ExtractFile placed by hard link with
+    // Place::out: its path in the artifact, and where it was placed.
+    struct Linked {
+        std::string path;
+        std::string at;
+    };
 
     // Copies the artifact's files into dest, checking every file's hash,
     // and recreates its symbolic links as links with the same target
@@ -153,9 +169,19 @@ public:
     // Copies one file of the artifact (path relative to its root) to dest,
     // checking its hash as Extract does. A path that ends with "/" is a
     // directory output (DSL-008): every file, link and empty directory below
-    // it is placed below dest.
+    // it is placed below dest. With Place::out, the files placed by hard
+    // link are added to linked, if given; the change time each link gives
+    // the cache's file is recorded, so that the link doesn't make the next
+    // read hash it again (CACHE-001 rule 11).
     std::optional<std::string> ExtractFile(const std::string& fp, const std::string& path, const std::string& dest,
-                                           Place place = Place::copy);
+                                           Place place = Place::copy, std::vector<Linked>* linked = nullptr);
+    // Removes a file that ExtractFile placed by hard link (l.at, linked to
+    // the file l.path of the artifact fp), as emptying .jolt/out does
+    // (ENGINE-004). Removing a link changes the cache file's change time:
+    // if the file was as its record says, the record gets the new change
+    // time, so that the next read doesn't hash it again (CACHE-001 rule
+    // 11). Whatever is at l.at is removed.
+    void RemovePlaced(const std::string& fp, const Linked& l);
 
     // Checks the artifact's files as CACHE-001 says before they are read: a
     // file whose inode number, size, modification time and change time are
@@ -249,7 +275,15 @@ private:
     // Places one entry of the artifact a of fp at to, its content checked
     // already (checkFiles): a file, a link recreated (CACHE-004), an empty
     // directory created (CACHE-005).
-    std::optional<std::string> placeEntry(const std::string& fp, const Artifact& a, const FileEntry& f, const std::string& to, Place place);
+    // With Place::out, *linked tells whether a file was placed by hard
+    // link, and *clone whether to try a clone first (false once one
+    // couldn't be made).
+    std::optional<std::string> placeEntry(const std::string& fp, const Artifact& a, const FileEntry& f, const std::string& to, Place place,
+                                          bool* linked = nullptr, bool* clone = nullptr);
+    // The records of the artifact's files (CACHE-001), this process's or
+    // those on disk; and an update of them by f, written if f returns true.
+    std::shared_ptr<const std::map<std::string, FileStamp>> knownStamps(const std::string& fp);
+    void updateStamps(const std::string& fp, const std::function<bool(std::map<std::string, FileStamp>&)>& f);
     // Check, for the entries for which want is true.
     std::optional<std::string> checkFiles(const std::string& fp, const std::vector<FileEntry>& entries,
                                           const std::function<bool(const FileEntry&)>& want);

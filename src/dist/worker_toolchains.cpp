@@ -146,7 +146,8 @@ std::variant<WorkerToolchain, std::string> identifyGoOrRust(const ConfiguredTool
 std::variant<WorkerToolchain, std::string> IdentifyToolchain(const ConfiguredToolchain& t, const std::string& cache_dir, const std::string& path_env) {
     if (t.kind == "msvc") return std::format("{}: msvc toolchains aren't supported on this machine yet", t.driver);
     if (t.kind == "go" || t.kind == "rust") return identifyGoOrRust(t, cache_dir, path_env);
-    auto spec = ident::DiscoverGnuToolchain(t.kind, CxxDriver(t));
+    // Kept in its cache directory between runs (IDENT-003).
+    auto spec = ident::CachedDiscoverGnuToolchain(t.kind, CxxDriver(t), nullptr, {}, cache_dir);
     if (auto* e = std::get_if<std::string>(&spec)) return *e;
     WorkerToolchain w;
     w.kind = t.kind;
