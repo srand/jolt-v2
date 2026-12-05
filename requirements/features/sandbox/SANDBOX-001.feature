@@ -150,3 +150,45 @@ Feature: Confine each job to its declared inputs, its output directory and no ne
     Then its cxx.compile job finds <iostream> of the GCC installation in /usr/lib/gcc/x86_64-linux-gnu/16
     And its cxx.link job fails: libz.so and libz.a of /usr/lib/x86_64-linux-gnu aren't in its sandbox
     And without cxx.libs = ["z"] the build succeeds, linking with the runtime files Scrt1.o, crti.o, crtn.o, libc.so, libm.so and libgcc_s.so.1 of /usr/lib/x86_64-linux-gnu
+
+  @SANDBOX-001-S19
+  Scenario: A -static link with the machine's gcc builds
+    Given the configuration's toolchain is the machine's gcc, /usr/bin/g++, whose library directory /usr/lib/x86_64-linux-gnu holds libc.a, and libm.a, a linker script that names libm-2.43.a and libmvec.a
+    And the task "app" uses rule.cxx.executable with cxx.ldflags = ["-static"]
+    When the user runs "jolt build app"
+    Then its cxx.link job reads crt1.o, crti.o, crtn.o, libc.a, libm.a, libm-2.43.a and libmvec.a of /usr/lib/x86_64-linux-gnu and crtbeginT.o of the compiler's own directory
+    And the build succeeds, and app is a static executable that prints "hello"
+
+  @SANDBOX-001-S20
+  Scenario: A toolchain that can't link statically is no error
+    Given the configuration's toolchain is a clang whose library directories hold no libc.a, so that its static link fails
+    And the task "app" uses rule.cxx.executable
+    When the user runs "jolt build app"
+    Then the build succeeds, the toolchain having no runtime files of a static link
+    And with cxx.ldflags = ["-static"] its cxx.link job fails with its linker's error
+
+  @SANDBOX-001-S21
+  Scenario: A libc++ program with the machine's clang builds
+    Given the configuration's toolchain is the machine's clang, /usr/bin/clang++, with which -stdlib=libc++ works and which reports the include directory /usr/lib/llvm-21/include/c++/v1 with -stdlib=libc++
+    And the task "app" uses rule.cxx.executable with cxx.flags = ["-stdlib=libc++"] and cxx.ldflags = ["-stdlib=libc++"], and its main.cpp includes <iostream>
+    When the user runs "jolt build app"
+    Then its cxx.compile job finds <iostream> in /usr/lib/llvm-21/include/c++/v1
+    And its cxx.link job reads libc++.so, libc++.so.1 and libc++abi.so of /usr/lib/x86_64-linux-gnu
+    And the build succeeds, and app prints "hello"
+
+  @SANDBOX-001-S22
+  Scenario: A cross toolchain's job can't link an undeclared library of /usr/<triple>/lib
+    Given the configuration's toolchain is a cross toolchain for aarch64-linux-gnu, which reports the library directories /usr/lib/gcc-cross/aarch64-linux-gnu/14 and /usr/aarch64-linux-gnu/lib
+    And /usr/aarch64-linux-gnu/lib holds crt1.o, libc.so and libz.so
+    And the task "app" uses rule.cxx.executable with cxx.libs = ["z"] and requires no system library
+    When the user runs "jolt build app"
+    Then its cxx.link job fails: libz.so of /usr/aarch64-linux-gnu/lib isn't in its sandbox
+    And without cxx.libs = ["z"] the build succeeds, linking with crt1.o and libc.so of /usr/aarch64-linux-gnu/lib
+
+  @SANDBOX-001-S23
+  Scenario: A machine clang toolchain links with the machine's ld inside a Nix shell
+    Given the user works in a Nix shell whose PATH has first a directory with ld, a wrapper script of the Nix store that a machine toolchain's job can't run
+    And the configuration's toolchain is the machine's clang, /usr/bin/clang++, whose program directories hold no ld
+    When the user runs "jolt build app"
+    Then its cxx.link job's clang runs /usr/bin/ld, of the directory of its driver
+    And the build succeeds
