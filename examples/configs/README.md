@@ -62,10 +62,9 @@ libstdc++ of the GCC installation it selects. Its jobs may read the
 include directories the compiler reports and its own library directories,
 where clang finds that installation, but of the system library directories
 such as `/usr/lib/x86_64-linux-gnu` only the toolchain's runtime files
-(SANDBOX-001). Build it from a terminal outside
-`nix-shell`, where clang links with the machine's `ld`: inside the shell,
-`ld` on `PATH` is the Nix wrapper script, which a job of a machine
-toolchain can't run.
+(SANDBOX-001). It links with the machine's `ld`, of its driver's
+directory `/usr/bin`, never the one on `PATH` (IDENT-001), so it builds the
+same inside `nix-shell`, where `ld` on `PATH` is Nix's wrapper script.
 
 ```text
 $ jolt build app@clang-debug banner@clang-debug

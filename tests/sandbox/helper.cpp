@@ -2,6 +2,7 @@
 
 #include "cache/local.hpp"
 #include "engine/machine.hpp"
+#include "engine/session.hpp"
 #include "ident/hash.hpp"
 #include "ident/run.hpp"
 
@@ -565,6 +566,18 @@ int run(const std::vector<std::string>& a) {
         need(2);
         return throwsExit(std::stoi(a[1]));
     }
+    if (cmd == "session") {
+        need(4);
+        engine::SessionOptions o;
+        o.cwd = a[1];
+        o.cache_dir = a[2];
+        o.requests = {a[3]};
+        o.run_jobs = true;
+        o.print = [](const std::string& s) { out(s); };
+        auto r = engine::RunSession(o);
+        for (const auto& e : r.errors) out("error: " + e + "\n");
+        return r.exit_code;
+    }
     errOut("__jolt-test: unknown command " + cmd + "\n");
     return 2;
 }
@@ -719,8 +732,10 @@ int fakeRust(int argc, char** argv) {
 // compiles and links that need its library directories (helper.hpp).
 int fakeClang(int argc, char** argv) {
     const std::string root = filepath::Dir(filepath::Dir(argv[0])).str();
-    const std::string gcc = Join(root, "lib/gcc/x86_64-linux-gnu/16");
-    const std::string up = Join(root, "lnk") + "/../lib64";
+    const bool cross = Base(argv[0]).starts_with("fake-cross-");
+    const std::string gcc = Join(root, cross ? "lib/gcc-cross/aarch64-linux-gnu/14" : "lib/gcc/x86_64-linux-gnu/16");
+    const std::string up = cross ? std::string(FakeCrossLibDir) : Join(root, "lnk") + "/../lib64";
+    bool compileOnly = false, trace = false;
     for (int k = 1; k < argc; ++k) {
         if (!std::strcmp(argv[k], "-dumpversion") || !std::strcmp(argv[k], "-dumpfullversion")) {
             out("21.1.0\n");
@@ -731,15 +746,51 @@ int fakeClang(int argc, char** argv) {
             return 0;
         }
         if (!std::strcmp(argv[k], "-E")) {
-            errOut("Target: x86_64-unknown-linux-gnu\n#include <...> search starts here:\n " + root + "/include\nEnd of search list.\n");
+            errOut(std::string("Target: ") + (cross ? "aarch64-unknown-linux-gnu" : "x86_64-unknown-linux-gnu") +
+                   "\n#include <...> search starts here:\n " + root + "/include\nEnd of search list.\n");
             return 0;
+        }
+        if (!std::strcmp(argv[k], "-c")) compileOnly = true;
+        if (!std::strcmp(argv[k], "-Wl,--trace")) trace = true;
+    }
+    // A static link needs libc.a (SANDBOX-001 rule 3).
+    for (int k = 1; k < argc; ++k) {
+        if (!std::strcmp(argv[k], "-static") && !Exists(gcc + "/libc.a") && !Exists(up + "/libc.a")) {
+            errOut("fake clang: cannot find -lc\n");
+            return 1;
         }
     }
     // As clang selects a GCC installation by its crtbegin.o.
-    for (const auto& need : {gcc + "/crtbegin.o", up + "/libfake.a"}) {
+    std::vector<std::string> needs = {gcc + "/crtbegin.o"};
+    needs.push_back(cross ? (compileOnly ? gcc + "/crtbegin.o" : up + "/crt1.o") : up + "/libfake.a");
+    if (cross && !compileOnly) needs.push_back(up + "/libc.so");
+    for (const auto& need : needs) {
         if (!Exists(need)) {
             errOut("fake clang: " + need + " isn't found\n");
             return 1;
+        }
+    }
+    // A cross link finds each -l<name> in its library directories, as
+    // lib<name>.so or lib<name>.a, and names what it reads with --trace.
+    if (cross && !compileOnly) {
+        std::vector<std::string> read = {up + "/crt1.o", up + "/libc.so"};
+        for (int k = 1; k < argc; ++k) {
+            if (std::strncmp(argv[k], "-l", 2) != 0) continue;
+            const std::string name = argv[k] + 2;
+            std::optional<std::string> found;
+            for (const auto& d : {gcc, up}) {
+                for (const auto& f : {d + "/lib" + name + ".so", d + "/lib" + name + ".a"}) {
+                    if (!found && Exists(f)) found = f;
+                }
+            }
+            if (!found) {
+                errOut("fake clang: cannot find -l" + name + "\n");
+                return 1;
+            }
+            read.push_back(*found);
+        }
+        if (trace) {
+            for (const auto& f : read) out(f + "\n");
         }
     }
     for (int k = 1; k + 1 < argc; ++k) {
@@ -756,7 +807,16 @@ int fakeClang(int argc, char** argv) {
 
 std::optional<int> HelperMain(int argc, char** argv) {
     if (argc >= 1 && (Base(argv[0]) == "rustc" || Base(argv[0]) == "cargo")) return fakeRust(argc, argv);
-    if (argc >= 1 && (Base(argv[0]) == "fake-clang++" || Base(argv[0]) == "fake-clang")) return fakeClang(argc, argv);
+    if (argc >= 1 && (Base(argv[0]) == "fake-clang++" || Base(argv[0]) == "fake-clang" || Base(argv[0]) == "fake-cross-clang++" ||
+                      Base(argv[0]) == "fake-cross-clang")) {
+        return fakeClang(argc, argv);
+    }
+    // As "ld" or "as": another assembler or linker than the toolchain's, on
+    // the client's PATH (IDENT-001 rule 9).
+    if (argc >= 1 && (Base(argv[0]) == "ld" || Base(argv[0]) == "as")) {
+        errOut("fake " + Base(argv[0]) + ": not the toolchain's\n");
+        return 1;
+    }
     // As "nix-store": one that fails, for DIST-005's error (S13).
     if (argc >= 1 && Base(argv[0]) == "nix-store") {
         errOut("error: fake nix-store failure\nsecond line\n");
@@ -863,6 +923,32 @@ std::string FakeClangToolchain(const std::string& root) {
     Symlink("sub/dir", Join(root, "lnk"));
     WriteFile(Join(root, "sub/lib64/libfake.a"), "!<arch>\n");
     return bin;
+}
+
+std::string FakeCrossClangToolchain(const std::string& root, const std::string& sysdir) {
+    const std::string bin = Join(root, "bin");
+    MkdirAll(bin);
+    for (const char* p : {"fake-cross-clang++", "fake-cross-clang"}) {
+        Remove(Join(bin, p));
+        Symlink(HelperProgram(), Join(bin, p));
+    }
+    // An archiver to be found on PATH, which an executable's build never runs.
+    WriteFile(Join(bin, "ar"), "", 0777);
+    MkdirAll(Join(root, "include"));
+    WriteFile(Join(root, "lib/gcc-cross/aarch64-linux-gnu/14/crtbegin.o"), "crtbegin\n");
+    WriteFile(Join(sysdir, "crt1.o"), "crt1\n");
+    WriteFile(Join(sysdir, "libc.so"), "libc\n");
+    WriteFile(Join(sysdir, "libz.so"), "libz\n");
+    return bin;
+}
+
+std::string FakeAssemblerAndLinker(const std::string& dir) {
+    MkdirAll(dir);
+    for (const char* p : {"as", "ld"}) {
+        Remove(Join(dir, p));
+        Symlink(HelperProgram(), Join(dir, p));
+    }
+    return dir;
 }
 
 std::vector<std::pair<std::string, std::string>> EnvironmentWithPath(const std::string& dir) {

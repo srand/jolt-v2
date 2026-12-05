@@ -9,6 +9,7 @@
 #include <gopp/path/filepath.hpp>
 #include <gopp/time.hpp>
 
+#include <algorithm>
 #include <functional>
 #include <optional>
 
@@ -311,6 +312,88 @@ TEST(IDENT001, RealToolchainIsDiscovered) {
     EXPECT_FALSE(s.include_dirs.empty());
     auto id = ToolchainIdentity(s);
     ASSERT_TRUE(std::holds_alternative<Digest>(id)) << std::get<std::string>(id);
+}
+
+namespace {
+
+// The machine's toolchain of the driver given by path, with dir first on
+// the PATH its discovery is given, if dir isn't empty.
+std::variant<ToolchainSpec, std::string> discoverWithPathFirst(const std::string& kind, const std::string& driver, const std::string& dir) {
+    if (dir.empty()) return DiscoverGnuToolchain(kind, driver);
+    const std::string path(os::Getenv("PATH").view());
+    EnvOverlay env = {{"PATH", dir + ":" + path}};
+    return DiscoverGnuToolchain(kind, driver, &env);
+}
+
+void clientsPathDoesntChooseAsAndLd(const std::string& kind, const std::string& driver) {
+    if (!jolt::testing::IsRegular(driver)) GTEST_SKIP() << "there is no " << driver;
+    if (!jolt::testing::IsRegular("/usr/bin/ld")) GTEST_SKIP() << "there is no /usr/bin/ld";
+    const std::string home(os::Getenv("HOME").view());
+    const std::string fake = jolt::testing::Join(home.empty() ? std::string(".") : home, ".cache", "jolt-tests",
+                                                 "as-ld-" + std::to_string(os::Getpid()) + "-" + kind);
+    jolt::testing::FakeAssemblerAndLinker(fake);
+    auto with = discoverWithPathFirst(kind, driver, fake);
+    auto without = discoverWithPathFirst(kind, driver, "");
+    jolt::testing::RemoveAll(fake);
+    ASSERT_TRUE(std::holds_alternative<ToolchainSpec>(with)) << std::get<std::string>(with);
+    ASSERT_TRUE(std::holds_alternative<ToolchainSpec>(without)) << std::get<std::string>(without);
+    const auto& s = std::get<ToolchainSpec>(with);
+    for (const auto& p : s.programs) EXPECT_FALSE(p.starts_with(fake + "/")) << p;
+    for (const auto& p : s.runtime_files) EXPECT_FALSE(p.starts_with(fake + "/")) << p;
+    EXPECT_NE(std::find(s.programs.begin(), s.programs.end(), "/usr/bin/ld"), s.programs.end());
+    if (jolt::testing::IsRegular("/usr/bin/as")) {
+        EXPECT_NE(std::find(s.programs.begin(), s.programs.end(), "/usr/bin/as"), s.programs.end());
+    }
+    EXPECT_EQ(s.programs, std::get<ToolchainSpec>(without).programs);
+    auto a = ToolchainIdentity(s), b = ToolchainIdentity(std::get<ToolchainSpec>(without));
+    ASSERT_TRUE(std::holds_alternative<Digest>(a)) << std::get<std::string>(a);
+    ASSERT_TRUE(std::holds_alternative<Digest>(b)) << std::get<std::string>(b);
+    EXPECT_EQ(Hex(std::get<Digest>(a)), Hex(std::get<Digest>(b)));
+}
+
+bool hasFile(const std::vector<std::string>& files, const std::string& name) {
+    return std::any_of(files.begin(), files.end(), [&](const std::string& f) { return filepath::Base(f).str() == name; });
+}
+
+}  // namespace
+
+// IDENT-001 rule 9: a toolchain finds as and ld in its own directories,
+// never on the client's PATH, where a directory with other as and ld comes
+// first: its identity is the same as without it.
+TEST(IDENT001, S15_TheClientsPathDoesntChooseAGccToolchainsAsAndLd) { clientsPathDoesntChooseAsAndLd("gcc", "/usr/bin/g++"); }
+
+TEST(IDENT001, S15_TheClientsPathDoesntChooseAClangToolchainsAsAndLd) { clientsPathDoesntChooseAsAndLd("clang", "/usr/bin/clang++"); }
+
+// IDENT-001 rule 9, SANDBOX-001 rule 3: the files of the machine's clang's
+// static link and libc++ link, and libc++'s include directory, are part of
+// its identity; skipped without libc.a or libc++.
+TEST(IDENT001, S16_AStaticLinksAndLibcxxsFilesArePartOfAClangToolchainsIdentity) {
+    if (!jolt::testing::IsRegular("/usr/bin/clang++")) GTEST_SKIP() << "there is no /usr/bin/clang++";
+    auto found = DiscoverGnuToolchain("clang", "/usr/bin/clang++");
+    ASSERT_TRUE(std::holds_alternative<ToolchainSpec>(found)) << std::get<std::string>(found);
+    const auto& s = std::get<ToolchainSpec>(found);
+    auto libca = FindLibraryFile(s, "libc.a");
+    if (!libca) GTEST_SKIP() << "clang's library directories hold no libc.a";
+    // What the trial links read, which their -v output and --trace name,
+    // among the programs (a line's first word) or the runtime files: the
+    // identity covers both.
+    std::vector<std::string> files = s.runtime_files;
+    files.insert(files.end(), s.programs.begin(), s.programs.end());
+    EXPECT_TRUE(hasFile(files, "libc.a"));
+    EXPECT_TRUE(hasFile(files, "crtbeginT.o"));
+    EXPECT_TRUE(hasFile(files, "libm.a"));
+    // glibc's libm.a is a linker script that names libm-<version>.a.
+    if (jolt::testing::ReadFile(*FindLibraryFile(s, "libm.a")).starts_with("/* GNU ld script")) {
+        EXPECT_TRUE(std::any_of(files.begin(), files.end(), [](const std::string& f) {
+            const std::string b = filepath::Base(f).str();
+            return b.starts_with("libm-") && b.ends_with(".a");
+        }));
+    }
+    const bool hasLibcxx = std::any_of(s.include_dirs.begin(), s.include_dirs.end(), [](const std::string& d) { return d.ends_with("/c++/v1"); });
+    if (!hasLibcxx) GTEST_SKIP() << "-stdlib=libc++ doesn't work with /usr/bin/clang++";
+    EXPECT_TRUE(hasFile(files, "libc++.so"));
+    EXPECT_TRUE(hasFile(files, "libc++.so.1"));
+    EXPECT_TRUE(hasFile(files, "libc++abi.so"));
 }
 
 // ---- IDENT-001, CXX-005: what discovery finds of a toolchain in /nix/store is kept

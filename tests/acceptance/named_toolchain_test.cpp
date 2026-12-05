@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include <optional>
 
 using namespace jolt::engine;
 using namespace jolt::testing;
@@ -84,11 +85,6 @@ protected:
         workspace("\"machine\"", "toolchain machine : " + kind + " {\n  cxx = \"" + cxx + "\"\n  cc  = \"" + cc + "\"\n}\n");
         write("rules/system.rules", "syslib zlib { libs = [\"z\"] }\n");
         write("app/main.cpp", "#include <iostream>\nint main() { std::cout << \"hello\\n\"; }\n");
-        // With the machine's linker, /usr/bin/ld, which the driver runs
-        // from PATH: not a Nix shell's ld, a script whose interpreter is no
-        // part of a machine toolchain.
-        const std::string path(gopp::os::Getenv("PATH").view());
-        gopp::os::Setenv("PATH", "/usr/bin:/bin:" + path);
         auto r = run({"app@linux-amd64"});
         EXPECT_EQ(r.exit_code, 0) << errors(r) << printed;
         EXPECT_EQ(program(), "hello\n");
@@ -103,9 +99,51 @@ protected:
         // The same library as a system library it links.
         write("app/jolt.build", "task app {\n  use rule.cxx.executable\n  requires    = [syslib.zlib]\n  cxx.sources = [\"main.cpp\"]\n}\n");
         r = run({"app@linux-amd64"});
-        gopp::os::Setenv("PATH", path);
         EXPECT_EQ(r.exit_code, 0) << errors(r) << printed;
         EXPECT_EQ(program(), "hello\n");
+    }
+
+    // The machine's toolchain of kind, cxx and cc in /usr/bin, as the
+    // configuration's, and app's main.cpp an <iostream> program; the
+    // reason to skip if the machine can't run it.
+    std::optional<std::string> machineToolchain(const std::string& kind, const std::string& cxx, const std::string& cc) {
+        if (auto why = jolt::sandbox::Unavailable()) return *why;
+        if (!IsRegular(cxx) || !IsRegular(cc)) return "there is no " + cxx;
+        workspace("\"machine\"", "toolchain machine : " + kind + " {\n  cxx = \"" + cxx + "\"\n  cc  = \"" + cc + "\"\n}\n");
+        write("app/main.cpp", "#include <iostream>\nint main() { std::cout << \"hello\\n\"; }\n");
+        return std::nullopt;
+    }
+
+    // SANDBOX-001 rule 3, S19: the machine's toolchain links app with
+    // -static, reading libc.a and the files libm.a names; skipped where
+    // its library directories hold no libc.a.
+    void machineToolchainLinksStatically(const std::string& kind, const std::string& cxx, const std::string& cc) {
+        if (auto why = machineToolchain(kind, cxx, cc)) GTEST_SKIP() << *why;
+        auto libca = jolt::ident::Output({cxx, "-print-file-name=libc.a"});
+        if (!libca || !libca->starts_with("/")) GTEST_SKIP() << cxx << " finds no libc.a";
+        write("app/jolt.build", "task app {\n  use rule.cxx.executable\n  cxx.sources = [\"main.cpp\"]\n  cxx.ldflags = [\"-static\"]\n}\n");
+        auto r = run({"app@linux-amd64"});
+        ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+        EXPECT_EQ(program(), "hello\n");
+        // A static executable: it names no shared library.
+        EXPECT_TRUE(jolt::ident::NeededLibraries(Join(ws, ".jolt/out/linux-amd64/app/bin/app")).empty());
+    }
+
+    // SANDBOX-001 rule 9, S23: in a Nix shell, whose PATH has first a
+    // directory with an ld and as that a machine toolchain's job can't run
+    // (here programs that fail), the machine's toolchain links with its
+    // own ld, of its driver's directory /usr/bin.
+    void machineToolchainLinksWithItsOwnLd(const std::string& kind, const std::string& cxx, const std::string& cc) {
+        if (auto why = machineToolchain(kind, cxx, cc)) GTEST_SKIP() << *why;
+        if (!IsRegular("/usr/bin/ld")) GTEST_SKIP() << "there is no /usr/bin/ld";
+        const std::string fake = FakeAssemblerAndLinker(Join(Dir(ws), "nixshell"));
+        const std::string path(gopp::os::Getenv("PATH").view());
+        gopp::os::Setenv("PATH", fake + ":" + path);
+        auto r = run({"app@linux-amd64"});
+        gopp::os::Setenv("PATH", path);
+        ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+        EXPECT_EQ(program(), "hello\n");
+        EXPECT_EQ(printed.find("not the toolchain's"), std::string::npos) << printed;
     }
 };
 
@@ -206,13 +244,7 @@ TEST_F(NamedToolchainTest, SANDBOX001_TheMachinesClangFindsItsGccInstallation) {
     if (!IsRegular("/usr/bin/clang++") || !IsRegular("/usr/bin/clang")) GTEST_SKIP() << "there is no /usr/bin/clang++";
     workspace("\"machineclang\"", "toolchain machineclang : clang {\n  cxx = \"/usr/bin/clang++\"\n  cc  = \"/usr/bin/clang\"\n}\n");
     write("app/main.cpp", "#include <iostream>\nint main() { std::cout << \"hello\\n\"; }\n");
-    // With the machine's linker, /usr/bin/ld, which clang runs from PATH:
-    // not a Nix shell's ld, a script whose interpreter is no part of a
-    // machine toolchain.
-    const std::string path(gopp::os::Getenv("PATH").view());
-    gopp::os::Setenv("PATH", "/usr/bin:/bin:" + path);
     auto r = run({"app@linux-amd64"});
-    gopp::os::Setenv("PATH", path);
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
     EXPECT_EQ(program(), "hello\n");
 }
@@ -223,4 +255,102 @@ TEST_F(NamedToolchainTest, SANDBOX001_S18_AJobOfTheMachinesClangCantLinkAnUndecl
 
 TEST_F(NamedToolchainTest, SANDBOX001_S18_AJobOfTheMachinesGccCantLinkAnUndeclaredSystemLibrary) {
     machineToolchainLinksNoUndeclaredSystemLibrary("gcc", "/usr/bin/g++", "/usr/bin/gcc");
+}
+
+TEST_F(NamedToolchainTest, SANDBOX001_S19_AStaticLinkWithTheMachinesGccBuilds) {
+    machineToolchainLinksStatically("gcc", "/usr/bin/g++", "/usr/bin/gcc");
+}
+
+TEST_F(NamedToolchainTest, SANDBOX001_S19_AStaticLinkWithTheMachinesClangBuilds) {
+    machineToolchainLinksStatically("clang", "/usr/bin/clang++", "/usr/bin/clang");
+}
+
+// SANDBOX-001 rule 3, S20: the fake clang's static link fails, as its
+// library directories hold no libc.a: the toolchain is found all the same,
+// and only a job's -static link fails.
+TEST_F(NamedToolchainTest, SANDBOX001_S20_AToolchainThatCantLinkStaticallyIsNoError) {
+    if (auto why = jolt::sandbox::Unavailable()) GTEST_SKIP() << *why;
+    const std::string bin = FakeClangToolchain(Join(Dir(ws), "fakeclang"));
+    workspace("\"fake\"", "toolchain fake : clang {\n  cxx = \"" + bin + "/fake-clang++\"\n  cc  = \"" + bin + "/fake-clang\"\n}\n");
+    auto r = run({"app@linux-amd64"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_EQ(ReadFile(Join(ws, ".jolt/out/linux-amd64/app/bin/app")), "fake output\n");
+    write("app/jolt.build", "task app {\n  use rule.cxx.executable\n  cxx.sources = [\"main.cpp\"]\n  cxx.ldflags = [\"-static\"]\n}\n");
+    r = run({"app@linux-amd64"});
+    EXPECT_NE(r.exit_code, 0) << printed;
+    EXPECT_NE((errors(r) + printed).find("cannot find -lc"), std::string::npos) << errors(r) << printed;
+}
+
+// SANDBOX-001 rule 3, S21: with the machine's clang, a program built with
+// -stdlib=libc++ finds libc++'s headers and links with libc++; skipped
+// where -stdlib=libc++ doesn't work with it.
+TEST_F(NamedToolchainTest, SANDBOX001_S21_ALibcxxProgramWithTheMachinesClangBuilds) {
+    if (auto why = machineToolchain("clang", "/usr/bin/clang++", "/usr/bin/clang")) GTEST_SKIP() << *why;
+    // As the toolchain's discovery tells.
+    const std::string probe = Join(Dir(ws), "libcxx-probe");
+    MkdirAll(probe);
+    WriteFile(Join(probe, "t.cpp"), "#include <cstddef>\nint main() { return 0; }\n");
+    if (!jolt::ident::Output({"/usr/bin/clang++", "-stdlib=libc++", Join(probe, "t.cpp"), "-o", Join(probe, "t")})) {
+        GTEST_SKIP() << "-stdlib=libc++ doesn't work with /usr/bin/clang++";
+    }
+    write("app/jolt.build", "task app {\n  use rule.cxx.executable\n  cxx.sources = [\"main.cpp\"]\n  cxx.flags   = [\"-stdlib=libc++\"]\n"
+                            "  cxx.ldflags = [\"-stdlib=libc++\"]\n}\n");
+    auto r = run({"app@linux-amd64"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_EQ(program(), "hello\n");
+    auto needed = jolt::ident::NeededLibraries(Join(ws, ".jolt/out/linux-amd64/app/bin/app"));
+    EXPECT_NE(std::find(needed.begin(), needed.end(), "libc++.so.1"), needed.end());
+}
+
+// SANDBOX-001 rule 3, S22: a cross toolchain's /usr/<triple>/lib is a
+// system library directory, of which a job reads only the toolchain's
+// runtime files: a fake cross clang for aarch64, whose library directories
+// are its own and /usr/aarch64-linux-gnu/lib, links with crt1.o and libc.so
+// there, but not with libz.so there. The build runs in a sandbox of the
+// test's own, in which a directory of the test is /usr/aarch64-linux-gnu/lib.
+TEST_F(NamedToolchainTest, SANDBOX001_S22_ACrossToolchainsJobCantLinkAnUndeclaredLibraryOfUsrTripleLib) {
+    if (auto why = jolt::sandbox::Unavailable()) GTEST_SKIP() << *why;
+    const std::string base = Dir(ws);
+    const std::string sys = Join(base, "aarch64-sys"), root = Join(base, "fakecross");
+    const std::string bin = FakeCrossClangToolchain(root, sys);
+    workspace("\"cross\"", "toolchain cross : clang {\n  cxx = \"" + bin + "/fake-cross-clang++\"\n  cc  = \"" + bin + "/fake-cross-clang\"\n}\n");
+    MkdirAll(cache);
+    auto build = [&]() {
+        const std::string outer = Join(base, "outer");
+        RemoveAll(outer);
+        for (const char* d : {"tmp", "home", "scratch"}) MkdirAll(Join(outer, d));
+        jolt::sandbox::Spec s;
+        s.argv = Helper({"session", ws, cache, "app@linux-amd64"});
+        s.env = {{"PATH", bin}, {"HOME", Join(outer, "home")}, {"TMPDIR", Join(outer, "tmp")}, {"LANG", "C.UTF-8"}, {"TZ", "UTC"}};
+        s.cwd = ws;
+        s.mounts = HelperMounts();
+        s.mounts.push_back(jolt::sandbox::Mount{ws, true});
+        s.mounts.push_back(jolt::sandbox::Mount{cache, true});
+        s.mounts.push_back(jolt::sandbox::Mount{root, false});
+        s.mounts.push_back(jolt::sandbox::Mount{sys, false, FakeCrossLibDir});
+        s.tmp = Join(outer, "tmp");
+        s.home = Join(outer, "home");
+        s.scratch = Join(outer, "scratch");
+        return jolt::sandbox::Run(s);
+    };
+    // -lz, which the link would find in /usr/aarch64-linux-gnu/lib outside
+    // the job's sandbox.
+    write("app/jolt.build", "task app {\n  use rule.cxx.executable\n  cxx.sources = [\"main.cpp\"]\n  cxx.libs    = [\"z\"]\n}\n");
+    auto r = build();
+    ASSERT_FALSE(r.error) << *r.error;
+    EXPECT_NE(r.exit_code, 0) << r.output;
+    EXPECT_NE(r.output.find("cannot find -lz"), std::string::npos) << r.output;
+    write("app/jolt.build", "task app {\n  use rule.cxx.executable\n  cxx.sources = [\"main.cpp\"]\n}\n");
+    r = build();
+    ASSERT_FALSE(r.error) << *r.error;
+    EXPECT_EQ(r.exit_code, 0) << r.output;
+    EXPECT_EQ(ReadFile(Join(ws, ".jolt/out/linux-amd64/app/bin/app")), "fake output\n");
+}
+
+TEST_F(NamedToolchainTest, SANDBOX001_S23_AMachineClangToolchainLinksWithTheMachinesLdInsideANixShell) {
+    machineToolchainLinksWithItsOwnLd("clang", "/usr/bin/clang++", "/usr/bin/clang");
+}
+
+TEST_F(NamedToolchainTest, SANDBOX001_S23_AMachineGccToolchainLinksWithTheMachinesLdInsideANixShell) {
+    machineToolchainLinksWithItsOwnLd("gcc", "/usr/bin/g++", "/usr/bin/gcc");
 }

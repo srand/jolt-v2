@@ -510,6 +510,16 @@ requirements:
         ref: tests/ident/ident_test.cpp#IDENT001.TheToolchainSpecsKeyCoversWhatDiscoveryDependsOn
       - kind: unit
         ref: tests/ident/nix_test.cpp#DIST005.TheClosureOfTheSameRootsIsKeptAndReused
+      # Rule 9: as and ld of the toolchain's own directories, never of the
+      # client's PATH, with a directory of failing as and ld first on it;
+      # the static link's and libc++'s files and include directory. With
+      # the machine's gcc and clang, skipped without them, libc.a or libc++.
+      - kind: integration
+        ref: tests/ident/ident_test.cpp#IDENT001.S15_TheClientsPathDoesntChooseAGccToolchainsAsAndLd
+      - kind: integration
+        ref: tests/ident/ident_test.cpp#IDENT001.S15_TheClientsPathDoesntChooseAClangToolchainsAsAndLd
+      - kind: integration
+        ref: tests/ident/ident_test.cpp#IDENT001.S16_AStaticLinksAndLibcxxsFilesArePartOfAClangToolchainsIdentity
   - id: CACHE-001
     implementation:
       - src/cache/local.hpp
@@ -880,6 +890,31 @@ requirements:
         ref: tests/acceptance/named_toolchain_test.cpp#NamedToolchainTest.SANDBOX001_S18_AJobOfTheMachinesClangCantLinkAnUndeclaredSystemLibrary
       - kind: security
         ref: tests/acceptance/named_toolchain_test.cpp#NamedToolchainTest.SANDBOX001_S18_AJobOfTheMachinesGccCantLinkAnUndeclaredSystemLibrary
+      # S19: a -static link with the machine's gcc and clang, reading
+      # libc.a and the files libm.a names; skipped without libc.a.
+      - kind: integration
+        ref: tests/acceptance/named_toolchain_test.cpp#NamedToolchainTest.SANDBOX001_S19_AStaticLinkWithTheMachinesGccBuilds
+      - kind: integration
+        ref: tests/acceptance/named_toolchain_test.cpp#NamedToolchainTest.SANDBOX001_S19_AStaticLinkWithTheMachinesClangBuilds
+      # S20: a fake clang without libc.a is found; only -static fails.
+      - kind: acceptance
+        ref: tests/acceptance/named_toolchain_test.cpp#NamedToolchainTest.SANDBOX001_S20_AToolchainThatCantLinkStaticallyIsNoError
+      # S21: -stdlib=libc++ with the machine's clang; skipped without libc++.
+      - kind: integration
+        ref: tests/acceptance/named_toolchain_test.cpp#NamedToolchainTest.SANDBOX001_S21_ALibcxxProgramWithTheMachinesClangBuilds
+      # S22: a fake cross clang whose /usr/aarch64-linux-gnu/lib, a
+      # directory of the test's shown there in a sandbox of its own, holds
+      # crt1.o, libc.so and libz.so: -lz isn't found, the default link is.
+      - kind: acceptance
+        ref: tests/acceptance/named_toolchain_test.cpp#NamedToolchainTest.SANDBOX001_S22_ACrossToolchainsJobCantLinkAnUndeclaredLibraryOfUsrTripleLib
+      - kind: security
+        ref: tests/acceptance/named_toolchain_test.cpp#NamedToolchainTest.SANDBOX001_S22_ACrossToolchainsJobCantLinkAnUndeclaredLibraryOfUsrTripleLib
+      # S23: the machine's clang and gcc link with /usr/bin/ld while a
+      # directory of failing as and ld is first on PATH, as in a Nix shell.
+      - kind: integration
+        ref: tests/acceptance/named_toolchain_test.cpp#NamedToolchainTest.SANDBOX001_S23_AMachineClangToolchainLinksWithTheMachinesLdInsideANixShell
+      - kind: integration
+        ref: tests/acceptance/named_toolchain_test.cpp#NamedToolchainTest.SANDBOX001_S23_AMachineGccToolchainLinksWithTheMachinesLdInsideANixShell
       # Rule 16: a dependency artifact's directory that also holds workspace
       # files is staged file by file, not shown as one producer's view.
       - kind: acceptance

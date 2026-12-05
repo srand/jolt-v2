@@ -174,8 +174,20 @@ runs the job. Its **identity**, which is part of every compile and link
 fingerprint, covers the toolchain kind and version, the content of the
 driver and the programs it runs (such as `cc1plus`, `as` and `ld`), the
 files of its default include directories and of the sysroot, and its C
-and C++ runtime files. Upgrading the compiler therefore rebuilds what it
-compiled; your checkout path or user name never does.
+and C++ runtime files, those its minimal dynamic, shared and static links
+read. For clang, when `-stdlib=libc++` works with it, it also covers
+libc++'s include directories and runtime files, whatever `-stdlib` a task
+uses. Upgrading the compiler therefore rebuilds what it compiled; your
+checkout path or user name never does.
+
+The `as` and `ld` that a gcc or clang of the machine runs by name are
+those of its program directories (`-print-search-dirs`) and of its
+drivers' directories, both as named or found on `PATH` (`/usr/bin` for
+`/usr/bin/clang++`) and as their links resolve (`/usr/lib/llvm-21/bin`),
+never those of your shell's `PATH`: in a `nix-shell`, where `ld` on `PATH`
+is Nix's wrapper script, the machine's clang still links with
+`/usr/bin/ld`, and the toolchain's identity is the same as outside it, as
+long as the archiver `ar`, which is found on `PATH`, is the same.
 
 ### Nix toolchains
 

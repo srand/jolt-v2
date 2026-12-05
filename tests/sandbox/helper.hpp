@@ -63,7 +63,20 @@
 // other command fails unless it finds crtbegin.o in the first library
 // directory and libfake.a in the second, as clang selects a GCC
 // installation; it then writes an empty -MF file, if given, and the -o file
-// (SANDBOX-001 rule 3).
+// (SANDBOX-001 rule 3). With -static it fails, as "cannot find -lc", unless
+// a library directory holds libc.a.
+//
+// Run through links called fake-cross-clang++ and fake-cross-clang
+// (FakeCrossClangToolchain), it plays a cross clang for aarch64 the same
+// way, with the library directories <root>/lib/gcc-cross/aarch64-linux-gnu/14
+// and /usr/aarch64-linux-gnu/lib (FakeCrossLibDir), where a test shows a
+// directory of its own in a sandbox: it needs crtbegin.o in the first, and a
+// link, without -c, also crt1.o and libc.so in the second, and each -l<name>
+// as lib<name>.so or lib<name>.a in one of them ("cannot find -l<name>"
+// otherwise); with -Wl,--trace a link prints what it reads.
+//
+// Run through links called as and ld (FakeAssemblerAndLinker), it fails,
+// printing "fake as: not the toolchain's" or "fake ld: ...".
 //
 // Run through a link called nix-store, it prints "error: fake nix-store
 // failure" and a second line to stderr and exits with 3 (DIST-005).
@@ -148,6 +161,20 @@ std::string FakeRustToolchain(const std::string& sysroot, const std::vector<std:
 // Creates a fake clang toolchain (see above) below root: <root>/bin with the
 // test program in it as fake-clang++ and fake-clang; returns its bin.
 std::string FakeClangToolchain(const std::string& root);
+
+// The target library directory of the fake cross toolchain.
+inline constexpr const char* FakeCrossLibDir = "/usr/aarch64-linux-gnu/lib";
+
+// Creates a fake cross clang toolchain (see above) below root: <root>/bin
+// with the test program in it as fake-cross-clang++ and fake-cross-clang
+// and an empty executable ar, and crtbegin.o in
+// <root>/lib/gcc-cross/aarch64-linux-gnu/14; and in sysdir, which a test
+// shows at FakeCrossLibDir, crt1.o, libc.so and libz.so. Returns its bin.
+std::string FakeCrossClangToolchain(const std::string& root, const std::string& sysdir);
+
+// Creates dir with the test program in it as as and ld, which fail
+// printing "fake as: not the toolchain's" (or ld), and returns it.
+std::string FakeAssemblerAndLinker(const std::string& dir);
 
 // This process's environment with dir first on its PATH: the environment
 // of a client that finds the fake Nix programs there (DIST-005).

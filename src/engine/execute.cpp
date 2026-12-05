@@ -181,11 +181,28 @@ std::string canonical(const std::string& p) {
 constexpr std::string_view systemLibraryRoots[] = {"/lib",       "/lib32",      "/lib64",         "/libx32",          "/usr/lib",
                                                    "/usr/lib32", "/usr/lib64", "/usr/libx32", "/usr/local/lib", "/usr/local/lib64"};
 
+// Whether p is /usr/<triple> or /usr/local/<triple>, where <triple> is a
+// target triple such as aarch64-linux-gnu: the directory of a cross
+// toolchain's target libraries (SANDBOX-001 rule 3).
+bool crossTargetDir(std::string_view p) {
+    for (std::string_view base : {"/usr/local/", "/usr/"}) {
+        if (!p.starts_with(base)) continue;
+        const std::string_view name = p.substr(base.size());
+        if (name.find('/') == std::string_view::npos && name.find('-') != std::string_view::npos) return true;
+    }
+    return false;
+}
+
 bool systemLibraryRoot(std::string_view p) {
     for (auto r : systemLibraryRoots) {
         if (p == r) return true;
     }
-    return false;
+    // A cross toolchain's /usr/<triple>/lib, lib32, lib64 and libx32, and
+    // those of /usr/local/<triple>.
+    const std::size_t slash = p.rfind('/');
+    if (slash == std::string_view::npos) return false;
+    const std::string_view base = p.substr(slash + 1);
+    return (base == "lib" || base == "lib32" || base == "lib64" || base == "libx32") && crossTargetDir(p.substr(0, slash));
 }
 
 // Whether real, a directory with its links resolved, is a system library
@@ -201,7 +218,7 @@ bool systemLibraryDir(const std::string& real) {
 // directory or holds one (/, /usr): a link to it can't be shown whole.
 bool holdsSystemLibraryDir(const std::string& real) {
     const std::string clean = filepath::Clean(real).str();
-    if (systemLibraryDir(clean)) return true;
+    if (systemLibraryDir(clean) || crossTargetDir(clean)) return true;
     for (auto r : systemLibraryRoots) {
         if (clean == "/" || std::string_view(r).starts_with(clean + "/")) return true;
     }

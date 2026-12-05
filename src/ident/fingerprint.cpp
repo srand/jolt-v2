@@ -352,10 +352,12 @@ namespace {
 // The files a compile and link of a small program use, as the driver's and
 // collect2's -v output and the linker's --trace name them: the programs it
 // runs (the first word of each command line they print), and the runtime
-// files, linker scripts and libraries it reads.
+// files, linker scripts and libraries it reads, those a linker script names
+// included, which --trace names too.
 struct TrialLink {
     std::vector<std::string> programs;
     std::vector<std::string> files;
+    bool libcxx = false;  // the C++ driver linked with -stdlib=libc++
 };
 
 // The temporary directory, as std::filesystem::temp_directory_path found
@@ -367,21 +369,27 @@ std::string tempDirectory() {
     return "/tmp";
 }
 
-// The C++ and the C driver each link with their own runtime files.
-TrialLink trialLink(const std::string& cxx, const std::string& cc, const EnvOverlay* env) {
+// The C++ and the C driver each link with their own runtime files: an
+// executable, a shared library and a static executable, which fails, adding
+// nothing, where the toolchain can't link statically (no libc.a). With
+// libcxx, the C++ driver also links with -stdlib=libc++ a program that
+// includes a header of libc++, which tells whether libc++ works with it
+// (SANDBOX-001 rule 3).
+TrialLink trialLink(const std::string& cxx, const std::string& cc, const EnvOverlay& env, bool libcxx) {
     static std::atomic<unsigned> counter{0};  // several discoveries may run at once
     const std::string dir = filepath::Join(tempDirectory(), std::format("jolt-toolchain-{}-{}", os::Getpid(), counter++)).str();
     (void)os::RemoveAll(dir);
     (void)os::MkdirAll(dir, 0777);
     (void)os::WriteFile(dir + "/t.cpp", "int main() { return 0; }\n", 0666);
     (void)os::WriteFile(dir + "/t.c", "int main(void) { return 0; }\n", 0666);
+    (void)os::WriteFile(dir + "/tlibcxx.cpp", "#include <cstddef>\nint main() { return 0; }\n", 0666);
     TrialLink out;
     auto add = [](std::vector<std::string>& to, const std::string& p) {
         if (std::find(to.begin(), to.end(), p) == to.end()) to.push_back(p);
     };
     OutputOptions inDir;
     inDir.dir = dir;
-    if (env) inDir.env = *env;
+    inDir.env = env;
     inDir.env.emplace_back("TMPDIR", dir);
     std::vector<std::vector<std::string>> links;
     for (const auto& [driver, src] : {std::pair{cxx, "t.cpp"}, std::pair{cc, "t.c"}}) {
@@ -389,7 +397,10 @@ TrialLink trialLink(const std::string& cxx, const std::string& cc, const EnvOver
         std::string out = std::string(src) == "t.c" ? "c" : "cpp";
         links.push_back({driver, "-v", "-Wl,-v", "-Wl,--trace", src, "-o", "t-" + out});
         links.push_back({driver, "-v", "-Wl,-v", "-Wl,--trace", "-shared", "-fPIC", src, "-o", "t-" + out + ".so"});
+        links.push_back({driver, "-v", "-Wl,-v", "-Wl,--trace", "-static", src, "-o", "t-" + out + "-static"});
     }
+    const std::size_t libcxxLink = links.size();
+    if (libcxx) links.push_back({cxx, "-v", "-Wl,-v", "-Wl,--trace", "-stdlib=libc++", "tlibcxx.cpp", "-o", "t-libcxx"});
     // The links run at once; their output is read in this order, so the
     // result doesn't depend on which finishes first.
     std::vector<std::optional<std::string>> texts(links.size());
@@ -404,6 +415,7 @@ TrialLink trialLink(const std::string& cxx, const std::string& cc, const EnvOver
         }
         wg.Wait();
     }
+    out.libcxx = libcxx && texts[libcxxLink].has_value();
     for (const auto& text : texts) {
         if (!text) continue;
         bool lineStart = true;
@@ -426,6 +438,29 @@ TrialLink trialLink(const std::string& cxx, const std::string& cc, const EnvOver
         }
     }
     (void)os::RemoveAll(dir);
+    return out;
+}
+
+// The include directories of a driver's -E -v output, between "#include
+// <...> search starts here:" and "End of search list.", resolved.
+std::vector<std::string> includeDirs(const std::string& v) {
+    std::vector<std::string> out;
+    bool in = false;
+    std::size_t k = 0;
+    while (k < v.size()) {
+        std::size_t nl = v.find('\n', k);
+        std::string line = v.substr(k, nl == std::string::npos ? std::string::npos : nl - k);
+        k = nl == std::string::npos ? v.size() : nl + 1;
+        if (line.starts_with("#include <...> search starts here:")) {
+            in = true;
+        } else if (line.starts_with("End of search list.")) {
+            in = false;
+        } else if (in) {
+            std::string dir = trim(line);
+            if (dir.ends_with(" (framework directory)")) dir = dir.substr(0, dir.size() - 22);
+            out.push_back(weaklyCanonical(dir));
+        }
+    }
     return out;
 }
 
@@ -484,6 +519,20 @@ std::variant<ToolchainSpec, std::string> DiscoverGnuToolchain(const std::string&
             }
         }
     }
+    // A toolchain outside the Nix store finds the programs its drivers run
+    // by name, as and ld, in its program directories and its drivers'
+    // directories, by the path each is named or found by and the one it
+    // resolves to, never on the client's PATH (IDENT-001 rule 9): a Nix
+    // shell's ld is a wrapper script that the toolchain's jobs can't run.
+    // A Nix toolchain finds them on the PATH its driver is found on
+    // (CXX-005, DIST-005).
+    const bool nixToolchain = normal(cxx).starts_with("/nix/store/");
+    std::vector<std::string> driverDirs;
+    for (const auto& d : {cxx, spec.cc}) {
+        for (const auto& dir : {filepath::Dir(d).str(), filepath::Dir(weaklyCanonical(d)).str()}) {
+            if (std::find(driverDirs.begin(), driverDirs.end(), dir) == driverDirs.end()) driverDirs.push_back(dir);
+        }
+    }
     auto ar = resolveProgram("ar", env);
     if (!ar) return std::string("the archiver ar isn't found on PATH");
     spec.ar = *ar;
@@ -517,58 +566,83 @@ std::variant<ToolchainSpec, std::string> DiscoverGnuToolchain(const std::string&
         k = nl == std::string::npos ? v->size() : nl + 1;
         if (line.starts_with("Target: ")) spec.target = trim(line.substr(8));
     }
+    // The first executable file of that name in dirs.
+    auto findIn = [](const std::vector<std::string>& dirs, const std::string& prog) -> std::optional<std::string> {
+        for (const auto& d : dirs) {
+            const std::string p = under(d, prog);
+            if (isRegularFile(p) && !gopp::unix::Access(p, gopp::unix::X_OK_)) return normal(p);
+        }
+        return std::nullopt;
+    };
+    // Where a program the drivers run by name is found besides the program
+    // directories: the drivers' directories, or for a Nix toolchain PATH.
+    auto byName = [&](const std::string& prog) { return nixToolchain ? resolveProgram(prog, env) : findIn(driverDirs, prog); };
     // -print-prog-name: its program directories, then <target>-<prog> and
-    // <prog> on PATH, which it runs a program it doesn't find from.
+    // <prog> where the driver runs a program it doesn't find there from.
     std::vector<const char*> progs = {"as", "ld"};
     if (kind == "gcc") progs = {"cc1", "cc1plus", "collect2", "as", "ld", "lto-wrapper", "liblto_plugin.so"};
     for (const char* prog : progs) {
-        std::optional<std::string> found;
-        for (const auto& d : spec.program_dirs) {
-            const std::string p = under(d, prog);
-            if (isRegularFile(p) && !gopp::unix::Access(p, gopp::unix::X_OK_)) {
-                found = normal(p);
-                break;
-            }
-        }
-        if (!found && !spec.target.empty()) found = resolveProgram(spec.target + "-" + prog, env);
-        if (!found) found = resolveProgram(prog, env);
+        std::optional<std::string> found = findIn(spec.program_dirs, prog);
+        if (!found && !spec.target.empty()) found = byName(spec.target + "-" + prog);
+        if (!found) found = byName(prog);
         if (found) addProgram(*found);
     }
     // The driver may run the assembler, and collect2 the linker, by their
-    // plain names from PATH, whatever -print-prog-name reports.
+    // plain names, whatever -print-prog-name reports: from PATH, which for
+    // a toolchain outside the store is its program and drivers' directories,
+    // any of which the job's PATH may find them in first.
     for (const char* prog : {"as", "ld"}) {
-        if (auto path = resolveProgram(prog, env)) addProgram(*path);
-    }
-    bool in = false;
-    std::size_t k = 0;
-    while (k < v->size()) {
-        std::size_t nl = v->find('\n', k);
-        std::string line = v->substr(k, nl == std::string::npos ? std::string::npos : nl - k);
-        k = nl == std::string::npos ? v->size() : nl + 1;
-        if (line.starts_with("#include <...> search starts here:")) {
-            in = true;
-        } else if (line.starts_with("End of search list.")) {
-            in = false;
-        } else if (in) {
-            std::string dir = trim(line);
-            if (dir.ends_with(" (framework directory)")) dir = dir.substr(0, dir.size() - 22);
-            spec.include_dirs.push_back(weaklyCanonical(dir));
+        if (nixToolchain) {
+            if (auto path = resolveProgram(prog, env)) addProgram(*path);
+            continue;
+        }
+        for (const auto& d : driverDirs) {
+            if (auto path = findIn({d}, prog)) addProgram(*path);
         }
     }
+    // The environment the drivers link the trial programs in: for a
+    // toolchain outside the store, with its program and drivers'
+    // directories as PATH, as the job's PATH has them (SANDBOX-001 rule 9).
+    EnvOverlay linkEnv;
+    if (env) linkEnv = *env;
+    if (!nixToolchain) {
+        std::string path;
+        for (const auto* dirs : {&spec.program_dirs, &driverDirs}) {
+            for (const auto& d : *dirs) {
+                if (auto [fi, err] = os::Stat(d); err || !fi->IsDir()) continue;
+                path += (path.empty() ? "" : ":") + normal(d);
+            }
+        }
+        std::erase_if(linkEnv, [](const auto& kv) { return kv.first == "PATH"; });
+        linkEnv.emplace_back("PATH", path);
+    }
+    spec.include_dirs = includeDirs(*v);
     // The runtime files, under the names the driver and the linker use.
     std::vector<std::string> runtime;
     // The C library's own libraries (glibc's libpthread, libdl and librt are
-    // part of libc) are C runtime files too.
-    for (const char* rt : {"libstdc++.so", "libc++.so", "libc.so", "libm.so", "crt1.o", "crti.o", "crtn.o", "libgcc.a", "libgcc_s.so",
+    // part of libc) are C runtime files too, and the static C library and
+    // the start file of -static-pie (SANDBOX-001 rule 3).
+    for (const char* rt : {"libstdc++.so", "libc++.so", "libc.so", "libc.a", "libm.so", "crt1.o", "rcrt1.o", "crti.o", "crtn.o", "libgcc.a", "libgcc_s.so",
                            "libpthread.so", "libpthread.a", "libdl.so", "libdl.a", "librt.so", "librt.a", "libm.a", "libutil.so",
                            "libutil.a", "libresolv.so", "libresolv.a", "libatomic.so", "libatomic.a",
                            // The static C++ and gcc runtimes, for -static-libstdc++ and -static-libgcc.
                            "libstdc++.a", "libsupc++.a", "libgcc_eh.a"}) {
         if (auto path = FindLibraryFile(spec, rt)) runtime.push_back(*path);
     }
-    TrialLink trial = trialLink(cxx, spec.cc, env);
+    TrialLink trial = trialLink(cxx, spec.cc, linkEnv, kind == "clang");
     for (const auto& p : trial.programs) addProgram(p);
     for (const auto& p : trial.files) runtime.push_back(p);
+    // With -stdlib=libc++, clang's include directories for libc++, which a
+    // job of the toolchain reads whatever -stdlib it uses (SANDBOX-001 rule 3).
+    if (trial.libcxx) {
+        OutputOptions linking;
+        linking.env = linkEnv;
+        if (auto lv = Output({cxx, "-stdlib=libc++", "-E", "-v", "-x", "c++", "/dev/null", "-o", "/dev/null"}, linking)) {
+            for (const auto& dir : includeDirs(*lv)) {
+                if (std::find(spec.include_dirs.begin(), spec.include_dirs.end(), dir) == spec.include_dirs.end()) spec.include_dirs.push_back(dir);
+            }
+        }
+    }
     // In std::filesystem::path's order, which the identity keeps.
     std::sort(runtime.begin(), runtime.end(), pathLess);
     runtime.erase(std::unique(runtime.begin(), runtime.end()), runtime.end());
