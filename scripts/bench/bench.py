@@ -5,6 +5,7 @@ Benchmarks Jolt on the workspaces of scripts/refws/gen.py with hyperfine.
     scripts/bench/bench.py setup   --ws DIR --jolt BIN [--legacy] [--cpus 0-7]
     scripts/bench/bench.py run     --ws DIR [--only a,b] [--cpus 0-7] [--runs N]
     scripts/bench/bench.py profile --ws DIR --scenario NAME [--call-graph fp|dwarf|lbr]
+    scripts/bench/bench.py report   --ws DIR --scenario NAME   # perf's text reports, outside the lock
     scripts/bench/bench.py syscalls --ws DIR --scenario NAME
     scripts/bench/bench.py mem      --ws DIR [--only a,b]
     scripts/bench/bench.py list --ws DIR
@@ -256,24 +257,32 @@ def cmd_profile(a):
     rc = subprocess.call(rec, cwd=cwd, env=env, stdout=open(os.path.join(outdir, "run.log"), "w"),
                          stderr=subprocess.STDOUT)
     print("recorded in %.1f s, exit %d" % (time.monotonic() - t0, rc))
-    comm = ["--comm", a.comm] if a.comm else []
+    if a.report:
+        write_reports(data, outdir, a.comm, a.raw)
+    return rc
+
+
+def write_reports(data, outdir, comm=None, raw=False):
+    """perf report's text reports of perf.data. Slow on a large binary (minutes
+    each): run them outside the build lock (bench.py report)."""
+    comm = ["--comm", comm] if comm else []
     reports = {
         "self.txt": ["--no-children", "--sort", "symbol"],
         "children.txt": ["--children", "--sort", "symbol"],
         "dso.txt": ["--no-children", "--sort", "comm,dso"],
-        "threads.txt": ["--no-children", "--sort", "comm,tid"],
     }
     for fn, opts in reports.items():
         with open(os.path.join(outdir, fn), "w") as f:
-            subprocess.call(["perf", "report", "-i", data, "--stdio", "--no-demangle" if a.raw else "--demangle",
+            subprocess.call(["perf", "report", "-i", data, "--stdio", "--no-demangle" if raw else "--demangle",
                              "-g", "none", "--percent-limit", "0.3"] + comm + opts,
                             stdout=f, stderr=subprocess.DEVNULL)
-    with open(os.path.join(outdir, "callers.txt"), "w") as f:
-        subprocess.call(["perf", "report", "-i", data, "--stdio", "--no-children", "--sort", "symbol",
-                         "-g", "caller,0.5,callee,function,percent", "--percent-limit", "2"] + comm,
-                        stdout=f, stderr=subprocess.DEVNULL)
     print("reports in", outdir)
-    return rc
+
+
+def cmd_report(a):
+    outdir = os.path.join(os.path.abspath(a.ws), "profiles", a.scenario + (("-" + a.tag) if a.tag else ""))
+    write_reports(os.path.join(outdir, "perf.data"), outdir, a.comm, a.raw)
+    return 0
 
 
 def cmd_syscalls(a):
@@ -349,6 +358,13 @@ def main():
     p.add_argument("--comm", default=None, help="restrict reports to this command name, e.g. jolt")
     p.add_argument("--raw", action="store_true", help="don't demangle")
     p.add_argument("--tag", default=None)
+    p.add_argument("--report", action="store_true", help="also write the text reports (slow; see report)")
+    p = sub.add_parser("report")
+    p.add_argument("--ws", required=True)
+    p.add_argument("--scenario", required=True)
+    p.add_argument("--comm", default="jolt")
+    p.add_argument("--raw", action="store_true")
+    p.add_argument("--tag", default=None)
     p = sub.add_parser("syscalls")
     p.add_argument("--ws", required=True)
     p.add_argument("--scenario", required=True)
@@ -364,7 +380,7 @@ def main():
             for k, v in scenarios(os.path.abspath(a.ws), load_manifest(os.path.abspath(a.ws))).items():
                 print("%-18s %s" % (k, v["about"]))
         return 0
-    return {"setup": cmd_setup, "run": cmd_run, "profile": cmd_profile, "syscalls": cmd_syscalls, "mem": cmd_mem}[a.cmd](a)
+    return {"setup": cmd_setup, "run": cmd_run, "profile": cmd_profile, "syscalls": cmd_syscalls, "mem": cmd_mem, "report": cmd_report}[a.cmd](a)
 
 
 if __name__ == "__main__":
