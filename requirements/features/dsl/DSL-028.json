@@ -1,0 +1,48 @@
+{
+  "id": "DSL-028",
+  "title": "Amend a task of an included workspace with override task <task> { ... }",
+  "type": "functional",
+  "priority": "medium",
+  "status": "approved",
+  "intent": "A project that includes another workspace, such as a package collection, can change one of its tasks, for example a package's download to another version, without forking the included workspace, and every task of the build that requires it gets the change.",
+  "preconditions": [
+    "The workspace includes another workspace (DSL-022)."
+  ],
+  "rules": [
+    "override task <task> { ... } in a jolt.build file amends the task <task>, named as in requires (DSL-004, DSL-007), for example override task zlib.src { http.url = \"...\" }. The word after override names the kind of definition it amends; task is the only kind, and override followed by any other word is an evaluation error naming the word and its location and saying that override task is what there is. An override isn't a task: it can't be requested, required or listed (ENGINE-011), and adds no task name.",
+    "A workspace may override a task of a workspace it includes, directly or through other included workspaces (DSL-022). Each of these is an evaluation error naming the task and the location of the override line: a task that doesn't exist; a task of the override's own workspace, in which case the error says to change the task itself; a task of a workspace the override's workspace doesn't include.",
+    "An override's body may hold: assignments (name = value and name += value) at the task-scope addresses of the params of the rules the task uses (DSL-008); requires = [...] and requires += [...]; use preset.<name> lines; and use rule.<name> { ... } blocks for a rule the task uses. Any other statement (a use rule line of a rule the task doesn't use, a param, an export or file block, env, inherit outside a use block) is an evaluation error naming the statement and its location. So is an assignment at an address no rule used by the task declares, as in a task's own body (DSL-008 rule 14).",
+    "An override applies as if its body were written after the task's own body: name = value replaces the task's value, name += [...] appends to it, requires = [...] replaces the task's dependencies and requires += [...] adds to them. Its use preset lines apply where they stand in the override's body. A use rule.<name> { ... } block in it applies after the task's own use block of that rule, with the same meaning as statements written at its end; a task with more than one use line of that rule makes the block an evaluation error naming the task's use lines.",
+    "When several workspaces override one task, the overrides apply in order of their distance from the task's workspace: the override of the workspace that includes it directly first, the root workspace's last, so the root has the last word.",
+    "A workspace has at most one override of a task: two, in one or two of its jolt.build files, are an evaluation error naming the task and both files and lines.",
+    "Every instance of the overridden task in the build is the amended task: those that other tasks require, in any workspace, and those requested on the command line. A task that inherits from it (DSL-019) inherits the amended task.",
+    "The right side of an override's assignments reads names as a task body in the override's file does: the override's workspace's presets (DSL-020, DSL-022), and other tasks' results and artifacts by their names. A relative path in an override is relative to the override's recipe directory (DSL-002). The task's rules are those its own workspace sees (DSL-022 rule 7).",
+    "An override's values reach fingerprints only through the rules that read them, like a task's own values (IDENT-INV-001). An overridden task's jobs get new fingerprints where an override changes a value their rules read, and so do the jobs that depend on their artifacts; DSL-022 rule 9's equality with the task built in its own workspace holds only for tasks no override changes."
+  ],
+  "invariants": [
+    "IDENT-INV-001"
+  ],
+  "scenarios": [
+    "DSL-028-S01",
+    "DSL-028-S02",
+    "DSL-028-S03",
+    "DSL-028-S04",
+    "DSL-028-S05",
+    "DSL-028-S06",
+    "DSL-028-S07",
+    "DSL-028-S08",
+    "DSL-028-S09",
+    "DSL-028-S10"
+  ],
+  "contracts": [],
+  "decisions": [
+    "ADR-0007"
+  ],
+  "verification": {
+    "required": [
+      "acceptance",
+      "unit"
+    ]
+  },
+  "open_questions": []
+}
