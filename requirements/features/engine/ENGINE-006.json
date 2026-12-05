@@ -13,7 +13,7 @@
     "When a job that executes commands finishes, the client prints one line with its final state, its name and how long it ran, for example \"succeeded lib@linux-amd64-gcc cxx.compile a.o (1.2 s)\". At the default level, jobs that only discover, parse, instantiate, look up or fetch get no line, unless they fail.",
     "Every jolt command accepts -v or --verbose, before or after the command's name, any number of times: once selects the verbose level, twice or more the debug level. Without it, the level is the default level. What a command other than jolt build adds at each level is up to that command.",
     "At the verbose level and above, jolt build also prints a line for each job that only discovers, parses, instantiates, looks up or fetches, when it finishes: its final state, its kind, its name and how long it ran, for example \"succeeded parse lib/jolt.build (0.0 s)\". A lookup's line ends its name with \": hit\" or \": miss\".",
-    "At the debug level, jolt build also prints, for each lookup, the job's fingerprint and the result: hit, miss, or known only once a compile has run (IDENT-002); and for a compile, the include record that matched, if one did.",
+    "At the debug level, jolt build also prints, for each lookup, the job's fingerprint and the result: hit, miss, or known only once a compile has run (IDENT-002); and for a compile, the include record that matched, if one did: the hash that identifies it and the number of headers it lists, not the headers themselves, which jolt inspect -vv shows (ENGINE-009), so that jolt.log (rule 20) doesn't grow with every header of every compile.",
     "At the debug level, jolt build also prints, for each job just before its command runs: its complete command with the real paths of the machine that runs it, its environment, its working directory, and the paths its sandbox lets it read and write (SANDBOX-001).",
     "A failed job's line is followed by its complete stdout and stderr. A succeeded job's line is followed by its output only if that output isn't empty.",
     "The output of one job is printed as one block directly after its line, and is never interleaved with the output of another job.",
@@ -61,7 +61,8 @@
     "ENGINE-006-S22",
     "ENGINE-006-S23",
     "ENGINE-006-S24",
-    "ENGINE-006-S25"
+    "ENGINE-006-S25",
+    "ENGINE-006-S26"
   ],
   "contracts": [],
   "decisions": [

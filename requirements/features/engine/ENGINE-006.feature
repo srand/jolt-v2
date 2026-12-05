@@ -101,7 +101,7 @@ Feature: Show build progress and the output of jobs, and keep their logs
   Scenario: The debug level shows fingerprints and lookup results
     When the user runs "jolt -vv build lib"
     Then the output shows, for the lookup of the compile job of "a.o", its fingerprint and whether it hit
-    And for a compile that hit, the include record that matched
+    And for a compile that hit, the hash of the include record that matched and the number of headers it lists
 
   @ENGINE-006-S15
   Scenario: The debug level shows commands and their sandbox
@@ -182,3 +182,11 @@ Feature: Show build progress and the output of jobs, and keep their logs
     When the user runs "jolt build -v lib" in "ws"
     Then the output has the line "succeeded lib@linux-amd64-gcc cxx.compile a.o (1.0 s, staged in 3.2 s)"
     And with "jolt build lib" the line is "succeeded lib@linux-amd64-gcc cxx.compile a.o (1.0 s)"
+
+  @ENGINE-006-S26
+  Scenario: jolt.log names a compile's matched include record without listing its headers
+    Given "a.cpp" includes "a.h" and "b.h", and "jolt build lib" succeeded
+    When the user runs "jolt build lib" again
+    Then jolt.log shows, for the lookup of the compile job of "a.o", the hash of the include record that matched and that it lists 2 headers
+    And jolt.log doesn't name "a.h" or "b.h" for that lookup
+    And "jolt inspect -vv" of that compile job shows the include record's headers "a.h" and "b.h"

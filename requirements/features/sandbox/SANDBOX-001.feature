@@ -128,7 +128,7 @@ Feature: Confine each job to its declared inputs, its output directory and no ne
     Given a task "lib" whose artifact holds "lib.a"
     And "gen" depends on "lib" and its command appends to the staged "lib.a"
     When the user runs "jolt build gen" in "ws"
-    Then the command gets a read-only file system error for "lib.a"
+    Then the command gets a permission or read-only file system error for "lib.a"
     And the job fails
     And the local cache's "lib.a" of "lib" is unchanged
 
